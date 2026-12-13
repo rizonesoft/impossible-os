@@ -131,6 +131,8 @@ Replace the single global `net_cfg` with `struct net_interface` and `netif_regis
 
 > [!NOTE]
 > Migration strategy: keep `extern struct net_config net_cfg` as a global that `netif_get_default()` returns a pointer to; existing callers (`ip.c`, `dhcp.c`, `arp.c`) compile without change. New callers use `netif_get_default()` or `netif_get_by_name("eth0")`. The `net_interface` struct extends `net_config` with a `name[8]`, `mtu`, and a `tx` callback (`void (*tx)(const void*, uint32_t)`). RTL8139 registers itself on init as `"eth0"`. Multiple NIC support: up to 8 interfaces in `g_netif_table[8]`; `netif_register()` fills the next slot; `netif_get_default()` returns the first configured interface. `ipv4_send()` calls `netif_get_default()->tx()` instead of the hardcoded RTL8139 send function.
+>
+> **Handoff note (2026-12-13, non-Codex writer):** Codex lane 5 hit an OpenAI cybersecurity filter refusal mid-section here; partial work is preserved on local branch `lane5/netif-handoff` (`f9e5b650e`) in `../impossible-os-lane-5-codex`. A non-Codex writer taking this section should inspect and build on that branch.
 
 - [ ] `struct net_interface { char name[8]; uint32_t ip; uint32_t subnet; uint32_t gateway; uint32_t dns; uint8_t mac[6]; uint16_t mtu; uint8_t configured; void (*tx)(const void *data, uint32_t len); }`
 - [ ] `g_netif_table[8]` static array; `netif_count` counter

@@ -1078,6 +1078,12 @@ def _judge(repo: Path, h: dict, tip: str) -> str:
             span = {x: (before, main_sha) for x in lane_bus._landing_paths(repo, before, main_sha)}
         if not adapted:
             span = {x: (base, head) for x in paths}
+        prot_paths = lane_bus._protected_edit_paths(h)
+        if prot_paths:
+            pc = str(h.get("protected_commit") or "")
+            for pp in prot_paths:
+                if pp not in span:
+                    span[pp] = (f"{pc}^", pc) if pc else (before, main_sha)
         judged = sorted(span)
         wanted: dict[str, set[str]] = {before: set(judged), tip: set(judged)}
         for x, (src, dst) in span.items():

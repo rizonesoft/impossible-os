@@ -955,22 +955,74 @@ def _infer_section_text(repo_root: Path, todo_file: str, section_n: int) -> str:
         return ""
 
 
-def _names_orchestrator_only(todo_file: str, section_text: str) -> str | None:
-    """The orchestrator-only file a row edits, or None: its TODO file, or one its section names (by path, or by a
-    file name only one such file has). Stops at the first; no existence checks and no path collapsing, so a pin can
-    ask it for every focus row under the bus lock."""
+PROTECTED_HANDOFF_ENABLED = True
+PROTECTED_EDIT_MAX_BYTES = 512 * 1024
+PROTECTED_EDITS_TOTAL_MAX_BYTES = 1024 * 1024
+_IMPORT_MARK_RE = re.compile(r"^\*\*Import:\*\*[ \t]*\S+", re.MULTILINE)
+_BRAND_CONTRACT_SCRIPT = "scripts/brand_contract.py"
+_IMPORTS_LEDGER_PATH = "todo/imports.json"
+_BRAND_CONTRACT_PATH = "docs/design/brand-contract.json"
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _named_orchestrator_paths(todo_file: str, section_text: str) -> list[str]:
+    """Every distinct orchestrator-only file a row touches: its TODO file, any path or unique bare file name its
+    section names, todo/imports.json when the section carries `**Import:** <name>`, and docs/design/brand-contract.json
+    when the section names scripts/brand_contract.py. No existence checks and no path collapsing."""
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def add(p: str) -> None:
+        if p and p not in seen:
+            seen.add(p)
+            found.append(p)
+
     if lanes.covers_orchestrator_only(todo_file):
-        return todo_file
+        add(todo_file)
     folder = posixpath.dirname(todo_file)
     by_name = _guarded_by_name(None)
     for w in lanes._paths_named(section_text, folder, bare=True):
         if "/" not in w and w in by_name:
-            return by_name[w]
+            add(by_name[w])
     for tok in lanes._paths_named(section_text, folder, bare=False):
         tok = tok.strip()
-        if tok and lanes._canonical(tok) and lanes.covers_orchestrator_only(tok):
-            return tok
-    return None
+        if tok and lanes._canonical(tok):
+            if lanes.covers_orchestrator_only(tok):
+                add(tok)
+            elif tok == _BRAND_CONTRACT_SCRIPT:
+                add(_BRAND_CONTRACT_PATH)
+    masked_text = _todo_fence().mask_text(section_text or "")
+    if _IMPORT_MARK_RE.search(masked_text):
+        add(_IMPORTS_LEDGER_PATH)
+    return found
+
+
+def _names_orchestrator_only(todo_file: str, section_text: str) -> str | None:
+    """First orchestrator-only file a row edits, or None."""
+    named = _named_orchestrator_paths(todo_file, section_text)
+    return named[0] if named else None
+
+
+def _section_has_non_protected_work(root: Path, todo_file: str, section_text: str) -> bool:
+    """Cheaply check whether SECTION_TEXT names at least one non-protected path (other than TODO_FILE) that a worker
+    can lease and build, without calling _collapse_paths."""
+    folder = posixpath.dirname(todo_file)
+    for tok in lanes._paths_named(section_text, folder, bare=False):
+        tok = tok.strip()
+        if not tok or not lanes._canonical(tok):
+            continue
+        if len(tok) > lanes.ENTRY_MAX or tok.count("/") > lanes.DEPTH_MAX:
+            continue
+        if lanes.covers_orchestrator_only(tok):
+            continue
+        if tok.startswith(("todo/", "../")) or "/../" in tok:
+            continue
+        stripped = tok.rstrip("/")
+        last = stripped.rpartition("/")[2]
+        known_code = tok.startswith(KNOWN_CODE_PREFIXES) and (tok.endswith("/") or bool(re.search(r"[._A-Z0-9]", last)))
+        if known_code or (root / stripped).exists():
+            return True
+    return False
 
 
 def _has_unacked_kind(lane: str, kind: str) -> bool:
@@ -990,10 +1042,18 @@ def _guarded_by_name(lane_map: dict | None) -> dict[str, str]:
 
 
 def _infer_leased_paths(repo_root: Path, todo_file: str, section_text: str,
-                        *, allow_orchestrator: bool = False, lane_map: dict | None = None) -> tuple[list[str], str | None]:
-    if not allow_orchestrator and lanes.covers_orchestrator_only(todo_file):
-        return [], f"touches orchestrator-only path {todo_file}"
-    paths: list[str] = [todo_file]
+                        *, allow_orchestrator: bool = False,
+                        allow_protected_handoff: bool | None = None,
+                        lane_map: dict | None = None) -> tuple[list[str], str | None]:
+    use_handoff = (PROTECTED_HANDOFF_ENABLED if allow_protected_handoff is None else allow_protected_handoff)
+    paths: list[str] = []
+    if lanes.covers_orchestrator_only(todo_file):
+        if allow_orchestrator:
+            paths.append(todo_file)
+        elif not (use_handoff and lanes.is_handoff_protected(todo_file)):
+            return [], f"touches orchestrator-only path {todo_file}"
+    else:
+        paths.append(todo_file)
     folder = posixpath.dirname(todo_file)
     by_name = _guarded_by_name(lane_map)
     named = [by_name[w] for w in lanes._paths_named(section_text, folder, bare=True) if "/" not in w and w in by_name]
@@ -1004,10 +1064,12 @@ def _infer_leased_paths(repo_root: Path, todo_file: str, section_text: str,
         if len(tok) > lanes.ENTRY_MAX or tok.count("/") > lanes.DEPTH_MAX:
             continue
         if lanes.covers_orchestrator_only(tok):
-            if not allow_orchestrator:
-                return [], f"touches orchestrator-only path {tok}"
-            paths.append(tok)
-            continue
+            if allow_orchestrator:
+                paths.append(tok)
+                continue
+            if use_handoff and lanes.is_handoff_protected(tok):
+                continue
+            return [], f"touches orchestrator-only path {tok}"
         if tok.startswith(("todo/", "../")) or "/../" in tok:
             continue
         stripped = tok.rstrip("/")
@@ -1016,6 +1078,8 @@ def _infer_leased_paths(repo_root: Path, todo_file: str, section_text: str,
         known_code = tok.startswith(KNOWN_CODE_PREFIXES) and (tok.endswith("/") or bool(re.search(r"[._A-Z0-9]", last)))
         if exists or known_code:
             paths.append(tok)
+    if not paths:
+        return [], f"no non-protected paths to lease for {todo_file}"
     return _collapse_paths(paths), None
 
 
@@ -2061,7 +2125,8 @@ def _merge_lane5_inferred_paths(root: Path, lane_map: dict, cand: dict,
         text = corpus.section_text(tf, sec)
     if not text:
         return [], f"{tf} {SEC_SIGN}{sec} is not present in snapshot"
-    inferred, why = _infer_leased_paths(root, tf, text, allow_orchestrator=False, lane_map=lane_map)
+    inferred, why = _infer_leased_paths(root, tf, text, allow_orchestrator=False,
+                                        allow_protected_handoff=PROTECTED_HANDOFF_ENABLED, lane_map=lane_map)
     if why:
         return [], why
     try:
@@ -2125,12 +2190,15 @@ def _lane5_waiting_debt(root: Path, lane_map: dict, ready_cands: list[dict], cla
         # stall direct claims of disjoint product work.
         if c.get("paths"):
             try:
-                c_paths = _validate_paths([tf, *c["paths"]], allow_orchestrator=False)
+                base_list = [*c["paths"]] if lanes.covers_orchestrator_only(tf) else [tf, *c["paths"]]
+                c_paths = _validate_paths(base_list, allow_orchestrator=False)
             except BusError:
                 continue
         else:
             c_paths, why = _infer_leased_paths(root, tf, c.get("text") or "",
-                                               allow_orchestrator=False, lane_map=lane_map)
+                                               allow_orchestrator=False,
+                                               allow_protected_handoff=PROTECTED_HANDOFF_ENABLED,
+                                               lane_map=lane_map)
             if why:
                 continue
         if _refuse_claude_routed(lane_map, c_paths, False):
@@ -2346,29 +2414,47 @@ def _pin_match(root: Path, cfg: dict, cand: dict, rows: dict[int, set[tuple[str,
     return _worker_leasable(root, key, text=text)    # main's current section (or immutable snapshot), never stale worker copy
 
 
-def _protected_row(root: Path, todo_file: str, section: int, *, text: str | None = None) -> str | None:
-    """Why no worker may hold the row: its section, as the primary checkout ROOT holds it now (or the caller's
-    immutable snapshot TEXT), names an orchestrator-only file. Every worker admission (claim-next, claim-section,
-    assign) asks this whatever paths it was given: an explicit lease that leaves the file out still holds a row
-    only main can finish (Q147)."""
+def _row_protected_paths(root: Path, todo_file: str, section: int, *, text: str | None = None,
+                         require_non_protected: bool = True) -> tuple[list[str], str | None]:
+    """Return (protected_paths, refusal_reason) for a worker claiming (TODO_FILE, SECTION).
+    Fails closed when the primary checkout cannot read the section, when any named orchestrator-only file is outside
+    HANDOFF_PROTECTED_PATHS, when PROTECTED_HANDOFF_ENABLED is False, or when a protected row has no non-protected
+    work for a worker to build."""
     if text is None:
         try:
             # The index raises when the file cannot be stat-ed, read or decoded (no evidence); a readable file without
             # the section is evidence too: main holds no text for that row, protected or not.
             text = _section_index(root, todo_file).get(int(section), "")
         except (OSError, UnicodeDecodeError):
-            return (f"{todo_file} {SEC_SIGN}{section} cannot be read from the primary checkout; no worker takes a row "
-                    "whose section cannot be established")
-    named = _names_orchestrator_only(todo_file, text)
-    if named:
-        return (f"{todo_file} {SEC_SIGN}{section} names the orchestrator-only file {named}; main takes it "
-                "(todo/answers.md Q147)")
-    return None
+            return [], (f"{todo_file} {SEC_SIGN}{section} cannot be read from the primary checkout; no worker takes a row "
+                        "whose section cannot be established")
+    named = _named_orchestrator_paths(todo_file, text)
+    if not named:
+        return [], None
+    blocked = [p for p in named if not lanes.is_handoff_protected(p)]
+    if blocked:
+        return [], (f"{todo_file} {SEC_SIGN}{section} names the orchestrator-only file {blocked[0]}; main takes it "
+                    "(todo/answers.md Q147)")
+    if not PROTECTED_HANDOFF_ENABLED:
+        return [], (f"{todo_file} {SEC_SIGN}{section} names the orchestrator-only file {named[0]}; main takes it "
+                    "(todo/answers.md Q147)")
+    if require_non_protected and not _section_has_non_protected_work(root, todo_file, text):
+        return [], (f"{todo_file} {SEC_SIGN}{section} names the orchestrator-only file {named[0]} and has no "
+                    "non-protected paths for a worker; main takes it (todo/answers.md Q147)")
+    return sorted(set(named)), None
+
+
+def _protected_row(root: Path, todo_file: str, section: int, *, text: str | None = None,
+                   require_non_protected: bool = True) -> str | None:
+    """Why no worker may hold the row, or None when a worker may claim it (either plain or via protected handoff)."""
+    _prot, why = _row_protected_paths(root, todo_file, section, text=text,
+                                      require_non_protected=require_non_protected)
+    return why
 
 
 def _worker_leasable(root: Path, key: tuple[str, int], *, text: str | None = None) -> bool:
-    """Whether a worker's lease could hold the row KEY: its section, as the primary checkout ROOT holds it now (or
-    immutable snapshot TEXT), names no orchestrator-only file."""
+    """Whether a worker's lease could hold the row KEY: plain row, or a protected row when the protected-edit handoff
+    path exists and the row has non-protected work to build."""
     return _protected_row(root, key[0], key[1], text=text) is None
 
 
@@ -2692,6 +2778,7 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                 ordered = [c for c in mine if is_affinity(c)] + [c for c in mine if not is_affinity(c)]
             chosen = None
             chosen_paths: list[str] = []
+            chosen_protected: list[str] = []
             skipped: list[dict] = []
             for cand in ordered:
                 tf, sec = cand["todo_file"], cand["section"]
@@ -2708,14 +2795,19 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                     skipped.append({"claim": key, "reason": f"landed at {str(gone['main_sha'])[:12]}, which this "
                                                             "checkout does not hold: fast-forward main"})
                     continue
-                protected = None if is_main else _protected_row(
-                    pin_root, tf, int(sec), text=cand.get("text") if args.lane == LANE5_NAME else None)
+                if is_main:
+                    c_protected: list[str] = []
+                    protected = None
+                else:
+                    c_protected, protected = _row_protected_paths(
+                        pin_root, tf, int(sec), text=cand.get("text") if args.lane == LANE5_NAME else None)
                 if protected:
                     skipped.append({"claim": key, "reason": protected})
                     continue
                 if explicit_paths is not None:
                     try:
-                        c_paths = _validate_paths([tf, *explicit_paths], allow_orchestrator=is_main)
+                        base_list = [*explicit_paths] if (not is_main and lanes.covers_orchestrator_only(tf)) else [tf, *explicit_paths]
+                        c_paths = _validate_paths(base_list, allow_orchestrator=is_main)
                     except BusError as exc:
                         skipped.append({"claim": key, "reason": str(exc)})
                         continue
@@ -2726,7 +2818,8 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                             continue
                 elif cand.get("paths"):
                     try:
-                        c_paths = _validate_paths([tf, *cand["paths"]], allow_orchestrator=is_main)
+                        base_list = [*cand["paths"]] if (not is_main and lanes.covers_orchestrator_only(tf)) else [tf, *cand["paths"]]
+                        c_paths = _validate_paths(base_list, allow_orchestrator=is_main)
                     except BusError as exc:
                         skipped.append({"claim": key, "reason": str(exc)})
                         continue
@@ -2750,8 +2843,11 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                         except (OSError, UnicodeDecodeError) as exc:     # no lease is inferred from a failed read
                             skipped.append({"claim": key, "reason": f"{tf} cannot be read to infer the lease: {exc}"})
                             continue
-                    c_paths, why = _infer_leased_paths(pin_root, tf, text, allow_orchestrator=is_main,
-                                                       lane_map=now_map)
+                    c_paths, why = _infer_leased_paths(
+                        pin_root, tf, text, allow_orchestrator=is_main,
+                        allow_protected_handoff=(not is_main and PROTECTED_HANDOFF_ENABLED),
+                        lane_map=now_map,
+                    )
                     if why:
                         skipped.append({"claim": key, "reason": why})
                         continue
@@ -2780,6 +2876,7 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                         continue
                 chosen = cand
                 chosen_paths = c_paths
+                chosen_protected = c_protected
                 break
 
             if chosen is None and pin_cfg.get("temporary"):
@@ -2815,6 +2912,7 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                 "base_sha": base_sha,
                 "head_sha": base_sha,
                 "leased_paths": chosen_paths,
+                "protected_paths": chosen_protected,
                 "state": "claimed",
                 "handoff_id": None,
                 "claimed_at": _now(),
@@ -2861,12 +2959,17 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
     todo_file = args.todo.strip()
     if not _todo_file_ok(todo_file):
         raise BusError(f"invalid --todo path {todo_file!r}")
-    if not is_main and lanes.covers_orchestrator_only(todo_file):
+    if not is_main and lanes.covers_orchestrator_only(todo_file) and not (
+            PROTECTED_HANDOFF_ENABLED and lanes.is_handoff_protected(todo_file)):
         raise BusError(f"path {todo_file!r} belongs exclusively to the orchestrator (main)")
     sec = int(args.section)
     key = f"{todo_file} {SEC_SIGN}{sec}"
-    explicit = (_validate_paths([todo_file, *args.paths.split(",")], allow_orchestrator=is_main)
-                if args.paths else None)
+    if args.paths:
+        raw_explicit = args.paths.split(",")
+        explicit_in = raw_explicit if (not is_main and lanes.covers_orchestrator_only(todo_file)) else [todo_file, *raw_explicit]
+        explicit = _validate_paths(explicit_in, allow_orchestrator=is_main)
+    else:
+        explicit = None
 
     _warm_primary_root(repo_root)                  # git runs here, never under the bus lock
     snap_root = _primary_root(repo_root)
@@ -2888,7 +2991,7 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
             snap_rows = None
             snap_corpus = None
 
-    def admit(claims_data: dict, handoffs_data: dict) -> tuple[list[str], dict, Path]:
+    def admit(claims_data: dict, handoffs_data: dict) -> tuple[list[str], list[str], dict, Path]:
         """The lease, decided inside each locked attempt from one current view (the primary checkout and its lane
         map now, whatever checkout runs this and however stale it is): a lane that went live, a map, focus plan or
         section that changed since an earlier read is what decides (todo/answers.md Q147)."""
@@ -2899,9 +3002,11 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
         _reap_stale_locked(now_map, claims_data, apply=True, handoffs_data=handoffs_data)
         cand = (_lane5_snapshot_cand(todo_file, sec, ready_cands, snap_corpus) if args.lane == LANE5_NAME
                 else {"todo_file": todo_file, "section": sec, "text": _infer_section_text(root, todo_file, sec)})
-        why = _retired_refusal(now_map, args.lane) or (
-            None if is_main else _protected_row(
-                root, todo_file, sec, text=cand.get("text") if args.lane == LANE5_NAME else None))
+        why = _retired_refusal(now_map, args.lane)
+        protected_paths: list[str] = []
+        if not why and not is_main:
+            protected_paths, why = _row_protected_paths(
+                root, todo_file, sec, text=cand.get("text") if args.lane == LANE5_NAME else None)
         if why:
             raise BusError(why)
         if explicit is not None:
@@ -2922,7 +3027,11 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
                     text = _section_text(root, todo_file, sec)
                 except (OSError, UnicodeDecodeError) as exc:      # no lease is inferred from a failed read
                     raise BusError(f"{todo_file} cannot be read to infer the lease: {exc}") from exc
-            paths, why = _infer_leased_paths(root, todo_file, text, allow_orchestrator=is_main, lane_map=now_map)
+            paths, why = _infer_leased_paths(
+                root, todo_file, text, allow_orchestrator=is_main,
+                allow_protected_handoff=(not is_main and PROTECTED_HANDOFF_ENABLED),
+                lane_map=now_map,
+            )
             if why:
                 raise BusError(why)
         why = _refuse_claude_routed(now_map, paths, is_main)
@@ -2932,7 +3041,7 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
                                      other_paths=other_paths, tracked_known=True, corpus=snap_corpus)
         if why:
             raise BusError(why)
-        return paths, now_map, root
+        return paths, protected_paths, now_map, root
 
     def attempt(prep: _WorkerPrep | None) -> int | None:
         with lanes.bus_lock():
@@ -2941,7 +3050,7 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
             claims_data = _load_claims()
             claims = claims_data["claims"]
             handoffs_data = _load_handoffs()
-            paths, cur_map, admit_root = admit(claims_data, handoffs_data)
+            paths, protected_paths, cur_map, admit_root = admit(claims_data, handoffs_data)
             cur_cfg = _check_lane(cur_map, args.lane)
             why = _admission_refusal(cur_map, handoffs_data) if cur_cfg.get("helper") else None
             if why:
@@ -2996,6 +3105,7 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
                 "base_sha": base_sha,
                 "head_sha": base_sha,
                 "leased_paths": paths,
+                "protected_paths": protected_paths,
                 "state": "claimed",
                 "handoff_id": None,
                 "claimed_at": _now(),
@@ -3188,9 +3298,12 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
     todo_file = args.todo.strip()
     if not _todo_file_ok(todo_file):
         raise BusError(f"invalid --todo path {todo_file!r}")
-    if lanes.covers_orchestrator_only(todo_file):
+    if lanes.covers_orchestrator_only(todo_file) and not (
+            PROTECTED_HANDOFF_ENABLED and lanes.is_handoff_protected(todo_file)):
         raise BusError(f"path {todo_file!r} belongs exclusively to the orchestrator (main)")
-    base_paths = _validate_paths([todo_file, *args.paths.split(",")])
+    raw_assign_paths = args.paths.split(",")
+    assign_in = raw_assign_paths if lanes.covers_orchestrator_only(todo_file) else [todo_file, *raw_assign_paths]
+    base_paths = _validate_paths(assign_in)
     sec = int(args.section)
     key = f"{todo_file} {SEC_SIGN}{sec}"
     _warm_primary_root(repo_root)                  # git runs here, never under the bus lock
@@ -3213,7 +3326,7 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
             snap_rows = None
             snap_corpus = None
 
-    def lane_refusal(claims_data: dict, handoffs_data: dict) -> tuple[str | None, dict, list[str], Path]:
+    def lane_refusal(claims_data: dict, handoffs_data: dict) -> tuple[str | None, dict, list[str], list[str], Path]:
         # Read again inside each locked attempt, from one current view: a lane that went live, or a map or focus
         # plan that changed, after an earlier read is what decides.
         root, now_map, live, rows = _admission_view(
@@ -3226,17 +3339,19 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
         eff_paths = base_paths
         if args.lane == LANE5_NAME:
             if tracked is None:
-                return f"{args.lane} is a helper lane and a track plan in todo/*-plan.md cannot be read", now_map, base_paths, root
+                return f"{args.lane} is a helper lane and a track plan in todo/*-plan.md cannot be read", now_map, base_paths, [], root
             eff_paths, why_merge = _merge_lane5_inferred_paths(root, now_map, cand, base_paths, corpus=snap_corpus)
             if why_merge:
-                return why_merge, now_map, base_paths, root
+                return why_merge, now_map, base_paths, [], root
         other_paths = _other_reserved_paths(now_map, claims_data, args.lane)
+        protected_paths, why_prot = _row_protected_paths(
+            root, todo_file, sec, text=cand.get("text") if args.lane == LANE5_NAME else None)
         return (_retired_refusal(now_map, args.lane)
-                or _protected_row(root, todo_file, sec, text=cand.get("text") if args.lane == LANE5_NAME else None)
+                or why_prot
                 or _refuse_claude_routed(now_map, eff_paths, False)   # the map as it is now, not at the command's start
                 or _helper_refusal(now_map, args.lane, cand, live, root, rows,
                                    tracked=tracked, ready_cands=ready_cands, claims=claims_data["claims"],
-                                   other_paths=other_paths, tracked_known=True, corpus=snap_corpus)), now_map, eff_paths, root
+                                   other_paths=other_paths, tracked_known=True, corpus=snap_corpus)), now_map, eff_paths, protected_paths, root
 
     def attempt(prep: _WorkerPrep | None) -> int | None:
         with lanes.bus_lock():
@@ -3244,7 +3359,7 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
             claims_data = _load_claims()
             claims = claims_data["claims"]
             handoffs_data = _load_handoffs()
-            why, cur_map, paths, admit_root = lane_refusal(claims_data, handoffs_data)
+            why, cur_map, paths, protected_paths, admit_root = lane_refusal(claims_data, handoffs_data)
             cur_cfg = None if why else _check_lane(cur_map, args.lane)
             if why:
                 raise BusError(why)
@@ -3295,6 +3410,7 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
                 "base_sha": base_sha,
                 "head_sha": base_sha,
                 "leased_paths": paths,
+                "protected_paths": protected_paths,
                 "state": "assigned",
                 "handoff_id": None,
                 "claimed_at": _now(),
@@ -3678,6 +3794,451 @@ def _validate_astra_receipts(
     return [plan_id], lines, True, section_jobs.result(), stops
 
 
+def _protected_edit_paths(handoff: dict) -> list[str]:
+    """Canonical protected paths carried as edit requests on HANDOFF."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in (handoff.get("protected_edits") or []):
+        if isinstance(item, dict) and isinstance(item.get("path"), str) and item["path"] not in seen:
+            seen.add(item["path"])
+            out.append(item["path"])
+    return out
+
+
+def _read_nofollow_file(tree_root: Path, rel_path: str) -> bytes | None:
+    """Read REL_PATH under TREE_ROOT refusing any symlink along every path component; None when absent."""
+    parts = [p for p in rel_path.split("/") if p]
+    if not parts or any(p in (".", "..") for p in parts):
+        raise BusError(f"invalid protected path {rel_path!r}")
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    cur_fd = os.open(str(tree_root), dir_flags)
+    try:
+        for seg in parts[:-1]:
+            try:
+                nxt = os.open(seg, dir_flags, dir_fd=cur_fd)
+            except FileNotFoundError:
+                return None
+            except OSError as exc:
+                raise BusError(f"protected path {rel_path!r} crosses non-directory or symlink ({exc})") from exc
+            os.close(cur_fd)
+            cur_fd = nxt
+        file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        try:
+            ffd = os.open(parts[-1], file_flags, dir_fd=cur_fd)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise BusError(f"protected path {rel_path!r} cannot be opened safely ({exc})") from exc
+        try:
+            st = os.fstat(ffd)
+            if not stat.S_ISREG(st.st_mode):
+                raise BusError(f"protected path {rel_path!r} is not a regular file")
+            if st.st_size > PROTECTED_EDIT_MAX_BYTES:
+                raise BusError(f"protected path {rel_path!r} exceeds size cap ({st.st_size} bytes)")
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                buf = os.read(ffd, 65536)
+                if not buf:
+                    break
+                total += len(buf)
+                if total > PROTECTED_EDIT_MAX_BYTES:
+                    raise BusError(f"protected path {rel_path!r} exceeds size cap")
+                chunks.append(buf)
+            return b"".join(chunks)
+        finally:
+            os.close(ffd)
+    finally:
+        os.close(cur_fd)
+
+
+def _write_nofollow_file(tree_root: Path, rel_path: str, payload: bytes) -> None:
+    """Atomically write PAYLOAD to REL_PATH under TREE_ROOT, refusing symlinks on every component."""
+    parts = [p for p in rel_path.split("/") if p]
+    if not parts or any(p in (".", "..") for p in parts):
+        raise BusError(f"invalid protected path {rel_path!r}")
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    cur_fd = os.open(str(tree_root), dir_flags)
+    try:
+        for seg in parts[:-1]:
+            try:
+                nxt = os.open(seg, dir_flags, dir_fd=cur_fd)
+            except FileNotFoundError:
+                os.mkdir(seg, 0o755, dir_fd=cur_fd)
+                nxt = os.open(seg, dir_flags, dir_fd=cur_fd)
+            except OSError as exc:
+                raise BusError(f"protected path {rel_path!r} crosses non-directory or symlink ({exc})") from exc
+            os.close(cur_fd)
+            cur_fd = nxt
+        try:
+            st = os.lstat(parts[-1], dir_fd=cur_fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise BusError(f"protected path {rel_path!r} is not a regular file")
+        except FileNotFoundError:
+            pass
+        tmp_name = f".{parts[-1]}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+        tfd = os.open(tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644, dir_fd=cur_fd)
+        try:
+            view = memoryview(payload)
+            written_n = 0
+            while written_n < len(view):
+                written_n += os.write(tfd, view[written_n:])
+            os.fsync(tfd)
+        except BaseException:
+            os.close(tfd)
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_name, dir_fd=cur_fd)
+            raise
+        os.close(tfd)
+        try:
+            os.replace(tmp_name, parts[-1], src_dir_fd=cur_fd, dst_dir_fd=cur_fd)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_name, dir_fd=cur_fd)
+            raise
+    finally:
+        os.close(cur_fd)
+
+
+def _worker_auto_protected_path(git_tree: Path) -> Path | None:
+    gdir_r = subprocess.run(["git", "-C", str(git_tree), "rev-parse", "--git-dir"],
+                            capture_output=True, text=True, timeout=_git_timeout())
+    if gdir_r.returncode != 0 or not gdir_r.stdout.strip():
+        return None
+    gdir = Path(gdir_r.stdout.strip())
+    if not gdir.is_absolute():
+        gdir = (git_tree / gdir).resolve()
+    return gdir / "protected-edits.json"
+
+
+def _protected_blobs_dir() -> Path:
+    d = lanes.bus_dir() / "protected-blobs"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _store_protected_blob(payload: bytes) -> str:
+    """Persist immutable protected-edit payload by SHA-256 digest outside handoffs.json."""
+    digest = hashlib.sha256(payload).hexdigest()
+    blob_path = _protected_blobs_dir() / f"{digest}.blob"
+    if not blob_path.exists():
+        tmp = blob_path.with_name(f".{digest}.{os.getpid()}.tmp")
+        try:
+            with open(tmp, "wb") as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, blob_path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+    return digest
+
+
+def _load_protected_edit_payload(entry: dict) -> bytes:
+    """Resolve payload bytes for a handoff protected-edit entry (supports both blob-ref and legacy inline entries)."""
+    inline = entry.get("content")
+    if isinstance(inline, str):
+        if "\x00" in inline:
+            raise BusError(f"protected edit for {entry.get('path')!r} contains NUL byte")
+        payload = inline.encode("utf-8")
+        if len(payload) > PROTECTED_EDIT_MAX_BYTES:
+            raise BusError(f"protected edit for {entry.get('path')!r} exceeds size cap")
+        return payload
+    digest = str(entry.get("target_sha256") or "").strip()
+    if not _SHA256_RE.fullmatch(digest):
+        raise BusError(f"protected edit for {entry.get('path')!r} is missing valid target_sha256")
+    blob_path = _protected_blobs_dir() / f"{digest}.blob"
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(str(blob_path), flags)
+    except OSError as exc:
+        raise BusError(f"protected-edit blob {digest[:12]} for {entry.get('path')!r} is unreadable: {exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise BusError(f"protected-edit blob {digest[:12]} is not a regular file")
+        if st.st_size > PROTECTED_EDIT_MAX_BYTES:
+            raise BusError(f"protected-edit blob {digest[:12]} exceeds size cap")
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            payload = fh.read(PROTECTED_EDIT_MAX_BYTES + 1)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if len(payload) > PROTECTED_EDIT_MAX_BYTES or b"\x00" in payload:
+        raise BusError(f"protected-edit blob {digest[:12]} is invalid or oversized")
+    if hashlib.sha256(payload).hexdigest() != digest:
+        raise BusError(f"protected-edit blob {digest[:12]} failed SHA-256 verification")
+    return payload
+
+
+def _git_read_blobs_by_oid(repo_root: Path, oids: list[str]) -> dict[str, bytes]:
+    """Read a set of Git blob OIDs in a single `git cat-file --batch` invocation."""
+    unique = list(dict.fromkeys(o for o in oids if o))
+    if not unique:
+        return {}
+    stdin_data = ("\n".join(unique) + "\n").encode("ascii")
+    raw = _git_bytes(repo_root, "cat-file", "--batch", input=stdin_data)
+    out: dict[str, bytes] = {}
+    pos = 0
+    for expected in unique:
+        nl = raw.find(b"\n", pos)
+        if nl < 0:
+            raise ReadError(f"git cat-file --batch truncated header for {expected[:12]}")
+        header = raw[pos:nl].decode("ascii", errors="replace").split()
+        pos = nl + 1
+        if len(header) >= 2 and header[1] == "missing":
+            raise ReadError(f"git blob {expected[:12]} is missing")
+        if len(header) < 3 or header[1] != "blob":
+            raise ReadError(f"git object {expected[:12]} is not a blob ({' '.join(header)})")
+        size = int(header[2])
+        end = pos + size
+        if end > len(raw):
+            raise ReadError(f"git cat-file --batch truncated body for {expected[:12]}")
+        out[expected] = raw[pos:end]
+        pos = end + 1  # skip trailing LF
+    return out
+
+
+def _clear_worker_auto_protected(git_tree: Path, claim_id: str | None = None) -> None:
+    """Retire pending auto-generated protected-edits.json entries belonging to CLAIM_ID (or all if claim_id is None)."""
+    if not git_tree.exists():
+        return
+    auto_path = _worker_auto_protected_path(git_tree)
+    if auto_path is None:
+        return
+    with contextlib.suppress(OSError, ValueError, TimeoutError):
+        lanes.clear_protected_edits(auto_path, claim_id, timeout_s=2.0)
+
+
+def _read_bounded_text_nofollow(fpath: Path, max_bytes: int, label: str) -> str:
+    """Descriptor-first bounded UTF-8 reader using O_NOFOLLOW|O_NONBLOCK so FIFOs/symlinks never block or bypass caps."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(str(fpath), flags)
+    except OSError as exc:
+        raise BusError(f"{label} {fpath} does not exist or is not a readable regular file: {exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise BusError(f"{label} {fpath} is not a regular file")
+        if st.st_size > max_bytes:
+            raise BusError(f"{label} {fpath} exceeds size cap")
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            raw = fh.read(max_bytes + 1)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if len(raw) > max_bytes:
+        raise BusError(f"{label} {fpath} exceeds size cap")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise BusError(f"{label} {fpath} is not valid UTF-8: {exc}") from exc
+
+
+def _validate_protected_edits(git_tree: Path, base_sha: str, allowed_protected: list[str],
+                              raw_arg: str, *, claim_id: str = "", head_sha: str = "",
+                              diff_names: list[str] | None = None) -> list[dict]:
+    """Parse and validate worker-requested protected edits against HANDOFF_PROTECTED_PATHS, CLAIM.protected_paths,
+    claim identity, BASE_SHA blob digests, and combined import ledger consistency.
+    Combines claim-bound automatic requests from <git-dir>/protected-edits.json with explicit --protected-edits."""
+    explicit_items: list[dict] = []
+    raw_text = (raw_arg or "").strip()
+    if raw_text:
+        if raw_text.startswith("@"):
+            raw_text = _read_bounded_text_nofollow(Path(raw_text[1:]), PROTECTED_EDITS_TOTAL_MAX_BYTES, "--protected-edits file")
+        elif not raw_text.startswith("["):
+            fpath = Path(raw_text)
+            if fpath.exists() or fpath.is_symlink():
+                raw_text = _read_bounded_text_nofollow(fpath, PROTECTED_EDITS_TOTAL_MAX_BYTES, "--protected-edits file")
+        try:
+            loaded = json.loads(raw_text)
+        except json.JSONDecodeError as exc:
+            raise BusError(f"invalid --protected-edits JSON: {exc}") from exc
+        if not isinstance(loaded, list):
+            raise BusError("--protected-edits must be a JSON list of edit objects")
+        explicit_items = loaded
+
+    auto_items: list[dict] = []
+    auto_path = _worker_auto_protected_path(git_tree)
+    if auto_path is not None and auto_path.exists():
+        if auto_path.is_symlink() or not auto_path.is_file():
+            raise BusError(f"{auto_path} is not a regular file")
+        if auto_path.stat().st_size > PROTECTED_EDITS_TOTAL_MAX_BYTES:
+            raise BusError(f"{auto_path} exceeds protected-edits size cap")
+        try:
+            auto_loaded = lanes.read_protected_edits(auto_path)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            raise BusError(f"unreadable or malformed {auto_path}: {exc}") from exc
+        # Bind automatic requests to claim_id (not base_sha so rebases across unrelated main commits preserve them;
+        # conflicting rebases are explicitly rejected below by the base_sha256 check against base_sha).
+        if claim_id:
+            auto_items = [e for e in auto_loaded if not e.get("claim_id") or e.get("claim_id") == claim_id]
+        else:
+            auto_items = auto_loaded
+
+    # Combine explicit and claim-bound automatic requests by path, rejecting conflicting duplicates.
+    # An empty explicit list simply contributes zero additional entries (never suppresses automatic requests).
+    merged_by_path: dict[str, dict] = {}
+    items: list[dict] = []
+    for src_label, src_list in (("auto", auto_items), ("explicit", explicit_items)):
+        for idx, item in enumerate(src_list):
+            if not isinstance(item, dict):
+                raise BusError(f"--protected-edits[{idx}] ({src_label}) must be a JSON object")
+            path = str(item.get("path") or "").strip()
+            if path and path in merged_by_path:
+                prev = merged_by_path[path]
+                if (prev.get("content") != item.get("content")
+                        or prev.get("base_sha256") != item.get("base_sha256")):
+                    raise BusError(
+                        f"conflicting duplicate protected edit for {path!r} between automatic and explicit requests"
+                    )
+                continue
+            if path:
+                merged_by_path[path] = item
+            items.append(item)
+
+    allowed = set(allowed_protected)
+    seen: set[str] = set()
+    total_bytes = 0
+    out: list[dict] = []
+    base_blobs: dict[str, bytes | None] = {}
+    req_contents: dict[str, str] = {}
+    parsed_items: list[tuple[int, str, str, str, bytes]] = []
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise BusError(f"--protected-edits[{idx}] must be a JSON object")
+        if claim_id and item.get("claim_id") and item.get("claim_id") != claim_id:
+            raise BusError(f"--protected-edits[{idx}] belongs to claim {item.get('claim_id')!r}, not {claim_id!r}")
+        path = str(item.get("path") or "").strip()
+        if not path or not lanes._canonical(path):
+            raise BusError(f"--protected-edits[{idx}] has invalid path {path!r}")
+        if not lanes.is_handoff_protected(path):
+            raise BusError(f"--protected-edits path {path!r} is not a handoff-requestable protected file")
+        if path not in allowed:
+            raise BusError(f"--protected-edits path {path!r} is not authorized by claim protected_paths {sorted(allowed)}")
+        if path in seen:
+            raise BusError(f"--protected-edits lists duplicate path {path!r}")
+        seen.add(path)
+        base_sha256 = str(item.get("base_sha256") or "").strip()
+        if base_sha256 != "<absent>" and not _SHA256_RE.fullmatch(base_sha256):
+            raise BusError(f"--protected-edits[{idx}] for {path!r} needs a 64-hex base_sha256 or '<absent>'")
+        content = item.get("content")
+        if not isinstance(content, str) or "\x00" in content:
+            raise BusError(f"--protected-edits[{idx}] for {path!r} must carry UTF-8 text content without NUL bytes")
+        payload = content.encode("utf-8")
+        if len(payload) > PROTECTED_EDIT_MAX_BYTES:
+            raise BusError(f"--protected-edits[{idx}] for {path!r} exceeds {PROTECTED_EDIT_MAX_BYTES} bytes")
+        total_bytes += len(payload)
+        if total_bytes > PROTECTED_EDITS_TOTAL_MAX_BYTES:
+            raise BusError(f"--protected-edits total payload exceeds {PROTECTED_EDITS_TOTAL_MAX_BYTES} bytes")
+        parsed_items.append((idx, path, base_sha256, content, payload))
+    # Batch-read all requested base blobs (plus todo/imports.json if authorized) in one ls-tree + cat-file --batch.
+    batch_paths = list(dict.fromkeys([p for _, p, _, _, _ in parsed_items] + (
+        [_IMPORTS_LEDGER_PATH] if (head_sha and _IMPORTS_LEDGER_PATH in allowed) else []
+    )))
+    if batch_paths:
+        b_entries = _tree_entries(git_tree, base_sha, batch_paths)
+        b_oids = [b_entries[p][1] for p in batch_paths if b_entries[p][1]]
+        b_data = _git_read_blobs_by_oid(git_tree, b_oids)
+        for p in batch_paths:
+            oid = b_entries[p][1]
+            base_blobs[p] = b_data[oid] if oid else None
+    for idx, path, base_sha256, content, payload in parsed_items:
+        base_blob = base_blobs.get(path)
+        actual_base = "<absent>" if base_blob is None else hashlib.sha256(base_blob).hexdigest()
+        if base_sha256 != actual_base:
+            raise BusError(
+                f"--protected-edits[{idx}] for {path!r} base_sha256 {base_sha256[:12]} does not match "
+                f"{base_sha[:12]} ({actual_base[:12]})"
+            )
+        target_sha256 = _store_protected_blob(payload)
+        req_contents[path] = content
+        out.append({
+            "path": path,
+            "base_sha256": base_sha256,
+            "target_sha256": target_sha256,
+            "size": len(payload),
+        })
+    # Verify combined worker tree + protected_edits consistency for todo/imports.json:
+    # if the worker touched any imported source's path, bind each touched source to its authoritative original path.
+    if head_sha and _IMPORTS_LEDGER_PATH in allowed:
+        base_ledger_bytes = (base_blobs[_IMPORTS_LEDGER_PATH] if _IMPORTS_LEDGER_PATH in base_blobs
+                             else _git_blob(git_tree, base_sha, _IMPORTS_LEDGER_PATH))
+        if base_ledger_bytes is not None:
+            try:
+                base_ledger = json.loads(base_ledger_bytes.decode("utf-8"))
+            except Exception:
+                base_ledger = {}
+            req_content = req_contents.get(_IMPORTS_LEDGER_PATH)
+            sources = (base_ledger.get("sources") or {}) if isinstance(base_ledger, dict) else {}
+            if diff_names is None:
+                diff_names = [
+                    p.decode("utf-8", errors="surrogateescape")
+                    for p in _git_bytes(git_tree, "diff", "--no-renames", "--name-only", "-z",
+                                        f"{base_sha}..{head_sha}").split(b"\0")
+                    if p
+                ]
+            # Build all directory prefixes of changed paths once so matching against all sources is O(changed * depth).
+            changed_set = set(diff_names)
+            changed_prefixes: set[str] = set()
+            for p in diff_names:
+                parts = p.split("/")
+                for i in range(1, len(parts)):
+                    changed_prefixes.add("/".join(parts[:i]))
+            touched_sources = [
+                (sname, src) for sname, src in sources.items()
+                if isinstance(src, dict) and isinstance(src.get("path"), str)
+                and (src["path"].rstrip("/") in changed_set or src["path"].rstrip("/") in changed_prefixes)
+            ]
+            if touched_sources and req_content is None:
+                raise BusError(
+                    f"handoff changes imported copy {[s[0] for s in touched_sources]} without a matching "
+                    f"protected edit for {_IMPORTS_LEDGER_PATH}"
+                )
+            if req_content is not None:
+                try:
+                    req_ledger = json.loads(req_content)
+                except json.JSONDecodeError as exc:
+                    raise BusError(f"protected edit for {_IMPORTS_LEDGER_PATH} is not valid JSON: {exc}") from exc
+                if not isinstance(req_ledger, dict) or not isinstance(req_ledger.get("sources"), dict):
+                    raise BusError(f"protected edit for {_IMPORTS_LEDGER_PATH} must be a valid imports ledger object")
+                req_sources = req_ledger["sources"]
+                orig_paths = [str(bsrc.get("path") or "").rstrip("/") for _sname, bsrc in touched_sources if bsrc.get("path")]
+                tree_oids: dict[str, str] = {}
+                if orig_paths:
+                    ls_raw = _git_bytes(git_tree, "ls-tree", "-z", head_sha, "--", *orig_paths)
+                    for entry_raw in ls_raw.split(b"\0"):
+                        if not entry_raw:
+                            continue
+                        meta, _, pbytes = entry_raw.partition(b"\t")
+                        parts = meta.decode("ascii", errors="replace").split()
+                        if len(parts) >= 3:
+                            tree_oids[pbytes.decode("utf-8", errors="surrogateescape").rstrip("/")] = parts[2]
+                for sname, bsrc in touched_sources:
+                    rsrc = req_sources.get(sname)
+                    if not isinstance(rsrc, dict):
+                        raise BusError(f"protected edit for {_IMPORTS_LEDGER_PATH} drops source {sname!r}")
+                    orig_path = str(bsrc.get("path") or "")
+                    req_path = str(rsrc.get("path") or "")
+                    if req_path != orig_path:
+                        raise BusError(
+                            f"protected edit for {_IMPORTS_LEDGER_PATH} redirects source {sname!r} path from "
+                            f"{orig_path!r} to {req_path!r}; path migrations require an explicit main operation"
+                        )
+                    expected_tree = (rsrc.get("open") or {}).get("tree") if isinstance(rsrc.get("open"), dict) else rsrc.get("tree")
+                    actual_tree = tree_oids.get(orig_path.rstrip("/"))
+                    if not expected_tree or actual_tree != expected_tree:
+                        raise BusError(
+                            f"protected edit for {_IMPORTS_LEDGER_PATH} pins {sname!r} tree {str(expected_tree)[:12]}, "
+                            f"which does not match worker commit {head_sha[:12]} tree {str(actual_tree)[:12]}"
+                        )
+    return out
+
+
 def cmd_handoff(args: argparse.Namespace, repo_root: Path) -> int:
     held: list = []
     try:
@@ -3772,6 +4333,12 @@ def _handoff(args: argparse.Namespace, repo_root: Path, held: list) -> int:
         _check_paths_allowed(ct_raw, f"commit {commit_sha[:12]}")
     diff_raw = _git_bytes(git_tree, "diff", "--no-renames", "--name-only", "-z", f"{base_sha}..{head_sha}")
     _check_paths_allowed(diff_raw, "range diff")
+    diff_names = [p.decode("utf-8", errors="surrogateescape") for p in diff_raw.split(b"\0") if p]
+    claim_protected = list(claim_snapshot.get("protected_paths") or [])
+    protected_edits = _validate_protected_edits(
+        git_tree, base_sha, claim_protected, getattr(args, "protected_edits", "") or "",
+        claim_id=str(claim_snapshot.get("claim_id") or ""), head_sha=head_sha, diff_names=diff_names,
+    )
     # The section's review lock (the dispatcher's, shared by every worktree through git-common-dir) is held from
     # choosing the chain until the handoff is recorded, so a pass still running cannot publish a newer verdict
     # behind the chain this handoff freezes.
@@ -3797,6 +4364,8 @@ def _handoff(args: argparse.Namespace, repo_root: Path, held: list) -> int:
             raise BusError(f"claim {key} changed during handoff validation")
         if claim.get("claim_id") != claim_snapshot.get("claim_id") or list(claim.get("leased_paths") or []) != leased:
             raise BusError(f"claim {key} lease changed during handoff validation")
+        if list(claim.get("protected_paths") or []) != claim_protected:
+            raise BusError(f"claim {key} protected_paths changed during handoff validation")
         handoffs_data = _load_handoffs()
         prior = handoffs_data["handoffs"].get(str(claim.get("handoff_id") or ""))
         if prior is not None:
@@ -3862,6 +4431,8 @@ def _handoff(args: argparse.Namespace, repo_root: Path, held: list) -> int:
             "todo_file": claim["todo_file"],
             "section": claim["section"],
             "leased_paths": leased,
+            "protected_paths": claim_protected,
+            "protected_edits": protected_edits,
             "summary": args.summary,
             "astra_receipts": receipts,
             "receipt_lines": receipt_lines,
@@ -3880,6 +4451,9 @@ def _handoff(args: argparse.Namespace, repo_root: Path, held: list) -> int:
             "artifact_path": None,
             "ready_notified_at": None,               # set once main's inbox has the handoff event
         }
+        if claim_protected or protected_edits:
+            handoff["route"] = "main"
+            handoff["defer_reason"] = "protected-edits"
         handoffs_data["handoffs"][hid] = handoff
         claim["state"] = "ready"
         claim["head_sha"] = head_sha
@@ -4151,16 +4725,19 @@ def _main_tip(repo_root: Path, lane_map: dict, main_ref: str | None = None) -> t
 
 
 def _archive_attempt(handoff: dict, reason: str) -> bool:
-    """Move the handoff's current attempt (id, checkout, base, picks) into `attempts` and clear its range;
-    False when there was none to move."""
+    """Move the handoff's current attempt (id, checkout, base, picks, protected-apply state) into `attempts` and
+    clear its range; False when there was none to move."""
     shas = [str(x) for x in (handoff.get("integrated_shas") or []) if x]
-    if not (handoff.get("attempt") or shas or handoff.get("pre_integration_main_sha")):
+    if not (handoff.get("attempt") or shas or handoff.get("pre_integration_main_sha")
+            or handoff.get("protected_apply_intent") or handoff.get("protected_applied_at")):
         return False
     handoff.setdefault("attempts", []).append({
         "attempt": handoff.get("attempt"),
         "tree": handoff.get("attempt_tree") or "",
         "base": handoff.get("pre_integration_main_sha"),
         "integrated_shas": shas,
+        "protected_commit": handoff.get("protected_commit"),
+        "protected_applied_paths": list(handoff.get("protected_applied_paths") or []),
         "archived_at": _now(),
         "reason": reason,
     })
@@ -4168,7 +4745,826 @@ def _archive_attempt(handoff: dict, reason: str) -> bool:
     handoff["attempt_tree"] = ""
     handoff["integrated_shas"] = []
     handoff["pre_integration_main_sha"] = None
+    handoff.pop("protected_apply_intent", None)
+    handoff.pop("protected_applied_at", None)
+    handoff.pop("protected_applied_attempt", None)
+    handoff.pop("protected_applied_paths", None)
+    handoff.pop("protected_commit", None)
+    handoff.pop("protected_noop", None)
     return True
+
+
+def _protected_commits_of(handoff: dict) -> list[str]:
+    """Return any protected-edit commit SHAs recorded on a handoff (published or prepared before crash)."""
+    out: list[str] = []
+    pc = str(handoff.get("protected_commit") or "").strip()
+    if pc:
+        out.append(pc)
+    intent = handoff.get("protected_apply_intent")
+    if isinstance(intent, dict):
+        prep = str(intent.get("prepared_commit") or "").strip()
+        if prep and prep not in out:
+            out.append(prep)
+    return out
+
+
+@contextlib.contextmanager
+def _primary_ledger_tx_lock(repo_root: Path, git_paths: list[str], timeout_s: float = 15.0):
+    """Acquire primary's imports-ledger.lock around publication/reconcile when todo/imports.json is included."""
+    if _IMPORTS_LEDGER_PATH not in git_paths:
+        yield
+        return
+    dirs = lanes._git_dirs(repo_root)
+    if dirs is None:
+        raise BusError("cannot resolve primary git directory for imports-ledger.lock")
+    lock_path = dirs[0] / "imports-ledger.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        lanes.acquire_flock(fd, timeout_s=timeout_s)
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+@contextlib.contextmanager
+def _protected_apply_lock(handoff_id: str, timeout_s: float = 30.0):
+    """Per-handoff lock serializing concurrent integrate-apply-protected callers without holding bus_lock."""
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", str(handoff_id))
+    lock_path = lanes.bus_dir() / f"protected-apply-{safe}.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        lanes.acquire_flock(fd, timeout_s=timeout_s)
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def cmd_integrate_apply_protected(args: argparse.Namespace, repo_root: Path) -> int:
+    """Apply a handoff's requested edits to HANDOFF_PROTECTED_PATHS on main only.
+    Serialized per handoff via _protected_apply_lock so concurrent callers never clobber intent or receipts."""
+    with _protected_apply_lock(str(args.handoff_id)):
+        return _cmd_integrate_apply_protected_locked(args, repo_root)
+
+
+def _cmd_integrate_apply_protected_locked(args: argparse.Namespace, repo_root: Path) -> int:
+    lane_map = _load_map(repo_root)
+    _assert_orchestrator_caller(repo_root, lane_map)
+    attempt = getattr(args, "attempt", None)
+    tree = getattr(args, "tree", None)
+    wt: Path | None = None
+    if tree:
+        if not attempt:
+            raise BusError("integrate-apply-protected --tree needs --attempt")
+        wt = _candidate_tree(repo_root, tree)
+
+    main_branch = lane_map["lanes"][lanes.MAIN].get("branch", "main")
+    main_ref = f"refs/heads/{main_branch}"
+    if wt is None:
+        if repo_root.resolve() != _primary_root(repo_root).resolve():
+            raise BusError("integrate-apply-protected without --tree must run in the primary main checkout")
+        try:
+            head_sym = _git_output(repo_root, "symbolic-ref", "-q", "HEAD")
+        except BusError:
+            head_sym = ""
+        if head_sym != main_ref:
+            raise BusError(
+                f"main checkout HEAD is {head_sym or 'detached'}, not {main_ref}; refusing direct protected apply"
+            )
+
+    with lanes.bus_lock():
+        handoffs_data = _load_handoffs()
+        handoff = handoffs_data["handoffs"].get(args.handoff_id)
+        if not handoff:
+            raise BusError(f"unknown handoff {args.handoff_id!r}")
+        _refuse_pending_requeue(handoff, args.handoff_id)
+        _refuse_archived(handoff, args.handoff_id, attempt)
+        if handoff.get("state") != "integrating":
+            raise BusError(f"handoff {args.handoff_id} is {handoff.get('state')!r}, not 'integrating'")
+        _bind_attempt(handoff, args.handoff_id, attempt, wt)
+        handoff_snapshot = dict(handoff)
+
+    edits = list(handoff_snapshot.get("protected_edits") or [])
+    if not edits:
+        print(json.dumps({"status": "noop", "handoff_id": args.handoff_id, "paths": []}))
+        return 0
+    allowed = set(handoff_snapshot.get("protected_paths") or [])
+    attempt_key = str(handoff_snapshot.get("attempt") or "runner")
+    prior_intent = handoff_snapshot.get("protected_apply_intent")
+    resuming = isinstance(prior_intent, dict) and prior_intent.get("attempt") == attempt_key
+
+    # Validate every edit schema and authorization before touching any file.
+    validated: list[tuple[str, str, str, bytes]] = []
+    seen: set[str] = set()
+    total_bytes = 0
+    for idx, item in enumerate(edits):
+        if not isinstance(item, dict):
+            raise BusError(f"handoff {args.handoff_id} protected_edits[{idx}] is malformed")
+        path = str(item.get("path") or "").strip()
+        if not path or not lanes._canonical(path) or not lanes.is_handoff_protected(path):
+            raise BusError(f"handoff {args.handoff_id} protected path {path!r} is not allowed")
+        if path not in allowed:
+            raise BusError(f"handoff {args.handoff_id} protected path {path!r} is outside handoff protected_paths")
+        if path in seen:
+            raise BusError(f"handoff {args.handoff_id} has duplicate protected path {path!r}")
+        seen.add(path)
+        base_sha256 = str(item.get("base_sha256") or "").strip()
+        if base_sha256 != "<absent>" and not _SHA256_RE.fullmatch(base_sha256):
+            raise BusError(f"handoff {args.handoff_id} invalid base_sha256 for {path!r}")
+        payload = _load_protected_edit_payload(item)
+        total_bytes += len(payload)
+        if total_bytes > PROTECTED_EDITS_TOTAL_MAX_BYTES:
+            raise BusError(f"handoff {args.handoff_id} total protected edits exceed size cap")
+        target_sha256 = hashlib.sha256(payload).hexdigest()
+        if item.get("target_sha256") and item.get("target_sha256") != target_sha256:
+            raise BusError(f"handoff {args.handoff_id} target_sha256 mismatch for {path!r}")
+        validated.append((path, base_sha256, target_sha256, payload))
+
+    def _validate_tree_targets(target_root: Path) -> None:
+        for path, base_sha256, target_sha256, _payload in validated:
+            cur_bytes = _read_nofollow_file(target_root, path)
+            cur_sha = "<absent>" if cur_bytes is None else hashlib.sha256(cur_bytes).hexdigest()
+            if cur_sha == base_sha256:
+                continue
+            if resuming and cur_sha == target_sha256:
+                continue
+            raise BusError(
+                f"protected file {path!r} changed on integration base (expected {base_sha256[:12]}, got {cur_sha[:12]})"
+            )
+
+    def _targets_match_commit(git_root: Path, rev: str) -> bool:
+        paths = [p for p, _, _, _ in validated]
+        entries = _tree_entries(git_root, rev, paths)
+        for p in paths:
+            if entries[p][0] != "100644" or not entries[p][1]:
+                return False
+        blobs = _git_read_blobs_by_oid(git_root, [entries[p][1] for p in paths])
+        for path, _base, target_sha256, _payload in validated:
+            if hashlib.sha256(blobs[entries[path][1]]).hexdigest() != target_sha256:
+                return False
+        return True
+
+    def _targets_survive_at(git_root: Path, rev: str, worker_base_rev: str) -> bool:
+        paths = [p for p, _, _, _ in validated]
+        entries = _tree_entries(git_root, rev, paths)
+        for p in paths:
+            if entries[p][0] != "100644" or not entries[p][1]:
+                return False
+        cur_blobs = _git_read_blobs_by_oid(git_root, [entries[p][1] for p in paths])
+        need_base = []
+        for path, base_sha256, target_sha256, _payload in validated:
+            cur_bytes = cur_blobs[entries[path][1]]
+            if hashlib.sha256(cur_bytes).hexdigest() != target_sha256 and base_sha256 != "<absent>":
+                need_base.append(path)
+        base_blobs: dict[str, bytes] = {}
+        if need_base:
+            b_entries = _tree_entries(git_root, worker_base_rev, need_base)
+            b_oids = [b_entries[p][1] for p in need_base if b_entries[p][1]]
+            b_raw = _git_read_blobs_by_oid(git_root, b_oids)
+            for p in need_base:
+                oid = b_entries[p][1]
+                base_blobs[p] = b_raw.get(oid, b"") if oid else b""
+        for path, base_sha256, target_sha256, payload in validated:
+            cur_bytes = cur_blobs[entries[path][1]]
+            if hashlib.sha256(cur_bytes).hexdigest() == target_sha256:
+                continue
+            base_bytes = b"" if base_sha256 == "<absent>" else base_blobs.get(path, b"")
+            remerged = _reapply_worker_change(cur_bytes, base_bytes, payload)
+            if remerged is None or remerged != cur_bytes:
+                return False
+        return True
+
+    def _run_protected_candidate_gates(target_root: Path, git_paths: list[str], base_rev: str,
+                                       *, env: dict[str, str] | None = None) -> None:
+        """Run mandatory staged gates (Check 42 + Brand contract) from the EXACT candidate index (never working tree)."""
+        run_env = dict(env) if env is not None else dict(os.environ)
+
+        def _extract_indexed(rel: str, dest: Path) -> bool:
+            r = subprocess.run(["git", "-C", str(target_root), "show", f":{rel}"],
+                               capture_output=True, timeout=15, env=run_env)
+            if r.returncode != 0:
+                return False
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(r.stdout)
+            return True
+
+        touches_imports_domain = any(p == _IMPORTS_LEDGER_PATH or p.startswith("todo/") for p in git_paths)
+        ls_r = subprocess.run(
+            ["git", "-C", str(target_root), "ls-files", "--", _IMPORTS_LEDGER_PATH],
+            capture_output=True, text=True, timeout=15, env=run_env,
+        )
+        if ls_r.returncode != 0:
+            raise BusError(f"failed to inspect candidate index for {_IMPORTS_LEDGER_PATH}: {ls_r.stderr.strip()}")
+        idx_has_ledger = bool(ls_r.stdout.strip())
+        base_cat = subprocess.run(
+            ["git", "-C", str(target_root), "cat-file", "-e", f"{base_rev}:{_IMPORTS_LEDGER_PATH}"],
+            capture_output=True, text=True, timeout=15, env=run_env,
+        )
+        if base_cat.returncode == 0:
+            base_had_ledger = True
+        elif "not a valid object name" in (base_cat.stderr or "").lower() or "does not exist" in (base_cat.stderr or "").lower():
+            base_had_ledger = False
+        else:
+            raise BusError(f"failed to inspect {base_rev} for {_IMPORTS_LEDGER_PATH}: {base_cat.stderr.strip()}")
+        if touches_imports_domain and base_had_ledger and not idx_has_ledger:
+            raise BusError(f"protected candidate removed previously tracked {_IMPORTS_LEDGER_PATH}")
+        def _run_gate_pgroup(cmd: list[str], *, gate_name: str, timeout_s: float = 60.0,
+                             gate_env: dict[str, str] | None = None) -> None:
+            """Run a candidate gate in its own process group so timeout/SIGTERM/interruption kills all nested children."""
+            proc_ref: list[subprocess.Popen | None] = [None]
+            terminated = {"flag": False}
+            prev_sigterm = None
+
+            def _on_sigterm(_signum, _frame):
+                terminated["flag"] = True
+                p = proc_ref[0]
+                if p is not None:
+                    with contextlib.suppress(ProcessLookupError, OSError):
+                        os.killpg(p.pid, signal.SIGKILL)
+                    raise SystemExit(128 + signal.SIGTERM)
+
+            try:
+                prev_sigterm = signal.signal(signal.SIGTERM, _on_sigterm)
+            except (ValueError, OSError):
+                prev_sigterm = None
+            try:
+                proc = subprocess.Popen(
+                    cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    env=gate_env, start_new_session=True,  # LIFECYCLE-WAIVER: candidate gate group killed on timeout
+                )
+                proc_ref[0] = proc
+                if terminated["flag"]:
+                    raise SystemExit(128 + signal.SIGTERM)
+                out_s, err_s = proc.communicate(timeout=timeout_s)
+            except subprocess.TimeoutExpired:
+                p = proc_ref[0]
+                if p is not None:
+                    with contextlib.suppress(ProcessLookupError, OSError):
+                        os.killpg(p.pid, signal.SIGKILL)
+                    with contextlib.suppress(Exception):
+                        p.communicate(timeout=5)
+                raise BusError(f"protected candidate {gate_name} timed out after {timeout_s:g}s")
+            except BaseException:
+                p = proc_ref[0]
+                if p is not None:
+                    with contextlib.suppress(ProcessLookupError, OSError):
+                        os.killpg(p.pid, signal.SIGKILL)
+                    with contextlib.suppress(Exception):
+                        p.wait(timeout=5)
+                raise
+            finally:
+                if prev_sigterm is not None:
+                    with contextlib.suppress(ValueError, OSError):
+                        signal.signal(signal.SIGTERM, prev_sigterm)
+            if proc.returncode != 0:
+                detail = (err_s or out_s).strip()
+                raise BusError(f"protected candidate failed {gate_name}: {detail}")
+
+        if touches_imports_domain and idx_has_ledger:
+            with tempfile.TemporaryDirectory(prefix="protected-check42-") as chk_dir:
+                chk_p = Path(chk_dir)
+                for dep, dest_rel in (
+                    ("scripts/imports.py", "imports.py"),
+                    ("scripts/todo_fence.py", "todo_fence.py"),
+                    ("scripts/lanes.py", "lanes.py"),
+                    ("scripts/todo-graph/cache_schema.py", "todo-graph/cache_schema.py"),
+                ):
+                    if not _extract_indexed(dep, chk_p / dest_rel):
+                        raise BusError(f"protected candidate is missing indexed {dep} for Check 42")
+                chk_env = dict(run_env)
+                chk_env["PYTHONPATH"] = str(chk_p)
+                _run_gate_pgroup(
+                    [sys.executable, str(chk_p / "imports.py"), "--root", str(target_root), "--check"],
+                    gate_name="Check 42 (imports.py --check)", timeout_s=60.0, gate_env=chk_env,
+                )
+
+        if "docs/design/brand-contract.json" in git_paths:
+            with tempfile.TemporaryDirectory(prefix="protected-brand-") as bc_dir:
+                bc_p = Path(bc_dir)
+                if not _extract_indexed("scripts/brand_contract.py", bc_p / "brand_contract.py"):
+                    raise BusError("protected candidate is missing indexed scripts/brand_contract.py for Brand gate")
+                if not _extract_indexed("scripts/lanes.py", bc_p / "lanes.py"):
+                    raise BusError("protected candidate is missing indexed scripts/lanes.py for Brand gate")
+                bc_env = dict(run_env)
+                bc_env["PYTHONPATH"] = str(bc_p)
+                _run_gate_pgroup(
+                    [sys.executable, str(bc_p / "brand_contract.py"),
+                     "--root", str(target_root), "--staged", "--check"],
+                    gate_name="Brand contract gate", timeout_s=60.0, gate_env=bc_env,
+                )
+
+    def _safe_undo_read_tree(target_root: Path, from_rev: str, to_rev: str, git_paths: list[str]) -> bool:
+        """Undo our own clean read-tree transition only if index and working tree still match from_rev verbatim."""
+        u_idx = subprocess.run(
+            ["git", "-C", str(target_root), "diff", "--cached", "--quiet", from_rev, "--", *git_paths],
+            capture_output=True, text=True, timeout=_git_timeout(),
+        )
+        u_wt = subprocess.run(
+            ["git", "-C", str(target_root), "diff", "--quiet", from_rev, "--", *git_paths],
+            capture_output=True, text=True, timeout=_git_timeout(),
+        )
+        if u_idx.returncode != 0 or u_wt.returncode != 0:
+            return False
+        ur = subprocess.run(
+            ["git", "-C", str(target_root), "read-tree", "-m", "-u", from_rev, to_rev],
+            capture_output=True, text=True, timeout=_git_timeout(),
+        )
+        return ur.returncode == 0
+
+    def _reconcile_primary_checkout(target_root: Path, ref_name: str, old_rev: str, new_rev: str,
+                                    git_paths: list[str]) -> None:
+        """Safely advance primary index and working tree from old_rev to new_rev without overwriting concurrent edits."""
+        sym_r = subprocess.run(
+            ["git", "-C", str(target_root), "symbolic-ref", "HEAD"],
+            capture_output=True, text=True, timeout=_git_timeout(),
+        )
+        if sym_r.returncode != 0:
+            if "not a symbolic ref" in (sym_r.stderr or "").lower():
+                return
+            raise BusError(f"git symbolic-ref HEAD failed during checkout reconcile: {sym_r.stderr.strip()}")
+        if sym_r.stdout.strip() != ref_name:
+            return
+        d_idx = subprocess.run(
+            ["git", "-C", str(target_root), "diff", "--cached", "--quiet", new_rev, "--", *git_paths],
+            capture_output=True, text=True, timeout=_git_timeout(),
+        )
+        d_wt = subprocess.run(
+            ["git", "-C", str(target_root), "diff", "--quiet", new_rev, "--", *git_paths],
+            capture_output=True, text=True, timeout=_git_timeout(),
+        )
+        if d_idx.returncode not in (0, 1):
+            raise BusError(f"git diff --cached failed during checkout reconcile: {d_idx.stderr.strip()}")
+        if d_wt.returncode not in (0, 1):
+            raise BusError(f"git diff failed during checkout reconcile: {d_wt.stderr.strip()}")
+        if d_idx.returncode == 0 and d_wt.returncode == 0:
+            return
+        rt_r = subprocess.run(
+            ["git", "-C", str(target_root), "read-tree", "-m", "-u", old_rev, new_rev],
+            capture_output=True, text=True, timeout=_git_timeout(),
+        )
+        if rt_r.returncode != 0:
+            # An interrupted multi-file read-tree can leave the old index with some working files already at new_rev.
+            # Advance ONLY index entries whose working files already match exact new_rev bytes+mode (never touching
+            # any working file), then re-run conflict-preserving read-tree -m -u for the remaining paths.
+            old_ent = _tree_entries(target_root, old_rev, git_paths)
+            new_ent = _tree_entries(target_root, new_rev, git_paths)
+            need_oids = [oid for ent in (old_ent, new_ent) for p in git_paths for oid in (ent[p][1],) if oid]
+            rev_blobs = _git_read_blobs_by_oid(target_root, need_oids)
+            partial_ok = True
+            idx_advance: list[tuple[str, str, str]] = []
+            for p in git_paths:
+                old_mode, old_oid = old_ent[p]
+                new_mode, new_oid = new_ent[p]
+                old_b = rev_blobs[old_oid] if old_oid else None
+                new_b = rev_blobs[new_oid] if new_oid else None
+                ls_i = subprocess.run(
+                    ["git", "-C", str(target_root), "ls-files", "-s", "--", p],
+                    capture_output=True, text=True, timeout=_git_timeout(),
+                )
+                if ls_i.returncode != 0:
+                    partial_ok = False
+                    break
+                ls_parts = ls_i.stdout.strip().split()
+                idx_mode = ls_parts[0] if len(ls_parts) >= 2 else None
+                idx_oid = ls_parts[1] if len(ls_parts) >= 2 else None
+                if (idx_mode, idx_oid) not in {(old_mode or None, old_oid or None), (new_mode or None, new_oid or None)}:
+                    partial_ok = False
+                    break
+                wt_p = target_root / p
+                if wt_p.exists() or wt_p.is_symlink():
+                    try:
+                        wt_b = _read_bounded_text_nofollow(wt_p, PROTECTED_EDIT_MAX_BYTES, p).encode("utf-8")
+                        st_w = wt_p.lstat()
+                    except (BusError, OSError):
+                        partial_ok = False
+                        break
+                    wt_exec = bool(st_w.st_mode & 0o111)
+                    wt_mode = "100755" if wt_exec else "100644"
+                    matches_old = (old_b is not None and wt_b == old_b and wt_mode == (old_mode or "100644"))
+                    matches_new = (new_b is not None and wt_b == new_b and wt_mode == (new_mode or "100644"))
+                    if not (matches_old or matches_new):
+                        partial_ok = False
+                        break
+                    if matches_new and new_oid and (idx_mode, idx_oid) != (new_mode, new_oid):
+                        idx_advance.append((new_mode, new_oid, p))
+                elif old_b is not None and new_b is not None:
+                    partial_ok = False
+                    break
+            if not partial_ok or not idx_advance:
+                detail = (rt_r.stderr or rt_r.stdout).strip()
+                raise BusError(
+                    f"primary checkout has conflicting changes after publishing {new_rev[:12]}: {detail}"
+                )
+            for m_str, o_str, p_str in idx_advance:
+                ui_r = subprocess.run(
+                    ["git", "-C", str(target_root), "update-index", "--add", "--cacheinfo", f"{m_str},{o_str},{p_str}"],
+                    capture_output=True, text=True, timeout=_git_timeout(),
+                )
+                if ui_r.returncode != 0:
+                    raise BusError(
+                        f"failed to advance partial index for {p_str} after publishing {new_rev[:12]}: {ui_r.stderr.strip()}"
+                    )
+            rt_r2 = subprocess.run(
+                ["git", "-C", str(target_root), "read-tree", "-m", "-u", old_rev, new_rev],
+                capture_output=True, text=True, timeout=_git_timeout(),
+            )
+            if rt_r2.returncode != 0:
+                detail = (rt_r2.stderr or rt_r2.stdout).strip()
+                raise BusError(
+                    f"primary checkout has conflicting changes after publishing {new_rev[:12]}: {detail}"
+                )
+        # Verify HEAD did not switch concurrently during read-tree, distinguishing errors from real switches.
+        sym_after = subprocess.run(
+            ["git", "-C", str(target_root), "symbolic-ref", "HEAD"],
+            capture_output=True, text=True, timeout=_git_timeout(),
+        )
+        if sym_after.returncode != 0 and "not a symbolic ref" not in (sym_after.stderr or "").lower():
+            raise BusError(f"git symbolic-ref HEAD failed after checkout reconcile: {sym_after.stderr.strip()}")
+        switched = (sym_after.returncode != 0) or (sym_after.stdout.strip() != ref_name)
+        if switched:
+            cur_head_r = subprocess.run(
+                ["git", "-C", str(target_root), "rev-parse", "--verify", "HEAD^{commit}"],
+                capture_output=True, text=True, timeout=_git_timeout(),
+            )
+            if cur_head_r.returncode != 0:
+                raise BusError(f"git rev-parse HEAD failed after branch switch: {cur_head_r.stderr.strip()}")
+            cur_head = cur_head_r.stdout.strip()
+            # Compare cur_head's protected blobs against old_rev: a sibling commit with identical protected blobs
+            # had its protected entries updated by read-tree, whereas a branch at new_rev already expects new_rev.
+            if _tree_entries(target_root, cur_head, git_paths) == _tree_entries(target_root, old_rev, git_paths):
+                pre_sym = subprocess.run(
+                    ["git", "-C", str(target_root), "symbolic-ref", "HEAD"],
+                    capture_output=True, text=True, timeout=_git_timeout(),
+                )
+                pre_head = subprocess.run(
+                    ["git", "-C", str(target_root), "rev-parse", "--verify", "HEAD^{commit}"],
+                    capture_output=True, text=True, timeout=_git_timeout(),
+                )
+                if pre_sym.returncode == 0 and pre_sym.stdout.strip() == ref_name:
+                    switched = False
+                elif pre_head.returncode != 0 or pre_head.stdout.strip() != cur_head:
+                    raise BusError(
+                        f"checkout changed before restoration after publishing {new_rev[:12]}; retry to reconcile"
+                    )
+                else:
+                    undo_r = subprocess.run(
+                        ["git", "-C", str(target_root), "read-tree", "-m", "-u", new_rev, old_rev],
+                        capture_output=True, text=True, timeout=_git_timeout(),
+                    )
+                    if undo_r.returncode != 0:
+                        raise BusError(
+                            f"failed to restore switched branch checkout after publishing {new_rev[:12]}: "
+                            f"{(undo_r.stderr or undo_r.stdout).strip()}"
+                        )
+                    post_sym = subprocess.run(
+                        ["git", "-C", str(target_root), "symbolic-ref", "HEAD"],
+                        capture_output=True, text=True, timeout=_git_timeout(),
+                    )
+                    post_head = subprocess.run(
+                        ["git", "-C", str(target_root), "rev-parse", "--verify", "HEAD^{commit}"],
+                        capture_output=True, text=True, timeout=_git_timeout(),
+                    )
+                    if post_sym.returncode == 0 and post_sym.stdout.strip() == ref_name:
+                        # Switched back to ref_name right before undo_r: cleanly restore ref_name to new_rev.
+                        _safe_undo_read_tree(target_root, old_rev, new_rev, git_paths)
+                        raise BusError(
+                            f"checkout switched back to {ref_name} during restoration after publishing {new_rev[:12]}; "
+                            f"restored {ref_name} and refused receipt; retry to verify"
+                        )
+                    if post_head.returncode != 0 or post_head.stdout.strip() != cur_head:
+                        raise BusError(
+                            f"checkout changed during restoration after publishing {new_rev[:12]}; retry to reconcile"
+                        )
+            if switched:
+                sw_idx = subprocess.run(
+                    ["git", "-C", str(target_root), "diff", "--cached", "--quiet", cur_head, "--", *git_paths],
+                    capture_output=True, text=True, timeout=_git_timeout(),
+                )
+                sw_wt = subprocess.run(
+                    ["git", "-C", str(target_root), "diff", "--quiet", cur_head, "--", *git_paths],
+                    capture_output=True, text=True, timeout=_git_timeout(),
+                )
+                if sw_idx.returncode != 0 or sw_wt.returncode != 0:
+                    raise BusError(
+                        f"switched checkout at {cur_head[:12]} left unexpected protected-path diff after publishing {new_rev[:12]}"
+                    )
+                return
+        # Confirm ref_name has not moved concurrently (e.g. a revert during exact-tip recovery). If it moved,
+        # cleanly undo our own read-tree so the reverted checkout is never left with a staged re-application.
+        cur_ref_tip = _git_output(target_root, "rev-parse", "--verify", f"{ref_name}^{{commit}}")
+        if cur_ref_tip != new_rev:
+            _safe_undo_read_tree(target_root, new_rev, old_rev, git_paths)
+            raise BusError(
+                f"{ref_name} moved during checkout reconcile ({new_rev[:12]} -> {cur_ref_tip[:12]}); "
+                f"restored checkout and refused receipt"
+            )
+        # Confirm BOTH primary index and working tree now match new_rev (read-tree carries forward an already-matching
+        # index entry even when its working file is dirty).
+        v_idx = subprocess.run(
+            ["git", "-C", str(target_root), "diff", "--cached", "--quiet", new_rev, "--", *git_paths],
+            capture_output=True, text=True, timeout=_git_timeout(),
+        )
+        v_wt = subprocess.run(
+            ["git", "-C", str(target_root), "diff", "--quiet", new_rev, "--", *git_paths],
+            capture_output=True, text=True, timeout=_git_timeout(),
+        )
+        if v_idx.returncode != 0 or v_wt.returncode != 0:
+            raise BusError(
+                f"primary checkout has conflicting changes on protected path(s) {git_paths} after publishing {new_rev[:12]}"
+            )
+
+    commit_msg = (getattr(args, "message", None) or "").strip() or (
+        f"lanes: apply protected edits for handoff {args.handoff_id}"
+    )
+
+    # Persist attempt-bound intent BEFORE any mutation so a crash mid-apply is safely resumable.
+    intent_record = {
+        "attempt": attempt_key,
+        "targets": {p: {"base_sha256": b, "target_sha256": t} for p, b, t, _ in validated},
+        "started_at": (prior_intent.get("started_at") if resuming else None) or _now(),
+    }
+    if resuming and isinstance(prior_intent, dict):
+        if prior_intent.get("prepared_commit"):
+            intent_record["prepared_commit"] = prior_intent["prepared_commit"]
+        if prior_intent.get("integration_base"):
+            intent_record["integration_base"] = prior_intent["integration_base"]
+
+    worker_base_rev = str(handoff_snapshot.get("base_sha") or "")
+    # Verify already-applied retry OUTSIDE bus_lock() so expensive ancestry/blob/merge checks never stall the bus.
+    if (handoff_snapshot.get("protected_applied_at")
+            and handoff_snapshot.get("protected_applied_attempt") == attempt_key
+            and (handoff_snapshot.get("protected_commit") or handoff_snapshot.get("protected_noop"))):
+        prev_commit = handoff_snapshot.get("protected_commit")
+        target_root = wt if wt is not None else repo_root
+        tip_rev = "HEAD^{commit}" if wt is not None else f"{main_ref}^{{commit}}"
+        verified_tip = _git_output(target_root, "rev-parse", "--verify", tip_rev)
+        if ((prev_commit and not _is_ancestor(target_root, str(prev_commit), verified_tip))
+                or not _targets_survive_at(target_root, verified_tip, worker_base_rev)):
+            raise BusError(
+                f"handoff {args.handoff_id} protected_commit {str(prev_commit or '<noop>')[:12]} no longer stands on "
+                f"{verified_tip[:12]}; restart integration from a clean attempt"
+            )
+        with lanes.bus_lock(), git_deadline(time.monotonic() + LOCKED_TIP_SECS):
+            handoffs_data = _load_handoffs()
+            handoff = handoffs_data["handoffs"].get(args.handoff_id)
+            if not handoff or handoff.get("state") != "integrating":
+                raise BusError(f"handoff {args.handoff_id} changed state during protected retry")
+            _same_attempt(handoff, handoff_snapshot, args.handoff_id)
+            tip_now = _git_output(target_root, "rev-parse", "--verify", tip_rev)
+            if tip_now != verified_tip:
+                raise BusError(f"{tip_rev} moved during protected retry ({verified_tip[:12]} -> {tip_now[:12]})")
+            print(json.dumps({
+                "status": "applied",
+                "handoff_id": args.handoff_id,
+                "commit": handoff.get("protected_commit"),
+                "noop": bool(handoff.get("protected_noop")),
+                "paths": list(handoff.get("protected_applied_paths") or []),
+            }))
+            return 0
+
+    with lanes.bus_lock():
+        handoffs_data = _load_handoffs()
+        handoff = handoffs_data["handoffs"].get(args.handoff_id)
+        if not handoff or handoff.get("state") != "integrating":
+            raise BusError(f"handoff {args.handoff_id} changed state before protected apply")
+        _same_attempt(handoff, handoff_snapshot, args.handoff_id)
+        if (handoff.get("protected_applied_at") and handoff.get("protected_applied_attempt") == attempt_key
+                and (handoff.get("protected_commit") or handoff.get("protected_noop"))):
+            raise BusRetry(f"handoff {args.handoff_id} was applied concurrently; retry to verify")
+        handoff["protected_apply_intent"] = intent_record
+        handoff["updated_at"] = _now()
+        _atomic_write_json(_handoffs_path(), handoffs_data)
+
+    commit_sha: str | None = None
+    is_noop = False
+    prior_prepared = str(intent_record.get("prepared_commit") or "").strip()
+    prior_base = str(intent_record.get("integration_base") or "").strip()
+    if wt is not None:
+        wt_tip = _git_output(wt, "rev-parse", "--verify", "HEAD^{commit}")
+        git_paths = [p for p, _, _, _ in validated]
+        if (resuming and prior_prepared and _is_ancestor(wt, prior_prepared, wt_tip)
+                and (not prior_base or _is_ancestor(wt, prior_base, prior_prepared))
+                and _targets_match_commit(wt, prior_prepared)
+                and _targets_survive_at(wt, wt_tip, worker_base_rev)):
+            commit_sha = prior_prepared
+        elif (resuming and prior_base and wt_tip != prior_base and _is_ancestor(wt, prior_base, wt_tip)
+              and _targets_match_commit(wt, wt_tip)):
+            # Recover an isolated-tree commit created right before a crash prior to final bus write:
+            # require wt_tip's SOLE parent to equal prior_base (rejecting any intervening protected commit or merge)
+            # and verify wt_tip touched only our protected paths.
+            parents = _git_output(wt, "rev-list", "--parents", "-n", "1", wt_tip).split()[1:]
+            touched = {p for p in _git_output(wt, "diff-tree", "--no-commit-id", "--name-only", "-r", wt_tip).splitlines() if p}
+            if parents == [prior_base] and touched and touched <= set(git_paths):
+                commit_sha = wt_tip
+            else:
+                raise BusError(
+                    f"isolated tree advanced from {prior_base[:12]} to {wt_tip[:12]} with ambiguous ancestry or "
+                    "non-protected paths; restart integration from a clean attempt"
+                )
+        else:
+            # Persist integration_base BEFORE mutating the isolated candidate worktree so an interruption right
+            # after git commit recovers the exact owned commit SHA on retry instead of classifying it as noop.
+            if not prior_base:
+                with lanes.bus_lock():
+                    handoffs_data = _load_handoffs()
+                    handoff = handoffs_data["handoffs"].get(args.handoff_id)
+                    if not handoff or handoff.get("state") != "integrating":
+                        raise BusError(f"handoff {args.handoff_id} changed state before isolated protected apply")
+                    _same_attempt(handoff, handoff_snapshot, args.handoff_id)
+                    cur_intent = dict(handoff.get("protected_apply_intent") or intent_record)
+                    cur_intent["integration_base"] = wt_tip
+                    handoff["protected_apply_intent"] = cur_intent
+                    handoff["updated_at"] = _now()
+                    _atomic_write_json(_handoffs_path(), handoffs_data)
+            # Isolated candidate worktree provided by the caller: validate all, write all, commit cleanly.
+            _validate_tree_targets(wt)
+            for path, _base, _target, payload in validated:
+                _write_nofollow_file(wt, path, payload)
+            _git_output(wt, "add", "--", *git_paths)
+            _run_protected_candidate_gates(wt, git_paths, wt_tip)
+            if _git_ok(wt, "diff", "--cached", "--quiet", "--", *git_paths):
+                # Already satisfied without creating a new commit: never record an unrelated HEAD as protected_commit.
+                commit_sha = None
+                is_noop = True
+            else:
+                _git_output(wt, "-c", "core.hooksPath=/dev/null", "commit", "-q", "--no-verify",
+                            "-m", commit_msg, "--", *git_paths)
+                commit_sha = _git_output(wt, "rev-parse", "--verify", "HEAD^{commit}")
+    else:
+        # Direct main integration: if a prior interrupted apply already published prepared_commit onto main_ref,
+        # recover that exact commit SHA instead of mistaking a later main commit for the protected commit.
+        base_tip = _git_output(repo_root, "rev-parse", "--verify", f"{main_ref}^{{commit}}")
+        git_paths = [p for p, _, _, _ in validated]
+        recovered_tip: str | None = None
+        if (resuming and prior_prepared and _is_ancestor(repo_root, prior_prepared, base_tip)
+                and (not prior_base or _is_ancestor(repo_root, prior_base, prior_prepared))
+                and _targets_match_commit(repo_root, prior_prepared)
+                and _targets_survive_at(repo_root, base_tip, worker_base_rev)):
+            if base_tip == prior_prepared:
+                with _primary_ledger_tx_lock(repo_root, git_paths):
+                    _reconcile_primary_checkout(repo_root, main_ref, prior_base or f"{prior_prepared}^",
+                                                prior_prepared, git_paths)
+            else:
+                d_stale_idx = subprocess.run(
+                    ["git", "-C", str(repo_root), "diff", "--cached", "--quiet", base_tip, "--", *git_paths],
+                    capture_output=True, text=True, timeout=_git_timeout(),
+                )
+                d_stale_wt = subprocess.run(
+                    ["git", "-C", str(repo_root), "diff", "--quiet", base_tip, "--", *git_paths],
+                    capture_output=True, text=True, timeout=_git_timeout(),
+                )
+                if d_stale_idx.returncode != 0 or d_stale_wt.returncode != 0:
+                    raise BusError(
+                        f"primary checkout has uncommitted/stale protected changes after {prior_prepared[:12]}"
+                    )
+            recovered_tip = base_tip
+            commit_sha = prior_prepared
+        else:
+            # Refuse if main's working tree or index already has uncommitted edits on any target protected path.
+            if _git_output(repo_root, "status", "--porcelain", "--", *git_paths):
+                raise BusError(f"main checkout has uncommitted changes on protected path(s) {git_paths}; commit or stash first")
+            # Validate base_tip blobs directly in Git without checking out the repository.
+            base_entries = _tree_entries(repo_root, base_tip, git_paths)
+            base_oids = [base_entries[p][1] for p in git_paths if base_entries[p][1]]
+            base_blobs = _git_read_blobs_by_oid(repo_root, base_oids)
+            all_already_target = True
+            for path, base_sha256, target_sha256, _payload in validated:
+                mode, oid = base_entries[path]
+                cur_sha = "<absent>" if not oid else hashlib.sha256(base_blobs[oid]).hexdigest()
+                if cur_sha != target_sha256 or mode != "100644":
+                    all_already_target = False
+                if cur_sha == base_sha256:
+                    continue
+                if resuming and cur_sha == target_sha256:
+                    continue
+                raise BusError(
+                    f"protected file {path!r} changed on integration base (expected {base_sha256[:12]}, got {cur_sha[:12]})"
+                )
+            if all_already_target:
+                commit_sha = None
+                is_noop = True
+            else:
+                # Build the protected commit with an isolated temporary index (zero full-repo checkout).
+                with tempfile.TemporaryDirectory(prefix="protected-index-") as idx_dir:
+                    idx_env = {**os.environ, "GIT_INDEX_FILE": str(Path(idx_dir) / "index")}
+                    r_rt = subprocess.run(["git", "-C", str(repo_root), "read-tree", base_tip],
+                                          capture_output=True, text=True, timeout=_git_timeout(), env=idx_env)
+                    if r_rt.returncode != 0:
+                        raise ReadError(f"git read-tree failed: {r_rt.stderr.strip()}")
+                    for path, _base, _target, payload in validated:
+                        r_ho = subprocess.run(["git", "-C", str(repo_root), "hash-object", "-w", "--stdin"],
+                                              input=payload, capture_output=True, timeout=_git_timeout(), env=idx_env)
+                        if r_ho.returncode != 0:
+                            raise ReadError(f"git hash-object failed: {r_ho.stderr.decode(errors='replace').strip()}")
+                        blob_oid = r_ho.stdout.decode("ascii").strip()
+                        r_ui = subprocess.run(
+                            ["git", "-C", str(repo_root), "update-index", "--add", "--cacheinfo", f"100644,{blob_oid},{path}"],
+                            capture_output=True, text=True, timeout=_git_timeout(), env=idx_env,
+                        )
+                        if r_ui.returncode != 0:
+                            raise ReadError(f"git update-index failed: {r_ui.stderr.strip()}")
+                    # Run mandatory Check 42 + Brand contract gates from the exact candidate index.
+                    _run_protected_candidate_gates(repo_root, git_paths, base_tip, env=idx_env)
+                    r_wt = subprocess.run(["git", "-C", str(repo_root), "write-tree"],
+                                          capture_output=True, text=True, timeout=_git_timeout(), env=idx_env)
+                    if r_wt.returncode != 0:
+                        raise ReadError(f"git write-tree failed: {r_wt.stderr.strip()}")
+                    new_tree = r_wt.stdout.strip()
+                    base_tree = _git_output(repo_root, "rev-parse", "--verify", f"{base_tip}^{{tree}}")
+                    if new_tree == base_tree:
+                        commit_sha = None
+                        is_noop = True
+                    else:
+                        r_ct = subprocess.run(
+                            ["git", "-C", str(repo_root), "commit-tree", new_tree, "-p", base_tip, "-m", commit_msg],
+                            capture_output=True, text=True, timeout=_git_timeout(), env=idx_env,
+                        )
+                        if r_ct.returncode != 0:
+                            raise ReadError(f"git commit-tree failed: {r_ct.stderr.strip()}")
+                        commit_sha = r_ct.stdout.strip()
+            # Short checked publication onto main under primary ledger lock + bus_lock() bounded by LOCKED_TIP_SECS.
+            with _primary_ledger_tx_lock(repo_root, git_paths), lanes.bus_lock(), git_deadline(time.monotonic() + LOCKED_TIP_SECS):
+                handoffs_data = _load_handoffs()
+                handoff = handoffs_data["handoffs"].get(args.handoff_id)
+                if not handoff or handoff.get("state") != "integrating":
+                    raise BusError(f"handoff {args.handoff_id} changed state before protected publication")
+                _same_attempt(handoff, handoff_snapshot, args.handoff_id)
+                if (handoff.get("protected_applied_at") and handoff.get("protected_applied_attempt") == attempt_key
+                        and (handoff.get("protected_commit") or handoff.get("protected_noop"))):
+                    raise BusRetry(f"handoff {args.handoff_id} was applied concurrently; retry to verify")
+                sym_now = _git_output(repo_root, "symbolic-ref", "-q", "HEAD")
+                if sym_now != main_ref:
+                    raise BusError(
+                        f"primary checkout switched branch during protected apply (expected {main_ref}, got {sym_now})"
+                    )
+                tip_now = _git_output(repo_root, "rev-parse", "--verify", f"{main_ref}^{{commit}}")
+                if tip_now != base_tip:
+                    raise BusError(f"{main_ref} moved during protected apply ({base_tip[:12]} -> {tip_now[:12]})")
+                if _git_output(repo_root, "status", "--porcelain", "--", *git_paths):
+                    raise BusError(f"concurrent edit on protected path(s) {git_paths} in main checkout; refusing to overwrite")
+                _validate_tree_targets(repo_root)
+                if commit_sha:
+                    cur_intent = dict(handoff.get("protected_apply_intent") or intent_record)
+                    cur_intent["prepared_commit"] = commit_sha
+                    cur_intent["integration_base"] = base_tip
+                    handoff["protected_apply_intent"] = cur_intent
+                    handoff["updated_at"] = _now()
+                    _atomic_write_json(_handoffs_path(), handoffs_data)
+                    # Atomic compare-and-swap on main_ref ONLY (never advances another branch if HEAD switched).
+                    _git_output(repo_root, "update-ref", main_ref, commit_sha, base_tip)
+                    _reconcile_primary_checkout(repo_root, main_ref, base_tip, commit_sha, git_paths)
+                    after_tip = _git_output(repo_root, "rev-parse", "--verify", f"{main_ref}^{{commit}}")
+                    if after_tip != commit_sha:
+                        raise BusError(
+                            f"protected apply did not advance {main_ref} to {commit_sha[:12]} (at {after_tip[:12]})"
+                        )
+
+    with lanes.bus_lock():
+        if wt is None and recovered_tip is not None:
+            cur_main_tip, _mr = _tip_under_lock(repo_root, lane_map, main_ref)
+            if cur_main_tip != recovered_tip:
+                raise BusError(
+                    f"{main_ref} moved during protected recovery "
+                    f"({recovered_tip[:12]} -> {cur_main_tip[:12]}); retry to re-verify"
+                )
+        handoffs_data = _load_handoffs()
+        handoff = handoffs_data["handoffs"].get(args.handoff_id)
+        if not handoff or handoff.get("state") != "integrating":
+            raise BusError(f"handoff {args.handoff_id} changed state during protected apply")
+        _same_attempt(handoff, handoff_snapshot, args.handoff_id)
+        # Never overwrite an already-recorded applied receipt (especially never replace a real commit with a noop).
+        if (handoff.get("protected_applied_at") and handoff.get("protected_applied_attempt") == attempt_key
+                and (handoff.get("protected_commit") or handoff.get("protected_noop"))):
+            commit_sha = handoff.get("protected_commit")
+            is_noop = bool(handoff.get("protected_noop"))
+        else:
+            existing_prepared = str((handoff.get("protected_apply_intent") or {}).get("prepared_commit") or "").strip()
+            if is_noop and existing_prepared:
+                raise BusRetry(
+                    f"handoff {args.handoff_id} has concurrent prepared_commit {existing_prepared[:12]}; retry"
+                )
+            handoff["protected_applied_at"] = _now()
+            handoff["protected_applied_attempt"] = attempt_key
+            handoff["protected_applied_paths"] = [p for p, _, _, _ in validated]
+            handoff["protected_commit"] = commit_sha
+            handoff["protected_noop"] = is_noop
+            handoff.pop("protected_apply_intent", None)
+            handoff["updated_at"] = _now()
+            _atomic_write_json(_handoffs_path(), handoffs_data)
+
+    print(json.dumps({
+        "status": "applied",
+        "handoff_id": args.handoff_id,
+        "commit": commit_sha,
+        "noop": is_noop,
+        "paths": [p for p, _, _, _ in validated],
+    }))
+    return 0
 
 
 def _bind_attempt(handoff: dict, hid: str, attempt: str | None, tree: Path | None) -> None:
@@ -4906,8 +6302,13 @@ def cmd_integrate_record(args: argparse.Namespace, repo_root: Path) -> int:
             if not touched:
                 raise BusError(f"--adapted refused: commit {sha[:12]} changes no files")
             saw_leased = False
+            allowed_protected = {p for p in (handoff_snapshot.get("protected_paths") or [])
+                                 if lanes.is_handoff_protected(p)}
             for path in touched:
-                if lanes.is_orchestrator_only(path) and not any(lanes._covers(e, path) for e in leased):
+                if lanes.is_orchestrator_only(path):
+                    if path in allowed_protected or any(lanes._covers(e, path) for e in leased):
+                        saw_leased = True
+                        continue
                     raise BusError(f"--adapted refused: commit {sha[:12]} touches orchestrator-only path {path!r}")
                 if path in generated:
                     continue
@@ -5124,6 +6525,11 @@ def _importable(hid: str, attempt: str | None = None, tree: Path | None = None, 
     if handoff.get("review_carry") is not True:
         raise BusChainRefused(f"handoff {hid} carries no review chain (handed off past its pass cap, or "
                        "recorded before chains carried); review the section on main")
+    if handoff.get("protected_edits"):
+        raise BusChainRefused(
+            f"handoff {hid} carries protected_edits absent from the worker's reviewed Git range; "
+            "run the review chain on main after integrate-apply-protected"
+        )
     return handoff
 
 
@@ -5580,8 +6986,10 @@ def cmd_integrate_rollback_begin(args: argparse.Namespace, repo_root: Path) -> i
                 raise BusError(f"{ref_to_check} moved during rollback scan ({scanned_tip[:12]} -> {tip_now[:12]})")
             held.enter_context(_hold_tip(repo_root, ref_to_check, scanned_tip))   # until the rollback is written
         if scanned_tip and (repo_root / ".git").exists():
+            prot_on_tip = [c for c in _protected_commits_of(handoff) if _commit_on(repo_root, c, scanned_tip)]
             merged_shas = list(dict.fromkeys([
                 *(str(s) for s in (handoff.get("integrated_shas") or []) if s),
+                *prot_on_tip,
                 *discovered_shas,
             ]))
             if merged_shas:
@@ -5653,8 +7061,11 @@ def _landing_paths(repo_root: Path, worker_base: str, worker_head: str) -> set[s
 
 def _own_paths(repo_root: Path, handoff: dict) -> set[str]:
     """The non-generated paths the handoff's own main-side commits changed (its recorded landing commits, else
-    its picks), in one diff-tree; an unreadable commit raises ReadError."""
+    its picks plus any protected commit), in one diff-tree; an unreadable commit raises ReadError."""
     own = [str(c) for c in (handoff.get("landing_commits") or handoff.get("integrated_shas") or []) if c]
+    pc = str(handoff.get("protected_commit") or "")
+    if pc and pc not in own:
+        own.append(pc)
     if not own:
         return set()
     raw = _git_bytes(repo_root, "diff-tree", "--stdin", "--no-commit-id", "--root", "--no-renames", "-r",
@@ -5720,7 +7131,11 @@ def _landing_stands(
     compare_base = pre_sha if pre_is_anc else (worker_base if base_is_anc else "")
     worker_paths = set(paths) if paths is not None else _landing_paths(repo_root, worker_base, worker_head)
     if compare_base and worker_paths:
-        tracked = list(dict.fromkeys([*worker_commits, *(str(s) for s in (handoff.get("integrated_shas") or []) if s)]))
+        extra_tracked = [str(s) for s in (handoff.get("integrated_shas") or []) if s]
+        p_commit = str(handoff.get("protected_commit") or "")
+        if p_commit:
+            extra_tracked.append(p_commit)
+        tracked = list(dict.fromkeys([*worker_commits, *extra_tracked]))
         # Only a commit touching the paths the handoff's commits touched (its picks may carry the integrator's
         # resolution elsewhere) can revert one of them: the rest are never read.
         on_main = [c for c in tracked if _commit_on(repo_root, c, main_sha)]
@@ -5876,6 +7291,55 @@ def _landing_stands(
                                    "its survival cannot be read")
         # The tip's blobs are the evidence the change stands: each must read whole, not only be named.
         _blobs_readable(repo_root, {e[1] for e in evidence if e[0] and e[0] not in ("160000", "040000")})
+    # Protected-edit survival check runs independently of worker_paths so even a zero-net worker diff cannot
+    # bypass protected-target verification.
+    prot_edits = [e for e in (handoff.get("protected_edits") or []) if isinstance(e, dict) and e.get("path")]
+    if prot_edits:
+        prot_paths = [str(e["path"]) for e in prot_edits]
+        prot_now = _tree_entries(repo_root, main_sha, prot_paths)
+        for pp in prot_paths:
+            p_mode, p_blob = prot_now[pp]
+            if p_mode != "100644" or not p_blob:
+                raise BusError(
+                    f"protected path {pp!r} has mode {p_mode or '<absent>'} on {main_sha[:12]}, expected 100644"
+                )
+        # Single batched cat-file --batch read validates readability AND yields exact bytes for digest/survival checks.
+        prot_blobs = _git_read_blobs_by_oid(repo_root, [prot_now[pp][1] for pp in prot_paths])
+        need_base_paths: list[str] = []
+        for e in prot_edits:
+            pp = str(e["path"])
+            cur_bytes = prot_blobs[prot_now[pp][1]]
+            cur_sha = hashlib.sha256(cur_bytes).hexdigest()
+            target_sha = str(e.get("target_sha256") or "")
+            if not target_sha:
+                target_sha = hashlib.sha256(_load_protected_edit_payload(e)).hexdigest()
+            base_sha256 = str(e.get("base_sha256") or "")
+            if target_sha != base_sha256 and cur_sha == base_sha256:
+                raise BusError(f"protected path {pp!r} on {main_sha[:12]} was reverted to its pre-handoff content")
+            if cur_sha != target_sha and base_sha256 != "<absent>":
+                need_base_paths.append(pp)
+        base_blobs_map: dict[str, bytes] = {}
+        if need_base_paths:
+            b_entries = _tree_entries(repo_root, worker_base, need_base_paths)
+            b_oids = [b_entries[p][1] for p in need_base_paths if b_entries[p][1]]
+            b_raw = _git_read_blobs_by_oid(repo_root, b_oids)
+            for p in need_base_paths:
+                oid = b_entries[p][1]
+                base_blobs_map[p] = b_raw.get(oid, b"") if oid else b""
+        for e in prot_edits:
+            pp = str(e["path"])
+            cur_bytes = prot_blobs[prot_now[pp][1]]
+            cur_sha = hashlib.sha256(cur_bytes).hexdigest()
+            target_sha = str(e.get("target_sha256") or "")
+            if not target_sha:
+                target_sha = hashlib.sha256(_load_protected_edit_payload(e)).hexdigest()
+            base_sha256 = str(e.get("base_sha256") or "")
+            if cur_sha != target_sha:
+                base_bytes = b"" if base_sha256 == "<absent>" else base_blobs_map.get(pp, b"")
+                req_bytes = _load_protected_edit_payload(e)
+                remerged = _reapply_worker_change(cur_bytes, base_bytes, req_bytes)
+                if remerged is None or remerged != cur_bytes:
+                    raise BusError(f"protected edit to {pp!r} does not survive on {main_sha[:12]}")
     # A landing the orchestrator confirmed by hand says so, in the record and the landed notice.
     return f"{mode}+adapted" if adapted and mode != "adapted" else mode
 
@@ -6111,6 +7575,10 @@ def _copies_on_main(repo_root: Path, handoff: dict, worker_commits: list[str], m
                            "commits cannot be recorded")
         out.append(match)
         used.add(match)
+    p_commit = str(handoff.get("protected_commit") or "")
+    if p_commit and p_commit not in used and p_commit in position and _is_ancestor(repo_root, p_commit, main_sha):
+        out.append(p_commit)
+        used.add(p_commit)
     return sorted(out, key=lambda c: position.get(c, -1))
 
 
@@ -6161,6 +7629,11 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
             # A failure here is decided at the final lock, not now: the call may be stale, or another caller of
             # the same attempt may have landed it meanwhile, whose receipt is then announced instead.
             try:
+                if handoff_snapshot.get("protected_edits") and not handoff_snapshot.get("protected_applied_at"):
+                    raise BusError(
+                        f"handoff {args.handoff_id} carries protected edits that main has not applied yet "
+                        "(run integrate-apply-protected first)"
+                    )
                 main_sha = _git_output(repo_root, "rev-parse", "--verify", f"{args.main_sha}^{{commit}}")
                 landing_mode = _verify_landing_in_main(
                     repo_root, lane_map, handoff_snapshot, main_sha, adapted=bool(getattr(args, "adapted", False)),
@@ -6216,6 +7689,7 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
             worker = handoff["lane"]
             if claim and claim.get("handoff_id") == args.handoff_id:
                 claims.pop(key, None)
+            landed_claim_id = str((claim or {}).get("claim_id") or handoff.get("claim_id") or "")
             handoff["state"] = "landed"
             handoff["main_sha"] = main_sha
             handoff["landing_mode"] = landing_mode
@@ -6227,6 +7701,11 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
             handoff["updated_at"] = _now()
             _atomic_write_json(_handoffs_path(), handoffs_data)
             _atomic_write_json(_claims_path(), claims_data)
+            clear_wt: Path | None = None
+            clear_cid: str | None = None
+            if worker in lane_map.get("lanes", {}) and worker != lanes.MAIN:
+                clear_wt = _worktree_path(repo_root, lane_map, worker)
+                clear_cid = landed_claim_id or None
             has_other_claim = any(c.get("owner") == worker and c.get("state") != "landed" for c in claims.values())
             st, _rec = lanes.read_lane_record(lane_map, worker)
             if st != lanes.OFF and not has_other_claim:
@@ -6248,6 +7727,8 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
     except _Announced as already:                 # encoded and printed with the bus lock released
         print(json.dumps({"status": "landed", "handoff": already.args[0]}))
         return 0
+    if clear_wt is not None:
+        _clear_worker_auto_protected(clear_wt, clear_cid)
     print(json.dumps({"status": "landed", "handoff": handoff}))
     return 0
 
@@ -6422,8 +7903,9 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
                 )
             discovered = [] if exact else _matching_handoff_commits_on_tip(
                 repo_root, handoff_snapshot, scanned_tip, lane_map=lane_map, since=reverted_at if from_base else None)
-            tracked_shas = list(dict.fromkeys([*int_shas, *discovered]))
-            if tracked_shas and not exact:
+            prot_shas = [c for c in _protected_commits_of(handoff_snapshot) if _commit_on(repo_root, c, scanned_tip)]
+            tracked_shas = list(dict.fromkeys([*int_shas, *prot_shas, *discovered]))
+            if tracked_shas and not (exact and set(prot_shas) <= set(int_shas)):
                 live_shas = _unreverted_commits_on_tip(
                     repo_root, tracked_shas, scanned_tip,
                     range_start=str(handoff_snapshot.get("pre_integration_main_sha") or tracked_shas[0]),
@@ -6816,6 +8298,7 @@ def cmd_release(args: argparse.Namespace, repo_root: Path) -> int:
         # worktree): releasing main's reservation never touches them, --force included (the integrator handover).
         handoffs = _load_handoffs().get("handoffs", {}) if args.lane == lanes.MAIN else {}
         removed, kept = [], []
+        removed_claim_ids: list[str] = []
         for k, c in list(claims.items()):
             if c.get("owner") == args.lane or k == args.lane:
                 if _integrator_holds(c, handoffs):
@@ -6824,9 +8307,13 @@ def cmd_release(args: argparse.Namespace, repo_root: Path) -> int:
                 if c.get("state") in ("ready", "integrating", "rolling-back") and not args.force:
                     raise BusError(f"claim {k} is {c.get('state')}; pass --force or complete integration first")
                 removed.append(k)
+                removed_claim_ids.append(str(c.get("claim_id") or ""))
                 del claims[k]
+        clear_worker_wt: Path | None = None
         if removed:
             _atomic_write_json(_claims_path(), claims_data)
+            if args.lane != lanes.MAIN and args.lane in lane_map.get("lanes", {}):
+                clear_worker_wt = _worktree_path(repo_root, lane_map, args.lane)
         if args.lane in lane_map["lanes"] and args.lane != lanes.MAIN:
             st, _rec = lanes.read_lane_record(lane_map, args.lane)
             if st != lanes.OFF:
@@ -6834,6 +8321,9 @@ def cmd_release(args: argparse.Namespace, repo_root: Path) -> int:
                     lane_map, args.lane,
                     leased_paths=[], section="", todo_file="", status="idle",
                 )
+    if clear_worker_wt is not None:
+        for cid in removed_claim_ids:
+            _clear_worker_auto_protected(clear_worker_wt, cid or None)
     print(json.dumps({"released": removed, **({"kept_for_integrator": kept} if kept else {})}))
     return 0
 
@@ -6973,6 +8463,7 @@ def build_parser() -> argparse.ArgumentParser:
     ho.add_argument("--astra-receipts", default="")
     ho.add_argument("--checks", default="")
     ho.add_argument("--ecosystem-request", default="")
+    ho.add_argument("--protected-edits", default="")
 
     po = sub.add_parser("poll", parents=[common])
     po.add_argument("lane")
@@ -7004,6 +8495,12 @@ def build_parser() -> argparse.ArgumentParser:
     irc.add_argument("--adapted", action="store_true")
     irc.add_argument("--tree", default=None)
     irc.add_argument("--attempt", default=None)
+
+    iap = sub.add_parser("integrate-apply-protected", parents=[common])
+    iap.add_argument("handoff_id")
+    iap.add_argument("--tree", default=None)
+    iap.add_argument("--attempt", default=None)
+    iap.add_argument("--message", default="")
 
     irq = sub.add_parser("integrate-requeue", parents=[common])
     irq.add_argument("handoff_id")
@@ -7105,6 +8602,7 @@ def main(argv: list[str]) -> int:
         "ack": cmd_ack,
         "hook-inbox": cmd_hook_inbox,
         "integrate-begin": cmd_integrate_begin,
+        "integrate-apply-protected": cmd_integrate_apply_protected,
         "integrate-record": cmd_integrate_record,
         "integrate-import": cmd_integrate_import,
         "integrate-rollback-begin": cmd_integrate_rollback_begin,

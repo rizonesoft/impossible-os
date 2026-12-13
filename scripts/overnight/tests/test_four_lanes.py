@@ -1457,13 +1457,24 @@ def test_worker_env_cannot_commit_primary_clear_other_or_bypass_infer_imports(fo
     )
     assert r_clr.returncode == 2 and "cannot clear" in r_clr.stderr
 
-    # 3. _infer_leased_paths catches todo/imports.json in section text BEFORE skipping todo/* cross-refs.
+    # 3. Protected todo/* files are caught BEFORE skipping todo/* cross-refs:
+    #    - todo/imports.json (handoff-protected) with non-protected code leases only non-protected paths and records
+    #      todo/imports.json in protected_paths (never in leased_paths).
+    #    - todo/implementation-plan.md (strictly orchestrator-only) is refused with rc 2.
     (primary / "todo" / "02-kernel-core" / "TODO-99-imp.md").write_text(
         "## 1. Needs import\n- [ ] sync `todo/imports.json` and `src/kernel/k.c`\n"
+        "\n## 2. Control plan\n- [ ] edit `todo/implementation-plan.md` and `src/kernel/k.c`\n"
     )
     r_imp = bus_cmd(primary, "claim-section", "lane-1", "--todo", "todo/02-kernel-core/TODO-99-imp.md",
                     "--section", "1", check=False)
-    assert r_imp.returncode == 2 and "todo/imports.json" in r_imp.stderr
+    assert r_imp.returncode == 0, r_imp.stdout + r_imp.stderr
+    imp_claim = json.loads(r_imp.stdout)["claim"]
+    assert "todo/imports.json" not in imp_claim["leased_paths"]
+    assert imp_claim["protected_paths"] == ["todo/imports.json"]
+    bus_cmd(primary, "release", "lane-1")
+    r_plan = bus_cmd(primary, "claim-section", "lane-1", "--todo", "todo/02-kernel-core/TODO-99-imp.md",
+                     "--section", "2", check=False)
+    assert r_plan.returncode == 2 and "todo/implementation-plan.md" in r_plan.stderr
     st_claims = json.loads(bus_cmd(primary, "status", "--json").stdout)["claims"]
     assert not any("TODO-99-imp.md" in k for k in st_claims)
 
@@ -6616,10 +6627,10 @@ def test_lane_5_revalidates_snapshot_when_metadata_changes_during_prep(helper_re
             sym_todo.unlink()
 
     # 9. Live protection check race: restore buildable debt section 2, then transiently insert an
-    #    orchestrator-only path (CLAUDE.md) into live section 2 during _protected_row and restore it before
-    #    parity. Because lane 5 evaluates _protected_row from snapshot text, debt still wins across all 3 routes.
+    #    orchestrator-only path (.conclave/lanes.toml) into live section 2 during _row_protected_paths and restore
+    #    it before parity. Because lane 5 evaluates protection from snapshot text, debt still wins across all 3 routes.
     saved_head_s9 = git(primary, "rev-parse", "HEAD").stdout.strip()
-    orig_protected = bus._protected_row
+    orig_protected = bus._row_protected_paths
     try:
         app_md.write_text(
             app_md.read_text()
@@ -6637,13 +6648,13 @@ def test_lane_5_revalidates_snapshot_when_metadata_changes_during_prep(helper_re
 
             def pulsing_protected(*a, **k):
                 pulsed["done"] = True
-                app_md.write_text(committed_debt_app.replace("- [ ] work `user/g.c`", "- [ ] work `CLAUDE.md`"))
+                app_md.write_text(committed_debt_app.replace("- [ ] work `user/g.c`", "- [ ] work `.conclave/lanes.toml`"))
                 try:
                     return orig_protected(*a, **k)
                 finally:
                     app_md.write_text(committed_debt_app)
 
-            monkeypatch.setattr(bus, "_protected_row", pulsing_protected)
+            monkeypatch.setattr(bus, "_row_protected_paths", pulsing_protected)
             if route == "claim-next":
                 assert bus.cmd_claim_next(argparse.Namespace(lane="lane-5", candidates_json=None, paths=None), primary) == 0
                 assert pulsed["done"]
@@ -6664,7 +6675,7 @@ def test_lane_5_revalidates_snapshot_when_metadata_changes_during_prep(helper_re
                     bus.cmd_assign(args, primary)
                 assert pulsed["done"]
     finally:
-        monkeypatch.setattr(bus, "_protected_row", orig_protected)
+        monkeypatch.setattr(bus, "_row_protected_paths", orig_protected)
         git(primary, "reset", "--hard", saved_head_s9)
         git(helper_repo["tmp"] / "impossible-os-lane-5", "reset", "--hard", saved_head_s9)
 

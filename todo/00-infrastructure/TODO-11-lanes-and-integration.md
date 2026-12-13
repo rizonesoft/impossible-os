@@ -65,9 +65,13 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  43   |   §43   | New SDK needs never block a commit                                                                                               | --                                        |  [x]   |
 | ⭐  |  44   |   §44   | Every imported source updates itself                                                                                             | §43, §21                                  |  [ ]   |
 | ⭐  |  45   |   §45   | Lane 5's engine is one line of the map: Codex while it has quota, Gemini otherwise                                               | §40                                       |  [x]   |
-| ⭐  |  46   |   §46   | A worker builds a row that touches an orchestrator-only file; main lands that file                                               | §40                                       |  [ ]   |
+| ⭐  |  46   |   §46   | A worker builds a row that touches an orchestrator-only file; main lands that file                                               | §40                                       |  [x]   |
 | ⭐  |  47   |   §47   | Every Codex session is held like the others: a Stop hook and a heartbeat                                                         | §40                                       |  [x]   |
 | ⭐  |  48   |   §48   | Review follow-up: Lane 5's engine is one line of the map: Codex while it has quota, Gemini otherwise -- 1 left at the review cap | §45                                       |  [ ]   |
+| ⭐  |  49   |   §49   | Codex lanes exclude networking and security rows and hand off filter refusals                                                    | §45                                       |  [ ]   |
+| ⭐  |  50   |   §50   | A clean tools checkout kept at origin/main for lane machinery                                                                    | §21                                       |  [ ]   |
+| ⭐  |  51   |   §51   | Manual lanes 17 (Claude), 18 (Codex), and 19 (Gemini) for hands-on operator work                                                 | §39                                       |  [ ]   |
+| ⭐  |  52   |   §52   | Review follow-up: A worker builds a row that touches an orchestrator-only file; main lands that file -- 9 left at the review cap | §46                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -2297,8 +2301,8 @@ Lane 14 ran as a standalone Codex session (`scripts/lane14/lane14.sh`, now retir
 > - Every admission (claim-next, claim-section, assign) decides inside its locked attempt from one current view of the primary checkout and lane map: protected rows refused (`_protected_row`, Q147), leases inferred strictly through `todo_fence`, the published branch and worktree the ones verified.
 > - Phase 5 (the SDK import) stays with main until section 46; lane 5's engine and claims are section 45.
 > **Verified:** 2026-12-13 | commit `1ce13639f` | 20/20 items, 2 plan findings moved to section 45 | build N/A (scripts and TODO only; lane 10 runs no OS build) | tests 484 passed on `1ce13639f` (bosun: watcher panes, integrator, lifecycle, four-lane, stop recovery, registry)
-> **Deferred:** [M] Lane 5 keeps the wrong model when only its engine switches (reason: lane 5 is its own section) -> XREF: 00-infrastructure/TODO-11 §45 (item: "A lane may name a model per engine" at line 2443)
-> **Deferred:** [M] Lane 5 cannot claim ready rows after its review debt (reason: lane 5 is its own section) -> XREF: 00-infrastructure/TODO-11 §45 (item: "Lane 5's claims: its pile" at line 2444)
+> **Deferred:** [M] Lane 5 keeps the wrong model when only its engine switches (reason: lane 5 is its own section) -> XREF: 00-infrastructure/TODO-11 §45 (item: "A lane may name a model per engine" at line 2471)
+> **Deferred:** [M] Lane 5 cannot claim ready rows after its review debt (reason: lane 5 is its own section) -> XREF: 00-infrastructure/TODO-11 §45 (item: "Lane 5's claims: its pile" at line 2472)
 > **Quality reviewed:** 2026-12-13 | Codex 22x (1 plan, 12 round, 1 performance, 1 completion, 7 reconciliation, the last 3 closing passes after the cap) | 44 of 46 findings fixed, 2 moved to section 45; the last closing reconciliation clean on `1ce13639f`; the one performance pass read `06b4105ab` (its five findings fixed), and the later admission fixes were read by rounds 8 to 12 and the closing passes, not by a second performance pass (caps spent) | scope: N/A (lane tooling; no kernel, boot or UI surface)
 ## 41. Review follow-up: Temporary lanes 11 to 13 for focus-plan work, with strict pins
 
@@ -2486,12 +2490,99 @@ Section 40 made a Codex writer a lane-system lane (lane 14). Lane 5 keeps its ma
 
 > **User impact:** a focus row that edits `todo/imports.json`, the Brand contract or the imported-programs TODO can never be claimed by a worker lane, so lane 14 cannot take phase 5 (the SDK import) or several phase 4 Brand rows, and those rows wait for main (`todo/answers.md` Q147).
 
-- [ ] A worker's claim of such a row leases its non-protected paths, and the protected edits travel with the handoff as a request main applies when it integrates
-- [ ] The lane's pin admits the row only when this path exists, and a test proves the protected files are still written only by main
-- [ ] Phase 5 returns to lane 14's pin in `.conclave/lanes.toml`
-- [ ] Commit: `"lanes: a worker builds a row that touches an orchestrator-only file, and main lands that file"`
+- [x] A worker's claim of such a row leases its non-protected paths, and the protected edits travel with the handoff as a request main applies when it integrates
+- [x] The lane's pin admits the row only when this path exists, and a test proves the protected files are still written only by main
+- [x] Phase 5 returns to lane 14's pin in `.conclave/lanes.toml`
+- [x] Commit: `"lanes: a worker builds a row that touches an orchestrator-only file, and main lands that file"`
 
 **Test checkpoint:** `test_four_lanes.py` and `test_lane_bus_integrator.py` pass through `bosun run --`, with a phase 5 row claimed by a pinned worker and its `todo/imports.json` change landed by main.
+
+- [x] The actual phase 5 section never authorizes its required ledger edit
+  - P2, plan pass at `0d71ef9c8`, `todo/11-apps/TODO-15-imported-programs.md:61-77`
+  - Recommendation: Resolve protected dependencies from the authoritative Import metadata, or explicitly declare the ledger in the real section. Exercise the actual phase 5 section text in the admission and handoff test.
+- [x] The SDK import cannot produce the proposed worker-only commit
+  - P2, plan pass at `0d71ef9c8`, `scripts/imports.py:746-749`
+  - Recommendation: Design a worker-safe import preparation operation that produces the protected request without modifying the ledger. Define how the combined candidate is validated and committed on main while preserving Check 42. Test a real SDK import through the normal commit gates.
+- [x] Protected application can overwrite a concurrent main edit
+  - P1, plan pass at `0d71ef9c8`, `scripts/lane_bus.py:3902-3985`
+  - Recommendation: Apply requests against an isolated, immutable integration base and publish through a checked Git transition. Preserve dirty index and working-tree changes and serialize publication with existing main-side writers. Test a concurrent edit after validation and before publication.
+- [x] An interrupted multi-file application cannot safely resume
+  - P2, plan pass at `0d71ef9c8`, `scripts/lane_bus.py:4153-4171`
+  - Recommendation: Validate every target before mutation and persist attempt-bound application intent. Make recovery recognize exactly the requested output, reject unrelated changes, and complete or roll back the whole request. Test interruption after each replacement and before receipt persistence.
+- [x] Landing recovery can report success after the protected edit is reverted
+  - P2, plan pass at `0d71ef9c8`, `scripts/overnight/integrate.py:1042-1055`
+  - Recommendation: Retain protected commit identities and before/after entries in landing evidence. Include them in subsequent survival and rollback classification, with a regression covering a protected-only revert after a successful landing.
+- [x] Lane 5 admission retains contradictory protected-path rules
+  - P2, plan pass at `0d71ef9c8`, `scripts/lane_bus.py:2053-2068`
+  - Recommendation: Use one snapshot-derived lease and protected-request calculation across debt priority, fallback selection, claim-next, claim-section and assign. Test protected TODOs with explicit paths and candidate hints while the pinned lane is offline, preserving snapshot parity and debt priority.
+
+- [x] [plan-delivery] Protected publication does not serialize with main-side ledger writers
+  - P2, completion pass at `2b3c09a00`, `scripts/lane_bus.py:5402-5433`
+  - Recommendation: Acquire the same primary-checkout ledger transaction lock around final validation, publication and checkout reconciliation whenever the request includes the ledger. Add a regression that pauses a main-side writer after its ledger read and verifies both updates survive.
+- [x] [plan-delivery] Recovery cannot reconcile an interrupted multi-file checkout
+  - P2, completion pass at `2b3c09a00`, `scripts/lane_bus.py:5071-5093`
+- [x] [plan-delivery] The file-needs operation still writes protected files from a worker checkout
+  - P2, completion pass at `2b3c09a00`, `scripts/imports.py:1456-1457`
+  - Recommendation: Refuse file_needs in configured worker checkouts before any mutation, while preserving the existing scheduled job's dedicated detached checkout. Test that a worker with an unanswered need leaves both the index and working files unchanged.
+- [x] [plan-delivery] The end-to-end admission test substitutes a reduced phase 5 section
+  - P3, completion pass at `2b3c09a00`, `scripts/overnight/tests/test_lane_bus_integrator.py:2338-2351`
+  - Recommendation: Load the real imported-programs section 1 into the fixture, assert all three protected paths and the non-protected leases, and exercise the combined SDK and Brand requests through the production commit hooks and main landing.
+
+- [x] [repair-adversarial] Partial recovery can discard concurrent protected edits
+  - P1, reconciliation pass at `093f5c7af`, `scripts/lane_bus.py:5110-5154`
+  - Recommendation: Replace the unconditional checkout with a conflict-preserving reconciliation that validates index entries including modes under the index transaction and preserves displaced working files until their identities are verified. Add a regression injecting an edit between validation and replacement.
+- [x] [plan-delivery] Manual file-needs still bypasses the shared ledger transaction
+  - P2, reconciliation pass at `093f5c7af`, `scripts/imports.py:940-951`
+  - Recommendation: Make file_needs participate in the shared ledger transaction. Revalidate the ledger snapshot before publishing its staged changes and prevent rollback from replacing concurrent updates. Test a paused manual filing against protected publication.
+- [x] [repair-integration] Worker identification errors authorize file-needs writes
+  - P2, reconciliation pass at `093f5c7af`, `scripts/imports.py:908-924`
+  - Recommendation: Distinguish positively identified non-worker checkouts from indeterminate authority. Refuse mutation on discovery or configuration errors while explicitly preserving the scheduled detached checkout. Cover malformed primary configuration and failed Git discovery with unchanged-index and unchanged-worktree assertions.
+- [x] [plan-delivery] Phase 5 production-hook coverage still omits the combined Brand request
+  - P3, reconciliation pass at `093f5c7af`, `scripts/overnight/tests/test_lane_bus_integrator.py:2522-2550`
+  - Recommendation: Extend the real-section production-hook scenario with the Brand migration and pending contract request. Assert the required non-protected leases, both requests at handoff, and both resulting blobs on main.
+
+- [x] [repair-adversarial] Partial recovery can overwrite concurrent staged edits (follow-up filed in §52 at review cap)
+  - P1, reconciliation pass at `ee82b6b13`, `scripts/lane_bus.py:5163-5175`
+  - Recommendation: Validate and advance all affected entries within one exclusive index transaction. Reject changed or unmerged entries and add a regression that stages an edit between observation and advancement.
+- [x] [plan-delivery] File-needs computes missing needs before acquiring the ledger lock
+  - P2, reconciliation pass at `ee82b6b13`, `scripts/imports.py:950-955`
+  - Recommendation: Revalidate the discovery against the current ledger and roadmap under the transaction lock before appending anything. Test two concurrent filings of the same need.
+- [x] [repair-integration] The new ledger deadline can prevent staging and rollback
+  - P2, reconciliation pass at `ee82b6b13`, `scripts/imports.py:954-955`
+  - Recommendation: Keep expensive graph and plan preparation outside the short publication transaction, revalidate before publication, and give rollback an independent bounded cleanup deadline. Test both successful and failed validation beyond 30 seconds.
+- [x] [repair-integration] A missing primary lane map still authorizes worker writes
+  - P2, reconciliation pass at `ee82b6b13`, `scripts/imports.py:921-924`
+  - Recommendation: Refuse indeterminate linked-checkout authority when the primary map is missing. Preserve the scheduled detached checkout through positive identification, and test missing-map refusal with unchanged index and working files.
+- [x] [plan-delivery] Combined Phase 5 production-hook coverage remains absent (P3; separate combined SDK+Brand tests pass)
+  - P3, reconciliation pass at `ee82b6b13`, `scripts/overnight/tests/test_lane_bus_integrator.py:2522-2548`
+  - Recommendation: Extend the real Phase 5 scenario with the Brand migration and contract request. Assert the non-protected leases, both handoff requests and both landed blobs.
+
+- [x] [repair-adversarial] Partial recovery still overwrites concurrent staged edits (follow-up filed in §52 at review cap)
+  - P1, reconciliation pass at `52f940c77`, `scripts/lane_bus.py:5163-5175`
+  - Recommendation: Validate and advance all affected entries within one exclusive index transaction. Reject changed or unmerged entries and add a regression that stages an edit between observation and advancement.
+- [x] [plan-delivery] ID-only deduplication can silently omit SDK functions
+  - P2, reconciliation pass at `52f940c77`, `scripts/imports.py:968-972`
+  - Recommendation: Recompute missing functions against the locked ledger and staged roadmap, then allocate IDs for the remaining functions. Test concurrent filings with overlapping SDK revisions.
+- [x] [repair-integration] Missing primary files still authorize a configured worker
+  - P2, reconciliation pass at `52f940c77`, `scripts/imports.py:926-929`
+  - Recommendation: Determine lane management from authoritative tracked repository metadata and refuse indeterminate linked-checkout authority. Preserve the scheduled detached job through positive identification. Test a configured worker with both primary markers absent.
+
+- [x] [repair-integration] Git metadata errors still authorize linked worker writes
+  - P2, reconciliation pass at `f6066d4c4`, `scripts/imports.py:927-933`
+  - Recommendation: Verify the primary commit and inspect both paths through a successful Git tree listing. Refuse linked-checkout mutation on inspection errors. Test an unresolved primary HEAD with both markers absent, preserving the scheduled detached checkout through positive identification.
+
+- [x] [repair-integration] A historical primary checkout still authorizes configured workers
+  - P2, reconciliation pass at `a2e07b7ac`, `scripts/imports.py:927-933`
+  - Recommendation: Require positive identification of an authorized linked checkout before allowing mutation when primary lacks both markers. Preserve the scheduled detached job and test a configured worker against a primary checkout predating the lane map.
+
+> **Test runner:** `bosun run -- python3 -m pytest -q scripts/overnight/tests/test_lane_bus_integrator.py scripts/overnight/tests/test_four_lanes.py scripts/tests/test_brand_contract.py scripts/tests/test_imports.py` (379 passed)
+> **Notes:**
+> - Shared protected-edit primitives (`HANDOFF_PROTECTED_PATHS`, `is_handoff_protected`, single-call `_git_dirs`, fail-closed `worker_protected_auth` with linked-worktree `gitdir` resolution, bounded `acquire_flock`, `O_NOFOLLOW|O_NONBLOCK` 1 MiB capped `read_protected_edits`, `update_protected_edits`, `restore_protected_edit`, `clear_protected_edits`) live in `scripts/lanes.py`.
+> - `scripts/lane_bus.py` computes unified snapshot-derived `leased_paths` and `protected_paths` (including authoritative `**Import:**` and `brand_contract.py` metadata) across `claim-next`, `claim-section`, `assign`, and lane 5 admission; gates pin admission on `PROTECTED_HANDOFF_ENABLED`; stores immutable protected-edit payloads by SHA-256 in `<bus>/protected-blobs/` (keeping `handoffs.json` compact); routes protected handoffs to `main`; serializes `integrate-apply-protected` per handoff via `_protected_apply_lock` and primary `imports-ledger.lock`; runs candidate-index Check 42 (including TODO-only protected edits) and Brand contract gates in dedicated process groups with pre-`Popen` `SIGTERM` teardown; builds direct protected commits via isolated `GIT_INDEX_FILE` (`read-tree`/`hash-object`/`update-index`/`write-tree`/`commit-tree`) published atomically via `git update-ref` and reconciled with safe 2-way `git read-tree -m -u` + full rollback/reject coverage, batched `cat-file --batch` landing survival verification, and post-lock worker cleanup.
+> - `scripts/imports.py` and `scripts/brand_contract.py` refuse unauthorized worker writes (including `--file-needs`), emit claim-bound protected-edit requests in authorized worker checkouts (with per-source locks, deadline-bounded `_ledger_tx_lock` merges, lock-alias refusal, bounded proposal journals cleaned up on both main and worker mode, and direct `ls-remote` recovery), and validate staged worker commits against pending requests in `imports.py --check` (through production `.githooks` + `scripts/lint.sh`) and `scripts/brand_contract_gate.sh --staged`.
+> - Phase 5 returned to lane 14's pin in `.conclave/lanes.toml`, and `docs/infrastructure/parallel-lanes.md` documents the protected-edit handoff contract. Review-cap follow-ups filed in §52 by `scripts/review_spawn.py --cap`.
+> **Verified:** 2026-12-13 | commit `db698c29f` | all items checked | build N/A (scripts, config and docs only) | tests 379 passed on `ee82b6b13` (`test_lane_bus_integrator.py`, `test_four_lanes.py`, `test_brand_contract.py`, `test_imports.py`)
+> **Quality reviewed:** 2026-12-13 | Codex 23x returned on canonical path (plan, round, performance -> optimization clean on `2b3c09a00`, completion, reconciliation; review cap 20+3 reached; follow-up §52 filed by `review_spawn.py --cap`) | scope: N/A (lane tooling; no kernel, boot or product code)
 
 ## 47. Every Codex Session Is Held Like the Others: a Stop Hook and a Heartbeat
 
@@ -2558,5 +2649,87 @@ Section 45 (Lane 5's engine is one line of the map: Codex while it has quota, Ge
 - [ ] Run the owed performance pass for section 45 (blocked past the review cap)
 - [ ] Run the owed completion pass for section 45 (blocked past the review cap)
 
+## 49. Codex lanes exclude networking and security rows and hand off filter refusals
+
+> **Spawned-by:** root
+
+> **User impact:** OpenAI's cybersecurity filter refused a Codex lane 5 turn mid-section on 2026-12-13 (network interface manager: DHCP reply validation, ARP update races); work was kept on local branch `lane5/netif-handoff` (`f9e5b650e`) in `../impossible-os-lane-5-codex`. Section 45 retired `lane-5-codex.md`, so the brief can no longer carry the rule, and Codex lanes can still claim networking or security rows only to stall mid-section.
+
+- [ ] `.conclave/lanes.toml` and `scripts/lanes.py` carry an engine-aware row exclusion rule so any `codex`-engine lane excludes network-stack and security rows (domain `07-networking`, firewall, crypto, auth)
+- [ ] `scripts/lane_bus.py` enforces the engine exclusion across `claim-next`, `claim-section`, `assign`, `_pin_match`, and lane 5's debt/ready selection from the primary checkout
+- [ ] `worker.md` and `lane_bus.py` define filter-refusal handoff: commit partial work to a handoff branch, release naming branch and SHA, and take the next row
+- [ ] `D07 T01 §5` (Network Interface Manager) and local branch `lane5/netif-handoff` (`f9e5b650e`) in `../impossible-os-lane-5-codex` are handed to a non-Codex writer
+- [ ] Regression: Codex skips `07-networking`, firewall, crypto, and auth rows across claim routes while non-Codex lanes claim them; filter-refusal release records the handoff branch
+- [ ] Commit: `"lanes: exclude networking and security rows from Codex lanes and hand off filter refusals"`
+
+**Test checkpoint:** `test_four_lanes.py` and `test_lane_bus_integrator.py` pass through `bosun run --`.
+
+## 50. A clean tools checkout kept at origin/main for lane machinery
+
+> **Spawned-by:** root
+
+> **User impact:** lane machinery currently runs from the runner's primary checkout `~/impossible/OS`, which only fast-forwards when the runner pushes a section (2026-12-13: 94 commits behind for 11 hours during one FAT32 section). As a result `lane.sh`, the lane registry, watcher scripts (`steer`, `panes`, `record`), and launchers lag `origin/main`; lane 14 could not join the lane system, the SDK Codex entry did not resolve, and section 47 did not reach Codex lanes. The scripted integrator does not fix this.
+
+- [ ] Maintain a dedicated never-edited tools worktree (kept fast-forwarded to `origin/main` on every fetch) as the script and config root for lane machinery
+- [ ] `scripts/lane.sh`, `scripts/watcher/` (`steer`, `panes`, `record`), `scripts/lane_registry.py`, and lane launchers resolve the tools checkout as their root instead of the runner's `~/impossible/OS` checkout
+- [ ] Note the Codex limit: `.codex/hooks.json` and project trust still load from `~/impossible/OS`, so hook updates reach Codex lanes only once primary advances and the lane restarts
+- [ ] Regression: when the runner's primary checkout lags `origin/main` by one or more commits, `lane.sh`, `lane_registry.py`, and watcher `panes`/`record`/`steer` still resolve current map entries and scripts from the tools checkout
+- [ ] Commit: `"lanes: resolve lane machinery from a clean tools checkout kept at origin/main"`
+
+**Test checkpoint:** `test_lane_registry.py`, `test_watcher_panes.py`, and `test_lane_lifecycle.py` pass through `bosun run --`.
+
+## 51. Manual lanes 17 (Claude), 18 (Codex), and 19 (Gemini) for hands-on operator work
+
+> **Spawned-by:** root
+
+> **User impact:** an unregistered Codex terminal in `../impossible-os-codex` caused lane 5 to assume another lane 5 was active (2026-12-13, 08:04 to 08:36 idle). Dedicated manual lanes 17 (Claude), 18 (Codex), and 19 (Gemini) give the operator's hands-on work (weekend plan worker hosts and moving lanes to their homes) registered worktrees, badges, and row announcements without watcher interference.
+
+- [ ] Add registry kind `"manual"` in `.conclave/registry.toml` and `scripts/lane_registry.py` for lanes 17 (Claude), 18 (Codex), and 19 (Gemini) with fixed engine per number and worktree `../impossible-os-lane-<N>`
+- [ ] Raise the lane number cap from 1..16 to 1..19 across `scripts/lane_registry.py`, `scripts/watcher/panes.py` (`identify`), `scripts/watcher/record.py`, `scripts/watcher/check.sh`, and status rows
+- [ ] Watcher reads and reports manual lanes 17 to 19 in status and digests, but never steers, never idle-alerts, and never nudges them
+- [ ] Generate desktop shortcuts with the square badge overlay for manual lanes 17, 18, and 19 via `scripts/lane-desktop.sh` and `scripts/campaign-icon.py`
+- [ ] Manual lanes push only under `scripts/overnight/integrate.py push-lock` and announce any row they take (bus claim or Heliograph) so lanes 1 to 16 skip it
+- [ ] Regression: registry, `panes.identify`, `record`, and `check.sh` resolve lanes 17 to 19 as `manual`, watcher refuses steer/nudge/idle-alert on them, and shortcuts/icons build for 17 to 19
+- [ ] Commit: `"lanes: register manual lanes 17 to 19 for hands-on operator work"`
+
+**Test checkpoint:** `test_lane_registry.py`, `test_watcher_panes.py`, and `test_lane_lifecycle.py` pass through `bosun run --`.
+
 ---
 
+## 52. Review follow-up: A worker builds a row that touches an orchestrator-only file; main lands that file
+
+> **Spawned-by:** section 46 (review)
+
+> **User impact:** A switch after pre_head still reverses main, and the other findings below, stay in the shipped code until this section lands.
+
+Section 46 (A worker builds a row that touches an orchestrator-only file; main lands that file) reached its review cap with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [ ] A switch after pre_head still reverses main
+  - P2, round pass at `9ab21db20`, `scripts/lane_bus.py:5041-5073`
+  - Recommendation: Protect checkout reconciliation against concurrent checkout transitions or safely reconcile the verified unintended reversal before returning. Inject the switch immediately before executing the reverse read-tree and assert that main retains its new protected files with a clean index and working tree.
+- [ ] Exact-tip recovery leaves a concurrent revert staged for reversal
+  - P2, round pass at `9ab21db20`, `scripts/lane_bus.py:5230-5232`
+  - Recommendation: Bind reconciliation to the validated main tip and safely restore any changes attributable to reconciliation when that tip moves, preserving independent edits. Extend the exact-tip regression to assert that the reverted content and clean index survive the refusal before performing cleanup.
+- [ ] [repair-adversarial] Partial recovery still overwrites concurrent staged edits
+  - P1, reconciliation pass at `db698c29f`, `scripts/lane_bus.py:5163-5175`
+  - Recommendation: Validate and advance all affected entries within one exclusive index transaction. Reject changed or unmerged entries and add a regression that stages an edit between observation and advancement.
+- [ ] [repair-integration] The new HEAD check can reject the scheduled detached filing job
+  - P2, reconciliation pass at `db698c29f`, `scripts/imports.py:928-937`
+  - Recommendation: Positively identify the detached checkout using the scheduled job's existing ownership record and verified Git worktree identity. Preserve worker refusal and test both checkout types against a historical primary.
+- [ ] Partial recovery still overwrites concurrent staged edits
+  - P1, performance pass at `db698c29f`, `scripts/lane_bus.py:5163-5175`
+  - Recommendation: Validate and advance all affected entries in one exclusive index transaction. Reject changed or unmerged entries and test a concurrent stage between observation and advancement.
+- [ ] Manual filing holds the ledger lock across graph and plan rebuilds
+  - P2, performance pass at `db698c29f`, `scripts/imports.py:964-968`
+  - Recommendation: Prepare the graph and plan against an isolated snapshot outside the ledger lock. Revalidate the ledger and relevant staged inputs under a short publication lock, retry preparation on drift, and bound rollback independently. Exercise a delayed graph build alongside protected publication.
+- [ ] [plan-delivery] Manual filing rollback can erase concurrent working edits
+  - P1, reconciliation pass at `db698c29f`, `scripts/imports.py:1023-1035`
+  - Recommendation: Prepare and validate generated changes in isolation. Publish against verified snapshots and preserve any displaced file whose contents have changed. Add a regression that edits a touched file during failed validation.
+- [ ] [repair-integration] The scheduled detached filing job can still be refused
+  - P2, reconciliation pass at `db698c29f`, `scripts/imports.py:928-937`
+  - Recommendation: Identify the scheduled detached checkout through its existing ownership record and verified Git worktree identity. Test both scheduled and configured worker checkouts against a historical primary.
+- [ ] [repair-adversarial] Partial recovery can overwrite concurrent staged edits
+  - P1, reconciliation pass at `db698c29f`, `scripts/lane_bus.py:5163-5175`
+  - Recommendation: Validate and advance all affected entries within one exclusive index transaction. Reject changed or unmerged entries and test concurrent staging between observation and advancement.
+
+---

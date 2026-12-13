@@ -32,12 +32,14 @@ todo/answers.md Q56 and Q57.
 """
 import argparse
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -315,13 +317,209 @@ def checkout(folder, repository, *, allow_tempdir=True, index=None):
     return found[0] if len(found) == 1 else Path(folder) / repository
 
 
+_PROPOSAL_JOURNAL_MAX_BYTES = 65_536
+
+
+def _git_dirs(root):
+    timeout = 5.0
+    if _DEADLINE is not None:
+        left = _DEADLINE - time.monotonic()
+        if left <= 0:
+            raise SystemExit("imports: execution deadline expired")
+        timeout = min(timeout, left)
+    else:
+        lanes = _import_lanes()
+        if lanes is not None and hasattr(lanes, "_git_dirs"):
+            return lanes._git_dirs(Path(root))
+    try:
+        r = subprocess.run(["git", "-C", str(root), "rev-parse", "--git-dir", "--git-common-dir"],
+                           capture_output=True, text=True, timeout=timeout)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    lines = [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
+    if r.returncode != 0 or len(lines) < 2:
+        return None
+    gd = Path(lines[0])
+    cd = Path(lines[1])
+    gd = gd.resolve() if gd.is_absolute() else (Path(root) / gd).resolve()
+    cd = cd.resolve() if cd.is_absolute() else (Path(root) / cd).resolve()
+    return (gd, cd)
+
+
+def _worker_git_dir(root):
+    dirs = _git_dirs(root)
+    return dirs[0] if dirs is not None else None
+
+
+def _import_lanes():
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    try:
+        import lanes
+        return lanes
+    except Exception:
+        return None
+
+
+def _worker_ledger_auth(root, *, git_dirs=None):
+    """Return ('main', None), ('authorized', (lane, claim_id, base_sha)), or ('unauthorized', None)."""
+    lanes = _import_lanes()
+    dirs = git_dirs if git_dirs is not None else _git_dirs(root)
+    if lanes is None:
+        if dirs is None:
+            resolved = Path(root).resolve()
+            in_repo = bool(os.environ.get("GIT_DIR")) or (resolved / ".conclave" / "lanes.toml").exists() or any(
+                (p / ".git").exists() for p in (resolved, *resolved.parents)
+            )
+            return ("unauthorized", None) if in_repo else ("main", None)
+        gd, cd = dirs
+        if gd != cd or cd.name != ".git" or Path(root).resolve() != cd.parent.resolve():
+            return ("unauthorized", None)
+        return ("main", None)
+    return lanes.worker_protected_auth(Path(root), LEDGER, git_dirs=dirs)
+
+
+def _worker_lane_authorized_for_ledger(root, *, git_dirs=None):
+    """Return (lane_name, claim_id, base_sha) when ROOT is an authorized worker worktree; otherwise None."""
+    state, info = _worker_ledger_auth(root, git_dirs=git_dirs)
+    return info if state == "authorized" else None
+
+
+def _worker_pending_ledger(root, staged_bytes, *, auth=None, gdir=None):
+    """When ROOT is an authorized worker worktree with a pending protected-edit request for todo/imports.json
+    scoped to the active claim and matching staged_bytes's SHA-256, return the requested ledger bytes so Check 42
+    validates the combined candidate. Pass auth=False when main is already confirmed to skip redundant discovery."""
+    if auth is False:
+        return None
+    if auth is None or gdir is None:
+        dirs = _git_dirs(root)
+        if auth is None:
+            auth = _worker_lane_authorized_for_ledger(root, git_dirs=dirs)
+        if gdir is None and dirs is not None:
+            gdir = dirs[0]
+    if not auth or gdir is None:
+        return None
+    _lane_name, claim_id, _base_sha = auth
+    req_path = gdir / "protected-edits.json"
+    lanes = _import_lanes()
+    try:
+        if lanes is not None:
+            items = lanes.read_protected_edits(req_path)
+        else:
+            if req_path.is_symlink() or not req_path.is_file() or req_path.stat().st_size > 1024 * 1024:
+                return None
+            items = json.loads(req_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(items, list):
+        return None
+    staged_sha = hashlib.sha256(staged_bytes).hexdigest()
+    for item in items:
+        if (isinstance(item, dict) and item.get("path") == LEDGER
+                and item.get("base_sha256") == staged_sha
+                and (not claim_id or item.get("claim_id") in (None, "", claim_id))
+                and isinstance(item.get("content"), str) and "\x00" not in item["content"]):
+            return item["content"].encode("utf-8")
+    return None
+
+
+def _validate_protected_dest(path, *, gdir=None):
+    """Ensure `path` and its parent directory are writable, do not alias internal locks, and hold valid JSON."""
+    if path is None:
+        return
+    if gdir is not None:
+        resolved_dest = path.resolve()
+        derived_lock = path.with_name(f"{path.name}.lock").resolve()
+        resolved_gdir = gdir.resolve()
+        reserved_locks = {resolved_gdir / "imports-ledger.lock", resolved_gdir / "imports-needs.lock"}
+        for candidate in (resolved_dest, derived_lock):
+            if candidate in reserved_locks or (
+                candidate.parent == resolved_gdir
+                and candidate.name.startswith("imports-")
+                and candidate.name.endswith(".lock")
+            ):
+                raise SystemExit(
+                    f"imports: protected-edits destination {path} aliases internal lock {candidate}; refusing"
+                )
+    if path.exists():
+        if path.is_symlink() or not path.is_file():
+            raise SystemExit(f"imports: protected-edits destination {path} is not a regular file")
+        lanes = _import_lanes()
+        try:
+            if lanes is not None:
+                lanes.read_protected_edits(path)
+            else:
+                if path.stat().st_size > 1024 * 1024:
+                    raise ValueError("exceeds 1 MiB limit")
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(loaded, list) or not all(isinstance(e, dict) for e in loaded):
+                    raise ValueError("not a JSON list of objects")
+        except Exception as exc:
+            raise SystemExit(f"imports: existing protected-edits file {path} is unreadable or malformed: {exc}") from None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, probe = tempfile.mkstemp(prefix=f".{path.name}.probe-", dir=path.parent)
+        os.close(fd)
+        Path(probe).unlink(missing_ok=True)
+    except OSError as exc:
+        raise SystemExit(f"imports: protected-edits destination {path} is not writable: {exc}") from None
+
+
+def _write_protected_edit_file(path, entry, *, timeout_s=4.0):
+    lanes = _import_lanes()
+    if lanes is not None:
+        return lanes.update_protected_edits(path, entry, timeout_s=timeout_s)
+    if path.exists() and (path.is_symlink() or not path.is_file()):
+        raise ValueError(f"protected-edits destination {path} is not a regular file")
+    existing = []
+    if path.exists():
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(loaded, list) or not all(isinstance(e, dict) for e in loaded):
+            raise ValueError(f"protected-edits file {path} is malformed; refusing to overwrite")
+        existing = loaded
+    previous = next((e for e in existing if e.get("path") == entry["path"]), None)
+    kept = [e for e in existing if e.get("path") != entry["path"]]
+    kept.append(entry)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(kept, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+    return previous
+
+
+def _restore_protected_edit_file(path, path_key, written_entry, previous_entry, *, timeout_s=4.0):
+    lanes = _import_lanes()
+    if lanes is not None:
+        lanes.restore_protected_edit(path, path_key, written_entry, previous_entry, timeout_s=timeout_s)
+        return
+    if not path.exists() or path.is_symlink() or not path.is_file():
+        return
+    existing = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(existing, list):
+        return
+    cur = next((e for e in existing if isinstance(e, dict) and e.get("path") == path_key), None)
+    if cur != written_entry:
+        return
+    kept = [e for e in existing if not (isinstance(e, dict) and e.get("path") == path_key)]
+    if previous_entry is not None:
+        kept.append(previous_entry)
+    if kept:
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(kept, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    else:
+        path.unlink(missing_ok=True)
+
+
 def check(root):
     docs, tree = todo_fence.staged_docs(root)  # everything below is read from this one tree
     past = history(root)
     staged = git(root, "show", f"{tree}:{LEDGER}", check=False)
     if staged.returncode:
         return [f"{LEDGER} is missing"] if past else []
-    ledger, faults = load(staged.stdout)
+    effective_ledger = _worker_pending_ledger(root, staged.stdout) or staged.stdout
+    ledger, faults = load(effective_ledger)
     if faults:
         return faults
     faults += lost(past, ledger)
@@ -617,14 +815,169 @@ def _add_io_dependency(text, section_num, dep_ref, *, append):
     return "".join(raw_lines)
 
 
+def _acquire_flock(fd, timeout_s=30.0):
+    lanes = _import_lanes()
+    if lanes is not None and hasattr(lanes, "acquire_flock"):
+        lanes.acquire_flock(fd, timeout_s=timeout_s)
+        return
+    deadline = time.monotonic() + max(0.0, float(timeout_s))
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"timed out after {timeout_s:.1f}s waiting for file lock")
+            time.sleep(0.01)
+
+
+@contextlib.contextmanager
+def _named_tx_lock(root, filename, *, gdir=None, timeout_s=30.0):
+    gdir_lock = gdir if gdir is not None else _worker_git_dir(root)
+    if gdir_lock is None:
+        yield
+        return
+    lock_path = gdir_lock / filename
+    lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        _acquire_flock(lock_fd, timeout_s=timeout_s)
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        os.close(lock_fd)
+
+
+@contextlib.contextmanager
+def _ledger_tx_lock(root, *, gdir=None, timeout_s=15.0, hold_deadline_s=10.0):
+    """Short atomic lock for ledger read-modify-write commits (never held across remote network/graph ops)."""
+    with _named_tx_lock(root, "imports-ledger.lock", gdir=gdir, timeout_s=timeout_s):
+        if hold_deadline_s is None:
+            yield
+        else:
+            with with_deadline(time.monotonic() + hold_deadline_s):
+                yield
+
+
+@contextlib.contextmanager
+def _source_tx_lock(root, name, *, gdir=None, timeout_s=600.0):
+    """Per-source lock serializing remote operations and proposal identity for one source without blocking other sources."""
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", str(name))
+    with _named_tx_lock(root, f"imports-source-{safe}.lock", gdir=gdir, timeout_s=timeout_s):
+        yield
+
+
+def _read_pending_proposal_raw(pending_prop_path):
+    """Read a pending proposal journal with O_NOFOLLOW|O_NONBLOCK, regular-file check, and bounded byte cap."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(str(pending_prop_path), flags)
+    except OSError as exc:
+        raise SystemExit(
+            f"imports: pending proposal journal {pending_prop_path} is not a readable regular file ({exc}); "
+            "inspect or remove it"
+        ) from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise SystemExit(
+                f"imports: pending proposal journal {pending_prop_path} is not a regular file; inspect or remove it"
+            )
+        if st.st_size > _PROPOSAL_JOURNAL_MAX_BYTES:
+            raise SystemExit(
+                f"imports: pending proposal journal {pending_prop_path} exceeds {_PROPOSAL_JOURNAL_MAX_BYTES} byte limit; "
+                "inspect or remove it"
+            )
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            raw = fh.read(_PROPOSAL_JOURNAL_MAX_BYTES + 1)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if len(raw) > _PROPOSAL_JOURNAL_MAX_BYTES:
+        raise SystemExit(
+            f"imports: pending proposal journal {pending_prop_path} exceeds {_PROPOSAL_JOURNAL_MAX_BYTES} byte limit; "
+            "inspect or remove it"
+        )
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise SystemExit(
+            f"imports: pending proposal journal {pending_prop_path} is unreadable or malformed ({exc}); "
+            "inspect or remove it before retrying"
+        ) from None
+
+
+def _assert_file_needs_allowed(root):
+    """Verify ROOT is positively authorized for --file-needs (main or a non-worker detached checkout) and return gdir.
+    Fails closed on configured worker checkouts, failed Git discovery, or unreadable/malformed lane maps."""
+    dirs = _git_dirs(root)
+    if dirs is None:
+        raise SystemExit("imports: --file-needs refused: cannot resolve git directory")
+    gd, common = dirs
+    if common.name != ".git":
+        raise SystemExit("imports: --file-needs refused: unexpected git common directory")
+    primary = common.parent
+    resolved_root = Path(root).resolve()
+    if gd == common and resolved_root == primary.resolve():
+        return gd
+    # Linked worktree: inspect authoritative tracked git metadata via a verified ls-tree on primary HEAD.
+    # Any Git error fails closed so an unresolved primary HEAD never authorizes a linked worker checkout.
+    map_path = primary / ".conclave" / "lanes.toml"
+    ls_primary = git(primary, "ls-tree", "-z", "--name-only", "HEAD", "--", ".conclave/lanes.toml", "scripts/lanes.py", check=False)
+    ls_self = git(root, "ls-tree", "-z", "--name-only", "HEAD", "--", ".conclave/lanes.toml", "scripts/lanes.py", check=False)
+    if ls_primary.returncode != 0 or ls_self.returncode != 0:
+        raise SystemExit("imports: --file-needs refused: cannot inspect HEAD tree for worker map")
+    tracked_lane_managed = bool(ls_primary.stdout.strip() or ls_self.stdout.strip())
+    lane_managed = tracked_lane_managed or map_path.exists() or map_path.is_symlink() or (primary / "scripts" / "lanes.py").exists()
+    if not lane_managed:
+        return gd
+    lanes_mod = _import_lanes()
+    if lanes_mod is None or not map_path.is_file() or map_path.is_symlink():
+        raise SystemExit("imports: --file-needs refused: cannot verify worker map for linked worktree")
+    try:
+        lane_map = lanes_mod.parse_map(map_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise SystemExit(f"imports: --file-needs refused: cannot parse lane map ({exc})") from None
+    gd_link = gd / "gitdir"
+    if not gd_link.is_file() or gd_link.is_symlink():
+        raise SystemExit("imports: --file-needs refused: cannot resolve linked worktree root")
+    raw = gd_link.read_text(encoding="utf-8").strip()
+    if not raw:
+        raise SystemExit("imports: --file-needs refused: empty linked worktree gitdir")
+    wt_root = Path(raw).resolve().parent
+    for name, cfg in (lane_map.get("lanes") or {}).items():
+        if name == lanes_mod.MAIN:
+            continue
+        wt = cfg.get("worktree")
+        if wt and (primary / wt).resolve() == wt_root:
+            raise SystemExit(f"imports: --file-needs is main-only and refused in worker checkout ({name})")
+    return gd
+
+
 def file_needs(root, *, sdk_ref="HEAD", strict_sdk=False, sdk_only=False, sdk_dir=None):
     """One section in NEEDS for each, with its row there, in the ledger and in the plan; staged."""
-    found = unanswered(root, sdk_ref=sdk_ref, strict_sdk=strict_sdk, sdk_only=sdk_only, sdk_dir=sdk_dir)
+    gdir = _assert_file_needs_allowed(root)
+    # Fast pre-check outside lock; if anything is unanswered, recompute under _ledger_tx_lock against live state.
+    if not unanswered(root, sdk_ref=sdk_ref, strict_sdk=strict_sdk, sdk_only=sdk_only, sdk_dir=sdk_dir):
+        return
+    with _ledger_tx_lock(root, gdir=gdir, hold_deadline_s=None):
+        found = unanswered(root, sdk_ref=sdk_ref, strict_sdk=strict_sdk, sdk_only=sdk_only, sdk_dir=sdk_dir)
+        if not found:
+            return
+        _file_needs_locked(root, found)
+
+
+def _file_needs_locked(root, found):
     path = root / NEEDS
     if git(root, "diff", "--name-only", "--", "todo").stdout or git(root, "ls-files", "-o", "--exclude-standard", "--", "todo").stdout:
         raise SystemExit("imports: todo has changes that are not staged, and the plan is made from all of it")
     text = path.read_text(encoding="utf-8")
     ledger = load(git(root, "show", f":{LEDGER}").stdout)[0]
+    existing_ids = {n["id"] for n in ledger["needs"]}
+    found = [item for item in found if item[1] not in existing_ids]
+    if not found:
+        return
     before = []
     extra_texts = {}
     needs_rel = re.sub(r"^todo/([^/]+/TODO-\d\d).*$", r"\1", NEEDS)
@@ -695,9 +1048,13 @@ def outside(*command, data=None, **more):
     return done.stdout.decode().strip()
 
 
+def _remote_url(source):
+    return f"{os.environ.get('IMPOSSIBLE_REMOTE', REMOTE)}/{source['repository']}.git"
+
+
 def cloned(source, folder):
     there = Path(folder, source["repository"])
-    outside("git", "clone", "-q", f"{os.environ.get('IMPOSSIBLE_REMOTE', REMOTE)}/{source['repository']}.git", there)
+    outside("git", "clone", "-q", _remote_url(source), there)
     return there
 
 
@@ -716,10 +1073,12 @@ def holds(proposal, head):
     return seen, not seen["isCrossRepository"] and any(c["oid"] == head for c in seen["commits"])
 
 
-def staged(root, name):
+def staged(root, name, *, auth=None, gdir=None, return_staged_bytes=False):
     """(ledger, source, tree id of the staged copy); what is not staged would be lost or left out."""
     shown = git(root, "show", f":{LEDGER}", check=False)
-    ledger, faults = load(shown.stdout) if shown.returncode == 0 else (None, [f"{LEDGER} is not there"])
+    staged_bytes = shown.stdout if shown.returncode == 0 else b""
+    effective = (_worker_pending_ledger(root, staged_bytes, auth=auth, gdir=gdir) or staged_bytes) if shown.returncode == 0 else b""
+    ledger, faults = load(effective) if shown.returncode == 0 else (None, [f"{LEDGER} is not there"])
     if faults or name not in ledger["sources"]:
         raise SystemExit("\n".join(f"imports: {f}" for f in faults or [f"there is no source {name}"]))
     source = ledger["sources"][name]
@@ -728,7 +1087,10 @@ def staged(root, name):
         unseen = any(line[:1] == b"S" or line[:1].islower() for line in git(root, "ls-files", "-v", "-z", "--", path).stdout.split(b"\0"))
         if unseen or git(root, "diff", "--name-only", "--", path).stdout or git(root, "ls-files", "-o", "--", path).stdout:
             raise SystemExit(f"imports: {path} has changes that are not staged")
-    return ledger, source, copy_of(root, git(root, "write-tree").stdout.decode().strip(), source["path"])
+    copy = copy_of(root, git(root, "write-tree").stdout.decode().strip(), source["path"])
+    if return_staged_bytes:
+        return ledger, source, copy, staged_bytes
+    return ledger, source, copy
 
 
 def written(ledger):
@@ -749,11 +1111,33 @@ def keep(root, ledger, lines=()):
     (root / LEDGER).write_bytes(written(ledger))
 
 
-def pull(root, name, to):
-    ledger, source, copy = staged(root, name)
+def pull(root, name, to, *, protected_out=None):
+    dirs = _git_dirs(root)
+    gdir = dirs[0] if dirs is not None else None
+    auth_state, auth = _worker_ledger_auth(root, git_dirs=dirs)
+    if auth_state == "unauthorized":
+        raise SystemExit(f"imports: worker checkout lacks an active claim authorizing {LEDGER}; refusing direct write")
+    if protected_out is not None and auth_state != "authorized":
+        raise SystemExit("imports: --protected-out is only allowed in an authorized worker checkout (not on main)")
+    worker_mode = auth_state == "authorized"
+    with _source_tx_lock(root, name, gdir=gdir):
+        return _pull_locked(root, name, to, protected_out=protected_out, worker_mode=worker_mode, auth=auth, gdir=gdir)
+
+
+def _pull_locked(root, name, to, *, protected_out=None, worker_mode=False, auth=None, gdir=None):
+    snap_auth = auth if worker_mode else False
+    with _ledger_tx_lock(root, gdir=gdir):
+        ledger, source, copy, staged_ledger_bytes = staged(root, name, auth=snap_auth, gdir=gdir, return_staged_bytes=True)
     known = source["open"]["tree"] if source["open"] else source["tree"]
     if copy != known:
         raise SystemExit(f"imports: {source['path']} has a change that was not proposed")
+    snap_source = json.loads(json.dumps(source))
+    auto_req_path = (gdir / "protected-edits.json") if (worker_mode and gdir is not None) else None
+    out_req_path = Path(protected_out) if protected_out is not None else None
+    # Validate destinations (including lock-alias checks) BEFORE any filesystem or git mutation.
+    if worker_mode:
+        _validate_protected_dest(auto_req_path, gdir=gdir)
+        _validate_protected_dest(out_req_path, gdir=gdir)
     with tempfile.TemporaryDirectory() as folder:
         there = cloned(source, folder)
         commit = outside("git", "-C", there, "rev-parse", "--verify", (to or "origin/main") + "^{commit}")
@@ -774,6 +1158,7 @@ def pull(root, name, to):
             raise SystemExit(f"imports: {', '.join(sorted(extra))} is new in {source['repository']}: list it under from")
         arriving = files(there, commit, source["from"], env=clean())
         fresh = Path(tempfile.mkdtemp(dir=(root / "todo"), prefix=".import-"))  # beside the copy, so that it can be renamed
+        restore_failed = False
         try:
             for mode, sha, path in arriving:
                 content = git(there, "cat-file", "blob", sha, env=clean()).stdout
@@ -786,60 +1171,323 @@ def pull(root, name, to):
                 else:
                     target.write_bytes(content)  # as it is there: no filter of this repository
                     target.chmod(0o755 if mode == "100755" else 0o644)
-            prefix = os.fsencode(source["path"]) + b"/"
-            leaving = [p for p in git(root, "ls-files", "-z", "--", source["path"]).stdout.split(b"\0") if p]
-            lines = [b"0 " + b"0" * 40 + b"\t" + p for p in leaving]
-            lines += [f"{mode} {sha}\t".encode() + prefix + path for mode, sha, path in arriving]
-            source.update(commit=commit, tree=tree, open=None)
-            target = root / source["path"]
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if target.exists():
-                target.rename(fresh / "before")
-            (fresh / "copy").rename(target)
-            try:
-                keep(root, ledger, lines)
-            except BaseException:  # the index is as it was, so the files are too
-                target.rename(fresh / "copy")
-                if (fresh / "before").exists():
-                    (fresh / "before").rename(target)
-                raise
+            with _ledger_tx_lock(root, gdir=gdir):
+                latest_ledger, latest_source, latest_copy, latest_staged_bytes = staged(
+                    root, name, auth=snap_auth, gdir=gdir, return_staged_bytes=True
+                )
+                if latest_source != snap_source or latest_copy != copy:
+                    raise SystemExit(f"imports: {name} changed concurrently during pull; retry")
+                saved_ledger_file = (root / LEDGER).read_bytes() if (not worker_mode and (root / LEDGER).is_file()) else None
+                prefix = os.fsencode(latest_source["path"]) + b"/"
+                orig_ls = [p for p in git(root, "ls-files", "-s", "-z", "--", latest_source["path"], LEDGER).stdout.split(b"\0") if p]
+                leaving = [p for p in git(root, "ls-files", "-z", "--", latest_source["path"]).stdout.split(b"\0") if p]
+                lines = [b"0 " + b"0" * 40 + b"\t" + p for p in leaving]
+                lines += [f"{mode} {sha}\t".encode() + prefix + path for mode, sha, path in arriving]
+                rollback_lines = [b"0 " + b"0" * 40 + b"\t" + prefix + path for _m, _s, path in arriving]
+                for raw_entry in orig_ls:
+                    meta, _, pbytes = raw_entry.partition(b"\t")
+                    parts = meta.split()
+                    if len(parts) >= 2 and pbytes:
+                        rollback_lines.append(parts[0] + b" " + parts[1] + b"\t" + pbytes)
+                latest_source.update(commit=commit, tree=tree, open=None)
+                target = root / latest_source["path"]
+                target.parent.mkdir(parents=True, exist_ok=True)
+                moved_old = False
+                installed_new = False
+                index_updated = False
+                wrote_auto = False
+                wrote_out = False
+                prev_auto = None
+                prev_out = None
+                written_entry = None
+                try:
+                    if target.exists():
+                        target.rename(fresh / "before")
+                        moved_old = True
+                    (fresh / "copy").rename(target)
+                    installed_new = True
+                    if worker_mode:
+                        entry = {
+                            "path": LEDGER,
+                            "base_sha256": hashlib.sha256(latest_staged_bytes).hexdigest(),
+                            "content": written(latest_ledger).decode("utf-8"),
+                        }
+                        if auth:
+                            entry["claim_id"] = auth[1]
+                            entry["base_sha"] = auth[2]
+                        written_entry = entry
+                        req_deadline = time.monotonic() + 4.0
+                        if auto_req_path is not None:
+                            prev_auto = _write_protected_edit_file(
+                                auto_req_path, entry, timeout_s=max(0.1, req_deadline - time.monotonic())
+                            )
+                            wrote_auto = True
+                        if out_req_path is not None:
+                            prev_out = _write_protected_edit_file(
+                                out_req_path, entry, timeout_s=max(0.1, req_deadline - time.monotonic())
+                            )
+                            wrote_out = True
+                        index(root, lines)
+                        index_updated = True
+                    else:
+                        ledger_bytes = written(latest_ledger)
+                        index(root, [*lines, f"100644 {blob(root, ledger_bytes)}\t{LEDGER}".encode()])
+                        index_updated = True
+                        (root / LEDGER).write_bytes(ledger_bytes)
+                except BaseException:  # restore working files, index entries, and ONLY this ledger entry under lock
+                    if index_updated and rollback_lines:
+                        with contextlib.suppress(Exception), suspend_deadline(), with_deadline(time.monotonic() + 5.0):
+                            index(root, rollback_lines)
+                    if not worker_mode and saved_ledger_file is not None:
+                        with contextlib.suppress(Exception):
+                            (root / LEDGER).write_bytes(saved_ledger_file)
+                    if wrote_auto and auto_req_path is not None and written_entry is not None:
+                        with contextlib.suppress(Exception):
+                            _restore_protected_edit_file(auto_req_path, LEDGER, written_entry, prev_auto, timeout_s=1.0)
+                    if wrote_out and out_req_path is not None and written_entry is not None:
+                        with contextlib.suppress(Exception):
+                            _restore_protected_edit_file(out_req_path, LEDGER, written_entry, prev_out, timeout_s=1.0)
+                    try:
+                        if installed_new and target.exists():
+                            target.rename(fresh / "copy")
+                        if moved_old and (fresh / "before").exists():
+                            (fresh / "before").rename(target)
+                    except BaseException:
+                        restore_failed = True
+                    raise
         finally:
-            shutil.rmtree(fresh)
-    print(f"{name}: {source['repository']} at {commit[:12]}, staged")
+            if not restore_failed:
+                shutil.rmtree(fresh)
+    if worker_mode:
+        print(f"{name}: {source['repository']} at {commit[:12]}, staged (protected ledger edit written to request)")
+    else:
+        print(f"{name}: {source['repository']} at {commit[:12]}, staged")
 
 
-def propose(root, name, title):
-    ledger, source, copy = staged(root, name)
+def propose(root, name, title, *, protected_out=None):
+    dirs = _git_dirs(root)
+    gdir = dirs[0] if dirs is not None else None
+    auth_state, auth = _worker_ledger_auth(root, git_dirs=dirs)
+    if auth_state == "unauthorized":
+        raise SystemExit(f"imports: worker checkout lacks an active claim authorizing {LEDGER}; refusing direct write")
+    if protected_out is not None and auth_state != "authorized":
+        raise SystemExit("imports: --protected-out is only allowed in an authorized worker checkout (not on main)")
+    worker_mode = auth_state == "authorized"
+    with _source_tx_lock(root, name, gdir=gdir):
+        return _propose_locked(root, name, title, protected_out=protected_out, worker_mode=worker_mode, auth=auth, gdir=gdir)
+
+
+def _propose_locked(root, name, title, *, protected_out=None, worker_mode=False, auth=None, gdir=None):
+    snap_auth = auth if worker_mode else False
+    with _ledger_tx_lock(root, gdir=gdir):
+        ledger, source, copy, _staged_ledger_bytes = staged(root, name, auth=snap_auth, gdir=gdir, return_staged_bytes=True)
+    snap_source = json.loads(json.dumps(source))
     before = source["open"]
     if source["commit"] is None or not HASH.fullmatch(source["tree"] or "") or copy is None or copy in (source["tree"], before and before["tree"]):
         raise SystemExit(f"imports: {name} has no new change to propose")
     top = {n for n in git(root, "ls-tree", "--name-only", "-z", copy).stdout.decode().split("\0") if n}
     if top != set(source["from"]):
         raise SystemExit(f"imports: {', '.join(sorted(top ^ set(source['from'])))} is in the copy or under from, and not in both")
+    auto_req_path = (gdir / "protected-edits.json") if (worker_mode and gdir is not None) else None
+    out_req_path = Path(protected_out) if protected_out is not None else None
+    # Validate destinations (including lock-alias and parent usability) BEFORE pushing any branch or creating any PR.
+    if worker_mode:
+        _validate_protected_dest(auto_req_path, gdir=gdir)
+        _validate_protected_dest(out_req_path, gdir=gdir)
+    pending_prop_path = (gdir / f"pending-proposal-{name}.json") if gdir is not None else None
+    resumed = None
+    if pending_prop_path is not None and pending_prop_path.exists():
+        # Never suppress read/parse/format errors on an existing pending journal: refuse and preserve the file.
+        loaded_prop = _read_pending_proposal_raw(pending_prop_path)
+        if not isinstance(loaded_prop, dict):
+            raise SystemExit(
+                f"imports: pending proposal journal {pending_prop_path} has invalid shape; inspect or remove it"
+            )
+        keys = set(loaded_prop.keys())
+        is_current = keys == {"repository", "source_commit", "tree", "branch", "head", "proposal"}
+        is_legacy = keys == {"tree", "proposal", "head"}
+        if not (is_current or is_legacy):
+            raise SystemExit(
+                f"imports: pending proposal journal {pending_prop_path} has unexpected keys {sorted(keys)}; "
+                "inspect or reconcile before removing"
+            )
+        rec_head = loaded_prop.get("head")
+        rec_tree = loaded_prop.get("tree")
+        rec_url = loaded_prop.get("proposal")
+        rec_branch = loaded_prop.get("branch") if is_current else None
+        pr_url_re = re.compile(re.escape(f"{REMOTE}/{source['repository']}/pull/") + r"[1-9]\d*")
+        branch_re = re.compile(re.escape(f"impossible-os/{name}-{copy[:12]}-") + r"[0-9a-f]{8}")
+        if (not isinstance(rec_head, str) or not HASH.fullmatch(rec_head)
+                or not isinstance(rec_tree, str) or not HASH.fullmatch(rec_tree)
+                or (rec_url is not None and (not isinstance(rec_url, str) or not pr_url_re.fullmatch(rec_url)))
+                or (is_current and (not isinstance(rec_branch, str) or not branch_re.fullmatch(rec_branch)))
+                or (is_legacy and not rec_url)):
+            raise SystemExit(
+                f"imports: pending proposal journal {pending_prop_path} has damaged or truncated identity fields; "
+                "inspect and reconcile before removing"
+            )
+        rec_repo = loaded_prop["repository"] if is_current else source["repository"]
+        rec_src_commit = loaded_prop["source_commit"] if is_current else source["commit"]
+        if rec_repo == source["repository"] and rec_src_commit == source["commit"] and rec_tree == copy:
+            resumed = {
+                "repository": rec_repo,
+                "source_commit": rec_src_commit,
+                "tree": rec_tree,
+                "branch": rec_branch,
+                "head": rec_head,
+                "proposal": rec_url,
+            }
+        else:
+            raise SystemExit(
+                f"imports: pending proposal journal {pending_prop_path} belongs to a different copy/source; "
+                "reconcile or remove it before proposing a new change"
+            )
+
+    def _save_pending_proposal(record):
+        if pending_prop_path is None:
+            return
+        tmp_p = pending_prop_path.with_name(f".{pending_prop_path.name}.{os.getpid()}.tmp")
+        tmp_p.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp_p, pending_prop_path)
+
     with tempfile.TemporaryDirectory() as folder:
-        # A name of its own for every try: a branch that is there may hold something else.
-        there, branch = cloned(source, folder), f"impossible-os/{name}-{copy[:12]}-{secrets.token_hex(4)}"
-        # Reads this repository's objects beside its own, for as long as the branch is made and pushed.
-        objects = Path(root, git(root, "rev-parse", "--git-path", "objects").stdout.decode().strip()).resolve()
-        here = {"GIT_ALTERNATE_OBJECT_DIRECTORIES": str(objects)}
-        outside("git", "-C", there, "checkout", "-q", "-b", branch, source["commit"])
-        lines = [f"{mode} {sha}\t".encode() + path for mode, sha, path in files(root, copy, top)]
-        outside("git", "-C", there, "rm", "-r", "-q", "--cached", "--", *source["from"])
-        outside("git", "-C", there, "update-index", "-z", "--index-info", data=b"\0".join(lines) + b"\0", env=here)
-        outside("git", "-C", there, "commit", "-q", "-m", title, env=here)
-        outside("git", "-C", there, "reset", "-q", "--hard", env=here)
-        outside("git", "-C", there, "rebase", "-q", "origin/main", env=here)  # a conflict stops here: pull what is new first
-        head = outside("git", "-C", there, "rev-parse", "HEAD")
-        outside("git", "-C", there, "push", "-q", "origin", branch, env=here)
-        proposal = outside("gh", "pr", "create", "--repo", f"rizonesoft/{source['repository']}", "--head", branch, "--base", "main", "--title", title,
-                           "--body", f"Changed in Impossible OS ({source['path']}), from {source['commit'][:12]}.", cwd=there).splitlines()[-1]
-        source["open"] = {"tree": copy, "proposal": proposal, "head": head}
-        keep(root, ledger)
+        there = None
+        proposal = None
+        head = None
+        if resumed is not None:
+            head = resumed["head"]
+            saved_url = resumed.get("proposal")
+            if saved_url:
+                state, ours = holds(saved_url, head)
+                if state.get("state") != "OPEN":
+                    pending_prop_path.unlink(missing_ok=True)
+                    raise SystemExit(
+                        f"imports: pending proposal {saved_url} is {state.get('state', 'unknown').lower()}; "
+                        "pending record cleared, re-run --propose to create a fresh proposal"
+                    )
+                if not ours:
+                    raise SystemExit(
+                        f"imports: pending proposal {saved_url} is still OPEN but does not hold {head[:12]}; "
+                        f"journal preserved at {pending_prop_path} for explicit reconciliation"
+                    )
+                proposal = saved_url
+            else:
+                # Reconcile an interrupted push/create against upstream PRs for the persisted branch.
+                pr_list_raw = outside(
+                    "gh", "pr", "list", "--repo", f"rizonesoft/{source['repository']}",
+                    "--head", resumed["branch"], "--state", "open", "--json", "url", cwd=root,
+                )
+                found = json.loads(pr_list_raw or "[]")
+                if isinstance(found, list) and found and isinstance(found[0], dict) and found[0].get("url"):
+                    proposal = str(found[0]["url"])
+                    state, ours = holds(proposal, head)
+                    if state.get("state") != "OPEN" or not ours:
+                        raise SystemExit(
+                            f"imports: reconciled proposal {proposal} is {state.get('state', 'unknown').lower()} "
+                            f"or does not hold {head[:12]}; journal preserved at {pending_prop_path} for explicit reconciliation"
+                        )
+                    _save_pending_proposal({**resumed, "proposal": proposal})
+                else:
+                    # Query remote directly with ls-remote before cloning; clone only if branch needs reconstruction.
+                    ls_rem = outside("git", "ls-remote", "--heads", _remote_url(source), f"refs/heads/{resumed['branch']}")
+                    if ls_rem:
+                        remote_sha = ls_rem.split()[0]
+                        if remote_sha != head:
+                            raise SystemExit(
+                                f"imports: remote branch {resumed['branch']} is at {remote_sha[:12]}, not persisted "
+                                f"{head[:12]}; inspect or remove {pending_prop_path}"
+                            )
+                        proposal = outside(
+                            "gh", "pr", "create", "--repo", f"rizonesoft/{source['repository']}",
+                            "--head", resumed["branch"], "--base", "main", "--title", title,
+                            "--body", f"Changed in Impossible OS ({source['path']}), from {source['commit'][:12]}.",
+                            cwd=root,
+                        ).splitlines()[-1]
+                        _save_pending_proposal({**resumed, "proposal": proposal})
+        if proposal is None:
+            branch = (resumed["branch"] if resumed is not None
+                      else f"impossible-os/{name}-{copy[:12]}-{secrets.token_hex(4)}")
+            if there is None:
+                there = cloned(source, folder)
+            # Reads this repository's objects beside its own, for as long as the branch is made and pushed.
+            objects = Path(root, git(root, "rev-parse", "--git-path", "objects").stdout.decode().strip()).resolve()
+            here = {"GIT_ALTERNATE_OBJECT_DIRECTORIES": str(objects)}
+            outside("git", "-C", there, "checkout", "-q", "-b", branch, source["commit"])
+            lines = [f"{mode} {sha}\t".encode() + path for mode, sha, path in files(root, copy, top)]
+            outside("git", "-C", there, "rm", "-r", "-q", "--cached", "--", *source["from"])
+            outside("git", "-C", there, "update-index", "-z", "--index-info", data=b"\0".join(lines) + b"\0", env=here)
+            outside("git", "-C", there, "commit", "-q", "-m", title, env=here)
+            outside("git", "-C", there, "reset", "-q", "--hard", env=here)
+            outside("git", "-C", there, "rebase", "-q", "origin/main", env=here)  # a conflict stops here: pull what is new first
+            head = outside("git", "-C", there, "rev-parse", "HEAD")
+            # Persist recoverable proposal identity BEFORE irreversible push and gh pr create.
+            pending_rec = {
+                "repository": source["repository"],
+                "source_commit": source["commit"],
+                "tree": copy,
+                "branch": branch,
+                "head": head,
+                "proposal": None,
+            }
+            _save_pending_proposal(pending_rec)
+            outside("git", "-C", there, "push", "-q", "origin", branch, env=here)
+            proposal = outside("gh", "pr", "create", "--repo", f"rizonesoft/{source['repository']}", "--head", branch, "--base", "main", "--title", title,
+                               "--body", f"Changed in Impossible OS ({source['path']}), from {source['commit'][:12]}.", cwd=there).splitlines()[-1]
+            _save_pending_proposal({**pending_rec, "proposal": proposal})
+        # Re-acquire short ledger lock to reload the latest effective ledger and merge ONLY this source's open entry.
+        with _ledger_tx_lock(root, gdir=gdir):
+            latest_ledger, latest_source, latest_copy, latest_staged_bytes = staged(
+                root, name, auth=snap_auth, gdir=gdir, return_staged_bytes=True
+            )
+            if latest_source != snap_source or latest_copy != copy:
+                raise SystemExit(
+                    f"imports: {name} changed concurrently while proposing {proposal}; "
+                    f"pending journal preserved at {pending_prop_path}"
+                )
+            latest_source["open"] = {"tree": copy, "proposal": proposal, "head": head}
+            if worker_mode:
+                entry = {
+                    "path": LEDGER,
+                    "base_sha256": hashlib.sha256(latest_staged_bytes).hexdigest(),
+                    "content": written(latest_ledger).decode("utf-8"),
+                }
+                if auth:
+                    entry["claim_id"] = auth[1]
+                    entry["base_sha"] = auth[2]
+                wrote_auto = False
+                wrote_out = False
+                prev_auto = None
+                prev_out = None
+                try:
+                    req_deadline = time.monotonic() + 4.0
+                    if auto_req_path is not None:
+                        prev_auto = _write_protected_edit_file(
+                            auto_req_path, entry, timeout_s=max(0.1, req_deadline - time.monotonic())
+                        )
+                        wrote_auto = True
+                    if out_req_path is not None:
+                        prev_out = _write_protected_edit_file(
+                            out_req_path, entry, timeout_s=max(0.1, req_deadline - time.monotonic())
+                        )
+                        wrote_out = True
+                except BaseException:
+                    if wrote_auto and auto_req_path is not None:
+                        with contextlib.suppress(Exception):
+                            _restore_protected_edit_file(auto_req_path, LEDGER, entry, prev_auto, timeout_s=1.0)
+                    if wrote_out and out_req_path is not None:
+                        with contextlib.suppress(Exception):
+                            _restore_protected_edit_file(out_req_path, LEDGER, entry, prev_out, timeout_s=1.0)
+                    raise
+            else:
+                keep(root, latest_ledger)
+            if pending_prop_path is not None:
+                pending_prop_path.unlink(missing_ok=True)
         if before:
             try:
                 if not holds(before["proposal"], before["head"])[1]:
                     raise SystemExit("it does not hold the earlier change")
-                outside("gh", "pr", "close", before["proposal"], "--comment", f"Replaced by {proposal}", cwd=there)
+                close_cwd = there if there is not None else root
+                outside("gh", "pr", "close", before["proposal"], "--comment", f"Replaced by {proposal}", cwd=close_cwd)
             except SystemExit as error:
                 print(f"{name}: {before['proposal']} is still open and is replaced ({error})", file=sys.stderr)
     print(f"{name}: {proposal}, recorded and staged")
@@ -858,16 +1506,18 @@ def main():
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--pull", metavar="SOURCE")
     parser.add_argument("--to", metavar="COMMIT")
+    parser.add_argument("--protected-out", type=Path, default=None,
+                        help="write the todo/imports.json edit as a protected-edit request JSON instead of modifying todo/imports.json")
     parser.add_argument("--propose", metavar="SOURCE")
     parser.add_argument("--title")
     args = parser.parse_args()
-    if bool(args.propose) != bool(args.title) or (args.to and not args.pull):
-        parser.error("--propose needs --title, and --to belongs to --pull")
+    if bool(args.propose) != bool(args.title) or (args.to and not args.pull) or (args.protected_out and not (args.pull or args.propose)):
+        parser.error("--propose needs --title, --to belongs to --pull, and --protected-out belongs to --pull or --propose")
     faults = []
     if args.pull:
-        pull(args.root, args.pull, args.to)
+        pull(args.root, args.pull, args.to, protected_out=args.protected_out)
     elif args.propose:
-        propose(args.root, args.propose, args.title)
+        propose(args.root, args.propose, args.title, protected_out=args.protected_out)
     elif args.file_needs:
         file_needs(args.root, sdk_ref=args.sdk_ref, strict_sdk=args.strict_sdk, sdk_only=args.sdk_only, sdk_dir=args.sdk_dir)
     elif args.needs:

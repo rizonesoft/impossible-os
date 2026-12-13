@@ -840,5 +840,44 @@ class Xcursor(unittest.TestCase):
         self.bad(xcursor([(64, 64, 64, 1, 1, IMG)]), "does not fit", rules)
 
 
+class ProtectedWorkerContract(unittest.TestCase):
+    def test_worker_pending_contract_requires_matching_claim_base_and_hash(self):
+        import hashlib
+        from unittest import mock
+
+        base_bytes = b'{"version": 1}\n'
+        new_content = '{"version": 2}\n'
+        base_sha256 = hashlib.sha256(base_bytes).hexdigest()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            gdir = root / ".git"
+            gdir.mkdir()
+            entry = {
+                "path": bc.CONTRACT,
+                "base_sha256": base_sha256,
+                "content": new_content,
+                "claim_id": "claim-1",
+                "base_sha": "a" * 40,
+            }
+            bc._write_protected_edit_file(gdir / "protected-edits.json", entry)
+
+            with mock.patch.object(bc, "_worker_git_dir", return_value=gdir):
+                # Unauthorized worker gets None.
+                with mock.patch.object(bc, "_worker_lane_authorized_for_contract", return_value=None):
+                    self.assertIsNone(bc._worker_pending_contract(root, base_bytes))
+                # Matching claim_id, base_sha, and base_sha256 returns pending bytes.
+                with mock.patch.object(bc, "_worker_lane_authorized_for_contract", return_value=("lane-14", "claim-1", "a" * 40)):
+                    self.assertEqual(bc._worker_pending_contract(root, base_bytes), new_content.encode("utf-8"))
+                    # Mismatched base_sha256 returns None.
+                    self.assertIsNone(bc._worker_pending_contract(root, b'{"version": 99}\n'))
+                # Different claim_id returns None (no stale cross-claim leakage).
+                with mock.patch.object(bc, "_worker_lane_authorized_for_contract", return_value=("lane-14", "claim-2", "a" * 40)):
+                    self.assertIsNone(bc._worker_pending_contract(root, base_bytes))
+                # Supported rebase onto a newer main base with unchanged brand-contract.json (matching base_sha256)
+                # preserves the claim-bound pending request.
+                with mock.patch.object(bc, "_worker_lane_authorized_for_contract", return_value=("lane-14", "claim-1", "b" * 40)):
+                    self.assertEqual(bc._worker_pending_contract(root, base_bytes), new_content.encode("utf-8"))
+
+
 if __name__ == "__main__":
     unittest.main()

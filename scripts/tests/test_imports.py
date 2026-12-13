@@ -242,6 +242,8 @@ class Imports(unittest.TestCase):
             if command[2] == "create" and self.broken:
                 raise SystemExit("imports: gh pr: no network")
             self.calls.append(command[1:3])
+            if command[2] == "list":
+                return "[]"
             return json.dumps(self.state) if command[2] == "view" else f"https://github.com/rizonesoft/Calculator/pull/{len(self.calls)}"
 
         identity = {f"GIT_{who}_{what}": value for who in ("AUTHOR", "COMMITTER") for what, value in (("NAME", "T"), ("EMAIL", "t@example.invalid"))}

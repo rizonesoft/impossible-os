@@ -74,6 +74,16 @@ ORCHESTRATOR_ONLY_PATHS = (
     "todo/10-platform-services/TODO-13-program-needs.md",
     "todo/11-apps/TODO-15-imported-programs.md",
 )
+# Subset of ORCHESTRATOR_ONLY_PATHS whose edits may travel with a worker handoff as a request main applies when it
+# integrates (product/import/brand ledgers and TODOs). Control-plane config (.conclave/*, helio.conf, plan) is never
+# requestable by a worker.
+HANDOFF_PROTECTED_PATHS = (
+    "todo/imports.json",
+    "docs/design/brand-contract.json",
+    "docs/design/brand-requests.json",
+    "todo/10-platform-services/TODO-13-program-needs.md",
+    "todo/11-apps/TODO-15-imported-programs.md",
+)
 
 
 class LaneError(Exception):
@@ -97,6 +107,284 @@ def _need(cond, msg):
 def is_orchestrator_only(path: str) -> bool:
     """True when `path` belongs exclusively to the orchestrator on main."""
     return any(_covers(entry, path) for entry in ORCHESTRATOR_ONLY_PATHS)
+
+
+PROTECTED_EDITS_MAX_BYTES = 1_048_576
+PROTECTED_EDITS_MAX_COUNT = 5
+PROTECTED_LOCK_TIMEOUT_SECS = 10.0
+
+
+def is_handoff_protected(path: str) -> bool:
+    """True when `path` is an orchestrator-only file whose edits may travel with a worker handoff for main to apply."""
+    return path in HANDOFF_PROTECTED_PATHS
+
+
+def acquire_flock(fd: int, timeout_s: float = PROTECTED_LOCK_TIMEOUT_SECS) -> None:
+    """Acquire an exclusive flock on `fd` with a bounded deadline (never blocks indefinitely)."""
+    deadline = time.monotonic() + max(0.0, float(timeout_s))
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"timed out after {timeout_s:.1f}s waiting for file lock")
+            time.sleep(0.01)
+
+
+def _git_dirs(root: Path, timeout_s: float = 5.0) -> tuple[Path, Path] | None:
+    """Return resolved `(git_dir, git_common_dir)` in a single bounded git call, or None on error."""
+    try:
+        r = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--git-dir", "--git-common-dir"],
+            capture_output=True, text=True, timeout=timeout_s,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if r.returncode != 0:
+        return None
+    lines = [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
+    if len(lines) < 2:
+        return None
+    gd = Path(lines[0])
+    cd = Path(lines[1])
+    gd = gd.resolve() if gd.is_absolute() else (root / gd).resolve()
+    cd = cd.resolve() if cd.is_absolute() else (root / cd).resolve()
+    return (gd, cd)
+
+
+def worker_git_dir(root: Path) -> Path | None:
+    """Return the checkout's own git directory (worktree-local for linked worktrees), or None if not a git repo."""
+    dirs = _git_dirs(root)
+    return dirs[0] if dirs is not None else None
+
+
+def _is_linked_worktree(root: Path) -> bool | None:
+    """True when `root` is a linked worktree (git-dir != git-common-dir), False for primary checkout, None if unknown."""
+    dirs = _git_dirs(root)
+    if dirs is None:
+        return None
+    return dirs[0] != dirs[1]
+
+
+def worker_protected_auth(
+    root: Path,
+    protected_path: str,
+    *,
+    git_dirs: tuple[Path, Path] | None = None,
+) -> tuple[str, tuple[str, str, str] | None]:
+    """Classify `root`'s authority to write `protected_path`.
+
+    Returns:
+      - `("main", None)`: positively confirmed primary checkout (not a linked worktree); direct write is allowed.
+      - `("authorized", (lane_name, claim_id, base_sha))`: worker checkout with an active claim whose
+        `protected_paths` authorizes `protected_path`; must write a protected-edit request instead of the file.
+      - `("unauthorized", None)`: worker checkout, linked worktree, or indeterminate/failed Git discovery on a
+        repository checkout; MUST refuse direct writes.
+    """
+    dirs = git_dirs if git_dirs is not None else _git_dirs(root)
+    if dirs is None:
+        # Fail closed whenever Git discovery fails on a repository checkout or with GIT_DIR set.
+        # Only a genuinely non-git directory (no GIT_DIR, no .git anywhere up the tree, no lanes map) is standalone.
+        resolved = root.resolve()
+        in_repo = bool(os.environ.get("GIT_DIR")) or (resolved / MAP).exists() or any(
+            (p / ".git").exists() for p in (resolved, *resolved.parents)
+        )
+        return ("unauthorized", None) if in_repo else ("main", None)
+    gd, common = dirs
+    linked = gd != common
+    if common.name != ".git":
+        return ("unauthorized", None)
+    primary = common.parent
+    resolved_root = root.resolve()
+    if not linked and resolved_root == primary.resolve():
+        return ("main", None)
+    wt_root = resolved_root
+    if linked:
+        # Under .githooks/pre-commit -> scripts/lint.sh, --root is the primary repo while GIT_DIR points to
+        # the linked worktree's gitdir; resolve the actual worktree root from <gitdir>/gitdir.
+        gd_link_path = gd / "gitdir"
+        if not gd_link_path.is_file() or gd_link_path.is_symlink():
+            return ("unauthorized", None)
+        gd_link = gd_link_path.read_text(encoding="utf-8").strip()
+        if not gd_link:
+            return ("unauthorized", None)
+        wt_root = Path(gd_link).resolve().parent
+    map_path = primary / MAP
+    if not map_path.is_file():
+        return ("unauthorized", None)
+    try:
+        lane_map = parse_map(map_path.read_text(encoding="utf-8"))
+    except Exception:
+        return ("unauthorized", None)
+    cur = None
+    for name, cfg in lane_map.get("lanes", {}).items():
+        if name == MAIN:
+            continue
+        wt = cfg.get("worktree")
+        if wt and (primary / wt).resolve() == wt_root:
+            cur = name
+            break
+    if cur is None:
+        return ("unauthorized", None)
+    # `cur` is a configured worker lane: direct writes are NEVER allowed.
+    claims_path = state_dir() / "bus" / "claims.json"
+    if not claims_path.is_file() or claims_path.is_symlink():
+        return ("unauthorized", None)
+    try:
+        claims = json.loads(claims_path.read_text(encoding="utf-8")).get("claims") or {}
+    except Exception:
+        return ("unauthorized", None)
+    for claim in claims.values():
+        if not isinstance(claim, dict) or claim.get("owner") != cur:
+            continue
+        if (claim.get("state") in ("claimed", "assigned", "fix-requested", "ready")
+                and protected_path in (claim.get("protected_paths") or [])):
+            return ("authorized", (cur, str(claim.get("claim_id") or ""), str(claim.get("base_sha") or "")))
+    return ("unauthorized", None)
+
+
+@contextlib.contextmanager
+def _protected_edits_lock(req_path: Path, timeout_s: float = PROTECTED_LOCK_TIMEOUT_SECS):
+    req_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = req_path.with_name(f"{req_path.name}.lock")
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        acquire_flock(fd, timeout_s=timeout_s)
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def read_protected_edits(req_path: Path, *, max_bytes: int = PROTECTED_EDITS_MAX_BYTES) -> list[dict]:
+    """Strictly read a protected-edits JSON list with O_NOFOLLOW|O_NONBLOCK and byte-size cap."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(str(req_path), flags)
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise ValueError(f"protected-edits path {req_path} is not a regular file: {exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"protected-edits path {req_path} is not a regular file")
+        if st.st_size > max_bytes:
+            raise ValueError(f"protected-edits file {req_path} exceeds {max_bytes} byte limit")
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            raw = fh.read(max_bytes + 1)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if len(raw) > max_bytes:
+        raise ValueError(f"protected-edits file {req_path} exceeds {max_bytes} byte limit")
+    loaded = json.loads(raw.decode("utf-8"))
+    if not isinstance(loaded, list) or not all(isinstance(e, dict) for e in loaded):
+        raise ValueError(f"protected-edits file {req_path} must be a JSON list of objects")
+    return loaded
+
+
+def update_protected_edits(
+    req_path: Path,
+    entry: dict,
+    *,
+    timeout_s: float = PROTECTED_LOCK_TIMEOUT_SECS,
+) -> dict | None:
+    """Atomically upsert `entry` (keyed by `path`) in `req_path` under a bounded exclusive lock.
+    Enforces count and byte-size caps before replacing. Returns the previous entry for `entry['path']`."""
+    if req_path.exists() and (req_path.is_symlink() or not req_path.is_file()):
+        raise ValueError(f"protected-edits destination {req_path} is not a regular file")
+    with _protected_edits_lock(req_path, timeout_s=timeout_s):
+        existing = read_protected_edits(req_path)
+        previous = next((e for e in existing if e.get("path") == entry.get("path")), None)
+        kept = [e for e in existing if e.get("path") != entry.get("path")]
+        kept.append(entry)
+        if len(kept) > PROTECTED_EDITS_MAX_COUNT:
+            raise ValueError(f"protected-edits file {req_path} exceeds {PROTECTED_EDITS_MAX_COUNT} entry limit")
+        encoded = (json.dumps(kept, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        if len(encoded) > PROTECTED_EDITS_MAX_BYTES:
+            raise ValueError(f"protected-edits file {req_path} would exceed {PROTECTED_EDITS_MAX_BYTES} byte limit")
+        tmp = req_path.with_name(f".{req_path.name}.{os.getpid()}.tmp")
+        try:
+            tmp.write_bytes(encoded)
+            os.replace(tmp, req_path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        return previous
+
+
+def restore_protected_edit(
+    req_path: Path,
+    path_key: str,
+    written_entry: dict,
+    previous_entry: dict | None,
+    *,
+    timeout_s: float = PROTECTED_LOCK_TIMEOUT_SECS,
+) -> None:
+    """Under a bounded exclusive lock, roll back ONLY `path_key` if its current entry still matches `written_entry`,
+    preserving any concurrent entries written for other protected paths."""
+    if not req_path.exists() or req_path.is_symlink() or not req_path.is_file():
+        return
+    with _protected_edits_lock(req_path, timeout_s=timeout_s):
+        if not req_path.exists():
+            return
+        existing = read_protected_edits(req_path)
+        cur = next((e for e in existing if e.get("path") == path_key), None)
+        if cur != written_entry:
+            return
+        kept = [e for e in existing if e.get("path") != path_key]
+        if previous_entry is not None:
+            kept.append(previous_entry)
+        if kept:
+            encoded = (json.dumps(kept, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+            if len(encoded) > PROTECTED_EDITS_MAX_BYTES:
+                raise ValueError(f"protected-edits file {req_path} would exceed {PROTECTED_EDITS_MAX_BYTES} byte limit")
+            tmp = req_path.with_name(f".{req_path.name}.{os.getpid()}.tmp")
+            try:
+                tmp.write_bytes(encoded)
+                os.replace(tmp, req_path)
+            except BaseException:
+                tmp.unlink(missing_ok=True)
+                raise
+        else:
+            req_path.unlink(missing_ok=True)
+
+
+def clear_protected_edits(
+    req_path: Path,
+    claim_id: str | None = None,
+    *,
+    timeout_s: float = 2.0,
+) -> None:
+    """Remove pending protected-edit entries for `claim_id` (or all if None) under a bounded exclusive lock."""
+    if not req_path.exists() or req_path.is_symlink() or not req_path.is_file():
+        return
+    with _protected_edits_lock(req_path, timeout_s=timeout_s):
+        if not req_path.exists():
+            return
+        if not claim_id:
+            req_path.unlink(missing_ok=True)
+            return
+        try:
+            items = read_protected_edits(req_path)
+        except Exception:
+            req_path.unlink(missing_ok=True)
+            return
+        kept = [e for e in items if e.get("claim_id") not in (None, "", claim_id)]
+        if kept:
+            tmp = req_path.with_name(f".{req_path.name}.{os.getpid()}.tmp")
+            try:
+                tmp.write_text(json.dumps(kept, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                os.replace(tmp, req_path)
+            except BaseException:
+                tmp.unlink(missing_ok=True)
+                raise
+        else:
+            req_path.unlink(missing_ok=True)
 
 
 def routed_to_claude(lane_map: dict, path: str) -> str | None:

@@ -266,9 +266,10 @@ pin = [
 ]
 limits = { memory = "6G", cpu = "200%" }
 
-# Phase 4: the desktop base, written by Gemini 4 Neon at medium since 2026-12-13 (operator; Codex before that) in its own
-# worktree, reviewed by Astra like every lane, with Gemini's plan look (operator 2026-12-12, Q141). Phase 5, the SDK
-# import, edits orchestrator-only files and stays with main (todo/answers.md Q147).
+# Phase 4 (the desktop base) and Phase 5 (the SDK import), written by Gemini 4 Neon at medium since 2026-12-13
+# (operator; Codex before that) in its own worktree, reviewed by Astra like every lane, with Gemini's plan look
+# (operator 2026-12-12, Q141). Protected edits (todo/imports.json, brand contract, imported-programs TODO) travel
+# with the handoff as a request main applies when it integrates (todo/answers.md Q147).
 [lane.lane-14]
 engine = "agy"
 model = "gemini-4-neon-medium"
@@ -281,10 +282,12 @@ branch = "lane/lane-14"
 temporary = true
 pin = [
     "phase 4",
+    "phase 5",
     "todo/08-graphics-ui/TODO-01",
     "todo/08-graphics-ui/TODO-03",
     "todo/08-graphics-ui/TODO-04",
     "todo/08-graphics-ui/TODO-07",
     "todo/09-desktop-shell/TODO-02",
+    "todo/11-apps/TODO-15",
 ]
 limits = { memory = "6G", cpu = "200%" }

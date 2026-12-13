@@ -13,8 +13,8 @@ set -u
 ROOT="${1:?usage: brand_contract_gate.sh <repo-root> [--staged]}"
 SCOPE="${2:-}"
 CHECKER=""
-COPY=""
-cleanup() { [ -n "$COPY" ] && rm -f "$COPY"; }
+COPY_DIR=""
+cleanup() { [ -n "$COPY_DIR" ] && rm -rf "$COPY_DIR"; }
 trap cleanup EXIT
 
 present() {   # present <path>: the path is in the judged snapshot
@@ -34,9 +34,12 @@ for need in scripts/brand_contract.py docs/design/brand-contract.json docs/desig
 done
 if present scripts/brand_contract.py; then
     if [ "$SCOPE" = "--staged" ]; then
-        COPY=$(mktemp --suffix=.py)
-        git -C "$ROOT" show ":scripts/brand_contract.py" > "$COPY" || exit 1
-        CHECKER="$COPY"
+        COPY_DIR=$(mktemp -d)
+        git -C "$ROOT" show ":scripts/brand_contract.py" > "$COPY_DIR/brand_contract.py" || exit 1
+        if present scripts/lanes.py; then
+            git -C "$ROOT" show ":scripts/lanes.py" > "$COPY_DIR/lanes.py" || exit 1
+        fi
+        CHECKER="$COPY_DIR/brand_contract.py"
     else
         CHECKER="$ROOT/scripts/brand_contract.py"
     fi
