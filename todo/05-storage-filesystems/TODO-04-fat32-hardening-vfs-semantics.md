@@ -564,6 +564,8 @@ Windows file system drivers support opportunistic locks that allow clients to ca
   - `fat32_volume_from_root` refuses another filesystem's root. Test: `fat32_shutdown_seals_every_mounted_volume`.
 - [x] A device that refuses the in-use marker is asked once per flush, not once per dirty sector, and a volume left dirty is not flushed again at shutdown (performance pass, P2)
   - `scache_write_blocked`; `fat32_mark_clean` returns whether it staged the marker. Test: `fat32_failed_marker_tried_once_per_flush`.
+- [x] A clean shutdown writes back the cached FAT and directory sectors even when FSInfo fails, and leaves the volume dirty (performance pass, P2)
+  - Test: `fat32_shutdown_flushes_cache_past_fsinfo_failure`.
 
 ---
 

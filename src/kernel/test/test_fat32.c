@@ -6641,6 +6641,33 @@ static void test_fat32_failed_marker_tried_once_per_flush(void)
     fx_close(&fx);
 }
 
+/* A shutdown whose FSInfo sector cannot be read still writes back the
+ * volume's cached FAT and directory sectors, and leaves the volume dirty. */
+static void test_fat32_shutdown_flushes_cache_past_fsinfo_failure(void)
+{
+    struct fx_volume fx;
+    const uint32_t *disk_fat;
+    uint8_t sector[512];
+    uint32_t fat1;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    disk_fat = (const uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    fat1 = fx.vol->bpb.first_fat_sector + 1u;
+    TEST_ASSERT_EQ(fat32_read_sector(fx.vol, fat1, sector), 0, "a FAT sector is read");
+    sector[0] = 0xA5;
+    TEST_ASSERT_EQ(fat32_write_sector(fx.vol, fat1, sector), 0, "and changed in cache");
+    fx.vol->fsinfo_valid = 0;          /* the mount could not read FSInfo */
+    fx.vol->fsinfo_unread = 1;
+    fx.vol->fsinfo_sector = 1;
+    fx.fail_read_lba = 1;              /* and it still cannot */
+    TEST_ASSERT(fat32_mark_clean(fx.vol) != 0, "the volume is left dirty");
+    fx.fail_read_lba = FX_NO_FAULT;
+    TEST_ASSERT_EQ(fx.disk[(uint64_t)fat1 * 512u], 0xA5, "the cached FAT sector reached the device");
+    TEST_ASSERT_EQ(disk_fat[1] & 0x08000000u, 0u, "and the volume is still marked in use");
+    fx_close(&fx);
+}
+
 /* A shutdown whose flush failed is sealed with no clean marker staged: a
  * retry still puts the in-use marker on the device before the metadata. */
 static void test_fat32_shutdown_retry_marks_in_use_first(void)
@@ -7889,6 +7916,8 @@ void test_register_fat32(void)
                             test_fat32_shutdown_seals_every_mounted_volume, TEST_CAT_FS);
     test_suite_register_cat("fat32_failed_marker_tried_once_per_flush",
                             test_fat32_failed_marker_tried_once_per_flush, TEST_CAT_FS);
+    test_suite_register_cat("fat32_shutdown_flushes_cache_past_fsinfo_failure",
+                            test_fat32_shutdown_flushes_cache_past_fsinfo_failure, TEST_CAT_FS);
     test_suite_register_cat("fat32_shutdown_retry_marks_in_use_first",
                             test_fat32_shutdown_retry_marks_in_use_first, TEST_CAT_FS);
     test_suite_register_cat("fat32_stale_marker_sector_keeps_in_use",

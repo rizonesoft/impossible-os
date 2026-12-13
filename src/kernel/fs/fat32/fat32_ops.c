@@ -2071,8 +2071,13 @@ int fat32_mark_clean(struct fat32_volume *vol)
      * that puts the in-use marker on the device first: flushed sealed, it
      * would land under the old clean marker, and a flush cut short would
      * leave a half-written volume the next mount trusts. The lock is held,
-     * so no replace starts between the flush and the seal. */
-    int flushed = fat32_fsinfo_flush(vol) == 0 && scache_flush(vol) == 0;
+     * so no replace starts between the flush and the seal. A failed FSInfo
+     * hint does not hold back the cache: the directories and the FAT in it
+     * are what a later mount cannot rebuild, and this is shutdown's only
+     * write-back of a volume it leaves dirty. */
+    int info_rc = fat32_fsinfo_flush(vol);
+    int cache_rc = scache_flush(vol);
+    int flushed = info_rc == 0 && cache_rc == 0;
 
     vol->sealed = 1;   /* no replace starts after this, until fat32_mark_dirty */
     if (!flushed)
