@@ -2102,7 +2102,7 @@ int fat32_mark_clean(struct fat32_volume *vol)
 int fat32_seal_mounted(struct vfs_node *(*root_of)(char letter))
 {
     int failed = 0;
-    char letter;
+    int letter;
 
     if (!root_of)
         return 0;
@@ -2110,7 +2110,7 @@ int fat32_seal_mounted(struct vfs_node *(*root_of)(char letter))
      * repaired in full at its next mount. A volume mounted under two letters
      * is sealed twice, which writes the same marker again. */
     for (letter = 'A'; letter <= 'Z'; letter++) {
-        struct vfs_node *root = root_of(letter);
+        struct vfs_node *root = root_of((char)letter);
         struct fat32_volume *vol = fat32_volume_from_root(root);
 
         if (!vol)
