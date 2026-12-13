@@ -989,6 +989,20 @@ def _parse_ref(ref: str) -> tuple[str, int] | None:
     return m.group(1), int(m.group(2))
 
 
+def _load_candidates_json_hints(candidates_json: Path) -> list[dict]:
+    """Parse --candidates-json into candidate identities and optional path hints without opening any live TODO file."""
+    raw, digest = _read_todo_entry_bytes(candidates_json)
+    if raw is None:
+        raise BusError(f"--candidates-json {candidates_json} cannot be read ({digest})")
+    data = json.loads(raw.decode("utf-8"))
+    if not isinstance(data, list):
+        raise BusError("--candidates-json must contain a JSON array")
+    return [
+        {"todo_file": str(item["todo_file"]), "section": int(item["section"]), "paths": item.get("paths")}
+        for item in data
+    ]
+
+
 def _load_ready_candidates(repo_root: Path, candidates_json: Path | None, *,
                            script_root: Path | None = None) -> list[dict]:
     if candidates_json is not None:
@@ -1160,25 +1174,40 @@ def _read_todo_entry_bytes(path: Path) -> tuple[bytes | None, str]:
         os.close(fd)
 
 
-def _section_text_from_corpus(corpus: dict[str, bytes], todo_file: str, section: int) -> str:
-    """Return the first-occurrence section body for (TODO_FILE, SECTION) from an immutable corpus map."""
-    raw = corpus.get(todo_file)
-    if raw is None:
-        return ""
-    for s, _title, body in _todo_fence().section_blocks(raw.decode("utf-8", errors="replace"), unmasked=True):
-        if s == int(section):
-            return "\n".join(body) if isinstance(body, list) else str(body)
-    return ""
+class _SnapCorpus:
+    """Immutable snapshot of todo/**/*.md bytes with per-file first-occurrence section index and per-pin
+    continuation closure cache so locked admission checks never re-parse files or touch live disk."""
+    __slots__ = ("files", "_sections", "pin_files_cache")
+
+    def __init__(self, files: dict[str, bytes]):
+        self.files = files
+        self._sections: dict[str, dict[int, str]] = {}
+        self.pin_files_cache: dict[tuple[str, ...], set[str]] = {}
+
+    def section_text(self, todo_file: str, section: int) -> str:
+        idx = self._sections.get(todo_file)
+        if idx is None:
+            raw = self.files.get(todo_file)
+            idx = {}
+            if raw is not None:
+                for s, _title, body in _todo_fence().section_blocks(raw.decode("utf-8", errors="replace"), unmasked=True):
+                    idx.setdefault(int(s), "\n".join(body) if isinstance(body, list) else str(body))
+            self._sections[todo_file] = idx
+        return idx.get(int(section), "")
+
+    def prewarm_files(self, todo_files: set[str]) -> None:
+        for tf in todo_files:
+            if tf in self.files and tf not in self._sections:
+                self.section_text(tf, 0)
 
 
 def _load_lane5_snapshot(root: Path, *, candidates_json: Path | None = None,
                          load_ready: bool = True) -> tuple[tuple, set[str] | None, list[dict] | None,
                                                            dict[int, set[tuple[str, int]]] | None,
-                                                           dict[str, bytes]]:
+                                                           _SnapCorpus]:
     """Capture one immutable copy of ROOT/todo via descriptor-first bounded reads, hash its exact bytes
-    into snap_sig, and compute lane 5's tracked plan refs, focus rows, corpus map, and authoritative ready set
-    exclusively from that immutable snapshot so concurrent edits, restores, or oversized/non-regular files
-    cannot diverge from snap_sig."""
+    into snap_sig, and compute lane 5's tracked plan refs, focus rows, indexed corpus, and authoritative ready set
+    exclusively from that immutable snapshot (pre-warming focus section indexes outside bus_lock())."""
     cjson_sig = None
     if candidates_json is not None:
         try:
@@ -1190,7 +1219,7 @@ def _load_lane5_snapshot(root: Path, *, candidates_json: Path | None = None,
         snap_dir = Path(tmp)
         todo_dir = root / "todo"
         items: list[tuple[str, str]] = []
-        corpus: dict[str, bytes] = {}
+        corpus_files: dict[str, bytes] = {}
         bad_entry: tuple[str, str] | None = None
         track_bad = False
         if todo_dir.is_dir():
@@ -1204,30 +1233,33 @@ def _load_lane5_snapshot(root: Path, *, candidates_json: Path | None = None,
                     elif bad_entry is None:
                         bad_entry = (rel, digest)
                     continue
-                corpus[rel] = data
+                corpus_files[rel] = data
                 dst = snap_dir / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 dst.write_bytes(data)
         if (root / "scripts").is_dir():
             os.symlink((root / "scripts").resolve(), snap_dir / "scripts")
         snap_sig = (str(root), tuple(items), cjson_sig)
+        snap_corpus = _SnapCorpus(corpus_files)
         if track_bad:
-            return snap_sig, None, None, None, corpus
+            return snap_sig, None, None, None, snap_corpus
         if bad_entry is not None:
             raise BusError(f"cannot snapshot {bad_entry[0]} ({bad_entry[1]}); lane 5 requires regular readable TODO files")
         tracked = _tracked_plan_refs(snap_dir)
         if tracked is None:
-            return snap_sig, None, None, None, corpus
+            return snap_sig, None, None, None, snap_corpus
         try:
             snap_rows: dict[int, set[tuple[str, int]]] | None = (
                 _focus_rows(snap_dir) if (snap_dir / FOCUS_PLAN).is_file() else None
             )
         except PinUnreadable:
             snap_rows = None
+        if snap_rows:
+            snap_corpus.prewarm_files({k[0] for ph in snap_rows for k in snap_rows[ph]})
         if not load_ready:
-            return snap_sig, tracked, None, snap_rows, corpus
+            return snap_sig, tracked, None, snap_rows, snap_corpus
         ready = _load_lane5_authoritative_ready(snap_dir, script_root=root)
-        return snap_sig, tracked, ready, snap_rows, corpus
+        return snap_sig, tracked, ready, snap_rows, snap_corpus
 
 
 def cmd_beat(args: argparse.Namespace, repo_root: Path) -> int:
@@ -1948,27 +1980,28 @@ def _lane5_codex_suited(root: Path, lane_map: dict, cand: dict, live: set[str],
     return None
 
 
-def _lane5_snapshot_cand(root: Path, todo_file: str, sec: int, ready_cands: list[dict] | None) -> dict:
-    """Resolve lane 5's candidate from the immutable snapshot's READY_CANDS when present so section text,
-    Needs, and lease inference never reread a transiently mutated live file."""
+def _lane5_snapshot_cand(todo_file: str, sec: int, ready_cands: list[dict] | None,
+                         corpus: _SnapCorpus | None) -> dict:
+    """Resolve lane 5's candidate exclusively from the immutable snapshot (READY_CANDS or CORPUS) so direct
+    claims of non-ready or excluded sections never reopen live TODO files under bus_lock()."""
     for c in ready_cands or ():
         if c["todo_file"] == todo_file and int(c["section"]) == sec:
             return c
-    return {"todo_file": todo_file, "section": sec, "text": _infer_section_text(root, todo_file, sec)}
+    text = corpus.section_text(todo_file, sec) if corpus is not None else ""
+    return {"todo_file": todo_file, "section": sec, "text": text}
 
 
 def _merge_lane5_inferred_paths(root: Path, lane_map: dict, cand: dict,
-                                base_paths: list[str]) -> tuple[list[str], str | None]:
+                                base_paths: list[str],
+                                *, corpus: _SnapCorpus | None = None) -> tuple[list[str], str | None]:
     """For any lane 5 candidate (debt or product fallback), merge its authoritative inferred lease with BASE_PATHS
-    using the candidate's immutable snapshot section text so explicit --paths, --candidates-json path hints, or
-    transient live edits cannot bypass Claude routing or another lane's reservation across all three routes."""
+    using exclusively the immutable snapshot section text (never rereading live files under bus_lock())."""
     tf, sec = cand["todo_file"], int(cand["section"])
     text = cand.get("text")
+    if not text and corpus is not None:
+        text = corpus.section_text(tf, sec)
     if not text:
-        try:
-            text = _section_text(root, tf, sec)
-        except (OSError, UnicodeDecodeError) as exc:
-            return [], f"{tf} cannot be read to infer the lease: {exc}"
+        return [], f"{tf} {SEC_SIGN}{sec} is not present in snapshot"
     inferred, why = _infer_leased_paths(root, tf, text, allow_orchestrator=False, lane_map=lane_map)
     if why:
         return [], why
@@ -2175,13 +2208,19 @@ PIN_SUCCESSOR_DEPTH = 20                             # continuation generations 
 _PIN_FILES: dict[tuple[str, tuple[str, ...]], set[str]] = {}   # one admission view's closures (_admission_view clears)
 
 
-def _pin_files(root: Path, pin: list[str], *, corpus: dict[str, bytes] | None = None) -> set[str]:
+def _pin_files(root: Path, pin: list[str], *, corpus: _SnapCorpus | None = None) -> set[str]:
     """The TODO files a pin's file entries admit: each entry's file and every file it continues in, transitively (a
     continuation that fills names its own successor), read the way the todo tools read them (todo_fence.successors:
-    linked or plain, never a fenced example). When CORPUS is given, resolves purely from that immutable snapshot."""
-    key = (str(root), tuple(pin))
-    if corpus is None and key in _PIN_FILES:
-        return _PIN_FILES[key]
+    linked or plain, never a fenced example). When CORPUS is given, resolves and caches purely in memory."""
+    pin_key = tuple(pin)
+    if corpus is not None:
+        cached = corpus.pin_files_cache.get(pin_key)
+        if cached is not None:
+            return cached
+    else:
+        key = (str(root), pin_key)
+        if key in _PIN_FILES:
+            return _PIN_FILES[key]
     todo_fence = _todo_fence()                       # loaded only when a pin narrows to files
     todo_dir = root / "todo"
     out: set[str] = set()
@@ -2190,7 +2229,7 @@ def _pin_files(root: Path, pin: list[str], *, corpus: dict[str, bytes] | None = 
         if lanes.PIN_FILE_RE.fullmatch(entry):
             if corpus is not None:
                 prefix = f"{entry}-"
-                queue += [(rel, 0) for rel in sorted(corpus)
+                queue += [(rel, 0) for rel in sorted(corpus.files)
                           if rel.startswith(prefix) and rel.endswith(".md") and "/" not in rel[len(prefix):]]
             else:
                 d, stem = entry.rsplit("/", 1)
@@ -2201,7 +2240,7 @@ def _pin_files(root: Path, pin: list[str], *, corpus: dict[str, bytes] | None = 
             continue
         out.add(rel)
         if corpus is not None:
-            raw = corpus.get(rel)
+            raw = corpus.files.get(rel)
             if raw is None or not rel.startswith("todo/"):
                 continue
             if depth >= PIN_SUCCESSOR_DEPTH:
@@ -2223,8 +2262,10 @@ def _pin_files(root: Path, pin: list[str], *, corpus: dict[str, bytes] | None = 
             except (OSError, UnicodeDecodeError) as exc:
                 raise PinUnreadable(f"{rel} cannot be read ({exc}); its successors cannot be told") from None
         queue += [(succ, depth + 1) for succ, _title, _linked in todo_fence.successors(text, rel)]
-    if corpus is None:
-        _PIN_FILES[key] = out
+    if corpus is not None:
+        corpus.pin_files_cache[pin_key] = out
+    else:
+        _PIN_FILES[(str(root), pin_key)] = out
     return out
 
 
@@ -2321,8 +2362,10 @@ def _admission_view(repo_root: Path, lane: str, *,
         for name, cfg in lane_map["lanes"].items():
             if not cfg.get("temporary"):
                 continue
-            for key in {k for ph in rows for k in rows[ph]}:
-                key_text = _section_text_from_corpus(snap_corpus, key[0], key[1]) if snap_corpus is not None else None
+            phases = {int(m.group(1)) for r in (cfg.get("pin") or ()) for m in [lanes.PIN_PHASE_RE.fullmatch(r)] if m}
+            pin_keys = {k for ph in phases for k in rows.get(ph, ())}
+            for key in pin_keys:
+                key_text = snap_corpus.section_text(key[0], key[1]) if snap_corpus is not None else None
                 if _pin_match(root, cfg, {"todo_file": key[0], "section": key[1]}, rows,
                               text=key_text, corpus=snap_corpus):
                     if key in owner:
@@ -2439,7 +2482,7 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                 candidates = []
                 return
             if cjson_path is not None:
-                loaded = _load_ready_candidates(snap_root, cjson_path)
+                loaded = _load_candidates_json_hints(cjson_path)
                 auth_map = {(c["todo_file"], int(c["section"])): c for c in auth_ready}
                 auth_debt = [c for c in auth_ready if _lane5_debt_match(c, tracked)]
                 debt_keys = {(c["todo_file"], int(c["section"])) for c in auth_debt}
@@ -2617,7 +2660,7 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                         skipped.append({"claim": key, "reason": str(exc)})
                         continue
                     if args.lane == LANE5_NAME:
-                        c_paths, why = _merge_lane5_inferred_paths(pin_root, now_map, cand, c_paths)
+                        c_paths, why = _merge_lane5_inferred_paths(pin_root, now_map, cand, c_paths, corpus=snap_corpus)
                         if why:
                             skipped.append({"claim": key, "reason": why})
                             continue
@@ -2628,7 +2671,7 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                         skipped.append({"claim": key, "reason": str(exc)})
                         continue
                     if args.lane == LANE5_NAME:
-                        c_paths, why = _merge_lane5_inferred_paths(pin_root, now_map, cand, c_paths)
+                        c_paths, why = _merge_lane5_inferred_paths(pin_root, now_map, cand, c_paths, corpus=snap_corpus)
                         if why:
                             skipped.append({"claim": key, "reason": why})
                             continue
@@ -2636,8 +2679,11 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                     # The section as the primary checkout (pin_root, whatever checkout runs this) holds it now, not the
                     # text read when the candidate was listed: main may have tied the row to an orchestrator-only file
                     # since (todo/answers.md Q147).
-                    if args.lane == LANE5_NAME and cand.get("text"):
-                        text = cand["text"]
+                    if args.lane == LANE5_NAME:
+                        text = cand.get("text") or (snap_corpus.section_text(tf, int(sec)) if snap_corpus else "")
+                        if not text:
+                            skipped.append({"claim": key, "reason": f"{tf} {SEC_SIGN}{sec} is not present in snapshot"})
+                            continue
                     else:
                         try:
                             text = _section_text(pin_root, tf, int(sec))
@@ -2780,7 +2826,7 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
         if _todo_snapshot_sig(root) != snap_sig:
             raise _SnapshotStale()
         _reap_stale_locked(now_map, claims_data, apply=True, handoffs_data=handoffs_data)
-        cand = (_lane5_snapshot_cand(root, todo_file, sec, ready_cands) if args.lane == LANE5_NAME
+        cand = (_lane5_snapshot_cand(todo_file, sec, ready_cands, snap_corpus) if args.lane == LANE5_NAME
                 else {"todo_file": todo_file, "section": sec, "text": _infer_section_text(root, todo_file, sec)})
         why = _retired_refusal(now_map, args.lane) or (
             None if is_main else _protected_row(
@@ -2790,12 +2836,16 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
         if explicit is not None:
             paths = explicit
             if args.lane == LANE5_NAME:
-                paths, why = _merge_lane5_inferred_paths(root, now_map, cand, paths)
+                if tracked is None:
+                    raise BusError(f"{args.lane} is a helper lane and a track plan in todo/*-plan.md cannot be read")
+                paths, why = _merge_lane5_inferred_paths(root, now_map, cand, paths, corpus=snap_corpus)
                 if why:
                     raise BusError(why)
         else:
-            if args.lane == LANE5_NAME and cand.get("text"):
-                text = cand["text"]
+            if args.lane == LANE5_NAME:
+                text = cand.get("text") or (snap_corpus.section_text(todo_file, sec) if snap_corpus else "")
+                if not text:
+                    raise BusError(f"{todo_file} {SEC_SIGN}{sec} is not present in snapshot")
             else:
                 try:
                     text = _section_text(root, todo_file, sec)
@@ -3100,11 +3150,13 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
         if _todo_snapshot_sig(root) != snap_sig:
             raise _SnapshotStale()
         _reap_stale_locked(now_map, claims_data, apply=True, handoffs_data=handoffs_data)
-        cand = (_lane5_snapshot_cand(root, todo_file, sec, ready_cands) if args.lane == LANE5_NAME
+        cand = (_lane5_snapshot_cand(todo_file, sec, ready_cands, snap_corpus) if args.lane == LANE5_NAME
                 else {"todo_file": todo_file, "section": sec, "text": _infer_section_text(root, todo_file, sec)})
         eff_paths = base_paths
         if args.lane == LANE5_NAME:
-            eff_paths, why_merge = _merge_lane5_inferred_paths(root, now_map, cand, base_paths)
+            if tracked is None:
+                return f"{args.lane} is a helper lane and a track plan in todo/*-plan.md cannot be read", now_map, base_paths, root
+            eff_paths, why_merge = _merge_lane5_inferred_paths(root, now_map, cand, base_paths, corpus=snap_corpus)
             if why_merge:
                 return why_merge, now_map, base_paths, root
         other_paths = _other_reserved_paths(now_map, claims_data, args.lane)

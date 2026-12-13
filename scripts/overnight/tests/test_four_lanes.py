@@ -6788,6 +6788,46 @@ def test_lane_5_revalidates_snapshot_when_metadata_changes_during_prep(helper_re
         if focus_file.exists():
             focus_file.unlink()
 
+    # 13. Zero live TODO section reads after capture: forbid _infer_section_text and _section_text on the
+    #     live primary checkout for both --candidates-json claim-next and non-ready/excluded direct claims.
+    orig_infer_sec = bus._infer_section_text
+    orig_sec_text = bus._section_text
+
+    def forbid_live_infer(r, *a, **k):
+        if Path(r).resolve() == primary.resolve():
+            raise AssertionError(f"live _infer_section_text forbidden for lane 5: {a}")
+        return orig_infer_sec(r, *a, **k)
+
+    def forbid_live_sec(r, *a, **k):
+        if Path(r).resolve() == primary.resolve():
+            raise AssertionError(f"live _section_text forbidden for lane 5: {a}")
+        return orig_sec_text(r, *a, **k)
+
+    monkeypatch.setattr(bus, "_infer_section_text", forbid_live_infer)
+    monkeypatch.setattr(bus, "_section_text", forbid_live_sec)
+    cjson_live = helper_repo["tmp"] / "no_live_read.json"
+    cjson_live.write_text(json.dumps([
+        {"todo_file": "todo/11-apps/TODO-02-app.md", "section": 99, "paths": ["user/ready.c"]},
+        {"todo_file": "todo/11-apps/TODO-02-app.md", "section": 4, "paths": ["user/blocked.c"]},
+        {"todo_file": "todo/11-apps/TODO-02-app.md", "section": 1, "paths": ["user/ready.c"]},
+    ]))
+    assert bus.cmd_claim_next(
+        argparse.Namespace(lane="lane-5", candidates_json=str(cjson_live), paths=None), primary) == 0
+    bus_cmd(primary, "release", "lane-5")
+    for tf_bad, sec_bad, p_bad in (
+        ("todo/11-apps/TODO-02-app.md", "4", "user/blocked.c"),
+        ("todo/00-infrastructure/TODO-11-lanes.md", "1", "scripts/mach.py"),
+    ):
+        with pytest.raises(bus.BusError):
+            bus.cmd_claim_section(
+                argparse.Namespace(lane="lane-5", todo=tf_bad, section=sec_bad, paths=p_bad), primary)
+        with pytest.raises(bus.BusError):
+            bus.cmd_assign(
+                argparse.Namespace(
+                    lane="lane-5", todo=tf_bad, section=sec_bad, paths=p_bad, base_sha=None, notes=""),
+                primary,
+            )
+
 
 def test_lane_5_edge_cases_hardware_debt_fences_blocked_debt_cjson_and_unreadable_track(helper_repo):
     """Covers hardware-bound follow-ups, debt blocked by another lane's lease, --candidates-json intersection,
