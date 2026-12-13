@@ -347,7 +347,8 @@ void event_set(event_t *ev)
      * after the unlock touches the event: a consumer may free it from then on. */
     spin_lock_irqsave(&ev->lock, &flags);
     now = uptime_ns();
-    ev->signal_gen++;
+    if (!atomic_read(&ev->state))
+        ev->signal_gen++;
 
     atomic_set(&ev->state, 1);
 

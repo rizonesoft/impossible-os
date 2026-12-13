@@ -176,10 +176,22 @@ void KeSetTimerNs(kernel_timer_t *timer, uint64_t due_time_ns, KDPC *dpc)
     if (!timer)
         return;
 
-    KeCancelTimer(timer);
-
+    /* Replacement and insertion under a single service-CPU lock acquisition
+     * (all timers live on KTIMER_SERVICE_CPU). */
     cpu = KTIMER_SERVICE_CPU;
     spin_lock_irqsave(KTIMER_LOCK(cpu), &irq_flags);
+    if (timer->active) {
+        kernel_timer_t **pp = &ktimer_heads[cpu];
+        while (*pp) {
+            if (*pp == timer) {
+                *pp = timer->next;
+                timer->next = (kernel_timer_t *)0;
+                break;
+            }
+            pp = &(*pp)->next;
+        }
+        timer->active = 0;
+    }
     timer->due_time_ticks = due_time_ns;
     timer->period_ticks   = 0;
     timer->dpc            = dpc;

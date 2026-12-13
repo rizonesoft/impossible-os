@@ -784,6 +784,20 @@ static void mutex_propagate_pi(mutex_t *start, mutex_t *origin, uint32_t max_hop
             }
         }
         cur->num_waiters = write_idx;
+        {
+            struct thread *ot = cur->overflow_head;
+            while (ot) {
+                struct thread *next = ot->wait_next;
+                if (__atomic_load_n(&ot->state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED &&
+                    ot->mutex_blocked_on == cur) {
+                    if (ot->sched_prio < best)
+                        best = ot->sched_prio;
+                } else {
+                    mutex_overflow_unlink_locked(cur, ot);
+                }
+                ot = next;
+            }
+        }
 
         if (best < SCHED_PRIO_LEVELS) {
             if (!cur->pi_active) {
