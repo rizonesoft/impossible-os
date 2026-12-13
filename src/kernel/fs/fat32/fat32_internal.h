@@ -459,9 +459,8 @@ struct fat32_run_list {
 #define FAT32_RUN_LIST_INIT { (struct fat32_run_chunk *)0, (struct fat32_run_chunk *)0, 0 }
 void     fat32_run_list_add(struct fat32_run_list *list, uint32_t cluster);
 void     fat32_run_list_free(struct fat32_run_list *list);
-void     fat32_runs_sort(struct fat32_run *a, uint32_t n);
-void     fat32_release_tail(struct fat32_volume *vol, uint32_t tail,
-                            const struct fat32_run_list *runs);
+int      fat32_run_list_sort(struct fat32_run_list *runs, uint32_t total);
+void     fat32_release_tail(struct fat32_volume *vol, uint32_t tail, struct fat32_run_list *runs);
 /* The kept free count no longer says what the FAT does (an update changed one
  * FAT copy and not the other): unknown in memory and, at the next FSInfo
  * flush, on disk, so no later mount trusts the old number. */

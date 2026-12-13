@@ -534,6 +534,11 @@ Windows file system drivers support opportunistic locks that allow clients to ca
 > - Downstream effects: closes the round-5 listing races of 02-kernel-core/TODO-12 section 44 by construction; lock order is VFS node lock, volume lock, then nothing; `sync_mutex` stays outside it.
 > - Canonical doc: the volume-lock comment at the top of `src/kernel/fs/fat32/fat32_ops.c`.
 > - Scope boundary: device-cache barriers (the `scache_flush` ordering item), node lifetime after lookup (section 23) and the lower-layer findings filed above stay with their owners.
+
+- [x] A fragmented delete still frees in cluster order with no contiguous memory: `fat32_run_list_sort` heapsorts the run chunks where they lie through single pointer pages (completion pass, P2)
+  - `fat32_free_long_chain_without_contiguous_memory`: 620 runs, a 64-sector FAT, multi-frame runs failing.
+- [x] The deletion checkpoint measures timer ticks during a large delete and a caller with interrupts off takes a free lock with its interrupts left off (completion pass, P3)
+- [x] Section 22's duplicate "lookup past the 128th entry" item is closed against section 17's long-directory regression (completion pass, P3)
 ---
 
 ## 18. Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)
@@ -546,7 +551,7 @@ From the stamped section 15:
 - [/] **FAT32 cache-slot stability for live handles** -- built in section 21 (finddir nodes held apart from the listing); closes with its review
   - rebuilds can reassign a `dir_files` slot a live handle aims at. TODO-12 §6 shipped identity-preserving reset (same dir + SFN keeps state); full fix = per-open vnode alloc or pinning.
   - Confirmed 2026-09-03 (same review): `fat32_dir.c:544-574`'s own comment says a slot reassigned to a DIFFERENT occupant is "a tracked node-lifetime gap" -- this is why `vfs_node` cannot be treated as a stable security-authority object for a canonical path until this lands. -> XREF: `02-kernel-core/TODO-12-native-api-ssdt.md` §32 (items 1-2, blocked on this)
-- [ ] **FAT32 vol->lock concurrency overhaul** -- cli-spinlock held across blkdev I/O on writes, while reads/finddir touch the cache unlocked (locking them deadlocks). Convert to a sleepable mutex + one cache-access discipline.
+- [x] **FAT32 vol->lock concurrency overhaul** -- built in section 17: `vol->lock` is a `mutex_t` held across each whole operation with interrupts on, readers and lookups included.
 - [ ] **vfs_unmount filesystem hook** -- `vfs_unmount()` only clears the mount table; add a per-FS unmount op so FAT32 can flush + `fat32_mark_clean` + `blkdev_sync` on clean unmount (today only the ACPI shutdown path clean-marks X:).
 From the stamped section 16:
 - [x] **Cross-cluster LFN removal** -- `fat32_dir_remove_entries` follows the run along the chain from where lookup recorded its start; the refusals in delete and replace-existing are gone.
@@ -697,8 +702,8 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
   - Queries (FileBasicInformation, FileNetworkOpenInformation, NtQueryAttributesFile) report every stored FAT32 attribute, hidden and system included, so a query result reused on an overwrite is accepted (XREF: 02-kernel-core/TODO-12 section 44).
 - [ ] Directory opens honour native ShareAccess: share accounting with no 4-slot limit per node, so a directory many processes open is not refused (XREF: 02-kernel-core/TODO-12 section 43)
 - [ ] A create walks the parent once: the driver create returns the new child, so `vfs_open_node` neither re-walks nor has FAT32 flush its cache for that walk (XREF: 02-kernel-core/TODO-12 section 43)
-- [ ] A FAT32 lookup finds a name past the 128th entry of a directory: `fat32_finddir` searches the directory on disk when the cached listing is full
-  - Found in 02-kernel-core/TODO-12 section 43 (performance pass). Today a folder with more files than the cache holds hides the rest from every open. Done when the 200th file of a 200-file folder opens.
+- [x] A FAT32 lookup finds a name past the 128th entry of a directory (the same work as the listing item above)
+  - Built in section 17's performance pass 3: "FAT32: a long directory lists and opens every entry" opens all 300.
 - [ ] A FAT32 path walk keeps its parents' listings: lookups are cached per directory, so a repeated open of `A\file.txt` does not re-read the root and `A`
   - Found in 02-kernel-core/TODO-12 section 43 (performance pass at `f358ff39d`). Today the volume keeps one listing and each component evicts the last. Done when a warm nested open reads no directory cluster.
 - [ ] A FAT32 node is pinned from lookup through a destructive open: a slot `finddir` hands out cannot be reused by another lookup between the driver's open check and `ref_count++` (XREF: 02-kernel-core/TODO-12 section 44)

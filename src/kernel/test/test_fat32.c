@@ -12,6 +12,7 @@
 #include "kernel/test/test.h"
 #include "kernel/types.h"
 #include "kernel/mm/pmm.h"
+#include "kernel/timer.h"
 #include "libc/string.h"
 #include "kernel/nt/nt_types.h"
 #include "kernel/nt/nt_file.h"
@@ -63,6 +64,8 @@ struct fx_volume {
     int                  lock_watch;        /* count device I/O done outside the volume lock */
     uint32_t             io_irqs_off;       /* device I/O with interrupts off */
     uint32_t             io_unlocked;       /* device I/O without the volume lock held */
+    int                  tick_wait;         /* the next device I/O waits for two timer ticks */
+    int                  ticked;            /* they arrived while it waited, lock held */
 };
 
 static void fx_watch_io(struct fx_volume *fx)
@@ -73,6 +76,15 @@ static void fx_watch_io(struct fx_volume *fx)
         fx->io_irqs_off++;
     if (!fat32_lock_held(fx->vol))
         fx->io_unlocked++;
+    if (fx->tick_wait) {
+        /* Bounded: a timer held off by the lock ends the wait, not the test. */
+        uint64_t start = system_get_ticks(), spins;
+
+        fx->tick_wait = 0;
+        for (spins = 0; spins < 200000000ull && system_get_ticks() < start + 2u; spins++)
+            __builtin_ia32_pause();
+        fx->ticked = (system_get_ticks() >= start + 2u) && fat32_lock_held(fx->vol);
+    }
 }
 
 static int fx_read(uint64_t lba, uint32_t count, void *buf, void *data)
@@ -4613,6 +4625,54 @@ static void test_fat32_free_fragmented_chain_sector_order(void)
     fx_close(&fx);
 }
 
+/* A chain of 620 fragments (more runs than one chunk holds) on a FAT of 64
+ * sectors, both copies twice what the sector cache holds, freed on a machine
+ * with no two free pages side by side: the release still goes sector by
+ * sector, never back to chain order, which evicts and writes back a FAT
+ * sector once per fragment. */
+static void test_fat32_free_long_chain_without_contiguous_memory(void)
+{
+    static uint32_t chain[640];
+    const uint32_t fat_sectors = 64u;
+    struct fx_volume fx;
+    struct task *me = task_current();
+    uint32_t *fat1, *fat2;
+    uint32_t i, n = 0, pass;
+
+    TEST_ASSERT_EQ(fx_open_sized(&fx, 8192u, 1u), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk || !me) { fx_close(&fx); return; }
+    fx.vol->bpb.fat_size_sectors = fat_sectors;
+    fx.vol->bpb.first_data_sector = FX_RESERVED + 2u * fat_sectors;
+    fat1 = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    fat2 = fat1 + fat_sectors * FAT32_ENTRIES_PER_SECTOR;
+    memset(fat1 + FX_FAT_SECTORS * FAT32_ENTRIES_PER_SECTOR, 0, 3u * sizeof(uint32_t));
+    fat2[0] = fat1[0]; fat2[1] = fat1[1]; fat2[FX_ROOT_CLUSTER] = fat1[FX_ROOT_CLUSTER];
+    for (pass = 0; pass < 10u; pass++)
+        for (i = 0; i < 31u; i++) {
+            chain[n++] = i * 128u + 10u + 2u * pass;            /* a low FAT sector */
+            chain[n++] = (i + 31u) * 128u + 10u + 2u * pass;    /* then a high one */
+        }
+    for (i = 0; i < n; i++) {
+        uint32_t v = (i + 1u < n) ? chain[i + 1u] : 0x0FFFFFFFu;
+
+        fat1[chain[i]] = v;
+        fat2[chain[i]] = v;
+    }
+    fx_cold(&fx);
+    fx.watch_lo = FX_RESERVED;
+    fx.watch_hi = FX_RESERVED + 2u * fat_sectors;
+    fx.watch_writes = 0;
+    pmm_alloc_fail_runs_set(me, 2u);
+    fat32_free_chain(fx.vol, chain[0]);
+    pmm_alloc_fail_runs_clear();
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "the release reaches the device");
+    for (i = 0; i < n && fat1[chain[i]] == 0u && fat2[chain[i]] == 0u; i++)
+        ;
+    TEST_ASSERT_EQ(i, n, "every cluster is free in both FAT copies");
+    TEST_ASSERT(fx.watch_writes <= 2u * fat_sectors, "each FAT sector is written back once per copy");
+    fx_close(&fx);
+}
+
 /* A FAT sector that cannot be read ends an allocation at once: retried for
  * each of its entries, it cost one device read per cluster under the lock. */
 static void test_fat32_alloc_stops_on_unreadable_fat(void)
@@ -6256,24 +6316,32 @@ static void test_fat32_fsck_compare_stops_on_unreadable(void)
     fx_close(&fx);
 }
 
-/* fat32_runs_sort orders runs by first cluster, so a tail frees sector by
- * sector whatever order its chain took. */
+/* fat32_run_list_sort orders a list's runs by first cluster across all its
+ * chunks, so a tail frees sector by sector whatever order its chain took. */
 static void test_fat32_runs_sort_orders_by_cluster(void)
 {
-    static struct fat32_run runs[300];
-    uint32_t i, ordered = 1;
+    struct fat32_run_list list = FAT32_RUN_LIST_INIT;
+    const struct fat32_run_chunk *c;
+    const uint32_t n = 3u * FAT32_RUN_CHUNK + 7u;
+    uint32_t i, k = 0, ordered = 1, prev = 0, first = 0, last = 0;
 
-    for (i = 0; i < 300u; i++) {
-        runs[i].start = ((i * 7919u) % 300u) * 128u + 64u;   /* each sector, scattered */
-        runs[i].len = 1u;
-    }
-    fat32_runs_sort(runs, 300u);
-    for (i = 1; i < 300u; i++)
-        if (runs[i - 1].start > runs[i].start)
-            ordered = 0;
+    for (i = 0; i < n; i++)
+        fat32_run_list_add(&list, ((i * 7919u) % n) * 4u + 64u);   /* scattered, none adjacent */
+    TEST_ASSERT_EQ(list.failed, 0, "the list is whole");
+    TEST_ASSERT_EQ(fat32_run_list_sort(&list, n), 0, "it sorts");
+    for (c = list.head; c; c = c->next)
+        for (i = 0; i < c->n; i++, k++) {
+            if (k == 0)
+                first = c->runs[i].start;
+            else if (prev > c->runs[i].start)
+                ordered = 0;
+            prev = last = c->runs[i].start;
+        }
+    TEST_ASSERT_EQ(k, n, "every run is kept");
     TEST_ASSERT_EQ(ordered, 1u, "the runs come out in cluster order");
-    TEST_ASSERT_EQ(runs[0].start, 64u, "from the lowest");
-    TEST_ASSERT_EQ(runs[299].start, 299u * 128u + 64u, "to the highest");
+    TEST_ASSERT_EQ(first, 64u, "from the lowest");
+    TEST_ASSERT_EQ(last, (n - 1u) * 4u + 64u, "to the highest");
+    fat32_run_list_free(&list);
 }
 
 /* Write a boot sector that describes the fixture, so fat32_init can mount it. */
@@ -7105,7 +7173,9 @@ static void test_fat32_io_under_lock_with_irqs_on(void)
                 name[2] = (char)('0' + i % 10u);
                 TEST_ASSERT_EQ(fat32_dir_ops.unlink(big, name), 0, "emptied");
             }
+            fx.tick_wait = 1;
             TEST_ASSERT_EQ(fat32_dir_ops.rmdir(&root.node, "BIG"), 0, "and removed");
+            TEST_ASSERT(fx.ticked, "timer ticks kept counting while the deletion held the lock");
             TEST_ASSERT(fx.reads > reads && fx.writes > writes, "the deletion reached the device");
         }
         fx.lock_watch = 0;
@@ -7166,6 +7236,14 @@ static void test_fat32_lock_refuses_with_no_io(void)
         TEST_ASSERT_EQ(fx.reads, reads, "no refused caller read the device");
         TEST_ASSERT_EQ(fx.writes, writes, "no refused caller wrote it");
         TEST_ASSERT(!mutex_is_locked(&fx.vol->lock), "the lock is free");
+
+        /* The lock is free; this caller has interrupts off: it takes it at once. */
+        flags = local_irq_save();
+        TEST_ASSERT(fat32_dir_ops.finddir(&root.node, "a.txt") != (struct vfs_node *)0,
+                    "a caller with interrupts off takes a free lock");
+        TEST_ASSERT(!irqs_enabled(), "and its interrupts stay off");
+        local_irq_restore(flags);
+        TEST_ASSERT(!mutex_is_locked(&fx.vol->lock), "it gave the lock back");
         TEST_ASSERT_EQ(fat32_dir_ops.unlink(&root.node, "a.txt"), 0, "a caller that can wait deletes the file");
     }
     fx_close(&fx);
@@ -7453,6 +7531,8 @@ void test_register_fat32(void)
                             test_fat32_index_needs_no_contiguous_memory, TEST_CAT_FS);
     test_suite_register_cat("fat32_chosen_names_do_not_collide",
                             test_fat32_chosen_names_do_not_collide, TEST_CAT_FS);
+    test_suite_register_cat("fat32_free_long_chain_without_contiguous_memory",
+                            test_fat32_free_long_chain_without_contiguous_memory, TEST_CAT_FS);
     test_suite_register_cat("FAT32: lookups back and forth read two parts of a long directory",
                             test_fat32_lookups_back_and_forth_read_two_parts, TEST_CAT_FS);
     test_suite_register_cat("FAT32: opening a long directory in order reads each part once",

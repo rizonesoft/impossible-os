@@ -818,48 +818,79 @@ void fat32_run_list_free(struct fat32_run_list *list)
     list->head = list->tail = (struct fat32_run_chunk *)0;
 }
 
-/* Sort runs by first cluster (heapsort: in place, no recursion, n log n). */
-void fat32_runs_sort(struct fat32_run *a, uint32_t n)
+/* The runs of a list, sorted where they lie: a page of pointers to pages of
+ * chunk pointers, every page its own, so sorting needs no contiguous memory
+ * a fragmented machine may not have. Run i is chunk i / FAT32_RUN_CHUNK
+ * (every chunk but the last is full), entry i % FAT32_RUN_CHUNK. */
+#define RUN_PTRS_PER_PAGE (4096u / (uint32_t)sizeof(void *))
+
+static struct fat32_run *run_at(struct fat32_run_chunk ***top, uint32_t i)
 {
-    uint32_t start, end;
+    uint32_t c = i / FAT32_RUN_CHUNK;
 
-    if (n < 2)
-        return;
-    for (start = n / 2u; start-- > 0;) {
-        uint32_t root = start;
+    return &top[c / RUN_PTRS_PER_PAGE][c % RUN_PTRS_PER_PAGE]->runs[i % FAT32_RUN_CHUNK];
+}
 
-        for (;;) {
-            uint32_t child = 2u * root + 1u;
-            struct fat32_run t;
+static void run_swap(struct fat32_run *a, struct fat32_run *b)
+{
+    struct fat32_run t = *a;
 
-            if (child >= n)
-                break;
-            if (child + 1u < n && a[child + 1u].start > a[child].start)
-                child++;
-            if (a[root].start >= a[child].start)
-                break;
-            t = a[root]; a[root] = a[child]; a[child] = t;
-            root = child;
-        }
+    *a = *b;
+    *b = t;
+}
+
+static void run_sift(struct fat32_run_chunk ***top, uint32_t root, uint32_t end)
+{
+    for (;;) {
+        uint32_t child = 2u * root + 1u;
+
+        if (child >= end)
+            return;
+        if (child + 1u < end && run_at(top, child + 1u)->start > run_at(top, child)->start)
+            child++;
+        if (run_at(top, root)->start >= run_at(top, child)->start)
+            return;
+        run_swap(run_at(top, root), run_at(top, child));
+        root = child;
     }
-    for (end = n - 1u; end > 0; end--) {
-        struct fat32_run t = a[0];
-        uint32_t root = 0;
+}
 
-        a[0] = a[end]; a[end] = t;
-        for (;;) {
-            uint32_t child = 2u * root + 1u;
+/* Sort the list's runs by first cluster in place (heapsort). 0 on success;
+ * -1 when the pointer pages could not be had or the list is longer than one
+ * page of pointer pages addresses (FAT32_RUN_CHUNK * 512 * 512 runs, more
+ * than any FAT32 volume of 4 KiB clusters can fragment a file into). */
+int fat32_run_list_sort(struct fat32_run_list *runs, uint32_t total)
+{
+    struct fat32_run_chunk ***top;
+    struct fat32_run_chunk *c;
+    uint32_t chunks = (total + FAT32_RUN_CHUNK - 1u) / FAT32_RUN_CHUNK, pages, i, end;
+    int rc = -1;
 
-            if (child >= end)
-                break;
-            if (child + 1u < end && a[child + 1u].start > a[child].start)
-                child++;
-            if (a[root].start >= a[child].start)
-                break;
-            t = a[root]; a[root] = a[child]; a[child] = t;
-            root = child;
-        }
+    pages = (chunks + RUN_PTRS_PER_PAGE - 1u) / RUN_PTRS_PER_PAGE;
+    if (pages > RUN_PTRS_PER_PAGE)
+        return -1;
+    top = (struct fat32_run_chunk ***)pmm_alloc_run(1u);
+    if (!top)
+        return -1;
+    for (i = 0; i < pages; i++) {
+        top[i] = (struct fat32_run_chunk **)pmm_alloc_run(1u);
+        if (!top[i])
+            goto out;
     }
+    for (i = 0, c = runs->head; c; c = c->next, i++)
+        top[i / RUN_PTRS_PER_PAGE][i % RUN_PTRS_PER_PAGE] = c;
+    for (i = total / 2u; i-- > 0;)
+        run_sift(top, i, total);
+    for (end = total - 1u; end > 0; end--) {
+        run_swap(run_at(top, 0), run_at(top, end));
+        run_sift(top, 0, end);
+    }
+    rc = 0;
+out:
+    for (i = 0; i < pages && top[i]; i++)
+        pmm_free_run(top[i], 1u);
+    pmm_free_run(top, 1u);
+    return rc;
 }
 
 /* Free a tail that a walk already validated (it ends, and links back to
@@ -870,12 +901,10 @@ void fat32_runs_sort(struct fat32_run *a, uint32_t n)
  * spread over more FAT sectors than the cache holds evict and reload them
  * once per fragment. Stops at the first cluster it cannot free (the rest
  * stays allocated: lost clusters fsck reclaims). */
-void fat32_release_tail(struct fat32_volume *vol, uint32_t tail,
-                        const struct fat32_run_list *runs)
+void fat32_release_tail(struct fat32_volume *vol, uint32_t tail, struct fat32_run_list *runs)
 {
     const struct fat32_run_chunk *c;
-    struct fat32_run *sorted;
-    uint32_t r, k, total = 0, pages;
+    uint32_t r, k, total = 0;
 
     if (!runs || runs->failed || !runs->head || runs->head->runs[0].start != tail) {
         fat32_free_chain(vol, tail);
@@ -883,24 +912,9 @@ void fat32_release_tail(struct fat32_volume *vol, uint32_t tail,
     }
     for (c = runs->head; c; c = c->next)
         total += c->n;
-    pages = (uint32_t)(((uint64_t)total * sizeof(struct fat32_run) + 4095u) / 4096u);
-    sorted = (total > 1u) ? (struct fat32_run *)pmm_alloc_run(pages) : (struct fat32_run *)0;
-    if (sorted) {
-        uint32_t n = 0;
-
-        for (c = runs->head; c; c = c->next)
-            for (r = 0; r < c->n; r++)
-                sorted[n++] = c->runs[r];
-        fat32_runs_sort(sorted, n);
-        for (r = 0; r < n; r++)
-            for (k = 0; k < sorted[r].len; k++)
-                if (fat32_release_cluster(vol, sorted[r].start + k) != 0)
-                    goto out;
-out:
-        pmm_free_run(sorted, pages);
-        return;
-    }
-    for (c = runs->head; c; c = c->next)   /* one run, or no memory to sort in */
+    if (total > 1u)
+        (void)fat32_run_list_sort(runs, total);   /* unsorted: chain order, still complete */
+    for (c = runs->head; c; c = c->next)
         for (r = 0; r < c->n; r++)
             for (k = 0; k < c->runs[r].len; k++)
                 if (fat32_release_cluster(vol, c->runs[r].start + k) != 0)
