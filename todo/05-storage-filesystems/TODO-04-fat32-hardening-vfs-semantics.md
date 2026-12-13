@@ -509,6 +509,8 @@ Windows file system drivers support opportunistic locks that allow clients to ca
 - [x] Performance pass 5, a redesign of both boundaries after three passes of new shapes: a name index per long directory, and reader places apart from the runs
   - `struct fat32_dir_index` (made on the first lookup past one listing) holds each window's start and a 16-bit hash per name; a lookup reads only windows whose hashes match, then past the index.
   - `read_end[FAT32_READ_ENDS]` keeps where each reader stopped; a read replaces the place it walked on from, so five readers of a fragmented file keep five places.
+- [x] Performance pass 6: an index per long directory (four kept), a readdir that jumps through the index, and a read that replaces only the place it continued from
+  - Full-path opens keep the subdirectory's index across the root lookup; a size change drops only the listing (`fat32_dir_listing_drop`), a delete marks the indexes shifted.
 
 **Test checkpoint:** Delete a large directory on a FAT32 volume: every device read and write of the operation runs with interrupts on and the volume lock held (fixture callbacks record both), timer ticks keep counting, and a reentrant caller, or a caller with interrupts off while another thread holds the lock, gets an error with no device I/O (one with interrupts off and the lock free tries once and proceeds). Test on: QEMU TCG (device emulation), bare metal.
 

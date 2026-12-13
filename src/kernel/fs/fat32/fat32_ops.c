@@ -305,10 +305,11 @@ static uint32_t fat32_read_end_find(const struct fat32_file *f, uint32_t skip)
     return best;
 }
 
-/* A read walked f's chain from its from-th cluster and stopped at the
- * index-th, `cluster`: that is now where the reader is. It replaces a place
- * inside the walked range (the reader's own last one), else takes a free
- * slot, else the one used least recently. */
+/* A read of f from its from-th cluster stopped at the index-th, `cluster`:
+ * that is now where the reader is. It replaces the place the read continued
+ * from (one at the cluster it started in or the one before), else takes a
+ * free slot, else the one used least recently. A place the read only walked
+ * past, on a seek, is another reader's and stays. */
 static void fat32_read_end_record(struct fat32_file *f, uint32_t from, uint32_t index,
                                   uint32_t cluster)
 {
@@ -322,7 +323,7 @@ static void fat32_read_end_record(struct fat32_file *f, uint32_t from, uint32_t 
                 slot = p;
             continue;
         }
-        if (f->read_end[p].index >= from && f->read_end[p].index <= index) {
+        if (f->read_end[p].index + 1u >= from && f->read_end[p].index <= index) {
             slot = p;
             break;
         }
@@ -408,7 +409,7 @@ static int fat32_file_read_held(struct vfs_node *node, uint32_t offset, uint32_t
     uint32_t index, slot;        /* cluster's place in the chain; the read run it is in */
     uint32_t fresh = FAT32_READ_RUNS;   /* the one run slot this read took */
     uint32_t end;                       /* the reader's place it started from */
-    uint32_t walked_from = 0;           /* the chain index the read started at */
+    uint32_t read_from = 0;             /* the chain index of the read's first cluster */
     uint32_t last_index = 0, last_cluster = 0;   /* the last cluster it read */
     uint32_t bytes_per_cluster;
     uint32_t bytes_read = 0;
@@ -478,7 +479,7 @@ static int fat32_file_read_held(struct vfs_node *node, uint32_t offset, uint32_t
         } else {
             slot = FAT32_READ_RUNS;     /* no chain to learn runs of */
         }
-        walked_from = s;
+        read_from = skip;
         /* A FAT that cannot be read is an error, never the end of the
          * file: a read that reached no byte for that reason fails. */
         for (; s < skip && cluster < FAT32_EOC; s++) {
@@ -534,7 +535,7 @@ static int fat32_file_read_held(struct vfs_node *node, uint32_t offset, uint32_t
         }
     }
     if (bytes_read > 0)
-        fat32_read_end_record(f, walked_from, last_index, last_cluster);
+        fat32_read_end_record(f, read_from, last_index, last_cluster);
 
     kfree(cluster_buf);
     /* size was cut to the recorded length, so a chain that ends (or reaches a
@@ -925,7 +926,7 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
     /* An overwrite inside the file changes no entry, and a changed entry is
      * stale only in the listing of the directory that holds it. */
     if (entry_touched && vol->dir_cached_cluster == f->dir_cluster)
-        fat32_dir_cache_invalidate(vol);
+        fat32_dir_listing_drop(vol);
     fat32_unlock(vol);
 
     kfree(cluster_buf);

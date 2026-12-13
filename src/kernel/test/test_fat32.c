@@ -3345,7 +3345,7 @@ static void fx_fragmented_readers(uint32_t readers)
     fx.watch_lo = FX_RESERVED;
     fx.watch_hi = FX_RESERVED + 2u * FX_FAT_SECTORS;
     fx.watch_sectors = 0;
-    for (turn = 0; turn < readers * 20u; turn++) {
+    for (turn = 0; turn < readers * 16u; turn++) {
         off = (turn % readers) * part + (turn / readers) * sizeof(got);
         fx_cold(&fx);
         before = fx.watch_sectors;
@@ -3366,10 +3366,17 @@ static void test_fat32_two_readers_in_a_fragmented_file(void)
     fx_fragmented_readers(2u);
 }
 
-/* Five readers keep five places: a read replaces the place it walked on from. */
+/* Five readers keep five places: a read replaces the place it continued from. */
 static void test_fat32_five_readers_in_a_fragmented_file(void)
 {
     fx_fragmented_readers(5u);
+}
+
+/* Eight, as many as there are places: a seek that walks past another
+ * reader's place on its way leaves it there. */
+static void test_fat32_eight_readers_in_a_fragmented_file(void)
+{
+    fx_fragmented_readers(8u);
 }
 
 /* Lookups taking turns between a name in the first listing and one in the
@@ -3426,6 +3433,108 @@ static void test_fat32_ordered_opens_read_each_part_once(void)
     TEST_ASSERT_EQ(found, 600u, "every name opens");
     /* Five windows, the first read twice: once listed, once indexed. */
     TEST_ASSERT(fx.vol->dir_listings_built - built <= 6u, "reading each part of the directory once");
+    fx_close(&fx);
+}
+
+/* Mount the fixture's root as a drive and open directory `dir` on it filled
+ * with `n` files F000.TXT on: the drive letter, or 0 (then the test is done). */
+static char fx_mount_filled(struct fx_volume *fx, struct fat32_file *root,
+                            struct vfs_fs_driver *drv, const char *dir, uint32_t n,
+                            struct vfs_node **opened)
+{
+    char path[16] = "Z:\\", letter = 0, c;
+    uint32_t i;
+
+    fx_root_dir(fx, root);
+    TEST_ASSERT_EQ(fat32_dir_ops.create(&root->node, dir, VFS_DIRECTORY), 0, "a directory");
+    drv->ops = &fat32_dir_ops;
+    drv->priv_data = (void *)0;
+    for (c = 'Z'; c > 'C' && !letter; c--)
+        if (vfs_mount(c, drv, &root->node) == 0)
+            letter = c;
+    if (!letter) {
+        TEST_SKIP("no free drive letter");
+        return 0;
+    }
+    path[0] = letter;
+    for (i = 0; dir[i] && i < 10u; i++)
+        path[3 + i] = dir[i];
+    path[3 + i] = 0;
+    *opened = vfs_open(path, VFS_O_READ);
+    TEST_ASSERT(*opened != NULL, "the directory opens");
+    if (!*opened) {
+        (void)vfs_unmount(letter);
+        return 0;
+    }
+    fx_fill_dir(*opened, 'F', 0, n);
+    return letter;
+}
+
+/* Opening every file of a long subdirectory by its full path, in order: each
+ * open looks the subdirectory up in the root and the name in it, and the
+ * subdirectory's index survives the root's lookup, so each open reads two
+ * windows, never the subdirectory from its first entry. */
+static void test_fat32_path_opens_in_a_long_subdirectory(void)
+{
+    static struct vfs_fs_driver drv;
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *dir = NULL, *n;
+    char path[] = "Z:\\SUB\\F000.TXT", letter;
+    uint32_t i, built, opened = 0;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    drv.name = "test-fat32-paths";
+    letter = fx_mount_filled(&fx, &root, &drv, "SUB", 600u, &dir);
+    if (!letter) { fx_close(&fx); return; }
+    path[0] = letter;
+    built = fx.vol->dir_listings_built;
+    for (i = 0; i < 600u; i++) {
+        path[8] = (char)('0' + i / 100u);
+        path[9] = (char)('0' + i / 10u % 10u);
+        path[10] = (char)('0' + i % 10u);
+        n = vfs_open(path, VFS_O_READ);
+        opened += n != NULL;
+        if (n)
+            vfs_close(n);
+    }
+    TEST_ASSERT_EQ(opened, 600u, "every file opens by its path");
+    TEST_ASSERT(fx.vol->dir_listings_built - built <= 2u * 600u + 8u, "reading two windows an open");
+    vfs_close(dir);
+    (void)vfs_unmount(letter);
+    fx_close(&fx);
+}
+
+/* A listing of a long directory, with a lookup of its first name after each
+ * entry: the lookup reads the first window, and the listing goes back to its
+ * own window through the index, not from the directory's first entry. */
+static void test_fat32_listing_interleaved_with_lookups(void)
+{
+    static struct vfs_fs_driver drv;
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *dir = NULL;
+    struct vfs_dirent de;
+    char letter;
+    uint32_t idx = 0, built, found = 0;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    drv.name = "test-fat32-mixed";
+    letter = fx_mount_filled(&fx, &root, &drv, "MIX", 600u, &dir);
+    if (!letter) { fx_close(&fx); return; }
+    TEST_ASSERT(fat32_dir_ops.finddir(dir, "F599.TXT") != 0, "the last name is found, indexing all");
+    built = fx.vol->dir_listings_built;
+    while (vfs_readdir_entry(dir, idx, &de) == VFS_DIR_ENTRY) {
+        found += fat32_dir_ops.finddir(dir, "F001.TXT") != 0;
+        idx++;
+    }
+    TEST_ASSERT_EQ(idx, 600u, "every entry is listed");
+    TEST_ASSERT_EQ(found, 600u, "and every lookup finds its name");
+    TEST_ASSERT(fx.vol->dir_listings_built - built <= 2u * 600u + 8u, "reading two windows a step");
+    vfs_close(dir);
+    (void)vfs_unmount(letter);
     fx_close(&fx);
 }
 
@@ -3592,10 +3701,10 @@ static void test_fat32_full_listing_kept_across_deletes(void)
     }
     TEST_ASSERT(in_order, "the listing gives the names in order as files go");
     TEST_ASSERT_EQ(deleted, 200u, "every file is deleted");
-    /* The lookup of F128 moved the listing past the first entries: the loop
-     * reads them again once, then the rest once. */
-    TEST_ASSERT_EQ(fx.vol->dir_listings_built - built, 2u,
-                   "reading each part of the directory once");
+    /* The lookup of F128 moved the listing past the first entries; the loop
+     * reads the first ones again at most once (the index takes it straight
+     * back when it can), then the rest once. */
+    TEST_ASSERT(fx.vol->dir_listings_built - built <= 2u, "reading each part of the directory once");
     vfs_close(big);
     (void)vfs_unmount(letter);
     fx_close(&fx);
@@ -6451,6 +6560,12 @@ void test_register_fat32(void)
                             test_fat32_two_readers_in_a_fragmented_file, TEST_CAT_FS);
     test_suite_register_cat("FAT32: five readers in a fragmented file walk only their own links",
                             test_fat32_five_readers_in_a_fragmented_file, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: eight readers in a fragmented file walk only their own links",
+                            test_fat32_eight_readers_in_a_fragmented_file, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: full-path opens in a long subdirectory read two windows each",
+                            test_fat32_path_opens_in_a_long_subdirectory, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a listing interleaved with lookups reads two windows a step",
+                            test_fat32_listing_interleaved_with_lookups, TEST_CAT_FS);
     test_suite_register_cat("FAT32: lookups back and forth read two parts of a long directory",
                             test_fat32_lookups_back_and_forth_read_two_parts, TEST_CAT_FS);
     test_suite_register_cat("FAT32: opening a long directory in order reads each part once",

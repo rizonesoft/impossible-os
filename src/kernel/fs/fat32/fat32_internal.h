@@ -190,11 +190,17 @@ struct fat32_file {
 #define FAT32_DIR_INDEX_NAMES   65536u
 #define FAT32_DIR_INDEX_WINDOWS (FAT32_DIR_INDEX_NAMES / FAT32_MAX_DIR_ENTRIES)
 _Static_assert(FAT32_DIR_INDEX_NAMES % FAT32_MAX_DIR_ENTRIES == 0, "whole windows");
+#define FAT32_DIR_INDEXES 4u      /* long directories indexed at once */
 struct fat32_dir_index {
     uint32_t dir;          /* the directory indexed, FAT32_DIR_CACHE_NONE for none */
     uint32_t windows;      /* windows indexed, in order from the first entry */
     uint32_t names;        /* names in hash[] */
     int      complete;     /* the index reached the directory's end */
+    /* An entry was deleted since: every window still starts where at[] says
+     * (a delete moves no entry), but the w-th no longer starts at name
+     * w * FAT32_MAX_DIR_ENTRIES of a listing. */
+    int      shifted;
+    uint64_t used;         /* the volume's dir_index_tick at its last use */
     struct {
         uint32_t cluster;
         uint32_t offset;
@@ -229,10 +235,12 @@ struct fat32_volume {
     uint32_t            dir_cont_cluster;
     uint32_t            dir_cont_offset;
     struct fat32_chain_walk dir_cont_walk;
-    /* The name index of the listed directory, made on the first lookup past
-     * its first listing (NULL until then, or when no memory was free: then a
-     * lookup reads the directory in order). fat32_dir_index_release frees it. */
-    struct fat32_dir_index *dir_index;
+    /* The name indexes of the long directories looked up last, each made on
+     * the first lookup past its directory's first listing (NULL until then,
+     * or when no memory was free: then a lookup reads the directory in
+     * order). fat32_dir_index_release frees them. */
+    struct fat32_dir_index *dir_index[FAT32_DIR_INDEXES];
+    uint64_t            dir_index_tick;
     uint64_t            dir_listings_built;  /* listings read from the disk (fat32_read_dir) */
     /* The nodes finddir returns. dir_files[] is the listing of one directory
      * and is rebuilt for every other directory listed, so a node a handle
@@ -348,12 +356,25 @@ int      fat32_dirent_name(fat32_lfn_run_t *r, const struct fat32_dir_entry *de,
 uint32_t fat32_last_cluster(const struct fat32_volume *vol);
 /* A change to a directory makes the cached listing stale. dir_cached_cluster
  * stays, so a rebuild of the same directory keeps the live state of its slots. */
-static inline void fat32_dir_cache_invalidate(struct fat32_volume *vol)
+/* The listing no longer matches the disk (a size or a first cluster
+ * changed): read it again. Names and their places are unchanged, so the
+ * name indexes stay. */
+static inline void fat32_dir_listing_drop(struct fat32_volume *vol)
 {
     vol->dir_file_count = 0;
     vol->dir_cache_valid = 0;
-    if (vol->dir_index)
-        vol->dir_index->dir = FAT32_DIR_CACHE_NONE;
+}
+
+/* A directory changed its names: the listing and every name index go. */
+static inline void fat32_dir_cache_invalidate(struct fat32_volume *vol)
+{
+    uint32_t i;
+
+    fat32_dir_listing_drop(vol);
+    for (i = 0; i < FAT32_DIR_INDEXES; i++) {
+        if (vol->dir_index[i])
+            vol->dir_index[i]->dir = FAT32_DIR_CACHE_NONE;
+    }
 }
 
 int fat32_chain_visit(const struct fat32_volume *vol, uint32_t cluster, struct fat32_chain_walk *w);
