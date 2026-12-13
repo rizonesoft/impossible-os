@@ -154,7 +154,7 @@ def resolve_main(root):
     return (None, why) if why else ((sock, session, pane), "")
 
 
-def resolve_lane(lane):
+def resolve_lane(lane, include_engine=False):
     life, malformed = lanes.read_life(lane)
     if malformed:
         return None, f"cannot tell whether {lane} runs: its lifecycle record is damaged (lane.sh status {lane} repairs it)"
@@ -168,7 +168,11 @@ def resolve_lane(lane):
         # A writer recorded before its pane is known (a start in progress): running, but not yet addressable.
         return None, f"cannot tell whether {lane} runs: its writer is recorded without a complete route (starting?)"
     why = verify(sock, session, pane)
-    return (None, why) if why else ((sock, session, pane), "")
+    if why:
+        return None, why
+    eng = life.get("engine") if include_engine else None
+    route = (sock, session, pane, eng) if eng else (sock, session, pane)
+    return route, ""
 
 
 def resolve_entry(entry, root):
@@ -349,7 +353,7 @@ def _resolve_one(w, root):
 
 def _resolve_writer(w, root):
     if w["kind"] == "lane":
-        return resolve_lane(w["name"])
+        return resolve_lane(w["name"], include_engine=True)
     return resolve_entry(w, root)
 
 

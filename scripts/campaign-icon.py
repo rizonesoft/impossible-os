@@ -662,7 +662,7 @@ def lane_badge_frame(size: int, rgba: bytearray, lane: str, runner: str = "agy")
     orchestrator's follows main's engine) in the bottom right and the distinct lane pill in the top right."""
     fill, mark = LANES[lane]
     if lane in HELPER_JOBS:
-        out = badge_frame(size, rgba, RUNNERS["agy"][0], HELPER_JOBS[lane])
+        out = badge_frame(size, rgba, RUNNERS[runner][0], HELPER_JOBS[lane])
         number_pill(out, size, fill, mark)
         return out
     out = badge_frame(size, rgba, *RUNNERS[runner])
@@ -723,7 +723,7 @@ def main(argv: list[str]) -> int:
             badge(Path(argv[1]), argv[2], Path(argv[3]))
             return 0
         if len(argv) in (4, 5) and argv[0] == "lane-badge" and argv[2] in LANES \
-                and (len(argv) == 4 or argv[4] in ("claude", "agy")):
+                and (len(argv) == 4 or argv[4] in RUNNERS):
             lane_badge(Path(argv[1]), argv[2], Path(argv[3]), argv[4] if len(argv) == 5 else "agy")
             return 0
         if len(argv) == 5 and argv[0] == "number" and argv[2] in RUNNERS and argv[3].isdigit() \

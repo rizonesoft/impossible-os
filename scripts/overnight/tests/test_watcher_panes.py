@@ -985,3 +985,28 @@ def test_a_stopped_campaign_on_a_live_server_reads_as_not_running(tmp_path, serv
     got, why = panes.resolve("brand", root)
     assert got is None and "not running" in why and "cannot tell" not in why, why
 
+
+def test_identify_reports_recorded_engine_after_map_flip(tmp_path, servers, monkeypatch):
+    """When .conclave/lanes.toml flips lane 5's engine while the writer stays armed on its earlier engine,
+    panes.identify reports the recorded running engine, not the new map engine."""
+    sock = servers("l5eng")
+    agy = str(servers.bin / "agy")
+    pane = _session(sock, "impossible-os-lane-5-x", [agy, "600"])
+    _wait_cmd(sock, pane, "agy")
+    root = tmp_path / "repo"
+    (root / ".conclave").mkdir(parents=True)
+    (root / ".conclave/lanes.toml").write_text(
+        'stale_secs = 180\ngenerated = ["COUNT.md", "README.md"]\n'
+        '[lane.main]\nengine = "claude"\nmodel = "session"\nworktree = "."\npaths = []\noutput = "commits"\n'
+        'role = "orchestrator"\nbranch = "main"\nlimits = {}\n'
+        '[lane.lane-5]\nengine = "codex"\nmodels = { agy = "gemini-4-neon-medium", codex = "gpt-6.3-astra" }\n'
+        'effort = "medium"\nworktree = "../w5"\npaths = []\noutput = "commits"\nrole = "worker"\n'
+        'branch = "lane/lane-5"\nhelper = true\npile = ["spawned-by:*"]\nlimits = {}\n'
+    )
+    (root / ".conclave/registry.toml").write_text("")
+    life = {"root": str(root), "armed": True, "engine": "agy", "model": "gemini-4-neon-medium",
+            "writer": {"token": "t", "socket": sock, "session": "impossible-os-lane-5-x", "pane": pane}}
+    monkeypatch.setattr(panes.lanes, "read_life", lambda lane: (life if lane == "lane-5" else {}, False))
+    ident, why = panes.identify("lane-5", str(root))
+    assert ident is not None and not why, why
+    assert ident["engine"] == "agy" and ident["pane"] == pane, ident

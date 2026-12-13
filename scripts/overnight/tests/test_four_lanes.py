@@ -6262,8 +6262,8 @@ def test_live_lane_5_does_not_reserve_machinery_or_tracked_followups_from_builde
 
 
 def test_lane_5_revalidates_snapshot_when_metadata_changes_during_prep(helper_repo, monkeypatch):
-    """If main adds a hardware Needs line to a candidate between candidate loading and the final locked publish,
-    both claim-next and assign detect the stale snapshot, reload, and refuse the now-ineligible row."""
+    """All three routes (claim-next, claim-section, assign) detect a TODO change during _prepare_worker,
+    invalidate stale prep, reload the snapshot, and either refuse now-ineligible work or claim against the new main."""
     primary = _setup_lane5_planner_repo(helper_repo)
     # Clear debt so section 1 is initially eligible.
     app_md = primary / "todo" / "11-apps" / "TODO-02-app.md"
@@ -6282,25 +6282,151 @@ def test_lane_5_revalidates_snapshot_when_metadata_changes_during_prep(helper_re
         sys.path.insert(0, str(REPO / "scripts"))
     import lane_bus as bus
     orig_prep = bus._prepare_worker
-    mutated = {"done": False}
+    monkeypatch.setattr(bus, "_assert_orchestrator_caller", lambda *a, **k: None)
+    monkeypatch.setattr(bus, "_assert_worker_caller", lambda *a, **k: None)
+    monkeypatch.setenv("XDG_STATE_HOME", str(helper_repo["state"]))
 
-    def mutating_prep(*a, **k):
+    # 1. Committed main advance during prep: prep is invalidated and the published claim uses the NEW main SHA.
+    (primary / "user" / "ready2.c").write_text("int ready2(void) { return 0; }\n")
+    advanced = {"sha": ""}
+
+    def advancing_prep(*a, **k):
         res = orig_prep(*a, **k)
-        if not mutated["done"]:
-            mutated["done"] = True
-            app_md.write_text(app_md.read_text().replace(
-                "## 1. Ready product\n\n> **Spawned-by:** root\n",
-                "## 1. Ready product\n\n> **Spawned-by:** root\n**Needs:** bare-metal\n",
-            ))
+        if not advanced["sha"]:
+            app_md.write_text(app_md.read_text() + "\n<!-- main advanced -->\n")
+            git(primary, "add", "-A")
+            git(primary, "commit", "-qm", "main advance during prep")
+            advanced["sha"] = git(primary, "rev-parse", "HEAD").stdout.strip()
         return res
 
-    monkeypatch.setattr(bus, "_prepare_worker", mutating_prep)
-    monkeypatch.setattr(bus, "_assert_orchestrator_caller", lambda *a, **k: None)
-    monkeypatch.setenv("XDG_STATE_HOME", str(helper_repo["state"]))
-    args = argparse.Namespace(
-        lane="lane-5", todo="todo/11-apps/TODO-02-app.md", section="1",
-        paths="user/ready.c", base_sha=None, notes="",
-    )
-    with pytest.raises(bus.BusError, match="bare-metal"):
-        bus.cmd_assign(args, primary)
-    assert mutated["done"] is True
+    monkeypatch.setattr(bus, "_prepare_worker", advancing_prep)
+    assert bus.cmd_claim_next(argparse.Namespace(lane="lane-5", candidates_json=None, paths=None), primary) == 0
+    claims_now = json.loads((helper_repo["state"] / "impossible-os" / "lanes" / "bus" / "claims.json").read_text())
+    c1 = next(iter(claims_now["claims"].values()))
+    wt5_head = git(helper_repo["tmp"] / "impossible-os-lane-5", "rev-parse", "HEAD").stdout.strip()
+    assert advanced["sha"] and c1["base_sha"] == advanced["sha"] and wt5_head == advanced["sha"]
+    bus_cmd(primary, "release", "lane-5")
+
+    # 2. Eligibility-changing edit during prep across claim-next, claim-section, and assign: all refuse.
+    base_text = app_md.read_text()
+    for route in ("claim-next", "claim-section", "assign"):
+        app_md.write_text(base_text)
+        mutated = {"done": False}
+
+        def mutating_prep(*a, **k):
+            res = orig_prep(*a, **k)
+            if not mutated["done"]:
+                mutated["done"] = True
+                app_md.write_text(app_md.read_text().replace(
+                    "## 1. Ready product\n\n> **Spawned-by:** root\n",
+                    "## 1. Ready product\n\n> **Spawned-by:** root\n**Needs:** bare-metal\n",
+                ))
+            return res
+
+        monkeypatch.setattr(bus, "_prepare_worker", mutating_prep)
+        if route == "claim-next":
+            rc = bus.cmd_claim_next(argparse.Namespace(lane="lane-5", candidates_json=None, paths=None), primary)
+            assert rc != 0 and mutated["done"]
+        elif route == "claim-section":
+            args = argparse.Namespace(lane="lane-5", todo="todo/11-apps/TODO-02-app.md", section="1", paths="user/ready.c")
+            with pytest.raises(bus.BusError, match="bare-metal"):
+                bus.cmd_claim_section(args, primary)
+            assert mutated["done"]
+        else:
+            args = argparse.Namespace(
+                lane="lane-5", todo="todo/11-apps/TODO-02-app.md", section="1",
+                paths="user/ready.c", base_sha=None, notes="",
+            )
+            with pytest.raises(bus.BusError, match="bare-metal"):
+                bus.cmd_assign(args, primary)
+            assert mutated["done"]
+
+
+def test_lane_5_edge_cases_hardware_debt_fences_blocked_debt_cjson_and_unreadable_track(helper_repo):
+    """Covers hardware-bound follow-ups, debt blocked by another lane's lease, --candidates-json intersection,
+    fenced metadata examples, and unreadable track plans."""
+    primary = _setup_lane5_planner_repo(helper_repo)
+    bus_cmd(primary, "beat", "lane-5", "--pid", str(os.getpid()), "--task", "h5")
+    bus_cmd(primary, "beat", "lane-2", "--pid", str(os.getpid()), "--task", "w2")
+
+    # 1. --candidates-json omitting debt cannot bypass waiting debt, and non-ready rows in JSON are refused.
+    cjson = helper_repo["tmp"] / "bypass.json"
+    cjson.write_text(json.dumps([
+        {"todo_file": "todo/11-apps/TODO-02-app.md", "section": 4, "paths": ["user/blocked.c"]},
+        {"todo_file": "todo/11-apps/TODO-02-app.md", "section": 1, "paths": ["user/ready.c"]},
+    ]))
+    r = bus_cmd(primary, "claim-next", "lane-5", "--candidates-json", str(cjson))
+    assert json.loads(r.stdout)["claim"]["section"] == 2  # authoritative debt still won
+    bus_cmd(primary, "release", "lane-5")
+
+    # 2. When another lane holds the debt row's source file, direct claim/assign admit disjoint ready product work.
+    bus_cmd(primary, "claim-section", "lane-2", "--todo", "todo/08-graphics-ui/TODO-03-ui.md",
+            "--section", "1", "--paths", "user/g.c")
+    r = bus_cmd(primary, "claim-section", "lane-5", "--todo", "todo/11-apps/TODO-02-app.md",
+                "--section", "1", "--paths", "user/ready.c")
+    assert json.loads(r.stdout)["claim"]["section"] == 1
+    bus_cmd(primary, "release", "lane-5")
+    bus_cmd(primary, "release", "lane-2")
+
+    # 3. Hardware-bound follow-up (Spawned-by: section + **Needs:** bare-metal): refused for lane 5 across all routes,
+    #    and NOT reserved from lane 2 while lane 5 is live.
+    app_md = primary / "todo" / "11-apps" / "TODO-02-app.md"
+    app_md.write_text(app_md.read_text().replace(
+        "## 2. App review debt\n\n> **Spawned-by:** section 1 (review)\n",
+        "## 2. App review debt\n\n> **Spawned-by:** section 1 (review)\n**Needs:** bare-metal\n",
+    ))
+    git(primary, "add", "-A")
+    git(primary, "commit", "-qm", "hardware-bound follow-up")
+    for verb in ("claim-section", "assign"):
+        r = bus_cmd(primary, verb, "lane-5", "--todo", "todo/11-apps/TODO-02-app.md",
+                    "--section", "2", "--paths", "user/g.c", check=False)
+        assert r.returncode != 0 and "bare-metal" in (r.stdout + r.stderr)
+    r = bus_cmd(primary, "claim-section", "lane-2", "--todo", "todo/11-apps/TODO-02-app.md",
+                "--section", "2", "--paths", "user/g.c")
+    assert json.loads(r.stdout)["status"] == "claimed"
+    bus_cmd(primary, "release", "lane-2")
+
+    # 4. Fenced code-block examples (**Needs:** bare-metal and Spawned-by inside ```) are ignored.
+    app_md.write_text(app_md.read_text().replace(
+        "## 1. Ready product\n\n> **Spawned-by:** root\n",
+        "## 1. Ready product\n\n> **Spawned-by:** root\n\n```md\n**Needs:** bare-metal\n> **Spawned-by:** section 9\n```\n",
+    ))
+    git(primary, "add", "-A")
+    git(primary, "commit", "-qm", "fenced metadata example")
+    r = bus_cmd(primary, "claim-next", "lane-5")
+    assert json.loads(r.stdout)["claim"]["section"] == 1
+    bus_cmd(primary, "release", "lane-5")
+
+    # 5. Unreadable track plan (FIFO): lane 5 fails closed across all routes instead of treating tracked rows as debt.
+    fifo = primary / "todo" / "weekend-plan.md"
+    os.mkfifo(fifo)
+    try:
+        r = bus_cmd(primary, "claim-next", "lane-5", check=False)
+        assert r.returncode != 0 and "cannot be read" in (r.stdout + r.stderr)
+        for verb in ("claim-section", "assign"):
+            r = bus_cmd(primary, verb, "lane-5", "--todo", "todo/11-apps/TODO-02-app.md",
+                        "--section", "1", "--paths", "user/ready.c", check=False)
+            assert r.returncode != 0 and "cannot be read" in (r.stdout + r.stderr)
+    finally:
+        fifo.unlink()
+
+
+def test_lane_5_desktop_icon_builds_for_both_codex_and_agy(tmp_path):
+    """campaign-icon.py lane-badge supports both codex and agy engines for lane 5 so lane-desktop.sh succeeds."""
+    if not shutil.which("rsvg-convert"):
+        pytest.skip("rsvg-convert not installed")
+    out_dir = tmp_path / "icons"
+    out_dir.mkdir()
+    script = f'source "{REPO}/scripts/lane-desktop.sh"; make_lane_icons "$1"'
+    r = subprocess.run(["bash", "-c", script, "x", str(out_dir)], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    lane5_icons = list(out_dir.glob("*lane-5*.ico"))
+    assert lane5_icons, list(out_dir.iterdir())
+    # Direct lane-badge probe for both engines.
+    base = lane5_icons[0]
+    for eng in ("codex", "agy"):
+        dst = tmp_path / f"lane5-{eng}.ico"
+        r2 = subprocess.run([sys.executable, str(REPO / "scripts" / "campaign-icon.py"),
+                             "lane-badge", str(base), "lane-5", str(dst), eng],
+                            capture_output=True, text=True, timeout=30)
+        assert r2.returncode == 0 and dst.is_file(), (eng, r2.stderr)
