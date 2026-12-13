@@ -500,6 +500,10 @@ Windows file system drivers support opportunistic locks that allow clients to ca
   - The USB gate's deadline before a retry waits on lane-12's lease of `usb_msc.c`: 01-boot-platform/TODO-19 section 5 (item "The MSC command gate checks its deadline").
 - [x] Performance pass 2: a full listing survives a delete as a prefix (`dir_listing_prefix`); a node keeps four read places (`FAT32_READ_POINTS`), so readers taking turns keep theirs
   - Past a shortened prefix, readdir and `fat32_finddir` read the directory again; emptying 200 files reads it twice, not 72 times.
+- [x] Performance pass 3, a redesign after two passes named new shapes of the same two boundaries: the listing is a window with a continuation, read places are runs
+  - `fat32_dir_listing_at` and `fat32_dir_listing_find` move the window on from where it stopped (`dir_base`, `dir_more`, `dir_cont_*`), so each part of a directory is read once.
+  - `read_run[FAT32_READ_RUNS]` holds contiguous runs of the chain, as Linux's per-inode FAT cache does; a contiguous file is one run, and a read inside a run walks no link.
+  - The NVMe tick-rounding overrun it raised again stays with 04-drivers-hardware/TODO-08 section 5 (item "NVMe timeouts on a wall clock").
 
 **Test checkpoint:** Delete a large directory on a FAT32 volume: every device read and write of the operation runs with interrupts on and the volume lock held (fixture callbacks record both), timer ticks keep counting, and a reentrant caller, or a caller with interrupts off while another thread holds the lock, gets an error with no device I/O (one with interrupts off and the lock free tries once and proceeds). Test on: QEMU TCG (device emulation), bare metal.
 
@@ -633,8 +637,8 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
   - Performance pass of 02-kernel-core/TODO-12 section 35: a 1,024-entry IXFS listing copies about 2 GiB of directory blocks; done when block reads are linear in entries.
 - [x] A FAT32 transfer keeps its cluster position across 64 KiB chunks instead of walking the chain from `first_cluster` for each one
   - Writes start from the proven chain cursor (`fat32_chain_known`); reads from the read cursor of section 17's performance pass. Both drop when `fat_gen` or the first cluster changes.
-- [ ] A FAT32 directory lists and opens every entry, not only its first 128 (`FAT32_MAX_DIR_ENTRIES`)
-  - Found in performance pass 2 of section 17: readdir ends and `fat32_finddir` misses past the 128th entry. Done when a 300-file directory lists and opens every name.
+- [x] A FAT32 directory lists and opens every entry, not only its first 128 (`FAT32_MAX_DIR_ENTRIES`)
+  - Built in section 17's performance pass 3: the listing window moves through the directory; "FAT32: a long directory lists and opens every entry" lists and opens all 300.
 - [ ] A FAT32 delete of a listed file finds its entry from the place the listing recorded, not by scanning the directory from its start
   - Performance pass 1 of section 17: emptying a listed directory still reads every cluster before each target. Done when it reads each directory cluster a bounded number of times.
 - [ ] A write that replaces a whole block (IXFS) or cluster (FAT32) does not read the old contents first

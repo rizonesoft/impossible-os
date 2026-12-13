@@ -740,14 +740,14 @@ static int dir_mark_run_deleted(struct fat32_volume *vol,
  * so the -1 means what a caller takes it to mean: the entry is still there. The run
  * is followed along the chain, so it may begin in an earlier cluster. */
 /* The entry whose short entry sat at `loc` left the disk: the cached listing
- * loses its slot. A listing holds a directory's first entries, each with where
- * its short entry lives, and a place on the volume is one directory's: no slot
- * there means the listing is another directory's, or this one's past the
- * entries it holds, and it is unchanged. Without the slot it still holds the
- * directory's first entries in order; one that stopped at the cap stays marked
- * a prefix, so an index or name past it is read from the disk again. A cleanup
- * that lists a directory and deletes as it goes then reads the directory once
- * per listing's worth of files, not once per file. */
+ * loses its slot. A listing holds every entry of one directory from its
+ * dir_base-th to the continuation, each with where its short entry lives, and
+ * a delete moves no other entry, so without the slot it still does. No slot
+ * there means the entry is another directory's or past the listing, which
+ * leaves it as it is, or, when the listing does not start at the first entry,
+ * before it: every index in it would move down one, so it is dropped. A
+ * cleanup that lists a directory and deletes as it goes then reads each part
+ * of the directory once, not once per file. */
 static void dir_listing_forget(struct fat32_volume *vol, const struct fat32_dirent_loc *loc)
 {
     uint32_t i;
@@ -759,8 +759,11 @@ static void dir_listing_forget(struct fat32_volume *vol, const struct fat32_dire
             vol->dir_files[i].dirent_offset == loc->byte_offset)
             break;
     }
-    if (i == vol->dir_file_count)
+    if (i == vol->dir_file_count) {
+        if (vol->dir_base != 0)
+            fat32_dir_cache_invalidate(vol);
         return;
+    }
     for (; i + 1u < vol->dir_file_count; i++)
         vol->dir_files[i] = vol->dir_files[i + 1u];
     vol->dir_file_count--;
@@ -833,38 +836,45 @@ int fat32_write_dir_entry(struct fat32_volume *vol, uint32_t sector,
 
 /* ---- Directory reading with LFN support ---- */
 
-/* Fill the volume's directory cache from the chain at `cluster`: 0, or -1 when
- * no buffer was free or a cluster of the chain could not be read. On -1 the
- * cache holds no listing (dir_file_count 0, no cached cluster), so the next
- * lookup reads the directory again instead of trusting a partial fill. */
-int fat32_read_dir(struct fat32_volume *vol, uint32_t cluster)
+/* Append to the listing the entries of directory `dir_cluster` from byte
+ * `offset` of its cluster `cluster` on, until the listing holds
+ * FAT32_MAX_DIR_ENTRIES (the place after the last one is kept as the
+ * continuation, dir_more set) or the directory ends (dir_more clear). `walk`
+ * guards the chain from the directory's first cluster; a cluster entered
+ * part way was visited by the fill that stopped in it. 0, or -1 when no
+ * buffer was free or a cluster of the chain could not be read: then the
+ * cache holds no listing, so the next lookup reads the directory again
+ * instead of trusting a partial fill. */
+static int dir_fill(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t cluster,
+                    uint32_t offset, struct fat32_chain_walk walk, int same_dir)
 {
-    const uint32_t dir_cluster = cluster;   /* `cluster` walks the chain */
     int rc = 0;
-    struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
-    uint32_t bytes_per_cluster;
+    uint32_t bytes_per_cluster = vol->bpb.sectors_per_cluster * 512;
     uint8_t *cluster_buf;
     uint32_t i;
     fat32_lfn_run_t run;
-    /* Same-directory refresh? Slots refilled by the SAME on-disk file
-     * (matching SFN) keep their live open state below. */
-    int same_dir = (vol->dir_cached_cluster == cluster);
 
-    vol->dir_file_count = 0;
     vol->dir_cache_valid = 0;
-    bytes_per_cluster = vol->bpb.sectors_per_cluster * 512;
     cluster_buf = (uint8_t *)kmalloc(bytes_per_cluster);
     if (!cluster_buf) {
-        vol->dir_cached_cluster = FAT32_DIR_CACHE_NONE;
-        return -1;
+        rc = -1;
+        goto done;
     }
-
     fat32_lfn_run_reset(&run);
+    /* An entry is never split across clusters: a fill that stopped after the
+     * last entry of a cluster resumes at the next one. */
+    if (offset >= bytes_per_cluster) {
+        if (fat32_next_cluster_checked(vol, cluster, &cluster) != 0) {
+            rc = -1;
+            goto done;
+        }
+        offset = 0;
+    }
 
     while (cluster < FAT32_EOC && cluster != FAT32_FREE) {
         uint32_t sector;
 
-        if (fat32_chain_visit(vol, cluster, &walk) != 0) {
+        if (offset == 0 && fat32_chain_visit(vol, cluster, &walk) != 0) {
             rc = -1;      /* a cyclic or out-of-range chain fails the listing */
             goto done;
         }
@@ -873,25 +883,19 @@ int fat32_read_dir(struct fat32_volume *vol, uint32_t cluster)
         if (fat32_read_sectors_multi(vol, sector, vol->bpb.sectors_per_cluster,
                                      cluster_buf) != 0) {
             rc = -1;
-            break;
+            goto done;
         }
 
-        for (i = 0; i < bytes_per_cluster; i += 32) {
+        for (i = offset; i < bytes_per_cluster; i += 32) {
             struct fat32_dir_entry *de;
             struct fat32_file *f;
             char name[FAT32_MAX_NAME];
             uint32_t fc;
 
-            /* The cache is full: the rest of the directory would only be
-             * read and dropped, so the walk ends here. Names past a full
-             * cache are a known lookup limit of the FAT32 backend. */
-            if (vol->dir_file_count >= FAT32_MAX_DIR_ENTRIES)
-                goto done;
-
             de = (struct fat32_dir_entry *)&cluster_buf[i];
 
             if (de->name[0] == 0x00)
-                goto done;
+                goto end;
 
             if (de->name[0] == 0xE5) {
                 run.active = 0;
@@ -972,9 +976,17 @@ int fat32_read_dir(struct fat32_volume *vol, uint32_t cluster)
             }
 
             vol->dir_file_count++;
-            if (vol->dir_file_count >= FAT32_MAX_DIR_ENTRIES)
-                goto done;   /* full: no FAT link or cluster after the last slot */
+            if (vol->dir_file_count >= FAT32_MAX_DIR_ENTRIES) {
+                /* Full: the rest of the directory is read when a reader
+                 * reaches it, from here. */
+                vol->dir_cont_cluster = cluster;
+                vol->dir_cont_offset = i + 32u;
+                vol->dir_cont_walk = walk;
+                vol->dir_more = 1;
+                goto done;
+            }
         }
+        offset = 0;
 
         /* An unreadable FAT is a failed listing, never its end: a partial
          * listing cached as whole would hide every later entry. */
@@ -984,18 +996,100 @@ int fat32_read_dir(struct fat32_volume *vol, uint32_t cluster)
         }
     }
 
+end:
+    vol->dir_more = 0;
 done:
-    kfree(cluster_buf);
+    if (cluster_buf)
+        kfree(cluster_buf);
     if (rc != 0) {
         vol->dir_file_count = 0;
+        vol->dir_base = 0;
+        vol->dir_more = 0;
         vol->dir_cached_cluster = FAT32_DIR_CACHE_NONE;
     } else {
         vol->dir_cached_cluster = dir_cluster;
         vol->dir_cache_valid = 1;
-        vol->dir_listing_prefix = vol->dir_file_count >= FAT32_MAX_DIR_ENTRIES;
         vol->dir_listings_built++;
     }
     return rc;
+}
+
+/* Fill the volume's directory cache with the first entries of the directory
+ * at `cluster`: 0, or -1 (dir_fill). */
+int fat32_read_dir(struct fat32_volume *vol, uint32_t cluster)
+{
+    struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
+    /* Same-directory refresh? Slots refilled by the SAME on-disk file
+     * (matching SFN) keep their live open state in dir_fill. */
+    int same_dir = (vol->dir_cached_cluster == cluster);
+
+    vol->dir_file_count = 0;
+    vol->dir_base = 0;
+    vol->dir_more = 0;
+    return dir_fill(vol, cluster, cluster, 0, walk, same_dir);
+}
+
+/* Replace the listing with the entries that follow it: 0, or -1 (dir_fill). */
+static int dir_slide(struct fat32_volume *vol)
+{
+    vol->dir_base += vol->dir_file_count;
+    vol->dir_file_count = 0;
+    return dir_fill(vol, vol->dir_cached_cluster, vol->dir_cont_cluster,
+                    vol->dir_cont_offset, vol->dir_cont_walk, 1);
+}
+
+/* Bring the listing of `dir_cluster` to the entries holding its index-th:
+ * 0 with *slot set, 1 when the directory has no such entry, -1 when it could
+ * not be read. A reader going through the directory in order reads each part
+ * of it once, as the listing moves on from where it stopped. */
+int fat32_dir_listing_at(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t index,
+                         struct fat32_file **slot)
+{
+    if (!vol->dir_cache_valid || vol->dir_cached_cluster != dir_cluster ||
+        index < vol->dir_base) {
+        if (fat32_read_dir(vol, dir_cluster) != 0)
+            return -1;
+    }
+    while (index - vol->dir_base >= vol->dir_file_count) {
+        if (!vol->dir_more)
+            return 1;
+        if (dir_slide(vol) != 0)
+            return -1;
+    }
+    *slot = &vol->dir_files[index - vol->dir_base];
+    return 0;
+}
+
+/* The listing slot of `name` in `dir_cluster`, read on from the cached
+ * entries and then from the directory's first if they do not hold it: NULL
+ * when the directory has no such name or could not be read. */
+struct fat32_file *fat32_dir_listing_find(struct fat32_volume *vol, uint32_t dir_cluster,
+                                          const char *name)
+{
+    int from_first;
+    uint32_t i;
+
+    if (!vol->dir_cache_valid || vol->dir_cached_cluster != dir_cluster) {
+        if (fat32_read_dir(vol, dir_cluster) != 0)
+            return (struct fat32_file *)0;
+    }
+    from_first = (vol->dir_base == 0);
+    for (;;) {
+        for (i = 0; i < vol->dir_file_count; i++) {
+            if (fat32_strcasecmp(vol->dir_files[i].node.name, name))
+                return &vol->dir_files[i];
+        }
+        if (vol->dir_more) {
+            if (dir_slide(vol) != 0)
+                return (struct fat32_file *)0;
+        } else if (!from_first) {
+            from_first = 1;
+            if (fat32_read_dir(vol, dir_cluster) != 0)
+                return (struct fat32_file *)0;
+        } else {
+            return (struct fat32_file *)0;
+        }
+    }
 }
 
 /* ---- Helper: update file_size in the on-disk directory entry ---- */

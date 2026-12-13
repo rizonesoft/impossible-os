@@ -3255,10 +3255,172 @@ static void test_fat32_interleaved_reads_keep_their_places(void)
     fx_close(&fx);
 }
 
-/* A cleanup that empties a directory larger than one listing reads the
- * directory once per listing's worth of files: a delete keeps a listing that
- * stopped at the cap as the directory's first entries, and only reading past
- * them reads the directory again. A name past such a listing is still found. */
+/* Five readers taking turns, each reading its own fifth of a contiguous file
+ * in order: the file is one run of clusters, so every reader starts at its
+ * cluster with no walk. Places kept for recent readers alone (one per
+ * reader, four of them) made the fifth evict one every turn. */
+static void test_fat32_five_readers_walk_no_links(void)
+{
+    static uint8_t blk[4096], got[4096];
+    const uint32_t file_bytes = 1000u * 512u, part = 200u * 512u;
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *n;
+    uint32_t off, i, turn, same = 1;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_root_dir(&fx, &root);
+    TEST_ASSERT_EQ(fat32_dir_ops.create(&root.node, "five.bin", VFS_FILE), 0, "create");
+    n = fat32_dir_ops.finddir(&root.node, "five.bin");
+    TEST_ASSERT(n != (struct vfs_node *)0, "lookup");
+    if (!n) { fx_close(&fx); return; }
+    for (off = 0; off < file_bytes; off += sizeof(blk)) {
+        for (i = 0; i < sizeof(blk); i++)
+            blk[i] = (uint8_t)((off + i) * 11u);
+        TEST_ASSERT_EQ(fat32_file_ops.write(n, off, sizeof(blk), blk), (int)sizeof(blk), "written");
+    }
+    TEST_ASSERT_EQ(fat32_file_ops.read(n, file_bytes - 512u, 512u, got), 512, "one read learns the file");
+    fx.watch_lo = FX_RESERVED;
+    fx.watch_hi = FX_RESERVED + 2u * FX_FAT_SECTORS;
+    fx.watch_sectors = 0;
+    for (turn = 0; turn < 5u * 24u; turn++) {
+        off = (turn % 5u) * part + (turn / 5u) * sizeof(got);
+        fx_cold(&fx);
+        TEST_ASSERT_EQ(fat32_file_ops.read(n, off, sizeof(got), got), (int)sizeof(got), "read");
+        for (i = 0; i < sizeof(got); i++)
+            same &= got[i] == (uint8_t)((off + i) * 11u);
+    }
+    TEST_ASSERT(same, "every chunk reads back what was written");
+    TEST_ASSERT_EQ(fx.watch_sectors, 0u, "no reader walks a FAT link of the run it reads in");
+    fx_close(&fx);
+}
+
+/* Fill directory `dir` with `n` files named <c>NNN.TXT. */
+static void fx_fill_dir(struct vfs_node *dir, char c, uint32_t first, uint32_t n)
+{
+    char name[9] = "X000.TXT";
+    uint32_t i;
+
+    name[0] = c;
+    for (i = first; i < first + n; i++) {
+        name[1] = (char)('0' + i / 100u);
+        name[2] = (char)('0' + i / 10u % 10u);
+        name[3] = (char)('0' + i % 10u);
+        TEST_ASSERT_EQ(fat32_dir_ops.create(dir, name, VFS_FILE), 0, "filled");
+    }
+}
+
+/* A directory holding more entries than one listing lists every one of them,
+ * in order, and every name in it opens: the listing moves on through it. */
+static void test_fat32_long_directory_lists_and_opens_all(void)
+{
+    static struct vfs_fs_driver drv;
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *dir, *found;
+    struct vfs_dirent de;
+    char path[] = "Z:\\WIDE", letter = 0, c;
+    uint32_t idx = 0, in_order = 1, built;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_root_dir(&fx, &root);
+    TEST_ASSERT_EQ(fat32_dir_ops.create(&root.node, "WIDE", VFS_DIRECTORY), 0, "a directory");
+    drv.name = "test-fat32-wide";
+    drv.ops = &fat32_dir_ops;
+    drv.priv_data = (void *)0;
+    for (c = 'Z'; c > 'C' && !letter; c--)
+        if (vfs_mount(c, &drv, &root.node) == 0)
+            letter = c;
+    if (!letter) {
+        TEST_SKIP("no free drive letter");
+        fx_close(&fx);
+        return;
+    }
+    path[0] = letter;
+    dir = vfs_open(path, VFS_O_READ);
+    TEST_ASSERT(dir != NULL, "the directory opens");
+    if (!dir) { (void)vfs_unmount(letter); fx_close(&fx); return; }
+    fx_fill_dir(dir, 'F', 0, 300u);
+    built = fx.vol->dir_listings_built;
+    while (vfs_readdir_entry(dir, idx, &de) == VFS_DIR_ENTRY) {
+        in_order &= de.name[1] == (char)('0' + idx / 100u) &&
+                    de.name[2] == (char)('0' + idx / 10u % 10u) &&
+                    de.name[3] == (char)('0' + idx % 10u);
+        idx++;
+    }
+    TEST_ASSERT_EQ(idx, 300u, "every entry is listed");
+    TEST_ASSERT(in_order, "in the order the directory holds them");
+    TEST_ASSERT_EQ(fx.vol->dir_listings_built - built, 3u, "reading each part of it once");
+    found = fat32_dir_ops.finddir(dir, "F299.TXT");
+    TEST_ASSERT(found != (struct vfs_node *)0, "the last name opens");
+    found = fat32_dir_ops.finddir(dir, "F000.TXT");
+    TEST_ASSERT(found != (struct vfs_node *)0, "and so does the first, after it");
+    found = fat32_dir_ops.finddir(dir, "F300.TXT");
+    TEST_ASSERT(found == (struct vfs_node *)0, "a name it does not hold is not found");
+    vfs_close(dir);
+    (void)vfs_unmount(letter);
+    fx_close(&fx);
+}
+
+/* The BlackBox log cleanup shape: entries it keeps ahead of a long run it
+ * deletes, so it deletes at one index again and again. Each delete keeps the
+ * listing, and the listing moves on once a listing's worth is gone. */
+static void test_fat32_selective_cleanup_reads_each_part_once(void)
+{
+    static struct vfs_fs_driver drv;
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *dir;
+    struct vfs_dirent de;
+    char path[] = "Z:\\LOGS", letter = 0, c;
+    uint32_t idx = 0, deleted = 0, kept = 0, built;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_root_dir(&fx, &root);
+    TEST_ASSERT_EQ(fat32_dir_ops.create(&root.node, "LOGS", VFS_DIRECTORY), 0, "a directory");
+    drv.name = "test-fat32-logs";
+    drv.ops = &fat32_dir_ops;
+    drv.priv_data = (void *)0;
+    for (c = 'Z'; c > 'C' && !letter; c--)
+        if (vfs_mount(c, &drv, &root.node) == 0)
+            letter = c;
+    if (!letter) {
+        TEST_SKIP("no free drive letter");
+        fx_close(&fx);
+        return;
+    }
+    path[0] = letter;
+    dir = vfs_open(path, VFS_O_READ);
+    TEST_ASSERT(dir != NULL, "the directory opens");
+    if (!dir) { (void)vfs_unmount(letter); fx_close(&fx); return; }
+    fx_fill_dir(dir, 'K', 0, 127u);                    /* kept */
+    fx_fill_dir(dir, 'R', 0, 128u);                    /* rotated logs, deleted */
+    built = fx.vol->dir_listings_built;
+    while (vfs_readdir_entry(dir, idx, &de) == VFS_DIR_ENTRY) {
+        if (de.name[0] == 'R' || de.name[0] == 'r') {
+            if (vfs_unlink_in(dir, de.name) != 0)
+                break;
+            deleted++;
+            continue;                                  /* the same index again */
+        }
+        kept++;
+        idx++;
+    }
+    TEST_ASSERT_EQ(deleted, 128u, "every rotated log is deleted");
+    TEST_ASSERT_EQ(kept, 127u, "and every other entry kept");
+    TEST_ASSERT(fx.vol->dir_listings_built - built <= 3u,
+                "reading each part of the directory a bounded number of times, not once per delete");
+    vfs_close(dir);
+    (void)vfs_unmount(letter);
+    fx_close(&fx);
+}
+
+/* A cleanup that empties a directory larger than one listing reads each part
+ * of the directory once: a delete keeps the listing, and reading past it
+ * reads on from where it stopped. A name past the listing is still found. */
 static void test_fat32_full_listing_kept_across_deletes(void)
 {
     static struct vfs_fs_driver drv;
@@ -3312,8 +3474,10 @@ static void test_fat32_full_listing_kept_across_deletes(void)
     }
     TEST_ASSERT(in_order, "the listing gives the names in order as files go");
     TEST_ASSERT_EQ(deleted, 200u, "every file is deleted");
-    TEST_ASSERT_EQ(fx.vol->dir_listings_built - built, 1u,
-                   "after reading the directory once more, for the files past the first listing");
+    /* The lookup of F128 moved the listing past the first entries: the loop
+     * reads them again once, then the rest once. */
+    TEST_ASSERT_EQ(fx.vol->dir_listings_built - built, 2u,
+                   "reading each part of the directory once");
     vfs_close(big);
     (void)vfs_unmount(letter);
     fx_close(&fx);
@@ -6159,6 +6323,12 @@ void test_register_fat32(void)
                             test_fat32_alloc_uses_hint_without_fsinfo, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a size waits for the links of a failed write",
                             test_fat32_size_waits_for_links_of_failed_write, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a long directory lists and opens every entry",
+                            test_fat32_long_directory_lists_and_opens_all, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a selective cleanup reads each part of the directory once",
+                            test_fat32_selective_cleanup_reads_each_part_once, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: five readers in a contiguous file walk no links",
+                            test_fat32_five_readers_walk_no_links, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a full listing is kept across deletes",
                             test_fat32_full_listing_kept_across_deletes, TEST_CAT_FS);
     test_suite_register_cat("FAT32: interleaved readers keep their places",

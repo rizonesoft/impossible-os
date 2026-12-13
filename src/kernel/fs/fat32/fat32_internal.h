@@ -99,8 +99,19 @@ typedef struct {
 struct fat32_volume;
 
 /* In-memory file/directory node */
-/* Read positions a node keeps for readers at different places in one file. */
-#define FAT32_READ_POINTS 4u
+/* The guard of one chain walk (fat32_chain_visit): the volume's cluster count
+ * bounds it, and Brent's cycle check ends a loop within a few visits of the
+ * walk entering it, in constant space. */
+struct fat32_chain_walk {
+    uint32_t steps;     /* clusters visited */
+    uint32_t mark;      /* the cluster later visits are compared with (0: none yet) */
+    uint32_t power;     /* the length of the current comparison window */
+    uint32_t lam;       /* visits since the mark was taken */
+};
+#define FAT32_CHAIN_WALK_INIT { 0u, 0u, 1u, 0u }
+
+/* Runs of the chain a node remembers for its readers (Linux keeps 8 too). */
+#define FAT32_READ_RUNS 8u
 
 struct fat32_file {
     struct vfs_node node;
@@ -133,14 +144,15 @@ struct fat32_file {
     uint32_t cur_cluster;
     uint32_t chain_len;
     uint32_t chain_tail;
-    /* Where recent reads stopped: in each slot whose bit is set in
-     * read_valid, cluster `cluster` is the index-th of the chain from
-     * read_first, as the FAT stood at fat_gen read_gen. A link appended at the
-     * chain's end leaves fat_gen alone and moves no earlier cluster, so while
-     * both still match, a read starts at the nearest slot at or before it
-     * instead of walking from the first cluster (fat32_read). A read that
-     * continues a slot's stream moves that slot; any other takes the slot used
-     * least recently, so readers at different places keep their own. */
+    /* Runs of the chain reads have walked: in each slot whose bit is set in
+     * read_valid, the index-th to the (index + len - 1)-th clusters of the
+     * chain from read_first are cluster to cluster + len - 1, as the FAT stood
+     * at fat_gen read_gen. A link appended at the chain's end leaves fat_gen
+     * alone and moves no earlier cluster, so while both still match, a read
+     * starts inside the run that holds its first cluster, or at the end of the
+     * nearest run before it, instead of walking from the first cluster
+     * (fat32_read). A contiguous file is one run, so a reader anywhere in it
+     * walks no link; a fragmented one keeps its most recently used runs. */
     uint8_t  read_valid;
     uint32_t read_first;
     uint64_t read_gen;
@@ -148,8 +160,9 @@ struct fat32_file {
     struct {
         uint32_t index;
         uint32_t cluster;
+        uint32_t len;
         uint32_t used;
-    } read_at[FAT32_READ_POINTS];
+    } read_run[FAT32_READ_RUNS];
 };
 
 /* Per-volume state -- one for each mounted FAT32 partition.
@@ -169,10 +182,15 @@ struct fat32_volume {
     uint32_t            dir_file_count;
     uint32_t            dir_cached_cluster;  /* cluster whose entries are in dir_files[] */
     int                 dir_cache_valid;     /* dir_files[] is that directory's listing, even when empty */
-    /* The listing holds only the directory's first entries: it stopped at
-     * FAT32_MAX_DIR_ENTRIES, and a delete since may have left it shorter. An
-     * index or name past it is read again from the disk. */
-    int                 dir_listing_prefix;
+    /* The listing holds the directory's entries from its dir_base-th on. When
+     * it stopped at FAT32_MAX_DIR_ENTRIES, dir_more is set and the next entry
+     * is read from byte dir_cont_offset of cluster dir_cont_cluster, the chain
+     * guard going on from dir_cont_walk (fat32_dir_listing_at). */
+    uint32_t            dir_base;
+    int                 dir_more;
+    uint32_t            dir_cont_cluster;
+    uint32_t            dir_cont_offset;
+    struct fat32_chain_walk dir_cont_walk;
     uint64_t            dir_listings_built;  /* listings read from the disk (fat32_read_dir) */
     /* The nodes finddir returns. dir_files[] is the listing of one directory
      * and is rebuilt for every other directory listed, so a node a handle
@@ -286,16 +304,6 @@ int      fat32_dirent_name(fat32_lfn_run_t *r, const struct fat32_dir_entry *de,
                            char out[FAT32_MAX_NAME]);
 /* Highest cluster number that has data, a FAT entry, and a non-reserved value. */
 uint32_t fat32_last_cluster(const struct fat32_volume *vol);
-/* The guard of one chain walk (fat32_chain_visit): the volume's cluster count
- * bounds it, and Brent's cycle check ends a loop within a few visits of the
- * walk entering it, in constant space. */
-struct fat32_chain_walk {
-    uint32_t steps;     /* clusters visited */
-    uint32_t mark;      /* the cluster later visits are compared with (0: none yet) */
-    uint32_t power;     /* the length of the current comparison window */
-    uint32_t lam;       /* visits since the mark was taken */
-};
-#define FAT32_CHAIN_WALK_INIT { 0u, 0u, 1u, 0u }
 /* A change to a directory makes the cached listing stale. dir_cached_cluster
  * stays, so a rebuild of the same directory keeps the live state of its slots. */
 static inline void fat32_dir_cache_invalidate(struct fat32_volume *vol)
@@ -432,6 +440,10 @@ int      fat32_write_dir_entry(struct fat32_volume *vol, uint32_t sector,
                                 uint32_t offset,
                                 const struct fat32_dir_entry *entry);
 int      fat32_read_dir(struct fat32_volume *vol, uint32_t cluster);
+int      fat32_dir_listing_at(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t index,
+                              struct fat32_file **slot);
+struct fat32_file *fat32_dir_listing_find(struct fat32_volume *vol, uint32_t dir_cluster,
+                                          const char *name);
 /* Set the size of the file whose entry starts at `f->first_cluster`: at the
  * entry's recorded place when it still holds that file, else by a walk of its
  * directory, which records the place for the next update. */
