@@ -61,8 +61,11 @@ def _server_command() -> list[str]:
     return [codex, "app-server"]
 
 
-_INTERRUPTS = {signal.SIGTERM, signal.SIGINT, signal.SIGHUP}
-LIVE: set = set()                            # every server spawned and not yet closed
+def _die_with_parent() -> None:
+    """In the server's child, before exec: the kernel kills it when this helper dies, however the helper dies
+    (SIGKILL included), so no interruption can orphan it (prctl PR_SET_PDEATHSIG, Linux)."""
+    import ctypes  # noqa: PLC0415
+    ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL)   # PR_SET_PDEATHSIG = 1
 
 
 class AppServer:
@@ -73,18 +76,11 @@ class AppServer:
     def __init__(self, command: list[str], cwd: Path):
         self.replies: queue.Queue = queue.Queue()
         self.next_id = 0
-        # No window leaves a server unowned (Astra, round 3, 2026-12-13): the interrupting signals are blocked across
-        # the spawn and its registration in LIVE, which the signal handler ends whole, and a reader thread that cannot
-        # start ends it here. The server itself starts with the caller's signal mask.
-        prev = signal.pthread_sigmask(signal.SIG_BLOCK, _INTERRUPTS)
-        try:
-            self.proc = subprocess.Popen(command, cwd=str(cwd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                         stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
-                                         start_new_session=True,
-                                         preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, prev))
-            LIVE.add(self)
-        finally:
-            signal.pthread_sigmask(signal.SIG_SETMASK, prev)
+        # The server dies with this helper whatever ends it (Astra, rounds 3 and 4, 2026-12-13: every in-process
+        # cleanup left a window an interruption could land in), and close() ends its whole group on every normal path.
+        self.proc = subprocess.Popen(command, cwd=str(cwd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL, text=True, encoding="utf-8", start_new_session=True,
+                                     preexec_fn=_die_with_parent)
         try:
             threading.Thread(target=self._read, daemon=True).start()
         except BaseException:
@@ -127,7 +123,6 @@ class AppServer:
 
     def close(self) -> None:
         """End the server's whole process group, whether or not its first process is still running."""
-        LIVE.discard(self)
         try:
             os.killpg(self.proc.pid, signal.SIGKILL)
         except ProcessLookupError:  # every process in the group has ended already
@@ -176,7 +171,7 @@ def stop_hooks(listing: dict, root: Path) -> list[dict]:
     `.codex/hooks.json` whose command is exactly CANONICAL, which that file must register too."""
     hook_file = root / ".codex" / "hooks.json"
     if not registered(root):
-        return []
+        raise TrustError(f"{hook_file} changed and no longer registers the canonical Stop command: {CANONICAL}")
     found = []
     for entry in listing.get("data", []):
         for hook in entry.get("hooks", []):
@@ -196,6 +191,9 @@ def _list(root: Path) -> list[dict]:
 
 
 def _write(root: Path, key_path: str, value: dict) -> None:
+    if not registered(root):                 # checked again at every write: the file may change during discovery
+        raise TrustError(f"{root / '.codex' / 'hooks.json'} changed and no longer registers the canonical Stop "
+                         f"command: {CANONICAL}")
     server = _session(root)
     try:
         server.call("config/value/write", {"keyPath": key_path, "mergeStrategy": "upsert", "value": value})
@@ -235,9 +233,7 @@ def trust(root: Path = ROOT, check: bool = False) -> list[dict]:
 
 
 def _exit_on_signal(signum, frame):  # noqa: ARG001  (the signal handler's signature)
-    for server in list(LIVE):               # every live server ends now, wherever the interruption landed
-        server.close()
-    raise SystemExit(128 + signum)
+    raise SystemExit(128 + signum)          # unwinds through close(); a server it misses dies with this process
 
 
 def main(argv: list[str]) -> int:

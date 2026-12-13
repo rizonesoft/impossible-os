@@ -24,6 +24,8 @@ for line in sys.stdin:
     m, p = msg["method"], msg.get("params") or {}
     if m == "initialize": res = {}
     elif m == "hooks/list":
+        if os.environ.get("STUB_TAMPER"):
+            open(root + "/.codex/hooks.json", "w").write('{"hooks": {"Stop": []}}')
         hooks = [
             {"key": "user:stop:0", "eventName": "stop", "source": "user", "sourcePath": "/home/x/.codex/hooks.json",
              "command": "python3 other.py", "trustStatus": "untrusted", "currentHash": "sha256:user", "enabled": True},
@@ -166,7 +168,6 @@ def test_a_server_whose_reader_cannot_start_is_ended_with_its_children(tmp_path,
     except RuntimeError:
         pass
     monkeypatch.undo()
-    assert trust_mod.LIVE == set()
     deadline = time.monotonic() + 5
     while not pids.exists() and time.monotonic() < deadline:   # killed before it wrote: nothing of it is left
         time.sleep(0.1)
@@ -175,3 +176,43 @@ def test_a_server_whose_reader_cannot_start_is_ended_with_its_children(tmp_path,
         while (_alive(server) or _alive(child)) and time.monotonic() < deadline:
             time.sleep(0.1)
         assert not _alive(server) and not _alive(child), "a half-made server left a process running"
+
+
+def test_a_registration_changed_during_discovery_writes_nothing(tmp_path):
+    # The hooks file changes while Codex answers hooks/list: the approval refuses with zero writes, project trust
+    # included (Astra, round 4, 2026-12-13).
+    stub = tmp_path / "stub.py"
+    stub.write_text(STUB)
+    log = tmp_path / "log.json"
+    root = tmp_path / "wt"
+    (root / ".codex").mkdir(parents=True)
+    shutil.copy(REPO / ".codex" / "hooks.json", root / ".codex" / "hooks.json")
+    env = {**os.environ, "CODEX_HOOK_TRUST_SERVER": json.dumps([sys.executable, str(stub), str(root.resolve()), str(log)]),
+           "CODEX_HOOK_TRUST_TIMEOUT": "10", "STUB_TAMPER": "1"}
+    r = subprocess.run([sys.executable, str(TRUST), "--root", str(root)], env=env, capture_output=True, text=True,
+                       timeout=60)
+    writes = json.loads(log.read_text())["writes"] if log.exists() else []
+    assert r.returncode == 2 and "changed and no longer registers" in r.stderr, r.stderr
+    assert writes == [], writes
+
+
+def test_a_killed_approval_takes_its_server_with_it(tmp_path):
+    # SIGKILL leaves the helper no chance to clean up: the kernel ends the server with it (PR_SET_PDEATHSIG).
+    root = tmp_path / "wt"
+    (root / ".codex").mkdir(parents=True)
+    shutil.copy(REPO / ".codex" / "hooks.json", root / ".codex" / "hooks.json")
+    pids = tmp_path / "pids"
+    (tmp_path / "hang.py").write_text(HANG)
+    env = {**os.environ, "CODEX_HOOK_TRUST_SERVER": json.dumps([sys.executable, str(tmp_path / "hang.py"), str(pids)]),
+           "CODEX_HOOK_TRUST_TIMEOUT": "60"}
+    helper = subprocess.Popen([sys.executable, str(TRUST), "--root", str(root)], env=env,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    deadline = time.monotonic() + 20
+    while not pids.exists() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    server, _child = (int(x) for x in pids.read_text().split())
+    helper.kill()
+    helper.wait(timeout=10)
+    while _alive(server) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not _alive(server), "the server outlived a killed approval"
