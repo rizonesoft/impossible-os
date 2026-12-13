@@ -47,24 +47,37 @@ void sleep_ms(uint32_t ms);
 /* A wall-clock deadline for a driver poll loop (check, sleep_ms(1), repeat).
  * A sleep_ms(1) lasts at least a timer tick, so a loop that counts its sleeps
  * as milliseconds waits up to tick-period times its budget. The deadline is
- * kept on a counter that runs with interrupts off (a hardware monotonic
- * source, else the TSC at the loader's calibrated rate); with neither it
- * counts calls, one per millisecond. */
+ * kept on a counter that advances with interrupts off and needs no timer
+ * interrupt to extend it: the monotonic clock when it reads the TSC or the
+ * 64-bit HPET, else the TSC at the loader's calibrated rate, else the ACPI PM
+ * timer, whose wraps the deadline extends itself from its own readings (the
+ * monotonic clock's PM epoch is banked by the timer interrupt). It keeps
+ * reading the counter it started on. A counter that stops advancing for
+ * POLL_STALL_CHECKS checks is abandoned for a count of the milliseconds left;
+ * with no counter at all it counts calls, one per millisecond. */
 struct poll_deadline {
-    uint64_t end_ns;    /* on the clock, when clocked */
-    uint32_t left;      /* calls left, when not */
+    uint64_t end_ns;    /* clocked: the reading at which it passes */
+    uint64_t last_ns;   /* clocked: the previous reading (stall detection) */
+    uint64_t pm_ns;     /* PM timer: elapsed time since the start */
+    uint32_t left;      /* counting: calls left */
+    uint32_t pm_last;   /* PM timer: previous raw value */
+    uint32_t pm_mask;   /* PM timer: counter width */
+    uint16_t stalls;    /* clocked: consecutive checks with no advance */
     uint8_t  clocked;   /* the counter it was started on (POLL_CLOCK_*), 0 = counting */
 };
-#define POLL_CLOCK_MONO 1
-#define POLL_CLOCK_TSC  2
+#define POLL_CLOCK_MONO  1
+#define POLL_CLOCK_TSC   2
+#define POLL_CLOCK_PMTMR 3
+#define POLL_STALL_CHECKS 1024u
 
-/* Nanoseconds on a counter that advances with interrupts off, or 0 when no
- * such counter exists yet. Its source can change (mono_clock_init), so a
- * deadline keeps reading the counter it started on. */
-uint64_t timer_poll_ns(void);
 void poll_deadline_start(struct poll_deadline *d, uint32_t ms);
 /* Nonzero once the deadline has passed. Call once per poll iteration. */
 int poll_deadline_passed(struct poll_deadline *d);
+/* The steps poll_deadline_passed takes for one reading, exposed so a test can
+ * drive them with chosen values: the PM timer's elapsed nanoseconds after a
+ * raw value (wraps extended), and the verdict for a clocked reading. */
+uint64_t poll_deadline_pm_ns(struct poll_deadline *d, uint32_t raw);
+int poll_deadline_observe(struct poll_deadline *d, uint64_t now_ns);
 
 /* Return the monotonic tick counter from the active timer backend.
  * Safe to call before g_system_timer is set (returns 0). */

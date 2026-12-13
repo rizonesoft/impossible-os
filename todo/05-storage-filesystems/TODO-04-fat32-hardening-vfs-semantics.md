@@ -478,6 +478,8 @@ Windows file system drivers support opportunistic locks that allow clients to ca
 - [x] Round 3 fixes: driver poll loops keep a wall-clock deadline (`poll_deadline`), not a count of tick-long sleeps; NVMe transfers run on a controller pointer
   - The interrupts-off sleep uses the TSC at the loader's rate before `mono_clock_init`; tests drive a private fake controller, never the live array; `nvme_flush` returns 0 or -1.
   - `needs_repair` also on a half-written allocation and a truncate cut that may land late; only a volume mounted read-only keeps FSInfo in memory.
+- [x] Round 4 fixes: a PM timer deadline extends its counter's wraps itself; a counter stopped for 1024 checks is abandoned for a count of the milliseconds left
+  - An NVMe completion gets a whole CAP.TO after the queue gate, so a command that waited cannot poison a healthy controller; the timer tests measure on the deadline's own counter.
 
 **Test checkpoint:** Delete a large directory on a FAT32 volume: every device read and write of the operation runs with interrupts on and the volume lock held (fixture callbacks record both), timer ticks keep counting, and a reentrant caller, or a caller with interrupts off while another thread holds the lock, gets an error with no device I/O (one with interrupts off and the lock free tries once and proceeds). Test on: QEMU TCG (device emulation), bare metal.
 
@@ -656,6 +658,7 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
 - [ ] Every writable FAT32 mount sets the dirty marker before its first write, not only BlackBox (`partition.c`), so a session that ends without a clean marker is repaired at the next mount
   - Consumer: `needs_repair` and `reclaims_pending` withhold the clean marker after a replace that kept a chain (02-kernel-core/TODO-12 section 44); a volume that mounted clean keeps its old marker today.
   - Also a consumer: a cluster release that fails sets `needs_repair` (section 17 round 2); on a non-BlackBox volume that withheld marker is the only thing that would send the next mount to repair.
+  - So do a half-written allocation and a truncate cut that may land late (section 17 round 3); test them through write-back and a remount of an initially clean volume.
 - [ ] The repair recovers a lost chain into `FOUND.NNN\FILENNNN.CHK` as chkdsk does, instead of freeing it (`fat32_fsck.c` lost-cluster pass)
   - A replace whose entry write could not be verified leaves the old chain allocated for exactly this (02-kernel-core/TODO-12 section 44); freeing it loses the contents a failed NtCreateFile promised to keep.
 - [x] The final unmount closes admission to every mutation, not only a replace, under `vol->lock` before staging the clean marker, and keeps it closed through the shutdown flush

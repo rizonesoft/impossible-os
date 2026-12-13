@@ -67,6 +67,7 @@ static void fake_nvme_free(struct fake_nvme *f)
         pmm_free_frame(f->cq);
     if (f->nc.dma_retained_last)
         pmm_free_frame(f->nc.dma_retained_last);   /* the fake will never DMA */
+    memset(f, 0, sizeof(*f));                     /* it owns nothing now */
 }
 
 static int fake_nvme_init(struct fake_nvme *f)
@@ -102,9 +103,10 @@ static void test_nvme_timeout_keeps_dma_page(void)
 {
     static struct fake_nvme f;
     static uint8_t buf[512];
+    int rc = fake_nvme_init(&f);
 
-    TEST_ASSERT_EQ(fake_nvme_init(&f), 0, "fake controller memory allocated");
-    if (!f.regs)
+    TEST_ASSERT_EQ(rc, 0, "fake controller memory allocated");
+    if (rc != 0)
         return;
     TEST_KLOG_EXPECT("nvme", "I/O timeout -- queue poisoned, no further I/O");
     TEST_KLOG_EXPECT("nvme", "read failed: LBA=0 count=1");
@@ -123,9 +125,10 @@ static void test_nvme_flush_timeout_is_minus_one(void)
     static struct fake_nvme f;
     uint64_t tsc_hz = boot_timing_tsc_freq();
     uint64_t a, b;
+    int rc = fake_nvme_init(&f);
 
-    TEST_ASSERT_EQ(fake_nvme_init(&f), 0, "fake controller memory allocated");
-    if (!f.regs)
+    TEST_ASSERT_EQ(rc, 0, "fake controller memory allocated");
+    if (rc != 0)
         return;
 
     TEST_KLOG_EXPECT("nvme", "I/O timeout -- queue poisoned, no further I/O");
@@ -137,12 +140,35 @@ static void test_nvme_flush_timeout_is_minus_one(void)
     fake_nvme_free(&f);
 }
 
+/* A read that cannot get the queue gate within its deadline fails without
+ * submitting: the controller stays healthy and no DMA page is kept. */
+static void test_nvme_gate_timeout_does_not_poison(void)
+{
+    static struct fake_nvme f;
+    static uint8_t buf[512];
+    int rc = fake_nvme_init(&f);
+
+    TEST_ASSERT_EQ(rc, 0, "fake controller memory allocated");
+    if (rc != 0)
+        return;
+    TEST_KLOG_EXPECT("nvme", "read failed: LBA=0 count=1");
+    atomic_set(&f.nc.io_busy, 1);               /* another command holds the gate */
+    TEST_ASSERT_EQ(nvme_test_read(&f.nc, 0, 1, buf), -1, "a read that cannot get the gate fails");
+    TEST_ASSERT(f.nc.io_queue_active, "and the queue is not poisoned");
+    TEST_ASSERT_EQ(f.nc.dma_retained, 0u, "and no DMA page is kept");
+    TEST_ASSERT_EQ(f.nc.io_sq_tail, 0u, "and nothing was submitted");
+    atomic_set(&f.nc.io_busy, 0);
+    fake_nvme_free(&f);
+}
+
 void test_register_nvme(void)
 {
     test_suite_register_cat("nvme: a timed-out read keeps its DMA page",
                             test_nvme_timeout_keeps_dma_page, TEST_CAT_STORAGE);
     test_suite_register_cat("nvme: a flush that times out reports -1",
                             test_nvme_flush_timeout_is_minus_one, TEST_CAT_STORAGE);
+    test_suite_register_cat("nvme: a gate timeout fails without poisoning the queue",
+                            test_nvme_gate_timeout_does_not_poison, TEST_CAT_STORAGE);
     test_suite_register_cat("nvme: controller count + namespace geometry",
                             test_nvme_count_and_geometry, TEST_CAT_STORAGE);
 }

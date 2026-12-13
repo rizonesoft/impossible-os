@@ -428,7 +428,10 @@ static int nvme_submit_io_cmd(struct nvme_controller *nc,
     /* SQ y tail doorbell: 0x1000 + (2y * db_stride), y=1 for I/O QID 1 */
     nvme_write32(nc->mmio_base, NVME_REG_DOORBELL_BASE + (2 * db_stride), nc->io_sq_tail);
 
-    /* Poll I/O CQ for completion (volatile CQE access prevents compiler CSE) */
+    /* Poll I/O CQ for completion (volatile CQE access prevents compiler CSE).
+     * The completion gets a whole CAP.TO of its own: a command that waited
+     * for the queue gate must not run short and poison a healthy controller. */
+    poll_deadline_start(&dl, timeout_ms);
     for (;;) {
         cqe = &nc->io_cq[nc->io_cq_head];
         status = cqe->status;
