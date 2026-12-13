@@ -991,6 +991,22 @@ int vfs_rename(const char *old_path, const char *new_path)
     return vfs_rename_ex(old_path, new_path, 0);
 }
 
+/* A rotation moves published data, so it is never a replace: a replace removes
+ * its source before it switches the target (the contract for publishing a
+ * temporary file), and a crash between the two loses the source. The older
+ * copy goes first; the rename then takes a free name, whose new entries reach
+ * the device before the old ones go, so a crash leaves the data under one name
+ * or both, never none. */
+int vfs_rotate(const char *path, const char *rotated)
+{
+    struct vfs_stat st;
+
+    if (vfs_stat(path, &st) != 0)
+        return -1;           /* nothing to rotate: the older copy stays */
+    (void)vfs_unlink(rotated);
+    return vfs_rename(path, rotated);
+}
+
 int vfs_rename_ex(const char *old_path, const char *new_path, uint32_t flags)
 {
     const char *old_rest, *new_rest;

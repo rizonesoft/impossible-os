@@ -210,6 +210,9 @@ int fat32_delete_file_vol(struct fat32_volume *vol, uint32_t dir_cluster,
  *
  * So the source entry goes first; an interruption there costs only the unpublished
  * data, as lost clusters fsck reclaims, and the caller was told it failed. The
+ * source is therefore the unpublished side: a caller moving data it has already
+ * published (a log rotation) deletes the target and renames to the free name,
+ * which keeps the data under one name or both across a crash. The
  * switch is then one write: dst's own short entry takes src's first cluster, size
  * and attributes, in a single sector. dst keeps its slot and long name, so nothing
  * is allocated and no step can leave the name missing. The old chain is freed last.
@@ -264,7 +267,9 @@ static int fat32_rename_replace(struct fat32_volume *vol,
         return -1;
     }
     if (scache_flush(vol) != 0) {
-        /* The switch stays dirty in the cache, which retries it on the next flush. */
+        /* The switch stays dirty in the cache, which retries it on the next flush;
+         * once it lands nothing owns the old chain, which stays allocated. */
+        vol->needs_repair = 1;
         klog(LOG_WARN, "fat32", "rename: destination switch not yet on the device");
         return -1;
     }

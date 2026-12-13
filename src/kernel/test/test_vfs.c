@@ -285,6 +285,26 @@ static void test_vfs_rename_legacy_no_flag_ixfs(void)
     vfs_unlink(src);
 }
 
+/* A rotation moves published history: it works on a volume whose rename cannot
+ * replace (C:, IXFS), takes the older copy's place, frees the old name, and with
+ * nothing to rotate leaves the older copy alone. */
+static void test_vfs_rotate_moves_history(void)
+{
+    const char *path = "C:\\Impossible\\rot_hist.log";
+    const char *rotated = "C:\\Impossible\\rot_hist.log.1";
+    struct vfs_stat st;
+
+    vfs_test_write_n(path, 0xAB, 4);
+    vfs_test_write_n(rotated, 0xCD, 9);
+    TEST_ASSERT_EQ(vfs_rotate(path, rotated), 0, "the log rotates over the older copy");
+    TEST_ASSERT(vfs_stat(rotated, &st) == 0 && st.size == 4u, "the rotated name holds the log");
+    TEST_ASSERT(vfs_stat(path, &st) != 0, "the log name is free for the next record");
+    TEST_ASSERT_EQ(vfs_rotate(path, rotated), -1, "with no log, nothing rotates");
+    TEST_ASSERT(vfs_stat(rotated, &st) == 0 && st.size == 4u, "and the history stays");
+    vfs_unlink(path);
+    vfs_unlink(rotated);
+}
+
 /* VFS_RENAME_REPLACE_EXISTING flag-bit consistency. */
 static void test_vfs_rename_replace_flag_bit(void)
 {
@@ -697,6 +717,7 @@ void test_register_vfs(void)
                             test_vfs_truncate_publishes_size, TEST_CAT_FS);
     test_suite_register_cat("VFS: rename REPLACE_EXISTING flag bit",
         test_vfs_rename_replace_flag_bit, TEST_CAT_FS);
+    test_suite_register_cat("VFS: rotation moves published history", test_vfs_rotate_moves_history, TEST_CAT_FS);
 }
 
 #endif /* KERNEL_TESTS */

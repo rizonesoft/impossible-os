@@ -470,9 +470,8 @@ append_health_record(const char *line, size_t len)
 
     if (vfs_stat(BOOT_HEALTH_REPORT_PATH, &st) == 0) {
         if (st.size + (uint64_t)len > BOOT_HEALTH_REPORT_ROTATE_BYTES) {
-            int rr = vfs_rename_ex(BOOT_HEALTH_REPORT_PATH,
-                                    BOOT_HEALTH_REPORT_ROTATED_PATH,
-                                    VFS_RENAME_REPLACE_EXISTING);
+            int rr = vfs_rotate(BOOT_HEALTH_REPORT_PATH,
+                                BOOT_HEALTH_REPORT_ROTATED_PATH);
             if (rr == 0) {
                 append_offset = 0;
             } else {

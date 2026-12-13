@@ -490,6 +490,7 @@ Windows file system drivers support opportunistic locks that allow clients to ca
   - The USB command gate counts its 30 s on the clock (one-tick sleeps made it about 300 s) and refuses its holder's own nested command: 01-boot-platform/TODO-19 section 5.
 - [x] Round 7: the USB gate knows its holder before the scheduler runs (`msc_gate_owner_token`: the thread, else the CPU with bit 0 set)
 - [x] Round 8: a directory extension whose link fails keeps its cluster and sets `needs_repair`, like every other kept cluster
+- [x] Round 9: log rotations go through `vfs_rotate` (drop the older copy, then a plain rename), never a replace that deletes the live log first; a replace whose switch did not land sets `needs_repair`
 
 **Test checkpoint:** Delete a large directory on a FAT32 volume: every device read and write of the operation runs with interrupts on and the volume lock held (fixture callbacks record both), timer ticks keep counting, and a reentrant caller, or a caller with interrupts off while another thread holds the lock, gets an error with no device I/O (one with interrupts off and the lock free tries once and proceeds). Test on: QEMU TCG (device emulation), bare metal.
 

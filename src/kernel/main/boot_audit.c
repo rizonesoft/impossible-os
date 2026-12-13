@@ -341,15 +341,13 @@ audit_append_file(const char *path, const char *rotated_path,
     uint32_t append_offset = 0;
     if (vfs_stat(path, &st) == 0) {
         if (st.size + (uint64_t)len > BOOT_AUDIT_ROTATE_THRESHOLD) {
-            /* Rotate. Use vfs_rename_ex with REPLACE_EXISTING so a
-             * pre-existing rotated file is removed atomically. Plain
-             * vfs_rename leaves a stale rotated dirent in place,
-             * breaking the one-generation rotation contract.
-             * On any rename failure we still attempt the append at
-             * offset st.size -- bounded spillover is preferable to
-             * losing the record entirely. */
-            int rr = vfs_rename_ex(path, rotated_path,
-                                   VFS_RENAME_REPLACE_EXISTING);
+            /* Rotate, keeping one older generation. vfs_rotate drops
+             * that generation first and never replace-renames, so a
+             * crash mid-rotation cannot lose the current log. On any
+             * rename failure we still attempt the append at offset
+             * st.size: bounded spillover is preferable to losing the
+             * record entirely. */
+            int rr = vfs_rotate(path, rotated_path);
             if (rr == 0) {
                 append_offset = 0;
             } else {

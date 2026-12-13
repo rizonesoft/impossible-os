@@ -326,6 +326,11 @@ int vfs_unlink(const char *path);
 int vfs_rename(const char *old_path, const char *new_path);
 int vfs_rename_ex(const char *old_path, const char *new_path, uint32_t flags);
 
+/* Move the published file at `path` to `rotated`, dropping the older `rotated`
+ * copy first. Never a replace-rename, so a crash mid-rotation keeps the data
+ * under one name or both. 0 on success; on failure `path` keeps its data. */
+int vfs_rotate(const char *path, const char *rotated);
+
 /* Get file/directory metadata without opening */
 int vfs_stat(const char *path, struct vfs_stat *st);
 

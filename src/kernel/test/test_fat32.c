@@ -1534,6 +1534,34 @@ static void test_fat32_replace_repeatedly(void)
     fx_close(&fx);
 }
 
+/* A replace whose destination switch does not reach the device keeps the old
+ * destination chain allocated while the switch stays queued in the cache: once a
+ * later flush lands it, nothing owns that chain, so the volume needs repair and
+ * no clean marker may cover it. */
+static void test_fat32_replace_unflushed_switch_needs_repair(void)
+{
+    struct fx_volume fx;
+    struct fat32_dirent_loc dst;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "OLD.TXT"), 0, "destination created");
+    fx_pad_short(&fx, FX_ROOT_CLUSTER, FX_DIR_ENTRIES);   /* the source lands in another sector */
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "NEW.TMP"), 0, "source created");
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "OLD.TXT", &dst), 1, "destination found");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "everything before the rename is on the device");
+    TEST_ASSERT_EQ(fx.vol->needs_repair, 0, "the volume starts clean");
+    fx.fail_write_lba = cluster_to_sector(fx.vol, dst.cluster) + dst.byte_offset / 512u;
+    TEST_ASSERT(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "NEW.TMP", "OLD.TXT",
+                                 VFS_RENAME_REPLACE_EXISTING) != 0,
+                "the replace reports the switch that did not land");
+    fx.fail_write_lba = FX_NO_FAULT;
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "NEW.TMP", &dst), 0,
+                   "the source entry was removed, so the failure was the switch");
+    TEST_ASSERT_EQ(fx.vol->needs_repair, 1, "the kept old chain marks the volume for repair");
+    fx_close(&fx);
+}
+
 /* A read-only fsck reports a stale FAT mirror and leaves it on disk; only a
  * repair run rewrites FAT2. Before 2026-11-09 fix=0 rewrote FAT2 and still
  * reported the volume clean. */
@@ -5918,6 +5946,8 @@ void test_register_fat32(void)
                             test_fat32_audit_rotation_replaces_generation_across_clusters, TEST_CAT_FS);
     test_suite_register_cat("FAT32: replace repeatedly",
                             test_fat32_replace_repeatedly, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a replace whose switch did not land needs repair",
+                            test_fat32_replace_unflushed_switch_needs_repair, TEST_CAT_FS);
     test_suite_register_cat("FAT32: create refuses an existing name",
                             test_fat32_create_refuses_existing_name, TEST_CAT_FS);
     test_suite_register_cat("FAT32: failed rename rolls back",
