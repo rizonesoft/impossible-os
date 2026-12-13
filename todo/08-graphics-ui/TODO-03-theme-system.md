@@ -46,6 +46,7 @@ title: "TODO-03 -- Theme System"
 | ⭐  |   8   | §8 Hot-reload -- `theme_reload()` + `WM_THEME_CHANGED` broadcast + per-window redraw         | §6 (redraw only correct after migration; §7 for shadow redraw to work)  |  [ ]   |
 | 💎  |   9   | §9 Fluent token corpus + Win11 personalization contract -- generated tokens, Microsoft Registry keys, Selawik + Fluent icons | §1 struct; §4 load path (keys move); §8 reload broadcast |  [ ]   |
 | 💎 | 10 | §10 Readable foregrounds on custom accents | §2 | [ ] |
+| 💎 | 11 | §11 Registry value width and switch validation tests | §2 | [ ] |
 
 ---
 
@@ -285,6 +286,21 @@ Two things make the desktop read as Windows 11 rather than merely Fluent-shaped:
 - [ ] Choose a readable foreground for custom accent controls across normal, hover and pressed states. Keep Q146 preset colors unchanged. Check other surfaces sharing `text_on_accent`, including badges with a separate fill.
   - P3, round at `c649ed260`, `src/desktop/theme.c:89-92`.
 - [ ] Test black, white and intermediate custom accents in both modes, including the opposite preset accent. Check each foreground against the actual background used by the control or badge.
+
+---
+
+## 11. Registry value width and switch validation tests
+
+> **Spawned-by:** section 2 (review)
+> **User impact:** A regression in the Registry reader could silently select the wrong theme when a saved preference is truncated or has unexpected high bits.
+
+**Design:** [Theme system](../../docs/design/index.md#how-does-this-relate-to-the-theme-system)
+
+The current reader rejects malformed values. The §2 review found that tests still passed when three-byte values were accepted or switches were narrowed before validation.
+
+- [ ] Replace individual malformed examples in `scripts/site/tests/theme_runtime.c` with a systematic check of DWORD lengths and high bits at every preference priority. Include both legal low bits and verify fallback and handle cleanup.
+  - P3, round at `0f7206f5c`, `scripts/site/tests/theme_runtime.c:168-172`.
+- [ ] Demonstrate that accepting a three-byte DWORD or narrowing a switch to eight bits before validating it fails the fixture, then verify the production reader passes.
 
 ---
 
