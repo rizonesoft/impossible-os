@@ -1558,6 +1558,10 @@ def test_ecosystem_mid_slice_request_resolve_callback_and_message_bus(four_repo)
     for w in ("lane-1", "lane-2", "lane-3"):
         p_w = json.loads(bus_cmd(primary, "poll", w, "--ack", "--json").stdout)
         assert any(m["kind"] == "steer" and "Prioritize SMP fix" in m["payload"]["summary"] for m in p_w["messages"])
+    # Plain-text --details is refused as a usage error that names the JSON shape, not a bare decoder error.
+    r_txt = bus_cmd(primary, "message", "main", "--to", "lane-1", "--kind", "steer", "--summary", "s",
+                    "--details", "plain words", check=False)
+    assert r_txt.returncode == 2 and "--details must be a JSON object" in (r_txt.stdout + r_txt.stderr), r_txt
     assert run(
         [sys.executable, str(primary / "scripts" / "lane_bus.py"), "--repo-root", str(primary),
          "message", "operator", "--to", "all", "--kind", "steer", "--summary", "spoof"],

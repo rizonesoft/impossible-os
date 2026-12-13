@@ -8789,7 +8789,10 @@ def cmd_ecosystem_request(args: argparse.Namespace, repo_root: Path) -> int:
         raise BusError(f"unsupported ecosystem --kind {args.kind!r}")
     details: dict = {}
     if args.details:
-        parsed = json.loads(args.details)
+        try:
+            parsed = json.loads(args.details)
+        except json.JSONDecodeError:
+            raise BusError("--details must be a JSON object, such as '{\"why\": \"...\"}'; plain text goes in --summary")
         if not isinstance(parsed, dict):
             raise BusError("--details must be a JSON object")
         details = parsed
@@ -8901,7 +8904,10 @@ def cmd_message(args: argparse.Namespace, repo_root: Path) -> int:
             raise BusError(f"worker lane {src} may only direct bus messages to orchestrator ('main'), not {raw_to!r}")
     details: dict = {}
     if args.details:
-        parsed = json.loads(args.details)
+        try:
+            parsed = json.loads(args.details)
+        except json.JSONDecodeError:
+            raise BusError("--details must be a JSON object, such as '{\"why\": \"...\"}'; plain text goes in --summary")
         if not isinstance(parsed, dict):
             raise BusError("--details must be a JSON object")
         details = parsed
