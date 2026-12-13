@@ -518,7 +518,8 @@ def test_watcher_reports_stopped_for_reused_pid_with_mismatched_start_time(tmp_p
 
 
 def test_stop_integrator_non_forced_keeps_daemon_when_another_worker_is_live(tmp_path, monkeypatch):
-    """Round-2 P2 regression: _stop_integrator(force=False) rechecks _any_other_lane_live() inside the ctrl lock."""
+    """Round-2/3 P2 regression: _stop_integrator(force=False) rechecks _any_other_lane_live() inside the ctrl lock
+    and clears the atomic stop-journal integrator_gen when superseded."""
     xdg = tmp_path / "xdg"
     st = xdg / "impossible-os" / "lanes" / "bus" / "integrator"
     st.mkdir(parents=True)
@@ -526,11 +527,47 @@ def test_stop_integrator_non_forced_keeps_daemon_when_another_worker_is_live(tmp
     pid = os.getpid()
     _, start = lanes.proc_identity(pid)
     (st / "serve.json").write_text(json.dumps({"pid": pid, "start": start, "mode": "shadow"}))
-    lanes._mark_integrator_stop_pending(7)
+    lanes._stop_request_update(add=("lane-1",))
+    assert lanes._integrator_stop_pending() > 0
     monkeypatch.setattr(lanes, "_any_other_lane_live", lambda exclude=(): True)
-    # Must return True WITHOUT signalling our own PID, and clear the superseded stop-pending marker.
+    # Must return True WITHOUT signalling our own PID, and clear the superseded stop-pending generation.
     assert lanes._stop_integrator(timeout=2.0, force=False) is True
-    assert not lanes._integrator_stop_pending()
+    assert lanes._integrator_stop_pending() == 0
+
+
+def test_superseded_worker_start_does_not_launch_integrator(tmp_path, monkeypatch):
+    """Round-3 P2 regression: a delayed worker start whose lane was stopped at a newer generation refuses to launch
+    the daemon and leaves pending integrator shutdown intact."""
+    xdg = tmp_path / "xdg"
+    (xdg / "impossible-os" / "lanes" / "bus" / "integrator").mkdir(parents=True)
+    monkeypatch.setenv("XDG_STATE_HOME", str(xdg))
+    monkeypatch.setattr(lanes, "_runner_live", lambda: True)
+    gen = lanes._stop_request_update(add=("lane-1",))
+    assert gen >= 1
+    assert lanes._ensure_integrator(lane="lane-1", began=0) is False
+    assert lanes._integrator_stop_pending() == gen
+
+
+def test_ensure_integrator_startup_timeout_respects_command_deadline(tmp_path, monkeypatch):
+    """Round-3 P2 regression: startup timeout cleanup stays within LANE_COMMAND_SECS instead of adding 2s."""
+    xdg = tmp_path / "xdg"
+    (xdg / "impossible-os" / "lanes" / "bus" / "integrator").mkdir(parents=True)
+    monkeypatch.setenv("XDG_STATE_HOME", str(xdg))
+    monkeypatch.setattr(lanes, "_runner_live", lambda: True)
+    fake_root = tmp_path / "root"
+    slow = fake_root / "scripts" / "overnight" / "integrate.py"
+    slow.parent.mkdir(parents=True)
+    slow.write_text("import time; time.sleep(30)\n", encoding="utf-8")
+    monkeypatch.setattr(lanes, "LIFE_ROOT", fake_root)
+    lanes._set_deadline(0.4)
+    t0 = time.monotonic()
+    try:
+        with pytest.raises(lanes.LifeError, match="did not publish serve.json"):
+            lanes._ensure_integrator()
+        assert time.monotonic() - t0 < 1.2
+    finally:
+        lanes._DEADLINE = None
+
 
 
 

@@ -1928,7 +1928,7 @@ def _stop_journal() -> dict:
     try:                                             # a FIFO or a huge file in its place never blocks a stop
         data = json.loads(_read_record(path).decode("utf-8"))
     except FileNotFoundError:
-        return {"at": {}, "last": {}, "gen": 0}
+        return {"at": {}, "last": {}, "gen": 0, "integrator_gen": 0}
     except (OSError, ValueError) as exc:
         raise LifeError(f"cannot read the stop request {path} ({exc}); fix or remove it, then retry") from None
     def lanes_ok(m) -> bool:
@@ -1937,12 +1937,15 @@ def _stop_journal() -> dict:
         raise LifeError(f"the stop request {path} is not one a lane command writes; fix or remove it, then retry")
     if set(data) == {"at", "root"}:                   # the shape before the counter
         at = data["at"]
-        return {"at": dict(at), "last": dict(at), "gen": max(at.values(), default=0)}
-    if set(data) != {"at", "last", "gen", "root"} or not lanes_ok(data.get("last")) \
+        return {"at": dict(at), "last": dict(at), "gen": max(at.values(), default=0), "integrator_gen": 0}
+    ig = data.get("integrator_gen", 0)
+    if not ({"at", "last", "gen", "root"} <= set(data) <= {"at", "last", "gen", "root", "integrator_gen"}) \
+            or not lanes_ok(data.get("last")) \
             or type(data.get("gen")) is not int or data["gen"] < 0 \
+            or type(ig) is not int or ig < 0 or ig > data["gen"] \
             or any(v > data["gen"] for v in (*data["at"].values(), *data["last"].values())):
         raise LifeError(f"the stop request {path} is not one a lane command writes; fix or remove it, then retry")
-    return {"at": data["at"], "last": data["last"], "gen": data["gen"]}
+    return {"at": data["at"], "last": data["last"], "gen": data["gen"], "integrator_gen": ig}
 
 
 def _stop_request_at() -> dict[str, int]:
@@ -1966,29 +1969,33 @@ def _stop_request() -> set[str]:
     return set(_stop_request_at())
 
 
-def _stop_request_update(add: tuple[str, ...] = (), drop: str = "", upto: int = 0) -> int:
+def _stop_request_update(add: tuple[str, ...] = (), drop: str = "", upto: int = 0, *, clear_integrator: bool = False) -> int:
     """Name every lane in ADD in the pending stop in ONE write, at one new generation (so a start that
     began earlier can tell this stop came after it), or remove DROP from the pending stops once the stop
     requested at UPTO is finished: one requested later is a newer stop, and stays for whoever finishes it.
     Each lane's latest generation is kept after its stop is finished. Returns the generation written."""
     with _flock(state_dir() / "locks" / "stop-request.lock", 10, "the stop request lock"):
-        return _stop_request_write(add, drop, upto)
+        return _stop_request_write(add, drop, upto, clear_integrator=clear_integrator)
 
 
-def _stop_request_write(add: tuple[str, ...] = (), drop: str = "", upto: int = 0) -> int:
+def _stop_request_write(add: tuple[str, ...] = (), drop: str = "", upto: int = 0, *, clear_integrator: bool = False) -> int:
     """_stop_request_update's write, for a caller that already holds the journal lock."""
     j = _stop_journal()
-    at, last, gen = dict(j["at"]), dict(j["last"]), j["gen"]
+    at, last, gen, ig = dict(j["at"]), dict(j["last"]), j["gen"], j["integrator_gen"]
     if add:
         gen += 1
         at.update({one: gen for one in add})
         last.update({one: gen for one in add})
+        ig = gen  # atomic with the stop publication: every stop reconciles integrator state
     if drop and at.get(drop, 0) <= upto:
         at.pop(drop, None)
-    if (at, last, gen) != (j["at"], j["last"], j["gen"]):
-        _atomic_write(_stop_request_path(), json.dumps({"at": dict(sorted(at.items())), "gen": gen,
-                                                        "last": dict(sorted(last.items())),
-                                                        "root": str(LIFE_ROOT)}, sort_keys=True) + "\n")
+    if clear_integrator and (upto == 0 or ig <= upto):
+        ig = 0
+    if (at, last, gen, ig) != (j["at"], j["last"], j["gen"], j["integrator_gen"]):
+        payload = {"at": dict(sorted(at.items())), "gen": gen, "last": dict(sorted(last.items())), "root": str(LIFE_ROOT)}
+        if ig:
+            payload["integrator_gen"] = ig
+        _atomic_write(_stop_request_path(), json.dumps(payload, sort_keys=True) + "\n")
     return gen
 
 
@@ -2985,25 +2992,17 @@ def _read_serve_record(path: Path, max_bytes: int = 65536) -> dict | None:
         os.close(fd)
 
 
-def _integrator_stop_pending_path() -> Path:
-    return state_dir() / "integrator-stop-pending.json"
+def _integrator_stop_pending() -> int:
+    """Generation of pending integrator shutdown reconciliation in the stop journal, or 0 when clear."""
+    try:
+        return int(_stop_journal().get("integrator_gen") or 0)
+    except LifeError:
+        return 0
 
 
-def _integrator_stop_pending() -> bool:
-    return _read_serve_record(_integrator_stop_pending_path()) is not None
-
-
-def _mark_integrator_stop_pending(gen: int) -> None:
-    p = _integrator_stop_pending_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.parent / f".{p.name}.{os.getpid()}.tmp"
-    tmp.write_text(json.dumps({"gen": gen, "at": time.time()}) + "\n", encoding="utf-8")
-    os.replace(tmp, p)
-
-
-def _clear_integrator_stop_pending() -> None:
-    with contextlib.suppress(OSError):
-        _integrator_stop_pending_path().unlink(missing_ok=True)
+def _clear_integrator_stop_pending(upto: int = 0) -> None:
+    with contextlib.suppress(LifeError, OSError):
+        _stop_request_update(upto=upto, clear_integrator=True)
 
 
 @contextlib.contextmanager
@@ -3053,13 +3052,19 @@ def _integrator_serve_alive(state: Path | None = None) -> tuple[bool, dict | Non
     return False, rec
 
 
-def _ensure_integrator() -> bool:
+def _ensure_integrator(lane: str = "", began: int | None = None) -> bool:
     """Start one `scripts/overnight/integrate.py serve` instance beside a live runner if none is already alive.
-    Serialized under `_integrator_ctrl_lock` with one deadline capped by `_left()`; raises LifeError if launch
-    fails or never publishes its identity. Returns True if a new instance was started, False if already running
-    or no runner is live."""
+    Serialized under `_integrator_ctrl_lock` with one deadline capped by `_left()` (including cleanup);
+    rejects superseded starts (stop generation > began or disarmed worker) before clearing shutdown intent or
+    launching. Returns True if a new instance was started, False if already running, superseded, or no runner."""
     end = time.monotonic() + _left(5.0)
     with _integrator_ctrl_lock(end):
+        if lane and began is not None and _stop_last(lane) > began:
+            return False
+        if lane and lane != MAIN:
+            life, _ = read_life(lane)
+            if not life.get("armed"):
+                return False
         if not _runner_live():
             return False
         _clear_integrator_stop_pending()
@@ -3089,7 +3094,9 @@ def _ensure_integrator() -> bool:
         finally:
             os.close(err_fd)
         try:
-            while time.monotonic() < end:
+            # Reserve 0.25s within `end` for cleanup/reap so total startup never exceeds the command deadline.
+            pub_end = max(time.monotonic(), end - 0.25)
+            while time.monotonic() < pub_end:
                 rc = proc.poll()
                 if rc is not None:
                     if rc == 75:  # EXIT_BUSY: another instance raced and won
@@ -3103,12 +3110,11 @@ def _ensure_integrator() -> bool:
                 alive_now, rec_now = _integrator_serve_alive(st)
                 if alive_now and rec_now is not None and rec_now.get("pid") == proc.pid:
                     return True
-                time.sleep(min(0.05, max(0.0, end - time.monotonic())))
-            # Timed out before publishing verified identity: kill and refuse rather than claiming success.
+                time.sleep(min(0.05, max(0.0, pub_end - time.monotonic())))
             with contextlib.suppress(ProcessLookupError, OSError):
                 os.killpg(proc.pid, signal.SIGKILL)
             with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-                proc.wait(timeout=2.0)
+                proc.wait(timeout=max(0.05, end - time.monotonic()))
             diag = ""
             with contextlib.suppress(OSError):
                 diag = err_log.read_bytes()[:400].decode("utf-8", errors="replace").strip()
@@ -3617,7 +3623,7 @@ def life_start(lane: str, mode: str, began: int | None = None) -> int:
         if rc != 0:
             raise LifeError(f"scripts/run.sh start --engine claude failed or ran out of time for {lane}",
                             2 if rc in (2, 124) else 1)
-        _ensure_integrator()
+        _ensure_integrator(lane=lane, began=began)
         return 0
     _bus_owner(bind=False)
     for tool in ("tmux", "git"):
@@ -3696,7 +3702,7 @@ def life_start(lane: str, mode: str, began: int | None = None) -> int:
             write_life(lane, life)
             _finish_stop(lane, life)
             raise
-    _ensure_integrator()
+    _ensure_integrator(lane=lane, began=began)
     return 0
 
 
@@ -4103,8 +4109,6 @@ def life_stop(lane: str) -> int:
         # Every target is recorded in ONE write, before this stop waits for the bus or any lane (the
         # single-transaction lane lifecycle): a stop that runs out of time leaves its request for its finisher.
         gen = _stop_request_write(add=lanes_to)
-        if lane == "all" or MAIN in lanes_to or not _any_other_lane_live(exclude=lanes_to):
-            _mark_integrator_stop_pending(gen)
         # And once more after the write, in the same hold: finishers chosen before it may have expired while
         # this stop was suspended, so the generation it just committed always has one (second performance
         # pass of section 75). A failure here is logged; the request already stands.
@@ -4416,7 +4420,7 @@ def life_finish(lane: str) -> int:
                     _log(lane, f"stop finisher: {exc}; retrying in {delay:g}s")
             try:
                 with _journal_lock():
-                    if lane not in _stop_request_at():
+                    if lane not in _stop_request_at() and not _integrator_stop_pending():
                         os.close(fd)                 # released under the journal lock (see above)
                         fd = -1
                         return 0
