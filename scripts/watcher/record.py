@@ -172,6 +172,16 @@ def review_passes(since: int) -> dict:
     return dict(c)
 
 
+SPIRAL_ACTIVE_S = 3 * 3600
+
+
+def spiral_alerts(day: dict, recent: dict) -> list[str]:
+    """ALERT lines for a review chain of 20 or more passes in 24 h that is still running: a section with no pass in
+    the last SPIRAL_ACTIVE_S has ended or moved on, and re-alerting it every check all day only buries live signals
+    (2026-12-13: two chains, one on lane 14 and one on main, alerted for hours after their last pass)."""
+    return [f"ALERT spiral? {sec} has {n} review passes in 24 h" for sec, n in day.items() if n >= 20 and sec in recent]
+
+
 def integrator_alerts(state: Path) -> list[str]:
     """ALERT lines for what the scripted integrator holds for a person: a held journal (a conflicting rollback,
     CI cancelled past its re-runs) and each member whose outcome on main it could not decide."""
@@ -327,9 +337,8 @@ def main() -> int:
     for row in numbers:
         if row["state"] == "missing":
             print(f"ALERT lane {row['number']} has no definition in the lane map or .conclave/registry.toml")
-    for sec, n in snap["passes_24h"].items():
-        if n >= 20:
-            print(f"ALERT spiral? {sec} has {n} review passes in 24 h")
+    for a in spiral_alerts(snap["passes_24h"], review_passes(now - SPIRAL_ACTIVE_S)):
+        print(a)
     for a in infra_share_alerts(snap["passes_24h"]):
         print(a)
     for ln, v in lanes.items():

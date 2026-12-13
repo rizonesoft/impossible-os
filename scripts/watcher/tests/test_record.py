@@ -220,3 +220,12 @@ class Budgets(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SpiralAlerts(unittest.TestCase):
+    def test_only_a_chain_still_running_alerts(self):
+        day = {"a.md#1": 40, "b.md#2": 25, "c.md#3": 5}
+        self.assertEqual(record.spiral_alerts(day, {"a.md#1": 2, "c.md#3": 1}),
+                         ["ALERT spiral? a.md#1 has 40 review passes in 24 h"])
+        self.assertEqual(record.spiral_alerts(day, {}), [])
+
