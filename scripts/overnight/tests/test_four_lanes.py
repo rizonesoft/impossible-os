@@ -6571,6 +6571,44 @@ def test_lane_5_edge_cases_hardware_debt_fences_blocked_debt_cjson_and_unreadabl
         git(helper_repo["tmp"] / "impossible-os-lane-5", "reset", "--hard", saved_head)
         app_md.write_text(saved_app_unsynced)
 
+    # 4d. Uncommitted dependency-table edits (unblocking a blocked debt row) and uncommitted fenced path edits
+    #     on main are refused across claim-next, claim-section, and assign until committed on main.
+    saved_head_4d = git(primary, "rev-parse", "HEAD").stdout.strip()
+    saved_app_4d = app_md.read_text()
+    try:
+        # Uncommitted Implementation Order edit removing section 4's prerequisite must not publish section 4.
+        app_md.write_text(saved_app_4d.replace(f"| 4. Blocked row | [ ] | {SEC_SIGN}1 |", "| 4. Blocked row | [ ] | none |"))
+        r = bus_cmd(primary, "claim-next", "lane-5", check=False)
+        assert r.returncode == 3 and "stale TODO state" in r.stdout, (r.returncode, r.stdout, r.stderr)
+        for verb in ("claim-section", "assign"):
+            r = bus_cmd(primary, verb, "lane-5", "--todo", "todo/11-apps/TODO-02-app.md",
+                        "--section", "4", "--paths", "user/blocked.c", check=False)
+            assert r.returncode != 0 and "stale TODO state" in (r.stdout + r.stderr), (verb, r.stdout, r.stderr)
+
+        # Uncommitted fenced path edit inside an already-committed debt section must not publish a stale lease.
+        app_md.write_text(
+            saved_app_4d.replace(
+                "| 6. Done row | [x] | none |\n",
+                "| 6. Done row | [x] | none |\n| 8. Fenced lease debt | [ ] | none |\n",
+            ) + "\n## 8. Fenced lease debt\n\n> **Spawned-by:** section 1 (review)\n\n```text\nuser/fenced_a.c\n```\n- [ ] fix\n"
+        )
+        (primary / "user" / "fenced_a.c").write_text("int fa(void) { return 1; }\n")
+        (primary / "user" / "fenced_b.c").write_text("int fb(void) { return 2; }\n")
+        git(primary, "add", "todo/11-apps/TODO-02-app.md", "user/fenced_a.c", "user/fenced_b.c")
+        git(primary, "commit", "-qm", "commit fenced debt")
+        # Edit only the fenced path on main without committing.
+        app_md.write_text(app_md.read_text().replace("user/fenced_a.c", "user/fenced_b.c"))
+        r = bus_cmd(primary, "claim-next", "lane-5", check=False)
+        assert r.returncode == 3 and "stale TODO state" in r.stdout, (r.returncode, r.stdout, r.stderr)
+        for verb in ("claim-section", "assign"):
+            r = bus_cmd(primary, verb, "lane-5", "--todo", "todo/11-apps/TODO-02-app.md",
+                        "--section", "8", "--paths", "user/fenced_b.c", check=False)
+            assert r.returncode != 0 and "stale TODO state" in (r.stdout + r.stderr), (verb, r.stdout, r.stderr)
+    finally:
+        git(primary, "reset", "--hard", saved_head_4d)
+        git(helper_repo["tmp"] / "impossible-os-lane-5", "reset", "--hard", saved_head_4d)
+        app_md.write_text(saved_app_4d)
+
     # 5. Unreadable track plan (FIFO): lane 5 fails closed across all routes instead of treating tracked rows as debt.
     fifo = primary / "todo" / "weekend-plan.md"
     os.mkfifo(fifo)

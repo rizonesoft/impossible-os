@@ -1851,19 +1851,31 @@ def _merge_lane5_debt_paths(root: Path, lane_map: dict, cand: dict, tracked: set
         return [], str(exc)
 
 
-def _worker_checkout_has_section(prep: _WorkerPrep | None, todo_file: str, sec: int,
-                                 expected_text: str) -> str | None:
-    """Verify PREP's worker worktree contains TODO_FILE SEC with matching metadata before publishing a lane 5 claim."""
+def _worker_checkout_has_section(root: Path, prep: _WorkerPrep | None, todo_file: str, sec: int) -> str | None:
+    """Verify PREP's worker worktree holds TODO_FILE SEC and matches ROOT's TODO corpus byte-for-byte
+    before publishing a lane 5 claim so uncommitted edits to dependencies, fenced paths, or metadata
+    on main cannot publish a stale or unready claim."""
     if prep is None or not prep.worktree:
         return None
     wt = Path(prep.worktree)
-    if not (wt / todo_file).is_file():
+    if not (wt / todo_file).is_file() or not _infer_section_text(wt, todo_file, sec):
         return f"worker checkout at {prep.base_sha[:12]} does not yet hold {todo_file} {SEC_SIGN}{sec}; commit on main and retry"
-    wt_text = _infer_section_text(wt, todo_file, sec)
-    if not wt_text:
-        return f"worker checkout at {prep.base_sha[:12]} does not yet hold {todo_file} {SEC_SIGN}{sec}; commit on main and retry"
-    if _mask_section_meta(wt_text).strip() != _mask_section_meta(expected_text).strip():
-        return f"worker checkout at {prep.base_sha[:12]} has stale metadata for {todo_file} {SEC_SIGN}{sec}; commit on main and retry"
+    root_todo = root / "todo"
+    wt_todo = wt / "todo"
+    if not root_todo.is_dir() or not wt_todo.is_dir():
+        return f"worker checkout at {prep.base_sha[:12]} has stale TODO state; commit on main and retry"
+    root_files = {p.relative_to(root).as_posix(): p for p in sorted(root_todo.rglob("*.md")) if p.is_file()}
+    wt_files = {p.relative_to(wt).as_posix(): p for p in sorted(wt_todo.rglob("*.md")) if p.is_file()}
+    for rel in sorted(set(root_files) | set(wt_files)):
+        rp = root_files.get(rel)
+        wp = wt_files.get(rel)
+        if rp is None or wp is None:
+            return f"worker checkout at {prep.base_sha[:12]} has stale TODO state ({rel}); commit on main and retry"
+        try:
+            if rp.read_bytes() != wp.read_bytes():
+                return f"worker checkout at {prep.base_sha[:12]} has stale TODO state ({rel}); commit on main and retry"
+        except OSError:
+            return f"worker checkout at {prep.base_sha[:12]} could not verify TODO state ({rel}); retry"
     return None
 
 
@@ -2484,8 +2496,7 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
             if prep is None:
                 return None
             if args.lane == LANE5_NAME:
-                wt_why = _worker_checkout_has_section(prep, chosen["todo_file"], int(chosen["section"]),
-                                                      chosen.get("text") or "")
+                wt_why = _worker_checkout_has_section(pin_root, prep, chosen["todo_file"], int(chosen["section"]))
                 if wt_why:
                     print(json.dumps({"status": "waiting-for-orchestrator", "lane": args.lane, "reason": wt_why}))
                     return WAIT_OFFLINE_EXIT
@@ -2573,7 +2584,7 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
         else:
             ready_cands = None
 
-    def admit(claims_data: dict, handoffs_data: dict) -> tuple[list[str], dict, dict]:
+    def admit(claims_data: dict, handoffs_data: dict) -> tuple[list[str], dict, Path]:
         """The lease, decided inside each locked attempt from one current view (the primary checkout and its lane
         map now, whatever checkout runs this and however stale it is): a lane that went live, a map, focus plan or
         section that changed since an earlier read is what decides (todo/answers.md Q147)."""
@@ -2606,7 +2617,7 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
                                      other_paths=other_paths, tracked_known=True)
         if why:
             raise BusError(why)
-        return paths, now_map, cand
+        return paths, now_map, root
 
     def attempt(prep: _WorkerPrep | None) -> int | None:
         with lanes.bus_lock():
@@ -2615,7 +2626,7 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
             claims_data = _load_claims()
             claims = claims_data["claims"]
             handoffs_data = _load_handoffs()
-            paths, cur_map, cand = admit(claims_data, handoffs_data)
+            paths, cur_map, admit_root = admit(claims_data, handoffs_data)
             cur_cfg = _check_lane(cur_map, args.lane)
             why = _admission_refusal(cur_map, handoffs_data) if cur_cfg.get("helper") else None
             if why:
@@ -2652,7 +2663,7 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
             if prep is None:
                 return None
             if args.lane == LANE5_NAME:
-                wt_why = _worker_checkout_has_section(prep, todo_file, sec, cand.get("text") or "")
+                wt_why = _worker_checkout_has_section(admit_root, prep, todo_file, sec)
                 if wt_why:
                     raise BusError(wt_why)
             base_sha = prep.base_sha
@@ -2882,7 +2893,7 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
         else:
             ready_cands = None
 
-    def lane_refusal(claims_data: dict, handoffs_data: dict) -> tuple[str | None, dict, list[str], dict]:
+    def lane_refusal(claims_data: dict, handoffs_data: dict) -> tuple[str | None, dict, list[str], Path]:
         # Read again inside each locked attempt, from one current view: a lane that went live, or a map or focus
         # plan that changed, after an earlier read is what decides.
         root, now_map, live, rows = _admission_view(repo_root, args.lane)
@@ -2894,13 +2905,13 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
         if args.lane == LANE5_NAME:
             eff_paths, why_merge = _merge_lane5_debt_paths(root, now_map, cand, tracked, base_paths)
             if why_merge:
-                return why_merge, now_map, base_paths, cand
+                return why_merge, now_map, base_paths, root
         other_paths = _other_reserved_paths(now_map, claims_data, args.lane)
         return (_retired_refusal(now_map, args.lane) or _protected_row(root, todo_file, sec)
                 or _refuse_claude_routed(now_map, eff_paths, False)   # the map as it is now, not at the command's start
                 or _helper_refusal(now_map, args.lane, cand, live, root, rows,
                                    tracked=tracked, ready_cands=ready_cands, claims=claims_data["claims"],
-                                   other_paths=other_paths, tracked_known=True)), now_map, eff_paths, cand
+                                   other_paths=other_paths, tracked_known=True)), now_map, eff_paths, root
 
     def attempt(prep: _WorkerPrep | None) -> int | None:
         with lanes.bus_lock():
@@ -2908,7 +2919,7 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
             claims_data = _load_claims()
             claims = claims_data["claims"]
             handoffs_data = _load_handoffs()
-            why, cur_map, paths, cand = lane_refusal(claims_data, handoffs_data)
+            why, cur_map, paths, admit_root = lane_refusal(claims_data, handoffs_data)
             cur_cfg = None if why else _check_lane(cur_map, args.lane)
             if why:
                 raise BusError(why)
@@ -2941,7 +2952,7 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
             if prep is None:
                 return None
             if args.lane == LANE5_NAME:
-                wt_why = _worker_checkout_has_section(prep, todo_file, sec, cand.get("text") or "")
+                wt_why = _worker_checkout_has_section(admit_root, prep, todo_file, sec)
                 if wt_why:
                     raise BusError(wt_why)
             base_sha = prep.base_sha
