@@ -63,7 +63,7 @@ title: "TODO-04 -- FAT32 Hardening & VFS Win32 Semantics"
 | 💎  |  14   | §14 VFS opportunistic locks -- Level 1/2, Batch, Read/Read-Write/Read-Handle          | §8 (share-mode per-handle state)                   |  [x]   |
 | 💎  |  15   | §15 VFS_O_TRUNC end-to-end -- FAT32 cached refresh + handle cleanup + cross-FS policy | §8, §14 (handle table) + FAT32 truncate (§4 + §13) |  [/]   |
 | 💎  |  16   | §16 VFS rename replace-existing -- atomic temp-file durable-write primitive           | §4 (LFN write), §15 (truncate path)                |  [/]   |
-| 💎  |  17   | §17 FAT32 volume-lock hold time -- no blocking disk I/O under the `cli` `vol->lock`   | §3, §4 (FAT/dir write + delete paths)              |  [ ]   |
+| 💎  |  17   | §17 FAT32 volume-lock hold time -- no blocking disk I/O under the `cli` `vol->lock`   | -- (FAT/dir write + delete paths exist)            |  [ ]   |
 | 💎  |  18   | Post-ship follow-up backfill (2026-07-31 cohort)                                      | --                                                 |  [ ]   |
 | 💎  |  19   | Create options: share access, file attributes and the create race                     | 02-kernel-core/TODO-12 §35                         |  [ ]   |
 | 💎  |  20   | Byte-range locks the Windows way                                                      | 02-kernel-core/TODO-12 §35                         |  [ ]   |
@@ -455,6 +455,9 @@ Windows file system drivers support opportunistic locks that allow clients to ca
 - [ ] Create and replace leave the `cli` lock too: `fat32_vfs_create` (one directory scan for every numeric-tail candidate) and the overwrite truncate by short name do their I/O outside it (XREF: 02-kernel-core/TODO-12 section 43)
 - [ ] A file's chain proof survives frees of other chains: invalidate per chain (a cluster-owner map or chain epochs), not by the volume-wide `fat_gen`, so an appender beside deletes walks no chain (XREF: 02-kernel-core/TODO-12 section 43)
 - [ ] Lock-free `fat32_file_read` stops racing writers on sector-cache slot bookkeeping (valid, sector, last_access) by taking the volume's sleepable lock
+- [ ] The directory listing is built and read under the volume lock: `fat32_read_dir`, `fat32_finddir` and `fat32_readdir_into` never publish or read `dir_files` unlocked
+  - A rebuild paused across a replace, delete or rename must not republish the old entry (02-kernel-core/TODO-12 section 44, round 5; Q147).
+- [ ] Callers that cannot sleep (panic, WER and the klog file sink in atomic context) take the volume lock with a trylock and skip the write when it is held, never spin or sleep on it
   - Done in 02-kernel-core/TODO-12 section 44: FAT walks read into a private buffer and a read never writes a dirty sector back; only the slot bookkeeping race remains.
 
 **Test checkpoint:** Delete a large directory on a FAT32 volume and confirm interrupts (timer tick / WDAT pet) keep firing during the operation; no watchdog reset on a full-volume BlackBox cleanup. Test on: QEMU TCG (device emulation), bare metal.

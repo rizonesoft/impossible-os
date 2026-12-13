@@ -429,10 +429,11 @@ Everything later is proven by these gates, so they come first: the build and ana
 
 Nothing runs until the machine boots, and a boot defect hides every defect behind it. This phase carries the loader, the boot_info handoff, boot entries and the menu, Secure Boot and TPM measurement, diagnostics, network boot, resume and recovery. Rows that wait on later work (the installer, storage repair) sit in the phase of what they wait on. The phase opens with the higher-half kernel relocation (D02 T33 sections 2 to 7): the kernel image ends within 10 KB of the 0x800000 user base, and those six rows lead every other product row until they are done (operator, 2026-12-06; `todo-plan.py --check` refuses a plan that moves them). Behind them come the first-use rows public testers hit on 2026-12-08 (keyboard input and focus, the terminal, working window buttons, and the demo-image gate that proves them; `todo/answers.md` Q118). Then the Windows 11 desktop's base (operator, 2026-12-09, Q122): the building blocks the UI engines need (theme, render targets, clip and transform state, the core tween engine, accessibility nodes, file associations), the Impossible SDK import, then the UI framework engines (D08 T18 sections 1 to 24) in order.
 
-> **Pinned first:** `D02 T12 §44`, `D02 T12 §45`, `D02 T12 §46`, `D05 T04 §19`, `D05 T04 §20`, `D02 T12 §41`, `D02 T12 §42`, `D02 T12 §36`, `D02 T12 §37`, `D02 T12 §38`, `D02 T12 §39`, `D02 T12 §40`, `D02 T12 §3`, `D02 T12 §6`, `D02 T05 §1`, `D02 T05 §3`, `D02 T15 §4`, `D02 T05 §9`, `D02 T12 §14`, `D02 T14 §14`, `D02 T33 §20`, `D02 T33 §7`, `D02 T33 §19`, `D01 T27 §9`, `D10 T07 §5`, `D02 T33 §11`, `D06 T03 §1`, `D06 T03 §2`, `D06 T03 §3`, `D06 T03 §5`, `D09 T08 §1`, `D08 T08 §1`, `D08 T08 §8`, `D08 T08 §9`, `D08 T08 §11`, `D15 T04 §9`, `D03 T06 §1`, `D03 T06 §2`, `D02 T08 §23`, `D03 T06 §8`, `D03 T06 §3`, `D03 T06 §15`, `D03 T06 §16`, `D03 T06 §6`, `D03 T07 §8`, `D03 T07 §1`, `D03 T07 §9`, `D03 T07 §3`, `D03 T07 §6`, `D03 T07 §4`, `D04 T02 §7`, `D08 T08 §12`, `D08 T01 §19`, `D08 T03 §11`, `D08 T04 §1`, `D08 T07 §1`, `D09 T02 §1`, `D08 T01 §11`, `D08 T01 §16`, `D08 T01 §17`, `D08 T01 §12`, `D08 T01 §13`, `D08 T01 §15`, `D08 T01 §14`, `D11 T15 §1`, `D08 T18 §1`, `D08 T18 §2`, `D08 T18 §3`, `D08 T18 §4`, `D08 T18 §5`, `D08 T18 §6`, `D08 T18 §7`, `D08 T18 §8`, `D08 T18 §9`, `D08 T18 §10`, `D08 T18 §11`, `D08 T18 §12`, `D08 T18 §13`, `D08 T18 §14`, `D08 T18 §15`, `D08 T18 §16`, `D08 T18 §17`, `D08 T18 §18`, `D08 T18 §19`, `D08 T18 §20`, `D08 T18 §21`, `D08 T18 §22`, `D08 T18 §23`, `D08 T18 §24`, `D08 T08 §2`, `D08 T09 §3`, `D08 T08 §4`, `D06 T06 §2`, `D08 T10 §1`, `D08 T10 §5`, `D08 T04 §2`, `D08 T04 §3`, `D08 T11 §1`, `D08 T11 §2`, `D08 T11 §3`, `D08 T11 §8`, `D08 T11 §4`, `D08 T12 §2`, `D08 T12 §5`, `D08 T12 §3`, `D09 T09 §1`, `D09 T09 §2`, `D09 T09 §3`, `D08 T08 §10`, `D03 T01 §1`, `D03 T01 §3`, `D03 T01 §15`, `D03 T01 §14`, `D03 T03 §2`, `D03 T04 §1`, `D03 T04 §2`, `D03 T04 §3`, `D03 T04 §4`, `D03 T04 §5`, `D03 T03 §1`, `D03 T03 §3`, `D03 T05 §8`, `D03 T05 §1`
+> **Pinned first:** `D05 T04 §17`, `D02 T12 §44`, `D02 T12 §45`, `D02 T12 §46`, `D05 T04 §19`, `D05 T04 §20`, `D02 T12 §41`, `D02 T12 §42`, `D02 T12 §36`, `D02 T12 §37`, `D02 T12 §38`, `D02 T12 §39`, `D02 T12 §40`, `D02 T12 §3`, `D02 T12 §6`, `D02 T05 §1`, `D02 T05 §3`, `D02 T15 §4`, `D02 T05 §9`, `D02 T12 §14`, `D02 T14 §14`, `D02 T33 §20`, `D02 T33 §7`, `D02 T33 §19`, `D01 T27 §9`, `D10 T07 §5`, `D02 T33 §11`, `D06 T03 §1`, `D06 T03 §2`, `D06 T03 §3`, `D06 T03 §5`, `D09 T08 §1`, `D08 T08 §1`, `D08 T08 §8`, `D08 T08 §9`, `D08 T08 §11`, `D15 T04 §9`, `D03 T06 §1`, `D03 T06 §2`, `D02 T08 §23`, `D03 T06 §8`, `D03 T06 §3`, `D03 T06 §15`, `D03 T06 §16`, `D03 T06 §6`, `D03 T07 §8`, `D03 T07 §1`, `D03 T07 §9`, `D03 T07 §3`, `D03 T07 §6`, `D03 T07 §4`, `D04 T02 §7`, `D08 T08 §12`, `D08 T01 §19`, `D08 T03 §11`, `D08 T04 §1`, `D08 T07 §1`, `D09 T02 §1`, `D08 T01 §11`, `D08 T01 §16`, `D08 T01 §17`, `D08 T01 §12`, `D08 T01 §13`, `D08 T01 §15`, `D08 T01 §14`, `D11 T15 §1`, `D08 T18 §1`, `D08 T18 §2`, `D08 T18 §3`, `D08 T18 §4`, `D08 T18 §5`, `D08 T18 §6`, `D08 T18 §7`, `D08 T18 §8`, `D08 T18 §9`, `D08 T18 §10`, `D08 T18 §11`, `D08 T18 §12`, `D08 T18 §13`, `D08 T18 §14`, `D08 T18 §15`, `D08 T18 §16`, `D08 T18 §17`, `D08 T18 §18`, `D08 T18 §19`, `D08 T18 §20`, `D08 T18 §21`, `D08 T18 §22`, `D08 T18 §23`, `D08 T18 §24`, `D08 T08 §2`, `D08 T09 §3`, `D08 T08 §4`, `D06 T06 §2`, `D08 T10 §1`, `D08 T10 §5`, `D08 T04 §2`, `D08 T04 §3`, `D08 T11 §1`, `D08 T11 §2`, `D08 T11 §3`, `D08 T11 §8`, `D08 T11 §4`, `D08 T12 §2`, `D08 T12 §5`, `D08 T12 §3`, `D09 T09 §1`, `D09 T09 §2`, `D09 T09 §3`, `D08 T08 §10`, `D03 T01 §1`, `D03 T01 §3`, `D03 T01 §15`, `D03 T01 §14`, `D03 T03 §2`, `D03 T04 §1`, `D03 T04 §2`, `D03 T04 §3`, `D03 T04 §4`, `D03 T04 §5`, `D03 T03 §1`, `D03 T03 §3`, `D03 T05 §8`, `D03 T05 §1`
 
 | Done | Section       | Deliverable                                                                                          | Needs      | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ---------- | ----: |
+| [ ]  | `D05 T04 §17` | FAT32 Volume-Lock Hold Time -- No Blocking Disk I/O Under the `cli` `vol->lock`                      | none       |     7 |
 | [/]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                                           | none       |    20 |
 | [ ]  | `D02 T12 §45` | FAT32 chain trust: one repair rule and checked successors                                            | none       |     4 |
 | [ ]  | `D02 T12 §46` | FAT32 write-path performance: growth, gaps and first clusters                                        | none       |    11 |
@@ -1027,6 +1028,8 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D01 T29 §18` | Boot Critical-Path / Dependency / Resource-Wait Attribution                                          | none       |     7 |
 | [ ]  | `D01 T29 §20` | Boot Trend JSON Writer Hardening                                                                     | none       |     5 |
 | [ ]  | `D01 T29 §21` | Per-Driver Degraded-State Registry for Storage                                                       | none       |     1 |
+| Done | Section       | Deliverable                                                                                          | Needs      | Items |
+| :--: | ------------- | -------------------------------------------------------------------------------------------------    | ---------- | ----: |
 
 ### Phase 2 -- Kernel core: objects, processes, syscalls, the registry and executables
 
@@ -1958,166 +1961,165 @@ With the kernel model and its memory and locking rules in place, the hardware co
 
 Disks need the driver model of Phase 4, and everything from the registry hives to the installer needs a filesystem that survives power loss: AHCI and NVMe, the block layer, the cache, FAT, NTFS, ext4 and the native filesystem.
 
-| Done | Section       | Deliverable                                                                     | Needs | Items |
-| :--: | ------------- | ------------------------------------------------------------------------------- | ----- | ----: |
-| [ ]  | `D05 T01 §1`  | VirtIO-blk Flush & Write-back                                                   | none  |     5 |
-| [ ]  | `D05 T01 §2`  | VirtIO-blk Error Recovery                                                       | none  |     4 |
-| [ ]  | `D05 T01 §6`  | Block Device I/O Metrics                                                        | none  |     8 |
-| [ ]  | `D05 T01 §7`  | Block-Level Disk Cache                                                          | none  |    10 |
-| [ ]  | `D05 T01 §8`  | Block-I/O QoS (IOPS / Bandwidth Caps)                                           | none  |     7 |
-| [ ]  | `D05 T02 §1`  | B+ Tree Mutation Audit + Journaling                                             | none  |     7 |
-| [ ]  | `D05 T02 §2`  | Write Data Path Wiring                                                          | none  |     8 |
-| [ ]  | `D05 T02 §3`  | NTFS Volume Initialiser                                                         | none  |     7 |
-| [ ]  | `D05 T02 §4`  | `$Secure` Security Stream                                                       | none  |     7 |
-| [ ]  | `D05 T02 §5`  | Dirty Volume Recovery Wiring                                                    | none  |     6 |
-| [ ]  | `D05 T02 §6`  | NTFS Format + Crash + Replay Test                                               | none  |     8 |
-| [/]  | `D05 T02 §7`  | NTFS directory walks that lose blocks, and nodes a handle holds                 | none  |     3 |
-| [ ]  | `D05 T03 §1`  | Filesystem Probe Chain + Drive-Letter Assignment                                | none  |     8 |
-| [ ]  | `D05 T03 §2`  | Boot Mount Sequence Rewrite                                                     | none  |     8 |
-| [ ]  | `D05 T03 §6`  | Win32 Volume Query APIs                                                         | none  |     6 |
-| [ ]  | `D05 T03 §7`  | Optical Drive Handling                                                          | none  |     7 |
-| [x]  | `D05 T04 §1`  | FAT32 BPB Strict Validation                                                     | none  |     7 |
-| [/]  | `D05 T04 §2`  | FSInfo Mount-Time Fallback                                                      | none  |     6 |
-| [/]  | `D05 T04 §3`  | Dual-FAT Compare and Repair                                                     | none  |     4 |
-| [/]  | `D05 T04 §4`  | LFN Write                                                                       | none  |    11 |
-| [/]  | `D05 T04 §5`  | FAT32 Timestamps                                                                | none  |     6 |
-| [/]  | `D05 T04 §6`  | FAT32 fsck                                                                      | none  |    13 |
-| [/]  | `D05 T04 §7`  | VFS Case-Insensitive Path Resolution                                            | none  |     7 |
-| [/]  | `D05 T04 §8`  | VFS Share-Mode Enforcement                                                      | none  |     7 |
-| [/]  | `D05 T04 §9`  | Mark-for-Delete-on-Close                                                        | none  |     5 |
-| [/]  | `D05 T04 §10` | Byte-Range Locks                                                                | none  |     6 |
-| [/]  | `D05 T04 §11` | VFS Feature-Spoofing Stubs                                                      | none  |     5 |
-| [/]  | `D05 T04 §12` | SFN Numeric Tail Collision Avoidance                                            | none  |     4 |
-| [/]  | `D05 T04 §13` | FAT32 4 GiB Write Guard                                                         | none  |     4 |
-| [/]  | `D05 T04 §14` | VFS Opportunistic Locks (Oplocks)                                               | none  |     6 |
-| [x]  | `D05 T04 §15` | VFS_O_TRUNC End-to-End                                                          | none  |    11 |
-| [x]  | `D05 T04 §16` | VFS Rename Replace-Existing -- Atomic Temp-File Durable-Write Primitive         | none  |    12 |
-| [ ]  | `D05 T04 §17` | FAT32 Volume-Lock Hold Time -- No Blocking Disk I/O Under the `cli` `vol->lock` | none  |     5 |
-| [ ]  | `D05 T04 §18` | Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)                         | none  |    14 |
-| [/]  | `D05 T04 §21` | FAT32 chain reads that fail, and nodes a handle holds                           | none  |     5 |
-| [/]  | `D05 T04 §22` | Backend findings of the native file services review                             | none  |    38 |
-| [ ]  | `D05 T05 §1`  | IRP Engine                                                                      | none  |     8 |
-| [ ]  | `D05 T05 §2`  | MDL -- Memory Descriptor List                                                   | none  |     7 |
-| [ ]  | `D05 T05 §3`  | File Handle Table                                                               | none  |     9 |
-| [ ]  | `D05 T05 §4`  | `CreateFile` / `CloseHandle`                                                    | none  |     5 |
-| [ ]  | `D05 T05 §5`  | `ReadFile` / `WriteFile` / `SetFilePointerEx`                                   | none  |    11 |
-| [ ]  | `D05 T05 §6`  | Directory APIs + Per-Process CWD                                                | none  |    14 |
-| [ ]  | `D05 T05 §7`  | File Management -- Delete, Move, Copy                                           | none  |     5 |
-| [ ]  | `D05 T05 §8`  | File Metadata APIs                                                              | none  |     7 |
-| [ ]  | `D05 T05 §9`  | Async I/O + APC                                                                 | none  |     7 |
-| [ ]  | `D05 T05 §10` | Filter Manager Stub                                                             | none  |     7 |
-| [ ]  | `D05 T05 §11` | Internal Migration -- `vfs_open` → `CreateFile`                                 | none  |     4 |
-| [ ]  | `D05 T05 §12` | File Change Notifications                                                       | none  |     8 |
-| [ ]  | `D05 T05 §14` | `DeviceIoControl` + FSCTL Dispatch + Oplock Ioctls                              | none  |    10 |
-| [ ]  | `D05 T06 §1`  | Subsystem Verification                                                          | none  |    12 |
-| [ ]  | `D05 T06 §2`  | Extended Inode v3                                                               | none  |     8 |
-| [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                                          | none  |     6 |
-| [ ]  | `D05 T06 §4`  | Alternate Data Streams (ADS)                                                    | none  |     9 |
-| [ ]  | `D05 T06 §5`  | Security Descriptors                                                            | none  |     8 |
-| [ ]  | `D05 T06 §6`  | Hard Links                                                                      | none  |     6 |
-| [ ]  | `D05 T06 §7`  | Symbolic Links + Reparse Points                                                 | none  |     8 |
-| [ ]  | `D05 T06 §8`  | Extended Attributes                                                             | none  |     7 |
-| [ ]  | `D05 T06 §9`  | Object IDs                                                                      | none  |     8 |
-| [ ]  | `D05 T06 §10` | Format Tool v3                                                                  | none  |     6 |
-| [ ]  | `D05 T06 §11` | Parity Gate                                                                     | none  |     6 |
-| [ ]  | `D05 T07 §1`  | Sparse File Support                                                             | none  |     8 |
-| [ ]  | `D05 T07 §2`  | Real-Time TRIM                                                                  | none  |     6 |
-| [ ]  | `D05 T07 §3`  | Transparent LZ4/Zstd Compression                                                | none  |     9 |
-| [ ]  | `D05 T07 §4`  | Inline Block Deduplication                                                      | none  |     8 |
-| [ ]  | `D05 T07 §5`  | Reflink Instant Copy                                                            | none  |     6 |
-| [ ]  | `D05 T07 §6`  | Online Defragmentation                                                          | none  |     7 |
-| [ ]  | `D05 T07 §7`  | Online Volume Resize                                                            | none  |     6 |
-| [ ]  | `D05 T07 §8`  | Self-Healing Metadata                                                           | none  |     6 |
-| [ ]  | `D05 T07 §9`  | Automatic Scheduled Snapshots                                                   | none  |     6 |
-| [ ]  | `D05 T07 §10` | Per-File AES-256-XTS Encryption                                                 | none  |     9 |
-| [ ]  | `D05 T07 §11` | USN Change Journal                                                              | none  |     6 |
-| [ ]  | `D05 T07 §12` | Volume Quotas                                                                   | none  |     7 |
-| [ ]  | `D05 T07 §13` | Filesystem-Native Storage Tiering                                               | none  |     8 |
-| [ ]  | `D05 T07 §14` | Volume Health Dashboard                                                         | none  |     5 |
-| [ ]  | `D05 T07 §15` | Comprehensive Test Suite                                                        | none  |     6 |
-| [ ]  | `D05 T07 §16` | Inode-Table + On-Disk-Layout Hardening                                          | none  |    10 |
-| [ ]  | `D05 T07 §17` | Write, Truncate, Snapshot, Checksum and Mount Durability                        | none  |     8 |
-| [ ]  | `D05 T08 §1`  | VBR Parser + Boot Checksum                                                      | none  |     8 |
-| [ ]  | `D05 T08 §2`  | Allocation Bitmap                                                               | none  |     7 |
-| [ ]  | `D05 T08 §3`  | Up-Case Table                                                                   | none  |     5 |
-| [ ]  | `D05 T08 §4`  | Directory Entry Sets                                                            | none  |     7 |
-| [ ]  | `D05 T08 §5`  | Directory Read                                                                  | none  |     6 |
-| [ ]  | `D05 T08 §6`  | File Read                                                                       | none  |     4 |
-| [ ]  | `D05 T08 §7`  | File Write                                                                      | none  |     7 |
-| [ ]  | `D05 T08 §8`  | File Create / Delete / Rename                                                   | none  |     6 |
-| [ ]  | `D05 T08 §9`  | Timestamp Encoding                                                              | none  |     4 |
-| [ ]  | `D05 T08 §10` | VFS Registration + Probe + fsck                                                 | none  |    10 |
-| [ ]  | `D05 T08 §11` | Unicode Edge Cases                                                              | none  |     5 |
-| [ ]  | `D05 T08 §12` | Large File Support (> 4 GiB)                                                    | none  |     5 |
-| [ ]  | `D05 T09 §1`  | Superblock + Block Group Descriptors                                            | none  |     8 |
-| [ ]  | `D05 T09 §2`  | Inode Reader                                                                    | none  |     6 |
-| [ ]  | `D05 T09 §3`  | Extent Tree Decoder                                                             | none  |     6 |
-| [ ]  | `D05 T09 §4`  | Directory htree (B+ Tree) + Readdir                                             | none  |     7 |
-| [ ]  | `D05 T09 §5`  | File Read                                                                       | none  |     5 |
-| [ ]  | `D05 T09 §6`  | JBD2 Journal Replay                                                             | none  |     8 |
-| [ ]  | `D05 T09 §7`  | File Write                                                                      | none  |     4 |
-| [ ]  | `D05 T09 §8`  | Extent Tree Write                                                               | none  |     5 |
-| [ ]  | `D05 T03 §3`  | USB Hot-Plug Volume Arrival                                                     | none  |     6 |
-| [ ]  | `D05 T03 §4`  | USB Safe Removal                                                                | none  |     4 |
-| [ ]  | `D05 T03 §5`  | Manual `mount` / `umount` Shell Commands                                        | none  |     5 |
-| [ ]  | `D05 T03 §8`  | Volume Control Ioctls                                                           | none  |     8 |
-| [ ]  | `D05 T03 §9`  | Boot-Disk Volume Identity                                                       | none  |     3 |
-| [ ]  | `D01 T03 §27` | Storage Findings of the Section 25 Review, Carried to Their Owners              | none  |     4 |
-| [ ]  | `D05 T05 §13` | `GetDiskFreeSpaceEx` / `GetVolumeInformation`                                   | none  |     5 |
-| [ ]  | `D05 T09 §9`  | Directory Write                                                                 | none  |     5 |
-| [ ]  | `D05 T09 §10` | File Create / Delete / Rename                                                   | none  |     7 |
-| [ ]  | `D05 T09 §11` | Extended Attributes                                                             | none  |     6 |
-| [ ]  | `D05 T09 §12` | VFS Registration + Probe + fsck                                                 | none  |     9 |
-| [ ]  | `D05 T10 §1`  | Superblock Parse + CRC32C Verify                                                | none  |     6 |
-| [ ]  | `D05 T10 §2`  | B-Tree Node Format                                                              | none  |     6 |
-| [ ]  | `D05 T10 §3`  | Chunk Tree -- Logical→Physical Map                                              | none  |     7 |
-| [ ]  | `D05 T10 §4`  | Tree Search + Walk                                                              | none  |     5 |
-| [ ]  | `D05 T10 §5`  | Root Tree + Subvolume Enumeration                                               | none  |     7 |
-| [ ]  | `D05 T10 §6`  | Inode Reader                                                                    | none  |     5 |
-| [ ]  | `D05 T10 §7`  | Extent Data Decoder                                                             | none  |     7 |
-| [ ]  | `D05 T10 §8`  | Directory Reader                                                                | none  |     6 |
-| [ ]  | `D05 T10 §9`  | Symlinks + XAttrs                                                               | none  |     6 |
-| [ ]  | `D05 T10 §10` | VFS Registration + Probe + Read-Only Mount                                      | none  |     8 |
-| [ ]  | `D05 T11 §1`  | SCSI MMC Layer -- READ TOC, DISC INFO, TRACK INFO                               | none  |     7 |
-| [ ]  | `D05 T11 §2`  | ISO 9660 Base                                                                   | none  |    11 |
-| [ ]  | `D05 T11 §3`  | Rock Ridge Extensions                                                           | none  |     8 |
-| [ ]  | `D05 T11 §4`  | Joliet                                                                          | none  |     7 |
-| [ ]  | `D05 T11 §5`  | UDF                                                                             | none  |    12 |
-| [ ]  | `D05 T11 §6`  | Auto-Probe Priority                                                             | none  |     4 |
-| [ ]  | `D05 T11 §7`  | Disc Label + Metadata                                                           | none  |     7 |
-| [ ]  | `D05 T11 §8`  | Audio CD Raw Reads                                                              | none  |     6 |
-| [ ]  | `D05 T12 §1`  | APFS Container Superblock + Fletcher-64                                         | none  |     7 |
-| [ ]  | `D05 T12 §2`  | APFS Object Map B-Tree                                                          | none  |     7 |
-| [ ]  | `D05 T12 §3`  | APFS Volume Mount                                                               | none  |     6 |
-| [ ]  | `D05 T12 §4`  | APFS Filesystem B-Tree Search + Walk                                            | none  |     5 |
-| [ ]  | `D05 T12 §5`  | APFS Inode Reader                                                               | none  |     6 |
-| [ ]  | `D05 T12 §6`  | APFS File Extent Reader                                                         | none  |     4 |
-| [ ]  | `D05 T12 §7`  | APFS Directory Reader                                                           | none  |     7 |
-| [ ]  | `D05 T12 §8`  | APFS Symlinks + XAttrs                                                          | none  |     5 |
-| [ ]  | `D05 T12 §9`  | HFS+ Volume Header + Journal Replay                                             | none  |     6 |
-| [ ]  | `D05 T12 §10` | HFS+ Catalog B-Tree + Directory Reader                                          | none  |    10 |
-| [ ]  | `D05 T12 §11` | HFS+ File Read + Extents Overflow B-Tree                                        | none  |     5 |
-| [ ]  | `D05 T12 §12` | VFS Registration -- `apfs_probe`, `hfsplus_probe`, Read-Only Mount              | none  |    12 |
-| [ ]  | `D05 T13 §1`  | GPT Partition Write                                                             | none  |     8 |
-| [ ]  | `D05 T13 §2`  | MBR Partition Write                                                             | none  |     6 |
-| [ ]  | `D05 T13 §3`  | `diskpart` CLI                                                                  | none  |    12 |
-| [ ]  | `D05 T13 §4`  | `chkdsk` CLI + GUI                                                              | none  |     6 |
-| [ ]  | `D05 T13 §5`  | `defrag` CLI + GUI                                                              | none  |     7 |
-| [ ]  | `D05 T13 §6`  | `sfc` CLI + GUI                                                                 | none  |     7 |
-| [ ]  | `D05 T13 §7`  | `recover` CLI + GUI                                                             | none  |     7 |
-| [ ]  | `D05 T13 §8`  | Disk Management GUI                                                             | none  |     7 |
-| [ ]  | `D05 T13 §9`  | `diskuse` CLI + GUI                                                             | none  |     6 |
-| [ ]  | `D05 T13 §10` | Snapshot Manager CLI + GUI                                                      | none  |     5 |
-| [ ]  | `D05 T14 §4`  | Generic `blkdev_stats_t` + Histogram API                                        | none  |    10 |
-| [ ]  | `D05 T14 §1`  | `diskbench` CLI                                                                 | none  |     9 |
-| [ ]  | `D05 T14 §3`  | SMART Extended Diagnostics                                                      | none  |     9 |
-| [ ]  | `D05 T14 §5`  | Per-Device Latency Histogram + `/sys/ioqueue`                                   | none  |     6 |
-| [ ]  | `D05 T14 §2`  | Disk Benchmark GUI                                                              | none  |     7 |
-| [ ]  | `D05 T14 §6`  | VFS Hot-Path Profiler                                                           | none  |     7 |
-| [ ]  | `D05 T14 §7`  | Storage Health Monitor Daemon                                                   | none  |     7 |
-| [ ]  | `D05 T01 §3`  | AHCI Native Command Queuing (NCQ)                                               | none  |     8 |
-| [ ]  | `D05 T01 §4`  | AHCI Error Recovery                                                             | none  |     9 |
-| [ ]  | `D05 T01 §5`  | AHCI SMART Read                                                                 | none  |     5 |
+| Done | Section       | Deliverable                                                             | Needs | Items |
+| :--: | ------------- | ----------------------------------------------------------------------- | ----- | ----: |
+| [ ]  | `D05 T01 §1`  | VirtIO-blk Flush & Write-back                                           | none  |     5 |
+| [ ]  | `D05 T01 §2`  | VirtIO-blk Error Recovery                                               | none  |     4 |
+| [ ]  | `D05 T01 §6`  | Block Device I/O Metrics                                                | none  |     8 |
+| [ ]  | `D05 T01 §7`  | Block-Level Disk Cache                                                  | none  |    10 |
+| [ ]  | `D05 T01 §8`  | Block-I/O QoS (IOPS / Bandwidth Caps)                                   | none  |     7 |
+| [ ]  | `D05 T02 §1`  | B+ Tree Mutation Audit + Journaling                                     | none  |     7 |
+| [ ]  | `D05 T02 §2`  | Write Data Path Wiring                                                  | none  |     8 |
+| [ ]  | `D05 T02 §3`  | NTFS Volume Initialiser                                                 | none  |     7 |
+| [ ]  | `D05 T02 §4`  | `$Secure` Security Stream                                               | none  |     7 |
+| [ ]  | `D05 T02 §5`  | Dirty Volume Recovery Wiring                                            | none  |     6 |
+| [ ]  | `D05 T02 §6`  | NTFS Format + Crash + Replay Test                                       | none  |     8 |
+| [/]  | `D05 T02 §7`  | NTFS directory walks that lose blocks, and nodes a handle holds         | none  |     3 |
+| [ ]  | `D05 T03 §1`  | Filesystem Probe Chain + Drive-Letter Assignment                        | none  |     8 |
+| [ ]  | `D05 T03 §2`  | Boot Mount Sequence Rewrite                                             | none  |     8 |
+| [ ]  | `D05 T03 §6`  | Win32 Volume Query APIs                                                 | none  |     6 |
+| [ ]  | `D05 T03 §7`  | Optical Drive Handling                                                  | none  |     7 |
+| [x]  | `D05 T04 §1`  | FAT32 BPB Strict Validation                                             | none  |     7 |
+| [/]  | `D05 T04 §2`  | FSInfo Mount-Time Fallback                                              | none  |     6 |
+| [/]  | `D05 T04 §3`  | Dual-FAT Compare and Repair                                             | none  |     4 |
+| [/]  | `D05 T04 §4`  | LFN Write                                                               | none  |    11 |
+| [/]  | `D05 T04 §5`  | FAT32 Timestamps                                                        | none  |     6 |
+| [/]  | `D05 T04 §6`  | FAT32 fsck                                                              | none  |    13 |
+| [/]  | `D05 T04 §7`  | VFS Case-Insensitive Path Resolution                                    | none  |     7 |
+| [/]  | `D05 T04 §8`  | VFS Share-Mode Enforcement                                              | none  |     7 |
+| [/]  | `D05 T04 §9`  | Mark-for-Delete-on-Close                                                | none  |     5 |
+| [/]  | `D05 T04 §10` | Byte-Range Locks                                                        | none  |     6 |
+| [/]  | `D05 T04 §11` | VFS Feature-Spoofing Stubs                                              | none  |     5 |
+| [/]  | `D05 T04 §12` | SFN Numeric Tail Collision Avoidance                                    | none  |     4 |
+| [/]  | `D05 T04 §13` | FAT32 4 GiB Write Guard                                                 | none  |     4 |
+| [/]  | `D05 T04 §14` | VFS Opportunistic Locks (Oplocks)                                       | none  |     6 |
+| [x]  | `D05 T04 §15` | VFS_O_TRUNC End-to-End                                                  | none  |    11 |
+| [x]  | `D05 T04 §16` | VFS Rename Replace-Existing -- Atomic Temp-File Durable-Write Primitive | none  |    12 |
+| [ ]  | `D05 T04 §18` | Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)                 | none  |    14 |
+| [/]  | `D05 T04 §21` | FAT32 chain reads that fail, and nodes a handle holds                   | none  |     5 |
+| [/]  | `D05 T04 §22` | Backend findings of the native file services review                     | none  |    38 |
+| [ ]  | `D05 T05 §1`  | IRP Engine                                                              | none  |     8 |
+| [ ]  | `D05 T05 §2`  | MDL -- Memory Descriptor List                                           | none  |     7 |
+| [ ]  | `D05 T05 §3`  | File Handle Table                                                       | none  |     9 |
+| [ ]  | `D05 T05 §4`  | `CreateFile` / `CloseHandle`                                            | none  |     5 |
+| [ ]  | `D05 T05 §5`  | `ReadFile` / `WriteFile` / `SetFilePointerEx`                           | none  |    11 |
+| [ ]  | `D05 T05 §6`  | Directory APIs + Per-Process CWD                                        | none  |    14 |
+| [ ]  | `D05 T05 §7`  | File Management -- Delete, Move, Copy                                   | none  |     5 |
+| [ ]  | `D05 T05 §8`  | File Metadata APIs                                                      | none  |     7 |
+| [ ]  | `D05 T05 §9`  | Async I/O + APC                                                         | none  |     7 |
+| [ ]  | `D05 T05 §10` | Filter Manager Stub                                                     | none  |     7 |
+| [ ]  | `D05 T05 §11` | Internal Migration -- `vfs_open` → `CreateFile`                         | none  |     4 |
+| [ ]  | `D05 T05 §12` | File Change Notifications                                               | none  |     8 |
+| [ ]  | `D05 T05 §14` | `DeviceIoControl` + FSCTL Dispatch + Oplock Ioctls                      | none  |    10 |
+| [ ]  | `D05 T06 §1`  | Subsystem Verification                                                  | none  |    12 |
+| [ ]  | `D05 T06 §2`  | Extended Inode v3                                                       | none  |     8 |
+| [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                                  | none  |     6 |
+| [ ]  | `D05 T06 §4`  | Alternate Data Streams (ADS)                                            | none  |     9 |
+| [ ]  | `D05 T06 §5`  | Security Descriptors                                                    | none  |     8 |
+| [ ]  | `D05 T06 §6`  | Hard Links                                                              | none  |     6 |
+| [ ]  | `D05 T06 §7`  | Symbolic Links + Reparse Points                                         | none  |     8 |
+| [ ]  | `D05 T06 §8`  | Extended Attributes                                                     | none  |     7 |
+| [ ]  | `D05 T06 §9`  | Object IDs                                                              | none  |     8 |
+| [ ]  | `D05 T06 §10` | Format Tool v3                                                          | none  |     6 |
+| [ ]  | `D05 T06 §11` | Parity Gate                                                             | none  |     6 |
+| [ ]  | `D05 T07 §1`  | Sparse File Support                                                     | none  |     8 |
+| [ ]  | `D05 T07 §2`  | Real-Time TRIM                                                          | none  |     6 |
+| [ ]  | `D05 T07 §3`  | Transparent LZ4/Zstd Compression                                        | none  |     9 |
+| [ ]  | `D05 T07 §4`  | Inline Block Deduplication                                              | none  |     8 |
+| [ ]  | `D05 T07 §5`  | Reflink Instant Copy                                                    | none  |     6 |
+| [ ]  | `D05 T07 §6`  | Online Defragmentation                                                  | none  |     7 |
+| [ ]  | `D05 T07 §7`  | Online Volume Resize                                                    | none  |     6 |
+| [ ]  | `D05 T07 §8`  | Self-Healing Metadata                                                   | none  |     6 |
+| [ ]  | `D05 T07 §9`  | Automatic Scheduled Snapshots                                           | none  |     6 |
+| [ ]  | `D05 T07 §10` | Per-File AES-256-XTS Encryption                                         | none  |     9 |
+| [ ]  | `D05 T07 §11` | USN Change Journal                                                      | none  |     6 |
+| [ ]  | `D05 T07 §12` | Volume Quotas                                                           | none  |     7 |
+| [ ]  | `D05 T07 §13` | Filesystem-Native Storage Tiering                                       | none  |     8 |
+| [ ]  | `D05 T07 §14` | Volume Health Dashboard                                                 | none  |     5 |
+| [ ]  | `D05 T07 §15` | Comprehensive Test Suite                                                | none  |     6 |
+| [ ]  | `D05 T07 §16` | Inode-Table + On-Disk-Layout Hardening                                  | none  |    10 |
+| [ ]  | `D05 T07 §17` | Write, Truncate, Snapshot, Checksum and Mount Durability                | none  |     8 |
+| [ ]  | `D05 T08 §1`  | VBR Parser + Boot Checksum                                              | none  |     8 |
+| [ ]  | `D05 T08 §2`  | Allocation Bitmap                                                       | none  |     7 |
+| [ ]  | `D05 T08 §3`  | Up-Case Table                                                           | none  |     5 |
+| [ ]  | `D05 T08 §4`  | Directory Entry Sets                                                    | none  |     7 |
+| [ ]  | `D05 T08 §5`  | Directory Read                                                          | none  |     6 |
+| [ ]  | `D05 T08 §6`  | File Read                                                               | none  |     4 |
+| [ ]  | `D05 T08 §7`  | File Write                                                              | none  |     7 |
+| [ ]  | `D05 T08 §8`  | File Create / Delete / Rename                                           | none  |     6 |
+| [ ]  | `D05 T08 §9`  | Timestamp Encoding                                                      | none  |     4 |
+| [ ]  | `D05 T08 §10` | VFS Registration + Probe + fsck                                         | none  |    10 |
+| [ ]  | `D05 T08 §11` | Unicode Edge Cases                                                      | none  |     5 |
+| [ ]  | `D05 T08 §12` | Large File Support (> 4 GiB)                                            | none  |     5 |
+| [ ]  | `D05 T09 §1`  | Superblock + Block Group Descriptors                                    | none  |     8 |
+| [ ]  | `D05 T09 §2`  | Inode Reader                                                            | none  |     6 |
+| [ ]  | `D05 T09 §3`  | Extent Tree Decoder                                                     | none  |     6 |
+| [ ]  | `D05 T09 §4`  | Directory htree (B+ Tree) + Readdir                                     | none  |     7 |
+| [ ]  | `D05 T09 §5`  | File Read                                                               | none  |     5 |
+| [ ]  | `D05 T09 §6`  | JBD2 Journal Replay                                                     | none  |     8 |
+| [ ]  | `D05 T09 §7`  | File Write                                                              | none  |     4 |
+| [ ]  | `D05 T09 §8`  | Extent Tree Write                                                       | none  |     5 |
+| [ ]  | `D05 T03 §3`  | USB Hot-Plug Volume Arrival                                             | none  |     6 |
+| [ ]  | `D05 T03 §4`  | USB Safe Removal                                                        | none  |     4 |
+| [ ]  | `D05 T03 §5`  | Manual `mount` / `umount` Shell Commands                                | none  |     5 |
+| [ ]  | `D05 T03 §8`  | Volume Control Ioctls                                                   | none  |     8 |
+| [ ]  | `D05 T03 §9`  | Boot-Disk Volume Identity                                               | none  |     3 |
+| [ ]  | `D01 T03 §27` | Storage Findings of the Section 25 Review, Carried to Their Owners      | none  |     4 |
+| [ ]  | `D05 T05 §13` | `GetDiskFreeSpaceEx` / `GetVolumeInformation`                           | none  |     5 |
+| [ ]  | `D05 T09 §9`  | Directory Write                                                         | none  |     5 |
+| [ ]  | `D05 T09 §10` | File Create / Delete / Rename                                           | none  |     7 |
+| [ ]  | `D05 T09 §11` | Extended Attributes                                                     | none  |     6 |
+| [ ]  | `D05 T09 §12` | VFS Registration + Probe + fsck                                         | none  |     9 |
+| [ ]  | `D05 T10 §1`  | Superblock Parse + CRC32C Verify                                        | none  |     6 |
+| [ ]  | `D05 T10 §2`  | B-Tree Node Format                                                      | none  |     6 |
+| [ ]  | `D05 T10 §3`  | Chunk Tree -- Logical→Physical Map                                      | none  |     7 |
+| [ ]  | `D05 T10 §4`  | Tree Search + Walk                                                      | none  |     5 |
+| [ ]  | `D05 T10 §5`  | Root Tree + Subvolume Enumeration                                       | none  |     7 |
+| [ ]  | `D05 T10 §6`  | Inode Reader                                                            | none  |     5 |
+| [ ]  | `D05 T10 §7`  | Extent Data Decoder                                                     | none  |     7 |
+| [ ]  | `D05 T10 §8`  | Directory Reader                                                        | none  |     6 |
+| [ ]  | `D05 T10 §9`  | Symlinks + XAttrs                                                       | none  |     6 |
+| [ ]  | `D05 T10 §10` | VFS Registration + Probe + Read-Only Mount                              | none  |     8 |
+| [ ]  | `D05 T11 §1`  | SCSI MMC Layer -- READ TOC, DISC INFO, TRACK INFO                       | none  |     7 |
+| [ ]  | `D05 T11 §2`  | ISO 9660 Base                                                           | none  |    11 |
+| [ ]  | `D05 T11 §3`  | Rock Ridge Extensions                                                   | none  |     8 |
+| [ ]  | `D05 T11 §4`  | Joliet                                                                  | none  |     7 |
+| [ ]  | `D05 T11 §5`  | UDF                                                                     | none  |    12 |
+| [ ]  | `D05 T11 §6`  | Auto-Probe Priority                                                     | none  |     4 |
+| [ ]  | `D05 T11 §7`  | Disc Label + Metadata                                                   | none  |     7 |
+| [ ]  | `D05 T11 §8`  | Audio CD Raw Reads                                                      | none  |     6 |
+| [ ]  | `D05 T12 §1`  | APFS Container Superblock + Fletcher-64                                 | none  |     7 |
+| [ ]  | `D05 T12 §2`  | APFS Object Map B-Tree                                                  | none  |     7 |
+| [ ]  | `D05 T12 §3`  | APFS Volume Mount                                                       | none  |     6 |
+| [ ]  | `D05 T12 §4`  | APFS Filesystem B-Tree Search + Walk                                    | none  |     5 |
+| [ ]  | `D05 T12 §5`  | APFS Inode Reader                                                       | none  |     6 |
+| [ ]  | `D05 T12 §6`  | APFS File Extent Reader                                                 | none  |     4 |
+| [ ]  | `D05 T12 §7`  | APFS Directory Reader                                                   | none  |     7 |
+| [ ]  | `D05 T12 §8`  | APFS Symlinks + XAttrs                                                  | none  |     5 |
+| [ ]  | `D05 T12 §9`  | HFS+ Volume Header + Journal Replay                                     | none  |     6 |
+| [ ]  | `D05 T12 §10` | HFS+ Catalog B-Tree + Directory Reader                                  | none  |    10 |
+| [ ]  | `D05 T12 §11` | HFS+ File Read + Extents Overflow B-Tree                                | none  |     5 |
+| [ ]  | `D05 T12 §12` | VFS Registration -- `apfs_probe`, `hfsplus_probe`, Read-Only Mount      | none  |    12 |
+| [ ]  | `D05 T13 §1`  | GPT Partition Write                                                     | none  |     8 |
+| [ ]  | `D05 T13 §2`  | MBR Partition Write                                                     | none  |     6 |
+| [ ]  | `D05 T13 §3`  | `diskpart` CLI                                                          | none  |    12 |
+| [ ]  | `D05 T13 §4`  | `chkdsk` CLI + GUI                                                      | none  |     6 |
+| [ ]  | `D05 T13 §5`  | `defrag` CLI + GUI                                                      | none  |     7 |
+| [ ]  | `D05 T13 §6`  | `sfc` CLI + GUI                                                         | none  |     7 |
+| [ ]  | `D05 T13 §7`  | `recover` CLI + GUI                                                     | none  |     7 |
+| [ ]  | `D05 T13 §8`  | Disk Management GUI                                                     | none  |     7 |
+| [ ]  | `D05 T13 §9`  | `diskuse` CLI + GUI                                                     | none  |     6 |
+| [ ]  | `D05 T13 §10` | Snapshot Manager CLI + GUI                                              | none  |     5 |
+| [ ]  | `D05 T14 §4`  | Generic `blkdev_stats_t` + Histogram API                                | none  |    10 |
+| [ ]  | `D05 T14 §1`  | `diskbench` CLI                                                         | none  |     9 |
+| [ ]  | `D05 T14 §3`  | SMART Extended Diagnostics                                              | none  |     9 |
+| [ ]  | `D05 T14 §5`  | Per-Device Latency Histogram + `/sys/ioqueue`                           | none  |     6 |
+| [ ]  | `D05 T14 §2`  | Disk Benchmark GUI                                                      | none  |     7 |
+| [ ]  | `D05 T14 §6`  | VFS Hot-Path Profiler                                                   | none  |     7 |
+| [ ]  | `D05 T14 §7`  | Storage Health Monitor Daemon                                           | none  |     7 |
+| [ ]  | `D05 T01 §3`  | AHCI Native Command Queuing (NCQ)                                       | none  |     8 |
+| [ ]  | `D05 T01 §4`  | AHCI Error Recovery                                                     | none  |     9 |
+| [ ]  | `D05 T01 §5`  | AHCI SMART Read                                                         | none  |     5 |
 
 ### Phase 6 -- Desktop foundation
 

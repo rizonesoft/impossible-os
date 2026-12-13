@@ -25,47 +25,48 @@ The groundwork the relocation already shipped: the memory-map design, the walker
 
 The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves into the top 2 GiB window, so it can grow without colliding with user space.
 
-| Done | Section       | Deliverable                                                                 | Needs | Items |
-| :--: | ------------- | --------------------------------------------------------------------------- | ----- | ----: |
-| [x]  | `D02 T33 §2`  | Direct Map Construction (kernel still low)                                  | none  |    14 |
-| [x]  | `D02 T33 §3`  | Linker VMA/LMA Split + Higher-Half Jump                                     | none  |    42 |
-| [x]  | `D02 T33 §4`  | Descriptor Tables + Per-CPU at High Addresses + AP Path                     | none  |    42 |
-| [x]  | `D02 T33 §21` | Review follow-up: Descriptor Tables + Per-CPU at High Addresses + AP Path   | none  |     9 |
-| [x]  | `D02 T08 §22` | Every Processor Starts                                                      | none  |    33 |
-| [x]  | `D02 T08 §24` | Review follow-up: Every Processor Starts                                    | none  |     4 |
-| [x]  | `D02 T33 §23` | Private Process Memory and Its NT Calls                                     | none  |    13 |
-| [x]  | `D02 T33 §5`  | Bootloader / `boot_info` / Framebuffer High Handoff                         | none  |    62 |
-| [x]  | `D02 T33 §22` | Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff       | none  |    61 |
-| [x]  | `D02 T33 §24` | Review follow-up 2: Bootloader / `boot_info` / Framebuffer High Handoff     | none  |     7 |
-| [x]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                      | none  |    89 |
-| [x]  | `D02 T33 §25` | Review follow-up: Per-Process PML4: Kernel High Shared, User Low Private    | none  |    41 |
-| [x]  | `D02 T33 §27` | Review follow-up 2: Per-Process PML4: Kernel High Shared, User Low Private  | none  |    18 |
-| [x]  | `D02 T12 §34` | Per-service SSDT argument counts                                            | none  |    59 |
-| [x]  | `D02 T12 §35` | Review follow-up: Native signatures of the file services                    | none  |    51 |
-| [x]  | `D02 T12 §43` | Review follow-up 2: Native signatures of the file services                  | none  |   107 |
-| [/]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                  | none  |    20 |
-| [ ]  | `D02 T12 §45` | FAT32 chain trust: one repair rule and checked successors                   | none  |     4 |
-| [ ]  | `D02 T12 §46` | FAT32 write-path performance: growth, gaps and first clusters               | none  |    11 |
-| [ ]  | `D05 T04 §19` | Create options: share access, file attributes and the create race           | none  |     6 |
-| [ ]  | `D05 T04 §20` | Byte-range locks the Windows way                                            | none  |     3 |
-| [ ]  | `D02 T12 §41` | Review follow-up: Native signatures of thread and process creation          | none  |     3 |
-| [ ]  | `D02 T12 §42` | Review follow-up: Handle widths and the remaining native signatures         | none  |     4 |
-| [ ]  | `D02 T12 §36` | Review follow-up: NT service options accepted and ignored                   | none  |     5 |
-| [ ]  | `D02 T12 §37` | Review follow-up: Thread lifetime                                           | none  |     4 |
-| [ ]  | `D02 T12 §38` | Review follow-up: ALPC waits and timer expiry                               | none  |     4 |
-| [ ]  | `D02 T12 §39` | Review follow-up: Costs of a native call and ring-3 checks                  | none  |     7 |
-| [ ]  | `D02 T12 §40` | Review follow-up: Costs of a registry query                                 | none  |     5 |
-| [ ]  | `D02 T12 §3`  | INT 0x2E Compatibility Path                                                 | none  |     7 |
-| [ ]  | `D02 T12 §6`  | NtCreateFile / NtOpenFile / NtClose / NtReadFile / NtWriteFile              | none  |    16 |
-| [ ]  | `D02 T05 §1`  | OBJECT_HEADER and OBJECT_TYPE Infrastructure                                | none  |     8 |
-| [ ]  | `D02 T05 §3`  | Per-Process Handle Table                                                    | none  |    15 |
-| [ ]  | `D02 T15 §4`  | ACCESS_TOKEN Object                                                         | none  |    18 |
-| [ ]  | `D02 T05 §9`  | NtClose / NtDuplicateObject / NtQueryObject                                 | none  |     8 |
-| [ ]  | `D02 T12 §14` | Registry Syscalls (Core CRUD)                                               | none  |    13 |
-| [ ]  | `D02 T14 §14` | Registry SMP Synchronization                                                | none  |    18 |
-| [ ]  | `D02 T33 §20` | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump                   | none  |     3 |
-| [ ]  | `D02 T33 §7`  | Retire the `0x800000` USER_BASE Ceiling + BSS Guard                         | none  |    37 |
-| [ ]  | `D02 T33 §19` | Page-Table Entries and CR3 as Distinct Types -- a Raw Cast Fails to Compile | none  |     6 |
+| Done | Section       | Deliverable                                                                     | Needs | Items |
+| :--: | ------------- | ------------------------------------------------------------------------------- | ----- | ----: |
+| [x]  | `D02 T33 §2`  | Direct Map Construction (kernel still low)                                      | none  |    14 |
+| [x]  | `D02 T33 §3`  | Linker VMA/LMA Split + Higher-Half Jump                                         | none  |    42 |
+| [x]  | `D02 T33 §4`  | Descriptor Tables + Per-CPU at High Addresses + AP Path                         | none  |    42 |
+| [x]  | `D02 T33 §21` | Review follow-up: Descriptor Tables + Per-CPU at High Addresses + AP Path       | none  |     9 |
+| [x]  | `D02 T08 §22` | Every Processor Starts                                                          | none  |    33 |
+| [x]  | `D02 T08 §24` | Review follow-up: Every Processor Starts                                        | none  |     4 |
+| [x]  | `D02 T33 §23` | Private Process Memory and Its NT Calls                                         | none  |    13 |
+| [x]  | `D02 T33 §5`  | Bootloader / `boot_info` / Framebuffer High Handoff                             | none  |    62 |
+| [x]  | `D02 T33 §22` | Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff           | none  |    61 |
+| [x]  | `D02 T33 §24` | Review follow-up 2: Bootloader / `boot_info` / Framebuffer High Handoff         | none  |     7 |
+| [x]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                          | none  |    89 |
+| [x]  | `D02 T33 §25` | Review follow-up: Per-Process PML4: Kernel High Shared, User Low Private        | none  |    41 |
+| [x]  | `D02 T33 §27` | Review follow-up 2: Per-Process PML4: Kernel High Shared, User Low Private      | none  |    18 |
+| [x]  | `D02 T12 §34` | Per-service SSDT argument counts                                                | none  |    59 |
+| [x]  | `D02 T12 §35` | Review follow-up: Native signatures of the file services                        | none  |    51 |
+| [x]  | `D02 T12 §43` | Review follow-up 2: Native signatures of the file services                      | none  |   107 |
+| [ ]  | `D05 T04 §17` | FAT32 Volume-Lock Hold Time -- No Blocking Disk I/O Under the `cli` `vol->lock` | none  |     7 |
+| [/]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                      | none  |    20 |
+| [ ]  | `D02 T12 §45` | FAT32 chain trust: one repair rule and checked successors                       | none  |     4 |
+| [ ]  | `D02 T12 §46` | FAT32 write-path performance: growth, gaps and first clusters                   | none  |    11 |
+| [ ]  | `D05 T04 §19` | Create options: share access, file attributes and the create race               | none  |     6 |
+| [ ]  | `D05 T04 §20` | Byte-range locks the Windows way                                                | none  |     3 |
+| [ ]  | `D02 T12 §41` | Review follow-up: Native signatures of thread and process creation              | none  |     3 |
+| [ ]  | `D02 T12 §42` | Review follow-up: Handle widths and the remaining native signatures             | none  |     4 |
+| [ ]  | `D02 T12 §36` | Review follow-up: NT service options accepted and ignored                       | none  |     5 |
+| [ ]  | `D02 T12 §37` | Review follow-up: Thread lifetime                                               | none  |     4 |
+| [ ]  | `D02 T12 §38` | Review follow-up: ALPC waits and timer expiry                                   | none  |     4 |
+| [ ]  | `D02 T12 §39` | Review follow-up: Costs of a native call and ring-3 checks                      | none  |     7 |
+| [ ]  | `D02 T12 §40` | Review follow-up: Costs of a registry query                                     | none  |     5 |
+| [ ]  | `D02 T12 §3`  | INT 0x2E Compatibility Path                                                     | none  |     7 |
+| [ ]  | `D02 T12 §6`  | NtCreateFile / NtOpenFile / NtClose / NtReadFile / NtWriteFile                  | none  |    16 |
+| [ ]  | `D02 T05 §1`  | OBJECT_HEADER and OBJECT_TYPE Infrastructure                                    | none  |     8 |
+| [ ]  | `D02 T05 §3`  | Per-Process Handle Table                                                        | none  |    15 |
+| [ ]  | `D02 T15 §4`  | ACCESS_TOKEN Object                                                             | none  |    18 |
+| [ ]  | `D02 T05 §9`  | NtClose / NtDuplicateObject / NtQueryObject                                     | none  |     8 |
+| [ ]  | `D02 T12 §14` | Registry Syscalls (Core CRUD)                                                   | none  |    13 |
+| [ ]  | `D02 T14 §14` | Registry SMP Synchronization                                                    | none  |    18 |
+| [ ]  | `D02 T33 §20` | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump                       | none  |     3 |
+| [ ]  | `D02 T33 §7`  | Retire the `0x800000` USER_BASE Ceiling + BSS Guard                             | none  |    37 |
+| [ ]  | `D02 T33 §19` | Page-Table Entries and CR3 as Distinct Types -- a Raw Cast Fails to Compile     | none  |     6 |
 
 ## 2. The parked lane work lands
 
@@ -222,4 +223,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                      | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                        | none  |    13 |
 
-<!-- track: end sha256=26382e39056a500259d46fef1aac5d6586fe77174dfa88ede7f9f0bad926a725 -->
+<!-- track: end sha256=6bb4b6a273c510b8fd510c19d177ab8c457db615438bc55946fec34e5951b8a7 -->
