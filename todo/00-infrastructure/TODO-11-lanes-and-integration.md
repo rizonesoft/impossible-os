@@ -2454,9 +2454,9 @@ On 2026-12-13 three Codex sessions stopped on their own and sat idle: Impossible
   - A lane writer (`IMPOSSIBLE_OS_LANE`, not main) is held while it holds a claimed or assigned section, never while a stop of its lane is pending or recorded
   - A standalone Codex writer (`IMPOSSIBLE_OS_CODEX_WRITER`, set by its launcher) is held while its checkout has uncommitted work or commits origin lacks
   - An operator's session carries neither and is never held, a reviewer `codex-dispatch.sh` marks is never held, and damaged or unreadable state holds nothing
-- [x] Codex approves the hook before a Codex lane starts: `scripts/codex-hook-trust.py` (from Impossible Brand, reviewed here) trusts the worktree and records the hook's hash through `codex app-server`
-  - `lane.sh start` runs it once, on its own 25 s clock before the lifecycle's, killing its process group at the bound; a failure is printed, never a refused start
-  - `scripts/codex-lane/codex-lane.sh` (lane 5's standalone launcher until section 45 retires it) runs it too and marks its writer; another session approves with `python3 scripts/codex-hook-trust.py --root <checkout>`
+- [x] Codex approves the hook once per checkout, an approval it keeps: `python3 scripts/codex-hook-trust.py --root <checkout>` (from Impossible Brand, reviewed here)
+  - It approves only the canonical bridge command the checkout's own hooks file registers, and ends its app-server's whole process group on every exit
+  - Run once per Codex checkout before its first start; an automatic approval inside the start was tried and removed after two review rounds kept finding timing faults in it
 - [x] Every Codex writer runs as a lane, so `lanes.py`'s heartbeat restarts a dead writer and nudges an idle one (`_codex_idle_secs`, already in place)
   - Lane 14 did in section 40; until section 45 moves lane 5's Codex session in, the writer hold (`IMPOSSIBLE_OS_CODEX_WRITER`) holds it; section 45 moves it in (-> XREF section 45, item "lane 5's engine is one line of the map")
 - [x] A Codex session's goal survives a restart: a Codex lane always starts fresh from `docs/infrastructure/lane-prompts/worker.md`, which opens with the operating mandate, so the goal is that prompt; verify and keep it

@@ -31,7 +31,9 @@ import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-HOOK_MARK = ("agy-hook-bridge.py", "codex-stop")
+# The one command the hook may run: the bridge's Codex stop from the checkout's own top level. Only a project Stop
+# hook running exactly this is approved, whatever else a hooks file holds (Astra, round 2, 2026-12-13).
+CANONICAL = 'python3 "$(git rev-parse --show-toplevel)/scripts/agy-hook-bridge.py" codex-stop'
 TIMEOUT = float(os.environ.get("CODEX_HOOK_TRUST_TIMEOUT") or 30.0)
 # The whole approval's budget: every answer waits at most what is left of it, so the helper ends on its own before a
 # caller's bound (lanes.py gives it 25 s) and never needs killing mid-write.
@@ -60,12 +62,13 @@ def _server_command() -> list[str]:
 
 
 class AppServer:
-    """`codex app-server` over stdio: one JSON-RPC object a line. It stays in this helper's process group, so a caller
-    that kills the group on a timeout (lanes.py, `timeout` in codex-lane.sh) ends it too; close() ends it otherwise."""
+    """`codex app-server` over stdio: one JSON-RPC object a line, in a process group of its own that close() ends
+    whole, children included, on every exit: an answer, a refusal, a timeout, an interruption (main() turns SIGTERM,
+    SIGINT and SIGHUP into an exit that runs it)."""
 
     def __init__(self, command: list[str], cwd: Path):
         self.proc = subprocess.Popen(command, cwd=str(cwd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
+                                     stderr=subprocess.DEVNULL, text=True, encoding="utf-8", start_new_session=True)
         self.replies: queue.Queue = queue.Queue()
         threading.Thread(target=self._read, daemon=True).start()
         self.next_id = 0
@@ -105,10 +108,10 @@ class AppServer:
         self.proc.stdin.flush()
 
     def close(self) -> None:
-        """End the server. It shares this helper's process group, so the group is not killed from here."""
+        """End the server's whole process group, whether or not its first process is still running."""
         try:
-            self.proc.send_signal(signal.SIGKILL)
-        except ProcessLookupError:  # it has ended already
+            os.killpg(self.proc.pid, signal.SIGKILL)
+        except ProcessLookupError:  # every process in the group has ended already
             pass
         for pipe in (self.proc.stdin, self.proc.stdout):
             if pipe is not None:
@@ -140,28 +143,27 @@ def _same_file(a: str, b: Path) -> bool:
         return False
 
 
-def registered_commands(root: Path) -> set[str]:
-    """The Stop commands the checkout's own `.codex/hooks.json` registers that run `agy-hook-bridge.py codex-stop`."""
+def registered(root: Path) -> bool:
+    """Whether the checkout's own `.codex/hooks.json` registers the canonical command as a Stop hook."""
     try:
         data = json.loads((root / ".codex" / "hooks.json").read_text(encoding="utf-8"))
-        groups = data["hooks"]["Stop"]
-        return {h["command"] for g in groups for h in g["hooks"]
-                if isinstance(h.get("command"), str) and all(mark in h["command"] for mark in HOOK_MARK)}
-    except (OSError, ValueError, KeyError, TypeError):
-        return set()
+        return any(h.get("command") == CANONICAL for g in data["hooks"]["Stop"] for h in g["hooks"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
 
 
 def stop_hooks(listing: dict, root: Path) -> list[dict]:
     """This checkout's Codex Stop hooks among a `hooks/list` answer: project Stop hooks from its own
-    `.codex/hooks.json` whose command is exactly one that file registers to run `agy-hook-bridge.py codex-stop`."""
+    `.codex/hooks.json` whose command is exactly CANONICAL, which that file must register too."""
     hook_file = root / ".codex" / "hooks.json"
-    wanted = registered_commands(root)
+    if not registered(root):
+        return []
     found = []
     for entry in listing.get("data", []):
         for hook in entry.get("hooks", []):
             if (hook.get("source") == "project" and hook.get("eventName") == "stop"
                     and _same_file(str(hook.get("sourcePath", "")), hook_file)
-                    and str(hook.get("command", "")) in wanted):
+                    and hook.get("command") == CANONICAL):
                 found.append(hook)
     return found
 
@@ -209,7 +211,13 @@ def trust(root: Path = ROOT, check: bool = False) -> list[dict]:
     return results
 
 
+def _exit_on_signal(signum, frame):  # noqa: ARG001  (the signal handler's signature)
+    raise SystemExit(128 + signum)          # unwinds through every close() in a finally
+
+
 def main(argv: list[str]) -> int:
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, _exit_on_signal)
     args = list(argv)
     root = ROOT
     if "--root" in args:

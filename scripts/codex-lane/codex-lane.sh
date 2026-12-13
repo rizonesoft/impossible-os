@@ -48,11 +48,9 @@ case "$CMD" in
     if [ "$up" -ne 0 ]; then
       worktree || exit 1
       [ -f "$WT/$BRIEF" ] || { echo "no brief for lane $N in its worktree: $BRIEF" >&2; exit 2; }
-      # The Codex Stop hook (.codex/hooks.json) holds this writer while its checkout has work left, once Codex has
-      # approved it (lanes section 47). Only a new session approves, bounded: timeout ends the helper and the
-      # app-server in its process group. An approval that fails is said, never a refused start.
-      timeout -k 5 25 python3 "$ROOT/scripts/codex-hook-trust.py" --root "$WT" \
-        || echo "WARN: the Codex Stop hook is not approved for $WT; this lane can stop with work left" >&2
+      # The Codex Stop hook (.codex/hooks.json) holds this writer while its checkout has work left once Codex has
+      # approved it, a one-time step per checkout Codex keeps (lanes section 47):
+      #   python3 scripts/codex-hook-trust.py --root <worktree>
     fi
     {
       # One writer per lane number: lane.sh session-start makes the session under lane N's lifecycle lock, only when

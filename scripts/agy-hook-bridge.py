@@ -1244,6 +1244,24 @@ def _git_lines(cwd: str, *args: str) -> list[str] | None:
     return r.stdout.splitlines() if r.returncode == 0 else None
 
 
+def _primary_lanes():
+    """The lane library of the primary checkout, loaded from its own file: its LIFE_ROOT names the stop journal and
+    the bus owner, so a writer in a linked worktree reads the primary repository's state, never its worktree's
+    (Astra, round 2, 2026-12-13). The launcher passes IMPOSSIBLE_OS_PRIMARY_ROOT to every lane writer."""
+    import importlib.util  # noqa: PLC0415
+    root = Path(os.environ.get("IMPOSSIBLE_OS_PRIMARY_ROOT") or "")
+    if not root.is_absolute() or not (root / "scripts" / "lanes.py").is_file():
+        raise RuntimeError("IMPOSSIBLE_OS_PRIMARY_ROOT does not name the primary checkout")
+    name = "impossible_os_primary_lanes"
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, root / "scripts" / "lanes.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def _writer_hold_reason(cwd: str) -> str | None:
     """Why an unattended writer may not stop yet, from the work it still holds (lanes section 47), or None.
 
@@ -1257,8 +1275,7 @@ def _writer_hold_reason(cwd: str) -> str | None:
     lane = os.environ.get("IMPOSSIBLE_OS_LANE", "")
     if lane and lane != "main":
         try:
-            sys.path.insert(0, str(SCRIPT_REPO / "scripts"))
-            import lanes  # noqa: PLC0415  (the lane library beside this script)
+            lanes = _primary_lanes()
             if lanes.stop_pending(lane):
                 return None
             held = lanes.actionable_claims(lane)

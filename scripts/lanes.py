@@ -564,17 +564,22 @@ ACTIONABLE_CLAIM_STATES = ("claimed", "assigned")
 
 def actionable_claims(lane: str) -> list[str] | None:
     """The sections LANE holds and can still work on (state claimed or assigned), as `<todo> section <N>`; None when
-    the bus cannot be trusted to let the worker release or hand them off: claims.json or the bus owner file
-    (repo.json) unreadable or damaged. Lanes section 47: a lane is held from stopping by these only, and never on
+    the bus cannot be trusted to let the worker release or hand them off: claims.json unreadable or damaged, or the
+    bus owner file (repo.json) unreadable or bound to another repository than this one. Lanes section 47: a lane is held from stopping by these only, and never on
     damaged state, since a hold it cannot clear would trap it (Astra, round 1, 2026-12-13)."""
     try:
         data = json.loads(_read_record(bus_dir() / "claims.json", max_bytes=CLAIMS_MAX))
         owner = bus_dir() / "repo.json"
-        if owner.exists() and not isinstance(json.loads(_read_record(owner)), dict):
-            return None
+        if owner.exists():
+            # The bus refuses a release or handoff from any repository but the one it is bound to
+            # (lane_bus._assert_repo_bus_owner): a hold the worker could not clear is never applied.
+            bound = json.loads(_read_record(owner))
+            mine = str(_rev_path(LIFE_ROOT, "--path-format=absolute", "--git-common-dir").resolve())
+            if not (isinstance(bound, dict) and str(bound.get("common_dir") or "").strip() == mine):
+                return None
     except FileNotFoundError:
         return []
-    except (OSError, ValueError, TypeError, RecursionError):
+    except (OSError, ValueError, TypeError, RecursionError, LaneError):
         return None
     claims = data.get("claims") if isinstance(data, dict) else None
     if not isinstance(claims, dict):
@@ -4118,42 +4123,6 @@ def _primary_only() -> None:
                         f"({os.path.dirname(common)})", 2)
 
 
-CODEX_HOOK_APPROVAL_SECS = 25.0
-
-
-def _approve_codex_hook(lane: str) -> None:
-    """Approve a Codex lane's Stop hook (`.codex/hooks.json`) once, before its start's lifecycle work begins and on
-    its own clock: Codex silently skips an unapproved project hook (lanes section 47). Codex keeps the approval, so a
-    heartbeat recovery never repeats it. The helper and the app-server it starts share one process group, killed
-    whole when the bound passes. A failure is printed, never a refused start."""
-    try:
-        lane_map = working_map(LIFE_ROOT)
-        if str(_lane_cfg(lane_map, lane).get("engine")) != "codex":
-            return
-        wt = _worktree(lane_map, lane)
-    except Exception:  # noqa: BLE001  fail-direction: a map that cannot be read is the start's to refuse, not this
-        return
-    why = ""
-    if not (wt / ".codex" / "hooks.json").is_file():
-        why = f"{wt}/.codex/hooks.json does not exist yet"
-    else:
-        proc = subprocess.Popen([sys.executable, str(LIFE_ROOT / "scripts/codex-hook-trust.py"), "--root", str(wt)],
-                                cwd=str(wt), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                start_new_session=True)  # LIFECYCLE-WAIVER: waited on here; at the bound its whole group is ended
-        try:
-            out, _ = proc.communicate(timeout=CODEX_HOOK_APPROVAL_SECS)
-            if proc.returncode != 0:
-                why = (out.strip().splitlines() or [f"exit {proc.returncode}"])[-1]
-        except subprocess.TimeoutExpired:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGKILL)
-            proc.communicate()
-            why = f"the approval did not finish within {CODEX_HOOK_APPROVAL_SECS:.0f} s"
-    if why:
-        print(f"WARN: {lane}'s Codex Stop hook is not approved ({why}); approve it with python3 "
-              f"scripts/codex-hook-trust.py --root {wt}", file=sys.stderr)
-
-
 def lane_main(argv: list[str]) -> int:
     """`lanes.py lane <command>`: what scripts/lane.sh runs."""
     cmd, rest = (argv[0] if argv else "status"), argv[1:]
@@ -4167,9 +4136,6 @@ def lane_main(argv: list[str]) -> int:
                 raise LifeError("usage: lane.sh start <orchestrator|lane-1..lane-8|lane-11..lane-14|all> [--fresh]", 2)
             mode = "fresh" if "--fresh" in rest[1:] else "resume"
             lane = _canon_lane(rest[0], True)
-            for one in CORE_LANES if lane == "all" else (lane,):
-                _approve_codex_hook(one)
-            _set_deadline(_command_secs(cmd))       # the approval runs on its own clock, never the lifecycle's
             began = _stop_gen()                      # one read for every target (the single-transaction lane lifecycle)
             for one in CORE_LANES if lane == "all" else (lane,):   # a helper or temporary lane starts only by name
                 life_start(one, mode, began)

@@ -1397,6 +1397,7 @@ def test_a_lane_writer_is_held_while_it_holds_a_claim_and_never_while_it_is_stop
     # work it can still do; a lane with a stop pending or recorded, damaged state and an operator are never held.
     bridge_mod = _bridge_module()
     import lanes
+    monkeypatch.setattr(bridge_mod, "_primary_lanes", lambda: lanes)
     monkeypatch.setenv("IMPOSSIBLE_OS_LANE", "lane-9")
     monkeypatch.delenv("IMPOSSIBLE_OS_CODEX_WRITER", raising=False)
     monkeypatch.setattr(lanes, "actionable_claims", lambda lane: ["todo/a.md section 3"] if lane == "lane-9" else [])
@@ -1454,9 +1455,13 @@ def test_only_a_claim_the_lane_can_still_work_on_holds_it(tmp_path, monkeypatch)
     }}
     (tmp_path / "claims.json").write_text(json.dumps(claims))
     assert lanes.actionable_claims("lane-9") == ["todo/a.md section 3", "todo/e.md section 5"]
-    (tmp_path / "repo.json").write_text("{torn")
-    assert lanes.actionable_claims("lane-9") is None
-    (tmp_path / "repo.json").write_text("{}")
+    mine = str(lanes._rev_path(lanes.LIFE_ROOT, "--path-format=absolute", "--git-common-dir").resolve())
+    (tmp_path / "repo.json").write_text(json.dumps({"common_dir": mine}))
+    assert lanes.actionable_claims("lane-9") == ["todo/a.md section 3", "todo/e.md section 5"]
+    for owner in ("{torn", "{}", json.dumps({"common_dir": ""}), json.dumps({"common_dir": "/elsewhere/.git"})):
+        (tmp_path / "repo.json").write_text(owner)          # the bus would refuse this worker's release
+        assert lanes.actionable_claims("lane-9") is None, owner
+    (tmp_path / "repo.json").write_text(json.dumps({"common_dir": mine}))
     (tmp_path / "claims.json").write_text("{torn")
     assert lanes.actionable_claims("lane-9") is None
     (tmp_path / "claims.json").unlink()
@@ -1492,3 +1497,19 @@ def test_an_operator_codex_session_beside_an_armed_run_is_never_held(tmp_path):
                               input=json.dumps({"session_id": CONV_ID, "cwd": str(root)}), cwd=str(root),
                               env={**env, **extra}, capture_output=True, text=True, timeout=60)
         assert proc.returncode == 0 and json.loads(proc.stdout) == {}, (extra, proc.stdout, proc.stderr)
+
+
+def test_a_linked_writer_reads_the_primary_checkouts_lane_library(tmp_path, monkeypatch):
+    # IMPOSSIBLE_OS_PRIMARY_ROOT names the primary checkout; its lanes.py (and so its stop journal and bus owner) is
+    # the one loaded, never the linked worktree's copy; a missing or wrong root holds nothing.
+    bridge_mod = _bridge_module()
+    monkeypatch.setitem(sys.modules, "impossible_os_primary_lanes", None)
+    sys.modules.pop("impossible_os_primary_lanes")
+    monkeypatch.setenv("IMPOSSIBLE_OS_PRIMARY_ROOT", str(REPO))
+    lanes_mod = bridge_mod._primary_lanes()
+    assert pathlib.Path(lanes_mod.__file__).resolve() == (REPO / "scripts" / "lanes.py").resolve()
+    assert lanes_mod.LIFE_ROOT.resolve() == REPO.resolve()
+    sys.modules.pop("impossible_os_primary_lanes")
+    monkeypatch.setenv("IMPOSSIBLE_OS_PRIMARY_ROOT", str(tmp_path))
+    monkeypatch.setenv("IMPOSSIBLE_OS_LANE", "lane-9")
+    assert bridge_mod._writer_hold_reason(str(tmp_path)) is None

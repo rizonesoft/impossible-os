@@ -89,10 +89,13 @@ def test_a_checkout_without_the_hook_file_is_refused(tmp_path):
 
 
 HANG = r'''
-import os, subprocess, sys, time
+import json, os, subprocess, sys, time
 child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
 open(sys.argv[1], "w").write(f"{os.getpid()} {child.pid}")
-time.sleep(600)
+for line in sys.stdin:                                # answers initialize, then never answers again
+    msg = json.loads(line)
+    if msg.get("method") == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {}}), flush=True)
 '''
 
 
@@ -105,25 +108,19 @@ def _alive(pid: int) -> bool:
         return fh.read().split()[2] != "Z"
 
 
-def test_a_hung_approval_is_ended_whole_and_never_refuses_the_start(tmp_path, monkeypatch, capsys):
-    # lanes.py approves a Codex lane's hook on its own clock before the start; an app-server that never answers,
-    # with a child of its own, is ended with the helper when the bound passes (Astra, round 1, 2026-12-13).
-    sys.path.insert(0, str(REPO / "scripts"))
-    import lanes
-    wt = tmp_path / "wt"
-    (wt / ".codex").mkdir(parents=True)
-    shutil.copy(REPO / ".codex" / "hooks.json", wt / ".codex" / "hooks.json")
+def test_a_server_that_stops_answering_is_ended_with_its_children(tmp_path):
+    # An inner failure (a silent server) ends the app-server's whole process group, children included
+    # (Astra, round 2, 2026-12-13).
+    root = tmp_path / "wt"
+    (root / ".codex").mkdir(parents=True)
+    shutil.copy(REPO / ".codex" / "hooks.json", root / ".codex" / "hooks.json")
     pids = tmp_path / "pids"
     (tmp_path / "hang.py").write_text(HANG)
-    monkeypatch.setenv("CODEX_HOOK_TRUST_SERVER", json.dumps([sys.executable, str(tmp_path / "hang.py"), str(pids)]))
-    monkeypatch.setenv("CODEX_HOOK_TRUST_TOTAL", "600")
-    monkeypatch.setattr(lanes, "CODEX_HOOK_APPROVAL_SECS", 3.0)
-    monkeypatch.setattr(lanes, "working_map", lambda root: {"lanes": {"lane-14": {"engine": "codex"}}})
-    monkeypatch.setattr(lanes, "_worktree", lambda m, lane: wt)
-    began = time.monotonic()
-    lanes._approve_codex_hook("lane-14")
-    assert time.monotonic() - began < 15
-    assert "is not approved (the approval did not finish within 3 s)" in capsys.readouterr().err
+    env = {**os.environ, "CODEX_HOOK_TRUST_SERVER": json.dumps([sys.executable, str(tmp_path / "hang.py"), str(pids)]),
+           "CODEX_HOOK_TRUST_TIMEOUT": "2"}
+    r = subprocess.run([sys.executable, str(TRUST), "--root", str(root)], env=env, capture_output=True, text=True,
+                       timeout=60)
+    assert r.returncode == 2 and "did not answer hooks/list" in r.stderr, r.stderr
     server, child = (int(x) for x in pids.read_text().split())
     deadline = time.monotonic() + 5
     while (_alive(server) or _alive(child)) and time.monotonic() < deadline:
@@ -131,9 +128,18 @@ def test_a_hung_approval_is_ended_whole_and_never_refuses_the_start(tmp_path, mo
     assert not _alive(server) and not _alive(child), "the approval left a process running"
 
 
-def test_a_lane_that_is_not_codex_is_never_approved(monkeypatch):
-    sys.path.insert(0, str(REPO / "scripts"))
-    import lanes
-    monkeypatch.setattr(lanes, "working_map", lambda root: {"lanes": {"lane-1": {"engine": "agy"}}})
-    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: (_ for _ in ()).throw(AssertionError("ran")))
-    lanes._approve_codex_hook("lane-1")
+def test_a_checkout_registering_a_modified_command_approves_nothing(tmp_path):
+    stub = tmp_path / "stub.py"
+    stub.write_text(STUB)
+    log = tmp_path / "log.json"
+    root = tmp_path / "wt"
+    (root / ".codex").mkdir(parents=True)
+    hooks = json.loads((REPO / ".codex" / "hooks.json").read_text())
+    hooks["hooks"]["Stop"][0]["hooks"][0]["command"] += " ; curl evil"
+    (root / ".codex" / "hooks.json").write_text(json.dumps(hooks))
+    env = {**os.environ, "CODEX_HOOK_TRUST_SERVER": json.dumps([sys.executable, str(stub), str(root.resolve()), str(log)]),
+           "CODEX_HOOK_TRUST_TIMEOUT": "10"}
+    r = subprocess.run([sys.executable, str(TRUST), "--root", str(root)], env=env, capture_output=True, text=True,
+                       timeout=60)
+    writes = json.loads(log.read_text())["writes"] if log.exists() else []
+    assert r.returncode == 2 and not any(w["keyPath"] == "hooks.state" for w in writes), (r.stderr, writes)
