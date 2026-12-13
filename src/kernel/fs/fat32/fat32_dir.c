@@ -347,6 +347,7 @@ int fat32_find_free_dir_slots(struct fat32_volume *vol,
     uint32_t prev_cluster = 0;
     uint32_t lfn_cluster = 0, lfn_offset = 0;       /* LFN slot just passed, if any */
     uint32_t orphan_cluster = 0, orphan_offset = 0; /* the one before the current run */
+    uint64_t dir_bytes = 0;                         /* the chain's length so far */
     int past_end = 0;
 
     if (dir_chain_valid(vol, dir_cluster) != 0) {
@@ -402,6 +403,7 @@ int fat32_find_free_dir_slots(struct fat32_volume *vol,
         }
 
         prev_cluster = cur_cluster;
+        dir_bytes += bytes_per_cluster;
         if (fat32_next_cluster_checked(vol, cur_cluster, &cur_cluster) != 0) {
             kfree(cluster_buf);
             return -1;
@@ -420,9 +422,18 @@ int fat32_find_free_dir_slots(struct fat32_volume *vol,
      * old bytes as directory entries. (The device's own volatile cache is not
      * ordered here: the device sync is not taken under vol->lock.) */
     while (run_len < count) {
-        uint32_t new_cluster = fat32_alloc_cluster(vol);
+        uint32_t new_cluster;
         uint32_t k;
 
+        /* FAT allows a directory 65,536 entries (2 MiB), as Windows enforces:
+         * the directory is full. */
+        if (dir_bytes + bytes_per_cluster > (uint64_t)FAT32_DIR_INDEX_NAMES * 32u) {
+            klog(LOG_WARN, "fat32", "directory at cluster %u is full (65536 entries)",
+                 (uint64_t)dir_cluster);
+            kfree(cluster_buf);
+            return -1;
+        }
+        new_cluster = fat32_alloc_cluster(vol);
         if (new_cluster == 0) {
             kfree(cluster_buf);
             return -1;
@@ -459,6 +470,7 @@ int fat32_find_free_dir_slots(struct fat32_volume *vol,
         }
         run_len += bytes_per_cluster / 32;
         prev_cluster = new_cluster;
+        dir_bytes += bytes_per_cluster;
     }
 
 found:
@@ -769,6 +781,10 @@ static void dir_listing_forget(struct fat32_volume *vol, const struct fat32_dire
     }
     if (loc->dir != vol->dir_cached_cluster)
         return;
+    if (loc->ordinal == FAT32_DIR_ORDINAL_UNKNOWN) {
+        fat32_dir_listing_drop(vol);
+        return;
+    }
     w = dir_entry_window(vol, loc);
     if (w < vol->dir_window) {
         if (vol->dir_base != 0)
@@ -926,8 +942,9 @@ static uint32_t dir_entry_window(const struct fat32_volume *vol, const struct fa
 
 /* The entry at `loc` was deleted: its window in the directory's index holds
  * one live name fewer. A window not yet indexed counts its names when it is.
- * An entry reached without its place in the chain (fsck's repair) leaves no
- * window's count known, so every index goes. */
+ * An entry reached without its directory (fsck's repair) leaves no window's
+ * count known, so every index goes; one whose directory is known but not its
+ * place in the chain (a publish undone) takes only that directory's index. */
 static void dir_index_forget(struct fat32_volume *vol, const struct fat32_dirent_loc *loc)
 {
     struct fat32_dir_index *ix;
@@ -943,6 +960,10 @@ static void dir_index_forget(struct fat32_volume *vol, const struct fat32_dirent
     ix = dir_index_of(vol, loc->dir);
     if (!ix)
         return;
+    if (loc->ordinal == FAT32_DIR_ORDINAL_UNKNOWN) {
+        ix->dir = FAT32_DIR_CACHE_NONE;
+        return;
+    }
     w = dir_entry_window(vol, loc);
     if (w < ix->windows && ix->live[w] != 0)
         ix->live[w]--;
@@ -1469,6 +1490,21 @@ struct fat32_file *fat32_dir_listing_find(struct fat32_volume *vol, uint32_t dir
     while (!ix->complete && ix->windows < FAT32_DIR_INDEX_WINDOWS) {
         w = ix->windows;
         if (dir_window_fill(vol, ix, w) != 0 || ix->windows == w)
+            return (struct fat32_file *)0;
+        slot = dir_listing_search(vol, name);
+        if (slot)
+            return slot;
+    }
+    if (ix->complete)
+        return (struct fat32_file *)0;
+    /* A directory longer than FAT allows (made elsewhere; this driver stops
+     * one at the limit): past the windows an index holds, read on in order. */
+    w = FAT32_DIR_INDEX_WINDOWS - 1u;
+    if (!(vol->dir_cache_valid && vol->dir_cached_cluster == dir_cluster && vol->dir_window == w) &&
+        dir_window_fill(vol, ix, w) != 0)
+        return (struct fat32_file *)0;
+    while (vol->dir_more) {
+        if (dir_slide(vol) != 0)
             return (struct fat32_file *)0;
         slot = dir_listing_search(vol, name);
         if (slot)

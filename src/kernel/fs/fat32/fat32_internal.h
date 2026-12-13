@@ -484,9 +484,10 @@ struct fat32_dirent_loc {
      * entry was reached another way. A delete uses them to keep the
      * directory's name index exact. */
     uint32_t dir;
-    uint32_t ordinal;
+    uint32_t ordinal;      /* FAT32_DIR_ORDINAL_UNKNOWN: the directory is known, the place not */
     struct fat32_dir_entry de;
 };
+#define FAT32_DIR_ORDINAL_UNKNOWN 0xFFFFFFFFu
 
 /* Resolve a name in one directory: the long name of a run validated against its
  * short entry, an entry's own 8.3 name, or as a last resort a long-named file's

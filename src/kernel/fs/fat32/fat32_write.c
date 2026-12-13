@@ -47,9 +47,10 @@ static int fat32_dir_publish(struct fat32_volume *vol, uint32_t dir_cluster,
     uint32_t sector, offset, cluster;
 
     /* Where the entry sits in the directory's chain is not counted here: a
-     * delete of it treats the place as unknown (dir_listing_forget). */
-    loc->dir = FAT32_DIR_CACHE_NONE;
-    loc->ordinal = 0;
+     * delete of it drops its directory's listing and index, and only those
+     * (dir_listing_forget). */
+    loc->dir = dir_cluster;
+    loc->ordinal = FAT32_DIR_ORDINAL_UNKNOWN;
     if (fat32_needs_lfn(name))
         return fat32_lfn_write_slots(vol, dir_cluster, de->name, name, de, loc);
     if (fat32_find_free_dir_slot(vol, dir_cluster, &sector, &offset, &cluster) != 0)
@@ -270,9 +271,13 @@ static int fat32_rename_replace(struct fat32_volume *vol,
     if (fat32_dir_rewrite_entry(vol, &switched) != 0) {
         /* Not expected after the read above. Keep the data reachable by short name. */
         (void)fat32_dir_rewrite_entry(vol, src);
+        fat32_dir_names_changed(vol, src->dir);
         klog(LOG_WARN, "fat32", "rename: destination entry not switched");
         return -1;
     }
+    /* dst names src's chain from here on, on the device or not yet: a listing
+     * still holding dst's old entry would open the old chain. */
+    fat32_dir_names_changed(vol, dst->dir);
     if (scache_flush(vol) != 0) {
         /* The switch stays dirty in the cache, which retries it on the next flush;
          * once it lands nothing owns the old chain, which stays allocated. */

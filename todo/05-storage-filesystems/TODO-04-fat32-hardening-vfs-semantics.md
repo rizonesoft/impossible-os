@@ -519,6 +519,8 @@ Windows file system drivers support opportunistic locks that allow clients to ca
   - `fat32_dir_names_changed` replaces the volume-wide drop on create, rename and rmdir; `fat32_forget_chain` replaces the `fat_gen` bump on release; a complete index ends a reader past its last name.
 - [x] Performance pass 10, a redesign: window w is the bytes w * 4096 on of the chain, so deleted stretches cost one window read; growth and truncation keep other files' read places
   - The index counts live names per window (`live[]`); `fat32_cut_chain` forgets the cut file's runs, a directory's new cluster links through `fat32_set_fat_link`, and an alias rename drops only its directory.
+- [x] Performance pass 11: a failed replace drops the stale listing, an undone publish drops only its directory, and FAT's 65,536-entry directory limit is enforced
+  - A longer directory made elsewhere still finds every name past what its index holds; tests build 2 MiB directories on an 8 MiB fixture.
 
 **Test checkpoint:** Delete a large directory on a FAT32 volume: every device read and write of the operation runs with interrupts on and the volume lock held (fixture callbacks record both), timer ticks keep counting, and a reentrant caller, or a caller with interrupts off while another thread holds the lock, gets an error with no device I/O (one with interrupts off and the lock free tries once and proceeds). Test on: QEMU TCG (device emulation), bare metal.
 

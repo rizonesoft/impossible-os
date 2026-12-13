@@ -43,6 +43,7 @@ struct fx_volume {
     struct blkdev        dev;
     uint64_t             vol_pages;
     uint64_t             disk_pages;
+    uint32_t             sectors;           /* the disk's size */
     uint64_t             fail_read_lba;     /* FX_NO_FAULT when disarmed */
     uint32_t             fail_read_skip;    /* reads of that LBA to let through first */
     int                  fail_read_once;    /* the failing read disarms the fault */
@@ -79,7 +80,7 @@ static int fx_read(uint64_t lba, uint32_t count, void *buf, void *data)
     struct fx_volume *fx = (struct fx_volume *)data;
 
     fx_watch_io(fx);
-    if (lba + count > FX_SECTORS)
+    if (lba + count > fx->sectors)
         return -1;
     if (lba < fx->watch_hi && lba + count > fx->watch_lo) {
         fx->watch_sectors += count;
@@ -108,7 +109,7 @@ static int fx_write(uint64_t lba, uint32_t count, const void *buf, void *data)
     if (lba < fx->watch_hi && lba + count > fx->watch_lo)
         fx->watch_writes += count;
 
-    if (lba + count > FX_SECTORS)
+    if (lba + count > fx->sectors)
         return -1;
     if (fx->fail_write_lba >= lba && fx->fail_write_lba < lba + count)
         return -1;
@@ -136,26 +137,29 @@ static int fx_flush(void *data)
     return fx->fail_sync ? -1 : 0;
 }
 
-static int fx_open(struct fx_volume *fx)
+/* A volume of `sectors` sectors in clusters of `spc` sectors (the FAT's
+ * FX_FAT_SECTORS hold the entries of every cluster it has). */
+static int fx_open_sized(struct fx_volume *fx, uint32_t sectors, uint32_t spc)
 {
     uint32_t *fat;
 
     memset(fx, 0, sizeof(*fx));
+    fx->sectors = sectors;
     fx->vol_pages = (sizeof(struct fat32_volume) + 4095u) / 4096u;
-    fx->disk_pages = (FX_SECTORS * 512u + 4095u) / 4096u;
+    fx->disk_pages = ((uint64_t)sectors * 512u + 4095u) / 4096u;
     fx->vol = (struct fat32_volume *)pmm_alloc_run(fx->vol_pages);
     fx->disk = (uint8_t *)pmm_alloc_run(fx->disk_pages);
     if (!fx->vol || !fx->disk)
         return -1;
     memset(fx->vol, 0, sizeof(*fx->vol));
-    memset(fx->disk, 0, FX_SECTORS * 512u);
+    memset(fx->disk, 0, (size_t)sectors * 512u);
 
     fx->fail_read_lba = FX_NO_FAULT;
     fx->fail_write_lba = FX_NO_FAULT;
     fx->landed_fail_lba = FX_NO_FAULT;
     fx->crash_after = FX_NO_CRASH;
     fx->dev.sector_size = 512u;
-    fx->dev.sector_count = FX_SECTORS;
+    fx->dev.sector_count = sectors;
     fx->dev.read = fx_read;
     fx->dev.write = fx_write;
     fx->dev.flush = fx_flush;
@@ -164,10 +168,10 @@ static int fx_open(struct fx_volume *fx)
 
     fx->vol->dev = &fx->dev;
     fx->vol->bpb.bytes_per_sector = 512u;
-    fx->vol->bpb.sectors_per_cluster = 1u;
+    fx->vol->bpb.sectors_per_cluster = spc;
     fx->vol->bpb.reserved_sectors = FX_RESERVED;
     fx->vol->bpb.num_fats = 2u;
-    fx->vol->bpb.total_sectors = FX_SECTORS;
+    fx->vol->bpb.total_sectors = sectors;
     fx->vol->bpb.fat_size_sectors = FX_FAT_SECTORS;
     fx->vol->bpb.root_cluster = FX_ROOT_CLUSTER;
     fx->vol->bpb.first_fat_sector = FX_RESERVED;
@@ -181,6 +185,11 @@ static int fx_open(struct fx_volume *fx)
     memcpy(fat + FX_FAT_SECTORS * FAT32_ENTRIES_PER_SECTOR, fat, 3u * sizeof(uint32_t));
     fx->disk[0] = 0xEB;     /* the one boot-sector byte fsck's BPB check reads */
     return 0;
+}
+
+static int fx_open(struct fx_volume *fx)
+{
+    return fx_open_sized(fx, FX_SECTORS, 1u);
 }
 
 static void fx_close(struct fx_volume *fx)
@@ -1549,6 +1558,8 @@ static void test_fat32_replace_unflushed_switch_needs_repair(void)
 {
     struct fx_volume fx;
     struct fat32_dirent_loc dst;
+    struct fat32_file *slot;
+    uint32_t newc;
 
     TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
     if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
@@ -1556,12 +1567,18 @@ static void test_fat32_replace_unflushed_switch_needs_repair(void)
     fx_pad_short(&fx, FX_ROOT_CLUSTER, FX_DIR_ENTRIES);   /* the source lands in another sector */
     TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "NEW.TMP"), 0, "source created");
     TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "OLD.TXT", &dst), 1, "destination found");
+    newc = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "NEW.TMP");
+    TEST_ASSERT(fat32_dir_listing_find(fx.vol, FX_ROOT_CLUSTER, "OLD.TXT") != NULL,
+                "the destination is listed");
     TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "everything before the rename is on the device");
     TEST_ASSERT_EQ(fx.vol->needs_repair, 0, "the volume starts clean");
     fx.fail_write_lba = cluster_to_sector(fx.vol, dst.cluster) + dst.byte_offset / 512u;
     TEST_ASSERT(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "NEW.TMP", "OLD.TXT",
                                  VFS_RENAME_REPLACE_EXISTING) != 0,
                 "the replace reports the switch that did not land");
+    slot = fat32_dir_listing_find(fx.vol, FX_ROOT_CLUSTER, "OLD.TXT");
+    TEST_ASSERT(slot != NULL && slot->first_cluster == newc,
+                "an open of the destination reaches the new chain, not the old one");
     fx.fail_write_lba = FX_NO_FAULT;
     TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "NEW.TMP", &dst), 0,
                    "the source entry was removed, so the failure was the switch");
@@ -4157,6 +4174,125 @@ static void test_fat32_alias_rename_keeps_other_index(void)
     }
     vfs_close(src);
     (void)vfs_unmount(letter);
+    fx_close(&fx);
+}
+
+/* A rename whose new name does not reach the device undoes its publish and
+ * leaves another directory's listing and index: a reader listing it in turn
+ * reads each window once. */
+static void test_fat32_failed_publish_keeps_other_index(void)
+{
+    static struct vfs_fs_driver drv;
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *src = NULL, *oth;
+    char path[] = "Z:\\OTH", from[] = "F00.TXT", to[] = "G00.TXT", letter;
+    uint32_t idx, n = 0, prev = 0, k = 0, oc, fails = 0;
+    int ordered = 1;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    drv.name = "test-fat32-unpublish";
+    letter = fx_mount_filled(&fx, &root, &drv, "SRC", 600u, &src);
+    if (!letter) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_dir_ops.create(&root.node, "OTH", VFS_DIRECTORY), 0, "another directory");
+    path[0] = letter;
+    oth = vfs_open(path, VFS_O_READ);
+    TEST_ASSERT(oth != NULL, "it opens");
+    if (oth) {
+        oc = ((struct fat32_file *)oth->fs_data)->first_cluster;
+        TEST_ASSERT_EQ(fat32_dir_ops.create(oth, from, VFS_FILE), 0, "a file to rename");
+        /* A name allocated once clears what lies past the directory's end, so the
+         * failing write below is the publish's own. */
+        TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, oc, "a warm-up long name.txt"), 0, "a long name");
+        TEST_ASSERT_EQ(fat32_delete_file_vol(fx.vol, oc, "a warm-up long name.txt"), 0, "deleted");
+        fx_watch_dir(&fx, src);
+        for (idx = 0; idx < 601u; idx++) {
+            if (!fx_count_listing_step(src, idx, &prev, &ordered))
+                break;
+            n++;
+            if (idx % 30u == 0 && k < 20u) {
+                to[1] = (char)('0' + k / 10u);
+                to[2] = (char)('0' + k % 10u);
+                k++;
+                TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "nothing else is waiting");
+                fx.fail_write_lba = cluster_to_sector(fx.vol, oc);
+                if (fat32_rename_vol(fx.vol, oc, from, to, 0) != 0)
+                    fails++;
+                fx.fail_write_lba = FX_NO_FAULT;
+            }
+        }
+        TEST_ASSERT_EQ(fails, 20u, "each rename failed on the device");
+        TEST_ASSERT(fat32_dir_listing_find(fx.vol, oc, from) != NULL, "the file keeps its name");
+        TEST_ASSERT_EQ(n, 600u, "the source lists every entry");
+        TEST_ASSERT(ordered, "once each, in order");
+        /* Its five windows are read once; losing its index at each undone
+         * publish reads them again from the first. */
+        TEST_ASSERT(fx.watch_sectors <= 6u * 9u + 16u, "reading each window of it once");
+        vfs_close(oth);
+    }
+    vfs_close(src);
+    (void)vfs_unmount(letter);
+    fx_close(&fx);
+}
+
+/* The directory `dir`, built on the disk as `clusters` clusters from `dir`
+ * on, every entry a live empty file named E<7 digits> with its number. */
+static void fx_build_long_dir(struct fx_volume *fx, uint32_t dir, uint32_t clusters)
+{
+    uint32_t *fat = (uint32_t *)(fx->disk + FX_RESERVED * 512u);
+    uint32_t bpc = fx->vol->bpb.sectors_per_cluster * 512u, c, i, v, num = 0;
+    int d;
+
+    for (c = 0; c < clusters; c++) {
+        uint8_t *base = fx->disk + (uint64_t)cluster_to_sector(fx->vol, dir + c) * 512u;
+
+        fat[dir + c] = (c + 1u < clusters) ? dir + c + 1u : 0x0FFFFFFFu;
+        fat[FX_FAT_SECTORS * FAT32_ENTRIES_PER_SECTOR + dir + c] = fat[dir + c];
+        for (i = 0; i < bpc; i += 32u, num++) {
+            struct fat32_dir_entry *de = (struct fat32_dir_entry *)(base + i);
+
+            memset(de, 0, sizeof(*de));
+            de->name[0] = 'E';
+            for (v = num, d = 7; d >= 1; d--, v /= 10u)
+                de->name[d] = (uint8_t)('0' + v % 10u);
+            de->name[8] = 'D'; de->name[9] = 'A'; de->name[10] = 'T';
+            de->attr = 0x20;
+        }
+    }
+}
+
+/* FAT allows a directory 65,536 entries: a full one refuses another name
+ * rather than growing past what any FAT driver reads, and a longer one made
+ * elsewhere still finds every name, past what its index can hold. */
+static void test_fat32_directory_entry_limit(void)
+{
+    struct fx_volume fx;
+    const uint32_t dir = 3u;
+    uint32_t c, last = 0;
+
+    /* 8 MiB in 4 KiB clusters: a 2 MiB directory is 512 of them. */
+    TEST_ASSERT_EQ(fx_open_sized(&fx, 16384u, 8u), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_build_long_dir(&fx, dir, 512u);
+    TEST_ASSERT(fat32_create_file_vol(fx.vol, dir, "MORE.TXT") != 0,
+                "a full directory takes no more names");
+    for (c = dir; c >= 2u && c < FAT32_EOC; c = fat32_get_fat_entry(fx.vol, c))
+        last = c;
+    TEST_ASSERT_EQ(last, dir + 511u, "and did not grow");
+    TEST_ASSERT(fat32_dir_listing_find(fx.vol, dir, "E0065535.DAT") != NULL,
+                "its last name is found");
+    fx_close(&fx);
+
+    TEST_ASSERT_EQ(fx_open_sized(&fx, 16384u, 8u), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_build_long_dir(&fx, dir, 514u);
+    TEST_ASSERT(fat32_dir_listing_find(fx.vol, dir, "E0065700.DAT") != NULL,
+                "a name past the limit is found");
+    TEST_ASSERT(fat32_dir_listing_find(fx.vol, dir, "E0000003.DAT") != NULL,
+                "and one in its first part");
+    TEST_ASSERT(fat32_dir_listing_find(fx.vol, dir, "E0099999.DAT") == NULL,
+                "a name it does not hold is not");
     fx_close(&fx);
 }
 
@@ -7212,6 +7348,10 @@ void test_register_fat32(void)
                             test_fat32_unrelated_truncate_keeps_reader_place, TEST_CAT_FS);
     test_suite_register_cat("fat32_alias_rename_keeps_other_index",
                             test_fat32_alias_rename_keeps_other_index, TEST_CAT_FS);
+    test_suite_register_cat("fat32_failed_publish_keeps_other_index",
+                            test_fat32_failed_publish_keeps_other_index, TEST_CAT_FS);
+    test_suite_register_cat("fat32_directory_entry_limit",
+                            test_fat32_directory_entry_limit, TEST_CAT_FS);
     test_suite_register_cat("FAT32: lookups back and forth read two parts of a long directory",
                             test_fat32_lookups_back_and_forth_read_two_parts, TEST_CAT_FS);
     test_suite_register_cat("FAT32: opening a long directory in order reads each part once",
