@@ -4444,9 +4444,12 @@ static void test_fat32_chosen_names_do_not_collide(void)
     fx.watch_sectors = 0;
     for (i = 0; i < 20u; i++)
         TEST_ASSERT(fat32_dir_listing_find(fx.vol, dir, "MISSING.TXT") == NULL, "the name it does not hold");
-    /* Twenty lookups; a chance 16-bit match costs one window (8 sectors).
-     * Every chosen name matching reads all 40 windows a lookup: 6,400. */
-    TEST_ASSERT(fx.watch_sectors <= 20u * 8u + 64u, "reading no window for the chosen names");
+    /* Twenty lookups of one name. The 40 windows hold 5,120 names, so under
+     * the volume's random key a chance 16-bit match takes about 0.08 windows
+     * a lookup, each 8 sectors; allowing four keeps a chance failure near
+     * 1e-8 (one window allowed failed about one run in three hundred). Every
+     * chosen name matching reads all 40 windows a lookup: 6,400. */
+    TEST_ASSERT(fx.watch_sectors <= 20u * 8u * 4u + 64u, "reading no window for the chosen names");
     fx_close(&fx);
 }
 
@@ -6469,6 +6472,59 @@ static void test_fat32_first_write_marks_volume_in_use(void)
     fx_close(&fx);
 }
 
+/* A marker that could not be read at mount is not one seen dirty: the
+ * session's first write still puts the in-use marker on the device. */
+static void test_fat32_unreadable_marker_still_marked(void)
+{
+    struct fx_volume fx;
+    struct fat32_volume *mounted;
+    const uint32_t *disk_fat;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_write_boot_sector(&fx);
+    disk_fat = (const uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    fx.fail_read_lba = FX_RESERVED;                  /* the marker's sector fails its first read */
+    fx.fail_read_once = 1;
+    mounted = fat32_init(&fx.dev);
+    fx.fail_read_lba = FX_NO_FAULT;
+    fx.fail_read_once = 0;
+    TEST_ASSERT(mounted != (struct fat32_volume *)0, "the volume mounts after its repair");
+    if (!mounted) { fx_close(&fx); return; }
+    (void)fat32_create_file_vol(mounted, mounted->bpb.root_cluster, "NEW.TXT");
+    (void)scache_flush(mounted);
+    TEST_ASSERT_EQ(disk_fat[1] & 0x08000000u, 0u, "the session's writes put the in-use marker on the device");
+    fat32_dir_index_release(mounted);
+    pmm_free_run(mounted, (sizeof(struct fat32_volume) + 4095u) / 4096u);
+    fx_close(&fx);
+}
+
+/* A mount that repairs the first FAT sector's mirror leaves both copies
+ * saying the same thing about the volume: the repair write marked it in use. */
+static void test_fat32_mirror_repair_keeps_marker(void)
+{
+    struct fx_volume fx;
+    struct fat32_volume *mounted;
+    uint32_t *fat1, *fat2;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_write_boot_sector(&fx);
+    fat1 = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    fat2 = fat1 + FX_FAT_SECTORS * 128u;
+    fat2[20] = 0x0FFFFFFFu;                          /* the mirror disagrees in its first sector */
+    mounted = fat32_init(&fx.dev);
+    TEST_ASSERT(mounted != (struct fat32_volume *)0, "the volume mounts");
+    TEST_ASSERT_EQ(fat2[20], fat1[20], "the mirror is repaired");
+    TEST_ASSERT_EQ(fat2[1], fat1[1], "both copies carry the same marker");
+    TEST_ASSERT_EQ(fat1[1] & 0x08000000u, 0u, "and it says in use: the repair wrote to the volume");
+    if (mounted) {
+        fat32_dir_index_release(mounted);
+        pmm_free_run(mounted, (sizeof(struct fat32_volume) + 4095u) / 4096u);
+    }
+    fx_close(&fx);
+}
+
 /* A fresh cluster built in the caller's scratch zeros only what the data
  * leaves uncovered, and lands whole. */
 static void test_fat32_fill_fresh_cluster_in_scratch(void)
@@ -7610,6 +7666,10 @@ void test_register_fat32(void)
                             test_fat32_index_needs_no_contiguous_memory, TEST_CAT_FS);
     test_suite_register_cat("fat32_first_write_marks_volume_in_use",
                             test_fat32_first_write_marks_volume_in_use, TEST_CAT_FS);
+    test_suite_register_cat("fat32_unreadable_marker_still_marked",
+                            test_fat32_unreadable_marker_still_marked, TEST_CAT_FS);
+    test_suite_register_cat("fat32_mirror_repair_keeps_marker",
+                            test_fat32_mirror_repair_keeps_marker, TEST_CAT_FS);
     test_suite_register_cat("fat32_rename_refuses_unreadable_old_entry",
                             test_fat32_rename_refuses_unreadable_old_entry, TEST_CAT_FS);
     test_suite_register_cat("fat32_chosen_names_do_not_collide",

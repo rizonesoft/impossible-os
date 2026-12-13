@@ -70,6 +70,7 @@ title: "TODO-04 -- FAT32 Hardening & VFS Win32 Semantics"
 | 💎  |  21   | FAT32 chain reads that fail, and nodes a handle holds                                 | --                                                 |  [/]   |
 | 💎  |  22   | Backend findings of the native file services review                                   | 02-kernel-core/TODO-12 §35                         |  [/]   |
 | 💎  |  23   | A FAT32 node found by lookup stays that file until the VFS claims it                  | §17                                                |  [ ]   |
+| 💎  |  24   | FAT32 rename recovery when an entry write does not land                               | §17                                                |  [ ]   |
 
 > §7 (case-insensitive VFS) is `⭐` exclusive in architecture: Windows case-folds inside `NTFS.sys` / `FAT.sys` per volume type; Linux is case-sensitive by default with per-mount options. Impossible OS applies a unified case-fold in the VFS layer above all filesystem drivers -- one correct implementation that benefits NTFS, FAT32, IXFS, and any future driver equally.
 
@@ -546,6 +547,12 @@ Windows file system drivers support opportunistic locks that allow clients to ca
 - [x] The first write of a session puts the in-use marker (FAT[1] bit 27 clear) on the device before anything else, on every FAT32 volume, so the next mount repairs what the session left (completion pass, P1)
   - `fat32_dev_write` is the one path to the device; `fat32_set_dirty_marker` writes the marker directly, never carrying the cached FAT sector's pending changes out with it.
   - Test: `fat32_first_write_marks_volume_in_use` lets only the first write land and remounts. Section 22's marker item is built by this.
+
+- [x] A marker that cannot be read at mount does not count as written: the session's first write puts it on the device (reconciliation pass, P1)
+  - Test: `fat32_unreadable_marker_still_marked`.
+- [x] A mount's first-sector mirror repair gives the mirror the in-use bit the repair write itself set (reconciliation pass, P2)
+  - Test: `fat32_mirror_repair_keeps_marker`.
+- [x] Two rename-recovery findings of the reconciliation pass are filed in section 24, and section 22's remount tests are reopened there (reconciliation pass, P2 and P3)
 ---
 
 ## 18. Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)
@@ -717,7 +724,8 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
 - [ ] A truncate or replace never frees clusters a shared reader is still reading: readers and the cut share one sleepable lifetime rule, or freed clusters wait for readers of the old chain to drain (XREF: 02-kernel-core/TODO-12 section 44)
 - [x] Every writable FAT32 mount sets the dirty marker before its first write, not only BlackBox (`partition.c`), so a session that ends without a clean marker is repaired at the next mount
   - Built in section 17's completion pass: `fat32_dev_write` marks the volume in use before the first write of a session.
-  - Consumer: `needs_repair` and `reclaims_pending` withhold the clean marker after a replace that kept a chain (02-kernel-core/TODO-12 section 44); a volume that mounted clean keeps its old marker today.
+- [ ] A half-written allocation and a truncate cut that lands late are each repaired after a remount of a volume that mounted clean: write-back, a fresh `fat32_init`, and the volume checked
+  - Consumer: `needs_repair` and `reclaims_pending` withhold the clean marker after a replace that kept a chain (02-kernel-core/TODO-12 section 44); until section 17 a volume that mounted clean kept its old marker.
   - Also a consumer: a cluster release that fails sets `needs_repair` (section 17 round 2); on a non-BlackBox volume that withheld marker is the only thing that would send the next mount to repair.
   - So do a half-written allocation and a truncate cut that may land late (section 17 round 3); test them through write-back and a remount of an initially clean volume.
 - [ ] The repair recovers a lost chain into `FOUND.NNN\FILENNNN.CHK` as chkdsk does, instead of freeing it (`fat32_fsck.c` lost-cluster pass)
@@ -758,6 +766,26 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
   - Fixed in section 17 round 10, `ffa5aa045`
   - P1, round pass at `792a60aaf`, `src/kernel/main/boot_audit.c:361-372`
   - Recommendation: Use vfs_append on the opened file in both publishers so the write offset comes from its current size under the node lock. Retain stat for the rotation decision. Inject a one-shot directory read failure before opening an existing log and assert that its original bytes survive.
+
+---
+
+## 24. FAT32 rename recovery when an entry write does not land
+
+> **Spawned-by:** §17 (review)
+
+> **User impact:** after a disk write fails mid-rename, a file can stay under both names; changing one, or emptying it first, can leave the volume refused at the next mount or the extra name kept for good.
+
+Section 17 made the old-entry side safe: a removal it cannot confirm turns the volume read-only, and the in-use marker is always on the device before, so the next mount's repair keeps one name. The reconciliation pass at `d00e74503` found two cases that still escape it.
+
+- [ ] A failed publication whose rollback cannot be confirmed turns the volume read-only, keeping the chain, so no change through the source can follow
+  - P2, reconciliation pass of section 17 at `d00e74503`, `src/kernel/fs/fat32/fat32_write.c:328-332`: the destination may land though its flush reports failure, and the rollback discards it only in the cache.
+  - Test: a landed publication error, rollback writes failing, a truncate of the source refused; a fresh mount keeps one name.
+- [ ] The repair keeps one name of a pair of clusterless entries a rename left, as it does for a pair sharing a chain
+  - P2, reconciliation pass of section 17 at `d00e74503`, `fat32_fsck.c:417-421` skips zero-size entries without a chain, so an empty file renamed when the old entry's removal did not land keeps both names.
+  - Test: a truncated-to-zero file renamed with the old entry's write failing, then a fresh mount: one name.
+- [ ] Commit: `"fs/fat32: a rename that fails half way leaves one name"`
+
+**Test checkpoint:** both tests pass, and each fails with its fix removed.
 
 ---
 

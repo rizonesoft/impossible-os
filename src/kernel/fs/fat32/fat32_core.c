@@ -62,6 +62,9 @@ void fat32_read_dirty_marker(struct fat32_volume *vol)
     /* A marker that cannot be read is not a clean one: the unchecked reader
      * turned a failed read into end of chain, whose bit 27 is set, so the
      * volume skipped its repair and its FSInfo count was trusted. */
+    /* in_use_marked only for a marker seen clear on the device: an unreadable
+     * one is written by the first write of the session like a clean one. */
+    vol->in_use_marked = 0;
     if (fat32_read_fat_entry(vol, 1, &fat1_entry) != 0) {
         vol->volume_dirty = 1;
         klog(LOG_WARN, "fat32", "Dirty marker unreadable -- treated as not cleanly unmounted");
@@ -71,6 +74,7 @@ void fat32_read_dirty_marker(struct fat32_volume *vol)
     /* If bit 27 is CLEAR, the volume was not cleanly unmounted */
     if ((fat1_entry & FAT32_CLEAN_SHUTDOWN_BIT) == 0) {
         vol->volume_dirty = 1;
+        vol->in_use_marked = 1;
         klog(LOG_WARN, "fat32", "Dirty volume -- not cleanly unmounted");
     } else {
         vol->volume_dirty = 0;
@@ -222,6 +226,17 @@ int fat32_compare_repair_fats(struct fat32_volume *vol, int flags)
             klog(LOG_WARN, "fat32",
                  "FAT mismatch at sector %u -- repairing FAT2",
                  (uint64_t)s);
+            /* A repair write that is the session's first marks the volume in
+             * use before it lands, after the primary copy above was read: the
+             * mirror takes the in-use bit too, or it would say clean while the
+             * primary does not. */
+            if (s == 0 && !vol->in_use_marked && !vol->sealed) {
+                uint32_t e1;
+
+                memcpy(&e1, buf1 + 4, sizeof(e1));
+                e1 &= ~FAT32_CLEAN_SHUTDOWN_BIT;
+                memcpy(buf1 + 4, &e1, sizeof(e1));
+            }
             if (fat32_dev_write(vol, fat2_base + s, 1, buf1) != 0) {
                 klog(LOG_WARN, "fat32",
                      "FAT2 repair write failed at sector %u",

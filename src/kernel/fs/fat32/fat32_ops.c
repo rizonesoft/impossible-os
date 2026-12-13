@@ -1846,7 +1846,6 @@ struct fat32_volume *fat32_init(const struct blkdev *dev)
     vol->fsinfo_count_exact = 0;
     fat32_read_dirty_marker(vol);
     was_dirty = vol->volume_dirty;
-    vol->in_use_marked = vol->volume_dirty;   /* the device already says in use */
 
     /* Auto-run fsck on dirty mount BEFORE exposing the volume to VFS.
      * Without this, a power-loss-corrupted FAT32 volume would mount
