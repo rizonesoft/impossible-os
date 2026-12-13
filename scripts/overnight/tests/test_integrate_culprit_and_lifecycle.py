@@ -641,6 +641,51 @@ def test_wrong_first_member_guess_reuses_green_solo_result_without_repeat_verify
     assert calls.count(("h1",)) == 1, f"repeated singleton check on h1: {calls}"
 
 
+def test_stale_main_finisher_does_not_kill_restarted_integrator_when_gen_is_zero(tmp_path, monkeypatch):
+    """Completion P2 regression: when main's lane request was already retired (gen==0) and a restart clears
+    integrator_gen before _stop_integrator acquires the control lock, _finish_pending passes ig_seen as stop_gen
+    and does NOT signal the restarted daemon."""
+    xdg = tmp_path / "xdg"
+    st = xdg / "impossible-os" / "lanes" / "bus" / "integrator"
+    st.mkdir(parents=True)
+    monkeypatch.setenv("XDG_STATE_HOME", str(xdg))
+    gen = lanes._stop_request_update(add=("main",))
+    lanes._stop_request_update(drop="main", upto=gen)
+    assert lanes._stop_request_at() == {} and lanes._integrator_stop_pending() == gen
+    pid = os.getpid()
+    _, start = lanes.proc_identity(pid)
+    (st / "serve.json").write_text(json.dumps({"pid": pid, "start": start, "mode": "shadow"}))
+    monkeypatch.setattr(lanes, "_bus_owner", lambda bind=False: None)
+    monkeypatch.setattr(lanes, "_runner_live", lambda: True)
+    # Simulate a restart clearing integrator_gen during reconcile, before _stop_integrator runs.
+    monkeypatch.setattr(lanes, "reconcile", lambda one: lanes._clear_integrator_stop_pending(upto=gen))
+    lanes._finish_pending("main")  # must return cleanly without signalling our own PID!
+
+
+def test_ensure_integrator_refuses_to_reuse_stopping_daemon(tmp_path, monkeypatch):
+    """Completion P2 regression: a daemon marked `serve.stopping` is never accepted as a healthy reusable instance."""
+    xdg = tmp_path / "xdg"
+    st = xdg / "impossible-os" / "lanes" / "bus" / "integrator"
+    st.mkdir(parents=True)
+    monkeypatch.setenv("XDG_STATE_HOME", str(xdg))
+    pid = os.getpid()
+    _, start = lanes.proc_identity(pid)
+    (st / "serve.json").write_text(json.dumps({"pid": pid, "start": start, "mode": "shadow"}))
+    lanes._mark_serve_stopping(st, pid, start)
+    gen = lanes._stop_request_update(add=("lane-1",))
+    monkeypatch.setattr(lanes, "_bus_owner", lambda bind=False: None)
+    monkeypatch.setattr(lanes, "_runner_live", lambda: True)
+    lanes._set_deadline(0.45)
+    try:
+        with pytest.raises(lanes.LifeError, match="still stopping"):
+            lanes._ensure_integrator()
+        # Shutdown intent must stay intact when start refuses due to a still-stopping daemon.
+        assert lanes._integrator_stop_pending() == gen
+    finally:
+        lanes._DEADLINE = None
+
+
+
 
 
 

@@ -3065,10 +3065,38 @@ def _bounded_deadline(end: float):
         _DEADLINE = prev
 
 
+def _serve_stopping_matches(st: Path, rec: dict | None) -> bool:
+    """True when `serve.stopping` marks the currently recorded daemon `(pid, start)` as already committed to shutdown."""
+    if not isinstance(rec, dict):
+        return False
+    mark = _read_serve_record(st / "serve.stopping")
+    return bool(mark and mark.get("pid") == rec.get("pid") and mark.get("start") == rec.get("start"))
+
+
+def _mark_serve_stopping(st: Path, pid: int, start: str) -> None:
+    fd, tmp_name = tempfile.mkstemp(prefix=".serve.stopping.", dir=st)
+    tmp = Path(tmp_name)
+    try:
+        payload = (json.dumps({"pid": pid, "start": start}, sort_keys=True) + "\n").encode("utf-8")
+        try:
+            os.write(fd, payload)
+        finally:
+            os.close(fd)
+        os.replace(tmp, st / "serve.stopping")
+    except Exception:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+
+
+def _clear_serve_stopping(st: Path) -> None:
+    with contextlib.suppress(OSError):
+        (st / "serve.stopping").unlink(missing_ok=True)
+
+
 def _ensure_integrator(lane: str = "", began: int | None = None) -> bool:
     """Start one `scripts/overnight/integrate.py serve` instance beside a live runner if none is already alive.
     Serialized under `_integrator_ctrl_lock` with one deadline capped by `_left()` (propagated to nested waits
-    and cleanup); rejects superseded starts before clearing shutdown intent or launching."""
+    and cleanup); rejects superseded starts and never reuses a daemon already committed to shutdown."""
     end = time.monotonic() + _left(5.0)
     with _bounded_deadline(end), _integrator_ctrl_lock(end):
         try:
@@ -3083,10 +3111,19 @@ def _ensure_integrator(lane: str = "", began: int | None = None) -> bool:
                 return False
         if not _runner_live():
             return False
-        _clear_integrator_stop_pending()
         st = _integrator_state_dir()
         st.mkdir(parents=True, exist_ok=True)
-        alive, _ = _integrator_serve_alive(st)
+        alive, rec = _integrator_serve_alive(st)
+        if alive and _serve_stopping_matches(st, rec):
+            # Previous daemon is already committed to shutdown: wait within our deadline for it to retire before
+            # clearing shutdown intent or launching a replacement.
+            while alive and time.monotonic() < end - 0.35:
+                time.sleep(min(0.05, max(0.0, (end - 0.35) - time.monotonic())))
+                alive, rec = _integrator_serve_alive(st)
+            if alive:
+                raise LifeError("previous integrator daemon is still stopping; retry start", 2)
+            _clear_serve_stopping(st)
+        _clear_integrator_stop_pending()
         if alive:
             return False
         if time.monotonic() >= end - 0.35:
@@ -3177,6 +3214,7 @@ def _stop_integrator(timeout: float = 15.0, *, force: bool = True, stop_gen: int
             while True:
                 alive, rec = _integrator_serve_alive(st)
                 if not alive:
+                    _clear_serve_stopping(st)
                     if not pending_before and not _stop_request_at():
                         _clear_integrator_stop_pending(upto=ig)
                     return True
@@ -3185,6 +3223,7 @@ def _stop_integrator(timeout: float = 15.0, *, force: bool = True, stop_gen: int
                 if isinstance(pid, int) and isinstance(start, str) and start and proc_state(pid, start) == ALIVE:
                     key = (pid, start)
                     if key not in signalled:
+                        _mark_serve_stopping(st, pid, start)
                         with contextlib.suppress(ProcessLookupError, OSError):
                             os.kill(pid, signal.SIGTERM)
                         signalled.add(key)
@@ -3195,6 +3234,7 @@ def _stop_integrator(timeout: float = 15.0, *, force: bool = True, stop_gen: int
                 time.sleep(min(0.05, max(0.0, end - time.monotonic())))
             alive_after, _ = _integrator_serve_alive(st)
             if not alive_after:
+                _clear_serve_stopping(st)
                 if not pending_before and not _stop_request_at():
                     _clear_integrator_stop_pending(upto=ig)
                 return True
@@ -4371,6 +4411,7 @@ def _finish_pending(lane: str) -> None:
         _clear_integrator_stop_pending()
         return
     gen = _stop_request_at().get(lane, 0)
+    ig_seen = _integrator_stop_pending()
     err: Exception | None = None
     try:
         with (main_runner_lock() if lane == MAIN else contextlib.nullcontext()), lane_lock(lane):
@@ -4382,8 +4423,8 @@ def _finish_pending(lane: str) -> None:
             raise LifeError("scripts/run.sh stop failed or ran out of time for main", 2)
         if err is None:
             _stop_request_update(drop=MAIN, upto=gen)
-    if lane == MAIN or _integrator_stop_pending():
-        if not _stop_integrator(force=(lane == MAIN), stop_gen=gen or None):
+    if lane == MAIN or ig_seen or _integrator_stop_pending():
+        if not _stop_integrator(force=(lane == MAIN), stop_gen=(gen or ig_seen or None)):
             err = err or LifeError("integrator daemon did not stop within its grace window", 2)
     if err is not None:
         raise err
