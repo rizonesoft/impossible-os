@@ -17,8 +17,6 @@
 #include "kernel/nt/filetime.h"
 #include "kernel/timer.h"
 #include "kernel/sched/task.h"
-#include "kernel/sched/event.h"
-#include "kernel/sched/ktimer.h"
 #include "kernel/klog.h"
 #include "cursor.h"
 #include "desktop/wm.h"
@@ -177,19 +175,6 @@ uint32_t compositor_step_frames(uint32_t n)
 static uint64_t s_stack_sample_presents;
 static uint64_t s_stack_peak_reported;
 
-static event_t        s_comp_frame_ev;
-static kernel_timer_t s_comp_frame_timer;
-static KDPC           s_comp_frame_dpc;
-
-static void compositor_frame_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)
-{
-    (void)dpc;
-    (void)ctx;
-    (void)arg1;
-    (void)arg2;
-    event_set(&s_comp_frame_ev);
-}
-
 void compositor_run(void)
 {
     if (s_compositor_headless) {
@@ -231,10 +216,6 @@ void compositor_run(void)
         for (;;)
             pm_idle_c1();   /* permanent park: same halt, with idle accounting */
     }
-
-    event_init(&s_comp_frame_ev, "comp_frame", EVENT_AUTO_RESET, 0);
-    KeInitializeTimer(&s_comp_frame_timer);
-    KeInitializeDpc(&s_comp_frame_dpc, compositor_frame_dpc, (void *)0);
 
     fb_fill_rect(0, 0, fb_get_width(), fb_get_height(), 0x00000000);
 
@@ -543,13 +524,16 @@ void compositor_run(void)
         /* Periodically write AHCI error counters to registry */
         ahci_flush_error_counters();
 
-        /* Block until the next timer tick via KTIMER + DPC + event_wait so the
-         * idle desktop compositor leaves the run queue between frames and
-         * user threads at priorities 21..39 are never starved. When no other
-         * thread is runnable, the scheduler dispatches the dedicated idle
-         * thread (priority 39) which halts the CPU. */
-        KeSetTimer(&s_comp_frame_timer, system_get_ticks() + 1ULL, &s_comp_frame_dpc);
-        event_wait(&s_comp_frame_ev);
-        KeCancelTimer(&s_comp_frame_timer);
+        /* If any user thread at priorities 21..39 is queued, briefly yield at
+         * SCHED_PRIO_IDLE so background priorities make progress on an idle
+         * desktop, then keep PID 0 runnable through pm_idle_c1() (STI;HLT) so
+         * a shell polling SYS_READ inside INT 0x80 with IF=0 always has a
+         * runnable partner that re-enables interrupts and accounts BSP idle. */
+        if ((sched_rq_dispatch_target()->bitmap >> (SCHED_PRIO_USER + 1u)) != 0ULL) {
+            sched_set_thread_priority(0, 0, SCHED_PRIO_IDLE);
+            yield();
+            sched_set_thread_priority(0, 0, SCHED_PRIO_USER);
+        }
+        pm_idle_c1();
     }
 }

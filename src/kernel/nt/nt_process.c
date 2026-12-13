@@ -328,6 +328,11 @@ static NTSTATUS NtOpenThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     if (!out_handle || !cid)
         return STATUS_INVALID_PARAMETER;
 
+    /* Handles are currently scoped to the calling process; reject foreign
+     * process opens rather than silently aliasing a local thread ID. */
+    if (cid->UniqueProcess != task_current()->pid)
+        return STATUS_NOT_SUPPORTED;
+
     t = task_get_by_pid(cid->UniqueProcess);
     if (!t || cid->UniqueThread >= t->num_threads)
         return STATUS_INVALID_PARAMETER;
@@ -423,6 +428,14 @@ static NTSTATUS NtTerminateThread_handler(uint64_t a1, uint64_t a2)
 
     if (thr == thread_current()) {
         thread_exit(exit_code);
+        return STATUS_SUCCESS;
+    }
+
+    /* Remote termination of thread 0 (the main thread) terminates the entire
+     * process, matching thread_exit(tid==0) so a parent in task_waitpid is
+     * never stranded with a dead main thread and no TASK_DEAD publication. */
+    if (thr->id == 0 && owner) {
+        task_terminate_remote(owner, (int32_t)exit_code);
         return STATUS_SUCCESS;
     }
 

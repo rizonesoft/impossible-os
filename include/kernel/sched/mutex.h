@@ -70,3 +70,7 @@ int mutex_is_locked(mutex_t *m);
 /* 1 when the calling thread owns m, read under the mutex's guard so a
  * concurrent unlock cannot present a half-cleared owner. */
 int mutex_held_by_current(mutex_t *m);
+
+/* Recompute m's priority-inheritance donation from its current live blocked
+ * waiters (called when a blocked waiter's priority changes or it terminates). */
+void mutex_recompute_pi(mutex_t *m);

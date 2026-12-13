@@ -2858,6 +2858,21 @@ struct sched_ev_wait_ctx {
     volatile int finished;
 };
 
+struct sched_joiner_ctx {
+    uint32_t target_tid;
+    volatile int started;
+    volatile int32_t collected_status;
+    volatile int done;
+};
+
+static void sched_test_joiner_worker(void *arg)
+{
+    struct sched_joiner_ctx *ctx = (struct sched_joiner_ctx *)arg;
+    __atomic_store_n(&ctx->started, 1, __ATOMIC_RELEASE);
+    ctx->collected_status = thread_join(ctx->target_tid);
+    __atomic_store_n(&ctx->done, 1, __ATOMIC_RELEASE);
+}
+
 static void sched_test_idle_worker(void *arg)
 {
     struct sched_ev_wait_ctx *ctx = (struct sched_ev_wait_ctx *)arg;
@@ -3023,12 +3038,13 @@ static void test_sched_pi_and_lifecycle_invariants(void)
     TEST_ASSERT_EQ(sched_set_thread_priority(cur->pid, (uint32_t)tid, 10u), -1,
                    "sched_set_thread_priority rejects reaped/free slot");
 
-    /* Remote NtTerminateThread must wake a sibling already blocked in
+    /* Remote NtTerminateThread must wake a sibling ALREADY blocked in
      * thread_join() and unlink the terminated target from the run queue. */
     {
         event_t term_ev;
         struct sched_ev_wait_ctx tctx;
-        int target_tid;
+        struct sched_joiner_ctx jctx;
+        int target_tid, joiner_tid;
 
         event_init(&term_ev, "sched_term_ev", EVENT_MANUAL_RESET, 0);
         tctx.ev = &term_ev;
@@ -3036,15 +3052,40 @@ static void test_sched_pi_and_lifecycle_invariants(void)
         target_tid = kthread_create(sched_test_idle_worker, (void *)&tctx, 0);
         TEST_ASSERT(target_tid > 0, "create target for remote NtTerminateThread");
         if (target_tid > 0) {
-            st = ssdt_dispatch(SSDT_NtTerminateThread, (uint64_t)(uint32_t)target_tid,
-                               0x55, 0, 0, 0, 0);
-            TEST_ASSERT_EQ(st, STATUS_SUCCESS, "NtTerminateThread succeeds");
-            TEST_ASSERT_EQ(cur->threads[target_tid].state, (uint32_t)THREAD_DEAD,
-                           "terminated thread marked THREAD_DEAD");
-            TEST_ASSERT_EQ(cur->threads[target_tid].rq_queued, 0u,
-                           "terminated thread unlinked from run queue");
-            TEST_ASSERT_EQ(thread_join((uint32_t)target_tid), 0x55,
-                           "thread_join collects remote exit status");
+            for (spin = 0; spin < 1000 &&
+                 cur->threads[target_tid].event_blocked_on != &term_ev; spin++)
+                yield();
+
+            jctx.target_tid = (uint32_t)target_tid;
+            jctx.started = 0;
+            jctx.collected_status = 0;
+            jctx.done = 0;
+            joiner_tid = kthread_create(sched_test_joiner_worker, (void *)&jctx, 0);
+            TEST_ASSERT(joiner_tid > 0, "create joiner blocked on target");
+            if (joiner_tid > 0) {
+                for (spin = 0; spin < 1000 &&
+                     (cur->threads[joiner_tid].state != THREAD_BLOCKED ||
+                      cur->threads[joiner_tid].join_tid != target_tid); spin++)
+                    yield();
+                TEST_ASSERT_EQ(cur->threads[joiner_tid].state, (uint32_t)THREAD_BLOCKED,
+                               "joiner is genuinely THREAD_BLOCKED before termination");
+                TEST_ASSERT_EQ(cur->threads[joiner_tid].join_tid, target_tid,
+                               "joiner join_tid points to target");
+
+                st = ssdt_dispatch(SSDT_NtTerminateThread, (uint64_t)(uint32_t)target_tid,
+                                   0x55, 0, 0, 0, 0);
+                TEST_ASSERT_EQ(st, STATUS_SUCCESS, "NtTerminateThread succeeds");
+                TEST_ASSERT_EQ(cur->threads[target_tid].state, (uint32_t)THREAD_DEAD,
+                               "terminated thread marked THREAD_DEAD");
+                TEST_ASSERT_EQ(cur->threads[target_tid].rq_queued, 0u,
+                               "terminated thread unlinked from run queue");
+
+                thread_join((uint32_t)joiner_tid);
+                TEST_ASSERT_EQ(__atomic_load_n(&jctx.done, __ATOMIC_ACQUIRE), 1,
+                               "blocked joiner woke and finished after remote terminate");
+                TEST_ASSERT_EQ(jctx.collected_status, 0x55,
+                               "blocked joiner collected remote exit status 0x55");
+            }
         }
     }
 

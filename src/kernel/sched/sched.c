@@ -543,11 +543,17 @@ void sched_task_retire_all(struct task *t)
 
 void sched_thread_retire(struct thread *thr)
 {
+    mutex_t *wait_m;
+
     if (!thr)
         return;
 
+    wait_m = thr->mutex_blocked_on;
+    thr->mutex_blocked_on = (mutex_t *)0;
     __atomic_store_n(&thr->state, THREAD_DEAD, __ATOMIC_RELEASE);
     sched_dequeue_if_queued(thr);
+    if (wait_m)
+        mutex_recompute_pi(wait_m);
 }
 
 /* ---- Priority control (all mutations synchronized under rq->lock) -------- */
@@ -601,6 +607,8 @@ int sched_set_thread_priority(uint32_t task_pid, uint32_t thread_id, uint32_t pr
     uint64_t flags;
     int rc = -1;
 
+    mutex_t *wait_m = (mutex_t *)0;
+
     if (prio >= SCHED_PRIO_LEVELS)
         return -1;
 
@@ -620,9 +628,12 @@ int sched_set_thread_priority(uint32_t task_pid, uint32_t thread_id, uint32_t pr
         thr->base_priority   = sched_prio_to_nt((uint8_t)prio);
         eff = sched_effective_prio_locked(thr);
         sched_apply_effective_locked(rq, thr, eff);
+        wait_m = thr->mutex_blocked_on;
         rc = 0;
     }
     spin_unlock_irqrestore(&rq->lock, flags);
+    if (rc == 0 && wait_m)
+        mutex_recompute_pi(wait_m);
     return rc;
 }
 
@@ -633,6 +644,7 @@ int sched_set_thread_nt_priority(uint32_t task_pid, uint32_t thread_id,
     struct thread *thr;
     run_queue_t *rq;
     uint64_t flags;
+    mutex_t *wait_m = (mutex_t *)0;
     int rc = -1;
 
     if (nt_prio > THREAD_PRIO_REALTIME)
@@ -654,9 +666,12 @@ int sched_set_thread_nt_priority(uint32_t task_pid, uint32_t thread_id,
         thr->sched_base_prio = sched_prio_from_nt(nt_prio);
         eff = sched_effective_prio_locked(thr);
         sched_apply_effective_locked(rq, thr, eff);
+        wait_m = thr->mutex_blocked_on;
         rc = 0;
     }
     spin_unlock_irqrestore(&rq->lock, flags);
+    if (rc == 0 && wait_m)
+        mutex_recompute_pi(wait_m);
     return rc;
 }
 

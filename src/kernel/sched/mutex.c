@@ -105,6 +105,7 @@ static int mutex_take_or_wait(mutex_t *m, struct task *task, struct thread *thre
             m->waiter_tasks[m->num_waiters]   = task->pid;
             m->waiter_threads[m->num_waiters] = tid;
             m->num_waiters++;
+            thread->mutex_blocked_on = m;
             thread->state = THREAD_BLOCKED;
         }
     }
@@ -146,7 +147,12 @@ void mutex_lock(mutex_t *m)
         /* Re-read cur_thread after waking up in case scheduler state changed */
         cur_task = task_current();
         cur_thread = thread_current();
+        if (cur_thread)
+            cur_thread->mutex_blocked_on = (mutex_t *)0;
     }
+
+    if (cur_thread)
+        cur_thread->mutex_blocked_on = (mutex_t *)0;
 
     /* Update lock ordering tracker */
     if (m->lock_order > current_max_lock_order)
@@ -237,4 +243,55 @@ int mutex_trylock(mutex_t *m)
 int mutex_is_locked(mutex_t *m)
 {
     return atomic_read(&m->locked) ? 1 : 0;
+}
+
+void mutex_recompute_pi(mutex_t *m)
+{
+    uint64_t rflags;
+    uint32_t i;
+    uint8_t best = (uint8_t)SCHED_PRIO_LEVELS;
+
+    if (!m)
+        return;
+
+    spin_lock_irqsave(&m->guard, &rflags);
+    if (!atomic_read(&m->locked)) {
+        spin_unlock_irqrestore(&m->guard, rflags);
+        return;
+    }
+    for (i = 0; i < m->num_waiters; i++) {
+        struct task *wt = task_get_by_pid(m->waiter_tasks[i]);
+        uint32_t wtid = m->waiter_threads[i];
+        if (!wt || wt->state == TASK_DEAD || wtid >= wt->num_threads)
+            continue;
+        {
+            struct thread *wthr = &wt->threads[wtid];
+            if (__atomic_load_n(&wthr->state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED &&
+                wthr->mutex_blocked_on == m &&
+                wthr->sched_prio < best) {
+                best = wthr->sched_prio;
+            }
+        }
+    }
+
+    if (best < SCHED_PRIO_LEVELS) {
+        if (!m->pi_active) {
+            if (thread_boost_sched_priority(m->owner_task, m->owner_thread, best)) {
+                m->pi_active = 1;
+                m->pi_prio = best;
+            }
+        } else if (best != m->pi_prio) {
+            uint8_t old_prio = m->pi_prio;
+            if (thread_boost_sched_priority(m->owner_task, m->owner_thread, best)) {
+                thread_unboost_sched_priority(m->owner_task, m->owner_thread, old_prio);
+                m->pi_prio = best;
+            }
+        }
+    } else if (m->pi_active) {
+        uint8_t old_prio = m->pi_prio;
+        m->pi_active = 0;
+        m->pi_prio = 0;
+        thread_unboost_sched_priority(m->owner_task, m->owner_thread, old_prio);
+    }
+    spin_unlock_irqrestore(&m->guard, rflags);
 }

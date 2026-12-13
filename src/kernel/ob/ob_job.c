@@ -87,13 +87,24 @@ static void job_kill_all_members(JOB_OBJECT *job, int32_t exit_code)
         snapshot[i] = job->member_pids[i];
     spin_unlock_irqrestore(&job->lock, flags);
 
-    /* Lock released. Each member's task_terminate_remote -> ob_job_detach_task
-     * removes it and drops ITS OWN reference; a member that already self-exited
-     * is skipped by the TASK_DEAD early-out (its detach already ran). */
-    for (i = 0; i < n; i++) {
-        struct task *t = task_get_by_pid(snapshot[i]);
-        if (t)
+    /* Lock released. Terminate all remote members FIRST so a timer tick after
+     * retiring the calling task can never abandon remaining job members. */
+    {
+        struct task *self = task_current();
+        int self_in_job = 0;
+
+        for (i = 0; i < n; i++) {
+            struct task *t = task_get_by_pid(snapshot[i]);
+            if (!t)
+                continue;
+            if (t == self) {
+                self_in_job = 1;
+                continue;
+            }
             task_terminate_remote(t, exit_code);
+        }
+        if (self_in_job && self)
+            task_terminate_remote(self, exit_code);
     }
 }
 

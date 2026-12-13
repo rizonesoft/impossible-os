@@ -339,6 +339,7 @@ struct thread {
     int32_t     join_tid;       /* thread we're waiting on (-1 = none) */
     struct event *event_blocked_on; /* event whose queue holds this thread (event.c);
                                      * what makes a queue entry belong to a live wait */
+    struct mutex *mutex_blocked_on; /* mutex whose wait queue holds this thread (mutex.c) */
     uint8_t     pledge_pending; /* a fine handler-side pledge check on THIS thread
                                  * flagged a violation; the dispatch tail terminates
                                  * on this (not the NTSTATUS value, which an audit

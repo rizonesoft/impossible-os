@@ -10,6 +10,7 @@
  * ============================================================================ */
 
 #include "kernel/sched/task.h"
+#include "kernel/pm.h"
 #include "kernel/test/test_usermode.h"  /* test_usermode_capture_begin -- KERNEL_TESTS
                                           * no-op in release builds */
 #include "kernel/idt.h"
@@ -98,7 +99,7 @@ static uint8_t *s_idle_stack_base = (uint8_t *)0;
 static void idle_thread_entry(void)
 {
     for (;;) {
-        __asm__ volatile ("sti; hlt");
+        pm_idle_c1();
         /* In cooperative mode (sched_enabled == 0), yield immediately once an
          * IRQ has made any thread runnable so waiters never stall in idle. */
         if (sched_rq_dispatch_target()->bitmap != 0)
@@ -1580,7 +1581,7 @@ uint64_t schedule(struct interrupt_frame *frame)
      * ACCOUNTING is unconditional. */
     {
         uint32_t hz = system_get_freq();
-        if (hz && current_task < TASK_MAX) {
+        if (hz && current_task < TASK_MAX && current_thread != SCHED_IDLE_TID) {
             uint64_t quantum_ns = NSEC_PER_SEC / hz;
             struct task *cur = &tasks[current_task];
             if ((frame->cs & 3) == 3)
@@ -2759,7 +2760,9 @@ static int task_fork_held(struct interrupt_frame *frame, const struct vm_space *
         tasks[child_pid].threads[0].sched_base_prio = child_sp;
         memset(tasks[child_pid].threads[0].sched_pi_counts, 0,
                sizeof(tasks[child_pid].threads[0].sched_pi_counts));
+        tasks[child_pid].threads[0].suspend_count = 0;
         tasks[child_pid].threads[0].suspended_while_blocked = 0;
+        tasks[child_pid].threads[0].mutex_blocked_on = (mutex_t *)0;
         tasks[child_pid].threads[0].rq_queued = 0;
         tasks[child_pid].threads[0].rq_prio   = 0;
         tasks[child_pid].threads[0].rq_cpu    = 0;
@@ -4783,19 +4786,6 @@ void task_cleanup(uint32_t pid)
 
     tasks[pid].kernel_rsp = 0;
     tasks[pid].rsp = 0;
-
-    /* Reclaim top-of-table dead slot when no higher slot is in use (e.g.
-     * rolled-back NtCreateProcess construction failure) so failed creates
-     * never permanently consume TASK_MAX capacity. */
-    {
-        uint64_t jf = pgroup_jobctl_lock();
-        if (pid > 0 && pid + 1u == num_tasks &&
-            tasks[pid].state == TASK_DEAD) {
-            tasks[pid].num_threads = 0;
-            num_tasks--;
-        }
-        pgroup_jobctl_unlock(jf);
-    }
 }
 
 /* ============================================================================

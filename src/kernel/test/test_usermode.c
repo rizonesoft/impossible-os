@@ -699,18 +699,26 @@ static uint64_t u_wait_ticks_per_ms_live(void)
     return hz / 1000ULL;
 }
 
-/* Yield at SCHED_PRIO_USER while supervising a ring-3 test binary so a
- * healthy level-20 binary gets CPU turns in FIFO round-robin AND a spinning
- * binary is still preempted on tick so the launcher's deadline fires. */
+/* Yield at the lowest occupied user priority (20..39) while supervising a
+ * ring-3 test binary or reaping descendants, so binaries at ANY legal user
+ * priority (20 through 39) run in FIFO round-robin AND a spinning binary at
+ * that priority is still preempted on tick so the watchdog deadline fires. */
 static void u_wait_yield_fair(void)
 {
     struct thread *me = thread_current();
     uint8_t saved_sp = me ? me->sched_base_prio : (uint8_t)SCHED_PRIO_KERNEL;
+    uint64_t bm = sched_rq_dispatch_target()->bitmap;
+    uint32_t target_p = SCHED_PRIO_USER;
 
-    if (me && saved_sp < (uint8_t)SCHED_PRIO_USER)
-        sched_set_thread_priority(me->parent_task, me->id, SCHED_PRIO_USER);
+    if (bm != 0ULL) {
+        uint32_t lowest_occ = (uint32_t)(63 - __builtin_clzll(bm));
+        if (lowest_occ > target_p && lowest_occ < SCHED_PRIO_LEVELS)
+            target_p = lowest_occ;
+    }
+    if (me && saved_sp < (uint8_t)target_p)
+        sched_set_thread_priority(me->parent_task, me->id, target_p);
     yield();
-    if (me && saved_sp < (uint8_t)SCHED_PRIO_USER)
+    if (me && saved_sp < (uint8_t)target_p)
         sched_set_thread_priority(me->parent_task, me->id, saved_sp);
 }
 
