@@ -2473,12 +2473,12 @@ On 2026-12-13 three Codex sessions stopped on their own and sat idle: Impossible
   - P2, plan pass at `8af7f7d75`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:2452-2456`
   - Recommendation: Resolve whether the session belongs to the unattended run before applying blocking guards. Preserve audit handling and test an unmarked operator alongside an armed run in the same checkout.
 
-- [ ] [plan-delivery] Rejected handoffs escape the writer hold
+- [x] [plan-delivery] Rejected handoffs escape the writer hold
   - P2, completion pass at `88b2402d4`, `scripts/lanes.py:561-562`
   - Recommendation: Include fix-requested in the actionable states and test the complete claimed, ready, rejected, repaired and resubmitted lifecycle.
-- [ ] [plan-delivery] Alternate reviewer routes retain the writer's Stop hold
+- [x] [plan-delivery] Alternate reviewer routes retain the writer's Stop hold
   - P2, completion pass at `88b2402d4`, `scripts/codex-dispatch-with-files.sh:44-49`
   - Recommendation: Apply the reviewer environment consistently to both alternate wrappers, clearing both writer markers and setting IMPOSSIBLE_OS_REVIEWER=1. Exercise each route with a stub companion under inherited writer and run markers.
-- [ ] [record] The completed heartbeat item still has a standalone exception
+- [x] [record] The completed heartbeat item still has a standalone exception
   - P3, completion pass at `88b2402d4`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:2460-2461`
   - Recommendation: Narrow the completed item to mapped Codex lanes and explicitly record standalone heartbeat recovery as outstanding under section 45.
