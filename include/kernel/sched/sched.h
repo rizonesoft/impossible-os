@@ -209,9 +209,7 @@ struct sched_wait_sub {
     struct thread         *thr;
     void                  *obj;
     uint8_t                kind;
-    volatile uint8_t       signaled_before_deadline;
     uint64_t               wait_seq;
-    volatile uint64_t      eligible_gen;
 };
 
 /* Monotonic wait arrival sequence for fair FIFO arbitration across mixed

@@ -34,6 +34,36 @@ static void sem_overflow_unlink_locked(semaphore_t *s, struct thread *thr)
     thr->wait_prev = (struct thread *)0;
 }
 
+static void sem_ts_push_locked(semaphore_t *s, uint64_t now, uint32_t n)
+{
+    uint64_t ts = now ? now : 1ULL;
+    while (n > 0u && s->permit_ts_count < SEM_PERMIT_TS_RING) {
+        uint32_t tail = (s->permit_ts_head + s->permit_ts_count) % SEM_PERMIT_TS_RING;
+        s->permit_ts[tail] = ts;
+        s->permit_ts_count++;
+        n--;
+    }
+    if (n > 0u)
+        s->permit_overflow_ts = ts;
+}
+
+static uint64_t sem_ts_peek_locked(const semaphore_t *s)
+{
+    if (s->permit_ts_count > 0u)
+        return s->permit_ts[s->permit_ts_head];
+    return s->permit_overflow_ts ? s->permit_overflow_ts : 1ULL;
+}
+
+static void sem_ts_pop_locked(semaphore_t *s)
+{
+    if (s->permit_ts_count > 0u) {
+        s->permit_ts_head = (s->permit_ts_head + 1u) % SEM_PERMIT_TS_RING;
+        s->permit_ts_count--;
+    }
+    if (s->count <= 0)
+        s->permit_overflow_ts = 0ULL;
+}
+
 void sem_init(semaphore_t *s, const char *name, int32_t initial_count)
 {
     s->count = initial_count;
@@ -42,7 +72,11 @@ void sem_init(semaphore_t *s, const char *name, int32_t initial_count)
     s->overflow_head = (struct thread *)0;
     s->overflow_tail = (struct thread *)0;
     s->multi_waiters = (struct sched_wait_sub *)0;
-    s->timely_permits = (initial_count > 0) ? (uint32_t)initial_count : 0u;
+    s->permit_ts_head = 0u;
+    s->permit_ts_count = 0u;
+    s->permit_overflow_ts = (initial_count > 0) ? 1ULL : 0ULL;
+    if (initial_count > 0)
+        sem_ts_push_locked(s, 1ULL, (uint32_t)initial_count);
     s->name = name;
 }
 
@@ -59,13 +93,6 @@ void sem_sub_attach(semaphore_t *s, struct sched_wait_sub *sub)
     if (s->multi_waiters)
         s->multi_waiters->prev = sub;
     s->multi_waiters = sub;
-    if (s->count > 0 && sub->thr &&
-        (sub->thr->wait_deadline_ns == 0ULL ||
-         uptime_ns() < sub->thr->wait_deadline_ns)) {
-        if (s->timely_permits < (uint32_t)s->count)
-            s->timely_permits = (uint32_t)s->count;
-        __atomic_store_n(&sub->signaled_before_deadline, 1u, __ATOMIC_RELEASE);
-    }
     spin_unlock_irqrestore(&s->lock, flags);
 }
 
@@ -98,10 +125,7 @@ void sem_wait(semaphore_t *s)
         spin_lock_irqsave(&s->lock, &flags);
         if (s->count > 0) {
             s->count--;
-            if (s->timely_permits > 0u)
-                s->timely_permits--;
-            if (s->timely_permits > (uint32_t)s->count)
-                s->timely_permits = (uint32_t)s->count;
+            sem_ts_pop_locked(s);
             if (thr) {
                 thr->sem_blocked_on = (semaphore_t *)0;
                 sem_overflow_unlink_locked(s, thr);
@@ -190,7 +214,7 @@ static int sem_deliver_to_waiter_locked(semaphore_t *s, struct task *wt,
 static void sem_notify_multi_locked(semaphore_t *s, uint64_t now, uint32_t added)
 {
     struct sched_wait_sub *sub;
-    int any_timely = 0;
+    (void)added;
 
     if (s->count <= 0)
         return;
@@ -200,21 +224,12 @@ static void sem_notify_multi_locked(semaphore_t *s, uint64_t now, uint32_t added
         if (!sthr)
             continue;
         if (sthr->wait_deadline_ns == 0ULL || now < sthr->wait_deadline_ns) {
-            any_timely = 1;
-            __atomic_store_n(&sub->signaled_before_deadline, 1u, __ATOMIC_RELEASE);
             __atomic_store_n(&sthr->wait_notified, 1u, __ATOMIC_RELEASE);
             st = task_get_by_pid(sthr->parent_task);
             if (st && st->state != TASK_DEAD && sthr->id < st->num_threads &&
                 __atomic_load_n(&sthr->state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED)
                 task_wake_thread(st, sthr->id);
         }
-    }
-    if (any_timely && added > 0u) {
-        uint32_t avail = (uint32_t)s->count;
-        if (s->timely_permits + added <= avail)
-            s->timely_permits += added;
-        else
-            s->timely_permits = avail;
     }
 }
 
@@ -263,12 +278,16 @@ void sem_signal(semaphore_t *s)
     uint64_t flags;
     uint64_t now;
     int32_t before;
+    uint32_t added;
     spin_lock_irqsave(&s->lock, &flags);
     now = uptime_ns();
     before = s->count;
     s->count++;
     (void)sem_wake_one_locked(s, now);
-    sem_notify_multi_locked(s, now, (s->count > before) ? (uint32_t)(s->count - before) : 0u);
+    added = (s->count > before) ? (uint32_t)(s->count - before) : 0u;
+    if (added > 0u)
+        sem_ts_push_locked(s, now, added);
+    sem_notify_multi_locked(s, now, added);
     spin_unlock_irqrestore(&s->lock, flags);
 }
 
@@ -277,6 +296,7 @@ void sem_signal_n(semaphore_t *s, int32_t n)
     uint64_t flags;
     uint64_t now;
     int32_t i, before;
+    uint32_t added;
 
     if (n <= 0)
         return;
@@ -289,7 +309,10 @@ void sem_signal_n(semaphore_t *s, int32_t n)
         if (!sem_wake_one_locked(s, now))
             break;
     }
-    sem_notify_multi_locked(s, now, (s->count > before) ? (uint32_t)(s->count - before) : 0u);
+    added = (s->count > before) ? (uint32_t)(s->count - before) : 0u;
+    if (added > 0u)
+        sem_ts_push_locked(s, now, added);
+    sem_notify_multi_locked(s, now, added);
     spin_unlock_irqrestore(&s->lock, flags);
 }
 
@@ -349,6 +372,7 @@ int sem_wait_timeout(semaphore_t *s, uint32_t timeout_ms)
                                             THREAD_WAIT_SIGNALED, 0,
                                             __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
                 s->count--;
+                sem_ts_pop_locked(s);
                 res = 1;
             } else {
                 res = (exp == THREAD_WAIT_SIGNALED) ? 1 : 0;
@@ -407,36 +431,23 @@ int sem_trywait(semaphore_t *s)
     spin_lock_irqsave(&s->lock, &flags);
     if (s->count > 0) {
         s->count--;
-        if (s->timely_permits > 0u)
-            s->timely_permits--;
-        if (s->timely_permits > (uint32_t)s->count)
-            s->timely_permits = (uint32_t)s->count;
+        sem_ts_pop_locked(s);
         ok = 1;
     }
     spin_unlock_irqrestore(&s->lock, flags);
     return ok;
 }
 
-int sem_trywait_before(semaphore_t *s, uint64_t deadline_ns,
-                       const struct sched_wait_sub *sub)
+int sem_trywait_before(semaphore_t *s, uint64_t deadline_ns)
 {
     uint64_t flags;
     int ok = 0;
 
     spin_lock_irqsave(&s->lock, &flags);
     if (s->count > 0) {
-        int eligible = 1;
-        if (deadline_ns != 0ULL && uptime_ns() >= deadline_ns) {
-            eligible = (sub &&
-                        __atomic_load_n(&sub->signaled_before_deadline, __ATOMIC_ACQUIRE) &&
-                        s->timely_permits > 0u);
-        }
-        if (eligible) {
+        if (deadline_ns == 0ULL || sem_ts_peek_locked(s) < deadline_ns) {
             s->count--;
-            if (s->timely_permits > 0u)
-                s->timely_permits--;
-            if (s->timely_permits > (uint32_t)s->count)
-                s->timely_permits = (uint32_t)s->count;
+            sem_ts_pop_locked(s);
             ok = 1;
         }
     }

@@ -574,9 +574,7 @@ struct sched_wait_sub *sched_wait_sub_acquire(struct thread *thr, uint32_t count
                 subs[j].thr  = thr;
                 subs[j].obj  = (void *)0;
                 subs[j].kind = SCHED_WAIT_OBJ_NONE;
-                subs[j].signaled_before_deadline = 0u;
                 subs[j].wait_seq = seq;
-                subs[j].eligible_gen = 0ULL;
             }
             thr->wait_subs_heap = 0u;
             thr->wait_subs = subs;
@@ -597,9 +595,7 @@ struct sched_wait_sub *sched_wait_sub_acquire(struct thread *thr, uint32_t count
         subs[j].thr  = thr;
         subs[j].obj  = (void *)0;
         subs[j].kind = SCHED_WAIT_OBJ_NONE;
-        subs[j].signaled_before_deadline = 0u;
         subs[j].wait_seq = seq;
-        subs[j].eligible_gen = 0ULL;
     }
     thr->wait_subs_heap = 1u;
     thr->wait_subs = subs;
@@ -746,7 +742,6 @@ static void sched_thread_cleanup_wait_state(struct thread *thr)
 {
     struct event *ev;
     struct semaphore *sem;
-    mutex_t *pending_m;
 
     if (!thr)
         return;
@@ -763,10 +758,16 @@ static void sched_thread_cleanup_wait_state(struct thread *thr)
     sem = thr->sem_blocked_on;
     if (sem)
         sem_detach_thread(sem, thr);
-    pending_m = thr->mutex_pending_handoff;
-    if (pending_m) {
-        thr->mutex_pending_handoff = (mutex_t *)0;
-        mutex_release_unacked_handoff(pending_m, thr);
+    /* Release every mutex owned by (or directly handed off to) this retiring
+     * thread BEFORE releasing wait_pinned_objs so waiters are never stranded. */
+    while (thr->held_mutex_count > 0u) {
+        uint32_t idx = thr->held_mutex_count - 1u;
+        mutex_t *hm = (idx < 8u) ? thr->held_mutexes[idx] : (mutex_t *)0;
+        thr->held_mutex_count = idx;
+        if (idx < 8u)
+            thr->held_mutexes[idx] = (mutex_t *)0;
+        if (hm)
+            mutex_release_on_retire(hm, thr);
     }
     sched_wait_sub_detach_all(thr);
 }

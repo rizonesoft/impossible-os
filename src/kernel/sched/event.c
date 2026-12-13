@@ -202,9 +202,9 @@ void event_init(event_t *ev, const char *name,
     ev->num_waiters   = 0;
     ev->overflow_head = (struct thread *)0;
     ev->overflow_tail = (struct thread *)0;
-    ev->multi_waiters = (struct sched_wait_sub *)0;
-    ev->timely_permits = initial_state ? 1u : 0u;
-    ev->name          = name;
+    ev->multi_waiters  = (struct sched_wait_sub *)0;
+    ev->ready_since_ns = initial_state ? 1ULL : 0ULL;
+    ev->name           = name;
     ev->lock.flag     = 0;
 }
 
@@ -221,12 +221,6 @@ void event_sub_attach(event_t *ev, struct sched_wait_sub *sub)
     if (ev->multi_waiters)
         ev->multi_waiters->prev = sub;
     ev->multi_waiters = sub;
-    if (atomic_read(&ev->state) &&
-        (sub->thr && (sub->thr->wait_deadline_ns == 0ULL ||
-                      uptime_ns() < sub->thr->wait_deadline_ns))) {
-        ev->timely_permits = 1u;
-        __atomic_store_n(&sub->signaled_before_deadline, 1u, __ATOMIC_RELEASE);
-    }
     spin_unlock_irqrestore(&ev->lock, flags);
 }
 
@@ -260,14 +254,17 @@ void event_wait(event_t *ev)
     ASSERT_IRQL_PASSIVE_OR_APC();
 
     if (ev->type == EVENT_AUTO_RESET) {
-        /* CAS-claim the signal so exactly one waiter consumes it (a
-         * read-then-clear consume lets two CPUs both observe state==1 and
-         * both return for one signal).  Read-before-CAS matches
-         * event_try_consume / event_wait_timeout: block while unsignalled,
-         * only CAS once state is observed set. */
         for (;;) {
-            if (atomic_read(&ev->state) &&
-                atomic_cmpxchg(&ev->state, 1, 0) == 1) {
+            uint64_t flags;
+            int got = 0;
+            spin_lock_irqsave(&ev->lock, &flags);
+            if (atomic_read(&ev->state)) {
+                atomic_set(&ev->state, 0);
+                ev->ready_since_ns = 0ULL;
+                got = 1;
+            }
+            spin_unlock_irqrestore(&ev->lock, flags);
+            if (got) {
                 event_finish_wait(ev);
                 return;
             }
@@ -323,8 +320,10 @@ static int event_deliver_to_waiter_locked(event_t *ev, struct task *t,
                 return 0;
             }
         }
-        if (ev->type == EVENT_AUTO_RESET)
+        if (ev->type == EVENT_AUTO_RESET) {
             atomic_set(&ev->state, 0);
+            ev->ready_since_ns = 0ULL;
+        }
         wthr->event_blocked_on = (struct event *)0;
         task_wake_thread(t, wthr->id);
         return 1;
@@ -353,6 +352,8 @@ void event_set(event_t *ev)
      * after the unlock touches the event: a consumer may free it from then on. */
     spin_lock_irqsave(&ev->lock, &flags);
     now = uptime_ns();
+    if (!atomic_read(&ev->state))
+        ev->ready_since_ns = now ? now : 1ULL;
 
     atomic_set(&ev->state, 1);
 
@@ -399,8 +400,6 @@ void event_set(event_t *ev)
             if (!sthr)
                 continue;
             if (sthr->wait_deadline_ns == 0ULL || now < sthr->wait_deadline_ns) {
-                ev->timely_permits = 1u;
-                __atomic_store_n(&sub->signaled_before_deadline, 1u, __ATOMIC_RELEASE);
                 __atomic_store_n(&sthr->wait_notified, 1u, __ATOMIC_RELEASE);
                 st = task_get_by_pid(sthr->parent_task);
                 if (st && st->state != TASK_DEAD && sthr->id < st->num_threads &&
@@ -420,29 +419,23 @@ void event_reset(event_t *ev)
 {
     uint64_t flags;
     spin_lock_irqsave(&ev->lock, &flags);
-    ev->timely_permits = 0u;
+    ev->ready_since_ns = 0ULL;
     atomic_set(&ev->state, 0);
     spin_unlock_irqrestore(&ev->lock, flags);
 }
 
-int event_try_consume_before(event_t *ev, uint64_t deadline_ns,
-                             const struct sched_wait_sub *sub)
+int event_try_consume_before(event_t *ev, uint64_t deadline_ns)
 {
     uint64_t flags;
     int ok = 0;
 
     spin_lock_irqsave(&ev->lock, &flags);
     if (atomic_read(&ev->state)) {
-        int eligible = 1;
-        if (deadline_ns != 0ULL && uptime_ns() >= deadline_ns) {
-            eligible = (sub &&
-                        __atomic_load_n(&sub->signaled_before_deadline, __ATOMIC_ACQUIRE) &&
-                        ev->timely_permits > 0u);
-        }
-        if (eligible) {
+        if (deadline_ns == 0ULL ||
+            (ev->ready_since_ns != 0ULL && ev->ready_since_ns < deadline_ns)) {
             if (ev->type == EVENT_AUTO_RESET) {
                 atomic_set(&ev->state, 0);
-                ev->timely_permits = 0u;
+                ev->ready_since_ns = 0ULL;
             }
             ok = 1;
         }
@@ -488,8 +481,10 @@ static int event_prepare_block_timed(event_t *ev, struct task *cur,
         if (__atomic_compare_exchange_n(&thr->wait_outcome, &exp,
                                         THREAD_WAIT_SIGNALED, 0,
                                         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-            if (ev->type == EVENT_AUTO_RESET)
+            if (ev->type == EVENT_AUTO_RESET) {
                 atomic_set(&ev->state, 0);
+                ev->ready_since_ns = 0ULL;
+            }
             res = 1;
         } else {
             res = (exp == THREAD_WAIT_SIGNALED) ? 1 : 0;
@@ -634,19 +629,5 @@ int event_is_set(const event_t *ev)
  * ------------------------------------------------------------------------- */
 int event_try_consume(event_t *ev)
 {
-    if (ev->type == EVENT_AUTO_RESET) {
-        /* Read-before-CAS: skip the locked compare-exchange (and its
-         * cache-line exclusive-ownership traffic) when the event is not
-         * signalled -- the common case for a multi-CPU poll loop. */
-        if (!atomic_read(&ev->state))
-            return 0;
-        if (atomic_cmpxchg(&ev->state, 1, 0) != 1)
-            return 0;
-        event_settle_after_consume(ev);
-        return 1;
-    }
-    if (!atomic_read(&ev->state))
-        return 0;
-    event_settle_after_consume(ev);
-    return 1;
+    return event_try_consume_before(ev, 0ULL);
 }

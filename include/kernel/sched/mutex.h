@@ -42,7 +42,8 @@ typedef struct mutex {
     uint8_t           pi_active;           /* 1 if this mutex registered a PI donation */
     uint8_t           pi_prio;             /* donated scheduler priority level (0..39) */
     struct sched_wait_sub *multi_waiters;  /* NtWaitForMultipleObjects subscribers */
-    uint32_t          timely_permits;
+    uint64_t          ready_since_ns;      /* monotonic ns when unlocked (0 if locked) */
+    uint64_t          acquired_at_ns;      /* monotonic ns when current owner acquired */
     const char       *name;               /* debug name (e.g., "heap_lock") */
 } mutex_t;
 
@@ -51,7 +52,8 @@ typedef struct mutex {
                         .lock_order = 0, .num_waiters = 0, \
                         .overflow_head = (struct thread *)0, .overflow_tail = (struct thread *)0, \
                         .pi_active = 0, .pi_prio = 0, \
-                        .multi_waiters = (struct sched_wait_sub *)0, .timely_permits = 0u, .name = (n) }
+                        .multi_waiters = (struct sched_wait_sub *)0, \
+                        .ready_since_ns = 1ULL, .acquired_at_ns = 0ULL, .name = (n) }
 
 /* --- API --- */
 
@@ -90,12 +92,11 @@ void mutex_sub_attach(mutex_t *m, struct sched_wait_sub *sub);
 void mutex_sub_detach(mutex_t *m, struct sched_wait_sub *sub);
 
 /* Atomic deadline-checked trylock under m->guard for NtWaitForMultipleObjects. */
-int mutex_trylock_before(mutex_t *m, uint64_t deadline_ns,
-                         const struct sched_wait_sub *sub);
+int mutex_trylock_before(mutex_t *m, uint64_t deadline_ns);
 
-/* Release an unacknowledged direct ownership handoff when a woken waiter is
- * terminated before resuming execution (prevents permanently locked mutex). */
-void mutex_release_unacked_handoff(mutex_t *m, struct thread *thr);
+/* Release a mutex owned by (or handed off to) a retiring thread, sharing the
+ * full FIFO/deadline/PI unlock path so waiters are never stranded. */
+void mutex_release_on_retire(mutex_t *m, struct thread *thr);
 
 /* Detach a retiring thread from this mutex's array or overflow queue under
  * m->guard so slot reuse can never corrupt an active overflow chain. */

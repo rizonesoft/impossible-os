@@ -735,23 +735,23 @@ static void nt_wait_release_pins(void *const *fallback_bodies, uint32_t fallback
 }
 
 /* Atomic deadline-checked acquire for NtWaitForMultipleObjects: validates
- * deadline/timely_permits eligibility and acquires under the object's lock. */
+ * per-object ready_since_ns / permit_ts against deadline_ns under the object's
+ * own lock, closing all mixed-deadline and delayed-dispatch TOCTOU races. */
 static int wait_try_acquire_before(void *body, const OBJECT_TYPE *type,
                                    uint64_t deadline_ns,
-                                   const struct sched_wait_sub *sub,
                                    int *out_abandoned, int *out_limit)
 {
     *out_abandoned = 0;
 
     if (type == ObpEventType || type == ObpTimerType || type == ObpAlpcPortType) {
         event_t *ev = wait_body_event(body, type);
-        return ev ? event_try_consume_before(ev, deadline_ns, sub) : 0;
+        return ev ? event_try_consume_before(ev, deadline_ns) : 0;
     }
     if (type == ObpProcessType) {
         struct task *t = ((PROCESS_OBJECT *)body)->task;
         if (!t)
             return 0;
-        return event_try_consume_before(&t->exit_event, deadline_ns, sub);
+        return event_try_consume_before(&t->exit_event, deadline_ns);
     }
     if (type == ObpMutexType) {
         MUTEX_OBJECT *mo = (MUTEX_OBJECT *)body;
@@ -761,12 +761,14 @@ static int wait_try_acquire_before(void *body, const OBJECT_TYPE *type,
                     *out_limit = 1;
                 return 0;
             }
-            if (deadline_ns != 0ULL && uptime_ns() >= deadline_ns)
+            if (deadline_ns != 0ULL &&
+                (mo->mutex.acquired_at_ns == 0ULL ||
+                 mo->mutex.acquired_at_ns >= deadline_ns))
                 return 0;
             mo->recursion++;
             return 1;
         }
-        if (mutex_trylock_before(&mo->mutex, deadline_ns, sub)) {
+        if (mutex_trylock_before(&mo->mutex, deadline_ns)) {
             if (mo->abandoned)
                 *out_abandoned = 1;
             return 1;
@@ -775,7 +777,7 @@ static int wait_try_acquire_before(void *body, const OBJECT_TYPE *type,
     }
     if (type == ObpSemaphoreType) {
         semaphore_t *s = &((SEMAPHORE_OBJECT *)body)->semaphore;
-        return sem_trywait_before(s, deadline_ns, sub);
+        return sem_trywait_before(s, deadline_ns);
     }
     return 0;
 }
@@ -1066,12 +1068,16 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
         int timer_armed = 0;
 
         /* Fast initial non-blocking pass before subscribing so readiness that
-         * already exists before entry succeeds immediately without arming. */
+         * already exists before entry succeeds immediately without arming.
+         * Uses deadline-aware acquire for finite waits so preemption past
+         * expiry before the first inspection never consumes a late signal. */
         if (wait_type == WaitAny) {
             int init_limit = 0;
+            uint64_t init_deadline = (timeout_ms != 0 && timeout_ms != 0xFFFFFFFF) ? deadline : 0ULL;
             for (i = 0; i < count; i++) {
                 int abandoned = 0;
-                if (wait_try_acquire(bodies[i], types[i], &abandoned, &init_limit)) {
+                if (wait_try_acquire_before(bodies[i], types[i], init_deadline,
+                                            &abandoned, &init_limit)) {
                     wait_commit_abandoned(bodies[i], types[i]);
                     nt_wait_release_pins(bodies, count);
                     return abandoned
@@ -1115,7 +1121,6 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
                 for (i = 0; i < count; i++) {
                     int abandoned = 0;
                     if (wait_try_acquire_before(bodies[i], types[i], eff_deadline,
-                                                subs ? &subs[i] : (const struct sched_wait_sub *)0,
                                                 &abandoned, &limit_hit)) {
                         wait_commit_abandoned(bodies[i], types[i]);
                         nt_multi_wait_cleanup(thr, timer_armed, bodies, count);
@@ -1146,7 +1151,6 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
                     for (i = 0; i < count; i++) {
                         int this_abandoned = 0;
                         if (!wait_try_acquire_before(bodies[i], types[i], eff_deadline,
-                                                     subs ? &subs[i] : (const struct sched_wait_sub *)0,
                                                      &this_abandoned, &limit_hit))
                             break;
                         if (this_abandoned && first_abandoned < 0) {

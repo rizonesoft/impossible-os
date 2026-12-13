@@ -22,6 +22,8 @@ struct sched_wait_sub;
 /* Maximum number of threads in the inline array before intrusive overflow */
 #define SEM_MAX_WAITERS  16
 
+#define SEM_PERMIT_TS_RING 16u
+
 /* Semaphore structure */
 typedef struct semaphore {
     volatile int32_t  count;                          /* current count */
@@ -32,7 +34,10 @@ typedef struct semaphore {
     struct thread    *overflow_head;                  /* intrusive overflow FIFO head */
     struct thread    *overflow_tail;                  /* intrusive overflow FIFO tail */
     struct sched_wait_sub *multi_waiters;             /* NtWaitForMultipleObjects subscribers */
-    uint32_t               timely_permits;
+    uint64_t          permit_ts[SEM_PERMIT_TS_RING];  /* FIFO arrival ns of oldest permits */
+    uint32_t          permit_ts_head;
+    uint32_t          permit_ts_count;
+    uint64_t          permit_overflow_ts;             /* arrival ns for permits beyond ring */
     const char       *name;                           /* debug name */
 } semaphore_t;
 
@@ -41,7 +46,8 @@ typedef struct semaphore {
                          .overflow_head = (struct thread *)0, \
                          .overflow_tail = (struct thread *)0, \
                          .multi_waiters = (struct sched_wait_sub *)0, \
-                         .timely_permits = 0u, .name = (n) }
+                         .permit_ts_head = 0u, .permit_ts_count = 0u, \
+                         .permit_overflow_ts = (c) > 0 ? 1ULL : 0ULL, .name = (n) }
 
 /* --- API --- */
 
@@ -71,8 +77,7 @@ void sem_sub_attach(semaphore_t *s, struct sched_wait_sub *sub);
 void sem_sub_detach(semaphore_t *s, struct sched_wait_sub *sub);
 
 /* Atomic deadline-checked trywait under s->lock for NtWaitForMultipleObjects. */
-int sem_trywait_before(semaphore_t *s, uint64_t deadline_ns,
-                       const struct sched_wait_sub *sub);
+int sem_trywait_before(semaphore_t *s, uint64_t deadline_ns);
 
 /* Detach a retiring thread from this semaphore's array or overflow queue
  * under s->lock so slot reuse can never corrupt an active overflow chain. */
