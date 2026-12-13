@@ -93,9 +93,11 @@ void klog(log_level_t level, const char *tag, const char *fmt, ...)
 /* Floating point belongs only to the independent host oracle. */
 extern double pow(double, double);
 
+static double reference[256];
+
 static double linear(unsigned byte)
 {
-    double v = (byte & 255) / 255.0;
+    double v = byte / 255.0;
     return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4);
 }
 
@@ -105,8 +107,6 @@ static void check_crossover(void)
 {
     static const uint32_t q[] = { THEME_LINEAR_SRGB };
     _Static_assert(sizeof(q) / sizeof(q[0]) == 256, "one entry per channel value");
-    double reference[256];
-    for (unsigned i = 0; i < 256; ++i) reference[i] = linear(i);
     for (unsigned r = 0; r < 256; ++r) {
         for (unsigned g = 0; g < 256; ++g) {
             double rg = 0.2126 * reference[r] + 0.7152 * reference[g];
@@ -124,8 +124,8 @@ static void check_pair(theme_surface_t surface, uint32_t background)
 {
     theme_pair_t pair = theme_pair(surface);
     CHECK(pair.fill == background && (pair.fill >> 24) == 255);
-    double y = 0.2126 * linear(pair.fill >> 16) + 0.7152 * linear(pair.fill >> 8)
-               + 0.0722 * linear(pair.fill);
+    double y = 0.2126 * reference[(pair.fill >> 16) & 255u] + 0.7152 * reference[(pair.fill >> 8) & 255u]
+               + 0.0722 * reference[pair.fill & 255u];
     double black = (y + 0.05) / 0.05, white = 1.05 / (y + 0.05);
     CHECK(pair.foreground == (black >= white ? 0xff000000u : 0xffffffffu));
     CHECK((pair.foreground == 0xff000000u ? black : white) >= 4.5);
@@ -256,6 +256,7 @@ static void check_sources(unsigned switches, unsigned invalid)
 
 int main(void)
 {
+    for (unsigned i = 0; i < 256; ++i) reference[i] = linear(i);
     initialize();
     CHECK(loaded && !unavailable);
     const theme_t *t = theme_get();
