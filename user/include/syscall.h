@@ -226,6 +226,7 @@ static inline long sys_getprocs(struct proc_info *buf, size_t bufsize)
 }
 
 static inline long sys_kill(int pid)       { return syscall1(SYS_KILL, pid); }
+static inline long sys_time(void)          { return syscall0(SYS_TIME); }
 static inline long sys_uptime(void)        { return syscall0(SYS_UPTIME); }
 static inline void sys_reboot(void)        { syscall0(SYS_REBOOT); for(;;); }
 static inline void sys_shutdown(void)      { syscall0(SYS_SHUTDOWN); for(;;); }

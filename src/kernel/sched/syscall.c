@@ -7,6 +7,7 @@
  * ============================================================================ */
 
 #include "kernel/sched/syscall.h"
+#include "kernel/time.h"
 #include "kernel/abi_hash.h"   /* IMPOSSIBLE_OS_ABI_HASH -- static facade over the
                                 * generated abi/generated/abi_contract.h; regenerating does
                                 * NOT rewrite this header (--write-shims repairs it) */
@@ -1154,6 +1155,9 @@ static uint64_t syscall_handler(struct interrupt_frame *frame)
         } else {
             ret = -1;
         }
+        break;
+    case SYS_TIME:
+        ret = time_now();
         break;
     case SYS_UPTIME:
         ret = (int64_t)uptime();

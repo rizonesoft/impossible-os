@@ -27,9 +27,9 @@
  * SystemTime + TickCount + InterruptTime fields.
  *   LowPart   = uint32_t  (0x00)
  *   High1Time = int32_t   (0x04)
- *   High2Time = int32_t   (0x08)   // updated-last; read twice for tear check
- * User code that needs a torn-read-free value reads High1Time, then
- * LowPart, then High2Time and retries while High1Time != High2Time.
+ *   High2Time = int32_t   (0x08)   // published last
+ * Read High2Time first, then LowPart, then High1Time. Retry if the high
+ * words differ. Reading in writer order can miss a low-word rollover.
  * For the fastpath probe we read only LowPart (low 32 bits) which is
  * always monotonically non-decreasing in the common case.
  */

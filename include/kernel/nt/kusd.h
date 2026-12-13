@@ -28,7 +28,7 @@ typedef struct {
 
 /* Write a 64-bit value using the triple-write protocol.
  * Writer order: High1Time, LowPart, High2Time.
- * Reader order: read High1Time, LowPart, High2Time; retry if High1!=High2.
+ * Read High2Time, LowPart, High1Time and retry if the high words differ.
  * smp_wmb() (not a bare compiler barrier) orders the stores so a user reader on
  * another CPU observes High1 before Low before High2 -- on x86 TSO this is
  * effectively free, and it keeps the tear-detection valid on weakly-ordered

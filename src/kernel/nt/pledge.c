@@ -359,6 +359,7 @@ static uint64_t pledge_legacy_category(uint64_t sys_nr)
      * they fall through to fail-closed DENY so an empty pledge cannot use them,
      * matching the SSDT classifier's treatment of their equivalents. */
     case SYS_EXIT:  case SYS_YIELD:  case SYS_WAITPID: case SYS_GETPID:
+    case SYS_TIME:
     case SYS_UPTIME: case SYS_LOG:   case SYS_SIGNAL:  case SYS_ABI_HANDSHAKE:
     case SYS_CLOSEHANDLE: case SYS_MMAP: case SYS_MUNMAP: case SYS_UNMAPVIEW:
     /* Reporting your own result is survival, on the same footing as

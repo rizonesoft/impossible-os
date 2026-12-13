@@ -72,6 +72,7 @@ struct task;   /* sched/task.h -- only the test-flavor decls below need it */
                              * until reboot because handle_table destroy
                              * does NOT walk section views. Mirror of
                              * NtUnmapViewOfSection on the INT 0x80 path. */
+#define SYS_TIME         55 /* sys_time() returns UTC seconds since 1970 */
 #define SYS_TEST_REPORT  48 /* sys_test_report(passed, failed, skipped) -> 0 / -1
                              * Ring-3 harness self-report: the assertion and
                              * skip-block statistics a test binary accumulated,

@@ -14,6 +14,9 @@
 
 #include "kernel/time/timezone.h"
 #include "kernel/klog.h"
+#ifdef KERNEL_TESTS
+#include "kernel/time.h"
+#endif
 
 /* Plausible bounds (minutes). Real zones are within +/-14h; allow +/-24h for
  * slack. DST adjustment is at most a couple hours. Clamping keeps the packed
@@ -49,18 +52,16 @@ static void tz_unpack(uint64_t p, struct tz_info *out)
 
 void timezone_init(void)
 {
-    /* Default to UTC until registry/user configuration is wired. Registry
-     * stores positive-west Bias (opposite of our convention); that import
-     * conversion lands with registry integration. */
+    /* TimezoneOffsetMin is east-positive, distinct from Win32 Bias. */
     __atomic_store_n(&s_tz_packed, 0, __ATOMIC_RELEASE);
 
     klog(LOG_INFO, "time", "Timezone: UTC (bias 0 min, DST inactive)");
 }
 
-void timezone_set(const struct tz_info *tz)
+struct tz_info timezone_publish(const struct tz_info *tz)
 {
     int32_t bias, dst;
-    if (!tz) return;
+    if (!tz) return (struct tz_info){0};
 
     bias = clamp_i32(tz->bias_minutes, -TZ_BIAS_LIMIT, TZ_BIAS_LIMIT);
     dst  = clamp_i32(tz->dst_bias_minutes, -TZ_DST_LIMIT, TZ_DST_LIMIT);
@@ -68,7 +69,23 @@ void timezone_set(const struct tz_info *tz)
     __atomic_store_n(&s_tz_packed,
                      tz_pack(bias, dst, tz->dst_active),
                      __ATOMIC_RELEASE);
+    return (struct tz_info){bias, dst, tz->dst_active};
+}
 
+void timezone_set(const struct tz_info *tz)
+{
+    if (!tz) return;
+    timezone_report(tz, timezone_publish(tz));
+}
+
+void timezone_report(const struct tz_info *tz, struct tz_info applied)
+{
+    if (!tz) return;
+    int32_t bias = applied.bias_minutes;
+    int32_t dst = applied.dst_bias_minutes;
+#ifdef KERNEL_TESTS
+    time_test_note_zone_log();
+#endif
     if (bias != tz->bias_minutes || dst != tz->dst_bias_minutes)
         klog(LOG_WARN, "time",
              "Timezone set: bias/DST clamped to range (bias=%d dst=%d min, %s)",

@@ -25,6 +25,7 @@
  * ============================================================================ */
 
 #include "registry.h"
+#include "kernel/sched/spinlock.h"
 #include "kernel/mm/pmm.h"          /* frame-backed key/value pools via the HHDM */
 #include "kernel/nt/nls_cp.h"
 #include "kernel/nt/nls_locale.h"
@@ -715,32 +716,42 @@ const char *reg_key_get_link_target(const reg_key_t *key)
 static reg_handle_t reg_handle_pool[REG_HANDLE_POOL_SIZE];
 static uint8_t      reg_handle_used[REG_HANDLE_POOL_SIZE];
 
+#ifdef KERNEL_TESTS
+static unsigned interruptible_claims;
+
+unsigned reg_test_interruptible_claims(void)
+{
+    return __atomic_load_n(&interruptible_claims, __ATOMIC_RELAXED);
+}
+#endif
+
+/* Reserve a slot and initialize both fields before releasing the pool.
+ * Tree traversal and KCB updates stay outside this short lock. */
+static spinlock_t handle_lock = SPINLOCK_INIT;
+
 static HKEY reg_alloc_handle(reg_key_t *key, uint32_t access)
 {
-    uint32_t i;
-    for (i = 0; i < REG_HANDLE_POOL_SIZE; i++) {
+    uint64_t flags;
+    HKEY result = (HKEY)0;
+    spin_lock_irqsave(&handle_lock, &flags);
+    for (uint32_t i = 0; i < REG_HANDLE_POOL_SIZE; i++) {
         if (!reg_handle_used[i]) {
-            reg_handle_used[i] = 1;
-            reg_handle_pool[i].key    = key;
+#ifdef KERNEL_TESTS
+            /* Observe the preemption window after choosing a free slot. */
+            uint64_t saved_flags = local_irq_save();
+            local_irq_restore(saved_flags);
+            if (saved_flags & 0x200u)
+                __atomic_fetch_add(&interruptible_claims, 1, __ATOMIC_RELAXED);
+#endif
+            reg_handle_pool[i].key = key;
             reg_handle_pool[i].access = access;
-            return &reg_handle_pool[i];
+            reg_handle_used[i] = 1;
+            result = &reg_handle_pool[i];
+            break;
         }
     }
-    return (HKEY)0;
-}
-
-static void reg_free_handle(HKEY hkey)
-{
-    uint32_t i;
-    if (!hkey) return;
-    for (i = 0; i < REG_HANDLE_POOL_SIZE; i++) {
-        if (&reg_handle_pool[i] == hkey) {
-            reg_handle_used[i] = 0;
-            reg_handle_pool[i].key    = (reg_key_t *)0;
-            reg_handle_pool[i].access = 0;
-            return;
-        }
-    }
+    spin_unlock_irqrestore(&handle_lock, flags);
+    return result;
 }
 
 /* ---- Predefined handle check ---- */
@@ -1518,7 +1529,7 @@ long RegCreateKeyEx(HKEY hKey, const char *lpSubKey, uint32_t dwReserved,
         target = reg_walk_path(base, lpSubKey, 1);
 
     if (!target) {
-        reg_free_handle(handle);
+        RegCloseKey(handle);
         return ERROR_OUTOFMEMORY;
     }
 
@@ -1559,19 +1570,24 @@ long RegCloseKey(HKEY hKey)
     /* Promote the closing key into the KCB cache (close-then-reopen is the hot
      * pattern) -- but ONLY after address-validating hKey against the handle
      * pool.  reg_resolve_key would dereference hKey->key, faulting the kernel on
-     * a bogus caller HKEY; the by-address scan matches reg_free_handle's own
-     * check and never touches an unvalidated pointer.  reg_kcb_insert rejects a
+     * a bogus caller HKEY; the by-address scan never touches an
+     * unvalidated pointer.  reg_kcb_insert rejects a
      * tombstoned or root key. */
+    uint64_t flags;
+    reg_key_t *key = (reg_key_t *)0;
+    spin_lock_irqsave(&handle_lock, &flags);
     for (i = 0; i < REG_HANDLE_POOL_SIZE; i++) {
-        if (&reg_handle_pool[i] == hKey) {
-            reg_key_t *k = reg_handle_used[i] ? reg_handle_pool[i].key : (reg_key_t *)0;
-            if (k && k->parent && k->name[0] != '\0')
-                reg_kcb_insert(k->parent, k);
+        if (&reg_handle_pool[i] == hKey && reg_handle_used[i]) {
+            key = reg_handle_pool[i].key;
+            reg_handle_pool[i].key = (reg_key_t *)0;
+            reg_handle_pool[i].access = 0;
+            reg_handle_used[i] = 0;
             break;
         }
     }
-
-    reg_free_handle(hKey);
+    spin_unlock_irqrestore(&handle_lock, flags);
+    if (key && key->parent && key->name[0])
+        reg_kcb_insert(key->parent, key);
     return ERROR_SUCCESS;
 }
 
@@ -3010,7 +3026,8 @@ void registry_populate_defaults(void)
                        &hKey, &disp) == ERROR_SUCCESS) {
         RegSetDword(hKey, "Use24Hour",       0);
         RegSetString(hKey, "DateFormat",    "MM/DD/YYYY");
-        RegSetDword(hKey, "TimezoneOffset", 0);
+        if (RegQueryValueEx(hKey, "TimezoneOffsetMin", NULL, NULL, NULL, NULL) == ERROR_FILE_NOT_FOUND)
+            RegSetDword(hKey, "TimezoneOffsetMin", 0);
         RegSetString(hKey, "TimezoneName",  "UTC");
         RegSetDword(hKey, "NTPEnabled",      1);
         RegCloseKey(hKey);

@@ -34,6 +34,7 @@
 #include "kernel/boot_progress.h"   /* boot_get_elapsed_ms for per-driver spans */
 #include "kernel/acpi.h"
 #include "registry.h"
+#include "kernel/time.h"
 #include "kernel/symtab.h"
 #include "kernel/cpuid_platform.h"
 #include "kernel/config.h"   /* boot_arg_resolved_ival -- S27 injection keys */
@@ -1389,6 +1390,7 @@ void boot_phase2(void)
         mono_clock_init();
         wall_clock_init();
         timezone_init();
+        time_init();
         kusd_init();
     }
 

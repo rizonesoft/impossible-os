@@ -10,31 +10,29 @@ title: "TODO-12 -- Kernel Time & Taskbar Clock"
 
 > **Goal:** Build the full kernel wall-clock API on top of the existing CMOS RTC driver -- `time_now()`, timezone handling, `time_to_datetime()`, NTP hook, `strftime`-style formatting, a minimal embedded timezone table with DST rules, the taskbar clock with a calendar flyout, and a Date/Time Control Panel applet.
 
-> [!IMPORTANT]
-> **Already exists**: `struct rtc_time { second, minute, hour, day, month, year, weekday }` + `rtc_read(struct rtc_time *t)` + `rtc_init()` in `include/kernel/drivers/rtc.h`. `system_get_ticks()` + `PIT_TARGET_FREQ=100` Hz in `include/kernel/drivers/pit.h` / `include/kernel/timer.h`. `uptime()` (returns seconds) already declared in `timer.h`. `SYS_UPTIME=12` in `syscall.h`. `EFI_TIME.timezone` (int16_t minutes-from-UTC) in `uefi_runtime.h` for initial timezone seed. **Conflict**: prompt cites `SYS_TIME=17`, but `SYS_LOG=17` is already assigned; use the next free legacy number for `SYS_TIME` (drafted as 55; legacy `SYS_*` numbers end at 48 today). **Missing**: `time_now()`, `time_to_datetime()`, `time_set()`, timezone system, `time_format()`, `uptime_ms()`, taskbar clock flyout + calendar, Control Panel applet, timezone table with DST. FILETIME epoch (100 ns ticks since 1601) and HPET/TSC calibration belong to `02-kernel-core/TODO-08-time-filetime-management.md` -- this TODO handles the civil calendar layer only.
+The FILETIME wall clock in `src/kernel/time/wall_clock.c` owns the timestamp. It reads the CMOS RTC at boot. [Q81](../answers.md) excludes firmware GetTime on that path. A missing or invalid zone defaults to UTC. [D02 T08 §20](../02-kernel-core/TODO-08-time-filetime-management.md) owns the local versus UTC RTC basis.
 
-> [!WARNING]
-> **Written before the kernel clock shipped (corrected 2026-09-29).** A FILETIME wall clock already exists: `wall_clock_init()` seeds from UEFI GetTime then `rtc_try_read()`, `KeQuerySystemTime()` / `KeSetSystemTime()` read and set it, NTP disciplines it through `ke_ntp_adjtime()`, and `timezone_set()` / `filetime_to_local()` apply a bias (`include/kernel/time/wall_clock.h`, `include/kernel/time/timezone.h`). `uptime_ns()` exists in `timer.h`. A basic taskbar clock is already drawn in `src/desktop/desktop.c` (12 h time over `YYYY/MM/DD`, from `KeQuerySystemTime()`). §1 must wrap that clock, not add a second one; see its first item. Complete sections in order: kernel time API → monotonic uptime extension → formatting → timezone database → taskbar clock → Control Panel applet.
+Section 1 supplies the civil API in `include/kernel/time.h` and exposes Unix seconds through `SYS_TIME` (55). The existing `SYS_UPTIME` (12) measures elapsed time. The remaining work covers millisecond uptime, formatting, the timezone database, the taskbar flyout and settings.
 
 ## Inputs
 
-- `include/kernel/drivers/rtc.h` -- `struct rtc_time`, `rtc_read()`, `rtc_init()` -- §1 reads initial wall-clock from CMOS
-- `include/kernel/drivers/pit.h` -- `PIT_TARGET_FREQ=100`, `system_get_ticks()` -- §1 `time_now()` adds elapsed PIT ticks to boot timestamp; §6 `uptime_ms()` uses the same counter
+- `include/kernel/drivers/rtc.h` -- `struct rtc_time`, `rtc_read()`, `rtc_init()` -- the existing wall clock reads CMOS
+- `include/kernel/drivers/pit.h` -- `PIT_TARGET_FREQ=100`, `system_get_ticks()` -- §6 extends uptime
 - `include/kernel/timer.h` -- `uptime()` (seconds, uint64) -- §6 extends this with `uptime_ms()`
 - `include/kernel/sched/syscall.h` -- `SYS_UPTIME=12` exists; `SYS_TIME=55` added in §1
-- `include/registry.h` -- `RegGetValue/SetValueEx` -- §2 reads `Use24Hour` + `DateFormat`; §4 persists timezone + NTP flag; §5 timezone selection
-- `include/kernel/uefi_runtime.h` -- `EFI_TIME.timezone` (int16 minutes from UTC) -- §1 `time_init()` seeds initial timezone offset
+- `include/registry.h` -- `RegGetValue/SetValueEx` -- §2 reads `Use24Hour` + `DateFormat`; §4 stores timezone and NTP settings subject to hive durability; §5 timezone selection
+- `include/kernel/time/timezone.h` supplies the active zone. Under Q81, boot never calls firmware GetTime.
 - `include/desktop/systray.h` (`08-graphics-ui/TODO-11` §4, not built) -- system tray draw area -- §4 taskbar clock draws inside the tray right zone
 - `include/kernel/gfx/anim_mgr.h` (`08-graphics-ui/TODO-04`, not built) -- `anim_mgr_add()` -- §3 flyout fade + 12 px rise (`THEME_MOTION_NORMAL_MS`)
 - `include/gfx.h` -- `gfx_fill_rounded_rect()`, `gfx_acrylic()` -- §3 flyout panel, §4 Control Panel clock face
 - `include/desktop/wm.h` -- `wm_create_window()`, `z_order` -- §3 the shared notifications-and-calendar flyout
-- → XREF: `07-networking/TODO-06-ntp-status-winsock.md` -- NTP sync calls `time_set(new_unix)` from this TODO; §1 `time_set()` must be the single authority for wall-clock updates
+- → XREF: `07-networking/TODO-06-ntp-status-winsock.md` -- NTP disciplines the FILETIME clock through `ke_ntp_adjtime()`. The civil setter serves privileged manual changes.
 - → XREF: `02-kernel-core/TODO-08-time-filetime-management.md` -- the shipped FILETIME wall clock, NTP discipline and high-resolution monotonic clock live there; this TODO only handles the civil calendar (seconds resolution)
 - → XREF: `08-graphics-ui/TODO-11-startmenu-tray-notifications.md §4` -- system tray provides the right-edge draw area where the clock lives (§3 draws inside it)
 
 ## Outcome
 
-- `time_now()` returns Unix timestamp (seconds since 1970) derived from RTC + PIT elapsed ticks + NTP offset.
+- `time_now()` converts the current FILETIME to seconds since 1970.
 - `time_now_local()` adds timezone offset; `time_to_datetime()` converts to broken-down `struct datetime`.
 - `time_format(dt, buf, fmt)` with `%H/%I/%M/%S/%p/%Y/%m/%d/%A/%a/%B/%b` and Registry 24h/date-format control.
 - Embedded 30+ entry timezone table with DST rules; `time_set_timezone(offset_min)`.
@@ -46,7 +44,7 @@ title: "TODO-12 -- Kernel Time & Taskbar Clock"
 
 | ⭐  | Order | Deliverable                                                                              | Depends On                                                             | Status |
 | --- | :---: | ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | :----: |
-| 💎  |   1   | §1 Kernel time API -- `time_init/now/now_local/to_datetime/datetime_to_time/set/set_tz` | `rtc_read()`, `system_get_ticks()` (both exist); `SYS_TIME=55`        |  [ ]   |
+| 💎  |   1   | §1 Kernel time API -- `time_init/now/now_local/to_datetime/datetime_to_time/set/set_tz` | FILETIME, timezone snapshot, registry and `SYS_TIME=55`        |  [/]   |
 | 💎  |   6   | §6 Monotonic uptime -- `uptime_ms()` uint64, `uptime` shell command                     | §1 (`time_init()` must run at boot before `uptime_ms()` callers)      |  [ ]   |
 | 💎  |   2   | §2 Time formatting -- `time_format()` with strftime specifiers, Registry 24h/date-fmt   | §1 `struct datetime` must exist                                        |  [ ]   |
 | 💎  |   5   | §5 Timezone database -- embedded `tz_entry[]` table, DST rules, `tz_find_by_name()`    | §2 formatting (DST applies before formatting local time)               |  [ ]   |
@@ -57,26 +55,53 @@ title: "TODO-12 -- Kernel Time & Taskbar Clock"
 
 ## 1. Kernel Time API
 
-`time_init()`: read CMOS RTC, convert to Unix timestamp, record `g_boot_unix` + `g_boot_ticks`. `time_now()`: `g_boot_unix + (system_get_ticks() - g_boot_ticks) / PIT_TARGET_FREQ + g_ntp_offset_secs`. `time_now_local()`: `time_now() + g_tz_offset_sec`. `time_to_datetime()` and `datetime_to_time()` with full leap-year arithmetic. `time_set()` for NTP. `SYS_TIME=55`.
+The API reads UTC seconds from the existing FILETIME wall clock. Local seconds use its active zone. The Gregorian conversion accepts years 1 through 65535 and offsets up to 24 hours east or west. Sunday is zero. Invalid dates return `TIME_INVALID`, and unrepresentable timestamps produce a zero date. Live FILETIME reads before 1970 return zero.
 
-**Files:** `src/kernel/time.c` (new), `include/kernel/time.h` (new)
+**Files:** `include/kernel/time.h`, `src/kernel/time.c`, `include/kernel/time/timezone.h`, `src/kernel/time/timezone.c`, `include/kernel/nt/kusd.h`, `user/include/kusd.h`, `src/kernel/main/boot_storage.c`, `src/kernel/registry.c`, `include/kernel/sched/syscall.h`, `src/kernel/sched/syscall.c`, `src/kernel/nt/pledge.c`, `user/include/syscall.h`, `src/kernel/test/test_time.c`, `user/test/test_syscall.c`
 
-> [!NOTE]
-> **Superseded by the warning in the preamble for the clock source; the calendar arithmetic below still applies to `time_to_datetime()`.** Unix epoch conversion from `struct rtc_time`: use a portable days-since-epoch calculation: `days = days_from_epoch(year, month, day)` where `days_from_epoch()` counts days from 1970-01-01 using a standard Gregorian algorithm (no floats). `g_boot_unix = days * 86400 + hour*3600 + minute*60 + second`. `time_now()` adds `(system_get_ticks() - g_boot_ticks) / PIT_TARGET_FREQ` -- integer division; resolution = 1 s (fine for civil time). `time_to_datetime(ts, tz_offset_min)`: add `tz_offset_min * 60` to ts; compute year (subtract 365/366-day epochs); month (subtract month lengths accounting for leap year); day, hour, minute, second. Weekday: Tomohiko Sakamoto's algorithm or Zeller's congruence (integer only). **Leap year**: `(y%4==0 && y%100!=0) || y%400==0`. `g_ntp_offset_secs` is `int32_t` (signed -- NTP can correct backward); set atomically by `time_set()` which is called from `07-networking/TODO-06`'s NTP client. **SYS_TIME conflict**: prompt cites number 17 but `SYS_LOG=17` is taken; use `SYS_TIME=55`.
+Changes to `HKLM\SYSTEM\DateTime\TimezoneOffsetMin` last for this session. Cross-boot persistence depends on [D02 T35 §1](../02-kernel-core/TODO-35-unblocked-deferral-backfill.md). Before claiming persistence, save a negative offset, reboot on the same writable volume and verify both the signed DWORD and the active zone.
 
-- [ ] `typedef int64_t time_t;` in `include/kernel/time.h`
-- [ ] `struct datetime { uint16_t year; uint8_t month, day, hour, minute, second, weekday; int16_t tz_offset_min; };`
-- [ ] No private clock state in `time.c`: every read goes through `KeQuerySystemTime()` and `timezone_get()`, so `wall_clock.c` (NTP, `NtSetSystemTime()`) stays the only writer
-- [ ] `void time_init(void)`: load the saved zone from `HKLM\SYSTEM\DateTime\TimezoneOffsetMin` into `timezone_set()` (fallback: `EFI_TIME.timezone`); no clock seeding, `wall_clock_init()` already did it
-- [ ] `int64_t time_now(void)`: `return filetime_to_unix_seconds(KeQuerySystemTime());`
-- [ ] `int64_t time_now_local(void)`: `return filetime_to_unix_seconds(filetime_to_local(KeQuerySystemTime()));`
-- [ ] `void time_to_datetime(int64_t ts, int16_t tz_offset_min, struct datetime *out)` -- full Gregorian decomposition with leap-year arithmetic; weekday via Zeller's or Tomohiko algorithm
-- [ ] `int64_t datetime_to_time(const struct datetime *dt)` -- inverse: days-from-epoch × 86400 + time-of-day; subtract `tz_offset_min * 60`
-- [ ] `void time_set(int64_t new_unix)`: convert to FILETIME and call `KeSetSystemTime()` for privileged callers (settings page); NTP keeps using `ke_ntp_adjtime()`, not this
-- [ ] `void time_set_timezone(int16_t offset_min)`: `timezone_set()` with the new bias; `RegSetValueEx("HKLM\\SYSTEM\\DateTime\\TimezoneOffsetMin", offset_min)`
-- [ ] `#define SYS_TIME 55` in `syscall.h`; `sys_time()` handler returns `time_now()`; wire into dispatch table
-- [ ] `time_init()` called after `wall_clock_init()` and `timezone_init()` in `src/kernel/main/boot_storage.c`
+- [x] `typedef int64_t time_t;` in `include/kernel/time.h`
+- [x] `struct datetime { uint16_t year; uint8_t month, day, hour, minute, second, weekday; int16_t tz_offset_min; };`
+- [x] Keep clock state in `src/kernel/time/wall_clock.c`. Both civil readers use `KeQuerySystemTime()`. The local reader applies the atomic snapshot through `src/kernel/time/timezone.c` (`filetime_to_local()`).
+- [x] In `src/kernel/time.c`, `time_init()` loads the signed DWORD at `HKLM\SYSTEM\DateTime\TimezoneOffsetMin` through `src/kernel/time/timezone.c` (`timezone_set()`) without seeding the clock. Use UTC for a missing or invalid value under Q81.
+- [x] In `src/kernel/time.c`, `time_now()` returns FILETIME converted to signed Unix seconds.
+- [x] In `src/kernel/time.c`, `time_now_local()` converts the local FILETIME to seconds.
+- [x] In `src/kernel/time.c`, `time_to_datetime()` decomposes a timestamp with a minute offset into a Gregorian date and time, including leap years and weekday from elapsed days since Monday, 0001-01-01.
+- [x] In `src/kernel/time.c`, `datetime_to_time()` converts days since the epoch and seconds since midnight to UTC by subtracting the offset in seconds.
+- [x] In `src/kernel/time.c`, `time_set()` converts Unix seconds to FILETIME and calls `src/kernel/time/wall_clock.c` (`KeSetSystemTime()`) for privileged settings callers. NTP retains its existing discipline path.
+- [x] In `src/kernel/time.c`, `time_set_timezone()` stores the signed minute offset in the session registry and publishes the new bias on successful write.
+- [x] Define `SYS_TIME` as 55 in `include/kernel/sched/syscall.h`. In `src/kernel/sched/syscall.c`, route INT 0x80 number 55 to `src/kernel/time.c` (`time_now()`). Expose the zero-argument wrapper in `user/include/syscall.h` (`sys_time()`).
+- [x] In `src/kernel/main/boot_storage.c`, call the `src/kernel/time.c` entry point `time_init()` after wall clock and zone initialization.
 - [ ] Commit: `"time: kernel time API -- time_init/now/local/to_datetime/set/set_tz, SYS_TIME=55"`
+
+- [x] Saved timezone disappears on reboot
+  - P2, plan pass at `ae931a089`, `todo/08-graphics-ui/TODO-12-clock-time.md:70-78`
+  - Recommendation: Explicitly reference TODO-35 §1 as the dependency for cross-boot timezone persistence. Require a save, reboot and reload test on the same writable volume before claiming persistence. Until that integration lands, describe the setter and reload test as session-only.
+
+The registry serializes handle reservation and release across unrelated opens. Enabling concurrent live settings and general registry tree mutation depends on D02 T35 §1. The setter orders its own writes and publishes a zone only on successful storage.
+
+**Test checkpoint:** Round-trip every day of a 400-year Gregorian cycle, verify signed offsets and UTC fallback, compare user-mode UTC seconds with the shared FILETIME, and test a post-2038 setting on a sourced clock.
+
+> **Test runner:** `scripts/debug/kernel/run-sched-tests.bat` runs the scheduler and time suites. `bash scripts/test.sh SUITE=sched` also runs `test_syscall.exe`. Expect zero failures.
+
+- [x] [plan-delivery] The civil clock test can promote an unsourced clock to sourced
+  - P2, completion pass at `018d089b8`, `src/kernel/test/test_time.c:666-686`
+  - Recommendation: Capture wall_clock_time_sourced() before the test and use it to gate both absolute clock writes and the unsourced assertions. Verify that an unsourced run leaves the source flag false.
+- [x] [record] The TODO still assigns NTP updates to the civil setter
+  - P3, completion pass at `018d089b8`, `todo/08-graphics-ui/TODO-12-clock-time.md:31-32`
+  - Recommendation: Align the Inputs cross-reference and preamble with FILETIME ownership, the existing NTP discipline path, the Q81 UTC fallback and the delivered civil API.
+
+- [x] Civil clock restoration can leave the coarse-time test reading 2038
+  - P2, reconciliation pass at `9d8d8a001`, `src/kernel/test/test_time.c:704-712`
+  - Recommendation: Register the coarse-time invariant test before the civil test changes the live clock, or synchronize restoration with a bounded observation of a subsequent BSP cache publication. Preserve the existing coarse-time assertion.
+
+- [x] Restoration test can pass with the clock still in 2038
+  - P3, plan pass at `9044ff6d2`, `src/kernel/test/test_time.c:729-744`
+  - Recommendation: Compare the restored precise and coarse readings against the saved FILETIME plus elapsed interrupt time, allowing bounded tick and sampling skew. Exercise restoration from dates on both sides of 2038.
+- [x] The new base lacks the registry synchronization assumed by the session setter
+  - P3, plan pass at `9044ff6d2`, `src/kernel/time.c:114-124`
+  - Recommendation: Record the registry synchronization dependency in the plan and verify concurrent unrelated registry opens and timezone updates against the rebased implementation before enabling live settings callers. Restore synchronization at the registry layer.
 
 ## 2. Time Formatting
 
@@ -188,8 +213,8 @@ Embedded minimal timezone table: UTC, UTC±1 through ±14, plus named entries (U
 ## Verification
 
 - [ ] `bash scripts/build.sh clean` → `tail -1 build/build.log` → `=== BUILD OK ===`
-- [ ] Serial log on boot shows `[time] boot UTC: 2026-MM-DD HH:MM:SS` from `time_init()`
-- [ ] `time_now()` at boot ≈ CMOS RTC value; after 10 s, `time_now()` advanced by 10 (PIT-driven)
+- [ ] Serial log shows the boot UTC timestamp from `wall_clock_init()` or the explicit no-source warning
+- [ ] `time_now()` at boot ≈ CMOS RTC value; after 10 s, `time_now()` advanced by 10 on the wall clock
 - [ ] `time_format(&dt, buf, sizeof(buf), "%A, %B %d %Y %I:%M %p")` → e.g. `"Thursday, March 26 2026 10:30 AM"`
 - [ ] `time_set_timezone(-300)` (US Eastern UTC-5) → `time_now_local()` = `time_now() - 18000`
 - [ ] Taskbar clock shows `HH:MM`; updates every second; click → the shared 360 px flyout opens above the taskbar with notifications and the calendar; today is an accent circle; the chevrons navigate months

@@ -21,6 +21,8 @@
 #include "kernel/drivers/rtc.h"
 #include "kernel/uefi_runtime.h"
 #include "libc/string.h"
+#include "registry.h"
+#include "kernel/time.h"
 
 /* mono_pmtmr_delta_ns: masked-delta -> ns at the fixed 3.579545 MHz PMTMR. */
 static void test_pmtmr_delta_basic(void)
@@ -445,6 +447,13 @@ static void test_ntp_source_for_correction(void)
                 "mixed step+freq reports pending (freq application deferred)");
 }
 
+static int can_reanchor(int sourced, FILETIME reading)
+{
+    /* A zero anchor still accrues ticks even without a valid RTC. */
+    return sourced && reading != FILETIME_NOW_PLACEHOLDER;
+}
+
+
 /* A non-NTP wall-clock set (KeSetSystemTime) must invalidate NTP discipline
  * state, so status can never report a stale "synced" against an anchor NTP no
  * longer tracks. Re-anchoring to the CURRENT time is non-disruptive (the wall
@@ -453,7 +462,7 @@ static void test_ntp_source_for_correction(void)
  * also closes the concurrent step-vs-setter race. */
 static void test_set_system_time_invalidates_ntp(void)
 {
-    if (!wall_clock_ready()) {
+    if (!can_reanchor(wall_clock_time_sourced(), KeQuerySystemTime())) {
         TEST_SKIP("wall clock not sourced -- cannot exercise NTP invalidation");
         return;
     }
@@ -577,8 +586,232 @@ static void test_timer_res_release_roundtrip(void)
                    "second release is an idempotent no-op");
 }
 
+static void test_timezone_default(void)
+{
+    HKEY key;
+    uint32_t raw = 0;
+    long rc = RegOpenKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\DateTime", 0, KEY_READ, &key);
+    if (rc == ERROR_SUCCESS) {
+        rc = RegGetDword(key, "TimezoneOffsetMin", &raw);
+        RegCloseKey(key);
+    }
+    TEST_ASSERT(time_test_loaded(), "boot invoked the zone loader");
+    TEST_ASSERT(rc == ERROR_SUCCESS && (int32_t)raw == timezone_total_bias(),
+                "boot zone matches the signed TimezoneOffsetMin DWORD");
+}
+
+static void test_civil_calendar(void)
+{
+    struct datetime dt;
+    time_to_datetime(0, -30, &dt);
+    TEST_ASSERT(dt.year == 1969 && dt.month == 12 && dt.day == 31 &&
+                dt.weekday == 3 && dt.hour == 23 && dt.minute == 30 &&
+                dt.second == 0 && dt.tz_offset_min == -30 && datetime_to_time(&dt) == 0,
+                "west of Greenwich at epoch is Wednesday evening");
+    time_to_datetime(-1, 345, &dt);
+    TEST_ASSERT(dt.year == 1970 && dt.month == 1 && dt.day == 1 &&
+                dt.hour == 5 && dt.minute == 44 && dt.second == 59 &&
+                dt.weekday == 4 && datetime_to_time(&dt) == -1,
+                "fractional east offset crosses epoch");
+    time_to_datetime(951782400, 0, &dt);
+    TEST_ASSERT(dt.year == 2000 && dt.month == 2 && dt.day == 29 && dt.weekday == 2,
+                "400-year leap day is Tuesday");
+    dt.year = 2100;
+    TEST_ASSERT(datetime_to_time(&dt) == TIME_INVALID, "2100 has no leap day");
+    dt.year = 1900;
+    TEST_ASSERT(datetime_to_time(&dt) == TIME_INVALID, "1900 has no leap day");
+    dt.year = 2024;
+    dt.second = 60;
+    TEST_ASSERT(datetime_to_time(&dt) == TIME_INVALID, "no leap-second representation");
+    dt.second = 0;
+    dt.month = 13;
+    TEST_ASSERT(datetime_to_time(&dt) == TIME_INVALID, "month out of range");
+    time_to_datetime(-62135596800L, 0, &dt);
+    TEST_ASSERT(dt.year == 1 && dt.month == 1 && dt.day == 1 && dt.weekday == 1,
+                "first representable day is Monday");
+    time_to_datetime(-62135596801L, 0, &dt);
+    TEST_ASSERT(!dt.year && datetime_to_time(&dt) == TIME_INVALID, "year zero rejected");
+    dt = (struct datetime){65535, 12, 31, 23, 59, 59, 0, -1440};
+    time_t end = datetime_to_time(&dt);
+    time_to_datetime(end, -1440, &dt);
+    TEST_ASSERT(dt.year == 65535 && dt.month == 12 && dt.day == 31 &&
+                dt.hour == 23 && dt.minute == 59 && dt.second == 59,
+                "last representable second");
+    time_to_datetime(end + 1, -1440, &dt);
+    TEST_ASSERT(!dt.year, "year beyond 65535 rejected");
+    time_to_datetime(TIME_INVALID, -1440, &dt);
+    TEST_ASSERT(!dt.year, "minimum timestamp rejected");
+    time_to_datetime(9223372036854775807L, 1440, &dt);
+    TEST_ASSERT(!dt.year, "maximum timestamp rejected");
+    time_to_datetime(0, 1441, &dt);
+    TEST_ASSERT(!dt.year, "invalid offset rejected");
+    int ok = 1;
+    for (int day = 0; day < 146097; ++day) {
+        time_t stamp = (time_t)day * 86400 + 86399;
+        time_to_datetime(stamp, 0, &dt);
+        if (datetime_to_time(&dt) != stamp || dt.weekday != (day + 4) % 7) {
+            ok = 0;
+            break;
+        }
+    }
+    TEST_ASSERT(ok, "every day and weekday in a Gregorian cycle round-trips");
+}
+
+/* The BSP publishes system time before interrupt time. A new interrupt
+ * sample therefore fences a complete update of the coarse wall clock. */
+static int wait_clock_tick(void)
+{
+    uint64_t prior = KeQueryInterruptTimeCoarse();
+    uint64_t start = mono_ns();
+    for (unsigned n = 0; n < 10000000; n++) {
+        if (KeQueryInterruptTimeCoarse() != prior) return 1;
+        if (mono_ns() - start > 500000000ULL) break;
+        __asm__ volatile("pause");
+    }
+    return 0;
+}
+
+/* Compare against the saved anchor plus elapsed interrupt time. Neither
+ * clock may retain the temporary setting, even across a backwards step. */
+static int restored_pair(FILETIME expected, FILETIME coarse, FILETIME precise)
+{
+    /* The interrupt-time bracket spans the setter and the next tick.
+     * A one-second bound includes the 500 ms tick deadline plus sampling
+     * skew, independent of the date or the RTC basis. */
+    const FILETIME skew = FILETIME_TICKS_PER_SECOND;
+    return coarse <= precise &&
+           (expected > coarse ? expected - coarse : coarse - expected) <= skew &&
+           (expected > precise ? expected - precise : precise - expected) <= skew;
+}
+
+static void zone_other_handles(void *arg)
+{
+    int *ok = arg;
+    for (unsigned i = 0; i < 8; ++i) {
+        HKEY key;
+        if (RegOpenKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM", 0, KEY_READ, &key) != ERROR_SUCCESS)
+            return;
+        yield();
+        int intact = reg_check_access(key, KEY_QUERY_VALUE) == ERROR_SUCCESS &&
+                     reg_check_access(key, KEY_SET_VALUE) == ERROR_ACCESS_DENIED;
+        RegCloseKey(key);
+        if (!intact) return;
+    }
+    *ok = 1;
+}
+
+static void test_zone_handles(void)
+{
+    extern unsigned reg_test_interruptible_claims(void);
+    struct tz_info saved;
+    timezone_get(&saved);
+    unsigned count = reg_test_interruptible_claims();
+    int intact = 0, applied = 1;
+    int tid = kthread_create(zone_other_handles, &intact, 0);
+    if (tid > 0) {
+        for (int i = 0; i < 8; ++i) {
+            time_set_timezone((int16_t)(60 + i));
+            yield();
+            if (time_test_saved_offset() != 60 + i || timezone_total_bias() != 60 + i)
+                applied = 0;
+        }
+        thread_join((uint32_t)tid);
+    }
+    time_set_timezone((int16_t)saved.bias_minutes);
+    timezone_set(&saved);
+    TEST_ASSERT(intact && applied, "unrelated opens preserve access and signed timezone writes");
+    TEST_ASSERT_EQ(reg_test_interruptible_claims(), count, "claiming a registry handle excludes preemption");
+}
+
+static void test_civil_clock(void)
+{
+    struct tz_info saved;
+    timezone_get(&saved);
+    HKEY key;
+    int invalid = 0;
+    if (RegOpenKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\DateTime", 0, KEY_ALL_ACCESS, &key) == ERROR_SUCCESS) {
+        struct tz_info other = { .bias_minutes = 90 };
+        timezone_set(&other);
+        int missing = RegDeleteValue(key, "TimezoneOffsetMin") == ERROR_SUCCESS;
+        time_test_reload_zone();
+        TEST_ASSERT(missing && timezone_total_bias() == 0, "missing saved zone reloads UTC");
+        timezone_set(&other);
+        invalid = RegSetDword(key, "TimezoneOffsetMin", 1441) == ERROR_SUCCESS;
+        time_test_reload_zone();
+        invalid = invalid && timezone_total_bias() == 0;
+        timezone_set(&other);
+        invalid = invalid && RegSetString(key, "TimezoneOffsetMin", "-330") == ERROR_SUCCESS;
+        time_test_reload_zone();
+        invalid = invalid && timezone_total_bias() == 0;
+        RegCloseKey(key);
+    }
+    TEST_ASSERT(invalid, "wrong type or out-of-range saved zone falls back to UTC");
+    TEST_ASSERT(!can_reanchor(0, FILETIME_TICKS_PER_SECOND),
+                "elapsed ticks alone cannot authorize a clock set");
+    int sourced = wall_clock_time_sourced();
+    FILETIME before = KeQuerySystemTime();
+    int settable = can_reanchor(sourced, before);
+    uint64_t elapsed = KeQueryInterruptTime();
+    time_test_watch_zone_log();
+    time_set_timezone(-330);
+    int changed = timezone_total_bias() == -330;
+    TEST_ASSERT(time_test_zone_logged_unlocked(), "timezone success log runs outside writer lock");
+    timezone_set(&saved);
+    time_test_reload_zone();
+    int reloaded = timezone_total_bias() == -330 && time_test_saved_offset() == -330;
+    long denied = time_test_readonly_zone(345);
+    TEST_ASSERT(denied == ERROR_ACCESS_DENIED && timezone_total_bias() == -330 &&
+                time_test_saved_offset() == -330, "denied write preserves published and saved zone");
+    time_set_timezone(345);
+    TEST_ASSERT(timezone_total_bias() == 345 && time_test_saved_offset() == 345,
+                "writer recovers after access denial");
+    time_set_timezone(-330);
+    time_set_timezone(1441);
+    int rejected = timezone_total_bias() == -330 && time_test_saved_offset() == -330;
+    int published = 0, refreshed = 0;
+    if (settable) {
+        time_set(2147483648L);
+        published = wait_clock_tick();
+    }
+    time_t utc = time_now();
+    time_t local = time_now_local();
+    time_set(-1);
+    time_set(9223372036854775807L);
+    time_t after = time_now();
+    if (settable) {
+        KeSetSystemTime(before + (KeQueryInterruptTime() - elapsed));
+        /* Always wait, even if the restored time is later than 2038. */
+        int fresh = wait_clock_tick();
+        FILETIME coarse = KeQuerySystemTimeCoarse();
+        FILETIME precise = KeQuerySystemTime();
+        FILETIME expected = before + (KeQueryInterruptTime() - elapsed);
+        refreshed = fresh && restored_pair(expected, coarse, precise);
+    }
+    time_set_timezone((int16_t)saved.bias_minutes);
+    timezone_set(&saved);
+    TEST_ASSERT(changed && reloaded && rejected, "signed zone saved and reloaded in session");
+    if (!sourced) {
+        TEST_ASSERT(!utc && !local && !after && !wall_clock_time_sourced(),
+                    "unsourced civil reads keep the source flag clear");
+        return;
+    }
+    FILETIME pivot = filetime_from_unix_seconds(2147483648ULL);
+    FILETIME second = FILETIME_TICKS_PER_SECOND;
+    TEST_ASSERT(!restored_pair(pivot - 60 * second, pivot, pivot) &&
+                !restored_pair(pivot + 60 * second, pivot, pivot),
+                "stale 2038 readings fail on both sides of the temporary setting");
+    TEST_ASSERT(published && refreshed, "coarse clock reflects the restored anchor after a 2038 tick");
+    TEST_ASSERT(utc >= 2147483648L && utc < 2147483658L && after >= utc && after - utc < 10,
+                "post-2038 time set and invalid anchors rejected");
+    TEST_ASSERT(local >= utc - 19800 && local <= after - 19800, "local seconds use active zone");
+}
+
 void test_register_time(void)
 {
+    test_suite_register_cat("time: registry zone default", test_timezone_default, TEST_CAT_SCHED);
+    test_suite_register_cat("time: concurrent registry handles", test_zone_handles, TEST_CAT_SCHED);
+    test_suite_register_cat("time: civil calendar", test_civil_calendar, TEST_CAT_SCHED);
+    test_suite_register_cat("time: UTC and local seconds", test_civil_clock, TEST_CAT_SCHED);
     test_suite_register_cat("time: PMTMR delta basic",
                             test_pmtmr_delta_basic, TEST_CAT_SCHED);
     test_suite_register_cat("time: PMTMR delta wrap-extend",

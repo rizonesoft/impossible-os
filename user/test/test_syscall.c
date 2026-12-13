@@ -26,6 +26,35 @@
  * ============================================================================ */
 
 #include "test.h"
+#include "kusd.h"
+
+/* The shared page holds a tick snapshot and can trail the syscall. */
+static uint64_t shared_ticks(volatile const USER_KSYSTEM_TIME *clock,
+                             volatile USER_KSYSTEM_TIME *rollover)
+{
+    for (;;) {
+        uint32_t hi = (uint32_t)__atomic_load_n(&clock->High2Time, __ATOMIC_ACQUIRE);
+        /* Interrupt a synthetic read with one real writer-order rollover. */
+        if (rollover) {
+            rollover->High1Time = 2;
+            rollover->LowPart = 0;
+        }
+        uint32_t low = __atomic_load_n(&clock->LowPart, __ATOMIC_ACQUIRE);
+        uint32_t check = (uint32_t)__atomic_load_n(&clock->High1Time, __ATOMIC_RELAXED);
+        if (rollover) {
+            rollover->High2Time = 2;
+            rollover = NULL;
+        }
+        if (hi == check) return ((uint64_t)hi << 32) | low;
+    }
+}
+
+static long shared_utc_seconds(void)
+{
+    volatile const USER_KUSD *shared = (volatile const USER_KUSD *)USER_KUSD_VA;
+    uint64_t seconds = shared_ticks(&shared->SystemTime, NULL) / 10000000ULL;
+    return seconds >= 11644473600ULL ? (long)(seconds - 11644473600ULL) : 0;
+}
 
 /* An address in the kernel half: every user buffer check must refuse it. */
 #define U_KERNEL_ADDR 0xFFFFFFFF80100000ull
@@ -109,6 +138,14 @@ int main(void)
      * only portable invariant; the kernel uptime() source cannot
      * return negative. The TODO text says "> 0" but that races the
      * first-second boundary and would false-FAIL on fast boots. */
+    volatile USER_KSYSTEM_TIME sample = {0xffffffffu, 1, 1};
+    UTEST_ASSERT(shared_ticks(&sample, &sample) == (2ULL << 32),
+                 "shared clock retries a low-word rollover");
+    long earliest = shared_utc_seconds();
+    long now = sys_time();
+    long latest = shared_utc_seconds();
+    UTEST_ASSERT(now >= earliest && now <= latest + 1,
+                 "sys_time returns UTC seconds matching shared FILETIME");
     UTEST_ASSERT(sys_uptime() >= 0,
                  "sys_uptime() >= 0 (kernel clock alive)");
 

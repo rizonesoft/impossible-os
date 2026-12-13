@@ -22,10 +22,17 @@ struct tz_info {
     uint8_t  dst_active;        /* 1 if DST is currently in effect */
 };
 
-/* Initialize timezone -- reads from registry if available, defaults to UTC. */
+/* Start in UTC before time_init imports the signed session offset. */
 void timezone_init(void);
 
-/* Set timezone. Updates kernel global and persists to registry. */
+/* Clamp and publish a coherent snapshot without I/O. The session setter
+ * uses this inside its ordered registry update, then logs after unlock. */
+struct tz_info timezone_publish(const struct tz_info *tz);
+
+/* Report an already published snapshot after releasing any writer lock. */
+void timezone_report(const struct tz_info *requested, struct tz_info applied);
+
+/* Publish and log an in-memory change. */
 void timezone_set(const struct tz_info *tz);
 
 /* Get current timezone settings. */
