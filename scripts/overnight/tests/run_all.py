@@ -162,6 +162,10 @@ def main() -> int:
     raw_jobs, raw_to = env.get("RUN_ALL_JOBS", "").strip(), env.get("RUN_ALL_TIMEOUT", "600").strip()
     jobs = int(raw_jobs) if raw_jobs.isdigit() and int(raw_jobs) > 0 else min(max(os.cpu_count() or 1, 1), 3)
     timeout = float(raw_to) if raw_to.replace(".", "", 1).isdigit() and float(raw_to) > 0 else 600.0
+    # A file's pytest tests run in batches of `chunk`, each its own child under `timeout`: the timeout guards a hang,
+    # and a file that grows past it (test_lane_lifecycle.py, 120 tests in 680 s on 2026-12-13) must not fail whole.
+    raw_chunk = env.get("RUN_ALL_CHUNK", "").strip()
+    chunk = int(raw_chunk) if raw_chunk.isdigit() and int(raw_chunk) > 0 else 25
     lock, active_pgids, killed_pgids, cancel_sig, seq = threading.Lock(), set(), set(), [0], iter(range(1 << 30))
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda signum, _f: cancel_sig.__setitem__(0, cancel_sig[0] or signum))
@@ -225,10 +229,18 @@ def main() -> int:
         rc1, out1 = _run_child(["python3", str(path)])
         if rc1 != 0:
             return path.name, False, "", out1
-        rc2, out2 = _run_child(["python3", "-m", "pytest", "-q", "-p", "no:cacheprovider", *[f"{path}::{n}" for n in extra]])
-        matches = [ln for ln in out2.splitlines() if _PYTEST_SUMMARY_RE.match(ln)] if rc2 == 0 else []
-        summary = re.sub(r" in [0-9.]+s.*$", "", matches[-1]) if matches else ""
-        return path.name, rc2 == 0, summary, "" if rc2 == 0 else (f"{out1}{out2}" if out1 and out2 else (out2 or out1))
+        counts: dict[str, int] = {}
+        for i in range(0, len(extra), chunk):
+            rc2, out2 = _run_child(["python3", "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                                    *[f"{path}::{n}" for n in extra[i:i + chunk]]])
+            if rc2 != 0:
+                return path.name, False, "", f"{out1}{out2}" if out1 and out2 else (out2 or out1)
+            matches = [ln for ln in out2.splitlines() if _PYTEST_SUMMARY_RE.match(ln)]
+            for num, word in re.findall(r"(\d+) (passed|skipped|deselected|xfailed|xpassed|warnings?)",
+                                        re.sub(r" in [0-9.]+s.*$", "", matches[-1]) if matches else ""):
+                counts[word] = counts.get(word, 0) + int(num)
+        summary = ", ".join(f"{n} {w}" for w, n in counts.items())
+        return path.name, True, summary, ""
 
     results: dict[pathlib.Path, tuple[str, bool, str, str]] = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
