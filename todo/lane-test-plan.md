@@ -6,7 +6,7 @@ The rows lanes 1 to 3 need before they are tested properly: the runner hands int
 
 | Done | Section       | Deliverable                                                                              | Needs | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------- | ----- | ----: |
-| [ ]  | `D00 T11 §47` | Every Codex Session Is Held Like the Others: a Stop Hook and a Heartbeat                 | none  |    13 |
+| [x]  | `D00 T11 §47` | Every Codex Session Is Held Like the Others: a Stop Hook and a Heartbeat                 | none  |    13 |
 | [ ]  | `D00 T11 §43` | New SDK needs never block a commit                                                       | none  |     4 |
 | [x]  | `D00 T11 §38` | Temporary lanes 11 to 13 for focus-plan work, with strict pins                           | none  |    34 |
 | [x]  | `D00 T11 §39` | Every lane, 1 to 16, is known to the integrator and the watcher                          | none  |    25 |
@@ -28,4 +28,4 @@ The rows lanes 1 to 3 need before they are tested properly: the runner hands int
 | [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                                     | none  |     4 |
 | [ ]  | `D00 T11 §44` | Every imported source updates itself                                                     | none  |     8 |
 
-<!-- track: end sha256=d91b9bd347995a47697152762d1e88a82e0602db0d715830b24a35574342e8c0 -->
+<!-- track: end sha256=6a2f84af3b69e47cbdf905e9a3eb4ae042ca401b2205bba853c80c7e4e582940 -->

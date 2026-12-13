@@ -66,7 +66,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  44   |   §44   | Every imported source updates itself                                                                                       | §43, §21                                  |  [ ]   |
 | ⭐  |  45   |   §45   | Lane 5's engine is one line of the map: Codex while it has quota, Gemini otherwise                                         | §40                                       |  [ ]   |
 | ⭐  |  46   |   §46   | A worker builds a row that touches an orchestrator-only file; main lands that file                                         | §40                                       |  [ ]   |
-| ⭐  |  47   |   §47   | Every Codex session is held like the others: a Stop hook and a heartbeat                                                   | §40                                       |  [ ]   |
+| ⭐  |  47   |   §47   | Every Codex session is held like the others: a Stop hook and a heartbeat                                                   | §40                                       |  [x]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -2482,3 +2482,13 @@ On 2026-12-13 three Codex sessions stopped on their own and sat idle: Impossible
 - [x] [record] The completed heartbeat item still has a standalone exception
   - P3, completion pass at `88b2402d4`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:2460-2461`
   - Recommendation: Narrow the completed item to mapped Codex lanes and explicitly record standalone heartbeat recovery as outstanding under section 45.
+
+> **Test runner:** `bosun run -- python3 -m pytest -q scripts/overnight/tests/test_four_lanes.py scripts/overnight/tests/test_lane_lifecycle.py scripts/overnight/tests/test_dispatch_recognition.py scripts/overnight/tests/test_agy_hook_bridge.py scripts/overnight/tests/test_dispatch_reviewer_env.py scripts/overnight/tests/test_broker_flag_guard.py scripts/watcher/tests/test_record.py` (284 passed)
+
+> **Notes:**
+> - `.codex/hooks.json` runs `scripts/agy-hook-bridge.py codex-stop`; agy and Codex share one stop decision (`_stop_reason`), inside one 45 s budget.
+> - A lane writer is held while it has a claimed, assigned or fix-requested section on its own repository's bus; a standalone Codex writer (`IMPOSSIBLE_OS_CODEX_WRITER`) while its checkout is dirty or ahead of origin; a reviewer (`CODEX_REVIEWER_DISPATCH=1` or `IMPOSSIBLE_OS_REVIEWER=1`) and an operator session never.
+> - Codex asks once per checkout to trust the hook; the watcher's park alert matches that prompt and the watch-lanes skill says to trust only the bridge command. An automatic approval helper was built and removed after five rounds of findings in its own code.
+> - Not exercised end to end: the full rejected-and-resubmitted handoff lifecycle and the two alternate review wrappers under a stub companion; covered by the claim-state and env-marker tests only.
+> **Verified:** 2026-12-13 | commit `3f3a253b1` | all items checked | build N/A (scripts, hooks and TODO only) | tests 284 passed on `3f3a253b1` (bosun: four-lane, lifecycle, dispatch recognition, bridge, reviewer env, broker flag guard, watcher record)
+> **Quality reviewed:** 2026-12-13 | Codex 20x returned (2 plan, 11 round, 4 performance, 1 completion, 2 reconciliation), plus one round that did not run (rc 127; the reviewer env bug it exposed was fixed with a test) and one stopped because it started on uncommitted code | every finding fixed; the round and the performance pass on `3f3a253b1`, clean tree, both clean; the reconciliation clean on `1bbc8fb9f` and again on `3f3a253b1` | scope: N/A (lane tooling; no kernel, boot or product code)
