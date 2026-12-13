@@ -63,7 +63,7 @@ title: "TODO-01 -- Advanced 2D Graphics and Visual Asset Foundation"
 | ⭐  |  16   | §16 Verified icon render and install pipeline on the contract                            | §11          |  [ ]   |
 | ⭐  |  17   | §17 Compiler-evaluated brand contract inputs                                             | §11          |  [ ]   |
 | 💎  |  18   | §18 Avoid duplicate display writes during drags                                          | §1           |  [x]   |
-| 💎  |  19   | §19 Physical acceptance of drawing state                                                 | §2           |  [ ]   |
+| 💎  |  19   | §19 Physical acceptance of drawing state                                                 | §2           |  [/]   |
 
 > 💎 = parity work -- matches the reusable graphics and asset layers that Windows 11 and Linux already have.
 > ⭐ = exclusive work -- Impossible OS goes beyond both with a simpler and more deterministic foundation.
@@ -619,11 +619,17 @@ The one check that needs the operator: the pinned CI image (`ghcr.io/rizonesoft/
 
 **Needs:** bare-metal
 
-- [ ] Bare-metal acceptance remains unverified
+- [/] Bare-metal acceptance remains unverified
   - P3, completion pass at `ddfbbec17`, `todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md:124`
   - Recommendation: Run the desktop graphics tests on supported physical hardware and retain candidate-bound evidence of translated clipping, nested restoration, the push trace and absence of GFX stack errors before claiming full acceptance.
 
-**Test checkpoint:** Boot the desktop test image on a supported physical machine. Record the commit, image hash, machine and display mode with the serial log. Confirm the clipped pixel bounds and restored nested state tests pass, capture `GFX: state push depth=1` and check the log for stack overflow or underflow. Keep the physical result separate from the two virtual runs in §2.
+**Test checkpoint:** Boot the USB image (`docs/release/boot-artifacts.md`) with `test=1` and `test_suite=desktop` in `boot.conf` on a supported physical machine (explicit `test=1` prevents slow USB media from skipping kernel tests). Record the commit, image hash, machine and display mode with the serial log. Confirm the clipped pixel bounds and restored nested state tests pass, capture `GFX: state push depth=1` and check the log for stack overflow or underflow. Keep the physical result separate from the two virtual runs in §2.
+
+- [/] Physical drawing-state acceptance remains unverified
+  - P3, plan pass at `1095ba764`, `todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md:618-622`
+  - Recommendation: Park the IO row and checklist item as [/] with a terminal Deferred stamp naming Needs: bare-metal and the §2 virtual evidence. Retain the existing checkpoint and reopen it for a physical run with commit, image hash, machine, display mode and serial evidence.
+
+> **Deferred:** [L] Physical bare-metal hardware is unavailable on this headless runner (`Needs: bare-metal`). §2 (`ddfbbec17`) passed 617 desktop and 17 user tests on TCG and WHPX with `GFX: state push depth=1` and no stack errors; reopen on hardware.
 
 ## OS Comparison
 
