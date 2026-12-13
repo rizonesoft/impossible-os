@@ -47,7 +47,7 @@ title: "TODO-14 -- Win32 GDI / USER32 Desktop API Stubs"
 
 | ⭐  | Order | Deliverable                                                                                  | Depends On                                                                  | Status |
 | --- | :---: | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- | :----: |
-| 💎  |   1   | §1 Shell icon index map -- `shell32_icon_map[]`, `imageres_icon_map[]`, `win32_shell_icon()` | `icon_get()`, `system_icon_t` (both exist)                                 |  [/]   |
+| 💎  |   1   | §1 Shell icon index map -- `shell32_icon_map[]`, `imageres_icon_map[]`, `win32_shell_icon()` | `icon_get()`, `system_icon_t` (both exist)                                 |  [x]   |
 | 💎  |   2   | §2 GDI device context stubs -- handle types, 256-slot object table, `GetDC/CreateCompatibleDC` | `gfx_surface_create()`, `pmm_alloc_contiguous()` (exist)               |  [ ]   |
 | 💎  |   3   | §3 GDI drawing -- `SetPixel/LineTo/Rectangle/Ellipse/FillRect/BitBlt/StretchBlt`            | §2 DC table (all drawing ops take `HDC` first)                              |  [ ]   |
 | 💎  |   4   | §4 GDI text -- `TextOutA/DrawTextA/CreateFontA/GetTextMetricsA`                              | §2 DC table; `ttf_draw_string/ttf_get` (exist)                             |  [ ]   |
@@ -74,7 +74,7 @@ Windows DLL icon indices are zero-based positions, distinct from negative resour
 - [x] Map 16 Imageres positions in `imageres_icon_map[]` in `src/desktop/win32/win32_icons.c`
 - [x] Resolve the index by linear search in `win32_shell_icon_id()` and borrow its 16 px bitmap in `win32_shell_icon()` in `src/desktop/win32/win32_icons.c`. Unknown libraries and indices select the default executable.
 - [x] Map IDI values 32512 through 32516 to application, error, question, warning and information in `win32_idi_to_sysicon()` in `src/desktop/win32/win32_icons.c`. Compare the full pointer-sized value.
-- [ ] Commit: `"win32: shell icon index map -- shell32/imageres tables, win32_shell_icon(), IDI_* mapping"`
+- [x] Commit: `f42181673` implements the Shell32, Imageres and IDI mappings
 
 **Test checkpoint:** The open-folder bitmap must be the injected 16 px cache entry, distinct from the default executable. A pointer with the low bits of an IDI must still select the default.
 
@@ -83,6 +83,9 @@ Windows DLL icon indices are zero-based positions, distinct from negative resour
 - [x] [record] The TODO still lists shell icon maps as missing
   - P3, completion pass at `7386bea49`, `todo/08-graphics-ui/TODO-14-win32-gdi-user32-stubs.md:14`
   - Fixed the introductory inventory and linked the header for both lookup paths.
+
+> **Verified:** 2026-12-13 | commit `7386bea49` | 8/8 items | build OK | desktop 640 kernel + 17 user-mode PASS with 23 icon checks | unchanged production code at `89c46368e` passed CI parity 43,276 + 17, matrix 50/50 and WHPX DESKTOP_READY with two baselined timing misses
+> **Quality reviewed:** 2026-12-13 | Codex 7x (plan, 3 rounds, performance, completion, reconciliation) | 5L fixed, 0 open | scope: desktop-code-quality
 
 ## 2. GDI Device Context Stubs
 
