@@ -6325,9 +6325,12 @@ def test_lane_5_revalidates_snapshot_when_metadata_changes_during_prep(helper_re
     bus_cmd(primary, "beat", "lane-5", "--pid", str(os.getpid()), "--task", "h5")
 
     import argparse
+    import importlib.util
     if str(REPO / "scripts") not in sys.path:
         sys.path.insert(0, str(REPO / "scripts"))
-    import lane_bus as bus
+    _spec = importlib.util.spec_from_file_location("lane_bus_l5_revalidate", BUS_PY)
+    bus = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(bus)
     orig_prep = bus._prepare_worker
     monkeypatch.setattr(bus, "_assert_orchestrator_caller", lambda *a, **k: None)
     monkeypatch.setattr(bus, "_assert_worker_caller", lambda *a, **k: None)
