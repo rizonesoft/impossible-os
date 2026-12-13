@@ -530,7 +530,11 @@ def test_stop_integrator_non_forced_keeps_daemon_when_another_worker_is_live(tmp
     lanes._stop_request_update(add=("lane-1",))
     assert lanes._integrator_stop_pending() > 0
     monkeypatch.setattr(lanes, "_any_other_lane_live", lambda exclude=(): True)
-    # Must return True WITHOUT signalling our own PID, and clear the superseded stop-pending generation.
+    # While lane-1 still has a pending stop request, shutdown intent MUST be preserved for it.
+    assert lanes._stop_integrator(timeout=2.0, force=False) is True
+    assert lanes._integrator_stop_pending() > 0
+    # Once all lane stop requests are retired and another worker is still live, shutdown intent clears.
+    lanes._stop_request_update(drop="lane-1", upto=999)
     assert lanes._stop_integrator(timeout=2.0, force=False) is True
     assert lanes._integrator_stop_pending() == 0
 
@@ -567,6 +571,23 @@ def test_ensure_integrator_startup_timeout_respects_command_deadline(tmp_path, m
         assert time.monotonic() - t0 < 1.2
     finally:
         lanes._DEADLINE = None
+
+
+def test_foreign_bus_finish_pending_clears_integrator_gen_without_re_stopping_runner(tmp_path, monkeypatch):
+    """Round-4 P2 regression: when only integrator_gen remains on a ForeignBus, _finish_pending clears it without
+    invoking _foreign_bus_stop or re-stopping a restarted runner."""
+    xdg = tmp_path / "xdg"
+    (xdg / "impossible-os" / "lanes" / "bus" / "integrator").mkdir(parents=True)
+    monkeypatch.setenv("XDG_STATE_HOME", str(xdg))
+    gen = lanes._stop_request_update(add=("main",))
+    lanes._stop_request_update(drop="main", upto=gen)
+    assert lanes._integrator_stop_pending() == gen
+    called = []
+    monkeypatch.setattr(lanes, "_bus_owner", lambda bind=False: (_ for _ in ()).throw(lanes.ForeignBus("other")))
+    monkeypatch.setattr(lanes, "_foreign_bus_stop", lambda *a, **kw: called.append("foreign"))
+    lanes._finish_pending("main")
+    assert called == [] and lanes._integrator_stop_pending() == 0
+
 
 
 

@@ -3111,8 +3111,13 @@ def _ensure_integrator(lane: str = "", began: int | None = None) -> bool:
                 if alive_now and rec_now is not None and rec_now.get("pid") == proc.pid:
                     return True
                 time.sleep(min(0.05, max(0.0, pub_end - time.monotonic())))
+            # Final check before timing out: if it published right at the deadline, accept it cleanly.
+            alive_now, rec_now = _integrator_serve_alive(st)
+            if alive_now and rec_now is not None and rec_now.get("pid") == proc.pid:
+                return True
+            # Cooperative SIGTERM (never SIGKILL on the group, which would bypass step child-session cleanup).
             with contextlib.suppress(ProcessLookupError, OSError):
-                os.killpg(proc.pid, signal.SIGKILL)
+                os.kill(proc.pid, signal.SIGTERM)
             with contextlib.suppress(OSError, subprocess.TimeoutExpired):
                 proc.wait(timeout=max(0.05, end - time.monotonic()))
             diag = ""
@@ -3146,15 +3151,19 @@ def _stop_integrator(timeout: float = 15.0, *, force: bool = True) -> bool:
     end = time.monotonic() + _left(timeout)
     try:
         with _integrator_ctrl_lock(end):
+            ig = _integrator_stop_pending()
             if not force and _any_other_lane_live():
-                _clear_integrator_stop_pending()
+                # Preserve shutdown intent while another lane still has a pending stop request.
+                if not _stop_request_at():
+                    _clear_integrator_stop_pending(upto=ig)
                 return True
             st = _integrator_state_dir()
             signalled: set[tuple[int, str]] = set()
             while True:
                 alive, rec = _integrator_serve_alive(st)
                 if not alive:
-                    _clear_integrator_stop_pending()
+                    if not _stop_request_at():
+                        _clear_integrator_stop_pending(upto=ig)
                     return True
                 pid = rec.get("pid") if isinstance(rec, dict) else None
                 start = rec.get("start") if isinstance(rec, dict) else None
@@ -3171,7 +3180,8 @@ def _stop_integrator(timeout: float = 15.0, *, force: bool = True) -> bool:
                 time.sleep(min(0.05, max(0.0, end - time.monotonic())))
             alive_after, _ = _integrator_serve_alive(st)
             if not alive_after:
-                _clear_integrator_stop_pending()
+                if not _stop_request_at():
+                    _clear_integrator_stop_pending(upto=ig)
                 return True
             return False
     except LifeError:
@@ -4198,6 +4208,7 @@ def _foreign_bus_stop(lanes: tuple[str, ...], exc: ForeignBus) -> None:
     if any(read_life(one)[0].get("root") == str(LIFE_ROOT) for one in lanes) or not (MAIN in lanes and engine is True):
         for one in lanes:
             _stop_request_update(drop=one, upto=at.get(one, 0))
+        _clear_integrator_stop_pending()
         raise exc
     for one in lanes:
         if one != MAIN:
@@ -4207,7 +4218,7 @@ def _foreign_bus_stop(lanes: tuple[str, ...], exc: ForeignBus) -> None:
         _ensure_finisher(MAIN)
         raise LifeError("scripts/run.sh stop failed or ran out of time for main; run "
                         "'bash scripts/lane.sh stop orchestrator' again", 2) from None
-    _stop_request_update(drop=MAIN, upto=at.get(MAIN, 0))
+    _stop_request_update(drop=MAIN, upto=at.get(MAIN, 0), clear_integrator=True)
 
 
 # --- the finisher (the single-transaction lane lifecycle) -------------------------------------------------------------
@@ -4341,7 +4352,9 @@ def _finish_pending(lane: str) -> None:
     try:
         _bus_owner(bind=False)
     except ForeignBus as exc:
-        _foreign_bus_stop((lane,), exc)
+        if lane in _stop_request_at():
+            _foreign_bus_stop((lane,), exc)
+        _clear_integrator_stop_pending()
         return
     gen = _stop_request_at().get(lane, 0)
     err: Exception | None = None
