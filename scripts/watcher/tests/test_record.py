@@ -153,7 +153,9 @@ class ParkAlerts(unittest.TestCase):
                      "Parked: awaiting approval for the ABI change.", "Decision for you: which cursor theme",
                      "I'm holding for your run.sh stop and not taking section 44.",
                      "Work can resume once the orchestrator restores lane 14.",
-                     "Do you trust this project's hooks? Review the hook below before it runs.",
+                     "  Hooks need review",
+                     "  1 hook is new or changed. Hooks can run outside the sandbox after you trust them.",
+                     "> 1. Trust all and continue",
                      "  \u2190 for agents \u00b7 ? for shortcuts            Goal stalled (/goal resume)"):
             self.assertTrue(record.park_alerts("x", line), line)
 
@@ -161,7 +163,8 @@ class ParkAlerts(unittest.TestCase):
         screen = ("\u2022 Waiting for background terminal (2h)\n"
                   "\u203a [Watcher] No decision is coming from main: the decision on the accent is yours\n"
                   "Recorded the decision in todo/answers.md and built it.\n"
-                  "keep the work moving through the review and CI gates and make routine implementation decisions\n")
+                  "keep the work moving through the review and CI gates and make routine implementation decisions\n"
+                  "Astra reviewed the Stop hook; trust the reviewer and approve the hook change in the commit.\n")
         self.assertEqual(record.park_alerts("lane-14", screen), [])
 
 

@@ -219,10 +219,13 @@ def pin_alerts(pin_path: Path, config_path: Path) -> list[str]:
 # A writer that waits for someone else to decide (CLAUDE.md Operating Mandate: decide, record, build). 2026-12-12: lane 14
 # wrote "I'll check main and Helio for a decision on the accent calculation" and waited; the watcher read only its last
 # line ("Waiting for background terminal") and the operator caught it. Steer text is skipped: steers quote these words.
+# Codex's hook-trust prompt (its own strings: "Hooks need review", "1 hook is new or changed.", "Trust all and
+# continue") holds a restarted writer in a new checkout or after a hook change until someone answers it (lanes s47).
 _PARK = re.compile(r"\b(for|on|awaiting|await|wait(ing)? (for|on)) (a|an|the|your|operator|owner)?[ -]?(decision|approval|confirmation|sign-off|go-ahead)"
                    r"|decision (for you|from (main|the operator|helio))|shall i (proceed|continue)|should i (proceed|continue)"
                    r"|waiting (for|on) (the )?(operator|owner|you)\b|holding for (your|the|an?) |run\.sh stop|goal (stalled|blocked)|(can|will) resume once|blocked by shared infrastructure"
-                   r"|\b(trust|approve)\b.{0,40}\bhooks?\b", re.IGNORECASE)
+                   r"|\bhooks? (need|needs) review\b|\btrust all and continue\b|continue without trusting"
+                   r"|hooks? (is|are) new or changed", re.IGNORECASE)
 
 
 def park_alerts(name: str, screen: str) -> list[str]:
