@@ -111,16 +111,21 @@ def _plan():
 
 def pile(root: Path = ROOT) -> list[tuple[bool, str, int, str]]:
     tp = _plan()
+    tf = _todo_fence()
     tracked = tracked_refs(root)
     sections = tp.load_sections(root)
     tp.read_bodies(sections, root)
+    blocks_by_file: dict[str, dict[int, str]] = {}
     out = []
     for ref, s in sections.items():
         path = str(s.path)
         if s.box == "x" or ref in tracked or is_excluded_path(path) or s.needs:
             continue
-        body = re.search(rf"^## {s.n}\. .*?(?=^## |\Z)", (root / path).read_text(encoding="utf-8"), re.M | re.S)
-        if body and FOLLOW_UP.search(mask_meta(body.group(0))):
+        if path not in blocks_by_file:
+            raw = (root / path).read_text(encoding="utf-8")
+            blocks_by_file[path] = {n: "\n".join(lines) for n, _title, lines in tf.section_blocks(raw, unmasked=True)}
+        body = blocks_by_file[path].get(s.n, "")
+        if body and FOLLOW_UP.search(body):
             out.append((tp.buildable(s), path, s.n, s.title))
     return sorted(out, key=lambda r: (not r[0], r[1], r[2]))
 

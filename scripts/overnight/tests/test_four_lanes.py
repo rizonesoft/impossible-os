@@ -6442,10 +6442,12 @@ def test_lane_5_edge_cases_hardware_debt_fences_blocked_debt_cjson_and_unreadabl
     assert json.loads(r.stdout)["status"] == "claimed"
     bus_cmd(primary, "release", "lane-2")
 
-    # 4. Fenced, blockquoted-fenced, and HTML-commented examples are ignored and do not manufacture debt or reserve
-    #    the section from ordinary builders.
+    # 4. Fenced, blockquoted-fenced, and HTML-commented examples (including duplicate section headings) are ignored
+    #    by both scripts/lane5/pile.py and lane_bus.py, and never manufacture debt or reserve the section from builders.
     app_md.write_text(app_md.read_text().replace(
         "## 1. Ready product\n\n> **Spawned-by:** root\n",
+        "```md\n## 1. Fake example heading\n> **Spawned-by:** section 9\n```\n"
+        "<!--\n## 1. Commented example heading\n> **Spawned-by:** section 7\n-->\n\n"
         "## 1. Ready product\n\n> **Spawned-by:** root\n\n"
         "```md\n**Needs:** bare-metal\n> **Spawned-by:** section 9\n```\n"
         "> ```md\n> > **Spawned-by:** section 8\n> ```\n"
