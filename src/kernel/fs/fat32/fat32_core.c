@@ -174,14 +174,9 @@ int fat32_dev_write(struct fat32_volume *vol, uint32_t sector, uint32_t count, c
 
 void fat32_set_clean_marker(struct fat32_volume *vol)
 {
-    uint32_t fat1_entry = fat32_get_fat_entry(vol, 1);
-
-    /* Set bit 27 to mark volume as cleanly unmounted */
-    fat1_entry |= FAT32_CLEAN_SHUTDOWN_BIT;
-    fat32_set_fat_entry(vol, 1, fat1_entry & 0x0FFFFFFF);
-
-    /* Note: fat32_set_fat_entry masks to 28 bits, so we need to write
-     * the full 32-bit value directly to preserve the high bits. */
+    /* Bit 27 of FAT[1] set in each FAT copy's own 32-bit entry: the other
+     * bits (the hard-error bit, the reserved high four) stay as the volume
+     * has them. A FAT entry read masks the high four bits off. */
     {
         uint32_t fat_offset = 1 * 4;  /* cluster 1 */
         uint32_t fat_sector = vol->bpb.first_fat_sector + (fat_offset / 512);
@@ -194,7 +189,7 @@ void fat32_set_clean_marker(struct fat32_volume *vol)
             if (fat32_read_sector(vol, sector, vol->sector_buf) != 0)
                 return;
 
-            *(uint32_t *)&vol->sector_buf[entry_offset] = fat1_entry;
+            *(uint32_t *)&vol->sector_buf[entry_offset] |= FAT32_CLEAN_SHUTDOWN_BIT;
 
             if (fat32_write_sector(vol, sector, vol->sector_buf) != 0)
                 return;

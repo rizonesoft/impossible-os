@@ -2067,6 +2067,13 @@ int fat32_mark_clean(struct fat32_volume *vol)
      * dirty, so the next mount checks it. */
     if (fat32_lock(vol) != 0)
         return -1;
+    /* Mounted without a write path: the session changed nothing on the
+     * device, and its marker stays as the mount found it. */
+    if (vol->mounted_read_only) {
+        vol->sealed = 1;
+        fat32_unlock(vol);
+        return 0;
+    }
     /* The pending metadata goes out before the seal, through the write path
      * that puts the in-use marker on the device first: flushed sealed, it
      * would land under the old clean marker, and a flush cut short would
@@ -2114,6 +2121,8 @@ int fat32_seal_mounted(struct vfs_node *(*root_of)(char letter))
             failed++;
             continue;
         }
+        if (vol->mounted_read_only)   /* fixed at mount: nothing to flush */
+            continue;
         if (vfs_flush(root) != 0) {
             klog(LOG_WARN, "fat32", "%c: cache flush failed: the clean marker may not be durable", (uint64_t)letter);
             failed++;

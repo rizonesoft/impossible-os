@@ -6668,6 +6668,56 @@ static void test_fat32_shutdown_flushes_cache_past_fsinfo_failure(void)
     fx_close(&fx);
 }
 
+/* The clean marker sets bit 27 of FAT[1] in every FAT copy and leaves its
+ * other bits as the volume has them, high four included. */
+static void test_fat32_clean_marker_keeps_fat1_high_bits(void)
+{
+    struct fx_volume fx;
+    struct fat32_volume *mounted;
+    uint32_t *disk_fat;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_write_boot_sector(&fx);
+    disk_fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    disk_fat[1] = 0xF7FFFFFFu;                   /* in use, every other bit set */
+    disk_fat[FX_FAT_SECTORS * FAT32_ENTRIES_PER_SECTOR + 1u] = 0xF7FFFFFFu;
+    mounted = fat32_init(&fx.dev);
+    TEST_ASSERT(mounted != (struct fat32_volume *)0, "the volume mounts");
+    if (!mounted) { fx_close(&fx); return; }
+    mounted->needs_repair = 0;                   /* the mount's repair is not under test */
+    mounted->reclaims_pending = 0;
+    TEST_ASSERT_EQ(fat32_mark_clean(mounted), 0, "the clean marker is staged");
+    TEST_ASSERT_EQ(scache_flush(mounted), 0, "and written back");
+    TEST_ASSERT_EQ(disk_fat[1], 0xFFFFFFFFu, "FAT[1] keeps its high bits");
+    TEST_ASSERT_EQ(disk_fat[FX_FAT_SECTORS * FAT32_ENTRIES_PER_SECTOR + 1u], 0xFFFFFFFFu,
+                   "in the mirror too");
+    fat32_dir_index_release(mounted);
+    pmm_free_run(mounted, (sizeof(struct fat32_volume) + 4095u) / 4096u);
+    fx_close(&fx);
+}
+
+/* A volume mounted read-only is sealed at shutdown with nothing to write and
+ * no failure reported. */
+static void test_fat32_read_only_mount_seals_without_failure(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx.vol->read_only = 1;
+    fx.vol->mounted_read_only = 1;
+    fx_root_dir(&fx, &root);
+    s_seal_fat_root = &root.node;
+    TEST_ASSERT_EQ(fat32_seal_mounted(fx_seal_root_of), 0, "no failure is reported");
+    s_seal_fat_root = (struct vfs_node *)0;
+    TEST_ASSERT_EQ(fx.vol->sealed, 1, "and the volume is sealed");
+    fx.vol->read_only = 0;
+    fx.vol->mounted_read_only = 0;
+    fx_close(&fx);
+}
+
 /* A shutdown whose flush failed is sealed with no clean marker staged: a
  * retry still puts the in-use marker on the device before the metadata. */
 static void test_fat32_shutdown_retry_marks_in_use_first(void)
@@ -7918,6 +7968,10 @@ void test_register_fat32(void)
                             test_fat32_failed_marker_tried_once_per_flush, TEST_CAT_FS);
     test_suite_register_cat("fat32_shutdown_flushes_cache_past_fsinfo_failure",
                             test_fat32_shutdown_flushes_cache_past_fsinfo_failure, TEST_CAT_FS);
+    test_suite_register_cat("fat32_clean_marker_keeps_fat1_high_bits",
+                            test_fat32_clean_marker_keeps_fat1_high_bits, TEST_CAT_FS);
+    test_suite_register_cat("fat32_read_only_mount_seals_without_failure",
+                            test_fat32_read_only_mount_seals_without_failure, TEST_CAT_FS);
     test_suite_register_cat("fat32_shutdown_retry_marks_in_use_first",
                             test_fat32_shutdown_retry_marks_in_use_first, TEST_CAT_FS);
     test_suite_register_cat("fat32_stale_marker_sector_keeps_in_use",

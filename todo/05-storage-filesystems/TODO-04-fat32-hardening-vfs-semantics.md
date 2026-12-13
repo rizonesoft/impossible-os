@@ -567,6 +567,11 @@ Windows file system drivers support opportunistic locks that allow clients to ca
 - [x] A clean shutdown writes back the cached FAT and directory sectors even when FSInfo fails, and leaves the volume dirty (performance pass, P2)
   - Test: `fat32_shutdown_flushes_cache_past_fsinfo_failure`.
 
+- [x] The clean marker sets only bit 27 of FAT[1] in each FAT copy, so a shutdown keeps the entry's high four bits (reconciliation pass, P2)
+  - Test: `fat32_clean_marker_keeps_fat1_high_bits`.
+- [x] A volume mounted read-only is sealed at shutdown with nothing written and no failure reported; one forced read-only later still reports (reconciliation pass, P2)
+  - Test: `fat32_read_only_mount_seals_without_failure`.
+
 ---
 
 ## 18. Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)
