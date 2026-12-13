@@ -41,6 +41,7 @@ POLL_S = 20
 QUEUED_LIMIT_S = 45 * 60
 TOTAL_LIMIT_S = 3 * 60 * 60
 GH_TIMEOUT_S = 60
+MANDATORY_WORKFLOWS = ("build.yml",)
 _FIELDS = "databaseId,status,conclusion,createdAt"
 
 
@@ -49,33 +50,56 @@ def verdict(runs_by_workflow: dict, elapsed: float, grace: float) -> tuple:
 
     state: 'green', 'red', 'running' or 'unknown'. A workflow with no run on
     this commit is waited for until `grace` seconds have passed (GitHub takes a
-    moment to create it), then counts as not triggered by this push: several
-    workflows only fire for the paths they watch. Only the newest run of a
-    workflow speaks for it, so a re-run after a failure replaces the failure.
+    moment to create it), then optional path-filtered workflows count as not
+    triggered while mandatory workflows (build.yml) stay pending until
+    QUEUED_LIMIT_S, then unknown. Completed failures always take precedence
+    over timed-out remaining workflows. Only the newest run of a workflow speaks
+    for it, so a re-run after a failure replaces the failure.
     """
     newest = {}
     for wf, runs in runs_by_workflow.items():
         if runs:
             newest[wf] = max(runs, key=lambda r: (r.get("createdAt") or "", r.get("databaseId") or 0))
     missing = [wf for wf in runs_by_workflow if wf not in newest]
+    missing_mandatory = [wf for wf in missing if wf in MANDATORY_WORKFLOWS]
+    missing_optional = [wf for wf in missing if wf not in MANDATORY_WORKFLOWS]
     open_runs = {wf: r for wf, r in newest.items() if r.get("status") != "completed"}
-    never_started = open_runs and all(r.get("status") != "in_progress" for r in open_runs.values())
-    if (never_started and elapsed > QUEUED_LIMIT_S) or (open_runs and elapsed > TOTAL_LIMIT_S):
+    failed = {
+        wf: r for wf, r in newest.items()
+        if r.get("status") == "completed" and r.get("conclusion") not in ("success", "skipped", "cancelled")
+    }
+    never_started = (bool(open_runs) and all(r.get("status") != "in_progress" for r in open_runs.values())) or (
+        bool(missing_mandatory) and not open_runs
+    )
+    timed_out = (
+        (never_started and elapsed > QUEUED_LIMIT_S)
+        or (bool(open_runs) and elapsed > TOTAL_LIMIT_S)
+        or (bool(missing_mandatory) and elapsed > QUEUED_LIMIT_S)
+    )
+    if timed_out:
+        waiting = sorted(open_runs) + sorted(missing_mandatory)
+        if failed:
+            return "red", {
+                "failed": {wf: r.get("databaseId") for wf, r in sorted(failed.items())},
+                "waiting_on": waiting,
+            }
         return "unknown", {"reason": f"CI has not answered {int(elapsed // 60)} minutes after the push "
                                      f"({'no run has started' if never_started else 'runs are still going'}): "
                                      "GitHub's side, not a verdict on the commit",
-                           "waiting_on": sorted(open_runs)}
-    if open_runs or (missing and elapsed < grace):
-        return "running", {"waiting_on": sorted(wf for wf, r in newest.items() if r.get("status") != "completed")
-                           + sorted(missing)}
-    failed = {wf: r for wf, r in newest.items() if r.get("conclusion") not in ("success", "skipped", "cancelled")}
+                           "waiting_on": waiting}
+    if open_runs or (missing_optional and elapsed < grace) or (missing_mandatory and (not failed or elapsed < grace)):
+        return "running", {"waiting_on": sorted(open_runs) + sorted(missing_mandatory)
+                           + (sorted(missing_optional) if elapsed < grace else [])}
     if failed:
-        return "red", {"failed": {wf: r.get("databaseId") for wf, r in sorted(failed.items())}}
+        info = {"failed": {wf: r.get("databaseId") for wf, r in sorted(failed.items())}}
+        if missing_mandatory:
+            info["waiting_on"] = sorted(missing_mandatory)
+        return "red", info
     cancelled = sorted(wf for wf, r in newest.items() if r.get("conclusion") == "cancelled")
     if cancelled or not newest:
         # A cancelled run never finished: the others passing says nothing about it.
         return "unknown", {"reason": "no verdict on this commit", "cancelled": cancelled}
-    return "green", {"passed": sorted(newest), "not_triggered": sorted(missing)}
+    return "green", {"passed": sorted(newest), "not_triggered": sorted(missing_optional)}
 
 
 def _run(cmd, cwd, timeout=GH_TIMEOUT_S):
@@ -220,6 +244,8 @@ def _watch(project, args, out, cap, budget, done):
     out["sha"] = head
     first_seen = _first_seen(project, head, cap)
     if first_seen is None:
+        if budget() <= 0:
+            raise Spent from None
         out["reason"] = "the start of this wait could not be kept (the git directory could not be written)"
         return done(3)
     pushed = _published(project, head, cap)

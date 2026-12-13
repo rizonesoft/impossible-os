@@ -174,17 +174,90 @@ GROUP_GRACE = 2.0          # seconds a finished tool's group has to empty (a san
 LOCK_BOUND_SLACK = 5.0     # how much longer a caller waits on a lock-bound command than its bound
 
 
+_LOCK_SUPERVISOR = (
+    "import ctypes, os, signal, subprocess, sys, time\n"
+    "secs = float(sys.argv[1])\n"
+    "pgid, me = os.getpgrp(), os.getpid()\n"
+    "if pgid != me:\n"
+    "    os.setpgrp()\n"
+    "    pgid = me\n"
+    "subreaper = False\n"
+    "try:\n"
+    "    subreaper = ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0\n"
+    "except Exception:\n"
+    "    pass\n"
+    "def _reap_any():\n"
+    "    while True:\n"
+    "        try:\n"
+    "            pid, _ = os.waitpid(-1, os.WNOHANG)\n"
+    "            if pid == 0:\n"
+    "                break\n"
+    "        except ChildProcessError:\n"
+    "            break\n"
+    "def _kill_peers():\n"
+    "    _reap_any()\n"
+    "    if subreaper:\n"
+    "        try:\n"
+    "            kids = open(f'/proc/{me}/task/{me}/children', 'rb').read().split()\n"
+    "            if not kids:\n"
+    "                return\n"
+    "        except OSError:\n"
+    "            pass\n"
+    "    end = time.monotonic() + 0.5\n"
+    "    while True:\n"
+    "        _reap_any()\n"
+    "        peers = []\n"
+    "        for name in os.listdir('/proc'):\n"
+    "            if not name.isdigit():\n"
+    "                continue\n"
+    "            pid = int(name)\n"
+    "            if pid == me:\n"
+    "                continue\n"
+    "            try:\n"
+    "                st = open(f'/proc/{pid}/stat', 'rb').read()\n"
+    "                rp = st.rfind(b')')\n"
+    "                parts = st[rp + 2:].split() if rp > 0 else ()\n"
+    "                if len(parts) >= 3 and parts[0] != b'Z' and int(parts[2]) == pgid:\n"
+    "                    peers.append(pid)\n"
+    "            except (OSError, ValueError, IndexError):\n"
+    "                pass\n"
+    "        if not peers:\n"
+    "            break\n"
+    "        for pid in peers:\n"
+    "            try:\n"
+    "                os.kill(pid, signal.SIGKILL)\n"
+    "            except ProcessLookupError:\n"
+    "                pass\n"
+    "        if time.monotonic() >= end:\n"
+    "            break\n"
+    "        time.sleep(0.02)\n"
+    "def _on_sig(signum, _frame):\n"
+    "    raise SystemExit(128 + signum)\n"
+    "for _s in (signal.SIGTERM, signal.SIGINT):\n"
+    "    signal.signal(_s, _on_sig)\n"
+    "p = subprocess.Popen(sys.argv[2:], close_fds=False)\n"
+    "rc = 124\n"
+    "try:\n"
+    "    rc = p.wait(timeout=secs)\n"
+    "except subprocess.TimeoutExpired:\n"
+    "    os.killpg(0, signal.SIGKILL)\n"
+    "    rc = 124\n"
+    "except SystemExit as _exc:\n"
+    "    rc = int(_exc.code) if isinstance(_exc.code, int) else 143\n"
+    "finally:\n"
+    "    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT})\n"
+    "    _kill_peers()\n"
+    "sys.exit(128 - rc if rc < 0 else rc)\n"
+)
+
+
 def lock_bound(argv: list[str], secs: float) -> list[str]:
-    """`argv` run under GNU timeout, for a command that holds the push lock: timeout leads the command's process
-    group and holds the inherited lock descriptor with it, and at `secs` sends SIGKILL to the whole group (itself
-    included), so the deadline holds and the lock is freed even when the process that started it is gone. KILL,
-    not TERM first: timeout stops waiting once its direct child exits, so a descendant that ignored TERM would
-    outlive it holding the lock (measured 2026-12-09). Refused without timeout: a locked push with no surviving
-    deadline could hold every later push off for good."""
-    tool = shutil.which("timeout")
-    if tool is None:
-        raise Refused("coreutils timeout is not installed: a locked push needs a deadline that outlives its caller")
-    return [tool, "-s", "KILL", f"{secs:g}", *argv]
+    """`argv` run under a surviving Python group supervisor in the SAME process group (no separate session),
+    for a command that holds the push lock: an outer `os.killpg(proc.pid, SIGKILL)` kills the supervisor,
+    the direct child, and every grandchild atomically; if the outer wrapper is killed, the supervisor enforces
+    `secs` via `os.killpg(0, SIGKILL)` and kills any lock-holding peer processes in its group when the direct
+    child exits early."""
+    return [sys.executable, "-c", _LOCK_SUPERVISOR, f"{secs:g}", *argv]
 
 
 def lock_bound_expired(rc: int) -> bool:
@@ -193,10 +266,12 @@ def lock_bound_expired(rc: int) -> bool:
     return rc in (EXIT_PUSH_TIMEOUT, -signal.SIGKILL, 128 + signal.SIGKILL)
 
 
-def _group_gone(pgid: int, grace: float) -> bool:
+def _group_gone(pgid: int, grace: float, proc: subprocess.Popen | None = None) -> bool:
     """True once no process of group `pgid` is left, waiting up to `grace` seconds for the exiting ones."""
     end = time.monotonic() + grace
     while True:
+        if proc is not None:
+            proc.poll()
         try:
             os.killpg(pgid, 0)
         except ProcessLookupError:
@@ -296,9 +371,17 @@ def _git_held(argv: list[str], args: tuple, check: bool, timeout: float, mask,
                     if time.monotonic() >= deadline:
                         raise
         except BaseException as exc:           # a timeout, a stop or an error: the group goes first
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGKILL)
-            proc.communicate()
+            try:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGTERM)
+                with contextlib.suppress(subprocess.TimeoutExpired, UnicodeDecodeError, OSError):
+                    proc.communicate(timeout=2.0)
+            finally:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                with contextlib.suppress(subprocess.TimeoutExpired, UnicodeDecodeError, OSError):
+                    proc.communicate(timeout=2.0)
+                _group_gone(proc.pid, GROUP_GRACE)
             if isinstance(exc, subprocess.TimeoutExpired):
                 raise subprocess.TimeoutExpired(argv, timeout) from None
             raise
@@ -1987,7 +2070,8 @@ class Live(Cycle):
     def _plan_files(self, treeish: str) -> list[str]:
         """What `todo-plan.py --sync` rewrites in `treeish`: the plan and every track beside it that the tree
         already tracks (a file the sandboxed sync creates is never one of them)."""
-        names = self._plumb(["ls-tree", "--name-only", treeish, "--", "todo/"]).splitlines()
+        raw = git(self.repo, "ls-tree", "-z", "--name-only", treeish, "--", "todo/", raw=True).stdout
+        names = [os.fsdecode(b) for b in raw.split(b"\0") if b]
         tracks = sorted(n for n in names if n != PLAN and n.count("/") == 1
                         and fnmatch.fnmatchcase(n.rsplit("/", 1)[1], TRACK_GLOB))
         return [PLAN, *tracks]
@@ -1998,11 +2082,12 @@ class Live(Cycle):
         host staged), the plan and the tracks the picked commit holds. A reason when it does not, else None."""
         if self._head() != picked:
             return "the stamp tools moved HEAD"
-        names = git(self.wt, "diff", "--cached", "--no-renames", "--name-only", "-z", picked).stdout.split("\0")
+        names = [os.fsdecode(b) for b in git(self.wt, "diff", "--cached", "--no-renames", "--name-only", "-z", picked, raw=True).stdout.split(b"\0") if b]
         allowed = {todo, *self._plan_files(picked)}
         extra = sorted(n for n in names if n and n not in allowed)
         if extra:
-            return "the stamp tools changed paths beyond the section and the plan: " + ", ".join(extra)
+            safe = ", ".join(n.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace") for n in extra)
+            return "the stamp tools changed paths beyond the section and the plan: " + safe
         if entry is None or self._entry(todo) != entry:
             return f"the stamp tools changed {todo} beyond the stamp the integrator wrote"
         return None
@@ -2669,7 +2754,7 @@ class GitHubCI:
 
     def status(self, sha: str, since: float) -> tuple[str, dict, dict]:
         """(state, detail, runs by workflow): state is ci-wait's green, red, running or unknown."""
-        runs = self.mod._runs(self.repo, sha, lambda: self.mod.GH_TIMEOUT_S)
+        runs = self.mod._runs(self.repo, sha, lambda limit=self.mod.GH_TIMEOUT_S: min(limit, self.mod.GH_TIMEOUT_S))
         state, detail = self.mod.verdict(runs, time.time() - since, CI_GRACE)
         return state, detail, runs
 
@@ -3177,26 +3262,24 @@ class Lander(Live):
         """One commit on `tip` that reverses the batch base..candidate on the non-generated paths, or None when the
         reverse does not apply cleanly (a runner changed the same lines)."""
         base, cand = str(j["base"]), str(j["candidate"])
-        # The plan and its tracks are generated paths: the sync below rewrites them on the restored tree, and an
-        # inverse that touched a track a runner has since removed would not apply.
-        diff = subprocess.run(["git", "-C", str(self.repo), "diff", "--binary", "--full-index", "--no-renames",
-                               cand, base, *lane_bus._generated_pathspec(self.repo)],
-                              capture_output=True, timeout=GIT_SECS, check=True).stdout
+        # Exclude generated paths plus any plan track removed on `tip` after `cand` (shared with lane_bus._rollback_proof),
+        # so surviving tracks reverse their batch-introduced rows and authored edits cleanly while a deleted track never breaks apply.
+        pathspec = lane_bus._rollback_pathspec(self.repo, base, cand, tip, timeout=GIT_SECS)
         reset(self.repo, self.wt, tip)
-        applied = subprocess.run(["git", "-C", str(self.wt), "apply", "--3way", "--index"], input=diff,
-                                 capture_output=True, timeout=GIT_SECS)
-        if applied.returncode != 0:
+        pinned = lane_bus._apply_inverse_tree(self.repo, base, cand, tip, pathspec, timeout=GIT_SECS)
+        if pinned is None:
             reset(self.repo, self.wt, tip)
             return None
-        if git(self.wt, "diff", "--cached", "--quiet", check=False).returncode == 0:
+        tip_tree = git(self.repo, "rev-parse", f"{tip}^{{tree}}").stdout.strip()
+        if pinned == tip_tree:
             reset(self.repo, self.wt, tip)
             return ""                              # main already holds none of the batch: nothing to commit
+        # Materialize the pinned inverse tree into self.wt so the sandboxed plan sync sees the exact restored sources.
+        # The commit is still built from `pinned` plus only the plan/track files read back below, in a host-owned index.
+        git(self.wt, "read-tree", "--reset", "-u", pinned)
+        git(self.wt, "clean", "-fdq")
         msg = (f"integrator: roll back attempt {self.attempt} ({base[:9]}..{cand[:9]}), CI red on {cand[:9]}\n\n"
                f"Red: {json.dumps(j.get('ci') or {}, sort_keys=True)}\n")
-        # The inverse is pinned before any tool runs. The commit is built from that pin plus the plan's new bytes
-        # and nothing else, in an index of the host's own, so whatever the sandboxed sync writes or stages in the
-        # worktree (its index included) can never reach a commit that is pushed without gates.
-        pinned = git(self.wt, "write-tree").stdout.strip()
         # The derived files follow the restored sources, as on every commit to main: the plan from the TODOs
         # (its sync, sandboxed like a stamp's), then COUNT.md and README.md by the count refresh's amend.
         sync = self._stuck_is_held("the plan sync", self.plan_sync, tip)
@@ -3223,8 +3306,10 @@ class Lander(Live):
         try:
             self._plumb(["read-tree", pinned], Path(index))
             for rel, data in derived.items():
+                entry = lane_bus._ls_tree_entry(self.repo, pinned, rel, timeout=GIT_SECS)
+                mode = entry[0] if entry and entry[1] == "blob" else "100644"
                 blob = self._plumb(["hash-object", "-w", "--stdin"], data=data)
-                self._plumb(["update-index", "--add", "--cacheinfo", f"100644,{blob},{rel}"], Path(index))
+                self._plumb(["update-index", "--add", "--cacheinfo", f"{mode},{blob},{rel}"], Path(index))
             tree = self._plumb(["write-tree"], Path(index))
         finally:
             Path(index).unlink(missing_ok=True)
@@ -3478,13 +3563,20 @@ def _run_locked(argv: list[str], fd: int, end: float) -> int:
 
 
 def _stop_group(proc: subprocess.Popen) -> None:
-    """Stop what is left of `proc`'s process group: SIGTERM, then SIGKILL after GROUP_GRACE, and reap `proc`."""
-    for sig in (signal.SIGTERM, signal.SIGKILL):
-        if _group_gone(proc.pid, 0.0 if sig == signal.SIGTERM else GROUP_GRACE):
-            break
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, sig)
-    proc.wait()
+    """Stop what is left of `proc`'s process group: SIGTERM, then SIGKILL after GROUP_GRACE, and reap `proc`.
+    Blocks termination signals across the entire teardown so a second SIGTERM/SIGINT during GROUP_GRACE
+    cannot abort escalation and leave a TERM-ignoring descendant holding the lock."""
+    old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+    try:
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            if _group_gone(proc.pid, 0.0 if sig == signal.SIGTERM else GROUP_GRACE, proc=proc):
+                break
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, sig)
+        _group_gone(proc.pid, GROUP_GRACE, proc=proc)
+        proc.wait()
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
 
 
 def main(argv: list[str] | None = None) -> int:

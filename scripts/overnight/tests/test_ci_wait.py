@@ -46,8 +46,11 @@ def test_a_missing_run_is_waited_for_then_counts_as_not_triggered():
     runs = {"build.yml": [run("completed", "success")], "todo-graph.yml": []}
     assert cw.verdict(runs, 60, 180)[0] == "running"
     assert cw.verdict(runs, 181, 180) == ("green", {"passed": ["build.yml"], "not_triggered": ["todo-graph.yml"]})
-    # Nothing ran at all: that is no verdict, never a green.
-    assert cw.verdict({"build.yml": [], "todo-graph.yml": []}, 181, 180)[0] == "unknown"
+    # Mandatory build.yml absent stays running past grace until QUEUED_LIMIT_S, then unknown (never green).
+    assert cw.verdict({"build.yml": [], "todo-graph.yml": []}, 181, 180)[0] == "running"
+    assert cw.verdict({"build.yml": [], "todo-graph.yml": []}, cw.QUEUED_LIMIT_S + 1, 180)[0] == "unknown"
+    # Optional-only empty listing has no verdict after grace.
+    assert cw.verdict({"todo-graph.yml": []}, 181, 180)[0] == "unknown"
 
 
 def test_a_failure_is_red_and_names_the_run():
@@ -349,6 +352,56 @@ def test_a_query_that_spends_the_clock_returns_124_on_either_workflow():
             return pushed(cmd, cwd, timeout)
         rc, report = _main_with(fake, cw._runs, [".", "--max", "1"])
         assert rc == 124 and "issue the call again" in report["reason"], (stall_on, report)
+
+
+def test_missing_mandatory_build_never_returns_green():
+    """build.yml runs on every push to main: its absence stays running past grace and becomes unknown at QUEUED_LIMIT_S."""
+    only_graph = {"build.yml": [], "todo-graph.yml": [run("completed", "success", rid=11)]}
+    state, detail = cw.verdict(only_graph, elapsed=181, grace=180)
+    assert state == "running" and "build.yml" in detail["waiting_on"], (state, detail)
+    state2, detail2 = cw.verdict(only_graph, elapsed=cw.QUEUED_LIMIT_S + 1, grace=180)
+    assert state2 == "unknown" and "build.yml" in detail2["waiting_on"], (state2, detail2)
+
+
+def test_confirmed_failure_survives_queued_or_total_timeout():
+    """A completed failure is returned as red even when another workflow hits QUEUED_LIMIT_S or TOTAL_LIMIT_S."""
+    mixed_q = {"build.yml": [run("completed", "failure", rid=42)], "todo-graph.yml": [run("queued", None, rid=43)]}
+    s1, d1 = cw.verdict(mixed_q, elapsed=cw.QUEUED_LIMIT_S + 1, grace=180)
+    assert s1 == "red" and d1["failed"] == {"build.yml": 42} and "todo-graph.yml" in d1["waiting_on"], (s1, d1)
+    mixed_r = {"build.yml": [run("completed", "failure", rid=42)], "todo-graph.yml": [run("in_progress", None, rid=43)]}
+    s2, d2 = cw.verdict(mixed_r, elapsed=cw.TOTAL_LIMIT_S + 1, grace=180)
+    assert s2 == "red" and d2["failed"] == {"build.yml": 42} and "todo-graph.yml" in d2["waiting_on"], (s2, d2)
+
+
+def test_first_seen_timeout_returns_124_while_persistence_failure_returns_3():
+    """Exhausting --max during _first_seen returns 124 (Spent), not 3."""
+    import io
+    import contextlib
+    import subprocess
+
+    def stall_git_path(cmd, cwd, timeout=60):
+        if cmd[:2] == ["git", "rev-parse"] and "--git-path" in cmd:
+            _REAL_SLEEP(min(timeout, 1.1))
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        return _Done("a" * 40 + "\n")
+    saved = cw._run
+    cw._run = stall_git_path
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            rc = cw.main([".", "--max", "1"])
+    finally:
+        cw._run = saved
+    assert rc == 124, (rc, buf.getvalue())
+
+
+def test_confirmed_optional_failure_returns_red_after_grace_even_when_mandatory_missing():
+    """Performance P2 regression: a failed optional workflow returns red right after grace instead of waiting 45m for an absent build.yml."""
+    failed_opt = {"build.yml": [], "todo-graph.yml": [run("completed", "failure", rid=99)]}
+    s_early, _ = cw.verdict(failed_opt, elapsed=10, grace=180)
+    assert s_early == "running"
+    s_after, d_after = cw.verdict(failed_opt, elapsed=181, grace=180)
+    assert s_after == "red" and d_after["failed"] == {"todo-graph.yml": 99} and d_after["waiting_on"] == ["build.yml"], (s_after, d_after)
 
 
 if __name__ == "__main__":

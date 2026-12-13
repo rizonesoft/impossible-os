@@ -2025,3 +2025,289 @@ def test_missing_count_hook_refuses_readme_only_candidate(live):
     assert "README.md" in (Path(h["artifact_path"]).read_text() if h.get("artifact_path") else "")
 
 
+def test_github_ci_status_invokes_real_runs_with_limit_cap(tmp_path, monkeypatch):
+    """P1 regression: GitHubCI.status passes a limit-accepting cap callback to ci-wait._runs."""
+    ci = integrate.GitHubCI(tmp_path)
+    seen_timeouts = []
+    def fake_run(cmd, cwd, timeout=60):
+        seen_timeouts.append(timeout)
+        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps([{"databaseId": 7, "status": "completed", "conclusion": "success", "createdAt": "2026-12-13T00:00:00Z"}]), stderr="")
+    monkeypatch.setattr(ci.mod, "_run", fake_run)
+    state, detail, runs = ci.status("a" * 40, since=integrate.time.time() - 10)
+    assert state == "green" and seen_timeouts and all(t == ci.mod.GH_TIMEOUT_S for t in seen_timeouts), (state, detail, seen_timeouts)
+
+
+def test_lock_bound_kills_grandchild_when_direct_child_exits_early(tmp_path):
+    """P2 regression: a lock-holding grandchild is killed immediately when the direct child exits early."""
+    import fcntl
+    lock_file = tmp_path / "push.lock"
+    fh = open(lock_file, "a+")
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        os.set_inheritable(fh.fileno(), True)
+        # Direct child spawns a grandchild that inherits the lock fd and sleeps 60s, then direct child exits immediately.
+        cmd = [sys.executable, "-c", "import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], close_fds=False)"]
+        bound = integrate.lock_bound(cmd, 30.0)
+        r = subprocess.run(bound, pass_fds=(fh.fileno(),), timeout=10)
+        assert r.returncode == 0
+    finally:
+        fh.close()
+    # If the grandchild survived, it would still hold LOCK_EX and this non-blocking flock would fail.
+    with open(lock_file, "a+") as probe:
+        fcntl.flock(probe.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(probe.fileno(), fcntl.LOCK_UN)
+
+
+def test_active_claims_label_integrator_attempts_distinct_from_main(tmp_path, monkeypatch):
+    """P2 regression: integrator-held claims (owner=main + attempt_tree set) appear under 'integrator' so runner triage skips them."""
+    xdg = tmp_path / "xdg"
+    bus_d = xdg / "impossible-os" / "lanes" / "bus"
+    bus_d.mkdir(parents=True)
+    monkeypatch.setenv("XDG_STATE_HOME", str(xdg))
+    (bus_d / "handoffs.json").write_text(json.dumps({"handoffs": {
+        "ho-int": {"handoff_id": "ho-int", "state": "integrating", "attempt_tree": "/tmp/wt", "lane": "lane-1"},
+    }}))
+    (bus_d / "claims.json").write_text(json.dumps({"claims": {
+        "todo/t.md \u00a71": {"owner": "main", "state": "integrating", "handoff_id": "ho-int", "attempt_tree": "/tmp/wt", "todo_file": "todo/t.md", "section": 1, "leased_paths": ["src/a.c"]},
+        "todo/t.md \u00a72": {"owner": "main", "state": "claimed", "handoff_id": None, "todo_file": "todo/t.md", "section": 2, "leased_paths": ["src/b.c"]},
+    }}))
+    sec_claims = integrate.lanes.active_section_claims()
+    assert sec_claims[("todo/t.md", 1)] == "integrator"
+    assert sec_claims[("todo/t.md", 2)] == "main"
+    leases, bad = integrate.lanes.active_claim_leases()
+    assert not bad and leases.get("integrator") == ["src/a.c"] and leases.get("main") == ["src/b.c"]
+    # The integrator's own attempt worktree sees its lease under MAIN so its stamp commit passes check-staged.
+    own_leases, own_bad = integrate.lanes.active_claim_leases(self_worktree=Path("/tmp/wt"))
+    assert not own_bad and "integrator" not in own_leases and set(own_leases.get("main", [])) == {"src/a.c", "src/b.c"}
+
+
+def test_lock_bound_sigterm_kills_child_group_and_frees_lock(tmp_path):
+    """P1 regression: SIGKILL to lock_bound supervisor's process group kills child and grandchild atomically and frees lock."""
+    import fcntl
+    import signal as _sig
+    lock_file = tmp_path / "push-term.lock"
+    fh = open(lock_file, "a+")
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        os.set_inheritable(fh.fileno(), True)
+        cmd = [sys.executable, "-c", "import time; time.sleep(60)"]
+        bound = integrate.lock_bound(cmd, 30.0)
+        proc = subprocess.Popen(bound, pass_fds=(fh.fileno(),), start_new_session=True)
+        integrate.time.sleep(0.3)
+        os.killpg(proc.pid, _sig.SIGKILL)
+        rc = proc.wait(timeout=5)
+        assert rc == -_sig.SIGKILL
+    finally:
+        fh.close()
+    with open(lock_file, "a+") as probe:
+        fcntl.flock(probe.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(probe.fileno(), fcntl.LOCK_UN)
+
+
+def test_focus_rows_reads_certified_focus_plan_with_intact_track_end_re():
+    """P1 regression: _TRACK_END_RE keeps capture group 1 so _focus_rows reads todo/focus-plan.md without IndexError."""
+    lb = integrate.lane_bus
+    m = lb._TRACK_END_RE.match("<!-- track: end sha256=" + ("a" * 64) + " -->")
+    assert m is not None and m.group(1) == "a" * 64
+    rows = lb._focus_rows(Path(__file__).resolve().parents[3])
+    assert isinstance(rows, dict) and rows
+
+
+def test_normalize_track_for_proof_alphanumeric_extra_cells_and_eol():
+    """P2 regression: _normalize_track_for_proof matches todo-plan ROW_RE, rejects extra cells, and preserves EOLs."""
+    lb = integrate.lane_bus
+    s = lb.SEC_SIGN
+    dom_t = "D" + "00 " + "T" + "0A"
+    dom_n = "D" + "00 " + "T" + "01"
+    hdr = "| Done | Section | Task | Needs\\|Host | Items |\r\n| :-: | --- | --- | --- | --: |\r\n"
+    fence = "\r\n```markdown\r\n| -------- |\r\n```\r\n"
+    a = hdr + f"| [ ] | `{dom_t} {s}1` | Old Title | none | 3 |\r\n" + fence + f"<!-- track: end sha256={'a'*64} -->\r\n"
+    b = hdr + f"| [x] | `{dom_t} {s}1` | New Title | {dom_n} {s}2 | 9 |  \r\n" + fence + f"<!-- track: end sha256={'b'*64} -->\r\n"
+    norm_a = lb._normalize_track_for_proof(a)
+    assert norm_a == lb._normalize_track_for_proof(b)
+    # Escaped pipe in header and fenced separator literal must survive byte-for-byte.
+    assert "Needs\\|Host" in norm_a and "| -------- |" in norm_a
+    # Line-ending difference (LF vs CRLF) and missing trailing newline must NOT compare equal.
+    assert norm_a != lb._normalize_track_for_proof(a.replace("\r\n", "\n"))
+    assert norm_a != lb._normalize_track_for_proof(a.rstrip("\r\n"))
+    # Extra authored 6th cell must NOT be swallowed as a synced row.
+    extra = hdr + f"| [x] | `{dom_t} {s}1` | Title | none | 3 | authored-extra |\r\n" + fence + f"<!-- track: end sha256={'b'*64} -->\r\n"
+    assert norm_a != lb._normalize_track_for_proof(extra)
+
+
+def test_rollback_proof_rejects_track_mode_mismatch_and_handles_concurrent_footer(tmp_path):
+    """P2 regression: track rollback proof rejects mode drift and merges concurrent sha256 footer updates cleanly."""
+    lb = integrate.lane_bus
+    s = lb.SEC_SIGN
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    def g(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout.strip()
+    g("init", "-q")
+    g("config", "user.email", "t@example.com")
+    g("config", "user.name", "T")
+    (repo / "todo").mkdir()
+    track = repo / "todo" / "caf\u00e9-plan.md"
+
+    dom_n = "D" + "00 " + "T" + "01"
+    fmt_script = Path(__file__).resolve().parents[3] / "scripts" / "format-md-tables.py"
+    def render(box1, needs1, box2, needs2, box4, box5, tag):
+        raw = (
+            "# Demo\n\n"
+            "| Done | Section | Task | Needs\\|Host | Items |\n"
+            "| :-: | --- | --- | --- | --: |\n"
+            f"| [{box1}] | `{dom_n} {s}1` | One | {needs1} | 1 |\n"
+            + f"| [{box2}] | `{dom_n} {s}2` | Two | {needs2} | 1 |\n"
+            + f"| [ ] | `{dom_n} {s}3` | Three | none | 1 |\n"
+            + f"\n| [{box4}] | `{dom_n} {s}4` | Standalone A | none | 1 |\n"
+            + f"| [{box5}] | `{dom_n} {s}5` | Standalone B | none | 1 |\n"
+            + "\n```markdown\nline\u2028```\n| Done | Section | Task | Needs | Items |\n| :--: | ------- | ---- | ----- | ----: |\n"
+            + f"| [{box4}] | `{dom_n} {s}9` | Fenced A | none | 1 |\n"
+            + f"| [{box5}] | `{dom_n} {s}10` | Fenced B | none | 1 |\n\n| -------- |\n```\n"
+            + f"\n<!-- track: end sha256={tag * 64} -->\n"
+        )
+        probe = tmp_path / "fmt-probe.md"
+        probe.write_text(raw, encoding="utf-8")
+        subprocess.run([sys.executable, str(fmt_script), str(probe)], check=True, capture_output=True)
+        return probe.read_text(encoding="utf-8")
+
+    tp = lb._load_todo_plan()
+    t_base = render(" ", "none", " ", "none", " ", " ", "1")
+    t_cand = render("x", "needs-width-one", " ", "none", "x", " ", "2")
+    t_par = render("x", "needs-width-one", "x", "needs-width-two-wider", "x", "x", "3")
+    assert tp.malformed_table_lines(t_base) == []
+    h_base = t_base.splitlines()[2]
+    h_cand = t_cand.splitlines()[2]
+    h_par = t_par.splitlines()[2]
+    assert len(h_base) < len(h_cand) < len(h_par), (len(h_base), len(h_cand), len(h_par))
+
+    track.write_text(t_base, encoding="utf-8")
+    g("add", ".")
+    g("commit", "-q", "-m", "base")
+    base = g("rev-parse", "HEAD")
+
+    track.write_text(t_cand, encoding="utf-8")
+    g("add", ".")
+    g("commit", "-q", "-m", "batch")
+    cand = g("rev-parse", "HEAD")
+
+    track.write_text(t_par, encoding="utf-8")
+    g("add", ".")
+    g("commit", "-q", "-m", "runner")
+    parent = g("rev-parse", "HEAD")
+
+    track.write_text(render(" ", "none", "x", "needs-width-two-wider", " ", "x", "4"), encoding="utf-8")
+    g("add", ".")
+    g("commit", "-q", "-m", "revert")
+    rev_ok = g("rev-parse", "HEAD")
+    spec = lb._rollback_pathspec(repo, base, cand, parent)
+    inv_tree = lb._apply_inverse_tree(repo, base, cand, parent, spec)
+    assert inv_tree is not None
+    inv_blob = g("cat-file", "-p", f"{inv_tree}:todo/caf\u00e9-plan.md")
+    assert "Needs\\|Host" in inv_blob and "| -------- |" in inv_blob and "| :--: | ------- | ---- | ----- | ----: |" in inv_blob
+    assert lb._inverse_applies_as(repo, base, cand, parent, rev_ok) is True
+
+    # Case 2: runner changes adjacent section 2 to the SAME wider width ("needs-width-one") as batch changed section 1.
+    g("checkout", "-q", cand)
+    t_sw = render("x", "needs-width-one", "x", "needs-width-one", "x", "x", "5")
+    assert len(t_sw.splitlines()[2]) == len(h_cand) > len(h_base)
+    track.write_text(t_sw, encoding="utf-8")
+    g("add", ".")
+    g("commit", "-q", "-m", "runner-same-width")
+    parent_sw = g("rev-parse", "HEAD")
+    track.write_text(render(" ", "none", "x", "needs-width-one", " ", "x", "6"), encoding="utf-8")
+    g("add", ".")
+    g("commit", "-q", "-m", "revert-same-width")
+    rev_sw = g("rev-parse", "HEAD")
+    assert lb._inverse_applies_as(repo, base, cand, parent_sw, rev_sw) is True
+    g("checkout", "-q", rev_ok)
+
+    # Mode drift (100755 vs 100644) on the non-ASCII track must fail proof even when normalized text matches.
+    g("update-index", "--chmod=+x", "todo/caf\u00e9-plan.md")
+    g("commit", "-q", "-m", "chmod")
+    rev_mode = g("rev-parse", "HEAD")
+    assert lb._inverse_applies_as(repo, base, cand, parent, rev_mode) is False
+
+    # Binary ls-tree -z preserves carriage-return track filenames verbatim without universal-newline mangling,
+    # and _stamp_bound accepts a staged CR track while refusing non-UTF-8 extra paths with valid UTF-8 diagnostics.
+    cr_track = repo / "todo" / "a\rb-plan.md"
+    cr_track.write_text("# CR\n", encoding="utf-8")
+    (repo / "todo" / "t.md").write_text("# T\n", encoding="utf-8")
+    g("add", "todo/a\rb-plan.md", "todo/t.md")
+    g("commit", "-q", "-m", "cr-track")
+    picked = g("rev-parse", "HEAD")
+    assert "todo/a\rb-plan.md" in lb._track_entries_at(repo, "HEAD")
+    lv = integrate.Live(repo, repo, tmp_path / "st", "att")
+    cr_track.write_text("# CR updated\n", encoding="utf-8")
+    g("add", "todo/a\rb-plan.md")
+    assert lv._stamp_bound(picked, "todo/t.md", lv._entry("todo/t.md")) is None
+    bad_rel = os.fsdecode(b"todo/a\xffb-extra.txt")
+    (repo / bad_rel).write_bytes(b"x")
+    subprocess.run(["git", "-C", str(repo), "add", bad_rel], check=True)
+    refusal = lv._stamp_bound(picked, "todo/t.md", lv._entry("todo/t.md"))
+    assert refusal is not None and refusal.encode("utf-8")  # strictly UTF-8 encodable for _artifact()
+
+
+def test_stop_group_tolerates_second_sigterm_during_teardown(monkeypatch):
+    """P3 regression: _stop_group finishes SIGTERM -> SIGKILL -> wait even if another SIGTERM arrives mid-teardown."""
+    import signal as _sig
+    import threading
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); sys.stdout.write('r\\n'); sys.stdout.flush(); time.sleep(60)"],
+        stdout=subprocess.PIPE, start_new_session=True,
+    )
+    assert proc.stdout.readline() == b"r\n"
+    monkeypatch.setattr(integrate, "GROUP_GRACE", 0.25)
+    got_second = []
+    old = _sig.getsignal(_sig.SIGTERM)
+    _sig.signal(_sig.SIGTERM, lambda s, f: got_second.append(s))
+    try:
+        t = threading.Timer(0.05, lambda: os.kill(os.getpid(), _sig.SIGTERM))
+        t.start()
+        try:
+            integrate._stop_group(proc)
+        finally:
+            t.cancel()
+        assert proc.poll() is not None
+        assert got_second == [_sig.SIGTERM]
+    finally:
+        _sig.signal(_sig.SIGTERM, old)
+
+
+def test_reap_stale_migrates_consistent_legacy_rolling_back_claim(tmp_path, monkeypatch):
+    """P3 regression: _reap_stale_locked backfills attempt_tree on a legacy rolling-back claim when handoff matches."""
+    lb = integrate.lane_bus
+    xdg = tmp_path / "xdg"
+    bus_d = xdg / "impossible-os" / "lanes" / "bus"
+    bus_d.mkdir(parents=True)
+    monkeypatch.setenv("XDG_STATE_HOME", str(xdg))
+    claims_data = {"claims": {
+        f"todo/t.md {lb.SEC_SIGN}1": {
+            "owner": lb.lanes.MAIN, "state": "rolling-back", "handoff_id": "ho-rb",
+            "todo_file": "todo/t.md", "section": 1, "leased_paths": ["src/a.c"],
+        },
+    }}
+    handoffs_data = {"handoffs": {
+        "ho-rb": {"handoff_id": "ho-rb", "state": "rolling-back", "attempt_tree": "/tmp/rb-wt", "lane": "lane-1"},
+    }}
+    (bus_d / "handoffs.json").write_text(json.dumps(handoffs_data))
+    (bus_d / "claims.json").write_text(json.dumps(claims_data))
+    lane_map = {"lanes": {"main": {"worktree": str(tmp_path), "branch": "main"}, "lane-1": {"worktree": str(tmp_path / "l1")}}}
+    lb._reap_stale_locked(lane_map, claims_data, apply=True, handoffs_data=handoffs_data)
+    assert claims_data["claims"][f"todo/t.md {lb.SEC_SIGN}1"]["attempt_tree"] == "/tmp/rb-wt"
+
+
+def test_stop_group_reaps_cooperative_child_promptly(monkeypatch):
+    """Performance P3 regression: _stop_group reaps a TERM-responsive child in milliseconds instead of waiting GROUP_GRACE twice."""
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+    monkeypatch.setattr(integrate, "GROUP_GRACE", 2.0)
+    t0 = integrate.time.monotonic()
+    integrate._stop_group(proc)
+    dt = integrate.time.monotonic() - t0
+    assert proc.poll() is not None and dt < 1.0, f"cooperative child teardown stalled for {dt:.2f}s"
+
+
+
+
+
+

@@ -1942,6 +1942,7 @@ def _reap_stale_locked(
                             mutated_handoffs = True
                     claim["state"] = "rolling-back"
                     claim["owner"] = lanes.MAIN
+                    claim["attempt_tree"] = str(ho.get("attempt_tree") or "")
                     claim["updated_at"] = _now()
                     mutated_claims = True
                     if owner in lane_map["lanes"] and owner != lanes.MAIN:
@@ -1949,6 +1950,10 @@ def _reap_stale_locked(
                             owner,
                             leased_paths=[], section="", todo_file="", status="integrating",
                         )
+            elif owner == lanes.MAIN and "attempt_tree" not in claim:
+                if apply:
+                    claim["attempt_tree"] = str(ho.get("attempt_tree") or "")
+                    mutated_claims = True
             continue
         if ho and ho.get("state") == "integrating" and (state != "integrating" or owner != lanes.MAIN):
             stale.append({"claim": key, "owner": owner, "state": "interrupted-integrate-begin"})
@@ -1965,6 +1970,7 @@ def _reap_stale_locked(
                         mutated_handoffs = True
                 claim["state"] = "integrating"
                 claim["owner"] = lanes.MAIN
+                claim["attempt_tree"] = str(ho.get("attempt_tree") or "")
                 claim["updated_at"] = _now()
                 mutated_claims = True
                 if owner in lane_map["lanes"] and owner != lanes.MAIN:
@@ -1974,6 +1980,10 @@ def _reap_stale_locked(
                     )
             continue
         if state in ("integrating", "rolling-back") or state == "ready":
+            if state in ("integrating", "rolling-back") and owner == lanes.MAIN and "attempt_tree" not in claim and ho:
+                if apply:
+                    claim["attempt_tree"] = str(ho.get("attempt_tree") or "")
+                    mutated_claims = True
             continue
         if owner == lanes.MAIN:
             orch_st, _ = _orchestrator_state(lane_map)
@@ -5129,6 +5139,7 @@ def cmd_integrate_begin(args: argparse.Namespace, repo_root: Path) -> int:
         handoff["updated_at"] = _now()
         claim["state"] = "integrating"
         claim["owner"] = lanes.MAIN
+        claim["attempt_tree"] = str(handoff.get("attempt_tree") or "")
         claim["updated_at"] = _now()
         claims_raw = _check_claims_capacity(claims_data)
         _atomic_write_json(_handoffs_path(), handoffs_data)
@@ -6165,10 +6176,7 @@ def _generated_pathspec_uncached(repo_root: Path) -> list[str]:
         generated = list(_load_map(repo_root).get("generated") or [])
     except Exception:  # noqa: BLE001  fail-direction: no exclusion hashes every path, which only refuses more
         generated = []
-    # The plan tracks (todo/<name>-plan.md, todo-plan.py TRACK_GLOB) are rewritten by the plan sync with the plan,
-    # so they are generated wherever the plan is (the inverse of a red batch and its proof included).
-    tracks = [":(exclude,glob)todo/*-plan.md"] if "todo/implementation-plan.md" in generated else []
-    return ["--", "."] + [f":(exclude,literal){p}" for p in generated] + tracks if generated else []
+    return ["--", "."] + [f":(exclude,literal){p}" for p in generated] if generated else []
 
 
 _PATCH_IDS: dict[tuple[str, str, bool, tuple[str, ...]], str] = {}
@@ -7410,6 +7418,7 @@ def _requeue_steps(lane_map: dict, hid: str, handoff: dict, claims: dict, write=
                 lease = []
     if "leased_paths" not in handoff:
         handoff["leased_paths"] = list(lease)
+    claim.pop("attempt_tree", None)
     claim.update(owner=worker, state="ready", head_sha=handoff.get("head_sha"), handoff_id=hid,
                  leased_paths=lease, updated_at=req_ts)
     if write:
@@ -7619,6 +7628,7 @@ def cmd_integrate_rollback_begin(args: argparse.Namespace, repo_root: Path) -> i
         handoff["updated_at"] = _now()
         claim["owner"] = lanes.MAIN
         claim["state"] = "rolling-back"
+        claim["attempt_tree"] = str(handoff.get("attempt_tree") or "")
         claim["updated_at"] = _now()
         claims_raw = _check_claims_capacity(claims_data)
         _atomic_write_json(_handoffs_path(), handoffs_data)
@@ -8397,36 +8407,320 @@ def _rollback_proof(repo_root: Path, handoff: dict, tip: str, revert: str, b: st
     return revert, b, t
 
 
-def _inverse_applies_as(repo_root: Path, b: str, t: str, parent: str, revert: str) -> bool:
-    """Whether the batch b..t reversed, applied to R's parent in an index of its own, gives R's tree on every
-    non-generated path. A patch identity would also hash the context lines, which a runner commit next to (not
-    on) the batch's lines changes, so an exact inverse built on a newer tip would never prove. BusError when git
-    cannot answer; False when the reverse does not apply or the trees differ."""
-    spec = _generated_pathspec(repo_root)
-    fd, index = tempfile.mkstemp(prefix="rollback-proof-index-")
+def _track_entries_at(repo_root: Path, rev: str, timeout: float | None = None) -> dict[str, tuple[str, str, str]]:
+    """Direct-child plan track entries (`todo/<name>-plan.md`, excluding `todo/implementation-plan.md`) in REV,
+    mapped as `rel -> (mode, obj_type, sha)` in one non-recursive NUL-delimited binary `ls-tree -z` call."""
+    out = subprocess.run(
+        ["git", "-C", str(repo_root), "ls-tree", "-z", rev, "--", "todo/"],
+        capture_output=True, timeout=_git_timeout() if timeout is None else timeout, check=True,
+    ).stdout.split(b"\0")
+    entries: dict[str, tuple[str, str, str]] = {}
+    for raw in out:
+        if b"\t" not in raw:
+            continue
+        meta_b, path_b = raw.split(b"\t", 1)
+        path = os.fsdecode(path_b)
+        if path.count("/") == 1 and path.startswith("todo/") and path.endswith("-plan.md") and path != "todo/implementation-plan.md":
+            parts = meta_b.decode("ascii").split()
+            if len(parts) >= 3:
+                entries[path] = (parts[0], parts[1], parts[2])
+    return entries
+
+
+def _tracks_at(repo_root: Path, rev: str, timeout: float | None = None) -> set[str]:
+    """Direct-child plan track files (`todo/<name>-plan.md`, excluding `todo/implementation-plan.md`) in REV."""
+    return set(_track_entries_at(repo_root, rev, timeout=timeout))
+
+
+@functools.lru_cache(maxsize=1)
+def _load_format_md_tables():
+    """scripts/format-md-tables.py by path: its fence-aware table scanner and escaped-cell parser are the exact ones
+    `todo-plan.py --sync` formats track tables with."""
+    spec = importlib.util.spec_from_file_location("format_md_tables_bus", HERE / "format-md-tables.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _ls_tree_entry(repo_root: Path, rev: str, rel: str, timeout: float | None = None) -> tuple[str, str] | None:
+    """Return (mode, obj_type) for REL in REV, or None if absent."""
+    out = subprocess.run(
+        ["git", "-C", str(repo_root), "ls-tree", rev, "--", rel],
+        capture_output=True, text=True, timeout=_git_timeout() if timeout is None else timeout, check=True,
+    ).stdout.strip()
+    if not out:
+        return None
+    parts = out.split(None, 3)
+    return (parts[0], parts[1]) if len(parts) >= 2 else None
+
+
+_ALIGN_CANON = {"center": ":-:", "left": ":-", "right": "-:", "default": "-"}
+
+
+def _normalize_track_for_proof(text: str) -> str:
+    """Normalize only planner-synchronized content in a plan track file using the owning parsers
+    (`scripts/todo-plan.py` and `scripts/format-md-tables.py`) with LF-only line boundaries (matching both
+    parsers while preserving original CRLF/LF and final-newline bytes):
+    - inside real, non-fenced tables containing at least one `todo-plan.ROW_RE` row: strip formatter column-width
+      padding on the header/separator (preserving escaped `\\|` pipes, authored header text, and alignment colons)
+      and normalize `ROW_RE` cells into valid `todo-plan.py` row syntax;
+    - outside tables on unmasked lines: normalize standalone `todo-plan.ROW_RE` rows;
+    - on the final non-empty line outside tables: normalize `todo-plan.TRACK_END_RE` to `<!-- track: end -->`.
+    Every other line (prose, fences, non-track tables, exact line endings) is preserved byte-for-byte."""
+    raw_lines = re.findall(r"[^\n]*\n|[^\n]+", text)
+    if not raw_lines:
+        return text
+    lines: list[str] = []
+    eols: list[str] = []
+    for raw in raw_lines:
+        if raw.endswith("\r\n"):
+            lines.append(raw[:-2])
+            eols.append("\r\n")
+        elif raw.endswith("\n"):
+            lines.append(raw[:-1])
+            eols.append("\n")
+        else:
+            lines.append(raw)
+            eols.append("")
+    tp = _load_todo_plan()
+    fmt = _load_format_md_tables()
+    try:
+        masked = fmt._fence_mask(lines)
+        tables = fmt._find_tables(lines)
+    except fmt.MaskUnavailable:
+        return text
+    out = list(raw_lines)
+    in_table: set[int] = set()
+
+    def _norm_row(idx: int, m: re.Match[str], three_col: bool) -> str:
+        row_indent = re.match(r"[ \t]*", lines[idx]).group(0)
+        if three_col:
+            return f"{row_indent}| [ ] | `{m.group('ref')}` |  |{eols[idx]}"
+        return f"{row_indent}| [ ] | `{m.group('ref')}` |  | none | 0 |{eols[idx]}"
+
+    for start, end in tables:
+        if not any(tp.ROW_RE.match(lines[k]) for k in range(start + 2, end)):
+            continue
+        in_table.update(range(start, end))
+        indent = re.match(r"[ \t]*", lines[start]).group(0)
+        head_cells = fmt._split_row(lines[start])
+        sep_cells = fmt._split_row(lines[start + 1])
+        out[start] = f"{indent}| " + " | ".join(fmt._reescape(c) for c in head_cells) + f" |{eols[start]}"
+        out[start + 1] = f"{indent}| " + " | ".join(_ALIGN_CANON[fmt._alignment(c)] for c in sep_cells) + f" |{eols[start + 1]}"
+        three_col = len(head_cells) == 3
+        for k in range(start + 2, end):
+            m = tp.ROW_RE.match(lines[k])
+            if m:
+                out[k] = _norm_row(k, m, three_col)
+    for i, line in enumerate(lines):
+        if i in in_table:
+            continue
+        m = tp.ROW_RE.match(line)
+        if m:
+            out[i] = _norm_row(i, m, m.group("needs") is None)
+    # Because fmt._fence_mask(lines) already refused any unclosed fence, the final non-empty line cannot lie inside a
+    # fenced code block; only that trailing planner certification mark is normalized.
+    for i in range(len(lines) - 1, -1, -1):
+        if lines[i].strip():
+            if i not in in_table and tp.TRACK_END_RE.match(lines[i]):
+                out[i] = f"<!-- track: end -->{eols[i]}"
+            break
+    return "".join(out)
+
+
+def _rollback_pathspec(repo_root: Path, b: str, t: str, parent: str, timeout: float | None = None) -> list[str]:
+    """Pathspec for inverting batch b..t onto parent: excludes generated paths plus any todo/*-plan.md track
+    deleted after t before parent, while preserving all surviving tracks and tracks deleted by the batch."""
+    spec = list(_generated_pathspec(repo_root))
+    deleted_after = sorted(_tracks_at(repo_root, t, timeout=timeout) - _tracks_at(repo_root, parent, timeout=timeout))
+    if deleted_after:
+        if not spec:
+            spec = ["--", "."]
+        spec.extend(f":(exclude,literal){p}" for p in deleted_after)
+    return spec
+
+
+def _apply_inverse_tree(
+    repo_root: Path,
+    b: str,
+    t: str,
+    parent: str,
+    spec: list[str],
+    *,
+    timeout: float | None = None,
+) -> str | None:
+    """Apply the reverse diff `t..b` on SPEC onto PARENT in a temporary index and return the resulting tree SHA,
+    or None if it does not apply cleanly. When raw `git apply` fails only on a surviving plan track's sha256 footer
+    (e.g. a later commit updated another row in the same track), falls back to non-track apply plus footer-normalized
+    3-way `git merge-file` on surviving tracks. Caps every operation against a single monotonic deadline."""
+    budget = _git_timeout() if timeout is None else timeout
+    deadline = time.monotonic() + max(1.0, float(budget))
+
+    def _rem() -> float:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise subprocess.TimeoutExpired(["git", "rollback-inverse"], budget)
+        return left
+
+    fd, index = tempfile.mkstemp(prefix="rollback-inverse-index-")
     os.close(fd)
     env = dict(os.environ, GIT_INDEX_FILE=index)
     try:
-        diff = subprocess.run(["git", "-C", str(repo_root), "diff", "--binary", "--full-index", "--no-renames",
-                               t, b, *spec], capture_output=True, timeout=_git_timeout(), check=True).stdout
-        subprocess.run(["git", "-C", str(repo_root), "read-tree", parent], env=env, capture_output=True,
-                       timeout=_git_timeout(), check=True)
-        if diff:
-            applied = subprocess.run(["git", "-C", str(repo_root), "apply", "--cached", "--3way"], input=diff,
-                                     env=env, capture_output=True, timeout=_git_timeout())
-            if applied.returncode != 0:
-                return False
-        tree = subprocess.run(["git", "-C", str(repo_root), "write-tree"], env=env, capture_output=True,
-                              timeout=_git_timeout(), check=True).stdout.decode().strip()
-        same = subprocess.run(["git", "-C", str(repo_root), "diff", "--quiet", "--no-renames", tree, revert, *spec],
+        diff = subprocess.run(
+            ["git", "-C", str(repo_root), "diff", "--binary", "--full-index", "--no-renames", t, b, *spec],
+            capture_output=True, timeout=_rem(), check=True,
+        ).stdout
+        subprocess.run(
+            ["git", "-C", str(repo_root), "read-tree", parent],
+            env=env, capture_output=True, timeout=_rem(), check=True,
+        )
+        if not diff:
+            return subprocess.run(
+                ["git", "-C", str(repo_root), "write-tree"],
+                env=env, capture_output=True, timeout=_rem(), check=True,
+            ).stdout.decode().strip()
+        applied = subprocess.run(
+            ["git", "-C", str(repo_root), "apply", "--cached", "--3way"],
+            input=diff, env=env, capture_output=True, timeout=_rem(),
+        )
+        diff = None
+        if applied.returncode == 0:
+            return subprocess.run(
+                ["git", "-C", str(repo_root), "write-tree"],
+                env=env, capture_output=True, timeout=_rem(), check=True,
+            ).stdout.decode().strip()
+
+        b_entries = _track_entries_at(repo_root, b, timeout=_rem())
+        t_entries = _track_entries_at(repo_root, t, timeout=_rem())
+        p_entries = _track_entries_at(repo_root, parent, timeout=_rem())
+        changed_surviving = sorted(
+            rel for rel in (set(b_entries) & set(t_entries) & set(p_entries))
+            if t_entries[rel] != b_entries[rel]
+        )
+        if not changed_surviving:
+            return None
+        non_track_spec = list(spec) or ["--", "."]
+        non_track_spec.extend(f":(exclude,literal){p}" for p in changed_surviving)
+        non_track_diff = subprocess.run(
+            ["git", "-C", str(repo_root), "diff", "--binary", "--full-index", "--no-renames", t, b, *non_track_spec],
+            capture_output=True, timeout=_rem(), check=True,
+        ).stdout
+        subprocess.run(
+            ["git", "-C", str(repo_root), "read-tree", parent],
+            env=env, capture_output=True, timeout=_rem(), check=True,
+        )
+        if non_track_diff:
+            nt_applied = subprocess.run(
+                ["git", "-C", str(repo_root), "apply", "--cached", "--3way"],
+                input=non_track_diff, env=env, capture_output=True, timeout=_rem(),
+            )
+            non_track_diff = None
+            if nt_applied.returncode != 0:
+                return None
+
+        with tempfile.TemporaryDirectory(prefix="rollback-track-merge-") as tmp:
+            tdir = Path(tmp)
+            for rel in changed_surviving:
+                e_parent = p_entries[rel]
+                e_t = t_entries[rel]
+                e_b = b_entries[rel]
+                if e_parent[1] != "blob" or e_t[1] != "blob" or e_b[1] != "blob":
+                    return None
+                if e_t[0] == e_b[0]:
+                    mode = e_parent[0]
+                elif e_parent[0] == e_t[0] or e_parent[0] == e_b[0]:
+                    mode = e_b[0]
+                else:
+                    return None
+                if e_t[2] == e_b[2]:
+                    # Mode-only change on this track; keep parent's blob with resolved mode.
+                    subprocess.run(
+                        ["git", "-C", str(repo_root), "update-index", "--add", "--cacheinfo", f"{mode},{e_parent[2]},{rel}"],
+                        env=env, capture_output=True, timeout=_rem(), check=True,
+                    )
+                    continue
+                p_txt = subprocess.run(
+                    ["git", "-C", str(repo_root), "cat-file", "blob", e_parent[2]],
+                    capture_output=True, timeout=_rem(), check=True,
+                ).stdout.decode("utf-8", errors="surrogateescape")
+                t_txt = subprocess.run(
+                    ["git", "-C", str(repo_root), "cat-file", "blob", e_t[2]],
+                    capture_output=True, timeout=_rem(), check=True,
+                ).stdout.decode("utf-8", errors="surrogateescape")
+                b_txt = subprocess.run(
+                    ["git", "-C", str(repo_root), "cat-file", "blob", e_b[2]],
+                    capture_output=True, timeout=_rem(), check=True,
+                ).stdout.decode("utf-8", errors="surrogateescape")
+                f_cur = tdir / "cur"
+                f_base = tdir / "base"
+                f_oth = tdir / "oth"
+                f_cur.write_bytes(_normalize_track_for_proof(p_txt).encode("utf-8", errors="surrogateescape"))
+                f_base.write_bytes(_normalize_track_for_proof(t_txt).encode("utf-8", errors="surrogateescape"))
+                f_oth.write_bytes(_normalize_track_for_proof(b_txt).encode("utf-8", errors="surrogateescape"))
+                merged = subprocess.run(
+                    ["git", "merge-file", "-p", str(f_cur), str(f_base), str(f_oth)],
+                    capture_output=True, timeout=_rem(),
+                )
+                if merged.returncode != 0:
+                    return None
+                blob = subprocess.run(
+                    ["git", "-C", str(repo_root), "hash-object", "-w", "--stdin"],
+                    input=merged.stdout, capture_output=True, timeout=_rem(), check=True,
+                ).stdout.decode().strip()
+                subprocess.run(
+                    ["git", "-C", str(repo_root), "update-index", "--add", "--cacheinfo", f"{mode},{blob},{rel}"],
+                    env=env, capture_output=True, timeout=_rem(), check=True,
+                )
+        return subprocess.run(
+            ["git", "-C", str(repo_root), "write-tree"],
+            env=env, capture_output=True, timeout=_rem(), check=True,
+        ).stdout.decode().strip()
+    finally:
+        Path(index).unlink(missing_ok=True)
+
+
+def _inverse_applies_as(repo_root: Path, b: str, t: str, parent: str, revert: str) -> bool:
+    """Whether the batch b..t reversed, applied to R's parent in an index of its own, gives R's tree on every
+    non-generated path (with plan tracks verified for mode, authored structure, order, prose, section IDs, and line
+    endings while tolerating deterministic planner cell/hash regeneration). BusError when git cannot answer; False when
+    the reverse does not apply or the trees differ."""
+    spec = _rollback_pathspec(repo_root, b, t, parent)
+    try:
+        tree = _apply_inverse_tree(repo_root, b, t, parent, spec)
+        if tree is None:
+            return False
+        tree_entries = _track_entries_at(repo_root, tree)
+        rev_entries = _track_entries_at(repo_root, revert)
+        all_tracks = sorted(set(tree_entries) | set(rev_entries))
+        non_track_spec = list(spec)
+        if all_tracks:
+            if not non_track_spec:
+                non_track_spec = ["--", "."]
+            non_track_spec.extend(f":(exclude,literal){p}" for p in all_tracks)
+        same = subprocess.run(["git", "-C", str(repo_root), "diff", "--quiet", "--no-renames", tree, revert, *non_track_spec],
                               capture_output=True, timeout=_git_timeout())
         if same.returncode not in (0, 1):
             raise BusError(f"cannot compare the rollback {revert[:12]}: {same.stderr.decode()[-200:]}")
-        return same.returncode == 0
+        if same.returncode != 0:
+            return False
+        if set(tree_entries) != set(rev_entries):
+            return False
+        for rel in all_tracks:
+            m1, ty1, sha1 = tree_entries[rel]
+            m2, ty2, sha2 = rev_entries[rel]
+            if (m1, ty1) != (m2, ty2):
+                return False
+            if sha1 == sha2:
+                continue
+            b1 = subprocess.run(["git", "-C", str(repo_root), "cat-file", "blob", sha1],
+                                capture_output=True, timeout=_git_timeout(), check=True).stdout.decode("utf-8", errors="surrogateescape")
+            b2 = subprocess.run(["git", "-C", str(repo_root), "cat-file", "blob", sha2],
+                                capture_output=True, timeout=_git_timeout(), check=True).stdout.decode("utf-8", errors="surrogateescape")
+            if _normalize_track_for_proof(b1) != _normalize_track_for_proof(b2):
+                return False
+        return True
     except (subprocess.SubprocessError, OSError) as exc:
         raise BusError(f"cannot prove the rollback {revert[:12]}: {exc}") from None
-    finally:
-        Path(index).unlink(missing_ok=True)
 
 
 def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
@@ -8605,6 +8899,7 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
             claims[key] = claim
         claim["owner"] = worker
         claim["state"] = "fix-requested"
+        claim.pop("attempt_tree", None)
         if leased is not None:
             claim["leased_paths"] = leased
         claim["handoff_id"] = args.handoff_id

@@ -838,9 +838,27 @@ def dynamic_leases(lane_map: dict, lane_states: dict[str, str] | None = None) ->
     return leases
 
 
+_LEGACY_INTEGRATOR = object()
+
+
+def _claim_integrator_tree(entry: dict):
+    """Resolved attempt_tree when CLAIM is held by an active integrator attempt, _LEGACY_INTEGRATOR when a
+    pre-upgrade main-owned integrating/rolling-back claim omits attempt_tree (fail-closed), else None."""
+    if entry.get("owner") != MAIN or entry.get("state") not in ("integrating", "rolling-back"):
+        return None
+    if "attempt_tree" not in entry:
+        return _LEGACY_INTEGRATOR
+    tree = entry.get("attempt_tree")
+    if isinstance(tree, str) and tree.strip():
+        return Path(tree).resolve()
+    return None
+
+
 def active_section_claims() -> dict[tuple[str, int], str]:
     """Read active section claims from bus/claims.json -> {(todo_file, section_n): owner}.
-    Returns empty dict if absent; returns {("", -1): "unknown"} if unreadable/corrupt while claims exist."""
+    Returns empty dict if absent; returns {("", -1): "unknown"} if unreadable/corrupt while claims exist.
+    Claims held by an active integrator attempt (owner=main with attempt_tree set on the claim) are
+    reported under owner 'integrator' so runner triage treats them as reserved."""
     claims_path = bus_dir() / "claims.json"
     try:
         raw = _read_record(claims_path, max_bytes=CLAIMS_MAX)
@@ -868,6 +886,8 @@ def active_section_claims() -> dict[tuple[str, int], str]:
         sec = entry.get("section")
         own = entry.get("owner")
         if isinstance(tf, str) and isinstance(sec, int) and not isinstance(sec, bool) and isinstance(own, str) and own:
+            if _claim_integrator_tree(entry) is not None:
+                own = "integrator"
             out[(tf, sec)] = own
     return out
 
@@ -919,8 +939,10 @@ def stop_pending(lane: str) -> bool:
         return True
 
 
-def active_claim_leases() -> tuple[dict[str, list[str]], bool]:
-    """Read active non-landed claim leases from bus/claims.json -> ({owner: [paths]}, damaged)."""
+def active_claim_leases(self_worktree: Path | None = None) -> tuple[dict[str, list[str]], bool]:
+    """Read active non-landed claim leases from bus/claims.json -> ({owner: [paths]}, damaged).
+    When SELF_WORKTREE matches an active integrator attempt's attempt_tree, that attempt's lease stays
+    under MAIN so the integrator's own stamp commit is allowed while runner callers see 'integrator'."""
     claims_path = bus_dir() / "claims.json"
     try:
         raw = _read_record(claims_path, max_bytes=CLAIMS_MAX)
@@ -937,6 +959,7 @@ def active_claim_leases() -> tuple[dict[str, list[str]], bool]:
             return {}, True
     except (ValueError, TypeError, RecursionError):
         return {}, True
+    self_resolved = self_worktree.resolve() if self_worktree is not None else None
     out: dict[str, list[str]] = {}
     for entry in claims.values():
         if not isinstance(entry, dict):
@@ -953,6 +976,9 @@ def active_claim_leases() -> tuple[dict[str, list[str]], bool]:
             return {}, True
         if own != MAIN and not (own in MANUAL_LANE_NAMES and entry.get("manual") is True) and any(covers_orchestrator_only(p) for p in lp):
             return {}, True
+        int_tree = _claim_integrator_tree(entry)
+        if int_tree is _LEGACY_INTEGRATOR or (isinstance(int_tree, Path) and (self_resolved is None or self_resolved != int_tree)):
+            own = "integrator"
         out.setdefault(own, []).extend(lp)
     return out, False
 
@@ -1679,16 +1705,16 @@ def check_staged(cwd: Path, replay: bool = False) -> int:
             with bus_lock(shared=True):            # a read: the gate may run with the state mounted read-only
                 lane_states = states(lane_map)
                 leases = dynamic_leases(lane_map, lane_states)
-                c_leases, claims_bad = active_claim_leases()
+                c_leases, claims_bad = active_claim_leases(self_worktree=toplevel)
         else:
             lane_states = states(lane_map)
             leases = dynamic_leases(lane_map, lane_states)
-            c_leases, claims_bad = active_claim_leases()
+            c_leases, claims_bad = active_claim_leases(self_worktree=toplevel)
             if bus_dir().exists():
                 with bus_lock(shared=True):
                     lane_states = states(lane_map)
                     leases = dynamic_leases(lane_map, lane_states)
-                    c_leases, claims_bad = active_claim_leases()
+                    c_leases, claims_bad = active_claim_leases(self_worktree=toplevel)
         if claims_bad:
             raise LaneError("bus/claims.json cannot be read or is damaged")
         ident = caller_identity()
