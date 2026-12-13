@@ -125,7 +125,7 @@ The shell modelled on Windows 11 (Q122). Its art, wallpapers and cursors come fr
 | [x]  | `D08 T01 §19` | Physical acceptance of drawing state                              | bare-metal |     2 |
 | [x]  | `D08 T03 §2`  | `theme_get()` Singleton                                           | none       |     6 |
 | [x]  | `D08 T03 §10` | Readable foregrounds on custom accents                            | none       |     4 |
-| [ ]  | `D08 T03 §11` | Registry value width and switch validation tests                  | none       |     2 |
+| [x]  | `D08 T03 §11` | Registry value width and switch validation tests                  | none       |     4 |
 | [ ]  | `D08 T04 §1`  | Core Tween Engine                                                 | none       |     7 |
 | [ ]  | `D08 T07 §1`  | Semantic Node Tree, Roles, States, Values, and Action Descriptors | none       |     8 |
 | [ ]  | `D09 T02 §1`  | Extension-to-App Mapping                                          | none       |     7 |
@@ -226,4 +226,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                      | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                        | none  |    13 |
 
-<!-- track: end sha256=bc01b80397a5fd999b2401c0bef145746de97f06612c97dbccbb5fe4e982d75d -->
+<!-- track: end sha256=dad0b643df0af1bcd92c823ca81073c4cb8b0294bc6efb3f2e57de04f9f3844f -->

@@ -46,7 +46,7 @@ title: "TODO-03 -- Theme System"
 | ⭐  |   8   | §8 Hot-reload -- `theme_reload()` + `WM_THEME_CHANGED` broadcast + per-window redraw         | §6 (redraw only correct after migration; §7 for shadow redraw to work)  |  [ ]   |
 | 💎  |   9   | §9 Fluent token corpus + Win11 personalization contract -- generated tokens, Microsoft Registry keys, Selawik + Fluent icons | §1 struct; §4 load path (keys move); §8 reload broadcast |  [ ]   |
 | 💎 | 10 | §10 Readable foregrounds on custom accents | §2 | [x] |
-| 💎 | 11 | §11 Registry value width and switch validation tests | §2 | [ ] |
+| 💎 | 11 | §11 Registry value width and switch validation tests | §2 | [x] |
 
 ---
 
@@ -318,14 +318,14 @@ Two things make the desktop read as Windows 11 rather than merely Fluent-shaped:
 
 The current reader rejects malformed values. The §2 review found that tests still passed when three-byte values were accepted or switches were narrowed before validation.
 
-- [ ] Replace individual malformed examples in `scripts/site/tests/theme_runtime.c` with a systematic check of DWORD lengths and high bits at every preference priority. Include both legal low bits and verify fallback and handle cleanup.
+- [x] Replace individual malformed examples in `scripts/site/tests/theme_runtime.c` with a systematic check of DWORD lengths and high bits at every preference priority. Include both legal low bits and verify fallback and handle cleanup.
   - P3, round at `0f7206f5c`, `scripts/site/tests/theme_runtime.c:168-172`.
-- [ ] Demonstrate that accepting a three-byte DWORD or narrowing a switch to eight bits before validating it fails the fixture, then verify the production reader passes.
+- [x] Demonstrate that accepting a three-byte DWORD or narrowing a switch to eight bits before validating it fails the fixture, then verify the production reader passes.
 
-- [ ] Planned Registry error cases diverge from the actual API
+- [x] Planned Registry error cases follow the actual API: `ERROR_MORE_DATA` writes nothing past the buffer, malformed successes are separate stubs
   - P3, plan pass at `6a6c967d4`, `scripts/site/tests/theme_runtime.c:64-72`
   - Recommendation: Use the repository's defined error codes. Exercise ERROR_MORE_DATA without writing beyond the supplied buffer, and retain separate synthetic successful responses with malformed metadata to test the reader's defensive checks.
-- [ ] The width mutation does not isolate three-byte acceptance
+- [x] The width mutation isolates three-byte acceptance (`bytes != sizeof(value) && bytes != 3` fails at line 254)
   - P3, plan pass at `6a6c967d4`, `todo/08-graphics-ui/TODO-03-theme-system.md:319-323`
   - Recommendation: Mutate the rejection predicate to bytes != sizeof(value) && bytes != 3. Confirm the compiled mutant fails specifically on a three-byte case, then run the independent narrowing mutant and the unmodified reader.
 
@@ -337,6 +337,9 @@ The current reader rejects malformed values. The §2 review found that tests sti
 > - Three-byte acceptance mutant (`(bytes != sizeof(value) && bytes != 3)`): failed with exit code `255` (`scripts/site/tests/theme_runtime.c:254`, `CHECK(!unavailable && t->mode == fallback && !t->transparency)`).
 > - Eight-bit switch narrowing mutant (`(uint8_t)value > 1`): failed with exit code `23` (`scripts/site/tests/theme_runtime.c:277`, `CHECK(!unavailable && t->mode == 0 && !t->transparency)`).
 > - Unmodified production `src/desktop/theme.c`: passed (`rc=0`).
+
+> **Verified:** 2026-12-14 | commit `ed8acba96` | 4/4 items | host test_build.py 197/197 OK (theme runtime) | three-byte and eight-bit mutants fail, production passes
+> **Quality reviewed:** 2026-12-14 | Codex 4x (plan, round, performance, completion; lane-14, imported) | 2L fixed, 0 open | scope: N/A (host test fixture only)
 
 ---
 
