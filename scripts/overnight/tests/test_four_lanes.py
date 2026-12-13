@@ -6431,6 +6431,51 @@ def test_lane_5_revalidates_snapshot_when_metadata_changes_during_prep(helper_re
         git(primary, "add", "todo/11-apps/TODO-02-app.md")
         git(primary, "commit", "-qm", f"restore sec1 after {route}")
 
+    # 4. Temporary prerequisite removal AFTER digest capture and restore right after planner loading:
+    #    because _load_lane5_snapshot runs todo-plan.py and pile.py against the immutable snapshot matching
+    #    snap_sig, the transient edit on main is never observed and all 3 routes refuse blocked section 4.
+    orig_auth_ready = bus._load_lane5_authoritative_ready
+    for route in ("claim-next", "claim-section", "assign"):
+        app_md.write_text(saved_app_race.replace(
+            "## 1. Ready product\n\n> **Spawned-by:** root\n",
+            "## 1. Ready product\n\n> **Spawned-by:** root\n**Needs:** bare-metal\n",
+        ))
+        git(primary, "add", "todo/11-apps/TODO-02-app.md")
+        git(primary, "commit", "-qm", f"commit hw-only sec1 for immutable snap {route}")
+        committed_app = app_md.read_text()
+        toggled = {"done": False}
+
+        def toggling_auth_ready(snap_dir, **k):
+            toggled["done"] = True
+            # Mutate the LIVE primary checkout while the planner runs, then restore it before returning.
+            app_md.write_text(committed_app.replace(f"| 4. Blocked row | [ ] | {SEC_SIGN}1 |", "| 4. Blocked row | [ ] | none |"))
+            try:
+                return orig_auth_ready(snap_dir, **k)
+            finally:
+                app_md.write_text(committed_app)
+
+        monkeypatch.setattr(bus, "_worker_checkout_has_section", orig_wt_check)
+        monkeypatch.setattr(bus, "_load_lane5_authoritative_ready", toggling_auth_ready)
+        if route == "claim-next":
+            rc = bus.cmd_claim_next(argparse.Namespace(lane="lane-5", candidates_json=None, paths=None), primary)
+            assert rc == 1 and toggled["done"]
+        elif route == "claim-section":
+            args = argparse.Namespace(lane="lane-5", todo="todo/11-apps/TODO-02-app.md", section="4", paths="user/blocked.c")
+            with pytest.raises(bus.BusError, match="not ready in the planner"):
+                bus.cmd_claim_section(args, primary)
+            assert toggled["done"]
+        else:
+            args = argparse.Namespace(
+                lane="lane-5", todo="todo/11-apps/TODO-02-app.md", section="4",
+                paths="user/blocked.c", base_sha=None, notes="",
+            )
+            with pytest.raises(bus.BusError, match="not ready in the planner"):
+                bus.cmd_assign(args, primary)
+            assert toggled["done"]
+        app_md.write_text(saved_app_race)
+        git(primary, "add", "todo/11-apps/TODO-02-app.md")
+        git(primary, "commit", "-qm", f"restore sec1 after immutable snap {route}")
+
 
 def test_lane_5_edge_cases_hardware_debt_fences_blocked_debt_cjson_and_unreadable_track(helper_repo):
     """Covers hardware-bound follow-ups, debt blocked by another lane's lease, --candidates-json intersection,

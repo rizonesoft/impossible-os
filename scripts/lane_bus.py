@@ -988,7 +988,8 @@ def _parse_ref(ref: str) -> tuple[str, int] | None:
     return m.group(1), int(m.group(2))
 
 
-def _load_ready_candidates(repo_root: Path, candidates_json: Path | None) -> list[dict]:
+def _load_ready_candidates(repo_root: Path, candidates_json: Path | None, *,
+                           script_root: Path | None = None) -> list[dict]:
     if candidates_json is not None:
         data = json.loads(candidates_json.read_text(encoding="utf-8"))
         if not isinstance(data, list):
@@ -1013,8 +1014,9 @@ def _load_ready_candidates(repo_root: Path, candidates_json: Path | None) -> lis
         return out
     # The planner and the graph build it starts share one deadline: on expiry the whole group gets TERM
     # (the planner then removes its private cache), and KILL only if it outlasts the grace.
+    tool_root = script_root or repo_root
     proc = subprocess.Popen(
-        [sys.executable, str(repo_root / "scripts" / "todo-plan.py"), "--next", "0", "--json", "--repo-root", str(repo_root)],
+        [sys.executable, str(tool_root / "scripts" / "todo-plan.py"), "--next", "0", "--json", "--repo-root", str(repo_root)],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         # LIFECYCLE-WAIVER: the planner in its own group so its deadline stops it and its graph build
         # as one; claim-next supervises and reaps it, nothing outlives the claim.
@@ -1058,10 +1060,11 @@ def _load_ready_candidates(repo_root: Path, candidates_json: Path | None) -> lis
     return out
 
 
-def _load_lane5_pile_ready(repo_root: Path) -> list[dict]:
+def _load_lane5_pile_ready(repo_root: Path, *, script_root: Path | None = None) -> list[dict]:
     """Load buildable ready review-debt rows from scripts/lane5/pile.py (the live TODO graph, even before
     todo/implementation-plan.md has been synchronized)."""
-    pile_script = repo_root / "scripts" / "lane5" / "pile.py"
+    tool_root = script_root or repo_root
+    pile_script = tool_root / "scripts" / "lane5" / "pile.py"
     if not pile_script.is_file():
         pile_script = Path(__file__).resolve().parent / "lane5" / "pile.py"
     if not pile_script.is_file():
@@ -1108,14 +1111,57 @@ def _load_lane5_pile_ready(repo_root: Path) -> list[dict]:
     return result
 
 
-def _load_lane5_authoritative_ready(repo_root: Path) -> list[dict]:
+def _load_lane5_authoritative_ready(repo_root: Path, *, script_root: Path | None = None) -> list[dict]:
     """Authoritative ready set for lane 5: every buildable review-debt section from the live TODO graph
     (even if implementation-plan.md has not synced yet) plus all planner-ready rows in plan order."""
-    auth_ready = _load_ready_candidates(repo_root, None)
-    pile_ready = _load_lane5_pile_ready(repo_root)
+    auth_ready = _load_ready_candidates(repo_root, None, script_root=script_root)
+    pile_ready = _load_lane5_pile_ready(repo_root, script_root=script_root)
     seen = {(c["todo_file"], int(c["section"])) for c in auth_ready}
     extra = [c for c in pile_ready if (c["todo_file"], int(c["section"])) not in seen]
     return extra + auth_ready
+
+
+def _load_lane5_snapshot(root: Path, *, candidates_json: Path | None = None,
+                         load_ready: bool = True) -> tuple[tuple, set[str] | None, list[dict] | None]:
+    """Capture one immutable copy of ROOT/todo, hash its exact bytes into snap_sig, and compute lane 5's
+    tracked plan refs and authoritative ready set exclusively from that immutable snapshot so a concurrent
+    edit-and-restore on main cannot produce readiness from bytes different from snap_sig."""
+    live_tracked = _tracked_plan_refs(root)
+    cjson_sig = None
+    if candidates_json is not None:
+        try:
+            st = candidates_json.stat()
+            cjson_sig = (str(candidates_json), st.st_mtime_ns, st.st_size)
+        except OSError:
+            cjson_sig = (str(candidates_json), -1, -1)
+    with tempfile.TemporaryDirectory(prefix="lane5-snap-") as tmp:
+        snap_dir = Path(tmp)
+        todo_dir = root / "todo"
+        items: list[tuple[str, str]] = []
+        if todo_dir.is_dir():
+            for p in sorted(todo_dir.rglob("*.md")):
+                if not p.is_file():
+                    continue
+                rel = p.relative_to(root).as_posix()
+                try:
+                    data = p.read_bytes()
+                    digest = hashlib.sha256(data).hexdigest()
+                    dst = snap_dir / rel
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_bytes(data)
+                except OSError:
+                    digest = "<unreadable>"
+                items.append((rel, digest))
+        if (root / "scripts").is_dir():
+            os.symlink((root / "scripts").resolve(), snap_dir / "scripts")
+        snap_sig = (str(root), tuple(items), cjson_sig)
+        if live_tracked is None:
+            return snap_sig, None, None
+        tracked = _tracked_plan_refs(snap_dir)
+        if tracked is None or not load_ready:
+            return snap_sig, tracked, None
+        ready = _load_lane5_authoritative_ready(snap_dir, script_root=root)
+        return snap_sig, tracked, ready
 
 
 def cmd_beat(args: argparse.Namespace, repo_root: Path) -> int:
@@ -2264,15 +2310,15 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
 
     def load_snapshot() -> None:
         nonlocal snap_sig, candidates, tracked
-        snap_sig = _todo_snapshot_sig(snap_root, cjson_path)
-        tracked = _tracked_plan_refs(snap_root)
         if args.lane == LANE5_NAME:
-            if tracked is None:
+            # Lane 5 ALWAYS computes tracked refs + live TODO graph (pile.py) + planner readiness from one
+            # immutable snapshot matching snap_sig: --candidates-json or concurrent edits on main can never
+            # bypass readiness, omit waiting debt, or poison leases.
+            snap_sig, tracked, auth_ready = _load_lane5_snapshot(
+                snap_root, candidates_json=cjson_path, load_ready=True)
+            if tracked is None or auth_ready is None:
                 candidates = []
                 return
-            # Lane 5 ALWAYS requires authoritative readiness from the live TODO graph (pile.py) + planner:
-            # --candidates-json can never bypass readiness, omit unsynced/waiting debt, or poison debt leases.
-            auth_ready = _load_lane5_authoritative_ready(snap_root)
             if cjson_path is not None:
                 loaded = _load_ready_candidates(snap_root, cjson_path)
                 auth_map = {(c["todo_file"], int(c["section"])): c for c in auth_ready}
@@ -2295,6 +2341,8 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
             else:
                 candidates = auth_ready
         else:
+            snap_sig = _todo_snapshot_sig(snap_root, cjson_path)
+            tracked = _tracked_plan_refs(snap_root)
             candidates = _load_ready_candidates(snap_root, cjson_path)
 
     def attempt(prep: _WorkerPrep | None) -> int | None:
@@ -2582,11 +2630,12 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
 
     def load_snapshot() -> None:
         nonlocal snap_sig, tracked, ready_cands
-        snap_sig = _todo_snapshot_sig(snap_root)
-        tracked = _tracked_plan_refs(snap_root)
-        if args.lane == LANE5_NAME and tracked is not None and not _lane5_excluded_path(todo_file):
-            ready_cands = _load_lane5_authoritative_ready(snap_root)
+        if args.lane == LANE5_NAME:
+            snap_sig, tracked, ready_cands = _load_lane5_snapshot(
+                snap_root, load_ready=not _lane5_excluded_path(todo_file))
         else:
+            snap_sig = _todo_snapshot_sig(snap_root)
+            tracked = _tracked_plan_refs(snap_root)
             ready_cands = None
 
     def admit(claims_data: dict, handoffs_data: dict) -> tuple[list[str], dict, Path]:
@@ -2891,11 +2940,12 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
 
     def load_snapshot() -> None:
         nonlocal snap_sig, tracked, ready_cands
-        snap_sig = _todo_snapshot_sig(snap_root)
-        tracked = _tracked_plan_refs(snap_root)
-        if args.lane == LANE5_NAME and tracked is not None and not _lane5_excluded_path(todo_file):
-            ready_cands = _load_lane5_authoritative_ready(snap_root)
+        if args.lane == LANE5_NAME:
+            snap_sig, tracked, ready_cands = _load_lane5_snapshot(
+                snap_root, load_ready=not _lane5_excluded_path(todo_file))
         else:
+            snap_sig = _todo_snapshot_sig(snap_root)
+            tracked = _tracked_plan_refs(snap_root)
             ready_cands = None
 
     def lane_refusal(claims_data: dict, handoffs_data: dict) -> tuple[str | None, dict, list[str], Path]:
