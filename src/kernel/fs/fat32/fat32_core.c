@@ -77,29 +77,60 @@ void fat32_read_dirty_marker(struct fat32_volume *vol)
     }
 }
 
-void fat32_set_dirty_marker(struct fat32_volume *vol)
+/* Mark the volume in use on the device: FAT[1] bit 27 cleared in every FAT
+ * copy, read from and written to the device directly. Going through the cache
+ * would carry the cached FAT sector's pending changes out with it, ahead of the
+ * data they describe. A cached copy of the sector takes the cleared bit too,
+ * so its later write-back keeps it, and keeps its own dirty state. 0 once
+ * every copy is on the device. */
+int fat32_set_dirty_marker(struct fat32_volume *vol)
 {
-    uint32_t fat1_entry = fat32_get_fat_entry(vol, 1);
+    uint32_t sector0 = vol->bpb.first_fat_sector;   /* FAT[1] is in the first FAT sector */
+    uint8_t buf[512];
+    uint32_t fi;
+    int i;
 
-    /* Clear bit 27 to mark volume as dirty (in-use) */
-    fat1_entry &= ~FAT32_CLEAN_SHUTDOWN_BIT;
+    if (vol->read_only)
+        return -1;
+    for (fi = 0; fi < vol->bpb.num_fats; fi++) {
+        uint32_t sector = sector0 + fi * vol->bpb.fat_size_sectors;
+        uint32_t entry;
 
-    {
-        uint32_t fat_offset = 1 * 4;
-        uint32_t fat_sector = vol->bpb.first_fat_sector + (fat_offset / 512);
-        uint32_t entry_offset = fat_offset % 512;
-        uint32_t fi;
-
-        for (fi = 0; fi < vol->bpb.num_fats; fi++) {
-            uint32_t sector = fat_sector + fi * vol->bpb.fat_size_sectors;
-            if (fat32_read_sector(vol, sector, vol->sector_buf) != 0)
-                return;
-            *(uint32_t *)&vol->sector_buf[entry_offset] = fat1_entry;
-            if (fat32_write_sector(vol, sector, vol->sector_buf) != 0)
-                return;
-        }
+        if (blkdev_read(vol->dev, sector, 1, buf) != 0)
+            return -1;
+        memcpy(&entry, buf + 4, sizeof(entry));
+        entry &= ~FAT32_CLEAN_SHUTDOWN_BIT;
+        memcpy(buf + 4, &entry, sizeof(entry));
+        if (blkdev_write(vol->dev, sector, 1, buf) != 0)
+            return -1;
+        for (i = 0; i < SCACHE_SLOTS; i++)
+            if (vol->cache[i].valid && vol->cache[i].sector == sector) {
+                memcpy(&entry, vol->cache[i].data + 4, sizeof(entry));
+                entry &= ~FAT32_CLEAN_SHUTDOWN_BIT;
+                memcpy(vol->cache[i].data + 4, &entry, sizeof(entry));
+            }
     }
+    __atomic_store_n(&vol->dirty_since_sync, 1, __ATOMIC_RELEASE);
+    vol->in_use_marked = 1;
     vol->volume_dirty = 1;
+    return 0;
+}
+
+/* Every write of a mounted volume to its device. The first one of a session
+ * puts the in-use marker on the device before it, so a session that ends
+ * without a clean marker, after a crash or with work left for repair, is
+ * repaired at the next mount. A sealed volume is writing its clean marker
+ * out and is not marked again. A marker that cannot be written refuses the
+ * write: nothing is changed on a volume the next mount would trust. */
+int fat32_dev_write(struct fat32_volume *vol, uint32_t sector, uint32_t count, const void *buf)
+{
+    if (vol->read_only)
+        return -1;
+    if (!vol->in_use_marked && !vol->sealed && fat32_set_dirty_marker(vol) != 0) {
+        klog(LOG_WARN, "fat32", "in-use marker not written: sector %u not written", (uint64_t)sector);
+        return -1;
+    }
+    return blkdev_write(vol->dev, sector, count, buf);
 }
 
 void fat32_set_clean_marker(struct fat32_volume *vol)
@@ -130,6 +161,7 @@ void fat32_set_clean_marker(struct fat32_volume *vol)
                 return;
         }
     }
+    vol->in_use_marked = 0;   /* staged clean; a later write marks it in use again */
 }
 
 /* ---- Dual-FAT compare and repair ---- */
@@ -190,7 +222,7 @@ int fat32_compare_repair_fats(struct fat32_volume *vol, int flags)
             klog(LOG_WARN, "fat32",
                  "FAT mismatch at sector %u -- repairing FAT2",
                  (uint64_t)s);
-            if (blkdev_write(vol->dev, fat2_base + s, 1, buf1) != 0) {
+            if (fat32_dev_write(vol, fat2_base + s, 1, buf1) != 0) {
                 klog(LOG_WARN, "fat32",
                      "FAT2 repair write failed at sector %u",
                      (uint64_t)s);
@@ -274,7 +306,7 @@ static scache_entry_t *scache_evict(struct fat32_volume *vol)
         /* A dirty sector whose write fails stays cached and dirty: dropping
          * it would lose the only copy. The caller gets no slot. A volume
          * that turned read-only writes nothing, its cache included. */
-        if (vol->read_only || blkdev_write(vol->dev, vol->cache[lru_idx].sector, 1,
+        if (fat32_dev_write(vol, vol->cache[lru_idx].sector, 1,
                          vol->cache[lru_idx].data) != 0) {
             klog(LOG_ERROR, "fat32", "Write-back of sector %u failed, kept in cache",
                  (uint64_t)vol->cache[lru_idx].sector);
@@ -294,7 +326,7 @@ int scache_flush(struct fat32_volume *vol)
     int rc = 0;
     for (i = 0; i < SCACHE_SLOTS; i++) {
         if (vol->cache[i].valid && vol->cache[i].dirty) {
-            if (vol->read_only || blkdev_write(vol->dev, vol->cache[i].sector, 1,
+            if (fat32_dev_write(vol, vol->cache[i].sector, 1,
                                                vol->cache[i].data) != 0) {
                 /* Keep the slot dirty so a later flush can retry; the
                  * caller's durability decision needs the failure. A volume
@@ -314,7 +346,7 @@ void scache_invalidate(struct fat32_volume *vol)
     int i;
     for (i = 0; i < SCACHE_SLOTS; i++) {
         if (vol->cache[i].valid && vol->cache[i].dirty) {
-            blkdev_write(vol->dev, vol->cache[i].sector, 1,
+            (void)fat32_dev_write(vol, vol->cache[i].sector, 1,
                          vol->cache[i].data);
         }
         vol->cache[i].valid = 0;
@@ -407,7 +439,7 @@ int fat32_write_sector(struct fat32_volume *vol, uint32_t sector,
 int fat32_write_sectors_multi(struct fat32_volume *vol, uint32_t sector,
                                uint32_t count, const void *buf)
 {
-    if (vol->read_only || blkdev_write(vol->dev, sector, count, buf) != 0)
+    if (fat32_dev_write(vol, sector, count, buf) != 0)
         return -1;
     fat32_sectors_written(vol, sector, count, buf);
     return 0;

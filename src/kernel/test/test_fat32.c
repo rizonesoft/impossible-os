@@ -189,6 +189,7 @@ static int fx_open_sized(struct fx_volume *fx, uint32_t sectors, uint32_t spc)
     fx->vol->bpb.first_fat_sector = FX_RESERVED;
     fx->vol->bpb.first_data_sector = FX_RESERVED + 2u * FX_FAT_SECTORS;
     fx->vol->fsinfo_free_count = FSINFO_UNKNOWN;
+    fx->vol->in_use_marked = 1;   /* a volume in use; the mount tests start from a clean marker */
 
     fat = (uint32_t *)(fx->disk + FX_RESERVED * 512u);
     fat[0] = 0x0FFFFFF8u;
@@ -1616,11 +1617,17 @@ static void test_fat32_rename_keeps_a_name_after_unconfirmed_removal(void)
     TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "everything before the rename is on the device");
     src_sector = cluster_to_sector(fx.vol, src.cluster) + src.byte_offset / 512u;
     fx.landed_fail_lba = src_sector;
+    TEST_KLOG_EXPECT("fat32", "not confirmed removed, volume read-only until repair");
     TEST_ASSERT_EQ(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "SRC.LOG", "DST.LOG", 0), 0,
                    "the rename stands: the new name is already on the device");
     fx.landed_fail_lba = FX_NO_FAULT;
     TEST_ASSERT_EQ(fx.vol->needs_repair, 1, "the unconfirmed removal marks the volume for repair");
     TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "SRC.LOG", &loc), 0, "the old name is gone");
+    /* Both names own the chain on the device until the old one's removal lands:
+     * a truncate or delete through either would leave the next mount a pair it
+     * cannot reconcile, or free the other's data. */
+    TEST_ASSERT_EQ(fx.vol->read_only, 1, "the volume takes no more writes until repair");
+    TEST_ASSERT(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "LATER.LOG") != 0, "a later create is refused");
     fx.fail_write_lba = src_sector;                      /* the old entry's sector never lands again */
     fx_cold(&fx);
     fx.fail_write_lba = FX_NO_FAULT;
@@ -6428,6 +6435,40 @@ static void test_fat32_dirty_mount_compares_mirrors_once(void)
     fx_close(&fx);
 }
 
+/* The first change to a cleanly mounted volume puts the in-use marker on the
+ * device before anything else: a session cut short after it is repaired at
+ * the next mount, whatever it left half done (a rename whose old name could
+ * not be removed left two names on one chain on a volume that mounted clean). */
+static void test_fat32_first_write_marks_volume_in_use(void)
+{
+    struct fx_volume fx;
+    struct fat32_volume *mounted;
+    const uint32_t *disk_fat;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_write_boot_sector(&fx);
+    disk_fat = (const uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    mounted = fat32_init(&fx.dev);
+    TEST_ASSERT(mounted != (struct fat32_volume *)0, "the clean volume mounts");
+    if (!mounted) { fx_close(&fx); return; }
+    TEST_ASSERT((disk_fat[1] & 0x08000000u) != 0u, "a mount that writes nothing leaves the clean marker");
+    fx.crash_after = fx.writes + 1u;                 /* only the first write of the session lands */
+    (void)fat32_create_file_vol(mounted, mounted->bpb.root_cluster, "NEW.TXT");
+    (void)scache_flush(mounted);
+    TEST_ASSERT_EQ(disk_fat[1] & 0x08000000u, 0u, "the first write to land is the in-use marker");
+    fx.crash_after = FX_NO_CRASH;
+    fat32_dir_index_release(mounted);
+    pmm_free_run(mounted, (sizeof(struct fat32_volume) + 4095u) / 4096u);
+    mounted = fat32_init(&fx.dev);                   /* the next boot, after the cut-short session */
+    TEST_ASSERT(mounted != (struct fat32_volume *)0, "the cut-short volume mounts after its repair");
+    if (mounted) {
+        fat32_dir_index_release(mounted);
+        pmm_free_run(mounted, (sizeof(struct fat32_volume) + 4095u) / 4096u);
+    }
+    fx_close(&fx);
+}
+
 /* A fresh cluster built in the caller's scratch zeros only what the data
  * leaves uncovered, and lands whole. */
 static void test_fat32_fill_fresh_cluster_in_scratch(void)
@@ -7567,6 +7608,8 @@ void test_register_fat32(void)
                             test_fat32_directory_entry_limit, TEST_CAT_FS);
     test_suite_register_cat("fat32_index_needs_no_contiguous_memory",
                             test_fat32_index_needs_no_contiguous_memory, TEST_CAT_FS);
+    test_suite_register_cat("fat32_first_write_marks_volume_in_use",
+                            test_fat32_first_write_marks_volume_in_use, TEST_CAT_FS);
     test_suite_register_cat("fat32_rename_refuses_unreadable_old_entry",
                             test_fat32_rename_refuses_unreadable_old_entry, TEST_CAT_FS);
     test_suite_register_cat("fat32_chosen_names_do_not_collide",

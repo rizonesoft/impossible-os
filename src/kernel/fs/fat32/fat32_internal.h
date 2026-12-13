@@ -303,6 +303,10 @@ struct fat32_volume {
     uint32_t            reclaims_pending; /* replaced chains not yet freed (under lock): no clean marker */
     uint8_t             mounted_read_only; /* no write path at mount: FSInfo hints stay in memory */
     uint8_t             sealed;         /* clean marker staged (under lock): no replace is admitted */
+    /* The device holds FAT[1] with bit 27 clear: the volume is marked in use.
+     * Every write to the device waits for it (fat32_dev_write), so whatever a
+     * session leaves half done is repaired at the next mount. Under vol->lock. */
+    uint8_t             in_use_marked;
     /* Moves on every FAT change that can shorten, cut, free or relink a chain
      * (any change to an entry that was not free, except fat32_link_fresh's link
      * of a just-allocated cluster after a chain's end), and around fsck. A
@@ -421,7 +425,8 @@ int      fat32_compare_repair_fats(struct fat32_volume *vol, int flags);
 
 /* Dirty volume marker -- reads/writes FAT[1] bit 27 */
 void     fat32_read_dirty_marker(struct fat32_volume *vol);
-void     fat32_set_dirty_marker(struct fat32_volume *vol);
+int      fat32_set_dirty_marker(struct fat32_volume *vol);
+int      fat32_dev_write(struct fat32_volume *vol, uint32_t sector, uint32_t count, const void *buf);
 void     fat32_set_clean_marker(struct fat32_volume *vol);
 
 /* FSInfo flush and free cluster scan */

@@ -334,22 +334,18 @@ static int fat32_rename_to_free_name(struct fat32_volume *vol, uint32_t dir_clus
     if (fat32_dir_remove_entries(vol, src) != 0) {
         /* The removal may have reached the device although it reported failure, and
          * the new entries already have. Discarding them could land before src's
-         * restoration and leave the file with no name, so they stay and src goes from
-         * the cache, its removal retried by later flushes. A crash first leaves both
-         * names in this one directory, which the repair this marks resolves. */
+         * restoration and leave the file with no name, so they stay. Until the old
+         * entries are gone from the device both names own one chain: a change made
+         * through either (a truncate, a delete) would leave the next mount a pair it
+         * cannot reconcile, or free the other's data. So the volume takes no more
+         * writes this session; the in-use marker is already on the device (it went
+         * before the new entries), so the next mount repairs it, keeping one name. */
         vol->needs_repair = 1;
-        if (fat32_dir_discard_entries(vol, src) != 0) {
-            /* Not even the cache could take the old name away: both names stand
-             * and share one chain, and deleting either would free the other's
-             * data. Nothing more is built on that; the next mount repairs it. */
-            vol->read_only = 1;
-            klog(LOG_ERROR, "fat32", "rename: old entries for '%s' cannot be removed, "
-                 "volume read-only until repair", new_name);
-            return -1;
-        }
-        klog(LOG_WARN, "fat32", "rename: old entries for '%s' not yet removed on the device",
-             new_name);
-        return 0;
+        (void)fat32_dir_discard_entries(vol, src);   /* lookups see one name meanwhile */
+        vol->read_only = 1;   /* after the discard, which writes only the cache */
+        klog(LOG_ERROR, "fat32", "rename: old entries for '%s' not confirmed removed, "
+             "volume read-only until repair", new_name);
+        return 0;   /* the new name is on the device: the rename stands */
     }
     /* Only src's orphaned slots can still be in the cache; the rename itself is done. */
     (void)scache_flush(vol);

@@ -1846,6 +1846,7 @@ struct fat32_volume *fat32_init(const struct blkdev *dev)
     vol->fsinfo_count_exact = 0;
     fat32_read_dirty_marker(vol);
     was_dirty = vol->volume_dirty;
+    vol->in_use_marked = vol->volume_dirty;   /* the device already says in use */
 
     /* Auto-run fsck on dirty mount BEFORE exposing the volume to VFS.
      * Without this, a power-loss-corrupted FAT32 volume would mount
@@ -2044,7 +2045,8 @@ void fat32_mark_dirty(struct fat32_volume *vol)
         return;
     if (fat32_lock(vol) != 0)
         return;
-    fat32_set_dirty_marker(vol);   /* writes through sector_buf, shared by every operation */
+    if (fat32_set_dirty_marker(vol) != 0)
+        klog(LOG_WARN, "fat32", "in-use marker not written; the first write tries again");
     vol->sealed = 0;   /* marked in use again: replaces are admitted */
     fat32_unlock(vol);
 }

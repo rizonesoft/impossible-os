@@ -492,7 +492,7 @@ Windows file system drivers support opportunistic locks that allow clients to ca
 - [x] Round 8: a directory extension whose link fails keeps its cluster and sets `needs_repair`, like every other kept cluster
 - [x] Round 9: log rotations go through `vfs_rotate` (drop the older copy, then a plain rename), never a replace that deletes the live log first; a replace whose switch did not land sets `needs_repair`
 - [x] Round 10: a rename whose old-entry removal is unconfirmed keeps the published new name (old name dropped from the cache, `needs_repair` set); log records go through `vfs_append_record`, at the log's real end
-  - When not even the cache can drop the old name, the rename fails and the volume turns read-only until repair (completion pass, below).
+  - Since the completion pass the volume also turns read-only until repair, so nothing changes through either name meanwhile (below).
 - [x] Performance pass 1: a freed chain goes in FAT sector order; a sequential read starts where the last stopped; a cleanup deletes through its open directory and keeps the listing
   - `fat32_free_chain` records the chain's runs, then releases them through `fat32_release_tail` (link by link only for a broken chain or no memory).
   - `fat32_read` keeps a read cursor checked against `fat_gen` and the first cluster; `fat32_dir_remove_entries` drops the file's slot from a whole listing instead of discarding it.
@@ -540,8 +540,12 @@ Windows file system drivers support opportunistic locks that allow clients to ca
   - `fat32_free_long_chain_without_contiguous_memory`: 620 runs, a 64-sector FAT, multi-frame runs failing.
 - [x] The deletion checkpoint measures timer ticks during a large delete and a caller with interrupts off takes a free lock with its interrupts left off (completion pass, P3)
 - [x] Section 22's duplicate "lookup past the 128th entry" item is closed against section 17's long-directory regression (completion pass, P3)
-- [x] A rename reads the old entries' sectors into the cache before it publishes, and a removal that still cannot be made turns the volume read-only, so two names never share a chain on a writable volume (completion pass, P1)
-  - `test_fat32_rename_refuses_unreadable_old_entry` fails the old sector at each read of it in turn.
+- [x] A rename reads the old entries' sectors into the cache before it publishes; a removal it cannot confirm leaves the new name and turns the volume read-only until repair (completion passes, P1 and P2)
+  - No change through either name can follow, so the next mount gets two equal entries, which its repair reduces to one.
+  - Tests: `fat32_rename_refuses_unreadable_old_entry` (the old sector failing at each read), `FAT32: a rename keeps a name after an unconfirmed removal` (writes refused after).
+- [x] The first write of a session puts the in-use marker (FAT[1] bit 27 clear) on the device before anything else, on every FAT32 volume, so the next mount repairs what the session left (completion pass, P1)
+  - `fat32_dev_write` is the one path to the device; `fat32_set_dirty_marker` writes the marker directly, never carrying the cached FAT sector's pending changes out with it.
+  - Test: `fat32_first_write_marks_volume_in_use` lets only the first write land and remounts. Section 22's marker item is built by this.
 ---
 
 ## 18. Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)
@@ -711,7 +715,8 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
   - Found in 02-kernel-core/TODO-12 section 43 (performance pass at `f358ff39d`). Today the volume keeps one listing and each component evicts the last. Done when a warm nested open reads no directory cluster.
 - [ ] A FAT32 node is pinned from lookup through a destructive open: a slot `finddir` hands out cannot be reused by another lookup between the driver's open check and `ref_count++` (XREF: 02-kernel-core/TODO-12 section 44)
 - [ ] A truncate or replace never frees clusters a shared reader is still reading: readers and the cut share one sleepable lifetime rule, or freed clusters wait for readers of the old chain to drain (XREF: 02-kernel-core/TODO-12 section 44)
-- [ ] Every writable FAT32 mount sets the dirty marker before its first write, not only BlackBox (`partition.c`), so a session that ends without a clean marker is repaired at the next mount
+- [x] Every writable FAT32 mount sets the dirty marker before its first write, not only BlackBox (`partition.c`), so a session that ends without a clean marker is repaired at the next mount
+  - Built in section 17's completion pass: `fat32_dev_write` marks the volume in use before the first write of a session.
   - Consumer: `needs_repair` and `reclaims_pending` withhold the clean marker after a replace that kept a chain (02-kernel-core/TODO-12 section 44); a volume that mounted clean keeps its old marker today.
   - Also a consumer: a cluster release that fails sets `needs_repair` (section 17 round 2); on a non-BlackBox volume that withheld marker is the only thing that would send the next mount to repair.
   - So do a half-written allocation and a truncate cut that may land late (section 17 round 3); test them through write-back and a remount of an initially clean volume.
