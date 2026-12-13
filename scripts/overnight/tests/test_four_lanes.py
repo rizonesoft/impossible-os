@@ -672,8 +672,11 @@ def test_campaign_icon_lane_badges_render_distinct_icos(tmp_path):
     claude = tmp_path / "orchestrator-claude.ico"       # main on the claude engine: the Claude spark, not Gemini
     run([sys.executable, str(ICON_PY), "lane-badge", str(base), "orchestrator", str(claude), "claude"], check=True)
     blobs["orchestrator-claude"] = claude.read_bytes()
-    assert len(set(blobs.values())) == 5
-    bad = run([sys.executable, str(ICON_PY), "lane-badge", str(base), "lane-1", str(tmp_path / "x.ico"), "codex"])
+    codex = tmp_path / "lane-5-codex.ico"               # lane-5 on the codex engine: distinct badge
+    run([sys.executable, str(ICON_PY), "lane-badge", str(base), "lane-5", str(codex), "codex"], check=True)
+    blobs["lane-5-codex"] = codex.read_bytes()
+    assert len(set(blobs.values())) == 6
+    bad = run([sys.executable, str(ICON_PY), "lane-badge", str(base), "lane-1", str(tmp_path / "x.ico"), "bogus"])
     assert bad.returncode == 2
 
 

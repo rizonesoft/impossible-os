@@ -2774,6 +2774,8 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                             leased_paths=c_paths, section=key, todo_file=tf, status="working",
                         )
                     except BusError as exc:
+                        if explicit_paths is not None:
+                            raise
                         skipped.append({"claim": key, "reason": str(exc)})
                         continue
                 chosen = cand
