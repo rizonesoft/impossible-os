@@ -697,6 +697,35 @@ static void wait_unpin(void **bodies, uint32_t n)
         ObDereferenceObject(bodies[i]);
 }
 
+/* Block off the run queue for 1 tick via KTIMER + DPC + event_wait so a
+ * lower-priority signaler (e.g. level 25 vs level 24) is never starved by a
+ * runnable timed waiter. KeCancelTimer + KeFlushQueuedDpcs guarantees stack
+ * lifetime safety before returning. */
+static void nt_wait_timer_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)
+{
+    event_t *ev = (event_t *)ctx;
+    (void)dpc;
+    (void)arg1;
+    (void)arg2;
+    if (ev)
+        event_set(ev);
+}
+
+static void nt_wait_block_one_tick(void)
+{
+    event_t wait_ev;
+    kernel_timer_t wait_tmr;
+    KDPC wait_dpc;
+
+    event_init(&wait_ev, "wait_tick", EVENT_AUTO_RESET, 0);
+    KeInitializeTimer(&wait_tmr);
+    KeInitializeDpc(&wait_dpc, nt_wait_timer_dpc, &wait_ev);
+    KeSetTimer(&wait_tmr, system_get_ticks() + 1ULL, &wait_dpc);
+    event_wait(&wait_ev);
+    KeCancelTimer(&wait_tmr);
+    KeFlushQueuedDpcs();
+}
+
 /* ---- Blocking single-object wait on a pinned body ----------------------- */
 static NTSTATUS wait_on_body(void *body, const OBJECT_TYPE *type,
                              uint32_t timeout_ms)
@@ -719,9 +748,16 @@ static NTSTATUS wait_on_body(void *body, const OBJECT_TYPE *type,
             event_wait(ev);
             return STATUS_SUCCESS;
         }
-        /* event_wait_timeout returns 1 on signalled, 0 on timeout */
-        return event_wait_timeout(ev, timeout_ms)
-               ? STATUS_SUCCESS : STATUS_TIMEOUT;
+        {
+            uint64_t deadline = uptime_ns()
+                                + (uint64_t)timeout_ms * 1000000ULL;
+            while (!event_try_consume(ev)) {
+                if (uptime_ns() >= deadline)
+                    return STATUS_TIMEOUT;
+                nt_wait_block_one_tick();
+            }
+            return STATUS_SUCCESS;
+        }
     }
 
     if (type == ObpMutexType) {
@@ -740,7 +776,7 @@ static NTSTATUS wait_on_body(void *body, const OBJECT_TYPE *type,
             while (!mutex_trylock(&mo->mutex)) {
                 if (uptime_ns() >= deadline)
                     return STATUS_TIMEOUT;
-                yield();
+                nt_wait_block_one_tick();
             }
         }
         if (mo->abandoned) {
@@ -762,7 +798,7 @@ static NTSTATUS wait_on_body(void *body, const OBJECT_TYPE *type,
             while (!sem_trywait(s)) {
                 if (uptime_ns() >= deadline)
                     return STATUS_TIMEOUT;
-                yield();
+                nt_wait_block_one_tick();
             }
         }
         return STATUS_SUCCESS;
@@ -781,7 +817,7 @@ static NTSTATUS wait_on_body(void *body, const OBJECT_TYPE *type,
             while (t->state != TASK_DEAD) {
                 if (uptime_ns() >= deadline)
                     return STATUS_TIMEOUT;
-                yield();
+                nt_wait_block_one_tick();
             }
         }
         task_waitpid(t->pid);
@@ -881,16 +917,6 @@ static NTSTATUS NtWaitForSingleObject_handler(uint64_t a1, uint64_t a2, uint64_t
  * a1 = Count, a2 = HANDLE* array, a3 = WaitType (WaitAll/WaitAny),
  * a4 = Alertable (bool), a5 = int64_t* Timeout.
  * ----------------------------------------------------------------------- */
-static void nt_wait_multi_timer_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)
-{
-    event_t *ev = (event_t *)ctx;
-    (void)dpc;
-    (void)arg1;
-    (void)arg2;
-    if (ev)
-        event_set(ev);
-}
-
 static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint64_t a3,
                                                  uint64_t a4, uint64_t a5)
 {
@@ -1037,23 +1063,7 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
              * defined limit status rather than a bare timeout. */
             return limit_hit ? STATUS_MUTANT_LIMIT_EXCEEDED : STATUS_TIMEOUT;
         }
-        /* Block off the run queue for 1 tick via KTIMER + DPC + event_wait so
-         * a lower-priority signaler (e.g. level 25 vs level 24) is never
-         * starved by a runnable multi-object waiter. KeCancelTimer +
-         * KeFlushQueuedDpcs guarantees stack lifetime safety before return. */
-        {
-            event_t wait_ev;
-            kernel_timer_t wait_tmr;
-            KDPC wait_dpc;
-
-            event_init(&wait_ev, "wait_multi", EVENT_AUTO_RESET, 0);
-            KeInitializeTimer(&wait_tmr);
-            KeInitializeDpc(&wait_dpc, nt_wait_multi_timer_dpc, &wait_ev);
-            KeSetTimer(&wait_tmr, system_get_ticks() + 1ULL, &wait_dpc);
-            event_wait(&wait_ev);
-            KeCancelTimer(&wait_tmr);
-            KeFlushQueuedDpcs();
-        }
+        nt_wait_block_one_tick();
     }
 }
 

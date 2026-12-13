@@ -3253,6 +3253,216 @@ static void test_sched_mutex_cyclic_pi_no_reentry(void)
     TEST_ASSERT_EQ(tb_prio_after, 12u, "transitive propagation boosted n owner tb to 12");
 }
 
+struct timed_wait_ctx {
+    HANDLE ev_handle;
+    volatile uint32_t waiter_ready;
+    volatile int32_t wait_status;
+    volatile uint32_t signaler_ran;
+};
+
+static void timed_wait_signaler_entry(void *arg)
+{
+    struct timed_wait_ctx *ctx = (struct timed_wait_ctx *)arg;
+    struct task *cur = task_current();
+    struct thread *thr = thread_current();
+    if (cur && thr)
+        (void)sched_set_thread_priority(cur->pid, thr->id, 25u);
+    while (!__atomic_load_n(&ctx->waiter_ready, __ATOMIC_ACQUIRE))
+        yield();
+    __atomic_store_n(&ctx->signaler_ran, 1u, __ATOMIC_RELEASE);
+    (void)ssdt_dispatch(SSDT_NtSetEvent, (uint64_t)(uint32_t)ctx->ev_handle,
+                        0, 0, 0, 0, 0);
+    thread_exit(0);
+}
+
+static void timed_wait_waiter_entry(void *arg)
+{
+    struct timed_wait_ctx *ctx = (struct timed_wait_ctx *)arg;
+    struct task *cur = task_current();
+    struct thread *thr = thread_current();
+    int64_t timeout_100ns = -5000000LL; /* 500 ms relative */
+    NTSTATUS st;
+
+    if (cur && thr)
+        (void)sched_set_thread_priority(cur->pid, thr->id, 24u);
+    __atomic_store_n(&ctx->waiter_ready, 1u, __ATOMIC_RELEASE);
+    st = ssdt_dispatch(SSDT_NtWaitForSingleObject,
+                       (uint64_t)(uint32_t)ctx->ev_handle,
+                       0, (uint64_t)(uintptr_t)&timeout_100ns, 0, 0, 0);
+    __atomic_store_n(&ctx->wait_status, (int32_t)st, __ATOMIC_RELEASE);
+    thread_exit(0);
+}
+
+static void test_sched_timed_single_wait_does_not_starve_signaler(void)
+{
+    HANDLE ev_h = 0;
+    NTSTATUS st;
+    struct timed_wait_ctx ctx;
+    int sig_tid, wait_tid;
+
+    /* Create auto-reset, initially unsignaled NT event */
+    st = ssdt_dispatch(SSDT_NtCreateEvent, (uint64_t)(uintptr_t)&ev_h,
+                       0x1F0003ULL, 0, 1 /* SynchronizationEvent */, 0, 0);
+    TEST_ASSERT_EQ(st, STATUS_SUCCESS, "NtCreateEvent succeeded");
+    if (!NT_SUCCESS(st))
+        return;
+
+    ctx.ev_handle = ev_h;
+    ctx.waiter_ready = 0;
+    ctx.wait_status = -1;
+    ctx.signaler_ran = 0;
+
+    sig_tid = kthread_create(timed_wait_signaler_entry, &ctx, 0);
+    wait_tid = kthread_create(timed_wait_waiter_entry, &ctx, 0);
+    TEST_ASSERT(sig_tid > 0 && wait_tid > 0, "created waiter and signaler threads");
+    if (wait_tid > 0)
+        TEST_ASSERT_EQ(thread_join((uint32_t)wait_tid), 0, "waiter joined");
+    if (sig_tid > 0)
+        TEST_ASSERT_EQ(thread_join((uint32_t)sig_tid), 0, "signaler joined");
+
+    TEST_ASSERT_EQ(__atomic_load_n(&ctx.signaler_ran, __ATOMIC_ACQUIRE), 1u,
+                   "level-25 sole signaler ran while level-24 waiter blocked");
+    TEST_ASSERT_EQ((NTSTATUS)__atomic_load_n(&ctx.wait_status, __ATOMIC_ACQUIRE),
+                   STATUS_SUCCESS,
+                   "level-24 timed NtWaitForSingleObject succeeded instead of starving");
+
+    (void)ssdt_dispatch(SSDT_NtClose, (uint64_t)(uint32_t)ev_h, 0, 0, 0, 0, 0);
+}
+
+static event_t s_proc_retire_ev;
+static volatile uint32_t s_proc_retire_ready;
+static event_t s_ap_wake_ev;
+static volatile uint32_t s_ap_wake_ran;
+static volatile uint32_t s_ap_wake_dpc_cpu;
+
+static void proc_retire_sibling_entry(void *arg)
+{
+    (void)arg;
+    for (;;)
+        yield();
+}
+
+static void proc_retire_normal_entry(void)
+{
+    struct task *cur = task_current();
+    int sib = kthread_create(proc_retire_sibling_entry, (void *)0, 0);
+    if (sib > 0 && cur)
+        (void)sched_set_thread_priority(cur->pid, (uint32_t)sib, 30u);
+    task_exit(0x42);
+}
+
+static void proc_retire_remote_entry(void)
+{
+    struct task *cur = task_current();
+    int sib = kthread_create(proc_retire_sibling_entry, (void *)0, 0);
+    if (sib > 0 && cur)
+        (void)sched_set_thread_priority(cur->pid, (uint32_t)sib, 30u);
+    __atomic_store_n(&s_proc_retire_ready, 1u, __ATOMIC_RELEASE);
+    event_wait(&s_proc_retire_ev);
+    task_exit(0);
+}
+
+static void ap_wake_worker_entry(void *arg)
+{
+    (void)arg;
+    event_wait(&s_ap_wake_ev);
+    __atomic_store_n(&s_ap_wake_ran, 1u, __ATOMIC_RELEASE);
+    thread_exit(0);
+}
+
+static void ap_wake_dpc_cb(struct _KDPC *dpc, void *ctx, void *a1, void *a2)
+{
+    (void)dpc; (void)ctx; (void)a1; (void)a2;
+    __atomic_store_n(&s_ap_wake_dpc_cpu, smp_this_cpu()->cpu_id, __ATOMIC_RELEASE);
+    event_set(&s_ap_wake_ev);
+}
+
+static void test_sched_process_retirement_and_ap_wakeup(void)
+{
+    int pid_norm, pid_rem;
+    struct task *t_norm, *t_rem;
+    uint32_t i, spins;
+
+    /* 1. Normal process exit with a queued sibling thread */
+    pid_norm = task_create(proc_retire_normal_entry, "rq_ret_norm");
+    TEST_ASSERT(pid_norm > 0, "created normal-exit child process");
+    if (pid_norm > 0) {
+        t_norm = task_get_by_pid((uint32_t)pid_norm);
+        (void)task_waitpid((uint32_t)pid_norm);
+        if (t_norm) {
+            for (i = 0; i < t_norm->num_threads; i++)
+                TEST_ASSERT_EQ(t_norm->threads[i].rq_queued, 0u,
+                               "normal-exit child thread unlinked from rq");
+        }
+        TEST_ASSERT_EQ(rq_verify_invariants(sched_rq_dispatch_target()), 0,
+                       "rq invariants valid after normal process exit + reap");
+    }
+
+    /* 2. Remote process termination with a queued sibling thread */
+    event_init(&s_proc_retire_ev, "proc_ret_ev", EVENT_MANUAL_RESET, 0);
+    __atomic_store_n(&s_proc_retire_ready, 0u, __ATOMIC_RELEASE);
+    pid_rem = task_create(proc_retire_remote_entry, "rq_ret_rem");
+    TEST_ASSERT(pid_rem > 0, "created remote-terminate child process");
+    if (pid_rem > 0) {
+        for (spins = 0; spins < 500u &&
+             !__atomic_load_n(&s_proc_retire_ready, __ATOMIC_ACQUIRE); spins++)
+            yield();
+        t_rem = task_get_by_pid((uint32_t)pid_rem);
+        TEST_ASSERT(t_rem != (struct task *)0, "remote child task found");
+        if (t_rem) {
+            task_terminate_remote(t_rem, 0x55);
+            for (i = 0; i < t_rem->num_threads; i++)
+                TEST_ASSERT_EQ(t_rem->threads[i].rq_queued, 0u,
+                               "remotely terminated child thread unlinked from rq");
+        }
+        (void)task_waitpid((uint32_t)pid_rem);
+        TEST_ASSERT_EQ(rq_verify_invariants(sched_rq_dispatch_target()), 0,
+                       "rq invariants valid after remote process termination + reap");
+    }
+
+    /* 3. AP-originated wakeup places waiter on BSP queue and executes it */
+    {
+        uint32_t me = smp_this_cpu()->cpu_id, ap_slot;
+        for (ap_slot = 1; ap_slot < MAX_CPUS; ap_slot++) {
+            if (ap_slot != me && smp_cpu_is_online(ap_slot))
+                break;
+        }
+        if (ap_slot < MAX_CPUS) {
+            struct task *cur = task_current();
+            KDPC dpc;
+            int wtid;
+
+            event_init(&s_ap_wake_ev, "ap_wake_ev", EVENT_MANUAL_RESET, 0);
+            __atomic_store_n(&s_ap_wake_ran, 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&s_ap_wake_dpc_cpu, 0u, __ATOMIC_RELEASE);
+
+            wtid = kthread_create(ap_wake_worker_entry, (void *)0, 0);
+            TEST_ASSERT(wtid > 0, "created AP-wakeup worker thread");
+            if (wtid > 0) {
+                for (spins = 0; spins < 500u &&
+                     cur->threads[wtid].event_blocked_on != &s_ap_wake_ev; spins++)
+                    yield();
+
+                KeInitializeDpc(&dpc, ap_wake_dpc_cb, (void *)0);
+                KeSetTargetProcessorDpc(&dpc, (uint8_t)ap_slot);
+                KeInsertQueueDpc(&dpc, (void *)0, (void *)0);
+                KeFlushQueuedDpcs();
+
+                TEST_ASSERT_EQ(thread_join((uint32_t)wtid), 0,
+                               "AP-woken worker executed and joined");
+                TEST_ASSERT_EQ(__atomic_load_n(&s_ap_wake_dpc_cpu, __ATOMIC_ACQUIRE),
+                               ap_slot, "wakeup originated on AP");
+                TEST_ASSERT_EQ(__atomic_load_n(&s_ap_wake_ran, __ATOMIC_ACQUIRE),
+                               1u, "AP-woken worker ran on BSP");
+                TEST_ASSERT_EQ(cur->threads[wtid].rq_cpu, 0u,
+                               "AP-originated wakeup targeted BSP queue 0");
+                TEST_ASSERT_EQ(rq_verify_invariants(sched_rq_dispatch_target()), 0,
+                               "rq invariants valid after AP-originated wakeup");
+            }
+        }
+    }
+}
+
 void test_register_sched(void)
 {
     test_suite_register_cat("Sched: workqueue caller-owned items",
@@ -3438,6 +3648,12 @@ void test_register_sched(void)
                             TEST_CAT_SCHED);
     test_suite_register_cat("Sched: cyclic mutex PI donation does not reenter guard",
                             test_sched_mutex_cyclic_pi_no_reentry,
+                            TEST_CAT_SCHED);
+    test_suite_register_cat("Sched: timed NtWaitForSingleObject does not starve lower-prio signaler",
+                            test_sched_timed_single_wait_does_not_starve_signaler,
+                            TEST_CAT_SCHED);
+    test_suite_register_cat("Sched: process retirement with queued siblings and AP wakeup",
+                            test_sched_process_retirement_and_ap_wakeup,
                             TEST_CAT_SCHED);
 }
 
