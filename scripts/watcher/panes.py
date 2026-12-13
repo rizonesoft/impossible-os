@@ -208,7 +208,13 @@ def resolve_campaign(entry, root, sock, session):
     repo = (pathlib.Path(root) / entry["repository"]).resolve()
     marker, merr = _read_json(repo / "build/unattended-run.json")
     claim, cerr = _read_json(repo / "build/unattended-launch.json")
-    live, state = _query(sock, "list-panes", "-s", "-t", f"={session}", "-F", "#{pane_id}\t#{pane_pid}")
+    # Ask for the session first: tmux 3.6 answers list-panes on a missing session with "can't find window", which
+    # is not one of its absence diagnostics, so a stopped campaign read as unknown and blocked every steer to the
+    # other writer on its number (2026-12-13, brand and brand-codex on 16). has-session says "can't find session".
+    _out, state = _query(sock, "has-session", "-t", f"={session}")
+    live = None
+    if state == "ok":
+        live, state = _query(sock, "list-panes", "-s", "-t", f"={session}", "-F", "#{pane_id}\t#{pane_pid}")
     if live is None and state != "absent":
         return None, _gone(state, session, sock)
     if merr or cerr:

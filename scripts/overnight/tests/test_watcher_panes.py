@@ -974,3 +974,14 @@ def test_a_stop_steer_to_main_is_refused_unless_the_operator_named_main(tmp_path
     r = subprocess.run(["bash", steer, "main", "Stop patching cases: replace the mechanism."], env=env,
                        capture_output=True, text=True, timeout=60)
     assert "needs the operator to have named main" not in r.stderr        # an ordinary steer is never refused
+
+
+def test_a_stopped_campaign_on_a_live_server_reads_as_not_running(tmp_path, servers):
+    # The server answers, the campaign's session is not on it: that is a stopped writer, never "cannot tell".
+    sock = servers("camp")
+    _session(sock, "something-else", [str(servers.bin / "node"), "600"])
+    root = _registry_root(tmp_path, [{"number": 16, "name": "brand", "kind": "campaign", "engine": "claude",
+                                      "repository": "../brand", "session": "impossible-brand-run", "server": sock}])
+    got, why = panes.resolve("brand", root)
+    assert got is None and "not running" in why and "cannot tell" not in why, why
+
