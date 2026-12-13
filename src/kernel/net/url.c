@@ -144,11 +144,16 @@ int url_parse(const char *input, char *buf, size_t buf_len, struct url *out)
         return -EINVAL;
     p += 3;
 
+    /* Reserve one host byte, the default slash and three terminators. */
+    size_t scheme_len = secure ? 5 : 4;
+    if (buf_len < scheme_len + 5)
+        return -EINVAL;
+    size_t host_budget = buf_len - scheme_len - 4;
     const char *host = p, *host_end;
     if (*p == '[') {
         host = ++p;
         while (*p && *p != ']') {
-            if (p - host == 45)
+            if (p - host == 45 || (size_t)(p - host) == host_budget)
                 return -EINVAL;
             ++p;
         }
@@ -158,7 +163,7 @@ int url_parse(const char *input, char *buf, size_t buf_len, struct url *out)
         p = host_end + 1;
     } else {
         while (*p && *p != ':' && *p != '/' && *p != '?' && *p != '#') {
-            if (p - host == 253)
+            if (p - host == 253 || (size_t)(p - host) == host_budget)
                 return -EINVAL;
             ++p;
         }
@@ -166,12 +171,7 @@ int url_parse(const char *input, char *buf, size_t buf_len, struct url *out)
         if (!valid_host(host, host_end))
             return -EINVAL;
     }
-    size_t scheme_len = secure ? 5 : 4;
     size_t host_len = (size_t)(host_end - host);
-    /* Even the shortest path needs a slash and three string terminators. */
-    if (scheme_len + host_len + 4 > buf_len)
-        return -EINVAL;
-
     unsigned port = secure ? 443 : 80;
     if (*p == ':') {
         ++p;
