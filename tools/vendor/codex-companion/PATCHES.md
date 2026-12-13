@@ -27,6 +27,11 @@ This tree is OpenAI's Codex plugin for Claude Code (`openai/codex-plugin-cc`, `p
 - `scripts/codex-companion.mjs` (`resolveCommandCwd`): with no `--cwd`, the decoded `process.cwd()` must name the directory the process is in (same device and inode as `.`), or the command refuses. A directory name that is not UTF-8 decodes with U+FFFD, and that path can name a sibling, which git and the reviewer would then use. Test: "a working directory whose path cannot be named exactly is refused, never replaced by a sibling".
 - `scripts/lib/git.mjs`: one reversible display for file names (shown as is unless not UTF-8, starting with a quote or byte-order mark, or holding a backslash or control character; then quoted with `\xNN` escapes), so distinct files never share a heading. Test: "distinct names never share a heading".
 
+## Patch: a failed turn names its failure
+
+- `scripts/lib/codex.mjs` (`parseStructuredOutput`): when the turn ended with a non-zero status and an error message (an `error` notification, such as a backend content refusal), the parse error is `Codex turn failed: <message>`, not a JSON parse error on the progress note the turn last emitted. `scripts/lib/render.mjs` heads that report "The Codex turn failed before it returned a review." Upstream showed only "did not return valid structured JSON" with the note, so on 2026-12-13 five refused review passes read as a reviewer that stopped mid-sentence.
+- Test: `tests/effort.test.mjs` "a turn that failed names its failure, not a parse error on its last progress note".
+
 ## Not patched: the shared job state
 
 Upstream reads, changes and rewrites `state.json` with no lock, so two companion processes sharing one plugin-data directory can delete each other's job records. That is left as upstream wrote it: `scripts/codex-dispatch.sh` gives every review pass its own `CLAUDE_PLUGIN_DATA`, so no two of our passes share that state or a broker, and it runs each pass under `scripts/overnight/review_runtime_limit.py`, the child subreaper the review broker uses, which ends and reaps every process of the pass (the detached broker and its app-server included) within the pass's limit.

@@ -1061,11 +1061,18 @@ export function buildPersistentTaskThreadName(prompt) {
   return buildTaskThreadName(prompt);
 }
 
+// A turn that failed (a backend refusal, an error notification) names that failure, not a JSON parse error on
+// whatever progress note it ended with (Impossible OS patch, see ../../PATCHES.md).
+function turnFailure(fallback) {
+  const message = String(fallback.failureMessage ?? "").trim();
+  return fallback.status !== undefined && fallback.status !== 0 && message ? `Codex turn failed: ${message}` : null;
+}
+
 export function parseStructuredOutput(rawOutput, fallback = {}) {
   if (!rawOutput) {
     return {
       parsed: null,
-      parseError: fallback.failureMessage ?? "Codex did not return a final structured message.",
+      parseError: turnFailure(fallback) ?? fallback.failureMessage ?? "Codex did not return a final structured message.",
       rawOutput: rawOutput ?? "",
       ...fallback
     };
@@ -1081,7 +1088,7 @@ export function parseStructuredOutput(rawOutput, fallback = {}) {
   } catch (error) {
     return {
       parsed: null,
-      parseError: error.message,
+      parseError: turnFailure(fallback) ?? error.message,
       rawOutput,
       ...fallback
     };

@@ -301,3 +301,21 @@ test("an untracked file whose parent was swapped for a link is never read outsid
   assert.doesNotMatch(shown, /OUTSIDE-SECRET/);
   assert.match(shown, /skipped/);
 });
+
+test("a turn that failed names its failure, not a parse error on its last progress note", async () => {
+  const { parseStructuredOutput } = await import("../scripts/lib/codex.mjs");
+  const { renderReviewResult } = await import("../scripts/lib/render.mjs");
+  const flagged = "This content was flagged for possible cybersecurity risk.";
+  const failed = parseStructuredOutput("I'll check the repair next.", { status: 1, failureMessage: flagged });
+  assert.equal(failed.parsed, null);
+  assert.equal(failed.parseError, `Codex turn failed: ${flagged}`);
+  const shown = renderReviewResult(failed, { reviewLabel: "Adversarial Review" });
+  assert.match(shown, /The Codex turn failed before it returned a review\./);
+  assert.match(shown, /flagged for possible cybersecurity risk/);
+  // A turn that completed with bad JSON still reports the parse error, and stderr noise on it is not a failure.
+  const bad = parseStructuredOutput("not json", { status: 0, failureMessage: "a warning on stderr" });
+  assert.match(bad.parseError, /not valid JSON|Unexpected token/);
+  assert.match(renderReviewResult(bad, { reviewLabel: "Adversarial Review" }), /did not return valid structured JSON/);
+  const empty = parseStructuredOutput("", { status: 1, failureMessage: flagged });
+  assert.equal(empty.parseError, `Codex turn failed: ${flagged}`);
+});

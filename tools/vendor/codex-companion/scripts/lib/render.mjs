@@ -213,7 +213,9 @@ export function renderReviewResult(parsedResult, meta) {
     const lines = [
       `# Codex ${meta.reviewLabel}`,
       "",
-      "Codex did not return valid structured JSON.",
+      String(parsedResult.parseError ?? "").startsWith("Codex turn failed: ")
+        ? "The Codex turn failed before it returned a review."
+        : "Codex did not return valid structured JSON.",
       "",
       `- Parse error: ${parsedResult.parseError}`
     ];
