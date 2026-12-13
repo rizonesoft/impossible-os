@@ -2374,6 +2374,10 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [x] The check and the replace act on one entry: a walk of the whole directory that refuses two matches, whatever place the file recorded (`test_fat32_replace_refuses_ambiguous_entry`)
 - [x] The packed attributes never reach a handle's granted access (`ob_file_open_uncommitted` strips them; asserted in the native test)
 - [x] Both end-to-end regressions run: native refusal with no handle, kept contents and no share left, and a refusal at commit through NtCreateFile is STATUS_ACCESS_DENIED with the delivered handle cleared (`test_nt_file_native.c`)
+- [x] The walk refuses a damaged directory: a second live entry with the file's short name, or another name on its first cluster (`test_fat32_replace_refuses_ambiguous_entry`, three shapes; round 1)
+- [x] An entry write that errs and cannot be read back stops writes and marks the volume for repair (`needs_repair`, read-only; `test_fat32_replace_unverifiable_write`; round 1)
+- [x] A kept chain, or a free that did not reach the device, marks the volume for repair, so the unmount writes no clean marker (`fat32_mark_clean`; asserted in `test_fat32_replace_frees_after_sync`; round 1)
+- [x] A hidden system file is refused when only one of the two bits is asked for (`test_fat32_replace_keeps_hidden_and_system`; round 1)
 
 > **Test runner:** `bash scripts/test.sh SUITE=fs` runs the `fat32:` and `NT file:` suites in `src/kernel/test/test_fat32.c` and `src/kernel/test/test_nt_file_native.c`, and `test_fileio.exe` runs in the user-mode pass of `bash scripts/test.sh`; `scripts\debug\kernel\run-fs-tests.bat` on Windows.
 > **Notes:**

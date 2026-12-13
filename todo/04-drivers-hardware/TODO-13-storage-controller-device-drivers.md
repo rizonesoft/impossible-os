@@ -60,6 +60,8 @@ title: "TODO-13 -- Storage Controller & Removable Media Drivers"
 
 - [ ] Support ATAPI inquiry/read for CD/DVD ISO media.
 - [ ] Surface media-change events for optical drives.
+- [ ] ATA cache flush is a checked durability barrier: `ata_wait_bsy` reads ERR and DF after FLUSH CACHE, and the ATA blkdev adapter registers a flush callback, so `blkdev_sync` fails when the drive does.
+  - Consumer: `fat32_vfs_replace` frees an old chain only after `fat32_device_sync` succeeds (02-kernel-core/TODO-12 section 44); today `blkdev_adapters.c` gives ATA no flush and `blkdev_sync` reports success.
 - [ ] Commit: `"drivers: ATA and ATAPI media support"`
 
 ## 4. VirtIO-blk Production Integration

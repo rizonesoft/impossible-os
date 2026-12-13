@@ -1076,23 +1076,25 @@ out:
     return rc;
 }
 
-/* Find `f`'s own short entry and read the sector holding it into `buf`
- * (512 bytes): the recorded place when the entry there is still `f`'s (same
- * short name and first cluster), else a walk that accepts only a unique
- * match, so a malformed directory holding two entries with one short name and
- * first cluster is refused, never resolved to whichever comes first. 0 found
- * (*sector_out, *off_out set), -1 not found, unreadable or ambiguous. */
+/* Find `f`'s own short entry (its short name and first cluster) and read the
+ * sector holding it into `buf` (512 bytes), by a walk of the whole directory
+ * that accepts only an unambiguous owner. A damaged directory is refused,
+ * never resolved to whichever entry comes first: a second live entry with the
+ * short name (whatever its cluster: open matches nodes by short name), or
+ * another entry naming the file's first cluster (a cross-link, whose chain a
+ * replace must not free). 0 found (*sector_out, *off_out set), -1 not found,
+ * unreadable or ambiguous. */
 static int fat32_find_own_entry(struct fat32_volume *vol, struct fat32_file *f, uint8_t *buf,
                                 uint32_t *sector_out, uint32_t *off_out)
 {
     uint32_t dc = (f->dir_cluster >= 2) ? f->dir_cluster : vol->bpb.root_cluster;
     struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
     uint32_t found_sector = 0, found_off = 0, found_dc = 0, found_di = 0;
-    int matches = 0;
+    int names = 0, matches = 0;
 
     /* Always the whole directory, never the recorded place alone: a replace
-     * frees the chain the entry names, so a second entry naming the same
-     * short name and chain (a damaged image) must refuse it. */
+     * frees the chain the entry names, so every other claim on the name or
+     * the chain must be seen. */
     while (dc >= 2 && dc < FAT32_EOC) {
         uint32_t sec, si;
 
@@ -1105,11 +1107,27 @@ static int fat32_find_own_entry(struct fat32_volume *vol, struct fat32_file *f, 
             if (fat32_read_sectors_multi(vol, sec + si, 1, buf) != 0)
                 return -1;
             for (off = 0; off < 512u; off += 32) {
+                const struct fat32_dir_entry *de = (const struct fat32_dir_entry *)&buf[off];
+                uint32_t fc;
+                int k, same = 1;
+
                 if (buf[off] == 0x00)
                     goto walked;
-                if (dirent_is_file(buf, off, f)) {
-                    if (++matches > 1)
+                if (buf[off] == 0xE5 || de->attr == FAT32_ATTR_LFN || (de->attr & FAT32_ATTR_VOLUME_ID))
+                    continue;
+                fc = ((uint32_t)de->first_cluster_hi << 16) | (uint32_t)de->first_cluster_lo;
+                for (k = 0; k < 11; k++)
+                    if (de->name[k] != f->sfn[k])
+                        same = 0;
+                if (!same) {
+                    if (fc >= 2 && fc == f->first_cluster)
                         return -1;
+                    continue;
+                }
+                if (++names > 1)
+                    return -1;
+                if (fc == f->first_cluster) {
+                    matches = 1;
                     found_sector = sec + si;
                     found_off = off;
                     found_dc = dc;
@@ -1170,14 +1188,24 @@ int fat32_replace_entry(struct fat32_volume *vol, struct fat32_file *f, uint32_t
     if (fat32_write_sectors_multi(vol, sector, 1, buf) != 0) {
         /* An error is not proof the write did not land (a device can apply it
          * and time out): read the device back. The new entry there is a
-         * publication; anything else, or no answer, leaves the file as it was
-         * on this side and the chain allocated. */
+         * publication; the old one leaves the file as it was. No answer means
+         * the disk may hold either: the volume stops taking writes (nothing
+         * more is built on an entry nobody can read) and keeps no clean
+         * marker, so the next mount repairs it; the chain stays allocated. */
         uint32_t i = 0;
+        int rd = vol->read_only ? -1 : blkdev_read(vol->dev, sector, 1, buf + 512);
 
-        if (!vol->read_only && blkdev_read(vol->dev, sector, 1, buf + 512) == 0)
+        if (rd == 0)
             while (i < 512 && buf[512 + i] == buf[i])
                 i++;
         if (i != 512) {
+            if (rd != 0) {
+                vol->needs_repair = 1;
+                vol->read_only = 1;
+                klog(LOG_ERROR, "fat32",
+                     "replace: entry write at sector %u unverifiable, volume read-only until repair",
+                     (uint64_t)sector);
+            }
             kfree(buf);
             fat32_dir_cache_invalidate(vol);
             return -1;

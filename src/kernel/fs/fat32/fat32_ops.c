@@ -1157,13 +1157,18 @@ static int fat32_vfs_replace(struct vfs_node *node, uint32_t attributes)
      * write-back can leave the old entry naming freed clusters. A failed sync
      * keeps the chain allocated (lost space for fsck), never a reused one. */
     if (fat32_device_sync(vol) != 0) {
-        klog(LOG_WARN, "fat32", "replace: device sync failed, chain at cluster %u kept for fsck",
+        vol->needs_repair = 1;
+        klog(LOG_WARN, "fat32", "replace: device sync failed, chain at cluster %u kept for repair",
              (uint64_t)old_chain);
         return 0;
     }
     spin_lock(&vol->lock);
     fat32_free_chain(vol, old_chain);
-    scache_flush(vol);
+    if (scache_flush(vol) != 0) {
+        vol->needs_repair = 1;
+        klog(LOG_WARN, "fat32", "replace: freeing the chain at cluster %u did not reach the device",
+             (uint64_t)old_chain);
+    }
     spin_unlock(&vol->lock);
     return 0;
 }
@@ -1728,10 +1733,12 @@ void fat32_mark_clean(struct fat32_volume *vol)
      * next mount repairs it and counts its free space instead of trusting a
      * count that may be stale. */
     spin_lock(&vol->lock);
-    if (fat32_fsinfo_flush(vol) == 0 && scache_flush(vol) == 0)
-        fat32_set_clean_marker(vol);
-    else
+    if (fat32_fsinfo_flush(vol) != 0 || scache_flush(vol) != 0)
         klog(LOG_WARN, "fat32", "clean marker withheld: volume metadata did not reach the device");
+    else if (vol->needs_repair)
+        klog(LOG_WARN, "fat32", "clean marker withheld: this session left space or an entry for repair");
+    else
+        fat32_set_clean_marker(vol);
     spin_unlock(&vol->lock);
 }
 
