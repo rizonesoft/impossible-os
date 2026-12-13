@@ -197,6 +197,10 @@ def main(argv: list[str]) -> int:
             print(f"error connecting to {argv[1]} (Permission denied)", file=sys.stderr)
             return 1
         argv = argv[2:]
+    # tmux 3.6 refuses a client command past its message size (about 16 KiB of arguments): "command too long".
+    if sum(len(a.encode()) + 1 for a in argv) > 16000:
+        print("command too long", file=sys.stderr)
+        return 1
     D.mkdir(parents=True, exist_ok=True)
     Path(SOCK).touch()
     with open(D / "state.lock", "w") as lock:

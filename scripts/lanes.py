@@ -2491,11 +2491,18 @@ def _launch_writer(lane_map: dict, lane: str, life: dict, mode: str) -> None:
         for f in ("session-id", "transcript-path"):
             with contextlib.suppress(FileNotFoundError):
                 (sdir / f).unlink()
-    if engine == "codex":
-        argv = _codex_argv(lane_map, lane, model, wt, _prompt(lane_map, lane, mode, engine))
-    else:
-        argv += ["--dangerously-skip-permissions", f"--prompt-interactive={_prompt(lane_map, lane, mode, engine)}"]
     token, name = secrets.token_hex(8), new_session_name(lane, "writer")
+    # The prompt travels in a file, never in the tmux command: tmux refuses a command past about 16 KiB, and the
+    # worker prompt alone is 12 KB (2026-12-13: lanes 11 to 13 refused to start). The writer's argv carries this
+    # launch's marker where the prompt goes, and life_exec puts the file's text there before it execs.
+    prompt_file = sdir / f"prompt-{token}"
+    prompt_file.write_text(_prompt(lane_map, lane, mode, engine), encoding="utf-8")
+    prompt_file.chmod(0o600)
+    mark = _prompt_mark(token)
+    if engine == "codex":
+        argv = _codex_argv(lane_map, lane, model, wt, mark)
+    else:
+        argv += ["--dangerously-skip-permissions", f"--prompt-interactive={mark}"]
     _, my_start = proc_identity(os.getpid())
     life["writer"] = {"token": token, "session": name, "socket": "", "pid": None,
                       "launcher_pid": os.getpid(), "launcher_start": my_start}
@@ -3823,6 +3830,20 @@ def _clear_phase(life: dict) -> None:
     write_life(MAIN, life)
 
 
+def _prompt_mark(token: str) -> str:
+    return f"@@lane-prompt-{token}@@"
+
+
+def _expand_prompt(lane: str, token: str, argv: list[str]) -> list[str]:
+    """ARGV with this launch's prompt marker replaced by the prompt file's text (the file the launch wrote in the
+    lane's session directory). An argv without the marker is returned as it is."""
+    mark = _prompt_mark(token)
+    if not any(mark in a for a in argv):
+        return argv
+    text = (life_dir(lane) / f"prompt-{token}").read_text(encoding="utf-8")
+    return [a.replace(mark, text) for a in argv]
+
+
 def life_exec(lane: str, token: str, argv: list[str]) -> int:
     """The writer pane's first act: under the lane lock, become the writer this launch admitted (or stop),
     then exec the writer itself, which keeps this PID and start time."""
@@ -3844,6 +3865,11 @@ def life_exec(lane: str, token: str, argv: list[str]) -> int:
     except LaneError as exc:
         _log(lane, f"writer pane {os.getpid()} (launch {token}) stands down: {exc}")
         return 97
+    try:
+        argv = _expand_prompt(lane, token, argv)
+    except OSError as exc:
+        _log(lane, f"writer pane {os.getpid()} could not read its prompt: {exc}")
+        return 127
     try:
         os.execvp(argv[0], argv)
     except OSError as exc:                            # the writer could not start: say why, the next tick recovers

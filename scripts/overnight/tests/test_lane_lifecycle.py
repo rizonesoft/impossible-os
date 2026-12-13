@@ -71,9 +71,12 @@ def lane_env(tmp_path):
     bindir = tmp_path / "bin"
     bindir.mkdir()
     (bindir / "tmux").write_text(f"#!/bin/sh\nexec {sys.executable} {HERE / 'fake_tmux.py'} \"$@\"\n")
-    (bindir / "agy").write_text(f"#!/bin/sh\nwhile kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done\n")
+    (bindir / "agy").write_text(f"#!/bin/sh\nprintf '%s' \"$*\" > {tmp_path}/agy-args.$$\n"
+                                f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done\n")
     # A Codex writer: records the arguments it was started with, then waits like the agy fake.
-    (bindir / "codex").write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{tmp_path}/codex-argv\"\n"
+    # Written whole then renamed: a test that waits for the file never reads it half-written.
+    (bindir / "codex").write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{tmp_path}/codex-argv.tmp\" && "
+                                  f"mv \"{tmp_path}/codex-argv.tmp\" \"{tmp_path}/codex-argv\"\n"
                                   f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done\n")
     for f in ("tmux", "agy", "codex"):
         (bindir / f).chmod(0o755)
@@ -2331,3 +2334,23 @@ def test_lane_5_switches_engine_on_one_line_and_keeps_recorded_pair_on_recovery(
         assert after_start["engine"] == "agy" and after_start["model"] == "gemini-4-neon-medium"
     finally:
         lane(lane_env, "stop", "lane-5")
+
+
+def test_a_long_worker_prompt_still_starts_the_lane(lane_env, tmp_path):
+    # tmux refuses a command past about 16 KiB, and the worker prompt is 12 KB: it must reach the writer through a
+    # file, whole, never through the tmux command (2026-12-13: lanes 11 to 13 refused to start).
+    ctx = lane_env
+    marker = "PROMPT-END-MARKER"
+    (ctx["primary"] / "docs/infrastructure/lane-prompts/worker.md").write_text("x" * 20000 + marker + "\n")
+    try:
+        r = lane(ctx, "start", "lane-1")
+        assert r.returncode == 0, r.stdout + r.stderr
+        deadline, got = time.monotonic() + 30, ""
+        while time.monotonic() < deadline and marker not in got:
+            got = "".join(p.read_text() for p in tmp_path.glob("agy-args.*"))
+            time.sleep(0.2)
+        assert marker in got and "--prompt-interactive=" + "x" * 100 in got
+        assert "@@lane-prompt-" not in got
+    finally:
+        lane(ctx, "stop", "lane-1")
+
