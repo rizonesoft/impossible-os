@@ -322,21 +322,48 @@ static void check_malformed_switch(unsigned slot, uint32_t bad_value, uint32_t t
     }
 }
 
+static void check_expected_accent(uint32_t expected_argb, unsigned mode)
+{
+    const theme_t *t = theme_get();
+    const theme_colors_t *base = mode ? &THEME_LIGHT.colors : &THEME_DARK.colors;
+    CHECK(t->mode == mode && t->colors.accent == expected_argb);
+    if (expected_argb == base->accent) {
+        CHECK(t->colors.accent_hover == base->accent_hover);
+        CHECK(t->colors.accent_pressed == base->accent_pressed);
+        return;
+    }
+    for (unsigned step = 1; step <= 2; ++step) {
+        uint32_t actual = step == 1 ? t->colors.accent_hover : t->colors.accent_pressed;
+        CHECK((actual >> 24) == 255);
+        for (unsigned shift = 0; shift < 24; shift += 8) {
+            unsigned byte = (expected_argb >> shift) & 255;
+            unsigned expected = (byte * (10 - step) + mode * 255 * step) / 10;
+            CHECK(((actual >> shift) & 255) == expected);
+        }
+    }
+}
+
 static void check_malformed_accent(unsigned slot, uint32_t type, uint32_t bytes,
                                    long status, unsigned char pad)
 {
     const theme_t *t = theme_get();
 
     if (slot == 3) {
-        seed_light_custom();
-        values[3].value = 0xff33aa55;
-        values[3].type = type;
-        values[3].bytes = bytes;
-        values[3].status = status;
-        available = 1u << DWM;
-        short_pad = pad;
-        initialize();
-        CHECK(!unavailable && t->colors.accent == 0xff1464fa);
+        for (unsigned mode = 0; mode < 2; ++mode) {
+            seed_light_custom();
+            values[0].value = mode;
+            values[3].value = 0xff33aa55;
+            values[3].type = type;
+            values[3].bytes = bytes;
+            values[3].status = status;
+            available = (1u << PERSONALIZE) | (1u << DWM);
+            short_pad = pad;
+            initialize();
+            CHECK(!unavailable);
+            check_expected_accent(0xff1464fa, mode);
+            if (mode)
+                CHECK(t->colors.accent_hover == 0xff2b73fa && t->colors.accent_pressed == 0xff4383fb);
+        }
 
         seed_light_custom();
         values[3].value = 0xff33aa55;
@@ -347,7 +374,8 @@ static void check_malformed_accent(unsigned slot, uint32_t type, uint32_t bytes,
         available = (1u << DWM) | (1u << LEGACY);
         short_pad = pad;
         initialize();
-        CHECK(!unavailable && t->colors.accent == 0xffab1234);
+        CHECK(!unavailable);
+        check_expected_accent(0xffab1234, 0);
 
         for (unsigned mode = 0; mode < 2; ++mode) {
             seed_light_custom();
@@ -360,8 +388,8 @@ static void check_malformed_accent(unsigned slot, uint32_t type, uint32_t bytes,
             available = (1u << PERSONALIZE) | (1u << DWM);
             short_pad = pad;
             initialize();
-            CHECK(!unavailable && t->mode == mode);
-            CHECK(t->colors.accent == (mode ? THEME_LIGHT_ACCENT : THEME_DARK_ACCENT));
+            CHECK(!unavailable);
+            check_expected_accent(mode ? THEME_LIGHT_ACCENT : THEME_DARK_ACCENT, mode);
         }
     } else if (slot == 4) {
         seed_light_custom();
@@ -372,7 +400,8 @@ static void check_malformed_accent(unsigned slot, uint32_t type, uint32_t bytes,
         available = (1u << DWM) | (1u << LEGACY);
         short_pad = pad;
         initialize();
-        CHECK(!unavailable && t->colors.accent == 0xffab1234);
+        CHECK(!unavailable);
+        check_expected_accent(0xffab1234, 0);
 
         for (unsigned mode = 0; mode < 2; ++mode) {
             seed_light_custom();
@@ -384,8 +413,8 @@ static void check_malformed_accent(unsigned slot, uint32_t type, uint32_t bytes,
             available = (1u << PERSONALIZE) | (1u << DWM);
             short_pad = pad;
             initialize();
-            CHECK(!unavailable && t->mode == mode);
-            CHECK(t->colors.accent == (mode ? THEME_LIGHT_ACCENT : THEME_DARK_ACCENT));
+            CHECK(!unavailable);
+            check_expected_accent(mode ? THEME_LIGHT_ACCENT : THEME_DARK_ACCENT, mode);
         }
     } else {
         CHECK(slot == 6);
@@ -398,8 +427,8 @@ static void check_malformed_accent(unsigned slot, uint32_t type, uint32_t bytes,
             available = (1u << PERSONALIZE) | (1u << LEGACY);
             short_pad = pad;
             initialize();
-            CHECK(!unavailable && t->mode == mode);
-            CHECK(t->colors.accent == (mode ? THEME_LIGHT_ACCENT : THEME_DARK_ACCENT));
+            CHECK(!unavailable);
+            check_expected_accent(mode ? THEME_LIGHT_ACCENT : THEME_DARK_ACCENT, mode);
         }
     }
 }
@@ -417,17 +446,19 @@ static void check_validation(void)
         {REG_DWORD, 1, ERROR_SUCCESS},
         {REG_DWORD, 2, ERROR_SUCCESS},
         {REG_DWORD, 3, ERROR_SUCCESS},
-        /* Realistic oversized reads (RegGetValue returns ERROR_MORE_DATA). */
+        /* Realistic oversized REG_DWORD reads (RegGetValue returns ERROR_MORE_DATA). */
         {REG_DWORD, 5, ERROR_MORE_DATA},
         {REG_DWORD, 8, ERROR_MORE_DATA},
-        {REG_QWORD, 8, ERROR_MORE_DATA},
+        /* Realistic wrong-type rejection under RRF_RT_REG_DWORD (checked before size). */
+        {REG_SZ, 4, ERROR_FILE_NOT_FOUND},
+        {REG_BINARY, 4, ERROR_FILE_NOT_FOUND},
+        {REG_QWORD, 8, ERROR_FILE_NOT_FOUND},
         /* Synthetic ERROR_SUCCESS with malformed metadata (defensive checks). */
         {REG_DWORD, 5, ERROR_SUCCESS},
         {REG_DWORD, 8, ERROR_SUCCESS},
+        {REG_QWORD, 8, ERROR_SUCCESS},
         {REG_SZ, 4, ERROR_SUCCESS},
         {REG_BINARY, 4, ERROR_SUCCESS},
-        /* Realistic wrong-type rejection under RRF_RT_REG_DWORD. */
-        {REG_SZ, 4, ERROR_FILE_NOT_FOUND},
     };
     static const unsigned switch_slots[] = {0, 1, 2, 5};
     static const unsigned accent_slots[] = {3, 4, 6};
@@ -467,12 +498,11 @@ static void check_validation(void)
         }
     }
 
-    /* Colour values carry alpha in the high byte; every alpha byte is accepted
-     * and normalized to opaque 0xff across all three colour priorities. */
-    static const uint32_t alphas[] = {0x00u, 0x01u, 0x7fu, 0x80u, 0xfeu, 0xffu};
+    /* Colour values carry alpha in the high byte; every alpha byte (0..255) is
+     * accepted and normalized to opaque 0xff across all three colour priorities. */
     const theme_t *t = theme_get();
-    for (unsigned i = 0; i < sizeof(alphas) / sizeof(alphas[0]); ++i) {
-        uint32_t a = alphas[i] << 24;
+    for (unsigned alpha = 0; alpha < 256; ++alpha) {
+        uint32_t a = alpha << 24;
         seed_light_custom();
         values[3].value = a | 0x0033aa55u;
         available = 1u << DWM;
