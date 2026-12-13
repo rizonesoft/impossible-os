@@ -1172,6 +1172,22 @@ def test_refusal_a_plan_left_behind_by_a_rewrite_is_not_the_section_start(tmp_pa
     assert prompt == ""
 
 
+def test_refusal_a_rewritten_start_with_an_explicit_base_names_the_plan_recovery(tmp_path):
+    """2026-12-13: after a rebase every REVIEW_BASE was told to be "at or before the start", which no commit on
+    the new history can be; the refusal names the recovery instead, a plan pass that records the start again."""
+    repo, git = _tmp_repo(tmp_path)
+    git("checkout", "-q", "-b", "side")
+    git("commit", "-q", "--allow-empty", "-m", "side")
+    stale = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-")
+    reviews = tmp_path / "reviews"
+    reviews.mkdir()
+    (reviews / "manifest.jsonl").write_text(_receipt("plan", stale, todo="todo/x.md", section=9) + "\n")
+    done, prompt = _dispatch_in(repo, tmp_path, "round", "HIGHEST: none\n", git("rev-parse", "HEAD"))
+    assert done.returncode == 2 and "dispatch a plan pass with REVIEW_BASE" in done.stderr, done.stderr
+    assert prompt == ""
+
+
 def test_refusal_an_edit_to_an_untracked_file_while_the_pass_is_prepared_is_seen(tmp_path):
     """The candidate fingerprint reads file contents: an untracked file edited in place changes no status."""
     import os

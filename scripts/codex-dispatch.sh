@@ -416,6 +416,12 @@ if [ "$PIN_KIND" = "1" ]; then
         if [ "$KIND" != "plan" ]; then
             SECTION_START="$(python3 "$PIN_TOOL" --section-start "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl")" || {
                 echo "[$SELF_NAME] BLOCK -- where this section started could not be read (reason above)" >&2; exit 2; }
+            if [ -n "$SECTION_START" ] && ! git merge-base --is-ancestor "$SECTION_START" HEAD 2>/dev/null; then
+                # A rebase or reset left the recorded start behind: no base on this history is at or before it,
+                # so only a new plan pass, which records the start again, can open the section here.
+                echo "[$SELF_NAME] BLOCK -- this section's recorded start ${SECTION_START:0:10} is not on the candidate's history (a rebase or reset rewrote it); dispatch a plan pass with REVIEW_BASE=<the commit before the section's code> to record the start again, then this pass" >&2
+                exit 2
+            fi
             if [ -n "$SECTION_START" ] && [ "$BASE_OID" != "$EMPTY_TREE_OID" ] \
                     && ! git merge-base --is-ancestor "$BASE_OID" "$SECTION_START" 2>/dev/null; then
                 echo "[$SELF_NAME] BLOCK -- REVIEW_BASE ${BASE_OID:0:10} is past where this section started (${SECTION_START:0:10}), so its first commits would go unreviewed; leave REVIEW_BASE unset or give a commit at or before the start" >&2
