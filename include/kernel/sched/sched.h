@@ -170,6 +170,13 @@ int thread_boost_sched_priority(uint32_t task_pid, uint32_t thread_id,
 void thread_unboost_sched_priority(uint32_t task_pid, uint32_t thread_id,
                                    uint8_t donated_sched_prio);
 
+/* Non-propagating local variants for mutex_recompute_pi_depth, which performs
+ * its own bounded cycle-aware propagation after releasing m->guard. */
+int  thread_boost_sched_priority_local(uint32_t task_pid, uint32_t thread_id,
+                                       uint8_t new_sched_prio);
+void thread_unboost_sched_priority_local(uint32_t task_pid, uint32_t thread_id,
+                                         uint8_t donated_sched_prio);
+
 /* Atomically update a thread's NT base priority and recompute its effective
  * scheduler priority (preserving active PI donations) under its rq lock. */
 int sched_set_thread_nt_priority(uint32_t task_pid, uint32_t thread_id,

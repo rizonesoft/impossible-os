@@ -734,6 +734,7 @@ static void u_wait_yield_fair(void)
             target_p = lowest_occ;
     }
     if (me && saved_sp < (uint8_t)target_p) {
+        uint64_t irq_f = local_irq_save();
         s_uwait_restore_pid  = me->parent_task;
         s_uwait_restore_tid  = me->id;
         s_uwait_restore_prio = saved_sp;
@@ -742,6 +743,7 @@ static void u_wait_yield_fair(void)
         KeSetTimer(&s_uwait_restore_timer, system_get_ticks() + 1ULL,
                    &s_uwait_restore_dpc);
         sched_set_thread_priority(me->parent_task, me->id, target_p);
+        local_irq_restore(irq_f);
         yield();
         KeCancelTimer(&s_uwait_restore_timer);
         sched_set_thread_priority(me->parent_task, me->id, saved_sp);

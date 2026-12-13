@@ -290,14 +290,14 @@ void mutex_recompute_pi_depth(mutex_t *m, uint32_t depth)
 
     if (best < SCHED_PRIO_LEVELS) {
         if (!m->pi_active) {
-            if (thread_boost_sched_priority(m->owner_task, m->owner_thread, best)) {
+            if (thread_boost_sched_priority_local(m->owner_task, m->owner_thread, best)) {
                 m->pi_active = 1;
                 m->pi_prio = best;
             }
         } else if (best != m->pi_prio) {
             uint8_t old_prio = m->pi_prio;
-            if (thread_boost_sched_priority(m->owner_task, m->owner_thread, best)) {
-                thread_unboost_sched_priority(m->owner_task, m->owner_thread, old_prio);
+            if (thread_boost_sched_priority_local(m->owner_task, m->owner_thread, best)) {
+                thread_unboost_sched_priority_local(m->owner_task, m->owner_thread, old_prio);
                 m->pi_prio = best;
             }
         }
@@ -305,7 +305,7 @@ void mutex_recompute_pi_depth(mutex_t *m, uint32_t depth)
         uint8_t old_prio = m->pi_prio;
         m->pi_active = 0;
         m->pi_prio = 0;
-        thread_unboost_sched_priority(m->owner_task, m->owner_thread, old_prio);
+        thread_unboost_sched_priority_local(m->owner_task, m->owner_thread, old_prio);
     }
 
     /* Propagate effective-priority changes transitively if this mutex's owner

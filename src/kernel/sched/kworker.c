@@ -260,7 +260,9 @@ static void kworker_main(void)
          * LAPIC rate so a KeSetTimerResolution drop from 2000 Hz to 64 Hz
          * while asleep can never stretch the wait beyond sleep_ms_val. */
         now = uptime_ns();
-        sleep_ms_val = (next > now) ? (uint32_t)((next - now) / NS_PER_MS) : 0;
+        sleep_ms_val = (next > now)
+                           ? (uint32_t)((next - now + NS_PER_MS - 1ULL) / NS_PER_MS)
+                           : 0;
         if (sleep_ms_val > KWORKER_MAX_SLEEP_MS)
             sleep_ms_val = KWORKER_MAX_SLEEP_MS;
         if (sleep_ms_val > 0) {

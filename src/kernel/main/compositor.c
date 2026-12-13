@@ -549,9 +549,11 @@ void compositor_run(void)
             uint64_t bm = sched_rq_bitmap_snapshot();
             if ((bm & ((1ULL << (SCHED_PRIO_USER + 1u)) - 1ULL)) == 0ULL &&
                 (bm >> (SCHED_PRIO_USER + 1u)) != 0ULL) {
+                uint64_t irq_f = local_irq_save();
                 KeSetTimer(&s_comp_restore_timer, system_get_ticks() + 1ULL,
                            &s_comp_restore_dpc);
                 sched_set_thread_priority(0, 0, SCHED_PRIO_IDLE);
+                local_irq_restore(irq_f);
                 yield();
                 KeCancelTimer(&s_comp_restore_timer);
                 sched_set_thread_priority(0, 0, SCHED_PRIO_USER);

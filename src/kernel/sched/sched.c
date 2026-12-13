@@ -696,8 +696,8 @@ int sched_set_thread_nt_priority(uint32_t task_pid, uint32_t thread_id,
     return rc;
 }
 
-int thread_boost_sched_priority(uint32_t task_pid, uint32_t thread_id,
-                                uint8_t new_sched_prio)
+static int thread_boost_sched_priority_impl(uint32_t task_pid, uint32_t thread_id,
+                                            uint8_t new_sched_prio, int propagate)
 {
     struct task *t;
     struct thread *thr;
@@ -734,13 +734,25 @@ int thread_boost_sched_priority(uint32_t task_pid, uint32_t thread_id,
         registered = 1;
     }
     spin_unlock_irqrestore(&rq->lock, flags);
-    if (eff_changed && wait_m)
+    if (propagate && eff_changed && wait_m)
         mutex_recompute_pi(wait_m);
     return registered;
 }
 
-void thread_unboost_sched_priority(uint32_t task_pid, uint32_t thread_id,
-                                   uint8_t donated_sched_prio)
+int thread_boost_sched_priority_local(uint32_t task_pid, uint32_t thread_id,
+                                      uint8_t new_sched_prio)
+{
+    return thread_boost_sched_priority_impl(task_pid, thread_id, new_sched_prio, 0);
+}
+
+int thread_boost_sched_priority(uint32_t task_pid, uint32_t thread_id,
+                                uint8_t new_sched_prio)
+{
+    return thread_boost_sched_priority_impl(task_pid, thread_id, new_sched_prio, 1);
+}
+
+static void thread_unboost_sched_priority_impl(uint32_t task_pid, uint32_t thread_id,
+                                               uint8_t donated_sched_prio, int propagate)
 {
     struct task *t;
     struct thread *thr;
@@ -774,8 +786,20 @@ void thread_unboost_sched_priority(uint32_t task_pid, uint32_t thread_id,
         }
     }
     spin_unlock_irqrestore(&rq->lock, flags);
-    if (eff_changed && wait_m)
+    if (propagate && eff_changed && wait_m)
         mutex_recompute_pi(wait_m);
+}
+
+void thread_unboost_sched_priority_local(uint32_t task_pid, uint32_t thread_id,
+                                         uint8_t donated_sched_prio)
+{
+    thread_unboost_sched_priority_impl(task_pid, thread_id, donated_sched_prio, 0);
+}
+
+void thread_unboost_sched_priority(uint32_t task_pid, uint32_t thread_id,
+                                   uint8_t donated_sched_prio)
+{
+    thread_unboost_sched_priority_impl(task_pid, thread_id, donated_sched_prio, 1);
 }
 
 void sched_restore_thread_priority(uint32_t task_pid, uint32_t thread_id)
