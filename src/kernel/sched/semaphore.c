@@ -42,6 +42,7 @@ void sem_init(semaphore_t *s, const char *name, int32_t initial_count)
     s->overflow_head = (struct thread *)0;
     s->overflow_tail = (struct thread *)0;
     s->multi_waiters = (struct sched_wait_sub *)0;
+    s->signal_gen = 0ULL;
     s->name = name;
 }
 
@@ -187,6 +188,7 @@ static void sem_notify_multi_locked(semaphore_t *s, uint64_t now)
         if (!sthr)
             continue;
         if (sthr->wait_deadline_ns == 0ULL || now < sthr->wait_deadline_ns) {
+            __atomic_store_n(&sub->eligible_gen, s->signal_gen, __ATOMIC_RELEASE);
             __atomic_store_n(&sub->signaled_before_deadline, 1u, __ATOMIC_RELEASE);
             __atomic_store_n(&sthr->wait_notified, 1u, __ATOMIC_RELEASE);
             st = task_get_by_pid(sthr->parent_task);
@@ -243,6 +245,7 @@ void sem_signal(semaphore_t *s)
     uint64_t now;
     spin_lock_irqsave(&s->lock, &flags);
     now = uptime_ns();
+    s->signal_gen++;
     s->count++;
     (void)sem_wake_one_locked(s, now);
     sem_notify_multi_locked(s, now);
@@ -260,6 +263,7 @@ void sem_signal_n(semaphore_t *s, int32_t n)
 
     spin_lock_irqsave(&s->lock, &flags);
     now = uptime_ns();
+    s->signal_gen++;
     s->count += n;
     for (i = 0; i < n; i++) {
         if (!sem_wake_one_locked(s, now))

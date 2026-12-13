@@ -542,16 +542,25 @@ struct sched_wait_sub_slot {
     struct sched_wait_sub subs[SCHED_WAIT_SUB_MAX_OBJS];
 };
 
+static volatile uint64_t s_sched_wait_seq = 0ULL;
+
+uint64_t sched_next_wait_seq(void)
+{
+    return __atomic_add_fetch(&s_sched_wait_seq, 1ULL, __ATOMIC_ACQ_REL);
+}
+
 static struct sched_wait_sub_slot s_wait_sub_pool[SCHED_WAIT_SUB_POOL_SLOTS];
 
 struct sched_wait_sub *sched_wait_sub_acquire(struct thread *thr, uint32_t count)
 {
     uint32_t i, j;
     struct sched_wait_sub *subs;
+    uint64_t seq;
 
     if (!thr || count == 0u || count > SCHED_WAIT_SUB_MAX_OBJS)
         return (struct sched_wait_sub *)0;
 
+    seq = sched_next_wait_seq();
     for (i = 0; i < SCHED_WAIT_SUB_POOL_SLOTS; i++) {
         uint32_t expected = 0u;
         if (__atomic_compare_exchange_n(&s_wait_sub_pool[i].in_use, &expected, 1u,
@@ -566,6 +575,8 @@ struct sched_wait_sub *sched_wait_sub_acquire(struct thread *thr, uint32_t count
                 subs[j].obj  = (void *)0;
                 subs[j].kind = SCHED_WAIT_OBJ_NONE;
                 subs[j].signaled_before_deadline = 0u;
+                subs[j].wait_seq = seq;
+                subs[j].eligible_gen = 0ULL;
             }
             thr->wait_subs_heap = 0u;
             thr->wait_subs = subs;
@@ -587,6 +598,8 @@ struct sched_wait_sub *sched_wait_sub_acquire(struct thread *thr, uint32_t count
         subs[j].obj  = (void *)0;
         subs[j].kind = SCHED_WAIT_OBJ_NONE;
         subs[j].signaled_before_deadline = 0u;
+        subs[j].wait_seq = seq;
+        subs[j].eligible_gen = 0ULL;
     }
     thr->wait_subs_heap = 1u;
     thr->wait_subs = subs;
@@ -683,10 +696,11 @@ void sched_wait_timer_arm(struct thread *thr, uint64_t deadline_ns)
     if (!thr)
         return;
 
-    /* Cancel any prior timer and unlink any still-queued DPC BEFORE touching
-     * timer fields, and initialize wait_dpc only once so a queued DPC node's
-     * intrusive next link is never clobbered under a DPC batch backlog. */
-    KeCancelTimer(&thr->wait_timer);
+    /* Cancel any prior timer only if still active (avoiding a redundant
+     * timer-lock acquisition when already disarmed), unlink any queued DPC,
+     * and initialize wait_dpc only once. */
+    if (thr->wait_timer.active)
+        KeCancelTimer(&thr->wait_timer);
     if (thr->wait_dpc_inited) {
         (void)KeRemoveQueueDpc(&thr->wait_dpc);
     } else {
@@ -696,7 +710,6 @@ void sched_wait_timer_arm(struct thread *thr, uint64_t deadline_ns)
 
     gen = __atomic_add_fetch(&thr->wait_gen, 1u, __ATOMIC_ACQ_REL);
     __atomic_store_n(&thr->wait_dpc_gen, gen, __ATOMIC_RELEASE);
-    KeInitializeTimer(&thr->wait_timer);
     KeSetTimerNs(&thr->wait_timer, deadline_ns, &thr->wait_dpc);
 }
 
@@ -772,13 +785,16 @@ void sched_task_retire_all(struct task *t)
             rq_unlink_locked(rq, thr);
         if (thr->mutex_blocked_on && n_waits < THREAD_MAX) {
             waits[n_waits++] = thr->mutex_blocked_on;
-            thr->mutex_blocked_on = (mutex_t *)0;
         }
     }
     spin_unlock_irqrestore(&rq->lock, flags);
 
-    for (ti = 0; ti < n; ti++)
-        sched_thread_cleanup_wait_state(&t->threads[ti]);
+    for (ti = 0; ti < n; ti++) {
+        struct thread *thr = &t->threads[ti];
+        if (thr->mutex_blocked_on)
+            mutex_detach_thread(thr->mutex_blocked_on, thr);
+        sched_thread_cleanup_wait_state(thr);
+    }
     for (ti = 0; ti < n_waits; ti++)
         mutex_recompute_pi(waits[ti]);
 }
@@ -795,8 +811,10 @@ void sched_thread_retire(struct thread *thr)
     __atomic_store_n(&thr->state, THREAD_DEAD, __ATOMIC_RELEASE);
     sched_dequeue_if_queued(thr);
     sched_thread_cleanup_wait_state(thr);
-    if (wait_m)
+    if (wait_m) {
+        mutex_detach_thread(wait_m, thr);
         mutex_recompute_pi(wait_m);
+    }
 }
 
 /* ---- Priority control (all mutations synchronized under rq->lock) -------- */

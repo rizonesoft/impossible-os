@@ -32,6 +32,7 @@ typedef struct semaphore {
     struct thread    *overflow_head;                  /* intrusive overflow FIFO head */
     struct thread    *overflow_tail;                  /* intrusive overflow FIFO tail */
     struct sched_wait_sub *multi_waiters;             /* NtWaitForMultipleObjects subscribers */
+    volatile uint64_t      signal_gen;
     const char       *name;                           /* debug name */
 } semaphore_t;
 
@@ -39,7 +40,8 @@ typedef struct semaphore {
 #define SEM_INIT(n, c) { .count = (c), .lock = SPINLOCK_INIT, .num_waiters = 0, \
                          .overflow_head = (struct thread *)0, \
                          .overflow_tail = (struct thread *)0, \
-                         .multi_waiters = (struct sched_wait_sub *)0, .name = (n) }
+                         .multi_waiters = (struct sched_wait_sub *)0, \
+                         .signal_gen = 0ULL, .name = (n) }
 
 /* --- API --- */
 

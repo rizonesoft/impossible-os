@@ -203,6 +203,7 @@ void event_init(event_t *ev, const char *name,
     ev->overflow_head = (struct thread *)0;
     ev->overflow_tail = (struct thread *)0;
     ev->multi_waiters = (struct sched_wait_sub *)0;
+    ev->signal_gen    = 0ULL;
     ev->name          = name;
     ev->lock.flag     = 0;
 }
@@ -346,6 +347,7 @@ void event_set(event_t *ev)
      * after the unlock touches the event: a consumer may free it from then on. */
     spin_lock_irqsave(&ev->lock, &flags);
     now = uptime_ns();
+    ev->signal_gen++;
 
     atomic_set(&ev->state, 1);
 
@@ -392,6 +394,7 @@ void event_set(event_t *ev)
             if (!sthr)
                 continue;
             if (sthr->wait_deadline_ns == 0ULL || now < sthr->wait_deadline_ns) {
+                __atomic_store_n(&sub->eligible_gen, ev->signal_gen, __ATOMIC_RELEASE);
                 __atomic_store_n(&sub->signaled_before_deadline, 1u, __ATOMIC_RELEASE);
                 __atomic_store_n(&sthr->wait_notified, 1u, __ATOMIC_RELEASE);
                 st = task_get_by_pid(sthr->parent_task);
@@ -410,7 +413,11 @@ void event_set(event_t *ev)
  * ------------------------------------------------------------------------- */
 void event_reset(event_t *ev)
 {
+    uint64_t flags;
+    spin_lock_irqsave(&ev->lock, &flags);
+    ev->signal_gen++;
     atomic_set(&ev->state, 0);
+    spin_unlock_irqrestore(&ev->lock, flags);
 }
 
 /* ---------------------------------------------------------------------------

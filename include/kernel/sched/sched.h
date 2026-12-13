@@ -210,7 +210,13 @@ struct sched_wait_sub {
     void                  *obj;
     uint8_t                kind;
     volatile uint8_t       signaled_before_deadline;
+    uint64_t               wait_seq;
+    volatile uint64_t      eligible_gen;
 };
+
+/* Monotonic wait arrival sequence for fair FIFO arbitration across mixed
+ * single-object and multi-object waiters. */
+uint64_t sched_next_wait_seq(void);
 
 /* Acquire a permanent-lifetime subscription array (up to 64 entries) for thr
  * from the static scheduler pool. Returns NULL only if count == 0 or > 64 or

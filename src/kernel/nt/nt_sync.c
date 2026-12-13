@@ -734,6 +734,23 @@ static void nt_wait_release_pins(void *const *fallback_bodies, uint32_t fallback
         ObDereferenceObject(fallback_bodies[i]);
 }
 
+static uint64_t nt_wait_obj_signal_gen(void *body, const OBJECT_TYPE *type)
+{
+    if (type == ObpEventType || type == ObpTimerType || type == ObpAlpcPortType) {
+        event_t *ev = wait_body_event(body, type);
+        return ev ? __atomic_load_n(&ev->signal_gen, __ATOMIC_ACQUIRE) : 0ULL;
+    }
+    if (type == ObpProcessType) {
+        struct task *pt = ((PROCESS_OBJECT *)body)->task;
+        return pt ? __atomic_load_n(&pt->exit_event.signal_gen, __ATOMIC_ACQUIRE) : 0ULL;
+    }
+    if (type == ObpMutexType)
+        return __atomic_load_n(&((MUTEX_OBJECT *)body)->mutex.signal_gen, __ATOMIC_ACQUIRE);
+    if (type == ObpSemaphoreType)
+        return __atomic_load_n(&((SEMAPHORE_OBJECT *)body)->semaphore.signal_gen, __ATOMIC_ACQUIRE);
+    return 0ULL;
+}
+
 static void nt_multi_wait_attach(struct thread *thr,
                                  struct sched_wait_sub *subs,
                                  void *const *bodies,
@@ -1017,10 +1034,13 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
         struct thread *thr = thread_current();
         struct sched_wait_sub *subs = (struct sched_wait_sub *)0;
         uint8_t pre_ready[64];
+        uint64_t pre_gen[64];
         int timer_armed = 0;
 
-        for (i = 0; i < count; i++)
+        for (i = 0; i < count; i++) {
             pre_ready[i] = 0u;
+            pre_gen[i] = 0ULL;
+        }
 
         if (timeout_ms != 0 && cur && thr) {
             thr->wait_deadline_ns = (timeout_ms != 0xFFFFFFFF) ? deadline : 0ULL;
@@ -1052,10 +1072,13 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
             if (wait_type == WaitAny) {
                 for (i = 0; i < count; i++) {
                     int abandoned = 0;
-                    if (past_deadline &&
-                        (!subs || !__atomic_load_n(&subs[i].signaled_before_deadline,
-                                                   __ATOMIC_ACQUIRE)))
-                        continue;
+                    if (past_deadline) {
+                        uint64_t cur_gen = nt_wait_obj_signal_gen(bodies[i], types[i]);
+                        if (!subs ||
+                            !__atomic_load_n(&subs[i].signaled_before_deadline, __ATOMIC_ACQUIRE) ||
+                            cur_gen != __atomic_load_n(&subs[i].eligible_gen, __ATOMIC_ACQUIRE))
+                            continue;
+                    }
                     if (wait_try_acquire(bodies[i], types[i], &abandoned,
                                          &limit_hit)) {
                         wait_commit_abandoned(bodies[i], types[i]);
@@ -1072,16 +1095,24 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
             } else {
                 int all_ready = 1;
                 for (i = 0; i < count; i++) {
-                    if (past_deadline && !pre_ready[i] &&
-                        (!subs || !__atomic_load_n(&subs[i].signaled_before_deadline,
-                                                   __ATOMIC_ACQUIRE))) {
-                        all_ready = 0;
-                        continue;
+                    uint64_t cur_gen = nt_wait_obj_signal_gen(bodies[i], types[i]);
+                    if (past_deadline) {
+                        int sub_ok = (subs &&
+                                      __atomic_load_n(&subs[i].signaled_before_deadline, __ATOMIC_ACQUIRE) &&
+                                      cur_gen == __atomic_load_n(&subs[i].eligible_gen, __ATOMIC_ACQUIRE));
+                        int pre_ok = (pre_ready[i] && cur_gen == pre_gen[i]);
+                        if (!sub_ok && !pre_ok) {
+                            all_ready = 0;
+                            continue;
+                        }
                     }
                     if (!wait_is_ready(bodies[i], types[i], &limit_hit)) {
                         all_ready = 0;
+                        if (!past_deadline)
+                            pre_ready[i] = 0u;
                     } else if (!past_deadline) {
                         pre_ready[i] = 1u;
+                        pre_gen[i] = cur_gen;
                     }
                 }
                 if (limit_hit) {

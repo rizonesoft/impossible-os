@@ -355,6 +355,7 @@ struct thread {
     uint8_t     wait_subs_heap;     /* 1 if wait_subs was kmalloc'd (overflow past 16-slot pool) */
     uint32_t    wait_gen;           /* monotonic per-thread wait generation */
     uint32_t    wait_dpc_gen;       /* generation armed on wait_timer/wait_dpc */
+    uint64_t    wait_seq;           /* arrival sequence for fair FIFO mutex/multi arbitration */
     uint64_t    wait_deadline_ns;   /* monotonic deadline in ns (0 = infinite) */
     struct sched_wait_sub *wait_subs; /* active multi-wait subscription array */
     uint32_t    wait_sub_count;     /* number of active subscriptions in wait_subs */
