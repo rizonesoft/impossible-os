@@ -90,21 +90,24 @@ static int valid_ipv6(const char *p, const char *end)
 /* Keep escapes encoded. Delimiters are recognized only in the raw input. */
 enum component { PATH, QUERY, FRAGMENT };
 
-static const char *scan_component(const char *p, enum component kind)
+static const char *scan_component(const char *p, enum component kind, size_t remaining)
 {
     static const uint8_t punctuation[256] = {
         ['-'] = 1, ['.'] = 1, ['_'] = 1, ['~'] = 1, ['!'] = 1, ['$'] = 1,
         ['&'] = 1, ['\''] = 1, ['('] = 1, [')'] = 1, ['*'] = 1, ['+'] = 1,
         [','] = 1, [';'] = 1, ['='] = 1, [':'] = 1, ['@'] = 1, ['/'] = 1, ['?'] = 1
     };
-    const char *start = p;
+    if (kind != FRAGMENT && remaining > 2048)
+        remaining = 2048;
     while (*p && !(kind == PATH && *p == '?') && !(kind != FRAGMENT && *p == '#')) {
-        if (kind != FRAGMENT && p - start >= 2048)
+        if (!remaining)
             return 0;
+        --remaining;
         char c = *p++;
         if (c == '%') {
-            if ((kind != FRAGMENT && p - start > 2046) || !hex_digit(p[0]) || !hex_digit(p[1]))
+            if (remaining < 2 || !hex_digit(p[0]) || !hex_digit(p[1]))
                 return 0;
+            remaining -= 2;
             p += 2;
         } else if (!alpha(c) && !decimal(c) && !punctuation[(uint8_t)c]) {
             return 0;
@@ -184,8 +187,9 @@ int url_parse(const char *input, char *buf, size_t buf_len, struct url *out)
     if (*p && *p != '/' && *p != '?' && *p != '#')
         return -EINVAL;
 
+    size_t available = buf_len - scheme_len - host_len - 3;
     const char *path = p;
-    p = scan_component(path, PATH);
+    p = scan_component(path, PATH, available);
     if (!p)
         return -EINVAL;
     size_t path_len = (size_t)(p - path);
@@ -196,8 +200,10 @@ int url_parse(const char *input, char *buf, size_t buf_len, struct url *out)
     const char *query = 0;
     size_t query_len = 0;
     if (*p == '?') {
+        if (available <= path_len)
+            return -EINVAL;
         query = p + 1;
-        p = scan_component(query, QUERY);
+        p = scan_component(query, QUERY, available - path_len - 1);
         if (!p)
             return -EINVAL;
         query_len = (size_t)(p - query);
@@ -208,7 +214,7 @@ int url_parse(const char *input, char *buf, size_t buf_len, struct url *out)
     size_t need = scheme_len + host_len + path_len + 3 + (query ? query_len + 1 : 0);
     if (need > buf_len)
         return -EINVAL;
-    if (*p == '#' && !scan_component(p + 1, FRAGMENT))
+    if (*p == '#' && !scan_component(p + 1, FRAGMENT, (size_t)-1))
         return -EINVAL;
     out->scheme = pack(&buf, secure ? "https" : "http", scheme_len);
     out->host = pack(&buf, host, host_len);
