@@ -181,19 +181,21 @@ Replace all hardcoded `0xRRGGBB` / `0xAARRGGBB` color literals in `desktop.c`, `
 > - Window/client background → `colors.window_bg` (inactive title bar → `colors.window_bg_inactive`)
 > - Button / control rest, hover, pressed, disabled → `colors.control_fill`, `control_fill_hover`, `control_fill_pressed`, `control_fill_disabled`; subtle (toolbar, caption, list) → `subtle_fill_hover` / `subtle_fill_pressed`
 > - Title bar background (focused) → the frame glass (`mat.frame`, `gfx_acrylic()`); caption close hover → `colors.caption_close_hover`
-> - Text → `colors.text_primary`; secondary → `text_secondary`; tertiary → `text_tertiary`; disabled → `text_disabled`; on accent → `text_on_accent`
-> - Accent fills → `colors.accent`; selection → `selection_fill` + `selection_stroke`; keyboard focus → `focus_outer` + `focus_inner`
+> - Text → `colors.text_primary`; secondary → `text_secondary`; tertiary → `text_tertiary`; disabled → `text_disabled`; `text_on_accent` applies only to the resting accent
+> - Read fill and foreground together with `theme_pair()`. Use `THEME_ACCENT`, `THEME_ACCENT_HOVER` or `THEME_ACCENT_PRESSED` for the current control state. Badges use `THEME_COUNT_BADGE` or `THEME_ALERT_BADGE` even when an accent is customized.
+> - Selection → `selection_fill` + `selection_stroke`; keyboard focus → `focus_outer` + `focus_inner`
 > - Borders → `stroke_control` (controls), `stroke_surface` (windows, flyouts), `stroke_card` (cards), `stroke_divider` (separators)
 > - Scrollbar → `control_strong_stroke`; text box underline → `control_underline`; modal dim → `smoke`
 >
 > Do not change `terminal.c` terminal-emulator ANSI colors (those are VT100 palette, not UI theme). Only replace UI chrome colors (cursor, selection bg, scrollbar, border).
 
 - [ ] `#include "desktop/theme.h"` added to all five files
-- [ ] `desktop.c`: replace background fills, desktop surface, selection highlight
+- [ ] `desktop.c`: replace background fills, desktop surface, selection highlight. Draw badge backgrounds and labels from the matching badge pair.
 - [ ] `wm.c`: replace title bar fills (frame glass active, `window_bg_inactive` inactive), caption button states (`subtle_fill_hover`, `caption_close_hover`), window border (`stroke_surface`), resize handle
-- [ ] `controls.c`: replace button_bg, button_hover, button_pressed, label foreground, textbox bg + border, scrollbar track + thumb, checkbox/radio fill, progress bar accent
+- [ ] `controls.c`: replace button_bg, button_hover, button_pressed, label foreground, textbox bg + border, scrollbar track + thumb, checkbox/radio fill, progress bar accent. Use the state pair for accent fills and marks.
 - [ ] `terminal.c`: replace terminal chrome (border, scrollbar, cursor color) -- keep ANSI VT100 palette literals untouched
 - [ ] `gallery.c`: replace background, toolbar bg, selection rect
+- [ ] Verify rendered control and badge pairs in both modes with preset and custom accents. Include a middle gray whose pressed state changes the foreground.
 - [ ] After all replacements: `rg "0x[0-9A-Fa-f]{6}" src/desktop/` should return zero results outside ANSI color tables and known intentional literals (leave a `/* intentional: ANSI VT100 */` comment for those)
 - [ ] Commit: `"desktop/theme: migration -- replace all hardcoded hex colors with theme_get()->field"`
 

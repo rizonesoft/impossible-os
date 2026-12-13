@@ -2285,7 +2285,7 @@ GDI, the compositor, fonts, text and the controls sit on the desktop foundation 
 | [ ]  | `D08 T03 §3`  | Built-in Presets                                                        | none     |     4 |
 | [ ]  | `D08 T03 §4`  | Registry Load                                                           | none     |     5 |
 | [ ]  | `D08 T03 §5`  | Custom Accent Color                                                     | none     |     3 |
-| [ ]  | `D08 T03 §6`  | Migration Pass                                                          | none     |     8 |
+| [ ]  | `D08 T03 §6`  | Migration Pass                                                          | none     |     9 |
 | [ ]  | `D08 T03 §7`  | Theme-Aware Shadow Rendering                                            | none     |     7 |
 | [ ]  | `D08 T03 §8`  | Hot-Reload                                                              | none     |     6 |
 | [ ]  | `D08 T03 §9`  | Fluent Token Corpus and Win11 Personalization Contract                  | none     |    10 |
