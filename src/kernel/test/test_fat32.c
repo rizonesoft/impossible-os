@@ -6510,6 +6510,45 @@ static void test_fat32_unreadable_marker_still_marked(void)
     fx_close(&fx);
 }
 
+/* A session whose changes are all still in the cache at shutdown has not
+ * marked its volume in use yet: the clean-shutdown flush marks it first, so
+ * a flush cut short leaves a volume the next mount repairs. */
+static void test_fat32_shutdown_flush_marks_in_use_first(void)
+{
+    struct fx_volume fx;
+    struct fat32_volume *mounted;
+    const uint32_t *disk_fat;
+    uint32_t before;
+    uint8_t sector[512];
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_write_boot_sector(&fx);
+    fx_disk_clean(&fx);
+    disk_fat = (const uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    mounted = fat32_init(&fx.dev);
+    TEST_ASSERT(mounted != (struct fat32_volume *)0, "the clean volume mounts");
+    if (!mounted) { fx_close(&fx); return; }
+    before = fx.writes;
+    TEST_ASSERT_EQ(fat32_read_sector(mounted, mounted->bpb.first_fat_sector + 1u, sector), 0, "a FAT sector is read");
+    sector[0] = 0xF7;                                /* a change to it, still only in the cache */
+    TEST_ASSERT_EQ(fat32_write_sector(mounted, mounted->bpb.first_fat_sector + 1u, sector), 0, "and changed");
+    TEST_ASSERT_EQ(fx.writes, before, "the change waits in the cache");
+    fx.crash_after = fx.writes + 1u;                 /* only the first write of the shutdown lands */
+    fat32_mark_clean(mounted);
+    TEST_ASSERT_EQ(disk_fat[1] & 0x08000000u, 0u, "the first write to land is the in-use marker");
+    fx.crash_after = FX_NO_CRASH;
+    fat32_dir_index_release(mounted);
+    pmm_free_run(mounted, (sizeof(struct fat32_volume) + 4095u) / 4096u);
+    mounted = fat32_init(&fx.dev);
+    TEST_ASSERT(mounted != (struct fat32_volume *)0, "the cut-short volume mounts after its repair");
+    if (mounted) {
+        fat32_dir_index_release(mounted);
+        pmm_free_run(mounted, (sizeof(struct fat32_volume) + 4095u) / 4096u);
+    }
+    fx_close(&fx);
+}
+
 /* A copy of a FAT's first sector taken before the session's marker (an
  * evicted cache slot, a caller's buffer) never puts the clean bit back: the
  * device keeps saying in use until the volume is sealed. */
@@ -7718,6 +7757,8 @@ void test_register_fat32(void)
                             test_fat32_first_write_marks_volume_in_use, TEST_CAT_FS);
     test_suite_register_cat("fat32_unreadable_marker_still_marked",
                             test_fat32_unreadable_marker_still_marked, TEST_CAT_FS);
+    test_suite_register_cat("fat32_shutdown_flush_marks_in_use_first",
+                            test_fat32_shutdown_flush_marks_in_use_first, TEST_CAT_FS);
     test_suite_register_cat("fat32_stale_marker_sector_keeps_in_use",
                             test_fat32_stale_marker_sector_keeps_in_use, TEST_CAT_FS);
     test_suite_register_cat("fat32_mirror_repair_keeps_marker",

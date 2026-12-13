@@ -556,6 +556,8 @@ Windows file system drivers support opportunistic locks that allow clients to ca
 
 - [x] Until the volume is sealed, every write of a FAT copy's first sector goes out with the in-use bit, so no copy read before the marker puts the clean bit back (reconciliation pass, P1)
   - One rule in `fat32_dev_write` replaces the mirror-repair special case. Test: `fat32_stale_marker_sector_keeps_in_use`.
+- [x] A clean shutdown flushes the pending metadata before it seals the volume, so a session whose changes were all cached marks the volume in use first (reconciliation pass, lead)
+  - Test: `fat32_shutdown_flush_marks_in_use_first`.
 ---
 
 ## 18. Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)

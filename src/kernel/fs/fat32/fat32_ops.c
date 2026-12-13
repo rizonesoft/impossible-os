@@ -2062,8 +2062,15 @@ void fat32_mark_clean(struct fat32_volume *vol)
      * dirty, so the next mount checks it. */
     if (fat32_lock(vol) != 0)
         return;
+    /* The pending metadata goes out before the seal, through the write path
+     * that puts the in-use marker on the device first: flushed sealed, it
+     * would land under the old clean marker, and a flush cut short would
+     * leave a half-written volume the next mount trusts. The lock is held,
+     * so no replace starts between the flush and the seal. */
+    int flushed = fat32_fsinfo_flush(vol) == 0 && scache_flush(vol) == 0;
+
     vol->sealed = 1;   /* no replace starts after this, until fat32_mark_dirty */
-    if (fat32_fsinfo_flush(vol) != 0 || scache_flush(vol) != 0)
+    if (!flushed)
         klog(LOG_WARN, "fat32", "clean marker withheld: volume metadata did not reach the device");
     else if (vol->needs_repair || vol->reclaims_pending)
         klog(LOG_WARN, "fat32", "clean marker withheld: this session left space or an entry for repair");
