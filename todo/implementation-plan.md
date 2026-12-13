@@ -433,7 +433,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                          | Needs      | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [/]  | `D05 T04 §17` | FAT32 Volume-Lock Hold Time -- No Blocking Disk I/O Under the `cli` `vol->lock`                      | none       |    15 |
+| [/]  | `D05 T04 §17` | FAT32 Volume-Lock Hold Time -- No Blocking Disk I/O Under the `cli` `vol->lock`                      | none       |    16 |
 | [/]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                                           | none       |    20 |
 | [ ]  | `D05 T04 §23` | A FAT32 node found by lookup stays that file until the VFS claims it                                 | none       |     4 |
 | [ ]  | `D02 T12 §45` | FAT32 chain trust: one repair rule and checked successors                                            | none       |     4 |
@@ -1760,7 +1760,7 @@ With the kernel model and its memory and locking rules in place, the hardware co
 | [ ]  | `D04 T02 §6`  | Interrupt Profiler -- `/sys/interrupts`                        | none  |     7 |
 | [ ]  | `D04 T08 §2`  | PCIe Capability Chain Scanner                                  | none  |     7 |
 | [ ]  | `D04 T08 §3`  | MSI / MSI-X Interrupt Support                                  | none  |     8 |
-| [ ]  | `D04 T08 §5`  | NVMe Storage Driver (Built-in)                                 | none  |    14 |
+| [ ]  | `D04 T08 §5`  | NVMe Storage Driver (Built-in)                                 | none  |    15 |
 | [ ]  | `D04 T08 §6`  | PCIe Hot-Plug                                                  | none  |     8 |
 | [ ]  | `D04 T01 §7`  | Hot-Plug and Surprise Removal                                  | none  |     6 |
 | [ ]  | `D04 T09 §1`  | Hypervisor Detection                                           | none  |     6 |

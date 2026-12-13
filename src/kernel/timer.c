@@ -39,126 +39,85 @@ static inline uint64_t sleep_rdtsc(void)
     return ((uint64_t)hi << 32) | lo;
 }
 
-/* The TSC in nanoseconds at the loader's rate, or 0 without one. */
-static uint64_t poll_tsc_ns(void)
-{
-    uint64_t tsc_hz = boot_timing_tsc_freq();
-    uint64_t t;
-
-    if (!tsc_hz)
-        return 0;
-    t = sleep_rdtsc();
-    return (t / tsc_hz) * NSEC_PER_SEC + ((t % tsc_hz) * NSEC_PER_SEC) / tsc_hz;
-}
-
-/* Which counter advances with interrupts off and without a timer interrupt
- * to extend it (POLL_CLOCK_*, 0 = none). The monotonic clock's PM timer and
- * LAPIC sources are extended by the timer interrupt, so they do not qualify;
- * a PM timer is read directly instead. */
-static uint8_t poll_clock(void)
-{
-    uint32_t src = mono_clock_source_id();
-
-    if (src == MONO_SRC_TSC || src == MONO_SRC_HPET)
-        return POLL_CLOCK_MONO;
-    if (boot_timing_tsc_freq())
-        return POLL_CLOCK_TSC;
-    if (acpi_get_pmtimer_port())
-        return POLL_CLOCK_PMTMR;
-    return 0;
-}
-
-uint64_t poll_deadline_pm_ns(struct poll_deadline *d, uint32_t raw)
-{
-    /* Each delta spans at most one wrap, which holds while the loop checks
-     * more often than every 4.6 s (a 24-bit counter); a poll loop checks
-     * every millisecond or so. */
-    raw &= d->pm_mask;
-    d->pm_ns += mono_pmtmr_delta_ns(d->pm_last, raw, d->pm_mask);
-    d->pm_last = raw;
-    return d->pm_ns;
-}
-
-int poll_deadline_observe(struct poll_deadline *d, uint64_t now_ns)
-{
-    if (now_ns >= d->end_ns)
-        return 1;
-    if (now_ns == d->last_ns) {
-        /* A counter that has stopped (a dead HPET or PM timer, a clock held
-         * by its floor) would never reach the end: count the milliseconds
-         * left instead. */
-        if (++d->stalls >= POLL_STALL_CHECKS) {
-            d->left = (uint32_t)((d->end_ns - now_ns) / 1000000ULL);
-            d->clocked = 0;
-        }
-    } else {
-        d->stalls = 0;
-        d->last_ns = now_ns;
-    }
-    return 0;
-}
-
-static uint64_t poll_reading(struct poll_deadline *d)
-{
-    switch (d->clocked) {
-    case POLL_CLOCK_MONO:
-        return mono_ns();
-    case POLL_CLOCK_TSC:
-        return poll_tsc_ns();
-    default:
-        return poll_deadline_pm_ns(d, acpi_pmtimer_read_value());
-    }
-}
-
-void poll_deadline_start(struct poll_deadline *d, uint32_t ms)
-{
-    d->clocked = poll_clock();
-    d->stalls = 0;
-    d->left = ms;
-    d->pm_last = 0;
-    d->pm_mask = 0;
-    d->pm_ns = 0;
-    d->last_ns = 0;
-    d->end_ns = (uint64_t)ms * 1000000ULL;
-    if (d->clocked == POLL_CLOCK_PMTMR) {
-        /* Elapsed time counts from zero. */
-        d->pm_mask = acpi_pmtimer_is_32bit() ? 0xFFFFFFFFu : 0x00FFFFFFu;
-        d->pm_last = acpi_pmtimer_read_value() & d->pm_mask;
-    } else if (d->clocked) {
-        d->last_ns = poll_reading(d);
-        d->end_ns += d->last_ns;
-    }
-}
-
-int poll_deadline_passed(struct poll_deadline *d)
-{
-    if (d->clocked)
-        return poll_deadline_observe(d, poll_reading(d));
-    if (d->left == 0)
-        return 1;
-    d->left--;
-    return 0;
-}
-
 /* A sleep with interrupts off. The backends wait for timer ticks with hlt,
  * and with interrupts off no tick arrives to end it, so this one is timed by
- * a counter that runs with interrupts off (poll_deadline): the monotonic
- * clock when it reads the TSC or HPET, else the TSC at the rate the loader
- * calibrated (the case before mono_clock_init, when storage discovery runs
- * its probes on an AP inside an interrupt-gate IPI), else the PM timer. */
+ * a counter that advances on its own, read in a tight loop that nothing
+ * preempts: the monotonic clock when it reads the TSC or the HPET, else the
+ * ACPI PM timer read directly (the monotonic clock's PM and LAPIC sources are
+ * extended by the timer interrupt, which cannot run here), else the TSC at
+ * the rate the loader calibrated, else an uncalibrated spin. This is the case
+ * before mono_clock_init, when storage discovery runs its probes on an AP
+ * inside an interrupt-gate IPI. An HPET or PM timer that stops cannot hold
+ * the CPU: those waits also end after a bounded number of reads a millisecond,
+ * several times what a working counter needs (an HPET read takes 100 ns or
+ * more, a glitch-filtered PM read three port reads of 300 ns or more). The
+ * TSC does not stop and is cheap to read, so its waits have no such bound.
+ * The PM timer comes before the loader's TSC rate: that rate is not known to
+ * hold across frequency changes. */
+#define SLEEP_POLL_HPET_READS_PER_MS (1u << 16)
+#define SLEEP_POLL_PM_READS_PER_MS   (1u << 13)
+
+int sleep_poll_counter(uint32_t mono_src, int pm_present, uint64_t tsc_hz)
+{
+    if (mono_src == MONO_SRC_TSC)
+        return SLEEP_POLL_MONO_TSC;
+    if (mono_src == MONO_SRC_HPET)
+        return SLEEP_POLL_MONO_HPET;
+    if (pm_present)
+        return SLEEP_POLL_PM;
+    return tsc_hz ? SLEEP_POLL_TSC : SLEEP_POLL_SPIN;
+}
+
 static void sleep_ms_polled(uint32_t ms)
 {
-    struct poll_deadline d;
+    uint64_t span = (uint64_t)ms * 1000000ULL;
+    uint64_t tsc_hz = boot_timing_tsc_freq();
 
-    poll_deadline_start(&d, ms);
-    while (d.clocked) {
-        if (poll_deadline_passed(&d))
-            return;
-        __asm__ volatile("pause");
+    switch (sleep_poll_counter(mono_clock_source_id(), acpi_get_pmtimer_port() != 0, tsc_hz)) {
+    case SLEEP_POLL_MONO_TSC: {
+        uint64_t start = mono_ns();
+
+        while (mono_ns() - start < span)
+            __asm__ volatile("pause");
+        return;
     }
-    /* No counter, or the one it started on stopped: spin for what is left. */
-    for (uint64_t i = (uint64_t)d.left * SLEEP_POLL_UNCALIBRATED_SPINS_PER_MS; i; i--)
-        __asm__ volatile("pause");
+    case SLEEP_POLL_MONO_HPET: {
+        uint64_t start = mono_ns();
+        uint64_t cap = (uint64_t)ms * SLEEP_POLL_HPET_READS_PER_MS;
+
+        while (mono_ns() - start < span && cap--)
+            __asm__ volatile("pause");
+        return;
+    }
+    case SLEEP_POLL_PM: {
+        /* Each delta spans less than one wrap (4.69 s for a 24-bit counter):
+         * the loop reads it every microsecond or so. */
+        uint32_t mask = acpi_pmtimer_is_32bit() ? 0xFFFFFFFFu : 0x00FFFFFFu;
+        uint32_t last = acpi_pmtimer_read_value() & mask;
+        uint64_t elapsed = 0;
+        uint64_t cap = (uint64_t)ms * SLEEP_POLL_PM_READS_PER_MS;
+
+        while (elapsed < span && cap--) {
+            uint32_t now = acpi_pmtimer_read_value() & mask;
+
+            elapsed += mono_pmtmr_delta_ns(last, now, mask);
+            last = now;
+            __asm__ volatile("pause");
+        }
+        return;
+    }
+    case SLEEP_POLL_TSC: {
+        uint64_t start = sleep_rdtsc();
+        uint64_t cycles = (uint64_t)ms * (tsc_hz / 1000u);
+
+        while (sleep_rdtsc() - start < cycles)
+            __asm__ volatile("pause");
+        return;
+    }
+    default:
+        for (uint64_t i = (uint64_t)ms * SLEEP_POLL_UNCALIBRATED_SPINS_PER_MS; i; i--)
+            __asm__ volatile("pause");
+    }
 }
 
 void sleep_ms(uint32_t ms)

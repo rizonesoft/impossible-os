@@ -161,12 +161,23 @@ uint64_t pit_get_ticks(void)
 
 /* ---- PIT-specific sleep (used by pit_driver vtable) ---- */
 
+/* Ticks a sleep of `ms` waits at `freq` Hz: the ceiling, never fewer than
+ * one, the rule lapic_sleep_ms keeps. At 100 Hz a 1-9 ms sleep used to round
+ * down to zero ticks and return at once, so a driver loop counting sleep_ms(1)
+ * calls (the NVMe waits) gave up after microseconds, not its timeout. */
+uint64_t pit_sleep_ticks(uint32_t ms, uint32_t freq)
+{
+    uint64_t ticks = ((uint64_t)ms * freq + 999u) / 1000u;
+
+    return ticks ? ticks : 1u;
+}
+
 static void pit_sleep_ms(uint32_t ms)
 {
     uint64_t target;
     uint64_t flags;
     spin_lock_irqsave(&pit_lock, &flags);
-    target = tick_count + ((uint64_t)ms * pit_actual_freq / 1000);
+    target = tick_count + pit_sleep_ticks(ms, pit_actual_freq);
     spin_unlock_irqrestore(&pit_lock, flags);
 
     /* Normal sleep: wait for ticks.

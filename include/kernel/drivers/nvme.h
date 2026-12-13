@@ -161,6 +161,7 @@ struct nvme_controller {
     atomic_t            io_busy;        /* SMP-safe single-in-flight CAS gate; see nvme_submit_io_cmd */
     atomic_t            shutting_down;  /* set by nvme_shutdown; rejects new I/O before CC.SHN */
     uint32_t            dma_retained;   /* DMA pages kept for a timed-out command, never freed */
+    uint64_t            io_slept;       /* commands whose completion outlasted the spin and slept */
     uintptr_t           dma_retained_last; /* the last of them */
 
     /*: Namespace info */

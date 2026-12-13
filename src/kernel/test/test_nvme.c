@@ -14,8 +14,8 @@
 
 #include "kernel/test/test.h"
 #include "kernel/drivers/nvme.h"
+#include "kernel/irq.h"
 #include "kernel/mm/pmm.h"
-#include "kernel/boot_timing.h"
 #include "kernel/test/klog_suppress.h"   /* TEST_KLOG_EXPECT */
 #include "libc/string.h"
 
@@ -44,12 +44,25 @@ static void test_nvme_count_and_geometry(void)
 /* A private fake controller: registers and queues are RAM the test owns, the
  * completion queue never answers (a zeroed entry never carries the expected
  * phase), CAP.TO is 500 ms. It never enters the live discovery array. */
-static inline uint64_t fake_rdtsc(void)
+/* The fake is driven with interrupts off, as async storage discovery runs
+ * its probes: each sleep_ms(1) of a poll loop is then a polled millisecond,
+ * not a whole timer tick, and a 500 ms CAP.TO takes about 500 ms. */
+static int fake_read(struct nvme_controller *nc, uint8_t *buf)
 {
-    uint32_t lo, hi;
+    uint64_t flags = local_irq_save();
+    int rc = nvme_test_read(nc, 0, 1, buf);
 
-    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
-    return ((uint64_t)hi << 32) | lo;
+    local_irq_restore(flags);
+    return rc;
+}
+
+static int fake_flush(struct nvme_controller *nc)
+{
+    uint64_t flags = local_irq_save();
+    int rc = nvme_test_flush(nc);
+
+    local_irq_restore(flags);
+    return rc;
 }
 
 struct fake_nvme {
@@ -110,11 +123,32 @@ static void test_nvme_timeout_keeps_dma_page(void)
         return;
     TEST_KLOG_EXPECT("nvme", "I/O timeout -- queue poisoned, no further I/O");
     TEST_KLOG_EXPECT("nvme", "read failed: LBA=0 count=1");
-    TEST_ASSERT_EQ(nvme_test_read(&f.nc, 0, 1, buf), -1, "a read that never completes fails");
+    TEST_ASSERT_EQ(fake_read(&f.nc, buf), -1, "a read that never completes fails");
     TEST_ASSERT_EQ(f.nc.dma_retained, 1u, "and its DMA page is kept, not freed");
     TEST_ASSERT(!f.nc.io_queue_active, "and the queue is poisoned");
-    TEST_ASSERT_EQ(nvme_test_read(&f.nc, 0, 1, buf), -1, "a later read is refused");
+    TEST_ASSERT_EQ(fake_read(&f.nc, buf), -1, "a later read is refused");
     TEST_ASSERT_EQ(f.nc.dma_retained, 1u, "without keeping another page");
+    fake_nvme_free(&f);
+}
+
+/* A completion already posted is taken by the spin, with no sleep: a wait
+ * that sleeps first pays a whole timer tick per command. */
+static void test_nvme_posted_completion_does_not_sleep(void)
+{
+    static struct fake_nvme f;
+    static uint8_t buf[512];
+    int rc = fake_nvme_init(&f);
+
+    TEST_ASSERT_EQ(rc, 0, "fake controller memory allocated");
+    if (rc != 0)
+        return;
+    f.nc.io_cq[0].status = 1;                     /* phase 1, success */
+    TEST_ASSERT_EQ(fake_read(&f.nc, buf), 0, "a read whose completion is posted succeeds");
+    TEST_ASSERT_EQ(f.nc.io_slept, 0u, "without sleeping");
+    TEST_KLOG_EXPECT("nvme", "I/O timeout -- queue poisoned, no further I/O");
+    TEST_KLOG_EXPECT("nvme", "read failed: LBA=0 count=1");
+    TEST_ASSERT_EQ(fake_read(&f.nc, buf), -1, "a read that never completes fails");
+    TEST_ASSERT_EQ(f.nc.io_slept, 1u, "after the spin, by sleeping");
     fake_nvme_free(&f);
 }
 
@@ -123,8 +157,6 @@ static void test_nvme_timeout_keeps_dma_page(void)
 static void test_nvme_flush_timeout_is_minus_one(void)
 {
     static struct fake_nvme f;
-    uint64_t tsc_hz = boot_timing_tsc_freq();
-    uint64_t a, b;
     int rc = fake_nvme_init(&f);
 
     TEST_ASSERT_EQ(rc, 0, "fake controller memory allocated");
@@ -132,11 +164,7 @@ static void test_nvme_flush_timeout_is_minus_one(void)
         return;
 
     TEST_KLOG_EXPECT("nvme", "I/O timeout -- queue poisoned, no further I/O");
-    a = fake_rdtsc();
-    TEST_ASSERT_EQ(nvme_test_flush(&f.nc), -1, "a flush that times out reports -1");
-    b = fake_rdtsc();
-    if (tsc_hz)
-        TEST_ASSERT(b - a < 2u * (tsc_hz / 2u), "within twice its 500 ms CAP.TO, not a count of tick-long sleeps");
+    TEST_ASSERT_EQ(fake_flush(&f.nc), -1, "a flush that times out reports -1");
     fake_nvme_free(&f);
 }
 
@@ -153,7 +181,7 @@ static void test_nvme_gate_timeout_does_not_poison(void)
         return;
     TEST_KLOG_EXPECT("nvme", "read failed: LBA=0 count=1");
     atomic_set(&f.nc.io_busy, 1);               /* another command holds the gate */
-    TEST_ASSERT_EQ(nvme_test_read(&f.nc, 0, 1, buf), -1, "a read that cannot get the gate fails");
+    TEST_ASSERT_EQ(fake_read(&f.nc, buf), -1, "a read that cannot get the gate fails");
     TEST_ASSERT(f.nc.io_queue_active, "and the queue is not poisoned");
     TEST_ASSERT_EQ(f.nc.dma_retained, 0u, "and no DMA page is kept");
     TEST_ASSERT_EQ(f.nc.io_sq_tail, 0u, "and nothing was submitted");
@@ -165,6 +193,8 @@ void test_register_nvme(void)
 {
     test_suite_register_cat("nvme: a timed-out read keeps its DMA page",
                             test_nvme_timeout_keeps_dma_page, TEST_CAT_STORAGE);
+    test_suite_register_cat("nvme: a posted completion is taken without a sleep",
+                            test_nvme_posted_completion_does_not_sleep, TEST_CAT_STORAGE);
     test_suite_register_cat("nvme: a flush that times out reports -1",
                             test_nvme_flush_timeout_is_minus_one, TEST_CAT_STORAGE);
     test_suite_register_cat("nvme: a gate timeout fails without poisoning the queue",

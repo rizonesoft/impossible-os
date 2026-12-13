@@ -993,7 +993,9 @@ static int dirent_is_file(const uint8_t *buf, uint32_t off, const struct fat32_f
  * short name and records the place. 0 when the entry now names `cluster`; -1
  * when nothing was written (the entry is untouched, and a failed read of the
  * recorded place keeps the place); FAT32_LINK_UNSURE when the entry's write
- * failed, so the disk may or may not name `cluster`. */
+ * failed, so the disk may or may not name `cluster`: the caller keeps the
+ * cluster and the volume is marked for repair, so no clean marker is set over
+ * the space it may leave lost. */
 int fat32_link_first_cluster(struct fat32_volume *vol, struct fat32_file *f, uint32_t cluster,
                              uint32_t new_size)
 {
@@ -1025,6 +1027,8 @@ int fat32_link_first_cluster(struct fat32_volume *vol, struct fat32_file *f, uin
                 fat32_stamp_modify(de);
             }
             rc = fat32_write_sectors_multi(vol, sector, 1, buf) == 0 ? 0 : FAT32_LINK_UNSURE;
+            if (rc == FAT32_LINK_UNSURE)
+                vol->needs_repair = 1;   /* the caller keeps the cluster: fsck reclaims it */
             kfree(buf);
             return rc;
         }
@@ -1067,6 +1071,8 @@ int fat32_link_first_cluster(struct fat32_volume *vol, struct fat32_file *f, uin
             f->dirent_offset = di;
             rc = fat32_write_sectors_multi(vol, sec + di / 512u, 1, buf + (di / 512u) * 512u) == 0
                ? 0 : FAT32_LINK_UNSURE;
+            if (rc == FAT32_LINK_UNSURE)
+                vol->needs_repair = 1;
             goto out;
         }
         dc = fat32_get_fat_entry(vol, dc);

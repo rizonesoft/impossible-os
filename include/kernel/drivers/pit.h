@@ -46,5 +46,8 @@ uint64_t pit_get_ticks(void);
 /* Get current PIT tick frequency in Hz */
 uint32_t pit_get_freq(void);
 
+/* Ticks a pit sleep of `ms` waits at `freq` Hz: the ceiling, at least one. */
+uint64_t pit_sleep_ticks(uint32_t ms, uint32_t freq);
+
 /* PIT driver vtable for timer HAL selection */
 extern timer_driver_t pit_driver;

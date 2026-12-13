@@ -205,7 +205,7 @@ Register NVMe namespaces as block devices for partition scanning and filesystem 
 - [/] Dataset Management / Deallocate wired to `blkdev_discard` for filesystem TRIM (-> XREF same file §1) [parked: owner named in the XREF above; re-opens when that owner ships]
 - [/] Autonomous Power State Transitions for idle power on laptops (-> XREF same file §1) [parked: owner named in the XREF above; re-opens when that owner ships]
 - [/] NVMe over Fabrics transports deferred (no SCSI translation layer needed) (-> XREF same file once networking + RDMA prerequisites exist) [parked: owner named in the XREF above; re-opens when that owner ships]
-- [/] Multi-page PRP2 / PRP-list transfers so a large read/write is one command not many 4 KiB submissions + a bounded tight-spin before the `sleep_ms(1)` completion poll (boot/mount latency) (-> XREF same file §3/§5)
+- [/] Multi-page PRP2 / PRP-list transfers so a large read/write is one command not many 4 KiB submissions (-> XREF same file §3/§5); the bounded completion spin landed in 05-storage-filesystems/TODO-04 section 17 (round 5)
       - parked: owner named in the XREF above; re-opens when that owner ships
 - [/] Persistent per-controller DMA bounce buffer allocated at I/O-queue setup, guarded by the `io_busy` gate -- avoids per-read/write `pmm_alloc_contiguous`/free on the hot path (-> XREF same file §5)
       - parked: owner named in the XREF above; re-opens when that owner ships

@@ -154,6 +154,8 @@ Port from SerenityOS BSD-2 (`Kernel/Devices/Storage/NVMe/`) and adapt to the Imp
 - [ ] Create I/O SQ (`opcode 0x01`, Admin): 4 KB DMA, QID=1, CQID=1, QSIZE=63
 - [ ] `nvme_read_sectors(lba, count, buf)` / `nvme_write_sectors(lba, count, buf)`: build SQE (opcode 0x02/0x01, NSID=1, SLB A=lba, NLB=count-1, PRP1=buf_phys); ring SQ tail doorbell; wait on CQE (poll or MSI)
 - [ ] IRQ handler: read CQE from CQ head; check `SF.P` phase bit; process status; advance head; ring CQ head doorbell
+- [ ] NVMe timeouts on a wall clock: each NVMe poll counts `sleep_ms(1)` calls, which with interrupts on wait a whole tick, so a dead controller is given up after up to 10x CAP.TO
+  - Time the waits on the monotonic clock once completions are interrupt driven (the item above). XREF: 05-storage-filesystems/TODO-04 section 17 (round 5 item).
 - [ ] `blkdev_register(&nvme_blkops, ns_size_sectors, sector_size)`
 - [ ] Boot log: `[NVMe] Controller ready: %s, %llu GB, %u B/sector`
 - [ ] Commit: `"drivers: NVMe 1.4 built-in driver -- Admin+IO queues, Identify, read/write, blkdev_register"`

@@ -87,9 +87,11 @@ int fat32_link_fresh(struct fat32_volume *vol, uint32_t last, uint32_t next)
         return 0;
     if (fat32_set_fat_entry(vol, last, 0x0FFFFFFF) == 0)
         fat32_free_chain(vol, next);
-    else
+    else {
+        vol->needs_repair = 1;   /* a lost cluster: no clean marker over it */
         klog(LOG_WARN, "fat32", "extend: link of cluster %u half written; kept allocated",
              (uint64_t)next);
+    }
     return -1;
 }
 

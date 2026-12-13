@@ -2706,11 +2706,14 @@ static void test_fat32_unlinked_first_cluster_fails_write(void)
     fx_file_from_entry(&fx, "empty.txt", &f);
     TEST_ASSERT_EQ(f.first_cluster, 0u, "a truncated file has no chain");
     free_before = fx_free_clusters(&fx);
+    TEST_ASSERT_EQ(fx.vol->needs_repair, 0, "the volume starts with nothing to repair");
 
     fx.fail_write_lba = cluster_to_sector(fx.vol, FX_ROOT_CLUSTER);
     TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 0, 3, (const uint8_t *)"42\n"), -1,
                    "a write whose cluster cannot be linked fails");
     fx.fail_write_lba = FX_NO_FAULT;
+    TEST_ASSERT_EQ(fx.vol->needs_repair, 1,
+                   "the cluster it keeps marks the volume for repair, so no clean marker covers it");
     TEST_ASSERT_EQ(f.first_cluster, 0u, "the file object keeps no unlinked chain");
     TEST_ASSERT_EQ(fx_free_clusters(&fx), free_before - 1u,
                    "the cluster was not returned to the free pool");
@@ -5370,6 +5373,8 @@ static void test_fat32_half_linked_cluster_stays_allocated(void)
     link = fat32_get_fat_entry(fx.vol, c);
     TEST_ASSERT(link >= 0x0FFFFFF8u || fat32_get_fat_entry(fx.vol, link) != 0u,
                 "a cluster the primary FAT links to is never free");
+    TEST_ASSERT(fat32_get_fat_entry(fx.vol, n) != 0u, "the new cluster is kept allocated");
+    TEST_ASSERT_EQ(fx.vol->needs_repair, 1, "a cluster kept by a half-written link marks the volume for repair");
     fx_close(&fx);
 }
 

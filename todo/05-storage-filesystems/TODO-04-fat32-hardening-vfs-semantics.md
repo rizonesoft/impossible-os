@@ -475,11 +475,16 @@ Windows file system drivers support opportunistic locks that allow clients to ca
   - Also: close writes back through `fat32_flush_disk` (FSInfo, then the cache); a read-only volume keeps a recounted FSInfo hint in memory; a failed cluster release sets `needs_repair`.
   - A metadata query whose stat fails fails (`STATUS_IO_DEVICE_ERROR`); `fat32_fsck` is internal and `fat32_run_fsck` refuses a repair on a sealed volume.
 - [x] Round 2 findings outside this section are filed: unreferenced FILE_OBJECTs in the NT file services (XREF: 05-storage-filesystems/TODO-05 section 3), dirty marker on every mount (section 22 here)
-- [x] Round 3 fixes: driver poll loops keep a wall-clock deadline (`poll_deadline`), not a count of tick-long sleeps; NVMe transfers run on a controller pointer
+- [x] Round 3 fixes: NVMe transfers run on a controller pointer (the wall-clock poll deadline added here was removed in round 5)
   - The interrupts-off sleep uses the TSC at the loader's rate before `mono_clock_init`; tests drive a private fake controller, never the live array; `nvme_flush` returns 0 or -1.
   - `needs_repair` also on a half-written allocation and a truncate cut that may land late; only a volume mounted read-only keeps FSInfo in memory.
-- [x] Round 4 fixes: a PM timer deadline extends its counter's wraps itself; a counter stopped for 1024 checks is abandoned for a count of the milliseconds left
-  - An NVMe completion gets a whole CAP.TO after the queue gate, so a command that waited cannot poison a healthy controller; the timer tests measure on the deadline's own counter.
+- [x] Round 4 fixes: the timer tests measure an interrupts-off sleep on the counter it reads (its PM wrap and stall handling went with the deadline in round 5)
+- [x] Round 5: the poll deadline is removed, its findings in rounds 4 and 5 all in its own code; NVMe polls count CAP.TO in milliseconds again
+  - An interrupts-off `sleep_ms` reads the monotonic TSC or HPET, else the PM timer directly, before the loader's TSC rate (`sleep_poll_counter`); HPET and PM reads are bounded a millisecond.
+  - A PIT sleep waits at least one tick (`pit_sleep_ticks`): at 100 Hz `sleep_ms(1)` was zero ticks, so a TCG NVMe wait gave up after microseconds and poisoned the queue.
+  - An NVMe command spins on its completion (`NVME_COMPLETION_SPIN`) before sleeping a tick; `io_slept` counts the commands that slept.
+  - An uncertain first-cluster link and a half-written chain link set `needs_repair`, so no clean marker covers the cluster they keep.
+  - NVMe waits with interrupts on can run to a tick per counted millisecond: filed in 04-drivers-hardware/TODO-08 section 5 (item "NVMe timeouts on a wall clock").
 
 **Test checkpoint:** Delete a large directory on a FAT32 volume: every device read and write of the operation runs with interrupts on and the volume lock held (fixture callbacks record both), timer ticks keep counting, and a reentrant caller, or a caller with interrupts off while another thread holds the lock, gets an error with no device I/O (one with interrupts off and the lock free tries once and proceeds). Test on: QEMU TCG (device emulation), bare metal.
 

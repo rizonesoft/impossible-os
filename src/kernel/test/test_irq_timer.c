@@ -247,121 +247,100 @@ static inline uint64_t test_rdtsc(void)
     return ((uint64_t)hi << 32) | lo;
 }
 
-/* Nanoseconds on the counter a poll deadline started now would use, or 0 for
- * one that would count calls (the PM timer reading is a raw tick count). Two
- * counters are not compared: the loader's TSC rate is calibrated against UEFI
- * Stall and can read a correct HPET wait about 1% short. */
-static uint64_t test_poll_clock_ns(void)
-{
-    uint32_t src = mono_clock_source_id();
-    uint64_t tsc_hz = boot_timing_tsc_freq();
-    uint64_t t;
+/* The interrupts-off sleep is measured on the counter it reads. Two counters
+ * are not compared: the loader's TSC rate is calibrated against UEFI Stall and
+ * can read a correct HPET wait about 1% short. */
+struct sleep_mark {
+    int      kind;
+    uint64_t v;
+};
 
-    if (src == MONO_SRC_TSC || src == MONO_SRC_HPET)
-        return mono_ns();
-    if (!tsc_hz)
+static uint32_t test_pm_mask(void)
+{
+    return acpi_pmtimer_is_32bit() ? 0xFFFFFFFFu : 0x00FFFFFFu;
+}
+
+static struct sleep_mark test_sleep_mark(void)
+{
+    struct sleep_mark m;
+
+    m.kind = sleep_poll_counter(mono_clock_source_id(), acpi_get_pmtimer_port() != 0,
+                                boot_timing_tsc_freq());
+    switch (m.kind) {
+    case SLEEP_POLL_MONO_TSC:
+    case SLEEP_POLL_MONO_HPET: m.v = mono_ns(); break;
+    case SLEEP_POLL_PM:        m.v = acpi_pmtimer_read_value() & test_pm_mask(); break;
+    case SLEEP_POLL_TSC:       m.v = test_rdtsc(); break;
+    default:                   m.v = 0; break;
+    }
+    return m;
+}
+
+/* Nanoseconds from a to b on a's counter, or 0 when it has none. A PM span
+ * must be shorter than one wrap (4.69 s). */
+static uint64_t test_sleep_span_ns(struct sleep_mark a)
+{
+    struct sleep_mark b = test_sleep_mark();
+    uint64_t hz = boot_timing_tsc_freq();
+
+    if (b.kind != a.kind)
         return 0;
-    t = test_rdtsc();
-    return (t / tsc_hz) * 1000000000ULL + ((t % tsc_hz) * 1000000000ULL) / tsc_hz;
+    switch (a.kind) {
+    case SLEEP_POLL_MONO_TSC:
+    case SLEEP_POLL_MONO_HPET: return b.v - a.v;
+    case SLEEP_POLL_PM:        return mono_pmtmr_delta_ns((uint32_t)a.v, (uint32_t)b.v, test_pm_mask());
+    case SLEEP_POLL_TSC:       return (b.v - a.v) / hz * 1000000000ULL + ((b.v - a.v) % hz) * 1000000000ULL / hz;
+    default:                   return 0;
+    }
 }
 
 static void test_sleep_ms_with_irqs_off(void)
 {
     uint64_t flags = local_irq_save();
-    uint64_t a = test_poll_clock_ns();
-    uint64_t b;
+    struct sleep_mark a = test_sleep_mark();
+    uint64_t span;
     int still_off;
 
     sleep_ms(2);
-    b = test_poll_clock_ns();
+    span = test_sleep_span_ns(a);
     still_off = !irqs_enabled();
     local_irq_restore(flags);
     TEST_ASSERT(still_off, "an interrupts-off sleep_ms leaves interrupts off");
-    if (!a) {
-        TEST_SKIP("no counter a poll deadline reads in ns: the sleep returned, its length is not measurable");
+    if (a.kind == SLEEP_POLL_SPIN) {
+        TEST_SKIP("no counter: the sleep returned, its length is not measurable");
         return;
     }
-    TEST_ASSERT(b - a >= 2000000ULL, "an interrupts-off sleep_ms(2) waits at least 2 ms on its own counter");
-    TEST_ASSERT(b - a < 200000000ULL, "and returns");
+    TEST_ASSERT(span >= 2000000ULL, "an interrupts-off sleep_ms(2) waits at least 2 ms on its own counter");
+    TEST_ASSERT(span < 200000000ULL, "and returns");
 }
 
-/* A poll deadline passes once its time has run on a counter that runs with
- * interrupts off, not after a count of sleep_ms(1) calls (each lasts a whole
- * tick); with no such counter it counts calls. */
-static void test_poll_deadline(void)
+/* A PIT sleep waits at least what it was asked: at 100 Hz a 1 ms sleep is one
+ * tick, never zero (zero made a loop of sleep_ms(1) calls a tight spin). */
+static void test_pit_sleep_rounds_up(void)
 {
-    struct poll_deadline d;
-    uint64_t a, b;
-    uint32_t calls = 0;
-    uint8_t clock;
-
-    a = test_poll_clock_ns();
-    poll_deadline_start(&d, 30);
-    clock = d.clocked;
-    while (!poll_deadline_passed(&d)) {
-        sleep_ms(1);
-        calls++;
-    }
-    b = test_poll_clock_ns();
-    if (!clock) {
-        TEST_ASSERT_EQ(calls, 30u, "without a counter it allows one call per millisecond");
-    } else if (a) {
-        TEST_ASSERT(b - a >= 30000000ULL, "a 30 ms deadline passes no earlier than 30 ms");
-        TEST_ASSERT(b - a < 90000000ULL, "and well before a count of 30 tick-long sleeps");
-    }
-    /* On the PM timer (no ns reading here), passing is the check. */
-    d.clocked = 0;
-    d.left = 2;
-    TEST_ASSERT(!poll_deadline_passed(&d), "a counting deadline allows its first call");
-    TEST_ASSERT(!poll_deadline_passed(&d), "and its second");
-    TEST_ASSERT(poll_deadline_passed(&d), "and passes on the third");
+    TEST_ASSERT_EQ(pit_sleep_ticks(1, 100), 1u, "1 ms at 100 Hz waits one tick");
+    TEST_ASSERT_EQ(pit_sleep_ticks(9, 100), 1u, "9 ms at 100 Hz waits one tick");
+    TEST_ASSERT_EQ(pit_sleep_ticks(11, 100), 2u, "11 ms at 100 Hz waits two ticks");
+    TEST_ASSERT_EQ(pit_sleep_ticks(500, 100), 50u, "a whole number of ticks is exact");
+    TEST_ASSERT_EQ(pit_sleep_ticks(0, 100), 1u, "and never fewer than one");
+    TEST_ASSERT_EQ(pit_sleep_ticks(1, 1000), 1u, "1 ms at 1 kHz waits one tick");
 }
 
-/* A PM timer deadline extends the counter's wraps from its own readings, so
- * it passes with interrupts off, when the monotonic clock's PM epoch (banked
- * by the timer interrupt) stands still. A 24-bit counter at 3.579545 MHz
- * wraps every 4.69 s; the readings here cross two wraps in 3 ms steps. */
-static void test_poll_deadline_pm_wraps(void)
+/* The counter order: a hardware monotonic source the timer interrupt does not
+ * extend, then the PM timer read directly (before an unqualified loader TSC
+ * rate, which frequency changes can move), then the loader rate. */
+static void test_sleep_poll_counter_order(void)
 {
-    struct poll_deadline d;
-    uint32_t raw = 0x00FFF000u, step = 10739u;   /* about 3 ms of PM ticks */
-    uint32_t i;
-    int passed = 0;
-
-    d = (struct poll_deadline){0};
-    d.clocked = POLL_CLOCK_PMTMR;
-    d.pm_mask = 0x00FFFFFFu;
-    d.pm_last = raw;
-    d.end_ns = 10000ULL * 1000000ULL;            /* 10 s, across two wraps */
-    for (i = 0; i < 4000 && !passed; i++) {
-        raw = (raw + step) & 0x00FFFFFFu;
-        passed = poll_deadline_observe(&d, poll_deadline_pm_ns(&d, raw));
-    }
-    TEST_ASSERT(passed, "a PM timer deadline passes across the counter's wraps");
-    TEST_ASSERT(d.pm_ns >= 10000ULL * 1000000ULL && d.pm_ns < 10010ULL * 1000000ULL,
-                "with the elapsed time the readings add up to");
-}
-
-/* A counter that stops advancing is abandoned for a count of the milliseconds
- * left, so a dead clock cannot hold a poll loop for ever. */
-static void test_poll_deadline_stalled_clock(void)
-{
-    struct poll_deadline d;
-    uint32_t i, early = 0;
-
-    d = (struct poll_deadline){0};
-    d.clocked = POLL_CLOCK_MONO;
-    d.last_ns = 5000000ULL;
-    d.end_ns = 5000000ULL + 3000000ULL;          /* 3 ms left */
-    for (i = 0; i < POLL_STALL_CHECKS && d.clocked; i++)
-        early += (uint32_t)poll_deadline_observe(&d, 5000000ULL);
-    TEST_ASSERT_EQ(early, 0u, "a stopped reading does not pass the deadline");
-    TEST_ASSERT_EQ(i, POLL_STALL_CHECKS, "it is abandoned after POLL_STALL_CHECKS checks, not before");
-    TEST_ASSERT_EQ(d.clocked, 0, "a counter stopped for POLL_STALL_CHECKS checks is abandoned");
-    TEST_ASSERT_EQ(d.left, 3u, "for a count of the milliseconds left");
-    TEST_ASSERT(!poll_deadline_passed(&d) && !poll_deadline_passed(&d) && !poll_deadline_passed(&d),
-                "which allows three more calls");
-    TEST_ASSERT(poll_deadline_passed(&d), "and then passes");
+    TEST_ASSERT_EQ(sleep_poll_counter(MONO_SRC_TSC, 1, 1000), SLEEP_POLL_MONO_TSC,
+                   "invariant TSC: the monotonic clock");
+    TEST_ASSERT_EQ(sleep_poll_counter(MONO_SRC_HPET, 1, 1000), SLEEP_POLL_MONO_HPET, "HPET: the monotonic clock");
+    TEST_ASSERT_EQ(sleep_poll_counter(MONO_SRC_PMTMR, 1, 1000), SLEEP_POLL_PM,
+                   "monotonic PM timer (extended by the tick): the PM timer read directly, not the loader TSC");
+    TEST_ASSERT_EQ(sleep_poll_counter(MONO_SRC_LAPIC, 1, 1000), SLEEP_POLL_PM, "tick-driven clock: the PM timer");
+    TEST_ASSERT_EQ(sleep_poll_counter(MONO_SRC_NONE, 1, 1000), SLEEP_POLL_PM,
+                   "before the monotonic clock: the PM timer");
+    TEST_ASSERT_EQ(sleep_poll_counter(MONO_SRC_NONE, 0, 1000), SLEEP_POLL_TSC, "no PM timer: the loader TSC rate");
+    TEST_ASSERT_EQ(sleep_poll_counter(MONO_SRC_LAPIC, 0, 0), SLEEP_POLL_SPIN, "nothing: an uncalibrated spin");
 }
 
 static void test_uptime_ns_monotonic(void)
@@ -579,12 +558,10 @@ void test_register_irq_timer(void)
         test_system_timer_selected, TEST_CAT_BOOT);
     test_suite_register_cat("Timer: sleep_ms with interrupts off returns",
         test_sleep_ms_with_irqs_off, TEST_CAT_BOOT);
-    test_suite_register_cat("Timer: a poll deadline runs on time, not on sleep count",
-        test_poll_deadline, TEST_CAT_BOOT);
-    test_suite_register_cat("Timer: a PM timer deadline extends the counter's wraps",
-        test_poll_deadline_pm_wraps, TEST_CAT_BOOT);
-    test_suite_register_cat("Timer: a stopped clock cannot hold a poll deadline",
-        test_poll_deadline_stalled_clock, TEST_CAT_BOOT);
+    test_suite_register_cat("Timer: an interrupts-off sleep reads the PM timer before the loader TSC",
+        test_sleep_poll_counter_order, TEST_CAT_BOOT);
+    test_suite_register_cat("Timer: a PIT sleep waits at least one tick",
+        test_pit_sleep_rounds_up, TEST_CAT_BOOT);
     test_suite_register_cat("irq_timer: uptime_ns monotonic",
         test_uptime_ns_monotonic, TEST_CAT_BOOT);
     test_suite_register_cat("irq_timer: HPET consistency",
