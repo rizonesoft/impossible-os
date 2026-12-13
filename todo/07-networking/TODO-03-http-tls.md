@@ -28,7 +28,7 @@ title: "TODO-03 -- HTTP/HTTPS Client & TLS"
 
 ## Outcome
 
-- `url_parse(str, &url)` correctly splits scheme/host/port/path/query for HTTP and HTTPS URLs (no heap allocation).
+- `url_parse(str, buf, buf_len, &url)` correctly splits scheme/host/port/path/query for HTTP and HTTPS URLs (no heap allocation).
 - `http_get(url, buf, max)` and `http_post(url, ct, body, blen, buf, max)` work over plain TCP with redirect following (up to 5 hops) and chunked transfer decoding.
 - `wget <url> [-o file]` and `curl <url>` shell commands with progress bars.
 - Mbed TLS compiled and linked as a freestanding kernel static library (`lib/libmbedtls.a`).
@@ -40,7 +40,7 @@ title: "TODO-03 -- HTTP/HTTPS Client & TLS"
 
 | ⭐  | Order | Deliverable                                                                             | Depends On                                                     | Status |
 | --- | :---: | --------------------------------------------------------------------------------------- | -------------------------------------------------------------- | :----: |
-| 💎  |   1   | §1 URL parser -- `struct url`, scheme/host/port/path/query split, no heap               | Nothing -- standalone parser                                   |  [ ]   |
+| 💎  |   1   | §1 URL parser -- `struct url`, scheme/host/port/path/query split, no heap               | Nothing -- standalone parser                                   |  [/]   |
 | 💎  |   2   | §2 HTTP GET -- `http_get()`, status line + header parse, body read, 5-hop redirect      | §1 (URL); DNS + socket layer (TODO-02)                         |  [ ]   |
 | 💎  |   3   | §3 HTTP POST + chunked TE -- `http_post()`, `Content-Length`, hex chunk decoder         | §2 (baseline HTTP send/receive)                                |  [ ]   |
 | ⭐  |   4   | §4 `wget`/`curl` shell commands -- progress bar, file save, FTP stub                    | §2, §3 (HTTP client must work before shell commands wire it)   |  [ ]   |
@@ -55,17 +55,18 @@ title: "TODO-03 -- HTTP/HTTPS Client & TLS"
 
 Define `struct url`. Parse `http://host:port/path?query#fragment` and `https://` URLs in-place (no heap allocation). Set default ports 80/443. Support IPv6 literal hostnames `[::1]`.
 
-**Files:** `src/kernel/net/url.c` (new), `include/kernel/net/http.h` (new)
+**Files:** `src/kernel/net/url.c`, `include/kernel/net/http.h`, `src/kernel/test/test_url.c`
 
-> [!NOTE]
-> In-place splitting: the parser writes `\0` terminators into a caller-supplied mutable copy of the URL string; pointers in `struct url` point into that buffer. Maximum component lengths: scheme 8, host 253, path 2048, query 2048. Default port: `url.port = (url.https) ? 443 : 80` if no port component found. IPv6 literal: if host starts with `[`, scan to `]`, strip brackets, store in `url.host`. Fragment (`#`) is parsed but not stored (irrelevant to HTTP requests). Empty path normalizes to `"/"`.
+The caller supplies storage of at least the input length plus one byte, which can be the input itself. Smaller buffers work when the packed components fit. The parser validates all components before writing. On invalid input or insufficient storage it clears the result, returns `-EINVAL` and leaves the buffer untouched. It accepts HTTP and HTTPS, DNS labels and bracketed IPv6 literals, decimal ports from 1 through 65535, hosts up to 253 bytes and paths and queries up to 2048 bytes each. It preserves escapes, omits fragments and distinguishes a missing query from an empty query.
 
-- [ ] `struct url { char *scheme; char *host; uint16_t port; char *path; char *query; uint8_t https; }` in `http.h`
-- [ ] `url_parse(const char *input, char *buf, size_t buf_len, struct url *out)` → 0 or -EINVAL: copy `input` into `buf`; scan and set `\0` delimiters; fill `out`; normalize empty path to `"/"`
-- [ ] `url_is_https(url)` inline: returns `url->https`
-- [ ] IPv6 host strip: detect `[` prefix; advance pointer past `]` before looking for `:port`
-- [ ] Test cases in serial log: `http://example.com/path?q=1` → host=`example.com`, port=80, path=`/path`, query=`q=1`; `https://[::1]:8443/` → host=`::1`, port=8443, https=1
+- [x] Define `struct url` in `include/kernel/net/http.h` with scheme, host, port, path, query and HTTPS flag
+- [x] Implement `url_parse()` in `src/kernel/net/url.c` with caller-owned storage, default ports 80 and 443 and default path `/`
+- [x] Provide the inline `url_is_https()` accessor in `include/kernel/net/http.h`
+- [x] Validate IPv6 literals and strip brackets before returning the host in `src/kernel/net/url.c`
+- [x] Check `http://example.com/path?q=1` and `https://[::1]:8443/` in the serial log through `src/kernel/test/test_url.c`
 - [ ] Commit: `"net/http: URL parser -- scheme/host/port/path/query, IPv6 literal, no-heap in-place split"`
+
+> **Test runner:** `scripts\debug\kernel\run-ipc-tests.bat` (SUITE=ipc) | 4 URL suites, 45 assertions, 0 failures expected
 
 ## 2. HTTP GET
 
@@ -200,16 +201,16 @@ Pool of 8 connections per host (`host:port` key). Reuse existing TCP (or TLS) co
 ## OS Comparison
 
 
-| ⭐  | Feature                                        | 🪟 Win11                                                             | 🐧 Linux                                                             | 🚀 Impossible OS                                             |
-| --- | ---------------------------------------------- | -------------------------------------------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------ |
-| 💎  | URL parser                                     | ✅ `wininet.dll` `InternetCrackUrl()`; heap-based                    | ✅ glibc `getaddrinfo()`; various userspace URL                      | ⬜ §1 -- stack-only in-place parse; kernel-native; no        |
-| 💎  | HTTP GET                                       | ✅ `winhttp.dll` `WinHttpSendRequest()`; full redirect follow        | ✅ `libcurl`/`wget`/glibc; kernel HTTP via eBPF                      | ⬜ §2 -- kernel-native `http_get()`; no userspace DLL        |
-| 💎  | HTTP POST + chunked transfer decoder           | ✅ `winhttp.dll` `WinHttpWriteData()`; chunked handled transparently | ✅ `libcurl` chunked support                                         | ⬜ §3 -- hex-chunk state machine; chunk-boundary-safe across |
-| ⭐  | `wget` + `curl` built-in with progress bar     | ✅ `curl.exe` bundled since Win10 21H1                               | ✅ `wget` + `curl` as standard                                       | ⬜ §4 -- `⭐` both built into the                            |
-| ⭐  | Mbed TLS as freestanding kernel static library | ✅ `schannel.dll` (kernel TLS in `ncrypt.sys`                        | ✅ kernel TLS via `ktls` +                                           | ⬜ §5 -- `⭐` single self-contained kernel library           |
-| 💎  | CA cert store                                  | ✅ Windows Certificate Store (`certmgr`); Mozilla                    | ✅ `/etc/ssl/certs/`; `update-ca-certificates`; `x509_verify_cert()` | ⬜ §6 -- 130 Mozilla root CAs at                             |
-| 💎  | HTTPS GET/POST                                 | ✅ `WinHttpSendRequest()` with TLS via SChannel;                     | ✅ `libcurl`/`wget` with OpenSSL; TLS 1.3                            | ⬜ §7 -- Mbed TLS handshake; SNI; CN/SAN                     |
-| 💎  | HTTP/1.1 keep-alive pool                       | ✅ `WinHTTP` session-level connection pooling; transparent           | ✅ `libcurl` multi-handle persistent connections; kernel             | ⬜ §8 -- kernel-native pool shared by `http_get`+`https_get` |
+| ⭐  | Feature                                        | 🪟 Win11                                                             | 🐧 Linux                                                             | 🚀 Impossible OS                                               |
+| --- | ---------------------------------------------- | -------------------------------------------------------------------- | -------------------------------------------------------------------- | -------------------------------------------------------------- |
+| 💎  | URL parser                                     | ✅ `wininet.dll` `InternetCrackUrl()`; heap-based                    | ✅ glibc `getaddrinfo()`; various userspace URL                      | ✅ §1 HTTP and HTTPS in caller storage, IPv6 literals, no heap |
+| 💎  | HTTP GET                                       | ✅ `winhttp.dll` `WinHttpSendRequest()`; full redirect follow        | ✅ `libcurl`/`wget`/glibc; kernel HTTP via eBPF                      | ⬜ §2 -- kernel-native `http_get()`; no userspace DLL          |
+| 💎  | HTTP POST + chunked transfer decoder           | ✅ `winhttp.dll` `WinHttpWriteData()`; chunked handled transparently | ✅ `libcurl` chunked support                                         | ⬜ §3 -- hex-chunk state machine; chunk-boundary-safe across   |
+| ⭐  | `wget` + `curl` built-in with progress bar     | ✅ `curl.exe` bundled since Win10 21H1                               | ✅ `wget` + `curl` as standard                                       | ⬜ §4 -- `⭐` both built into the                              |
+| ⭐  | Mbed TLS as freestanding kernel static library | ✅ `schannel.dll` (kernel TLS in `ncrypt.sys`                        | ✅ kernel TLS via `ktls` +                                           | ⬜ §5 -- `⭐` single self-contained kernel library             |
+| 💎  | CA cert store                                  | ✅ Windows Certificate Store (`certmgr`); Mozilla                    | ✅ `/etc/ssl/certs/`; `update-ca-certificates`; `x509_verify_cert()` | ⬜ §6 -- 130 Mozilla root CAs at                               |
+| 💎  | HTTPS GET/POST                                 | ✅ `WinHttpSendRequest()` with TLS via SChannel;                     | ✅ `libcurl`/`wget` with OpenSSL; TLS 1.3                            | ⬜ §7 -- Mbed TLS handshake; SNI; CN/SAN                       |
+| 💎  | HTTP/1.1 keep-alive pool                       | ✅ `WinHTTP` session-level connection pooling; transparent           | ✅ `libcurl` multi-handle persistent connections; kernel             | ⬜ §8 -- kernel-native pool shared by `http_get`+`https_get`   |
 
 > **After §1–§8:** Impossible OS has a fully self-contained, kernel-native HTTP/HTTPS client with zero userspace library dependencies. The combination of `wget` + `curl` built into the base OS (`⭐`), Mbed TLS as a freestanding kernel library (`⭐`), and the in-kernel connection pool positions the networking stack to directly support a browser, package manager, and OS update service without any additional runtime libraries.
 
