@@ -183,36 +183,48 @@ def test_replay_culprit_registered_and_passes_with_fixture_judge(monkeypatch):
                 ans.served = "anthropic/claude-opus-5-5"
                 ans.shape = "approved"
                 return ans
+        if "QEMU timed out" in text:
+            ans = mechanics.Answer({"culprit": None, "reason": "ambiguous timeout"})
+            ans.served = "anthropic/claude-opus-5-5"
+            ans.shape = "approved"
+            return ans
         return None
 
     monkeypatch.setattr(mechanics, "ask", fake_ask)
     passed, detail = replay_mod.replay_culprit()
-    assert passed is True and detail["hits"] == detail["cases"] == 3
+    assert passed is True and detail["hits"] == detail["cases"] == 4
+    # Unavailable judge (returns None) must NOT pass the ambiguous null-expected case.
+    monkeypatch.setattr(mechanics, "ask", lambda *a, **kw: None)
+    passed_none, detail_none = replay_mod.replay_culprit()
+    assert passed_none is False and detail_none["hits"] == 0
 
 
 def test_step_reconciles_interrupted_building_journal_before_shadow_scan(tmp_path, monkeypatch):
-    """Plan finding 3: an interrupted `building` journal reconciles via _land_locked without calling _compare."""
+    """Plan finding 3 & round-1 P3: an interrupted `building` journal runs Live.reconcile() directly without calling _compare."""
     state = tmp_path / "state"
     state.mkdir()
     integrate.write_journal(state, {"attempt": "a1", "phase": "building", "members": []})
     called = []
 
     def fail_compare(*a, **kw):
-        raise AssertionError("_compare must not run while a journal exists")
+        raise AssertionError("_compare must not run while a building journal is reconciling")
 
-    def fake_land_locked(st, repo, wt, held, *, j=None, pre_rec=None):
-        called.append(("land_locked", j.get("phase") if j else None))
-        return {"reconciled": True}
+    class FakeLive:
+        def __init__(self, repo, wt, st, sb):
+            pass
+        def reconcile(self):
+            called.append("reconcile")
 
     monkeypatch.setattr(integrate, "_compare", fail_compare)
-    monkeypatch.setattr(integrate, "_land_locked", fake_land_locked)
+    monkeypatch.setattr(integrate, "Live", FakeLive)
     ns = type("Args", (), {"worktree": tmp_path / "wt"})()
     rc = integrate._step(ns, state, tmp_path)
-    assert rc == 0 and called == [("land_locked", "building")]
+    assert rc == 0 and called == ["reconcile"]
 
 
-def test_step_shadow_to_live_transition_and_single_instance_exclusion(tmp_path, monkeypatch):
-    """Plan findings 1 & 4: _step runs shadow when record fails, transitions to live once it passes, and respects single_instance."""
+def test_step_shadow_to_live_transition_clears_stale_lease_and_runs_recheck(tmp_path, monkeypatch):
+    """Round-1 P2 regressions: _step runs Lander.recheck() before shadow/live dispatch, clears any stale live lease
+    when falling back to shadow, transitions to live once record passes, and respects single_instance."""
     state = tmp_path / "state"
     state.mkdir()
     events = []
@@ -221,6 +233,12 @@ def test_step_shadow_to_live_transition_and_single_instance_exclusion(tmp_path, 
     monkeypatch.setattr(integrate, "_compare", lambda *a, **kw: dict(rec_state))
     monkeypatch.setattr(integrate, "read_handoffs", lambda repo: {})
 
+    class FakeLander:
+        def __init__(self, repo, wt, st, sb):
+            pass
+        def recheck(self):
+            events.append("recheck")
+
     class FakeCycle:
         def __init__(self, repo, wt, st, sb):
             self.base = "b" * 40
@@ -228,20 +246,22 @@ def test_step_shadow_to_live_transition_and_single_instance_exclusion(tmp_path, 
             events.append("shadow")
             return []
 
+    monkeypatch.setattr(integrate, "Lander", FakeLander)
     monkeypatch.setattr(integrate, "Cycle", FakeCycle)
     monkeypatch.setattr(integrate, "_land_locked", lambda st, repo, wt, held, **kw: events.append("live") or {"ok": True})
     ns = type("Args", (), {"worktree": tmp_path / "wt"})()
 
-    # 1. Shadow while record does not pass.
+    # Pre-seed a fresh live lease, then fall back to shadow: live.json MUST be cleared and recheck MUST run.
+    (state / lanes.INTEGRATOR_LEASE).write_text(json.dumps({"pid": os.getpid(), "at": time.time(), "admits": True}))
     assert integrate._step(ns, state, tmp_path) == 0
-    assert events == ["shadow"] and not (state / lanes.INTEGRATOR_LEASE).exists()
+    assert events == ["recheck", "shadow"] and not (state / lanes.INTEGRATOR_LEASE).exists()
 
-    # 2. Record passes -> transitions automatically to live with no operator step.
+    # Record passes -> transitions automatically to live with no operator step.
     rec_state["passes"] = True
     assert integrate._step(ns, state, tmp_path) == 0
-    assert events == ["shadow", "live"]
+    assert events == ["recheck", "shadow", "recheck", "live"]
 
-    # 3. Contention: holding single_instance(state) makes _step exit EXIT_BUSY without touching worktree.
+    # Contention: holding single_instance(state) makes _step exit EXIT_BUSY without touching worktree.
     with integrate.single_instance(state):
         assert integrate._step(ns, state, tmp_path) == integrate.EXIT_BUSY
 
@@ -403,7 +423,7 @@ def test_serve_cooperative_sigterm_waits_for_active_step_before_releasing_lock(t
         encoding="utf-8",
     )
     env = {**os.environ, "XDG_STATE_HOME": str(xdg)}
-    proc = subprocess.Popen([sys.executable, str(harness)], env=env)
+    proc = subprocess.Popen([sys.executable, str(harness)], env=env, start_new_session=True)
     try:
         end = time.monotonic() + 5.0
         while not ready_file.exists() and time.monotonic() < end:
@@ -416,7 +436,47 @@ def test_serve_cooperative_sigterm_waits_for_active_step_before_releasing_lock(t
         assert marker.exists() and marker.read_text() == "clean"
         assert not (st / integrate.SERVE_FILE).exists()
     finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
+        with contextlib.suppress(ProcessLookupError, OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            proc.wait(timeout=2)
+
+
+def test_serve_json_fifo_never_blocks_lanes_or_watcher(tmp_path):
+    """Round-1 P1 regression: a FIFO at serve.json must be refused non-blockingly by both lanes and watcher."""
+    st = tmp_path / "integrator"
+    st.mkdir()
+    os.mkfifo(st / "serve.json")
+    t0 = time.monotonic()
+    alive, rec = lanes._integrator_serve_alive(st)
+    summary = watcher_record.integrator_summary(st)
+    assert time.monotonic() - t0 < 2.0
+    assert alive is False and rec is None
+    assert "integrator: stopped" in summary
+
+
+def test_culprit_evidence_reads_tail_of_transcript_over_256kib(tmp_path):
+    """Round-1 P3 regression: failing transcripts larger than 256 KiB still deliver their failure tail."""
+    cycle, _calls, _rec, art_str, _repo = _make_cycle(tmp_path, "h2")
+    art = Path(art_str)
+    art.write_text(("x" * (300 * 1024)) + "\nFAIL_AT_VERY_END_MARKER\n", encoding="utf-8")
+    red = {"status": "red", "label": "unit", "artifact": str(art), "paths": ["src/a.c"]}
+    ev = cycle._culprit_evidence([{"id": "h1"}, {"id": "h2"}], red)
+    assert any("FAIL_AT_VERY_END_MARKER" in e["text"] for e in ev)
+
+
+def test_ensure_integrator_raises_when_daemon_exits_during_startup(tmp_path, monkeypatch):
+    """Round-1 P2 regression: _ensure_integrator raises LifeError with stderr diagnostic if launch fails."""
+    xdg = tmp_path / "xdg"
+    (xdg / "impossible-os" / "lanes" / "bus" / "integrator").mkdir(parents=True)
+    monkeypatch.setenv("XDG_STATE_HOME", str(xdg))
+    monkeypatch.setattr(lanes, "_runner_live", lambda: True)
+    fake_root = tmp_path / "root"
+    bad = fake_root / "scripts" / "overnight" / "integrate.py"
+    bad.parent.mkdir(parents=True)
+    bad.write_text("import sys; print('boom-startup', file=sys.stderr); sys.exit(9)\n", encoding="utf-8")
+    monkeypatch.setattr(lanes, "LIFE_ROOT", fake_root)
+    with pytest.raises(lanes.LifeError, match="boom-startup"):
+        lanes._ensure_integrator()
+
 

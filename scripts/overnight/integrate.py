@@ -907,12 +907,29 @@ class Cycle:
         art = red.get("artifact")
         if art:
             p = Path(str(art))
+            flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
             try:
-                raw = read_nofollow(p.parent, p.name, limit=256 * 1024)
-                tail = raw.decode("utf-8", errors="replace")[-mechanics.EXCERPT_CHARS:]
-                if tail.strip():
-                    ev.append(mechanics.excerpt(f"failing-check:{want}", tail))
-            except (OSError, ValueError):
+                fd = os.open(p, flags)
+                try:
+                    st = os.fstat(fd)
+                    if stat.S_ISREG(st.st_mode):
+                        want_bytes = mechanics.EXCERPT_CHARS * 4
+                        if st.st_size > want_bytes:
+                            os.lseek(fd, st.st_size - want_bytes, os.SEEK_SET)
+                        chunks = []
+                        left = want_bytes
+                        while left > 0:
+                            buf = os.read(fd, min(8192, left))
+                            if not buf:
+                                break
+                            chunks.append(buf)
+                            left -= len(buf)
+                        tail = b"".join(chunks).decode("utf-8", errors="replace")[-mechanics.EXCERPT_CHARS:]
+                        if tail.strip():
+                            ev.append(mechanics.excerpt(f"failing-check:{want}", tail))
+                finally:
+                    os.close(fd)
+            except OSError:
                 pass
         for h in members:
             hid = str(h.get("id") or "")
@@ -3817,27 +3834,45 @@ def _land(args, state: Path, repo: Path) -> int:
         return EXIT_BUSY
 
 
+def _clear_lease(state: Path) -> None:
+    with contextlib.suppress(OSError):
+        (state / lanes.INTEGRATOR_LEASE).unlink(missing_ok=True)
+
+
 def _step(args, state: Path, repo: Path) -> int:
     """One automatic daemon step under single_instance(state):
-    - If ANY journal exists (including an interrupted `building`, owned, or held journal), reconcile/advance it
-      via _land_locked with no shadow scan.
-    - Otherwise evaluate the shadow record under the cycle lock: run live once it passes (with no operator step),
-      or run a shadow cycle while it does not."""
+    - If an interrupted `building` journal exists, reconcile it and end this iteration (no shadow scan).
+    - If any other journal exists (`built`, OWNED_PHASES, or held), advance it via _land_locked (no shadow scan).
+    - Otherwise settle any outstanding held members / rollback intents via Lander.recheck(), then evaluate the
+      shadow record under the cycle lock: run live once it passes (with no operator step), or clear any stale
+      live lease and run a shadow cycle while it does not."""
     wt = (args.worktree or default_worktree(repo)).absolute()
     try:
         with single_instance(state):
             j = read_journal(state)
             if j is not None:
+                if j.get("phase") == "building":
+                    Live(repo, wt, state, "auto").reconcile()
+                    print(json.dumps({"mode": "live", "reconciled": True}, sort_keys=True))
+                    return 0
                 with lease(state) as held:
                     out = _land_locked(state, repo, wt, held, j=j)
                 print(json.dumps({"mode": "live", "result": out}, sort_keys=True, default=str))
                 return 0
-            rec = _compare(state, repo, locked=True)
+            # Settle any outstanding held members or rollback intents independently of new-batch admission.
+            Lander(repo, wt, state, "auto").recheck()
+            try:
+                rec = _compare(state, repo, locked=True)
+            except Exception:
+                _clear_lease(state)
+                raise
             if rec["passes"]:
                 with lease(state) as held:
                     out = _land_locked(state, repo, wt, held, j=None, pre_rec=rec)
                 print(json.dumps({"mode": "live", "result": out}, sort_keys=True, default=str))
                 return 0
+            # Falling back to shadow clears any previous live lease so the runner can take ordinary handoffs immediately.
+            _clear_lease(state)
             ready = [h for h in read_handoffs(repo).values() if h.get("state") == "ready"]
             cycle = Cycle(repo, wt, state, "auto")
             made = cycle.run(ready)
@@ -3897,10 +3932,22 @@ def _serve(args, state: Path, repo: Path) -> int:
     step_cmd = [sys.executable, str(Path(__file__).resolve()), "step"]
     if args.worktree:
         step_cmd.extend(["--worktree", str(args.worktree)])
+    last_rc = 0
     try:
         while not stop_flag[0]:
-            if not args.once and not lanes._runner_live():
-                log(state, "serve: runner no longer live; stopping")
+            if not args.once:
+                try:
+                    runner_up = lanes._runner_live()
+                except lanes.LifeError as exc:
+                    log(state, f"serve: runner probe indeterminate ({exc}); retrying")
+                    end = time.monotonic() + poll_secs
+                    while not stop_flag[0] and time.monotonic() < end:
+                        time.sleep(min(0.1, max(0.0, end - time.monotonic())))
+                    continue
+                if not runner_up:
+                    log(state, "serve: runner no longer live; stopping")
+                    break
+            if stop_flag[0]:
                 break
             proc = subprocess.Popen(
                 step_cmd,
@@ -3910,38 +3957,46 @@ def _serve(args, state: Path, repo: Path) -> int:
                 text=True,
             )
             active_child[0] = proc
+            if stop_flag[0] and proc.poll() is None:
+                with contextlib.suppress(ProcessLookupError, OSError):
+                    proc.send_signal(signal.SIGTERM)
             try:
                 out, err = proc.communicate()
             finally:
                 active_child[0] = None
-            mode = last_mode or "shadow"
-            if proc.returncode == 0 and out.strip():
-                try:
-                    payload = json.loads(out.strip().splitlines()[-1])
-                    mode = str(payload.get("mode") or mode)
-                except ValueError:
-                    pass
+            last_rc = proc.returncode
+            if proc.returncode == 0:
+                mode = last_mode
+                if out.strip():
+                    try:
+                        payload = json.loads(out.strip().splitlines()[-1])
+                        parsed = str(payload.get("mode") or "")
+                        if parsed in ("shadow", "live"):
+                            mode = parsed
+                    except ValueError:
+                        pass
+                if mode and mode != last_mode:
+                    if last_mode == "shadow" and mode == "live":
+                        log(state, "serve: transition shadow -> live (shadow record passed)")
+                    else:
+                        log(state, f"serve: mode={mode}")
+                    last_mode = mode
+                if mode:
+                    rec["mode"] = mode
+                rec["updated_at"] = time.time()
+                _write_serve_record(state, rec)
             elif proc.returncode == EXIT_BUSY:
                 log(state, "serve: cycle lock busy; retrying next poll")
-            elif proc.returncode != 0 and not stop_flag[0]:
+            elif not stop_flag[0]:
                 tail = (err or out or "").strip().splitlines()
                 msg = tail[-1][:200] if tail else f"rc={proc.returncode}"
                 log(state, f"serve: step failed (rc={proc.returncode}): {msg}")
-            if mode != last_mode and mode in ("shadow", "live"):
-                if last_mode == "shadow" and mode == "live":
-                    log(state, "serve: transition shadow -> live (shadow record passed)")
-                else:
-                    log(state, f"serve: mode={mode}")
-                last_mode = mode
-            rec["mode"] = mode
-            rec["updated_at"] = time.time()
-            _write_serve_record(state, rec)
             if args.once or stop_flag[0]:
                 break
             end = time.monotonic() + poll_secs
             while not stop_flag[0] and time.monotonic() < end:
                 time.sleep(min(0.1, max(0.0, end - time.monotonic())))
-        return 0
+        return last_rc if args.once else 0
     finally:
         signal.signal(signal.SIGTERM, old_term)
         signal.signal(signal.SIGINT, old_int)

@@ -792,6 +792,18 @@ def replay_culprit():
                 "h-ntfile": "src/kernel/nt/nt_file.c | 34 +++++++++++++--\n1 file changed, 29 insertions(+), 5 deletions(-)",
             },
         },
+        {
+            "name": "ambiguous-interaction",
+            "check": "unit",
+            "expected": None,
+            "members": ["h-sched", "h-mm", "h-ipc"],
+            "failure": "FAIL test_boot_smoke: QEMU timed out after 120s with no panic or symbol trace",
+            "stats": {
+                "h-sched": "src/kernel/sched/sched.c | 14 +++++--\n1 file changed, 10 insertions(+), 4 deletions(-)",
+                "h-mm": "src/kernel/mm/pmm.c | 16 +++++---\n1 file changed, 11 insertions(+), 5 deletions(-)",
+                "h-ipc": "src/kernel/ipc/lpc.c | 12 +++++-\n1 file changed, 10 insertions(+), 2 deletions(-)",
+            },
+        },
     ]
     rows = []
     hits = 0
@@ -801,13 +813,14 @@ def replay_culprit():
             ev.append(mechanics.excerpt(f"handoff:{hid}", f"handoff {hid}\n{c['stats'][hid]}"))
         q = (f"A batch of {len(c['members'])} handoffs failed the '{c['check']}' check. "
              f"Candidate handoff IDs: {', '.join(sorted(c['members']))}. "
-             "Name the single handoff ID most likely responsible for the failure, or null if unclear.")
+             "Name the single handoff ID most likely responsible for the failure, or null if unclear or an interaction.")
         ans = mechanics.ask(
             "culprit", q, ev, schema, root=ROOT,
             accept=lambda obj, valid=set(c["members"]): obj.get("culprit") is None or str(obj.get("culprit")) in valid,
         )
-        got = ans.get("culprit") if isinstance(ans, dict) else None
-        ok = got == c["expected"]
+        answered = isinstance(ans, dict)
+        got = ans.get("culprit") if answered else "<unavailable>"
+        ok = answered and (got == c["expected"])
         if ok:
             hits += 1
         rows.append({"case": c["name"], "expected": c["expected"], "got": got, "ok": ok})

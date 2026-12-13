@@ -215,19 +215,49 @@ def integrator_log_tail(state: Path, max_lines: int = 5, max_bytes: int = 16384)
         os.close(fd)
 
 
+def _read_regular_json(path: Path, max_bytes: int = 65536) -> dict | None:
+    """Bounded, non-blocking regular-file JSON read (refuses FIFOs, symlinks, and oversized files)."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
+            return None
+        chunks = []
+        left = max_bytes + 1
+        while left > 0:
+            buf = os.read(fd, min(8192, left))
+            if not buf:
+                break
+            chunks.append(buf)
+            left -= len(buf)
+        data = b"".join(chunks)
+        if len(data) > max_bytes:
+            return None
+        raw = json.loads(data.decode("utf-8"))
+        return raw if isinstance(raw, dict) else None
+    except (OSError, ValueError):
+        return None
+    finally:
+        os.close(fd)
+
+
 def integrator_summary(state: Path | None = None, max_lines: int = 5) -> str:
     """Compact status + latest `cycle.log` lines for the watcher's one-call digest."""
     st = state if state is not None else integrator_state()
     if st is None:
         return "integrator: state unavailable"
     mode = "stopped"
-    try:
-        rec = json.loads((st / "serve.json").read_text(encoding="utf-8"))
-        if isinstance(rec, dict) and isinstance(rec.get("pid"), int):
+    rec = _read_regular_json(st / "serve.json")
+    if rec is not None and isinstance(rec.get("pid"), int):
+        try:
             os.kill(rec["pid"], 0)
             mode = str(rec.get("mode") or "running")
-    except (OSError, ValueError):
-        pass
+        except OSError:
+            pass
     tail = integrator_log_tail(st, max_lines=max_lines)
     if not tail:
         return f"integrator: {mode} (no cycle.log yet)"
