@@ -585,6 +585,14 @@ int hive_load(const char *filepath, reg_key_t *root);
 int hive_validate_payload_for_test(const uint8_t *data, uint32_t data_size,
                                    uint32_t expected_keys,
                                    uint32_t expected_values);
+/* Replace hive IDX's pending-flush flag with VALUE and return the previous
+ * flag, or -1 when the hive table is not wired yet.  Lets a test observe
+ * which mutations mark their hive dirty and restore the flag afterwards. */
+int registry_test_hive_dirty_swap(uint32_t idx, uint8_t value);
+/* Wire (ON != 0) or unwire the hive table and return whether it was wired.
+ * Kernel tests run before registry_load_hives() wires it; a test that checks
+ * dirty tracking wires it for its own duration and restores the old state. */
+int registry_test_hive_wire(int on);
 #endif
 
 /* ---- Hive Disk Layout ---- */

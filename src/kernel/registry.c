@@ -4325,6 +4325,26 @@ void registry_mark_dirty(reg_key_t *key)
     }
 }
 
+#ifdef KERNEL_TESTS
+int registry_test_hive_dirty_swap(uint32_t idx, uint8_t value)
+{
+    if (!hive_table_inited || idx >= REG_HIVE_COUNT)
+        return -1;
+    return (int)__atomic_exchange_n(&hive_table[idx].dirty, value, __ATOMIC_SEQ_CST);
+}
+
+int registry_test_hive_wire(int on)
+{
+    int was = hive_table_inited ? 1 : 0;
+
+    if (on)
+        hive_table_init();
+    else
+        hive_table_inited = 0;
+    return was;
+}
+#endif
+
 /* ---- Directory creation helper ---- */
 
 static void hive_ensure_dir(void)

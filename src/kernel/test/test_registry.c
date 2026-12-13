@@ -1638,6 +1638,63 @@ static void test_registry_hive_visitor_failure(void)
                                       &k, &v), -1, "a truncated payload is refused");
 }
 
+/* A delete leaves the hive different from its saved copy, so the delete must
+ * mark the hive dirty or the next boot reloads what was deleted.  Watches the
+ * SYSTEM hive's pending-flush flag through each delete path and restores it. */
+static void test_registry_delete_marks_hive_dirty(void)
+{
+    HKEY base = (HKEY)0;
+    HKEY leaf = (HKEY)0;
+    uint32_t disp = 0;
+    int wired = registry_test_hive_wire(1);
+    int saved = registry_test_hive_dirty_swap(0, 0);
+
+    if (saved < 0) {
+        if (!wired)
+            (void)registry_test_hive_wire(0);
+        TEST_ASSERT(0, "the hive table wires for the test");
+        return;
+    }
+    if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\DirtyDeleteTest\\Leaf", 0, (const char *)0,
+                       REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, (void *)0, &leaf, &disp) != ERROR_SUCCESS) {
+        (void)registry_test_hive_dirty_swap(0, (uint8_t)saved);
+        if (!wired)
+            (void)registry_test_hive_wire(0);
+        TEST_ASSERT(0, "create SYSTEM\\DirtyDeleteTest\\Leaf");
+        return;
+    }
+    (void)RegSetDword(leaf, "V", 7);
+    RegCloseKey(leaf);
+
+    (void)registry_test_hive_dirty_swap(0, 0);
+    TEST_ASSERT_EQ((uint64_t)(int64_t)RegDeleteKey(HKEY_LOCAL_MACHINE, "SYSTEM\\DirtyDeleteTest\\Leaf"),
+                   (uint64_t)ERROR_SUCCESS, "RegDeleteKey of a SYSTEM key succeeds");
+    TEST_ASSERT_EQ((uint64_t)registry_test_hive_dirty_swap(0, 0), (uint64_t)1,
+                   "RegDeleteKey marks the SYSTEM hive dirty");
+
+    (void)RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\DirtyDeleteTest\\Child", 0, (const char *)0,
+                         REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, (void *)0, &leaf, &disp);
+    if (leaf)
+        RegCloseKey(leaf);
+    (void)RegOpenKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\DirtyDeleteTest", 0, KEY_ALL_ACCESS, &base);
+    if (base)
+        (void)RegSetDword(base, "W", 9);
+    (void)registry_test_hive_dirty_swap(0, 0);
+    TEST_ASSERT_EQ((uint64_t)(int64_t)RegDeleteTree(base, (const char *)0), (uint64_t)ERROR_SUCCESS,
+                   "RegDeleteTree clears the SYSTEM key's subtree");
+    TEST_ASSERT_EQ((uint64_t)registry_test_hive_dirty_swap(0, 0), (uint64_t)1,
+                   "clearing a subtree marks the SYSTEM hive dirty");
+    if (base)
+        RegCloseKey(base);
+
+    TEST_ASSERT_EQ((uint64_t)(int64_t)RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\DirtyDeleteTest"),
+                   (uint64_t)ERROR_SUCCESS, "RegDeleteTree removes the SYSTEM key");
+    TEST_ASSERT_EQ((uint64_t)registry_test_hive_dirty_swap(0, (uint8_t)saved), (uint64_t)1,
+                   "deleting a key tree marks the SYSTEM hive dirty");
+    if (!wired)
+        (void)registry_test_hive_wire(0);
+}
+
 void test_register_registry(void)
 {
     test_suite_register_cat("Registry: hive visitor failure stops the load",
@@ -1688,6 +1745,9 @@ void test_register_registry(void)
                             TEST_CAT_ABI);
     test_suite_register_cat("Registry: hive max-length names",
                             test_registry_hive_payload_max_name,
+                            TEST_CAT_ABI);
+    test_suite_register_cat("Registry: a delete marks its hive dirty",
+                            test_registry_delete_marks_hive_dirty,
                             TEST_CAT_ABI);
 }
 
