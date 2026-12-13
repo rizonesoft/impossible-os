@@ -126,11 +126,14 @@ int fat32_set_dirty_marker(struct fat32_volume *vol)
  * repaired at the next mount. A marker that cannot be written refuses the
  * write: nothing is changed on a volume the next mount would trust.
  *
- * From then on until the volume is sealed, a write of a FAT copy's first
+ *
+ * From then on until the clean marker is staged, a write of a FAT copy's first
  * sector goes out with FAT[1] bit 27 clear whatever its buffer holds: a copy
  * of that sector read before the marker (in the cache, in a caller's buffer,
- * in a mirror repair) would otherwise put the clean bit back. A sealed volume
- * is writing its clean marker out and its buffers are written as they are. */
+ * in a mirror repair) would otherwise put the clean bit back. Once the clean
+ * marker is staged its buffers are written as they are. Sealing does not open
+ * that gate: a shutdown whose flush failed is sealed with nothing staged, and
+ * a retry or a later sync still writes the marker first. */
 int fat32_dev_write(struct fat32_volume *vol, uint32_t sector, uint32_t count, const void *buf)
 {
     const uint8_t *src = (const uint8_t *)buf;
@@ -138,7 +141,7 @@ int fat32_dev_write(struct fat32_volume *vol, uint32_t sector, uint32_t count, c
 
     if (vol->read_only)
         return -1;
-    if (vol->sealed)
+    if (vol->clean_staged)
         return blkdev_write(vol->dev, sector, count, buf);
     if (!vol->in_use_marked && fat32_set_dirty_marker(vol) != 0) {
         klog(LOG_WARN, "fat32", "in-use marker not written: sector %u not written", (uint64_t)sector);
@@ -197,7 +200,8 @@ void fat32_set_clean_marker(struct fat32_volume *vol)
                 return;
         }
     }
-    vol->in_use_marked = 0;   /* staged clean; a later write marks it in use again */
+    vol->in_use_marked = 0;   /* staged clean; fat32_mark_dirty marks it in use again */
+    vol->clean_staged = 1;
 }
 
 /* ---- Dual-FAT compare and repair ---- */

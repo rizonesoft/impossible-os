@@ -3487,7 +3487,9 @@ static void test_fat32_lookups_back_and_forth_read_two_parts(void)
     TEST_ASSERT(fx.vol->dir_listings_built - built <= 5u, "reading each of the five parts once");
     built = fx.vol->dir_listings_built;
     TEST_ASSERT(fat32_dir_ops.finddir(&root.node, "GONE.TXT") == 0, "another missing name");
-    TEST_ASSERT_EQ(fx.vol->dir_listings_built - built, 0u, "is answered by the index, reading nothing");
+    /* Under the volume's random key a 16-bit hash of 600 names matches a
+     * missing one about one time in a hundred, which costs one window. */
+    TEST_ASSERT(fx.vol->dir_listings_built - built <= 1u, "is answered by the index, reading at most one window");
     fx_close(&fx);
 }
 
@@ -6549,6 +6551,40 @@ static void test_fat32_shutdown_flush_marks_in_use_first(void)
     fx_close(&fx);
 }
 
+/* A shutdown whose flush failed is sealed with no clean marker staged: a
+ * retry still puts the in-use marker on the device before the metadata. */
+static void test_fat32_shutdown_retry_marks_in_use_first(void)
+{
+    struct fx_volume fx;
+    struct fat32_volume *mounted;
+    const uint32_t *disk_fat;
+    uint8_t sector[512];
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_write_boot_sector(&fx);
+    fx_disk_clean(&fx);
+    disk_fat = (const uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    mounted = fat32_init(&fx.dev);
+    TEST_ASSERT(mounted != (struct fat32_volume *)0, "the clean volume mounts");
+    if (!mounted) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_read_sector(mounted, mounted->bpb.first_fat_sector + 1u, sector), 0, "a FAT sector is read");
+    sector[0] = 0xF7;
+    TEST_ASSERT_EQ(fat32_write_sector(mounted, mounted->bpb.first_fat_sector + 1u, sector), 0, "and changed in cache");
+    fx.fail_write_lba = mounted->bpb.first_fat_sector;  /* the marker cannot be written: the flush fails */
+    fat32_mark_clean(mounted);
+    TEST_ASSERT_EQ(mounted->sealed, 1, "the failed shutdown sealed the volume");
+    TEST_ASSERT((disk_fat[1] & 0x08000000u) != 0u, "nothing reached the device");
+    fx.fail_write_lba = FX_NO_FAULT;
+    fx.crash_after = fx.writes + 1u;                   /* the retry is cut after its first write */
+    fat32_mark_clean(mounted);
+    TEST_ASSERT_EQ(disk_fat[1] & 0x08000000u, 0u, "the retry's first write is the in-use marker");
+    fx.crash_after = FX_NO_CRASH;
+    fat32_dir_index_release(mounted);
+    pmm_free_run(mounted, (sizeof(struct fat32_volume) + 4095u) / 4096u);
+    fx_close(&fx);
+}
+
 /* A copy of a FAT's first sector taken before the session's marker (an
  * evicted cache slot, a caller's buffer) never puts the clean bit back: the
  * device keeps saying in use until the volume is sealed. */
@@ -7759,6 +7795,8 @@ void test_register_fat32(void)
                             test_fat32_unreadable_marker_still_marked, TEST_CAT_FS);
     test_suite_register_cat("fat32_shutdown_flush_marks_in_use_first",
                             test_fat32_shutdown_flush_marks_in_use_first, TEST_CAT_FS);
+    test_suite_register_cat("fat32_shutdown_retry_marks_in_use_first",
+                            test_fat32_shutdown_retry_marks_in_use_first, TEST_CAT_FS);
     test_suite_register_cat("fat32_stale_marker_sector_keeps_in_use",
                             test_fat32_stale_marker_sector_keeps_in_use, TEST_CAT_FS);
     test_suite_register_cat("fat32_mirror_repair_keeps_marker",

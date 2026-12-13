@@ -2044,6 +2044,7 @@ void fat32_mark_dirty(struct fat32_volume *vol)
         return;
     if (fat32_lock(vol) != 0)
         return;
+    vol->clean_staged = 0;   /* the clean bit in the cache is stale from here on */
     if (fat32_set_dirty_marker(vol) != 0)
         klog(LOG_WARN, "fat32", "in-use marker not written; the first write tries again");
     vol->sealed = 0;   /* marked in use again: replaces are admitted */
