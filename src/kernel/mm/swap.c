@@ -52,6 +52,7 @@ typedef struct swap_slot_meta {
     spinlock_t lock;
     uint8_t    in_io[SWAP_MAX_SLOTS];
     uint8_t    pending_free[SWAP_MAX_SLOTS];
+    uint8_t    boost_prio[SWAP_MAX_SLOTS];
     uint16_t   owner_pid[SWAP_MAX_SLOTS];
     uint16_t   owner_tid[SWAP_MAX_SLOTS];
     uint64_t   orig_flags[SWAP_MAX_SLOTS];
@@ -72,8 +73,10 @@ static void swap_record_owner_locked(swap_slot_meta_t *m, uint32_t slot, uint8_t
 static void swap_finish_io_locked(swap_slot_meta_t *m, uint32_t slot, int force_free)
 {
     int was_boosted = (m->in_io[slot] & SWAP_IO_BOOSTED) != 0;
+    uint8_t donated_prio = m->boost_prio[slot];
 
     m->in_io[slot] = SWAP_IO_NONE;
+    m->boost_prio[slot] = 0;
     m->owner_pid[slot] = SWAP_OWNER_NONE;
     m->owner_tid[slot] = SWAP_OWNER_NONE;
     if (force_free || m->pending_free[slot]) {
@@ -88,7 +91,7 @@ static void swap_finish_io_locked(swap_slot_meta_t *m, uint32_t slot, int force_
     if (was_boosted) {
         struct thread *thr = thread_current();
         if (thr)
-            thread_restore_priority(thr->parent_task, thr->id);
+            thread_unboost_sched_priority(thr->parent_task, thr->id, donated_prio);
     }
 }
 
@@ -477,9 +480,19 @@ retry_claim:
                         break; /* interrupted swap-in: durable slot can be claimed */
                     } else {
                         struct thread *my_thr = thread_current();
-                        if (my_thr &&
-                            thread_boost_sched_priority(ot->pid, otid, my_thr->sched_prio)) {
-                            m->in_io[swap_id] |= SWAP_IO_BOOSTED;
+                        if (my_thr && !(m->in_io[swap_id] & SWAP_IO_BOOSTED)) {
+                            uint8_t wprio = my_thr->sched_prio;
+                            if (thread_boost_sched_priority(ot->pid, otid, wprio)) {
+                                m->boost_prio[swap_id] = wprio;
+                                m->in_io[swap_id] |= SWAP_IO_BOOSTED;
+                            }
+                        } else if (my_thr && my_thr->sched_prio < m->boost_prio[swap_id]) {
+                            uint8_t old_prio = m->boost_prio[swap_id];
+                            uint8_t wprio = my_thr->sched_prio;
+                            if (thread_boost_sched_priority(ot->pid, otid, wprio)) {
+                                thread_unboost_sched_priority(ot->pid, otid, old_prio);
+                                m->boost_prio[swap_id] = wprio;
+                            }
                         }
                     }
                 }

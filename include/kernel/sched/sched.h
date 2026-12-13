@@ -126,6 +126,12 @@ void sched_task_wake_ready(struct task *t);
  * non-runnable task state (such as TASK_WAITING in task_waitpid). */
 void sched_task_wait_suspend_all(struct task *t);
 
+/* Atomically verify child is not TASK_DEAD, publish waiter->wait_pid and
+ * waiter->state = TASK_WAITING, and unlink waiter's queued threads under
+ * rq->lock. Returns 1 if waiter was placed in TASK_WAITING, 0 if child is
+ * already TASK_DEAD. */
+int sched_task_wait_if_alive(struct task *waiter, struct task *child);
+
 /* Mark task t TASK_DEAD and remove all of its threads from any run queues
  * before stack or TCB reclamation. */
 void sched_task_retire_all(struct task *t);
@@ -148,11 +154,26 @@ uint32_t sched_prio_to_nt(uint8_t sched_prio);
  * Returns 0 on success, -1 if prio >= 40 or thread does not exist. */
 int sched_set_thread_priority(uint32_t task_pid, uint32_t thread_id, uint32_t prio);
 
-/* Temporarily boost a thread's effective scheduler priority if new_sched_prio
- * is strictly more urgent (numerically smaller) than its current sched_prio.
- * Does not change sched_base_prio. Returns 1 if boosted, 0 otherwise. */
+/* Register a priority-inheritance donation at new_sched_prio (0..39) on the
+ * target thread and recompute its effective priority under its run-queue lock.
+ * Returns 1 if the donation was registered (caller must pair with
+ * thread_unboost_sched_priority), 0 if target is invalid/dead. */
 int thread_boost_sched_priority(uint32_t task_pid, uint32_t thread_id,
                                 uint8_t new_sched_prio);
+
+/* Remove one priority-inheritance donation at donated_sched_prio and recompute
+ * the target thread's effective priority under its run-queue lock. */
+void thread_unboost_sched_priority(uint32_t task_pid, uint32_t thread_id,
+                                   uint8_t donated_sched_prio);
+
+/* Atomically update a thread's NT base priority and recompute its effective
+ * scheduler priority (preserving active PI donations) under its rq lock. */
+int sched_set_thread_nt_priority(uint32_t task_pid, uint32_t thread_id,
+                                 uint32_t nt_prio);
+
+/* Clear all active PI donations on a thread and restore its base priority
+ * under its run-queue lock. */
+void sched_restore_thread_priority(uint32_t task_pid, uint32_t thread_id);
 
 /* Verify run-queue invariants (bitmap matches non-empty queues, counts match,
  * every queued thread has rq_queued == 1 and valid links). Returns 0 if valid,

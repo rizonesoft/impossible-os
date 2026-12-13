@@ -41,9 +41,12 @@ static struct task *task_from_handle(HANDLE h)
 }
 
 /* ---- Helper: look up thread in a task ----------------------------------- */
+#define NT_THREAD_HANDLE_TAG 0x40000000u
+
 static struct thread *thread_from_handle(HANDLE h, struct task **out_task)
 {
     struct task *cur = task_current();
+    uint32_t raw;
     uint32_t tid;
 
     if (h == CURRENT_THREAD || h == 0) {
@@ -51,8 +54,10 @@ static struct thread *thread_from_handle(HANDLE h, struct task **out_task)
         return thread_current();
     }
 
-    /* Handle encodes TID for current process threads */
-    tid = (uint32_t)(uint64_t)(int32_t)h;
+    /* Tagged handle from NtOpenThread unambiguously addresses any TID including
+     * thread 0; untagged non-zero handles remain raw TIDs from NtCreateThread. */
+    raw = (uint32_t)(uint64_t)(int32_t)h;
+    tid = (raw & NT_THREAD_HANDLE_TAG) ? (raw & ~NT_THREAD_HANDLE_TAG) : raw;
     if (tid < cur->num_threads) {
         if (out_task) *out_task = cur;
         return &cur->threads[tid];
@@ -127,6 +132,7 @@ static NTSTATUS NtCreateProcess_handler(uint64_t a1, uint64_t a2, uint64_t a3,
              * pre-exec entry==0 window is the unpublished-child-construction work
              * in the process-exit-cleanup TODO. */
             task_terminate_remote(child, (int32_t)STATUS_INSUFFICIENT_RESOURCES);
+            task_cleanup((uint32_t)pid);
             if (inherited_filter)
                 kfree(inherited_filter);
             return STATUS_INSUFFICIENT_RESOURCES;
@@ -326,7 +332,7 @@ static NTSTATUS NtOpenThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     if (!t || cid->UniqueThread >= t->num_threads)
         return STATUS_INVALID_PARAMETER;
 
-    *out_handle = (HANDLE)cid->UniqueThread;
+    *out_handle = (HANDLE)(uintptr_t)(NT_THREAD_HANDLE_TAG | cid->UniqueThread);
     return STATUS_SUCCESS;
 }
 
@@ -849,6 +855,8 @@ static NTSTATUS NtSetInformationProcess_handler(uint64_t a1, uint64_t a2, uint64
         prio = *(uint32_t *)buffer;
         if (prio > THREAD_PRIO_REALTIME)
             return STATUS_INVALID_PARAMETER;
+        if (ssdt_previous_mode() != 0 && prio > THREAD_PRIO_NORMAL)
+            return STATUS_ACCESS_DENIED;
         thread_set_priority(t->pid, 0, prio);
         return STATUS_SUCCESS;
     }

@@ -34,6 +34,8 @@ void mutex_init(mutex_t *m, const char *name)
     m->owner_thread = 0;
     m->lock_order   = 0;
     m->num_waiters  = 0;
+    m->pi_active    = 0;
+    m->pi_prio      = 0;
     m->name         = name;
 }
 
@@ -84,11 +86,21 @@ static int mutex_take_or_wait(mutex_t *m, struct task *task, struct thread *thre
         return 1;
     }
     if (thread) {
-        /* Priority inheritance: donate the waiter's exact effective scheduler
-         * priority (0..39, 0 = highest) so cross-default inversions and levels
-         * sharing an NT compatibility value still boost the owner. */
-        thread_boost_sched_priority(m->owner_task, m->owner_thread,
-                                    thread->sched_prio);
+        /* Priority inheritance: register this mutex's single strongest waiter
+         * donation so unlocking an unrelated mutex never erases this boost. */
+        uint8_t wprio = thread->sched_prio;
+        if (!m->pi_active) {
+            if (thread_boost_sched_priority(m->owner_task, m->owner_thread, wprio)) {
+                m->pi_active = 1;
+                m->pi_prio = wprio;
+            }
+        } else if (wprio < m->pi_prio) {
+            uint8_t old_prio = m->pi_prio;
+            if (thread_boost_sched_priority(m->owner_task, m->owner_thread, wprio)) {
+                thread_unboost_sched_priority(m->owner_task, m->owner_thread, old_prio);
+                m->pi_prio = wprio;
+            }
+        }
         if (m->num_waiters < MUTEX_MAX_WAITERS) {
             m->waiter_tasks[m->num_waiters]   = task->pid;
             m->waiter_threads[m->num_waiters] = tid;
@@ -169,8 +181,14 @@ void mutex_unlock(mutex_t *m)
         return;
     }
 
-    /* Restore owner's priority to base_priority (undo any PI boost). */
-    thread_restore_priority(my_task, my_thread);
+    /* Remove ONLY this mutex's PI donation, preserving donations from any
+     * other mutexes still held by this owner. */
+    if (m->pi_active) {
+        uint8_t donated = m->pi_prio;
+        m->pi_active = 0;
+        m->pi_prio = 0;
+        thread_unboost_sched_priority(my_task, my_thread, donated);
+    }
 
     /* Reset lock ordering (simplified -- only tracks one level) */
     if (m->lock_order > 0 && current_max_lock_order == m->lock_order)

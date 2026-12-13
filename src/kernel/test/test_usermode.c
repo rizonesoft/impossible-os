@@ -5483,7 +5483,7 @@ static const struct utest_reap_ops u_reap_ops_live = {
     .now_ms       = u_uptime_ms,
     .now_ticks    = mono_tsc_raw,
     .ticks_per_ms = u_wait_ticks_per_ms_live,
-    .wait         = yield,
+    .wait         = u_wait_yield_fair,
 };
 
 /* Wait out the fork constructors that were already admitted for this owner.

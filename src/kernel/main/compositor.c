@@ -17,6 +17,8 @@
 #include "kernel/nt/filetime.h"
 #include "kernel/timer.h"
 #include "kernel/sched/task.h"
+#include "kernel/sched/event.h"
+#include "kernel/sched/ktimer.h"
 #include "kernel/klog.h"
 #include "cursor.h"
 #include "desktop/wm.h"
@@ -175,6 +177,19 @@ uint32_t compositor_step_frames(uint32_t n)
 static uint64_t s_stack_sample_presents;
 static uint64_t s_stack_peak_reported;
 
+static event_t        s_comp_frame_ev;
+static kernel_timer_t s_comp_frame_timer;
+static KDPC           s_comp_frame_dpc;
+
+static void compositor_frame_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)
+{
+    (void)dpc;
+    (void)ctx;
+    (void)arg1;
+    (void)arg2;
+    event_set(&s_comp_frame_ev);
+}
+
 void compositor_run(void)
 {
     if (s_compositor_headless) {
@@ -208,11 +223,18 @@ void compositor_run(void)
          * otherwise a healthy headless boot would leave rollback state pending. */
         (void)boot_status_accept_advance(BOOT_ACCEPT_UI_READY);
         /* Steady state for headless: PID 0 does no further work after this, so
-         * this IS the terminal peak for this mode (TODO-10 sec32). */
+         * this IS the terminal peak for this mode (TODO-10 sec32). Drop to
+         * SCHED_PRIO_IDLE (39) so user threads at priorities 21..38 are never
+         * starved by the headless park loop. */
         (void)boot_stack_measure("steady state (headless)");
+        sched_set_thread_priority(0, 0, SCHED_PRIO_IDLE);
         for (;;)
             pm_idle_c1();   /* permanent park: same halt, with idle accounting */
     }
+
+    event_init(&s_comp_frame_ev, "comp_frame", EVENT_AUTO_RESET, 0);
+    KeInitializeTimer(&s_comp_frame_timer);
+    KeInitializeDpc(&s_comp_frame_dpc, compositor_frame_dpc, (void *)0);
 
     fb_fill_rect(0, 0, fb_get_width(), fb_get_height(), 0x00000000);
 
@@ -521,12 +543,13 @@ void compositor_run(void)
         /* Periodically write AHCI error counters to registry */
         ahci_flush_error_counters();
 
-        /* Sleep until next IRQ. pm_idle_c1() performs the same STI;HLT --
-         * whose interrupt shadow is what closes the local wake-loss window --
-         * and accounts the halted cycles to this CPU. It does NOT promise that
-         * a pending DPC prevents the sleep: readiness is sampled and reported,
-         * never acted on, because refusing here would spin rather than service
-         * anything (todo/02-kernel-core/TODO-26-power-management.md section 2). */
-        pm_idle_c1();
+        /* Block until the next timer tick via KTIMER + DPC + event_wait so the
+         * idle desktop compositor leaves the run queue between frames and
+         * user threads at priorities 21..39 are never starved. When no other
+         * thread is runnable, the scheduler dispatches the dedicated idle
+         * thread (priority 39) which halts the CPU. */
+        KeSetTimer(&s_comp_frame_timer, system_get_ticks() + 1ULL, &s_comp_frame_dpc);
+        event_wait(&s_comp_frame_ev);
+        KeCancelTimer(&s_comp_frame_timer);
     }
 }

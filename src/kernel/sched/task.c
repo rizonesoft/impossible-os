@@ -554,7 +554,8 @@ boot_result_t task_init(void)
             tasks[i].threads[j].root_override = 0;
             tasks[i].threads[j].sched_prio = (uint8_t)SCHED_PRIO_IDLE;
             tasks[i].threads[j].sched_base_prio = (uint8_t)SCHED_PRIO_IDLE;
-            tasks[i].threads[j].sched_pi_prio = (uint8_t)SCHED_PRIO_LEVELS;
+            memset(tasks[i].threads[j].sched_pi_counts, 0,
+                   sizeof(tasks[i].threads[j].sched_pi_counts));
             tasks[i].threads[j].suspended_while_blocked = 0;
             tasks[i].threads[j].rq_queued = 0;
             tasks[i].threads[j].rq_prio = 0;
@@ -590,7 +591,8 @@ boot_result_t task_init(void)
     tasks[0].threads[0].base_priority   = tasks[0].threads[0].priority;
     tasks[0].threads[0].sched_prio      = (uint8_t)SCHED_PRIO_KERNEL;
     tasks[0].threads[0].sched_base_prio = (uint8_t)SCHED_PRIO_KERNEL;
-    tasks[0].threads[0].sched_pi_prio   = (uint8_t)SCHED_PRIO_LEVELS;
+    memset(tasks[0].threads[0].sched_pi_counts, 0,
+           sizeof(tasks[0].threads[0].sched_pi_counts));
     tasks[0].threads[0].suspended_while_blocked = 0;
     tasks[0].threads[0].rq_queued = 0;
     tasks[0].threads[0].rq_prio   = 0;
@@ -632,7 +634,8 @@ boot_result_t task_init(void)
         s_idle_thread.join_tid        = -1;
         s_idle_thread.sched_prio      = (uint8_t)SCHED_PRIO_IDLE;
         s_idle_thread.sched_base_prio = (uint8_t)SCHED_PRIO_IDLE;
-        s_idle_thread.sched_pi_prio   = (uint8_t)SCHED_PRIO_LEVELS;
+        memset(s_idle_thread.sched_pi_counts, 0,
+               sizeof(s_idle_thread.sched_pi_counts));
         s_idle_thread.priority        = sched_prio_to_nt((uint8_t)SCHED_PRIO_IDLE);
         s_idle_thread.base_priority   = s_idle_thread.priority;
     }
@@ -1041,7 +1044,8 @@ static int task_create_internal(task_entry_t entry, const char *name,
     tasks[pid].threads[0].base_priority   = tasks[pid].threads[0].priority;
     tasks[pid].threads[0].sched_prio      = (uint8_t)SCHED_PRIO_KERNEL;
     tasks[pid].threads[0].sched_base_prio = (uint8_t)SCHED_PRIO_KERNEL;
-    tasks[pid].threads[0].sched_pi_prio   = (uint8_t)SCHED_PRIO_LEVELS;
+    memset(tasks[pid].threads[0].sched_pi_counts, 0,
+           sizeof(tasks[pid].threads[0].sched_pi_counts));
     tasks[pid].threads[0].rq_queued = 0;
     tasks[pid].threads[0].rq_prio   = 0;
     tasks[pid].threads[0].rq_cpu    = 0;
@@ -2753,7 +2757,8 @@ static int task_fork_held(struct interrupt_frame *frame, const struct vm_space *
         tasks[child_pid].threads[0].base_priority   = child_nt;
         tasks[child_pid].threads[0].sched_prio      = child_sp;
         tasks[child_pid].threads[0].sched_base_prio = child_sp;
-        tasks[child_pid].threads[0].sched_pi_prio   = (uint8_t)SCHED_PRIO_LEVELS;
+        memset(tasks[child_pid].threads[0].sched_pi_counts, 0,
+               sizeof(tasks[child_pid].threads[0].sched_pi_counts));
         tasks[child_pid].threads[0].suspended_while_blocked = 0;
         tasks[child_pid].threads[0].rq_queued = 0;
         tasks[child_pid].threads[0].rq_prio   = 0;
@@ -4367,6 +4372,8 @@ void task_wake_waiting_parent(uint32_t pid)
 
 void task_terminate_remote(struct task *t, int32_t exit_code)
 {
+    uint64_t irq_flags;
+
     if (!t || t->state == TASK_DEAD)
         return;
 #ifdef KERNEL_TESTS
@@ -4374,10 +4381,15 @@ void task_terminate_remote(struct task *t, int32_t exit_code)
      * thread's death is still the current event. */
     task_utest_cap_note_task_death(t);
 #endif
+    /* Keep interrupts masked across retirement, status publication, teardown,
+     * and parent wakeup so self-termination (e.g. via ob_job_terminate)
+     * cannot be preempted mid-teardown after TASK_DEAD is visible. */
+    irq_flags = local_irq_save();
     sched_task_retire_all(t);
     t->exit_status = exit_code;
     task_death_teardown(t);
     task_wake_waiting_parent(t->pid);
+    local_irq_restore(irq_flags);
 }
 
 static void task_exit_impl(int32_t status, int log_exit)
@@ -4505,13 +4517,11 @@ int32_t task_waitpid(uint32_t child_pid)
         return status;
     }
 
-    /* Block until the requested child exits; re-check after every wake so an
-     * unrelated signal or child exit can never complete waitpid early. */
-    while (__atomic_load_n(&tasks[child_pid].state, __ATOMIC_ACQUIRE) != TASK_DEAD) {
-        tasks[current_task].wait_pid = (int32_t)child_pid;
-        sched_task_wait_suspend_all(&tasks[current_task]);
+    /* Block until the requested child exits; check child state and publish
+     * TASK_WAITING atomically under rq->lock so child exit cannot slip into
+     * the check-to-sleep window. */
+    while (sched_task_wait_if_alive(&tasks[current_task], &tasks[child_pid]))
         yield();
-    }
     tasks[current_task].wait_pid = -1;
 
     /* When we wake up, child has exited */
@@ -4616,9 +4626,14 @@ void task_cleanup(uint32_t pid)
     }
 #endif
 
-    /* Ensure every thread of this dead task is off all run queues before any
-     * secondary thread stack or TCB storage is freed. */
+    /* Ensure every thread of this dead task is off all run queues and its Ob
+     * thread object is retired before any stack or TCB storage is freed. */
     sched_task_retire_all(&tasks[pid]);
+    {
+        uint32_t ti;
+        for (ti = 0; ti < tasks[pid].num_threads && ti < THREAD_MAX; ti++)
+            ob_thread_mark_dead(pid, ti);
+    }
 
     /* Free per-thread kernel + user stacks + TEBs for secondary threads */
     {
@@ -4768,6 +4783,19 @@ void task_cleanup(uint32_t pid)
 
     tasks[pid].kernel_rsp = 0;
     tasks[pid].rsp = 0;
+
+    /* Reclaim top-of-table dead slot when no higher slot is in use (e.g.
+     * rolled-back NtCreateProcess construction failure) so failed creates
+     * never permanently consume TASK_MAX capacity. */
+    {
+        uint64_t jf = pgroup_jobctl_lock();
+        if (pid > 0 && pid + 1u == num_tasks &&
+            tasks[pid].state == TASK_DEAD) {
+            tasks[pid].num_threads = 0;
+            num_tasks--;
+        }
+        pgroup_jobctl_unlock(jf);
+    }
 }
 
 /* ============================================================================
@@ -5113,7 +5141,8 @@ static int kthread_build(thread_entry_t entry, void *arg, uint32_t stack_size, i
     t->threads[tid].base_priority   = t->threads[tid].priority;
     t->threads[tid].sched_prio      = (uint8_t)SCHED_PRIO_KERNEL;
     t->threads[tid].sched_base_prio = (uint8_t)SCHED_PRIO_KERNEL;
-    t->threads[tid].sched_pi_prio   = (uint8_t)SCHED_PRIO_LEVELS;
+    memset(t->threads[tid].sched_pi_counts, 0,
+           sizeof(t->threads[tid].sched_pi_counts));
     t->threads[tid].suspended_while_blocked = 0;
     t->threads[tid].rq_queued = 0;
     t->threads[tid].rq_prio   = 0;
@@ -5364,7 +5393,8 @@ static int uthread_build(thread_entry_t entry, void *arg, uint32_t user_stack_si
     t->threads[tid].base_priority   = t->threads[tid].priority;
     t->threads[tid].sched_prio      = (uint8_t)SCHED_PRIO_USER;
     t->threads[tid].sched_base_prio = (uint8_t)SCHED_PRIO_USER;
-    t->threads[tid].sched_pi_prio   = (uint8_t)SCHED_PRIO_LEVELS;
+    memset(t->threads[tid].sched_pi_counts, 0,
+           sizeof(t->threads[tid].sched_pi_counts));
     t->threads[tid].suspended_while_blocked = 0;
     t->threads[tid].rq_queued = 0;
     t->threads[tid].rq_prio   = 0;
@@ -5875,66 +5905,24 @@ void fault_site_arm_clear(uint32_t alloc_tag)
 
 /* Permanently change a thread's NT priority (0..31, higher = urgent) and sync
  * its 40-level scheduler priority (0..39, 0 = highest) + run-queue bucket,
- * preserving any active priority-inheritance donation. */
+ * preserving any active priority-inheritance donations atomically under rq->lock. */
 void thread_set_priority(uint32_t task_pid, uint32_t thread_id, uint32_t prio)
 {
-    struct task *t;
-    struct thread *thr;
-    uint32_t st;
-    uint8_t sp, eff;
-    if (prio > THREAD_PRIO_REALTIME) return;
-    if (task_pid >= num_tasks) return;
-    t = &tasks[task_pid];
-    if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == TASK_DEAD) return;
-    if (thread_id >= t->num_threads) return;
-    thr = &t->threads[thread_id];
-    st = __atomic_load_n(&thr->state, __ATOMIC_ACQUIRE);
-    if (st == THREAD_DEAD || st == THREAD_FREE) return;
-    sp = sched_prio_from_nt(prio);
-    thr->base_priority   = prio;
-    thr->sched_base_prio = sp;
-    eff = (thr->sched_pi_prio < sp) ? thr->sched_pi_prio : sp;
-    thr->priority = (eff == sp) ? prio : sched_prio_to_nt(eff);
-    rq_requeue_priority(thr, eff);
+    (void)sched_set_thread_nt_priority(task_pid, thread_id, prio);
 }
 
 /* Temporarily boost effective priority (does NOT change base_priority).
- * Returns 1 if boost was applied, 0 if already at >= new_prio. */
+ * Returns 1 if a donation was registered, 0 if target is invalid/dead. */
 int thread_boost_priority(uint32_t task_pid, uint32_t thread_id, uint32_t new_prio)
 {
-    struct task *t;
-    struct thread *thr;
-    uint32_t st;
-    uint8_t sp;
-    int boosted = 0;
-    if (new_prio > THREAD_PRIO_REALTIME) return 0;
-    if (task_pid >= num_tasks) return 0;
-    t = &tasks[task_pid];
-    if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == TASK_DEAD) return 0;
-    if (thread_id >= t->num_threads) return 0;
-    thr = &t->threads[thread_id];
-    st = __atomic_load_n(&thr->state, __ATOMIC_ACQUIRE);
-    if (st == THREAD_DEAD || st == THREAD_FREE) return 0;
-    if (new_prio > thr->priority) {
-        thr->priority = new_prio;
-        boosted = 1;
-    }
-    sp = sched_prio_from_nt(new_prio);
-    if (thread_boost_sched_priority(task_pid, thread_id, sp))
-        boosted = 1;
-    return boosted;
+    if (new_prio > THREAD_PRIO_REALTIME)
+        return 0;
+    return thread_boost_sched_priority(task_pid, thread_id,
+                                       sched_prio_from_nt(new_prio));
 }
 
-/* Restore effective priority to base_priority (undoes PI boost). */
+/* Restore effective priority to base_priority (clears all PI donations). */
 void thread_restore_priority(uint32_t task_pid, uint32_t thread_id)
 {
-    struct task *t;
-    struct thread *thr;
-    if (task_pid >= num_tasks) return;
-    t = &tasks[task_pid];
-    if (thread_id >= t->num_threads) return;
-    thr = &t->threads[thread_id];
-    thr->sched_pi_prio = (uint8_t)SCHED_PRIO_LEVELS;
-    thr->priority = thr->base_priority;
-    rq_requeue_priority(thr, thr->sched_base_prio);
+    sched_restore_thread_priority(task_pid, thread_id);
 }

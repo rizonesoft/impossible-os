@@ -2929,25 +2929,44 @@ static void test_sched_pi_and_lifecycle_invariants(void)
                        "NtSetInformationThread(ThreadSchedPriority=40) rejected");
     }
 
-    /* Exact scheduler-level PI across two levels that map to the same NT value
-     * (sched 15 and sched 14 both map to NT 20), plus base-priority change
-     * preservation while PI donation is active. */
+    /* Per-source PI donations: removing an unrelated donation must preserve
+     * any other active donation; equal-priority registration unboosts cleanly. */
     TEST_ASSERT_EQ(sched_set_thread_priority(cur->pid, (uint32_t)tid, 15u), 0,
                    "set worker to sched prio 15");
     TEST_ASSERT_EQ(thr->sched_prio, 15u, "worker effective sched_prio is 15");
+    TEST_ASSERT_EQ(thread_boost_sched_priority(cur->pid, (uint32_t)tid, 15u), 1,
+                   "equal-priority donation registers and returns 1");
+    thread_unboost_sched_priority(cur->pid, (uint32_t)tid, 15u);
+
     TEST_ASSERT_EQ(thread_boost_sched_priority(cur->pid, (uint32_t)tid, 14u), 1,
                    "PI boosts 15 -> 14 despite identical NT compat value");
     TEST_ASSERT_EQ(thr->sched_prio, 14u, "worker boosted to 14");
-    TEST_ASSERT_EQ(thr->sched_base_prio, 15u, "base priority preserved across boost");
+    TEST_ASSERT_EQ(thread_boost_sched_priority(cur->pid, (uint32_t)tid, 10u), 1,
+                   "second nested PI boosts 14 -> 10");
+    TEST_ASSERT_EQ(thr->sched_prio, 10u, "worker boosted to 10");
+    thread_unboost_sched_priority(cur->pid, (uint32_t)tid, 14u);
+    TEST_ASSERT_EQ(thr->sched_prio, 10u,
+                   "removing 14 donation preserves active 10 donation");
     TEST_ASSERT_EQ(sched_set_thread_priority(cur->pid, (uint32_t)tid, 25u), 0,
-                   "lower base priority to 25 while PI donation at 14 is active");
+                   "lower base priority to 25 while PI donation at 10 is active");
     TEST_ASSERT_EQ(thr->sched_base_prio, 25u, "base updated to 25");
-    TEST_ASSERT_EQ(thr->sched_prio, 14u, "active PI donation at 14 preserved across base change");
-
-    thread_restore_priority(cur->pid, (uint32_t)tid);
-    TEST_ASSERT_EQ(thr->sched_prio, 25u, "restore reverts sched_prio to new base 25");
+    TEST_ASSERT_EQ(thr->sched_prio, 10u, "active PI donation at 10 preserved across base change");
+    thread_unboost_sched_priority(cur->pid, (uint32_t)tid, 10u);
+    TEST_ASSERT_EQ(thr->sched_prio, 25u, "unboosting last donation reverts to base 25");
     TEST_ASSERT_EQ(sched_set_thread_priority(cur->pid, (uint32_t)tid, 5u), 0,
                    "restore worker to kernel priority 5");
+
+    /* NtOpenThread for thread 0 must return a non-zero tagged handle distinct
+     * from CURRENT_THREAD / 0 so siblings can target thread 0 unambiguously. */
+    {
+        HANDLE h0 = 0;
+        CLIENT_ID cid = { .UniqueProcess = cur->pid, .UniqueThread = 0 };
+        st = ssdt_dispatch(SSDT_NtOpenThread, (uint64_t)(uintptr_t)&h0, 0, 0,
+                           (uint64_t)(uintptr_t)&cid, 0, 0);
+        TEST_ASSERT_EQ(st, STATUS_SUCCESS, "NtOpenThread(tid=0) succeeds");
+        TEST_ASSERT(h0 != 0 && h0 != (HANDLE)-2,
+                    "NtOpenThread(tid=0) returns unambiguous non-zero handle");
+    }
 
     /* Real event-waiter nested suspension:
      * 1) Resume-before-event: suspend blocked waiter (0->1), resume (1->0):
@@ -3003,6 +3022,32 @@ static void test_sched_pi_and_lifecycle_invariants(void)
     /* Dead/free slot priority mutation must fail closed. */
     TEST_ASSERT_EQ(sched_set_thread_priority(cur->pid, (uint32_t)tid, 10u), -1,
                    "sched_set_thread_priority rejects reaped/free slot");
+
+    /* Remote NtTerminateThread must wake a sibling already blocked in
+     * thread_join() and unlink the terminated target from the run queue. */
+    {
+        event_t term_ev;
+        struct sched_ev_wait_ctx tctx;
+        int target_tid;
+
+        event_init(&term_ev, "sched_term_ev", EVENT_MANUAL_RESET, 0);
+        tctx.ev = &term_ev;
+        tctx.finished = 0;
+        target_tid = kthread_create(sched_test_idle_worker, (void *)&tctx, 0);
+        TEST_ASSERT(target_tid > 0, "create target for remote NtTerminateThread");
+        if (target_tid > 0) {
+            st = ssdt_dispatch(SSDT_NtTerminateThread, (uint64_t)(uint32_t)target_tid,
+                               0x55, 0, 0, 0, 0);
+            TEST_ASSERT_EQ(st, STATUS_SUCCESS, "NtTerminateThread succeeds");
+            TEST_ASSERT_EQ(cur->threads[target_tid].state, (uint32_t)THREAD_DEAD,
+                           "terminated thread marked THREAD_DEAD");
+            TEST_ASSERT_EQ(cur->threads[target_tid].rq_queued, 0u,
+                           "terminated thread unlinked from run queue");
+            TEST_ASSERT_EQ(thread_join((uint32_t)target_tid), 0x55,
+                           "thread_join collects remote exit status");
+        }
+    }
+
     TEST_ASSERT_EQ(rq_verify_invariants(sched_rq_dispatch_target()), 0,
                    "rq invariants valid after lifecycle test completion");
 }
