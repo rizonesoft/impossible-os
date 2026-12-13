@@ -482,6 +482,12 @@ int fat32_set_fat_link(struct fat32_volume *vol, uint32_t cluster, uint32_t valu
     return fat32_set_fat_entry_gen(vol, cluster, value, 1);
 }
 
+int fat32_cut_chain(struct fat32_volume *vol, uint32_t head, uint32_t last)
+{
+    fat32_forget_chain(vol, head);
+    return fat32_set_fat_entry_gen(vol, last, 0x0FFFFFFF, 1);
+}
+
 static int fat32_set_fat_entry_gen(struct fat32_volume *vol, uint32_t cluster,
                                    uint32_t value, int keep_gen)
 {

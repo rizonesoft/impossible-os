@@ -46,6 +46,10 @@ static int fat32_dir_publish(struct fat32_volume *vol, uint32_t dir_cluster,
 {
     uint32_t sector, offset, cluster;
 
+    /* Where the entry sits in the directory's chain is not counted here: a
+     * delete of it treats the place as unknown (dir_listing_forget). */
+    loc->dir = FAT32_DIR_CACHE_NONE;
+    loc->ordinal = 0;
     if (fat32_needs_lfn(name))
         return fat32_lfn_write_slots(vol, dir_cluster, de->name, name, de, loc);
     if (fat32_find_free_dir_slot(vol, dir_cluster, &sector, &offset, &cluster) != 0)
@@ -523,7 +527,7 @@ int fat32_truncate_by_sfn(struct fat32_volume *vol, uint32_t dir_cluster,
                      * not land, the tail stays allocated (lost clusters fsck
                      * reclaims) and the new size, already on disk, stands. */
                     if (tail >= 2 && tail < FAT32_EOC) {
-                        if (fat32_set_fat_entry(vol, keep_last, 0x0FFFFFFF) == 0 &&
+                        if (fat32_cut_chain(vol, fc, keep_last) == 0 &&
                             scache_flush(vol) == 0)
                             fat32_release_tail(vol, tail, &runs);
                         else {

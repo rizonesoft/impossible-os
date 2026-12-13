@@ -3934,6 +3934,232 @@ static void test_fat32_unrelated_frees_keep_reader_place(void)
     fx_close(&fx);
 }
 
+/* A directory whose first name is followed by a long stretch of deleted
+ * entries and then its other names: each listing step, taken in turn with
+ * another directory, reads one window of it, never the deleted stretch again
+ * to collect a window's worth of names. */
+static void test_fat32_window_skips_inner_deletes(void)
+{
+    static struct vfs_fs_driver drv;
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *a = NULL, *b;
+    char path[] = "Z:\\SPB", name[9] = "F000.TXT", letter;
+    uint32_t idx, na = 0, nb = 0, pa = 0, pb = 0;
+    int oa = 1, ob = 1;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    drv.name = "test-fat32-inner";
+    letter = fx_mount_filled(&fx, &root, &drv, "SPA", 900u, &a);
+    if (!letter) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_dir_ops.create(&root.node, "SPB", VFS_DIRECTORY), 0, "a second directory");
+    path[0] = letter;
+    b = vfs_open(path, VFS_O_READ);
+    TEST_ASSERT(b != NULL, "it opens");
+    if (b) {
+        fx_fill_dir(b, 'F', 0, 600u);
+        for (idx = 1; idx <= 600u; idx++) {
+            name[1] = (char)('0' + idx / 100u);
+            name[2] = (char)('0' + idx / 10u % 10u);
+            name[3] = (char)('0' + idx % 10u);
+            TEST_ASSERT_EQ(fat32_dir_ops.unlink(a, name), 0, "a name after the first is deleted");
+        }
+        fat32_dir_cache_invalidate(fx.vol);
+        fx_watch_dir(&fx, a);
+        for (idx = 0; idx < 601u; idx++) {
+            na += fx_count_listing_step(a, idx, &pa, &oa);
+            nb += fx_count_listing_step(b, idx, &pb, &ob);
+        }
+        TEST_ASSERT_EQ(na, 300u, "the sparse one lists its live names");
+        TEST_ASSERT_EQ(nb, 600u, "and the other all of its");
+        TEST_ASSERT(oa && ob, "each in order");
+        /* A window is 8 sectors, 9 when it straddles; the deleted ones are
+         * read once, to count them. */
+        TEST_ASSERT(fx.watch_sectors <= 301u * 9u + 64u, "reading one window a step");
+        vfs_close(b);
+    }
+    vfs_close(a);
+    (void)vfs_unmount(letter);
+    fx_close(&fx);
+}
+
+/* Reads a fragmented file in chunks, doing `act` to the volume before every
+ * chunk but the first: the number of chunks whose read walked the file from
+ * its first cluster again (more than the two FAT sectors a chunk's links sit
+ * in). */
+static uint32_t fx_reads_walked(struct fx_volume *fx, struct fat32_file *root, uint32_t turns,
+                                void (*act)(struct fat32_file *root, uint32_t turn))
+{
+    static uint8_t blk[512], got[4096];
+    const uint32_t clusters = 1200u;
+    struct vfs_node *a, *b;
+    uint32_t c, i, turn, off, before, far = 0, same = 1;
+
+    TEST_ASSERT_EQ(fat32_dir_ops.create(&root->node, "frag.bin", VFS_FILE), 0, "create");
+    TEST_ASSERT_EQ(fat32_dir_ops.create(&root->node, "pad.bin", VFS_FILE), 0, "create");
+    a = fat32_dir_ops.finddir(&root->node, "frag.bin");
+    b = fat32_dir_ops.finddir(&root->node, "pad.bin");
+    TEST_ASSERT(a != (struct vfs_node *)0 && b != (struct vfs_node *)0, "lookup");
+    if (!a || !b)
+        return ~0u;
+    for (c = 0; c < clusters; c++) {
+        for (i = 0; i < sizeof(blk); i++)
+            blk[i] = (uint8_t)((c * 512u + i) * 13u);
+        TEST_ASSERT_EQ(fat32_file_ops.write(a, c * 512u, 512u, blk), 512, "a cluster of the file");
+        TEST_ASSERT_EQ(fat32_file_ops.write(b, c * 512u, 512u, blk), 512, "and one of the other");
+    }
+    fx->watch_lo = FX_RESERVED;
+    fx->watch_hi = FX_RESERVED + 2u * FX_FAT_SECTORS;
+    for (turn = 0; turn <= turns; turn++) {
+        off = (100u + turn) * sizeof(got);
+        if (turn > 0)
+            act(root, turn - 1u);
+        fx_cold(fx);
+        fx->watch_sectors = 0;
+        before = fx->watch_sectors;
+        TEST_ASSERT_EQ(fat32_file_ops.read(a, off, sizeof(got), got), (int)sizeof(got), "read");
+        for (i = 0; i < sizeof(got); i++)
+            same &= got[i] == (uint8_t)((off + i) * 13u);
+        far += turn > 0 && fx->watch_sectors - before > 2u;
+    }
+    TEST_ASSERT(same, "every chunk reads back what was written");
+    return far;
+}
+
+/* Another directory grows by a cluster. */
+static void fx_act_grow_dir(struct fat32_file *root, uint32_t turn)
+{
+    char name[10] = "G0000.TXT";
+    struct vfs_node *g = fat32_dir_ops.finddir(&root->node, "GROW");
+    uint32_t k;
+
+    TEST_ASSERT(g != (struct vfs_node *)0, "the growing directory");
+    if (!g)
+        return;
+    for (k = 0; k < FX_DIR_ENTRIES + 1u; k++) {
+        name[1] = (char)('0' + turn / 10u);
+        name[2] = (char)('0' + turn % 10u);
+        name[3] = (char)('0' + k / 10u);
+        name[4] = (char)('0' + k % 10u);
+        TEST_ASSERT_EQ(fat32_dir_ops.create(g, name, VFS_FILE), 0, "a file in it");
+    }
+}
+
+static void test_fat32_dir_growth_keeps_reader_place(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_root_dir(&fx, &root);
+    TEST_ASSERT_EQ(fat32_dir_ops.create(&root.node, "GROW", VFS_DIRECTORY), 0, "a directory");
+    TEST_ASSERT_EQ(fx_reads_walked(&fx, &root, 20u, fx_act_grow_dir), 0u,
+                   "no read walks the file again after another directory grows");
+    fx_close(&fx);
+}
+
+/* Another file loses the tail of its chain. */
+static void fx_act_cut_tail(struct fat32_file *root, uint32_t turn)
+{
+    char name[8] = "T00.TXT";
+    struct vfs_node *o;
+
+    name[1] = (char)('0' + turn / 10u);
+    name[2] = (char)('0' + turn % 10u);
+    o = fat32_dir_ops.finddir(&root->node, name);
+    TEST_ASSERT(o != (struct vfs_node *)0, "another file");
+    if (o)
+        TEST_ASSERT_EQ(fat32_file_ops.truncate(o, 512u), 0, "loses all but its first cluster");
+}
+
+static void test_fat32_unrelated_truncate_keeps_reader_place(void)
+{
+    static uint8_t blk[1536];
+    char name[8] = "T00.TXT";
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *o;
+    uint32_t i;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_root_dir(&fx, &root);
+    for (i = 0; i < 20u; i++) {
+        name[1] = (char)('0' + i / 10u);
+        name[2] = (char)('0' + i % 10u);
+        TEST_ASSERT_EQ(fat32_dir_ops.create(&root.node, name, VFS_FILE), 0, "another file");
+        o = fat32_dir_ops.finddir(&root.node, name);
+        TEST_ASSERT(o != (struct vfs_node *)0, "it opens");
+        if (o)
+            TEST_ASSERT_EQ(fat32_file_ops.write(o, 0, sizeof(blk), blk), (int)sizeof(blk),
+                           "three clusters of its own");
+    }
+    TEST_ASSERT_EQ(fx_reads_walked(&fx, &root, 20u, fx_act_cut_tail), 0u,
+                   "no read walks the file again after another file is truncated");
+    fx_close(&fx);
+}
+
+/* Renaming files of one directory to their own short names leaves another
+ * directory's listing and index: a reader listing it reads each window once. */
+static void test_fat32_alias_rename_keeps_other_index(void)
+{
+    static struct vfs_fs_driver drv;
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *src = NULL, *oth;
+    char path[] = "Z:\\OTH", lname[] = "long name 00.txt", alias[FAT32_MAX_NAME], letter;
+    struct fat32_dirent_loc loc;
+    uint32_t idx, n = 0, prev = 0, k = 0, oc, q;
+    int ordered = 1;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    drv.name = "test-fat32-alias";
+    letter = fx_mount_filled(&fx, &root, &drv, "SRC", 600u, &src);
+    if (!letter) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_dir_ops.create(&root.node, "OTH", VFS_DIRECTORY), 0, "another directory");
+    path[0] = letter;
+    oth = vfs_open(path, VFS_O_READ);
+    TEST_ASSERT(oth != NULL, "it opens");
+    if (oth) {
+        oc = ((struct fat32_file *)oth->fs_data)->first_cluster;
+        for (k = 0; k < 20u; k++) {
+            lname[10] = (char)('0' + k / 10u);
+            lname[11] = (char)('0' + k % 10u);
+            TEST_ASSERT_EQ(fat32_dir_ops.create(oth, lname, VFS_FILE), 0, "a long-named file");
+        }
+        fx_watch_dir(&fx, src);
+        for (idx = 0, k = 0; idx < 601u; idx++) {
+            if (!fx_count_listing_step(src, idx, &prev, &ordered))
+                break;
+            n++;
+            if (idx % 30u == 0 && k < 20u) {
+                lname[10] = (char)('0' + k / 10u);
+                lname[11] = (char)('0' + k % 10u);
+                k++;
+                TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, oc, lname, &loc), 1, "it is found");
+                fat32_short_name_to_str(loc.de.name, alias);
+                for (q = 0; alias[q]; q++)      /* spelled as stored: no long name needed */
+                    if (alias[q] >= 'a' && alias[q] <= 'z')
+                        alias[q] = (char)(alias[q] - 32);
+                TEST_ASSERT_EQ(fat32_rename_vol(fx.vol, oc, lname, alias, 0), 0,
+                               "renamed to its own short name");
+            }
+        }
+        TEST_ASSERT_EQ(n, 600u, "the source lists every entry");
+        TEST_ASSERT(ordered, "once each, in order");
+        /* Its five windows are read once; losing its index at each rename
+         * reads them again from the first (480 sectors). */
+        TEST_ASSERT(fx.watch_sectors <= 6u * 9u + 16u, "reading each window of it once");
+        vfs_close(oth);
+    }
+    vfs_close(src);
+    (void)vfs_unmount(letter);
+    fx_close(&fx);
+}
+
 /* A directory holding more entries than one listing lists every one of them,
  * in order, and every name in it opens: the listing moves on through it. */
 static void test_fat32_long_directory_lists_and_opens_all(void)
@@ -6978,6 +7204,14 @@ void test_register_fat32(void)
                             test_fat32_freed_chain_is_forgotten, TEST_CAT_FS);
     test_suite_register_cat("FAT32: deleting other files keeps a reader's place in a file",
                             test_fat32_unrelated_frees_keep_reader_place, TEST_CAT_FS);
+    test_suite_register_cat("fat32_window_skips_inner_deletes",
+                            test_fat32_window_skips_inner_deletes, TEST_CAT_FS);
+    test_suite_register_cat("fat32_dir_growth_keeps_reader_place",
+                            test_fat32_dir_growth_keeps_reader_place, TEST_CAT_FS);
+    test_suite_register_cat("fat32_unrelated_truncate_keeps_reader_place",
+                            test_fat32_unrelated_truncate_keeps_reader_place, TEST_CAT_FS);
+    test_suite_register_cat("fat32_alias_rename_keeps_other_index",
+                            test_fat32_alias_rename_keeps_other_index, TEST_CAT_FS);
     test_suite_register_cat("FAT32: lookups back and forth read two parts of a long directory",
                             test_fat32_lookups_back_and_forth_read_two_parts, TEST_CAT_FS);
     test_suite_register_cat("FAT32: opening a long directory in order reads each part once",

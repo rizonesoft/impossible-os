@@ -440,7 +440,9 @@ int fat32_find_free_dir_slots(struct fat32_volume *vol,
          * cluster stays allocated: a lost cluster is what fsck reclaims, while
          * freeing a cluster the chain may reference is a cross-link. The volume
          * is marked for repair, so no clean marker covers the kept cluster. */
-        if (fat32_set_fat_entry(vol, prev_cluster, new_cluster) != 0) {
+        /* A fresh cluster linked at the chain's end: no run any reader
+         * holds changes, so fat_gen stays. */
+        if (fat32_set_fat_link(vol, prev_cluster, new_cluster) != 0) {
             vol->needs_repair = 1;
             klog(LOG_WARN, "fat32",
                  "directory extension: link %u -> %u failed; cluster retained",
@@ -743,35 +745,45 @@ static int dir_mark_run_deleted(struct fat32_volume *vol,
  * file under its bare 8.3 alias. If that flush fails the mark is undone in the cache,
  * so the -1 means what a caller takes it to mean: the entry is still there. The run
  * is followed along the chain, so it may begin in an earlier cluster. */
-/* The entry whose short entry sat at `loc` left the disk: the cached listing
- * loses its slot. A listing holds every entry of one directory from its
- * dir_base-th to the continuation, each with where its short entry lives, and
- * a delete moves no other entry, so without the slot it still does. No slot
- * there means the entry is another directory's or past the listing, which
- * leaves it as it is, or, when the listing does not start at the first entry,
- * before it: every index in it would move down one, so it is dropped. A
- * cleanup that lists a directory and deletes as it goes then reads each part
- * of the directory once, not once per file. The directory's name index counts
- * the name gone from its window (dir_index_forget). */
+/* The entry whose short entry sat at `loc` left the disk. A delete moves no
+ * other entry, so the listing of its window loses its slot, a listing of a
+ * later window keeps its names with each one place lower, and a listing of an
+ * earlier window or another directory is as it was. A cleanup that lists a
+ * directory and deletes as it goes then reads each window once, not once per
+ * file. The directory's name index counts the name gone from its window
+ * (dir_index_forget). */
 static void dir_index_forget(struct fat32_volume *vol, const struct fat32_dirent_loc *loc);
+
+static uint32_t dir_entry_window(const struct fat32_volume *vol, const struct fat32_dirent_loc *loc);
 
 static void dir_listing_forget(struct fat32_volume *vol, const struct fat32_dirent_loc *loc)
 {
-    uint32_t i;
+    uint32_t i, w;
 
     dir_index_forget(vol, loc);
     if (!vol->dir_cache_valid)
+        return;
+    if (loc->dir == FAT32_DIR_CACHE_NONE) {
+        fat32_dir_listing_drop(vol);
+        return;
+    }
+    if (loc->dir != vol->dir_cached_cluster)
+        return;
+    w = dir_entry_window(vol, loc);
+    if (w < vol->dir_window) {
+        if (vol->dir_base != 0)
+            vol->dir_base--;
+        return;
+    }
+    if (w > vol->dir_window)
         return;
     for (i = 0; i < vol->dir_file_count; i++) {
         if (vol->dir_files[i].dirent_cluster == loc->cluster &&
             vol->dir_files[i].dirent_offset == loc->byte_offset)
             break;
     }
-    if (i == vol->dir_file_count) {
-        if (!vol->dir_base_known || vol->dir_base != 0)
-            fat32_dir_listing_drop(vol);
+    if (i == vol->dir_file_count)
         return;
-    }
     for (; i + 1u < vol->dir_file_count; i++)
         vol->dir_files[i] = vol->dir_files[i + 1u];
     vol->dir_file_count--;
@@ -796,7 +808,12 @@ int fat32_dir_drop_long_name(struct fat32_volume *vol,
 {
     int rc = dir_mark_run_deleted(vol, loc);
 
-    fat32_dir_cache_invalidate(vol);
+    /* The entry is listed under its short name now: its directory's listing
+     * and index go, and only its directory's. */
+    if (loc->dir != FAT32_DIR_CACHE_NONE)
+        fat32_dir_names_changed(vol, loc->dir);
+    else
+        fat32_dir_cache_invalidate(vol);
     return rc;
 }
 
@@ -809,7 +826,10 @@ int fat32_dir_discard_entries(struct fat32_volume *vol,
     if (dir_mark_deleted(vol, loc->cluster, loc->byte_offset) != 0)
         return -1;
     (void)dir_mark_run_deleted(vol, loc);
-    fat32_dir_cache_invalidate(vol);
+    if (loc->dir != FAT32_DIR_CACHE_NONE)
+        fat32_dir_names_changed(vol, loc->dir);
+    else
+        fat32_dir_cache_invalidate(vol);
     return 0;
 }
 
@@ -866,10 +886,7 @@ static void dir_index_reset(struct fat32_dir_index *ix, uint32_t dir)
 
     ix->dir = dir;
     ix->windows = 0;
-    ix->names = 0;
     ix->complete = 0;
-    ix->shifted = 0;
-    ix->removed[0] = 0;
     ix->at[0].cluster = dir;
     ix->at[0].offset = 0;
     ix->at[0].walk = walk;
@@ -887,110 +904,82 @@ static struct fat32_dir_index *dir_index_of(struct fat32_volume *vol, uint32_t d
     return (struct fat32_dir_index *)0;
 }
 
-/* Where window k of `ix` starts, as a byte position in the directory's chain
- * (cluster ordinal * cluster size + offset): where its first name's run
- * starts once the window is indexed, before that just past the last name of
- * the one before. */
-static uint64_t dir_index_start(const struct fat32_volume *vol, const struct fat32_dir_index *ix,
-                                uint32_t k)
-{
-    uint64_t bytes_per_cluster = (uint64_t)vol->bpb.sectors_per_cluster * 512u;
-
-    /* At a cluster's first entry the walk has not visited that cluster yet;
-     * anywhere else it has. */
-    if (ix->at[k].offset == 0)
-        return (uint64_t)ix->at[k].walk.steps * bytes_per_cluster;
-    return (uint64_t)(ix->at[k].walk.steps - 1u) * bytes_per_cluster + ix->at[k].offset;
-}
-
-/* The listing position of the first name of window w: names deleted from
- * earlier windows move it down. */
+/* The listing position of the first name of window w: the live names of the
+ * windows before it. */
 static uint32_t dir_index_base(const struct fat32_dir_index *ix, uint32_t w)
 {
-    uint32_t base = w * FAT32_MAX_DIR_ENTRIES, k;
+    uint32_t base = 0, k;
 
     for (k = 0; k < w; k++)
-        base -= ix->removed[k];
+        base += ix->live[k];
     return base;
 }
 
-/* The entry at `loc` was deleted: the window of its directory's index that
- * held it loses one name. An entry past the indexed windows changes nothing
- * indexed; one reached without its place in the chain (fsck) leaves no
- * window's first name known in any index. */
+/* The window that holds the short entry at `loc`: windows are fixed stretches
+ * of the directory's chain, so a place in the chain names its window. */
+static uint32_t dir_entry_window(const struct fat32_volume *vol, const struct fat32_dirent_loc *loc)
+{
+    uint64_t pos = (uint64_t)loc->ordinal * vol->bpb.sectors_per_cluster * 512u + loc->byte_offset;
+
+    return (uint32_t)(pos / FAT32_DIR_WINDOW_BYTES);
+}
+
+/* The entry at `loc` was deleted: its window in the directory's index holds
+ * one live name fewer. A window not yet indexed counts its names when it is.
+ * An entry reached without its place in the chain (fsck's repair) leaves no
+ * window's count known, so every index goes. */
 static void dir_index_forget(struct fat32_volume *vol, const struct fat32_dirent_loc *loc)
 {
     struct fat32_dir_index *ix;
-    uint64_t pos;
-    uint32_t k, i;
+    uint32_t w, i;
 
     if (loc->dir == FAT32_DIR_CACHE_NONE) {
         for (i = 0; i < FAT32_DIR_INDEXES; i++) {
             if (vol->dir_index[i])
-                vol->dir_index[i]->shifted = 1;
+                vol->dir_index[i]->dir = FAT32_DIR_CACHE_NONE;
         }
         return;
     }
     ix = dir_index_of(vol, loc->dir);
-    if (!ix || ix->windows == 0)
+    if (!ix)
         return;
-    pos = (uint64_t)loc->ordinal * vol->bpb.sectors_per_cluster * 512u + loc->byte_offset;
-    if (!ix->complete && pos >= dir_index_start(vol, ix, ix->windows))
-        return;
-    for (k = ix->windows - 1u; k > 0 && dir_index_start(vol, ix, k) > pos; k--)
-        ;
-    ix->removed[k]++;
+    w = dir_entry_window(vol, loc);
+    if (w < ix->windows && ix->live[w] != 0)
+        ix->live[w]--;
 }
 
-/* Append to the listing the entries of directory `dir_cluster` from byte
- * `offset` of its cluster `cluster` on, until the listing holds
- * FAT32_MAX_DIR_ENTRIES (the place after the last one is kept as the
- * continuation, dir_more set) or the directory ends (dir_more clear). `walk`
- * guards the chain from the directory's first cluster; a cluster entered
- * part way was visited by the fill that stopped in it. 0, or -1 when no
- * buffer was free or a cluster of the chain could not be read: then the
- * cache holds no listing, so the next lookup reads the directory again
- * instead of trusting a partial fill. */
+/* Fill the listing with the names of window `window` of directory
+ * `dir_cluster`: the names whose short entries lie in the window's stretch of
+ * the chain, read from byte `offset` of its cluster `cluster` on (the window's
+ * start, or the start of a long-name run that crosses into it). A window holds
+ * FAT32_MAX_DIR_ENTRIES entries, so its names always fit, and a stretch of
+ * deleted entries costs one window's read, never a walk of the directory to
+ * collect names. At the window's end the continuation is kept (dir_more set);
+ * at the directory's end dir_more is clear. When the window is the first one
+ * the directory's index has not counted, it is indexed. `walk` guards the
+ * chain from the directory's first cluster; a cluster entered part way was
+ * visited by the fill that stopped in it. 0, or -1 when no buffer was free or
+ * a cluster of the chain could not be read: then the cache holds no listing,
+ * so the next lookup reads the directory again instead of trusting a partial
+ * fill. */
 static int dir_fill(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t cluster,
-                    uint32_t offset, struct fat32_chain_walk walk, int same_dir)
+                    uint32_t offset, struct fat32_chain_walk walk, uint32_t window, int same_dir)
 {
     int rc = 0;
     uint32_t bytes_per_cluster = vol->bpb.sectors_per_cluster * 512;
+    uint64_t floor = (uint64_t)window * FAT32_DIR_WINDOW_BYTES;
+    uint64_t ceil = floor + FAT32_DIR_WINDOW_BYTES, pos, cand_pos = 0;
     uint8_t *cluster_buf = (uint8_t *)0;
-    uint32_t i;
+    uint32_t i = 0;
     fat32_lfn_run_t run;
     struct fat32_dir_index *ix = dir_index_of(vol, dir_cluster);
-    int indexing = 0, stopping = 0, cand_ok = 0;
-    uint32_t stop_cluster = 0, stop_offset = 0, k, target = 0;
+    int indexing, cand_ok = 0;
     uint32_t cand_cluster = 0, cand_offset = 0;
     struct fat32_chain_walk walk_pre = walk, cand_walk = walk;
 
     vol->dir_cache_valid = 0;
-    /* A fill that starts where the directory's index stops reads the next
-     * window in order: its names are indexed as they are listed. One that
-     * starts at an indexed window stops where the next window starts, so
-     * windows stay the same stretches of the chain whatever was deleted
-     * from them, and a fill from the last one goes on into the next. */
-    if (ix) {
-        indexing = !ix->complete && ix->windows < FAT32_DIR_INDEX_WINDOWS &&
-                   ix->at[ix->windows].cluster == cluster && ix->at[ix->windows].offset == offset;
-        for (k = 0; !indexing && k < ix->windows; k++) {
-            if (ix->at[k].cluster != cluster || ix->at[k].offset != offset)
-                continue;
-            if (k + 1u < ix->windows || !ix->complete) {
-                stopping = 1;
-                stop_cluster = ix->at[k + 1u].cluster;
-                stop_offset = ix->at[k + 1u].offset;
-                target = FAT32_MAX_DIR_ENTRIES - ix->removed[k];
-            }
-            break;
-        }
-    }
-    vol->dir_first_known = 0;
-    /* A window all of whose names were deleted holds nothing to read: the
-     * listing is empty and goes on at the next window. */
-    if (stopping && target == 0)
-        goto window_end;
+    vol->dir_window = window;
+    indexing = ix && !ix->complete && ix->windows == window && window < FAT32_DIR_INDEX_WINDOWS;
     cluster_buf = (uint8_t *)kmalloc(bytes_per_cluster);
     if (!cluster_buf) {
         rc = -1;
@@ -1011,16 +1000,35 @@ static int dir_fill(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t clu
         uint32_t sector;
 
         walk_pre = walk;
-        if (offset == 0 && fat32_chain_visit(vol, cluster, &walk) != 0) {
-            rc = -1;      /* a cyclic or out-of-range chain fails the listing */
-            goto done;
+        if (offset == 0) {
+            /* The walk has visited the clusters before this one. */
+            pos = (uint64_t)walk.steps * bytes_per_cluster;
+            if (pos >= ceil) {
+                i = 0;
+                goto window_end;
+            }
+            if (fat32_chain_visit(vol, cluster, &walk) != 0) {
+                rc = -1;      /* a cyclic or out-of-range chain fails the listing */
+                goto done;
+            }
         }
-        sector = cluster_to_sector(vol, cluster);
+        /* Only the sectors the window reaches: a cluster larger than a
+         * window is read a window at a time, never whole per window. */
+        {
+            uint64_t cluster_pos = (uint64_t)(walk.steps - 1u) * bytes_per_cluster;
+            uint32_t last = bytes_per_cluster;
+            uint32_t first_sector = offset / 512u, end_sector;
 
-        if (fat32_read_sectors_multi(vol, sector, vol->bpb.sectors_per_cluster,
-                                     cluster_buf) != 0) {
-            rc = -1;
-            goto done;
+            if (ceil - cluster_pos < last)
+                last = (uint32_t)(ceil - cluster_pos);
+            end_sector = (last + 511u) / 512u;
+            sector = cluster_to_sector(vol, cluster) + first_sector;
+            if (end_sector > first_sector &&
+                fat32_read_sectors_multi(vol, sector, end_sector - first_sector,
+                                         cluster_buf + first_sector * 512u) != 0) {
+                rc = -1;
+                goto done;
+            }
         }
 
         for (i = offset; i < bytes_per_cluster; i += 32) {
@@ -1029,7 +1037,8 @@ static int dir_fill(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t clu
             char name[FAT32_MAX_NAME];
             uint32_t fc;
 
-            if (stopping && cluster == stop_cluster && i == stop_offset)
+            pos = (uint64_t)(walk.steps - 1u) * bytes_per_cluster + i;
+            if (pos >= ceil)
                 goto window_end;
             de = (struct fat32_dir_entry *)&cluster_buf[i];
 
@@ -1046,10 +1055,11 @@ static int dir_fill(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t clu
                 const struct fat32_lfn_entry *lfn = (const struct fat32_lfn_entry *)&cluster_buf[i];
 
                 /* A run's last slot comes first on disk: where its name
-                 * starts, should a window start with it. A walk resumed at
-                 * a cluster's first entry has not yet visited that cluster. */
+                 * starts, should the window end inside the run. A walk
+                 * resumed at a cluster's first entry has not visited it. */
                 if (lfn->seq & LFN_LAST_ENTRY) {
                     cand_ok = 1;
+                    cand_pos = pos;
                     cand_cluster = cluster;
                     cand_offset = i;
                     cand_walk = (i == 0) ? walk_pre : walk;
@@ -1071,25 +1081,12 @@ static int dir_fill(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t clu
             }
 
             (void)fat32_dirent_name(&run, de, name);
-            if (!cand_ok) {
-                cand_cluster = cluster;
-                cand_offset = i;
-                cand_walk = (i == 0) ? walk_pre : walk;
-            }
             cand_ok = 0;
-            if (vol->dir_file_count == 0) {
-                vol->dir_first_cluster = cand_cluster;
-                vol->dir_first_offset = cand_offset;
-                vol->dir_first_walk = cand_walk;
-                vol->dir_first_known = 1;
-            }
-            /* A window indexed starts where its first name does, not where
-             * the one before ended: deleted entries between them are never
-             * read again to reach it. */
-            if (indexing && ix->names == ix->windows * FAT32_MAX_DIR_ENTRIES) {
-                ix->at[ix->windows].cluster = cand_cluster;
-                ix->at[ix->windows].offset = cand_offset;
-                ix->at[ix->windows].walk = cand_walk;
+            if (pos < floor)
+                continue;     /* the window before holds it: its run crossed in */
+            if (vol->dir_file_count >= FAT32_MAX_DIR_ENTRIES) {
+                rc = -1;      /* a window holds no more entries than the listing */
+                goto done;
             }
 
             fc = ((uint32_t)de->first_cluster_hi << 16)
@@ -1148,32 +1145,9 @@ static int dir_fill(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t clu
             }
 
             if (indexing)
-                ix->hash[ix->names++] = dir_name_hash(name);
+                ix->hash[window * FAT32_MAX_DIR_ENTRIES + vol->dir_file_count] = dir_name_hash(name);
             vol->dir_file_count++;
-            /* An indexed window ends with its last name: the next one is
-             * read from where it starts. */
-            if (stopping && vol->dir_file_count == target)
-                goto window_end;
-            if (vol->dir_file_count >= FAT32_MAX_DIR_ENTRIES) {
-                /* Full: the rest of the directory is read when a reader
-                 * reaches it, from here. */
-                vol->dir_cont_cluster = cluster;
-                vol->dir_cont_offset = i + 32u;
-                vol->dir_cont_walk = walk;
-                vol->dir_more = 1;
-                if (indexing) {
-                    ix->windows++;
-                    if (ix->windows < FAT32_DIR_INDEX_WINDOWS)
-                        ix->removed[ix->windows] = 0;
-                    ix->at[ix->windows].cluster = cluster;
-                    ix->at[ix->windows].offset = i + 32u;
-                    ix->at[ix->windows].walk = walk;
-                }
-                goto done;
-            }
         }
-        if (stopping && cluster == stop_cluster && stop_offset >= bytes_per_cluster)
-            goto window_end;
         offset = 0;
 
         /* An unreadable FAT is a failed listing, never its end: a partial
@@ -1187,17 +1161,34 @@ static int dir_fill(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t clu
     goto end;
 
 window_end:
-    /* The window ends and the next one starts: the rest is read from its
-     * start when a reader reaches it. */
-    vol->dir_cont_cluster = stop_cluster;
-    vol->dir_cont_offset = stop_offset;
-    vol->dir_cont_walk = ix->at[k + 1u].walk;
+    /* The next window is read from its start, or from the start of a
+     * long-name run that crosses into it (a run is at most 20 entries; a
+     * longer stretch of long-name slots names nothing to keep). */
+    if (cand_ok && ceil - cand_pos <= 20u * 32u) {
+        vol->dir_cont_cluster = cand_cluster;
+        vol->dir_cont_offset = cand_offset;
+        vol->dir_cont_walk = cand_walk;
+    } else {
+        vol->dir_cont_cluster = cluster;
+        vol->dir_cont_offset = i;
+        vol->dir_cont_walk = (i == 0) ? walk_pre : walk;
+    }
     vol->dir_more = 1;
+    if (indexing) {
+        ix->live[window] = (uint8_t)vol->dir_file_count;
+        ix->hashed[window] = (uint8_t)vol->dir_file_count;
+        ix->windows++;
+        ix->at[ix->windows].cluster = vol->dir_cont_cluster;
+        ix->at[ix->windows].offset = vol->dir_cont_offset;
+        ix->at[ix->windows].walk = vol->dir_cont_walk;
+    }
     goto done;
 
 end:
     vol->dir_more = 0;
     if (indexing) {
+        ix->live[window] = (uint8_t)vol->dir_file_count;
+        ix->hashed[window] = (uint8_t)vol->dir_file_count;
         ix->windows++;
         ix->complete = 1;
     }
@@ -1205,11 +1196,10 @@ done:
     if (cluster_buf)
         kfree(cluster_buf);
     if (rc != 0) {
-        if (indexing)
-            ix->names = ix->windows * FAT32_MAX_DIR_ENTRIES;   /* drop the part read */
         vol->dir_file_count = 0;
         vol->dir_base = 0;
         vol->dir_base_known = 1;
+        vol->dir_window = 0;
         vol->dir_more = 0;
         vol->dir_cached_cluster = FAT32_DIR_CACHE_NONE;
     } else {
@@ -1220,7 +1210,7 @@ done:
     return rc;
 }
 
-/* Fill the volume's directory cache with the first entries of the directory
+/* Fill the volume's directory cache with the first window of the directory
  * at `cluster`: 0, or -1 (dir_fill). */
 int fat32_read_dir(struct fat32_volume *vol, uint32_t cluster)
 {
@@ -1233,45 +1223,46 @@ int fat32_read_dir(struct fat32_volume *vol, uint32_t cluster)
     vol->dir_base = 0;
     vol->dir_base_known = 1;
     vol->dir_more = 0;
-    return dir_fill(vol, cluster, cluster, 0, walk, same_dir);
+    return dir_fill(vol, cluster, cluster, 0, walk, 0, same_dir);
 }
 
-/* Replace the listing with the entries that follow it: 0, or -1 (dir_fill). */
+/* Replace the listing with the next window: 0, or -1 (dir_fill). */
 static int dir_slide(struct fat32_volume *vol)
 {
     vol->dir_base += vol->dir_file_count;
     vol->dir_file_count = 0;
     return dir_fill(vol, vol->dir_cached_cluster, vol->dir_cont_cluster,
-                    vol->dir_cont_offset, vol->dir_cont_walk, 1);
+                    vol->dir_cont_offset, vol->dir_cont_walk, vol->dir_window + 1u, 1);
 }
 
-static int dir_window_fill(struct fat32_volume *vol, struct fat32_dir_index *ix, uint32_t w);
+/* Fill the listing with window `w` of the directory `ix` indexes: 0, or -1. */
+static int dir_window_fill(struct fat32_volume *vol, struct fat32_dir_index *ix, uint32_t w)
+{
+    int same_dir = (vol->dir_cached_cluster == ix->dir);
+
+    vol->dir_file_count = 0;
+    vol->dir_base = dir_index_base(ix, w);
+    vol->dir_base_known = 1;
+    vol->dir_more = 0;
+    return dir_fill(vol, ix->dir, ix->at[w].cluster, ix->at[w].offset, ix->at[w].walk, w, same_dir);
+}
+
 static struct fat32_dir_index *dir_index_get(struct fat32_volume *vol, uint32_t dir);
 
 /* A new index of the listed directory takes the listing of its first window
- * as that window, instead of reading it again: its names are indexed, the
- * window starts where its first name's run does, and the continuation is
- * where the second window starts. Slots of names deleted
- * from the listing are padded with the first name's hash, so window w still
- * holds hash slots w * FAT32_MAX_DIR_ENTRIES on. */
+ * as that window, instead of reading it again: its names are indexed and its
+ * continuation is where the second window is read from. */
 static void dir_index_adopt(struct fat32_volume *vol, struct fat32_dir_index *ix)
 {
     uint32_t i;
 
     if (ix->windows != 0 || !vol->dir_cache_valid || vol->dir_cached_cluster != ix->dir ||
-        !vol->dir_base_known || vol->dir_base != 0)
+        !vol->dir_base_known || vol->dir_window != 0)
         return;
-    if (vol->dir_first_known) {
-        ix->at[0].cluster = vol->dir_first_cluster;
-        ix->at[0].offset = vol->dir_first_offset;
-        ix->at[0].walk = vol->dir_first_walk;
-    }
     for (i = 0; i < vol->dir_file_count; i++)
         ix->hash[i] = dir_name_hash(vol->dir_files[i].node.name);
-    for (; i < FAT32_MAX_DIR_ENTRIES; i++)
-        ix->hash[i] = vol->dir_file_count ? ix->hash[0] : 0u;
-    ix->names = FAT32_MAX_DIR_ENTRIES;
-    ix->removed[0] = (uint16_t)(FAT32_MAX_DIR_ENTRIES - vol->dir_file_count);
+    ix->live[0] = (uint8_t)vol->dir_file_count;
+    ix->hashed[0] = (uint8_t)vol->dir_file_count;
     ix->windows = 1;
     if (!vol->dir_more) {
         ix->complete = 1;
@@ -1280,21 +1271,21 @@ static void dir_index_adopt(struct fat32_volume *vol, struct fat32_dir_index *ix
     ix->at[1].cluster = vol->dir_cont_cluster;
     ix->at[1].offset = vol->dir_cont_offset;
     ix->at[1].walk = vol->dir_cont_walk;
-    if (FAT32_DIR_INDEX_WINDOWS > 1u)
-        ix->removed[1] = 0;
 }
 
-/* Bring the listing of `dir_cluster` to the entries holding its index-th:
- * 0 with *slot set, 1 when the directory has no such entry, -1 when it could
- * not be read. A reader going through the directory in order reads each part
- * of it once, as the listing moves on from where it stopped. */
+/* Bring the listing of `dir_cluster` to the window holding its index-th
+ * entry: 0 with *slot set, 1 when the directory has no such entry, -1 when it
+ * could not be read. A directory longer than one window gets an index, so a
+ * reader that comes back after another directory was listed reads only the
+ * window it needs, and windows of deleted entries are passed by their count;
+ * with no memory for an index a reader goes through the windows in order. */
 int fat32_dir_listing_at(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t index,
                          struct fat32_file **slot)
 {
     int listed = vol->dir_cache_valid && vol->dir_cached_cluster == dir_cluster &&
                  vol->dir_base_known;
     struct fat32_dir_index *ix = dir_index_of(vol, dir_cluster);
-    uint32_t w = 0, base = 0, next;
+    uint32_t w, base = 0;
 
     if (listed && index >= vol->dir_base && index - vol->dir_base < vol->dir_file_count) {
         *slot = &vol->dir_files[index - vol->dir_base];
@@ -1304,15 +1295,7 @@ int fat32_dir_listing_at(struct fat32_volume *vol, uint32_t dir_cluster, uint32_
         if (!listed || index < vol->dir_base) {
             if (fat32_read_dir(vol, dir_cluster) != 0)
                 return -1;
-        }
-        /* Longer than one listing: a reader going through it gets the
-         * directory an index of its windows, as a lookup would, so a reader
-         * that comes back after another directory was listed goes straight to
-         * its window. With no memory for one it reads on in order. */
-        if (vol->dir_more) {
-            ix = dir_index_get(vol, dir_cluster);
-            if (ix)
-                dir_index_adopt(vol, ix);
+            listed = 1;
         }
         if (index >= vol->dir_base && index - vol->dir_base < vol->dir_file_count) {
             *slot = &vol->dir_files[index - vol->dir_base];
@@ -1320,36 +1303,44 @@ int fat32_dir_listing_at(struct fat32_volume *vol, uint32_t dir_cluster, uint32_
         }
         if (!vol->dir_more)
             return 1;
+        ix = dir_index_get(vol, dir_cluster);
+        if (ix)
+            dir_index_adopt(vol, ix);
     }
-    /* The index knows where each window starts and how many names come
-     * before it: the window holding the index-th entry (or the last one
-     * indexed, for an entry past them; the first, before any) is read
-     * straight away, unless the listing already stands at or past it. */
-    if (ix && !ix->shifted) {
-        /* An index of the whole directory knows how many names it holds: a
-         * reader past the last one is at the end, with nothing read. */
-        if (ix->complete) {
-            uint32_t total = ix->names, k;
-
-            for (k = 0; k < ix->windows; k++)
-                total -= ix->removed[k];
-            if (index >= total)
+    if (ix) {
+        ix->used = ++vol->dir_index_tick;
+        for (w = 0; w < ix->windows; w++) {
+            if (index - base < ix->live[w])
+                break;
+            base += ix->live[w];
+        }
+        if (w < ix->windows) {
+            if (!(listed && vol->dir_window == w) && dir_window_fill(vol, ix, w) != 0)
+                return -1;
+            if (index - vol->dir_base >= vol->dir_file_count)
+                return -1;    /* the count and the window disagree */
+            *slot = &vol->dir_files[index - vol->dir_base];
+            return 0;
+        }
+        if (ix->complete)
+            return 1;
+        /* Past what the index counts: read on from its first window not
+         * counted, counting each. */
+        while (ix->windows < FAT32_DIR_INDEX_WINDOWS) {
+            w = ix->windows;
+            if (dir_window_fill(vol, ix, w) != 0 || ix->windows == w)
+                return -1;
+            if (index - vol->dir_base < vol->dir_file_count) {
+                *slot = &vol->dir_files[index - vol->dir_base];
+                return 0;
+            }
+            if (ix->complete)
                 return 1;
         }
-        while (w + 1u < ix->windows) {
-            next = base + FAT32_MAX_DIR_ENTRIES - ix->removed[w];
-            if (next > index)
-                break;
-            base = next;
-            w++;
-        }
-        if (!(vol->dir_cache_valid && vol->dir_cached_cluster == dir_cluster && vol->dir_base_known &&
-              index >= vol->dir_base && vol->dir_base >= base && ix->windows > 0)) {
-            if (dir_window_fill(vol, ix, w) != 0)
-                return -1;
-        }
-    } else if (!vol->dir_cache_valid || vol->dir_cached_cluster != dir_cluster ||
-               !vol->dir_base_known || index < vol->dir_base) {
+    }
+    /* No index: the windows in order from the listing, or the first. */
+    if (!vol->dir_cache_valid || vol->dir_cached_cluster != dir_cluster ||
+        !vol->dir_base_known || index < vol->dir_base) {
         if (fat32_read_dir(vol, dir_cluster) != 0)
             return -1;
     }
@@ -1363,6 +1354,7 @@ int fat32_dir_listing_at(struct fat32_volume *vol, uint32_t dir_cluster, uint32_
     return 0;
 }
 
+
 /* The slot of `name` in the listed entries, or NULL. */
 static struct fat32_file *dir_listing_search(struct fat32_volume *vol, const char *name)
 {
@@ -1373,19 +1365,6 @@ static struct fat32_file *dir_listing_search(struct fat32_volume *vol, const cha
             return &vol->dir_files[i];
     }
     return (struct fat32_file *)0;
-}
-
-/* List the w-th window of the indexed directory: 0, or -1 (dir_fill). The
- * window starts at name dir_index_base(ix, w); after a delete at a place not
- * known its place is not known either, and a readdir reads the directory from
- * its first entry again. */
-static int dir_window_fill(struct fat32_volume *vol, struct fat32_dir_index *ix, uint32_t w)
-{
-    vol->dir_file_count = 0;
-    vol->dir_base = dir_index_base(ix, w);
-    vol->dir_base_known = !ix->shifted;
-    vol->dir_more = 0;
-    return dir_fill(vol, ix->dir, ix->at[w].cluster, ix->at[w].offset, ix->at[w].walk, 1);
 }
 
 /* The index of directory `dir`, made on first need in a free place or the
@@ -1438,12 +1417,12 @@ struct fat32_file *fat32_dir_listing_find(struct fat32_volume *vol, uint32_t dir
 {
     struct fat32_dir_index *ix = dir_index_of(vol, dir_cluster);
     struct fat32_file *slot;
-    uint32_t n, w, tried = FAT32_DIR_INDEX_WINDOWS;
+    uint32_t n, w;
     uint16_t h;
 
     if (vol->dir_cache_valid && vol->dir_cached_cluster == dir_cluster) {
         slot = dir_listing_search(vol, name);
-        if (slot || (!vol->dir_more && vol->dir_base_known && vol->dir_base == 0))
+        if (slot || (!vol->dir_more && vol->dir_window == 0))
             return slot;          /* found, or the listing is the whole directory */
     } else if (!ix) {
         if (fat32_read_dir(vol, dir_cluster) != 0)
@@ -1471,11 +1450,17 @@ struct fat32_file *fat32_dir_listing_find(struct fat32_volume *vol, uint32_t dir
         }
     }
     h = dir_name_hash(name);
-    for (n = 0; n < ix->names; n++) {
-        if (ix->hash[n] != h || n / FAT32_MAX_DIR_ENTRIES == tried)
+    for (w = 0; w < ix->windows; w++) {
+        const uint16_t *hw = &ix->hash[w * FAT32_MAX_DIR_ENTRIES];
+
+        if (ix->live[w] == 0)
             continue;
-        tried = n / FAT32_MAX_DIR_ENTRIES;
-        if (dir_window_fill(vol, ix, tried) != 0)
+        for (n = 0; n < ix->hashed[w] && hw[n] != h; n++)
+            ;
+        if (n == ix->hashed[w])
+            continue;
+        if (!(vol->dir_cache_valid && vol->dir_cached_cluster == dir_cluster && vol->dir_window == w) &&
+            dir_window_fill(vol, ix, w) != 0)
             return (struct fat32_file *)0;
         slot = dir_listing_search(vol, name);
         if (slot)
