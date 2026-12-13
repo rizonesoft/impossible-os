@@ -438,8 +438,10 @@ int fat32_find_free_dir_slots(struct fat32_volume *vol,
         }
         /* A failed link may still have reached the first FAT copy, so the
          * cluster stays allocated: a lost cluster is what fsck reclaims, while
-         * freeing a cluster the chain may reference is a cross-link. */
+         * freeing a cluster the chain may reference is a cross-link. The volume
+         * is marked for repair, so no clean marker covers the kept cluster. */
         if (fat32_set_fat_entry(vol, prev_cluster, new_cluster) != 0) {
+            vol->needs_repair = 1;
             klog(LOG_WARN, "fat32",
                  "directory extension: link %u -> %u failed; cluster retained",
                  (uint64_t)prev_cluster, (uint64_t)new_cluster);

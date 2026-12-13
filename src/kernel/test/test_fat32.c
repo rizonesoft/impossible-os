@@ -503,6 +503,7 @@ static void test_fat32_failed_link_retains_cluster(void)
     fx.vol->fsinfo_valid = 1;
     fx.vol->fsinfo_next_free = FX_FAR_CLUSTER;
     scache_invalidate(fx.vol);
+    TEST_ASSERT_EQ(fx.vol->needs_repair, 0, "the volume starts clean");
     fx.fail_read_lba = FX_RESERVED + FX_FAT_SECTORS;
 
     TEST_ASSERT(fat32_find_free_dir_slots(fx.vol, FX_ROOT_CLUSTER, 1u, &sector,
@@ -511,6 +512,7 @@ static void test_fat32_failed_link_retains_cluster(void)
     fx.fail_read_lba = FX_NO_FAULT;
     TEST_ASSERT(fat32_get_fat_entry(fx.vol, FX_FAR_CLUSTER) != FAT32_FREE,
                 "the cluster the chain may reference stays allocated");
+    TEST_ASSERT_EQ(fx.vol->needs_repair, 1, "a cluster kept by a failed link marks the volume for repair");
     fx_close(&fx);
 }
 
