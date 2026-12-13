@@ -18,60 +18,61 @@ title: "TODO-11 -- Lanes and Integration"
 
 ## Implementation Order
 
-| ⭐  | Order | Section | Deliverable                                                                                                                      | Depends On                                | Status |
-| --- | :---: | :-----: | -------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- | :----: |
-| ⭐  |   1   |   §1    | Two engines, one gate set: the lane policy                                                                                       | --                                        |  [x]   |
-| ⭐  |   2   |   §2    | The lane map and the commit check                                                                                                | §1                                        |  [x]   |
-| ⭐  |   3   |   §3    | Section claims on origin                                                                                                         | §2                                        |  [/]   |
-| ⭐  |   4   |   §4    | One push queue for every lane                                                                                                    | §2                                        |  [/]   |
-| ⭐  |   5   |   §5    | Extra lanes stay light                                                                                                           | §4                                        |  [/]   |
-| ⭐  |   6   |   §6    | The lane command and the userland lane                                                                                           | §3, §4, §5                                |  [/]   |
-| ⭐  |   7   |   §7    | The run knows its lanes                                                                                                          | §6                                        |  [/]   |
-| ⭐  |   8   |   §8    | The Neon driver and its task queue                                                                                               | §6                                        |  [/]   |
-| ⭐  |   9   |   §9    | No lane fault is silent                                                                                                          | §6, §8                                    |  [/]   |
-| ⭐  |  10   |   §10   | Desktop shortcuts for the lanes                                                                                                  | §6                                        |  [/]   |
-| ⭐  |  11   |   §11   | Ready UI surfaces go to Neon                                                                                                     | §8                                        |  [/]   |
-| ⭐  |  12   |   §12   | Lanes pilot                                                                                                                      | §7, §9, §10                               |  [/]   |
-| ⭐  |  13   |   §13   | A lane's ship is judged by its Astra receipt                                                                                     | §2                                        |  [/]   |
-| ⭐  |  14   |   §14   | Four-lane Antigravity workflow and parallel test runner                                                                          | §2                                        |  [x]   |
-| ⭐  |  15   |   §15   | Single-transaction lane lifecycle redesign                                                                                       | §14                                       |  [x]   |
-| ⭐  |  16   |   §16   | The Claude Orchestrator switch: the runner on main, three agy worker lanes                                                       | §15, TODO-08 §77, TODO-12 §3, TODO-08 §82 |  [ ]   |
-| ⭐  |  17   |   §17   | The lane lifecycle's recurring costs                                                                                             | §15                                       |  [ ]   |
-| ⭐  |  18   |   §18   | Review receipts bind to the diff, and workers run the whole chain                                                                | §16                                       |  [x]   |
-| ⭐  |  19   |   §19   | Integration checks follow the paths a batch touches                                                                              | --                                        |  [x]   |
-| ⭐  |  20   |   §20   | The scripted integrator's shadow cycle                                                                                           | §18, §19, TODO-12 §5                      |  [x]   |
-| ⭐  |  21   |   §21   | The runner hands integration to the integrator                                                                                   | §24                                       |  [ ]   |
-| ⭐  |  22   |   §22   | Receipt binding and worker handoff: transcript, lock and manifest fixes                                                          | §18                                       |  [ ]   |
-| ⭐  |  23   |   §23   | Integration check scope: path equivalence, stalled checks and guest locks                                                        | §19                                       |  [ ]   |
-| ⭐  |  24   |   §24   | The scripted integrator lands live batches                                                                                       | §28                                       |  [x]   |
-| ⭐  |  25   |   §25   | The integrator names a red batch's culprit and starts with the lanes                                                             | §24, TODO-12 §8                           |  [ ]   |
-| ⭐  |  26   |   §26   | Shadow cycle: Git config isolation and rollback reporting                                                                        | §20                                       |  [x]   |
-| ⭐  |  27   |   §27   | The lane bus serves an integrator checkout                                                                                       | §20                                       |  [x]   |
-| ⭐  |  28   |   §28   | The integrator builds stamped live candidates                                                                                    | §27                                       |  [x]   |
-| ⭐  |  29   |   §29   | Shadow report: landing survival check and rollback detection -- 5 left when its review chain stopped                             | §26, §27                                  |  [x]   |
-| ⭐  |  30   |   §30   | Lane bus: stale calls must not overwrite newer landing receipts -- 13 left when its review chain stopped                         | §27                                       |  [x]   |
-| ⭐  |  31   |   §31   | Shadow report: bounded line alignment -- 2 left when its review chain stopped                                                    | §29                                       |  [ ]   |
-| ⭐  |  32   |   §32   | Integrator checkout: symbolic targets and Git metadata trust -- 3 left when its tip-hold class reopened                          | §30                                       |  [ ]   |
-| ⭐  |  33   |   §33   | Live candidates: ambiguous handoff records and stamp cost -- 11 left at the review cap                                           | §28                                       |  [x]   |
-| ⭐  |  34   |   §34   | Scripted integrator: interrupted returns, rollback classing and push target -- 8 left when its landing classes reopened          | §24                                       |  [ ]   |
-| ⭐  |  35   |   §35   | Scripted integrator: rollback and polling performance -- 8 left at the review cap                                                | §24                                       |  [ ]   |
-| ⭐  |  36   |   §36   | Live candidates: Git read failures and deadline misclassification -- 2 left when its review chain stopped                        | §33                                       |  [ ]   |
-| ⭐  |  37   |   §37   | A handoff that changes an item count still carries its review chain                                                              | §21, §33                                  |  [ ]   |
-| ⭐  |  38   |   §38   | Temporary lanes 11 to 13 for focus-plan work, with strict pins                                                                   | §16                                       |  [x]   |
-| ⭐  |  39   |   §39   | Every lane, 1 to 16, is known to the integrator and the watcher                                                                  | §38                                       |  [x]   |
-| ⭐  |  40   |   §40   | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look                                         | §38                                       |  [x]   |
-| ⭐  |  41   |   §41   | Review follow-up: Temporary lanes 11 to 13 for focus-plan work, with strict pins -- 10 left after its review chain stopped       | §38                                       |  [ ]   |
-| ⭐  |  42   |   §42   | Review follow-up: Every lane, 1 to 16, is known to the integrator and the watcher -- 4 left when its review chain stopped        | §39                                       |  [ ]   |
-| ⭐  |  43   |   §43   | New SDK needs never block a commit                                                                                               | --                                        |  [x]   |
-| ⭐  |  44   |   §44   | Every imported source updates itself                                                                                             | §43, §21                                  |  [ ]   |
-| ⭐  |  45   |   §45   | Lane 5's engine is one line of the map: Codex while it has quota, Gemini otherwise                                               | §40                                       |  [x]   |
-| ⭐  |  46   |   §46   | A worker builds a row that touches an orchestrator-only file; main lands that file                                               | §40                                       |  [x]   |
-| ⭐  |  47   |   §47   | Every Codex session is held like the others: a Stop hook and a heartbeat                                                         | §40                                       |  [x]   |
-| ⭐  |  48   |   §48   | Review follow-up: Lane 5's engine is one line of the map: Codex while it has quota, Gemini otherwise -- 1 left at the review cap | §45                                       |  [ ]   |
-| ⭐  |  49   |   §49   | Codex lanes exclude networking and security rows and hand off filter refusals                                                    | §45                                       |  [ ]   |
-| ⭐  |  50   |   §50   | A clean tools checkout kept at origin/main for lane machinery                                                                    | §21                                       |  [ ]   |
-| ⭐  |  51   |   §51   | Manual lanes 17 (Claude), 18 (Codex), and 19 (Gemini) for hands-on operator work                                                 | §39                                       |  [ ]   |
-| ⭐  |  52   |   §52   | Review follow-up: A worker builds a row that touches an orchestrator-only file; main lands that file -- 9 left at the review cap | §46                                       |  [ ]   |
+| ⭐  | Order | Section | Deliverable                                                                                                                                | Depends On                                | Status |
+| --- | :---: | :-----: | ------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------- | :----: |
+| ⭐  |   1   |   §1    | Two engines, one gate set: the lane policy                                                                                                 | --                                        |  [x]   |
+| ⭐  |   2   |   §2    | The lane map and the commit check                                                                                                          | §1                                        |  [x]   |
+| ⭐  |   3   |   §3    | Section claims on origin                                                                                                                   | §2                                        |  [/]   |
+| ⭐  |   4   |   §4    | One push queue for every lane                                                                                                              | §2                                        |  [/]   |
+| ⭐  |   5   |   §5    | Extra lanes stay light                                                                                                                     | §4                                        |  [/]   |
+| ⭐  |   6   |   §6    | The lane command and the userland lane                                                                                                     | §3, §4, §5                                |  [/]   |
+| ⭐  |   7   |   §7    | The run knows its lanes                                                                                                                    | §6                                        |  [/]   |
+| ⭐  |   8   |   §8    | The Neon driver and its task queue                                                                                                         | §6                                        |  [/]   |
+| ⭐  |   9   |   §9    | No lane fault is silent                                                                                                                    | §6, §8                                    |  [/]   |
+| ⭐  |  10   |   §10   | Desktop shortcuts for the lanes                                                                                                            | §6                                        |  [/]   |
+| ⭐  |  11   |   §11   | Ready UI surfaces go to Neon                                                                                                               | §8                                        |  [/]   |
+| ⭐  |  12   |   §12   | Lanes pilot                                                                                                                                | §7, §9, §10                               |  [/]   |
+| ⭐  |  13   |   §13   | A lane's ship is judged by its Astra receipt                                                                                               | §2                                        |  [/]   |
+| ⭐  |  14   |   §14   | Four-lane Antigravity workflow and parallel test runner                                                                                    | §2                                        |  [x]   |
+| ⭐  |  15   |   §15   | Single-transaction lane lifecycle redesign                                                                                                 | §14                                       |  [x]   |
+| ⭐  |  16   |   §16   | The Claude Orchestrator switch: the runner on main, three agy worker lanes                                                                 | §15, TODO-08 §77, TODO-12 §3, TODO-08 §82 |  [ ]   |
+| ⭐  |  17   |   §17   | The lane lifecycle's recurring costs                                                                                                       | §15                                       |  [ ]   |
+| ⭐  |  18   |   §18   | Review receipts bind to the diff, and workers run the whole chain                                                                          | §16                                       |  [x]   |
+| ⭐  |  19   |   §19   | Integration checks follow the paths a batch touches                                                                                        | --                                        |  [x]   |
+| ⭐  |  20   |   §20   | The scripted integrator's shadow cycle                                                                                                     | §18, §19, TODO-12 §5                      |  [x]   |
+| ⭐  |  21   |   §21   | The runner hands integration to the integrator                                                                                             | §24                                       |  [ ]   |
+| ⭐  |  22   |   §22   | Receipt binding and worker handoff: transcript, lock and manifest fixes                                                                    | §18                                       |  [ ]   |
+| ⭐  |  23   |   §23   | Integration check scope: path equivalence, stalled checks and guest locks                                                                  | §19                                       |  [ ]   |
+| ⭐  |  24   |   §24   | The scripted integrator lands live batches                                                                                                 | §28                                       |  [x]   |
+| ⭐  |  25   |   §25   | The integrator names a red batch's culprit and starts with the lanes                                                                       | §24, TODO-12 §8                           |  [ ]   |
+| ⭐  |  26   |   §26   | Shadow cycle: Git config isolation and rollback reporting                                                                                  | §20                                       |  [x]   |
+| ⭐  |  27   |   §27   | The lane bus serves an integrator checkout                                                                                                 | §20                                       |  [x]   |
+| ⭐  |  28   |   §28   | The integrator builds stamped live candidates                                                                                              | §27                                       |  [x]   |
+| ⭐  |  29   |   §29   | Shadow report: landing survival check and rollback detection -- 5 left when its review chain stopped                                       | §26, §27                                  |  [x]   |
+| ⭐  |  30   |   §30   | Lane bus: stale calls must not overwrite newer landing receipts -- 13 left when its review chain stopped                                   | §27                                       |  [x]   |
+| ⭐  |  31   |   §31   | Shadow report: bounded line alignment -- 2 left when its review chain stopped                                                              | §29                                       |  [ ]   |
+| ⭐  |  32   |   §32   | Integrator checkout: symbolic targets and Git metadata trust -- 3 left when its tip-hold class reopened                                    | §30                                       |  [ ]   |
+| ⭐  |  33   |   §33   | Live candidates: ambiguous handoff records and stamp cost -- 11 left at the review cap                                                     | §28                                       |  [x]   |
+| ⭐  |  34   |   §34   | Scripted integrator: interrupted returns, rollback classing and push target -- 8 left when its landing classes reopened                    | §24                                       |  [ ]   |
+| ⭐  |  35   |   §35   | Scripted integrator: rollback and polling performance -- 8 left at the review cap                                                          | §24                                       |  [ ]   |
+| ⭐  |  36   |   §36   | Live candidates: Git read failures and deadline misclassification -- 2 left when its review chain stopped                                  | §33                                       |  [ ]   |
+| ⭐  |  37   |   §37   | A handoff that changes an item count still carries its review chain                                                                        | §21, §33                                  |  [ ]   |
+| ⭐  |  38   |   §38   | Temporary lanes 11 to 13 for focus-plan work, with strict pins                                                                             | §16                                       |  [x]   |
+| ⭐  |  39   |   §39   | Every lane, 1 to 16, is known to the integrator and the watcher                                                                            | §38                                       |  [x]   |
+| ⭐  |  40   |   §40   | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look                                                   | §38                                       |  [x]   |
+| ⭐  |  41   |   §41   | Review follow-up: Temporary lanes 11 to 13 for focus-plan work, with strict pins -- 10 left after its review chain stopped                 | §38                                       |  [ ]   |
+| ⭐  |  42   |   §42   | Review follow-up: Every lane, 1 to 16, is known to the integrator and the watcher -- 4 left when its review chain stopped                  | §39                                       |  [ ]   |
+| ⭐  |  43   |   §43   | New SDK needs never block a commit                                                                                                         | --                                        |  [x]   |
+| ⭐  |  44   |   §44   | Every imported source updates itself                                                                                                       | §43, §21                                  |  [ ]   |
+| ⭐  |  45   |   §45   | Lane 5's engine is one line of the map: Codex while it has quota, Gemini otherwise                                                         | §40                                       |  [x]   |
+| ⭐  |  46   |   §46   | A worker builds a row that touches an orchestrator-only file; main lands that file                                                         | §40                                       |  [x]   |
+| ⭐  |  47   |   §47   | Every Codex session is held like the others: a Stop hook and a heartbeat                                                                   | §40                                       |  [x]   |
+| ⭐  |  48   |   §48   | Review follow-up: Lane 5's engine is one line of the map: Codex while it has quota, Gemini otherwise -- 1 left at the review cap           | §45                                       |  [ ]   |
+| ⭐  |  49   |   §49   | Codex lanes exclude networking and security rows and hand off filter refusals                                                              | §45                                       |  [ ]   |
+| ⭐  |  50   |   §50   | A clean tools checkout kept at origin/main for lane machinery                                                                              | §21                                       |  [ ]   |
+| ⭐  |  51   |   §51   | Manual lanes 17 (Claude), 18 (Codex), and 19 (Gemini) for hands-on operator work                                                           | §39                                       |  [x]   |
+| ⭐  |  52   |   §52   | Review follow-up: A worker builds a row that touches an orchestrator-only file; main lands that file -- 9 left at the review cap           | §46                                       |  [ ]   |
+| ⭐  |  53   |   §53   | Review follow-up: Manual lanes 17 (Claude), 18 (Codex), and 19 (Gemini) for hands-on operator work -- 1 left when its review chain stopped | §51                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -2685,15 +2686,75 @@ Section 45 (Lane 5's engine is one line of the map: Codex while it has quota, Ge
 
 > **User impact:** an unregistered Codex terminal in `../impossible-os-codex` caused lane 5 to assume another lane 5 was active (2026-12-13, 08:04 to 08:36 idle). Dedicated manual lanes 17 (Claude), 18 (Codex), and 19 (Gemini) give the operator's hands-on work (weekend plan worker hosts and moving lanes to their homes) registered worktrees, badges, and row announcements without watcher interference.
 
-- [ ] Add registry kind `"manual"` in `.conclave/registry.toml` and `scripts/lane_registry.py` for lanes 17 (Claude), 18 (Codex), and 19 (Gemini) with fixed engine per number and worktree `../impossible-os-lane-<N>`
-- [ ] Raise the lane number cap from 1..16 to 1..19 across `scripts/lane_registry.py`, `scripts/watcher/panes.py` (`identify`), `scripts/watcher/record.py`, `scripts/watcher/check.sh`, and status rows
-- [ ] Watcher reads and reports manual lanes 17 to 19 in status and digests, but never steers, never idle-alerts, and never nudges them
-- [ ] Generate desktop shortcuts with the square badge overlay for manual lanes 17, 18, and 19 via `scripts/lane-desktop.sh` and `scripts/campaign-icon.py`
-- [ ] Manual lanes push only under `scripts/overnight/integrate.py push-lock` and announce any row they take (bus claim or Heliograph) so lanes 1 to 16 skip it
-- [ ] Regression: registry, `panes.identify`, `record`, and `check.sh` resolve lanes 17 to 19 as `manual`, watcher refuses steer/nudge/idle-alert on them, and shortcuts/icons build for 17 to 19
-- [ ] Commit: `"lanes: register manual lanes 17 to 19 for hands-on operator work"`
+- [x] Add registry kind `"manual"` in `.conclave/registry.toml` and `scripts/lane_registry.py` for lanes 17 (Claude), 18 (Codex), and 19 (Gemini) with fixed engine per number and worktree `../impossible-os-lane-<N>`
+- [x] Raise the lane number cap from 1..16 to 1..19 across `scripts/lane_registry.py`, `scripts/watcher/panes.py` (`identify`), `scripts/watcher/record.py`, `scripts/watcher/check.sh`, and status rows
+- [x] Watcher reads and reports manual lanes 17 to 19 in status and digests, but never steers, never idle-alerts, and never nudges them
+- [x] Generate desktop shortcuts with the square badge overlay for manual lanes 17, 18, and 19 via `scripts/lane-desktop.sh` and `scripts/campaign-icon.py`
+- [x] Manual lanes push only under `scripts/overnight/integrate.py push-lock` and announce any row they take (bus claim or Heliograph) so lanes 1 to 16 skip it
+- [x] Regression: registry, `panes.identify`, `record`, and `check.sh` resolve lanes 17 to 19 as `manual`, watcher refuses steer/nudge/idle-alert on them, and shortcuts/icons build for 17 to 19
+- [x] Commit: `"lanes: register manual lanes 17 to 19 for hands-on operator work"`
 
 **Test checkpoint:** `test_lane_registry.py`, `test_watcher_panes.py`, and `test_lane_lifecycle.py` pass through `bosun run --`.
+
+- [x] Manual sessions cannot pass the existing launcher admission checks
+  - P2, plan pass at `cc9b7dc3b`, `scripts/lanes.py:4550-4558`
+  - Recommendation: Add registry-backed admission specifically for manual session-start and accept manual entries in its lookup. Keep manual lanes outside ordinary worker lifecycle commands. Test actual CLI launch and reattachment for all three engines.
+- [x] A manual claim can prevent its own writer from committing
+  - P2, plan pass at `cc9b7dc3b`, `scripts/lanes.py:1315-1323`
+  - Recommendation: Define manual checkout identity and lease ownership explicitly in the staged gate, or introduce a row-only announcement with deliberately empty path leases. Test a real claim, staged commit and release while another lane still respects the reservation.
+- [x] Direct manual pushes have no enforceable push-lock contract
+  - P2, plan pass at `cc9b7dc3b`, `.githooks/pre-push:49-74`
+  - Recommendation: Recognize verified manual worktrees separately from workers and require evidence that the push is running under the shared integrate.py push-lock. Test unlocked refusal, locked success and contention with an integrator push.
+- [x] Abandoned manual claims survive automatic stale-claim recovery
+  - P2, plan pass at `cc9b7dc3b`, `scripts/lane_bus.py:1672-1691`
+  - Recommendation: Define a manual claim lifetime and recovery mechanism backed by verified session identity or a renewable lease. Preserve claims during uncertain liveness and provide explicit recovery for abandoned sessions. Test crash, restart, stale release and concurrent reclamation.
+
+- [x] [plan-delivery] A stale manual release deletes newer reservations
+  - P2, completion pass at `572f43f29`, `scripts/lane_bus.py:8906-8917`
+  - Recommendation: Require the expected claim ID for ordinary manual release and compare it under the bus lock. Provide a separate explicit recovery operation for abandoned claims. Test a delayed release after reaping and reclamation.
+- [x] [plan-delivery] Integration can strand pending ecosystem requests
+  - P2, completion pass at `572f43f29`, `scripts/lane_bus.py:5088-5095`
+  - Recommendation: Replay and persist pending ecosystem publication before allowing integration to begin, or refuse the transition until publication succeeds. Exercise both new and deduplicated requests with an interrupted publication followed immediately by integration.
+- [x] [plan-delivery] Launcher admission and reattachment are tested for only one placeholder process
+  - P3, completion pass at `572f43f29`, `scripts/overnight/tests/test_manual_lanes.py:201-248`
+  - Recommendation: Parameterize a CLI-level desktop launcher test across lanes 17, 18 and 19 using isolated tmux sockets and instrumented engine executables. Verify the worktree, engine, environment, recorded pane and second-launch attachment.
+- [x] [record] The follow-up describes a failure ordering the candidate already changed
+  - P3, completion pass at `572f43f29`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:2754-2760`
+  - Recommendation: Reconcile section 53 against the candidate, record the implemented ordering change, and retain the outstanding publication recovery and regression requirements with current code references.
+
+- [x] Integration accepts incomplete deduplicated ecosystem recovery
+  - P2, reconciliation pass at `165aa36c2`, `scripts/lane_bus.py:5088-5093`
+  - Recommendation: Persist enough information to reconstruct deduplicated requests, or refuse replay when their referenced request is missing. Validate publication before clearing pending intent in both integration and reaping.
+- [x] The launcher regression bypasses desktop launch and attachment
+  - P3, reconciliation pass at `165aa36c2`, `scripts/overnight/tests/test_manual_lanes.py:1022-1049`
+  - Recommendation: Run the desktop launcher for each manual lane with bounded instrumented engines. Assert the observed executable, checkout, lane environment, recorded writer pane and second-launch attachment.
+- [x] Ecosystem regression never exercises integrate-begin
+  - P3, reconciliation pass at `165aa36c2`, `scripts/overnight/tests/test_manual_lanes.py:978-998`
+  - Recommendation: Interrupt publication after durable handoff and claim writes, invoke integrate-begin immediately without reaping, and verify durable publication and retry idempotency for both new and deduplicated requests.
+
+- [x] Previously persisted deduplicated requests still disappear during recovery
+  - P2, reconciliation pass at `46f0defaf`, `scripts/lane_bus.py:4739-4747`
+  - Recommendation: Validate pending requests before appending them when no matching ecosystem entry exists. Refuse incomplete reconstruction and preserve pending intent in both integration and reaping. Add a legacy-record recovery regression.
+- [x] Replay regression supplies the repaired payload itself and omits retry
+  - P3, reconciliation pass at `46f0defaf`, `scripts/overnight/tests/test_manual_lanes.py:978-1008`
+  - Recommendation: Exercise the actual handoff producer with one existing deduplicated request and one new request. Interrupt ecosystem publication after handoff and claim persistence, empty the ecosystem store, then invoke integrate-begin and simulate a retry before pending intent is cleared. Assert complete payloads and exactly one durable request per dedupe key.
+
+- [x] Rejected replay can still publish partial ecosystem changes
+  - P2, reconciliation pass at `d2ab2ea34`, `scripts/lane_bus.py:2039-2047`
+  - Recommendation: Validate the entire pending batch against a staged dedupe map before mutating shared requests, or apply each handoff to an isolated copy and commit it only on success. Add a mixed-batch regression with another successful handoff.
+- [x] Empty summary rejects a handoff after its ready state is durable
+  - P2, reconciliation pass at `d2ab2ea34`, `scripts/lane_bus.py:4747-4751`
+  - Recommendation: Validate the fully constructed ecosystem requests before writing handoffs or claims. Exercise an empty inherited summary and assert that rejection leaves both durable records unchanged.
+- [x] Legacy reaper regression bypasses the recovery branch
+  - P3, reconciliation pass at `d2ab2ea34`, `scripts/overnight/tests/test_manual_lanes.py:1009-1032`
+  - Recommendation: Pass the matching ready claim into the reaper and assert that the handoff remains ready, publication was attempted, and durable intent survives. Exercise the real handoff producer with new and deduplicated requests, interrupt publication, then retry through integrate-begin and verify durable uniqueness.
+
+- [x] Replay regression still passes against the broken implementation (P3 producer end-to-end test tracked in §53)
+  - P3, reconciliation pass at `88a38ad02`, `scripts/overnight/tests/test_manual_lanes.py:978-1047`
+  - Recommendation: Use a nonempty summary for the first mixed-batch request, verify replay reached the invalid second request, and test empty-summary success separately. Exercise the real handoff producer with existing and new requests, interrupt publication, then retry through integrate-begin and verify durable uniqueness.
+
+Verified: 2026-12-13, `test_lane_registry.py` + `test_record.py` + `test_manual_lanes.py` + `test_campaign_icon.py` (60 passed, 30 subtests) and `test_lane_lifecycle.py` (120 passed via `bosun run --`).
+Quality reviewed: 2026-12-13, Astra four-pass chain (`plan`, `round`, `performance`, `completion`, `reconciliation`, HIGHEST: P3, follow-up producer regression tracked in §53).
 
 ---
 
@@ -2734,3 +2795,15 @@ Section 46 (A worker builds a row that touches an orchestrator-only file; main l
   - Recommendation: Validate and advance all affected entries within one exclusive index transaction. Reject changed or unmerged entries and test concurrent staging between observation and advancement.
 
 ---
+## 53. Review follow-up: Manual lanes 17 (Claude), 18 (Codex), and 19 (Gemini) for hands-on operator work
+
+> **Spawned-by:** section 51 (review)
+
+> **User impact:** Ordering (`5d3137d01`) and `cmd_integrate_begin` replay of `pending_ecosystem` landed in section 51; only the end-to-end interrupted-publication -> `cmd_integrate_begin` regression remains tracked here.
+
+Section 51 (Manual lanes 17 (Claude), 18 (Codex), and 19 (Gemini) for hands-on operator work) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; reconciled against `5d3137d01` and section 51's completion repair.
+
+- [ ] Add an end-to-end interrupted-publication to `cmd_integrate_begin` regression for new and deduplicated ecosystem requests in `scripts/lane_bus.py` (ordering and replay landed in section 51)
+
+---
+
