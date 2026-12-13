@@ -11,7 +11,7 @@ title: "TODO-13 -- What Programs Need of This OS"
 > **Goal:** Whatever a program built beside this repository needs of Impossible OS, a Windows function, an engine or a service, is a section here or in the file that owns it, from the day it is declared.
 
 > [!NOTE]
-> **Grows by itself.** `python3 scripts/imports.py --needs` names what no section answers, and `--file-needs` writes a section here for it: its items, its row below, its place in the plan and its row in `todo/imports.json`. Lint Check 42 refuses a commit while something is unanswered. The program never waits for it. A section may be answered in the file that owns the subject instead: the line `**Need:** <id>` and the ledger row then point there.
+> **Grows by itself.** `python3 scripts/imports.py --needs` names what no section answers, and `--file-needs` writes a section here for it: its items, its row below, its place in the plan and its row in `todo/imports.json`. Lint Check 42 warns on unanswered needs without blocking commits, while the scheduled `scripts/imports_needs_job.py` timer (`impossible-os-needs.timer`) automatically files SDK needs under the push lock (run `--file-needs` manually for application needs). The program never waits for it. A section may be answered in the file that owns the subject instead: the line `**Need:** <id>` and the ledger row then point there.
 
 ## Inputs
 

@@ -3270,24 +3270,30 @@ else
         ERRORS=$((ERRORS + 1))
     fi
     # What a program beside this repository needs of this OS and no section
-    # builds yet: `--file-needs` writes its section. CI has no such
-    # repositories, so it says nothing there.
-    # A worker lane cannot fix this: --file-needs writes TODO-13-program-needs.md
-    # and todo/imports.json, which only the orchestrator may stage. A program
-    # beside this repository can declare a new need at any moment, so a worker
-    # commit was refused for work it had not touched (lane-2, 2026-12-01). The
-    # orchestrator's own commits run the check in full and file the needs. The
-    # role comes from the committed lane map, as for Check 37.
-    NEED_ROLE="$(cd "$REPO_ROOT" && timeout 30 python3 scripts/lanes.py role-of 2>/dev/null || true)"
-    if [ "${LINT_GATE_SCOPE_STAGED:-}" = "1" ] && [ "$NEED_ROLE" = "worker" ]; then
-        NEED_OUT=""
-        echo "  Check 42 (needs): worker lane commit; the orchestrator files program needs"
-    else
-        NEED_OUT=$(python3 "$REPO_ROOT/scripts/imports.py" --needs --root "$REPO_ROOT" 2>&1) || true
+    # builds yet: the scheduled needs-filing job (scripts/imports_needs_job.py)
+    # runs `--file-needs` and pushes under the push lock, so unfiled needs warn
+    # here instead of blocking commits (Q144). CI has no
+    # sibling repositories, so it says nothing there. A scanner failure (exit > 1)
+    # still fails the lint check so malformed app.json or tiers.json is not hidden.
+    NEED_RC=0
+    NEED_ARGS=(--needs --root "$REPO_ROOT")
+    if [ "${IMPORTS_NEEDS_SDK_ONLY:-0}" = "1" ]; then
+        NEED_ARGS+=(--sdk-only)
     fi
-    if [ -n "$NEED_OUT" ]; then
-        printf '%s\n' "$NEED_OUT" | head -20 | sed 's/^/  /'
-        echo -e "${RED}error${NC}: Check 42 (needs) -- a program needs what no section builds: python3 scripts/imports.py --file-needs writes and stages it"
+    if [ -n "${IMPORTS_NEEDS_SDK_REF:-}" ]; then
+        NEED_ARGS+=(--sdk-ref "$IMPORTS_NEEDS_SDK_REF")
+    fi
+    if [ -n "${IMPORTS_NEEDS_SDK_DIR:-}" ]; then
+        NEED_ARGS+=(--sdk-dir "$IMPORTS_NEEDS_SDK_DIR")
+    fi
+    NEED_OUT=$(python3 "$REPO_ROOT/scripts/imports.py" "${NEED_ARGS[@]}" 2>&1) || NEED_RC=$?
+    if [ "$NEED_RC" -eq 1 ]; then
+        awk 'NR<=20 {print "  " $0}' <<< "$NEED_OUT"
+        echo -e "${YELLOW}warn${NC}: Check 42 (needs) -- a program or SDK needs what no section builds: the scheduled job files SDK needs automatically; run python3 scripts/imports.py --file-needs for application needs"
+        WARNINGS=$((WARNINGS + 1))
+    elif [ "$NEED_RC" -gt 1 ]; then
+        awk 'NR<=20 {print "  " $0}' <<< "$NEED_OUT"
+        echo -e "${RED}error${NC}: Check 42 (needs) -- needs scan failed (exit $NEED_RC)"
         ERRORS=$((ERRORS + 1))
     fi
 fi

@@ -31,6 +31,7 @@ staged TODO checks guard the checklist items themselves. Decision:
 todo/answers.md Q56 and Q57.
 """
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -40,6 +41,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -71,8 +73,41 @@ NEED = {"id": str, "source": str, "what": str, "section": str}
 EMPTY = {"schema": 1, "sources": {}, "moved": [], "needs": [], "removed": []}
 
 
+_DEADLINE = None
+
+
+@contextlib.contextmanager
+def with_deadline(deadline):
+    """Bound every imports.git() call inside the block by monotonic deadline (seconds)."""
+    global _DEADLINE
+    prev = _DEADLINE
+    _DEADLINE = deadline if prev is None else (min(prev, deadline) if deadline is not None else prev)
+    try:
+        yield
+    finally:
+        _DEADLINE = prev
+
+
+@contextlib.contextmanager
+def suspend_deadline():
+    """Temporarily suspend any active execution deadline for bounded best-effort cleanup."""
+    global _DEADLINE
+    prev = _DEADLINE
+    _DEADLINE = None
+    try:
+        yield
+    finally:
+        _DEADLINE = prev
+
+
 def git(root, *arguments, check=True, **more):
-    return subprocess.run(["git", "-C", str(root), *arguments], capture_output=True, check=check, timeout=120, **more)
+    timeout = more.pop("timeout", 120)
+    if _DEADLINE is not None:
+        left = _DEADLINE - time.monotonic()
+        if left <= 0:
+            raise SystemExit("imports: execution deadline expired")
+        timeout = min(timeout, left)
+    return subprocess.run(["git", "-C", str(root), *arguments], capture_output=True, check=check, timeout=timeout, **more)
 
 
 def typed(value, shape, where):
@@ -215,22 +250,69 @@ def upstream(source):
     return picked(there, source["commit"], source["from"], env=clean()) or "unknown"
 
 
-def checkout(folder, repository, *, allow_tempdir=True):
+def _common_git_dir(path):
+    res = git(path, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False, env=clean())
+    return Path(res.stdout.decode().strip()).resolve() if res.returncode == 0 and res.stdout.strip() else None
+
+
+def _origin_index(folder):
+    """Map lowercased rizonesoft repo name -> list of matching sibling directories in folder (one scan)."""
+    host, owner = REMOTE.split("://", 1)[1].split("/", 1)
+    pat = re.compile(rf"(?:^|[@/]){re.escape(host)}[/:]{re.escape(owner)}/([^/]+?)(?:\.git)?/?$", re.IGNORECASE)
+    index = {}
+    folders = sorted(Path(folder).iterdir()) if Path(folder).is_dir() else []
+    for there in folders:
+        if not os.path.exists(there / ".git"):  # False, not an error, for a folder it may not read
+            continue
+        url = git(there, "remote", "get-url", "origin", check=False, env=clean()).stdout.decode().strip()
+        match = pat.search(url)
+        if match:
+            index.setdefault(match[1].lower(), []).append(there)
+    return index
+
+
+def find_checkouts(folder, repository, *, allow_tempdir=True, strict=False, index=None):
+    """Matching checkouts of that repository in folder.
+
+    When strict is False, an exact-name folder wins immediately (preserving historical
+    checkout() preference); otherwise exact-name and origin matches are grouped by Git
+    common directory so linked worktrees collapse to their primary checkout while
+    independent matching clones remain distinct."""
+    named = Path(folder) / repository
+    if not strict and named.is_dir():
+        return [named]
+    if not allow_tempdir and Path(folder).resolve() == Path(tempfile.gettempdir()).resolve():
+        return [named] if (strict and named.is_dir() and os.path.exists(named / ".git")) else []
+    if index is None:
+        index = _origin_index(folder)
+    found = list(index.get(repository.lower(), []))
+    if strict and named.is_dir() and os.path.exists(named / ".git") and named not in found:
+        found.insert(0, named)
+    if len(found) <= 1:
+        return found
+    groups = {}
+    for there in found:
+        key = _common_git_dir(there) or there.resolve()
+        groups.setdefault(key, []).append(there)
+    resolved = []
+    for members in groups.values():
+        primary = [m for m in members if os.path.isdir(m / ".git")]
+        if len(primary) == 1:
+            resolved.append(primary[0])
+        elif named in members:
+            resolved.append(named)
+        else:
+            resolved.append(members[0])
+    return resolved
+
+
+def checkout(folder, repository, *, allow_tempdir=True, index=None):
     """The checkout of that repository in folder: the folder of its name, else the one folder whose origin is it.
 
     A checkout may be named apart from its repository (SDK holds rizonesoft/ImpossibleSDK). When none or
     several match, the folder of its name is returned, and it is not there."""
-    named = Path(folder) / repository
-    if named.is_dir():
-        return named
-    if not allow_tempdir and Path(folder).resolve() == Path(tempfile.gettempdir()).resolve():
-        return named
-    host, owner = REMOTE.split("://", 1)[1].split("/", 1)
-    ends = re.compile(rf"(?:^|[@/]){re.escape(host)}[/:]{re.escape(owner)}/{re.escape(repository)}(?:\.git)?/?$", re.IGNORECASE)  # GitHub's names ignore case
-    folders = sorted(Path(folder).iterdir()) if Path(folder).is_dir() else []
-    found = [there for there in folders if os.path.exists(there / ".git")  # False, not an error, for a folder it may not read
-             and ends.search(git(there, "remote", "get-url", "origin", check=False, env=clean()).stdout.decode().strip())]
-    return found[0] if len(found) == 1 else named
+    found = find_checkouts(folder, repository, allow_tempdir=allow_tempdir, strict=False, index=index)
+    return found[0] if len(found) == 1 else Path(folder) / repository
 
 
 def check(root):
@@ -334,81 +416,239 @@ def check(root):
 def functions_of(line):
     """(dll, function) pairs of a checklist item: `dll`: `f`, `g` or `f` of `dll`."""
     names = re.findall(r"`([^`]+)`", line)
-    dlls = [n for n in names if n.endswith(".dll")]
-    return [(dlls[0], n) for n in names if n not in dlls] if len(dlls) == 1 else []
+    dlls = [n for n in names if n.lower().endswith(".dll")]
+    return [(dlls[0].lower(), n) for n in names if n not in dlls] if len(dlls) == 1 else []
 
 
-def unanswered(root):
+def unanswered(root, *, ref="", sdk_ref="HEAD", strict_sdk=False, sdk_only=False, sdk_dir=None):
     """[(source, id, what, [(dll, function)])] that the programs beside this repository declare, committed there, and no row answers yet."""
-    ledger, faults = load(git(root, "show", f":{LEDGER}").stdout)  # what would be committed
+    prefix = f"{ref}:" if ref else ":"
+    ledger, faults = load(git(root, "show", f"{prefix}{LEDGER}").stdout)  # what would be committed (or the named ref)
     if faults:
         raise SystemExit("\n".join(f"imports: {f}" for f in faults))
     explicit_repos = bool(os.environ.get("IMPOSSIBLE_REPOS"))
     beside = Path(os.environ.get("IMPOSSIBLE_REPOS") or Path(root).resolve().parent)  # the folder this checkout sits in
     known, missing = {row["id"] for row in ledger["needs"]}, []
-    for name, source in ledger["sources"].items():
-        shown = git(checkout(beside, source["repository"], allow_tempdir=explicit_repos), "show", "HEAD:app.json", check=False, env=clean())
+    used_ids = set(known)
+    sibling_index = None
+
+    def get_index():
+        nonlocal sibling_index
+        if sibling_index is None:
+            sibling_index = _origin_index(beside)
+        return sibling_index
+
+    if not sdk_only:
+        for name, source in ledger["sources"].items():
+            if source["kind"] != "app":
+                continue
+            named = Path(beside) / source["repository"]
+            if named.is_dir():
+                repo_dir = named
+            elif not explicit_repos and beside.resolve() == Path(tempfile.gettempdir()).resolve():
+                repo_dir = named
+            else:
+                repo_dir = checkout(beside, source["repository"], allow_tempdir=explicit_repos, index=get_index())
+            shown = git(repo_dir, "show", "HEAD:app.json", check=False, env=clean())
+            try:
+                needs = json.loads(shown.stdout)["needs"] if shown.returncode == 0 else []
+                for need in needs:
+                    if not re.fullmatch(r"[a-z0-9-]+", need["id"]) or not re.fullmatch(r"[^\n|`]{4,120}", need["what"]):
+                        raise ValueError(need)
+                    if need["id"] not in known:
+                        missing.append((name, need["id"], need["what"], []))
+                        used_ids.add(need["id"])
+            except (ValueError, KeyError, TypeError, RecursionError):
+                raise SystemExit(f"imports: {name}: the needs in its app.json cannot be read") from None
+    if sdk_dir is not None:
+        resolved_sdk_dir = Path(sdk_dir)
+    else:
+        allow_scan = explicit_repos or beside.resolve() != Path(tempfile.gettempdir()).resolve()
+        sdk_index = get_index() if (strict_sdk or (allow_scan and not (Path(beside) / "ImpossibleSDK").is_dir())) else {}
+        sdk_matches = find_checkouts(beside, "ImpossibleSDK", allow_tempdir=explicit_repos, strict=strict_sdk, index=sdk_index)
+        if strict_sdk:
+            if not sdk_matches:
+                raise SystemExit(f"imports: impossible-sdk: checkout not found in {beside}")
+            if len(sdk_matches) > 1:
+                names = ", ".join(m.name for m in sdk_matches)
+                raise SystemExit(f"imports: impossible-sdk: ambiguous checkouts in {beside}: {names}")
+        resolved_sdk_dir = sdk_matches[0] if len(sdk_matches) == 1 else Path(beside) / "ImpossibleSDK"
+    tiers = git(resolved_sdk_dir, "show", f"{sdk_ref}:abi/tiers.json", check=False, env=clean())
+    if tiers.returncode != 0:
+        if strict_sdk:
+            raise SystemExit(f"imports: impossible-sdk: {sdk_ref}:abi/tiers.json cannot be read in {resolved_sdk_dir}")
+    else:
         try:
-            needs = json.loads(shown.stdout)["needs"] if shown.returncode == 0 and source["kind"] == "app" else []
-            for need in needs:
-                if not re.fullmatch(r"[a-z0-9-]+", need["id"]) or not re.fullmatch(r"[^\n|`]{4,120}", need["what"]):
-                    raise ValueError(need)
-                if need["id"] not in known:
-                    missing.append((name, need["id"], need["what"], []))
-        except (ValueError, KeyError, TypeError):
-            raise SystemExit(f"imports: {name}: the needs in its app.json cannot be read") from None
-    tiers = git(checkout(beside, "ImpossibleSDK", allow_tempdir=explicit_repos), "show", "HEAD:abi/tiers.json", check=False, env=clean())
-    if tiers.returncode == 0:
-        shown = git(root, "show", f":{NEEDS}", check=False)
-        items, current = {}, None
-        for line in todo_fence.mask_text(shown.stdout.decode()).split("\n"):
-            heading = todo_fence.classify_heading(line)
-            current = heading.n if heading.kind == "ok" else None if todo_fence.is_h2(line) else current
-            if line.startswith("- ["):
-                items.setdefault(current, set()).update(functions_of(line))
-        for tier in json.loads(tiers.stdout)["tiers"]:
-            # A function is answered by its own tier's section or by one that was added for that tier.
-            own = [int(ADDRESS.match(row["section"])[4]) for row in ledger["needs"] if row["section"].startswith(NEEDS)
-                   and re.match(rf"impossible-sdk-tier-{tier['tier']}(-|$)", row["id"])]
-            answered = set().union(*(items.get(number, set()) for number in own))
-            new = [(dll, f) for dll, found in sorted(tier["functions"].items()) for f in sorted(found) if (dll, f) not in answered]
+            raw_tiers = json.loads(tiers.stdout)
+            if not isinstance(raw_tiers, dict) or not isinstance(raw_tiers.get("tiers"), list):
+                raise TypeError("tiers")
+            tier_rows = raw_tiers["tiers"]
+            seen_tiers = set()
+            for tier in tier_rows:
+                if not isinstance(tier, dict):
+                    raise TypeError("tier")
+                tier_num = tier.get("tier")
+                if isinstance(tier_num, bool) or not isinstance(tier_num, int) or tier_num < 0 or tier_num in seen_tiers:
+                    raise TypeError("tier number")
+                seen_tiers.add(tier_num)
+                funcs = tier.get("functions")
+                if not isinstance(funcs, dict):
+                    raise TypeError("functions")
+                for dll, names_list in funcs.items():
+                    if not isinstance(dll, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+\.dll", dll.strip(), re.IGNORECASE) or not isinstance(names_list, list):
+                        raise TypeError("dll functions")
+                    if not all(isinstance(fn, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", fn.strip()) for fn in names_list):
+                        raise TypeError("function name")
+        except (ValueError, KeyError, TypeError, RecursionError):
+            raise SystemExit("imports: impossible-sdk: abi/tiers.json cannot be read") from None
+        def read_roadmap_items(doc_path):
+            shown = git(root, "show", f"{prefix}{doc_path}", check=False)
+            if shown.returncode != 0:
+                raise SystemExit(f"imports: {doc_path} cannot be read from {ref or 'index'}")
+            doc_items, current = {}, None
+            for line in todo_fence.mask_text(shown.stdout.decode()).split("\n"):
+                heading = todo_fence.classify_heading(line)
+                current = heading.n if heading.kind == "ok" else None if todo_fence.is_h2(line) else current
+                if line.startswith("- ["):
+                    doc_items.setdefault(current, set()).update(functions_of(line))
+            return doc_items
+
+        items_by_file = {NEEDS: read_roadmap_items(NEEDS)}
+        for tier in tier_rows:
+            # A function is answered by its own tier's section or by one that was added for that tier,
+            # whether in TODO-13 or in another owning roadmap file named in the ledger.
+            own = []
+            for row in ledger["needs"]:
+                if not re.match(rf"impossible-sdk-tier-{tier['tier']}(-|$)", row["id"]):
+                    continue
+                match = ADDRESS.match(row["section"])
+                if not match:
+                    continue
+                doc_path, sec_num = match[1], int(match[4])
+                if doc_path not in items_by_file:
+                    items_by_file[doc_path] = read_roadmap_items(doc_path)
+                own.append((doc_path, sec_num))
+            answered = set().union(*(items_by_file[doc_path].get(sec_num, set()) for doc_path, sec_num in own))
+            normalized = {}
+            for dll, found in tier["functions"].items():
+                dll_key = dll.strip().lower()
+                normalized.setdefault(dll_key, set()).update(fn.strip() for fn in found)
+            new = [(dll, f) for dll, found in sorted(normalized.items()) for f in sorted(found) if (dll, f) not in answered]
             if new:
-                first = re.sub(r"[^a-z0-9]", "", new[0][1].lower())
-                missing.append(("impossible-sdk", f"impossible-sdk-tier-{tier['tier']}-{first}", f"{len(new)} more Windows function(s) of tier {tier['tier']}", new))
+                first = re.sub(r"[^a-z0-9]", "", new[0][1].lower()) or "fn"
+                base_id = f"impossible-sdk-tier-{tier['tier']}-{first}"
+                need_id = base_id
+                if need_id in used_ids:
+                    dll_slug = re.sub(r"[^a-z0-9]", "", new[0][0].removesuffix(".dll")) or "dll"
+                    need_id = f"{base_id}-{dll_slug}"
+                    suffix = 2
+                    while need_id in used_ids:
+                        need_id = f"{base_id}-{dll_slug}-{suffix}"
+                        suffix += 1
+                used_ids.add(need_id)
+                missing.append(("impossible-sdk", need_id, f"{len(new)} more Windows function(s) of tier {tier['tier']}", new))
     return missing
 
 
-def wanted(root):
-    return [f"{source} needs {what}" + (": " + ", ".join(f for _, f in new) if new else f" ({name})") for source, name, what, new in unanswered(root)]
+def wanted(root, *, ref="", sdk_ref="HEAD", strict_sdk=False, sdk_only=False, sdk_dir=None):
+    return [f"{source} needs {what}" + (": " + ", ".join(f for _, f in new) if new else f" ({name})")
+            for source, name, what, new in unanswered(root, ref=ref, sdk_ref=sdk_ref, strict_sdk=strict_sdk, sdk_only=sdk_only, sdk_dir=sdk_dir)]
 
 
 def ahead(plan, number, home):
     """The plan with the row of one section of NEEDS put before another's, where it is after it."""
     lines, (domain, file) = plan.split("\n"), re.search(r"/?(\d\d)-[^/]+/TODO-(\d\d)", NEEDS).groups()
-    at = {n: next((k for k, line in enumerate(lines) if re.match(rf"\|[^|]*\| *`D{domain} T{file} {SIGN}{n}` *\|", line)), None) for n in (number, home)}
-    if None not in at.values() and at[number] > at[home]:
-        lines.insert(at[home], lines.pop(at[number]))
+    if isinstance(home, tuple):
+        home_domain, home_file, home_num = home
+    else:
+        home_domain, home_file, home_num = domain, file, home
+    at_new = next((k for k, line in enumerate(lines) if re.match(rf"\|[^|]*\| *`D{domain} T{file} {SIGN}{number}` *\|", line)), None)
+    at_home = next((k for k, line in enumerate(lines) if re.match(rf"\|[^|]*\| *`D{home_domain} T{home_file} {SIGN}{home_num}` *\|", line)), None)
+    if at_new is not None and at_home is not None and at_new > at_home:
+        lines.insert(at_home, lines.pop(at_new))
     return "\n".join(lines)
 
 
-def file_needs(root):
+def _load_todo_graph_build():
+    graph_dir = str(Path(__file__).resolve().parent / "todo-graph")
+    if graph_dir not in sys.path:
+        sys.path.insert(0, graph_dir)
+    import build as todo_graph_build
+    return todo_graph_build
+
+
+def _add_io_dependency(text, section_num, dep_ref, *, append):
+    """Add dep_ref to the dependency cell of section_num using the repository's todo-graph parser."""
+    tg = _load_todo_graph_build()
+    raw_lines = text.splitlines(keepends=True)
+    plain_lines = [line.rstrip("\r\n") for line in raw_lines]
+    entries = tg.extract_implementation_order(text, include_source=True)
+    matches = [e for e in entries if e.get("n") == section_num and e.get("line") is not None]
+    if len(matches) != 1:
+        raise SystemExit(f"imports: expected exactly 1 Implementation Order row for {SIGN}{section_num}, found {len(matches)}")
+    row_i = matches[0]["line"]
+    # Locate the header row of the table containing row_i using the same column priority as todo-graph/build.py.
+    table_top = row_i
+    while table_top > 0 and plain_lines[table_top - 1].lstrip().startswith("|"):
+        table_top -= 1
+    headers = [c.strip().lower() for c in plain_lines[table_top].strip().strip("|").split("|")]
+    dep_col = None
+    for idx, k in enumerate(headers):
+        if any(key == k or key in k for key in tg.IO_HEADER_KEYS_DELIVERABLE):
+            continue
+        if any(key == k for key in tg.IO_HEADER_KEYS_SECTION):
+            continue
+        if any(key == k or key in k for key in tg.IO_HEADER_KEYS_DEPS):
+            dep_col = idx
+            break
+    if dep_col is None:
+        raise SystemExit(f"imports: unrecognized Implementation Order columns for {SIGN}{section_num}: {headers}")
+    ending = "\r\n" if raw_lines[row_i].endswith("\r\n") else ("\n" if raw_lines[row_i].endswith("\n") else "")
+    raw_cells = raw_lines[row_i].rstrip("\r\n").split("|")
+    if len(raw_cells) <= 2 + dep_col:
+        raise SystemExit(f"imports: Implementation Order row for {SIGN}{section_num} is missing its dependency cell")
+    old_dep = raw_cells[1 + dep_col].strip()
+    if append:
+        new_dep = dep_ref if (not old_dep or old_dep in ("--", "\u2014")) else f"{old_dep}, {dep_ref}"
+    else:
+        new_dep = f"{dep_ref}, {old_dep}"
+    raw_cells[1 + dep_col] = f" {new_dep} "
+    raw_lines[row_i] = "|".join(raw_cells) + ending
+    return "".join(raw_lines)
+
+
+def file_needs(root, *, sdk_ref="HEAD", strict_sdk=False, sdk_only=False, sdk_dir=None):
     """One section in NEEDS for each, with its row there, in the ledger and in the plan; staged."""
-    found = unanswered(root)
+    found = unanswered(root, sdk_ref=sdk_ref, strict_sdk=strict_sdk, sdk_only=sdk_only, sdk_dir=sdk_dir)
     path = root / NEEDS
     if git(root, "diff", "--name-only", "--", "todo").stdout or git(root, "ls-files", "-o", "--exclude-standard", "--", "todo").stdout:
         raise SystemExit("imports: todo has changes that are not staged, and the plan is made from all of it")
     text = path.read_text(encoding="utf-8")
     ledger = load(git(root, "show", f":{LEDGER}").stdout)[0]
     before = []
+    extra_texts = {}
+    needs_rel = re.sub(r"^todo/([^/]+/TODO-\d\d).*$", r"\1", NEEDS)
     for source, name, what, new in found:
         number = max(sections(text)) + 1
         tier = re.match(r"impossible-sdk-tier-(\d+)-", name)
-        home = next((int(ADDRESS.match(n["section"])[4]) for n in ledger["needs"] if tier and n["id"] == f"impossible-sdk-tier-{tier[1]}"), None)
-        own = [f"{SIGN}1"] if home != 1 else []
+        home_match = next((ADDRESS.match(n["section"]) for n in ledger["needs"] if tier and n["id"] == f"impossible-sdk-tier-{tier[1]}"), None)
+        home_file = home_match[1] if home_match else None
+        home_num = int(home_match[4]) if home_match else None
+        own = [f"{SIGN}1"] if not (home_file == NEEDS and home_num == 1) else []
         stands = ", ".join(dict.fromkeys([*own, *(UNDER[dll] for dll, _ in new if dll in UNDER)])) or "--"
-        if home:  # the tier is not complete without it
-            before.append((number, home))
-            text = re.sub(rf"^(\|[^|]*\| *\d+ *\| {SIGN}{home} [^|]*\| *)([^|]*?)( *\|)", lambda m: f"{m[1]}{SIGN}{number}, {m[2]}{m[3]}", text, count=1, flags=re.M)
+        if home_match:  # the tier is not complete without it
+            before.append((number, (home_match[2], home_match[3], home_num)))
+            if home_file == NEEDS:
+                text = _add_io_dependency(text, home_num, f"{SIGN}{number}", append=False)
+            else:
+                owner_path = root / home_file
+                if not owner_path.is_file():
+                    raise SystemExit(f"imports: relocated tier owner file missing: {home_file}")
+                owner_text = extra_texts.get(home_file)
+                if owner_text is None:
+                    owner_text = owner_path.read_text(encoding="utf-8")
+                dep_ref = f"`{needs_rel}` {SIGN}{number}"
+                extra_texts[home_file] = _add_io_dependency(owner_text, home_num, dep_ref, append=True)
         items = ["- [ ] Name what it stands on (a driver, a protocol, an engine, a file system) and the section that builds that; add it to this row's dependencies, and file a section where there is none"]
         items += [f"- [ ] `{f}` of `{dll}` acts as on Windows, whichever section builds it" for dll, f in new] or [f"- [ ] {what[0].upper()}{what[1:]}, as {source} declares it"]
         table = list(re.finditer(r"^\|[^\n]*\n", text[text.index("## Implementation Order"):], re.M))
@@ -423,20 +663,23 @@ def file_needs(root):
         print(f"{NEEDS} {SIGN}{number}: {what}")
     if found:
         path.write_text(text, encoding="utf-8")
+        for extra_file, extra_text in extra_texts.items():
+            (root / extra_file).write_text(extra_text, encoding="utf-8")
         (root / LEDGER).write_bytes(written(ledger))
+        touched = [NEEDS, *sorted(extra_texts), LEDGER, *([PLAN] if (root / PLAN).is_file() else [])]
         try:
             if (root / "scripts/todo-plan.py").is_file():
                 sync = ["python3", "scripts/todo-plan.py", "--sync"]
-                subprocess.run(["python3", "scripts/format-md-tables.py", NEEDS], cwd=root, check=True, stdout=subprocess.DEVNULL, timeout=60)
+                subprocess.run(["python3", "scripts/format-md-tables.py", NEEDS, *sorted(extra_texts)], cwd=root, check=True, stdout=subprocess.DEVNULL, timeout=60)
                 subprocess.run(["bash", "scripts/todo-graph/build-and-validate.sh"], cwd=root, check=True, stdout=subprocess.DEVNULL, timeout=600)
                 subprocess.run(sync, cwd=root, capture_output=True, timeout=600)  # places the new rows, last in their phase
                 for number, home in before:
                     (root / PLAN).write_text(ahead((root / PLAN).read_text(encoding="utf-8"), number, home), encoding="utf-8")
                 subprocess.run(sync, cwd=root, check=True, stdout=subprocess.DEVNULL, timeout=600)
         except BaseException:  # nothing is half filed: the files are as they were staged
-            git(root, "checkout-index", "-f", "--", NEEDS, LEDGER, *([PLAN] if (root / PLAN).is_file() else []))
+            git(root, "checkout-index", "-f", "--", *touched)
             raise
-        git(root, "add", "--", NEEDS, LEDGER, *([PLAN] if (root / PLAN).is_file() else []))
+        git(root, "add", "--", *touched)
 
 
 def clean():
@@ -608,6 +851,10 @@ def main():
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--needs", action="store_true")
     parser.add_argument("--file-needs", action="store_true")
+    parser.add_argument("--sdk-ref", default="HEAD")
+    parser.add_argument("--sdk-dir", type=Path, default=None)
+    parser.add_argument("--strict-sdk", action="store_true")
+    parser.add_argument("--sdk-only", action="store_true")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--pull", metavar="SOURCE")
     parser.add_argument("--to", metavar="COMMIT")
@@ -622,9 +869,9 @@ def main():
     elif args.propose:
         propose(args.root, args.propose, args.title)
     elif args.file_needs:
-        file_needs(args.root)
+        file_needs(args.root, sdk_ref=args.sdk_ref, strict_sdk=args.strict_sdk, sdk_only=args.sdk_only, sdk_dir=args.sdk_dir)
     elif args.needs:
-        faults = wanted(args.root)
+        faults = wanted(args.root, sdk_ref=args.sdk_ref, strict_sdk=args.strict_sdk, sdk_only=args.sdk_only, sdk_dir=args.sdk_dir)
     elif args.list:
         ledger, faults = load((args.root / LEDGER).read_bytes())
         for name, source in (ledger or {"sources": {}})["sources"].items():
@@ -640,6 +887,14 @@ def main():
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
+    except SystemExit as err:
+        if isinstance(err.code, str):
+            print(err.code, file=sys.stderr)
+            raise SystemExit(2) from None
+        raise
     except (OSError, UnicodeError, subprocess.SubprocessError, todo_fence.StagedSnapshotError) as error:
         print(f"imports: the tree cannot be read ({error})")
+        raise SystemExit(2)
+    except Exception as error:
+        print(f"imports: unexpected scanner error ({error})", file=sys.stderr)
         raise SystemExit(2)

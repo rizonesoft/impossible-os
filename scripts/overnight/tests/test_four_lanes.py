@@ -4443,18 +4443,18 @@ def _check_42(tree: Path) -> subprocess.CompletedProcess:
     block = text[start:text.index("\n# Check ", start)]
     block = block[:block.rindex("# ====")]
     (tree / "scripts" / "imports.py").write_text(
-        "import sys\nif '--needs' in sys.argv:\n    print('program x needs FormatMessageA')\nsys.exit(0)\n")
-    script = f'RED=""; YELLOW=""; NC=""; ERRORS=0; WARNINGS=0; REPO_ROOT="{tree}"\n{block}\necho "ERRORS=$ERRORS"\n'
+        "import sys\nif '--needs' in sys.argv:\n    print('program x needs FormatMessageA')\n    sys.exit(1)\nsys.exit(0)\n")
+    script = f'set -euo pipefail\nRED=""; YELLOW=""; NC=""; ERRORS=0; WARNINGS=0; REPO_ROOT="{tree}"\n{block}\necho "ERRORS=$ERRORS WARNINGS=$WARNINGS"\n'
     return run(["bash", "-c", script], cwd=tree, env={**os.environ, "LINT_GATE_SCOPE_STAGED": "1"}, check=False)
 
 
 def test_check_42_lets_a_worker_commit_past_an_unfiled_program_need(four_repo):
-    # A worker cannot run --file-needs (it writes orchestrator-only files), so a need a program beside the
-    # repository declared must not refuse its commit (lane-2, 2026-12-01); the orchestrator still gets it.
+    # Check 42 (needs) warns without blocking commits on both worker lanes and the primary checkout
+    # (Q144); the scheduled needs-filing job files unfiled needs under push-lock.
     worker = _check_42(four_repo["lane-1"])
-    assert "ERRORS=0" in worker.stdout and "orchestrator files program needs" in worker.stdout, worker.stdout + worker.stderr
+    assert worker.returncode == 0 and "ERRORS=0 WARNINGS=1" in worker.stdout and "FormatMessageA" in worker.stdout, worker.stdout + worker.stderr
     primary = _check_42(four_repo["primary"])
-    assert "ERRORS=1" in primary.stdout and "FormatMessageA" in primary.stdout, primary.stdout + primary.stderr
+    assert primary.returncode == 0 and "ERRORS=0 WARNINGS=1" in primary.stdout and "FormatMessageA" in primary.stdout, primary.stdout + primary.stderr
 
 
 def test_check_37_lets_a_worker_commit_a_section_closure(four_repo):

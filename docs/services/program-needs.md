@@ -30,7 +30,7 @@ flowchart LR
 
 ## How do I use it?
 
-When Check 42 names a need, run `python3 scripts/imports.py --file-needs` and commit what it staged.
+Check 42 warns on unfiled needs without blocking commits. The scheduled `scripts/imports_needs_job.py` timer (`impossible-os-needs.timer`, installed via `python3 scripts/imports_needs_job.py --install-timer`) fetches new SDK needs, runs `python3 scripts/imports.py --file-needs --sdk-only` in a throwaway worktree, and pushes under the push lock; for application needs declared in `app.json` (or manual SDK filing), run `python3 scripts/imports.py --file-needs` and commit what it staged.
 
 ## Who owns what?
 

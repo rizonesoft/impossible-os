@@ -21,6 +21,7 @@ T() { tmux -S "$S" "$@"; }
 Tb() { timeout 10 tmux -S "$S" "$@"; }   # start-up queries: a stalled server never hangs the start
 
 UNIT=impossible-os-recorder.service
+NEEDS_TIMER=impossible-os-needs.timer
 
 # The recorder is a permanent fixture: a systemd user service that starts with WSL and restarts on
 # failure. It only reads state and writes its own data dir, so it is not a run that resumes itself.
@@ -42,9 +43,15 @@ UNITEOF
   systemctl --user daemon-reload && systemctl --user enable --now "$UNIT"
 }
 
+install_needs_timer() {
+  [ -f "$ROOT/scripts/imports_needs_job.py" ] || return 0
+  python3 "$ROOT/scripts/imports_needs_job.py" --install-timer --root "$ROOT"
+}
+
 case "${1:-}" in
   start)
     systemctl --user is-active -q "$UNIT" || install_recorder
+    systemctl --user is-active -q "$NEEDS_TIMER" || install_needs_timer || true
     Tb has-session -t "=$SESSION" 2>/dev/null; up=$?
     [ "$up" -eq 124 ] && { echo "tmux did not answer within 10 s; $SESSION not started (status shows it later)" >&2; exit 1; }
     if [ "$up" -ne 0 ]; then
@@ -65,7 +72,8 @@ case "${1:-}" in
   status)
     Tb has-session -t "=$SESSION" 2>/dev/null && echo "session: alive" || echo "session: dead or not answering"
     echo "recorder: $(systemctl --user is-active "$UNIT")"
+    echo "needs-timer: $(systemctl --user is-active "$NEEDS_TIMER" 2>/dev/null || true)"
     tail -3 "$D/steering.log" 2>/dev/null ;;
-  install) install_recorder && bash "$HERE/shortcut.sh" ;;
+  install) install_recorder && install_needs_timer && bash "$HERE/shortcut.sh" ;;
   *) sed -n 2,13p "$0"; exit 2 ;;
 esac
