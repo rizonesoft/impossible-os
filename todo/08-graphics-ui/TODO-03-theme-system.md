@@ -45,6 +45,7 @@ title: "TODO-03 -- Theme System"
 | 💎  |   7   | §7 Shadow rendering -- wire `gfx_drop_shadow` + `gfx_acrylic` calls to `theme_get()` tokens  | §6 (migration establishes the pattern; shadow is the last holdout)      |  [ ]   |
 | ⭐  |   8   | §8 Hot-reload -- `theme_reload()` + `WM_THEME_CHANGED` broadcast + per-window redraw         | §6 (redraw only correct after migration; §7 for shadow redraw to work)  |  [ ]   |
 | 💎  |   9   | §9 Fluent token corpus + Win11 personalization contract -- generated tokens, Microsoft Registry keys, Selawik + Fluent icons | §1 struct; §4 load path (keys move); §8 reload broadcast |  [ ]   |
+| 💎 | 10 | §10 Readable foregrounds on custom accents | §2 | [ ] |
 
 ---
 
@@ -271,6 +272,19 @@ Two things make the desktop read as Windows 11 rather than merely Fluent-shaped:
 - [ ] Commit: `"desktop/theme: Fluent token corpus generator, Win11 personalization Registry contract, Selawik + Fluent icon assets"`
 
 **Test checkpoint:** `THEME_DARK.colors.window_bg` equals the generated `SolidBackgroundFillColorBase` dark value byte for byte; writing `AppsUseLightTheme=1` under the Microsoft key and running `theme reload` switches the desktop to light with no Impossible-specific key present; `CreateFont("Segoe UI")` measures text identically to `CreateFont("Selawik")`. Test on: QEMU TCG + KVM; bare metal.
+
+---
+
+## 10. Readable foregrounds on custom accents
+
+> **Spawned-by:** section 2 (review)
+> **User impact:** A black custom button in dark mode can hide its black label. A white button in light mode can hide a white checkmark.
+
+**Design:** [Accent controls](../../docs/design/controls.md), [taskbar badges](../../docs/design/shell.md)
+
+- [ ] Choose a readable foreground for custom accent controls across normal, hover and pressed states. Keep Q146 preset colors unchanged. Check other surfaces sharing `text_on_accent`, including badges with a separate fill.
+  - P3, round at `c649ed260`, `src/desktop/theme.c:89-92`.
+- [ ] Test black, white and intermediate custom accents in both modes, including the opposite preset accent. Check each foreground against the actual background used by the control or badge.
 
 ---
 
