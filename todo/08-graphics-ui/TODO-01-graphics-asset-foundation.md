@@ -64,6 +64,7 @@ title: "TODO-01 -- Advanced 2D Graphics and Visual Asset Foundation"
 | ⭐  |  17   | §17 Compiler-evaluated brand contract inputs                                             | §11          |  [ ]   |
 | 💎  |  18   | §18 Avoid duplicate display writes during drags                                          | §1           |  [x]   |
 | 💎  |  19   | §19 Physical acceptance of drawing state                                                 | §2           |  [/]   |
+| 💎  |  20   | §20 Animated cursors -- every frame, its own delay, a timer, cursor-only redraw          | §14          |  [ ]   |
 
 > 💎 = parity work -- matches the reusable graphics and asset layers that Windows 11 and Linux already have.
 > ⭐ = exclusive work -- Impossible OS goes beyond both with a simpler and more deterministic foundation.
@@ -630,6 +631,29 @@ The one check that needs the operator: the pinned CI image (`ghcr.io/rizonesoft/
   - Recommendation: Park the IO row and checklist item as [/] with a terminal Deferred stamp naming Needs: bare-metal and the §2 virtual evidence. Retain the existing checkpoint and reopen it for a physical run with commit, image hash, machine, display mode and serial evidence.
 
 > **Deferred:** [L] Physical bare-metal hardware is unavailable on this headless runner (`Needs: bare-metal`). §2 (`ddfbbec17`) passed 617 desktop and 17 user tests on TCG and WHPX with `GFX: state push depth=1` and no stack errors; reopen on hardware.
+
+## 20. Animated cursors
+
+> **Spawned-by:** root
+> **User impact:** The Windows 11, Mac and Linux busy and progress cursors from Impossible Brand stand still, so a busy program looks frozen instead of working.
+
+**Design:** [`icons.md#what-about-cursors`](../../docs/design/icons.md#what-about-cursors)
+
+The Xcursor loader in `src/kernel/drivers/cursor.c` (`xcur_parse`) keeps only the one image closest to 24 px and drops the other frames and their `delay` fields, so every animated cursor in the brand pack shows its first frame forever. The artwork is complete; the driver plays it.
+
+- [ ] Load every frame of the chosen nominal size, in file order, with each frame's own `delay` in milliseconds
+  - Read the chosen frames by their table-of-contents offsets instead of the whole file: Brand's Windows 11 and Mac wait, watch and progress cursors are 1,658,512 bytes each, the first 96 px frame starts at byte 772,912, and the loader reads at most 512 KiB (`XCUR_MAX_FILE`) (Impossible Brand finding, 2026-12-13, Heliograph 1797186027353634-7ca172)
+  - All 24 frames of those cursors at 30 ms, the 96 px set included, and the wrap from frame 23 to 0; the existing Adwaita selection keeps working
+  - A frame with a zero or absurd delay is clamped to a stated floor and ceiling; a mismatched frame size or hotspot is refused at load, never drawn
+- [ ] Advance frames from a timer, not from mouse motion, so a still pointer keeps animating
+  - One timer for the visible cursor only; it stops when the cursor is static, hidden or the display is off
+- [ ] Redraw only the cursor's saved area on each frame step, through the same dirty path a move uses
+- [ ] The hotspot stays where the frame defines it across frames, so a click lands on the same pixel during animation
+- [ ] Changing the cursor shape (busy to arrow) resets to its first frame and never shows a frame of the previous shape
+- [ ] Test: the Windows 11, Mac and Linux wait and progress cursors of the pinned brand pack load all their frames with their delays, step at those delays under a fake clock, and redraw only the cursor rectangle
+- [ ] Measure idle CPU with a busy cursor animating against a static cursor, and record both
+
+**Test checkpoint:** `bash scripts/test.sh SUITE=desktop` passes the frame-load, timing and hotspot tests; on QEMU TCG the busy cursor visibly rotates with the mouse still, and serial shows the frame count and period chosen for each animated cursor.
 
 ## OS Comparison
 

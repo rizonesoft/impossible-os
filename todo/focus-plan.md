@@ -136,6 +136,7 @@ The shell modelled on Windows 11 (Q122). Its art, wallpapers and cursors come fr
 | [ ]  | `D08 T01 §13` | Switch-over to the Brand Pack                                     | none       |     8 |
 | [ ]  | `D08 T01 §15` | Asset Loader and Packer Integrity                                 | none       |     9 |
 | [ ]  | `D08 T01 §14` | Adopt Redesigned Defaults from the Brand Pack                     | none       |    11 |
+| [ ]  | `D08 T01 §20` | Animated cursors                                                  | none       |     7 |
 
 ## 5. The SDK comes in
 
@@ -225,4 +226,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                      | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                        | none  |    13 |
 
-<!-- track: end sha256=6d1cf032c530a227d817e533ac6473f9635241f4193a5b2b17fb6e2817112dcb -->
+<!-- track: end sha256=c8c2ed57107e93c125dc70f6a4d86585d208483689a2687a5ad185523ea8cf4f -->
