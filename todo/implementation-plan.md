@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1066 of 2959 sections complete (36%).** 123 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1067 of 2959 sections complete (36%).** 123 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -566,7 +566,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [x]  | `D00 T11 §40` | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look          | none       |    20 |
 | [ ]  | `D00 T11 §41` | Review follow-up: Temporary lanes 11 to 13 for focus-plan work, with strict pins                  | none       |    12 |
 | [ ]  | `D00 T11 §42` | Review follow-up: Every lane, 1 to 16, is known to the integrator and the watcher                 | none       |     7 |
-| [ ]  | `D00 T11 §43` | New SDK needs never block a commit                                                                | none       |     4 |
+| [x]  | `D00 T11 §43` | New SDK needs never block a commit                                                                | none       |    13 |
 | [ ]  | `D00 T11 §44` | Every imported source updates itself                                                              | none       |     8 |
 | [ ]  | `D00 T11 §45` | Lane 5's engine is one line of the map: Codex while it has quota, Gemini otherwise                | none       |     5 |
 | [ ]  | `D00 T11 §46` | A worker builds a row that touches an orchestrator-only file; main lands that file                | none       |     4 |

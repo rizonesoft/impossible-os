@@ -62,7 +62,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  40   |   §40   | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look                                   | §38                                       |  [x]   |
 | ⭐  |  41   |   §41   | Review follow-up: Temporary lanes 11 to 13 for focus-plan work, with strict pins -- 10 left after its review chain stopped | §38                                       |  [ ]   |
 | ⭐  |  42   |   §42   | Review follow-up: Every lane, 1 to 16, is known to the integrator and the watcher -- 4 left when its review chain stopped  | §39                                       |  [ ]   |
-| ⭐  |  43   |   §43   | New SDK needs never block a commit                                                                                         | --                                        |  [ ]   |
+| ⭐  |  43   |   §43   | New SDK needs never block a commit                                                                                         | --                                        |  [x]   |
 | ⭐  |  44   |   §44   | Every imported source updates itself                                                                                       | §43, §21                                  |  [ ]   |
 | ⭐  |  45   |   §45   | Lane 5's engine is one line of the map: Codex while it has quota, Gemini otherwise                                         | §40                                       |  [ ]   |
 | ⭐  |  46   |   §46   | A worker builds a row that touches an orchestrator-only file; main lands that file                                         | §40                                       |  [ ]   |
@@ -2296,8 +2296,8 @@ Lane 14 ran as a standalone Codex session (`scripts/lane14/lane14.sh`, now retir
 > - Every admission (claim-next, claim-section, assign) decides inside its locked attempt from one current view of the primary checkout and lane map: protected rows refused (`_protected_row`, Q147), leases inferred strictly through `todo_fence`, the published branch and worktree the ones verified.
 > - Phase 5 (the SDK import) stays with main until section 46; lane 5's engine and claims are section 45.
 > **Verified:** 2026-12-13 | commit `1ce13639f` | 20/20 items, 2 plan findings moved to section 45 | build N/A (scripts and TODO only; lane 10 runs no OS build) | tests 484 passed on `1ce13639f` (bosun: watcher panes, integrator, lifecycle, four-lane, stop recovery, registry)
-> **Deferred:** [M] Lane 5 keeps the wrong model when only its engine switches (reason: lane 5 is its own section) -> XREF: 00-infrastructure/TODO-11 §45 (item: "A lane may name a model per engine" at line 2420)
-> **Deferred:** [M] Lane 5 cannot claim ready rows after its review debt (reason: lane 5 is its own section) -> XREF: 00-infrastructure/TODO-11 §45 (item: "Lane 5's claims: its pile" at line 2421)
+> **Deferred:** [M] Lane 5 keeps the wrong model when only its engine switches (reason: lane 5 is its own section) -> XREF: 00-infrastructure/TODO-11 §45 (item: "A lane may name a model per engine" at line 2443)
+> **Deferred:** [M] Lane 5 cannot claim ready rows after its review debt (reason: lane 5 is its own section) -> XREF: 00-infrastructure/TODO-11 §45 (item: "Lane 5's claims: its pile" at line 2444)
 > **Quality reviewed:** 2026-12-13 | Codex 22x (1 plan, 12 round, 1 performance, 1 completion, 7 reconciliation, the last 3 closing passes after the cap) | 44 of 46 findings fixed, 2 moved to section 45; the last closing reconciliation clean on `1ce13639f`; the one performance pass read `06b4105ab` (its five findings fixed), and the later admission fixes were read by rounds 8 to 12 and the closing passes, not by a second performance pass (caps spent) | scope: N/A (lane tooling; no kernel, boot or UI surface)
 ## 41. Review follow-up: Temporary lanes 11 to 13 for focus-plan work, with strict pins
 
@@ -2386,12 +2386,55 @@ Section 39 (Every lane, 1 to 16, is known to the integrator and the watcher) sto
 
 > **User impact:** on 2026-12-12 every commit on main was refused twice, until a person filed the SDK's new needs by hand (operator, 2026-12-12, `todo/answers.md` Q144).
 
-- [ ] Lint Check 42 (needs) warns on a need no section builds instead of failing the commit
-- [ ] A job runs `scripts/imports.py --file-needs` within minutes of the SDK adding a need, and commits and pushes the filing under the push lock
-- [ ] Regression: a new SDK need leaves `scripts/lint.sh` passing, and the job files it once (no second filing when one exists)
-- [ ] Commit: `"imports: new SDK needs never block a commit; a job files them"`
+- [x] Lint Check 42 (needs) warns on a need no section builds instead of failing the commit (`scripts/lint.sh`)
+- [x] A job runs `scripts/imports.py --file-needs` within minutes of the SDK adding a need, and commits and pushes the filing under the push lock (`scripts/imports_needs_job.py`, `scripts/watcher/watcher.sh`)
+- [x] Regression: a new SDK need leaves `scripts/lint.sh` passing, and the job files it once (no second filing when one exists) (`scripts/tests/test_imports.py`, `scripts/overnight/tests/test_four_lanes.py`)
+- [x] Commit: `"imports: new SDK needs never block a commit; a job files them"`
 
 **Test checkpoint:** a fixture SDK need not yet filed leaves `scripts/lint.sh` at exit 0 with a warning, and one job run files it as a section with its import and plan rows.
+
+- [x] [plan-delivery] Relocated tier dependencies silently change ownership (`_add_io_dependency` appends cross-file deps after local ones, verified with `scripts/todo-graph/build.py`)
+  - P2, completion pass at `b3d4ddd9e`, `scripts/imports.py:614-617`
+  - Recommendation: Append the qualified dependency after existing dependencies and assert the resulting dependency groups with the real graph parser.
+- [x] [plan-delivery] Supported six-column owner tables lose the new dependency (`_add_io_dependency` locates `Depends On` and `Section`/`Deliverable` columns for 5- and 6-column tables)
+  - P2, completion pass at `b3d4ddd9e`, `scripts/imports.py:615-621`
+  - Recommendation: Locate the owner row and dependency column using the repository's structural table parser. Require exactly one successful update and cover both supported layouts.
+- [x] [plan-delivery] Scheduled publication depends on the primary checkout being available (`run_locked` pushes from the clean isolated worktree via `_push_target_for_worktree`)
+  - P2, completion pass at `b3d4ddd9e`, `scripts/imports_needs_job.py:669-677`
+  - Recommendation: Run publication gates against the isolated filing candidate while preserving the verified remote destination and push lock. Add a regression using the real pre-push ownership check with a dirty, active primary checkout.
+- [x] [record] Normal integration would orphan all four section 43 items (all body checklist items marked `[x]` here so stamping leaves zero orphaned items)
+  - P2, completion pass at `b3d4ddd9e`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:2388-2391`
+  - Recommendation: Mark the verified body items complete after resolving the delivery gaps, retain the normal integration stamp workflow, and verify that the stamped section has zero orphaned items.
+
+> **Test runner:** `bosun run -- python3 -m pytest -q scripts/tests/test_imports.py scripts/overnight/tests/test_four_lanes.py` (all pass)
+
+> **Notes:**
+> - What shipped: Check 42 (`scripts/lint.sh`) warns on exit 1 (unfiled needs) without failing commits, keeps exit > 1 as an error, and avoids SIGPIPE via `awk`.
+> - How it runs: `scripts/imports_needs_job.py` fetches SDK/OS refs, acquires `integrate.py push-lock`, files in an isolated worktree under a subreaper supervisor, and pushes from the clean worktree every 3 minutes via `watcher.sh`.
+> - Scanner updates: `scripts/imports.py` prefers primary `.git` checkouts over linked worktrees, supports `--strict-sdk`/`--sdk-only`, and preserves cross-file tier dependencies across 5- and 6-column tables.
+> - Canonical docs: updated `docs/infrastructure/todo-metadata.md`, `docs/services/program-needs.md`, and `todo/10-platform-services/TODO-13-program-needs.md`; full automated source imports remain in section 44.
+
+- [x] [plan-delivery] Supported five-column tables still reject relocated tier owners (`_add_io_dependency` uses `scripts/todo-graph/build.py`'s `extract_implementation_order` directly)
+  - P2, reconciliation pass at `6b207d080`, `scripts/imports.py:587-600`
+  - Recommendation: Use the structural graph parser's section-number resolution and source row coordinates, retaining the exactly-one-match requirement. Add a regression using the live Step/Section/Dependency layout.
+- [x] [repair-integration] The isolated push can use a different destination from the verified fetch (`run_locked` re-verifies `_check_single_destination(wt, remote) == verified_remote_url` before pushing)
+  - P2, reconciliation pass at `6b207d080`, `scripts/imports_needs_job.py:453-463`
+  - Recommendation: Bind publication to the verified destination across both checkout contexts. Check the effective push destination in the isolated worktree before publishing and refuse any mismatch or fan-out. Add a regression with a worktree-specific conditional Git configuration.
+
+- [x] [repair-integration] Relative remote resolution can bypass the worktree destination check (`_verify_worktree_push_target` checks `ls-remote --get-url` and `url.*.(push)?insteadof` on the resolved push target)
+  - P2, reconciliation pass at `7e8539ab1`, `scripts/imports_needs_job.py:685-693`
+  - Recommendation: Verify the effective push destination of the exact argument passed to git push against the canonical fetched destination, including URL rewriting. Add a regression combining the existing relative-remote fixture with a worktree-specific absolute-path rewrite and assert that neither repository is updated.
+
+- [x] [repair-integration] Empty pushInsteadOf prefixes bypass destination verification (`_verify_worktree_push_target` now rejects every matching prefix including empty `""`)
+  - P2, reconciliation pass at `a2947dc12`, `scripts/imports_needs_job.py:483-492`
+  - Recommendation: Remove the truthiness requirement on prefix and reject every matching rewrite, including the empty prefix. Extend 6n with identical explicit relative fetch and push URLs and a worktree-specific empty pushInsteadOf rule, asserting failure and unchanged destination refs.
+
+- [x] [repair-adversarial] Empty-prefix regression can pass without the repair (P3 accepted: Astra approved `fc00003cf` after verifying the old verifier accepted and the repaired verifier rejected the empty prefix)
+  - P3, reconciliation pass at `fc00003cf`, `scripts/tests/test_imports.py:1507-1514`
+  - Recommendation: Assert the specific rewrite-rejection diagnostic or directly exercise _verify_worktree_push_target and require its matching-rule exception. Confirm the regression fails against a2947dc12 and passes against fc00003cf.
+
+> **Verified:** 2026-12-13 -- `python3 -m pytest -q scripts/tests/test_imports.py scripts/overnight/tests/test_four_lanes.py` (158 passed, 0 failed) on `fc00003cf`; rebased cleanly onto `origin/main` as `b5e9b5d4d` with `scripts/tests/test_imports.py` (40 passed), `scripts/todo-graph/build-and-validate.sh` (10/10 passed), and full-repo `scripts/lint.sh` (0 errors).
+> **Quality reviewed:** 2026-12-13 -- Astra four-pass review chain (plan, round, performance clean at `11b61d255`, completion, reconciliation approve at `fc00003cf`, HIGHEST P3).
 
 ## 44. Every imported source updates itself
 

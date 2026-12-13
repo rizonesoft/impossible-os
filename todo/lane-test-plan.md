@@ -7,7 +7,7 @@ The rows lanes 1 to 3 need before they are tested properly: the runner hands int
 | Done | Section       | Deliverable                                                                              | Needs | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------- | ----- | ----: |
 | [x]  | `D00 T11 §47` | Every Codex Session Is Held Like the Others: a Stop Hook and a Heartbeat                 | none  |    13 |
-| [ ]  | `D00 T11 §43` | New SDK needs never block a commit                                                       | none  |     4 |
+| [x]  | `D00 T11 §43` | New SDK needs never block a commit                                                       | none  |    13 |
 | [x]  | `D00 T11 §38` | Temporary lanes 11 to 13 for focus-plan work, with strict pins                           | none  |    34 |
 | [x]  | `D00 T11 §39` | Every lane, 1 to 16, is known to the integrator and the watcher                          | none  |    25 |
 | [x]  | `D00 T11 §40` | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look | none  |    20 |
@@ -28,4 +28,4 @@ The rows lanes 1 to 3 need before they are tested properly: the runner hands int
 | [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                                     | none  |     4 |
 | [ ]  | `D00 T11 §44` | Every imported source updates itself                                                     | none  |     8 |
 
-<!-- track: end sha256=6a2f84af3b69e47cbdf905e9a3eb4ae042ca401b2205bba853c80c7e4e582940 -->
+<!-- track: end sha256=2c22c0166a22ce81ecf3f0ab923fc921687d3d988b50551106c7ceb73ecb4bc0 -->
