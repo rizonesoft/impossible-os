@@ -101,8 +101,8 @@ def is_debt_section(todo_file: str, section: int, text: str, tracked: set[str],
     return bool(FOLLOW_UP.search(mask_meta(text)))
 
 
-def _plan():
-    spec = importlib.util.spec_from_file_location("todo_plan", ROOT / "scripts" / "todo-plan.py")
+def _plan(root: Path = ROOT):
+    spec = importlib.util.spec_from_file_location("todo_plan", root / "scripts" / "todo-plan.py")
     mod = importlib.util.module_from_spec(spec)
     sys.modules["todo_plan"] = mod
     spec.loader.exec_module(mod)
@@ -110,7 +110,7 @@ def _plan():
 
 
 def pile(root: Path = ROOT) -> list[tuple[bool, str, int, str]]:
-    tp = _plan()
+    tp = _plan(root)
     tf = _todo_fence()
     tracked = tracked_refs(root)
     sections = tp.load_sections(root)
@@ -139,5 +139,15 @@ def pile(root: Path = ROOT) -> list[tuple[bool, str, int, str]]:
 
 
 if __name__ == "__main__":
-    for ready, path, n, title in pile():
-        print(f"{'ready' if ready else 'waits'} {path} {n} {title}")
+    import argparse
+    import json
+    ap = argparse.ArgumentParser(description="List lane 5's review-debt pile.")
+    ap.add_argument("--repo-root", default=str(ROOT), help="Repository root to inspect")
+    ap.add_argument("--json", action="store_true", help="Emit JSON array of pile entries")
+    ns = ap.parse_args()
+    rows = pile(Path(ns.repo_root).resolve())
+    if ns.json:
+        print(json.dumps([{"ready": r, "file": p, "section": n, "title": t} for r, p, n, t in rows]))
+    else:
+        for ready, path, n, title in rows:
+            print(f"{'ready' if ready else 'waits'} {path} {n} {title}")

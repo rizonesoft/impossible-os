@@ -1058,6 +1058,66 @@ def _load_ready_candidates(repo_root: Path, candidates_json: Path | None) -> lis
     return out
 
 
+def _load_lane5_pile_ready(repo_root: Path) -> list[dict]:
+    """Load buildable ready review-debt rows from scripts/lane5/pile.py (the live TODO graph, even before
+    todo/implementation-plan.md has been synchronized)."""
+    pile_script = repo_root / "scripts" / "lane5" / "pile.py"
+    if not pile_script.is_file():
+        pile_script = Path(__file__).resolve().parent / "lane5" / "pile.py"
+    if not pile_script.is_file():
+        raise BusError("scripts/lane5/pile.py is missing; cannot establish lane 5 review-debt readiness")
+    proc = subprocess.Popen(
+        [sys.executable, str(pile_script), "--json", "--repo-root", str(repo_root)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        # LIFECYCLE-WAIVER: bounded subprocess in its own group, matching todo-plan.py --next above.
+        start_new_session=True,
+    )
+    try:
+        out, err = proc.communicate(timeout=PLAN_DEADLINE_S)
+    except subprocess.TimeoutExpired:
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, sig)
+            try:
+                proc.communicate(timeout=PLAN_CLEANUP_S)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        raise BusError(f"lane5/pile.py timed out after {PLAN_DEADLINE_S}s and was stopped; retry") from None
+    if proc.returncode != 0:
+        raise BusError(f"lane5/pile.py failed: {err.strip() or out.strip()}")
+    rows = json.loads(out or "[]")
+    result: list[dict] = []
+    for row in rows:
+        if not row.get("ready"):
+            continue
+        tf = str(row.get("file") or "")
+        sec = row.get("section")
+        if not tf or not isinstance(sec, int):
+            continue
+        text = _infer_section_text(repo_root, tf, sec)
+        disk_title = _title_from_section_text(text) if (repo_root / tf).is_file() else ""
+        result.append({
+            "todo_file": tf,
+            "section": sec,
+            "title": disk_title or str(row.get("title") or f"{tf} {SEC_SIGN}{sec}"),
+            "text": text,
+            "needs": _parse_section_needs(text),
+            "paths": None,
+        })
+    return result
+
+
+def _load_lane5_authoritative_ready(repo_root: Path) -> list[dict]:
+    """Authoritative ready set for lane 5: every buildable review-debt section from the live TODO graph
+    (even if implementation-plan.md has not synced yet) plus all planner-ready rows in plan order."""
+    auth_ready = _load_ready_candidates(repo_root, None)
+    pile_ready = _load_lane5_pile_ready(repo_root)
+    seen = {(c["todo_file"], int(c["section"])) for c in auth_ready}
+    extra = [c for c in pile_ready if (c["todo_file"], int(c["section"])) not in seen]
+    return extra + auth_ready
+
+
 def cmd_beat(args: argparse.Namespace, repo_root: Path) -> int:
     lane_map = _load_map(repo_root)
     lcfg = _check_lane(lane_map, args.lane)
@@ -2179,28 +2239,34 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
         nonlocal snap_sig, candidates, tracked
         snap_sig = _todo_snapshot_sig(snap_root, cjson_path)
         tracked = _tracked_plan_refs(snap_root)
-        if args.lane == LANE5_NAME and cjson_path is not None:
-            # Lane 5 ALWAYS requires authoritative planner readiness: --candidates-json can never bypass
-            # planner readiness, omit waiting debt, or poison debt leaseability with invalid path hints.
-            auth_ready = _load_ready_candidates(snap_root, None)
-            loaded = _load_ready_candidates(snap_root, cjson_path)
-            auth_map = {(c["todo_file"], int(c["section"])): c for c in auth_ready}
-            auth_debt = [c for c in auth_ready if _lane5_debt_match(c, tracked)]
-            debt_keys = {(c["todo_file"], int(c["section"])) for c in auth_debt}
-            intersected: list[dict] = []
-            seen_keys: set[tuple[str, int]] = set()
-            for item in loaded:
-                k = (item["todo_file"], int(item["section"]))
-                rc = auth_map.get(k)
-                if rc is None or k in seen_keys or k in debt_keys:
-                    continue
-                seen_keys.add(k)
-                merged = dict(rc)
-                if item.get("paths") is not None:
-                    merged["paths"] = item["paths"]
-                intersected.append(merged)
-            # Authoritative debt rows always come first with their authoritative (inferred) leases.
-            candidates = auth_debt + intersected
+        if args.lane == LANE5_NAME:
+            if tracked is None:
+                candidates = []
+                return
+            # Lane 5 ALWAYS requires authoritative readiness from the live TODO graph (pile.py) + planner:
+            # --candidates-json can never bypass readiness, omit unsynced/waiting debt, or poison debt leases.
+            auth_ready = _load_lane5_authoritative_ready(snap_root)
+            if cjson_path is not None:
+                loaded = _load_ready_candidates(snap_root, cjson_path)
+                auth_map = {(c["todo_file"], int(c["section"])): c for c in auth_ready}
+                auth_debt = [c for c in auth_ready if _lane5_debt_match(c, tracked)]
+                debt_keys = {(c["todo_file"], int(c["section"])) for c in auth_debt}
+                intersected: list[dict] = []
+                seen_keys: set[tuple[str, int]] = set()
+                for item in loaded:
+                    k = (item["todo_file"], int(item["section"]))
+                    rc = auth_map.get(k)
+                    if rc is None or k in seen_keys or k in debt_keys:
+                        continue
+                    seen_keys.add(k)
+                    merged = dict(rc)
+                    if item.get("paths") is not None:
+                        merged["paths"] = item["paths"]
+                    intersected.append(merged)
+                # Authoritative debt rows always come first with their authoritative (inferred) leases.
+                candidates = auth_debt + intersected
+            else:
+                candidates = auth_ready
         else:
             candidates = _load_ready_candidates(snap_root, cjson_path)
 
@@ -2481,7 +2547,7 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
         snap_sig = _todo_snapshot_sig(snap_root)
         tracked = _tracked_plan_refs(snap_root)
         if args.lane == LANE5_NAME and tracked is not None and not _lane5_excluded_path(todo_file):
-            ready_cands = _load_ready_candidates(snap_root, None)
+            ready_cands = _load_lane5_authoritative_ready(snap_root)
         else:
             ready_cands = None
 
@@ -2786,7 +2852,7 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
         snap_sig = _todo_snapshot_sig(snap_root)
         tracked = _tracked_plan_refs(snap_root)
         if args.lane == LANE5_NAME and tracked is not None and not _lane5_excluded_path(todo_file):
-            ready_cands = _load_ready_candidates(snap_root, None)
+            ready_cands = _load_lane5_authoritative_ready(snap_root)
         else:
             ready_cands = None
 

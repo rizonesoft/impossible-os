@@ -4669,6 +4669,8 @@ def helper_repo(four_repo):
     (primary / "src" / "kernel" / "r.c").write_text("int r(void) { return 0; }\n")
     shutil.copy(REPO / "scripts" / "todo-plan.py", primary / "scripts" / "todo-plan.py")
     shutil.copytree(REPO / "scripts" / "todo-graph", primary / "scripts" / "todo-graph", dirs_exist_ok=True)
+    (primary / "scripts" / "lane5").mkdir(parents=True, exist_ok=True)
+    shutil.copy(REPO / "scripts" / "lane5" / "pile.py", primary / "scripts" / "lane5" / "pile.py")
     (primary / ".claude" / "hooks").mkdir(parents=True, exist_ok=True)
     shutil.copy(REPO / ".claude" / "hooks" / "sequencer_triage.py", primary / ".claude" / "hooks" / "sequencer_triage.py")
     follow = "> **Spawned-by:** section 1 (review)\n"
@@ -6147,6 +6149,8 @@ def _setup_lane5_planner_repo(helper_repo):
     primary = helper_repo["primary"]
     shutil.copy(REPO / "scripts" / "todo-plan.py", primary / "scripts" / "todo-plan.py")
     shutil.copytree(REPO / "scripts" / "todo-graph", primary / "scripts" / "todo-graph", dirs_exist_ok=True)
+    (primary / "scripts" / "lane5").mkdir(parents=True, exist_ok=True)
+    shutil.copy(REPO / "scripts" / "lane5" / "pile.py", primary / "scripts" / "lane5" / "pile.py")
     (primary / ".claude" / "hooks").mkdir(parents=True, exist_ok=True)
     shutil.copy(REPO / ".claude" / "hooks" / "sequencer_triage.py", primary / ".claude" / "hooks" / "sequencer_triage.py")
     (primary / "user" / "ready.c").write_text("int ready(void) { return 0; }\n")
@@ -6501,6 +6505,32 @@ def test_lane_5_edge_cases_hardware_debt_fences_blocked_debt_cjson_and_unreadabl
         bus_cmd(primary, "release", "lane-5")
     finally:
         app_md.write_text(saved_app)
+
+    # 4c. Newly filed buildable debt present in TODO but NOT yet synced into implementation-plan.md still wins
+    #     across claim-next, claim-section, and assign (refuses ordinary product work while unsynced debt waits).
+    (primary / "user" / "unsynced.c").write_text("int unsynced(void) { return 0; }\n")
+    saved_app_unsynced = app_md.read_text()
+    try:
+        app_md.write_text(
+            saved_app_unsynced.replace(
+                "| 6. Done row | [x] | none |\n",
+                "| 6. Done row | [x] | none |\n| 7. Unsynced debt | [ ] | none |\n",
+            ) + "\n## 7. Unsynced debt\n\n> **Spawned-by:** section 1 (review)\n\n- [ ] work `user/unsynced.c`\n"
+        )
+        for verb in ("claim-section", "assign"):
+            r = bus_cmd(primary, verb, "lane-5", "--todo", "todo/11-apps/TODO-02-app.md",
+                        "--section", "1", "--paths", "user/ready.c", check=False)
+            assert r.returncode != 0 and "review-debt pile first" in (r.stdout + r.stderr), (verb, r.stdout, r.stderr)
+        r = bus_cmd(primary, "claim-next", "lane-5")
+        assert json.loads(r.stdout)["claim"]["section"] == 7
+        bus_cmd(primary, "release", "lane-5")
+        for verb in ("claim-section", "assign"):
+            r = bus_cmd(primary, verb, "lane-5", "--todo", "todo/11-apps/TODO-02-app.md",
+                        "--section", "7", "--paths", "user/unsynced.c")
+            assert json.loads(r.stdout)["claim"]["section"] == 7
+            bus_cmd(primary, "release", "lane-5")
+    finally:
+        app_md.write_text(saved_app_unsynced)
 
     # 5. Unreadable track plan (FIFO): lane 5 fails closed across all routes instead of treating tracked rows as debt.
     fifo = primary / "todo" / "weekend-plan.md"
