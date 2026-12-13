@@ -156,17 +156,20 @@ workqueue_t *workqueue_create(const char *name)
     wq->worker_pid = -1;
     wq_registry[wq_reg_count++] = wq;
 
-    /* Spawn the worker kernel task */
-    pid = task_create(worker_thread_fn, name);
+    /* Spawn the worker kernel task suspended, publish worker_pid with release
+     * semantics, and only then make it runnable so a tick cannot dispatch the
+     * worker before its registry entry carries its PID. */
+    pid = task_create_suspended(worker_thread_fn, name);
     if (pid < 0) {
-        klog(LOG_ERROR, "wq", "workqueue_create: task_create failed");
+        klog(LOG_ERROR, "wq", "workqueue_create: task_create_suspended failed");
         wq_reg_count--;
         wq_registry[wq_reg_count] = (workqueue_t *)0;
         kfree(wq);
         return (workqueue_t *)0;
     }
 
-    wq->worker_pid = pid;
+    __atomic_store_n(&wq->worker_pid, pid, __ATOMIC_RELEASE);
+    task_resume_initial((uint32_t)pid);
 
     klog(LOG_DEBUG, "wq", "work queue \"%s\" created (worker PID %u)",
          name, (uint64_t)pid);

@@ -88,15 +88,19 @@ struct thread *rq_dequeue(run_queue_t *rq);
  * level becomes empty. Returns 1 if removed, 0 if not queued on rq. */
 int rq_remove(run_queue_t *rq, struct thread *thr);
 
-/* Move a queued thread to new_prio (0..39) atomically under rq->lock, or
- * simply update its effective priority if not queued. Returns 0 on success,
- * -1 on invalid arguments. */
+/* Move a queued thread to new_prio (0..39) atomically under its owning
+ * run_queue_t lock, or simply update its effective priority if not queued.
+ * Safe for both live per-CPU queues and standalone test queues.
+ * Returns 0 on success, -1 on invalid arguments. */
 int rq_requeue_priority(struct thread *thr, uint8_t new_prio);
+
+/* Same as rq_requeue_priority, targeting an explicit run_queue_t instance. */
+int rq_requeue_priority_on(run_queue_t *rq, struct thread *thr, uint8_t new_prio);
 
 /* ---- Scheduler lifecycle helpers (used by task.c, nt_process.c, signal.c) */
 
 /* Enqueue a runnable thread onto the active dispatch run queue, refusing
- * threads whose parent task is TASK_DEAD. */
+ * threads whose parent task is not TASK_READY or TASK_RUNNING. */
 int sched_enqueue_thread(struct thread *thr);
 
 /* Remove thr from whichever run queue holds it, if queued. */
@@ -108,8 +112,9 @@ int sched_remove_if_not_runnable(struct thread *thr);
 
 /* Pick the next runnable thread from the active dispatch run queue in O(1).
  * If prev is still runnable it is placed at the tail of its priority level
- * before popping the highest-priority runnable thread, preserving FIFO
- * round-robin within equal priorities and strict preemption across levels. */
+ * before popping the highest-priority runnable thread. If no runnable thread
+ * exists, returns the dedicated always-runnable idle thread (never returns a
+ * blocked or dead thread). */
 struct thread *sched_pick_next_thread(struct task *prev_task,
                                       struct thread *prev_thr);
 
@@ -117,12 +122,19 @@ struct thread *sched_pick_next_thread(struct task *prev_task,
  * (used when a TASK_WAITING or TASK_BLOCKED task transitions to TASK_READY). */
 void sched_task_wake_ready(struct task *t);
 
+/* Remove all queued threads of task t from any run queue when t enters a
+ * non-runnable task state (such as TASK_WAITING in task_waitpid). */
+void sched_task_wait_suspend_all(struct task *t);
+
 /* Mark task t TASK_DEAD and remove all of its threads from any run queues
  * before stack or TCB reclamation. */
 void sched_task_retire_all(struct task *t);
 
 /* Mark a single thread THREAD_DEAD and remove it from any run queue. */
 void sched_thread_retire(struct thread *thr);
+
+/* Dedicated always-runnable idle thread accessor (implemented in task.c). */
+struct thread *sched_idle_thread(void);
 
 /* ---- Priority conversion and control ------------------------------------ */
 

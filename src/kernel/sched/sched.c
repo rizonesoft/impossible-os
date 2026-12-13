@@ -13,28 +13,33 @@
 /* Per-CPU run queues, each guarded by its own IRQ-safe spinlock. */
 static run_queue_t g_run_queues[MAX_CPUS];
 
-/* Monotonic mapping from NT priority (0..31, higher = more urgent) to
- * scheduler priority (0..39, 0 = highest, 39 = idle).
+/* Strictly decreasing mapping from NT priority (0..31, higher = more urgent)
+ * to scheduler priority (0..39, 0 = highest, 39 = idle). Every distinct NT
+ * priority maps to a distinct scheduler level so no two NT levels collapse
+ * into a FIFO tie.
  * Anchor points:
  *   THREAD_PRIO_REALTIME (31) -> 0  (SCHED_PRIO_HIGHEST)
- *   THREAD_PRIO_HIGH     (24) -> 3  (strictly above SCHED_PRIO_KERNEL = 5)
+ *   NT 26                     -> 5  (SCHED_PRIO_KERNEL)
+ *   THREAD_PRIO_HIGH     (24) -> 7
  *   THREAD_PRIO_NORMAL   (16) -> 20 (SCHED_PRIO_USER)
  *   THREAD_PRIO_LOW      (8)  -> 30
  *   THREAD_PRIO_IDLE     (0)  -> 39 (SCHED_PRIO_IDLE) */
 static const uint8_t s_nt_to_sched[32] = {
     39, 38, 36, 35, 34, 33, 32, 31,   /* NT  0..7  */
-    30, 29, 27, 26, 25, 24, 22, 21,   /* NT  8..15 */
-    20, 18, 15, 13, 11,  9,  7,  5,   /* NT 16..23 */
-     3,  3,  2,  2,  1,  1,  0,  0    /* NT 24..31 */
+    30, 29, 27, 26, 25, 23, 22, 21,   /* NT  8..15 */
+    20, 19, 18, 17, 15, 13, 11,  9,   /* NT 16..23 */
+     7,  6,  5,  4,  3,  2,  1,  0    /* NT 24..31 */
 };
 
 /* Monotonic compatibility mapping from scheduler priority (0..39, 0 = highest)
- * back to NT priority (0..31, higher = more urgent). */
+ * back to NT priority (0..31, higher = more urgent). Every anchor in
+ * s_nt_to_sched round-trips identically: sched_prio_from_nt(sched_prio_to_nt(p)) == p
+ * for p in {0, 5, 7, 20, 30, 39}. */
 static const uint8_t s_sched_to_nt[SCHED_PRIO_LEVELS] = {
-    31, 29, 27, 24, 24, 23, 22, 22,   /* sched  0..7  */
-    21, 21, 20, 20, 19, 19, 18, 18,   /* sched  8..15 */
-    17, 17, 17, 16, 16, 15, 14, 14,   /* sched 16..23 */
-    13, 12, 11, 10,  9,  9,  8,  7,   /* sched 24..31 */
+    31, 30, 29, 28, 27, 26, 25, 24,   /* sched  0..7  */
+    23, 23, 22, 22, 21, 21, 20, 20,   /* sched  8..15 */
+    19, 19, 18, 17, 16, 15, 14, 13,   /* sched 16..23 */
+    12, 12, 11, 10,  9,  9,  8,  7,   /* sched 24..31 */
      6,  5,  4,  3,  2,  1,  1,  0    /* sched 32..39 */
 };
 
@@ -93,6 +98,7 @@ static int rq_enqueue_locked(run_queue_t *rq, struct thread *thr)
 
     thr->rq_prio = prio;
     __atomic_store_n(&thr->rq_cpu, rq->cpu_id, __ATOMIC_RELEASE);
+    __atomic_store_n(&thr->rq_owner, rq, __ATOMIC_RELEASE);
     __atomic_store_n(&thr->rq_queued, 1u, __ATOMIC_RELEASE);
     return 1;
 }
@@ -104,7 +110,7 @@ static int rq_unlink_locked(run_queue_t *rq, struct thread *thr)
 
     if (!rq || !thr)
         return 0;
-    if (!thr->rq_queued || thr->rq_cpu != rq->cpu_id)
+    if (!thr->rq_queued || thr->rq_owner != rq)
         return 0;
 
     prio = thr->rq_prio;
@@ -126,6 +132,7 @@ static int rq_unlink_locked(run_queue_t *rq, struct thread *thr)
 
     thr->rq_next = (struct thread *)0;
     thr->rq_prev = (struct thread *)0;
+    __atomic_store_n(&thr->rq_owner, (run_queue_t *)0, __ATOMIC_RELEASE);
     __atomic_store_n(&thr->rq_queued, 0u, __ATOMIC_RELEASE);
 
     if (q->count > 0)
@@ -169,6 +176,7 @@ static struct thread *rq_dequeue_locked(run_queue_t *rq)
 
     thr->rq_next = (struct thread *)0;
     thr->rq_prev = (struct thread *)0;
+    __atomic_store_n(&thr->rq_owner, (run_queue_t *)0, __ATOMIC_RELEASE);
     __atomic_store_n(&thr->rq_queued, 0u, __ATOMIC_RELEASE);
 
     if (q->count > 0)
@@ -271,22 +279,15 @@ int rq_remove(run_queue_t *rq, struct thread *thr)
     return removed;
 }
 
-int rq_requeue_priority(struct thread *thr, uint8_t new_prio)
+int rq_requeue_priority_on(run_queue_t *rq, struct thread *thr, uint8_t new_prio)
 {
-    uint32_t cpu;
-    run_queue_t *rq;
     uint64_t flags;
 
-    if (!thr || new_prio >= SCHED_PRIO_LEVELS)
+    if (!rq || !thr || new_prio >= SCHED_PRIO_LEVELS)
         return -1;
 
-    cpu = __atomic_load_n(&thr->rq_cpu, __ATOMIC_ACQUIRE);
-    if (cpu >= MAX_CPUS)
-        cpu = 0;
-    rq = &g_run_queues[cpu];
-
     spin_lock_irqsave(&rq->lock, &flags);
-    if (thr->rq_queued && thr->rq_cpu == cpu) {
+    if (thr->rq_queued && thr->rq_owner == rq) {
         if (thr->rq_prio != new_prio) {
             rq_unlink_locked(rq, thr);
             thr->sched_prio = new_prio;
@@ -301,7 +302,30 @@ int rq_requeue_priority(struct thread *thr, uint8_t new_prio)
     return 0;
 }
 
+int rq_requeue_priority(struct thread *thr, uint8_t new_prio)
+{
+    run_queue_t *rq;
+
+    if (!thr || new_prio >= SCHED_PRIO_LEVELS)
+        return -1;
+
+    rq = __atomic_load_n(&thr->rq_owner, __ATOMIC_ACQUIRE);
+    if (!rq)
+        rq = sched_rq_dispatch_target();
+    return rq_requeue_priority_on(rq, thr, new_prio);
+}
+
 /* ---- Scheduler lifecycle helpers ---------------------------------------- */
+
+static int sched_owner_is_runnable(const struct task *owner)
+{
+    uint32_t tst;
+
+    if (!owner)
+        return 0;
+    tst = __atomic_load_n(&owner->state, __ATOMIC_ACQUIRE);
+    return (tst == TASK_READY || tst == TASK_RUNNING);
+}
 
 int sched_enqueue_thread(struct thread *thr)
 {
@@ -310,7 +334,7 @@ int sched_enqueue_thread(struct thread *thr)
     uint64_t flags;
     int added = 0;
 
-    if (!thr)
+    if (!thr || thr->id == SCHED_IDLE_TID)
         return 0;
 
     owner = task_get_by_pid(thr->parent_task);
@@ -319,7 +343,7 @@ int sched_enqueue_thread(struct thread *thr)
 
     rq = sched_rq_dispatch_target();
     spin_lock_irqsave(&rq->lock, &flags);
-    if (__atomic_load_n(&owner->state, __ATOMIC_ACQUIRE) != TASK_DEAD &&
+    if (sched_owner_is_runnable(owner) &&
         __atomic_load_n(&thr->state, __ATOMIC_ACQUIRE) == THREAD_READY) {
         added = rq_enqueue_locked(rq, thr);
     }
@@ -329,7 +353,6 @@ int sched_enqueue_thread(struct thread *thr)
 
 int sched_dequeue_if_queued(struct thread *thr)
 {
-    uint32_t cpu;
     run_queue_t *rq;
     uint64_t flags;
     int removed = 0;
@@ -337,13 +360,12 @@ int sched_dequeue_if_queued(struct thread *thr)
     if (!thr)
         return 0;
 
-    cpu = __atomic_load_n(&thr->rq_cpu, __ATOMIC_ACQUIRE);
-    if (cpu >= MAX_CPUS)
-        cpu = 0;
-    rq = &g_run_queues[cpu];
+    rq = __atomic_load_n(&thr->rq_owner, __ATOMIC_ACQUIRE);
+    if (!rq)
+        rq = sched_rq_dispatch_target();
 
     spin_lock_irqsave(&rq->lock, &flags);
-    if (thr->rq_queued && thr->rq_cpu == cpu)
+    if (thr->rq_queued && thr->rq_owner == rq)
         removed = rq_unlink_locked(rq, thr);
     spin_unlock_irqrestore(&rq->lock, flags);
     return removed;
@@ -351,7 +373,6 @@ int sched_dequeue_if_queued(struct thread *thr)
 
 int sched_remove_if_not_runnable(struct thread *thr)
 {
-    uint32_t cpu;
     run_queue_t *rq;
     uint64_t flags;
     uint32_t st;
@@ -360,15 +381,14 @@ int sched_remove_if_not_runnable(struct thread *thr)
     if (!thr)
         return 0;
 
-    cpu = __atomic_load_n(&thr->rq_cpu, __ATOMIC_ACQUIRE);
-    if (cpu >= MAX_CPUS)
-        cpu = 0;
-    rq = &g_run_queues[cpu];
+    rq = __atomic_load_n(&thr->rq_owner, __ATOMIC_ACQUIRE);
+    if (!rq)
+        rq = sched_rq_dispatch_target();
 
     spin_lock_irqsave(&rq->lock, &flags);
     st = __atomic_load_n(&thr->state, __ATOMIC_ACQUIRE);
     if (st != THREAD_READY && st != THREAD_RUNNING &&
-        thr->rq_queued && thr->rq_cpu == cpu) {
+        thr->rq_queued && thr->rq_owner == rq) {
         removed = rq_unlink_locked(rq, thr);
     }
     spin_unlock_irqrestore(&rq->lock, flags);
@@ -377,12 +397,11 @@ int sched_remove_if_not_runnable(struct thread *thr)
 
 static int sched_thread_is_runnable(const struct task *t, const struct thread *thr)
 {
-    uint32_t tst, thst;
+    uint32_t thst;
 
-    if (!t || !thr)
+    if (!t || !thr || thr->id == SCHED_IDLE_TID)
         return 0;
-    tst = __atomic_load_n(&t->state, __ATOMIC_ACQUIRE);
-    if (tst != TASK_READY && tst != TASK_RUNNING)
+    if (!sched_owner_is_runnable(t))
         return 0;
     thst = __atomic_load_n(&thr->state, __ATOMIC_ACQUIRE);
     return (thst == THREAD_READY || thst == THREAD_RUNNING);
@@ -397,10 +416,10 @@ struct thread *sched_pick_next_thread(struct task *prev_task,
 
     spin_lock_irqsave(&rq->lock, &flags);
 
-    /* If prev is still runnable, place it at the tail of its priority queue
-     * (idempotent if already queued by an early wake). Popping the head of
-     * the highest non-empty level then yields strict priority preemption and
-     * exact FIFO round-robin among equal-priority peers. */
+    /* If prev is a real runnable thread, place it at the tail of its priority
+     * queue (idempotent if already queued by an early wake). Popping the head
+     * of the highest non-empty level then yields strict priority preemption
+     * and exact FIFO round-robin among equal-priority peers in O(1). */
     if (sched_thread_is_runnable(prev_task, prev_thr) && !prev_thr->rq_queued)
         rq_enqueue_locked(rq, prev_thr);
 
@@ -418,14 +437,14 @@ struct thread *sched_pick_next_thread(struct task *prev_task,
     }
 
     spin_unlock_irqrestore(&rq->lock, flags);
-    return cand ? cand : prev_thr;
+    return cand ? cand : sched_idle_thread();
 }
 
 void sched_task_wake_ready(struct task *t)
 {
     uint32_t ti, n;
 
-    if (!t || __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == TASK_DEAD)
+    if (!sched_owner_is_runnable(t))
         return;
 
     n = __atomic_load_n(&t->num_threads, __ATOMIC_ACQUIRE);
@@ -436,6 +455,21 @@ void sched_task_wake_ready(struct task *t)
         if (__atomic_load_n(&t->threads[ti].state, __ATOMIC_ACQUIRE) == THREAD_READY)
             sched_enqueue_thread(&t->threads[ti]);
     }
+}
+
+void sched_task_wait_suspend_all(struct task *t)
+{
+    uint32_t ti, n;
+
+    if (!t)
+        return;
+
+    n = __atomic_load_n(&t->num_threads, __ATOMIC_ACQUIRE);
+    if (n > THREAD_MAX)
+        n = THREAD_MAX;
+
+    for (ti = 0; ti < n; ti++)
+        sched_dequeue_if_queued(&t->threads[ti]);
 }
 
 void sched_task_retire_all(struct task *t)
@@ -490,7 +524,6 @@ int thread_boost_sched_priority(uint32_t task_pid, uint32_t thread_id,
 {
     struct task *t;
     struct thread *thr;
-    uint32_t cpu;
     run_queue_t *rq;
     uint64_t flags;
     int boosted = 0;
@@ -503,15 +536,14 @@ int thread_boost_sched_priority(uint32_t task_pid, uint32_t thread_id,
         return 0;
 
     thr = &t->threads[thread_id];
-    cpu = __atomic_load_n(&thr->rq_cpu, __ATOMIC_ACQUIRE);
-    if (cpu >= MAX_CPUS)
-        cpu = 0;
-    rq = &g_run_queues[cpu];
+    rq = __atomic_load_n(&thr->rq_owner, __ATOMIC_ACQUIRE);
+    if (!rq)
+        rq = sched_rq_dispatch_target();
 
     spin_lock_irqsave(&rq->lock, &flags);
     if (new_sched_prio < thr->sched_prio) {
         uint32_t nt_compat = sched_prio_to_nt(new_sched_prio);
-        if (thr->rq_queued && thr->rq_cpu == cpu) {
+        if (thr->rq_queued && thr->rq_owner == rq) {
             rq_unlink_locked(rq, thr);
             thr->sched_prio = new_sched_prio;
             rq_enqueue_locked(rq, thr);
@@ -576,7 +608,8 @@ int rq_verify_invariants(run_queue_t *rq)
                     err = 5;
                     goto out;
                 }
-                if (!cur->rq_queued || cur->rq_prio != prio ||
+                if (!cur->rq_queued || cur->rq_owner != rq ||
+                    cur->rq_prio != prio || cur->sched_prio != prio ||
                     cur->rq_cpu != rq->cpu_id) {
                     err = 6;
                     goto out;

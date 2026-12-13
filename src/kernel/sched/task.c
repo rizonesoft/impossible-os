@@ -87,6 +87,30 @@ static spinlock_t tls_lock;
 static volatile uint32_t sched_enabled = 0;
 static volatile uint32_t sched_ticks = 0;    /* ticks since last switch */
 
+/* Dedicated always-runnable idle thread (priority 39). Dispatched whenever
+ * no real thread is runnable, so the scheduler never returns to a blocked or
+ * dead caller when the run queue empties. Never enqueued in run_queue_t. */
+static struct thread s_idle_thread;
+static uint8_t s_idle_stack[4096] __attribute__((aligned(16)));
+
+static void idle_thread_entry(void)
+{
+    for (;;)
+        __asm__ volatile ("sti; hlt");
+}
+
+struct thread *sched_idle_thread(void)
+{
+    return &s_idle_thread;
+}
+
+static inline struct thread *task_thread_slot(uint32_t pid, uint32_t tid)
+{
+    if (tid == SCHED_IDLE_TID)
+        return &s_idle_thread;
+    return &tasks[pid].threads[tid];
+}
+
 /* Forward declarations */
 static uint64_t yield_irq_handler(struct interrupt_frame *frame);
 uint64_t schedule_now(struct interrupt_frame *frame);
@@ -273,12 +297,8 @@ static void task_wrapper(void)
     /* Run RundownRoutine for any APCs still queued on the dead main thread. */
     apc_rundown_thread(&tasks[current_task].threads[0]);
     sched_task_retire_all(&tasks[current_task]);
-    /* A task whose entry returns normally dies HERE (not via task_exit), so it
-     * runs the same shared DEAD-transition teardown: syscall-filter count, OB
-     * process object, Job Object membership, and any leaked timer-resolution
-     * request. Omitting any of these leaked the resource for a task that simply
-     * returned. The memory needing the reap barrier frees later in task_cleanup. */
     task_death_teardown(&tasks[current_task]);
+    task_wake_waiting_parent(current_task);
     klog(LOG_DEBUG, "sched", "Task %u (\"%s\") exited",
            (uint64_t)tasks[current_task].pid,
            tasks[current_task].name ? tasks[current_task].name : "?");
@@ -519,9 +539,11 @@ boot_result_t task_init(void)
             tasks[i].threads[j].root_override = 0;
             tasks[i].threads[j].sched_prio = (uint8_t)SCHED_PRIO_IDLE;
             tasks[i].threads[j].sched_base_prio = (uint8_t)SCHED_PRIO_IDLE;
+            tasks[i].threads[j].suspended_while_blocked = 0;
             tasks[i].threads[j].rq_queued = 0;
             tasks[i].threads[j].rq_prio = 0;
             tasks[i].threads[j].rq_cpu = 0;
+            tasks[i].threads[j].rq_owner = (run_queue_t *)0;
             tasks[i].threads[j].rq_next = (struct thread *)0;
             tasks[i].threads[j].rq_prev = (struct thread *)0;
         }
@@ -548,15 +570,42 @@ boot_result_t task_init(void)
     tasks[0].threads[0].parent_task = 0;
     tasks[0].threads[0].join_tid = -1;
     tasks[0].threads[0].event_blocked_on = (struct event *)0;
-    tasks[0].threads[0].priority      = THREAD_PRIO_IDLE;
-    tasks[0].threads[0].base_priority = THREAD_PRIO_IDLE;
-    tasks[0].threads[0].sched_prio      = (uint8_t)SCHED_PRIO_IDLE;
-    tasks[0].threads[0].sched_base_prio = (uint8_t)SCHED_PRIO_IDLE;
+    tasks[0].threads[0].priority        = sched_prio_to_nt((uint8_t)SCHED_PRIO_KERNEL);
+    tasks[0].threads[0].base_priority   = tasks[0].threads[0].priority;
+    tasks[0].threads[0].sched_prio      = (uint8_t)SCHED_PRIO_KERNEL;
+    tasks[0].threads[0].sched_base_prio = (uint8_t)SCHED_PRIO_KERNEL;
+    tasks[0].threads[0].suspended_while_blocked = 0;
     tasks[0].threads[0].rq_queued = 0;
     tasks[0].threads[0].rq_prio   = 0;
     tasks[0].threads[0].rq_cpu    = 0;
+    tasks[0].threads[0].rq_owner  = (run_queue_t *)0;
     tasks[0].threads[0].rq_next   = (struct thread *)0;
     tasks[0].threads[0].rq_prev   = (struct thread *)0;
+
+    /* Initialize the dedicated always-runnable idle thread (priority 39). */
+    {
+        uint64_t *isp = (uint64_t *)(s_idle_stack + sizeof(s_idle_stack));
+        isp = (uint64_t *)((uint64_t)isp & ~0xFULL);
+        uint64_t idle_rsp_after = (uint64_t)isp;
+        isp -= 22;
+        memset(isp, 0, 22 * sizeof(uint64_t));
+        isp[17] = (uint64_t)idle_thread_entry;
+        isp[18] = GDT_KERNEL_CODE;
+        isp[19] = 0x202;
+        isp[20] = idle_rsp_after;
+        isp[21] = GDT_KERNEL_DATA;
+
+        memset(&s_idle_thread, 0, sizeof(s_idle_thread));
+        s_idle_thread.id              = SCHED_IDLE_TID;
+        s_idle_thread.state           = THREAD_READY;
+        s_idle_thread.rsp             = (uint64_t)isp;
+        s_idle_thread.parent_task     = 0;
+        s_idle_thread.join_tid        = -1;
+        s_idle_thread.sched_prio      = (uint8_t)SCHED_PRIO_IDLE;
+        s_idle_thread.sched_base_prio = (uint8_t)SCHED_PRIO_IDLE;
+        s_idle_thread.priority        = sched_prio_to_nt((uint8_t)SCHED_PRIO_IDLE);
+        s_idle_thread.base_priority   = s_idle_thread.priority;
+    }
     tasks[0].threads[0].teb = (void *)0;
     tasks[0].threads[0].kernel_gs_base = 0;
     /* APC state for the main thread (tasks[] is BSS-zero, so the apc_lock is a
@@ -943,19 +992,29 @@ static int task_create_internal(task_entry_t entry, const char *name,
 
     /* Thread 0 = main thread (uses task's kernel stack) */
     tasks[pid].threads[0].id = 0;
-    tasks[pid].threads[0].state = THREAD_READY;
+    /* Keep entryless processes (e.g. NtCreateProcess before exec) non-runnable
+     * until an executable entry point is installed. */
+    if (!entry) {
+        tasks[pid].threads[0].state = THREAD_BLOCKED;
+        tasks[pid].threads[0].suspend_count = 1;
+    } else {
+        tasks[pid].threads[0].state = THREAD_READY;
+        tasks[pid].threads[0].suspend_count = 0;
+    }
+    tasks[pid].threads[0].suspended_while_blocked = 0;
     tasks[pid].threads[0].stack_base = (uint8_t *)0;  /* shares task stack */
     tasks[pid].threads[0].stack_size = 0;
     tasks[pid].threads[0].parent_task = pid;
     tasks[pid].threads[0].join_tid = -1;
     tasks[pid].threads[0].event_blocked_on = (struct event *)0;
-    tasks[pid].threads[0].priority      = THREAD_PRIO_NORMAL;
-    tasks[pid].threads[0].base_priority = THREAD_PRIO_NORMAL;
+    tasks[pid].threads[0].priority        = sched_prio_to_nt((uint8_t)SCHED_PRIO_KERNEL);
+    tasks[pid].threads[0].base_priority   = tasks[pid].threads[0].priority;
     tasks[pid].threads[0].sched_prio      = (uint8_t)SCHED_PRIO_KERNEL;
     tasks[pid].threads[0].sched_base_prio = (uint8_t)SCHED_PRIO_KERNEL;
     tasks[pid].threads[0].rq_queued = 0;
     tasks[pid].threads[0].rq_prio   = 0;
     tasks[pid].threads[0].rq_cpu    = 0;
+    tasks[pid].threads[0].rq_owner  = (run_queue_t *)0;
     tasks[pid].threads[0].rq_next   = (struct thread *)0;
     tasks[pid].threads[0].rq_prev   = (struct thread *)0;
     tasks[pid].threads[0].previous_mode = 0;  /* KernelMode on slot reuse */
@@ -1061,8 +1120,9 @@ static int task_create_internal(task_entry_t entry, const char *name,
     ob_thread_create(&tasks[pid].threads[0], pid);
 
     /* Enqueue main thread on the O(1) priority run queue now that the slot is
-     * fully published (num_tasks++ and Ob registration complete). */
-    sched_enqueue_thread(&tasks[pid].threads[0]);
+     * fully published, unless created without an entry point or suspended. */
+    if (entry && tasks[pid].threads[0].state == THREAD_READY)
+        sched_enqueue_thread(&tasks[pid].threads[0]);
 
     klog(LOG_DEBUG, "sched", "Task %u (\"%s\") created (kernel)",
            (uint64_t)pid, name ? name : "?");
@@ -1074,6 +1134,54 @@ int task_create(task_entry_t entry, const char *name)
 {
     return task_create_internal(entry, name, 0,
                                 (const char *)0, (const uint8_t *)0);
+}
+
+int task_create_suspended(task_entry_t entry, const char *name)
+{
+    int pid;
+    uint64_t flags;
+
+    if (!entry)
+        return -1;
+    /* Create without enqueueing by passing NULL entry temporarily would skip
+     * the frame; instead disable preemption around create + immediate suspend
+     * before any tick can dispatch it. */
+    flags = local_irq_save();
+    pid = task_create_internal(entry, name, 0,
+                               (const char *)0, (const uint8_t *)0);
+    if (pid >= 0) {
+        struct thread *thr = &tasks[pid].threads[0];
+        thr->suspend_count = 1;
+        thr->suspended_while_blocked = 0;
+        __atomic_store_n(&thr->state, THREAD_BLOCKED, __ATOMIC_RELEASE);
+        sched_dequeue_if_queued(thr);
+    }
+    local_irq_restore(flags);
+    return pid;
+}
+
+void task_resume_initial(uint32_t pid)
+{
+    struct task *t = task_get_by_pid(pid);
+    struct thread *thr;
+    uint64_t af;
+    int need_enq = 0;
+
+    if (!t || t->state == TASK_DEAD)
+        return;
+    thr = &t->threads[0];
+    spin_lock_irqsave(&thr->apc_lock, &af);
+    if (thr->suspend_count > 0) {
+        thr->suspend_count--;
+        if (thr->suspend_count == 0 && thr->state == THREAD_BLOCKED &&
+            !thr->suspended_while_blocked) {
+            thr->state = THREAD_READY;
+            need_enq = 1;
+        }
+    }
+    spin_unlock_irqrestore(&thr->apc_lock, af);
+    if (need_enq)
+        sched_enqueue_thread(thr);
 }
 
 #ifdef KERNEL_TESTS
@@ -1123,24 +1231,29 @@ uint64_t schedule_now(struct interrupt_frame *frame)
 {
     uint32_t prev_task, prev_thread;
     uint32_t next_task, next_thread;
-
-    if (num_tasks <= 1 && tasks[0].num_threads <= 1)
-        return (uint64_t)frame;
+    struct thread *prev_thr, *next_thr;
 
     prev_task = current_task;
     prev_thread = current_thread;
-    {
-        struct thread *next_thr = sched_pick_next_thread(
-            &tasks[prev_task], &tasks[prev_task].threads[prev_thread]);
-        next_task = next_thr ? next_thr->parent_task : prev_task;
-        next_thread = next_thr ? next_thr->id : prev_thread;
-    }
+    prev_thr = task_thread_slot(prev_task, prev_thread);
+
+    if (num_tasks <= 1 && tasks[0].num_threads <= 1 &&
+        prev_thread != SCHED_IDLE_TID &&
+        (tasks[0].state == TASK_RUNNING || tasks[0].state == TASK_READY) &&
+        (prev_thr->state == THREAD_RUNNING || prev_thr->state == THREAD_READY))
+        return (uint64_t)frame;
+
+    next_thr = sched_pick_next_thread(&tasks[prev_task], prev_thr);
+    next_task = next_thr ? next_thr->parent_task : prev_task;
+    next_thread = next_thr ? next_thr->id : prev_thread;
 
     if (next_task == prev_task && next_thread == prev_thread) {
-        if (tasks[prev_task].state == TASK_READY)
-            tasks[prev_task].state = TASK_RUNNING;
-        if (tasks[prev_task].threads[prev_thread].state == THREAD_READY)
-            tasks[prev_task].threads[prev_thread].state = THREAD_RUNNING;
+        if (prev_thread != SCHED_IDLE_TID) {
+            if (tasks[prev_task].state == TASK_READY)
+                tasks[prev_task].state = TASK_RUNNING;
+        }
+        if (prev_thr->state == THREAD_READY)
+            prev_thr->state = THREAD_RUNNING;
         return (uint64_t)frame;
     }
 
@@ -1183,21 +1296,27 @@ uint64_t schedule_now(struct interrupt_frame *frame)
      * exact failure that survived 297 commits. The GS gate further down was
      * already atomic for the same reason; a plain read here left the more
      * damaging half of the same protocol unpaired. */
-    if (!__atomic_load_n(&tasks[prev_task].exec_pending, __ATOMIC_ACQUIRE)) {
-        /* Save to thread if multi-threaded, otherwise to task */
-        if (prev_thread > 0)
-            tasks[prev_task].threads[prev_thread].rsp = (uint64_t)frame;
-        else
-            tasks[prev_task].rsp = (uint64_t)frame;
+    if (prev_thread == SCHED_IDLE_TID) {
+        s_idle_thread.rsp = (uint64_t)frame;
+        s_idle_thread.state = THREAD_READY;
+    } else {
+        if (!__atomic_load_n(&tasks[prev_task].exec_pending, __ATOMIC_ACQUIRE)) {
+            /* Save to thread if multi-threaded, otherwise to task */
+            if (prev_thread > 0)
+                tasks[prev_task].threads[prev_thread].rsp = (uint64_t)frame;
+            else
+                tasks[prev_task].rsp = (uint64_t)frame;
+        }
+        if (tasks[prev_task].state == TASK_RUNNING)
+            tasks[prev_task].state = TASK_READY;
+        if (prev_thr->state == THREAD_RUNNING)
+            prev_thr->state = THREAD_READY;
     }
-    if (tasks[prev_task].state == TASK_RUNNING)
-        tasks[prev_task].state = TASK_READY;
-    if (tasks[prev_task].threads[prev_thread].state == THREAD_RUNNING)
-        tasks[prev_task].threads[prev_thread].state = THREAD_READY;
 
     /* Switch to next task/thread */
-    tasks[next_task].state = TASK_RUNNING;
-    tasks[next_task].threads[next_thread].state = THREAD_RUNNING;
+    if (next_thread != SCHED_IDLE_TID)
+        tasks[next_task].state = TASK_RUNNING;
+    next_thr->state = THREAD_RUNNING;
 
     /* exec_pending stuck detection: if set for too long, frame was never consumed.
      * Read ONCE and reused for the adoption evidence below: a non-zero value
@@ -1258,7 +1377,7 @@ uint64_t schedule_now(struct interrupt_frame *frame)
      * kernel stack.  Per-thread, not per-task, so each thread in a
      * multi-threaded process gets its own ring-0 entry stack. */
     {
-        uint64_t next_krsp = tasks[next_task].threads[next_thread].kernel_rsp;
+        uint64_t next_krsp = next_thr->kernel_rsp;
         if (next_krsp) {
             tss_set_kernel_stack(next_krsp);
             smp_this_cpu()->syscall_rsp0 = next_krsp;
@@ -1315,22 +1434,15 @@ uint64_t schedule_now(struct interrupt_frame *frame)
          * must be fixed on BOTH sides. Both switch paths use this order and
          * are kept textually identical for that reason. */
         void *next_thread_teb = __atomic_load_n(
-            &tasks[next_task].threads[next_thread].teb, __ATOMIC_ACQUIRE);
-        void *next_task_teb = __atomic_load_n(
-            &tasks[next_task].teb, __ATOMIC_ACQUIRE);
-        uint64_t new_gs = tasks[next_task].threads[next_thread].kernel_gs_base;
-        /* Atomic-load exec_pending: Impossible OS's scheduler today is
-         * single-CPU (global `current_task` cursor, no per-CPU run
-         * queues), so a cross-CPU race is not reachable at this point.
-         * The __atomic_load here is belt-and-suspenders for the future
-         * SMP scheduler redesign -- when per-CPU run queues land, the
-         * exec_pending flag handoff between CPU-A (switching away from
-         * prev) and CPU-B (switching in to prev, clearing the flag)
-         * needs acquire-semantics visibility so the save-gate cannot
-         * clobber the TEB-primed thread slot. */
-        if (!__atomic_load_n(&tasks[prev_task].exec_pending,
+            &next_thr->teb, __ATOMIC_ACQUIRE);
+        void *next_task_teb = (next_thread == SCHED_IDLE_TID)
+            ? (void *)0
+            : __atomic_load_n(&tasks[next_task].teb, __ATOMIC_ACQUIRE);
+        uint64_t new_gs = next_thr->kernel_gs_base;
+        if (prev_thread != SCHED_IDLE_TID &&
+            !__atomic_load_n(&tasks[prev_task].exec_pending,
                              __ATOMIC_ACQUIRE)) {
-            tasks[prev_task].threads[prev_thread].kernel_gs_base =
+            prev_thr->kernel_gs_base =
                 msr_read(MSR_IA32_KERNEL_GS_BASE);
         }
         /* NULL guard: kernel threads have kernel_gs_base == 0; writing 0
@@ -1385,7 +1497,9 @@ uint64_t schedule_now(struct interrupt_frame *frame)
         }
     }
 
-    /* Return the correct RSP: thread stack if secondary thread, task stack otherwise */
+    /* Return the correct RSP: idle stack, secondary thread stack, or task stack */
+    if (next_thread == SCHED_IDLE_TID)
+        return s_idle_thread.rsp;
     if (next_thread > 0)
         return tasks[next_task].threads[next_thread].rsp;
     return tasks[next_task].rsp;
@@ -1408,6 +1522,7 @@ uint64_t schedule(struct interrupt_frame *frame)
 {
     uint32_t prev_task, prev_thread;
     uint32_t next_task, next_thread;
+    struct thread *prev_thr, *next_thr;
 
     /* Statistical tick accounting (process accounting): charge one tick quantum
      * to the running task's user_time_ns (interrupted in ring 3) or
@@ -1444,54 +1559,61 @@ uint64_t schedule(struct interrupt_frame *frame)
      * kernel threads must still preempt, otherwise any CPU-bound thread
      * in the sole task can monopolize the CPU even when kthread_create
      * added READY siblings. */
-    if (!sched_enabled ||
-        (num_tasks <= 1 && tasks[0].num_threads <= 1))
+    if (!sched_enabled)
+        return (uint64_t)frame;
+
+    prev_task = current_task;
+    prev_thread = current_thread;
+    prev_thr = task_thread_slot(prev_task, prev_thread);
+
+    if (num_tasks <= 1 && tasks[0].num_threads <= 1 &&
+        prev_thread != SCHED_IDLE_TID &&
+        (tasks[0].state == TASK_RUNNING || tasks[0].state == TASK_READY) &&
+        (prev_thr->state == THREAD_RUNNING || prev_thr->state == THREAD_READY))
         return (uint64_t)frame;
 
     sched_ticks++;
 
-    if (sched_ticks < SCHED_QUANTUM)
+    /* When running the idle thread, check immediately on every tick so a
+     * newly woken thread never waits for a full quantum. */
+    if (prev_thread != SCHED_IDLE_TID && sched_ticks < SCHED_QUANTUM)
         return (uint64_t)frame;
 
     /* Time quantum expired -- switch */
     sched_ticks = 0;
-    prev_task = current_task;
-    prev_thread = current_thread;
-    {
-        struct thread *next_thr = sched_pick_next_thread(
-            &tasks[prev_task], &tasks[prev_task].threads[prev_thread]);
-        next_task = next_thr ? next_thr->parent_task : prev_task;
-        next_thread = next_thr ? next_thr->id : prev_thread;
-    }
+    next_thr = sched_pick_next_thread(&tasks[prev_task], prev_thr);
+    next_task = next_thr ? next_thr->parent_task : prev_task;
+    next_thread = next_thr ? next_thr->id : prev_thread;
 
     if (next_task == prev_task && next_thread == prev_thread) {
-        if (tasks[prev_task].state == TASK_READY)
+        if (prev_thread != SCHED_IDLE_TID && tasks[prev_task].state == TASK_READY)
             tasks[prev_task].state = TASK_RUNNING;
-        if (tasks[prev_task].threads[prev_thread].state == THREAD_READY)
-            tasks[prev_task].threads[prev_thread].state = THREAD_RUNNING;
+        if (prev_thr->state == THREAD_READY)
+            prev_thr->state = THREAD_RUNNING;
         return (uint64_t)frame;
     }
 
     /* Involuntary switch (process accounting): prev_task is being preempted by
      * the periodic tick, not yielding -- the reason is the entry path itself
      * (schedule() = tick ISR, schedule_now() = cooperative yield). */
-    __atomic_fetch_add(&tasks[prev_task].invol_ctxsw, 1ull, __ATOMIC_RELAXED);
+    if (prev_thread != SCHED_IDLE_TID)
+        __atomic_fetch_add(&tasks[prev_task].invol_ctxsw, 1ull, __ATOMIC_RELAXED);
 
-    /* Save current task/thread's interrupt frame pointer
-     * (skip if exec_pending -- don't overwrite the exec'd frame).
-     * ACQUIRE for the same reason as the schedule_now() twin above: this gate
-     * guards tasks[prev_task].rsp, and a stale zero here republishes the
-     * pre-exec frame over the exec frame. */
-    if (!__atomic_load_n(&tasks[prev_task].exec_pending, __ATOMIC_ACQUIRE)) {
-        if (prev_thread > 0)
-            tasks[prev_task].threads[prev_thread].rsp = (uint64_t)frame;
-        else
-            tasks[prev_task].rsp = (uint64_t)frame;
+    if (prev_thread == SCHED_IDLE_TID) {
+        s_idle_thread.rsp = (uint64_t)frame;
+        s_idle_thread.state = THREAD_READY;
+    } else {
+        if (!__atomic_load_n(&tasks[prev_task].exec_pending, __ATOMIC_ACQUIRE)) {
+            if (prev_thread > 0)
+                tasks[prev_task].threads[prev_thread].rsp = (uint64_t)frame;
+            else
+                tasks[prev_task].rsp = (uint64_t)frame;
+        }
+        if (tasks[prev_task].state == TASK_RUNNING)
+            tasks[prev_task].state = TASK_READY;
+        if (prev_thr->state == THREAD_RUNNING)
+            prev_thr->state = THREAD_READY;
     }
-    if (tasks[prev_task].state == TASK_RUNNING)
-        tasks[prev_task].state = TASK_READY;
-    if (tasks[prev_task].threads[prev_thread].state == THREAD_RUNNING)
-        tasks[prev_task].threads[prev_thread].state = THREAD_READY;
 
     /* --- Lazy FPU: save prev, restore/defer next ---
      * Use XSAVE/XRSTOR when available (AVX/AVX-512 state), fall back
@@ -1540,8 +1662,9 @@ uint64_t schedule(struct interrupt_frame *frame)
     }
 
     /* Switch to next task/thread */
-    tasks[next_task].state = TASK_RUNNING;
-    tasks[next_task].threads[next_thread].state = THREAD_RUNNING;
+    if (next_thread != SCHED_IDLE_TID)
+        tasks[next_task].state = TASK_RUNNING;
+    next_thr->state = THREAD_RUNNING;
 
     /* exec_pending stuck detection + adoption evidence (same as yield path) */
     {
@@ -1591,7 +1714,7 @@ uint64_t schedule(struct interrupt_frame *frame)
      * kernel stack.  Per-thread, not per-task, so each thread in a
      * multi-threaded process gets its own ring-0 entry stack. */
     {
-        uint64_t next_krsp = tasks[next_task].threads[next_thread].kernel_rsp;
+        uint64_t next_krsp = next_thr->kernel_rsp;
         if (next_krsp) {
             tss_set_kernel_stack(next_krsp);
             smp_this_cpu()->syscall_rsp0 = next_krsp;
@@ -1627,22 +1750,15 @@ uint64_t schedule(struct interrupt_frame *frame)
          * must be fixed on BOTH sides. Both switch paths use this order and
          * are kept textually identical for that reason. */
         void *next_thread_teb = __atomic_load_n(
-            &tasks[next_task].threads[next_thread].teb, __ATOMIC_ACQUIRE);
-        void *next_task_teb = __atomic_load_n(
-            &tasks[next_task].teb, __ATOMIC_ACQUIRE);
-        uint64_t new_gs = tasks[next_task].threads[next_thread].kernel_gs_base;
-        /* Atomic-load exec_pending: Impossible OS's scheduler today is
-         * single-CPU (global `current_task` cursor, no per-CPU run
-         * queues), so a cross-CPU race is not reachable at this point.
-         * The __atomic_load here is belt-and-suspenders for the future
-         * SMP scheduler redesign -- when per-CPU run queues land, the
-         * exec_pending flag handoff between CPU-A (switching away from
-         * prev) and CPU-B (switching in to prev, clearing the flag)
-         * needs acquire-semantics visibility so the save-gate cannot
-         * clobber the TEB-primed thread slot. */
-        if (!__atomic_load_n(&tasks[prev_task].exec_pending,
+            &next_thr->teb, __ATOMIC_ACQUIRE);
+        void *next_task_teb = (next_thread == SCHED_IDLE_TID)
+            ? (void *)0
+            : __atomic_load_n(&tasks[next_task].teb, __ATOMIC_ACQUIRE);
+        uint64_t new_gs = next_thr->kernel_gs_base;
+        if (prev_thread != SCHED_IDLE_TID &&
+            !__atomic_load_n(&tasks[prev_task].exec_pending,
                              __ATOMIC_ACQUIRE)) {
-            tasks[prev_task].threads[prev_thread].kernel_gs_base =
+            prev_thr->kernel_gs_base =
                 msr_read(MSR_IA32_KERNEL_GS_BASE);
         }
         if (new_gs) {
@@ -1671,6 +1787,8 @@ uint64_t schedule(struct interrupt_frame *frame)
     }
 
     /* Return the correct RSP */
+    if (next_thread == SCHED_IDLE_TID)
+        return s_idle_thread.rsp;
     if (next_thread > 0)
         return tasks[next_task].threads[next_thread].rsp;
     return tasks[next_task].rsp;
@@ -2592,24 +2710,21 @@ static int task_fork_held(struct interrupt_frame *frame, const struct vm_space *
     tasks[child_pid].threads[0].parent_task = child_pid;
     tasks[child_pid].threads[0].join_tid = -1;
     tasks[child_pid].threads[0].event_blocked_on = (struct event *)0;
-    tasks[child_pid].threads[0].priority = THREAD_PRIO_NORMAL;
-    /* base_priority MUST be set alongside priority: it is the value
-     * thread_restore_priority() reverts to after any mutex priority-inheritance
-     * boost. A forked child left with base_priority=0 (zero-init slot) gets its
-     * priority silently reset to 0 -- and thus starved -- by the first
-     * mutex_unlock it performs (e.g. task_set_argv on the exec path). Mirror the
-     * task_create_* init. */
-    tasks[child_pid].threads[0].base_priority = THREAD_PRIO_NORMAL;
     {
         uint8_t child_sp = (tasks[parent_pid_val].cr3 != 0 ||
                             tasks[parent_pid_val].user_stack_base != (uint8_t *)0)
                                ? (uint8_t)SCHED_PRIO_USER
                                : (uint8_t)SCHED_PRIO_KERNEL;
+        uint32_t child_nt = sched_prio_to_nt(child_sp);
+        tasks[child_pid].threads[0].priority        = child_nt;
+        tasks[child_pid].threads[0].base_priority   = child_nt;
         tasks[child_pid].threads[0].sched_prio      = child_sp;
         tasks[child_pid].threads[0].sched_base_prio = child_sp;
+        tasks[child_pid].threads[0].suspended_while_blocked = 0;
         tasks[child_pid].threads[0].rq_queued = 0;
         tasks[child_pid].threads[0].rq_prio   = 0;
         tasks[child_pid].threads[0].rq_cpu    = 0;
+        tasks[child_pid].threads[0].rq_owner  = (run_queue_t *)0;
         tasks[child_pid].threads[0].rq_next   = (struct thread *)0;
         tasks[child_pid].threads[0].rq_prev   = (struct thread *)0;
     }
@@ -3974,6 +4089,9 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
         tasks[pid].kernel_rsp = (uint64_t)(new_kstack + TASK_STACK_SIZE);
         tasks[pid].threads[0].kernel_rsp = tasks[pid].kernel_rsp;
         if (tasks[pid].threads[0].sched_base_prio == (uint8_t)SCHED_PRIO_KERNEL) {
+            uint32_t user_nt = sched_prio_to_nt((uint8_t)SCHED_PRIO_USER);
+            tasks[pid].threads[0].priority        = user_nt;
+            tasks[pid].threads[0].base_priority   = user_nt;
             tasks[pid].threads[0].sched_base_prio = (uint8_t)SCHED_PRIO_USER;
             rq_requeue_priority(&tasks[pid].threads[0], (uint8_t)SCHED_PRIO_USER);
         }
@@ -4198,6 +4316,21 @@ void task_utest_cap_note_task_death(struct task *t)
  * immediately if the target is already dead, so concurrent kill paths and a
  * racing self-exit never double-teardown. Mirrors task_exit's TASK_DEAD-side
  * teardown for a process that will NEVER run its own task_exit. */
+void task_wake_waiting_parent(uint32_t pid)
+{
+    uint32_t i;
+
+    for (i = 0; i < num_tasks; i++) {
+        if (tasks[i].state == TASK_WAITING &&
+            tasks[i].wait_pid == (int32_t)pid) {
+            tasks[i].state = TASK_READY;
+            tasks[i].wait_pid = -1;
+            sched_task_wake_ready(&tasks[i]);
+            break;
+        }
+    }
+}
+
 void task_terminate_remote(struct task *t, int32_t exit_code)
 {
     if (!t || t->state == TASK_DEAD)
@@ -4210,12 +4343,12 @@ void task_terminate_remote(struct task *t, int32_t exit_code)
     sched_task_retire_all(t);
     t->exit_status = exit_code;
     task_death_teardown(t);
+    task_wake_waiting_parent(t->pid);
 }
 
 static void task_exit_impl(int32_t status, int log_exit)
 {
     uint32_t pid = current_task;
-    uint32_t i;
 
 #ifdef KERNEL_TESTS
     /* Capture evidence first, while no death has been published yet: every
@@ -4267,15 +4400,7 @@ static void task_exit_impl(int32_t status, int log_exit)
     }
 
     /* Wake parent if it's waiting on us */
-    for (i = 0; i < num_tasks; i++) {
-        if (tasks[i].state == TASK_WAITING &&
-            tasks[i].wait_pid == (int32_t)pid) {
-            tasks[i].state = TASK_READY;
-            tasks[i].wait_pid = -1;
-            sched_task_wake_ready(&tasks[i]);
-            break;
-        }
-    }
+    task_wake_waiting_parent(pid);
 
     /* Force IRQL back to PASSIVE_LEVEL before abandoning context.
      *
@@ -4346,9 +4471,11 @@ int32_t task_waitpid(uint32_t child_pid)
         return status;
     }
 
-    /* Block until child exits */
+    /* Block until child exits; unlink any queued siblings immediately so
+     * dispatch stays strictly O(1) without scanning waiting-task threads. */
     tasks[current_task].state = TASK_WAITING;
     tasks[current_task].wait_pid = (int32_t)child_pid;
+    sched_task_wait_suspend_all(&tasks[current_task]);
 
     /* Yield away -- scheduler will skip us since we're TASK_WAITING */
     yield();
@@ -4855,6 +4982,7 @@ void tls_set_value(uint32_t pid, uint32_t index, uint64_t value)
 static void thread_publish(struct thread *thr, int suspended)
 {
     thr->suspend_count = suspended ? 1u : 0u;
+    thr->suspended_while_blocked = 0;
     thr->state = suspended ? THREAD_BLOCKED : THREAD_READY;
 }
 
@@ -4947,13 +5075,15 @@ static int kthread_build(thread_entry_t entry, void *arg, uint32_t stack_size, i
     t->threads[tid].exit_status = 0;
     t->threads[tid].join_tid = -1;
     t->threads[tid].event_blocked_on = (struct event *)0;
-    t->threads[tid].priority      = THREAD_PRIO_NORMAL;
-    t->threads[tid].base_priority = THREAD_PRIO_NORMAL;
+    t->threads[tid].priority        = sched_prio_to_nt((uint8_t)SCHED_PRIO_KERNEL);
+    t->threads[tid].base_priority   = t->threads[tid].priority;
     t->threads[tid].sched_prio      = (uint8_t)SCHED_PRIO_KERNEL;
     t->threads[tid].sched_base_prio = (uint8_t)SCHED_PRIO_KERNEL;
+    t->threads[tid].suspended_while_blocked = 0;
     t->threads[tid].rq_queued = 0;
     t->threads[tid].rq_prio   = 0;
     t->threads[tid].rq_cpu    = 0;
+    t->threads[tid].rq_owner  = (run_queue_t *)0;
     t->threads[tid].rq_next   = (struct thread *)0;
     t->threads[tid].rq_prev   = (struct thread *)0;
     t->threads[tid].previous_mode = 0;  /* KernelMode: reused slot must not inherit a stale NT probe-gating flag */
@@ -5195,13 +5325,15 @@ static int uthread_build(thread_entry_t entry, void *arg, uint32_t user_stack_si
     t->threads[tid].exit_status = 0;
     t->threads[tid].join_tid = -1;
     t->threads[tid].event_blocked_on = (struct event *)0;
-    t->threads[tid].priority      = THREAD_PRIO_NORMAL;
-    t->threads[tid].base_priority = THREAD_PRIO_NORMAL;
+    t->threads[tid].priority        = sched_prio_to_nt((uint8_t)SCHED_PRIO_USER);
+    t->threads[tid].base_priority   = t->threads[tid].priority;
     t->threads[tid].sched_prio      = (uint8_t)SCHED_PRIO_USER;
     t->threads[tid].sched_base_prio = (uint8_t)SCHED_PRIO_USER;
+    t->threads[tid].suspended_while_blocked = 0;
     t->threads[tid].rq_queued = 0;
     t->threads[tid].rq_prio   = 0;
     t->threads[tid].rq_cpu    = 0;
+    t->threads[tid].rq_owner  = (run_queue_t *)0;
     t->threads[tid].rq_next   = (struct thread *)0;
     t->threads[tid].rq_prev   = (struct thread *)0;
     t->threads[tid].previous_mode = 0;  /* KernelMode: reused slot must not inherit a stale NT probe-gating flag */
@@ -5284,11 +5416,25 @@ int thread_create(thread_entry_t entry, void *arg, uint32_t stack_size)
     return thread_create_state(entry, arg, stack_size, 0);
 }
 
+void thread_wake_joiners(struct task *t, uint32_t tid)
+{
+    uint32_t j;
+
+    if (!t)
+        return;
+    for (j = 0; j < t->num_threads && j < THREAD_MAX; j++) {
+        if (t->threads[j].state == THREAD_BLOCKED &&
+            t->threads[j].join_tid == (int32_t)tid) {
+            t->threads[j].join_tid = -1;
+            task_wake_thread(t, j);
+        }
+    }
+}
+
 void thread_exit(int32_t status)
 {
     struct task *t = &tasks[current_task];
     struct thread *thr = &t->threads[current_thread];
-    uint32_t j;
 
     /* Store exit_status BEFORE publishing DEAD so a reader that observes DEAD
      * also observes the final status (a joiner reads status after seeing DEAD). */
@@ -5322,23 +5468,8 @@ void thread_exit(int32_t status)
            t->name ? t->name : "?",
            (uint64_t)(uint32_t)status);
 
-    /* Wake any thread in the same task blocked on thread_join(our tid).
-     * Through the canonical wait-grant seam: a completed join IS a wait being
-     * satisfied, so it belongs in wakeup_count like every other grant. Counting
-     * it anywhere else, or not at all, would make the metric depend on WHICH
-     * primitive a thread happened to block on. */
-    for (j = 0; j < t->num_threads; j++) {
-        if (t->threads[j].state == THREAD_BLOCKED &&
-            t->threads[j].join_tid == (int32_t)thr->id) {
-            /* CLEAR join_tid BEFORE releasing the joiner. The wake makes it
-             * schedulable immediately, so clearing afterwards let it run with
-             * its old join_tid still set -- and if this exiting thread were
-             * preempted before the clear, that stale tid could later match an
-             * unrelated thread reusing the id and steal its wake. */
-            t->threads[j].join_tid = -1;
-            task_wake_thread(t, j);
-        }
-    }
+    /* Wake any thread in the same task blocked on thread_join(our tid). */
+    thread_wake_joiners(t, thr->id);
 
     /* If this was the main thread (tid 0), the entire task dies */
     if (current_thread == 0) {
@@ -5524,7 +5655,11 @@ void thread_yield(void)
  * firmware call, else its task's, else the kernel's. */
 static uintptr_t sched_thread_root(uint32_t t, uint32_t th)
 {
-    uintptr_t root = (uintptr_t)__atomic_load_n(&tasks[t].threads[th].root_override, __ATOMIC_RELAXED);
+    uintptr_t root;
+
+    if (th == SCHED_IDLE_TID)
+        return vmm_get_kernel_cr3();
+    root = (uintptr_t)__atomic_load_n(&tasks[t].threads[th].root_override, __ATOMIC_RELAXED);
 
     if (!root)
         root = tasks[t].cr3;
@@ -5541,6 +5676,8 @@ void sched_set_root_override(uint64_t root)
 
 struct thread *thread_current(void)
 {
+    if (current_thread == SCHED_IDLE_TID)
+        return &s_idle_thread;
     if (current_task >= num_tasks)
         return (struct thread *)0;
     if (current_thread >= tasks[current_task].num_threads)

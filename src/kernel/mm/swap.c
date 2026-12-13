@@ -87,8 +87,8 @@ static void swap_finish_io_locked(swap_slot_meta_t *m, uint32_t slot, int force_
     }
     if (was_boosted) {
         struct thread *thr = thread_current();
-        if (thr && thr->priority > thr->base_priority)
-            thr->priority = thr->base_priority;
+        if (thr)
+            thread_restore_priority(thr->parent_task, thr->id);
     }
 }
 
@@ -477,9 +477,8 @@ retry_claim:
                         break; /* interrupted swap-in: durable slot can be claimed */
                     } else {
                         struct thread *my_thr = thread_current();
-                        struct thread *o_thr = &ot->threads[otid];
-                        if (my_thr && o_thr->priority < my_thr->priority) {
-                            o_thr->priority = my_thr->priority;
+                        if (my_thr &&
+                            thread_boost_sched_priority(ot->pid, otid, my_thr->sched_prio)) {
                             m->in_io[swap_id] |= SWAP_IO_BOOSTED;
                         }
                     }

@@ -124,8 +124,10 @@ static void signal_default_action(struct task *t, int sig)
      * Job Object membership, and any leaked timer-resolution request. Guarded on
      * the DEAD transition so the non-fatal branches (SIGCHLD) are unaffected;
      * each sub-call is idempotent. */
-    if (t->state == TASK_DEAD)
+    if (t->state == TASK_DEAD) {
         task_death_teardown(t);
+        task_wake_waiting_parent(t->pid);
+    }
 }
 
 void signal_check(void)

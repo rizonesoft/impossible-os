@@ -255,15 +255,19 @@ static void kworker_main(void)
 
         /* Block until the next deadline via KTIMER + DPC + event_wait so the
          * idle kernel worker leaves the run queue instead of spin-yielding at
-         * kernel priority and starving user threads. kworker_register() also
-         * signals s_kworker_wake_ev if a new earlier deadline is added. */
+         * kernel priority and starving user threads. Arm ticks using the
+         * minimum timer frequency floor (64 Hz) rather than the instantaneous
+         * LAPIC rate so a KeSetTimerResolution drop from 2000 Hz to 64 Hz
+         * while asleep can never stretch the wait beyond sleep_ms_val. */
         now = uptime_ns();
         sleep_ms_val = (next > now) ? (uint32_t)((next - now) / NS_PER_MS) : 0;
         if (sleep_ms_val > KWORKER_MAX_SLEEP_MS)
             sleep_ms_val = KWORKER_MAX_SLEEP_MS;
         if (sleep_ms_val > 0) {
+            enum { KWORKER_MIN_HZ = 64u };
             uint32_t hz = system_get_freq();
-            uint64_t ticks = hz ? (((uint64_t)sleep_ms_val * hz + 999ULL) / 1000ULL) : 1ULL;
+            uint32_t eff_hz = (hz > 0 && hz < KWORKER_MIN_HZ) ? hz : KWORKER_MIN_HZ;
+            uint64_t ticks = ((uint64_t)sleep_ms_val * (uint64_t)eff_hz + 999ULL) / 1000ULL;
             if (ticks == 0)
                 ticks = 1;
             KeSetTimer(&s_kworker_timer, system_get_ticks() + ticks, &s_kworker_dpc);

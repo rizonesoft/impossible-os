@@ -433,8 +433,10 @@ static NTSTATUS NtTerminateThread_handler(uint64_t a1, uint64_t a2)
 #endif
     sched_thread_retire(thr);
     thr->exit_status = (int32_t)exit_code;
-    if (owner)
+    if (owner) {
         ob_thread_mark_dead(owner->pid, thr->id);
+        thread_wake_joiners(owner, thr->id);
+    }
     thread_change_end();
     return STATUS_SUCCESS;
 }
@@ -465,9 +467,14 @@ static NTSTATUS NtSuspendThread_handler(uint64_t a1, uint64_t a2)
         was = thr->suspend_count;
         if (was < 127) {
             thr->suspend_count = was + 1;
-            if (thr->state == THREAD_READY || thr->state == THREAD_RUNNING) {
-                thr->state = THREAD_BLOCKED;
-                need_remove = 1;
+            if (was == 0) {
+                if (thr->state == THREAD_BLOCKED) {
+                    thr->suspended_while_blocked = 1;
+                } else if (thr->state == THREAD_READY || thr->state == THREAD_RUNNING) {
+                    thr->suspended_while_blocked = 0;
+                    thr->state = THREAD_BLOCKED;
+                    need_remove = 1;
+                }
             }
         }
         spin_unlock_irqrestore(&thr->apc_lock, flags);
@@ -504,7 +511,8 @@ static NTSTATUS NtResumeThread_handler(uint64_t a1, uint64_t a2)
         was = thr->suspend_count;
         if (was != 0) {
             thr->suspend_count = was - 1;
-            if (was == 1 && thr->state == THREAD_BLOCKED) {
+            if (was == 1 && thr->state == THREAD_BLOCKED &&
+                !thr->suspended_while_blocked) {
                 thr->state = THREAD_READY;
                 need_enqueue = 1;
             }
@@ -563,6 +571,13 @@ static NTSTATUS NtQueryInformationThread_handler(uint64_t a1, uint64_t a2, uint6
                 ? thr->priority : thr->base_priority;
         return nt_put_u32(ret_length, sizeof(uint32_t));
     }
+    case ThreadSchedPriority: {
+        uint32_t *prio = (uint32_t *)buffer;
+        if (length < sizeof(uint32_t))
+            return STATUS_BUFFER_TOO_SMALL;
+        *prio = (uint32_t)thr->sched_prio;
+        return nt_put_u32(ret_length, sizeof(uint32_t));
+    }
     default:
         return STATUS_INVALID_INFO_CLASS;
     }
@@ -597,6 +612,19 @@ static NTSTATUS NtSetInformationThread_handler(uint64_t a1, uint64_t a2, uint64_
         if (owner)
             thread_set_priority(owner->pid, thr->id, prio);
         return STATUS_SUCCESS;
+    }
+    case ThreadSchedPriority: {
+        uint32_t prio;
+        if (length < sizeof(uint32_t))
+            return STATUS_BUFFER_TOO_SMALL;
+        prio = *(uint32_t *)buffer;
+        if (prio >= SCHED_PRIO_LEVELS)
+            return STATUS_INVALID_PARAMETER;
+        if (!owner)
+            return STATUS_INVALID_PARAMETER;
+        return (sched_set_thread_priority(owner->pid, thr->id, prio) == 0)
+                   ? STATUS_SUCCESS
+                   : STATUS_INVALID_PARAMETER;
     }
     case ThreadAffinityMask: {
         /* Store but don't enforce yet (SMP affinity is future work) */

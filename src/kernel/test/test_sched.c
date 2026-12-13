@@ -18,6 +18,7 @@
 #include "libc/string.h"          /* memset -- zero a local frame fixture */
 #include "kernel/nt/filetime.h"   /* NS_PER_FILETIME_TICK, FILETIME_* (accounting math) */
 #include "kernel/nt/nt_types.h"
+#include "kernel/nt/nt_process.h"
 #include "kernel/nt/zw.h"
 #include "kernel/time/wall_clock.h" /* wall_clock_time_sourced (CreateTime stamp test) */
 #include "kernel/sched/irql.h"
@@ -497,7 +498,7 @@ static void test_sched_one_thread_maker(void)
         TEST_ASSERT(worker > 0, "a maker starts");
         for (i = 0; i < 1000 && s_changer_step == 0; i++)
             yield();
-        thread_set_priority(t->pid, self, THREAD_PRIO_HIGH);
+        thread_set_priority(t->pid, self, THREAD_PRIO_REALTIME);
         if (end)
             made = ssdt_dispatch(SSDT_NtTerminateThread, (uint64_t)worker, 0, 0, 0, 0, 0) == STATUS_SUCCESS;
         else
@@ -2779,8 +2780,8 @@ static void test_sched_prio_validation_and_mapping(void)
     uint8_t sp;
 
     for (nt = 0; nt < THREAD_PRIO_REALTIME; nt++) {
-        TEST_ASSERT(sched_prio_from_nt(nt) >= sched_prio_from_nt(nt + 1),
-                    "NT-to-sched mapping is monotonically non-increasing");
+        TEST_ASSERT(sched_prio_from_nt(nt) > sched_prio_from_nt(nt + 1),
+                    "NT-to-sched mapping is strictly decreasing across all 32 levels");
     }
     for (sp = 0; sp + 1 < SCHED_PRIO_LEVELS; sp++) {
         TEST_ASSERT(sched_prio_to_nt(sp) >= sched_prio_to_nt(sp + 1),
@@ -2789,8 +2790,15 @@ static void test_sched_prio_validation_and_mapping(void)
 
     TEST_ASSERT_EQ(sched_prio_from_nt(THREAD_PRIO_REALTIME), (uint8_t)SCHED_PRIO_HIGHEST,
                    "NT REALTIME maps to sched 0");
-    TEST_ASSERT(sched_prio_from_nt(THREAD_PRIO_HIGH) < SCHED_PRIO_KERNEL,
-                "NT HIGH preempts default kernel priority 5");
+    TEST_ASSERT_EQ(sched_prio_from_nt(sched_prio_to_nt((uint8_t)SCHED_PRIO_KERNEL)),
+                   (uint8_t)SCHED_PRIO_KERNEL,
+                   "kernel default round-trips through NT mirror");
+    TEST_ASSERT_EQ(sched_prio_from_nt(sched_prio_to_nt((uint8_t)SCHED_PRIO_USER)),
+                   (uint8_t)SCHED_PRIO_USER,
+                   "user default round-trips through NT mirror");
+    TEST_ASSERT_EQ(sched_prio_from_nt(sched_prio_to_nt((uint8_t)SCHED_PRIO_IDLE)),
+                   (uint8_t)SCHED_PRIO_IDLE,
+                   "idle default round-trips through NT mirror");
     TEST_ASSERT_EQ(sched_prio_from_nt(THREAD_PRIO_NORMAL), (uint8_t)SCHED_PRIO_USER,
                    "NT NORMAL maps to user default 20");
     TEST_ASSERT_EQ(sched_prio_from_nt(THREAD_PRIO_IDLE), (uint8_t)SCHED_PRIO_IDLE,
@@ -2802,6 +2810,36 @@ static void test_sched_prio_validation_and_mapping(void)
                    "sched_set_thread_priority rejects UINT32_MAX");
     TEST_ASSERT_EQ(sched_set_thread_priority(TASK_MAX + 5u, 0, 10u), -1,
                    "sched_set_thread_priority rejects invalid PID");
+
+    /* Standalone queue isolation: reprioritizing on an isolated queue must
+     * update only that queue and never disturb the live CPU 0 run queue. */
+    {
+        run_queue_t iso;
+        struct thread t_iso;
+        uint32_t live_before = sched_rq_dispatch_target()->count;
+
+        rq_init(&iso, 0);
+        memset(&t_iso, 0, sizeof(t_iso));
+        t_iso.state = THREAD_READY;
+        t_iso.sched_prio = 25;
+        TEST_ASSERT_EQ(rq_enqueue(&iso, &t_iso), 1, "enqueue on standalone rq");
+        TEST_ASSERT_EQ(rq_requeue_priority(&t_iso, 4), 0, "requeue on standalone rq");
+        TEST_ASSERT_EQ(t_iso.rq_owner, &iso, "standalone rq_owner preserved");
+        TEST_ASSERT_EQ(t_iso.rq_prio, 4u, "standalone rq_prio moved to 4");
+        TEST_ASSERT_EQ(iso.bitmap, (1ULL << 4), "standalone bitmap updated to bit 4");
+        TEST_ASSERT_EQ(rq_verify_invariants(&iso), 0, "standalone rq invariants hold");
+        TEST_ASSERT_EQ(sched_rq_dispatch_target()->count, live_before,
+                       "live dispatch rq untouched by standalone reprioritization");
+        TEST_ASSERT(rq_dequeue(&iso) == &t_iso, "dequeue from standalone rq");
+    }
+
+    /* Dedicated idle thread metadata check. */
+    {
+        struct thread *idle = sched_idle_thread();
+        TEST_ASSERT(idle != NULL, "dedicated idle thread exists");
+        TEST_ASSERT_EQ(idle->id, (uint32_t)SCHED_IDLE_TID, "idle uses SCHED_IDLE_TID");
+        TEST_ASSERT_EQ(idle->sched_prio, (uint8_t)SCHED_PRIO_IDLE, "idle prio is 39");
+    }
 }
 
 static void sched_test_idle_worker(void *arg)
@@ -2835,8 +2873,37 @@ static void test_sched_pi_and_lifecycle_invariants(void)
     TEST_ASSERT_EQ(thr->sched_base_prio, (uint8_t)SCHED_PRIO_KERNEL,
                    "kthread defaults to kernel priority 5");
 
+    /* SSDT ThreadSchedPriority syscall dispatch: valid endpoints 0 and 39,
+     * plus invalid 40 rejected with STATUS_INVALID_PARAMETER. */
+    {
+        uint32_t set_val = 0u, got_val = 99u, ret_len = 0u;
+        st = ssdt_dispatch(SSDT_NtSetInformationThread, (uint64_t)(uint32_t)tid,
+                           (uint64_t)ThreadSchedPriority, (uint64_t)(uintptr_t)&set_val,
+                           sizeof(set_val), 0, 0);
+        TEST_ASSERT_EQ(st, STATUS_SUCCESS, "NtSetInformationThread(ThreadSchedPriority=0) succeeds");
+        st = ssdt_dispatch(SSDT_NtQueryInformationThread, (uint64_t)(uint32_t)tid,
+                           (uint64_t)ThreadSchedPriority, (uint64_t)(uintptr_t)&got_val,
+                           sizeof(got_val), (uint64_t)(uintptr_t)&ret_len, 0);
+        TEST_ASSERT_EQ(st, STATUS_SUCCESS, "NtQueryInformationThread(ThreadSchedPriority) succeeds");
+        TEST_ASSERT_EQ(got_val, 0u, "queried sched priority is 0");
+
+        set_val = 39u;
+        st = ssdt_dispatch(SSDT_NtSetInformationThread, (uint64_t)(uint32_t)tid,
+                           (uint64_t)ThreadSchedPriority, (uint64_t)(uintptr_t)&set_val,
+                           sizeof(set_val), 0, 0);
+        TEST_ASSERT_EQ(st, STATUS_SUCCESS, "NtSetInformationThread(ThreadSchedPriority=39) succeeds");
+        TEST_ASSERT_EQ(thr->sched_prio, 39u, "worker moved to sched prio 39");
+
+        set_val = 40u;
+        st = ssdt_dispatch(SSDT_NtSetInformationThread, (uint64_t)(uint32_t)tid,
+                           (uint64_t)ThreadSchedPriority, (uint64_t)(uintptr_t)&set_val,
+                           sizeof(set_val), 0, 0);
+        TEST_ASSERT_EQ(st, STATUS_INVALID_PARAMETER,
+                       "NtSetInformationThread(ThreadSchedPriority=40) rejected");
+    }
+
     /* Exact scheduler-level PI across two levels that map to the same NT value
-     * (sched 15 and sched 14 both map to NT 18). */
+     * (sched 15 and sched 14 both map to NT 20). */
     TEST_ASSERT_EQ(sched_set_thread_priority(cur->pid, (uint32_t)tid, 15u), 0,
                    "set worker to sched prio 15");
     TEST_ASSERT_EQ(thr->sched_prio, 15u, "worker effective sched_prio is 15");
@@ -2860,9 +2927,23 @@ static void test_sched_pi_and_lifecycle_invariants(void)
     TEST_ASSERT_EQ(rq_verify_invariants(sched_rq_dispatch_target()), 0,
                    "rq invariants valid after NtSuspendThread");
 
+    /* Event-before-resume suspension invariant: waking a suspended thread must
+     * NOT ready or enqueue it until final NtResumeThread drops count to 0. */
+    thr->suspended_while_blocked = 1;
+    task_wake_thread(cur, (uint32_t)tid);
+    TEST_ASSERT_EQ(thr->state, (uint32_t)THREAD_BLOCKED,
+                   "task_wake_thread leaves suspended thread BLOCKED");
+    TEST_ASSERT_EQ(thr->rq_queued, 0u,
+                   "task_wake_thread does not enqueue suspended thread");
+    TEST_ASSERT_EQ(thr->suspended_while_blocked, 0u,
+                   "task_wake_thread clears suspended_while_blocked for final resume");
+
     st = ssdt_dispatch(SSDT_NtResumeThread, (uint64_t)(uint32_t)tid,
                        (uint64_t)(uintptr_t)&prev_cnt, 0, 0, 0, 0);
     TEST_ASSERT_EQ(st, STATUS_SUCCESS, "NtResumeThread succeeds");
+    TEST_ASSERT_EQ(thr->state, (uint32_t)THREAD_READY, "resumed thread is THREAD_READY");
+    TEST_ASSERT_EQ(thr->rq_queued, 1u, "resumed thread is enqueued on run queue");
+    TEST_ASSERT_EQ(thr->rq_prio, 15u, "resumed thread queued in bucket 15");
     TEST_ASSERT_EQ(rq_verify_invariants(sched_rq_dispatch_target()), 0,
                    "rq invariants valid after NtResumeThread");
 

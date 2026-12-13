@@ -346,6 +346,7 @@ struct thread {
                                  * tail cannot consume this thread's provenance. */
     /* --- Suspend / resume --- */
     uint32_t    suspend_count;  /* >0 = suspended (NtSuspendThread/NtResumeThread) */
+    uint8_t     suspended_while_blocked; /* 1 if suspended while already in a sync wait */
     /* --- Priority (for priority-aware scheduler and PI) --- */
     uint32_t    priority;       /* NT compatibility effective priority (0..31, higher = urgent) */
     uint32_t    base_priority;  /* NT compatibility base priority (0..31) */
@@ -354,6 +355,7 @@ struct thread {
     uint8_t     rq_queued;      /* 1 if currently linked in a run_queue_t */
     uint8_t     rq_prio;        /* priority level currently linked in (when rq_queued) */
     uint32_t    rq_cpu;         /* CPU run queue index (when rq_queued) */
+    struct run_queue *rq_owner; /* owning run_queue_t instance (NULL when not queued) */
     struct thread *rq_next;     /* intrusive doubly-linked FIFO next */
     struct thread *rq_prev;     /* intrusive doubly-linked FIFO prev */
     /* --- Per-thread kernel stack (for TSS.rsp0 on ring-3 threads) --- */
@@ -1655,16 +1657,34 @@ void task_acct_note_timer_create(struct task *t);
  * instrumentation. Do not read the CAS as proof the window is closed. */
 static inline void task_wake_thread(struct task *t, uint32_t thread_idx)
 {
-    uint32_t expected = THREAD_BLOCKED;
+    struct thread *thr;
+    uint64_t flags;
+    int woke = 0;
 
     if (!t || thread_idx >= t->num_threads)
         return;
 
-    if (__atomic_compare_exchange_n(&t->threads[thread_idx].state, &expected,
-                                    (uint32_t)THREAD_READY, 0 /* strong */,
-                                    __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+    thr = &t->threads[thread_idx];
+    spin_lock_irqsave(&thr->apc_lock, &flags);
+    if (__atomic_load_n(&thr->state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED) {
+        if (thr->suspend_count > 0) {
+            /* Synchronization wait is satisfied, but thread remains suspended:
+             * clear suspended_while_blocked so final NtResumeThread readies it. */
+            thr->suspended_while_blocked = 0;
+        } else {
+            uint32_t expected = THREAD_BLOCKED;
+            if (__atomic_compare_exchange_n(&thr->state, &expected,
+                                            (uint32_t)THREAD_READY, 0 /* strong */,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+                woke = 1;
+            }
+        }
+    }
+    spin_unlock_irqrestore(&thr->apc_lock, flags);
+
+    if (woke) {
         task_acct_note_wakeup(t, THREAD_BLOCKED);   /* sole winner counts */
-        sched_enqueue_thread(&t->threads[thread_idx]);
+        sched_enqueue_thread(thr);
     }
 }
 
@@ -1693,6 +1713,23 @@ void task_acct_delta_since(const struct task *t, const struct task_acct_base *ba
 void task_acct_delta_fields(const struct task_acct_base *now,
                             const struct task_acct_base *base,
                             struct task_acct_base *out);
+
+/* Create a kernel task in suspended state (not yet enqueued). Call
+ * task_resume_initial(pid) after publishing external pointers (e.g. workqueue
+ * worker_pid) to make it runnable without a startup race. */
+int task_create_suspended(task_entry_t entry, const char *name);
+void task_resume_initial(uint32_t pid);
+
+/* Wake any parent task blocked in task_waitpid(pid). Shared across normal
+ * return, task_exit, task_terminate_remote, and fatal signals. */
+void task_wake_waiting_parent(uint32_t pid);
+
+/* Wake any sibling threads blocked in thread_join(tid). Shared across
+ * thread_exit and NtTerminateThread. */
+void thread_wake_joiners(struct task *t, uint32_t tid);
+
+/* Sentinel thread ID for the dedicated always-runnable idle thread. */
+#define SCHED_IDLE_TID  0xFFFFFFFFu
 
 /* Enable/disable preemptive scheduling. */
 void scheduler_enable(void);

@@ -1018,6 +1018,12 @@ void boot_phase3(void)
     /* --- Load cmd.exe via task_exec (single PEB allocation path) --- */
     task_create(shell_loader_func, "cmd.exe");
 
+    /* Lower PID 0 from boot/kernel service priority (5) to user priority (20)
+     * before yielding to cmd.exe and entering compositor_run(), so the desktop
+     * compositor and cmd.exe share level 20 in FIFO round-robin without either
+     * starving the other. */
+    sched_set_thread_priority(0, 0, SCHED_PRIO_USER);
+
     scheduler_enable();
 
     /* Yield to give cmd.exe CPU time to print its banner */

@@ -22,6 +22,7 @@ void nt_process_register_ssdt(void);
 #define ThreadBasePriority          3
 #define ThreadAffinityMask          4
 #define ThreadIdealProcessor        13
+#define ThreadSchedPriority         48  /* 40-level scheduler priority (0 = highest, 39 = idle) */
 
 /* ---- Process information classes ---------------------------------------- *
  * ProcessQuotaLimits (1) and its QUOTA_LIMITS / QUOTA_LIMITS_EX wire structs
