@@ -1133,6 +1133,8 @@ def _read_todo_entry_bytes(path: Path) -> tuple[bytes | None, str]:
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     except OSError as exc:
+        if exc.errno == errno.ENOENT:
+            return None, "<missing>"
         if exc.errno == errno.ELOOP:
             return None, "<non-regular>"
         return None, "<unreadable>"
@@ -1158,12 +1160,25 @@ def _read_todo_entry_bytes(path: Path) -> tuple[bytes | None, str]:
         os.close(fd)
 
 
+def _section_text_from_corpus(corpus: dict[str, bytes], todo_file: str, section: int) -> str:
+    """Return the first-occurrence section body for (TODO_FILE, SECTION) from an immutable corpus map."""
+    raw = corpus.get(todo_file)
+    if raw is None:
+        return ""
+    for s, _title, body in _todo_fence().section_blocks(raw.decode("utf-8", errors="replace"), unmasked=True):
+        if s == int(section):
+            return "\n".join(body) if isinstance(body, list) else str(body)
+    return ""
+
+
 def _load_lane5_snapshot(root: Path, *, candidates_json: Path | None = None,
-                         load_ready: bool = True) -> tuple[tuple, set[str] | None, list[dict] | None]:
-    """Capture one immutable copy of ROOT/todo via descriptor-first non-blocking reads, hash its exact bytes
-    into snap_sig, and compute lane 5's tracked plan refs and authoritative ready set exclusively from that
-    immutable snapshot so concurrent edits, restores, or non-regular files cannot diverge from snap_sig."""
-    live_tracked = _tracked_plan_refs(root)
+                         load_ready: bool = True) -> tuple[tuple, set[str] | None, list[dict] | None,
+                                                           dict[int, set[tuple[str, int]]] | None,
+                                                           dict[str, bytes]]:
+    """Capture one immutable copy of ROOT/todo via descriptor-first bounded reads, hash its exact bytes
+    into snap_sig, and compute lane 5's tracked plan refs, focus rows, corpus map, and authoritative ready set
+    exclusively from that immutable snapshot so concurrent edits, restores, or oversized/non-regular files
+    cannot diverge from snap_sig."""
     cjson_sig = None
     if candidates_json is not None:
         try:
@@ -1175,31 +1190,44 @@ def _load_lane5_snapshot(root: Path, *, candidates_json: Path | None = None,
         snap_dir = Path(tmp)
         todo_dir = root / "todo"
         items: list[tuple[str, str]] = []
+        corpus: dict[str, bytes] = {}
         bad_entry: tuple[str, str] | None = None
+        track_bad = False
         if todo_dir.is_dir():
             for p in sorted(todo_dir.rglob("*.md")):
                 rel = p.relative_to(root).as_posix()
                 data, digest = _read_todo_entry_bytes(p)
                 items.append((rel, digest))
                 if data is None:
-                    if bad_entry is None:
+                    if p.parent == todo_dir and p.name.endswith("-plan.md") and p.name != "implementation-plan.md":
+                        track_bad = True
+                    elif bad_entry is None:
                         bad_entry = (rel, digest)
                     continue
+                corpus[rel] = data
                 dst = snap_dir / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 dst.write_bytes(data)
         if (root / "scripts").is_dir():
             os.symlink((root / "scripts").resolve(), snap_dir / "scripts")
         snap_sig = (str(root), tuple(items), cjson_sig)
-        if live_tracked is None:
-            return snap_sig, None, None
+        if track_bad:
+            return snap_sig, None, None, None, corpus
         if bad_entry is not None:
             raise BusError(f"cannot snapshot {bad_entry[0]} ({bad_entry[1]}); lane 5 requires regular readable TODO files")
         tracked = _tracked_plan_refs(snap_dir)
-        if tracked is None or not load_ready:
-            return snap_sig, tracked, None
+        if tracked is None:
+            return snap_sig, None, None, None, corpus
+        try:
+            snap_rows: dict[int, set[tuple[str, int]]] | None = (
+                _focus_rows(snap_dir) if (snap_dir / FOCUS_PLAN).is_file() else None
+            )
+        except PinUnreadable:
+            snap_rows = None
+        if not load_ready:
+            return snap_sig, tracked, None, snap_rows, corpus
         ready = _load_lane5_authoritative_ready(snap_dir, script_root=root)
-        return snap_sig, tracked, ready
+        return snap_sig, tracked, ready, snap_rows, corpus
 
 
 def cmd_beat(args: argparse.Namespace, repo_root: Path) -> int:
@@ -1895,14 +1923,15 @@ def _pile_owner(lane_map: dict, cand: dict, live: set[str], root: Path | None = 
 
 
 def _lane5_codex_suited(root: Path, lane_map: dict, cand: dict, live: set[str],
-                        rows: dict[int, set[tuple[str, int]]], tracked: set[str] | None) -> str | None:
+                        rows: dict[int, set[tuple[str, int]]], tracked: set[str] | None,
+                        *, corpus: dict[str, bytes] | None = None) -> str | None:
     """Return None when CAND is a ready row suited to lane 5 (after its review-debt pile), else a refusal reason."""
     if tracked is None:
         return "a track plan in todo/*-plan.md cannot be read"
     tf = cand["todo_file"]
     if _lane5_excluded_path(tf):
         return f"{tf} is outside lane 5's product scope"
-    pinned = _pin_owner(root, lane_map, cand, live, rows, but=LANE5_NAME)
+    pinned = _pin_owner(root, lane_map, cand, live, rows, but=LANE5_NAME, text=cand.get("text"), corpus=corpus)
     if pinned:
         return f"the section is pinned to live temporary lane {pinned}"
     owner = _pile_owner(lane_map, cand, live, root=root, tracked=tracked, tracked_known=True)
@@ -1952,12 +1981,17 @@ def _merge_lane5_inferred_paths(root: Path, lane_map: dict, cand: dict,
 def _worker_checkout_has_section(root: Path, prep: _WorkerPrep | None, todo_file: str, sec: int,
                                  snap_sig: tuple) -> str | None:
     """Verify PREP's worker worktree holds TODO_FILE SEC and matches the exact TODO corpus digest in SNAP_SIG
-    before publishing a lane 5 claim so uncommitted edits or concurrent restores on main cannot publish a stale
-    or unready claim."""
+    using descriptor-first bounded reads (never blocking Path.read_text under bus_lock())."""
     if prep is None or not prep.worktree:
         return None
     wt = Path(prep.worktree)
-    if not (wt / todo_file).is_file() or not _infer_section_text(wt, todo_file, sec):
+    wt_data, wt_digest = _read_todo_entry_bytes(wt / todo_file)
+    if wt_data is None:
+        if wt_digest == "<missing>":
+            return f"worker checkout at {prep.base_sha[:12]} does not yet hold {todo_file} {SEC_SIGN}{sec}; commit on main and retry"
+        return f"worker checkout at {prep.base_sha[:12]} cannot verify TODO state ({todo_file}: {wt_digest}); fix and retry"
+    if not any(s == int(sec) for s, _t, _b in _todo_fence().section_blocks(
+            wt_data.decode("utf-8", errors="replace"), unmasked=True)):
         return f"worker checkout at {prep.base_sha[:12]} does not yet hold {todo_file} {SEC_SIGN}{sec}; commit on main and retry"
     snap_items = dict(snap_sig[1]) if len(snap_sig) > 1 else {}
     wt_items = dict(_todo_corpus_hashes(wt))
@@ -1975,7 +2009,8 @@ def _worker_checkout_has_section(root: Path, prep: _WorkerPrep | None, todo_file
 
 def _lane5_waiting_debt(root: Path, lane_map: dict, ready_cands: list[dict], claims: dict,
                         live: set[str], rows: dict[int, set[tuple[str, int]]],
-                        tracked: set[str], other_paths: list[str] | None = None) -> str | None:
+                        tracked: set[str], other_paths: list[str] | None = None,
+                        *, corpus: dict[str, bytes] | None = None) -> str | None:
     """Return the key of the first unclaimed, leaseable review-debt section waiting for lane 5, or None."""
     reserved = other_paths or []
     for c in ready_cands:
@@ -1986,7 +2021,7 @@ def _lane5_waiting_debt(root: Path, lane_map: dict, ready_cands: list[dict], cla
             continue
         if _pile_home(lane_map, c, root=root, tracked=tracked, tracked_known=True) != LANE5_NAME:
             continue
-        if _pin_owner(root, lane_map, c, live, rows, but=LANE5_NAME) is not None:
+        if _pin_owner(root, lane_map, c, live, rows, but=LANE5_NAME, text=c.get("text"), corpus=corpus) is not None:
             continue
         key = f"{tf} {SEC_SIGN}{sec}"
         if key in claims and claims[key].get("state") != "landed":
@@ -2140,12 +2175,12 @@ PIN_SUCCESSOR_DEPTH = 20                             # continuation generations 
 _PIN_FILES: dict[tuple[str, tuple[str, ...]], set[str]] = {}   # one admission view's closures (_admission_view clears)
 
 
-def _pin_files(root: Path, pin: list[str]) -> set[str]:
+def _pin_files(root: Path, pin: list[str], *, corpus: dict[str, bytes] | None = None) -> set[str]:
     """The TODO files a pin's file entries admit: each entry's file and every file it continues in, transitively (a
     continuation that fills names its own successor), read the way the todo tools read them (todo_fence.successors:
-    linked or plain, never a fenced example)."""
+    linked or plain, never a fenced example). When CORPUS is given, resolves purely from that immutable snapshot."""
     key = (str(root), tuple(pin))
-    if key in _PIN_FILES:
+    if corpus is None and key in _PIN_FILES:
         return _PIN_FILES[key]
     todo_fence = _todo_fence()                       # loaded only when a pin narrows to files
     todo_dir = root / "todo"
@@ -2153,29 +2188,48 @@ def _pin_files(root: Path, pin: list[str]) -> set[str]:
     queue: list[tuple[str, int]] = []
     for entry in pin:
         if lanes.PIN_FILE_RE.fullmatch(entry):
-            d, stem = entry.rsplit("/", 1)
-            queue += [(p.relative_to(root).as_posix(), 0) for p in sorted((root / d).glob(f"{stem}-*.md"))]
+            if corpus is not None:
+                prefix = f"{entry}-"
+                queue += [(rel, 0) for rel in sorted(corpus)
+                          if rel.startswith(prefix) and rel.endswith(".md") and "/" not in rel[len(prefix):]]
+            else:
+                d, stem = entry.rsplit("/", 1)
+                queue += [(p.relative_to(root).as_posix(), 0) for p in sorted((root / d).glob(f"{stem}-*.md"))]
     while queue:
         rel, depth = queue.pop()
         if rel in out:
             continue
         out.add(rel)
-        path = root / rel
-        if not path.exists() or todo_dir not in path.parents:
-            continue
-        if depth >= PIN_SUCCESSOR_DEPTH:
-            raise PinUnreadable(f"{rel} is more than {PIN_SUCCESSOR_DEPTH} continuations from its pinned file; "
-                                "which rows are pinned cannot be told")
-        try:
-            text = _read_small(path)
-        except (OSError, UnicodeDecodeError) as exc:
-            raise PinUnreadable(f"{rel} cannot be read ({exc}); its successors cannot be told") from None
+        if corpus is not None:
+            raw = corpus.get(rel)
+            if raw is None or not rel.startswith("todo/"):
+                continue
+            if depth >= PIN_SUCCESSOR_DEPTH:
+                raise PinUnreadable(f"{rel} is more than {PIN_SUCCESSOR_DEPTH} continuations from its pinned file; "
+                                    "which rows are pinned cannot be told")
+            try:
+                text = raw.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise PinUnreadable(f"{rel} cannot be read ({exc}); its successors cannot be told") from None
+        else:
+            path = root / rel
+            if not path.exists() or todo_dir not in path.parents:
+                continue
+            if depth >= PIN_SUCCESSOR_DEPTH:
+                raise PinUnreadable(f"{rel} is more than {PIN_SUCCESSOR_DEPTH} continuations from its pinned file; "
+                                    "which rows are pinned cannot be told")
+            try:
+                text = _read_small(path)
+            except (OSError, UnicodeDecodeError) as exc:
+                raise PinUnreadable(f"{rel} cannot be read ({exc}); its successors cannot be told") from None
         queue += [(succ, depth + 1) for succ, _title, _linked in todo_fence.successors(text, rel)]
-    _PIN_FILES[key] = out
+    if corpus is None:
+        _PIN_FILES[key] = out
     return out
 
 
-def _pin_match(root: Path, cfg: dict, cand: dict, rows: dict[int, set[tuple[str, int]]]) -> bool:
+def _pin_match(root: Path, cfg: dict, cand: dict, rows: dict[int, set[tuple[str, int]]],
+               *, text: str | None = None, corpus: dict[str, bytes] | None = None) -> bool:
     """Whether CAND is in a temporary lane's pin (CFG): a row of a pinned phase, in a pinned file when any is named."""
     pin = cfg.get("pin") or []
     key = (cand["todo_file"], int(cand["section"]))
@@ -2183,12 +2237,12 @@ def _pin_match(root: Path, cfg: dict, cand: dict, rows: dict[int, set[tuple[str,
     if not any(key in rows.get(ph, ()) for ph in phases):
         return False
     files = [r for r in pin if lanes.PIN_FILE_RE.fullmatch(r)]
-    if files and key[0] not in _pin_files(root, files):
+    if files and key[0] not in _pin_files(root, files, corpus=corpus):
         return False
     # A pin owns only rows a worker's lease can hold: a row that names an orchestrator-only file (the SDK import, the
     # Brand contract) is main's until the handoff for it exists, so the pinned lane never waits on it and the pin
     # never keeps main or another lane off it (todo/answers.md Q147).
-    return _worker_leasable(root, key)               # main's current section, never a worker's older copy
+    return _worker_leasable(root, key, text=text)    # main's current section (or immutable snapshot), never stale worker copy
 
 
 def _protected_row(root: Path, todo_file: str, section: int, *, text: str | None = None) -> str | None:
@@ -2211,18 +2265,20 @@ def _protected_row(root: Path, todo_file: str, section: int, *, text: str | None
     return None
 
 
-def _worker_leasable(root: Path, key: tuple[str, int]) -> bool:
-    """Whether a worker's lease could hold the row KEY: its section, as the primary checkout ROOT holds it now (read
-    through the per-version section index), names no orchestrator-only file."""
-    return _protected_row(root, key[0], key[1]) is None
+def _worker_leasable(root: Path, key: tuple[str, int], *, text: str | None = None) -> bool:
+    """Whether a worker's lease could hold the row KEY: its section, as the primary checkout ROOT holds it now (or
+    immutable snapshot TEXT), names no orchestrator-only file."""
+    return _protected_row(root, key[0], key[1], text=text) is None
 
 
 def _pin_owner(root: Path, lane_map: dict, cand: dict, live: set[str],
-               rows: dict[int, set[tuple[str, int]]], but: str | None = None) -> str | None:
+               rows: dict[int, set[tuple[str, int]]], but: str | None = None,
+               *, text: str | None = None, corpus: dict[str, bytes] | None = None) -> str | None:
     """The live temporary lane (other than BUT) whose pin holds CAND, or None: a pinned row returns to the others
     when its lane stops."""
     for name, cfg in lane_map["lanes"].items():
-        if name != but and cfg.get("temporary") and name in live and _pin_match(root, cfg, cand, rows):
+        if name != but and cfg.get("temporary") and name in live and _pin_match(
+                root, cfg, cand, rows, text=text, corpus=corpus):
             return name
     return None
 
@@ -2236,9 +2292,12 @@ def _warm_primary_root(repo_root: Path) -> None:
         pass  # fail-direction: the locked attempt calls it again and refuses on the same failure
 
 
-def _admission_view(repo_root: Path, lane: str) -> tuple[Path, dict, set[str], dict[int, set[tuple[str, int]]] | None]:
+def _admission_view(repo_root: Path, lane: str, *,
+                    snap_rows: dict[int, set[tuple[str, int]]] | None = None,
+                    snap_corpus: dict[str, bytes] | None = None) -> tuple[Path, dict, set[str], dict[int, set[tuple[str, int]]] | None]:
     """One current view for a locked admission, every part from one resolved primary checkout: its root, its lane
-    map, the live lanes, and the focus rows (None when the plan cannot be read)."""
+    map, the live lanes, and the focus rows (None when the plan cannot be read). When SNAP_CORPUS is provided
+    (lane 5 immutable snapshot), focus rows and pin closures come strictly from that snapshot."""
     root = _primary_root(repo_root)
     lane_map = _load_map(root)
     live = {n for n, st in lanes.states(lane_map).items() if st == lanes.LIVE}
@@ -2248,7 +2307,9 @@ def _admission_view(repo_root: Path, lane: str) -> tuple[Path, dict, set[str], d
                               and not any(lane_map["lanes"][n].get("temporary") for n in live if n in lane_map["lanes"])):
         return root, lane_map, live, {}            # no pin can decide this admission: nothing to read
     try:
-        rows = _focus_rows(root)
+        rows = snap_rows if snap_corpus is not None else _focus_rows(root)
+        if rows is None:
+            raise PinUnreadable(f"{FOCUS_PLAN} cannot be read")
         # Every phase a pin names must be in the plan: a plan cut short before one is not a plan without its rows.
         named = {int(m.group(1)) for cfg in lane_map["lanes"].values() for r in cfg.get("pin") or ()
                  for m in [lanes.PIN_PHASE_RE.fullmatch(r)] if m}
@@ -2261,7 +2322,9 @@ def _admission_view(repo_root: Path, lane: str) -> tuple[Path, dict, set[str], d
             if not cfg.get("temporary"):
                 continue
             for key in {k for ph in rows for k in rows[ph]}:
-                if _pin_match(root, cfg, {"todo_file": key[0], "section": key[1]}, rows):
+                key_text = _section_text_from_corpus(snap_corpus, key[0], key[1]) if snap_corpus is not None else None
+                if _pin_match(root, cfg, {"todo_file": key[0], "section": key[1]}, rows,
+                              text=key_text, corpus=snap_corpus):
                     if key in owner:
                         raise PinUnreadable(f"{key[0]} section {key[1]} is in both {owner[key]}'s and {name}'s pins; "
                                             "fix the pins in the lane map")
@@ -2296,7 +2359,8 @@ def _helper_refusal(lane_map: dict, lane: str, cand: dict, live: set[str], root:
                     ready_cands: list[dict] | None = None,
                     claims: dict | None = None,
                     other_paths: list[str] | None = None,
-                    *, tracked_known: bool = False) -> str | None:
+                    *, tracked_known: bool = False,
+                    corpus: dict[str, bytes] | None = None) -> str | None:
     """Why LANE may not take CAND by a direct claim or an assignment, or None: a temporary lane takes only its pin,
     a helper only pile sections (lane 5: its review-debt pile first, then Codex-suited ready rows), and no worker a
     row another live temporary lane pins or a live helper's pile. With the focus plan unreadable (ROWS None) no
@@ -2308,11 +2372,12 @@ def _helper_refusal(lane_map: dict, lane: str, cand: dict, live: set[str], root:
         return f"{FOCUS_PLAN} cannot be read, so which rows are pinned cannot be told; try again"
     rows = rows or {}
     tset = tracked if tracked_known else (tracked if tracked is not None else _tracked_plan_refs(root))
-    pinned = _pin_owner(root, lane_map, cand, live, rows, but=lane)
+    cand_text = cand.get("text") if corpus is not None else None
+    pinned = _pin_owner(root, lane_map, cand, live, rows, but=lane, text=cand_text, corpus=corpus)
     if pinned:
         return f"the section is pinned to live temporary lane {pinned}"
     if cfg.get("temporary"):
-        return None if _pin_match(root, cfg, cand, rows) else \
+        return None if _pin_match(root, cfg, cand, rows, text=cand_text, corpus=corpus) else \
             f"{lane} is a temporary lane pinned to {', '.join(cfg.get('pin', []))} and the section is outside its pin"
     if cfg.get("helper"):
         if lane == LANE5_NAME:
@@ -2328,10 +2393,11 @@ def _helper_refusal(lane_map: dict, lane: str, cand: dict, live: set[str], root:
                 return f"{lane} is a helper lane and {cand['todo_file']} {SEC_SIGN}{cand['section']} is not ready in the planner"
             if _lane5_debt_match(rcand, tset) and _pile_home(lane_map, rcand, root=root, tracked=tset, tracked_known=True) == LANE5_NAME:
                 return None
-            why = _lane5_codex_suited(root, lane_map, rcand, live, rows, tset)
+            why = _lane5_codex_suited(root, lane_map, rcand, live, rows, tset, corpus=corpus)
             if why:
                 return f"{lane} is a helper lane: {why}"
-            debt_key = _lane5_waiting_debt(root, lane_map, ready_cands, claims or {}, live, rows, tset, other_paths)
+            debt_key = _lane5_waiting_debt(root, lane_map, ready_cands, claims or {}, live, rows, tset, other_paths,
+                                           corpus=corpus)
             if debt_key:
                 return f"{lane} is a helper lane and must clear its review-debt pile first ({debt_key})"
             return None
@@ -2358,14 +2424,16 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
     snap_sig: tuple = ()
     candidates: list[dict] = []
     tracked: set[str] | None = set()
+    snap_rows: dict[int, set[tuple[str, int]]] | None = None
+    snap_corpus: dict[str, bytes] | None = None
 
     def load_snapshot() -> None:
-        nonlocal snap_sig, candidates, tracked
+        nonlocal snap_sig, candidates, tracked, snap_rows, snap_corpus
         if args.lane == LANE5_NAME:
-            # Lane 5 ALWAYS computes tracked refs + live TODO graph (pile.py) + planner readiness from one
-            # immutable snapshot matching snap_sig: --candidates-json or concurrent edits on main can never
+            # Lane 5 ALWAYS computes tracked refs + focus rows + live TODO graph (pile.py) + planner readiness from
+            # one immutable snapshot matching snap_sig: --candidates-json or concurrent edits on main can never
             # bypass readiness, omit waiting debt, or poison leases.
-            snap_sig, tracked, auth_ready = _load_lane5_snapshot(
+            snap_sig, tracked, auth_ready, snap_rows, snap_corpus = _load_lane5_snapshot(
                 snap_root, candidates_json=cjson_path, load_ready=True)
             if tracked is None or auth_ready is None:
                 candidates = []
@@ -2394,12 +2462,15 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
         else:
             snap_sig = _todo_snapshot_sig(snap_root, cjson_path)
             tracked = _tracked_plan_refs(snap_root)
+            snap_rows = None
+            snap_corpus = None
             candidates = _load_ready_candidates(snap_root, cjson_path)
 
     def attempt(prep: _WorkerPrep | None) -> int | None:
         with lanes.bus_lock():
             # One current view (the primary checkout's map and focus plan, the live lanes) for this whole attempt.
-            pin_root, now_map, live, rows = _admission_view(repo_root, args.lane)
+            pin_root, now_map, live, rows = _admission_view(
+                repo_root, args.lane, snap_rows=snap_rows, snap_corpus=snap_corpus)
             if _todo_snapshot_sig(pin_root, cjson_path) != snap_sig:
                 raise _SnapshotStale()
             retired = _retired_refusal(now_map, args.lane)
@@ -2484,7 +2555,10 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                 if why:
                     print(json.dumps({"status": "waiting-for-admission", "lane": args.lane, "reason": why}))
                     return WAIT_OFFLINE_EXIT
-                unpinned = [c for c in candidates if _pin_owner(pin_root, now_map, c, live, rows) is None]
+                unpinned = [c for c in candidates if _pin_owner(
+                    pin_root, now_map, c, live, rows,
+                    text=c.get("text") if snap_corpus is not None else None,
+                    corpus=snap_corpus) is None]
                 if args.lane == LANE5_NAME:
                     if tracked is None:
                         raise BusError("lane-5 is a helper lane and a track plan in todo/*-plan.md cannot be read")
@@ -2493,7 +2567,7 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                     debt = [c for c in unpinned if _lane5_debt_match(c, tracked)
                             and _pile_home(cur_map, c, root=pin_root, tracked=tracked, tracked_known=True) == LANE5_NAME]
                     suited = [c for c in unpinned if c not in debt
-                              and _lane5_codex_suited(pin_root, cur_map, c, live, rows, tracked) is None]
+                              and _lane5_codex_suited(pin_root, cur_map, c, live, rows, tracked, corpus=snap_corpus) is None]
                     ordered = debt + suited
                 else:
                     # Other helpers never take a plan row: own pile first, then any other helper's pile (general).
@@ -2682,22 +2756,27 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
     snap_sig: tuple = ()
     tracked: set[str] | None = set()
     ready_cands: list[dict] | None = None
+    snap_rows: dict[int, set[tuple[str, int]]] | None = None
+    snap_corpus: dict[str, bytes] | None = None
 
     def load_snapshot() -> None:
-        nonlocal snap_sig, tracked, ready_cands
+        nonlocal snap_sig, tracked, ready_cands, snap_rows, snap_corpus
         if args.lane == LANE5_NAME:
-            snap_sig, tracked, ready_cands = _load_lane5_snapshot(
+            snap_sig, tracked, ready_cands, snap_rows, snap_corpus = _load_lane5_snapshot(
                 snap_root, load_ready=not _lane5_excluded_path(todo_file))
         else:
             snap_sig = _todo_snapshot_sig(snap_root)
             tracked = _tracked_plan_refs(snap_root)
             ready_cands = None
+            snap_rows = None
+            snap_corpus = None
 
     def admit(claims_data: dict, handoffs_data: dict) -> tuple[list[str], dict, Path]:
         """The lease, decided inside each locked attempt from one current view (the primary checkout and its lane
         map now, whatever checkout runs this and however stale it is): a lane that went live, a map, focus plan or
         section that changed since an earlier read is what decides (todo/answers.md Q147)."""
-        root, now_map, live, rows = _admission_view(repo_root, args.lane)
+        root, now_map, live, rows = _admission_view(
+            repo_root, args.lane, snap_rows=snap_rows, snap_corpus=snap_corpus)
         if _todo_snapshot_sig(root) != snap_sig:
             raise _SnapshotStale()
         _reap_stale_locked(now_map, claims_data, apply=True, handoffs_data=handoffs_data)
@@ -2729,7 +2808,7 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
         other_paths = _other_reserved_paths(now_map, claims_data, args.lane)
         why = why or _helper_refusal(now_map, args.lane, cand, live, root, rows,
                                      tracked=tracked, ready_cands=ready_cands, claims=claims_data["claims"],
-                                     other_paths=other_paths, tracked_known=True)
+                                     other_paths=other_paths, tracked_known=True, corpus=snap_corpus)
         if why:
             raise BusError(why)
         return paths, now_map, root
@@ -2998,21 +3077,26 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
     snap_sig: tuple = ()
     tracked: set[str] | None = set()
     ready_cands: list[dict] | None = None
+    snap_rows: dict[int, set[tuple[str, int]]] | None = None
+    snap_corpus: dict[str, bytes] | None = None
 
     def load_snapshot() -> None:
-        nonlocal snap_sig, tracked, ready_cands
+        nonlocal snap_sig, tracked, ready_cands, snap_rows, snap_corpus
         if args.lane == LANE5_NAME:
-            snap_sig, tracked, ready_cands = _load_lane5_snapshot(
+            snap_sig, tracked, ready_cands, snap_rows, snap_corpus = _load_lane5_snapshot(
                 snap_root, load_ready=not _lane5_excluded_path(todo_file))
         else:
             snap_sig = _todo_snapshot_sig(snap_root)
             tracked = _tracked_plan_refs(snap_root)
             ready_cands = None
+            snap_rows = None
+            snap_corpus = None
 
     def lane_refusal(claims_data: dict, handoffs_data: dict) -> tuple[str | None, dict, list[str], Path]:
         # Read again inside each locked attempt, from one current view: a lane that went live, or a map or focus
         # plan that changed, after an earlier read is what decides.
-        root, now_map, live, rows = _admission_view(repo_root, args.lane)
+        root, now_map, live, rows = _admission_view(
+            repo_root, args.lane, snap_rows=snap_rows, snap_corpus=snap_corpus)
         if _todo_snapshot_sig(root) != snap_sig:
             raise _SnapshotStale()
         _reap_stale_locked(now_map, claims_data, apply=True, handoffs_data=handoffs_data)
@@ -3029,7 +3113,7 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
                 or _refuse_claude_routed(now_map, eff_paths, False)   # the map as it is now, not at the command's start
                 or _helper_refusal(now_map, args.lane, cand, live, root, rows,
                                    tracked=tracked, ready_cands=ready_cands, claims=claims_data["claims"],
-                                   other_paths=other_paths, tracked_known=True)), now_map, eff_paths, root
+                                   other_paths=other_paths, tracked_known=True, corpus=snap_corpus)), now_map, eff_paths, root
 
     def attempt(prep: _WorkerPrep | None) -> int | None:
         with lanes.bus_lock():

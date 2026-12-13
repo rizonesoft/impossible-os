@@ -6662,6 +6662,132 @@ def test_lane_5_revalidates_snapshot_when_metadata_changes_during_prep(helper_re
         git(primary, "reset", "--hard", saved_head_s9)
         git(helper_repo["tmp"] / "impossible-os-lane-5", "reset", "--hard", saved_head_s9)
 
+    # 10. Worker checkout FIFO replacement: _worker_checkout_has_section uses descriptor-first bounded reads
+    #     and fails immediately with <non-regular> instead of hanging on Path.read_text() under bus_lock().
+    wt5_app = helper_repo["tmp"] / "impossible-os-lane-5" / "todo" / "11-apps" / "TODO-02-app.md"
+    wt5_saved = wt5_app.read_bytes()
+    orig_wt_check2 = bus._worker_checkout_has_section
+    try:
+        for route in ("claim-next", "claim-section", "assign"):
+            swapped = {"done": False}
+
+            def swapping_wt_check(*a, **k):
+                swapped["done"] = True
+                wt5_app.unlink()
+                os.mkfifo(wt5_app)
+                try:
+                    return orig_wt_check2(*a, **k)
+                finally:
+                    wt5_app.unlink()
+                    wt5_app.write_bytes(wt5_saved)
+
+            monkeypatch.setattr(bus, "_worker_checkout_has_section", swapping_wt_check)
+            if route == "claim-next":
+                rc = bus.cmd_claim_next(argparse.Namespace(lane="lane-5", candidates_json=None, paths=None), primary)
+                assert rc == 3 and swapped["done"]
+            elif route == "claim-section":
+                args = argparse.Namespace(lane="lane-5", todo="todo/11-apps/TODO-02-app.md", section="1", paths="user/ready.c")
+                with pytest.raises(bus.BusError, match="cannot verify TODO state"):
+                    bus.cmd_claim_section(args, primary)
+                assert swapped["done"]
+            else:
+                args = argparse.Namespace(
+                    lane="lane-5", todo="todo/11-apps/TODO-02-app.md", section="1",
+                    paths="user/ready.c", base_sha=None, notes="",
+                )
+                with pytest.raises(bus.BusError, match="cannot verify TODO state"):
+                    bus.cmd_assign(args, primary)
+                assert swapped["done"]
+    finally:
+        monkeypatch.setattr(bus, "_worker_checkout_has_section", orig_wt_check2)
+        if wt5_app.exists() or wt5_app.is_symlink():
+            wt5_app.unlink()
+        wt5_app.write_bytes(wt5_saved)
+
+    # 11. Oversized track plan: _load_lane5_snapshot enforces _MAX_TODO_SNAP_BYTES with no preliminary
+    #     unbounded live read and fails closed across all 3 routes.
+    big_track = primary / "todo" / "weekend-plan.md"
+    big_track.write_text("# Big track\n" + ("x" * 2048) + "\n")
+    monkeypatch.setattr(bus, "_MAX_TODO_SNAP_BYTES", 512)
+    try:
+        with pytest.raises(bus.BusError, match="cannot be read"):
+            bus.cmd_claim_next(argparse.Namespace(lane="lane-5", candidates_json=None, paths=None), primary)
+        with pytest.raises(bus.BusError, match="cannot be read"):
+            bus.cmd_claim_section(
+                argparse.Namespace(lane="lane-5", todo="todo/11-apps/TODO-02-app.md", section="1", paths="user/ready.c"),
+                primary,
+            )
+        with pytest.raises(bus.BusError, match="cannot be read"):
+            bus.cmd_assign(
+                argparse.Namespace(
+                    lane="lane-5", todo="todo/11-apps/TODO-02-app.md", section="1",
+                    paths="user/ready.c", base_sha=None, notes="",
+                ),
+                primary,
+            )
+    finally:
+        monkeypatch.setattr(bus, "_MAX_TODO_SNAP_BYTES", 16 * 1024 * 1024)
+        big_track.unlink()
+
+    # 12. Live temporary lane pin + transient orchestrator-only edit during _pin_match:
+    #     lane 11 pins phase 1 (which holds app section 1); live app_md transiently adds CLAUDE.md during
+    #     _pin_match and restores it before parity. Because lane 5 evaluates pin ownership from the immutable
+    #     snapshot, all 3 routes still see the row as pinned to lane 11 and refuse.
+    import hashlib as _hl
+    saved_head_s12 = git(primary, "rev-parse", "HEAD").stdout.strip()
+    map_file = primary / ".conclave" / "lanes.toml"
+    saved_map_s12 = map_file.read_text()
+    focus_file = primary / "todo" / "focus-plan.md"
+    orig_pin_match = bus._pin_match
+    try:
+        map_file.write_text(
+            saved_map_s12 + '\n[lane.lane-11]\nrole = "worker"\nengine = "agy"\nmodel = "gemini-4-neon-medium"\n'
+            'effort = "medium"\nbranch = "lane/lane-11"\nworktree = "../impossible-os-lane-11"\n'
+            'paths = []\noutput = "commits"\nlimits = { memory_max = "4G", cpu_quota = "150%" }\n'
+            'temporary = true\npin = ["phase 1"]\n'
+        )
+        body = "# Focus Plan\n\n## 1. Fixture\n\n" + _TABLE_HEAD + _focus_row("11", "02", 1, "Ready product")
+        focus_file.write_text(body + f"\n<!-- track: end sha256={_hl.sha256(body.encode()).hexdigest()} -->\n")
+        git(primary, "add", ".conclave/lanes.toml", "todo/focus-plan.md")
+        git(primary, "commit", "-qm", "add live lane-11 pinning sec1")
+        bus_cmd(primary, "beat", "lane-11", "--pid", str(os.getpid()), "--task", "t11")
+        committed_s12 = app_md.read_text()
+
+        for route in ("claim-next", "claim-section", "assign"):
+            pulsed = {"done": False}
+
+            def pulsing_pin_match(*a, **k):
+                pulsed["done"] = True
+                app_md.write_text(committed_s12.replace("- [ ] work `user/ready.c`", "- [ ] work `CLAUDE.md`"))
+                try:
+                    return orig_pin_match(*a, **k)
+                finally:
+                    app_md.write_text(committed_s12)
+
+            monkeypatch.setattr(bus, "_pin_match", pulsing_pin_match)
+            if route == "claim-next":
+                rc = bus.cmd_claim_next(argparse.Namespace(lane="lane-5", candidates_json=None, paths=None), primary)
+                assert rc == 1 and pulsed["done"]
+            elif route == "claim-section":
+                args = argparse.Namespace(lane="lane-5", todo="todo/11-apps/TODO-02-app.md", section="1", paths="user/ready.c")
+                with pytest.raises(bus.BusError, match="pinned to live temporary lane lane-11"):
+                    bus.cmd_claim_section(args, primary)
+                assert pulsed["done"]
+            else:
+                args = argparse.Namespace(
+                    lane="lane-5", todo="todo/11-apps/TODO-02-app.md", section="1",
+                    paths="user/ready.c", base_sha=None, notes="",
+                )
+                with pytest.raises(bus.BusError, match="pinned to live temporary lane lane-11"):
+                    bus.cmd_assign(args, primary)
+                assert pulsed["done"]
+    finally:
+        monkeypatch.setattr(bus, "_pin_match", orig_pin_match)
+        git(primary, "reset", "--hard", saved_head_s12)
+        git(helper_repo["tmp"] / "impossible-os-lane-5", "reset", "--hard", saved_head_s12)
+        if focus_file.exists():
+            focus_file.unlink()
+
 
 def test_lane_5_edge_cases_hardware_debt_fences_blocked_debt_cjson_and_unreadable_track(helper_repo):
     """Covers hardware-bound follow-ups, debt blocked by another lane's lease, --candidates-json intersection,
