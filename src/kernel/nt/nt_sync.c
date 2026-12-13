@@ -697,33 +697,114 @@ static void wait_unpin(void **bodies, uint32_t n)
         ObDereferenceObject(bodies[i]);
 }
 
-/* Block off the run queue for 1 tick via KTIMER + DPC + event_wait so a
- * lower-priority signaler (e.g. level 25 vs level 24) is never starved by a
- * runnable timed waiter. KeCancelTimer + KeFlushQueuedDpcs guarantees stack
- * lifetime safety before returning. */
+/* Static BSS pool for 1-tick blocking waits. Keeping KTIMER/KDPC/event_t in
+ * static memory (never on the waiter's kernel stack) ensures that terminating
+ * a blocked waiter can never leave a live timer pointing into a freed stack,
+ * and avoids any KeFlushQueuedDpcs() global barrier or kfree() at DISPATCH. */
+enum {
+    NT_TICK_WAIT_SLOTS = 64,
+    NT_TW_FREE         = 0,
+    NT_TW_ARMED        = 1,
+    NT_TW_FIRED        = 2,
+    NT_TW_ABANDONED    = 3
+};
+
+struct nt_tick_wait_slot {
+    volatile uint32_t state;
+    uint32_t          owner_pid;
+    uint32_t          owner_tid;
+    event_t           ev;
+    kernel_timer_t    tmr;
+    KDPC              dpc;
+};
+
+static struct nt_tick_wait_slot s_tick_waits[NT_TICK_WAIT_SLOTS];
+
 static void nt_wait_timer_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)
 {
-    event_t *ev = (event_t *)ctx;
+    struct nt_tick_wait_slot *slot = (struct nt_tick_wait_slot *)ctx;
+    uint32_t expected = NT_TW_ARMED;
     (void)dpc;
     (void)arg1;
     (void)arg2;
-    if (ev)
-        event_set(ev);
+    if (!slot)
+        return;
+    event_set(&slot->ev);
+    if (__atomic_compare_exchange_n(&slot->state, &expected, NT_TW_FIRED, 0,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        return;
+    /* Waiter already abandoned this slot; release it back to FREE now that
+     * the DPC is done touching the slot. */
+    if (expected == NT_TW_ABANDONED)
+        __atomic_store_n(&slot->state, NT_TW_FREE, __ATOMIC_RELEASE);
+}
+
+static struct nt_tick_wait_slot *nt_tick_wait_alloc(uint32_t pid, uint32_t tid)
+{
+    uint32_t i;
+    for (i = 0; i < NT_TICK_WAIT_SLOTS; i++) {
+        uint32_t expected = NT_TW_FREE;
+        if (__atomic_compare_exchange_n(&s_tick_waits[i].state, &expected,
+                                        NT_TW_ARMED, 0,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            s_tick_waits[i].owner_pid = pid;
+            s_tick_waits[i].owner_tid = tid;
+            return &s_tick_waits[i];
+        }
+        /* Reclaim a FIRED slot whose waiter was terminated before returning. */
+        if (expected == NT_TW_FIRED) {
+            struct task *ot = task_get_by_pid(s_tick_waits[i].owner_pid);
+            uint32_t otid = s_tick_waits[i].owner_tid;
+            int dead = (!ot || ot->state == TASK_DEAD || otid >= ot->num_threads ||
+                        ot->threads[otid].state == THREAD_DEAD ||
+                        ot->threads[otid].state == THREAD_FREE);
+            if (dead &&
+                __atomic_compare_exchange_n(&s_tick_waits[i].state, &expected,
+                                            NT_TW_ARMED, 0,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                s_tick_waits[i].owner_pid = pid;
+                s_tick_waits[i].owner_tid = tid;
+                return &s_tick_waits[i];
+            }
+        }
+    }
+    return (struct nt_tick_wait_slot *)0;
 }
 
 static void nt_wait_block_one_tick(void)
 {
-    event_t wait_ev;
-    kernel_timer_t wait_tmr;
-    KDPC wait_dpc;
+    struct task *cur = task_current();
+    struct thread *thr = thread_current();
+    struct nt_tick_wait_slot *slot =
+        nt_tick_wait_alloc(cur ? cur->pid : 0u, thr ? thr->id : 0u);
 
-    event_init(&wait_ev, "wait_tick", EVENT_AUTO_RESET, 0);
-    KeInitializeTimer(&wait_tmr);
-    KeInitializeDpc(&wait_dpc, nt_wait_timer_dpc, &wait_ev);
-    KeSetTimer(&wait_tmr, system_get_ticks() + 1ULL, &wait_dpc);
-    event_wait(&wait_ev);
-    KeCancelTimer(&wait_tmr);
-    KeFlushQueuedDpcs();
+    if (!slot) {
+        yield();
+        return;
+    }
+
+    event_init(&slot->ev, "wait_tick", EVENT_AUTO_RESET, 0);
+    KeInitializeTimer(&slot->tmr);
+    KeInitializeDpc(&slot->dpc, nt_wait_timer_dpc, slot);
+    KeSetTimer(&slot->tmr, system_get_ticks() + 1ULL, &slot->dpc);
+    event_wait(&slot->ev);
+
+    if (KeCancelTimer(&slot->tmr)) {
+        /* Cancelled before DPC was queued; safe to release immediately. */
+        __atomic_store_n(&slot->state, NT_TW_FREE, __ATOMIC_RELEASE);
+    } else {
+        uint32_t expected = NT_TW_FIRED;
+        if (__atomic_compare_exchange_n(&slot->state, &expected, NT_TW_FREE, 0,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            return;
+        /* DPC is still in flight; hand ownership to DPC so it releases to FREE. */
+        expected = NT_TW_ARMED;
+        if (!__atomic_compare_exchange_n(&slot->state, &expected, NT_TW_ABANDONED,
+                                         0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            if (expected == NT_TW_FIRED)
+                __atomic_store_n(&slot->state, NT_TW_FREE, __ATOMIC_RELEASE);
+        }
+    }
 }
 
 /* ---- Blocking single-object wait on a pinned body ----------------------- */
@@ -749,14 +830,19 @@ static NTSTATUS wait_on_body(void *body, const OBJECT_TYPE *type,
             return STATUS_SUCCESS;
         }
         {
-            uint64_t deadline = uptime_ns()
-                                + (uint64_t)timeout_ms * 1000000ULL;
-            while (!event_try_consume(ev)) {
+            uint64_t deadline;
+            if (event_try_consume(ev))
+                return STATUS_SUCCESS;
+            deadline = uptime_ns() + (uint64_t)timeout_ms * 1000000ULL;
+            for (;;) {
                 if (uptime_ns() >= deadline)
                     return STATUS_TIMEOUT;
                 nt_wait_block_one_tick();
+                if (uptime_ns() >= deadline)
+                    return STATUS_TIMEOUT;
+                if (event_try_consume(ev))
+                    return STATUS_SUCCESS;
             }
-            return STATUS_SUCCESS;
         }
     }
 
@@ -770,13 +856,17 @@ static NTSTATUS wait_on_body(void *body, const OBJECT_TYPE *type,
         }
         if (timeout_ms == 0xFFFFFFFF) {
             mutex_lock(&mo->mutex);
-        } else {
+        } else if (!mutex_trylock(&mo->mutex)) {
             uint64_t deadline = uptime_ns()
                                 + (uint64_t)timeout_ms * 1000000ULL;
-            while (!mutex_trylock(&mo->mutex)) {
+            for (;;) {
                 if (uptime_ns() >= deadline)
                     return STATUS_TIMEOUT;
                 nt_wait_block_one_tick();
+                if (uptime_ns() >= deadline)
+                    return STATUS_TIMEOUT;
+                if (mutex_trylock(&mo->mutex))
+                    break;
             }
         }
         if (mo->abandoned) {
@@ -792,13 +882,17 @@ static NTSTATUS wait_on_body(void *body, const OBJECT_TYPE *type,
             sem_wait(s);
             return STATUS_SUCCESS;
         }
-        {
+        if (!sem_trywait(s)) {
             uint64_t deadline = uptime_ns()
                                 + (uint64_t)timeout_ms * 1000000ULL;
-            while (!sem_trywait(s)) {
+            for (;;) {
                 if (uptime_ns() >= deadline)
                     return STATUS_TIMEOUT;
                 nt_wait_block_one_tick();
+                if (uptime_ns() >= deadline)
+                    return STATUS_TIMEOUT;
+                if (sem_trywait(s))
+                    break;
             }
         }
         return STATUS_SUCCESS;
@@ -814,10 +908,14 @@ static NTSTATUS wait_on_body(void *body, const OBJECT_TYPE *type,
         if (timeout_ms != 0xFFFFFFFF && t->state != TASK_DEAD) {
             uint64_t deadline = uptime_ns()
                                 + (uint64_t)timeout_ms * 1000000ULL;
-            while (t->state != TASK_DEAD) {
+            for (;;) {
                 if (uptime_ns() >= deadline)
                     return STATUS_TIMEOUT;
                 nt_wait_block_one_tick();
+                if (uptime_ns() >= deadline)
+                    return STATUS_TIMEOUT;
+                if (t->state == TASK_DEAD)
+                    break;
             }
         }
         task_waitpid(t->pid);
