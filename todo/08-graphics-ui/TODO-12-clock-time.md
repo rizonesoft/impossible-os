@@ -44,7 +44,7 @@ Section 1 supplies the civil API in `include/kernel/time.h` and exposes Unix sec
 
 | ⭐  | Order | Deliverable                                                                              | Depends On                                                             | Status |
 | --- | :---: | ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | :----: |
-| 💎  |   1   | §1 Kernel time API -- `time_init/now/now_local/to_datetime/datetime_to_time/set/set_tz` | FILETIME, timezone snapshot, registry and `SYS_TIME=55`        |  [/]   |
+| 💎  |   1   | §1 Kernel time API -- `time_init/now/now_local/to_datetime/datetime_to_time/set/set_tz` | FILETIME, timezone snapshot, registry and `SYS_TIME=55`        |  [x]   |
 | 💎  |   6   | §6 Monotonic uptime -- `uptime_ms()` uint64, `uptime` shell command                     | §1 (`time_init()` must run at boot before `uptime_ms()` callers)      |  [ ]   |
 | 💎  |   2   | §2 Time formatting -- `time_format()` with strftime specifiers, Registry 24h/date-fmt   | §1 `struct datetime` must exist                                        |  [ ]   |
 | 💎  |   5   | §5 Timezone database -- embedded `tz_entry[]` table, DST rules, `tz_find_by_name()`    | §2 formatting (DST applies before formatting local time)               |  [ ]   |
@@ -73,7 +73,7 @@ Changes to `HKLM\SYSTEM\DateTime\TimezoneOffsetMin` last for this session. Cross
 - [x] In `src/kernel/time.c`, `time_set_timezone()` stores the signed minute offset in the session registry and publishes the new bias on successful write.
 - [x] Define `SYS_TIME` as 55 in `include/kernel/sched/syscall.h`. In `src/kernel/sched/syscall.c`, route INT 0x80 number 55 to `src/kernel/time.c` (`time_now()`). Expose the zero-argument wrapper in `user/include/syscall.h` (`sys_time()`).
 - [x] In `src/kernel/main/boot_storage.c`, call the `src/kernel/time.c` entry point `time_init()` after wall clock and zone initialization.
-- [ ] Commit: `"time: kernel time API -- time_init/now/local/to_datetime/set/set_tz, SYS_TIME=55"`
+- [x] Commit: `"time: kernel time API -- time_init/now/local/to_datetime/set/set_tz, SYS_TIME=55"`
 
 - [x] Saved timezone disappears on reboot
   - P2, plan pass at `ae931a089`, `todo/08-graphics-ui/TODO-12-clock-time.md:70-78`
@@ -113,6 +113,9 @@ The registry serializes handle reservation and release across unrelated opens. E
 - [x] Section file inventory omits the new logging probe
   - P3, reconciliation pass at `4d6509645`, `todo/08-graphics-ui/TODO-12-clock-time.md:60`
   - Recommendation: Add include/kernel/klog.h and src/kernel/klog.c to the section 1 file inventory.
+
+> **Verified:** 2026-12-13 | commit `865c57089` | 21/21 items | build OK | tests 43335/43335 PASS (CI parity 43318 kernel + 17 user-mode), smoke matrix 50/50, WHPX DESKTOP_READY with VFS and EXEC timing misses and idle cutoff
+> **Quality reviewed:** 2026-12-13 | Codex 17x (2 plans, 5 rounds, 5 performance, 2 completion, 3 reconciliation) | 6M+14L fixed, 0 open | scope: kernel-code-quality
 
 ## 2. Time Formatting
 
