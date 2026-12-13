@@ -55,6 +55,7 @@ struct fx_volume {
     uint32_t             crash_after;       /* FX_NO_CRASH when disarmed */
     uint32_t             syncs;             /* device-cache syncs asked for */
     int                  fail_sync;         /* a sync reports failure */
+    int                  clean_during_sync; /* an unmount marks the volume clean while a sync runs */
 };
 
 static int fx_read(uint64_t lba, uint32_t count, void *buf, void *data)
@@ -107,6 +108,10 @@ static int fx_flush(void *data)
     struct fx_volume *fx = (struct fx_volume *)data;
 
     fx->syncs++;
+    if (fx->clean_during_sync) {
+        fx->clean_during_sync = 0;
+        fat32_mark_clean(fx->vol);
+    }
     return fx->fail_sync ? -1 : 0;
 }
 
@@ -4967,6 +4972,47 @@ static void test_fat32_replace_frees_after_sync(void)
     fx_close(&fx);
 }
 
+/* The window between publishing the empty entry and settling its old chain:
+ * an unmount that marks the volume clean while the replace waits on its sync
+ * leaves no clean marker, and a free whose FAT write-back fails marks the
+ * volume for repair. */
+static void test_fat32_replace_reclaim_window(void)
+{
+    uint32_t leg;
+
+    for (leg = 0; leg < 2u; leg++) {
+        struct fx_volume fx;
+        struct fat32_file root;
+        struct vfs_node *n;
+
+        TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+        if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+        fx_root_dir(&fx, &root);
+        n = fx_populated(&fx, &root, "h.txt", FAT32_ATTR_HIDDEN);
+        TEST_ASSERT(n != NULL, "a populated hidden file");
+        if (n) {
+            uint32_t fc = ((struct fat32_file *)n->fs_data)->first_cluster;
+            const uint32_t *fat1 = (const uint32_t *)(fx.disk + (uint64_t)fx.vol->bpb.first_fat_sector * 512u);
+
+            fat32_mark_dirty(fx.vol);
+            scache_flush(fx.vol);
+            if (leg == 0u) {
+                fx.clean_during_sync = 1;
+                TEST_ASSERT_EQ(n->ops->replace(n, FAT32_ATTR_HIDDEN), 0, "a replace with an unmount during its sync");
+                scache_flush(fx.vol);
+                TEST_ASSERT((fat1[1] & 0x08000000u) == 0, "leaves no clean marker while its chain is unsettled");
+            } else {
+                fx.fail_write_lba = fx.vol->bpb.first_fat_sector + fc * 4u / 512u;
+                TEST_ASSERT_EQ(n->ops->replace(n, FAT32_ATTR_HIDDEN), 0, "a replace whose free fails to write back");
+                fx.fail_write_lba = FX_NO_FAULT;
+                TEST_ASSERT(fx.vol->needs_repair, "marks the volume for repair");
+            }
+            TEST_ASSERT_EQ(fx.vol->reclaims_pending, 0u, "and settles its count");
+        }
+        fx_close(&fx);
+    }
+}
+
 /* An entry write that reports an error and cannot be read back may or may not
  * have landed: the replace fails, the chain stays allocated, and the volume
  * takes no more writes and keeps no clean marker until a repair settles it. */
@@ -5008,6 +5054,13 @@ static void test_fat32_replace_unverifiable_write(void)
         fc = ((struct fat32_file *)n->fs_data)->first_cluster;
         scache_flush(fx.vol);
         fx_cold(&fx);
+        {
+            static uint8_t junk[512];
+
+            junk[0] = 0x5A;   /* a dirty sector the cache holds from before */
+            TEST_ASSERT_EQ(fat32_write_sector(fx.vol, cluster_to_sector(fx.vol, FX_ROOT_CLUSTER + 7u), junk), 0,
+                           "a sector waits dirty in the cache");
+        }
         fx.landed_fail_lba = sector;
         fx.fail_read_lba = sector;
         fx.fail_read_skip = reads - 1u;
@@ -5016,6 +5069,11 @@ static void test_fat32_replace_unverifiable_write(void)
         fx.landed_fail_lba = FX_NO_FAULT;
         fx.fail_read_lba = FX_NO_FAULT;
         TEST_ASSERT(fx.vol->read_only && fx.vol->needs_repair, "and stops writes until a repair");
+        {
+            uint32_t w = fx.writes;
+
+            TEST_ASSERT(scache_flush(fx.vol) != 0 && fx.writes == w, "the cache included");
+        }
         TEST_ASSERT(fc >= 2 && fat32_read_fat_entry(fx.vol, fc, &next) == 0 && next != 0,
                     "with the old chain still allocated");
     }
@@ -5520,6 +5578,8 @@ void test_register_fat32(void)
                             test_fat32_failed_replace_keeps_file, TEST_CAT_FS);
     test_suite_register_cat("fat32: a replace frees the old chain after a device sync",
                             test_fat32_replace_frees_after_sync, TEST_CAT_FS);
+    test_suite_register_cat("fat32: a replace settles its old chain before a clean marker",
+                            test_fat32_replace_reclaim_window, TEST_CAT_FS);
     test_suite_register_cat("fat32: an unverifiable replace write stops writes until repair",
                             test_fat32_replace_unverifiable_write, TEST_CAT_FS);
     test_suite_register_cat("fat32: a replace refuses an ambiguous entry",

@@ -622,6 +622,10 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
   - Found in 02-kernel-core/TODO-12 section 43 (performance pass at `f358ff39d`). Today the volume keeps one listing and each component evicts the last. Done when a warm nested open reads no directory cluster.
 - [ ] A FAT32 node is pinned from lookup through a destructive open: a slot `finddir` hands out cannot be reused by another lookup between the driver's open check and `ref_count++` (XREF: 02-kernel-core/TODO-12 section 44)
 - [ ] A truncate or replace never frees clusters a shared reader is still reading: readers and the cut share one sleepable lifetime rule, or freed clusters wait for readers of the old chain to drain (XREF: 02-kernel-core/TODO-12 section 44)
+- [ ] Every writable FAT32 mount sets the dirty marker before its first write, not only BlackBox (`partition.c`), so a session that ends without a clean marker is repaired at the next mount
+  - Consumer: `needs_repair` and `reclaims_pending` withhold the clean marker after a replace that kept a chain (02-kernel-core/TODO-12 section 44); a volume that mounted clean keeps its old marker today.
+- [ ] The repair recovers a lost chain into `FOUND.NNN\FILENNNN.CHK` as chkdsk does, instead of freeing it (`fat32_fsck.c` lost-cluster pass)
+  - A replace whose entry write could not be verified leaves the old chain allocated for exactly this (02-kernel-core/TODO-12 section 44); freeing it loses the contents a failed NtCreateFile promised to keep.
 
 **Test checkpoint:** `FAT32: a half-linked cluster stays allocated`, `FAT32: an open node keeps its directory`, `VFS: a truncate publishes the size under its lock` and `ntfs: a listing needs no node per entry` pass, and each fails with its fix removed.
 

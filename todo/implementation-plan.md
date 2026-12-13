@@ -433,7 +433,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                          | Needs      | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [/]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                                           | none       |    15 |
+| [/]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                                           | none       |    17 |
 | [ ]  | `D02 T12 §45` | FAT32 chain trust: one repair rule and checked successors                                            | none       |     4 |
 | [ ]  | `D02 T12 §46` | FAT32 write-path performance: growth, gaps and first clusters                                        | none       |    11 |
 | [ ]  | `D05 T04 §19` | Create options: share access, file attributes and the create race                                    | none       |     6 |
@@ -1995,7 +1995,7 @@ Disks need the driver model of Phase 4, and everything from the registry hives t
 | [ ]  | `D05 T04 §17` | FAT32 Volume-Lock Hold Time -- No Blocking Disk I/O Under the `cli` `vol->lock` | none  |     4 |
 | [ ]  | `D05 T04 §18` | Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)                         | none  |    14 |
 | [/]  | `D05 T04 §21` | FAT32 chain reads that fail, and nodes a handle holds                           | none  |     5 |
-| [/]  | `D05 T04 §22` | Backend findings of the native file services review                             | none  |    35 |
+| [/]  | `D05 T04 §22` | Backend findings of the native file services review                             | none  |    37 |
 | [ ]  | `D05 T05 §1`  | IRP Engine                                                                      | none  |     8 |
 | [ ]  | `D05 T05 §2`  | MDL -- Memory Descriptor List                                                   | none  |     7 |
 | [ ]  | `D05 T05 §3`  | File Handle Table                                                               | none  |     9 |

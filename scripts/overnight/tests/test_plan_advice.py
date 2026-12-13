@@ -123,12 +123,6 @@ def test_opus_falls_back_to_the_claude_subscription():
         assert r.run(CLAUDECODE=None) == (0, "from agy\n") and not (r.root / "claude-calls").exists()
 
 
-if __name__ == "__main__":
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_"):
-            fn()
-            print("PASS", name)
-
 
 def test_the_adviser_is_not_the_run():
     # The run's Stop guard holds any session that carries the run's marker, so an
@@ -136,3 +130,10 @@ def test_the_adviser_is_not_the_run():
     with tempfile.TemporaryDirectory() as tmp:
         r = Repo(tmp, 'echo "run=${OVERNIGHT_SEQUENCER_RUN:-unset} conv=${ANTIGRAVITY_CONVERSATION_ID:-unset}"')
         assert r.run(OVERNIGHT_SEQUENCER_RUN="1", ANTIGRAVITY_CONVERSATION_ID="c") == (0, "run=unset conv=unset\n")
+
+
+if __name__ == "__main__":
+    for name, fn in sorted(globals().items()):
+        if name.startswith("test_"):
+            fn()
+            print("PASS", name)

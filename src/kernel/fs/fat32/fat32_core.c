@@ -248,8 +248,9 @@ static scache_entry_t *scache_evict(struct fat32_volume *vol)
 
     if (vol->cache[lru_idx].dirty) {
         /* A dirty sector whose write fails stays cached and dirty: dropping
-         * it would lose the only copy. The caller gets no slot. */
-        if (blkdev_write(vol->dev, vol->cache[lru_idx].sector, 1,
+         * it would lose the only copy. The caller gets no slot. A volume
+         * that turned read-only writes nothing, its cache included. */
+        if (vol->read_only || blkdev_write(vol->dev, vol->cache[lru_idx].sector, 1,
                          vol->cache[lru_idx].data) != 0) {
             klog(LOG_ERROR, "fat32", "Write-back of sector %u failed, kept in cache",
                  (uint64_t)vol->cache[lru_idx].sector);
@@ -269,10 +270,11 @@ int scache_flush(struct fat32_volume *vol)
     int rc = 0;
     for (i = 0; i < SCACHE_SLOTS; i++) {
         if (vol->cache[i].valid && vol->cache[i].dirty) {
-            if (blkdev_write(vol->dev, vol->cache[i].sector, 1,
-                             vol->cache[i].data) != 0) {
+            if (vol->read_only || blkdev_write(vol->dev, vol->cache[i].sector, 1,
+                                               vol->cache[i].data) != 0) {
                 /* Keep the slot dirty so a later flush can retry; the
-                 * caller's durability decision needs the failure. */
+                 * caller's durability decision needs the failure. A volume
+                 * that turned read-only writes nothing back. */
                 rc = -1;
                 continue;
             }
