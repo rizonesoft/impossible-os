@@ -1771,6 +1771,26 @@ def _lane5_codex_suited(root: Path, lane_map: dict, cand: dict, live: set[str],
     return None
 
 
+def _merge_lane5_debt_paths(root: Path, lane_map: dict, cand: dict, tracked: set[str] | None,
+                            base_paths: list[str]) -> tuple[list[str], str | None]:
+    """For a lane 5 debt row, merge its authoritative inferred lease with BASE_PATHS so explicit --paths
+    cannot bypass Claude routing or another lane's reservation across claim-next, claim-section, and assign."""
+    if not _lane5_debt_match(cand, tracked):
+        return base_paths, None
+    tf, sec = cand["todo_file"], int(cand["section"])
+    try:
+        text = _section_text(root, tf, sec)
+    except (OSError, UnicodeDecodeError) as exc:
+        return [], f"{tf} cannot be read to infer the lease: {exc}"
+    inferred, why = _infer_leased_paths(root, tf, text, allow_orchestrator=False, lane_map=lane_map)
+    if why:
+        return [], why
+    try:
+        return _validate_paths([*base_paths, *inferred], allow_orchestrator=False), None
+    except BusError as exc:
+        return [], str(exc)
+
+
 def _lane5_waiting_debt(root: Path, lane_map: dict, ready_cands: list[dict], claims: dict,
                         live: set[str], rows: dict[int, set[tuple[str, int]]],
                         tracked: set[str], other_paths: list[str] | None = None) -> str | None:
@@ -2329,20 +2349,11 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                     except BusError as exc:
                         skipped.append({"claim": key, "reason": str(exc)})
                         continue
-                    # For lane 5 debt rows, preserve the authoritative inferred lease alongside explicit paths so
-                    # --paths cannot bypass a reservation blocking the debt row's own work.
-                    if args.lane == LANE5_NAME and _lane5_debt_match(cand, tracked):
-                        try:
-                            text = _section_text(pin_root, tf, int(sec))
-                        except (OSError, UnicodeDecodeError) as exc:
-                            skipped.append({"claim": key, "reason": f"{tf} cannot be read to infer the lease: {exc}"})
-                            continue
-                        inferred, why = _infer_leased_paths(pin_root, tf, text, allow_orchestrator=False,
-                                                            lane_map=now_map)
+                    if args.lane == LANE5_NAME:
+                        c_paths, why = _merge_lane5_debt_paths(pin_root, now_map, cand, tracked, c_paths)
                         if why:
                             skipped.append({"claim": key, "reason": why})
                             continue
-                        c_paths = _validate_paths([*c_paths, *inferred], allow_orchestrator=False)
                 elif cand.get("paths"):
                     try:
                         c_paths = _validate_paths([tf, *cand["paths"]], allow_orchestrator=is_main)
@@ -2484,8 +2495,13 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
         why = _retired_refusal(now_map, args.lane) or (None if is_main else _protected_row(root, todo_file, sec))
         if why:
             raise BusError(why)
+        cand = {"todo_file": todo_file, "section": sec, "text": _infer_section_text(root, todo_file, sec)}
         if explicit is not None:
             paths = explicit
+            if args.lane == LANE5_NAME:
+                paths, why = _merge_lane5_debt_paths(root, now_map, cand, tracked, paths)
+                if why:
+                    raise BusError(why)
         else:
             try:
                 text = _section_text(root, todo_file, sec)
@@ -2495,7 +2511,6 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
             if why:
                 raise BusError(why)
         why = _refuse_claude_routed(now_map, paths, is_main)
-        cand = {"todo_file": todo_file, "section": sec, "text": _infer_section_text(root, todo_file, sec)}
         other_paths = _other_reserved_paths(now_map, claims_data, args.lane)
         why = why or _helper_refusal(now_map, args.lane, cand, live, root, rows,
                                      tracked=tracked, ready_cands=ready_cands, claims=claims_data["claims"],
@@ -2757,7 +2772,7 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
         raise BusError(f"invalid --todo path {todo_file!r}")
     if lanes.covers_orchestrator_only(todo_file):
         raise BusError(f"path {todo_file!r} belongs exclusively to the orchestrator (main)")
-    paths = _validate_paths([todo_file, *args.paths.split(",")])
+    base_paths = _validate_paths([todo_file, *args.paths.split(",")])
     sec = int(args.section)
     key = f"{todo_file} {SEC_SIGN}{sec}"
     _warm_primary_root(repo_root)                  # git runs here, never under the bus lock
@@ -2775,19 +2790,24 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
         else:
             ready_cands = None
 
-    def lane_refusal(claims_data: dict) -> tuple[str | None, dict]:
+    def lane_refusal(claims_data: dict) -> tuple[str | None, dict, list[str]]:
         # Read again inside each locked attempt, from one current view: a lane that went live, or a map or focus
         # plan that changed, after an earlier read is what decides.
         root, now_map, live, rows = _admission_view(repo_root, args.lane)
         if _todo_snapshot_sig(root) != snap_sig:
             raise _SnapshotStale()
         cand = {"todo_file": todo_file, "section": sec, "text": _infer_section_text(root, todo_file, sec)}
+        eff_paths = base_paths
+        if args.lane == LANE5_NAME:
+            eff_paths, why_merge = _merge_lane5_debt_paths(root, now_map, cand, tracked, base_paths)
+            if why_merge:
+                return why_merge, now_map, base_paths
         other_paths = _other_reserved_paths(now_map, claims_data, args.lane)
         return (_retired_refusal(now_map, args.lane) or _protected_row(root, todo_file, sec)
-                or _refuse_claude_routed(now_map, paths, False)       # the map as it is now, not at the command's start
+                or _refuse_claude_routed(now_map, eff_paths, False)   # the map as it is now, not at the command's start
                 or _helper_refusal(now_map, args.lane, cand, live, root, rows,
                                    tracked=tracked, ready_cands=ready_cands, claims=claims_data["claims"],
-                                   other_paths=other_paths, tracked_known=True)), now_map
+                                   other_paths=other_paths, tracked_known=True)), now_map, eff_paths
 
     def attempt(prep: _WorkerPrep | None) -> int | None:
         with lanes.bus_lock():
@@ -2795,7 +2815,7 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
             claims_data = _load_claims()
             claims = claims_data["claims"]
             handoffs_data = _load_handoffs()
-            why, cur_map = lane_refusal(claims_data)
+            why, cur_map, paths = lane_refusal(claims_data)
             cur_cfg = None if why else _check_lane(cur_map, args.lane)
             if why:
                 raise BusError(why)
