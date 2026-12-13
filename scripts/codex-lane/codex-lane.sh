@@ -48,9 +48,8 @@ case "$CMD" in
     if [ "$up" -ne 0 ]; then
       worktree || exit 1
       [ -f "$WT/$BRIEF" ] || { echo "no brief for lane $N in its worktree: $BRIEF" >&2; exit 2; }
-      # The Codex Stop hook (.codex/hooks.json) holds this writer while its checkout has work left once Codex has
-      # approved it, a one-time step per checkout Codex keeps (lanes section 47):
-      #   python3 scripts/codex-hook-trust.py --root <worktree>
+      # The Codex Stop hook (.codex/hooks.json) holds this writer while its checkout has work left once it is
+      # approved: Codex asks at the first session in a checkout and keeps the answer (lanes section 47).
     fi
     {
       # One writer per lane number: lane.sh session-start makes the session under lane N's lifecycle lock, only when

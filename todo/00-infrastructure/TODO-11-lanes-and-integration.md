@@ -2454,13 +2454,12 @@ On 2026-12-13 three Codex sessions stopped on their own and sat idle: Impossible
   - A lane writer (`IMPOSSIBLE_OS_LANE`, not main) is held while it holds a claimed or assigned section, never while a stop of its lane is pending or recorded
   - A standalone Codex writer (`IMPOSSIBLE_OS_CODEX_WRITER`, set by its launcher) is held while its checkout has uncommitted work or commits origin lacks
   - An operator's session carries neither and is never held, a reviewer `codex-dispatch.sh` marks is never held, and damaged or unreadable state holds nothing
-- [x] Codex approves the hook once per checkout, an approval it keeps: `python3 scripts/codex-hook-trust.py --root <checkout>` (from Impossible Brand, reviewed here)
-  - It approves only the canonical bridge command the checkout's own hooks file registers, and ends its app-server's whole process group on every exit
-  - Run once per Codex checkout before its first start; an automatic approval inside the start was tried and removed after two review rounds kept finding timing faults in it
+- [x] Codex approves the hook once per checkout through its own client: the first session in a checkout asks the person at the keyboard to trust the project hook, and Codex keeps the answer
+  - The watcher answers that prompt in the lane's pane at each restart it makes; a helper script that approved through `codex app-server` was tried and removed after four review rounds kept finding process-lifecycle faults in it
 - [x] Every Codex writer runs as a lane, so `lanes.py`'s heartbeat restarts a dead writer and nudges an idle one (`_codex_idle_secs`, already in place)
   - Lane 14 did in section 40; until section 45 moves lane 5's Codex session in, the writer hold (`IMPOSSIBLE_OS_CODEX_WRITER`) holds it; section 45 moves it in (-> XREF section 45, item "lane 5's engine is one line of the map")
 - [x] A Codex session's goal survives a restart: a Codex lane always starts fresh from `docs/infrastructure/lane-prompts/worker.md`, which opens with the operating mandate, so the goal is that prompt; verify and keep it
-- [x] Tests that fail first: the bridge holds a Codex stop exactly when it holds an agy stop and allows it otherwise; a malformed payload is held; `codex-hook-trust.py` approves only this hook against a stub app-server
+- [x] Tests that fail first: the bridge holds a Codex stop exactly when it holds an agy stop and allows it otherwise; a malformed payload is held; the writer hold for lanes and standalone writers, reviewers, damaged bus state and pending stops
 - [x] Commit: `"lanes: every Codex session has the Stop hook and heartbeat the other engines have"`
 
 - [x] Nested Astra reviewers inherit the writer's Stop hold
