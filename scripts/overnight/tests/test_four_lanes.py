@@ -6892,6 +6892,22 @@ def test_lane_5_revalidates_snapshot_when_metadata_changes_during_prep(helper_re
     collapsed = bus._collapse_paths(["user/", *huge_paths])
     assert collapsed == ["user/"] and (time.monotonic() - t_col) < 0.5
 
+    # 17. Symmetric O(n * depth) _lists_overlap on two disjoint 4,500-entry record-sized leases (< 0.5s)
+    #     and pre-collapse rejection of an over-deep single path hint (240,000 components).
+    lease_a = [f"a/{i:04d}.c" for i in range(4500)]
+    lease_b = [f"b/{i:04d}.c" for i in range(4500)]
+    t_ov = time.monotonic()
+    assert not bus._lists_overlap(lease_a, lease_b + lease_b)
+    assert bus._lists_overlap(["a/"], lease_a) and bus._lists_overlap(lease_a, ["a"])
+    assert (time.monotonic() - t_ov) < 0.5
+    cjson_deep = helper_repo["tmp"] / "deep_hint.json"
+    cjson_deep.write_text(json.dumps([{"todo_file": "todo/11-apps/TODO-02-app.md", "section": 1, "paths": ["a/" * 240000 + "x"]}]))
+    t_deep = time.monotonic()
+    with pytest.raises(bus.BusError, match="oversized or over-deep"):
+        bus.cmd_claim_next(
+            argparse.Namespace(lane="lane-5", candidates_json=str(cjson_deep), paths=None), primary)
+    assert (time.monotonic() - t_deep) < 0.5
+
 
 def test_lane_5_edge_cases_hardware_debt_fences_blocked_debt_cjson_and_unreadable_track(helper_repo):
     """Covers hardware-bound follow-ups, debt blocked by another lane's lease, --candidates-json intersection,

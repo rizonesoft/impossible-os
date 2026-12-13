@@ -418,7 +418,32 @@ def _entries_overlap(a: str, b: str) -> bool:
 
 
 def _lists_overlap(a_list: list[str], b_list: list[str]) -> bool:
-    return any(_entries_overlap(a, b) for a in a_list for b in b_list)
+    """Symmetric ancestor/exact overlap between two path lists in O((|a| + |b|) * depth)."""
+    if not a_list or not b_list:
+        return False
+    b_norm: set[str] = set()
+    b_ancestors: set[str] = set()
+    for b in b_list:
+        bn = b.rstrip("/")
+        if not bn:
+            continue
+        b_norm.add(bn)
+        idx = bn.find("/")
+        while idx != -1:
+            b_ancestors.add(bn[:idx])
+            idx = bn.find("/", idx + 1)
+    for a in a_list:
+        an = a.rstrip("/")
+        if not an:
+            continue
+        if an in b_norm or an in b_ancestors:
+            return True
+        idx = an.find("/")
+        while idx != -1:
+            if an[:idx] in b_norm:
+                return True
+            idx = an.find("/", idx + 1)
+    return False
 
 
 def _orchestrator_state(lane_map: dict, now: float | None = None) -> tuple[str, dict | None]:
@@ -1027,7 +1052,15 @@ def _load_candidates_json_hints(candidates_json: Path) -> tuple[list[dict], str]
         if paths is not None:
             if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
                 raise BusError(f"--candidates-json[{idx}].paths must be a JSON array of strings or null")
-            paths = _collapse_paths([p.strip() for p in paths if p.strip()])
+            bounded: list[str] = []
+            for raw_p in paths:
+                p = raw_p.strip()
+                if not p:
+                    continue
+                if len(p) > lanes.ENTRY_MAX or p.count("/") > lanes.DEPTH_MAX:
+                    raise BusError(f"--candidates-json[{idx}].paths contains an oversized or over-deep path")
+                bounded.append(p)
+            paths = _collapse_paths(bounded)
             if len(json.dumps(paths).encode("utf-8")) > lanes.RECORD_MAX - 128:
                 raise BusError(f"--candidates-json[{idx}].paths exceeds {lanes.RECORD_MAX} byte worker record budget")
         hints.append({"todo_file": tf, "section": sec, "paths": paths})
