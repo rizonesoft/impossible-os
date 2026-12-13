@@ -89,6 +89,11 @@ int mutex_lock_timeout(mutex_t *m, uint32_t timeout_ms);
 void mutex_sub_attach(mutex_t *m, struct sched_wait_sub *sub);
 void mutex_sub_detach(mutex_t *m, struct sched_wait_sub *sub);
 
+/* Atomic deadline-checked trylock under m->guard for NtWaitForMultipleObjects. */
+int mutex_trylock_before(mutex_t *m, uint64_t deadline_ns,
+                         const struct sched_wait_sub *sub,
+                         uint8_t pre_ready, uint64_t pre_gen);
+
 /* Detach a retiring thread from this mutex's array or overflow queue under
  * m->guard so slot reuse can never corrupt an active overflow chain. */
 void mutex_detach_thread(mutex_t *m, struct thread *thr);

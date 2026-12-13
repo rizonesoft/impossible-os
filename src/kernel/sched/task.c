@@ -4551,6 +4551,22 @@ int32_t task_waitpid(uint32_t child_pid)
 
 static void thread_free_stacks(struct thread *thr);  /* defined below thread_join */
 
+void task_reclaim_unpublished_slot(uint32_t pid)
+{
+    uint64_t rflags;
+
+    if (pid == 0u || pid >= TASK_MAX)
+        return;
+
+    rflags = local_irq_save();
+    if (pid + 1u == num_tasks && tasks[pid].state == TASK_DEAD) {
+        num_tasks = pid;
+        tasks[pid].pid = 0;
+        tasks[pid].num_threads = 0;
+    }
+    local_irq_restore(rflags);
+}
+
 void task_cleanup(uint32_t pid)
 {
     if (pid >= num_tasks || pid == 0)

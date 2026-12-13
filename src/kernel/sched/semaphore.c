@@ -245,7 +245,8 @@ void sem_signal(semaphore_t *s)
     uint64_t now;
     spin_lock_irqsave(&s->lock, &flags);
     now = uptime_ns();
-    s->signal_gen++;
+    if (s->count <= 0)
+        s->signal_gen++;
     s->count++;
     (void)sem_wake_one_locked(s, now);
     sem_notify_multi_locked(s, now);
@@ -263,7 +264,8 @@ void sem_signal_n(semaphore_t *s, int32_t n)
 
     spin_lock_irqsave(&s->lock, &flags);
     now = uptime_ns();
-    s->signal_gen++;
+    if (s->count <= 0)
+        s->signal_gen++;
     s->count += n;
     for (i = 0; i < n; i++) {
         if (!sem_wake_one_locked(s, now))
@@ -387,7 +389,38 @@ int sem_trywait(semaphore_t *s)
     spin_lock_irqsave(&s->lock, &flags);
     if (s->count > 0) {
         s->count--;
+        if (s->count == 0)
+            s->signal_gen++;
         ok = 1;
+    }
+    spin_unlock_irqrestore(&s->lock, flags);
+    return ok;
+}
+
+int sem_trywait_before(semaphore_t *s, uint64_t deadline_ns,
+                       const struct sched_wait_sub *sub,
+                       uint8_t pre_ready, uint64_t pre_gen)
+{
+    uint64_t flags;
+    int ok = 0;
+
+    spin_lock_irqsave(&s->lock, &flags);
+    if (s->count > 0) {
+        int eligible = 1;
+        if (deadline_ns != 0ULL && uptime_ns() >= deadline_ns) {
+            uint64_t gen = s->signal_gen;
+            int sub_ok = (sub &&
+                          __atomic_load_n(&sub->signaled_before_deadline, __ATOMIC_ACQUIRE) &&
+                          gen == __atomic_load_n(&sub->eligible_gen, __ATOMIC_ACQUIRE));
+            int pre_ok = (pre_ready && gen == pre_gen);
+            eligible = (sub_ok || pre_ok);
+        }
+        if (eligible) {
+            s->count--;
+            if (s->count == 0)
+                s->signal_gen++;
+            ok = 1;
+        }
     }
     spin_unlock_irqrestore(&s->lock, flags);
     return ok;

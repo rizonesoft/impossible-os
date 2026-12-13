@@ -3343,6 +3343,8 @@ static event_t s_proc_retire_ev;
 static volatile uint32_t s_proc_retire_ready;
 static volatile uint32_t s_norm_sib_created;
 static volatile uint32_t s_rem_sib_created;
+static volatile uint32_t s_norm_sib_queued;
+static volatile uint32_t s_rem_sib_queued;
 static event_t s_ap_wake_ev;
 static volatile uint32_t s_ap_wake_ran;
 static volatile uint32_t s_ap_wake_dpc_cpu;
@@ -3359,8 +3361,16 @@ static void proc_retire_normal_entry(void)
 {
     struct task *cur = task_current();
     int sib = kthread_create(proc_retire_sibling_entry, (void *)0, 0);
-    if (sib > 0 && cur) {
-        (void)sched_set_thread_priority(cur->pid, (uint32_t)sib, 30u);
+    if (sib > 0 && cur &&
+        sched_set_thread_priority(cur->pid, (uint32_t)sib, 30u) == 0) {
+        run_queue_t *rq = sched_rq_dispatch_target();
+        uint64_t flags;
+        uint32_t queued;
+        spin_lock_irqsave(&rq->lock, &flags);
+        queued = (cur->threads[sib].rq_queued == 1u &&
+                  cur->threads[sib].rq_owner == rq) ? 1u : 0u;
+        spin_unlock_irqrestore(&rq->lock, flags);
+        __atomic_store_n(&s_norm_sib_queued, queued, __ATOMIC_RELEASE);
         __atomic_store_n(&s_norm_sib_created, 1u, __ATOMIC_RELEASE);
     }
     task_exit(0x42);
@@ -3370,8 +3380,16 @@ static void proc_retire_remote_entry(void)
 {
     struct task *cur = task_current();
     int sib = kthread_create(proc_retire_sibling_entry, (void *)0, 0);
-    if (sib > 0 && cur) {
-        (void)sched_set_thread_priority(cur->pid, (uint32_t)sib, 30u);
+    if (sib > 0 && cur &&
+        sched_set_thread_priority(cur->pid, (uint32_t)sib, 30u) == 0) {
+        run_queue_t *rq = sched_rq_dispatch_target();
+        uint64_t flags;
+        uint32_t queued;
+        spin_lock_irqsave(&rq->lock, &flags);
+        queued = (cur->threads[sib].rq_queued == 1u &&
+                  cur->threads[sib].rq_owner == rq) ? 1u : 0u;
+        spin_unlock_irqrestore(&rq->lock, flags);
+        __atomic_store_n(&s_rem_sib_queued, queued, __ATOMIC_RELEASE);
         __atomic_store_n(&s_rem_sib_created, 1u, __ATOMIC_RELEASE);
     }
     __atomic_store_n(&s_proc_retire_ready, 1u, __ATOMIC_RELEASE);
@@ -3403,6 +3421,7 @@ static void test_sched_process_retirement_and_ap_wakeup(void)
 
     /* 1. Normal process exit with a queued sibling thread */
     __atomic_store_n(&s_norm_sib_created, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_norm_sib_queued, 0u, __ATOMIC_RELEASE);
     pid_norm = task_create(proc_retire_normal_entry, "rq_ret_norm");
     TEST_ASSERT(pid_norm > 0, "created normal-exit child process");
     if (pid_norm > 0) {
@@ -3415,6 +3434,8 @@ static void test_sched_process_retirement_and_ap_wakeup(void)
                 yield();
             TEST_ASSERT_EQ(__atomic_load_n(&s_norm_sib_created, __ATOMIC_ACQUIRE), 1u,
                            "normal-exit child created queued sibling");
+            TEST_ASSERT_EQ(__atomic_load_n(&s_norm_sib_queued, __ATOMIC_ACQUIRE), 1u,
+                           "normal-exit sibling verified queued on BSP rq before exit");
             TEST_ASSERT_EQ(__atomic_load_n(&t_norm->state, __ATOMIC_ACQUIRE),
                            (uint32_t)TASK_DEAD,
                            "normal-exit child reached TASK_DEAD before reap");
@@ -3432,6 +3453,7 @@ static void test_sched_process_retirement_and_ap_wakeup(void)
     event_init(&s_proc_retire_ev, "proc_ret_ev", EVENT_MANUAL_RESET, 0);
     __atomic_store_n(&s_proc_retire_ready, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&s_rem_sib_created, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_rem_sib_queued, 0u, __ATOMIC_RELEASE);
     pid_rem = task_create(proc_retire_remote_entry, "rq_ret_rem");
     TEST_ASSERT(pid_rem > 0, "created remote-terminate child process");
     if (pid_rem > 0) {
@@ -3443,6 +3465,8 @@ static void test_sched_process_retirement_and_ap_wakeup(void)
                        "remote child reached ready state");
         TEST_ASSERT_EQ(__atomic_load_n(&s_rem_sib_created, __ATOMIC_ACQUIRE), 1u,
                        "remote child created queued sibling");
+        TEST_ASSERT_EQ(__atomic_load_n(&s_rem_sib_queued, __ATOMIC_ACQUIRE), 1u,
+                       "remote sibling verified queued on BSP rq before kill");
         t_rem = task_get_by_pid((uint32_t)pid_rem);
         TEST_ASSERT(t_rem != (struct task *)0, "remote child task found");
         if (t_rem) {

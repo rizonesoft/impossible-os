@@ -139,6 +139,11 @@ void event_detach_thread(event_t *ev, struct thread *thr);
 void event_sub_attach(event_t *ev, struct sched_wait_sub *sub);
 void event_sub_detach(event_t *ev, struct sched_wait_sub *sub);
 
+/* Atomic deadline-checked consume under ev->lock for NtWaitForMultipleObjects. */
+int event_try_consume_before(event_t *ev, uint64_t deadline_ns,
+                             const struct sched_wait_sub *sub,
+                             uint8_t pre_ready, uint64_t pre_gen);
+
 /* Query state without blocking. Returns 1 if the event is set. */
 int event_is_set(const event_t *ev);
 

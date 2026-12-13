@@ -421,6 +421,36 @@ void event_reset(event_t *ev)
     spin_unlock_irqrestore(&ev->lock, flags);
 }
 
+int event_try_consume_before(event_t *ev, uint64_t deadline_ns,
+                             const struct sched_wait_sub *sub,
+                             uint8_t pre_ready, uint64_t pre_gen)
+{
+    uint64_t flags;
+    int ok = 0;
+
+    spin_lock_irqsave(&ev->lock, &flags);
+    if (atomic_read(&ev->state)) {
+        int eligible = 1;
+        if (deadline_ns != 0ULL && uptime_ns() >= deadline_ns) {
+            uint64_t gen = ev->signal_gen;
+            int sub_ok = (sub &&
+                          __atomic_load_n(&sub->signaled_before_deadline, __ATOMIC_ACQUIRE) &&
+                          gen == __atomic_load_n(&sub->eligible_gen, __ATOMIC_ACQUIRE));
+            int pre_ok = (pre_ready && gen == pre_gen);
+            eligible = (sub_ok || pre_ok);
+        }
+        if (eligible) {
+            if (ev->type == EVENT_AUTO_RESET) {
+                atomic_set(&ev->state, 0);
+                ev->signal_gen++;
+            }
+            ok = 1;
+        }
+    }
+    spin_unlock_irqrestore(&ev->lock, flags);
+    return ok;
+}
+
 /* ---------------------------------------------------------------------------
  * event_wait_timeout -- wait with a deadline in milliseconds
  *

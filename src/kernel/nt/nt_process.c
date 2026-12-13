@@ -150,91 +150,75 @@ static NTSTATUS NtCreateProcess_handler(uint64_t a1, uint64_t a2, uint64_t a3,
         }
     }
 
-    /* Create a kernel task (no entry point -- caller must exec into it) */
-    pid = task_create((task_entry_t)0, "NtProcess");
-    if (pid < 0) {
-        if (inherited_filter)
-            kfree(inherited_filter);
-        return STATUS_NO_MEMORY;
-    }
-
-    /* pledge/unveil ALWAYS carry to a spawned child (unlike the opt-in syscall
-     * filter) -- a pledged parent must not escape by spawning an unrestricted
-     * child. A pledged-without-proc parent is already terminated at the
-     * dispatcher before reaching here. An unpledged parent clones nothing. */
+    /* Pre-allocate PROCESS_OBJECT and caller handle BEFORE task_create() so
+     * object/handle exhaustion fails cleanly without consuming any PID slot. */
     {
-        struct task *child = task_get_by_pid((uint32_t)pid);
-        if (child && pledge_unveil_inherit(child, task_current()) != 0) {
-            /* OOM cloning the unveil set: refuse to run an under-restricted
-             * child. Run the FULL remote-death teardown (marks DEAD so
-             * find_next_task skips it + it is reaped, AND detaches the Job
-             * membership task_create inherited -- omitting the detach leaked the
-             * membership reference + active-process quota). task_terminate_remote
-             * does NOT free the task, so the mid-task_wrapper stack-free UAF the
-             * old direct-write guarded against still cannot happen. Closing the
-             * pre-exec entry==0 window is the unpublished-child-construction work
-             * in the process-exit-cleanup TODO. */
-            task_terminate_remote(child, (int32_t)STATUS_INSUFFICIENT_RESOURCES);
-            task_cleanup((uint32_t)pid);
-            if (inherited_filter)
-                kfree(inherited_filter);
-            return STATUS_INSUFFICIENT_RESOURCES;
-        }
-    }
-
-    /* Inherit handles from parent if requested. Best-effort: ob_handle_table_inherit
-     * grows the child to cover all inheritable handles and warns if memory
-     * pressure forced it to drop some. We do NOT fail here -- the child task is
-     * already created with no teardown path, so failing would leak it, whereas a
-     * partially-inherited process runs and frees its task on exit. Atomic
-     * all-or-fail (which needs a child-task teardown helper) is a tracked
-     * Handle-Inheritance follow-up item. */
-    if (inherit) {
-        struct task *child = task_get_by_pid((uint32_t)pid);
-        if (child)
-            ob_handle_table_inherit(&task_current()->handle_table,
-                                    &child->handle_table);
-    }
-
-    /* Allocate handle for the new process in caller's table */
-    {
-        HANDLE_TABLE_ENTRY *entry;
-        struct task *child = task_get_by_pid((uint32_t)pid);
+        PROCESS_OBJECT *po;
         HANDLE h;
+        struct task *child;
 
-        if (!child) {
+        po = (PROCESS_OBJECT *)ob_alloc_object(ObpProcessType);
+        if (!po) {
             if (inherited_filter)
                 kfree(inherited_filter);
-            return STATUS_UNSUCCESSFUL;
+            return STATUS_NO_MEMORY;
         }
+        po->task = (struct task *)0;
+        po->pid  = 0;
 
-        /* Allocate handle against a referenced PROCESS_OBJECT (never raw
-         * tasks[] storage, which lacks an OBJECT_HEADER). */
-        {
-            PROCESS_OBJECT *po = nt_get_or_alloc_process_object(child);
-            if (!po) {
-                task_terminate_remote(child, (int32_t)STATUS_NO_MEMORY);
-                task_cleanup((uint32_t)pid);
-                if (inherited_filter)
-                    kfree(inherited_filter);
-                return STATUS_NO_MEMORY;
-            }
-            h = ObpAllocateHandle(&task_current()->handle_table,
-                                  po, GENERIC_ALL, 0);
-            ObDereferenceObject(po);
-        }
+        h = ObpAllocateHandle(&task_current()->handle_table,
+                              po, GENERIC_ALL, 0);
         if (h == INVALID_HANDLE_VALUE) {
-            /* Retire and clean up the unpublished entryless child so handle
-             * exhaustion never leaks a suspended task slot or guarded stack. */
-            task_terminate_remote(child, (int32_t)STATUS_NO_MEMORY);
-            task_cleanup((uint32_t)pid);
+            ObDereferenceObject(po);
             if (inherited_filter)
                 kfree(inherited_filter);
             return STATUS_NO_MEMORY;
         }
 
+        /* Create a kernel task (no entry point -- caller must exec into it) */
+        pid = task_create((task_entry_t)0, "NtProcess");
+        if (pid < 0) {
+            (void)ObpFreeHandle(&task_current()->handle_table, h);
+            ObDereferenceObject(po);
+            if (inherited_filter)
+                kfree(inherited_filter);
+            return STATUS_NO_MEMORY;
+        }
+
+        child = task_get_by_pid((uint32_t)pid);
+        if (!child) {
+            (void)ObpFreeHandle(&task_current()->handle_table, h);
+            ObDereferenceObject(po);
+            if (inherited_filter)
+                kfree(inherited_filter);
+            return STATUS_UNSUCCESSFUL;
+        }
+
+        /* pledge/unveil ALWAYS carry to a spawned child. On failure, unwind
+         * handle + object + unpublished PID slot so repeated failures never
+         * exhaust TASK_MAX capacity. */
+        if (pledge_unveil_inherit(child, task_current()) != 0) {
+            (void)ObpFreeHandle(&task_current()->handle_table, h);
+            ObDereferenceObject(po);
+            task_terminate_remote(child, (int32_t)STATUS_INSUFFICIENT_RESOURCES);
+            task_cleanup((uint32_t)pid);
+            task_reclaim_unpublished_slot((uint32_t)pid);
+            if (inherited_filter)
+                kfree(inherited_filter);
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+
+        if (inherit)
+            ob_handle_table_inherit(&task_current()->handle_table,
+                                    &child->handle_table);
+
+        /* Bind PROCESS_OBJECT to the initialized child and drop our local ref
+         * (the handle table now owns the live reference). */
+        po->task = child;
+        po->pid  = child->pid;
+        ObDereferenceObject(po);
+
         *out_handle = h;
-        (void)entry;
 
         /* Publish the pre-cloned filter only AFTER every fallible step has
          * succeeded, so no error path leaves an attached-but-leaked filter. */

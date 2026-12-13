@@ -2085,6 +2085,10 @@ int32_t task_waitpid(uint32_t child_pid);
 /* Clean up a dead task's resources (free stacks). */
 void task_cleanup(uint32_t pid);
 
+/* Reclaim an unpublished tail task slot after a failed construction (e.g.
+ * NtCreateProcess failing unveil inheritance before exposing the PID). */
+void task_reclaim_unpublished_slot(uint32_t pid);
+
 /* --- Thread API --- */
 
 /* Create a new kernel-mode thread within the current task.

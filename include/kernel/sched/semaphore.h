@@ -70,6 +70,11 @@ int sem_wait_timeout(semaphore_t *s, uint32_t timeout_ms);
 void sem_sub_attach(semaphore_t *s, struct sched_wait_sub *sub);
 void sem_sub_detach(semaphore_t *s, struct sched_wait_sub *sub);
 
+/* Atomic deadline-checked trywait under s->lock for NtWaitForMultipleObjects. */
+int sem_trywait_before(semaphore_t *s, uint64_t deadline_ns,
+                       const struct sched_wait_sub *sub,
+                       uint8_t pre_ready, uint64_t pre_gen);
+
 /* Detach a retiring thread from this semaphore's array or overflow queue
  * under s->lock so slot reuse can never corrupt an active overflow chain. */
 void sem_detach_thread(semaphore_t *s, struct thread *thr);

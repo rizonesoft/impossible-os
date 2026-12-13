@@ -751,6 +751,53 @@ static uint64_t nt_wait_obj_signal_gen(void *body, const OBJECT_TYPE *type)
     return 0ULL;
 }
 
+/* Atomic deadline-checked acquire for NtWaitForMultipleObjects: validates
+ * deadline/generation eligibility and acquires under the object's own lock. */
+static int wait_try_acquire_before(void *body, const OBJECT_TYPE *type,
+                                   uint64_t deadline_ns,
+                                   const struct sched_wait_sub *sub,
+                                   uint8_t pre_ready, uint64_t pre_gen,
+                                   int *out_abandoned, int *out_limit)
+{
+    *out_abandoned = 0;
+
+    if (type == ObpEventType || type == ObpTimerType || type == ObpAlpcPortType) {
+        event_t *ev = wait_body_event(body, type);
+        return ev ? event_try_consume_before(ev, deadline_ns, sub, pre_ready, pre_gen) : 0;
+    }
+    if (type == ObpProcessType) {
+        struct task *t = ((PROCESS_OBJECT *)body)->task;
+        if (!t)
+            return 0;
+        return event_try_consume_before(&t->exit_event, deadline_ns, sub, pre_ready, pre_gen);
+    }
+    if (type == ObpMutexType) {
+        MUTEX_OBJECT *mo = (MUTEX_OBJECT *)body;
+        if (mutant_owned_by_current(mo)) {
+            if (mo->recursion >= MUTANT_MAX_RECURSION) {
+                if (out_limit)
+                    *out_limit = 1;
+                return 0;
+            }
+            if (deadline_ns != 0ULL && uptime_ns() >= deadline_ns && !pre_ready)
+                return 0;
+            mo->recursion++;
+            return 1;
+        }
+        if (mutex_trylock_before(&mo->mutex, deadline_ns, sub, pre_ready, pre_gen)) {
+            if (mo->abandoned)
+                *out_abandoned = 1;
+            return 1;
+        }
+        return 0;
+    }
+    if (type == ObpSemaphoreType) {
+        semaphore_t *s = &((SEMAPHORE_OBJECT *)body)->semaphore;
+        return sem_trywait_before(s, deadline_ns, sub, pre_ready, pre_gen);
+    }
+    return 0;
+}
+
 static void nt_multi_wait_attach(struct thread *thr,
                                  struct sched_wait_sub *subs,
                                  void *const *bodies,
@@ -1072,15 +1119,11 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
             if (wait_type == WaitAny) {
                 for (i = 0; i < count; i++) {
                     int abandoned = 0;
-                    if (past_deadline) {
-                        uint64_t cur_gen = nt_wait_obj_signal_gen(bodies[i], types[i]);
-                        if (!subs ||
-                            !__atomic_load_n(&subs[i].signaled_before_deadline, __ATOMIC_ACQUIRE) ||
-                            cur_gen != __atomic_load_n(&subs[i].eligible_gen, __ATOMIC_ACQUIRE))
-                            continue;
-                    }
-                    if (wait_try_acquire(bodies[i], types[i], &abandoned,
-                                         &limit_hit)) {
+                    if (wait_try_acquire_before(bodies[i], types[i],
+                                                (timeout_ms != 0 && timeout_ms != 0xFFFFFFFF) ? deadline : 0ULL,
+                                                subs ? &subs[i] : (const struct sched_wait_sub *)0,
+                                                pre_ready[i], pre_gen[i],
+                                                &abandoned, &limit_hit)) {
                         wait_commit_abandoned(bodies[i], types[i]);
                         nt_multi_wait_cleanup(thr, timer_armed, bodies, count);
                         return abandoned
@@ -1126,8 +1169,11 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
 
                     for (i = 0; i < count; i++) {
                         int this_abandoned = 0;
-                        if (!wait_try_acquire(bodies[i], types[i],
-                                              &this_abandoned, &limit_hit))
+                        if (!wait_try_acquire_before(bodies[i], types[i],
+                                                     (timeout_ms != 0 && timeout_ms != 0xFFFFFFFF) ? deadline : 0ULL,
+                                                     subs ? &subs[i] : (const struct sched_wait_sub *)0,
+                                                     pre_ready[i], pre_gen[i],
+                                                     &this_abandoned, &limit_hit))
                             break;
                         if (this_abandoned && first_abandoned < 0) {
                             abandoned = 1;

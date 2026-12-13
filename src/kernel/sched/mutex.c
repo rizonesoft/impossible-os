@@ -732,6 +732,42 @@ int mutex_trylock(mutex_t *m)
     return 1;  /* success */
 }
 
+int mutex_trylock_before(mutex_t *m, uint64_t deadline_ns,
+                         const struct sched_wait_sub *sub,
+                         uint8_t pre_ready, uint64_t pre_gen)
+{
+    struct task   *cur_task;
+    struct thread *cur_thread;
+    uint64_t rflags;
+
+    spin_lock_irqsave(&m->guard, &rflags);
+    if (atomic_read(&m->locked)) {
+        spin_unlock_irqrestore(&m->guard, rflags);
+        return 0;
+    }
+    if (deadline_ns != 0ULL && uptime_ns() >= deadline_ns) {
+        uint64_t gen = m->signal_gen;
+        int sub_ok = (sub &&
+                      __atomic_load_n(&sub->signaled_before_deadline, __ATOMIC_ACQUIRE) &&
+                      gen == __atomic_load_n(&sub->eligible_gen, __ATOMIC_ACQUIRE));
+        int pre_ok = (pre_ready && gen == pre_gen);
+        if (!sub_ok && !pre_ok) {
+            spin_unlock_irqrestore(&m->guard, rflags);
+            return 0;
+        }
+    }
+    atomic_set(&m->locked, 1);
+    cur_task   = task_current();
+    cur_thread = thread_current();
+    m->owner_task   = cur_task->pid;
+    m->owner_thread = cur_thread ? cur_thread->id : 0;
+    spin_unlock_irqrestore(&m->guard, rflags);
+
+    if (m->lock_order > current_max_lock_order)
+        current_max_lock_order = m->lock_order;
+    return 1;
+}
+
 int mutex_is_locked(mutex_t *m)
 {
     return atomic_read(&m->locked) ? 1 : 0;
