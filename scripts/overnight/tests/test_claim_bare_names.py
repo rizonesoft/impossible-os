@@ -20,8 +20,17 @@ def test_a_bare_routed_file_name_is_leased_by_its_path_and_refused_for_a_worker(
 
 def test_a_bare_orchestrator_only_file_name_refuses_a_worker():
     paths, why = lb._infer_leased_paths(ROOT, "todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md",
-                                        "Update `brand-contract.json` with the new rule.", lane_map=MAP)
-    assert why and "docs/design/brand-contract.json" in why, why
+                                        "Update `lanes.toml` with the new rule.", lane_map=MAP)
+    assert why and ".conclave/lanes.toml" in why, why
+    # Handoff-protected bare names still refuse when protected handoff is off, and stay out of leased_paths when on.
+    paths_off, why_off = lb._infer_leased_paths(ROOT, "todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md",
+                                                "Update `brand-contract.json` with the new rule.",
+                                                allow_protected_handoff=False, lane_map=MAP)
+    assert why_off and "docs/design/brand-contract.json" in why_off, (paths_off, why_off)
+    paths_on, why_on = lb._infer_leased_paths(ROOT, "todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md",
+                                              "Update `brand-contract.json` with the new rule.",
+                                              allow_protected_handoff=True, lane_map=MAP)
+    assert why_on is None and "docs/design/brand-contract.json" not in paths_on, (paths_on, why_on)
 
 
 def test_main_may_lease_the_bare_named_file():
