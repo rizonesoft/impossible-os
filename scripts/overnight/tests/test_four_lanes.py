@@ -6476,6 +6476,88 @@ def test_lane_5_revalidates_snapshot_when_metadata_changes_during_prep(helper_re
         git(primary, "add", "todo/11-apps/TODO-02-app.md")
         git(primary, "commit", "-qm", f"restore sec1 after immutable snap {route}")
 
+    # 5. Transient path removal and restore between locked digest check and parity verification:
+    #    lane 2 holds user/ready.c; live app_md transiently drops user/ready.c right before lease inference
+    #    and restores it before parity check. Because lane 5 infers leases from the immutable snapshot's
+    #    candidate text, all 3 routes still detect the overlap and refuse.
+    monkeypatch.setattr(bus, "_load_lane5_authoritative_ready", orig_auth_ready)
+    app_md.write_text(base_text)
+    git(primary, "add", "todo/11-apps/TODO-02-app.md")
+    git(primary, "commit", "-qm", "restore clean sec1 before step 5")
+    bus_cmd(primary, "beat", "lane-2", "--pid", str(os.getpid()), "--task", "w2")
+    bus_cmd(primary, "claim-section", "lane-2", "--todo", "todo/08-graphics-ui/TODO-03-ui.md",
+            "--section", "1", "--paths", "user/ready.c")
+    orig_infer = bus._infer_leased_paths
+    try:
+        committed_live = app_md.read_text()
+        for route in ("claim-next", "claim-section", "assign"):
+            pulsed = {"done": False}
+
+            def pulsing_infer(*a, **k):
+                pulsed["done"] = True
+                app_md.write_text(committed_live.replace("`user/ready.c`", "`user/done.c`"))
+                try:
+                    return orig_infer(*a, **k)
+                finally:
+                    app_md.write_text(committed_live)
+
+            monkeypatch.setattr(bus, "_infer_leased_paths", pulsing_infer)
+            if route == "claim-next":
+                rc = bus.cmd_claim_next(argparse.Namespace(lane="lane-5", candidates_json=None, paths="user/done.c"), primary)
+                assert rc == 1 and pulsed["done"]
+            elif route == "claim-section":
+                args = argparse.Namespace(lane="lane-5", todo="todo/11-apps/TODO-02-app.md", section="1", paths="user/done.c")
+                with pytest.raises(bus.BusError, match="overlap"):
+                    bus.cmd_claim_section(args, primary)
+                assert pulsed["done"]
+            else:
+                args = argparse.Namespace(
+                    lane="lane-5", todo="todo/11-apps/TODO-02-app.md", section="1",
+                    paths="user/done.c", base_sha=None, notes="",
+                )
+                with pytest.raises(bus.BusError, match="overlap"):
+                    bus.cmd_assign(args, primary)
+                assert pulsed["done"]
+    finally:
+        monkeypatch.setattr(bus, "_infer_leased_paths", orig_infer)
+        bus_cmd(primary, "release", "lane-2")
+
+    # 6. Newly unreadable track plan (FIFO created during _prepare_worker): manifest records <non-regular>,
+    #    triggers snapshot reload, and refuses admission across all 3 routes.
+    fifo = primary / "todo" / "weekend-plan.md"
+    for route in ("claim-next", "claim-section", "assign"):
+        created = {"done": False}
+
+        def fifo_prep(*a, **k):
+            res = orig_prep(*a, **k)
+            if not created["done"]:
+                created["done"] = True
+                os.mkfifo(fifo)
+            return res
+
+        monkeypatch.setattr(bus, "_prepare_worker", fifo_prep)
+        try:
+            if route == "claim-next":
+                with pytest.raises(bus.BusError, match="cannot be read"):
+                    bus.cmd_claim_next(argparse.Namespace(lane="lane-5", candidates_json=None, paths=None), primary)
+                assert created["done"]
+            elif route == "claim-section":
+                args = argparse.Namespace(lane="lane-5", todo="todo/11-apps/TODO-02-app.md", section="1", paths="user/ready.c")
+                with pytest.raises(bus.BusError, match="cannot be read"):
+                    bus.cmd_claim_section(args, primary)
+                assert created["done"]
+            else:
+                args = argparse.Namespace(
+                    lane="lane-5", todo="todo/11-apps/TODO-02-app.md", section="1",
+                    paths="user/ready.c", base_sha=None, notes="",
+                )
+                with pytest.raises(bus.BusError, match="cannot be read"):
+                    bus.cmd_assign(args, primary)
+                assert created["done"]
+        finally:
+            if fifo.exists() or fifo.is_symlink():
+                fifo.unlink()
+
 
 def test_lane_5_edge_cases_hardware_debt_fences_blocked_debt_cjson_and_unreadable_track(helper_repo):
     """Covers hardware-bound follow-ups, debt blocked by another lane's lease, --candidates-json intersection,

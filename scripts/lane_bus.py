@@ -1140,9 +1140,15 @@ def _load_lane5_snapshot(root: Path, *, candidates_json: Path | None = None,
         items: list[tuple[str, str]] = []
         if todo_dir.is_dir():
             for p in sorted(todo_dir.rglob("*.md")):
-                if not p.is_file():
-                    continue
                 rel = p.relative_to(root).as_posix()
+                try:
+                    st = p.lstat()
+                except OSError:
+                    items.append((rel, "<unreadable>"))
+                    continue
+                if not stat.S_ISREG(st.st_mode):
+                    items.append((rel, "<non-regular>"))
+                    continue
                 try:
                     data = p.read_bytes()
                     digest = hashlib.sha256(data).hexdigest()
@@ -1785,18 +1791,25 @@ def _lane5_debt_match(cand: dict, tracked: set[str] | None = None) -> bool:
 
 
 def _todo_corpus_hashes(root: Path) -> tuple[tuple[str, str], ...]:
-    """Deterministic SHA-256 manifest of every regular *.md under ROOT/todo."""
+    """Deterministic SHA-256 manifest of every *.md entry under ROOT/todo, recording non-regular entries explicitly."""
     items: list[tuple[str, str]] = []
     todo_dir = root / "todo"
     if todo_dir.is_dir():
         for p in sorted(todo_dir.rglob("*.md")):
-            if not p.is_file():
+            rel = p.relative_to(root).as_posix()
+            try:
+                st = p.lstat()
+            except OSError:
+                items.append((rel, "<unreadable>"))
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                items.append((rel, "<non-regular>"))
                 continue
             try:
                 digest = hashlib.sha256(p.read_bytes()).hexdigest()
             except OSError:
                 digest = "<unreadable>"
-            items.append((p.relative_to(root).as_posix(), digest))
+            items.append((rel, digest))
     return tuple(items)
 
 
@@ -1885,16 +1898,27 @@ def _lane5_codex_suited(root: Path, lane_map: dict, cand: dict, live: set[str],
     return None
 
 
+def _lane5_snapshot_cand(root: Path, todo_file: str, sec: int, ready_cands: list[dict] | None) -> dict:
+    """Resolve lane 5's candidate from the immutable snapshot's READY_CANDS when present so section text,
+    Needs, and lease inference never reread a transiently mutated live file."""
+    for c in ready_cands or ():
+        if c["todo_file"] == todo_file and int(c["section"]) == sec:
+            return c
+    return {"todo_file": todo_file, "section": sec, "text": _infer_section_text(root, todo_file, sec)}
+
+
 def _merge_lane5_inferred_paths(root: Path, lane_map: dict, cand: dict,
                                 base_paths: list[str]) -> tuple[list[str], str | None]:
     """For any lane 5 candidate (debt or product fallback), merge its authoritative inferred lease with BASE_PATHS
-    so explicit --paths or --candidates-json path hints cannot bypass Claude routing or another lane's reservation
-    across claim-next, claim-section, and assign."""
+    using the candidate's immutable snapshot section text so explicit --paths, --candidates-json path hints, or
+    transient live edits cannot bypass Claude routing or another lane's reservation across all three routes."""
     tf, sec = cand["todo_file"], int(cand["section"])
-    try:
-        text = _section_text(root, tf, sec)
-    except (OSError, UnicodeDecodeError) as exc:
-        return [], f"{tf} cannot be read to infer the lease: {exc}"
+    text = cand.get("text")
+    if not text:
+        try:
+            text = _section_text(root, tf, sec)
+        except (OSError, UnicodeDecodeError) as exc:
+            return [], f"{tf} cannot be read to infer the lease: {exc}"
     inferred, why = _infer_leased_paths(root, tf, text, allow_orchestrator=False, lane_map=lane_map)
     if why:
         return [], why
@@ -2510,11 +2534,14 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                     # The section as the primary checkout (pin_root, whatever checkout runs this) holds it now, not the
                     # text read when the candidate was listed: main may have tied the row to an orchestrator-only file
                     # since (todo/answers.md Q147).
-                    try:
-                        text = _section_text(pin_root, tf, int(sec))
-                    except (OSError, UnicodeDecodeError) as exc:     # no lease is inferred from a failed read
-                        skipped.append({"claim": key, "reason": f"{tf} cannot be read to infer the lease: {exc}"})
-                        continue
+                    if args.lane == LANE5_NAME and cand.get("text"):
+                        text = cand["text"]
+                    else:
+                        try:
+                            text = _section_text(pin_root, tf, int(sec))
+                        except (OSError, UnicodeDecodeError) as exc:     # no lease is inferred from a failed read
+                            skipped.append({"claim": key, "reason": f"{tf} cannot be read to infer the lease: {exc}"})
+                            continue
                     c_paths, why = _infer_leased_paths(pin_root, tf, text, allow_orchestrator=is_main,
                                                        lane_map=now_map)
                     if why:
@@ -2649,7 +2676,8 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
         why = _retired_refusal(now_map, args.lane) or (None if is_main else _protected_row(root, todo_file, sec))
         if why:
             raise BusError(why)
-        cand = {"todo_file": todo_file, "section": sec, "text": _infer_section_text(root, todo_file, sec)}
+        cand = (_lane5_snapshot_cand(root, todo_file, sec, ready_cands) if args.lane == LANE5_NAME
+                else {"todo_file": todo_file, "section": sec, "text": _infer_section_text(root, todo_file, sec)})
         if explicit is not None:
             paths = explicit
             if args.lane == LANE5_NAME:
@@ -2657,10 +2685,13 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
                 if why:
                     raise BusError(why)
         else:
-            try:
-                text = _section_text(root, todo_file, sec)
-            except (OSError, UnicodeDecodeError) as exc:      # no lease is inferred from a failed read
-                raise BusError(f"{todo_file} cannot be read to infer the lease: {exc}") from exc
+            if args.lane == LANE5_NAME and cand.get("text"):
+                text = cand["text"]
+            else:
+                try:
+                    text = _section_text(root, todo_file, sec)
+                except (OSError, UnicodeDecodeError) as exc:      # no lease is inferred from a failed read
+                    raise BusError(f"{todo_file} cannot be read to infer the lease: {exc}") from exc
             paths, why = _infer_leased_paths(root, todo_file, text, allow_orchestrator=is_main, lane_map=now_map)
             if why:
                 raise BusError(why)
@@ -2955,7 +2986,8 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
         if _todo_snapshot_sig(root) != snap_sig:
             raise _SnapshotStale()
         _reap_stale_locked(now_map, claims_data, apply=True, handoffs_data=handoffs_data)
-        cand = {"todo_file": todo_file, "section": sec, "text": _infer_section_text(root, todo_file, sec)}
+        cand = (_lane5_snapshot_cand(root, todo_file, sec, ready_cands) if args.lane == LANE5_NAME
+                else {"todo_file": todo_file, "section": sec, "text": _infer_section_text(root, todo_file, sec)})
         eff_paths = base_paths
         if args.lane == LANE5_NAME:
             eff_paths, why_merge = _merge_lane5_inferred_paths(root, now_map, cand, base_paths)
