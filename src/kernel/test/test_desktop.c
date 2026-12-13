@@ -13,6 +13,7 @@
 #include "kernel/drivers/keyboard.h"
 #include "kernel/input.h"
 #include "kernel/bugcheck.h"
+#include "registry.h"
 #include "kernel/drivers/mouse.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/types.h"
@@ -2219,6 +2220,65 @@ static void test_input_usb_modifier_slots(void)
                    "keyboard_reset_state clears all USB modifier slots");
 }
 
+static void test_registry_panic_policy_cache_sync(void)
+{
+    HKEY h_cc = (HKEY)0;
+    HKEY h_rec = (HKEY)0;
+    uint32_t disp = 0;
+    uint32_t saved_cc = 0;
+    int had_cc = 0;
+    uint32_t saved_ar = 0;
+    int had_ar = 0;
+
+    if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\CrashControl", 0, (const char *)0,
+                       REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, (void *)0,
+                       &h_cc, &disp) != ERROR_SUCCESS) {
+        TEST_SKIP("registry not initialized for CrashControl cache sync test");
+        return;
+    }
+    if (RegGetDword(h_cc, "CrashOnCtrlScroll", &saved_cc) == ERROR_SUCCESS)
+        had_cc = 1;
+
+    /* Mutate CrashOnCtrlScroll through Registry API and assert live cache sync */
+    TEST_ASSERT_EQ((uint64_t)(int64_t)RegSetDword(h_cc, "CrashOnCtrlScroll", 1),
+                   (uint64_t)ERROR_SUCCESS, "RegSetDword CrashOnCtrlScroll=1 succeeds");
+    TEST_ASSERT_EQ((uint64_t)bugcheck_test_get_crash_on_ctrl_scroll(), (uint64_t)1,
+                   "Registry write publishes CrashOnCtrlScroll=1 to atomic cache");
+
+    TEST_ASSERT_EQ((uint64_t)(int64_t)RegDeleteValue(h_cc, "CrashOnCtrlScroll"),
+                   (uint64_t)ERROR_SUCCESS, "RegDeleteValue CrashOnCtrlScroll succeeds");
+    TEST_ASSERT_EQ((uint64_t)bugcheck_test_get_crash_on_ctrl_scroll(), (uint64_t)0,
+                   "Registry delete clears CrashOnCtrlScroll in atomic cache");
+
+    /* Restore original CrashOnCtrlScroll value */
+    if (had_cc)
+        (void)RegSetDword(h_cc, "CrashOnCtrlScroll", saved_cc);
+    RegCloseKey(h_cc);
+
+    if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\Recovery", 0, (const char *)0,
+                       REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, (void *)0,
+                       &h_rec, &disp) == ERROR_SUCCESS) {
+        if (RegGetDword(h_rec, "AutoRestart", &saved_ar) == ERROR_SUCCESS)
+            had_ar = 1;
+
+        TEST_ASSERT_EQ((uint64_t)(int64_t)RegSetDword(h_rec, "AutoRestart", 45),
+                       (uint64_t)ERROR_SUCCESS, "RegSetDword AutoRestart=45 succeeds");
+        TEST_ASSERT_EQ((uint64_t)(uint32_t)bugcheck_test_get_auto_restart_secs(),
+                       (uint64_t)45,
+                       "Registry write publishes AutoRestart=45 to atomic cache");
+
+        TEST_ASSERT_EQ((uint64_t)(int64_t)RegDeleteValue(h_rec, "AutoRestart"),
+                       (uint64_t)ERROR_SUCCESS, "RegDeleteValue AutoRestart succeeds");
+        TEST_ASSERT_EQ((uint64_t)(uint32_t)bugcheck_test_get_auto_restart_secs(),
+                       (uint64_t)30,
+                       "Registry delete resets AutoRestart cache to default 30s");
+
+        if (had_ar)
+            (void)RegSetDword(h_rec, "AutoRestart", saved_ar);
+        RegCloseKey(h_rec);
+    }
+}
+
 /* ---- Registration ----------------------------------------------------- */
 
 void test_register_desktop(void)
@@ -2333,6 +2393,8 @@ void test_register_desktop(void)
                             test_bugcheck_ctrl_scroll_monotonic_window, TEST_CAT_DESKTOP);
     test_suite_register_cat("Desktop: USB modifier slots (bounds, union, symmetry, release)",
                             test_input_usb_modifier_slots, TEST_CAT_DESKTOP);
+    test_suite_register_cat("Desktop: Registry CrashOnCtrlScroll/AutoRestart atomic cache sync",
+                            test_registry_panic_policy_cache_sync, TEST_CAT_DESKTOP);
 }
 
 #endif /* KERNEL_TESTS */

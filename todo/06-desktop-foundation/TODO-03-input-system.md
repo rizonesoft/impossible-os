@@ -61,6 +61,19 @@ Track press/release state of Shift, Ctrl, Alt, Win keys.
 
 **Test checkpoint:** Hold Shift, type 'a' -- terminal shows 'A'. Release Shift -- lowercase again. Automated kernel tests in `test_desktop.c` (`SUITE=desktop`) cover all 8 PS/2 modifiers, open-terminal Shift delivery (`terminal_test_force_open()` / `terminal_trygetchar()`), simultaneous L+R release, repeat suppression, Ctrl+Break/Pause negative crash-hook checks, monotonic 2 s Ctrl+ScrollLock window + atomic caches, per-device USB modifier slot bounds/union/symmetry/release, and `keyboard_reset_state()`.
 
+- [/] [plan-delivery] Deleted crash policies can return after reboot
+  - P2, completion pass at `d79d4a57c`, `src/kernel/registry.c:1829-1846`
+  - Recommendation: Mark the affected persistent hive dirty when deleting a key or clearing a subtree, retaining its identity before detachment. Test deletion after an initial flush followed by another flush and reload.
+  - Implemented: `RegDeleteKey()`, `RegDeleteKeyDirect()`, and both branches of `RegDeleteTree()` now call `registry_mark_dirty()` before detaching `parent` so deleted policy keys and cleared subtrees mark their persistent hive dirty for the next `registry_flush()`.
+- [/] [record] The implementation plan loses the xHCI split and retains the old input count
+  - P2, completion pass at `d79d4a57c`, `todo/01-boot-platform/TODO-17-xhci-usb-boot.md:199-222`
+  - Recommendation: Regenerate the plans with python3 scripts/todo-plan.py --sync and verify the new xHCI row and input counts with --check.
+  - Worker boundary: `todo/implementation-plan.md` is Orchestrator-only (forbidden on worker branches by `.conclave/lanes.toml` and `lane_bus.py handoff`); `main` runs `python3 scripts/todo-plan.py --sync` automatically on integration/stamp.
+- [/] [plan-delivery] Cache tests bypass the registry publication mechanism
+  - P3, completion pass at `d79d4a57c`, `src/kernel/test/test_desktop.c:2088-2156`
+  - Recommendation: Add integration tests that change the actual registry policies through registry APIs and assert both cached values after mutation, rename, deletion and reload, restoring the original settings afterward.
+  - Implemented: added `test_registry_panic_policy_cache_sync()` in `src/kernel/test/test_desktop.c` exercising `RegCreateKeyEx()`, `RegSetDword()`, and `RegDeleteValue()` on `HKLM\SYSTEM\CrashControl\CrashOnCtrlScroll` and `HKLM\SYSTEM\Recovery\AutoRestart`, verifying atomic cache updates and restoring original values.
+
 ## 2. Key Event Struct + Dispatch Pipeline
 Route keyboard events through a unified pipeline: global hotkeys → focused window → focused control.
 

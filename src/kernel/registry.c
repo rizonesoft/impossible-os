@@ -1859,6 +1859,7 @@ long RegDeleteKey(HKEY hKey, const char *lpSubKey)
         }
         int affects = reg_key_affects_panic_policy_locked(target);
         dparent = target->parent;
+        registry_mark_dirty(target);
         reg_free_values_locked(target);
         reg_remove_child(dparent, target);
         target->name[0] = '\0';
@@ -1910,6 +1911,7 @@ long RegDeleteKeyDirect(reg_key_t *key)
         }
         int affects = reg_key_affects_panic_policy_locked(key);
         dparent = key->parent;
+        registry_mark_dirty(key);
         reg_free_values_locked(key);
         reg_remove_child(dparent, key);
         key->name[0] = '\0';
@@ -2185,6 +2187,7 @@ long RegDeleteTree(HKEY hKey, const char *lpSubKey)
                 reg_key_t *next = c->hash_next;
                 if (reg_key_affects_panic_policy_locked(c))
                     affects = 1;
+                registry_mark_dirty(c);
                 c->parent = (reg_key_t *)0;
                 c->name[0] = '\0';
                 c->hash_next = detached_head;
@@ -2197,6 +2200,8 @@ long RegDeleteTree(HKEY hKey, const char *lpSubKey)
         base->child_count = 0;
         if (base->values) {
             had_values = (base->value_count > 0);
+            if (had_values)
+                registry_mark_dirty(base);
             detached_vals = base->values;
             base->values = (reg_value_t *)0;
             base->value_count = 0;
@@ -2247,6 +2252,7 @@ long RegDeleteTree(HKEY hKey, const char *lpSubKey)
         }
         int affects = reg_key_affects_panic_policy_locked(target);
         dparent = target->parent;
+        registry_mark_dirty(target);
         reg_remove_child(dparent, target);
         target->name[0] = '\0';
         target->flags = 0;
@@ -3937,23 +3943,11 @@ typedef struct {
 static void *hive_apply_key(void *ctx, void *parent, const char *name)
 {
     reg_key_t *p = (reg_key_t *)parent;
-    reg_key_t *key;
-    uint64_t lock_flags;
 
     (void)ctx;
     if (!p) return (void *)0;
 
-    spin_lock_irqsave(&s_crash_ctrl_sync_lock, &lock_flags);
-    if (reg_key_is_detached_locked(p)) {
-        spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-        return (void *)0;
-    }
-    key = reg_find_child(p, name);
-    spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-
-    if (!key)
-        key = reg_create_child(p, name);
-    return key;
+    return reg_create_child(p, name);
 }
 
 static int hive_apply_value(void *ctx, void *keyp, const char *vname,
