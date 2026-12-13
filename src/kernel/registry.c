@@ -144,10 +144,13 @@ static uint32_t reg_bucket(const char *name)
 /* Forward declare -- defined in value type helpers section below */
 static int reg_stricmp(const char *a, const char *b);
 
-static reg_key_t *reg_alloc_key(const char *name)
+static reg_key_t *reg_alloc_key(const char *name, uint32_t *out_warn_count)
 {
     reg_key_t *k;
     uint32_t i;
+
+    if (out_warn_count)
+        *out_warn_count = 0;
 
     /* The pool is frame-backed now, so NULL is reachable in a way it was not
      * when this was a BSS array. Callers only get here through an already-
@@ -160,10 +163,17 @@ static reg_key_t *reg_alloc_key(const char *name)
     if (reg_key_pool_next >= REG_KEY_POOL_SIZE)
         return (reg_key_t *)0;
 
-    /* Soft warning at 90% pool utilization (item: total key count limit). */
-    if (reg_key_pool_next == (REG_KEY_POOL_SIZE * 9) / 10)
-        klog(LOG_WARN, "reg", "key pool at 90%% (%u/%u)",
-             (uint64_t)reg_key_pool_next, (uint64_t)REG_KEY_POOL_SIZE);
+    /* Capture soft 90% pool-utilization threshold crossing so the caller emits
+     * klog() after releasing s_crash_ctrl_sync_lock (never do synchronous
+     * serial output under an IRQ-disabled spinlock). */
+    if (reg_key_pool_next == (REG_KEY_POOL_SIZE * 9) / 10) {
+        if (out_warn_count) {
+            *out_warn_count = reg_key_pool_next;
+        } else {
+            klog(LOG_WARN, "reg", "key pool at 90%% (%u/%u)",
+                 (uint64_t)reg_key_pool_next, (uint64_t)REG_KEY_POOL_SIZE);
+        }
+    }
 
     k = &reg_key_pool[reg_key_pool_next++];
 
@@ -296,6 +306,7 @@ static reg_key_t *reg_create_child_ex(reg_key_t *parent, const char *name,
     reg_key_t *existing;
     reg_key_t *child;
     uint64_t lock_flags;
+    uint32_t warn_pool_count = 0;
 
     if (out_created)
         *out_created = 0;
@@ -314,7 +325,7 @@ static reg_key_t *reg_create_child_ex(reg_key_t *parent, const char *name,
         return existing;
     }
 
-    child = reg_alloc_key(name);
+    child = reg_alloc_key(name, &warn_pool_count);
     if (!child) {
         spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
         return (reg_key_t *)0;
@@ -323,6 +334,9 @@ static reg_key_t *reg_create_child_ex(reg_key_t *parent, const char *name,
     child->flags |= new_flags;
     reg_add_child(parent, child);
     spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+    if (warn_pool_count != 0)
+        klog(LOG_WARN, "reg", "key pool at 90%% (%u/%u)",
+             (uint64_t)warn_pool_count, (uint64_t)REG_KEY_POOL_SIZE);
     if (out_created)
         *out_created = 1;
     /* A newly-created key is a NAME change on its parent.  Notifying at this
@@ -451,11 +465,11 @@ boot_result_t registry_init(void)
     reg_value_pool_next = 0;
 
     /* Create the five predefined root keys */
-    reg_root_hklm = reg_alloc_key("HKEY_LOCAL_MACHINE");
-    reg_root_hkcu = reg_alloc_key("HKEY_CURRENT_USER");
-    reg_root_hkcr = reg_alloc_key("HKEY_CLASSES_ROOT");
-    reg_root_hku  = reg_alloc_key("HKEY_USERS");
-    reg_root_hkcc = reg_alloc_key("HKEY_CURRENT_CONFIG");
+    reg_root_hklm = reg_alloc_key("HKEY_LOCAL_MACHINE", (uint32_t *)0);
+    reg_root_hkcu = reg_alloc_key("HKEY_CURRENT_USER", (uint32_t *)0);
+    reg_root_hkcr = reg_alloc_key("HKEY_CLASSES_ROOT", (uint32_t *)0);
+    reg_root_hku  = reg_alloc_key("HKEY_USERS", (uint32_t *)0);
+    reg_root_hkcc = reg_alloc_key("HKEY_CURRENT_CONFIG", (uint32_t *)0);
 
     if (!reg_root_hklm || !reg_root_hkcu || !reg_root_hkcr ||
         !reg_root_hku  || !reg_root_hkcc) {
@@ -2371,23 +2385,16 @@ long RegSetValueEx(HKEY hKey, const char *lpValueName, uint32_t Reserved,
  * reg_set_value_direct (no per-value handle/access churn) since src/dst were
  * already access-checked at the RegCopyTree entry point. */
 
-/* Count every descendant key + value under `src` iteratively using per-call
- * off-stack PMM storage (O(1) kernel stack, zero lock held across traversal,
- * fully reentrant for notification callbacks). */
-static long reg_count_subtree(reg_key_t *src, uint32_t *nkeys, uint32_t *nvals)
+/* Count every descendant key + value under `src` iteratively using the
+ * caller's private off-stack PMM traversal stack (O(1) kernel stack, zero
+ * lock held across traversal, fully reentrant for notification callbacks). */
+static void reg_count_subtree(reg_key_t *src, reg_key_t **stack,
+                              uint32_t *nkeys, uint32_t *nvals)
 {
-    uintptr_t phys = 0;
-    uint64_t pages = 0;
-    reg_key_t **stack;
     uint32_t sp = 0;
 
-    if (!src)
-        return ERROR_SUCCESS;
-
-    stack = (reg_key_t **)pmm_alloc_pages_hhdm(
-        (uint32_t)(REG_KEY_POOL_SIZE * sizeof(reg_key_t *)), &phys, &pages);
-    if (!stack)
-        return ERROR_OUTOFMEMORY;
+    if (!src || !stack)
+        return;
 
     stack[sp++] = src;
     while (sp > 0) {
@@ -2407,34 +2414,17 @@ static long reg_count_subtree(reg_key_t *src, uint32_t *nkeys, uint32_t *nvals)
             }
         }
     }
-    pmm_free_contiguous(phys, pages);
-    return ERROR_SUCCESS;
 }
 
 static long reg_copy_subtree(reg_key_t *src, reg_key_t *dst,
+                             reg_key_t **src_stack, reg_key_t **dst_stack,
                              uint32_t *nkeys, uint32_t *nvals)
 {
-    uintptr_t phys = 0;
-    uint64_t pages = 0;
-    reg_key_t **buf;
-    reg_key_t **src_stack;
-    reg_key_t **dst_stack;
     uint32_t sp = 0;
     long rc = ERROR_SUCCESS;
 
-    if (!src || !dst)
+    if (!src || !dst || !src_stack || !dst_stack)
         return ERROR_INVALID_PARAMETER;
-
-    /* Per-invocation off-stack worklist (2 * REG_KEY_POOL_SIZE pointers):
-     * no global lock is held across reg_set_value_direct() / LAST_SET
-     * callbacks, so reentrant nested RegCopyTree() calls never deadlock. */
-    buf = (reg_key_t **)pmm_alloc_pages_hhdm(
-        (uint32_t)(2u * REG_KEY_POOL_SIZE * sizeof(reg_key_t *)),
-        &phys, &pages);
-    if (!buf)
-        return ERROR_OUTOFMEMORY;
-    src_stack = buf;
-    dst_stack = buf + REG_KEY_POOL_SIZE;
 
     src_stack[sp] = src;
     dst_stack[sp] = dst;
@@ -2450,7 +2440,7 @@ static long reg_copy_subtree(reg_key_t *src, reg_key_t *dst,
             rc = reg_set_value_direct(cur_dst, v->name, v->type,
                                       v->data, v->data_size);
             if (rc != ERROR_SUCCESS)
-                goto out;
+                return rc;
             (*nvals)++;
         }
 
@@ -2458,20 +2448,16 @@ static long reg_copy_subtree(reg_key_t *src, reg_key_t *dst,
             reg_key_t *c = cur_src->children[b];
             while (c) {
                 reg_key_t *dc = reg_create_child(cur_dst, c->name);
-                if (!dc) {
-                    rc = ERROR_OUTOFMEMORY;
-                    goto out;
-                }
+                if (!dc)
+                    return ERROR_OUTOFMEMORY;
                 dc->last_write_time = reg_get_uptime_ns();
                 /* Mark each created child's hive dirty: a structure-only copy
                  * never calls reg_set_value_direct, and when dst is a bare root
                  * the children can span several hives. */
                 registry_mark_dirty(dc);
                 (*nkeys)++;
-                if (sp >= REG_KEY_POOL_SIZE) {
-                    rc = ERROR_OUTOFMEMORY;
-                    goto out;
-                }
+                if (sp >= REG_KEY_POOL_SIZE)
+                    return ERROR_OUTOFMEMORY;
                 src_stack[sp] = c;
                 dst_stack[sp] = dc;
                 sp++;
@@ -2480,8 +2466,6 @@ static long reg_copy_subtree(reg_key_t *src, reg_key_t *dst,
         }
     }
 
-out:
-    pmm_free_contiguous(phys, pages);
     return rc;
 }
 
@@ -2542,24 +2526,43 @@ long RegCopyTree(HKEY hKeySrc, const char *lpSubKey, HKEY hKeyDest)
         }
     }
 
-    /* Reserve pool capacity before touching dst: a mid-copy alloc failure would
-     * otherwise leave a permanent partial copy (pools are monotonic, deletes only
-     * tombstone).  Count is conservative -- merges into pre-existing dst
-     * keys/values are not discounted, so this can only over-reserve, never
-     * under-reserve. */
+    /* Allocate one private two-stack workspace (2 * REG_KEY_POOL_SIZE
+     * pointers) for both pre-count and copy so a single RegCopyTree() pays one
+     * PMM allocation cycle while remaining reentrant for notification
+     * callbacks. */
     {
+        uintptr_t ws_phys = 0;
+        uint64_t ws_pages = 0;
+        reg_key_t **ws_buf;
+        reg_key_t **src_stack;
+        reg_key_t **dst_stack;
         uint32_t need_keys = 0, need_vals = 0;
-        long crc = reg_count_subtree(src_root, &need_keys, &need_vals);
-        if (crc != ERROR_SUCCESS)
-            return crc;
-        if (need_keys > (REG_KEY_POOL_SIZE - reg_key_pool_next) ||
-            need_vals > (REG_VALUE_POOL_SIZE - reg_value_pool_next))
-            return ERROR_OUTOFMEMORY;
-    }
-
-    {
         uint32_t nkeys = 0, nvals = 0;
-        long rc = reg_copy_subtree(src_root, dst, &nkeys, &nvals);
+        long rc;
+
+        ws_buf = (reg_key_t **)pmm_alloc_pages_hhdm(
+            (uint32_t)(2u * REG_KEY_POOL_SIZE * sizeof(reg_key_t *)),
+            &ws_phys, &ws_pages);
+        if (!ws_buf)
+            return ERROR_OUTOFMEMORY;
+        src_stack = ws_buf;
+        dst_stack = ws_buf + REG_KEY_POOL_SIZE;
+
+        /* Reserve pool capacity before touching dst: a mid-copy alloc failure
+         * would otherwise leave a permanent partial copy (pools are monotonic,
+         * deletes only tombstone).  Count is conservative -- merges into
+         * pre-existing dst keys/values are not discounted, so this can only
+         * over-reserve, never under-reserve. */
+        reg_count_subtree(src_root, src_stack, &need_keys, &need_vals);
+        if (need_keys > (REG_KEY_POOL_SIZE - reg_key_pool_next) ||
+            need_vals > (REG_VALUE_POOL_SIZE - reg_value_pool_next)) {
+            pmm_free_contiguous(ws_phys, ws_pages);
+            return ERROR_OUTOFMEMORY;
+        }
+
+        rc = reg_copy_subtree(src_root, dst, src_stack, dst_stack,
+                              &nkeys, &nvals);
+        pmm_free_contiguous(ws_phys, ws_pages);
         if (rc == ERROR_SUCCESS) {
             /* Structure-only copies never touch reg_set_value_direct, so mark
              * the destination hive dirty here or a value-less copy would not be
