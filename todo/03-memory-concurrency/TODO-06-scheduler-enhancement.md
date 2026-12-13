@@ -44,25 +44,25 @@ title: "TODO-06 -- Scheduler Enhancement"
 
 ## Implementation Order
 
-| ⭐  | Order | Section | Deliverable                                                                                                             | Depends On                                                                  | Status |
-| --- | :---: | :-----: | ----------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- | :----: |
-| 💎  |   1   |   §1    | 40-level priority queues + O(1) bitmap dequeue                                                                          | --                                                                          |  [ ]   |
-| 💎  |   2   |   §2    | Dynamic priority aging (starvation prevention)                                                                          | §1                                                                          |  [ ]   |
-| 💎  |   3   |   §8    | Scheduler tick calibration (RDTSC+HPET)                                                                                 | D02 T08 §23, D01 T11 §3, 01-boot-platform/TODO-09-cpu-boot-sequencing.md §4 |  [ ]   |
-| 💎  |   4   |   §3    | CFS vruntime + `prio_to_weight` table                                                                                   | §1, §8 (tick calibration)                                                   |  [ ]   |
-| 💎  |   5   |   §4    | `SCHED_FIFO` / `SCHED_RR` real-time classes                                                                             | §1, §3 (CFS baseline)                                                       |  [ ]   |
-| ⭐  |   6   |   §5    | `SCHED_DEADLINE` EDF scheduling                                                                                         | §4 (RT infra), §3 (CFS)                                                     |  [ ]   |
-| 💎  |   7   |   §6    | CPU affinity (`ThreadAffinityMask`)                                                                                     | §1 (per-CPU run queues)                                                     |  [ ]   |
-| ⭐  |   8   |   §7    | Scheduler stats + `/sys/sched` VFS file                                                                                 | §1–§5 (meaningful data)                                                     |  [ ]   |
-| 💎  |   9   |   §9    | CPU frequency scaling hook + P-state governors                                                                          | §7 (load measurement), ACPI                                                 |  [ ]   |
-| 💎  |  10   |   §10   | Worker Factory syscalls wired to SSDT                                                                                   | §1, D02 T12 §4                                                              |  [ ]   |
-| 💎  |  11   |   §11   | Per-thread kernel stack + TSS.rsp0 switching                                                                            | --                                                                          |  [x]   |
-| 💎  |  12   |   §12   | Dynamic thread table + resource-driven thread limits                                                                    | §11, D02 T11 §15, D02 T21 §9                                                |  [ ]   |
-| 💎  |  13   |   §13   | Dynamic task table + reusable PID slot allocation                                                                       | §12                                                                         |  [ ]   |
-| ⭐  |  14   |   §14   | Process/job CPU bandwidth control (cap/reserve)                                                                         | §8 (tick calibration), D02 T25 §7 (rate record)                             |  [ ]   |
-| 💎  |  15   |   §15   | Wait/wake transaction locking (lost-wakeup fix)                                                                         | §1 (run-queue lock granularity)                                             |  [ ]   |
-| 💎  |  16   |   §16   | Move XSAVE/FPU ownership to `struct thread`                                                                             | (none)                                                                      |  [ ]   |
-| 💎  |  17   |   §17   | Review follow-up: 40-Level Priority Queues + O(1) Bitmap Dequeue -- 0 open, 9 implemented awaiting runtime verification | §1                                                                          |  [/]   |
+| ⭐  | Order | Section | Deliverable                                                                                                                                                           | Depends On                                                                  | Status |
+| --- | :---: | :-----: | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- | :----: |
+| 💎  |   1   |   §1    | 40-level priority queues + O(1) bitmap dequeue                                                                                                                        | --                                                                          |  [ ]   |
+| 💎  |   2   |   §2    | Dynamic priority aging (starvation prevention)                                                                                                                        | §1                                                                          |  [ ]   |
+| 💎  |   3   |   §8    | Scheduler tick calibration (RDTSC+HPET)                                                                                                                               | D02 T08 §23, D01 T11 §3, 01-boot-platform/TODO-09-cpu-boot-sequencing.md §4 |  [ ]   |
+| 💎  |   4   |   §3    | CFS vruntime + `prio_to_weight` table                                                                                                                                 | §1, §8 (tick calibration)                                                   |  [ ]   |
+| 💎  |   5   |   §4    | `SCHED_FIFO` / `SCHED_RR` real-time classes                                                                                                                           | §1, §3 (CFS baseline)                                                       |  [ ]   |
+| ⭐  |   6   |   §5    | `SCHED_DEADLINE` EDF scheduling                                                                                                                                       | §4 (RT infra), §3 (CFS)                                                     |  [ ]   |
+| 💎  |   7   |   §6    | CPU affinity (`ThreadAffinityMask`)                                                                                                                                   | §1 (per-CPU run queues)                                                     |  [ ]   |
+| ⭐  |   8   |   §7    | Scheduler stats + `/sys/sched` VFS file                                                                                                                               | §1–§5 (meaningful data)                                                     |  [ ]   |
+| 💎  |   9   |   §9    | CPU frequency scaling hook + P-state governors                                                                                                                        | §7 (load measurement), ACPI                                                 |  [ ]   |
+| 💎  |  10   |   §10   | Worker Factory syscalls wired to SSDT                                                                                                                                 | §1, D02 T12 §4                                                              |  [ ]   |
+| 💎  |  11   |   §11   | Per-thread kernel stack + TSS.rsp0 switching                                                                                                                          | --                                                                          |  [x]   |
+| 💎  |  12   |   §12   | Dynamic thread table + resource-driven thread limits                                                                                                                  | §11, D02 T11 §15, D02 T21 §9                                                |  [ ]   |
+| 💎  |  13   |   §13   | Dynamic task table + reusable PID slot allocation                                                                                                                     | §12                                                                         |  [ ]   |
+| ⭐  |  14   |   §14   | Process/job CPU bandwidth control (cap/reserve)                                                                                                                       | §8 (tick calibration), D02 T25 §7 (rate record)                             |  [ ]   |
+| 💎  |  15   |   §15   | Wait/wake transaction locking (lost-wakeup fix)                                                                                                                       | §1 (run-queue lock granularity)                                             |  [ ]   |
+| 💎  |  16   |   §16   | Move XSAVE/FPU ownership to `struct thread`                                                                                                                           | (none)                                                                      |  [ ]   |
+| 💎  |  17   |   §17   | Review follow-up: 40-Level Priority Queues + O(1) Bitmap Dequeue -- 9 implemented in §1 awaiting runtime verification (stdin/compositor full blocking wait follow-up) | §1                                                                          |  [/]   |
 
 > 💎 = parity -- Windows and Linux both implement priority queues, aging, CFS-equivalent, RT classes, affinity, tick calibration, and cpufreq; Impossible OS must match.
 > ⭐ = exclusive -- `SCHED_DEADLINE` with GRUB bandwidth reclaim and the unified `/sys/sched` all-threads snapshot are differentiators over the base Windows NT scheduler.
@@ -286,6 +286,46 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
 - [ ] The reconciliation record still overstates implementation and lacks repair regressions
   - P3, reconciliation pass at `85c48cf39`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:65`
   - Recommendation: Reconcile section 1 and section 17 against the actual candidate, correct the counts and superseded descriptions, and add deterministic regressions for the repaired failure classes.
+
+- [/] Process deletion can interrupt remote death before parent notification
+  - P1, reconciliation pass at `28a0f7888`, `src/kernel/ob/ob_process.c:32-38`
+  - Reconciled: `process_on_delete` no longer calls `task_cleanup` synchronously; `ob_process_mark_dead` runs last in `task_death_teardown`, and `nt_auto_reap` children defer exactly-once `task_cleanup` to `sys_wq` via caller-owned `t->reap_work` after death publication and parent wakeup.
+- [/] Priority donation still stops at a multi-object subscriber
+  - P1, reconciliation pass at `28a0f7888`, `src/kernel/sched/mutex.c:971-979`
+  - Reconciled: `mutex_propagate_thread_pi` and `mutex_propagate_pi_worklist` propagate effective-priority changes through both `mutex_blocked_on` and live `wait_subs[]` (guarded by `wait_subs_lock` with `ObReferenceObjectSafe` pins and visited-set cycle detection), invoked from `mutex_take_or_wait`, `mutex_lock_timeout`, `sched_set_thread_priority`, `sched_set_thread_nt_priority`, and boost/unboost.
+- [/] Timed mutex acquisition still bypasses subscriber donation
+  - P1, reconciliation pass at `28a0f7888`, `src/kernel/sched/mutex.c:710-721`
+  - Reconciled: unified `mutex_install_owner_locked()` establishes subscriber PI under `m->guard` before unlock across `mutex_take_or_wait`, `mutex_lock_timeout`, `mutex_trylock`, and `mutex_trylock_before_ex`.
+- [/] Process handles can select an unrelated process in job operations
+  - P1, reconciliation pass at `28a0f7888`, `src/kernel/nt/nt_process.c:247-257`
+  - Reconciled: exported shared type-checked `nt_resolve_process_handle()` (`include/kernel/nt/nt_process.h`) and migrated `nt_process.c`, `nt_job.c`, `nt_token.c`, and `nt_section.c`; valid non-process and closed OB-aligned handles never alias live PIDs. Covered by `test_sched_process_handle_resolution_and_canonical_obj`.
+- [/] Process cleanup still depends on a reference cycle being broken externally
+  - P2, reconciliation pass at `28a0f7888`, `src/kernel/ob/ob_process.c:28-38`
+  - Reconciled: off-CPU `sys_wq` reaper runs `task_cleanup(pid)` independently of `PROCESS_OBJECT` refcount (breaking self-handle cycles and reclaiming last-handle-before-exit children while retaining terminal `pid`/`state`/`exit_status`).
+- [/] Eager process cleanup erases usermode isolation evidence
+  - P2, reconciliation pass at `28a0f7888`, `src/kernel/ob/ob_process.c:35-37`
+  - Reconciled: `process_on_delete` never runs `task_cleanup`; only `NtCreateProcess` children set `nt_auto_reap = 1`, preserving the usermode test launcher's explicit `u_isolation_snapshot_leaks` -> `task_cleanup` reap barrier.
+- [/] Failed named mutant creation leaves a published object behind
+  - P2, reconciliation pass at `28a0f7888`, `src/kernel/ob/ob_mutex.c:152-155`
+  - Reconciled: `NtCreateMutex` reserves the caller handle BEFORE `ObInsertObject` into `\BaseNamedObjects`, rolling back cleanly on exhaustion and on name-collision races. Covered by `test_sched_named_mutant_handle_exhaustion_rollback`.
+- [/] Canonical process identity still fails when initial object allocation fails
+  - P2, reconciliation pass at `28a0f7888`, `src/kernel/nt/nt_process.c:42-54`
+  - Reconciled: `NtCreateProcess` pre-allocates `PROCESS_OBJECT` before task construction, and `ob_process_get_or_create()` installs a single task-owned canonical object under `g_ob_process_lock` if initial allocation ever failed. Covered by `test_sched_process_handle_resolution_and_canonical_obj`.
+- [/] Failed process creation still exposes a reclaimable PID
+  - P2, reconciliation pass at `28a0f7888`, `src/kernel/nt/nt_process.c:166-209`
+  - Reconciled: `task_create_nt_process()` completes token, job, quota, stack, unveil inheritance, handle inheritance, filter attach, and canonical `PROCESS_OBJECT` binding privately BEFORE `num_tasks++` publishes the PID.
+- [/] Semaphore overflow still loses distinct permit arrival times
+  - P2, reconciliation pass at `28a0f7888`, `src/kernel/sched/semaphore.c:37-64`
+  - Reconciled: replaced fixed 16-entry ring + scalar overflow with 32 inline FIFO timestamped batches (`sem_ts_batch_t`) plus an IRQ-safe 256-node FIFO overflow list (`sem_ts_node_t`) and front-push rollback. Covered by `test_sched_sem_fifo_overflow_and_waitall_restore`.
+- [/] Failed WaitAll still changes restored availability deadlines
+  - P2, reconciliation pass at `28a0f7888`, `src/kernel/nt/nt_sync.c:660-680`
+  - Reconciled: `WaitAll` prepass checks deadlines via `wait_is_ready_before()`, and partial rollback restores exact original `ready_since_ns` / `permit_ts` / `abandoned` metadata via `event_restore_signal`, `sem_restore_permit`, and `mutex_unlock_restore`. Covered by `test_sched_sem_fifo_overflow_and_waitall_restore`.
+- [/] Unlimited held mutexes exceed the donation counter capacity
+  - P2, reconciliation pass at `28a0f7888`, `src/kernel/sched/sched.c:975-988`
+  - Reconciled: widened `sched_pi_counts[SCHED_PRIO_LEVELS]` to `uint32_t` with `0xFFFFFFFFu` guard (fails closed instead of reporting success without incrementing). Covered by `test_sched_pi_32bit_counter_and_waitall_chain`.
+- [/] Reconciliation record still claims superseded implementation and lacks repair tests
+  - P3, reconciliation pass at `28a0f7888`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:65`
+  - Reconciled: updated IO table row §17, §1 findings, and §17 construction-order status against HEAD, and added four deterministic regression tests in `src/kernel/test/test_sched.c` (awaiting Orchestrator full runtime verification).
 
 ## 2. Dynamic Priority Aging
 
@@ -630,7 +670,7 @@ Section 1 (40-Level Priority Queues + O(1) Bitmap Dequeue) stopped its review ch
   - Status at HEAD: Iterative 8-mutex cycle-aware `mutex_propagate_pi` (covering array + overflow waiters) and live competitor 8-mutex dispatch regression implemented in `src/kernel/sched/mutex.c` and `src/kernel/test/test_sched.c`; awaits Orchestrator runtime verification.
 - [/] Failed NtCreateProcess calls permanently consume task capacity
   - P2, round pass at `95682c8a2`, `src/kernel/nt/nt_process.c:169-178`
-  - Status at HEAD: `NtCreateProcess_handler` pre-allocates `PROCESS_OBJECT` and caller handle before `task_create()` and reclaims unpublished tail PID slots (`task_reclaim_unpublished_slot`) on unveil-inheritance failure; awaits Orchestrator runtime verification.
+  - Status at HEAD: `NtCreateProcess_handler` pre-allocates `PROCESS_OBJECT` and caller handle before `task_create_nt_process()`, which completes token, job, quota, stack, unveil inheritance, handle inheritance, filter attach, and canonical `PROCESS_OBJECT` binding privately BEFORE `num_tasks++` publishes the PID; awaits Orchestrator runtime verification.
 
 ---
 
