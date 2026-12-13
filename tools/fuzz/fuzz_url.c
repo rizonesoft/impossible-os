@@ -9,6 +9,29 @@ static void check_clear(const struct url *u)
     assert(!u->scheme && !u->host && !u->path && !u->query && !u->port && !u->https);
 }
 
+/* Check the pointers before dereferencing them, including in-place results. */
+static size_t check_layout(const struct url *u, const char *buf, size_t capacity)
+{
+    const char *fields[] = {u->scheme, u->host, u->path, u->query};
+    size_t used = 0;
+    for (size_t i = 0; i < (u->query ? 4u : 3u); ++i) {
+        assert(used < capacity && fields[i] == buf + used);
+        const char *end = memchr(buf + used, 0, capacity - used);
+        assert(end);
+        used = (size_t)(end - buf) + 1;
+    }
+    return used;
+}
+
+static void check_match(const struct url *u, const char *buf, size_t need,
+                        const struct url *expected, const char *packed)
+{
+    assert(u->port == expected->port && u->https == expected->https);
+    assert(!!u->query == !!expected->query);
+    assert(check_layout(u, buf, need) == need);
+    assert(!memcmp(buf, packed, need));
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     if (!size || size > 4400)
@@ -35,15 +58,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         return 0;
     }
 
-    assert(a.port == b.port && a.https == b.https);
-    assert(!strcmp(a.scheme, b.scheme) && !strcmp(a.host, b.host));
-    assert(!strcmp(a.path, b.path) && !!a.query == !!b.query);
-    if (a.query)
-        assert(!strcmp(a.query, b.query));
-
-    size_t need = strlen(a.scheme) + strlen(a.host) + strlen(a.path) + 3;
-    if (a.query)
-        need += strlen(a.query) + 1;
+    const struct url expected = a;
+    size_t need = check_layout(&expected, packed, sizeof(packed));
+    check_match(&b, same, need, &expected, packed);
     assert(need > 1 && need <= sizeof(input));
     char small[need - 1], exact[need];
     memcpy(small, input, sizeof(small));
@@ -56,7 +73,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     assert(!memcmp(input, same, sizeof(same)));
     assert(url_parse(input, exact, need, &a) == 0);
     assert(url_parse(same, same, need, &b) == 0);
-    assert(!memcmp(exact, packed, need) && !memcmp(same, packed, need));
+    check_match(&a, exact, need, &expected, packed);
+    check_match(&b, same, need, &expected, packed);
     assert(!memcmp(same + need, input + need, sizeof(input) - need));
     return 0;
 }

@@ -163,6 +163,12 @@ int url_parse(const char *input, char *buf, size_t buf_len, struct url *out)
         if (!valid_host(host, host_end))
             return -EINVAL;
     }
+    size_t scheme_len = secure ? 5 : 4;
+    size_t host_len = (size_t)(host_end - host);
+    /* Even the shortest path needs a slash and three string terminators. */
+    if (scheme_len + host_len + 4 > buf_len)
+        return -EINVAL;
+
     unsigned port = secure ? 443 : 80;
     if (*p == ':') {
         ++p;
@@ -199,8 +205,6 @@ int url_parse(const char *input, char *buf, size_t buf_len, struct url *out)
 
     /* Replacing :// with one NUL saves two bytes, enough to terminate
      * the host and insert a default slash even when input aliases buf. */
-    size_t scheme_len = secure ? 5 : 4;
-    size_t host_len = (size_t)(host_end - host);
     size_t need = scheme_len + host_len + path_len + 3 + (query ? query_len + 1 : 0);
     if (need > buf_len)
         return -EINVAL;
