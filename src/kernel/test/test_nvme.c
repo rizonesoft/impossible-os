@@ -5,8 +5,8 @@
  * controller and require a real (or emulated) NVMe device, which WSL has none
  * of. blkdev_shutdown_all() operates on the GLOBAL device list and would shut
  * down the live boot disk -- forbidden in tests. The test-safe surfaces are
- * the read-only controller-count / namespace-geometry query and a fake
- * controller built from RAM (nvme_test_install) for the timeout path;
+ * the read-only controller-count / namespace-geometry query and a private fake
+ * controller built from RAM (nvme_test_read, nvme_test_flush) for the timeout path;
  * everything else is validated via scripts/test-smoke.sh on QEMU TCG (make run-nvme) and
  * manually on bare metal. See the TODO-16 Unit Tests section. */
 
@@ -15,6 +15,7 @@
 #include "kernel/test/test.h"
 #include "kernel/drivers/nvme.h"
 #include "kernel/mm/pmm.h"
+#include "kernel/boot_timing.h"
 #include "kernel/test/klog_suppress.h"   /* TEST_KLOG_EXPECT */
 #include "libc/string.h"
 
@@ -40,65 +41,108 @@ static void test_nvme_count_and_geometry(void)
     }
 }
 
+/* A private fake controller: registers and queues are RAM the test owns, the
+ * completion queue never answers (a zeroed entry never carries the expected
+ * phase), CAP.TO is 500 ms. It never enters the live discovery array. */
+static inline uint64_t fake_rdtsc(void)
+{
+    uint32_t lo, hi;
+
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | lo;
+}
+
+struct fake_nvme {
+    struct nvme_controller nc;
+    uintptr_t              regs, sq, cq;
+};
+
+static void fake_nvme_free(struct fake_nvme *f)
+{
+    if (f->regs)
+        pmm_free_contiguous(f->regs, 2);
+    if (f->sq)
+        pmm_free_frame(f->sq);
+    if (f->cq)
+        pmm_free_frame(f->cq);
+    if (f->nc.dma_retained_last)
+        pmm_free_frame(f->nc.dma_retained_last);   /* the fake will never DMA */
+}
+
+static int fake_nvme_init(struct fake_nvme *f)
+{
+    memset(f, 0, sizeof(*f));
+    f->regs = pmm_alloc_contiguous(2);
+    f->sq = pmm_alloc_contiguous(1);
+    f->cq = pmm_alloc_contiguous(1);
+    if (!f->regs || !f->sq || !f->cq) {
+        fake_nvme_free(f);
+        return -1;
+    }
+    memset(mm_phys_to_hhdm(f->regs), 0, 8192);
+    memset(mm_phys_to_hhdm(f->sq), 0, 4096);
+    memset(mm_phys_to_hhdm(f->cq), 0, 4096);
+    f->nc.active = 1;
+    f->nc.mmio_base = (volatile uint8_t *)mm_phys_to_hhdm(f->regs);
+    f->nc.io_sq = (volatile struct nvme_sqe *)mm_phys_to_hhdm(f->sq);
+    f->nc.io_cq = (volatile struct nvme_cqe *)mm_phys_to_hhdm(f->cq);
+    f->nc.io_queue_depth = 2;
+    f->nc.io_cq_phase = 1;
+    f->nc.io_queue_active = 1;
+    f->nc.to = 1;
+    f->nc.ns_lba_count = 8;
+    f->nc.ns_sector_size = 512;
+    return 0;
+}
+
 /* A read whose command times out keeps its DMA page: nothing cancels the
  * command, so a late completion would DMA into a page the allocator had
- * handed to someone else. A fake controller whose completion queue never
- * answers (registers and queues are RAM) times out after 500 ms. */
+ * handed to someone else. */
 static void test_nvme_timeout_keeps_dma_page(void)
 {
-    struct nvme_controller fake;
-    uintptr_t regs = pmm_alloc_contiguous(2), sq = pmm_alloc_contiguous(1), cq = pmm_alloc_contiguous(1);
+    static struct fake_nvme f;
     static uint8_t buf[512];
-    int idx;
 
-    TEST_ASSERT(regs && sq && cq, "fake controller memory allocated");
-    if (!regs || !sq || !cq)
-        goto out;
-    memset(&fake, 0, sizeof(fake));
-    memset(mm_phys_to_hhdm(regs), 0, 8192);
-    memset(mm_phys_to_hhdm(sq), 0, 4096);
-    memset(mm_phys_to_hhdm(cq), 0, 4096);
-    fake.active = 1;
-    fake.mmio_base = (volatile uint8_t *)mm_phys_to_hhdm(regs);
-    fake.io_sq = (volatile struct nvme_sqe *)mm_phys_to_hhdm(sq);
-    fake.io_cq = (volatile struct nvme_cqe *)mm_phys_to_hhdm(cq);
-    fake.io_queue_depth = 2;
-    fake.io_cq_phase = 1;          /* a zeroed entry never carries the expected phase */
-    fake.io_queue_active = 1;
-    fake.to = 1;                   /* 500 ms */
-    fake.ns_lba_count = 8;
-    fake.ns_sector_size = 512;
-    idx = nvme_test_install(&fake);
-    TEST_ASSERT(idx >= 0, "fake controller installed");
-    if (idx < 0)
-        goto out;
+    TEST_ASSERT_EQ(fake_nvme_init(&f), 0, "fake controller memory allocated");
+    if (!f.regs)
+        return;
     TEST_KLOG_EXPECT("nvme", "I/O timeout -- queue poisoned, no further I/O");
     TEST_KLOG_EXPECT("nvme", "read failed: LBA=0 count=1");
-    TEST_ASSERT_EQ(nvme_read_sectors(idx, 0, 1, buf), -1, "a read that never completes fails");
-    {
-        struct nvme_controller *nc = nvme_get_controller(idx);
+    TEST_ASSERT_EQ(nvme_test_read(&f.nc, 0, 1, buf), -1, "a read that never completes fails");
+    TEST_ASSERT_EQ(f.nc.dma_retained, 1u, "and its DMA page is kept, not freed");
+    TEST_ASSERT(!f.nc.io_queue_active, "and the queue is poisoned");
+    TEST_ASSERT_EQ(nvme_test_read(&f.nc, 0, 1, buf), -1, "a later read is refused");
+    TEST_ASSERT_EQ(f.nc.dma_retained, 1u, "without keeping another page");
+    fake_nvme_free(&f);
+}
 
-        TEST_ASSERT_EQ(nc->dma_retained, 1u, "and its DMA page is kept, not freed");
-        TEST_ASSERT(!nc->io_queue_active, "and the queue is poisoned");
-        TEST_ASSERT_EQ(nvme_read_sectors(idx, 0, 1, buf), -1, "a later read is refused");
-        TEST_ASSERT_EQ(nc->dma_retained, 1u, "without keeping another page");
-        if (nc->dma_retained_last)
-            pmm_free_frame(nc->dma_retained_last);   /* the fake will never DMA */
-    }
-    nvme_test_remove(idx);
-out:
-    if (regs)
-        pmm_free_contiguous(regs, 2);
-    if (sq)
-        pmm_free_frame(sq);
-    if (cq)
-        pmm_free_frame(cq);
+/* A flush that times out reports -1, the block-device contract, not the
+ * driver's private timeout code. */
+static void test_nvme_flush_timeout_is_minus_one(void)
+{
+    static struct fake_nvme f;
+    uint64_t tsc_hz = boot_timing_tsc_freq();
+    uint64_t a, b;
+
+    TEST_ASSERT_EQ(fake_nvme_init(&f), 0, "fake controller memory allocated");
+    if (!f.regs)
+        return;
+
+    TEST_KLOG_EXPECT("nvme", "I/O timeout -- queue poisoned, no further I/O");
+    a = fake_rdtsc();
+    TEST_ASSERT_EQ(nvme_test_flush(&f.nc), -1, "a flush that times out reports -1");
+    b = fake_rdtsc();
+    if (tsc_hz)
+        TEST_ASSERT(b - a < 2u * (tsc_hz / 2u), "within twice its 500 ms CAP.TO, not a count of tick-long sleeps");
+    fake_nvme_free(&f);
 }
 
 void test_register_nvme(void)
 {
     test_suite_register_cat("nvme: a timed-out read keeps its DMA page",
                             test_nvme_timeout_keeps_dma_page, TEST_CAT_STORAGE);
+    test_suite_register_cat("nvme: a flush that times out reports -1",
+                            test_nvme_flush_timeout_is_minus_one, TEST_CAT_STORAGE);
     test_suite_register_cat("nvme: controller count + namespace geometry",
                             test_nvme_count_and_geometry, TEST_CAT_STORAGE);
 }

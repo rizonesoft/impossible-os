@@ -554,9 +554,11 @@ int fat32_fsinfo_flush(struct fat32_volume *vol)
     uint8_t buf[512];
     int have = 0;   /* buf holds the primary sector already */
 
-    /* FSInfo is a hint. A volume that takes no writes keeps a recounted hint
-     * in memory rather than fail every flush and close over it. */
-    if (vol->read_only)
+    /* FSInfo is a hint. A volume mounted without a write path keeps a
+     * recounted hint in memory rather than fail every flush and close over
+     * it. A volume forced read-only later (an unverifiable replace) does not:
+     * its pending count was meant for the disk, so the flush still fails. */
+    if (vol->mounted_read_only)
         return 0;
     if (!vol->fsinfo_valid) {
         uint32_t ignored_count, ignored_next;
@@ -699,8 +701,12 @@ uint32_t fat32_alloc_cluster(struct fat32_volume *vol)
                 /* An update that changed one FAT copy and not the other
                  * leaves the free count not saying what the FAT does. */
                 if (rc != 0) {
-                    if (rc == FAT32_SET_PARTIAL)
+                    /* One FAT copy now holds an allocated cluster no file
+                     * reaches: the volume needs repair. */
+                    if (rc == FAT32_SET_PARTIAL) {
                         fat32_free_count_lost(vol);
+                        vol->needs_repair = 1;
+                    }
                     return 0;
                 }
 

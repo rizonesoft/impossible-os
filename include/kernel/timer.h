@@ -44,6 +44,28 @@ extern timer_driver_t *g_system_timer;
  * Safe to call before g_system_timer is set (returns immediately). */
 void sleep_ms(uint32_t ms);
 
+/* A wall-clock deadline for a driver poll loop (check, sleep_ms(1), repeat).
+ * A sleep_ms(1) lasts at least a timer tick, so a loop that counts its sleeps
+ * as milliseconds waits up to tick-period times its budget. The deadline is
+ * kept on a counter that runs with interrupts off (a hardware monotonic
+ * source, else the TSC at the loader's calibrated rate); with neither it
+ * counts calls, one per millisecond. */
+struct poll_deadline {
+    uint64_t end_ns;    /* on the clock, when clocked */
+    uint32_t left;      /* calls left, when not */
+    uint8_t  clocked;   /* the counter it was started on (POLL_CLOCK_*), 0 = counting */
+};
+#define POLL_CLOCK_MONO 1
+#define POLL_CLOCK_TSC  2
+
+/* Nanoseconds on a counter that advances with interrupts off, or 0 when no
+ * such counter exists yet. Its source can change (mono_clock_init), so a
+ * deadline keeps reading the counter it started on. */
+uint64_t timer_poll_ns(void);
+void poll_deadline_start(struct poll_deadline *d, uint32_t ms);
+/* Nonzero once the deadline has passed. Call once per poll iteration. */
+int poll_deadline_passed(struct poll_deadline *d);
+
 /* Return the monotonic tick counter from the active timer backend.
  * Safe to call before g_system_timer is set (returns 0). */
 uint64_t system_get_ticks(void);

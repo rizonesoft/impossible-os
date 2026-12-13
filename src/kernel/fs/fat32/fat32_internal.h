@@ -188,6 +188,7 @@ struct fat32_volume {
     uint8_t             volume_dirty;   /* 1 if FAT[1] dirty bit was clear on mount */
     uint8_t             needs_repair;   /* this session left lost space or an unverified entry: no clean marker */
     uint32_t            reclaims_pending; /* replaced chains not yet freed (under lock): no clean marker */
+    uint8_t             mounted_read_only; /* no write path at mount: FSInfo hints stay in memory */
     uint8_t             sealed;         /* clean marker staged (under lock): no replace is admitted */
     /* Moves on every FAT change that can shorten, cut, free or relink a chain
      * (any change to an entry that was not free, except fat32_link_fresh's link

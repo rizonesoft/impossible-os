@@ -2179,6 +2179,7 @@ static void test_fat32_shrink_keeps_tail_until_cut_lands(void)
     TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "two.bin", &loc), 1, "file remains");
     TEST_ASSERT_EQ(loc.de.file_size, 512u, "at its new size");
     TEST_ASSERT_EQ(fat1[head] & 0x0FFFFFFFu, 0x0FFFFFFFu, "the cut lands once the sector writes");
+    TEST_ASSERT_EQ(fx.vol->needs_repair, 1, "and the detached tail marks the volume for repair");
     fx_close(&fx);
 }
 
@@ -5631,8 +5632,11 @@ static void test_fat32_round2_writeback_and_repair(void)
         fx.vol->read_only = 1;
         fx.vol->fsinfo_free_count = 99u;
         fx.vol->fsinfo_dirty = 1;
-        TEST_ASSERT_EQ(fat32_fsinfo_flush(fx.vol), 0, "a read-only volume's FSInfo flush succeeds");
+        TEST_ASSERT_EQ(fat32_fsinfo_flush(fx.vol), -1, "a volume forced read-only still fails a pending FSInfo write");
+        fx.vol->mounted_read_only = 1;
+        TEST_ASSERT_EQ(fat32_fsinfo_flush(fx.vol), 0, "a volume mounted read-only keeps the hint in memory");
         TEST_ASSERT_EQ(*(uint32_t *)(fx.disk + 512u + 488u), 1234u, "and writes nothing");
+        fx.vol->mounted_read_only = 0;
         fx.vol->read_only = 0;
         fx.vol->fsinfo_dirty = 0;
 
@@ -5646,6 +5650,23 @@ static void test_fat32_round2_writeback_and_repair(void)
         fx.vol->needs_repair = 0;
         fx.fail_read_lba = FX_RESERVED;           /* the FAT sector cluster 5 lives in */
         TEST_ASSERT_EQ(fat32_release_cluster(fx.vol, 5u), -1, "a release whose FAT cannot be read fails");
+        fx.fail_read_lba = FX_NO_FAULT;
+        TEST_ASSERT_EQ(fx.vol->needs_repair, 1, "and marks the volume for repair");
+    }
+    fx_close(&fx);
+}
+
+/* An allocation that changes FAT1 and not FAT2 leaves a cluster no file
+ * reaches: the volume needs repair, on a fresh volume with nothing else
+ * wrong. */
+static void test_fat32_partial_alloc_needs_repair(void)
+{
+    struct fx_volume fx;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (fx.vol && fx.disk) {
+        fx.fail_read_lba = FX_RESERVED + FX_FAT_SECTORS;     /* FAT2's first sector */
+        TEST_ASSERT_EQ(fat32_alloc_cluster(fx.vol), 0u, "an allocation whose FAT2 cannot be read fails");
         fx.fail_read_lba = FX_NO_FAULT;
         TEST_ASSERT_EQ(fx.vol->needs_repair, 1, "and marks the volume for repair");
     }
@@ -5990,6 +6011,8 @@ void test_register_fat32(void)
                             test_fat32_lock_owner_check_is_guarded, TEST_CAT_FS);
     test_suite_register_cat("FAT32: close writes FSInfo, a release failure needs repair",
                             test_fat32_round2_writeback_and_repair, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a half-written allocation needs repair",
+                            test_fat32_partial_alloc_needs_repair, TEST_CAT_FS);
 }
 
 #endif /* KERNEL_TESTS */

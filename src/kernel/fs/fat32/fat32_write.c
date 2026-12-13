@@ -511,9 +511,14 @@ int fat32_truncate_by_sfn(struct fat32_volume *vol, uint32_t dir_cluster,
                         if (fat32_set_fat_entry(vol, keep_last, 0x0FFFFFFF) == 0 &&
                             scache_flush(vol) == 0)
                             fat32_release_tail(vol, tail, &runs);
-                        else
+                        else {
+                            /* A later flush can still land the cut, which
+                             * detaches the tail for good: only a repair
+                             * finds it, so no clean marker may skip one. */
+                            vol->needs_repair = 1;
                             klog(LOG_WARN, "fat32", "truncate: chain cut not durable; "
                                  "tail at cluster %u left allocated", (uint64_t)tail);
+                        }
                     }
                 }
 

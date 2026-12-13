@@ -89,9 +89,10 @@ void fat32_mark_dirty(struct fat32_volume *vol);
 void fat32_mark_clean(struct fat32_volume *vol);
 
 /* Run filesystem consistency check under the volume lock. fix=0 for
- * read-only, fix=1 to repair; a repair is refused (-1) on a sealed volume and
- * while a replace still owns a detached chain. Returns 0 if clean, >0 =
- * number of errors found/fixed, -1 on failure. */
+ * read-only, fix=1 to repair; a repair is refused on a sealed volume and
+ * while a replace still owns a detached chain. Returns 0 when the volume is
+ * clean (fix=0) or was repaired (fix=1), -1 when errors were found, could not
+ * be repaired, or the run was refused. */
 int fat32_run_fsck(struct fat32_volume *vol, int fix);
 
 /* ---- Write operations ---- */

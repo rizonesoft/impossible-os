@@ -79,7 +79,8 @@ static int nvme_submit_admin_cmd(struct nvme_controller *nc,
 {
     volatile struct nvme_sqe *sqe;
     volatile struct nvme_cqe *cqe;
-    uint32_t db_stride, elapsed;
+    uint32_t db_stride;
+    struct poll_deadline dl;
     uint16_t status;
 
     /* Doorbell stride in bytes: 4 << DSTRD */
@@ -104,17 +105,17 @@ static int nvme_submit_admin_cmd(struct nvme_controller *nc,
     nvme_write32(nc->mmio_base, NVME_REG_DOORBELL_BASE, nc->admin_sq_tail);
 
     /* Poll CQ for completion (volatile CQE access prevents compiler CSE) */
-    elapsed = 0;
-    while (elapsed < timeout_ms) {
+    poll_deadline_start(&dl, timeout_ms);
+    for (;;) {
         cqe = &nc->admin_cq[nc->admin_cq_head];
         status = cqe->status;
 
         /* Phase bit is bit 0 of status word */
         if ((status & 1) == nc->admin_cq_phase)
             goto done;
-
+        if (poll_deadline_passed(&dl))
+            break;
         sleep_ms(1);
-        elapsed++;
     }
     return -1;  /* timeout */
 
@@ -384,7 +385,8 @@ static int nvme_submit_io_cmd(struct nvme_controller *nc,
 {
     volatile struct nvme_sqe *sqe;
     volatile struct nvme_cqe *cqe;
-    uint32_t db_stride, elapsed;
+    uint32_t db_stride;
+    struct poll_deadline dl;
     uint16_t status;
 
     db_stride = 4u << nc->dstrd;
@@ -395,13 +397,11 @@ static int nvme_submit_io_cmd(struct nvme_controller *nc,
      * sleeps), and the kernel mutex wait-queue is not SMP-safe. Nothing is held
      * across the sleep. Bounded by timeout_ms so acquisition counts against the
      * deadline (a contended flush stays CAP.TO-bounded). */
-    {
-        uint32_t acq = 0;
-        while (atomic_cmpxchg(&nc->io_busy, 0, 1) != 0) {
-            if (acq++ >= timeout_ms)
-                return -1;   /* could not acquire the queue within the deadline */
-            sleep_ms(1);
-        }
+    poll_deadline_start(&dl, timeout_ms);
+    while (atomic_cmpxchg(&nc->io_busy, 0, 1) != 0) {
+        if (poll_deadline_passed(&dl))
+            return -1;   /* could not acquire the queue within the deadline */
+        sleep_ms(1);
     }
     /* Now that we hold the gate, refuse to submit into a controller that is
      * shutting down (nvme_shutdown sets shutting_down then takes this same gate,
@@ -429,16 +429,15 @@ static int nvme_submit_io_cmd(struct nvme_controller *nc,
     nvme_write32(nc->mmio_base, NVME_REG_DOORBELL_BASE + (2 * db_stride), nc->io_sq_tail);
 
     /* Poll I/O CQ for completion (volatile CQE access prevents compiler CSE) */
-    elapsed = 0;
-    while (elapsed < timeout_ms) {
+    for (;;) {
         cqe = &nc->io_cq[nc->io_cq_head];
         status = cqe->status;
 
         if ((status & 1) == nc->io_cq_phase)
             goto done;
-
+        if (poll_deadline_passed(&dl))
+            break;
         sleep_ms(1);
-        elapsed++;
     }
     /* Timeout: a completion may still arrive late for this command. With no
      * per-command CID matching in this polled path (phase bit only), the next
@@ -478,7 +477,9 @@ static int nvme_init_controller(uint8_t bus, uint8_t dev, uint8_t func)
     struct nvme_controller *nc;
     uint32_t bar0, bar1, vs, cc, csts;
     uint64_t cap, mmio_phys;
-    uint32_t timeout_ms, elapsed;
+    uint32_t timeout_ms;
+    struct poll_deadline dl;
+    int enable_timed_out = 0;
 
     if (num_controllers >= NVME_MAX_CONTROLLERS) {
         klog(LOG_WARN, "nvme", "Too many controllers (max %u)",
@@ -600,8 +601,10 @@ static int nvme_init_controller(uint8_t bus, uint8_t dev, uint8_t func)
         nvme_write32(nc->mmio_base, NVME_REG_CC, cc);
 
         /* Wait for CSTS.RDY == 0 */
-        elapsed = 0;
-        while (elapsed < timeout_ms) {
+        int timed_out = 0;
+
+        poll_deadline_start(&dl, timeout_ms);
+        for (;;) {
             csts = nvme_read32(nc->mmio_base, NVME_REG_CSTS);
             if (!(csts & NVME_CSTS_RDY))
                 break;
@@ -609,10 +612,13 @@ static int nvme_init_controller(uint8_t bus, uint8_t dev, uint8_t func)
                 klog(LOG_ERROR, "nvme", "controller fatal status during disable");
                 return -1;
             }
+            if (poll_deadline_passed(&dl)) {
+                timed_out = 1;
+                break;
+            }
             sleep_ms(1);
-            elapsed++;
         }
-        if (elapsed >= timeout_ms) {
+        if (timed_out) {
             klog(LOG_ERROR, "nvme", "controller disable timeout (%u ms)",
                  (uint64_t)timeout_ms);
             return -1;
@@ -656,8 +662,8 @@ static int nvme_init_controller(uint8_t bus, uint8_t dev, uint8_t func)
     nvme_write32(nc->mmio_base, NVME_REG_CC, cc);
 
     /* Wait for CSTS.RDY == 1 */
-    elapsed = 0;
-    while (elapsed < timeout_ms) {
+    poll_deadline_start(&dl, timeout_ms);
+    for (;;) {
         csts = nvme_read32(nc->mmio_base, NVME_REG_CSTS);
         if (csts & NVME_CSTS_RDY)
             break;
@@ -665,10 +671,13 @@ static int nvme_init_controller(uint8_t bus, uint8_t dev, uint8_t func)
             klog(LOG_ERROR, "nvme", "controller fatal status during enable");
             return -1;
         }
+        if (poll_deadline_passed(&dl)) {
+            enable_timed_out = 1;
+            break;
+        }
         sleep_ms(1);
-        elapsed++;
     }
-    if (elapsed >= timeout_ms) {
+    if (enable_timed_out) {
         klog(LOG_ERROR, "nvme", "controller enable timeout (%u ms)",
              (uint64_t)timeout_ms);
         return -1;
@@ -791,24 +800,6 @@ int nvme_controller_count(void)
     return num_controllers;
 }
 
-#ifdef KERNEL_TESTS
-int nvme_test_install(const struct nvme_controller *fake)
-{
-    if (!fake || num_controllers >= NVME_MAX_CONTROLLERS)
-        return -1;
-    controllers[num_controllers] = *fake;
-    return num_controllers++;
-}
-
-void nvme_test_remove(int idx)
-{
-    if (idx >= 0 && idx == num_controllers - 1) {
-        nvme_memset(&controllers[idx], 0, sizeof(controllers[idx]));
-        num_controllers--;
-    }
-}
-#endif
-
 /* Keep a DMA page whose command timed out: the controller may still write it. */
 static void nvme_retain_dma(struct nvme_controller *nc, uintptr_t phys)
 {
@@ -825,9 +816,10 @@ struct nvme_controller *nvme_get_controller(int idx)
 
 /* ---- Sector I/O ---- */
 
-int nvme_read_sectors(int ctrl_idx, uint64_t lba, uint32_t count, void *buf)
+/* The transfers take the controller itself, so a test can run them against a
+ * private fake that never enters the live discovery array. */
+static int nvme_read_on(struct nvme_controller *nc, uint64_t lba, uint32_t count, void *buf)
 {
-    struct nvme_controller *nc;
     struct nvme_sqe cmd;
     uint32_t timeout_ms, sectors_done, chunk;
     uintptr_t dma_phys;
@@ -835,7 +827,6 @@ int nvme_read_sectors(int ctrl_idx, uint64_t lba, uint32_t count, void *buf)
     uint8_t *dma_buf;
     uint8_t *dst = (uint8_t *)buf;
 
-    nc = nvme_get_controller(ctrl_idx);
     if (!nc || !nc->io_queue_active ||
         (nc->ns_sector_size != 512 && nc->ns_sector_size != 4096))
         return -1;
@@ -900,10 +891,9 @@ int nvme_read_sectors(int ctrl_idx, uint64_t lba, uint32_t count, void *buf)
     return 0;
 }
 
-int nvme_write_sectors(int ctrl_idx, uint64_t lba, uint32_t count,
-                       const void *buf)
+static int nvme_write_on(struct nvme_controller *nc, uint64_t lba, uint32_t count,
+                         const void *buf)
 {
-    struct nvme_controller *nc;
     struct nvme_sqe cmd;
     uint32_t timeout_ms, sectors_done, chunk;
     uintptr_t dma_phys;
@@ -911,7 +901,6 @@ int nvme_write_sectors(int ctrl_idx, uint64_t lba, uint32_t count,
     uint8_t *dma_buf;
     const uint8_t *src = (const uint8_t *)buf;
 
-    nc = nvme_get_controller(ctrl_idx);
     if (!nc || !nc->io_queue_active ||
         (nc->ns_sector_size != 512 && nc->ns_sector_size != 4096))
         return -1;
@@ -978,13 +967,11 @@ int nvme_write_sectors(int ctrl_idx, uint64_t lba, uint32_t count,
 /* NVM Flush (opcode 0x00): commit the controller's volatile write cache to
  * media. Registered as the blkdev `flush` callback so blkdev_sync() (the
  * FAT32 / VFS / NtFlushBuffersFile durability boundary) is honest. */
-int nvme_flush(int ctrl_idx)
+static int nvme_flush_on(struct nvme_controller *nc)
 {
-    struct nvme_controller *nc;
     struct nvme_sqe cmd;
     uint32_t timeout_ms;
 
-    nc = nvme_get_controller(ctrl_idx);
     if (!nc || !nc->io_queue_active)
         return -1;
 
@@ -995,9 +982,37 @@ int nvme_flush(int ctrl_idx)
     nvme_memset(&cmd, 0, sizeof(cmd));
     cmd.cdw0 = NVME_IO_FLUSH;    /* opcode 0x00 */
     cmd.nsid = 1;
-    /* nvme_submit_io_cmd serializes on nc->io_lock against read/write. */
-    return nvme_submit_io_cmd(nc, &cmd, timeout_ms);
+    /* nvme_submit_io_cmd serializes on nc->io_lock against read/write.
+     * The public contract is 0 or -1: a timeout is a failure like any other. */
+    return nvme_submit_io_cmd(nc, &cmd, timeout_ms) == 0 ? 0 : -1;
 }
+
+int nvme_read_sectors(int ctrl_idx, uint64_t lba, uint32_t count, void *buf)
+{
+    return nvme_read_on(nvme_get_controller(ctrl_idx), lba, count, buf);
+}
+
+int nvme_write_sectors(int ctrl_idx, uint64_t lba, uint32_t count, const void *buf)
+{
+    return nvme_write_on(nvme_get_controller(ctrl_idx), lba, count, buf);
+}
+
+int nvme_flush(int ctrl_idx)
+{
+    return nvme_flush_on(nvme_get_controller(ctrl_idx));
+}
+
+#ifdef KERNEL_TESTS
+int nvme_test_read(struct nvme_controller *nc, uint64_t lba, uint32_t count, void *buf)
+{
+    return nvme_read_on(nc, lba, count, buf);
+}
+
+int nvme_test_flush(struct nvme_controller *nc)
+{
+    return nvme_flush_on(nc);
+}
+#endif
 
 /* Issue the NVMe normal-shutdown handshake: set CC.SHN=01b and poll CSTS.SHST
  * for completion (10b), bounded by the CAP.TO timeout, with a CFS abort check.
@@ -1006,7 +1021,8 @@ int nvme_flush(int ctrl_idx)
 int nvme_shutdown(int ctrl_idx)
 {
     struct nvme_controller *nc;
-    uint32_t cc, csts, timeout_ms, elapsed;
+    uint32_t cc, csts, timeout_ms;
+    struct poll_deadline dl;
 
     nc = nvme_get_controller(ctrl_idx);
     if (!nc || !nc->active)
@@ -1021,11 +1037,12 @@ int nvme_shutdown(int ctrl_idx)
      * race a command that is still submitting or polling the shared queue. */
     atomic_set(&nc->shutting_down, 1);
     {
-        uint32_t acq = 0;
         int held = 0;
+
+        poll_deadline_start(&dl, timeout_ms);
         for (;;) {
             if (atomic_cmpxchg(&nc->io_busy, 0, 1) == 0) { held = 1; break; }
-            if (acq++ >= timeout_ms) break;
+            if (poll_deadline_passed(&dl)) break;
             sleep_ms(1);
         }
         /* If the gate never drained, an in-flight command still owns it. Do NOT
@@ -1045,8 +1062,8 @@ int nvme_shutdown(int ctrl_idx)
     cc = (cc & ~NVME_CC_SHN_MASK) | NVME_CC_SHN_NORMAL;
     nvme_write32(nc->mmio_base, NVME_REG_CC, cc);
 
-    elapsed = 0;
-    while (elapsed < timeout_ms) {
+    poll_deadline_start(&dl, timeout_ms);
+    for (;;) {
         csts = nvme_read32(nc->mmio_base, NVME_REG_CSTS);
         if (csts & NVME_CSTS_CFS) {
             atomic_set(&nc->io_busy, 0);
@@ -1058,8 +1075,9 @@ int nvme_shutdown(int ctrl_idx)
             klog(LOG_INFO, "nvme", "shutdown complete");
             return 0;
         }
+        if (poll_deadline_passed(&dl))
+            break;
         sleep_ms(1);
-        elapsed++;
     }
     atomic_set(&nc->io_busy, 0);
     klog(LOG_WARN, "nvme", "shutdown notification timeout");

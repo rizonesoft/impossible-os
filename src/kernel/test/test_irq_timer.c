@@ -14,6 +14,7 @@
 #include "kernel/smp.h"
 #include "kernel/timer.h"
 #include "kernel/sched/spinlock.h"
+#include "kernel/boot_timing.h"
 #include "kernel/drivers/pic.h"
 #include "kernel/drivers/lapic.h"
 #include "kernel/drivers/hpet.h"
@@ -234,18 +235,66 @@ static void test_system_timer_selected(void)
                 "timer driver has a name");
 }
 
-/* A sleep with interrupts off returns, timed by the monotonic clock: the
- * tick-driven backends would wait on hlt for a tick that cannot arrive. */
+/* A sleep with interrupts off returns and waits its time, measured on the
+ * TSC at the loader's calibrated rate (the counter the polled wait falls back
+ * to): the tick-driven backends would wait on hlt for a tick that cannot
+ * arrive. Interrupts stay off across it. */
+static inline uint64_t test_rdtsc(void)
+{
+    uint32_t lo, hi;
+
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | lo;
+}
+
 static void test_sleep_ms_with_irqs_off(void)
 {
+    uint64_t tsc_hz = boot_timing_tsc_freq();
     uint64_t flags = local_irq_save();
-    uint64_t a = mono_ns();
+    uint64_t a = test_rdtsc();
     uint64_t b;
+    int still_off;
 
     sleep_ms(2);
-    b = mono_ns();
+    b = test_rdtsc();
+    still_off = !irqs_enabled();
     local_irq_restore(flags);
-    TEST_ASSERT(b - a >= 2000000ULL, "an interrupts-off sleep_ms(2) waits at least 2 ms and returns");
+    TEST_ASSERT(still_off, "an interrupts-off sleep_ms leaves interrupts off");
+    if (!tsc_hz) {
+        TEST_SKIP("no calibrated TSC rate: the sleep returned, its length is not measurable");
+        return;
+    }
+    TEST_ASSERT(b - a >= 2u * (tsc_hz / 1000u), "an interrupts-off sleep_ms(2) waits at least 2 ms and returns");
+}
+
+/* A poll deadline passes once its time has run on a counter that runs with
+ * interrupts off, not after a count of sleep_ms(1) calls (each lasts a whole
+ * tick); with no such counter it counts calls. */
+static void test_poll_deadline(void)
+{
+    struct poll_deadline d;
+    uint64_t tsc_hz = boot_timing_tsc_freq();
+    uint64_t a, b;
+    uint32_t calls = 0;
+
+    a = test_rdtsc();
+    poll_deadline_start(&d, 30);
+    while (!poll_deadline_passed(&d)) {
+        sleep_ms(1);
+        calls++;
+    }
+    b = test_rdtsc();
+    if (d.clocked && tsc_hz) {
+        TEST_ASSERT(b - a >= 30u * (tsc_hz / 1000u), "a 30 ms deadline passes no earlier than 30 ms");
+        TEST_ASSERT(b - a < 30u * 3u * (tsc_hz / 1000u), "and well before a count of 30 tick-long sleeps");
+    } else {
+        TEST_ASSERT_EQ(calls, 30u, "without a counter it allows one call per millisecond");
+    }
+    d.clocked = 0;
+    d.left = 2;
+    TEST_ASSERT(!poll_deadline_passed(&d), "a counting deadline allows its first call");
+    TEST_ASSERT(!poll_deadline_passed(&d), "and its second");
+    TEST_ASSERT(poll_deadline_passed(&d), "and passes on the third");
 }
 
 static void test_uptime_ns_monotonic(void)
@@ -463,6 +512,8 @@ void test_register_irq_timer(void)
         test_system_timer_selected, TEST_CAT_BOOT);
     test_suite_register_cat("Timer: sleep_ms with interrupts off returns",
         test_sleep_ms_with_irqs_off, TEST_CAT_BOOT);
+    test_suite_register_cat("Timer: a poll deadline runs on time, not on sleep count",
+        test_poll_deadline, TEST_CAT_BOOT);
     test_suite_register_cat("irq_timer: uptime_ns monotonic",
         test_uptime_ns_monotonic, TEST_CAT_BOOT);
     test_suite_register_cat("irq_timer: HPET consistency",

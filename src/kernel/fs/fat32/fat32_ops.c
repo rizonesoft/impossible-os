@@ -1652,6 +1652,7 @@ struct fat32_volume *fat32_init(const struct blkdev *dev)
      * copy, a write-protected disk) mounts read-only: every mutation is
      * refused before it touches the cache, so nothing is left dirty. */
     vol->read_only = blkdev_writable(dev) ? 0 : 1;
+    vol->mounted_read_only = (uint8_t)vol->read_only;
     mutex_init(&vol->lock, "fat32_volume");
     mutex_init(&vol->sync_mutex, "fat32_sync");
 

@@ -475,6 +475,9 @@ Windows file system drivers support opportunistic locks that allow clients to ca
   - Also: close writes back through `fat32_flush_disk` (FSInfo, then the cache); a read-only volume keeps a recounted FSInfo hint in memory; a failed cluster release sets `needs_repair`.
   - A metadata query whose stat fails fails (`STATUS_IO_DEVICE_ERROR`); `fat32_fsck` is internal and `fat32_run_fsck` refuses a repair on a sealed volume.
 - [x] Round 2 findings outside this section are filed: unreferenced FILE_OBJECTs in the NT file services (XREF: 05-storage-filesystems/TODO-05 section 3), dirty marker on every mount (section 22 here)
+- [x] Round 3 fixes: driver poll loops keep a wall-clock deadline (`poll_deadline`), not a count of tick-long sleeps; NVMe transfers run on a controller pointer
+  - The interrupts-off sleep uses the TSC at the loader's rate before `mono_clock_init`; tests drive a private fake controller, never the live array; `nvme_flush` returns 0 or -1.
+  - `needs_repair` also on a half-written allocation and a truncate cut that may land late; only a volume mounted read-only keeps FSInfo in memory.
 
 **Test checkpoint:** Delete a large directory on a FAT32 volume: every device read and write of the operation runs with interrupts on and the volume lock held (fixture callbacks record both), timer ticks keep counting, and a reentrant caller, or a caller with interrupts off while another thread holds the lock, gets an error with no device I/O (one with interrupts off and the lock free tries once and proceeds). Test on: QEMU TCG (device emulation), bare metal.
 

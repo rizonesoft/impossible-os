@@ -191,8 +191,9 @@ int                     nvme_flush(int ctrl_idx);    /* NVM Flush -- flush volat
 int                     nvme_shutdown(int ctrl_idx); /* CC.SHN normal shutdown + poll CSTS.SHST */
 void                    nvme_shutdown_all(void);     /* shutdown every active controller (poweroff/reboot) */
 #ifdef KERNEL_TESTS
-/* Install a caller-built controller in the next slot (its index, or -1) and
- * take it out again; the fake's queues and registers are RAM the test owns. */
-int                     nvme_test_install(const struct nvme_controller *fake);
-void                    nvme_test_remove(int idx);
+/* Run a read or a flush on a caller-built controller (its registers and
+ * queues are RAM the test owns); it never enters the discovery array. */
+int                     nvme_test_read(struct nvme_controller *nc, uint64_t lba,
+                                       uint32_t count, void *buf);
+int                     nvme_test_flush(struct nvme_controller *nc);
 #endif

@@ -19,36 +19,94 @@
 #include "kernel/smp.h"
 #include "kernel/klog.h"
 #include "kernel/time/mono_clock.h"
+#include "kernel/boot_timing.h"
 
 /* THE single source of truth -- set once by timer_hal_init() */
 timer_driver_t *g_system_timer = (timer_driver_t *)0;
 
-/* Spins a stalled clock gets before the wait gives up: the monotonic clock
- * has no hardware counter (its last-resort source counts timer interrupts),
- * so nothing can time the wait with interrupts off. About tens of ms. */
-#define SLEEP_POLL_STALL_SPINS (1u << 22)
+/* Pauses per millisecond when no calibrated counter exists (no hardware
+ * monotonic source yet and no loader TSC rate): an uncalibrated wait, kept
+ * short rather than long, since a poll loop that counts sleeps then only
+ * gives up early. */
+#define SLEEP_POLL_UNCALIBRATED_SPINS_PER_MS (1u << 14)
+
+static inline uint64_t sleep_rdtsc(void)
+{
+    uint32_t lo, hi;
+
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | lo;
+}
+
+/* The TSC in nanoseconds at the loader's rate, or 0 without one. */
+static uint64_t poll_tsc_ns(void)
+{
+    uint64_t tsc_hz = boot_timing_tsc_freq();
+    uint64_t t;
+
+    if (!tsc_hz)
+        return 0;
+    t = sleep_rdtsc();
+    return (t / tsc_hz) * NSEC_PER_SEC + ((t % tsc_hz) * NSEC_PER_SEC) / tsc_hz;
+}
+
+/* Which counter runs with interrupts off right now (POLL_CLOCK_*, 0 = none). */
+static uint8_t poll_clock(void)
+{
+    uint32_t src = mono_clock_source_id();
+
+    if (src == MONO_SRC_TSC || src == MONO_SRC_HPET || src == MONO_SRC_PMTMR)
+        return POLL_CLOCK_MONO;
+    return boot_timing_tsc_freq() ? POLL_CLOCK_TSC : 0;
+}
+
+static uint64_t poll_clock_ns(uint8_t clock)
+{
+    return clock == POLL_CLOCK_MONO ? mono_ns() : poll_tsc_ns();
+}
+
+uint64_t timer_poll_ns(void)
+{
+    uint8_t clock = poll_clock();
+
+    return clock ? poll_clock_ns(clock) : 0;
+}
+
+void poll_deadline_start(struct poll_deadline *d, uint32_t ms)
+{
+    d->clocked = poll_clock();
+    d->end_ns = (d->clocked ? poll_clock_ns(d->clocked) : 0) + (uint64_t)ms * 1000000ULL;
+    d->left = ms;
+}
+
+int poll_deadline_passed(struct poll_deadline *d)
+{
+    if (d->clocked)
+        return poll_clock_ns(d->clocked) >= d->end_ns;
+    if (d->left == 0)
+        return 1;
+    d->left--;
+    return 0;
+}
 
 /* A sleep with interrupts off. The backends wait for timer ticks with hlt,
  * and with interrupts off no tick arrives to end it, so this one is timed by
- * the monotonic clock, which reads a hardware counter (TSC, HPET or PM timer)
- * and advances with interrupts off. */
+ * a counter that runs with interrupts off (timer_poll_ns): the monotonic
+ * clock once it reads a hardware source, else the TSC at the rate the loader
+ * calibrated (the case before mono_clock_init, when storage discovery runs
+ * its probes on an AP inside an interrupt-gate IPI). */
 static void sleep_ms_polled(uint32_t ms)
 {
-    uint64_t now = mono_ns();
-    uint64_t end = now + (uint64_t)ms * 1000000ULL;
-    uint64_t last = now;
-    uint32_t stalled = 0;
+    struct poll_deadline d;
 
-    while (now < end) {
-        __asm__ volatile("pause");
-        now = mono_ns();
-        if (now != last) {
-            last = now;
-            stalled = 0;
-        } else if (++stalled >= SLEEP_POLL_STALL_SPINS) {
-            return;
-        }
+    poll_deadline_start(&d, ms);
+    if (d.clocked) {
+        while (!poll_deadline_passed(&d))
+            __asm__ volatile("pause");
+        return;
     }
+    for (uint64_t i = (uint64_t)ms * SLEEP_POLL_UNCALIBRATED_SPINS_PER_MS; i; i--)
+        __asm__ volatile("pause");
 }
 
 void sleep_ms(uint32_t ms)
