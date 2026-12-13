@@ -250,6 +250,43 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
   - P3, reconciliation pass at `128abca6f`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:532-562`
   - Recommendation: Reconcile the historical entries against the actual candidate, distinguish unresolved implementation work from missing tests and pending runtime verification, recalculate the counts, and add deterministic retirement, deadline and process-allocation regressions.
 
+- [ ] Normal thread exit bypasses owned-mutex retirement
+  - P1, reconciliation pass at `85c48cf39`, `src/kernel/sched/task.c:5544-5565`
+  - Recommendation: Run the shared retirement cleanup on normal thread exit while preserving APC publication ordering. Test an owning non-main thread returning normally with a surviving waiter.
+- [ ] Closing the last mutant handle leaves a dangling ownership pointer
+  - P1, reconciliation pass at `85c48cf39`, `src/kernel/sched/mutex.c:73-84`
+  - Recommendation: Give owned NT mutants a lifetime reference that transfers with ownership and is released after guarded unlock or retirement. Cover last-handle closure and failed initial-owner construction.
+- [ ] Ownership tracking silently drops the ninth mutex
+  - P1, reconciliation pass at `85c48cf39`, `src/kernel/sched/mutex.c:78-83`
+  - Recommendation: Use an intrusive ownership list or another representation covering every successful acquisition and handoff. Exercise retirement with more than eight simultaneously owned mutants.
+- [ ] Retirement transfers stale NT recursion depth and loses abandonment
+  - P1, reconciliation pass at `85c48cf39`, `src/kernel/sched/mutex.c:614-625`
+  - Recommendation: Integrate NT mutant abandonment into ownership retirement under the guard, reset recursion before handoff and preserve the abandoned indication until a successful wait commits it.
+- [ ] A mutex acquired after subscription receives no priority donation
+  - P1, reconciliation pass at `85c48cf39`, `src/kernel/sched/mutex.c:134-138`
+  - Recommendation: Establish subscriber donation whenever ownership begins, including uncontended acquisition, and refresh it when a subscribed waiter's effective priority changes. Test the free-at-attachment WaitAll ordering with a live competitor.
+- [ ] Semaphore overflow collapses distinct permit deadlines
+  - P2, reconciliation pass at `85c48cf39`, `src/kernel/sched/semaphore.c:37-64`
+  - Recommendation: Preserve FIFO arrival information across overflow using timestamped batches or equivalent deadline reservations. Test mixed releases above 16 permits and partial drain followed by refill.
+- [ ] Timed event fast path can consume a signal twice
+  - P2, reconciliation pass at `85c48cf39`, `src/kernel/sched/event.c:533-537`
+  - Recommendation: Route the timed fast path through the same guarded consumption helper and test concurrent timed consumption against both polling and direct delivery.
+- [ ] Failed WaitAll changes the arrival time of restored objects
+  - P2, reconciliation pass at `85c48cf39`, `src/kernel/nt/nt_sync.c:660-680`
+  - Recommendation: Make WaitAll acquisition transactional or retain and restore original availability metadata under the respective object guards. Test two overlapping finite waits with a late final object and rollback.
+- [ ] Failed process creation still exposes reusable task slots
+  - P2, reconciliation pass at `85c48cf39`, `src/kernel/nt/nt_process.c:163-206`
+  - Recommendation: Construct the child privately, reserve its canonical object and caller handle, finish fallible inheritance, then publish the identity atomically. Exercise failure with concurrent creation and opening.
+- [ ] Namespace failure still creates duplicate process identities
+  - P2, reconciliation pass at `85c48cf39`, `src/kernel/nt/nt_process.c:33-51`
+  - Recommendation: Retain a canonical referenced PROCESS_OBJECT in the task or fail construction when registration cannot establish one. Test duplicate WaitAll handles after namespace insertion failure.
+- [ ] NT-only child waits still omit resource reaping
+  - P2, reconciliation pass at `85c48cf39`, `src/kernel/nt/nt_sync.c:885-899`
+  - Recommendation: Provide exactly-once off-CPU process resource reclamation independent of legacy waitpid, retaining terminal status for surviving handles. Verify repeated NT-only lifecycles against allocation baselines.
+- [ ] The reconciliation record still overstates implementation and lacks repair regressions
+  - P3, reconciliation pass at `85c48cf39`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:65`
+  - Recommendation: Reconcile section 1 and section 17 against the actual candidate, correct the counts and superseded descriptions, and add deterministic regressions for the repaired failure classes.
+
 ## 2. Dynamic Priority Aging
 
 Guarantee every thread eventually runs by boosting the effective priority of READY threads that have been waiting too long -- an exponential moving average (`sleep_avg`) raises the effective priority toward 0 while the thread starves, and resets when it runs.
