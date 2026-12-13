@@ -6488,7 +6488,8 @@ def test_lane_5_edge_cases_hardware_debt_fences_blocked_debt_cjson_and_unreadabl
                     "--section", "1", "--paths", "user/ready.c", check=False)
         assert r.returncode != 0 and "lane-5" in (r.stdout + r.stderr)
         r = bus_cmd(primary, "claim-next", "lane-5")
-        assert json.loads(r.stdout)["claim"]["section"] == 1
+        claim_b = json.loads(r.stdout)["claim"]
+        assert claim_b["section"] == 1 and claim_b["title"] == "First debt", claim_b
         bus_cmd(primary, "release", "lane-5")
     finally:
         app_md.write_text(saved_app)

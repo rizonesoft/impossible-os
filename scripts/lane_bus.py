@@ -1001,10 +1001,11 @@ def _load_ready_candidates(repo_root: Path, candidates_json: Path | None) -> lis
             on_disk = (repo_root / tf).is_file()
             text = _infer_section_text(repo_root, tf, sec) if on_disk else str(item.get("text") or "")
             needs = _parse_section_needs(text) if on_disk else list(item.get("needs") or [])
+            disk_title = _title_from_section_text(text) if on_disk else ""
             out.append({
                 "todo_file": tf,
                 "section": sec,
-                "title": str(item.get("title") or f"{tf} {SEC_SIGN}{sec}"),
+                "title": disk_title or str(item.get("title") or f"{tf} {SEC_SIGN}{sec}"),
                 "text": text,
                 "needs": needs,
                 "paths": item.get("paths"),
@@ -1042,13 +1043,14 @@ def _load_ready_candidates(repo_root: Path, candidates_json: Path | None) -> lis
             continue
         on_disk = (repo_root / tf).is_file()
         text = _infer_section_text(repo_root, tf, sec)
-        # Derive Needs from the same first-occurrence section block as provenance so duplicate headings never mix.
+        # Derive Needs and title from the same first-occurrence section block as provenance so duplicate headings never mix.
         needs = _parse_section_needs(text) if on_disk else (
             list(row["needs"]) if "needs" in row else _parse_section_needs(text))
+        disk_title = _title_from_section_text(text) if on_disk else ""
         out.append({
             "todo_file": tf,
             "section": sec,
-            "title": str(row.get("title") or f"{tf} {SEC_SIGN}{sec}"),
+            "title": disk_title or str(row.get("title") or f"{tf} {SEC_SIGN}{sec}"),
             "text": text,
             "needs": needs,
             "paths": None,
@@ -1575,6 +1577,14 @@ SNAPSHOT_RETRIES = 3
 
 class _SnapshotStale(Exception):
     """Raised under bus_lock when the primary checkout's TODO corpus changed since candidate loading."""
+
+
+def _title_from_section_text(text: str) -> str:
+    """Extract the heading title from the first line of a section block (matching todo_fence.classify_heading)."""
+    if not text:
+        return ""
+    head = _todo_fence().classify_heading(text.splitlines()[0])
+    return head.title if head.kind == "ok" else ""
 
 
 def _mask_section_meta(text: str) -> str:
