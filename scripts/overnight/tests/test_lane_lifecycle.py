@@ -2090,6 +2090,7 @@ def test_a_codex_lane_starts_codex_in_its_sandbox_and_records_its_engine(lane_en
         roots = next(a for a in argv if a.startswith("sandbox_workspace_write.writable_roots="))
         assert ".git" in roots and "impossible-os" in roots, roots
         assert "sandbox_workspace_write.network_access=true" in argv
+        assert "--no-daemon" in argv          # its commands run in the lane's session, not a shared app-server's
         assert any("Codex lane" in a and "poll lane-1 --ack" in a for a in argv)     # it polls the bus itself
         assert _life(lane_env, "lane-1")["engine"] == "codex"
     finally:

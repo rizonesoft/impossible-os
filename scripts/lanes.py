@@ -2727,12 +2727,15 @@ def _codex_argv(lane_map: dict, lane: str, model: str, wt: Path, prompt: str) ->
     """A Codex writer: the lane's model and effort, no approval prompts, and the workspace-write sandbox over its own
     worktree. A linked worktree commits into the primary checkout's git directory and the lane's bus and receipts
     live in the lane state directory, so both are writable roots; review passes reach the network, so the sandbox
-    allows it. A Codex lane always starts fresh (Codex has no lane session to resume)."""
+    allows it. A Codex lane always starts fresh (Codex has no lane session to resume). --no-daemon: without it Codex
+    runs the lane's commands through a shared app-server started by whichever Codex session came first, in that
+    session's environment, so they lose IMPOSSIBLE_OS_LANE, the primary root and TMUX_PANE and carry another session's
+    HELIO_AS (measured 2026-12-13, when a Brand runner halted on its own session)."""
     effort = str(_lane_cfg(lane_map, lane).get("effort", "medium"))
     roots = [_common_dir(wt) or str(LIFE_ROOT / ".git"), str(state_dir())]
     return ["codex", "-m", model, "-c", f"model_reasoning_effort={effort}", "-s", "workspace-write",
             "-c", "sandbox_workspace_write.writable_roots=" + json.dumps(roots),
-            "-c", "sandbox_workspace_write.network_access=true", "-a", "never", "-C", str(wt), prompt]
+            "-c", "sandbox_workspace_write.network_access=true", "-a", "never", "--no-daemon", "-C", str(wt), prompt]
 
 
 def _check_launch_settings(lane_map: dict, lane: str, life: dict | None = None) -> str:
