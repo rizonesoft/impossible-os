@@ -3211,6 +3211,114 @@ static void test_fat32_sequential_read_walks_each_link_once(void)
     fx_close(&fx);
 }
 
+/* Two readers taking turns in one file, each reading its own half in order,
+ * keep their own places: each chunk walks only the links it reads. One shared
+ * place made the upper reader walk from the lower one's, and the lower one
+ * walk from the first cluster, on every turn. */
+static void test_fat32_interleaved_reads_keep_their_places(void)
+{
+    static uint8_t blk[4096], got[4096];
+    const uint32_t file_bytes = 1000u * 512u, half = 500u * 512u;
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *n;
+    uint32_t off, i, turn, reads = 0, same = 1;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_root_dir(&fx, &root);
+    TEST_ASSERT_EQ(fat32_dir_ops.create(&root.node, "two.bin", VFS_FILE), 0, "create");
+    n = fat32_dir_ops.finddir(&root.node, "two.bin");
+    TEST_ASSERT(n != (struct vfs_node *)0, "lookup");
+    if (!n) { fx_close(&fx); return; }
+    for (off = 0; off < file_bytes; off += sizeof(blk)) {   /* 1000 clusters, eight FAT sectors */
+        for (i = 0; i < sizeof(blk); i++)
+            blk[i] = (uint8_t)((off + i) * 13u);
+        TEST_ASSERT_EQ(fat32_file_ops.write(n, off, sizeof(blk), blk), (int)sizeof(blk), "written");
+    }
+    fx.watch_lo = FX_RESERVED;
+    fx.watch_hi = FX_RESERVED + 2u * FX_FAT_SECTORS;
+    fx.watch_sectors = 0;
+    for (turn = 0; turn < 2u * 60u; turn++) {
+        off = (turn & 1u) * half + (turn / 2u) * sizeof(got);
+        fx_cold(&fx);
+        TEST_ASSERT_EQ(fat32_file_ops.read(n, off, sizeof(got), got), (int)sizeof(got), "read");
+        for (i = 0; i < sizeof(got); i++)
+            same &= got[i] == (uint8_t)((off + i) * 13u);
+        reads++;
+    }
+    TEST_ASSERT(same, "every chunk reads back what was written");
+    /* One FAT sector a chunk, the sectors each reader crosses into, and the
+     * one walk to the second reader's first place (about 4 + 4 + 4). */
+    TEST_ASSERT(fx.watch_sectors <= reads + 16u,
+                "each chunk reads the FAT sector its reader is in, and the next one it crosses into");
+    fx_close(&fx);
+}
+
+/* A cleanup that empties a directory larger than one listing reads the
+ * directory once per listing's worth of files: a delete keeps a listing that
+ * stopped at the cap as the directory's first entries, and only reading past
+ * them reads the directory again. A name past such a listing is still found. */
+static void test_fat32_full_listing_kept_across_deletes(void)
+{
+    static struct vfs_fs_driver drv;
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *big, *late;
+    struct vfs_dirent de;
+    char name[9] = "F000.TXT", path[] = "Z:\\HUGE";
+    char letter = 0, c;
+    uint32_t i, built, deleted = 0, in_order = 1;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_root_dir(&fx, &root);
+    TEST_ASSERT_EQ(fat32_dir_ops.create(&root.node, "HUGE", VFS_DIRECTORY), 0, "a directory");
+    drv.name = "test-fat32-huge";
+    drv.ops = &fat32_dir_ops;
+    drv.priv_data = (void *)0;
+    for (c = 'Z'; c > 'C' && !letter; c--)
+        if (vfs_mount(c, &drv, &root.node) == 0)
+            letter = c;
+    if (!letter) {
+        TEST_SKIP("no free drive letter");
+        fx_close(&fx);
+        return;
+    }
+    path[0] = letter;
+    big = vfs_open(path, VFS_O_READ);
+    TEST_ASSERT(big != NULL, "the directory opens");
+    if (!big) { (void)vfs_unmount(letter); fx_close(&fx); return; }
+    for (i = 0; i < 200u; i++) {                       /* more than one listing holds */
+        name[1] = (char)('0' + i / 100u);
+        name[2] = (char)('0' + i / 10u % 10u);
+        name[3] = (char)('0' + i % 10u);
+        TEST_ASSERT_EQ(fat32_dir_ops.create(big, name, VFS_FILE), 0, "filled");
+    }
+    TEST_ASSERT_EQ(vfs_readdir_entry(big, 0, &de), VFS_DIR_ENTRY, "the listing is read");
+    TEST_ASSERT_EQ(vfs_unlink_in(big, "F000.TXT"), 0, "the first file goes");
+    late = fat32_dir_ops.finddir(big, "F128.TXT");
+    TEST_ASSERT(late != (struct vfs_node *)0, "a name just past the shortened listing is found");
+    deleted = 1;
+    built = fx.vol->dir_listings_built;
+    while (vfs_readdir_entry(big, 0, &de) == VFS_DIR_ENTRY) {
+        name[1] = (char)('0' + deleted / 100u);
+        name[2] = (char)('0' + deleted / 10u % 10u);
+        name[3] = (char)('0' + deleted % 10u);
+        in_order &= fat32_strcasecmp(de.name, name);
+        if (vfs_unlink_in(big, de.name) != 0)
+            break;
+        deleted++;
+    }
+    TEST_ASSERT(in_order, "the listing gives the names in order as files go");
+    TEST_ASSERT_EQ(deleted, 200u, "every file is deleted");
+    TEST_ASSERT_EQ(fx.vol->dir_listings_built - built, 1u,
+                   "after reading the directory once more, for the files past the first listing");
+    vfs_close(big);
+    (void)vfs_unmount(letter);
+    fx_close(&fx);
+}
+
 /* A fragmented chain is freed in cluster order: each FAT sector of each copy is
  * written back once and loaded once more after the walk that checks the chain.
  * Freed in chain order, a chain that cycles through more FAT sectors than the
@@ -6051,6 +6159,10 @@ void test_register_fat32(void)
                             test_fat32_alloc_uses_hint_without_fsinfo, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a size waits for the links of a failed write",
                             test_fat32_size_waits_for_links_of_failed_write, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a full listing is kept across deletes",
+                            test_fat32_full_listing_kept_across_deletes, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: interleaved readers keep their places",
+                            test_fat32_interleaved_reads_keep_their_places, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a cleanup that deletes as it lists keeps the listing",
                             test_fat32_cleanup_keeps_the_listing, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a sequential read walks each FAT link once",

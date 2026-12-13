@@ -740,13 +740,14 @@ static int dir_mark_run_deleted(struct fat32_volume *vol,
  * so the -1 means what a caller takes it to mean: the entry is still there. The run
  * is followed along the chain, so it may begin in an earlier cluster. */
 /* The entry whose short entry sat at `loc` left the disk: the cached listing
- * loses its slot, which leaves it as a rebuild would read it. A listing holds a
- * directory's first entries up to the cap, each with where its short entry
- * lives, and a place on the volume is one directory's: no slot there means the
- * listing is another directory's, or this one's past the entries it holds, and
- * it is unchanged. A full listing that loses a slot would need the next entry
- * and is rebuilt. A cleanup that lists a directory and deletes as it goes then
- * reads the directory once, not once per file. */
+ * loses its slot. A listing holds a directory's first entries, each with where
+ * its short entry lives, and a place on the volume is one directory's: no slot
+ * there means the listing is another directory's, or this one's past the
+ * entries it holds, and it is unchanged. Without the slot it still holds the
+ * directory's first entries in order; one that stopped at the cap stays marked
+ * a prefix, so an index or name past it is read from the disk again. A cleanup
+ * that lists a directory and deletes as it goes then reads the directory once
+ * per listing's worth of files, not once per file. */
 static void dir_listing_forget(struct fat32_volume *vol, const struct fat32_dirent_loc *loc)
 {
     uint32_t i;
@@ -760,10 +761,6 @@ static void dir_listing_forget(struct fat32_volume *vol, const struct fat32_dire
     }
     if (i == vol->dir_file_count)
         return;
-    if (vol->dir_file_count >= FAT32_MAX_DIR_ENTRIES) {
-        fat32_dir_cache_invalidate(vol);
-        return;
-    }
     for (; i + 1u < vol->dir_file_count; i++)
         vol->dir_files[i] = vol->dir_files[i + 1u];
     vol->dir_file_count--;
@@ -995,6 +992,7 @@ done:
     } else {
         vol->dir_cached_cluster = dir_cluster;
         vol->dir_cache_valid = 1;
+        vol->dir_listing_prefix = vol->dir_file_count >= FAT32_MAX_DIR_ENTRIES;
         vol->dir_listings_built++;
     }
     return rc;

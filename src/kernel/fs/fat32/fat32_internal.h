@@ -99,6 +99,9 @@ typedef struct {
 struct fat32_volume;
 
 /* In-memory file/directory node */
+/* Read positions a node keeps for readers at different places in one file. */
+#define FAT32_READ_POINTS 4u
+
 struct fat32_file {
     struct vfs_node node;
     uint32_t first_cluster;
@@ -130,16 +133,23 @@ struct fat32_file {
     uint32_t cur_cluster;
     uint32_t chain_len;
     uint32_t chain_tail;
-    /* Where the last read stopped: cluster read_cluster is the read_index-th
-     * of the chain from read_first, as the FAT stood at fat_gen read_gen. A
-     * link appended at the chain's end leaves fat_gen alone and moves no
-     * earlier cluster, so while both still match, a read at or past that index
-     * starts there instead of walking from the first cluster (fat32_read). */
-    uint8_t  read_ok;
+    /* Where recent reads stopped: in each slot whose bit is set in
+     * read_valid, cluster `cluster` is the index-th of the chain from
+     * read_first, as the FAT stood at fat_gen read_gen. A link appended at the
+     * chain's end leaves fat_gen alone and moves no earlier cluster, so while
+     * both still match, a read starts at the nearest slot at or before it
+     * instead of walking from the first cluster (fat32_read). A read that
+     * continues a slot's stream moves that slot; any other takes the slot used
+     * least recently, so readers at different places keep their own. */
+    uint8_t  read_valid;
     uint32_t read_first;
     uint64_t read_gen;
-    uint32_t read_index;
-    uint32_t read_cluster;
+    uint32_t read_tick;
+    struct {
+        uint32_t index;
+        uint32_t cluster;
+        uint32_t used;
+    } read_at[FAT32_READ_POINTS];
 };
 
 /* Per-volume state -- one for each mounted FAT32 partition.
@@ -159,6 +169,10 @@ struct fat32_volume {
     uint32_t            dir_file_count;
     uint32_t            dir_cached_cluster;  /* cluster whose entries are in dir_files[] */
     int                 dir_cache_valid;     /* dir_files[] is that directory's listing, even when empty */
+    /* The listing holds only the directory's first entries: it stopped at
+     * FAT32_MAX_DIR_ENTRIES, and a delete since may have left it shorter. An
+     * index or name past it is read again from the disk. */
+    int                 dir_listing_prefix;
     uint64_t            dir_listings_built;  /* listings read from the disk (fat32_read_dir) */
     /* The nodes finddir returns. dir_files[] is the listing of one directory
      * and is rebuilt for every other directory listed, so a node a handle

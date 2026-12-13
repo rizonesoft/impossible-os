@@ -275,7 +275,7 @@ static int fat32_file_read_held(struct vfs_node *node, uint32_t offset, uint32_t
     struct fat32_file *f = (struct fat32_file *)node->fs_data;
     struct fat32_volume *vol;
     uint32_t cluster;
-    uint32_t index;              /* cluster's place in the chain */
+    uint32_t index, slot;        /* cluster's place in the chain; the read slot it records in */
     uint32_t bytes_per_cluster;
     uint32_t bytes_read = 0;
     uint32_t cluster_offset;
@@ -311,14 +311,36 @@ static int fat32_file_read_held(struct vfs_node *node, uint32_t offset, uint32_t
     }
     {
         uint32_t skip = offset / bytes_per_cluster;
-        uint32_t s = 0;
+        uint32_t s = 0, p, best = FAT32_READ_POINTS;
 
-        /* A sequential read starts where the last one stopped, so reading a
-         * file in chunks walks each link once, not once per chunk. */
-        if (f->read_ok && f->read_gen == vol->fat_gen && f->read_first == f->first_cluster &&
-            f->read_index <= skip) {
-            s = f->read_index;
-            cluster = f->read_cluster;
+        /* A read starts at the nearest place an earlier read stopped, so
+         * reading a file in chunks walks each link once, not once per chunk,
+         * and so do readers taking turns at different places in it. */
+        if (f->read_gen != vol->fat_gen || f->read_first != f->first_cluster)
+            f->read_valid = 0;
+        for (p = 0; p < FAT32_READ_POINTS; p++) {
+            if ((f->read_valid & (1u << p)) && f->read_at[p].index <= skip &&
+                (best == FAT32_READ_POINTS || f->read_at[p].index > f->read_at[best].index))
+                best = p;
+        }
+        if (best < FAT32_READ_POINTS) {
+            s = f->read_at[best].index;
+            cluster = f->read_at[best].cluster;
+        }
+        /* The slot this read leaves its place in: the one it continues, else
+         * a free one, else the one used least recently. */
+        if (best < FAT32_READ_POINTS && skip - s <= 1u) {
+            slot = best;
+        } else {
+            slot = 0;
+            for (p = 0; p < FAT32_READ_POINTS; p++) {
+                if (!(f->read_valid & (1u << p))) {
+                    slot = p;
+                    break;
+                }
+                if (f->read_at[p].used < f->read_at[slot].used)
+                    slot = p;
+            }
         }
         /* A FAT that cannot be read is an error, never the end of the
          * file: a read that reached no byte for that reason fails. */
@@ -361,11 +383,12 @@ static int fat32_file_read_held(struct vfs_node *node, uint32_t offset, uint32_t
         bytes_read += to_read;
         cluster_offset = 0;
         /* The last cluster read is where the next read in order starts. */
-        f->read_ok = 1;
         f->read_first = f->first_cluster;
         f->read_gen = vol->fat_gen;
-        f->read_index = index;
-        f->read_cluster = cluster;
+        f->read_at[slot].index = index;
+        f->read_at[slot].cluster = cluster;
+        f->read_at[slot].used = ++f->read_tick;
+        f->read_valid = (uint8_t)(f->read_valid | (1u << slot));
         if (bytes_read < size) {
             if (fat32_next_cluster_checked(vol, cluster, &cluster) != 0)
                 break;
@@ -799,7 +822,11 @@ static int fat32_readdir_into(struct vfs_node *node, uint32_t index, struct vfs_
 
     if (fat32_lock(vol) != 0)
         return VFS_DIR_ERROR;
-    if (!vol->dir_cache_valid || vol->dir_cached_cluster != dir_cluster) {
+    /* A listing that lost entries since it stopped at the cap ends early:
+     * past its end the directory is read again. */
+    if (!vol->dir_cache_valid || vol->dir_cached_cluster != dir_cluster ||
+        (index >= vol->dir_file_count && vol->dir_listing_prefix &&
+         vol->dir_file_count < FAT32_MAX_DIR_ENTRIES)) {
         if (fat32_read_dir(vol, dir_cluster) != 0) {
             fat32_unlock(vol);
             return VFS_DIR_ERROR;
@@ -911,6 +938,18 @@ static struct vfs_node *fat32_open_node_locked(struct fat32_volume *vol, uint32_
     return &slot->node;
 }
 
+/* The cached listing's slot for `name`, or dir_file_count when it holds none. */
+static uint32_t fat32_listing_index(const struct fat32_volume *vol, const char *name)
+{
+    uint32_t i;
+
+    for (i = 0; i < vol->dir_file_count; i++) {
+        if (fat32_strcasecmp(vol->dir_files[i].node.name, name))
+            break;
+    }
+    return i;
+}
+
 static struct vfs_node *fat32_finddir(struct vfs_node *node, const char *name)
 {
     struct fat32_file *f = (struct fat32_file *)node->fs_data;
@@ -932,12 +971,15 @@ static struct vfs_node *fat32_finddir(struct vfs_node *node, const char *name)
         return (struct vfs_node *)0;
     if ((vol->dir_cache_valid && vol->dir_cached_cluster == dir_cluster) ||
         fat32_read_dir(vol, dir_cluster) == 0) {
-        for (i = 0; i < vol->dir_file_count; i++) {
-            if (fat32_strcasecmp(vol->dir_files[i].node.name, name)) {
-                found = fat32_open_node_locked(vol, dir_cluster, &vol->dir_files[i], node);
-                break;
-            }
-        }
+        i = fat32_listing_index(vol, name);
+        /* A listing that lost entries since it stopped at the cap may miss a
+         * name the directory holds: read it again and look once more. */
+        if (i == vol->dir_file_count && vol->dir_listing_prefix &&
+            vol->dir_file_count < FAT32_MAX_DIR_ENTRIES &&
+            fat32_read_dir(vol, dir_cluster) == 0)
+            i = fat32_listing_index(vol, name);
+        if (i < vol->dir_file_count)
+            found = fat32_open_node_locked(vol, dir_cluster, &vol->dir_files[i], node);
     }
     fat32_unlock(vol);
     return found;
