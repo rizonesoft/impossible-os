@@ -216,7 +216,8 @@ int fat32_delete_file_vol(struct fat32_volume *vol, uint32_t dir_cluster,
  *
  * Each flush orders the phases as far as this layer can: scache_flush hands them to
  * the device in turn, but a device with a volatile cache may still reorder them,
- * because a sync can sleep and this runs under vol->lock.
+ * because the device sync's sync_mutex is never taken under vol->lock (the
+ * FAT32 metadata ordering work).
  *
  * A case-only difference between the requested name and dst's stored long name
  * keeps the stored spelling. */
@@ -478,8 +479,9 @@ int fat32_truncate_by_sfn(struct fat32_volume *vol, uint32_t dir_cluster,
                  * the write succeeded, so a -1 here changed nothing anywhere. Its
                  * success is the ordering point: the frees below only dirty the
                  * cache, which reaches the device after this write. (A volatile
-                 * DEVICE cache can still reorder them: that barrier waits on the
-                 * FAT32 volume-lock hold-time work, since blkdev_sync can sleep.) */
+                 * DEVICE cache can still reorder them: that barrier is the FAT32
+                 * metadata ordering work, since the device sync is not taken under
+                 * vol->lock.) */
                 if (new_size == 0) {
                     de->first_cluster_hi = 0;
                     de->first_cluster_lo = 0;

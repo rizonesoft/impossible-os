@@ -23,6 +23,8 @@
 #include "kernel/ob/ob.h"
 #include "kernel/ob/handle_table.h"
 #include "kernel/sched/task.h"
+#include "kernel/sched/irql.h"
+#include "kernel/sched/spinlock.h"
 
 #define FX_SECTORS      4096u
 #define FX_RESERVED     32u
@@ -56,12 +58,26 @@ struct fx_volume {
     uint32_t             syncs;             /* device-cache syncs asked for */
     int                  fail_sync;         /* a sync reports failure */
     int                  clean_during_sync; /* an unmount marks the volume clean while a sync runs */
+    int                  lock_watch;        /* count device I/O done outside the volume lock */
+    uint32_t             io_irqs_off;       /* device I/O with interrupts off */
+    uint32_t             io_unlocked;       /* device I/O without the volume lock held */
 };
+
+static void fx_watch_io(struct fx_volume *fx)
+{
+    if (!fx->lock_watch)
+        return;
+    if (!irqs_enabled())
+        fx->io_irqs_off++;
+    if (!fat32_lock_held(fx->vol))
+        fx->io_unlocked++;
+}
 
 static int fx_read(uint64_t lba, uint32_t count, void *buf, void *data)
 {
     struct fx_volume *fx = (struct fx_volume *)data;
 
+    fx_watch_io(fx);
     if (lba + count > FX_SECTORS)
         return -1;
     if (lba < fx->watch_hi && lba + count > fx->watch_lo) {
@@ -84,6 +100,7 @@ static int fx_write(uint64_t lba, uint32_t count, const void *buf, void *data)
 {
     struct fx_volume *fx = (struct fx_volume *)data;
 
+    fx_watch_io(fx);
     if (lba < fx->watch_hi && lba + count > fx->watch_lo)
         fx->watch_writes += count;
 
@@ -5405,6 +5422,98 @@ static void test_fat32_open_node_keeps_its_directory(void)
 static void test_fat32_replace_crash_sweep(void)   { fx_rename_crash_sweep(1); }
 static void test_fat32_rename_crash_sweep(void)    { fx_rename_crash_sweep(0); }
 
+/* Every operation holds the volume lock across its device I/O, with interrupts
+ * on: a device that completes by interrupt can finish, and the reads (file,
+ * lookup, listing) take it too, so none races a writer on the sector cache or
+ * the directory listing. */
+static void test_fat32_io_under_lock_with_irqs_on(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_dirent de;
+    struct vfs_node *n;
+    uint8_t buf[8] = { 0 };
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (fx.vol && fx.disk) {
+        fx_root_dir(&fx, &root);
+        fx.lock_watch = 1;
+        TEST_ASSERT_EQ(fat32_dir_ops.create(&root.node, "a.txt", VFS_FILE), 0, "create");
+        fx_cold(&fx);
+        n = fat32_dir_ops.finddir(&root.node, "a.txt");
+        TEST_ASSERT(n != (struct vfs_node *)0, "lookup");
+        if (n) {
+            TEST_ASSERT_EQ(fat32_file_ops.write(n, 0, 5, (const uint8_t *)"hello"), 5, "write");
+            fx_cold(&fx);
+            TEST_ASSERT_EQ(fat32_file_ops.read(n, 0, 5, buf), 5, "read");
+        }
+        fx_cold(&fx);
+        TEST_ASSERT_EQ(fat32_dir_ops.readdir_entry(&root.node, 0, &de), VFS_DIR_ENTRY, "listing");
+        TEST_ASSERT_EQ(fat32_dir_ops.rename(&root.node, "a.txt", "b.txt", 0), 0, "rename");
+        TEST_ASSERT_EQ(fat32_dir_ops.unlink(&root.node, "b.txt"), 0, "delete");
+        fx.lock_watch = 0;
+        TEST_ASSERT(fx.reads > 0 && fx.writes > 0, "the operations reached the device");
+        TEST_ASSERT_EQ(fx.io_irqs_off, 0u, "no device I/O ran with interrupts off");
+        TEST_ASSERT_EQ(fx.io_unlocked, 0u, "no device I/O ran without the volume lock");
+    }
+    fx_close(&fx);
+}
+
+/* A caller that cannot wait for the volume lock is refused before any device
+ * I/O: the holder itself (a log line under the lock whose disk sink writes
+ * back into the volume), a caller with interrupts off while another thread
+ * holds it, and a caller above APC level. Then the volume works as before. */
+static void test_fat32_lock_refuses_with_no_io(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *n;
+    uint8_t buf[8] = { 0 };
+    uint32_t reads, writes;
+    uint64_t flags;
+    KIRQL old;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (fx.vol && fx.disk) {
+        fx_root_dir(&fx, &root);
+        n = fx_populated(&fx, &root, "a.txt", 0);
+        TEST_ASSERT(n != (struct vfs_node *)0, "a file to work on");
+        fx_cold(&fx);
+        reads = fx.reads;
+        writes = fx.writes;
+
+        TEST_ASSERT_EQ(fat32_lock(fx.vol), 0, "the volume lock is taken");
+        TEST_ASSERT_EQ(fat32_dir_ops.unlink(&root.node, "a.txt"), -1, "the holder's delete is refused");
+        TEST_ASSERT(fat32_dir_ops.finddir(&root.node, "a.txt") == (struct vfs_node *)0,
+                    "and its lookup");
+        if (n)
+            TEST_ASSERT_EQ(fat32_file_ops.read(n, 0, 5, buf), -1, "and its read");
+        TEST_ASSERT_EQ(fx.vol->lock_reentries, n ? 3u : 2u, "each reentry is counted");
+        TEST_ASSERT(fat32_lock_held(fx.vol), "the holder still holds it");
+        fat32_unlock(fx.vol);
+
+        /* Another thread holds it; this caller has interrupts off. */
+        atomic_set(&fx.vol->lock.locked, 1);
+        fx.vol->lock.owner_task = 0xFFFFu;
+        flags = local_irq_save();
+        TEST_ASSERT_EQ(fat32_dir_ops.unlink(&root.node, "a.txt"), -1,
+                       "a caller that cannot wait is refused while another holds it");
+        local_irq_restore(flags);
+        fx.vol->lock.owner_task = 0;
+        atomic_set(&fx.vol->lock.locked, 0);
+
+        KeRaiseIrql(DISPATCH_LEVEL, &old);
+        TEST_ASSERT_EQ(fat32_dir_ops.unlink(&root.node, "a.txt"), -1, "a caller above APC level is refused");
+        KeLowerIrql(old);
+
+        TEST_ASSERT_EQ(fx.reads, reads, "no refused caller read the device");
+        TEST_ASSERT_EQ(fx.writes, writes, "no refused caller wrote it");
+        TEST_ASSERT(!mutex_is_locked(&fx.vol->lock), "the lock is free");
+        TEST_ASSERT_EQ(fat32_dir_ops.unlink(&root.node, "a.txt"), 0, "a caller that can wait deletes the file");
+    }
+    fx_close(&fx);
+}
+
 void test_register_fat32(void)
 {
     test_suite_register_cat("FAT32: an unreadable FAT keeps the chain",
@@ -5706,6 +5815,10 @@ void test_register_fat32(void)
                             test_fat32_replace_crash_sweep, TEST_CAT_FS);
     test_suite_register_cat("FAT32: rename survives a crash at every write",
                             test_fat32_rename_crash_sweep, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: device I/O under the volume lock with interrupts on",
+                            test_fat32_io_under_lock_with_irqs_on, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a caller that cannot wait is refused with no I/O",
+                            test_fat32_lock_refuses_with_no_io, TEST_CAT_FS);
 }
 
 #endif /* KERNEL_TESTS */

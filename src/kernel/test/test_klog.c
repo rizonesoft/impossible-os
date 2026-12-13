@@ -24,6 +24,7 @@
 #include "libc/string.h"        /* strcmp for the rendered-record assertions */
 #include "kernel/test/poison_tail.h"  /* boundary fixture for the short-tag overread check */
 #include "kernel/boot_info.h"
+#include "kernel/sched/irql.h"
 
 /* KLOG_DEC_DIGITS_MAX's correctness, at every width it can be handed.
  *
@@ -1584,6 +1585,19 @@ static void test_klog_defer_active(void)
                 "active+disabled -> DISABLED dominates, not deferred (no re-defer post-drain)");
 }
 
+/* The disk sink drains only on the BSP with interrupts on, IRQL at most APC and
+ * no panic: an AP DPC or an ISR would take the log file's locks in the BSP
+ * thread's name, and a panic or raised IRQL may not wait. Pure. */
+static void test_klog_disk_flush_context(void)
+{
+    TEST_ASSERT(klog_disk_flush_context_ok(0, 1, PASSIVE_LEVEL, 0), "BSP, interrupts on, passive: drains");
+    TEST_ASSERT(klog_disk_flush_context_ok(0, 1, APC_LEVEL, 0), "APC level drains");
+    TEST_ASSERT(!klog_disk_flush_context_ok(1, 1, PASSIVE_LEVEL, 0), "an AP does not");
+    TEST_ASSERT(!klog_disk_flush_context_ok(0, 0, PASSIVE_LEVEL, 0), "interrupts off does not");
+    TEST_ASSERT(!klog_disk_flush_context_ok(0, 1, DISPATCH_LEVEL, 0), "dispatch level does not");
+    TEST_ASSERT(!klog_disk_flush_context_ok(0, 1, PASSIVE_LEVEL, 1), "a panic does not");
+}
+
 /* klog_dispatch_slot bins a log tag to its per-subsystem file slot (0-5) for the
  * single-pass disk routing, or -1 when the entry routes only to kernel.log.
  * Slots: 0 network 1 boot 2 fs 3 mm 4 drivers 5 security. Pure. */
@@ -1851,6 +1865,8 @@ void test_register_klog(void)
                             test_klog_lost_count, TEST_CAT_BOOT);
     test_suite_register_cat("Klog: deferral DISABLED-dominant",
                             test_klog_defer_active, TEST_CAT_BOOT);
+    test_suite_register_cat("Klog: disk sink drains only where it may wait",
+                            test_klog_disk_flush_context, TEST_CAT_BOOT);
     test_suite_register_cat("Klog: ring write", test_klog_ring_write, TEST_CAT_BOOT);
     test_suite_register_cat("Klog: over-long message truncates without wedging",
                             test_klog_overlong_shapes_truncate, TEST_CAT_BOOT);

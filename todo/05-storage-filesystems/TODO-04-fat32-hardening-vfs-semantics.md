@@ -63,12 +63,13 @@ title: "TODO-04 -- FAT32 Hardening & VFS Win32 Semantics"
 | 💎  |  14   | §14 VFS opportunistic locks -- Level 1/2, Batch, Read/Read-Write/Read-Handle          | §8 (share-mode per-handle state)                   |  [x]   |
 | 💎  |  15   | §15 VFS_O_TRUNC end-to-end -- FAT32 cached refresh + handle cleanup + cross-FS policy | §8, §14 (handle table) + FAT32 truncate (§4 + §13) |  [/]   |
 | 💎  |  16   | §16 VFS rename replace-existing -- atomic temp-file durable-write primitive           | §4 (LFN write), §15 (truncate path)                |  [/]   |
-| 💎  |  17   | §17 FAT32 volume-lock hold time -- no blocking disk I/O under the `cli` `vol->lock`   | -- (FAT/dir write + delete paths exist)            |  [ ]   |
+| 💎  |  17   | §17 FAT32 volume-lock hold time -- no blocking disk I/O under the `cli` `vol->lock`   | -- (FAT/dir write + delete paths exist)            |  [x]   |
 | 💎  |  18   | Post-ship follow-up backfill (2026-07-31 cohort)                                      | --                                                 |  [ ]   |
 | 💎  |  19   | Create options: share access, file attributes and the create race                     | 02-kernel-core/TODO-12 §35                         |  [ ]   |
 | 💎  |  20   | Byte-range locks the Windows way                                                      | 02-kernel-core/TODO-12 §35                         |  [ ]   |
 | 💎  |  21   | FAT32 chain reads that fail, and nodes a handle holds                                 | --                                                 |  [/]   |
 | 💎  |  22   | Backend findings of the native file services review                                   | 02-kernel-core/TODO-12 §35                         |  [/]   |
+| 💎  |  23   | A FAT32 node found by lookup stays that file until the VFS claims it                  | §17                                                |  [ ]   |
 
 > §7 (case-insensitive VFS) is `⭐` exclusive in architecture: Windows case-folds inside `NTFS.sys` / `FAT.sys` per volume type; Linux is case-sensitive by default with per-mount options. Impossible OS applies a unified case-fold in the VFS layer above all filesystem drivers -- one correct implementation that benefits NTFS, FAT32, IXFS, and any future driver equally.
 
@@ -447,21 +448,35 @@ Windows file system drivers support opportunistic locks that allow clients to ca
 
 `fat32_vfs_unlink`/`fat32_vfs_rename`/the write path take `spin_lock(&vol->lock)` (an **unconditional `cli`** spinlock per [`include/kernel/sched/spinlock.h`](../../include/kernel/sched/spinlock.h)) and then call `fat32_delete_file_vol()` (scans + rewrites directory sectors) + `scache_flush()` **with interrupts disabled**. Each block read/write spins the disabled-interrupt window across real device I/O. In a tight caller (e.g. the BlackBox low-space cleanup loop in `02-kernel-core/TODO-01 §4` Phase 2 boot, which unlinks many files) this repeats dozens-to-hundreds of times and suppresses timer/watchdog progress on the degraded full-disk path -- a bare-metal hazard (CLAUDE.md "no MMIO/long work under cli").
 
-**Files:** [`src/kernel/fs/fat32/fat32_ops.c`](../../src/kernel/fs/fat32/fat32_ops.c), [`src/kernel/fs/fat32/fat32_write.c`](../../src/kernel/fs/fat32/fat32_write.c), [`src/kernel/fs/fat32/fat32_internal.h`](../../src/kernel/fs/fat32/fat32_internal.h) (lock type).
+**Files:** [`src/kernel/fs/fat32/fat32_ops.c`](../../src/kernel/fs/fat32/fat32_ops.c), [`src/kernel/fs/fat32/fat32_write.c`](../../src/kernel/fs/fat32/fat32_write.c), [`src/kernel/fs/fat32/fat32_internal.h`](../../src/kernel/fs/fat32/fat32_internal.h) (lock type), [`src/kernel/klog_disk.c`](../../src/kernel/klog_disk.c) (the disk sink's context rule), [`src/kernel/test/test_fat32.c`](../../src/kernel/test/test_fat32.c), [`src/kernel/test/test_klog.c`](../../src/kernel/test/test_klog.c).
 
-- [ ] Restructure FAT32 unlink/rename/write/fsck so the `cli` `vol->lock` covers only in-memory FAT/dirent/cache mutation; sector read/write + `scache_flush()` run with interrupts enabled (sleepable fs mutex, or stage I/O outside the spinlock).
-  - Also the hidden and system check of a native overwrite at the FAT32 open and the `replace` commit step (`fat32_replace_entry` reads the directory under the lock; XREF: 02-kernel-core/TODO-12 section 44).
-- [ ] Commit: `"fs/fat32: drop blocking disk I/O out of the cli vol->lock window"`
-- [ ] Create and replace leave the `cli` lock too: `fat32_vfs_create` (one directory scan for every numeric-tail candidate) and the overwrite truncate by short name do their I/O outside it (XREF: 02-kernel-core/TODO-12 section 43)
-- [ ] A file's chain proof survives frees of other chains: invalidate per chain (a cluster-owner map or chain epochs), not by the volume-wide `fat_gen`, so an appender beside deletes walks no chain (XREF: 02-kernel-core/TODO-12 section 43)
-- [ ] Lock-free `fat32_file_read` stops racing writers on sector-cache slot bookkeeping (valid, sector, last_access) by taking the volume's sleepable lock
-- [ ] The directory listing is built and read under the volume lock: `fat32_read_dir`, `fat32_finddir` and `fat32_readdir_into` never publish or read `dir_files` unlocked
-  - A rebuild paused across a replace, delete or rename must not republish the old entry (02-kernel-core/TODO-12 section 44, round 5; Q147).
-- [ ] Callers that cannot sleep (panic, WER and the klog file sink in atomic context) take the volume lock with a trylock and skip the write when it is held, never spin or sleep on it
+- [x] The volume lock is a sleepable `mutex_t` held across each whole FAT32 operation, device I/O included, with interrupts on (Q147)
+  - Same primitive as the VFS node lock and `sync_mutex`; Linux vfat and FastFAT hold one volume lock the same way. Priority inheritance answers the plan pass's starvation finding.
+- [x] `fat32_lock()` refuses with no I/O when it cannot wait: panic, a caller off CPU 0, IRQL above APC, or the caller already holding it (counted in `lock_reentries`); a caller that cannot sleep tries once
+- [x] Every volume entry point takes it: the `fat32_vfs_*` ops, open, close, read, write, `fat32_finddir`, `fat32_readdir_into`, `fat32_stat`, free-space counts, `fat32_mark_dirty`, `fat32_mark_clean`, `fat32_run_fsck`
+  - The hidden and system check of a native overwrite and the `replace` commit read the directory under it (XREF: 02-kernel-core/TODO-12 section 44); create's numeric-tail scans and the overwrite truncate too (XREF: 02-kernel-core/TODO-12 section 43).
+- [x] `fat32_file_read` takes the lock, so a reader no longer races writers on sector-cache slot bookkeeping (valid, sector, last_access)
   - Done in 02-kernel-core/TODO-12 section 44: FAT walks read into a private buffer and a read never writes a dirty sector back; only the slot bookkeeping race remains.
+- [x] The directory listing is built and read under the volume lock: `fat32_read_dir`, `fat32_finddir` (through `fat32_open_node_locked`) and `fat32_readdir_into` never publish or read `dir_files` unlocked
+  - A rebuild paused across a replace, delete or rename must not republish the old entry (02-kernel-core/TODO-12 section 44, round 5; Q147).
+- [x] The klog disk sink drains only on CPU 0 with interrupts on, IRQL at most APC and no panic; otherwise the records stay in the ring, so an AP DPC or ISR never takes the VFS node lock or the volume lock
+- [x] Commit: `"fs/fat32: drop blocking disk I/O out of the cli vol->lock window"`
+- [x] The per-chain proof item moved to the FAT32 write-path performance work, where the chain cursor lives (XREF: 02-kernel-core/TODO-12 section 46)
+- [x] Plan-pass findings outside this section are filed with their owners, each pre-existing and no worse under this design
+  - A thread killed while it holds a kernel mutex: 03-memory-concurrency/TODO-06 (item "A thread terminated by another dies at a safe point, never inside a kernel lock").
+  - WER with interrupts off, the boot watchdog pets and the live serial log buffer: 01-boot-platform/TODO-24 sections 13, 10 and 5.
+  - AHCI per-port submission ownership and VirtIO gate admission: 05-storage-filesystems/TODO-01 sections 4 and 2. INT 0x2E enabling interrupts: 02-kernel-core/TODO-12 section 3.
+  - A lookup's node recycled before the VFS takes its reference: section 23 here.
 
-**Test checkpoint:** Delete a large directory on a FAT32 volume and confirm interrupts (timer tick / WDAT pet) keep firing during the operation; no watchdog reset on a full-volume BlackBox cleanup. Test on: QEMU TCG (device emulation), bare metal.
+**Test checkpoint:** Delete a large directory on a FAT32 volume: every device read and write of the operation runs with interrupts on and the volume lock held (fixture callbacks record both), timer ticks keep counting, and a caller with interrupts off or a reentrant caller gets an error with no device I/O. Test on: QEMU TCG (device emulation), bare metal.
 
+> **Test runner:** `scripts\debug\kernel\run-fs-tests.bat` (SUITE=fs): "FAT32: device I/O under the volume lock with interrupts on" and "FAT32: a caller that cannot wait is refused with no I/O"; `scripts\debug\kernel\run-boot-tests.bat` (SUITE=boot): "Klog: disk sink drains only where it may wait".
+> **Notes:**
+> - What shipped: `vol->lock` is a `mutex_t` taken through `fat32_lock()`/`fat32_unlock()` (`fat32_ops.c`), held across each whole operation with interrupts on; readers, lookups, the listing, stat, free-space counts, markers and fsck take it too.
+> - How it integrates: refusals (panic, an AP, IRQL above APC, reentry) fail the operation as an I/O error; a caller that cannot sleep tries once; `klog_disk_flush` drains only where `klog_disk_flush_context_ok` allows.
+> - Downstream effects: closes the round-5 listing races of 02-kernel-core/TODO-12 section 44 by construction; lock order is VFS node lock, volume lock, then nothing; `sync_mutex` stays outside it.
+> - Canonical doc: the volume-lock comment at the top of `src/kernel/fs/fat32/fat32_ops.c`.
+> - Scope boundary: device-cache barriers (the `scache_flush` ordering item), node lifetime after lookup (section 23) and the lower-layer findings filed above stay with their owners.
 ---
 
 ## 18. Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)
@@ -497,7 +512,7 @@ From the TODO-10 §26 docs pass (2026-09-30), measured on the image the smoke te
   - Windows takes the new spelling. Fixing it means writing fresh entries, which brings back the two-owner window the single-sector switch avoids, so it needs its own design.
 - [ ] `scache_flush` writes dirty sectors in cache-slot order, so metadata dependencies are not ordered on the way to disk
   - A cached dirent or FAT link can reach the disk before what it references. Directory extension, rename and truncate now order their phases with flushes; `fat32_create_dir_vol`'s dot entries and other publish paths do not.
-  - The device's volatile cache is also unordered: `blkdev_sync` can sleep, so it cannot run under `vol->lock`. Replace and rename therefore order writes only as far as the device. Closing this needs the `vol->lock` overhaul in this section.
+  - The device's volatile cache is also unordered: the device sync's `sync_mutex` is never taken under `vol->lock` (a flush callback may take the volume lock), so replace and rename order writes only as far as the device. Since section 17 the volume lock is sleepable, so a barrier is a `blkdev_sync` under it that bypasses `sync_mutex`'s dirty gate.
   - Also confirmed on disk: the `~1` collision in the rename item above. LFN `boot-trend.json.tmp` sits over SFN `BOOT-T~1.JSO` with a wrong checksum, and `X:\Perf\boot-timeline.json` is absent.
 - [ ] Mount FAT32 volumes with 1024-, 2048- and 4096-byte logical sectors (4Kn disks and large USB drives formatted by Windows)
   - Done when a 4Kn FAT32 image mounts, reads, writes and passes `fsck.fat -n`, with a unit test on a 4096-byte fixture.
@@ -638,6 +653,23 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
 
 ---
 
+## 23. A FAT32 node found by lookup stays that file until the VFS claims it
+
+> **Spawned-by:** §17 (review)
+
+> **User impact:** with every open-file slot in use, two lookups at once can hand the first caller a node that now names a different file, so its write or truncate lands in the wrong file.
+
+`fat32_open_node` picks an `open_files` slot whose `ref_count` is zero and returns its node; the VFS raises `ref_count` only after path traversal, the share check and the open callback (`vfs_open_node`), so a second lookup in that window can recycle the slot. Found by the plan pass of section 17; it predates the volume lock, which closes no part of it.
+
+- [ ] A lookup reserves the slot it returns under the volume lock, and the reservation passes to the VFS reference or is dropped on a failed open and after an intermediate path component
+  - P1, plan pass of section 17 at `638251ab0`, `src/kernel/fs/fat32/fat32_ops.c:744-801`, `src/kernel/fs/vfs.c:548-653`
+  - Test: one recyclable slot, two different names looked up before either open completes, one of them opened for truncate; each caller writes its own file.
+- [ ] Commit: `"fs/fat32: a looked-up node keeps its slot until the VFS claims it"`
+
+**Test checkpoint:** the forced interleaving above passes and fails with the reservation removed.
+
+---
+
 ## Unit Tests
 
 > Wire into `test_runner_init()` via `test_register_fat32_hardening()` and `test_register_vfs_semantics()` (XREF: `00-infrastructure/TODO-03-kernel-test-harness.md`).
@@ -671,23 +703,24 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
 ## OS Comparison
 
 
-| ⭐  | Feature                | 🪟 Win11                  | 🐧 Linux                   | 🚀 Impossible OS              |
-| --- | ---------------------- | ------------------------- | -------------------------- | ----------------------------- |
-| 💎  | BPB validation + dirty | ✅ fastfat strict check   | ✅ fat_fill_super + DIRTY  | ✅ §1 -- validate_bpb + dirty |
-| 💎  | FSInfo FreeCount       | ✅ maintained + scan      | ✅ count_free fallback     | ✅ §2 -- scan + sync          |
-| 💎  | Dual-FAT mirror        | ✅ both written + repair  | ✅ both written, no repair | ✅ §3 -- write + compare      |
-| 💎  | LFN write              | ✅ full LFN R/W           | ✅ fat_add_entries         | ✅ §4 -- full LFN R/W         |
-| 💎  | FAT32 timestamps       | ✅ FILETIME encode        | ✅ fat_time_unix2fat       | ✅ §5 -- FILETIME + tz bias   |
-| 💎  | FAT32 fsck             | ✅ chkdsk full check      | ✅ fsck.fat cross-link     | ✅ §6 -- cross-link + lost    |
-| 💎  | Case-insensitive paths | ✅ per-driver fold        | ✅ per-mount nocase        | ✅ §7 -- per-driver fold      |
-| 💎  | Share-mode enforcement | ✅ per-FCB share check    | ✅ POSIX locks             | ✅ §8 -- per-handle check     |
-| 💎  | Delete-on-close        | ✅ DELETE_ON_CLOSE flag   | ✅ unlink-then-keep-open   | ✅ §9 -- last-close unlink    |
-| 💎  | Byte-range locks       | ✅ LockFile/UnlockFile    | ✅ fcntl F_SETLK           | ✅ §10 -- vfs_lock_file       |
-| 💎  | Win32 feature stubs    | ✅ full ADS/ACL/vol       | ❌ POSIX only              | ✅ §11 -- ADS/vol/reparse     |
-| 💎  | SFN tail collision     | ✅ ~1-~9, 5-char ~10+     | ✅ fat_gen_ks_short hash   | ✅ §12 -- ~1-~99 loop         |
-| 💎  | 4 GiB write guard      | ✅ rejects at limit       | ✅ fat_cont_expand check   | ✅ §13 -- write + truncate    |
-| 💎  | Opportunistic locks    | ✅ L1/L2/Batch/R/RW/RH    | ⚠️ POSIX leases only       | ✅ §14 -- Level 1/2           |
-| 💎  | VFS_O_TRUNC end-to-end | ✅ TRUNCATE_EXISTING flag | ✅ POSIX O_TRUNC           | ⬜ §15 -- planned (3 prereqs) |
+| ⭐  | Feature                | 🪟 Win11                  | 🐧 Linux                       | 🚀 Impossible OS                                           |
+| --- | ---------------------- | ------------------------- | ------------------------------ | ---------------------------------------------------------- |
+| 💎  | BPB validation + dirty | ✅ fastfat strict check   | ✅ fat_fill_super + DIRTY      | ✅ §1 -- validate_bpb + dirty                              |
+| 💎  | FSInfo FreeCount       | ✅ maintained + scan      | ✅ count_free fallback         | ✅ §2 -- scan + sync                                       |
+| 💎  | Dual-FAT mirror        | ✅ both written + repair  | ✅ both written, no repair     | ✅ §3 -- write + compare                                   |
+| 💎  | LFN write              | ✅ full LFN R/W           | ✅ fat_add_entries             | ✅ §4 -- full LFN R/W                                      |
+| 💎  | FAT32 timestamps       | ✅ FILETIME encode        | ✅ fat_time_unix2fat           | ✅ §5 -- FILETIME + tz bias                                |
+| 💎  | FAT32 fsck             | ✅ chkdsk full check      | ✅ fsck.fat cross-link         | ✅ §6 -- cross-link + lost                                 |
+| 💎  | Case-insensitive paths | ✅ per-driver fold        | ✅ per-mount nocase            | ✅ §7 -- per-driver fold                                   |
+| 💎  | Share-mode enforcement | ✅ per-FCB share check    | ✅ POSIX locks                 | ✅ §8 -- per-handle check                                  |
+| 💎  | Delete-on-close        | ✅ DELETE_ON_CLOSE flag   | ✅ unlink-then-keep-open       | ✅ §9 -- last-close unlink                                 |
+| 💎  | Byte-range locks       | ✅ LockFile/UnlockFile    | ✅ fcntl F_SETLK               | ✅ §10 -- vfs_lock_file                                    |
+| 💎  | Win32 feature stubs    | ✅ full ADS/ACL/vol       | ❌ POSIX only                  | ✅ §11 -- ADS/vol/reparse                                  |
+| 💎  | SFN tail collision     | ✅ ~1-~9, 5-char ~10+     | ✅ fat_gen_ks_short hash       | ✅ §12 -- ~1-~99 loop                                      |
+| 💎  | 4 GiB write guard      | ✅ rejects at limit       | ✅ fat_cont_expand check       | ✅ §13 -- write + truncate                                 |
+| 💎  | Opportunistic locks    | ✅ L1/L2/Batch/R/RW/RH    | ⚠️ POSIX leases only           | ✅ §14 -- Level 1/2                                        |
+| 💎  | VFS_O_TRUNC end-to-end | ✅ TRUNCATE_EXISTING flag | ✅ POSIX O_TRUNC               | ⬜ §15 -- planned (3 prereqs)                              |
+| 💎  | Volume lock            | ✅ Vcb ERESOURCE, IRQs on | ✅ per-volume mutex (`s_lock`) | ✅ §17 -- sleepable mutex, IRQs on, refuses atomic callers |
 
 > After §1-§14, FAT32 matches fastfat.sys spec correctness and exceeds dosfstools with in-kernel fsck.
 > §7 (unified VFS case-fold) is the architectural win -- one implementation benefits all filesystem drivers.

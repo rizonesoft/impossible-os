@@ -1421,6 +1421,8 @@ Roadmaps outside this file reserve fixed legacy `INT 0x80` numbers for services 
 - [ ] Decide and record where new user-mode services go: the NT SSDT (`NtXxx`, this file's goal) or further legacy `INT 0x80` numbers, and on what condition the legacy table is frozen
 - [ ] Replace every remaining fixed `SYS_<NAME>=NN` reservation in `todo/` with a symbolic name plus a pointer to that decision (22 files at measurement; `grep -rnE "SYS_[A-Z_]+ *= *[0-9]{2}" todo/` lists them)
 - [ ] Add a lint check that refuses a fixed legacy number in `todo/` above the highest `SYS_*` in `syscall.h`, so a new reservation cannot reappear
+- [ ] The INT 0x2E entry enables interrupts before dispatching a service, so a file service that waits on a device (an NVMe `sleep_ms` hlt-loop) can finish
+  - Found by the plan passes of 05-storage-filesystems/TODO-04 section 17 (XREF).
 - [ ] Commit: `"todo: legacy syscall numbers allocated from the live table, not reserved in roadmaps"`
 
 **Test checkpoint:** the grep above returns no reservation above the live maximum; the new lint check fails on a planted `SYS_TEST=99` line and passes after it is removed. Test on: WSL2 dev host.
@@ -2438,6 +2440,8 @@ The performance half of section 44: each item names the redundant FAT lookup or 
   - Close with: same finding as "Creating and filling a FAT32 file still writes its first cluster twice" in this section.
 - [ ] Writes beyond EOF zero and rewrite newly allocated destination clusters
   - Close with: same finding as "Writes beyond EOF zero and rewrite the newly allocated destination cluster" in this section.
+- [ ] A file's chain proof survives frees of other chains: invalidate per chain (chain epochs or a cluster-owner map), not by the volume-wide `fat_gen`, so an appender beside deletes walks no chain
+  - Moved from 05-storage-filesystems/TODO-04 section 17 (Q147); test: an append after an unrelated delete does no FAT lookup before the tail.
 - [ ] Writes beyond EOF zero and rewrite fresh destination clusters
   - Close with: same finding as "Writes beyond EOF zero and rewrite the newly allocated destination cluster" in this section.
 - [ ] Small gapped writes perform two read-modify-write cycles per sector

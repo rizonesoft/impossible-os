@@ -76,6 +76,7 @@ Parse the `status` byte in the completion descriptor. Retry transient errors up 
 - [ ] Add `uint8_t retry_count` to `virtio_blk_req_t`; on completion: if `status == VIRTIO_BLK_S_IOERR && retry_count < 3`: increment, re-enqueue to virtqueue; else if `status != 0` after retries: log `[VirtIO-BLK] I/O error LBA %llu after %u retries`; call `blkdev_io_error(dev)` and wake caller with `-EIO`
 - [ ] `VIRTIO_BLK_S_UNSUPP`: log `[VirtIO-BLK] Unsupported request type 0x%x`; immediately return `-ENOTSUP` without retry
 - [ ] Error counters: increment `dev->stats.errors` in `blkdev_t` on any non-OK completion (feeds §6)
+- [ ] Normal VirtIO-blk gate contenders block with priority awareness instead of yielding: a high-priority reader never starves a low-priority flush that holds the gate until the 60 s deadline (XREF: 05-storage-filesystems/TODO-04 section 17)
 - [ ] Commit: `"drivers: virtio-blk error recovery -- status parse, 3× retry, EIO surface, error counters"`
 
 ## 3. AHCI Native Command Queuing (NCQ)
@@ -109,6 +110,7 @@ Handle `PxIS.TFES` (Task File Error Status). Issue COMRESET on persistent failur
 - [ ] IRQ handler: if `PxIS & (1 << 30)` (TFES): read `PxTFD.STS` (error register); increment `port->error_count`; if `error_count < 3`: clear `PxCMD.ST`, wait `CR==0`, clear `PxSERR`, set `PxCMD.ST`, re-issue command; else COMRESET sequence
 - [ ] COMRESET: `ahci_port_comreset(port)`: `PxCMD.ST=0`; spin until `CR==0`; `PxSCTL.DET=1`; `timer_spin_us(1000)`; `PxSCTL.DET=0`; spin until `PxSSTS.DET==3`; set `PxCMD.ST=1`; reset `error_count`
 - [ ] Per-port submission ownership: the legacy slot path (`port_find_slot`/`port_issue_cmd`, flush, TRIM, NCQ tag-exhaustion fallback) joins `ncq_abort_port`'s exclusion
+  - Reachable from FAT32 writers too since 05-storage-filesystems/TODO-04 section 17 made them preemptible (as IXFS writers already were): a flush can reuse a slot a preempted writer prepared. (XREF)
   - Today two CPUs can take the same legacy slot, a non-queued command can be issued while NCQ tags are outstanding (SATA forbids it), and recovery can reset a legacy command mid-flight. Done when every issuer waits on one owner. XREF: `01-boot-platform/TODO-10 §19`.
   - Also FLUSH and TRIM can take a tag an NCQ writer has reserved but not yet rung (found by `02-kernel-core/TODO-33` section 3 review round 6, 2026-12-09).
   - The owner's wait must leave a waiter non-runnable and survive a panic unlock: a yield-based lock livelocks a higher-priority waiter against its owner on one CPU (round 7). Depends on `02-kernel-core/TODO-05-object-manager.md` (item: "Lock the event/mutex/semaphore waiter queues").

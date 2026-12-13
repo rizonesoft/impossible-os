@@ -350,6 +350,7 @@ Every wait primitive publishes its waiter into the queue BEFORE setting `THREAD_
 - [ ] Derive the tick quantum from the ACTUAL elapsed monotonic delta, not the nominal rate: a one-shot/tickless arm charges a full nominal quantum for an arbitrary interval. -> XREF: `02-kernel-core/TODO-25-kernel-resource-accounting-quotas.md §7`
 - [ ] `thread_join`/`thread_exit` handshake: publish join metadata and blocked state as one transaction, re-check target death before sleeping. -> XREF: `02-kernel-core/TODO-25-kernel-resource-accounting-quotas.md §7`
 - [ ] A thread terminated by another dies at a safe point, never inside a kernel lock
+  - The FAT32 volume lock is a `mutex_t` held across device I/O since 05-storage-filesystems/TODO-04 section 17, so a holder killed mid-operation also strands that volume. -> XREF: `05-storage-filesystems/TODO-04-fat32-hardening-vfs-semantics.md §17`
   - `NtTerminateThread` (`src/kernel/nt/nt_process.c`) marks it dead at once, and a mutex it held stays taken. -> XREF: `02-kernel-core/TODO-33-higher-half-kernel-relocation.md §22`
 - [ ] A process that ends waits for its other threads to leave the kernel
   - `task_exit` and `task_terminate_remote` mark it dead at once, so a thread inside a call loses what it has allocated and not yet recorded, such as the two stacks `uthread_build` holds. -> XREF: `02-kernel-core/TODO-12-native-api-ssdt.md §34`

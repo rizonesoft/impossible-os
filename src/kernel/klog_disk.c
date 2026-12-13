@@ -22,6 +22,10 @@
 #include "kernel/kchecksum.h"     /* kcrc32 for the .lz4 header integrity check */
 #include "libs/lz4.h"            /* lz4_compress / lz4_decompress / lz4_compress_bound */
 #include "libc/string.h"
+#include "kernel/panic.h"
+#include "kernel/smp.h"
+#include "kernel/sched/irql.h"
+#include "kernel/sched/spinlock.h"
 
 /* ---- Runtime log directory (BlackBox X:\ preferred, C:\ fallback) ---- */
 
@@ -1927,8 +1931,20 @@ int klog_defer_active(uint32_t state)
     return (state & KLOG_DEFER_ACTIVE) && !(state & KLOG_DEFER_DISABLED);
 }
 
+int klog_disk_flush_context_ok(uint32_t cpu, int irqs_on, uint32_t irql, int panicking)
+{
+    return cpu == 0u && irqs_on && irql <= (uint32_t)APC_LEVEL && !panicking;
+}
+
 void klog_disk_flush(void)
 {
+    /* Only a context that may wait on the file system's locks drains: an AP
+     * DPC or an ISR would take the log file's lock in the BSP thread's name,
+     * and a panic or raised IRQL may not wait at all. The ring keeps the
+     * records, and the next eligible flush writes them. */
+    if (!klog_disk_flush_context_ok(smp_cpu_id(), irqs_enabled(), (uint32_t)KeGetCurrentIrql(),
+                                    panic_in_progress()))
+        return;
     /* Guard: reentrancy (vfs_write → klog → klog_disk_flush) AND SMP -- an atomic
      * test-and-set so two CPUs never run the body (and mutate the shared cursors /
      * FAT32 buffer) concurrently. A skipped flusher's entries stay in the ring and

@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1073 of 2969 sections complete (36%).** 125 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1073 of 2970 sections complete (36%).** 126 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -429,14 +429,15 @@ Everything later is proven by these gates, so they come first: the build and ana
 
 Nothing runs until the machine boots, and a boot defect hides every defect behind it. This phase carries the loader, the boot_info handoff, boot entries and the menu, Secure Boot and TPM measurement, diagnostics, network boot, resume and recovery. Rows that wait on later work (the installer, storage repair) sit in the phase of what they wait on. The phase opens with the higher-half kernel relocation (D02 T33 sections 2 to 7): the kernel image ends within 10 KB of the 0x800000 user base, and those six rows lead every other product row until they are done (operator, 2026-12-06; `todo-plan.py --check` refuses a plan that moves them). Behind them come the first-use rows public testers hit on 2026-12-08 (keyboard input and focus, the terminal, working window buttons, and the demo-image gate that proves them; `todo/answers.md` Q118). Then the Windows 11 desktop's base (operator, 2026-12-09, Q122): the building blocks the UI engines need (theme, render targets, clip and transform state, the core tween engine, accessibility nodes, file associations), the Impossible SDK import, then the UI framework engines (D08 T18 sections 1 to 24) in order.
 
-> **Pinned first:** `D05 T04 §17`, `D02 T12 §44`, `D02 T12 §45`, `D02 T12 §46`, `D05 T04 §19`, `D05 T04 §20`, `D02 T12 §41`, `D02 T12 §42`, `D02 T12 §36`, `D02 T12 §37`, `D02 T12 §38`, `D02 T12 §39`, `D02 T12 §40`, `D02 T12 §3`, `D02 T12 §6`, `D02 T05 §1`, `D02 T05 §3`, `D02 T15 §4`, `D02 T05 §9`, `D02 T12 §14`, `D02 T14 §14`, `D02 T33 §20`, `D02 T33 §7`, `D02 T33 §19`, `D01 T27 §9`, `D10 T07 §5`, `D02 T33 §11`, `D06 T03 §1`, `D06 T03 §2`, `D06 T03 §3`, `D06 T03 §5`, `D09 T08 §1`, `D08 T08 §1`, `D08 T08 §8`, `D08 T08 §9`, `D08 T08 §11`, `D15 T04 §9`, `D03 T06 §1`, `D03 T06 §2`, `D02 T08 §23`, `D03 T06 §8`, `D03 T06 §3`, `D03 T06 §15`, `D03 T06 §16`, `D03 T06 §6`, `D03 T07 §8`, `D03 T07 §1`, `D03 T07 §9`, `D03 T07 §3`, `D03 T07 §6`, `D03 T07 §4`, `D04 T02 §7`, `D08 T08 §12`, `D08 T01 §19`, `D08 T03 §11`, `D08 T04 §1`, `D08 T07 §1`, `D09 T02 §1`, `D08 T01 §11`, `D08 T01 §16`, `D08 T01 §17`, `D08 T01 §12`, `D08 T01 §13`, `D08 T01 §15`, `D08 T01 §14`, `D11 T15 §1`, `D08 T18 §1`, `D08 T18 §2`, `D08 T18 §3`, `D08 T18 §4`, `D08 T18 §5`, `D08 T18 §6`, `D08 T18 §7`, `D08 T18 §8`, `D08 T18 §9`, `D08 T18 §10`, `D08 T18 §11`, `D08 T18 §12`, `D08 T18 §13`, `D08 T18 §14`, `D08 T18 §15`, `D08 T18 §16`, `D08 T18 §17`, `D08 T18 §18`, `D08 T18 §19`, `D08 T18 §20`, `D08 T18 §21`, `D08 T18 §22`, `D08 T18 §23`, `D08 T18 §24`, `D08 T08 §2`, `D08 T09 §3`, `D08 T08 §4`, `D06 T06 §2`, `D08 T10 §1`, `D08 T10 §5`, `D08 T04 §2`, `D08 T04 §3`, `D08 T11 §1`, `D08 T11 §2`, `D08 T11 §3`, `D08 T11 §8`, `D08 T11 §4`, `D08 T12 §2`, `D08 T12 §5`, `D08 T12 §3`, `D09 T09 §1`, `D09 T09 §2`, `D09 T09 §3`, `D08 T08 §10`, `D03 T01 §1`, `D03 T01 §3`, `D03 T01 §15`, `D03 T01 §14`, `D03 T03 §2`, `D03 T04 §1`, `D03 T04 §2`, `D03 T04 §3`, `D03 T04 §4`, `D03 T04 §5`, `D03 T03 §1`, `D03 T03 §3`, `D03 T05 §8`, `D03 T05 §1`
+> **Pinned first:** `D05 T04 §17`, `D02 T12 §44`, `D05 T04 §23`, `D02 T12 §45`, `D02 T12 §46`, `D05 T04 §19`, `D05 T04 §20`, `D02 T12 §41`, `D02 T12 §42`, `D02 T12 §36`, `D02 T12 §37`, `D02 T12 §38`, `D02 T12 §39`, `D02 T12 §40`, `D02 T12 §3`, `D02 T12 §6`, `D02 T05 §1`, `D02 T05 §3`, `D02 T15 §4`, `D02 T05 §9`, `D02 T12 §14`, `D02 T14 §14`, `D02 T33 §20`, `D02 T33 §7`, `D02 T33 §19`, `D01 T27 §9`, `D10 T07 §5`, `D02 T33 §11`, `D06 T03 §1`, `D06 T03 §2`, `D06 T03 §3`, `D06 T03 §5`, `D09 T08 §1`, `D08 T08 §1`, `D08 T08 §8`, `D08 T08 §9`, `D08 T08 §11`, `D15 T04 §9`, `D03 T06 §1`, `D03 T06 §2`, `D02 T08 §23`, `D03 T06 §8`, `D03 T06 §3`, `D03 T06 §15`, `D03 T06 §16`, `D03 T06 §6`, `D03 T07 §8`, `D03 T07 §1`, `D03 T07 §9`, `D03 T07 §3`, `D03 T07 §6`, `D03 T07 §4`, `D04 T02 §7`, `D08 T08 §12`, `D08 T01 §19`, `D08 T03 §11`, `D08 T04 §1`, `D08 T07 §1`, `D09 T02 §1`, `D08 T01 §11`, `D08 T01 §16`, `D08 T01 §17`, `D08 T01 §12`, `D08 T01 §13`, `D08 T01 §15`, `D08 T01 §14`, `D11 T15 §1`, `D08 T18 §1`, `D08 T18 §2`, `D08 T18 §3`, `D08 T18 §4`, `D08 T18 §5`, `D08 T18 §6`, `D08 T18 §7`, `D08 T18 §8`, `D08 T18 §9`, `D08 T18 §10`, `D08 T18 §11`, `D08 T18 §12`, `D08 T18 §13`, `D08 T18 §14`, `D08 T18 §15`, `D08 T18 §16`, `D08 T18 §17`, `D08 T18 §18`, `D08 T18 §19`, `D08 T18 §20`, `D08 T18 §21`, `D08 T18 §22`, `D08 T18 §23`, `D08 T18 §24`, `D08 T08 §2`, `D08 T09 §3`, `D08 T08 §4`, `D06 T06 §2`, `D08 T10 §1`, `D08 T10 §5`, `D08 T04 §2`, `D08 T04 §3`, `D08 T11 §1`, `D08 T11 §2`, `D08 T11 §3`, `D08 T11 §8`, `D08 T11 §4`, `D08 T12 §2`, `D08 T12 §5`, `D08 T12 §3`, `D09 T09 §1`, `D09 T09 §2`, `D09 T09 §3`, `D08 T08 §10`, `D03 T01 §1`, `D03 T01 §3`, `D03 T01 §15`, `D03 T01 §14`, `D03 T03 §2`, `D03 T04 §1`, `D03 T04 §2`, `D03 T04 §3`, `D03 T04 §4`, `D03 T04 §5`, `D03 T03 §1`, `D03 T03 §3`, `D03 T05 §8`, `D03 T05 §1`
 
 | Done | Section       | Deliverable                                                                                          | Needs      | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [ ]  | `D05 T04 §17` | FAT32 Volume-Lock Hold Time -- No Blocking Disk I/O Under the `cli` `vol->lock`                      | none       |     7 |
+| [/]  | `D05 T04 §17` | FAT32 Volume-Lock Hold Time -- No Blocking Disk I/O Under the `cli` `vol->lock`                      | none       |     9 |
 | [/]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                                           | none       |    20 |
+| [ ]  | `D05 T04 §23` | A FAT32 node found by lookup stays that file until the VFS claims it                                 | none       |     2 |
 | [ ]  | `D02 T12 §45` | FAT32 chain trust: one repair rule and checked successors                                            | none       |     4 |
-| [ ]  | `D02 T12 §46` | FAT32 write-path performance: growth, gaps and first clusters                                        | none       |    11 |
+| [ ]  | `D02 T12 §46` | FAT32 write-path performance: growth, gaps and first clusters                                        | none       |    12 |
 | [ ]  | `D05 T04 §19` | Create options: share access, file attributes and the create race                                    | none       |     6 |
 | [ ]  | `D05 T04 §20` | Byte-range locks the Windows way                                                                     | none       |     3 |
 | [ ]  | `D02 T12 §41` | Review follow-up: Native signatures of thread and process creation                                   | none       |     3 |
@@ -958,15 +959,15 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [x]  | `D01 T24 §2`  | Build Pipeline -- Format and Populate BlackBox                                                       | none       |     5 |
 | [x]  | `D01 T24 §3`  | Kernel Mount -- Discover "BlackBox" GPT Name, Mount as X:\                                           | none       |     6 |
 | [x]  | `D01 T24 §4`  | Directory Skeleton -- Create Dirs on First Boot                                                      | none       |     6 |
-| [ ]  | `D01 T24 §5`  | Klog Migration -- Move All Log Output to X:\Logs\                                                    | none       |    10 |
+| [ ]  | `D01 T24 §5`  | Klog Migration -- Move All Log Output to X:\Logs\                                                    | none       |    11 |
 | [x]  | `D01 T24 §6`  | Boot Logs -- Per-Boot Session Files to X:\Boot\                                                      | none       |     6 |
 | [x]  | `D01 T24 §7`  | Crash Dump Path -- crash_recovery.log to X:\Crash\                                                   | none       |     4 |
 | [x]  | `D01 T24 §8`  | Perf and Diag -- boot-profile, hwdump to X:\Perf\ and X:\Diag\                                       | none       |     6 |
 | [x]  | `D01 T24 §9`  | Host Tools -- SDK Reads BlackBox from Disk Image                                                     | none       |     5 |
-| [ ]  | `D01 T24 §10` | Disk Space Management -- Log Aging, Quota, Cleanup                                                   | none       |    12 |
+| [ ]  | `D01 T24 §10` | Disk Space Management -- Log Aging, Quota, Cleanup                                                   | none       |    13 |
 | [x]  | `D01 T24 §11` | FAT32 Volume Label -- Set "BLACKBOX" at Format Time                                                  | none       |     5 |
 | [x]  | `D01 T24 §12` | Partition Health -- fsck on Mount, Dirty-Bit Check                                                   | none       |    11 |
-| [ ]  | `D01 T24 §13` | WER Staging Area -- Error Reports in X:\Crash\WER\                                                   | none       |     9 |
+| [ ]  | `D01 T24 §13` | WER Staging Area -- Error Reports in X:\Crash\WER\                                                   | none       |    10 |
 | [x]  | `D01 T24 §14` | A/B Layout Compatibility -- 4+ Partition Coexistence                                                 | none       |     6 |
 | [/]  | `D01 T24 §15` | Boot Platform TODO Updates -- XREFs and Domain Sync                                                  | none       |    11 |
 | [x]  | `D01 T24 §16` | Crash/WER Report Retention in Partition Cleanup                                                      | none       |     6 |
@@ -1263,7 +1264,7 @@ The kernel's own model comes straight after boot because every driver, filesyste
 | [x]  | `D02 T12 §30` | Generic Object Management Syscalls                                                                | none       |    10 |
 | [x]  | `D02 T12 §31` | Modern ALPC Port Syscalls                                                                         | none       |    17 |
 | [ ]  | `D02 T12 §32` | Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)                                           | none       |     5 |
-| [ ]  | `D02 T12 §33` | Legacy `SYS_*` Number Allocation Across Roadmaps                                                  | none       |     4 |
+| [ ]  | `D02 T12 §33` | Legacy `SYS_*` Number Allocation Across Roadmaps                                                  | none       |     5 |
 | [x]  | `D02 T13 §1`  | Unicode String Primitive Layer                                                                    | none       |     5 |
 | [x]  | `D02 T13 §2`  | Case Folding and Invariant Compare                                                                | none       |     8 |
 | [x]  | `D02 T13 §3`  | Global and Local Atom Tables                                                                      | none       |     4 |
@@ -1964,7 +1965,7 @@ Disks need the driver model of Phase 4, and everything from the registry hives t
 | Done | Section       | Deliverable                                                             | Needs | Items |
 | :--: | ------------- | ----------------------------------------------------------------------- | ----- | ----: |
 | [ ]  | `D05 T01 §1`  | VirtIO-blk Flush & Write-back                                           | none  |     5 |
-| [ ]  | `D05 T01 §2`  | VirtIO-blk Error Recovery                                               | none  |     4 |
+| [ ]  | `D05 T01 §2`  | VirtIO-blk Error Recovery                                               | none  |     5 |
 | [ ]  | `D05 T01 §6`  | Block Device I/O Metrics                                                | none  |     8 |
 | [ ]  | `D05 T01 §7`  | Block-Level Disk Cache                                                  | none  |    10 |
 | [ ]  | `D05 T01 §8`  | Block-I/O QoS (IOPS / Bandwidth Caps)                                   | none  |     7 |

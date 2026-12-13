@@ -198,6 +198,8 @@ Redirect all kernel log output from `C:\Impossible\System\Logs\` to `X:\Logs\`.
   - Reopened 2026-11-07: the retrofit is this file's own, with no outside blocker, and it covers all three writers. Only the MarkGood question is parked, as the next item.
 - [x] MarkGood is not gated on the health-record write (`todo/answers.md` Q15, B).
 - [x] Commit: `"kernel: migrate klog output from C:\\ to X:\\Logs\\"`
+- [ ] The live serial log buffer (`klog_disk_append`, `fat32_pos` and `fat32_buf` in `src/kernel/klog_disk.c`) is filled only by the serialized drain, so an AP or ISR append cannot interleave with the BSP's
+  - Found by the plan passes of 05-storage-filesystems/TODO-04 section 17, which left it unchanged (XREF).
 
 **Test checkpoint:** Serial shows `"klog: writing to X:\Logs\Serial_YYMMDDN.log"`. All subsystem logs appear under `X:\Logs\`. On a disk without BlackBox, fallback message: `"klog: BlackBox not mounted, using C:\\"`. Verify on QEMU WHPX, TCG, VirtualBox, bare metal.
 
@@ -327,6 +329,8 @@ Update host-side tools to locate and read the BlackBox partition from raw disk i
 - [ ] Wire `MaxBootSessions`/`MinFreeMiB` from registry `HKLM\SYSTEM\BlackBox` (hardcoded 10/16 at `boot_storage.c:357,438`); closes the item-310 deferral.
   - Reopened 2026-11-07: these have no outside prerequisite. Both hardcoded limits are still in `boot_storage.c`, and the line numbers above have drifted. The critical-low redirect above stays with `02-kernel-core/TODO-04` §15.
 - [x] Commit: `"kernel: BlackBox disk space management -- log aging and quota enforcement"`
+- [ ] The boot cleanup and the FAT free-space recount pet the hardware watchdog as they progress, not only before and after: a slow but progressing cleanup on a full volume never outlasts one WDAT interval
+  - Found by the plan passes of 05-storage-filesystems/TODO-04 section 17, which left it unchanged (XREF).
 
 **Test checkpoint:** Fill BlackBox with dummy files until < 10% free. Boot -> serial shows cleanup message with freed space. Boot sessions beyond 10 are pruned. Verify on QEMU WHPX, TCG, VirtualBox.
 
@@ -418,6 +422,8 @@ Windows Error Reporting (WER) stages error reports in `C:\ProgramData\Microsoft\
 - [ ] WER open-failure observability: on `vfs_open` NULL the writer returns silently -- emit a panic-safe serial-only diagnostic (normal `klog` may re-enter VFS here). [§13]
   - Reopened 2026-11-07: these two were parked here on purpose because `02-kernel-core/TODO-23` has no WER section, so this section is their owner. Nothing outside blocks them.
 - [x] Commit: `"kernel: WER-style crash report staging in X:\\Crash\\WER\\"`
+- [ ] A WER report is written with interrupts enabled: the user-mode exception path enables them before `wer_write_crash_report`, or the report is queued to a worker, so an NVMe `sleep_ms` hlt-loop can finish
+  - Found by the plan passes of 05-storage-filesystems/TODO-04 section 17, which left it unchanged (XREF).
 
 **Test checkpoint:** Trigger a user-mode general fault that routes through `except.c` (e.g. `#UD` from an illegal instruction). `X:\Crash\WER\` contains a JSON report with PID, exception code, and the crash frames. Note: a NULL dereference is a `#PF` handled by `vmm.c`, whose terminal emits only the serial WER line (`WerpReportFault`), not a JSON report -- a safe JSON path for #PF is deferred with the exception-path VFS-safety work (TODO-23 §12 design decision). Verify on QEMU WHPX, TCG, VirtualBox, bare metal.
 

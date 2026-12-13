@@ -229,9 +229,9 @@ static scache_entry_t *scache_lookup(struct fat32_volume *vol, uint32_t sector)
 }
 
 /* A slot for a read: a free one, or the least recently used clean one. A read
- * never writes a dirty sector back, so a reader that runs without vol->lock
- * (fat32_file_read) cannot put an old copy of a sector on the device after a
- * writer changed it; with every slot dirty the read goes around the cache. */
+ * never writes a dirty sector back, so a read cannot fail on a write-back of
+ * a writer's sector, nor order it on the device; with every slot dirty the
+ * read goes around the cache. */
 static scache_entry_t *scache_evict_clean(struct fat32_volume *vol)
 {
     int i;
@@ -527,7 +527,7 @@ int fat32_next_cluster_checked(struct fat32_volume *vol, uint32_t cluster,
     uint32_t fat_sector = vol->bpb.first_fat_sector + (fat_offset / 512);
     uint32_t entry_offset = fat_offset % 512;
 
-    uint8_t buf[512];   /* private: fat32_file_read walks chains without vol->lock */
+    uint8_t buf[512];   /* private: a walk never takes or dirties a cache slot */
 
     if (fat32_read_sector(vol, fat_sector, buf) != 0)
         return -1;
@@ -968,9 +968,9 @@ int fat32_flush_disk(struct fat32_volume *vol)
      * shutdown), after the last write. */
     if (scache_flush(vol) != 0)
         rc = -1;
-    /* NOTE: no blkdev_sync here -- this runs under vol->lock (spinlock)
-     * and device flush can sleep (VirtIO event_wait). The durability
-     * boundary that includes the device cache is fat32_vfs_flush, which
-     * syncs AFTER dropping the lock. */
+    /* NOTE: no blkdev_sync here -- this runs under vol->lock, and the
+     * device sync's sync_mutex is never taken under it (lock order). The
+     * durability boundary that includes the device cache is fat32_vfs_flush,
+     * which syncs AFTER dropping the lock. */
     return rc;
 }

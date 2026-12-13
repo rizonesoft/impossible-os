@@ -12,6 +12,57 @@
 
 #include "fat32_internal.h"
 #include "kernel/mm/pmm.h"
+#include "kernel/panic.h"
+#include "kernel/smp.h"
+#include "kernel/sched/irql.h"
+#include "kernel/sched/task.h"
+
+/* ---- The volume lock ----
+ *
+ * A sleepable mutex held across a whole operation, device I/O included, with
+ * interrupts on: a device that completes by interrupt (NVMe, VirtIO) can then
+ * finish, and timer ticks keep counting while a large delete or a free-space
+ * count runs. Linux vfat and FastFAT hold one volume lock the same way.
+ *
+ * A caller that cannot take it safely is refused before the mutex is touched,
+ * and its operation fails as on an I/O error:
+ *  - a panic: another CPU may be stopped inside an operation;
+ *  - a CPU other than the BSP: only the BSP runs threads, and a mutex's owner
+ *    is the BSP's running thread, so an AP DPC would take it in that thread's
+ *    name and could never release it once the BSP switched;
+ *  - IRQL above APC, where nothing may wait;
+ *  - the holder itself: a klog() under the lock whose disk sink writes back
+ *    into this volume (counted in lock_reentries; mutex_lock would only warn
+ *    and return, and the inner operation would release the outer's lock).
+ * A caller that cannot sleep (interrupts off, or no thread yet: the Phase 2
+ * mount) tries once. */
+int fat32_lock_held(struct fat32_volume *vol)
+{
+    struct thread *t = thread_current();
+
+    return mutex_is_locked(&vol->lock) && vol->lock.owner_task == task_current()->pid &&
+           vol->lock.owner_thread == (t ? t->id : 0u);
+}
+
+int fat32_lock(struct fat32_volume *vol)
+{
+    if (panic_in_progress() || smp_cpu_id() != 0 || KeGetCurrentIrql() > APC_LEVEL)
+        return -1;
+    if (fat32_lock_held(vol)) {
+        __atomic_fetch_add(&vol->lock_reentries, 1u, __ATOMIC_RELAXED);
+        return -1;
+    }
+    if (irqs_enabled() && thread_current()) {
+        mutex_lock(&vol->lock);
+        return 0;
+    }
+    return mutex_trylock(&vol->lock) ? 0 : -1;
+}
+
+void fat32_unlock(struct fat32_volume *vol)
+{
+    mutex_unlock(&vol->lock);
+}
 
 /* Link the allocated, already written cluster `next` after `last`, the end of
  * a chain. 0 on success. A link the FAT copies took only in part may already
@@ -154,10 +205,11 @@ static int fat32_file_open(struct vfs_node *node, uint32_t flags)
         node->type & VFS_FILE) {
         int rc;
 
-        spin_lock(&vol->lock);
+        if (fat32_lock(vol) != 0)
+            return -1;
         rc = fat32_replace_entry(vol, (struct fat32_file *)node->fs_data, vfs_open_attrs(flags), 1,
                                  (uint32_t *)0);
-        spin_unlock(&vol->lock);
+        fat32_unlock(vol);
         if (rc != 0)
             return rc;
     }
@@ -167,17 +219,37 @@ static int fat32_file_open(struct vfs_node *node, uint32_t flags)
 static int fat32_file_close(struct vfs_node *node)
 {
     struct fat32_volume *vol = vol_from_node(node);
-    if (vol) {
-        spin_lock(&vol->lock);
+    if (vol && fat32_lock(vol) == 0) {
         scache_flush(vol);
         fat32_fsinfo_flush(vol);
-        spin_unlock(&vol->lock);
+        fat32_unlock(vol);
     }
     return 0;
 }
 
+/* A read under the volume lock: the FAT walks and the sector reads share the
+ * sector cache with every writer of the volume. */
+static int fat32_file_read_held(struct vfs_node *node, uint32_t offset, uint32_t size,
+                                uint8_t *buffer);
+
 static int fat32_file_read(struct vfs_node *node, uint32_t offset,
                            uint32_t size, uint8_t *buffer)
+{
+    struct fat32_file *f = (struct fat32_file *)node->fs_data;
+    struct fat32_volume *vol = f ? f->volume : (struct fat32_volume *)0;
+    int rc;
+
+    if (!vol)
+        return 0;
+    if (fat32_lock(vol) != 0)
+        return -1;
+    rc = fat32_file_read_held(node, offset, size, buffer);
+    fat32_unlock(vol);
+    return rc;
+}
+
+static int fat32_file_read_held(struct vfs_node *node, uint32_t offset, uint32_t size,
+                                uint8_t *buffer)
 {
     struct fat32_file *f = (struct fat32_file *)node->fs_data;
     struct fat32_volume *vol;
@@ -208,16 +280,6 @@ static int fat32_file_read(struct vfs_node *node, uint32_t offset,
     if (!cluster_buf)
         return -1;
 
-    /* LOCKING GAP (tracked, storage domain): this read path touches the
-     * shared sector cache (overlay in fat32_read_sectors_multi, FAT
-     * walks via fat32_next_cluster_checked) WITHOUT vol->lock. A FAT walk
-     * reads into a buffer of its own and a read never writes a dirty sector
-     * back, so it cannot corrupt a writer; it can still race on a slot's
-     * bookkeeping (the FAT32 volume-lock hold-time work, storage domain). Taking vol->lock
-     * here deadlocks: it is a cli-spinlock and blkdev_read can wait on
-     * an IRQ-driven completion. The write path already holds vol->lock
-     * across device I/O (same violation, opposite direction); the fix
-     * is the FAT32 mutex conversion, not more spinlock coverage. */
     cluster = f->first_cluster;
     /* An entry naming cluster 1 or a cluster past the volume has no chain:
      * read as one, it would read a FAT sector or past the disk. */
@@ -425,13 +487,16 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
     if (!cluster_buf)
         return -1;
 
-    spin_lock(&vol->lock);
+    if (fat32_lock(vol) != 0) {
+        kfree(cluster_buf);
+        return -1;
+    }
 
     /* A write past the end first gives the file the bytes in between as zeros
      * (fat32_grow_zero), so the write lands inside the chain or just after its
      * end, never across a hole. */
     if (offset > f->file_size && fat32_grow_zero(vol, f, node, offset) != 0) {
-        spin_unlock(&vol->lock);
+        fat32_unlock(vol);
         kfree(cluster_buf);
         return -1;
     }
@@ -440,7 +505,7 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
         /* Only an empty file names no chain: an entry with a size and no
          * chain (or cluster 1) has its data somewhere, and a fresh chain
          * would hide it under the old size (fsck refuses it too). */
-        spin_unlock(&vol->lock);
+        fat32_unlock(vol);
         kfree(cluster_buf);
         return -1;
     }
@@ -449,7 +514,7 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
          * filled by the write, then linked from the entry. */
         cluster = fat32_alloc_cluster(vol);
         if (cluster == 0) {
-            spin_unlock(&vol->lock);
+            fat32_unlock(vol);
             kfree(cluster_buf);
             return -1;
         }
@@ -458,7 +523,7 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
     } else if (cluster > fat32_last_cluster(vol)) {
         /* A bad or reserved marker or a cluster past the volume: writing to
          * it would land outside the data area. */
-        spin_unlock(&vol->lock);
+        fat32_unlock(vol);
         kfree(cluster_buf);
         return -1;
     } else {
@@ -474,7 +539,7 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
             uint32_t at, len, tail;
 
             if (fat32_chain_ends(vol, cluster, skip, &at, &len, &tail) != 0) {
-                spin_unlock(&vol->lock);
+                fat32_unlock(vol);
                 kfree(cluster_buf);
                 klog(LOG_WARN, "fat32", "write: the chain of %s does not end cleanly; write refused",
                      (uint64_t)(uintptr_t)node->name);
@@ -497,7 +562,7 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
                 (fresh != FRESH_NONE && s + 1u != skip)) {
                 if (fresh != FRESH_NONE)
                     fat32_free_chain(vol, cluster);
-                spin_unlock(&vol->lock);
+                fat32_unlock(vol);
                 kfree(cluster_buf);
                 return -1;
             }
@@ -658,7 +723,7 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
      * stale only in the listing of the directory that holds it. */
     if (entry_touched && vol->dir_cached_cluster == f->dir_cluster)
         fat32_dir_cache_invalidate(vol);
-    spin_unlock(&vol->lock);
+    fat32_unlock(vol);
 
     kfree(cluster_buf);
     if (unlinked)
@@ -678,8 +743,8 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
 /* ---- Directory operations ---- */
 
 /* The index-th entry of a directory into `out`, from the volume's directory
- * cache. The cache itself is read without vol->lock (a cli-spinlock cannot
- * cover the device read that fills it): the tracked FAT32 mutex conversion. */
+ * listing, rebuilt and read under the volume lock: a rebuild paused across a
+ * replace, delete or rename cannot republish the entry it changed. */
 static int fat32_readdir_into(struct vfs_node *node, uint32_t index, struct vfs_dirent *out)
 {
     struct fat32_file *f = (struct fat32_file *)node->fs_data;
@@ -692,13 +757,19 @@ static int fat32_readdir_into(struct vfs_node *node, uint32_t index, struct vfs_
     dir_cluster = (f && f->first_cluster >= 2)
                 ? f->first_cluster : vol->bpb.root_cluster;
 
+    if (fat32_lock(vol) != 0)
+        return VFS_DIR_ERROR;
     if (!vol->dir_cache_valid || vol->dir_cached_cluster != dir_cluster) {
-        if (fat32_read_dir(vol, dir_cluster) != 0)
+        if (fat32_read_dir(vol, dir_cluster) != 0) {
+            fat32_unlock(vol);
             return VFS_DIR_ERROR;
+        }
     }
 
-    if (index >= vol->dir_file_count)
+    if (index >= vol->dir_file_count) {
+        fat32_unlock(vol);
         return VFS_DIR_END;
+    }
 
     fat32_strcpy(out->name, vol->dir_files[index].node.name, VFS_MAX_NAME);
     out->inode = vol->dir_files[index].node.inode;
@@ -709,6 +780,7 @@ static int fat32_readdir_into(struct vfs_node *node, uint32_t index, struct vfs_
     out->st.size = (uint64_t)vol->dir_files[index].file_size;
     out->st.type = out->type;
     out->has_stat = 1;
+    fat32_unlock(vol);
     return VFS_DIR_ENTRY;
 }
 
@@ -721,7 +793,7 @@ _Static_assert(FAT32_MAX_OPEN_FILES <= 64, "the held-directory mask is one 64-bi
 
 /* The slots that are the directory of a node a handle holds, one bit each: a
  * held node can still be deleted on close through its directory, so that
- * slot keeps its directory. Called under vol->lock. */
+ * slot keeps its directory. Volume lock held. */
 static uint64_t fat32_held_parents(const struct fat32_volume *vol)
 {
     const struct fat32_file *base = &vol->open_files[0];
@@ -741,16 +813,16 @@ static uint64_t fat32_held_parents(const struct fat32_volume *vol)
     return mask;
 }
 
-static struct vfs_node *fat32_open_node(struct fat32_volume *vol, uint32_t dir_cluster,
-                                        const struct fat32_file *src, const struct vfs_node *dir)
+/* Volume lock held: the slot is chosen and filled in the same hold as the
+ * lookup that found `src`, so two lookups never fill one slot with two files. */
+static struct vfs_node *fat32_open_node_locked(struct fat32_volume *vol, uint32_t dir_cluster,
+                                               const struct fat32_file *src,
+                                               const struct vfs_node *dir)
 {
     struct fat32_file *slot = (struct fat32_file *)0;
     struct fat32_file *o;
     uint32_t i;
 
-    /* The slot is chosen and filled under vol->lock (no device I/O here), so
-     * two lookups never fill one slot with two files. */
-    spin_lock(&vol->lock);
     for (i = 0; i < FAT32_MAX_OPEN_FILES; i++) {
         o = &vol->open_files[i];
         if (o->in_use && o->dir_cluster == dir_cluster && __builtin_memcmp(o->sfn, src->sfn, 11) == 0) {
@@ -772,10 +844,8 @@ static struct vfs_node *fat32_open_node(struct fat32_volume *vol, uint32_t dir_c
             if (!slot || o->last_use < slot->last_use)
                 slot = o;
         }
-        if (!slot) {
-            spin_unlock(&vol->lock);
+        if (!slot)
             return (struct vfs_node *)0;
-        }
         __builtin_memset(slot, 0, sizeof(*slot));
         slot->in_use = 1;
         slot->dir_cluster = dir_cluster;
@@ -798,7 +868,6 @@ static struct vfs_node *fat32_open_node(struct fat32_volume *vol, uint32_t dir_c
     slot->node.fs_data = slot;
     slot->volume = vol;
     slot->last_use = ++vol->open_tick;
-    spin_unlock(&vol->lock);
     return &slot->node;
 }
 
@@ -806,6 +875,7 @@ static struct vfs_node *fat32_finddir(struct vfs_node *node, const char *name)
 {
     struct fat32_file *f = (struct fat32_file *)node->fs_data;
     struct fat32_volume *vol = f ? f->volume : (struct fat32_volume *)0;
+    struct vfs_node *found = (struct vfs_node *)0;
     uint32_t dir_cluster;
     uint32_t i;
 
@@ -815,20 +885,22 @@ static struct vfs_node *fat32_finddir(struct vfs_node *node, const char *name)
     dir_cluster = (f && f->first_cluster >= 2)
                 ? f->first_cluster : vol->bpb.root_cluster;
 
-    /* Re-read if cache is empty or holds a different directory.
-     * Unlocked by necessity (vol->lock is a cli-spinlock; the rebuild
-     * does device I/O) -- part of the tracked FAT32 locking gap. */
-    if (!vol->dir_cache_valid || vol->dir_cached_cluster != dir_cluster) {
-        if (fat32_read_dir(vol, dir_cluster) != 0)
-            return (struct vfs_node *)0;
+    /* The listing is rebuilt, searched and the node opened in one hold of the
+     * volume lock: nothing changes the directory between the match and the
+     * node it fills. */
+    if (fat32_lock(vol) != 0)
+        return (struct vfs_node *)0;
+    if ((vol->dir_cache_valid && vol->dir_cached_cluster == dir_cluster) ||
+        fat32_read_dir(vol, dir_cluster) == 0) {
+        for (i = 0; i < vol->dir_file_count; i++) {
+            if (fat32_strcasecmp(vol->dir_files[i].node.name, name)) {
+                found = fat32_open_node_locked(vol, dir_cluster, &vol->dir_files[i], node);
+                break;
+            }
+        }
     }
-
-    for (i = 0; i < vol->dir_file_count; i++) {
-        if (fat32_strcasecmp(vol->dir_files[i].node.name, name))
-            return fat32_open_node(vol, dir_cluster, &vol->dir_files[i], node);
-    }
-
-    return (struct vfs_node *)0;
+    fat32_unlock(vol);
+    return found;
 }
 
 /* ---- VFS wrapper functions ---- */
@@ -843,7 +915,8 @@ static int fat32_vfs_create(struct vfs_node *parent, const char *name,
     if (!vol) return -1;
     if (vol->read_only) return -VFS_OPEN_EROFS;
 
-    spin_lock(&vol->lock);
+    if (fat32_lock(vol) != 0)
+        return -1;
     if (type & VFS_DIRECTORY)
         rc = fat32_create_dir_vol(vol, dir_cluster, name);
     else
@@ -861,7 +934,7 @@ static int fat32_vfs_create(struct vfs_node *parent, const char *name,
          * the freshly-created file. */
         scache_flush(vol);
     }
-    spin_unlock(&vol->lock);
+    fat32_unlock(vol);
     return rc;
 }
 
@@ -873,14 +946,15 @@ static int fat32_vfs_unlink(struct vfs_node *parent, const char *name)
 
     if (!vol) return -1;
     if (vol->read_only) return -1;
-    spin_lock(&vol->lock);
+    if (fat32_lock(vol) != 0)
+        return -1;
     rc = fat32_delete_file_vol(vol, dir_cluster, name);
     if (rc == 0) {
         fat32_dir_cache_invalidate(vol);
         vol->dir_cached_cluster = 0;
         scache_flush(vol);
     }
-    spin_unlock(&vol->lock);
+    fat32_unlock(vol);
     return rc;
 }
 
@@ -894,11 +968,12 @@ static int fat32_vfs_rename(struct vfs_node *parent,
 
     if (!vol) return -1;
     if (vol->read_only) return -1;
-    spin_lock(&vol->lock);
+    if (fat32_lock(vol) != 0)
+        return -1;
     rc = fat32_rename_vol(vol, dir_cluster, old_name, new_name, flags);
-    spin_unlock(&vol->lock);
     if (rc == 0)
         fat32_dir_cache_invalidate(vol);
+    fat32_unlock(vol);
     return rc;
 }
 
@@ -1111,7 +1186,8 @@ static int fat32_vfs_truncate(struct vfs_node *node, uint64_t new_size)
          * sfn[] is the only authoritative match key. */
         uint32_t dir_cluster = (f->dir_cluster >= 2)
                              ? f->dir_cluster : vol->bpb.root_cluster;
-        spin_lock(&vol->lock);
+        if (fat32_lock(vol) != 0)
+            return -1;
         /* A larger size is zeros the file holds on disk, as on Windows and
          * Linux: an entry whose size outruns its chain is corrupt. */
         rc = (new_size > f->file_size) ? fat32_grow_zero(vol, f, node, (uint32_t)new_size) : 0;
@@ -1129,7 +1205,7 @@ static int fat32_vfs_truncate(struct vfs_node *node, uint64_t new_size)
             node->size = new_size;
             scache_flush(vol);
         }
-        spin_unlock(&vol->lock);
+        fat32_unlock(vol);
         return rc;
     }
 
@@ -1148,11 +1224,12 @@ static int fat32_vfs_replace(struct vfs_node *node, uint32_t attributes)
 
     if (!vol || vol->read_only || (node->type & VFS_DIRECTORY) || !node->name[0])
         return -1;
-    spin_lock(&vol->lock);
+    if (fat32_lock(vol) != 0)
+        return -1;
     /* A volume whose clean marker is staged takes no replace: the marker
      * would vouch for a chain the replace has not yet settled. */
     if (vol->sealed) {
-        spin_unlock(&vol->lock);
+        fat32_unlock(vol);
         return -1;
     }
     rc = fat32_replace_entry(vol, f, attributes, 0, &old_chain);
@@ -1160,7 +1237,7 @@ static int fat32_vfs_replace(struct vfs_node *node, uint32_t attributes)
         node->size = 0;
     if (rc == 0 && old_chain >= 2)
         vol->reclaims_pending++;   /* an unmount until the free settles leaves no clean marker */
-    spin_unlock(&vol->lock);
+    fat32_unlock(vol);
     if (rc != 0 || old_chain < 2)
         return rc;
     /* The old chain is unreachable from the entry now; it becomes free space
@@ -1168,15 +1245,19 @@ static int fat32_vfs_replace(struct vfs_node *node, uint32_t attributes)
      * write-back can leave the old entry naming freed clusters. A failed sync
      * keeps the chain allocated (lost space for repair), never a reused one. */
     if (fat32_device_sync(vol) != 0) {
-        spin_lock(&vol->lock);
-        vol->needs_repair = 1;
-        vol->reclaims_pending--;
-        spin_unlock(&vol->lock);
+        /* A relock refused (a panic began) leaves reclaims_pending raised: no
+         * clean marker, the safe side. */
+        if (fat32_lock(vol) == 0) {
+            vol->needs_repair = 1;
+            vol->reclaims_pending--;
+            fat32_unlock(vol);
+        }
         klog(LOG_WARN, "fat32", "replace: device sync failed, chain at cluster %u kept for repair",
              (uint64_t)old_chain);
         return 0;
     }
-    spin_lock(&vol->lock);
+    if (fat32_lock(vol) != 0)
+        return 0;   /* the chain stays allocated: lost space for repair, never reused */
     fat32_free_chain(vol, old_chain);
     if (scache_flush(vol) != 0) {
         vol->needs_repair = 1;
@@ -1184,7 +1265,7 @@ static int fat32_vfs_replace(struct vfs_node *node, uint32_t attributes)
              (uint64_t)old_chain);
     }
     vol->reclaims_pending--;
-    spin_unlock(&vol->lock);
+    fat32_unlock(vol);
     return 0;
 }
 
@@ -1196,9 +1277,10 @@ static int fat32_vfs_mkdir(struct vfs_node *parent, const char *name)
 
     if (!vol) return -1;
     if (vol->read_only) return -1;
-    spin_lock(&vol->lock);
+    if (fat32_lock(vol) != 0)
+        return -1;
     rc = fat32_create_dir_vol(vol, dir_cluster, name);
-    spin_unlock(&vol->lock);
+    fat32_unlock(vol);
     return rc;
 }
 
@@ -1210,9 +1292,10 @@ static int fat32_vfs_rmdir(struct vfs_node *parent, const char *name)
 
     if (!vol) return -1;
     if (vol->read_only) return -1;
-    spin_lock(&vol->lock);
+    if (fat32_lock(vol) != 0)
+        return -1;
     rc = fat32_rmdir(vol, dir_cluster, name);
-    spin_unlock(&vol->lock);
+    fat32_unlock(vol);
     return rc;
 }
 
@@ -1223,10 +1306,11 @@ static int fat32_vfs_set_attr(struct vfs_node *node, uint32_t attributes)
 
     if (!vol || !node->name[0]) return -1;
     if (vol->read_only) return -1;
-    spin_lock(&vol->lock);
+    if (fat32_lock(vol) != 0)
+        return -1;
     rc = fat32_set_attr(vol, parent_cluster_of_node(node), node->name,
                         (uint8_t)attributes);
-    spin_unlock(&vol->lock);
+    fat32_unlock(vol);
     return rc;
 }
 
@@ -1240,10 +1324,11 @@ static int fat32_vfs_set_times(struct vfs_node *node,
 
     if (!vol || !node->name[0]) return -1;
     if (vol->read_only) return -1;
-    spin_lock(&vol->lock);
+    if (fat32_lock(vol) != 0)
+        return -1;
     rc = fat32_set_times(vol, parent_cluster_of_node(node), node->name,
                          ctime_p, mtime_p, atime_p);
-    spin_unlock(&vol->lock);
+    fat32_unlock(vol);
     return rc;
 }
 
@@ -1253,9 +1338,10 @@ static int fat32_vfs_flush(struct vfs_node *node)
     int rc;
     if (!vol) return -1;
     if (vol->read_only) return -1;
-    spin_lock(&vol->lock);
+    if (fat32_lock(vol) != 0)
+        return -1;
     rc = fat32_flush_disk(vol);   /* FSInfo, then the cache; either failing fails */
-    spin_unlock(&vol->lock);
+    fat32_unlock(vol);
     if (fat32_device_sync(vol) != 0)
         rc = -1;
     return rc;
@@ -1266,10 +1352,10 @@ int fat32_device_sync(struct fat32_volume *vol)
 {
     int rc = 0;
 
-    /* Device-cache sync OUTSIDE the spinlock: driver flush paths can
-     * sleep (VirtIO waits on an event with interrupts enabled). The
-     * sectors were submitted via blkdev_write under vol->lock, so the
-     * sync covers them. Skip the (millisecond-class) device flush
+    /* Device-cache sync OUTSIDE the volume lock: sync_mutex is never taken
+     * under it, because a device flush callback may take the volume lock
+     * (lock order: sync_mutex, then vol->lock). The sectors were submitted
+     * via blkdev_write under vol->lock, so the sync covers them. Skip the (millisecond-class) device flush
      * when nothing reached blkdev_write since the last successful sync
      * -- NtFlushBuffersFile on an unchanged handle must not cost a
      * FLUSH CACHE EXT. The gate + sync pair runs under sync_mutex
@@ -1288,8 +1374,24 @@ int fat32_device_sync(struct fat32_volume *vol)
 
 /* ---- fat32_stat: file metadata lookup ---- */
 
+/* The walk reads directories through the sector cache: under the volume lock. */
+static int fat32_stat_held(struct fat32_volume *vol, const char *path,
+                           struct fat32_stat_info *info);
+
 int fat32_stat(struct fat32_volume *vol, const char *path,
                struct fat32_stat_info *info)
+{
+    int rc;
+
+    if (!vol || fat32_lock(vol) != 0)
+        return -1;
+    rc = fat32_stat_held(vol, path, info);
+    fat32_unlock(vol);
+    return rc;
+}
+
+static int fat32_stat_held(struct fat32_volume *vol, const char *path,
+                           struct fat32_stat_info *info)
 {
     uint32_t cluster;
     uint32_t bytes_per_cluster;
@@ -1525,7 +1627,7 @@ struct fat32_volume *fat32_init(const struct blkdev *dev)
      * copy, a write-protected disk) mounts read-only: every mutation is
      * refused before it touches the cache, so nothing is left dirty. */
     vol->read_only = blkdev_writable(dev) ? 0 : 1;
-    vol->lock = (spinlock_t)SPINLOCK_INIT;
+    mutex_init(&vol->lock, "fat32_volume");
     mutex_init(&vol->sync_mutex, "fat32_sync");
 
     /* Read the boot sector */
@@ -1661,7 +1763,8 @@ int fat32_get_free_bytes(struct fat32_volume *vol, uint64_t *out)
      * every writer of the volume changes. A scan's count is kept, and
      * allocation and release maintain it from then on, so the next query
      * reads it instead of scanning again. */
-    spin_lock(&vol->lock);
+    if (fat32_lock(vol) != 0)
+        return -1;
     free_cl = vol->fsinfo_free_count;
     if (free_cl == FSINFO_UNKNOWN) {
         free_cl = fat32_count_free_clusters(vol);
@@ -1672,7 +1775,7 @@ int fat32_get_free_bytes(struct fat32_volume *vol, uint64_t *out)
                 vol->fsinfo_dirty = 1;
         }
     }
-    spin_unlock(&vol->lock);
+    fat32_unlock(vol);
     if (free_cl == FSINFO_UNKNOWN)   /* the FAT could not be read: unknown, not full */
         return -1;
     *out = (uint64_t)free_cl * vol->bpb.sectors_per_cluster * 512;
@@ -1687,7 +1790,8 @@ int fat32_count_free_bytes(struct fat32_volume *vol, uint64_t *out)
         *out = 0;
     if (!vol || !out)
         return -1;
-    spin_lock(&vol->lock);
+    if (fat32_lock(vol) != 0)
+        return -1;
     /* A count already taken from the FAT (and kept by every allocation and
      * release since) is the count: only a hint read from FSInfo is counted. */
     if (vol->fsinfo_count_exact && vol->fsinfo_free_count != FSINFO_UNKNOWN) {
@@ -1701,7 +1805,7 @@ int fat32_count_free_bytes(struct fat32_volume *vol, uint64_t *out)
             vol->fsinfo_count_exact = 1;
         }
     }
-    spin_unlock(&vol->lock);
+    fat32_unlock(vol);
     if (free_cl == FSINFO_UNKNOWN)
         return -1;
     *out = (uint64_t)free_cl * vol->bpb.sectors_per_cluster * 512;
@@ -1737,10 +1841,11 @@ void fat32_mark_dirty(struct fat32_volume *vol)
 {
     if (!vol)
         return;
-    fat32_set_dirty_marker(vol);
-    spin_lock(&vol->lock);
+    if (fat32_lock(vol) != 0)
+        return;
+    fat32_set_dirty_marker(vol);   /* writes through sector_buf, shared by every operation */
     vol->sealed = 0;   /* marked in use again: replaces are admitted */
-    spin_unlock(&vol->lock);
+    fat32_unlock(vol);
 }
 
 void fat32_mark_clean(struct fat32_volume *vol)
@@ -1751,8 +1856,10 @@ void fat32_mark_clean(struct fat32_volume *vol)
      * the FAT, the directories and the FSInfo free count. They reach the
      * device first; a volume whose metadata did not land stays dirty, so the
      * next mount repairs it and counts its free space instead of trusting a
-     * count that may be stale. */
-    spin_lock(&vol->lock);
+     * count that may be stale. A caller refused the lock leaves the volume
+     * dirty, so the next mount checks it. */
+    if (fat32_lock(vol) != 0)
+        return;
     vol->sealed = 1;   /* no replace starts after this, until fat32_mark_dirty */
     if (fat32_fsinfo_flush(vol) != 0 || scache_flush(vol) != 0)
         klog(LOG_WARN, "fat32", "clean marker withheld: volume metadata did not reach the device");
@@ -1760,10 +1867,16 @@ void fat32_mark_clean(struct fat32_volume *vol)
         klog(LOG_WARN, "fat32", "clean marker withheld: this session left space or an entry for repair");
     else
         fat32_set_clean_marker(vol);
-    spin_unlock(&vol->lock);
+    fat32_unlock(vol);
 }
 
 int fat32_run_fsck(struct fat32_volume *vol, int fix)
 {
-    return vol ? fat32_fsck(vol, fix) : -1;
+    int rc;
+
+    if (!vol || fat32_lock(vol) != 0)
+        return -1;
+    rc = fat32_fsck(vol, fix);
+    fat32_unlock(vol);
+    return rc;
 }

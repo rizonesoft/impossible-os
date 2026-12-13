@@ -418,7 +418,7 @@ int fat32_find_free_dir_slots(struct fat32_volume *vol,
      * write-through path before the cached FAT link exists, so the flush that
      * publishes the link cannot overtake them and expose a recycled cluster's
      * old bytes as directory entries. (The device's own volatile cache is not
-     * ordered here: a sync can sleep and this runs under vol->lock.) */
+     * ordered here: the device sync is not taken under vol->lock.) */
     while (run_len < count) {
         uint32_t new_cluster = fat32_alloc_cluster(vol);
         uint32_t k;

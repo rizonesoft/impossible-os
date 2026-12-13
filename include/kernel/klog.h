@@ -506,6 +506,11 @@ uint32_t klog_get_dropped(const char *subsystem);
 void klog_resolve_dir(void);           /* Resolve log dir: X:\ or C:\ fallback */
 void klog_disk_init(void);             /* Allocate buffer, scan for log number */
 void klog_disk_flush(void);            /* Write ring to C: + buffer to X: (no-op in deferred mode) */
+/* 1 when a context may drain the ring to disk: the BSP (the only CPU that runs
+ * threads, and so the only one whose file-system locks have an owner), with
+ * interrupts on, IRQL at most APC and no panic. Anywhere else the records stay
+ * in the ring for the next eligible flush. Pure; exposed for tests. */
+int  klog_disk_flush_context_ok(uint32_t cpu, int irqs_on, uint32_t irql, int panicking);
 void klog_disk_flush_all(void);        /* Forced single flush -- clears deferred mode (boot end) */
 /* Optional progress callback: invoked periodically during a flush with
  * (entries_written, entries_total) so the boot splash can show "Writing boot

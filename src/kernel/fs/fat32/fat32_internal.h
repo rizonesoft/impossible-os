@@ -139,7 +139,11 @@ struct fat32_volume {
     char                label[12];  /* BPB BS_VolLab (11 chars + NUL, space-trimmed) */
     const struct blkdev *dev;
     int                 read_only;  /* device has no write path: mutations refused */
-    spinlock_t          lock;    /* protects writes, FAT mods, dir updates */
+    /* The volume lock: held across a whole operation (FAT, directories, the
+     * listing, the sector cache and the device I/O they need), with interrupts
+     * on. Taken only through fat32_lock(); sync_mutex is never taken under it. */
+    mutex_t             lock;
+    uint32_t            lock_reentries; /* fat32_lock() refusals to a caller already holding it */
     struct fat32_file   root_file;
     struct fat32_file   dir_files[FAT32_MAX_DIR_ENTRIES];
     uint32_t            dir_file_count;
@@ -177,8 +181,8 @@ struct fat32_volume {
      * durability ack). */
     volatile uint32_t   dirty_since_sync;
     /* Serializes the dirty-gate + blkdev_sync pair in fat32_vfs_flush.
-     * Sleepable on purpose: device flush can sleep, so this must NOT be
-     * a spinlock; never acquire while holding vol->lock. */
+     * Never acquired while holding vol->lock: a device flush callback may
+     * take the volume lock (sync_mutex, then vol->lock). */
     mutex_t             sync_mutex;
     /* Volume health */
     uint8_t             volume_dirty;   /* 1 if FAT[1] dirty bit was clear on mount */
@@ -417,6 +421,13 @@ int      fat32_replace_entry(struct fat32_volume *vol, struct fat32_file *f, uin
 /* The device-cache sync of everything that reached blkdev_write. Sleeps:
  * never with vol->lock held. 0, or -1 when the device refused. */
 int      fat32_device_sync(struct fat32_volume *vol);
+/* Take the volume lock: 0 once held, -1 with nothing touched when this caller
+ * cannot take it safely (a panic, a CPU other than the BSP, IRQL above APC, or
+ * the caller holding it already). A caller that cannot sleep tries once. */
+int      fat32_lock(struct fat32_volume *vol);
+void     fat32_unlock(struct fat32_volume *vol);
+/* 1 when the running thread holds the volume lock. */
+int      fat32_lock_held(struct fat32_volume *vol);
 #define FAT32_LINK_UNSURE (-2)   /* the entry's write failed: it may name the cluster */
 int      fat32_link_first_cluster(struct fat32_volume *vol, struct fat32_file *f, uint32_t cluster,
                                   uint32_t new_size);
