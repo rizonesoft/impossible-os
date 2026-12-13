@@ -1040,8 +1040,11 @@ def _load_ready_candidates(repo_root: Path, candidates_json: Path | None) -> lis
         sec = row.get("section")
         if not tf or not isinstance(sec, int):
             continue
+        on_disk = (repo_root / tf).is_file()
         text = _infer_section_text(repo_root, tf, sec)
-        needs = list(row["needs"]) if "needs" in row else _parse_section_needs(text)
+        # Derive Needs from the same first-occurrence section block as provenance so duplicate headings never mix.
+        needs = _parse_section_needs(text) if on_disk else (
+            list(row["needs"]) if "needs" in row else _parse_section_needs(text))
         out.append({
             "todo_file": tf,
             "section": sec,

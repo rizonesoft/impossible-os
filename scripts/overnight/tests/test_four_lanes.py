@@ -6475,15 +6475,21 @@ def test_lane_5_edge_cases_hardware_debt_fences_blocked_debt_cjson_and_unreadabl
                     "--section", "1", "--paths", "user/ready.c")
         assert json.loads(r.stdout)["status"] == "claimed"
         bus_cmd(primary, "release", "lane-2")
-        # Order B: follow-up first, ordinary second -> both pile and bus classify section 1 as debt.
+        # Order B: follow-up first, ordinary second (even when second declares bare-metal) -> both pile and bus
+        # classify section 1 as debt from the first occurrence, with the first occurrence's title.
         app_md.write_text(saved_app.replace(
             "## 1. Ready product\n\n> **Spawned-by:** root\n",
-            "## 1. First debt\n\n> **Spawned-by:** section 9\n\n- [ ] work `user/ready.c`\n\n## 1. Second ordinary\n\n> **Spawned-by:** root\n",
+            "## 1. First debt\n\n> **Spawned-by:** section 9\n\n- [ ] work `user/ready.c`\n\n"
+            "## 1. Second ordinary\n\n> **Spawned-by:** root\n**Needs:** bare-metal\n",
         ))
-        assert any(p == "todo/11-apps/TODO-02-app.md" and n == 1 for _, p, n, _ in pile_mod.pile(primary))
+        hits = [(p, n, t) for _, p, n, t in pile_mod.pile(primary) if p == "todo/11-apps/TODO-02-app.md" and n == 1]
+        assert hits == [("todo/11-apps/TODO-02-app.md", 1, "First debt")], hits
         r = bus_cmd(primary, "claim-section", "lane-2", "--todo", "todo/11-apps/TODO-02-app.md",
                     "--section", "1", "--paths", "user/ready.c", check=False)
         assert r.returncode != 0 and "lane-5" in (r.stdout + r.stderr)
+        r = bus_cmd(primary, "claim-next", "lane-5")
+        assert json.loads(r.stdout)["claim"]["section"] == 1
+        bus_cmd(primary, "release", "lane-5")
     finally:
         app_md.write_text(saved_app)
 

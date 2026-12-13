@@ -114,22 +114,27 @@ def pile(root: Path = ROOT) -> list[tuple[bool, str, int, str]]:
     tf = _todo_fence()
     tracked = tracked_refs(root)
     sections = tp.load_sections(root)
-    tp.read_bodies(sections, root)
-    blocks_by_file: dict[str, dict[int, str]] = {}
+    blocks_by_file: dict[str, dict[int, tuple[str, str]]] = {}
     out = []
     for ref, s in sections.items():
         path = str(s.path)
-        if s.box == "x" or ref in tracked or is_excluded_path(path) or s.needs:
+        if s.box == "x" or ref in tracked or is_excluded_path(path):
             continue
         if path not in blocks_by_file:
             raw = (root / path).read_text(encoding="utf-8")
-            by_num: dict[int, str] = {}
-            for n, _title, lines in tf.section_blocks(raw, unmasked=True):
-                by_num.setdefault(n, "\n".join(lines))   # first occurrence wins, matching lane_bus._section_index
+            by_num: dict[int, tuple[str, str]] = {}
+            for n, title, lines in tf.section_blocks(raw, unmasked=True):
+                # First occurrence supplies provenance, Needs and title together, matching lane_bus._section_index.
+                by_num.setdefault(n, (title, "\n".join(lines)))
             blocks_by_file[path] = by_num
-        body = blocks_by_file[path].get(s.n, "")
-        if body and FOLLOW_UP.search(body):
-            out.append((tp.buildable(s), path, s.n, s.title))
+        hit = blocks_by_file[path].get(s.n)
+        if not hit:
+            continue
+        title, body = hit
+        if parse_needs(body):
+            continue
+        if FOLLOW_UP.search(body):
+            out.append((tp.buildable(s), path, s.n, title))
     return sorted(out, key=lambda r: (not r[0], r[1], r[2]))
 
 
