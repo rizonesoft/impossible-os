@@ -1236,9 +1236,12 @@ def handle_post_invocation(payload: dict[str, Any], root: Path) -> dict[str, Any
     return _to_inject_steps(_dedupe(messages))
 
 
-def _git_lines(cwd: str, *args: str) -> list[str] | None:
+def _git_lines(cwd: str, *args: str, deadline: float | None = None) -> list[str] | None:
+    left = 10.0 if deadline is None else min(10.0, deadline - time.monotonic())
+    if left <= 0.5:
+        return None                                  # no budget left: the read fails, and a failed read holds nothing
     try:
-        r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=10)
+        r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=left)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return r.stdout.splitlines() if r.returncode == 0 else None
@@ -1262,7 +1265,7 @@ def _primary_lanes():
     return mod
 
 
-def _writer_hold_reason(cwd: str) -> str | None:
+def _writer_hold_reason(cwd: str, deadline: float | None = None) -> str | None:
     """Why an unattended writer may not stop yet, from the work it still holds (lanes section 47), or None.
 
     The run's guards hold only the session armed as the run; a worker lane and a standalone Codex writer were allowed
@@ -1289,12 +1292,12 @@ def _writer_hold_reason(cwd: str) -> str | None:
     if not writer:
         return None
     left = []
-    dirty = _git_lines(cwd, "status", "--porcelain")
+    dirty = _git_lines(cwd, "status", "--porcelain", deadline=deadline)
     if dirty:
         left.append(f"{len(dirty)} uncommitted change(s)")
-    ahead = _git_lines(cwd, "rev-list", "HEAD", "--not", "--remotes=origin")
-    if ahead:
-        left.append(f"{len(ahead)} commit(s) not on origin")
+    ahead = _git_lines(cwd, "rev-list", "--count", "HEAD", "--not", "--remotes=origin", deadline=deadline)
+    if ahead and ahead[0].strip().isdigit() and int(ahead[0]) > 0:
+        left.append(f"{int(ahead[0])} commit(s) not on origin")
     if left:
         return (f"[writer-stop] {writer} has work left: {', '.join(left)}. Finish and push it, then take the next "
                 "row. Stop only at plan exhaustion or the halt class.")
@@ -1308,7 +1311,9 @@ def _stop_reason(claude_payload: dict[str, Any], root: Path, cancelled: bool, ru
     `run_phase_guard.py stop` decide, all inside one budget, exactly as Claude Code's own Stop hooks do."""
     deadline = time.monotonic() + _STOP_BUDGET_S
     audit_rem = deadline - time.monotonic()
-    if audit_rem > 0.5:
+    # stop_audit.py reads a Claude Code transcript; a Codex transcript is another format, so Codex's hook skips it
+    # (Astra, performance pass, 2026-12-13: it rescanned the whole transcript at every Codex turn for nothing).
+    if not run_only and audit_rem > 0.5:
         _run_hook(root, "stop_audit.py", [], claude_payload, timeout=max(1, min(10, int(audit_rem))))
     if cancelled:
         return None
@@ -1321,7 +1326,7 @@ def _stop_reason(claude_payload: dict[str, Any], root: Path, cancelled: bool, ru
     if run_only and os.environ.get("IMPOSSIBLE_OS_REVIEWER") == "1":
         return None
     if run_only and os.environ.get("OVERNIGHT_SEQUENCER_RUN") != "1":
-        return _writer_hold_reason(str(claude_payload.get("cwd") or root))
+        return _writer_hold_reason(str(claude_payload.get("cwd") or root), deadline)
     for hook, args, timeout in (
         ("overnight_guard.py", ["stop"], 5),
         ("run_phase_guard.py", ["stop"], 10),
@@ -1334,7 +1339,7 @@ def _stop_reason(claude_payload: dict[str, Any], root: Path, cancelled: bool, ru
         reason = _block_reason(rc, out, err, blocking=True, hook_name=hook)
         if reason is not None:
             return reason
-    return _writer_hold_reason(str(claude_payload.get("cwd") or root))
+    return _writer_hold_reason(str(claude_payload.get("cwd") or root), deadline)
 
 
 def handle_stop(payload: dict[str, Any], root: Path) -> dict[str, Any]:

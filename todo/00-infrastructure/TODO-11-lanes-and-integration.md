@@ -2449,7 +2449,7 @@ On 2026-12-13 three Codex sessions stopped on their own and sat idle: Impossible
 
 - [x] `.codex/hooks.json` gives every Codex session in this repository the Stop hook the other engines have
   - It runs `scripts/agy-hook-bridge.py codex-stop`: Codex sends Claude's payload (`session_id`, `transcript_path`, `cwd`) and is held with `{"decision": "block"}`
-  - The same guards decide as for an agy lane (`stop_audit.py`, `overnight_guard.py stop`, `run_phase_guard.py stop`), through one function, so the engines cannot drift
+  - The same guards decide as for an agy lane (`overnight_guard.py stop`, `run_phase_guard.py stop`) through one function, inside one budget; `stop_audit.py` reads Claude transcripts, so Codex's hook skips it
 - [x] The shared stop decision holds an unattended writer by the work it still holds, since the run's guards hold only the armed run
   - A lane writer (`IMPOSSIBLE_OS_LANE`, not main) is held while it holds a claimed or assigned section, never while a stop of its lane is pending or recorded
   - A standalone Codex writer (`IMPOSSIBLE_OS_CODEX_WRITER`, set by its launcher) is held while its checkout has uncommitted work or commits origin lacks

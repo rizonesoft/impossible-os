@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/agy-hook-bridge.py\" codex-stop",
+            "command": "python3 scripts/agy-hook-bridge.py codex-stop",
             "timeout": 60
           }
         ]
