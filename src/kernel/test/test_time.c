@@ -684,6 +684,33 @@ static int restored_pair(FILETIME expected, FILETIME coarse, FILETIME precise)
            (expected > precise ? expected - precise : precise - expected) <= skew;
 }
 
+/* Drive the real setter and BSP publication in both directions. The caller
+ * restores the boot anchor even when a tick or a comparison fails. */
+static int published_anchor(FILETIME anchor, uint64_t start)
+{
+    int fresh = wait_clock_tick();
+    FILETIME coarse = KeQuerySystemTimeCoarse();
+    FILETIME precise = KeQuerySystemTime();
+    FILETIME expected = anchor + (KeQueryInterruptTime() - start);
+    time_t civil = time_now();
+    return fresh && restored_pair(expected, coarse, precise) &&
+           civil >= (time_t)filetime_to_unix_seconds(precise) &&
+           civil <= (time_t)filetime_to_unix_seconds(KeQuerySystemTime());
+}
+
+static int exercise_restore(FILETIME anchor, FILETIME pivot)
+{
+    uint64_t start = KeQueryInterruptTime();
+    KeSetSystemTime(anchor);
+    int initial = published_anchor(anchor, start);
+    uint64_t step = KeQueryInterruptTime();
+    time_set(2147483648L);
+    int temporary = published_anchor(pivot, step);
+    KeSetSystemTime(anchor + (KeQueryInterruptTime() - start));
+    int restored = published_anchor(anchor, start);
+    return initial && temporary && restored;
+}
+
 static void zone_other_handles(void *arg)
 {
     int *ok = arg;
@@ -703,6 +730,8 @@ static void zone_other_handles(void *arg)
 static void test_zone_handles(void)
 {
     extern unsigned reg_test_interruptible_claims(void);
+    extern unsigned reg_test_unguarded_releases(void);
+    unsigned releases = reg_test_unguarded_releases();
     struct tz_info saved;
     timezone_get(&saved);
     unsigned count = reg_test_interruptible_claims();
@@ -720,6 +749,7 @@ static void test_zone_handles(void)
     time_set_timezone((int16_t)saved.bias_minutes);
     timezone_set(&saved);
     TEST_ASSERT(intact && applied, "unrelated opens preserve access and signed timezone writes");
+    TEST_ASSERT_EQ(reg_test_unguarded_releases(), releases, "released slots stay locked until reuse");
     TEST_ASSERT_EQ(reg_test_interruptible_claims(), count, "claiming a registry handle excludes preemption");
 }
 
@@ -778,14 +808,14 @@ static void test_civil_clock(void)
     time_set(-1);
     time_set(9223372036854775807L);
     time_t after = time_now();
+    FILETIME pivot = filetime_from_unix_seconds(2147483648ULL);
+    FILETIME second = FILETIME_TICKS_PER_SECOND;
+    int backward = 0, forward = 0;
     if (settable) {
+        backward = exercise_restore(pivot - 60 * second, pivot);
+        forward = exercise_restore(pivot + 60 * second, pivot);
         KeSetSystemTime(before + (KeQueryInterruptTime() - elapsed));
-        /* Always wait, even if the restored time is later than 2038. */
-        int fresh = wait_clock_tick();
-        FILETIME coarse = KeQuerySystemTimeCoarse();
-        FILETIME precise = KeQuerySystemTime();
-        FILETIME expected = before + (KeQueryInterruptTime() - elapsed);
-        refreshed = fresh && restored_pair(expected, coarse, precise);
+        refreshed = published_anchor(before, elapsed);
     }
     time_set_timezone((int16_t)saved.bias_minutes);
     timezone_set(&saved);
@@ -795,8 +825,8 @@ static void test_civil_clock(void)
                     "unsourced civil reads keep the source flag clear");
         return;
     }
-    FILETIME pivot = filetime_from_unix_seconds(2147483648ULL);
-    FILETIME second = FILETIME_TICKS_PER_SECOND;
+    TEST_ASSERT(backward, "live restore before 2038 pivot reaches both clocks");
+    TEST_ASSERT(forward, "live restore after 2038 pivot reaches both clocks");
     TEST_ASSERT(!restored_pair(pivot - 60 * second, pivot, pivot) &&
                 !restored_pair(pivot + 60 * second, pivot, pivot),
                 "stale 2038 readings fail on both sides of the temporary setting");

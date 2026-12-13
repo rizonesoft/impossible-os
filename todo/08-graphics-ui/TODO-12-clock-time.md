@@ -103,6 +103,13 @@ The registry serializes handle reservation and release across unrelated opens. E
   - P3, plan pass at `9044ff6d2`, `src/kernel/time.c:114-124`
   - Recommendation: Record the registry synchronization dependency in the plan and verify concurrent unrelated registry opens and timezone updates against the rebased implementation before enabling live settings callers. Restore synchronization at the registry layer.
 
+- [x] [plan-delivery] Restoration from both sides of 2038 remains untested
+  - P3, completion pass at `b11b68e5e`, `src/kernel/test/test_time.c:798-803`
+  - Recommendation: On a sourced clock, exercise actual restoration to controlled anchors before and after the 2038 pivot, verify both precise and coarse readings after publication, and restore the original anchor plus elapsed interrupt time.
+- [x] [record] Verification still requires an absolute CMOS comparison
+  - P3, completion pass at `b11b68e5e`, `todo/08-graphics-ui/TODO-12-clock-time.md:217`
+  - Recommendation: Compare time_now() with the kernel FILETIME conversion and verify elapsed seconds against interrupt time. Leave raw CMOS basis verification to D02 T08 section 20.
+
 ## 2. Time Formatting
 
 `time_format(dt, buf, size, fmt)` with strftime-style specifiers: `%H` (00–23), `%I` (01–12), `%M`, `%S`, `%p` (AM/PM), `%Y`, `%m`, `%d`, `%A` (full weekday), `%a` (abbr), `%B` (full month), `%b` (abbr). Registry `HKLM\SYSTEM\DateTime\Use24Hour` + `DateFormat` ("MM/DD/YYYY" etc.).
@@ -214,7 +221,7 @@ Embedded minimal timezone table: UTC, UTC±1 through ±14, plus named entries (U
 
 - [ ] `bash scripts/build.sh clean` → `tail -1 build/build.log` → `=== BUILD OK ===`
 - [ ] Serial log shows the boot UTC timestamp from `wall_clock_init()` or the explicit no-source warning
-- [ ] `time_now()` at boot ≈ CMOS RTC value; after 10 s, `time_now()` advanced by 10 on the wall clock
+- [ ] On a sourced clock, bracket `time_now()` with kernel FILETIME readings converted to Unix seconds. Compare elapsed time with interrupt time, allowing for whole-second rounding. D02 T08 §20 owns the RTC basis.
 - [ ] `time_format(&dt, buf, sizeof(buf), "%A, %B %d %Y %I:%M %p")` → e.g. `"Thursday, March 26 2026 10:30 AM"`
 - [ ] `time_set_timezone(-300)` (US Eastern UTC-5) → `time_now_local()` = `time_now() - 18000`
 - [ ] Taskbar clock shows `HH:MM`; updates every second; click → the shared 360 px flyout opens above the taskbar with notifications and the calendar; today is an accent circle; the chevrons navigate months

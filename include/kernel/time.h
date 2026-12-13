@@ -30,7 +30,6 @@ void time_set_timezone(int16_t offset_min);
 #ifdef KERNEL_TESTS
 int time_test_loaded(void);
 void time_test_watch_zone_log(void);
-void time_test_note_zone_log(void);
 int time_test_zone_logged_unlocked(void);
 void time_test_reload_zone(void);
 long time_test_readonly_zone(int16_t offset);

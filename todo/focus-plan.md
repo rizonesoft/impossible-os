@@ -180,7 +180,7 @@ The Start menu, taskbar, desktop icons and File Explorer of the [interactive moc
 | [ ]  | `D08 T11 §3`  | Start Menu Search                          | none  |     6 |
 | [ ]  | `D08 T11 §8`  | Search Filters, Result Actions and Options | none  |     5 |
 | [ ]  | `D08 T11 §4`  | System Tray Icons                          | none  |    10 |
-| [/]  | `D08 T12 §1`  | Kernel Time API                            | none  |    19 |
+| [/]  | `D08 T12 §1`  | Kernel Time API                            | none  |    21 |
 | [ ]  | `D08 T12 §2`  | Time Formatting                            | none  |     6 |
 | [ ]  | `D08 T12 §5`  | Timezone Database                          | none  |     8 |
 | [ ]  | `D08 T12 §3`  | Taskbar Clock                              | none  |     9 |
@@ -210,4 +210,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                      | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                        | none  |    13 |
 
-<!-- track: end sha256=39ca6689ad6f6093805d1f164c5e7094441fec09eed1da5357fec8e0cedece25 -->
+<!-- track: end sha256=782b58b95b262404c31ac4d790635aa6fc70592d77608aa4b9c86e4b42bf957a -->

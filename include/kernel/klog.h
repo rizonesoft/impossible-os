@@ -306,6 +306,15 @@ int klog_has_override(const char *subsystem);
  * XREF: 00-infrastructure/TODO-03-kernel-test-harness.md section 11 */
 int klog_probe_tag_is(const char *tag, const char *name);
 
+/* One test at a time. The probe and its strings must have static lifetime.
+ * The observer runs in the caller's context and must never log. */
+struct klog_info_probe {
+    const char *tag;
+    const char *format;
+    void (*observe)(void);
+};
+void klog_test_probe_info(const struct klog_info_probe *probe);
+
 /* ---- Test-phase error watch (the kernel unit-test runner's [FAIL] audit) ----
  *
  * While a watch is open, every LOG_ERROR record whose tag is not a test tag

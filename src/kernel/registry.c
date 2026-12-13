@@ -716,18 +716,32 @@ const char *reg_key_get_link_target(const reg_key_t *key)
 static reg_handle_t reg_handle_pool[REG_HANDLE_POOL_SIZE];
 static uint8_t      reg_handle_used[REG_HANDLE_POOL_SIZE];
 
+/* Reserve a slot and initialize both fields before releasing the pool.
+ * Tree traversal and KCB updates stay outside this short lock. */
+static spinlock_t handle_lock = SPINLOCK_INIT;
+
 #ifdef KERNEL_TESTS
+static unsigned unguarded_releases;
+
+unsigned reg_test_unguarded_releases(void)
+{
+    return __atomic_load_n(&unguarded_releases, __ATOMIC_RELAXED);
+}
+
 static unsigned interruptible_claims;
 
 unsigned reg_test_interruptible_claims(void)
 {
     return __atomic_load_n(&interruptible_claims, __ATOMIC_RELAXED);
 }
+static void observe_handle_transition(unsigned *unguarded)
+{
+    uint64_t saved_flags = local_irq_save();
+    local_irq_restore(saved_flags);
+    if ((saved_flags & 0x200u) || !spin_is_locked(&handle_lock))
+        __atomic_fetch_add(unguarded, 1, __ATOMIC_RELAXED);
+}
 #endif
-
-/* Reserve a slot and initialize both fields before releasing the pool.
- * Tree traversal and KCB updates stay outside this short lock. */
-static spinlock_t handle_lock = SPINLOCK_INIT;
 
 static HKEY reg_alloc_handle(reg_key_t *key, uint32_t access)
 {
@@ -738,10 +752,7 @@ static HKEY reg_alloc_handle(reg_key_t *key, uint32_t access)
         if (!reg_handle_used[i]) {
 #ifdef KERNEL_TESTS
             /* Observe the preemption window after choosing a free slot. */
-            uint64_t saved_flags = local_irq_save();
-            local_irq_restore(saved_flags);
-            if (saved_flags & 0x200u)
-                __atomic_fetch_add(&interruptible_claims, 1, __ATOMIC_RELAXED);
+            observe_handle_transition(&interruptible_claims);
 #endif
             reg_handle_pool[i].key = key;
             reg_handle_pool[i].access = access;
@@ -1582,6 +1593,10 @@ long RegCloseKey(HKEY hKey)
             reg_handle_pool[i].key = (reg_key_t *)0;
             reg_handle_pool[i].access = 0;
             reg_handle_used[i] = 0;
+#ifdef KERNEL_TESTS
+            /* At the exact point a competing reservation can reuse this slot. */
+            observe_handle_transition(&unguarded_releases);
+#endif
             break;
         }
     }

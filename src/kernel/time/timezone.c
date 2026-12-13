@@ -14,9 +14,6 @@
 
 #include "kernel/time/timezone.h"
 #include "kernel/klog.h"
-#ifdef KERNEL_TESTS
-#include "kernel/time.h"
-#endif
 
 /* Plausible bounds (minutes). Real zones are within +/-14h; allow +/-24h for
  * slack. DST adjustment is at most a couple hours. Clamping keeps the packed
@@ -83,9 +80,6 @@ void timezone_report(const struct tz_info *tz, struct tz_info applied)
     if (!tz) return;
     int32_t bias = applied.bias_minutes;
     int32_t dst = applied.dst_bias_minutes;
-#ifdef KERNEL_TESTS
-    time_test_note_zone_log();
-#endif
     if (bias != tz->bias_minutes || dst != tz->dst_bias_minutes)
         klog(LOG_WARN, "time",
              "Timezone set: bias/DST clamped to range (bias=%d dst=%d min, %s)",

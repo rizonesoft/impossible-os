@@ -58,18 +58,24 @@ void time_init(void)
 #ifdef KERNEL_TESTS
 int time_test_loaded(void) { return boot_zone_loaded; }
 
+static void note_zone_log(void);
+
 /* Watch the reporting thread, including nested timezone_set diagnostics.
  * The mutex guard protects owner identity and this test observation. */
 void time_test_watch_zone_log(void)
 {
     uint64_t flags;
     spin_lock_irqsave(&zone_writer.guard, &flags);
+    static const struct klog_info_probe probe = {
+        "time", "Timezone set: bias=%d min, DST=%d min (%s)", note_zone_log
+    };
+    klog_test_probe_info(&probe);
     watched_writer = thread_current();
     reports = locked_reports = 0;
     spin_unlock_irqrestore(&zone_writer.guard, flags);
 }
 
-void time_test_note_zone_log(void)
+static void note_zone_log(void)
 {
     uint64_t flags;
     spin_lock_irqsave(&zone_writer.guard, &flags);
@@ -89,6 +95,7 @@ int time_test_zone_logged_unlocked(void)
     spin_lock_irqsave(&zone_writer.guard, &flags);
     int ok = reports == 1 && !locked_reports;
     watched_writer = NULL;
+    klog_test_probe_info(NULL);
     spin_unlock_irqrestore(&zone_writer.guard, flags);
     return ok;
 }

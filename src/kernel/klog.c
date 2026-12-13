@@ -1363,6 +1363,15 @@ void klog_crash_write_to_disk(void)
 
 /* ---- Per-subsystem verbosity ---- */
 
+#ifdef KERNEL_TESTS
+static const struct klog_info_probe *info_probe;
+
+void klog_test_probe_info(const struct klog_info_probe *probe)
+{
+    __atomic_store_n(&info_probe, probe, __ATOMIC_RELEASE);
+}
+#endif
+
 static int str_eq(const char *a, const char *b)
 {
     while (*a && *a == *b) { a++; b++; }
@@ -1887,6 +1896,10 @@ static void klog_emit(log_level_t level, const char *subsystem, int bypass_rate,
     int rate_dropped = 0;
     int first_drop = 0;
 #ifdef KERNEL_TESTS
+    const struct klog_info_probe *probe = __atomic_load_n(&info_probe, __ATOMIC_ACQUIRE);
+    if (probe && level == LOG_INFO && subsystem && fmt &&
+        str_eq(subsystem, probe->tag) && str_eq(fmt, probe->format))
+        probe->observe();
     int prefilled = 0;   /* `snapshot` already holds this record (the watch formatted it) */
     int swallowed = 0;   /* it matched an expectation: keep it off the sinks */
 #endif
