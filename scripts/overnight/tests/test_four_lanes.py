@@ -6479,6 +6479,7 @@ def test_lane_5_edge_cases_hardware_debt_fences_blocked_debt_cjson_and_unreadabl
 
     # 4b. Duplicate visible headings: pile.py and lane_bus.py both use first-occurrence semantics in both orders.
     saved_app = app_md.read_text()
+    saved_head_4b = git(primary, "rev-parse", "HEAD").stdout.strip()
     try:
         # Order A: ordinary first, follow-up second -> neither pile nor bus classifies section 1 as debt.
         app_md.write_text(saved_app + "\n## 1. Duplicate follow-up\n\n> **Spawned-by:** section 9\n\n- [ ] work `user/ready.c`\n")
@@ -6494,6 +6495,8 @@ def test_lane_5_edge_cases_hardware_debt_fences_blocked_debt_cjson_and_unreadabl
             "## 1. First debt\n\n> **Spawned-by:** section 9\n\n- [ ] work `user/ready.c`\n\n"
             "## 1. Second ordinary\n\n> **Spawned-by:** root\n**Needs:** bare-metal\n",
         ))
+        git(primary, "add", "todo/11-apps/TODO-02-app.md")
+        git(primary, "commit", "-qm", "duplicate heading order B")
         hits = [(p, n, t) for _, p, n, t in pile_mod.pile(primary) if p == "todo/11-apps/TODO-02-app.md" and n == 1]
         assert hits == [("todo/11-apps/TODO-02-app.md", 1, "First debt")], hits
         r = bus_cmd(primary, "claim-section", "lane-2", "--todo", "todo/11-apps/TODO-02-app.md",
@@ -6504,12 +6507,16 @@ def test_lane_5_edge_cases_hardware_debt_fences_blocked_debt_cjson_and_unreadabl
         assert claim_b["section"] == 1 and claim_b["title"] == "First debt", claim_b
         bus_cmd(primary, "release", "lane-5")
     finally:
+        git(primary, "reset", "--hard", saved_head_4b)
+        git(helper_repo["tmp"] / "impossible-os-lane-5", "reset", "--hard", saved_head_4b)
         app_md.write_text(saved_app)
 
     # 4c. Newly filed buildable debt present in TODO but NOT yet synced into implementation-plan.md still wins
-    #     across claim-next, claim-section, and assign (refuses ordinary product work while unsynced debt waits).
+    #     across claim-next, claim-section, and assign, and is NOT published until main commits it (worker checkout
+    #     must actually hold the section). Also verify assign reaps a dead unarmed worker's stale debt claim first.
     (primary / "user" / "unsynced.c").write_text("int unsynced(void) { return 0; }\n")
     saved_app_unsynced = app_md.read_text()
+    saved_head = git(primary, "rev-parse", "HEAD").stdout.strip()
     try:
         app_md.write_text(
             saved_app_unsynced.replace(
@@ -6517,19 +6524,51 @@ def test_lane_5_edge_cases_hardware_debt_fences_blocked_debt_cjson_and_unreadabl
                 "| 6. Done row | [x] | none |\n| 7. Unsynced debt | [ ] | none |\n",
             ) + "\n## 7. Unsynced debt\n\n> **Spawned-by:** section 1 (review)\n\n- [ ] work `user/unsynced.c`\n"
         )
+        # Before main commits section 7: ordinary work is refused (debt waits), AND claiming section 7 itself waits/refuses
+        # because the worker checkout does not yet contain section 7.
+        r = bus_cmd(primary, "claim-next", "lane-5", check=False)
+        assert r.returncode == 3 and "waiting-for-orchestrator" in r.stdout, (r.returncode, r.stdout, r.stderr)
         for verb in ("claim-section", "assign"):
+            r = bus_cmd(primary, verb, "lane-5", "--todo", "todo/11-apps/TODO-02-app.md",
+                        "--section", "7", "--paths", "user/unsynced.c", check=False)
+            assert r.returncode != 0 and "does not yet hold" in (r.stdout + r.stderr), (verb, r.stdout, r.stderr)
             r = bus_cmd(primary, verb, "lane-5", "--todo", "todo/11-apps/TODO-02-app.md",
                         "--section", "1", "--paths", "user/ready.c", check=False)
             assert r.returncode != 0 and "review-debt pile first" in (r.stdout + r.stderr), (verb, r.stdout, r.stderr)
+
+        # Once main commits section 7 (still unsynced in implementation-plan.md), all three routes admit section 7
+        # and the worker checkout holds it.
+        git(primary, "add", "todo/11-apps/TODO-02-app.md", "user/unsynced.c")
+        git(primary, "commit", "-qm", "commit unsynced debt")
         r = bus_cmd(primary, "claim-next", "lane-5")
         assert json.loads(r.stdout)["claim"]["section"] == 7
+        assert "## 7. Unsynced debt" in (helper_repo["tmp"] / "impossible-os-lane-5" / "todo/11-apps/TODO-02-app.md").read_text()
         bus_cmd(primary, "release", "lane-5")
         for verb in ("claim-section", "assign"):
             r = bus_cmd(primary, verb, "lane-5", "--todo", "todo/11-apps/TODO-02-app.md",
                         "--section", "7", "--paths", "user/unsynced.c")
             assert json.loads(r.stdout)["claim"]["section"] == 7
             bus_cmd(primary, "release", "lane-5")
+
+        # Dead unarmed worker holding section 7's debt claim: assign reaps the stale claim before evaluating
+        # debt priority and refuses assigning ordinary section 1 while section 7 is reclaimed and waiting.
+        claims_file = helper_repo["state"] / "impossible-os" / "lanes" / "bus" / "claims.json"
+        cdata = json.loads(claims_file.read_text())
+        cdata["claims"][f"todo/11-apps/TODO-02-app.md {SEC_SIGN}7"] = {
+            "claim_id": "deaddebt01", "owner": "lane-1", "todo_file": "todo/11-apps/TODO-02-app.md",
+            "section": 7, "title": "Unsynced debt", "branch": "lane/lane-1",
+            "base_sha": git(primary, "rev-parse", "HEAD").stdout.strip(),
+            "head_sha": git(primary, "rev-parse", "HEAD").stdout.strip(),
+            "leased_paths": ["todo/11-apps/TODO-02-app.md", "user/unsynced.c"],
+            "state": "claimed", "handoff_id": None, "claimed_at": 1.0, "updated_at": 1.0, "notes": "",
+        }
+        claims_file.write_text(json.dumps(cdata))
+        r = bus_cmd(primary, "assign", "lane-5", "--todo", "todo/11-apps/TODO-02-app.md",
+                    "--section", "1", "--paths", "user/ready.c", check=False)
+        assert r.returncode != 0 and "review-debt pile first" in (r.stdout + r.stderr), (r.stdout, r.stderr)
     finally:
+        git(primary, "reset", "--hard", saved_head)
+        git(helper_repo["tmp"] / "impossible-os-lane-5", "reset", "--hard", saved_head)
         app_md.write_text(saved_app_unsynced)
 
     # 5. Unreadable track plan (FIFO): lane 5 fails closed across all routes instead of treating tracked rows as debt.
