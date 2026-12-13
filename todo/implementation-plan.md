@@ -2360,7 +2360,7 @@ GDI, the compositor, fonts, text and the controls sit on the desktop foundation 
 | [ ]  | `D08 T13 §5`  | F8 Boot Menu                                                            | none     |    11 |
 | [x]  | `D08 T13 §6`  | [MOVED] Crash Loop Protection                                           | none     |     1 |
 | [x]  | `D08 T13 §7`  | [MOVED] BSOD Auto-Restart Validation                                    | none     |     1 |
-| [/]  | `D08 T14 §1`  | Win32 Shell Icon Index Map                                              | none     |     7 |
+| [/]  | `D08 T14 §1`  | Win32 Shell Icon Index Map                                              | none     |     8 |
 | [ ]  | `D08 T14 §2`  | GDI Device Context Stubs                                                | none     |    13 |
 | [ ]  | `D08 T14 §3`  | GDI Drawing Functions                                                   | none     |    13 |
 | [ ]  | `D08 T14 §4`  | GDI Text Functions                                                      | none     |     7 |
