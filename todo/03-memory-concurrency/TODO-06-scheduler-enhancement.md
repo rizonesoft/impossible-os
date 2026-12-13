@@ -188,6 +188,34 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
   - P3, completion pass at `591579071`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:490-506`
   - Recommendation: Reconcile section 1 and section 17 against the candidate, preserve historical review references, distinguish implemented repairs from missing regressions and runtime verification, and recalculate the implementation-order counts.
 
+- [ ] Retirement releases the last mutex reference before finishing mutex cleanup
+  - P1, reconciliation pass at `0ca42a438`, `src/kernel/sched/sched.c:792-817`
+  - Recommendation: Complete mutex detachment and PI recomputation while the wait pins still own the objects. Release pins last. Cover last-handle closure followed by individual and whole-process retirement.
+- [ ] Termination between mutex handoff and dispatch leaves a permanently locked mutex
+  - P1, reconciliation pass at `0ca42a438`, `src/kernel/sched/mutex.c:386-417`
+  - Recommendation: Track pending ownership transfers until acknowledged by the waiter. Serialize retirement with handoff and transfer or abandon any unacknowledged grant under the mutex guard. Test termination immediately after unlock and before waiter dispatch.
+- [ ] Infinite process waits suspend the signaler's entire process
+  - P1, reconciliation pass at `0ca42a438`, `src/kernel/nt/nt_sync.c:901-914`
+  - Recommendation: Use the process exit event for infinite as well as finite NT waits, blocking only the calling thread. Keep child reaping separate from process-handle wait completion. Test sibling-driven child termination and a live non-child handle.
+- [ ] WaitAll can certify a post-deadline signal as pre-ready
+  - P2, reconciliation pass at `0ca42a438`, `src/kernel/nt/nt_sync.c:1140-1159`
+  - Recommendation: Capture readiness, generation and deadline eligibility together under each object's lock. Never create pre-deadline evidence from an earlier loop-wide timestamp. Force expiration during the readiness scan and assert that late signals remain available.
+- [ ] One timely semaphore permit can authorize multiple expired waiters
+  - P2, reconciliation pass at `0ca42a438`, `src/kernel/sched/semaphore.c:400-424`
+  - Recommendation: Account for the number of timely permits and intervening consumption, or reserve permits for eligible waiters under the semaphore lock. Cover two delayed subscribers, releases straddling expiry, and competing single-object consumers.
+- [ ] Process construction still publishes a PID before the last fallible operation
+  - P2, reconciliation pass at `0ca42a438`, `src/kernel/nt/nt_process.c:178-205`
+  - Recommendation: Keep the child private through unveil inheritance and all other fallible initialization. Commit PID visibility, namespace registration and handle binding together. Exercise interleaved creation and injected inheritance failure, checking capacity and process identity afterward.
+- [ ] Create and open return different object identities for the same process
+  - P2, reconciliation pass at `0ca42a438`, `src/kernel/nt/nt_process.c:215-221`
+  - Recommendation: Pass the preallocated process object through task construction and namespace registration so create and open resolve to one canonical object. Add a duplicate-process WaitAll regression using both handles.
+- [ ] WaitAny loses readiness that predates subscription
+  - P2, reconciliation pass at `0ca42a438`, `src/kernel/nt/nt_sync.c:1087-1126`
+  - Recommendation: Record existing readiness during locked subscription attachment, or perform an atomic initial acquisition before blocking. Test an initially signaled event with dispatch delayed beyond the deadline and no subsequent signal.
+- [ ] Section 17 and the implementation-order count still overstate completion
+  - P3, reconciliation pass at `0ca42a438`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:504-534`
+  - Recommendation: Reconcile each historical finding against the actual implementation, distinguish missing regressions from pending runtime verification, correct the explicit versus close-triggered job paths, and derive the implementation-order count from the resulting statuses.
+
 ## 2. Dynamic Priority Aging
 
 Guarantee every thread eventually runs by boosting the effective priority of READY threads that have been waiting too long -- an exponential moving average (`sleep_avg`) raises the effective priority toward 0 while the thread starves, and resets when it runs.
