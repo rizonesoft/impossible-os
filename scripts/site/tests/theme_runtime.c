@@ -131,7 +131,7 @@ static void check_accents(void)
     }
 }
 
-static void check_sources(unsigned switches)
+static void check_sources(unsigned switches, unsigned invalid)
 {
     const theme_t *t = theme_get();
     unsigned app = switches & 1, system = (switches >> 1) & 1;
@@ -153,6 +153,7 @@ static void check_sources(unsigned switches)
                                 light ? THEME_LIGHT_ACCENT : THEME_DARK_ACCENT;
             for (unsigned failure = 0; failure < 4; ++failure) {
                 /* Seed a light custom theme so stale state cannot pass as fallback. */
+                for (unsigned i = 0; i < 7; ++i) values[i].bytes = sizeof(uint32_t);
                 values[0].value = 1;
                 values[2].value = 0;
                 available = 7;
@@ -160,12 +161,16 @@ static void check_sources(unsigned switches)
                 for (unsigned i = 0; i < 7; ++i) values[i].type = REG_DWORD;
                 initialize();
                 CHECK(t->mode && !t->transparency && t->colors.accent == 0xff60cdfa);
-                for (unsigned i = 0; i < 7; ++i)
-                    values[i].type = (valid & (1u << i)) ? REG_DWORD : REG_SZ;
                 values[0].value = app;
                 values[1].value = system;
                 values[2].value = transparency;
                 values[5].value = old_mode;
+                for (unsigned i = 0; i < 7; ++i) {
+                    if (valid & (1u << i)) continue;
+                    if (invalid == 0) values[i].type = REG_SZ;
+                    else if (invalid == 1 || (i >= 3 && i != 5)) values[i].bytes = 2;
+                    else values[i].value = invalid;
+                }
                 available = sources;
                 exhausted = failure ? 1u << (failure - 1) : 0;
                 initialize();
@@ -213,8 +218,13 @@ int main(void)
     CHECK(t->colors.accent_pressed == THEME_DARK_ACCENT_PRESSED);
     missing = ERROR_FILE_NOT_FOUND;
 
-    for (unsigned switches = 0; switches < 16; ++switches)
-        check_sources(switches);
+    /* Reject wrong types, short DWORDs and out-of-range switches at every priority. */
+    for (unsigned switches = 0; switches < 16; ++switches) {
+        check_sources(switches, 0);
+        check_sources(switches, 1);
+        check_sources(switches, 2);
+        check_sources(switches, ~0u);
+    }
     values[1].value = 0;
     values[2].value = 0;
     exhausted = 0;
