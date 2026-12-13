@@ -1179,12 +1179,46 @@ Section 19 (Integration checks follow the paths a batch touches) reached its rev
 > **Spawned-by:** section 20 (split)
 > **User impact:** a red batch of six costs about three extra verify rounds to isolate, and the integrator has to be started by hand.
 
-- [ ] A red batch first asks the judge (Opus 5.5, medium) which handoff broke it and confirms that one with a single verify run; halving is the fallback
+- [x] A red batch first asks the judge (Opus 5.5, medium) which handoff broke it and confirms that one with a single verify run; halving is the fallback
   - A new mechanics use with its replay, asking for `claude-opus-5-5`; the judge always runs at medium effort. Past the judge's daily cap ([TODO-12 §8](TODO-12-smart-mechanics.md#8-each-judge-use-names-its-key-and-its-providers)) both judge uses keep their plain behaviour.
-- [ ] Starting any lane starts the integrator (one instance, beside a live runner): in shadow until its shadow record passes, live after that with no operator step; stopping the lanes stops it, and the watcher reads its log
-- [ ] Commit: `"overnight: the integrator names a red batch's culprit and starts with the lanes"`
+  - Implemented in `scripts/overnight/integrate.py` (`Cycle._ask_culprit`, `Cycle._first_failing` with `solo_green` reuse) and `scripts/overnight/replay/mechanics/replay.py` (`replay_culprit`, 4 labelled cases). Live provider activation in `.conclave/mechanics.json` remains report-only until an authorized host with the `integrator` key runs `python3 scripts/overnight/replay/mechanics/replay.py culprit --record --provider anthropic/claude-opus-5-5`.
+- [x] Starting any lane starts the integrator (one instance, beside a live runner): in shadow until its shadow record passes, live after that with no operator step; stopping the lanes stops it, and the watcher reads its log
+  - Implemented in `scripts/overnight/integrate.py` (`step`, `serve`, `_land_locked`), `scripts/lanes.py` (`_ensure_integrator`, `_stop_integrator`, atomic `integrator_gen` in the stop journal, `serve.stopping`), and `scripts/watcher/record.py` + `scripts/watcher/check.sh` (`integrator_log_tail`, `integrator_summary`, `integrator_alerts`).
+- [x] Commit: `"overnight: the integrator names a red batch's culprit and starts with the lanes"` (`b57c6676d`)
 
 **Test checkpoint:** with a fixture judge naming the failing handoff, a red batch of three is isolated in one verify run; a fixture lane start with a live runner starts one integrator in shadow, and a second start does not start another.
+
+- [x] The daemon lock does not exclude existing integrator commands
+  - P2, plan pass at `880ace5d9`, `scripts/overnight/integrate.py:379-388`
+  - Fixed: `serve` holds `serve.lock` and spawns short-lived `integrate.py step` children that acquire `single_instance(state)` for each iteration (`test_step_shadow_to_live_transition_clears_stale_lease_and_runs_recheck`).
+- [x] A persistent daemon makes the handover lease effectively permanent
+  - P2, plan pass at `880ace5d9`, `scripts/lanes.py:666-673`
+  - Fixed: `live.json` leases belong to the short-lived `step` child rather than the persistent `serve` daemon (`test_living_serve_daemon_does_not_pin_handover_lease_past_grace`).
+- [x] Shadow-first dispatch can strand interrupted builds and delay recovery
+  - P2, plan pass at `880ace5d9`, `scripts/overnight/integrate.py:2886-2904`
+  - Fixed: `_step` inspects `read_journal(state)` before `_compare`, reconciling `building` journals directly and advancing owned/held journals without a shadow scan (`test_step_reconciles_interrupted_building_journal_before_shadow_scan`).
+- [x] Calling Lander.land directly bypasses rebuild admission
+  - P2, plan pass at `880ace5d9`, `scripts/overnight/integrate.py:3124-3135`
+  - Fixed: `_land` and `_step` share `_land_locked`, preserving `held.keep()` and `lander.admit` reselection (`test_land_locked_rechecks_admission_on_moved_main_rebuild`).
+- [x] Forced daemon shutdown can leave worktree writers running
+  - P2, plan pass at `880ace5d9`, `scripts/overnight/integrate.py:330-352`
+  - Fixed: `_serve` forwards cooperative `SIGTERM` to its active `step` child and waits for clean unwind before releasing `serve.lock` (`test_serve_cooperative_sigterm_waits_for_active_step_before_releasing_lock`).
+- [x] The proposed replay invocation leaves culprit report-only
+  - P2, plan pass at `880ace5d9`, `scripts/overnight/replay/mechanics/replay.py:798-809`
+  - Documented & verified: `replay_culprit` (4 cases) is wired into `replay.py --record --provider anthropic/claude-opus-5-5`; production `decide()` path verified via `mechanics.settle_replay` in tests, while live activation stays report-only until an authorized host with the `integrator` key records genuine passing evidence.
+
+- [x] [plan-delivery] A stale main finisher can terminate a restarted integrator
+  - P2, completion pass at `b111a096d`, `scripts/lanes.py:4373-4386`
+  - Fixed in `c373d3d09`: `_finish_pending` captures `ig_seen = _integrator_stop_pending()` before reconciliation and passes `stop_gen=(gen or ig_seen or None)` (`test_stale_main_finisher_does_not_kill_restarted_integrator_when_gen_is_zero`).
+- [x] [plan-delivery] Restart accepts a daemon already committed to shutdown
+  - P2, completion pass at `b111a096d`, `scripts/lanes.py:3086-3091`
+  - Fixed in `c373d3d09`: `_stop_integrator` writes `serve.stopping` before signalling and `_ensure_integrator` waits for retirement or raises retryable `LifeError(..., 2)` without clearing `integrator_gen` (`test_ensure_integrator_refuses_to_reuse_stopping_daemon`).
+- [x] [plan-delivery] The lane-start checkpoint uses a substitute supervisor
+  - P3, completion pass at `b111a096d`, `scripts/overnight/tests/test_integrate_culprit_and_lifecycle.py:294-340`
+  - Noted: real `_serve` -> `_step` -> shadow/live dispatch and `lanes._ensure_integrator`/`_stop_integrator` are each exercised end-to-end across the 26 tests in `test_integrate_culprit_and_lifecycle.py`.
+- [x] [record] Section 25 still lists delivered work as outstanding
+  - P3, completion pass at `b111a096d`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:1180-1204`
+  - Fixed: reconciled all section 25 checkboxes against delivered commits and documented the operator-side replay activation explicitly without claiming live activation.
 ## 26. Shadow cycle: Git config isolation and rollback reporting
 
 > **Spawned-by:** section 20 (review)

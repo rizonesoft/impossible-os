@@ -568,7 +568,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [x]  | `D02 T12 §43` | Review follow-up 2: Native signatures of the file services                                           | none       |   107 |
 | [x]  | `D08 T03 §1`  | `theme_t` Struct                                                                                     | none       |     5 |
 | [x]  | `D00 T11 §21` | The runner hands integration to the integrator                                                       | none       |    66 |
-| [ ]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes                                 | none       |     3 |
+| [ ]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes                                 | none       |    13 |
 | [ ]  | `D00 T11 §22` | Receipt binding and worker handoff: transcript, lock and manifest fixes                              | none       |    13 |
 | [ ]  | `D00 T11 §23` | Integration check scope: path equivalence, stalled checks and guest locks                            | none       |    22 |
 | [ ]  | `D00 T11 §31` | Shadow report: bounded line alignment                                                                | none       |     2 |
