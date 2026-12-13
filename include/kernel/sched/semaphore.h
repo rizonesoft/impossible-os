@@ -57,5 +57,9 @@ void sem_signal_n(semaphore_t *s, int32_t n);
 /* Try to decrement without blocking. Returns 1 on success, 0 if would block. */
 int sem_trywait(semaphore_t *s);
 
+/* Detach a retiring thread from this semaphore's array or overflow queue
+ * under s->lock so slot reuse can never corrupt an active overflow chain. */
+void sem_detach_thread(semaphore_t *s, struct thread *thr);
+
 /* Get the current count (for debugging). */
 int32_t sem_value(semaphore_t *s);

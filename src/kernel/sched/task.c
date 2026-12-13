@@ -1612,10 +1612,17 @@ uint64_t schedule(struct interrupt_frame *frame)
 
     sched_ticks++;
 
-    /* When running the idle thread, check immediately on every tick so a
-     * newly woken thread never waits for a full quantum. */
-    if (prev_thread != SCHED_IDLE_TID && sched_ticks < SCHED_QUANTUM)
-        return (uint64_t)frame;
+    /* When running the idle thread OR when a strictly higher-priority thread
+     * is ready in the run queue, preempt immediately instead of waiting for
+     * the full SCHED_QUANTUM. */
+    if (prev_thread != SCHED_IDLE_TID && sched_ticks < SCHED_QUANTUM) {
+        uint64_t bm = sched_rq_bitmap_snapshot();
+        uint64_t higher_mask = (prev_thr->sched_prio > 0)
+                                   ? ((1ULL << prev_thr->sched_prio) - 1ULL)
+                                   : 0ULL;
+        if ((bm & higher_mask) == 0ULL)
+            return (uint64_t)frame;
+    }
 
     /* Time quantum expired -- switch */
     sched_ticks = 0;

@@ -554,6 +554,7 @@ void compositor_run(void)
                              &s_comp_frame_dpc);
                 event_wait(&s_comp_frame_ev);
                 KeCancelTimer(&s_comp_frame_timer);
+                continue;
             }
         }
         pm_idle_c1();

@@ -8,6 +8,8 @@
 #include "kernel/sched/sched.h"
 #include "kernel/sched/task.h"
 #include "kernel/sched/ktimer.h"
+#include "kernel/sched/event.h"
+#include "kernel/sched/semaphore.h"
 #include "kernel/ob/ob.h"
 #include "kernel/acpi.h"       /* MAX_CPUS */
 #include "kernel/klog.h"
@@ -532,13 +534,19 @@ int sched_task_wait_if_alive(struct task *waiter, struct task *child)
 static void sched_thread_cleanup_wait_state(struct thread *thr)
 {
     uint32_t npins, i;
+    struct event *ev;
+    struct semaphore *sem;
 
     if (!thr)
         return;
 
     KeCancelTimer(&thr->wait_timer);
-    thr->event_blocked_on = (struct event *)0;
-    thr->sem_blocked_on = (struct semaphore *)0;
+    ev = thr->event_blocked_on;
+    if (ev)
+        event_detach_thread(ev, thr);
+    sem = thr->sem_blocked_on;
+    if (sem)
+        sem_detach_thread(sem, thr);
     npins = __atomic_exchange_n(&thr->wait_pinned_count, 0u, __ATOMIC_ACQ_REL);
     if (npins > 64u)
         npins = 64u;

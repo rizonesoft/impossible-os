@@ -50,7 +50,7 @@ static int event_prepare_block_any(event_t *ev)
                 ev->waiter_threads[i] == thr->id)
                 break;
         }
-        if (i == ev->num_waiters && i < EVENT_MAX_WAITERS) {
+        if (i == ev->num_waiters && i < EVENT_MAX_WAITERS && !ev->overflow_head) {
             ev->waiter_tasks[i]   = cur->pid;
             ev->waiter_threads[i] = thr->id;
             ev->num_waiters++;
@@ -107,7 +107,7 @@ int event_prepare_block(event_t *ev)
                 ev->waiter_threads[i] == thr->id)
                 break;
         }
-        if (i == ev->num_waiters && i < EVENT_MAX_WAITERS) {
+        if (i == ev->num_waiters && i < EVENT_MAX_WAITERS && !ev->overflow_head) {
             ev->waiter_tasks[i]   = cur->pid;
             ev->waiter_threads[i] = thr->id;
             ev->num_waiters++;
@@ -405,6 +405,32 @@ int event_wait_timeout(event_t *ev, uint32_t timeout_ms)
 /* ---------------------------------------------------------------------------
  * event_is_set -- non-blocking state query
  * ------------------------------------------------------------------------- */
+void event_detach_thread(event_t *ev, struct thread *thr)
+{
+    uint64_t flags;
+    uint32_t i;
+
+    if (!ev || !thr)
+        return;
+
+    spin_lock_irqsave(&ev->lock, &flags);
+    if (thr->event_blocked_on == ev)
+        thr->event_blocked_on = (struct event *)0;
+    event_overflow_unlink_locked(ev, thr);
+    for (i = 0; i < ev->num_waiters; i++) {
+        if (ev->waiter_tasks[i] == thr->parent_task &&
+            ev->waiter_threads[i] == thr->id) {
+            for (; i + 1 < ev->num_waiters; i++) {
+                ev->waiter_tasks[i]   = ev->waiter_tasks[i + 1];
+                ev->waiter_threads[i] = ev->waiter_threads[i + 1];
+            }
+            ev->num_waiters--;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&ev->lock, flags);
+}
+
 int event_is_set(const event_t *ev)
 {
     return atomic_read(&ev->state) ? 1 : 0;

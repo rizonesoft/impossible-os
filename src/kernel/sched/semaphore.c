@@ -70,7 +70,7 @@ void sem_wait(semaphore_t *s)
                     s->waiter_threads[i] == thr->id)
                     break;
             }
-            if (i == s->num_waiters && i < SEM_MAX_WAITERS) {
+            if (i == s->num_waiters && i < SEM_MAX_WAITERS && !s->overflow_head) {
                 s->waiter_tasks[i] = cur->pid;
                 s->waiter_threads[i] = thr->id;
                 s->num_waiters++;
@@ -176,6 +176,32 @@ int sem_trywait(semaphore_t *s)
     }
     spin_unlock_irqrestore(&s->lock, flags);
     return ok;
+}
+
+void sem_detach_thread(semaphore_t *s, struct thread *thr)
+{
+    uint64_t flags;
+    uint32_t i;
+
+    if (!s || !thr)
+        return;
+
+    spin_lock_irqsave(&s->lock, &flags);
+    if (thr->sem_blocked_on == s)
+        thr->sem_blocked_on = (semaphore_t *)0;
+    sem_overflow_unlink_locked(s, thr);
+    for (i = 0; i < s->num_waiters; i++) {
+        if (s->waiter_tasks[i] == thr->parent_task &&
+            s->waiter_threads[i] == thr->id) {
+            for (; i + 1 < s->num_waiters; i++) {
+                s->waiter_tasks[i]   = s->waiter_tasks[i + 1];
+                s->waiter_threads[i] = s->waiter_threads[i + 1];
+            }
+            s->num_waiters--;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&s->lock, flags);
 }
 
 int32_t sem_value(semaphore_t *s)

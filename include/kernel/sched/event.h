@@ -123,6 +123,10 @@ void event_reset(event_t *ev);
  * MUST be called from thread context only. */
 int event_wait_timeout(event_t *ev, uint32_t timeout_ms);
 
+/* Detach a retiring thread from this event's array or overflow queue under
+ * ev->lock so slot reuse can never corrupt an active overflow chain. */
+void event_detach_thread(event_t *ev, struct thread *thr);
+
 /* Query state without blocking. Returns 1 if the event is set. */
 int event_is_set(const event_t *ev);
 
