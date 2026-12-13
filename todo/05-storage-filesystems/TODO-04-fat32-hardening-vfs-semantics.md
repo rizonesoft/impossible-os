@@ -523,6 +523,7 @@ Windows file system drivers support opportunistic locks that allow clients to ca
   - A longer directory made elsewhere still finds every name past what its index holds; tests build 2 MiB directories on an 8 MiB fixture.
 - [x] Performance pass 12: a directory index is a small header and single pages (`dir_index_alloc`), so fragmented memory never leaves a long directory unindexed
   - `pmm_alloc_fail_runs_set` (test builds) fails one task's multi-frame runs; the alternating-listing test runs under it.
+- [x] Performance pass 13: the index hashes names with SipHash-1-3 under a per-volume secret key, so chosen names cannot make a lookup reread every window
 
 **Test checkpoint:** Delete a large directory on a FAT32 volume: every device read and write of the operation runs with interrupts on and the volume lock held (fixture callbacks record both), timer ticks keep counting, and a reentrant caller, or a caller with interrupts off while another thread holds the lock, gets an error with no device I/O (one with interrupts off and the lock free tries once and proceeds). Test on: QEMU TCG (device emulation), bare metal.
 

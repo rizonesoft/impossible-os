@@ -7,6 +7,7 @@
  * ============================================================================ */
 
 #include "fat32_internal.h"
+#include "kernel/csprng.h"
 
 /* ---- 8.3 short name generation (stateless) ---- */
 
@@ -880,18 +881,55 @@ int fat32_write_dir_entry(struct fat32_volume *vol, uint32_t sector,
 
 /* ---- Directory reading with LFN support ---- */
 
-/* The index's hash of a name, folded as fat32_strcasecmp folds it (ASCII
- * letters): FNV-1a, its two halves folded together. */
-static uint16_t dir_name_hash(const char *name)
+#define SIP_ROTL(x, b) (((x) << (b)) | ((x) >> (64 - (b))))
+
+static void sip_round(uint64_t v[4])
 {
-    uint32_t h = 2166136261u;
+    v[0] += v[1]; v[1] = SIP_ROTL(v[1], 13); v[1] ^= v[0]; v[0] = SIP_ROTL(v[0], 32);
+    v[2] += v[3]; v[3] = SIP_ROTL(v[3], 16); v[3] ^= v[2];
+    v[0] += v[3]; v[3] = SIP_ROTL(v[3], 21); v[3] ^= v[0];
+    v[2] += v[1]; v[1] = SIP_ROTL(v[1], 17); v[1] ^= v[2]; v[2] = SIP_ROTL(v[2], 32);
+}
 
-    for (; *name; name++) {
-        char c = (*name >= 'A' && *name <= 'Z') ? (char)(*name + 32) : *name;
+/* The index's hash of a name, folded as fat32_strcasecmp folds it (ASCII
+ * letters): SipHash-1-3 under the volume's secret key, its four quarters
+ * folded together. A name chosen to collide with another (a hostile disk,
+ * an untrusted creator) cannot be found without the key, so a lookup reads
+ * the one window its name is in, not every window. */
+static uint16_t dir_name_hash(struct fat32_volume *vol, const char *name)
+{
+    uint64_t v[4], m = 0, len = 0, h;
 
-        h = (h ^ (uint8_t)c) * 16777619u;
+    if (!vol->dir_hash_keyed) {
+        vol->dir_hash_key[0] = csprng_u64();
+        vol->dir_hash_key[1] = csprng_u64();
+        vol->dir_hash_keyed = 1;
     }
-    return (uint16_t)(h ^ (h >> 16));
+    v[0] = vol->dir_hash_key[0] ^ 0x736f6d6570736575ull;
+    v[1] = vol->dir_hash_key[1] ^ 0x646f72616e646f6dull;
+    v[2] = vol->dir_hash_key[0] ^ 0x6c7967656e657261ull;
+    v[3] = vol->dir_hash_key[1] ^ 0x7465646279746573ull;
+    for (; *name; name++, len++) {
+        uint8_t c = (uint8_t)((*name >= 'A' && *name <= 'Z') ? *name + 32 : *name);
+
+        m |= (uint64_t)c << (8u * (len & 7u));
+        if ((len & 7u) == 7u) {
+            v[3] ^= m;
+            sip_round(v);
+            v[0] ^= m;
+            m = 0;
+        }
+    }
+    m |= len << 56;
+    v[3] ^= m;
+    sip_round(v);
+    v[0] ^= m;
+    v[2] ^= 0xffu;
+    sip_round(v);
+    sip_round(v);
+    sip_round(v);
+    h = v[0] ^ v[1] ^ v[2] ^ v[3];
+    return (uint16_t)(h ^ (h >> 16) ^ (h >> 32) ^ (h >> 48));
 }
 
 /* Where window `w`'s fill starts (w up to FAT32_DIR_INDEX_WINDOWS). */
@@ -1218,7 +1256,7 @@ static int dir_fill(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t clu
             }
 
             if (indexing)
-                dir_ix_hash(ix, window)[vol->dir_file_count] = dir_name_hash(name);
+                dir_ix_hash(ix, window)[vol->dir_file_count] = dir_name_hash(vol, name);
             vol->dir_file_count++;
         }
         offset = 0;
@@ -1334,7 +1372,7 @@ static void dir_index_adopt(struct fat32_volume *vol, struct fat32_dir_index *ix
         !vol->dir_base_known || vol->dir_window != 0)
         return;
     for (i = 0; i < vol->dir_file_count; i++)
-        dir_ix_hash(ix, 0)[i] = dir_name_hash(vol->dir_files[i].node.name);
+        dir_ix_hash(ix, 0)[i] = dir_name_hash(vol, vol->dir_files[i].node.name);
     ix->live[0] = (uint8_t)vol->dir_file_count;
     ix->hashed[0] = (uint8_t)vol->dir_file_count;
     ix->windows = 1;
@@ -1523,7 +1561,7 @@ struct fat32_file *fat32_dir_listing_find(struct fat32_volume *vol, uint32_t dir
                 return slot;
         }
     }
-    h = dir_name_hash(name);
+    h = dir_name_hash(vol, name);
     for (w = 0; w < ix->windows; w++) {
         const uint16_t *hw = dir_ix_hash(ix, w);
 

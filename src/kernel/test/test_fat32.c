@@ -4343,6 +4343,56 @@ static void test_fat32_directory_entry_limit(void)
     fx_close(&fx);
 }
 
+/* FNV-1a over the case-folded name, its halves folded to 16 bits: a hash
+ * anyone can compute, so names can be chosen to share one. */
+static uint16_t fx_public_hash(const char *name)
+{
+    uint32_t h = 2166136261u;
+
+    for (; *name; name++)
+        h = (h ^ (uint8_t)((*name >= 'A' && *name <= 'Z') ? *name + 32 : *name)) * 16777619u;
+    return (uint16_t)(h ^ (h >> 16));
+}
+
+/* A directory whose every window holds a name chosen to share a public
+ * hash with a name it does not hold: looking that name up again and again
+ * reads about one window each time, never every window. */
+static void test_fat32_chosen_names_do_not_collide(void)
+{
+    struct fx_volume fx;
+    const uint32_t dir = 3u, windows = 40u;
+    const uint16_t target = fx_public_hash("missing.txt");
+    char cand[13] = "c0000000.dat";
+    uint32_t w = 0, u, v, i;
+    int d;
+
+    TEST_ASSERT_EQ(fx_open_sized(&fx, 16384u, 8u), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_build_long_dir(&fx, dir, windows);
+    for (u = 0; w < windows && u < 10000000u; u++) {
+        for (v = u, d = 7; d >= 1; d--, v /= 10u)
+            cand[d] = (char)('0' + v % 10u);
+        if (fx_public_hash(cand) == target) {
+            uint8_t *de = fx.disk + (uint64_t)cluster_to_sector(fx.vol, dir + w) * 512u;
+
+            for (i = 0; i < 8u; i++)
+                de[i] = (uint8_t)(cand[i] - (cand[i] >= 'a' ? 32 : 0));
+            w++;
+        }
+    }
+    TEST_ASSERT_EQ(w, windows, "a chosen name for every window");
+    TEST_ASSERT(fat32_dir_listing_find(fx.vol, dir, "E0005119.DAT") != NULL, "its last name is found");
+    fx.watch_lo = cluster_to_sector(fx.vol, dir);
+    fx.watch_hi = cluster_to_sector(fx.vol, dir + windows);
+    fx.watch_sectors = 0;
+    for (i = 0; i < 20u; i++)
+        TEST_ASSERT(fat32_dir_listing_find(fx.vol, dir, "MISSING.TXT") == NULL, "the name it does not hold");
+    /* Twenty lookups; a chance 16-bit match costs one window (8 sectors).
+     * Every chosen name matching reads all 40 windows a lookup: 6,400. */
+    TEST_ASSERT(fx.watch_sectors <= 20u * 8u + 64u, "reading no window for the chosen names");
+    fx_close(&fx);
+}
+
 /* A directory holding more entries than one listing lists every one of them,
  * in order, and every name in it opens: the listing moves on through it. */
 static void test_fat32_long_directory_lists_and_opens_all(void)
@@ -7401,6 +7451,8 @@ void test_register_fat32(void)
                             test_fat32_directory_entry_limit, TEST_CAT_FS);
     test_suite_register_cat("fat32_index_needs_no_contiguous_memory",
                             test_fat32_index_needs_no_contiguous_memory, TEST_CAT_FS);
+    test_suite_register_cat("fat32_chosen_names_do_not_collide",
+                            test_fat32_chosen_names_do_not_collide, TEST_CAT_FS);
     test_suite_register_cat("FAT32: lookups back and forth read two parts of a long directory",
                             test_fat32_lookups_back_and_forth_read_two_parts, TEST_CAT_FS);
     test_suite_register_cat("FAT32: opening a long directory in order reads each part once",

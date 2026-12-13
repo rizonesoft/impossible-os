@@ -257,6 +257,10 @@ struct fat32_volume {
      * order). fat32_dir_index_release frees them. */
     struct fat32_dir_index *dir_index[FAT32_DIR_INDEXES];
     uint64_t            dir_index_tick;
+    /* The secret key of the index's name hash, drawn once per volume, so
+     * nobody can choose names that share a hash (dir_name_hash). */
+    uint64_t            dir_hash_key[2];
+    int                 dir_hash_keyed;
     uint64_t            dir_listings_built;  /* listings read from the disk (fat32_read_dir) */
     /* The nodes finddir returns. dir_files[] is the listing of one directory
      * and is rebuilt for every other directory listed, so a node a handle
