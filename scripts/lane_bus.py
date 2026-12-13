@@ -355,6 +355,7 @@ def _check_lane(lane_map: dict, lane: str) -> dict:
 
 
 def _validate_paths(paths: list[str], *, allow_orchestrator: bool = False) -> list[str]:
+    seen: set[str] = set()
     clean: list[str] = []
     for raw in paths:
         p = raw.strip()
@@ -364,7 +365,8 @@ def _validate_paths(paths: list[str], *, allow_orchestrator: bool = False) -> li
             raise BusError(f"invalid repository path {p!r}")
         if not allow_orchestrator and lanes.covers_orchestrator_only(p):
             raise BusError(f"path {p!r} belongs exclusively to the orchestrator (main)")
-        if p not in clean:
+        if p not in seen:
+            seen.add(p)
             clean.append(p)
     return _collapse_paths(clean)
 
@@ -383,13 +385,23 @@ def _refuse_claude_routed(lane_map: dict, paths: list[str], is_main: bool) -> st
 
 
 def _collapse_paths(paths: list[str]) -> list[str]:
-    """Drop child entries covered by a parent entry in the same list, preserving canonical sorted order."""
+    """Drop child entries covered by a parent entry in the same list, preserving canonical sorted order (O(n * depth))."""
     ordered = sorted(set(paths), key=lambda s: (s.count("/"), len(s), s))
+    kept_dirs: set[str] = set()
     kept: list[str] = []
     for p in ordered:
-        if any(lanes._covers(k, p) for k in kept):
+        covered = False
+        idx = p.find("/")
+        while idx != -1:
+            if p[:idx + 1] in kept_dirs:
+                covered = True
+                break
+            idx = p.find("/", idx + 1)
+        if covered:
             continue
         kept.append(p)
+        if p.endswith("/"):
+            kept_dirs.add(p)
     return sorted(kept)
 
 
@@ -1012,8 +1024,12 @@ def _load_candidates_json_hints(candidates_json: Path) -> tuple[list[dict], str]
         if not isinstance(sec, int) or isinstance(sec, bool) or sec < 1:
             raise BusError(f"--candidates-json[{idx}].section must be a positive integer")
         paths = item.get("paths")
-        if paths is not None and (not isinstance(paths, list) or not all(isinstance(p, str) for p in paths)):
-            raise BusError(f"--candidates-json[{idx}].paths must be a JSON array of strings or null")
+        if paths is not None:
+            if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
+                raise BusError(f"--candidates-json[{idx}].paths must be a JSON array of strings or null")
+            paths = _collapse_paths([p.strip() for p in paths if p.strip()])
+            if len(json.dumps(paths).encode("utf-8")) > lanes.RECORD_MAX - 128:
+                raise BusError(f"--candidates-json[{idx}].paths exceeds {lanes.RECORD_MAX} byte worker record budget")
         hints.append({"todo_file": tf, "section": sec, "paths": paths})
     return hints, digest
 

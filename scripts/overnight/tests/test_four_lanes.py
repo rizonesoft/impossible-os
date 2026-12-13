@@ -6877,6 +6877,21 @@ def test_lane_5_revalidates_snapshot_when_metadata_changes_during_prep(helper_re
             bus.cmd_claim_next(
                 argparse.Namespace(lane="lane-5", candidates_json=str(cjson_bad), paths=None), primary)
 
+    # 16. Large distinct JSON path hint list (16,000 entries): collapsed in O(n * depth) and rejected
+    #     before entering bus_lock() well under BUS_LOCK_SECS.
+    cjson_huge = helper_repo["tmp"] / "huge_hints.json"
+    huge_paths = [f"user/f{i:05d}.c" for i in range(16000)]
+    cjson_huge.write_text(json.dumps([{"todo_file": "todo/11-apps/TODO-02-app.md", "section": 1, "paths": huge_paths}]))
+    t_huge = time.monotonic()
+    with pytest.raises(bus.BusError, match="worker record budget"):
+        bus.cmd_claim_next(
+            argparse.Namespace(lane="lane-5", candidates_json=str(cjson_huge), paths=None), primary)
+    assert (time.monotonic() - t_huge) < 2.0
+    # And set-based _collapse_paths handles 16,000 paths in milliseconds.
+    t_col = time.monotonic()
+    collapsed = bus._collapse_paths(["user/", *huge_paths])
+    assert collapsed == ["user/"] and (time.monotonic() - t_col) < 0.5
+
 
 def test_lane_5_edge_cases_hardware_debt_fences_blocked_debt_cjson_and_unreadable_track(helper_repo):
     """Covers hardware-bound follow-ups, debt blocked by another lane's lease, --candidates-json intersection,
