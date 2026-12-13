@@ -702,13 +702,12 @@ static int exercise_restore(FILETIME anchor, FILETIME pivot)
 {
     uint64_t start = KeQueryInterruptTime();
     KeSetSystemTime(anchor);
-    int initial = published_anchor(anchor, start);
+    if (!published_anchor(anchor, start)) return 0;
     uint64_t step = KeQueryInterruptTime();
     time_set(2147483648L);
-    int temporary = published_anchor(pivot, step);
+    if (!published_anchor(pivot, step)) return 0;
     KeSetSystemTime(anchor + (KeQueryInterruptTime() - start));
-    int restored = published_anchor(anchor, start);
-    return initial && temporary && restored;
+    return published_anchor(anchor, start);
 }
 
 static void zone_other_handles(void *arg)
@@ -812,8 +811,9 @@ static void test_civil_clock(void)
     FILETIME second = FILETIME_TICKS_PER_SECOND;
     int backward = 0, forward = 0;
     if (settable) {
-        backward = exercise_restore(pivot - 60 * second, pivot);
-        forward = exercise_restore(pivot + 60 * second, pivot);
+        /* Stop on the first failed publication. Only cleanup must always run. */
+        backward = published && exercise_restore(pivot - 60 * second, pivot);
+        forward = backward && exercise_restore(pivot + 60 * second, pivot);
         KeSetSystemTime(before + (KeQueryInterruptTime() - elapsed));
         refreshed = published_anchor(before, elapsed);
     }

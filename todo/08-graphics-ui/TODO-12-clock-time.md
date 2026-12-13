@@ -57,7 +57,7 @@ Section 1 supplies the civil API in `include/kernel/time.h` and exposes Unix sec
 
 The API reads UTC seconds from the existing FILETIME wall clock. Local seconds use its active zone. The Gregorian conversion accepts years 1 through 65535 and offsets up to 24 hours east or west. Sunday is zero. Invalid dates return `TIME_INVALID`, and unrepresentable timestamps produce a zero date. Live FILETIME reads before 1970 return zero.
 
-**Files:** `include/kernel/time.h`, `src/kernel/time.c`, `include/kernel/time/timezone.h`, `src/kernel/time/timezone.c`, `include/kernel/nt/kusd.h`, `user/include/kusd.h`, `src/kernel/main/boot_storage.c`, `src/kernel/registry.c`, `include/kernel/sched/syscall.h`, `src/kernel/sched/syscall.c`, `src/kernel/nt/pledge.c`, `user/include/syscall.h`, `src/kernel/test/test_time.c`, `user/test/test_syscall.c`
+**Files:** `include/kernel/time.h`, `include/kernel/klog.h`, `src/kernel/klog.c`, `abi/generated/abi_contract.h`, `src/kernel/time.c`, `include/kernel/time/timezone.h`, `src/kernel/time/timezone.c`, `include/kernel/nt/kusd.h`, `user/include/kusd.h`, `src/kernel/main/boot_storage.c`, `src/kernel/registry.c`, `include/kernel/sched/syscall.h`, `src/kernel/sched/syscall.c`, `src/kernel/nt/pledge.c`, `user/include/syscall.h`, `src/kernel/test/test_time.c`, `user/test/test_syscall.c`
 
 Changes to `HKLM\SYSTEM\DateTime\TimezoneOffsetMin` last for this session. Cross-boot persistence depends on [D02 T35 §1](../02-kernel-core/TODO-35-unblocked-deferral-backfill.md). Before claiming persistence, save a negative offset, reboot on the same writable volume and verify both the signed DWORD and the active zone.
 
@@ -109,6 +109,10 @@ The registry serializes handle reservation and release across unrelated opens. E
 - [x] [record] Verification still requires an absolute CMOS comparison
   - P3, completion pass at `b11b68e5e`, `todo/08-graphics-ui/TODO-12-clock-time.md:217`
   - Recommendation: Compare time_now() with the kernel FILETIME conversion and verify elapsed seconds against interrupt time. Leave raw CMOS basis verification to D02 T08 section 20.
+
+- [x] Section file inventory omits the new logging probe
+  - P3, reconciliation pass at `4d6509645`, `todo/08-graphics-ui/TODO-12-clock-time.md:60`
+  - Recommendation: Add include/kernel/klog.h and src/kernel/klog.c to the section 1 file inventory.
 
 ## 2. Time Formatting
 

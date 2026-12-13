@@ -525,7 +525,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D08 T11 §3`  | Start Menu Search                                                                                 | none       |     6 |
 | [ ]  | `D08 T11 §8`  | Search Filters, Result Actions and Options                                                        | none       |     5 |
 | [ ]  | `D08 T11 §4`  | System Tray Icons                                                                                 | none       |    10 |
-| [/]  | `D08 T12 §1`  | Kernel Time API                                                                                   | none       |    21 |
+| [/]  | `D08 T12 §1`  | Kernel Time API                                                                                   | none       |    22 |
 | [ ]  | `D08 T12 §2`  | Time Formatting                                                                                   | none       |     6 |
 | [ ]  | `D08 T12 §5`  | Timezone Database                                                                                 | none       |     8 |
 | [ ]  | `D08 T12 §3`  | Taskbar Clock                                                                                     | none       |     9 |
