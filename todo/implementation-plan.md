@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1077 of 2975 sections complete (36%).** 125 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1077 of 2976 sections complete (36%).** 125 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -461,7 +461,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D01 T27 §9`  | Stable Ids for Discovered OS Entries                                                                 | none       |     4 |
 | [ ]  | `D10 T07 §5`  | Base Relocations                                                                                     | none       |     9 |
 | [ ]  | `D02 T33 §11` | Unpark the Ceiling-Stalled Kernel Queue                                                              | none       |    11 |
-| [ ]  | `D06 T03 §1`  | Modifier Key Tracking                                                                                | none       |     5 |
+| [ ]  | `D06 T03 §1`  | Modifier Key Tracking                                                                                | none       |    10 |
 | [ ]  | `D06 T03 §2`  | Key Event Struct + Dispatch Pipeline                                                                 | none       |     5 |
 | [ ]  | `D06 T03 §3`  | Focus Model and Tab Navigation                                                                       | none       |     6 |
 | [ ]  | `D06 T03 §5`  | Bare-Metal Input Bugs (Focus + Mouse)                                                                | none       |    11 |
@@ -903,6 +903,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [x]  | `D01 T17 §4`  | Block Device Registration and VFS Integration                                                        | none       |     5 |
 | [x]  | `D01 T17 §5`  | Interrupt-Driven Hot-Plug and Post-Boot Lifecycle                                                    | none       |     8 |
 | [x]  | `D01 T17 §6`  | Hardware Compatibility -- Non-Intel xHCI Vendors                                                     | none       |     7 |
+| [ ]  | `D01 T17 §7`  | xHCI Serialized Event Consumer, DMA Lifetime, and USB HID Modifiers                                  | none       |     6 |
 | [x]  | `D01 T18 §1`  | xHCI Interrupt Endpoint Setup                                                                        | none       |     6 |
 | [x]  | `D01 T18 §2`  | Interrupt Transfer Polling                                                                           | none       |     6 |
 | [x]  | `D01 T18 §3`  | USB HID Boot-Protocol Keyboard Driver                                                                | none       |     9 |
