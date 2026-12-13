@@ -141,6 +141,37 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
   - P3, reconciliation pass at `864616ee9`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:442-444`
   - Reconciled: section 17 item 3 updated to `[ ]` noting the outstanding last-handle close-path reference-release defect and updating the Implementation Order summary to 2 open / 7 partially or fully addressed.
 
+- [ ] Exhausting the timer pool can hang an infinite wait
+  - P1, reconciliation pass at `40558afbc`, `src/kernel/nt/nt_sync.c:779-784`
+  - Recommendation: Provide a wait context for every admissible thread or block callers on pool availability. Exercise more than 64 simultaneous waits with a higher-priority infinite waiter and a lower-priority signaler.
+- [ ] Dead-owner reclamation can steal a live waiter's timer slot
+  - P1, reconciliation pass at `40558afbc`, `src/kernel/nt/nt_sync.c:754-767`
+  - Recommendation: Serialize reclamation with ownership changes or include a generation in the atomic claim. Prefer an explicitly retired per-thread wait context. Test preemption between the dead-owner check and CAS.
+- [ ] Process handles still use raw task-table storage
+  - P1, reconciliation pass at `40558afbc`, `src/kernel/nt/nt_process.c:181-184`
+  - Recommendation: Allocate handles against referenced PROCESS_OBJECT bodies and resolve process operations consistently through the handle table. Verify create, open, wait, terminate and close with neighboring task storage unchanged.
+- [ ] Deadline polling rejects signals that arrived before expiry
+  - P2, reconciliation pass at `40558afbc`, `src/kernel/nt/nt_sync.c:833-844`
+  - Recommendation: Register the wait against the object and deadline together and resolve signal versus timeout exactly once. Cover signals on both sides of a sub-tick deadline and delayed dispatch after a timely signal.
+- [ ] Multiple-object waits still acquire after expiry
+  - P2, reconciliation pass at `40558afbc`, `src/kernel/nt/nt_sync.c:1157-1165`
+  - Recommendation: Apply deadline-aware wait registration to WaitAny and WaitAll, with tests proving late signals remain available and timely signals survive delayed dispatch.
+- [ ] Termination before timer insertion permanently consumes a slot
+  - P2, reconciliation pass at `40558afbc`, `src/kernel/nt/nt_sync.c:747-752`
+  - Recommendation: Integrate reservation and cancellation with thread retirement, distinguishing unarmed reservations from active callbacks. Verify that termination at each initialization boundary restores pool capacity.
+- [ ] Terminated waits leak pinned object references
+  - P2, reconciliation pass at `40558afbc`, `src/kernel/nt/nt_sync.c:948-956`
+  - Recommendation: Track outstanding wait references in a retirement-aware wait context and release them exactly once on completion or cancellation. Verify reference counts after killing blocked single-object and multiple-object waiters.
+- [ ] Last-handle job termination still skips reference release
+  - P2, reconciliation pass at `40558afbc`, `src/kernel/ob/ob_job.c:106-110`
+  - Recommendation: Defer self-exit until the enclosing handle-close operation has released its reference and completed accounting. Verify member-initiated last-handle closure against baseline object counts.
+- [ ] Failed process creation still exhausts task capacity
+  - P2, reconciliation pass at `40558afbc`, `src/kernel/nt/nt_process.c:123-148`
+  - Recommendation: Reserve fallible resources before publishing the child. Unwind unpublished reservations on failure and verify successful creation after repeated injected unveil and handle allocation failures.
+- [ ] Retirement tests still do not establish queued sibling membership
+  - P3, reconciliation pass at `40558afbc`, `src/kernel/test/test_sched.c:3358-3375`
+  - Recommendation: Capture actual sibling queue membership and dispatch target under the queue lock immediately before each retirement. Require that evidence before accepting the post-retirement assertions and update the reconciliation record accordingly.
+
 ## 2. Dynamic Priority Aging
 
 Guarantee every thread eventually runs by boosting the effective priority of READY threads that have been waiting too long -- an exponential moving average (`sleep_avg`) raises the effective priority toward 0 while the thread starves, and resets when it runs.
