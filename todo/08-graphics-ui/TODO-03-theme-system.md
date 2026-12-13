@@ -254,6 +254,7 @@ Two things make the desktop read as Windows 11 rather than merely Fluent-shaped:
   - `theme_load()` applies the `THEME_GLASS_<STRENGTH>_*` adjustments to the five materials once, so drawing code reads finished values; a change is hot-reloaded like the mode (§8)
   - The "Glass strength" choice sits under "Transparency effects" on the Personalization colours page and is disabled while transparency is off (`docs/design/shell.md#materials`)
 - [ ] High contrast and focus visuals: a 2 px `focus_outer` ring outside a 1 px `focus_inner` ring on keyboard focus only; the high-contrast preset replaces every design token (`docs/design/shell.md#accessibility`)
+  - `docs/design/tokens.json` carries the high-contrast values as `color.themes.high-contrast`, the one source the OS header and Impossible Brand read (Brand D01 T01 s3 asked for it on 2026-12-13, Heliograph 1797120594845121-7df9bd)
 - [ ] Commit: `"desktop/theme: Fluent token corpus generator, Win11 personalization Registry contract, Selawik + Fluent icon assets"`
 
 **Test checkpoint:** `THEME_DARK.colors.window_bg` equals the generated `SolidBackgroundFillColorBase` dark value byte for byte; writing `AppsUseLightTheme=1` under the Microsoft key and running `theme reload` switches the desktop to light with no Impossible-specific key present; `CreateFont("Segoe UI")` measures text identically to `CreateFont("Selawik")`. Test on: QEMU TCG + KVM; bare metal.
