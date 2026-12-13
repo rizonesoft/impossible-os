@@ -142,4 +142,36 @@ def test_a_checkout_registering_a_modified_command_approves_nothing(tmp_path):
     r = subprocess.run([sys.executable, str(TRUST), "--root", str(root)], env=env, capture_output=True, text=True,
                        timeout=60)
     writes = json.loads(log.read_text())["writes"] if log.exists() else []
-    assert r.returncode == 2 and not any(w["keyPath"] == "hooks.state" for w in writes), (r.stderr, writes)
+    assert r.returncode == 2 and "does not register the canonical Stop command" in r.stderr, r.stderr
+    assert writes == [], writes                                     # project trust included: nothing is written
+
+
+def test_a_server_whose_reader_cannot_start_is_ended_with_its_children(tmp_path, monkeypatch):
+    # A failure between the spawn and a fully built server ends its group (Astra, round 3, 2026-12-13).
+    import importlib.util
+    import threading
+    spec = importlib.util.spec_from_file_location("codex_hook_trust_under_test", TRUST)
+    trust_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(trust_mod)
+    pids = tmp_path / "pids"
+    (tmp_path / "hang.py").write_text(HANG)
+
+    def refuse(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", refuse)
+    try:
+        trust_mod.AppServer([sys.executable, str(tmp_path / "hang.py"), str(pids)], tmp_path)
+        raise AssertionError("the server was built")
+    except RuntimeError:
+        pass
+    monkeypatch.undo()
+    assert trust_mod.LIVE == set()
+    deadline = time.monotonic() + 5
+    while not pids.exists() and time.monotonic() < deadline:   # killed before it wrote: nothing of it is left
+        time.sleep(0.1)
+    if pids.exists():
+        server, child = (int(x) for x in pids.read_text().split())
+        while (_alive(server) or _alive(child)) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert not _alive(server) and not _alive(child), "a half-made server left a process running"

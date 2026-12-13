@@ -564,21 +564,20 @@ ACTIONABLE_CLAIM_STATES = ("claimed", "assigned")
 
 def actionable_claims(lane: str) -> list[str] | None:
     """The sections LANE holds and can still work on (state claimed or assigned), as `<todo> section <N>`; None when
-    the bus cannot be trusted to let the worker release or hand them off: claims.json unreadable or damaged, or the
-    bus owner file (repo.json) unreadable or bound to another repository than this one. Lanes section 47: a lane is held from stopping by these only, and never on
+    there is nothing the worker could clear: no claims file, claims.json unreadable or damaged, or the bus owner
+    file (repo.json) missing, unreadable or bound to another repository than this one. Lanes section 47: a lane is held from stopping by these only, and never on
     damaged state, since a hold it cannot clear would trap it (Astra, round 1, 2026-12-13)."""
     try:
         data = json.loads(_read_record(bus_dir() / "claims.json", max_bytes=CLAIMS_MAX))
-        owner = bus_dir() / "repo.json"
-        if owner.exists():
-            # The bus refuses a release or handoff from any repository but the one it is bound to
-            # (lane_bus._assert_repo_bus_owner): a hold the worker could not clear is never applied.
-            bound = json.loads(_read_record(owner))
-            mine = str(_rev_path(LIFE_ROOT, "--path-format=absolute", "--git-common-dir").resolve())
-            if not (isinstance(bound, dict) and str(bound.get("common_dir") or "").strip() == mine):
-                return None
+        # The bus refuses a release or handoff from any repository but the one repo.json binds it to
+        # (lane_bus._assert_repo_bus_owner): a hold the worker could not clear is never applied, and an unbound bus
+        # holds nothing either (Astra, round 3, 2026-12-13).
+        bound = json.loads(_read_record(bus_dir() / "repo.json"))
+        mine = str(_rev_path(LIFE_ROOT, "--path-format=absolute", "--git-common-dir").resolve())
+        if not (isinstance(bound, dict) and str(bound.get("common_dir") or "").strip() == mine):
+            return None
     except FileNotFoundError:
-        return []
+        return None                                  # no claims file, or an unbound bus: nothing this lane must clear
     except (OSError, ValueError, TypeError, RecursionError, LaneError):
         return None
     claims = data.get("claims") if isinstance(data, dict) else None

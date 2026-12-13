@@ -61,17 +61,35 @@ def _server_command() -> list[str]:
     return [codex, "app-server"]
 
 
+_INTERRUPTS = {signal.SIGTERM, signal.SIGINT, signal.SIGHUP}
+LIVE: set = set()                            # every server spawned and not yet closed
+
+
 class AppServer:
     """`codex app-server` over stdio: one JSON-RPC object a line, in a process group of its own that close() ends
     whole, children included, on every exit: an answer, a refusal, a timeout, an interruption (main() turns SIGTERM,
     SIGINT and SIGHUP into an exit that runs it)."""
 
     def __init__(self, command: list[str], cwd: Path):
-        self.proc = subprocess.Popen(command, cwd=str(cwd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.DEVNULL, text=True, encoding="utf-8", start_new_session=True)
         self.replies: queue.Queue = queue.Queue()
-        threading.Thread(target=self._read, daemon=True).start()
         self.next_id = 0
+        # No window leaves a server unowned (Astra, round 3, 2026-12-13): the interrupting signals are blocked across
+        # the spawn and its registration in LIVE, which the signal handler ends whole, and a reader thread that cannot
+        # start ends it here. The server itself starts with the caller's signal mask.
+        prev = signal.pthread_sigmask(signal.SIG_BLOCK, _INTERRUPTS)
+        try:
+            self.proc = subprocess.Popen(command, cwd=str(cwd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
+                                         start_new_session=True,
+                                         preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, prev))
+            LIVE.add(self)
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, prev)
+        try:
+            threading.Thread(target=self._read, daemon=True).start()
+        except BaseException:
+            self.close()
+            raise
 
     def _read(self) -> None:
         assert self.proc.stdout is not None
@@ -109,6 +127,7 @@ class AppServer:
 
     def close(self) -> None:
         """End the server's whole process group, whether or not its first process is still running."""
+        LIVE.discard(self)
         try:
             os.killpg(self.proc.pid, signal.SIGKILL)
         except ProcessLookupError:  # every process in the group has ended already
@@ -191,6 +210,10 @@ def trust(root: Path = ROOT, check: bool = False) -> list[dict]:
     root = Path(root).resolve()
     if not (root / ".codex" / "hooks.json").is_file():
         raise TrustError(f"{root / '.codex' / 'hooks.json'} does not exist")
+    # Checked before anything is written: a checkout whose hooks file does not register exactly the canonical command
+    # is refused with no change to Codex's config, project trust included (Astra, round 3, 2026-12-13).
+    if not registered(root):
+        raise TrustError(f"{root / '.codex' / 'hooks.json'} does not register the canonical Stop command: {CANONICAL}")
     hooks = _list(root)
     if not hooks and not check:
         _write(root, "projects", {str(root): {"trust_level": "trusted"}})
@@ -212,7 +235,9 @@ def trust(root: Path = ROOT, check: bool = False) -> list[dict]:
 
 
 def _exit_on_signal(signum, frame):  # noqa: ARG001  (the signal handler's signature)
-    raise SystemExit(128 + signum)          # unwinds through every close() in a finally
+    for server in list(LIVE):               # every live server ends now, wherever the interruption landed
+        server.close()
+    raise SystemExit(128 + signum)
 
 
 def main(argv: list[str]) -> int:

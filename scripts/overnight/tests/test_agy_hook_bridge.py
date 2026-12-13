@@ -1454,7 +1454,7 @@ def test_only_a_claim_the_lane_can_still_work_on_holds_it(tmp_path, monkeypatch)
         "d": {"owner": "lane-2", "state": "claimed", "todo_file": "todo/d.md", "section": 4},
     }}
     (tmp_path / "claims.json").write_text(json.dumps(claims))
-    assert lanes.actionable_claims("lane-9") == ["todo/a.md section 3", "todo/e.md section 5"]
+    assert lanes.actionable_claims("lane-9") is None                # an unbound bus (no repo.json) holds nothing
     mine = str(lanes._rev_path(lanes.LIFE_ROOT, "--path-format=absolute", "--git-common-dir").resolve())
     (tmp_path / "repo.json").write_text(json.dumps({"common_dir": mine}))
     assert lanes.actionable_claims("lane-9") == ["todo/a.md section 3", "todo/e.md section 5"]
@@ -1465,7 +1465,7 @@ def test_only_a_claim_the_lane_can_still_work_on_holds_it(tmp_path, monkeypatch)
     (tmp_path / "claims.json").write_text("{torn")
     assert lanes.actionable_claims("lane-9") is None
     (tmp_path / "claims.json").unlink()
-    assert lanes.actionable_claims("lane-9") == []
+    assert lanes.actionable_claims("lane-9") is None
 
 
 def test_a_lane_with_a_stop_requested_or_a_damaged_record_is_stopping(monkeypatch):
