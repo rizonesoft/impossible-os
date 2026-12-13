@@ -198,6 +198,12 @@ BOOT_REQUIRED_STRING_SIGNALS=(
 # Every other leg requires the claim, and with two or more CPUs each AP's
 # recorded readback of its own tables and stack, high, before READY.
 AP_ENV_TAKEN="${SMOKE_AP_ENVELOPE_TAKEN:-0}"
+# The kernel flavor this run boots: KERNEL_TESTS as the Makefile reads it (on
+# unless set). A test-flavor kernel prints lines a release kernel leaves out (the
+# CPU "high" readbacks); the build receipt fingerprints the flavor, so a pristine
+# image of the other flavor is refused below rather than judged by the wrong list.
+TEST_FLAVOR=0
+[ "${KERNEL_TESTS:-on}" = "on" ] && TEST_FLAVOR=1
 # The two outcomes of the AP bringup timeout (higher-half startup), each run by
 # the real arbitration, never a forced verdict:
 # SMOKE_ABANDON_AP=1 boots cmdline=test_abandon_ap=1: AP 1 claims its record
@@ -246,13 +252,15 @@ elif [ "$AP_ENV_TAKEN" = "1" ]; then
                                    "smp: 1 of ${SMOKE_SMP:-2} CPUs online")
 else
     BOOT_REQUIRED_STRING_SIGNALS+=("[BOOT] AP envelope 0x8000: claimed"
-                                   "smp: CPU 0 high: RSP 0xffff"
                                    "smp: ${SMOKE_SMP:-2} of ${SMOKE_SMP:-2} CPUs online")
+    [ "$TEST_FLAVOR" = "1" ] && BOOT_REQUIRED_STRING_SIGNALS+=("smp: CPU 0 high: RSP 0xffff")
 fi
 # Every AP that must come up says it runs high: all of them, but for the one
-# an injection takes out (AP 1), and none when the envelope was refused.
+# an injection takes out (AP 1), and none when the envelope was refused. Only a
+# test-flavor kernel prints these lines; a release boot halts instead of running
+# on a low table or stack, so reaching the prompt is its proof.
 AP_HIGH_EXPECTED=()
-if [ "$AP_ENV_TAKEN" != "1" ]; then
+if [ "$AP_ENV_TAKEN" != "1" ] && [ "$TEST_FLAVOR" = "1" ]; then
     for ((ap = AP_INJECTED + 1; ap < ${SMOKE_SMP:-2}; ap++)); do
         BOOT_REQUIRED_STRING_SIGNALS+=("smp: AP $ap high: POST16 0xd2a4 RSP 0xffff")
         AP_HIGH_EXPECTED+=("$ap")
