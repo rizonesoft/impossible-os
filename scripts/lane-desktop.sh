@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # lane-desktop.sh -- Windows desktop launchers for the lanes: the orchestrator (main, badged for its engine), the agy lanes 1 to 3,
-# helpers 4 to 8 and the temporary focus-plan lanes 11 to 14 the map defines.
+# helpers 4 to 8, the temporary focus-plan lanes 11 to 14 the map defines, and manual operator lanes 17 to 19.
 #
-#   bash scripts/lane-desktop.sh start <orchestrator|lane-1..lane-8|lane-11..lane-14>
+#   bash scripts/lane-desktop.sh start <orchestrator|lane-1..lane-8|lane-11..lane-14|lane-17..lane-19>
 #   bash scripts/lane-desktop.sh install   # create the lane shortcuts + icons
 #   bash scripts/lane-desktop.sh remove    # remove only the lane shortcuts + icons
 #   bash scripts/lane-desktop.sh remove-one <lane>   # remove one lane's shortcut + icon (lane.sh retire runs it)
@@ -16,8 +16,9 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT" || exit 1
 
-SHORTCUT_LANES=(orchestrator lane-1 lane-2 lane-3 lane-4 lane-5 lane-6 lane-7 lane-8)   # 4 to 8: optional helpers
+SHORTCUT_LANES=(orchestrator lane-1 lane-2 lane-3 lane-4 lane-5 lane-6 lane-7 lane-8 lane-17 lane-18 lane-19)   # 4 to 8: optional helpers; 17 to 19: manual operator lanes
 TEMP_LANES=(lane-11 lane-12 lane-13 lane-14)
+MANUAL_LANES=(lane-17 lane-18 lane-19)
 
 # The temporary lanes the map defines get shortcuts; a retired one (no map entry) has none. Read only by the
 # commands that list every lane (install, remove, check), with a nonblocking read of a small regular file, so a
@@ -47,14 +48,24 @@ engine = tomllib.load(open(sys.argv[1], "rb")).get("lane", {}).get("main", {}).g
 print("claude" if engine == "claude" else "agy", end="")' "$ROOT/.conclave/lanes.toml" 2>/dev/null || printf 'agy'
 }
 
-# Each lane's engine in the lane map (agy or codex), read once: its shortcut's runner mark follows it.
+# Each lane's engine in the lane map or manual registry (claude, agy, or codex), read once: its shortcut's runner mark follows it.
 declare -A LANE_ENGINE_OF=()
 lane_engine() {
   if [ "${#LANE_ENGINE_OF[@]}" -eq 0 ]; then
     local lane engine
-    while read -r lane engine; do LANE_ENGINE_OF[$lane]=$engine; done < <(python3 -c 'import sys, tomllib
+    while read -r lane engine; do LANE_ENGINE_OF[$lane]=$engine; done < <(python3 -c 'import pathlib, sys, tomllib
+sys.path.insert(0, str(pathlib.Path(sys.argv[1]).resolve().parent.parent / "scripts"))
+import lane_registry
 for name, cfg in tomllib.load(open(sys.argv[1], "rb")).get("lane", {}).items():
-    print(name, cfg.get("engine") if cfg.get("engine") in ("agy", "codex") else "agy")' "$ROOT/.conclave/lanes.toml" 2>/dev/null)
+    print(name, cfg.get("engine") if cfg.get("engine") in ("agy", "codex") else "agy")
+if len(sys.argv) > 2:
+    try:
+        entries = lane_registry.parse_registry(lane_registry._read_registry(pathlib.Path(sys.argv[2]).resolve().parent.parent))
+    except (OSError, UnicodeDecodeError, lane_registry.RegistryError):
+        entries = []
+    for w in entries:
+        if w.get("kind") == "manual" and w.get("name") and w.get("engine") in ("claude", "codex", "agy"):
+            print(w["name"], w["engine"])' "$ROOT/.conclave/lanes.toml" "$ROOT/.conclave/registry.toml" 2>/dev/null)
     LANE_ENGINE_OF[-]=agy                           # read once even when the map names no lane
   fi
   printf '%s' "${LANE_ENGINE_OF[$1]:-agy}"
@@ -79,6 +90,9 @@ shortcut_name_for() {
     lane-12)      printf 'Impossible OS Lane 12 Focus desktop' ;;
     lane-13)      printf 'Impossible OS Lane 13 Focus memory' ;;
     lane-14)      printf 'Impossible OS Lane 14' ;;
+    lane-17)      printf 'Impossible OS Lane 17 Manual (Claude)' ;;
+    lane-18)      printf 'Impossible OS Lane 18 Manual (Codex)' ;;
+    lane-19)      printf 'Impossible OS Lane 19 Manual (Gemini)' ;;
     *) return 1 ;;
   esac
 }
@@ -86,6 +100,8 @@ shortcut_name_for() {
 icon_name_for() {
   if [ "$1" = "orchestrator" ]; then
     printf 'impossible-os-orchestrator-%s.ico' "$(main_engine)"
+  elif [[ "$1" == lane-1[7-9] ]]; then
+    printf 'impossible-os-manual-%s.ico' "$1"
   else
     printf 'impossible-os-gemini-%s.ico' "$1"
   fi
@@ -149,6 +165,9 @@ make_lane_icons() {
     case "$lane" in
       lane-1[1-4])                                  # the engine's mark (Neon, or Codex for lane 14) and a number pill
         python3 "$icon" badge "$tmp/base.ico" "$runner" "$tmp/runner.ico" \
+          && python3 "$icon" number "$tmp/runner.ico" "$runner" "$(python3 "$ROOT/scripts/lane_registry.py" number "$lane")" "$target_dir/$(icon_name_for "$lane")" ;;
+      lane-1[7-9])                                  # manual operator lane: square badge overlay and a number pill
+        python3 "$icon" overlay "$tmp/base.ico" "$runner" "$tmp/runner.ico" \
           && python3 "$icon" number "$tmp/runner.ico" "$runner" "$(python3 "$ROOT/scripts/lane_registry.py" number "$lane")" "$target_dir/$(icon_name_for "$lane")" ;;
       *)
         python3 "$icon" lane-badge "$tmp/base.ico" "$lane" "$target_dir/$(icon_name_for "$lane")" "$runner" ;;
@@ -340,12 +359,77 @@ PY
   return "$missing"
 }
 
+start_manual_lane() {
+  local lane="$1" engine cmd session sock repo wt
+  IFS='|' read -r engine repo session sock < <(python3 -c '
+import pathlib, sys
+sys.path.insert(0, str(pathlib.Path(sys.argv[1]) / "scripts"))
+import lane_registry
+entries = lane_registry.parse_registry(lane_registry._read_registry(pathlib.Path(sys.argv[1])))
+e = next((x for x in entries if x.get("name") == sys.argv[2] and x.get("kind") == "manual"), None)
+if e is None:
+    sys.exit(f"manual lane {sys.argv[2]} not found in .conclave/registry.toml")
+print("|".join([e["engine"], e["repository"], e["session"], lane_registry.socket_of(e.get("server", ""))]))
+' "$ROOT" "$lane") || return 1
+  wt="$ROOT/$repo"
+  case "$engine" in
+    claude) cmd="claude" ;;
+    codex)  cmd="codex" ;;
+    agy)    cmd="agy" ;;
+    *) echo "unknown engine '$engine' for manual lane $lane" >&2; return 1 ;;
+  esac
+  if [ -e "$wt" ]; then
+    local root_common wt_common ident_ok
+    root_common="$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
+    wt_common="$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || {
+      echo "REFUSED: $wt exists but is not a git worktree of $ROOT" >&2
+      return 1
+    }
+    if [ "$(realpath "$wt_common")" != "$(realpath "$root_common")" ]; then
+      echo "REFUSED: $wt belongs to another repository ($wt_common != $root_common)" >&2
+      return 1
+    fi
+    ident_ok="$(python3 "$ROOT/scripts/lanes.py" caller-identity "$wt" 2>/dev/null | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+print("ok" if d.get("checkout_role") == "manual" and d.get("checkout_lane") == sys.argv[1] else "bad")
+' "$lane" 2>/dev/null)"
+    if [ "$ident_ok" != "ok" ]; then
+      echo "REFUSED: $wt is not a verified manual worktree for $lane" >&2
+      return 1
+    fi
+  else
+    git -C "$ROOT" worktree add --detach "$wt" HEAD || return 1
+  fi
+  local verified_pane pane_env pane_id
+  verified_pane="$(python3 "$ROOT/scripts/lanes.py" lane session-start "$lane" "$lane" "$wt" -- \
+    -e "IMPOSSIBLE_OS_LANE=$lane" -e "IMPOSSIBLE_OS_LANE_ROLE=manual" "$cmd")" || return 1
+  if ! [[ "$verified_pane" =~ ^%[0-9]+$ ]]; then
+    echo "REFUSED: session-start did not return a verified writer pane for $lane ('$verified_pane')" >&2
+    return 1
+  fi
+  pane_env="$(timeout 5 tmux -S "$sock" show-environment -t "=$session" IMPOSSIBLE_OS_WRITER_PANE 2>/dev/null)" || {
+    echo "REFUSED: could not read verified writer pane for $lane on $sock" >&2
+    return 1
+  }
+  pane_id="${pane_env#IMPOSSIBLE_OS_WRITER_PANE=}"
+  if [ "$pane_id" != "$verified_pane" ]; then
+    echo "REFUSED: writer pane changed between verification ($verified_pane) and attach ($pane_id) for $lane" >&2
+    return 1
+  fi
+  tmux -S "$sock" select-window -t "$verified_pane" \; select-pane -t "$verified_pane" \; attach-session -t "$verified_pane"
+}
+
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 
 case "${1:-}" in
   start)
     lane="${2:-}"
-    [ -n "$lane" ] || { echo "usage: lane-desktop.sh start <orchestrator|lane-1..lane-8|lane-11..lane-14>" >&2; exit 2; }
+    [ -n "$lane" ] || { echo "usage: lane-desktop.sh start <orchestrator|lane-1..lane-8|lane-11..lane-14|lane-17..lane-19>" >&2; exit 2; }
+    if [[ "$lane" == lane-1[7-9] ]]; then
+      start_manual_lane "$lane" || { pause_prompt; exit 1; }
+      exit 0
+    fi
     bash "$ROOT/scripts/lane.sh" start "$lane" || { pause_prompt; exit 1; }
     bash "$ROOT/scripts/lane.sh" attach "$lane" || { pause_prompt; exit 1; }
     ;;

@@ -69,7 +69,7 @@ if str(HERE.parent) not in sys.path:
 
 
 def registry() -> tuple[list[dict], str]:
-    """The lane registry's rows (scripts/lane_registry.py: every number 1 to 16), and why not when it cannot be read."""
+    """The lane registry's rows (scripts/lane_registry.py: every number 1 to 19), and why not when it cannot be read."""
     try:
         import lane_registry                          # noqa: PLC0415  (scripts/, on the path above)
         return lane_registry.rows(ROOT), ""
@@ -78,15 +78,16 @@ def registry() -> tuple[list[dict], str]:
 
 
 def number_rows(reg: list[dict], root: Path) -> list[dict]:
-    """The digest's rows: one per writer of every number 1 to 16, and one for a number with none (retired or
-    missing), so the snapshot always lists all sixteen. A session's or campaign's row carries its checkout's last
-    commit; a campaign's whether its run marker exists (read only: the watcher never writes another repository)."""
+    """The digest's rows: one per writer of every number 1 to 19, and one for a number with none (retired or
+    missing), so the snapshot always lists all nineteen. A session's, manual lane's or campaign's row carries its
+    checkout's last commit; a campaign's whether its run marker exists (read only: the watcher never writes another
+    repository)."""
     out = []
     end = time.monotonic() + 20                       # every checkout probe together: the snapshot must still be saved
     for r in reg:
         for w in r["writers"] or [{"name": "-", "kind": "-", "repository": ""}]:
             row = {"number": r["number"], "state": r["state"], "name": w["name"], "kind": w["kind"]}
-            if w["kind"] in ("session", "watcher", "campaign"):
+            if w["kind"] in ("session", "watcher", "campaign", "manual"):
                 repo = (root / w["repository"]).resolve()
                 left = int(end - time.monotonic())
                 row["head"] = (sh("git", "-C", str(repo), "log", "-1", "--format=%h %s", timeout=min(5, left))
@@ -271,9 +272,9 @@ def pane_screens(root: Path) -> dict[str, str]:
     (scripts/watcher/panes.py --status); a session started before its launcher recorded a pane is read from its
     session, since reading moves nothing (steers still go only to a resolved pane)."""
     out = {}
-    for row in sh("python3", "scripts/watcher/panes.py", "--status", cwd=root, timeout=20).splitlines():
+    for row in sh("python3", "scripts/watcher/panes.py", "--status-automated", cwd=root, timeout=20).splitlines():
         f = row.split("\t")
-        if len(f) < 6 or f[2] == "watcher":         # the watcher's own screen quotes what it caught
+        if len(f) < 6 or f[2] in ("watcher", "manual"):  # watcher quotes alerts; manual lanes are operator-driven (never idle/park alerted)
             continue
         if f[3] == "live" and f[5]:
             out[f[1]] = sh("tmux", "-S", f[4], "capture-pane", "-p", "-S", "-60", "-t", f[5], timeout=5)

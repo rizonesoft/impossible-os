@@ -3460,7 +3460,8 @@ def _run_locked(argv: list[str], fd: int, end: float) -> int:
     old = signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
     # The bound leads the group and holds the lock descriptor with it: if this wrapper is killed outright, the
     # bound still stops the command at `end` and the lock is freed then.
-    proc = subprocess.Popen(bound, pass_fds=(fd,), process_group=0)  # LIFECYCLE-WAIVER: stopped with its group below
+    env = {**os.environ, "IMPOSSIBLE_OS_PUSH_LOCK_HELD": "1", "IMPOSSIBLE_OS_PUSH_LOCK_FD": str(fd)}
+    proc = subprocess.Popen(bound, pass_fds=(fd,), process_group=0, env=env)  # LIFECYCLE-WAIVER: stopped with its group below
     try:
         try:
             rc = proc.wait(timeout=max(0.0, end - time.monotonic()) + GROUP_GRACE + LOCK_BOUND_SLACK)

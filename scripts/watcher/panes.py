@@ -301,7 +301,7 @@ def identify(target, root=None):
         return ({"name": "main", "kind": "run", "engine": main_engine(root), "socket": got[0], "session": got[1],
                  "pane": got[2]}, "") if got else (None, why)
     reg = _rows(root)
-    if target.isdigit() and 1 <= int(target) <= 16:
+    if target.isdigit() and int(target) in lane_registry.NUMBERS:
         row = reg[int(target) - 1]
     else:
         row, _w = _writer_of(target, reg)
@@ -357,11 +357,11 @@ def _resolve_writer(w, root):
     return resolve_entry(w, root)
 
 
-def status_rows(root):
+def status_rows(root, *, exclude_kinds=None, deadline_s: float = 12.0):
     global _STALLED, _SNAP
     _STALLED, _SNAP = set(), {}
     try:
-        rows = _status_rows(root)
+        rows = _status_rows(root, exclude_kinds=exclude_kinds, deadline_s=deadline_s)
         # A server that stalled after an earlier row on it resolved: that row's pane cannot be read either.
         return [(*r[:3], f"unresolved: tmux on {r[4]} stopped answering during this check", "", "")
                 if r[3] == "live" and r[4] in _STALLED else r for r in rows]
@@ -369,10 +369,12 @@ def status_rows(root):
         _STALLED, _SNAP = None, None
 
 
-def _status_rows(root):
+def _status_rows(root, *, exclude_kinds=None, deadline_s: float = 12.0):
     """One row for main and every number, from one registry snapshot: number, name, kind, state (`live` or why there
     is none), socket, pane. A permanent number that lost its definition gets a `missing` row even when another
     writer still holds it (lane 5's Codex session left after its mapped lane went)."""
+    import time
+    deadline = time.monotonic() + deadline_s if deadline_s > 0 else None
     out = []
     try:
         got, why = resolve_main(root)
@@ -384,6 +386,11 @@ def _status_rows(root):
         if row["state"] != "defined":
             out.append((n, "-", "-", row["state"], "", ""))
         for w in row["writers"]:
+            if exclude_kinds and w.get("kind") in exclude_kinds:
+                continue
+            if deadline is not None and time.monotonic() >= deadline:
+                out.append((n, w["name"], w["kind"], "unresolved: status resolution budget exceeded", "", ""))
+                continue
             try:
                 got, why = _resolve_one(w, root)
             except Exception as exc:                 # noqa: BLE001  one writer's fault never hides the other rows
@@ -474,6 +481,10 @@ def main(argv=None):
             return 0
         if argv == ["--status"]:
             for row in status_rows(root):
+                print("\t".join(row))
+            return 0
+        if argv == ["--status-automated"]:
+            for row in status_rows(root, exclude_kinds={"manual", "watcher"}):
                 print("\t".join(row))
             return 0
         named = bool(argv)

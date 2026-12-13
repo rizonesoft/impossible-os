@@ -1279,6 +1279,8 @@ def _writer_hold_reason(cwd: str, deadline: float | None = None) -> str | None:
     if lane and lane != "main":
         try:
             lanes = _primary_lanes()
+            if lane in getattr(lanes, "MANUAL_LANE_NAMES", ()):
+                return None
             if lanes.stop_pending(lane):
                 return None
             held = lanes.actionable_claims(lane)

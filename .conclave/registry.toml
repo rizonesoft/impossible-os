@@ -1,11 +1,12 @@
-# Every lane by number, 1 to 16 (operator 2026-12-12, todo/answers.md Q142). Lane-system lanes
-# (1 to 8, 11 to 14 while temporary) are defined in .conclave/lanes.toml; this file lists the sessions beside them:
-# the watcher, the mechanics session, standalone writers and the campaigns of the other repositories. Read through
+# Every lane by number, 1 to 19 (operator 2026-12-12, todo/answers.md Q142; manual lanes 17 to 19 added 2026-12-13).
+# Lane-system lanes (1 to 8, 11 to 14 while temporary) are defined in .conclave/lanes.toml; this file lists the
+# sessions beside them: the watcher, the mechanics session, standalone writers, the campaigns of the other
+# repositories, and manual operator lanes 17 (Claude), 18 (Codex), and 19 (Gemini). Read through
 # scripts/lane_registry.py, which merges both files and refuses one it cannot fully validate.
 #
-# Each [[entry]]: number (1 to 16), name, kind (watcher | session | campaign), engine, repository (relative to the
-# primary checkout), session (its tmux session), server (optional: a tmux socket path, or "-L <label>" for a named
-# server; default the per-user default socket). A session records its writer pane in the session as
+# Each [[entry]]: number (1 to 19), name, kind (watcher | session | campaign | manual), engine, repository (relative to
+# the primary checkout), session (its tmux session), server (optional: a tmux socket path, or "-L <label>" for a named
+# server; default the per-user default socket). A session or manual lane records its writer pane in the session as
 # IMPOSSIBLE_OS_WRITER_PANE when its launcher starts it; a campaign's writer is the pane whose process matches the
 # pid or process group in its run marker (build/unattended-run.json in its repository).
 
@@ -72,3 +73,29 @@ engine = "codex"
 repository = "../impossible-os-lane-14"
 session = "impossible-os-lane-14"
 migrating_to = "lane-14"
+
+# Manual lanes 17 (Claude), 18 (Codex), and 19 (Gemini) for hands-on operator work. Fixed engine per number,
+# own worktree ../impossible-os-lane-<N>; watcher reads and reports them but never steers, nudges, or idle-alerts them.
+[[entry]]
+number = 17
+name = "lane-17"
+kind = "manual"
+engine = "claude"
+repository = "../impossible-os-lane-17"
+session = "impossible-os-lane-17"
+
+[[entry]]
+number = 18
+name = "lane-18"
+kind = "manual"
+engine = "codex"
+repository = "../impossible-os-lane-18"
+session = "impossible-os-lane-18"
+
+[[entry]]
+number = 19
+name = "lane-19"
+kind = "manual"
+engine = "agy"
+repository = "../impossible-os-lane-19"
+session = "impossible-os-lane-19"

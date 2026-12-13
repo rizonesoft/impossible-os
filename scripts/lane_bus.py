@@ -277,9 +277,8 @@ def _bus_root() -> Path:
     return d
 
 
-def _atomic_write_json(path: Path, data: dict) -> None:
+def _atomic_write_bytes(path: Path, raw: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    raw = (json.dumps(data, indent=2, sort_keys=True) + "\n").encode("utf-8")
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
         with open(tmp, "wb") as fh:
@@ -290,6 +289,31 @@ def _atomic_write_json(path: Path, data: dict) -> None:
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+
+
+def _atomic_write_json(path: Path, data: dict) -> None:
+    raw = (json.dumps(data, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    _atomic_write_bytes(path, raw)
+
+
+def _check_claims_capacity(claims_data: dict) -> bytes:
+    raw = (json.dumps(claims_data, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    claims = claims_data.get("claims") if isinstance(claims_data, dict) else None
+    pending_notifies = (
+        sum(
+            1 for c in claims.values()
+            if isinstance(c, dict) and "assign_notified_at" in c and c["assign_notified_at"] is None
+        )
+        if isinstance(claims, dict) else 0
+    )
+    if len(raw) + pending_notifies * 64 > lanes.CLAIMS_MAX:
+        raise BusError(f"bus/claims.json would exceed {lanes.CLAIMS_MAX} bytes; release old claims first")
+    return raw
+
+
+def _write_claims_checked(claims_data: dict, *, encoded: bytes | None = None) -> None:
+    raw = encoded if encoded is not None else _check_claims_capacity(claims_data)
+    _atomic_write_bytes(_claims_path(), raw)
 
 
 def _read_json(path: Path, default: dict) -> dict:
@@ -767,6 +791,107 @@ def _assert_orchestrator_caller(repo_root: Path, lane_map: dict) -> None:
     _assert_repo_bus_owner(repo_root)
 
 
+def _manual_registry_entry(repo_root: Path, lane: str) -> dict | None:
+    """Return the .conclave/registry.toml entry if LANE is a registered manual lane (lane-17..lane-19), else None."""
+    primary = _primary_root(repo_root)
+    reg_path = primary / ".conclave" / "registry.toml"
+    if not reg_path.is_file():
+        return None
+    import lane_registry                              # noqa: PLC0415
+    try:
+        entries = lane_registry.parse_registry(lane_registry._read_registry(primary))
+    except (OSError, UnicodeDecodeError, lane_registry.RegistryError):
+        return None
+    return next((e for e in entries if e.get("name") == lane and e.get("kind") == "manual"), None)
+
+
+def _assert_manual_caller(repo_root: Path, lane_map: dict, target_lane: str) -> None:
+    ident = lanes.caller_identity()
+    env_role = str(ident["role"])
+    env_lane = str(ident["lane"])
+    if env_role == "worker":
+        raise BusError(f"manual lane operation for {target_lane} refused under IMPOSSIBLE_OS_LANE_ROLE=worker")
+    if env_lane and env_lane not in (lanes.MAIN, target_lane):
+        raise BusError(f"lane {env_lane} cannot act on behalf of manual lane {target_lane}")
+    cwd_top = lanes._rev_path(Path.cwd().resolve(), "--show-toplevel")
+    cwd_common = lanes._rev_path(cwd_top, "--path-format=absolute", "--git-common-dir").resolve()
+    repo_common = lanes._rev_path(repo_root, "--path-format=absolute", "--git-common-dir").resolve()
+    if cwd_common != repo_common:
+        raise BusError(f"manual operation for {target_lane} cannot be invoked from a different repository ({cwd_top})")
+    cwd_lane = _cwd_lane_in_repo(repo_root, lane_map)
+    cwd_manual = lanes.manual_lane_for_worktree(cwd_top)
+    if cwd_lane != lanes.MAIN and cwd_manual != target_lane:
+        where = cwd_manual or cwd_lane or "unidentified directory"
+        raise BusError(f"manual operation for {target_lane} cannot be invoked from {where}")
+    _assert_repo_bus_owner(repo_root)
+
+
+def _manual_claim_dead(
+    claim: dict,
+    *,
+    probe_cache: dict[tuple[str, str], bool] | None = None,
+    probe_deadline: float | None = None,
+) -> bool:
+    """True only when a manual claim's tmux session is positively absent AND its recorded pid is positively dead.
+    Uncertain tmux or process liveness (or an expired aggregate liveness budget) preserves the claim."""
+    import lane_registry                              # noqa: PLC0415
+    owner = claim.get("owner")
+    if not isinstance(owner, str) or not owner:
+        return False
+    raw_session = claim.get("session")
+    if not isinstance(raw_session, str) or lane_registry.SESSION_RE.fullmatch(raw_session) is None:
+        return False
+    raw_server = claim.get("server", "")
+    if not isinstance(raw_server, str) or "\x00" in raw_server or (
+        raw_server != ""
+        and not raw_server.startswith("/")
+        and re.fullmatch(r"-L [A-Za-z0-9_.-]{1,64}", raw_server) is None
+    ):
+        return False
+    pid = claim.get("pid")
+    if not lanes._pid_ok(pid) or pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        pass
+    except (PermissionError, OverflowError, ValueError, OSError):
+        return False
+    else:
+        return False
+    session = raw_session
+    sock = lane_registry.socket_of(raw_server)
+    sock_timeout_key = ("__socket_timeout__", sock)
+    if probe_cache is not None and sock_timeout_key in probe_cache:
+        return False
+    cache_key = (sock, session)
+    if probe_cache is not None and cache_key in probe_cache:
+        session_absent = probe_cache[cache_key]
+    else:
+        probe_timeout = 0.3
+        if probe_deadline is not None:
+            rem = probe_deadline - time.monotonic()
+            if rem <= 0.05:
+                if probe_cache is not None:
+                    probe_cache[cache_key] = False
+                return False
+            probe_timeout = min(0.3, rem)
+        try:
+            r = lanes._tmux(sock, "has-session", "-t", f"={session}", timeout=probe_timeout)
+        except ValueError:
+            session_absent = False
+        else:
+            if r.returncode == 124 or "timed out" in (r.stderr or "").lower():
+                session_absent = False
+                if probe_cache is not None:
+                    probe_cache[sock_timeout_key] = False
+            else:
+                session_absent = r.returncode != 0 and lanes._absent(r)
+        if probe_cache is not None:
+            probe_cache[cache_key] = session_absent
+    return bool(session_absent)
+
+
 def _assert_worker_caller(repo_root: Path, lane_map: dict, target_lane: str) -> None:
     ident = lanes.caller_identity()
     env_role = str(ident["role"])
@@ -846,12 +971,17 @@ def _other_reserved_paths(lane_map: dict, claims_data: dict, exclude_lane: str,
             held.extend(lcfg["paths"])
         if lane_states.get(lname) == lanes.LIVE:
             held.extend(dyn.get(lname, []))
-    for c in claims_data.get("claims", {}).values():
+    for ckey, c in claims_data.get("claims", {}).items():
         if not isinstance(c, dict):
             continue
         if c.get("state") == "landed" or (c.get("owner") == exclude_lane and not _integrator_holds(c, handoffs)):
             continue
-        held.extend(c.get("leased_paths") or [])
+        if "leased_paths" not in c:
+            continue
+        lp = c["leased_paths"]
+        if not lanes._strings(lp):
+            raise BusError(f"claims.json contains damaged leased_paths for claim {ckey!r}; inspect or repair bus/claims.json")
+        held.extend(lp)
     return held
 
 
@@ -919,25 +1049,42 @@ def _section_index(repo_root: Path, todo_file: str) -> dict[int, str]:
     A file that cannot be stat-ed, is not a regular file, or cannot be read or decoded raises (OSError or
     UnicodeDecodeError): an empty mapping always means the file was read and holds no sections."""
     p = repo_root / todo_file
-    st = p.stat()
-    if not stat.S_ISREG(st.st_mode):
-        raise OSError(f"{todo_file} is not a regular file")
-    key = (str(p), st.st_ino, st.st_mtime_ns, st.st_size)
-    got = _SECTIONS.get(key)
-    if got is None:
-        got = {}
-        fence, text = _todo_fence(), p.read_text(encoding="utf-8")
-        reason = fence.scan_text(text).unclosed_reason()
-        if reason:       # an unfinished fence or comment hides every section after it: no evidence, like a failed read
-            raise OSError(f"{todo_file} is not well-formed ({reason})")
-        # The roadmap's one section splitter (todo_fence.section_blocks): an indented heading is a section, a
-        # heading inside a code fence (an example) is not, exactly as the planner and the todo tools read them.
-        for n, _title, lines in fence.section_blocks(text):
-            got.setdefault(n, "\n".join(lines))
-        if len(_SECTIONS) > 256:
-            _SECTIONS.clear()
-        _SECTIONS[key] = got
-    return got
+    fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(f"{todo_file} is not a regular file")
+        if st.st_size > 4 * 1024 * 1024:
+            raise OSError(f"{todo_file} exceeds 4 MiB limit")
+        key = (str(p), st.st_ino, st.st_mtime_ns, st.st_size)
+        got = _SECTIONS.get(key)
+        if got is None:
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                buf = os.read(fd, 65536)
+                if not buf:
+                    break
+                total += len(buf)
+                if total > 4 * 1024 * 1024:
+                    raise OSError(f"{todo_file} exceeds 4 MiB limit")
+                chunks.append(buf)
+            text = b"".join(chunks).decode("utf-8")
+            got = {}
+            fence = _todo_fence()
+            reason = fence.scan_text(text).unclosed_reason()
+            if reason:       # an unfinished fence or comment hides every section after it: no evidence, like a failed read
+                raise OSError(f"{todo_file} is not well-formed ({reason})")
+            # The roadmap's one section splitter (todo_fence.section_blocks): an indented heading is a section, a
+            # heading inside a code fence (an example) is not, exactly as the planner and the todo tools read them.
+            for n, _title, lines in fence.section_blocks(text):
+                got.setdefault(n, "\n".join(lines))
+            if len(_SECTIONS) > 256:
+                _SECTIONS.clear()
+            _SECTIONS[key] = got
+        return got
+    finally:
+        os.close(fd)
 
 
 def _section_text(repo_root: Path, todo_file: str, section_n: int) -> str:
@@ -1388,6 +1535,66 @@ def _load_lane5_snapshot(root: Path, *, candidates_json: Path | None = None,
         return snap_sig, tracked, ready, snap_rows, snap_corpus, cjson_hints
 
 
+def _effective_claim_lease(lane_map: dict, lane: str, claim: dict, old_rec: dict | None = None) -> list[str]:
+    """Return validated leased_paths for CLAIM; if absent, recover from the worker's live record; raise BusError if damaged."""
+    if "leased_paths" in claim:
+        if not lanes._strings(claim["leased_paths"]):
+            raise BusError(f"claim for {lane} has damaged leased_paths")
+        return list(claim["leased_paths"])
+    if old_rec is None and lane in lane_map["lanes"] and lane != lanes.MAIN:
+        _, old_rec = lanes.read_lane_record(lane_map, lane)
+    if isinstance(old_rec, dict) and "leased_paths" in old_rec and lanes._strings(old_rec["leased_paths"]):
+        return list(old_rec["leased_paths"])
+    return []
+
+
+def _malformed_claim_info(
+    lane_map: dict, claims: dict, handoffs: dict
+) -> tuple[set[str], set[str], set[str]]:
+    """Classify malformed claims and handoffs -> (malformed_claim_keys, malformed_handoff_ids, protected_workers)."""
+    malformed_claim_keys: set[str] = {
+        k for k, cl in claims.items()
+        if not isinstance(cl, dict)
+        or not isinstance(cl.get("owner"), str)
+        or not cl.get("owner")
+        or (cl.get("handoff_id") is not None and not isinstance(cl.get("handoff_id"), str))
+        or ("leased_paths" in cl and not lanes._strings(cl["leased_paths"]))
+        or (bool(cl.get("manual")) and cl.get("owner") not in lanes.MANUAL_LANE_NAMES)
+    }
+    malformed_workers: set[str] = {
+        claims[k]["owner"]
+        for k in malformed_claim_keys
+        if isinstance(claims.get(k), dict) and isinstance(claims[k].get("owner"), str)
+    }
+    has_unowned_malformed = any(
+        not isinstance(claims.get(k), dict) or not isinstance(claims[k].get("owner"), str) or not claims[k].get("owner")
+        for k in malformed_claim_keys
+    )
+    malformed_handoff_ids: set[str] = {
+        hid for hid, ho in handoffs.items()
+        if isinstance(ho, dict)
+        and ho.get("state") not in ("landed", "superseded")
+        and "leased_paths" in ho
+        and not lanes._strings(ho["leased_paths"])
+    }
+    protected_workers: set[str] = set(malformed_workers)
+    for hid in malformed_handoff_ids:
+        hlane = handoffs[hid].get("lane")
+        if isinstance(hlane, str) and hlane:
+            protected_workers.add(hlane)
+    if malformed_claim_keys:
+        for wname in lane_map["lanes"]:
+            if wname == lanes.MAIN:
+                continue
+            if has_unowned_malformed:
+                protected_workers.add(wname)
+                continue
+            wst, wrec = lanes.read_lane_record(lane_map, wname)
+            if wst == lanes.LIVE and isinstance(wrec, dict) and str(wrec.get("section") or "") in malformed_claim_keys:
+                protected_workers.add(wname)
+    return malformed_claim_keys, malformed_handoff_ids, protected_workers
+
+
 def cmd_beat(args: argparse.Namespace, repo_root: Path) -> int:
     lane_map = _load_map(repo_root)
     lcfg = _check_lane(lane_map, args.lane)
@@ -1413,12 +1620,26 @@ def cmd_beat(args: argparse.Namespace, repo_root: Path) -> int:
             print(json.dumps({"ok": True, "lane": lanes.MAIN, "pid": pid}))
             return 0
         claims_data = _load_claims()
-        mine = [(k, c) for k, c in claims_data.get("claims", {}).items()
-                if c.get("owner") == args.lane and c.get("state") != "landed"]
+        claims_map = claims_data.get("claims", {})
+        mine = [(k, c) for k, c in claims_map.items()
+                if isinstance(c, dict) and c.get("owner") == args.lane and c.get("state") != "landed"]
+        need_handoffs = (not mine) or (mine[0][1].get("handoff_id") is not None)
+        handoffs_map = _load_handoffs().get("handoffs", {}) if need_handoffs else {}
+        _, _, protected_workers = _malformed_claim_info(lane_map, claims_map, handoffs_map)
         _, old = lanes.read_lane_record(lane_map, args.lane)
-        if mine:
+        if args.lane in protected_workers and isinstance(old, dict):
+            leased = list(old["leased_paths"]) if "leased_paths" in old and lanes._strings(old["leased_paths"]) else []
+            sec = str(old.get("section") or "")
+            tf = str(old.get("todo_file") or "")
+            default_status = str(old.get("status") or "working")
+        elif mine:
             key, claim = mine[0]
-            leased = list(claim.get("leased_paths") or [])
+            if "leased_paths" in claim and lanes._strings(claim["leased_paths"]):
+                leased = list(claim["leased_paths"])
+            elif isinstance(old, dict) and "leased_paths" in old and lanes._strings(old["leased_paths"]):
+                leased = list(old["leased_paths"])
+            else:
+                leased = []
             sec = key
             tf = claim.get("todo_file") or ""
             default_status = "waiting-integration" if claim.get("state") == "ready" else "working"
@@ -1428,8 +1649,8 @@ def cmd_beat(args: argparse.Namespace, repo_root: Path) -> int:
             tf = ""
             # A worker whose handoff is on main (integrating or rolling back) holds no claim, but it is
             # not idle: it waits for that handoff, exactly as assign and the claims refuse it.
-            on_main = [h for h in _load_handoffs().get("handoffs", {}).values()
-                       if h.get("lane") == args.lane and h.get("state") in HANDOFF_ON_MAIN]
+            on_main = [h for h in handoffs_map.values()
+                       if isinstance(h, dict) and h.get("lane") == args.lane and h.get("state") in HANDOFF_ON_MAIN]
             default_status = "integrating" if on_main else "idle"
         # The status is derived from the bus every beat (a ready claim, a handoff on main, a claim being
         # worked on, or none), never carried over from the previous record; --status overrides it.
@@ -1487,6 +1708,20 @@ def _armed_recovery_active(owner: str, claim: dict, lane_map: dict) -> bool:
     return (_now() - max(timestamps)) <= grace_secs
 
 
+def _resolve_handoff_lease(ho: dict, claim: dict | None) -> tuple[list[str] | None, bool]:
+    """Resolve validated leased_paths for a handoff transition -> (paths_or_None, valid).
+    Rejects explicit null or non-string-list leases; preserves existing leases when absent."""
+    if "leased_paths" in ho:
+        if not lanes._strings(ho["leased_paths"]):
+            return None, False
+        return list(ho["leased_paths"]), True
+    if isinstance(claim, dict) and "leased_paths" in claim:
+        if not lanes._strings(claim["leased_paths"]):
+            return None, False
+        return list(claim["leased_paths"]), True
+    return None, True
+
+
 def _reap_stale_locked(
     lane_map: dict,
     claims_data: dict,
@@ -1507,11 +1742,25 @@ def _reap_stale_locked(
     mutated_handoffs = False
     mutated_eco = False
 
+    malformed_claim_keys, malformed_handoff_ids, protected_workers = _malformed_claim_info(
+        lane_map, claims, handoffs
+    )
+
+    deferred_worker_syncs: list[tuple[str, dict]] = []
+
+    def _sync_if_unprotected(wname: str, **kw) -> None:
+        if wname in protected_workers:
+            return
+        deferred_worker_syncs.append((wname, kw))
+
     # An interrupted requeue is finished first, so the repairs below read its records whole.
     for hid, ho in handoffs.items():
         if not ho.get("requeue_intent"):
             continue
         k = f"{ho.get('todo_file')} {SEC_SIGN}{ho.get('section')}"
+        ho_lane = ho.get("lane")
+        if k in malformed_claim_keys or (isinstance(ho_lane, str) and ho_lane in protected_workers):
+            continue
         if ho["requeue_intent"].get("rollback"):
             # Finished only by the integrator, after it checks on a fresh tip that the member is still undone:
             # a runner may have reverted the rollback since, and a revived member must not go back to ready.
@@ -1519,8 +1768,12 @@ def _reap_stale_locked(
             continue
         stale.append({"handoff": hid, "claim": k, "owner": ho.get("lane"), "state": "interrupted-requeue"})
         if apply:
-            _requeue_steps(lane_map, hid, ho, claims)
-            mutated_claims = mutated_handoffs = True
+            def _reap_requeue_write(which: str) -> None:
+                if which == "handoffs":
+                    _atomic_write_json(_handoffs_path(), ho_obj)
+                else:
+                    _write_claims_checked(claims_data)
+            _requeue_steps(lane_map, hid, ho, claims, _reap_requeue_write)
 
     ready_ordered = sorted(
         [(hid, ho) for hid, ho in handoffs.items() if ho.get("state") == "ready"],
@@ -1535,6 +1788,8 @@ def _reap_stale_locked(
 
     for hid, ho in ready_ordered:
         k = f"{ho.get('todo_file')} {SEC_SIGN}{ho.get('section')}"
+        if k in malformed_claim_keys:
+            continue
         cl = claims.get(k)
         worker = ho.get("lane")
         rep_id = str(ho.get("replaces_handoff_id") or "")
@@ -1574,13 +1829,21 @@ def _reap_stale_locked(
                     prev_ho["updated_at"] = _now()
                     mutated_handoffs = True
                 if isinstance(worker, str) and worker in lane_map["lanes"] and worker != lanes.MAIN:
-                    st, _ = lanes.read_lane_record(lane_map, worker)
-                    if st != lanes.OFF:
-                        _sync_worker_record(
-                            lane_map, worker,
-                            leased_paths=list(cl.get("leased_paths") or ho.get("leased_paths") or []),
-                            section=k, todo_file=ho["todo_file"], status="waiting-integration",
-                        )
+                    rec_lp = (
+                        list(cl["leased_paths"]) if "leased_paths" in cl and lanes._strings(cl["leased_paths"])
+                        else list(ho["leased_paths"]) if "leased_paths" in ho and lanes._strings(ho["leased_paths"])
+                        else _effective_claim_lease(lane_map, worker, cl)
+                    )
+                    if "leased_paths" not in cl:
+                        cl["leased_paths"] = rec_lp
+                    if "leased_paths" not in ho:
+                        ho["leased_paths"] = rec_lp
+                        mutated_handoffs = True
+                    _sync_if_unprotected(
+                        worker,
+                        leased_paths=rec_lp,
+                        section=k, todo_file=ho["todo_file"], status="waiting-integration",
+                    )
         elif cl is None or cl.get("handoff_id") != hid or cl.get("owner") != worker:
             stale.append({"handoff": hid, "claim": k, "owner": worker, "state": "orphan-ready-handoff"})
             if apply:
@@ -1592,7 +1855,13 @@ def _reap_stale_locked(
     # unfinished transition left them, never "repaired" back to integrating or to a lease.
     rollback_pending = {hid for hid, ho in handoffs.items()
                         if isinstance(ho.get("requeue_intent"), dict) and ho["requeue_intent"].get("rollback")}
+    manual_probe_cache: dict[tuple[str, str], bool] = {}
+    manual_probe_deadline = time.monotonic() + 0.5
     for key, claim in list(claims.items()):
+        if key in malformed_claim_keys:
+            bad_owner = claim.get("owner") if isinstance(claim, dict) else None
+            stale.append({"claim": key, "owner": repr(bad_owner), "state": "malformed-owner"})
+            continue
         owner = claim.get("owner")
         state = claim.get("state")
         hid = claim.get("handoff_id")
@@ -1617,18 +1886,21 @@ def _reap_stale_locked(
             state != "fix-requested" or owner != ho.get("lane")
         ):
             worker = ho["lane"]
-            leased = list(ho.get("leased_paths") or [])
+            leased, lease_ok = _resolve_handoff_lease(ho, claim)
+            if not lease_ok:
+                stale.append({"claim": key, "owner": owner, "state": "malformed-handoff-lease"})
+                continue
             stale.append({"claim": key, "owner": owner, "state": "interrupted-integrate-reject"})
             if apply:
                 claim["owner"] = worker
                 claim["state"] = "fix-requested"
-                claim["leased_paths"] = leased
+                if leased is not None:
+                    claim["leased_paths"] = leased
                 claim["updated_at"] = _now()
                 mutated_claims = True
-                st, _ = lanes.read_lane_record(lane_map, worker)
-                if st != lanes.OFF:
-                    _sync_worker_record(
-                        lane_map, worker,
+                if leased is not None:
+                    _sync_if_unprotected(
+                        worker,
                         leased_paths=leased, section=key, todo_file=ho["todo_file"], status="working",
                     )
             # The repaired claim is the worker's now: it goes through the same stale-owner check below,
@@ -1640,32 +1912,48 @@ def _reap_stale_locked(
             if state != "rolling-back" or owner != lanes.MAIN:
                 stale.append({"claim": key, "owner": owner, "state": "interrupted-rollback"})
                 if apply:
+                    lease_lane = ho.get("lane") if isinstance(ho.get("lane"), str) and ho.get("lane") else owner
+                    leased_ho, leased_ok = _resolve_handoff_lease(ho, claim)
+                    if leased_ok:
+                        if leased_ho is None:
+                            leased_ho = _effective_claim_lease(lane_map, lease_lane, claim)
+                        if "leased_paths" not in claim:
+                            claim["leased_paths"] = list(leased_ho)
+                        if "leased_paths" not in ho:
+                            ho["leased_paths"] = list(leased_ho)
+                            mutated_handoffs = True
                     claim["state"] = "rolling-back"
                     claim["owner"] = lanes.MAIN
                     claim["updated_at"] = _now()
                     mutated_claims = True
                     if owner in lane_map["lanes"] and owner != lanes.MAIN:
-                        st, _ = lanes.read_lane_record(lane_map, owner)
-                        if st != lanes.OFF:
-                            _sync_worker_record(
-                                lane_map, owner,
-                                leased_paths=[], section="", todo_file="", status="integrating",
-                            )
+                        _sync_if_unprotected(
+                            owner,
+                            leased_paths=[], section="", todo_file="", status="integrating",
+                        )
             continue
         if ho and ho.get("state") == "integrating" and (state != "integrating" or owner != lanes.MAIN):
             stale.append({"claim": key, "owner": owner, "state": "interrupted-integrate-begin"})
             if apply:
+                lease_lane = ho.get("lane") if isinstance(ho.get("lane"), str) and ho.get("lane") else owner
+                leased_ho, leased_ok = _resolve_handoff_lease(ho, claim)
+                if leased_ok:
+                    if leased_ho is None:
+                        leased_ho = _effective_claim_lease(lane_map, lease_lane, claim)
+                    if "leased_paths" not in claim:
+                        claim["leased_paths"] = list(leased_ho)
+                    if "leased_paths" not in ho:
+                        ho["leased_paths"] = list(leased_ho)
+                        mutated_handoffs = True
                 claim["state"] = "integrating"
                 claim["owner"] = lanes.MAIN
                 claim["updated_at"] = _now()
                 mutated_claims = True
                 if owner in lane_map["lanes"] and owner != lanes.MAIN:
-                    st, _ = lanes.read_lane_record(lane_map, owner)
-                    if st != lanes.OFF:
-                        _sync_worker_record(
-                            lane_map, owner,
-                            leased_paths=[], section="", todo_file="", status="integrating",
-                        )
+                    _sync_if_unprotected(
+                        owner,
+                        leased_paths=[], section="", todo_file="", status="integrating",
+                    )
             continue
         if state in ("integrating", "rolling-back") or state == "ready":
             continue
@@ -1679,6 +1967,13 @@ def _reap_stale_locked(
                     del claims[key]
                     mutated_claims = True
             continue
+        if owner in lanes.MANUAL_LANE_NAMES and owner not in lane_map["lanes"]:
+            if _manual_claim_dead(claim, probe_cache=manual_probe_cache, probe_deadline=manual_probe_deadline):
+                stale.append({"claim": key, "owner": owner, "state": "stale-manual-claim"})
+                if apply:
+                    del claims[key]
+                    mutated_claims = True
+            continue
         if lane_states.get(owner) == lanes.OFF:
             if _armed_recovery_active(owner, claim, lane_map):
                 stale.append({"claim": key, "owner": owner, "state": "recovering-armed"})
@@ -1687,26 +1982,101 @@ def _reap_stale_locked(
             if apply:
                 del claims[key]
                 mutated_claims = True
-                if owner in lane_map["lanes"] and owner != lanes.MAIN:
+                if owner in lane_map["lanes"] and owner != lanes.MAIN and owner not in protected_workers:
                     lanes.clear(owner)
 
-    # Reconcile worker `<lane>.json` records against authoritative `claims.json`.
+    # Reconstruct missing claims for interrupted rejected handoffs (notified_at is None) before worker reconciliation.
+    for hid, ho in handoffs.items():
+        if not isinstance(ho, dict) or ho.get("state") != "rejected" or ho.get("notified_at") is not None:
+            continue
+        if hid in malformed_handoff_ids:
+            continue
+        worker = ho.get("lane")
+        if not (isinstance(worker, str) and worker in lane_map["lanes"] and worker != lanes.MAIN):
+            continue
+        if not ho.get("todo_file") or ho.get("section") is None:
+            continue
+        k = f"{ho['todo_file']} {SEC_SIGN}{ho['section']}"
+        if k in claims or k in malformed_claim_keys:
+            continue
+        leased, lease_ok = _resolve_handoff_lease(ho, None)
+        if not lease_ok:
+            protected_workers.add(worker)
+            malformed_handoff_ids.add(hid)
+            continue
+        stale.append({"claim": k, "owner": worker, "state": "interrupted-reject-missing-claim"})
+        if apply:
+            claims[k] = {
+                "claim_id": uuid.uuid4().hex[:10],
+                "owner": worker,
+                "todo_file": ho["todo_file"],
+                "section": ho["section"],
+                "title": k,
+                "branch": ho.get("branch") or "",
+                "base_sha": ho.get("base_sha") or "",
+                "head_sha": ho.get("head_sha") or "",
+                **({"leased_paths": list(leased)} if leased is not None else {}),
+                "handoff_id": hid,
+                "state": "fix-requested",
+                "claimed_at": _now(),
+                "updated_at": _now(),
+                "notes": "",
+            }
+            mutated_claims = True
+        else:
+            protected_workers.add(worker)
+
+    if apply and mutated_handoffs:
+        _atomic_write_json(_handoffs_path(), ho_obj)
+        mutated_handoffs = False
+    if apply and mutated_claims:
+        _write_claims_checked(claims_data)
+        mutated_claims = False
+    for hid, ho in handoffs.items():
+        if isinstance(ho, dict) and ho.get("state") in ("ready", "integrating", "rolling-back") and ho.get("pending_ecosystem"):
+            stale.append({"handoff": hid, "owner": ho.get("lane"), "state": "pending-eco-publish"})
+            if apply:
+                try:
+                    if _apply_pending_ecosystem(ho, eco_obj):
+                        mutated_eco = True
+                    ho.pop("pending_ecosystem", None)
+                    mutated_handoffs = True
+                except BusError:
+                    pass
+    if apply and mutated_eco:
+        _atomic_write_json(_ecosystem_path(), eco_obj)
+        mutated_eco = False
+    if apply and deferred_worker_syncs:
+        for wname, kw in deferred_worker_syncs:
+            if wname in protected_workers:
+                continue
+            st_w, _ = lanes.read_lane_record(lane_map, wname)
+            if st_w != lanes.OFF:
+                _sync_worker_record(lane_map, wname, **kw)
+
+    # Reconcile worker `<lane>.json` records against authoritative `claims.json` after durable persistence.
+    valid_claims = {k: c for k, c in claims.items() if k not in malformed_claim_keys and isinstance(c, dict)}
     for worker_name in sorted(lane_map["lanes"]):
         if worker_name == lanes.MAIN:
             continue
         st, rec = lanes.read_lane_record(lane_map, worker_name)
         if st != lanes.LIVE or not isinstance(rec, dict):
             continue
-        if any(c.get("handoff_id") in rollback_pending for c in claims.values()
-               if c.get("owner") == worker_name or handoffs.get(c.get("handoff_id") or "", {}).get("lane")
-               == worker_name):
+        rec_sec = str(rec.get("section") or "")
+        if worker_name in protected_workers or rec_sec in malformed_claim_keys:
+            continue
+        if any(
+            isinstance(c.get("handoff_id"), str) and c.get("handoff_id") in rollback_pending
+            for c in valid_claims.values()
+            if c.get("owner") == worker_name
+            or (isinstance(c.get("handoff_id"), str) and handoffs.get(c["handoff_id"], {}).get("lane") == worker_name)
+        ):
             continue
         active_for_worker = [
-            (k, c) for k, c in claims.items()
+            (k, c) for k, c in valid_claims.items()
             if c.get("owner") == worker_name and c.get("state") not in ("landed", "integrating", "rolling-back")
         ]
         rec_leased = list(rec.get("leased_paths") or [])
-        rec_sec = str(rec.get("section") or "")
         if not active_for_worker:
             if rec_leased:
                 stale.append({"lane": worker_name, "state": "orphan-worker-lease"})
@@ -1717,7 +2087,9 @@ def _reap_stale_locked(
                     )
         else:
             k, c = active_for_worker[0]
-            c_leased = list(c.get("leased_paths") or [])
+            if "leased_paths" not in c:
+                continue
+            c_leased = list(c["leased_paths"])
             if rec_leased != c_leased or rec_sec != k:
                 stale.append({"lane": worker_name, "claim": k, "state": "unsynced-worker-lease"})
                 if apply:
@@ -1726,13 +2098,6 @@ def _reap_stale_locked(
                         leased_paths=c_leased, section=k, todo_file=str(c.get("todo_file") or ""),
                         status="waiting-integration" if c.get("state") == "ready" else "working",
                     )
-
-    if apply and mutated_claims:
-        _atomic_write_json(_claims_path(), claims_data)
-        mutated_claims = False
-    if apply and mutated_handoffs:
-        _atomic_write_json(_handoffs_path(), ho_obj)
-        mutated_handoffs = False
 
     # Flush notifications only AFTER repaired claims and handoffs are safely persisted.
     for hid, ho in handoffs.items():
@@ -1743,7 +2108,10 @@ def _reap_stale_locked(
                 _post_message_once(lanes.MAIN, ho["lane"], "handoff", _handoff_payload(ho), event_id=f"handoff:{hid}")
                 ho["ready_notified_at"] = _now()
                 mutated_handoffs = True
-        if ho.get("notified_at") is not None:
+        if ho.get("notified_at") is not None or hid in malformed_handoff_ids:
+            continue
+        ho_claim_key = f"{ho.get('todo_file')} {SEC_SIGN}{ho.get('section')}"
+        if ho_claim_key in malformed_claim_keys:
             continue
         worker = ho.get("lane")
         if not (isinstance(worker, str) and worker in lane_map["lanes"] and worker != lanes.MAIN):
@@ -1777,7 +2145,7 @@ def _reap_stale_locked(
                 ho["notified_at"] = _now()
                 mutated_handoffs = True
 
-    for key, claim in list(claims.items()):
+    for key, claim in list(valid_claims.items()):
         owner = claim.get("owner")
         if (
             claim.get("state") == "assigned"
@@ -1814,7 +2182,7 @@ def _reap_stale_locked(
                     req["notified_at"] = _now()
                     mutated_eco = True
     if apply and mutated_claims:
-        _atomic_write_json(_claims_path(), claims_data)
+        _write_claims_checked(claims_data)
     if apply and mutated_handoffs:
         _atomic_write_json(_handoffs_path(), ho_obj)
     if apply and mutated_eco:
@@ -2704,8 +3072,14 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                 st, _old = lanes.read_lane_record(cur_map, args.lane)
                 if st == lanes.DAMAGED:
                     raise BusError(f"lane {args.lane} has a damaged record; inspect or clear it first")
+                _, _, protected_workers = _malformed_claim_info(cur_map, claims, handoffs_data.get("handoffs", {}))
+                if args.lane in protected_workers:
+                    raise BusError(
+                        f"cannot admit claim for {args.lane} while malformed claims obscure ownership; "
+                        "inspect or repair bus/claims.json"
+                    )
 
-            my_claims = [c for c in claims.values() if c.get("owner") == args.lane and c.get("state") != "landed"]
+            my_claims = [c for c in claims.values() if isinstance(c, dict) and c.get("owner") == args.lane and c.get("state") != "landed"]
             orch_state, _ = _orchestrator_state(cur_map)
             if my_claims and not is_main:
                 if orch_state != lanes.LIVE:
@@ -2920,7 +3294,7 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                 "notes": "",
             }
             claims[key] = claim
-            _atomic_write_json(_claims_path(), claims_data)
+            _write_claims_checked(claims_data)
             if not is_main:
                 _sync_worker_record(
                     cur_map, args.lane,
@@ -2946,8 +3320,98 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
         raise BusError("TODO corpus changed during claim-next; retry")
 
 
+def _claim_section_manual(args: argparse.Namespace, repo_root: Path, lane_map: dict, manual_entry: dict) -> int:
+    _assert_manual_caller(repo_root, lane_map, args.lane)
+    todo_file = args.todo.strip()
+    if not _todo_file_ok(todo_file):
+        raise BusError(f"invalid --todo path {todo_file!r}")
+    sec = int(args.section)
+    key = f"{todo_file} {SEC_SIGN}{sec}"
+    explicit = _validate_paths([todo_file, *args.paths.split(",")], allow_orchestrator=True) if args.paths else None
+    _warm_primary_root(repo_root)
+    primary = _primary_root(repo_root)
+    cur_map_pre = _load_map(primary)
+    base_sha = lanes._git(primary, "rev-parse", "HEAD").decode("utf-8").strip()
+    if explicit is not None:
+        paths = explicit
+    else:
+        try:
+            text = _section_text(primary, todo_file, sec)
+        except (OSError, UnicodeDecodeError) as exc:
+            raise BusError(f"{todo_file} cannot be read to infer the lease: {exc}") from exc
+        paths, why = _infer_leased_paths(
+            primary, todo_file, text, allow_orchestrator=True, allow_protected_handoff=False, lane_map=cur_map_pre,
+        )
+        if why:
+            raise BusError(why)
+    manual_wt = (primary / manual_entry["repository"]).resolve()
+    check_tree = manual_wt if (manual_wt / ".git").exists() else primary
+    pre_handoffs = _load_handoffs().get("handoffs", {})
+    gone = _landed_section_missing(check_tree, pre_handoffs, todo_file, sec)
+    if gone:
+        raise BusError(f"{key} landed at {str(gone['main_sha'])[:12]} (handoff {gone.get('handoff_id')}), "
+                       "which this checkout does not hold: fast-forward or rebase onto origin/main first")
+    checked_landed = {
+        (hid, str(h.get("main_sha") or ""))
+        for hid, h in pre_handoffs.items()
+        if isinstance(h, dict) and h.get("state") == "landed"
+        and h.get("todo_file") == todo_file and str(h.get("section")) == str(sec)
+    }
+    with lanes.bus_lock():
+        cur_map = _load_map(primary)
+        claims_data = _load_claims()
+        claims = claims_data["claims"]
+        handoffs_data = _load_handoffs()
+        _reap_stale_locked(cur_map, claims_data, apply=True, handoffs_data=handoffs_data)
+        if key in claims and (not isinstance(claims[key], dict) or claims[key].get("state") != "landed"):
+            who_holds = claims[key].get("owner") if isinstance(claims[key], dict) else "malformed claim"
+            raise BusError(f"{key} is already claimed by {who_holds}")
+        new_landed = {
+            hid: h for hid, h in handoffs_data.get("handoffs", {}).items()
+            if isinstance(h, dict) and h.get("state") == "landed"
+            and h.get("todo_file") == todo_file and str(h.get("section")) == str(sec)
+            and (hid, str(h.get("main_sha") or "")) not in checked_landed
+        }
+        if new_landed:
+            gone = _landed_section_missing(check_tree, new_landed, todo_file, sec)
+            if gone:
+                raise BusError(f"{key} landed at {str(gone['main_sha'])[:12]} (handoff {gone.get('handoff_id')}), "
+                               "which this checkout does not hold: fast-forward or rebase onto origin/main first")
+        other_paths = _other_reserved_paths(cur_map, claims_data, args.lane)
+        if _lists_overlap(paths, other_paths):
+            raise BusError(f"requested paths {paths} overlap another active lane reservation")
+        claim = {
+            "claim_id": uuid.uuid4().hex[:10],
+            "owner": args.lane,
+            "manual": True,
+            "session": str(manual_entry["session"]),
+            "server": str(manual_entry.get("server") or ""),
+            "pid": os.getppid(),
+            "todo_file": todo_file,
+            "section": sec,
+            "title": key,
+            "branch": "",
+            "base_sha": base_sha,
+            "head_sha": base_sha,
+            "leased_paths": paths,
+            "protected_paths": [],
+            "state": "claimed",
+            "handoff_id": None,
+            "claimed_at": _now(),
+            "updated_at": _now(),
+            "notes": "",
+        }
+        claims[key] = claim
+        _write_claims_checked(claims_data)
+    print(json.dumps({"status": "claimed", "lane": args.lane, "claim": claim}))
+    return 0
+
+
 def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
     lane_map = _load_map(repo_root)
+    manual_entry = _manual_registry_entry(repo_root, args.lane)
+    if manual_entry is not None:
+        return _claim_section_manual(args, repo_root, lane_map, manual_entry)
     lcfg = _check_lane(lane_map, args.lane)
     is_main = args.lane == lanes.MAIN
     if is_main:
@@ -3070,11 +3534,18 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
                 st, _old = lanes.read_lane_record(cur_map, args.lane)
                 if st == lanes.DAMAGED:
                     raise BusError(f"lane {args.lane} has a damaged record; inspect or clear it first")
-                my_claims = [c for c in claims.values() if c.get("owner") == args.lane and c.get("state") != "landed"]
+                _, _, protected_workers = _malformed_claim_info(cur_map, claims, handoffs_data.get("handoffs", {}))
+                if args.lane in protected_workers:
+                    raise BusError(
+                        f"cannot admit claim for {args.lane} while malformed claims obscure ownership; "
+                        "inspect or repair bus/claims.json"
+                    )
+                my_claims = [c for c in claims.values() if isinstance(c, dict) and c.get("owner") == args.lane and c.get("state") != "landed"]
                 if my_claims:
                     raise BusError(f"lane {args.lane} already holds active claim {my_claims[0]['claim_id']}")
-            if key in claims and claims[key].get("state") != "landed":
-                raise BusError(f"{key} is already claimed by {claims[key].get('owner')}")
+            if key in claims and (not isinstance(claims[key], dict) or claims[key].get("state") != "landed"):
+                who_holds = claims[key].get("owner") if isinstance(claims[key], dict) else "malformed claim"
+                raise BusError(f"{key} is already claimed by {who_holds}")
             if is_main:
                 gone = _landed_section_missing(repo_root, handoffs_data.get("handoffs", {}), todo_file, sec)
                 if gone:
@@ -3113,7 +3584,7 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
                 "notes": "",
             }
             claims[key] = claim
-            _atomic_write_json(_claims_path(), claims_data)
+            _write_claims_checked(claims_data)
             if not is_main:
                 _sync_worker_record(
                     cur_map, args.lane,
@@ -3380,11 +3851,18 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
             st, _old = lanes.read_lane_record(cur_map, args.lane)
             if st == lanes.DAMAGED:
                 raise BusError(f"lane {args.lane} has a damaged record; inspect or clear it first")
+            _, _, protected_workers = _malformed_claim_info(cur_map, claims, handoffs_data.get("handoffs", {}))
+            if args.lane in protected_workers:
+                raise BusError(
+                    f"cannot assign claim to {args.lane} while malformed claims obscure ownership; "
+                    "inspect or repair bus/claims.json"
+                )
             for existing in claims.values():
-                if existing.get("owner") == args.lane and existing.get("state") != "landed":
+                if isinstance(existing, dict) and existing.get("owner") == args.lane and existing.get("state") != "landed":
                     raise BusError(f"lane {args.lane} already has active claim {existing['todo_file']} {SEC_SIGN}{existing['section']}")
-            if key in claims and claims[key].get("state") != "landed":
-                raise BusError(f"{key} is already claimed by {claims[key].get('owner')}")
+            if key in claims and (not isinstance(claims[key], dict) or claims[key].get("state") != "landed"):
+                who_holds = claims[key].get("owner") if isinstance(claims[key], dict) else "malformed claim"
+                raise BusError(f"{key} is already claimed by {who_holds}")
             other_paths = _other_reserved_paths(cur_map, claims_data, args.lane)
             if _lists_overlap(paths, other_paths):
                 raise BusError(f"requested paths {paths} overlap another active lane reservation")
@@ -3419,7 +3897,7 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
                 "notes": args.notes or "",
             }
             claims[key] = claim
-            _atomic_write_json(_claims_path(), claims_data)
+            _write_claims_checked(claims_data)
             _sync_worker_record(
                 cur_map, args.lane,
                 leased_paths=paths, section=key, todo_file=todo_file, status="working",
@@ -3430,7 +3908,7 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
                 "notes": args.notes or "",
             }, event_id=f"assign:{claim['claim_id']}")
             claim["assign_notified_at"] = _now()
-            _atomic_write_json(_claims_path(), claims_data)
+            _write_claims_checked(claims_data)
         print(json.dumps({"status": "assigned", "lane": args.lane, "claim": claim}))
         return 0
 
@@ -3468,22 +3946,25 @@ def cmd_expand_lease(args: argparse.Namespace, repo_root: Path) -> int:
     with lanes.bus_lock():
         claims_data = _load_claims()
         claims = claims_data["claims"]
+        _, _, protected_workers = _malformed_claim_info(lane_map, claims, _load_handoffs().get("handoffs", {}))
+        if args.lane in protected_workers:
+            raise BusError(f"cannot expand lease for {args.lane} while malformed claims obscure ownership; inspect or repair bus/claims.json")
         mine = [(k, c) for k, c in claims.items()
-                if c.get("owner") == args.lane and c.get("state") in ("claimed", "assigned", "fix-requested")]
+                if isinstance(c, dict) and c.get("owner") == args.lane and c.get("state") in ("claimed", "assigned", "fix-requested")]
         if not mine:
             raise BusError(f"lane {args.lane} has no active claim to expand")
         key, claim = mine[0]
         other_paths = _other_reserved_paths(lane_map, claims_data, args.lane)
         if _lists_overlap(extra, other_paths):
             raise BusError(f"cannot expand lease: {extra} overlaps another active lane")
-        merged = _collapse_paths([*(claim.get("leased_paths") or []), *extra])
+        merged = _collapse_paths([*_effective_claim_lease(lane_map, args.lane, claim), *extra])
         _assert_worker_record_ready(
             lane_map, args.lane,
             leased_paths=merged, section=key, todo_file=claim["todo_file"], status="working",
         )
         claim["leased_paths"] = merged
         claim["updated_at"] = _now()
-        _atomic_write_json(_claims_path(), claims_data)
+        _write_claims_checked(claims_data)
         if not is_main:
             _sync_worker_record(
                 lane_map, args.lane,
@@ -4248,6 +4729,37 @@ def cmd_handoff(args: argparse.Namespace, repo_root: Path) -> int:
             fh.close()
 
 
+def _apply_pending_ecosystem(ho: dict, eco_data: dict) -> bool:
+    pending = ho.get("pending_ecosystem")
+    if not isinstance(pending, list) or not pending:
+        return False
+    staged_requests = [dict(r) for r in eco_data["requests"]]
+    by_dedupe = {str(r.get("dedupe_key")): r for r in staged_requests if r.get("dedupe_key")}
+    hid = str(ho.get("handoff_id") or "")
+    required_nonempty = ("id", "state", "target", "kind", "from_lane")
+    for item in pending:
+        if not isinstance(item, dict):
+            raise BusError("pending_ecosystem contains non-dict entry")
+        dedupe_key = str(item.get("dedupe_key") or "")
+        existing_req = by_dedupe.get(dedupe_key)
+        if existing_req is not None:
+            existing_req["handoff_id"] = hid
+        else:
+            missing = [f for f in required_nonempty if not isinstance(item.get(f), str) or not item.get(f)]
+            if "summary" not in item or not isinstance(item.get("summary"), str):
+                missing.append("summary")
+            if missing:
+                raise BusError(
+                    f"cannot reconstruct missing ecosystem request {item.get('id')!r}: missing {missing}"
+                )
+            new_copy = dict(item)
+            staged_requests.append(new_copy)
+            if dedupe_key:
+                by_dedupe[dedupe_key] = new_copy
+    eco_data["requests"] = staged_requests
+    return True
+
+
 def _handoff(args: argparse.Namespace, repo_root: Path, held: list) -> int:
     lane_map = _load_map(repo_root)
     lcfg = _check_lane(lane_map, args.lane)
@@ -4268,13 +4780,16 @@ def _handoff(args: argparse.Namespace, repo_root: Path, held: list) -> int:
     with lanes.bus_lock():
         claims_data = _load_claims()
         claims = claims_data["claims"]
+        _, _, protected_workers = _malformed_claim_info(lane_map, claims, _load_handoffs().get("handoffs", {}))
+        if args.lane in protected_workers:
+            raise BusError(f"cannot hand off {args.lane} while malformed claims obscure ownership; inspect or repair bus/claims.json")
         mine = [(k, c) for k, c in claims.items()
-                if c.get("owner") == args.lane and c.get("state") in ("claimed", "assigned", "fix-requested", "ready")]
+                if isinstance(c, dict) and c.get("owner") == args.lane and c.get("state") in ("claimed", "assigned", "fix-requested", "ready")]
         if not mine:
             raise BusError(f"lane {args.lane} has no active claim to hand off")
         key, claim_snap = mine[0]
         claim_snapshot = dict(claim_snap)
-        leased = list(claim_snapshot.get("leased_paths") or [])
+        leased = _effective_claim_lease(lane_map, args.lane, claim_snapshot)
 
     wt = _worktree_path(repo_root, lane_map, args.lane)
     git_tree = wt if wt.is_dir() else repo_root
@@ -4359,14 +4874,17 @@ def _handoff(args: argparse.Namespace, repo_root: Path, held: list) -> int:
     with lanes.bus_lock():
         claims_data = _load_claims()
         claims = claims_data["claims"]
+        handoffs_data = _load_handoffs()
+        _, _, protected_workers = _malformed_claim_info(lane_map, claims, handoffs_data.get("handoffs", {}))
+        if args.lane in protected_workers:
+            raise BusError(f"cannot hand off {args.lane} while malformed claims obscure ownership; inspect or repair bus/claims.json")
         claim = claims.get(key)
         if not claim or claim.get("owner") != args.lane or claim.get("state") not in ("claimed", "assigned", "fix-requested", "ready"):
             raise BusError(f"claim {key} changed during handoff validation")
-        if claim.get("claim_id") != claim_snapshot.get("claim_id") or list(claim.get("leased_paths") or []) != leased:
+        if claim.get("claim_id") != claim_snapshot.get("claim_id") or _effective_claim_lease(lane_map, args.lane, claim) != leased:
             raise BusError(f"claim {key} lease changed during handoff validation")
         if list(claim.get("protected_paths") or []) != claim_protected:
             raise BusError(f"claim {key} protected_paths changed during handoff validation")
-        handoffs_data = _load_handoffs()
         prior = handoffs_data["handoffs"].get(str(claim.get("handoff_id") or ""))
         if prior is not None:
             # The claim is back with its worker before the requeue's last step: the integrator still owns the
@@ -4382,6 +4900,8 @@ def _handoff(args: argparse.Namespace, repo_root: Path, held: list) -> int:
                 prev["updated_at"] = _now()
 
         eco_ids: list[str] = []
+        eco_data: dict | None = None
+        eco_pending: list[dict] = []
         if eco_items:
             eco_data = _load_ecosystem()
             by_dedupe = {
@@ -4396,8 +4916,9 @@ def _handoff(args: argparse.Namespace, repo_root: Path, held: list) -> int:
                 ).hexdigest()[:16]
                 existing_req = by_dedupe.get(dedupe_key)
                 if existing_req is not None:
-                    existing_req["handoff_id"] = hid
-                    eco_ids.append(str(existing_req["id"]))
+                    eid = str(existing_req["id"])
+                    eco_ids.append(eid)
+                    eco_pending.append({**dict(existing_req), "handoff_id": hid})
                     continue
                 eid = uuid.uuid4().hex[:10]
                 eco_ids.append(eid)
@@ -4415,9 +4936,8 @@ def _handoff(args: argparse.Namespace, repo_root: Path, held: list) -> int:
                     "handled_at": None,
                     "resolution": None,
                 }
-                eco_data["requests"].append(new_req)
+                eco_pending.append(new_req)
                 by_dedupe[dedupe_key] = new_req
-            _atomic_write_json(_ecosystem_path(), eco_data)
 
         prev_claim_hid = claim.get("handoff_id")
         handoff = {
@@ -4454,13 +4974,21 @@ def _handoff(args: argparse.Namespace, repo_root: Path, held: list) -> int:
         if claim_protected or protected_edits:
             handoff["route"] = "main"
             handoff["defer_reason"] = "protected-edits"
+        if eco_pending:
+            handoff["pending_ecosystem"] = eco_pending
         handoffs_data["handoffs"][hid] = handoff
         claim["state"] = "ready"
         claim["head_sha"] = head_sha
         claim["handoff_id"] = hid
+        claim["leased_paths"] = leased
         claim["updated_at"] = _now()
+        claims_raw = _check_claims_capacity(claims_data)
         _atomic_write_json(_handoffs_path(), handoffs_data)
-        _atomic_write_json(_claims_path(), claims_data)
+        _write_claims_checked(claims_data, encoded=claims_raw)
+        if eco_pending and eco_data is not None:
+            _apply_pending_ecosystem(handoff, eco_data)
+            _atomic_write_json(_ecosystem_path(), eco_data)
+            handoff.pop("pending_ecosystem", None)
         _sync_worker_record(
             lane_map, args.lane,
             leased_paths=leased,
@@ -4549,13 +5077,40 @@ def cmd_integrate_begin(args: argparse.Namespace, repo_root: Path) -> int:
             if main_tip and not handoff.get("pre_integration_main_sha"):
                 handoff["pre_integration_main_sha"] = main_tip
         worker = handoff["lane"]
+        malformed_claim_keys, malformed_handoff_ids, protected_workers = _malformed_claim_info(
+            lane_map, claims_data.get("claims", {}), handoffs_data.get("handoffs", {})
+        )
+        if worker in protected_workers or key in malformed_claim_keys or args.handoff_id in malformed_handoff_ids:
+            raise BusError(
+                f"cannot begin integration for {args.handoff_id} ({worker}) while malformed claims or handoffs obscure ownership; "
+                "inspect or repair bus state"
+            )
+        if "leased_paths" in handoff and not lanes._strings(handoff["leased_paths"]):
+            raise BusError(f"handoff {args.handoff_id} has damaged leased_paths")
+        if "leased_paths" in claim and not lanes._strings(claim["leased_paths"]):
+            raise BusError(f"claim for {key} has damaged leased_paths")
+        if "leased_paths" not in claim or "leased_paths" not in handoff:
+            leased_ho, leased_ok = _resolve_handoff_lease(handoff, claim)
+            if not leased_ok:
+                raise BusError(f"handoff {args.handoff_id} or claim for {key} has damaged leased_paths")
+            eff_lp = list(leased_ho) if leased_ho is not None else _effective_claim_lease(lane_map, worker, claim)
+            if "leased_paths" not in claim:
+                claim["leased_paths"] = list(eff_lp)
+            if "leased_paths" not in handoff:
+                handoff["leased_paths"] = list(eff_lp)
+        if handoff.get("pending_ecosystem"):
+            eco_data = _load_ecosystem()
+            _apply_pending_ecosystem(handoff, eco_data)
+            _atomic_write_json(_ecosystem_path(), eco_data)
+            handoff.pop("pending_ecosystem", None)
         handoff["state"] = "integrating"
         handoff["updated_at"] = _now()
         claim["state"] = "integrating"
         claim["owner"] = lanes.MAIN
         claim["updated_at"] = _now()
+        claims_raw = _check_claims_capacity(claims_data)
         _atomic_write_json(_handoffs_path(), handoffs_data)
-        _atomic_write_json(_claims_path(), claims_data)
+        _write_claims_checked(claims_data, encoded=claims_raw)
         # Release worker's path lease in `<worker>.json` so `main` can cherry-pick cleanly;
         # `claims.json` remains locked with owner="main" so no other worker can touch the section/paths.
         st, _rec = lanes.read_lane_record(lane_map, worker)
@@ -6783,7 +7338,7 @@ def _import_stops(review_pin, manifest: Path, stop_lines) -> None:
 DEFER_REASONS = ("manifest-damage", "chain")
 
 
-def _requeue_claim(handoff: dict, claims: dict, hid: str) -> tuple[str, dict]:
+def _requeue_claim(handoff: dict, claims: dict, hid: str, *, now: float | None = None) -> tuple[str, dict]:
     key = f"{handoff['todo_file']} {SEC_SIGN}{handoff['section']}"
     claim = claims.get(key)
     if claim is None:
@@ -6794,7 +7349,7 @@ def _requeue_claim(handoff: dict, claims: dict, hid: str) -> tuple[str, dict]:
             "title": key,
             "branch": handoff.get("branch"),
             "base_sha": handoff.get("base_sha"),
-            "claimed_at": _now(),
+            "claimed_at": _now() if now is None else now,
             "notes": "",
         }
         claims[key] = claim
@@ -6811,13 +7366,30 @@ def _requeue_steps(lane_map: dict, hid: str, handoff: dict, claims: dict, write=
     clear the intent. `write(which)` persists "handoffs" or "claims" after each step (the reaper passes none
     and writes once)."""
     intent = handoff["requeue_intent"]
-    lease = list(intent.get("lease") or handoff.get("leased_paths") or [])
     worker = handoff["lane"]
+    req_ts = float(intent["at"]) if isinstance(intent.get("at"), (int, float)) and not isinstance(intent.get("at"), bool) else _now()
     if _archive_attempt(handoff, _requeue_archive_reason(intent)) and write:
         write("handoffs")
-    key, claim = _requeue_claim(handoff, claims, hid)
+    key, claim = _requeue_claim(handoff, claims, hid, now=req_ts)
+    intent_lease = intent.get("lease")
+    if isinstance(intent_lease, list) and lanes._strings(intent_lease) and intent_lease:
+        lease = list(intent_lease)
+    else:
+        leased_ho, leased_ok = _resolve_handoff_lease(handoff, claim)
+        if leased_ok and leased_ho is not None:
+            lease = list(leased_ho)
+        else:
+            rec_lease = _effective_claim_lease(lane_map, worker, claim)
+            if rec_lease:
+                lease = rec_lease
+            elif isinstance(intent_lease, list) and lanes._strings(intent_lease):
+                lease = list(intent_lease)
+            else:
+                lease = []
+    if "leased_paths" not in handoff:
+        handoff["leased_paths"] = list(lease)
     claim.update(owner=worker, state="ready", head_sha=handoff.get("head_sha"), handoff_id=hid,
-                 leased_paths=lease, updated_at=_now())
+                 leased_paths=lease, updated_at=req_ts)
     if write:
         write("claims")
     if worker in lane_map.get("lanes", {}) and worker != lanes.MAIN:
@@ -6882,15 +7454,36 @@ def _requeue(args: argparse.Namespace, repo_root: Path, *, route: str | None) ->
                 raise BusError(f"handoff {args.handoff_id} is {handoff.get('state')!r}; only an integrating "
                                "handoff is requeued")
             # The intent goes first, alone: from here on the reaper finishes the transition, whatever stops it.
+            leased_ho, leased_ok = _resolve_handoff_lease(handoff, claim)
+            if not leased_ok:
+                raise BusError(f"handoff {args.handoff_id} or claim for {key} has damaged leased_paths")
+            requeue_lease = (
+                list(leased_ho)
+                if leased_ho is not None
+                else _effective_claim_lease(lane_map, handoff["lane"], claim or {})
+            )
+            if "leased_paths" not in handoff:
+                handoff["leased_paths"] = list(requeue_lease)
+            # Validate prospective claims capacity before persisting requeue_intent to handoffs.json.
+            req_now = _now()
+            prospective_claims = {**claims_data, "claims": dict(claims)}
+            _, p_claim = _requeue_claim(handoff, prospective_claims["claims"], args.handoff_id, now=req_now)
+            p_claim = dict(p_claim)
+            p_claim.update(
+                owner=handoff["lane"], state="ready", head_sha=handoff.get("head_sha"),
+                handoff_id=args.handoff_id, leased_paths=list(requeue_lease), updated_at=req_now,
+            )
+            prospective_claims["claims"][key] = p_claim
+            _check_claims_capacity(prospective_claims)
             handoff["requeue_intent"] = {
                 "route": route,
                 "defer_reason": defer_reason,
                 "detail": getattr(args, "detail", "") or "",
                 "reason": args.reason or "",
                 "solo": bool(getattr(args, "solo", False)),
-                "lease": list(handoff.get("leased_paths") or []),
+                "lease": list(requeue_lease),
                 "attempt": handoff.get("attempt"),
-                "at": _now(),
+                "at": req_now,
             }
             if rollback:
                 # A requeue after a published rollback: only the integrator, which checks on a fresh tip that
@@ -6902,8 +7495,10 @@ def _requeue(args: argparse.Namespace, repo_root: Path, *, route: str | None) ->
             _atomic_write_json(_handoffs_path(), handoffs_data)
 
         def write(which: str) -> None:
-            _atomic_write_json(_handoffs_path() if which == "handoffs" else _claims_path(),
-                               handoffs_data if which == "handoffs" else claims_data)
+            if which == "handoffs":
+                _atomic_write_json(_handoffs_path(), handoffs_data)
+            else:
+                _write_claims_checked(claims_data)
         _requeue_steps(lane_map, args.handoff_id, handoff, claims, write)
     print(json.dumps({"status": "ready", "handoff": handoff}))
     return 0
@@ -7003,8 +7598,9 @@ def cmd_integrate_rollback_begin(args: argparse.Namespace, repo_root: Path) -> i
         claim["owner"] = lanes.MAIN
         claim["state"] = "rolling-back"
         claim["updated_at"] = _now()
+        claims_raw = _check_claims_capacity(claims_data)
         _atomic_write_json(_handoffs_path(), handoffs_data)
-        _atomic_write_json(_claims_path(), claims_data)
+        _write_claims_checked(claims_data, encoded=claims_raw)
         st, _rec = lanes.read_lane_record(lane_map, worker)
         if st != lanes.OFF:
             _sync_worker_record(
@@ -7956,9 +8552,19 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
                 raise BusError(f"{ref_to_check} moved during reject check ({decided[:12]} -> {tip_now[:12]})")
             held.enter_context(_hold_tip(repo_root, ref_to_check, decided))   # until the rejection is written
         worker = handoff["lane"]
-        has_other_claim = any(c.get("owner") == worker and c.get("state") != "landed" and k != key
-                              for k, c in claims.items())
-        leased = list(handoff.get("leased_paths") or [])
+        _, _, protected_workers = _malformed_claim_info(lane_map, claims, handoffs_data.get("handoffs", {}))
+        if worker in protected_workers:
+            raise BusError(
+                f"cannot reject handoff {args.handoff_id} for {worker} while malformed claims obscure ownership; "
+                "inspect or repair bus/claims.json"
+            )
+        has_other_claim = any(
+            isinstance(c, dict) and c.get("owner") == worker and c.get("state") != "landed" and k != key
+            for k, c in claims.items()
+        )
+        leased, lease_ok = _resolve_handoff_lease(handoff, claim)
+        if not lease_ok:
+            raise BusError(f"handoff {args.handoff_id} has damaged leased_paths")
         if claim is None:
             claim = {
                 "claim_id": uuid.uuid4().hex[:10],
@@ -7969,7 +8575,7 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
                 "branch": handoff["branch"],
                 "base_sha": handoff["base_sha"],
                 "head_sha": handoff["head_sha"],
-                "leased_paths": leased,
+                **({"leased_paths": list(leased)} if leased is not None else {}),
                 "handoff_id": args.handoff_id,
                 "claimed_at": _now(),
                 "notes": "",
@@ -7977,7 +8583,8 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
             claims[key] = claim
         claim["owner"] = worker
         claim["state"] = "fix-requested"
-        claim["leased_paths"] = leased
+        if leased is not None:
+            claim["leased_paths"] = leased
         claim["handoff_id"] = args.handoff_id
         claim["updated_at"] = _now()
         if handoff.get("state") != "rejected":
@@ -7992,12 +8599,15 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
         handoff["reject_reason"] = reason
         handoff["artifact_path"] = (handoff.get("artifact_path") if interrupted_reject   # the stored rejection's own
                                     else (args.artifact or handoff.get("artifact_path"))) or ""
+        if leased is not None and "leased_paths" not in handoff:
+            handoff["leased_paths"] = list(leased)
         handoff["notified_at"] = None
         handoff["updated_at"] = _now()
+        claims_raw = _check_claims_capacity(claims_data)
         _atomic_write_json(_handoffs_path(), handoffs_data)
-        _atomic_write_json(_claims_path(), claims_data)
+        _write_claims_checked(claims_data, encoded=claims_raw)
         st, _rec = lanes.read_lane_record(lane_map, worker)
-        if st != lanes.OFF and not has_other_claim:
+        if st != lanes.OFF and not has_other_claim and leased is not None:
             _sync_worker_record(
                 lane_map, worker,
                 leased_paths=leased, section=key, todo_file=handoff["todo_file"], status="working",
@@ -8108,10 +8718,11 @@ def cmd_hook_inbox(args: argparse.Namespace, repo_root: Path) -> int:
         if msgs:
             lines.append(f"[lane-bus] {len(msgs)} unread direct message(s) for main (`python3 scripts/lane_bus.py poll main --ack`)")
     else:
-        mine = [c for c in claims_data["claims"].values() if c.get("owner") == args.lane and c.get("state") != "landed"]
+        mine = [c for c in claims_data["claims"].values() if isinstance(c, dict) and c.get("owner") == args.lane and c.get("state") != "landed"]
         if mine:
             c = mine[0]
-            lines.append(f"[lane-bus] {args.lane} active lease ({c['state']}): {c['todo_file']} {SEC_SIGN}{c['section']} paths={c['leased_paths']}")
+            eff_lp = _effective_claim_lease(lane_map, args.lane, c)
+            lines.append(f"[lane-bus] {args.lane} active lease ({c['state']}): {c['todo_file']} {SEC_SIGN}{c['section']} paths={eff_lp}")
         pending_reset = _pending_worker_reset(repo_root, lane_map, args.lane, handoffs_data)
         if pending_reset:
             lines.append(
@@ -8287,20 +8898,41 @@ def cmd_message(args: argparse.Namespace, repo_root: Path) -> int:
 
 def cmd_release(args: argparse.Namespace, repo_root: Path) -> int:
     lane_map = _load_map(repo_root)
-    if args.lane != lanes.MAIN:
+    manual_entry = _manual_registry_entry(repo_root, args.lane)
+    claim_id_filter = str(getattr(args, "claim_id", "") or "").strip()
+    if manual_entry is not None:
+        _assert_manual_caller(repo_root, lane_map, args.lane)
+        if not args.force and not claim_id_filter:
+            raise BusError(
+                f"manual release for {args.lane} requires --claim-id <id> "
+                "(pass --force only to recover abandoned claims)"
+            )
+    elif args.lane != lanes.MAIN:
         _assert_worker_caller(repo_root, lane_map, args.lane)
     else:
         _assert_orchestrator_caller(repo_root, lane_map)
     with lanes.bus_lock():
         claims_data = _load_claims()
         claims = claims_data["claims"]
+        handoffs_all = _load_handoffs().get("handoffs", {})
+        if args.lane in lane_map["lanes"] and args.lane != lanes.MAIN:
+            _, _, protected_workers = _malformed_claim_info(lane_map, claims, handoffs_all)
+            if args.lane in protected_workers:
+                raise BusError(
+                    f"cannot release {args.lane} while malformed claims obscure ownership; "
+                    "inspect or repair bus/claims.json"
+                )
         # Main's claims an integrator attempt holds are the integrator's while it integrates (owner main, its own
         # worktree): releasing main's reservation never touches them, --force included (the integrator handover).
-        handoffs = _load_handoffs().get("handoffs", {}) if args.lane == lanes.MAIN else {}
+        handoffs = handoffs_all if args.lane == lanes.MAIN else {}
         removed, kept = [], []
         removed_claim_ids: list[str] = []
         for k, c in list(claims.items()):
+            if not isinstance(c, dict):
+                continue
             if c.get("owner") == args.lane or k == args.lane:
+                if claim_id_filter and str(c.get("claim_id") or "") != claim_id_filter:
+                    continue
                 if _integrator_holds(c, handoffs):
                     kept.append(k)
                     continue
@@ -8309,6 +8941,11 @@ def cmd_release(args: argparse.Namespace, repo_root: Path) -> int:
                 removed.append(k)
                 removed_claim_ids.append(str(c.get("claim_id") or ""))
                 del claims[k]
+        if claim_id_filter and not removed:
+            raise BusError(
+                f"claim {claim_id_filter!r} is not currently owned by {args.lane} "
+                "(it may have been reaped or replaced by a newer reservation)"
+            )
         clear_worker_wt: Path | None = None
         if removed:
             _atomic_write_json(_claims_path(), claims_data)
@@ -8573,6 +9210,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     rel = sub.add_parser("release", parents=[common])
     rel.add_argument("lane")
+    rel.add_argument("--claim-id", default="", help="Expected claim_id (required for ordinary manual lane release)")
     rel.add_argument("--force", action="store_true")
 
     rs = sub.add_parser("reap-stale", parents=[common])

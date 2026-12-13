@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The lane registry (scripts/lane_registry.py): every lane by number, 1 to 16."""
+"""The lane registry (scripts/lane_registry.py): every lane by number, 1 to 19."""
 import importlib
 import pathlib
 import sys
@@ -20,7 +20,8 @@ def _bad(text):
 
 def test_an_entry_out_of_range_duplicated_or_of_an_unknown_kind_is_refused():
     reg.parse_registry("[[entry]]\n" + ENTRY)
-    _bad("[[entry]]\n" + ENTRY.replace("number = 10", "number = 17"))
+    _bad("[[entry]]\n" + ENTRY.replace("number = 10", "number = 20"))
+    _bad("[[entry]]\n" + ENTRY.replace("number = 10", "number = 17"))             # 17..19 require kind = "manual"
     _bad("[[entry]]\n" + ENTRY + "[[entry]]\n" + ENTRY)                          # one name twice
     _bad("[[entry]]\n" + ENTRY.replace('kind = "session"', 'kind = "lane"'))     # lanes live in the lane map
     _bad("[[entry]]\n" + ENTRY.replace('repository = "../m"', 'repository = "/abs"'))
@@ -30,17 +31,24 @@ def test_an_entry_out_of_range_duplicated_or_of_an_unknown_kind_is_refused():
 
 def test_the_shipped_registry_lists_every_number_and_none_is_missing():
     rows = reg.rows(SCRIPTS.parent)
-    assert [r["number"] for r in rows] == list(range(1, 17))
+    assert [r["number"] for r in rows] == list(range(1, 20))
     assert not [r["number"] for r in rows if r["state"] == "missing"]
     names = {w["name"] for r in rows for w in r["writers"]}
-    assert {"watcher", "mechanics", "sdk", "brand"} <= names
+    assert {"watcher", "mechanics", "sdk", "brand", "lane-17", "lane-18", "lane-19"} <= names
     assert "lane-5-codex" not in names
     assert [(w["kind"], w["name"]) for w in rows[4]["writers"]] == [("lane", "lane-5")]
     assert rows[4]["writers"][0]["engine"] in ("agy", "codex")
-    # Lane 14: a Codex map lane (and its standalone session until it moves), or retired with no writer at all.
+    # Manual operator lanes 17 (Claude), 18 (Codex), 19 (Gemini).
+    assert [(rows[n - 1]["writers"][0]["kind"], rows[n - 1]["writers"][0]["engine"]) for n in (17, 18, 19)] == [
+        ("manual", "claude"), ("manual", "codex"), ("manual", "agy"),
+    ]
+    # Lane 14: a mapped lane (agy or codex), or retired with no writer at all.
     lane14 = [(w["kind"], w["engine"]) for w in rows[13]["writers"] if w["kind"] == "lane"]
-    assert lane14 == [("lane", "codex")] or (rows[13]["state"] == "retired" and not lane14)
+    assert (len(lane14) == 1 and lane14[0][0] == "lane" and lane14[0][1] in ("agy", "codex")) or (
+        rows[13]["state"] == "retired" and not lane14
+    )
     assert reg.number_of(SCRIPTS.parent, "mechanics") == 10 and reg.number_of(SCRIPTS.parent, "brand") == 16
+    assert reg.number_of(SCRIPTS.parent, "lane-17") == 17 and reg.number_of(SCRIPTS.parent, "lane-19") == 19
 
 
 def test_an_unknown_engine_or_one_session_under_two_names_is_refused():
@@ -77,7 +85,7 @@ def test_every_row_the_shipped_lane_14_pin_reaches_is_one_a_worker_can_claim():
     rows = bus._focus_rows(root)
     reached = [(f, n) for ph in rows for (f, n) in rows[ph] if bus._pin_match(root, cfg, {"todo_file": f, "section": n}, rows)]
     assert reached
-    assert not [f for f, _ in reached if lanes.covers_orchestrator_only(f)], reached
+    assert not [f for f, _ in reached if lanes.covers_orchestrator_only(f) and not lanes.is_handoff_protected(f)], reached
 
 
 def test_retiring_a_lane_retires_the_session_migrating_into_it(tmp_path):

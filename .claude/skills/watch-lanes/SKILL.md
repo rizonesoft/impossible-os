@@ -5,7 +5,7 @@ description: One watcher check of the run and the worker lanes, self-paced by `/
 
 # Watch Lanes
 
-The watcher keeps every registered lane productive: the runner on `main`, the lane-system lanes (1 to 8, 11 to 14), the mechanics session (10), standalone writers such as lane 14's and lane 5's Codex sessions, and the SDK (15) and Brand (16) campaigns. `python3 scripts/lane_registry.py list` names them all by number (the lane map plus `.conclave/registry.toml`). It steers; it does not only alert. Keep every check cheap.
+The watcher keeps every registered autonomous lane productive: the runner on `main`, the lane-system lanes (1 to 8, 11 to 14), the mechanics session (10), standalone writers, and the SDK (15) and Brand (16) campaigns. Manual operator lanes (17 Claude, 18 Codex, 19 Gemini) are registered as `kind = "manual"`: the watcher reads and reports their status and head commit, and never steers, nudges, or raises park or idle alerts on them (`steer.sh` refuses them with exit 1). `python3 scripts/lane_registry.py list` names all 19 numbers (the lane map plus `.conclave/registry.toml`). It steers; it does not only alert. Keep every check cheap.
 
 ## Each check
 

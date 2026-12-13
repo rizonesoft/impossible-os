@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Every lane by number, 1 to 16: the one list the watcher and the shortcuts read (the lane registry).
+"""Every lane by number, 1 to 19: the one list the watcher and the shortcuts read (the lane registry).
 
 Lane-system lanes (1 to 8, and 11 to 14 while they are temporary lanes) are defined in .conclave/lanes.toml; the
 sessions beside them (the watcher, the mechanics session, standalone writers, the campaigns of other repositories)
@@ -27,14 +27,17 @@ if str(HERE) not in sys.path:
 lanes = __import__("lanes")
 
 REGISTRY = ".conclave/registry.toml"
-KINDS = ("watcher", "session", "campaign")
+KINDS = ("watcher", "session", "campaign", "manual")
 ENTRY_KEYS = {"number", "name", "kind", "engine", "repository", "session"}
 OPTIONAL_KEYS = {"server", "migrating_to"}
-NUMBERS = range(1, 17)
+NUMBERS = range(1, 20)
+# Fixed engine per manual lane number (17 = Claude, 18 = Codex, 19 = Gemini/agy).
+MANUAL_ENGINES = {17: "claude", 18: "codex", 19: "agy"}
+MANUAL_NUMBERS = tuple(sorted(MANUAL_ENGINES))
 # Numbers that must always have a definition: the permanent lane-system lanes in the lane map, the watcher, the
-# mechanics session and the two campaigns in the registry. 11 to 14 are temporary and may be retired.
+# mechanics session, the two campaigns, and the three manual operator lanes in the registry. 11 to 14 are temporary.
 REQUIRED_IN_MAP = tuple(range(1, 9))
-REQUIRED_IN_REGISTRY = (9, 10, 15, 16)
+REQUIRED_IN_REGISTRY = (9, 10, 15, 16, 17, 18, 19)
 ENGINES = ("claude", "codex", "agy")
 REGISTRY_MAX = 64 * 1024
 NAME_RE = re.compile(r"[a-z][a-z0-9-]{0,63}")
@@ -60,10 +63,11 @@ def parse_registry(text: str) -> list[dict]:
     entries = data.get("entry", [])
     _need(isinstance(entries, list), "entry must be an array of tables ([[entry]])")
     names: set[str] = set()
+    manual_numbers: set[int] = set()
     for e in entries:
         _need(isinstance(e, dict) and ENTRY_KEYS <= set(e) <= ENTRY_KEYS | OPTIONAL_KEYS,
               f"an entry needs {sorted(ENTRY_KEYS)} (optional: {sorted(OPTIONAL_KEYS)}): {e!r}")
-        _need(type(e["number"]) is int and e["number"] in NUMBERS, f"{e.get('name')}: number must be 1 to 16")
+        _need(type(e["number"]) is int and e["number"] in NUMBERS, f"{e.get('name')}: number must be 1 to 19")
         _need(isinstance(e["name"], str) and NAME_RE.fullmatch(e["name"]) is not None,
               f"entry name {e.get('name')!r} is not lower-case-with-dashes")
         _need(e["name"] not in names, f"two entries are named {e['name']}")
@@ -74,6 +78,21 @@ def parse_registry(text: str) -> list[dict]:
         _need(not pathlib.PurePosixPath(e["repository"]).is_absolute(), f"{e['name']}: repository must be relative")
         _need(isinstance(e["session"], str) and SESSION_RE.fullmatch(e["session"]) is not None,
               f"{e['name']}: session must be a tmux session name")
+        if e["kind"] == "manual" or e["number"] in MANUAL_ENGINES:
+            _need(e["kind"] == "manual" and e["number"] in MANUAL_ENGINES,
+                  f"{e['name']}: manual kind is reserved for numbers {list(MANUAL_NUMBERS)} (and vice versa)")
+            expected_name = f"lane-{e['number']}"
+            _need(e["name"] == expected_name,
+                  f"{e['name']}: manual lane {e['number']} must be named {expected_name!r}")
+            _need(e["number"] not in manual_numbers, f"two manual entries share number {e['number']}")
+            manual_numbers.add(e["number"])
+            expected_eng = MANUAL_ENGINES[e["number"]]
+            _need(e["engine"] == expected_eng,
+                  f"{e['name']}: manual lane {e['number']} engine is fixed to {expected_eng!r}, not {e['engine']!r}")
+            expected_repo = f"../impossible-os-lane-{e['number']}"
+            _need(e["repository"] == expected_repo,
+                  f"{e['name']}: manual lane {e['number']} repository must be {expected_repo!r}")
+            _need(not e.get("migrating_to"), f"{e['name']}: manual lane cannot set migrating_to")
         server = e.get("server", "")
         _need(isinstance(server, str) and (server == "" or server.startswith("/")
                                            or re.fullmatch(r"-L [A-Za-z0-9_.-]{1,64}", server) is not None),
@@ -120,7 +139,7 @@ def _read_registry(root: pathlib.Path) -> str:
 
 
 def rows(root: pathlib.Path) -> list[dict]:
-    """One row per number 1 to 16, merged from the lane map and the registry. A number may hold a lane-map lane
+    """One row per number 1 to 19, merged from the lane map and the registry. A number may hold a lane-map lane
     and registered sessions beside it (for example a migrating standalone session); `writers` lists them all.
     `state` is "defined", "retired" (a temporary lane with no definition) or "missing" (a required number with no
     definition: a configuration error)."""

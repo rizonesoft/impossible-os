@@ -111,7 +111,7 @@ class PinAlert(unittest.TestCase):
 
 
 class NumberRows(unittest.TestCase):
-    """the lane registry: the digest lists every number 1 to 16, those with no writer included."""
+    """the lane registry: the digest lists every number 1 to 19, those with no writer included."""
 
     def test_every_number_has_a_row_and_campaigns_carry_their_run_marker(self):
         import tempfile
@@ -121,18 +121,21 @@ class NumberRows(unittest.TestCase):
             (Path(d) / "sdk/build/unattended-run.json").write_text("{}")
             root.mkdir()
             reg = []
-            for n in range(1, 17):
+            for n in range(1, 20):
                 writers = [{"name": f"lane-{n}", "kind": "lane", "repository": ""}] if n <= 8 else []
                 if n == 15:
                     writers = [{"name": "sdk", "kind": "campaign", "repository": "../sdk"}]
+                elif n in (17, 18, 19):
+                    writers = [{"name": f"lane-{n}", "kind": "manual", "repository": f"../impossible-os-lane-{n}"}]
                 reg.append({"number": n, "state": "retired" if n in (11, 12) else "defined" if writers else "missing",
                             "writers": writers})
             rows = record.number_rows(reg, root)
-        self.assertEqual(sorted({r["number"] for r in rows}), list(range(1, 17)))
+        self.assertEqual(sorted({r["number"] for r in rows}), list(range(1, 20)))
         by = {r["number"]: r for r in rows}
         self.assertEqual(by[11]["state"], "retired")
         self.assertEqual(by[9]["state"], "missing")
         self.assertTrue(by[15]["run_marker"])
+        self.assertEqual(by[17]["kind"], "manual")
 
 
 class ParkAlerts(unittest.TestCase):

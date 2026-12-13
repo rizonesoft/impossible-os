@@ -57,7 +57,8 @@ PILE_RULE_RE = re.compile(r"(?:spawned-by:(?:\*|\d\d-[a-z0-9-]+)|file:todo/\d\d-
 PIN_PHASE_RE = re.compile(r"phase ([1-9]\d?|0)")      # one spelling per phase: never "phase 03"
 PIN_FILE_RE = re.compile(r"todo/\d\d-[a-z0-9-]+/TODO-\d\d")
 TEMP_LANE_NAMES = ("lane-11", "lane-12", "lane-13", "lane-14")
-RESERVED_LANE_NAMES = ("lane-9", "lane-10")             # numbers of sessions outside the lane system
+MANUAL_LANE_NAMES = ("lane-17", "lane-18", "lane-19")
+RESERVED_LANE_NAMES = ("lane-9", "lane-10", *MANUAL_LANE_NAMES)  # numbers of sessions/manual lanes outside the lane map
 LIVE, OFF, DAMAGED = "live", "off", "damaged"
 GIT_SECS = 10
 CHECKOUT_DIRS = (".conclave", "scripts")           # the map and this script live in every checkout
@@ -943,14 +944,14 @@ def active_claim_leases() -> tuple[dict[str, list[str]], bool]:
         if entry.get("state") == "landed":
             continue
         own = entry.get("owner")
-        lp = entry.get("leased_paths")
         if not isinstance(own, str) or not own:
             return {}, True
-        if lp is None:
+        if "leased_paths" not in entry:
             continue
+        lp = entry["leased_paths"]
         if not _strings(lp):
             return {}, True
-        if own != MAIN and any(covers_orchestrator_only(p) for p in lp):
+        if own != MAIN and not (own in MANUAL_LANE_NAMES and entry.get("manual") is True) and any(covers_orchestrator_only(p) for p in lp):
             return {}, True
         out.setdefault(own, []).extend(lp)
     return out, False
@@ -1258,9 +1259,75 @@ def staged_paths(toplevel: Path, *only: str) -> dict[str, bool]:
     return {p: status == "D" for status, p in zip(fields[::2], fields[1::2])}
 
 
+def manual_lane_for_worktree(toplevel: Path) -> str | None:
+    """The registered manual lane name (lane-17..lane-19) whose worktree is TOPLEVEL, or None.
+    Raises LaneError when the primary registry exists (or TOPLEVEL is a manual-named worktree) and cannot be read or validated."""
+    common = _rev_path(toplevel, "--path-format=absolute", "--git-common-dir").resolve()
+    primary = common.parent if common.name == ".git" else toplevel.resolve()
+    reg_path = primary / ".conclave" / "registry.toml"
+    resolved_top = Path(toplevel).resolve()
+    manual_named = re.fullmatch(r"impossible-os-lane-1[7-9]", resolved_top.name) is not None
+    if not reg_path.exists():
+        if manual_named:
+            raise LaneError(f"primary lane registry {reg_path} is missing; cannot verify manual worktree {resolved_top}")
+        return None
+    import lane_registry                              # noqa: PLC0415  (it imports this module)
+    try:
+        raw = _read_record(reg_path, max_bytes=MAP_MAX + 1)
+    except OSError as exc:
+        raise LaneError(f"primary lane registry {reg_path} cannot be read ({type(exc).__name__})") from exc
+    if len(raw) > MAP_MAX:
+        raise LaneError(f"primary lane registry {reg_path} is longer than {MAP_MAX} bytes")
+    try:
+        entries = lane_registry.parse_registry(raw.decode("utf-8"))
+    except (UnicodeDecodeError, lane_registry.RegistryError) as exc:
+        raise LaneError(f"primary lane registry {reg_path} is invalid ({exc})") from exc
+    matches = [
+        str(entry["name"])
+        for entry in entries
+        if entry.get("kind") == "manual" and entry.get("repository")
+        and (primary / entry["repository"]).resolve() == resolved_top
+    ]
+    if manual_named and len(matches) != 1:
+        raise LaneError(f"manual-named worktree {resolved_top} has no unique manual entry in {reg_path}")
+    return matches[0] if len(matches) == 1 else None
+
+
+def push_lock_held() -> bool:
+    """True only when this process inherited an open file description holding an exclusive FLOCK on <bus>/push.lock.
+    Reads /proc/self/fdinfo/<fd> (read-only, never acquires or upgrades a lock)."""
+    if os.environ.get("IMPOSSIBLE_OS_PUSH_LOCK_HELD") != "1":
+        return False
+    raw_fd = os.environ.get("IMPOSSIBLE_OS_PUSH_LOCK_FD", "").strip()
+    if not raw_fd.isdigit():
+        return False
+    inherited_fd = int(raw_fd)
+    if inherited_fd <= 2:
+        return False
+    lock_path = bus_dir() / "push.lock"
+    try:
+        lock_st = os.stat(lock_path)
+        fd_st = os.fstat(inherited_fd)
+    except OSError:
+        return False
+    if (fd_st.st_dev, fd_st.st_ino) != (lock_st.st_dev, lock_st.st_ino):
+        return False
+    try:
+        fdinfo = Path(f"/proc/self/fdinfo/{inherited_fd}").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    for line in fdinfo.splitlines():
+        if line.startswith("lock:"):
+            parts = line.split()
+            if "FLOCK" in parts and "WRITE" in parts:
+                return True
+    return False
+
+
 def judge(lane_map: dict, me: str | None, paths, lane_states: dict[str, str], removed=frozenset(),
           leases: dict[str, list[str]] | None = None,
-          claim_leases: dict[str, list[str]] | None = None) -> list[str]:
+          claim_leases: dict[str, list[str]] | None = None,
+          self_owner_override: str | None = None) -> list[str]:
     """The reasons this commit is refused; empty when it is allowed. `removed`: the paths it deletes, which leave
     nothing in a lane's way."""
     lanes = lane_map["lanes"]
@@ -1312,9 +1379,10 @@ def judge(lane_map: dict, me: str | None, paths, lane_states: dict[str, str], re
             if held:
                 reasons.append(f"{p} belongs to live lane {held}")
             continue
-        held = reserved_by(lane_map, lane_states, p, leases=leases, claim_leases=claim_leases, exclude=MAIN)
+        exclude_owner = self_owner_override or MAIN
+        held = reserved_by(lane_map, lane_states, p, leases=leases, claim_leases=claim_leases, exclude=exclude_owner)
         if not held and p not in removed:
-            held = displaced_by(lane_map, lane_states, p, leases=leases, claim_leases=claim_leases, exclude=MAIN)
+            held = displaced_by(lane_map, lane_states, p, leases=leases, claim_leases=claim_leases, exclude=exclude_owner)
         if held:
             if lane_states.get(held) == LIVE:
                 how = "live"
@@ -1462,6 +1530,7 @@ def caller_identity() -> dict[str, object]:
 
     anc_worker_roles: list[str] = []
     anc_worker_lanes: list[str] = []
+    anc_manual_lanes: list[str] = []
     orch_seen = env_role == "orchestrator" or env_lane == MAIN
     from_ancestry = False
 
@@ -1495,22 +1564,31 @@ def caller_identity() -> dict[str, object]:
             orch_seen = True
             from_ancestry = True
         if plane and plane != MAIN:
-            anc_worker_lanes.append(plane)
+            if plane in MANUAL_LANE_NAMES and prole != "worker":
+                anc_manual_lanes.append(plane)
+            else:
+                anc_worker_lanes.append(plane)
             from_ancestry = True
         elif plane == MAIN:
             orch_seen = True
             from_ancestry = True
         pid = _proc_parent_pid(pid)
 
-    eff_lane = anc_worker_lanes[-1] if anc_worker_lanes else env_lane
-    if anc_worker_roles or anc_worker_lanes or env_role == "worker" or (env_lane and env_lane != MAIN):
+    env_is_manual = env_lane in MANUAL_LANE_NAMES and env_role in ("", "manual")
+    if anc_worker_roles or anc_worker_lanes or env_role == "worker" or (env_lane and env_lane != MAIN and not env_is_manual):
+        eff_lane = anc_worker_lanes[-1] if anc_worker_lanes else env_lane
         eff_role = "worker"
+    elif anc_manual_lanes or env_is_manual:
+        eff_lane = anc_manual_lanes[-1] if anc_manual_lanes else env_lane
+        eff_role = "manual"
     elif env_role:
+        eff_lane = env_lane
         eff_role = env_role
     elif orch_seen:
         eff_role = "orchestrator"
-        eff_lane = eff_lane or MAIN
+        eff_lane = env_lane or MAIN
     else:
+        eff_lane = env_lane
         eff_role = ""
     return {
         "role": eff_role,
@@ -1616,9 +1694,10 @@ def check_staged(cwd: Path, replay: bool = False) -> int:
         ident = caller_identity()
         env_role = str(ident["role"])
         env_lane = str(ident["lane"])
+        manual_lane = manual_lane_for_worktree(toplevel) if me in (None, MAIN) else None
         is_worker_actor = (
             env_role == "worker"
-            or (bool(env_lane) and env_lane != MAIN)
+            or (bool(env_lane) and env_lane not in (MAIN, manual_lane))
             or (me not in (None, MAIN) and lane_map["lanes"].get(me, {}).get("role") == "worker")
         )
         override_disallowed = (
@@ -1626,9 +1705,9 @@ def check_staged(cwd: Path, replay: bool = False) -> int:
             or bool(ident["in_lane_session"])
             or bool(ident["in_overnight_run"])
         )
-        if (env_role == "worker" or (env_lane and env_lane != MAIN)) and me in (None, MAIN):
+        if (env_role == "worker" or (env_lane and env_lane not in (MAIN, manual_lane))) and me in (None, MAIN):
             reasons = [f"worker lane environment ({env_lane or env_role}) cannot commit directly to the main checkout"]
-        elif env_role == "worker" or (env_lane and env_lane != MAIN):
+        elif env_role == "worker" or (env_lane and env_lane not in (MAIN, manual_lane)):
             if env_lane and env_lane != MAIN and me != env_lane:
                 reasons = [f"worker lane environment ({env_lane}) cannot commit in {me}'s checkout"]
         if not reasons and env_role == "orchestrator" and me not in (None, MAIN):
@@ -1636,7 +1715,7 @@ def check_staged(cwd: Path, replay: bool = False) -> int:
         if not reasons:
             paths = {} if clean else changed
             reasons = judge(lane_map, me, paths, lane_states, {p for p, gone in paths.items() if gone},
-                            leases=leases, claim_leases=c_leases)
+                            leases=leases, claim_leases=c_leases, self_owner_override=manual_lane)
         if not reasons and me not in (None, MAIN) and not replaying(toplevel):
             expected_branch = str(lane_map["lanes"][me].get("branch") or "").strip()
             if expected_branch:
@@ -3377,10 +3456,10 @@ def _registered_writer_running(lane: str) -> str:
     when none does (lane 5's Codex writer beside the mapped helper). The caller holds the lane lock, which that
     session's start (`lane.sh session-start`) takes too. A registry that cannot be read, or a tmux answer that is
     not tmux's own "not there", refuses the start rather than risk two writers."""
-    m = re.fullmatch(r"lane-(\d{1,2})", lane)
-    if not m or not 1 <= int(m.group(1)) <= 16:
-        return ""
     import lane_registry                              # noqa: PLC0415  (it imports this module)
+    m = re.fullmatch(r"lane-(\d{1,2})", lane)
+    if not m or int(m.group(1)) not in lane_registry.NUMBERS:
+        return ""
     try:
         rows = lane_registry.rows(LIFE_ROOT)
     except (lane_registry.RegistryError, LaneError) as exc:
@@ -3388,7 +3467,7 @@ def _registered_writer_running(lane: str) -> str:
     # The registry's sessions under this number, and always the Codex lane's own session (codex-lane.sh's name on
     # the default socket), so a registry emptied or edited while that session runs cannot hide it.
     probes = [(w["name"], lane_registry.socket_of(w.get("server", "")), w["session"])
-              for w in rows[int(m.group(1)) - 1]["writers"] if w["kind"] == "session"]
+              for w in rows[int(m.group(1)) - 1]["writers"] if w["kind"] in ("session", "manual")]
     probes.append((f"{lane}-codex", lane_registry.socket_of(""), codex_session_name(int(m.group(1)))))
     # The standalone session a lane ran as before it joined the lane system (lane 14's `impossible-os-lane-14`).
     probes.append((f"standalone {lane}", lane_registry.socket_of(""), f"impossible-os-{lane}"))
@@ -3421,10 +3500,27 @@ def life_session_start(lane: str, name: str, cwd: str, env: list[str], cmd: str)
         except (lane_registry.RegistryError, LaneError) as exc:
             raise LifeError(f"the lane registry cannot be read ({exc}); {name} is not started") from None
         m = re.fullmatch(r"lane-(\d{1,2})", lane)
-        entry = next((w for w in (rows[int(m.group(1)) - 1]["writers"] if m and 1 <= int(m.group(1)) <= 16 else [])
-                      if w["name"] == name and w["kind"] == "session"), None)
+        entry = next((w for w in (rows[int(m.group(1)) - 1]["writers"]
+                                  if m and int(m.group(1)) in lane_registry.NUMBERS else [])
+                      if w["name"] == name and w["kind"] in ("session", "manual")), None)
         if entry is None:
-            raise LifeError(f"{name} is not a session the lane registry lists under {lane}'s number", 2)
+            raise LifeError(f"{name} is not a session or manual lane the lane registry lists under {lane}'s number", 2)
+        manual_expected_wt: Path | None = None
+        manual_root_common: Path | None = None
+        if entry["kind"] == "manual":
+            manual_expected_wt = (LIFE_ROOT / entry["repository"]).resolve()
+            actual_wt = Path(cwd).resolve()
+            if actual_wt != manual_expected_wt:
+                raise LifeError(f"manual lane {lane} must start in {manual_expected_wt}, not {actual_wt}", 2)
+            try:
+                wt_top = _rev_path(actual_wt, "--show-toplevel").resolve()
+                verified_manual = manual_lane_for_worktree(wt_top)
+                wt_common = _rev_path(actual_wt, "--path-format=absolute", "--git-common-dir").resolve()
+                manual_root_common = _rev_path(LIFE_ROOT, "--path-format=absolute", "--git-common-dir").resolve()
+            except LaneError as exc:
+                raise LifeError(f"cannot verify manual worktree {actual_wt} for {lane}: {exc}", 2) from None
+            if wt_top != manual_expected_wt or verified_manual != lane or wt_common != manual_root_common:
+                raise LifeError(f"{actual_wt} is not a verified manual worktree for {lane} in {LIFE_ROOT}", 2)
         life, malformed = read_life(lane)
         if malformed:
             raise LifeError(f"{lane}'s lifecycle record is damaged; run lane.sh status {lane} first")
@@ -3447,6 +3543,23 @@ def life_session_start(lane: str, name: str, cwd: str, env: list[str], cmd: str)
             live = _tmux(sock, "list-panes", "-s", "-t", f"={entry['session']}", "-F", "#{pane_id}").stdout.split()
             if not (rec.startswith("IMPOSSIBLE_OS_WRITER_PANE=%") and rec.partition("=")[2] in live):
                 raise LifeError(f"{name} runs without a recorded writer pane; {stop_it}")
+            if manual_expected_wt is not None and manual_root_common is not None:
+                pane_id = rec.partition("=")[2]
+                pane_q = _tmux(sock, "display-message", "-p", "-t", pane_id, "#{pane_dead}\t#{pane_current_path}")
+                if pane_q.returncode != 0 or "\t" not in pane_q.stdout:
+                    raise LifeError(f"cannot verify writer pane {pane_id} for {name}; {stop_it}")
+                pane_dead, _, pane_cwd = pane_q.stdout.rstrip("\r\n").partition("\t")
+                if pane_dead != "0" or not pane_cwd or not os.path.isabs(pane_cwd):
+                    raise LifeError(f"{name} writer pane {pane_id} is dead or has no verified checkout ({pane_cwd!r}); {stop_it}")
+                try:
+                    pane_top = _rev_path(Path(pane_cwd).resolve(), "--show-toplevel").resolve()
+                    pane_common = _rev_path(pane_top, "--path-format=absolute", "--git-common-dir").resolve()
+                except (LaneError, OSError):
+                    raise LifeError(f"{name} writer pane {pane_id} is not in a verified worktree ({pane_cwd!r}); {stop_it}") from None
+                if pane_top != manual_expected_wt or pane_common != manual_root_common:
+                    raise LifeError(f"{name} writer pane {pane_id} runs in {pane_top}, not {manual_expected_wt}; {stop_it}")
+                print(pane_id)
+                return 0
             print("running")
             return 0
         if not _absent(r):
@@ -4493,6 +4606,15 @@ def _health(lane: str, life: dict) -> None:
     }, indent=2, sort_keys=True) + "\n")
 
 
+def _canon_session_lane(raw: str) -> str:
+    """Lane name accepted by `session-start`: any LIFE_LANES name, or a registered manual lane (lane-17..lane-19)."""
+    import lane_registry                              # noqa: PLC0415  (it imports this module)
+    m = re.fullmatch(r"lane-(\d{1,2})", raw)
+    if m and int(m.group(1)) in lane_registry.MANUAL_NUMBERS:
+        return raw
+    return _canon_lane(raw, False)
+
+
 def _canon_lane(raw: str, allow_all: bool) -> str:
     lane = {"orchestrator": MAIN}.get(raw, raw)
     if lane in LIFE_LANES or (allow_all and lane == "all"):
@@ -4558,7 +4680,7 @@ def lane_main(argv: list[str]) -> int:
                 tail = tail[2:]
             if len(tail) != 1:
                 raise LifeError("usage: lane.sh session-start LANE NAME CWD -- [-e K=V ...] CMD", 2)
-            return life_session_start(_canon_lane(rest[0], False), rest[1], rest[2], env, tail[0])
+            return life_session_start(_canon_session_lane(rest[0]), rest[1], rest[2], env, tail[0])
         if cmd == "status":
             return life_status(_canon_lane(rest[0], True) if rest else "all")
         if cmd == "busy":
@@ -4640,6 +4762,8 @@ def main(argv: list[str]) -> int:
             _assert_lanes_cli_caller(root, "clear", rest[0])
             clear(rest[0])
             return 0
+        if cmd == "check-push-lock" and not rest:
+            return 0 if push_lock_held() else 1
         if cmd == "caller-identity" and len(rest) <= 1:
             target = Path(rest[0]).resolve() if rest else Path.cwd().resolve()
             ident = caller_identity()
@@ -4666,6 +4790,11 @@ def main(argv: list[str]) -> int:
                     elif who is not None:
                         checkout_role = str(t_map["lanes"][who].get("role") or "extra")
                         checkout_lane = who
+                    else:
+                        manual_lane = manual_lane_for_worktree(toplevel)
+                        if manual_lane:
+                            checkout_role = "manual"
+                            checkout_lane = manual_lane
             print(json.dumps({
                 **ident,
                 "checkout_role": checkout_role,

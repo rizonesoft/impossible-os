@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# steer.sh <main|registered name|number 1-16> '<one-line instruction>'
+# steer.sh <main|registered name|number 1-19> '<one-line instruction>'
 #
 # Targets come from the lane registry (scripts/lane_registry.py: the lane map and .conclave/registry.toml); a
 # number steers its one live writer. Exit 0: delivered (Claude Code's input box read empty, then holding exactly the
@@ -87,6 +87,11 @@ LINE=$(bounded python3 "$HERE/panes.py" --resolve "$T"); rc=$?
 [ "$rc" -eq 124 ] && { echo "resolving $T took past the delivery deadline; not delivered" >&2; exit 1; }
 [ "$rc" -eq 0 ] || { echo "no live writer for $T; not delivered" >&2; exit 1; }
 IFS=$'\t' read -r NAME SOCK SESS PANE KIND ENGINE <<< "$LINE"
+
+if [ "$KIND" = manual ]; then
+  echo "refused: $NAME is a manual lane; the watcher never steers or nudges manual lanes; nothing typed" >&2
+  exit 1
+fi
 
 if [ "$KIND" = lane ]; then
   # Typed, Enter, then Alt+M (Antigravity queues typed text until its step ends) on the lane's own locked route,
