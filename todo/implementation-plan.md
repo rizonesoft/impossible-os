@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1069 of 2959 sections complete (36%).** 123 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1070 of 2960 sections complete (36%).** 123 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -431,585 +431,586 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 > **Pinned first:** `D02 T12 §44`, `D05 T04 §19`, `D05 T04 §20`, `D02 T12 §41`, `D02 T12 §42`, `D02 T12 §36`, `D02 T12 §37`, `D02 T12 §38`, `D02 T12 §39`, `D02 T12 §40`, `D02 T12 §3`, `D02 T12 §6`, `D02 T05 §1`, `D02 T05 §3`, `D02 T15 §4`, `D02 T05 §9`, `D02 T12 §14`, `D02 T14 §14`, `D02 T33 §20`, `D02 T33 §7`, `D02 T33 §19`, `D01 T27 §9`, `D10 T07 §5`, `D02 T33 §11`, `D06 T03 §1`, `D06 T03 §2`, `D06 T03 §3`, `D06 T03 §5`, `D09 T08 §1`, `D08 T08 §1`, `D08 T08 §8`, `D08 T08 §9`, `D08 T08 §11`, `D15 T04 §9`, `D03 T06 §1`, `D03 T06 §2`, `D02 T08 §23`, `D03 T06 §8`, `D03 T06 §3`, `D03 T06 §16`, `D03 T06 §6`, `D03 T07 §8`, `D03 T07 §1`, `D03 T07 §9`, `D03 T07 §3`, `D03 T07 §6`, `D03 T07 §4`, `D04 T02 §7`, `D08 T08 §12`, `D08 T01 §19`, `D08 T03 §2`, `D08 T04 §1`, `D08 T07 §1`, `D09 T02 §1`, `D11 T15 §1`, `D08 T18 §1`, `D08 T18 §2`, `D08 T18 §3`, `D08 T18 §4`, `D08 T18 §5`, `D08 T18 §6`, `D08 T18 §7`, `D08 T18 §8`, `D08 T18 §9`, `D08 T18 §10`, `D08 T18 §11`, `D08 T18 §12`, `D08 T18 §13`, `D08 T18 §14`, `D08 T18 §15`, `D08 T18 §16`, `D08 T18 §17`, `D08 T18 §18`, `D08 T18 §19`, `D08 T18 §20`, `D08 T18 §21`, `D08 T18 §22`, `D08 T18 §23`, `D08 T18 §24`, `D08 T08 §2`, `D08 T09 §3`, `D08 T08 §4`, `D06 T06 §2`, `D08 T10 §1`, `D08 T10 §5`, `D08 T04 §2`, `D08 T04 §3`, `D08 T11 §1`, `D08 T11 §2`, `D08 T11 §3`, `D08 T11 §8`, `D08 T11 §4`, `D08 T12 §2`, `D08 T12 §5`, `D08 T12 §3`, `D09 T09 §1`, `D09 T09 §2`, `D09 T09 §3`, `D08 T08 §10`, `D03 T01 §1`, `D03 T01 §3`, `D03 T01 §15`, `D03 T01 §14`, `D03 T03 §2`, `D03 T04 §1`, `D03 T04 §2`, `D03 T04 §3`, `D03 T04 §4`, `D03 T04 §5`, `D03 T03 §1`, `D03 T03 §3`, `D03 T05 §8`, `D03 T05 §1`
 
-| Done | Section       | Deliverable                                                                                       | Needs      | Items |
-| :--: | ------------- | ------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [ ]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                                        | none       |    20 |
-| [ ]  | `D05 T04 §19` | Create options: share access, file attributes and the create race                                 | none       |     6 |
-| [ ]  | `D05 T04 §20` | Byte-range locks the Windows way                                                                  | none       |     3 |
-| [ ]  | `D02 T12 §41` | Review follow-up: Native signatures of thread and process creation                                | none       |     3 |
-| [ ]  | `D02 T12 §42` | Review follow-up: Handle widths and the remaining native signatures                               | none       |     4 |
-| [ ]  | `D02 T12 §36` | Review follow-up: NT service options accepted and ignored                                         | none       |     5 |
-| [ ]  | `D02 T12 §37` | Review follow-up: Thread lifetime                                                                 | none       |     4 |
-| [ ]  | `D02 T12 §38` | Review follow-up: ALPC waits and timer expiry                                                     | none       |     4 |
-| [ ]  | `D02 T12 §39` | Review follow-up: Costs of a native call and ring-3 checks                                        | none       |     7 |
-| [ ]  | `D02 T12 §40` | Review follow-up: Costs of a registry query                                                       | none       |     5 |
-| [ ]  | `D02 T12 §3`  | INT 0x2E Compatibility Path                                                                       | none       |     7 |
-| [ ]  | `D02 T12 §6`  | NtCreateFile / NtOpenFile / NtClose / NtReadFile / NtWriteFile                                    | none       |    16 |
-| [ ]  | `D02 T05 §1`  | OBJECT_HEADER and OBJECT_TYPE Infrastructure                                                      | none       |     8 |
-| [ ]  | `D02 T05 §3`  | Per-Process Handle Table                                                                          | none       |    15 |
-| [ ]  | `D02 T15 §4`  | ACCESS_TOKEN Object                                                                               | none       |    18 |
-| [ ]  | `D02 T05 §9`  | NtClose / NtDuplicateObject / NtQueryObject                                                       | none       |     8 |
-| [ ]  | `D02 T12 §14` | Registry Syscalls (Core CRUD)                                                                     | none       |    13 |
-| [ ]  | `D02 T14 §14` | Registry SMP Synchronization                                                                      | none       |    18 |
-| [ ]  | `D02 T33 §20` | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump                                         | none       |     3 |
-| [ ]  | `D02 T33 §7`  | Retire the `0x800000` USER_BASE Ceiling + BSS Guard                                               | none       |    37 |
-| [ ]  | `D02 T33 §19` | Page-Table Entries and CR3 as Distinct Types -- a Raw Cast Fails to Compile                       | none       |     6 |
-| [ ]  | `D01 T27 §9`  | Stable Ids for Discovered OS Entries                                                              | none       |     4 |
-| [ ]  | `D10 T07 §5`  | Base Relocations                                                                                  | none       |     9 |
-| [ ]  | `D02 T33 §11` | Unpark the Ceiling-Stalled Kernel Queue                                                           | none       |    11 |
-| [ ]  | `D06 T03 §1`  | Modifier Key Tracking                                                                             | none       |     5 |
-| [ ]  | `D06 T03 §2`  | Key Event Struct + Dispatch Pipeline                                                              | none       |     5 |
-| [ ]  | `D06 T03 §3`  | Focus Model and Tab Navigation                                                                    | none       |     6 |
-| [ ]  | `D06 T03 §5`  | Bare-Metal Input Bugs (Focus + Mouse)                                                             | none       |    11 |
-| [ ]  | `D09 T08 §1`  | Terminal Cell Grid                                                                                | none       |    15 |
-| [ ]  | `D08 T08 §1`  | Minimize / Maximize / Restore                                                                     | none       |    11 |
-| [ ]  | `D08 T08 §8`  | Compositor Performance                                                                            | none       |    13 |
-| [ ]  | `D08 T08 §9`  | Desktop Responsiveness                                                                            | none       |     4 |
-| [ ]  | `D08 T08 §11` | Frozen Apps Never Freeze Anything Else                                                            | none       |     6 |
-| [ ]  | `D15 T04 §9`  | Demo Image Functional Gate (typed input, no placeholder controls)                                 | none       |     5 |
-| [ ]  | `D03 T06 §1`  | 40-Level Priority Queues + O(1) Bitmap Dequeue                                                    | none       |     8 |
-| [ ]  | `D03 T06 §2`  | Dynamic Priority Aging                                                                            | none       |     6 |
-| [ ]  | `D02 T08 §23` | Accurate Timer Calibration                                                                        | none       |     7 |
-| [ ]  | `D03 T06 §8`  | Scheduler Tick Calibration                                                                        | none       |     5 |
-| [ ]  | `D03 T06 §3`  | CFS vruntime + `prio_to_weight` Table                                                             | none       |     9 |
-| [ ]  | `D03 T06 §16` | Move XSAVE / FPU State Ownership from `struct task` to `struct thread`                            | none       |    10 |
-| [ ]  | `D03 T06 §6`  | CPU Affinity                                                                                      | none       |     6 |
-| [ ]  | `D03 T07 §8`  | `READ_ONCE` / `WRITE_ONCE` Macros                                                                 | none       |     7 |
-| [ ]  | `D03 T07 §1`  | SMP-Safe Atomics Audit + `smp_mb` Barriers                                                        | none       |    10 |
-| [ ]  | `D03 T07 §9`  | CPU Feature Intersection at AP Bringup                                                            | none       |     7 |
-| [ ]  | `D03 T07 §3`  | Per-CPU Run Queues                                                                                | none       |    15 |
-| [ ]  | `D03 T07 §6`  | Per-CPU RCU Upgrade                                                                               | none       |     7 |
-| [ ]  | `D03 T07 §4`  | Work-Stealing Load Balancer                                                                       | none       |     6 |
-| [ ]  | `D04 T02 §7`  | Interrupts Spread Across Processors                                                               | none       |     5 |
-| [ ]  | `D08 T08 §12` | The Window in Use Comes First                                                                     | none       |     6 |
-| [ ]  | `D08 T01 §19` | Physical acceptance of drawing state                                                              | bare-metal |     1 |
-| [ ]  | `D08 T03 §2`  | `theme_get()` Singleton                                                                           | none       |     5 |
-| [ ]  | `D08 T04 §1`  | Core Tween Engine                                                                                 | none       |     7 |
-| [ ]  | `D08 T07 §1`  | Semantic Node Tree, Roles, States, Values, and Action Descriptors                                 | none       |     8 |
-| [ ]  | `D09 T02 §1`  | Extension-to-App Mapping                                                                          | none       |     7 |
-| [ ]  | `D11 T15 §1`  | Import Impossible SDK                                                                             | none       |     6 |
-| [ ]  | `D08 T18 §1`  | Element Tree and Property System                                                                  | none       |     2 |
-| [ ]  | `D08 T18 §2`  | Layout Engine: Measure and Arrange                                                                | none       |     2 |
-| [ ]  | `D08 T18 §3`  | Layout Panels                                                                                     | none       |     2 |
-| [ ]  | `D08 T18 §4`  | Scrolling and Virtualization Engine                                                               | none       |     8 |
-| [ ]  | `D08 T18 §5`  | Style, Template and Visual State Engine                                                           | none       |     2 |
-| [ ]  | `D08 T18 §6`  | Theme Resource Resolution                                                                         | none       |     2 |
-| [ ]  | `D08 T18 §7`  | Routed Input, Focus and Keyboard Navigation                                                       | none       |     2 |
-| [ ]  | `D08 T18 §8`  | Pointer, Touch and Gesture Recognition                                                            | none       |     8 |
-| [ ]  | `D08 T18 §9`  | Command Engine                                                                                    | none       |     8 |
-| [ ]  | `D08 T18 §10` | Data Binding and Observable Collections                                                           | none       |     8 |
-| [ ]  | `D08 T18 §11` | UI Markup Compiler                                                                                | none       |     2 |
-| [ ]  | `D08 T18 §12` | Composition Visual Tree                                                                           | none       |     2 |
-| [ ]  | `D08 T18 §13` | Backdrop Materials Engine                                                                         | none       |     8 |
-| [ ]  | `D08 T18 §14` | Popup, Flyout and Light-Dismiss Layer                                                             | none       |     9 |
-| [ ]  | `D08 T18 §15` | Navigation Framework                                                                              | none       |     8 |
-| [ ]  | `D08 T18 §16` | Settings Platform                                                                                 | none       |     9 |
-| [ ]  | `D08 T18 §17` | Shell Namespace Engine                                                                            | none       |     9 |
-| [ ]  | `D08 T18 §18` | Property and Column System                                                                        | none       |     8 |
-| [ ]  | `D08 T18 §19` | Shell Extension Points                                                                            | none       |     9 |
-| [ ]  | `D08 T18 §20` | App Model and Activation                                                                          | none       |     9 |
-| [ ]  | `D08 T18 §21` | Resource and Localization Engine                                                                  | none       |     8 |
-| [ ]  | `D08 T18 §22` | Shell Process Model and Crash Recovery                                                            | none       |     8 |
-| [ ]  | `D08 T18 §23` | Shell Data Stores                                                                                 | none       |     8 |
-| [ ]  | `D08 T18 §24` | Automation Peers and Inventory Ids                                                                | none       |     8 |
-| [ ]  | `D08 T08 §2`  | Window Decorations                                                                                | none       |    11 |
-| [ ]  | `D08 T09 §3`  | Wallpaper Engine                                                                                  | none       |     9 |
-| [ ]  | `D08 T08 §4`  | Desktop Icons                                                                                     | none       |     9 |
-| [ ]  | `D06 T06 §2`  | Special Folder Icons (Always Present)                                                             | none       |     8 |
-| [ ]  | `D08 T10 §1`  | Taskbar Window List                                                                               | none       |    12 |
-| [ ]  | `D08 T10 §5`  | Pinned Apps                                                                                       | none       |    10 |
-| [ ]  | `D08 T04 §2`  | Easing Functions                                                                                  | none       |     9 |
-| [ ]  | `D08 T04 §3`  | Global Animation Manager                                                                          | none       |    12 |
-| [ ]  | `D08 T11 §1`  | Start Menu Data Loading                                                                           | none       |     9 |
-| [ ]  | `D08 T11 §2`  | Start Menu Interaction                                                                            | none       |    10 |
-| [ ]  | `D08 T11 §3`  | Start Menu Search                                                                                 | none       |     6 |
-| [ ]  | `D08 T11 §8`  | Search Filters, Result Actions and Options                                                        | none       |     5 |
-| [ ]  | `D08 T11 §4`  | System Tray Icons                                                                                 | none       |    10 |
-| [ ]  | `D08 T12 §2`  | Time Formatting                                                                                   | none       |     6 |
-| [ ]  | `D08 T12 §5`  | Timezone Database                                                                                 | none       |     8 |
-| [ ]  | `D08 T12 §3`  | Taskbar Clock                                                                                     | none       |     9 |
-| [ ]  | `D09 T09 §1`  | Core Layout                                                                                       | none       |    12 |
-| [ ]  | `D09 T09 §2`  | Sidebar                                                                                           | none       |     6 |
-| [ ]  | `D09 T09 §3`  | View Modes                                                                                        | none       |     9 |
-| [ ]  | `D08 T08 §10` | Smoother Than Windows and Linux, Measured                                                         | none       |     6 |
-| [ ]  | `D03 T01 §1`  | `mprotect` / `NtProtectVirtualMemory`                                                             | none       |    11 |
-| [ ]  | `D03 T01 §3`  | Demand Paging -- MEM_RESERVE / MEM_COMMIT                                                         | none       |    14 |
-| [ ]  | `D03 T01 §15` | Commit Charge Tracking + Enforcement                                                              | none       |     6 |
-| [ ]  | `D03 T01 §14` | NtLockVirtualMemory / mlock -- Pin Pages in RAM                                                   | none       |     6 |
-| [ ]  | `D03 T03 §2`  | Memory Pressure Notifications                                                                     | none       |     7 |
-| [ ]  | `D03 T04 §1`  | Pagefile Manager + Swap Metadata Foundation                                                       | none       |    12 |
-| [ ]  | `D03 T04 §2`  | Working-Set Tracking + Lock-Aware Residency Rules                                                 | none       |     8 |
-| [ ]  | `D03 T04 §3`  | Background Reclaim + Modified-Page Writer                                                         | none       |     8 |
-| [ ]  | `D03 T04 §4`  | Lazy File-Backed Pager + Soft/Hard Fault Resolution                                               | none       |     8 |
-| [ ]  | `D03 T04 §5`  | Replacement Policy + Refault Tracking                                                             | none       |    10 |
-| [ ]  | `D03 T03 §1`  | Growable Kernel Heap + SMP Spinlock                                                               | none       |    12 |
-| [ ]  | `D03 T03 §3`  | vmalloc -- Virtual Contiguous Allocator                                                           | none       |     7 |
-| [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                    | none       |    11 |
-| [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                      | none       |    13 |
-| [x]  | `D08 T12 §1`  | Kernel Time API                                                                                   | none       |    22 |
-| [x]  | `D08 T01 §2`  | Clip, Transform, and State Stack                                                                  | none       |    18 |
-| [x]  | `D08 T01 §1`  | Render-Target Allocator, Views, and Cached Layers                                                 | none       |    12 |
-| [x]  | `D02 T12 §43` | Review follow-up 2: Native signatures of the file services                                        | none       |   107 |
-| [x]  | `D08 T03 §1`  | `theme_t` Struct                                                                                  | none       |     5 |
-| [ ]  | `D00 T11 §21` | The runner hands integration to the integrator                                                    | none       |    51 |
-| [ ]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes                              | none       |     3 |
-| [ ]  | `D00 T11 §22` | Receipt binding and worker handoff: transcript, lock and manifest fixes                           | none       |    13 |
-| [ ]  | `D00 T11 §23` | Integration check scope: path equivalence, stalled checks and guest locks                         | none       |    22 |
-| [ ]  | `D00 T11 §31` | Shadow report: bounded line alignment                                                             | none       |     2 |
-| [ ]  | `D00 T11 §32` | Integrator checkout: symbolic targets and Git metadata trust                                      | none       |     3 |
-| [ ]  | `D00 T11 §34` | Scripted integrator: interrupted returns, rollback classing and push target                       | none       |     8 |
-| [ ]  | `D00 T11 §35` | Scripted integrator: rollback and polling performance                                             | none       |    15 |
-| [ ]  | `D00 T11 §36` | Live candidates: Git read failures and deadline misclassification                                 | none       |     2 |
-| [ ]  | `D00 T11 §37` | A handoff that changes an item count still carries its review chain                               | none       |     5 |
-| [x]  | `D00 T11 §38` | Temporary lanes 11 to 13 for focus-plan work, with strict pins                                    | none       |    34 |
-| [x]  | `D00 T11 §39` | Every lane, 1 to 16, is known to the integrator and the watcher                                   | none       |    25 |
-| [x]  | `D00 T11 §40` | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look          | none       |    20 |
-| [ ]  | `D00 T11 §41` | Review follow-up: Temporary lanes 11 to 13 for focus-plan work, with strict pins                  | none       |    12 |
-| [ ]  | `D00 T11 §42` | Review follow-up: Every lane, 1 to 16, is known to the integrator and the watcher                 | none       |     7 |
-| [x]  | `D00 T11 §43` | New SDK needs never block a commit                                                                | none       |    13 |
-| [ ]  | `D00 T11 §44` | Every imported source updates itself                                                              | none       |     8 |
-| [ ]  | `D00 T11 §45` | Lane 5's engine is one line of the map: Codex while it has quota, Gemini otherwise                | none       |     5 |
-| [ ]  | `D00 T11 §46` | A worker builds a row that touches an orchestrator-only file; main lands that file                | none       |     4 |
-| [x]  | `D00 T11 §47` | Every Codex Session Is Held Like the Others: a Stop Hook and a Heartbeat                          | none       |    13 |
-| [ ]  | `D00 T12 §4`  | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated              | none       |     4 |
-| [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                                              | none       |     4 |
-| [x]  | `D02 T12 §35` | Review follow-up: Native signatures of the file services                                          | none       |    51 |
-| [x]  | `D02 T12 §34` | Per-service SSDT argument counts                                                                  | none       |    59 |
-| [x]  | `D02 T33 §27` | Review follow-up 2: Per-Process PML4: Kernel High Shared, User Low Private                        | none       |    18 |
-| [x]  | `D02 T33 §25` | Review follow-up: Per-Process PML4: Kernel High Shared, User Low Private                          | none       |    41 |
-| [x]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                                            | none       |    89 |
-| [ ]  | `D03 T06 §15` | Wait/Wake Transaction Locking (Lost-Wakeup Class)                                                 | none       |    11 |
-| [ ]  | `D02 T33 §26` | A Section Grows While It Is Mapped                                                                | none       |     4 |
-| [x]  | `D02 T33 §24` | Review follow-up 2: Bootloader / `boot_info` / Framebuffer High Handoff                           | none       |     7 |
-| [x]  | `D02 T33 §22` | Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff                             | none       |    61 |
-| [x]  | `D02 T33 §5`  | Bootloader / `boot_info` / Framebuffer High Handoff                                               | none       |    62 |
-| [x]  | `D02 T33 §23` | Private Process Memory and Its NT Calls                                                           | none       |    13 |
-| [x]  | `D02 T33 §21` | Review follow-up: Descriptor Tables + Per-CPU at High Addresses + AP Path                         | none       |     9 |
-| [x]  | `D02 T08 §24` | Review follow-up: Every Processor Starts                                                          | none       |     4 |
-| [x]  | `D02 T08 §22` | Every Processor Starts                                                                            | none       |    33 |
-| [x]  | `D02 T33 §2`  | Direct Map Construction (kernel still low)                                                        | none       |    14 |
-| [x]  | `D02 T33 §3`  | Linker VMA/LMA Split + Higher-Half Jump                                                           | none       |    42 |
-| [x]  | `D02 T33 §4`  | Descriptor Tables + Per-CPU at High Addresses + AP Path                                           | none       |    42 |
-| [x]  | `D01 T01 §1`  | Canonical boot_info Field Ownership Table                                                         | none       |     5 |
-| [x]  | `D01 T01 §2`  | Generated ABI Manifest and Offset Fingerprint                                                     | none       |     5 |
-| [x]  | `D01 T01 §3`  | Full Bootloader/Kernel Mirror Drift Checker                                                       | none       |     7 |
-| [x]  | `D01 T01 §4`  | Optional Payload Descriptor Array                                                                 | none       |     7 |
-| [x]  | `D01 T01 §5`  | Module and initrd Handoff Contract                                                                | none       |     5 |
-| [x]  | `D01 T01 §6`  | Handoff Memory Ownership and PMM Reservation Table                                                | none       |     7 |
-| [x]  | `D01 T01 §7`  | Version Negotiation and Stale-Loader Error Path                                                   | none       |     6 |
-| [x]  | `D01 T01 §8`  | Boot Protocol Documentation and Schema Changelog                                                  | none       |     6 |
-| [x]  | `D01 T01 §9`  | ABI Fuzz and Compatibility Tests                                                                  | none       |     6 |
-| [x]  | `D01 T01 §10` | Cross-Domain Owner Audit for Every boot_info Field                                                | none       |     8 |
-| [x]  | `D01 T01 §11` | Capability Negotiation and Degraded-Feature Flags                                                 | none       |     6 |
-| [x]  | `D01 T01 §12` | Common Boot-Path Provenance and Decision Record                                                   | none       |     6 |
-| [x]  | `D01 T01 §13` | Anti-Rollback and Security-Version Binding                                                        | none       |     7 |
-| [x]  | `D01 T01 §14` | Warm-Kernel-Update Handoff ABI                                                                    | none       |     6 |
-| [x]  | `D01 T01 §15` | Capability-Gated Consumer Retrofit                                                                | none       |     9 |
-| [x]  | `D01 T01 §16` | Anti-Rollback Raise Timing Hardening                                                              | none       |     9 |
-| [x]  | `D01 T01 §17` | Bootloader Pre-Jump ABI Mismatch Screen                                                           | none       |    12 |
-| [x]  | `D01 T01 §18` | Anti-Rollback Integration in Version Fault Diagnostics                                            | none       |     8 |
-| [x]  | `D01 T01 §19` | Stale-ABI QEMU Fixture Harness                                                                    | none       |    12 |
-| [x]  | `D01 T01 §20` | Bootloader Build Identity                                                                         | none       |     8 |
-| [x]  | `D01 T01 §21` | Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)                                           | none       |     5 |
-| [/]  | `D01 T01 §22` | Handoff Base in the Deploy-Time ABI Fingerprint                                                   | none       |     9 |
-| [x]  | `D01 T01 §23` | Integrity Coverage for the Handoff Payload Body                                                   | none       |     3 |
-| [x]  | `D01 T01 §24` | Scripted Anti-Rollback NVRAM Fixture Harness                                                      | none       |    17 |
-| [x]  | `D01 T01 §25` | Bounded Retry for a Transient Rollback-Floor Write                                                | none       |     5 |
-| [/]  | `D01 T01 §26` | Enum-VALUE Drift Detection for the Bootloader Mirror                                              | none       |     5 |
-| [x]  | `D01 T01 §27` | Descriptor Capacity for the Implicit Publishers                                                   | none       |     5 |
-| [x]  | `D01 T01 §28` | Per-Type Payload Length Contract Before Reserving                                                 | none       |    23 |
-| [x]  | `D01 T01 §29` | One Warm-Update Descriptor, Chosen the Same Way by Both Phases                                    | none       |     4 |
-| [x]  | `D01 T01 §30` | Handoff Memory Claims Must Match What PMM Actually Tracks                                         | none       |    11 |
-| [x]  | `D01 T02 §1`  | UEFI Runtime Services Preservation                                                                | none       |     6 |
-| [x]  | `D01 T02 §2`  | UEFI Variable Services                                                                            | none       |     7 |
-| [x]  | `D01 T02 §3`  | GOP Resolution Auto-Detection                                                                     | none       |     4 |
-| [x]  | `D01 T02 §4`  | SMBIOS Table Parsing                                                                              | none       |     7 |
-| [x]  | `D01 T02 §5`  | Secure Boot State Detection                                                                       | none       |     3 |
-| [x]  | `D01 T02 §6`  | Secure Boot Shim Chain-Loading                                                                    | none       |     6 |
-| [x]  | `D01 T02 §7`  | Boot UX Polish                                                                                    | none       |     5 |
-| [x]  | `D01 T02 §8`  | Serial Log Standardization and Race Fix                                                           | none       |     4 |
-| [x]  | `D01 T02 §9`  | SBAT Ops, Secure Boot DB Registry Mirror, and ExitBootServices Retry                              | none       |     6 |
-| [x]  | `D01 T02 §10` | UEFI Runtime Services Sleepable Lock Migration                                                    | none       |     6 |
-| [x]  | `D01 T02 §11` | Unified Signed Boot Artifact (UKI-style)                                                          | none       |     7 |
-| [x]  | `D01 T02 §12` | MS UEFI CA 2023 Transition + 2011 Retirement Tracking                                             | none       |     6 |
-| [x]  | `D01 T02 §13` | EFI System Partition Integrity Check                                                              | none       |     6 |
-| [x]  | `D01 T02 §14` | Win32 Firmware Variable + Table Surface                                                           | none       |     5 |
-| [x]  | `D01 T02 §15` | Post-boot SecureBoot Revalidation                                                                 | none       |     6 |
-| [x]  | `D01 T02 §16` | Signed `.initrd` / Recovery / Module PE Sections in UKI                                           | none       |    16 |
-| [x]  | `D01 T02 §17` | SBAT Revocation Metadata in Boot Artifacts                                                        | none       |     6 |
-| [/]  | `D01 T02 §18` | Build Idempotency: UKI SBAT Survives Incremental Rebuild                                          | bare-metal |     6 |
-| [x]  | `D01 T02 §19` | Bootloader `ReadBlocks` IoAlign Compliance                                                        | none       |     4 |
-| [x]  | `D01 T02 §20` | Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)                                           | none       |     9 |
-| [x]  | `D01 T03 §1`  | ELF Bounds Checking                                                                               | none       |    11 |
-| [x]  | `D01 T03 §2`  | ExitBootServices Retry Loop                                                                       | none       |     8 |
-| [x]  | `D01 T03 §3`  | Fallback Kernel Search                                                                            | none       |     6 |
-| [x]  | `D01 T03 §4`  | Serial Port Probe and COM2 Fallback                                                               | none       |     6 |
-| [x]  | `D01 T03 §5`  | GOP Timeout and Graceful Degradation                                                              | none       |     5 |
-| [x]  | `D01 T03 §6`  | Memory Map Overflow Detection                                                                     | none       |     6 |
-| [x]  | `D01 T03 §7`  | boot.conf Validation                                                                              | none       |     7 |
-| [x]  | `D01 T03 §8`  | Kernel Load Memory Allocation Fallback                                                            | none       |     7 |
-| [x]  | `D01 T03 §9`  | Boot Failure Error Screen                                                                         | none       |     8 |
-| [x]  | `D01 T03 §10` | ACPI SPCR Serial Port Auto-Detection                                                              | none       |     8 |
-| [x]  | `D01 T03 §11` | UEFI Watchdog Timer Management                                                                    | none       |     6 |
-| [x]  | `D01 T03 §12` | Memory Map Descriptor Validation                                                                  | none       |     5 |
-| [x]  | `D01 T03 §13` | Boot Error Code Registry & NVRAM Persistence                                                      | none       |     7 |
-| [x]  | `D01 T03 §14` | Error Screen QR Code                                                                              | none       |     8 |
-| [x]  | `D01 T03 §15` | boot_info ABI Header and Bootloader Populate                                                      | none       |     9 |
-| [x]  | `D01 T03 §16` | boot_info Kernel Validation, boot_hw Path, and Unit Tests                                         | none       |    10 |
-| [x]  | `D01 T03 §17` | Memory Map Overlap Normalization                                                                  | none       |     8 |
-| [x]  | `D01 T03 §18` | Graphical Error Screen (ChromeOS/Win11-Style)                                                     | none       |    11 |
-| [x]  | `D01 T03 §19` | PT_LOAD Destination Policy                                                                        | none       |     7 |
-| [x]  | `D01 T03 §20` | Boot Error History Ring -- Producer (Schema, Append Sites, NVRAM Cookie)                          | none       |     9 |
-| [x]  | `D01 T03 §21` | Boot Error History Ring -- Consumer (Storage Reader, Kernel Renderer, Tests, Docs, Smoke Fixture) | none       |     7 |
-| [x]  | `D01 T03 §22` | Rejected Boot-Entry Store Is a Silent Failure on Screen                                           | none       |     4 |
-| [x]  | `D01 T03 §23` | No On-Screen Words Below 800x600 -- the QR Renders, the Text Does Not                             | none       |     7 |
-| [x]  | `D01 T03 §24` | A Rejected Store Leaves No Trace the User Can Act On Afterwards                                   | none       |     9 |
-| [x]  | `D01 T03 §25` | Cross-Section Defects Found When the File Closed                                                  | none       |     3 |
-| [ ]  | `D01 T03 §26` | Runtime Services on Their Own Page Table                                                          | none       |     8 |
-| [x]  | `D01 T04 §1`  | Firmware Table Catalog API                                                                        | none       |     5 |
-| [x]  | `D01 T04 §2`  | Physical Range and Checksum Validation                                                            | none       |     5 |
-| [x]  | `D01 T04 §3`  | ACPI/SMBIOS/DTB Table Arbitration                                                                 | none       |     5 |
-| [x]  | `D01 T04 §4`  | FPDT and Boot Timing Normalization                                                                | none       |     5 |
-| [x]  | `D01 T04 §5`  | UEFI Memory Attributes and Runtime Properties Inventory                                           | none       |     5 |
-| [x]  | `D01 T04 §6`  | ESRT Firmware Inventory Mirror                                                                    | none       |     9 |
-| [x]  | `D01 T04 §7`  | UEFI Conformance Profile and EBBR Detection                                                       | none       |     9 |
-| [x]  | `D01 T04 §8`  | Registry and BlackBox Firmware Report                                                             | none       |     5 |
-| [x]  | `D01 T04 §9`  | Firmware Quirk Database                                                                           | none       |     5 |
-| [x]  | `D01 T04 §10` | Firmware Inventory Tests and Host Decoder                                                         | bare-metal |     9 |
-| [x]  | `D01 T04 §11` | Firmware Inventory Bug-Fix Debt                                                                   | none       |     4 |
-| [x]  | `D01 T04 §12` | Firmware Inventory Refactor Debt                                                                  | none       |     4 |
-| [x]  | `D01 T05 §1`  | Boot Device Identification via LoadedImage                                                        | none       |     7 |
-| [x]  | `D01 T05 §2`  | Filesystem Access Scoped to Boot Device                                                           | none       |     6 |
-| [x]  | `D01 T05 §3`  | Boot Device Info in boot_info                                                                     | none       |     5 |
-| [x]  | `D01 T05 §4`  | Boot Device Type Detection                                                                        | none       |     7 |
-| [x]  | `D01 T05 §5`  | Device Fallback Chain                                                                             | none       |     7 |
-| [x]  | `D01 T05 §6`  | UEFI Boot Variable Reading (BootOrder, BootCurrent, BootNext)                                     | none       |     7 |
-| [x]  | `D01 T05 §7`  | Partition GUID Extraction and Validation                                                          | none       |     6 |
-| [x]  | `D01 T05 §8`  | Removable Media Detection                                                                         | none       |     6 |
-| [x]  | `D01 T05 §9`  | Boot Device Registry Population                                                                   | none       |    10 |
-| [x]  | `D01 T05 §10` | Boot Device Logging and Diagnostics                                                               | none       |     8 |
-| [x]  | `D01 T05 §11` | Pre-Boot Device Health Check                                                                      | none       |     6 |
-| [x]  | `D01 T05 §12` | Boot#### Load Option Decode (Diagnostics)                                                         | none       |     6 |
-| [x]  | `D01 T05 §13` | Extended Boot Variable Capability Surface                                                         | none       |     9 |
-| [x]  | `D01 T05 §14` | Local Boot Device Path Detail Capture                                                             | none       |     9 |
-| [x]  | `D01 T06 §1`  | Boot Artifact Matrix and Manifest Format                                                          | none       |     6 |
-| [x]  | `D01 T06 §2`  | Reproducible Raw/USB Image Build                                                                  | none       |     7 |
-| [x]  | `D01 T06 §3`  | VHD/VHDX/VDI Conversion and Validation                                                            | none       |     6 |
-| [x]  | `D01 T06 §4`  | Hybrid ISO / El Torito UEFI Boot                                                                  | none       |     5 |
-| [x]  | `D01 T06 §5`  | Installer/Live/Recovery Media Detection                                                           | none       |     5 |
-| [x]  | `D01 T06 §6`  | Bootloader Handoff of Media Role                                                                  | none       |     7 |
-| [x]  | `D01 T06 §7`  | Artifact Signing and Manifest Verification                                                        | none       |     5 |
-| [x]  | `D01 T06 §8`  | Offline Artifact Inspector                                                                        | none       |     5 |
-| [x]  | `D01 T06 §9`  | CI Boot Matrix for Every Artifact                                                                 | none       |     7 |
-| [x]  | `D01 T06 §10` | Release Checklist and Documentation                                                               | none       |     5 |
-| [x]  | `D01 T06 §11` | Alternate Artifact Formats: UKI and Network Boot                                                  | none       |     5 |
-| [x]  | `D01 T06 §12` | Windows Host Parity: Manifest Tooling                                                             | none       |     6 |
-| [x]  | `D01 T06 §13` | Windows Host Parity: Disk Artifact Converters                                                     | none       |     5 |
-| [x]  | `D01 T06 §14` | Windows Host Parity: Release Test Subdir + Aggregate Runner                                       | none       |     6 |
-| [x]  | `D01 T07 §1`  | Boot Entry File Format                                                                            | none       |     8 |
-| [x]  | `D01 T07 §2`  | Boot Entry Parser and Validator                                                                   | none       |     7 |
-| [x]  | `D01 T07 §3`  | Boot Policy Merge Order                                                                           | none       |     7 |
-| [x]  | `D01 T07 §4`  | ESP Store Read + Boot#### OptionalData + Policy Wiring                                            | none       |     6 |
-| [x]  | `D01 T07 §5`  | Crash-Tolerant Counter Protocol + v19 ABI Validator                                               | none       |     7 |
-| [x]  | `D01 T07 §6`  | Boot Menu Renderer + Countdown + Input Infrastructure                                             | none       |    16 |
-| [x]  | `D01 T07 §7`  | Boot Menu Indicators, Hotkeys, hide_when_alone                                                    | none       |     9 |
-| [x]  | `D01 T07 §8`  | Safe Mode, Test Mode, and Diagnostics Entries                                                     | none       |     8 |
-| [x]  | `D01 T07 §9`  | A/B and Recovery Entry Integration                                                                | none       |     7 |
-| [x]  | `D01 T07 §10` | Previous-Kernel and Known-Good Entries                                                            | none       |     6 |
-| [x]  | `D01 T07 §11` | Boot Entry Editor Tooling                                                                         | none       |     9 |
-| [x]  | `D01 T07 §12` | Policy Audit Trail and Rollback Reason Codes                                                      | none       |     7 |
-| [x]  | `D01 T07 §13` | Entry Kinds: Split, UKI, Chainload, Network, Resume                                               | none       |    11 |
-| [x]  | `D01 T07 §14` | Per-Entry Health-Gated Mark-Good                                                                  | none       |    14 |
-| [x]  | `D01 T07 §15` | OS-Visible Loader UEFI Variables                                                                  | none       |     9 |
-| [x]  | `D01 T07 §16` | Bootstrap and First-Install Entry Seeding                                                         | none       |     9 |
-| [x]  | `D01 T07 §17` | Boot Entry Tests                                                                                  | none       |    17 |
-| [x]  | `D01 T07 §18` | Boot Loader Interface (systemd BLI) Parity Fixes                                                  | none       |     6 |
-| [x]  | `D01 T07 §19` | Repeated Top-Level Keys Defeat the Entries-Array Bound                                            | none       |     8 |
-| [x]  | `D01 T07 §20` | `crc32` Header Located by String Match, Not Structurally                                          | none       |     5 |
-| [x]  | `D01 T07 §21` | Published Loader Variables Need an Explicit Set-or-Clear Outcome                                  | none       |     5 |
-| [x]  | `D01 T07 §22` | Store Size Cap Is Untested on Both Sides of the 16 KiB Boundary                                   | none       |     5 |
-| [x]  | `D01 T07 §23` | A Rejected Store Has No Repair Path, Only a One-Entry Fallback                                    | none       |     7 |
-| [x]  | `D01 T07 §24` | Boot Menu Help, Power and Saved-Default Keys                                                      | none       |     5 |
-| [x]  | `D01 T07 §25` | Menu Timeout Keys and One-Off Edit                                                                | none       |     5 |
-| [ ]  | `D01 T07 §26` | Cross-Section Policy, Menu and Loader-Variable Seams                                              | none       |     4 |
-| [x]  | `D01 T08 §1`  | Alternate Boot Protocol Policy                                                                    | none       |     7 |
-| [x]  | `D01 T08 §2`  | Multiboot2 Feature Parity Audit                                                                   | none       |     0 |
-| [x]  | `D01 T08 §3`  | Multiboot2-to-boot_info Adapter                                                                   | none       |     0 |
-| [x]  | `D01 T08 §4`  | Unsupported-Feature Degradation Matrix                                                            | none       |     0 |
-| [x]  | `D01 T08 §5`  | GRUB / Limine / Legacy BIOS Documentation                                                         | none       |     0 |
-| [x]  | `D01 T08 §6`  | Compatibility Test Images                                                                         | none       |     0 |
-| [x]  | `D01 T08 §7`  | Deprecation or Promotion Gate                                                                     | none       |     3 |
-| [x]  | `D01 T09 §1`  | CPUID Detection & Per-CPU Capability Capture                                                      | none       |     6 |
-| [x]  | `D01 T09 §2`  | Phase 0 CPU Security Activation Order                                                             | none       |     7 |
-| [x]  | `D01 T09 §3`  | Hypervisor Detection Before Timer Selection                                                       | none       |     9 |
-| [x]  | `D01 T09 §4`  | AP CPU Hardening (`ap_cpu_harden()`)                                                              | none       |     6 |
-| [x]  | `D01 T09 §5`  | Phase 1 XSAVE & PCID Activation Window                                                            | none       |     7 |
-| [x]  | `D01 T09 §6`  | AP Feature Consistency Validation                                                                 | none       |    11 |
-| [x]  | `D01 T09 §7`  | CR0/CR4 Safety-Bit Pinning                                                                        | none       |    10 |
-| [x]  | `D01 T09 §8`  | MTRR/PAT AP Synchronization                                                                       | none       |     8 |
-| [x]  | `D01 T09 §9`  | CPU Register State Audit Trail                                                                    | none       |    10 |
-| [x]  | `D01 T09 §10` | AP Bringup Hardening & Robustness                                                                 | none       |    10 |
-| [x]  | `D01 T09 §11` | Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)                                           | none       |     1 |
-| [x]  | `D01 T10 §1`  | Minimal UC MMIO Mapping (`vmm_map_mmio_uc`)                                                       | none       |     7 |
-| [x]  | `D01 T10 §2`  | IST Stacks for Critical Exceptions                                                                | none       |     6 |
-| [x]  | `D01 T10 §3`  | Hardware Interrupt Root Cause Investigation                                                       | none       |     5 |
-| [x]  | `D01 T10 §4`  | ACPI FADT Boot Architecture Flags                                                                 | none       |     6 |
-| [x]  | `D01 T10 §5`  | PS/2 Controller Detection and Safe Init                                                           | none       |     6 |
-| [x]  | `D01 T10 §6`  | AHCI Interrupt Hardening                                                                          | none       |     7 |
-| [x]  | `D01 T10 §7`  | Resilient Boot with Graceful Degradation                                                          | none       |    12 |
-| [x]  | `D01 T10 §8`  | Per-Process Page Tables (Minimal Base)                                                            | none       |     9 |
-| [x]  | `D01 T10 §9`  | CPU Security Activation and Verification                                                          | none       |     6 |
-| [x]  | `D01 T10 §10` | Boot Order Hardening (Timer-Last, UEFI-Safe)                                                      | none       |     5 |
-| [x]  | `D01 T10 §11` | ~~`boot.conf` Subsystem Skip List~~                                                               | none       |     1 |
-| [x]  | `D01 T10 §12` | Logging and Diagnostic Storage Moved to TODO-24                                                   | none       |     3 |
-| [x]  | `D01 T10 §13` | CPU Feature Minimum Requirements and Verification                                                 | none       |     5 |
-| [x]  | `D01 T10 §14` | Bare-Metal Test Matrix and Validation Plan                                                        | bare-metal |     6 |
-| [x]  | `D01 T10 §15` | Boot Splash Spinner Bare-Metal Fix                                                                | none       |     7 |
-| [x]  | `D01 T10 §16` | Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)                                           | none       |     4 |
-| [x]  | `D01 T10 §17` | Emergency-Writer Robustness Residuals (from the §16 review)                                       | none       |     4 |
-| [x]  | `D01 T10 §18` | Panic-Path Cross-CPU Ownership Residuals (from the §16 review)                                    | none       |     5 |
-| [x]  | `D01 T10 §19` | Panic-Path Caller-String Snapshot (from the §17 review)                                           | none       |    14 |
-| [x]  | `D01 T10 §20` | Panic-Path Serial Ownership Atomicity (from the §18 review)                                       | none       |     4 |
-| [x]  | `D01 T10 §21` | Live CPU Online Lifecycle (split from §20)                                                        | none       |     3 |
-| [x]  | `D01 T10 §22` | Dedicated NMI Entry Stub (split from §20)                                                         | none       |     4 |
-| [x]  | `D01 T10 §23` | Cross-Boot Evidence Lifecycle and Epoch (from §20)                                                | none       |     5 |
-| [x]  | `D01 T10 §24` | Panic Collector Publication Latency (from §20)                                                    | none       |     2 |
-| [x]  | `D01 T10 §25` | GS-Validated Per-CPU Identity Cache (split from §20)                                              | none       |     4 |
-| [x]  | `D01 T10 §26` | Attributable Emergency-Ledger Claim (split from §20)                                              | none       |     5 |
-| [x]  | `D01 T10 §27` | Async Worker Quiescence and Terminal Bringup Handshake (from the §21 review)                      | none       |     4 |
-| [/]  | `D01 T10 §28` | Cross-Boot Evidence Durability Across a Hardware Reset (from the §23 review)                      | bare-metal |     2 |
-| [x]  | `D01 T10 §29` | Abandoned-Reservation Reclamation on a Parking CPU (from the §26 review)                          | none       |     4 |
-| [x]  | `D01 T10 §30` | Panic-Path States That Are Documented But Not Implemented (from the §29 review)                   | none       |     3 |
-| [x]  | `D01 T10 §31` | Guard Page Under the BSP Ring-0 Entry Stack                                                       | none       |     5 |
-| [x]  | `D01 T10 §32` | Guarded Kernel Stack for Phase 0/1 Execution                                                      | none       |    13 |
-| [ ]  | `D01 T10 §33` | Kernel IDT Before Phase 0 Reclaims Loader Memory                                                  | none       |     4 |
-| [x]  | `D01 T11 §1`  | ACPI MADT Parsing                                                                                 | none       |     7 |
-| [x]  | `D01 T11 §2`  | LAPIC / IOAPIC Init Before PIT                                                                    | none       |     8 |
-| [x]  | `D01 T11 §3`  | Conditional PIC Disable                                                                           | none       |     6 |
-| [x]  | `D01 T11 §4`  | Full IDT Coverage                                                                                 | none       |     8 |
-| [x]  | `D01 T11 §5`  | Dynamic IRQ Registration API                                                                      | none       |    13 |
-| [x]  | `D01 T11 §6`  | Unified Timer Subsystem (UTS)                                                                     | none       |    11 |
-| [x]  | `D01 T11 §7`  | LAPIC Timer Calibration                                                                           | none       |     8 |
-| [x]  | `D01 T11 §8`  | Migrate Boot Splash Spinner Off PIT Callback                                                      | none       |     8 |
-| [x]  | `D01 T11 §9`  | Boot Time Visualization                                                                           | none       |     6 |
-| [x]  | `D01 T11 §10` | Remove Hyper-V Debug Workarounds                                                                  | none       |     6 |
-| [x]  | `D01 T12 §1`  | Entropy Source Inventory and Quality Model                                                        | none       |     7 |
-| [x]  | `D01 T12 §2`  | EFI_RNG_PROTOCOL Collection                                                                       | none       |     6 |
-| [x]  | `D01 T12 §3`  | CPU RDRAND/RDSEED Collection                                                                      | none       |     5 |
-| [x]  | `D01 T12 §4`  | TPM RNG Collection                                                                                | none       |     5 |
-| [x]  | `D01 T12 §5`  | Boot Timing and Interrupt Jitter Mix-In                                                           | none       |     5 |
-| [x]  | `D01 T12 §6`  | Seed File Carryover Lifecycle                                                                     | none       |     6 |
-| [x]  | `D01 T12 §7`  | boot_info Seed Handoff                                                                            | none       |     7 |
-| [x]  | `D01 T12 §8`  | Kernel Early CSPRNG Seeding                                                                       | none       |     7 |
-| [x]  | `D01 T12 §9`  | Entropy Diagnostics and Policy Gates                                                              | none       |     6 |
-| [x]  | `D01 T12 §10` | Entropy Tests                                                                                     | none       |     7 |
-| [x]  | `D01 T12 §11` | Capability Gate on the Seed Payload Consumer                                                      | none       |     7 |
-| [x]  | `D01 T13 §1`  | Harden TCG Event-Log Parser                                                                       | none       |     8 |
-| [x]  | `D01 T13 §2`  | TPM2 Command Transport                                                                            | none       |     7 |
-| [x]  | `D01 T13 §3`  | PCR Read API                                                                                      | none       |     5 |
-| [x]  | `D01 T13 §4`  | PCR Replay Engine                                                                                 | none       |    10 |
-| [x]  | `D01 T13 §5`  | Secure Boot Variable Measurement Reconciliation                                                   | none       |     5 |
-| [x]  | `D01 T13 §6`  | Baseline Enrollment and Storage                                                                   | none       |     6 |
-| [x]  | `D01 T13 §7`  | TPM NV Index Support                                                                              | none       |     3 |
-| [x]  | `D01 T13 §8`  | Sealed-Secret Boot Policy Hooks                                                                   | none       |     8 |
-| [x]  | `D01 T13 §11` | TPM Tests and Event-Log Fixtures                                                                  | none       |     7 |
-| [x]  | `D01 T13 §12` | PCR Allocation and Policy Mask Table                                                              | none       |     5 |
-| [x]  | `D01 T13 §13` | Attestation Key Provisioning and TPM2 Quote                                                       | none       |    10 |
-| [x]  | `D01 T13 §9`  | Attestation Report Export                                                                         | none       |    12 |
-| [x]  | `D01 T13 §14` | Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)                                           | none       |     2 |
-| [x]  | `D01 T13 §15` | Trusted Enrollment Provenance                                                                     | none       |    20 |
-| [x]  | `D01 T13 §16` | Baseline ABI-Manifest Identity -- Populate the Reserved Digest                                    | none       |     6 |
-| [x]  | `D01 T13 §17` | Write-Locked and Monotonic NV Index Primitives                                                    | none       |     6 |
-| [x]  | `D01 T13 §18` | Atomic Boot-Integrity Report Publication                                                          | none       |     7 |
-| [x]  | `D01 T13 §19` | Versioned Baseline Growth and NV Index Migration                                                  | none       |    11 |
-| [/]  | `D01 T13 §20` | BOOTX64.EFI On-Disk Self-Measurement                                                              | none       |     7 |
-| [x]  | `D01 T13 §21` | Authenticated NV Index Lifecycle and Anti-Rollback Trust Anchor                                   | none       |     9 |
-| [/]  | `D01 T13 §22` | Bootloader-Side NV Floor Read (EFI_TCG2 Adapter)                                                  | none       |     8 |
-| [x]  | `D01 T13 §23` | Headless Enrollment Authorization Escape Hatch                                                    | none       |     9 |
-| [x]  | `D01 T13 §24` | Extend the Bounded Sequence and Teardown Proof to Seal and Attestation                            | none       |     7 |
-| [x]  | `D01 T13 §25` | Field-Level Baseline Mismatch Attribution and Status Scoping                                      | none       |     4 |
-| [x]  | `D01 T13 §26` | Baseline-Blob NV Fake and Wrapper-Level Verify Coverage                                           | none       |     8 |
-| [x]  | `D01 T13 §27` | Authorized NV Record Transitions                                                                  | none       |     5 |
-| [x]  | `D01 T13 §28` | Crash-Consistent Record Pairing, Floor APIs and Verified-Read Boot Budget                         | none       |     6 |
-| [x]  | `D01 T13 §29` | Authorized-Record Hardening                                                                       | none       |     8 |
-| [x]  | `D01 T13 §30` | Headless Authorization Transport and Full-Record Binding                                          | none       |    12 |
-| [x]  | `D01 T13 §31` | Loader Digest Correlation with the Firmware PCR 4 Measurement                                     | none       |     8 |
-| [ ]  | `D01 T13 §32` | Authorized-Record Coverage Residue on Existing Fixtures                                           | none       |     6 |
-| [x]  | `D01 T13 §33` | PCR-Layer Contention Loses Its Retry                                                              | none       |     6 |
-| [ ]  | `D01 T13 §34` | Headless Authority Lifecycle: Revocation, Durable Verdict and Aggregate Budget                    | none       |     7 |
-| [ ]  | `D01 T13 §35` | Shared Fake-TIS Fixture Extension and the Coverage It Unlocks                                     | none       |     6 |
-| [x]  | `D01 T14 §1`  | UEFI Pre-Kernel POST Codes                                                                        | none       |     5 |
-| [ ]  | `D01 T14 §2`  | Boot Progress Named-Stage API                                                                     | none       |    11 |
-| [x]  | `D01 T14 §3`  | POST-Style Hex Code Display                                                                       | none       |     6 |
-| [x]  | `D01 T14 §4`  | Alive Blink / Visual Heartbeat Indicator                                                          | none       |     1 |
-| [x]  | `D01 T14 §5`  | Panic Forensic Evidence                                                                           | none       |     9 |
-| [ ]  | `D01 T14 §6`  | Panic QR Code                                                                                     | none       |     7 |
-| [ ]  | `D01 T14 §8`  | Runtime Vital Signs Strip                                                                         | none       |     7 |
-| [x]  | `D01 T14 §9`  | Boot Timeline Visualization and Import Parity                                                     | none       |     3 |
-| [x]  | `D01 T14 §10` | Bootloader Build Identity Dump in BlackBox                                                        | none       |     5 |
-| [x]  | `D01 T14 §11` | Boot Load Status Log (ntbtlog Parity)                                                             | none       |     7 |
-| [x]  | `D01 T14 §12` | Boot Load Status Granularity (per-driver records, probe aggregation, NVMe partial init)           | none       |     6 |
-| [x]  | `D01 T14 §14` | Bootloader Reservation of the Panic-Evidence Page (`0x80000`)                                     | none       |     4 |
-| [x]  | `D01 T14 §16` | Boot Timeline Export Formats (SVG and Chrome Trace)                                               | none       |     4 |
-| [x]  | `D01 T14 §18` | Pre-Serial `serial_early_print` Drives a Poisoned UART Port                                       | none       |     3 |
-| [x]  | `D01 T14 §20` | The `.bss` Poison Discipline Stops at the Serial Path                                             | none       |     9 |
-| [ ]  | `D01 T15 §1`  | 4-Digit POST Code System (0x0000-0xFFFF)                                                          | none       |     8 |
-| [ ]  | `D01 T15 §2`  | POST Codes in Every Boot Function                                                                 | none       |     9 |
-| [ ]  | `D01 T15 §3`  | Embedded 5x7 Bitmap Micro-Font                                                                    | none       |    10 |
-| [ ]  | `D01 T15 §4`  | Tier 1: Pre-Splash VPD Renderer                                                                   | none       |    12 |
-| [x]  | `D01 T15 §5`  | `boot.conf` `postbars` Configuration                                                              | none       |     7 |
-| [x]  | `D01 T15 §6`  | Named Stages with TSC Timing                                                                      | none       |     5 |
-| [x]  | `D01 T15 §7`  | Status Indicators and Progress Bar                                                                | none       |     4 |
-| [ ]  | `D01 T15 §8`  | NVRAM Crash Persistence and "Last Boot Failed" Display                                            | none       |     9 |
-| [/]  | `D01 T15 §9`  | Tier 2: Splash-Integrated Progress                                                                | none       |     5 |
-| [x]  | `D01 T15 §10` | Seamless Tier Transition                                                                          | none       |     6 |
-| [x]  | `D01 T15 §11` | Phase Grouping and Diagnostic Layout                                                              | none       |     6 |
-| [x]  | `D01 T15 §12` | HV_BAR Removal and Migration                                                                      | none       |     5 |
-| [x]  | `D01 T15 §13` | Panic Integration and Failure Highlighting                                                        | none       |     6 |
-| [ ]  | `D01 T15 §14` | Display Scale That Follows Resolution                                                             | none       |     7 |
-| [x]  | `D01 T16 §1`  | NVMe Controller Discovery and BAR Mapping                                                         | none       |     9 |
-| [x]  | `D01 T16 §2`  | Admin Queue Setup and Identify Commands                                                           | none       |     8 |
-| [x]  | `D01 T16 §3`  | I/O Queue Creation and Sector Read/Write                                                          | none       |     9 |
-| [x]  | `D01 T16 §4`  | Block Device Registration and VFS Integration                                                     | none       |     5 |
-| [x]  | `D01 T16 §5`  | Advanced NVMe parity backlog (D04 T08 owned)                                                      | none       |    10 |
-| [x]  | `D01 T16 §6`  | NVMe Controller Lifecycle: Clean Shutdown, Cache Flush, and I/O Validation                        | none       |     6 |
-| [x]  | `D01 T17 §1`  | xHCI Controller Bring-Up and Port Scan                                                            | none       |     5 |
-| [x]  | `D01 T17 §2`  | USB Device Enumeration and Configuration                                                          | none       |     6 |
-| [x]  | `D01 T17 §3`  | USB MSC BOT (Bulk-Only Transport) Driver                                                          | none       |     7 |
-| [x]  | `D01 T17 §4`  | Block Device Registration and VFS Integration                                                     | none       |     5 |
-| [x]  | `D01 T17 §5`  | Interrupt-Driven Hot-Plug and Post-Boot Lifecycle                                                 | none       |     8 |
-| [x]  | `D01 T17 §6`  | Hardware Compatibility -- Non-Intel xHCI Vendors                                                  | none       |     7 |
-| [x]  | `D01 T18 §1`  | xHCI Interrupt Endpoint Setup                                                                     | none       |     6 |
-| [x]  | `D01 T18 §2`  | Interrupt Transfer Polling                                                                        | none       |     6 |
-| [x]  | `D01 T18 §3`  | USB HID Boot-Protocol Keyboard Driver                                                             | none       |     9 |
-| [x]  | `D01 T18 §4`  | USB HID Boot-Protocol Mouse Driver                                                                | none       |     7 |
-| [x]  | `D01 T18 §5`  | Input Source Coexistence                                                                          | none       |     7 |
-| [x]  | `D01 T18 §6`  | Hot-Plug Keyboard/Mouse Detection                                                                 | none       |     6 |
-| [x]  | `D01 T18 §7`  | USB Input Diagnostic Logging                                                                      | none       |     4 |
-| [x]  | `D01 T19 §1`  | SCSI REQUEST SENSE and Error Classification                                                       | none       |     6 |
-| [x]  | `D01 T19 §2`  | TEST UNIT READY Poll Loop                                                                         | none       |     6 |
-| [x]  | `D01 T19 §3`  | MSC BOT Retry on Transient Errors                                                                 | none       |    10 |
-| [x]  | `D01 T19 §4`  | USB Transport Error Recovery (Stall/Halt Handling)                                                | none       |     9 |
-| [ ]  | `D01 T19 §5`  | Bulk Transfer Timeouts                                                                            | none       |    10 |
-| [ ]  | `D01 T19 §7`  | XUSB2PR Port-Ready Polling (Intel EHCI→xHCI)                                                      | none       |     5 |
-| [x]  | `D01 T19 §6`  | Remove sleep_ms(2000) Hack                                                                        | none       |     4 |
-| [x]  | `D01 T19 §8`  | klog_disk_flush Bounded Loop                                                                      | none       |     7 |
-| [x]  | `D01 T19 §9`  | klog Deferred Flush Mode                                                                          | none       |     6 |
-| [x]  | `D01 T19 §10` | Boot Media Speed Detection                                                                        | none       |     6 |
-| [x]  | `D01 T19 §11` | EHCI/UHCI Companion Controller Fallback                                                           | none       |     9 |
-| [x]  | `D01 T19 §12` | USB Boot Diagnostic Report                                                                        | none       |     7 |
-| [x]  | `D01 T19 §13` | Single-Pass Per-Subsystem Log Routing                                                             | none       |     5 |
-| [x]  | `D01 T19 §14` | IXFS Boot Tests: Slow-Media-Aware                                                                 | none       |     7 |
-| [ ]  | `D01 T19 §15` | Flush Progress on Splash Diagnostic Line                                                          | none       |     6 |
-| [x]  | `D01 T19 §16` | xHCI Command Ring + BOT Transport SMP Serialization                                               | none       |     6 |
-| [ ]  | `D01 T19 §17` | USB-Disk Boot Legs in the Smoke Matrix                                                            | none       |     5 |
-| [ ]  | `D01 T20 §1`  | Bootloader Allocates xHCI DMA Structures                                                          | none       |    14 |
-| [ ]  | `D01 T20 §2`  | Bootloader Performs USBLEGSUP + Controller Takeover                                               | none       |    12 |
-| [/]  | `D01 T20 §3`  | Bootloader Enumerates Devices with Persistent State                                               | none       |     6 |
-| [/]  | `D01 T20 §4`  | boot_info Passes Controller + Device DMA State                                                    | none       |     6 |
-| [ ]  | `D01 T20 §5`  | Kernel Inherits Controller Without Halt/Reset                                                     | none       |    10 |
-| [ ]  | `D01 T20 §6`  | Kernel Registers MSC Devices from boot_info Geometry                                              | none       |     4 |
-| [ ]  | `D01 T20 §7`  | Fallback: Detect Corrupt State, Revert to TODO-17 Path                                            | none       |     6 |
-| [x]  | `D01 T21 §1`  | Boot Metadata Structure                                                                           | none       |     7 |
-| [x]  | `D01 T21 §2`  | Dual-Slot Disk Layout                                                                             | none       |     7 |
-| [x]  | `D01 T21 §3`  | Bootloader Slot Selection                                                                         | none       |    11 |
-| [x]  | `D01 T21 §4`  | Boot Failure Counting and Rollback                                                                | none       |     9 |
-| [x]  | `D01 T21 §5`  | Kernel `mark_boot_successful()`                                                                   | none       |     7 |
-| [x]  | `D01 T21 §6`  | Slot Status in Boot Diagnostics                                                                   | none       |     5 |
-| [x]  | `D01 T21 §7`  | Boot Metadata Integrity and Atomic Writes                                                         | none       |     8 |
-| [x]  | `D01 T21 §8`  | Per-Slot Anti-Rollback Version Floor                                                              | none       |     6 |
-| [x]  | `D01 T22 §1`  | Recovery Partition in Disk Layout                                                                 | none       |     7 |
-| [ ]  | `D01 T22 §2`  | Recovery Bootloader                                                                               | none       |     8 |
-| [ ]  | `D01 T22 §3`  | Filesystem Integrity Check                                                                        | none       |     7 |
-| [ ]  | `D01 T22 §4`  | Backup Kernel Restore                                                                             | none       |     5 |
-| [ ]  | `D01 T22 §5`  | Boot Metadata Reset                                                                               | none       |     4 |
-| [ ]  | `D01 T22 §6`  | NVRAM Boot Entry Reconstruction                                                                   | none       |     6 |
-| [ ]  | `D01 T22 §7`  | Recovery UI                                                                                       | none       |     6 |
-| [ ]  | `D01 T22 §8`  | Gate IXFS fsck Repairs on Complete, Readable Scans                                                | none       |     6 |
-| [ ]  | `D01 T13 §10` | Recovery and Mismatch UX                                                                          | none       |     5 |
-| [ ]  | `D01 T13 §36` | Kernel Event-Log Parse Capacity Beyond 256 Events                                                 | none       |     4 |
-| [ ]  | `D01 T13 §37` | First Provisioning of the Anti-Rollback Anchors                                                   | none       |     4 |
-| [x]  | `D01 T23 §1`  | Software Watchdog via LAPIC NMI Timer                                                             | none       |     9 |
-| [x]  | `D01 T23 §2`  | Per-Phase Timeout Configuration                                                                   | none       |     6 |
-| [x]  | `D01 T23 §3`  | Watchdog Pet at boot_progress()                                                                   | none       |     5 |
-| [x]  | `D01 T23 §4`  | Watchdog-Triggered Reboot with Diagnostics                                                        | none       |     7 |
-| [x]  | `D01 T23 §5`  | ACPI WDAT Hardware Watchdog                                                                       | none       |     8 |
-| [x]  | `D01 T23 §6`  | Watchdog Status in VPD                                                                            | none       |     4 |
-| [ ]  | `D01 T23 §7`  | Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)                                           | none       |     5 |
-| [x]  | `D01 T24 §1`  | Disk Tooling -- Add BlackBox Partition to GPT Layout                                              | none       |    10 |
-| [x]  | `D01 T24 §2`  | Build Pipeline -- Format and Populate BlackBox                                                    | none       |     5 |
-| [x]  | `D01 T24 §3`  | Kernel Mount -- Discover "BlackBox" GPT Name, Mount as X:\                                        | none       |     6 |
-| [x]  | `D01 T24 §4`  | Directory Skeleton -- Create Dirs on First Boot                                                   | none       |     6 |
-| [ ]  | `D01 T24 §5`  | Klog Migration -- Move All Log Output to X:\Logs\                                                 | none       |    10 |
-| [x]  | `D01 T24 §6`  | Boot Logs -- Per-Boot Session Files to X:\Boot\                                                   | none       |     6 |
-| [x]  | `D01 T24 §7`  | Crash Dump Path -- crash_recovery.log to X:\Crash\                                                | none       |     4 |
-| [x]  | `D01 T24 §8`  | Perf and Diag -- boot-profile, hwdump to X:\Perf\ and X:\Diag\                                    | none       |     6 |
-| [x]  | `D01 T24 §9`  | Host Tools -- SDK Reads BlackBox from Disk Image                                                  | none       |     5 |
-| [ ]  | `D01 T24 §10` | Disk Space Management -- Log Aging, Quota, Cleanup                                                | none       |    12 |
-| [x]  | `D01 T24 §11` | FAT32 Volume Label -- Set "BLACKBOX" at Format Time                                               | none       |     5 |
-| [x]  | `D01 T24 §12` | Partition Health -- fsck on Mount, Dirty-Bit Check                                                | none       |    11 |
-| [ ]  | `D01 T24 §13` | WER Staging Area -- Error Reports in X:\Crash\WER\                                                | none       |     9 |
-| [x]  | `D01 T24 §14` | A/B Layout Compatibility -- 4+ Partition Coexistence                                              | none       |     6 |
-| [/]  | `D01 T24 §15` | Boot Platform TODO Updates -- XREFs and Domain Sync                                               | none       |    11 |
-| [x]  | `D01 T24 §16` | Crash/WER Report Retention in Partition Cleanup                                                   | none       |     6 |
-| [x]  | `D01 T25 §1`  | UEFI SNP/PXE Protocol Discovery                                                                   | none       |     5 |
-| [ ]  | `D01 T25 §2`  | DHCP/PXE Provenance Capture                                                                       | none       |     6 |
-| [x]  | `D01 T25 §3`  | TFTP Kernel and boot.conf Load                                                                    | none       |     5 |
-| [x]  | `D01 T25 §4`  | UEFI HTTP Boot Load Path                                                                          | none       |     6 |
-| [ ]  | `D01 T25 §5`  | Network Boot Asset Integrity                                                                      | none       |     9 |
-| [ ]  | `D01 T25 §6`  | boot_info Network Provenance                                                                      | none       |     8 |
-| [x]  | `D01 T25 §7`  | Fallback Ordering with Local Media                                                                | none       |     5 |
-| [/]  | `D01 T25 §8`  | Recovery and Installer over Network                                                               | none       |     6 |
-| [ ]  | `D01 T25 §9`  | Network Boot Diagnostics and BlackBox Report                                                      | none       |     5 |
-| [ ]  | `D01 T25 §10` | PXE/HTTP Boot Tests                                                                               | bare-metal |     5 |
-| [x]  | `D01 T26 §1`  | Hibernation Image Metadata Format                                                                 | none       |     7 |
-| [x]  | `D01 T26 §2`  | Bootloader Image Discovery                                                                        | none       |     5 |
-| [x]  | `D01 T26 §3`  | Resume Eligibility Policy                                                                         | none       |     5 |
-| [x]  | `D01 T26 §4`  | Integrity and Version Validation                                                                  | none       |     7 |
-| [x]  | `D01 T26 §5`  | boot_info Resume Handoff                                                                          | none       |     5 |
-| [x]  | `D01 T26 §6`  | Resume Failure Fallback                                                                           | none       |     5 |
-| [x]  | `D01 T26 §7`  | Fast Startup Mode                                                                                 | none       |     5 |
-| [x]  | `D01 T26 §8`  | Diagnostics and BlackBox Resume Report                                                            | none       |     5 |
-| [x]  | `D01 T26 §9`  | Resume Tests                                                                                      | none       |     8 |
-| [x]  | `D01 T27 §1`  | UEFI Multi-OS Detection and Chainload Entries                                                     | none       |     7 |
-| [x]  | `D01 T27 §2`  | Firmware Update Advisor (read-only LVFS-style)                                                    | none       |     9 |
-| [ ]  | `D01 T27 §3`  | UEFI Memory Attributes (W^X)                                                                      | none       |     8 |
-| [x]  | `D01 T27 §4`  | Multi-GPU GOP Handle Enumeration                                                                  | none       |     5 |
-| [x]  | `D01 T27 §5`  | Secure Boot Enforcement Policy                                                                    | none       |     6 |
-| [x]  | `D01 T27 §6`  | SMBIOS Extended Type Parsing                                                                      | none       |     5 |
-| [/]  | `D01 T27 §7`  | DBX Revocation List Sync                                                                          | none       |    10 |
-| [x]  | `D01 T28 §1`  | Boot Certification Matrix Schema                                                                  | none       |     5 |
-| [x]  | `D01 T28 §2`  | VM Automation Suite                                                                               | none       |     8 |
-| [ ]  | `D01 T28 §3`  | Storage/Media Boot Suite                                                                          | none       |     7 |
-| [ ]  | `D01 T28 §4`  | Security Boot Suite                                                                               | none       |     5 |
-| [ ]  | `D01 T28 §5`  | Recovery and Rollback Suite                                                                       | none       |     8 |
-| [x]  | `D01 T28 §6`  | Network Boot Suite                                                                                | none       |     5 |
-| [x]  | `D01 T28 §7`  | Bare-Metal Lab Inventory                                                                          | none       |     5 |
-| [ ]  | `D01 T28 §8`  | Boot Support Bundle Collector                                                                     | none       |     6 |
-| [ ]  | `D01 T28 §9`  | Release Gate and Dashboard                                                                        | none       |     6 |
-| [ ]  | `D01 T28 §10` | Certification Docs                                                                                | none       |     5 |
-| [ ]  | `D01 T28 §11` | Firmware Sanity Certification Gate                                                                | none       |     5 |
-| [ ]  | `D01 T28 §12` | Error-Screen Pixel Oracle -- Assert What Was Drawn, Not What the Loader Says It Drew              | none       |     4 |
-| [x]  | `D01 T29 §1`  | Per-Phase Boot Perf Budgets and Threshold Alarms                                                  | none       |     8 |
-| [x]  | `D01 T29 §2`  | Boot Health Audit JSON (`X:\Diag\boot-health.json`)                                               | none       |     6 |
-| [x]  | `D01 T29 §3`  | Boot Perf Trend File + Regression Detection                                                       | none       |     6 |
-| [x]  | `D01 T29 §4`  | SMBIOS Init Profiling + Optimization                                                              | none       |     6 |
-| [x]  | `D01 T29 §5`  | MAT W^X Violation Root-Cause Attribution                                                          | none       |     5 |
-| [x]  | `D01 T29 §6`  | Mouse PS/2 Init Profiling + Optimization                                                          | none       |     7 |
-| [ ]  | `D01 T29 §7`  | Async Font and Icon Loader (Post-Desktop-Ready)                                                   | none       |     6 |
-| [/]  | `D01 T29 §8`  | Boot Heartbeat Telemetry During Long Phases                                                       | none       |     4 |
-| [ ]  | `D01 T29 §9`  | EXEC Step Latency Profile                                                                         | none       |     5 |
-| [ ]  | `D01 T29 §10` | UEFI RT SetVariable Latency                                                                       | none       |     4 |
-| [ ]  | `D01 T29 §11` | Phase-3 X:\Diag JSON Writer Batching                                                              | none       |     5 |
-| [ ]  | `D01 T29 §12` | AVX-512 Throttle Policy When APERF/MPERF Unavailable                                              | none       |     3 |
-| [/]  | `D01 T29 §13` | Boot History Ring Depth + Format                                                                  | none       |     4 |
-| [x]  | `D01 T29 §14` | FAT32 Dirty-Mount fsck Cost in VFS Step                                                           | none       |     4 |
-| [ ]  | `D01 T29 §15` | User-Mode Binary Spawn Latency (~1s task_create → ELF entry)                                      | none       |     4 |
-| [ ]  | `D01 T29 §16` | TSC Frequency Variability Under Hypervisor                                                        | none       |     5 |
-| [ ]  | `D01 T29 §17` | PAT WC -> WT Hypervisor Trap Quirk                                                                | none       |     5 |
-| [ ]  | `D01 T29 §18` | Boot Critical-Path / Dependency / Resource-Wait Attribution                                       | none       |     7 |
-| [ ]  | `D01 T29 §20` | Boot Trend JSON Writer Hardening                                                                  | none       |     5 |
-| [ ]  | `D01 T29 §21` | Per-Driver Degraded-State Registry for Storage                                                    | none       |     1 |
+| Done | Section       | Deliverable                                                                                          | Needs      | Items |
+| :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ---------- | ----: |
+| [ ]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                                           | none       |    20 |
+| [ ]  | `D05 T04 §19` | Create options: share access, file attributes and the create race                                    | none       |     6 |
+| [ ]  | `D05 T04 §20` | Byte-range locks the Windows way                                                                     | none       |     3 |
+| [ ]  | `D02 T12 §41` | Review follow-up: Native signatures of thread and process creation                                   | none       |     3 |
+| [ ]  | `D02 T12 §42` | Review follow-up: Handle widths and the remaining native signatures                                  | none       |     4 |
+| [ ]  | `D02 T12 §36` | Review follow-up: NT service options accepted and ignored                                            | none       |     5 |
+| [ ]  | `D02 T12 §37` | Review follow-up: Thread lifetime                                                                    | none       |     4 |
+| [ ]  | `D02 T12 §38` | Review follow-up: ALPC waits and timer expiry                                                        | none       |     4 |
+| [ ]  | `D02 T12 §39` | Review follow-up: Costs of a native call and ring-3 checks                                           | none       |     7 |
+| [ ]  | `D02 T12 §40` | Review follow-up: Costs of a registry query                                                          | none       |     5 |
+| [ ]  | `D02 T12 §3`  | INT 0x2E Compatibility Path                                                                          | none       |     7 |
+| [ ]  | `D02 T12 §6`  | NtCreateFile / NtOpenFile / NtClose / NtReadFile / NtWriteFile                                       | none       |    16 |
+| [ ]  | `D02 T05 §1`  | OBJECT_HEADER and OBJECT_TYPE Infrastructure                                                         | none       |     8 |
+| [ ]  | `D02 T05 §3`  | Per-Process Handle Table                                                                             | none       |    15 |
+| [ ]  | `D02 T15 §4`  | ACCESS_TOKEN Object                                                                                  | none       |    18 |
+| [ ]  | `D02 T05 §9`  | NtClose / NtDuplicateObject / NtQueryObject                                                          | none       |     8 |
+| [ ]  | `D02 T12 §14` | Registry Syscalls (Core CRUD)                                                                        | none       |    13 |
+| [ ]  | `D02 T14 §14` | Registry SMP Synchronization                                                                         | none       |    18 |
+| [ ]  | `D02 T33 §20` | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump                                            | none       |     3 |
+| [ ]  | `D02 T33 §7`  | Retire the `0x800000` USER_BASE Ceiling + BSS Guard                                                  | none       |    37 |
+| [ ]  | `D02 T33 §19` | Page-Table Entries and CR3 as Distinct Types -- a Raw Cast Fails to Compile                          | none       |     6 |
+| [ ]  | `D01 T27 §9`  | Stable Ids for Discovered OS Entries                                                                 | none       |     4 |
+| [ ]  | `D10 T07 §5`  | Base Relocations                                                                                     | none       |     9 |
+| [ ]  | `D02 T33 §11` | Unpark the Ceiling-Stalled Kernel Queue                                                              | none       |    11 |
+| [ ]  | `D06 T03 §1`  | Modifier Key Tracking                                                                                | none       |     5 |
+| [ ]  | `D06 T03 §2`  | Key Event Struct + Dispatch Pipeline                                                                 | none       |     5 |
+| [ ]  | `D06 T03 §3`  | Focus Model and Tab Navigation                                                                       | none       |     6 |
+| [ ]  | `D06 T03 §5`  | Bare-Metal Input Bugs (Focus + Mouse)                                                                | none       |    11 |
+| [ ]  | `D09 T08 §1`  | Terminal Cell Grid                                                                                   | none       |    15 |
+| [ ]  | `D08 T08 §1`  | Minimize / Maximize / Restore                                                                        | none       |    11 |
+| [ ]  | `D08 T08 §8`  | Compositor Performance                                                                               | none       |    13 |
+| [ ]  | `D08 T08 §9`  | Desktop Responsiveness                                                                               | none       |     4 |
+| [ ]  | `D08 T08 §11` | Frozen Apps Never Freeze Anything Else                                                               | none       |     6 |
+| [ ]  | `D15 T04 §9`  | Demo Image Functional Gate (typed input, no placeholder controls)                                    | none       |     5 |
+| [ ]  | `D03 T06 §1`  | 40-Level Priority Queues + O(1) Bitmap Dequeue                                                       | none       |     8 |
+| [ ]  | `D03 T06 §2`  | Dynamic Priority Aging                                                                               | none       |     6 |
+| [ ]  | `D02 T08 §23` | Accurate Timer Calibration                                                                           | none       |     7 |
+| [ ]  | `D03 T06 §8`  | Scheduler Tick Calibration                                                                           | none       |     5 |
+| [ ]  | `D03 T06 §3`  | CFS vruntime + `prio_to_weight` Table                                                                | none       |     9 |
+| [ ]  | `D03 T06 §16` | Move XSAVE / FPU State Ownership from `struct task` to `struct thread`                               | none       |    10 |
+| [ ]  | `D03 T06 §6`  | CPU Affinity                                                                                         | none       |     6 |
+| [ ]  | `D03 T07 §8`  | `READ_ONCE` / `WRITE_ONCE` Macros                                                                    | none       |     7 |
+| [ ]  | `D03 T07 §1`  | SMP-Safe Atomics Audit + `smp_mb` Barriers                                                           | none       |    10 |
+| [ ]  | `D03 T07 §9`  | CPU Feature Intersection at AP Bringup                                                               | none       |     7 |
+| [ ]  | `D03 T07 §3`  | Per-CPU Run Queues                                                                                   | none       |    15 |
+| [ ]  | `D03 T07 §6`  | Per-CPU RCU Upgrade                                                                                  | none       |     7 |
+| [ ]  | `D03 T07 §4`  | Work-Stealing Load Balancer                                                                          | none       |     6 |
+| [ ]  | `D04 T02 §7`  | Interrupts Spread Across Processors                                                                  | none       |     5 |
+| [ ]  | `D08 T08 §12` | The Window in Use Comes First                                                                        | none       |     6 |
+| [ ]  | `D08 T01 §19` | Physical acceptance of drawing state                                                                 | bare-metal |     1 |
+| [ ]  | `D08 T03 §2`  | `theme_get()` Singleton                                                                              | none       |     5 |
+| [ ]  | `D08 T04 §1`  | Core Tween Engine                                                                                    | none       |     7 |
+| [ ]  | `D08 T07 §1`  | Semantic Node Tree, Roles, States, Values, and Action Descriptors                                    | none       |     8 |
+| [ ]  | `D09 T02 §1`  | Extension-to-App Mapping                                                                             | none       |     7 |
+| [ ]  | `D11 T15 §1`  | Import Impossible SDK                                                                                | none       |     6 |
+| [ ]  | `D08 T18 §1`  | Element Tree and Property System                                                                     | none       |     2 |
+| [ ]  | `D08 T18 §2`  | Layout Engine: Measure and Arrange                                                                   | none       |     2 |
+| [ ]  | `D08 T18 §3`  | Layout Panels                                                                                        | none       |     2 |
+| [ ]  | `D08 T18 §4`  | Scrolling and Virtualization Engine                                                                  | none       |     8 |
+| [ ]  | `D08 T18 §5`  | Style, Template and Visual State Engine                                                              | none       |     2 |
+| [ ]  | `D08 T18 §6`  | Theme Resource Resolution                                                                            | none       |     2 |
+| [ ]  | `D08 T18 §7`  | Routed Input, Focus and Keyboard Navigation                                                          | none       |     2 |
+| [ ]  | `D08 T18 §8`  | Pointer, Touch and Gesture Recognition                                                               | none       |     8 |
+| [ ]  | `D08 T18 §9`  | Command Engine                                                                                       | none       |     8 |
+| [ ]  | `D08 T18 §10` | Data Binding and Observable Collections                                                              | none       |     8 |
+| [ ]  | `D08 T18 §11` | UI Markup Compiler                                                                                   | none       |     2 |
+| [ ]  | `D08 T18 §12` | Composition Visual Tree                                                                              | none       |     2 |
+| [ ]  | `D08 T18 §13` | Backdrop Materials Engine                                                                            | none       |     8 |
+| [ ]  | `D08 T18 §14` | Popup, Flyout and Light-Dismiss Layer                                                                | none       |     9 |
+| [ ]  | `D08 T18 §15` | Navigation Framework                                                                                 | none       |     8 |
+| [ ]  | `D08 T18 §16` | Settings Platform                                                                                    | none       |     9 |
+| [ ]  | `D08 T18 §17` | Shell Namespace Engine                                                                               | none       |     9 |
+| [ ]  | `D08 T18 §18` | Property and Column System                                                                           | none       |     8 |
+| [ ]  | `D08 T18 §19` | Shell Extension Points                                                                               | none       |     9 |
+| [ ]  | `D08 T18 §20` | App Model and Activation                                                                             | none       |     9 |
+| [ ]  | `D08 T18 §21` | Resource and Localization Engine                                                                     | none       |     8 |
+| [ ]  | `D08 T18 §22` | Shell Process Model and Crash Recovery                                                               | none       |     8 |
+| [ ]  | `D08 T18 §23` | Shell Data Stores                                                                                    | none       |     8 |
+| [ ]  | `D08 T18 §24` | Automation Peers and Inventory Ids                                                                   | none       |     8 |
+| [ ]  | `D08 T08 §2`  | Window Decorations                                                                                   | none       |    11 |
+| [ ]  | `D08 T09 §3`  | Wallpaper Engine                                                                                     | none       |     9 |
+| [ ]  | `D08 T08 §4`  | Desktop Icons                                                                                        | none       |     9 |
+| [ ]  | `D06 T06 §2`  | Special Folder Icons (Always Present)                                                                | none       |     8 |
+| [ ]  | `D08 T10 §1`  | Taskbar Window List                                                                                  | none       |    12 |
+| [ ]  | `D08 T10 §5`  | Pinned Apps                                                                                          | none       |    10 |
+| [ ]  | `D08 T04 §2`  | Easing Functions                                                                                     | none       |     9 |
+| [ ]  | `D08 T04 §3`  | Global Animation Manager                                                                             | none       |    12 |
+| [ ]  | `D08 T11 §1`  | Start Menu Data Loading                                                                              | none       |     9 |
+| [ ]  | `D08 T11 §2`  | Start Menu Interaction                                                                               | none       |    10 |
+| [ ]  | `D08 T11 §3`  | Start Menu Search                                                                                    | none       |     6 |
+| [ ]  | `D08 T11 §8`  | Search Filters, Result Actions and Options                                                           | none       |     5 |
+| [ ]  | `D08 T11 §4`  | System Tray Icons                                                                                    | none       |    10 |
+| [ ]  | `D08 T12 §2`  | Time Formatting                                                                                      | none       |     6 |
+| [ ]  | `D08 T12 §5`  | Timezone Database                                                                                    | none       |     8 |
+| [ ]  | `D08 T12 §3`  | Taskbar Clock                                                                                        | none       |     9 |
+| [ ]  | `D09 T09 §1`  | Core Layout                                                                                          | none       |    12 |
+| [ ]  | `D09 T09 §2`  | Sidebar                                                                                              | none       |     6 |
+| [ ]  | `D09 T09 §3`  | View Modes                                                                                           | none       |     9 |
+| [ ]  | `D08 T08 §10` | Smoother Than Windows and Linux, Measured                                                            | none       |     6 |
+| [ ]  | `D03 T01 §1`  | `mprotect` / `NtProtectVirtualMemory`                                                                | none       |    11 |
+| [ ]  | `D03 T01 §3`  | Demand Paging -- MEM_RESERVE / MEM_COMMIT                                                            | none       |    14 |
+| [ ]  | `D03 T01 §15` | Commit Charge Tracking + Enforcement                                                                 | none       |     6 |
+| [ ]  | `D03 T01 §14` | NtLockVirtualMemory / mlock -- Pin Pages in RAM                                                      | none       |     6 |
+| [ ]  | `D03 T03 §2`  | Memory Pressure Notifications                                                                        | none       |     7 |
+| [ ]  | `D03 T04 §1`  | Pagefile Manager + Swap Metadata Foundation                                                          | none       |    12 |
+| [ ]  | `D03 T04 §2`  | Working-Set Tracking + Lock-Aware Residency Rules                                                    | none       |     8 |
+| [ ]  | `D03 T04 §3`  | Background Reclaim + Modified-Page Writer                                                            | none       |     8 |
+| [ ]  | `D03 T04 §4`  | Lazy File-Backed Pager + Soft/Hard Fault Resolution                                                  | none       |     8 |
+| [ ]  | `D03 T04 §5`  | Replacement Policy + Refault Tracking                                                                | none       |    10 |
+| [ ]  | `D03 T03 §1`  | Growable Kernel Heap + SMP Spinlock                                                                  | none       |    12 |
+| [ ]  | `D03 T03 §3`  | vmalloc -- Virtual Contiguous Allocator                                                              | none       |     7 |
+| [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                       | none       |    11 |
+| [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                         | none       |    13 |
+| [x]  | `D08 T12 §1`  | Kernel Time API                                                                                      | none       |    22 |
+| [x]  | `D08 T01 §2`  | Clip, Transform, and State Stack                                                                     | none       |    18 |
+| [x]  | `D08 T01 §1`  | Render-Target Allocator, Views, and Cached Layers                                                    | none       |    12 |
+| [x]  | `D02 T12 §43` | Review follow-up 2: Native signatures of the file services                                           | none       |   107 |
+| [x]  | `D08 T03 §1`  | `theme_t` Struct                                                                                     | none       |     5 |
+| [ ]  | `D00 T11 §21` | The runner hands integration to the integrator                                                       | none       |    51 |
+| [ ]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes                                 | none       |     3 |
+| [ ]  | `D00 T11 §22` | Receipt binding and worker handoff: transcript, lock and manifest fixes                              | none       |    13 |
+| [ ]  | `D00 T11 §23` | Integration check scope: path equivalence, stalled checks and guest locks                            | none       |    22 |
+| [ ]  | `D00 T11 §31` | Shadow report: bounded line alignment                                                                | none       |     2 |
+| [ ]  | `D00 T11 §32` | Integrator checkout: symbolic targets and Git metadata trust                                         | none       |     3 |
+| [ ]  | `D00 T11 §34` | Scripted integrator: interrupted returns, rollback classing and push target                          | none       |     8 |
+| [ ]  | `D00 T11 §35` | Scripted integrator: rollback and polling performance                                                | none       |    15 |
+| [ ]  | `D00 T11 §36` | Live candidates: Git read failures and deadline misclassification                                    | none       |     2 |
+| [ ]  | `D00 T11 §37` | A handoff that changes an item count still carries its review chain                                  | none       |     5 |
+| [x]  | `D00 T11 §38` | Temporary lanes 11 to 13 for focus-plan work, with strict pins                                       | none       |    34 |
+| [x]  | `D00 T11 §39` | Every lane, 1 to 16, is known to the integrator and the watcher                                      | none       |    25 |
+| [x]  | `D00 T11 §40` | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look             | none       |    20 |
+| [ ]  | `D00 T11 §41` | Review follow-up: Temporary lanes 11 to 13 for focus-plan work, with strict pins                     | none       |    12 |
+| [ ]  | `D00 T11 §42` | Review follow-up: Every lane, 1 to 16, is known to the integrator and the watcher                    | none       |     7 |
+| [x]  | `D00 T11 §43` | New SDK needs never block a commit                                                                   | none       |    13 |
+| [ ]  | `D00 T11 §44` | Every imported source updates itself                                                                 | none       |     8 |
+| [x]  | `D00 T11 §45` | Lane 5's engine is one line of the map: Codex while it has quota, Gemini otherwise                   | none       |     5 |
+| [ ]  | `D00 T11 §46` | A worker builds a row that touches an orchestrator-only file; main lands that file                   | none       |     4 |
+| [x]  | `D00 T11 §47` | Every Codex Session Is Held Like the Others: a Stop Hook and a Heartbeat                             | none       |    13 |
+| [ ]  | `D00 T11 §48` | Review follow-up: Lane 5's engine is one line of the map: Codex while it has quota, Gemini otherwise | none       |     3 |
+| [ ]  | `D00 T12 §4`  | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated                 | none       |     4 |
+| [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                                                 | none       |     4 |
+| [x]  | `D02 T12 §35` | Review follow-up: Native signatures of the file services                                             | none       |    51 |
+| [x]  | `D02 T12 §34` | Per-service SSDT argument counts                                                                     | none       |    59 |
+| [x]  | `D02 T33 §27` | Review follow-up 2: Per-Process PML4: Kernel High Shared, User Low Private                           | none       |    18 |
+| [x]  | `D02 T33 §25` | Review follow-up: Per-Process PML4: Kernel High Shared, User Low Private                             | none       |    41 |
+| [x]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                                               | none       |    89 |
+| [ ]  | `D03 T06 §15` | Wait/Wake Transaction Locking (Lost-Wakeup Class)                                                    | none       |    11 |
+| [ ]  | `D02 T33 §26` | A Section Grows While It Is Mapped                                                                   | none       |     4 |
+| [x]  | `D02 T33 §24` | Review follow-up 2: Bootloader / `boot_info` / Framebuffer High Handoff                              | none       |     7 |
+| [x]  | `D02 T33 §22` | Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff                                | none       |    61 |
+| [x]  | `D02 T33 §5`  | Bootloader / `boot_info` / Framebuffer High Handoff                                                  | none       |    62 |
+| [x]  | `D02 T33 §23` | Private Process Memory and Its NT Calls                                                              | none       |    13 |
+| [x]  | `D02 T33 §21` | Review follow-up: Descriptor Tables + Per-CPU at High Addresses + AP Path                            | none       |     9 |
+| [x]  | `D02 T08 §24` | Review follow-up: Every Processor Starts                                                             | none       |     4 |
+| [x]  | `D02 T08 §22` | Every Processor Starts                                                                               | none       |    33 |
+| [x]  | `D02 T33 §2`  | Direct Map Construction (kernel still low)                                                           | none       |    14 |
+| [x]  | `D02 T33 §3`  | Linker VMA/LMA Split + Higher-Half Jump                                                              | none       |    42 |
+| [x]  | `D02 T33 §4`  | Descriptor Tables + Per-CPU at High Addresses + AP Path                                              | none       |    42 |
+| [x]  | `D01 T01 §1`  | Canonical boot_info Field Ownership Table                                                            | none       |     5 |
+| [x]  | `D01 T01 §2`  | Generated ABI Manifest and Offset Fingerprint                                                        | none       |     5 |
+| [x]  | `D01 T01 §3`  | Full Bootloader/Kernel Mirror Drift Checker                                                          | none       |     7 |
+| [x]  | `D01 T01 §4`  | Optional Payload Descriptor Array                                                                    | none       |     7 |
+| [x]  | `D01 T01 §5`  | Module and initrd Handoff Contract                                                                   | none       |     5 |
+| [x]  | `D01 T01 §6`  | Handoff Memory Ownership and PMM Reservation Table                                                   | none       |     7 |
+| [x]  | `D01 T01 §7`  | Version Negotiation and Stale-Loader Error Path                                                      | none       |     6 |
+| [x]  | `D01 T01 §8`  | Boot Protocol Documentation and Schema Changelog                                                     | none       |     6 |
+| [x]  | `D01 T01 §9`  | ABI Fuzz and Compatibility Tests                                                                     | none       |     6 |
+| [x]  | `D01 T01 §10` | Cross-Domain Owner Audit for Every boot_info Field                                                   | none       |     8 |
+| [x]  | `D01 T01 §11` | Capability Negotiation and Degraded-Feature Flags                                                    | none       |     6 |
+| [x]  | `D01 T01 §12` | Common Boot-Path Provenance and Decision Record                                                      | none       |     6 |
+| [x]  | `D01 T01 §13` | Anti-Rollback and Security-Version Binding                                                           | none       |     7 |
+| [x]  | `D01 T01 §14` | Warm-Kernel-Update Handoff ABI                                                                       | none       |     6 |
+| [x]  | `D01 T01 §15` | Capability-Gated Consumer Retrofit                                                                   | none       |     9 |
+| [x]  | `D01 T01 §16` | Anti-Rollback Raise Timing Hardening                                                                 | none       |     9 |
+| [x]  | `D01 T01 §17` | Bootloader Pre-Jump ABI Mismatch Screen                                                              | none       |    12 |
+| [x]  | `D01 T01 §18` | Anti-Rollback Integration in Version Fault Diagnostics                                               | none       |     8 |
+| [x]  | `D01 T01 §19` | Stale-ABI QEMU Fixture Harness                                                                       | none       |    12 |
+| [x]  | `D01 T01 §20` | Bootloader Build Identity                                                                            | none       |     8 |
+| [x]  | `D01 T01 §21` | Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)                                              | none       |     5 |
+| [/]  | `D01 T01 §22` | Handoff Base in the Deploy-Time ABI Fingerprint                                                      | none       |     9 |
+| [x]  | `D01 T01 §23` | Integrity Coverage for the Handoff Payload Body                                                      | none       |     3 |
+| [x]  | `D01 T01 §24` | Scripted Anti-Rollback NVRAM Fixture Harness                                                         | none       |    17 |
+| [x]  | `D01 T01 §25` | Bounded Retry for a Transient Rollback-Floor Write                                                   | none       |     5 |
+| [/]  | `D01 T01 §26` | Enum-VALUE Drift Detection for the Bootloader Mirror                                                 | none       |     5 |
+| [x]  | `D01 T01 §27` | Descriptor Capacity for the Implicit Publishers                                                      | none       |     5 |
+| [x]  | `D01 T01 §28` | Per-Type Payload Length Contract Before Reserving                                                    | none       |    23 |
+| [x]  | `D01 T01 §29` | One Warm-Update Descriptor, Chosen the Same Way by Both Phases                                       | none       |     4 |
+| [x]  | `D01 T01 §30` | Handoff Memory Claims Must Match What PMM Actually Tracks                                            | none       |    11 |
+| [x]  | `D01 T02 §1`  | UEFI Runtime Services Preservation                                                                   | none       |     6 |
+| [x]  | `D01 T02 §2`  | UEFI Variable Services                                                                               | none       |     7 |
+| [x]  | `D01 T02 §3`  | GOP Resolution Auto-Detection                                                                        | none       |     4 |
+| [x]  | `D01 T02 §4`  | SMBIOS Table Parsing                                                                                 | none       |     7 |
+| [x]  | `D01 T02 §5`  | Secure Boot State Detection                                                                          | none       |     3 |
+| [x]  | `D01 T02 §6`  | Secure Boot Shim Chain-Loading                                                                       | none       |     6 |
+| [x]  | `D01 T02 §7`  | Boot UX Polish                                                                                       | none       |     5 |
+| [x]  | `D01 T02 §8`  | Serial Log Standardization and Race Fix                                                              | none       |     4 |
+| [x]  | `D01 T02 §9`  | SBAT Ops, Secure Boot DB Registry Mirror, and ExitBootServices Retry                                 | none       |     6 |
+| [x]  | `D01 T02 §10` | UEFI Runtime Services Sleepable Lock Migration                                                       | none       |     6 |
+| [x]  | `D01 T02 §11` | Unified Signed Boot Artifact (UKI-style)                                                             | none       |     7 |
+| [x]  | `D01 T02 §12` | MS UEFI CA 2023 Transition + 2011 Retirement Tracking                                                | none       |     6 |
+| [x]  | `D01 T02 §13` | EFI System Partition Integrity Check                                                                 | none       |     6 |
+| [x]  | `D01 T02 §14` | Win32 Firmware Variable + Table Surface                                                              | none       |     5 |
+| [x]  | `D01 T02 §15` | Post-boot SecureBoot Revalidation                                                                    | none       |     6 |
+| [x]  | `D01 T02 §16` | Signed `.initrd` / Recovery / Module PE Sections in UKI                                              | none       |    16 |
+| [x]  | `D01 T02 §17` | SBAT Revocation Metadata in Boot Artifacts                                                           | none       |     6 |
+| [/]  | `D01 T02 §18` | Build Idempotency: UKI SBAT Survives Incremental Rebuild                                             | bare-metal |     6 |
+| [x]  | `D01 T02 §19` | Bootloader `ReadBlocks` IoAlign Compliance                                                           | none       |     4 |
+| [x]  | `D01 T02 §20` | Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)                                              | none       |     9 |
+| [x]  | `D01 T03 §1`  | ELF Bounds Checking                                                                                  | none       |    11 |
+| [x]  | `D01 T03 §2`  | ExitBootServices Retry Loop                                                                          | none       |     8 |
+| [x]  | `D01 T03 §3`  | Fallback Kernel Search                                                                               | none       |     6 |
+| [x]  | `D01 T03 §4`  | Serial Port Probe and COM2 Fallback                                                                  | none       |     6 |
+| [x]  | `D01 T03 §5`  | GOP Timeout and Graceful Degradation                                                                 | none       |     5 |
+| [x]  | `D01 T03 §6`  | Memory Map Overflow Detection                                                                        | none       |     6 |
+| [x]  | `D01 T03 §7`  | boot.conf Validation                                                                                 | none       |     7 |
+| [x]  | `D01 T03 §8`  | Kernel Load Memory Allocation Fallback                                                               | none       |     7 |
+| [x]  | `D01 T03 §9`  | Boot Failure Error Screen                                                                            | none       |     8 |
+| [x]  | `D01 T03 §10` | ACPI SPCR Serial Port Auto-Detection                                                                 | none       |     8 |
+| [x]  | `D01 T03 §11` | UEFI Watchdog Timer Management                                                                       | none       |     6 |
+| [x]  | `D01 T03 §12` | Memory Map Descriptor Validation                                                                     | none       |     5 |
+| [x]  | `D01 T03 §13` | Boot Error Code Registry & NVRAM Persistence                                                         | none       |     7 |
+| [x]  | `D01 T03 §14` | Error Screen QR Code                                                                                 | none       |     8 |
+| [x]  | `D01 T03 §15` | boot_info ABI Header and Bootloader Populate                                                         | none       |     9 |
+| [x]  | `D01 T03 §16` | boot_info Kernel Validation, boot_hw Path, and Unit Tests                                            | none       |    10 |
+| [x]  | `D01 T03 §17` | Memory Map Overlap Normalization                                                                     | none       |     8 |
+| [x]  | `D01 T03 §18` | Graphical Error Screen (ChromeOS/Win11-Style)                                                        | none       |    11 |
+| [x]  | `D01 T03 §19` | PT_LOAD Destination Policy                                                                           | none       |     7 |
+| [x]  | `D01 T03 §20` | Boot Error History Ring -- Producer (Schema, Append Sites, NVRAM Cookie)                             | none       |     9 |
+| [x]  | `D01 T03 §21` | Boot Error History Ring -- Consumer (Storage Reader, Kernel Renderer, Tests, Docs, Smoke Fixture)    | none       |     7 |
+| [x]  | `D01 T03 §22` | Rejected Boot-Entry Store Is a Silent Failure on Screen                                              | none       |     4 |
+| [x]  | `D01 T03 §23` | No On-Screen Words Below 800x600 -- the QR Renders, the Text Does Not                                | none       |     7 |
+| [x]  | `D01 T03 §24` | A Rejected Store Leaves No Trace the User Can Act On Afterwards                                      | none       |     9 |
+| [x]  | `D01 T03 §25` | Cross-Section Defects Found When the File Closed                                                     | none       |     3 |
+| [ ]  | `D01 T03 §26` | Runtime Services on Their Own Page Table                                                             | none       |     8 |
+| [x]  | `D01 T04 §1`  | Firmware Table Catalog API                                                                           | none       |     5 |
+| [x]  | `D01 T04 §2`  | Physical Range and Checksum Validation                                                               | none       |     5 |
+| [x]  | `D01 T04 §3`  | ACPI/SMBIOS/DTB Table Arbitration                                                                    | none       |     5 |
+| [x]  | `D01 T04 §4`  | FPDT and Boot Timing Normalization                                                                   | none       |     5 |
+| [x]  | `D01 T04 §5`  | UEFI Memory Attributes and Runtime Properties Inventory                                              | none       |     5 |
+| [x]  | `D01 T04 §6`  | ESRT Firmware Inventory Mirror                                                                       | none       |     9 |
+| [x]  | `D01 T04 §7`  | UEFI Conformance Profile and EBBR Detection                                                          | none       |     9 |
+| [x]  | `D01 T04 §8`  | Registry and BlackBox Firmware Report                                                                | none       |     5 |
+| [x]  | `D01 T04 §9`  | Firmware Quirk Database                                                                              | none       |     5 |
+| [x]  | `D01 T04 §10` | Firmware Inventory Tests and Host Decoder                                                            | bare-metal |     9 |
+| [x]  | `D01 T04 §11` | Firmware Inventory Bug-Fix Debt                                                                      | none       |     4 |
+| [x]  | `D01 T04 §12` | Firmware Inventory Refactor Debt                                                                     | none       |     4 |
+| [x]  | `D01 T05 §1`  | Boot Device Identification via LoadedImage                                                           | none       |     7 |
+| [x]  | `D01 T05 §2`  | Filesystem Access Scoped to Boot Device                                                              | none       |     6 |
+| [x]  | `D01 T05 §3`  | Boot Device Info in boot_info                                                                        | none       |     5 |
+| [x]  | `D01 T05 §4`  | Boot Device Type Detection                                                                           | none       |     7 |
+| [x]  | `D01 T05 §5`  | Device Fallback Chain                                                                                | none       |     7 |
+| [x]  | `D01 T05 §6`  | UEFI Boot Variable Reading (BootOrder, BootCurrent, BootNext)                                        | none       |     7 |
+| [x]  | `D01 T05 §7`  | Partition GUID Extraction and Validation                                                             | none       |     6 |
+| [x]  | `D01 T05 §8`  | Removable Media Detection                                                                            | none       |     6 |
+| [x]  | `D01 T05 §9`  | Boot Device Registry Population                                                                      | none       |    10 |
+| [x]  | `D01 T05 §10` | Boot Device Logging and Diagnostics                                                                  | none       |     8 |
+| [x]  | `D01 T05 §11` | Pre-Boot Device Health Check                                                                         | none       |     6 |
+| [x]  | `D01 T05 §12` | Boot#### Load Option Decode (Diagnostics)                                                            | none       |     6 |
+| [x]  | `D01 T05 §13` | Extended Boot Variable Capability Surface                                                            | none       |     9 |
+| [x]  | `D01 T05 §14` | Local Boot Device Path Detail Capture                                                                | none       |     9 |
+| [x]  | `D01 T06 §1`  | Boot Artifact Matrix and Manifest Format                                                             | none       |     6 |
+| [x]  | `D01 T06 §2`  | Reproducible Raw/USB Image Build                                                                     | none       |     7 |
+| [x]  | `D01 T06 §3`  | VHD/VHDX/VDI Conversion and Validation                                                               | none       |     6 |
+| [x]  | `D01 T06 §4`  | Hybrid ISO / El Torito UEFI Boot                                                                     | none       |     5 |
+| [x]  | `D01 T06 §5`  | Installer/Live/Recovery Media Detection                                                              | none       |     5 |
+| [x]  | `D01 T06 §6`  | Bootloader Handoff of Media Role                                                                     | none       |     7 |
+| [x]  | `D01 T06 §7`  | Artifact Signing and Manifest Verification                                                           | none       |     5 |
+| [x]  | `D01 T06 §8`  | Offline Artifact Inspector                                                                           | none       |     5 |
+| [x]  | `D01 T06 §9`  | CI Boot Matrix for Every Artifact                                                                    | none       |     7 |
+| [x]  | `D01 T06 §10` | Release Checklist and Documentation                                                                  | none       |     5 |
+| [x]  | `D01 T06 §11` | Alternate Artifact Formats: UKI and Network Boot                                                     | none       |     5 |
+| [x]  | `D01 T06 §12` | Windows Host Parity: Manifest Tooling                                                                | none       |     6 |
+| [x]  | `D01 T06 §13` | Windows Host Parity: Disk Artifact Converters                                                        | none       |     5 |
+| [x]  | `D01 T06 §14` | Windows Host Parity: Release Test Subdir + Aggregate Runner                                          | none       |     6 |
+| [x]  | `D01 T07 §1`  | Boot Entry File Format                                                                               | none       |     8 |
+| [x]  | `D01 T07 §2`  | Boot Entry Parser and Validator                                                                      | none       |     7 |
+| [x]  | `D01 T07 §3`  | Boot Policy Merge Order                                                                              | none       |     7 |
+| [x]  | `D01 T07 §4`  | ESP Store Read + Boot#### OptionalData + Policy Wiring                                               | none       |     6 |
+| [x]  | `D01 T07 §5`  | Crash-Tolerant Counter Protocol + v19 ABI Validator                                                  | none       |     7 |
+| [x]  | `D01 T07 §6`  | Boot Menu Renderer + Countdown + Input Infrastructure                                                | none       |    16 |
+| [x]  | `D01 T07 §7`  | Boot Menu Indicators, Hotkeys, hide_when_alone                                                       | none       |     9 |
+| [x]  | `D01 T07 §8`  | Safe Mode, Test Mode, and Diagnostics Entries                                                        | none       |     8 |
+| [x]  | `D01 T07 §9`  | A/B and Recovery Entry Integration                                                                   | none       |     7 |
+| [x]  | `D01 T07 §10` | Previous-Kernel and Known-Good Entries                                                               | none       |     6 |
+| [x]  | `D01 T07 §11` | Boot Entry Editor Tooling                                                                            | none       |     9 |
+| [x]  | `D01 T07 §12` | Policy Audit Trail and Rollback Reason Codes                                                         | none       |     7 |
+| [x]  | `D01 T07 §13` | Entry Kinds: Split, UKI, Chainload, Network, Resume                                                  | none       |    11 |
+| [x]  | `D01 T07 §14` | Per-Entry Health-Gated Mark-Good                                                                     | none       |    14 |
+| [x]  | `D01 T07 §15` | OS-Visible Loader UEFI Variables                                                                     | none       |     9 |
+| [x]  | `D01 T07 §16` | Bootstrap and First-Install Entry Seeding                                                            | none       |     9 |
+| [x]  | `D01 T07 §17` | Boot Entry Tests                                                                                     | none       |    17 |
+| [x]  | `D01 T07 §18` | Boot Loader Interface (systemd BLI) Parity Fixes                                                     | none       |     6 |
+| [x]  | `D01 T07 §19` | Repeated Top-Level Keys Defeat the Entries-Array Bound                                               | none       |     8 |
+| [x]  | `D01 T07 §20` | `crc32` Header Located by String Match, Not Structurally                                             | none       |     5 |
+| [x]  | `D01 T07 §21` | Published Loader Variables Need an Explicit Set-or-Clear Outcome                                     | none       |     5 |
+| [x]  | `D01 T07 §22` | Store Size Cap Is Untested on Both Sides of the 16 KiB Boundary                                      | none       |     5 |
+| [x]  | `D01 T07 §23` | A Rejected Store Has No Repair Path, Only a One-Entry Fallback                                       | none       |     7 |
+| [x]  | `D01 T07 §24` | Boot Menu Help, Power and Saved-Default Keys                                                         | none       |     5 |
+| [x]  | `D01 T07 §25` | Menu Timeout Keys and One-Off Edit                                                                   | none       |     5 |
+| [ ]  | `D01 T07 §26` | Cross-Section Policy, Menu and Loader-Variable Seams                                                 | none       |     4 |
+| [x]  | `D01 T08 §1`  | Alternate Boot Protocol Policy                                                                       | none       |     7 |
+| [x]  | `D01 T08 §2`  | Multiboot2 Feature Parity Audit                                                                      | none       |     0 |
+| [x]  | `D01 T08 §3`  | Multiboot2-to-boot_info Adapter                                                                      | none       |     0 |
+| [x]  | `D01 T08 §4`  | Unsupported-Feature Degradation Matrix                                                               | none       |     0 |
+| [x]  | `D01 T08 §5`  | GRUB / Limine / Legacy BIOS Documentation                                                            | none       |     0 |
+| [x]  | `D01 T08 §6`  | Compatibility Test Images                                                                            | none       |     0 |
+| [x]  | `D01 T08 §7`  | Deprecation or Promotion Gate                                                                        | none       |     3 |
+| [x]  | `D01 T09 §1`  | CPUID Detection & Per-CPU Capability Capture                                                         | none       |     6 |
+| [x]  | `D01 T09 §2`  | Phase 0 CPU Security Activation Order                                                                | none       |     7 |
+| [x]  | `D01 T09 §3`  | Hypervisor Detection Before Timer Selection                                                          | none       |     9 |
+| [x]  | `D01 T09 §4`  | AP CPU Hardening (`ap_cpu_harden()`)                                                                 | none       |     6 |
+| [x]  | `D01 T09 §5`  | Phase 1 XSAVE & PCID Activation Window                                                               | none       |     7 |
+| [x]  | `D01 T09 §6`  | AP Feature Consistency Validation                                                                    | none       |    11 |
+| [x]  | `D01 T09 §7`  | CR0/CR4 Safety-Bit Pinning                                                                           | none       |    10 |
+| [x]  | `D01 T09 §8`  | MTRR/PAT AP Synchronization                                                                          | none       |     8 |
+| [x]  | `D01 T09 §9`  | CPU Register State Audit Trail                                                                       | none       |    10 |
+| [x]  | `D01 T09 §10` | AP Bringup Hardening & Robustness                                                                    | none       |    10 |
+| [x]  | `D01 T09 §11` | Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)                                              | none       |     1 |
+| [x]  | `D01 T10 §1`  | Minimal UC MMIO Mapping (`vmm_map_mmio_uc`)                                                          | none       |     7 |
+| [x]  | `D01 T10 §2`  | IST Stacks for Critical Exceptions                                                                   | none       |     6 |
+| [x]  | `D01 T10 §3`  | Hardware Interrupt Root Cause Investigation                                                          | none       |     5 |
+| [x]  | `D01 T10 §4`  | ACPI FADT Boot Architecture Flags                                                                    | none       |     6 |
+| [x]  | `D01 T10 §5`  | PS/2 Controller Detection and Safe Init                                                              | none       |     6 |
+| [x]  | `D01 T10 §6`  | AHCI Interrupt Hardening                                                                             | none       |     7 |
+| [x]  | `D01 T10 §7`  | Resilient Boot with Graceful Degradation                                                             | none       |    12 |
+| [x]  | `D01 T10 §8`  | Per-Process Page Tables (Minimal Base)                                                               | none       |     9 |
+| [x]  | `D01 T10 §9`  | CPU Security Activation and Verification                                                             | none       |     6 |
+| [x]  | `D01 T10 §10` | Boot Order Hardening (Timer-Last, UEFI-Safe)                                                         | none       |     5 |
+| [x]  | `D01 T10 §11` | ~~`boot.conf` Subsystem Skip List~~                                                                  | none       |     1 |
+| [x]  | `D01 T10 §12` | Logging and Diagnostic Storage Moved to TODO-24                                                      | none       |     3 |
+| [x]  | `D01 T10 §13` | CPU Feature Minimum Requirements and Verification                                                    | none       |     5 |
+| [x]  | `D01 T10 §14` | Bare-Metal Test Matrix and Validation Plan                                                           | bare-metal |     6 |
+| [x]  | `D01 T10 §15` | Boot Splash Spinner Bare-Metal Fix                                                                   | none       |     7 |
+| [x]  | `D01 T10 §16` | Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)                                              | none       |     4 |
+| [x]  | `D01 T10 §17` | Emergency-Writer Robustness Residuals (from the §16 review)                                          | none       |     4 |
+| [x]  | `D01 T10 §18` | Panic-Path Cross-CPU Ownership Residuals (from the §16 review)                                       | none       |     5 |
+| [x]  | `D01 T10 §19` | Panic-Path Caller-String Snapshot (from the §17 review)                                              | none       |    14 |
+| [x]  | `D01 T10 §20` | Panic-Path Serial Ownership Atomicity (from the §18 review)                                          | none       |     4 |
+| [x]  | `D01 T10 §21` | Live CPU Online Lifecycle (split from §20)                                                           | none       |     3 |
+| [x]  | `D01 T10 §22` | Dedicated NMI Entry Stub (split from §20)                                                            | none       |     4 |
+| [x]  | `D01 T10 §23` | Cross-Boot Evidence Lifecycle and Epoch (from §20)                                                   | none       |     5 |
+| [x]  | `D01 T10 §24` | Panic Collector Publication Latency (from §20)                                                       | none       |     2 |
+| [x]  | `D01 T10 §25` | GS-Validated Per-CPU Identity Cache (split from §20)                                                 | none       |     4 |
+| [x]  | `D01 T10 §26` | Attributable Emergency-Ledger Claim (split from §20)                                                 | none       |     5 |
+| [x]  | `D01 T10 §27` | Async Worker Quiescence and Terminal Bringup Handshake (from the §21 review)                         | none       |     4 |
+| [/]  | `D01 T10 §28` | Cross-Boot Evidence Durability Across a Hardware Reset (from the §23 review)                         | bare-metal |     2 |
+| [x]  | `D01 T10 §29` | Abandoned-Reservation Reclamation on a Parking CPU (from the §26 review)                             | none       |     4 |
+| [x]  | `D01 T10 §30` | Panic-Path States That Are Documented But Not Implemented (from the §29 review)                      | none       |     3 |
+| [x]  | `D01 T10 §31` | Guard Page Under the BSP Ring-0 Entry Stack                                                          | none       |     5 |
+| [x]  | `D01 T10 §32` | Guarded Kernel Stack for Phase 0/1 Execution                                                         | none       |    13 |
+| [ ]  | `D01 T10 §33` | Kernel IDT Before Phase 0 Reclaims Loader Memory                                                     | none       |     4 |
+| [x]  | `D01 T11 §1`  | ACPI MADT Parsing                                                                                    | none       |     7 |
+| [x]  | `D01 T11 §2`  | LAPIC / IOAPIC Init Before PIT                                                                       | none       |     8 |
+| [x]  | `D01 T11 §3`  | Conditional PIC Disable                                                                              | none       |     6 |
+| [x]  | `D01 T11 §4`  | Full IDT Coverage                                                                                    | none       |     8 |
+| [x]  | `D01 T11 §5`  | Dynamic IRQ Registration API                                                                         | none       |    13 |
+| [x]  | `D01 T11 §6`  | Unified Timer Subsystem (UTS)                                                                        | none       |    11 |
+| [x]  | `D01 T11 §7`  | LAPIC Timer Calibration                                                                              | none       |     8 |
+| [x]  | `D01 T11 §8`  | Migrate Boot Splash Spinner Off PIT Callback                                                         | none       |     8 |
+| [x]  | `D01 T11 §9`  | Boot Time Visualization                                                                              | none       |     6 |
+| [x]  | `D01 T11 §10` | Remove Hyper-V Debug Workarounds                                                                     | none       |     6 |
+| [x]  | `D01 T12 §1`  | Entropy Source Inventory and Quality Model                                                           | none       |     7 |
+| [x]  | `D01 T12 §2`  | EFI_RNG_PROTOCOL Collection                                                                          | none       |     6 |
+| [x]  | `D01 T12 §3`  | CPU RDRAND/RDSEED Collection                                                                         | none       |     5 |
+| [x]  | `D01 T12 §4`  | TPM RNG Collection                                                                                   | none       |     5 |
+| [x]  | `D01 T12 §5`  | Boot Timing and Interrupt Jitter Mix-In                                                              | none       |     5 |
+| [x]  | `D01 T12 §6`  | Seed File Carryover Lifecycle                                                                        | none       |     6 |
+| [x]  | `D01 T12 §7`  | boot_info Seed Handoff                                                                               | none       |     7 |
+| [x]  | `D01 T12 §8`  | Kernel Early CSPRNG Seeding                                                                          | none       |     7 |
+| [x]  | `D01 T12 §9`  | Entropy Diagnostics and Policy Gates                                                                 | none       |     6 |
+| [x]  | `D01 T12 §10` | Entropy Tests                                                                                        | none       |     7 |
+| [x]  | `D01 T12 §11` | Capability Gate on the Seed Payload Consumer                                                         | none       |     7 |
+| [x]  | `D01 T13 §1`  | Harden TCG Event-Log Parser                                                                          | none       |     8 |
+| [x]  | `D01 T13 §2`  | TPM2 Command Transport                                                                               | none       |     7 |
+| [x]  | `D01 T13 §3`  | PCR Read API                                                                                         | none       |     5 |
+| [x]  | `D01 T13 §4`  | PCR Replay Engine                                                                                    | none       |    10 |
+| [x]  | `D01 T13 §5`  | Secure Boot Variable Measurement Reconciliation                                                      | none       |     5 |
+| [x]  | `D01 T13 §6`  | Baseline Enrollment and Storage                                                                      | none       |     6 |
+| [x]  | `D01 T13 §7`  | TPM NV Index Support                                                                                 | none       |     3 |
+| [x]  | `D01 T13 §8`  | Sealed-Secret Boot Policy Hooks                                                                      | none       |     8 |
+| [x]  | `D01 T13 §11` | TPM Tests and Event-Log Fixtures                                                                     | none       |     7 |
+| [x]  | `D01 T13 §12` | PCR Allocation and Policy Mask Table                                                                 | none       |     5 |
+| [x]  | `D01 T13 §13` | Attestation Key Provisioning and TPM2 Quote                                                          | none       |    10 |
+| [x]  | `D01 T13 §9`  | Attestation Report Export                                                                            | none       |    12 |
+| [x]  | `D01 T13 §14` | Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)                                              | none       |     2 |
+| [x]  | `D01 T13 §15` | Trusted Enrollment Provenance                                                                        | none       |    20 |
+| [x]  | `D01 T13 §16` | Baseline ABI-Manifest Identity -- Populate the Reserved Digest                                       | none       |     6 |
+| [x]  | `D01 T13 §17` | Write-Locked and Monotonic NV Index Primitives                                                       | none       |     6 |
+| [x]  | `D01 T13 §18` | Atomic Boot-Integrity Report Publication                                                             | none       |     7 |
+| [x]  | `D01 T13 §19` | Versioned Baseline Growth and NV Index Migration                                                     | none       |    11 |
+| [/]  | `D01 T13 §20` | BOOTX64.EFI On-Disk Self-Measurement                                                                 | none       |     7 |
+| [x]  | `D01 T13 §21` | Authenticated NV Index Lifecycle and Anti-Rollback Trust Anchor                                      | none       |     9 |
+| [/]  | `D01 T13 §22` | Bootloader-Side NV Floor Read (EFI_TCG2 Adapter)                                                     | none       |     8 |
+| [x]  | `D01 T13 §23` | Headless Enrollment Authorization Escape Hatch                                                       | none       |     9 |
+| [x]  | `D01 T13 §24` | Extend the Bounded Sequence and Teardown Proof to Seal and Attestation                               | none       |     7 |
+| [x]  | `D01 T13 §25` | Field-Level Baseline Mismatch Attribution and Status Scoping                                         | none       |     4 |
+| [x]  | `D01 T13 §26` | Baseline-Blob NV Fake and Wrapper-Level Verify Coverage                                              | none       |     8 |
+| [x]  | `D01 T13 §27` | Authorized NV Record Transitions                                                                     | none       |     5 |
+| [x]  | `D01 T13 §28` | Crash-Consistent Record Pairing, Floor APIs and Verified-Read Boot Budget                            | none       |     6 |
+| [x]  | `D01 T13 §29` | Authorized-Record Hardening                                                                          | none       |     8 |
+| [x]  | `D01 T13 §30` | Headless Authorization Transport and Full-Record Binding                                             | none       |    12 |
+| [x]  | `D01 T13 §31` | Loader Digest Correlation with the Firmware PCR 4 Measurement                                        | none       |     8 |
+| [ ]  | `D01 T13 §32` | Authorized-Record Coverage Residue on Existing Fixtures                                              | none       |     6 |
+| [x]  | `D01 T13 §33` | PCR-Layer Contention Loses Its Retry                                                                 | none       |     6 |
+| [ ]  | `D01 T13 §34` | Headless Authority Lifecycle: Revocation, Durable Verdict and Aggregate Budget                       | none       |     7 |
+| [ ]  | `D01 T13 §35` | Shared Fake-TIS Fixture Extension and the Coverage It Unlocks                                        | none       |     6 |
+| [x]  | `D01 T14 §1`  | UEFI Pre-Kernel POST Codes                                                                           | none       |     5 |
+| [ ]  | `D01 T14 §2`  | Boot Progress Named-Stage API                                                                        | none       |    11 |
+| [x]  | `D01 T14 §3`  | POST-Style Hex Code Display                                                                          | none       |     6 |
+| [x]  | `D01 T14 §4`  | Alive Blink / Visual Heartbeat Indicator                                                             | none       |     1 |
+| [x]  | `D01 T14 §5`  | Panic Forensic Evidence                                                                              | none       |     9 |
+| [ ]  | `D01 T14 §6`  | Panic QR Code                                                                                        | none       |     7 |
+| [ ]  | `D01 T14 §8`  | Runtime Vital Signs Strip                                                                            | none       |     7 |
+| [x]  | `D01 T14 §9`  | Boot Timeline Visualization and Import Parity                                                        | none       |     3 |
+| [x]  | `D01 T14 §10` | Bootloader Build Identity Dump in BlackBox                                                           | none       |     5 |
+| [x]  | `D01 T14 §11` | Boot Load Status Log (ntbtlog Parity)                                                                | none       |     7 |
+| [x]  | `D01 T14 §12` | Boot Load Status Granularity (per-driver records, probe aggregation, NVMe partial init)              | none       |     6 |
+| [x]  | `D01 T14 §14` | Bootloader Reservation of the Panic-Evidence Page (`0x80000`)                                        | none       |     4 |
+| [x]  | `D01 T14 §16` | Boot Timeline Export Formats (SVG and Chrome Trace)                                                  | none       |     4 |
+| [x]  | `D01 T14 §18` | Pre-Serial `serial_early_print` Drives a Poisoned UART Port                                          | none       |     3 |
+| [x]  | `D01 T14 §20` | The `.bss` Poison Discipline Stops at the Serial Path                                                | none       |     9 |
+| [ ]  | `D01 T15 §1`  | 4-Digit POST Code System (0x0000-0xFFFF)                                                             | none       |     8 |
+| [ ]  | `D01 T15 §2`  | POST Codes in Every Boot Function                                                                    | none       |     9 |
+| [ ]  | `D01 T15 §3`  | Embedded 5x7 Bitmap Micro-Font                                                                       | none       |    10 |
+| [ ]  | `D01 T15 §4`  | Tier 1: Pre-Splash VPD Renderer                                                                      | none       |    12 |
+| [x]  | `D01 T15 §5`  | `boot.conf` `postbars` Configuration                                                                 | none       |     7 |
+| [x]  | `D01 T15 §6`  | Named Stages with TSC Timing                                                                         | none       |     5 |
+| [x]  | `D01 T15 §7`  | Status Indicators and Progress Bar                                                                   | none       |     4 |
+| [ ]  | `D01 T15 §8`  | NVRAM Crash Persistence and "Last Boot Failed" Display                                               | none       |     9 |
+| [/]  | `D01 T15 §9`  | Tier 2: Splash-Integrated Progress                                                                   | none       |     5 |
+| [x]  | `D01 T15 §10` | Seamless Tier Transition                                                                             | none       |     6 |
+| [x]  | `D01 T15 §11` | Phase Grouping and Diagnostic Layout                                                                 | none       |     6 |
+| [x]  | `D01 T15 §12` | HV_BAR Removal and Migration                                                                         | none       |     5 |
+| [x]  | `D01 T15 §13` | Panic Integration and Failure Highlighting                                                           | none       |     6 |
+| [ ]  | `D01 T15 §14` | Display Scale That Follows Resolution                                                                | none       |     7 |
+| [x]  | `D01 T16 §1`  | NVMe Controller Discovery and BAR Mapping                                                            | none       |     9 |
+| [x]  | `D01 T16 §2`  | Admin Queue Setup and Identify Commands                                                              | none       |     8 |
+| [x]  | `D01 T16 §3`  | I/O Queue Creation and Sector Read/Write                                                             | none       |     9 |
+| [x]  | `D01 T16 §4`  | Block Device Registration and VFS Integration                                                        | none       |     5 |
+| [x]  | `D01 T16 §5`  | Advanced NVMe parity backlog (D04 T08 owned)                                                         | none       |    10 |
+| [x]  | `D01 T16 §6`  | NVMe Controller Lifecycle: Clean Shutdown, Cache Flush, and I/O Validation                           | none       |     6 |
+| [x]  | `D01 T17 §1`  | xHCI Controller Bring-Up and Port Scan                                                               | none       |     5 |
+| [x]  | `D01 T17 §2`  | USB Device Enumeration and Configuration                                                             | none       |     6 |
+| [x]  | `D01 T17 §3`  | USB MSC BOT (Bulk-Only Transport) Driver                                                             | none       |     7 |
+| [x]  | `D01 T17 §4`  | Block Device Registration and VFS Integration                                                        | none       |     5 |
+| [x]  | `D01 T17 §5`  | Interrupt-Driven Hot-Plug and Post-Boot Lifecycle                                                    | none       |     8 |
+| [x]  | `D01 T17 §6`  | Hardware Compatibility -- Non-Intel xHCI Vendors                                                     | none       |     7 |
+| [x]  | `D01 T18 §1`  | xHCI Interrupt Endpoint Setup                                                                        | none       |     6 |
+| [x]  | `D01 T18 §2`  | Interrupt Transfer Polling                                                                           | none       |     6 |
+| [x]  | `D01 T18 §3`  | USB HID Boot-Protocol Keyboard Driver                                                                | none       |     9 |
+| [x]  | `D01 T18 §4`  | USB HID Boot-Protocol Mouse Driver                                                                   | none       |     7 |
+| [x]  | `D01 T18 §5`  | Input Source Coexistence                                                                             | none       |     7 |
+| [x]  | `D01 T18 §6`  | Hot-Plug Keyboard/Mouse Detection                                                                    | none       |     6 |
+| [x]  | `D01 T18 §7`  | USB Input Diagnostic Logging                                                                         | none       |     4 |
+| [x]  | `D01 T19 §1`  | SCSI REQUEST SENSE and Error Classification                                                          | none       |     6 |
+| [x]  | `D01 T19 §2`  | TEST UNIT READY Poll Loop                                                                            | none       |     6 |
+| [x]  | `D01 T19 §3`  | MSC BOT Retry on Transient Errors                                                                    | none       |    10 |
+| [x]  | `D01 T19 §4`  | USB Transport Error Recovery (Stall/Halt Handling)                                                   | none       |     9 |
+| [ ]  | `D01 T19 §5`  | Bulk Transfer Timeouts                                                                               | none       |    10 |
+| [ ]  | `D01 T19 §7`  | XUSB2PR Port-Ready Polling (Intel EHCI→xHCI)                                                         | none       |     5 |
+| [x]  | `D01 T19 §6`  | Remove sleep_ms(2000) Hack                                                                           | none       |     4 |
+| [x]  | `D01 T19 §8`  | klog_disk_flush Bounded Loop                                                                         | none       |     7 |
+| [x]  | `D01 T19 §9`  | klog Deferred Flush Mode                                                                             | none       |     6 |
+| [x]  | `D01 T19 §10` | Boot Media Speed Detection                                                                           | none       |     6 |
+| [x]  | `D01 T19 §11` | EHCI/UHCI Companion Controller Fallback                                                              | none       |     9 |
+| [x]  | `D01 T19 §12` | USB Boot Diagnostic Report                                                                           | none       |     7 |
+| [x]  | `D01 T19 §13` | Single-Pass Per-Subsystem Log Routing                                                                | none       |     5 |
+| [x]  | `D01 T19 §14` | IXFS Boot Tests: Slow-Media-Aware                                                                    | none       |     7 |
+| [ ]  | `D01 T19 §15` | Flush Progress on Splash Diagnostic Line                                                             | none       |     6 |
+| [x]  | `D01 T19 §16` | xHCI Command Ring + BOT Transport SMP Serialization                                                  | none       |     6 |
+| [ ]  | `D01 T19 §17` | USB-Disk Boot Legs in the Smoke Matrix                                                               | none       |     5 |
+| [ ]  | `D01 T20 §1`  | Bootloader Allocates xHCI DMA Structures                                                             | none       |    14 |
+| [ ]  | `D01 T20 §2`  | Bootloader Performs USBLEGSUP + Controller Takeover                                                  | none       |    12 |
+| [/]  | `D01 T20 §3`  | Bootloader Enumerates Devices with Persistent State                                                  | none       |     6 |
+| [/]  | `D01 T20 §4`  | boot_info Passes Controller + Device DMA State                                                       | none       |     6 |
+| [ ]  | `D01 T20 §5`  | Kernel Inherits Controller Without Halt/Reset                                                        | none       |    10 |
+| [ ]  | `D01 T20 §6`  | Kernel Registers MSC Devices from boot_info Geometry                                                 | none       |     4 |
+| [ ]  | `D01 T20 §7`  | Fallback: Detect Corrupt State, Revert to TODO-17 Path                                               | none       |     6 |
+| [x]  | `D01 T21 §1`  | Boot Metadata Structure                                                                              | none       |     7 |
+| [x]  | `D01 T21 §2`  | Dual-Slot Disk Layout                                                                                | none       |     7 |
+| [x]  | `D01 T21 §3`  | Bootloader Slot Selection                                                                            | none       |    11 |
+| [x]  | `D01 T21 §4`  | Boot Failure Counting and Rollback                                                                   | none       |     9 |
+| [x]  | `D01 T21 §5`  | Kernel `mark_boot_successful()`                                                                      | none       |     7 |
+| [x]  | `D01 T21 §6`  | Slot Status in Boot Diagnostics                                                                      | none       |     5 |
+| [x]  | `D01 T21 §7`  | Boot Metadata Integrity and Atomic Writes                                                            | none       |     8 |
+| [x]  | `D01 T21 §8`  | Per-Slot Anti-Rollback Version Floor                                                                 | none       |     6 |
+| [x]  | `D01 T22 §1`  | Recovery Partition in Disk Layout                                                                    | none       |     7 |
+| [ ]  | `D01 T22 §2`  | Recovery Bootloader                                                                                  | none       |     8 |
+| [ ]  | `D01 T22 §3`  | Filesystem Integrity Check                                                                           | none       |     7 |
+| [ ]  | `D01 T22 §4`  | Backup Kernel Restore                                                                                | none       |     5 |
+| [ ]  | `D01 T22 §5`  | Boot Metadata Reset                                                                                  | none       |     4 |
+| [ ]  | `D01 T22 §6`  | NVRAM Boot Entry Reconstruction                                                                      | none       |     6 |
+| [ ]  | `D01 T22 §7`  | Recovery UI                                                                                          | none       |     6 |
+| [ ]  | `D01 T22 §8`  | Gate IXFS fsck Repairs on Complete, Readable Scans                                                   | none       |     6 |
+| [ ]  | `D01 T13 §10` | Recovery and Mismatch UX                                                                             | none       |     5 |
+| [ ]  | `D01 T13 §36` | Kernel Event-Log Parse Capacity Beyond 256 Events                                                    | none       |     4 |
+| [ ]  | `D01 T13 §37` | First Provisioning of the Anti-Rollback Anchors                                                      | none       |     4 |
+| [x]  | `D01 T23 §1`  | Software Watchdog via LAPIC NMI Timer                                                                | none       |     9 |
+| [x]  | `D01 T23 §2`  | Per-Phase Timeout Configuration                                                                      | none       |     6 |
+| [x]  | `D01 T23 §3`  | Watchdog Pet at boot_progress()                                                                      | none       |     5 |
+| [x]  | `D01 T23 §4`  | Watchdog-Triggered Reboot with Diagnostics                                                           | none       |     7 |
+| [x]  | `D01 T23 §5`  | ACPI WDAT Hardware Watchdog                                                                          | none       |     8 |
+| [x]  | `D01 T23 §6`  | Watchdog Status in VPD                                                                               | none       |     4 |
+| [ ]  | `D01 T23 §7`  | Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)                                              | none       |     5 |
+| [x]  | `D01 T24 §1`  | Disk Tooling -- Add BlackBox Partition to GPT Layout                                                 | none       |    10 |
+| [x]  | `D01 T24 §2`  | Build Pipeline -- Format and Populate BlackBox                                                       | none       |     5 |
+| [x]  | `D01 T24 §3`  | Kernel Mount -- Discover "BlackBox" GPT Name, Mount as X:\                                           | none       |     6 |
+| [x]  | `D01 T24 §4`  | Directory Skeleton -- Create Dirs on First Boot                                                      | none       |     6 |
+| [ ]  | `D01 T24 §5`  | Klog Migration -- Move All Log Output to X:\Logs\                                                    | none       |    10 |
+| [x]  | `D01 T24 §6`  | Boot Logs -- Per-Boot Session Files to X:\Boot\                                                      | none       |     6 |
+| [x]  | `D01 T24 §7`  | Crash Dump Path -- crash_recovery.log to X:\Crash\                                                   | none       |     4 |
+| [x]  | `D01 T24 §8`  | Perf and Diag -- boot-profile, hwdump to X:\Perf\ and X:\Diag\                                       | none       |     6 |
+| [x]  | `D01 T24 §9`  | Host Tools -- SDK Reads BlackBox from Disk Image                                                     | none       |     5 |
+| [ ]  | `D01 T24 §10` | Disk Space Management -- Log Aging, Quota, Cleanup                                                   | none       |    12 |
+| [x]  | `D01 T24 §11` | FAT32 Volume Label -- Set "BLACKBOX" at Format Time                                                  | none       |     5 |
+| [x]  | `D01 T24 §12` | Partition Health -- fsck on Mount, Dirty-Bit Check                                                   | none       |    11 |
+| [ ]  | `D01 T24 §13` | WER Staging Area -- Error Reports in X:\Crash\WER\                                                   | none       |     9 |
+| [x]  | `D01 T24 §14` | A/B Layout Compatibility -- 4+ Partition Coexistence                                                 | none       |     6 |
+| [/]  | `D01 T24 §15` | Boot Platform TODO Updates -- XREFs and Domain Sync                                                  | none       |    11 |
+| [x]  | `D01 T24 §16` | Crash/WER Report Retention in Partition Cleanup                                                      | none       |     6 |
+| [x]  | `D01 T25 §1`  | UEFI SNP/PXE Protocol Discovery                                                                      | none       |     5 |
+| [ ]  | `D01 T25 §2`  | DHCP/PXE Provenance Capture                                                                          | none       |     6 |
+| [x]  | `D01 T25 §3`  | TFTP Kernel and boot.conf Load                                                                       | none       |     5 |
+| [x]  | `D01 T25 §4`  | UEFI HTTP Boot Load Path                                                                             | none       |     6 |
+| [ ]  | `D01 T25 §5`  | Network Boot Asset Integrity                                                                         | none       |     9 |
+| [ ]  | `D01 T25 §6`  | boot_info Network Provenance                                                                         | none       |     8 |
+| [x]  | `D01 T25 §7`  | Fallback Ordering with Local Media                                                                   | none       |     5 |
+| [/]  | `D01 T25 §8`  | Recovery and Installer over Network                                                                  | none       |     6 |
+| [ ]  | `D01 T25 §9`  | Network Boot Diagnostics and BlackBox Report                                                         | none       |     5 |
+| [ ]  | `D01 T25 §10` | PXE/HTTP Boot Tests                                                                                  | bare-metal |     5 |
+| [x]  | `D01 T26 §1`  | Hibernation Image Metadata Format                                                                    | none       |     7 |
+| [x]  | `D01 T26 §2`  | Bootloader Image Discovery                                                                           | none       |     5 |
+| [x]  | `D01 T26 §3`  | Resume Eligibility Policy                                                                            | none       |     5 |
+| [x]  | `D01 T26 §4`  | Integrity and Version Validation                                                                     | none       |     7 |
+| [x]  | `D01 T26 §5`  | boot_info Resume Handoff                                                                             | none       |     5 |
+| [x]  | `D01 T26 §6`  | Resume Failure Fallback                                                                              | none       |     5 |
+| [x]  | `D01 T26 §7`  | Fast Startup Mode                                                                                    | none       |     5 |
+| [x]  | `D01 T26 §8`  | Diagnostics and BlackBox Resume Report                                                               | none       |     5 |
+| [x]  | `D01 T26 §9`  | Resume Tests                                                                                         | none       |     8 |
+| [x]  | `D01 T27 §1`  | UEFI Multi-OS Detection and Chainload Entries                                                        | none       |     7 |
+| [x]  | `D01 T27 §2`  | Firmware Update Advisor (read-only LVFS-style)                                                       | none       |     9 |
+| [ ]  | `D01 T27 §3`  | UEFI Memory Attributes (W^X)                                                                         | none       |     8 |
+| [x]  | `D01 T27 §4`  | Multi-GPU GOP Handle Enumeration                                                                     | none       |     5 |
+| [x]  | `D01 T27 §5`  | Secure Boot Enforcement Policy                                                                       | none       |     6 |
+| [x]  | `D01 T27 §6`  | SMBIOS Extended Type Parsing                                                                         | none       |     5 |
+| [/]  | `D01 T27 §7`  | DBX Revocation List Sync                                                                             | none       |    10 |
+| [x]  | `D01 T28 §1`  | Boot Certification Matrix Schema                                                                     | none       |     5 |
+| [x]  | `D01 T28 §2`  | VM Automation Suite                                                                                  | none       |     8 |
+| [ ]  | `D01 T28 §3`  | Storage/Media Boot Suite                                                                             | none       |     7 |
+| [ ]  | `D01 T28 §4`  | Security Boot Suite                                                                                  | none       |     5 |
+| [ ]  | `D01 T28 §5`  | Recovery and Rollback Suite                                                                          | none       |     8 |
+| [x]  | `D01 T28 §6`  | Network Boot Suite                                                                                   | none       |     5 |
+| [x]  | `D01 T28 §7`  | Bare-Metal Lab Inventory                                                                             | none       |     5 |
+| [ ]  | `D01 T28 §8`  | Boot Support Bundle Collector                                                                        | none       |     6 |
+| [ ]  | `D01 T28 §9`  | Release Gate and Dashboard                                                                           | none       |     6 |
+| [ ]  | `D01 T28 §10` | Certification Docs                                                                                   | none       |     5 |
+| [ ]  | `D01 T28 §11` | Firmware Sanity Certification Gate                                                                   | none       |     5 |
+| [ ]  | `D01 T28 §12` | Error-Screen Pixel Oracle -- Assert What Was Drawn, Not What the Loader Says It Drew                 | none       |     4 |
+| [x]  | `D01 T29 §1`  | Per-Phase Boot Perf Budgets and Threshold Alarms                                                     | none       |     8 |
+| [x]  | `D01 T29 §2`  | Boot Health Audit JSON (`X:\Diag\boot-health.json`)                                                  | none       |     6 |
+| [x]  | `D01 T29 §3`  | Boot Perf Trend File + Regression Detection                                                          | none       |     6 |
+| [x]  | `D01 T29 §4`  | SMBIOS Init Profiling + Optimization                                                                 | none       |     6 |
+| [x]  | `D01 T29 §5`  | MAT W^X Violation Root-Cause Attribution                                                             | none       |     5 |
+| [x]  | `D01 T29 §6`  | Mouse PS/2 Init Profiling + Optimization                                                             | none       |     7 |
+| [ ]  | `D01 T29 §7`  | Async Font and Icon Loader (Post-Desktop-Ready)                                                      | none       |     6 |
+| [/]  | `D01 T29 §8`  | Boot Heartbeat Telemetry During Long Phases                                                          | none       |     4 |
+| [ ]  | `D01 T29 §9`  | EXEC Step Latency Profile                                                                            | none       |     5 |
+| [ ]  | `D01 T29 §10` | UEFI RT SetVariable Latency                                                                          | none       |     4 |
+| [ ]  | `D01 T29 §11` | Phase-3 X:\Diag JSON Writer Batching                                                                 | none       |     5 |
+| [ ]  | `D01 T29 §12` | AVX-512 Throttle Policy When APERF/MPERF Unavailable                                                 | none       |     3 |
+| [/]  | `D01 T29 §13` | Boot History Ring Depth + Format                                                                     | none       |     4 |
+| [x]  | `D01 T29 §14` | FAT32 Dirty-Mount fsck Cost in VFS Step                                                              | none       |     4 |
+| [ ]  | `D01 T29 §15` | User-Mode Binary Spawn Latency (~1s task_create → ELF entry)                                         | none       |     4 |
+| [ ]  | `D01 T29 §16` | TSC Frequency Variability Under Hypervisor                                                           | none       |     5 |
+| [ ]  | `D01 T29 §17` | PAT WC -> WT Hypervisor Trap Quirk                                                                   | none       |     5 |
+| [ ]  | `D01 T29 §18` | Boot Critical-Path / Dependency / Resource-Wait Attribution                                          | none       |     7 |
+| [ ]  | `D01 T29 §20` | Boot Trend JSON Writer Hardening                                                                     | none       |     5 |
+| [ ]  | `D01 T29 §21` | Per-Driver Degraded-State Registry for Storage                                                       | none       |     1 |
 
 ### Phase 2 -- Kernel core: objects, processes, syscalls, the registry and executables
 
