@@ -35,19 +35,21 @@ title: "TODO-14 -- Worker Hosts"
 
 > **User impact:** The main host can now provision the laptop over the tailnet. Lane work stays on its current hosts until the measured move in section 7.
 
-- [x] The operator confirmed that Windows data was saved or unnecessary. All eight logical CPUs expose VT-x and the kernel provides `/dev/kvm`.
-- [x] Ubuntu Server 24.04.5 LTS runs as `bosun-srv` with account `bosun`, an LVM root on `ubuntu-vg/ubuntu-lv` and active OpenSSH.
-- [x] APT refreshed its indexes and completed the full upgrade. The follow-up simulation reported zero pending changes and `dpkg --audit` was clean. `visudo -c` validated `/etc/sudoers.d/bosun` and `sudo -n id -u` returned 0.
-- [x] Tailscale joined as `bosun-srv.tail24b926.ts.net`. The operator removed the Windows device. The admin inventory and Windows peer list showed the Linux host and no `bosun-pc`.
-- [x] The main host reused its authorized SSH key. Its WSL alias resolves to the full tailnet name and both strict batch login and `ssh bosun-srv true` succeeded without a password.
+- [x] The operator confirmed that Windows data was saved or unnecessary. All four logical CPUs of the i5-4210U expose VT-x and the kernel provides `/dev/kvm`.
+- [x] Ubuntu Server 26.04.1 LTS runs as `bosun-srv` with account `bosun`, active OpenSSH and an LVM root on `ubuntu-vg/ubuntu-lv` that fills the volume group (466 GB).
+- [x] APT is current: zero pending upgrades and a clean `dpkg --audit`. `visudo -c` passes, `sudo -kn id -u` returns 0, and Ubuntu Pro is attached (ESM apps, ESM infra, Livepatch).
+- [x] Tailscale runs as `bosun-srv.tail24b926.ts.net` (100.111.87.61). The Windows device and the first install's node are gone, and the Windows peer list shows no `bosun-pc`.
+- [x] The WSL key `conclave-wsl-20260815` and the Windows key `conclave-windows-20260902` are authorized; `ssh bosun-srv true` and strict batch login succeed without a password.
 
 > **Test runner:** `timeout -k 3s 30s bash -ec 'set -o pipefail; ssh -G bosun-srv 2>/dev/null | grep -Fx "hostname bosun-srv.tail24b926.ts.net"; exec ssh -o ConnectTimeout=8 -o BatchMode=yes -o StrictHostKeyChecking=yes bosun-srv "$1"' check 'test "$(hostname)" = bosun-srv && test "$(id -un)" = bosun && test "$(findmnt -no SOURCE /)" = /dev/mapper/ubuntu--vg-ubuntu--lv && test -c /dev/kvm && test "$(sudo -kn id -u)" = 0 && systemctl is-active ssh && systemctl is-active tailscaled && tailscale status --json | jq -e ".BackendState == \"Running\" and .Self.DNSName == \"bosun-srv.tail24b926.ts.net.\""'`
 > **Notes:**
 >
-> - On 2026-12-12 the main host verified the same SSH host key over the LAN and tailnet. The Windows shortcut retains LAN access.
+> - On 2026-12-12 the main host verified the same SSH host key over the LAN and tailnet. The reinstall changed the host key; on 2026-12-13 both the WSL and the Windows `known_hosts` were updated to the new key for the tailnet name, its address and the LAN address 192.168.110.13.
+> - 2026-12-13 reinstall: a reboot part way through the release upgrade left the host with no network and no `sudo`. The operator reinstalled 24.04.5, then the release upgrade ran again inside tmux to 26.04.1 (kernel 7.0.0-48). The installer's 100 GB root was grown to the whole volume group, the sudoers file is now `/etc/sudoers.d/90-bosun`, and the Ubuntu Pro token is in the Conclave vault.
+> - The new node joined as `bosun-srv-1` and was renamed to `bosun-srv` through the Tailscale API. The 2026-12-12 stamp said eight logical CPUs: that check counted two `vmx` lines per CPU in `/proc/cpuinfo`.
 > - For `bosun`, `sshd -T` reported public key and password login enabled on wildcard IPv4 and IPv6 listeners. UFW was inactive. The account has unrestricted passwordless sudo for provisioning.
-> - Automatic power-on after AC loss remains unverified. See phase 0 of the [worker-host plan](../../docs/specs/2026-12-08-bosun-pc-offload-design.md). Section 2 owns lid handling and the toolchain.
-> **Verified:** 2026-12-12 | commit `e6c8069e1` | 5/5 items | live SSH and uncached sudo passed | stalled proxy exited 124 | lint 0 errors
+> - Automatic power-on after AC loss remains unverified. See phase 0 of the [worker-host plan](../../docs/specs/2026-12-08-bosun-pc-offload-design.md). Section 2 owns lid handling and the toolchain; the lid switch was set to ignore ahead of it on 2026-12-13 (`/etc/systemd/logind.conf.d/lid.conf`, sleep targets masked) and `provision.sh` must still reproduce that.
+> **Verified:** 2026-12-13 | commit `67eaf06b1` | 5/5 items | reinstalled host re-verified: test runner exited 0, live SSH and uncached sudo passed, `dpkg --audit` clean, zero pending upgrades | lint 0 errors
 > **Quality reviewed:** 2026-12-12 | Codex 8x (plan, round 4x, performance 2x, completion) | 1 P1 + 1 P2 + 4 P3 resolved, 0 open | scope: N/A (operator installation and host verification)
 
 ## 2. bosun-srv: provisioning, zram and the toolchain
