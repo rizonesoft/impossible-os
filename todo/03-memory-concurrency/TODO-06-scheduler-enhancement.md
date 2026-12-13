@@ -44,24 +44,25 @@ title: "TODO-06 -- Scheduler Enhancement"
 
 ## Implementation Order
 
-| ⭐  | Order | Section | Deliverable                                          | Depends On                                                                  | Status |
-| --- | :---: | :-----: | ---------------------------------------------------- | --------------------------------------------------------------------------- | :----: |
-| 💎  |   1   |   §1    | 40-level priority queues + O(1) bitmap dequeue       | --                                                                          |  [ ]   |
-| 💎  |   2   |   §2    | Dynamic priority aging (starvation prevention)       | §1                                                                          |  [ ]   |
-| 💎  |   3   |   §8    | Scheduler tick calibration (RDTSC+HPET)              | D02 T08 §23, D01 T11 §3, 01-boot-platform/TODO-09-cpu-boot-sequencing.md §4 |  [ ]   |
-| 💎  |   4   |   §3    | CFS vruntime + `prio_to_weight` table                | §1, §8 (tick calibration)                                                   |  [ ]   |
-| 💎  |   5   |   §4    | `SCHED_FIFO` / `SCHED_RR` real-time classes          | §1, §3 (CFS baseline)                                                       |  [ ]   |
-| ⭐  |   6   |   §5    | `SCHED_DEADLINE` EDF scheduling                      | §4 (RT infra), §3 (CFS)                                                     |  [ ]   |
-| 💎  |   7   |   §6    | CPU affinity (`ThreadAffinityMask`)                  | §1 (per-CPU run queues)                                                     |  [ ]   |
-| ⭐  |   8   |   §7    | Scheduler stats + `/sys/sched` VFS file              | §1–§5 (meaningful data)                                                     |  [ ]   |
-| 💎  |   9   |   §9    | CPU frequency scaling hook + P-state governors       | §7 (load measurement), ACPI                                                 |  [ ]   |
-| 💎  |  10   |   §10   | Worker Factory syscalls wired to SSDT                | §1, D02 T12 §4                                                              |  [ ]   |
-| 💎  |  11   |   §11   | Per-thread kernel stack + TSS.rsp0 switching         | --                                                                          |  [x]   |
-| 💎  |  12   |   §12   | Dynamic thread table + resource-driven thread limits | §11, D02 T11 §15, D02 T21 §9                                                |  [ ]   |
-| 💎  |  13   |   §13   | Dynamic task table + reusable PID slot allocation    | §12                                                                         |  [ ]   |
-| ⭐  |  14   |   §14   | Process/job CPU bandwidth control (cap/reserve)      | §8 (tick calibration), D02 T25 §7 (rate record)                             |  [ ]   |
-| 💎  |  15   |   §15   | Wait/wake transaction locking (lost-wakeup fix)      | §1 (run-queue lock granularity)                                             |  [ ]   |
-| 💎  |  16   |   §16   | Move XSAVE/FPU ownership to `struct thread`          | (none)                                                                      |  [ ]   |
+| ⭐  | Order | Section | Deliverable                                                                                              | Depends On                                                                  | Status |
+| --- | :---: | :-----: | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- | :----: |
+| 💎  |   1   |   §1    | 40-level priority queues + O(1) bitmap dequeue                                                           | --                                                                          |  [ ]   |
+| 💎  |   2   |   §2    | Dynamic priority aging (starvation prevention)                                                           | §1                                                                          |  [ ]   |
+| 💎  |   3   |   §8    | Scheduler tick calibration (RDTSC+HPET)                                                                  | D02 T08 §23, D01 T11 §3, 01-boot-platform/TODO-09-cpu-boot-sequencing.md §4 |  [ ]   |
+| 💎  |   4   |   §3    | CFS vruntime + `prio_to_weight` table                                                                    | §1, §8 (tick calibration)                                                   |  [ ]   |
+| 💎  |   5   |   §4    | `SCHED_FIFO` / `SCHED_RR` real-time classes                                                              | §1, §3 (CFS baseline)                                                       |  [ ]   |
+| ⭐  |   6   |   §5    | `SCHED_DEADLINE` EDF scheduling                                                                          | §4 (RT infra), §3 (CFS)                                                     |  [ ]   |
+| 💎  |   7   |   §6    | CPU affinity (`ThreadAffinityMask`)                                                                      | §1 (per-CPU run queues)                                                     |  [ ]   |
+| ⭐  |   8   |   §7    | Scheduler stats + `/sys/sched` VFS file                                                                  | §1–§5 (meaningful data)                                                     |  [ ]   |
+| 💎  |   9   |   §9    | CPU frequency scaling hook + P-state governors                                                           | §7 (load measurement), ACPI                                                 |  [ ]   |
+| 💎  |  10   |   §10   | Worker Factory syscalls wired to SSDT                                                                    | §1, D02 T12 §4                                                              |  [ ]   |
+| 💎  |  11   |   §11   | Per-thread kernel stack + TSS.rsp0 switching                                                             | --                                                                          |  [x]   |
+| 💎  |  12   |   §12   | Dynamic thread table + resource-driven thread limits                                                     | §11, D02 T11 §15, D02 T21 §9                                                |  [ ]   |
+| 💎  |  13   |   §13   | Dynamic task table + reusable PID slot allocation                                                        | §12                                                                         |  [ ]   |
+| ⭐  |  14   |   §14   | Process/job CPU bandwidth control (cap/reserve)                                                          | §8 (tick calibration), D02 T25 §7 (rate record)                             |  [ ]   |
+| 💎  |  15   |   §15   | Wait/wake transaction locking (lost-wakeup fix)                                                          | §1 (run-queue lock granularity)                                             |  [ ]   |
+| 💎  |  16   |   §16   | Move XSAVE/FPU ownership to `struct thread`                                                              | (none)                                                                      |  [ ]   |
+| 💎  |  17   |   §17   | Review follow-up: 40-Level Priority Queues + O(1) Bitmap Dequeue -- 9 left when its review chain stopped | §1                                                                          |  [ ]   |
 
 > 💎 = parity -- Windows and Linux both implement priority queues, aging, CFS-equivalent, RT classes, affinity, tick calibration, and cpufreq; Impossible OS must match.
 > ⭐ = exclusive -- `SCHED_DEADLINE` with GRUB bandwidth reclaim and the unified `/sys/sched` all-threads snapshot are differentiators over the base Windows NT scheduler.
@@ -413,6 +414,44 @@ A third need comes from programs, not from a section: Impossible SDK programs th
 - [ ] Commit: `"kernel/sched: move XSAVE/FPU state ownership from struct task to struct thread"`
 
 **Test checkpoint:** `bash scripts/build.sh` -> `=== BUILD OK ===`; full `bash scripts/test.sh` green with the new sibling-thread SIMD-isolation case passing and the existing `sched` suite unchanged; `bash scripts/test-smoke.sh` boots to `C:\>` (an FPU save/restore regression shows up as a hang or garbage output, not a failing assertion). Scope: the ownership move plus its test. It does NOT implement AMX (TODO-09 §17) or CET XSS (TODO-10 §9); it removes the blocker both of those name. Platforms: QEMU KVM + TCG; **bare metal**.
+
+## 17. Review follow-up: 40-Level Priority Queues + O(1) Bitmap Dequeue
+
+> **Spawned-by:** section 1 (review)
+
+> **User impact:** Compositor demotion can permanently freeze the desktop, and the other findings below, stay in the shipped code until this section lands.
+
+Section 1 (40-Level Priority Queues + O(1) Bitmap Dequeue) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [ ] Compositor demotion can permanently freeze the desktop
+  - P1, round pass at `95682c8a2`, `src/kernel/main/compositor.c:527-537`
+  - Recommendation: Replace stdin polling with an input-ready blocking wait and give the compositor a frame-deadline wakeup independent of lower-priority threads yielding. Test an empty shell alongside runnable priorities 21 and 39.
+- [ ] Terminating tagged thread zero returns into the terminated process
+  - P1, round pass at `95682c8a2`, `src/kernel/nt/nt_process.c:434-440`
+  - Recommendation: Use the nonreturning task_exit path for termination of the current process's main thread. Verify that a sibling cannot execute another instruction in user mode after termination and that the parent collects the requested status.
+- [ ] Job self-termination still permits execution after teardown
+  - P1, round pass at `95682c8a2`, `src/kernel/ob/ob_job.c:103-107`
+  - Recommendation: Carry a pending self-exit through job termination and handle-close cleanup, then perform a nonreturning exit after outstanding object references and locks are released. Test both explicit termination and last-handle closure from a member.
+- [ ] Mixed user priorities can disable the supervision watchdog
+  - P1, round pass at `95682c8a2`, `src/kernel/test/test_usermode.c:706-722`
+  - Recommendation: Block supervision on completion and an independently armed deadline that wakes the supervisor at its normal service priority. Exercise mixed priorities with a spinning child and a lower-priority descendant simultaneously.
+- [ ] Multiple-object waits can starve their only signaler
+  - P1, round pass at `95682c8a2`, `src/kernel/sched/sched.c:424-441`
+  - Recommendation: Convert multiple-object waits to registered blocking waits with atomic readiness rechecks and deadline handling. Cover WaitAny and WaitAll with a lower-priority sole signaler.
+- [ ] Retired mutex waiters can wake a replacement thread
+  - P2, round pass at `95682c8a2`, `src/kernel/sched/mutex.c:203-208`
+  - Recommendation: Remove retired waiters under the mutex guard and validate live wait ownership before granting each wake. Add a regression that terminates, reaps and reuses a blocked waiter's slot before releasing the original mutex.
+- [ ] Whole-process retirement bypasses mutex donation removal
+  - P2, round pass at `95682c8a2`, `src/kernel/sched/sched.c:519-542`
+  - Recommendation: Withdraw mutex waits for every retiring thread, with a lock order that releases the run-queue lock before acquiring mutex guards. Assert the surviving owner's effective priority immediately after remote process termination.
+- [ ] Inherited priority changes stop at the first mutex
+  - P2, round pass at `95682c8a2`, `src/kernel/sched/sched.c:699-709`
+  - Recommendation: Propagate effective-priority changes through the blocked-owner chain for both donation and withdrawal, using bounded cycle-aware traversal and consistent lock ordering. Test a three-thread chain with an intermediate runnable competitor.
+- [ ] Failed NtCreateProcess calls permanently consume task capacity
+  - P2, round pass at `95682c8a2`, `src/kernel/nt/nt_process.c:169-178`
+  - Recommendation: Separate unpublished construction from publication. Complete fallible inheritance and handle reservation before consuming a public PID, and unwind failed reservations without recycling published identities.
+
+---
 
 ## OS Comparison
 
