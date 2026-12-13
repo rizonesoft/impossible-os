@@ -287,7 +287,7 @@ class Pure(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             exe = str(Path(work) / "theme")
             subprocess.run(["cc", "-std=c11", "-ffreestanding", "-nostdinc", "-I", str(G.ROOT / "include"),
-                            str(HERE / "theme_runtime.c"), str(G.ROOT / "src/desktop/theme.c"), "-o", exe],
+                            str(HERE / "theme_runtime.c"), str(G.ROOT / "src/desktop/theme.c"), "-lm", "-o", exe],
                            check=True)
             subprocess.run([exe], check=True)
 

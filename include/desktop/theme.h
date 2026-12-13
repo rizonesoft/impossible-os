@@ -95,6 +95,8 @@ typedef struct theme_t {
     struct {
         theme_material_t taskbar, start, flyout, menu, frame;
     } mat;
+    /* Runtime foregrounds are derived separately from the authored palette. */
+    uint32_t on_hover, on_pressed, on_count_badge, on_alert_badge;
     uint8_t mode;          /* 0 dark, 1 light */
     uint8_t transparency;  /* EnableTransparency */
 } theme_t;
@@ -107,6 +109,34 @@ extern const theme_t *const theme_current;
 static inline const theme_t *theme_get(void)
 {
     return theme_current;
+}
+
+typedef enum {
+    THEME_ACCENT, THEME_ACCENT_HOVER, THEME_ACCENT_PRESSED,
+    THEME_COUNT_BADGE, THEME_ALERT_BADGE
+} theme_surface_t;
+
+typedef struct {
+    uint32_t fill, foreground;
+} theme_pair_t;
+
+/* Keep the foreground with its actual fill, even across a contrast crossover. */
+static inline theme_pair_t theme_pair(theme_surface_t surface)
+{
+    const theme_t *t = theme_get();
+    switch (surface) {
+    case THEME_ACCENT_HOVER:
+        return (theme_pair_t){t->colors.accent_hover, t->on_hover};
+    case THEME_ACCENT_PRESSED:
+        return (theme_pair_t){t->colors.accent_pressed, t->on_pressed};
+    case THEME_COUNT_BADGE:
+        return (theme_pair_t){t->colors.badge_fill, t->on_count_badge};
+    case THEME_ALERT_BADGE:
+        return (theme_pair_t){t->colors.status_critical, t->on_alert_badge};
+    case THEME_ACCENT:
+    default:
+        return (theme_pair_t){t->colors.accent, t->colors.text_on_accent};
+    }
 }
 
 void theme_init(void);

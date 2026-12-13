@@ -1120,3 +1120,7 @@ A: (run decision, 2026-12-12) Keep each preset's authored accent, hover and pres
 
 A: (lane 10, 2026-12-12, deciding under the Operating Mandate) Phase 4 only. Phase 5 is the SDK import (`todo/11-apps/TODO-15-imported-programs.md`), a file the lane map reserves for the orchestrator, and several phase 4 rows touch protected import or Brand files too; a worker lease can never hold them, so a pin on them would leave lane 14 waiting on rows it can never claim. The SDK import stays with main, as CLAUDE.md keeps cross-repo bridging there. Section 46 adds the handoff that lets a worker build such a row while main lands the protected change; then phase 5 can return to lane 14's pin. Reversal cost: one pin line in `.conclave/lanes.toml` once section 46 lands.
 
+
+## Q148 (08-graphics-ui/TODO-03 section 10): which foreground goes with a custom accent?
+
+A: (run decision, 2026-12-13) Choose black or white independently for normal, hover and pressed control fills by the higher contrast ratio. A single foreground can leave a middle tone unreadable after the fill changes. Keep Q146 defaults and the independent badge colours. Reversal would change the runtime pair selection, the design guidance and contrast tests. Saved preferences would need no migration.

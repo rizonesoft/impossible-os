@@ -28,6 +28,17 @@ static int read_switch(HKEY key, const char *name, uint32_t *out)
     return 1;
 }
 
+/* For opaque sRGB, black wins when (Y + 0.05)^2 >= 0.05 * 1.05.
+ * Keep all precision through the comparison. Only custom loads pay this cost. */
+static uint32_t accent_foreground(uint32_t fill)
+{
+    static const uint32_t linear[256] = { THEME_LINEAR_SRGB };
+    uint64_t weighted = 2126ull * linear[(fill >> 16) & 255u]
+                      + 7152ull * linear[(fill >> 8) & 255u]
+                      +  722ull * linear[fill & 255u];
+    return weighted >= THEME_CONTRAST_CROSSOVER ? (255u << 24) : ~0u;
+}
+
 static void theme_compute_accent_variants(void)
 {
     theme_colors_t *c = &g_theme.colors;
@@ -39,6 +50,9 @@ static void theme_compute_accent_variants(void)
     }
     c->accent_hover = hover;
     c->accent_pressed = pressed;
+    c->text_on_accent = accent_foreground(c->accent);
+    g_theme.on_hover = accent_foreground(hover);
+    g_theme.on_pressed = accent_foreground(pressed);
 }
 
 static void theme_load(void)

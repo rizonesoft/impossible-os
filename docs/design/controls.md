@@ -9,7 +9,7 @@ The [controls gallery](https://impossibleos.co/design/controls.html) renders eve
 
 - **Height and shape.** Standard controls are `size.control_height` (32) tall with `radius.control` (4) corners and a horizontal padding of `size.control_padding_x` (12). Glyphs are `size.control_glyph` (16).
 - **Fills by state.** Rest `control_fill`, hover `control_fill_hover`, pressed `control_fill_pressed`, disabled `control_fill_disabled`; the outline is `stroke_control`. Pressed text drops to `text_secondary`; disabled text is `text_disabled`.
-- **Accent controls** (the default button of a dialog, a checked box, an on toggle) use `accent`, `accent_hover` and `accent_pressed` with `text_on_accent`.
+- **Accent controls** (the default button of a dialog, a checked box, an on toggle) use `accent`, `accent_hover` and `accent_pressed`. Read the fill and foreground together with `theme_pair` for the current state. Presets keep their authored `text_on_accent`. A custom accent uses the higher-contrast choice of black or white for each state, so a label can switch colour when its fill changes. The examples below describe the resting state.
 - **Focus** is the two-ring keyboard focus visual from the [shell accessibility rules](shell.md#accessibility), 3 px outside the control, never shown for mouse focus.
 - **Text** is `type.body` (14/20) unless stated.
 - **Motion.** State changes cross-fade over `motion.fast` (83 ms); larger transitions (expanding panels, page changes) use `motion.normal` (167 ms) or `motion.slow` (250 ms) with `motion.ease_standard`. Reduced animation removes them.

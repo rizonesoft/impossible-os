@@ -286,9 +286,22 @@ Two things make the desktop read as Windows 11 rather than merely Fluent-shaped:
 
 **Design:** [Accent controls](../../docs/design/controls.md), [taskbar badges](../../docs/design/shell.md)
 
-- [ ] Choose a readable foreground for custom accent controls across normal, hover and pressed states. Keep Q146 preset colors unchanged. Check other surfaces sharing `text_on_accent`, including badges with a separate fill.
+- [x] Choose a readable foreground for custom accent controls across normal, hover and pressed states. Keep Q146 preset colors unchanged. Check other surfaces sharing `text_on_accent`, including badges with a separate fill.
   - P3, round at `c649ed260`, `src/desktop/theme.c:89-92`.
-- [ ] Test black, white and intermediate custom accents in both modes, including the opposite preset accent. Check each foreground against the actual background used by the control or badge.
+- [x] Test black, white and intermediate custom accents in both modes, including the opposite preset accent. Check each foreground against the actual background used by the control or badge.
+
+- [x] Fixed-point precision can reverse the contrast decision
+  - P3, plan pass at `787ce02b9`, `todo/08-graphics-ui/TODO-03-theme-system.md:289-291`
+  - Recommendation: Specify sufficient table precision, use 64-bit weighted accumulation and compare against a consistently scaled crossover. Add near-boundary colored regression vectors and verify the generated representation against the independent oracle.
+- [x] The original custom foreground finding remains open in the candidate
+  - P3, plan pass at `787ce02b9`, `src/desktop/theme.c:89-92`
+  - Recommendation: Implement the proposed five-state paired accessor and preset initialization, calculate custom control ink independently after deriving the fills, and verify all five pairs through the real singleton fixture, including explicit defaults and reset. Update the section 6 migration contract and design documents together.
+
+**Implementation notes**
+
+> The theme computes normal, hover and pressed foregrounds separately when loading a custom accent. Count and alert badges retain their own preset pairs. The generator scales linear sRGB components to the full 32-bit unsigned range. A 64-bit sum keeps the weights intact through the crossover comparison.
+>
+> The host fixture checks all five pairs against an independent contrast calculation and compares the generated crossover with the floating-point result for all 16777216 RGB values. The controls and shell design pages specify the pairs for the §6 drawing migration. This section verifies runtime theme values before that migration.
 
 ---
 

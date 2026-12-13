@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -95,11 +96,27 @@ def generate() -> str:
     for name in ("dark", "light"):
         # Designated members keep the preset tied to the token names across reordering.
         members = [f".colors.{key} = {ident('THEME', name, key)}" for key in sorted(colours)]
+        members.extend(f".{field} = {ident('THEME', name, 'text_on_accent')}"
+                       for field in ("on_hover", "on_pressed", "on_count_badge", "on_alert_badge"))
         members.extend(f".mat.{surface}.{field} = {ident('THEME_MAT', name, surface, field)}"
                        for surface in sorted(surfaces) for field in sorted(fields))
         out.append(f"#define THEME_{name.upper()}_MEMBERS " + "\\")
         out.append((", " + "\\\n").join("    " + member for member in members))
         out.append("")
+    # Scale unit luminance to the full unsigned 32-bit range. The kernel keeps
+    # the 10000 denominator of the relative luminance weights in both operands.
+    scale = (1 << 32) - 1
+    crossover = math.sqrt(0.05 * 1.05) - 0.05
+    table = []
+    for byte in range(256):
+        channel = byte / 255
+        linear = channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4
+        table.append(f"{round(linear * scale)}u")
+    out.append("/* Linear sRGB components and black/white contrast crossover. */")
+    out.append(f"#define THEME_CONTRAST_CROSSOVER {round(crossover * scale * 10000)}ull")
+    out.append("#define THEME_LINEAR_SRGB " + "\\")
+    out.append((", " + "\\\n").join("    " + ", ".join(table[i:i+8]) for i in range(0, 256, 8)))
+    out.append("")
     out.append("/* ---- glass strength: adjustments to the balanced materials above ---- */")
     glass = t["glass"]
     out.append(f"#define {'THEME_GLASS_DEFAULT':<44} {int(glass['strengths'][glass['default']]['setting'])}")

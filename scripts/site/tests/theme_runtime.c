@@ -90,11 +90,67 @@ void klog(log_level_t level, const char *tag, const char *fmt, ...)
     }
 }
 
+/* Floating point belongs only to the independent host oracle. */
+extern double pow(double, double);
+
+static double linear(unsigned byte)
+{
+    double v = (byte & 255) / 255.0;
+    return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4);
+}
+
+/* Compare every sRGB decision with the host oracle. Compute the transfer
+ * curve once per component so this check needs no per-pixel power calls. */
+static void check_crossover(void)
+{
+    static const uint32_t q[] = { THEME_LINEAR_SRGB };
+    _Static_assert(sizeof(q) / sizeof(q[0]) == 256, "one entry per channel value");
+    double reference[256];
+    for (unsigned i = 0; i < 256; ++i) reference[i] = linear(i);
+    for (unsigned r = 0; r < 256; ++r) {
+        for (unsigned g = 0; g < 256; ++g) {
+            double rg = 0.2126 * reference[r] + 0.7152 * reference[g];
+            uint64_t fixed = 2126ull * q[r] + 7152ull * q[g];
+            for (unsigned b = 0; b < 256; ++b) {
+                double y = rg + 0.0722 * reference[b];
+                int black = (y + 0.05) / 0.05 >= 1.05 / (y + 0.05);
+                CHECK(black == (fixed + 722ull * q[b] >= THEME_CONTRAST_CROSSOVER));
+            }
+        }
+    }
+}
+
+static void check_pair(theme_surface_t surface, uint32_t background)
+{
+    theme_pair_t pair = theme_pair(surface);
+    CHECK(pair.fill == background && (pair.fill >> 24) == 255);
+    double y = 0.2126 * linear(pair.fill >> 16) + 0.7152 * linear(pair.fill >> 8)
+               + 0.0722 * linear(pair.fill);
+    double black = (y + 0.05) / 0.05, white = 1.05 / (y + 0.05);
+    CHECK(pair.foreground == (black >= white ? 0xff000000u : 0xffffffffu));
+    CHECK((pair.foreground == 0xff000000u ? black : white) >= 4.5);
+}
+
+static void check_pairs(void)
+{
+    const theme_t *t = theme_get();
+    const theme_colors_t *base = t->mode ? &THEME_LIGHT.colors : &THEME_DARK.colors;
+    check_pair(THEME_ACCENT, t->colors.accent);
+    check_pair(THEME_ACCENT_HOVER, t->colors.accent_hover);
+    check_pair(THEME_ACCENT_PRESSED, t->colors.accent_pressed);
+    check_pair(THEME_COUNT_BADGE, base->badge_fill);
+    check_pair(THEME_ALERT_BADGE, base->status_critical);
+    CHECK(theme_pair(THEME_ACCENT).foreground == t->colors.text_on_accent);
+    if (t->colors.accent == base->accent)
+        CHECK(t->colors.text_on_accent == (t->mode ? THEME_LIGHT_TEXT_ON_ACCENT : THEME_DARK_TEXT_ON_ACCENT));
+}
+
 static void initialize(void)
 {
     unavailable = loaded = 0;
     theme_init();
     CHECK(!handles);
+    check_pairs();
 }
 
 /* Q146 depends on the active mode, not membership in the set of preset colors.
@@ -106,6 +162,15 @@ static void check_accents(void)
     for (unsigned mode = 0; mode < 2; ++mode) {
         values[5].value = mode;
         const theme_colors_t *base = &presets[mode]->colors;
+        static const uint32_t limits[] = {
+            0, 0xffffff, 0x757575, 0x767676, 0x777777, 0x808080, 0x00890a, 0xcf0dcc,
+            0xff0000, 0x00ff00, 0x0000ff, 0xffff00, 0xff00ff, 0x00ffff
+        };
+        for (unsigned i = 0; i < sizeof(limits) / sizeof(limits[0]); ++i) {
+            values[6].value = limits[i];
+            initialize();
+            CHECK(theme_get()->colors.accent == (limits[i] | 0xff000000u));
+        }
         for (unsigned i = 0; i < 258; ++i) {
             uint32_t rgb = i < 256 ? (i << 16) | ((255 - i) << 8) | (i ^ 85)
                                    : presets[i - 256]->colors.accent;
@@ -261,5 +326,6 @@ int main(void)
     initialize();
     CHECK(t->colors.accent == THEME_DARK_ACCENT && !handles);
     check_accents();
+    check_crossover();
     return 0;
 }
