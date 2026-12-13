@@ -160,38 +160,47 @@ int main(void)
     CHECK(t->colors.accent_pressed == THEME_DARK_ACCENT_PRESSED);
     missing = ERROR_FILE_NOT_FOUND;
 
-    /* Fail each reachable open for every combination of preceding successes.
-     * Seed a non-default snapshot so stale state cannot look like fallback. */
-    for (unsigned sources = 0; sources < 8; ++sources) {
-        for (unsigned key = 0; key < 3; ++key) {
-            if (key == LEGACY && (sources & 3) == 3) continue;
-            available = 7;
-            initialize();
-            CHECK(t->mode && !t->transparency && t->colors.accent == 0xff1464fa);
-            available = sources;
-            exhausted = 1u << key;
-            initialize();
-            CHECK(loaded && unavailable == 1 && !t->mode && t->transparency == 1);
-            CHECK(t->colors.accent == THEME_DARK_ACCENT);
-            CHECK(t->colors.accent_hover == THEME_DARK_ACCENT_HOVER);
-            CHECK(t->colors.accent_pressed == THEME_DARK_ACCENT_PRESSED);
-            exhausted = 0;
-        }
-    }
-
-    /* Cross all three key sources, including each partial migration. */
-    values[0].value = 0;
-    values[5].value = 1;
+    /* Independently vary key availability, validity of all seven values and
+     * each open failure. A present key can be missing every usable value. */
     values[3].bytes = 4;
     values[3].value = 0xfffacd60;
-    for (available = 0; available < 8; ++available) {
-        initialize();
-        int personal = available & 1, dwm = available & 2, legacy = available & 4;
-        int light = !personal && legacy;
-        uint32_t expected = dwm ? 0xff60cdfa : legacy ? 0xffab1234 : THEME_DARK_ACCENT;
-        CHECK(t == theme_get() && t->mode == light && t->transparency == !personal);
-        CHECK(t->colors.accent == expected && !unavailable);
+    values[5].value = 1;
+    for (unsigned sources = 0; sources < 8; ++sources) {
+        for (unsigned valid = 0; valid < 128; ++valid) {
+            unsigned personal = (sources & 1) ? valid & 7 : 0;
+            unsigned dwm = (sources & 2) ? valid & 24 : 0;
+            unsigned legacy = (sources & 4) ? valid & 96 : 0;
+            int light = (personal & 1) || (!(personal & 2) && (legacy & 32));
+            uint32_t expected = (dwm & 8) ? 0xff60cdfa : dwm ? 0xff1464fa :
+                                (legacy & 64) ? 0xffab1234 :
+                                light ? THEME_LIGHT_ACCENT : THEME_DARK_ACCENT;
+            for (unsigned failure = 0; failure < 4; ++failure) {
+                /* Seed a light custom theme so stale state cannot pass as fallback. */
+                available = 7;
+                exhausted = 0;
+                for (unsigned i = 0; i < 7; ++i) values[i].type = REG_DWORD;
+                initialize();
+                CHECK(t->mode && !t->transparency && t->colors.accent == 0xff60cdfa);
+                for (unsigned i = 0; i < 7; ++i)
+                    values[i].type = (valid & (1u << i)) ? REG_DWORD : REG_SZ;
+                available = sources;
+                exhausted = failure ? 1u << (failure - 1) : 0;
+                initialize();
+                CHECK(t == theme_get());
+                if (failure && (failure != 3 || !(personal & 3) || !dwm)) {
+                    CHECK(loaded && unavailable == 1 && !t->mode && t->transparency == 1);
+                    CHECK(t->colors.accent == THEME_DARK_ACCENT);
+                    CHECK(t->colors.accent_hover == THEME_DARK_ACCENT_HOVER);
+                    CHECK(t->colors.accent_pressed == THEME_DARK_ACCENT_PRESSED);
+                } else {
+                    CHECK(!unavailable && t->mode == light && t->transparency == !(personal & 4));
+                    CHECK(t->colors.accent == expected);
+                }
+            }
+        }
     }
+    exhausted = 0;
+    for (unsigned i = 0; i < 7; ++i) values[i].type = REG_DWORD;
     available = 7;
     values[5].value = 0;
     values[0].type = REG_SZ;

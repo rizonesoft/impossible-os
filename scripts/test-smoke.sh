@@ -2178,12 +2178,13 @@ PATTERN_FAIL=false
 POST16_MISSING_COUNT=0
 if [ "${SMOKE_DESKTOP:-0}" = "1" ]; then
     if ! awk '
+        /theme: registry unavailable/ { degraded = 1 }
         /theme: loaded / { loaded++ }
         /theme: loaded mode=dark accent=#60CDFF\r?$/ { factory = 1 }
         /DESKTOP: wallpaper loaded/ && !wallpaper { wallpaper = 1; ready = loaded }
-        END { exit !(ready == 1 && loaded == 1 && factory) }
+        END { exit !(ready == 1 && loaded == 1 && factory && !degraded) }
     ' "$STRIPPED_LOG"; then
-        echo -e "  ${RED}MISSING:${NC} expected one dark #60CDFF theme initialization before wallpaper"
+        echo -e "  ${RED}MISSING:${NC} expected a healthy Registry and one dark #60CDFF theme initialization before wallpaper"
         PATTERN_FAIL=true
     fi
 fi
