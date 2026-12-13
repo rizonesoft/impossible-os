@@ -2097,6 +2097,7 @@ def test_lock_bound_sigterm_kills_child_group_and_frees_lock(tmp_path):
         os.killpg(proc.pid, _sig.SIGKILL)
         rc = proc.wait(timeout=5)
         assert rc == -_sig.SIGKILL
+        assert integrate._group_gone(proc.pid, 2.0, proc=proc)
     finally:
         fh.close()
     with open(lock_file, "a+") as probe:
@@ -2305,6 +2306,30 @@ def test_stop_group_reaps_cooperative_child_promptly(monkeypatch):
     integrate._stop_group(proc)
     dt = integrate.time.monotonic() - t0
     assert proc.poll() is not None and dt < 1.0, f"cooperative child teardown stalled for {dt:.2f}s"
+
+
+def test_lock_bound_does_not_trap_orphaned_grandchildren_as_zombies(tmp_path):
+    """Pre-push regression: _LOCK_SUPERVISOR must not set PR_SET_CHILD_SUBREAPER, or killed grandchildren
+    inside a push-locked hook (e.g. run-all.sh) stay zombies until the whole push ends."""
+    probe = (
+        "import os, signal, subprocess, sys, time\n"
+        "p = subprocess.Popen([sys.executable, '-c', "
+        "\"import subprocess, sys, time; c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+        "print(c.pid, flush=True); time.sleep(60)\"], stdout=subprocess.PIPE, text=True)\n"
+        "gpid = int(p.stdout.readline().strip())\n"
+        "p.kill(); p.wait()\n"
+        "os.kill(gpid, signal.SIGKILL)\n"
+        "for _ in range(100):\n"
+        "    try:\n"
+        "        os.kill(gpid, 0)\n"
+        "    except ProcessLookupError:\n"
+        "        sys.exit(0)\n"
+        "    time.sleep(0.02)\n"
+        "sys.exit(1)\n"
+    )
+    r = subprocess.run(integrate.lock_bound([sys.executable, "-c", probe], 30.0), timeout=10)
+    assert r.returncode == 0
+
 
 
 
