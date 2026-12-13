@@ -17,16 +17,18 @@ static struct {
     unsigned key;
     const char *name;
     uint32_t value, type, bytes;
+    long status;
 } values[] = {
-    {PERSONALIZE, "AppsUseLightTheme", 1, REG_DWORD, 4},
-    {PERSONALIZE, "SystemUsesLightTheme", 0, REG_DWORD, 4},
-    {PERSONALIZE, "EnableTransparency", 0, REG_DWORD, 4},
-    {DWM, "AccentColor", 0xffb85f00, REG_DWORD, 4},
-    {DWM, "ColorizationColor", 0x991464fa, REG_DWORD, 4},
-    {LEGACY, "Mode", 0, REG_DWORD, 4},
-    {LEGACY, "AccentColor", 0xff1464fa, REG_DWORD, 4},
+    {PERSONALIZE, "AppsUseLightTheme", 1, REG_DWORD, 4, ERROR_SUCCESS},
+    {PERSONALIZE, "SystemUsesLightTheme", 0, REG_DWORD, 4, ERROR_SUCCESS},
+    {PERSONALIZE, "EnableTransparency", 0, REG_DWORD, 4, ERROR_SUCCESS},
+    {DWM, "AccentColor", 0xffb85f00, REG_DWORD, 4, ERROR_SUCCESS},
+    {DWM, "ColorizationColor", 0x991464fa, REG_DWORD, 4, ERROR_SUCCESS},
+    {LEGACY, "Mode", 0, REG_DWORD, 4, ERROR_SUCCESS},
+    {LEGACY, "AccentColor", 0xff1464fa, REG_DWORD, 4, ERROR_SUCCESS},
 };
 static unsigned available, handles, exhausted;
+static unsigned char short_pad = 0xa5u;
 static long missing = ERROR_FILE_NOT_FOUND;
 static unsigned handle_bit(HKEY key)
 {
@@ -65,10 +67,19 @@ long RegGetValue(HKEY key, const char *sub, const char *name, uint32_t flags,
     for (unsigned i = 0; i < sizeof(values) / sizeof(values[0]); ++i) {
         if (key != (HKEY)&paths[values[i].key] || __builtin_strcmp(name, values[i].name))
             continue;
-        if (values[i].type != REG_DWORD) return ERROR_FILE_NOT_FOUND;
+        if (values[i].status != ERROR_SUCCESS) {
+            if (values[i].status == ERROR_MORE_DATA) {
+                *type = values[i].type;
+                *bytes = values[i].bytes;
+            }
+            return values[i].status;
+        }
         *type = values[i].type;
         *bytes = values[i].bytes;
-        *(uint32_t *)data = values[i].value;
+        unsigned char *dst = (unsigned char *)data;
+        unsigned n = values[i].bytes < 4 ? values[i].bytes : 4;
+        for (unsigned j = 0; j < 4; ++j) dst[j] = short_pad;
+        for (unsigned j = 0; j < n; ++j) dst[j] = (unsigned char)(values[i].value >> (8 * j));
         return ERROR_SUCCESS;
     }
     return ERROR_FILE_NOT_FOUND;
@@ -196,6 +207,303 @@ static void check_accents(void)
     }
 }
 
+static void reset_valid_values(void)
+{
+    for (unsigned i = 0; i < 7; ++i) {
+        values[i].type = REG_DWORD;
+        values[i].bytes = sizeof(uint32_t);
+        values[i].status = ERROR_SUCCESS;
+    }
+    values[0].value = 1;
+    values[1].value = 0;
+    values[2].value = 0;
+    values[3].value = 0xfffacd60;
+    values[4].value = 0x991464fa;
+    values[5].value = 0;
+    values[6].value = 0xffab1234;
+}
+
+/* Seed a light custom theme so stale state cannot pass as fallback. */
+static void seed_light_custom(void)
+{
+    const theme_t *t = theme_get();
+    reset_valid_values();
+    available = 7;
+    exhausted = 0;
+    short_pad = 0xa5u;
+    initialize();
+    CHECK(t->mode && !t->transparency && t->colors.accent == 0xff60cdfa);
+}
+
+static void check_malformed_switch(unsigned slot, uint32_t bad_value, uint32_t type,
+                                   uint32_t bytes, long status, unsigned char pad)
+{
+    const theme_t *t = theme_get();
+    unsigned fallback = !(bad_value & 1u);
+
+    if (slot == 0) {
+        seed_light_custom();
+        values[0].value = bad_value;
+        values[0].type = type;
+        values[0].bytes = bytes;
+        values[0].status = status;
+        values[1].value = fallback;
+        available = 1u << PERSONALIZE;
+        short_pad = pad;
+        initialize();
+        CHECK(!unavailable && t->mode == fallback && !t->transparency);
+
+        seed_light_custom();
+        values[0].value = bad_value;
+        values[0].type = type;
+        values[0].bytes = bytes;
+        values[0].status = status;
+        values[1].status = ERROR_FILE_NOT_FOUND;
+        values[5].value = fallback;
+        available = (1u << PERSONALIZE) | (1u << LEGACY);
+        short_pad = pad;
+        initialize();
+        CHECK(!unavailable && t->mode == fallback && !t->transparency);
+
+        seed_light_custom();
+        values[0].value = bad_value;
+        values[0].type = type;
+        values[0].bytes = bytes;
+        values[0].status = status;
+        values[1].status = ERROR_FILE_NOT_FOUND;
+        available = 1u << PERSONALIZE;
+        short_pad = pad;
+        initialize();
+        CHECK(!unavailable && t->mode == 0 && !t->transparency);
+    } else if (slot == 1) {
+        seed_light_custom();
+        values[0].status = ERROR_FILE_NOT_FOUND;
+        values[1].value = bad_value;
+        values[1].type = type;
+        values[1].bytes = bytes;
+        values[1].status = status;
+        values[5].value = fallback;
+        available = (1u << PERSONALIZE) | (1u << LEGACY);
+        short_pad = pad;
+        initialize();
+        CHECK(!unavailable && t->mode == fallback && !t->transparency);
+
+        seed_light_custom();
+        values[0].status = ERROR_FILE_NOT_FOUND;
+        values[1].value = bad_value;
+        values[1].type = type;
+        values[1].bytes = bytes;
+        values[1].status = status;
+        available = 1u << PERSONALIZE;
+        short_pad = pad;
+        initialize();
+        CHECK(!unavailable && t->mode == 0 && !t->transparency);
+    } else if (slot == 2) {
+        seed_light_custom();
+        values[2].value = bad_value;
+        values[2].type = type;
+        values[2].bytes = bytes;
+        values[2].status = status;
+        available = 1u << PERSONALIZE;
+        short_pad = pad;
+        initialize();
+        CHECK(!unavailable && t->transparency == 1);
+    } else {
+        CHECK(slot == 5);
+        seed_light_custom();
+        values[5].value = bad_value;
+        values[5].type = type;
+        values[5].bytes = bytes;
+        values[5].status = status;
+        available = 1u << LEGACY;
+        short_pad = pad;
+        initialize();
+        CHECK(!unavailable && t->mode == 0 && t->transparency == 1);
+    }
+}
+
+static void check_malformed_accent(unsigned slot, uint32_t type, uint32_t bytes,
+                                   long status, unsigned char pad)
+{
+    const theme_t *t = theme_get();
+
+    if (slot == 3) {
+        seed_light_custom();
+        values[3].value = 0xff33aa55;
+        values[3].type = type;
+        values[3].bytes = bytes;
+        values[3].status = status;
+        available = 1u << DWM;
+        short_pad = pad;
+        initialize();
+        CHECK(!unavailable && t->colors.accent == 0xff1464fa);
+
+        seed_light_custom();
+        values[3].value = 0xff33aa55;
+        values[3].type = type;
+        values[3].bytes = bytes;
+        values[3].status = status;
+        values[4].status = ERROR_FILE_NOT_FOUND;
+        available = (1u << DWM) | (1u << LEGACY);
+        short_pad = pad;
+        initialize();
+        CHECK(!unavailable && t->colors.accent == 0xffab1234);
+
+        for (unsigned mode = 0; mode < 2; ++mode) {
+            seed_light_custom();
+            values[0].value = mode;
+            values[3].value = 0xff33aa55;
+            values[3].type = type;
+            values[3].bytes = bytes;
+            values[3].status = status;
+            values[4].status = ERROR_FILE_NOT_FOUND;
+            available = (1u << PERSONALIZE) | (1u << DWM);
+            short_pad = pad;
+            initialize();
+            CHECK(!unavailable && t->mode == mode);
+            CHECK(t->colors.accent == (mode ? THEME_LIGHT_ACCENT : THEME_DARK_ACCENT));
+        }
+    } else if (slot == 4) {
+        seed_light_custom();
+        values[3].status = ERROR_FILE_NOT_FOUND;
+        values[4].type = type;
+        values[4].bytes = bytes;
+        values[4].status = status;
+        available = (1u << DWM) | (1u << LEGACY);
+        short_pad = pad;
+        initialize();
+        CHECK(!unavailable && t->colors.accent == 0xffab1234);
+
+        for (unsigned mode = 0; mode < 2; ++mode) {
+            seed_light_custom();
+            values[0].value = mode;
+            values[3].status = ERROR_FILE_NOT_FOUND;
+            values[4].type = type;
+            values[4].bytes = bytes;
+            values[4].status = status;
+            available = (1u << PERSONALIZE) | (1u << DWM);
+            short_pad = pad;
+            initialize();
+            CHECK(!unavailable && t->mode == mode);
+            CHECK(t->colors.accent == (mode ? THEME_LIGHT_ACCENT : THEME_DARK_ACCENT));
+        }
+    } else {
+        CHECK(slot == 6);
+        for (unsigned mode = 0; mode < 2; ++mode) {
+            seed_light_custom();
+            values[0].value = mode;
+            values[6].type = type;
+            values[6].bytes = bytes;
+            values[6].status = status;
+            available = (1u << PERSONALIZE) | (1u << LEGACY);
+            short_pad = pad;
+            initialize();
+            CHECK(!unavailable && t->mode == mode);
+            CHECK(t->colors.accent == (mode ? THEME_LIGHT_ACCENT : THEME_DARK_ACCENT));
+        }
+    }
+}
+
+/* Systematically verify DWORD length, type and switch high-bit rejection at
+ * every preference priority, plus alpha normalization on colour DWORDs. */
+static void check_validation(void)
+{
+    static const struct {
+        uint32_t type, bytes;
+        long status;
+    } bad_dwords[] = {
+        /* Realistic short DWORD reads (RegGetValue returns ERROR_SUCCESS). */
+        {REG_DWORD, 0, ERROR_SUCCESS},
+        {REG_DWORD, 1, ERROR_SUCCESS},
+        {REG_DWORD, 2, ERROR_SUCCESS},
+        {REG_DWORD, 3, ERROR_SUCCESS},
+        /* Realistic oversized reads (RegGetValue returns ERROR_MORE_DATA). */
+        {REG_DWORD, 5, ERROR_MORE_DATA},
+        {REG_DWORD, 8, ERROR_MORE_DATA},
+        {REG_QWORD, 8, ERROR_MORE_DATA},
+        /* Synthetic ERROR_SUCCESS with malformed metadata (defensive checks). */
+        {REG_DWORD, 5, ERROR_SUCCESS},
+        {REG_DWORD, 8, ERROR_SUCCESS},
+        {REG_SZ, 4, ERROR_SUCCESS},
+        {REG_BINARY, 4, ERROR_SUCCESS},
+        /* Realistic wrong-type rejection under RRF_RT_REG_DWORD. */
+        {REG_SZ, 4, ERROR_FILE_NOT_FOUND},
+    };
+    static const unsigned switch_slots[] = {0, 1, 2, 5};
+    static const unsigned accent_slots[] = {3, 4, 6};
+    static const unsigned char pads[] = {0x00u, 0xa5u};
+
+    for (unsigned k = 0; k < sizeof(bad_dwords) / sizeof(bad_dwords[0]); ++k) {
+        unsigned pad_count = (bad_dwords[k].status == ERROR_SUCCESS && bad_dwords[k].bytes < 4) ? 2u : 1u;
+        for (unsigned p = 0; p < pad_count; ++p) {
+            for (unsigned s = 0; s < sizeof(switch_slots) / sizeof(switch_slots[0]); ++s) {
+                for (unsigned low = 0; low < 2; ++low) {
+                    check_malformed_switch(switch_slots[s], low, bad_dwords[k].type,
+                                           bad_dwords[k].bytes, bad_dwords[k].status, pads[p]);
+                }
+            }
+            for (unsigned a = 0; a < sizeof(accent_slots) / sizeof(accent_slots[0]); ++a) {
+                check_malformed_accent(accent_slots[a], bad_dwords[k].type,
+                                       bad_dwords[k].bytes, bad_dwords[k].status, pads[p]);
+            }
+        }
+    }
+
+    /* Every high bit (1..31) and multi-bit mask paired with both legal low bits
+     * must be rejected on all four on/off switch priorities. */
+    for (unsigned s = 0; s < sizeof(switch_slots) / sizeof(switch_slots[0]); ++s) {
+        for (unsigned bit = 1; bit < 32; ++bit) {
+            for (unsigned low = 0; low < 2; ++low) {
+                check_malformed_switch(switch_slots[s], (1u << bit) | low,
+                                       REG_DWORD, 4, ERROR_SUCCESS, 0xa5u);
+            }
+        }
+        static const uint32_t masks[] = {0xffffff00u, 0xffff0000u, 0xfffffffeu};
+        for (unsigned m = 0; m < sizeof(masks) / sizeof(masks[0]); ++m) {
+            for (unsigned low = 0; low < 2; ++low) {
+                check_malformed_switch(switch_slots[s], masks[m] | low,
+                                       REG_DWORD, 4, ERROR_SUCCESS, 0xa5u);
+            }
+        }
+    }
+
+    /* Colour values carry alpha in the high byte; every alpha byte is accepted
+     * and normalized to opaque 0xff across all three colour priorities. */
+    static const uint32_t alphas[] = {0x00u, 0x01u, 0x7fu, 0x80u, 0xfeu, 0xffu};
+    const theme_t *t = theme_get();
+    for (unsigned i = 0; i < sizeof(alphas) / sizeof(alphas[0]); ++i) {
+        uint32_t a = alphas[i] << 24;
+        seed_light_custom();
+        values[3].value = a | 0x0033aa55u;
+        available = 1u << DWM;
+        initialize();
+        CHECK(!unavailable && t->colors.accent == 0xff55aa33u);
+
+        seed_light_custom();
+        values[3].status = ERROR_FILE_NOT_FOUND;
+        values[4].value = a | 0x001464fau;
+        available = 1u << DWM;
+        initialize();
+        CHECK(!unavailable && t->colors.accent == 0xff1464fau);
+
+        seed_light_custom();
+        values[6].value = a | 0x00ab1234u;
+        available = 1u << LEGACY;
+        initialize();
+        CHECK(!unavailable && t->colors.accent == 0xffab1234u);
+    }
+
+    /* Q146 via DWM ABGR: explicit preset accent keeps authored hover/pressed. */
+    seed_light_custom();
+    values[0].value = 0;
+    values[3].value = 0xffffcd60u;
+    available = (1u << PERSONALIZE) | (1u << DWM);
+    initialize();
+    CHECK(!unavailable && !t->mode && t->colors.accent == THEME_DARK_ACCENT);
+    CHECK(t->colors.accent_hover == THEME_DARK_ACCENT_HOVER);
+    CHECK(t->colors.accent_pressed == THEME_DARK_ACCENT_PRESSED);
+}
+
 static void check_sources(unsigned switches, unsigned invalid)
 {
     const theme_t *t = theme_get();
@@ -203,9 +511,6 @@ static void check_sources(unsigned switches, unsigned invalid)
     unsigned transparency = (switches >> 2) & 1, old_mode = (switches >> 3) & 1;
     /* Independently vary key availability, validity of all seven values and
      * each open failure. A present key can be missing every usable value. */
-    values[3].bytes = 4;
-    values[3].value = 0xfffacd60;
-
     for (unsigned sources = 0; sources < 8; ++sources) {
         for (unsigned valid = 0; valid < 128; ++valid) {
             unsigned personal = (sources & 1) ? valid & 7 : 0;
@@ -217,24 +522,27 @@ static void check_sources(unsigned switches, unsigned invalid)
                                 (legacy & 64) ? 0xffab1234 :
                                 light ? THEME_LIGHT_ACCENT : THEME_DARK_ACCENT;
             for (unsigned failure = 0; failure < 4; ++failure) {
-                /* Seed a light custom theme so stale state cannot pass as fallback. */
-                for (unsigned i = 0; i < 7; ++i) values[i].bytes = sizeof(uint32_t);
-                values[0].value = 1;
-                values[2].value = 0;
-                available = 7;
-                exhausted = 0;
-                for (unsigned i = 0; i < 7; ++i) values[i].type = REG_DWORD;
-                initialize();
-                CHECK(t->mode && !t->transparency && t->colors.accent == 0xff60cdfa);
+                seed_light_custom();
                 values[0].value = app;
                 values[1].value = system;
                 values[2].value = transparency;
                 values[5].value = old_mode;
                 for (unsigned i = 0; i < 7; ++i) {
                     if (valid & (1u << i)) continue;
-                    if (invalid == 0) values[i].type = REG_SZ;
-                    else if (invalid == 1 || (i >= 3 && i != 5)) values[i].bytes = 2;
-                    else values[i].value = invalid;
+                    if (invalid == 0) {
+                        values[i].type = REG_SZ;
+                        values[i].status = ERROR_FILE_NOT_FOUND;
+                    } else if (invalid == 1) {
+                        values[i].bytes = 3;
+                        short_pad = 0x00u;
+                    } else if (invalid == 2) {
+                        values[i].bytes = 8;
+                        values[i].status = ERROR_MORE_DATA;
+                    } else if (i >= 3 && i != 5) {
+                        values[i].type = REG_SZ;
+                    } else {
+                        values[i].value |= (invalid == 3) ? 0x00000100u : 0x80000000u;
+                    }
                 }
                 available = sources;
                 exhausted = failure ? 1u << (failure - 1) : 0;
@@ -269,12 +577,6 @@ int main(void)
     CHECK(t->colors.accent == THEME_LIGHT_ACCENT);
     CHECK(t->colors.accent_hover == THEME_LIGHT_ACCENT_HOVER);
     CHECK(t->colors.accent_pressed == THEME_LIGHT_ACCENT_PRESSED);
-    values[6].value = 0xffab1234;
-    values[3].bytes = 2;
-    initialize();
-    CHECK(t->colors.accent == 0xff1464fa && t->colors.accent_hover == 0xff2b73fa);
-    CHECK(t->colors.accent_pressed == 0xff4383fb);
-    CHECK(t->mode == 1 && !t->transparency);
     available = 0;
     missing = ERROR_INVALID_HANDLE;
     initialize();
@@ -284,45 +586,17 @@ int main(void)
     CHECK(t->colors.accent_pressed == THEME_DARK_ACCENT_PRESSED);
     missing = ERROR_FILE_NOT_FOUND;
 
-    /* Reject wrong types, short DWORDs and out-of-range switches at every priority. */
+    check_validation();
+
+    /* Cross wrong types, 3-byte DWORDs, ERROR_MORE_DATA and high-bit switches
+     * against every key availability, validity and handle-exhaustion state. */
     for (unsigned switches = 0; switches < 16; ++switches) {
-        check_sources(switches, 0);
-        check_sources(switches, 1);
-        check_sources(switches, 2);
-        check_sources(switches, ~0u);
+        for (unsigned invalid = 0; invalid < 5; ++invalid)
+            check_sources(switches, invalid);
     }
-    values[1].value = 0;
-    values[2].value = 0;
+
+    reset_valid_values();
     exhausted = 0;
-    for (unsigned i = 0; i < 7; ++i) values[i].type = REG_DWORD;
-    available = 7;
-    values[5].value = 0;
-    values[0].type = REG_SZ;
-    values[3].bytes = 4;
-    values[3].value = 0xfffacd60;
-    initialize();
-    CHECK(!t->mode && t->colors.accent == 0xff60cdfa);
-    values[3].value = 0xffffcd60;
-    initialize();
-    CHECK(t->colors.accent_hover == THEME_DARK_ACCENT_HOVER);
-    values[1].value = 1;
-    values[2].value = 2;
-    available = 5;
-    initialize();
-    CHECK(t->mode == 1 && t->transparency == 1 && t->colors.accent == 0xffab1234);
-    values[0].type = REG_DWORD;
-    values[0].value = 2;
-    initialize();
-    CHECK(t->mode == 1);
-    available = 4;
-    values[5].value = 1;
-    initialize();
-    CHECK(t->mode == 1);
-    values[5].value = 0;
-    values[6].value = 0xff1464fa;
-    initialize();
-    CHECK(!t->mode && t->transparency && t->colors.accent == 0xff1464fa);
-    CHECK(t->colors.accent_hover == 0xff125ae1 && t->colors.accent_pressed == 0xff1050c8);
     available = 0;
     initialize();
     CHECK(t->colors.accent == THEME_DARK_ACCENT && !handles);

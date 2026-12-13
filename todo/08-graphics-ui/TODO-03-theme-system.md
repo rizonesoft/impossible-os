@@ -322,6 +322,22 @@ The current reader rejects malformed values. The §2 review found that tests sti
   - P3, round at `0f7206f5c`, `scripts/site/tests/theme_runtime.c:168-172`.
 - [ ] Demonstrate that accepting a three-byte DWORD or narrowing a switch to eight bits before validating it fails the fixture, then verify the production reader passes.
 
+- [ ] Planned Registry error cases diverge from the actual API
+  - P3, plan pass at `6a6c967d4`, `scripts/site/tests/theme_runtime.c:64-72`
+  - Recommendation: Use the repository's defined error codes. Exercise ERROR_MORE_DATA without writing beyond the supplied buffer, and retain separate synthetic successful responses with malformed metadata to test the reader's defensive checks.
+- [ ] The width mutation does not isolate three-byte acceptance
+  - P3, plan pass at `6a6c967d4`, `todo/08-graphics-ui/TODO-03-theme-system.md:319-323`
+  - Recommendation: Mutate the rejection predicate to bytes != sizeof(value) && bytes != 3. Confirm the compiled mutant fails specifically on a three-byte case, then run the independent narrowing mutant and the unmodified reader.
+
+**Implementation notes**
+
+> `scripts/site/tests/theme_runtime.c` now systematically checks malformed DWORD widths (`0`, `1`, `2`, `3` with `ERROR_SUCCESS` under both `0x00` and `0xa5` partial-write padding, realistic oversized `5`/`8`-byte `ERROR_MORE_DATA` reads without writing past the buffer, synthetic `5`/`8`-byte `ERROR_SUCCESS` reads, and both `ERROR_FILE_NOT_FOUND` and synthetic `ERROR_SUCCESS` wrong-type `REG_SZ`/`REG_BINARY` reads) across every preference priority (`AppsUseLightTheme`, `SystemUsesLightTheme`, `EnableTransparency`, DWM `AccentColor`/`ColorizationColor`, and legacy `Mode`/`AccentColor`), verifying distinguishable fallback selection, pair contrast, and handle cleanup. Switch high-bit validation tests every single bit `1..31` plus `0xffffff00`, `0xffff0000`, and `0xfffffffe` paired with both legal low bits (`0` and `1`) on all four on/off switch priorities, while verifying that colour alpha bytes (`0x00..0xff`) on all three colour priorities remain accepted and normalized to `0xff`. `check_sources` also crosses `REG_SZ` (`ERROR_FILE_NOT_FOUND`), 3-byte DWORDs, `ERROR_MORE_DATA`, `0x100`, and `0x80000000` high-bit switches across all key availability, validity, and handle-exhaustion combinations.
+>
+> Isolated mutant checks against temporary copies of `src/desktop/theme.c` (compiled with `-std=c11 -Wall -Wextra -Werror -ffreestanding -nostdinc`):
+> - Three-byte acceptance mutant (`(bytes != sizeof(value) && bytes != 3)`): failed with exit code `255` (`scripts/site/tests/theme_runtime.c:254`, `CHECK(!unavailable && t->mode == fallback && !t->transparency)`).
+> - Eight-bit switch narrowing mutant (`(uint8_t)value > 1`): failed with exit code `23` (`scripts/site/tests/theme_runtime.c:277`, `CHECK(!unavailable && t->mode == 0 && !t->transparency)`).
+> - Unmodified production `src/desktop/theme.c`: passed (`rc=0`, `0.321s`).
+
 ---
 
 ## OS Comparison
