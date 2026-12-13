@@ -2448,10 +2448,12 @@ Section 40 made a Codex writer a lane-system lane (lane 14). Lane 5 keeps its ma
 On 2026-12-13 three Codex sessions stopped on their own and sat idle: Impossible Brand's runner ended a turn parked on a dependency, lane 14 ended when its standalone launcher no longer matched the lane system, and lane 5 set section work aside in stashes. The Claude runner has a Stop hook and a heartbeat (`scripts/overnight/heartbeat.sh`), and the agy lanes get both through `.agents/hooks.json` and `lanes.py`'s lane heartbeat, but a Codex session has neither: this repository has no `.codex/hooks.json`, and a Codex session started outside `lane.sh` has no heartbeat. The operator asked why on 2026-12-13.
 
 - [ ] `.codex/hooks.json` gives every Codex session in this repository the Stop hook the other engines have
-  - It blocks the stop while the session's row is unfinished, a ready row it may take exists, or it holds unpushed work or a stash; it allows it only at plan exhaustion or the halt class
-  - The same decision as the Claude Stop guard, through one shared function, so the engines cannot drift
-- [ ] Every Codex writer runs as a lane, so `lanes.py`'s heartbeat restarts a dead writer and nudges an idle one
-  - Lane 5's Codex session moves into the lane map (`engine = "codex"`, as lane 14 did in section 40) and `scripts/codex-lane/codex-lane.sh` is removed
-- [ ] A Codex session's goal survives a restart: the lane prompt opens with it, so a restarted writer resumes the same goal
-- [ ] Tests that fail first: a Codex session with work left is refused the stop; one at plan exhaustion stops; a dead Codex lane writer is restarted and an idle one nudged
+  - It runs `scripts/agy-hook-bridge.py codex-stop`: Codex sends Claude's payload (`session_id`, `transcript_path`, `cwd`) and is held with `{"decision": "block"}`
+  - The same guards decide as for an agy lane (`stop_audit.py`, `overnight_guard.py stop`, `run_phase_guard.py stop`), through one function, so the engines cannot drift
+- [ ] Codex approves the hook before a Codex lane starts: `scripts/codex-hook-trust.py` (from Impossible Brand, reviewed here) trusts the worktree and records the hook's hash through `codex app-server`
+  - `lanes.py` runs it before it launches a Codex writer; a failure is printed and recorded, never a refused start, since Codex silently skips an unapproved hook
+- [ ] Every Codex writer runs as a lane, so `lanes.py`'s heartbeat restarts a dead writer and nudges an idle one (`_codex_idle_secs`, already in place)
+  - Lane 14 did in section 40; lane 5's Codex session moves in through section 45 (-> XREF section 45, item "lane 5's engine is one line of the map")
+- [ ] A Codex session's goal survives a restart: a Codex lane always starts fresh from `docs/infrastructure/lane-prompts/worker.md`, which opens with the operating mandate, so the goal is that prompt; verify and keep it
+- [ ] Tests that fail first: the bridge holds a Codex stop exactly when it holds an agy stop and allows it otherwise; a malformed payload is held; `codex-hook-trust.py` approves only this hook against a stub app-server
 - [ ] Commit: `"lanes: every Codex session has the Stop hook and heartbeat the other engines have"`
