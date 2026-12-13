@@ -2811,18 +2811,27 @@ static void test_sched_prio_validation_and_mapping(void)
     TEST_ASSERT_EQ(sched_set_thread_priority(TASK_MAX + 5u, 0, 10u), -1,
                    "sched_set_thread_priority rejects invalid PID");
 
-    /* Standalone queue isolation: reprioritizing on an isolated queue must
-     * update only that queue and never disturb the live CPU 0 run queue. */
+    /* Standalone queue isolation + foreign-queue rejection: reprioritizing on
+     * an isolated queue must update only that queue, and rq_requeue_priority_on
+     * targeting a different queue must fail without mutating either queue. */
     {
-        run_queue_t iso;
+        run_queue_t iso, foreign;
         struct thread t_iso;
         uint32_t live_before = sched_rq_dispatch_target()->count;
 
         rq_init(&iso, 0);
+        rq_init(&foreign, 1);
         memset(&t_iso, 0, sizeof(t_iso));
         t_iso.state = THREAD_READY;
         t_iso.sched_prio = 25;
         TEST_ASSERT_EQ(rq_enqueue(&iso, &t_iso), 1, "enqueue on standalone rq");
+        TEST_ASSERT_EQ(rq_requeue_priority_on(&foreign, &t_iso, 2), -1,
+                       "rq_requeue_priority_on rejects foreign queue");
+        TEST_ASSERT_EQ(t_iso.sched_prio, 25u, "foreign failure leaves sched_prio intact");
+        TEST_ASSERT_EQ(t_iso.rq_owner, &iso, "foreign failure leaves rq_owner intact");
+        TEST_ASSERT_EQ(rq_verify_invariants(&iso), 0, "iso invariants intact after foreign reject");
+        TEST_ASSERT_EQ(rq_verify_invariants(&foreign), 0, "foreign invariants intact");
+
         TEST_ASSERT_EQ(rq_requeue_priority(&t_iso, 4), 0, "requeue on standalone rq");
         TEST_ASSERT_EQ(t_iso.rq_owner, &iso, "standalone rq_owner preserved");
         TEST_ASSERT_EQ(t_iso.rq_prio, 4u, "standalone rq_prio moved to 4");
@@ -2833,38 +2842,50 @@ static void test_sched_prio_validation_and_mapping(void)
         TEST_ASSERT(rq_dequeue(&iso) == &t_iso, "dequeue from standalone rq");
     }
 
-    /* Dedicated idle thread metadata check. */
+    /* Dedicated idle thread metadata and guarded kstack_alloc check. */
     {
         struct thread *idle = sched_idle_thread();
         TEST_ASSERT(idle != NULL, "dedicated idle thread exists");
         TEST_ASSERT_EQ(idle->id, (uint32_t)SCHED_IDLE_TID, "idle uses SCHED_IDLE_TID");
         TEST_ASSERT_EQ(idle->sched_prio, (uint8_t)SCHED_PRIO_IDLE, "idle prio is 39");
+        TEST_ASSERT(idle->stack_base != NULL, "idle stack allocated via kstack_alloc");
+        TEST_ASSERT_EQ(idle->stack_size, 4096u, "idle stack size is 1 guarded page");
     }
 }
 
+struct sched_ev_wait_ctx {
+    event_t *ev;
+    volatile int finished;
+};
+
 static void sched_test_idle_worker(void *arg)
 {
-    event_t *ev = (event_t *)arg;
-    event_wait(ev);
+    struct sched_ev_wait_ctx *ctx = (struct sched_ev_wait_ctx *)arg;
+    event_wait(ctx->ev);
+    __atomic_store_n(&ctx->finished, 1, __ATOMIC_RELEASE);
 }
 
 static void test_sched_pi_and_lifecycle_invariants(void)
 {
     struct task *cur = task_current();
     event_t wake_ev;
+    struct sched_ev_wait_ctx wctx;
     int tid;
     struct thread *thr;
     uint32_t prev_cnt = 0;
     NTSTATUS st;
+    int spin;
 
     event_init(&wake_ev, "sched_rq_test", EVENT_MANUAL_RESET, 0);
+    wctx.ev = &wake_ev;
+    wctx.finished = 0;
 
     TEST_ASSERT(sched_rq_dispatch_target() == sched_rq_for_cpu(0),
                 "dispatch target is BSP CPU 0 run queue");
     TEST_ASSERT_EQ(rq_verify_invariants(sched_rq_dispatch_target()), 0,
                    "live dispatch rq invariants valid before lifecycle test");
 
-    tid = kthread_create(sched_test_idle_worker, (void *)&wake_ev, 0);
+    tid = kthread_create(sched_test_idle_worker, (void *)&wctx, 0);
     TEST_ASSERT(tid > 0, "kthread_create succeeds for lifecycle test");
     if (tid <= 0)
         return;
@@ -2872,6 +2893,12 @@ static void test_sched_pi_and_lifecycle_invariants(void)
     thr = &cur->threads[tid];
     TEST_ASSERT_EQ(thr->sched_base_prio, (uint8_t)SCHED_PRIO_KERNEL,
                    "kthread defaults to kernel priority 5");
+
+    /* Let the worker run until it genuinely blocks in event_wait(&wake_ev). */
+    for (spin = 0; spin < 1000 && thr->event_blocked_on != &wake_ev; spin++)
+        yield();
+    TEST_ASSERT(thr->event_blocked_on == &wake_ev && thr->state == THREAD_BLOCKED,
+                "worker registered on wake_ev and blocked");
 
     /* SSDT ThreadSchedPriority syscall dispatch: valid endpoints 0 and 39,
      * plus invalid 40 rejected with STATUS_INVALID_PARAMETER. */
@@ -2903,7 +2930,8 @@ static void test_sched_pi_and_lifecycle_invariants(void)
     }
 
     /* Exact scheduler-level PI across two levels that map to the same NT value
-     * (sched 15 and sched 14 both map to NT 20). */
+     * (sched 15 and sched 14 both map to NT 20), plus base-priority change
+     * preservation while PI donation is active. */
     TEST_ASSERT_EQ(sched_set_thread_priority(cur->pid, (uint32_t)tid, 15u), 0,
                    "set worker to sched prio 15");
     TEST_ASSERT_EQ(thr->sched_prio, 15u, "worker effective sched_prio is 15");
@@ -2911,51 +2939,72 @@ static void test_sched_pi_and_lifecycle_invariants(void)
                    "PI boosts 15 -> 14 despite identical NT compat value");
     TEST_ASSERT_EQ(thr->sched_prio, 14u, "worker boosted to 14");
     TEST_ASSERT_EQ(thr->sched_base_prio, 15u, "base priority preserved across boost");
-    TEST_ASSERT_EQ(rq_verify_invariants(sched_rq_dispatch_target()), 0,
-                   "rq invariants valid after PI re-bucket");
+    TEST_ASSERT_EQ(sched_set_thread_priority(cur->pid, (uint32_t)tid, 25u), 0,
+                   "lower base priority to 25 while PI donation at 14 is active");
+    TEST_ASSERT_EQ(thr->sched_base_prio, 25u, "base updated to 25");
+    TEST_ASSERT_EQ(thr->sched_prio, 14u, "active PI donation at 14 preserved across base change");
 
     thread_restore_priority(cur->pid, (uint32_t)tid);
-    TEST_ASSERT_EQ(thr->sched_prio, 15u, "restore reverts sched_prio to base 15");
-    TEST_ASSERT_EQ(rq_verify_invariants(sched_rq_dispatch_target()), 0,
-                   "rq invariants valid after PI restore");
+    TEST_ASSERT_EQ(thr->sched_prio, 25u, "restore reverts sched_prio to new base 25");
+    TEST_ASSERT_EQ(sched_set_thread_priority(cur->pid, (uint32_t)tid, 5u), 0,
+                   "restore worker to kernel priority 5");
 
-    /* NT suspend removes from run queue; resume re-enqueues; terminate retires. */
+    /* Real event-waiter nested suspension:
+     * 1) Resume-before-event: suspend blocked waiter (0->1), resume (1->0):
+     *    must stay THREAD_BLOCKED and NOT enqueued while event is unsignalled. */
     st = ssdt_dispatch(SSDT_NtSuspendThread, (uint64_t)(uint32_t)tid,
                        (uint64_t)(uintptr_t)&prev_cnt, 0, 0, 0, 0);
-    TEST_ASSERT_EQ(st, STATUS_SUCCESS, "NtSuspendThread succeeds");
-    TEST_ASSERT_EQ(thr->rq_queued, 0u, "suspended thread unlinked from run queue");
-    TEST_ASSERT_EQ(rq_verify_invariants(sched_rq_dispatch_target()), 0,
-                   "rq invariants valid after NtSuspendThread");
-
-    /* Event-before-resume suspension invariant: waking a suspended thread must
-     * NOT ready or enqueue it until final NtResumeThread drops count to 0. */
-    thr->suspended_while_blocked = 1;
-    task_wake_thread(cur, (uint32_t)tid);
+    TEST_ASSERT_EQ(st, STATUS_SUCCESS, "suspend blocked event waiter");
+    TEST_ASSERT_EQ(thr->suspended_while_blocked, 1u, "recorded suspended_while_blocked");
+    st = ssdt_dispatch(SSDT_NtResumeThread, (uint64_t)(uint32_t)tid,
+                       (uint64_t)(uintptr_t)&prev_cnt, 0, 0, 0, 0);
+    TEST_ASSERT_EQ(st, STATUS_SUCCESS, "resume before event");
     TEST_ASSERT_EQ(thr->state, (uint32_t)THREAD_BLOCKED,
-                   "task_wake_thread leaves suspended thread BLOCKED");
+                   "resume-before-event keeps waiter BLOCKED");
     TEST_ASSERT_EQ(thr->rq_queued, 0u,
-                   "task_wake_thread does not enqueue suspended thread");
-    TEST_ASSERT_EQ(thr->suspended_while_blocked, 0u,
-                   "task_wake_thread clears suspended_while_blocked for final resume");
+                   "resume-before-event does not enqueue waiter");
+
+    /* 2) Event-before-resume with nested count 2: suspend twice, signal event,
+     *    first resume keeps BLOCKED, final resume readies and enqueues! */
+    st = ssdt_dispatch(SSDT_NtSuspendThread, (uint64_t)(uint32_t)tid,
+                       (uint64_t)(uintptr_t)&prev_cnt, 0, 0, 0, 0);
+    TEST_ASSERT_EQ(st, STATUS_SUCCESS, "nested suspend 1");
+    st = ssdt_dispatch(SSDT_NtSuspendThread, (uint64_t)(uint32_t)tid,
+                       (uint64_t)(uintptr_t)&prev_cnt, 0, 0, 0, 0);
+    TEST_ASSERT_EQ(st, STATUS_SUCCESS, "nested suspend 2");
+
+    event_set(&wake_ev);
+    TEST_ASSERT_EQ(thr->state, (uint32_t)THREAD_BLOCKED,
+                   "event_set leaves nested-suspended waiter BLOCKED");
+    TEST_ASSERT_EQ(thr->rq_queued, 0u,
+                   "event_set does not enqueue nested-suspended waiter");
 
     st = ssdt_dispatch(SSDT_NtResumeThread, (uint64_t)(uint32_t)tid,
                        (uint64_t)(uintptr_t)&prev_cnt, 0, 0, 0, 0);
-    TEST_ASSERT_EQ(st, STATUS_SUCCESS, "NtResumeThread succeeds");
-    TEST_ASSERT_EQ(thr->state, (uint32_t)THREAD_READY, "resumed thread is THREAD_READY");
-    TEST_ASSERT_EQ(thr->rq_queued, 1u, "resumed thread is enqueued on run queue");
-    TEST_ASSERT_EQ(thr->rq_prio, 15u, "resumed thread queued in bucket 15");
-    TEST_ASSERT_EQ(rq_verify_invariants(sched_rq_dispatch_target()), 0,
-                   "rq invariants valid after NtResumeThread");
+    TEST_ASSERT_EQ(st, STATUS_SUCCESS, "nested resume 1 (count 2->1)");
+    TEST_ASSERT_EQ(thr->state, (uint32_t)THREAD_BLOCKED,
+                   "still BLOCKED at suspend_count 1");
+    TEST_ASSERT_EQ(thr->rq_queued, 0u, "still off rq at suspend_count 1");
 
-    st = ssdt_dispatch(SSDT_NtTerminateThread, (uint64_t)(uint32_t)tid, 0, 0, 0, 0, 0);
-    TEST_ASSERT_EQ(st, STATUS_SUCCESS, "NtTerminateThread succeeds");
-    TEST_ASSERT_EQ(thr->state, (uint32_t)THREAD_DEAD, "terminated thread is THREAD_DEAD");
-    TEST_ASSERT_EQ(thr->rq_queued, 0u, "terminated thread unlinked from run queue");
+    st = ssdt_dispatch(SSDT_NtResumeThread, (uint64_t)(uint32_t)tid,
+                       (uint64_t)(uintptr_t)&prev_cnt, 0, 0, 0, 0);
+    TEST_ASSERT_EQ(st, STATUS_SUCCESS, "nested resume 2 (count 1->0)");
+    TEST_ASSERT_EQ(thr->state, (uint32_t)THREAD_READY, "final resume readies waiter");
+    TEST_ASSERT_EQ(thr->rq_queued, 1u, "final resume enqueues waiter");
+    TEST_ASSERT_EQ(thr->rq_prio, 5u, "waiter queued in bucket 5");
     TEST_ASSERT_EQ(rq_verify_invariants(sched_rq_dispatch_target()), 0,
-                   "rq invariants valid after NtTerminateThread");
+                   "rq invariants valid after final resume");
 
-    event_set(&wake_ev);
+    /* Let worker finish and verify it actually ran after final resume. */
     thread_join((uint32_t)tid);
+    TEST_ASSERT_EQ(__atomic_load_n(&wctx.finished, __ATOMIC_ACQUIRE), 1,
+                   "worker executed to completion after final resume");
+
+    /* Dead/free slot priority mutation must fail closed. */
+    TEST_ASSERT_EQ(sched_set_thread_priority(cur->pid, (uint32_t)tid, 10u), -1,
+                   "sched_set_thread_priority rejects reaped/free slot");
+    TEST_ASSERT_EQ(rq_verify_invariants(sched_rq_dispatch_target()), 0,
+                   "rq invariants valid after lifecycle test completion");
 }
 
 void test_register_sched(void)

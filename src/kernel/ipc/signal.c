@@ -42,10 +42,12 @@ int signal_send(uint32_t pid, int sig)
      * drain). ACQ_REL so the wake below is ordered after the bit is visible. */
     __atomic_fetch_or(&t->signals.pending, (1U << (uint32_t)sig), __ATOMIC_ACQ_REL);
 
-    /* If the task is blocked, wake it so it can process the signal. Ordered after
-     * the pending publish so a target that observes TASK_READY also observes the
-     * bit (no wake-without-signal window on SMP). */
-    if (t->state == TASK_BLOCKED || t->state == TASK_WAITING) {
+    /* If the task is blocked, wake it so it can process the signal. Do not
+     * wake a TASK_WAITING parent on SIGCHLD from an unrelated child while its
+     * awaited wait_pid is still alive; task_wake_waiting_parent handles the
+     * matching child exit. */
+    if (t->state == TASK_BLOCKED ||
+        (t->state == TASK_WAITING && sig != SIGCHLD)) {
         t->state = TASK_READY;
         sched_task_wake_ready(t);
     }

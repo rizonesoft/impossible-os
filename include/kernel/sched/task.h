@@ -352,6 +352,7 @@ struct thread {
     uint32_t    base_priority;  /* NT compatibility base priority (0..31) */
     uint8_t     sched_prio;     /* scheduler effective priority (0 = highest, 39 = idle) */
     uint8_t     sched_base_prio;/* scheduler base priority before any PI boost */
+    uint8_t     sched_pi_prio;  /* active PI donation (0..39), or SCHED_PRIO_LEVELS if none */
     uint8_t     rq_queued;      /* 1 if currently linked in a run_queue_t */
     uint8_t     rq_prio;        /* priority level currently linked in (when rq_queued) */
     uint32_t    rq_cpu;         /* CPU run queue index (when rq_queued) */

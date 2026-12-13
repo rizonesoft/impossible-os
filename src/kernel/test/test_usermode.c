@@ -699,11 +699,26 @@ static uint64_t u_wait_ticks_per_ms_live(void)
     return hz / 1000ULL;
 }
 
+/* Yield at SCHED_PRIO_USER while supervising a ring-3 test binary so a
+ * healthy level-20 binary gets CPU turns in FIFO round-robin AND a spinning
+ * binary is still preempted on tick so the launcher's deadline fires. */
+static void u_wait_yield_fair(void)
+{
+    struct thread *me = thread_current();
+    uint8_t saved_sp = me ? me->sched_base_prio : (uint8_t)SCHED_PRIO_KERNEL;
+
+    if (me && saved_sp < (uint8_t)SCHED_PRIO_USER)
+        sched_set_thread_priority(me->parent_task, me->id, SCHED_PRIO_USER);
+    yield();
+    if (me && saved_sp < (uint8_t)SCHED_PRIO_USER)
+        sched_set_thread_priority(me->parent_task, me->id, saved_sp);
+}
+
 static const struct utest_wait_ops u_wait_ops_live = {
     .now_ms       = u_uptime_ms,
     .now_ticks    = mono_tsc_raw,
     .ticks_per_ms = u_wait_ticks_per_ms_live,
-    .wait         = yield,
+    .wait         = u_wait_yield_fair,
 };
 
 /* Ticks the watchdog will let pass before it ends the wait.

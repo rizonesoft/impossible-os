@@ -163,11 +163,10 @@ static NTSTATUS NtCreateProcess_handler(uint64_t a1, uint64_t a2, uint64_t a3,
         h = ObpAllocateHandle(&task_current()->handle_table,
                               child, GENERIC_ALL, 0);
         if (h == INVALID_HANDLE_VALUE) {
-            /* Free the un-attached clone: attaching earlier would leak the
-             * filter + inflate g_syscall_filter_count when this last fallible
-             * step fails (e.g. caller handle-table exhausted). The child task
-             * itself still leaks here -- a pre-existing gap for the handle-
-             * inheritance rollback follow-up, not introduced by the filter. */
+            /* Retire and clean up the unpublished entryless child so handle
+             * exhaustion never leaks a suspended task slot or guarded stack. */
+            task_terminate_remote(child, (int32_t)STATUS_NO_MEMORY);
+            task_cleanup((uint32_t)pid);
             if (inherited_filter)
                 kfree(inherited_filter);
             return STATUS_NO_MEMORY;
@@ -480,13 +479,14 @@ static NTSTATUS NtSuspendThread_handler(uint64_t a1, uint64_t a2)
         spin_unlock_irqrestore(&thr->apc_lock, flags);
         if (need_remove)
             sched_remove_if_not_runnable(thr);
+        if (other)
+            thread_change_end();
+        if (prev_count)
+            *prev_count = was;
+        if (!other && need_remove)
+            yield();
+        return was < 127 ? STATUS_SUCCESS : STATUS_SUSPEND_COUNT_EXCEEDED;
     }
-    if (other)
-        thread_change_end();
-
-    if (prev_count)
-        *prev_count = was;
-    return was < 127 ? STATUS_SUCCESS : STATUS_SUSPEND_COUNT_EXCEEDED;
 }
 
 /* ---- NtResumeThread (0x003A) --------------------------------------------
@@ -575,6 +575,9 @@ static NTSTATUS NtQueryInformationThread_handler(uint64_t a1, uint64_t a2, uint6
         uint32_t *prio = (uint32_t *)buffer;
         if (length < sizeof(uint32_t))
             return STATUS_BUFFER_TOO_SMALL;
+        if (thr->state == THREAD_DEAD || thr->state == THREAD_FREE ||
+            (owner && owner->state == TASK_DEAD))
+            return STATUS_INVALID_PARAMETER;
         *prio = (uint32_t)thr->sched_prio;
         return nt_put_u32(ret_length, sizeof(uint32_t));
     }
@@ -609,6 +612,11 @@ static NTSTATUS NtSetInformationThread_handler(uint64_t a1, uint64_t a2, uint64_
         prio = *(uint32_t *)buffer;
         if (prio > THREAD_PRIO_REALTIME)
             return STATUS_INVALID_PARAMETER;
+        if (ssdt_previous_mode() != 0 && prio > THREAD_PRIO_NORMAL)
+            return STATUS_ACCESS_DENIED;
+        if (thr->state == THREAD_DEAD || thr->state == THREAD_FREE ||
+            (owner && owner->state == TASK_DEAD))
+            return STATUS_INVALID_PARAMETER;
         if (owner)
             thread_set_priority(owner->pid, thr->id, prio);
         return STATUS_SUCCESS;
@@ -620,6 +628,11 @@ static NTSTATUS NtSetInformationThread_handler(uint64_t a1, uint64_t a2, uint64_
         prio = *(uint32_t *)buffer;
         if (prio >= SCHED_PRIO_LEVELS)
             return STATUS_INVALID_PARAMETER;
+        /* Unprivileged ring-3 callers may not elevate above SCHED_PRIO_USER
+         * (20), preventing a polling user thread from starving the compositor
+         * or kernel service threads. */
+        if (ssdt_previous_mode() != 0 && prio < SCHED_PRIO_USER)
+            return STATUS_ACCESS_DENIED;
         if (!owner)
             return STATUS_INVALID_PARAMETER;
         return (sched_set_thread_priority(owner->pid, thr->id, prio) == 0)
