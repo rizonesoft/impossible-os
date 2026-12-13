@@ -828,6 +828,11 @@ def has_records() -> bool:
         return False
 
 
+def encode_record(rec: dict) -> bytes:
+    """Canonical worker/orchestrator record JSON bytes shared by record sizing and beat()."""
+    return json.dumps(rec).encode("utf-8")
+
+
 def beat(name: str, pid: int, task: str, *,
          leased_paths: list[str] | None = None,
          section: str | None = None,
@@ -880,7 +885,7 @@ def beat(name: str, pid: int, task: str, *,
             rec["role"] = role
         if not _valid_record_optional_fields(rec):
             raise LaneError("lane record optional fields are invalid")
-        record = json.dumps(rec).encode()
+        record = encode_record(rec)
         if len(record) > RECORD_MAX:
             raise LaneError(f"the task is too long for a record ({len(record)} bytes; at most {RECORD_MAX})")
         tmp = d / f".{name}.json.{os.getpid()}.tmp"

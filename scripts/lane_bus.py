@@ -815,8 +815,8 @@ def _assert_worker_record_ready(
         }
         if not lanes._valid_record_optional_fields(cand):
             raise BusError(f"lease metadata for {lane} violates record field limits")
-        encoded = (json.dumps(cand, indent=2, sort_keys=True) + "\n").encode("utf-8")
-        if len(encoded) > lanes.RECORD_MAX - 128:
+        encoded = lanes.encode_record(cand)
+        if len(encoded) > lanes.RECORD_MAX:
             raise BusError(f"lease payload for {lane} exceeds {lanes.RECORD_MAX} byte record limit")
 
 
@@ -1061,7 +1061,7 @@ def _load_candidates_json_hints(candidates_json: Path) -> tuple[list[dict], str]
                     raise BusError(f"--candidates-json[{idx}].paths contains an oversized or over-deep path")
                 bounded.append(p)
             paths = _collapse_paths(bounded)
-            if len(json.dumps(paths).encode("utf-8")) > lanes.RECORD_MAX - 128:
+            if len(lanes.encode_record({"leased_paths": paths})) > lanes.RECORD_MAX:
                 raise BusError(f"--candidates-json[{idx}].paths exceeds {lanes.RECORD_MAX} byte worker record budget")
         hints.append({"todo_file": tf, "section": sec, "paths": paths})
     return hints, digest
@@ -2767,6 +2767,15 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                 if _lists_overlap(c_paths, other_paths):
                     skipped.append({"claim": key, "reason": "overlaps active reservation"})
                     continue
+                if not is_main:
+                    try:
+                        _assert_worker_record_ready(
+                            cur_map, args.lane,
+                            leased_paths=c_paths, section=key, todo_file=tf, status="working",
+                        )
+                    except BusError as exc:
+                        skipped.append({"claim": key, "reason": str(exc)})
+                        continue
                 chosen = cand
                 chosen_paths = c_paths
                 break
