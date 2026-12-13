@@ -15,7 +15,7 @@ The rows lanes 1 to 3 need before they are tested properly: the runner hands int
 | [x]  | `D00 T11 §46` | A worker builds a row that touches an orchestrator-only file; main lands that file          | none  |    28 |
 | [/]  | `D00 T11 §51` | Manual lanes 17 (Claude), 18 (Codex), and 19 (Gemini) for hands-on operator work            | none  |    24 |
 | [x]  | `D00 T11 §21` | The runner hands integration to the integrator                                              | none  |    66 |
-| [ ]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes                        | none  |     3 |
+| [x]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes                        | none  |    16 |
 | [ ]  | `D00 T11 §22` | Receipt binding and worker handoff: transcript, lock and manifest fixes                     | none  |    13 |
 | [ ]  | `D00 T11 §23` | Integration check scope: path equivalence, stalled checks and guest locks                   | none  |    22 |
 | [ ]  | `D00 T11 §31` | Shadow report: bounded line alignment                                                       | none  |     2 |
@@ -31,4 +31,4 @@ The rows lanes 1 to 3 need before they are tested properly: the runner hands int
 | [ ]  | `D00 T11 §55` | A waiting worker blocks on the bus instead of polling with model turns                      | none  |     4 |
 | [ ]  | `D00 T11 §56` | Plan tracks are hand-written: no merge, rollback or patch identity treats them as generated | none  |     5 |
 
-<!-- track: end sha256=9f72e2f04d44008696ec7f285b2d45426f23a74823ad759e4dda9d05cf8e4ac2 -->
+<!-- track: end sha256=15e7337593fff3c1b81929f19e5832cdae9e043b98e05852ea755e3a43a5895c -->

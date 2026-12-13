@@ -44,7 +44,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  22   |   §22   | Receipt binding and worker handoff: transcript, lock and manifest fixes                                                                    | §18                                       |  [ ]   |
 | ⭐  |  23   |   §23   | Integration check scope: path equivalence, stalled checks and guest locks                                                                  | §19                                       |  [ ]   |
 | ⭐  |  24   |   §24   | The scripted integrator lands live batches                                                                                                 | §28                                       |  [x]   |
-| ⭐  |  25   |   §25   | The integrator names a red batch's culprit and starts with the lanes                                                                       | §24, TODO-12 §8                           |  [ ]   |
+| ⭐  |  25   |   §25   | The integrator names a red batch's culprit and starts with the lanes                                                                       | §24, TODO-12 §8                           |  [x]   |
 | ⭐  |  26   |   §26   | Shadow cycle: Git config isolation and rollback reporting                                                                                  | §20                                       |  [x]   |
 | ⭐  |  27   |   §27   | The lane bus serves an integrator checkout                                                                                                 | §20                                       |  [x]   |
 | ⭐  |  28   |   §28   | The integrator builds stamped live candidates                                                                                              | §27                                       |  [x]   |
@@ -76,6 +76,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  54   |   §54   | Review follow-up: The runner hands integration to the integrator -- 4 left when its review chain stopped                                   | §21                                       |  [ ]   |
 | ⭐  |  55   |   §55   | A waiting worker blocks on the bus instead of polling with model turns                                                                     | §21                                       |  [ ]   |
 | ⭐  |  56   |   §56   | Plan tracks are hand-written: no merge, rollback or patch identity treats them as generated                                                | §21                                       |  [ ]   |
+| ⭐  |  57   |   §57   | Activate the integrator culprit judge replay (`anthropic/claude-opus-5-5` with the `integrator` key)                                       | §25                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -1219,6 +1220,24 @@ Section 19 (Integration checks follow the paths a batch touches) reached its rev
 - [x] [record] Section 25 still lists delivered work as outstanding
   - P3, completion pass at `b111a096d`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:1180-1204`
   - Fixed: reconciled all section 25 checkboxes against delivered commits and documented the operator-side replay activation explicitly without claiming live activation.
+
+- [x] [plan-delivery] A restart before generation capture defeats the stale-finisher guard
+  - P2, completion pass at `e540f10ca`, `scripts/lanes.py:4404-4427`
+  - Fixed in `eeff1a753`: `_finish_pending` reads one `_stop_journal()` snapshot at entry so `gen` and `ig_seen` are captured before `_bus_owner`, never issuing an unversioned forced shutdown (`test_stale_main_finisher_single_snapshot_survives_restart_during_bus_owner`).
+- [x] [plan-delivery] The shipped culprit judge cannot select a suspect
+  - P2, completion pass at `e540f10ca`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:1180-1182`
+  - Filed as follow-up [section 57](#57-activate-the-integrator-culprit-judge-replay-anthropicclaude-opus-5-5-with-the-integrator-key) (requires an authorized host with the `integrator` key to run `replay.py culprit --record --provider anthropic/claude-opus-5-5`; report-only until genuine passing evidence is recorded).
+- [x] [record] The checkpoint claims end-to-end coverage that the tests bypass
+  - P3, completion pass at `e540f10ca`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:1214-1216`
+  - Fixed in `eeff1a753`: added `test_real_serve_dispatches_real_step_and_publishes_shadow_mode` running real `integrate.py serve --once` -> real `integrate.py step` against an isolated git repo fixture.
+
+> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_integrate_culprit_and_lifecycle.py scripts/overnight/tests/test_lane_stop_recovery.py` (28 + 69 = 97 passed)
+> **Verified:** 2026-12-13 | commit `eeff1a753` | all items checked (operator replay activation filed in §57) | `test_integrate_culprit_and_lifecycle.py` (28 passed), `test_lane_stop_recovery.py` (69 passed), `build-and-validate.sh` (10/10 PASS)
+> **Quality reviewed:** 2026-12-13 | Astra four-pass review chain (plan, rounds 1-5, performance, completion; remaining restart race and real serve->step test fixed in `eeff1a753`; operator-side live replay activation filed in section 57)
+> **Notes:** `integrate.py serve` spawns short-lived `integrate.py step` children so `live.json` leases expire naturally during journal-only polling; `lanes.py` serializes integrator start/stop under `_integrator_ctrl_lock` with atomic `integrator_gen` in the stop journal and `serve.stopping` retirement checks; `culprit` stays report-only until section 57 records genuine passing evidence on an authorized host.
+
+---
+
 ## 26. Shadow cycle: Git config isolation and rollback reporting
 
 > **Spawned-by:** section 20 (review)
@@ -2966,6 +2985,16 @@ The worker brief says to "wait cleanly and re-poll later" (`docs/infrastructure/
 - [ ] Commit: `"lanes: plan tracks are hand-written; merges, rollbacks and patch identity keep their rows"`
 
 **Test checkpoint:** `test_lane_bus_integrator.py`, `test_integrate.py` and the todo-plan tests pass through `bosun run --`; the lost-row scan over the focus plan's history finds no open section dropped by a commit that does not name it.
+
+---
+
+## 57. Activate the integrator culprit judge replay (`anthropic/claude-opus-5-5` with the `integrator` key)
+
+> **Spawned-by:** section 25 (review)
+> **User impact:** The integrator's `culprit` judge stays in report-only mode (falling back to binary-search halving on red batches) until an authorized host with the `integrator` key records genuine passing replay evidence.
+
+- [ ] Record passing `culprit` replay evidence on an authorized host with the `integrator` key and enable live culprit selection in `.conclave/mechanics.json`
+  - Run `python3 scripts/overnight/replay/mechanics/replay.py culprit --record --provider anthropic/claude-opus-5-5`, verify `mechanics.may_act('culprit')` returns `True`, and commit `scripts/overnight/replay/mechanics/culprit@anthropic-claude-opus-5-5.json` with `.conclave/mechanics.json`.
 
 ---
 
