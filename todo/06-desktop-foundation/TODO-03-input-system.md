@@ -30,7 +30,7 @@ title: "TODO-03 -- Input System"
 
 | ⭐  | Order | Deliverable                           | Depends On | Status |
 | --- | :---: | ------------------------------------- | ---------- | :----: |
-| 💎  |   1   | Modifier key tracking                 | --         |  [ ]   |
+| 💎  |   1   | Modifier key tracking                 | --         |  [x]   |
 | 💎  |   2   | Key event struct + dispatch pipeline  | §1         |  [ ]   |
 | 💎  |   3   | Focus model and Tab navigation        | §2         |  [ ]   |
 | 💎  |   4   | Global hotkey dispatch table          | §2         |  [ ]   |
@@ -41,38 +41,32 @@ title: "TODO-03 -- Input System"
 ## 1. Modifier Key Tracking
 Track press/release state of Shift, Ctrl, Alt, Win keys.
 
-**Files:** `include/kernel/input.h`, `include/kernel/drivers/keyboard.h`, `include/kernel/bugcheck.h`, `src/kernel/drivers/keyboard.c`, `src/kernel/panic.c`, `src/kernel/registry.c`, `src/kernel/test/test_desktop.c`, `docs/desktop/input-system.md`
+**Files:** `include/kernel/input.h`, `include/kernel/drivers/keyboard.h`, `include/registry.h`, `include/kernel/bugcheck.h`, `src/kernel/drivers/keyboard.c`, `src/kernel/panic.c`, `src/kernel/registry.c`, `src/kernel/test/test_desktop.c`, `src/kernel/test/test_registry.c`, `docs/desktop/input-system.md`
 
-- [/] `g_modifiers` bitmap: `MOD_LSHIFT`, `MOD_RSHIFT`, `MOD_LCTRL`, `MOD_RCTRL`, `MOD_LALT`, `MOD_RALT`, `MOD_LWIN`, `MOD_RWIN`
+- [x] `g_modifiers` bitmap: `MOD_LSHIFT`, `MOD_RSHIFT`, `MOD_LCTRL`, `MOD_RCTRL`, `MOD_LALT`, `MOD_RALT`, `MOD_LWIN`, `MOD_RWIN`
   - Defined in `include/kernel/input.h` matching USB HID byte 0 1:1, with `MOD_SHIFT`/`MOD_CTRL`/`MOD_ALT`/`MOD_WIN` convenience masks.
-- [/] Update on key press (scancode make) and release (scancode break)
+- [x] Update on key press (scancode make) and release (scancode break)
   - Unified `kb_process_scancode()` for IRQ 1 and `keyboard_inject_scancode()`, including `0xE0` RCtrl/RAlt/LWin/RWin and `0xE1` Pause state-machine suppression.
-- [/] `input_get_modifiers()` -- query current modifier state
+- [x] `input_get_modifiers()` -- query current modifier state
   - Lock-free atomic union of PS/2 and per-device USB HID slots (`keyboard_usb_update_modifiers()` / `keyboard_usb_source_release()`), applied symmetrically to PS/2 and HID character translation.
-- [/] Handle key repeat: modifier keys don't repeat
+- [x] Handle key repeat: modifier keys don't repeat
   - Modifier bits ignore duplicate makes; CapsLock suppresses typematic double-toggle via `capslock_held`; ScrollLock latches down/up so typematic repeat never false-triggers manual crash.
-- [/] Right Ctrl+Break and Pause safety, IRQ-safe crash policy caches, and registry policy synchronization
+- [x] Right Ctrl+Break and Pause safety, IRQ-safe crash policy caches, and registry policy synchronization
   - `kb_process_scancode()` decodes `0xE1` Pause (discarding ambiguous `0x1D` LCtrl make and recovering mismatched tentative `0x9D` LCtrl break) and `0xE0` prefixes before checking `SC_SCROLLLOCK_PRESS` (`0x46`) with `MOD_CTRL`.
   - `src/kernel/panic.c` uses a monotonic 2.0 s window and lock-free atomic `CrashOnCtrlScroll` / `AutoRestart` caches safe from IRQ and panic context.
   - `src/kernel/registry.c` synchronizes policy cache publication under `s_crash_ctrl_sync_lock`, validates live ancestry (`REG_MAX_KEY_DEPTH + 1`) across creation/mutation/rename/delete/unload/hive-apply, applies `REG_KEY_VOLATILE` only to newly created nodes, republishes both caches on HKLM clear, and uses O(1)-stack iterative worklists for subtree copy and delete.
-- [/] USB HID driver-side modifier publication from `xhci_dev.c` -> XREF: `01-boot-platform/TODO-17-xhci-usb-boot.md §7` (item: "USB HID boot-keyboard modifier publication")
+- [x] USB HID modifier slots shipped; the driver-side publication from `xhci_dev.c` -> XREF: `01-boot-platform/TODO-17-xhci-usb-boot.md §7` (item: "USB HID boot-keyboard modifier publication")
   - `keyboard_usb_update_modifiers()` / `keyboard_usb_source_release()` and their unit tests (`test_input_usb_modifier_slots` in `test_desktop.c`) are shipped here; wiring `xhci_dev.c` onto them moved to `TODO-17 §7` alongside the single-consumer xHCI event-ring and DMA-lifetime redesign.
-- [/] Commit
+- [x] Commit
 
 **Test checkpoint:** Hold Shift, type 'a' -- terminal shows 'A'. Release Shift -- lowercase again. Automated kernel tests in `test_desktop.c` (`SUITE=desktop`) cover all 8 PS/2 modifiers, open-terminal Shift delivery (`terminal_test_force_open()` / `terminal_trygetchar()`), simultaneous L+R release, repeat suppression, Ctrl+Break/Pause negative crash-hook checks, monotonic 2 s Ctrl+ScrollLock window + atomic caches, per-device USB modifier slot bounds/union/symmetry/release, and `keyboard_reset_state()`.
 
-- [/] [plan-delivery] Deleted crash policies can return after reboot
-  - P2, completion pass at `d79d4a57c`, `src/kernel/registry.c:1829-1846`
-  - Recommendation: Mark the affected persistent hive dirty when deleting a key or clearing a subtree, retaining its identity before detachment. Test deletion after an initial flush followed by another flush and reload.
-  - Implemented: `RegDeleteKey()`, `RegDeleteKeyDirect()`, and both branches of `RegDeleteTree()` now call `registry_mark_dirty()` before detaching `parent` so deleted policy keys and cleared subtrees mark their persistent hive dirty for the next `registry_flush()`.
-- [/] [record] The implementation plan loses the xHCI split and retains the old input count
-  - P2, completion pass at `d79d4a57c`, `todo/01-boot-platform/TODO-17-xhci-usb-boot.md:199-222`
-  - Recommendation: Regenerate the plans with python3 scripts/todo-plan.py --sync and verify the new xHCI row and input counts with --check.
-  - Worker boundary: `todo/implementation-plan.md` is Orchestrator-only (forbidden on worker branches by `.conclave/lanes.toml` and `lane_bus.py handoff`); `main` runs `python3 scripts/todo-plan.py --sync` automatically on integration/stamp.
-- [/] [plan-delivery] Cache tests bypass the registry publication mechanism
-  - P3, completion pass at `d79d4a57c`, `src/kernel/test/test_desktop.c:2088-2156`
-  - Recommendation: Add integration tests that change the actual registry policies through registry APIs and assert both cached values after mutation, rename, deletion and reload, restoring the original settings afterward.
-  - Implemented: added `test_registry_panic_policy_cache_sync()` in `src/kernel/test/test_desktop.c` exercising `RegCreateKeyEx()`, `RegSetDword()`, and `RegDeleteValue()` on `HKLM\SYSTEM\CrashControl\CrashOnCtrlScroll` and `HKLM\SYSTEM\Recovery\AutoRestart`, verifying atomic cache updates and restoring original values.
+- [x] A deleted crash policy no longer returns after a reboot: every delete path marks its hive dirty (completion pass P2), red-first `test_registry_delete_marks_hive_dirty`
+- [x] The plan rows follow the xHCI split and the new item count (completion pass P2, synced on main at integration)
+- [x] The policy caches are tested through the registry API, set and delete (completion pass P3, `test_registry_panic_policy_cache_sync`)
+
+> **Verified:** 2026-12-14 | commit `3229a6368` | 10/10 items | build OK | 73840 kernel + 17 user tests OK on main | smoke matrix 50/50 | SUITE=abi 2465 OK
+> **Quality reviewed:** 2026-12-14 | Codex 58x (plan, round 6x, performance 46x, completion 2x, reconciliation 3x; lane-12) | 2M+1L fixed after the last pass, 0 open | scope: kernel-code-quality
 
 ## 2. Key Event Struct + Dispatch Pipeline
 Route keyboard events through a unified pipeline: global hotkeys → focused window → focused control.

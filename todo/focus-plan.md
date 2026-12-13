@@ -86,7 +86,7 @@ The first-use fixes from the testers' complaints of 2026-12-08 (todo/answers.md 
 
 | Done | Section       | Deliverable                                                            | Needs | Items |
 | :--: | ------------- | ---------------------------------------------------------------------- | ----- | ----: |
-| [ ]  | `D06 T03 §1`  | Modifier Key Tracking                                                  | none  |    10 |
+| [x]  | `D06 T03 §1`  | Modifier Key Tracking                                                  | none  |    10 |
 | [ ]  | `D06 T03 §2`  | Key Event Struct + Dispatch Pipeline                                   | none  |     5 |
 | [ ]  | `D06 T03 §3`  | Focus Model and Tab Navigation                                         | none  |     6 |
 | [ ]  | `D06 T03 §5`  | Bare-Metal Input Bugs (Focus + Mouse)                                  | none  |    11 |
@@ -226,4 +226,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                      | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                        | none  |    13 |
 
-<!-- track: end sha256=cd08b302f0b6603a22c9b0f1744cbf6199fdbc9fa29fd82e0a5a0d3a6d34c5e3 -->
+<!-- track: end sha256=c335fe47f8adcf15046dd720f2150f70379093f6f2d8dbc042594a6d8a8d34be -->
