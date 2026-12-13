@@ -245,6 +245,24 @@ def park_alerts(name: str, screen: str) -> list[str]:
     return [f"ALERT parked? {name} waits for a decision: {hits[-1][:110]}"] if hits else []
 
 
+# A Codex writer whose turn has ended sits at its composer with no "Working"/"Waiting" line: it does nothing until
+# someone types. Codex lanes never stop between sections, so that is always a fault (2026-12-13: lane 5 stamped a
+# section at 10:01 and sat idle until the operator saw it; the recorder only looked for decision phrasing).
+_CODEX_BUSY = re.compile(r"(Working|Waiting for background terminal|Compacting context|Running) \(|esc to interrupt")
+_CODEX_DONE = re.compile(r"Worked for [^•]*•\s*(\d{1,2}:\d{2})")
+
+
+def idle_alerts(name: str, screen: str) -> list[str]:
+    """ALERT when a Codex writer's screen shows its composer and no turn in progress: its turn ended and it waits."""
+    lines = [ln.strip() for ln in screen.splitlines() if ln.strip()]
+    if not any("Ask Codex to do anything" in ln for ln in lines[-8:]):
+        return []                                   # not a Codex composer at rest (another engine, or a dialog)
+    if any(_CODEX_BUSY.search(ln) for ln in lines[-12:]):
+        return []
+    since = next((m.group(1) for ln in reversed(lines) if (m := _CODEX_DONE.search(ln))), "")
+    return [f"ALERT idle? {name}: Codex turn ended{' at ' + since if since else ''} and nothing is running"]
+
+
 _NO_PANE = re.compile(r"session (\S+) recorded no writer pane")
 
 
@@ -364,7 +382,7 @@ def main() -> int:
     for a in stash_alerts(git("stash", "list", "--format=%ct%x09%gs"), now):
         print(a)
     for name, screen in pane_screens(ROOT).items():
-        for a in park_alerts(name, screen):
+        for a in park_alerts(name, screen) + idle_alerts(name, screen):
             print(a)
     a = image_alert(img)
     if a:

@@ -229,3 +229,19 @@ class SpiralAlerts(unittest.TestCase):
                          ["ALERT spiral? a.md#1 has 40 review passes in 24 h"])
         self.assertEqual(record.spiral_alerts(day, {}), [])
 
+
+class IdleAlerts(unittest.TestCase):
+    COMPOSER = "› Ask Codex to do anything\n  GPT-6.3-Astra medium · ~/impossible/x · lane prompt\n"
+
+    def test_a_codex_writer_at_rest_alerts_with_its_end_time(self):
+        screen = "• The URL parser section is stamped.\n▸ Worked for 1h 25m 22s • 10:01\n" + self.COMPOSER
+        self.assertEqual(record.idle_alerts("lane-5-codex", screen),
+                         ["ALERT idle? lane-5-codex: Codex turn ended at 10:01 and nothing is running"])
+
+    def test_a_working_or_waiting_codex_writer_is_quiet(self):
+        for busy in ("• Working (5m 02s • esc to interrupt)", "• Waiting for background terminal (2h • esc to interrupt)"):
+            self.assertEqual(record.idle_alerts("x", "• doing things\n" + busy + "\n" + self.COMPOSER), [])
+
+    def test_other_engines_are_not_judged(self):
+        self.assertEqual(record.idle_alerts("main", "❯ \n  OS · Opus 5.5 · CTX 82%\n"), [])
+
