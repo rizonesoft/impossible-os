@@ -6385,6 +6385,52 @@ def test_lane_5_revalidates_snapshot_when_metadata_changes_during_prep(helper_re
                 bus.cmd_assign(args, primary)
             assert mutated["done"]
 
+    # 3. Prerequisite restore race: main temporarily removes section 4's prerequisite before load_snapshot(),
+    #    then restores the committed prerequisite just before _worker_checkout_has_section runs (after the
+    #    locked snapshot check passed). Because parity binds to snap_sig's digest, all 3 routes refuse section 4.
+    saved_app_race = app_md.read_text()
+    orig_wt_check = bus._worker_checkout_has_section
+    for route in ("claim-next", "claim-section", "assign"):
+        # Make section 1 hardware-bound (committed) so section 4 is the only candidate when temporarily unblocked.
+        app_md.write_text(saved_app_race.replace(
+            "## 1. Ready product\n\n> **Spawned-by:** root\n",
+            "## 1. Ready product\n\n> **Spawned-by:** root\n**Needs:** bare-metal\n",
+        ))
+        git(primary, "add", "todo/11-apps/TODO-02-app.md")
+        git(primary, "commit", "-qm", f"commit hw-only sec1 for {route}")
+        committed_app = app_md.read_text()
+        restored = {"done": False}
+
+        def restoring_wt_check(*a, **k):
+            if not restored["done"]:
+                restored["done"] = True
+                app_md.write_text(committed_app)
+            return orig_wt_check(*a, **k)
+
+        monkeypatch.setattr(bus, "_prepare_worker", orig_prep)
+        monkeypatch.setattr(bus, "_worker_checkout_has_section", restoring_wt_check)
+        # Temporarily unblock section 4 on main without committing.
+        app_md.write_text(committed_app.replace(f"| 4. Blocked row | [ ] | {SEC_SIGN}1 |", "| 4. Blocked row | [ ] | none |"))
+        if route == "claim-next":
+            rc = bus.cmd_claim_next(argparse.Namespace(lane="lane-5", candidates_json=None, paths=None), primary)
+            assert rc == 3 and restored["done"]
+        elif route == "claim-section":
+            args = argparse.Namespace(lane="lane-5", todo="todo/11-apps/TODO-02-app.md", section="4", paths="user/blocked.c")
+            with pytest.raises(bus.BusError, match="stale TODO state"):
+                bus.cmd_claim_section(args, primary)
+            assert restored["done"]
+        else:
+            args = argparse.Namespace(
+                lane="lane-5", todo="todo/11-apps/TODO-02-app.md", section="4",
+                paths="user/blocked.c", base_sha=None, notes="",
+            )
+            with pytest.raises(bus.BusError, match="stale TODO state"):
+                bus.cmd_assign(args, primary)
+            assert restored["done"]
+        app_md.write_text(saved_app_race)
+        git(primary, "add", "todo/11-apps/TODO-02-app.md")
+        git(primary, "commit", "-qm", f"restore sec1 after {route}")
+
 
 def test_lane_5_edge_cases_hardware_debt_fences_blocked_debt_cjson_and_unreadable_track(helper_repo):
     """Covers hardware-bound follow-ups, debt blocked by another lane's lease, --candidates-json intersection,
@@ -6608,6 +6654,27 @@ def test_lane_5_edge_cases_hardware_debt_fences_blocked_debt_cjson_and_unreadabl
         git(primary, "reset", "--hard", saved_head_4d)
         git(helper_repo["tmp"] / "impossible-os-lane-5", "reset", "--hard", saved_head_4d)
         app_md.write_text(saved_app_4d)
+
+    # 4e. Product fallback lease bypass: with debt cleared (section 2 is hardware-bound) and lane 2 holding
+    #     user/ready.c, explicit --paths or --candidates-json path hints naming an unrelated file cannot bypass
+    #     section 1's inferred lease across claim-next, claim-section, or assign.
+    bus_cmd(primary, "claim-section", "lane-2", "--todo", "todo/08-graphics-ui/TODO-03-ui.md",
+            "--section", "1", "--paths", "user/ready.c")
+    prod_json = helper_repo["tmp"] / "prod_bypass.json"
+    prod_json.write_text(json.dumps([
+        {"todo_file": "todo/11-apps/TODO-02-app.md", "section": 1, "paths": ["user/done.c"]},
+    ]))
+    try:
+        r = bus_cmd(primary, "claim-next", "lane-5", "--paths", "user/done.c", check=False)
+        assert r.returncode == 1 and "no-disjoint-candidate" in r.stdout, (r.returncode, r.stdout, r.stderr)
+        r = bus_cmd(primary, "claim-next", "lane-5", "--candidates-json", str(prod_json), check=False)
+        assert r.returncode == 1 and "no-disjoint-candidate" in r.stdout, (r.returncode, r.stdout, r.stderr)
+        for verb in ("claim-section", "assign"):
+            r = bus_cmd(primary, verb, "lane-5", "--todo", "todo/11-apps/TODO-02-app.md",
+                        "--section", "1", "--paths", "user/done.c", check=False)
+            assert r.returncode != 0 and "overlap" in (r.stdout + r.stderr), (verb, r.stdout, r.stderr)
+    finally:
+        bus_cmd(primary, "release", "lane-2")
 
     # 5. Unreadable track plan (FIFO): lane 5 fails closed across all routes instead of treating tracked rows as debt.
     fifo = primary / "todo" / "weekend-plan.md"

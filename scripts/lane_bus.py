@@ -1738,17 +1738,25 @@ def _lane5_debt_match(cand: dict, tracked: set[str] | None = None) -> bool:
     return bool(FOLLOW_UP_RE.search(_mask_section_meta(cand.get("text") or "")))
 
 
-def _todo_snapshot_sig(root: Path, candidates_json: Path | None = None) -> tuple:
-    """Fast stat signature of the primary checkout's TODO corpus (and optional candidates_json)."""
-    items: list[tuple[str, int, int]] = []
+def _todo_corpus_hashes(root: Path) -> tuple[tuple[str, str], ...]:
+    """Deterministic SHA-256 manifest of every regular *.md under ROOT/todo."""
+    items: list[tuple[str, str]] = []
     todo_dir = root / "todo"
     if todo_dir.is_dir():
         for p in sorted(todo_dir.rglob("*.md")):
-            try:
-                st = p.stat()
-                items.append((p.relative_to(root).as_posix(), st.st_mtime_ns, st.st_size))
-            except OSError:
+            if not p.is_file():
                 continue
+            try:
+                digest = hashlib.sha256(p.read_bytes()).hexdigest()
+            except OSError:
+                digest = "<unreadable>"
+            items.append((p.relative_to(root).as_posix(), digest))
+    return tuple(items)
+
+
+def _todo_snapshot_sig(root: Path, candidates_json: Path | None = None) -> tuple:
+    """Content signature of the primary checkout's TODO corpus (and optional candidates_json)."""
+    items = _todo_corpus_hashes(root)
     cjson_sig = None
     if candidates_json is not None:
         try:
@@ -1756,7 +1764,7 @@ def _todo_snapshot_sig(root: Path, candidates_json: Path | None = None) -> tuple
             cjson_sig = (str(candidates_json), st.st_mtime_ns, st.st_size)
         except OSError:
             cjson_sig = (str(candidates_json), -1, -1)
-    return (str(root), tuple(items), cjson_sig)
+    return (str(root), items, cjson_sig)
 
 
 def _pile_match(rule: str, cand: dict) -> bool:
@@ -1831,12 +1839,11 @@ def _lane5_codex_suited(root: Path, lane_map: dict, cand: dict, live: set[str],
     return None
 
 
-def _merge_lane5_debt_paths(root: Path, lane_map: dict, cand: dict, tracked: set[str] | None,
-                            base_paths: list[str]) -> tuple[list[str], str | None]:
-    """For a lane 5 debt row, merge its authoritative inferred lease with BASE_PATHS so explicit --paths
-    cannot bypass Claude routing or another lane's reservation across claim-next, claim-section, and assign."""
-    if not _lane5_debt_match(cand, tracked):
-        return base_paths, None
+def _merge_lane5_inferred_paths(root: Path, lane_map: dict, cand: dict,
+                                base_paths: list[str]) -> tuple[list[str], str | None]:
+    """For any lane 5 candidate (debt or product fallback), merge its authoritative inferred lease with BASE_PATHS
+    so explicit --paths or --candidates-json path hints cannot bypass Claude routing or another lane's reservation
+    across claim-next, claim-section, and assign."""
     tf, sec = cand["todo_file"], int(cand["section"])
     try:
         text = _section_text(root, tf, sec)
@@ -1851,31 +1858,23 @@ def _merge_lane5_debt_paths(root: Path, lane_map: dict, cand: dict, tracked: set
         return [], str(exc)
 
 
-def _worker_checkout_has_section(root: Path, prep: _WorkerPrep | None, todo_file: str, sec: int) -> str | None:
-    """Verify PREP's worker worktree holds TODO_FILE SEC and matches ROOT's TODO corpus byte-for-byte
-    before publishing a lane 5 claim so uncommitted edits to dependencies, fenced paths, or metadata
-    on main cannot publish a stale or unready claim."""
+def _worker_checkout_has_section(root: Path, prep: _WorkerPrep | None, todo_file: str, sec: int,
+                                 snap_sig: tuple) -> str | None:
+    """Verify PREP's worker worktree holds TODO_FILE SEC and matches the exact TODO corpus digest in SNAP_SIG
+    before publishing a lane 5 claim so uncommitted edits or concurrent restores on main cannot publish a stale
+    or unready claim."""
     if prep is None or not prep.worktree:
         return None
     wt = Path(prep.worktree)
     if not (wt / todo_file).is_file() or not _infer_section_text(wt, todo_file, sec):
         return f"worker checkout at {prep.base_sha[:12]} does not yet hold {todo_file} {SEC_SIGN}{sec}; commit on main and retry"
-    root_todo = root / "todo"
-    wt_todo = wt / "todo"
-    if not root_todo.is_dir() or not wt_todo.is_dir():
-        return f"worker checkout at {prep.base_sha[:12]} has stale TODO state; commit on main and retry"
-    root_files = {p.relative_to(root).as_posix(): p for p in sorted(root_todo.rglob("*.md")) if p.is_file()}
-    wt_files = {p.relative_to(wt).as_posix(): p for p in sorted(wt_todo.rglob("*.md")) if p.is_file()}
-    for rel in sorted(set(root_files) | set(wt_files)):
-        rp = root_files.get(rel)
-        wp = wt_files.get(rel)
-        if rp is None or wp is None:
+    snap_items = dict(snap_sig[1]) if len(snap_sig) > 1 else {}
+    wt_items = dict(_todo_corpus_hashes(wt))
+    for rel in sorted(set(snap_items) | set(wt_items)):
+        if snap_items.get(rel) != wt_items.get(rel):
             return f"worker checkout at {prep.base_sha[:12]} has stale TODO state ({rel}); commit on main and retry"
-        try:
-            if rp.read_bytes() != wp.read_bytes():
-                return f"worker checkout at {prep.base_sha[:12]} has stale TODO state ({rel}); commit on main and retry"
-        except OSError:
-            return f"worker checkout at {prep.base_sha[:12]} could not verify TODO state ({rel}); retry"
+    if _todo_snapshot_sig(root)[1] != snap_sig[1]:
+        raise _SnapshotStale()
     return None
 
 
@@ -2444,7 +2443,7 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                         skipped.append({"claim": key, "reason": str(exc)})
                         continue
                     if args.lane == LANE5_NAME:
-                        c_paths, why = _merge_lane5_debt_paths(pin_root, now_map, cand, tracked, c_paths)
+                        c_paths, why = _merge_lane5_inferred_paths(pin_root, now_map, cand, c_paths)
                         if why:
                             skipped.append({"claim": key, "reason": why})
                             continue
@@ -2454,6 +2453,11 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                     except BusError as exc:
                         skipped.append({"claim": key, "reason": str(exc)})
                         continue
+                    if args.lane == LANE5_NAME:
+                        c_paths, why = _merge_lane5_inferred_paths(pin_root, now_map, cand, c_paths)
+                        if why:
+                            skipped.append({"claim": key, "reason": why})
+                            continue
                 else:
                     # The section as the primary checkout (pin_root, whatever checkout runs this) holds it now, not the
                     # text read when the candidate was listed: main may have tied the row to an orchestrator-only file
@@ -2496,7 +2500,8 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
             if prep is None:
                 return None
             if args.lane == LANE5_NAME:
-                wt_why = _worker_checkout_has_section(pin_root, prep, chosen["todo_file"], int(chosen["section"]))
+                wt_why = _worker_checkout_has_section(pin_root, prep, chosen["todo_file"], int(chosen["section"]),
+                                                      snap_sig)
                 if wt_why:
                     print(json.dumps({"status": "waiting-for-orchestrator", "lane": args.lane, "reason": wt_why}))
                     return WAIT_OFFLINE_EXIT
@@ -2599,7 +2604,7 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
         if explicit is not None:
             paths = explicit
             if args.lane == LANE5_NAME:
-                paths, why = _merge_lane5_debt_paths(root, now_map, cand, tracked, paths)
+                paths, why = _merge_lane5_inferred_paths(root, now_map, cand, paths)
                 if why:
                     raise BusError(why)
         else:
@@ -2663,7 +2668,7 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
             if prep is None:
                 return None
             if args.lane == LANE5_NAME:
-                wt_why = _worker_checkout_has_section(admit_root, prep, todo_file, sec)
+                wt_why = _worker_checkout_has_section(admit_root, prep, todo_file, sec, snap_sig)
                 if wt_why:
                     raise BusError(wt_why)
             base_sha = prep.base_sha
@@ -2903,7 +2908,7 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
         cand = {"todo_file": todo_file, "section": sec, "text": _infer_section_text(root, todo_file, sec)}
         eff_paths = base_paths
         if args.lane == LANE5_NAME:
-            eff_paths, why_merge = _merge_lane5_debt_paths(root, now_map, cand, tracked, base_paths)
+            eff_paths, why_merge = _merge_lane5_inferred_paths(root, now_map, cand, base_paths)
             if why_merge:
                 return why_merge, now_map, base_paths, root
         other_paths = _other_reserved_paths(now_map, claims_data, args.lane)
@@ -2952,7 +2957,7 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
             if prep is None:
                 return None
             if args.lane == LANE5_NAME:
-                wt_why = _worker_checkout_has_section(admit_root, prep, todo_file, sec)
+                wt_why = _worker_checkout_has_section(admit_root, prep, todo_file, sec, snap_sig)
                 if wt_why:
                     raise BusError(wt_why)
             base_sha = prep.base_sha
