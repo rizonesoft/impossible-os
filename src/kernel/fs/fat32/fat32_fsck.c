@@ -499,6 +499,8 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
                                  fat32_lfn_checksum(de->name) == run.checksum);
 
                     loc.de = *de;
+                    loc.dir = FAT32_DIR_CACHE_NONE;
+                    loc.ordinal = 0;
                     loc.cluster = cur_cluster;
                     loc.byte_offset = i;
                     loc.run_cluster = bound ? run.cluster : cur_cluster;

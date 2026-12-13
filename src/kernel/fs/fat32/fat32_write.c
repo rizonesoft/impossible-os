@@ -534,7 +534,8 @@ int fat32_truncate_by_sfn(struct fat32_volume *vol, uint32_t dir_cluster,
                     }
                 }
 
-                fat32_dir_cache_invalidate(vol);
+                /* A size and a first cluster changed, no name: the indexes stay. */
+                fat32_dir_listing_drop(vol);
                 fat32_run_list_free(&runs);
                 kfree(cluster_buf);
                 return 0;

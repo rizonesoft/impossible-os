@@ -609,6 +609,7 @@ int fat32_dir_lookup(struct fat32_volume *vol, uint32_t dir_cluster,
     char short_str[FAT32_MAX_NAME];
     struct fat32_dirent_loc run;
     uint32_t cur_cluster = dir_cluster;
+    uint32_t ordinal = 0;
     int alias_hit = 0;
     int result = -1;
 
@@ -673,6 +674,8 @@ int fat32_dir_lookup(struct fat32_volume *vol, uint32_t dir_cluster,
             }
             run.cluster = cur_cluster;
             run.byte_offset = i;
+            run.dir = dir_cluster;
+            run.ordinal = ordinal;
             run.de = *de;
 
             if (bound && fat32_strcasecmp(lfn_run.name, name)) {
@@ -699,6 +702,7 @@ int fat32_dir_lookup(struct fat32_volume *vol, uint32_t dir_cluster,
 
         if (fat32_next_cluster_checked(vol, cur_cluster, &cur_cluster) != 0)
             goto out;
+        ordinal++;
     }
     result = alias_hit;
 
@@ -747,17 +751,15 @@ static int dir_mark_run_deleted(struct fat32_volume *vol,
  * leaves it as it is, or, when the listing does not start at the first entry,
  * before it: every index in it would move down one, so it is dropped. A
  * cleanup that lists a directory and deletes as it goes then reads each part
- * of the directory once, not once per file. The name indexes keep every window
- * start (no entry moved), but a window no longer starts at a multiple of a
- * listing's worth of names, so each is marked shifted. */
+ * of the directory once, not once per file. The directory's name index counts
+ * the name gone from its window (dir_index_forget). */
+static void dir_index_forget(struct fat32_volume *vol, const struct fat32_dirent_loc *loc);
+
 static void dir_listing_forget(struct fat32_volume *vol, const struct fat32_dirent_loc *loc)
 {
     uint32_t i;
 
-    for (i = 0; i < FAT32_DIR_INDEXES; i++) {
-        if (vol->dir_index[i])
-            vol->dir_index[i]->shifted = 1;
-    }
+    dir_index_forget(vol, loc);
     if (!vol->dir_cache_valid)
         return;
     for (i = 0; i < vol->dir_file_count; i++) {
@@ -867,6 +869,7 @@ static void dir_index_reset(struct fat32_dir_index *ix, uint32_t dir)
     ix->names = 0;
     ix->complete = 0;
     ix->shifted = 0;
+    ix->removed[0] = 0;
     ix->at[0].cluster = dir;
     ix->at[0].offset = 0;
     ix->at[0].walk = walk;
@@ -882,6 +885,58 @@ static struct fat32_dir_index *dir_index_of(struct fat32_volume *vol, uint32_t d
             return vol->dir_index[i];
     }
     return (struct fat32_dir_index *)0;
+}
+
+/* Where window k of `ix` starts, as a byte position in the directory's chain
+ * (cluster ordinal * cluster size + offset). A window after the first starts
+ * just past the last entry of the one before, in a cluster already visited. */
+static uint64_t dir_index_start(const struct fat32_volume *vol, const struct fat32_dir_index *ix,
+                                uint32_t k)
+{
+    uint64_t bytes_per_cluster = (uint64_t)vol->bpb.sectors_per_cluster * 512u;
+
+    if (k == 0)
+        return 0;
+    return (uint64_t)(ix->at[k].walk.steps - 1u) * bytes_per_cluster + ix->at[k].offset;
+}
+
+/* The listing position of the first name of window w: names deleted from
+ * earlier windows move it down. */
+static uint32_t dir_index_base(const struct fat32_dir_index *ix, uint32_t w)
+{
+    uint32_t base = w * FAT32_MAX_DIR_ENTRIES, k;
+
+    for (k = 0; k < w; k++)
+        base -= ix->removed[k];
+    return base;
+}
+
+/* The entry at `loc` was deleted: the window of its directory's index that
+ * held it loses one name. An entry past the indexed windows changes nothing
+ * indexed; one reached without its place in the chain (fsck) leaves no
+ * window's first name known in any index. */
+static void dir_index_forget(struct fat32_volume *vol, const struct fat32_dirent_loc *loc)
+{
+    struct fat32_dir_index *ix;
+    uint64_t pos;
+    uint32_t k, i;
+
+    if (loc->dir == FAT32_DIR_CACHE_NONE) {
+        for (i = 0; i < FAT32_DIR_INDEXES; i++) {
+            if (vol->dir_index[i])
+                vol->dir_index[i]->shifted = 1;
+        }
+        return;
+    }
+    ix = dir_index_of(vol, loc->dir);
+    if (!ix || ix->windows == 0)
+        return;
+    pos = (uint64_t)loc->ordinal * vol->bpb.sectors_per_cluster * 512u + loc->byte_offset;
+    if (!ix->complete && pos >= dir_index_start(vol, ix, ix->windows))
+        return;
+    for (k = ix->windows - 1u; k > 0 && dir_index_start(vol, ix, k) > pos; k--)
+        ;
+    ix->removed[k]++;
 }
 
 /* Append to the listing the entries of directory `dir_cluster` from byte
@@ -1043,6 +1098,8 @@ static int dir_fill(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t clu
                 vol->dir_more = 1;
                 if (indexing) {
                     ix->windows++;
+                    if (ix->windows < FAT32_DIR_INDEX_WINDOWS)
+                        ix->removed[ix->windows] = 0;
                     ix->at[ix->windows].cluster = cluster;
                     ix->at[ix->windows].offset = i + 32u;
                     ix->at[ix->windows].walk = walk;
@@ -1122,12 +1179,27 @@ int fat32_dir_listing_at(struct fat32_volume *vol, uint32_t dir_cluster, uint32_
     int listed = vol->dir_cache_valid && vol->dir_cached_cluster == dir_cluster &&
                  vol->dir_base_known;
     struct fat32_dir_index *ix = dir_index_of(vol, dir_cluster);
-    uint32_t w = index / FAT32_MAX_DIR_ENTRIES;
+    uint32_t w = 0, base = 0, next;
 
-    /* An index with no delete since knows where the window holding the
-     * index-th entry starts: a listing not holding it goes straight there. */
-    if (ix && !ix->shifted && w < ix->windows &&
-        !(listed && index >= vol->dir_base && index - vol->dir_base < vol->dir_file_count)) {
+    if (listed && index >= vol->dir_base && index - vol->dir_base < vol->dir_file_count) {
+        *slot = &vol->dir_files[index - vol->dir_base];
+        return 0;
+    }
+    /* The index knows where each window starts and how many names come
+     * before it: the window holding the index-th entry (or the last one
+     * indexed, for an entry past them) is read straight away, unless the
+     * listing already stands at or past it. */
+    if (ix && !ix->shifted && ix->windows > 0) {
+        while (w + 1u < ix->windows) {
+            next = base + FAT32_MAX_DIR_ENTRIES - ix->removed[w];
+            if (next > index)
+                break;
+            base = next;
+            w++;
+        }
+    }
+    if (ix && !ix->shifted && ix->windows > 0 &&
+        !(listed && index >= vol->dir_base && vol->dir_base >= base)) {
         if (dir_window_fill(vol, ix, w) != 0)
             return -1;
     } else if (!listed || index < vol->dir_base) {
@@ -1156,14 +1228,14 @@ static struct fat32_file *dir_listing_search(struct fat32_volume *vol, const cha
     return (struct fat32_file *)0;
 }
 
-/* List the w-th window of the indexed directory: 0, or -1 (dir_fill). Until
- * an entry is deleted the window starts at name w * FAT32_MAX_DIR_ENTRIES;
- * after one, its place is not known, and a readdir reads the directory from
+/* List the w-th window of the indexed directory: 0, or -1 (dir_fill). The
+ * window starts at name dir_index_base(ix, w); after a delete at a place not
+ * known its place is not known either, and a readdir reads the directory from
  * its first entry again. */
 static int dir_window_fill(struct fat32_volume *vol, struct fat32_dir_index *ix, uint32_t w)
 {
     vol->dir_file_count = 0;
-    vol->dir_base = w * FAT32_MAX_DIR_ENTRIES;
+    vol->dir_base = dir_index_base(ix, w);
     vol->dir_base_known = !ix->shifted;
     vol->dir_more = 0;
     return dir_fill(vol, ix->dir, ix->at[w].cluster, ix->at[w].offset, ix->at[w].walk, 1);
@@ -1516,7 +1588,7 @@ int fat32_replace_entry(struct fat32_volume *vol, struct fat32_file *f, uint32_t
                      (uint64_t)sector);
             }
             kfree(buf);
-            fat32_dir_cache_invalidate(vol);
+            fat32_dir_listing_drop(vol);
             return -1;
         }
         fat32_sectors_written(vol, sector, 1, buf);
@@ -1526,7 +1598,9 @@ int fat32_replace_entry(struct fat32_volume *vol, struct fat32_file *f, uint32_t
     f->file_size = 0;
     if (old_chain && fc >= 2)
         *old_chain = fc;
-    fat32_dir_cache_invalidate(vol);
+    /* The entry's size, chain and attributes changed, never its name or its
+     * place: the listing is read again, the name indexes stay. */
+    fat32_dir_listing_drop(vol);
     return 0;
 }
 

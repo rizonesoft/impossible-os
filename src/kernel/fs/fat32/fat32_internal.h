@@ -196,9 +196,8 @@ struct fat32_dir_index {
     uint32_t windows;      /* windows indexed, in order from the first entry */
     uint32_t names;        /* names in hash[] */
     int      complete;     /* the index reached the directory's end */
-    /* An entry was deleted since: every window still starts where at[] says
-     * (a delete moves no entry), but the w-th no longer starts at name
-     * w * FAT32_MAX_DIR_ENTRIES of a listing. */
+    /* An entry was deleted at a place not known (fsck's repair): every window
+     * still starts where at[] says, but no window's first name is known. */
     int      shifted;
     uint64_t used;         /* the volume's dir_index_tick at its last use */
     struct {
@@ -206,6 +205,10 @@ struct fat32_dir_index {
         uint32_t offset;
         struct fat32_chain_walk walk;
     } at[FAT32_DIR_INDEX_WINDOWS + 1];
+    /* Names deleted from each window since it was indexed: a delete moves no
+     * entry, so window w starts at name w * FAT32_MAX_DIR_ENTRIES less the
+     * names deleted before it (dir_index_base). */
+    uint16_t removed[FAT32_DIR_INDEX_WINDOWS];
     uint16_t hash[FAT32_DIR_INDEX_NAMES];
 };
 #define FAT32_DIR_INDEX_PAGES ((sizeof(struct fat32_dir_index) + 4095u) / 4096u)
@@ -455,6 +458,12 @@ struct fat32_dirent_loc {
     uint32_t run_cluster;  /* where the entry's run starts: its first LFN slot, */
     uint32_t run_offset;   /* or the short entry itself when it has no long name */
     uint32_t run_entries;  /* LFN slots + 1 */
+    /* The directory and the place of `cluster` in its chain (0 for the first),
+     * as fat32_dir_lookup found them: dir is FAT32_DIR_CACHE_NONE when the
+     * entry was reached another way. A delete uses them to keep the
+     * directory's name index exact. */
+    uint32_t dir;
+    uint32_t ordinal;
     struct fat32_dir_entry de;
 };
 
