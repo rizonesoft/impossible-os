@@ -433,7 +433,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                          | Needs      | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [/]  | `D05 T04 §17` | FAT32 Volume-Lock Hold Time -- No Blocking Disk I/O Under the `cli` `vol->lock`                      | none       |    42 |
+| [/]  | `D05 T04 §17` | FAT32 Volume-Lock Hold Time -- No Blocking Disk I/O Under the `cli` `vol->lock`                      | none       |    43 |
 | [ ]  | `D05 T04 §24` | FAT32 rename recovery when an entry write does not land                                              | none       |     3 |
 | [/]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                                           | none       |    20 |
 | [ ]  | `D05 T04 §23` | A FAT32 node found by lookup stays that file until the VFS claims it                                 | none       |     6 |
@@ -1030,8 +1030,6 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D01 T29 §18` | Boot Critical-Path / Dependency / Resource-Wait Attribution                                          | none       |     7 |
 | [ ]  | `D01 T29 §20` | Boot Trend JSON Writer Hardening                                                                     | none       |     5 |
 | [ ]  | `D01 T29 §21` | Per-Driver Degraded-State Registry for Storage                                                       | none       |     1 |
-| Done | Section       | Deliverable                                                                                          | Needs      | Items |
-| :--: | ------------- | -------------------------------------------------------------------------------------------------    | ---------- | ----: |
 
 ### Phase 2 -- Kernel core: objects, processes, syscalls, the registry and executables
 

@@ -550,9 +550,12 @@ Windows file system drivers support opportunistic locks that allow clients to ca
 
 - [x] A marker that cannot be read at mount does not count as written: the session's first write puts it on the device (reconciliation pass, P1)
   - Test: `fat32_unreadable_marker_still_marked`.
-- [x] A mount's first-sector mirror repair gives the mirror the in-use bit the repair write itself set (reconciliation pass, P2)
-  - Test: `fat32_mirror_repair_keeps_marker`.
+- [x] A mount's first-sector mirror repair leaves both copies saying in use (reconciliation pass, P2)
+  - Test: `fat32_mirror_repair_keeps_marker`; covered since by the rule below.
 - [x] Two rename-recovery findings of the reconciliation pass are filed in section 24, and section 22's remount tests are reopened there (reconciliation pass, P2 and P3)
+
+- [x] Until the volume is sealed, every write of a FAT copy's first sector goes out with the in-use bit, so no copy read before the marker puts the clean bit back (reconciliation pass, P1)
+  - One rule in `fat32_dev_write` replaces the mirror-repair special case. Test: `fat32_stale_marker_sector_keeps_in_use`.
 ---
 
 ## 18. Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)

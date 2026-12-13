@@ -123,16 +123,48 @@ int fat32_set_dirty_marker(struct fat32_volume *vol)
 /* Every write of a mounted volume to its device. The first one of a session
  * puts the in-use marker on the device before it, so a session that ends
  * without a clean marker, after a crash or with work left for repair, is
- * repaired at the next mount. A sealed volume is writing its clean marker
- * out and is not marked again. A marker that cannot be written refuses the
- * write: nothing is changed on a volume the next mount would trust. */
+ * repaired at the next mount. A marker that cannot be written refuses the
+ * write: nothing is changed on a volume the next mount would trust.
+ *
+ * From then on until the volume is sealed, a write of a FAT copy's first
+ * sector goes out with FAT[1] bit 27 clear whatever its buffer holds: a copy
+ * of that sector read before the marker (in the cache, in a caller's buffer,
+ * in a mirror repair) would otherwise put the clean bit back. A sealed volume
+ * is writing its clean marker out and its buffers are written as they are. */
 int fat32_dev_write(struct fat32_volume *vol, uint32_t sector, uint32_t count, const void *buf)
 {
+    const uint8_t *src = (const uint8_t *)buf;
+    uint32_t fi;
+
     if (vol->read_only)
         return -1;
-    if (!vol->in_use_marked && !vol->sealed && fat32_set_dirty_marker(vol) != 0) {
+    if (vol->sealed)
+        return blkdev_write(vol->dev, sector, count, buf);
+    if (!vol->in_use_marked && fat32_set_dirty_marker(vol) != 0) {
         klog(LOG_WARN, "fat32", "in-use marker not written: sector %u not written", (uint64_t)sector);
         return -1;
+    }
+    for (fi = 0; fi < vol->bpb.num_fats; fi++) {
+        uint32_t fs = vol->bpb.first_fat_sector + fi * vol->bpb.fat_size_sectors;
+        uint8_t one[512];
+        uint32_t entry;
+
+        if (fs < sector || fs >= sector + count)
+            continue;
+        memcpy(&entry, src + (fs - sector) * 512u + 4u, sizeof(entry));
+        if (!(entry & FAT32_CLEAN_SHUTDOWN_BIT))
+            continue;
+        /* Split the write around the marker's sector and send that one fixed. */
+        if (fs > sector && blkdev_write(vol->dev, sector, fs - sector, src) != 0)
+            return -1;
+        memcpy(one, src + (fs - sector) * 512u, sizeof(one));
+        entry &= ~FAT32_CLEAN_SHUTDOWN_BIT;
+        memcpy(one + 4, &entry, sizeof(entry));
+        if (blkdev_write(vol->dev, fs, 1, one) != 0)
+            return -1;
+        if (fs + 1u < sector + count)
+            return fat32_dev_write(vol, fs + 1u, sector + count - fs - 1u, src + (fs + 1u - sector) * 512u);
+        return 0;
     }
     return blkdev_write(vol->dev, sector, count, buf);
 }
@@ -226,17 +258,6 @@ int fat32_compare_repair_fats(struct fat32_volume *vol, int flags)
             klog(LOG_WARN, "fat32",
                  "FAT mismatch at sector %u -- repairing FAT2",
                  (uint64_t)s);
-            /* A repair write that is the session's first marks the volume in
-             * use before it lands, after the primary copy above was read: the
-             * mirror takes the in-use bit too, or it would say clean while the
-             * primary does not. */
-            if (s == 0 && !vol->in_use_marked && !vol->sealed) {
-                uint32_t e1;
-
-                memcpy(&e1, buf1 + 4, sizeof(e1));
-                e1 &= ~FAT32_CLEAN_SHUTDOWN_BIT;
-                memcpy(buf1 + 4, &e1, sizeof(e1));
-            }
             if (fat32_dev_write(vol, fat2_base + s, 1, buf1) != 0) {
                 klog(LOG_WARN, "fat32",
                      "FAT2 repair write failed at sector %u",

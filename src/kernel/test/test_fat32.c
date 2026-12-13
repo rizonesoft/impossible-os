@@ -189,15 +189,24 @@ static int fx_open_sized(struct fx_volume *fx, uint32_t sectors, uint32_t spc)
     fx->vol->bpb.first_fat_sector = FX_RESERVED;
     fx->vol->bpb.first_data_sector = FX_RESERVED + 2u * FX_FAT_SECTORS;
     fx->vol->fsinfo_free_count = FSINFO_UNKNOWN;
-    fx->vol->in_use_marked = 1;   /* a volume in use; the mount tests start from a clean marker */
+    fx->vol->in_use_marked = 1;   /* a volume in use, as the device says: FAT[1] bit 27 clear */
 
     fat = (uint32_t *)(fx->disk + FX_RESERVED * 512u);
     fat[0] = 0x0FFFFFF8u;
-    fat[1] = 0x0FFFFFFFu;
+    fat[1] = 0x07FFFFFFu;
     fat[FX_ROOT_CLUSTER] = 0x0FFFFFFFu;
     memcpy(fat + FX_FAT_SECTORS * FAT32_ENTRIES_PER_SECTOR, fat, 3u * sizeof(uint32_t));
     fx->disk[0] = 0xEB;     /* the one boot-sector byte fsck's BPB check reads */
     return 0;
+}
+
+/* The disk as a clean unmount leaves it: FAT[1] bit 27 set in both copies. */
+static void fx_disk_clean(struct fx_volume *fx)
+{
+    uint32_t *fat = (uint32_t *)(fx->disk + FX_RESERVED * 512u);
+
+    fat[1] |= 0x08000000u;
+    fat[FX_FAT_SECTORS * FAT32_ENTRIES_PER_SECTOR + 1u] |= 0x08000000u;
 }
 
 static int fx_open(struct fx_volume *fx)
@@ -6451,6 +6460,7 @@ static void test_fat32_first_write_marks_volume_in_use(void)
     TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
     if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
     fx_write_boot_sector(&fx);
+    fx_disk_clean(&fx);
     disk_fat = (const uint32_t *)(fx.disk + FX_RESERVED * 512u);
     mounted = fat32_init(&fx.dev);
     TEST_ASSERT(mounted != (struct fat32_volume *)0, "the clean volume mounts");
@@ -6483,6 +6493,7 @@ static void test_fat32_unreadable_marker_still_marked(void)
     TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
     if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
     fx_write_boot_sector(&fx);
+    fx_disk_clean(&fx);
     disk_fat = (const uint32_t *)(fx.disk + FX_RESERVED * 512u);
     fx.fail_read_lba = FX_RESERVED;                  /* the marker's sector fails its first read */
     fx.fail_read_once = 1;
@@ -6499,6 +6510,44 @@ static void test_fat32_unreadable_marker_still_marked(void)
     fx_close(&fx);
 }
 
+/* A copy of a FAT's first sector taken before the session's marker (an
+ * evicted cache slot, a caller's buffer) never puts the clean bit back: the
+ * device keeps saying in use until the volume is sealed. */
+static void test_fat32_stale_marker_sector_keeps_in_use(void)
+{
+    struct fx_volume fx;
+    struct fat32_volume *mounted;
+    uint32_t *fat1, *fat2;
+    uint8_t stale[3u * 512u];
+    uint32_t first;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_write_boot_sector(&fx);
+    fx_disk_clean(&fx);
+    fat1 = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    fat2 = fat1 + FX_FAT_SECTORS * 128u;
+    mounted = fat32_init(&fx.dev);
+    TEST_ASSERT(mounted != (struct fat32_volume *)0, "the clean volume mounts");
+    if (!mounted) { fx_close(&fx); return; }
+    first = mounted->bpb.first_fat_sector;
+    memcpy(stale, fx.disk + (uint64_t)first * 512u, 512u);     /* read while still clean */
+    TEST_ASSERT_EQ(fat32_dev_write(mounted, first, 1, stale), 0, "the stale sector is written");
+    TEST_ASSERT_EQ(fat1[1] & 0x08000000u, 0u, "the primary keeps the in-use bit");
+    TEST_ASSERT_EQ(fat2[1] & 0x08000000u, 0u, "and so does the mirror");
+    /* A run starting before the mirror's first sector and covering it. */
+    memcpy(stale, fx.disk + (uint64_t)(first + FX_FAT_SECTORS - 1u) * 512u, 512u);
+    memcpy(stale + 512u, fx.disk + (uint64_t)first * 512u, 512u);
+    ((uint32_t *)(stale + 512u))[1] |= 0x08000000u;
+    memcpy(stale + 1024u, fx.disk + (uint64_t)(first + FX_FAT_SECTORS + 1u) * 512u, 512u);
+    TEST_ASSERT_EQ(fat32_dev_write(mounted, first + FX_FAT_SECTORS - 1u, 3, stale), 0, "the run is written");
+    TEST_ASSERT_EQ(fat2[1] & 0x08000000u, 0u, "a run over the mirror's first sector keeps the bit");
+    TEST_ASSERT_EQ(fat2[0], 0x0FFFFFF8u, "and the rest of that sector as given");
+    fat32_dir_index_release(mounted);
+    pmm_free_run(mounted, (sizeof(struct fat32_volume) + 4095u) / 4096u);
+    fx_close(&fx);
+}
+
 /* A mount that repairs the first FAT sector's mirror leaves both copies
  * saying the same thing about the volume: the repair write marked it in use. */
 static void test_fat32_mirror_repair_keeps_marker(void)
@@ -6510,6 +6559,7 @@ static void test_fat32_mirror_repair_keeps_marker(void)
     TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
     if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
     fx_write_boot_sector(&fx);
+    fx_disk_clean(&fx);
     fat1 = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
     fat2 = fat1 + FX_FAT_SECTORS * 128u;
     fat2[20] = 0x0FFFFFFFu;                          /* the mirror disagrees in its first sector */
@@ -7668,6 +7718,8 @@ void test_register_fat32(void)
                             test_fat32_first_write_marks_volume_in_use, TEST_CAT_FS);
     test_suite_register_cat("fat32_unreadable_marker_still_marked",
                             test_fat32_unreadable_marker_still_marked, TEST_CAT_FS);
+    test_suite_register_cat("fat32_stale_marker_sector_keeps_in_use",
+                            test_fat32_stale_marker_sector_keeps_in_use, TEST_CAT_FS);
     test_suite_register_cat("fat32_mirror_repair_keeps_marker",
                             test_fat32_mirror_repair_keeps_marker, TEST_CAT_FS);
     test_suite_register_cat("fat32_rename_refuses_unreadable_old_entry",
