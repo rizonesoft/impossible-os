@@ -266,7 +266,8 @@ pin = [
 ]
 limits = { memory = "6G", cpu = "200%" }
 
-# Phase 4 (the desktop base) and Phase 5 (the SDK import), written by Gemini 4 Neon at medium since 2026-12-13
+# Phase 4 (the desktop base), Phase 5 (the SDK import) and Phase 6 (the UI framework engines,
+# operator 2026-12-13), written by Gemini 4 Neon at medium since 2026-12-13
 # (operator; Codex before that) in its own worktree, reviewed by Astra like every lane, with Gemini's plan look
 # (operator 2026-12-12, Q141). Protected edits (todo/imports.json, brand contract, imported-programs TODO) travel
 # with the handoff as a request main applies when it integrates (todo/answers.md Q147).
@@ -283,11 +284,13 @@ temporary = true
 pin = [
     "phase 4",
     "phase 5",
+    "phase 6",
     "todo/08-graphics-ui/TODO-01",
     "todo/08-graphics-ui/TODO-03",
     "todo/08-graphics-ui/TODO-04",
     "todo/08-graphics-ui/TODO-07",
     "todo/09-desktop-shell/TODO-02",
     "todo/11-apps/TODO-15",
+    "todo/08-graphics-ui/TODO-18",
 ]
 limits = { memory = "6G", cpu = "200%" }
