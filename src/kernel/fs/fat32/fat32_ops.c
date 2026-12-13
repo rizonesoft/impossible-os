@@ -290,6 +290,53 @@ static uint32_t fat32_read_run_find(const struct fat32_file *f, uint32_t skip)
     return best;
 }
 
+/* The reader's place nearest at or before f's skip-th cluster, or
+ * FAT32_READ_ENDS when none lies there. */
+static uint32_t fat32_read_end_find(const struct fat32_file *f, uint32_t skip)
+{
+    uint32_t p, best = FAT32_READ_ENDS;
+
+    for (p = 0; p < FAT32_READ_ENDS; p++) {
+        if (!(f->read_end_valid & (1u << p)) || f->read_end[p].index > skip)
+            continue;
+        if (best == FAT32_READ_ENDS || f->read_end[p].index > f->read_end[best].index)
+            best = p;
+    }
+    return best;
+}
+
+/* A read walked f's chain from its from-th cluster and stopped at the
+ * index-th, `cluster`: that is now where the reader is. It replaces a place
+ * inside the walked range (the reader's own last one), else takes a free
+ * slot, else the one used least recently. */
+static void fat32_read_end_record(struct fat32_file *f, uint32_t from, uint32_t index,
+                                  uint32_t cluster)
+{
+    uint32_t p, slot = FAT32_READ_ENDS, lru = FAT32_READ_ENDS;
+
+    if (cluster < 2u || cluster >= FAT32_EOC)
+        return;
+    for (p = 0; p < FAT32_READ_ENDS; p++) {
+        if (!(f->read_end_valid & (1u << p))) {
+            if (slot == FAT32_READ_ENDS)
+                slot = p;
+            continue;
+        }
+        if (f->read_end[p].index >= from && f->read_end[p].index <= index) {
+            slot = p;
+            break;
+        }
+        if (lru == FAT32_READ_ENDS || f->read_end[p].used < f->read_end[lru].used)
+            lru = p;
+    }
+    if (slot == FAT32_READ_ENDS)
+        slot = lru;
+    f->read_end[slot].index = index;
+    f->read_end[slot].cluster = cluster;
+    f->read_end[slot].used = ++f->read_tick;
+    f->read_end_valid = (uint8_t)(f->read_end_valid | (1u << slot));
+}
+
 /* Start a run of one cluster, the index-th of the chain, in a free slot, else
  * the one used least recently that is not `keep`. Returns its slot. */
 static uint32_t fat32_read_run_start(struct fat32_file *f, uint32_t keep, uint32_t index,
@@ -360,6 +407,9 @@ static int fat32_file_read_held(struct vfs_node *node, uint32_t offset, uint32_t
     uint32_t cluster;
     uint32_t index, slot;        /* cluster's place in the chain; the read run it is in */
     uint32_t fresh = FAT32_READ_RUNS;   /* the one run slot this read took */
+    uint32_t end;                       /* the reader's place it started from */
+    uint32_t walked_from = 0;           /* the chain index the read started at */
+    uint32_t last_index = 0, last_cluster = 0;   /* the last cluster it read */
     uint32_t bytes_per_cluster;
     uint32_t bytes_read = 0;
     uint32_t cluster_offset;
@@ -400,12 +450,24 @@ static int fat32_file_read_held(struct vfs_node *node, uint32_t offset, uint32_t
         /* A read starts inside the run that holds its first cluster, or at
          * the end of the nearest run before it, so reading a file in chunks
          * walks each link once, and so do readers anywhere in it. */
-        if (f->read_gen != vol->fat_gen || f->read_first != f->first_cluster)
+        if (f->read_gen != vol->fat_gen || f->read_first != f->first_cluster) {
             f->read_valid = 0;
+            f->read_end_valid = 0;
+        }
         f->read_gen = vol->fat_gen;
         f->read_first = f->first_cluster;
         slot = fat32_read_run_find(f, skip);
-        if (slot < FAT32_READ_RUNS) {
+        end = fat32_read_end_find(f, skip);
+        if (end < FAT32_READ_ENDS &&
+            (slot >= FAT32_READ_RUNS ||
+             f->read_end[end].index > f->read_run[slot].index + f->read_run[slot].len - 1u)) {
+            /* A reader's place is nearer than every run: walk on from it,
+             * learning a run from there. */
+            s = f->read_end[end].index;
+            cluster = f->read_end[end].cluster;
+            f->read_end[end].used = ++f->read_tick;
+            slot = fresh = fat32_read_run_start(f, FAT32_READ_RUNS, s, cluster);
+        } else if (slot < FAT32_READ_RUNS) {
             uint32_t last = f->read_run[slot].index + f->read_run[slot].len - 1u;
 
             s = (skip < last) ? skip : last;
@@ -416,6 +478,7 @@ static int fat32_file_read_held(struct vfs_node *node, uint32_t offset, uint32_t
         } else {
             slot = FAT32_READ_RUNS;     /* no chain to learn runs of */
         }
+        walked_from = s;
         /* A FAT that cannot be read is an error, never the end of the
          * file: a read that reached no byte for that reason fails. */
         for (; s < skip && cluster < FAT32_EOC; s++) {
@@ -459,6 +522,8 @@ static int fat32_file_read_held(struct vfs_node *node, uint32_t offset, uint32_t
 
         bytes_read += to_read;
         cluster_offset = 0;
+        last_index = index;
+        last_cluster = cluster;
         if (bytes_read < size) {
             uint32_t next;
 
@@ -468,6 +533,8 @@ static int fat32_file_read_held(struct vfs_node *node, uint32_t offset, uint32_t
             index++;
         }
     }
+    if (bytes_read > 0)
+        fat32_read_end_record(f, walked_from, last_index, last_cluster);
 
     kfree(cluster_buf);
     /* size was cut to the recorded length, so a chain that ends (or reaches a
@@ -1862,6 +1929,7 @@ fail:
      * or auto-fsck-failing volume would leak `pages_needed` PMM frames
      * per try. Every failure label above goes through here so the
      * frames are always returned. */
+    fat32_dir_index_release(vol);
     {
         uintptr_t base = mm_hhdm_to_phys(vol);
         uint32_t pg;

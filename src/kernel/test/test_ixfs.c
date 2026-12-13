@@ -116,6 +116,10 @@ static void test_fat32_fsinfo_signatures(void)
  * tests below. Caller mutates one field then calls fat32_validate_bpb
  * via a stack-allocated struct fat32_volume that carries the buffer +
  * the parsed fields. */
+/* One volume for the boot-sector checks below: a volume is about 200 KiB, too
+ * large for a test's stack, and the tests run one at a time. */
+static struct fat32_volume s_bpb_vol;
+
 static void test_fat32_bpb_make_valid(struct fat32_volume *vol)
 {
     /* Zero everything; then populate only the fields validate_bpb reads. */
@@ -141,99 +145,99 @@ static void test_fat32_bpb_make_valid(struct fat32_volume *vol)
 
 static void test_fat32_bpb_rejects_bad_jmp(void)
 {
-    struct fat32_volume vol;
-    test_fat32_bpb_make_valid(&vol);
-    vol.sector_buf[0] = 0x90;  /* not 0xEB or 0xE9 */
-    TEST_ASSERT(fat32_validate_bpb_q(&vol) == -1,
+    struct fat32_volume *vol = &s_bpb_vol;
+    test_fat32_bpb_make_valid(vol);
+    vol->sector_buf[0] = 0x90;  /* not 0xEB or 0xE9 */
+    TEST_ASSERT(fat32_validate_bpb_q(vol) == -1,
                 "validate_bpb rejects bad jmpBoot[0]=0x90");
 }
 
 static void test_fat32_bpb_rejects_bad_bps(void)
 {
-    struct fat32_volume vol;
-    test_fat32_bpb_make_valid(&vol);
-    vol.bpb.bytes_per_sector = 513;  /* not a FAT sector size at all */
-    TEST_ASSERT(fat32_validate_bpb_q(&vol) == -1,
+    struct fat32_volume *vol = &s_bpb_vol;
+    test_fat32_bpb_make_valid(vol);
+    vol->bpb.bytes_per_sector = 513;  /* not a FAT sector size at all */
+    TEST_ASSERT(fat32_validate_bpb_q(vol) == -1,
                 "validate_bpb rejects bytes_per_sector=513");
     /* Legal FAT sizes the driver cannot address yet (it works in 512-byte
      * sectors): refused rather than misread. */
-    vol.bpb.bytes_per_sector = 4096;
-    TEST_ASSERT(fat32_validate_bpb_q(&vol) == -1,
+    vol->bpb.bytes_per_sector = 4096;
+    TEST_ASSERT(fat32_validate_bpb_q(vol) == -1,
                 "validate_bpb refuses bytes_per_sector=4096");
-    vol.bpb.bytes_per_sector = 1024;
-    TEST_ASSERT(fat32_validate_bpb_q(&vol) == -1,
+    vol->bpb.bytes_per_sector = 1024;
+    TEST_ASSERT(fat32_validate_bpb_q(vol) == -1,
                 "validate_bpb refuses bytes_per_sector=1024");
-    vol.bpb.bytes_per_sector = 512;
-    TEST_ASSERT_EQ(fat32_validate_bpb_q(&vol), 0, "512 stays valid");
+    vol->bpb.bytes_per_sector = 512;
+    TEST_ASSERT_EQ(fat32_validate_bpb_q(vol), 0, "512 stays valid");
 }
 
 static void test_fat32_bpb_rejects_non_pow2_spc(void)
 {
-    struct fat32_volume vol;
-    test_fat32_bpb_make_valid(&vol);
-    vol.bpb.sectors_per_cluster = 3;  /* not a power of two */
-    TEST_ASSERT(fat32_validate_bpb_q(&vol) == -1,
+    struct fat32_volume *vol = &s_bpb_vol;
+    test_fat32_bpb_make_valid(vol);
+    vol->bpb.sectors_per_cluster = 3;  /* not a power of two */
+    TEST_ASSERT(fat32_validate_bpb_q(vol) == -1,
                 "validate_bpb rejects sectors_per_cluster=3 (non-power-of-two)");
 }
 
 static void test_fat32_bpb_rejects_zero_reserved(void)
 {
-    struct fat32_volume vol;
-    test_fat32_bpb_make_valid(&vol);
-    vol.bpb.reserved_sectors = 0;
-    TEST_ASSERT(fat32_validate_bpb_q(&vol) == -1,
+    struct fat32_volume *vol = &s_bpb_vol;
+    test_fat32_bpb_make_valid(vol);
+    vol->bpb.reserved_sectors = 0;
+    TEST_ASSERT(fat32_validate_bpb_q(vol) == -1,
                 "validate_bpb rejects reserved_sectors=0");
 }
 
 static void test_fat32_bpb_rejects_zero_fat_size(void)
 {
-    struct fat32_volume vol;
-    test_fat32_bpb_make_valid(&vol);
-    vol.bpb.fat_size_sectors = 0;
-    TEST_ASSERT(fat32_validate_bpb_q(&vol) == -1,
+    struct fat32_volume *vol = &s_bpb_vol;
+    test_fat32_bpb_make_valid(vol);
+    vol->bpb.fat_size_sectors = 0;
+    TEST_ASSERT(fat32_validate_bpb_q(vol) == -1,
                 "validate_bpb rejects fat_size_sectors=0");
 }
 
 static void test_fat32_bpb_rejects_first_data_overflow(void)
 {
-    struct fat32_volume vol;
-    test_fat32_bpb_make_valid(&vol);
+    struct fat32_volume *vol = &s_bpb_vol;
+    test_fat32_bpb_make_valid(vol);
     /* reserved + 2 * fat_size_sectors > total_sectors -> first_data wraps
      * past the volume end. With total_sectors=1M, set fat_size=600K so
      * reserved (32) + 2*600K = 1200K + 32 > 1024K total. */
-    vol.bpb.fat_size_sectors = 600u * 1024u;
-    TEST_ASSERT(fat32_validate_bpb_q(&vol) == -1,
+    vol->bpb.fat_size_sectors = 600u * 1024u;
+    TEST_ASSERT(fat32_validate_bpb_q(vol) == -1,
                 "validate_bpb rejects first_data_sector >= total_sectors");
 }
 
 static void test_fat32_bpb_rejects_first_data_u32_wrap(void)
 {
-    struct fat32_volume vol;
-    test_fat32_bpb_make_valid(&vol);
+    struct fat32_volume *vol = &s_bpb_vol;
+    test_fat32_bpb_make_valid(vol);
     /* Force u32 wrap: num_fats=2 * fat_size_sectors > UINT32_MAX.
      * reserved_sectors is uint16_t in the BPB so the wrap has to come
      * from fat_size_sectors. Set fsz so 2*fsz > UINT32_MAX. */
-    vol.bpb.reserved_sectors = 0xFFFFu;            /* max u16 */
-    vol.bpb.fat_size_sectors = 0x80000001u;        /* 2*fsz wraps u32 */
-    vol.bpb.num_fats         = 2;
-    TEST_ASSERT(fat32_validate_bpb_q(&vol) == -1,
+    vol->bpb.reserved_sectors = 0xFFFFu;            /* max u16 */
+    vol->bpb.fat_size_sectors = 0x80000001u;        /* 2*fsz wraps u32 */
+    vol->bpb.num_fats         = 2;
+    TEST_ASSERT(fat32_validate_bpb_q(vol) == -1,
                 "validate_bpb rejects u32-wrapping first_data_sector");
 }
 
 static void test_fat32_bpb_rejects_huge_root_cluster(void)
 {
-    struct fat32_volume vol;
-    test_fat32_bpb_make_valid(&vol);
-    vol.bpb.root_cluster = 0x0FFFFFF0u;  /* > FAT32 max valid 0x0FFFFFEF */
-    TEST_ASSERT(fat32_validate_bpb_q(&vol) == -1,
+    struct fat32_volume *vol = &s_bpb_vol;
+    test_fat32_bpb_make_valid(vol);
+    vol->bpb.root_cluster = 0x0FFFFFF0u;  /* > FAT32 max valid 0x0FFFFFEF */
+    TEST_ASSERT(fat32_validate_bpb_q(vol) == -1,
                 "validate_bpb rejects root_cluster above max FAT32 entry");
 }
 
 static void test_fat32_bpb_accepts_valid(void)
 {
-    struct fat32_volume vol;
-    test_fat32_bpb_make_valid(&vol);
-    TEST_ASSERT(fat32_validate_bpb(&vol) == 0,
+    struct fat32_volume *vol = &s_bpb_vol;
+    test_fat32_bpb_make_valid(vol);
+    TEST_ASSERT(fat32_validate_bpb(vol) == 0,
                 "validate_bpb accepts well-formed BPB");
 }
 

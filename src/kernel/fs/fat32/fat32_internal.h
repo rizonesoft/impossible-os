@@ -110,8 +110,10 @@ struct fat32_chain_walk {
 };
 #define FAT32_CHAIN_WALK_INIT { 0u, 0u, 1u, 0u }
 
-/* Runs of the chain a node remembers for its readers (Linux keeps 8 too). */
+/* Runs of the chain a node remembers for its readers (Linux keeps 8 too), and
+ * the places its last readers stopped. */
 #define FAT32_READ_RUNS 8u
+#define FAT32_READ_ENDS 8u
 
 struct fat32_file {
     struct vfs_node node;
@@ -163,10 +165,45 @@ struct fat32_file {
         uint32_t len;
         uint32_t used;
     } read_run[FAT32_READ_RUNS];
+    /* Where readers stopped, apart from the runs: in each slot whose bit is
+     * set in read_end_valid, the index-th cluster of the chain is cluster,
+     * under the same read_first and read_gen. A read starts from the nearest
+     * of these when it is nearer than every run, and at its end replaces the
+     * place it walked past, so each reader of a fragmented file keeps one. */
+    uint8_t  read_end_valid;
+    struct {
+        uint32_t index;
+        uint32_t cluster;
+        uint32_t used;
+    } read_end[FAT32_READ_ENDS];
 };
 
 /* Per-volume state -- one for each mounted FAT32 partition.
  * Allocated via PMM (~40 KB). */
+/* The names of one directory, read in order from its first entry, for
+ * lookups in a directory longer than one listing: where each listing's worth
+ * of entries starts, and a 16-bit hash of every name in it. The w-th window
+ * holds names w * FAT32_MAX_DIR_ENTRIES on, so a lookup reads only the
+ * windows whose hashes match, and a complete index answers a name the
+ * directory does not hold without reading it. A FAT32 directory holds at
+ * most 65536 entries, so the index never stops short of one. */
+#define FAT32_DIR_INDEX_NAMES   65536u
+#define FAT32_DIR_INDEX_WINDOWS (FAT32_DIR_INDEX_NAMES / FAT32_MAX_DIR_ENTRIES)
+_Static_assert(FAT32_DIR_INDEX_NAMES % FAT32_MAX_DIR_ENTRIES == 0, "whole windows");
+struct fat32_dir_index {
+    uint32_t dir;          /* the directory indexed, FAT32_DIR_CACHE_NONE for none */
+    uint32_t windows;      /* windows indexed, in order from the first entry */
+    uint32_t names;        /* names in hash[] */
+    int      complete;     /* the index reached the directory's end */
+    struct {
+        uint32_t cluster;
+        uint32_t offset;
+        struct fat32_chain_walk walk;
+    } at[FAT32_DIR_INDEX_WINDOWS + 1];
+    uint16_t hash[FAT32_DIR_INDEX_NAMES];
+};
+#define FAT32_DIR_INDEX_PAGES ((sizeof(struct fat32_dir_index) + 4095u) / 4096u)
+
 struct fat32_volume {
     struct fat32_bpb    bpb;
     char                label[12];  /* BPB BS_VolLab (11 chars + NUL, space-trimmed) */
@@ -187,10 +224,15 @@ struct fat32_volume {
      * is read from byte dir_cont_offset of cluster dir_cont_cluster, the chain
      * guard going on from dir_cont_walk (fat32_dir_listing_at). */
     uint32_t            dir_base;
+    int                 dir_base_known;  /* dir_base is the slot's place (a lookup may jump) */
     int                 dir_more;
     uint32_t            dir_cont_cluster;
     uint32_t            dir_cont_offset;
     struct fat32_chain_walk dir_cont_walk;
+    /* The name index of the listed directory, made on the first lookup past
+     * its first listing (NULL until then, or when no memory was free: then a
+     * lookup reads the directory in order). fat32_dir_index_release frees it. */
+    struct fat32_dir_index *dir_index;
     uint64_t            dir_listings_built;  /* listings read from the disk (fat32_read_dir) */
     /* The nodes finddir returns. dir_files[] is the listing of one directory
      * and is rebuilt for every other directory listed, so a node a handle
@@ -310,6 +352,8 @@ static inline void fat32_dir_cache_invalidate(struct fat32_volume *vol)
 {
     vol->dir_file_count = 0;
     vol->dir_cache_valid = 0;
+    if (vol->dir_index)
+        vol->dir_index->dir = FAT32_DIR_CACHE_NONE;
 }
 
 int fat32_chain_visit(const struct fat32_volume *vol, uint32_t cluster, struct fat32_chain_walk *w);
@@ -444,6 +488,7 @@ int      fat32_dir_listing_at(struct fat32_volume *vol, uint32_t dir_cluster, ui
                               struct fat32_file **slot);
 struct fat32_file *fat32_dir_listing_find(struct fat32_volume *vol, uint32_t dir_cluster,
                                           const char *name);
+void     fat32_dir_index_release(struct fat32_volume *vol);
 /* Set the size of the file whose entry starts at `f->first_cluster`: at the
  * entry's recorded place when it still holds that file, else by a walk of its
  * directory, which records the place for the next update. */

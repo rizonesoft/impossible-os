@@ -185,8 +185,10 @@ static int fx_open(struct fx_volume *fx)
 
 static void fx_close(struct fx_volume *fx)
 {
-    if (fx->vol)
+    if (fx->vol) {
+        fat32_dir_index_release(fx->vol);
         pmm_free_run(fx->vol, fx->vol_pages);
+    }
     if (fx->disk)
         pmm_free_run(fx->disk, fx->disk_pages);
     fx->vol = (struct fat32_volume *)0;
@@ -3316,14 +3318,14 @@ static void fx_fill_dir(struct vfs_node *dir, char c, uint32_t first, uint32_t n
  * because a read takes at most one place and moves it along the chain. A
  * read that took a new place at every break filled all eight with its own,
  * so the other reader walked from far back each time. */
-static void test_fat32_two_readers_in_a_fragmented_file(void)
+static void fx_fragmented_readers(uint32_t readers)
 {
     static uint8_t blk[512], got[4096];
-    const uint32_t clusters = 1200u, half = 600u * 512u;
+    const uint32_t clusters = 1200u, part = (clusters / readers) * 512u;
     struct fx_volume fx;
     struct fat32_file root;
     struct vfs_node *a, *b;
-    uint32_t c, i, turn, off, reads = 0, same = 1;
+    uint32_t c, i, turn, off, before, far = 0, same = 1;
 
     TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
     if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
@@ -3343,19 +3345,31 @@ static void test_fat32_two_readers_in_a_fragmented_file(void)
     fx.watch_lo = FX_RESERVED;
     fx.watch_hi = FX_RESERVED + 2u * FX_FAT_SECTORS;
     fx.watch_sectors = 0;
-    for (turn = 0; turn < 2u * 30u; turn++) {
-        off = (turn % 2u) * half + (turn / 2u) * sizeof(got);
+    for (turn = 0; turn < readers * 20u; turn++) {
+        off = (turn % readers) * part + (turn / readers) * sizeof(got);
         fx_cold(&fx);
+        before = fx.watch_sectors;
         TEST_ASSERT_EQ(fat32_file_ops.read(a, off, sizeof(got), got), (int)sizeof(got), "read");
         for (i = 0; i < sizeof(got); i++)
             same &= got[i] == (uint8_t)((off + i) * 13u);
-        reads++;
+        /* A read's links (its 8 clusters and the one before) sit in at most
+         * two FAT sectors; walking from another reader's place crosses more. */
+        far += turn >= readers && fx.watch_sectors - before > 2u;
     }
     TEST_ASSERT(same, "every chunk reads back what was written");
-    /* 8 links of a read sit in one or two FAT sectors; walking from the
-     * other reader's place crosses about ten. */
-    TEST_ASSERT(fx.watch_sectors <= 2u * reads + 2u, "each read walks only its own links");
+    TEST_ASSERT_EQ(far, 0u, "no read walks past its own links");
     fx_close(&fx);
+}
+
+static void test_fat32_two_readers_in_a_fragmented_file(void)
+{
+    fx_fragmented_readers(2u);
+}
+
+/* Five readers keep five places: a read replaces the place it walked on from. */
+static void test_fat32_five_readers_in_a_fragmented_file(void)
+{
+    fx_fragmented_readers(5u);
 }
 
 /* Lookups taking turns between a name in the first listing and one in the
@@ -3381,6 +3395,37 @@ static void test_fat32_lookups_back_and_forth_read_two_parts(void)
     built = fx.vol->dir_listings_built;
     TEST_ASSERT(fat32_dir_ops.finddir(&root.node, "NONE.TXT") == 0, "a missing name is not found");
     TEST_ASSERT(fx.vol->dir_listings_built - built <= 5u, "reading each of the five parts once");
+    built = fx.vol->dir_listings_built;
+    TEST_ASSERT(fat32_dir_ops.finddir(&root.node, "GONE.TXT") == 0, "another missing name");
+    TEST_ASSERT_EQ(fx.vol->dir_listings_built - built, 0u, "is answered by the index, reading nothing");
+    fx_close(&fx);
+}
+
+/* Opening every name of a long directory in its order reads each part of the
+ * directory once: a lookup past the listing reads on from where it stopped,
+ * never the parts before it again. */
+static void test_fat32_ordered_opens_read_each_part_once(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+    char name[9] = "F000.TXT";
+    uint32_t i, built, found = 0;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_root_dir(&fx, &root);
+    fx_fill_dir(&root.node, 'F', 0, 600u);
+    fat32_dir_cache_invalidate(fx.vol);
+    built = fx.vol->dir_listings_built;
+    for (i = 0; i < 600u; i++) {
+        name[1] = (char)('0' + i / 100u);
+        name[2] = (char)('0' + i / 10u % 10u);
+        name[3] = (char)('0' + i % 10u);
+        found += fat32_dir_ops.finddir(&root.node, name) != 0;
+    }
+    TEST_ASSERT_EQ(found, 600u, "every name opens");
+    /* Five windows, the first read twice: once listed, once indexed. */
+    TEST_ASSERT(fx.vol->dir_listings_built - built <= 6u, "reading each part of the directory once");
     fx_close(&fx);
 }
 
@@ -6404,8 +6449,12 @@ void test_register_fat32(void)
                             test_fat32_five_readers_walk_no_links, TEST_CAT_FS);
     test_suite_register_cat("FAT32: two readers in a fragmented file walk only their own links",
                             test_fat32_two_readers_in_a_fragmented_file, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: five readers in a fragmented file walk only their own links",
+                            test_fat32_five_readers_in_a_fragmented_file, TEST_CAT_FS);
     test_suite_register_cat("FAT32: lookups back and forth read two parts of a long directory",
                             test_fat32_lookups_back_and_forth_read_two_parts, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: opening a long directory in order reads each part once",
+                            test_fat32_ordered_opens_read_each_part_once, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a full listing is kept across deletes",
                             test_fat32_full_listing_kept_across_deletes, TEST_CAT_FS);
     test_suite_register_cat("FAT32: interleaved readers keep their places",
