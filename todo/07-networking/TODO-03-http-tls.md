@@ -40,7 +40,7 @@ title: "TODO-03 -- HTTP/HTTPS Client & TLS"
 
 | ⭐  | Order | Deliverable                                                                             | Depends On                                                     | Status |
 | --- | :---: | --------------------------------------------------------------------------------------- | -------------------------------------------------------------- | :----: |
-| 💎  |   1   | §1 URL parser -- `struct url`, scheme/host/port/path/query split, no heap               | Nothing -- standalone parser                                   |  [/]   |
+| 💎  |   1   | §1 URL parser -- `struct url`, scheme/host/port/path/query split, no heap               | Nothing -- standalone parser                                   |  [x]   |
 | 💎  |   2   | §2 HTTP GET -- `http_get()`, status line + header parse, body read, 5-hop redirect      | §1 (URL); DNS + socket layer (TODO-02)                         |  [ ]   |
 | 💎  |   3   | §3 HTTP POST + chunked TE -- `http_post()`, `Content-Length`, hex chunk decoder         | §2 (baseline HTTP send/receive)                                |  [ ]   |
 | ⭐  |   4   | §4 `wget`/`curl` shell commands -- progress bar, file save, FTP stub                    | §2, §3 (HTTP client must work before shell commands wire it)   |  [ ]   |
@@ -74,6 +74,9 @@ The caller supplies storage of at least the input length plus one byte, which ca
 - [x] Correct the IPv6 and browser roadmap references and identify the dual-stack socket API as the transport owner.
   - P3, completion pass at `da71364b7`, `todo/07-networking/TODO-03-http-tls.md:26-27`
   - Recommendation: Replace both wildcard references with canonical XREFs to 07-networking/TODO-04-ipv6-dual-stack.md and 07-networking/TODO-07-web-browser.md. Align the IPv6 note with the existing dual-stack socket plan.
+
+> **Verified:** 2026-12-13 | commit `57a41be6c` | 9/9 items | build OK | tests 43384/43384 PASS (43367 kernel + 17 user-mode), smoke matrix 50/50, WHPX IPC 442/442 including 49 URL assertions, desktop reached with advisory timing misses, URL fuzz 690880 runs
+> **Quality reviewed:** 2026-12-13 | Codex 15x (1 plan, 6 rounds, 6 performance, 1 completion, 1 reconciliation) | 14L fixed, 0 open | scope: kernel-code-quality
 
 ## 2. HTTP GET
 
