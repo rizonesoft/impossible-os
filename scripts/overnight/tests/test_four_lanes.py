@@ -5941,9 +5941,12 @@ def test_the_specified_pins_hold_disjoint_rows_of_the_real_focus_plan():
            for name, pin in SHIPPED_PINS.items()}
     assert all(got.values()), {n: len(v) for n, v in got.items()}
     assert not got["lane-11"] & got["lane-12"] and not got["lane-11"] & got["lane-13"] and not got["lane-12"] & got["lane-13"]
-    assert got["lane-11"] | (got["lane-12"] & rows[3]) == rows[3]   # phase 3 is split between 11 and 12, nothing left out
-    assert got["lane-12"] - rows[3] == rows[7]                    # and lane 12 holds every row of phase 7 (Q149)
-    assert got["lane-13"] == rows[8]
+    # A pin owns only the rows a worker's lease can hold: a row naming an orchestrator-only file stays main's (Q147),
+    # so "nothing left out" is measured against the leasable rows of each phase.
+    leasable = {ph: {k for k in rows.get(ph, ()) if bus._worker_leasable(REPO, k)} for ph in (3, 7, 8)}
+    assert got["lane-11"] | (got["lane-12"] & rows[3]) == leasable[3]   # phase 3 is split between 11 and 12
+    assert got["lane-12"] - rows[3] == leasable[7]                       # and lane 12 holds phase 7 (Q149)
+    assert got["lane-13"] == leasable[8]
 
 def test_a_focus_plan_cut_at_a_row_boundary_is_unreadable(temp_repo):
     """Round 6: a save that ends cleanly after a whole row still lacks the writer's end mark."""
