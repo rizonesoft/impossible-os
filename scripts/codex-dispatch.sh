@@ -46,8 +46,9 @@
 
 set -u
 # Every reviewer launch, both routes, runs as a reviewer and never as the writer that started it (lanes section 47):
-# the writer markers are dropped and IMPOSSIBLE_OS_REVIEWER set, so the Codex Stop hook never holds a review pass.
-REVIEWER_ENV="-u IMPOSSIBLE_OS_LANE -u IMPOSSIBLE_OS_CODEX_WRITER IMPOSSIBLE_OS_REVIEWER=1"
+# the writer markers are dropped and IMPOSSIBLE_OS_REVIEWER=1 set, so the Codex Stop hook never holds a review pass.
+# Only env options here: env reads -u only before its first NAME=value, so the marker is set beside the others below.
+REVIEWER_ENV="-u IMPOSSIBLE_OS_LANE -u IMPOSSIBLE_OS_CODEX_WRITER"
 # This script never waits on its caller. Its stderr goes through a relay it does not wait for: every line it
 # writes there is short (far under a pipe's 64 KiB), so a caller that keeps stderr open without reading can stall
 # only the relay, never the review, its receipt or its .done (performance review, 2026-11-23). The relay ends at
@@ -284,7 +285,7 @@ run_companion() {
     unlocked env PASS_COMPANION="$COMPANION" PASS_EFFORT="$EFFORT" PASS_DIR="$PASS_DATA" PASS_REVIEWER_ENV="$REVIEWER_ENV" \
         python3 "$LIMITER" "${deadline[@]}" 'p="$(cat -- "$PASS_DIR/prompt" && printf x)" || exit 2
             exec env $PASS_REVIEWER_ENV -u CODEX_COMPANION_APP_SERVER_ENDPOINT -u CODEX_COMPANION_APP_SERVER_PID_FILE \
-                -u CODEX_COMPANION_APP_SERVER_LOG_FILE CLAUDE_PLUGIN_DATA="$PASS_DIR" TMPDIR="$PASS_DIR" \
+                -u CODEX_COMPANION_APP_SERVER_LOG_FILE IMPOSSIBLE_OS_REVIEWER=1 CLAUDE_PLUGIN_DATA="$PASS_DIR" TMPDIR="$PASS_DIR" \
                 node "$PASS_COMPANION" adversarial-review ${PASS_EFFORT:+--effort "$PASS_EFFORT"} -- "${p%x}"' \
         >> "$log" 2>&1 &
     PASS_SUPERVISOR=$!
@@ -968,7 +969,7 @@ printf '%s' "$PROMPT" | PASS_COMPANION="$COMPANION" PASS_DIR_LIB="$PASS_DIR_LIB"
         trap "rm -rf -- \"\$d\"" EXIT
         p="$(cat && printf x)"
         env $PASS_REVIEWER_ENV -u CODEX_COMPANION_APP_SERVER_ENDPOINT -u CODEX_COMPANION_APP_SERVER_PID_FILE \
-            -u CODEX_COMPANION_APP_SERVER_LOG_FILE CLAUDE_PLUGIN_DATA="$d" TMPDIR="$d" \
+            -u CODEX_COMPANION_APP_SERVER_LOG_FILE IMPOSSIBLE_OS_REVIEWER=1 CLAUDE_PLUGIN_DATA="$d" TMPDIR="$d" \
             node "$PASS_COMPANION" adversarial-review -- "${p%x}"' 2>&1 &
 PASS_SUPERVISOR=$!
 wait "$PASS_SUPERVISOR"
