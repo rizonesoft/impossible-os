@@ -6558,6 +6558,110 @@ def test_lane_5_revalidates_snapshot_when_metadata_changes_during_prep(helper_re
             if fifo.exists() or fifo.is_symlink():
                 fifo.unlink()
 
+    # 7. Descriptor-first non-blocking reader: FIFO and symlink never hang and return <non-regular>.
+    fifo_probe = helper_repo["tmp"] / "probe.md"
+    os.mkfifo(fifo_probe)
+    link_probe = helper_repo["tmp"] / "link.md"
+    link_probe.symlink_to(app_md)
+    try:
+        assert bus._read_todo_entry_bytes(fifo_probe) == (None, "<non-regular>")
+        assert bus._read_todo_entry_bytes(link_probe) == (None, "<non-regular>")
+        reg_bytes, reg_hex = bus._read_todo_entry_bytes(app_md)
+        assert reg_bytes == app_md.read_bytes() and len(reg_hex) == 64
+    finally:
+        fifo_probe.unlink()
+        link_probe.unlink()
+
+    # 8. Committed symlink under todo/**/*.md: lane 5 fails closed across all 3 routes instead of
+    #    passing parity with matching <non-regular> markers while omitting symlinked debt.
+    monkeypatch.setattr(bus, "_prepare_worker", orig_prep)
+    saved_head_s8 = git(primary, "rev-parse", "HEAD").stdout.strip()
+    ext_todo = helper_repo["tmp"] / "linked-debt.md"
+    ext_todo.write_text(
+        "---\nschema_version: 1\nid: d11-t99\ntitle: Linked\ndomain: 11-apps\nstatus: active\n---\n\n"
+        "# TODO-99\n\n## Implementation Order\n\n| Section | Status | Depends On |\n| --- | :---: | --- |\n"
+        "| 1. Linked debt | [ ] | none |\n\n## 1. Linked debt\n\n> **Spawned-by:** section 1 (review)\n\n"
+        "- [ ] work `user/ready.c`\n"
+    )
+    sym_todo = primary / "todo" / "11-apps" / "TODO-99-linked.md"
+    sym_todo.symlink_to(ext_todo)
+    try:
+        git(primary, "add", "todo/11-apps/TODO-99-linked.md")
+        git(primary, "commit", "-qm", "commit symlinked todo")
+        with pytest.raises(bus.BusError, match="cannot snapshot"):
+            bus.cmd_claim_next(argparse.Namespace(lane="lane-5", candidates_json=None, paths=None), primary)
+        with pytest.raises(bus.BusError, match="cannot snapshot"):
+            bus.cmd_claim_section(
+                argparse.Namespace(lane="lane-5", todo="todo/11-apps/TODO-02-app.md", section="1", paths="user/ready.c"),
+                primary,
+            )
+        with pytest.raises(bus.BusError, match="cannot snapshot"):
+            bus.cmd_assign(
+                argparse.Namespace(
+                    lane="lane-5", todo="todo/11-apps/TODO-02-app.md", section="1",
+                    paths="user/ready.c", base_sha=None, notes="",
+                ),
+                primary,
+            )
+    finally:
+        git(primary, "reset", "--hard", saved_head_s8)
+        git(helper_repo["tmp"] / "impossible-os-lane-5", "reset", "--hard", saved_head_s8)
+        if sym_todo.exists() or sym_todo.is_symlink():
+            sym_todo.unlink()
+
+    # 9. Live protection check race: restore buildable debt section 2, then transiently insert an
+    #    orchestrator-only path (CLAUDE.md) into live section 2 during _protected_row and restore it before
+    #    parity. Because lane 5 evaluates _protected_row from snapshot text, debt still wins across all 3 routes.
+    saved_head_s9 = git(primary, "rev-parse", "HEAD").stdout.strip()
+    orig_protected = bus._protected_row
+    try:
+        app_md.write_text(
+            app_md.read_text()
+            .replace("| 2. App review debt | [x] | none |", "| 2. App review debt | [ ] | none |")
+            .replace("- [x] work `user/g.c`\n\n> **Verified:** 2026-12-13\n> **Quality reviewed:** 2026-12-13",
+                     "- [ ] work `user/g.c`")
+        )
+        plan_md.write_text(plan_md.read_text().replace(f"| [x]  | `{debt_ref}`", f"| [ ]  | `{debt_ref}`"))
+        git(primary, "add", "-A")
+        git(primary, "commit", "-qm", "restore buildable debt for protected race")
+        committed_debt_app = app_md.read_text()
+
+        for route in ("claim-next", "claim-section", "assign"):
+            pulsed = {"done": False}
+
+            def pulsing_protected(*a, **k):
+                pulsed["done"] = True
+                app_md.write_text(committed_debt_app.replace("- [ ] work `user/g.c`", "- [ ] work `CLAUDE.md`"))
+                try:
+                    return orig_protected(*a, **k)
+                finally:
+                    app_md.write_text(committed_debt_app)
+
+            monkeypatch.setattr(bus, "_protected_row", pulsing_protected)
+            if route == "claim-next":
+                assert bus.cmd_claim_next(argparse.Namespace(lane="lane-5", candidates_json=None, paths=None), primary) == 0
+                assert pulsed["done"]
+                claims_now = json.loads((helper_repo["state"] / "impossible-os" / "lanes" / "bus" / "claims.json").read_text())
+                assert any(c["section"] == 2 and c["owner"] == "lane-5" for c in claims_now["claims"].values())
+                bus_cmd(primary, "release", "lane-5")
+            elif route == "claim-section":
+                args = argparse.Namespace(lane="lane-5", todo="todo/11-apps/TODO-02-app.md", section="1", paths="user/ready.c")
+                with pytest.raises(bus.BusError, match="review-debt pile first"):
+                    bus.cmd_claim_section(args, primary)
+                assert pulsed["done"]
+            else:
+                args = argparse.Namespace(
+                    lane="lane-5", todo="todo/11-apps/TODO-02-app.md", section="1",
+                    paths="user/ready.c", base_sha=None, notes="",
+                )
+                with pytest.raises(bus.BusError, match="review-debt pile first"):
+                    bus.cmd_assign(args, primary)
+                assert pulsed["done"]
+    finally:
+        monkeypatch.setattr(bus, "_protected_row", orig_protected)
+        git(primary, "reset", "--hard", saved_head_s9)
+        git(helper_repo["tmp"] / "impossible-os-lane-5", "reset", "--hard", saved_head_s9)
+
 
 def test_lane_5_edge_cases_hardware_debt_fences_blocked_debt_cjson_and_unreadable_track(helper_repo):
     """Covers hardware-bound follow-ups, debt blocked by another lane's lease, --candidates-json intersection,

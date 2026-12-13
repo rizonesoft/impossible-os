@@ -28,6 +28,7 @@ from difflib import SequenceMatcher
 import collections
 import contextlib
 import fcntl
+import errno
 import hashlib
 import importlib.util
 import functools
@@ -1121,11 +1122,47 @@ def _load_lane5_authoritative_ready(repo_root: Path, *, script_root: Path | None
     return extra + auth_ready
 
 
+_MAX_TODO_SNAP_BYTES = 16 * 1024 * 1024
+
+
+def _read_todo_entry_bytes(path: Path) -> tuple[bytes | None, str]:
+    """Descriptor-first non-blocking reader for TODO corpus entries. Opens with O_NONBLOCK | O_NOFOLLOW,
+    validates S_ISREG on the opened fd, and reads bounded bytes from that same fd so concurrent FIFO/symlink
+    replacement can never hang inside bus_lock()."""
+    fd = -1
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return None, "<non-regular>"
+        return None, "<unreadable>"
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None, "<non-regular>"
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            buf = os.read(fd, 65536)
+            if not buf:
+                break
+            total += len(buf)
+            if total > _MAX_TODO_SNAP_BYTES:
+                return None, "<too-large>"
+            chunks.append(buf)
+        data = b"".join(chunks)
+        return data, hashlib.sha256(data).hexdigest()
+    except OSError:
+        return None, "<unreadable>"
+    finally:
+        os.close(fd)
+
+
 def _load_lane5_snapshot(root: Path, *, candidates_json: Path | None = None,
                          load_ready: bool = True) -> tuple[tuple, set[str] | None, list[dict] | None]:
-    """Capture one immutable copy of ROOT/todo, hash its exact bytes into snap_sig, and compute lane 5's
-    tracked plan refs and authoritative ready set exclusively from that immutable snapshot so a concurrent
-    edit-and-restore on main cannot produce readiness from bytes different from snap_sig."""
+    """Capture one immutable copy of ROOT/todo via descriptor-first non-blocking reads, hash its exact bytes
+    into snap_sig, and compute lane 5's tracked plan refs and authoritative ready set exclusively from that
+    immutable snapshot so concurrent edits, restores, or non-regular files cannot diverge from snap_sig."""
     live_tracked = _tracked_plan_refs(root)
     cjson_sig = None
     if candidates_json is not None:
@@ -1138,31 +1175,26 @@ def _load_lane5_snapshot(root: Path, *, candidates_json: Path | None = None,
         snap_dir = Path(tmp)
         todo_dir = root / "todo"
         items: list[tuple[str, str]] = []
+        bad_entry: tuple[str, str] | None = None
         if todo_dir.is_dir():
             for p in sorted(todo_dir.rglob("*.md")):
                 rel = p.relative_to(root).as_posix()
-                try:
-                    st = p.lstat()
-                except OSError:
-                    items.append((rel, "<unreadable>"))
-                    continue
-                if not stat.S_ISREG(st.st_mode):
-                    items.append((rel, "<non-regular>"))
-                    continue
-                try:
-                    data = p.read_bytes()
-                    digest = hashlib.sha256(data).hexdigest()
-                    dst = snap_dir / rel
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    dst.write_bytes(data)
-                except OSError:
-                    digest = "<unreadable>"
+                data, digest = _read_todo_entry_bytes(p)
                 items.append((rel, digest))
+                if data is None:
+                    if bad_entry is None:
+                        bad_entry = (rel, digest)
+                    continue
+                dst = snap_dir / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(data)
         if (root / "scripts").is_dir():
             os.symlink((root / "scripts").resolve(), snap_dir / "scripts")
         snap_sig = (str(root), tuple(items), cjson_sig)
         if live_tracked is None:
             return snap_sig, None, None
+        if bad_entry is not None:
+            raise BusError(f"cannot snapshot {bad_entry[0]} ({bad_entry[1]}); lane 5 requires regular readable TODO files")
         tracked = _tracked_plan_refs(snap_dir)
         if tracked is None or not load_ready:
             return snap_sig, tracked, None
@@ -1791,24 +1823,13 @@ def _lane5_debt_match(cand: dict, tracked: set[str] | None = None) -> bool:
 
 
 def _todo_corpus_hashes(root: Path) -> tuple[tuple[str, str], ...]:
-    """Deterministic SHA-256 manifest of every *.md entry under ROOT/todo, recording non-regular entries explicitly."""
+    """Deterministic SHA-256 manifest of every *.md entry under ROOT/todo via descriptor-first non-blocking reads."""
     items: list[tuple[str, str]] = []
     todo_dir = root / "todo"
     if todo_dir.is_dir():
         for p in sorted(todo_dir.rglob("*.md")):
             rel = p.relative_to(root).as_posix()
-            try:
-                st = p.lstat()
-            except OSError:
-                items.append((rel, "<unreadable>"))
-                continue
-            if not stat.S_ISREG(st.st_mode):
-                items.append((rel, "<non-regular>"))
-                continue
-            try:
-                digest = hashlib.sha256(p.read_bytes()).hexdigest()
-            except OSError:
-                digest = "<unreadable>"
+            _data, digest = _read_todo_entry_bytes(p)
             items.append((rel, digest))
     return tuple(items)
 
@@ -1941,7 +1962,11 @@ def _worker_checkout_has_section(root: Path, prep: _WorkerPrep | None, todo_file
     snap_items = dict(snap_sig[1]) if len(snap_sig) > 1 else {}
     wt_items = dict(_todo_corpus_hashes(wt))
     for rel in sorted(set(snap_items) | set(wt_items)):
-        if snap_items.get(rel) != wt_items.get(rel):
+        sd = snap_items.get(rel)
+        wd = wt_items.get(rel)
+        if (sd and sd.startswith("<")) or (wd and wd.startswith("<")):
+            return f"worker checkout at {prep.base_sha[:12]} cannot verify TODO state ({rel}: {sd or wd}); fix and retry"
+        if sd != wd:
             return f"worker checkout at {prep.base_sha[:12]} has stale TODO state ({rel}); commit on main and retry"
     if _todo_snapshot_sig(root)[1] != snap_sig[1]:
         raise _SnapshotStale()
@@ -1966,7 +1991,7 @@ def _lane5_waiting_debt(root: Path, lane_map: dict, ready_cands: list[dict], cla
         key = f"{tf} {SEC_SIGN}{sec}"
         if key in claims and claims[key].get("state") != "landed":
             continue
-        if _protected_row(root, tf, sec):
+        if _protected_row(root, tf, sec, text=c.get("text")):
             continue
         # Match claim-next's leaseability rules: debt blocked by another lane's lease or Claude routing does not
         # stall direct claims of disjoint product work.
@@ -2166,17 +2191,19 @@ def _pin_match(root: Path, cfg: dict, cand: dict, rows: dict[int, set[tuple[str,
     return _worker_leasable(root, key)               # main's current section, never a worker's older copy
 
 
-def _protected_row(root: Path, todo_file: str, section: int) -> str | None:
-    """Why no worker may hold the row: its section, as the primary checkout ROOT holds it now, names an
-    orchestrator-only file. Every worker admission (claim-next, claim-section, assign) asks this whatever paths it
-    was given: an explicit lease that leaves the file out still holds a row only main can finish (Q147)."""
-    try:
-        # The index raises when the file cannot be stat-ed, read or decoded (no evidence); a readable file without
-        # the section is evidence too: main holds no text for that row, protected or not.
-        text = _section_index(root, todo_file).get(int(section), "")
-    except (OSError, UnicodeDecodeError):
-        return (f"{todo_file} {SEC_SIGN}{section} cannot be read from the primary checkout; no worker takes a row "
-                "whose section cannot be established")
+def _protected_row(root: Path, todo_file: str, section: int, *, text: str | None = None) -> str | None:
+    """Why no worker may hold the row: its section, as the primary checkout ROOT holds it now (or the caller's
+    immutable snapshot TEXT), names an orchestrator-only file. Every worker admission (claim-next, claim-section,
+    assign) asks this whatever paths it was given: an explicit lease that leaves the file out still holds a row
+    only main can finish (Q147)."""
+    if text is None:
+        try:
+            # The index raises when the file cannot be stat-ed, read or decoded (no evidence); a readable file without
+            # the section is evidence too: main holds no text for that row, protected or not.
+            text = _section_index(root, todo_file).get(int(section), "")
+        except (OSError, UnicodeDecodeError):
+            return (f"{todo_file} {SEC_SIGN}{section} cannot be read from the primary checkout; no worker takes a row "
+                    "whose section cannot be established")
     named = _names_orchestrator_only(todo_file, text)
     if named:
         return (f"{todo_file} {SEC_SIGN}{section} names the orchestrator-only file {named}; main takes it "
@@ -2504,7 +2531,8 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                     skipped.append({"claim": key, "reason": f"landed at {str(gone['main_sha'])[:12]}, which this "
                                                             "checkout does not hold: fast-forward main"})
                     continue
-                protected = None if is_main else _protected_row(pin_root, tf, int(sec))
+                protected = None if is_main else _protected_row(
+                    pin_root, tf, int(sec), text=cand.get("text") if args.lane == LANE5_NAME else None)
                 if protected:
                     skipped.append({"claim": key, "reason": protected})
                     continue
@@ -2673,11 +2701,13 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
         if _todo_snapshot_sig(root) != snap_sig:
             raise _SnapshotStale()
         _reap_stale_locked(now_map, claims_data, apply=True, handoffs_data=handoffs_data)
-        why = _retired_refusal(now_map, args.lane) or (None if is_main else _protected_row(root, todo_file, sec))
-        if why:
-            raise BusError(why)
         cand = (_lane5_snapshot_cand(root, todo_file, sec, ready_cands) if args.lane == LANE5_NAME
                 else {"todo_file": todo_file, "section": sec, "text": _infer_section_text(root, todo_file, sec)})
+        why = _retired_refusal(now_map, args.lane) or (
+            None if is_main else _protected_row(
+                root, todo_file, sec, text=cand.get("text") if args.lane == LANE5_NAME else None))
+        if why:
+            raise BusError(why)
         if explicit is not None:
             paths = explicit
             if args.lane == LANE5_NAME:
@@ -2994,7 +3024,8 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
             if why_merge:
                 return why_merge, now_map, base_paths, root
         other_paths = _other_reserved_paths(now_map, claims_data, args.lane)
-        return (_retired_refusal(now_map, args.lane) or _protected_row(root, todo_file, sec)
+        return (_retired_refusal(now_map, args.lane)
+                or _protected_row(root, todo_file, sec, text=cand.get("text") if args.lane == LANE5_NAME else None)
                 or _refuse_claude_routed(now_map, eff_paths, False)   # the map as it is now, not at the command's start
                 or _helper_refusal(now_map, args.lane, cand, live, root, rows,
                                    tracked=tracked, ready_cands=ready_cands, claims=claims_data["claims"],
