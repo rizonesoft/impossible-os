@@ -562,6 +562,8 @@ Windows file system drivers support opportunistic locks that allow clients to ca
   - Test: `fat32_shutdown_retry_marks_in_use_first`.
 - [x] An orderly shutdown seals every mounted FAT32 volume (`fat32_seal_mounted`), so a written D: is not repaired in full at its next mount (performance pass, P2)
   - `fat32_volume_from_root` refuses another filesystem's root. Test: `fat32_shutdown_seals_every_mounted_volume`.
+- [x] A device that refuses the in-use marker is asked once per flush, not once per dirty sector, and a volume left dirty is not flushed again at shutdown (performance pass, P2)
+  - `scache_write_blocked`; `fat32_mark_clean` returns whether it staged the marker. Test: `fat32_failed_marker_tried_once_per_flush`.
 
 ---
 

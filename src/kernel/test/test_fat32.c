@@ -6593,6 +6593,54 @@ static void test_fat32_shutdown_seals_every_mounted_volume(void)
     fx_close(&fx);
 }
 
+/* A device that cannot take the in-use marker is asked for it once per
+ * flush, not once per dirty sector: a failing USB drive answers each try
+ * slowly, and a shutdown would wait on every one. */
+static void test_fat32_failed_marker_tried_once_per_flush(void)
+{
+    struct fx_volume fx;
+    struct fat32_volume *mounted;
+    struct fat32_file root;
+    uint8_t sector[512];
+    uint32_t k, fat0;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_write_boot_sector(&fx);
+    fx_disk_clean(&fx);
+    mounted = fat32_init(&fx.dev);
+    TEST_ASSERT(mounted != (struct fat32_volume *)0, "the clean volume mounts");
+    if (!mounted) { fx_close(&fx); return; }
+    fat0 = mounted->bpb.first_fat_sector;
+    for (k = 1; k <= 4u; k++) {
+        TEST_ASSERT_EQ(fat32_read_sector(mounted, fat0 + k, sector), 0, "a FAT sector is read");
+        sector[0] = (uint8_t)(0xF0u + k);
+        TEST_ASSERT_EQ(fat32_write_sector(mounted, fat0 + k, sector), 0, "and changed in cache");
+    }
+    fx.fail_write_lba = fat0;       /* the in-use marker cannot be written */
+    fx.watch_lo = fat0;
+    fx.watch_hi = fat0 + 1u;
+    fx.watch_writes = 0;
+    TEST_ASSERT(scache_flush(mounted) != 0, "the flush fails");
+    TEST_ASSERT_EQ(fx.watch_writes, 1u, "the marker is tried once, not once per dirty sector");
+    memset(&root, 0, sizeof(root));
+    root.volume = mounted;
+    root.first_cluster = FX_ROOT_CLUSTER;
+    root.node.fs_data = &root;
+    root.node.type = VFS_DIRECTORY;
+    root.node.ops = &fat32_dir_ops;
+    s_seal_fat_root = &root.node;
+    fx.watch_writes = 0;
+    TEST_ASSERT_EQ(fat32_seal_mounted(fx_seal_root_of), 1, "the volume is reported left dirty");
+    s_seal_fat_root = (struct vfs_node *)0;
+    TEST_ASSERT_EQ(fx.watch_writes, 1u, "and its shutdown tries the marker once");
+    fx.fail_write_lba = FX_NO_FAULT;
+    fx.watch_lo = fx.watch_hi = 0;
+    fat32_dir_index_release(mounted);
+    pmm_free_run(mounted, (sizeof(struct fat32_volume) + 4095u) / 4096u);
+    fx_close(&fx);
+}
+
 /* A shutdown whose flush failed is sealed with no clean marker staged: a
  * retry still puts the in-use marker on the device before the metadata. */
 static void test_fat32_shutdown_retry_marks_in_use_first(void)
@@ -7839,6 +7887,8 @@ void test_register_fat32(void)
                             test_fat32_shutdown_flush_marks_in_use_first, TEST_CAT_FS);
     test_suite_register_cat("fat32_shutdown_seals_every_mounted_volume",
                             test_fat32_shutdown_seals_every_mounted_volume, TEST_CAT_FS);
+    test_suite_register_cat("fat32_failed_marker_tried_once_per_flush",
+                            test_fat32_failed_marker_tried_once_per_flush, TEST_CAT_FS);
     test_suite_register_cat("fat32_shutdown_retry_marks_in_use_first",
                             test_fat32_shutdown_retry_marks_in_use_first, TEST_CAT_FS);
     test_suite_register_cat("fat32_stale_marker_sector_keeps_in_use",

@@ -86,12 +86,14 @@ int fat32_is_dirty(struct fat32_volume *vol);
 
 /* Mark volume dirty (on mount) or clean (on unmount/shutdown). */
 void fat32_mark_dirty(struct fat32_volume *vol);
-void fat32_mark_clean(struct fat32_volume *vol);
+/* fat32_mark_clean returns 0 once the clean marker is staged, -1 when the
+ * volume stays dirty (metadata did not reach the device, repair pending). */
+int fat32_mark_clean(struct fat32_volume *vol);
 
 /* Orderly shutdown: mark every FAT32 volume mounted under a drive letter
  * clean (fat32_mark_clean) and flush it to its device. root_of names the
  * root mounted under a letter, or NULL (vfs_get_drive_root). Returns the
- * number of volumes whose flush failed. */
+ * number of volumes left dirty or whose flush failed. */
 int fat32_seal_mounted(struct vfs_node *(*root_of)(char letter));
 
 /* Run filesystem consistency check under the volume lock. fix=0 for

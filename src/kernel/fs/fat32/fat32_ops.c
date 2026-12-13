@@ -2053,10 +2053,12 @@ void fat32_mark_dirty(struct fat32_volume *vol)
     fat32_unlock(vol);
 }
 
-void fat32_mark_clean(struct fat32_volume *vol)
+int fat32_mark_clean(struct fat32_volume *vol)
 {
+    int staged = 0;
+
     if (!vol)
-        return;
+        return -1;
     /* The clean marker vouches for everything a mount would otherwise check:
      * the FAT, the directories and the FSInfo free count. They reach the
      * device first; a volume whose metadata did not land stays dirty, so the
@@ -2064,7 +2066,7 @@ void fat32_mark_clean(struct fat32_volume *vol)
      * count that may be stale. A caller refused the lock leaves the volume
      * dirty, so the next mount checks it. */
     if (fat32_lock(vol) != 0)
-        return;
+        return -1;
     /* The pending metadata goes out before the seal, through the write path
      * that puts the in-use marker on the device first: flushed sealed, it
      * would land under the old clean marker, and a flush cut short would
@@ -2077,9 +2079,12 @@ void fat32_mark_clean(struct fat32_volume *vol)
         klog(LOG_WARN, "fat32", "clean marker withheld: volume metadata did not reach the device");
     else if (vol->needs_repair || vol->reclaims_pending)
         klog(LOG_WARN, "fat32", "clean marker withheld: this session left space or an entry for repair");
-    else
+    else {
         fat32_set_clean_marker(vol);
+        staged = vol->clean_staged;
+    }
     fat32_unlock(vol);
+    return staged ? 0 : -1;
 }
 
 int fat32_seal_mounted(struct vfs_node *(*root_of)(char letter))
@@ -2098,7 +2103,12 @@ int fat32_seal_mounted(struct vfs_node *(*root_of)(char letter))
 
         if (!vol)
             continue;
-        fat32_mark_clean(vol);
+        /* A volume left dirty has had its one flush: another would only
+         * ask a failing device again, and the next mount repairs it. */
+        if (fat32_mark_clean(vol) != 0) {
+            failed++;
+            continue;
+        }
         if (vfs_flush(root) != 0) {
             klog(LOG_WARN, "fat32", "%c: cache flush failed: the clean marker may not be durable", (uint64_t)letter);
             failed++;

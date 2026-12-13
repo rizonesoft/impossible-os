@@ -360,6 +360,15 @@ static scache_entry_t *scache_evict(struct fat32_volume *vol)
     return &vol->cache[lru_idx];
 }
 
+/* A failed write that every later write of this volume would fail the same
+ * way: the volume turned read-only, or the in-use marker each write waits for
+ * could not be written. A flush stops there rather than retrying the marker
+ * once per sector, which a failing device answers slowly every time. */
+static int scache_write_blocked(const struct fat32_volume *vol)
+{
+    return vol->read_only || (!vol->in_use_marked && !vol->clean_staged);
+}
+
 int scache_flush(struct fat32_volume *vol)
 {
     int i;
@@ -369,9 +378,10 @@ int scache_flush(struct fat32_volume *vol)
             if (fat32_dev_write(vol, vol->cache[i].sector, 1,
                                                vol->cache[i].data) != 0) {
                 /* Keep the slot dirty so a later flush can retry; the
-                 * caller's durability decision needs the failure. A volume
-                 * that turned read-only writes nothing back. */
+                 * caller's durability decision needs the failure. */
                 rc = -1;
+                if (scache_write_blocked(vol))
+                    break;
                 continue;
             }
             vol->cache[i].dirty = 0;
@@ -384,11 +394,11 @@ int scache_flush(struct fat32_volume *vol)
 void scache_invalidate(struct fat32_volume *vol)
 {
     int i;
+    int blocked = 0;
     for (i = 0; i < SCACHE_SLOTS; i++) {
-        if (vol->cache[i].valid && vol->cache[i].dirty) {
-            (void)fat32_dev_write(vol, vol->cache[i].sector, 1,
-                         vol->cache[i].data);
-        }
+        if (!blocked && vol->cache[i].valid && vol->cache[i].dirty &&
+            fat32_dev_write(vol, vol->cache[i].sector, 1, vol->cache[i].data) != 0)
+            blocked = scache_write_blocked(vol);
         vol->cache[i].valid = 0;
         vol->cache[i].dirty = 0;
     }
