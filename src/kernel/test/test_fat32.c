@@ -3626,6 +3626,101 @@ static void test_fat32_listing_after_deletes_with_lookups(void)
     fx_close(&fx);
 }
 
+/* Read entry `idx` of `dir`, a listing of F<nnn>.TXT names: 1 when there is
+ * one, 0 at the end. *ordered goes 0 when its number is not above the one
+ * before (*prev), so a name listed twice or out of order is caught. */
+static uint32_t fx_count_listing_step(struct vfs_node *dir, uint32_t idx, uint32_t *prev, int *ordered)
+{
+    struct vfs_dirent de;
+    uint32_t num;
+
+    if (vfs_readdir_entry(dir, idx, &de) != VFS_DIR_ENTRY)
+        return 0;
+    num = (uint32_t)(de.name[1] - '0') * 100u + (uint32_t)(de.name[2] - '0') * 10u +
+          (uint32_t)(de.name[3] - '0');
+    if (idx != 0 && num <= *prev)
+        *ordered = 0;
+    *prev = num;
+    return 1;
+}
+
+/* A lookup builds the first two windows of the index, a name in the second
+ * is deleted, and the directory is then listed with a lookup of its first
+ * name after each entry: the shortened window still ends where the third
+ * starts, so the listing indexes the rest as it goes and reads two windows a
+ * step. */
+static void test_fat32_delete_in_partial_index_then_listing(void)
+{
+    static struct vfs_fs_driver drv;
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *dir = NULL;
+    char letter;
+    uint32_t idx = 0, built, found = 0, prev = 0;
+    int ordered = 1;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    drv.name = "test-fat32-part";
+    letter = fx_mount_filled(&fx, &root, &drv, "PRT", 600u, &dir);
+    if (!letter) { fx_close(&fx); return; }
+    TEST_ASSERT(fat32_dir_ops.finddir(dir, "F130.TXT") != 0, "a name in the second window is found");
+    TEST_ASSERT_EQ(vfs_unlink_in(dir, "F140.TXT"), 0, "a name of that window is deleted");
+    built = fx.vol->dir_listings_built;
+    while (fx_count_listing_step(dir, idx, &prev, &ordered)) {
+        found += fat32_dir_ops.finddir(dir, "F001.TXT") != 0;
+        idx++;
+    }
+    TEST_ASSERT_EQ(idx, 599u, "every remaining entry is listed");
+    TEST_ASSERT(ordered, "once each, in order");
+    TEST_ASSERT_EQ(found, 599u, "and every lookup finds its name");
+    TEST_ASSERT(fx.vol->dir_listings_built - built <= 2u * 599u + 8u, "reading two windows a step");
+    vfs_close(dir);
+    (void)vfs_unmount(letter);
+    fx_close(&fx);
+}
+
+/* Two long directories nobody looked a name up in, listed one entry each in
+ * turn: each gets an index as its reader moves past its first window, so
+ * every step reads the window it needs, never the directory from its start. */
+static void test_fat32_two_listings_in_turn(void)
+{
+    static struct vfs_fs_driver drv;
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *a = NULL, *b = NULL;
+    char path[] = "Z:\\TWB", letter;
+    uint32_t idx = 0, built, na = 0, nb = 0, pa = 0, pb = 0;
+    int oa = 1, ob = 1;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    drv.name = "test-fat32-turns";
+    letter = fx_mount_filled(&fx, &root, &drv, "TWA", 600u, &a);
+    if (!letter) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_dir_ops.create(&root.node, "TWB", VFS_DIRECTORY), 0, "a second directory");
+    path[0] = letter;
+    b = vfs_open(path, VFS_O_READ);
+    TEST_ASSERT(b != NULL, "it opens");
+    if (b) {
+        fx_fill_dir(b, 'F', 0, 600u);
+        fat32_dir_cache_invalidate(fx.vol);
+        built = fx.vol->dir_listings_built;
+        for (idx = 0; idx < 601u; idx++) {
+            na += fx_count_listing_step(a, idx, &pa, &oa);
+            nb += fx_count_listing_step(b, idx, &pb, &ob);
+        }
+        TEST_ASSERT_EQ(na, 600u, "the first lists every entry");
+        TEST_ASSERT_EQ(nb, 600u, "and so does the second");
+        TEST_ASSERT(oa && ob, "each in order");
+        TEST_ASSERT(fx.vol->dir_listings_built - built <= 2u * 601u + 16u, "reading one window a step");
+        vfs_close(b);
+    }
+    vfs_close(a);
+    (void)vfs_unmount(letter);
+    fx_close(&fx);
+}
+
 /* A directory holding more entries than one listing lists every one of them,
  * in order, and every name in it opens: the listing moves on through it. */
 static void test_fat32_long_directory_lists_and_opens_all(void)
@@ -6658,6 +6753,10 @@ void test_register_fat32(void)
                             test_fat32_truncating_opens_keep_the_index, TEST_CAT_FS);
     test_suite_register_cat("FAT32: after deletes a listing with lookups still jumps to its window",
                             test_fat32_listing_after_deletes_with_lookups, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a delete in a part-built index still lets the listing index on",
+                            test_fat32_delete_in_partial_index_then_listing, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: two long directories listed in turn read each part once",
+                            test_fat32_two_listings_in_turn, TEST_CAT_FS);
     test_suite_register_cat("FAT32: lookups back and forth read two parts of a long directory",
                             test_fat32_lookups_back_and_forth_read_two_parts, TEST_CAT_FS);
     test_suite_register_cat("FAT32: opening a long directory in order reads each part once",

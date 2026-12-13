@@ -513,6 +513,8 @@ Windows file system drivers support opportunistic locks that allow clients to ca
   - Full-path opens keep the subdirectory's index across the root lookup; a size change drops only the listing (`fat32_dir_listing_drop`), a delete marks the indexes shifted.
 - [x] Performance pass 7: a delete counts the name its window lost (`removed[]`, `dir_index_base`), so readdir keeps jumping; truncation and overwrite keep the indexes
   - `fat32_dir_lookup` records the entry's directory and chain place in `fat32_dirent_loc`; only fsck's repair, which has no place, still marks indexes shifted.
+- [x] Performance pass 8, a redesign: an indexed window is a fixed stretch of the chain (a fill stops at the next window's start), and readdir indexes a long directory itself
+  - `dir_index_adopt` takes the first listing as window 0, so the index costs no extra read; two directories listed in turn each read one window a step.
 
 **Test checkpoint:** Delete a large directory on a FAT32 volume: every device read and write of the operation runs with interrupts on and the volume lock held (fixture callbacks record both), timer ticks keep counting, and a reentrant caller, or a caller with interrupts off while another thread holds the lock, gets an error with no device I/O (one with interrupts off and the lock free tries once and proceeds). Test on: QEMU TCG (device emulation), bare metal.
 
