@@ -23,7 +23,10 @@ _OPT_OUT_RE = re.compile(r"^(SKIP_|ATTENDED_REPAIR_OVERRIDE$|CODEX_FLAG_OVERRIDE
 # RUN_MAIN_LOCK names the live runner lock: inherited, a fixture's run.sh takes the real lock instead of its
 # own, so a test that holds its own lock never makes it wait (the autostart test failed so on 2026-12-05).
 SESSION_ENV_KEYS = frozenset(
-    "OVERNIGHT_SEQUENCER_RUN IMPOSSIBLE_OS_LANE_SESSION TMUX TMUX_PANE RUN_ENGINE RUN_MAIN_LOCK".split())
+    "OVERNIGHT_SEQUENCER_RUN IMPOSSIBLE_OS_LANE_SESSION TMUX TMUX_PANE RUN_ENGINE RUN_MAIN_LOCK"
+    # A Codex writer's and a reviewer's identity: inherited, the Stop bridge holds or frees a fixture's session
+    # as that writer (lanes section 47, Astra round 10, 2026-12-13).
+    " IMPOSSIBLE_OS_CODEX_WRITER IMPOSSIBLE_OS_REVIEWER CODEX_REVIEWER_DISPATCH".split())
 # Every variable a lane session sets names that lane (scripts/lanes.py reads them as the caller's identity), so
 # the whole prefix is session identity: a worker's commit ran the gate suites as the worker otherwise.
 SESSION_ENV_PREFIX = "IMPOSSIBLE_OS_LANE"

@@ -1463,6 +1463,9 @@ def test_only_a_claim_the_lane_can_still_work_on_holds_it(tmp_path, monkeypatch)
         (tmp_path / "repo.json").write_text(owner)          # the bus would refuse this worker's release
         assert lanes.actionable_claims("lane-9") is None, owner
     (tmp_path / "repo.json").write_text(json.dumps({"common_dir": mine}))
+    claims["claims"]["n"] = None                            # one damaged entry beside a valid claim: the bus fails
+    (tmp_path / "claims.json").write_text(json.dumps(claims))     # its release on it, so nothing is held
+    assert lanes.actionable_claims("lane-9") is None
     (tmp_path / "claims.json").write_text("{torn")
     assert lanes.actionable_claims("lane-9") is None
     (tmp_path / "claims.json").unlink()
@@ -1515,3 +1518,11 @@ def test_a_linked_writer_reads_the_primary_checkouts_lane_library(tmp_path, monk
     monkeypatch.setenv("IMPOSSIBLE_OS_PRIMARY_ROOT", str(tmp_path))
     monkeypatch.setenv("IMPOSSIBLE_OS_LANE", "lane-9")
     assert bridge_mod._writer_hold_reason(str(tmp_path)) is None
+
+
+def test_writer_and_reviewer_identity_is_scrubbed_from_suites():
+    # A suite run from a Codex writer's or a reviewer's session must not judge its fixtures as that session.
+    from run_all import is_session_key
+    for key in ("IMPOSSIBLE_OS_CODEX_WRITER", "IMPOSSIBLE_OS_REVIEWER", "CODEX_REVIEWER_DISPATCH"):
+        assert is_session_key(key), key
+

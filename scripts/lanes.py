@@ -584,9 +584,11 @@ def actionable_claims(lane: str) -> list[str] | None:
     claims = data.get("claims") if isinstance(data, dict) else None
     if not isinstance(claims, dict):
         return None
+    if not all(isinstance(entry, dict) for entry in claims.values()):
+        return None                                  # the bus cannot release or hand off past this entry either
     out = []
     for entry in claims.values():
-        if (isinstance(entry, dict) and entry.get("owner") == lane and entry.get("state") in ACTIONABLE_CLAIM_STATES
+        if (entry.get("owner") == lane and entry.get("state") in ACTIONABLE_CLAIM_STATES
                 and isinstance(entry.get("todo_file"), str) and entry["todo_file"]
                 and isinstance(entry.get("section"), int) and not isinstance(entry.get("section"), bool)):
             out.append(f"{entry['todo_file']} section {entry['section']}")
