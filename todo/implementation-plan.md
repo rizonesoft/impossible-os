@@ -433,9 +433,9 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                          | Needs      | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [/]  | `D05 T04 §17` | FAT32 Volume-Lock Hold Time -- No Blocking Disk I/O Under the `cli` `vol->lock`                      | none       |     9 |
+| [/]  | `D05 T04 §17` | FAT32 Volume-Lock Hold Time -- No Blocking Disk I/O Under the `cli` `vol->lock`                      | none       |    11 |
 | [/]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                                           | none       |    20 |
-| [ ]  | `D05 T04 §23` | A FAT32 node found by lookup stays that file until the VFS claims it                                 | none       |     2 |
+| [ ]  | `D05 T04 §23` | A FAT32 node found by lookup stays that file until the VFS claims it                                 | none       |     4 |
 | [ ]  | `D02 T12 §45` | FAT32 chain trust: one repair rule and checked successors                                            | none       |     4 |
 | [ ]  | `D02 T12 §46` | FAT32 write-path performance: growth, gaps and first clusters                                        | none       |    12 |
 | [ ]  | `D05 T04 §19` | Create options: share access, file attributes and the create race                                    | none       |     6 |
@@ -1029,8 +1029,6 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D01 T29 §18` | Boot Critical-Path / Dependency / Resource-Wait Attribution                                          | none       |     7 |
 | [ ]  | `D01 T29 §20` | Boot Trend JSON Writer Hardening                                                                     | none       |     5 |
 | [ ]  | `D01 T29 §21` | Per-Driver Degraded-State Registry for Storage                                                       | none       |     1 |
-| Done | Section       | Deliverable                                                                                          | Needs      | Items |
-| :--: | ------------- | -------------------------------------------------------------------------------------------------    | ---------- | ----: |
 
 ### Phase 2 -- Kernel core: objects, processes, syscalls, the registry and executables
 
@@ -1665,7 +1663,7 @@ Memory protection, the allocators, paging and reclaim, the scheduler, SMP and th
 | [ ]  | `D03 T08 §4`  | Futexes                                                                            | none  |     8 |
 | [ ]  | `D03 T08 §5`  | `pthread_once` / `call_once`                                                       | none  |     6 |
 | [ ]  | `D03 T08 §7`  | Thread Cancellation                                                                | none  |    10 |
-| [ ]  | `D03 T08 §11` | Mutex Wait-Queue SMP-Safety Backfill                                               | none  |    11 |
+| [ ]  | `D03 T08 §11` | Mutex Wait-Queue SMP-Safety Backfill                                               | none  |    13 |
 | [ ]  | `D03 T09 §1`  | Named Pipes (NPFS) -- Server Endpoint                                              | none  |     8 |
 | [ ]  | `D03 T09 §2`  | Named Pipe Instances + Overlapped I/O                                              | none  |     7 |
 | [ ]  | `D03 T09 §3`  | Mailslots (MSFS)                                                                   | none  |     8 |

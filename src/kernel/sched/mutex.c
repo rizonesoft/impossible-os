@@ -43,14 +43,40 @@ void mutex_init_ordered(mutex_t *m, const char *name, uint32_t order)
     m->lock_order = order;
 }
 
-/* Take the mutex (1), or join its queue blocked (0): the caller yields and
- * comes back. With the queue full the thread stays runnable and polls. */
+/* Whether the caller owns m, read under the guard. The owner is two words
+ * (task, thread) cleared by unlock, so an unguarded reader preempted between
+ * them can pair one owner's task with a cleared thread id and mistake a
+ * sibling's hold for its own. */
+static int mutex_owned_by_locked(const mutex_t *m, uint32_t task, uint32_t tid)
+{
+    return atomic_read(&m->locked) && m->owner_task == task && m->owner_thread == tid;
+}
+
+int mutex_held_by_current(mutex_t *m)
+{
+    struct thread *t = thread_current();
+    uint64_t rflags;
+    int held;
+
+    spin_lock_irqsave(&m->guard, &rflags);
+    held = mutex_owned_by_locked(m, task_current()->pid, t ? t->id : 0);
+    spin_unlock_irqrestore(&m->guard, rflags);
+    return held;
+}
+
+/* Take the mutex (1), join its queue blocked (0), or report that the caller
+ * already holds it (-1). On 0 the caller yields and comes back; with the
+ * queue full the thread stays runnable and polls. */
 static int mutex_take_or_wait(mutex_t *m, struct task *task, struct thread *thread)
 {
     uint32_t tid = thread ? thread->id : 0;
     uint64_t rflags;
 
     spin_lock_irqsave(&m->guard, &rflags);
+    if (mutex_owned_by_locked(m, task->pid, tid)) {
+        spin_unlock_irqrestore(&m->guard, rflags);
+        return -1;
+    }
     if (atomic_cmpxchg(&m->locked, 0, 1) == 0) {
         m->owner_task   = task->pid;
         m->owner_thread = tid;
@@ -80,14 +106,7 @@ void mutex_lock(mutex_t *m)
     uint32_t my_task = cur_task->pid;
     struct thread *cur_thread = thread_current();
     uint32_t my_thread = cur_thread ? cur_thread->id : 0;
-
-    /* --- Self-deadlock detection --- */
-    if (atomic_read(&m->locked) && m->owner_task == my_task && m->owner_thread == my_thread) {
-        printk("[DEADLOCK] mutex \"%s\": thread %u (task %u) already holds this lock!\n",
-               m->name ? m->name : "?",
-               (uint64_t)my_thread, (uint64_t)my_task);
-        return;  /* avoid actual deadlock -- just warn and return */
-    }
+    int r;
 
     /* --- Lock ordering check --- */
     if (m->lock_order > 0 && current_max_lock_order >= m->lock_order) {
@@ -99,7 +118,15 @@ void mutex_lock(mutex_t *m)
         /* Continue anyway -- it's a warning, not a hard stop */
     }
 
-    while (!mutex_take_or_wait(m, cur_task, cur_thread)) {
+    /* Self-deadlock is detected under the guard, in the same step that would
+     * take the mutex: warn and return rather than wait on ourselves. */
+    while ((r = mutex_take_or_wait(m, cur_task, cur_thread)) != 1) {
+        if (r < 0) {
+            printk("[DEADLOCK] mutex \"%s\": thread %u (task %u) already holds this lock!\n",
+                   m->name ? m->name : "?",
+                   (uint64_t)my_thread, (uint64_t)my_task);
+            return;
+        }
         yield();
 
         /* Re-read cur_thread after waking up in case scheduler state changed */

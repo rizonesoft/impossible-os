@@ -64,3 +64,7 @@ int mutex_trylock(mutex_t *m);
 
 /* Check if the mutex is currently locked (for debugging). */
 int mutex_is_locked(mutex_t *m);
+
+/* 1 when the calling thread owns m, read under the mutex's guard so a
+ * concurrent unlock cannot present a half-cleared owner. */
+int mutex_held_by_current(mutex_t *m);

@@ -43,9 +43,9 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [x]  | `D02 T12 §34` | Per-service SSDT argument counts                                                | none  |    59 |
 | [x]  | `D02 T12 §35` | Review follow-up: Native signatures of the file services                        | none  |    51 |
 | [x]  | `D02 T12 §43` | Review follow-up 2: Native signatures of the file services                      | none  |   107 |
-| [/]  | `D05 T04 §17` | FAT32 Volume-Lock Hold Time -- No Blocking Disk I/O Under the `cli` `vol->lock` | none  |     9 |
+| [/]  | `D05 T04 §17` | FAT32 Volume-Lock Hold Time -- No Blocking Disk I/O Under the `cli` `vol->lock` | none  |    11 |
 | [/]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                      | none  |    20 |
-| [ ]  | `D05 T04 §23` | A FAT32 node found by lookup stays that file until the VFS claims it            | none  |     2 |
+| [ ]  | `D05 T04 §23` | A FAT32 node found by lookup stays that file until the VFS claims it            | none  |     4 |
 | [ ]  | `D02 T12 §45` | FAT32 chain trust: one repair rule and checked successors                       | none  |     4 |
 | [ ]  | `D02 T12 §46` | FAT32 write-path performance: growth, gaps and first clusters                   | none  |    12 |
 | [ ]  | `D05 T04 §19` | Create options: share access, file attributes and the create race               | none  |     6 |
@@ -224,4 +224,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                      | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                        | none  |    13 |
 
-<!-- track: end sha256=e2cea64ef9227b019497d8b486680c385604ebd2fb4e9904080a5e0606a55b02 -->
+<!-- track: end sha256=39c2cd91127a8f1c7424e1a9b0d5fe91fe94401999f75a55562a178f73835bd2 -->

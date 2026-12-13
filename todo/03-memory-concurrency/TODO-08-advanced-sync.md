@@ -284,6 +284,11 @@ The "already complete" §1-§14 baseline (line 14) lists `mutex_t` as shipped, b
       -> XREF: `02-kernel-core/TODO-12-native-api-ssdt.md` §32 (found during design review; that section's redesign is blocked pending this fix if it ends up using one shared mutex)
 - [ ] **`rwlock_t` acquire linearizability** (`rwlock.c`): read_lock check-then-inc + write_lock atomic_set-not-CAS let a reader+writer or two writers both enter; gate with a spinlock/CAS + test. Consumer: ERESOURCE (TODO-06 §10).
 - [ ] **Semaphore + event atomicity** (`semaphore.c`, `event.c`): count check-then-decrement + waiter arrays race under SMP; serialize NtReleaseSemaphore max-guard + WaitAll rollback in the same protocol; auto-reset event_set must direct-handoff to a queued waiter so event_try_consume pollers cannot steal the wake. Consumer: 02-kernel-core/TODO-12 §8 waits.
+- [x] The self-deadlock check reads the owner under the mutex's guard (`mutex_held_by_current`, `mutex_take_or_wait` returns -1 for the holder), so an unlock cannot present a half-cleared owner
+  - Shipped with 05-storage-filesystems/TODO-04 section 17 round 1 (XREF), whose volume lock tests ownership before it waits.
+- [ ] Priority inheritance follows a chain of waits: a boost reaches the owner of the mutex the boosted thread waits on, and unlock keeps the highest boost of the mutexes still held
+  - Found by round 1 of 05-storage-filesystems/TODO-04 section 17 (XREF): a VFS node lock held while waiting on the FAT32 volume lock stops a boost at the node owner.
+  - Test: volume owner at low priority, a node owner waiting on it, an urgent writer waiting on the node owner and a CPU-bound middle thread; the volume owner runs.
 - [ ] Commit: `"sched: SMP-safe mutex wait queue + duplicate-enqueue guard + regression test"`
 
 **Test checkpoint:** `bash scripts/test.sh SUITE=sched` runs the new `test_mutex_smp` suite and shows 0 lost waiters across the contention loop on multi-CPU hosts (WHPX 2 CPUs, bare metal). UEFI runtime services calls under load (`SetVariable` storms) no longer strand callers.

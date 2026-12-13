@@ -467,8 +467,12 @@ Windows file system drivers support opportunistic locks that allow clients to ca
   - WER with interrupts off, the boot watchdog pets and the live serial log buffer: 01-boot-platform/TODO-24 sections 13, 10 and 5.
   - AHCI per-port submission ownership and VirtIO gate admission: 05-storage-filesystems/TODO-01 sections 4 and 2. INT 0x2E enabling interrupts: 02-kernel-core/TODO-12 section 3.
   - A lookup's node recycled before the VFS takes its reference: section 23 here.
+- [x] Round 1 fixes: the mutex owner check reads under its guard (`mutex_held_by_current`); every metadata change refuses a sealed volume (`fat32_lock_mutate`)
+  - Also: close reports a refused lock and a failed write-back, stat reads the size under the lock, a chain free that stops early sets `needs_repair`, and a repair waits while `reclaims_pending`.
+  - NVMe logs an I/O error only after releasing its queue gate, so a disk log sink cannot wait on the gate it holds.
+- [x] Round 1 findings outside this section are filed with their owners: the VFS unlink and last-close races (section 23 here) and transitive priority inheritance (XREF: 03-memory-concurrency/TODO-08 section 11)
 
-**Test checkpoint:** Delete a large directory on a FAT32 volume: every device read and write of the operation runs with interrupts on and the volume lock held (fixture callbacks record both), timer ticks keep counting, and a caller with interrupts off or a reentrant caller gets an error with no device I/O. Test on: QEMU TCG (device emulation), bare metal.
+**Test checkpoint:** Delete a large directory on a FAT32 volume: every device read and write of the operation runs with interrupts on and the volume lock held (fixture callbacks record both), timer ticks keep counting, and a reentrant caller, or a caller with interrupts off while another thread holds the lock, gets an error with no device I/O (one with interrupts off and the lock free tries once and proceeds). Test on: QEMU TCG (device emulation), bare metal.
 
 > **Test runner:** `scripts\debug\kernel\run-fs-tests.bat` (SUITE=fs): "FAT32: device I/O under the volume lock with interrupts on" and "FAT32: a caller that cannot wait is refused with no I/O"; `scripts\debug\kernel\run-boot-tests.bat` (SUITE=boot): "Klog: disk sink drains only where it may wait".
 > **Notes:**
@@ -664,6 +668,12 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
 - [ ] A lookup reserves the slot it returns under the volume lock, and the reservation passes to the VFS reference or is dropped on a failed open and after an intermediate path component
   - P1, plan pass of section 17 at `638251ab0`, `src/kernel/fs/fat32/fat32_ops.c:744-801`, `src/kernel/fs/vfs.c:548-653`
   - Test: one recyclable slot, two different names looked up before either open completes, one of them opened for truncate; each caller writes its own file.
+- [ ] Unlink and a replacing rename refuse a target that an open claimed after the VFS checked `ref_count`, rechecked under the volume lock before any cluster is freed
+  - P1, round 1 of section 17 at `1517216ea`: `vfs_unlink` (`src/kernel/fs/vfs.c:969-973`) and `vfs_rename_ex` check the reference, then call the driver; a thread preempted between the two lets an open complete, and its handle then reads freed clusters. Predates the volume lock: kernel threads are preempted at any tick.
+  - Test: an open completed between the VFS check and the driver call; the unlink fails and the handle still reads its own bytes.
+- [ ] The last close of a node is elected once, so two closes of a delete-pending file cannot both see another open and skip the delete
+  - P2, round 1 of section 17: `vfs_release` (`src/kernel/fs/vfs.c:739-756`) reads `ref_count` before the driver close and decrements after it, unlocked; a close now waits on the volume lock, which widens the window.
+  - Test: two opens of a delete-pending file closed together against an occupied volume lock; the file is gone and new opens are not refused as delete-pending.
 - [ ] Commit: `"fs/fat32: a looked-up node keeps its slot until the VFS claims it"`
 
 **Test checkpoint:** the forced interleaving above passes and fails with the reservation removed.

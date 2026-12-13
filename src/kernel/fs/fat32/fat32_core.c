@@ -884,6 +884,10 @@ out:
                     return;
 }
 
+/* Release a chain to the end. A walk that stops early (a loop, an unreadable
+ * or free FAT entry, a release that fails) leaves clusters no file reaches, so
+ * the volume is marked for repair: no clean marker goes down this session and
+ * the next mount reclaims them. */
 void fat32_free_chain(struct fat32_volume *vol, uint32_t cluster)
 {
     struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
@@ -893,8 +897,10 @@ void fat32_free_chain(struct fat32_volume *vol, uint32_t cluster)
 
         if (fat32_chain_visit(vol, cluster, &walk) != 0 ||
             fat32_read_fat_entry(vol, cluster, &next) != 0 || next == FAT32_FREE ||
-            fat32_release_cluster(vol, cluster) != 0)
+            fat32_release_cluster(vol, cluster) != 0) {
+            vol->needs_repair = 1;
             break;
+        }
         cluster = next;
     }
 }

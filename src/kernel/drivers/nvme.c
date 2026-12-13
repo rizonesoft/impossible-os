@@ -443,16 +443,14 @@ static int nvme_submit_io_cmd(struct nvme_controller *nc,
      * further I/O fails closed instead of corrupting; controller-reset recovery
      * is future work tracked in the advanced NVMe backlog. */
     nc->io_queue_active = 0;
-    klog(LOG_ERROR, "nvme", "I/O timeout -- queue poisoned, no further I/O");
     atomic_set(&nc->io_busy, 0);
+    /* Logged only once the queue gate is released: a log line can be written
+     * to a disk on this controller, and that write would wait on the gate
+     * this thread still held. */
+    klog(LOG_ERROR, "nvme", "I/O timeout -- queue poisoned, no further I/O");
     return -1;  /* timeout */
 
 done:
-    if ((status >> 1) != 0) {
-        klog(LOG_ERROR, "nvme", "I/O cmd failed: status=0x%x",
-             (uint64_t)(status >> 1));
-    }
-
     /* Advance CQ head, flip phase on wrap */
     nc->io_cq_head = (nc->io_cq_head + 1) % nc->io_queue_depth;
     if (nc->io_cq_head == 0)
@@ -462,7 +460,12 @@ done:
     nvme_write32(nc->mmio_base, NVME_REG_DOORBELL_BASE + (3 * db_stride), nc->io_cq_head);
 
     atomic_set(&nc->io_busy, 0);
-    return (status >> 1) != 0 ? -1 : 0;
+    if ((status >> 1) != 0) {
+        klog(LOG_ERROR, "nvme", "I/O cmd failed: status=0x%x",
+             (uint64_t)(status >> 1));
+        return -1;
+    }
+    return 0;
 }
 
 /* ---- Controller init ---- */
@@ -1002,20 +1005,20 @@ int nvme_shutdown(int ctrl_idx)
     while (elapsed < timeout_ms) {
         csts = nvme_read32(nc->mmio_base, NVME_REG_CSTS);
         if (csts & NVME_CSTS_CFS) {
-            klog(LOG_ERROR, "nvme", "controller fatal status during shutdown");
             atomic_set(&nc->io_busy, 0);
+            klog(LOG_ERROR, "nvme", "controller fatal status during shutdown");
             return -1;
         }
         if ((csts & NVME_CSTS_SHST_MASK) == NVME_CSTS_SHST_COMPLETE) {
-            klog(LOG_INFO, "nvme", "shutdown complete");
             atomic_set(&nc->io_busy, 0);
+            klog(LOG_INFO, "nvme", "shutdown complete");
             return 0;
         }
         sleep_ms(1);
         elapsed++;
     }
-    klog(LOG_WARN, "nvme", "shutdown notification timeout");
     atomic_set(&nc->io_busy, 0);
+    klog(LOG_WARN, "nvme", "shutdown notification timeout");
     return -1;
 }
 

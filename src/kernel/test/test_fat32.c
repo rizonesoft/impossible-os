@@ -5514,6 +5514,118 @@ static void test_fat32_lock_refuses_with_no_io(void)
     fx_close(&fx);
 }
 
+/* Once the clean marker is staged (shutdown), nothing changes the volume's
+ * metadata: a write, create, delete or truncate after it would reach the next
+ * mount behind a marker that vouches for the volume as it was. */
+static void test_fat32_sealed_volume_takes_no_change(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *n;
+    uint32_t writes;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (fx.vol && fx.disk) {
+        fx_root_dir(&fx, &root);
+        n = fx_populated(&fx, &root, "a.txt", 0);
+        TEST_ASSERT(n != (struct vfs_node *)0, "a file to work on");
+        fat32_mark_clean(fx.vol);
+        TEST_ASSERT(fx.vol->sealed, "the clean marker seals the volume");
+        writes = fx.writes;
+        if (n) {
+            TEST_ASSERT_EQ(fat32_file_ops.write(n, 0, 3, (const uint8_t *)"abc"), -1, "a write is refused");
+            TEST_ASSERT_EQ(fat32_file_ops.truncate(n, 0), -1, "a truncate is refused");
+        }
+        TEST_ASSERT_EQ(fat32_dir_ops.create(&root.node, "b.txt", VFS_FILE), -1, "a create is refused");
+        TEST_ASSERT_EQ(fat32_dir_ops.unlink(&root.node, "a.txt"), -1, "a delete is refused");
+        TEST_ASSERT_EQ(fx.writes, writes, "and nothing reached the device");
+        if (n)
+            TEST_ASSERT(fx_holds_hello(n), "reads still work");
+        fat32_mark_dirty(fx.vol);
+        TEST_ASSERT_EQ(fat32_dir_ops.unlink(&root.node, "a.txt"), 0, "marked in use again, the delete goes through");
+    }
+    fx_close(&fx);
+}
+
+/* A chain free that stops before the end (here a free entry inside the
+ * chain) leaves clusters no file reaches: the volume is marked for repair,
+ * so no clean marker goes down and the next mount reclaims them. A chain
+ * freed to its end leaves the volume as it was. */
+static void test_fat32_partial_chain_free_needs_repair(void)
+{
+    struct fx_volume fx;
+    uint32_t next = 1;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (fx.vol && fx.disk) {
+        TEST_ASSERT_EQ(fat32_set_fat_entry(fx.vol, 60u, FAT32_EOC), 0, "a one-cluster chain");
+        fat32_free_chain(fx.vol, 60u);
+        TEST_ASSERT(!fx.vol->needs_repair, "a whole chain freed asks for no repair");
+        TEST_ASSERT(fat32_read_fat_entry(fx.vol, 60u, &next) == 0 && next == FAT32_FREE, "and is free");
+        TEST_ASSERT_EQ(fat32_set_fat_entry(fx.vol, 50u, 51u), 0, "a chain whose second link");
+        TEST_ASSERT_EQ(fat32_set_fat_entry(fx.vol, 51u, FAT32_FREE), 0, "is a free entry");
+        fat32_free_chain(fx.vol, 50u);
+        TEST_ASSERT(fx.vol->needs_repair, "a free that stops early marks the volume for repair");
+    }
+    fx_close(&fx);
+}
+
+/* Close, stat and repair refuse rather than act unsafely: a close by the
+ * lock's holder reports that nothing was written back, a stat by it is
+ * refused rather than read unlocked, and a repair waits while a replace
+ * still owns a detached chain. */
+static void test_fat32_close_stat_fsck_refusals(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *n;
+    struct vfs_stat st;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (fx.vol && fx.disk) {
+        fx_root_dir(&fx, &root);
+        n = fx_populated(&fx, &root, "a.txt", 0);
+        TEST_ASSERT(n != (struct vfs_node *)0, "a file to work on");
+        if (n) {
+            TEST_ASSERT_EQ(fat32_file_ops.close(n), 0, "a close writes back and succeeds");
+            TEST_ASSERT_EQ(fat32_file_ops.stat(n, &st), 0, "a stat succeeds");
+            TEST_ASSERT_EQ(st.size, (uint64_t)5u, "with the file's size");
+            TEST_ASSERT_EQ(fat32_lock(fx.vol), 0, "the volume lock is taken");
+            TEST_ASSERT_EQ(fat32_file_ops.close(n), -1, "the holder's close is refused, not reported done");
+            TEST_ASSERT_EQ(fat32_file_ops.stat(n, &st), -1, "and its stat");
+            fat32_unlock(fx.vol);
+        }
+        fx.vol->reclaims_pending = 1;
+        TEST_ASSERT_EQ(fat32_run_fsck(fx.vol, 1), -1, "a repair waits while a replace owns a detached chain");
+        fx.vol->reclaims_pending = 0;
+        TEST_ASSERT(fat32_run_fsck(fx.vol, 1) >= 0, "and runs once it has settled");
+    }
+    fx_close(&fx);
+}
+
+/* The mutex's owner check is read under its guard: a thread holding the
+ * mutex is told so, and a thread that does not hold it is not, even with
+ * thread id 0 (the id an unlocking owner's clear leaves behind). */
+static void test_fat32_lock_owner_check_is_guarded(void)
+{
+    struct fx_volume fx;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (fx.vol && fx.disk) {
+        TEST_ASSERT(!fat32_lock_held(fx.vol), "a free lock is not held");
+        TEST_ASSERT_EQ(fat32_lock(fx.vol), 0, "the volume lock is taken");
+        TEST_ASSERT(fat32_lock_held(fx.vol), "its holder sees it held");
+        fat32_unlock(fx.vol);
+        atomic_set(&fx.vol->lock.locked, 1);   /* held by another task whose thread id is 0 */
+        fx.vol->lock.owner_task = 0xFFFFu;
+        fx.vol->lock.owner_thread = 0;
+        TEST_ASSERT(!fat32_lock_held(fx.vol), "another task's hold is not ours");
+        atomic_set(&fx.vol->lock.locked, 0);
+        fx.vol->lock.owner_task = 0;
+    }
+    fx_close(&fx);
+}
+
 void test_register_fat32(void)
 {
     test_suite_register_cat("FAT32: an unreadable FAT keeps the chain",
@@ -5819,6 +5931,14 @@ void test_register_fat32(void)
                             test_fat32_io_under_lock_with_irqs_on, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a caller that cannot wait is refused with no I/O",
                             test_fat32_lock_refuses_with_no_io, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a sealed volume takes no metadata change",
+                            test_fat32_sealed_volume_takes_no_change, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a chain free that stops early marks the volume for repair",
+                            test_fat32_partial_chain_free_needs_repair, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: close, stat and repair refuse what they cannot do safely",
+                            test_fat32_close_stat_fsck_refusals, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: the volume lock's owner check reads under its guard",
+                            test_fat32_lock_owner_check_is_guarded, TEST_CAT_FS);
 }
 
 #endif /* KERNEL_TESTS */
