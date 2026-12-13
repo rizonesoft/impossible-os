@@ -66,40 +66,56 @@ int mutex_held_by_current(mutex_t *m)
     return held;
 }
 
+static void mutex_propagate_pi(mutex_t *start, mutex_t *origin, uint32_t max_hops);
+
 /* Take the mutex (1), join its queue blocked (0), or report that the caller
  * already holds it (-1). On 0 the caller yields and comes back; with the
  * queue full the thread stays runnable and polls. */
 static int mutex_take_or_wait(mutex_t *m, struct task *task, struct thread *thread)
 {
     uint32_t tid = thread ? thread->id : 0;
+    uint64_t outer_flags = local_irq_save();
     uint64_t rflags;
+    mutex_t *owner_next_wait = (mutex_t *)0;
 
     spin_lock_irqsave(&m->guard, &rflags);
     if (mutex_owned_by_locked(m, task->pid, tid)) {
         spin_unlock_irqrestore(&m->guard, rflags);
+        local_irq_restore(outer_flags);
         return -1;
     }
     if (atomic_cmpxchg(&m->locked, 0, 1) == 0) {
         m->owner_task   = task->pid;
         m->owner_thread = tid;
         spin_unlock_irqrestore(&m->guard, rflags);
+        local_irq_restore(outer_flags);
         return 1;
     }
     if (thread) {
         /* Priority inheritance: register this mutex's single strongest waiter
-         * donation so unlocking an unrelated mutex never erases this boost. */
+         * donation using the local (non-propagating) helper while m->guard is
+         * held, then propagate transitively after releasing m->guard so a
+         * cyclic wait chain can never reenter m->guard. */
         uint8_t wprio = thread->sched_prio;
+        int pi_changed = 0;
         if (!m->pi_active) {
-            if (thread_boost_sched_priority(m->owner_task, m->owner_thread, wprio)) {
+            if (thread_boost_sched_priority_local(m->owner_task, m->owner_thread, wprio)) {
                 m->pi_active = 1;
                 m->pi_prio = wprio;
+                pi_changed = 1;
             }
         } else if (wprio < m->pi_prio) {
             uint8_t old_prio = m->pi_prio;
-            if (thread_boost_sched_priority(m->owner_task, m->owner_thread, wprio)) {
-                thread_unboost_sched_priority(m->owner_task, m->owner_thread, old_prio);
+            if (thread_boost_sched_priority_local(m->owner_task, m->owner_thread, wprio)) {
+                thread_unboost_sched_priority_local(m->owner_task, m->owner_thread, old_prio);
                 m->pi_prio = wprio;
+                pi_changed = 1;
             }
+        }
+        if (pi_changed) {
+            struct task *ot = task_get_by_pid(m->owner_task);
+            if (ot && ot->state != TASK_DEAD && m->owner_thread < ot->num_threads)
+                owner_next_wait = ot->threads[m->owner_thread].mutex_blocked_on;
         }
         if (m->num_waiters < MUTEX_MAX_WAITERS) {
             m->waiter_tasks[m->num_waiters]   = task->pid;
@@ -110,6 +126,9 @@ static int mutex_take_or_wait(mutex_t *m, struct task *task, struct thread *thre
         }
     }
     spin_unlock_irqrestore(&m->guard, rflags);
+    if (owner_next_wait && owner_next_wait != m)
+        mutex_propagate_pi(owner_next_wait, m, 7u);
+    local_irq_restore(outer_flags);
     return 0;
 }
 
@@ -193,7 +212,7 @@ void mutex_unlock(mutex_t *m)
         uint8_t donated = m->pi_prio;
         m->pi_active = 0;
         m->pi_prio = 0;
-        thread_unboost_sched_priority(my_task, my_thread, donated);
+        thread_unboost_sched_priority_local(my_task, my_thread, donated);
     }
 
     /* Reset lock ordering (simplified -- only tracks one level) */
@@ -253,72 +272,91 @@ int mutex_is_locked(mutex_t *m)
     return atomic_read(&m->locked) ? 1 : 0;
 }
 
+static void mutex_propagate_pi(mutex_t *start, mutex_t *origin, uint32_t max_hops)
+{
+    mutex_t *visited[8];
+    uint32_t n_visited = 0;
+    mutex_t *cur = start;
+
+    if (max_hops > 8u)
+        max_hops = 8u;
+    if (origin)
+        visited[n_visited++] = origin;
+
+    while (cur && n_visited < max_hops) {
+        uint64_t rflags;
+        uint32_t i, write_idx = 0;
+        uint8_t best = (uint8_t)SCHED_PRIO_LEVELS;
+        mutex_t *owner_next_wait = (mutex_t *)0;
+
+        for (i = 0; i < n_visited; i++) {
+            if (visited[i] == cur)
+                return;
+        }
+        visited[n_visited++] = cur;
+
+        spin_lock_irqsave(&cur->guard, &rflags);
+        if (!atomic_read(&cur->locked)) {
+            spin_unlock_irqrestore(&cur->guard, rflags);
+            return;
+        }
+        for (i = 0; i < cur->num_waiters; i++) {
+            struct task *wt = task_get_by_pid(cur->waiter_tasks[i]);
+            uint32_t wtid = cur->waiter_threads[i];
+            if (!wt || wt->state == TASK_DEAD || wtid >= wt->num_threads)
+                continue;
+            {
+                struct thread *wthr = &wt->threads[wtid];
+                if (__atomic_load_n(&wthr->state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED &&
+                    wthr->mutex_blocked_on == cur) {
+                    /* Compact live waiters in place so retired slots are removed. */
+                    cur->waiter_tasks[write_idx]   = cur->waiter_tasks[i];
+                    cur->waiter_threads[write_idx] = cur->waiter_threads[i];
+                    write_idx++;
+                    if (wthr->sched_prio < best)
+                        best = wthr->sched_prio;
+                }
+            }
+        }
+        cur->num_waiters = write_idx;
+
+        if (best < SCHED_PRIO_LEVELS) {
+            if (!cur->pi_active) {
+                if (thread_boost_sched_priority_local(cur->owner_task, cur->owner_thread, best)) {
+                    cur->pi_active = 1;
+                    cur->pi_prio = best;
+                }
+            } else if (best != cur->pi_prio) {
+                uint8_t old_prio = cur->pi_prio;
+                if (thread_boost_sched_priority_local(cur->owner_task, cur->owner_thread, best)) {
+                    thread_unboost_sched_priority_local(cur->owner_task, cur->owner_thread, old_prio);
+                    cur->pi_prio = best;
+                }
+            }
+        } else if (cur->pi_active) {
+            uint8_t old_prio = cur->pi_prio;
+            cur->pi_active = 0;
+            cur->pi_prio = 0;
+            thread_unboost_sched_priority_local(cur->owner_task, cur->owner_thread, old_prio);
+        }
+
+        /* Propagate effective-priority changes transitively if this mutex's owner
+         * is itself blocked waiting on another mutex. */
+        {
+            struct task *ot = task_get_by_pid(cur->owner_task);
+            if (ot && ot->state != TASK_DEAD && cur->owner_thread < ot->num_threads)
+                owner_next_wait = ot->threads[cur->owner_thread].mutex_blocked_on;
+        }
+        spin_unlock_irqrestore(&cur->guard, rflags);
+        cur = owner_next_wait;
+    }
+}
+
 void mutex_recompute_pi_depth(mutex_t *m, uint32_t depth)
 {
-    uint64_t rflags;
-    uint32_t i, write_idx = 0;
-    uint8_t best = (uint8_t)SCHED_PRIO_LEVELS;
-    mutex_t *owner_next_wait = (mutex_t *)0;
-
     if (!m || depth >= 8u)
         return;
-
-    spin_lock_irqsave(&m->guard, &rflags);
-    if (!atomic_read(&m->locked)) {
-        spin_unlock_irqrestore(&m->guard, rflags);
-        return;
-    }
-    for (i = 0; i < m->num_waiters; i++) {
-        struct task *wt = task_get_by_pid(m->waiter_tasks[i]);
-        uint32_t wtid = m->waiter_threads[i];
-        if (!wt || wt->state == TASK_DEAD || wtid >= wt->num_threads)
-            continue;
-        {
-            struct thread *wthr = &wt->threads[wtid];
-            if (__atomic_load_n(&wthr->state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED &&
-                wthr->mutex_blocked_on == m) {
-                /* Compact live waiters in place so retired slots are removed. */
-                m->waiter_tasks[write_idx]   = m->waiter_tasks[i];
-                m->waiter_threads[write_idx] = m->waiter_threads[i];
-                write_idx++;
-                if (wthr->sched_prio < best)
-                    best = wthr->sched_prio;
-            }
-        }
-    }
-    m->num_waiters = write_idx;
-
-    if (best < SCHED_PRIO_LEVELS) {
-        if (!m->pi_active) {
-            if (thread_boost_sched_priority_local(m->owner_task, m->owner_thread, best)) {
-                m->pi_active = 1;
-                m->pi_prio = best;
-            }
-        } else if (best != m->pi_prio) {
-            uint8_t old_prio = m->pi_prio;
-            if (thread_boost_sched_priority_local(m->owner_task, m->owner_thread, best)) {
-                thread_unboost_sched_priority_local(m->owner_task, m->owner_thread, old_prio);
-                m->pi_prio = best;
-            }
-        }
-    } else if (m->pi_active) {
-        uint8_t old_prio = m->pi_prio;
-        m->pi_active = 0;
-        m->pi_prio = 0;
-        thread_unboost_sched_priority_local(m->owner_task, m->owner_thread, old_prio);
-    }
-
-    /* Propagate effective-priority changes transitively if this mutex's owner
-     * is itself blocked waiting on another mutex. */
-    {
-        struct task *ot = task_get_by_pid(m->owner_task);
-        if (ot && ot->state != TASK_DEAD && m->owner_thread < ot->num_threads)
-            owner_next_wait = ot->threads[m->owner_thread].mutex_blocked_on;
-    }
-    spin_unlock_irqrestore(&m->guard, rflags);
-
-    if (owner_next_wait && owner_next_wait != m)
-        mutex_recompute_pi_depth(owner_next_wait, depth + 1u);
+    mutex_propagate_pi(m, (mutex_t *)0, 8u - depth);
 }
 
 void mutex_recompute_pi(mutex_t *m)

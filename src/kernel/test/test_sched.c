@@ -3120,6 +3120,139 @@ static void test_sched_pi_and_lifecycle_invariants(void)
                    "rq invariants valid after lifecycle test completion");
 }
 
+static volatile uint32_t s_cyc_pi_entered;
+
+static void cyc_pi_wait_entry(void *arg)
+{
+    event_t *ev = (event_t *)arg;
+    event_wait(ev);
+    thread_exit(0);
+}
+
+static void cyc_pi_donor_entry(void *arg)
+{
+    mutex_t *m = (mutex_t *)arg;
+    struct task *cur = task_current();
+    struct thread *thr = thread_current();
+    if (cur && thr)
+        (void)sched_set_thread_priority(cur->pid, thr->id, 12u);
+    __atomic_store_n(&s_cyc_pi_entered, 1u, __ATOMIC_RELEASE);
+    mutex_lock(m);
+    mutex_unlock(m);
+    thread_exit(0);
+}
+
+static void test_sched_mutex_cyclic_pi_no_reentry(void)
+{
+    struct task *cur = task_current();
+    event_t park_ev;
+    mutex_t m, n;
+    int ta, tb, td;
+    uint64_t rflags;
+    uint8_t ta_prio_after = 0, tb_prio_after = 0;
+    uint32_t spins;
+
+    event_init(&park_ev, "pi_cyc_park", EVENT_MANUAL_RESET, 0);
+    mutex_init(&m, "pi_cyc_m");
+    mutex_init(&n, "pi_cyc_n");
+    __atomic_store_n(&s_cyc_pi_entered, 0u, __ATOMIC_RELEASE);
+
+    ta = kthread_create(cyc_pi_wait_entry, (void *)&park_ev, 0);
+    tb = kthread_create(cyc_pi_wait_entry, (void *)&park_ev, 0);
+    TEST_ASSERT(ta > 0 && tb > 0, "created cyclic PI owner threads");
+    if (ta <= 0 || tb <= 0) {
+        event_set(&park_ev);
+        if (ta > 0) (void)thread_join((uint32_t)ta);
+        if (tb > 0) (void)thread_join((uint32_t)tb);
+        return;
+    }
+
+    for (spins = 0; spins < 1000u &&
+         (cur->threads[ta].event_blocked_on != &park_ev ||
+          cur->threads[tb].event_blocked_on != &park_ev); spins++)
+        yield();
+
+    TEST_ASSERT_EQ(sched_set_thread_priority(cur->pid, (uint32_t)ta, 28u), 0, "set ta prio 28");
+    TEST_ASSERT_EQ(sched_set_thread_priority(cur->pid, (uint32_t)tb, 26u), 0, "set tb prio 26");
+
+    /* Construct cycle: ta owns m and waits on n; tb owns n and waits on m. */
+    rflags = local_irq_save();
+    atomic_set(&m.locked, 1);
+    m.owner_task = cur->pid;
+    m.owner_thread = (uint32_t)ta;
+    m.waiter_tasks[0] = cur->pid;
+    m.waiter_threads[0] = (uint32_t)tb;
+    m.num_waiters = 1;
+    cur->threads[tb].mutex_blocked_on = &m;
+
+    atomic_set(&n.locked, 1);
+    n.owner_task = cur->pid;
+    n.owner_thread = (uint32_t)tb;
+    n.waiter_tasks[0] = cur->pid;
+    n.waiter_threads[0] = (uint32_t)ta;
+    n.num_waiters = 1;
+    cur->threads[ta].mutex_blocked_on = &n;
+    local_irq_restore(rflags);
+
+    /* Direct recompute on a cyclic wait graph must terminate without hanging. */
+    mutex_recompute_pi(&m);
+
+    /* Stronger third donor acquires m via mutex_take_or_wait: must donate to
+     * ta, release m->guard, propagate through n to tb, and stop at visited m. */
+    td = kthread_create(cyc_pi_donor_entry, (void *)&m, 0);
+    TEST_ASSERT(td > 0, "created stronger third donor thread");
+    if (td > 0) {
+        for (spins = 0; spins < 500u; spins++) {
+            if (__atomic_load_n(&s_cyc_pi_entered, __ATOMIC_ACQUIRE) &&
+                __atomic_load_n(&cur->threads[td].state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED)
+                break;
+            yield();
+        }
+        ta_prio_after = cur->threads[ta].sched_prio;
+        tb_prio_after = cur->threads[tb].sched_prio;
+    }
+
+    /* Tear down synthetic cycle and release m so donor finishes cleanly. */
+    spin_lock_irqsave(&n.guard, &rflags);
+    if (n.pi_active) {
+        thread_unboost_sched_priority_local(cur->pid, (uint32_t)tb, n.pi_prio);
+        n.pi_active = 0;
+        n.pi_prio = 0;
+    }
+    n.num_waiters = 0;
+    n.owner_task = 0;
+    n.owner_thread = 0;
+    atomic_set(&n.locked, 0);
+    cur->threads[ta].mutex_blocked_on = (mutex_t *)0;
+    spin_unlock_irqrestore(&n.guard, rflags);
+
+    spin_lock_irqsave(&m.guard, &rflags);
+    if (m.pi_active) {
+        thread_unboost_sched_priority_local(cur->pid, (uint32_t)ta, m.pi_prio);
+        m.pi_active = 0;
+        m.pi_prio = 0;
+    }
+    m.num_waiters = 0;
+    m.owner_task = 0;
+    m.owner_thread = 0;
+    atomic_set(&m.locked, 0);
+    cur->threads[tb].mutex_blocked_on = (mutex_t *)0;
+    if (td > 0) {
+        cur->threads[td].mutex_blocked_on = (mutex_t *)0;
+        task_wake_thread(cur, (uint32_t)td);
+    }
+    spin_unlock_irqrestore(&m.guard, rflags);
+
+    if (td > 0)
+        TEST_ASSERT_EQ(thread_join((uint32_t)td), 0, "donor thread joined cleanly");
+    event_set(&park_ev);
+    TEST_ASSERT_EQ(thread_join((uint32_t)ta), 0, "ta thread joined cleanly");
+    TEST_ASSERT_EQ(thread_join((uint32_t)tb), 0, "tb thread joined cleanly");
+
+    TEST_ASSERT_EQ(ta_prio_after, 12u, "donor boosted m owner ta to 12");
+    TEST_ASSERT_EQ(tb_prio_after, 12u, "transitive propagation boosted n owner tb to 12");
+}
+
 void test_register_sched(void)
 {
     test_suite_register_cat("Sched: workqueue caller-owned items",
@@ -3302,6 +3435,9 @@ void test_register_sched(void)
                             TEST_CAT_SCHED);
     test_suite_register_cat("Sched: PI exact sched prio and NT lifecycle rq invariants",
                             test_sched_pi_and_lifecycle_invariants,
+                            TEST_CAT_SCHED);
+    test_suite_register_cat("Sched: cyclic mutex PI donation does not reenter guard",
+                            test_sched_mutex_cyclic_pi_no_reentry,
                             TEST_CAT_SCHED);
 }
 
