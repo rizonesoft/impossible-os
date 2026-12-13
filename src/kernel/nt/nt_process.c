@@ -39,6 +39,9 @@ static PROCESS_OBJECT *nt_get_or_alloc_process_object(struct task *t)
     if (!t)
         return (PROCESS_OBJECT *)0;
 
+    if (t->ob_process_obj && ObReferenceObjectSafe(t->ob_process_obj) == 0)
+        return (PROCESS_OBJECT *)t->ob_process_obj;
+
     snprintf(path, sizeof(path), "\\KernelObjects\\Process%u", t->pid);
     if (ObLookupObjectByName(path, ObpProcessType, 0, &obj) == 0 && obj)
         return (PROCESS_OBJECT *)obj;

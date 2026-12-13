@@ -15,9 +15,23 @@ extern int snprintf(char *buf, size_t size, const char *fmt, ...);
 
 /* --- Callbacks ----------------------------------------------------------- */
 
+static void mutex_abandon_cb(void *body)
+{
+    MUTEX_OBJECT *mo = (MUTEX_OBJECT *)body;
+    if (!mo)
+        return;
+    mo->abandoned = 1;
+    mo->recursion = 0;
+}
+
 static void mutex_on_delete(void *body)
 {
     MUTEX_OBJECT *mo = (MUTEX_OBJECT *)body;
+
+    /* Unlink from any owner's intrusive held_mutex_head list BEFORE freeing
+     * storage so closing the last handle while held never leaves a dangling
+     * pointer in the owner's thread struct. */
+    mutex_unlink_owner_on_delete(&mo->mutex);
 
     /* If the mutex is still held when the object is being destroyed,
      * mark it abandoned and force-unlock so waiters don't hang */
@@ -98,6 +112,8 @@ HANDLE NtCreateMutex(HANDLE_TABLE *ht, const char *name, int initial_owner)
         return INVALID_HANDLE_VALUE;
 
     mutex_init(&mo->mutex, name ? name : "ob_mutex");
+    mo->mutex.ob_owner_body = mo;
+    mo->mutex.on_abandon = mutex_abandon_cb;
     mo->abandoned = 0;
     mo->recursion = 0;
 
@@ -116,6 +132,8 @@ HANDLE NtCreateMutex(HANDLE_TABLE *ht, const char *name, int initial_owner)
                 void *winner = NULL;
                 char wpath[128];
                 ObDereferenceObject(bno_dir);
+                if (initial_owner)
+                    mutex_unlock(&mo->mutex);
                 snprintf(wpath, sizeof(wpath), "\\BaseNamedObjects\\%s", name);
                 if (ObLookupObjectByName(wpath, ObpMutexType, 0, &winner) == 0
                     && winner) {
@@ -132,6 +150,8 @@ HANDLE NtCreateMutex(HANDLE_TABLE *ht, const char *name, int initial_owner)
     }
 
     h = ObpAllocateHandle(ht, mo, 0, 0);
+    if (h == INVALID_HANDLE_VALUE && initial_owner)
+        mutex_unlock(&mo->mutex);
     ObDereferenceObject(mo);
     return h;
 }

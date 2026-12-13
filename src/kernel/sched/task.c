@@ -532,6 +532,7 @@ boot_result_t task_init(void)
         tasks[i].job = NULL;
         tasks[i].job_lock.flag = 0;
         event_init(&tasks[i].exit_event, "task_exit", EVENT_MANUAL_RESET, 0);
+        tasks[i].ob_process_obj = NULL;
         tasks[i].num_threads = 0;
         for (j = 0; j < THREAD_MAX; j++) {
             tasks[i].threads[j].id = 0;
@@ -885,6 +886,7 @@ static int task_create_internal(task_entry_t entry, const char *name,
     tasks[pid].job_absorb.active = 0;
     tasks[pid].job_lock.flag = 0;    /* unlocked; guards t->job for assign/detach */
     event_init(&tasks[pid].exit_event, "task_exit", EVENT_MANUAL_RESET, 0);
+    tasks[pid].ob_process_obj = NULL;
     /* Stale-slot reset of the quota fields MUST precede ob_job_fork_inherit:
      * joining a job now reads task->quota under task->quota_lock (the job
      * absorbs the joiner's usage), so a reused slot would hand that read a
@@ -2596,6 +2598,7 @@ static int task_fork_held(struct interrupt_frame *frame, const struct vm_space *
     tasks[child_pid].job_absorb.active = 0;
     tasks[child_pid].job_lock.flag = 0;   /* unlocked; guards t->job for assign/detach */
     event_init(&tasks[child_pid].exit_event, "task_exit", EVENT_MANUAL_RESET, 0);
+    tasks[child_pid].ob_process_obj = NULL;
     /* Quota stale-slot reset BEFORE the job inherit: joining a job reads
      * task->quota under task->quota_lock, so a reused slot must not present a
      * prior tenant's freed block or a stale lock word (see task_create). */
@@ -5550,7 +5553,9 @@ void thread_exit(int32_t status)
         thr->state = THREAD_DEAD;
         spin_unlock_irqrestore(&thr->apc_lock, af);
     }
-    sched_dequeue_if_queued(thr);
+    /* Retire via shared path so owned mutexes, wait timers, and pins are
+     * released on normal non-main thread exit just like forced termination. */
+    sched_thread_retire(thr);
     /* Run RundownRoutine for any APCs still queued on the exiting thread. */
     apc_rundown_thread(thr);
 

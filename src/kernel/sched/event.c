@@ -530,16 +530,8 @@ int event_wait_timeout(event_t *ev, uint32_t timeout_ms)
     uint64_t deadline;
     int res;
 
-    if (ev->type == EVENT_AUTO_RESET) {
-        if (atomic_read(&ev->state) &&
-            atomic_cmpxchg(&ev->state, 1, 0) == 1) {
-            event_settle_after_consume(ev);
-            return 1;
-        }
-    } else if (atomic_read(&ev->state)) {
-        event_settle_after_consume(ev);
+    if (event_try_consume_before(ev, 0ULL))
         return 1;
-    }
 
     if (timeout_ms == 0)
         return 0;

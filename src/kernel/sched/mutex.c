@@ -72,31 +72,47 @@ void mutex_detach_thread(mutex_t *m, struct thread *thr)
 
 static void thread_held_mutex_add(struct thread *thr, mutex_t *m)
 {
-    uint32_t i;
     if (!thr || !m)
         return;
-    for (i = 0; i < thr->held_mutex_count && i < 8u; i++) {
-        if (thr->held_mutexes[i] == m)
-            return;
-    }
-    if (thr->held_mutex_count < 8u)
-        thr->held_mutexes[thr->held_mutex_count++] = m;
+    if (m->held_prev || thr->held_mutex_head == m)
+        return;
+    m->held_prev = (mutex_t *)0;
+    m->held_next = thr->held_mutex_head;
+    if (thr->held_mutex_head)
+        thr->held_mutex_head->held_prev = m;
+    thr->held_mutex_head = m;
 }
 
 static void thread_held_mutex_remove(struct thread *thr, mutex_t *m)
 {
-    uint32_t i;
-    if (!thr || !m)
+    if (!m)
         return;
-    for (i = 0; i < thr->held_mutex_count && i < 8u; i++) {
-        if (thr->held_mutexes[i] == m) {
-            for (; i + 1u < thr->held_mutex_count && i + 1u < 8u; i++)
-                thr->held_mutexes[i] = thr->held_mutexes[i + 1u];
-            thr->held_mutex_count--;
-            thr->held_mutexes[thr->held_mutex_count] = (mutex_t *)0;
-            return;
-        }
+    if (thr && thr->held_mutex_head == m)
+        thr->held_mutex_head = m->held_next;
+    if (m->held_prev)
+        m->held_prev->held_next = m->held_next;
+    if (m->held_next)
+        m->held_next->held_prev = m->held_prev;
+    m->held_next = (mutex_t *)0;
+    m->held_prev = (mutex_t *)0;
+}
+
+void mutex_unlink_owner_on_delete(mutex_t *m)
+{
+    uint64_t rflags;
+    if (!m)
+        return;
+    spin_lock_irqsave(&m->guard, &rflags);
+    if (atomic_read(&m->locked)) {
+        struct task *ot = task_get_by_pid(m->owner_task);
+        struct thread *othr = (ot && m->owner_thread < ot->num_threads)
+                                  ? &ot->threads[m->owner_thread]
+                                  : (struct thread *)0;
+        thread_held_mutex_remove(othr, m);
+    } else {
+        thread_held_mutex_remove((struct thread *)0, m);
     }
+    spin_unlock_irqrestore(&m->guard, rflags);
 }
 
 void mutex_init(mutex_t *m, const char *name)
@@ -112,6 +128,10 @@ void mutex_init(mutex_t *m, const char *name)
     m->pi_active      = 0;
     m->pi_prio        = 0;
     m->multi_waiters  = (struct sched_wait_sub *)0;
+    m->held_next      = (mutex_t *)0;
+    m->held_prev      = (mutex_t *)0;
+    m->ob_owner_body  = (void *)0;
+    m->on_abandon     = (void (*)(void *))0;
     m->ready_since_ns = 1ULL;
     m->acquired_at_ns = 0ULL;
     m->name           = name;
@@ -206,13 +226,17 @@ static int mutex_take_or_wait(mutex_t *m, struct task *task, struct thread *thre
     }
     if (atomic_cmpxchg(&m->locked, 0, 1) == 0) {
         uint64_t now = uptime_ns();
+        int has_subs;
         m->owner_task     = task->pid;
         m->owner_thread   = tid;
         m->ready_since_ns = 0ULL;
         m->acquired_at_ns = now ? now : 1ULL;
         thread_held_mutex_add(thread, m);
+        has_subs = (m->multi_waiters != (struct sched_wait_sub *)0);
         spin_unlock_irqrestore(&m->guard, rflags);
         local_irq_restore(outer_flags);
+        if (has_subs)
+            mutex_recompute_pi(m);
         return 1;
     }
     if (thread) {
@@ -620,7 +644,11 @@ void mutex_release_on_retire(mutex_t *m, struct thread *thr)
     if (atomic_read(&m->locked) &&
         m->owner_task == thr->parent_task &&
         m->owner_thread == thr->id) {
+        if (m->on_abandon)
+            m->on_abandon(m->ob_owner_body);
         mutex_unlock_core_locked(m, thr->parent_task, thr->id, thr);
+    } else {
+        thread_held_mutex_remove(thr, m);
     }
     spin_unlock_irqrestore(&m->guard, rflags);
 }
@@ -793,7 +821,12 @@ int mutex_trylock(mutex_t *m)
     m->ready_since_ns = 0ULL;
     m->acquired_at_ns = uptime_ns() ? uptime_ns() : 1ULL;
     thread_held_mutex_add(cur_thread, m);
-    spin_unlock_irqrestore(&m->guard, rflags);
+    {
+        int has_subs = (m->multi_waiters != (struct sched_wait_sub *)0);
+        spin_unlock_irqrestore(&m->guard, rflags);
+        if (has_subs)
+            mutex_recompute_pi(m);
+    }
 
     if (m->lock_order > current_max_lock_order)
         current_max_lock_order = m->lock_order;
@@ -827,7 +860,12 @@ int mutex_trylock_before(mutex_t *m, uint64_t deadline_ns)
     m->owner_task   = cur_task->pid;
     m->owner_thread = cur_thread ? cur_thread->id : 0;
     thread_held_mutex_add(cur_thread, m);
-    spin_unlock_irqrestore(&m->guard, rflags);
+    {
+        int has_subs = (m->multi_waiters != (struct sched_wait_sub *)0);
+        spin_unlock_irqrestore(&m->guard, rflags);
+        if (has_subs)
+            mutex_recompute_pi(m);
+    }
 
     if (m->lock_order > current_max_lock_order)
         current_max_lock_order = m->lock_order;

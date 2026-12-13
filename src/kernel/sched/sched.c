@@ -760,14 +760,11 @@ static void sched_thread_cleanup_wait_state(struct thread *thr)
         sem_detach_thread(sem, thr);
     /* Release every mutex owned by (or directly handed off to) this retiring
      * thread BEFORE releasing wait_pinned_objs so waiters are never stranded. */
-    while (thr->held_mutex_count > 0u) {
-        uint32_t idx = thr->held_mutex_count - 1u;
-        mutex_t *hm = (idx < 8u) ? thr->held_mutexes[idx] : (mutex_t *)0;
-        thr->held_mutex_count = idx;
-        if (idx < 8u)
-            thr->held_mutexes[idx] = (mutex_t *)0;
-        if (hm)
-            mutex_release_on_retire(hm, thr);
+    while (thr->held_mutex_head) {
+        mutex_t *hm = thr->held_mutex_head;
+        mutex_release_on_retire(hm, thr);
+        if (thr->held_mutex_head == hm)
+            break;
     }
     sched_wait_sub_detach_all(thr);
 }

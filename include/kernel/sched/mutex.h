@@ -42,6 +42,10 @@ typedef struct mutex {
     uint8_t           pi_active;           /* 1 if this mutex registered a PI donation */
     uint8_t           pi_prio;             /* donated scheduler priority level (0..39) */
     struct sched_wait_sub *multi_waiters;  /* NtWaitForMultipleObjects subscribers */
+    struct mutex     *held_next;           /* intrusive owner held_mutex_head list */
+    struct mutex     *held_prev;
+    void             *ob_owner_body;       /* containing MUTEX_OBJECT* (NULL for raw kernel mutex) */
+    void            (*on_abandon)(void *ob_body); /* NT mutant abandonment hook on retire */
     uint64_t          ready_since_ns;      /* monotonic ns when unlocked (0 if locked) */
     uint64_t          acquired_at_ns;      /* monotonic ns when current owner acquired */
     const char       *name;               /* debug name (e.g., "heap_lock") */
@@ -53,6 +57,8 @@ typedef struct mutex {
                         .overflow_head = (struct thread *)0, .overflow_tail = (struct thread *)0, \
                         .pi_active = 0, .pi_prio = 0, \
                         .multi_waiters = (struct sched_wait_sub *)0, \
+                        .held_next = (struct mutex *)0, .held_prev = (struct mutex *)0, \
+                        .ob_owner_body = (void *)0, .on_abandon = (void (*)(void *))0, \
                         .ready_since_ns = 1ULL, .acquired_at_ns = 0ULL, .name = (n) }
 
 /* --- API --- */
@@ -97,6 +103,10 @@ int mutex_trylock_before(mutex_t *m, uint64_t deadline_ns);
 /* Release a mutex owned by (or handed off to) a retiring thread, sharing the
  * full FIFO/deadline/PI unlock path so waiters are never stranded. */
 void mutex_release_on_retire(mutex_t *m, struct thread *thr);
+
+/* Unlink m from its owner's intrusive held list when the containing OB mutant
+ * is being destroyed (prevents dangling pointers in held_mutex_head). */
+void mutex_unlink_owner_on_delete(mutex_t *m);
 
 /* Detach a retiring thread from this mutex's array or overflow queue under
  * m->guard so slot reuse can never corrupt an active overflow chain. */

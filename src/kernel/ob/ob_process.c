@@ -22,7 +22,20 @@ extern int snprintf(char *buf, size_t size, const char *fmt, ...);
 static void process_on_delete(void *body)
 {
     PROCESS_OBJECT *po = (PROCESS_OBJECT *)body;
+    struct task *t = po->task;
+    uint32_t pid = po->pid;
+
+    if (t && t->ob_process_obj == body)
+        t->ob_process_obj = NULL;
     po->task = NULL;
+
+    /* Off-CPU resource reaping for NT-only parents when the last process
+     * handle closes after death (preserving exit_status while any handle
+     * stays open; task_cleanup is idempotent if task_waitpid already ran). */
+    if (t && pid != 0 && t != task_current() &&
+        __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == TASK_DEAD) {
+        task_cleanup(pid);
+    }
 }
 
 /* --- Type registration --------------------------------------------------- */
@@ -66,6 +79,12 @@ void ob_process_create(struct task *t)
     po->task = t;
     po->pid  = t->pid;
 
+    /* Keep canonical task-owned reference so NtCreateProcess and NtOpenProcess
+     * ALWAYS resolve to the exact same PROCESS_OBJECT even if namespace
+     * insertion fails. Dropped in ob_process_mark_dead(). */
+    ObReferenceObject(po);
+    t->ob_process_obj = po;
+
     /* Mark permanent while process is alive */
     hdr = OB_HEADER_FROM_BODY(po);
     hdr->flags |= OB_FLAG_PERMANENT;
@@ -100,6 +119,7 @@ void ob_process_mark_dead(uint32_t pid)
     void *body = NULL;
     void *ko_dir = NULL;
     char path[64];
+    struct task *t = task_get_by_pid(pid);
 
     snprintf(path, sizeof(path), "\\KernelObjects\\Process%u", pid);
 
@@ -116,5 +136,11 @@ void ob_process_mark_dead(uint32_t pid)
             ObDereferenceObject(ko_dir);  /* release lookup ref on dir */
         }
         ObDereferenceObject(body);  /* release lookup ref on body */
+    }
+
+    if (t && t->ob_process_obj) {
+        void *canon = t->ob_process_obj;
+        t->ob_process_obj = NULL;
+        ObDereferenceObject(canon);
     }
 }
