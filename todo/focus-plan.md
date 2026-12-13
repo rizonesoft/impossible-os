@@ -96,6 +96,7 @@ The first-use fixes from the testers' complaints of 2026-12-08 (todo/answers.md 
 | [ ]  | `D02 T08 §23` | Accurate Timer Calibration                                             | none  |     7 |
 | [ ]  | `D03 T06 §8`  | Scheduler Tick Calibration                                             | none  |     5 |
 | [ ]  | `D03 T06 §3`  | CFS vruntime + `prio_to_weight` Table                                  | none  |     9 |
+| [ ]  | `D03 T06 §15` | Wait/Wake Transaction Locking (Lost-Wakeup Class)                      | none  |    11 |
 | [ ]  | `D03 T06 §16` | Move XSAVE / FPU State Ownership from `struct task` to `struct thread` | none  |    10 |
 | [ ]  | `D03 T06 §6`  | CPU Affinity                                                           | none  |     6 |
 | [ ]  | `D03 T07 §8`  | `READ_ONCE` / `WRITE_ONCE` Macros                                      | none  |     7 |
@@ -219,4 +220,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                      | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                        | none  |    13 |
 
-<!-- track: end sha256=c6dad80d37cb67b09398c456c9d128f8271979055b73a6a074b7110424bd9c14 -->
+<!-- track: end sha256=adfe77fd5e946b20433f49472570444aaeda4a92107a0a5e1e8c3b8b72954404 -->
