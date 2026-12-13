@@ -78,7 +78,7 @@ typedef struct event {
 
     /* Multi-object wait subscribers (NtWaitForMultipleObjects). */
     struct sched_wait_sub *multi_waiters;
-    volatile uint64_t      signal_gen;
+    uint32_t               timely_permits;
 
     const char *name;          /* debug name */
 } event_t;
@@ -87,7 +87,7 @@ typedef struct event {
 #define EVENT_INIT(n, t, s)  \
     { .state = ATOMIC_INIT(s), .type = (t), .lock = SPINLOCK_INIT, .num_waiters = 0, \
       .overflow_head = (struct thread *)0, .overflow_tail = (struct thread *)0, \
-      .multi_waiters = (struct sched_wait_sub *)0, .signal_gen = 0ULL, .name = (n) }
+      .multi_waiters = (struct sched_wait_sub *)0, .timely_permits = 0u, .name = (n) }
 
 #define DEFINE_EVENT(name_id, type, initial_state) \
     event_t name_id = EVENT_INIT(#name_id, type, initial_state)
@@ -141,8 +141,7 @@ void event_sub_detach(event_t *ev, struct sched_wait_sub *sub);
 
 /* Atomic deadline-checked consume under ev->lock for NtWaitForMultipleObjects. */
 int event_try_consume_before(event_t *ev, uint64_t deadline_ns,
-                             const struct sched_wait_sub *sub,
-                             uint8_t pre_ready, uint64_t pre_gen);
+                             const struct sched_wait_sub *sub);
 
 /* Query state without blocking. Returns 1 if the event is set. */
 int event_is_set(const event_t *ev);

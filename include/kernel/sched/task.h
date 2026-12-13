@@ -342,6 +342,7 @@ struct thread {
     struct event *event_blocked_on; /* event whose queue holds this thread (event.c);
                                      * what makes a queue entry belong to a live wait */
     struct mutex *mutex_blocked_on; /* mutex whose wait queue holds this thread (mutex.c) */
+    struct mutex *mutex_pending_handoff; /* mutex directly handed off by unlock, not yet acked */
     struct semaphore *sem_blocked_on; /* semaphore whose wait queue holds this thread */
     struct thread *wait_next;       /* intrusive overflow wait queue link (event/sem) */
     struct thread *wait_prev;       /* intrusive overflow wait queue back-link */

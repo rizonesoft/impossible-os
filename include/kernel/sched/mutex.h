@@ -42,7 +42,7 @@ typedef struct mutex {
     uint8_t           pi_active;           /* 1 if this mutex registered a PI donation */
     uint8_t           pi_prio;             /* donated scheduler priority level (0..39) */
     struct sched_wait_sub *multi_waiters;  /* NtWaitForMultipleObjects subscribers */
-    volatile uint64_t signal_gen;
+    uint32_t          timely_permits;
     const char       *name;               /* debug name (e.g., "heap_lock") */
 } mutex_t;
 
@@ -51,7 +51,7 @@ typedef struct mutex {
                         .lock_order = 0, .num_waiters = 0, \
                         .overflow_head = (struct thread *)0, .overflow_tail = (struct thread *)0, \
                         .pi_active = 0, .pi_prio = 0, \
-                        .multi_waiters = (struct sched_wait_sub *)0, .signal_gen = 0ULL, .name = (n) }
+                        .multi_waiters = (struct sched_wait_sub *)0, .timely_permits = 0u, .name = (n) }
 
 /* --- API --- */
 
@@ -91,8 +91,11 @@ void mutex_sub_detach(mutex_t *m, struct sched_wait_sub *sub);
 
 /* Atomic deadline-checked trylock under m->guard for NtWaitForMultipleObjects. */
 int mutex_trylock_before(mutex_t *m, uint64_t deadline_ns,
-                         const struct sched_wait_sub *sub,
-                         uint8_t pre_ready, uint64_t pre_gen);
+                         const struct sched_wait_sub *sub);
+
+/* Release an unacknowledged direct ownership handoff when a woken waiter is
+ * terminated before resuming execution (prevents permanently locked mutex). */
+void mutex_release_unacked_handoff(mutex_t *m, struct thread *thr);
 
 /* Detach a retiring thread from this mutex's array or overflow queue under
  * m->guard so slot reuse can never corrupt an active overflow chain. */

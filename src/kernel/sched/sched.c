@@ -726,11 +726,27 @@ void sched_wait_timer_disarm(struct thread *thr)
         (void)KeRemoveQueueDpc(&thr->wait_dpc);
 }
 
-static void sched_thread_cleanup_wait_state(struct thread *thr)
+static void sched_thread_release_pins(struct thread *thr)
 {
     uint32_t npins, i;
+    if (!thr)
+        return;
+    npins = __atomic_exchange_n(&thr->wait_pinned_count, 0u, __ATOMIC_ACQ_REL);
+    if (npins > 64u)
+        npins = 64u;
+    for (i = 0; i < npins; i++) {
+        void *obj = thr->wait_pinned_objs[i];
+        thr->wait_pinned_objs[i] = (void *)0;
+        if (obj)
+            ObDereferenceObject(obj);
+    }
+}
+
+static void sched_thread_cleanup_wait_state(struct thread *thr)
+{
     struct event *ev;
     struct semaphore *sem;
+    mutex_t *pending_m;
 
     if (!thr)
         return;
@@ -747,16 +763,12 @@ static void sched_thread_cleanup_wait_state(struct thread *thr)
     sem = thr->sem_blocked_on;
     if (sem)
         sem_detach_thread(sem, thr);
-    sched_wait_sub_detach_all(thr);
-    npins = __atomic_exchange_n(&thr->wait_pinned_count, 0u, __ATOMIC_ACQ_REL);
-    if (npins > 64u)
-        npins = 64u;
-    for (i = 0; i < npins; i++) {
-        void *obj = thr->wait_pinned_objs[i];
-        thr->wait_pinned_objs[i] = (void *)0;
-        if (obj)
-            ObDereferenceObject(obj);
+    pending_m = thr->mutex_pending_handoff;
+    if (pending_m) {
+        thr->mutex_pending_handoff = (mutex_t *)0;
+        mutex_release_unacked_handoff(pending_m, thr);
     }
+    sched_wait_sub_detach_all(thr);
 }
 
 void sched_task_retire_all(struct task *t)
@@ -770,9 +782,10 @@ void sched_task_retire_all(struct task *t)
     if (!t)
         return;
 
-    /* Publish TASK_DEAD, unlink every queued sibling, and detach mutex waits
-     * under rq->lock; recompute mutex PI and release wait timers/pins AFTER
-     * releasing rq->lock to preserve lock ordering. */
+    /* Publish TASK_DEAD, unlink every queued sibling, and record mutex waits
+     * under rq->lock; complete all mutex detaches, unacked handoff releases,
+     * and PI recomputations BEFORE dropping wait_pinned_objs so no object
+     * can be freed while mutex cleanup still touches it. */
     rq = sched_rq_dispatch_target();
     spin_lock_irqsave(&rq->lock, &flags);
     __atomic_store_n(&t->state, TASK_DEAD, __ATOMIC_RELEASE);
@@ -797,6 +810,8 @@ void sched_task_retire_all(struct task *t)
     }
     for (ti = 0; ti < n_waits; ti++)
         mutex_recompute_pi(waits[ti]);
+    for (ti = 0; ti < n; ti++)
+        sched_thread_release_pins(&t->threads[ti]);
 }
 
 void sched_thread_retire(struct thread *thr)
@@ -807,7 +822,6 @@ void sched_thread_retire(struct thread *thr)
         return;
 
     wait_m = thr->mutex_blocked_on;
-    thr->mutex_blocked_on = (mutex_t *)0;
     __atomic_store_n(&thr->state, THREAD_DEAD, __ATOMIC_RELEASE);
     sched_dequeue_if_queued(thr);
     sched_thread_cleanup_wait_state(thr);
@@ -815,6 +829,7 @@ void sched_thread_retire(struct thread *thr)
         mutex_detach_thread(wait_m, thr);
         mutex_recompute_pi(wait_m);
     }
+    sched_thread_release_pins(thr);
 }
 
 /* ---- Priority control (all mutations synchronized under rq->lock) -------- */

@@ -150,36 +150,18 @@ static NTSTATUS NtCreateProcess_handler(uint64_t a1, uint64_t a2, uint64_t a3,
         }
     }
 
-    /* Pre-allocate PROCESS_OBJECT and caller handle BEFORE task_create() so
-     * object/handle exhaustion fails cleanly without consuming any PID slot. */
+    /* Create the child task and bind a handle against its canonical
+     * \KernelObjects\Process<pid> PROCESS_OBJECT (so NtCreateProcess and
+     * NtOpenProcess always resolve to the exact same object body for WaitAll
+     * duplicate detection). Unwind and reclaim the unpublished tail slot on
+     * any failure so failed creations never leak PIDs or guarded stacks. */
     {
         PROCESS_OBJECT *po;
         HANDLE h;
         struct task *child;
 
-        po = (PROCESS_OBJECT *)ob_alloc_object(ObpProcessType);
-        if (!po) {
-            if (inherited_filter)
-                kfree(inherited_filter);
-            return STATUS_NO_MEMORY;
-        }
-        po->task = (struct task *)0;
-        po->pid  = 0;
-
-        h = ObpAllocateHandle(&task_current()->handle_table,
-                              po, GENERIC_ALL, 0);
-        if (h == INVALID_HANDLE_VALUE) {
-            ObDereferenceObject(po);
-            if (inherited_filter)
-                kfree(inherited_filter);
-            return STATUS_NO_MEMORY;
-        }
-
-        /* Create a kernel task (no entry point -- caller must exec into it) */
         pid = task_create((task_entry_t)0, "NtProcess");
         if (pid < 0) {
-            (void)ObpFreeHandle(&task_current()->handle_table, h);
-            ObDereferenceObject(po);
             if (inherited_filter)
                 kfree(inherited_filter);
             return STATUS_NO_MEMORY;
@@ -187,19 +169,12 @@ static NTSTATUS NtCreateProcess_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 
         child = task_get_by_pid((uint32_t)pid);
         if (!child) {
-            (void)ObpFreeHandle(&task_current()->handle_table, h);
-            ObDereferenceObject(po);
             if (inherited_filter)
                 kfree(inherited_filter);
             return STATUS_UNSUCCESSFUL;
         }
 
-        /* pledge/unveil ALWAYS carry to a spawned child. On failure, unwind
-         * handle + object + unpublished PID slot so repeated failures never
-         * exhaust TASK_MAX capacity. */
         if (pledge_unveil_inherit(child, task_current()) != 0) {
-            (void)ObpFreeHandle(&task_current()->handle_table, h);
-            ObDereferenceObject(po);
             task_terminate_remote(child, (int32_t)STATUS_INSUFFICIENT_RESOURCES);
             task_cleanup((uint32_t)pid);
             task_reclaim_unpublished_slot((uint32_t)pid);
@@ -212,16 +187,30 @@ static NTSTATUS NtCreateProcess_handler(uint64_t a1, uint64_t a2, uint64_t a3,
             ob_handle_table_inherit(&task_current()->handle_table,
                                     &child->handle_table);
 
-        /* Bind PROCESS_OBJECT to the initialized child and drop our local ref
-         * (the handle table now owns the live reference). */
-        po->task = child;
-        po->pid  = child->pid;
+        po = nt_get_or_alloc_process_object(child);
+        if (!po) {
+            task_terminate_remote(child, (int32_t)STATUS_NO_MEMORY);
+            task_cleanup((uint32_t)pid);
+            task_reclaim_unpublished_slot((uint32_t)pid);
+            if (inherited_filter)
+                kfree(inherited_filter);
+            return STATUS_NO_MEMORY;
+        }
+
+        h = ObpAllocateHandle(&task_current()->handle_table,
+                              po, GENERIC_ALL, 0);
         ObDereferenceObject(po);
+        if (h == INVALID_HANDLE_VALUE) {
+            task_terminate_remote(child, (int32_t)STATUS_NO_MEMORY);
+            task_cleanup((uint32_t)pid);
+            task_reclaim_unpublished_slot((uint32_t)pid);
+            if (inherited_filter)
+                kfree(inherited_filter);
+            return STATUS_NO_MEMORY;
+        }
 
         *out_handle = h;
 
-        /* Publish the pre-cloned filter only AFTER every fallible step has
-         * succeeded, so no error path leaves an attached-but-leaked filter. */
         if (inherited_filter)
             syscall_filter_attach(child, inherited_filter);
     }

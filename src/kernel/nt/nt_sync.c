@@ -734,42 +734,24 @@ static void nt_wait_release_pins(void *const *fallback_bodies, uint32_t fallback
         ObDereferenceObject(fallback_bodies[i]);
 }
 
-static uint64_t nt_wait_obj_signal_gen(void *body, const OBJECT_TYPE *type)
-{
-    if (type == ObpEventType || type == ObpTimerType || type == ObpAlpcPortType) {
-        event_t *ev = wait_body_event(body, type);
-        return ev ? __atomic_load_n(&ev->signal_gen, __ATOMIC_ACQUIRE) : 0ULL;
-    }
-    if (type == ObpProcessType) {
-        struct task *pt = ((PROCESS_OBJECT *)body)->task;
-        return pt ? __atomic_load_n(&pt->exit_event.signal_gen, __ATOMIC_ACQUIRE) : 0ULL;
-    }
-    if (type == ObpMutexType)
-        return __atomic_load_n(&((MUTEX_OBJECT *)body)->mutex.signal_gen, __ATOMIC_ACQUIRE);
-    if (type == ObpSemaphoreType)
-        return __atomic_load_n(&((SEMAPHORE_OBJECT *)body)->semaphore.signal_gen, __ATOMIC_ACQUIRE);
-    return 0ULL;
-}
-
 /* Atomic deadline-checked acquire for NtWaitForMultipleObjects: validates
- * deadline/generation eligibility and acquires under the object's own lock. */
+ * deadline/timely_permits eligibility and acquires under the object's lock. */
 static int wait_try_acquire_before(void *body, const OBJECT_TYPE *type,
                                    uint64_t deadline_ns,
                                    const struct sched_wait_sub *sub,
-                                   uint8_t pre_ready, uint64_t pre_gen,
                                    int *out_abandoned, int *out_limit)
 {
     *out_abandoned = 0;
 
     if (type == ObpEventType || type == ObpTimerType || type == ObpAlpcPortType) {
         event_t *ev = wait_body_event(body, type);
-        return ev ? event_try_consume_before(ev, deadline_ns, sub, pre_ready, pre_gen) : 0;
+        return ev ? event_try_consume_before(ev, deadline_ns, sub) : 0;
     }
     if (type == ObpProcessType) {
         struct task *t = ((PROCESS_OBJECT *)body)->task;
         if (!t)
             return 0;
-        return event_try_consume_before(&t->exit_event, deadline_ns, sub, pre_ready, pre_gen);
+        return event_try_consume_before(&t->exit_event, deadline_ns, sub);
     }
     if (type == ObpMutexType) {
         MUTEX_OBJECT *mo = (MUTEX_OBJECT *)body;
@@ -779,12 +761,12 @@ static int wait_try_acquire_before(void *body, const OBJECT_TYPE *type,
                     *out_limit = 1;
                 return 0;
             }
-            if (deadline_ns != 0ULL && uptime_ns() >= deadline_ns && !pre_ready)
+            if (deadline_ns != 0ULL && uptime_ns() >= deadline_ns)
                 return 0;
             mo->recursion++;
             return 1;
         }
-        if (mutex_trylock_before(&mo->mutex, deadline_ns, sub, pre_ready, pre_gen)) {
+        if (mutex_trylock_before(&mo->mutex, deadline_ns, sub)) {
             if (mo->abandoned)
                 *out_abandoned = 1;
             return 1;
@@ -793,7 +775,7 @@ static int wait_try_acquire_before(void *body, const OBJECT_TYPE *type,
     }
     if (type == ObpSemaphoreType) {
         semaphore_t *s = &((SEMAPHORE_OBJECT *)body)->semaphore;
-        return sem_trywait_before(s, deadline_ns, sub, pre_ready, pre_gen);
+        return sem_trywait_before(s, deadline_ns, sub);
     }
     return 0;
 }
@@ -899,18 +881,19 @@ static NTSTATUS wait_on_body(void *body, const OBJECT_TYPE *type,
     }
 
     if (type == ObpProcessType) {
-        /* Wait for process termination via t->exit_event so finite waits
-         * register directly on the process and wake immediately on exit
-         * without polling, while still reaping child tasks via task_waitpid. */
+        /* Wait for process termination via t->exit_event for BOTH infinite and
+         * finite NT waits so only the calling thread blocks (siblings continue
+         * running) and live non-child handles opened via NtOpenProcess work. */
         struct task *t = ((PROCESS_OBJECT *)body)->task;
         if (!t)
             return STATUS_INVALID_HANDLE;
-        if (timeout_ms != 0xFFFFFFFF &&
-            __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != TASK_DEAD) {
-            if (!event_wait_timeout(&t->exit_event, timeout_ms))
+        if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != TASK_DEAD) {
+            if (timeout_ms == 0xFFFFFFFF) {
+                event_wait(&t->exit_event);
+            } else if (!event_wait_timeout(&t->exit_event, timeout_ms)) {
                 return STATUS_TIMEOUT;
+            }
         }
-        task_waitpid(t->pid);
         return STATUS_SUCCESS;
     }
 
@@ -1080,13 +1063,26 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
         struct task *cur = task_current();
         struct thread *thr = thread_current();
         struct sched_wait_sub *subs = (struct sched_wait_sub *)0;
-        uint8_t pre_ready[64];
-        uint64_t pre_gen[64];
         int timer_armed = 0;
 
-        for (i = 0; i < count; i++) {
-            pre_ready[i] = 0u;
-            pre_gen[i] = 0ULL;
+        /* Fast initial non-blocking pass before subscribing so readiness that
+         * already exists before entry succeeds immediately without arming. */
+        if (wait_type == WaitAny) {
+            int init_limit = 0;
+            for (i = 0; i < count; i++) {
+                int abandoned = 0;
+                if (wait_try_acquire(bodies[i], types[i], &abandoned, &init_limit)) {
+                    wait_commit_abandoned(bodies[i], types[i]);
+                    nt_wait_release_pins(bodies, count);
+                    return abandoned
+                           ? (NTSTATUS)(STATUS_ABANDONED + i)
+                           : (NTSTATUS)(STATUS_WAIT_0 + i);
+                }
+            }
+            if (init_limit) {
+                nt_wait_release_pins(bodies, count);
+                return STATUS_MUTANT_LIMIT_EXCEEDED;
+            }
         }
 
         if (timeout_ms != 0 && cur && thr) {
@@ -1110,8 +1106,7 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
 
         for (;;) {
             int limit_hit = 0;
-            int past_deadline = (timeout_ms != 0 && timeout_ms != 0xFFFFFFFF &&
-                                 uptime_ns() >= deadline);
+            uint64_t eff_deadline = (timeout_ms != 0 && timeout_ms != 0xFFFFFFFF) ? deadline : 0ULL;
 
             if (thr)
                 __atomic_store_n(&thr->wait_notified, 0u, __ATOMIC_SEQ_CST);
@@ -1119,10 +1114,8 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
             if (wait_type == WaitAny) {
                 for (i = 0; i < count; i++) {
                     int abandoned = 0;
-                    if (wait_try_acquire_before(bodies[i], types[i],
-                                                (timeout_ms != 0 && timeout_ms != 0xFFFFFFFF) ? deadline : 0ULL,
+                    if (wait_try_acquire_before(bodies[i], types[i], eff_deadline,
                                                 subs ? &subs[i] : (const struct sched_wait_sub *)0,
-                                                pre_ready[i], pre_gen[i],
                                                 &abandoned, &limit_hit)) {
                         wait_commit_abandoned(bodies[i], types[i]);
                         nt_multi_wait_cleanup(thr, timer_armed, bodies, count);
@@ -1138,25 +1131,8 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
             } else {
                 int all_ready = 1;
                 for (i = 0; i < count; i++) {
-                    uint64_t cur_gen = nt_wait_obj_signal_gen(bodies[i], types[i]);
-                    if (past_deadline) {
-                        int sub_ok = (subs &&
-                                      __atomic_load_n(&subs[i].signaled_before_deadline, __ATOMIC_ACQUIRE) &&
-                                      cur_gen == __atomic_load_n(&subs[i].eligible_gen, __ATOMIC_ACQUIRE));
-                        int pre_ok = (pre_ready[i] && cur_gen == pre_gen[i]);
-                        if (!sub_ok && !pre_ok) {
-                            all_ready = 0;
-                            continue;
-                        }
-                    }
-                    if (!wait_is_ready(bodies[i], types[i], &limit_hit)) {
+                    if (!wait_is_ready(bodies[i], types[i], &limit_hit))
                         all_ready = 0;
-                        if (!past_deadline)
-                            pre_ready[i] = 0u;
-                    } else if (!past_deadline) {
-                        pre_ready[i] = 1u;
-                        pre_gen[i] = cur_gen;
-                    }
                 }
                 if (limit_hit) {
                     nt_multi_wait_cleanup(thr, timer_armed, bodies, count);
@@ -1169,10 +1145,8 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
 
                     for (i = 0; i < count; i++) {
                         int this_abandoned = 0;
-                        if (!wait_try_acquire_before(bodies[i], types[i],
-                                                     (timeout_ms != 0 && timeout_ms != 0xFFFFFFFF) ? deadline : 0ULL,
+                        if (!wait_try_acquire_before(bodies[i], types[i], eff_deadline,
                                                      subs ? &subs[i] : (const struct sched_wait_sub *)0,
-                                                     pre_ready[i], pre_gen[i],
                                                      &this_abandoned, &limit_hit))
                             break;
                         if (this_abandoned && first_abandoned < 0) {
@@ -1197,7 +1171,8 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
                 }
             }
 
-            if (timeout_ms == 0 || past_deadline) {
+            if (timeout_ms == 0 ||
+                (timeout_ms != 0xFFFFFFFF && uptime_ns() >= deadline)) {
                 nt_multi_wait_cleanup(thr, timer_armed, bodies, count);
                 return limit_hit ? STATUS_MUTANT_LIMIT_EXCEEDED : STATUS_TIMEOUT;
             }

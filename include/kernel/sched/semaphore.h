@@ -32,7 +32,7 @@ typedef struct semaphore {
     struct thread    *overflow_head;                  /* intrusive overflow FIFO head */
     struct thread    *overflow_tail;                  /* intrusive overflow FIFO tail */
     struct sched_wait_sub *multi_waiters;             /* NtWaitForMultipleObjects subscribers */
-    volatile uint64_t      signal_gen;
+    uint32_t               timely_permits;
     const char       *name;                           /* debug name */
 } semaphore_t;
 
@@ -41,7 +41,7 @@ typedef struct semaphore {
                          .overflow_head = (struct thread *)0, \
                          .overflow_tail = (struct thread *)0, \
                          .multi_waiters = (struct sched_wait_sub *)0, \
-                         .signal_gen = 0ULL, .name = (n) }
+                         .timely_permits = 0u, .name = (n) }
 
 /* --- API --- */
 
@@ -72,8 +72,7 @@ void sem_sub_detach(semaphore_t *s, struct sched_wait_sub *sub);
 
 /* Atomic deadline-checked trywait under s->lock for NtWaitForMultipleObjects. */
 int sem_trywait_before(semaphore_t *s, uint64_t deadline_ns,
-                       const struct sched_wait_sub *sub,
-                       uint8_t pre_ready, uint64_t pre_gen);
+                       const struct sched_wait_sub *sub);
 
 /* Detach a retiring thread from this semaphore's array or overflow queue
  * under s->lock so slot reuse can never corrupt an active overflow chain. */

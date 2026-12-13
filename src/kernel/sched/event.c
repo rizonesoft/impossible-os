@@ -203,7 +203,7 @@ void event_init(event_t *ev, const char *name,
     ev->overflow_head = (struct thread *)0;
     ev->overflow_tail = (struct thread *)0;
     ev->multi_waiters = (struct sched_wait_sub *)0;
-    ev->signal_gen    = 0ULL;
+    ev->timely_permits = initial_state ? 1u : 0u;
     ev->name          = name;
     ev->lock.flag     = 0;
 }
@@ -221,6 +221,12 @@ void event_sub_attach(event_t *ev, struct sched_wait_sub *sub)
     if (ev->multi_waiters)
         ev->multi_waiters->prev = sub;
     ev->multi_waiters = sub;
+    if (atomic_read(&ev->state) &&
+        (sub->thr && (sub->thr->wait_deadline_ns == 0ULL ||
+                      uptime_ns() < sub->thr->wait_deadline_ns))) {
+        ev->timely_permits = 1u;
+        __atomic_store_n(&sub->signaled_before_deadline, 1u, __ATOMIC_RELEASE);
+    }
     spin_unlock_irqrestore(&ev->lock, flags);
 }
 
@@ -347,8 +353,6 @@ void event_set(event_t *ev)
      * after the unlock touches the event: a consumer may free it from then on. */
     spin_lock_irqsave(&ev->lock, &flags);
     now = uptime_ns();
-    if (!atomic_read(&ev->state))
-        ev->signal_gen++;
 
     atomic_set(&ev->state, 1);
 
@@ -395,7 +399,7 @@ void event_set(event_t *ev)
             if (!sthr)
                 continue;
             if (sthr->wait_deadline_ns == 0ULL || now < sthr->wait_deadline_ns) {
-                __atomic_store_n(&sub->eligible_gen, ev->signal_gen, __ATOMIC_RELEASE);
+                ev->timely_permits = 1u;
                 __atomic_store_n(&sub->signaled_before_deadline, 1u, __ATOMIC_RELEASE);
                 __atomic_store_n(&sthr->wait_notified, 1u, __ATOMIC_RELEASE);
                 st = task_get_by_pid(sthr->parent_task);
@@ -416,14 +420,13 @@ void event_reset(event_t *ev)
 {
     uint64_t flags;
     spin_lock_irqsave(&ev->lock, &flags);
-    ev->signal_gen++;
+    ev->timely_permits = 0u;
     atomic_set(&ev->state, 0);
     spin_unlock_irqrestore(&ev->lock, flags);
 }
 
 int event_try_consume_before(event_t *ev, uint64_t deadline_ns,
-                             const struct sched_wait_sub *sub,
-                             uint8_t pre_ready, uint64_t pre_gen)
+                             const struct sched_wait_sub *sub)
 {
     uint64_t flags;
     int ok = 0;
@@ -432,17 +435,14 @@ int event_try_consume_before(event_t *ev, uint64_t deadline_ns,
     if (atomic_read(&ev->state)) {
         int eligible = 1;
         if (deadline_ns != 0ULL && uptime_ns() >= deadline_ns) {
-            uint64_t gen = ev->signal_gen;
-            int sub_ok = (sub &&
-                          __atomic_load_n(&sub->signaled_before_deadline, __ATOMIC_ACQUIRE) &&
-                          gen == __atomic_load_n(&sub->eligible_gen, __ATOMIC_ACQUIRE));
-            int pre_ok = (pre_ready && gen == pre_gen);
-            eligible = (sub_ok || pre_ok);
+            eligible = (sub &&
+                        __atomic_load_n(&sub->signaled_before_deadline, __ATOMIC_ACQUIRE) &&
+                        ev->timely_permits > 0u);
         }
         if (eligible) {
             if (ev->type == EVENT_AUTO_RESET) {
                 atomic_set(&ev->state, 0);
-                ev->signal_gen++;
+                ev->timely_permits = 0u;
             }
             ok = 1;
         }
