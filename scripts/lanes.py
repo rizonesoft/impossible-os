@@ -42,8 +42,9 @@ MAIN = "main"
 OUTPUTS = ("commits", "reports")
 ROLES = ("orchestrator", "worker")
 STATUSES = ("idle", "working", "waiting-integration", "integrating")
-LANE_KEYS = {"engine", "model", "worktree", "paths", "output", "limits"}
-OPTIONAL_LANE_KEYS = {"role", "branch", "affinity", "effort", "helper", "pile", "temporary", "pin"}
+LANE_KEYS = {"engine", "worktree", "paths", "output", "limits"}
+OPTIONAL_LANE_KEYS = {"model", "models", "role", "branch", "affinity", "effort", "helper", "pile", "temporary", "pin"}
+MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 TOP_KEYS = {"stale_secs", "generated", "lane", "routing", "helpers"}
 # A helper lane's pile is a list of rules over claimable sections (docs/specs/2026-12-02-helper-lanes-design.md):
@@ -177,8 +178,32 @@ def parse_map(text: str) -> dict:
         _need(len(name) <= NAME_MAX, f"lane name {name[:20]!r}... is longer than {NAME_MAX} characters")
         _need(isinstance(lane, dict) and LANE_KEYS <= set(lane) <= allowed_keys,
               f"[lane.{name}] needs {sorted(LANE_KEYS)} (optional: {sorted(OPTIONAL_LANE_KEYS)})")
-        _need(all(isinstance(lane[k], str) and lane[k] for k in ("engine", "model", "worktree")),
-              f"[lane.{name}] engine, model and worktree must be non-empty strings")
+        _need(all(isinstance(lane[k], str) and lane[k] for k in ("engine", "worktree")),
+              f"[lane.{name}] engine and worktree must be non-empty strings")
+        _need("model" in lane or "models" in lane,
+              f"[lane.{name}] must set model or models = {{ agy = ..., codex = ... }}")
+        if "models" in lane:
+            models = lane["models"]
+            _need(isinstance(models, dict) and bool(models),
+                  f"[lane.{name}] models must be a non-empty table of engine = model")
+            for eng, mod in models.items():
+                _need(eng in LANE_ENGINES,
+                      f"[lane.{name}] models key {eng!r} must be one of {LANE_ENGINES}")
+                _need(isinstance(mod, str) and MODEL_RE.fullmatch(mod) is not None,
+                      f"[lane.{name}] models.{eng} must be a valid model string")
+                why = _engine_model_mismatch(eng, mod)
+                _need(why is None, f"[lane.{name}] models.{eng}: {why}")
+            _need(lane["engine"] in models,
+                  f"[lane.{name}] engine {lane['engine']!r} is missing from models")
+            if "model" in lane:
+                _need(isinstance(lane["model"], str) and lane["model"] == models[lane["engine"]],
+                      f"[lane.{name}] model {lane['model']!r} disagrees with models.{lane['engine']} {models[lane['engine']]!r}")
+            lane["model"] = models[lane["engine"]]
+        else:
+            _need(isinstance(lane["model"], str) and lane["model"],
+                  f"[lane.{name}] model must be a non-empty string")
+            why = _engine_model_mismatch(lane["engine"], lane["model"])
+            _need(why is None, f"[lane.{name}] {why}")
         _need(not os.path.isabs(lane["worktree"]), f"[lane.{name}] worktree must be relative to the primary tree")
         _need("\0" not in lane["worktree"], f"[lane.{name}] worktree must hold no NUL")
         _need(lane["output"] in OUTPUTS, f"[lane.{name}] output must be one of {OUTPUTS}")
@@ -2180,11 +2205,17 @@ def _orchestrator_model(model: str) -> bool:
     return model == "gemini-pro-orchestrator" or model.startswith("gemini-pro-orchestrator-")
 
 
-def _model_for(lane_map: dict, lane: str) -> str:
+def _model_for(lane_map: dict, lane: str, engine: str | None = None) -> str:
     if os.environ.get("LANE_MODEL_OVERRIDE"):
         return os.environ["LANE_MODEL_OVERRIDE"]
-    mapped = str(_lane_cfg(lane_map, lane).get("model", ""))
-    if not _orchestrator_model(mapped):             # a plain model (gemini-4-neon-medium) is launched as named
+    cfg = _lane_cfg(lane_map, lane)
+    eng = engine or str(cfg.get("engine", ""))
+    models = cfg.get("models")
+    if isinstance(models, dict) and eng in models:
+        mapped = str(models[eng])
+    else:
+        mapped = str(cfg.get("model", ""))
+    if eng != "agy" or not _orchestrator_model(mapped):  # a plain model (gemini-4-neon-medium) is launched as named
         return mapped
 
     def orchestrator(val) -> str:
@@ -2233,10 +2264,17 @@ def _prompt(lane_map: dict, lane: str, mode: str, engine: str = "") -> str:
                   f"messages to you: run python3 scripts/lane_bus.py poll {lane} --ack before each claim, after each "
                   "commit and whenever you wait.")
     if cfg.get("helper"):
-        extra += (f" You are {lane}, an optional HELPER lane: claim-next gives you only sections in your pile "
-                  f"({', '.join(cfg.get('pile', []))}), then other helpers' piles, never an ordinary plan row. "
-                  "When it answers waiting-for-admission, main's integration queue or the host's memory is full: "
-                  "wait and try again later, do not work around it.")
+        if lane == "lane-5":
+            extra += (f" You are {lane}, a HELPER lane: claim-next gives you your review-debt pile "
+                      "(scripts/lane5/pile.py) first, then ready product rows suited to Codex that no other lane owns "
+                      "(never kernel, boot, drivers, storage, machinery, pinned rows or hardware/person Needs). "
+                      "When it answers waiting-for-admission, main's integration queue or the host's memory is full: "
+                      "wait and try again later, do not work around it.")
+        else:
+            extra += (f" You are {lane}, an optional HELPER lane: claim-next gives you only sections in your pile "
+                      f"({', '.join(cfg.get('pile', []))}), then other helpers' piles, never an ordinary plan row. "
+                      "When it answers waiting-for-admission, main's integration queue or the host's memory is full: "
+                      "wait and try again later, do not work around it.")
     if cfg.get("temporary"):
         extra += (f" You are {lane}, a TEMPORARY focus-plan lane pinned to {', '.join(cfg.get('pin', []))} of "
                   "todo/focus-plan.md: claim-next, claim-section and assign give you only those rows and their review "
@@ -2374,6 +2412,18 @@ def _tick_secs_setting(lane_map: dict) -> int:
 LANE_ENGINES = ("agy", "codex")
 
 
+def _engine_model_mismatch(engine: str, model: str) -> str | None:
+    """Return a reason when MODEL belongs to a different worker engine than ENGINE, else None."""
+    low = model.lower()
+    if engine == "agy":
+        if low == "session" or low.startswith(("gpt-", "codex-", "o1", "o3", "o4")):
+            return f"model {model!r} is not compatible with engine 'agy'"
+    elif engine == "codex":
+        if low == "session" or low.startswith(("gemini-", "claude-")):
+            return f"model {model!r} is not compatible with engine 'codex'"
+    return None
+
+
 def _engine_of(lane_map: dict, lane: str, life: dict | None = None) -> str:
     """The engine LANE's writer runs: the one its start recorded once it is armed (a recovery never pairs the map's
     current engine with the model the start recorded), else the map's."""
@@ -2395,13 +2445,16 @@ def _codex_argv(lane_map: dict, lane: str, model: str, wt: Path, prompt: str) ->
 def _check_launch_settings(lane_map: dict, lane: str, life: dict | None = None) -> str:
     """The launch settings a writer needs (engine, model, no effort override), refused before a start
     binds the bus or records anything; the model to launch with. A lane already armed launches with the
-    model its start recorded, whatever the environment of the command doing the launch."""
+    engine and model its start recorded, whatever the map or environment says now."""
     engine = _engine_of(lane_map, lane, life)
     if engine not in LANE_ENGINES:
         raise LifeError(f"lane {lane} has engine {engine!r}; this launcher runs agy, codex and claude lanes")
-    model = (life or {}).get("model") or _model_for(lane_map, lane)
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", model):
+    model = (life or {}).get("model") or _model_for(lane_map, lane, engine)
+    if not MODEL_RE.fullmatch(model):
         raise LifeError(f"lane '{lane}' has no usable model (got '{model}')")
+    why = _engine_model_mismatch(engine, model)
+    if why:
+        raise LifeError(f"lane '{lane}' {why}")
     if os.environ.get("LANE_EFFORT"):
         raise LifeError(f"lane '{lane}' takes its effort from .conclave/lanes.toml and rejects --effort")
     return model
@@ -2935,10 +2988,6 @@ def life_start(lane: str, mode: str, began: int | None = None) -> int:
     for tool in ("tmux", "git"):
         if not any(os.access(Path(d) / tool, os.X_OK) for d in os.environ.get("PATH", "").split(os.pathsep)):
             raise LifeError(f"{tool} is not installed")
-    tool = str(_lane_cfg(lane_map, lane).get("engine"))
-    if tool in LANE_ENGINES and not any(
-            os.access(Path(d) / tool, os.X_OK) for d in os.environ.get("PATH", "").split(os.pathsep)):
-        raise LifeError(f"{tool} is not on PATH ({os.environ.get('PATH')}). Start from a login shell.")
     with _runner_lock_settled(), lane_lock(lane):       # the order run.sh uses: main runner, then lane
         _step("start:locked")
         # Under the lock retire takes too: a lane being retired never starts again, and a
@@ -2953,13 +3002,19 @@ def life_start(lane: str, mode: str, began: int | None = None) -> int:
         _bus_owner(bind=False)                        # refuse another clone's bus, without binding one yet
         _single_lane_conflict(lane)
         _prepare_checkout(lane_map, lane)
-        model = _check_launch_settings(lane_map, lane)   # a launch that would be refused binds nothing
-        tick_secs = _tick_secs_setting(lane_map)
         # The lane's record is this repository's (or there is none) before the bus is bound for it: a
         # record another clone left (an interrupted stop) refuses here, binding nothing.
         prior, _ = read_life(lane)
         if prior.get("root") not in (None, str(LIFE_ROOT)):
             raise LifeError(f"{lane}'s lifecycle record belongs to {prior.get('root')}, not {LIFE_ROOT}")
+        active_prior = prior if prior.get("armed") else None
+        model = _check_launch_settings(lane_map, lane, active_prior)   # a launch that would be refused binds nothing
+        tool = _engine_of(lane_map, lane, active_prior)
+        search_path = _lane_path(active_prior) if active_prior else os.environ.get("PATH", "")
+        if tool in LANE_ENGINES and not any(
+                os.access(Path(d) / tool, os.X_OK) for d in search_path.split(os.pathsep)):
+            raise LifeError(f"{tool} is not on PATH ({search_path}). Start from a login shell.")
+        tick_secs = _tick_secs_setting(lane_map)
         _bus_owner(bind=True)
         # Reconciled with any pending stop still in place, so a stop interrupted before this start is
         # finished first; a writer or heartbeat that cannot be told refuses the start with the stop intact.
@@ -2976,10 +3031,15 @@ def life_start(lane: str, mode: str, began: int | None = None) -> int:
         # A stop request is cleared only by finishing its stop (reconcile does that); a start never drops
         # one, so a stop published while this start runs is still there for the stop to finish.
         if not life.get("armed"):                     # disarmed to armed: this start's settings become the lane's
-            life.update({"armed": True, "armed_at": time.time(), "engine": _lane_cfg(lane_map, lane).get("engine"),
+            model = _check_launch_settings(lane_map, lane)
+            tool = _engine_of(lane_map, lane)
+            if tool in LANE_ENGINES and not any(
+                    os.access(Path(d) / tool, os.X_OK) for d in os.environ.get("PATH", "").split(os.pathsep)):
+                raise LifeError(f"{tool} is not on PATH ({os.environ.get('PATH')}). Start from a login shell.")
+            life.update({"armed": True, "armed_at": time.time(), "engine": tool,
                          "path": os.environ.get("PATH", ""), "model": model, "tick_secs": tick_secs})
-        else:                                         # already armed: its recorded settings stand
-            model = life.get("model") or model
+        else:                                         # already armed: its recorded engine and model pair stands
+            model = _check_launch_settings(lane_map, lane, life)
         write_life(lane, life)
         _step("start:armed")
         if _running(life, "writer") == ALIVE:
@@ -3071,7 +3131,7 @@ def life_session_start(lane: str, name: str, cwd: str, env: list[str], cmd: str)
                 raise LifeError(f"{lane}'s {kind} is {'running' if state == ALIVE else 'of unknown state'}; "
                                 f"{name} is not started")
         sock = lane_registry.socket_of(entry.get("server", ""))
-        stop_it = f"stop it (codex-lane.sh {m.group(1)} stop) and start it again"
+        stop_it = f"stop it (tmux kill-session -t ={entry['session']}) and start it again"
         r = _tmux(sock, "has-session", "-t", f"={entry['session']}")
         if r.returncode == 0:
             # Already running: only with its writer pane recorded and alive in it, else the watcher cannot reach it.

@@ -10,14 +10,6 @@
 # pid or process group in its run marker (build/unattended-run.json in its repository).
 
 [[entry]]
-number = 5
-name = "lane-5-codex"
-kind = "session"
-engine = "codex"
-repository = "../impossible-os-lane-5-codex"
-session = "impossible-os-lane-5-codex"
-
-[[entry]]
 number = 9
 name = "watcher"
 kind = "watcher"

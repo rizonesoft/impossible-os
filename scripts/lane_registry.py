@@ -121,7 +121,7 @@ def _read_registry(root: pathlib.Path) -> str:
 
 def rows(root: pathlib.Path) -> list[dict]:
     """One row per number 1 to 16, merged from the lane map and the registry. A number may hold a lane-map lane
-    and registered sessions beside it (lane 5: the mapped helper and its Codex writer); `writers` lists them all.
+    and registered sessions beside it (for example a migrating standalone session); `writers` lists them all.
     `state` is "defined", "retired" (a temporary lane with no definition) or "missing" (a required number with no
     definition: a configuration error)."""
     lane_map = lanes.working_map(root)

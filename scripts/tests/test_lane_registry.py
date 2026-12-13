@@ -33,8 +33,10 @@ def test_the_shipped_registry_lists_every_number_and_none_is_missing():
     assert [r["number"] for r in rows] == list(range(1, 17))
     assert not [r["number"] for r in rows if r["state"] == "missing"]
     names = {w["name"] for r in rows for w in r["writers"]}
-    assert {"watcher", "mechanics", "sdk", "brand", "lane-5-codex"} <= names
-    assert {w["kind"] for w in rows[4]["writers"]} == {"lane", "session"}       # lane 5: helper and Codex writer
+    assert {"watcher", "mechanics", "sdk", "brand"} <= names
+    assert "lane-5-codex" not in names
+    assert [(w["kind"], w["name"]) for w in rows[4]["writers"]] == [("lane", "lane-5")]
+    assert rows[4]["writers"][0]["engine"] in ("agy", "codex")
     # Lane 14: a Codex map lane (and its standalone session until it moves), or retired with no writer at all.
     lane14 = [(w["kind"], w["engine"]) for w in rows[13]["writers"] if w["kind"] == "lane"]
     assert lane14 == [("lane", "codex")] or (rows[13]["state"] == "retired" and not lane14)

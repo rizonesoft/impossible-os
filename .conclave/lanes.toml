@@ -145,10 +145,11 @@ helper = true
 pile = ["spawned-by:01-boot-platform", "spawned-by:02-kernel-core", "spawned-by:03-memory-concurrency"]
 limits = { memory = "6G", cpu = "200%" }
 
-# Review debt (helper).
+# Review debt first, then Codex-suited ready rows (helper; operator 2026-12-12, todo/answers.md Q143).
+# Switch engine on one line: "codex" while Codex has quota, "agy" (Gemini) otherwise.
 [lane.lane-5]
-engine = "agy"
-model = "gemini-4-neon-medium"
+engine = "codex"
+models = { agy = "gemini-4-neon-medium", codex = "gpt-6.3-astra" }
 effort = "medium"
 worktree = "../impossible-os-lane-5"
 paths = []

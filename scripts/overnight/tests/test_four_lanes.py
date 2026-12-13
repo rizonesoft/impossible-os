@@ -393,7 +393,11 @@ def test_repo_lanes_toml_validates_claude_main_and_three_agy_workers():
     for n in range(4, 9):                           # the optional helper lanes (operator 2026-12-02)
         cfg = lane_map["lanes"][f"lane-{n}"]
         assert cfg["helper"] is True and cfg["pile"] and cfg["role"] == "worker"
-        assert cfg["model"] == "gemini-4-neon-medium" and cfg["effort"] == "medium"
+        if n == 5:
+            assert cfg["models"] == {"agy": "gemini-4-neon-medium", "codex": "gpt-6.3-astra"}
+            assert cfg["model"] == cfg["models"][cfg["engine"]] and cfg["effort"] == "medium"
+        else:
+            assert cfg["model"] == "gemini-4-neon-medium" and cfg["effort"] == "medium"
     assert lanes.CORE_LANES == ("main", "lane-1", "lane-2", "lane-3")   # `start all` never starts a helper
     assert lane_map["lanes"]["main"]["role"] == "orchestrator"
     assert lane_map["lanes"]["main"]["branch"] == "main"
@@ -6063,3 +6067,240 @@ def test_the_old_lane_14_shortcuts_are_removed_or_the_cleanup_fails(tmp_path):
         assert r.returncode != 0 and "cannot read" in r.stderr, r.stderr
     finally:
         desk.chmod(0o700)
+
+
+def test_the_old_lane_5_shortcuts_are_removed_or_the_cleanup_fails(tmp_path):
+    """lane-desktop.sh's legacy cleanup removes the retired Lane 5 Codex shortcut and icon and fails when unreadable."""
+    desk, icons = tmp_path / "desk", tmp_path / "icons"
+    desk.mkdir()
+    icons.mkdir()
+    (desk / "Impossible OS Lane 5 Codex.lnk").write_text("x")
+    (icons / "impossible-os-lane-5-codex-abcd1234.ico").write_text("x")
+    script = f'source "{REPO}/scripts/lane-desktop.sh"; remove_legacy_lane5 "$1" "$2"'
+    run = lambda: subprocess.run(["bash", "-c", script, "x", str(desk), str(icons)], capture_output=True, text=True,
+                                 timeout=30)
+    r = run()
+    assert r.returncode == 0 and not list(desk.iterdir()) and not list(icons.iterdir()), r.stderr
+    (desk / "Impossible OS Lane 5 Codex.lnk").write_text("x")
+    desk.chmod(0o000)
+    try:
+        r = run()
+        assert r.returncode != 0 and "cannot read" in r.stderr, r.stderr
+    finally:
+        desk.chmod(0o700)
+
+
+def test_lane_5_pile_constants_match_pile_script():
+    """scripts/lane5/pile.py and scripts/lane_bus.py share the exact same lane 5 exclusion sets."""
+    if str(REPO / "scripts") not in sys.path:
+        sys.path.insert(0, str(REPO / "scripts"))
+    import lane_bus
+    spec = importlib.util.spec_from_file_location("lane5_pile", REPO / "scripts" / "lane5" / "pile.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert lane_bus.LANE5_EXCLUDED_DOMAINS == mod.OTHER_DOMAINS
+    assert lane_bus.LANE5_EXCLUDED_FILES == mod.OTHER_FILES
+
+
+def _setup_lane5_planner_repo(helper_repo):
+    """Add real todo-plan.py + todo-graph + Implementation Order tables to helper_repo for lane 5 claim tests."""
+    primary = helper_repo["primary"]
+    shutil.copy(REPO / "scripts" / "todo-plan.py", primary / "scripts" / "todo-plan.py")
+    shutil.copytree(REPO / "scripts" / "todo-graph", primary / "scripts" / "todo-graph", dirs_exist_ok=True)
+    (primary / ".claude" / "hooks").mkdir(parents=True, exist_ok=True)
+    shutil.copy(REPO / ".claude" / "hooks" / "sequencer_triage.py", primary / ".claude" / "hooks" / "sequencer_triage.py")
+    (primary / "user" / "ready.c").write_text("int ready(void) { return 0; }\n")
+    (primary / "user" / "hw.c").write_text("int hw(void) { return 0; }\n")
+    (primary / "user" / "blocked.c").write_text("int blocked(void) { return 0; }\n")
+    (primary / "user" / "parked.c").write_text("int parked(void) { return 0; }\n")
+    (primary / "user" / "done.c").write_text("int done(void) { return 0; }\n")
+    (primary / "scripts" / "mach.py").write_text("x = 1\n")
+    (primary / "todo" / "00-infrastructure").mkdir(parents=True, exist_ok=True)
+    (primary / "todo" / "00-infrastructure" / "TODO-11-lanes.md").write_text(
+        "---\nschema_version: 1\nid: d00-t11\ntitle: Lanes\ndomain: 00-infrastructure\nstatus: active\n---\n\n"
+        "# TODO-11\n\n## Implementation Order\n\n"
+        "| Section | Status | Depends On |\n| --- | :---: | --- |\n"
+        "| 1. Mach debt | [ ] | none |\n\n"
+        "## 1. Mach debt\n\n> **Spawned-by:** section 1 (review)\n\n- [ ] work `scripts/mach.py`\n"
+    )
+    (primary / "todo" / "02-kernel-core" / "TODO-01-sched.md").write_text(
+        "---\nschema_version: 1\nid: d02-t01\ntitle: Sched\ndomain: 02-kernel-core\nstatus: active\n---\n\n"
+        "# TODO-01\n\n## Implementation Order\n\n"
+        "| Section | Status | Depends On |\n| --- | :---: | --- |\n"
+        "| 1. Sched | [ ] | none |\n"
+        "| 2. Sched follow-up | [ ] | none |\n\n"
+        "## 1. Sched\n\n> **Spawned-by:** root\n\n- [ ] work `src/kernel/k.c`\n\n"
+        "## 2. Sched follow-up\n\n> **Spawned-by:** section 1 (review)\n\n- [ ] work `src/kernel/f.c`\n"
+    )
+    (primary / "todo" / "08-graphics-ui" / "TODO-03-ui.md").write_text(
+        "---\nschema_version: 1\nid: d08-t03\ntitle: UI\ndomain: 08-graphics-ui\nstatus: active\n---\n\n"
+        "# TODO-03\n\n## Implementation Order\n\n"
+        "| Section | Status | Depends On |\n| --- | :---: | --- |\n"
+        "| 1. UI | [ ] | none |\n\n"
+        "## 1. UI\n\n> **Spawned-by:** root\n\n- [ ] work `src/desktop/ui.c`\n"
+    )
+    (primary / "todo" / "11-apps" / "TODO-02-app.md").write_text(
+        "---\nschema_version: 1\nid: d11-t02\ntitle: App\ndomain: 11-apps\nstatus: active\n---\n\n"
+        "# TODO-02\n\n## Implementation Order\n\n"
+        "| Section | Status | Depends On |\n| --- | :---: | --- |\n"
+        "| 1. Ready product | [ ] | none |\n"
+        "| 2. App review debt | [ ] | none |\n"
+        "| 3. Hardware row | [ ] | none |\n"
+        f"| 4. Blocked row | [ ] | {SEC_SIGN}1 |\n"
+        "| 5. Parked row | [/] | none |\n"
+        "| 6. Done row | [x] | none |\n\n"
+        "## 1. Ready product\n\n> **Spawned-by:** root\n\n- [ ] work `user/ready.c`\n\n"
+        "## 2. App review debt\n\n> **Spawned-by:** section 1 (review)\n\n- [ ] work `user/g.c`\n\n"
+        "## 3. Hardware row\n\n> **Spawned-by:** root\n**Needs:** bare-metal\n\n- [ ] work `user/hw.c`\n\n"
+        "## 4. Blocked row\n\n> **Spawned-by:** root\n\n- [ ] work `user/blocked.c`\n\n"
+        "## 5. Parked row\n\n> **Spawned-by:** root\n> **Deferred:** awaiting-hardware\n\n- [/] work `user/parked.c`\n\n"
+        "## 6. Done row\n\n> **Spawned-by:** root\n\n- [x] work `user/done.c`\n\n"
+        "> **Verified:** 2026-12-13\n> **Quality reviewed:** 2026-12-13\n"
+    )
+    def _ref(d: str, t: str, s: int) -> str:
+        return f"D{d} T{t} {SEC_SIGN}{s}"
+
+    # Build implementation-plan.md via the real planner.
+    (primary / "todo" / "implementation-plan.md").write_text(
+        "# Implementation Plan\n\n### Phase 1 -- Fixture\n\n"
+        "| Done | Section | Deliverable | Needs | Items |\n"
+        "| :--: | ------- | ----------- | ----- | ----: |\n"
+        f"| [ ]  | `{_ref('00', '11', 1)}` | Mach debt | none | 1 |\n"
+        f"| [ ]  | `{_ref('02', '01', 1)}` | Sched | none | 1 |\n"
+        f"| [ ]  | `{_ref('02', '01', 2)}` | Sched follow-up | none | 1 |\n"
+        f"| [ ]  | `{_ref('08', '03', 1)}` | UI | none | 1 |\n"
+        f"| [ ]  | `{_ref('11', '02', 1)}` | Ready product | none | 1 |\n"
+        f"| [ ]  | `{_ref('11', '02', 2)}` | App review debt | none | 1 |\n"
+        f"| [ ]  | `{_ref('11', '02', 3)}` | Hardware row | bare-metal | 1 |\n"
+        f"| [ ]  | `{_ref('11', '02', 4)}` | Blocked row | none | 1 |\n"
+        f"| [/]  | `{_ref('11', '02', 5)}` | Parked row | none | 1 |\n"
+        f"| [x]  | `{_ref('11', '02', 6)}` | Done row | none | 1 |\n"
+    )
+    git(primary, "add", "-A")
+    git(primary, "commit", "-qm", "lane 5 planner fixture")
+    return primary
+
+
+def test_lane_5_claims_debt_first_then_ready_product_row_across_all_routes(helper_repo):
+    """Lane 5 claims its review-debt pile first, then Codex-suited ready rows, and refuses ineligible/non-ready rows
+    through claim-next, claim-section and assign alike."""
+    primary = _setup_lane5_planner_repo(helper_repo)
+    bus_cmd(primary, "beat", "lane-5", "--pid", str(os.getpid()), "--task", "h5")
+
+    # 1. While ready review debt (section 2) exists, claim-section and assign refuse the non-debt ready row (section 1).
+    r = bus_cmd(primary, "claim-section", "lane-5", "--todo", "todo/11-apps/TODO-02-app.md",
+                "--section", "1", "--paths", "user/ready.c", check=False)
+    assert r.returncode != 0 and "review-debt pile first" in (r.stdout + r.stderr)
+    r = bus_cmd(primary, "assign", "lane-5", "--todo", "todo/11-apps/TODO-02-app.md",
+                "--section", "1", "--paths", "user/ready.c", check=False)
+    assert r.returncode != 0 and "review-debt pile first" in (r.stdout + r.stderr)
+
+    # 2. claim-next picks review debt (section 2) first even though section 1 appears earlier in the plan.
+    r = bus_cmd(primary, "claim-next", "lane-5")
+    out = json.loads(r.stdout)
+    assert out["claim"]["todo_file"] == "todo/11-apps/TODO-02-app.md" and out["claim"]["section"] == 2
+
+    # Release section 2, mark it done on disk, and verify lane 5 falls through to the Codex-suited ready row (section 1).
+    bus_cmd(primary, "release", "lane-5")
+    app_md = primary / "todo" / "11-apps" / "TODO-02-app.md"
+    app_md.write_text(app_md.read_text().replace("| 2. App review debt | [ ] | none |", "| 2. App review debt | [x] | none |")
+                      .replace("- [ ] work `user/g.c`",
+                               "- [x] work `user/g.c`\n\n> **Verified:** 2026-12-13\n> **Quality reviewed:** 2026-12-13"))
+    plan_md = primary / "todo" / "implementation-plan.md"
+    debt_ref = f"D{'11'} T{'02'} {SEC_SIGN}2"
+    plan_md.write_text(plan_md.read_text().replace(f"| [ ]  | `{debt_ref}`", f"| [x]  | `{debt_ref}`"))
+    git(primary, "add", "-A")
+    git(primary, "commit", "-qm", "debt cleared")
+
+    # 3. Direct routes refuse unmet deps (4), parked (5), done (6), nonexistent (99), hardware Needs (3), and machinery (00-).
+    for todo_f, sec, pth in (
+        ("todo/11-apps/TODO-02-app.md", "4", "user/blocked.c"),
+        ("todo/11-apps/TODO-02-app.md", "5", "user/parked.c"),
+        ("todo/11-apps/TODO-02-app.md", "6", "user/done.c"),
+        ("todo/11-apps/TODO-02-app.md", "99", "user/ready.c"),
+        ("todo/11-apps/TODO-02-app.md", "3", "user/hw.c"),
+        ("todo/00-infrastructure/TODO-11-lanes.md", "1", "scripts/mach.py"),
+    ):
+        for verb in ("claim-section", "assign"):
+            r = bus_cmd(primary, verb, "lane-5", "--todo", todo_f, "--section", sec, "--paths", pth, check=False)
+            assert r.returncode != 0, (verb, todo_f, sec, r.stdout, r.stderr)
+
+    # 4. claim-next now takes the Codex-suited ready product row (section 1), and assign also admits it.
+    r = bus_cmd(primary, "claim-next", "lane-5")
+    out = json.loads(r.stdout)
+    assert out["claim"]["todo_file"] == "todo/11-apps/TODO-02-app.md" and out["claim"]["section"] == 1
+    bus_cmd(primary, "release", "lane-5")
+    r = bus_cmd(primary, "assign", "lane-5", "--todo", "todo/11-apps/TODO-02-app.md",
+                "--section", "1", "--paths", "user/ready.c")
+    assert json.loads(r.stdout)["claim"]["section"] == 1
+
+
+def test_live_lane_5_does_not_reserve_machinery_or_tracked_followups_from_builders(helper_repo):
+    """Narrowed pile ownership: a live lane 5 never reserves domain-00 machinery or tracked plan follow-ups
+    from ordinary builders."""
+    primary = _setup_lane5_planner_repo(helper_repo)
+    # Mark the app follow-up as tracked in a track plan so lane 5 must not own it either.
+    tracked_ref = f"D{'11'} T{'02'} {SEC_SIGN}2"
+    (primary / "todo" / "focus-plan.md").write_text(
+        f"# Focus\n| [ ] | `{tracked_ref}` | App review debt | none | 1 |\n"
+    )
+    git(primary, "add", "todo/focus-plan.md")
+    git(primary, "commit", "-qm", "track app follow-up")
+    bus_cmd(primary, "beat", "lane-5", "--pid", str(os.getpid()), "--task", "h5")
+    bus_cmd(primary, "beat", "lane-3", "--pid", str(os.getpid()), "--task", "w3")
+    bus_cmd(primary, "beat", "lane-2", "--pid", str(os.getpid()), "--task", "w2")
+
+    # Lane 3 can claim the machinery follow-up even while lane 5 is live.
+    r = bus_cmd(primary, "claim-section", "lane-3", "--todo", "todo/00-infrastructure/TODO-11-lanes.md",
+                "--section", "1", "--paths", "scripts/mach.py")
+    assert json.loads(r.stdout)["status"] == "claimed"
+
+    # Lane 2 can claim the tracked app follow-up even while lane 5 is live.
+    r = bus_cmd(primary, "claim-section", "lane-2", "--todo", "todo/11-apps/TODO-02-app.md",
+                "--section", "2", "--paths", "user/g.c")
+    assert json.loads(r.stdout)["status"] == "claimed"
+
+
+def test_lane_5_revalidates_snapshot_when_metadata_changes_during_prep(helper_repo, monkeypatch):
+    """If main adds a hardware Needs line to a candidate between candidate loading and the final locked publish,
+    both claim-next and assign detect the stale snapshot, reload, and refuse the now-ineligible row."""
+    primary = _setup_lane5_planner_repo(helper_repo)
+    # Clear debt so section 1 is initially eligible.
+    app_md = primary / "todo" / "11-apps" / "TODO-02-app.md"
+    app_md.write_text(app_md.read_text().replace("| 2. App review debt | [ ] | none |", "| 2. App review debt | [x] | none |")
+                      .replace("- [ ] work `user/g.c`",
+                               "- [x] work `user/g.c`\n\n> **Verified:** 2026-12-13\n> **Quality reviewed:** 2026-12-13"))
+    plan_md = primary / "todo" / "implementation-plan.md"
+    debt_ref = f"D{'11'} T{'02'} {SEC_SIGN}2"
+    plan_md.write_text(plan_md.read_text().replace(f"| [ ]  | `{debt_ref}`", f"| [x]  | `{debt_ref}`"))
+    git(primary, "add", "-A")
+    git(primary, "commit", "-qm", "clear debt for snapshot test")
+    bus_cmd(primary, "beat", "lane-5", "--pid", str(os.getpid()), "--task", "h5")
+
+    import argparse
+    if str(REPO / "scripts") not in sys.path:
+        sys.path.insert(0, str(REPO / "scripts"))
+    import lane_bus as bus
+    orig_prep = bus._prepare_worker
+    mutated = {"done": False}
+
+    def mutating_prep(*a, **k):
+        res = orig_prep(*a, **k)
+        if not mutated["done"]:
+            mutated["done"] = True
+            app_md.write_text(app_md.read_text().replace(
+                "## 1. Ready product\n\n> **Spawned-by:** root\n",
+                "## 1. Ready product\n\n> **Spawned-by:** root\n**Needs:** bare-metal\n",
+            ))
+        return res
+
+    monkeypatch.setattr(bus, "_prepare_worker", mutating_prep)
+    monkeypatch.setattr(bus, "_assert_orchestrator_caller", lambda *a, **k: None)
+    monkeypatch.setenv("XDG_STATE_HOME", str(helper_repo["state"]))
+    args = argparse.Namespace(
+        lane="lane-5", todo="todo/11-apps/TODO-02-app.md", section="1",
+        paths="user/ready.c", base_sha=None, notes="",
+    )
+    with pytest.raises(bus.BusError, match="bare-metal"):
+        bus.cmd_assign(args, primary)
+    assert mutated["done"] is True

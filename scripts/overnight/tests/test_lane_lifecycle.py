@@ -2251,3 +2251,83 @@ def test_lane_14_starts_as_a_codex_lane_and_claims_its_phase_4_row(lane_env):
         assert out.returncode == 0 and '"claimed"' in out.stdout, out.stdout + out.stderr
     finally:
         lane(lane_env, "stop", "lane-14")
+
+
+def test_models_table_validates_engine_model_pairs(lane_env):
+    """Per-engine models table: accepts valid pairs, rejects mismatched engine/model pairs, missing active engine,
+    or a conflicting model key."""
+    mod = _module(lane_env, "lanes_models_check")
+    base = (lane_env["primary"] / ".conclave/lanes.toml").read_text()
+
+    def with_lane5(extra: str) -> str:
+        return (base + "\n[lane.lane-5]\n" + extra
+                + 'effort = "medium"\nworktree = "../impossible-os-lane-5"\npaths = []\n'
+                  'output = "commits"\nrole = "worker"\nbranch = "lane/lane-5"\n'
+                  'helper = true\npile = ["spawned-by:*"]\nlimits = { memory = "6G", cpu = "200%" }\n')
+
+    ok_codex = mod.parse_map(with_lane5(
+        'engine = "codex"\nmodels = { agy = "gemini-4-neon-medium", codex = "gpt-6.3-astra" }\n'))
+    assert ok_codex["lanes"]["lane-5"]["model"] == "gpt-6.3-astra"
+    ok_agy = mod.parse_map(with_lane5(
+        'engine = "agy"\nmodels = { agy = "gemini-4-neon-medium", codex = "gpt-6.3-astra" }\n'))
+    assert ok_agy["lanes"]["lane-5"]["model"] == "gemini-4-neon-medium"
+
+    # Mismatched engine+model pairs are refused.
+    for bad_extra in (
+        'engine = "codex"\nmodels = { agy = "gpt-6.3-astra", codex = "gpt-6.3-astra" }\n',
+        'engine = "agy"\nmodels = { agy = "gemini-4-neon-medium", codex = "gemini-4-neon-medium" }\n',
+        'engine = "codex"\nmodels = { agy = "gemini-4-neon-medium" }\n',
+        'engine = "codex"\nmodel = "gemini-4-neon-medium"\nmodels = { agy = "gemini-4-neon-medium", codex = "gpt-6.3-astra" }\n',
+        'engine = "codex"\nmodel = "gemini-4-neon-medium"\n',
+        'engine = "agy"\nmodel = "gpt-6.3-astra"\n',
+    ):
+        with pytest.raises(mod.LaneError):
+            mod.parse_map(with_lane5(bad_extra))
+
+
+def test_lane_5_switches_engine_on_one_line_and_keeps_recorded_pair_on_recovery(lane_env):
+    """Lane 5 starts on codex, stops, switches engine to agy on one line of the map, starts on agy, and when
+    the map switches back while armed, recovery keeps the recorded (engine, model) pair."""
+    primary = lane_env["primary"]
+    mp = primary / ".conclave/lanes.toml"
+    lane5_block = (
+        '\n[lane.lane-5]\nengine = "codex"\n'
+        'models = { agy = "gemini-4-neon-medium", codex = "gpt-6.3-astra" }\n'
+        'effort = "medium"\nworktree = "../impossible-os-lane-5"\npaths = []\n'
+        'output = "commits"\nrole = "worker"\nbranch = "lane/lane-5"\n'
+        'helper = true\npile = ["spawned-by:*"]\nlimits = { memory = "6G", cpu = "200%" }\n'
+    )
+    mp.write_text(mp.read_text() + lane5_block)
+    subprocess.run([*GIT, "-C", str(primary), "add", ".conclave/lanes.toml"], check=True, timeout=30)
+    subprocess.run([*GIT, "-C", str(primary), "commit", "-qm", "lane 5 with per-engine models"], check=True, timeout=30)
+    try:
+        r = lane(lane_env, "start", "lane-5")
+        assert r.returncode == 0 and "started lane-5 (codex/gpt-6.3-astra)" in r.stdout, r.stdout + r.stderr
+        life = _life(lane_env, "lane-5")
+        assert life["engine"] == "codex" and life["model"] == "gpt-6.3-astra"
+        assert lane(lane_env, "stop", "lane-5").returncode == 0
+
+        # Flip one line of the map from codex to agy.
+        mp.write_text(mp.read_text().replace('engine = "codex"', 'engine = "agy"', 1))
+        r = lane(lane_env, "start", "lane-5")
+        assert r.returncode == 0 and "started lane-5 (agy/gemini-4-neon-medium)" in r.stdout, r.stdout + r.stderr
+        life = _life(lane_env, "lane-5")
+        assert life["engine"] == "agy" and life["model"] == "gemini-4-neon-medium"
+
+        # Flip the map back to codex while armed, kill the writer, and trigger recovery tick:
+        # recovery MUST keep the recorded (agy, gemini-4-neon-medium) pair.
+        mp.write_text(mp.read_text().replace('engine = "agy"\nmodels =', 'engine = "codex"\nmodels =', 1))
+        sess = life["writer"]["session"]
+        subprocess.run(["tmux", "kill-session", "-t", f"={sess}"], env=lane_env["env"], check=False, timeout=15)
+        r = lane(lane_env, "tick", "lane-5")
+        assert r.returncode == 0, r.stdout + r.stderr
+        recovered = _life(lane_env, "lane-5")
+        assert recovered["engine"] == "agy" and recovered["model"] == "gemini-4-neon-medium"
+        assert recovered["writer"]["session"] != sess
+        # A start while already armed also preserves the recorded pair rather than failing or switching.
+        r = lane(lane_env, "start", "lane-5")
+        assert r.returncode == 0, r.stdout + r.stderr
+        after_start = _life(lane_env, "lane-5")
+        assert after_start["engine"] == "agy" and after_start["model"] == "gemini-4-neon-medium"
+    finally:
+        lane(lane_env, "stop", "lane-5")

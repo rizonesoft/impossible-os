@@ -191,6 +191,7 @@ install_shortcuts() {
     [ "$old" = "$current" ] || rm -f "$desk_wsl_dir/$old.lnk"
   done
   remove_legacy_lane14 "$desk_wsl_dir" "$icon_wsl_dir" || return 1
+  remove_legacy_lane5 "$desk_wsl_dir" "$icon_wsl_dir" || return 1
   for old in impossible-os-gemini-orchestrator.ico impossible-os-orchestrator-claude.ico impossible-os-orchestrator-agy.ico; do
     [ "$old" = "$(icon_name_for orchestrator)" ] || rm -f "$icon_wsl_dir/$old" "$icon_wsl_dir/${old%.ico}"-????????.ico
   done
@@ -244,6 +245,24 @@ remove_legacy_lane14() {
   return 0
 }
 
+# Lane 5's standalone Codex shortcut from before it moved into the lane map; removed by install and by removing
+# lane 5's shortcut so no stale shortcut points at the retired scripts/codex-lane/codex-lane.sh.
+remove_legacy_lane5() {
+  local desk="$1" icons="$2" f
+  for f in "$desk" "$icons"; do
+    if [ -e "$f" ] && { [ ! -d "$f" ] || [ ! -x "$f" ] || [ ! -r "$f" ]; }; then
+      echo "cannot read $f to remove the old lane 5 shortcuts; try again" >&2
+      return 1
+    fi
+  done
+  rm -f "$desk/Impossible OS Lane 5 Codex.lnk" "$icons"/impossible-os-lane-5-codex*.ico \
+    || { echo "could not remove the old lane 5 shortcut or icons" >&2; return 1; }
+  for f in "$desk/Impossible OS Lane 5 Codex.lnk" "$icons"/impossible-os-lane-5-codex*.ico; do
+    [ -e "$f" ] && { echo "could not remove the old lane 5 shortcut or icon: $f" >&2; return 1; }
+  done
+  return 0
+}
+
 remove_shortcuts() {
   local appdata desktop icon_wsl_dir desk_wsl_dir lane name ico targets=("$@") failed=0
   [ "$#" -gt 0 ] || targets=("${SHORTCUT_LANES[@]}")
@@ -264,6 +283,7 @@ remove_shortcuts() {
   icon_wsl_dir="$(wslpath -u "$appdata\\ImpossibleOS")" || return 1
   for lane in "${targets[@]}"; do
     if [ "$lane" = lane-14 ]; then remove_legacy_lane14 "$desk_wsl_dir" "$icon_wsl_dir" || failed=1; fi
+    if [ "$lane" = lane-5 ]; then remove_legacy_lane5 "$desk_wsl_dir" "$icon_wsl_dir" || failed=1; fi
     name="$(shortcut_name_for "$lane")"
     ico="$icon_wsl_dir/$(icon_name_for "$lane")"
     rm -f "$desk_wsl_dir/$name.lnk" "$ico" "${ico%.ico}"-????????.ico

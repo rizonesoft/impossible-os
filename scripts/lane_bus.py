@@ -998,13 +998,15 @@ def _load_ready_candidates(repo_root: Path, candidates_json: Path | None) -> lis
             tf = str(item["todo_file"])
             sec = int(item["section"])
             # The section's own text on disk wins: a supplied text can neither invent nor hide a follow-up marker.
-            text = (_infer_section_text(repo_root, tf, sec) if (repo_root / tf).is_file()
-                    else str(item.get("text") or ""))
+            on_disk = (repo_root / tf).is_file()
+            text = _infer_section_text(repo_root, tf, sec) if on_disk else str(item.get("text") or "")
+            needs = _parse_section_needs(text) if on_disk else list(item.get("needs") or [])
             out.append({
                 "todo_file": tf,
                 "section": sec,
                 "title": str(item.get("title") or f"{tf} {SEC_SIGN}{sec}"),
                 "text": text,
+                "needs": needs,
                 "paths": item.get("paths"),
             })
         return out
@@ -1038,11 +1040,14 @@ def _load_ready_candidates(repo_root: Path, candidates_json: Path | None) -> lis
         sec = row.get("section")
         if not tf or not isinstance(sec, int):
             continue
+        text = _infer_section_text(repo_root, tf, sec)
+        needs = list(row.get("needs") or []) or _parse_section_needs(text)
         out.append({
             "todo_file": tf,
             "section": sec,
             "title": str(row.get("title") or f"{tf} {SEC_SIGN}{sec}"),
-            "text": _infer_section_text(repo_root, tf, sec),
+            "text": text,
+            "needs": needs,
             "paths": None,
         })
     return out
@@ -1545,6 +1550,120 @@ def cmd_release_stopped(args: argparse.Namespace, repo_root: Path) -> int:
 # A follow-up section names the section whose review filed it; `**Spawned-by:** root` marks an ordinary roadmap
 # section (215 of them on 2026-12-02) and is never review debt.
 FOLLOW_UP_RE = re.compile(r"^> \*\*Spawned-by:\*\* section\b", re.M)
+NEEDS_RE = re.compile(r"^(?:>\s*)?\*\*Needs:\*\*[ \t]*(?P<value>.*?)\s*$", re.M)
+TRACK_REF_RE = re.compile(rf"`(D\d+ T\w+ {SEC_SIGN}\d+)`")
+PATH_REF_RE = re.compile(r"^todo/(\d\d)-[^/]+/TODO-([A-Za-z0-9]+)(?:-|\.md$)")
+LANE5_NAME = "lane-5"
+# Shared with scripts/lane5/pile.py (todo/answers.md Q143): machinery, kernel/boot, drivers/storage, lane 8's
+# inventory pile, and lane 14's files are owned outside lane 5.
+LANE5_EXCLUDED_DOMAINS = ("00-", "01-", "02-", "03-", "04-", "05-")
+LANE5_EXCLUDED_FILES = (
+    "todo/08-graphics-ui/TODO-17-",
+    "todo/08-graphics-ui/TODO-01-",
+    "todo/08-graphics-ui/TODO-03-",
+    "todo/08-graphics-ui/TODO-04-",
+    "todo/08-graphics-ui/TODO-07-",
+    "todo/09-desktop-shell/TODO-02-",
+    "todo/11-apps/TODO-15-",
+)
+SNAPSHOT_RETRIES = 3
+
+
+class _SnapshotStale(Exception):
+    """Raised under bus_lock when the primary checkout's TODO corpus changed since candidate loading."""
+
+
+def _parse_section_needs(text: str) -> list[str]:
+    """Extract non-'none' **Needs:** tokens from a section's body text."""
+    needs: list[str] = []
+    for m in NEEDS_RE.finditer(text or ""):
+        for raw in m.group("value").split(","):
+            tok = raw.strip().strip("`")
+            if tok and tok.lower() != "none" and tok not in needs:
+                needs.append(tok)
+    return needs
+
+
+def _read_regular_text(path: Path) -> str | None:
+    """Read a regular UTF-8 file without ever blocking on a FIFO or device node; return None on non-regular/error."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        with os.fdopen(fd, "r", encoding="utf-8") as fh:
+            fd = -1
+            return fh.read()
+    except (OSError, UnicodeDecodeError):
+        return None
+    finally:
+        if fd >= 0:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+
+
+def _tracked_plan_refs(root: Path | None) -> set[str]:
+    """Every section ref listed by any track plan (todo/*-plan.md other than implementation-plan.md)."""
+    tracked: set[str] = set()
+    if root is None:
+        return tracked
+    todo_dir = root / "todo"
+    if not todo_dir.is_dir():
+        return tracked
+    for track in sorted(todo_dir.glob("*-plan.md")):
+        if track.name != "implementation-plan.md":
+            text = _read_regular_text(track)
+            if text is not None:
+                tracked |= set(TRACK_REF_RE.findall(text))
+    return tracked
+
+
+def _todo_ref(todo_file: str, section: int) -> str | None:
+    m = PATH_REF_RE.match(todo_file)
+    return f"D{m.group(1)} T{m.group(2)} {SEC_SIGN}{section}" if m else None
+
+
+def _lane5_excluded_path(todo_file: str) -> bool:
+    parts = todo_file.split("/")
+    if len(parts) < 2:
+        return True
+    return parts[1].startswith(LANE5_EXCLUDED_DOMAINS) or todo_file.startswith(LANE5_EXCLUDED_FILES)
+
+
+def _lane5_debt_match(cand: dict, tracked: set[str] | None = None) -> bool:
+    """True when CAND is in lane 5's review-debt pile (the same predicate as scripts/lane5/pile.py)."""
+    tf = cand["todo_file"]
+    if _lane5_excluded_path(tf):
+        return False
+    if tracked:
+        ref = _todo_ref(tf, int(cand["section"]))
+        if ref and ref in tracked:
+            return False
+    return bool(FOLLOW_UP_RE.search(cand.get("text") or ""))
+
+
+def _todo_snapshot_sig(root: Path, candidates_json: Path | None = None) -> tuple:
+    """Fast stat signature of the primary checkout's TODO corpus (and optional candidates_json)."""
+    items: list[tuple[str, int, int]] = []
+    todo_dir = root / "todo"
+    if todo_dir.is_dir():
+        for p in sorted(todo_dir.rglob("*.md")):
+            try:
+                st = p.stat()
+                items.append((p.relative_to(root).as_posix(), st.st_mtime_ns, st.st_size))
+            except OSError:
+                continue
+    cjson_sig = None
+    if candidates_json is not None:
+        try:
+            st = candidates_json.stat()
+            cjson_sig = (str(candidates_json), st.st_mtime_ns, st.st_size)
+        except OSError:
+            cjson_sig = (str(candidates_json), -1, -1)
+    return (str(root), tuple(items), cjson_sig)
 
 
 def _pile_match(rule: str, cand: dict) -> bool:
@@ -1558,25 +1677,78 @@ def _pile_match(rule: str, cand: dict) -> bool:
     return dom == "*" or tf.startswith(f"todo/{dom}/")
 
 
-def _pile_home(lane_map: dict, cand: dict) -> str | None:
+def _pile_home(lane_map: dict, cand: dict, root: Path | None = None, tracked: set[str] | None = None) -> str | None:
     """The helper lane whose pile holds CAND, live or not. The most specific rule wins over every helper, so a
-    kernel follow-up is lane-4's even while lane-4 is off, and `spawned-by:*` (lane-5) gets only the rest."""
+    kernel follow-up is lane-4's even while lane-4 is off, and `spawned-by:*` (lane-5) gets only its narrowed
+    review-debt pile (never machinery, domains 01-05, tracked plan rows, or other lanes' files)."""
     best = None
+    tset = tracked if tracked is not None else (_tracked_plan_refs(root) if root is not None else None)
     for name, cfg in lane_map["lanes"].items():
         if not cfg.get("helper"):
             continue
         for rule in cfg.get("pile", []):
-            if _pile_match(rule, cand):
-                rank = 1 if rule == "spawned-by:*" else 0
-                if best is None or rank < best[0]:
-                    best = (rank, name)
+            if name == LANE5_NAME and rule == "spawned-by:*":
+                if not _lane5_debt_match(cand, tset):
+                    continue
+            elif not _pile_match(rule, cand):
+                continue
+            rank = 1 if rule == "spawned-by:*" else 0
+            if best is None or rank < best[0]:
+                best = (rank, name)
     return best[1] if best else None
 
 
-def _pile_owner(lane_map: dict, cand: dict, live: set[str]) -> str | None:
+def _pile_owner(lane_map: dict, cand: dict, live: set[str], root: Path | None = None,
+                tracked: set[str] | None = None) -> str | None:
     """The live helper that owns CAND, or None: a pile whose helper is off returns to lanes 1 to 3."""
-    home = _pile_home(lane_map, cand)
+    home = _pile_home(lane_map, cand, root=root, tracked=tracked)
     return home if home in live else None
+
+
+def _lane5_codex_suited(root: Path, lane_map: dict, cand: dict, live: set[str],
+                        rows: dict[int, set[tuple[str, int]]], tracked: set[str]) -> str | None:
+    """Return None when CAND is a ready row suited to lane 5 (after its review-debt pile), else a refusal reason."""
+    tf = cand["todo_file"]
+    if _lane5_excluded_path(tf):
+        return f"{tf} is outside lane 5's product scope"
+    pinned = _pin_owner(root, lane_map, cand, live, rows, but=LANE5_NAME)
+    if pinned:
+        return f"the section is pinned to live temporary lane {pinned}"
+    owner = _pile_owner(lane_map, cand, live, root=root, tracked=tracked)
+    if owner and owner != LANE5_NAME:
+        return f"the section is in live helper {owner}'s pile"
+    # Static file piles of other helpers (e.g. lane 7 docs site, lane 8 inventory) stay theirs.
+    for name, cfg in lane_map["lanes"].items():
+        if name != LANE5_NAME and cfg.get("helper"):
+            if any(r.startswith("file:") and tf == r[len("file:"):] for r in cfg.get("pile", [])):
+                return f"the section belongs to helper {name}'s file pile"
+    needs = list(cand.get("needs") or []) or _parse_section_needs(cand.get("text") or "")
+    if needs:
+        return f"the section requires {', '.join(needs)}"
+    return None
+
+
+def _lane5_waiting_debt(root: Path, lane_map: dict, ready_cands: list[dict], claims: dict,
+                        live: set[str], rows: dict[int, set[tuple[str, int]]],
+                        tracked: set[str]) -> str | None:
+    """Return the key of the first unclaimed, claimable review-debt section waiting for lane 5, or None."""
+    for c in ready_cands:
+        tf, sec = c["todo_file"], int(c["section"])
+        if not _todo_file_ok(tf):
+            continue
+        if not _lane5_debt_match(c, tracked):
+            continue
+        if _pile_home(lane_map, c, root=root, tracked=tracked) != LANE5_NAME:
+            continue
+        if _pin_owner(root, lane_map, c, live, rows, but=LANE5_NAME) is not None:
+            continue
+        key = f"{tf} {SEC_SIGN}{sec}"
+        if key in claims and claims[key].get("state") != "landed":
+            continue
+        if _protected_row(root, tf, sec):
+            continue
+        return key
+    return None
 
 
 def _mem_available_gib() -> float | None:
@@ -1855,16 +2027,21 @@ def _retired_refusal(lane_map: dict, lane: str) -> str | None:
 
 
 def _helper_refusal(lane_map: dict, lane: str, cand: dict, live: set[str], root: Path,
-                    rows: dict[int, set[tuple[str, int]]] | None) -> str | None:
+                    rows: dict[int, set[tuple[str, int]]] | None,
+                    tracked: set[str] | None = None,
+                    ready_cands: list[dict] | None = None,
+                    claims: dict | None = None) -> str | None:
     """Why LANE may not take CAND by a direct claim or an assignment, or None: a temporary lane takes only its pin,
-    a helper only pile sections, and no worker a row another live temporary lane pins or a live helper's pile. With
-    the focus plan unreadable (ROWS None) no worker is admitted while a temporary lane is live or LANE is one."""
+    a helper only pile sections (lane 5: its review-debt pile first, then Codex-suited ready rows), and no worker a
+    row another live temporary lane pins or a live helper's pile. With the focus plan unreadable (ROWS None) no
+    worker is admitted while a temporary lane is live or LANE is one."""
     if lane == lanes.MAIN:
         return None
     cfg = lane_map["lanes"][lane]
     if rows is None and (cfg.get("temporary") or any(lane_map["lanes"][n].get("temporary") for n in live)):
         return f"{FOCUS_PLAN} cannot be read, so which rows are pinned cannot be told; try again"
     rows = rows or {}
+    tset = tracked if tracked is not None else _tracked_plan_refs(root)
     pinned = _pin_owner(root, lane_map, cand, live, rows, but=lane)
     if pinned:
         return f"the section is pinned to live temporary lane {pinned}"
@@ -1872,8 +2049,27 @@ def _helper_refusal(lane_map: dict, lane: str, cand: dict, live: set[str], root:
         return None if _pin_match(root, cfg, cand, rows) else \
             f"{lane} is a temporary lane pinned to {', '.join(cfg.get('pin', []))} and the section is outside its pin"
     if cfg.get("helper"):
-        return None if _pile_home(lane_map, cand) else f"{lane} is a helper lane and takes only pile sections"
-    owner = _pile_owner(lane_map, cand, live)
+        if lane == LANE5_NAME:
+            if _lane5_excluded_path(cand["todo_file"]):
+                return f"{lane} is a helper lane and {cand['todo_file']} is outside its scope"
+            if ready_cands is None:
+                return f"{lane} is a helper lane and planner readiness could not be established"
+            ready_map = {(c["todo_file"], int(c["section"])): c for c in ready_cands}
+            rcand = ready_map.get((cand["todo_file"], int(cand["section"])))
+            if rcand is None:
+                return f"{lane} is a helper lane and {cand['todo_file']} {SEC_SIGN}{cand['section']} is not ready in the planner"
+            if _lane5_debt_match(rcand, tset) and _pile_home(lane_map, rcand, root=root, tracked=tset) == LANE5_NAME:
+                return None
+            why = _lane5_codex_suited(root, lane_map, rcand, live, rows, tset)
+            if why:
+                return f"{lane} is a helper lane: {why}"
+            debt_key = _lane5_waiting_debt(root, lane_map, ready_cands, claims or {}, live, rows, tset)
+            if debt_key:
+                return f"{lane} is a helper lane and must clear its review-debt pile first ({debt_key})"
+            return None
+        return None if _pile_home(lane_map, cand, root=root, tracked=tset) else \
+            f"{lane} is a helper lane and takes only pile sections"
+    owner = _pile_owner(lane_map, cand, live, root=root, tracked=tset)
     return f"the section is in live helper {owner}'s pile" if owner and owner != lane else None
 
 
@@ -1887,14 +2083,26 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
         if lcfg.get("role") != "worker":
             raise BusError("claim-next targets main or worker lanes (lane-1 to lane-8, lane-11 to lane-14)")
         _assert_worker_caller(repo_root, lane_map, args.lane)
-    candidates = _load_ready_candidates(repo_root, Path(args.candidates_json) if args.candidates_json else None)
+    cjson_path = Path(args.candidates_json) if args.candidates_json else None
     explicit_paths = _validate_paths(args.paths.split(","), allow_orchestrator=is_main) if args.paths else None
     _warm_primary_root(repo_root)                  # git runs here, never under the bus lock
+    snap_root = _primary_root(repo_root)
+    snap_sig: tuple = ()
+    candidates: list[dict] = []
+    tracked: set[str] = set()
+
+    def load_snapshot() -> None:
+        nonlocal snap_sig, candidates, tracked
+        snap_sig = _todo_snapshot_sig(snap_root, cjson_path)
+        candidates = _load_ready_candidates(snap_root, cjson_path)
+        tracked = _tracked_plan_refs(snap_root)
 
     def attempt(prep: _WorkerPrep | None) -> int | None:
         with lanes.bus_lock():
             # One current view (the primary checkout's map and focus plan, the live lanes) for this whole attempt.
             pin_root, now_map, live, rows = _admission_view(repo_root, args.lane)
+            if _todo_snapshot_sig(pin_root, cjson_path) != snap_sig:
+                raise _SnapshotStale()
             retired = _retired_refusal(now_map, args.lane)
             if retired:
                 raise BusError(retired)
@@ -1973,26 +2181,36 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                 ordered = [c for c in candidates if _pin_match(pin_root, pin_cfg, c, rows)
                            and _pin_owner(pin_root, now_map, c, live, rows, but=args.lane) is None]
             elif cur_cfg.get("helper"):
-                # A helper never takes a plan row: its own pile first, then any other helper's pile (general).
                 why = _admission_refusal(cur_map, handoffs_data)
                 if why:
                     print(json.dumps({"status": "waiting-for-admission", "lane": args.lane, "reason": why}))
                     return WAIT_OFFLINE_EXIT
                 unpinned = [c for c in candidates if _pin_owner(pin_root, now_map, c, live, rows) is None]
-                own = [c for c in unpinned if _pile_home(cur_map, c) == args.lane]
-                piled = [c for c in unpinned if c not in own and _pile_home(cur_map, c)]
-                # General: piles whose helper is off first, then a live helper's unclaimed sections.
-                general = [c for c in piled if _pile_owner(cur_map, c, live) is None] + \
-                    [c for c in piled if _pile_owner(cur_map, c, live) is not None]
-                # Product before machinery (Operating Mandate): infrastructure follow-ups come last.
-                ordered = sorted(own, key=lambda c: c["todo_file"].startswith("todo/00-")) + \
-                    sorted(general, key=lambda c: c["todo_file"].startswith("todo/00-"))
+                if args.lane == LANE5_NAME:
+                    # Lane 5: its review-debt pile (scripts/lane5/pile.py) first, then ready rows suited to Codex
+                    # that no other lane owns (todo/answers.md Q143).
+                    debt = [c for c in unpinned if _lane5_debt_match(c, tracked)
+                            and _pile_home(cur_map, c, root=pin_root, tracked=tracked) == LANE5_NAME]
+                    suited = [c for c in unpinned if c not in debt
+                              and _lane5_codex_suited(pin_root, cur_map, c, live, rows, tracked) is None]
+                    ordered = debt + suited
+                else:
+                    # Other helpers never take a plan row: own pile first, then any other helper's pile (general).
+                    own = [c for c in unpinned if _pile_home(cur_map, c, root=pin_root, tracked=tracked) == args.lane]
+                    piled = [c for c in unpinned if c not in own and _pile_home(cur_map, c, root=pin_root, tracked=tracked)]
+                    # General: piles whose helper is off first, then a live helper's unclaimed sections.
+                    general = [c for c in piled if _pile_owner(cur_map, c, live, root=pin_root, tracked=tracked) is None] + \
+                        [c for c in piled if _pile_owner(cur_map, c, live, root=pin_root, tracked=tracked) is not None]
+                    # Product before machinery (Operating Mandate): infrastructure follow-ups come last.
+                    ordered = sorted(own, key=lambda c: c["todo_file"].startswith("todo/00-")) + \
+                        sorted(general, key=lambda c: c["todo_file"].startswith("todo/00-"))
             else:
                 # A section in a live helper's pile is that helper's; it returns to the builders when it stops.
                 # A live temporary lane's pinned row is that lane's; main is never kept off (the claim stops a
                 # double take).
-                mine = [c for c in candidates if is_main or (_pile_owner(cur_map, c, live) is None
-                                                              and _pin_owner(pin_root, now_map, c, live, rows) is None)]
+                mine = [c for c in candidates if is_main or (
+                    _pile_owner(cur_map, c, live, root=pin_root, tracked=tracked) is None
+                    and _pin_owner(pin_root, now_map, c, live, rows) is None)]
                 ordered = [c for c in mine if is_affinity(c)] + [c for c in mine if not is_affinity(c)]
             chosen = None
             chosen_paths: list[str] = []
@@ -2102,10 +2320,19 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
         return 0
 
     with _worker_op_lock(args.lane):
-        rc = attempt(None)
-        if rc is not None:
-            return rc
-        return attempt(_prepare_worker(repo_root, lane_map, args.lane, lcfg))
+        prep: _WorkerPrep | None = None
+        for _ in range(SNAPSHOT_RETRIES):
+            load_snapshot()
+            try:
+                if prep is None:
+                    rc = attempt(None)
+                    if rc is not None:
+                        return rc
+                    prep = _prepare_worker(repo_root, lane_map, args.lane, lcfg)
+                return attempt(prep)
+            except _SnapshotStale:
+                continue
+        raise BusError("TODO corpus changed during claim-next; retry")
 
 
 def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
@@ -2128,11 +2355,28 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
     explicit = (_validate_paths([todo_file, *args.paths.split(",")], allow_orchestrator=is_main)
                 if args.paths else None)
 
-    def admit() -> list[str]:
+    _warm_primary_root(repo_root)                  # git runs here, never under the bus lock
+    snap_root = _primary_root(repo_root)
+    snap_sig: tuple = ()
+    tracked: set[str] = set()
+    ready_cands: list[dict] | None = None
+
+    def load_snapshot() -> None:
+        nonlocal snap_sig, tracked, ready_cands
+        snap_sig = _todo_snapshot_sig(snap_root)
+        tracked = _tracked_plan_refs(snap_root)
+        if args.lane == LANE5_NAME and not _lane5_excluded_path(todo_file):
+            ready_cands = _load_ready_candidates(snap_root, None)
+        else:
+            ready_cands = None
+
+    def admit(claims: dict) -> tuple[list[str], dict]:
         """The lease, decided inside each locked attempt from one current view (the primary checkout and its lane
         map now, whatever checkout runs this and however stale it is): a lane that went live, a map, focus plan or
         section that changed since an earlier read is what decides (todo/answers.md Q147)."""
         root, now_map, live, rows = _admission_view(repo_root, args.lane)
+        if _todo_snapshot_sig(root) != snap_sig:
+            raise _SnapshotStale()
         why = _retired_refusal(now_map, args.lane) or (None if is_main else _protected_row(root, todo_file, sec))
         if why:
             raise BusError(why)
@@ -2148,21 +2392,21 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
                 raise BusError(why)
         why = _refuse_claude_routed(now_map, paths, is_main)
         cand = {"todo_file": todo_file, "section": sec, "text": _infer_section_text(root, todo_file, sec)}
-        why = why or _helper_refusal(now_map, args.lane, cand, live, root, rows)
+        why = why or _helper_refusal(now_map, args.lane, cand, live, root, rows,
+                                     tracked=tracked, ready_cands=ready_cands, claims=claims)
         if why:
             raise BusError(why)
         return paths, now_map
 
-    _warm_primary_root(repo_root)                  # git runs here, never under the bus lock
     def attempt(prep: _WorkerPrep | None) -> int | None:
         with lanes.bus_lock():
             # One current view decides the whole attempt: the map and this lane's entry as main holds them now
             # (limits, routing, record checks and the published branch alike), never the command's first read.
-            paths, cur_map = admit()
-            cur_cfg = _check_lane(cur_map, args.lane)
             claims_data = _load_claims()
             claims = claims_data["claims"]
             handoffs_data = _load_handoffs()
+            paths, cur_map = admit(claims)
+            cur_cfg = _check_lane(cur_map, args.lane)
             _reap_stale_locked(cur_map, claims_data, apply=True, handoffs_data=handoffs_data)
             why = _admission_refusal(cur_map, handoffs_data) if cur_cfg.get("helper") else None
             if why:
@@ -2230,10 +2474,19 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
         return 0
 
     with _worker_op_lock(args.lane):
-        rc = attempt(None)
-        if rc is not None:
-            return rc
-        return attempt(_prepare_worker(repo_root, lane_map, args.lane, lcfg))
+        prep: _WorkerPrep | None = None
+        for _ in range(SNAPSHOT_RETRIES):
+            load_snapshot()
+            try:
+                if prep is None:
+                    rc = attempt(None)
+                    if rc is not None:
+                        return rc
+                    prep = _prepare_worker(repo_root, lane_map, args.lane, lcfg)
+                return attempt(prep)
+            except _SnapshotStale:
+                continue
+        raise BusError("TODO corpus changed during claim-section; retry")
 
 
 # A handoff in one of these states is on main: its worker takes no other slice until it lands or is
@@ -2400,28 +2653,43 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
     paths = _validate_paths([todo_file, *args.paths.split(",")])
     sec = int(args.section)
     key = f"{todo_file} {SEC_SIGN}{sec}"
-    cand = {"todo_file": todo_file, "section": sec, "text": _infer_section_text(repo_root, todo_file, sec)}
+    _warm_primary_root(repo_root)                  # git runs here, never under the bus lock
+    snap_root = _primary_root(repo_root)
+    snap_sig: tuple = ()
+    tracked: set[str] = set()
+    ready_cands: list[dict] | None = None
 
-    def lane_refusal() -> tuple[str | None, dict]:
+    def load_snapshot() -> None:
+        nonlocal snap_sig, tracked, ready_cands
+        snap_sig = _todo_snapshot_sig(snap_root)
+        tracked = _tracked_plan_refs(snap_root)
+        if args.lane == LANE5_NAME and not _lane5_excluded_path(todo_file):
+            ready_cands = _load_ready_candidates(snap_root, None)
+        else:
+            ready_cands = None
+
+    def lane_refusal(claims: dict) -> tuple[str | None, dict]:
         # Read again inside each locked attempt, from one current view: a lane that went live, or a map or focus
         # plan that changed, after an earlier read is what decides.
         root, now_map, live, rows = _admission_view(repo_root, args.lane)
+        if _todo_snapshot_sig(root) != snap_sig:
+            raise _SnapshotStale()
+        cand = {"todo_file": todo_file, "section": sec, "text": _infer_section_text(root, todo_file, sec)}
         return (_retired_refusal(now_map, args.lane) or _protected_row(root, todo_file, sec)
                 or _refuse_claude_routed(now_map, paths, False)       # the map as it is now, not at the command's start
-                or _helper_refusal(now_map, args.lane, cand, live, root, rows)), now_map
-
-    _warm_primary_root(repo_root)                  # git runs here, never under the bus lock
+                or _helper_refusal(now_map, args.lane, cand, live, root, rows,
+                                   tracked=tracked, ready_cands=ready_cands, claims=claims)), now_map
 
     def attempt(prep: _WorkerPrep | None) -> int | None:
         with lanes.bus_lock():
             # One current view decides the whole attempt (see claim-section): limits, record checks, the branch.
-            why, cur_map = lane_refusal()
-            cur_cfg = None if why else _check_lane(cur_map, args.lane)
-            if why:
-                raise BusError(why)
             claims_data = _load_claims()
             claims = claims_data["claims"]
             handoffs_data = _load_handoffs()
+            why, cur_map = lane_refusal(claims)
+            cur_cfg = None if why else _check_lane(cur_map, args.lane)
+            if why:
+                raise BusError(why)
             why = _admission_refusal(cur_map, handoffs_data) if cur_cfg.get("helper") else None
             if why:
                 raise BusError(f"waiting-for-admission: {why}")
@@ -2489,10 +2757,19 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
         return 0
 
     with _worker_op_lock(args.lane):
-        rc = attempt(None)
-        if rc is not None:
-            return rc
-        return attempt(_prepare_worker(repo_root, lane_map, args.lane, lcfg, requested_base=args.base_sha))
+        prep: _WorkerPrep | None = None
+        for _ in range(SNAPSHOT_RETRIES):
+            load_snapshot()
+            try:
+                if prep is None:
+                    rc = attempt(None)
+                    if rc is not None:
+                        return rc
+                    prep = _prepare_worker(repo_root, lane_map, args.lane, lcfg, requested_base=args.base_sha)
+                return attempt(prep)
+            except _SnapshotStale:
+                continue
+        raise BusError("TODO corpus changed during assign; retry")
 
 
 def cmd_expand_lease(args: argparse.Namespace, repo_root: Path) -> int:
