@@ -308,7 +308,18 @@ static int fat32_rename_to_free_name(struct fat32_volume *vol, uint32_t dir_clus
 {
     struct fat32_dir_entry de = src->de;
     struct fat32_dirent_loc pub;
+    uint8_t probe[512];
 
+    /* The old entries' sectors come into the cache first: one that cannot be
+     * read refuses the rename before anything is written, rather than after
+     * the new name is published, when the old name could no longer be taken
+     * away and both would name one chain. */
+    if (fat32_read_sector(vol, cluster_to_sector(vol, src->cluster) + src->byte_offset / 512u, probe) != 0 ||
+        fat32_read_sector(vol, cluster_to_sector(vol, src->run_cluster) + src->run_offset / 512u,
+                          probe) != 0) {
+        klog(LOG_WARN, "fat32", "rename: old entries of '%s' cannot be read; nothing changed", new_name);
+        return -1;
+    }
     if (fat32_generate_sfn(vol, dir_cluster, new_name, de.name) != 0 ||
         fat32_dir_publish(vol, dir_cluster, new_name, &de, &pub) != 0) {
         klog(LOG_WARN, "fat32", "rename: could not write entries for '%s'", new_name);
@@ -326,8 +337,16 @@ static int fat32_rename_to_free_name(struct fat32_volume *vol, uint32_t dir_clus
          * restoration and leave the file with no name, so they stay and src goes from
          * the cache, its removal retried by later flushes. A crash first leaves both
          * names in this one directory, which the repair this marks resolves. */
-        (void)fat32_dir_discard_entries(vol, src);
         vol->needs_repair = 1;
+        if (fat32_dir_discard_entries(vol, src) != 0) {
+            /* Not even the cache could take the old name away: both names stand
+             * and share one chain, and deleting either would free the other's
+             * data. Nothing more is built on that; the next mount repairs it. */
+            vol->read_only = 1;
+            klog(LOG_ERROR, "fat32", "rename: old entries for '%s' cannot be removed, "
+                 "volume read-only until repair", new_name);
+            return -1;
+        }
         klog(LOG_WARN, "fat32", "rename: old entries for '%s' not yet removed on the device",
              new_name);
         return 0;

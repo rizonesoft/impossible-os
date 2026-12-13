@@ -1631,6 +1631,44 @@ static void test_fat32_rename_keeps_a_name_after_unconfirmed_removal(void)
     fx_close(&fx);
 }
 
+/* A rename whose old entry's sector goes bad part way through, at each read
+ * of it in turn: published first, the old name could not be taken away and
+ * both names shared one chain, so deleting either freed the data the other
+ * still named. Each try either refuses, renames, or stops the volume taking
+ * writes; it never leaves two names on a volume that still takes them. */
+static void test_fat32_rename_refuses_unreadable_old_entry(void)
+{
+    struct fx_volume fx;
+    struct fat32_dirent_loc src, loc;
+    uint32_t src_sector, skip;
+    int rc, old_live, new_live;
+
+    for (skip = 1u; skip <= 8u; skip++) {
+        TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+        if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+        TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "SRC.LOG"), 0, "the log created");
+        fx_pad_short(&fx, FX_ROOT_CLUSTER, FX_DIR_ENTRIES);   /* the new name lands in another sector */
+        TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "SRC.LOG", &src), 1, "the log found");
+        TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "everything before the rename is on the device");
+        src_sector = cluster_to_sector(fx.vol, src.cluster) + src.byte_offset / 512u;
+        fx_cold(&fx);
+        fx.fail_read_lba = src_sector;     /* every read of it after the first `skip` fails */
+        fx.fail_read_skip = skip;
+        rc = fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "SRC.LOG", "DST.LOG", 0);
+        fx.fail_read_lba = FX_NO_FAULT;
+        fx.fail_read_skip = 0;
+        (void)scache_flush(fx.vol);
+        fx_cold(&fx);
+        old_live = fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "SRC.LOG", &loc) == 1;
+        new_live = fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "DST.LOG", &loc) == 1;
+        TEST_ASSERT(!(old_live && new_live) || fx.vol->read_only,
+                    "no two names share the chain while the volume takes writes");
+        TEST_ASSERT(old_live || new_live, "the file keeps a name");
+        TEST_ASSERT(rc != 0 || new_live, "a rename reported done holds the new name");
+        fx_close(&fx);
+    }
+}
+
 /* A log record goes at the log's end even when the size check before it fails:
  * a directory read failing once made the stat miss an existing log, and the open
  * that followed found it and the record overwrote its head. */
@@ -7529,6 +7567,8 @@ void test_register_fat32(void)
                             test_fat32_directory_entry_limit, TEST_CAT_FS);
     test_suite_register_cat("fat32_index_needs_no_contiguous_memory",
                             test_fat32_index_needs_no_contiguous_memory, TEST_CAT_FS);
+    test_suite_register_cat("fat32_rename_refuses_unreadable_old_entry",
+                            test_fat32_rename_refuses_unreadable_old_entry, TEST_CAT_FS);
     test_suite_register_cat("fat32_chosen_names_do_not_collide",
                             test_fat32_chosen_names_do_not_collide, TEST_CAT_FS);
     test_suite_register_cat("fat32_free_long_chain_without_contiguous_memory",

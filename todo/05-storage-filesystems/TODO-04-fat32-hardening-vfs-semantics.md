@@ -492,6 +492,7 @@ Windows file system drivers support opportunistic locks that allow clients to ca
 - [x] Round 8: a directory extension whose link fails keeps its cluster and sets `needs_repair`, like every other kept cluster
 - [x] Round 9: log rotations go through `vfs_rotate` (drop the older copy, then a plain rename), never a replace that deletes the live log first; a replace whose switch did not land sets `needs_repair`
 - [x] Round 10: a rename whose old-entry removal is unconfirmed keeps the published new name (old name dropped from the cache, `needs_repair` set); log records go through `vfs_append_record`, at the log's real end
+  - When not even the cache can drop the old name, the rename fails and the volume turns read-only until repair (completion pass, below).
 - [x] Performance pass 1: a freed chain goes in FAT sector order; a sequential read starts where the last stopped; a cleanup deletes through its open directory and keeps the listing
   - `fat32_free_chain` records the chain's runs, then releases them through `fat32_release_tail` (link by link only for a broken chain or no memory).
   - `fat32_read` keeps a read cursor checked against `fat_gen` and the first cluster; `fat32_dir_remove_entries` drops the file's slot from a whole listing instead of discarding it.
@@ -539,6 +540,8 @@ Windows file system drivers support opportunistic locks that allow clients to ca
   - `fat32_free_long_chain_without_contiguous_memory`: 620 runs, a 64-sector FAT, multi-frame runs failing.
 - [x] The deletion checkpoint measures timer ticks during a large delete and a caller with interrupts off takes a free lock with its interrupts left off (completion pass, P3)
 - [x] Section 22's duplicate "lookup past the 128th entry" item is closed against section 17's long-directory regression (completion pass, P3)
+- [x] A rename reads the old entries' sectors into the cache before it publishes, and a removal that still cannot be made turns the volume read-only, so two names never share a chain on a writable volume (completion pass, P1)
+  - `test_fat32_rename_refuses_unreadable_old_entry` fails the old sector at each read of it in turn.
 ---
 
 ## 18. Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)
