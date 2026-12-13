@@ -423,6 +423,7 @@ def test_batch_counts_merge_every_outcome_and_plural():
     assert mod.batch_counts("..x\n1 xfailed in 0.01s\n") == [(1, "xfailed")]
     assert mod.batch_counts("2 passed, 1 warning in 0.2s\n") == [(2, "passed"), (1, "warnings")]
     assert mod.batch_counts("no summary\n") == []
+    assert mod.batch_counts("1 passed, 1 subtests passed in 0.03s\n") == [(1, "passed"), (1, "subtests passed")]
     body = ("import pytest, warnings\n\n\ndef test_a(tmp_path):\n    warnings.warn('w')\n\n\n"
             "@pytest.mark.xfail\ndef test_b(tmp_path):\n    assert False\n\n\n"
             "def test_c(tmp_path):\n    warnings.warn('x'); warnings.warn('y')\n")
@@ -433,4 +434,9 @@ def test_batch_counts_merge_every_outcome_and_plural():
 
 def test_a_non_ascii_digit_chunk_falls_back_to_the_default():
     done = _suite({"test_a.py": PASSING_PYTEST_STYLE}, env_extra={"RUN_ALL_CHUNK": "²"})
+    assert done.returncode == 0 and "== 1 passed, 0 failed ==" in done.stdout, done.stdout
+
+
+def test_an_overlong_chunk_value_falls_back_to_the_default():
+    done = _suite({"test_a.py": PASSING_PYTEST_STYLE}, env_extra={"RUN_ALL_CHUNK": "9" * 4301})
     assert done.returncode == 0 and "== 1 passed, 0 failed ==" in done.stdout, done.stdout

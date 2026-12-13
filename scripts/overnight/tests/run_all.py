@@ -35,7 +35,7 @@ SESSION_ENV_PREFIX = "IMPOSSIBLE_OS_LANE"
 def is_session_key(key: str) -> bool:
     """True for a variable that carries the live run's or a lane's identity into a suite."""
     return key in SESSION_ENV_KEYS or key.startswith(SESSION_ENV_PREFIX)
-_PYTEST_FINAL_RE = re.compile(r"^(\d+ [a-z]+(?:, \d+ [a-z]+)*) in [0-9.]+s")
+_PYTEST_FINAL_RE = re.compile(r"^(\d+ [a-z][a-z ]*?(?:, \d+ [a-z][a-z ]*?)*) in [0-9.]+s")
 _PYTEST_PLURAL = {"warning": "warnings", "error": "errors"}
 
 
@@ -176,7 +176,7 @@ def main() -> int:
     # A file's pytest tests run in batches of `chunk`, each its own child under `timeout`: the timeout guards a hang,
     # and a file that grows past it (test_lane_lifecycle.py, 120 tests in 680 s on 2026-12-13) must not fail whole.
     raw_chunk = env.get("RUN_ALL_CHUNK", "").strip()
-    chunk = int(raw_chunk) if raw_chunk.isascii() and raw_chunk.isdigit() and int(raw_chunk) > 0 else 25
+    chunk = int(raw_chunk) if raw_chunk.isascii() and raw_chunk.isdigit() and 0 < len(raw_chunk) <= 6 and int(raw_chunk) > 0 else 25
     lock, active_pgids, killed_pgids, cancel_sig, seq = threading.Lock(), set(), set(), [0], iter(range(1 << 30))
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda signum, _f: cancel_sig.__setitem__(0, cancel_sig[0] or signum))
