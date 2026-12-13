@@ -253,11 +253,14 @@ def integrator_summary(state: Path | None = None, max_lines: int = 5) -> str:
     mode = "stopped"
     rec = _read_regular_json(st / "serve.json")
     if rec is not None and isinstance(rec.get("pid"), int):
-        try:
-            os.kill(rec["pid"], 0)
+        pid, start = rec.get("pid"), rec.get("start")
+        alive = False
+        if isinstance(start, str) and start:
+            sys.path.insert(0, str(ROOT / "scripts"))
+            import lanes
+            alive = lanes.proc_state(pid, start) == lanes.ALIVE
+        if alive:
             mode = str(rec.get("mode") or "running")
-        except OSError:
-            pass
     tail = integrator_log_tail(st, max_lines=max_lines)
     if not tail:
         return f"integrator: {mode} (no cycle.log yet)"

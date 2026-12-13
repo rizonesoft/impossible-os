@@ -2985,14 +2985,35 @@ def _read_serve_record(path: Path, max_bytes: int = 65536) -> dict | None:
         os.close(fd)
 
 
+def _integrator_stop_pending_path() -> Path:
+    return state_dir() / "integrator-stop-pending.json"
+
+
+def _integrator_stop_pending() -> bool:
+    return _read_serve_record(_integrator_stop_pending_path()) is not None
+
+
+def _mark_integrator_stop_pending(gen: int) -> None:
+    p = _integrator_stop_pending_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.parent / f".{p.name}.{os.getpid()}.tmp"
+    tmp.write_text(json.dumps({"gen": gen, "at": time.time()}) + "\n", encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def _clear_integrator_stop_pending() -> None:
+    with contextlib.suppress(OSError):
+        _integrator_stop_pending_path().unlink(missing_ok=True)
+
+
 @contextlib.contextmanager
-def _integrator_ctrl_lock(timeout: float = 15.0):
-    """Serialize integrator start/stop reconciliation across concurrent lane starts, stops, and finishers."""
+def _integrator_ctrl_lock(end: float):
+    """Serialize integrator start/stop reconciliation across concurrent lane starts, stops, and finishers
+    within the caller's single absolute deadline END (already capped by `_left()`)."""
     path = state_dir() / "integrator-ctrl.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
-        end = time.monotonic() + max(0.2, float(timeout))
         while True:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -3000,7 +3021,7 @@ def _integrator_ctrl_lock(timeout: float = 15.0):
             except BlockingIOError:
                 if time.monotonic() >= end:
                     raise LifeError("timed out waiting for integrator control lock", 2) from None
-                time.sleep(0.05)
+                time.sleep(min(0.05, max(0.0, end - time.monotonic())))
         yield
     finally:
         with contextlib.suppress(OSError):
@@ -3034,11 +3055,14 @@ def _integrator_serve_alive(state: Path | None = None) -> tuple[bool, dict | Non
 
 def _ensure_integrator() -> bool:
     """Start one `scripts/overnight/integrate.py serve` instance beside a live runner if none is already alive.
-    Serialized under `_integrator_ctrl_lock`; raises LifeError if launch fails or never publishes its identity.
-    Returns True if a new instance was started, False if already running or no runner is live."""
-    with _integrator_ctrl_lock():
+    Serialized under `_integrator_ctrl_lock` with one deadline capped by `_left()`; raises LifeError if launch
+    fails or never publishes its identity. Returns True if a new instance was started, False if already running
+    or no runner is live."""
+    end = time.monotonic() + _left(5.0)
+    with _integrator_ctrl_lock(end):
         if not _runner_live():
             return False
+        _clear_integrator_stop_pending()
         st = _integrator_state_dir()
         st.mkdir(parents=True, exist_ok=True)
         alive, _ = _integrator_serve_alive(st)
@@ -3065,7 +3089,6 @@ def _ensure_integrator() -> bool:
         finally:
             os.close(err_fd)
         try:
-            end = time.monotonic() + 5.0
             while time.monotonic() < end:
                 rc = proc.poll()
                 if rc is not None:
@@ -3080,7 +3103,7 @@ def _ensure_integrator() -> bool:
                 alive_now, rec_now = _integrator_serve_alive(st)
                 if alive_now and rec_now is not None and rec_now.get("pid") == proc.pid:
                     return True
-                time.sleep(0.05)
+                time.sleep(min(0.05, max(0.0, end - time.monotonic())))
             # Timed out before publishing verified identity: kill and refuse rather than claiming success.
             with contextlib.suppress(ProcessLookupError, OSError):
                 os.killpg(proc.pid, signal.SIGKILL)
@@ -3089,7 +3112,7 @@ def _ensure_integrator() -> bool:
             diag = ""
             with contextlib.suppress(OSError):
                 diag = err_log.read_bytes()[:400].decode("utf-8", errors="replace").strip()
-            raise LifeError(f"integrator daemon did not publish serve.json within 5s: {diag or 'no stderr'}")
+            raise LifeError(f"integrator daemon did not publish serve.json within deadline: {diag or 'no stderr'}", 2)
         finally:
             with contextlib.suppress(OSError):
                 err_log.unlink(missing_ok=True)
@@ -3109,34 +3132,44 @@ def _any_other_lane_live(exclude: tuple[str, ...] = ()) -> bool:
     return False
 
 
-def _stop_integrator(timeout: float = 15.0) -> bool:
-    """Stop the integrator daemon cooperatively via SIGTERM under `_integrator_ctrl_lock` so its active `step`
-    child unwinds cleanly and releases the cycle lock before exit. Retries identity acquisition within `timeout`
-    in case a newly-started daemon holds `serve.lock` before publishing `serve.json`. Returns True when no
-    integrator daemon remains alive."""
-    with _integrator_ctrl_lock(timeout=timeout):
-        st = _integrator_state_dir()
-        end = time.monotonic() + max(0.2, float(timeout))
-        signalled: set[tuple[int, str]] = set()
-        while True:
-            alive, rec = _integrator_serve_alive(st)
-            if not alive:
+def _stop_integrator(timeout: float = 15.0, *, force: bool = True) -> bool:
+    """Stop the integrator daemon cooperatively via SIGTERM under `_integrator_ctrl_lock`, sharing one absolute
+    deadline capped by `_left(timeout)`. When `force=False`, rechecks `_any_other_lane_live()` INSIDE the lock
+    so a concurrent worker start never loses its daemon to an older last-worker stop. Clears the durable
+    integrator-stop-pending record only once shutdown is confirmed (or superseded by a live worker)."""
+    end = time.monotonic() + _left(timeout)
+    try:
+        with _integrator_ctrl_lock(end):
+            if not force and _any_other_lane_live():
+                _clear_integrator_stop_pending()
                 return True
-            pid = rec.get("pid") if isinstance(rec, dict) else None
-            start = rec.get("start") if isinstance(rec, dict) else None
-            if isinstance(pid, int) and isinstance(start, str) and start and proc_state(pid, start) == ALIVE:
-                key = (pid, start)
-                if key not in signalled:
-                    with contextlib.suppress(ProcessLookupError, OSError):
-                        os.kill(pid, signal.SIGTERM)
-                    signalled.add(key)
-                with contextlib.suppress(ChildProcessError):
-                    os.waitpid(pid, os.WNOHANG)
-            if time.monotonic() >= end:
-                break
-            time.sleep(0.05)
-        alive_after, _ = _integrator_serve_alive(st)
-        return not alive_after
+            st = _integrator_state_dir()
+            signalled: set[tuple[int, str]] = set()
+            while True:
+                alive, rec = _integrator_serve_alive(st)
+                if not alive:
+                    _clear_integrator_stop_pending()
+                    return True
+                pid = rec.get("pid") if isinstance(rec, dict) else None
+                start = rec.get("start") if isinstance(rec, dict) else None
+                if isinstance(pid, int) and isinstance(start, str) and start and proc_state(pid, start) == ALIVE:
+                    key = (pid, start)
+                    if key not in signalled:
+                        with contextlib.suppress(ProcessLookupError, OSError):
+                            os.kill(pid, signal.SIGTERM)
+                        signalled.add(key)
+                    with contextlib.suppress(ChildProcessError):
+                        os.waitpid(pid, os.WNOHANG)
+                if time.monotonic() >= end:
+                    break
+                time.sleep(min(0.05, max(0.0, end - time.monotonic())))
+            alive_after, _ = _integrator_serve_alive(st)
+            if not alive_after:
+                _clear_integrator_stop_pending()
+                return True
+            return False
+    except LifeError:
+        return False
 
 
 def _ensure_heartbeat(lane: str, life: dict) -> None:
@@ -4070,6 +4103,8 @@ def life_stop(lane: str) -> int:
         # Every target is recorded in ONE write, before this stop waits for the bus or any lane (the
         # single-transaction lane lifecycle): a stop that runs out of time leaves its request for its finisher.
         gen = _stop_request_write(add=lanes_to)
+        if lane == "all" or MAIN in lanes_to or not _any_other_lane_live(exclude=lanes_to):
+            _mark_integrator_stop_pending(gen)
         # And once more after the write, in the same hold: finishers chosen before it may have expired while
         # this stop was suspended, so the generation it just committed always has one (second performance
         # pass of section 75). A failure here is logged; the request already stands.
@@ -4131,9 +4166,11 @@ def life_stop(lane: str) -> int:
             _ensure_finisher(MAIN)
         elif not main_failed:
             _stop_request_update(drop=MAIN, upto=main_gen)
-    if lane == "all" or MAIN in lanes_to or not _any_other_lane_live():
-        if not _stop_integrator():
+    if lane == "all" or MAIN in lanes_to or _integrator_stop_pending():
+        if not _stop_integrator(force=(lane == "all" or MAIN in lanes_to)):
             failed.append(LifeError("integrator daemon did not stop within its grace window; retry stop", 2))
+            for one in lanes_to:
+                _ensure_finisher(one)
     if failed:
         # A timeout anywhere keeps the timeout status (2), whichever lock or call ran out of time.
         raise LifeError("; ".join(dict.fromkeys(str(e) for e in failed)), 2 if any(e.code == 2 for e in failed) else 1)
@@ -4295,7 +4332,7 @@ def _finish_pending(lane: str) -> None:
     """One attempt at LANE's pending stop, under the same locks a stop takes; for a claude main, then the
     runner stop, and main is taken out of the journal only once both succeeded. On a bus another clone
     owns it takes the stop's own decision (_foreign_bus_stop)."""
-    if lane not in _stop_request_at():
+    if lane not in _stop_request_at() and not _integrator_stop_pending():
         return                                       # already finished: a second finisher acts on nothing
     try:
         _bus_owner(bind=False)
@@ -4314,8 +4351,8 @@ def _finish_pending(lane: str) -> None:
             raise LifeError("scripts/run.sh stop failed or ran out of time for main", 2)
         if err is None:
             _stop_request_update(drop=MAIN, upto=gen)
-    if lane == MAIN or not _any_other_lane_live():
-        if not _stop_integrator():
+    if lane == MAIN or _integrator_stop_pending():
+        if not _stop_integrator(force=(lane == MAIN)):
             err = err or LifeError("integrator daemon did not stop within its grace window", 2)
     if err is not None:
         raise err

@@ -480,3 +480,57 @@ def test_ensure_integrator_raises_when_daemon_exits_during_startup(tmp_path, mon
         lanes._ensure_integrator()
 
 
+def test_cycle_log_fifo_never_blocks_integrate_log(tmp_path):
+    """Round-2 P1 regression: a FIFO at cycle.log must not hang integrate.log()."""
+    st = tmp_path / "integrator"
+    st.mkdir()
+    os.mkfifo(st / "cycle.log")
+    t0 = time.monotonic()
+    integrate.log(st, "serve: started")
+    assert time.monotonic() - t0 < 1.0
+
+
+def test_recheck_failure_clears_existing_live_lease(tmp_path, monkeypatch):
+    """Round-2 P2 regression: a refused Lander.recheck() clears any stale live.json lease before propagating."""
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / lanes.INTEGRATOR_LEASE).write_text(json.dumps({"pid": os.getpid(), "at": time.time(), "admits": True}))
+
+    class FailingLander:
+        def __init__(self, repo, wt, st, sb):
+            pass
+        def recheck(self):
+            raise integrate.Refused("bus unreadable")
+
+    monkeypatch.setattr(integrate, "Lander", FailingLander)
+    ns = type("Args", (), {"worktree": tmp_path / "wt"})()
+    with pytest.raises(integrate.Refused, match="bus unreadable"):
+        integrate._step(ns, state, tmp_path)
+    assert not (state / lanes.INTEGRATOR_LEASE).exists()
+
+
+def test_watcher_reports_stopped_for_reused_pid_with_mismatched_start_time(tmp_path):
+    """Round-2 P3 regression: a stale serve.json with a live PID but mismatched start time reports stopped."""
+    st = tmp_path / "integrator"
+    st.mkdir()
+    (st / "serve.json").write_text(json.dumps({"pid": os.getpid(), "start": "999999999999", "mode": "live"}))
+    assert "integrator: stopped" in watcher_record.integrator_summary(st)
+
+
+def test_stop_integrator_non_forced_keeps_daemon_when_another_worker_is_live(tmp_path, monkeypatch):
+    """Round-2 P2 regression: _stop_integrator(force=False) rechecks _any_other_lane_live() inside the ctrl lock."""
+    xdg = tmp_path / "xdg"
+    st = xdg / "impossible-os" / "lanes" / "bus" / "integrator"
+    st.mkdir(parents=True)
+    monkeypatch.setenv("XDG_STATE_HOME", str(xdg))
+    pid = os.getpid()
+    _, start = lanes.proc_identity(pid)
+    (st / "serve.json").write_text(json.dumps({"pid": pid, "start": start, "mode": "shadow"}))
+    lanes._mark_integrator_stop_pending(7)
+    monkeypatch.setattr(lanes, "_any_other_lane_live", lambda exclude=(): True)
+    # Must return True WITHOUT signalling our own PID, and clear the superseded stop-pending marker.
+    assert lanes._stop_integrator(timeout=2.0, force=False) is True
+    assert not lanes._integrator_stop_pending()
+
+
+

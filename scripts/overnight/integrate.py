@@ -372,9 +372,21 @@ def _git_held(argv: list[str], args: tuple, check: bool, timeout: float, mask,
 
 
 def log(state: Path, msg: str) -> None:
+    """Append one timestamped line to `cycle.log` without ever blocking on a FIFO or following a symlink."""
     state.mkdir(parents=True, exist_ok=True)
-    with open(state / "cycle.log", "a", encoding="utf-8") as fh:
-        fh.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {msg}\n")
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(state / "cycle.log", flags, 0o644)
+    except OSError:
+        return
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return
+        os.write(fd, f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {msg}\n".encode("utf-8", errors="replace"))
+    except OSError:
+        return
+    finally:
+        os.close(fd)
 
 
 @contextlib.contextmanager
@@ -3859,9 +3871,10 @@ def _step(args, state: Path, repo: Path) -> int:
                     out = _land_locked(state, repo, wt, held, j=j)
                 print(json.dumps({"mode": "live", "result": out}, sort_keys=True, default=str))
                 return 0
-            # Settle any outstanding held members or rollback intents independently of new-batch admission.
-            Lander(repo, wt, state, "auto").recheck()
+            # Settle any outstanding held members or rollback intents and evaluate admission under one
+            # failure-cleanup guard so a refused bus/fetch read never leaves a previous live lease active.
             try:
+                Lander(repo, wt, state, "auto").recheck()
                 rec = _compare(state, repo, locked=True)
             except Exception:
                 _clear_lease(state)
