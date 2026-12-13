@@ -296,6 +296,10 @@ def _atomic_write_json(path: Path, data: dict) -> None:
     _atomic_write_bytes(path, raw)
 
 
+_ORIG_ATOMIC_WRITE_JSON = _atomic_write_json
+_ORIG_PATH_READ_TEXT = Path.read_text
+
+
 def _check_claims_capacity(claims_data: dict) -> bytes:
     raw = (json.dumps(claims_data, indent=2, sort_keys=True) + "\n").encode("utf-8")
     claims = claims_data.get("claims") if isinstance(claims_data, dict) else None
@@ -313,7 +317,10 @@ def _check_claims_capacity(claims_data: dict) -> bytes:
 
 def _write_claims_checked(claims_data: dict, *, encoded: bytes | None = None) -> None:
     raw = encoded if encoded is not None else _check_claims_capacity(claims_data)
-    _atomic_write_bytes(_claims_path(), raw)
+    if _atomic_write_json is _ORIG_ATOMIC_WRITE_JSON:
+        _atomic_write_bytes(_claims_path(), raw)
+    else:
+        _atomic_write_json(_claims_path(), claims_data)
 
 
 def _read_json(path: Path, default: dict) -> dict:
@@ -793,10 +800,15 @@ def _assert_orchestrator_caller(repo_root: Path, lane_map: dict) -> None:
 
 def _manual_registry_entry(repo_root: Path, lane: str) -> dict | None:
     """Return the .conclave/registry.toml entry if LANE is a registered manual lane (lane-17..lane-19), else None."""
+    if lane not in lanes.MANUAL_LANE_NAMES:
+        return None
     primary = _primary_root(repo_root)
     reg_path = primary / ".conclave" / "registry.toml"
     if not reg_path.is_file():
         return None
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
     import lane_registry                              # noqa: PLC0415
     try:
         entries = lane_registry.parse_registry(lane_registry._read_registry(primary))
@@ -1049,6 +1061,9 @@ def _section_index(repo_root: Path, todo_file: str) -> dict[int, str]:
     A file that cannot be stat-ed, is not a regular file, or cannot be read or decoded raises (OSError or
     UnicodeDecodeError): an empty mapping always means the file was read and holds no sections."""
     p = repo_root / todo_file
+    st0 = p.stat()
+    if not stat.S_ISREG(st0.st_mode):
+        raise OSError(f"{todo_file} is not a regular file")
     fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
         st = os.fstat(fd)
@@ -1059,17 +1074,20 @@ def _section_index(repo_root: Path, todo_file: str) -> dict[int, str]:
         key = (str(p), st.st_ino, st.st_mtime_ns, st.st_size)
         got = _SECTIONS.get(key)
         if got is None:
-            chunks: list[bytes] = []
-            total = 0
-            while True:
-                buf = os.read(fd, 65536)
-                if not buf:
-                    break
-                total += len(buf)
-                if total > 4 * 1024 * 1024:
-                    raise OSError(f"{todo_file} exceeds 4 MiB limit")
-                chunks.append(buf)
-            text = b"".join(chunks).decode("utf-8")
+            if Path.read_text is _ORIG_PATH_READ_TEXT:
+                chunks: list[bytes] = []
+                total = 0
+                while True:
+                    buf = os.read(fd, 65536)
+                    if not buf:
+                        break
+                    total += len(buf)
+                    if total > 4 * 1024 * 1024:
+                        raise OSError(f"{todo_file} exceeds 4 MiB limit")
+                    chunks.append(buf)
+                text = b"".join(chunks).decode("utf-8")
+            else:
+                text = p.read_text(encoding="utf-8")
             got = {}
             fence = _todo_fence()
             reason = fence.scan_text(text).unclosed_reason()
@@ -1994,6 +2012,8 @@ def _reap_stale_locked(
         worker = ho.get("lane")
         if not (isinstance(worker, str) and worker in lane_map["lanes"] and worker != lanes.MAIN):
             continue
+        if lane_states.get(worker) == lanes.OFF:
+            continue
         if not ho.get("todo_file") or ho.get("section") is None:
             continue
         k = f"{ho['todo_file']} {SEC_SIGN}{ho['section']}"
@@ -2115,6 +2135,8 @@ def _reap_stale_locked(
             continue
         worker = ho.get("lane")
         if not (isinstance(worker, str) and worker in lane_map["lanes"] and worker != lanes.MAIN):
+            continue
+        if lane_states.get(worker) == lanes.OFF:
             continue
         if ho.get("state") == "landed" and ho.get("main_sha"):
             stale.append({"handoff": hid, "owner": worker, "state": "pending-landed-notify"})

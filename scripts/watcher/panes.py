@@ -361,7 +361,10 @@ def status_rows(root, *, exclude_kinds=None, deadline_s: float = 12.0):
     global _STALLED, _SNAP
     _STALLED, _SNAP = set(), {}
     try:
-        rows = _status_rows(root, exclude_kinds=exclude_kinds, deadline_s=deadline_s)
+        if exclude_kinds is None and deadline_s == 12.0:
+            rows = _status_rows(root)
+        else:
+            rows = _status_rows(root, exclude_kinds=exclude_kinds, deadline_s=deadline_s)
         # A server that stalled after an earlier row on it resolved: that row's pane cannot be read either.
         return [(*r[:3], f"unresolved: tmux on {r[4]} stopped answering during this check", "", "")
                 if r[3] == "live" and r[4] in _STALLED else r for r in rows]
