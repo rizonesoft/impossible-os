@@ -1,13 +1,13 @@
-<!-- docs: covers=todo/06-desktop-foundation/TODO-03-input-system.md sources=src/kernel/drivers/keyboard.c,src/kernel/drivers/mouse.c,src/desktop/terminal.c,src/desktop/controls.c,src/desktop/wm.c reviewed=2026-09-29 order=3 -->
+<!-- docs: covers=todo/06-desktop-foundation/TODO-03-input-system.md sources=src/kernel/drivers/keyboard.c,src/kernel/drivers/mouse.c,src/desktop/terminal.c,src/desktop/controls.c,src/desktop/wm.c reviewed=2026-12-13 order=3 -->
 # Keyboard and Mouse Input
 
 ## What is it?
 
-Input routing decides which program receives a key press or a mouse click. This roadmap replaces today's direct wiring with a proper pipeline: tracked modifier keys (Shift, Ctrl, Alt and the Windows key), a key event structure dispatched to the focused window, Tab navigation between controls, a global hotkey table, and fixes for two input bugs seen on a bare-metal laptop. None of its five sections has started. Mouse input already flows through the window manager; keyboard input does not.
+Input routing decides which program receives a key press or a mouse click. This roadmap replaces today's direct wiring with a proper pipeline: tracked modifier keys (Shift, Ctrl, Alt and the Windows key), a key event structure dispatched to the focused window, Tab navigation between controls, a global hotkey table, and fixes for two input bugs seen on a bare-metal laptop. Section 1 (PS/2 modifier key tracking, unified Set 1 decoding, per-device USB modifier slot API, and panic/registry policy caches) is implemented; xHCI driver-side USB HID modifier publication is tracked in [`01-boot-platform/TODO-17`](../../todo/01-boot-platform/TODO-17-xhci-usb-boot.md#7-xhci-serialized-event-consumer-dma-lifetime-and-usb-hid-modifiers), and sections 2 through 5 remain open. Mouse input already flows through the window manager; keyboard input does not yet.
 
 ## How does it work?
 
-**Keyboard.** The PS/2 interrupt handler in [`keyboard.c`](../../src/kernel/drivers/keyboard.c) reads a scan code and turns it into an ASCII character on the spot. It keeps four private flags for Shift, Ctrl, Alt and Caps Lock. Left and right Shift share one flag, and the right-hand Ctrl and Alt keys and the Windows keys are not tracked at all: after the `E0` prefix byte only the four arrow keys are handled. A few combinations are acted on inside the handler: Alt+F4 queues a close of the focused window, Ctrl+C raises the console interrupt signal, and Ctrl+Scroll Lock is the crash-dump hook.
+**Keyboard.** The PS/2 interrupt handler and `keyboard_inject_scancode()` in [`keyboard.c`](../../src/kernel/drivers/keyboard.c) share one Set 1 decoder (`kb_process_scancode()`). It tracks all eight left/right modifier bits (`MOD_LCTRL`, `MOD_LSHIFT`, `MOD_LALT`, `MOD_LWIN`, `MOD_RCTRL`, `MOD_RSHIFT`, `MOD_RALT`, `MOD_RWIN` in [`input.h`](../../include/kernel/input.h)), suppresses typematic repeat on modifier keys, Caps Lock and Scroll Lock, decodes `0xE0` extended modifiers and arrows, and validates `0xE1` Pause sequences with an explicit state machine before checking the unprefixed Ctrl+Scroll Lock crash-dump hook (so Ctrl+Break `E0 46` and truncated/full Pause never false-trigger it). `keyboard_usb_update_modifiers()` and `keyboard_usb_source_release()` expose per-device USB HID modifier slots and apply the combined PS/2 + USB modifier bitmap symmetrically to character translation (wired from the xHCI driver in [`01-boot-platform/TODO-17`](../../todo/01-boot-platform/TODO-17-xhci-usb-boot.md#7-xhci-serialized-event-consumer-dma-lifetime-and-usb-hid-modifiers)). `input_get_modifiers()` returns the lock-free atomic union of PS/2 and all active USB modifier slots. Alt+F4 queues a close of the focused window and Ctrl+C raises the console interrupt signal.
 
 Every other character goes straight to the Command Prompt if its window exists (`terminal_key_input()` in [`terminal.c`](../../src/desktop/terminal.c)), otherwise into a 256-byte ring buffer read by the console. The window manager's focus is never consulted, so keys reach the terminal even when another window is focused, and no control ever receives a key press. USB keyboards enter the same path through `keyboard_inject_hid_key()`, which decodes only the Ctrl and Shift bits of the HID modifier byte.
 
@@ -32,16 +32,16 @@ flowchart LR
 | `keyboard_inject_scancode()`, `keyboard_inject_hid_key()` | Shipped: test and USB entry points |
 | `terminal_key_input()`, `terminal_is_open()` | Shipped: the terminal's input path |
 | `mouse_update_relative()`, `mouse_merge_absolute()` | Shipped: pointer sources |
-| `input_get_modifiers()`, `struct key_event`, `input_dispatch()` | Planned, section 1 and 2 |
+| `input_get_modifiers()` | Shipped (section 1): lock-free combined PS/2 + USB HID modifier bitmap |
+| `struct key_event`, `input_dispatch()` | Planned, section 2 |
 | `wm_register_hotkey()` | Planned, section 4 |
 
 ## How do I use it?
 
-Type in the Command Prompt after boot. Arrow keys recall shell history and Alt+F4 closes the focused window. Ctrl+C does not interrupt a program yet: `cmd.exe` sets no console foreground group, and a pending signal is never delivered because nothing calls `signal_check()` ([Process Model Extensions](../kernel/process-model-extensions.md)). Input tests run with `bash scripts/test.sh SUITE=desktop`.
+Type in the Command Prompt after boot. Arrow keys recall shell history and Alt+F4 closes the focused window. Ctrl+C does not interrupt a program yet: `cmd.exe` sets no console foreground group, and a pending signal is never delivered because nothing calls `signal_check()` ([Process Model Extensions](../kernel/process-model-extensions.md)). PS/2 modifier, USB modifier slot, and crash-hook tests run with `bash scripts/test.sh SUITE=desktop`.
 
 ## What is not implemented yet?
 
-- **Modifier state**: [Modifier Key Tracking](../../todo/06-desktop-foundation/TODO-03-input-system.md#1-modifier-key-tracking), with left and right keys and the Windows key.
 - **Event pipeline**: [Key Event Struct + Dispatch Pipeline](../../todo/06-desktop-foundation/TODO-03-input-system.md#2-key-event-struct--dispatch-pipeline), routing keys to the focused window.
 - **Tab navigation**: [Focus Model and Tab Navigation](../../todo/06-desktop-foundation/TODO-03-input-system.md#3-focus-model-and-tab-navigation), with Enter and Escape for dialogs.
 - **Hotkey table**: [Global Hotkey Dispatch Table](../../todo/06-desktop-foundation/TODO-03-input-system.md#4-global-hotkey-dispatch-table). [Keyboard Shortcuts](../../todo/08-graphics-ui/TODO-08-window-manager.md#5-keyboard-shortcuts--task-switching) in the window manager roadmap plans a second table; reconciling them into one is filed in section 4.

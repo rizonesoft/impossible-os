@@ -79,5 +79,30 @@ const BUGCHECK_INFO *bugcheck_get_last(void);
 void bugcheck_init(void);
 
 /* Called from keyboard IRQ handler to detect Ctrl+ScrollLock x2 crash trigger.
- * Only triggers if HKLM\SYSTEM\CrashControl\CrashOnCtrlScroll == 1. */
+ * Only triggers if HKLM\SYSTEM\CrashControl\CrashOnCtrlScroll == 1 (published
+ * via the IRQ-safe atomic cache bugcheck_set_crash_on_ctrl_scroll()). */
 void bugcheck_keyboard_check(uint8_t scancode, int ctrl_held);
+
+/* Shared fallback auto-restart countdown (seconds) used by panic.c and
+ * registry.c when HKLM\SYSTEM\Recovery\AutoRestart is absent or invalid. */
+#define BUGCHECK_DEFAULT_RESTART_SECS 30
+
+/* Update the IRQ-safe atomic cache of HKLM\SYSTEM\CrashControl\CrashOnCtrlScroll.
+ * Called by the registry layer whenever that value or its key changes. */
+void bugcheck_set_crash_on_ctrl_scroll(uint32_t enabled);
+
+/* Update the panic-safe atomic cache of HKLM\SYSTEM\Recovery\AutoRestart
+ * (seconds; 0 disables auto-restart). Called by the registry layer so panic
+ * recovery never touches registry handles or key trees. */
+void bugcheck_set_auto_restart_secs(int32_t secs);
+
+#ifdef KERNEL_TESTS
+/* Test-only seams for bugcheck_keyboard_check(): override the monotonic clock
+ * (nanoseconds) and intercept the IRQ-safe manual crash ingress, plus save,
+ * restore, and reset the 2-second press counter between tests. */
+void bugcheck_test_set_clock_ns(uint64_t (*clock_fn)(void));
+void bugcheck_test_set_manual_crash_hook(void (*hook)(void));
+void bugcheck_test_reset_ctrl_scroll(void);
+uint32_t bugcheck_test_get_crash_on_ctrl_scroll(void);
+int32_t bugcheck_test_get_auto_restart_secs(void);
+#endif

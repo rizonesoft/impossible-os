@@ -9,6 +9,7 @@
  * ============================================================================ */
 
 #include "kernel/drivers/keyboard.h"
+#include "kernel/input.h"
 #include "kernel/drivers/i8042.h"
 #include "kernel/irq.h"
 #include "kernel/boot_probe.h"
@@ -66,12 +67,70 @@ static void kb_buffer_push(char c)
     spin_unlock_irqrestore(&kb_lock, flags);
 }
 
-/* --- Modifier key state --- */
-static uint8_t shift_held = 0;
-static uint8_t ctrl_held  = 0;
-static uint8_t alt_held   = 0;
-static uint8_t capslock_on = 0;
-static uint8_t e0_prefix  = 0;   /* set when 0xE0 prefix byte received */
+/* --- Modifier key state ---
+ * All mutations run under kb_lock (spin_lock_irqsave). g_modifiers is the
+ * published combined bitmap (PS/2 OR all active USB HID keyboards), written
+ * with __ATOMIC_RELEASE under kb_lock and read lock-free with __ATOMIC_ACQUIRE
+ * in input_get_modifiers(). */
+/* Explicit decoder state machine for PS/2 Set 1 E1 Pause sequences
+ * (E1 1D 45 E1 9D C5). Rejects malformed/truncated bytes by resynchronizing
+ * to E1_IDLE and re-processing the unexpected byte normally so a truncated
+ * Pause can never swallow a following E0 prefix or modifier release. */
+enum kb_e1_state {
+    E1_IDLE = 0,
+    E1_AFTER_E1,
+    E1_EXPECT_45,
+    E1_EXPECT_C5
+};
+
+static uint16_t g_modifiers = 0;
+static uint16_t s_ps2_modifiers = 0;
+static uint8_t  s_usb_source_modifiers[KEYBOARD_USB_SOURCE_COUNT];
+static uint8_t  capslock_on = 0;
+static uint8_t  capslock_held = 0;  /* suppresses CapsLock typematic repeat */
+static uint8_t  scrolllock_held = 0;/* suppresses ScrollLock typematic repeat */
+static uint8_t  e0_prefix = 0;      /* set when 0xE0 prefix byte received */
+static uint8_t  e1_state = E1_IDLE; /* Pause sequence state machine */
+
+#ifdef KERNEL_TESTS
+static keyboard_bugcheck_hook_t s_test_bugcheck_hook = (keyboard_bugcheck_hook_t)0;
+#endif
+
+static uint16_t kb_publish_modifiers_locked(void)
+{
+    uint16_t combined = s_ps2_modifiers;
+    for (int i = 0; i < KEYBOARD_USB_SOURCE_COUNT; i++)
+        combined |= (uint16_t)s_usb_source_modifiers[i];
+    combined &= MOD_MASK;
+    __atomic_store_n(&g_modifiers, combined, __ATOMIC_RELEASE);
+    return combined;
+}
+
+uint16_t input_get_modifiers(void)
+{
+    return __atomic_load_n(&g_modifiers, __ATOMIC_ACQUIRE);
+}
+
+int keyboard_usb_update_modifiers(int usb_source, uint8_t hid_modifiers)
+{
+    uint64_t flags;
+    if (usb_source < 0 || usb_source >= KEYBOARD_USB_SOURCE_COUNT)
+        return -1;
+    spin_lock_irqsave(&kb_lock, &flags);
+    if (s_usb_source_modifiers[usb_source] == hid_modifiers) {
+        spin_unlock_irqrestore(&kb_lock, flags);
+        return 0;
+    }
+    s_usb_source_modifiers[usb_source] = hid_modifiers;
+    (void)kb_publish_modifiers_locked();
+    spin_unlock_irqrestore(&kb_lock, flags);
+    return 0;
+}
+
+int keyboard_usb_source_release(int usb_source)
+{
+    return keyboard_usb_update_modifiers(usb_source, 0);
+}
 
 /* --- Scan code set 1 → ASCII lookup tables (US QWERTY) --- */
 
@@ -136,111 +195,278 @@ static const char hid_shifted[HID_USAGE_MAX] = {
     '?', 0, 0, 0, 0, 0, 0, 0,
 };
 
-/* HID boot-protocol modifier byte bits */
+/* HID boot-protocol modifier byte bits (must match input.h MOD_* 1:1) */
 #define HID_MOD_LCTRL   0x01
 #define HID_MOD_LSHIFT  0x02
+#define HID_MOD_LALT    0x04
+#define HID_MOD_LWIN    0x08
 #define HID_MOD_RCTRL   0x10
 #define HID_MOD_RSHIFT  0x20
+#define HID_MOD_RALT    0x40
+#define HID_MOD_RWIN    0x80
 
-/* Scan code constants for modifier keys */
-#define SC_LSHIFT_PRESS   0x2A
-#define SC_LSHIFT_RELEASE 0xAA
-#define SC_RSHIFT_PRESS   0x36
-#define SC_RSHIFT_RELEASE 0xB6
-#define SC_LCTRL_PRESS    0x1D
-#define SC_LCTRL_RELEASE  0x9D
-#define SC_LALT_PRESS     0x38
-#define SC_LALT_RELEASE   0xB8
-#define SC_CAPSLOCK       0x3A
-#define SC_F4             0x3E    /* Alt+F4 closes the focused window */
+_Static_assert(HID_MOD_LCTRL  == MOD_LCTRL,  "HID_MOD_LCTRL must match MOD_LCTRL");
+_Static_assert(HID_MOD_LSHIFT == MOD_LSHIFT, "HID_MOD_LSHIFT must match MOD_LSHIFT");
+_Static_assert(HID_MOD_LALT   == MOD_LALT,   "HID_MOD_LALT must match MOD_LALT");
+_Static_assert(HID_MOD_LWIN   == MOD_LWIN,   "HID_MOD_LWIN must match MOD_LWIN");
+_Static_assert(HID_MOD_RCTRL  == MOD_RCTRL,  "HID_MOD_RCTRL must match MOD_RCTRL");
+_Static_assert(HID_MOD_RSHIFT == MOD_RSHIFT, "HID_MOD_RSHIFT must match MOD_RSHIFT");
+_Static_assert(HID_MOD_RALT   == MOD_RALT,   "HID_MOD_RALT must match MOD_RALT");
+_Static_assert(HID_MOD_RWIN   == MOD_RWIN,   "HID_MOD_RWIN must match MOD_RWIN");
 
-/* --- IRQ 1 handler (via irq_register API) --- */
-static void keyboard_irq_callback(uint8_t vector, void *ctx)
+/* Scan code set 1 constants for modifier and special keys */
+#define SC_LSHIFT_PRESS     0x2A
+#define SC_LSHIFT_RELEASE   0xAA
+#define SC_RSHIFT_PRESS     0x36
+#define SC_RSHIFT_RELEASE   0xB6
+#define SC_LCTRL_PRESS      0x1D
+#define SC_LCTRL_RELEASE    0x9D
+#define SC_LALT_PRESS       0x38
+#define SC_LALT_RELEASE     0xB8
+#define SC_CAPSLOCK_PRESS   0x3A
+#define SC_CAPSLOCK_RELEASE 0xBA
+#define SC_F4                 0x3E  /* Alt+F4 closes the focused window */
+#define SC_SCROLLLOCK_PRESS   0x46  /* Ctrl+ScrollLock x2 crash trigger */
+#define SC_SCROLLLOCK_RELEASE 0xC6
+
+/* Extended (0xE0-prefixed) modifier scan codes */
+#define SC_E0_RCTRL_PRESS   0x1D
+#define SC_E0_RCTRL_RELEASE 0x9D
+#define SC_E0_RALT_PRESS    0x38
+#define SC_E0_RALT_RELEASE  0xB8
+#define SC_E0_LWIN_PRESS    0x5B
+#define SC_E0_LWIN_RELEASE  0xDB
+#define SC_E0_RWIN_PRESS    0x5C
+#define SC_E0_RWIN_RELEASE  0xDC
+#define SC_E1_PREFIX        0xE1    /* Pause key prefix (E1 1D 45 E1 9D C5) */
+
+/* Update a PS/2 modifier bit under kb_lock. On press, if the bit is already
+ * set (hardware typematic repeat), ignore without re-publishing. */
+static void kb_ps2_set_mod_locked(uint16_t bit, int pressed)
 {
-    uint8_t scancode;
-    char c;
+    if (pressed) {
+        if (s_ps2_modifiers & bit)
+            return;
+        s_ps2_modifiers |= bit;
+    } else {
+        if (!(s_ps2_modifiers & bit))
+            return;
+        s_ps2_modifiers &= (uint16_t)~bit;
+    }
+    (void)kb_publish_modifiers_locked();
+}
 
-    (void)vector;
-    (void)ctx;
+/* Shared PS/2 Set 1 scancode processor used by both IRQ 1 and
+ * keyboard_inject_scancode(). Takes kb_lock only around prefix/modifier state
+ * transitions and releases it before invoking external callbacks. */
+static void kb_process_scancode(uint8_t scancode, int allow_bugcheck)
+{
+    uint64_t flags;
+    uint16_t mods;
+    uint8_t caps;
+    int fire_bugcheck = 0;
+#ifdef KERNEL_TESTS
+    keyboard_bugcheck_hook_t bugcheck_hook = (keyboard_bugcheck_hook_t)0;
+#endif
+    char c = 0;
 
-    /* Read the scan code from the keyboard data port */
-    scancode = inb(I8042_DATA_PORT);
+    spin_lock_irqsave(&kb_lock, &flags);
 
-    /* Ctrl+ScrollLock crash trigger (TODO-16 S1) */
-    {
-        extern void bugcheck_keyboard_check(uint8_t sc, int ctrl);
-        bugcheck_keyboard_check(scancode, ctrl_held);
+    /* Validate E1 Pause sequence (E1 1D 45 E1 9D C5) with an explicit state
+     * machine. On mismatch after E1 9D, recover a tentative LCtrl release so a
+     * stray E1 can never leave Ctrl latched; on mismatch after E1 1D, NEVER
+     * manufacture a held Ctrl from an ambiguous Pause byte (only reset to
+     * E1_IDLE and fall through to decode the unexpected byte normally). */
+    if (e1_state != E1_IDLE) {
+        if (e1_state == E1_AFTER_E1) {
+            if (scancode == 0x1D) {
+                e1_state = E1_EXPECT_45;
+                spin_unlock_irqrestore(&kb_lock, flags);
+                return;
+            }
+            if (scancode == 0x9D) {
+                e1_state = E1_EXPECT_C5;
+                spin_unlock_irqrestore(&kb_lock, flags);
+                return;
+            }
+            e1_state = E1_IDLE;
+        } else if (e1_state == E1_EXPECT_45) {
+            e1_state = E1_IDLE;
+            if (scancode == 0x45) {
+                spin_unlock_irqrestore(&kb_lock, flags);
+                return;
+            }
+            /* Do NOT promote tentative 0x1D to MOD_LCTRL: fall through to
+             * decode `scancode` cleanly without manufacturing a held Ctrl. */
+        } else { /* E1_EXPECT_C5 */
+            e1_state = E1_IDLE;
+            if (scancode == 0xC5) {
+                spin_unlock_irqrestore(&kb_lock, flags);
+                return;
+            }
+            /* Tentative 0x9D was not followed by 0xC5: recover LCtrl break. */
+            kb_ps2_set_mod_locked(MOD_LCTRL, 0);
+        }
     }
 
-    /* Handle 0xE0 prefix (extended scan codes for arrow keys etc.) */
+    if (scancode == SC_E1_PREFIX) {
+        e0_prefix = 0;
+        e1_state = E1_AFTER_E1;
+        spin_unlock_irqrestore(&kb_lock, flags);
+        return;
+    }
+
+    /* Handle 0xE0 prefix (extended scan codes: RCtrl, RAlt, Win, arrows) */
     if (scancode == I8042_EXTENDED_PREFIX) {
         e0_prefix = 1;
+        spin_unlock_irqrestore(&kb_lock, flags);
         return;
     }
 
     if (e0_prefix) {
         e0_prefix = 0;
-        /* Only handle key presses (bit 7 clear) */
-        if (!(scancode & 0x80)) {
+
+        /* Extended modifier keys (press and release). Fake extended shifts
+         * (E0 2A/AA, E0 36/B6) and Ctrl+Break (E0 46/C6) fall through to
+         * default and are ignored without altering modifiers or triggering
+         * bugcheck_keyboard_check(). */
+        switch (scancode) {
+        case SC_E0_RCTRL_PRESS:
+            kb_ps2_set_mod_locked(MOD_RCTRL, 1);
+            spin_unlock_irqrestore(&kb_lock, flags);
+            return;
+        case SC_E0_RCTRL_RELEASE:
+            kb_ps2_set_mod_locked(MOD_RCTRL, 0);
+            spin_unlock_irqrestore(&kb_lock, flags);
+            return;
+        case SC_E0_RALT_PRESS:
+            kb_ps2_set_mod_locked(MOD_RALT, 1);
+            spin_unlock_irqrestore(&kb_lock, flags);
+            return;
+        case SC_E0_RALT_RELEASE:
+            kb_ps2_set_mod_locked(MOD_RALT, 0);
+            spin_unlock_irqrestore(&kb_lock, flags);
+            return;
+        case SC_E0_LWIN_PRESS:
+            kb_ps2_set_mod_locked(MOD_LWIN, 1);
+            spin_unlock_irqrestore(&kb_lock, flags);
+            return;
+        case SC_E0_LWIN_RELEASE:
+            kb_ps2_set_mod_locked(MOD_LWIN, 0);
+            spin_unlock_irqrestore(&kb_lock, flags);
+            return;
+        case SC_E0_RWIN_PRESS:
+            kb_ps2_set_mod_locked(MOD_RWIN, 1);
+            spin_unlock_irqrestore(&kb_lock, flags);
+            return;
+        case SC_E0_RWIN_RELEASE:
+            kb_ps2_set_mod_locked(MOD_RWIN, 0);
+            spin_unlock_irqrestore(&kb_lock, flags);
+            return;
+        default:
+            break;
+        }
+
+        if (!(scancode & I8042_BREAK_CODE)) {
             switch (scancode) {
-            case 0x48:  /* Up arrow */
-                if (terminal_is_open())
-                    terminal_key_input((char)KEY_UP);
-                else
-                    kb_buffer_push((char)KEY_UP);
-                break;
-            case 0x50:  /* Down arrow */
-                if (terminal_is_open())
-                    terminal_key_input((char)KEY_DOWN);
-                else
-                    kb_buffer_push((char)KEY_DOWN);
-                break;
-            case 0x4B:  /* Left arrow */
-                if (terminal_is_open())
-                    terminal_key_input((char)KEY_LEFT);
-                else
-                    kb_buffer_push((char)KEY_LEFT);
-                break;
-            case 0x4D:  /* Right arrow */
-                if (terminal_is_open())
-                    terminal_key_input((char)KEY_RIGHT);
-                else
-                    kb_buffer_push((char)KEY_RIGHT);
-                break;
+            case 0x48: c = (char)KEY_UP;    break;
+            case 0x50: c = (char)KEY_DOWN;  break;
+            case 0x4B: c = (char)KEY_LEFT;  break;
+            case 0x4D: c = (char)KEY_RIGHT; break;
             default: break;
             }
+        }
+        spin_unlock_irqrestore(&kb_lock, flags);
+
+        if (c != 0) {
+            if (terminal_is_open())
+                terminal_key_input(c);
+            else
+                kb_buffer_push(c);
         }
         return;
     }
 
-    /* Handle modifier key presses and releases */
+    /* Non-extended modifier key presses and releases (no key repeat) */
     switch (scancode) {
     case SC_LSHIFT_PRESS:
-    case SC_RSHIFT_PRESS:
-        shift_held = 1;
+        kb_ps2_set_mod_locked(MOD_LSHIFT, 1);
+        spin_unlock_irqrestore(&kb_lock, flags);
         return;
     case SC_LSHIFT_RELEASE:
+        kb_ps2_set_mod_locked(MOD_LSHIFT, 0);
+        spin_unlock_irqrestore(&kb_lock, flags);
+        return;
+    case SC_RSHIFT_PRESS:
+        kb_ps2_set_mod_locked(MOD_RSHIFT, 1);
+        spin_unlock_irqrestore(&kb_lock, flags);
+        return;
     case SC_RSHIFT_RELEASE:
-        shift_held = 0;
+        kb_ps2_set_mod_locked(MOD_RSHIFT, 0);
+        spin_unlock_irqrestore(&kb_lock, flags);
         return;
     case SC_LCTRL_PRESS:
-        ctrl_held = 1;
+        kb_ps2_set_mod_locked(MOD_LCTRL, 1);
+        spin_unlock_irqrestore(&kb_lock, flags);
         return;
     case SC_LCTRL_RELEASE:
-        ctrl_held = 0;
+        kb_ps2_set_mod_locked(MOD_LCTRL, 0);
+        spin_unlock_irqrestore(&kb_lock, flags);
         return;
     case SC_LALT_PRESS:
-        alt_held = 1;
+        kb_ps2_set_mod_locked(MOD_LALT, 1);
+        spin_unlock_irqrestore(&kb_lock, flags);
         return;
     case SC_LALT_RELEASE:
-        alt_held = 0;
+        kb_ps2_set_mod_locked(MOD_LALT, 0);
+        spin_unlock_irqrestore(&kb_lock, flags);
         return;
-    case SC_CAPSLOCK:
-        capslock_on = !capslock_on;
+    case SC_CAPSLOCK_PRESS:
+        if (!capslock_held) {
+            capslock_held = 1;
+            capslock_on = !capslock_on;
+        }
+        spin_unlock_irqrestore(&kb_lock, flags);
+        return;
+    case SC_CAPSLOCK_RELEASE:
+        capslock_held = 0;
+        spin_unlock_irqrestore(&kb_lock, flags);
+        return;
+    case SC_SCROLLLOCK_PRESS:
+        if (!scrolllock_held) {
+            scrolllock_held = 1;
+            if (allow_bugcheck && (g_modifiers & MOD_CTRL)) {
+                fire_bugcheck = 1;
+#ifdef KERNEL_TESTS
+                bugcheck_hook = s_test_bugcheck_hook;
+#endif
+            }
+        }
+        spin_unlock_irqrestore(&kb_lock, flags);
+        if (fire_bugcheck) {
+#ifdef KERNEL_TESTS
+            if (bugcheck_hook) {
+                bugcheck_hook(SC_SCROLLLOCK_PRESS, 1);
+                return;
+            }
+#endif
+            {
+                extern void bugcheck_keyboard_check(uint8_t sc, int ctrl);
+                bugcheck_keyboard_check(SC_SCROLLLOCK_PRESS, 1);
+            }
+        }
+        return;
+    case SC_SCROLLLOCK_RELEASE:
+        scrolllock_held = 0;
+        spin_unlock_irqrestore(&kb_lock, flags);
         return;
     default:
         break;
     }
+
+    mods = g_modifiers;
+    caps = capslock_on;
+    spin_unlock_irqrestore(&kb_lock, flags);
 
     /* Alt+F4: close the focused window. Trap before the release/range
      * filter so a one-shot Alt+F4 press fires exactly once (the press
@@ -249,13 +475,13 @@ static void keyboard_irq_callback(uint8_t vector, void *ctx)
      * entry is 0, so allowing it past the filter would produce no char;
      * handling it here keeps the key out of the terminal input ring
      * too. */
-    if (alt_held && scancode == SC_F4) {
+    if ((mods & MOD_ALT) && scancode == SC_F4) {
         wm_close_focused_window();
         return;
     }
 
     /* Ignore key releases (bit 7 set) */
-    if (scancode & 0x80)
+    if (scancode & I8042_BREAK_CODE)
         return;
 
     /* Ignore out-of-range scan codes */
@@ -263,24 +489,24 @@ static void keyboard_irq_callback(uint8_t vector, void *ctx)
         return;
 
     /* Look up the character */
-    if (shift_held)
+    if (mods & MOD_SHIFT)
         c = scancode_shifted[scancode];
     else
         c = scancode_normal[scancode];
 
     /* Apply Caps Lock (only affects a-z / A-Z) */
-    if (capslock_on && c >= 'a' && c <= 'z')
+    if (caps && c >= 'a' && c <= 'z')
         c -= 32;   /* to uppercase */
-    else if (capslock_on && c >= 'A' && c <= 'Z')
+    else if (caps && c >= 'A' && c <= 'Z')
         c += 32;   /* Shift+CapsLock = lowercase */
 
     /* Handle Ctrl+letter (produce control codes 1-26) */
-    if (ctrl_held && c >= 'a' && c <= 'z')
+    if ((mods & MOD_CTRL) && c >= 'a' && c <= 'z')
         c = (char)(c - 'a' + 1);
-    else if (ctrl_held && c >= 'A' && c <= 'Z')
+    else if ((mods & MOD_CTRL) && c >= 'A' && c <= 'Z')
         c = (char)(c - 'A' + 1);
 
-    /* Ctrl+C (char code 3) → dispatch SIGINT to foreground task */
+    /* Ctrl+C (char code 3): dispatch SIGINT to foreground task */
     if (c == 3) {
         signal_ctrl_c();
         return;
@@ -293,6 +519,20 @@ static void keyboard_irq_callback(uint8_t vector, void *ctx)
         else
             kb_buffer_push(c);
     }
+}
+
+/* --- IRQ 1 handler (via irq_register API) --- */
+static void keyboard_irq_callback(uint8_t vector, void *ctx)
+{
+    uint8_t scancode;
+
+    (void)vector;
+    (void)ctx;
+
+    /* Read the scan code from the keyboard data port */
+    scancode = inb(I8042_DATA_PORT);
+
+    kb_process_scancode(scancode, 1);
 
     /* EOI handled by irq_dispatch_wrapper */
 }
@@ -424,99 +664,66 @@ char keyboard_scancode_ascii(uint8_t scancode)
 
 void keyboard_inject_scancode(uint8_t scancode)
 {
-    char c;
-
-    /* Handle 0xE0 prefix */
-    if (scancode == I8042_EXTENDED_PREFIX) {
-        e0_prefix = 1;
-        return;
-    }
-
-    if (e0_prefix) {
-        e0_prefix = 0;
-        if (!(scancode & 0x80)) {
-            switch (scancode) {
-            case 0x48: kb_buffer_push((char)KEY_UP); break;
-            case 0x50: kb_buffer_push((char)KEY_DOWN); break;
-            case 0x4B: kb_buffer_push((char)KEY_LEFT); break;
-            case 0x4D: kb_buffer_push((char)KEY_RIGHT); break;
-            default: break;
-            }
-        }
-        return;
-    }
-
-    /* Modifier keys */
-    switch (scancode) {
-    case SC_LSHIFT_PRESS: case SC_RSHIFT_PRESS:   shift_held = 1;  return;
-    case SC_LSHIFT_RELEASE: case SC_RSHIFT_RELEASE: shift_held = 0; return;
-    case SC_LCTRL_PRESS:   ctrl_held = 1;   return;
-    case SC_LCTRL_RELEASE: ctrl_held = 0;   return;
-    case SC_LALT_PRESS:    alt_held = 1;    return;
-    case SC_LALT_RELEASE:  alt_held = 0;    return;
-    case SC_CAPSLOCK:      capslock_on = !capslock_on; return;
-    default: break;
-    }
-
-    /* Alt+F4 closes the focused window. Mirrors the IRQ path above so
-     * the inject harness (test framework section 4) exercises the same
-     * code path as the real i8042 IRQ. */
-    if (alt_held && scancode == SC_F4) {
-        wm_close_focused_window();
-        return;
-    }
-
-    if (scancode & 0x80) return;  /* release */
-    if (scancode >= 0x59) return; /* out of range */
-
-    c = shift_held ? scancode_shifted[scancode] : scancode_normal[scancode];
-
-    if (capslock_on && c >= 'a' && c <= 'z') c -= 32;
-    else if (capslock_on && c >= 'A' && c <= 'Z') c += 32;
-
-    if (ctrl_held && c >= 'a' && c <= 'z') c = (char)(c - 'a' + 1);
-    else if (ctrl_held && c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 1);
-
-    if (c == 3) { signal_ctrl_c(); return; }
-
-    if (c != 0) {
-        if (terminal_is_open())
-            terminal_key_input(c);
-        else
-            kb_buffer_push(c);
-    }
+    kb_process_scancode(scancode, 0);
 }
 
-/* Inject one newly-pressed USB HID boot-protocol key. Uses the report's
- * modifier byte directly (NOT the PS/2 shift_held/ctrl_held latches), so USB
- * and PS/2 input coexist without clobbering each other's modifier state. The
- * caller (the HID report parser) supplies only freshly-pressed usages and
- * filters error/rollover usages (0x01-0x03). Routes to the same Ctrl-C signal
- * / terminal / kb_buffer path as the PS/2 driver. ISR-context-safe
- * (kb_buffer_push + terminal_key_input take their own locks). */
+#ifdef KERNEL_TESTS
+void keyboard_test_set_bugcheck_hook(keyboard_bugcheck_hook_t hook)
+{
+    uint64_t flags;
+    spin_lock_irqsave(&kb_lock, &flags);
+    s_test_bugcheck_hook = hook;
+    spin_unlock_irqrestore(&kb_lock, flags);
+}
+
+void keyboard_test_inject_irq_scancode(uint8_t scancode)
+{
+    kb_process_scancode(scancode, 1);
+}
+#endif
+
+/* Inject one newly-pressed USB HID boot-protocol key. Combines the report's
+ * modifier byte with the global combined modifier bitmap (PS/2 OR all active
+ * USB keyboards) so holding a modifier on any keyboard applies symmetrically to
+ * characters typed on any other keyboard, while standalone callers passing
+ * hid_modifiers directly still get their report's modifiers even when no
+ * persistent slot was updated. Routes to the same Ctrl-C signal / terminal /
+ * kb_buffer path as the PS/2 driver. ISR-context-safe. */
 void keyboard_inject_hid_key(uint8_t usage, uint8_t hid_modifiers)
 {
     char c;
-    int shift = (hid_modifiers & (HID_MOD_LSHIFT | HID_MOD_RSHIFT)) ? 1 : 0;
-    int ctrl  = (hid_modifiers & (HID_MOD_LCTRL | HID_MOD_RCTRL)) ? 1 : 0;
+    uint64_t flags;
+    uint16_t effective_mods;
+    uint8_t caps;
+    int shift, ctrl;
 
     /* Caps Lock (HID usage 0x39) toggles the shared latch on each press, like
      * the PS/2 path; it produces no character. */
     if (usage == 0x39) {
+        spin_lock_irqsave(&kb_lock, &flags);
         capslock_on = !capslock_on;
+        spin_unlock_irqrestore(&kb_lock, flags);
         return;
     }
 
     if (usage >= HID_USAGE_MAX)
         return;
+
+    /* Snapshot combined modifiers and CapsLock together under kb_lock. */
+    spin_lock_irqsave(&kb_lock, &flags);
+    effective_mods = ((uint16_t)hid_modifiers | g_modifiers) & MOD_MASK;
+    caps = capslock_on;
+    spin_unlock_irqrestore(&kb_lock, flags);
+
+    shift = (effective_mods & MOD_SHIFT) ? 1 : 0;
+    ctrl  = (effective_mods & MOD_CTRL) ? 1 : 0;
+
     c = shift ? hid_shifted[usage] : hid_normal[usage];
     if (c == 0)
         return;
 
-    /* CapsLock toggles letter case (HID reports carry no caps state, so reuse
-     * the shared toggle the PS/2 path maintains -- a benign single-byte read). */
-    if (capslock_on && c >= 'a' && c <= 'z') c = (char)(c - 32);
-    else if (capslock_on && c >= 'A' && c <= 'Z') c = (char)(c + 32);
+    if (caps && c >= 'a' && c <= 'z') c = (char)(c - 32);
+    else if (caps && c >= 'A' && c <= 'Z') c = (char)(c + 32);
 
     if (ctrl && c >= 'a' && c <= 'z') c = (char)(c - 'a' + 1);
     else if (ctrl && c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 1);
@@ -531,23 +738,21 @@ void keyboard_inject_hid_key(uint8_t usage, uint8_t hid_modifiers)
 
 void keyboard_reset_state(void)
 {
-    /* Single critical section over the buffer indices AND the modifier /
-     * prefix scalars. Splitting them was racy: an IRQ between the drain
-     * and the flag clear could push a fresh character into the just-drained
-     * buffer (kb_buffer_push runs under kb_lock so that part is safe) OR
-     * latch a modifier / E0 prefix that the lockless second half then
-     * clobbers, leaving the IRQ handler with mismatched expectations on
-     * the next byte. spin_lock_irqsave masks local IRQs so the hardware
-     * IRQ1 handler cannot race this CPU at all; the lock itself handles
-     * cross-CPU mutual exclusion. Codex [H] quality review. */
+    /* Single critical section over the buffer indices AND every modifier /
+     * prefix scalar (both PS/2 and per-device USB HID slots). Splitting them
+     * would be racy against IRQ1 or the xHCI tick-ISR poller. */
     uint64_t flags;
     spin_lock_irqsave(&kb_lock, &flags);
-    kb_head     = 0;
-    kb_tail     = 0;
-    shift_held  = 0;
-    ctrl_held   = 0;
-    alt_held    = 0;
-    capslock_on = 0;
-    e0_prefix   = 0;
+    kb_head         = 0;
+    kb_tail         = 0;
+    s_ps2_modifiers = 0;
+    for (int i = 0; i < KEYBOARD_USB_SOURCE_COUNT; i++)
+        s_usb_source_modifiers[i] = 0;
+    __atomic_store_n(&g_modifiers, 0u, __ATOMIC_RELEASE);
+    capslock_on     = 0;
+    capslock_held   = 0;
+    scrolllock_held = 0;
+    e0_prefix       = 0;
+    e1_state        = E1_IDLE;
     spin_unlock_irqrestore(&kb_lock, flags);
 }

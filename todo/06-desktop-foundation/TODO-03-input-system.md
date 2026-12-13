@@ -41,15 +41,25 @@ title: "TODO-03 -- Input System"
 ## 1. Modifier Key Tracking
 Track press/release state of Shift, Ctrl, Alt, Win keys.
 
-**Files:** `src/kernel/drivers/keyboard.c`, new `include/kernel/input.h`
+**Files:** `include/kernel/input.h`, `include/kernel/drivers/keyboard.h`, `include/kernel/bugcheck.h`, `src/kernel/drivers/keyboard.c`, `src/kernel/panic.c`, `src/kernel/registry.c`, `src/kernel/test/test_desktop.c`, `docs/desktop/input-system.md`
 
-- [ ] `g_modifiers` bitmap: `MOD_LSHIFT`, `MOD_RSHIFT`, `MOD_LCTRL`, `MOD_RCTRL`, `MOD_LALT`, `MOD_RALT`, `MOD_LWIN`, `MOD_RWIN`
-- [ ] Update on key press (scancode make) and release (scancode break)
-- [ ] `input_get_modifiers()` -- query current modifier state
-- [ ] Handle key repeat: modifier keys don't repeat
-- [ ] Commit
+- [/] `g_modifiers` bitmap: `MOD_LSHIFT`, `MOD_RSHIFT`, `MOD_LCTRL`, `MOD_RCTRL`, `MOD_LALT`, `MOD_RALT`, `MOD_LWIN`, `MOD_RWIN`
+  - Defined in `include/kernel/input.h` matching USB HID byte 0 1:1, with `MOD_SHIFT`/`MOD_CTRL`/`MOD_ALT`/`MOD_WIN` convenience masks.
+- [/] Update on key press (scancode make) and release (scancode break)
+  - Unified `kb_process_scancode()` for IRQ 1 and `keyboard_inject_scancode()`, including `0xE0` RCtrl/RAlt/LWin/RWin and `0xE1` Pause state-machine suppression.
+- [/] `input_get_modifiers()` -- query current modifier state
+  - Lock-free atomic union of PS/2 and per-device USB HID slots (`keyboard_usb_update_modifiers()` / `keyboard_usb_source_release()`), applied symmetrically to PS/2 and HID character translation.
+- [/] Handle key repeat: modifier keys don't repeat
+  - Modifier bits ignore duplicate makes; CapsLock suppresses typematic double-toggle via `capslock_held`; ScrollLock latches down/up so typematic repeat never false-triggers manual crash.
+- [/] Right Ctrl+Break and Pause safety, IRQ-safe crash policy caches, and registry policy synchronization
+  - `kb_process_scancode()` decodes `0xE1` Pause (discarding ambiguous `0x1D` LCtrl make and recovering mismatched tentative `0x9D` LCtrl break) and `0xE0` prefixes before checking `SC_SCROLLLOCK_PRESS` (`0x46`) with `MOD_CTRL`.
+  - `src/kernel/panic.c` uses a monotonic 2.0 s window and lock-free atomic `CrashOnCtrlScroll` / `AutoRestart` caches safe from IRQ and panic context.
+  - `src/kernel/registry.c` synchronizes policy cache publication under `s_crash_ctrl_sync_lock`, validates live ancestry (`REG_MAX_KEY_DEPTH + 1`) across creation/mutation/rename/delete/unload/hive-apply, applies `REG_KEY_VOLATILE` only to newly created nodes, republishes both caches on HKLM clear, and uses O(1)-stack iterative worklists for subtree copy and delete.
+- [/] USB HID driver-side modifier publication from `xhci_dev.c` -> XREF: `01-boot-platform/TODO-17-xhci-usb-boot.md §7` (item: "USB HID boot-keyboard modifier publication")
+  - `keyboard_usb_update_modifiers()` / `keyboard_usb_source_release()` and their unit tests (`test_input_usb_modifier_slots` in `test_desktop.c`) are shipped here; wiring `xhci_dev.c` onto them moved to `TODO-17 §7` alongside the single-consumer xHCI event-ring and DMA-lifetime redesign.
+- [/] Commit
 
-**Test checkpoint:** Hold Shift, type 'a' -- terminal shows 'A'. Release Shift -- lowercase again.
+**Test checkpoint:** Hold Shift, type 'a' -- terminal shows 'A'. Release Shift -- lowercase again. Automated kernel tests in `test_desktop.c` (`SUITE=desktop`) cover all 8 PS/2 modifiers, open-terminal Shift delivery (`terminal_test_force_open()` / `terminal_trygetchar()`), simultaneous L+R release, repeat suppression, Ctrl+Break/Pause negative crash-hook checks, monotonic 2 s Ctrl+ScrollLock window + atomic caches, per-device USB modifier slot bounds/union/symmetry/release, and `keyboard_reset_state()`.
 
 ## 2. Key Event Struct + Dispatch Pipeline
 Route keyboard events through a unified pipeline: global hotkeys → focused window → focused control.

@@ -36,6 +36,8 @@
 #include "kernel/time/wall_clock.h"      /* KeQuerySystemTime -- LastWriteTime FILETIME conversion */
 #include "kernel/kchecksum.h"
 #include "kernel/fs/vfs.h"
+#include "kernel/bugcheck.h"
+#include "kernel/sched/spinlock.h"
 #include "kernel/klog.h"
 #include "kernel/boot_info.h"
 #include "kernel/smbios.h"
@@ -94,6 +96,12 @@ static reg_key_t   *reg_root_hkcu;    /* HKEY_CURRENT_USER   */
 static reg_key_t   *reg_root_hkcr;    /* HKEY_CLASSES_ROOT   */
 static reg_key_t   *reg_root_hku;     /* HKEY_USERS          */
 static reg_key_t   *reg_root_hkcc;    /* HKEY_CURRENT_CONFIG */
+
+/* Serializes registry key/value tree mutations with atomic publication of
+ * panic policy (HKLM\SYSTEM\CrashControl\CrashOnCtrlScroll and
+ * HKLM\SYSTEM\Recovery\AutoRestart). The IRQ/panic readers in panic.c stay
+ * lock-free (atomic load only). */
+static spinlock_t s_crash_ctrl_sync_lock = SPINLOCK_INIT;
 
 static uint8_t      registry_ready = 0;
 
@@ -259,24 +267,64 @@ reg_key_t *reg_find_child(reg_key_t *parent, const char *name)
     return (reg_key_t *)0;
 }
 
-reg_key_t *reg_create_child(reg_key_t *parent, const char *name)
+static int reg_key_is_detached_locked(const reg_key_t *key)
+{
+    uint32_t steps = 0;
+    const reg_key_t *k = key;
+    /* Walk up to a live predefined root. Bound by REG_MAX_KEY_DEPTH + 1 as a
+     * cycle guard so every valid key up to the API-level max depth (plus root)
+     * is recognized as live. */
+    while (k && steps <= (uint32_t)(REG_MAX_KEY_DEPTH + 1u)) {
+        if (k->name[0] == '\0')
+            return 1;
+        if (!k->parent) {
+            if (k == reg_root_hklm || k == reg_root_hkcu ||
+                k == reg_root_hkcr || k == reg_root_hku ||
+                k == reg_root_hkcc)
+                return 0;
+            return 1;
+        }
+        k = k->parent;
+        steps++;
+    }
+    return 1;
+}
+
+static reg_key_t *reg_create_child_ex(reg_key_t *parent, const char *name,
+                                      uint32_t new_flags, int *out_created)
 {
     reg_key_t *existing;
     reg_key_t *child;
+    uint64_t lock_flags;
 
+    if (out_created)
+        *out_created = 0;
     if (!parent || !name)
         return (reg_key_t *)0;
 
+    spin_lock_irqsave(&s_crash_ctrl_sync_lock, &lock_flags);
+    if (reg_key_is_detached_locked(parent)) {
+        spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+        return (reg_key_t *)0;
+    }
     /* Return existing if already present */
     existing = reg_find_child(parent, name);
-    if (existing)
+    if (existing) {
+        spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
         return existing;
+    }
 
     child = reg_alloc_key(name);
-    if (!child)
+    if (!child) {
+        spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
         return (reg_key_t *)0;
+    }
 
+    child->flags |= new_flags;
     reg_add_child(parent, child);
+    spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+    if (out_created)
+        *out_created = 1;
     /* A newly-created key is a NAME change on its parent.  Notifying at this
      * single new-key chokepoint (rather than once at the deepest target) means
      * multi-component creates (reg_walk_path) and copies (reg_copy_subtree)
@@ -284,6 +332,11 @@ reg_key_t *reg_create_child(reg_key_t *parent, const char *name)
      * no-op until watchers exist, so boot/hive-load creation stays cheap. */
     reg_dispatch_notify(parent, REG_NOTIFY_CHANGE_NAME, NULL);
     return child;
+}
+
+reg_key_t *reg_create_child(reg_key_t *parent, const char *name)
+{
+    return reg_create_child_ex(parent, name, 0, (int *)0);
 }
 
 /* ---- HKCU / HKCR redirection ---- */
@@ -959,13 +1012,18 @@ void reg_kcb_get_stats(uint64_t *hits, uint64_t *misses)
  * If 'create' is non-zero, create missing keys along the way.
  * Follows REG_LINK keys transparently.
  * Returns the final key, or NULL if not found / alloc failed. */
-static reg_key_t *reg_walk_path(reg_key_t *start, const char *path, int create)
+static reg_key_t *reg_walk_path_ex(reg_key_t *start, const char *path,
+                                   int create, uint32_t final_new_flags,
+                                   int *out_created)
 {
     reg_key_t *cur = start;
     char component[REG_MAX_KEY_NAME + 1];
     uint32_t ci;
     const char *p;
+    int last_created = 0;
 
+    if (out_created)
+        *out_created = 0;
     if (!start || !path || path[0] == '\0')
         return start;
 
@@ -973,6 +1031,7 @@ static reg_key_t *reg_walk_path(reg_key_t *start, const char *path, int create)
     if (*p == '\\') p++;  /* skip leading backslash */
 
     while (cur) {
+        int is_final;
         ci = 0;
         while (*p && *p != '\\' && ci < REG_MAX_KEY_NAME)
             component[ci++] = *p++;
@@ -986,13 +1045,20 @@ static reg_key_t *reg_walk_path(reg_key_t *start, const char *path, int create)
 
         if (ci == 0) break;  /* trailing backslash or empty */
 
+        /* Check whether any further non-empty path component follows */
+        {
+            const char *q = p;
+            while (*q == '\\') q++;
+            is_final = (*q == '\0');
+        }
+
         /* Follow REG_LINK if present */
         if (cur->flags & REG_FLAG_LINK) {
             const char *target = reg_key_get_link_target(cur);
             if (target) {
                 /* Resolve link: walk from appropriate root.
                  * For simplicity, links are absolute paths from HKLM. */
-                cur = reg_walk_path(reg_root_hklm, target, 0);
+                cur = reg_walk_path_ex(reg_root_hklm, target, 0, 0, (int *)0);
                 if (!cur) return (reg_key_t *)0;
             }
         }
@@ -1004,16 +1070,20 @@ static reg_key_t *reg_walk_path(reg_key_t *start, const char *path, int create)
             reg_key_t *child = reg_kcb_lookup(cur, component);
             if (child) {
                 reg_kcb_hits++;
+                last_created = 0;
             } else {
                 reg_kcb_misses++;
                 child = reg_find_child(cur, component);
-                if (child)
+                if (child) {
                     reg_kcb_insert(cur, child);
+                    last_created = 0;
+                }
             }
             if (child) {
                 cur = child;
             } else if (create) {
-                child = reg_create_child(cur, component);
+                uint32_t cflags = is_final ? final_new_flags : 0u;
+                child = reg_create_child_ex(cur, component, cflags, &last_created);
                 if (!child) return (reg_key_t *)0;
                 reg_kcb_insert(cur, child);
                 cur = child;
@@ -1028,11 +1098,20 @@ static reg_key_t *reg_walk_path(reg_key_t *start, const char *path, int create)
     /* Final REG_LINK resolution */
     if (cur && (cur->flags & REG_FLAG_LINK)) {
         const char *target = reg_key_get_link_target(cur);
-        if (target)
-            cur = reg_walk_path(reg_root_hklm, target, 0);
+        if (target) {
+            cur = reg_walk_path_ex(reg_root_hklm, target, 0, 0, (int *)0);
+            last_created = 0;
+        }
     }
 
+    if (out_created)
+        *out_created = last_created;
     return cur;
+}
+
+static reg_key_t *reg_walk_path(reg_key_t *start, const char *path, int create)
+{
+    return reg_walk_path_ex(start, path, create, 0, (int *)0);
 }
 
 /* ---- Rebased monotonic ns for key/hive timestamps ---- */
@@ -1533,31 +1612,34 @@ long RegCreateKeyEx(HKEY hKey, const char *lpSubKey, uint32_t dwReserved,
     if (!handle)
         return ERROR_OUTOFMEMORY;
 
-    /* Create (or find) the key */
-    if (!lpSubKey || lpSubKey[0] == '\0')
-        target = base;
-    else
-        target = reg_walk_path(base, lpSubKey, 1);
+    /* Create (or find) the key; REG_FLAG_VOLATILE is applied atomically inside
+     * reg_create_child_ex() ONLY when the final component is newly allocated,
+     * and disposition is derived from that same locked decision. */
+    {
+        int created_new = 0;
+        uint32_t new_flags = (dwOptions & REG_OPTION_VOLATILE) ? REG_FLAG_VOLATILE : 0u;
+        (void)pre_existing;
 
-    if (!target) {
-        RegCloseKey(handle);
-        return ERROR_OUTOFMEMORY;
+        if (!lpSubKey || lpSubKey[0] == '\0')
+            target = base;
+        else
+            target = reg_walk_path_ex(base, lpSubKey, 1, new_flags, &created_new);
+
+        if (!target) {
+            RegCloseKey(handle);
+            return ERROR_OUTOFMEMORY;
+        }
+
+        /* Update parent's last-write time */
+        if (target->parent)
+            target->parent->last_write_time = reg_get_uptime_ns();
+
+        if (lpdwDisposition) {
+            *lpdwDisposition = created_new
+                ? REG_CREATED_NEW_KEY
+                : REG_OPENED_EXISTING_KEY;
+        }
     }
-
-    /* Update parent's last-write time */
-    if (target->parent)
-        target->parent->last_write_time = reg_get_uptime_ns();
-
-    if (lpdwDisposition) {
-        *lpdwDisposition = pre_existing
-            ? REG_OPENED_EXISTING_KEY
-            : REG_CREATED_NEW_KEY;
-    }
-
-    /* REG_OPTION_VOLATILE marks a newly-created key RAM-only (excluded from
-     * hive serialization); never flips an existing persisted key. */
-    if (!pre_existing && (dwOptions & REG_OPTION_VOLATILE))
-        target->flags |= REG_FLAG_VOLATILE;
 
     /* NAME notification for newly-created sub-keys is emitted by reg_create_child
      * at each inserted level (covers multi-component creates), so no explicit
@@ -1630,8 +1712,60 @@ static void reg_remove_child(reg_key_t *parent, reg_key_t *child)
     }
 }
 
-/* Free all values from a key (marks them as unused). */
-static void reg_free_values(reg_key_t *key)
+static void reg_memcpy(void *dst, const void *src, uint32_t n);
+static reg_value_t *reg_find_value_in_key(reg_key_t *key, const char *name);
+
+/* True when `key` is HKLM\SYSTEM, HKLM\SYSTEM\CrashControl, or
+ * HKLM\SYSTEM\Recovery. Caller MUST hold s_crash_ctrl_sync_lock. */
+static int reg_key_affects_panic_policy_locked(const reg_key_t *key)
+{
+    if (!key || !reg_root_hklm)
+        return 0;
+    if (key == reg_root_hklm)
+        return 1;
+    if (key->parent == reg_root_hklm &&
+        reg_stricmp(key->name, "SYSTEM") == 0)
+        return 1;
+    if (key->parent && key->parent->parent == reg_root_hklm &&
+        reg_stricmp(key->parent->name, "SYSTEM") == 0 &&
+        (reg_stricmp(key->name, "CrashControl") == 0 ||
+         reg_stricmp(key->name, "Recovery") == 0))
+        return 1;
+    return 0;
+}
+
+static void reg_publish_panic_policy_locked(void)
+{
+    reg_key_t *sys, *cc, *rec;
+    reg_value_t *v;
+    uint32_t val = 0;
+
+    if (!reg_root_hklm) {
+        bugcheck_set_crash_on_ctrl_scroll(0);
+        bugcheck_set_auto_restart_secs(BUGCHECK_DEFAULT_RESTART_SECS);
+        return;
+    }
+    sys = reg_find_child(reg_root_hklm, "SYSTEM");
+    cc = sys ? reg_find_child(sys, "CrashControl") : (reg_key_t *)0;
+    v = cc ? reg_find_value_in_key(cc, "CrashOnCtrlScroll") : (reg_value_t *)0;
+    if (v && v->type == REG_DWORD && v->data_size == sizeof(uint32_t)) {
+        reg_memcpy(&val, v->data, sizeof(uint32_t));
+        bugcheck_set_crash_on_ctrl_scroll(val != 0 ? 1u : 0u);
+    } else {
+        bugcheck_set_crash_on_ctrl_scroll(0);
+    }
+
+    rec = sys ? reg_find_child(sys, "Recovery") : (reg_key_t *)0;
+    v = rec ? reg_find_value_in_key(rec, "AutoRestart") : (reg_value_t *)0;
+    if (v && v->type == REG_DWORD && v->data_size == sizeof(uint32_t)) {
+        reg_memcpy(&val, v->data, sizeof(uint32_t));
+        bugcheck_set_auto_restart_secs((int32_t)val);
+    } else {
+        bugcheck_set_auto_restart_secs(BUGCHECK_DEFAULT_RESTART_SECS);
+    }
+}
+
+static void reg_free_values_locked(reg_key_t *key)
 {
     reg_value_t *v, *next;
     if (!key) return;
@@ -1645,6 +1779,22 @@ static void reg_free_values(reg_key_t *key)
     }
     key->values = (reg_value_t *)0;
     key->value_count = 0;
+}
+
+/* Free all values from a key (marks them as unused). */
+static void reg_free_values(reg_key_t *key)
+{
+    uint64_t lock_flags;
+    if (!key) return;
+
+    spin_lock_irqsave(&s_crash_ctrl_sync_lock, &lock_flags);
+    {
+        int affects = reg_key_affects_panic_policy_locked(key);
+        reg_free_values_locked(key);
+        if (affects)
+            reg_publish_panic_policy_locked();
+    }
+    spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
 }
 
 /* ---- RegDeleteKey ---- */
@@ -1671,30 +1821,41 @@ long RegDeleteKey(HKEY hKey, const char *lpSubKey)
             return lim;
     }
 
-    target = reg_walk_path(base, lpSubKey, 0);
-    if (!target)
-        return ERROR_FILE_NOT_FOUND;
-
-    /* Win32 behavior: cannot delete key with child keys */
-    if (target->child_count > 0)
-        return ERROR_ACCESS_DENIED;
-
-    /* Save the parent before reg_remove_child clears target->parent. */
+    /* Resolve, validate, clear values, unlink, tombstone, and publish policy
+     * atomically under s_crash_ctrl_sync_lock so a concurrent rename or write
+     * cannot retarget deletion or re-arm CrashOnCtrlScroll in the gap. */
     {
-        reg_key_t *dparent = target->parent;
+        reg_key_t *dparent;
+        uint64_t lock_flags;
 
-        /* Free values and unlink from parent */
-        reg_free_values(target);
-        reg_remove_child(target->parent, target);
-
-        /* Drop KCB + change-notification state before tombstoning the slot (same
-         * invariant the other delete/unload paths maintain). */
-        reg_kcb_purge_key(target);
-        reg_notify_unregister_all(target);
-
-        /* Mark key slot as freed */
+        spin_lock_irqsave(&s_crash_ctrl_sync_lock, &lock_flags);
+        if (reg_key_is_detached_locked(base)) {
+            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+            return ERROR_KEY_DELETED;
+        }
+        target = reg_walk_path(base, lpSubKey, 0);
+        if (!target || target->name[0] == '\0' || !target->parent ||
+            reg_key_is_detached_locked(target)) {
+            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+            return ERROR_FILE_NOT_FOUND;
+        }
+        if (target->child_count > 0) {
+            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+            return ERROR_ACCESS_DENIED;
+        }
+        int affects = reg_key_affects_panic_policy_locked(target);
+        dparent = target->parent;
+        reg_free_values_locked(target);
+        reg_remove_child(dparent, target);
         target->name[0] = '\0';
         target->flags = 0;
+        if (affects)
+            reg_publish_panic_policy_locked();
+        spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+
+        /* Drop KCB + change-notification state after unlink/tombstone. */
+        reg_kcb_purge_key(target);
+        reg_notify_unregister_all(target);
 
         /* Notify the parent's NAME watchers AFTER the tombstone so a callback
          * that refreshes state sees the key actually gone. */
@@ -1721,19 +1882,31 @@ long RegDeleteKeyDirect(reg_key_t *key)
         return ERROR_ACCESS_DENIED;
 
     {
-        reg_key_t *dparent = key->parent;   /* save before unlink clears it */
+        reg_key_t *dparent;
+        uint64_t lock_flags;
 
-        /* Free values and unlink from parent */
-        reg_free_values(key);
-        reg_remove_child(key->parent, key);
-
-        /* Drop KCB + change-notification state before tombstoning the slot. */
-        reg_kcb_purge_key(key);
-        reg_notify_unregister_all(key);
-
-        /* Mark key slot as freed */
+        spin_lock_irqsave(&s_crash_ctrl_sync_lock, &lock_flags);
+        if (reg_key_is_detached_locked(key)) {
+            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+            return ERROR_KEY_DELETED;
+        }
+        if (key->child_count > 0 || !key->parent) {
+            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+            return ERROR_ACCESS_DENIED;
+        }
+        int affects = reg_key_affects_panic_policy_locked(key);
+        dparent = key->parent;
+        reg_free_values_locked(key);
+        reg_remove_child(dparent, key);
         key->name[0] = '\0';
         key->flags = 0;
+        if (affects)
+            reg_publish_panic_policy_locked();
+        spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+
+        /* Drop KCB + change-notification state after unlink/tombstone. */
+        reg_kcb_purge_key(key);
+        reg_notify_unregister_all(key);
 
         /* NtDeleteKey routes here -- notify the parent's NAME watchers too,
          * after the tombstone, matching RegDeleteKey/RegDeleteTree. */
@@ -1797,43 +1970,44 @@ long RegRenameKeyDirect(reg_key_t *key, const char *new_name)
             return ERROR_INVALID_PARAMETER;
     }
 
-    /* Reject if a DIFFERENT sibling with new_name already exists.
-     * Renaming to the same name (including case-variant) is a no-op. */
+    /* Revalidate live key identity/parent, check sibling collision, unlink,
+     * rename, relink, and publish policy atomically under s_crash_ctrl_sync_lock
+     * so a concurrent delete cannot be resurrected and two CPUs cannot collide. */
     {
-        reg_key_t *existing = reg_find_child(parent, new_name);
-        if (existing && existing != key)
-            return ERROR_ALREADY_EXISTS;  /* collision with different sibling */
-        if (existing == key) {
-            /* Same key: update name in place for case-only changes, mark
-             * dirty, and return without touching hash buckets. */
-            reg_strcpy(key->name, new_name, REG_MAX_KEY_NAME + 1);
-            parent->last_write_time = reg_get_uptime_ns();
-            key->last_write_time = parent->last_write_time;
-            registry_mark_dirty(key);
-            /* A rename is a NAME change on the parent's name-set. */
-            reg_dispatch_notify(parent, REG_NOTIFY_CHANGE_NAME, NULL);
-            return ERROR_SUCCESS;
+        uint64_t lock_flags;
+        reg_key_t *existing;
+
+        spin_lock_irqsave(&s_crash_ctrl_sync_lock, &lock_flags);
+        parent = key->parent;
+        if (!parent || key->name[0] == '\0' ||
+            reg_find_child(parent, key->name) != key ||
+            reg_key_is_detached_locked(key)) {
+            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+            return ERROR_INVALID_HANDLE;
         }
+        existing = reg_find_child(parent, new_name);
+        if (existing && existing != key) {
+            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+            return ERROR_ALREADY_EXISTS;  /* collision with different sibling */
+        }
+        if (existing == key) {
+            reg_strcpy(key->name, new_name, REG_MAX_KEY_NAME + 1);
+        } else {
+            int affects = reg_key_affects_panic_policy_locked(key);
+            reg_remove_child(parent, key);
+            reg_strcpy(key->name, new_name, REG_MAX_KEY_NAME + 1);
+            reg_add_child(parent, key);
+            if (affects || reg_key_affects_panic_policy_locked(key))
+                reg_publish_panic_policy_locked();
+        }
+        spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+
+        parent->last_write_time = reg_get_uptime_ns();
+        key->last_write_time = parent->last_write_time;
+        registry_mark_dirty(key);
+        reg_dispatch_notify(parent, REG_NOTIFY_CHANGE_NAME, NULL);
+        return ERROR_SUCCESS;
     }
-
-    /* Unlink from current hash bucket (based on old name) */
-    reg_remove_child(parent, key);
-
-    /* Update name */
-    reg_strcpy(key->name, new_name, REG_MAX_KEY_NAME + 1);
-
-    /* Re-link into hash bucket (based on new name) */
-    reg_add_child(parent, key);
-
-    /* Timestamps + dirty flag */
-    parent->last_write_time = reg_get_uptime_ns();
-    key->last_write_time = parent->last_write_time;
-    registry_mark_dirty(key);
-
-    /* A rename is a NAME change on the parent's name-set. */
-    reg_dispatch_notify(parent, REG_NOTIFY_CHANGE_NAME, NULL);
-
-    return ERROR_SUCCESS;
 }
 
 /* ---- RegUnloadHive ----
@@ -1853,37 +2027,48 @@ long RegUnloadHive(reg_key_t *key)
     if (!key->parent)
         return ERROR_ACCESS_DENIED;  /* cannot unload a root */
 
-    /* Delete all children recursively */
-    for (b = 0; b < REG_CHILD_BUCKETS; b++) {
-        reg_key_t *c = key->children[b];
-        while (c) {
-            reg_key_t *next = c->hash_next;
-            reg_delete_subtree(c);
-            c = next;
-        }
-        key->children[b] = (reg_key_t *)0;
-    }
-    key->child_count = 0;
-
-    /* Free own values */
-    reg_free_values(key);
-
+    /* Detach the root of the unloaded subtree, tombstone its name, and publish
+     * panic policy atomically under s_crash_ctrl_sync_lock FIRST so no
+     * concurrent creator or value writer can observe or mutate any descendant
+     * while recursive cleanup runs. */
     {
-        reg_key_t *dparent = key->parent;   /* save before unlink clears it */
+        reg_key_t *dparent;
+        uint64_t lock_flags;
 
-        /* Unlink from parent */
-        reg_remove_child(key->parent, key);
+        spin_lock_irqsave(&s_crash_ctrl_sync_lock, &lock_flags);
+        if (reg_key_is_detached_locked(key)) {
+            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+            return ERROR_KEY_DELETED;
+        }
+        dparent = key->parent;
+        if (!dparent || key->name[0] == '\0') {
+            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+            return ERROR_ACCESS_DENIED;
+        }
+        int affects = reg_key_affects_panic_policy_locked(key);
+        reg_remove_child(dparent, key);
+        key->name[0] = '\0';
+        key->flags = 0;
+        reg_free_values_locked(key);
+        if (affects)
+            reg_publish_panic_policy_locked();
+        spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
 
-        /* Drop KCB + change-notification state before tombstoning the slot. */
+        /* Now clean up the detached subtree's children and KCB/notify state. */
+        for (b = 0; b < REG_CHILD_BUCKETS; b++) {
+            reg_key_t *c = key->children[b];
+            while (c) {
+                reg_key_t *next = c->hash_next;
+                reg_delete_subtree(c);
+                c = next;
+            }
+            key->children[b] = (reg_key_t *)0;
+        }
+        key->child_count = 0;
+
         reg_kcb_purge_key(key);
         reg_notify_unregister_all(key);
 
-        /* Mark slot freed */
-        key->name[0] = '\0';
-        key->flags = 0;
-
-        /* NtUnloadKey routes here -- notify the parent's NAME watchers after the
-         * tombstone, matching the other delete paths. */
         if (dparent)
             reg_dispatch_notify(dparent, REG_NOTIFY_CHANGE_NAME, NULL);
     }
@@ -1893,35 +2078,52 @@ long RegUnloadHive(reg_key_t *key)
 
 /* ---- RegDeleteTree ---- */
 
-/* Recursively delete all children of a key. */
-static void reg_delete_subtree(reg_key_t *key)
+/* Dedicated iterative deletion worklist bounded by REG_KEY_POOL_SIZE (512):
+ * keeps reg_delete_subtree() O(1) on the 8 KiB kernel stack without ever
+ * mutating reader-visible hash_next chains (no callbacks are invoked inside). */
+static spinlock_t s_del_walk_lock = SPINLOCK_INIT;
+static reg_key_t *s_del_walk_stack[REG_KEY_POOL_SIZE];
+
+/* Iteratively delete a detached subtree with O(1) kernel stack space using a
+ * private worklist (never mutating reader-visible hash_next chains). */
+static void reg_delete_subtree(reg_key_t *root)
 {
-    uint32_t b;
+    uint64_t wflags;
+    uint32_t sp = 0;
 
-    if (!key) return;
+    if (!root)
+        return;
 
-    /* Recurse into all children via hash buckets */
-    for (b = 0; b < REG_CHILD_BUCKETS; b++) {
-        reg_key_t *c = key->children[b];
-        while (c) {
-            reg_key_t *next = c->hash_next;
-            reg_delete_subtree(c);
-            c = next;
+    spin_lock_irqsave(&s_del_walk_lock, &wflags);
+    s_del_walk_stack[sp++] = root;
+
+    while (sp > 0) {
+        reg_key_t *cur = s_del_walk_stack[--sp];
+        uint32_t b;
+
+        for (b = 0; b < REG_CHILD_BUCKETS; b++) {
+            reg_key_t *c = cur->children[b];
+            cur->children[b] = (reg_key_t *)0;
+            while (c) {
+                reg_key_t *next = c->hash_next;
+                if (sp < REG_KEY_POOL_SIZE)
+                    s_del_walk_stack[sp++] = c;
+                c = next;
+            }
         }
-        key->children[b] = (reg_key_t *)0;
+        cur->child_count = 0;
+
+        /* Free own values and drop KCB + change-notification state before
+         * tombstoning the pool slot. */
+        reg_free_values(cur);
+        reg_kcb_purge_key(cur);
+        reg_notify_unregister_all(cur);
+
+        cur->parent = (reg_key_t *)0;
+        cur->name[0] = '\0';
+        cur->flags = 0;
     }
-    key->child_count = 0;
-
-    /* Free own values */
-    reg_free_values(key);
-
-    /* Drop KCB + change-notification state before tombstoning the slot. */
-    reg_kcb_purge_key(key);
-    reg_notify_unregister_all(key);
-
-    /* Mark as freed */
-    key->name[0] = '\0';
-    key->flags = 0;
+    spin_unlock_irqrestore(&s_del_walk_lock, wflags);
 }
 
 long RegDeleteTree(HKEY hKey, const char *lpSubKey)
@@ -1945,52 +2147,100 @@ long RegDeleteTree(HKEY hKey, const char *lpSubKey)
             return lim;
     }
 
-    /* If subKey is NULL, delete all children of hKey (but not hKey itself) */
+    /* If subKey is NULL, delete all children of hKey (but not hKey itself).
+     * Detach all children and values atomically under s_crash_ctrl_sync_lock
+     * first so concurrent writers through descendant handles see detached
+     * ancestry immediately before recursive cleanup runs. */
     if (!lpSubKey || lpSubKey[0] == '\0') {
         uint32_t b;
         int deleted_any = 0;
+        int had_values = 0;
+        reg_key_t *detached_head = (reg_key_t *)0;
+        reg_value_t *detached_vals = (reg_value_t *)0;
+        uint64_t lock_flags;
+
+        spin_lock_irqsave(&s_crash_ctrl_sync_lock, &lock_flags);
+        if (reg_key_is_detached_locked(base)) {
+            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+            return ERROR_KEY_DELETED;
+        }
+        int affects = reg_key_affects_panic_policy_locked(base);
         for (b = 0; b < REG_CHILD_BUCKETS; b++) {
             reg_key_t *c = base->children[b];
             while (c) {
                 reg_key_t *next = c->hash_next;
-                reg_delete_subtree(c);
+                if (reg_key_affects_panic_policy_locked(c))
+                    affects = 1;
+                c->parent = (reg_key_t *)0;
+                c->name[0] = '\0';
+                c->hash_next = detached_head;
+                detached_head = c;
                 deleted_any = 1;
                 c = next;
             }
             base->children[b] = (reg_key_t *)0;
         }
         base->child_count = 0;
-        {
-            int had_values = (base->value_count > 0);
-            reg_free_values(base);
-            /* A recursive clear is a NAME change on base (sub-keys removed) and
-             * a LAST_SET change if base also held values -- notify after the
-             * clear so callbacks see the emptied key. */
-            if (deleted_any)
-                reg_dispatch_notify(base, REG_NOTIFY_CHANGE_NAME, NULL);
-            if (had_values)
-                reg_dispatch_notify(base, REG_NOTIFY_CHANGE_LAST_SET, NULL);
+        if (base->values) {
+            had_values = (base->value_count > 0);
+            detached_vals = base->values;
+            base->values = (reg_value_t *)0;
+            base->value_count = 0;
         }
+        if ((deleted_any || had_values) && affects)
+            reg_publish_panic_policy_locked();
+        spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+
+        while (detached_head) {
+            reg_key_t *next = detached_head->hash_next;
+            detached_head->hash_next = (reg_key_t *)0;
+            reg_delete_subtree(detached_head);
+            detached_head = next;
+        }
+        while (detached_vals) {
+            reg_value_t *vnext = detached_vals->next;
+            detached_vals->name[0] = '\0';
+            detached_vals->next = (reg_value_t *)0;
+            detached_vals = vnext;
+        }
+        /* A recursive clear is a NAME change on base (sub-keys removed) and
+         * a LAST_SET change if base also held values -- notify after the
+         * clear so callbacks see the emptied key. */
+        if (deleted_any)
+            reg_dispatch_notify(base, REG_NOTIFY_CHANGE_NAME, NULL);
+        if (had_values)
+            reg_dispatch_notify(base, REG_NOTIFY_CHANGE_LAST_SET, NULL);
         return ERROR_SUCCESS;
     }
 
-    target = reg_walk_path(base, lpSubKey, 0);
-    if (!target)
-        return ERROR_FILE_NOT_FOUND;
-
-    /* Unlink from parent FIRST while target->name still hashes to the
-     * original bucket; reg_delete_subtree() clears name[0]='\0' as
-     * part of marking the key freed, after which reg_remove_child
-     * would compute the empty-string bucket instead of the original
-     * name's bucket and silently fail to unlink (Codex audit on the
-     * ESRT registry mirror feature: leaked the ESRT key on every
-     * populate-after-init cycle, monotonic key pool exhausts on
-     * repeated mirror refreshes). */
+    /* Detach target from parent and tombstone atomically under
+     * s_crash_ctrl_sync_lock FIRST so concurrent creators/writers cannot
+     * mutate descendants while reg_delete_subtree() runs. */
     {
-        reg_key_t *dparent = target->parent;   /* save before unlink clears it */
-        reg_remove_child(target->parent, target);
+        reg_key_t *dparent;
+        uint64_t lock_flags;
+
+        spin_lock_irqsave(&s_crash_ctrl_sync_lock, &lock_flags);
+        if (reg_key_is_detached_locked(base)) {
+            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+            return ERROR_KEY_DELETED;
+        }
+        target = reg_walk_path(base, lpSubKey, 0);
+        if (!target || target->name[0] == '\0' || !target->parent ||
+            reg_key_is_detached_locked(target)) {
+            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+            return ERROR_FILE_NOT_FOUND;
+        }
+        int affects = reg_key_affects_panic_policy_locked(target);
+        dparent = target->parent;
+        reg_remove_child(dparent, target);
+        target->name[0] = '\0';
+        target->flags = 0;
+        if (affects)
+            reg_publish_panic_policy_locked();
+        spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+
         reg_delete_subtree(target);
-        /* NAME change on the parent -- dispatch AFTER the subtree is gone. */
         if (dparent)
             reg_dispatch_notify(dparent, REG_NOTIFY_CHANGE_NAME, NULL);
     }
@@ -2053,21 +2303,39 @@ static long reg_set_value_direct(reg_key_t *key, const char *lpValueName,
     /* NULL or empty = default value (stored with empty name) */
     vname = (lpValueName && lpValueName[0] != '\0') ? lpValueName : "";
 
-    /* Find existing or allocate new */
-    v = reg_find_value_in_key(key, vname);
-    if (!v) {
-        v = reg_alloc_value(vname, dwType);
-        if (!v)
-            return ERROR_OUTOFMEMORY;
-        v->next = key->values;
-        key->values = v;
-        key->value_count++;
-    }
+    {
+        uint64_t lock_flags;
+        spin_lock_irqsave(&s_crash_ctrl_sync_lock, &lock_flags);
 
-    v->type = dwType;
-    v->data_size = cbData;
-    if (lpData && cbData > 0)
-        reg_memcpy(v->data, lpData, cbData);
+        if (reg_key_is_detached_locked(key)) {
+            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+            return ERROR_INVALID_HANDLE;
+        }
+
+        /* Find existing or allocate new */
+        v = reg_find_value_in_key(key, vname);
+        if (!v) {
+            v = reg_alloc_value(vname, dwType);
+            if (!v) {
+                spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+                return ERROR_OUTOFMEMORY;
+            }
+            v->next = key->values;
+            key->values = v;
+            key->value_count++;
+        }
+
+        v->type = dwType;
+        v->data_size = cbData;
+        if (lpData && cbData > 0)
+            reg_memcpy(v->data, lpData, cbData);
+
+        if (reg_key_affects_panic_policy_locked(key) &&
+            (reg_stricmp(vname, "CrashOnCtrlScroll") == 0 ||
+             reg_stricmp(vname, "AutoRestart") == 0))
+            reg_publish_panic_policy_locked();
+        spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+    }
 
     key->last_write_time = reg_get_uptime_ns();
     registry_mark_dirty(key);
@@ -2103,66 +2371,118 @@ long RegSetValueEx(HKEY hKey, const char *lpValueName, uint32_t Reserved,
  * reg_set_value_direct (no per-value handle/access churn) since src/dst were
  * already access-checked at the RegCopyTree entry point. */
 
-/* Count every descendant key + value under `src` (conservatively -- merges into
- * pre-existing dst keys/values are not discounted).  Used to reserve pool
- * capacity BEFORE mutating dst, so a mid-copy allocation failure cannot leave a
- * permanent half-copy in the monotonic (tombstone-only) key/value pools. */
-static void reg_count_subtree(reg_key_t *src, uint32_t *nkeys, uint32_t *nvals)
+/* Count every descendant key + value under `src` iteratively using per-call
+ * off-stack PMM storage (O(1) kernel stack, zero lock held across traversal,
+ * fully reentrant for notification callbacks). */
+static long reg_count_subtree(reg_key_t *src, uint32_t *nkeys, uint32_t *nvals)
 {
-    reg_value_t *v;
-    uint32_t b;
+    uintptr_t phys = 0;
+    uint64_t pages = 0;
+    reg_key_t **stack;
+    uint32_t sp = 0;
 
     if (!src)
-        return;
-    for (v = src->values; v; v = v->next)
-        (*nvals)++;
-    for (b = 0; b < REG_CHILD_BUCKETS; b++) {
-        reg_key_t *c = src->children[b];
-        while (c) {
-            (*nkeys)++;
-            reg_count_subtree(c, nkeys, nvals);
-            c = c->hash_next;
+        return ERROR_SUCCESS;
+
+    stack = (reg_key_t **)pmm_alloc_pages_hhdm(
+        (uint32_t)(REG_KEY_POOL_SIZE * sizeof(reg_key_t *)), &phys, &pages);
+    if (!stack)
+        return ERROR_OUTOFMEMORY;
+
+    stack[sp++] = src;
+    while (sp > 0) {
+        reg_key_t *cur = stack[--sp];
+        reg_value_t *v;
+        uint32_t b;
+
+        for (v = cur->values; v; v = v->next)
+            (*nvals)++;
+        for (b = 0; b < REG_CHILD_BUCKETS; b++) {
+            reg_key_t *c = cur->children[b];
+            while (c) {
+                (*nkeys)++;
+                if (sp < REG_KEY_POOL_SIZE)
+                    stack[sp++] = c;
+                c = c->hash_next;
+            }
         }
     }
+    pmm_free_contiguous(phys, pages);
+    return ERROR_SUCCESS;
 }
 
 static long reg_copy_subtree(reg_key_t *src, reg_key_t *dst,
                              uint32_t *nkeys, uint32_t *nvals)
 {
-    reg_value_t *v;
-    uint32_t b;
+    uintptr_t phys = 0;
+    uint64_t pages = 0;
+    reg_key_t **buf;
+    reg_key_t **src_stack;
+    reg_key_t **dst_stack;
+    uint32_t sp = 0;
+    long rc = ERROR_SUCCESS;
 
     if (!src || !dst)
         return ERROR_INVALID_PARAMETER;
 
-    for (v = src->values; v; v = v->next) {
-        long rc = reg_set_value_direct(dst, v->name, v->type, v->data, v->data_size);
-        if (rc != ERROR_SUCCESS)
-            return rc;
-        (*nvals)++;
-    }
+    /* Per-invocation off-stack worklist (2 * REG_KEY_POOL_SIZE pointers):
+     * no global lock is held across reg_set_value_direct() / LAST_SET
+     * callbacks, so reentrant nested RegCopyTree() calls never deadlock. */
+    buf = (reg_key_t **)pmm_alloc_pages_hhdm(
+        (uint32_t)(2u * REG_KEY_POOL_SIZE * sizeof(reg_key_t *)),
+        &phys, &pages);
+    if (!buf)
+        return ERROR_OUTOFMEMORY;
+    src_stack = buf;
+    dst_stack = buf + REG_KEY_POOL_SIZE;
 
-    for (b = 0; b < REG_CHILD_BUCKETS; b++) {
-        reg_key_t *c = src->children[b];
-        while (c) {
-            reg_key_t *dc = reg_create_child(dst, c->name);
-            long rc;
-            if (!dc)
-                return ERROR_OUTOFMEMORY;
-            dc->last_write_time = reg_get_uptime_ns();
-            /* Mark each created child's hive dirty: a structure-only (value-less)
-             * copy never calls reg_set_value_direct, and when dst is a bare root
-             * (HKLM/HKU) the children can span several hives that a single
-             * registry_mark_dirty(dst) would miss. */
-            registry_mark_dirty(dc);
-            (*nkeys)++;
-            rc = reg_copy_subtree(c, dc, nkeys, nvals);
+    src_stack[sp] = src;
+    dst_stack[sp] = dst;
+    sp++;
+
+    while (sp > 0) {
+        reg_key_t *cur_src = src_stack[--sp];
+        reg_key_t *cur_dst = dst_stack[sp];
+        reg_value_t *v;
+        uint32_t b;
+
+        for (v = cur_src->values; v; v = v->next) {
+            rc = reg_set_value_direct(cur_dst, v->name, v->type,
+                                      v->data, v->data_size);
             if (rc != ERROR_SUCCESS)
-                return rc;
-            c = c->hash_next;
+                goto out;
+            (*nvals)++;
+        }
+
+        for (b = 0; b < REG_CHILD_BUCKETS; b++) {
+            reg_key_t *c = cur_src->children[b];
+            while (c) {
+                reg_key_t *dc = reg_create_child(cur_dst, c->name);
+                if (!dc) {
+                    rc = ERROR_OUTOFMEMORY;
+                    goto out;
+                }
+                dc->last_write_time = reg_get_uptime_ns();
+                /* Mark each created child's hive dirty: a structure-only copy
+                 * never calls reg_set_value_direct, and when dst is a bare root
+                 * the children can span several hives. */
+                registry_mark_dirty(dc);
+                (*nkeys)++;
+                if (sp >= REG_KEY_POOL_SIZE) {
+                    rc = ERROR_OUTOFMEMORY;
+                    goto out;
+                }
+                src_stack[sp] = c;
+                dst_stack[sp] = dc;
+                sp++;
+                c = c->hash_next;
+            }
         }
     }
-    return ERROR_SUCCESS;
+
+out:
+    pmm_free_contiguous(phys, pages);
+    return rc;
 }
 
 long RegCopyTree(HKEY hKeySrc, const char *lpSubKey, HKEY hKeyDest)
@@ -2229,7 +2549,9 @@ long RegCopyTree(HKEY hKeySrc, const char *lpSubKey, HKEY hKeyDest)
      * under-reserve. */
     {
         uint32_t need_keys = 0, need_vals = 0;
-        reg_count_subtree(src_root, &need_keys, &need_vals);
+        long crc = reg_count_subtree(src_root, &need_keys, &need_vals);
+        if (crc != ERROR_SUCCESS)
+            return crc;
         if (need_keys > (REG_KEY_POOL_SIZE - reg_key_pool_next) ||
             need_vals > (REG_VALUE_POOL_SIZE - reg_value_pool_next))
             return ERROR_OUTOFMEMORY;
@@ -2522,26 +2844,44 @@ long RegDeleteValue(HKEY hKey, const char *lpValueName)
 
     vname = (lpValueName && lpValueName[0] != '\0') ? lpValueName : "";
 
-    pp = &key->values;
-    while (*pp) {
-        int match;
-        if (vname[0] == '\0')
-            match = ((*pp)->name[0] == '\0');
-        else
-            match = (reg_stricmp((*pp)->name, vname) == 0);
+    {
+        uint64_t lock_flags;
+        int found = 0;
+        spin_lock_irqsave(&s_crash_ctrl_sync_lock, &lock_flags);
+        if (reg_key_is_detached_locked(key)) {
+            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+            return ERROR_KEY_DELETED;
+        }
+        pp = &key->values;
+        while (*pp) {
+            int match;
+            if (vname[0] == '\0')
+                match = ((*pp)->name[0] == '\0');
+            else
+                match = (reg_stricmp((*pp)->name, vname) == 0);
 
-        if (match) {
-            reg_value_t *doomed = *pp;
-            *pp = doomed->next;
-            doomed->name[0] = '\0';
-            doomed->next = (reg_value_t *)0;
-            key->value_count--;
+            if (match) {
+                reg_value_t *doomed = *pp;
+                *pp = doomed->next;
+                doomed->name[0] = '\0';
+                doomed->next = (reg_value_t *)0;
+                key->value_count--;
+                if (reg_key_affects_panic_policy_locked(key) &&
+                    (reg_stricmp(vname, "CrashOnCtrlScroll") == 0 ||
+                     reg_stricmp(vname, "AutoRestart") == 0))
+                    reg_publish_panic_policy_locked();
+                found = 1;
+                break;
+            }
+            pp = &(*pp)->next;
+        }
+        spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+        if (found) {
             key->last_write_time = reg_get_uptime_ns();
             registry_mark_dirty(key);
             reg_dispatch_notify(key, REG_NOTIFY_CHANGE_LAST_SET, lpValueName);
             return ERROR_SUCCESS;
         }
-        pp = &(*pp)->next;
     }
     return ERROR_FILE_NOT_FOUND;
 }
@@ -3593,13 +3933,23 @@ typedef struct {
 
 static void *hive_apply_key(void *ctx, void *parent, const char *name)
 {
+    reg_key_t *p = (reg_key_t *)parent;
     reg_key_t *key;
+    uint64_t lock_flags;
 
     (void)ctx;
-    if (!parent) return (void *)0;
-    key = reg_find_child((reg_key_t *)parent, name);
+    if (!p) return (void *)0;
+
+    spin_lock_irqsave(&s_crash_ctrl_sync_lock, &lock_flags);
+    if (reg_key_is_detached_locked(p)) {
+        spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+        return (void *)0;
+    }
+    key = reg_find_child(p, name);
+    spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+
     if (!key)
-        key = reg_create_child((reg_key_t *)parent, name);
+        key = reg_create_child(p, name);
     return key;
 }
 
@@ -3613,20 +3963,36 @@ static int hive_apply_value(void *ctx, void *keyp, const char *vname,
     uint32_t i;
 
     if (!key || size > sizeof(((reg_value_t *)0)->data)) return -1;
-    v = reg_find_value_in_key(key, vname);
-    if (!v) {
-        v = reg_alloc_value(vname, vtype);
-        if (!v) return -1;
-        new_value = 1;
-    }
-    for (i = 0; i < size; i++)
-        v->data[i] = data[i];
-    v->type = vtype;
-    v->data_size = size;
-    if (new_value) {
-        v->next = key->values;
-        key->values = v;
-        key->value_count++;
+    {
+        uint64_t lock_flags;
+        spin_lock_irqsave(&s_crash_ctrl_sync_lock, &lock_flags);
+        if (reg_key_is_detached_locked(key)) {
+            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+            return -1;
+        }
+        v = reg_find_value_in_key(key, vname);
+        if (!v) {
+            v = reg_alloc_value(vname, vtype);
+            if (!v) {
+                spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+                return -1;
+            }
+            new_value = 1;
+        }
+        for (i = 0; i < size; i++)
+            v->data[i] = data[i];
+        v->type = vtype;
+        v->data_size = size;
+        if (new_value) {
+            v->next = key->values;
+            key->values = v;
+            key->value_count++;
+        }
+        if (reg_key_affects_panic_policy_locked(key) &&
+            (reg_stricmp(vname, "CrashOnCtrlScroll") == 0 ||
+             reg_stricmp(vname, "AutoRestart") == 0))
+            reg_publish_panic_policy_locked();
+        spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
     }
     key->last_write_time = reg_get_uptime_ns();
     registry_mark_dirty(key);

@@ -19,6 +19,8 @@
 #include "kernel/boot_timing.h"
 #include "kernel/panic.h"
 #include "kernel/bugcheck.h"
+#include "kernel/time/mono_clock.h"
+#include "kernel/sched/spinlock.h"
 #include "kernel/idt.h"
 #include "kernel/cpuid.h"
 #include "kernel/drivers/framebuffer.h"
@@ -58,7 +60,7 @@
 #define PANIC_ACCENT      0x004488FF
 
 /* Default auto-restart seconds (0 = disabled) */
-#define DEFAULT_RESTART_SECS  30
+#define DEFAULT_RESTART_SECS  BUGCHECK_DEFAULT_RESTART_SECS
 
 /* Maximum stack trace depth: PANIC_MAX_STACK_DEPTH lives in panic.h, because it
  * is part of panic_capture_frames' contract (the walk is clamped to it however
@@ -408,9 +410,10 @@ static uint64_t nmi_crash_handler(struct interrupt_frame *frame)
      * frame this handler previously discarded, so an NMI crash now reports the
      * faulting RIP and registers instead of nothing.
      *
-     * The voluntary Ctrl+ScrollLock path (bugcheck_keyboard_check) is NOT
-     * affected: it runs in thread context and keeps KeBugCheckEx, so deliberate
-     * operator crashes retain cross-boot registry persistence. */
+     * The voluntary Ctrl+ScrollLock path (bugcheck_keyboard_check) also runs
+     * from keyboard IRQ context, so it likewise uses ke_bugcheck_emit(...,
+     * persist_registry=0) to avoid racing or re-entering registry locks/handles
+     * while retaining serial, BSOD, and dump crash evidence. */
     KeBugCheckExFrame(frame, BUGCHECK_MANUALLY_INITIATED_CRASH,
                       0, 0, 0, 0);
     /* KeBugCheckExFrame never returns */
@@ -419,37 +422,117 @@ static uint64_t nmi_crash_handler(struct interrupt_frame *frame)
 
 /* --- Keyboard-triggered crash: Ctrl+ScrollLock x2 (S1) ------------------ */
 
-static volatile uint32_t s_ctrl_scroll_count;
-static volatile uint64_t s_ctrl_scroll_last_tick;
+#define BUGCHECK_CTRL_SCROLL_WINDOW_NS  2000000000ULL   /* 2.0 seconds */
+
+static spinlock_t s_ctrl_scroll_lock = SPINLOCK_INIT;
+static uint32_t   s_ctrl_scroll_count = 0;
+static uint64_t   s_ctrl_scroll_last_ns = 0;
+static uint32_t   s_crash_on_ctrl_scroll = 0;
+static int32_t    s_auto_restart_secs = BUGCHECK_DEFAULT_RESTART_SECS;
+
+#ifdef KERNEL_TESTS
+static uint64_t (*s_test_clock_ns)(void) = (uint64_t (*)(void))0;
+static void     (*s_test_manual_crash_hook)(void) = (void (*)(void))0;
+
+void bugcheck_test_set_clock_ns(uint64_t (*clock_fn)(void))
+{
+    uint64_t flags;
+    spin_lock_irqsave(&s_ctrl_scroll_lock, &flags);
+    s_test_clock_ns = clock_fn;
+    spin_unlock_irqrestore(&s_ctrl_scroll_lock, flags);
+}
+
+void bugcheck_test_set_manual_crash_hook(void (*hook)(void))
+{
+    uint64_t flags;
+    spin_lock_irqsave(&s_ctrl_scroll_lock, &flags);
+    s_test_manual_crash_hook = hook;
+    spin_unlock_irqrestore(&s_ctrl_scroll_lock, flags);
+}
+
+void bugcheck_test_reset_ctrl_scroll(void)
+{
+    uint64_t flags;
+    spin_lock_irqsave(&s_ctrl_scroll_lock, &flags);
+    s_ctrl_scroll_count = 0;
+    s_ctrl_scroll_last_ns = 0;
+    spin_unlock_irqrestore(&s_ctrl_scroll_lock, flags);
+}
+
+uint32_t bugcheck_test_get_crash_on_ctrl_scroll(void)
+{
+    return __atomic_load_n(&s_crash_on_ctrl_scroll, __ATOMIC_ACQUIRE);
+}
+
+int32_t bugcheck_test_get_auto_restart_secs(void)
+{
+    return __atomic_load_n(&s_auto_restart_secs, __ATOMIC_ACQUIRE);
+}
+#endif
+
+void bugcheck_set_crash_on_ctrl_scroll(uint32_t enabled)
+{
+    __atomic_store_n(&s_crash_on_ctrl_scroll, enabled ? 1u : 0u,
+                     __ATOMIC_RELEASE);
+}
+
+void bugcheck_set_auto_restart_secs(int32_t secs)
+{
+    __atomic_store_n(&s_auto_restart_secs, secs, __ATOMIC_RELEASE);
+}
 
 void bugcheck_keyboard_check(uint8_t scancode, int ctrl_held)
 {
+    uint64_t flags, now;
+    int trigger = 0;
+#ifdef KERNEL_TESTS
+    void (*crash_hook)(void) = (void (*)(void))0;
+    uint64_t (*clock_fn)(void);
+#endif
+
     /* ScrollLock make code = 0x46. Must be pressed while Ctrl is held. */
     if (scancode != 0x46 || !ctrl_held)
         return;
 
-    extern uint64_t system_get_ticks(void);
-    uint64_t now = system_get_ticks();
+    spin_lock_irqsave(&s_ctrl_scroll_lock, &flags);
+#ifdef KERNEL_TESTS
+    clock_fn = s_test_clock_ns;
+    now = clock_fn ? clock_fn() : mono_ns();
+#else
+    now = mono_ns();
+#endif
 
-    /* Reset if > 2 seconds since last Ctrl+ScrollLock */
-    if (now - s_ctrl_scroll_last_tick > 200)
+    /* Reset if this is the first press or > 2 seconds since last press */
+    if (s_ctrl_scroll_count == 0 || now < s_ctrl_scroll_last_ns ||
+        (now - s_ctrl_scroll_last_ns) > BUGCHECK_CTRL_SCROLL_WINDOW_NS)
         s_ctrl_scroll_count = 0;
 
-    s_ctrl_scroll_last_tick = now;
+    s_ctrl_scroll_last_ns = now;
     s_ctrl_scroll_count++;
 
     if (s_ctrl_scroll_count >= 2) {
-        /* Check registry: CrashOnCtrlScroll must be enabled */
-        uint32_t enabled = 0, vtype = 0, vsize = sizeof(enabled);
-        long rc = RegReadKeyValue((HKEY)(uintptr_t)0x80000002,
-                                  "SYSTEM\\CrashControl",
-                                  "CrashOnCtrlScroll", &vtype,
-                                  (uint8_t *)&enabled, &vsize);
-        if (rc == 0 && vtype == 4 && vsize == sizeof(enabled) && enabled) {  /* REG_DWORD */
-            KeBugCheckEx(BUGCHECK_MANUALLY_INITIATED_CRASH,
-                         0, 0, 0, 0);
-        }
         s_ctrl_scroll_count = 0;
+        if (__atomic_load_n(&s_crash_on_ctrl_scroll, __ATOMIC_ACQUIRE) != 0) {
+            trigger = 1;
+#ifdef KERNEL_TESTS
+            crash_hook = s_test_manual_crash_hook;
+#endif
+        }
+    }
+    spin_unlock_irqrestore(&s_ctrl_scroll_lock, flags);
+
+    if (trigger) {
+#ifdef KERNEL_TESTS
+        if (crash_hook) {
+            crash_hook();
+            return;
+        }
+#endif
+        /* Runs in keyboard IRQ context: skip registry persistence so we never
+         * race or re-enter registry handle/key state before capturing evidence. */
+        ke_bugcheck_emit((struct interrupt_frame *)0,
+                         BUGCHECK_MANUALLY_INITIATED_CRASH,
+                         0, 0, 0, 0, 0 /*persist_registry*/);
     }
 }
 
@@ -3672,36 +3755,11 @@ static void panic_screen_impl(struct interrupt_frame *frame, uint64_t error_code
            (uint64_t)(uintptr_t)version_git_hash());
 
     /* === Restart policy === */
-    /* Read BEFORE the dump is written, so a dump write that can never finish
-     * (panic_abandon_storage) still ends the way the operator configured. */
-    {
-        HKEY hRecovery = (HKEY)0;
-        long rc = RegOpenKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\Recovery",
-                               0, KEY_READ, &hRecovery);
-        if (rc == ERROR_SUCCESS) {
-            if (RegGetDword(hRecovery, "AutoRestart", &reg_restart)
-                == ERROR_SUCCESS) {
-                restart_secs = (int32_t)reg_restart;
-            } else {
-                restart_secs = DEFAULT_RESTART_SECS;
-                RegSetDword(hRecovery, "AutoRestart",
-                            (uint32_t)DEFAULT_RESTART_SECS);
-            }
-            RegCloseKey(hRecovery);
-        } else {
-            /* Create the key with defaults */
-            uint32_t disp;
-            rc = RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\Recovery",
-                                0, (const char *)0, 0, KEY_ALL_ACCESS,
-                                (void *)0, &hRecovery, &disp);
-            if (rc == ERROR_SUCCESS) {
-                RegSetDword(hRecovery, "AutoRestart",
-                            (uint32_t)DEFAULT_RESTART_SECS);
-                restart_secs = DEFAULT_RESTART_SECS;
-                RegCloseKey(hRecovery);
-            }
-        }
-    }
+    /* Read locklessly from the panic-safe atomic cache published by registry.c
+     * (never call RegOpenKeyEx/RegCreateKeyEx/RegSetDword inside panic/IRQ
+     * context: handles may be exhausted or a registry mutation interrupted). */
+    (void)reg_restart;
+    restart_secs = __atomic_load_n(&s_auto_restart_secs, __ATOMIC_ACQUIRE);
 
     /* Runtime tunable override (panic.timeout). Read locklessly -- a plain
      * aligned 32-bit load is panic-path safe (no spinlock acquire). When the

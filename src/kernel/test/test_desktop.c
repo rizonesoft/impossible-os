@@ -11,6 +11,8 @@
 #include "kernel/test/test.h"
 #include "kernel/drivers/framebuffer.h"
 #include "kernel/drivers/keyboard.h"
+#include "kernel/input.h"
+#include "kernel/bugcheck.h"
 #include "kernel/drivers/mouse.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/types.h"
@@ -1717,6 +1719,506 @@ static void test_ctrl_init_idempotent_when_ready(void)
     ctrl_destroy_all(0);
 }
 
+/* ---- Input modifier key tracking tests -------------------------------- */
+
+static uint32_t s_test_bugcheck_calls = 0;
+static uint8_t  s_test_bugcheck_last_sc = 0;
+static int      s_test_bugcheck_last_ctrl = 0;
+
+static void test_bugcheck_spy(uint8_t scancode, int ctrl_held)
+{
+    s_test_bugcheck_calls++;
+    s_test_bugcheck_last_sc = scancode;
+    s_test_bugcheck_last_ctrl = ctrl_held;
+}
+
+static void test_input_modifier_all_eight_keys(void)
+{
+    keyboard_reset_state();
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)0,
+                   "modifiers start at 0 after reset");
+
+    /* Left Shift (0x2A / 0xAA) + checkpoint: Shift+'a' -> 'A', release -> 'a' */
+    keyboard_inject_scancode(0x2A);
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)MOD_LSHIFT,
+                   "LShift make sets MOD_LSHIFT");
+    /* Key repeat: repeated make must not alter state or emit characters */
+    keyboard_inject_scancode(0x2A);
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)MOD_LSHIFT,
+                   "LShift repeat keeps MOD_LSHIFT");
+    TEST_ASSERT_EQ((uint64_t)(unsigned char)keyboard_trygetchar(), (uint64_t)0,
+                   "LShift repeat emits no character");
+    keyboard_inject_scancode(0x1E);  /* 'a' while LShift held */
+    TEST_ASSERT_EQ((uint64_t)(unsigned char)keyboard_trygetchar(), (uint64_t)'A',
+                   "LShift + 'a' produces 'A'");
+    keyboard_inject_scancode(0xAA);
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)0,
+                   "LShift break clears MOD_LSHIFT");
+    keyboard_inject_scancode(0x1E);  /* 'a' after release */
+    TEST_ASSERT_EQ((uint64_t)(unsigned char)keyboard_trygetchar(), (uint64_t)'a',
+                   "'a' after LShift release produces 'a'");
+
+    /* Terminal checkpoint: with terminal open, keyboard.c routes through
+     * terminal_key_input(); verify Shift+'a' -> 'A' and release -> 'a'. */
+    terminal_test_force_open();
+    while (terminal_trygetchar() != 0) { /* drain */ }
+    keyboard_inject_scancode(0x2A);  /* LShift make */
+    keyboard_inject_scancode(0x1E);  /* 'a' */
+    TEST_ASSERT_EQ((uint64_t)(unsigned char)terminal_trygetchar(), (uint64_t)'A',
+                   "terminal receives 'A' while LShift held");
+    keyboard_inject_scancode(0xAA);  /* LShift break */
+    keyboard_inject_scancode(0x1E);  /* 'a' */
+    TEST_ASSERT_EQ((uint64_t)(unsigned char)terminal_trygetchar(), (uint64_t)'a',
+                   "terminal receives 'a' after LShift release");
+    terminal_close();
+
+    /* Right Shift (0x36 / 0xB6) */
+    keyboard_inject_scancode(0x36);
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)MOD_RSHIFT,
+                   "RShift make sets MOD_RSHIFT");
+    keyboard_inject_scancode(0xB6);
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)0,
+                   "RShift break clears MOD_RSHIFT");
+
+    /* Simultaneous LShift + RShift: releasing one must keep Shift active */
+    keyboard_inject_scancode(0x2A);
+    keyboard_inject_scancode(0x36);
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(),
+                   (uint64_t)(MOD_LSHIFT | MOD_RSHIFT),
+                   "both shifts held sets MOD_LSHIFT | MOD_RSHIFT");
+    keyboard_inject_scancode(0xAA);
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)MOD_RSHIFT,
+                   "releasing LShift keeps MOD_RSHIFT");
+    keyboard_inject_scancode(0x1E);
+    TEST_ASSERT_EQ((uint64_t)(unsigned char)keyboard_trygetchar(), (uint64_t)'A',
+                   "RShift alone still shifts 'a' to 'A'");
+    keyboard_inject_scancode(0xB6);
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)0,
+                   "releasing RShift clears remaining shift bit");
+
+    /* Left Ctrl (0x1D / 0x9D) and Right Ctrl (0xE0 0x1D / 0xE0 0x9D) */
+    keyboard_inject_scancode(0x1D);
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)MOD_LCTRL,
+                   "LCtrl make sets MOD_LCTRL");
+    keyboard_inject_scancode(0xE0);
+    keyboard_inject_scancode(0x1D);
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(),
+                   (uint64_t)(MOD_LCTRL | MOD_RCTRL),
+                   "RCtrl make adds MOD_RCTRL");
+    /* RCtrl typematic repeat */
+    keyboard_inject_scancode(0xE0);
+    keyboard_inject_scancode(0x1D);
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(),
+                   (uint64_t)(MOD_LCTRL | MOD_RCTRL),
+                   "RCtrl repeat preserves MOD_LCTRL | MOD_RCTRL");
+    keyboard_inject_scancode(0x9D);
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)MOD_RCTRL,
+                   "LCtrl break leaves MOD_RCTRL");
+    keyboard_inject_scancode(0xE0);
+    keyboard_inject_scancode(0x9D);
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)0,
+                   "RCtrl break clears MOD_RCTRL");
+
+    /* Left Alt (0x38 / 0xB8) and Right Alt (0xE0 0x38 / 0xE0 0xB8) */
+    keyboard_inject_scancode(0x38);
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)MOD_LALT,
+                   "LAlt make sets MOD_LALT");
+    keyboard_inject_scancode(0xE0);
+    keyboard_inject_scancode(0x38);
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(),
+                   (uint64_t)(MOD_LALT | MOD_RALT),
+                   "RAlt make adds MOD_RALT");
+    keyboard_inject_scancode(0xB8);
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)MOD_RALT,
+                   "LAlt break leaves MOD_RALT");
+    keyboard_inject_scancode(0xE0);
+    keyboard_inject_scancode(0xB8);
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)0,
+                   "RAlt break clears MOD_RALT");
+
+    /* Left Win (0xE0 0x5B / 0xE0 0xDB) and Right Win (0xE0 0x5C / 0xE0 0xDC) */
+    keyboard_inject_scancode(0xE0);
+    keyboard_inject_scancode(0x5B);
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)MOD_LWIN,
+                   "LWin make sets MOD_LWIN");
+    keyboard_inject_scancode(0xE0);
+    keyboard_inject_scancode(0x5B);
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)MOD_LWIN,
+                   "LWin repeat keeps MOD_LWIN");
+    keyboard_inject_scancode(0xE0);
+    keyboard_inject_scancode(0x5C);
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(),
+                   (uint64_t)(MOD_LWIN | MOD_RWIN),
+                   "RWin make adds MOD_RWIN");
+    keyboard_inject_scancode(0xE0);
+    keyboard_inject_scancode(0xDB);
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)MOD_RWIN,
+                   "LWin break leaves MOD_RWIN");
+    keyboard_inject_scancode(0xE0);
+    keyboard_inject_scancode(0xDC);
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)0,
+                   "RWin break clears MOD_RWIN");
+
+    /* Fake extended shifts (E0 2A / E0 AA, E0 36 / E0 B6) must be ignored */
+    keyboard_inject_scancode(0xE0);
+    keyboard_inject_scancode(0x2A);
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)0,
+                   "fake shift E0 2A does not set MOD_LSHIFT");
+    keyboard_inject_scancode(0x2A);  /* real LShift held */
+    keyboard_inject_scancode(0xE0);
+    keyboard_inject_scancode(0xAA);  /* fake LShift break */
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)MOD_LSHIFT,
+                   "fake shift E0 AA does not clear real MOD_LSHIFT");
+    keyboard_inject_scancode(0xAA);
+
+    /* CapsLock typematic repeat: two makes without break toggle only once */
+    keyboard_inject_scancode(0x3A);
+    keyboard_inject_scancode(0x3A);
+    keyboard_inject_scancode(0x1E);
+    TEST_ASSERT_EQ((uint64_t)(unsigned char)keyboard_trygetchar(), (uint64_t)'A',
+                   "CapsLock repeat does not double-toggle");
+    keyboard_inject_scancode(0xBA);  /* release CapsLock */
+    keyboard_inject_scancode(0x3A);  /* second press toggles off */
+    keyboard_inject_scancode(0xBA);
+    keyboard_inject_scancode(0x1E);
+    TEST_ASSERT_EQ((uint64_t)(unsigned char)keyboard_trygetchar(), (uint64_t)'a',
+                   "CapsLock second press toggles off");
+
+    /* keyboard_reset_state() clears latched modifiers and pending prefixes */
+    keyboard_inject_scancode(0x2A);
+    keyboard_inject_scancode(0xE0);
+    keyboard_inject_scancode(0x5B);
+    keyboard_inject_scancode(0xE0);  /* orphan prefix */
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(),
+                   (uint64_t)(MOD_LSHIFT | MOD_LWIN),
+                   "latched LShift+LWin before reset");
+    keyboard_reset_state();
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)0,
+                   "keyboard_reset_state clears all modifiers");
+    keyboard_inject_scancode(0x1E);
+    TEST_ASSERT_EQ((uint64_t)(unsigned char)keyboard_trygetchar(), (uint64_t)'a',
+                   "orphan E0 prefix cleared by keyboard_reset_state");
+}
+
+static void test_input_ctrl_break_pause_and_scrolllock(void)
+{
+    keyboard_reset_state();
+    s_test_bugcheck_calls = 0;
+    s_test_bugcheck_last_sc = 0;
+    s_test_bugcheck_last_ctrl = 0;
+    keyboard_test_set_bugcheck_hook(test_bugcheck_spy);
+
+    /* Negative: ScrollLock without Ctrl must not trigger bugcheck hook.
+     * Also verify that pressing Ctrl while ScrollLock is already held does
+     * not qualify a repeated make as a fresh press. */
+    keyboard_test_inject_irq_scancode(0x46);
+    TEST_ASSERT_EQ((uint64_t)s_test_bugcheck_calls, (uint64_t)0,
+                   "unmodified ScrollLock does not invoke bugcheck hook");
+    keyboard_test_inject_irq_scancode(0x1D);  /* press LCtrl while ScrollLock held */
+    keyboard_test_inject_irq_scancode(0x46);  /* repeat make while already held */
+    TEST_ASSERT_EQ((uint64_t)s_test_bugcheck_calls, (uint64_t)0,
+                   "pressing Ctrl during already-held ScrollLock repeat does not fire");
+    keyboard_test_inject_irq_scancode(0xC6);  /* release ScrollLock */
+    keyboard_test_inject_irq_scancode(0x9D);  /* release LCtrl */
+
+    /* Positive: LCtrl + unprefixed ScrollLock invokes bugcheck hook once;
+     * repeated makes without 0xC6 break must NOT satisfy a second press. */
+    keyboard_test_inject_irq_scancode(0x1D);
+    keyboard_test_inject_irq_scancode(0x46);
+    TEST_ASSERT_EQ((uint64_t)s_test_bugcheck_calls, (uint64_t)1,
+                   "LCtrl + ScrollLock invokes bugcheck hook");
+    TEST_ASSERT_EQ((uint64_t)s_test_bugcheck_last_sc, (uint64_t)0x46,
+                   "LCtrl + ScrollLock passes scancode 0x46");
+    TEST_ASSERT_EQ((uint64_t)s_test_bugcheck_last_ctrl, (uint64_t)1,
+                   "LCtrl + ScrollLock passes ctrl=1");
+    keyboard_test_inject_irq_scancode(0x46);
+    TEST_ASSERT_EQ((uint64_t)s_test_bugcheck_calls, (uint64_t)1,
+                   "held ScrollLock repeat does not fire bugcheck hook twice");
+    keyboard_test_inject_irq_scancode(0xC6);  /* release ScrollLock */
+    keyboard_test_inject_irq_scancode(0x46);  /* distinct second press */
+    TEST_ASSERT_EQ((uint64_t)s_test_bugcheck_calls, (uint64_t)2,
+                   "second distinct ScrollLock press after release fires hook");
+    keyboard_test_inject_irq_scancode(0xC6);
+
+    /* Negative: LCtrl + Break (E0 46 E0 C6) must NOT invoke bugcheck hook */
+    keyboard_test_inject_irq_scancode(0xE0);
+    keyboard_test_inject_irq_scancode(0x46);
+    keyboard_test_inject_irq_scancode(0xE0);
+    keyboard_test_inject_irq_scancode(0xC6);
+    TEST_ASSERT_EQ((uint64_t)s_test_bugcheck_calls, (uint64_t)2,
+                   "LCtrl + Break (E0 46) does not invoke bugcheck hook");
+    keyboard_test_inject_irq_scancode(0x9D);  /* release LCtrl */
+
+    /* Positive: RCtrl + unprefixed ScrollLock invokes bugcheck hook (and
+     * repeat without release does not). */
+    keyboard_test_inject_irq_scancode(0xE0);
+    keyboard_test_inject_irq_scancode(0x1D);
+    keyboard_test_inject_irq_scancode(0x46);
+    TEST_ASSERT_EQ((uint64_t)s_test_bugcheck_calls, (uint64_t)3,
+                   "RCtrl + ScrollLock invokes bugcheck hook");
+    keyboard_test_inject_irq_scancode(0x46);
+    TEST_ASSERT_EQ((uint64_t)s_test_bugcheck_calls, (uint64_t)3,
+                   "RCtrl + held ScrollLock repeat does not fire hook twice");
+    keyboard_test_inject_irq_scancode(0xC6);
+
+    /* Negative: RCtrl + Break (E0 46 E0 C6) must NOT invoke bugcheck hook */
+    keyboard_test_inject_irq_scancode(0xE0);
+    keyboard_test_inject_irq_scancode(0x46);
+    keyboard_test_inject_irq_scancode(0xE0);
+    keyboard_test_inject_irq_scancode(0xC6);
+    TEST_ASSERT_EQ((uint64_t)s_test_bugcheck_calls, (uint64_t)3,
+                   "RCtrl + Break (E0 46) does not invoke bugcheck hook");
+
+    /* Negative: truncated Pause (E1 1D) followed by Ctrl+Break (E0 46) with
+     * RCtrl held must resynchronize on E0, NOT treat 46 as ScrollLock, and NOT
+     * manufacture a phantom MOD_LCTRL. */
+    keyboard_test_inject_irq_scancode(0xE1);
+    keyboard_test_inject_irq_scancode(0x1D);
+    keyboard_test_inject_irq_scancode(0xE0);
+    keyboard_test_inject_irq_scancode(0x46);
+    keyboard_test_inject_irq_scancode(0xE0);
+    keyboard_test_inject_irq_scancode(0xC6);
+    TEST_ASSERT_EQ((uint64_t)s_test_bugcheck_calls, (uint64_t)3,
+                   "truncated Pause E1 1D + E0 46 does not trigger ScrollLock");
+    keyboard_test_inject_irq_scancode(0xE0);
+    keyboard_test_inject_irq_scancode(0x9D);  /* release RCtrl */
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)0,
+                   "E1 1D + E0 46 does not manufacture MOD_LCTRL");
+
+    /* Negative: truncated Pause + Break + two ordinary ScrollLock presses with
+     * NO physical Ctrl held must leave modifiers 0 and fire zero crash hooks. */
+    keyboard_test_inject_irq_scancode(0xE1);
+    keyboard_test_inject_irq_scancode(0x1D);
+    keyboard_test_inject_irq_scancode(0xE0);
+    keyboard_test_inject_irq_scancode(0x46);
+    keyboard_test_inject_irq_scancode(0xE0);
+    keyboard_test_inject_irq_scancode(0xC6);
+    keyboard_test_inject_irq_scancode(0x46);
+    keyboard_test_inject_irq_scancode(0xC6);
+    keyboard_test_inject_irq_scancode(0x46);
+    keyboard_test_inject_irq_scancode(0xC6);
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)0,
+                   "truncated Pause + ScrollLock x2 leaves modifiers 0");
+    TEST_ASSERT_EQ((uint64_t)s_test_bugcheck_calls, (uint64_t)3,
+                   "truncated Pause + ScrollLock x2 does not fire crash hook");
+
+    /* Truncated Pause (E1 1D) followed by LCtrl release (0x9D) must release LCtrl */
+    keyboard_test_inject_irq_scancode(0x1D);
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)MOD_LCTRL,
+                   "LCtrl held before truncated Pause");
+    keyboard_test_inject_irq_scancode(0xE1);
+    keyboard_test_inject_irq_scancode(0x1D);
+    keyboard_test_inject_irq_scancode(0x9D);
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)0,
+                   "truncated Pause E1 1D + 0x9D still releases LCtrl");
+
+    /* Truncated bare E1 followed by LShift release (0xAA) must release LShift */
+    keyboard_test_inject_irq_scancode(0x2A);
+    keyboard_test_inject_irq_scancode(0xE1);
+    keyboard_test_inject_irq_scancode(0xAA);
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)0,
+                   "truncated E1 + 0xAA still releases LShift");
+
+    /* Stray E1 before real LCtrl release (1D E1 9D 1E): must recover LCtrl
+     * break on mismatch and emit plain 'a', not Ctrl-A with latched Ctrl. */
+    keyboard_test_inject_irq_scancode(0x1D);  /* LCtrl held */
+    keyboard_test_inject_irq_scancode(0xE1);  /* stray E1 */
+    keyboard_test_inject_irq_scancode(0x9D);  /* real LCtrl release */
+    keyboard_test_inject_irq_scancode(0x1E);  /* 'a' (not 0xC5) */
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)0,
+                   "1D E1 9D 1E recovers LCtrl release (modifiers == 0)");
+    TEST_ASSERT_EQ((uint64_t)(unsigned char)keyboard_trygetchar(), (uint64_t)'a',
+                   "1D E1 9D 1E emits plain 'a' instead of Ctrl-A");
+
+    /* Truncated Pause E1 1D + 'a' (0x1E): must NOT manufacture MOD_LCTRL */
+    keyboard_test_inject_irq_scancode(0xE1);
+    keyboard_test_inject_irq_scancode(0x1D);
+    keyboard_test_inject_irq_scancode(0x1E);
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)0,
+                   "E1 1D 1E does not manufacture MOD_LCTRL");
+    TEST_ASSERT_EQ((uint64_t)(unsigned char)keyboard_trygetchar(), (uint64_t)'a',
+                   "E1 1D 1E emits plain 'a'");
+
+    /* Negative: full Pause (E1 1D 45 E1 9D C5) must NOT mutate MOD_LCTRL or fire hook */
+    keyboard_test_inject_irq_scancode(0xE1);
+    keyboard_test_inject_irq_scancode(0x1D);
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)0,
+                   "Pause E1 1D byte does not set MOD_LCTRL");
+    keyboard_test_inject_irq_scancode(0x45);
+    keyboard_test_inject_irq_scancode(0xE1);
+    keyboard_test_inject_irq_scancode(0x9D);
+    keyboard_test_inject_irq_scancode(0xC5);
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)0,
+                   "Pause full sequence leaves modifiers at 0");
+    TEST_ASSERT_EQ((uint64_t)s_test_bugcheck_calls, (uint64_t)3,
+                   "Pause sequence does not invoke bugcheck hook");
+    TEST_ASSERT_EQ((uint64_t)(unsigned char)keyboard_trygetchar(), (uint64_t)0,
+                   "Pause sequence emits no character");
+
+    /* Reset during pending E1 sequence clears the decoder cleanly */
+    keyboard_test_inject_irq_scancode(0xE1);
+    keyboard_reset_state();
+    keyboard_test_inject_irq_scancode(0x1D);
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)MOD_LCTRL,
+                   "reset during E1_AFTER_E1 lets next 0x1D set MOD_LCTRL");
+    keyboard_reset_state();
+
+    /* Normal key after Pause works cleanly */
+    keyboard_test_inject_irq_scancode(0x1E);
+    TEST_ASSERT_EQ((uint64_t)(unsigned char)keyboard_trygetchar(), (uint64_t)'a',
+                   "normal key after Pause decodes cleanly");
+
+    keyboard_test_set_bugcheck_hook((keyboard_bugcheck_hook_t)0);
+    keyboard_reset_state();
+}
+
+static uint64_t s_test_mono_now_ns = 0;
+static uint32_t s_test_manual_crash_count = 0;
+
+static uint64_t test_mono_clock_stub(void)
+{
+    return s_test_mono_now_ns;
+}
+
+static void test_manual_crash_spy(void)
+{
+    s_test_manual_crash_count++;
+}
+
+static void test_bugcheck_ctrl_scroll_monotonic_window(void)
+{
+    uint32_t saved_enabled = bugcheck_test_get_crash_on_ctrl_scroll();
+
+    s_test_manual_crash_count = 0;
+    s_test_mono_now_ns = 10000000000ULL;
+    bugcheck_test_reset_ctrl_scroll();
+    bugcheck_test_set_clock_ns(test_mono_clock_stub);
+    bugcheck_test_set_manual_crash_hook(test_manual_crash_spy);
+    bugcheck_set_crash_on_ctrl_scroll(1);
+
+    /* Within 2.0 s (1,999,999,999 ns): triggers */
+    bugcheck_keyboard_check(0x46, 1);
+    s_test_mono_now_ns += 1999999999ULL;
+    bugcheck_keyboard_check(0x46, 1);
+    TEST_ASSERT_EQ((uint64_t)s_test_manual_crash_count, (uint64_t)1,
+                   "two presses 1.999999999s apart trigger manual crash");
+
+    /* Exactly 2.0 s (2,000,000,000 ns): triggers */
+    s_test_mono_now_ns = 20000000000ULL;
+    bugcheck_keyboard_check(0x46, 1);
+    s_test_mono_now_ns += 2000000000ULL;
+    bugcheck_keyboard_check(0x46, 1);
+    TEST_ASSERT_EQ((uint64_t)s_test_manual_crash_count, (uint64_t)2,
+                   "two presses exactly 2.0s apart trigger manual crash");
+
+    /* Beyond 2.0 s (2,000,000,001 ns): expires and restarts count */
+    s_test_mono_now_ns = 30000000000ULL;
+    bugcheck_keyboard_check(0x46, 1);
+    s_test_mono_now_ns += 2000000001ULL;
+    bugcheck_keyboard_check(0x46, 1);
+    TEST_ASSERT_EQ((uint64_t)s_test_manual_crash_count, (uint64_t)2,
+                   "two presses >2.0s apart do not trigger");
+    s_test_mono_now_ns += 500000000ULL;
+    bugcheck_keyboard_check(0x46, 1);
+    TEST_ASSERT_EQ((uint64_t)s_test_manual_crash_count, (uint64_t)3,
+                   "follow-up press within 2.0s of expired press triggers");
+
+    /* Disabled atomic cache suppresses trigger without touching registry */
+    bugcheck_set_crash_on_ctrl_scroll(0);
+    s_test_mono_now_ns = 40000000000ULL;
+    bugcheck_keyboard_check(0x46, 1);
+    s_test_mono_now_ns += 100000000ULL;
+    bugcheck_keyboard_check(0x46, 1);
+    TEST_ASSERT_EQ((uint64_t)s_test_manual_crash_count, (uint64_t)3,
+                   "disabled CrashOnCtrlScroll cache suppresses trigger");
+
+    /* Restore authoritative cached setting so an enabled boot stays enabled */
+    bugcheck_set_crash_on_ctrl_scroll(saved_enabled);
+    TEST_ASSERT_EQ((uint64_t)bugcheck_test_get_crash_on_ctrl_scroll(),
+                   (uint64_t)saved_enabled,
+                   "monotonic-window test preserves prior CrashOnCtrlScroll state");
+
+    /* Panic-safe AutoRestart atomic cache round-trips and restores cleanly */
+    {
+        int32_t saved_restart = bugcheck_test_get_auto_restart_secs();
+        bugcheck_set_auto_restart_secs(42);
+        TEST_ASSERT_EQ((uint64_t)(uint32_t)bugcheck_test_get_auto_restart_secs(),
+                       (uint64_t)42,
+                       "AutoRestart atomic cache publishes updated seconds");
+        bugcheck_set_auto_restart_secs(saved_restart);
+        TEST_ASSERT_EQ((uint64_t)(uint32_t)bugcheck_test_get_auto_restart_secs(),
+                       (uint64_t)(uint32_t)saved_restart,
+                       "AutoRestart atomic cache restores prior value");
+    }
+
+    bugcheck_test_set_manual_crash_hook((void (*)(void))0);
+    bugcheck_test_set_clock_ns((uint64_t (*)(void))0);
+    bugcheck_test_reset_ctrl_scroll();
+}
+
+static void test_input_usb_modifier_slots(void)
+{
+    int drained = 0;
+
+    keyboard_reset_state();
+    while (keyboard_trygetchar() != 0 && drained < 512) drained++;
+
+    /* Bounds validation */
+    TEST_ASSERT_EQ((uint64_t)(int64_t)keyboard_usb_update_modifiers(-1, MOD_LSHIFT),
+                   (uint64_t)(int64_t)-1,
+                   "USB modifier update rejects negative source");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)keyboard_usb_update_modifiers(KEYBOARD_USB_SOURCE_COUNT, MOD_LSHIFT),
+                   (uint64_t)(int64_t)-1,
+                   "USB modifier update rejects source == COUNT");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)keyboard_usb_source_release(-1),
+                   (uint64_t)(int64_t)-1,
+                   "USB source release rejects negative source");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)keyboard_usb_source_release(KEYBOARD_USB_SOURCE_COUNT),
+                   (uint64_t)(int64_t)-1,
+                   "USB source release rejects source == COUNT");
+
+    /* Two overlapping USB sources plus PS/2 modifier union */
+    TEST_ASSERT_EQ((uint64_t)(int64_t)keyboard_usb_update_modifiers(0, MOD_LSHIFT | MOD_LALT),
+                   (uint64_t)0, "USB slot 0 publishes LShift|LAlt");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)keyboard_usb_update_modifiers(1, MOD_LSHIFT | MOD_RWIN),
+                   (uint64_t)0, "USB slot 1 publishes LShift|RWin");
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(),
+                   (uint64_t)(MOD_LSHIFT | MOD_LALT | MOD_RWIN),
+                   "input_get_modifiers unions active USB slots");
+
+    /* Symmetric translation: USB Shift shifts a PS/2 'a' scancode */
+    keyboard_inject_scancode(0x1E); /* 'a' make */
+    keyboard_inject_scancode(0x9E); /* 'a' break */
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)(uint8_t)'A',
+                   "USB LShift shifts PS/2 key into uppercase 'A'");
+
+    /* Releasing slot 0 keeps shared LShift from slot 1 and clears LAlt */
+    TEST_ASSERT_EQ((uint64_t)(int64_t)keyboard_usb_source_release(0),
+                   (uint64_t)0, "USB slot 0 release succeeds");
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(),
+                   (uint64_t)(MOD_LSHIFT | MOD_RWIN),
+                   "releasing slot 0 keeps slot 1 LShift|RWin");
+
+    /* Releasing slot 1 clears remaining USB modifiers */
+    TEST_ASSERT_EQ((uint64_t)(int64_t)keyboard_usb_source_release(1),
+                   (uint64_t)0, "USB slot 1 release succeeds");
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)0,
+                   "releasing all USB slots clears modifiers");
+
+    /* Symmetric translation: PS/2 Shift shifts HID usage 'a' (0x04) */
+    keyboard_inject_scancode(0x2A); /* PS/2 LShift make */
+    keyboard_inject_hid_key(0x04, 0x00);
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)(uint8_t)'A',
+                   "PS/2 LShift shifts USB HID key into uppercase 'A'");
+    keyboard_inject_scancode(0xAA); /* PS/2 LShift break */
+
+    /* keyboard_reset_state() clears both PS/2 and USB modifier slots */
+    (void)keyboard_usb_update_modifiers(2, MOD_RCTRL | MOD_RALT);
+    keyboard_reset_state();
+    TEST_ASSERT_EQ((uint64_t)input_get_modifiers(), (uint64_t)0,
+                   "keyboard_reset_state clears all USB modifier slots");
+}
+
 /* ---- Registration ----------------------------------------------------- */
 
 void test_register_desktop(void)
@@ -1823,6 +2325,14 @@ void test_register_desktop(void)
                             test_ctrl_init_recovers_after_oom, TEST_CAT_DESKTOP);
     test_suite_register_cat("Desktop: repeat ctrl_init() while READY is a no-op",
                             test_ctrl_init_idempotent_when_ready, TEST_CAT_DESKTOP);
+    test_suite_register_cat("Desktop: input modifier tracking (all 8 keys, repeat, reset)",
+                            test_input_modifier_all_eight_keys, TEST_CAT_DESKTOP);
+    test_suite_register_cat("Desktop: Ctrl+Break/Pause do not trigger Ctrl+ScrollLock",
+                            test_input_ctrl_break_pause_and_scrolllock, TEST_CAT_DESKTOP);
+    test_suite_register_cat("Desktop: Ctrl+ScrollLock uses monotonic 2s window + atomic cache",
+                            test_bugcheck_ctrl_scroll_monotonic_window, TEST_CAT_DESKTOP);
+    test_suite_register_cat("Desktop: USB modifier slots (bounds, union, symmetry, release)",
+                            test_input_usb_modifier_slots, TEST_CAT_DESKTOP);
 }
 
 #endif /* KERNEL_TESTS */

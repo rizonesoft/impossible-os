@@ -39,14 +39,15 @@ title: "TODO-17 -- xHCI, USB Storage & USB HID (Boot-Critical)"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable                                       | Depends On | Status |
-| --- | :---: | ------------------------------------------------- | ---------- | :----: |
-| 💎  |   1   | xHCI controller bring-up and port scan            | --         |  [x]   |
-| 💎  |   2   | USB device enumeration and configuration          | §1         |  [x]   |
-| 💎  |   3   | USB MSC BOT (Bulk-Only Transport) driver          | §2         |  [x]   |
-| 💎  |   4   | Block device registration and VFS integration     | §3         |  [x]   |
-| 💎  |   5   | Interrupt-driven hot-plug and post-boot lifecycle | §1-§4      |  [/]   |
-| ⭐  |   6   | Non-Intel xHCI vendor compatibility (de-scoped)   | §1         |  [/]   |
+| ⭐  | Order | Deliverable                                                         | Depends On | Status |
+| --- | :---: | ------------------------------------------------------------------- | ---------- | :----: |
+| 💎  |   1   | xHCI controller bring-up and port scan                              | --         |  [x]   |
+| 💎  |   2   | USB device enumeration and configuration                            | §1         |  [x]   |
+| 💎  |   3   | USB MSC BOT (Bulk-Only Transport) driver                            | §2         |  [x]   |
+| 💎  |   4   | Block device registration and VFS integration                       | §3         |  [x]   |
+| 💎  |   5   | Interrupt-driven hot-plug and post-boot lifecycle                   | §1-§4      |  [/]   |
+| ⭐  |   6   | Non-Intel xHCI vendor compatibility (de-scoped)                     | §1         |  [/]   |
+| 💎  |   7   | xHCI serialized event consumer, DMA lifetime, and USB HID modifiers | §1-§5      |  [ ]   |
 
 ---
 
@@ -194,6 +195,31 @@ Finish the baseline xHCI boot path across controller vendors. The generic non-In
 > **Verified:** 2026-06-15 | this commit | 5/6 items [x], 1 [ ] manual (HW matrix) | build OK | run-usb-ci PASS (vendor "QEMU" logged on bring-up)
 > **Quality reviewed:** 2026-06-15 | Codex 1x (adversarial, §6 vendor diff: no material findings) | diagnostics/logging only; subsystem covered by the §1-§5 Codex 3x pass | scope: kernel-code-quality
 > **Notes:** 2026-11-11: the wait on machines is over; the emulated legs are section 17 of the USB boot hardening TODO. Was Deferred: the vendor hardware matrix needs physical AMD/ASMedia/Renesas/VIA machines -- no unattended pass can perform this; operator action required (cohort 2026-07-31)
+
+## 7. xHCI Serialized Event Consumer, DMA Lifetime, and USB HID Modifiers
+
+> **Spawned-by:** root
+
+Replace ad-hoc per-waiter event-ring draining and `retire_pending` state-machine workarounds with one serialized event consumer per xHCI controller that routes completions by `(slot_id, ep_id, trb_phys)`, separates coalescible port-status notifications from owned command/transfer completions, and retains DMA storage until the owning transfer completes or the endpoint/controller is confirmed quiesced. Wire USB HID boot-protocol keyboard modifier publication into `keyboard_usb_update_modifiers()` / `keyboard_usb_source_release()` on top of this clean ownership model.
+
+**Files:** `src/kernel/drivers/xhci.c`, `src/kernel/drivers/xhci_dev.c`, `include/kernel/drivers/xhci_dev.h`, `src/kernel/drivers/usb_msc.c`, `src/kernel/main/blkdev_adapters.c`, `src/kernel/test/test_usb_hid.c`
+
+> -> XREF: `06-desktop-foundation/TODO-03-input-system.md §1` -- `keyboard_usb_update_modifiers()` / `keyboard_usb_source_release()` and `input_get_modifiers()` are shipped there; this section wires USB HID keyboard reports and disconnect cleanup into them.
+> -> XREF: `04-drivers-hardware/TODO-10-usb-stack.md §8` -- hot-plug ISR-to-worker architecture and MSC/HID detach lifecycle coordinate with this single-consumer event path.
+
+- [ ] Single serialized event consumer per xHCI controller
+  - Route command completions by submitted command TRB physical address and transfer completions by `(slot_id, ep_id, trb_phys)`, preserving unrelated completions without interior-copy eviction and routing coalescible Port Status Change notifications out-of-band into per-port change state.
+- [ ] DMA ownership and endpoint quarantine on timeout
+  - Keep transfer/command DMA buffers and TRB slots owned until the matching completion arrives or endpoint/controller quiescence (`Stop Endpoint` + `Set TR Dequeue`, or verified controller halt/PCI BME isolation) is confirmed; quarantine failed endpoints instead of freeing controller-owned DMA or layering `retire_pending` states.
+- [ ] Safe slot lifecycle and reconnect reclamation
+  - Serialize command-ring submission, drain stale HID/transfer completions before slot reuse, reject detached/offline MSC adapter handles via generation-checked pinning, and support both MSI and polling-only controllers without exhausting controller or software slots.
+- [ ] USB HID boot-keyboard modifier publication
+  - Confirm `SET_PROTOCOL(boot)` before publishing, translate all 8 HID modifier bits on every valid report (including modifier-only reports, releases, and rollover preservation) through `keyboard_usb_update_modifiers()`, and release them on endpoint error, `xhci_hid_stop_polling()`, or port disconnect via `keyboard_usb_source_release()`.
+- [ ] Unit tests in `src/kernel/test/test_usb_hid.c`
+  - Cover single-consumer TRB correlation, port-event bursts not evicting live completions, failed-abort endpoint quarantine, delayed completion after slot reuse, and multi-keyboard USB HID modifier overlap/disconnect.
+- [ ] Commit: `"drivers/xhci: serialized event consumer, DMA lifetime quarantine, and USB HID modifier wiring"`
+
+**Test checkpoint:** `bash scripts/test.sh SUITE=storage` passes all xHCI/HID unit tests; `make run-usb-ci` boots and mounts USB MSC cleanly; QEMU with `-device usb-kbd` publishes all 8 HID modifier bits and releases them on disconnect.
 
 ---
 
