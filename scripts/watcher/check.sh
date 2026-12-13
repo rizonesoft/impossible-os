@@ -18,3 +18,4 @@ timeout 30 python3 scripts/lane_bus.py status | grep -E 'lane-|ready'
 # custom-socket run, or an operator split, must not hide the writer's last line.
 rows=$(python3 "$HERE/panes.py" --status) || echo "ALERT panes.py --status failed: the registered lanes cannot be listed"
 printf '%s\n' "$rows" | bash "$HERE/digest-rows.sh"
+python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import record; print(record.integrator_summary())' "$HERE" || echo "ALERT integrator_summary failed: cannot read integrator cycle.log"

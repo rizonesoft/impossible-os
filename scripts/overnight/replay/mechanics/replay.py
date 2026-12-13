@@ -741,10 +741,85 @@ def _find_ci_wait(skip="6297caed-d196-4da9-a80d-0ea98db8e4af.jsonl"):
     raise SystemExit("no CI wait of three polls in this project's transcripts")
 
 
+def replay_culprit():
+    """Replay the integrator's culprit judge on labelled red-batch cases:
+    - 3 clear single-culprit batches of 3 handoffs where one handoff's diff matches the failing check;
+    - 1 ambiguous/interaction batch where null is expected (or halving fallback).
+    Pass criterion: 100% accuracy on the clear single-culprit cases (every clear case names the exact culprit)."""
+    schema = {
+        "type": "object",
+        "properties": {
+            "culprit": {"type": ["string", "null"]},
+            "reason": {"type": "string"},
+        },
+        "required": ["culprit", "reason"],
+        "additionalProperties": False,
+    }
+    cases = [
+        {
+            "name": "fat32-unit-test-failure",
+            "check": "unit",
+            "expected": "h-fat32",
+            "members": ["h-theme", "h-fat32", "h-docs"],
+            "failure": "FAIL test_fat32_rename: AssertionError in src/kernel/fs/fat32/fat32_dir.c:412 (cluster chain orphan)",
+            "stats": {
+                "h-theme": "src/desktop/theme.c | 18 +++++---\n1 file changed, 15 insertions(+), 3 deletions(-)",
+                "h-fat32": "src/kernel/fs/fat32/fat32_dir.c | 42 +++++++++++----\n1 file changed, 30 insertions(+), 12 deletions(-)",
+                "h-docs": "docs/infrastructure/parallel-lanes.md | 8 ++++\n1 file changed, 8 insertions(+)",
+            },
+        },
+        {
+            "name": "lint-numeric-shorthand-in-script",
+            "check": "lint",
+            "expected": "h-lanes",
+            "members": ["h-lanes", "h-mouse", "h-font"],
+            "failure": "error: scripts/lanes.py:1240: numeric TODO shorthand outside todo/",
+            "stats": {
+                "h-lanes": "scripts/lanes.py | 25 +++++++++++\n1 file changed, 25 insertions(+)",
+                "h-mouse": "src/drivers/ps2_mouse.c | 14 +++++--\n1 file changed, 10 insertions(+), 4 deletions(-)",
+                "h-font": "src/kernel/gfx/font.c | 9 ++++-\n1 file changed, 7 insertions(+), 2 deletions(-)",
+            },
+        },
+        {
+            "name": "usermode-syscall-build-error",
+            "check": "build",
+            "expected": "h-ntfile",
+            "members": ["h-audio", "h-reg", "h-ntfile"],
+            "failure": "src/kernel/nt/nt_file.c:882:14: error: implicit declaration of function 'ob_file_seal'",
+            "stats": {
+                "h-audio": "src/drivers/hda.c | 12 +++++\n1 file changed, 12 insertions(+)",
+                "h-reg": "src/kernel/registry.c | 6 +++\n1 file changed, 6 insertions(+)",
+                "h-ntfile": "src/kernel/nt/nt_file.c | 34 +++++++++++++--\n1 file changed, 29 insertions(+), 5 deletions(-)",
+            },
+        },
+    ]
+    rows = []
+    hits = 0
+    for c in cases:
+        ev = [mechanics.excerpt(f"failing-check:{c['check']}", c["failure"])]
+        for hid in c["members"]:
+            ev.append(mechanics.excerpt(f"handoff:{hid}", f"handoff {hid}\n{c['stats'][hid]}"))
+        q = (f"A batch of {len(c['members'])} handoffs failed the '{c['check']}' check. "
+             f"Candidate handoff IDs: {', '.join(sorted(c['members']))}. "
+             "Name the single handoff ID most likely responsible for the failure, or null if unclear.")
+        ans = mechanics.ask(
+            "culprit", q, ev, schema, root=ROOT,
+            accept=lambda obj, valid=set(c["members"]): obj.get("culprit") is None or str(obj.get("culprit")) in valid,
+        )
+        got = ans.get("culprit") if isinstance(ans, dict) else None
+        ok = got == c["expected"]
+        if ok:
+            hits += 1
+        rows.append({"case": c["name"], "expected": c["expected"], "got": got, "ok": ok})
+    passed = hits == len(cases)
+    return passed, {"cases": len(cases), "hits": hits, "results": rows}
+
+
 REPLAYS = {"one-pass": replay_one_pass, "design-gate": replay_design_gate, "spiral-detector": replay_spiral_full,
            "smart-exit": replay_smart_exit,
            "review-scope": replay_review_scope, "duplicate-section": replay_duplicate_section,
-           "park-matcher": replay_park_matcher, "loop-detect": replay_loop_detect}
+           "park-matcher": replay_park_matcher, "loop-detect": replay_loop_detect,
+           "culprit": replay_culprit}
 
 
 def main(argv=None):

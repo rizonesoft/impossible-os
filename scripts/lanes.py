@@ -2951,6 +2951,114 @@ def _lane_path(life: dict) -> str:
     return life.get("path") or os.environ.get("PATH", "")
 
 
+def _integrator_state_dir() -> Path:
+    return bus_dir() / "integrator"
+
+
+def _integrator_serve_alive(state: Path | None = None) -> tuple[bool, dict | None]:
+    """Return (alive, serve_record) for the single integrator daemon (`serve.json` + `serve.lock`)."""
+    st = state if state is not None else _integrator_state_dir()
+    rec_path = st / "serve.json"
+    rec: dict | None = None
+    try:
+        raw = json.loads(rec_path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            rec = raw
+    except (OSError, ValueError):
+        rec = None
+    if rec is not None:
+        pid, start = rec.get("pid"), rec.get("start")
+        if isinstance(pid, int) and isinstance(start, str) and start and proc_state(pid, start) == ALIVE:
+            return True, rec
+    lock_path = st / "serve.lock"
+    if lock_path.exists():
+        try:
+            fd = os.open(lock_path, os.O_RDWR | os.O_NOFOLLOW)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except BlockingIOError:
+                return True, rec
+            finally:
+                os.close(fd)
+        except OSError:
+            pass
+    return False, rec
+
+
+def _ensure_integrator() -> bool:
+    """Start one `scripts/overnight/integrate.py serve` instance beside a live runner if none is already alive.
+    Returns True if a new instance was started, False if already running or no runner is live."""
+    if not _runner_live():
+        return False
+    st = _integrator_state_dir()
+    st.mkdir(parents=True, exist_ok=True)
+    alive, _ = _integrator_serve_alive(st)
+    if alive:
+        return False
+    script = LIFE_ROOT / "scripts" / "overnight" / "integrate.py"
+    if not script.is_file():
+        return False
+    env = dict(os.environ)
+    env["XDG_STATE_HOME"] = str(state_dir().parent.parent)
+    env["IMPOSSIBLE_OS_PRIMARY_ROOT"] = str(LIFE_ROOT)
+    proc = subprocess.Popen(
+        [sys.executable, str(script), "serve"],
+        cwd=str(LIFE_ROOT),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=env,
+        start_new_session=True,  # LIFECYCLE-WAIVER: persistent integrator daemon stopped cooperatively by _stop_integrator
+    )
+    end = time.monotonic() + 5.0
+    while time.monotonic() < end:
+        if proc.poll() is not None:
+            return False
+        alive_now, rec_now = _integrator_serve_alive(st)
+        if alive_now and rec_now is not None:
+            return True
+        time.sleep(0.05)
+    return proc.poll() is None
+
+
+def _any_other_lane_live(exclude: tuple[str, ...] = ()) -> bool:
+    """True when any mapped worker lane outside EXCLUDE still has a live writer or armed lifecycle."""
+    try:
+        lm = working_map(LIFE_ROOT)
+        names = [n for n in _mapped_lanes(LIFE_LANES[1:]) if n not in exclude and n in (lm.get("lanes") or {})]
+    except Exception:  # noqa: BLE001
+        names = [n for n in LIFE_LANES[1:] if n not in exclude]
+    for one in names:
+        life, _ = read_life(one)
+        if life.get("armed") or _running(life, "writer") == ALIVE:
+            return True
+    return False
+
+
+def _stop_integrator(timeout: float = 15.0) -> bool:
+    """Stop the integrator daemon cooperatively via SIGTERM so its active `step` child unwinds cleanly and releases
+    the cycle lock before exit. Returns True when no integrator daemon remains alive."""
+    st = _integrator_state_dir()
+    alive, rec = _integrator_serve_alive(st)
+    if not alive:
+        return True
+    pid = rec.get("pid") if isinstance(rec, dict) else None
+    start = rec.get("start") if isinstance(rec, dict) else None
+    if isinstance(pid, int) and isinstance(start, str) and start and proc_state(pid, start) == ALIVE:
+        with contextlib.suppress(ProcessLookupError, OSError):
+            os.kill(pid, signal.SIGTERM)
+        end = time.monotonic() + max(0.2, float(timeout))
+        while time.monotonic() < end:
+            with contextlib.suppress(ChildProcessError):
+                os.waitpid(pid, os.WNOHANG)
+            if proc_state(pid, start) != ALIVE:
+                break
+            time.sleep(0.05)
+    alive_after, _ = _integrator_serve_alive(st)
+    return not alive_after
+
+
 def _ensure_heartbeat(lane: str, life: dict) -> None:
     if _running(life, "heartbeat") != DEAD:
         return
@@ -3396,6 +3504,7 @@ def life_start(lane: str, mode: str, began: int | None = None) -> int:
         if rc != 0:
             raise LifeError(f"scripts/run.sh start --engine claude failed or ran out of time for {lane}",
                             2 if rc in (2, 124) else 1)
+        _ensure_integrator()
         return 0
     _bus_owner(bind=False)
     for tool in ("tmux", "git"):
@@ -3474,6 +3583,7 @@ def life_start(lane: str, mode: str, began: int | None = None) -> int:
             write_life(lane, life)
             _finish_stop(lane, life)
             raise
+    _ensure_integrator()
     return 0
 
 
@@ -3941,6 +4051,8 @@ def life_stop(lane: str) -> int:
             _ensure_finisher(MAIN)
         elif not main_failed:
             _stop_request_update(drop=MAIN, upto=main_gen)
+    if lane == "all" or MAIN in lanes_to or not _any_other_lane_live():
+        _stop_integrator()
     if failed:
         # A timeout anywhere keeps the timeout status (2), whichever lock or call ran out of time.
         raise LifeError("; ".join(dict.fromkeys(str(e) for e in failed)), 2 if any(e.code == 2 for e in failed) else 1)

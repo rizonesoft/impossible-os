@@ -40,6 +40,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "overnight"))
 
 import lane_bus  # noqa: E402
 import lanes  # noqa: E402
+import mechanics  # noqa: E402
 import verify_tier  # noqa: E402
 
 BATCH_MAX = 6               # handoffs per cycle (design part 3 step 2)
@@ -898,12 +899,109 @@ class Cycle:
         reset(self.repo, self.wt, self.base)
         return self.observations()[start:]
 
+    def _culprit_evidence(self, members: list[dict], red: dict) -> list[dict]:
+        """Bounded excerpts for the culprit judge: failing check tail plus per-handoff diffstats.
+        Never sends a whole repo file (mechanics.excerpt enforces per-excerpt size)."""
+        want = str(red.get("label") or "check")
+        ev: list[dict] = []
+        art = red.get("artifact")
+        if art:
+            p = Path(str(art))
+            try:
+                raw = read_nofollow(p.parent, p.name, limit=256 * 1024)
+                tail = raw.decode("utf-8", errors="replace")[-mechanics.EXCERPT_CHARS:]
+                if tail.strip():
+                    ev.append(mechanics.excerpt(f"failing-check:{want}", tail))
+            except (OSError, ValueError):
+                pass
+        for h in members:
+            hid = str(h.get("id") or "")
+            todo = str(h.get("todo_file") or "")
+            sec = h.get("section")
+            header = f"handoff {hid} ({todo} section {sec})\n"
+            stat_text = ""
+            bsha, hsha = h.get("base_sha"), h.get("head_sha")
+            if bsha and hsha:
+                try:
+                    r = git(self.wt, "diff", "--stat", "--no-renames", str(bsha), str(hsha),
+                            check=False, timeout=min(30, GIT_SECS))
+                    if r.returncode == 0:
+                        stat_text = r.stdout
+                except (subprocess.SubprocessError, OSError):
+                    stat_text = ""
+            body = (header + stat_text).strip()
+            if body:
+                ev.append(mechanics.excerpt(f"handoff:{hid}", body[:mechanics.EXCERPT_CHARS]))
+        return ev[:mechanics.MAX_EXCERPTS]
+
+    def _ask_culprit(self, members: list[dict], red: dict) -> dict | None:
+        """Ask the judge (culprit use, claude-opus-5-5 at medium effort) which handoff in MEMBERS broke RED.
+        Returns the named member dict only when the judge answers, the schema validates, and mechanics.decide()
+        approves acting (otherwise None so the caller falls back to halving)."""
+        if len(members) < 2:
+            return None
+        by_id = {str(h["id"]): h for h in members}
+        want = str(red.get("label") or "check")
+        schema = {
+            "type": "object",
+            "properties": {
+                "culprit": {"type": ["string", "null"]},
+                "reason": {"type": "string"},
+            },
+            "required": ["culprit", "reason"],
+            "additionalProperties": False,
+        }
+        question = (
+            f"A batch of {len(members)} handoffs failed the '{want}' check. "
+            f"Candidate handoff IDs: {', '.join(sorted(by_id))}. "
+            "Name the single handoff ID most likely responsible for the failure, or null if unclear or an interaction."
+        )
+        evidence = self._culprit_evidence(members, red)
+        if not evidence:
+            return None
+        answer = mechanics.ask(
+            "culprit",
+            question,
+            evidence,
+            schema,
+            root=self.repo,
+            accept=lambda obj: obj.get("culprit") is None or str(obj.get("culprit")) in by_id,
+        )
+        if answer is None:
+            return None
+        named = answer.get("culprit")
+        action = f"verify:{named}" if named else "halve"
+        acted = mechanics.decide(
+            "culprit",
+            action,
+            detail=f"check={want} batch={len(members)} reason={str(answer.get('reason') or '')[:120]}",
+            root=self.repo,
+            answer=answer,
+        )
+        if not acted or not named or str(named) not in by_id:
+            return None
+        return by_id[str(named)]
+
     def _first_failing(self, members: list[dict], red: dict) -> tuple[dict | None, str | None]:
-        """Find the first failing prefix by binary search (`red` is the whole batch's red result), then confirm
-        its last member: alone it must fail the same check, and B alone must pass that check as the suspect's
-        paths plan it. Records fail (confirmed) or interaction, and returns the member to drop; or a reason to
-        stop with nothing recorded."""
+        """Isolate a failing member from a red batch: first ask the culprit judge and confirm its suspect with a
+        single solo verify run; if the judge is unavailable, capped, report-only, wrong, or the failure is an
+        interaction, fall back to binary-search halving. Records fail (confirmed) or interaction, and returns the
+        member to drop; or a reason to stop with nothing recorded."""
         want = red.get("label")
+        if len(members) >= 2:
+            guessed = self._ask_culprit(members, red)
+            if guessed is not None:
+                solo = self.check([guessed])
+                if solo["status"] == "inconclusive":
+                    return None, solo.get("why") or "inconclusive solo check"
+                if solo["status"] == "red" and solo["label"] == want:
+                    reason = "unknown-path" if want in self.escalation_labels(solo["paths"]) else "check"
+                    base = self.base_run(solo["check"], solo["paths"])
+                    if base["status"] != "green":
+                        return None, f"the base alone is not green on {want} ({base['status']})"
+                    self.record(guessed, "fail", reason, [guessed], label=want, artifact=solo.get("artifact"))
+                    return guessed, None
+                # Judge guessed wrong (solo green or failed a different check): fall back to halving.
         lo, hi = 1, len(members)
         while lo < hi:
             mid = (lo + hi) // 2
@@ -3573,6 +3671,12 @@ def main(argv: list[str] | None = None) -> int:
     bd.add_argument("--worktree", type=Path)
     ld = sub.add_parser("land")
     ld.add_argument("--worktree", type=Path)
+    st = sub.add_parser("step")
+    st.add_argument("--worktree", type=Path)
+    sv = sub.add_parser("serve")
+    sv.add_argument("--worktree", type=Path)
+    sv.add_argument("--poll-secs", type=float, default=SERVE_POLL_SECS)
+    sv.add_argument("--once", action="store_true")
     rp = sub.add_parser("report")
     rp.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
@@ -3592,6 +3696,10 @@ def _main(args, state: Path, repo: Path) -> int:
         return _build(args, state, repo)
     if args.cmd == "land":
         return _land(args, state, repo)
+    if args.cmd == "step":
+        return _step(args, state, repo)
+    if args.cmd == "serve":
+        return _serve(args, state, repo)
     if args.cmd == "report" or getattr(args, "live", False):
         try:
             rec = _compare(state, repo)
@@ -3652,39 +3760,195 @@ def _build(args, state: Path, repo: Path) -> int:
         return EXIT_BUSY
 
 
+SERVE_LOCK = "serve.lock"
+SERVE_FILE = "serve.json"
+SERVE_POLL_SECS = 15.0
+
+
+def _land_locked(
+    state: Path,
+    repo: Path,
+    wt: Path,
+    held,
+    *,
+    j: dict | None = None,
+    pre_rec: dict | None = None,
+) -> dict:
+    """Shared live-landing transaction (caller holds single_instance(state) and lease(state)):
+    keeps lease unchanged while advancing an owned/held journal with no shadow scan, and judges admission
+    afresh on every new selection and moved-main reselection."""
+    if j is not None and (j.get("held") or j.get("phase") in ("built",) + OWNED_PHASES):
+        held.keep()
+    cached_rec = [pre_rec]
+
+    def admission() -> dict:
+        if cached_rec[0] is not None:
+            rec = cached_rec[0]
+            cached_rec[0] = None
+        else:
+            rec = _compare(state, repo, locked=True)
+        held.set(admits_new_batch(state, rec))
+        return rec
+
+    def ready() -> list[dict]:
+        rec = admission()
+        if not rec["passes"]:
+            raise Refused(f"a new batch is refused until the shadow record passes ({rec['counted']}/"
+                          f"{rec['needed']} counted, {len(rec['disagreements'])} disagreement(s))")
+        return [h for h in read_handoffs(repo).values() if h.get("state") == "ready"]
+
+    lander = Lander(repo, wt, state, "auto")
+    lander.admit = lambda: admits_new_batch(state, admission())   # a reselection always judges afresh
+    return lander.land(ready)
+
+
 def _land(args, state: Path, repo: Path) -> int:
     """One landing step: a journal is advanced (push, CI, completion, rollback) whatever the record says; a new
     batch starts only when no journal is held and the shadow record passes."""
     wt = (args.worktree or default_worktree(repo)).absolute()
-
     try:
         with single_instance(state), lease(state) as held:
-            # Admission is judged only when the call selects a batch, afresh at each selection (a new batch, or a
-            # rebuild's reselection after main moved), and that one answer sets both the lease and the selection.
-            # A journal this integrator owns (built, pushing, CI, completion, rollback, held) advances with no
-            # shadow scan, and leaves the lease as the last judgement wrote it.
             j = read_journal(state)
-            if j is not None and (j.get("held") or j.get("phase") in ("built",) + OWNED_PHASES):
-                held.keep()
-
-            def admission() -> dict:
-                rec = _compare(state, repo, locked=True)
-                held.set(admits_new_batch(state, rec))
-                return rec
-
-            def ready() -> list[dict]:
-                rec = admission()
-                if not rec["passes"]:
-                    raise Refused(f"a new batch is refused until the shadow record passes ({rec['counted']}/"
-                                  f"{rec['needed']} counted, {len(rec['disagreements'])} disagreement(s))")
-                return [h for h in read_handoffs(repo).values() if h.get("state") == "ready"]
-            lander = Lander(repo, wt, state, "auto")
-            lander.admit = lambda: admits_new_batch(state, admission())   # a reselection judges afresh
-            print(json.dumps(lander.land(ready), sort_keys=True, default=str))
+            out = _land_locked(state, repo, wt, held, j=j)
+            print(json.dumps(out, sort_keys=True, default=str))
             return 0
     except BlockingIOError:
         print("integrate: another integrator holds the lock", file=sys.stderr)
         return EXIT_BUSY
+
+
+def _step(args, state: Path, repo: Path) -> int:
+    """One automatic daemon step under single_instance(state):
+    - If ANY journal exists (including an interrupted `building`, owned, or held journal), reconcile/advance it
+      via _land_locked with no shadow scan.
+    - Otherwise evaluate the shadow record under the cycle lock: run live once it passes (with no operator step),
+      or run a shadow cycle while it does not."""
+    wt = (args.worktree or default_worktree(repo)).absolute()
+    try:
+        with single_instance(state):
+            j = read_journal(state)
+            if j is not None:
+                with lease(state) as held:
+                    out = _land_locked(state, repo, wt, held, j=j)
+                print(json.dumps({"mode": "live", "result": out}, sort_keys=True, default=str))
+                return 0
+            rec = _compare(state, repo, locked=True)
+            if rec["passes"]:
+                with lease(state) as held:
+                    out = _land_locked(state, repo, wt, held, j=None, pre_rec=rec)
+                print(json.dumps({"mode": "live", "result": out}, sort_keys=True, default=str))
+                return 0
+            ready = [h for h in read_handoffs(repo).values() if h.get("state") == "ready"]
+            cycle = Cycle(repo, wt, state, "auto")
+            made = cycle.run(ready)
+            print(json.dumps({"mode": "shadow", "base": cycle.base, "observations": made}, sort_keys=True))
+            return 0
+    except BlockingIOError:
+        print("integrate: another integrator holds the lock", file=sys.stderr)
+        return EXIT_BUSY
+
+
+def _write_serve_record(state: Path, data: dict) -> None:
+    tmp = state / f".{SERVE_FILE}.{os.getpid()}.tmp"
+    tmp.write_text(json.dumps(data, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, state / SERVE_FILE)
+
+
+def _serve(args, state: Path, repo: Path) -> int:
+    """Persistent integrator supervisor started with the lanes: holds serve.lock (one instance), spawns one
+    short-lived `integrate.py step` child per iteration so `live.json` leases belong to the active step (never
+    pinned permanently by the daemon), transitions shadow -> live automatically when the shadow record passes,
+    and unwinds cooperatively on SIGTERM/SIGINT."""
+    state.mkdir(parents=True, exist_ok=True)
+    lock_fd = os.open(state / SERVE_LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(lock_fd)
+        print("integrate: another integrator daemon holds serve.lock", file=sys.stderr)
+        return EXIT_BUSY
+
+    stop_flag = [False]
+    active_child: list[subprocess.Popen | None] = [None]
+
+    def _on_stop(_sig, _frame):
+        stop_flag[0] = True
+        child = active_child[0]
+        if child is not None and child.poll() is None:
+            with contextlib.suppress(ProcessLookupError, OSError):
+                child.send_signal(signal.SIGTERM)
+
+    old_term = signal.signal(signal.SIGTERM, _on_stop)
+    old_int = signal.signal(signal.SIGINT, _on_stop)
+    pid = os.getpid()
+    _, start = lanes.proc_identity(pid)
+    rec = {
+        "pid": pid,
+        "start": start,
+        "repo": str(repo),
+        "mode": "starting",
+        "started_at": time.time(),
+        "updated_at": time.time(),
+    }
+    _write_serve_record(state, rec)
+    log(state, f"serve: started pid={pid} repo={repo}")
+    last_mode = ""
+    poll_secs = max(0.05, float(args.poll_secs))
+    step_cmd = [sys.executable, str(Path(__file__).resolve()), "step"]
+    if args.worktree:
+        step_cmd.extend(["--worktree", str(args.worktree)])
+    try:
+        while not stop_flag[0]:
+            if not args.once and not lanes._runner_live():
+                log(state, "serve: runner no longer live; stopping")
+                break
+            proc = subprocess.Popen(
+                step_cmd,
+                cwd=str(repo),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            active_child[0] = proc
+            try:
+                out, err = proc.communicate()
+            finally:
+                active_child[0] = None
+            mode = last_mode or "shadow"
+            if proc.returncode == 0 and out.strip():
+                try:
+                    payload = json.loads(out.strip().splitlines()[-1])
+                    mode = str(payload.get("mode") or mode)
+                except ValueError:
+                    pass
+            elif proc.returncode == EXIT_BUSY:
+                log(state, "serve: cycle lock busy; retrying next poll")
+            elif proc.returncode != 0 and not stop_flag[0]:
+                tail = (err or out or "").strip().splitlines()
+                msg = tail[-1][:200] if tail else f"rc={proc.returncode}"
+                log(state, f"serve: step failed (rc={proc.returncode}): {msg}")
+            if mode != last_mode and mode in ("shadow", "live"):
+                if last_mode == "shadow" and mode == "live":
+                    log(state, "serve: transition shadow -> live (shadow record passed)")
+                else:
+                    log(state, f"serve: mode={mode}")
+                last_mode = mode
+            rec["mode"] = mode
+            rec["updated_at"] = time.time()
+            _write_serve_record(state, rec)
+            if args.once or stop_flag[0]:
+                break
+            end = time.monotonic() + poll_secs
+            while not stop_flag[0] and time.monotonic() < end:
+                time.sleep(min(0.1, max(0.0, end - time.monotonic())))
+        return 0
+    finally:
+        signal.signal(signal.SIGTERM, old_term)
+        signal.signal(signal.SIGINT, old_int)
+        with contextlib.suppress(OSError):
+            (state / SERVE_FILE).unlink(missing_ok=True)
+        log(state, f"serve: stopped pid={pid}")
+        os.close(lock_fd)
 
 
 def _compare(state: Path, repo: Path, locked: bool = False, handoffs: dict | None = None) -> dict:

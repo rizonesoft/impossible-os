@@ -183,9 +183,61 @@ def spiral_alerts(day: dict, recent: dict) -> list[str]:
     return [f"ALERT spiral? {sec} has {n} review passes in 24 h" for sec, n in day.items() if n >= 20 and sec in recent]
 
 
+def integrator_log_tail(state: Path, max_lines: int = 5, max_bytes: int = 16384) -> list[str]:
+    """Bounded, non-blocking regular-file tail of the integrator's `cycle.log`. Refuses symlinks and FIFOs."""
+    path = state / "cycle.log"
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return []
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return []
+        size = st.st_size
+        if size > max_bytes:
+            os.lseek(fd, size - max_bytes, os.SEEK_SET)
+        chunks = []
+        left = max_bytes
+        while left > 0:
+            buf = os.read(fd, min(4096, left))
+            if not buf:
+                break
+            chunks.append(buf)
+            left -= len(buf)
+        text = b"".join(chunks).decode("utf-8", errors="replace")
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        return lines[-max_lines:]
+    except OSError:
+        return []
+    finally:
+        os.close(fd)
+
+
+def integrator_summary(state: Path | None = None, max_lines: int = 5) -> str:
+    """Compact status + latest `cycle.log` lines for the watcher's one-call digest."""
+    st = state if state is not None else integrator_state()
+    if st is None:
+        return "integrator: state unavailable"
+    mode = "stopped"
+    try:
+        rec = json.loads((st / "serve.json").read_text(encoding="utf-8"))
+        if isinstance(rec, dict) and isinstance(rec.get("pid"), int):
+            os.kill(rec["pid"], 0)
+            mode = str(rec.get("mode") or "running")
+    except (OSError, ValueError):
+        pass
+    tail = integrator_log_tail(st, max_lines=max_lines)
+    if not tail:
+        return f"integrator: {mode} (no cycle.log yet)"
+    return "\n".join([f"integrator: {mode}"] + [f"  log: {ln[:200]}" for ln in tail])
+
+
 def integrator_alerts(state: Path) -> list[str]:
     """ALERT lines for what the scripted integrator holds for a person: a held journal (a conflicting rollback,
-    CI cancelled past its re-runs) and each member whose outcome on main it could not decide."""
+    CI cancelled past its re-runs), each member whose outcome on main it could not decide, and recent refusals
+    logged to cycle.log."""
     out = []
     try:
         hold = json.loads((state / "hold.json").read_text())
@@ -201,6 +253,9 @@ def integrator_alerts(state: Path) -> list[str]:
             out.append(f"ALERT integrator holds {rec.get('handoff')} ({rec.get('owed')}): {rec.get('why')}")
         except (OSError, ValueError):
             out.append(f"ALERT integrator held record {p.name} damaged")
+    for ln in integrator_log_tail(state, max_lines=5):
+        if "refused:" in ln or "step failed" in ln:
+            out.append(f"ALERT integrator log: {ln[:200]}")
     return out
 
 
