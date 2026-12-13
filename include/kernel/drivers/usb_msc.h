@@ -212,3 +212,12 @@ int msc_host_short(int exact_len, uint32_t requested, uint32_t transferred);
  * Pure; exposed for tests. */
 msc_cmd_action_t msc_scsi_retry_decide(int rc, int rs_rc, msc_err_class_t cls,
                                        int exact_short);
+
+/* The per-device command gate. msc_gate_acquire(idx) returns 0 holding the
+ * gate, or -1 for a bad index, for a caller whose own thread already holds it
+ * (a nested command from inside the held one), or after 30 s of waiting by the
+ * clock or 30000 one-millisecond sleeps, whichever comes first
+ * (msc_gate_wait_over). msc_gate_release(idx) gives it back. */
+int  msc_gate_wait_over(uint64_t start_ns, uint64_t now_ns, uint32_t sleeps);
+int  msc_gate_acquire(int idx);
+void msc_gate_release(int idx);

@@ -131,6 +131,37 @@ static void test_nvme_timeout_keeps_dma_page(void)
     fake_nvme_free(&f);
 }
 
+/* A poll is asked once more after its last sleep: a completion or a status
+ * change that lands during the final millisecond is not a timeout. */
+struct poll_probe {
+    uint32_t calls;
+    uint32_t answer_on;   /* the call that answers; 0 = never */
+    int      answer;
+};
+
+static int poll_probe_cond(struct nvme_controller *nc, void *arg)
+{
+    struct poll_probe *p = (struct poll_probe *)arg;
+
+    (void)nc;
+    return ++p->calls == p->answer_on ? p->answer : 0;
+}
+
+static void test_nvme_poll_checks_after_last_sleep(void)
+{
+    struct poll_probe p = { 0, 4, 1 };
+
+    TEST_ASSERT_EQ(nvme_poll_ms(poll_probe_cond, NULL, &p, 3), 1,
+                   "a change seen only after the third and last sleep is not a timeout");
+    TEST_ASSERT_EQ(p.calls, 4u, "the condition is asked once per sleep and once more");
+    p = (struct poll_probe){ 0, 0, 1 };
+    TEST_ASSERT_EQ(nvme_poll_ms(poll_probe_cond, NULL, &p, 3), 0, "a condition that never answers times out");
+    TEST_ASSERT_EQ(p.calls, 4u, "after the same four checks");
+    p = (struct poll_probe){ 0, 2, -1 };
+    TEST_ASSERT_EQ(nvme_poll_ms(poll_probe_cond, NULL, &p, 3), -1, "a fatal answer ends the poll at once");
+    TEST_ASSERT_EQ(p.calls, 2u, "with no further checks");
+}
+
 /* A completion already posted is taken by the spin, with no sleep: a wait
  * that sleeps first pays a whole timer tick per command. */
 static void test_nvme_posted_completion_does_not_sleep(void)
@@ -193,6 +224,8 @@ void test_register_nvme(void)
 {
     test_suite_register_cat("nvme: a timed-out read keeps its DMA page",
                             test_nvme_timeout_keeps_dma_page, TEST_CAT_STORAGE);
+    test_suite_register_cat("nvme: a poll checks once more after its last sleep",
+                            test_nvme_poll_checks_after_last_sleep, TEST_CAT_STORAGE);
     test_suite_register_cat("nvme: a posted completion is taken without a sleep",
                             test_nvme_posted_completion_does_not_sleep, TEST_CAT_STORAGE);
     test_suite_register_cat("nvme: a flush that times out reports -1",

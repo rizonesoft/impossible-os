@@ -15,6 +15,7 @@
 #include "kernel/mm/pmm.h"
 #include "kernel/klog.h"
 #include "kernel/timer.h"
+#include "kernel/sched/task.h"
 
 /* ---- Static state ---- */
 
@@ -603,16 +604,28 @@ static int msc_scsi_command_held(struct xhci_controller *hc, struct xhci_device 
  * queue: a spinlock would hold IRQs off across the transfer's sleeps. It sits
  * outside usb_msc_info so init's state reset never clears a held gate. */
 static uint32_t msc_cmd_busy[XHCI_MAX_DEVICES];
+/* The thread holding each gate (NULL before the scheduler runs): a command
+ * issued by the holder itself, such as a klog line inside the held command
+ * reaching a log file on the same drive, is refused at once rather than left
+ * waiting on its own gate. */
+static struct thread *msc_cmd_owner[XHCI_MAX_DEVICES];
 #define MSC_GATE_WAIT_MS 30000u   /* longer than any one command's retries */
 
-static int msc_scsi_command(struct xhci_controller *hc, struct xhci_device *dev,
-                            const uint8_t *cdb, uint8_t cdb_len,
-                            void *data, uint32_t data_len, int dir_in,
-                            int exact_len, uint32_t *actual_out)
+int msc_gate_wait_over(uint64_t start_ns, uint64_t now_ns, uint32_t sleeps)
 {
-    int idx = xhci_device_index(dev);
-    uint32_t waited = 0, expect;
-    int rc;
+    /* A tick-driven sleep_ms(1) lasts a whole tick (10 ms at 100 Hz), so the
+     * clock bounds the wait; the sleep count bounds it when the clock does not
+     * advance (interrupts off, where each sleep is a measured millisecond). */
+    if (sleeps >= MSC_GATE_WAIT_MS)
+        return 1;
+    return now_ns > start_ns && now_ns - start_ns >= (uint64_t)MSC_GATE_WAIT_MS * 1000000ull;
+}
+
+int msc_gate_acquire(int idx)
+{
+    struct thread *self = thread_current();
+    uint64_t start = uptime_ns();
+    uint32_t sleeps = 0, expect;
 
     if (idx < 0 || idx >= XHCI_MAX_DEVICES)
         return -1;
@@ -621,16 +634,39 @@ static int msc_scsi_command(struct xhci_controller *hc, struct xhci_device *dev,
         if (__atomic_compare_exchange_n(&msc_cmd_busy[idx], &expect, 1u, 0,
                                         __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
             break;
-        if (waited++ >= MSC_GATE_WAIT_MS) {
+        if (self && __atomic_load_n(&msc_cmd_owner[idx], __ATOMIC_RELAXED) == self)
+            return -1;   /* our own command holds it: waiting cannot end */
+        if (msc_gate_wait_over(start, uptime_ns(), sleeps)) {
             klog(LOG_ERROR, "usb-msc", "Command gate busy for %u ms -- refused",
                  (uint64_t)MSC_GATE_WAIT_MS);
             return -1;
         }
         sleep_ms(1);
+        sleeps++;
     }
+    __atomic_store_n(&msc_cmd_owner[idx], self, __ATOMIC_RELAXED);
+    return 0;
+}
+
+void msc_gate_release(int idx)
+{
+    __atomic_store_n(&msc_cmd_owner[idx], NULL, __ATOMIC_RELAXED);
+    __atomic_store_n(&msc_cmd_busy[idx], 0u, __ATOMIC_RELEASE);
+}
+
+static int msc_scsi_command(struct xhci_controller *hc, struct xhci_device *dev,
+                            const uint8_t *cdb, uint8_t cdb_len,
+                            void *data, uint32_t data_len, int dir_in,
+                            int exact_len, uint32_t *actual_out)
+{
+    int idx = xhci_device_index(dev);
+    int rc;
+
+    if (msc_gate_acquire(idx) != 0)
+        return -1;
     rc = msc_scsi_command_held(hc, dev, cdb, cdb_len, data, data_len, dir_in,
                                exact_len, actual_out);
-    __atomic_store_n(&msc_cmd_busy[idx], 0u, __ATOMIC_RELEASE);
+    msc_gate_release(idx);
     return rc;
 }
 

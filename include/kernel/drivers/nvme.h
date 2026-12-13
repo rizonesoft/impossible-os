@@ -191,6 +191,12 @@ int                     nvme_write_sectors(int ctrl_idx, uint64_t lba,
 int                     nvme_flush(int ctrl_idx);    /* NVM Flush -- flush volatile write cache */
 int                     nvme_shutdown(int ctrl_idx); /* CC.SHN normal shutdown + poll CSTS.SHST */
 void                    nvme_shutdown_all(void);     /* shutdown every active controller (poweroff/reboot) */
+/* Ask `cond` until it answers non-zero or `timeout_ms` one-millisecond sleeps
+ * have passed, and once more after the last sleep. Returns cond's answer, or 0
+ * on timeout. Every NVMe poll loop goes through it. */
+int nvme_poll_ms(int (*cond)(struct nvme_controller *, void *), struct nvme_controller *nc,
+                 void *arg, uint32_t timeout_ms);
+
 #ifdef KERNEL_TESTS
 /* Run a read or a flush on a caller-built controller (its registers and
  * queues are RAM the test owns); it never enters the discovery array. */

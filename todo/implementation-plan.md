@@ -433,7 +433,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                          | Needs      | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [/]  | `D05 T04 §17` | FAT32 Volume-Lock Hold Time -- No Blocking Disk I/O Under the `cli` `vol->lock`                      | none       |    16 |
+| [/]  | `D05 T04 §17` | FAT32 Volume-Lock Hold Time -- No Blocking Disk I/O Under the `cli` `vol->lock`                      | none       |    17 |
 | [/]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                                           | none       |    20 |
 | [ ]  | `D05 T04 §23` | A FAT32 node found by lookup stays that file until the VFS claims it                                 | none       |     4 |
 | [ ]  | `D02 T12 §45` | FAT32 chain trust: one repair rule and checked successors                                            | none       |     4 |
@@ -909,7 +909,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [x]  | `D01 T19 §2`  | TEST UNIT READY Poll Loop                                                                            | none       |     6 |
 | [x]  | `D01 T19 §3`  | MSC BOT Retry on Transient Errors                                                                    | none       |    10 |
 | [x]  | `D01 T19 §4`  | USB Transport Error Recovery (Stall/Halt Handling)                                                   | none       |     9 |
-| [ ]  | `D01 T19 §5`  | Bulk Transfer Timeouts                                                                               | none       |    10 |
+| [ ]  | `D01 T19 §5`  | Bulk Transfer Timeouts                                                                               | none       |    11 |
 | [ ]  | `D01 T19 §7`  | XUSB2PR Port-Ready Polling (Intel EHCI→xHCI)                                                         | none       |     5 |
 | [x]  | `D01 T19 §6`  | Remove sleep_ms(2000) Hack                                                                           | none       |     4 |
 | [x]  | `D01 T19 §8`  | klog_disk_flush Bounded Loop                                                                         | none       |     7 |

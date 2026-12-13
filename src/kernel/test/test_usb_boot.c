@@ -16,6 +16,8 @@
 #include "kernel/drivers/xhci_ring.h"
 #include "kernel/drivers/usb_legacy.h"
 #include "kernel/drivers/usb_boot_report.h"
+#include "kernel/sched/task.h"
+#include "kernel/timer.h"
 
 /* Read-only query: safe with or without a controller. When a USB MSC device is
  * present, READ CAPACITY validation (usb_msc.c) guarantees an active device
@@ -264,6 +266,42 @@ static void test_usb_boot_residue_short(void)
     TEST_ASSERT(!msc_residue_short(0, 8), "alloc-len, residue 8 -> tolerated");
 }
 
+/* The command gate's wait ends after 30 s on the clock even when each sleep
+ * lasted a whole 10 ms tick, and after 30000 sleeps when the clock stood still. */
+static void test_msc_gate_wait_bound(void)
+{
+    const uint64_t s = 5000000000ull, ms = 1000000ull;
+
+    TEST_ASSERT_EQ(msc_gate_wait_over(s, s + 29999 * ms, 2999), 0,
+                   "29.999 s, 2999 tick-long sleeps: still waiting");
+    TEST_ASSERT_EQ(msc_gate_wait_over(s, s + 30000 * ms, 3000), 1,
+                   "30 s of 10 ms ticks ends the wait at 3000 sleeps, not 30000");
+    TEST_ASSERT_EQ(msc_gate_wait_over(s, s, 29999), 0, "a stopped clock: 29999 sleeps still wait");
+    TEST_ASSERT_EQ(msc_gate_wait_over(s, s, 30000), 1, "a stopped clock: 30000 measured sleeps end it");
+    TEST_ASSERT_EQ(msc_gate_wait_over(s, s - 1, 10), 0, "a clock reading before the start is no time passed");
+}
+
+/* A command issued from inside a held command on the same device (a log line
+ * reaching a file on that drive) is refused at once, not left waiting. */
+static void test_msc_gate_refuses_its_holder(void)
+{
+    const int idx = XHCI_MAX_DEVICES - 1;
+    uint64_t t0;
+
+    if (!thread_current()) {
+        TEST_SKIP("no current thread");
+        return;
+    }
+    TEST_ASSERT_EQ(msc_gate_acquire(idx), 0, "the free gate is taken");
+    t0 = uptime_ns();
+    TEST_ASSERT_EQ(msc_gate_acquire(idx), -1, "the holder's nested command is refused");
+    TEST_ASSERT(uptime_ns() - t0 < 1000000000ull, "at once, without waiting out the budget");
+    msc_gate_release(idx);
+    TEST_ASSERT_EQ(msc_gate_acquire(idx), 0, "released, it is taken again");
+    msc_gate_release(idx);
+    TEST_ASSERT_EQ(msc_gate_acquire(-1), -1, "a bad index is refused");
+}
+
 /* msc_host_short: the host-observed byte count is the authoritative short-
  * transfer guard for exact-length commands (transferred < requested), catching
  * a flaky device that under-delivers data but misreports the CSW residue.
@@ -424,6 +462,10 @@ void test_register_usb_boot(void)
                             test_usb_boot_cc_is_halt, TEST_CAT_STORAGE);
     test_suite_register_cat("usb-boot: CSW residue short-transfer policy",
                             test_usb_boot_residue_short, TEST_CAT_STORAGE);
+    test_suite_register_cat("usb-boot: the command gate waits 30 s by the clock",
+                            test_msc_gate_wait_bound, TEST_CAT_STORAGE);
+    test_suite_register_cat("usb-boot: a gate holder's own nested command is refused",
+                            test_msc_gate_refuses_its_holder, TEST_CAT_STORAGE);
     test_suite_register_cat("usb-boot: host-observed short-transfer policy",
                             test_usb_boot_host_short, TEST_CAT_STORAGE);
     test_suite_register_cat("usb-boot: SCSI whole-command retry decision",

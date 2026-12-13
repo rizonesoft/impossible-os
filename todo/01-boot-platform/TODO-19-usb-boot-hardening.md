@@ -206,6 +206,9 @@ Add bounded timeouts to all bulk transfers. The current code polls the xHCI even
   - §4 recovery rejects EP0, so this needs its own abort path: Stop Endpoint DCI 1, Set TR Dequeue on `ep0_ring`, slot-reset fallback.
   - No other TODO owns it, so nothing external will unblock it; the blocker is the design decision itself.
   - Control transfers keep their 500ms bound meanwhile, which is bounded and safe, just not recoverable.
+- [x] MSC command gate bounded on elapsed time (`msc_gate_wait_over`: 30 s by `uptime_ns`, or 30000 measured sleeps when the clock stands still)
+  - The gate records its holder; a nested command from the holder's own thread (a klog reaching a disk sink on that drive) is refused at once.
+  - XREF: 05-storage-filesystems/TODO-04 section 17 (round 6 item).
 - [x] Commit: `"drivers: USB bulk transfer timeouts -- TSC deadline, Stop Endpoint, retry integration"`
 
 **Test checkpoint:** Disconnect USB device during a bulk transfer (QEMU `device_del` mid-I/O) -- kernel logs timeout within 5 seconds instead of hanging. Boot continues if the device was not the boot drive. If boot drive times out, fall back to the no-USB boot path with a clear error message.

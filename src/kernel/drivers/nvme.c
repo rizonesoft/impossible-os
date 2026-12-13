@@ -73,13 +73,73 @@ static void nvme_memset(void *dst, uint8_t val, uint64_t n)
 
 /* ---- Admin command submission ---- */
 
+
+/* Ask `cond` until it answers non-zero or `timeout_ms` one-millisecond sleeps
+ * have passed, and once more after the last sleep, so a change during that
+ * sleep is never taken for a timeout. Returns cond's answer, 0 on timeout. */
+int nvme_poll_ms(int (*cond)(struct nvme_controller *, void *), struct nvme_controller *nc,
+                 void *arg, uint32_t timeout_ms)
+{
+    for (uint32_t slept = 0;; slept++) {
+        int rc = cond(nc, arg);
+
+        if (rc != 0)
+            return rc;
+        if (slept >= timeout_ms)
+            return 0;
+        sleep_ms(1);
+    }
+}
+
+/* 1 with the status word when the admin CQ head holds a new completion. */
+static int nvme_admin_cqe_ready(struct nvme_controller *nc, void *status_out)
+{
+    uint16_t status = nc->admin_cq[nc->admin_cq_head].status;
+
+    if ((status & 1) != nc->admin_cq_phase)
+        return 0;
+    *(uint16_t *)status_out = status;
+    return 1;
+}
+
+/* 1 with the status word when the I/O CQ head holds a new completion. */
+static int nvme_io_cqe_ready(struct nvme_controller *nc, void *status_out)
+{
+    uint16_t status = nc->io_cq[nc->io_cq_head].status;
+
+    if ((status & 1) != nc->io_cq_phase)
+        return 0;
+    *(uint16_t *)status_out = status;
+    return 1;
+}
+
+/* 1 when CSTS.RDY reads as *(int *)want; -1 on Controller Fatal Status. */
+static int nvme_csts_rdy_is(struct nvme_controller *nc, void *want)
+{
+    uint32_t csts = nvme_read32(nc->mmio_base, NVME_REG_CSTS);
+
+    if (!!(csts & NVME_CSTS_RDY) == *(int *)want)
+        return 1;
+    return (csts & NVME_CSTS_CFS) ? -1 : 0;
+}
+
+/* 1 when CSTS.SHST reports the shutdown complete; -1 on Controller Fatal Status. */
+static int nvme_csts_shut_down(struct nvme_controller *nc, void *unused)
+{
+    uint32_t csts = nvme_read32(nc->mmio_base, NVME_REG_CSTS);
+
+    (void)unused;
+    if (csts & NVME_CSTS_CFS)
+        return -1;
+    return (csts & NVME_CSTS_SHST_MASK) == NVME_CSTS_SHST_COMPLETE ? 1 : 0;
+}
+
 static int nvme_submit_admin_cmd(struct nvme_controller *nc,
                                  struct nvme_sqe *cmd,
                                  uint32_t timeout_ms)
 {
     volatile struct nvme_sqe *sqe;
-    volatile struct nvme_cqe *cqe;
-    uint32_t db_stride, elapsed;
+    uint32_t db_stride;
     uint16_t status;
 
     /* Doorbell stride in bytes: 4 << DSTRD */
@@ -103,22 +163,11 @@ static int nvme_submit_admin_cmd(struct nvme_controller *nc,
     wmb();
     nvme_write32(nc->mmio_base, NVME_REG_DOORBELL_BASE, nc->admin_sq_tail);
 
-    /* Poll CQ for completion (volatile CQE access prevents compiler CSE) */
-    elapsed = 0;
-    while (elapsed < timeout_ms) {
-        cqe = &nc->admin_cq[nc->admin_cq_head];
-        status = cqe->status;
+    /* Poll CQ for completion (volatile CQE access prevents compiler CSE;
+     * the phase bit is bit 0 of the status word) */
+    if (nvme_poll_ms(nvme_admin_cqe_ready, nc, &status, timeout_ms) != 1)
+        return -1;  /* timeout */
 
-        /* Phase bit is bit 0 of status word */
-        if ((status & 1) == nc->admin_cq_phase)
-            goto done;
-
-        sleep_ms(1);
-        elapsed++;
-    }
-    return -1;  /* timeout */
-
-done:
     /* Check status (bits 15:1, shift right 1 to get SCT+SC) */
     if ((status >> 1) != 0) {
         klog(LOG_ERROR, "nvme", "admin cmd failed: status=0x%x",
@@ -388,7 +437,7 @@ static int nvme_submit_io_cmd(struct nvme_controller *nc,
 {
     volatile struct nvme_sqe *sqe;
     volatile struct nvme_cqe *cqe;
-    uint32_t db_stride, elapsed;
+    uint32_t db_stride;
     uint16_t status;
 
     db_stride = 4u << nc->dstrd;
@@ -446,17 +495,8 @@ static int nvme_submit_io_cmd(struct nvme_controller *nc,
         __asm__ volatile("pause");
     }
     nc->io_slept++;
-    elapsed = 0;
-    while (elapsed < timeout_ms) {
-        cqe = &nc->io_cq[nc->io_cq_head];
-        status = cqe->status;
-
-        if ((status & 1) == nc->io_cq_phase)
-            goto done;
-
-        sleep_ms(1);
-        elapsed++;
-    }
+    if (nvme_poll_ms(nvme_io_cqe_ready, nc, &status, timeout_ms) == 1)
+        goto done;
     /* Timeout: a completion may still arrive late for this command. With no
      * per-command CID matching in this polled path (phase bit only), the next
      * command would consume that stale CQE as its own. Poison the queue so all
@@ -495,7 +535,8 @@ static int nvme_init_controller(uint8_t bus, uint8_t dev, uint8_t func)
     struct nvme_controller *nc;
     uint32_t bar0, bar1, vs, cc, csts;
     uint64_t cap, mmio_phys;
-    uint32_t timeout_ms, elapsed;
+    uint32_t timeout_ms;
+    int rdy;
 
     if (num_controllers >= NVME_MAX_CONTROLLERS) {
         klog(LOG_WARN, "nvme", "Too many controllers (max %u)",
@@ -617,19 +658,13 @@ static int nvme_init_controller(uint8_t bus, uint8_t dev, uint8_t func)
         nvme_write32(nc->mmio_base, NVME_REG_CC, cc);
 
         /* Wait for CSTS.RDY == 0 */
-        elapsed = 0;
-        while (elapsed < timeout_ms) {
-            csts = nvme_read32(nc->mmio_base, NVME_REG_CSTS);
-            if (!(csts & NVME_CSTS_RDY))
-                break;
-            if (csts & NVME_CSTS_CFS) {
-                klog(LOG_ERROR, "nvme", "controller fatal status during disable");
-                return -1;
-            }
-            sleep_ms(1);
-            elapsed++;
+        int want = 0, rc = nvme_poll_ms(nvme_csts_rdy_is, nc, &want, timeout_ms);
+
+        if (rc < 0) {
+            klog(LOG_ERROR, "nvme", "controller fatal status during disable");
+            return -1;
         }
-        if (elapsed >= timeout_ms) {
+        if (rc == 0) {
             klog(LOG_ERROR, "nvme", "controller disable timeout (%u ms)",
                  (uint64_t)timeout_ms);
             return -1;
@@ -673,19 +708,16 @@ static int nvme_init_controller(uint8_t bus, uint8_t dev, uint8_t func)
     nvme_write32(nc->mmio_base, NVME_REG_CC, cc);
 
     /* Wait for CSTS.RDY == 1 */
-    elapsed = 0;
-    while (elapsed < timeout_ms) {
-        csts = nvme_read32(nc->mmio_base, NVME_REG_CSTS);
-        if (csts & NVME_CSTS_RDY)
-            break;
-        if (csts & NVME_CSTS_CFS) {
-            klog(LOG_ERROR, "nvme", "controller fatal status during enable");
-            return -1;
-        }
-        sleep_ms(1);
-        elapsed++;
+    {
+        int want = 1;
+
+        rdy = nvme_poll_ms(nvme_csts_rdy_is, nc, &want, timeout_ms);
     }
-    if (elapsed >= timeout_ms) {
+    if (rdy < 0) {
+        klog(LOG_ERROR, "nvme", "controller fatal status during enable");
+        return -1;
+    }
+    if (rdy == 0) {
         klog(LOG_ERROR, "nvme", "controller enable timeout (%u ms)",
              (uint64_t)timeout_ms);
         return -1;
@@ -1029,7 +1061,7 @@ int nvme_test_flush(struct nvme_controller *nc)
 int nvme_shutdown(int ctrl_idx)
 {
     struct nvme_controller *nc;
-    uint32_t cc, csts, timeout_ms, elapsed;
+    uint32_t cc, timeout_ms;
 
     nc = nvme_get_controller(ctrl_idx);
     if (!nc || !nc->active)
@@ -1068,21 +1100,19 @@ int nvme_shutdown(int ctrl_idx)
     cc = (cc & ~NVME_CC_SHN_MASK) | NVME_CC_SHN_NORMAL;
     nvme_write32(nc->mmio_base, NVME_REG_CC, cc);
 
-    elapsed = 0;
-    while (elapsed < timeout_ms) {
-        csts = nvme_read32(nc->mmio_base, NVME_REG_CSTS);
-        if (csts & NVME_CSTS_CFS) {
+    {
+        int rc = nvme_poll_ms(nvme_csts_shut_down, nc, NULL, timeout_ms);
+
+        if (rc < 0) {
             atomic_set(&nc->io_busy, 0);
             klog(LOG_ERROR, "nvme", "controller fatal status during shutdown");
             return -1;
         }
-        if ((csts & NVME_CSTS_SHST_MASK) == NVME_CSTS_SHST_COMPLETE) {
+        if (rc > 0) {
             atomic_set(&nc->io_busy, 0);
             klog(LOG_INFO, "nvme", "shutdown complete");
             return 0;
         }
-        sleep_ms(1);
-        elapsed++;
     }
     atomic_set(&nc->io_busy, 0);
     klog(LOG_WARN, "nvme", "shutdown notification timeout");
