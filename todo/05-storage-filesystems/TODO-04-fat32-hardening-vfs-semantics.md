@@ -572,6 +572,9 @@ Windows file system drivers support opportunistic locks that allow clients to ca
 - [x] A volume mounted read-only is sealed at shutdown with nothing written and no failure reported; one forced read-only later still reports (reconciliation pass, P2)
   - Test: `fat32_read_only_mount_seals_without_failure`.
 
+> **Verified:** 2026-12-13 | commit `9f2c77c8c` | all items | build OK | full suite 73641 kernel + 17 user-mode passed, smoke matrix 50/50
+> **Quality reviewed:** 2026-12-13 | Codex 50x (plan, round, performance, completion, reconciliation) | every P1/P2 fixed and named above, rename recovery filed in section 24 | scope: kernel-code-quality
+
 ---
 
 ## 18. Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)
