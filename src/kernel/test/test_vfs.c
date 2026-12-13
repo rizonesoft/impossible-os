@@ -382,6 +382,77 @@ static int test_doc_unlink(struct vfs_node *dir, const char *name)
     return 0;
 }
 
+/* An overwrite-or-create that creates its file: the driver's open sees no
+ * truncate, so it runs no overwrite check on a file the open just made. */
+static struct vfs_node test_cr_root, test_cr_file;
+static int test_cr_made;
+static uint32_t test_cr_open_flags;
+
+static struct vfs_node *test_cr_finddir(struct vfs_node *dir, const char *name)
+{
+    (void)dir;
+    return (test_cr_made && name[0] == 'N' && name[1] == '\0') ? &test_cr_file : (struct vfs_node *)0;
+}
+
+static int test_cr_create(struct vfs_node *parent, const char *name, uint8_t type)
+{
+    (void)parent;
+    (void)name;
+    (void)type;
+    test_cr_made = 1;
+    return 0;
+}
+
+static int test_cr_open(struct vfs_node *node, uint32_t flags)
+{
+    (void)node;
+    test_cr_open_flags = flags;
+    return 0;
+}
+
+static void test_vfs_created_file_is_not_truncated(void)
+{
+    static struct vfs_ops ops, file_ops;
+    static struct vfs_fs_driver drv;
+    char fpath[5] = { 0, ':', '\\', 'N', 0 };
+    char letter = 0, c;
+    int slot, created = 0;
+    struct vfs_node *n;
+
+    memset(&ops, 0, sizeof(ops));
+    memset(&file_ops, 0, sizeof(file_ops));
+    ops.finddir = test_cr_finddir;
+    ops.create = test_cr_create;
+    file_ops.open = test_cr_open;
+    drv.name = "test-cr";
+    drv.ops = &ops;
+    memset(&test_cr_root, 0, sizeof(test_cr_root));
+    memset(&test_cr_file, 0, sizeof(test_cr_file));
+    test_cr_root.type = VFS_DIRECTORY;
+    test_cr_root.ops = &ops;
+    test_cr_file.type = VFS_FILE;
+    test_cr_file.ops = &file_ops;
+    test_cr_file.parent = &test_cr_root;
+    memcpy(test_cr_file.name, "N", 2);
+    test_cr_made = 0;
+    test_cr_open_flags = 0;
+    for (c = 'Z'; c > 'C' && !letter; c--)
+        if (vfs_mount(c, &drv, &test_cr_root) == 0)
+            letter = c;
+    if (!letter) {
+        TEST_SKIP("no free drive letter");
+        return;
+    }
+    fpath[0] = letter;
+    n = vfs_open_node(fpath, VFS_O_CREATE | VFS_O_WRITE | VFS_O_TRUNC, &slot, (int *)0, &created);
+    TEST_ASSERT_NOT_NULL(n, "an overwrite-or-create of a missing name opens");
+    TEST_ASSERT(test_cr_made && created, "and creates the file");
+    TEST_ASSERT_EQ(test_cr_open_flags & VFS_O_TRUNC, 0u, "and the driver's open sees no truncate");
+    if (n)
+        vfs_close_slot(n, slot);
+    (void)vfs_unmount(letter);
+}
+
 static void test_vfs_failed_delete_on_close_open(void)
 {
     static struct vfs_ops ops;
@@ -620,6 +691,8 @@ void test_register_vfs(void)
     test_suite_register_cat("VFS: byte-range locks", test_vfs_range_locks, TEST_CAT_FS);
     test_suite_register_cat("VFS: a failed delete-on-close open deletes nothing",
                             test_vfs_failed_delete_on_close_open, TEST_CAT_FS);
+    test_suite_register_cat("vfs: a file an open creates is not truncated by it",
+                            test_vfs_created_file_is_not_truncated, TEST_CAT_FS);
     test_suite_register_cat("VFS: a truncate publishes the size under its lock",
                             test_vfs_truncate_publishes_size, TEST_CAT_FS);
     test_suite_register_cat("VFS: rename REPLACE_EXISTING flag bit",

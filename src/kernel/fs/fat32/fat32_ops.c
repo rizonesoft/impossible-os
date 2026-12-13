@@ -210,7 +210,10 @@ static int fat32_file_read(struct vfs_node *node, uint32_t offset,
 
     /* LOCKING GAP (tracked, storage domain): this read path touches the
      * shared sector cache (overlay in fat32_read_sectors_multi, FAT
-     * walks via fat32_next_cluster_checked) WITHOUT vol->lock. Taking vol->lock
+     * walks via fat32_next_cluster_checked) WITHOUT vol->lock. A FAT walk
+     * reads into a buffer of its own and a read never writes a dirty sector
+     * back, so it cannot corrupt a writer; it can still race on a slot's
+     * bookkeeping (the FAT32 volume-lock hold-time work, storage domain). Taking vol->lock
      * here deadlocks: it is a cli-spinlock and blkdev_read can wait on
      * an IRQ-driven completion. The write path already holds vol->lock
      * across device I/O (same violation, opposite direction); the fix
@@ -1146,6 +1149,12 @@ static int fat32_vfs_replace(struct vfs_node *node, uint32_t attributes)
     if (!vol || vol->read_only || (node->type & VFS_DIRECTORY) || !node->name[0])
         return -1;
     spin_lock(&vol->lock);
+    /* A volume whose clean marker is staged takes no replace: the marker
+     * would vouch for a chain the replace has not yet settled. */
+    if (vol->sealed) {
+        spin_unlock(&vol->lock);
+        return -1;
+    }
     rc = fat32_replace_entry(vol, f, attributes, 0, &old_chain);
     if (rc == 0)
         node->size = 0;
@@ -1726,7 +1735,12 @@ int fat32_is_dirty(struct fat32_volume *vol)
 
 void fat32_mark_dirty(struct fat32_volume *vol)
 {
-    if (vol) fat32_set_dirty_marker(vol);
+    if (!vol)
+        return;
+    fat32_set_dirty_marker(vol);
+    spin_lock(&vol->lock);
+    vol->sealed = 0;   /* marked in use again: replaces are admitted */
+    spin_unlock(&vol->lock);
 }
 
 void fat32_mark_clean(struct fat32_volume *vol)
@@ -1739,6 +1753,7 @@ void fat32_mark_clean(struct fat32_volume *vol)
      * next mount repairs it and counts its free space instead of trusting a
      * count that may be stale. */
     spin_lock(&vol->lock);
+    vol->sealed = 1;   /* no replace starts after this, until fat32_mark_dirty */
     if (fat32_fsinfo_flush(vol) != 0 || scache_flush(vol) != 0)
         klog(LOG_WARN, "fat32", "clean marker withheld: volume metadata did not reach the device");
     else if (vol->needs_repair || vol->reclaims_pending)

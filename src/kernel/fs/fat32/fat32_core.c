@@ -228,6 +228,30 @@ static scache_entry_t *scache_lookup(struct fat32_volume *vol, uint32_t sector)
     return (scache_entry_t *)0;
 }
 
+/* A slot for a read: a free one, or the least recently used clean one. A read
+ * never writes a dirty sector back, so a reader that runs without vol->lock
+ * (fat32_file_read) cannot put an old copy of a sector on the device after a
+ * writer changed it; with every slot dirty the read goes around the cache. */
+static scache_entry_t *scache_evict_clean(struct fat32_volume *vol)
+{
+    int i;
+    int lru_idx = -1;
+    uint32_t lru_val = 0xFFFFFFFF;
+
+    for (i = 0; i < SCACHE_SLOTS; i++) {
+        if (!vol->cache[i].valid)
+            return &vol->cache[i];
+        if (!vol->cache[i].dirty && vol->cache[i].last_access < lru_val) {
+            lru_val = vol->cache[i].last_access;
+            lru_idx = i;
+        }
+    }
+    if (lru_idx < 0)
+        return (scache_entry_t *)0;
+    vol->cache[lru_idx].valid = 0;
+    return &vol->cache[lru_idx];
+}
+
 static scache_entry_t *scache_evict(struct fat32_volume *vol)
 {
     int i;
@@ -313,9 +337,9 @@ int fat32_read_sector(struct fat32_volume *vol, uint32_t sector, void *buf)
         return 0;
     }
 
-    e = scache_evict(vol);
+    e = scache_evict_clean(vol);
     if (!e) {
-        /* Cache full of unwritable dirty sectors: read around it. */
+        /* Cache full of dirty sectors: read around it. */
         return blkdev_read(vol->dev, sector, 1, dst) != 0 ? -1 : 0;
     }
     if (blkdev_read(vol->dev, sector, 1, e->data) != 0)
@@ -422,9 +446,11 @@ int fat32_read_fat_entry(struct fat32_volume *vol, uint32_t cluster, uint32_t *o
     uint32_t fat_sector = vol->bpb.first_fat_sector + (fat_offset / 512);
     uint32_t entry_offset = fat_offset % 512;
 
-    if (fat32_read_sector(vol, fat_sector, vol->sector_buf) != 0)
+    uint8_t buf[512];   /* private: a lock-free reader shares vol->sector_buf with no one */
+
+    if (fat32_read_sector(vol, fat_sector, buf) != 0)
         return -1;
-    *out = *(uint32_t *)&vol->sector_buf[entry_offset] & 0x0FFFFFFF;
+    *out = *(uint32_t *)&buf[entry_offset] & 0x0FFFFFFF;
     return 0;
 }
 
@@ -501,9 +527,11 @@ int fat32_next_cluster_checked(struct fat32_volume *vol, uint32_t cluster,
     uint32_t fat_sector = vol->bpb.first_fat_sector + (fat_offset / 512);
     uint32_t entry_offset = fat_offset % 512;
 
-    if (fat32_read_sector(vol, fat_sector, vol->sector_buf) != 0)
+    uint8_t buf[512];   /* private: fat32_file_read walks chains without vol->lock */
+
+    if (fat32_read_sector(vol, fat_sector, buf) != 0)
         return -1;
-    *out = (*(uint32_t *)&vol->sector_buf[entry_offset]) & 0x0FFFFFFF;
+    *out = (*(uint32_t *)&buf[entry_offset]) & 0x0FFFFFFF;
     /* A link that is neither a data cluster nor an end of chain (a bad or
      * reserved marker, a cluster past the volume) is no successor: a caller
      * turning it into a sector would wrap into the FAT or past the disk. Free

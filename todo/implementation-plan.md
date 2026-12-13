@@ -433,7 +433,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                          | Needs      | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [/]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                                           | none       |    17 |
+| [/]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                                           | none       |    20 |
 | [ ]  | `D02 T12 §45` | FAT32 chain trust: one repair rule and checked successors                                            | none       |     4 |
 | [ ]  | `D02 T12 §46` | FAT32 write-path performance: growth, gaps and first clusters                                        | none       |    11 |
 | [ ]  | `D05 T04 §19` | Create options: share access, file attributes and the create race                                    | none       |     6 |

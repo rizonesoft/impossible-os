@@ -454,8 +454,8 @@ Windows file system drivers support opportunistic locks that allow clients to ca
 - [ ] Commit: `"fs/fat32: drop blocking disk I/O out of the cli vol->lock window"`
 - [ ] Create and replace leave the `cli` lock too: `fat32_vfs_create` (one directory scan for every numeric-tail candidate) and the overwrite truncate by short name do their I/O outside it (XREF: 02-kernel-core/TODO-12 section 43)
 - [ ] A file's chain proof survives frees of other chains: invalidate per chain (a cluster-owner map or chain epochs), not by the volume-wide `fat_gen`, so an appender beside deletes walks no chain (XREF: 02-kernel-core/TODO-12 section 43)
-- [ ] Readers take the volume's synchronization, or read into a private sector, so a lock-free `fat32_file_read` never swaps `vol->sector_buf` under a FAT walk or writes back a stale dirty sector it evicted
-  - Consumers: `fat32_free_chain` under `vol->lock` follows successors read through the shared buffer, and `scache_evict` from a reader can write an old directory sector after a replace published (02-kernel-core/TODO-12 section 44, round 3).
+- [ ] Lock-free `fat32_file_read` stops racing writers on sector-cache slot bookkeeping (valid, sector, last_access) by taking the volume's sleepable lock
+  - Done in 02-kernel-core/TODO-12 section 44: FAT walks read into a private buffer and a read never writes a dirty sector back; only the slot bookkeeping race remains.
 
 **Test checkpoint:** Delete a large directory on a FAT32 volume and confirm interrupts (timer tick / WDAT pet) keep firing during the operation; no watchdog reset on a full-volume BlackBox cleanup. Test on: QEMU TCG (device emulation), bare metal.
 
@@ -628,8 +628,8 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
   - Consumer: `needs_repair` and `reclaims_pending` withhold the clean marker after a replace that kept a chain (02-kernel-core/TODO-12 section 44); a volume that mounted clean keeps its old marker today.
 - [ ] The repair recovers a lost chain into `FOUND.NNN\FILENNNN.CHK` as chkdsk does, instead of freeing it (`fat32_fsck.c` lost-cluster pass)
   - A replace whose entry write could not be verified leaves the old chain allocated for exactly this (02-kernel-core/TODO-12 section 44); freeing it loses the contents a failed NtCreateFile promised to keep.
-- [ ] The final unmount closes admission to every mutation under `vol->lock` before staging the clean marker, and keeps it closed through the shutdown flush (`acpi.c` calls `fat32_mark_clean` then `vfs_flush`)
-  - A replace published between the two today leaves a pending chain under a clean marker (02-kernel-core/TODO-12 section 44, round 3).
+- [ ] The final unmount closes admission to every mutation, not only a replace, under `vol->lock` before staging the clean marker, and keeps it closed through the shutdown flush
+  - `vol->sealed` (02-kernel-core/TODO-12 section 44) refuses a replace from `fat32_mark_clean` until `fat32_mark_dirty`; writes, creates, deletes and renames still run after it.
 
 **Test checkpoint:** `FAT32: a half-linked cluster stays allocated`, `FAT32: an open node keeps its directory`, `VFS: a truncate publishes the size under its lock` and `ntfs: a listing needs no node per entry` pass, and each fails with its fix removed.
 

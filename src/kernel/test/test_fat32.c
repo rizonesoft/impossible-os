@@ -4972,6 +4972,62 @@ static void test_fat32_replace_frees_after_sync(void)
     fx_close(&fx);
 }
 
+/* Lock-free readers: a read never writes a dirty sector back, and a FAT walk
+ * reads into a buffer of its own, so neither can disturb a writer that holds
+ * vol->lock (a stale write-back, or a successor read from another sector). */
+static void test_fat32_reads_leave_writers_alone(void)
+{
+    struct fx_volume fx;
+    static uint8_t buf[512];
+    uint32_t base, s, w, next, d, i;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    base = cluster_to_sector(fx.vol, FX_ROOT_CLUSTER + 7u);
+    buf[0] = 0x5A;
+    TEST_ASSERT_EQ(fat32_write_sector(fx.vol, base, buf), 0, "a sector waits dirty in the cache");
+    w = fx.writes;
+    for (s = 1; s <= SCACHE_SLOTS + 4u; s++)
+        (void)fat32_read_sector(fx.vol, base + s, buf);
+    TEST_ASSERT_EQ(fx.writes, w, "reads past every slot write nothing back");
+    for (i = 0, d = 0; i < SCACHE_SLOTS; i++)
+        d += fx.vol->cache[i].valid && fx.vol->cache[i].dirty && fx.vol->cache[i].sector == base;
+    TEST_ASSERT_EQ(d, 1u, "and the dirty sector stays cached, dirty");
+    for (i = 0; i < 512u; i++)
+        fx.vol->sector_buf[i] = (uint8_t)(i * 7u + 3u);
+    (void)fat32_next_cluster_checked(fx.vol, FX_ROOT_CLUSTER, &next);
+    (void)fat32_read_fat_entry(fx.vol, FX_ROOT_CLUSTER, &next);
+    for (i = 0; i < 512u && fx.vol->sector_buf[i] == (uint8_t)(i * 7u + 3u); i++)
+        ;
+    TEST_ASSERT_EQ(i, 512u, "a FAT walk leaves the volume's shared sector buffer alone");
+    fx_close(&fx);
+}
+
+/* A volume whose clean marker is staged admits no replace until it is marked
+ * in use again. */
+static void test_fat32_replace_refused_when_sealed(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *n;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_root_dir(&fx, &root);
+    n = fx_populated(&fx, &root, "h.txt", FAT32_ATTR_HIDDEN);
+    TEST_ASSERT(n != NULL, "a populated hidden file");
+    if (n) {
+        uint32_t fc = ((struct fat32_file *)n->fs_data)->first_cluster;
+
+        fat32_mark_clean(fx.vol);
+        TEST_ASSERT(n->ops->replace(n, FAT32_ATTR_HIDDEN) != 0, "a replace after the clean marker is refused");
+        TEST_ASSERT_EQ(((struct fat32_file *)n->fs_data)->first_cluster, fc, "and keeps the file's chain");
+        fat32_mark_dirty(fx.vol);
+        TEST_ASSERT_EQ(n->ops->replace(n, FAT32_ATTR_HIDDEN), 0, "and admitted once the volume is in use again");
+    }
+    fx_close(&fx);
+}
+
 /* The window between publishing the empty entry and settling its old chain:
  * an unmount that marks the volume clean while the replace waits on its sync
  * leaves no clean marker, and a free whose FAT write-back fails marks the
@@ -5578,6 +5634,10 @@ void test_register_fat32(void)
                             test_fat32_failed_replace_keeps_file, TEST_CAT_FS);
     test_suite_register_cat("fat32: a replace frees the old chain after a device sync",
                             test_fat32_replace_frees_after_sync, TEST_CAT_FS);
+    test_suite_register_cat("fat32: lock-free reads write nothing back and share no buffer",
+                            test_fat32_reads_leave_writers_alone, TEST_CAT_FS);
+    test_suite_register_cat("fat32: a sealed volume refuses a replace",
+                            test_fat32_replace_refused_when_sealed, TEST_CAT_FS);
     test_suite_register_cat("fat32: a replace settles its old chain before a clean marker",
                             test_fat32_replace_reclaim_window, TEST_CAT_FS);
     test_suite_register_cat("fat32: an unverifiable replace write stops writes until repair",

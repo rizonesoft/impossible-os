@@ -2380,6 +2380,9 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [x] A hidden system file is refused when only one of the two bits is asked for (`test_fat32_replace_keeps_hidden_and_system`; round 1)
 - [x] An unmount while a replace waits on its sync leaves no clean marker, and a free whose FAT write-back fails marks the volume for repair (`reclaims_pending`; `test_fat32_replace_reclaim_window`; round 2)
 - [x] A volume that turned read-only writes nothing back from its sector cache (`scache_flush`, `scache_evict`; asserted in `test_fat32_replace_unverifiable_write`; round 2)
+- [x] Lock-free readers cannot corrupt a replace: FAT walks read into a private buffer and a read never writes a dirty sector back (`scache_evict_clean`; `test_fat32_reads_leave_writers_alone`; round 4)
+- [x] A staged clean marker seals the volume against a replace until it is marked in use (`vol->sealed`; `test_fat32_replace_refused_when_sealed`; round 4)
+- [x] A file an overwrite-or-create open makes reaches the driver without a truncate, so no overwrite check runs on it (`vfs_open_node`; `test_vfs_created_file_is_not_truncated`; round 4)
 
 > **Test runner:** `bash scripts/test.sh SUITE=fs` runs the `fat32:` and `NT file:` suites in `src/kernel/test/test_fat32.c` and `src/kernel/test/test_nt_file_native.c`, and `test_fileio.exe` runs in the user-mode pass of `bash scripts/test.sh`; `scripts\debug\kernel\run-fs-tests.bat` on Windows.
 > **Notes:**

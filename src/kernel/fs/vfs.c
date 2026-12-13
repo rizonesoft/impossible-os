@@ -570,8 +570,12 @@ struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot, int 
                     VFS_OPEN_FAIL(VFS_OPEN_EIO);
                 if (flags & VFS_O_EXCL)
                     VFS_OPEN_FAIL(VFS_OPEN_EEXIST);
-            } else if (node && created) {
-                *created = 1;   /* new and empty: nothing for a truncate to do */
+            } else if (node) {
+                /* New and empty: nothing for a truncate to do, and a driver
+                 * must not run an overwrite's checks or replace on it. */
+                flags &= ~VFS_O_TRUNC;
+                if (created)
+                    *created = 1;
             }
         }
         if (!node)
