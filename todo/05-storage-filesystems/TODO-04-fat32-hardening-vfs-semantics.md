@@ -701,6 +701,15 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
 
 **Test checkpoint:** the forced interleaving above passes and fails with the reservation removed.
 
+- [x] Rotation rollback can delete the only surviving name
+  - Fixed in section 17 round 10, `ffa5aa045`
+  - P1, round pass at `792a60aaf`, `src/kernel/fs/fat32/fat32_write.c:310-314`
+  - Recommendation: Confirm the source restoration on the device before discarding the destination. If restoration cannot be confirmed, preserve the destination and prevent further conflicting mutations until recovery. Add a cross-sector rotation regression using landed_fail_lba and a crash during rollback, then verify the history survives remount.
+- [x] A transient stat failure overwrites existing audit and health history
+  - Fixed in section 17 round 10, `ffa5aa045`
+  - P1, round pass at `792a60aaf`, `src/kernel/main/boot_audit.c:361-372`
+  - Recommendation: Use vfs_append on the opened file in both publishers so the write offset comes from its current size under the node lock. Retain stat for the rotation decision. Inject a one-shot directory read failure before opening an existing log and assert that its original bytes survive.
+
 ---
 
 ## Unit Tests
