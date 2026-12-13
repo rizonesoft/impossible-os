@@ -216,6 +216,40 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
   - P3, reconciliation pass at `0ca42a438`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:504-534`
   - Recommendation: Reconcile each historical finding against the actual implementation, distinguish missing regressions from pending runtime verification, correct the explicit versus close-triggered job paths, and derive the implementation-order count from the resulting statuses.
 
+- [ ] Acknowledged mutex ownership survives thread termination
+  - P1, reconciliation pass at `128abca6f`, `src/kernel/sched/mutex.c:282-291`
+  - Recommendation: Track owned NT mutants through acquisition, handoff, recursion and release. Abandon them during thread retirement and test termination both before and after handoff acknowledgement with a surviving waiter.
+- [ ] Multi-object mutex waits bypass priority inheritance
+  - P1, reconciliation pass at `128abca6f`, `src/kernel/sched/mutex.c:90-109`
+  - Recommendation: Include eligible mutex subscribers in owner donation and transitive recomputation, remove their donations on detach, and exercise the three-priority ordering with a live competitor.
+- [ ] The initial WaitAny acquisition ignores its finite deadline
+  - P2, reconciliation pass at `128abca6f`, `src/kernel/nt/nt_sync.c:1068-1079`
+  - Recommendation: Use deadline-aware locked acquisition for the initial finite scan. Preserve immediate polling semantics for zero timeouts and test delayed execution between deadline calculation and the first acquisition.
+- [ ] Semaphore permits are shared across incompatible deadlines
+  - P2, reconciliation pass at `128abca6f`, `src/kernel/sched/semaphore.c:190-218`
+  - Recommendation: Associate availability with each subscriber's deadline and intervening consumption, or reserve permits under the semaphore lock. Test mixed deadlines, a competing consumer and a subsequent late release.
+- [ ] Event eligibility survives consumption and a later signal
+  - P2, reconciliation pass at `128abca6f`, `src/kernel/sched/event.c:393-410`
+  - Recommendation: Tie eligibility to the current signal instance and invalidate it through every consuming path. Preserve redundant-set semantics while testing intervening single-object consumption and mixed subscriber deadlines.
+- [ ] Releasing an unacknowledged handoff grants expired subscribers a mutex
+  - P2, reconciliation pass at `128abca6f`, `src/kernel/sched/mutex.c:611-647`
+  - Recommendation: Share a guarded ownership-release implementation with mutex_unlock that resolves deadlines, selects the next eligible waiter and preserves FIFO and PI accounting. Test cancellation after another subscriber has expired.
+- [ ] Failed process creation still publishes and reuses observable PIDs
+  - P2, reconciliation pass at `128abca6f`, `src/kernel/nt/nt_process.c:163-206`
+  - Recommendation: Construct the child privately, reserve the canonical object and handle, finish inheritance, then publish the PID and namespace identity together. Inject failures at each boundary with a concurrent creator and opener.
+- [ ] Namespace failure still produces duplicate process identities
+  - P2, reconciliation pass at `128abca6f`, `src/kernel/nt/nt_process.c:33-51`
+  - Recommendation: Retain a single referenced PROCESS_OBJECT in the task or fail construction if canonical registration cannot complete. Test duplicate WaitAll handles after injected namespace insertion failure.
+- [ ] NT child waits lose their only automatic resource-reaping path
+  - P2, reconciliation pass at `128abca6f`, `src/kernel/nt/nt_sync.c:883-897`
+  - Recommendation: Provide an independent, exactly-once off-CPU process resource-reaping path while preserving terminal status and process-handle identity. Verify repeated NT-only create, terminate, wait and close cycles against allocation and handle baselines.
+- [ ] WaitAll rejects a continuously owned recursive mutex after delayed dispatch
+  - P2, reconciliation pass at `128abca6f`, `src/kernel/nt/nt_sync.c:758-767`
+  - Recommendation: Record continuously owned recursive-mutant eligibility during registration and validate ownership and recursion capacity during acquisition. Test a timely final event followed by dispatch after expiry.
+- [ ] The reconciliation record still overstates completion and omits repair regressions
+  - P3, reconciliation pass at `128abca6f`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:532-562`
+  - Recommendation: Reconcile the historical entries against the actual candidate, distinguish unresolved implementation work from missing tests and pending runtime verification, recalculate the counts, and add deterministic retirement, deadline and process-allocation regressions.
+
 ## 2. Dynamic Priority Aging
 
 Guarantee every thread eventually runs by boosting the effective priority of READY threads that have been waiting too long -- an exponential moving average (`sleep_avg`) raises the effective priority toward 0 while the thread starves, and resets when it runs.
