@@ -86,6 +86,25 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
 - [ ] Boot log: `[SCHED] priority queues active: 40 levels, O(1) bitmap dispatch`
 - [ ] Commit: `"sched: 40-level priority queues with O(1) bitmap dequeue"`
 
+- [ ] Always-runnable kernel workers can starve userland indefinitely
+  - P1, plan pass at `fa1d51fa5`, `src/kernel/sched/workqueue.c:77-85`
+  - Recommendation: Convert idle worker polling to genuine blocking waits with appropriate wakeups, include both worker implementations in the lease, and verify shell startup and user-thread progress with both workers active.
+- [ ] Process teardown can leave queued threads pointing at freed stacks
+  - P1, plan pass at `fa1d51fa5`, `src/kernel/sched/task.c:4467-4485`
+  - Recommendation: Define a task-wide retirement protocol that prevents further enqueue, removes every runnable sibling under its queue lock, and establishes quiescence before stack reclamation. Cover normal exit, remote termination and reap with regression tests.
+- [ ] NT suspension and termination bypass the proposed queue transitions
+  - P2, plan pass at `fa1d51fa5`, `src/kernel/nt/nt_process.c:424-469`
+  - Recommendation: Route both NT transitions through scheduler-owned removal and state-publication operations. Test suspension, nested resume, termination and slot reuse while the target is queued.
+- [ ] The dual priority scales invalidate the existing priority-inheritance comparison
+  - P2, plan pass at `fa1d51fa5`, `src/kernel/sched/mutex.c:86-94`
+  - Recommendation: Perform inheritance and restoration using the exact effective scheduler priority, retaining NT values as a compatibility representation. Expand the lease to mutex.c and test cross-default inheritance and scheduler levels that map to the same NT value.
+- [ ] Per-CPU queue placement has no consumer contract on the current SMP implementation
+  - P2, plan pass at `fa1d51fa5`, `src/kernel/sched/task.c:1069-1080`
+  - Recommendation: Keep runnable placement explicitly restricted to the BSP until AP dispatch and per-CPU execution state are implemented, or include that work in this plan. Test wakeups from another CPU and verify that every eligible queue has an active dispatcher.
+- [ ] The ring design does not establish constant-time arbitrary removal or lossless admission
+  - P3, plan pass at `fa1d51fa5`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:80-82`
+  - Recommendation: Specify a FIFO representation with constant-time unlink, such as an indexed intrusive circular list, and guarantee admission for every live thread or define transactional failure handling that preserves its previous membership and state.
+
 ## 2. Dynamic Priority Aging
 
 Guarantee every thread eventually runs by boosting the effective priority of READY threads that have been waiting too long -- an exponential moving average (`sleep_avg`) raises the effective priority toward 0 while the thread starves, and resets when it runs.

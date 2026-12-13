@@ -1,0 +1,606 @@
+/* ============================================================================
+ * sched.c -- 40-level O(1) priority run-queue scheduler
+ *
+ * Implements per-CPU 40-level intrusive FIFO run queues with a 64-bit occupancy
+ * bitmap and O(1) bit-scan-forward (bsf) dequeue.
+ * ============================================================================ */
+
+#include "kernel/sched/sched.h"
+#include "kernel/sched/task.h"
+#include "kernel/acpi.h"       /* MAX_CPUS */
+#include "kernel/klog.h"
+
+/* Per-CPU run queues, each guarded by its own IRQ-safe spinlock. */
+static run_queue_t g_run_queues[MAX_CPUS];
+
+/* Monotonic mapping from NT priority (0..31, higher = more urgent) to
+ * scheduler priority (0..39, 0 = highest, 39 = idle).
+ * Anchor points:
+ *   THREAD_PRIO_REALTIME (31) -> 0  (SCHED_PRIO_HIGHEST)
+ *   THREAD_PRIO_HIGH     (24) -> 3  (strictly above SCHED_PRIO_KERNEL = 5)
+ *   THREAD_PRIO_NORMAL   (16) -> 20 (SCHED_PRIO_USER)
+ *   THREAD_PRIO_LOW      (8)  -> 30
+ *   THREAD_PRIO_IDLE     (0)  -> 39 (SCHED_PRIO_IDLE) */
+static const uint8_t s_nt_to_sched[32] = {
+    39, 38, 36, 35, 34, 33, 32, 31,   /* NT  0..7  */
+    30, 29, 27, 26, 25, 24, 22, 21,   /* NT  8..15 */
+    20, 18, 15, 13, 11,  9,  7,  5,   /* NT 16..23 */
+     3,  3,  2,  2,  1,  1,  0,  0    /* NT 24..31 */
+};
+
+/* Monotonic compatibility mapping from scheduler priority (0..39, 0 = highest)
+ * back to NT priority (0..31, higher = more urgent). */
+static const uint8_t s_sched_to_nt[SCHED_PRIO_LEVELS] = {
+    31, 29, 27, 24, 24, 23, 22, 22,   /* sched  0..7  */
+    21, 21, 20, 20, 19, 19, 18, 18,   /* sched  8..15 */
+    17, 17, 17, 16, 16, 15, 14, 14,   /* sched 16..23 */
+    13, 12, 11, 10,  9,  9,  8,  7,   /* sched 24..31 */
+     6,  5,  4,  3,  2,  1,  1,  0    /* sched 32..39 */
+};
+
+_Static_assert(sizeof(s_nt_to_sched) == 32u, "NT priority table must cover 0..31");
+_Static_assert(sizeof(s_sched_to_nt) == SCHED_PRIO_LEVELS,
+               "scheduler-to-NT table must cover all 40 levels");
+
+uint8_t sched_prio_from_nt(uint32_t nt_prio)
+{
+    if (nt_prio > THREAD_PRIO_REALTIME)
+        nt_prio = THREAD_PRIO_REALTIME;
+    return s_nt_to_sched[nt_prio];
+}
+
+uint32_t sched_prio_to_nt(uint8_t sched_prio)
+{
+    if (sched_prio >= SCHED_PRIO_LEVELS)
+        sched_prio = (uint8_t)SCHED_PRIO_LOWEST;
+    return (uint32_t)s_sched_to_nt[sched_prio];
+}
+
+/* ---- Internal locked run-queue operations ------------------------------- */
+
+static int rq_enqueue_locked(run_queue_t *rq, struct thread *thr)
+{
+    uint8_t prio;
+    uint32_t st;
+    sched_prio_queue_t *q;
+
+    if (!rq || !thr)
+        return 0;
+    if (thr->rq_queued)
+        return 0;
+
+    st = __atomic_load_n(&thr->state, __ATOMIC_ACQUIRE);
+    if (st == THREAD_DEAD || st == THREAD_FREE)
+        return 0;
+
+    prio = thr->sched_prio;
+    if (prio >= SCHED_PRIO_LEVELS)
+        return 0;
+
+    q = &rq->queues[prio];
+    thr->rq_next = (struct thread *)0;
+    thr->rq_prev = q->tail;
+
+    if (q->tail)
+        q->tail->rq_next = thr;
+    else
+        q->head = thr;
+    q->tail = thr;
+
+    q->count++;
+    rq->count++;
+    rq->bitmap |= (1ULL << prio);
+
+    thr->rq_prio = prio;
+    __atomic_store_n(&thr->rq_cpu, rq->cpu_id, __ATOMIC_RELEASE);
+    __atomic_store_n(&thr->rq_queued, 1u, __ATOMIC_RELEASE);
+    return 1;
+}
+
+static int rq_unlink_locked(run_queue_t *rq, struct thread *thr)
+{
+    uint8_t prio;
+    sched_prio_queue_t *q;
+
+    if (!rq || !thr)
+        return 0;
+    if (!thr->rq_queued || thr->rq_cpu != rq->cpu_id)
+        return 0;
+
+    prio = thr->rq_prio;
+    if (prio >= SCHED_PRIO_LEVELS)
+        return 0;
+
+    q = &rq->queues[prio];
+    if (thr->rq_prev)
+        thr->rq_prev->rq_next = thr->rq_next;
+    else if (q->head == thr)
+        q->head = thr->rq_next;
+    else
+        return 0;
+
+    if (thr->rq_next)
+        thr->rq_next->rq_prev = thr->rq_prev;
+    else if (q->tail == thr)
+        q->tail = thr->rq_prev;
+
+    thr->rq_next = (struct thread *)0;
+    thr->rq_prev = (struct thread *)0;
+    __atomic_store_n(&thr->rq_queued, 0u, __ATOMIC_RELEASE);
+
+    if (q->count > 0)
+        q->count--;
+    if (rq->count > 0)
+        rq->count--;
+    if (q->count == 0)
+        rq->bitmap &= ~(1ULL << prio);
+
+    return 1;
+}
+
+static struct thread *rq_dequeue_locked(run_queue_t *rq)
+{
+    uint32_t prio;
+    sched_prio_queue_t *q;
+    struct thread *thr;
+
+    if (!rq || rq->bitmap == 0)
+        return (struct thread *)0;
+
+    /* bsf: lowest set bit index = highest priority non-empty level (O(1)). */
+    prio = (uint32_t)__builtin_ctzll(rq->bitmap);
+    if (prio >= SCHED_PRIO_LEVELS) {
+        rq->bitmap &= ((1ULL << SCHED_PRIO_LEVELS) - 1ULL);
+        return (struct thread *)0;
+    }
+
+    q = &rq->queues[prio];
+    thr = q->head;
+    if (!thr) {
+        rq->bitmap &= ~(1ULL << prio);
+        return (struct thread *)0;
+    }
+
+    q->head = thr->rq_next;
+    if (q->head)
+        q->head->rq_prev = (struct thread *)0;
+    else
+        q->tail = (struct thread *)0;
+
+    thr->rq_next = (struct thread *)0;
+    thr->rq_prev = (struct thread *)0;
+    __atomic_store_n(&thr->rq_queued, 0u, __ATOMIC_RELEASE);
+
+    if (q->count > 0)
+        q->count--;
+    if (rq->count > 0)
+        rq->count--;
+    if (q->count == 0)
+        rq->bitmap &= ~(1ULL << prio);
+
+    return thr;
+}
+
+/* ---- Initialization and accessors --------------------------------------- */
+
+void rq_init(run_queue_t *rq, uint32_t cpu_id)
+{
+    uint32_t i;
+
+    if (!rq)
+        return;
+
+    rq->lock.flag = 0;
+    rq->bitmap = 0;
+    rq->count = 0;
+    rq->cpu_id = cpu_id;
+    for (i = 0; i < SCHED_PRIO_LEVELS; i++) {
+        rq->queues[i].head = (struct thread *)0;
+        rq->queues[i].tail = (struct thread *)0;
+        rq->queues[i].count = 0;
+    }
+}
+
+void sched_init(void)
+{
+    uint32_t cpu;
+
+    for (cpu = 0; cpu < MAX_CPUS; cpu++)
+        rq_init(&g_run_queues[cpu], cpu);
+
+    klog(LOG_INFO, "sched",
+         "[SCHED] priority queues active: 40 levels, O(1) bitmap dispatch");
+}
+
+run_queue_t *sched_rq_for_cpu(uint32_t cpu_id)
+{
+    if (cpu_id >= MAX_CPUS)
+        return (run_queue_t *)0;
+    return &g_run_queues[cpu_id];
+}
+
+run_queue_t *sched_rq_dispatch_target(void)
+{
+    /* BSP (CPU 0) is the sole active dispatcher while APs park in ap_entry().
+     * Cross-CPU wakeups enqueue onto CPU 0's run queue under its IRQ-safe
+     * spinlock so no runnable thread is stranded on a parked AP queue. */
+    return &g_run_queues[0];
+}
+
+/* ---- Public O(1) run-queue primitives ----------------------------------- */
+
+int rq_enqueue(run_queue_t *rq, struct thread *thr)
+{
+    uint64_t flags;
+    int added;
+
+    if (!rq || !thr)
+        return 0;
+
+    spin_lock_irqsave(&rq->lock, &flags);
+    added = rq_enqueue_locked(rq, thr);
+    spin_unlock_irqrestore(&rq->lock, flags);
+    return added;
+}
+
+struct thread *rq_dequeue(run_queue_t *rq)
+{
+    uint64_t flags;
+    struct thread *thr;
+
+    if (!rq)
+        return (struct thread *)0;
+
+    spin_lock_irqsave(&rq->lock, &flags);
+    thr = rq_dequeue_locked(rq);
+    spin_unlock_irqrestore(&rq->lock, flags);
+    return thr;
+}
+
+int rq_remove(run_queue_t *rq, struct thread *thr)
+{
+    uint64_t flags;
+    int removed;
+
+    if (!rq || !thr)
+        return 0;
+
+    spin_lock_irqsave(&rq->lock, &flags);
+    removed = rq_unlink_locked(rq, thr);
+    spin_unlock_irqrestore(&rq->lock, flags);
+    return removed;
+}
+
+int rq_requeue_priority(struct thread *thr, uint8_t new_prio)
+{
+    uint32_t cpu;
+    run_queue_t *rq;
+    uint64_t flags;
+
+    if (!thr || new_prio >= SCHED_PRIO_LEVELS)
+        return -1;
+
+    cpu = __atomic_load_n(&thr->rq_cpu, __ATOMIC_ACQUIRE);
+    if (cpu >= MAX_CPUS)
+        cpu = 0;
+    rq = &g_run_queues[cpu];
+
+    spin_lock_irqsave(&rq->lock, &flags);
+    if (thr->rq_queued && thr->rq_cpu == cpu) {
+        if (thr->rq_prio != new_prio) {
+            rq_unlink_locked(rq, thr);
+            thr->sched_prio = new_prio;
+            rq_enqueue_locked(rq, thr);
+        } else {
+            thr->sched_prio = new_prio;
+        }
+    } else {
+        thr->sched_prio = new_prio;
+    }
+    spin_unlock_irqrestore(&rq->lock, flags);
+    return 0;
+}
+
+/* ---- Scheduler lifecycle helpers ---------------------------------------- */
+
+int sched_enqueue_thread(struct thread *thr)
+{
+    struct task *owner;
+    run_queue_t *rq;
+    uint64_t flags;
+    int added = 0;
+
+    if (!thr)
+        return 0;
+
+    owner = task_get_by_pid(thr->parent_task);
+    if (!owner)
+        return 0;
+
+    rq = sched_rq_dispatch_target();
+    spin_lock_irqsave(&rq->lock, &flags);
+    if (__atomic_load_n(&owner->state, __ATOMIC_ACQUIRE) != TASK_DEAD &&
+        __atomic_load_n(&thr->state, __ATOMIC_ACQUIRE) == THREAD_READY) {
+        added = rq_enqueue_locked(rq, thr);
+    }
+    spin_unlock_irqrestore(&rq->lock, flags);
+    return added;
+}
+
+int sched_dequeue_if_queued(struct thread *thr)
+{
+    uint32_t cpu;
+    run_queue_t *rq;
+    uint64_t flags;
+    int removed = 0;
+
+    if (!thr)
+        return 0;
+
+    cpu = __atomic_load_n(&thr->rq_cpu, __ATOMIC_ACQUIRE);
+    if (cpu >= MAX_CPUS)
+        cpu = 0;
+    rq = &g_run_queues[cpu];
+
+    spin_lock_irqsave(&rq->lock, &flags);
+    if (thr->rq_queued && thr->rq_cpu == cpu)
+        removed = rq_unlink_locked(rq, thr);
+    spin_unlock_irqrestore(&rq->lock, flags);
+    return removed;
+}
+
+int sched_remove_if_not_runnable(struct thread *thr)
+{
+    uint32_t cpu;
+    run_queue_t *rq;
+    uint64_t flags;
+    uint32_t st;
+    int removed = 0;
+
+    if (!thr)
+        return 0;
+
+    cpu = __atomic_load_n(&thr->rq_cpu, __ATOMIC_ACQUIRE);
+    if (cpu >= MAX_CPUS)
+        cpu = 0;
+    rq = &g_run_queues[cpu];
+
+    spin_lock_irqsave(&rq->lock, &flags);
+    st = __atomic_load_n(&thr->state, __ATOMIC_ACQUIRE);
+    if (st != THREAD_READY && st != THREAD_RUNNING &&
+        thr->rq_queued && thr->rq_cpu == cpu) {
+        removed = rq_unlink_locked(rq, thr);
+    }
+    spin_unlock_irqrestore(&rq->lock, flags);
+    return removed;
+}
+
+static int sched_thread_is_runnable(const struct task *t, const struct thread *thr)
+{
+    uint32_t tst, thst;
+
+    if (!t || !thr)
+        return 0;
+    tst = __atomic_load_n(&t->state, __ATOMIC_ACQUIRE);
+    if (tst != TASK_READY && tst != TASK_RUNNING)
+        return 0;
+    thst = __atomic_load_n(&thr->state, __ATOMIC_ACQUIRE);
+    return (thst == THREAD_READY || thst == THREAD_RUNNING);
+}
+
+struct thread *sched_pick_next_thread(struct task *prev_task,
+                                      struct thread *prev_thr)
+{
+    run_queue_t *rq = sched_rq_dispatch_target();
+    struct thread *cand = (struct thread *)0;
+    uint64_t flags;
+
+    spin_lock_irqsave(&rq->lock, &flags);
+
+    /* If prev is still runnable, place it at the tail of its priority queue
+     * (idempotent if already queued by an early wake). Popping the head of
+     * the highest non-empty level then yields strict priority preemption and
+     * exact FIFO round-robin among equal-priority peers. */
+    if (sched_thread_is_runnable(prev_task, prev_thr) && !prev_thr->rq_queued)
+        rq_enqueue_locked(rq, prev_thr);
+
+    while (rq->bitmap != 0) {
+        struct thread *t_cand = rq_dequeue_locked(rq);
+        struct task *owner;
+
+        if (!t_cand)
+            break;
+        owner = task_get_by_pid(t_cand->parent_task);
+        if (sched_thread_is_runnable(owner, t_cand)) {
+            cand = t_cand;
+            break;
+        }
+    }
+
+    spin_unlock_irqrestore(&rq->lock, flags);
+    return cand ? cand : prev_thr;
+}
+
+void sched_task_wake_ready(struct task *t)
+{
+    uint32_t ti, n;
+
+    if (!t || __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == TASK_DEAD)
+        return;
+
+    n = __atomic_load_n(&t->num_threads, __ATOMIC_ACQUIRE);
+    if (n > THREAD_MAX)
+        n = THREAD_MAX;
+
+    for (ti = 0; ti < n; ti++) {
+        if (__atomic_load_n(&t->threads[ti].state, __ATOMIC_ACQUIRE) == THREAD_READY)
+            sched_enqueue_thread(&t->threads[ti]);
+    }
+}
+
+void sched_task_retire_all(struct task *t)
+{
+    uint32_t ti, n;
+
+    if (!t)
+        return;
+
+    __atomic_store_n(&t->state, TASK_DEAD, __ATOMIC_RELEASE);
+
+    n = __atomic_load_n(&t->num_threads, __ATOMIC_ACQUIRE);
+    if (n > THREAD_MAX)
+        n = THREAD_MAX;
+
+    for (ti = 0; ti < n; ti++)
+        sched_dequeue_if_queued(&t->threads[ti]);
+}
+
+void sched_thread_retire(struct thread *thr)
+{
+    if (!thr)
+        return;
+
+    __atomic_store_n(&thr->state, THREAD_DEAD, __ATOMIC_RELEASE);
+    sched_dequeue_if_queued(thr);
+}
+
+/* ---- Priority control --------------------------------------------------- */
+
+int sched_set_thread_priority(uint32_t task_pid, uint32_t thread_id, uint32_t prio)
+{
+    struct task *t;
+    struct thread *thr;
+
+    if (prio >= SCHED_PRIO_LEVELS)
+        return -1;
+
+    t = task_get_by_pid(task_pid);
+    if (!t || thread_id >= t->num_threads)
+        return -1;
+
+    thr = &t->threads[thread_id];
+    thr->sched_base_prio = (uint8_t)prio;
+    thr->priority        = sched_prio_to_nt((uint8_t)prio);
+    thr->base_priority   = thr->priority;
+    return rq_requeue_priority(thr, (uint8_t)prio);
+}
+
+int thread_boost_sched_priority(uint32_t task_pid, uint32_t thread_id,
+                                uint8_t new_sched_prio)
+{
+    struct task *t;
+    struct thread *thr;
+    uint32_t cpu;
+    run_queue_t *rq;
+    uint64_t flags;
+    int boosted = 0;
+
+    if (new_sched_prio >= SCHED_PRIO_LEVELS)
+        return 0;
+
+    t = task_get_by_pid(task_pid);
+    if (!t || thread_id >= t->num_threads)
+        return 0;
+
+    thr = &t->threads[thread_id];
+    cpu = __atomic_load_n(&thr->rq_cpu, __ATOMIC_ACQUIRE);
+    if (cpu >= MAX_CPUS)
+        cpu = 0;
+    rq = &g_run_queues[cpu];
+
+    spin_lock_irqsave(&rq->lock, &flags);
+    if (new_sched_prio < thr->sched_prio) {
+        uint32_t nt_compat = sched_prio_to_nt(new_sched_prio);
+        if (thr->rq_queued && thr->rq_cpu == cpu) {
+            rq_unlink_locked(rq, thr);
+            thr->sched_prio = new_sched_prio;
+            rq_enqueue_locked(rq, thr);
+        } else {
+            thr->sched_prio = new_sched_prio;
+        }
+        if (nt_compat > thr->priority)
+            thr->priority = nt_compat;
+        boosted = 1;
+    }
+    spin_unlock_irqrestore(&rq->lock, flags);
+    return boosted;
+}
+
+/* ---- Invariant verification (for unit tests and diagnostics) ------------ */
+
+int rq_verify_invariants(run_queue_t *rq)
+{
+    uint64_t flags;
+    uint32_t prio;
+    uint32_t total = 0;
+    int err = 0;
+
+    if (!rq)
+        return -1;
+
+    spin_lock_irqsave(&rq->lock, &flags);
+
+    if ((rq->bitmap >> SCHED_PRIO_LEVELS) != 0) {
+        err = 1;
+        goto out;
+    }
+
+    for (prio = 0; prio < SCHED_PRIO_LEVELS; prio++) {
+        sched_prio_queue_t *q = &rq->queues[prio];
+        int bit_set = (rq->bitmap & (1ULL << prio)) != 0;
+
+        if (bit_set != (q->count > 0)) {
+            err = 2;
+            goto out;
+        }
+        if (q->count == 0) {
+            if (q->head != (struct thread *)0 || q->tail != (struct thread *)0) {
+                err = 3;
+                goto out;
+            }
+            continue;
+        }
+        if (!q->head || !q->tail || q->head->rq_prev != (struct thread *)0 ||
+            q->tail->rq_next != (struct thread *)0) {
+            err = 4;
+            goto out;
+        }
+
+        {
+            struct thread *cur = q->head;
+            struct thread *prev = (struct thread *)0;
+            uint32_t seen = 0;
+
+            while (cur) {
+                if (cur->rq_prev != prev) {
+                    err = 5;
+                    goto out;
+                }
+                if (!cur->rq_queued || cur->rq_prio != prio ||
+                    cur->rq_cpu != rq->cpu_id) {
+                    err = 6;
+                    goto out;
+                }
+                prev = cur;
+                cur = cur->rq_next;
+                seen++;
+                if (seen > q->count) {
+                    err = 7;
+                    goto out;
+                }
+            }
+            if (seen != q->count || prev != q->tail) {
+                err = 8;
+                goto out;
+            }
+            total += seen;
+        }
+    }
+
+    if (total != rq->count)
+        err = 9;
+
+out:
+    spin_unlock_irqrestore(&rq->lock, flags);
+    return err;
+}

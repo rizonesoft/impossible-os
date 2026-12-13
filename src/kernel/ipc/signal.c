@@ -47,6 +47,7 @@ int signal_send(uint32_t pid, int sig)
      * bit (no wake-without-signal window on SMP). */
     if (t->state == TASK_BLOCKED || t->state == TASK_WAITING) {
         t->state = TASK_READY;
+        sched_task_wake_ready(t);
     }
 
     /* No logging here: signal_send is ISR-reachable (Ctrl+C -> signal_send_group)
@@ -89,19 +90,19 @@ static void signal_default_action(struct task *t, int sig)
     switch (sig) {
     case SIGKILL:
         printk("[SIG] PID %u killed (SIGKILL)\n", (uint64_t)t->pid);
-        t->state = TASK_DEAD;
+        sched_task_retire_all(t);
         t->exit_status = -9;
         break;
 
     case SIGTERM:
         printk("[SIG] PID %u terminated (SIGTERM)\n", (uint64_t)t->pid);
-        t->state = TASK_DEAD;
+        sched_task_retire_all(t);
         t->exit_status = -15;
         break;
 
     case SIGINT:
         printk("[SIG] PID %u interrupted (SIGINT)\n", (uint64_t)t->pid);
-        t->state = TASK_DEAD;
+        sched_task_retire_all(t);
         t->exit_status = -2;
         break;
 
@@ -113,7 +114,7 @@ static void signal_default_action(struct task *t, int sig)
         /* Unknown signal -- terminate */
         printk("[SIG] PID %u: unhandled signal %d\n",
                (uint64_t)t->pid, (uint64_t)(uint32_t)sig);
-        t->state = TASK_DEAD;
+        sched_task_retire_all(t);
         t->exit_status = -(int32_t)sig;
         break;
     }

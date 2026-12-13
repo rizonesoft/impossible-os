@@ -21,6 +21,7 @@
 #include "kernel/atomic.h"     /* atomic_t utest_capture_seq */
 #include "kernel/sched/apc.h"     /* KAPC_STATE per-thread APC queues */
 #include "kernel/sched/spinlock.h"
+#include "kernel/sched/sched.h"   /* 40-level O(1) priority run queues */
 #include "kernel/sched/mutex.h"   /* mutex_t environ_lock (env is thread-context only) */
 #include "kernel/ipc/signal.h"
 #include "kernel/ob/handle_table.h"
@@ -346,8 +347,15 @@ struct thread {
     /* --- Suspend / resume --- */
     uint32_t    suspend_count;  /* >0 = suspended (NtSuspendThread/NtResumeThread) */
     /* --- Priority (for priority-aware scheduler and PI) --- */
-    uint32_t    priority;       /* current effective priority (may be boosted) */
-    uint32_t    base_priority;  /* original priority before any boost */
+    uint32_t    priority;       /* NT compatibility effective priority (0..31, higher = urgent) */
+    uint32_t    base_priority;  /* NT compatibility base priority (0..31) */
+    uint8_t     sched_prio;     /* scheduler effective priority (0 = highest, 39 = idle) */
+    uint8_t     sched_base_prio;/* scheduler base priority before any PI boost */
+    uint8_t     rq_queued;      /* 1 if currently linked in a run_queue_t */
+    uint8_t     rq_prio;        /* priority level currently linked in (when rq_queued) */
+    uint32_t    rq_cpu;         /* CPU run queue index (when rq_queued) */
+    struct thread *rq_next;     /* intrusive doubly-linked FIFO next */
+    struct thread *rq_prev;     /* intrusive doubly-linked FIFO prev */
     /* --- Per-thread kernel stack (for TSS.rsp0 on ring-3 threads) --- */
     uint64_t    kernel_rsp;     /* top of this thread's kernel stack; 0 = kernel thread (no rsp0 switch) */
     uint8_t    *kernel_stack_base;  /* ring-3 thread's kstack_alloc run (lowest usable byte); NULL = none */
@@ -1654,8 +1662,10 @@ static inline void task_wake_thread(struct task *t, uint32_t thread_idx)
 
     if (__atomic_compare_exchange_n(&t->threads[thread_idx].state, &expected,
                                     (uint32_t)THREAD_READY, 0 /* strong */,
-                                    __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+                                    __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
         task_acct_note_wakeup(t, THREAD_BLOCKED);   /* sole winner counts */
+        sched_enqueue_thread(&t->threads[thread_idx]);
+    }
 }
 
 /* Read every cumulative metric under one timestamp. `out` is fully written (or

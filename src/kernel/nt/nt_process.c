@@ -431,7 +431,7 @@ static NTSTATUS NtTerminateThread_handler(uint64_t a1, uint64_t a2)
     if (owner)
         task_utest_cap_note_thread_death(owner, thr);
 #endif
-    thr->state = THREAD_DEAD;
+    sched_thread_retire(thr);
     thr->exit_status = (int32_t)exit_code;
     if (owner)
         ob_thread_mark_dead(owner->pid, thr->id);
@@ -459,14 +459,21 @@ static NTSTATUS NtSuspendThread_handler(uint64_t a1, uint64_t a2)
     other = thr != thread_current();
     if (other)
         thread_change_begin();
-    spin_lock_irqsave(&thr->apc_lock, &flags);
-    was = thr->suspend_count;
-    if (was < 127) {
-        thr->suspend_count = was + 1;
-        if (thr->state == THREAD_READY || thr->state == THREAD_RUNNING)
-            thr->state = THREAD_BLOCKED;
+    {
+        int need_remove = 0;
+        spin_lock_irqsave(&thr->apc_lock, &flags);
+        was = thr->suspend_count;
+        if (was < 127) {
+            thr->suspend_count = was + 1;
+            if (thr->state == THREAD_READY || thr->state == THREAD_RUNNING) {
+                thr->state = THREAD_BLOCKED;
+                need_remove = 1;
+            }
+        }
+        spin_unlock_irqrestore(&thr->apc_lock, flags);
+        if (need_remove)
+            sched_remove_if_not_runnable(thr);
     }
-    spin_unlock_irqrestore(&thr->apc_lock, flags);
     if (other)
         thread_change_end();
 
@@ -491,14 +498,21 @@ static NTSTATUS NtResumeThread_handler(uint64_t a1, uint64_t a2)
     if (!thr)
         return STATUS_INVALID_HANDLE;
 
-    spin_lock_irqsave(&thr->apc_lock, &flags);
-    was = thr->suspend_count;
-    if (was != 0) {
-        thr->suspend_count = was - 1;
-        if (was == 1 && thr->state == THREAD_BLOCKED)
-            thr->state = THREAD_READY;
+    {
+        int need_enqueue = 0;
+        spin_lock_irqsave(&thr->apc_lock, &flags);
+        was = thr->suspend_count;
+        if (was != 0) {
+            thr->suspend_count = was - 1;
+            if (was == 1 && thr->state == THREAD_BLOCKED) {
+                thr->state = THREAD_READY;
+                need_enqueue = 1;
+            }
+        }
+        spin_unlock_irqrestore(&thr->apc_lock, flags);
+        if (need_enqueue)
+            sched_enqueue_thread(thr);
     }
-    spin_unlock_irqrestore(&thr->apc_lock, flags);
 
     if (prev_count)
         *prev_count = was;

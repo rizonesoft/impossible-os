@@ -46,6 +46,7 @@
 #pragma once
 
 #include "kernel/types.h"
+#include "kernel/sched/event.h"
 
 /* ---------------------------------------------------------------------------
  * Work item callback type
@@ -82,6 +83,10 @@ typedef struct workqueue {
 
     /* Semaphore count -- incremented by enqueue, decremented by worker */
     volatile int32_t  sem_count;   /* > 0: work available; <= 0: worker sleeps */
+
+    /* Blocking wake event so an idle worker leaves the run queue instead of
+     * spin-yielding at kernel priority and starving lower-priority threads. */
+    event_t wake_ev;
 
     /* Worker PID (for flush/destroy) */
     int worker_pid;

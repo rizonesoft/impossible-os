@@ -78,11 +78,10 @@ static void worker_thread_fn(void)
         work_item_t *item = (work_item_t *)0;
         uint64_t     irq_flags;
 
-        /* Wait (spin-yield) until work is available */
-        while (wq->sem_count <= 0) {
-            barrier();
-            yield();
-        }
+        /* Block until work is available so an idle kernel worker does not
+         * stay runnable and starve lower-priority user threads. */
+        while (wq->sem_count <= 0)
+            event_wait(&wq->wake_ev);
 
         /* Dequeue one item under spinlock */
         spin_lock_irqsave((spinlock_t *)&wq->lock_flag, &irq_flags);
@@ -120,6 +119,9 @@ static void worker_thread_fn(void)
 /* ---------------------------------------------------------------------------
  * workqueue_create -- allocate and initialize a work queue, spawn its thread
  * ------------------------------------------------------------------------- */
+_Static_assert(sizeof(workqueue_t) <= 4096u,
+               "workqueue_t must stay within kmalloc 4 KiB cap");
+
 workqueue_t *workqueue_create(const char *name)
 {
     workqueue_t *wq;
@@ -148,6 +150,7 @@ workqueue_t *workqueue_create(const char *name)
     wq->lock_flag = 0;
     wq->sem_count = 0;
     wq->name      = name;
+    event_init(&wq->wake_ev, name ? name : "wq", EVENT_AUTO_RESET, 0);
 
     /* Register before spawning so the thread can find us by PID */
     wq->worker_pid = -1;
@@ -209,6 +212,7 @@ int workqueue_enqueue(workqueue_t *wq, work_fn_t fn, void *arg)
     wq->sem_count++;
 
     spin_unlock_irqrestore((spinlock_t *)&wq->lock_flag, irq_flags);
+    event_set(&wq->wake_ev);
 
     return 1;
 }
@@ -236,6 +240,7 @@ int workqueue_enqueue_item(workqueue_t *wq, work_item_t *item, work_fn_t fn, voi
     wq->tail = item;
     wq->sem_count++;
     spin_unlock_irqrestore((spinlock_t *)&wq->lock_flag, irq_flags);
+    event_set(&wq->wake_ev);
     return 1;
 }
 

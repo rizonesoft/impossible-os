@@ -84,9 +84,11 @@ static int mutex_take_or_wait(mutex_t *m, struct task *task, struct thread *thre
         return 1;
     }
     if (thread) {
-        /* Priority inheritance: the owner runs at least as urgently as the
-         * thread that waits for it. */
-        thread_boost_priority(m->owner_task, m->owner_thread, thread->priority);
+        /* Priority inheritance: donate the waiter's exact effective scheduler
+         * priority (0..39, 0 = highest) so cross-default inversions and levels
+         * sharing an NT compatibility value still boost the owner. */
+        thread_boost_sched_priority(m->owner_task, m->owner_thread,
+                                    thread->sched_prio);
         if (m->num_waiters < MUTEX_MAX_WAITERS) {
             m->waiter_tasks[m->num_waiters]   = task->pid;
             m->waiter_threads[m->num_waiters] = tid;

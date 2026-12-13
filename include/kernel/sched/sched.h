@@ -1,0 +1,148 @@
+/* ============================================================================
+ * sched.h -- 40-level O(1) priority run-queue scheduler
+ *
+ * Per-CPU run queues with 40 priority levels (0 = highest, 39 = idle) and a
+ * 64-bit occupancy bitmap. Bit N is set iff priority level N has at least one
+ * queued thread; bit-scan forward (bsf / __builtin_ctzll) selects the highest
+ * non-empty level in O(1) regardless of thread count.
+ *
+ * Each priority level is an intrusive doubly-linked FIFO list embedded in
+ * struct thread, giving lossless admission (no fixed ring capacity to overflow)
+ * and O(1) enqueue, dequeue, and arbitrary unlink for reprioritization,
+ * suspension, and teardown.
+ *
+ * Each CPU owns its own run_queue_t and IRQ-safe spinlock_t (no global
+ * run-queue lock). While APs park without calling schedule(), runnable
+ * placement targets CPU 0 (the BSP) through sched_rq_dispatch_target().
+ * ============================================================================ */
+
+#pragma once
+
+#include "kernel/types.h"
+#include "kernel/sched/spinlock.h"
+
+struct task;
+struct thread;
+
+/* ---- Priority scale (0 = highest, 39 = lowest / idle) ------------------- */
+
+#define SCHED_PRIO_LEVELS       40u
+#define SCHED_PRIO_HIGHEST      0u
+#define SCHED_PRIO_LOWEST       39u
+
+#define SCHED_PRIO_KERNEL       5u   /* default for kernel service threads */
+#define SCHED_PRIO_USER         20u  /* default for user threads */
+#define SCHED_PRIO_IDLE         39u  /* idle thread */
+
+_Static_assert(SCHED_PRIO_LEVELS == 40u, "scheduler must have 40 priority levels");
+_Static_assert(SCHED_PRIO_LEVELS <= 64u, "priority levels must fit uint64_t bitmap");
+_Static_assert(SCHED_PRIO_HIGHEST == 0u && SCHED_PRIO_LOWEST == 39u,
+               "scheduler priority bounds must be 0..39");
+_Static_assert(SCHED_PRIO_KERNEL < SCHED_PRIO_USER && SCHED_PRIO_USER < SCHED_PRIO_IDLE,
+               "default priority ordering: kernel < user < idle (0 = highest)");
+
+/* ---- Per-priority intrusive FIFO queue ---------------------------------- */
+
+typedef struct sched_prio_queue {
+    struct thread *head;
+    struct thread *tail;
+    uint32_t       count;
+} sched_prio_queue_t;
+
+/* ---- Per-CPU run queue -------------------------------------------------- */
+
+typedef struct run_queue {
+    spinlock_t         lock;
+    uint64_t           bitmap;                      /* bit N = level N non-empty */
+    uint32_t           count;                       /* total threads in this rq */
+    uint32_t           cpu_id;                      /* owning logical CPU index */
+    sched_prio_queue_t queues[SCHED_PRIO_LEVELS];   /* 40 FIFO priority queues */
+} run_queue_t;
+
+/* ---- Initialization and accessors --------------------------------------- */
+
+/* Initialize all per-CPU run queues and emit the boot log line. */
+void sched_init(void);
+
+/* Initialize a single run queue (usable on standalone test instances). */
+void rq_init(run_queue_t *rq, uint32_t cpu_id);
+
+/* Return the run queue for logical CPU cpu_id (NULL if out of range). */
+run_queue_t *sched_rq_for_cpu(uint32_t cpu_id);
+
+/* Return the active dispatching run queue (CPU 0 while APs park). */
+run_queue_t *sched_rq_dispatch_target(void);
+
+/* ---- O(1) run-queue primitives ------------------------------------------ */
+
+/* Enqueue thread at the tail of its sched_prio FIFO queue and set its bitmap
+ * bit. Idempotent if the thread is already queued; rejects NULL, invalid
+ * priority, or DEAD/FREE threads. Returns 1 if newly enqueued, 0 otherwise. */
+int rq_enqueue(run_queue_t *rq, struct thread *thr);
+
+/* Dequeue the highest-priority thread via bsf on rq->bitmap and clear the bit
+ * if that level becomes empty. Returns NULL if the queue is empty. */
+struct thread *rq_dequeue(run_queue_t *rq);
+
+/* Remove a specific thread from rq in O(1) and clear its bitmap bit if its
+ * level becomes empty. Returns 1 if removed, 0 if not queued on rq. */
+int rq_remove(run_queue_t *rq, struct thread *thr);
+
+/* Move a queued thread to new_prio (0..39) atomically under rq->lock, or
+ * simply update its effective priority if not queued. Returns 0 on success,
+ * -1 on invalid arguments. */
+int rq_requeue_priority(struct thread *thr, uint8_t new_prio);
+
+/* ---- Scheduler lifecycle helpers (used by task.c, nt_process.c, signal.c) */
+
+/* Enqueue a runnable thread onto the active dispatch run queue, refusing
+ * threads whose parent task is TASK_DEAD. */
+int sched_enqueue_thread(struct thread *thr);
+
+/* Remove thr from whichever run queue holds it, if queued. */
+int sched_dequeue_if_queued(struct thread *thr);
+
+/* Remove thr from its run queue only if its current state is no longer
+ * THREAD_READY or THREAD_RUNNING (race-free with concurrent resume). */
+int sched_remove_if_not_runnable(struct thread *thr);
+
+/* Pick the next runnable thread from the active dispatch run queue in O(1).
+ * If prev is still runnable it is placed at the tail of its priority level
+ * before popping the highest-priority runnable thread, preserving FIFO
+ * round-robin within equal priorities and strict preemption across levels. */
+struct thread *sched_pick_next_thread(struct task *prev_task,
+                                      struct thread *prev_thr);
+
+/* Enqueue every THREAD_READY thread of task t onto the dispatch run queue
+ * (used when a TASK_WAITING or TASK_BLOCKED task transitions to TASK_READY). */
+void sched_task_wake_ready(struct task *t);
+
+/* Mark task t TASK_DEAD and remove all of its threads from any run queues
+ * before stack or TCB reclamation. */
+void sched_task_retire_all(struct task *t);
+
+/* Mark a single thread THREAD_DEAD and remove it from any run queue. */
+void sched_thread_retire(struct thread *thr);
+
+/* ---- Priority conversion and control ------------------------------------ */
+
+/* Monotonic mapping between NT priority (0..31, higher = more urgent) and
+ * scheduler priority (0..39, 0 = highest, 39 = idle). */
+uint8_t  sched_prio_from_nt(uint32_t nt_prio);
+uint32_t sched_prio_to_nt(uint8_t sched_prio);
+
+/* Set a thread's scheduler priority (0..39, 0 = highest) and base priority,
+ * updating its NT compatibility mirror and re-bucketing if queued.
+ * Returns 0 on success, -1 if prio >= 40 or thread does not exist. */
+int sched_set_thread_priority(uint32_t task_pid, uint32_t thread_id, uint32_t prio);
+
+/* Temporarily boost a thread's effective scheduler priority if new_sched_prio
+ * is strictly more urgent (numerically smaller) than its current sched_prio.
+ * Does not change sched_base_prio. Returns 1 if boosted, 0 otherwise. */
+int thread_boost_sched_priority(uint32_t task_pid, uint32_t thread_id,
+                                uint8_t new_sched_prio);
+
+/* Verify run-queue invariants (bitmap matches non-empty queues, counts match,
+ * every queued thread has rq_queued == 1 and valid links). Returns 0 if valid,
+ * non-zero error code otherwise. */
+int rq_verify_invariants(run_queue_t *rq);

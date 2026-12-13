@@ -2676,6 +2676,207 @@ static void test_workqueue_enqueue_owned_item(void)
                    "nor a NULL item");
 }
 
+/* ============================================================================
+ * 40-Level O(1) Priority Run-Queue Tests
+ * ============================================================================ */
+
+static void test_sched_rq_priority_order_and_fifo(void)
+{
+    run_queue_t rq;
+    struct thread t0, t5, tu1, tu2, t39;
+    struct thread *out;
+
+    rq_init(&rq, 0);
+    memset(&t0, 0, sizeof(t0));
+    memset(&t5, 0, sizeof(t5));
+    memset(&tu1, 0, sizeof(tu1));
+    memset(&tu2, 0, sizeof(tu2));
+    memset(&t39, 0, sizeof(t39));
+
+    t0.state = THREAD_READY;  t0.sched_prio = (uint8_t)SCHED_PRIO_HIGHEST;
+    t5.state = THREAD_READY;  t5.sched_prio = (uint8_t)SCHED_PRIO_KERNEL;
+    tu1.state = THREAD_READY; tu1.sched_prio = (uint8_t)SCHED_PRIO_USER;
+    tu2.state = THREAD_READY; tu2.sched_prio = (uint8_t)SCHED_PRIO_USER;
+    t39.state = THREAD_READY; t39.sched_prio = (uint8_t)SCHED_PRIO_IDLE;
+
+    TEST_ASSERT_EQ(rq_enqueue(&rq, &t39), 1, "enqueue idle (39)");
+    TEST_ASSERT_EQ(rq_enqueue(&rq, &tu1), 1, "enqueue user 1 (20)");
+    TEST_ASSERT_EQ(rq_enqueue(&rq, &t5),  1, "enqueue kernel (5)");
+    TEST_ASSERT_EQ(rq_enqueue(&rq, &tu2), 1, "enqueue user 2 (20)");
+    TEST_ASSERT_EQ(rq_enqueue(&rq, &t0),  1, "enqueue highest (0)");
+
+    TEST_ASSERT_EQ(rq.bitmap,
+                   (1ULL << 0) | (1ULL << 5) | (1ULL << 20) | (1ULL << 39),
+                   "bitmap reflects all occupied levels");
+    TEST_ASSERT_EQ(rq.count, 5u, "rq count matches 5 enqueued threads");
+    TEST_ASSERT_EQ(rq_verify_invariants(&rq), 0, "rq invariants hold after enqueue");
+
+    out = rq_dequeue(&rq);
+    TEST_ASSERT(out == &t0, "bsf selects priority 0 first");
+    TEST_ASSERT_EQ((rq.bitmap & (1ULL << 0)), 0ULL, "bit 0 cleared when empty");
+
+    out = rq_dequeue(&rq);
+    TEST_ASSERT(out == &t5, "bsf selects priority 5 second");
+    TEST_ASSERT_EQ((rq.bitmap & (1ULL << 5)), 0ULL, "bit 5 cleared when empty");
+
+    out = rq_dequeue(&rq);
+    TEST_ASSERT(out == &tu1, "FIFO returns first user thread at priority 20");
+    TEST_ASSERT((rq.bitmap & (1ULL << 20)) != 0ULL, "bit 20 stays set while tu2 queued");
+
+    out = rq_dequeue(&rq);
+    TEST_ASSERT(out == &tu2, "FIFO returns second user thread at priority 20");
+    TEST_ASSERT_EQ((rq.bitmap & (1ULL << 20)), 0ULL, "bit 20 cleared when empty");
+
+    out = rq_dequeue(&rq);
+    TEST_ASSERT(out == &t39, "bsf selects idle priority 39 last");
+    TEST_ASSERT_EQ(rq.bitmap, 0ULL, "bitmap zero when run queue empty");
+    TEST_ASSERT_EQ(rq.count, 0u, "count zero when run queue empty");
+    TEST_ASSERT(rq_dequeue(&rq) == NULL, "dequeue on empty rq returns NULL");
+    TEST_ASSERT_EQ(rq_verify_invariants(&rq), 0, "rq invariants hold when empty");
+}
+
+static void test_sched_rq_remove_and_guards(void)
+{
+    run_queue_t rq;
+    struct thread a, b, c, dead, bad;
+
+    rq_init(&rq, 0);
+    memset(&a, 0, sizeof(a));
+    memset(&b, 0, sizeof(b));
+    memset(&c, 0, sizeof(c));
+    memset(&dead, 0, sizeof(dead));
+    memset(&bad, 0, sizeof(bad));
+
+    a.state = THREAD_READY; a.sched_prio = 10;
+    b.state = THREAD_READY; b.sched_prio = 10;
+    c.state = THREAD_READY; c.sched_prio = 10;
+    dead.state = THREAD_DEAD; dead.sched_prio = 10;
+    bad.state = THREAD_READY; bad.sched_prio = (uint8_t)SCHED_PRIO_LEVELS;
+
+    TEST_ASSERT_EQ(rq_enqueue(&rq, &dead), 0, "THREAD_DEAD rejected");
+    TEST_ASSERT_EQ(rq_enqueue(&rq, &bad),  0, "out-of-range priority rejected");
+
+    TEST_ASSERT_EQ(rq_enqueue(&rq, &a), 1, "enqueue a");
+    TEST_ASSERT_EQ(rq_enqueue(&rq, &b), 1, "enqueue b");
+    TEST_ASSERT_EQ(rq_enqueue(&rq, &c), 1, "enqueue c");
+    TEST_ASSERT_EQ(rq_enqueue(&rq, &b), 0, "double-enqueue b is idempotent");
+    TEST_ASSERT_EQ(rq.count, 3u, "count stays 3 after duplicate enqueue");
+
+    TEST_ASSERT_EQ(rq_remove(&rq, &b), 1, "O(1) middle remove of b succeeds");
+    TEST_ASSERT_EQ(b.rq_queued, 0u, "b marked not queued after remove");
+    TEST_ASSERT_EQ(rq_remove(&rq, &b), 0, "second remove of b returns 0");
+    TEST_ASSERT_EQ(rq_verify_invariants(&rq), 0, "invariants hold after middle unlink");
+
+    TEST_ASSERT(rq_dequeue(&rq) == &a, "dequeue a");
+    TEST_ASSERT(rq_dequeue(&rq) == &c, "dequeue c (b skipped)");
+    TEST_ASSERT_EQ(rq.bitmap, 0ULL, "bitmap cleared after draining remaining nodes");
+    TEST_ASSERT_EQ(rq_verify_invariants(&rq), 0, "invariants hold after drain");
+}
+
+static void test_sched_prio_validation_and_mapping(void)
+{
+    uint32_t nt;
+    uint8_t sp;
+
+    for (nt = 0; nt < THREAD_PRIO_REALTIME; nt++) {
+        TEST_ASSERT(sched_prio_from_nt(nt) >= sched_prio_from_nt(nt + 1),
+                    "NT-to-sched mapping is monotonically non-increasing");
+    }
+    for (sp = 0; sp + 1 < SCHED_PRIO_LEVELS; sp++) {
+        TEST_ASSERT(sched_prio_to_nt(sp) >= sched_prio_to_nt(sp + 1),
+                    "sched-to-NT mapping is monotonically non-increasing");
+    }
+
+    TEST_ASSERT_EQ(sched_prio_from_nt(THREAD_PRIO_REALTIME), (uint8_t)SCHED_PRIO_HIGHEST,
+                   "NT REALTIME maps to sched 0");
+    TEST_ASSERT(sched_prio_from_nt(THREAD_PRIO_HIGH) < SCHED_PRIO_KERNEL,
+                "NT HIGH preempts default kernel priority 5");
+    TEST_ASSERT_EQ(sched_prio_from_nt(THREAD_PRIO_NORMAL), (uint8_t)SCHED_PRIO_USER,
+                   "NT NORMAL maps to user default 20");
+    TEST_ASSERT_EQ(sched_prio_from_nt(THREAD_PRIO_IDLE), (uint8_t)SCHED_PRIO_IDLE,
+                   "NT IDLE maps to idle 39");
+
+    TEST_ASSERT_EQ(sched_set_thread_priority(0, 0, SCHED_PRIO_LEVELS), -1,
+                   "sched_set_thread_priority rejects prio 40");
+    TEST_ASSERT_EQ(sched_set_thread_priority(0, 0, 0xFFFFFFFFu), -1,
+                   "sched_set_thread_priority rejects UINT32_MAX");
+    TEST_ASSERT_EQ(sched_set_thread_priority(TASK_MAX + 5u, 0, 10u), -1,
+                   "sched_set_thread_priority rejects invalid PID");
+}
+
+static void sched_test_idle_worker(void *arg)
+{
+    event_t *ev = (event_t *)arg;
+    event_wait(ev);
+}
+
+static void test_sched_pi_and_lifecycle_invariants(void)
+{
+    struct task *cur = task_current();
+    event_t wake_ev;
+    int tid;
+    struct thread *thr;
+    uint32_t prev_cnt = 0;
+    NTSTATUS st;
+
+    event_init(&wake_ev, "sched_rq_test", EVENT_MANUAL_RESET, 0);
+
+    TEST_ASSERT(sched_rq_dispatch_target() == sched_rq_for_cpu(0),
+                "dispatch target is BSP CPU 0 run queue");
+    TEST_ASSERT_EQ(rq_verify_invariants(sched_rq_dispatch_target()), 0,
+                   "live dispatch rq invariants valid before lifecycle test");
+
+    tid = kthread_create(sched_test_idle_worker, (void *)&wake_ev, 0);
+    TEST_ASSERT(tid > 0, "kthread_create succeeds for lifecycle test");
+    if (tid <= 0)
+        return;
+
+    thr = &cur->threads[tid];
+    TEST_ASSERT_EQ(thr->sched_base_prio, (uint8_t)SCHED_PRIO_KERNEL,
+                   "kthread defaults to kernel priority 5");
+
+    /* Exact scheduler-level PI across two levels that map to the same NT value
+     * (sched 15 and sched 14 both map to NT 18). */
+    TEST_ASSERT_EQ(sched_set_thread_priority(cur->pid, (uint32_t)tid, 15u), 0,
+                   "set worker to sched prio 15");
+    TEST_ASSERT_EQ(thr->sched_prio, 15u, "worker effective sched_prio is 15");
+    TEST_ASSERT_EQ(thread_boost_sched_priority(cur->pid, (uint32_t)tid, 14u), 1,
+                   "PI boosts 15 -> 14 despite identical NT compat value");
+    TEST_ASSERT_EQ(thr->sched_prio, 14u, "worker boosted to 14");
+    TEST_ASSERT_EQ(thr->sched_base_prio, 15u, "base priority preserved across boost");
+    TEST_ASSERT_EQ(rq_verify_invariants(sched_rq_dispatch_target()), 0,
+                   "rq invariants valid after PI re-bucket");
+
+    thread_restore_priority(cur->pid, (uint32_t)tid);
+    TEST_ASSERT_EQ(thr->sched_prio, 15u, "restore reverts sched_prio to base 15");
+    TEST_ASSERT_EQ(rq_verify_invariants(sched_rq_dispatch_target()), 0,
+                   "rq invariants valid after PI restore");
+
+    /* NT suspend removes from run queue; resume re-enqueues; terminate retires. */
+    st = ssdt_dispatch(SSDT_NtSuspendThread, (uint64_t)(uint32_t)tid,
+                       (uint64_t)(uintptr_t)&prev_cnt, 0, 0, 0, 0);
+    TEST_ASSERT_EQ(st, STATUS_SUCCESS, "NtSuspendThread succeeds");
+    TEST_ASSERT_EQ(thr->rq_queued, 0u, "suspended thread unlinked from run queue");
+    TEST_ASSERT_EQ(rq_verify_invariants(sched_rq_dispatch_target()), 0,
+                   "rq invariants valid after NtSuspendThread");
+
+    st = ssdt_dispatch(SSDT_NtResumeThread, (uint64_t)(uint32_t)tid,
+                       (uint64_t)(uintptr_t)&prev_cnt, 0, 0, 0, 0);
+    TEST_ASSERT_EQ(st, STATUS_SUCCESS, "NtResumeThread succeeds");
+    TEST_ASSERT_EQ(rq_verify_invariants(sched_rq_dispatch_target()), 0,
+                   "rq invariants valid after NtResumeThread");
+
+    st = ssdt_dispatch(SSDT_NtTerminateThread, (uint64_t)(uint32_t)tid, 0, 0, 0, 0, 0);
+    TEST_ASSERT_EQ(st, STATUS_SUCCESS, "NtTerminateThread succeeds");
+    TEST_ASSERT_EQ(thr->state, (uint32_t)THREAD_DEAD, "terminated thread is THREAD_DEAD");
+    TEST_ASSERT_EQ(thr->rq_queued, 0u, "terminated thread unlinked from run queue");
+    TEST_ASSERT_EQ(rq_verify_invariants(sched_rq_dispatch_target()), 0,
+                   "rq invariants valid after NtTerminateThread");
+
+    event_set(&wake_ev);
+    thread_join((uint32_t)tid);
+}
+
 void test_register_sched(void)
 {
     test_suite_register_cat("Sched: workqueue caller-owned items",
@@ -2846,6 +3047,18 @@ void test_register_sched(void)
                             test_sched_race_barrier_b_first, TEST_CAT_SCHED);
     test_suite_register_cat("Sched: race-barrier init clears state",
                             test_sched_race_barrier_init_clears_state,
+                            TEST_CAT_SCHED);
+    test_suite_register_cat("Sched: 40-level rq priority order + bsf + FIFO",
+                            test_sched_rq_priority_order_and_fifo,
+                            TEST_CAT_SCHED);
+    test_suite_register_cat("Sched: rq O(1) remove, idempotency, and guards",
+                            test_sched_rq_remove_and_guards,
+                            TEST_CAT_SCHED);
+    test_suite_register_cat("Sched: priority range validation and NT mapping",
+                            test_sched_prio_validation_and_mapping,
+                            TEST_CAT_SCHED);
+    test_suite_register_cat("Sched: PI exact sched prio and NT lifecycle rq invariants",
+                            test_sched_pi_and_lifecycle_invariants,
                             TEST_CAT_SCHED);
 }
 

@@ -16,6 +16,8 @@
 
 #include "kernel/types.h"
 #include "kernel/sched/kworker.h"
+#include "kernel/sched/event.h"
+#include "kernel/sched/ktimer.h"
 #include "kernel/sched/spinlock.h"
 #include "kernel/sched/task.h"
 #include "kernel/timer.h"
@@ -53,6 +55,18 @@ static struct thread       *s_kworker_thread;  /* dispatch THREAD identity for t
                                                /* sibling kthread in the same task  */
                                                /* is not mistaken for the worker    */
 static volatile int         s_kworker_state;
+static event_t              s_kworker_wake_ev;
+static kernel_timer_t       s_kworker_timer;
+static KDPC                 s_kworker_dpc;
+
+static void kworker_timer_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)
+{
+    (void)dpc;
+    (void)ctx;
+    (void)arg1;
+    (void)arg2;
+    event_set(&s_kworker_wake_ev);
+}
 
 /* token = (generation << 8) | slot. slot is < KWORKER_MAX_ENTRIES (<= 8 bits);
  * generation is masked to 23 bits (KWORKER_GEN_MASK) so the 31-bit token always
@@ -103,6 +117,8 @@ int kworker_register(kworker_callback_t fn, void *ctx, uint32_t period_ms)
     if (token < 0)
         klog(LOG_WARN, "kworker", "register failed: no free slot (max %u)",
              (uint64_t)KWORKER_MAX_ENTRIES);
+    else if (__atomic_load_n(&s_kworker_state, __ATOMIC_ACQUIRE) == KWORKER_STARTED)
+        event_set(&s_kworker_wake_ev);
     return token;
 }
 
@@ -237,20 +253,22 @@ static void kworker_main(void)
             spin_unlock_irqrestore(&s_kworker_lock, f);
         }
 
-        /* Cooperative wait until the next deadline (capped). Use a yield-poll,
-         * NOT sleep_ms(): the timer HAL's sleep_ms busy-HLTs without yielding,
-         * which starves every other thread on a single CPU. yield() hands the
-         * CPU to the scheduler each pass (same cooperative idle pattern the
-         * threaded-DPC worker uses for event_wait_timeout). */
+        /* Block until the next deadline via KTIMER + DPC + event_wait so the
+         * idle kernel worker leaves the run queue instead of spin-yielding at
+         * kernel priority and starving user threads. kworker_register() also
+         * signals s_kworker_wake_ev if a new earlier deadline is added. */
         now = uptime_ns();
         sleep_ms_val = (next > now) ? (uint32_t)((next - now) / NS_PER_MS) : 0;
         if (sleep_ms_val > KWORKER_MAX_SLEEP_MS)
             sleep_ms_val = KWORKER_MAX_SLEEP_MS;
-        {
-            uint64_t wake = uptime_ns() + (uint64_t)sleep_ms_val * NS_PER_MS;
-            do {
-                yield();
-            } while (uptime_ns() < wake);
+        if (sleep_ms_val > 0) {
+            uint32_t hz = system_get_freq();
+            uint64_t ticks = hz ? (((uint64_t)sleep_ms_val * hz + 999ULL) / 1000ULL) : 1ULL;
+            if (ticks == 0)
+                ticks = 1;
+            KeSetTimer(&s_kworker_timer, system_get_ticks() + ticks, &s_kworker_dpc);
+            event_wait(&s_kworker_wake_ev);
+            KeCancelTimer(&s_kworker_timer);
         }
     }
 }
@@ -291,6 +309,13 @@ int kworker_init(void)
         }
         return (st == KWORKER_STARTED) ? 0 : -1;
     }
+
+    /* Initialize the blocking wake event and timer/DPC BEFORE spawning the
+     * worker thread so kworker_main and concurrent registrations always see
+     * valid synchronization objects. */
+    event_init(&s_kworker_wake_ev, "kworker", EVENT_AUTO_RESET, 0);
+    KeInitializeTimer(&s_kworker_timer);
+    KeInitializeDpc(&s_kworker_dpc, kworker_timer_dpc, (void *)0);
 
     /* Own task (NOT kthread_create into the shared kernel task) so the worker's
      * THREAD pointer is an unambiguous self-identity for the self-unregister
