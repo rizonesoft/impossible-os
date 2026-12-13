@@ -834,6 +834,32 @@ static int pmm_fault_should_fire(void)
     return 1;
 }
 
+/* Fragmented memory as one task sees it: every run of at least
+ * s_pmm_fail_runs_min frames that task asks for fails, while single frames
+ * and every other task's runs are served. */
+static const struct task *s_pmm_fail_runs_task;
+static uint64_t s_pmm_fail_runs_min;
+
+static int pmm_run_fault(uint64_t count)
+{
+    const struct task *t = __atomic_load_n(&s_pmm_fail_runs_task, __ATOMIC_ACQUIRE);
+
+    if (!t || count < __atomic_load_n(&s_pmm_fail_runs_min, __ATOMIC_RELAXED) || task_current() != t)
+        return 0;
+    __atomic_fetch_add(&s_pmm_fault_injections, 1ull, __ATOMIC_RELAXED);
+    return 1;
+}
+
+void pmm_alloc_fail_runs_set(const struct task *task, uint64_t min_frames)
+{
+    __atomic_store_n(&s_pmm_fail_runs_min, min_frames, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_pmm_fail_runs_task, task, __ATOMIC_RELEASE);
+}
+void pmm_alloc_fail_runs_clear(void)
+{
+    __atomic_store_n(&s_pmm_fail_runs_task, (const struct task *)0, __ATOMIC_RELEASE);
+}
+
 void pmm_alloc_fail_countdown_set(uint32_t n)
 {
     smp_this_cpu()->pmm_alloc_fail_countdown = n;
@@ -1059,7 +1085,7 @@ static uintptr_t contiguous_scan(struct pmm_space *sp, uint64_t lo, uint64_t hi,
     if (count == 0) return 0;
 
 #ifdef KERNEL_TESTS
-    if (sp == &s_pmm && pmm_fault_should_fire())
+    if (sp == &s_pmm && (pmm_fault_should_fire() || pmm_run_fault(count)))
         return 0;
 #endif
 

@@ -894,18 +894,70 @@ static uint16_t dir_name_hash(const char *name)
     return (uint16_t)(h ^ (h >> 16));
 }
 
+/* Where window `w`'s fill starts (w up to FAT32_DIR_INDEX_WINDOWS). */
+static struct fat32_dir_at *dir_ix_at(struct fat32_dir_index *ix, uint32_t w)
+{
+    return &ix->at_page[w / FAT32_DIR_AT_PER_PAGE][w % FAT32_DIR_AT_PER_PAGE];
+}
+
+/* Window `w`'s name hashes, FAT32_MAX_DIR_ENTRIES of them. */
+static uint16_t *dir_ix_hash(struct fat32_dir_index *ix, uint32_t w)
+{
+    return &ix->hash_page[w / FAT32_DIR_HASH_WINDOWS][(w % FAT32_DIR_HASH_WINDOWS) * FAT32_MAX_DIR_ENTRIES];
+}
+
+static void dir_index_free(struct fat32_dir_index *ix)
+{
+    uint32_t i;
+
+    for (i = 0; i < FAT32_DIR_AT_PAGES; i++)
+        if (ix->at_page[i])
+            pmm_free_run(ix->at_page[i], 1u);
+    for (i = 0; i < FAT32_DIR_HASH_PAGES; i++)
+        if (ix->hash_page[i])
+            pmm_free_run(ix->hash_page[i], 1u);
+    kfree(ix);
+}
+
+/* A new index, every page its own: NULL when memory ran out. */
+static struct fat32_dir_index *dir_index_alloc(void)
+{
+    struct fat32_dir_index *ix = (struct fat32_dir_index *)kmalloc(sizeof(*ix));
+    uint32_t i;
+
+    if (!ix)
+        return ix;
+    __builtin_memset(ix, 0, sizeof(*ix));
+    ix->dir = FAT32_DIR_CACHE_NONE;
+    for (i = 0; i < FAT32_DIR_AT_PAGES; i++) {
+        ix->at_page[i] = (struct fat32_dir_at *)pmm_alloc_run(1u);
+        if (!ix->at_page[i])
+            goto fail;
+    }
+    for (i = 0; i < FAT32_DIR_HASH_PAGES; i++) {
+        ix->hash_page[i] = (uint16_t *)pmm_alloc_run(1u);
+        if (!ix->hash_page[i])
+            goto fail;
+    }
+    return ix;
+fail:
+    dir_index_free(ix);
+    return (struct fat32_dir_index *)0;
+}
+
 /* Start the index over for directory `dir`: nothing indexed, the first
  * window at the directory's first entry. */
 static void dir_index_reset(struct fat32_dir_index *ix, uint32_t dir)
 {
     struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
+    struct fat32_dir_at *at0 = dir_ix_at(ix, 0);
 
     ix->dir = dir;
     ix->windows = 0;
     ix->complete = 0;
-    ix->at[0].cluster = dir;
-    ix->at[0].offset = 0;
-    ix->at[0].walk = walk;
+    at0->cluster = dir;
+    at0->offset = 0;
+    at0->walk = walk;
 }
 
 /* The index of directory `dir`, or NULL when none is kept. */
@@ -1166,7 +1218,7 @@ static int dir_fill(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t clu
             }
 
             if (indexing)
-                ix->hash[window * FAT32_MAX_DIR_ENTRIES + vol->dir_file_count] = dir_name_hash(name);
+                dir_ix_hash(ix, window)[vol->dir_file_count] = dir_name_hash(name);
             vol->dir_file_count++;
         }
         offset = 0;
@@ -1199,9 +1251,9 @@ window_end:
         ix->live[window] = (uint8_t)vol->dir_file_count;
         ix->hashed[window] = (uint8_t)vol->dir_file_count;
         ix->windows++;
-        ix->at[ix->windows].cluster = vol->dir_cont_cluster;
-        ix->at[ix->windows].offset = vol->dir_cont_offset;
-        ix->at[ix->windows].walk = vol->dir_cont_walk;
+        dir_ix_at(ix, ix->windows)->cluster = vol->dir_cont_cluster;
+        dir_ix_at(ix, ix->windows)->offset = vol->dir_cont_offset;
+        dir_ix_at(ix, ix->windows)->walk = vol->dir_cont_walk;
     }
     goto done;
 
@@ -1260,12 +1312,13 @@ static int dir_slide(struct fat32_volume *vol)
 static int dir_window_fill(struct fat32_volume *vol, struct fat32_dir_index *ix, uint32_t w)
 {
     int same_dir = (vol->dir_cached_cluster == ix->dir);
+    const struct fat32_dir_at *at = dir_ix_at(ix, w);
 
     vol->dir_file_count = 0;
     vol->dir_base = dir_index_base(ix, w);
     vol->dir_base_known = 1;
     vol->dir_more = 0;
-    return dir_fill(vol, ix->dir, ix->at[w].cluster, ix->at[w].offset, ix->at[w].walk, w, same_dir);
+    return dir_fill(vol, ix->dir, at->cluster, at->offset, at->walk, w, same_dir);
 }
 
 static struct fat32_dir_index *dir_index_get(struct fat32_volume *vol, uint32_t dir);
@@ -1281,7 +1334,7 @@ static void dir_index_adopt(struct fat32_volume *vol, struct fat32_dir_index *ix
         !vol->dir_base_known || vol->dir_window != 0)
         return;
     for (i = 0; i < vol->dir_file_count; i++)
-        ix->hash[i] = dir_name_hash(vol->dir_files[i].node.name);
+        dir_ix_hash(ix, 0)[i] = dir_name_hash(vol->dir_files[i].node.name);
     ix->live[0] = (uint8_t)vol->dir_file_count;
     ix->hashed[0] = (uint8_t)vol->dir_file_count;
     ix->windows = 1;
@@ -1289,9 +1342,9 @@ static void dir_index_adopt(struct fat32_volume *vol, struct fat32_dir_index *ix
         ix->complete = 1;
         return;
     }
-    ix->at[1].cluster = vol->dir_cont_cluster;
-    ix->at[1].offset = vol->dir_cont_offset;
-    ix->at[1].walk = vol->dir_cont_walk;
+    dir_ix_at(ix, 1)->cluster = vol->dir_cont_cluster;
+    dir_ix_at(ix, 1)->offset = vol->dir_cont_offset;
+    dir_ix_at(ix, 1)->walk = vol->dir_cont_walk;
 }
 
 /* Bring the listing of `dir_cluster` to the window holding its index-th
@@ -1405,7 +1458,7 @@ static struct fat32_dir_index *dir_index_get(struct fat32_volume *vol, uint32_t 
                 pick = i;
         }
         if (!vol->dir_index[pick])
-            vol->dir_index[pick] = (struct fat32_dir_index *)pmm_alloc_run(FAT32_DIR_INDEX_PAGES);
+            vol->dir_index[pick] = dir_index_alloc();
         ix = vol->dir_index[pick];
         if (!ix)
             return ix;
@@ -1421,7 +1474,7 @@ void fat32_dir_index_release(struct fat32_volume *vol)
 
     for (i = 0; i < FAT32_DIR_INDEXES; i++) {
         if (vol->dir_index[i])
-            pmm_free_run(vol->dir_index[i], FAT32_DIR_INDEX_PAGES);
+            dir_index_free(vol->dir_index[i]);
         vol->dir_index[i] = (struct fat32_dir_index *)0;
     }
 }
@@ -1472,7 +1525,7 @@ struct fat32_file *fat32_dir_listing_find(struct fat32_volume *vol, uint32_t dir
     }
     h = dir_name_hash(name);
     for (w = 0; w < ix->windows; w++) {
-        const uint16_t *hw = &ix->hash[w * FAT32_MAX_DIR_ENTRIES];
+        const uint16_t *hw = dir_ix_hash(ix, w);
 
         if (ix->live[w] == 0)
             continue;

@@ -218,4 +218,10 @@ void     pmm_alloc_fail_task_filter_clear(void);
 void     pmm_alloc_fail_max_injections_set(uint32_t max);
 void     pmm_alloc_fail_max_injections_clear(void);
 uint32_t pmm_alloc_fail_fired_counter(void);
+/* Every contiguous run of at least `min_frames` frames `task` asks for fails
+ * (fragmented memory), until _runs_clear; single frames and other tasks are
+ * served. */
+struct task;
+void     pmm_alloc_fail_runs_set(const struct task *task, uint64_t min_frames);
+void     pmm_alloc_fail_runs_clear(void);
 #endif /* KERNEL_TESTS */

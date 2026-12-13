@@ -197,21 +197,32 @@ struct fat32_file {
 #define FAT32_DIR_INDEX_WINDOWS (FAT32_DIR_INDEX_NAMES / FAT32_MAX_DIR_ENTRIES)
 _Static_assert(FAT32_DIR_INDEX_NAMES % FAT32_MAX_DIR_ENTRIES == 0, "whole windows");
 #define FAT32_DIR_INDEXES 4u      /* long directories indexed at once */
+/* Where a window's fill starts. */
+struct fat32_dir_at {
+    uint32_t cluster;
+    uint32_t offset;
+    struct fat32_chain_walk walk;
+};
+/* An index is a small header and single pages, so it never needs a run of
+ * contiguous memory a fragmented machine may not have: the window starts in
+ * FAT32_DIR_AT_PAGES pages, the name hashes in FAT32_DIR_HASH_PAGES pages of
+ * FAT32_DIR_HASH_WINDOWS windows each (dir_ix_at, dir_ix_hash). */
+#define FAT32_DIR_AT_PER_PAGE   (4096u / (uint32_t)sizeof(struct fat32_dir_at))
+#define FAT32_DIR_AT_PAGES      ((FAT32_DIR_INDEX_WINDOWS + 1u + FAT32_DIR_AT_PER_PAGE - 1u) / FAT32_DIR_AT_PER_PAGE)
+#define FAT32_DIR_HASH_WINDOWS  (4096u / (FAT32_MAX_DIR_ENTRIES * 2u))
+#define FAT32_DIR_HASH_PAGES    (FAT32_DIR_INDEX_WINDOWS / FAT32_DIR_HASH_WINDOWS)
+_Static_assert(FAT32_DIR_HASH_WINDOWS * FAT32_DIR_HASH_PAGES == FAT32_DIR_INDEX_WINDOWS, "whole pages");
 struct fat32_dir_index {
     uint32_t dir;          /* the directory indexed, FAT32_DIR_CACHE_NONE for none */
     uint32_t windows;      /* windows indexed, in order from the first entry */
     int      complete;     /* the index reached the directory's end */
     uint64_t used;         /* the volume's dir_index_tick at its last use */
-    struct {
-        uint32_t cluster;
-        uint32_t offset;
-        struct fat32_chain_walk walk;
-    } at[FAT32_DIR_INDEX_WINDOWS + 1];
     uint8_t  live[FAT32_DIR_INDEX_WINDOWS];    /* live names; a delete counts down */
     uint8_t  hashed[FAT32_DIR_INDEX_WINDOWS];  /* names hashed when it was read */
-    uint16_t hash[FAT32_DIR_INDEX_NAMES];
+    struct fat32_dir_at *at_page[FAT32_DIR_AT_PAGES];
+    uint16_t *hash_page[FAT32_DIR_HASH_PAGES];
 };
-#define FAT32_DIR_INDEX_PAGES ((sizeof(struct fat32_dir_index) + 4095u) / 4096u)
+_Static_assert(sizeof(struct fat32_dir_index) <= 4096u, "the header is one kmalloc");
 
 struct fat32_volume {
     struct fat32_bpb    bpb;

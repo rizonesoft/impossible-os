@@ -4001,6 +4001,53 @@ static void test_fat32_window_skips_inner_deletes(void)
     fx_close(&fx);
 }
 
+/* Two long directories listed in turn on a machine with no two free pages
+ * side by side: their indexes are built from single pages, so each listing
+ * step reads one window of its directory, never the windows before it. */
+static void test_fat32_index_needs_no_contiguous_memory(void)
+{
+    static struct vfs_fs_driver drv;
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *a = NULL, *b;
+    struct task *me = task_current();
+    char path[] = "Z:\\FRB", letter;
+    uint32_t idx, na = 0, nb = 0, pa = 0, pb = 0;
+    int oa = 1, ob = 1;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk || !me) { fx_close(&fx); return; }
+    drv.name = "test-fat32-frag";
+    letter = fx_mount_filled(&fx, &root, &drv, "FRA", 600u, &a);
+    if (!letter) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_dir_ops.create(&root.node, "FRB", VFS_DIRECTORY), 0, "a second directory");
+    path[0] = letter;
+    b = vfs_open(path, VFS_O_READ);
+    TEST_ASSERT(b != NULL, "it opens");
+    if (b) {
+        fx_fill_dir(b, 'G', 0, 600u);
+        fat32_dir_index_release(fx.vol);
+        fat32_dir_cache_invalidate(fx.vol);
+        fx_watch_dir(&fx, a);
+        pmm_alloc_fail_runs_set(me, 2u);
+        for (idx = 0; idx < 601u; idx++) {
+            na += fx_count_listing_step(a, idx, &pa, &oa);
+            nb += fx_count_listing_step(b, idx, &pb, &ob);
+        }
+        pmm_alloc_fail_runs_clear();
+        TEST_ASSERT_EQ(na, 600u, "the first lists every name");
+        TEST_ASSERT_EQ(nb, 600u, "and the second");
+        TEST_ASSERT(oa && ob, "each in order");
+        /* A window is 8 sectors, 9 when it straddles; with no index every
+         * step reads again from the first window (about 13,000 sectors). */
+        TEST_ASSERT(fx.watch_sectors <= 601u * 9u + 64u, "reading one window of it a step");
+        vfs_close(b);
+    }
+    vfs_close(a);
+    (void)vfs_unmount(letter);
+    fx_close(&fx);
+}
+
 /* Reads a fragmented file in chunks, doing `act` to the volume before every
  * chunk but the first: the number of chunks whose read walked the file from
  * its first cluster again (more than the two FAT sectors a chunk's links sit
@@ -7352,6 +7399,8 @@ void test_register_fat32(void)
                             test_fat32_failed_publish_keeps_other_index, TEST_CAT_FS);
     test_suite_register_cat("fat32_directory_entry_limit",
                             test_fat32_directory_entry_limit, TEST_CAT_FS);
+    test_suite_register_cat("fat32_index_needs_no_contiguous_memory",
+                            test_fat32_index_needs_no_contiguous_memory, TEST_CAT_FS);
     test_suite_register_cat("FAT32: lookups back and forth read two parts of a long directory",
                             test_fat32_lookups_back_and_forth_read_two_parts, TEST_CAT_FS);
     test_suite_register_cat("FAT32: opening a long directory in order reads each part once",
