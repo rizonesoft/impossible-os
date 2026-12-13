@@ -90,6 +90,9 @@ compile_commands.events.json
 # already untracked (it lives under build/tools/), so this aligns the
 # intermediate with the same policy.
 src/boot/uefi/bootx64.so
+# ld.lld links to <output>.tmp<hex> and renames; a link killed part way
+# leaves the temp, which made every review read the tree as unclean.
+src/boot/uefi/bootx64.so.tmp*
 src/boot/uefi/*.o
 src/boot/uefi/.uefi-cflags.stamp
 
