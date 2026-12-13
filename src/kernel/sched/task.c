@@ -531,6 +531,7 @@ boot_result_t task_init(void)
         tasks[i].unveil_gen = 0;
         tasks[i].job = NULL;
         tasks[i].job_lock.flag = 0;
+        event_init(&tasks[i].exit_event, "task_exit", EVENT_MANUAL_RESET, 0);
         tasks[i].num_threads = 0;
         for (j = 0; j < THREAD_MAX; j++) {
             tasks[i].threads[j].id = 0;
@@ -883,6 +884,7 @@ static int task_create_internal(task_entry_t entry, const char *name,
     tasks[pid].job = NULL;
     tasks[pid].job_absorb.active = 0;
     tasks[pid].job_lock.flag = 0;    /* unlocked; guards t->job for assign/detach */
+    event_init(&tasks[pid].exit_event, "task_exit", EVENT_MANUAL_RESET, 0);
     /* Stale-slot reset of the quota fields MUST precede ob_job_fork_inherit:
      * joining a job now reads task->quota under task->quota_lock (the job
      * absorbs the joiner's usage), so a reused slot would hand that read a
@@ -2593,6 +2595,7 @@ static int task_fork_held(struct interrupt_frame *frame, const struct vm_space *
     tasks[child_pid].state = TASK_READY;
     tasks[child_pid].job_absorb.active = 0;
     tasks[child_pid].job_lock.flag = 0;   /* unlocked; guards t->job for assign/detach */
+    event_init(&tasks[child_pid].exit_event, "task_exit", EVENT_MANUAL_RESET, 0);
     /* Quota stale-slot reset BEFORE the job inherit: joining a job reads
      * task->quota under task->quota_lock, so a reused slot must not present a
      * prior tenant's freed block or a stale lock word (see task_create). */
@@ -4289,6 +4292,10 @@ void task_death_teardown(struct task *t)
     /* Reap any leaked timer-resolution request so a fast tick this process
      * asked for does not outlive it. No-op when the pid held none. */
     timer_resolution_release_process(t->pid);
+    /* Signal the manual-reset process-exit event so finite/multi-object
+     * NtWaitForSingleObject / NtWaitForMultipleObjects waiters wake
+     * immediately without polling. Safe at elevated IRQL (irqsave lock). */
+    event_set(&t->exit_event);
 }
 
 #ifdef KERNEL_TESTS

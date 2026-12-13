@@ -41,7 +41,41 @@ void sem_init(semaphore_t *s, const char *name, int32_t initial_count)
     s->num_waiters = 0;
     s->overflow_head = (struct thread *)0;
     s->overflow_tail = (struct thread *)0;
+    s->multi_waiters = (struct sched_wait_sub *)0;
     s->name = name;
+}
+
+void sem_sub_attach(semaphore_t *s, struct sched_wait_sub *sub)
+{
+    uint64_t flags;
+    if (!s || !sub)
+        return;
+    spin_lock_irqsave(&s->lock, &flags);
+    sub->obj  = s;
+    sub->kind = SCHED_WAIT_OBJ_SEM;
+    sub->prev = (struct sched_wait_sub *)0;
+    sub->next = s->multi_waiters;
+    if (s->multi_waiters)
+        s->multi_waiters->prev = sub;
+    s->multi_waiters = sub;
+    spin_unlock_irqrestore(&s->lock, flags);
+}
+
+void sem_sub_detach(semaphore_t *s, struct sched_wait_sub *sub)
+{
+    uint64_t flags;
+    if (!s || !sub)
+        return;
+    spin_lock_irqsave(&s->lock, &flags);
+    if (s->multi_waiters == sub)
+        s->multi_waiters = sub->next;
+    if (sub->prev)
+        sub->prev->next = sub->next;
+    if (sub->next)
+        sub->next->prev = sub->prev;
+    sub->next = (struct sched_wait_sub *)0;
+    sub->prev = (struct sched_wait_sub *)0;
+    spin_unlock_irqrestore(&s->lock, flags);
 }
 
 void sem_wait(semaphore_t *s)
@@ -96,8 +130,75 @@ void sem_wait(semaphore_t *s)
     }
 }
 
+/* Helper (caller holds s->lock): deliver one permit wake to a live waiter,
+ * atomically resolving timed waits against their monotonic deadline.
+ * Returns 1 if a wake/permit was delivered, 0 if skipped (expired). */
+static int sem_deliver_to_waiter_locked(semaphore_t *s, struct task *wt,
+                                        struct thread *wthr, uint64_t now)
+{
+    uint8_t out = __atomic_load_n(&wthr->wait_outcome, __ATOMIC_ACQUIRE);
+
+    wthr->sem_blocked_on = (semaphore_t *)0;
+    if (out == THREAD_WAIT_PENDING) {
+        if (wthr->wait_deadline_ns != 0ULL && now >= wthr->wait_deadline_ns) {
+            uint8_t exp = THREAD_WAIT_PENDING;
+            if (__atomic_compare_exchange_n(&wthr->wait_outcome, &exp,
+                                            THREAD_WAIT_TIMED_OUT, 0,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                __atomic_store_n(&wthr->wait_timed_out, 1u, __ATOMIC_RELEASE);
+            }
+            task_wake_thread(wt, wthr->id);
+            return 0;
+        }
+        {
+            uint8_t exp = THREAD_WAIT_PENDING;
+            if (!__atomic_compare_exchange_n(&wthr->wait_outcome, &exp,
+                                             THREAD_WAIT_SIGNALED, 0,
+                                             __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                task_wake_thread(wt, wthr->id);
+                return 0;
+            }
+        }
+        /* Direct permit handoff so delayed dispatch cannot lose the permit. */
+        if (s->count > 0)
+            s->count--;
+        task_wake_thread(wt, wthr->id);
+        return 1;
+    }
+
+    if (out == THREAD_WAIT_TIMED_OUT) {
+        task_wake_thread(wt, wthr->id);
+        return 0;
+    }
+
+    task_wake_thread(wt, wthr->id);
+    return 1;
+}
+
+static void sem_notify_multi_locked(semaphore_t *s, uint64_t now)
+{
+    struct sched_wait_sub *sub;
+
+    if (s->count <= 0)
+        return;
+    for (sub = s->multi_waiters; sub; sub = sub->next) {
+        struct thread *sthr = sub->thr;
+        struct task *st;
+        if (!sthr)
+            continue;
+        if (sthr->wait_deadline_ns == 0ULL || now < sthr->wait_deadline_ns) {
+            __atomic_store_n(&sub->signaled_before_deadline, 1u, __ATOMIC_RELEASE);
+            __atomic_store_n(&sthr->wait_notified, 1u, __ATOMIC_RELEASE);
+            st = task_get_by_pid(sthr->parent_task);
+            if (st && st->state != TASK_DEAD && sthr->id < st->num_threads &&
+                __atomic_load_n(&sthr->state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED)
+                task_wake_thread(st, sthr->id);
+        }
+    }
+}
+
 /* Dequeue and ready one live head waiter (caller holds s->lock). */
-static int sem_wake_one_locked(semaphore_t *s)
+static int sem_wake_one_locked(semaphore_t *s, uint64_t now)
 {
     while (s->num_waiters > 0) {
         uint32_t wake_task = s->waiter_tasks[0];
@@ -116,9 +217,8 @@ static int sem_wake_one_locked(semaphore_t *s)
             struct thread *wthr = &wt->threads[wake_thread];
             if (wthr->sem_blocked_on == s &&
                 __atomic_load_n(&wthr->state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED) {
-                wthr->sem_blocked_on = (semaphore_t *)0;
-                task_wake_thread(wt, wake_thread);
-                return 1;
+                if (sem_deliver_to_waiter_locked(s, wt, wthr, now))
+                    return 1;
             }
         }
     }
@@ -129,9 +229,8 @@ static int sem_wake_one_locked(semaphore_t *s)
             __atomic_load_n(&wthr->state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED) {
             struct task *wt = task_get_by_pid(wthr->parent_task);
             if (wt && wt->state != TASK_DEAD && wthr->id < wt->num_threads) {
-                wthr->sem_blocked_on = (semaphore_t *)0;
-                task_wake_thread(wt, wthr->id);
-                return 1;
+                if (sem_deliver_to_waiter_locked(s, wt, wthr, now))
+                    return 1;
             }
         }
     }
@@ -141,27 +240,141 @@ static int sem_wake_one_locked(semaphore_t *s)
 void sem_signal(semaphore_t *s)
 {
     uint64_t flags;
+    uint64_t now;
     spin_lock_irqsave(&s->lock, &flags);
+    now = uptime_ns();
     s->count++;
-    (void)sem_wake_one_locked(s);
+    (void)sem_wake_one_locked(s, now);
+    sem_notify_multi_locked(s, now);
     spin_unlock_irqrestore(&s->lock, flags);
 }
 
 void sem_signal_n(semaphore_t *s, int32_t n)
 {
     uint64_t flags;
+    uint64_t now;
     int32_t i;
 
     if (n <= 0)
         return;
 
     spin_lock_irqsave(&s->lock, &flags);
+    now = uptime_ns();
     s->count += n;
     for (i = 0; i < n; i++) {
-        if (!sem_wake_one_locked(s))
+        if (!sem_wake_one_locked(s, now))
             break;
     }
+    sem_notify_multi_locked(s, now);
     spin_unlock_irqrestore(&s->lock, flags);
+}
+
+int sem_wait_timeout(semaphore_t *s, uint32_t timeout_ms)
+{
+    struct task *cur = task_current();
+    struct thread *thr = thread_current();
+    uint64_t deadline;
+    int res = 0;
+
+    ASSERT_IRQL_PASSIVE_OR_APC();
+
+    if (sem_trywait(s))
+        return 1;
+    if (timeout_ms == 0)
+        return 0;
+
+    deadline = uptime_ns() + (uint64_t)timeout_ms * 1000000ULL;
+    if (!cur || !thr) {
+        while (uptime_ns() < deadline) {
+            if (sem_trywait(s))
+                return 1;
+            yield();
+        }
+        return 0;
+    }
+
+    thr->wait_deadline_ns = deadline;
+    __atomic_store_n(&thr->wait_timed_out, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&thr->wait_outcome, THREAD_WAIT_PENDING, __ATOMIC_RELEASE);
+    KeInitializeTimer(&thr->wait_timer);
+    KeInitializeDpc(&thr->wait_dpc, sched_wait_timeout_dpc, thr);
+    KeSetTimerNs(&thr->wait_timer, deadline, &thr->wait_dpc);
+
+    for (;;) {
+        uint64_t flags;
+        uint8_t out;
+        int queued = 0;
+
+        spin_lock_irqsave(&s->lock, &flags);
+        out = __atomic_load_n(&thr->wait_outcome, __ATOMIC_ACQUIRE);
+        if (out == THREAD_WAIT_SIGNALED) {
+            res = 1;
+        } else if (out == THREAD_WAIT_TIMED_OUT) {
+            res = 0;
+        } else if (uptime_ns() >= deadline) {
+            uint8_t exp = THREAD_WAIT_PENDING;
+            if (__atomic_compare_exchange_n(&thr->wait_outcome, &exp,
+                                            THREAD_WAIT_TIMED_OUT, 0,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                __atomic_store_n(&thr->wait_timed_out, 1u, __ATOMIC_RELEASE);
+                res = 0;
+            } else {
+                res = (exp == THREAD_WAIT_SIGNALED) ? 1 : 0;
+            }
+        } else if (s->count > 0) {
+            uint8_t exp = THREAD_WAIT_PENDING;
+            if (__atomic_compare_exchange_n(&thr->wait_outcome, &exp,
+                                            THREAD_WAIT_SIGNALED, 0,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                s->count--;
+                res = 1;
+            } else {
+                res = (exp == THREAD_WAIT_SIGNALED) ? 1 : 0;
+            }
+        } else {
+            uint32_t i;
+            for (i = 0; i < s->num_waiters; i++) {
+                if (s->waiter_tasks[i] == cur->pid &&
+                    s->waiter_threads[i] == thr->id)
+                    break;
+            }
+            if (i == s->num_waiters && i < SEM_MAX_WAITERS && !s->overflow_head) {
+                s->waiter_tasks[i] = cur->pid;
+                s->waiter_threads[i] = thr->id;
+                s->num_waiters++;
+            } else if (i == s->num_waiters) {
+                if (thr->sem_blocked_on != s ||
+                    (!thr->wait_prev && s->overflow_head != thr)) {
+                    thr->wait_next = (struct thread *)0;
+                    thr->wait_prev = s->overflow_tail;
+                    if (s->overflow_tail)
+                        s->overflow_tail->wait_next = thr;
+                    else
+                        s->overflow_head = thr;
+                    s->overflow_tail = thr;
+                }
+            }
+            thr->sem_blocked_on = s;
+            __atomic_store_n(&thr->state, THREAD_BLOCKED, __ATOMIC_RELEASE);
+            queued = 1;
+        }
+        spin_unlock_irqrestore(&s->lock, flags);
+
+        if (!queued)
+            break;
+        if (__atomic_load_n(&thr->wait_outcome, __ATOMIC_ACQUIRE) != THREAD_WAIT_PENDING) {
+            task_wake_thread(cur, thr->id);
+            continue;
+        }
+        yield();
+    }
+
+    KeCancelTimer(&thr->wait_timer);
+    sem_detach_thread(s, thr);
+    thr->wait_deadline_ns = 0ULL;
+    __atomic_store_n(&thr->wait_outcome, THREAD_WAIT_NONE, __ATOMIC_RELEASE);
+    __atomic_store_n(&thr->wait_timed_out, 0u, __ATOMIC_RELEASE);
+    return res;
 }
 
 int sem_trywait(semaphore_t *s)

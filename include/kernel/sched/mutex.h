@@ -20,6 +20,8 @@
 #include "kernel/atomic.h"   /* atomic_t, atomic_read, atomic_set, atomic_cmpxchg */
 #include "kernel/sched/spinlock.h"
 
+struct sched_wait_sub;
+
 /* Maximum number of threads that can wait on a single mutex */
 #define MUTEX_MAX_WAITERS  16
 
@@ -36,12 +38,14 @@ typedef struct mutex {
     uint32_t          num_waiters;
     uint8_t           pi_active;           /* 1 if this mutex registered a PI donation */
     uint8_t           pi_prio;             /* donated scheduler priority level (0..39) */
+    struct sched_wait_sub *multi_waiters;  /* NtWaitForMultipleObjects subscribers */
     const char       *name;               /* debug name (e.g., "heap_lock") */
 } mutex_t;
 
 /* Static initializer macro */
 #define MUTEX_INIT(n) { .guard = SPINLOCK_INIT, .locked = ATOMIC_INIT(0), .owner_task = 0, .owner_thread = 0, \
-                        .lock_order = 0, .num_waiters = 0, .pi_active = 0, .pi_prio = 0, .name = (n) }
+                        .lock_order = 0, .num_waiters = 0, .pi_active = 0, .pi_prio = 0, \
+                        .multi_waiters = (struct sched_wait_sub *)0, .name = (n) }
 
 /* --- API --- */
 
@@ -70,6 +74,14 @@ int mutex_is_locked(mutex_t *m);
 /* 1 when the calling thread owns m, read under the mutex's guard so a
  * concurrent unlock cannot present a half-cleared owner. */
 int mutex_held_by_current(mutex_t *m);
+
+/* Acquire the mutex with a monotonic millisecond timeout.
+ * Returns 1 if acquired before deadline, 0 on timeout. */
+int mutex_lock_timeout(mutex_t *m, uint32_t timeout_ms);
+
+/* Subscribe/unsubscribe a multi-object wait block on this mutex. */
+void mutex_sub_attach(mutex_t *m, struct sched_wait_sub *sub);
+void mutex_sub_detach(mutex_t *m, struct sched_wait_sub *sub);
 
 /* Recompute m's priority-inheritance donation from its current live blocked
  * waiters (called when a blocked waiter's priority changes or it terminates).

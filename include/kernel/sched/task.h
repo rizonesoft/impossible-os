@@ -23,6 +23,7 @@
 #include "kernel/sched/ktimer.h"  /* kernel_timer_t + KDPC per-thread wait timer */
 #include "kernel/sched/spinlock.h"
 #include "kernel/sched/sched.h"   /* 40-level O(1) priority run queues */
+#include "kernel/sched/event.h"   /* event_t exit_event on struct task */
 #include "kernel/sched/mutex.h"   /* mutex_t environ_lock (env is thread-context only) */
 #include "kernel/ipc/signal.h"
 #include "kernel/ob/handle_table.h"
@@ -347,6 +348,11 @@ struct thread {
     kernel_timer_t wait_timer;      /* per-thread monotonic deadline timer (retirement-safe) */
     KDPC        wait_dpc;           /* DPC paired with wait_timer */
     volatile uint8_t wait_timed_out;/* set by wait_dpc when deadline fires */
+    volatile uint8_t wait_outcome;  /* THREAD_WAIT_* atomic signal-vs-timeout outcome */
+    volatile uint8_t wait_notified; /* set by subscribed object signal in multi-wait */
+    uint64_t    wait_deadline_ns;   /* monotonic deadline in ns (0 = infinite) */
+    struct sched_wait_sub *wait_subs; /* active multi-wait subscription array */
+    uint32_t    wait_sub_count;     /* number of active subscriptions in wait_subs */
     void       *wait_pinned_objs[64]; /* pinned Ob bodies held across an NT wait */
     uint32_t    wait_pinned_count;  /* count of pinned Ob bodies (released on retire) */
     uint8_t     pledge_pending; /* a fine handler-side pledge check on THIS thread
@@ -746,6 +752,7 @@ struct task {
     spinlock_t job_lock;
     uint8_t  job_self_exit_pending; /* set by job_on_close so ObpFreeHandle drops ref first */
     int32_t  job_self_exit_code;    /* exit status for deferred job_on_close self-exit */
+    event_t  exit_event;            /* manual-reset event signalled at TASK_DEAD transition */
     /* What joining `job` folded from this task's usage into the job's quota
      * block (kernel/quota/quota.h). Published with the membership and consumed
      * by the detach, both under job_lock, so exactly one detacher withdraws it.

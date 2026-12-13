@@ -17,6 +17,7 @@
 #include "kernel/sched/spinlock.h"
 
 struct thread;
+struct sched_wait_sub;
 
 /* Maximum number of threads in the inline array before intrusive overflow */
 #define SEM_MAX_WAITERS  16
@@ -30,13 +31,15 @@ typedef struct semaphore {
     uint32_t          num_waiters;                    /* number of array waiters */
     struct thread    *overflow_head;                  /* intrusive overflow FIFO head */
     struct thread    *overflow_tail;                  /* intrusive overflow FIFO tail */
+    struct sched_wait_sub *multi_waiters;             /* NtWaitForMultipleObjects subscribers */
     const char       *name;                           /* debug name */
 } semaphore_t;
 
 /* Static initializer macro */
 #define SEM_INIT(n, c) { .count = (c), .lock = SPINLOCK_INIT, .num_waiters = 0, \
                          .overflow_head = (struct thread *)0, \
-                         .overflow_tail = (struct thread *)0, .name = (n) }
+                         .overflow_tail = (struct thread *)0, \
+                         .multi_waiters = (struct sched_wait_sub *)0, .name = (n) }
 
 /* --- API --- */
 
@@ -56,6 +59,14 @@ void sem_signal_n(semaphore_t *s, int32_t n);
 
 /* Try to decrement without blocking. Returns 1 on success, 0 if would block. */
 int sem_trywait(semaphore_t *s);
+
+/* Decrement the semaphore with a monotonic millisecond timeout.
+ * Returns 1 if acquired before deadline, 0 on timeout. */
+int sem_wait_timeout(semaphore_t *s, uint32_t timeout_ms);
+
+/* Subscribe/unsubscribe a multi-object wait block on this semaphore. */
+void sem_sub_attach(semaphore_t *s, struct sched_wait_sub *sub);
+void sem_sub_detach(semaphore_t *s, struct sched_wait_sub *sub);
 
 /* Detach a retiring thread from this semaphore's array or overflow queue
  * under s->lock so slot reuse can never corrupt an active overflow chain. */

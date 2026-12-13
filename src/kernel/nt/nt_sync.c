@@ -701,43 +701,6 @@ static void wait_unpin(void **bodies, uint32_t n)
  * thr->wait_dpc owned by struct thread (cancelled by sched_thread_retire /
  * sched_task_retire_all on termination). Zero stack timers, zero fixed-size
  * pool exhaustion, zero KeFlushQueuedDpcs() global barrier. */
-static void nt_wait_thread_timer_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)
-{
-    struct thread *thr = (struct thread *)ctx;
-    struct task *t;
-    (void)dpc;
-    (void)arg1;
-    (void)arg2;
-    if (!thr)
-        return;
-    __atomic_store_n(&thr->wait_timed_out, 1u, __ATOMIC_RELEASE);
-    t = task_get_by_pid(thr->parent_task);
-    if (t && thr->id < t->num_threads &&
-        __atomic_load_n(&thr->state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED)
-        task_wake_thread(t, thr->id);
-}
-
-static void nt_wait_block_thread_ns(uint64_t due_ns)
-{
-    struct thread *thr = thread_current();
-    uint64_t flags;
-
-    if (!thr) {
-        yield();
-        return;
-    }
-
-    flags = local_irq_save();
-    __atomic_store_n(&thr->wait_timed_out, 0u, __ATOMIC_RELEASE);
-    KeInitializeTimer(&thr->wait_timer);
-    KeInitializeDpc(&thr->wait_dpc, nt_wait_thread_timer_dpc, thr);
-    __atomic_store_n(&thr->state, THREAD_BLOCKED, __ATOMIC_RELEASE);
-    KeSetTimerNs(&thr->wait_timer, due_ns, &thr->wait_dpc);
-    local_irq_restore(flags);
-    yield();
-    KeCancelTimer(&thr->wait_timer);
-}
-
 static void nt_wait_register_pins(void *const *bodies, uint32_t count)
 {
     struct thread *thr = thread_current();
@@ -769,6 +732,47 @@ static void nt_wait_release_pins(void *const *fallback_bodies, uint32_t fallback
     }
     for (i = 0; i < fallback_count; i++)
         ObDereferenceObject(fallback_bodies[i]);
+}
+
+static void nt_multi_wait_attach(struct thread *thr,
+                                 struct sched_wait_sub *subs,
+                                 void *const *bodies,
+                                 const OBJECT_TYPE *const *types,
+                                 uint32_t count)
+{
+    uint32_t i;
+    (void)thr;
+    for (i = 0; i < count; i++) {
+        const OBJECT_TYPE *t = types[i];
+        if (t == ObpEventType || t == ObpTimerType || t == ObpAlpcPortType) {
+            event_t *ev = wait_body_event(bodies[i], t);
+            if (ev)
+                event_sub_attach(ev, &subs[i]);
+        } else if (t == ObpProcessType) {
+            struct task *pt = ((PROCESS_OBJECT *)bodies[i])->task;
+            if (pt)
+                event_sub_attach(&pt->exit_event, &subs[i]);
+        } else if (t == ObpMutexType) {
+            mutex_sub_attach(&((MUTEX_OBJECT *)bodies[i])->mutex, &subs[i]);
+        } else if (t == ObpSemaphoreType) {
+            sem_sub_attach(&((SEMAPHORE_OBJECT *)bodies[i])->semaphore, &subs[i]);
+        }
+    }
+}
+
+static void nt_multi_wait_cleanup(struct thread *thr, int timer_armed,
+                                  void *const *bodies, uint32_t count)
+{
+    if (thr) {
+        if (timer_armed)
+            KeCancelTimer(&thr->wait_timer);
+        sched_wait_sub_detach_all(thr);
+        thr->wait_deadline_ns = 0ULL;
+        __atomic_store_n(&thr->wait_outcome, THREAD_WAIT_NONE, __ATOMIC_RELEASE);
+        __atomic_store_n(&thr->wait_timed_out, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&thr->wait_notified, 0u, __ATOMIC_RELEASE);
+    }
+    nt_wait_release_pins(bodies, count);
 }
 
 /* ---- Blocking single-object wait on a pinned body ----------------------- */
@@ -810,21 +814,8 @@ static NTSTATUS wait_on_body(void *body, const OBJECT_TYPE *type,
         }
         if (timeout_ms == 0xFFFFFFFF) {
             mutex_lock(&mo->mutex);
-        } else if (!mutex_trylock(&mo->mutex)) {
-            uint64_t deadline = uptime_ns()
-                                + (uint64_t)timeout_ms * 1000000ULL;
-            for (;;) {
-                uint64_t now = uptime_ns();
-                uint64_t step;
-                if (now >= deadline)
-                    return STATUS_TIMEOUT;
-                step = now + 1000000ULL;
-                nt_wait_block_thread_ns(step < deadline ? step : deadline);
-                if (uptime_ns() >= deadline)
-                    return STATUS_TIMEOUT;
-                if (mutex_trylock(&mo->mutex))
-                    break;
-            }
+        } else if (!mutex_lock_timeout(&mo->mutex, timeout_ms)) {
+            return STATUS_TIMEOUT;
         }
         if (mo->abandoned) {
             mo->abandoned = 0;
@@ -839,47 +830,21 @@ static NTSTATUS wait_on_body(void *body, const OBJECT_TYPE *type,
             sem_wait(s);
             return STATUS_SUCCESS;
         }
-        if (!sem_trywait(s)) {
-            uint64_t deadline = uptime_ns()
-                                + (uint64_t)timeout_ms * 1000000ULL;
-            for (;;) {
-                uint64_t now = uptime_ns();
-                uint64_t step;
-                if (now >= deadline)
-                    return STATUS_TIMEOUT;
-                step = now + 1000000ULL;
-                nt_wait_block_thread_ns(step < deadline ? step : deadline);
-                if (uptime_ns() >= deadline)
-                    return STATUS_TIMEOUT;
-                if (sem_trywait(s))
-                    break;
-            }
-        }
-        return STATUS_SUCCESS;
+        return sem_wait_timeout(s, timeout_ms)
+               ? STATUS_SUCCESS : STATUS_TIMEOUT;
     }
 
     if (type == ObpProcessType) {
-        /* Wait for process termination.  task_waitpid() blocks until the
-         * child dies and reaps it; it returns immediately when the task
-         * is already TASK_DEAD. */
+        /* Wait for process termination via t->exit_event so finite waits
+         * register directly on the process and wake immediately on exit
+         * without polling, while still reaping child tasks via task_waitpid. */
         struct task *t = ((PROCESS_OBJECT *)body)->task;
         if (!t)
             return STATUS_INVALID_HANDLE;
-        if (timeout_ms != 0xFFFFFFFF && t->state != TASK_DEAD) {
-            uint64_t deadline = uptime_ns()
-                                + (uint64_t)timeout_ms * 1000000ULL;
-            for (;;) {
-                uint64_t now = uptime_ns();
-                uint64_t step;
-                if (now >= deadline)
-                    return STATUS_TIMEOUT;
-                step = now + 1000000ULL;
-                nt_wait_block_thread_ns(step < deadline ? step : deadline);
-                if (uptime_ns() >= deadline)
-                    return STATUS_TIMEOUT;
-                if (t->state == TASK_DEAD)
-                    break;
-            }
+        if (timeout_ms != 0xFFFFFFFF &&
+            __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != TASK_DEAD) {
+            if (!event_wait_timeout(&t->exit_event, timeout_ms))
+                return STATUS_TIMEOUT;
         }
         task_waitpid(t->pid);
         return STATUS_SUCCESS;
@@ -1044,97 +1009,133 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
     if (timeout_ms != 0 && timeout_ms != 0xFFFFFFFF)
         deadline = uptime_ns() + (uint64_t)timeout_ms * 1000000ULL;
 
-    /* Phase B: poll-acquire loop on the pinned bodies */
-    for (;;) {
-        int limit_hit = 0;  /* an owned mutant is at the recursion ceiling */
+    /* Phase B: subscribe to all selected objects once so signals wake this
+     * thread immediately (sub-tick) with zero periodic polling, while tracking
+     * per-object pre-deadline readiness across delayed dispatch. */
+    {
+        struct task *cur = task_current();
+        struct thread *thr = thread_current();
+        struct sched_wait_sub *subs = (struct sched_wait_sub *)0;
+        uint8_t pre_ready[64];
+        int timer_armed = 0;
 
-        if (wait_type == WaitAny) {
-            for (i = 0; i < count; i++) {
-                int abandoned = 0;
-                if (wait_try_acquire(bodies[i], types[i], &abandoned,
-                                     &limit_hit)) {
-                    wait_commit_abandoned(bodies[i], types[i]);
-                    nt_wait_release_pins(bodies, count);
-                    return abandoned
-                           ? (NTSTATUS)(STATUS_ABANDONED + i)
-                           : (NTSTATUS)(STATUS_WAIT_0 + i);
-                }
-            }
-            /* A capped-owned mutant can never be acquired -- surface the
-             * defined limit status immediately rather than spinning to the
-             * deadline (or forever on an infinite timeout). */
-            if (limit_hit) {
-                nt_wait_release_pins(bodies, count);
-                return STATUS_MUTANT_LIMIT_EXCEEDED;
-            }
-        } else {
-            /* WaitAll: non-consuming readiness prepass first so a single
-             * late-missing object does not churn acquire+rollback (and
-             * spurious event_set rollback wakes) on every pass.  Scan ALL
-             * objects (do not break early) so a capped-owned mutant is
-             * detected regardless of its position -- such a mutant makes
-             * the WaitAll permanently impossible, so it must surface the
-             * limit status rather than hang behind an earlier not-ready
-             * object. */
-            int all_ready = 1;
-            for (i = 0; i < count; i++) {
-                if (!wait_is_ready(bodies[i], types[i], &limit_hit))
-                    all_ready = 0;
-            }
-            if (limit_hit) {
-                nt_wait_release_pins(bodies, count);
-                return STATUS_MUTANT_LIMIT_EXCEEDED;
-            }
-            if (all_ready) {
-                /* Acquire everything or roll back everything (a race can
-                 * still steal an object between prepass and acquire). */
-                int abandoned = 0;
-                int32_t first_abandoned = -1;
-                uint32_t got = 0;
+        for (i = 0; i < count; i++)
+            pre_ready[i] = 0u;
 
+        if (timeout_ms != 0 && cur && thr) {
+            thr->wait_deadline_ns = (timeout_ms != 0xFFFFFFFF) ? deadline : 0ULL;
+            __atomic_store_n(&thr->wait_notified, 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&thr->wait_timed_out, 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&thr->wait_outcome,
+                             (timeout_ms != 0xFFFFFFFF) ? THREAD_WAIT_PENDING : THREAD_WAIT_NONE,
+                             __ATOMIC_RELEASE);
+            subs = sched_wait_sub_acquire(thr, count);
+            if (subs)
+                nt_multi_wait_attach(thr, subs, bodies, types, count);
+            if (timeout_ms != 0xFFFFFFFF) {
+                KeInitializeTimer(&thr->wait_timer);
+                KeInitializeDpc(&thr->wait_dpc, sched_wait_timeout_dpc, thr);
+                KeSetTimerNs(&thr->wait_timer, deadline, &thr->wait_dpc);
+                timer_armed = 1;
+            }
+        }
+
+        for (;;) {
+            int limit_hit = 0;
+            int past_deadline = (timeout_ms != 0 && timeout_ms != 0xFFFFFFFF &&
+                                 uptime_ns() >= deadline);
+
+            if (thr)
+                __atomic_store_n(&thr->wait_notified, 0u, __ATOMIC_SEQ_CST);
+
+            if (wait_type == WaitAny) {
                 for (i = 0; i < count; i++) {
-                    int this_abandoned = 0;
-                    if (!wait_try_acquire(bodies[i], types[i],
-                                          &this_abandoned, &limit_hit))
-                        break;
-                    if (this_abandoned && first_abandoned < 0) {
-                        abandoned = 1;
-                        first_abandoned = (int32_t)i;
-                    }
-                    got++;
-                }
-                if (got == count) {
-                    for (i = 0; i < count; i++)
+                    int abandoned = 0;
+                    if (past_deadline &&
+                        (!subs || !__atomic_load_n(&subs[i].signaled_before_deadline,
+                                                   __ATOMIC_ACQUIRE)))
+                        continue;
+                    if (wait_try_acquire(bodies[i], types[i], &abandoned,
+                                         &limit_hit)) {
                         wait_commit_abandoned(bodies[i], types[i]);
-                    nt_wait_release_pins(bodies, count);
-                    return abandoned
-                           ? (NTSTATUS)(STATUS_ABANDONED +
-                                        (uint32_t)first_abandoned)
-                           : STATUS_SUCCESS;
+                        nt_multi_wait_cleanup(thr, timer_armed, bodies, count);
+                        return abandoned
+                               ? (NTSTATUS)(STATUS_ABANDONED + i)
+                               : (NTSTATUS)(STATUS_WAIT_0 + i);
+                    }
                 }
-                while (got > 0) {
-                    got--;
-                    wait_rollback(bodies[got], types[got]);
+                if (limit_hit) {
+                    nt_multi_wait_cleanup(thr, timer_armed, bodies, count);
+                    return STATUS_MUTANT_LIMIT_EXCEEDED;
+                }
+            } else {
+                int all_ready = 1;
+                for (i = 0; i < count; i++) {
+                    if (past_deadline && !pre_ready[i] &&
+                        (!subs || !__atomic_load_n(&subs[i].signaled_before_deadline,
+                                                   __ATOMIC_ACQUIRE))) {
+                        all_ready = 0;
+                        continue;
+                    }
+                    if (!wait_is_ready(bodies[i], types[i], &limit_hit)) {
+                        all_ready = 0;
+                    } else if (!past_deadline) {
+                        pre_ready[i] = 1u;
+                    }
+                }
+                if (limit_hit) {
+                    nt_multi_wait_cleanup(thr, timer_armed, bodies, count);
+                    return STATUS_MUTANT_LIMIT_EXCEEDED;
+                }
+                if (all_ready) {
+                    int abandoned = 0;
+                    int32_t first_abandoned = -1;
+                    uint32_t got = 0;
+
+                    for (i = 0; i < count; i++) {
+                        int this_abandoned = 0;
+                        if (!wait_try_acquire(bodies[i], types[i],
+                                              &this_abandoned, &limit_hit))
+                            break;
+                        if (this_abandoned && first_abandoned < 0) {
+                            abandoned = 1;
+                            first_abandoned = (int32_t)i;
+                        }
+                        got++;
+                    }
+                    if (got == count) {
+                        for (i = 0; i < count; i++)
+                            wait_commit_abandoned(bodies[i], types[i]);
+                        nt_multi_wait_cleanup(thr, timer_armed, bodies, count);
+                        return abandoned
+                               ? (NTSTATUS)(STATUS_ABANDONED +
+                                            (uint32_t)first_abandoned)
+                               : STATUS_SUCCESS;
+                    }
+                    while (got > 0) {
+                        got--;
+                        wait_rollback(bodies[got], types[got]);
+                    }
                 }
             }
-        }
 
-        if (timeout_ms == 0 ||
-            (timeout_ms != 0xFFFFFFFF && uptime_ns() >= deadline)) {
-            nt_wait_release_pins(bodies, count);
-            /* A capped-owned mutant that blocked satisfaction surfaces the
-             * defined limit status rather than a bare timeout. */
-            return limit_hit ? STATUS_MUTANT_LIMIT_EXCEEDED : STATUS_TIMEOUT;
-        }
-        {
-            uint64_t now = uptime_ns();
-            uint64_t step = now + 1000000ULL;
-            uint64_t due = (timeout_ms != 0xFFFFFFFF && deadline < step)
-                               ? deadline : step;
-            nt_wait_block_thread_ns(due);
-            if (timeout_ms != 0xFFFFFFFF && uptime_ns() >= deadline) {
-                nt_wait_release_pins(bodies, count);
+            if (timeout_ms == 0 || past_deadline) {
+                nt_multi_wait_cleanup(thr, timer_armed, bodies, count);
                 return limit_hit ? STATUS_MUTANT_LIMIT_EXCEEDED : STATUS_TIMEOUT;
+            }
+
+            if (cur && thr && subs) {
+                __atomic_store_n(&thr->state, THREAD_BLOCKED, __ATOMIC_SEQ_CST);
+                if (__atomic_load_n(&thr->wait_notified, __ATOMIC_SEQ_CST) ||
+                    (timeout_ms != 0xFFFFFFFF &&
+                     (__atomic_load_n(&thr->wait_outcome, __ATOMIC_ACQUIRE) != THREAD_WAIT_PENDING ||
+                      uptime_ns() >= deadline))) {
+                    task_wake_thread(cur, thr->id);
+                    continue;
+                }
+                yield();
+            } else {
+                yield();
             }
         }
     }

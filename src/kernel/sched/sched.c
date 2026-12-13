@@ -531,6 +531,115 @@ int sched_task_wait_if_alive(struct task *waiter, struct task *child)
     return waiting;
 }
 
+#define SCHED_WAIT_SUB_POOL_SLOTS 16u
+#define SCHED_WAIT_SUB_MAX_OBJS   64u
+
+struct sched_wait_sub_slot {
+    volatile uint32_t     in_use;
+    struct thread        *owner;
+    uint32_t              count;
+    struct sched_wait_sub subs[SCHED_WAIT_SUB_MAX_OBJS];
+};
+
+static struct sched_wait_sub_slot s_wait_sub_pool[SCHED_WAIT_SUB_POOL_SLOTS];
+
+struct sched_wait_sub *sched_wait_sub_acquire(struct thread *thr, uint32_t count)
+{
+    uint32_t i, j;
+
+    if (!thr || count == 0u || count > SCHED_WAIT_SUB_MAX_OBJS)
+        return (struct sched_wait_sub *)0;
+
+    for (i = 0; i < SCHED_WAIT_SUB_POOL_SLOTS; i++) {
+        uint32_t expected = 0u;
+        if (__atomic_compare_exchange_n(&s_wait_sub_pool[i].in_use, &expected, 1u,
+                                        0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            s_wait_sub_pool[i].owner = thr;
+            s_wait_sub_pool[i].count = count;
+            for (j = 0; j < count; j++) {
+                s_wait_sub_pool[i].subs[j].next = (struct sched_wait_sub *)0;
+                s_wait_sub_pool[i].subs[j].prev = (struct sched_wait_sub *)0;
+                s_wait_sub_pool[i].subs[j].thr  = thr;
+                s_wait_sub_pool[i].subs[j].obj  = (void *)0;
+                s_wait_sub_pool[i].subs[j].kind = SCHED_WAIT_OBJ_NONE;
+                s_wait_sub_pool[i].subs[j].signaled_before_deadline = 0u;
+            }
+            thr->wait_subs = s_wait_sub_pool[i].subs;
+            __atomic_store_n(&thr->wait_sub_count, count, __ATOMIC_RELEASE);
+            return s_wait_sub_pool[i].subs;
+        }
+    }
+    return (struct sched_wait_sub *)0;
+}
+
+void sched_wait_sub_detach_all(struct thread *thr)
+{
+    struct sched_wait_sub *subs;
+    uint32_t count, i;
+
+    if (!thr)
+        return;
+
+    count = __atomic_exchange_n(&thr->wait_sub_count, 0u, __ATOMIC_ACQ_REL);
+    subs = thr->wait_subs;
+    thr->wait_subs = (struct sched_wait_sub *)0;
+    if (!subs)
+        return;
+    if (count > SCHED_WAIT_SUB_MAX_OBJS)
+        count = SCHED_WAIT_SUB_MAX_OBJS;
+
+    for (i = 0; i < count; i++) {
+        void *obj = subs[i].obj;
+        uint8_t kind = subs[i].kind;
+        if (!obj || kind == SCHED_WAIT_OBJ_NONE)
+            continue;
+        if (kind == SCHED_WAIT_OBJ_EVENT)
+            event_sub_detach((event_t *)obj, &subs[i]);
+        else if (kind == SCHED_WAIT_OBJ_MUTEX)
+            mutex_sub_detach((mutex_t *)obj, &subs[i]);
+        else if (kind == SCHED_WAIT_OBJ_SEM)
+            sem_sub_detach((semaphore_t *)obj, &subs[i]);
+        subs[i].obj = (void *)0;
+        subs[i].kind = SCHED_WAIT_OBJ_NONE;
+    }
+
+    for (i = 0; i < SCHED_WAIT_SUB_POOL_SLOTS; i++) {
+        if (s_wait_sub_pool[i].subs == subs) {
+            s_wait_sub_pool[i].owner = (struct thread *)0;
+            s_wait_sub_pool[i].count = 0u;
+            __atomic_store_n(&s_wait_sub_pool[i].in_use, 0u, __ATOMIC_RELEASE);
+            break;
+        }
+    }
+}
+
+void sched_wait_timeout_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)
+{
+    struct thread *thr = (struct thread *)ctx;
+    struct task *t;
+    uint8_t expected = THREAD_WAIT_PENDING;
+    (void)dpc;
+    (void)arg1;
+    (void)arg2;
+
+    if (!thr)
+        return;
+
+    /* Atomically resolve PENDING -> TIMED_OUT. If a signal already won
+     * (THREAD_WAIT_SIGNALED) before the deadline, this CAS fails and leaves
+     * the pre-deadline signal outcome intact even under delayed dispatch. */
+    if (__atomic_compare_exchange_n(&thr->wait_outcome, &expected,
+                                    THREAD_WAIT_TIMED_OUT, 0,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&thr->wait_timed_out, 1u, __ATOMIC_RELEASE);
+    }
+
+    t = task_get_by_pid(thr->parent_task);
+    if (t && thr->id < t->num_threads &&
+        __atomic_load_n(&thr->state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED)
+        task_wake_thread(t, thr->id);
+}
+
 static void sched_thread_cleanup_wait_state(struct thread *thr)
 {
     uint32_t npins, i;
@@ -541,12 +650,17 @@ static void sched_thread_cleanup_wait_state(struct thread *thr)
         return;
 
     KeCancelTimer(&thr->wait_timer);
+    thr->wait_deadline_ns = 0ULL;
+    __atomic_store_n(&thr->wait_outcome, THREAD_WAIT_NONE, __ATOMIC_RELEASE);
+    __atomic_store_n(&thr->wait_timed_out, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&thr->wait_notified, 0u, __ATOMIC_RELEASE);
     ev = thr->event_blocked_on;
     if (ev)
         event_detach_thread(ev, thr);
     sem = thr->sem_blocked_on;
     if (sem)
         sem_detach_thread(sem, thr);
+    sched_wait_sub_detach_all(thr);
     npins = __atomic_exchange_n(&thr->wait_pinned_count, 0u, __ATOMIC_ACQ_REL);
     if (npins > 64u)
         npins = 64u;

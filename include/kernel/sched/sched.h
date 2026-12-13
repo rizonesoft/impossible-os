@@ -190,3 +190,38 @@ void sched_restore_thread_priority(uint32_t task_pid, uint32_t thread_id);
  * every queued thread has rq_queued == 1 and valid links). Returns 0 if valid,
  * non-zero error code otherwise. */
 int rq_verify_invariants(run_queue_t *rq);
+
+/* ---- Atomic timed-wait outcome + multi-object wait subscriptions -------- */
+
+#define THREAD_WAIT_NONE       0u  /* not in an outcome-tracked timed wait */
+#define THREAD_WAIT_PENDING    1u  /* waiting; neither signal nor timeout won */
+#define THREAD_WAIT_SIGNALED   2u  /* signal won before deadline */
+#define THREAD_WAIT_TIMED_OUT  3u  /* deadline expired before signal */
+
+#define SCHED_WAIT_OBJ_NONE    0u
+#define SCHED_WAIT_OBJ_EVENT   1u
+#define SCHED_WAIT_OBJ_MUTEX   2u
+#define SCHED_WAIT_OBJ_SEM     3u
+
+struct sched_wait_sub {
+    struct sched_wait_sub *next;
+    struct sched_wait_sub *prev;
+    struct thread         *thr;
+    void                  *obj;
+    uint8_t                kind;
+    volatile uint8_t       signaled_before_deadline;
+};
+
+/* Acquire a permanent-lifetime subscription array (up to 64 entries) for thr
+ * from the static scheduler pool. Returns NULL only if count == 0 or > 64 or
+ * all pool slots are simultaneously occupied. */
+struct sched_wait_sub *sched_wait_sub_acquire(struct thread *thr, uint32_t count);
+
+/* Detach every active multi-object subscription on thr under its owning object
+ * lock and return the pool slot (safe from both normal wait exit and retire). */
+void sched_wait_sub_detach_all(struct thread *thr);
+
+/* Shared timer DPC for timed waits: atomically transitions thr->wait_outcome
+ * from THREAD_WAIT_PENDING to THREAD_WAIT_TIMED_OUT and wakes thr if blocked. */
+struct _KDPC;
+void sched_wait_timeout_dpc(struct _KDPC *dpc, void *ctx, void *arg1, void *arg2);

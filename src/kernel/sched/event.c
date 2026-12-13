@@ -198,12 +198,46 @@ void event_init(event_t *ev, const char *name,
                 event_type_t type, int initial_state)
 {
     atomic_set(&ev->state, initial_state ? 1 : 0);
-    ev->type        = type;
+    ev->type          = type;
     ev->num_waiters   = 0;
     ev->overflow_head = (struct thread *)0;
     ev->overflow_tail = (struct thread *)0;
+    ev->multi_waiters = (struct sched_wait_sub *)0;
     ev->name          = name;
-    ev->lock.flag   = 0;
+    ev->lock.flag     = 0;
+}
+
+void event_sub_attach(event_t *ev, struct sched_wait_sub *sub)
+{
+    uint64_t flags;
+    if (!ev || !sub)
+        return;
+    spin_lock_irqsave(&ev->lock, &flags);
+    sub->obj  = ev;
+    sub->kind = SCHED_WAIT_OBJ_EVENT;
+    sub->prev = (struct sched_wait_sub *)0;
+    sub->next = ev->multi_waiters;
+    if (ev->multi_waiters)
+        ev->multi_waiters->prev = sub;
+    ev->multi_waiters = sub;
+    spin_unlock_irqrestore(&ev->lock, flags);
+}
+
+void event_sub_detach(event_t *ev, struct sched_wait_sub *sub)
+{
+    uint64_t flags;
+    if (!ev || !sub)
+        return;
+    spin_lock_irqsave(&ev->lock, &flags);
+    if (ev->multi_waiters == sub)
+        ev->multi_waiters = sub->next;
+    if (sub->prev)
+        sub->prev->next = sub->next;
+    if (sub->next)
+        sub->next->prev = sub->prev;
+    sub->next = (struct sched_wait_sub *)0;
+    sub->prev = (struct sched_wait_sub *)0;
+    spin_unlock_irqrestore(&ev->lock, flags);
 }
 
 /* ---------------------------------------------------------------------------
@@ -251,16 +285,67 @@ void event_wait(event_t *ev)
  *
  * Safe from IRQ context.
  * ------------------------------------------------------------------------- */
+/* Helper (caller holds ev->lock): wake one live waiter, resolving timed waits
+ * atomically against their monotonic deadline so pre-deadline signals survive
+ * delayed dispatch and post-deadline signals are never handed to expired waits.
+ * Returns 1 if the signal was delivered/consumed by this waiter, 0 if skipped. */
+static int event_deliver_to_waiter_locked(event_t *ev, struct task *t,
+                                          struct thread *wthr, uint64_t now)
+{
+    uint8_t out = __atomic_load_n(&wthr->wait_outcome, __ATOMIC_ACQUIRE);
+
+    if (out == THREAD_WAIT_PENDING) {
+        if (wthr->wait_deadline_ns != 0ULL && now >= wthr->wait_deadline_ns) {
+            uint8_t exp = THREAD_WAIT_PENDING;
+            if (__atomic_compare_exchange_n(&wthr->wait_outcome, &exp,
+                                            THREAD_WAIT_TIMED_OUT, 0,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                __atomic_store_n(&wthr->wait_timed_out, 1u, __ATOMIC_RELEASE);
+            }
+            wthr->event_blocked_on = (struct event *)0;
+            task_wake_thread(t, wthr->id);
+            return 0;
+        }
+        {
+            uint8_t exp = THREAD_WAIT_PENDING;
+            if (!__atomic_compare_exchange_n(&wthr->wait_outcome, &exp,
+                                             THREAD_WAIT_SIGNALED, 0,
+                                             __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                wthr->event_blocked_on = (struct event *)0;
+                task_wake_thread(t, wthr->id);
+                return 0;
+            }
+        }
+        if (ev->type == EVENT_AUTO_RESET)
+            atomic_set(&ev->state, 0);
+        wthr->event_blocked_on = (struct event *)0;
+        task_wake_thread(t, wthr->id);
+        return 1;
+    }
+
+    if (out == THREAD_WAIT_TIMED_OUT) {
+        wthr->event_blocked_on = (struct event *)0;
+        task_wake_thread(t, wthr->id);
+        return 0;
+    }
+
+    task_wake_thread(t, wthr->id);
+    return 1;
+}
+
 void event_set(event_t *ev)
 {
     uint32_t i, consumed = 0;
     int woke_one = 0;
     uint64_t flags;
+    uint64_t now;
+    struct sched_wait_sub *sub;
 
     /* Waking is lock-free (a CAS plus relaxed counters), so it stays under the
      * lock and no blocked-state check here can go stale before the wake. Nothing
      * after the unlock touches the event: a consumer may free it from then on. */
     spin_lock_irqsave(&ev->lock, &flags);
+    now = uptime_ns();
 
     atomic_set(&ev->state, 1);
 
@@ -269,13 +354,13 @@ void event_set(event_t *ev)
 
         consumed = i + 1;
         if (t) {
-            task_wake_thread(t, ev->waiter_threads[i]);
-            woke_one = 1;
-            /* AUTO_RESET: the oldest thread still blocked here gets the wake.
-             * Stale entries ahead of it are dropped, or the signal would go to
-             * nobody while a real waiter stayed blocked. */
-            if (ev->type == EVENT_AUTO_RESET)
-                break;
+            struct thread *wthr = &t->threads[ev->waiter_threads[i]];
+            if (event_deliver_to_waiter_locked(ev, t, wthr, now)) {
+                woke_one = 1;
+                /* AUTO_RESET: the oldest live non-expired waiter gets the wake. */
+                if (ev->type == EVENT_AUTO_RESET)
+                    break;
+            }
         }
     }
     for (i = consumed; i < ev->num_waiters; i++) {
@@ -292,8 +377,27 @@ void event_set(event_t *ev)
             __atomic_load_n(&wthr->state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED) {
             struct task *wt = task_get_by_pid(wthr->parent_task);
             if (wt && wthr->id < wt->num_threads) {
-                task_wake_thread(wt, wthr->id);
-                woke_one = 1;
+                if (event_deliver_to_waiter_locked(ev, wt, wthr, now))
+                    woke_one = 1;
+            }
+        }
+    }
+
+    /* Notify multi-object wait subscribers when the event remains signalled
+     * (manual-reset always, auto-reset when not directly handed off above). */
+    if (atomic_read(&ev->state)) {
+        for (sub = ev->multi_waiters; sub; sub = sub->next) {
+            struct thread *sthr = sub->thr;
+            struct task *st;
+            if (!sthr)
+                continue;
+            if (sthr->wait_deadline_ns == 0ULL || now < sthr->wait_deadline_ns) {
+                __atomic_store_n(&sub->signaled_before_deadline, 1u, __ATOMIC_RELEASE);
+                __atomic_store_n(&sthr->wait_notified, 1u, __ATOMIC_RELEASE);
+                st = task_get_by_pid(sthr->parent_task);
+                if (st && st->state != TASK_DEAD && sthr->id < st->num_threads &&
+                    __atomic_load_n(&sthr->state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED)
+                    task_wake_thread(st, sthr->id);
             }
         }
     }
@@ -315,20 +419,75 @@ void event_reset(event_t *ev)
  * Returns 1 if the event was signalled before timeout, 0 on timeout.
  * Must be called from thread context only.
  * ------------------------------------------------------------------------- */
-static void event_timeout_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)
+/* Returns 1 if signalled before deadline, 0 if timed out, 2 if queued to block. */
+static int event_prepare_block_timed(event_t *ev, struct task *cur,
+                                     struct thread *thr, uint64_t deadline)
 {
-    struct thread *thr = (struct thread *)ctx;
-    struct task *t;
-    (void)dpc;
-    (void)arg1;
-    (void)arg2;
-    if (!thr)
-        return;
-    __atomic_store_n(&thr->wait_timed_out, 1u, __ATOMIC_RELEASE);
-    t = task_get_by_pid(thr->parent_task);
-    if (t && thr->id < t->num_threads &&
-        __atomic_load_n(&thr->state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED)
-        task_wake_thread(t, thr->id);
+    uint64_t flags;
+    uint32_t i;
+    int res = 2;
+    uint8_t out;
+
+    spin_lock_irqsave(&ev->lock, &flags);
+
+    out = __atomic_load_n(&thr->wait_outcome, __ATOMIC_ACQUIRE);
+    if (out == THREAD_WAIT_SIGNALED) {
+        res = 1;
+    } else if (out == THREAD_WAIT_TIMED_OUT) {
+        res = 0;
+    } else if (uptime_ns() >= deadline) {
+        uint8_t exp = THREAD_WAIT_PENDING;
+        if (__atomic_compare_exchange_n(&thr->wait_outcome, &exp,
+                                        THREAD_WAIT_TIMED_OUT, 0,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&thr->wait_timed_out, 1u, __ATOMIC_RELEASE);
+            res = 0;
+        } else {
+            res = (exp == THREAD_WAIT_SIGNALED) ? 1 : 0;
+        }
+    } else if (atomic_read(&ev->state)) {
+        uint8_t exp = THREAD_WAIT_PENDING;
+        if (__atomic_compare_exchange_n(&thr->wait_outcome, &exp,
+                                        THREAD_WAIT_SIGNALED, 0,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            if (ev->type == EVENT_AUTO_RESET)
+                atomic_set(&ev->state, 0);
+            res = 1;
+        } else {
+            res = (exp == THREAD_WAIT_SIGNALED) ? 1 : 0;
+        }
+    } else {
+        for (i = 0; i < ev->num_waiters; i++) {
+            if (ev->waiter_tasks[i] == cur->pid &&
+                ev->waiter_threads[i] == thr->id)
+                break;
+        }
+        if (i == ev->num_waiters && i < EVENT_MAX_WAITERS && !ev->overflow_head) {
+            ev->waiter_tasks[i]   = cur->pid;
+            ev->waiter_threads[i] = thr->id;
+            ev->num_waiters++;
+        }
+        if (i < ev->num_waiters) {
+            thr->event_blocked_on = ev;
+            __atomic_store_n(&thr->state, THREAD_BLOCKED, __ATOMIC_RELEASE);
+        } else {
+            if (thr->event_blocked_on != ev ||
+                (!thr->wait_prev && ev->overflow_head != thr)) {
+                thr->wait_next = (struct thread *)0;
+                thr->wait_prev = ev->overflow_tail;
+                if (ev->overflow_tail)
+                    ev->overflow_tail->wait_next = thr;
+                else
+                    ev->overflow_head = thr;
+                ev->overflow_tail = thr;
+            }
+            thr->event_blocked_on = ev;
+            __atomic_store_n(&thr->state, THREAD_BLOCKED, __ATOMIC_RELEASE);
+        }
+    }
+
+    spin_unlock_irqrestore(&ev->lock, flags);
+    return res;
 }
 
 int event_wait_timeout(event_t *ev, uint32_t timeout_ms)
@@ -336,6 +495,7 @@ int event_wait_timeout(event_t *ev, uint32_t timeout_ms)
     struct task   *cur = task_current();
     struct thread *thr = thread_current();
     uint64_t deadline;
+    int res;
 
     if (ev->type == EVENT_AUTO_RESET) {
         if (atomic_read(&ev->state) &&
@@ -363,43 +523,36 @@ int event_wait_timeout(event_t *ev, uint32_t timeout_ms)
         return 0;
     }
 
-    /* Register on the event AND arm the thread's own monotonic deadline timer
-     * so event_set() wakes immediately before expiry, timeout wakes via
-     * KeSetTimerNs (resolution-independent), and retirement cancels the timer
-     * safely without stack lifetime hazards. */
+    /* Register on the event AND arm the thread's own monotonic deadline timer.
+     * Signal and expiry serialize atomically via thr->wait_outcome under
+     * ev->lock so pre-deadline signals survive delayed dispatch and
+     * post-deadline signals arriving before the next tick are never consumed. */
+    thr->wait_deadline_ns = deadline;
     __atomic_store_n(&thr->wait_timed_out, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&thr->wait_outcome, THREAD_WAIT_PENDING, __ATOMIC_RELEASE);
     KeInitializeTimer(&thr->wait_timer);
-    KeInitializeDpc(&thr->wait_dpc, event_timeout_dpc, thr);
+    KeInitializeDpc(&thr->wait_dpc, sched_wait_timeout_dpc, thr);
     KeSetTimerNs(&thr->wait_timer, deadline, &thr->wait_dpc);
 
     for (;;) {
-        if (__atomic_load_n(&thr->wait_timed_out, __ATOMIC_ACQUIRE)) {
-            KeCancelTimer(&thr->wait_timer);
-            event_finish_wait(ev);
-            return 0;
+        res = event_prepare_block_timed(ev, cur, thr, deadline);
+        if (res != 2)
+            break;
+        /* If the timer DPC fired between setting THREAD_BLOCKED and yield(),
+         * re-ready ourselves immediately instead of sleeping forever. */
+        if (__atomic_load_n(&thr->wait_outcome, __ATOMIC_ACQUIRE) != THREAD_WAIT_PENDING) {
+            task_wake_thread(cur, thr->id);
+            continue;
         }
-        if (event_try_consume(ev)) {
-            KeCancelTimer(&thr->wait_timer);
-            event_finish_wait(ev);
-            return 1;
-        }
-        if (uptime_ns() >= deadline) {
-            KeCancelTimer(&thr->wait_timer);
-            event_finish_wait(ev);
-            return 0;
-        }
-        if (event_prepare_block_any(ev) == EVENT_BLOCK_QUEUED) {
-            /* If the timer DPC already fired before we marked THREAD_BLOCKED,
-             * re-ready ourselves immediately instead of sleeping forever. */
-            if (__atomic_load_n(&thr->wait_timed_out, __ATOMIC_ACQUIRE)) {
-                task_wake_thread(cur, thr->id);
-                KeCancelTimer(&thr->wait_timer);
-                event_finish_wait(ev);
-                return 0;
-            }
-            yield();
-        }
+        yield();
     }
+
+    KeCancelTimer(&thr->wait_timer);
+    event_finish_wait(ev);
+    thr->wait_deadline_ns = 0ULL;
+    __atomic_store_n(&thr->wait_outcome, THREAD_WAIT_NONE, __ATOMIC_RELEASE);
+    __atomic_store_n(&thr->wait_timed_out, 0u, __ATOMIC_RELEASE);
+    return res;
 }
 
 /* ---------------------------------------------------------------------------

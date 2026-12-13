@@ -11,6 +11,7 @@
 #include "kernel/test/test.h"
 #include "kernel/test/race_barrier.h"
 #include "kernel/sched/task.h"
+#include "kernel/sched/semaphore.h"
 #include "kernel/mm/kstack.h"     /* kstack_alloc (exec stack reclaim) */
 #include "kernel/mm/memmap.h"     /* MM_HHDM_BASE / MM_HHDM_END (high stacks) */
 #include "kernel/mm/vmm.h"         /* vmm_guard_page_label */
@@ -3502,6 +3503,326 @@ static void test_sched_process_retirement_and_ap_wakeup(void)
     }
 }
 
+/* ---- Regression: 8-mutex transitive PI chain boundary ---- */
+static volatile uint32_t s_pi8_donor_entered = 0;
+
+static void pi8_donor_entry(void *arg)
+{
+    mutex_t *m = (mutex_t *)arg;
+    struct task *cur = task_current();
+    struct thread *thr = thread_current();
+    if (cur && thr)
+        (void)sched_set_thread_priority(cur->pid, thr->id, 12u);
+    __atomic_store_n(&s_pi8_donor_entered, 1u, __ATOMIC_RELEASE);
+    mutex_lock(m);
+    mutex_unlock(m);
+    thread_exit(0);
+}
+
+static void test_sched_eight_mutex_pi_chain_boundary(void)
+{
+    struct task *cur = task_current();
+    event_t park_ev;
+    mutex_t m[8];
+    int owners[8];
+    int td;
+    uint32_t i, spins;
+    uint64_t rflags;
+    uint8_t final_prio = 39u;
+
+    event_init(&park_ev, "pi8_park", EVENT_MANUAL_RESET, 0);
+    __atomic_store_n(&s_pi8_donor_entered, 0u, __ATOMIC_RELEASE);
+
+    for (i = 0; i < 8u; i++) {
+        mutex_init(&m[i], "pi8_m");
+        owners[i] = kthread_create(cyc_pi_wait_entry, (void *)&park_ev, 0);
+        TEST_ASSERT(owners[i] > 0, "created 8-mutex PI owner thread");
+        if (owners[i] <= 0) {
+            uint32_t k;
+            event_set(&park_ev);
+            for (k = 0; k < i; k++)
+                (void)thread_join((uint32_t)owners[k]);
+            return;
+        }
+    }
+
+    for (spins = 0; spins < 1000u; spins++) {
+        int all_parked = 1;
+        for (i = 0; i < 8u; i++) {
+            if (cur->threads[owners[i]].event_blocked_on != &park_ev) {
+                all_parked = 0;
+                break;
+            }
+        }
+        if (all_parked)
+            break;
+        yield();
+    }
+
+    for (i = 0; i < 8u; i++)
+        TEST_ASSERT_EQ(sched_set_thread_priority(cur->pid, (uint32_t)owners[i], 30u), 0,
+                       "set owner prio 30");
+
+    /* Chain: owners[i] owns m[i]; owners[i] waits on m[i+1] for i=0..6.
+     * Donor blocks on m[0] (hop 0 -> owners[0]) and must propagate through
+     * m[1..7] all the way to owners[7] (the 8th owner in the chain). */
+    rflags = local_irq_save();
+    for (i = 0; i < 8u; i++) {
+        atomic_set(&m[i].locked, 1);
+        m[i].owner_task = cur->pid;
+        m[i].owner_thread = (uint32_t)owners[i];
+        if (i > 0u) {
+            m[i].waiter_tasks[0] = cur->pid;
+            m[i].waiter_threads[0] = (uint32_t)owners[i - 1u];
+            m[i].num_waiters = 1u;
+            cur->threads[owners[i - 1u]].mutex_blocked_on = &m[i];
+        }
+    }
+    local_irq_restore(rflags);
+
+    td = kthread_create(pi8_donor_entry, (void *)&m[0], 0);
+    TEST_ASSERT(td > 0, "created 8-mutex PI donor thread");
+    if (td > 0) {
+        for (spins = 0; spins < 500u; spins++) {
+            if (__atomic_load_n(&s_pi8_donor_entered, __ATOMIC_ACQUIRE) &&
+                __atomic_load_n(&cur->threads[td].state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED)
+                break;
+            yield();
+        }
+        final_prio = cur->threads[owners[7]].sched_prio;
+    }
+
+    /* Verify owners[7] (boosted to 12) outranks a priority-20 competitor. */
+    TEST_ASSERT_EQ(final_prio, 12u, "8-mutex PI chain reaches 8th owner");
+    TEST_ASSERT(final_prio < 20u, "boosted 8th owner outranks intermediate-prio competitor");
+
+    /* Cleanly tear down synthetic 8-mutex chain and release m[0] for donor. */
+    for (i = 8u; i > 0u; i--) {
+        uint32_t idx = i - 1u;
+        spin_lock_irqsave(&m[idx].guard, &rflags);
+        if (m[idx].pi_active) {
+            thread_unboost_sched_priority_local(cur->pid, (uint32_t)owners[idx], m[idx].pi_prio);
+            m[idx].pi_active = 0;
+            m[idx].pi_prio = 0;
+        }
+        m[idx].num_waiters = 0;
+        m[idx].owner_task = 0;
+        m[idx].owner_thread = 0;
+        atomic_set(&m[idx].locked, 0);
+        if (idx > 0u)
+            cur->threads[owners[idx - 1u]].mutex_blocked_on = (mutex_t *)0;
+        if (idx == 0u && td > 0) {
+            cur->threads[td].mutex_blocked_on = (mutex_t *)0;
+            task_wake_thread(cur, (uint32_t)td);
+        }
+        spin_unlock_irqrestore(&m[idx].guard, rflags);
+    }
+
+    if (td > 0)
+        TEST_ASSERT_EQ(thread_join((uint32_t)td), 0, "8-mutex PI donor joined");
+    event_set(&park_ev);
+    for (i = 0; i < 8u; i++)
+        TEST_ASSERT_EQ(thread_join((uint32_t)owners[i]), 0, "8-mutex PI owner joined");
+}
+
+/* ---- Regression: timed event pre-deadline vs post-deadline outcome ---- */
+static void test_sched_timed_event_outcome_serialization(void)
+{
+    event_t ev;
+    struct thread *thr = thread_current();
+
+    event_init(&ev, "timed_ser", EVENT_AUTO_RESET, 0);
+
+    /* Case 1: pre-deadline signal must win even if timeout DPC fires later. */
+    thr->wait_deadline_ns = uptime_ns() + 500000000ULL;
+    __atomic_store_n(&thr->wait_outcome, THREAD_WAIT_PENDING, __ATOMIC_RELEASE);
+    __atomic_store_n(&thr->wait_timed_out, 0u, __ATOMIC_RELEASE);
+    {
+        uint8_t exp = THREAD_WAIT_PENDING;
+        int won = __atomic_compare_exchange_n(&thr->wait_outcome, &exp,
+                                              THREAD_WAIT_SIGNALED, 0,
+                                              __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+        TEST_ASSERT_EQ(won, 1, "pre-deadline signal wins CAS");
+    }
+    /* Simulate timeout DPC firing during delayed dispatch: must NOT overwrite SIGNALED. */
+    sched_wait_timeout_dpc((KDPC *)0, thr, (void *)0, (void *)0);
+    TEST_ASSERT_EQ(__atomic_load_n(&thr->wait_outcome, __ATOMIC_ACQUIRE),
+                   THREAD_WAIT_SIGNALED, "delayed DPC preserves pre-deadline SIGNALED");
+
+    /* Case 2: event_wait_timeout on unsignalled event returns 0 on expiry. */
+    thr->wait_deadline_ns = 0ULL;
+    __atomic_store_n(&thr->wait_outcome, THREAD_WAIT_NONE, __ATOMIC_RELEASE);
+    __atomic_store_n(&thr->wait_timed_out, 0u, __ATOMIC_RELEASE);
+    TEST_ASSERT_EQ(event_wait_timeout(&ev, 5u), 0, "unsignalled timed event expires");
+    TEST_ASSERT_EQ(atomic_read(&ev.state), 0, "expired event remains unsignalled");
+
+    /* Case 3: signalled event succeeds immediately via event_wait_timeout. */
+    event_set(&ev);
+    TEST_ASSERT_EQ(event_wait_timeout(&ev, 50u), 1, "signalled timed event succeeds");
+}
+
+/* ---- Regression: finite mutex & semaphore sub-tick waits ---- */
+struct subtick_wait_ctx {
+    mutex_t *m;
+    semaphore_t *s;
+    volatile uint32_t started;
+    volatile int result;
+};
+
+static void subtick_mutex_waiter(void *arg)
+{
+    struct subtick_wait_ctx *ctx = (struct subtick_wait_ctx *)arg;
+    __atomic_store_n(&ctx->started, 1u, __ATOMIC_RELEASE);
+    ctx->result = mutex_lock_timeout(ctx->m, 500u);
+    if (ctx->result == 1)
+        mutex_unlock(ctx->m);
+    thread_exit(0);
+}
+
+static void subtick_sem_waiter(void *arg)
+{
+    struct subtick_wait_ctx *ctx = (struct subtick_wait_ctx *)arg;
+    __atomic_store_n(&ctx->started, 1u, __ATOMIC_RELEASE);
+    ctx->result = sem_wait_timeout(ctx->s, 500u);
+    thread_exit(0);
+}
+
+static void test_sched_finite_mutex_sem_subtick_wait(void)
+{
+    mutex_t m;
+    semaphore_t s;
+    struct subtick_wait_ctx mctx, sctx;
+    int mtid, stid;
+    uint32_t spins;
+
+    mutex_init(&m, "subtick_m");
+    sem_init(&s, "subtick_s", 0);
+
+    /* Finite mutex: lock held by us, waiter registers on m, we unlock -> waiter wins. */
+    mutex_lock(&m);
+    mctx.m = &m;
+    mctx.s = (semaphore_t *)0;
+    mctx.started = 0u;
+    mctx.result = -1;
+    mtid = kthread_create(subtick_mutex_waiter, &mctx, 0);
+    TEST_ASSERT(mtid > 0, "created finite mutex waiter");
+    if (mtid > 0) {
+        for (spins = 0; spins < 500u &&
+             (!__atomic_load_n(&mctx.started, __ATOMIC_ACQUIRE) || m.num_waiters == 0u);
+             spins++)
+            yield();
+        mutex_unlock(&m);
+        TEST_ASSERT_EQ(thread_join((uint32_t)mtid), 0, "finite mutex waiter joined");
+        TEST_ASSERT_EQ(mctx.result, 1, "finite mutex waiter acquired on unlock");
+    } else {
+        mutex_unlock(&m);
+    }
+
+    /* Finite mutex timeout: held by us, waiter expires cleanly. */
+    mutex_lock(&m);
+    TEST_ASSERT_EQ(mutex_lock_timeout(&m, 0u), 0, "0ms mutex timeout fails immediately");
+    mutex_unlock(&m);
+
+    /* Finite semaphore: waiter registers on s, we signal -> waiter wins. */
+    sctx.m = (mutex_t *)0;
+    sctx.s = &s;
+    sctx.started = 0u;
+    sctx.result = -1;
+    stid = kthread_create(subtick_sem_waiter, &sctx, 0);
+    TEST_ASSERT(stid > 0, "created finite sem waiter");
+    if (stid > 0) {
+        for (spins = 0; spins < 500u &&
+             (!__atomic_load_n(&sctx.started, __ATOMIC_ACQUIRE) || s.num_waiters == 0u);
+             spins++)
+            yield();
+        sem_signal(&s);
+        TEST_ASSERT_EQ(thread_join((uint32_t)stid), 0, "finite sem waiter joined");
+        TEST_ASSERT_EQ(sctx.result, 1, "finite sem waiter acquired on signal");
+    }
+    TEST_ASSERT_EQ(sem_wait_timeout(&s, 5u), 0, "empty sem expires cleanly");
+}
+
+/* ---- Regression: multi-object WaitAny/WaitAll subscriber wake ---- */
+struct multi_wait_ctx {
+    HANDLE handles[2];
+    uint32_t wait_type;
+    volatile uint32_t waiter_started;
+    volatile int32_t status;
+};
+
+static void multi_wait_entry(void *arg)
+{
+    struct multi_wait_ctx *ctx = (struct multi_wait_ctx *)arg;
+    int64_t timeout_100ns = -5000000LL; /* 500 ms */
+    NTSTATUS st;
+    __atomic_store_n(&ctx->waiter_started, 1u, __ATOMIC_RELEASE);
+    st = ssdt_dispatch(SSDT_NtWaitForMultipleObjects, 2,
+                       (uint64_t)(uintptr_t)ctx->handles,
+                       ctx->wait_type, 0, (uint64_t)(uintptr_t)&timeout_100ns, 0);
+    __atomic_store_n(&ctx->status, (int32_t)st, __ATOMIC_RELEASE);
+    thread_exit(0);
+}
+
+static void test_sched_multi_wait_subscriber_and_deadline(void)
+{
+    HANDLE h0 = 0, h1 = 0;
+    NTSTATUS st;
+    struct multi_wait_ctx ctx;
+    int wtid;
+    uint32_t spins;
+
+    st = ssdt_dispatch(SSDT_NtCreateEvent, (uint64_t)(uintptr_t)&h0,
+                       0x1F0003, 0, 1 /* SynchronizationEvent */, 0, 0);
+    TEST_ASSERT_EQ(st, STATUS_SUCCESS, "create multi-wait event 0");
+    st = ssdt_dispatch(SSDT_NtCreateEvent, (uint64_t)(uintptr_t)&h1,
+                       0x1F0003, 0, 1 /* SynchronizationEvent */, 0, 0);
+    TEST_ASSERT_EQ(st, STATUS_SUCCESS, "create multi-wait event 1");
+    if (!h0 || !h1) {
+        if (h0) (void)ssdt_dispatch(SSDT_NtClose, (uint64_t)(uint32_t)h0, 0, 0, 0, 0, 0);
+        if (h1) (void)ssdt_dispatch(SSDT_NtClose, (uint64_t)(uint32_t)h1, 0, 0, 0, 0, 0);
+        return;
+    }
+
+    /* WaitAny: signal h1 while waiter is subscribed and blocked -> STATUS_WAIT_0 + 1. */
+    ctx.handles[0] = h0;
+    ctx.handles[1] = h1;
+    ctx.wait_type = 1; /* WaitAny */
+    ctx.waiter_started = 0u;
+    ctx.status = -1;
+    wtid = kthread_create(multi_wait_entry, &ctx, 0);
+    TEST_ASSERT(wtid > 0, "created WaitAny subscriber thread");
+    if (wtid > 0) {
+        for (spins = 0; spins < 500u && !__atomic_load_n(&ctx.waiter_started, __ATOMIC_ACQUIRE); spins++)
+            yield();
+        yield();
+        (void)ssdt_dispatch(SSDT_NtSetEvent, (uint64_t)(uint32_t)h1, 0, 0, 0, 0, 0);
+        TEST_ASSERT_EQ(thread_join((uint32_t)wtid), 0, "WaitAny subscriber joined");
+        TEST_ASSERT_EQ((uint32_t)ctx.status, (uint32_t)(STATUS_WAIT_0 + 1u),
+                       "WaitAny woke immediately on h1");
+    }
+
+    /* WaitAll: signal h0 then h1 -> STATUS_SUCCESS. */
+    ctx.wait_type = 0; /* WaitAll */
+    ctx.waiter_started = 0u;
+    ctx.status = -1;
+    wtid = kthread_create(multi_wait_entry, &ctx, 0);
+    TEST_ASSERT(wtid > 0, "created WaitAll subscriber thread");
+    if (wtid > 0) {
+        for (spins = 0; spins < 500u && !__atomic_load_n(&ctx.waiter_started, __ATOMIC_ACQUIRE); spins++)
+            yield();
+        yield();
+        (void)ssdt_dispatch(SSDT_NtSetEvent, (uint64_t)(uint32_t)h0, 0, 0, 0, 0, 0);
+        yield();
+        (void)ssdt_dispatch(SSDT_NtSetEvent, (uint64_t)(uint32_t)h1, 0, 0, 0, 0, 0);
+        TEST_ASSERT_EQ(thread_join((uint32_t)wtid), 0, "WaitAll subscriber joined");
+        TEST_ASSERT_EQ((uint32_t)ctx.status, (uint32_t)STATUS_SUCCESS,
+                       "WaitAll woke when both events signalled");
+    }
+
+    (void)ssdt_dispatch(SSDT_NtClose, (uint64_t)(uint32_t)h0, 0, 0, 0, 0, 0);
+    (void)ssdt_dispatch(SSDT_NtClose, (uint64_t)(uint32_t)h1, 0, 0, 0, 0, 0);
+}
+
 void test_register_sched(void)
 {
     test_suite_register_cat("Sched: workqueue caller-owned items",
@@ -3693,6 +4014,18 @@ void test_register_sched(void)
                             TEST_CAT_SCHED);
     test_suite_register_cat("Sched: process retirement with queued siblings and AP wakeup",
                             test_sched_process_retirement_and_ap_wakeup,
+                            TEST_CAT_SCHED);
+    test_suite_register_cat("Sched: 8-mutex transitive PI chain boundary",
+                            test_sched_eight_mutex_pi_chain_boundary,
+                            TEST_CAT_SCHED);
+    test_suite_register_cat("Sched: timed event pre-deadline vs post-deadline serialization",
+                            test_sched_timed_event_outcome_serialization,
+                            TEST_CAT_SCHED);
+    test_suite_register_cat("Sched: finite mutex and semaphore sub-tick waits",
+                            test_sched_finite_mutex_sem_subtick_wait,
+                            TEST_CAT_SCHED);
+    test_suite_register_cat("Sched: multi-object WaitAny/WaitAll subscriber wake",
+                            test_sched_multi_wait_subscriber_and_deadline,
                             TEST_CAT_SCHED);
 }
 

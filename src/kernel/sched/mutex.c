@@ -20,6 +20,8 @@
 #include "kernel/sched/mutex.h"
 #include "kernel/sched/irql.h"
 #include "kernel/sched/task.h"
+#include "kernel/sched/ktimer.h"
+#include "kernel/timer.h"
 #include "kernel/atomic.h"
 #include "kernel/printk.h"
 
@@ -30,13 +32,47 @@ void mutex_init(mutex_t *m, const char *name)
 {
     m->guard = (spinlock_t)SPINLOCK_INIT;
     atomic_set(&m->locked, 0);
-    m->owner_task   = 0;
-    m->owner_thread = 0;
-    m->lock_order   = 0;
-    m->num_waiters  = 0;
-    m->pi_active    = 0;
-    m->pi_prio      = 0;
-    m->name         = name;
+    m->owner_task    = 0;
+    m->owner_thread  = 0;
+    m->lock_order    = 0;
+    m->num_waiters   = 0;
+    m->pi_active     = 0;
+    m->pi_prio       = 0;
+    m->multi_waiters = (struct sched_wait_sub *)0;
+    m->name          = name;
+}
+
+void mutex_sub_attach(mutex_t *m, struct sched_wait_sub *sub)
+{
+    uint64_t rflags;
+    if (!m || !sub)
+        return;
+    spin_lock_irqsave(&m->guard, &rflags);
+    sub->obj  = m;
+    sub->kind = SCHED_WAIT_OBJ_MUTEX;
+    sub->prev = (struct sched_wait_sub *)0;
+    sub->next = m->multi_waiters;
+    if (m->multi_waiters)
+        m->multi_waiters->prev = sub;
+    m->multi_waiters = sub;
+    spin_unlock_irqrestore(&m->guard, rflags);
+}
+
+void mutex_sub_detach(mutex_t *m, struct sched_wait_sub *sub)
+{
+    uint64_t rflags;
+    if (!m || !sub)
+        return;
+    spin_lock_irqsave(&m->guard, &rflags);
+    if (m->multi_waiters == sub)
+        m->multi_waiters = sub->next;
+    if (sub->prev)
+        sub->prev->next = sub->next;
+    if (sub->next)
+        sub->next->prev = sub->prev;
+    sub->next = (struct sched_wait_sub *)0;
+    sub->prev = (struct sched_wait_sub *)0;
+    spin_unlock_irqrestore(&m->guard, rflags);
 }
 
 void mutex_init_ordered(mutex_t *m, const char *name, uint32_t order)
@@ -219,26 +255,290 @@ void mutex_unlock(mutex_t *m)
     if (m->lock_order > 0 && current_max_lock_order == m->lock_order)
         current_max_lock_order = 0;
 
-    /* Wake every live waiter that is still blocked on THIS mutex, clearing
-     * mutex_blocked_on under m->guard so a retired/reused slot is never woken
-     * from an unrelated wait. */
-    for (i = 0; i < m->num_waiters; i++) {
-        struct task *wt = task_get_by_pid(m->waiter_tasks[i]);
-        uint32_t wtid = m->waiter_threads[i];
-        if (!wt || wt->state == TASK_DEAD || wtid >= wt->num_threads)
-            continue;
-        if (wt->threads[wtid].mutex_blocked_on == m) {
-            wt->threads[wtid].mutex_blocked_on = (mutex_t *)0;
-            task_wake_thread(wt, wtid);
+    /* Wake waiters: if a live timed waiter is queued and has not expired,
+     * hand off ownership directly under m->guard so delayed dispatch cannot
+     * turn a pre-deadline unlock into a spurious timeout. Remaining waiters
+     * stay queued and re-apply PI to the new owner. Otherwise release the
+     * lock, wake all untimed waiters, and notify multi-object subscribers. */
+    {
+        uint64_t now = uptime_ns();
+        int handed_off = 0;
+        uint32_t handoff_idx = 0;
+        uint32_t new_owner_task = 0, new_owner_tid = 0;
+
+        for (i = 0; i < m->num_waiters; i++) {
+            struct task *wt = task_get_by_pid(m->waiter_tasks[i]);
+            uint32_t wtid = m->waiter_threads[i];
+            struct thread *wthr;
+            uint8_t out;
+
+            if (!wt || wt->state == TASK_DEAD || wtid >= wt->num_threads)
+                continue;
+            wthr = &wt->threads[wtid];
+            if (wthr->mutex_blocked_on != m ||
+                __atomic_load_n(&wthr->state, __ATOMIC_ACQUIRE) != THREAD_BLOCKED)
+                continue;
+
+            out = __atomic_load_n(&wthr->wait_outcome, __ATOMIC_ACQUIRE);
+            if (out == THREAD_WAIT_PENDING) {
+                if (wthr->wait_deadline_ns != 0ULL && now >= wthr->wait_deadline_ns) {
+                    uint8_t exp = THREAD_WAIT_PENDING;
+                    if (__atomic_compare_exchange_n(&wthr->wait_outcome, &exp,
+                                                    THREAD_WAIT_TIMED_OUT, 0,
+                                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                        __atomic_store_n(&wthr->wait_timed_out, 1u, __ATOMIC_RELEASE);
+                    }
+                    wthr->mutex_blocked_on = (mutex_t *)0;
+                    task_wake_thread(wt, wtid);
+                    continue;
+                }
+                {
+                    uint8_t exp = THREAD_WAIT_PENDING;
+                    if (__atomic_compare_exchange_n(&wthr->wait_outcome, &exp,
+                                                    THREAD_WAIT_SIGNALED, 0,
+                                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                        wthr->mutex_blocked_on = (mutex_t *)0;
+                        m->owner_task   = wt->pid;
+                        m->owner_thread = wtid;
+                        new_owner_task  = wt->pid;
+                        new_owner_tid   = wtid;
+                        handed_off      = 1;
+                        handoff_idx     = i;
+                        task_wake_thread(wt, wtid);
+                        break;
+                    }
+                }
+                wthr->mutex_blocked_on = (mutex_t *)0;
+                task_wake_thread(wt, wtid);
+            } else if (out == THREAD_WAIT_TIMED_OUT) {
+                wthr->mutex_blocked_on = (mutex_t *)0;
+                task_wake_thread(wt, wtid);
+            }
+        }
+
+        if (handed_off) {
+            uint32_t w = 0;
+            uint8_t best = (uint8_t)SCHED_PRIO_LEVELS;
+            for (i = 0; i < m->num_waiters; i++) {
+                struct task *wt;
+                uint32_t wtid;
+                if (i == handoff_idx)
+                    continue;
+                wt = task_get_by_pid(m->waiter_tasks[i]);
+                wtid = m->waiter_threads[i];
+                if (!wt || wt->state == TASK_DEAD || wtid >= wt->num_threads)
+                    continue;
+                if (wt->threads[wtid].mutex_blocked_on == m &&
+                    __atomic_load_n(&wt->threads[wtid].state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED) {
+                    m->waiter_tasks[w]   = m->waiter_tasks[i];
+                    m->waiter_threads[w] = wtid;
+                    w++;
+                    if (wt->threads[wtid].sched_prio < best)
+                        best = wt->threads[wtid].sched_prio;
+                }
+            }
+            m->num_waiters = w;
+            if (best < (uint8_t)SCHED_PRIO_LEVELS) {
+                if (thread_boost_sched_priority_local(new_owner_task, new_owner_tid, best)) {
+                    m->pi_active = 1;
+                    m->pi_prio   = best;
+                }
+            }
+            spin_unlock_irqrestore(&m->guard, rflags);
+            return;
+        }
+
+        for (i = 0; i < m->num_waiters; i++) {
+            struct task *wt = task_get_by_pid(m->waiter_tasks[i]);
+            uint32_t wtid = m->waiter_threads[i];
+            if (!wt || wt->state == TASK_DEAD || wtid >= wt->num_threads)
+                continue;
+            if (wt->threads[wtid].mutex_blocked_on == m) {
+                wt->threads[wtid].mutex_blocked_on = (mutex_t *)0;
+                task_wake_thread(wt, wtid);
+            }
+        }
+        m->num_waiters = 0;
+
+        /* Release the lock */
+        m->owner_task   = 0;
+        m->owner_thread = 0;
+        atomic_set(&m->locked, 0);
+
+        /* Notify multi-object wait subscribers (NtWaitForMultipleObjects). */
+        {
+            struct sched_wait_sub *sub;
+            for (sub = m->multi_waiters; sub; sub = sub->next) {
+                struct thread *sthr = sub->thr;
+                struct task *st;
+                if (!sthr)
+                    continue;
+                if (sthr->wait_deadline_ns == 0ULL || now < sthr->wait_deadline_ns) {
+                    __atomic_store_n(&sub->signaled_before_deadline, 1u, __ATOMIC_RELEASE);
+                    __atomic_store_n(&sthr->wait_notified, 1u, __ATOMIC_RELEASE);
+                    st = task_get_by_pid(sthr->parent_task);
+                    if (st && st->state != TASK_DEAD && sthr->id < st->num_threads &&
+                        __atomic_load_n(&sthr->state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED)
+                        task_wake_thread(st, sthr->id);
+                }
+            }
         }
     }
-    m->num_waiters = 0;
-
-    /* Release the lock */
-    m->owner_task   = 0;
-    m->owner_thread = 0;
-    atomic_set(&m->locked, 0);
     spin_unlock_irqrestore(&m->guard, rflags);
+}
+
+int mutex_lock_timeout(mutex_t *m, uint32_t timeout_ms)
+{
+    struct task *cur = task_current();
+    struct thread *thr = thread_current();
+    uint64_t deadline;
+    int res = 0;
+
+    ASSERT_IRQL_PASSIVE_OR_APC();
+
+    if (mutex_trylock(m))
+        return 1;
+    if (timeout_ms == 0)
+        return 0;
+
+    deadline = uptime_ns() + (uint64_t)timeout_ms * 1000000ULL;
+    if (!cur || !thr) {
+        while (uptime_ns() < deadline) {
+            if (mutex_trylock(m))
+                return 1;
+            yield();
+        }
+        return 0;
+    }
+
+    thr->wait_deadline_ns = deadline;
+    __atomic_store_n(&thr->wait_timed_out, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&thr->wait_outcome, THREAD_WAIT_PENDING, __ATOMIC_RELEASE);
+    KeInitializeTimer(&thr->wait_timer);
+    KeInitializeDpc(&thr->wait_dpc, sched_wait_timeout_dpc, thr);
+    KeSetTimerNs(&thr->wait_timer, deadline, &thr->wait_dpc);
+
+    for (;;) {
+        uint64_t outer_flags = local_irq_save();
+        uint64_t rflags;
+        uint8_t out;
+        int queued = 0;
+        mutex_t *owner_next_wait = (mutex_t *)0;
+
+        spin_lock_irqsave(&m->guard, &rflags);
+        out = __atomic_load_n(&thr->wait_outcome, __ATOMIC_ACQUIRE);
+        if (out == THREAD_WAIT_SIGNALED) {
+            res = 1;
+        } else if (out == THREAD_WAIT_TIMED_OUT) {
+            res = 0;
+        } else if (uptime_ns() >= deadline) {
+            uint8_t exp = THREAD_WAIT_PENDING;
+            if (__atomic_compare_exchange_n(&thr->wait_outcome, &exp,
+                                            THREAD_WAIT_TIMED_OUT, 0,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                __atomic_store_n(&thr->wait_timed_out, 1u, __ATOMIC_RELEASE);
+                res = 0;
+            } else {
+                res = (exp == THREAD_WAIT_SIGNALED) ? 1 : 0;
+            }
+        } else if (mutex_owned_by_locked(m, cur->pid, thr->id)) {
+            res = 0;
+        } else if (!atomic_read(&m->locked)) {
+            uint8_t exp = THREAD_WAIT_PENDING;
+            if (__atomic_compare_exchange_n(&thr->wait_outcome, &exp,
+                                            THREAD_WAIT_SIGNALED, 0,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                atomic_set(&m->locked, 1);
+                m->owner_task   = cur->pid;
+                m->owner_thread = thr->id;
+                res = 1;
+            } else {
+                res = (exp == THREAD_WAIT_SIGNALED) ? 1 : 0;
+            }
+        } else {
+            uint8_t wprio = thr->sched_prio;
+            int pi_changed = 0;
+            uint32_t i;
+            if (!m->pi_active) {
+                if (thread_boost_sched_priority_local(m->owner_task, m->owner_thread, wprio)) {
+                    m->pi_active = 1;
+                    m->pi_prio   = wprio;
+                    pi_changed   = 1;
+                }
+            } else if (wprio < m->pi_prio) {
+                uint8_t old_prio = m->pi_prio;
+                if (thread_boost_sched_priority_local(m->owner_task, m->owner_thread, wprio)) {
+                    thread_unboost_sched_priority_local(m->owner_task, m->owner_thread, old_prio);
+                    m->pi_prio = wprio;
+                    pi_changed = 1;
+                }
+            }
+            if (pi_changed) {
+                struct task *ot = task_get_by_pid(m->owner_task);
+                if (ot && ot->state != TASK_DEAD && m->owner_thread < ot->num_threads)
+                    owner_next_wait = ot->threads[m->owner_thread].mutex_blocked_on;
+            }
+            for (i = 0; i < m->num_waiters; i++) {
+                if (m->waiter_tasks[i] == cur->pid &&
+                    m->waiter_threads[i] == thr->id)
+                    break;
+            }
+            if (i == m->num_waiters && m->num_waiters < MUTEX_MAX_WAITERS) {
+                m->waiter_tasks[m->num_waiters]   = cur->pid;
+                m->waiter_threads[m->num_waiters] = thr->id;
+                m->num_waiters++;
+                i = m->num_waiters - 1u;
+            }
+            if (i < m->num_waiters) {
+                thr->mutex_blocked_on = m;
+                __atomic_store_n(&thr->state, THREAD_BLOCKED, __ATOMIC_RELEASE);
+            }
+            queued = 1;
+        }
+        spin_unlock_irqrestore(&m->guard, rflags);
+        if (owner_next_wait && owner_next_wait != m)
+            mutex_propagate_pi(owner_next_wait, m, 8u);
+        local_irq_restore(outer_flags);
+
+        if (!queued)
+            break;
+        if (__atomic_load_n(&thr->wait_outcome, __ATOMIC_ACQUIRE) != THREAD_WAIT_PENDING) {
+            task_wake_thread(cur, thr->id);
+            continue;
+        }
+        yield();
+    }
+
+    KeCancelTimer(&thr->wait_timer);
+    {
+        uint64_t rflags;
+        uint32_t i;
+        spin_lock_irqsave(&m->guard, &rflags);
+        if (thr->mutex_blocked_on == m)
+            thr->mutex_blocked_on = (mutex_t *)0;
+        for (i = 0; i < m->num_waiters; i++) {
+            if (m->waiter_tasks[i] == cur->pid &&
+                m->waiter_threads[i] == thr->id) {
+                for (; i + 1 < m->num_waiters; i++) {
+                    m->waiter_tasks[i]   = m->waiter_tasks[i + 1];
+                    m->waiter_threads[i] = m->waiter_threads[i + 1];
+                }
+                m->num_waiters--;
+                break;
+            }
+        }
+        spin_unlock_irqrestore(&m->guard, rflags);
+    }
+    if (!res)
+        mutex_recompute_pi(m);
+
+    thr->wait_deadline_ns = 0ULL;
+    __atomic_store_n(&thr->wait_outcome, THREAD_WAIT_NONE, __ATOMIC_RELEASE);
+    __atomic_store_n(&thr->wait_timed_out, 0u, __ATOMIC_RELEASE);
+
+    if (res && m->lock_order > current_max_lock_order)
+        current_max_lock_order = m->lock_order;
+    return res;
 }
 
 int mutex_trylock(mutex_t *m)
