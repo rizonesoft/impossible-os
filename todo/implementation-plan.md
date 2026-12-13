@@ -2153,7 +2153,7 @@ The network stack needs drivers and the kernel's I/O model but nothing from the 
 | [ ]  | `D07 T02 §6`  | Server Sockets                                              | none  |     6 |
 | [ ]  | `D07 T02 §7`  | Socket Options + Syscalls                                   | none  |     7 |
 | [ ]  | `D07 T02 §8`  | `select()`                                                  | none  |     6 |
-| [/]  | `D07 T03 §1`  | URL Parser                                                  | none  |     6 |
+| [/]  | `D07 T03 §1`  | URL Parser                                                  | none  |     9 |
 | [ ]  | `D07 T03 §2`  | HTTP GET                                                    | none  |     8 |
 | [ ]  | `D07 T03 §3`  | HTTP POST + Chunked Transfer Encoding                       | none  |     7 |
 | [ ]  | `D07 T03 §4`  | `wget` / `curl` Shell Commands                              | none  |     8 |

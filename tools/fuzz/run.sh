@@ -36,6 +36,9 @@ STUBS="$HERE/host_stubs.c"
 # exactly this coexistence (tools/memmap-check uses the same route).
 build_target() {
     case "$1" in
+        url)
+            # shellcheck disable=SC2086
+            "$CLANG" $BASE $SAN $KINC -o "$OUT/$1" "$HERE/fuzz_url.c" "$REPO_ROOT/src/kernel/net/url.c" ;;
         boot_entries)
             # shellcheck disable=SC2086
             "$CLANG" $BASE $SAN -o "$OUT/$1" "$HERE/fuzz_boot_entries.c" ;;
@@ -84,7 +87,7 @@ build_target() {
         *) echo "fuzz: unknown target '$1'" >&2; exit 2 ;;
     esac
 }
-ALL_TARGETS="boot_entries boot_conf security_descriptor pe elf eif fat32 registry_hive utest_klog_attr tcg_evlog"
+ALL_TARGETS="url boot_entries boot_conf security_descriptor pe elf eif fat32 registry_hive utest_klog_attr tcg_evlog"
 
 mkdir -p "$OUT"
 

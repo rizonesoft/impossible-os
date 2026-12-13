@@ -76,13 +76,17 @@ static void test_url_limits(void)
     src[260] = '/';
     memset(src + 261, 'b', 2047);
     src[2308] = '?';
-    memset(src + 2309, 'c', 2048);
+    memset(src + 2309, '?', 2048);
     src[4357] = 0;
     TEST_ASSERT(url_parse(src, dst, sizeof(dst), &u) == 0 && strlen(u.host) == 253 &&
                 strlen(u.path) == 2048 && u.query && strlen(u.query) == 2048,
                 "maximum host, path and query");
-    src[4357] = 'c';
-    src[4358] = 0;
+    strcpy(src + 4354, "%23");
+    TEST_ASSERT(url_parse(src, dst, sizeof(dst), &u) == 0 && u.query &&
+                !strcmp(u.query + 2045, "%23"), "escape ends at query limit");
+    strcpy(src + 4354, "c%23");
+    TEST_ASSERT(url_parse(src, dst, sizeof(dst), &u) == -EINVAL, "escape crosses query limit");
+    strcpy(src + 4354, "cccc");
     TEST_ASSERT(url_parse(src, dst, sizeof(dst), &u) == -EINVAL, "query too long");
     src[2308] = 'b';
     src[2309] = 0;
@@ -101,14 +105,16 @@ static void test_url_invalid(void)
         "http://::1", "http://[]", "http://[123]", "http://[::1",
         "http://[::1]x", "http://[1::2::3]", "http://[:::]",
         "http://[1:2:3:4:5:6:7:8::]", "http://[::ffff:192.0.2.256]",
-        "http://a/b c", "http://a/?q=\r\n", "http://a/%", "http://a/?%2z"
+        "http://a/b c", "http://a/?q=\r\n", "http://a/%", "http://a/?%2z",
+        "http://a/#%2", "http://a/#x#y"
     };
     char buf[64];
     struct url u;
     for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
-        u.host = buf;
-        TEST_ASSERT(url_parse(invalid[i], buf, sizeof(buf), &u) == -EINVAL && !u.host,
-                    "invalid URL leaves no components");
+        u = (struct url){buf, buf, 443, buf, buf, 1};
+        strcpy(buf, invalid[i]);
+        TEST_ASSERT(url_parse(buf, buf, sizeof(buf), &u) == -EINVAL && result_clear(&u) &&
+                    !strcmp(buf, invalid[i]), "invalid URL clears result and preserves input");
     }
     TEST_ASSERT(url_parse(0, buf, sizeof(buf), &u) == -EINVAL &&
                 url_parse("http://a", 0, sizeof(buf), &u) == -EINVAL &&

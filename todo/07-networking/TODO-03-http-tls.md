@@ -64,9 +64,12 @@ The caller supplies storage of at least the input length plus one byte, which ca
 - [x] Provide the inline `url_is_https()` accessor in `include/kernel/net/http.h`
 - [x] Validate IPv6 literals and strip brackets before returning the host in `src/kernel/net/url.c`
 - [x] Check `http://example.com/path?q=1` and `https://[::1]:8443/` in the serial log through `src/kernel/test/test_url.c`
-- [ ] Commit: `"net/http: URL parser -- scheme/host/port/path/query, IPv6 literal, no-heap in-place split"`
+- [x] Commit: `092d95cbf` added the URL parser and its IPC tests.
+- [x] Bound host and component scans, check punctuation by table and validate fragments in one pass. Cover malformed fragments and escapes at the query limit.
+- [x] Compare in-place and separate storage in `tools/fuzz/fuzz_url.c` with a tracked IPv6 seed.
+- [x] Document the four-argument API and storage contract in `docs/networking/http-tls.md`.
 
-> **Test runner:** `scripts\debug\kernel\run-ipc-tests.bat` (SUITE=ipc) | 4 URL suites, 45 assertions, 0 failures expected
+> **Test runner:** `scripts\debug\kernel\run-ipc-tests.bat` (SUITE=ipc) | 4 URL suites, 49 assertions, 0 failures expected
 
 ## 2. HTTP GET
 
@@ -217,7 +220,7 @@ Pool of 8 connections per host (`host:port` key). Reuse existing TCP (or TLS) co
 ## Verification
 
 - [ ] `bash scripts/build.sh clean` → `tail -1 build/build.log` → `=== BUILD OK ===` (Mbed TLS must compile without warnings under kernel flags)
-- [ ] URL parser: `url_parse("http://example.com:8080/path?q=1#frag", ...)` → host=`example.com`, port=8080, path=`/path`, query=`q=1`; `https://[::1]/` → host=`::1`, port=443, https=1
+- [x] URL parser: `url_parse("http://example.com:8080/path?q=1#frag", buf, sizeof(buf), &url)` → host=`example.com`, port=8080, path=`/path`, query=`q=1`; `https://[::1]/` → host=`::1`, port=443, https=1
 - [ ] HTTP GET: `http_get("http://example.com/", buf, 65536)` → status=200, body contains `<!DOCTYPE html>` (requires QEMU with NAT)
 - [ ] Redirect: `http_get("http://httpbin.org/redirect/3", buf, 65536)` → status=200 after following 3 redirects; log shows 3 `[HTTP] Redirect` entries
 - [ ] Chunked: `http_get("http://httpbin.org/stream/3", buf, 16384)` → full body assembled from 3 chunks; no boundary corruption

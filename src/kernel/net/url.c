@@ -21,7 +21,7 @@ static int hex_digit(char c)
 /* DNS labels, including an optional terminal root dot. */
 static int valid_host(const char *p, const char *end)
 {
-    if (p == end || end - p > 253)
+    if (p == end)
         return 0;
     while (p < end) {
         const char *label = p;
@@ -88,19 +88,29 @@ static int valid_ipv6(const char *p, const char *end)
 }
 
 /* Keep escapes encoded. Delimiters are recognized only in the raw input. */
-static int valid_component(const char *p, const char *end)
+enum component { PATH, QUERY, FRAGMENT };
+
+static const char *scan_component(const char *p, enum component kind)
 {
-    while (p < end) {
+    static const uint8_t punctuation[256] = {
+        ['-'] = 1, ['.'] = 1, ['_'] = 1, ['~'] = 1, ['!'] = 1, ['$'] = 1,
+        ['&'] = 1, ['\''] = 1, ['('] = 1, [')'] = 1, ['*'] = 1, ['+'] = 1,
+        [','] = 1, [';'] = 1, ['='] = 1, [':'] = 1, ['@'] = 1, ['/'] = 1, ['?'] = 1
+    };
+    const char *start = p;
+    while (*p && !(kind == PATH && *p == '?') && !(kind != FRAGMENT && *p == '#')) {
+        if (kind != FRAGMENT && p - start >= 2048)
+            return 0;
         char c = *p++;
         if (c == '%') {
-            if (end - p < 2 || !hex_digit(p[0]) || !hex_digit(p[1]))
+            if ((kind != FRAGMENT && p - start > 2046) || !hex_digit(p[0]) || !hex_digit(p[1]))
                 return 0;
             p += 2;
-        } else if (!alpha(c) && !decimal(c) && !strchr("-._~!$&'()*+,;=:@/?", c)) {
+        } else if (!alpha(c) && !decimal(c) && !punctuation[(uint8_t)c]) {
             return 0;
         }
     }
-    return 1;
+    return p;
 }
 
 static char *pack(char **dst, const char *src, size_t len)
@@ -134,13 +144,21 @@ int url_parse(const char *input, char *buf, size_t buf_len, struct url *out)
     const char *host = p, *host_end;
     if (*p == '[') {
         host = ++p;
-        host_end = strchr(p, ']');
-        if (!host_end || host_end - host > 45 || !valid_ipv6(host, host_end))
+        while (*p && *p != ']') {
+            if (p - host == 45)
+                return -EINVAL;
+            ++p;
+        }
+        host_end = p;
+        if (!*p || !valid_ipv6(host, host_end))
             return -EINVAL;
         p = host_end + 1;
     } else {
-        while (*p && *p != ':' && *p != '/' && *p != '?' && *p != '#')
+        while (*p && *p != ':' && *p != '/' && *p != '?' && *p != '#') {
+            if (p - host == 253)
+                return -EINVAL;
             ++p;
+        }
         host_end = p;
         if (!valid_host(host, host_end))
             return -EINVAL;
@@ -161,11 +179,10 @@ int url_parse(const char *input, char *buf, size_t buf_len, struct url *out)
         return -EINVAL;
 
     const char *path = p;
-    while (*p && *p != '?' && *p != '#')
-        ++p;
-    size_t path_len = (size_t)(p - path);
-    if (path_len > 2048 || !valid_component(path, p))
+    p = scan_component(path, PATH);
+    if (!p)
         return -EINVAL;
+    size_t path_len = (size_t)(p - path);
     if (!path_len) {
         path = "/";
         path_len = 1;
@@ -173,14 +190,13 @@ int url_parse(const char *input, char *buf, size_t buf_len, struct url *out)
     const char *query = 0;
     size_t query_len = 0;
     if (*p == '?') {
-        query = ++p;
-        while (*p && *p != '#')
-            ++p;
-        query_len = (size_t)(p - query);
-        if (query_len > 2048 || !valid_component(query, p))
+        query = p + 1;
+        p = scan_component(query, QUERY);
+        if (!p)
             return -EINVAL;
+        query_len = (size_t)(p - query);
     }
-    if (*p == '#' && !valid_component(p + 1, p + strlen(p)))
+    if (*p == '#' && !scan_component(p + 1, FRAGMENT))
         return -EINVAL;
 
     /* Replacing :// with one NUL saves two bytes, enough to terminate
