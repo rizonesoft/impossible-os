@@ -45,7 +45,7 @@ title: "TODO-03 -- Theme System"
 | 💎  |   7   | §7 Shadow rendering -- wire `gfx_drop_shadow` + `gfx_acrylic` calls to `theme_get()` tokens  | §6 (migration establishes the pattern; shadow is the last holdout)      |  [ ]   |
 | ⭐  |   8   | §8 Hot-reload -- `theme_reload()` + `WM_THEME_CHANGED` broadcast + per-window redraw         | §6 (redraw only correct after migration; §7 for shadow redraw to work)  |  [ ]   |
 | 💎  |   9   | §9 Fluent token corpus + Win11 personalization contract -- generated tokens, Microsoft Registry keys, Selawik + Fluent icons | §1 struct; §4 load path (keys move); §8 reload broadcast |  [ ]   |
-| 💎 | 10 | §10 Readable foregrounds on custom accents | §2 | [ ] |
+| 💎 | 10 | §10 Readable foregrounds on custom accents | §2 | [x] |
 | 💎 | 11 | §11 Registry value width and switch validation tests | §2 | [ ] |
 
 ---
@@ -304,6 +304,8 @@ Two things make the desktop read as Windows 11 rather than merely Fluent-shaped:
 > The theme computes normal, hover and pressed foregrounds separately when loading a custom accent. Count and alert badges retain their own preset pairs. The generator scales linear sRGB components to the full 32-bit unsigned range. A 64-bit sum keeps the weights intact through the crossover comparison.
 >
 > The host fixture checks all five pairs against an independent contrast calculation and compares the generated crossover with the floating-point result for all 16777216 RGB values. The controls and shell design pages specify the pairs for the §6 drawing migration. This section verifies runtime theme values before that migration.
+> **Verified:** 2026-12-13 | commit `fdd19aa87` | 4/4 items | build OK | 43389 kernel + 17 user tests OK | 640 desktop + 17 user on TCG and WHPX | 27 host tests OK | desktop smoke OK | smoke matrix 50/50
+> **Quality reviewed:** 2026-12-13 | Codex 7x (plan, round 3x, performance 2x, completion) | 4L fixed, 0 open | scope: desktop-code-quality
 
 ---
 
