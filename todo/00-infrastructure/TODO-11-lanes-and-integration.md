@@ -74,6 +74,8 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  52   |   §52   | Review follow-up: A worker builds a row that touches an orchestrator-only file; main lands that file -- 9 left at the review cap           | §46                                       |  [ ]   |
 | ⭐  |  53   |   §53   | Review follow-up: Manual lanes 17 (Claude), 18 (Codex), and 19 (Gemini) for hands-on operator work -- 1 left when its review chain stopped | §51                                       |  [ ]   |
 | ⭐  |  54   |   §54   | Review follow-up: The runner hands integration to the integrator -- 4 left when its review chain stopped                                   | §21                                       |  [ ]   |
+| ⭐  |  55   |   §55   | A waiting worker blocks on the bus instead of polling with model turns                                                                     | §21                                       |  [ ]   |
+| ⭐  |  56   |   §56   | Plan tracks are hand-written: no merge, rollback or patch identity treats them as generated                                                | §21                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -2890,6 +2892,46 @@ Section 21 (The runner hands integration to the integrator) stopped its review c
 - [ ] [record] The carriage-return regression still bypasses stamp validation
   - P3, reconciliation pass at `8548f315a`, `scripts/overnight/tests/test_integrate_live.py:2231-2236`
   - Recommendation: Stage a modification to the tracked carriage-return filename and assert that _stamp_bound accepts it while rejecting an unrelated staged path.
+
+---
+
+## 55. A waiting worker blocks on the bus instead of polling with model turns
+
+> **Spawned-by:** root
+
+> **User impact:** a worker whose handoff waits for main re-ran `lane_bus.py poll` from a model timer every 2 to 3 minutes (lane 14, 2026-12-14 00:31: "Handoff 3288a62817 is still awaiting Orchestrator integration on main. Scheduled a 180s wakeup"). Each wakeup is a whole model turn that reloads the lane's context to run one command, so every waiting lane spends 20 to 30 turns an hour on nothing, for as long as main's section runs (the FAT32 section ran a day).
+
+The worker brief says to "wait cleanly and re-poll later" (`docs/infrastructure/lane-prompts/worker.md`, step 2), and `lane_bus.py poll` returns at once, so the only way an agent can wait is a model-driven timer.
+
+- [ ] `lane_bus.py wait <lane> [--timeout S]` blocks in one command until something changes for the lane, then exits 0; 124 on timeout
+  - Something changes: an unread message (`landed`, `fix_request`, `steer`, `assign` and the rest), or `claim-next` no longer answering `waiting-for-orchestrator`
+  - It prints what changed and sleeps between checks with no model involved
+  - The default timeout stays under every engine's command limit (agy, Claude Code, Codex), so one call waits as long as one tool call may run
+- [ ] The worker brief replaces "wait cleanly and re-poll later" with: run `wait`, and on 124 run it again; no timers while a handoff or assignment is pending
+- [ ] Regression: a waiting lane wakes within one check interval of `landed` and of `fix_request`, returns 124 on timeout, and starts no model turn while it waits
+- [ ] Commit: `"lanes: a waiting worker blocks on the bus instead of polling with model turns"`
+
+**Test checkpoint:** `test_four_lanes.py` and `test_lane_lifecycle.py` pass through `bosun run --`; a live lane with a pending handoff shows one `wait` call per timeout period and no timer turns.
+
+---
+
+## 56. Plan tracks are hand-written: no merge, rollback or patch identity treats them as generated
+
+> **Spawned-by:** root
+
+> **User impact:** operator-pinned focus-plan rows vanished twice. A plan regeneration after a rebase (b5d241e5e, 2026-12-12) took the older `todo/focus-plan.md` and dropped the Brand import rows the operator had pinned that day (Q145), and a section commit (72764a8bd, 2026-12-11) dropped the scheduler's lost-wakeup row (D03 T06 section 15). No lane would have built either; both were restored by hand on 2026-12-13 (9b578284d, 3cd814256).
+
+`scripts/lane_bus.py` (`_generated_pathspec_uncached`) leaves `todo/*-plan.md` out of a commit's patch identity because "the plan tracks are rewritten by the plan sync", and `scripts/overnight/integrate.py` (`_inverse`) leaves them out of a rollback for the same reason. The sync rewrites only each row's box, title, Needs and item count; which rows a track holds, their order and the prose around them are written by hand, by the operator or a session acting on the operator's decision. A commit that only adds or reorders track rows therefore reads as empty, and a merge that takes either side of a track loses decisions.
+
+- [ ] Patch identity and rollback treat a track's hand-written content as source; only its derived columns and end mark are left out
+  - Derived: box, title, Needs, Items. A commit that adds, removes or reorders a row is never empty, and a rollback restores the rows it removed
+- [ ] A conflicted track is merged row by row and then synced, never resolved by taking one side
+  - The union of both sides' rows in the newer side's order, prose from the side that changed it; a row one side removed goes only when that side's commit says why
+- [ ] `todo-plan.py --check` refuses a commit that drops an open section's row from a track unless the commit message names the row
+- [ ] Regression: a commit that only adds a focus-plan row is not "already landed", a rollback restores a removed row, and a rebase keeps both sides' rows
+- [ ] Commit: `"lanes: plan tracks are hand-written; merges, rollbacks and patch identity keep their rows"`
+
+**Test checkpoint:** `test_lane_bus_integrator.py`, `test_integrate.py` and the todo-plan tests pass through `bosun run --`; the lost-row scan over the focus plan's history finds no open section dropped by a commit that does not name it.
 
 ---
 

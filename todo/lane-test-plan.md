@@ -4,29 +4,31 @@ The rows lanes 1 to 3 need before they are tested properly: the runner hands int
 
 ## 1. The integrator and its judge
 
-| Done | Section       | Deliverable                                                                              | Needs | Items |
-| :--: | ------------- | ---------------------------------------------------------------------------------------- | ----- | ----: |
-| [x]  | `D00 T11 §47` | Every Codex Session Is Held Like the Others: a Stop Hook and a Heartbeat                 | none  |    13 |
-| [x]  | `D00 T11 §43` | New SDK needs never block a commit                                                       | none  |    13 |
-| [x]  | `D00 T11 §38` | Temporary lanes 11 to 13 for focus-plan work, with strict pins                           | none  |    34 |
-| [x]  | `D00 T11 §39` | Every lane, 1 to 16, is known to the integrator and the watcher                          | none  |    25 |
-| [x]  | `D00 T11 §40` | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look | none  |    20 |
-| [x]  | `D00 T11 §45` | Lane 5's engine is one line of the map: Codex while it has quota, Gemini otherwise       | none  |     5 |
-| [x]  | `D00 T11 §46` | A worker builds a row that touches an orchestrator-only file; main lands that file       | none  |    28 |
-| [/]  | `D00 T11 §51` | Manual lanes 17 (Claude), 18 (Codex), and 19 (Gemini) for hands-on operator work         | none  |    24 |
-| [x]  | `D00 T11 §21` | The runner hands integration to the integrator                                           | none  |    66 |
-| [ ]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes                     | none  |     3 |
-| [ ]  | `D00 T11 §22` | Receipt binding and worker handoff: transcript, lock and manifest fixes                  | none  |    13 |
-| [ ]  | `D00 T11 §23` | Integration check scope: path equivalence, stalled checks and guest locks                | none  |    22 |
-| [ ]  | `D00 T11 §31` | Shadow report: bounded line alignment                                                    | none  |     2 |
-| [ ]  | `D00 T11 §32` | Integrator checkout: symbolic targets and Git metadata trust                             | none  |     3 |
-| [x]  | `D00 T11 §33` | Live candidates: ambiguous handoff records and stamp cost                                | none  |    18 |
-| [ ]  | `D00 T11 §34` | Scripted integrator: interrupted returns, rollback classing and push target              | none  |     8 |
-| [ ]  | `D00 T11 §35` | Scripted integrator: rollback and polling performance                                    | none  |    15 |
-| [ ]  | `D00 T11 §36` | Live candidates: Git read failures and deadline misclassification                        | none  |     2 |
-| [ ]  | `D00 T11 §37` | A handoff that changes an item count still carries its review chain                      | none  |     5 |
-| [ ]  | `D00 T12 §4`  | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated     | none  |     4 |
-| [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                                     | none  |     4 |
-| [ ]  | `D00 T11 §44` | Every imported source updates itself                                                     | none  |     8 |
+| Done | Section       | Deliverable                                                                                 | Needs | Items |
+| :--: | ------------- | ------------------------------------------------------------------------------------------- | ----- | ----: |
+| [x]  | `D00 T11 §47` | Every Codex Session Is Held Like the Others: a Stop Hook and a Heartbeat                    | none  |    13 |
+| [x]  | `D00 T11 §43` | New SDK needs never block a commit                                                          | none  |    13 |
+| [x]  | `D00 T11 §38` | Temporary lanes 11 to 13 for focus-plan work, with strict pins                              | none  |    34 |
+| [x]  | `D00 T11 §39` | Every lane, 1 to 16, is known to the integrator and the watcher                             | none  |    25 |
+| [x]  | `D00 T11 §40` | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look    | none  |    20 |
+| [x]  | `D00 T11 §45` | Lane 5's engine is one line of the map: Codex while it has quota, Gemini otherwise          | none  |     5 |
+| [x]  | `D00 T11 §46` | A worker builds a row that touches an orchestrator-only file; main lands that file          | none  |    28 |
+| [/]  | `D00 T11 §51` | Manual lanes 17 (Claude), 18 (Codex), and 19 (Gemini) for hands-on operator work            | none  |    24 |
+| [x]  | `D00 T11 §21` | The runner hands integration to the integrator                                              | none  |    66 |
+| [ ]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes                        | none  |     3 |
+| [ ]  | `D00 T11 §22` | Receipt binding and worker handoff: transcript, lock and manifest fixes                     | none  |    13 |
+| [ ]  | `D00 T11 §23` | Integration check scope: path equivalence, stalled checks and guest locks                   | none  |    22 |
+| [ ]  | `D00 T11 §31` | Shadow report: bounded line alignment                                                       | none  |     2 |
+| [ ]  | `D00 T11 §32` | Integrator checkout: symbolic targets and Git metadata trust                                | none  |     3 |
+| [x]  | `D00 T11 §33` | Live candidates: ambiguous handoff records and stamp cost                                   | none  |    18 |
+| [ ]  | `D00 T11 §34` | Scripted integrator: interrupted returns, rollback classing and push target                 | none  |     8 |
+| [ ]  | `D00 T11 §35` | Scripted integrator: rollback and polling performance                                       | none  |    15 |
+| [ ]  | `D00 T11 §36` | Live candidates: Git read failures and deadline misclassification                           | none  |     2 |
+| [ ]  | `D00 T11 §37` | A handoff that changes an item count still carries its review chain                         | none  |     5 |
+| [ ]  | `D00 T12 §4`  | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated        | none  |     4 |
+| [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                                        | none  |     4 |
+| [ ]  | `D00 T11 §44` | Every imported source updates itself                                                        | none  |     8 |
+| [ ]  | `D00 T11 §55` | A waiting worker blocks on the bus instead of polling with model turns                      | none  |     4 |
+| [ ]  | `D00 T11 §56` | Plan tracks are hand-written: no merge, rollback or patch identity treats them as generated | none  |     5 |
 
-<!-- track: end sha256=35b9f2634c56545d8d13f77a5cdfe9b39b3bdcd13dc129948328bfc00e512d1b -->
+<!-- track: end sha256=9f72e2f04d44008696ec7f285b2d45426f23a74823ad759e4dda9d05cf8e4ac2 -->
