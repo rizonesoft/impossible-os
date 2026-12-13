@@ -699,6 +699,28 @@ def test_every_track_ends_with_the_writers_end_mark():
         assert run(root, "--check").returncode == 1                       # the mark no longer certifies it: stale
 
 
+def test_a_sync_repairs_a_conflicted_track_before_it_certifies_it():
+    """2026-12-13: a rebase left an empty conflict block where the two end marks had differed, and a row both sides
+    carried; the sync rewrote the end mark and certified the file with the markers still in it."""
+    with tempfile.TemporaryDirectory() as d:
+        root = make_repo(d)
+        assert run(root, "--seed").returncode == 0
+        builds_first(root, f"D01 T01 {S}1")
+        assert run(root, "--sync").returncode == 0
+        track = root / TRACK
+        whole = track.read_text()
+        body, mark = whole[:whole.index("<!-- track: end")], whole[whole.index("<!-- track: end"):]
+        row = next(ln for ln in body.split("\n") if ln.startswith("| [") and f"D01 T01 {S}1" in ln)
+        track.write_text(body + "<<<<<<< HEAD\n" + row + "\n=======\n" + row + "\n>>>>>>> abc (theirs)\n"
+                         + "<<<<<<< HEAD\n=======\n>>>>>>> abc (theirs)\n" + mark)
+        r = run(root, "--sync")
+        assert r.returncode == 0, r.stderr
+        text = track.read_text()
+        assert not any(ln.startswith(("<<<<<<<", "=======", ">>>>>>>")) for ln in text.split("\n")), text
+        assert sum(1 for ln in text.split("\n") if ln.startswith("| [") and f"D01 T01 {S}1" in ln) == 1, text
+        assert run(root, "--check").returncode == 0
+
+
 def test_a_track_that_lost_its_committed_end_mark_is_refused_not_marked_whole():
     """Round 7: a sync after a cut save must not put the mark back and pass the cut file off as whole."""
     with tempfile.TemporaryDirectory() as d:

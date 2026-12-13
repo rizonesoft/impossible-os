@@ -973,9 +973,25 @@ def _committed_with_end(root: Path, track: Path) -> bool:
 
 
 def synced_track(text: str, sections: dict) -> tuple:
-    """A track's text with every row rewritten from its section, and the rows that name no section."""
+    """A track's text with every row rewritten from its section, and the rows that name no section.
+
+    A track git could not merge is repaired as the plan is (`unconflicted`), so the
+    sync never certifies a file that still holds conflict markers, and a row both
+    sides of the conflict carried is kept once.
+    """
+    text, repaired = unconflicted(text)
     lines = text.split("\n")
     dead = []
+    if repaired:
+        seen, kept = set(), []
+        for line in lines:
+            mr = ROW_RE.match(line)
+            if mr and mr.group("ref") in seen:
+                continue
+            if mr:
+                seen.add(mr.group("ref"))
+            kept.append(line)
+        lines = kept
     for i, line in enumerate(lines):
         mr = ROW_RE.match(line)
         if not mr:
