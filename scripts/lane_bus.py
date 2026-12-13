@@ -2329,6 +2329,20 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                     except BusError as exc:
                         skipped.append({"claim": key, "reason": str(exc)})
                         continue
+                    # For lane 5 debt rows, preserve the authoritative inferred lease alongside explicit paths so
+                    # --paths cannot bypass a reservation blocking the debt row's own work.
+                    if args.lane == LANE5_NAME and _lane5_debt_match(cand, tracked):
+                        try:
+                            text = _section_text(pin_root, tf, int(sec))
+                        except (OSError, UnicodeDecodeError) as exc:
+                            skipped.append({"claim": key, "reason": f"{tf} cannot be read to infer the lease: {exc}"})
+                            continue
+                        inferred, why = _infer_leased_paths(pin_root, tf, text, allow_orchestrator=False,
+                                                            lane_map=now_map)
+                        if why:
+                            skipped.append({"claim": key, "reason": why})
+                            continue
+                        c_paths = _validate_paths([*c_paths, *inferred], allow_orchestrator=False)
                 elif cand.get("paths"):
                     try:
                         c_paths = _validate_paths([tf, *cand["paths"]], allow_orchestrator=is_main)

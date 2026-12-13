@@ -6411,9 +6411,13 @@ def test_lane_5_edge_cases_hardware_debt_fences_blocked_debt_cjson_and_unreadabl
     finally:
         plan_file.write_text(saved_plan)
 
-    # 2. When another lane holds the debt row's source file, direct claim/assign admit disjoint ready product work.
+    # 2. When another lane holds the debt row's source file, direct claim/assign AND claim-next --paths
+    #    admit disjoint ready product work (explicit --paths cannot claim blocked debt).
     bus_cmd(primary, "claim-section", "lane-2", "--todo", "todo/08-graphics-ui/TODO-03-ui.md",
             "--section", "1", "--paths", "user/g.c")
+    r = bus_cmd(primary, "claim-next", "lane-5", "--paths", "user/ready.c")
+    assert json.loads(r.stdout)["claim"]["section"] == 1
+    bus_cmd(primary, "release", "lane-5")
     r = bus_cmd(primary, "claim-section", "lane-5", "--todo", "todo/11-apps/TODO-02-app.md",
                 "--section", "1", "--paths", "user/ready.c")
     assert json.loads(r.stdout)["claim"]["section"] == 1
