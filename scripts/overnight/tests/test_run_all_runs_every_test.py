@@ -397,10 +397,40 @@ def test_a_file_longer_than_the_timeout_runs_in_batches_that_each_fit():
     batches of RUN_ALL_CHUNK tests, each under its own timeout, and the counts are summed.
     """
     slow = "import time\n\n\n" + "".join(
-        f"def test_{n}(tmp_path):\n    time.sleep(2)\n\n\n" for n in "abc")
-    done = _suite({"test_slow.py": slow}, env_extra={"RUN_ALL_TIMEOUT": "4", "RUN_ALL_CHUNK": "1"})
+        f"def test_{n}(tmp_path):\n    time.sleep(3)\n\n\n" for n in "abc")
+    done = _suite({"test_slow.py": slow}, env_extra={"RUN_ALL_TIMEOUT": "6", "RUN_ALL_CHUNK": "1"})
     assert done.returncode == 0, done.stdout
     assert "ok   test_slow.py (pytest: 3 passed)" in done.stdout, done.stdout
     hang = "import time\n\n\ndef test_a(tmp_path):\n    time.sleep(30)\n\n\ndef test_b(tmp_path):\n    pass\n"
     done = _suite({"test_hang.py": hang}, env_extra={"RUN_ALL_TIMEOUT": "3", "RUN_ALL_CHUNK": "1"})
     assert done.returncode != 0 and "timed out after 3.0s" in done.stdout, done.stdout
+
+
+def test_a_failing_batch_does_not_stop_the_later_batches():
+    """Every batch runs: a failure in the first still reports a failure in the last."""
+    body = ("def test_a(tmp_path):\n    assert False, 'first-batch-ran'\n\n\n"
+            "def test_b(tmp_path):\n    assert False, 'last-batch-ran'\n")
+    done = _suite({"test_two.py": body}, env_extra={"RUN_ALL_CHUNK": "1"})
+    assert done.returncode != 0, done.stdout
+    assert "first-batch-ran" in done.stdout and "last-batch-ran" in done.stdout, done.stdout
+
+
+def test_batch_counts_merge_every_outcome_and_plural():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("run_all_mod", HERE / "run_all.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.batch_counts("..x\n1 xfailed in 0.01s\n") == [(1, "xfailed")]
+    assert mod.batch_counts("2 passed, 1 warning in 0.2s\n") == [(2, "passed"), (1, "warnings")]
+    assert mod.batch_counts("no summary\n") == []
+    body = ("import pytest, warnings\n\n\ndef test_a(tmp_path):\n    warnings.warn('w')\n\n\n"
+            "@pytest.mark.xfail\ndef test_b(tmp_path):\n    assert False\n\n\n"
+            "def test_c(tmp_path):\n    warnings.warn('x'); warnings.warn('y')\n")
+    done = _suite({"test_mix.py": body}, env_extra={"RUN_ALL_CHUNK": "1"})
+    assert done.returncode == 0, done.stdout
+    assert "ok   test_mix.py (pytest: 2 passed, 3 warnings, 1 xfailed)" in done.stdout, done.stdout
+
+
+def test_a_non_ascii_digit_chunk_falls_back_to_the_default():
+    done = _suite({"test_a.py": PASSING_PYTEST_STYLE}, env_extra={"RUN_ALL_CHUNK": "²"})
+    assert done.returncode == 0 and "== 1 passed, 0 failed ==" in done.stdout, done.stdout

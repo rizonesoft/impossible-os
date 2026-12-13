@@ -35,7 +35,18 @@ SESSION_ENV_PREFIX = "IMPOSSIBLE_OS_LANE"
 def is_session_key(key: str) -> bool:
     """True for a variable that carries the live run's or a lane's identity into a suite."""
     return key in SESSION_ENV_KEYS or key.startswith(SESSION_ENV_PREFIX)
-_PYTEST_SUMMARY_RE = re.compile(r"^\d+ (?:passed|skipped)")
+_PYTEST_FINAL_RE = re.compile(r"^(\d+ [a-z]+(?:, \d+ [a-z]+)*) in [0-9.]+s")
+_PYTEST_PLURAL = {"warning": "warnings", "error": "errors"}
+
+
+def batch_counts(out: str) -> list[tuple[int, str]]:
+    """The (count, outcome) pairs of a pytest -q run's final summary line, plural outcomes merged
+    ("1 warning" and "2 warnings" count together). Empty when the output has no such line."""
+    finals = [m.group(1) for ln in out.splitlines() if (m := _PYTEST_FINAL_RE.match(ln.strip()))]
+    if not finals:
+        return []
+    pairs = [part.split(" ", 1) for part in finals[-1].split(", ")]
+    return [(int(n), _PYTEST_PLURAL.get(w, w)) for n, w in pairs]
 _MAX_OUT_BYTES = 262144
 
 
@@ -165,7 +176,7 @@ def main() -> int:
     # A file's pytest tests run in batches of `chunk`, each its own child under `timeout`: the timeout guards a hang,
     # and a file that grows past it (test_lane_lifecycle.py, 120 tests in 680 s on 2026-12-13) must not fail whole.
     raw_chunk = env.get("RUN_ALL_CHUNK", "").strip()
-    chunk = int(raw_chunk) if raw_chunk.isdigit() and int(raw_chunk) > 0 else 25
+    chunk = int(raw_chunk) if raw_chunk.isascii() and raw_chunk.isdigit() and int(raw_chunk) > 0 else 25
     lock, active_pgids, killed_pgids, cancel_sig, seq = threading.Lock(), set(), set(), [0], iter(range(1 << 30))
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda signum, _f: cancel_sig.__setitem__(0, cancel_sig[0] or signum))
@@ -230,16 +241,19 @@ def main() -> int:
         if rc1 != 0:
             return path.name, False, "", out1
         counts: dict[str, int] = {}
-        for i in range(0, len(extra), chunk):
+        fails: list[str] = []
+        for i in range(0, len(extra), chunk):   # every batch runs, so a failure early hides none later
             rc2, out2 = _run_child(["python3", "-m", "pytest", "-q", "-p", "no:cacheprovider",
                                     *[f"{path}::{n}" for n in extra[i:i + chunk]]])
             if rc2 != 0:
-                return path.name, False, "", f"{out1}{out2}" if out1 and out2 else (out2 or out1)
-            matches = [ln for ln in out2.splitlines() if _PYTEST_SUMMARY_RE.match(ln)]
-            for num, word in re.findall(r"(\d+) (passed|skipped|deselected|xfailed|xpassed|warnings?)",
-                                        re.sub(r" in [0-9.]+s.*$", "", matches[-1]) if matches else ""):
-                counts[word] = counts.get(word, 0) + int(num)
-        summary = ", ".join(f"{n} {w}" for w, n in counts.items())
+                fails.append(out2)
+                continue
+            for num, word in batch_counts(out2):
+                counts[word] = counts.get(word, 0) + num
+        if fails:
+            return path.name, False, "", "".join([out1, *fails]) if out1 else "".join(fails)
+        singular = {v: k for k, v in _PYTEST_PLURAL.items()}
+        summary = ", ".join(f"{n} {singular.get(w, w) if n == 1 else w}" for w, n in counts.items())
         return path.name, True, summary, ""
 
     results: dict[pathlib.Path, tuple[str, bool, str, str]] = {}
