@@ -1393,22 +1393,21 @@ def _bridge_module():
 
 
 def test_a_lane_writer_is_held_while_it_holds_a_claim_and_never_while_it_is_stopped(monkeypatch):
-    # Lanes section 47 (Astra plan pass, 2026-12-13): the run's guards allow a worker lane's stop, so the bridge holds
-    # it on the work it still holds; a lane being stopped, and an operator session, are never held.
+    # Lanes section 47 (Astra, 2026-12-13): the run's guards allow a worker lane's stop, so the bridge holds it on the
+    # work it can still do; a lane with a stop pending or recorded, damaged state and an operator are never held.
     bridge_mod = _bridge_module()
     import lanes
     monkeypatch.setenv("IMPOSSIBLE_OS_LANE", "lane-9")
     monkeypatch.delenv("IMPOSSIBLE_OS_CODEX_WRITER", raising=False)
     monkeypatch.setattr(lanes, "actionable_claims", lambda lane: ["todo/a.md section 3"] if lane == "lane-9" else [])
-    monkeypatch.setattr(lanes, "read_life", lambda lane: ({}, False))
+    monkeypatch.setattr(lanes, "stop_pending", lambda lane: False)
     reason = bridge_mod._writer_hold_reason(str(REPO))
     assert reason and "todo/a.md section 3" in reason, reason
-    monkeypatch.setenv("IMPOSSIBLE_OS_REVIEWER", "1")                # an Astra pass the lane started is never held
+    monkeypatch.setattr(lanes, "stop_pending", lambda lane: True)
     assert bridge_mod._writer_hold_reason(str(REPO)) is None
-    monkeypatch.delenv("IMPOSSIBLE_OS_REVIEWER")
-    monkeypatch.setattr(lanes, "read_life", lambda lane: ({"stopping": True}, False))
+    monkeypatch.setattr(lanes, "stop_pending", lambda lane: False)
+    monkeypatch.setattr(lanes, "actionable_claims", lambda lane: None)       # damaged bus: never held
     assert bridge_mod._writer_hold_reason(str(REPO)) is None
-    monkeypatch.setattr(lanes, "read_life", lambda lane: ({}, False))
     monkeypatch.setattr(lanes, "actionable_claims", lambda lane: [])
     assert bridge_mod._writer_hold_reason(str(REPO)) is None
     monkeypatch.setenv("IMPOSSIBLE_OS_LANE", "main")
@@ -1432,44 +1431,64 @@ def test_a_standalone_codex_writer_is_held_while_its_checkout_has_work_left(tmp_
     assert bridge_mod._writer_hold_reason(str(wt)) is None          # an operator's session is never held
     monkeypatch.setenv("IMPOSSIBLE_OS_CODEX_WRITER", "lane-5")
     assert "1 uncommitted change" in bridge_mod._writer_hold_reason(str(wt))
-    git("stash", "push", "-qm", "lane-7 parked")                    # another writer's stash is not this one's
-    assert bridge_mod._writer_hold_reason(str(wt)) is None
-    (wt / "f").write_text("3\n"); git("stash", "push", "-qm", "lane5 D08 section 1 parked")
-    assert "1 stash" in bridge_mod._writer_hold_reason(str(wt))
-    git("stash", "drop", "-q", "stash@{0}"); git("stash", "drop", "-q")
-    git("commit", "-qam", "two", "--allow-empty")
+    git("commit", "-qam", "two")
     assert "1 commit(s) not on origin" in bridge_mod._writer_hold_reason(str(wt))
     git("push", "-q", "origin", "HEAD:main"); git("fetch", "-q")
     assert bridge_mod._writer_hold_reason(str(wt)) is None
 
 
 def test_only_a_claim_the_lane_can_still_work_on_holds_it(tmp_path, monkeypatch):
-    # A section handed off and waiting for integration (state ready) is main's to move, never the worker's.
+    # A section handed off (ready), landed, or in a recovery or notify state is main's to move, never the worker's;
+    # an unreadable claims file or bus owner file holds nothing (None).
     sys.path.insert(0, str(REPO / "scripts"))
     import lanes
     monkeypatch.setattr(lanes, "bus_dir", lambda: tmp_path)
-    (tmp_path / "claims.json").write_text(json.dumps({"claims": {
+    claims = {"claims": {
         "a": {"owner": "lane-9", "state": "claimed", "todo_file": "todo/a.md", "section": 3},
+        "e": {"owner": "lane-9", "state": "assigned", "todo_file": "todo/e.md", "section": 5},
         "b": {"owner": "lane-9", "state": "ready", "todo_file": "todo/b.md", "section": 1},
         "c": {"owner": "lane-9", "state": "landed", "todo_file": "todo/c.md", "section": 2},
+        "f": {"owner": "lane-9", "state": "pending-ready-notify", "todo_file": "todo/f.md", "section": 6},
+        "g": {"owner": "lane-9", "state": "claimed", "todo_file": "todo/g.md"},
         "d": {"owner": "lane-2", "state": "claimed", "todo_file": "todo/d.md", "section": 4},
-    }}))
-    assert lanes.actionable_claims("lane-9") == ["todo/a.md section 3"]
+    }}
+    (tmp_path / "claims.json").write_text(json.dumps(claims))
+    assert lanes.actionable_claims("lane-9") == ["todo/a.md section 3", "todo/e.md section 5"]
+    (tmp_path / "repo.json").write_text("{torn")
+    assert lanes.actionable_claims("lane-9") is None
+    (tmp_path / "repo.json").write_text("{}")
     (tmp_path / "claims.json").write_text("{torn")
+    assert lanes.actionable_claims("lane-9") is None
+    (tmp_path / "claims.json").unlink()
     assert lanes.actionable_claims("lane-9") == []
+
+
+def test_a_lane_with_a_stop_requested_or_a_damaged_record_is_stopping(monkeypatch):
+    sys.path.insert(0, str(REPO / "scripts"))
+    import lanes
+    monkeypatch.setattr(lanes, "read_life", lambda lane: ({"armed": True}, False))
+    monkeypatch.setattr(lanes, "_stop_request", lambda: {"lane-9": 1})
+    assert lanes.stop_pending("lane-9") is True                     # published before the stop takes the lock
+    monkeypatch.setattr(lanes, "_stop_request", lambda: {})
+    assert lanes.stop_pending("lane-9") is False
+    monkeypatch.setattr(lanes, "read_life", lambda lane: ({}, True))
+    assert lanes.stop_pending("lane-9") is True
 
 
 def test_an_operator_codex_session_beside_an_armed_run_is_never_held(tmp_path):
     # The run's guards judge only the run's own sessions (OVERNIGHT_SEQUENCER_RUN=1); an operator's Codex session in
-    # the same checkout carries no marker and stops freely, its stop still audited.
+    # the same checkout carries no marker and stops freely. A reviewer the run started is never held either, even
+    # with the run's marker inherited.
     root = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(root)], check=True)
     (root / ".claude/state").mkdir(parents=True)
     (root / ".claude/state/sequencer-armed").write_text("1\n")
     (root / ".claude/state/sequencer-run.json").write_text(json.dumps({"active": True, "phase": "SECTIONS"}))
     env = {k: v for k, v in os.environ.items()
-           if k not in ("OVERNIGHT_SEQUENCER_RUN", "IMPOSSIBLE_OS_LANE", "IMPOSSIBLE_OS_CODEX_WRITER")}
-    proc = subprocess.run([sys.executable, str(BRIDGE), "codex-stop"],
-                          input=json.dumps({"session_id": CONV_ID, "cwd": str(root)}), cwd=str(root), env=env,
-                          capture_output=True, text=True, timeout=60)
-    assert proc.returncode == 0 and json.loads(proc.stdout) == {}, (proc.stdout, proc.stderr)
+           if k not in ("OVERNIGHT_SEQUENCER_RUN", "IMPOSSIBLE_OS_LANE", "IMPOSSIBLE_OS_CODEX_WRITER",
+                        "IMPOSSIBLE_OS_REVIEWER")}
+    for extra in ({}, {"OVERNIGHT_SEQUENCER_RUN": "1", "IMPOSSIBLE_OS_LANE": "lane-9", "IMPOSSIBLE_OS_REVIEWER": "1"}):
+        proc = subprocess.run([sys.executable, str(BRIDGE), "codex-stop"],
+                              input=json.dumps({"session_id": CONV_ID, "cwd": str(root)}), cwd=str(root),
+                              env={**env, **extra}, capture_output=True, text=True, timeout=60)
+        assert proc.returncode == 0 and json.loads(proc.stdout) == {}, (extra, proc.stdout, proc.stderr)

@@ -558,22 +558,44 @@ def active_section_claims() -> dict[tuple[str, int], str]:
     return out
 
 
-def actionable_claims(lane: str) -> list[str]:
-    """The sections LANE holds and can still work on: its claims that are neither landed nor handed off and waiting
-    for integration (`ready`), as `<todo> section <N>`. Lanes section 47: a lane is held from stopping by these only,
-    never by a handoff only main can move. An unreadable claims file reads as none (the hold then holds nothing)."""
+# The claim states a worker can still act on; every other state (ready, landed, a recovery or notify state) is main's.
+ACTIONABLE_CLAIM_STATES = ("claimed", "assigned")
+
+
+def actionable_claims(lane: str) -> list[str] | None:
+    """The sections LANE holds and can still work on (state claimed or assigned), as `<todo> section <N>`; None when
+    the bus cannot be trusted to let the worker release or hand them off: claims.json or the bus owner file
+    (repo.json) unreadable or damaged. Lanes section 47: a lane is held from stopping by these only, and never on
+    damaged state, since a hold it cannot clear would trap it (Astra, round 1, 2026-12-13)."""
     try:
         data = json.loads(_read_record(bus_dir() / "claims.json", max_bytes=CLAIMS_MAX))
-        claims = data.get("claims", {}) if isinstance(data, dict) else {}
-    except (OSError, ValueError, TypeError, RecursionError):
+        owner = bus_dir() / "repo.json"
+        if owner.exists() and not isinstance(json.loads(_read_record(owner)), dict):
+            return None
+    except FileNotFoundError:
         return []
+    except (OSError, ValueError, TypeError, RecursionError):
+        return None
+    claims = data.get("claims") if isinstance(data, dict) else None
+    if not isinstance(claims, dict):
+        return None
     out = []
-    for entry in (claims.values() if isinstance(claims, dict) else []):
-        if (isinstance(entry, dict) and entry.get("owner") == lane and entry.get("state") not in ("landed", "ready")
-                and isinstance(entry.get("todo_file"), str) and isinstance(entry.get("section"), int)
-                and not isinstance(entry.get("section"), bool)):
+    for entry in claims.values():
+        if (isinstance(entry, dict) and entry.get("owner") == lane and entry.get("state") in ACTIONABLE_CLAIM_STATES
+                and isinstance(entry.get("todo_file"), str) and entry["todo_file"]
+                and isinstance(entry.get("section"), int) and not isinstance(entry.get("section"), bool)):
             out.append(f"{entry['todo_file']} section {entry['section']}")
     return sorted(out)
+
+
+def stop_pending(lane: str) -> bool:
+    """Whether LANE is being stopped: its record says so, or a stop request in this repository's journal names it
+    (published before the stop takes the lane's lock). Unreadable state reads as stopping, so nothing is held."""
+    try:
+        life, malformed = read_life(lane)
+        return bool(malformed or life.get("stopping") or lane in _stop_request())
+    except Exception:  # noqa: BLE001  fail-direction: a stop that cannot be ruled out holds nothing
+        return True
 
 
 def active_claim_leases() -> tuple[dict[str, list[str]], bool]:
@@ -1969,9 +1991,6 @@ _LIFE = {"armed": _is_bool, "armed_at": _is_time, "engine": _is_str, "path": _is
          "phase_clear_owed": _is_bool, "stopping": _is_bool, "writer_uncertain": _is_bool,
          "heartbeat_uncertain": _is_bool, "writer_term_sent": _is_bool, "heartbeat_term_sent": _is_bool,
          "writer": _entry_ok, "heartbeat": _entry_ok,
-         # The Codex Stop hook's approval at the writer's last launch (lanes section 47): ok, outcome, at.
-         "codex_stop_hook": lambda v: (isinstance(v, dict) and set(v) == {"ok", "outcome", "at"} and _is_bool(v["ok"])
-                                       and _is_str(v["outcome"]) and _is_time(v["at"])),
          "recovery": lambda v: isinstance(v, dict) and all(k in _RECOVERY and _RECOVERY[k](x) for k, x in v.items())}
 
 
@@ -2389,25 +2408,6 @@ def _effort_args(lane_map: dict, lane: str, model: str) -> list[str]:
     return [f"--effort={_lane_cfg(lane_map, lane).get('effort', 'medium')}"]
 
 
-def _trust_codex_stop_hook(wt: Path, life: dict) -> str:
-    """Approve the checkout's Codex Stop hook (`.codex/hooks.json`) before a Codex writer starts, through
-    `scripts/codex-hook-trust.py`: Codex silently skips an unapproved project hook, and without it a Codex lane stops
-    with work left (lanes section 47, 2026-12-13). A failure is printed and recorded in the lane's record, never a
-    refused start: the heartbeat still nudges the writer. Returns the one-line outcome it recorded."""
-    try:
-        r = _run_bounded([sys.executable, str(LIFE_ROOT / "scripts/codex-hook-trust.py"), "--root", str(wt)], 90,
-                         "the Codex hook approval", capture_output=True, text=True, cwd=str(wt))
-        outcome = ((r.stdout or r.stderr or "").strip().splitlines() or [f"exit {r.returncode}"])[-1]
-        ok = r.returncode == 0
-    except (LifeError, OSError) as exc:
-        outcome, ok = f"codex-hook-trust: {exc}", False
-    life["codex_stop_hook"] = {"ok": ok, "outcome": outcome[:300], "at": time.time()}
-    if not ok:
-        print(f"WARN: the Codex Stop hook is not approved for {wt}, so this lane can stop with work left: {outcome}",
-              file=sys.stderr)
-    return outcome
-
-
 def _launch_writer(lane_map: dict, lane: str, life: dict, mode: str) -> None:
     """Launch LANE's writer in a session of this launch's own. The caller holds the lane's lock."""
     model = _check_launch_settings(lane_map, lane, life)
@@ -2427,7 +2427,6 @@ def _launch_writer(lane_map: dict, lane: str, life: dict, mode: str) -> None:
             with contextlib.suppress(FileNotFoundError):
                 (sdir / f).unlink()
     if engine == "codex":
-        _trust_codex_stop_hook(wt, life)
         argv = _codex_argv(lane_map, lane, model, wt, _prompt(lane_map, lane, mode, engine))
     else:
         argv += ["--dangerously-skip-permissions", f"--prompt-interactive={_prompt(lane_map, lane, mode, engine)}"]
@@ -4119,6 +4118,42 @@ def _primary_only() -> None:
                         f"({os.path.dirname(common)})", 2)
 
 
+CODEX_HOOK_APPROVAL_SECS = 25.0
+
+
+def _approve_codex_hook(lane: str) -> None:
+    """Approve a Codex lane's Stop hook (`.codex/hooks.json`) once, before its start's lifecycle work begins and on
+    its own clock: Codex silently skips an unapproved project hook (lanes section 47). Codex keeps the approval, so a
+    heartbeat recovery never repeats it. The helper and the app-server it starts share one process group, killed
+    whole when the bound passes. A failure is printed, never a refused start."""
+    try:
+        lane_map = working_map(LIFE_ROOT)
+        if str(_lane_cfg(lane_map, lane).get("engine")) != "codex":
+            return
+        wt = _worktree(lane_map, lane)
+    except Exception:  # noqa: BLE001  fail-direction: a map that cannot be read is the start's to refuse, not this
+        return
+    why = ""
+    if not (wt / ".codex" / "hooks.json").is_file():
+        why = f"{wt}/.codex/hooks.json does not exist yet"
+    else:
+        proc = subprocess.Popen([sys.executable, str(LIFE_ROOT / "scripts/codex-hook-trust.py"), "--root", str(wt)],
+                                cwd=str(wt), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                start_new_session=True)  # LIFECYCLE-WAIVER: waited on here; at the bound its whole group is ended
+        try:
+            out, _ = proc.communicate(timeout=CODEX_HOOK_APPROVAL_SECS)
+            if proc.returncode != 0:
+                why = (out.strip().splitlines() or [f"exit {proc.returncode}"])[-1]
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            why = f"the approval did not finish within {CODEX_HOOK_APPROVAL_SECS:.0f} s"
+    if why:
+        print(f"WARN: {lane}'s Codex Stop hook is not approved ({why}); approve it with python3 "
+              f"scripts/codex-hook-trust.py --root {wt}", file=sys.stderr)
+
+
 def lane_main(argv: list[str]) -> int:
     """`lanes.py lane <command>`: what scripts/lane.sh runs."""
     cmd, rest = (argv[0] if argv else "status"), argv[1:]
@@ -4132,6 +4167,9 @@ def lane_main(argv: list[str]) -> int:
                 raise LifeError("usage: lane.sh start <orchestrator|lane-1..lane-8|lane-11..lane-14|all> [--fresh]", 2)
             mode = "fresh" if "--fresh" in rest[1:] else "resume"
             lane = _canon_lane(rest[0], True)
+            for one in CORE_LANES if lane == "all" else (lane,):
+                _approve_codex_hook(one)
+            _set_deadline(_command_secs(cmd))       # the approval runs on its own clock, never the lifecycle's
             began = _stop_gen()                      # one read for every target (the single-transaction lane lifecycle)
             for one in CORE_LANES if lane == "all" else (lane,):   # a helper or temporary lane starts only by name
                 life_start(one, mode, began)

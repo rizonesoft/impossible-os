@@ -28,10 +28,15 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 HOOK_MARK = ("agy-hook-bridge.py", "codex-stop")
 TIMEOUT = float(os.environ.get("CODEX_HOOK_TRUST_TIMEOUT") or 30.0)
+# The whole approval's budget: every answer waits at most what is left of it, so the helper ends on its own before a
+# caller's bound (lanes.py gives it 25 s) and never needs killing mid-write.
+TOTAL = float(os.environ.get("CODEX_HOOK_TRUST_TOTAL") or 20.0)
+_END = time.monotonic() + TOTAL
 
 
 class TrustError(Exception):
@@ -55,11 +60,12 @@ def _server_command() -> list[str]:
 
 
 class AppServer:
-    """`codex app-server` over stdio: one JSON-RPC object a line. Its process group ends when it closes."""
+    """`codex app-server` over stdio: one JSON-RPC object a line. It stays in this helper's process group, so a caller
+    that kills the group on a timeout (lanes.py, `timeout` in codex-lane.sh) ends it too; close() ends it otherwise."""
 
     def __init__(self, command: list[str], cwd: Path):
         self.proc = subprocess.Popen(command, cwd=str(cwd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.DEVNULL, text=True, encoding="utf-8", start_new_session=True)
+                                     stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
         self.replies: queue.Queue = queue.Queue()
         threading.Thread(target=self._read, daemon=True).start()
         self.next_id = 0
@@ -80,10 +86,13 @@ class AppServer:
         self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params}) + "\n")
         self.proc.stdin.flush()
         while True:
+            wait = min(TIMEOUT, _END - time.monotonic())
+            if wait <= 0:
+                raise TrustError(f"the approval ran out of its {TOTAL:.0f} s before {method} was answered")
             try:
-                message = self.replies.get(timeout=TIMEOUT)
+                message = self.replies.get(timeout=wait)
             except queue.Empty:
-                raise TrustError(f"codex app-server did not answer {method} within {TIMEOUT:.0f} seconds") from None
+                raise TrustError(f"codex app-server did not answer {method} within {wait:.0f} seconds") from None
             if message.get("id") != self.next_id:
                 continue
             if "error" in message:
@@ -96,10 +105,10 @@ class AppServer:
         self.proc.stdin.flush()
 
     def close(self) -> None:
-        """End the server's whole process group, whether or not its first process is still running."""
+        """End the server. It shares this helper's process group, so the group is not killed from here."""
         try:
-            os.killpg(self.proc.pid, signal.SIGKILL)
-        except ProcessLookupError:  # every process in the group has ended already
+            self.proc.send_signal(signal.SIGKILL)
+        except ProcessLookupError:  # it has ended already
             pass
         for pipe in (self.proc.stdin, self.proc.stdout):
             if pipe is not None:
@@ -131,17 +140,28 @@ def _same_file(a: str, b: Path) -> bool:
         return False
 
 
+def registered_commands(root: Path) -> set[str]:
+    """The Stop commands the checkout's own `.codex/hooks.json` registers that run `agy-hook-bridge.py codex-stop`."""
+    try:
+        data = json.loads((root / ".codex" / "hooks.json").read_text(encoding="utf-8"))
+        groups = data["hooks"]["Stop"]
+        return {h["command"] for g in groups for h in g["hooks"]
+                if isinstance(h.get("command"), str) and all(mark in h["command"] for mark in HOOK_MARK)}
+    except (OSError, ValueError, KeyError, TypeError):
+        return set()
+
+
 def stop_hooks(listing: dict, root: Path) -> list[dict]:
-    """This checkout's Codex Stop hooks among a `hooks/list` answer: project hooks from its own `.codex/hooks.json`
-    whose command runs `agy-hook-bridge.py codex-stop`."""
+    """This checkout's Codex Stop hooks among a `hooks/list` answer: project Stop hooks from its own
+    `.codex/hooks.json` whose command is exactly one that file registers to run `agy-hook-bridge.py codex-stop`."""
     hook_file = root / ".codex" / "hooks.json"
+    wanted = registered_commands(root)
     found = []
     for entry in listing.get("data", []):
         for hook in entry.get("hooks", []):
-            command = str(hook.get("command", ""))
             if (hook.get("source") == "project" and hook.get("eventName") == "stop"
                     and _same_file(str(hook.get("sourcePath", "")), hook_file)
-                    and all(mark in command for mark in HOOK_MARK)):
+                    and str(hook.get("command", "")) in wanted):
                 found.append(hook)
     return found
 

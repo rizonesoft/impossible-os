@@ -45,6 +45,9 @@
 #   *  -- whatever node exits with (when exec succeeded).
 
 set -u
+# Every reviewer launch, both routes, runs as a reviewer and never as the writer that started it (lanes section 47):
+# the writer markers are dropped and IMPOSSIBLE_OS_REVIEWER set, so the Codex Stop hook never holds a review pass.
+REVIEWER_ENV="-u IMPOSSIBLE_OS_LANE -u IMPOSSIBLE_OS_CODEX_WRITER IMPOSSIBLE_OS_REVIEWER=1"
 # This script never waits on its caller. Its stderr goes through a relay it does not wait for: every line it
 # writes there is short (far under a pipe's 64 KiB), so a caller that keeps stderr open without reading can stall
 # only the relay, never the review, its receipt or its .done (performance review, 2026-11-23). The relay ends at
@@ -278,11 +281,10 @@ run_companion() {
     if [ -n "${CODEX_BROKER_JOB:-}" ] && [ -n "${CODEX_REVIEW_MAX_SECS:-}" ]; then
         deadline=(--no-deadline)
     fi
-    unlocked env PASS_COMPANION="$COMPANION" PASS_EFFORT="$EFFORT" PASS_DIR="$PASS_DATA" \
+    unlocked env PASS_COMPANION="$COMPANION" PASS_EFFORT="$EFFORT" PASS_DIR="$PASS_DATA" PASS_REVIEWER_ENV="$REVIEWER_ENV" \
         python3 "$LIMITER" "${deadline[@]}" 'p="$(cat -- "$PASS_DIR/prompt" && printf x)" || exit 2
-            exec env -u CODEX_COMPANION_APP_SERVER_ENDPOINT -u CODEX_COMPANION_APP_SERVER_PID_FILE \
-                -u CODEX_COMPANION_APP_SERVER_LOG_FILE -u IMPOSSIBLE_OS_LANE -u IMPOSSIBLE_OS_CODEX_WRITER \
-                IMPOSSIBLE_OS_REVIEWER=1 CLAUDE_PLUGIN_DATA="$PASS_DIR" TMPDIR="$PASS_DIR" \
+            exec env $PASS_REVIEWER_ENV -u CODEX_COMPANION_APP_SERVER_ENDPOINT -u CODEX_COMPANION_APP_SERVER_PID_FILE \
+                -u CODEX_COMPANION_APP_SERVER_LOG_FILE CLAUDE_PLUGIN_DATA="$PASS_DIR" TMPDIR="$PASS_DIR" \
                 node "$PASS_COMPANION" adversarial-review ${PASS_EFFORT:+--effort "$PASS_EFFORT"} -- "${p%x}"' \
         >> "$log" 2>&1 &
     PASS_SUPERVISOR=$!
@@ -961,11 +963,11 @@ LOG_RW=""
 FALLBACK_SECS="${CODEX_REVIEW_MAX_SECS:-$PASS_LIMIT_SECS}"
 [[ "$FALLBACK_SECS" =~ ^[1-9][0-9]{0,8}$ ]] || {
     say "[$SELF_NAME] BLOCK -- CODEX_REVIEW_MAX_SECS must be a whole number of seconds"; exit 2; }
-printf '%s' "$PROMPT" | PASS_COMPANION="$COMPANION" PASS_DIR_LIB="$PASS_DIR_LIB" \
+printf '%s' "$PROMPT" | PASS_COMPANION="$COMPANION" PASS_DIR_LIB="$PASS_DIR_LIB" PASS_REVIEWER_ENV="$REVIEWER_ENV" \
     python3 "$LIMITER" "$FALLBACK_SECS" '. "$PASS_DIR_LIB" && d="$(new_pass_dir "${TMPDIR:-/tmp}")" || exit 2
         trap "rm -rf -- \"\$d\"" EXIT
         p="$(cat && printf x)"
-        env -u CODEX_COMPANION_APP_SERVER_ENDPOINT -u CODEX_COMPANION_APP_SERVER_PID_FILE \
+        env $PASS_REVIEWER_ENV -u CODEX_COMPANION_APP_SERVER_ENDPOINT -u CODEX_COMPANION_APP_SERVER_PID_FILE \
             -u CODEX_COMPANION_APP_SERVER_LOG_FILE CLAUDE_PLUGIN_DATA="$d" TMPDIR="$d" \
             node "$PASS_COMPANION" adversarial-review -- "${p%x}"' 2>&1 &
 PASS_SUPERVISOR=$!

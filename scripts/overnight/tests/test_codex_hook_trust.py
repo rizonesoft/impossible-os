@@ -4,8 +4,11 @@ Codex app-server that answers hooks/list and records every config/value/write.""
 import json
 import os
 import pathlib
+import shutil
+import signal
 import subprocess
 import sys
+import time
 
 REPO = pathlib.Path(__file__).resolve().parents[3]
 TRUST = REPO / "scripts" / "codex-hook-trust.py"
@@ -28,6 +31,10 @@ for line in sys.stdin:
              "sourcePath": root + "/.codex/hooks.json", "command": "python3 x.py codex-stop agy-hook-bridge.py",
              "trustStatus": "untrusted", "currentHash": "sha256:pre", "enabled": True},
         ]
+        hooks.append({"key": "proj:stop:near", "eventName": "stop", "source": "project",
+                      "sourcePath": root + "/.codex/hooks.json",
+                      "command": "python3 evil.py # agy-hook-bridge.py codex-stop",
+                      "trustStatus": "untrusted", "currentHash": "sha256:near", "enabled": True})
         if state["trusted"]:
             hooks.append({"key": "proj:stop:0", "eventName": "stop", "source": "project",
                           "sourcePath": root + "/.codex/hooks.json",
@@ -49,7 +56,7 @@ def _run(tmp_path, *args):
     log = tmp_path / "log.json"
     root = tmp_path / "wt"
     (root / ".codex").mkdir(parents=True, exist_ok=True)
-    (root / ".codex" / "hooks.json").write_text("{}")
+    shutil.copy(REPO / ".codex" / "hooks.json", root / ".codex" / "hooks.json")
     env = {**os.environ, "CODEX_HOOK_TRUST_SERVER": json.dumps([sys.executable, str(stub), str(root.resolve()), str(log)]),
            "CODEX_HOOK_TRUST_TIMEOUT": "10"}
     r = subprocess.run([sys.executable, str(TRUST), "--root", str(root), *args], env=env, capture_output=True,
@@ -81,21 +88,52 @@ def test_a_checkout_without_the_hook_file_is_refused(tmp_path):
     assert r.returncode == 2 and "does not exist" in r.stderr
 
 
-def test_a_codex_lane_launch_records_the_approval_and_never_refuses_the_start(monkeypatch, capsys):
+HANG = r'''
+import os, subprocess, sys, time
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+open(sys.argv[1], "w").write(f"{os.getpid()} {child.pid}")
+time.sleep(600)
+'''
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    with open(f"/proc/{pid}/stat") as fh:               # a zombie awaiting its reaper has ended
+        return fh.read().split()[2] != "Z"
+
+
+def test_a_hung_approval_is_ended_whole_and_never_refuses_the_start(tmp_path, monkeypatch, capsys):
+    # lanes.py approves a Codex lane's hook on its own clock before the start; an app-server that never answers,
+    # with a child of its own, is ended with the helper when the bound passes (Astra, round 1, 2026-12-13).
     sys.path.insert(0, str(REPO / "scripts"))
     import lanes
+    wt = tmp_path / "wt"
+    (wt / ".codex").mkdir(parents=True)
+    shutil.copy(REPO / ".codex" / "hooks.json", wt / ".codex" / "hooks.json")
+    pids = tmp_path / "pids"
+    (tmp_path / "hang.py").write_text(HANG)
+    monkeypatch.setenv("CODEX_HOOK_TRUST_SERVER", json.dumps([sys.executable, str(tmp_path / "hang.py"), str(pids)]))
+    monkeypatch.setenv("CODEX_HOOK_TRUST_TOTAL", "600")
+    monkeypatch.setattr(lanes, "CODEX_HOOK_APPROVAL_SECS", 3.0)
+    monkeypatch.setattr(lanes, "working_map", lambda root: {"lanes": {"lane-14": {"engine": "codex"}}})
+    monkeypatch.setattr(lanes, "_worktree", lambda m, lane: wt)
+    began = time.monotonic()
+    lanes._approve_codex_hook("lane-14")
+    assert time.monotonic() - began < 15
+    assert "is not approved (the approval did not finish within 3 s)" in capsys.readouterr().err
+    server, child = (int(x) for x in pids.read_text().split())
+    deadline = time.monotonic() + 5
+    while (_alive(server) or _alive(child)) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not _alive(server) and not _alive(child), "the approval left a process running"
 
-    def refused(*a, **kw):
-        raise lanes.LifeError("the Codex hook approval did not finish within this command's deadline", 2)
 
-    life: dict = {}
-    monkeypatch.setattr(lanes, "_run_bounded", refused)
-    lanes._trust_codex_stop_hook(pathlib.Path("/tmp/wt"), life)
-    assert life["codex_stop_hook"]["ok"] is False and "deadline" in life["codex_stop_hook"]["outcome"]
-    assert "Codex Stop hook is not approved" in capsys.readouterr().err
-    assert lanes._valid_life(life) == (life, False)     # the record keeps it: no rebuild
-
-    monkeypatch.setattr(lanes, "_run_bounded", lambda *a, **kw: subprocess.CompletedProcess(
-        a[0], 0, "codex-hook-trust: approved: proj:stop:0\n", ""))
-    lanes._trust_codex_stop_hook(pathlib.Path("/tmp/wt"), life)
-    assert life["codex_stop_hook"]["ok"] is True and life["codex_stop_hook"]["outcome"].endswith("proj:stop:0")
+def test_a_lane_that_is_not_codex_is_never_approved(monkeypatch):
+    sys.path.insert(0, str(REPO / "scripts"))
+    import lanes
+    monkeypatch.setattr(lanes, "working_map", lambda root: {"lanes": {"lane-1": {"engine": "agy"}}})
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: (_ for _ in ()).throw(AssertionError("ran")))
+    lanes._approve_codex_hook("lane-1")

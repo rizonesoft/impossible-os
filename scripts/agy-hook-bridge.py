@@ -1249,19 +1249,17 @@ def _writer_hold_reason(cwd: str) -> str | None:
 
     The run's guards hold only the session armed as the run; a worker lane and a standalone Codex writer were allowed
     to stop with work left, and only the heartbeat's idle nudge brought them back (Astra, plan pass, 2026-12-13). A
-    lane writer (IMPOSSIBLE_OS_LANE, never main) is held while it holds a section it can still work on (not one
-    handed off and waiting for integration), unless its lane is being stopped. A standalone writer (IMPOSSIBLE_OS_CODEX_WRITER, set by its launcher) is held while its checkout has
-    uncommitted work, commits main does not hold, or a stash of its own. An operator's own session carries neither and is never
-    held. A read that fails holds nothing: the guard must never trap a writer on a fault of its own."""
-    if os.environ.get("IMPOSSIBLE_OS_REVIEWER") == "1":
-        return None                                  # a read-only Astra pass a writer started is never held
+    lane writer (IMPOSSIBLE_OS_LANE, never main) is held while it holds a section it can still work on (claimed or
+    assigned), never while a stop of its lane is pending or recorded. A standalone writer (IMPOSSIBLE_OS_CODEX_WRITER,
+    set by its launcher) is held while its checkout has uncommitted work or commits origin lacks. An operator's
+    session carries neither and is never held, and a read that fails or finds damaged state holds nothing: the guard
+    must never trap a writer on a fault it cannot clear."""
     lane = os.environ.get("IMPOSSIBLE_OS_LANE", "")
     if lane and lane != "main":
         try:
             sys.path.insert(0, str(SCRIPT_REPO / "scripts"))
             import lanes  # noqa: PLC0415  (the lane library beside this script)
-            life, _ = lanes.read_life(lane)
-            if life.get("stopping"):
+            if lanes.stop_pending(lane):
                 return None
             held = lanes.actionable_claims(lane)
         except Exception:  # noqa: BLE001  fail-direction: an unreadable lane state holds nothing
@@ -1280,14 +1278,9 @@ def _writer_hold_reason(cwd: str) -> str | None:
     ahead = _git_lines(cwd, "rev-list", "HEAD", "--not", "--remotes=origin")
     if ahead:
         left.append(f"{len(ahead)} commit(s) not on origin")
-    # refs/stash is shared by every worktree: count only this writer's own (its name, with or without the dash).
-    tag = writer.replace("-", "").lower()
-    stashes = [st for st in (_git_lines(cwd, "stash", "list") or []) if tag in st.replace("-", "").lower()]
-    if stashes:
-        left.append(f"{len(stashes)} stash(es)")
     if left:
-        return (f"[writer-stop] {writer} has work left: {', '.join(left)}. Finish and push it (restore any stash), "
-                "then take the next row. Stop only at plan exhaustion or the halt class.")
+        return (f"[writer-stop] {writer} has work left: {', '.join(left)}. Finish and push it, then take the next "
+                "row. Stop only at plan exhaustion or the halt class.")
     return None
 
 
@@ -1306,6 +1299,10 @@ def _stop_reason(claude_payload: dict[str, Any], root: Path, cancelled: bool, ru
     # carries OVERNIGHT_SEQUENCER_RUN=1, and an operator's Codex session in the same checkout is never held by the
     # run's state (Astra, plan pass, 2026-12-13: overnight_guard reads checkout-wide state without asking whose session
     # it is). Antigravity's hook keeps its fail-closed contract unchanged.
+    # A read-only Astra pass a writer started (codex-dispatch.sh marks it) is never held, by any guard: it inherits
+    # the writer's run markers, and holding it would starve the writer of the verdict it waits for.
+    if run_only and os.environ.get("IMPOSSIBLE_OS_REVIEWER") == "1":
+        return None
     if run_only and os.environ.get("OVERNIGHT_SEQUENCER_RUN") != "1":
         return _writer_hold_reason(str(claude_payload.get("cwd") or root))
     for hook, args, timeout in (
