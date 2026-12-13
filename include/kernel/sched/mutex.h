@@ -20,6 +20,7 @@
 #include "kernel/atomic.h"   /* atomic_t, atomic_read, atomic_set, atomic_cmpxchg */
 #include "kernel/sched/spinlock.h"
 
+struct task;
 struct thread;
 struct sched_wait_sub;
 
@@ -97,12 +98,11 @@ int mutex_lock_timeout(mutex_t *m, uint32_t timeout_ms);
 void mutex_sub_attach(mutex_t *m, struct sched_wait_sub *sub);
 void mutex_sub_detach(mutex_t *m, struct sched_wait_sub *sub);
 
-/* Atomic deadline-checked trylock under m->guard for NtWaitForMultipleObjects. */
+/* Atomic deadline-checked trylock under m->guard for NtWaitForMultipleObjects,
+ * plus locked check/acquire helpers for lock-ordered atomic WaitAll commits. */
 int mutex_trylock_before(mutex_t *m, uint64_t deadline_ns);
-int mutex_trylock_before_ex(mutex_t *m, uint64_t deadline_ns,
-                            uint64_t *out_ready_since);
-int mutex_is_ready_before(mutex_t *m, uint64_t deadline_ns);
-void mutex_unlock_restore(mutex_t *m, uint64_t orig_ready_since_ns);
+int mutex_is_ready_before_locked(const mutex_t *m, uint64_t deadline_ns);
+void mutex_acquire_locked(mutex_t *m, struct task *task, struct thread *thr);
 
 /* Release a mutex owned by (or handed off to) a retiring thread, sharing the
  * full FIFO/deadline/PI unlock path so waiters are never stranded. */

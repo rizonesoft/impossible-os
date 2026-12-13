@@ -1423,15 +1423,27 @@ static void test_se_token_membership(void)
                 break;
         }
         if (pid < (uint32_t)task_count()) {
+            HANDLE proc_h = INVALID_HANDLE_VALUE;
             HANDLE opened = 77;
+            CLIENT_ID cid;
             NTSTATUS st;
 
-            ssdt_set_previous_mode(SSDT_USER_MODE);
-            st = ssdt_dispatch(SSDT_NtOpenProcessToken, pid, TOKEN_ADJUST_PRIVILEGES,
-                               (uint64_t)(uintptr_t)&opened, 0, 0, 0);
-            ssdt_set_previous_mode(mode);
-            TEST_ASSERT_EQ(st, STATUS_ACCESS_DENIED, "a system process's token is not opened");
-            TEST_ASSERT_EQ((uint64_t)opened, 77ull, "and no handle is given");
+            cid.UniqueProcess = pid;
+            cid.UniqueThread  = 0;
+            st = ssdt_dispatch(SSDT_NtOpenProcess, (uint64_t)(uintptr_t)&proc_h,
+                               0x0400u /* PROCESS_QUERY_INFORMATION */, 0,
+                               (uint64_t)(uintptr_t)&cid, 0, 0);
+            TEST_ASSERT_EQ(st, STATUS_SUCCESS, "opened genuine process handle for token denial test");
+            if (NT_SUCCESS(st)) {
+                ssdt_set_previous_mode(SSDT_USER_MODE);
+                st = ssdt_dispatch(SSDT_NtOpenProcessToken, (uint64_t)(uint32_t)proc_h,
+                                   TOKEN_ADJUST_PRIVILEGES,
+                                   (uint64_t)(uintptr_t)&opened, 0, 0, 0);
+                ssdt_set_previous_mode(mode);
+                TEST_ASSERT_EQ(st, STATUS_ACCESS_DENIED, "a system process's token is not opened");
+                TEST_ASSERT_EQ((uint64_t)opened, 77ull, "and no handle is given");
+                (void)ssdt_dispatch(SSDT_NtClose, (uint64_t)(uint32_t)proc_h, 0, 0, 0, 0, 0);
+            }
         }
     }
     cur->token = adm;

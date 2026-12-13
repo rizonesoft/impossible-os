@@ -49,22 +49,10 @@ static struct task *resolve_process_handle(HANDLE h)
     return nt_resolve_process_handle(h);
 }
 
-/* Resolve a thread handle.  CURRENT_THREAD returns the current thread;
- * otherwise the handle encodes TID within the current process. */
+/* Resolve a thread handle via the shared tagged thread-handle decoder. */
 static struct thread *resolve_thread_handle(HANDLE h, struct task **out_task)
 {
-    struct task *cur = task_current();
-    uint32_t tid;
-
-    if (h == CURRENT_THREAD || h == 0) {
-        if (out_task) *out_task = cur;
-        return thread_current();
-    }
-    tid = (uint32_t)(uint64_t)(int32_t)h;
-    if (tid >= cur->num_threads)
-        return (struct thread *)0;
-    if (out_task) *out_task = cur;
-    return &cur->threads[tid];
+    return nt_resolve_thread_handle(h, out_task);
 }
 
 /* Resolve a token handle from the current task's handle table.  Verifies

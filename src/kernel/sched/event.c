@@ -424,95 +424,37 @@ void event_reset(event_t *ev)
     spin_unlock_irqrestore(&ev->lock, flags);
 }
 
-int event_try_consume_before_ex(event_t *ev, uint64_t deadline_ns,
-                                uint64_t *out_ready_since)
+int event_is_ready_before_locked(const event_t *ev, uint64_t deadline_ns)
+{
+    if (!ev || !atomic_read(&ev->state))
+        return 0;
+    if (deadline_ns == 0ULL)
+        return 1;
+    return (ev->ready_since_ns != 0ULL && ev->ready_since_ns < deadline_ns) ? 1 : 0;
+}
+
+void event_consume_locked(event_t *ev)
+{
+    if (!ev)
+        return;
+    if (ev->type == EVENT_AUTO_RESET) {
+        atomic_set(&ev->state, 0);
+        ev->ready_since_ns = 0ULL;
+    }
+}
+
+int event_try_consume_before(event_t *ev, uint64_t deadline_ns)
 {
     uint64_t flags;
     int ok = 0;
 
     spin_lock_irqsave(&ev->lock, &flags);
-    if (atomic_read(&ev->state)) {
-        if (deadline_ns == 0ULL ||
-            (ev->ready_since_ns != 0ULL && ev->ready_since_ns < deadline_ns)) {
-            if (out_ready_since)
-                *out_ready_since = ev->ready_since_ns;
-            if (ev->type == EVENT_AUTO_RESET) {
-                atomic_set(&ev->state, 0);
-                ev->ready_since_ns = 0ULL;
-            }
-            ok = 1;
-        }
+    if (event_is_ready_before_locked(ev, deadline_ns)) {
+        event_consume_locked(ev);
+        ok = 1;
     }
     spin_unlock_irqrestore(&ev->lock, flags);
     return ok;
-}
-
-int event_try_consume_before(event_t *ev, uint64_t deadline_ns)
-{
-    return event_try_consume_before_ex(ev, deadline_ns, (uint64_t *)0);
-}
-
-int event_is_ready_before(const event_t *ev, uint64_t deadline_ns)
-{
-    event_t *mev = (event_t *)ev;
-    uint64_t flags;
-    int ready = 0;
-
-    if (!mev)
-        return 0;
-    spin_lock_irqsave(&mev->lock, &flags);
-    if (atomic_read(&mev->state)) {
-        if (deadline_ns == 0ULL ||
-            (mev->ready_since_ns != 0ULL && mev->ready_since_ns < deadline_ns))
-            ready = 1;
-    }
-    spin_unlock_irqrestore(&mev->lock, flags);
-    return ready;
-}
-
-void event_restore_signal(event_t *ev, uint64_t orig_ready_since_ns)
-{
-    uint64_t flags;
-    struct sched_wait_sub *sub;
-    uint64_t ts = orig_ready_since_ns ? orig_ready_since_ns : 1ULL;
-
-    if (!ev)
-        return;
-
-    spin_lock_irqsave(&ev->lock, &flags);
-    if (ev->type == EVENT_AUTO_RESET) {
-        if (!atomic_read(&ev->state)) {
-            atomic_set(&ev->state, 1);
-            ev->ready_since_ns = ts;
-        } else if (ev->ready_since_ns == 0ULL || ts < ev->ready_since_ns) {
-            ev->ready_since_ns = ts;
-        }
-        /* Wake any blocked waiter or eligible multi-wait subscriber. */
-        if (ev->num_waiters > 0u) {
-            struct task *wt = task_get_by_pid(ev->waiter_tasks[0]);
-            uint32_t wtid = ev->waiter_threads[0];
-            if (wt && wt->state != TASK_DEAD && wtid < wt->num_threads)
-                task_wake_thread(wt, wtid);
-        } else if (ev->overflow_head) {
-            struct thread *wthr = ev->overflow_head;
-            struct task *wt = task_get_by_pid(wthr->parent_task);
-            if (wt && wt->state != TASK_DEAD && wthr->id < wt->num_threads)
-                task_wake_thread(wt, wthr->id);
-        }
-        for (sub = ev->multi_waiters; sub; sub = sub->next) {
-            struct thread *sthr = sub->thr;
-            if (!sthr)
-                continue;
-            if (sthr->wait_deadline_ns == 0ULL || ts < sthr->wait_deadline_ns) {
-                struct task *st = task_get_by_pid(sthr->parent_task);
-                __atomic_store_n(&sthr->wait_notified, 1u, __ATOMIC_RELEASE);
-                if (st && st->state != TASK_DEAD && sthr->id < st->num_threads &&
-                    __atomic_load_n(&sthr->state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED)
-                    task_wake_thread(st, sthr->id);
-            }
-        }
-    }
-    spin_unlock_irqrestore(&ev->lock, flags);
 }
 
 /* ---------------------------------------------------------------------------

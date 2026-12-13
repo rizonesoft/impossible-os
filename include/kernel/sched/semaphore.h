@@ -22,19 +22,6 @@ struct sched_wait_sub;
 /* Maximum number of threads in the inline array before intrusive overflow */
 #define SEM_MAX_WAITERS  16
 
-#define SEM_PERMIT_TS_RING 32u
-
-typedef struct sem_ts_batch {
-    uint64_t ts;
-    uint32_t count;
-} sem_ts_batch_t;
-
-typedef struct sem_ts_node {
-    uint64_t ts;
-    uint32_t count;
-    struct sem_ts_node *next;
-} sem_ts_node_t;
-
 /* Semaphore structure */
 typedef struct semaphore {
     volatile int32_t  count;                          /* current count */
@@ -45,11 +32,6 @@ typedef struct semaphore {
     struct thread    *overflow_head;                  /* intrusive overflow FIFO head */
     struct thread    *overflow_tail;                  /* intrusive overflow FIFO tail */
     struct sched_wait_sub *multi_waiters;             /* NtWaitForMultipleObjects subscribers */
-    sem_ts_batch_t    permit_batches[SEM_PERMIT_TS_RING]; /* FIFO timestamped permit batches */
-    uint32_t          permit_batch_head;
-    uint32_t          permit_batch_count;
-    sem_ts_node_t    *permit_overflow_head;           /* FIFO overflow batches beyond ring */
-    sem_ts_node_t    *permit_overflow_tail;
     const char       *name;                           /* debug name */
 } semaphore_t;
 
@@ -58,11 +40,6 @@ typedef struct semaphore {
                          .overflow_head = (struct thread *)0, \
                          .overflow_tail = (struct thread *)0, \
                          .multi_waiters = (struct sched_wait_sub *)0, \
-                         .permit_batches = { { ((c) > 0 ? 1ULL : 0ULL), ((c) > 0 ? (uint32_t)(c) : 0u) } }, \
-                         .permit_batch_head = 0u, \
-                         .permit_batch_count = ((c) > 0 ? 1u : 0u), \
-                         .permit_overflow_head = (sem_ts_node_t *)0, \
-                         .permit_overflow_tail = (sem_ts_node_t *)0, \
                          .name = (n) }
 
 /* --- API --- */
@@ -92,12 +69,15 @@ int sem_wait_timeout(semaphore_t *s, uint32_t timeout_ms);
 void sem_sub_attach(semaphore_t *s, struct sched_wait_sub *sub);
 void sem_sub_detach(semaphore_t *s, struct sched_wait_sub *sub);
 
-/* Atomic deadline-checked trywait under s->lock for NtWaitForMultipleObjects. */
+/* Atomic deadline-checked trywait under s->lock for NtWaitForMultipleObjects.
+ * Uses per-subscriber sem_eligible accounting (zero global pool, exact FIFO). */
 int sem_trywait_before(semaphore_t *s, uint64_t deadline_ns);
-int sem_trywait_before_ex(semaphore_t *s, uint64_t deadline_ns,
-                          uint64_t *out_permit_ts);
-int sem_is_ready_before(semaphore_t *s, uint64_t deadline_ns);
-void sem_restore_permit(semaphore_t *s, uint64_t orig_permit_ts);
+int sem_trywait_before_sub(semaphore_t *s, struct sched_wait_sub *sub,
+                           uint64_t deadline_ns);
+int sem_is_ready_before_locked(const semaphore_t *s,
+                               const struct sched_wait_sub *sub,
+                               uint64_t deadline_ns);
+void sem_consume_locked(semaphore_t *s);
 
 /* Detach a retiring thread from this semaphore's array or overflow queue
  * under s->lock so slot reuse can never corrupt an active overflow chain. */

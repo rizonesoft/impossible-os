@@ -3912,77 +3912,96 @@ static void test_sched_multi_wait_subscriber_and_deadline(void)
     (void)ssdt_dispatch(SSDT_NtClose, (uint64_t)(uint32_t)h1, 0, 0, 0, 0, 0);
 }
 
-/* Regression: semaphore FIFO permit timestamps beyond 16 permits + partial
- * drain/refill + WaitAll metadata-preserving rollback for event/sem/mutex. */
+/* Regression: per-subscriber semaphore deadline accounting (>32 permits,
+ * mixed deadlines, partial drain + refill) and atomic WaitAll (no provisional
+ * consumption or semaphore max overflow when a later object is not ready). */
 static void test_sched_sem_fifo_overflow_and_waitall_restore(void)
 {
     semaphore_t s;
-    event_t ev;
-    mutex_t m;
-    uint64_t deadline, orig_ts = 0ULL;
+    struct thread t_early, t_late;
+    struct sched_wait_sub sub_early, sub_late;
+    uint64_t d1, d2;
     uint32_t i;
+    HANDLE h_ev = INVALID_HANDLE_VALUE, h_sem = INVALID_HANDLE_VALUE;
+    HANDLE hs[2];
+    int64_t zero_to = 0;
+    NTSTATUS st;
 
-    sem_init(&s, "fifo_ovf", 0);
-    /* Push 17 pre-deadline permits (distinct batches by touching timer/signal) */
-    for (i = 0; i < 17u; i++)
+    sem_init(&s, "per_sub_sem", 0);
+    memset(&t_early, 0, sizeof(t_early));
+    memset(&t_late, 0, sizeof(t_late));
+    memset(&sub_early, 0, sizeof(sub_early));
+    memset(&sub_late, 0, sizeof(sub_late));
+    t_early.parent_task = task_current()->pid;
+    t_late.parent_task  = task_current()->pid;
+    sub_early.thr = &t_early;
+    sub_late.thr  = &t_late;
+
+    d1 = uptime_ns() + 2000000ULL;
+    d2 = d1 + 2000000ULL;
+    t_early.wait_deadline_ns = d1;
+    t_late.wait_deadline_ns  = d2;
+    sem_sub_attach(&s, &sub_early);
+    sem_sub_attach(&s, &sub_late);
+
+    /* Post 40 permits before d1 (beyond old 16/32 limits) */
+    for (i = 0; i < 40u; i++)
         sem_signal(&s);
-    deadline = uptime_ns() + 1000000ULL;
-    while (uptime_ns() < deadline)
+    while (uptime_ns() < d1)
         __asm__ volatile("pause");
-    /* Push 1 post-deadline permit */
+    /* Post 1 permit in (d1, d2) */
+    sem_signal(&s);
+    while (uptime_ns() < d2)
+        __asm__ volatile("pause");
+    /* Post 1 permit after d2 */
     sem_signal(&s);
 
-    /* Drain 16 permits, then refill 1 post-deadline permit (partial drain + refill) */
-    for (i = 0; i < 16u; i++)
-        TEST_ASSERT_EQ(sem_trywait(&s), 1, "drained one of first 16 permits");
+    /* Drain 39 permits, then refill 1 post-d2 permit (partial drain + refill) */
+    for (i = 0; i < 39u; i++)
+        TEST_ASSERT_EQ(sem_trywait(&s), 1, "drained one of first 39 permits");
     sem_signal(&s);
 
-    /* 17th permit (pre-deadline) MUST still be next in FIFO and pass deadline! */
-    TEST_ASSERT_EQ(sem_trywait_before_ex(&s, deadline, &orig_ts), 1,
-                   "17th pre-deadline permit survived overflow + partial drain + refill");
-    TEST_ASSERT(orig_ts > 0ULL && orig_ts < deadline,
-                "17th permit preserved pre-deadline arrival timestamp");
+    /* 40th pre-d1 permit is still eligible for sub_early */
+    TEST_ASSERT_EQ(sem_trywait_before_sub(&s, &sub_early, d1), 1,
+                   "40th pre-d1 permit accepted for sub_early");
+    /* Next permit arrived in (d1, d2): rejected by sub_early, accepted by sub_late */
+    TEST_ASSERT_EQ(sem_trywait_before_sub(&s, &sub_early, d1), 0,
+                   "post-d1 permit rejected for sub_early");
+    TEST_ASSERT_EQ(sem_trywait_before_sub(&s, &sub_late, d2), 1,
+                   "pre-d2 permit accepted for sub_late");
+    /* Remaining 2 permits arrived after d2: rejected by both */
+    TEST_ASSERT_EQ(sem_trywait_before_sub(&s, &sub_late, d2), 0,
+                   "post-d2 permit rejected for sub_late");
 
-    /* Restore that permit with its original pre-deadline timestamp (WaitAll rollback) */
-    sem_restore_permit(&s, orig_ts);
-    TEST_ASSERT_EQ(sem_trywait_before(&s, deadline), 1,
-                   "sem_restore_permit preserved original pre-deadline timestamp");
+    sem_sub_detach(&s, &sub_early);
+    sem_sub_detach(&s, &sub_late);
 
-    /* Remaining 2 permits were posted AFTER deadline -> must fail deadline check */
-    TEST_ASSERT_EQ(sem_trywait_before(&s, deadline), 0,
-                   "post-deadline permit rejected by sem_trywait_before");
-    TEST_ASSERT_EQ(sem_trywait(&s), 1, "post-deadline permit #1 drained");
-    TEST_ASSERT_EQ(sem_trywait(&s), 1, "post-deadline permit #2 drained");
-
-    /* Event rollback preserves original pre-deadline ready_since_ns */
-    event_init(&ev, "rollback_ev", EVENT_AUTO_RESET, 0);
-    event_set(&ev);
-    deadline = uptime_ns() + 1000000ULL;
-    while (uptime_ns() < deadline)
-        __asm__ volatile("pause");
-    orig_ts = 0ULL;
-    TEST_ASSERT_EQ(event_try_consume_before_ex(&ev, deadline, &orig_ts), 1,
-                   "consumed pre-deadline auto-reset event");
-    event_restore_signal(&ev, orig_ts);
-    TEST_ASSERT_EQ(event_try_consume_before(&ev, deadline), 1,
-                   "event_restore_signal preserved pre-deadline ready_since_ns");
-
-    /* Mutex rollback preserves original pre-deadline ready_since_ns */
-    mutex_init(&m, "rollback_mtx");
-    deadline = uptime_ns() + 1000000ULL;
-    while (uptime_ns() < deadline)
-        __asm__ volatile("pause");
-    orig_ts = 0ULL;
-    TEST_ASSERT_EQ(mutex_trylock_before_ex(&m, deadline, &orig_ts), 1,
-                   "acquired pre-deadline unlocked mutex");
-    mutex_unlock_restore(&m, orig_ts);
-    TEST_ASSERT_EQ(mutex_trylock_before(&m, deadline), 1,
-                   "mutex_unlock_restore preserved pre-deadline ready_since_ns");
-    mutex_unlock(&m);
+    /* Real NtWaitForMultipleObjects(WaitAll) with ready auto-reset event +
+     * unready semaphore: must return STATUS_TIMEOUT and leave the auto-reset
+     * event STILL signalled (zero provisional consumption). */
+    st = ssdt_dispatch(SSDT_NtCreateEvent, (uint64_t)(uintptr_t)&h_ev,
+                       0, 0, 1 /* auto-reset */, 1 /* initial=signalled */, 0);
+    TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_SUCCESS, "created auto-reset event");
+    st = ssdt_dispatch(SSDT_NtCreateSemaphore, (uint64_t)(uintptr_t)&h_sem,
+                       0, 0, 0 /* initial=0 */, 1 /* max=1 */, 0);
+    TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_SUCCESS, "created max-1 semaphore");
+    hs[0] = h_ev;
+    hs[1] = h_sem;
+    st = ssdt_dispatch(SSDT_NtWaitForMultipleObjects, 2, (uint64_t)(uintptr_t)hs,
+                       0 /* WaitAll */, 0, (uint64_t)(uintptr_t)&zero_to, 0);
+    TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_TIMEOUT,
+                   "WaitAll timed out when second object unready");
+    /* Event must still be signalled (never provisionally consumed) */
+    st = ssdt_dispatch(SSDT_NtWaitForSingleObject, (uint64_t)(uint32_t)h_ev,
+                       0, (uint64_t)(uintptr_t)&zero_to, 0, 0, 0);
+    TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_SUCCESS,
+                   "atomic WaitAll left ready auto-reset event unconsumed");
+    (void)ssdt_dispatch(SSDT_NtClose, (uint64_t)(uint32_t)h_ev, 0, 0, 0, 0, 0);
+    (void)ssdt_dispatch(SSDT_NtClose, (uint64_t)(uint32_t)h_sem, 0, 0, 0, 0, 0);
 }
 
-/* Regression: >255 same-priority PI donations (32-bit counter) and chained
- * PI propagation through a live multi-object mutex subscription. */
+/* Regression: >255 same-priority PI donations (32-bit counter) and live
+ * 9-mutex WaitAll sibling PI propagation (locked owner on 9th sibling). */
 static void test_sched_pi_32bit_counter_and_waitall_chain(void)
 {
     struct task *cur = task_current();
@@ -4009,30 +4028,94 @@ static void test_sched_pi_32bit_counter_and_waitall_chain(void)
     TEST_ASSERT_EQ(thr->sched_prio, 25u,
                    "base priority restored after all 260 donations removed");
 
+    /* Live 9-mutex WaitAll sibling propagation: subscriber attaches to 9
+     * mutexes (0..7 unlocked, 8 locked by cur at prio 25). Raising subscriber
+     * priority to 6 must propagate past all 8 unlocked siblings to mutex 8's
+     * owner (cur), boosting cur from 25 to 6. */
+    {
+        mutex_t ms[9];
+        struct thread fake_sub_thr;
+        struct sched_wait_sub subs[9];
+
+        memset(&fake_sub_thr, 0, sizeof(fake_sub_thr));
+        fake_sub_thr.state = THREAD_BLOCKED;
+        fake_sub_thr.sched_prio = 20u;
+        fake_sub_thr.sched_base_prio = 20u;
+        fake_sub_thr.wait_subs = subs;
+        fake_sub_thr.wait_sub_count = 9u;
+        fake_sub_thr.wait_subs_lock.flag = 0;
+
+        for (i = 0; i < 9u; i++) {
+            mutex_init(&ms[i], "pi9");
+            memset(&subs[i], 0, sizeof(subs[i]));
+            subs[i].thr = &fake_sub_thr;
+        }
+        mutex_lock(&ms[8]);
+        for (i = 0; i < 9u; i++)
+            mutex_sub_attach(&ms[i], &subs[i]);
+
+        /* Subscriber's effective priority rises to 6 -> propagate to 9th sibling */
+        fake_sub_thr.sched_prio = 6u;
+        mutex_propagate_thread_pi(&fake_sub_thr, 8u);
+        TEST_ASSERT_EQ(thr->sched_prio, 6u,
+                       "9th WaitAll sibling owner inherited priority 6 past 8 unlocked siblings");
+
+        for (i = 0; i < 9u; i++)
+            mutex_sub_detach(&ms[i], &subs[i]);
+        fake_sub_thr.wait_subs = (struct sched_wait_sub *)0;
+        fake_sub_thr.wait_sub_count = 0u;
+        mutex_unlock(&ms[8]);
+        TEST_ASSERT_EQ(thr->sched_prio, 25u,
+                       "9th sibling owner priority restored after detach and unlock");
+    }
+
     sched_set_thread_priority(cur->pid, thr->id, saved_base);
 }
 
-/* Regression: canonical PROCESS_OBJECT identity and type-checked process handle
- * resolution (closed/non-process OB handles never alias unrelated live PIDs). */
+/* Regression: canonical PROCESS_OBJECT recovery after missing canonical pointer,
+ * strict type-checked process handle resolution (rejecting non-process, closed,
+ * and raw thread handles colliding with live PIDs), and tagged thread handles. */
 static void test_sched_process_handle_resolution_and_canonical_obj(void)
 {
     struct task *cur = task_current();
     PROCESS_OBJECT *po1, *po2;
+    void *saved_canon;
     HANDLE h_ev = INVALID_HANDLE_VALUE;
     NTSTATUS st;
 
+    /* Simulate transient ob_process_create alloc failure (ob_process_obj == NULL):
+     * two lookups must install and return the exact same canonical object. */
+    saved_canon = cur->ob_process_obj;
+    cur->ob_process_obj = (void *)0;
     po1 = ob_process_get_or_create(cur);
     po2 = ob_process_get_or_create(cur);
-    TEST_ASSERT(po1 != (PROCESS_OBJECT *)0, "ob_process_get_or_create returned object");
-    TEST_ASSERT(po1 == po2, "two lookups of same live PID return identical canonical PROCESS_OBJECT");
+    TEST_ASSERT(po1 != (PROCESS_OBJECT *)0, "canonical recovery allocated object");
+    TEST_ASSERT(po1 == po2, "two lookups after transient OOM return identical canonical PROCESS_OBJECT");
+    /* Restore original canonical object cleanly */
+    if (cur->ob_process_obj == po1) {
+        cur->ob_process_obj = saved_canon;
+        ObDereferenceObject(po1); /* drop task-owned ref from test recovery */
+    } else {
+        cur->ob_process_obj = saved_canon;
+    }
     if (po1)
         ObDereferenceObject(po1);
     if (po2)
         ObDereferenceObject(po2);
 
-    /* Create a non-process handle (event); its OB-aligned value must NEVER
-     * resolve as a process in nt_resolve_process_handle, even if numeric value
-     * equals a live PID (e.g. handle 4 vs PID 4), nor after closing. */
+    /* Strict resolver rejects raw integer / thread handle (1 == live PID 1) */
+    TEST_ASSERT(nt_resolve_process_handle((HANDLE)1) == (struct task *)0,
+                "raw thread handle 1 never aliases live PID 1");
+
+    /* Tagged NtOpenThread handle for thread 0 resolves to thread 0 */
+    {
+        struct task *rt = (struct task *)0;
+        struct thread *rthr = nt_resolve_thread_handle((HANDLE)0x40000000, &rt);
+        TEST_ASSERT(rthr == &cur->threads[0] && rt == cur,
+                    "tagged NtOpenThread handle resolves thread 0 cleanly");
+    }
+
+    /* Non-process OB handle and closed OB handle both rejected */
     st = ssdt_dispatch(SSDT_NtCreateEvent, (uint64_t)(uintptr_t)&h_ev,
                        0, 0, 1, 0, 0);
     TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_SUCCESS, "created non-process event handle");
@@ -4050,7 +4133,15 @@ static void test_sched_named_mutant_handle_exhaustion_rollback(void)
     HANDLE_TABLE *ht = &task_current()->handle_table;
     uint32_t saved_limit = ht->handle_limit;
     void *found = (void *)0;
+    HANDLE dummy = INVALID_HANDLE_VALUE;
     HANDLE h;
+    NTSTATUS st;
+
+    /* Ensure table is non-empty so handle_limit = ht->count (> 0) enforces quota */
+    st = ssdt_dispatch(SSDT_NtCreateEvent, (uint64_t)(uintptr_t)&dummy,
+                       0, 0, 1, 0, 0);
+    TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_SUCCESS, "seeded non-empty handle table");
+    TEST_ASSERT(ht->count > 0u, "handle table count is non-zero before capping");
 
     /* Force handle-table exhaustion */
     ht->handle_limit = ht->count;
@@ -4076,6 +4167,8 @@ static void test_sched_named_mutant_handle_exhaustion_rollback(void)
         mutex_unlock(&((MUTEX_OBJECT *)entry->object)->mutex);
         ObpFreeHandle(ht, h);
     }
+    if (dummy != INVALID_HANDLE_VALUE)
+        (void)ssdt_dispatch(SSDT_NtClose, (uint64_t)(uint32_t)dummy, 0, 0, 0, 0, 0);
 }
 
 void test_register_sched(void)

@@ -765,6 +765,7 @@ struct task {
     void    *ob_process_obj;        /* canonical PROCESS_OBJECT* for this task (ob_process.c) */
     uint8_t  nt_auto_reap;          /* 1 for NtCreateProcess children: defer off-CPU reap to sys_wq */
     uint8_t  cleaned_up;            /* atomic exactly-once guard for task_cleanup() */
+    uint8_t  published;             /* 1 once slot construction finished and PID is visible */
     work_item_t reap_work;          /* caller-owned work item for off-CPU NT process reaping */
     /* What joining `job` folded from this task's usage into the job's quota
      * block (kernel/quota/quota.h). Published with the membership and consumed

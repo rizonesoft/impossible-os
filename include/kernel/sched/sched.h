@@ -209,6 +209,7 @@ struct sched_wait_sub {
     struct thread         *thr;
     void                  *obj;
     uint8_t                kind;
+    uint32_t               sem_eligible; /* per-subscriber pre-deadline permit count */
     uint64_t               wait_seq;
 };
 

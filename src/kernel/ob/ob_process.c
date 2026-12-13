@@ -66,6 +66,7 @@ void ob_process_attach(struct task *t, PROCESS_OBJECT *po)
     void *ko_dir = NULL;
     char name_buf[32];
     uint64_t rflags;
+    int installed = 0;
 
     if (!t || !po)
         return;
@@ -73,13 +74,19 @@ void ob_process_attach(struct task *t, PROCESS_OBJECT *po)
     po->task = t;
     po->pid  = t->pid;
 
-    /* Keep canonical task-owned reference so NtCreateProcess and NtOpenProcess
-     * ALWAYS resolve to the exact same PROCESS_OBJECT even if namespace
-     * insertion fails. Dropped in ob_process_mark_dead(). */
+    /* Synchronized install-or-reuse: if a concurrent lookup already installed
+     * a canonical PROCESS_OBJECT on t, keep the winner instead of overwriting
+     * it or leaking a second task-owned reference. */
     spin_lock_irqsave(&g_ob_process_lock, &rflags);
-    ObReferenceObject(po);
-    t->ob_process_obj = po;
+    if (!t->ob_process_obj) {
+        ObReferenceObject(po);
+        t->ob_process_obj = po;
+        installed = 1;
+    }
     spin_unlock_irqrestore(&g_ob_process_lock, rflags);
+
+    if (!installed)
+        return;
 
     /* Mark permanent while process is alive */
     hdr = OB_HEADER_FROM_BODY(po);

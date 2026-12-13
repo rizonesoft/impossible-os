@@ -139,14 +139,11 @@ void event_detach_thread(event_t *ev, struct thread *thr);
 void event_sub_attach(event_t *ev, struct sched_wait_sub *sub);
 void event_sub_detach(event_t *ev, struct sched_wait_sub *sub);
 
-/* Atomic deadline-checked consume under ev->lock for NtWaitForMultipleObjects.
- * If out_ready_since is non-NULL, stores the signal's original ready_since_ns
- * on success so WaitAll rollback can restore it without altering deadlines. */
+/* Atomic deadline-checked consume under ev->lock for NtWaitForMultipleObjects,
+ * plus locked check/consume helpers for lock-ordered atomic WaitAll commits. */
 int event_try_consume_before(event_t *ev, uint64_t deadline_ns);
-int event_try_consume_before_ex(event_t *ev, uint64_t deadline_ns,
-                                uint64_t *out_ready_since);
-int event_is_ready_before(const event_t *ev, uint64_t deadline_ns);
-void event_restore_signal(event_t *ev, uint64_t orig_ready_since_ns);
+int event_is_ready_before_locked(const event_t *ev, uint64_t deadline_ns);
+void event_consume_locked(event_t *ev);
 
 /* Query state without blocking. Returns 1 if the event is set. */
 int event_is_set(const event_t *ev);

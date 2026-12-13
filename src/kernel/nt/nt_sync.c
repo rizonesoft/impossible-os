@@ -619,25 +619,39 @@ static int wait_try_acquire(void *body, const OBJECT_TYPE *type,
     return 0;
 }
 
-struct wait_saved_meta {
-    uint64_t orig_ts;
-    uint8_t  was_abandoned;
-    uint8_t  recursive;
-};
-
-/* Non-consuming deadline-aware readiness peek used by the WaitAll prepass so a
- * single late-missing or post-deadline object does not churn acquire+rollback.
- * *limit (nullable) is set for an owned mutant at the recursion ceiling. */
-static int wait_is_ready_before(void *body, const OBJECT_TYPE *type,
-                                uint64_t deadline_ns, int *limit)
+static spinlock_t *wait_body_lock(void *body, const OBJECT_TYPE *type)
 {
-    if (type == ObpEventType || type == ObpTimerType ||
-        type == ObpAlpcPortType)
-        return event_is_ready_before(wait_body_event(body, type), deadline_ns);
+    if (type == ObpEventType || type == ObpTimerType || type == ObpAlpcPortType) {
+        event_t *ev = wait_body_event(body, type);
+        return ev ? &ev->lock : (spinlock_t *)0;
+    }
+    if (type == ObpMutexType)
+        return &((MUTEX_OBJECT *)body)->mutex.guard;
+    if (type == ObpSemaphoreType)
+        return &((SEMAPHORE_OBJECT *)body)->semaphore.lock;
+    if (type == ObpProcessType) {
+        struct task *t = ((PROCESS_OBJECT *)body)->task;
+        return t ? &t->exit_event.lock : (spinlock_t *)0;
+    }
+    return (spinlock_t *)0;
+}
+
+/* Check readiness of a single object while its leaf spinlock is ALREADY held. */
+static int wait_is_ready_before_locked(void *body, const OBJECT_TYPE *type,
+                                       const struct sched_wait_sub *sub,
+                                       uint64_t deadline_ns, int *limit)
+{
+    if (type == ObpEventType || type == ObpTimerType || type == ObpAlpcPortType)
+        return event_is_ready_before_locked(wait_body_event(body, type), deadline_ns);
 
     if (type == ObpMutexType) {
         MUTEX_OBJECT *mo = (MUTEX_OBJECT *)body;
-        if (mutant_owned_by_current(mo)) {
+        struct task *cur = task_current();
+        struct thread *thr = thread_current();
+        uint32_t my_tid = thr ? thr->id : 0u;
+        if (atomic_read(&mo->mutex.locked) &&
+            mo->mutex.owner_task == cur->pid &&
+            mo->mutex.owner_thread == my_tid) {
             if (mo->recursion >= MUTANT_MAX_RECURSION) {
                 if (limit)
                     *limit = 1;
@@ -649,55 +663,136 @@ static int wait_is_ready_before(void *body, const OBJECT_TYPE *type,
                 return 0;
             return 1;
         }
-        return mutex_is_ready_before(&mo->mutex, deadline_ns);
+        return mutex_is_ready_before_locked(&mo->mutex, deadline_ns);
     }
 
     if (type == ObpSemaphoreType)
-        return sem_is_ready_before(&((SEMAPHORE_OBJECT *)body)->semaphore,
-                                   deadline_ns);
+        return sem_is_ready_before_locked(&((SEMAPHORE_OBJECT *)body)->semaphore,
+                                          sub, deadline_ns);
 
     if (type == ObpProcessType) {
         struct task *t = ((PROCESS_OBJECT *)body)->task;
         if (!t || __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != TASK_DEAD)
             return 0;
-        return event_is_ready_before(&t->exit_event, deadline_ns);
+        return event_is_ready_before_locked(&t->exit_event, deadline_ns);
     }
-
     return 0;
 }
 
-/* Undo one wait_try_acquire_before_ex() preserving the original availability
- * timestamp/metadata so overlapping finite waiters keep their exact deadlines. */
-static void wait_rollback_with_meta(void *body, const OBJECT_TYPE *type,
-                                    const struct wait_saved_meta *meta)
+/* Commit acquisition of a single object while its leaf spinlock is ALREADY held. */
+static void wait_commit_locked(void *body, const OBJECT_TYPE *type,
+                               int *out_abandoned)
 {
-    if (type == ObpEventType || type == ObpTimerType ||
-        type == ObpAlpcPortType) {
-        event_t *ev = wait_body_event(body, type);
-        if (ev && ev->type == EVENT_AUTO_RESET)
-            event_restore_signal(ev, meta ? meta->orig_ts : 0ULL);
+    if (out_abandoned)
+        *out_abandoned = 0;
+
+    if (type == ObpEventType || type == ObpTimerType || type == ObpAlpcPortType) {
+        event_consume_locked(wait_body_event(body, type));
         return;
     }
 
     if (type == ObpMutexType) {
         MUTEX_OBJECT *mo = (MUTEX_OBJECT *)body;
-        if (meta && meta->recursive) {
-            if (mo->recursion > 0)
-                mo->recursion--;
-        } else {
-            if (meta)
-                mo->abandoned = meta->was_abandoned;
-            mutex_unlock_restore(&mo->mutex, meta ? meta->orig_ts : 0ULL);
+        struct task *cur = task_current();
+        struct thread *thr = thread_current();
+        uint32_t my_tid = thr ? thr->id : 0u;
+        if (atomic_read(&mo->mutex.locked) &&
+            mo->mutex.owner_task == cur->pid &&
+            mo->mutex.owner_thread == my_tid) {
+            mo->recursion++;
+            return;
+        }
+        mutex_acquire_locked(&mo->mutex, cur, thr);
+        if (mo->abandoned) {
+            if (out_abandoned)
+                *out_abandoned = 1;
+            mo->abandoned = 0;
         }
         return;
     }
 
     if (type == ObpSemaphoreType) {
-        sem_restore_permit(&((SEMAPHORE_OBJECT *)body)->semaphore,
-                           meta ? meta->orig_ts : 0ULL);
+        sem_consume_locked(&((SEMAPHORE_OBJECT *)body)->semaphore);
+        return;
+    }
+    /* process: non-consuming */
+}
+
+/* Indivisible lock-ordered WaitAll transaction: acquires all distinct object
+ * leaf spinlocks in strictly ascending pointer address order with IRQs masked,
+ * verifies all objects are ready before deadline_ns, and either commits ALL
+ * atomically or leaves ALL untouched (zero provisional consumption, zero
+ * rollback, immune to preemption, termination, or intervening releases/resets).
+ * Returns: 1 = committed (*out_abandoned / *out_first_abandoned set),
+ *          0 = not all ready (nothing consumed),
+ *         -1 = mutant recursion limit exceeded (nothing consumed). */
+static int wait_all_try_commit_atomic(void *const *bodies,
+                                      const OBJECT_TYPE *const *types,
+                                      struct sched_wait_sub *subs,
+                                      uint32_t count,
+                                      uint64_t deadline_ns,
+                                      int *out_abandoned,
+                                      int32_t *out_first_abandoned)
+{
+    spinlock_t *locks[MAXIMUM_WAIT_OBJECTS];
+    uint32_t n_locks = 0u;
+    uint32_t i, j;
+    uint64_t rflags;
+    int all_ready = 1;
+    int limit_hit = 0;
+
+    *out_abandoned = 0;
+    *out_first_abandoned = -1;
+
+    for (i = 0; i < count; i++) {
+        spinlock_t *lk = wait_body_lock(bodies[i], types[i]);
+        if (!lk)
+            return 0;
+        /* Insertion-sort ascending by lock pointer address and deduplicate. */
+        for (j = 0; j < n_locks; j++) {
+            if (locks[j] == lk)
+                break;
+            if ((uintptr_t)lk < (uintptr_t)locks[j]) {
+                uint32_t k;
+                for (k = n_locks; k > j; k--)
+                    locks[k] = locks[k - 1u];
+                locks[j] = lk;
+                n_locks++;
+                break;
+            }
+        }
+        if (j == n_locks)
+            locks[n_locks++] = lk;
     }
 
-    /* process: try-acquire is non-consuming, nothing to undo */
+    rflags = local_irq_save();
+    for (i = 0; i < n_locks; i++)
+        spin_lock(locks[i]);
+
+    for (i = 0; i < count; i++) {
+        const struct sched_wait_sub *sub = subs ? &subs[i] : (const struct sched_wait_sub *)0;
+        if (!wait_is_ready_before_locked(bodies[i], types[i], sub, deadline_ns, &limit_hit))
+            all_ready = 0;
+    }
+
+    if (!limit_hit && all_ready) {
+        for (i = 0; i < count; i++) {
+            int this_abandoned = 0;
+            wait_commit_locked(bodies[i], types[i], &this_abandoned);
+            if (this_abandoned && *out_first_abandoned < 0) {
+                *out_abandoned = 1;
+                *out_first_abandoned = (int32_t)i;
+            }
+        }
+    }
+
+    for (i = n_locks; i > 0u; i--)
+        spin_unlock(locks[i - 1u]);
+    local_irq_restore(rflags);
+
+    if (limit_hit)
+        return -1;
+    return all_ready ? 1 : 0;
 }
 
 /* NT clears mutant abandonment once a wait successfully acquires it */
@@ -755,30 +850,22 @@ static void nt_wait_release_pins(void *const *fallback_bodies, uint32_t fallback
 /* Atomic deadline-checked acquire for NtWaitForMultipleObjects: validates
  * per-object ready_since_ns / permit_ts against deadline_ns under the object's
  * own lock, closing all mixed-deadline and delayed-dispatch TOCTOU races. */
-static int wait_try_acquire_before_ex(void *body, const OBJECT_TYPE *type,
-                                      uint64_t deadline_ns,
-                                      int *out_abandoned, int *out_limit,
-                                      struct wait_saved_meta *out_meta)
+static int wait_try_acquire_before_sub(void *body, const OBJECT_TYPE *type,
+                                       struct sched_wait_sub *sub,
+                                       uint64_t deadline_ns,
+                                       int *out_abandoned, int *out_limit)
 {
     *out_abandoned = 0;
-    if (out_meta) {
-        out_meta->orig_ts       = 0ULL;
-        out_meta->was_abandoned = 0u;
-        out_meta->recursive     = 0u;
-    }
 
     if (type == ObpEventType || type == ObpTimerType || type == ObpAlpcPortType) {
         event_t *ev = wait_body_event(body, type);
-        return ev ? event_try_consume_before_ex(ev, deadline_ns,
-                                                out_meta ? &out_meta->orig_ts : (uint64_t *)0)
-                  : 0;
+        return ev ? event_try_consume_before(ev, deadline_ns) : 0;
     }
     if (type == ObpProcessType) {
         struct task *t = ((PROCESS_OBJECT *)body)->task;
         if (!t)
             return 0;
-        return event_try_consume_before_ex(&t->exit_event, deadline_ns,
-                                           out_meta ? &out_meta->orig_ts : (uint64_t *)0);
+        return event_try_consume_before(&t->exit_event, deadline_ns);
     }
     if (type == ObpMutexType) {
         MUTEX_OBJECT *mo = (MUTEX_OBJECT *)body;
@@ -793,14 +880,9 @@ static int wait_try_acquire_before_ex(void *body, const OBJECT_TYPE *type,
                  mo->mutex.acquired_at_ns >= deadline_ns))
                 return 0;
             mo->recursion++;
-            if (out_meta)
-                out_meta->recursive = 1u;
             return 1;
         }
-        if (mutex_trylock_before_ex(&mo->mutex, deadline_ns,
-                                    out_meta ? &out_meta->orig_ts : (uint64_t *)0)) {
-            if (out_meta)
-                out_meta->was_abandoned = (uint8_t)mo->abandoned;
+        if (mutex_trylock_before(&mo->mutex, deadline_ns)) {
             if (mo->abandoned)
                 *out_abandoned = 1;
             return 1;
@@ -809,8 +891,7 @@ static int wait_try_acquire_before_ex(void *body, const OBJECT_TYPE *type,
     }
     if (type == ObpSemaphoreType) {
         semaphore_t *s = &((SEMAPHORE_OBJECT *)body)->semaphore;
-        return sem_trywait_before_ex(s, deadline_ns,
-                                     out_meta ? &out_meta->orig_ts : (uint64_t *)0);
+        return sem_trywait_before_sub(s, sub, deadline_ns);
     }
     return 0;
 }
@@ -819,9 +900,8 @@ static int wait_try_acquire_before(void *body, const OBJECT_TYPE *type,
                                    uint64_t deadline_ns,
                                    int *out_abandoned, int *out_limit)
 {
-    return wait_try_acquire_before_ex(body, type, deadline_ns,
-                                      out_abandoned, out_limit,
-                                      (struct wait_saved_meta *)0);
+    return wait_try_acquire_before_sub(body, type, (struct sched_wait_sub *)0,
+                                       deadline_ns, out_abandoned, out_limit);
 }
 
 static void nt_multi_wait_attach(struct thread *thr,
@@ -1162,8 +1242,10 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
             if (wait_type == WaitAny) {
                 for (i = 0; i < count; i++) {
                     int abandoned = 0;
-                    if (wait_try_acquire_before(bodies[i], types[i], eff_deadline,
-                                                &abandoned, &limit_hit)) {
+                    struct sched_wait_sub *sub_i = subs ? &subs[i] : (struct sched_wait_sub *)0;
+                    if (wait_try_acquire_before_sub(bodies[i], types[i], sub_i,
+                                                    eff_deadline,
+                                                    &abandoned, &limit_hit)) {
                         wait_commit_abandoned(bodies[i], types[i]);
                         nt_multi_wait_cleanup(thr, timer_armed, bodies, count);
                         return abandoned
@@ -1176,46 +1258,21 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
                     return STATUS_MUTANT_LIMIT_EXCEEDED;
                 }
             } else {
-                int all_ready = 1;
-                for (i = 0; i < count; i++) {
-                    if (!wait_is_ready_before(bodies[i], types[i], eff_deadline, &limit_hit))
-                        all_ready = 0;
-                }
-                if (limit_hit) {
+                int abandoned = 0;
+                int32_t first_abandoned = -1;
+                int rc = wait_all_try_commit_atomic(bodies, types, subs, count,
+                                                    eff_deadline, &abandoned,
+                                                    &first_abandoned);
+                if (rc < 0) {
                     nt_multi_wait_cleanup(thr, timer_armed, bodies, count);
                     return STATUS_MUTANT_LIMIT_EXCEEDED;
                 }
-                if (all_ready) {
-                    struct wait_saved_meta saved[MAXIMUM_WAIT_OBJECTS];
-                    int abandoned = 0;
-                    int32_t first_abandoned = -1;
-                    uint32_t got = 0;
-
-                    for (i = 0; i < count; i++) {
-                        int this_abandoned = 0;
-                        if (!wait_try_acquire_before_ex(bodies[i], types[i], eff_deadline,
-                                                        &this_abandoned, &limit_hit,
-                                                        &saved[i]))
-                            break;
-                        if (this_abandoned && first_abandoned < 0) {
-                            abandoned = 1;
-                            first_abandoned = (int32_t)i;
-                        }
-                        got++;
-                    }
-                    if (got == count) {
-                        for (i = 0; i < count; i++)
-                            wait_commit_abandoned(bodies[i], types[i]);
-                        nt_multi_wait_cleanup(thr, timer_armed, bodies, count);
-                        return abandoned
-                               ? (NTSTATUS)(STATUS_ABANDONED +
-                                            (uint32_t)first_abandoned)
-                               : STATUS_SUCCESS;
-                    }
-                    while (got > 0) {
-                        got--;
-                        wait_rollback_with_meta(bodies[got], types[got], &saved[got]);
-                    }
+                if (rc > 0) {
+                    nt_multi_wait_cleanup(thr, timer_armed, bodies, count);
+                    return abandoned
+                           ? (NTSTATUS)(STATUS_ABANDONED +
+                                        (uint32_t)first_abandoned)
+                           : STATUS_SUCCESS;
                 }
             }
 

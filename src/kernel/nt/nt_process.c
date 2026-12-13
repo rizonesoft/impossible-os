@@ -35,11 +35,10 @@ static PROCESS_OBJECT *nt_get_or_alloc_process_object(struct task *t)
     return ob_process_get_or_create(t);
 }
 
-/* ---- Shared type-checked process-handle resolver ------------------------ */
+/* ---- Shared strict type-checked process-handle resolver ----------------- */
 struct task *nt_resolve_process_handle(HANDLE h)
 {
     HANDLE_TABLE_ENTRY *entry;
-    uint32_t pid;
 
     if (h == CURRENT_PROCESS || h == 0)
         return task_current();
@@ -49,20 +48,8 @@ struct task *nt_resolve_process_handle(HANDLE h)
         OBJECT_HEADER *hdr = OB_HEADER_FROM_BODY(entry->object);
         if (hdr->type == ObpProcessType)
             return ((PROCESS_OBJECT *)entry->object)->task;
-        /* Valid handle to a non-process object: never alias to a raw PID. */
-        return (struct task *)0;
     }
-
-    /* Canonical OB handles are multiples of 4: a closed or invalid OB handle
-     * must never alias an unrelated live PID with the same numeric value. */
-    if ((h & 3) == 0)
-        return (struct task *)0;
-
-    /* Legacy unaligned raw PID compatibility for internal kernel tests. */
-    pid = (uint32_t)(uint64_t)(int32_t)h;
-    if (pid >= task_count())
-        return (struct task *)0;
-    return task_get_by_pid(pid);
+    return (struct task *)0;
 }
 
 static struct task *task_from_handle(HANDLE h)
@@ -73,7 +60,7 @@ static struct task *task_from_handle(HANDLE h)
 /* ---- Helper: look up thread in a task ----------------------------------- */
 #define NT_THREAD_HANDLE_TAG 0x40000000u
 
-static struct thread *thread_from_handle(HANDLE h, struct task **out_task)
+struct thread *nt_resolve_thread_handle(HANDLE h, struct task **out_task)
 {
     struct task *cur = task_current();
     uint32_t raw;
@@ -95,6 +82,11 @@ static struct thread *thread_from_handle(HANDLE h, struct task **out_task)
     return (struct thread *)0;
 }
 
+static struct thread *thread_from_handle(HANDLE h, struct task **out_task)
+{
+    return nt_resolve_thread_handle(h, out_task);
+}
+
 /* ---- NtCreateProcess (0x0030) -------------------------------------------
  * a1 = HANDLE* ProcessHandle (out), a2 = ACCESS_MASK,
  * a3 = OBJECT_ATTRIBUTES* (name), a4 = HANDLE ParentProcess,
@@ -112,6 +104,11 @@ static NTSTATUS NtCreateProcess_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 
     if (!out_handle)
         return STATUS_INVALID_PARAMETER;
+
+    /* Refuse NT process creation when the off-CPU system reaper workqueue is
+     * absent (degraded boot), so no NT-only child can leak resources on death. */
+    if (!sys_wq)
+        return STATUS_INSUFFICIENT_RESOURCES;
 
     /* MIT_NO_CHILD_PROCESS: a process that set the child-process mitigation
      * policy cannot spawn children. Checked against the CALLER (task_current),

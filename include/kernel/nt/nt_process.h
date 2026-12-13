@@ -13,15 +13,20 @@
 #include "kernel/nt/quota_syscall_info.h"  /* ProcessQuotaLimits + QUOTA_LIMITS ABI */
 
 struct task;
+struct thread;
 
 /* Register all process/thread SSDT handlers.
  * Call once during Phase 3, after ssdt_init(). */
 void nt_process_register_ssdt(void);
 
-/* Shared type-checked process-handle resolver (CURRENT_PROCESS, ObpProcessType
- * handles, and unaligned legacy PIDs only; never aliases valid non-process or
- * closed OB handles to live PIDs). */
+/* Shared strict type-checked process-handle resolver (CURRENT_PROCESS and
+ * genuine ObpProcessType handles only; never aliases raw integers or non-process
+ * handles to live PIDs). */
 struct task *nt_resolve_process_handle(HANDLE h);
+
+/* Shared tagged thread-handle decoder (CURRENT_THREAD, NT_THREAD_HANDLE_TAG | tid,
+ * and raw tid within current process). */
+struct thread *nt_resolve_thread_handle(HANDLE h, struct task **out_task);
 
 /* ---- Thread information classes ----------------------------------------- */
 #define ThreadBasicInformation      0

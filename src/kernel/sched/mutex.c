@@ -844,75 +844,43 @@ int mutex_trylock(mutex_t *m)
     return 1;  /* success */
 }
 
-int mutex_trylock_before_ex(mutex_t *m, uint64_t deadline_ns,
-                            uint64_t *out_ready_since)
+int mutex_is_ready_before_locked(const mutex_t *m, uint64_t deadline_ns)
+{
+    if (!m || atomic_read(&m->locked))
+        return 0;
+    if (deadline_ns == 0ULL)
+        return 1;
+    return (m->ready_since_ns != 0ULL && m->ready_since_ns < deadline_ns) ? 1 : 0;
+}
+
+void mutex_acquire_locked(mutex_t *m, struct task *task, struct thread *thr)
+{
+    if (!m || !task)
+        return;
+    mutex_install_owner_locked(m, task, thr);
+    if (m->lock_order > current_max_lock_order)
+        current_max_lock_order = m->lock_order;
+}
+
+int mutex_trylock_before(mutex_t *m, uint64_t deadline_ns)
 {
     struct task   *cur_task;
     struct thread *cur_thread;
     uint64_t rflags;
-    uint64_t orig_ready;
 
     spin_lock_irqsave(&m->guard, &rflags);
-    if (atomic_read(&m->locked)) {
+    if (!mutex_is_ready_before_locked(m, deadline_ns)) {
         spin_unlock_irqrestore(&m->guard, rflags);
         return 0;
     }
-    if (deadline_ns != 0ULL &&
-        (m->ready_since_ns == 0ULL || m->ready_since_ns >= deadline_ns)) {
-        spin_unlock_irqrestore(&m->guard, rflags);
-        return 0;
-    }
-    orig_ready = m->ready_since_ns;
     cur_task   = task_current();
     cur_thread = thread_current();
     mutex_install_owner_locked(m, cur_task, cur_thread);
     spin_unlock_irqrestore(&m->guard, rflags);
 
-    if (out_ready_since)
-        *out_ready_since = orig_ready;
     if (m->lock_order > current_max_lock_order)
         current_max_lock_order = m->lock_order;
     return 1;
-}
-
-int mutex_trylock_before(mutex_t *m, uint64_t deadline_ns)
-{
-    return mutex_trylock_before_ex(m, deadline_ns, (uint64_t *)0);
-}
-
-int mutex_is_ready_before(mutex_t *m, uint64_t deadline_ns)
-{
-    uint64_t rflags;
-    int ready = 0;
-
-    spin_lock_irqsave(&m->guard, &rflags);
-    if (!atomic_read(&m->locked)) {
-        if (deadline_ns == 0ULL ||
-            (m->ready_since_ns != 0ULL && m->ready_since_ns < deadline_ns))
-            ready = 1;
-    }
-    spin_unlock_irqrestore(&m->guard, rflags);
-    return ready;
-}
-
-void mutex_unlock_restore(mutex_t *m, uint64_t orig_ready_since_ns)
-{
-    struct task *cur_task = task_current();
-    uint32_t my_task = cur_task ? cur_task->pid : 0u;
-    struct thread *cur_thread = thread_current();
-    uint32_t my_thread = cur_thread ? cur_thread->id : 0u;
-    uint64_t rflags;
-
-    spin_lock_irqsave(&m->guard, &rflags);
-    if (!atomic_read(&m->locked) ||
-        m->owner_task != my_task || m->owner_thread != my_thread) {
-        spin_unlock_irqrestore(&m->guard, rflags);
-        return;
-    }
-    mutex_unlock_core_locked(m, my_task, my_thread, cur_thread);
-    if (!atomic_read(&m->locked) && orig_ready_since_ns != 0ULL)
-        m->ready_since_ns = orig_ready_since_ns;
-    spin_unlock_irqrestore(&m->guard, rflags);
 }
 
 int mutex_is_locked(mutex_t *m)
@@ -920,184 +888,180 @@ int mutex_is_locked(mutex_t *m)
     return atomic_read(&m->locked) ? 1 : 0;
 }
 
-static void mutex_collect_thread_waits(struct thread *thr,
-                                       mutex_t **queue, void **pins,
-                                       uint32_t *q_tail, uint32_t *pin_count,
-                                       uint32_t cap)
-{
-    uint64_t sf;
-    uint32_t i;
+static void mutex_propagate_pi_dfs(mutex_t *cur, mutex_t **path,
+                                   uint32_t depth, uint32_t max_depth);
 
-    if (!thr)
+/* Traverse every live mutex wait of thr (single-mutex blocked_on plus ALL up
+ * to 64 WaitAll subscriptions), pinning each OB mutant safely one at a time
+ * so every sibling at every depth up to max_depth receives propagation with
+ * independent per-path depth tracking and cycle detection. */
+static void mutex_propagate_thread_dfs(struct thread *thr, mutex_t **path,
+                                       uint32_t depth, uint32_t max_depth)
+{
+    mutex_t *bm;
+    uint32_t idx;
+
+    if (!thr || depth >= max_depth)
         return;
 
-    if (thr->mutex_blocked_on && *q_tail < cap) {
-        mutex_t *bm = thr->mutex_blocked_on;
+    bm = thr->mutex_blocked_on;
+    if (bm) {
         void *body = bm->ob_owner_body;
         if (!body || ObReferenceObjectSafe(body) == 0) {
+            mutex_propagate_pi_dfs(bm, path, depth, max_depth);
             if (body)
-                pins[(*pin_count)++] = body;
-            queue[(*q_tail)++] = bm;
+                ObDereferenceObject(body);
         }
     }
 
-    spin_lock_irqsave(&thr->wait_subs_lock, &sf);
-    if (thr->wait_subs && thr->wait_sub_count > 0u) {
-        uint32_t cnt = thr->wait_sub_count;
-        if (cnt > 64u)
-            cnt = 64u;
-        for (i = 0; i < cnt && *q_tail < cap; i++) {
-            if (thr->wait_subs[i].kind == SCHED_WAIT_OBJ_MUTEX &&
-                thr->wait_subs[i].obj) {
-                mutex_t *sm = (mutex_t *)thr->wait_subs[i].obj;
-                void *body = sm->ob_owner_body;
-                if (!body || ObReferenceObjectSafe(body) == 0) {
-                    if (body)
-                        pins[(*pin_count)++] = body;
-                    queue[(*q_tail)++] = sm;
-                }
+    for (idx = 0; idx < 64u; idx++) {
+        uint64_t sf;
+        mutex_t *sm = (mutex_t *)0;
+        void *body = (void *)0;
+        int done = 0;
+
+        spin_lock_irqsave(&thr->wait_subs_lock, &sf);
+        if (!thr->wait_subs || idx >= thr->wait_sub_count) {
+            done = 1;
+        } else if (thr->wait_subs[idx].kind == SCHED_WAIT_OBJ_MUTEX &&
+                   thr->wait_subs[idx].obj) {
+            sm = (mutex_t *)thr->wait_subs[idx].obj;
+            body = sm->ob_owner_body;
+            if (body && ObReferenceObjectSafe(body) != 0) {
+                sm = (mutex_t *)0;
+                body = (void *)0;
             }
         }
+        spin_unlock_irqrestore(&thr->wait_subs_lock, sf);
+
+        if (done)
+            break;
+        if (sm) {
+            mutex_propagate_pi_dfs(sm, path, depth, max_depth);
+            if (body)
+                ObDereferenceObject(body);
+        }
     }
-    spin_unlock_irqrestore(&thr->wait_subs_lock, sf);
 }
 
-static void mutex_propagate_pi_worklist(mutex_t *start, struct thread *start_thr,
-                                        mutex_t *origin, uint32_t max_hops)
+static void mutex_propagate_pi_dfs(mutex_t *cur, mutex_t **path,
+                                   uint32_t depth, uint32_t max_depth)
 {
-    mutex_t *visited[16];
-    mutex_t *queue[16];
-    void    *pins[16];
-    uint32_t n_visited = 0u;
-    uint32_t q_head = 0u, q_tail = 0u;
-    uint32_t n_pins = 0u;
-    uint32_t i;
+    uint64_t rflags;
+    uint32_t i, write_idx = 0;
+    uint8_t best = (uint8_t)SCHED_PRIO_LEVELS;
+    uint32_t owner_pid = 0u, owner_tid = 0u;
+    int is_locked = 0;
 
-    if (max_hops > 16u)
-        max_hops = 16u;
-    if (origin)
-        visited[n_visited++] = origin;
-    if (start)
-        queue[q_tail++] = start;
-    if (start_thr)
-        mutex_collect_thread_waits(start_thr, queue, pins, &q_tail, &n_pins, 16u);
+    if (!cur || depth >= max_depth)
+        return;
 
-    while (q_head < q_tail && n_visited < max_hops) {
-        mutex_t *cur = queue[q_head++];
-        uint64_t rflags;
-        uint32_t write_idx = 0;
-        uint8_t best = (uint8_t)SCHED_PRIO_LEVELS;
-        uint32_t owner_pid = 0u, owner_tid = 0u;
-        int is_locked = 0;
-        int seen = 0;
+    /* Per-path cycle detection (ancestors on this dependency path only). */
+    for (i = 0; i < depth; i++) {
+        if (path[i] == cur)
+            return;
+    }
+    path[depth] = cur;
 
-        for (i = 0; i < n_visited; i++) {
-            if (visited[i] == cur) {
-                seen = 1;
-                break;
-            }
-        }
-        if (seen)
-            continue;
-        visited[n_visited++] = cur;
-
-        spin_lock_irqsave(&cur->guard, &rflags);
-        is_locked = atomic_read(&cur->locked);
-        if (!is_locked) {
-            spin_unlock_irqrestore(&cur->guard, rflags);
-            continue;
-        }
-        for (i = 0; i < cur->num_waiters; i++) {
-            struct task *wt = task_get_by_pid(cur->waiter_tasks[i]);
-            uint32_t wtid = cur->waiter_threads[i];
-            if (!wt || wt->state == TASK_DEAD || wtid >= wt->num_threads)
-                continue;
-            {
-                struct thread *wthr = &wt->threads[wtid];
-                if (__atomic_load_n(&wthr->state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED &&
-                    wthr->mutex_blocked_on == cur) {
-                    cur->waiter_tasks[write_idx]   = cur->waiter_tasks[i];
-                    cur->waiter_threads[write_idx] = cur->waiter_threads[i];
-                    write_idx++;
-                    if (wthr->sched_prio < best)
-                        best = wthr->sched_prio;
-                }
-            }
-        }
-        cur->num_waiters = write_idx;
-        {
-            struct thread *ot = cur->overflow_head;
-            while (ot) {
-                struct thread *next = ot->wait_next;
-                if (__atomic_load_n(&ot->state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED &&
-                    ot->mutex_blocked_on == cur) {
-                    if (ot->sched_prio < best)
-                        best = ot->sched_prio;
-                } else {
-                    mutex_overflow_unlink_locked(cur, ot);
-                }
-                ot = next;
-            }
-        }
-        {
-            struct sched_wait_sub *sub;
-            for (sub = cur->multi_waiters; sub; sub = sub->next) {
-                if (sub->thr &&
-                    __atomic_load_n(&sub->thr->state, __ATOMIC_ACQUIRE) != THREAD_DEAD &&
-                    sub->thr->sched_prio < best)
-                    best = sub->thr->sched_prio;
-            }
-        }
-
-        if (best < SCHED_PRIO_LEVELS) {
-            if (!cur->pi_active) {
-                if (thread_boost_sched_priority_local(cur->owner_task, cur->owner_thread, best)) {
-                    cur->pi_active = 1;
-                    cur->pi_prio = best;
-                }
-            } else if (best != cur->pi_prio) {
-                uint8_t old_prio = cur->pi_prio;
-                if (thread_boost_sched_priority_local(cur->owner_task, cur->owner_thread, best)) {
-                    thread_unboost_sched_priority_local(cur->owner_task, cur->owner_thread, old_prio);
-                    cur->pi_prio = best;
-                }
-            }
-        } else if (cur->pi_active) {
-            uint8_t old_prio = cur->pi_prio;
-            cur->pi_active = 0;
-            cur->pi_prio = 0;
-            thread_unboost_sched_priority_local(cur->owner_task, cur->owner_thread, old_prio);
-        }
-
-        owner_pid = cur->owner_task;
-        owner_tid = cur->owner_thread;
+    spin_lock_irqsave(&cur->guard, &rflags);
+    is_locked = atomic_read(&cur->locked);
+    if (!is_locked) {
         spin_unlock_irqrestore(&cur->guard, rflags);
-
-        /* Propagate effective-priority changes transitively through BOTH
-         * single-mutex waits and live multi-object mutex subscriptions. */
+        return;
+    }
+    for (i = 0; i < cur->num_waiters; i++) {
+        struct task *wt = task_get_by_pid(cur->waiter_tasks[i]);
+        uint32_t wtid = cur->waiter_threads[i];
+        if (!wt || wt->state == TASK_DEAD || wtid >= wt->num_threads)
+            continue;
         {
-            struct task *ot = task_get_by_pid(owner_pid);
-            if (ot && ot->state != TASK_DEAD && owner_tid < ot->num_threads) {
-                mutex_collect_thread_waits(&ot->threads[owner_tid],
-                                           queue, pins, &q_tail, &n_pins, 16u);
+            struct thread *wthr = &wt->threads[wtid];
+            if (__atomic_load_n(&wthr->state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED &&
+                wthr->mutex_blocked_on == cur) {
+                cur->waiter_tasks[write_idx]   = cur->waiter_tasks[i];
+                cur->waiter_threads[write_idx] = cur->waiter_threads[i];
+                write_idx++;
+                if (wthr->sched_prio < best)
+                    best = wthr->sched_prio;
             }
         }
     }
+    cur->num_waiters = write_idx;
+    {
+        struct thread *ot = cur->overflow_head;
+        while (ot) {
+            struct thread *next = ot->wait_next;
+            if (__atomic_load_n(&ot->state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED &&
+                ot->mutex_blocked_on == cur) {
+                if (ot->sched_prio < best)
+                    best = ot->sched_prio;
+            } else {
+                mutex_overflow_unlink_locked(cur, ot);
+            }
+            ot = next;
+        }
+    }
+    {
+        struct sched_wait_sub *sub;
+        for (sub = cur->multi_waiters; sub; sub = sub->next) {
+            if (sub->thr &&
+                __atomic_load_n(&sub->thr->state, __ATOMIC_ACQUIRE) != THREAD_DEAD &&
+                sub->thr->sched_prio < best)
+                best = sub->thr->sched_prio;
+        }
+    }
 
-    for (i = 0; i < n_pins; i++)
-        ObDereferenceObject(pins[i]);
+    if (best < SCHED_PRIO_LEVELS) {
+        if (!cur->pi_active) {
+            if (thread_boost_sched_priority_local(cur->owner_task, cur->owner_thread, best)) {
+                cur->pi_active = 1;
+                cur->pi_prio = best;
+            }
+        } else if (best != cur->pi_prio) {
+            uint8_t old_prio = cur->pi_prio;
+            if (thread_boost_sched_priority_local(cur->owner_task, cur->owner_thread, best)) {
+                thread_unboost_sched_priority_local(cur->owner_task, cur->owner_thread, old_prio);
+                cur->pi_prio = best;
+            }
+        }
+    } else if (cur->pi_active) {
+        uint8_t old_prio = cur->pi_prio;
+        cur->pi_active = 0;
+        cur->pi_prio = 0;
+        thread_unboost_sched_priority_local(cur->owner_task, cur->owner_thread, old_prio);
+    }
+
+    owner_pid = cur->owner_task;
+    owner_tid = cur->owner_thread;
+    spin_unlock_irqrestore(&cur->guard, rflags);
+
+    if (depth + 1u < max_depth) {
+        struct task *ot = task_get_by_pid(owner_pid);
+        if (ot && ot->state != TASK_DEAD && owner_tid < ot->num_threads)
+            mutex_propagate_thread_dfs(&ot->threads[owner_tid], path,
+                                       depth + 1u, max_depth);
+    }
 }
 
 static void mutex_propagate_pi(mutex_t *start, mutex_t *origin, uint32_t max_hops)
 {
-    mutex_propagate_pi_worklist(start, (struct thread *)0, origin, max_hops);
+    mutex_t *path[8];
+    uint32_t depth = 0u;
+    if (max_hops > 8u)
+        max_hops = 8u;
+    if (origin && max_hops > 0u)
+        path[depth++] = origin;
+    mutex_propagate_pi_dfs(start, path, depth, max_hops);
 }
 
 void mutex_propagate_thread_pi(struct thread *thr, uint32_t max_depth)
 {
+    mutex_t *path[8];
     if (!thr || max_depth == 0u)
         return;
-    mutex_propagate_pi_worklist((mutex_t *)0, thr, (mutex_t *)0, max_depth);
+    if (max_depth > 8u)
+        max_depth = 8u;
+    mutex_propagate_thread_dfs(thr, path, 0u, max_depth);
 }
 
 void mutex_recompute_pi_depth(mutex_t *m, uint32_t depth)
