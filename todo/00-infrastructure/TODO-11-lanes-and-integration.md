@@ -2447,18 +2447,28 @@ Section 40 made a Codex writer a lane-system lane (lane 14). Lane 5 keeps its ma
 
 On 2026-12-13 three Codex sessions stopped on their own and sat idle: Impossible Brand's runner ended a turn parked on a dependency, lane 14 ended when its standalone launcher no longer matched the lane system, and lane 5 set section work aside in stashes. The Claude runner has a Stop hook and a heartbeat (`scripts/overnight/heartbeat.sh`), and the agy lanes get both through `.agents/hooks.json` and `lanes.py`'s lane heartbeat, but a Codex session has neither: this repository has no `.codex/hooks.json`, and a Codex session started outside `lane.sh` has no heartbeat. The operator asked why on 2026-12-13.
 
-- [ ] `.codex/hooks.json` gives every Codex session in this repository the Stop hook the other engines have
+- [x] `.codex/hooks.json` gives every Codex session in this repository the Stop hook the other engines have
   - It runs `scripts/agy-hook-bridge.py codex-stop`: Codex sends Claude's payload (`session_id`, `transcript_path`, `cwd`) and is held with `{"decision": "block"}`
   - The same guards decide as for an agy lane (`stop_audit.py`, `overnight_guard.py stop`, `run_phase_guard.py stop`), through one function, so the engines cannot drift
-- [ ] The shared stop decision holds an unattended writer by the work it still holds, since the run's guards hold only the armed run
+- [x] The shared stop decision holds an unattended writer by the work it still holds, since the run's guards hold only the armed run
   - A lane writer (`IMPOSSIBLE_OS_LANE`, not main) is held while it holds a claimed section, never while its lane is being stopped
   - A standalone Codex writer (`IMPOSSIBLE_OS_CODEX_WRITER`, set by its launcher) is held while its checkout has uncommitted work, commits origin lacks, or a stash of its own
   - An operator's session carries neither and is never held; a read that fails holds nothing
-- [ ] Codex approves the hook before a Codex lane starts: `scripts/codex-hook-trust.py` (from Impossible Brand, reviewed here) trusts the worktree and records the hook's hash through `codex app-server`
+- [x] Codex approves the hook before a Codex lane starts: `scripts/codex-hook-trust.py` (from Impossible Brand, reviewed here) trusts the worktree and records the hook's hash through `codex app-server`
   - `lanes.py` runs it before it launches a Codex writer; a failure is printed and recorded, never a refused start, since Codex silently skips an unapproved hook
   - `scripts/codex-lane/codex-lane.sh` (lane 5's standalone launcher until section 45 retires it) runs it too and marks its writer; another session approves with `python3 scripts/codex-hook-trust.py --root <checkout>`
-- [ ] Every Codex writer runs as a lane, so `lanes.py`'s heartbeat restarts a dead writer and nudges an idle one (`_codex_idle_secs`, already in place)
-  - Lane 14 did in section 40; lane 5's Codex session moves in through section 45 (-> XREF section 45, item "lane 5's engine is one line of the map")
-- [ ] A Codex session's goal survives a restart: a Codex lane always starts fresh from `docs/infrastructure/lane-prompts/worker.md`, which opens with the operating mandate, so the goal is that prompt; verify and keep it
-- [ ] Tests that fail first: the bridge holds a Codex stop exactly when it holds an agy stop and allows it otherwise; a malformed payload is held; `codex-hook-trust.py` approves only this hook against a stub app-server
-- [ ] Commit: `"lanes: every Codex session has the Stop hook and heartbeat the other engines have"`
+- [x] Every Codex writer runs as a lane, so `lanes.py`'s heartbeat restarts a dead writer and nudges an idle one (`_codex_idle_secs`, already in place)
+  - Lane 14 did in section 40; until section 45 moves lane 5's Codex session in, the writer hold (`IMPOSSIBLE_OS_CODEX_WRITER`) holds it; section 45 moves it in (-> XREF section 45, item "lane 5's engine is one line of the map")
+- [x] A Codex session's goal survives a restart: a Codex lane always starts fresh from `docs/infrastructure/lane-prompts/worker.md`, which opens with the operating mandate, so the goal is that prompt; verify and keep it
+- [x] Tests that fail first: the bridge holds a Codex stop exactly when it holds an agy stop and allows it otherwise; a malformed payload is held; `codex-hook-trust.py` approves only this hook against a stub app-server
+- [x] Commit: `"lanes: every Codex session has the Stop hook and heartbeat the other engines have"`
+
+- [x] Nested Astra reviewers inherit the writer's Stop hold
+  - P2, plan pass at `8af7f7d75`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:2453-2455`
+  - Recommendation: Explicitly distinguish reviewer processes from writers at dispatch, including standalone writers, and test a nested review while the parent holds a claim.
+- [x] Completed handoffs remain subject to the writer hold
+  - P2, plan pass at `8af7f7d75`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:2454`
+  - Recommendation: Use the bus claim state to distinguish actionable worker work from queued handoffs. Test ready handoffs with the orchestrator offline, subsequent rejection and resumed work.
+- [x] An armed overnight guard can still trap an operator session
+  - P2, plan pass at `8af7f7d75`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:2452-2456`
+  - Recommendation: Resolve whether the session belongs to the unattended run before applying blocking guards. Preserve audit handling and test an unmarked operator alongside an armed run in the same checkout.

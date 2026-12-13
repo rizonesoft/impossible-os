@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/agy-hook-bridge.py\" codex-stop",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -673,6 +673,28 @@ def test_post_tool_skill_detection_error_short_circuit_agents_and_pre_invocation
     )
     assert stop_cancel == {"decision": "allow"}, stop_cancel
 
+    # 7b. Codex's Stop hook reaches the same decision (lanes section 47): held while the run holds an agy stop, with
+    # Codex's own answer, and allowed when the run is not armed for this session.
+    codex_held = _run_bridge(
+        "codex-stop",
+        {"session_id": CONV_ID, "cwd": str(root), "transcript_path": "", "hook_event_name": "Stop"},
+        cwd=root,
+        env_over={"OVERNIGHT_SEQUENCER_RUN": "1"},
+        bridge_path=mini_bridge,
+    )
+    assert codex_held["decision"] == "block" and codex_held.get("reason"), codex_held
+    assert codex_held["reason"] == stop_cont["reason"], (codex_held, stop_cont)
+    codex_free = _run_bridge(
+        "codex-stop",
+        {"session_id": CONV_ID, "cwd": str(root), "transcript_path": "", "hook_event_name": "Stop"},
+        cwd=root,
+        env_over={"OVERNIGHT_SEQUENCER_RUN": "0"},
+        bridge_path=mini_bridge,
+    )
+    assert codex_free == {}, codex_free
+    codex_bad = _run_bridge_raw("codex-stop", "{not json", cwd=root, bridge_path=mini_bridge)
+    assert codex_bad["decision"] == "block" and "malformed hook stdin" in codex_bad["reason"], codex_bad
+
 
 def test_edit_retry_reminder_and_tooling_receipt_surface(tmp_path):
     root = _init_mini_repo(tmp_path)
@@ -1362,3 +1384,92 @@ def test_a_timed_out_hook_leaves_no_child_running(tmp_path):
     else:
         os.kill(child, 9)
         raise AssertionError(f"hook child {child} outlived the timed-out hook")
+
+
+def _bridge_module():
+    import importlib
+    sys.path.insert(0, str(REPO / "scripts"))
+    return importlib.import_module("agy-hook-bridge")
+
+
+def test_a_lane_writer_is_held_while_it_holds_a_claim_and_never_while_it_is_stopped(monkeypatch):
+    # Lanes section 47 (Astra plan pass, 2026-12-13): the run's guards allow a worker lane's stop, so the bridge holds
+    # it on the work it still holds; a lane being stopped, and an operator session, are never held.
+    bridge_mod = _bridge_module()
+    import lanes
+    monkeypatch.setenv("IMPOSSIBLE_OS_LANE", "lane-9")
+    monkeypatch.delenv("IMPOSSIBLE_OS_CODEX_WRITER", raising=False)
+    monkeypatch.setattr(lanes, "actionable_claims", lambda lane: ["todo/a.md section 3"] if lane == "lane-9" else [])
+    monkeypatch.setattr(lanes, "read_life", lambda lane: ({}, False))
+    reason = bridge_mod._writer_hold_reason(str(REPO))
+    assert reason and "todo/a.md section 3" in reason, reason
+    monkeypatch.setenv("IMPOSSIBLE_OS_REVIEWER", "1")                # an Astra pass the lane started is never held
+    assert bridge_mod._writer_hold_reason(str(REPO)) is None
+    monkeypatch.delenv("IMPOSSIBLE_OS_REVIEWER")
+    monkeypatch.setattr(lanes, "read_life", lambda lane: ({"stopping": True}, False))
+    assert bridge_mod._writer_hold_reason(str(REPO)) is None
+    monkeypatch.setattr(lanes, "read_life", lambda lane: ({}, False))
+    monkeypatch.setattr(lanes, "actionable_claims", lambda lane: [])
+    assert bridge_mod._writer_hold_reason(str(REPO)) is None
+    monkeypatch.setenv("IMPOSSIBLE_OS_LANE", "main")
+    assert bridge_mod._writer_hold_reason(str(REPO)) is None
+    monkeypatch.delenv("IMPOSSIBLE_OS_LANE")
+    assert bridge_mod._writer_hold_reason(str(REPO)) is None
+
+
+def test_a_standalone_codex_writer_is_held_while_its_checkout_has_work_left(tmp_path, monkeypatch):
+    bridge_mod = _bridge_module()
+    monkeypatch.delenv("IMPOSSIBLE_OS_LANE", raising=False)
+    origin, wt = tmp_path / "origin.git", tmp_path / "wt"
+    git = lambda *a, cwd=wt: subprocess.run(["git", "-C", str(cwd), *a], check=True, capture_output=True, text=True)
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+    subprocess.run(["git", "clone", "-q", str(origin), str(wt)], check=True, capture_output=True)
+    git("config", "user.email", "t@example.invalid"); git("config", "user.name", "t")
+    (wt / "f").write_text("1\n"); git("add", "f"); git("commit", "-qm", "one"); git("push", "-q", "origin", "HEAD:main")
+    git("fetch", "-q")
+    monkeypatch.delenv("IMPOSSIBLE_OS_CODEX_WRITER", raising=False)
+    (wt / "f").write_text("2\n")
+    assert bridge_mod._writer_hold_reason(str(wt)) is None          # an operator's session is never held
+    monkeypatch.setenv("IMPOSSIBLE_OS_CODEX_WRITER", "lane-5")
+    assert "1 uncommitted change" in bridge_mod._writer_hold_reason(str(wt))
+    git("stash", "push", "-qm", "lane-7 parked")                    # another writer's stash is not this one's
+    assert bridge_mod._writer_hold_reason(str(wt)) is None
+    (wt / "f").write_text("3\n"); git("stash", "push", "-qm", "lane5 D08 section 1 parked")
+    assert "1 stash" in bridge_mod._writer_hold_reason(str(wt))
+    git("stash", "drop", "-q", "stash@{0}"); git("stash", "drop", "-q")
+    git("commit", "-qam", "two", "--allow-empty")
+    assert "1 commit(s) not on origin" in bridge_mod._writer_hold_reason(str(wt))
+    git("push", "-q", "origin", "HEAD:main"); git("fetch", "-q")
+    assert bridge_mod._writer_hold_reason(str(wt)) is None
+
+
+def test_only_a_claim_the_lane_can_still_work_on_holds_it(tmp_path, monkeypatch):
+    # A section handed off and waiting for integration (state ready) is main's to move, never the worker's.
+    sys.path.insert(0, str(REPO / "scripts"))
+    import lanes
+    monkeypatch.setattr(lanes, "bus_dir", lambda: tmp_path)
+    (tmp_path / "claims.json").write_text(json.dumps({"claims": {
+        "a": {"owner": "lane-9", "state": "claimed", "todo_file": "todo/a.md", "section": 3},
+        "b": {"owner": "lane-9", "state": "ready", "todo_file": "todo/b.md", "section": 1},
+        "c": {"owner": "lane-9", "state": "landed", "todo_file": "todo/c.md", "section": 2},
+        "d": {"owner": "lane-2", "state": "claimed", "todo_file": "todo/d.md", "section": 4},
+    }}))
+    assert lanes.actionable_claims("lane-9") == ["todo/a.md section 3"]
+    (tmp_path / "claims.json").write_text("{torn")
+    assert lanes.actionable_claims("lane-9") == []
+
+
+def test_an_operator_codex_session_beside_an_armed_run_is_never_held(tmp_path):
+    # The run's guards judge only the run's own sessions (OVERNIGHT_SEQUENCER_RUN=1); an operator's Codex session in
+    # the same checkout carries no marker and stops freely, its stop still audited.
+    root = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    (root / ".claude/state").mkdir(parents=True)
+    (root / ".claude/state/sequencer-armed").write_text("1\n")
+    (root / ".claude/state/sequencer-run.json").write_text(json.dumps({"active": True, "phase": "SECTIONS"}))
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("OVERNIGHT_SEQUENCER_RUN", "IMPOSSIBLE_OS_LANE", "IMPOSSIBLE_OS_CODEX_WRITER")}
+    proc = subprocess.run([sys.executable, str(BRIDGE), "codex-stop"],
+                          input=json.dumps({"session_id": CONV_ID, "cwd": str(root)}), cwd=str(root), env=env,
+                          capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0 and json.loads(proc.stdout) == {}, (proc.stdout, proc.stderr)

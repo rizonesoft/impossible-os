@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""Approve this checkout's Codex Stop hook through Codex's own app-server (lanes section 47).
+
+Codex runs a project's `.codex/hooks.json` only once each hook is approved: the approval is a `trusted_hash` under
+`hooks.state` in the user's `config.toml`, which the interactive client writes when its operator says yes. Codex's
+app-server offers the same step to any client: `hooks/list` returns each hook's `key`, `currentHash` and
+`trustStatus` (`trusted`, `untrusted`, `modified`), and `config/value/write` records the hash. This script does that
+for one hook only, the Stop hook whose command runs `scripts/agy-hook-bridge.py codex-stop` from the checkout's own
+`.codex/hooks.json`, so a Codex lane is held like every other lane without a person at the keyboard. It never
+approves another hook, and Codex computes every hash. Adapted from Impossible Brand's `scripts/codex-hook-trust.py`
+(2026-12-13), with its Windows job-object code removed: this repository runs on Linux and WSL only.
+
+    python3 scripts/codex-hook-trust.py [--root DIR]          # approve the Stop hook when it is not trusted
+    python3 scripts/codex-hook-trust.py [--root DIR] --check  # report only: exit 0 when trusted, 1 when not
+
+Exit 2 when Codex is not installed, its app-server does not answer within 30 seconds, or the checkout has no such
+hook. `CODEX_HOOK_TRUST_SERVER`, a JSON list of strings, names another server command (tests use a stub);
+`CODEX_HOOK_TRUST_TIMEOUT` the seconds to wait for each answer.
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import queue
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+
+ROOT = Path(__file__).resolve().parents[1]
+HOOK_MARK = ("agy-hook-bridge.py", "codex-stop")
+TIMEOUT = float(os.environ.get("CODEX_HOOK_TRUST_TIMEOUT") or 30.0)
+
+
+class TrustError(Exception):
+    """A refusal the command line prints as one line and exit 2."""
+
+
+def _server_command() -> list[str]:
+    override = os.environ.get("CODEX_HOOK_TRUST_SERVER")
+    if override:
+        try:
+            command = json.loads(override)
+        except ValueError:
+            command = None
+        if not (isinstance(command, list) and command and all(isinstance(part, str) for part in command)):
+            raise TrustError("CODEX_HOOK_TRUST_SERVER must be a JSON list of strings (the server command)")
+        return command
+    codex = shutil.which("codex")
+    if codex is None:
+        raise TrustError("codex is not installed (not on PATH)")
+    return [codex, "app-server"]
+
+
+class AppServer:
+    """`codex app-server` over stdio: one JSON-RPC object a line. Its process group ends when it closes."""
+
+    def __init__(self, command: list[str], cwd: Path):
+        self.proc = subprocess.Popen(command, cwd=str(cwd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL, text=True, encoding="utf-8", start_new_session=True)
+        self.replies: queue.Queue = queue.Queue()
+        threading.Thread(target=self._read, daemon=True).start()
+        self.next_id = 0
+
+    def _read(self) -> None:
+        assert self.proc.stdout is not None
+        for line in self.proc.stdout:
+            try:
+                message = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(message, dict) and "id" in message:
+                self.replies.put(message)
+
+    def call(self, method: str, params: dict) -> dict:
+        self.next_id += 1
+        assert self.proc.stdin is not None
+        self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params}) + "\n")
+        self.proc.stdin.flush()
+        while True:
+            try:
+                message = self.replies.get(timeout=TIMEOUT)
+            except queue.Empty:
+                raise TrustError(f"codex app-server did not answer {method} within {TIMEOUT:.0f} seconds") from None
+            if message.get("id") != self.next_id:
+                continue
+            if "error" in message:
+                raise TrustError(f"codex app-server refused {method}: {message['error']}")
+            return message.get("result") or {}
+
+    def notify(self, method: str) -> None:
+        assert self.proc.stdin is not None
+        self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": method}) + "\n")
+        self.proc.stdin.flush()
+
+    def close(self) -> None:
+        """End the server's whole process group, whether or not its first process is still running."""
+        try:
+            os.killpg(self.proc.pid, signal.SIGKILL)
+        except ProcessLookupError:  # every process in the group has ended already
+            pass
+        for pipe in (self.proc.stdin, self.proc.stdout):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except OSError:  # a pipe whose far end died mid-write is closed all the same
+                    pass
+        try:
+            self.proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            print(f"codex-hook-trust: app-server {self.proc.pid} still running after kill", file=sys.stderr)
+
+
+def _session(root: Path):
+    server = AppServer(_server_command(), root)
+    try:
+        server.call("initialize", {"clientInfo": {"name": "impossible-os-codex-hook-trust", "version": "1"}})
+        server.notify("initialized")
+    except BaseException:
+        server.close()
+        raise
+    return server
+
+
+def _same_file(a: str, b: Path) -> bool:
+    try:
+        return os.path.realpath(a) == os.path.realpath(str(b))
+    except (OSError, ValueError):
+        return False
+
+
+def stop_hooks(listing: dict, root: Path) -> list[dict]:
+    """This checkout's Codex Stop hooks among a `hooks/list` answer: project hooks from its own `.codex/hooks.json`
+    whose command runs `agy-hook-bridge.py codex-stop`."""
+    hook_file = root / ".codex" / "hooks.json"
+    found = []
+    for entry in listing.get("data", []):
+        for hook in entry.get("hooks", []):
+            command = str(hook.get("command", ""))
+            if (hook.get("source") == "project" and hook.get("eventName") == "stop"
+                    and _same_file(str(hook.get("sourcePath", "")), hook_file)
+                    and all(mark in command for mark in HOOK_MARK)):
+                found.append(hook)
+    return found
+
+
+def _list(root: Path) -> list[dict]:
+    server = _session(root)
+    try:
+        return stop_hooks(server.call("hooks/list", {"cwds": [str(root)]}), root)
+    finally:
+        server.close()
+
+
+def _write(root: Path, key_path: str, value: dict) -> None:
+    server = _session(root)
+    try:
+        server.call("config/value/write", {"keyPath": key_path, "mergeStrategy": "upsert", "value": value})
+    finally:
+        server.close()
+
+
+def trust(root: Path = ROOT, check: bool = False) -> list[dict]:
+    """Each Stop hook's key, its trust status before, and whether it was approved now. Codex lists a project's hooks
+    only once the project is trusted (`projects.<path>.trust_level`), so a project whose hooks are not listed is
+    trusted first, as the interactive client does when its operator says yes."""
+    root = Path(root).resolve()
+    if not (root / ".codex" / "hooks.json").is_file():
+        raise TrustError(f"{root / '.codex' / 'hooks.json'} does not exist")
+    hooks = _list(root)
+    if not hooks and not check:
+        _write(root, "projects", {str(root): {"trust_level": "trusted"}})
+        hooks = _list(root)
+    if not hooks:
+        raise TrustError("Codex lists no Stop hook running agy-hook-bridge.py codex-stop for this checkout; "
+                         "the project may not be trusted in Codex yet")
+    results = []
+    for hook in hooks:
+        status = str(hook.get("trustStatus"))
+        enabled = hook.get("enabled", True) is not False
+        approved = False
+        # A hook the operator disabled in Codex stays disabled: the choice is theirs. It is reported, never re-enabled.
+        if status != "trusted" and enabled and not check:
+            _write(root, "hooks.state", {hook["key"]: {"trusted_hash": hook["currentHash"]}})
+            approved = True
+        results.append({"key": hook["key"], "status": status, "enabled": enabled, "approved": approved})
+    return results
+
+
+def main(argv: list[str]) -> int:
+    args = list(argv)
+    root = ROOT
+    if "--root" in args:
+        i = args.index("--root")
+        if i + 1 >= len(args):
+            print(__doc__.split("\n\n")[2], file=sys.stderr)
+            return 2
+        root = Path(args[i + 1])
+        del args[i:i + 2]
+    check = args == ["--check"]
+    if args and not check:
+        print(__doc__.split("\n\n")[2], file=sys.stderr)
+        return 2
+    try:
+        results = trust(root, check=check)
+    except (TrustError, OSError) as error:
+        print(f"codex-hook-trust: {error}", file=sys.stderr)
+        return 2
+    for result in results:
+        word = "approved" if result["approved"] else result["status"]
+        if not result["enabled"]:
+            word += ", disabled in Codex"
+        print(f"codex-hook-trust: {word}: {result['key']}")
+    if any(not r["enabled"] for r in results) or (check and any(r["status"] != "trusted" for r in results)):
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

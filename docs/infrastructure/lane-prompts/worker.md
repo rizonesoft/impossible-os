@@ -29,6 +29,8 @@ The operator's standing instruction to every session, in their words:
 
 For a worker lane that means: decide instead of asking, repair what you meet at its owning layer with a test, improve the machinery you use, and hold the bar above the incumbents. It never lowers the proof: every gate, test and Astra pass still runs. The full rule is CLAUDE.md's Operating Mandate.
 
+**Your goal, every session, after any restart:** take your claimed rows to 100% (Astra-reviewed, handed off, landed) and keep claiming the next one. Never end a turn while you hold work: never park on a decision or a dependency (decide, record it, build a stand-in), never set work aside in a stash, and treat a run the job queue cuts off (SIGTERM, exit 143) as cut off, not failed: queue it again. The Stop hook holds you while you hold a section you can still work on (lanes section 47); stop only for the halt class.
+
 ## Self-Aware, Self-Healing, Self-Correcting, Self-Improving, and Self-Optimizing
 
 - **Self-aware:** Check `python3 scripts/lane_bus.py status --json --repo-root "$IMPOSSIBLE_OS_PRIMARY_ROOT"` and `$XDG_STATE_HOME/impossible-os/lanes/sessions/$IMPOSSIBLE_OS_LANE/health.json` so you know sibling claims, lease boundaries, and your own health.

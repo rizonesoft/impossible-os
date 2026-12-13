@@ -53,7 +53,12 @@ case "$CMD" in
       # One writer per lane number: lane.sh session-start makes the session under lane N's lifecycle lock, only when
       # the mapped lane N can be told to have no writer, and records the writer pane in it (scripts/watcher/panes.py
       # reads it); lane.sh start refuses in turn while this session runs. Either refusal stops here.
+      # The Codex Stop hook (.codex/hooks.json) holds this writer while its checkout has work left, once Codex has
+      # approved it (lanes section 47); an approval that fails is said, never a refused start.
+      python3 "$ROOT/scripts/codex-hook-trust.py" --root "$WT" \
+        || echo "WARN: the Codex Stop hook is not approved for $WT; this lane can stop with work left" >&2
       (cd "$ROOT" && bash scripts/lane.sh session-start "lane-$N" "lane-$N-codex" "$WT" -- -e RUN_ENGINE=codex \
+        -e "IMPOSSIBLE_OS_CODEX_WRITER=lane-$N" \
         "codex 'Read $BRIEF and work as it says.'") || exit 1
     }
     T attach -t "$SESSION" ;;

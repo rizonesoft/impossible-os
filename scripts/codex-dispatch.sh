@@ -281,7 +281,8 @@ run_companion() {
     unlocked env PASS_COMPANION="$COMPANION" PASS_EFFORT="$EFFORT" PASS_DIR="$PASS_DATA" \
         python3 "$LIMITER" "${deadline[@]}" 'p="$(cat -- "$PASS_DIR/prompt" && printf x)" || exit 2
             exec env -u CODEX_COMPANION_APP_SERVER_ENDPOINT -u CODEX_COMPANION_APP_SERVER_PID_FILE \
-                -u CODEX_COMPANION_APP_SERVER_LOG_FILE CLAUDE_PLUGIN_DATA="$PASS_DIR" TMPDIR="$PASS_DIR" \
+                -u CODEX_COMPANION_APP_SERVER_LOG_FILE -u IMPOSSIBLE_OS_LANE -u IMPOSSIBLE_OS_CODEX_WRITER \
+                IMPOSSIBLE_OS_REVIEWER=1 CLAUDE_PLUGIN_DATA="$PASS_DIR" TMPDIR="$PASS_DIR" \
                 node "$PASS_COMPANION" adversarial-review ${PASS_EFFORT:+--effort "$PASS_EFFORT"} -- "${p%x}"' \
         >> "$log" 2>&1 &
     PASS_SUPERVISOR=$!

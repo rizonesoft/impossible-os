@@ -1236,32 +1236,115 @@ def handle_post_invocation(payload: dict[str, Any], root: Path) -> dict[str, Any
     return _to_inject_steps(_dedupe(messages))
 
 
-def handle_stop(payload: dict[str, Any], root: Path) -> dict[str, Any]:
-    claude_payload = {
-        "session_id": str(payload.get("conversationId") or ""),
-        "transcript_path": str(payload.get("transcriptPath") or ""),
-        "cwd": _effective_cwd(payload, root),
-    }
+def _git_lines(cwd: str, *args: str) -> list[str] | None:
+    try:
+        r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.splitlines() if r.returncode == 0 else None
+
+
+def _writer_hold_reason(cwd: str) -> str | None:
+    """Why an unattended writer may not stop yet, from the work it still holds (lanes section 47), or None.
+
+    The run's guards hold only the session armed as the run; a worker lane and a standalone Codex writer were allowed
+    to stop with work left, and only the heartbeat's idle nudge brought them back (Astra, plan pass, 2026-12-13). A
+    lane writer (IMPOSSIBLE_OS_LANE, never main) is held while it holds a section it can still work on (not one
+    handed off and waiting for integration), unless its lane is being stopped. A standalone writer (IMPOSSIBLE_OS_CODEX_WRITER, set by its launcher) is held while its checkout has
+    uncommitted work, commits main does not hold, or a stash of its own. An operator's own session carries neither and is never
+    held. A read that fails holds nothing: the guard must never trap a writer on a fault of its own."""
+    if os.environ.get("IMPOSSIBLE_OS_REVIEWER") == "1":
+        return None                                  # a read-only Astra pass a writer started is never held
+    lane = os.environ.get("IMPOSSIBLE_OS_LANE", "")
+    if lane and lane != "main":
+        try:
+            sys.path.insert(0, str(SCRIPT_REPO / "scripts"))
+            import lanes  # noqa: PLC0415  (the lane library beside this script)
+            life, _ = lanes.read_life(lane)
+            if life.get("stopping"):
+                return None
+            held = lanes.actionable_claims(lane)
+        except Exception:  # noqa: BLE001  fail-direction: an unreadable lane state holds nothing
+            return None
+        if held:
+            return (f"[lane-stop] {lane} still holds {', '.join(held)}: finish it and hand it off, or release the "
+                    "claim, before you stop. Then poll the bus and claim the next row.")
+        return None
+    writer = os.environ.get("IMPOSSIBLE_OS_CODEX_WRITER", "")
+    if not writer:
+        return None
+    left = []
+    dirty = _git_lines(cwd, "status", "--porcelain")
+    if dirty:
+        left.append(f"{len(dirty)} uncommitted change(s)")
+    ahead = _git_lines(cwd, "rev-list", "HEAD", "--not", "--remotes=origin")
+    if ahead:
+        left.append(f"{len(ahead)} commit(s) not on origin")
+    # refs/stash is shared by every worktree: count only this writer's own (its name, with or without the dash).
+    tag = writer.replace("-", "").lower()
+    stashes = [st for st in (_git_lines(cwd, "stash", "list") or []) if tag in st.replace("-", "").lower()]
+    if stashes:
+        left.append(f"{len(stashes)} stash(es)")
+    if left:
+        return (f"[writer-stop] {writer} has work left: {', '.join(left)}. Finish and push it (restore any stash), "
+                "then take the next row. Stop only at plan exhaustion or the halt class.")
+    return None
+
+
+def _stop_reason(claude_payload: dict[str, Any], root: Path, cancelled: bool, run_only: bool = False) -> str | None:
+    """Why this stop is held, or None when it is allowed: the one decision every engine's Stop hook reaches.
+
+    `stop_audit.py` records the stop first; an operator's cancel is never held; then `overnight_guard.py stop` and
+    `run_phase_guard.py stop` decide, all inside one budget, exactly as Claude Code's own Stop hooks do."""
     deadline = time.monotonic() + _STOP_BUDGET_S
     audit_rem = deadline - time.monotonic()
     if audit_rem > 0.5:
         _run_hook(root, "stop_audit.py", [], claude_payload, timeout=max(1, min(10, int(audit_rem))))
-    if payload.get("terminationReason") == "USER_CANCELED":
-        return {"decision": "allow"}
+    if cancelled:
+        return None
+    # With RUN_ONLY (Codex's hook) the run's guards judge only the unattended run's own sessions: one the run started
+    # carries OVERNIGHT_SEQUENCER_RUN=1, and an operator's Codex session in the same checkout is never held by the
+    # run's state (Astra, plan pass, 2026-12-13: overnight_guard reads checkout-wide state without asking whose session
+    # it is). Antigravity's hook keeps its fail-closed contract unchanged.
+    if run_only and os.environ.get("OVERNIGHT_SEQUENCER_RUN") != "1":
+        return _writer_hold_reason(str(claude_payload.get("cwd") or root))
     for hook, args, timeout in (
         ("overnight_guard.py", ["stop"], 5),
         ("run_phase_guard.py", ["stop"], 10),
     ):
         remaining = deadline - time.monotonic()
         if remaining <= 0.5:
-            return {"decision": "continue", "reason": f"[agy-hook-bridge] BLOCK: Stop budget exceeded before {hook}"}
+            return f"[agy-hook-bridge] BLOCK: Stop budget exceeded before {hook}"
         effective_timeout = max(1, min(timeout, int(remaining)))
         rc, out, err = _run_hook(root, hook, args, claude_payload, timeout=effective_timeout, blocking=True)
         reason = _block_reason(rc, out, err, blocking=True, hook_name=hook)
         if reason is not None:
-            return {"decision": "continue", "reason": reason}
-    return {"decision": "allow"}
+            return reason
+    return _writer_hold_reason(str(claude_payload.get("cwd") or root))
 
+
+def handle_stop(payload: dict[str, Any], root: Path) -> dict[str, Any]:
+    """Antigravity's Stop hook: held with `{"decision": "continue"}`."""
+    claude_payload = {
+        "session_id": str(payload.get("conversationId") or ""),
+        "transcript_path": str(payload.get("transcriptPath") or ""),
+        "cwd": _effective_cwd(payload, root),
+    }
+    reason = _stop_reason(claude_payload, root, payload.get("terminationReason") == "USER_CANCELED")
+    return {"decision": "continue", "reason": reason} if reason is not None else {"decision": "allow"}
+
+
+def handle_codex_stop(payload: dict[str, Any], root: Path) -> dict[str, Any]:
+    """Codex's Stop hook (`.codex/hooks.json`): Codex sends Claude Code's payload (`session_id`, `transcript_path`,
+    `cwd`) and is held with `{"decision": "block"}`; an allowed stop answers `{}`. Lanes section 47 (2026-12-13):
+    a Codex session had no Stop hook, so Codex lanes stopped with work left."""
+    claude_payload = {
+        "session_id": str(payload.get("session_id") or ""),
+        "transcript_path": str(payload.get("transcript_path") or ""),
+        "cwd": _effective_cwd(payload, root),
+    }
+    reason = _stop_reason(claude_payload, root, cancelled=False, run_only=True)
+    return {"decision": "block", "reason": reason} if reason is not None else {}
 
 def _selftest() -> int:
     em = chr(0x2014)
@@ -1320,6 +1403,7 @@ def main(argv: list[str]) -> int:
         "pre-invocation": handle_pre_invocation,
         "post-invocation": handle_post_invocation,
         "stop": handle_stop,
+        "codex-stop": handle_codex_stop,
     }
     budget_env = {"session-start": "AGY_SESSION_START_BUDGET_SECS", "pre-invocation": "AGY_PRE_INVOCATION_BUDGET_SECS"}
     deadline = time.monotonic() + float(os.environ.get(budget_env.get(cmd, ""), "12"))
@@ -1334,6 +1418,9 @@ def main(argv: list[str]) -> int:
             return 0
         if cmd == "stop":
             print(json.dumps({"decision": "continue", "reason": f"[agy-hook-bridge] BLOCK: malformed hook stdin ({stdin_err})"}))
+            return 0
+        if cmd == "codex-stop":
+            print(json.dumps({"decision": "block", "reason": f"[agy-hook-bridge] BLOCK: malformed hook stdin ({stdin_err})"}))
             return 0
     root = _resolve_root(payload)
     if cmd in ("session-start", "pre-invocation"):
