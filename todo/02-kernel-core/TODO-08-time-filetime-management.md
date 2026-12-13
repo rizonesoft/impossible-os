@@ -599,6 +599,7 @@ Apply the stored NTP frequency/slew correction (from §17 `ke_ntp_adjtime`) to t
 
 The boot wall clock reads only the CMOS RTC and publishes it as UTC (no firmware GetTime after ExitBootServices: a call that never returns has nothing behind it, todo/answers.md Q81). A machine whose CMOS keeps local civil time, the Windows default, then runs offset by its zone. Windows reads the RTC as local unless `HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation\RealTimeIsUniversal` is 1; Linux reads it as UTC unless `/etc/adjtime` says LOCAL.
 
+> **WHPX evidence (2026-12-13, `d6a7c5d6f`).** The guest logged `05:13:19 UTC (RTC)` at 03:13 UTC on the host. QEMU used `-rtc base=localtime` on a SAST (UTC+2) host.
 - [ ] Read `RealTimeIsUniversal` once the registry is up and re-anchor the wall clock: local basis subtracts `timezone_total_bias()` from the seeded CMOS time; default UTC until then
 - [ ] Write the RTC back in the same basis when the time is set (`KeSetSystemTimeEx`), so a dual-boot machine keeps one convention
 - [ ] Unit tests (`TEST_CAT_SCHED`): a UTC+2 local-basis RTC at 14:00 publishes 12:00 UTC, across a date boundary; UTC basis passes through
