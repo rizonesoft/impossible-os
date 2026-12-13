@@ -73,6 +73,10 @@ run_queue_t *sched_rq_for_cpu(uint32_t cpu_id);
 /* Return the active dispatching run queue (CPU 0 while APs park). */
 run_queue_t *sched_rq_dispatch_target(void);
 
+/* Return a lock-synchronized snapshot of the dispatch run queue's occupancy
+ * bitmap (safe from any CPU without direct unlocked rq->bitmap reads). */
+uint64_t sched_rq_bitmap_snapshot(void);
+
 /* ---- O(1) run-queue primitives ------------------------------------------ */
 
 /* Enqueue thread at the tail of its sched_prio FIFO queue and set its bitmap

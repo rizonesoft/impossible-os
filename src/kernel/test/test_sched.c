@@ -3089,6 +3089,33 @@ static void test_sched_pi_and_lifecycle_invariants(void)
         }
     }
 
+    /* Terminating a QUEUED (THREAD_READY, rq_queued == 1) target must unlink
+     * it from the run queue immediately and keep rq invariants valid. */
+    {
+        event_t q_ev;
+        struct sched_ev_wait_ctx qctx;
+        int qtid;
+
+        event_init(&q_ev, "sched_qterm_ev", EVENT_MANUAL_RESET, 0);
+        qctx.ev = &q_ev;
+        qctx.finished = 0;
+        qtid = kthread_create(sched_test_idle_worker, (void *)&qctx, 0);
+        TEST_ASSERT(qtid > 0, "create queued target for NtTerminateThread");
+        if (qtid > 0) {
+            TEST_ASSERT_EQ(cur->threads[qtid].rq_queued, 1u,
+                           "freshly created kthread is queued on run queue");
+            st = ssdt_dispatch(SSDT_NtTerminateThread, (uint64_t)(uint32_t)qtid,
+                               0x77, 0, 0, 0, 0);
+            TEST_ASSERT_EQ(st, STATUS_SUCCESS, "NtTerminateThread on queued target succeeds");
+            TEST_ASSERT_EQ(cur->threads[qtid].rq_queued, 0u,
+                           "queued target unlinked from run queue immediately");
+            TEST_ASSERT_EQ(rq_verify_invariants(sched_rq_dispatch_target()), 0,
+                           "rq invariants valid after queued-target termination");
+            TEST_ASSERT_EQ(thread_join((uint32_t)qtid), 0x77,
+                           "thread_join collects queued-target exit status");
+        }
+    }
+
     TEST_ASSERT_EQ(rq_verify_invariants(sched_rq_dispatch_target()), 0,
                    "rq invariants valid after lifecycle test completion");
 }

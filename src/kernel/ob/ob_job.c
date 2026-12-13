@@ -103,8 +103,12 @@ static void job_kill_all_members(JOB_OBJECT *job, int32_t exit_code)
             }
             task_terminate_remote(t, exit_code);
         }
-        if (self_in_job && self)
-            task_terminate_remote(self, exit_code);
+        if (self_in_job && self) {
+            if (self->pid != 0)
+                task_exit(exit_code);
+            else
+                task_terminate_remote(self, exit_code);
+        }
     }
 }
 

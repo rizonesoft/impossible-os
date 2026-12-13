@@ -102,7 +102,7 @@ static void idle_thread_entry(void)
         pm_idle_c1();
         /* In cooperative mode (sched_enabled == 0), yield immediately once an
          * IRQ has made any thread runnable so waiters never stall in idle. */
-        if (sched_rq_dispatch_target()->bitmap != 0)
+        if (sched_rq_bitmap_snapshot() != 0ULL)
             yield();
     }
 }

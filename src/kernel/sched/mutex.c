@@ -200,11 +200,19 @@ void mutex_unlock(mutex_t *m)
     if (m->lock_order > 0 && current_max_lock_order == m->lock_order)
         current_max_lock_order = 0;
 
-    /* Wake every waiter: the scheduler runs the most urgent, and the others
-     * queue again. To wake one alone would strand the rest when that one is
-     * terminated before it takes the mutex. */
-    for (i = 0; i < m->num_waiters; i++)
-        task_wake_thread(task_get_by_pid(m->waiter_tasks[i]), m->waiter_threads[i]);
+    /* Wake every live waiter that is still blocked on THIS mutex, clearing
+     * mutex_blocked_on under m->guard so a retired/reused slot is never woken
+     * from an unrelated wait. */
+    for (i = 0; i < m->num_waiters; i++) {
+        struct task *wt = task_get_by_pid(m->waiter_tasks[i]);
+        uint32_t wtid = m->waiter_threads[i];
+        if (!wt || wt->state == TASK_DEAD || wtid >= wt->num_threads)
+            continue;
+        if (wt->threads[wtid].mutex_blocked_on == m) {
+            wt->threads[wtid].mutex_blocked_on = (mutex_t *)0;
+            task_wake_thread(wt, wtid);
+        }
+    }
     m->num_waiters = 0;
 
     /* Release the lock */
@@ -245,13 +253,14 @@ int mutex_is_locked(mutex_t *m)
     return atomic_read(&m->locked) ? 1 : 0;
 }
 
-void mutex_recompute_pi(mutex_t *m)
+void mutex_recompute_pi_depth(mutex_t *m, uint32_t depth)
 {
     uint64_t rflags;
-    uint32_t i;
+    uint32_t i, write_idx = 0;
     uint8_t best = (uint8_t)SCHED_PRIO_LEVELS;
+    mutex_t *owner_next_wait = (mutex_t *)0;
 
-    if (!m)
+    if (!m || depth >= 8u)
         return;
 
     spin_lock_irqsave(&m->guard, &rflags);
@@ -267,12 +276,17 @@ void mutex_recompute_pi(mutex_t *m)
         {
             struct thread *wthr = &wt->threads[wtid];
             if (__atomic_load_n(&wthr->state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED &&
-                wthr->mutex_blocked_on == m &&
-                wthr->sched_prio < best) {
-                best = wthr->sched_prio;
+                wthr->mutex_blocked_on == m) {
+                /* Compact live waiters in place so retired slots are removed. */
+                m->waiter_tasks[write_idx]   = m->waiter_tasks[i];
+                m->waiter_threads[write_idx] = m->waiter_threads[i];
+                write_idx++;
+                if (wthr->sched_prio < best)
+                    best = wthr->sched_prio;
             }
         }
     }
+    m->num_waiters = write_idx;
 
     if (best < SCHED_PRIO_LEVELS) {
         if (!m->pi_active) {
@@ -293,5 +307,21 @@ void mutex_recompute_pi(mutex_t *m)
         m->pi_prio = 0;
         thread_unboost_sched_priority(m->owner_task, m->owner_thread, old_prio);
     }
+
+    /* Propagate effective-priority changes transitively if this mutex's owner
+     * is itself blocked waiting on another mutex. */
+    {
+        struct task *ot = task_get_by_pid(m->owner_task);
+        if (ot && ot->state != TASK_DEAD && m->owner_thread < ot->num_threads)
+            owner_next_wait = ot->threads[m->owner_thread].mutex_blocked_on;
+    }
     spin_unlock_irqrestore(&m->guard, rflags);
+
+    if (owner_next_wait && owner_next_wait != m)
+        mutex_recompute_pi_depth(owner_next_wait, depth + 1u);
+}
+
+void mutex_recompute_pi(mutex_t *m)
+{
+    mutex_recompute_pi_depth(m, 0u);
 }

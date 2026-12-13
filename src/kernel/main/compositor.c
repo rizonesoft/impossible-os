@@ -17,6 +17,7 @@
 #include "kernel/nt/filetime.h"
 #include "kernel/timer.h"
 #include "kernel/sched/task.h"
+#include "kernel/sched/ktimer.h"
 #include "kernel/klog.h"
 #include "cursor.h"
 #include "desktop/wm.h"
@@ -175,6 +176,18 @@ uint32_t compositor_step_frames(uint32_t n)
 static uint64_t s_stack_sample_presents;
 static uint64_t s_stack_peak_reported;
 
+static kernel_timer_t s_comp_restore_timer;
+static KDPC           s_comp_restore_dpc;
+
+static void compositor_restore_prio_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)
+{
+    (void)dpc;
+    (void)ctx;
+    (void)arg1;
+    (void)arg2;
+    sched_set_thread_priority(0, 0, SCHED_PRIO_USER);
+}
+
 void compositor_run(void)
 {
     if (s_compositor_headless) {
@@ -216,6 +229,9 @@ void compositor_run(void)
         for (;;)
             pm_idle_c1();   /* permanent park: same halt, with idle accounting */
     }
+
+    KeInitializeTimer(&s_comp_restore_timer);
+    KeInitializeDpc(&s_comp_restore_dpc, compositor_restore_prio_dpc, (void *)0);
 
     fb_fill_rect(0, 0, fb_get_width(), fb_get_height(), 0x00000000);
 
@@ -524,15 +540,22 @@ void compositor_run(void)
         /* Periodically write AHCI error counters to registry */
         ahci_flush_error_counters();
 
-        /* If any user thread at priorities 21..39 is queued, briefly yield at
-         * SCHED_PRIO_IDLE so background priorities make progress on an idle
-         * desktop, then keep PID 0 runnable through pm_idle_c1() (STI;HLT) so
-         * a shell polling SYS_READ inside INT 0x80 with IF=0 always has a
-         * runnable partner that re-enables interrupts and accounts BSP idle. */
-        if ((sched_rq_dispatch_target()->bitmap >> (SCHED_PRIO_USER + 1u)) != 0ULL) {
-            sched_set_thread_priority(0, 0, SCHED_PRIO_IDLE);
-            yield();
-            sched_set_thread_priority(0, 0, SCHED_PRIO_USER);
+        /* When no 0..20 thread is queued and a background user thread (21..39)
+         * is ready, arm a 1-tick DPC to restore PID 0 to level 20, drop to
+         * SCHED_PRIO_IDLE, and yield so background threads progress without
+         * allowing a spinning priority-21 thread or priority-20 shell to lock
+         * out the compositor. */
+        {
+            uint64_t bm = sched_rq_bitmap_snapshot();
+            if ((bm & ((1ULL << (SCHED_PRIO_USER + 1u)) - 1ULL)) == 0ULL &&
+                (bm >> (SCHED_PRIO_USER + 1u)) != 0ULL) {
+                KeSetTimer(&s_comp_restore_timer, system_get_ticks() + 1ULL,
+                           &s_comp_restore_dpc);
+                sched_set_thread_priority(0, 0, SCHED_PRIO_IDLE);
+                yield();
+                KeCancelTimer(&s_comp_restore_timer);
+                sched_set_thread_priority(0, 0, SCHED_PRIO_USER);
+            }
         }
         pm_idle_c1();
     }

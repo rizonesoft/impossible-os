@@ -17,6 +17,7 @@
 #include "kernel/nt/service_numbers.h"
 #include "kernel/sched/task.h"
 #include "kernel/sched/event.h"
+#include "kernel/sched/ktimer.h"
 #include "kernel/sched/mutex.h"
 #include "kernel/sched/semaphore.h"
 #include "kernel/ob/ob.h"
@@ -880,6 +881,16 @@ static NTSTATUS NtWaitForSingleObject_handler(uint64_t a1, uint64_t a2, uint64_t
  * a1 = Count, a2 = HANDLE* array, a3 = WaitType (WaitAll/WaitAny),
  * a4 = Alertable (bool), a5 = int64_t* Timeout.
  * ----------------------------------------------------------------------- */
+static void nt_wait_multi_timer_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)
+{
+    event_t *ev = (event_t *)ctx;
+    (void)dpc;
+    (void)arg1;
+    (void)arg2;
+    if (ev)
+        event_set(ev);
+}
+
 static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint64_t a3,
                                                  uint64_t a4, uint64_t a5)
 {
@@ -1026,7 +1037,23 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
              * defined limit status rather than a bare timeout. */
             return limit_hit ? STATUS_MUTANT_LIMIT_EXCEEDED : STATUS_TIMEOUT;
         }
-        yield();
+        /* Block off the run queue for 1 tick via KTIMER + DPC + event_wait so
+         * a lower-priority signaler (e.g. level 25 vs level 24) is never
+         * starved by a runnable multi-object waiter. KeCancelTimer +
+         * KeFlushQueuedDpcs guarantees stack lifetime safety before return. */
+        {
+            event_t wait_ev;
+            kernel_timer_t wait_tmr;
+            KDPC wait_dpc;
+
+            event_init(&wait_ev, "wait_multi", EVENT_AUTO_RESET, 0);
+            KeInitializeTimer(&wait_tmr);
+            KeInitializeDpc(&wait_dpc, nt_wait_multi_timer_dpc, &wait_ev);
+            KeSetTimer(&wait_tmr, system_get_ticks() + 1ULL, &wait_dpc);
+            event_wait(&wait_ev);
+            KeCancelTimer(&wait_tmr);
+            KeFlushQueuedDpcs();
+        }
     }
 }
 

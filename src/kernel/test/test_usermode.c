@@ -46,6 +46,7 @@
 #include "kernel/mm/pmm.h"
 #include "kernel/fs/vfs.h"
 #include "kernel/sched/task.h"
+#include "kernel/sched/ktimer.h"
 #include "kernel/sched/spinlock.h"
 #include "kernel/ipc/signal.h"
 #include "kernel/ob/ob_process.h"
@@ -699,15 +700,32 @@ static uint64_t u_wait_ticks_per_ms_live(void)
     return hz / 1000ULL;
 }
 
+static kernel_timer_t s_uwait_restore_timer;
+static KDPC           s_uwait_restore_dpc;
+static uint32_t       s_uwait_restore_pid;
+static uint32_t       s_uwait_restore_tid;
+static uint8_t        s_uwait_restore_prio;
+
+static void u_wait_restore_prio_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)
+{
+    (void)dpc;
+    (void)ctx;
+    (void)arg1;
+    (void)arg2;
+    sched_set_thread_priority(s_uwait_restore_pid, s_uwait_restore_tid,
+                              s_uwait_restore_prio);
+}
+
 /* Yield at the lowest occupied user priority (20..39) while supervising a
- * ring-3 test binary or reaping descendants, so binaries at ANY legal user
- * priority (20 through 39) run in FIFO round-robin AND a spinning binary at
- * that priority is still preempted on tick so the watchdog deadline fires. */
+ * ring-3 test binary or reaping descendants, with a 1-tick DPC backstop that
+ * restores the supervisor's normal priority so mixed-priority workloads
+ * (e.g. a spinning level-20 child plus a level-39 descendant) can never
+ * starve the watchdog deadline check. */
 static void u_wait_yield_fair(void)
 {
     struct thread *me = thread_current();
     uint8_t saved_sp = me ? me->sched_base_prio : (uint8_t)SCHED_PRIO_KERNEL;
-    uint64_t bm = sched_rq_dispatch_target()->bitmap;
+    uint64_t bm = sched_rq_bitmap_snapshot();
     uint32_t target_p = SCHED_PRIO_USER;
 
     if (bm != 0ULL) {
@@ -715,11 +733,21 @@ static void u_wait_yield_fair(void)
         if (lowest_occ > target_p && lowest_occ < SCHED_PRIO_LEVELS)
             target_p = lowest_occ;
     }
-    if (me && saved_sp < (uint8_t)target_p)
+    if (me && saved_sp < (uint8_t)target_p) {
+        s_uwait_restore_pid  = me->parent_task;
+        s_uwait_restore_tid  = me->id;
+        s_uwait_restore_prio = saved_sp;
+        KeInitializeTimer(&s_uwait_restore_timer);
+        KeInitializeDpc(&s_uwait_restore_dpc, u_wait_restore_prio_dpc, (void *)0);
+        KeSetTimer(&s_uwait_restore_timer, system_get_ticks() + 1ULL,
+                   &s_uwait_restore_dpc);
         sched_set_thread_priority(me->parent_task, me->id, target_p);
-    yield();
-    if (me && saved_sp < (uint8_t)target_p)
+        yield();
+        KeCancelTimer(&s_uwait_restore_timer);
         sched_set_thread_priority(me->parent_task, me->id, saved_sp);
+    } else {
+        yield();
+    }
 }
 
 static const struct utest_wait_ops u_wait_ops_live = {

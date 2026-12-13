@@ -72,5 +72,8 @@ int mutex_is_locked(mutex_t *m);
 int mutex_held_by_current(mutex_t *m);
 
 /* Recompute m's priority-inheritance donation from its current live blocked
- * waiters (called when a blocked waiter's priority changes or it terminates). */
+ * waiters (called when a blocked waiter's priority changes or it terminates).
+ * Compacts retired waiters out of the wait array and propagates transitively
+ * up to a bounded depth. */
 void mutex_recompute_pi(mutex_t *m);
+void mutex_recompute_pi_depth(mutex_t *m, uint32_t depth);

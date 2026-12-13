@@ -107,6 +107,19 @@ static NTSTATUS NtCreateProcess_handler(uint64_t a1, uint64_t a2, uint64_t a3,
         }
     }
 
+    /* Pre-check caller handle-table capacity BEFORE allocating a published
+     * task slot so handle-table exhaustion never consumes TASK_MAX capacity. */
+    {
+        HANDLE_TABLE *ht = &task_current()->handle_table;
+        uint32_t lim = ht->handle_limit ? ht->handle_limit
+                                        : (uint32_t)HANDLE_TABLE_ABSOLUTE_MAX;
+        if (ht->count >= lim) {
+            if (inherited_filter)
+                kfree(inherited_filter);
+            return STATUS_NO_MEMORY;
+        }
+    }
+
     /* Create a kernel task (no entry point -- caller must exec into it) */
     pid = task_create((task_entry_t)0, "NtProcess");
     if (pid < 0) {
@@ -431,10 +444,14 @@ static NTSTATUS NtTerminateThread_handler(uint64_t a1, uint64_t a2)
         return STATUS_SUCCESS;
     }
 
-    /* Remote termination of thread 0 (the main thread) terminates the entire
-     * process, matching thread_exit(tid==0) so a parent in task_waitpid is
-     * never stranded with a dead main thread and no TASK_DEAD publication. */
+    /* Termination of thread 0 (the main thread) terminates the entire process.
+     * When targeting the calling process, use the nonreturning task_exit path
+     * so a sibling can never continue executing inside a torn-down process. */
     if (thr->id == 0 && owner) {
+        if (owner == task_current()) {
+            task_exit((int32_t)exit_code);
+            return STATUS_SUCCESS;
+        }
         task_terminate_remote(owner, (int32_t)exit_code);
         return STATUS_SUCCESS;
     }
