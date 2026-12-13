@@ -153,6 +153,7 @@ class ParkAlerts(unittest.TestCase):
                      "Parked: awaiting approval for the ABI change.", "Decision for you: which cursor theme",
                      "I'm holding for your run.sh stop and not taking section 44.",
                      "Work can resume once the orchestrator restores lane 14.",
+                     "Do you trust this project's hooks? Review the hook below before it runs.",
                      "  \u2190 for agents \u00b7 ? for shortcuts            Goal stalled (/goal resume)"):
             self.assertTrue(record.park_alerts("x", line), line)
 

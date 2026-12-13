@@ -2456,6 +2456,7 @@ On 2026-12-13 three Codex sessions stopped on their own and sat idle: Impossible
   - An operator's session carries neither and is never held, a reviewer `codex-dispatch.sh` marks is never held, and damaged or unreadable state holds nothing
 - [x] Codex approves the hook once per checkout through its own client: the first session in a checkout asks the person at the keyboard to trust the project hook, and Codex keeps the answer
   - The watcher answers that prompt in the lane's pane at each restart it makes; a helper script that approved through `codex app-server` was tried and removed after four review rounds kept finding process-lifecycle faults in it
+  - A heartbeat restart reuses an approved checkout and is never asked; a new checkout or a changed `.codex/hooks.json` is asked again, so each is approved when it lands, and the watcher's park alert matches a writer left at the prompt
 - [x] Every Codex writer runs as a lane, so `lanes.py`'s heartbeat restarts a dead writer and nudges an idle one (`_codex_idle_secs`, already in place)
   - Lane 14 did in section 40; until section 45 moves lane 5's Codex session in, the writer hold (`IMPOSSIBLE_OS_CODEX_WRITER`) holds it; section 45 moves it in (-> XREF section 45, item "lane 5's engine is one line of the map")
 - [x] A Codex session's goal survives a restart: a Codex lane always starts fresh from `docs/infrastructure/lane-prompts/worker.md`, which opens with the operating mandate, so the goal is that prompt; verify and keep it
