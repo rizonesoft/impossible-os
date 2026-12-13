@@ -23,8 +23,8 @@ title: "TODO-03 -- HTTP/HTTPS Client & TLS"
 - `resources/certs/ca-bundle.crt` (to be added) -- Mozilla CA bundle (MPL-2.0, ~130 root CAs); installed to `C:\Impossible\System\Certs\ca-bundle.crt` on disk image
 - `src/shell/` -- `cmd_wget.c` + `cmd_curl.c` new shell commands (§4); shell integration as in existing shell command pattern
 - → XREF: `07-networking/TODO-02-dns-sockets.md` -- DNS (`dns_resolve`) and socket layer (§3–§8) are mandatory prerequisites for §2–§4 and §7–§8
-- Related (no stable XREF target): `07-networking/TODO-04-*` (future IPv6) -- `http_get_v6()` stub deferred; URL parser handles IPv6 literal `[::1]` syntax for future use
-- Related (no stable XREF target): `11-apps/TODO-*-browser` (future) -- §7 HTTPS client and §8 keep-alive pool are the direct foundation for the web browser TODO
+- → XREF: `07-networking/TODO-04-ipv6-dual-stack.md` section 9. The URL parser accepts bracketed IPv6 literals. The dual-stack socket API will carry HTTP and HTTPS over IPv6 without a separate HTTP entry point.
+- → XREF: `07-networking/TODO-07-web-browser.md` section 1. The browser will fetch pages and resources through this roadmap's HTTP and HTTPS client.
 
 ## Outcome
 
@@ -70,6 +70,10 @@ The caller supplies storage of at least the input length plus one byte, which ca
 - [x] Document the four-argument API and storage contract in `docs/networking/http-tls.md`.
 
 > **Test runner:** `scripts\debug\kernel\run-ipc-tests.bat` (SUITE=ipc) | 4 URL suites, 49 assertions, 0 failures expected
+
+- [x] Correct the IPv6 and browser roadmap references and identify the dual-stack socket API as the transport owner.
+  - P3, completion pass at `da71364b7`, `todo/07-networking/TODO-03-http-tls.md:26-27`
+  - Recommendation: Replace both wildcard references with canonical XREFs to 07-networking/TODO-04-ipv6-dual-stack.md and 07-networking/TODO-07-web-browser.md. Align the IPv6 note with the existing dual-stack socket plan.
 
 ## 2. HTTP GET
 
