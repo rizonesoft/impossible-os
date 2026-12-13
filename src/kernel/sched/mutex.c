@@ -127,7 +127,7 @@ static int mutex_take_or_wait(mutex_t *m, struct task *task, struct thread *thre
     }
     spin_unlock_irqrestore(&m->guard, rflags);
     if (owner_next_wait && owner_next_wait != m)
-        mutex_propagate_pi(owner_next_wait, m, 7u);
+        mutex_propagate_pi(owner_next_wait, m, 8u);
     local_irq_restore(outer_flags);
     return 0;
 }
