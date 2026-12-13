@@ -364,6 +364,21 @@ int ObpFreeHandle(HANDLE_TABLE *table, HANDLE handle)
 
     /* Drop the reference taken by ObpAllocateHandle */
     ObDereferenceObject(body);
+
+    /* If an on_close callback (e.g. KILL_ON_JOB_CLOSE) scheduled a deferred
+     * self-exit, execute it now that handle stats and ObDereferenceObject
+     * have completed cleanly. */
+    {
+        struct task *cur = task_current();
+        if (cur && cur->job_self_exit_pending) {
+            int32_t code = cur->job_self_exit_code;
+            cur->job_self_exit_pending = 0;
+            if (cur->pid != 0)
+                task_exit(code);
+            else
+                task_terminate_remote(cur, code);
+        }
+    }
     return 0;
 }
 

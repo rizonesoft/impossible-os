@@ -13,7 +13,74 @@
 #include "kernel/sched/event.h"
 #include "kernel/sched/irql.h"
 #include "kernel/sched/task.h"
+#include "kernel/sched/ktimer.h"
 #include "kernel/timer.h"         /* system_get_ticks(), system_get_freq() */
+
+static void event_overflow_unlink_locked(event_t *ev, struct thread *thr)
+{
+    if (!thr)
+        return;
+    if (ev->overflow_head == thr)
+        ev->overflow_head = thr->wait_next;
+    if (ev->overflow_tail == thr)
+        ev->overflow_tail = thr->wait_prev;
+    if (thr->wait_prev)
+        thr->wait_prev->wait_next = thr->wait_next;
+    if (thr->wait_next)
+        thr->wait_next->wait_prev = thr->wait_prev;
+    thr->wait_next = (struct thread *)0;
+    thr->wait_prev = (struct thread *)0;
+}
+
+static int event_prepare_block_any(event_t *ev)
+{
+    struct task   *cur = task_current();
+    struct thread *thr = thread_current();
+    uint64_t flags;
+    uint32_t i;
+    int result = EVENT_BLOCK_NO_SLOT;
+
+    spin_lock_irqsave(&ev->lock, &flags);
+
+    if (atomic_read(&ev->state)) {
+        result = EVENT_BLOCK_SIGNALLED;
+    } else if (cur && thr) {
+        for (i = 0; i < ev->num_waiters; i++) {
+            if (ev->waiter_tasks[i] == cur->pid &&
+                ev->waiter_threads[i] == thr->id)
+                break;
+        }
+        if (i == ev->num_waiters && i < EVENT_MAX_WAITERS) {
+            ev->waiter_tasks[i]   = cur->pid;
+            ev->waiter_threads[i] = thr->id;
+            ev->num_waiters++;
+        }
+        if (i < ev->num_waiters) {
+            thr->event_blocked_on = ev;
+            __atomic_store_n(&thr->state, THREAD_BLOCKED, __ATOMIC_RELEASE);
+            result = EVENT_BLOCK_QUEUED;
+        } else {
+            /* Overflow beyond 16 array slots: link into intrusive FIFO list
+             * so waiter #17+ still blocks instead of spin-yielding. */
+            if (thr->event_blocked_on != ev ||
+                (!thr->wait_prev && ev->overflow_head != thr)) {
+                thr->wait_next = (struct thread *)0;
+                thr->wait_prev = ev->overflow_tail;
+                if (ev->overflow_tail)
+                    ev->overflow_tail->wait_next = thr;
+                else
+                    ev->overflow_head = thr;
+                ev->overflow_tail = thr;
+            }
+            thr->event_blocked_on = ev;
+            __atomic_store_n(&thr->state, THREAD_BLOCKED, __ATOMIC_RELEASE);
+            result = EVENT_BLOCK_QUEUED;
+        }
+    }
+
+    spin_unlock_irqrestore(&ev->lock, flags);
+    return result;
+}
 /* ---------------------------------------------------------------------------
  * event_prepare_block: recheck state and join the queue as one step under the
  * lock. event_set() sets state and takes waiters under the same lock, so it
@@ -61,7 +128,7 @@ int event_prepare_block(event_t *ev)
  * ------------------------------------------------------------------------- */
 static void enqueue_and_block(event_t *ev)
 {
-    if (event_prepare_block(ev) != EVENT_BLOCK_SIGNALLED)
+    if (event_prepare_block_any(ev) != EVENT_BLOCK_SIGNALLED)
         yield();
 }
 
@@ -91,6 +158,7 @@ static void event_finish_wait(event_t *ev)
     spin_lock_irqsave(&ev->lock, &flags);
     if (cur && thr) {
         thr->event_blocked_on = (struct event *)0;
+        event_overflow_unlink_locked(ev, thr);
         for (i = 0; i < ev->num_waiters; i++) {
             if (ev->waiter_tasks[i] == cur->pid &&
                 ev->waiter_threads[i] == thr->id) {
@@ -131,8 +199,10 @@ void event_init(event_t *ev, const char *name,
 {
     atomic_set(&ev->state, initial_state ? 1 : 0);
     ev->type        = type;
-    ev->num_waiters = 0;
-    ev->name        = name;
+    ev->num_waiters   = 0;
+    ev->overflow_head = (struct thread *)0;
+    ev->overflow_tail = (struct thread *)0;
+    ev->name          = name;
     ev->lock.flag   = 0;
 }
 
@@ -184,6 +254,7 @@ void event_wait(event_t *ev)
 void event_set(event_t *ev)
 {
     uint32_t i, consumed = 0;
+    int woke_one = 0;
     uint64_t flags;
 
     /* Waking is lock-free (a CAS plus relaxed counters), so it stays under the
@@ -199,6 +270,7 @@ void event_set(event_t *ev)
         consumed = i + 1;
         if (t) {
             task_wake_thread(t, ev->waiter_threads[i]);
+            woke_one = 1;
             /* AUTO_RESET: the oldest thread still blocked here gets the wake.
              * Stale entries ahead of it are dropped, or the signal would go to
              * nobody while a real waiter stayed blocked. */
@@ -211,6 +283,20 @@ void event_set(event_t *ev)
         ev->waiter_threads[i - consumed] = ev->waiter_threads[i];
     }
     ev->num_waiters -= consumed;
+
+    /* Drain intrusive overflow waiters as well. */
+    while (ev->overflow_head && (ev->type != EVENT_AUTO_RESET || !woke_one)) {
+        struct thread *wthr = ev->overflow_head;
+        event_overflow_unlink_locked(ev, wthr);
+        if (wthr->event_blocked_on == ev &&
+            __atomic_load_n(&wthr->state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED) {
+            struct task *wt = task_get_by_pid(wthr->parent_task);
+            if (wt && wthr->id < wt->num_threads) {
+                task_wake_thread(wt, wthr->id);
+                woke_one = 1;
+            }
+        }
+    }
 
     spin_unlock_irqrestore(&ev->lock, flags);
 }
@@ -229,45 +315,90 @@ void event_reset(event_t *ev)
  * Returns 1 if the event was signalled before timeout, 0 on timeout.
  * Must be called from thread context only.
  * ------------------------------------------------------------------------- */
+static void event_timeout_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)
+{
+    struct thread *thr = (struct thread *)ctx;
+    struct task *t;
+    (void)dpc;
+    (void)arg1;
+    (void)arg2;
+    if (!thr)
+        return;
+    __atomic_store_n(&thr->wait_timed_out, 1u, __ATOMIC_RELEASE);
+    t = task_get_by_pid(thr->parent_task);
+    if (t && thr->id < t->num_threads &&
+        __atomic_load_n(&thr->state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED)
+        task_wake_thread(t, thr->id);
+}
+
 int event_wait_timeout(event_t *ev, uint32_t timeout_ms)
 {
-    /* Absolute monotonic deadline: an entry-time frequency snapshot of
-     * raw ticks is wrong across a KeSetTimerResolution rate change (a
-     * 5 s wait at 100 Hz becomes ~250 ms if the rate moves to 2000 Hz) */
-    uint64_t deadline = uptime_ns() + (uint64_t)timeout_ms * 1000000ULL;
+    struct task   *cur = task_current();
+    struct thread *thr = thread_current();
+    uint64_t deadline;
 
-    for (;;) {
-        if (ev->type == EVENT_AUTO_RESET) {
-            /* CAS-claim so exactly one waiter consumes each signal; the
-             * read-before-CAS avoids exclusive cache-line traffic while
-             * the event is unsignalled. */
-            if (atomic_read(&ev->state) &&
-                atomic_cmpxchg(&ev->state, 1, 0) == 1) {
-                event_settle_after_consume(ev);
-                return 1;
-            }
-        } else if (atomic_read(&ev->state)) {
+    if (ev->type == EVENT_AUTO_RESET) {
+        if (atomic_read(&ev->state) &&
+            atomic_cmpxchg(&ev->state, 1, 0) == 1) {
             event_settle_after_consume(ev);
             return 1;
         }
+    } else if (atomic_read(&ev->state)) {
+        event_settle_after_consume(ev);
+        return 1;
+    }
 
-        /* Check deadline BEFORE yielding */
-        if (uptime_ns() >= deadline)
-            return 0;  /* timed out */
+    if (timeout_ms == 0)
+        return 0;
 
-        /* Cooperative yield: DON'T use enqueue_and_block() here.
-         *
-         * enqueue_and_block() sets THREAD_BLOCKED + yield(), which means
-         * the thread is NEVER rescheduled unless event_set() fires from
-         * an IRQ handler.  If the IRQ never fires (e.g. VirtualBox AHCI
-         * MSI not delivered), the thread stays blocked forever and the
-         * timeout check above never runs -- a permanent hang.
-         *
-         * Instead, use plain yield() which keeps the thread READY.
-         * The scheduler will reschedule us, and we'll re-check the
-         * event state and deadline.  This burns some CPU but guarantees
-         * the timeout actually fires. */
-        yield();
+    deadline = uptime_ns() + (uint64_t)timeout_ms * 1000000ULL;
+    if (!cur || !thr) {
+        while (uptime_ns() < deadline) {
+            if (event_try_consume(ev)) {
+                event_settle_after_consume(ev);
+                return 1;
+            }
+            yield();
+        }
+        return 0;
+    }
+
+    /* Register on the event AND arm the thread's own monotonic deadline timer
+     * so event_set() wakes immediately before expiry, timeout wakes via
+     * KeSetTimerNs (resolution-independent), and retirement cancels the timer
+     * safely without stack lifetime hazards. */
+    __atomic_store_n(&thr->wait_timed_out, 0u, __ATOMIC_RELEASE);
+    KeInitializeTimer(&thr->wait_timer);
+    KeInitializeDpc(&thr->wait_dpc, event_timeout_dpc, thr);
+    KeSetTimerNs(&thr->wait_timer, deadline, &thr->wait_dpc);
+
+    for (;;) {
+        if (__atomic_load_n(&thr->wait_timed_out, __ATOMIC_ACQUIRE)) {
+            KeCancelTimer(&thr->wait_timer);
+            event_finish_wait(ev);
+            return 0;
+        }
+        if (event_try_consume(ev)) {
+            KeCancelTimer(&thr->wait_timer);
+            event_finish_wait(ev);
+            return 1;
+        }
+        if (uptime_ns() >= deadline) {
+            KeCancelTimer(&thr->wait_timer);
+            event_finish_wait(ev);
+            return 0;
+        }
+        if (event_prepare_block_any(ev) == EVENT_BLOCK_QUEUED) {
+            /* If the timer DPC already fired before we marked THREAD_BLOCKED,
+             * re-ready ourselves immediately instead of sleeping forever. */
+            if (__atomic_load_n(&thr->wait_timed_out, __ATOMIC_ACQUIRE)) {
+                task_wake_thread(cur, thr->id);
+                KeCancelTimer(&thr->wait_timer);
+                event_finish_wait(ev);
+                return 0;
+            }
+            yield();
+        }
     }
 }
 

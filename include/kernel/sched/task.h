@@ -20,6 +20,7 @@
 #include "kernel/boot_init.h"
 #include "kernel/atomic.h"     /* atomic_t utest_capture_seq */
 #include "kernel/sched/apc.h"     /* KAPC_STATE per-thread APC queues */
+#include "kernel/sched/ktimer.h"  /* kernel_timer_t + KDPC per-thread wait timer */
 #include "kernel/sched/spinlock.h"
 #include "kernel/sched/sched.h"   /* 40-level O(1) priority run queues */
 #include "kernel/sched/mutex.h"   /* mutex_t environ_lock (env is thread-context only) */
@@ -340,6 +341,14 @@ struct thread {
     struct event *event_blocked_on; /* event whose queue holds this thread (event.c);
                                      * what makes a queue entry belong to a live wait */
     struct mutex *mutex_blocked_on; /* mutex whose wait queue holds this thread (mutex.c) */
+    struct semaphore *sem_blocked_on; /* semaphore whose wait queue holds this thread */
+    struct thread *wait_next;       /* intrusive overflow wait queue link (event/sem) */
+    struct thread *wait_prev;       /* intrusive overflow wait queue back-link */
+    kernel_timer_t wait_timer;      /* per-thread monotonic deadline timer (retirement-safe) */
+    KDPC        wait_dpc;           /* DPC paired with wait_timer */
+    volatile uint8_t wait_timed_out;/* set by wait_dpc when deadline fires */
+    void       *wait_pinned_objs[64]; /* pinned Ob bodies held across an NT wait */
+    uint32_t    wait_pinned_count;  /* count of pinned Ob bodies (released on retire) */
     uint8_t     pledge_pending; /* a fine handler-side pledge check on THIS thread
                                  * flagged a violation; the dispatch tail terminates
                                  * on this (not the NTSTATUS value, which an audit
@@ -735,6 +744,8 @@ struct task {
      * unlocked lock. */
     struct job_object *job;
     spinlock_t job_lock;
+    uint8_t  job_self_exit_pending; /* set by job_on_close so ObpFreeHandle drops ref first */
+    int32_t  job_self_exit_code;    /* exit status for deferred job_on_close self-exit */
     /* What joining `job` folded from this task's usage into the job's quota
      * block (kernel/quota/quota.h). Published with the membership and consumed
      * by the detach, both under job_lock, so exactly one detacher withdraws it.

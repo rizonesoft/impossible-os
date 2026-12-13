@@ -15,10 +15,32 @@
 #include "kernel/sched/semaphore.h"
 #include "kernel/sched/irql.h"
 #include "kernel/sched/task.h"
+#include "kernel/sched/ktimer.h"
+#include "kernel/timer.h"
+
+static void sem_overflow_unlink_locked(semaphore_t *s, struct thread *thr)
+{
+    if (!thr)
+        return;
+    if (s->overflow_head == thr)
+        s->overflow_head = thr->wait_next;
+    if (s->overflow_tail == thr)
+        s->overflow_tail = thr->wait_prev;
+    if (thr->wait_prev)
+        thr->wait_prev->wait_next = thr->wait_next;
+    if (thr->wait_next)
+        thr->wait_next->wait_prev = thr->wait_prev;
+    thr->wait_next = (struct thread *)0;
+    thr->wait_prev = (struct thread *)0;
+}
+
 void sem_init(semaphore_t *s, const char *name, int32_t initial_count)
 {
     s->count = initial_count;
+    s->lock.flag = 0;
     s->num_waiters = 0;
+    s->overflow_head = (struct thread *)0;
+    s->overflow_tail = (struct thread *)0;
     s->name = name;
 }
 
@@ -26,117 +48,137 @@ void sem_wait(semaphore_t *s)
 {
     ASSERT_IRQL_PASSIVE_OR_APC();
 
-    /* Fast path: count > 0, just decrement */
-    while (s->count <= 0) {
-        /* Add to wait queue */
-        if (s->num_waiters < SEM_MAX_WAITERS) {
-            struct task *cur = task_current();
-            struct thread *thr = thread_current();
+    for (;;) {
+        uint64_t flags;
+        struct task *cur = task_current();
+        struct thread *thr = thread_current();
 
-            s->waiter_tasks[s->num_waiters] = cur->pid;
-            s->waiter_threads[s->num_waiters] = thr ? thr->id : 0;
-            s->num_waiters++;
-
-            /* Block and yield */
+        spin_lock_irqsave(&s->lock, &flags);
+        if (s->count > 0) {
+            s->count--;
             if (thr) {
-                thr->state = THREAD_BLOCKED;
+                thr->sem_blocked_on = (semaphore_t *)0;
+                sem_overflow_unlink_locked(s, thr);
             }
-            yield();
-        } else {
-            /* Wait queue full -- spin-yield as fallback */
-            yield();
+            spin_unlock_irqrestore(&s->lock, flags);
+            return;
         }
+        if (cur && thr) {
+            uint32_t i;
+            for (i = 0; i < s->num_waiters; i++) {
+                if (s->waiter_tasks[i] == cur->pid &&
+                    s->waiter_threads[i] == thr->id)
+                    break;
+            }
+            if (i == s->num_waiters && i < SEM_MAX_WAITERS) {
+                s->waiter_tasks[i] = cur->pid;
+                s->waiter_threads[i] = thr->id;
+                s->num_waiters++;
+            } else if (i == s->num_waiters) {
+                /* Overflow beyond 16 slots: link into intrusive FIFO list so
+                 * waiter #17+ still blocks instead of spin-yielding. */
+                if (thr->sem_blocked_on != s ||
+                    (!thr->wait_prev && s->overflow_head != thr)) {
+                    thr->wait_next = (struct thread *)0;
+                    thr->wait_prev = s->overflow_tail;
+                    if (s->overflow_tail)
+                        s->overflow_tail->wait_next = thr;
+                    else
+                        s->overflow_head = thr;
+                    s->overflow_tail = thr;
+                }
+            }
+            thr->sem_blocked_on = s;
+            __atomic_store_n(&thr->state, THREAD_BLOCKED, __ATOMIC_RELEASE);
+        }
+        spin_unlock_irqrestore(&s->lock, flags);
+        yield();
     }
-
-    /* Decrement the count */
-    s->count--;
 }
 
-/* Dequeue and ready the head waiter (caller has already published the
- * permit into s->count).  Shared by sem_signal and sem_signal_n so the
- * queue-shift + wake sequence stays identical across both. */
-static void sem_wake_head(semaphore_t *s)
+/* Dequeue and ready one live head waiter (caller holds s->lock). */
+static int sem_wake_one_locked(semaphore_t *s)
 {
-    uint32_t wake_task = s->waiter_tasks[0];
-    uint32_t wake_thread = s->waiter_threads[0];
-    uint32_t i;
+    while (s->num_waiters > 0) {
+        uint32_t wake_task = s->waiter_tasks[0];
+        uint32_t wake_thread = s->waiter_threads[0];
+        uint32_t i;
+        struct task *wt;
 
-    for (i = 1; i < s->num_waiters; i++) {
-        s->waiter_tasks[i - 1] = s->waiter_tasks[i];
-        s->waiter_threads[i - 1] = s->waiter_threads[i];
-    }
-    s->num_waiters--;
+        for (i = 1; i < s->num_waiters; i++) {
+            s->waiter_tasks[i - 1] = s->waiter_tasks[i];
+            s->waiter_threads[i - 1] = s->waiter_threads[i];
+        }
+        s->num_waiters--;
 
-    {
-        struct task *wt = task_get_by_pid(wake_task);
-        if (wt && wake_thread < wt->num_threads)
-            task_wake_thread(wt, wake_thread);
+        wt = task_get_by_pid(wake_task);
+        if (wt && wt->state != TASK_DEAD && wake_thread < wt->num_threads) {
+            struct thread *wthr = &wt->threads[wake_thread];
+            if (wthr->sem_blocked_on == s &&
+                __atomic_load_n(&wthr->state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED) {
+                wthr->sem_blocked_on = (semaphore_t *)0;
+                task_wake_thread(wt, wake_thread);
+                return 1;
+            }
+        }
     }
+    while (s->overflow_head) {
+        struct thread *wthr = s->overflow_head;
+        sem_overflow_unlink_locked(s, wthr);
+        if (wthr->sem_blocked_on == s &&
+            __atomic_load_n(&wthr->state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED) {
+            struct task *wt = task_get_by_pid(wthr->parent_task);
+            if (wt && wt->state != TASK_DEAD && wthr->id < wt->num_threads) {
+                wthr->sem_blocked_on = (semaphore_t *)0;
+                task_wake_thread(wt, wthr->id);
+                return 1;
+            }
+        }
+    }
+    return 0;
 }
 
 void sem_signal(semaphore_t *s)
 {
-    /* Increment the count BEFORE checking waiters, so a thread racing into
-     * sem_wait sees the permit instead of blocking. */
+    uint64_t flags;
+    spin_lock_irqsave(&s->lock, &flags);
     s->count++;
-
-    if (s->num_waiters > 0)
-        sem_wake_head(s);
+    (void)sem_wake_one_locked(s);
+    spin_unlock_irqrestore(&s->lock, flags);
 }
 
 void sem_signal_n(semaphore_t *s, int32_t n)
 {
-    uint32_t budget;
+    uint64_t flags;
+    int32_t i;
 
     if (n <= 0)
         return;
 
-    /* Pair each permit that has a queued waiter with that waiter's wake,
-     * exactly as a sequence of sem_signal() calls would (count++ BEFORE
-     * the wake).  Publishing per-permit preserves sem_signal's
-     * count-before-waiter-check ordering: a thread racing into sem_wait
-     * always observes the just-published permit rather than blocking.
-     * The wake budget is SNAPSHOTTED (min of n and the waiters present
-     * now) so a concurrent sem_wait replenishing num_waiters cannot extend
-     * this loop back to O(release_count) -- it stays O(waiters). */
-    budget = ((uint32_t)n < s->num_waiters) ? (uint32_t)n : s->num_waiters;
-    while (budget > 0 && s->num_waiters > 0) {
-        s->count++;
-        sem_wake_head(s);
-        n--;
-        budget--;
-    }
-
-    if (n <= 0)
-        return;
-
-    /* Remaining permits have no queued waiter at the snapshot -- publish
-     * the excess, then a snapshot-capped re-check for a thread that raced
-     * into sem_wait between the loop above and this publish (it
-     * enqueued+blocked seeing the old count; now that count is up it must
-     * be readied, not stranded).  Budget = min(n, waiters-now) so a
-     * concurrent producer cannot extend this loop either; surplus waiters
-     * re-block in sem_wait (correct).  The remaining fully-atomic sem_wait
-     * vs sem_signal_n serialization is the lockless-primitive atomicity
-     * gap owned by the advanced-sync semaphore/event atomicity backfill. */
+    spin_lock_irqsave(&s->lock, &flags);
     s->count += n;
-    budget = ((uint32_t)n < s->num_waiters) ? (uint32_t)n : s->num_waiters;
-    while (budget > 0 && s->num_waiters > 0) {
-        sem_wake_head(s);
-        budget--;
+    for (i = 0; i < n; i++) {
+        if (!sem_wake_one_locked(s))
+            break;
     }
+    spin_unlock_irqrestore(&s->lock, flags);
 }
 
 int sem_trywait(semaphore_t *s)
 {
-    if (s->count <= 0)
-        return 0;  /* would block */
+    uint64_t flags;
+    int ok = 0;
 
-    s->count--;
-    return 1;  /* success */
+    spin_lock_irqsave(&s->lock, &flags);
+    if (s->count > 0) {
+        s->count--;
+        ok = 1;
+    }
+    spin_unlock_irqrestore(&s->lock, flags);
+    return ok;
 }
 
 int32_t sem_value(semaphore_t *s)
 {
-    return s->count;
+    return __atomic_load_n(&s->count, __ATOMIC_ACQUIRE);
 }

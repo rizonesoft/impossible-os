@@ -64,7 +64,7 @@ static void job_member_gen_bump(JOB_OBJECT *job)
  * lock-a-freed-job use-after-free (a bulk kill dropping another task's ref out
  * from under that task's in-flight detach). Idempotent via job->terminated.
  * ----------------------------------------------------------------------- */
-static void job_kill_all_members(JOB_OBJECT *job, int32_t exit_code)
+static void job_kill_all_members_ex(JOB_OBJECT *job, int32_t exit_code, int defer_self_exit)
 {
     uint32_t snapshot[JOB_MAX_MEMBERS];
     uint32_t n = 0;
@@ -104,12 +104,23 @@ static void job_kill_all_members(JOB_OBJECT *job, int32_t exit_code)
             task_terminate_remote(t, exit_code);
         }
         if (self_in_job && self) {
-            if (self->pid != 0)
+            if (defer_self_exit) {
+                /* Last-handle close callback: let ObpFreeHandle finish type
+                 * statistics and ObDereferenceObject before exiting. */
+                self->job_self_exit_code = exit_code;
+                self->job_self_exit_pending = 1;
+            } else if (self->pid != 0) {
                 task_exit(exit_code);
-            else
+            } else {
                 task_terminate_remote(self, exit_code);
+            }
         }
     }
+}
+
+static void job_kill_all_members(JOB_OBJECT *job, int32_t exit_code)
+{
+    job_kill_all_members_ex(job, exit_code, 0);
 }
 
 /* --- Callbacks ----------------------------------------------------------- */
@@ -133,7 +144,7 @@ static void job_on_close(void *body, uint32_t remaining_handles)
     spin_unlock_irqrestore(&job->lock, flags);
 
     if (kill)
-        job_kill_all_members(job, 1);   /* exit code 1, matching Windows */
+        job_kill_all_members_ex(job, 1, 1);   /* exit code 1, matching Windows */
 }
 
 /* on_delete fires at ref_count -> 0, i.e. no handles AND no members remain.

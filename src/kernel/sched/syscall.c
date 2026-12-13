@@ -19,6 +19,7 @@
 #include "kernel/nt/syscall_filter.h"   /* syscall_filter_task_dead on SYS_KILL */
 #include "kernel/nt/pledge.h"           /* pledge/unveil enforcement on the legacy ABI */
 #include "kernel/sched/task.h"
+#include "kernel/sched/event.h"
 #include "kernel/test/test_usermode.h"  /* test_usermode_capture_start/_byte/_end -- KERNEL_TESTS
                                           * no-op in release builds */
 #include "kernel/env.h"                 /* task_set_argv / env_adopt_block / argv_frame_bytes */
@@ -156,7 +157,9 @@ static NTSTATUS sys_read(uint64_t fd, uint64_t buf, uint64_t len,
         return STATUS_SUCCESS;
     }
 
-    /* Wait for the first byte */
+    /* Wait for the first byte without busy-yielding at level 20: block off
+     * the run queue for a short monotonic interval via the thread's own wait
+     * timer so background threads (21..39) always make progress while idle. */
     for (;;) {
         if (terminal_is_open()) {
             c = terminal_trygetchar();
@@ -165,7 +168,11 @@ static NTSTATUS sys_read(uint64_t fd, uint64_t buf, uint64_t len,
         }
         if (c != 0)
             break;
-        yield();
+        {
+            static event_t s_stdin_dummy_ev =
+                EVENT_INIT("stdin_poll", EVENT_AUTO_RESET, 0);
+            (void)event_wait_timeout(&s_stdin_dummy_ev, 5u);
+        }
     }
     dst[0] = c;
 

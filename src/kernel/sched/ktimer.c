@@ -90,6 +90,7 @@ void KeInitializeTimer(kernel_timer_t *timer)
     timer->next           = (kernel_timer_t *)0;
     timer->cpu            = MAX_CPUS;     /* invalid until armed */
     timer->active         = 0;
+    timer->is_ns          = 0;
 }
 
 /* ---- KeCancelTimer ------------------------------------------------------- */
@@ -152,6 +153,7 @@ void KeSetTimerEx(kernel_timer_t *timer, uint64_t due_time_ticks,
     timer->due_time_ticks = due_time_ticks;
     timer->period_ticks   = period_ticks;
     timer->dpc            = dpc;
+    timer->is_ns          = 0;
     timer->cpu            = cpu;          /* all stores under the lock; active last */
     timer->next           = ktimer_heads[cpu];
     ktimer_heads[cpu]     = timer;
@@ -166,6 +168,29 @@ void KeSetTimer(kernel_timer_t *timer, uint64_t due_time_ticks, KDPC *dpc)
     KeSetTimerEx(timer, due_time_ticks, 0, dpc);
 }
 
+void KeSetTimerNs(kernel_timer_t *timer, uint64_t due_time_ns, KDPC *dpc)
+{
+    uint64_t irq_flags;
+    uint32_t cpu;
+
+    if (!timer)
+        return;
+
+    KeCancelTimer(timer);
+
+    cpu = KTIMER_SERVICE_CPU;
+    spin_lock_irqsave(KTIMER_LOCK(cpu), &irq_flags);
+    timer->due_time_ticks = due_time_ns;
+    timer->period_ticks   = 0;
+    timer->dpc            = dpc;
+    timer->is_ns          = 1;
+    timer->cpu            = cpu;
+    timer->next           = ktimer_heads[cpu];
+    ktimer_heads[cpu]     = timer;
+    timer->active         = 1;
+    spin_unlock_irqrestore(KTIMER_LOCK(cpu), irq_flags);
+}
+
 /* ---- ktimer_expire_current_cpu ------------------------------------------- */
 
 uint32_t ktimer_expire_current_cpu(void)
@@ -177,6 +202,8 @@ uint32_t ktimer_expire_current_cpu(void)
      * (it then finds an empty list -- a harmless no-op). */
     uint32_t cpu = KTIMER_SERVICE_CPU;
     uint64_t now = system_get_ticks();
+    uint64_t now_ns = 0;
+    int      have_ns = 0;
     uint32_t fired = 0;
     uint64_t irq_flags;
 
@@ -199,7 +226,16 @@ uint32_t ktimer_expire_current_cpu(void)
     kernel_timer_t **pp = &ktimer_heads[cpu];
     while (*pp) {
         kernel_timer_t *t = *pp;
-        if (now < t->due_time_ticks) {
+        if (t->is_ns) {
+            if (!have_ns) {
+                now_ns = uptime_ns();
+                have_ns = 1;
+            }
+            if (now_ns < t->due_time_ticks) {
+                pp = &t->next;
+                continue;
+            }
+        } else if (now < t->due_time_ticks) {
             pp = &t->next;
             continue;
         }

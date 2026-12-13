@@ -28,12 +28,42 @@
 #include "kernel/quota/quota_policy.h"     /* ProcessQuotaLimits projection + commit txn */
 #include "kernel/security/privileges.h"    /* SeSinglePrivilegeCheck / SeIncreaseQuotaPrivilege */
 
-/* ---- Helper: look up task by HANDLE (currently PID) --------------------- */
+extern int snprintf(char *buf, size_t size, const char *fmt, ...);
+
+static PROCESS_OBJECT *nt_get_or_alloc_process_object(struct task *t)
+{
+    char path[48];
+    void *obj = (void *)0;
+    PROCESS_OBJECT *po;
+
+    if (!t)
+        return (PROCESS_OBJECT *)0;
+
+    snprintf(path, sizeof(path), "\\KernelObjects\\Process%u", t->pid);
+    if (ObLookupObjectByName(path, ObpProcessType, 0, &obj) == 0 && obj)
+        return (PROCESS_OBJECT *)obj;
+
+    po = (PROCESS_OBJECT *)ob_alloc_object(ObpProcessType);
+    if (!po)
+        return (PROCESS_OBJECT *)0;
+    po->task = t;
+    po->pid  = t->pid;
+    return po;
+}
+
+/* ---- Helper: look up task by HANDLE (PROCESS_OBJECT handle or legacy PID) */
 static struct task *task_from_handle(HANDLE h)
 {
+    HANDLE_TABLE_ENTRY *entry;
     uint32_t pid;
     if (h == CURRENT_PROCESS || h == 0)
         return task_current();
+    entry = ObpLookupHandle(&task_current()->handle_table, h);
+    if (entry && entry->object) {
+        OBJECT_HEADER *hdr = OB_HEADER_FROM_BODY(entry->object);
+        if (hdr->type == ObpProcessType)
+            return ((PROCESS_OBJECT *)entry->object)->task;
+    }
     pid = (uint32_t)(uint64_t)(int32_t)h;
     if (pid >= task_count())
         return (struct task *)0;
@@ -178,9 +208,21 @@ static NTSTATUS NtCreateProcess_handler(uint64_t a1, uint64_t a2, uint64_t a3,
             return STATUS_UNSUCCESSFUL;
         }
 
-        /* Find the PROCESS_OBJECT via OB lookup -- for now, return PID as handle */
-        h = ObpAllocateHandle(&task_current()->handle_table,
-                              child, GENERIC_ALL, 0);
+        /* Allocate handle against a referenced PROCESS_OBJECT (never raw
+         * tasks[] storage, which lacks an OBJECT_HEADER). */
+        {
+            PROCESS_OBJECT *po = nt_get_or_alloc_process_object(child);
+            if (!po) {
+                task_terminate_remote(child, (int32_t)STATUS_NO_MEMORY);
+                task_cleanup((uint32_t)pid);
+                if (inherited_filter)
+                    kfree(inherited_filter);
+                return STATUS_NO_MEMORY;
+            }
+            h = ObpAllocateHandle(&task_current()->handle_table,
+                                  po, GENERIC_ALL, 0);
+            ObDereferenceObject(po);
+        }
         if (h == INVALID_HANDLE_VALUE) {
             /* Retire and clean up the unpublished entryless child so handle
              * exhaustion never leaks a suspended task slot or guarded stack. */
@@ -226,7 +268,13 @@ static NTSTATUS NtOpenProcess_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     if (!t || t->state == TASK_DEAD)
         return STATUS_INVALID_PARAMETER;
 
-    h = ObpAllocateHandle(&task_current()->handle_table, t, access, 0);
+    {
+        PROCESS_OBJECT *po = nt_get_or_alloc_process_object(t);
+        if (!po)
+            return STATUS_NO_MEMORY;
+        h = ObpAllocateHandle(&task_current()->handle_table, po, access, 0);
+        ObDereferenceObject(po);
+    }
     if (h == INVALID_HANDLE_VALUE)
         return STATUS_NO_MEMORY;
 

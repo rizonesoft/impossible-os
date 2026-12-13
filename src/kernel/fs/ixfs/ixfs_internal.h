@@ -13,6 +13,7 @@
 #include "kernel/printk.h"
 #include "kernel/klog.h"
 #include "kernel/sched/task.h"
+#include "kernel/sched/mutex.h"
 
 /* Number of inodes to allocate (fixed at format time) */
 #define IXFS_DEFAULT_INODES  256
@@ -92,6 +93,7 @@ struct ixfs_volume {
      * bitmap, the shared transaction and each inode's promotion are one
      * critical section. 0 is unlocked. Taken with ixfs_vol_lock(). */
     uint32_t                 lock_word;
+    mutex_t                  vol_mutex;
 
     /* Per-block checksum state */
     uint32_t                *checksum_table;   /* CRC32C per block */
@@ -227,20 +229,15 @@ extern struct vfs_ops ixfs_dir_ops;
 /* --- ixfs_format.c: mount-time geometry check (exposed for tests) --- */
 int ixfs_bitmap_geometry_ok(const struct ixfs_superblock *sb, const struct blkdev *dev);
 
-/* The volume lock. A waiter yields instead of sleeping on a mutex_t:
- * mutex_lock checks the owner and registers as a waiter without holding
- * anything the unlocker takes, so an unlock between the two strands the
- * waiter blocked on a free lock. The scheduler is flat round-robin, so a
- * yielding waiter always lets the holder run.
- * WORKAROUND: mutex_t lost wakeup; once the scheduler's wait/wake
- * transaction locking fix lands, this becomes a mutex again. */
+/* Blocking, priority-inheriting volume lock. mutex_t serializes waiter
+ * registration and wake under m->guard so unequal-priority contention
+ * blocks cleanly and inherits priority instead of spin-yielding. */
 static inline void ixfs_vol_lock(struct ixfs_volume *vol)
 {
-    while (__atomic_exchange_n(&vol->lock_word, 1u, __ATOMIC_ACQUIRE) != 0u)
-        yield();
+    mutex_lock(&vol->vol_mutex);
 }
 
 static inline void ixfs_vol_unlock(struct ixfs_volume *vol)
 {
-    __atomic_store_n(&vol->lock_word, 0u, __ATOMIC_RELEASE);
+    mutex_unlock(&vol->vol_mutex);
 }

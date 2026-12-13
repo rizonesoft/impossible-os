@@ -199,7 +199,6 @@ static void kworker_main(void)
         uint64_t now  = uptime_ns();
         uint64_t next = now + (uint64_t)KWORKER_MAX_SLEEP_MS * NS_PER_MS;
         uint32_t i;
-        uint32_t sleep_ms_val;
 
         for (i = 0; i < KWORKER_MAX_ENTRIES; i++) {
             kworker_callback_t cb = (kworker_callback_t)0;
@@ -253,26 +252,15 @@ static void kworker_main(void)
             spin_unlock_irqrestore(&s_kworker_lock, f);
         }
 
-        /* Block until the next deadline via KTIMER + DPC + event_wait so the
-         * idle kernel worker leaves the run queue instead of spin-yielding at
-         * kernel priority and starving user threads. Arm ticks using the
-         * minimum timer frequency floor (64 Hz) rather than the instantaneous
-         * LAPIC rate so a KeSetTimerResolution drop from 2000 Hz to 64 Hz
-         * while asleep can never stretch the wait beyond sleep_ms_val. */
+        /* Block until the next monotonic deadline via KeSetTimerNs + DPC +
+         * event_wait so the idle kernel worker leaves the run queue, wakes
+         * once at its true deadline regardless of 64 Hz vs 2000 Hz timer rate,
+         * and is immune to live KeSetTimerResolution changes. */
         now = uptime_ns();
-        sleep_ms_val = (next > now)
-                           ? (uint32_t)((next - now + NS_PER_MS - 1ULL) / NS_PER_MS)
-                           : 0;
-        if (sleep_ms_val > KWORKER_MAX_SLEEP_MS)
-            sleep_ms_val = KWORKER_MAX_SLEEP_MS;
-        if (sleep_ms_val > 0) {
-            enum { KWORKER_MIN_HZ = 64u };
-            uint32_t hz = system_get_freq();
-            uint32_t eff_hz = (hz > 0 && hz < KWORKER_MIN_HZ) ? hz : KWORKER_MIN_HZ;
-            uint64_t ticks = ((uint64_t)sleep_ms_val * (uint64_t)eff_hz + 999ULL) / 1000ULL;
-            if (ticks == 0)
-                ticks = 1;
-            KeSetTimer(&s_kworker_timer, system_get_ticks() + ticks, &s_kworker_dpc);
+        if (next > now) {
+            uint64_t cap_ns = now + (uint64_t)KWORKER_MAX_SLEEP_MS * NS_PER_MS;
+            uint64_t target_ns = (next < cap_ns) ? next : cap_ns;
+            KeSetTimerNs(&s_kworker_timer, target_ns, &s_kworker_dpc);
             event_wait(&s_kworker_wake_ev);
             KeCancelTimer(&s_kworker_timer);
         }

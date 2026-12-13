@@ -68,12 +68,18 @@ typedef struct event {
     uint32_t  waiter_threads[EVENT_MAX_WAITERS];
     uint32_t  num_waiters;
 
+    /* Intrusive overflow FIFO list when > EVENT_MAX_WAITERS block concurrently
+     * so excess waiters still block instead of spin-yielding. */
+    struct thread *overflow_head;
+    struct thread *overflow_tail;
+
     const char *name;          /* debug name */
 } event_t;
 
 /* Static initializers */
 #define EVENT_INIT(n, t, s)  \
-    { .state = ATOMIC_INIT(s), .type = (t), .lock = SPINLOCK_INIT, .num_waiters = 0, .name = (n) }
+    { .state = ATOMIC_INIT(s), .type = (t), .lock = SPINLOCK_INIT, .num_waiters = 0, \
+      .overflow_head = (struct thread *)0, .overflow_tail = (struct thread *)0, .name = (n) }
 
 #define DEFINE_EVENT(name_id, type, initial_state) \
     event_t name_id = EVENT_INIT(#name_id, type, initial_state)

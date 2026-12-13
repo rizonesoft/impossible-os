@@ -65,6 +65,7 @@ typedef struct _kernel_timer {
     struct _kernel_timer *next;          /* per-CPU list link (NULL = not listed) */
     uint32_t              cpu;            /* owner CPU (valid iff active; else MAX_CPUS) */
     volatile uint32_t     active;         /* 1 = armed and in a per-CPU list */
+    uint8_t               is_ns;          /* 0 = ticks, 1 = monotonic uptime_ns() */
 } kernel_timer_t;
 
 /* ---- API ----------------------------------------------------------------- */
@@ -86,6 +87,10 @@ void KeSetTimerEx(kernel_timer_t *timer, uint64_t due_time_ticks,
 
 /* Single-shot convenience wrapper (period_ticks = 0). */
 void KeSetTimer(kernel_timer_t *timer, uint64_t due_time_ticks, KDPC *dpc);
+
+/* Single-shot monotonic nanosecond deadline (compared against uptime_ns()).
+ * Immune to live KeSetTimerResolution frequency changes. */
+void KeSetTimerNs(kernel_timer_t *timer, uint64_t due_time_ns, KDPC *dpc);
 
 /* Cancel a timer: remove it from its CPU's list and stop further DPC queueing.
  * Returns 1 if the timer was active (and is now cancelled), 0 if not armed.

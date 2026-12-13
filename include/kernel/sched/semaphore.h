@@ -14,21 +14,29 @@
 #pragma once
 
 #include "kernel/types.h"
+#include "kernel/sched/spinlock.h"
 
-/* Maximum number of threads that can wait on a single semaphore */
+struct thread;
+
+/* Maximum number of threads in the inline array before intrusive overflow */
 #define SEM_MAX_WAITERS  16
 
 /* Semaphore structure */
 typedef struct semaphore {
     volatile int32_t  count;                          /* current count */
+    spinlock_t        lock;                           /* serializes count + wait queue */
     uint32_t          waiter_tasks[SEM_MAX_WAITERS];  /* blocked task indices */
     uint32_t          waiter_threads[SEM_MAX_WAITERS];/* blocked thread indices */
-    uint32_t          num_waiters;                    /* number of blocked waiters */
+    uint32_t          num_waiters;                    /* number of array waiters */
+    struct thread    *overflow_head;                  /* intrusive overflow FIFO head */
+    struct thread    *overflow_tail;                  /* intrusive overflow FIFO tail */
     const char       *name;                           /* debug name */
 } semaphore_t;
 
 /* Static initializer macro */
-#define SEM_INIT(n, c) { .count = (c), .num_waiters = 0, .name = (n) }
+#define SEM_INIT(n, c) { .count = (c), .lock = SPINLOCK_INIT, .num_waiters = 0, \
+                         .overflow_head = (struct thread *)0, \
+                         .overflow_tail = (struct thread *)0, .name = (n) }
 
 /* --- API --- */
 

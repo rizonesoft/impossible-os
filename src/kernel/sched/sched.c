@@ -7,6 +7,8 @@
 
 #include "kernel/sched/sched.h"
 #include "kernel/sched/task.h"
+#include "kernel/sched/ktimer.h"
+#include "kernel/ob/ob.h"
 #include "kernel/acpi.h"       /* MAX_CPUS */
 #include "kernel/klog.h"
 
@@ -527,6 +529,27 @@ int sched_task_wait_if_alive(struct task *waiter, struct task *child)
     return waiting;
 }
 
+static void sched_thread_cleanup_wait_state(struct thread *thr)
+{
+    uint32_t npins, i;
+
+    if (!thr)
+        return;
+
+    KeCancelTimer(&thr->wait_timer);
+    thr->event_blocked_on = (struct event *)0;
+    thr->sem_blocked_on = (struct semaphore *)0;
+    npins = __atomic_exchange_n(&thr->wait_pinned_count, 0u, __ATOMIC_ACQ_REL);
+    if (npins > 64u)
+        npins = 64u;
+    for (i = 0; i < npins; i++) {
+        void *obj = thr->wait_pinned_objs[i];
+        thr->wait_pinned_objs[i] = (void *)0;
+        if (obj)
+            ObDereferenceObject(obj);
+    }
+}
+
 void sched_task_retire_all(struct task *t)
 {
     run_queue_t *rq;
@@ -539,8 +562,8 @@ void sched_task_retire_all(struct task *t)
         return;
 
     /* Publish TASK_DEAD, unlink every queued sibling, and detach mutex waits
-     * under rq->lock; recompute mutex PI AFTER releasing rq->lock to preserve
-     * lock ordering (mutex->guard before rq->lock). */
+     * under rq->lock; recompute mutex PI and release wait timers/pins AFTER
+     * releasing rq->lock to preserve lock ordering. */
     rq = sched_rq_dispatch_target();
     spin_lock_irqsave(&rq->lock, &flags);
     __atomic_store_n(&t->state, TASK_DEAD, __ATOMIC_RELEASE);
@@ -558,6 +581,8 @@ void sched_task_retire_all(struct task *t)
     }
     spin_unlock_irqrestore(&rq->lock, flags);
 
+    for (ti = 0; ti < n; ti++)
+        sched_thread_cleanup_wait_state(&t->threads[ti]);
     for (ti = 0; ti < n_waits; ti++)
         mutex_recompute_pi(waits[ti]);
 }
@@ -573,6 +598,7 @@ void sched_thread_retire(struct thread *thr)
     thr->mutex_blocked_on = (mutex_t *)0;
     __atomic_store_n(&thr->state, THREAD_DEAD, __ATOMIC_RELEASE);
     sched_dequeue_if_queued(thr);
+    sched_thread_cleanup_wait_state(thr);
     if (wait_m)
         mutex_recompute_pi(wait_m);
 }

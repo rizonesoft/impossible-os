@@ -697,114 +697,78 @@ static void wait_unpin(void **bodies, uint32_t n)
         ObDereferenceObject(bodies[i]);
 }
 
-/* Static BSS pool for 1-tick blocking waits. Keeping KTIMER/KDPC/event_t in
- * static memory (never on the waiter's kernel stack) ensures that terminating
- * a blocked waiter can never leave a live timer pointing into a freed stack,
- * and avoids any KeFlushQueuedDpcs() global barrier or kfree() at DISPATCH. */
-enum {
-    NT_TICK_WAIT_SLOTS = 64,
-    NT_TW_FREE         = 0,
-    NT_TW_ARMED        = 1,
-    NT_TW_FIRED        = 2,
-    NT_TW_ABANDONED    = 3
-};
-
-struct nt_tick_wait_slot {
-    volatile uint32_t state;
-    uint32_t          owner_pid;
-    uint32_t          owner_tid;
-    event_t           ev;
-    kernel_timer_t    tmr;
-    KDPC              dpc;
-};
-
-static struct nt_tick_wait_slot s_tick_waits[NT_TICK_WAIT_SLOTS];
-
-static void nt_wait_timer_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)
+/* Per-thread monotonic deadline wait helper: uses thr->wait_timer and
+ * thr->wait_dpc owned by struct thread (cancelled by sched_thread_retire /
+ * sched_task_retire_all on termination). Zero stack timers, zero fixed-size
+ * pool exhaustion, zero KeFlushQueuedDpcs() global barrier. */
+static void nt_wait_thread_timer_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)
 {
-    struct nt_tick_wait_slot *slot = (struct nt_tick_wait_slot *)ctx;
-    uint32_t expected = NT_TW_ARMED;
+    struct thread *thr = (struct thread *)ctx;
+    struct task *t;
     (void)dpc;
     (void)arg1;
     (void)arg2;
-    if (!slot)
+    if (!thr)
         return;
-    event_set(&slot->ev);
-    if (__atomic_compare_exchange_n(&slot->state, &expected, NT_TW_FIRED, 0,
-                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-        return;
-    /* Waiter already abandoned this slot; release it back to FREE now that
-     * the DPC is done touching the slot. */
-    if (expected == NT_TW_ABANDONED)
-        __atomic_store_n(&slot->state, NT_TW_FREE, __ATOMIC_RELEASE);
+    __atomic_store_n(&thr->wait_timed_out, 1u, __ATOMIC_RELEASE);
+    t = task_get_by_pid(thr->parent_task);
+    if (t && thr->id < t->num_threads &&
+        __atomic_load_n(&thr->state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED)
+        task_wake_thread(t, thr->id);
 }
 
-static struct nt_tick_wait_slot *nt_tick_wait_alloc(uint32_t pid, uint32_t tid)
+static void nt_wait_block_thread_ns(uint64_t due_ns)
 {
-    uint32_t i;
-    for (i = 0; i < NT_TICK_WAIT_SLOTS; i++) {
-        uint32_t expected = NT_TW_FREE;
-        if (__atomic_compare_exchange_n(&s_tick_waits[i].state, &expected,
-                                        NT_TW_ARMED, 0,
-                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-            s_tick_waits[i].owner_pid = pid;
-            s_tick_waits[i].owner_tid = tid;
-            return &s_tick_waits[i];
-        }
-        /* Reclaim a FIRED slot whose waiter was terminated before returning. */
-        if (expected == NT_TW_FIRED) {
-            struct task *ot = task_get_by_pid(s_tick_waits[i].owner_pid);
-            uint32_t otid = s_tick_waits[i].owner_tid;
-            int dead = (!ot || ot->state == TASK_DEAD || otid >= ot->num_threads ||
-                        ot->threads[otid].state == THREAD_DEAD ||
-                        ot->threads[otid].state == THREAD_FREE);
-            if (dead &&
-                __atomic_compare_exchange_n(&s_tick_waits[i].state, &expected,
-                                            NT_TW_ARMED, 0,
-                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-                s_tick_waits[i].owner_pid = pid;
-                s_tick_waits[i].owner_tid = tid;
-                return &s_tick_waits[i];
-            }
-        }
-    }
-    return (struct nt_tick_wait_slot *)0;
-}
-
-static void nt_wait_block_one_tick(void)
-{
-    struct task *cur = task_current();
     struct thread *thr = thread_current();
-    struct nt_tick_wait_slot *slot =
-        nt_tick_wait_alloc(cur ? cur->pid : 0u, thr ? thr->id : 0u);
+    uint64_t flags;
 
-    if (!slot) {
+    if (!thr) {
         yield();
         return;
     }
 
-    event_init(&slot->ev, "wait_tick", EVENT_AUTO_RESET, 0);
-    KeInitializeTimer(&slot->tmr);
-    KeInitializeDpc(&slot->dpc, nt_wait_timer_dpc, slot);
-    KeSetTimer(&slot->tmr, system_get_ticks() + 1ULL, &slot->dpc);
-    event_wait(&slot->ev);
+    flags = local_irq_save();
+    __atomic_store_n(&thr->wait_timed_out, 0u, __ATOMIC_RELEASE);
+    KeInitializeTimer(&thr->wait_timer);
+    KeInitializeDpc(&thr->wait_dpc, nt_wait_thread_timer_dpc, thr);
+    __atomic_store_n(&thr->state, THREAD_BLOCKED, __ATOMIC_RELEASE);
+    KeSetTimerNs(&thr->wait_timer, due_ns, &thr->wait_dpc);
+    local_irq_restore(flags);
+    yield();
+    KeCancelTimer(&thr->wait_timer);
+}
 
-    if (KeCancelTimer(&slot->tmr)) {
-        /* Cancelled before DPC was queued; safe to release immediately. */
-        __atomic_store_n(&slot->state, NT_TW_FREE, __ATOMIC_RELEASE);
-    } else {
-        uint32_t expected = NT_TW_FIRED;
-        if (__atomic_compare_exchange_n(&slot->state, &expected, NT_TW_FREE, 0,
-                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-            return;
-        /* DPC is still in flight; hand ownership to DPC so it releases to FREE. */
-        expected = NT_TW_ARMED;
-        if (!__atomic_compare_exchange_n(&slot->state, &expected, NT_TW_ABANDONED,
-                                         0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-            if (expected == NT_TW_FIRED)
-                __atomic_store_n(&slot->state, NT_TW_FREE, __ATOMIC_RELEASE);
+static void nt_wait_register_pins(void *const *bodies, uint32_t count)
+{
+    struct thread *thr = thread_current();
+    uint32_t i;
+    if (!thr)
+        return;
+    if (count > 64u)
+        count = 64u;
+    for (i = 0; i < count; i++)
+        thr->wait_pinned_objs[i] = bodies[i];
+    __atomic_store_n(&thr->wait_pinned_count, count, __ATOMIC_RELEASE);
+}
+
+static void nt_wait_release_pins(void *const *fallback_bodies, uint32_t fallback_count)
+{
+    struct thread *thr = thread_current();
+    uint32_t i;
+    if (thr) {
+        uint32_t npins = __atomic_exchange_n(&thr->wait_pinned_count, 0u, __ATOMIC_ACQ_REL);
+        if (npins > 64u)
+            npins = 64u;
+        for (i = 0; i < npins; i++) {
+            void *obj = thr->wait_pinned_objs[i];
+            thr->wait_pinned_objs[i] = (void *)0;
+            if (obj)
+                ObDereferenceObject(obj);
         }
+        return;
     }
+    for (i = 0; i < fallback_count; i++)
+        ObDereferenceObject(fallback_bodies[i]);
 }
 
 /* ---- Blocking single-object wait on a pinned body ----------------------- */
@@ -829,21 +793,11 @@ static NTSTATUS wait_on_body(void *body, const OBJECT_TYPE *type,
             event_wait(ev);
             return STATUS_SUCCESS;
         }
-        {
-            uint64_t deadline;
-            if (event_try_consume(ev))
-                return STATUS_SUCCESS;
-            deadline = uptime_ns() + (uint64_t)timeout_ms * 1000000ULL;
-            for (;;) {
-                if (uptime_ns() >= deadline)
-                    return STATUS_TIMEOUT;
-                nt_wait_block_one_tick();
-                if (uptime_ns() >= deadline)
-                    return STATUS_TIMEOUT;
-                if (event_try_consume(ev))
-                    return STATUS_SUCCESS;
-            }
-        }
+        /* event_wait_timeout registers on ev AND arms thr->wait_timer via
+         * KeSetTimerNs so signals wake immediately before expiry and late
+         * signals arriving after expiry are not consumed. */
+        return event_wait_timeout(ev, timeout_ms)
+               ? STATUS_SUCCESS : STATUS_TIMEOUT;
     }
 
     if (type == ObpMutexType) {
@@ -860,9 +814,12 @@ static NTSTATUS wait_on_body(void *body, const OBJECT_TYPE *type,
             uint64_t deadline = uptime_ns()
                                 + (uint64_t)timeout_ms * 1000000ULL;
             for (;;) {
-                if (uptime_ns() >= deadline)
+                uint64_t now = uptime_ns();
+                uint64_t step;
+                if (now >= deadline)
                     return STATUS_TIMEOUT;
-                nt_wait_block_one_tick();
+                step = now + 1000000ULL;
+                nt_wait_block_thread_ns(step < deadline ? step : deadline);
                 if (uptime_ns() >= deadline)
                     return STATUS_TIMEOUT;
                 if (mutex_trylock(&mo->mutex))
@@ -886,9 +843,12 @@ static NTSTATUS wait_on_body(void *body, const OBJECT_TYPE *type,
             uint64_t deadline = uptime_ns()
                                 + (uint64_t)timeout_ms * 1000000ULL;
             for (;;) {
-                if (uptime_ns() >= deadline)
+                uint64_t now = uptime_ns();
+                uint64_t step;
+                if (now >= deadline)
                     return STATUS_TIMEOUT;
-                nt_wait_block_one_tick();
+                step = now + 1000000ULL;
+                nt_wait_block_thread_ns(step < deadline ? step : deadline);
                 if (uptime_ns() >= deadline)
                     return STATUS_TIMEOUT;
                 if (sem_trywait(s))
@@ -909,9 +869,12 @@ static NTSTATUS wait_on_body(void *body, const OBJECT_TYPE *type,
             uint64_t deadline = uptime_ns()
                                 + (uint64_t)timeout_ms * 1000000ULL;
             for (;;) {
-                if (uptime_ns() >= deadline)
+                uint64_t now = uptime_ns();
+                uint64_t step;
+                if (now >= deadline)
                     return STATUS_TIMEOUT;
-                nt_wait_block_one_tick();
+                step = now + 1000000ULL;
+                nt_wait_block_thread_ns(step < deadline ? step : deadline);
                 if (uptime_ns() >= deadline)
                     return STATUS_TIMEOUT;
                 if (t->state == TASK_DEAD)
@@ -947,13 +910,14 @@ static NTSTATUS wait_on_handle(HANDLE handle, uint32_t timeout_ms)
 
     /* Pin the body so a concurrent NtClose cannot free it mid-wait
      * (ObReferenceObjectSafe returns 0 on success, -1 if the object is
-     * already dying) */
+     * already dying). Track the pin in struct thread so remote termination
+     * mid-wait releases it cleanly in sched_thread_retire. */
     if (ObReferenceObjectSafe(body) != 0)
         return STATUS_INVALID_HANDLE;
 
+    nt_wait_register_pins(&body, 1u);
     status = wait_on_body(body, hdr->type, timeout_ms);
-
-    ObDereferenceObject(body);
+    nt_wait_release_pins(&body, 1u);
     return status;
 }
 
@@ -1076,6 +1040,7 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
         types[i] = OB_HEADER_FROM_BODY(entry->object)->type;
     }
 
+    nt_wait_register_pins(bodies, count);
     if (timeout_ms != 0 && timeout_ms != 0xFFFFFFFF)
         deadline = uptime_ns() + (uint64_t)timeout_ms * 1000000ULL;
 
@@ -1089,7 +1054,7 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
                 if (wait_try_acquire(bodies[i], types[i], &abandoned,
                                      &limit_hit)) {
                     wait_commit_abandoned(bodies[i], types[i]);
-                    wait_unpin(bodies, count);
+                    nt_wait_release_pins(bodies, count);
                     return abandoned
                            ? (NTSTATUS)(STATUS_ABANDONED + i)
                            : (NTSTATUS)(STATUS_WAIT_0 + i);
@@ -1099,7 +1064,7 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
              * defined limit status immediately rather than spinning to the
              * deadline (or forever on an infinite timeout). */
             if (limit_hit) {
-                wait_unpin(bodies, count);
+                nt_wait_release_pins(bodies, count);
                 return STATUS_MUTANT_LIMIT_EXCEEDED;
             }
         } else {
@@ -1117,7 +1082,7 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
                     all_ready = 0;
             }
             if (limit_hit) {
-                wait_unpin(bodies, count);
+                nt_wait_release_pins(bodies, count);
                 return STATUS_MUTANT_LIMIT_EXCEEDED;
             }
             if (all_ready) {
@@ -1141,7 +1106,7 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
                 if (got == count) {
                     for (i = 0; i < count; i++)
                         wait_commit_abandoned(bodies[i], types[i]);
-                    wait_unpin(bodies, count);
+                    nt_wait_release_pins(bodies, count);
                     return abandoned
                            ? (NTSTATUS)(STATUS_ABANDONED +
                                         (uint32_t)first_abandoned)
@@ -1156,12 +1121,22 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
 
         if (timeout_ms == 0 ||
             (timeout_ms != 0xFFFFFFFF && uptime_ns() >= deadline)) {
-            wait_unpin(bodies, count);
+            nt_wait_release_pins(bodies, count);
             /* A capped-owned mutant that blocked satisfaction surfaces the
              * defined limit status rather than a bare timeout. */
             return limit_hit ? STATUS_MUTANT_LIMIT_EXCEEDED : STATUS_TIMEOUT;
         }
-        nt_wait_block_one_tick();
+        {
+            uint64_t now = uptime_ns();
+            uint64_t step = now + 1000000ULL;
+            uint64_t due = (timeout_ms != 0xFFFFFFFF && deadline < step)
+                               ? deadline : step;
+            nt_wait_block_thread_ns(due);
+            if (timeout_ms != 0xFFFFFFFF && uptime_ns() >= deadline) {
+                nt_wait_release_pins(bodies, count);
+                return limit_hit ? STATUS_MUTANT_LIMIT_EXCEEDED : STATUS_TIMEOUT;
+            }
+        }
     }
 }
 
