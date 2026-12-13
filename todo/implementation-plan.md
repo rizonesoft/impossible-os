@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1073 of 2969 sections complete (36%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1073 of 2969 sections complete (36%).** 125 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -433,8 +433,8 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                          | Needs      | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [ ]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                                           | none       |     6 |
-| [ ]  | `D02 T12 §45` | FAT32 chain trust: one repair rule and checked successors                                            | none       |     3 |
+| [/]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                                           | none       |    11 |
+| [ ]  | `D02 T12 §45` | FAT32 chain trust: one repair rule and checked successors                                            | none       |     4 |
 | [ ]  | `D02 T12 §46` | FAT32 write-path performance: growth, gaps and first clusters                                        | none       |    11 |
 | [ ]  | `D05 T04 §19` | Create options: share access, file attributes and the create race                                    | none       |     6 |
 | [ ]  | `D05 T04 §20` | Byte-range locks the Windows way                                                                     | none       |     3 |
@@ -1027,8 +1027,6 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D01 T29 §18` | Boot Critical-Path / Dependency / Resource-Wait Attribution                                          | none       |     7 |
 | [ ]  | `D01 T29 §20` | Boot Trend JSON Writer Hardening                                                                     | none       |     5 |
 | [ ]  | `D01 T29 §21` | Per-Driver Degraded-State Registry for Storage                                                       | none       |     1 |
-| Done | Section       | Deliverable                                                                                          | Needs      | Items |
-| :--: | ------------- | -------------------------------------------------------------------------------------------------    | ---------- | ----: |
 
 ### Phase 2 -- Kernel core: objects, processes, syscalls, the registry and executables
 
@@ -1997,7 +1995,7 @@ Disks need the driver model of Phase 4, and everything from the registry hives t
 | [ ]  | `D05 T04 §17` | FAT32 Volume-Lock Hold Time -- No Blocking Disk I/O Under the `cli` `vol->lock` | none  |     4 |
 | [ ]  | `D05 T04 §18` | Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)                         | none  |    14 |
 | [/]  | `D05 T04 §21` | FAT32 chain reads that fail, and nodes a handle holds                           | none  |     5 |
-| [/]  | `D05 T04 §22` | Backend findings of the native file services review                             | none  |    33 |
+| [/]  | `D05 T04 §22` | Backend findings of the native file services review                             | none  |    35 |
 | [ ]  | `D05 T05 §1`  | IRP Engine                                                                      | none  |     8 |
 | [ ]  | `D05 T05 §2`  | MDL -- Memory Descriptor List                                                   | none  |     7 |
 | [ ]  | `D05 T05 §3`  | File Handle Table                                                               | none  |     9 |

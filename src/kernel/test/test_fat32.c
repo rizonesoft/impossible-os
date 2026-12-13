@@ -17,6 +17,12 @@
 #include "kernel/nt/nt_file.h"
 #include "../fs/fat32/fat32_internal.h"
 #include "kernel/test/klog_suppress.h"   /* TEST_KLOG_EXPECT */
+#include "kernel/nt/ssdt.h"
+#include "kernel/nt/ntstatus.h"
+#include "kernel/nt/service_numbers.h"
+#include "kernel/ob/ob.h"
+#include "kernel/ob/handle_table.h"
+#include "kernel/sched/task.h"
 
 #define FX_SECTORS      4096u
 #define FX_RESERVED     32u
@@ -38,6 +44,7 @@ struct fx_volume {
     uint64_t             fail_read_lba;     /* FX_NO_FAULT when disarmed */
     uint32_t             fail_read_skip;    /* reads of that LBA to let through first */
     uint64_t             fail_write_lba;    /* FX_NO_FAULT when disarmed */
+    uint64_t             landed_fail_lba;   /* written, then reported failed; FX_NO_FAULT when disarmed */
     uint32_t             writes;            /* device writes that landed */
     uint32_t             reads;             /* device reads served */
     uint32_t             data_reads;        /* of them, reads of the data area */
@@ -46,6 +53,8 @@ struct fx_volume {
     uint32_t             watch_writes;      /* sectors written in [lo, hi), failed ones too */
     uint32_t             watch_calls;       /* read calls reaching [lo, hi) */
     uint32_t             crash_after;       /* FX_NO_CRASH when disarmed */
+    uint32_t             syncs;             /* device-cache syncs asked for */
+    int                  fail_sync;         /* a sync reports failure */
 };
 
 static int fx_read(uint64_t lba, uint32_t count, void *buf, void *data)
@@ -81,12 +90,24 @@ static int fx_write(uint64_t lba, uint32_t count, const void *buf, void *data)
         return -1;
     if (fx->fail_write_lba >= lba && fx->fail_write_lba < lba + count)
         return -1;
+    if (fx->landed_fail_lba >= lba && fx->landed_fail_lba < lba + count) {
+        memcpy(fx->disk + lba * 512u, buf, (size_t)count * 512u);
+        return -1;
+    }
     /* A crash loses this write and every later one, with no error to react to. */
     if (fx->crash_after != FX_NO_CRASH && fx->writes >= fx->crash_after)
         return 0;
     fx->writes++;
     memcpy(fx->disk + lba * 512u, buf, (size_t)count * 512u);
     return 0;
+}
+
+static int fx_flush(void *data)
+{
+    struct fx_volume *fx = (struct fx_volume *)data;
+
+    fx->syncs++;
+    return fx->fail_sync ? -1 : 0;
 }
 
 static int fx_open(struct fx_volume *fx)
@@ -105,11 +126,13 @@ static int fx_open(struct fx_volume *fx)
 
     fx->fail_read_lba = FX_NO_FAULT;
     fx->fail_write_lba = FX_NO_FAULT;
+    fx->landed_fail_lba = FX_NO_FAULT;
     fx->crash_after = FX_NO_CRASH;
     fx->dev.sector_size = 512u;
     fx->dev.sector_count = FX_SECTORS;
     fx->dev.read = fx_read;
     fx->dev.write = fx_write;
+    fx->dev.flush = fx_flush;
     fx->dev.driver_data = fx;
     fx->dev.active = 1;
 
@@ -4775,6 +4798,314 @@ static void test_fat32_directory_delete_on_close(void)
     fx_close(&fx);
 }
 
+/* The on-disk attribute byte of `name` in the root, or 0xFF when absent. */
+static uint8_t fx_attr_of(struct fx_volume *fx, const char *name)
+{
+    struct fat32_dirent_loc loc;
+
+    fat32_dir_cache_invalidate(fx->vol);
+    return fat32_dir_lookup(fx->vol, FX_ROOT_CLUSTER, name, &loc) == 1 ? loc.de.attr : 0xFF;
+}
+
+/* `name` in the root holding five bytes "hello", with `attr` stored. */
+static struct vfs_node *fx_populated(struct fx_volume *fx, struct fat32_file *root, const char *name,
+                                     uint8_t attr)
+{
+    struct vfs_node *n;
+
+    if (fat32_create_file_vol(fx->vol, FX_ROOT_CLUSTER, name) != 0)
+        return (struct vfs_node *)0;
+    n = fat32_dir_ops.finddir(&root->node, name);
+    if (!n || fat32_file_ops.write(n, 0, 5, (const uint8_t *)"hello") != 5 ||
+        fat32_set_attr(fx->vol, FX_ROOT_CLUSTER, name, attr) != 0)
+        return (struct vfs_node *)0;
+    return n;
+}
+
+static int fx_holds_hello(struct vfs_node *n)
+{
+    uint8_t buf[8] = { 0 };
+
+    return fat32_file_ops.read(n, 0, 5, buf) == 5 && memcmp(buf, "hello", 5) == 0;
+}
+
+/* A native overwrite or supersede (VFS_O_NTATTRS) of a hidden or system file
+ * is refused unless it asks for those bits, at the open and again at the
+ * replace, which also catches a bit set between the two; a matching replace
+ * empties the file and stores the attributes asked for plus archive. */
+static void test_fat32_replace_keeps_hidden_and_system(void)
+{
+    static const uint8_t kinds[] = { FAT32_ATTR_HIDDEN, FAT32_ATTR_SYSTEM };
+    struct fx_volume fx;
+    struct fat32_file root;
+    uint32_t i;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_root_dir(&fx, &root);
+    for (i = 0; i < sizeof(kinds); i++) {
+        const char *name = i ? "s.txt" : "h.txt";
+        struct vfs_node *n = fx_populated(&fx, &root, name, kinds[i]);
+        uint32_t ask = (uint32_t)kinds[i] << VFS_O_ATTR_SHIFT;
+
+        TEST_ASSERT(n != NULL, "a populated file with the attribute");
+        if (!n)
+            continue;
+        TEST_ASSERT_EQ(n->ops->open(n, VFS_O_TRUNC | VFS_O_NTATTRS), -VFS_OPEN_EACCES,
+                       "an overwrite that does not ask for the bit is refused at the open");
+        TEST_ASSERT_EQ(n->ops->replace(n, 0), -VFS_OPEN_EACCES, "and at the replace");
+        TEST_ASSERT(fx_holds_hello(n), "which leaves the contents");
+        TEST_ASSERT_EQ(fx_attr_of(&fx, name), kinds[i], "and the attributes");
+        TEST_ASSERT_EQ(n->ops->open(n, VFS_O_TRUNC | VFS_O_NTATTRS | ask), 0,
+                       "an overwrite that asks for it opens");
+        TEST_ASSERT_EQ(n->ops->replace(n, kinds[i] | FAT32_ATTR_READ_ONLY), 0, "and replaces the file");
+        TEST_ASSERT_EQ(fx_attr_of(&fx, name),
+                       (uint8_t)(kinds[i] | FAT32_ATTR_READ_ONLY | FAT32_ATTR_ARCHIVE),
+                       "which stores the attributes asked for plus archive");
+        TEST_ASSERT(((struct fat32_file *)n->fs_data)->file_size == 0 && n->size == 0, "and is empty");
+    }
+    {
+        struct vfs_node *p = fx_populated(&fx, &root, "p.txt", 0);
+
+        TEST_ASSERT(p != NULL, "a plain populated file");
+        if (p) {
+            TEST_ASSERT_EQ(p->ops->open(p, VFS_O_TRUNC | VFS_O_NTATTRS), 0, "passes the open's check");
+            TEST_ASSERT_EQ(fat32_set_attr(fx.vol, FX_ROOT_CLUSTER, "p.txt", FAT32_ATTR_SYSTEM), 0,
+                           "then becomes a system file");
+            TEST_ASSERT_EQ(p->ops->replace(p, 0), -VFS_OPEN_EACCES, "so the replace is refused");
+            TEST_ASSERT(fx_holds_hello(p), "and the contents stay");
+        }
+    }
+    fx_close(&fx);
+}
+
+/* A replace whose directory-entry write fails changes nothing: the entry, its
+ * attributes and its chain are as they were. */
+static void test_fat32_failed_replace_keeps_file(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *n;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_root_dir(&fx, &root);
+    n = fx_populated(&fx, &root, "h.txt", FAT32_ATTR_HIDDEN);
+    TEST_ASSERT(n != NULL, "a populated hidden file");
+    if (n) {
+        uint32_t fc = ((struct fat32_file *)n->fs_data)->first_cluster, next = 0;
+
+        scache_flush(fx.vol);
+        fx.fail_write_lba = cluster_to_sector(fx.vol, FX_ROOT_CLUSTER);
+        TEST_ASSERT_EQ(n->ops->replace(n, FAT32_ATTR_HIDDEN), -1, "a replace whose entry write fails fails");
+        fx.fail_write_lba = FX_NO_FAULT;
+        fx_cold(&fx);
+        TEST_ASSERT(fx_holds_hello(n), "and the file keeps its contents");
+        TEST_ASSERT_EQ(fx_attr_of(&fx, "h.txt"), FAT32_ATTR_HIDDEN, "and its attributes");
+        TEST_ASSERT(fc >= 2 && fat32_read_fat_entry(fx.vol, fc, &next) == 0 && next != 0,
+                    "and its cluster is still allocated");
+        /* A device that applies the write and then reports an error: the
+         * replace reads it back and counts it as done, so the node and the
+         * disk agree on an empty file. */
+        fx.landed_fail_lba = cluster_to_sector(fx.vol, FX_ROOT_CLUSTER);
+        TEST_ASSERT_EQ(n->ops->replace(n, FAT32_ATTR_HIDDEN), 0, "a write that landed despite its error is a replace");
+        fx.landed_fail_lba = FX_NO_FAULT;
+        fx_cold(&fx);
+        TEST_ASSERT(((struct fat32_file *)n->fs_data)->first_cluster == 0 && n->size == 0,
+                    "and the file is empty on this side");
+        TEST_ASSERT_EQ(fx_attr_of(&fx, "h.txt"), (uint8_t)(FAT32_ATTR_HIDDEN | FAT32_ATTR_ARCHIVE),
+                       "as on the disk");
+        TEST_ASSERT(fat32_read_fat_entry(fx.vol, fc, &next) == 0 && next == 0, "and its old cluster is free");
+    }
+    fx_close(&fx);
+}
+
+/* The old chain becomes free space only after the device has made the empty
+ * entry durable: when the device cannot sync, the replace still stands and the
+ * chain stays allocated (lost space for fsck, never clusters the old entry may
+ * still name after a power loss). */
+static void test_fat32_replace_frees_after_sync(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *n;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_root_dir(&fx, &root);
+    n = fx_populated(&fx, &root, "h.txt", FAT32_ATTR_HIDDEN);
+    TEST_ASSERT(n != NULL, "a populated hidden file");
+    if (n) {
+        uint32_t fc = ((struct fat32_file *)n->fs_data)->first_cluster, next = 0;
+
+        scache_flush(fx.vol);
+        fx.syncs = 0;
+        fx.fail_sync = 1;
+        TEST_ASSERT_EQ(n->ops->replace(n, FAT32_ATTR_HIDDEN), 0, "a replace whose device sync fails stands");
+        fx.fail_sync = 0;
+        TEST_ASSERT(fx.syncs >= 1, "after asking the device to sync");
+        fx_cold(&fx);
+        TEST_ASSERT_EQ(fx_attr_of(&fx, "h.txt"), (uint8_t)(FAT32_ATTR_HIDDEN | FAT32_ATTR_ARCHIVE),
+                       "the entry is the empty file");
+        TEST_ASSERT(fc >= 2 && fat32_read_fat_entry(fx.vol, fc, &next) == 0 && next != 0,
+                    "and the old cluster is still allocated");
+    }
+    fx_close(&fx);
+}
+
+/* A directory holding two entries with the file's short name and first
+ * cluster (a corrupt image) does not say which one the open meant: the
+ * replace is refused, even with the file's recorded place on one of them, and
+ * neither entry changes. */
+static void test_fat32_replace_refuses_ambiguous_entry(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *n;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_root_dir(&fx, &root);
+    n = fx_populated(&fx, &root, "A.TXT", FAT32_ATTR_HIDDEN);
+    TEST_ASSERT(n != NULL, "a populated hidden file");
+    if (n) {
+        struct fat32_file *f = (struct fat32_file *)n->fs_data;
+        uint8_t *dir;
+        uint32_t k, at = 512u;
+
+        scache_flush(fx.vol);
+        dir = fx.disk + (uint64_t)cluster_to_sector(fx.vol, FX_ROOT_CLUSTER) * 512u;
+        for (k = 0; k < 512u; k += 32u)
+            if (dir[k] != 0 && dir[k] != 0xE5 && dir[k + 11] != FAT32_ATTR_LFN &&
+                memcmp(dir + k, f->sfn, 11) == 0)
+                at = k;
+        TEST_ASSERT(at < 480u && dir[at + 32u] == 0, "the short entry has a free slot after it");
+        if (at < 480u) {
+            memcpy(dir + at + 32u, dir + at, 32u);
+            dir[at + 32u + 11] = 0;   /* the copy is plain: only identity would tell them apart */
+            fx_cold(&fx);
+            TEST_ASSERT(f->dirent_cluster >= 2, "the file's recorded place is still set");
+            TEST_ASSERT_EQ(n->ops->replace(n, FAT32_ATTR_HIDDEN), -1,
+                           "the replace is refused, the recorded place notwithstanding");
+            fx_cold(&fx);
+            TEST_ASSERT(fx_holds_hello(n), "and the file keeps its contents");
+            TEST_ASSERT_EQ(dir[at + 11], FAT32_ATTR_HIDDEN, "and both entries keep their attributes");
+            TEST_ASSERT_EQ(dir[at + 32u + 11], 0, "the copy too");
+        }
+    }
+    fx_close(&fx);
+}
+
+/* NtCreateFile through a FAT32 volume mounted at a free letter. */
+static NTSTATUS fx_nt_create(char *path, uint32_t len, uint32_t access, uint32_t attrs, uint32_t share,
+                             uint32_t disposition, uint32_t options, HANDLE *h, IO_STATUS_BLOCK *iosb)
+{
+    UNICODE_STRING us = { .Length = (uint16_t)len, .MaximumLength = (uint16_t)len,
+                          .Buffer = (uint16_t *)(uintptr_t)path };
+    OBJECT_ATTRIBUTES oa;
+    const uint64_t w[SSDT_ARGC_MAX] = { (uint64_t)h, access, (uint64_t)&oa, (uint64_t)iosb, 0, attrs, share,
+                                        disposition, options, 0, 0 };
+
+    memset(&oa, 0, sizeof(oa));
+    oa.Length = sizeof(oa);
+    oa.ObjectName = &us;
+    return ssdt_dispatch_words(SSDT_NtCreateFile, w);
+}
+
+/* End to end through NtCreateFile on a mounted FAT32 volume: an overwrite or
+ * supersede of a hidden file without FILE_ATTRIBUTE_HIDDEN is refused with
+ * its handle slot untouched, the contents kept and no share reservation left;
+ * with it, the file is overwritten and the handle's granted access holds no
+ * attribute bits. Then directory delete-on-close removes only an empty one. */
+static void test_fat32_native_replace_and_dir_delete(void)
+{
+    static struct vfs_fs_driver drv;
+    static char fpath[] = "?:\\h.txt";
+    static char epath[] = "?:\\EMPTY";
+    static char upath[] = "?:\\FULL";
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *n;
+    IO_STATUS_BLOCK iosb;
+    HANDLE h;
+    char letter = 0, c;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_root_dir(&fx, &root);
+    n = fx_populated(&fx, &root, "h.txt", FAT32_ATTR_HIDDEN);
+    TEST_ASSERT(n != NULL, "a populated hidden file");
+    TEST_ASSERT_EQ(fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "EMPTY"), 0, "an empty directory");
+    TEST_ASSERT_EQ(fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "FULL"), 0, "and a second one");
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "FULL"), "a.txt"), 0,
+                   "with a file in it");
+    if (!n) {
+        fx_close(&fx);
+        return;
+    }
+    drv.name = "test-fat32-s44";
+    drv.ops = &fat32_dir_ops;
+    drv.priv_data = (void *)0;
+    for (c = 'Z'; c > 'C' && !letter; c--)
+        if (vfs_mount(c, &drv, &root.node) == 0)
+            letter = c;
+    if (!letter) {
+        TEST_SKIP("no free drive letter");
+        fx_close(&fx);
+        return;
+    }
+    fpath[0] = epath[0] = upath[0] = letter;
+    {
+        static const uint32_t disp[] = { FILE_OVERWRITE, FILE_OVERWRITE_IF, FILE_SUPERSEDE };
+        uint32_t i;
+
+        for (i = 0; i < 3; i++) {
+            h = 0;
+            TEST_ASSERT_EQ((uint64_t)fx_nt_create(fpath, 8, GENERIC_WRITE, 0, 0, disp[i], 0, &h, &iosb),
+                           (uint64_t)STATUS_ACCESS_DENIED,
+                           "a replacing open that does not ask for hidden is refused");
+            TEST_ASSERT(h == 0, "and makes no handle");
+        }
+        TEST_ASSERT(fx_holds_hello(n), "the file keeps its contents");
+        h = 0;
+        TEST_ASSERT_EQ((uint64_t)fx_nt_create(fpath, 8, GENERIC_READ, 0, 0, FILE_OPEN, 0, &h, &iosb),
+                       (uint64_t)STATUS_SUCCESS, "and a share-nothing open finds no reservation left");
+        if (h)
+            NtClose(&task_current()->handle_table, h);
+        h = 0;
+        TEST_ASSERT_EQ((uint64_t)fx_nt_create(fpath, 8, GENERIC_WRITE, FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_ARCHIVE,
+                                              0, FILE_OVERWRITE, 0, &h, &iosb),
+                       (uint64_t)STATUS_SUCCESS, "an overwrite that asks for hidden succeeds");
+        TEST_ASSERT_EQ(iosb.Information, (uint64_t)FILE_OVERWRITTEN, "and says so");
+        if (h) {
+            HANDLE_TABLE_ENTRY *e = ObpLookupHandle(&task_current()->handle_table, h);
+
+            TEST_ASSERT(e && !(e->granted_access & (VFS_O_NTATTRS | VFS_O_ATTR_MASK)),
+                        "with no attribute bits in the handle's granted access");
+            NtClose(&task_current()->handle_table, h);
+        }
+        TEST_ASSERT(n->size == 0, "the file is empty");
+        TEST_ASSERT_EQ(fx_attr_of(&fx, "h.txt"), (uint8_t)(FAT32_ATTR_HIDDEN | FAT32_ATTR_ARCHIVE),
+                       "and still hidden");
+    }
+    h = 0;
+    TEST_ASSERT_EQ((uint64_t)fx_nt_create(epath, 8, DELETE, 0, 7, FILE_OPEN,
+                                          FILE_DIRECTORY_FILE | FILE_DELETE_ON_CLOSE, &h, &iosb),
+                   (uint64_t)STATUS_SUCCESS, "the empty directory opens with delete-on-close");
+    if (h)
+        TEST_ASSERT_EQ(NtClose(&task_current()->handle_table, h), 0, "and its close succeeds");
+    TEST_ASSERT_EQ(fx_attr_of(&fx, "EMPTY"), 0xFF, "and removes it");
+    h = 0;
+    TEST_ASSERT_EQ((uint64_t)fx_nt_create(upath, 7, DELETE, 0, 7, FILE_OPEN,
+                                          FILE_DIRECTORY_FILE | FILE_DELETE_ON_CLOSE, &h, &iosb),
+                   (uint64_t)STATUS_SUCCESS, "the nonempty directory opens with delete-on-close");
+    if (h)
+        (void)NtClose(&task_current()->handle_table, h);
+    TEST_ASSERT(fx_attr_of(&fx, "FULL") != 0xFF, "and stays after its close");
+    (void)vfs_unmount(letter);
+    fx_close(&fx);
+}
+
 /* A read-only FAT32 volume refuses, as read-only (-VFS_OPEN_EROFS), every
  * open that would change a file and every create; a read open still opens. */
 static void test_fat32_read_only_refuses_changing_opens(void)
@@ -5101,6 +5432,16 @@ void test_register_fat32(void)
                             test_fat32_directory_delete_on_close, TEST_CAT_FS);
     test_suite_register_cat("fat32: a read-only volume refuses changing opens",
                             test_fat32_read_only_refuses_changing_opens, TEST_CAT_FS);
+    test_suite_register_cat("fat32: a replace keeps hidden and system unless asked",
+                            test_fat32_replace_keeps_hidden_and_system, TEST_CAT_FS);
+    test_suite_register_cat("fat32: a failed replace keeps the file",
+                            test_fat32_failed_replace_keeps_file, TEST_CAT_FS);
+    test_suite_register_cat("fat32: a replace frees the old chain after a device sync",
+                            test_fat32_replace_frees_after_sync, TEST_CAT_FS);
+    test_suite_register_cat("fat32: a replace refuses an ambiguous entry",
+                            test_fat32_replace_refuses_ambiguous_entry, TEST_CAT_FS);
+    test_suite_register_cat("fat32: native replace and directory delete-on-close",
+                            test_fat32_native_replace_and_dir_delete, TEST_CAT_FS);
     test_suite_register_cat("fat32: write reports only recorded bytes",
                             test_fat32_write_reports_only_recorded_bytes, TEST_CAT_FS);
     test_suite_register_cat("fat32: unlinked first cluster fails the write",

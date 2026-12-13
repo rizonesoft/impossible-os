@@ -381,10 +381,15 @@ int fat32_write_sector(struct fat32_volume *vol, uint32_t sector,
 int fat32_write_sectors_multi(struct fat32_volume *vol, uint32_t sector,
                                uint32_t count, const void *buf)
 {
-    int i;
-
     if (vol->read_only || blkdev_write(vol->dev, sector, count, buf) != 0)
         return -1;
+    fat32_sectors_written(vol, sector, count, buf);
+    return 0;
+}
+
+void fat32_sectors_written(struct fat32_volume *vol, uint32_t sector, uint32_t count, const void *buf)
+{
+    int i;
 
     /* Cache coherence: stale DIRTY entries for these sectors (e.g. the
      * fat32_zero_cluster zeros of a fresh cluster) would later flush
@@ -402,7 +407,6 @@ int fat32_write_sectors_multi(struct fat32_volume *vol, uint32_t sector,
         }
     }
     __atomic_store_n(&vol->dirty_since_sync, 1, __ATOMIC_RELEASE);
-    return 0;
 }
 
 /* ---- FAT entry manipulation ---- */

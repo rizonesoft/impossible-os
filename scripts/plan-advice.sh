@@ -29,7 +29,7 @@ trap 'exit 0' INT TERM HUP
 
 ask() {    # ask <command...>: its answer in TMP, true when it gave one; otherwise WHY says what happened
     command -v "$1" > /dev/null || { WHY="$1 is not installed"; return 1; }
-    timeout --kill-after=10 "$SECS" env -u ANTIGRAVITY_CONVERSATION_ID "$@" < /dev/null > "$TMP" 2> /dev/null &
+    timeout --kill-after=10 "$SECS" env -u ANTIGRAVITY_CONVERSATION_ID -u OVERNIGHT_SEQUENCER_RUN "$@" < /dev/null > "$TMP" 2> /dev/null &
     P=$!
     wait "$P"
     local rc=$?

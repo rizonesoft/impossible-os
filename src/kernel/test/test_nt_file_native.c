@@ -821,6 +821,21 @@ static int s43_truncate(struct vfs_node *node, uint64_t size)
  * of its handle to the caller fail. */
 static IO_STATUS_BLOCK s43_iosb;   /* the block of the last s43_create */
 
+/* The driver's replace (a native overwrite's commit step): the truncate,
+ * unless `s43_replace_denies` makes it refuse as a file that took hidden or
+ * system since the open checked it. */
+static int s43_replace_denies;
+static uint32_t s43_replace_calls;
+
+static int s43_replace(struct vfs_node *node, uint32_t attributes)
+{
+    (void)attributes;
+    s43_replace_calls++;
+    if (s43_replace_denies)
+        return -VFS_OPEN_EACCES;
+    return s43_truncate(node, 0);
+}
+
 static NTSTATUS s43_create(OBJECT_ATTRIBUTES *oa, uint32_t access, uint32_t disposition, uint32_t options,
                            int deliver_fails, HANDLE *out)
 {
@@ -917,6 +932,7 @@ static void test_nt_create_failed_delivery_keeps_file(void)
     ops.rmdir = s43_rmdir;
     ops.create = s43_create_op;
     file_ops.truncate = s43_truncate;
+    file_ops.replace = s43_replace;
     file_ops.open = s43_open;
     memset(&s43_dir, 0, sizeof(s43_dir));
     dir_ops = ops;
@@ -1408,6 +1424,32 @@ static void test_nt_create_failed_delivery_keeps_file(void)
         TEST_ASSERT_EQ(s43_truncates, 0u, "and nothing truncated");
         TEST_ASSERT_EQ(s43_file.ref_count, 0u, "and the file is not held");
         TEST_ASSERT_EQ(s43_active_slots(), 0u, "nor any share slot kept");
+        if (x1)
+            NtClose(&task_current()->handle_table, x1);
+        /* A replace the driver refuses at commit (the file took hidden or
+         * system after the open checked it) is STATUS_ACCESS_DENIED: the
+         * handle already delivered is closed and cleared, nothing is cut, and
+         * no share is left, so an exclusive open follows. */
+        x1 = 0;
+        s43_truncates = 0;
+        s43_replace_calls = 0;
+        s43_replace_denies = 1;
+        TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_WRITE, FILE_OVERWRITE, 0, 0, &x1),
+                       (uint64_t)STATUS_ACCESS_DENIED, "an overwrite the driver refuses at commit is access denied");
+        s43_replace_denies = 0;
+        TEST_ASSERT_EQ(s43_replace_calls, 1u, "at its one replace");
+        TEST_ASSERT_EQ((uint64_t)s43_iosb.Status, (uint64_t)STATUS_ACCESS_DENIED, "as its status block says");
+        TEST_ASSERT_EQ(x1, (HANDLE)0, "with the delivered handle cleared");
+        TEST_ASSERT_EQ(s43_truncates, 0u, "and nothing truncated");
+        TEST_ASSERT_EQ(s43_file.ref_count, 0u, "and the file is not held");
+        TEST_ASSERT_EQ(s43_active_slots(), 0u, "nor any share slot kept");
+        if (x1)
+            NtClose(&task_current()->handle_table, x1);
+        x1 = 0;
+        s43_share = 0;
+        TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ, FILE_OPEN, 0, 0, &x1), (uint64_t)STATUS_SUCCESS,
+                       "so an open that shares nothing opens");
+        s43_share = 7;
         if (x1)
             NtClose(&task_current()->handle_table, x1);
         /* A read-only volume refuses a changing open as write-protected,

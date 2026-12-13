@@ -737,6 +737,62 @@ int main(void)
                      "sys_closehandle(dir) returns 0");
     }
 
+    /* ---- 1e. A DELETE-only open through the ring-3 dispatch ------------ *
+     * Last, because an unveil only narrows: with no pledge or unveil the file
+     * opens for DELETE alone; after an unveil of C:\ without create the same
+     * open is refused by the handler's gate before it looks the name up (the
+     * file is already gone, so a refusal that came from the walk would read
+     * not-found). The gate's pledge half, which ends the task, is tested in
+     * the kernel suite: a forked child here would take a task slot later
+     * binaries need (reaped slots are not reused yet). */
+    {
+        static char pname[] = { 'C', ':', '\\', 's', '4', '4', 'd', '.', 't', 'x', 't' };
+        static unsigned short dname[] = { 'C', ':', '\\', 's', '4', '4', 'd', '.', 't', 'x', 't' };
+        static unsigned short root_w[] = { 'C', ':', '\\' };
+        static unsigned short rw_w[] = { 'r', 'w' };
+        struct u_us { unsigned short len, max; unsigned int pad; unsigned long long buf; }
+            pus = { sizeof(pname), sizeof(pname), 0, NT_ARG(pname) },
+            dus = { sizeof(dname), sizeof(dname), 0, NT_ARG(dname) },
+            rus = { sizeof(root_w), sizeof(root_w), 0, NT_ARG(root_w) },
+            wus = { sizeof(rw_w), sizeof(rw_w), 0, NT_ARG(rw_w) };
+        struct { unsigned int len, pad; unsigned long long root, name; unsigned int attr, pad2;
+                 unsigned long long sd, qos; }
+            poa = { 48, 0, 0, NT_ARG(&pus), 0x40, 0, 0, 0 },
+            doa = { 48, 0, 0, NT_ARG(&dus), 0x40, 0, 0, 0 };
+        unsigned long long iob[2] = { 0, 0 };
+        unsigned long long h = 0;
+        long long st;
+        int created;
+
+        /* FILE_CREATE, so the test only ever deletes a file it made itself:
+         * a file of that name already there is left alone. */
+        st = (long long)nt_syscall(SSDT_NtCreateFile, NT_ARG(&h), 0xC0000000ULL, NT_ARG(&poa), NT_ARG(iob),
+                                   0ULL, 0ULL, 7ULL, 2ULL, 0ULL, 0ULL, 0ULL);
+        created = st == 0 && h != 0;
+        UTEST_ASSERT(created, "C:\\s44d.txt is created for the test");
+        if (h)
+            sys_closehandle((HANDLE)h);
+
+        if (created) {
+            h = 0;
+            st = (long long)nt_syscall(SSDT_NtCreateFile, NT_ARG(&h), 0x00010000ULL, NT_ARG(&poa), NT_ARG(iob),
+                                       0ULL, 0ULL, 7ULL, 1ULL, 0ULL, 0ULL, 0ULL);
+            UTEST_ASSERT(st == 0 && h != 0, "a task with no pledge or unveil opens it for DELETE alone");
+            if (h)
+                sys_closehandle((HANDLE)h);
+            st = (long long)nt_syscall(SSDT_NtDeleteFile, NT_ARG(&doa));
+            UTEST_ASSERT(st == 0, "and the file is removed again");
+        }
+
+        st = (long long)nt_syscall(SSDT_NtUnveil, NT_ARG(&rus), NT_ARG(&wus));
+        UTEST_ASSERT(st == 0, "C:\\ is unveiled for read and write only");
+        h = 0x4444ULL;
+        st = (long long)nt_syscall(SSDT_NtCreateFile, NT_ARG(&h), 0x00010000ULL, NT_ARG(&poa), NT_ARG(iob),
+                                   0ULL, 0ULL, 7ULL, 1ULL, 0ULL, 0ULL, 0ULL);
+        UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0xC0000022ULL && h == 0x4444ULL,
+                     "so the DELETE-only open is refused access by the gate, with no handle");
+    }
+
     UTEST_END();
     return g_fail;
 }

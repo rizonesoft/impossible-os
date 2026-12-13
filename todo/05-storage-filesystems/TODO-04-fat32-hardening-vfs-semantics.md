@@ -450,6 +450,7 @@ Windows file system drivers support opportunistic locks that allow clients to ca
 **Files:** [`src/kernel/fs/fat32/fat32_ops.c`](../../src/kernel/fs/fat32/fat32_ops.c), [`src/kernel/fs/fat32/fat32_write.c`](../../src/kernel/fs/fat32/fat32_write.c), [`src/kernel/fs/fat32/fat32_internal.h`](../../src/kernel/fs/fat32/fat32_internal.h) (lock type).
 
 - [ ] Restructure FAT32 unlink/rename/write/fsck so the `cli` `vol->lock` covers only in-memory FAT/dirent/cache mutation; sector read/write + `scache_flush()` run with interrupts enabled (sleepable fs mutex, or stage I/O outside the spinlock).
+  - Also the hidden and system check of a native overwrite at the FAT32 open and the `replace` commit step (`fat32_replace_entry` reads the directory under the lock; XREF: 02-kernel-core/TODO-12 section 44).
 - [ ] Commit: `"fs/fat32: drop blocking disk I/O out of the cli vol->lock window"`
 - [ ] Create and replace leave the `cli` lock too: `fat32_vfs_create` (one directory scan for every numeric-tail candidate) and the overwrite truncate by short name do their I/O outside it (XREF: 02-kernel-core/TODO-12 section 43)
 - [ ] A file's chain proof survives frees of other chains: invalidate per chain (a cluster-owner map or chain epochs), not by the volume-wide `fat_gen`, so an appender beside deletes walks no chain (XREF: 02-kernel-core/TODO-12 section 43)
@@ -518,6 +519,7 @@ Filed from the plan review of `02-kernel-core/TODO-12-native-api-ssdt.md` sectio
 - [ ] A share reservation is checked and taken in one step against the node, kept with its open, and released on its close or a failed open
 - [ ] The filesystem create/open takes the disposition and reports what it did, so two `FILE_CREATE` calls give one success and one `STATUS_OBJECT_NAME_COLLISION`
 - [ ] `set_attr` takes Windows file attributes on every filesystem; IXFS stores them without touching its permission bits, and `NtCreateFile` sets them on a created file
+  - Includes FILE_SUPERSEDE and FILE_OVERWRITE_IF on a missing name: the created entry carries the asked attributes (today ARCHIVE alone, and Ob drops the truncate, so `replace` never runs; XREF: 02-kernel-core/TODO-12 section 44).
 - [ ] Commit: `"fs: create options -- share access, attributes, one create"`
 
 **Test checkpoint:** a share-nothing open refuses a second open, a reverse close order keeps the remaining reservation, two racing `FILE_CREATE` calls give one success, and an IXFS file keeps its permissions after its attributes are set and it is reopened.
@@ -610,12 +612,16 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
 - [ ] A failed IXFS overwrite of an inline file keeps its bytes: the truncated inode is built in a copy and published only after it is written (XREF: 02-kernel-core/TODO-12 section 43)
 - [ ] NTFS stat fails, not zeroes, when the MFT record cannot be read, and a data attribute in an extension record gives the true size (XREF: 02-kernel-core/TODO-12 section 43)
 - [ ] The read-only file attribute holds: queries report it, a write, overwrite or supersede open is STATUS_ACCESS_DENIED, delete-on-close and a delete disposition STATUS_CANNOT_DELETE (XREF: 02-kernel-core/TODO-12 section 43)
+  - Reuse the `VFS_ATTR_*` bits and the `vfs_ops.replace` commit step that 02-kernel-core/TODO-12 section 44 added for hidden and system files.
+  - Queries (FileBasicInformation, FileNetworkOpenInformation, NtQueryAttributesFile) report every stored FAT32 attribute, hidden and system included, so a query result reused on an overwrite is accepted (XREF: 02-kernel-core/TODO-12 section 44).
 - [ ] Directory opens honour native ShareAccess: share accounting with no 4-slot limit per node, so a directory many processes open is not refused (XREF: 02-kernel-core/TODO-12 section 43)
 - [ ] A create walks the parent once: the driver create returns the new child, so `vfs_open_node` neither re-walks nor has FAT32 flush its cache for that walk (XREF: 02-kernel-core/TODO-12 section 43)
 - [ ] A FAT32 lookup finds a name past the 128th entry of a directory: `fat32_finddir` searches the directory on disk when the cached listing is full
   - Found in 02-kernel-core/TODO-12 section 43 (performance pass). Today a folder with more files than the cache holds hides the rest from every open. Done when the 200th file of a 200-file folder opens.
 - [ ] A FAT32 path walk keeps its parents' listings: lookups are cached per directory, so a repeated open of `A\file.txt` does not re-read the root and `A`
   - Found in 02-kernel-core/TODO-12 section 43 (performance pass at `f358ff39d`). Today the volume keeps one listing and each component evicts the last. Done when a warm nested open reads no directory cluster.
+- [ ] A FAT32 node is pinned from lookup through a destructive open: a slot `finddir` hands out cannot be reused by another lookup between the driver's open check and `ref_count++` (XREF: 02-kernel-core/TODO-12 section 44)
+- [ ] A truncate or replace never frees clusters a shared reader is still reading: readers and the cut share one sleepable lifetime rule, or freed clusters wait for readers of the old chain to drain (XREF: 02-kernel-core/TODO-12 section 44)
 
 **Test checkpoint:** `FAT32: a half-linked cluster stays allocated`, `FAT32: an open node keeps its directory`, `VFS: a truncate publishes the size under its lock` and `ntfs: a listing needs no node per entry` pass, and each fails with its fix removed.
 

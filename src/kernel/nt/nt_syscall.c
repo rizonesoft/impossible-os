@@ -298,7 +298,8 @@ static NTSTATUS nt_open_refusal_status(int vfs_err)
 
 static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
                                OBJECT_ATTRIBUTES *oa, IO_STATUS_BLOCK *iosb,
-                               uint32_t share, uint32_t disposition, uint32_t options)
+                               uint32_t share, uint32_t disposition, uint32_t options,
+                               uint32_t attributes)
 {
     const char *path;
     char raw_path[VFS_MAX_PATH];
@@ -347,6 +348,17 @@ static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
     _Static_assert(FILE_SHARE_READ == VFS_SHARE_READ && FILE_SHARE_WRITE == VFS_SHARE_WRITE &&
                    FILE_SHARE_DELETE == VFS_SHARE_DELETE, "native and VFS share bits agree");
     vfs_flags |= ((share & 0x07u) << 8) | VFS_O_SHARE_EXACT;
+    /* An overwrite or supersede carries the caller's attributes: the file
+     * keeps hidden and system only for a caller who names them, and takes
+     * the attributes asked for with FILE_ATTRIBUTE_ARCHIVE, as on NT. */
+    _Static_assert(FILE_ATTRIBUTE_READONLY == VFS_ATTR_READONLY && FILE_ATTRIBUTE_HIDDEN == VFS_ATTR_HIDDEN &&
+                   FILE_ATTRIBUTE_SYSTEM == VFS_ATTR_SYSTEM && FILE_ATTRIBUTE_ARCHIVE == VFS_ATTR_ARCHIVE,
+                   "native and VFS attribute bits agree");
+    if (vfs_flags & VFS_O_TRUNC)
+        vfs_flags |= VFS_O_NTATTRS |
+                     ((attributes & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN |
+                                     FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_ARCHIVE))
+                      << VFS_O_ATTR_SHIFT);
 
     /* pledge/unveil gate (user-originated calls only), BEFORE any side effect.
      * pledge_check_file returns STATUS_PLEDGE_VIOLATION -> the SSDT dispatcher
@@ -398,16 +410,22 @@ static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
             nt_iosb(iosb, ep, 0);
             return ep;
         }
-        if (ob_file_commit(fo) != 0) {
-            /* The truncate failed: the handle the caller was given is
-             * closed and its slot cleared. */
-            HANDLE none = 0;
+        {
+            int crc = ob_file_commit(fo);
 
-            (void)ObpFreeHandle(&task_current()->handle_table, h);
-            ObDereferenceObject(fo);
-            (void)nt_put(out_handle, &none, sizeof(none));
-            nt_iosb(iosb, STATUS_UNSUCCESSFUL, 0);
-            return STATUS_UNSUCCESSFUL;
+            if (crc != 0) {
+                /* The truncate failed, or the file took hidden or system
+                 * since the open checked it: the handle the caller was
+                 * given is closed and its slot cleared. */
+                HANDLE none = 0;
+                NTSTATUS cst = crc == -VFS_OPEN_EACCES ? STATUS_ACCESS_DENIED : STATUS_UNSUCCESSFUL;
+
+                (void)ObpFreeHandle(&task_current()->handle_table, h);
+                ObDereferenceObject(fo);
+                (void)nt_put(out_handle, &none, sizeof(none));
+                nt_iosb(iosb, cst, 0);
+                return cst;
+            }
         }
         ObDereferenceObject(fo);
         switch (disposition) {
@@ -467,7 +485,7 @@ static NTSTATUS NtCreateFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     if (a10 && (uint32_t)a11)
         return STATUS_EAS_NOT_SUPPORTED;
     return nt_create_file((HANDLE *)a1, (ACCESS_MASK)a2, (OBJECT_ATTRIBUTES *)a3,
-                          (IO_STATUS_BLOCK *)a4, share, disposition, options);
+                          (IO_STATUS_BLOCK *)a4, share, disposition, options, attributes);
 }
 
 /* NtOpenFile(FileHandle, DesiredAccess, ObjectAttributes, IoStatusBlock,
@@ -482,7 +500,7 @@ static NTSTATUS NtOpenFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
         (options & ~(uint32_t)FILE_VALID_OPTION_FLAGS))
         return STATUS_INVALID_PARAMETER;
     return nt_create_file((HANDLE *)a1, (ACCESS_MASK)a2, (OBJECT_ATTRIBUTES *)a3,
-                          (IO_STATUS_BLOCK *)a4, share, FILE_OPEN, options);
+                          (IO_STATUS_BLOCK *)a4, share, FILE_OPEN, options, 0);
 }
 
 #ifdef KERNEL_TESTS

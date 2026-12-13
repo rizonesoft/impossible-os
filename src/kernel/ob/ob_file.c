@@ -178,7 +178,10 @@ HANDLE ob_file_open_uncommitted(const char *path, uint32_t access, FILE_OBJECT *
         }
     }
 
-    h = ObpAllocateHandle(&task_current()->handle_table, fo, access, 0);
+    /* A replace's attributes ride in the open flags for the VFS only: the
+     * handle is granted the access the open asked for, never those bits. */
+    h = ObpAllocateHandle(&task_current()->handle_table, fo,
+                          access & ~(VFS_O_NTATTRS | VFS_O_ATTR_MASK), 0);
     if (h == INVALID_HANDLE_VALUE) {
         /* The creation ref's drop closes the open (on_delete). */
         ObDereferenceObject(fo);

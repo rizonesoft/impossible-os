@@ -1076,6 +1076,123 @@ out:
     return rc;
 }
 
+/* Find `f`'s own short entry and read the sector holding it into `buf`
+ * (512 bytes): the recorded place when the entry there is still `f`'s (same
+ * short name and first cluster), else a walk that accepts only a unique
+ * match, so a malformed directory holding two entries with one short name and
+ * first cluster is refused, never resolved to whichever comes first. 0 found
+ * (*sector_out, *off_out set), -1 not found, unreadable or ambiguous. */
+static int fat32_find_own_entry(struct fat32_volume *vol, struct fat32_file *f, uint8_t *buf,
+                                uint32_t *sector_out, uint32_t *off_out)
+{
+    uint32_t dc = (f->dir_cluster >= 2) ? f->dir_cluster : vol->bpb.root_cluster;
+    struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
+    uint32_t found_sector = 0, found_off = 0, found_dc = 0, found_di = 0;
+    int matches = 0;
+
+    /* Always the whole directory, never the recorded place alone: a replace
+     * frees the chain the entry names, so a second entry naming the same
+     * short name and chain (a damaged image) must refuse it. */
+    while (dc >= 2 && dc < FAT32_EOC) {
+        uint32_t sec, si;
+
+        if (fat32_chain_visit(vol, dc, &walk) != 0)
+            return -1;
+        sec = cluster_to_sector(vol, dc);
+        for (si = 0; si < vol->bpb.sectors_per_cluster; si++) {
+            uint32_t off;
+
+            if (fat32_read_sectors_multi(vol, sec + si, 1, buf) != 0)
+                return -1;
+            for (off = 0; off < 512u; off += 32) {
+                if (buf[off] == 0x00)
+                    goto walked;
+                if (dirent_is_file(buf, off, f)) {
+                    if (++matches > 1)
+                        return -1;
+                    found_sector = sec + si;
+                    found_off = off;
+                    found_dc = dc;
+                    found_di = si * 512u + off;
+                }
+            }
+        }
+        if (fat32_read_fat_entry(vol, dc, &dc) != 0)
+            return -1;
+    }
+walked:
+    if (matches != 1 || fat32_read_sectors_multi(vol, found_sector, 1, buf) != 0)
+        return -1;
+    f->dirent_cluster = found_dc;
+    f->dirent_offset = found_di;
+    *sector_out = found_sector;
+    *off_out = found_off;
+    return 0;
+}
+
+int fat32_replace_entry(struct fat32_volume *vol, struct fat32_file *f, uint32_t attributes,
+                        int check_only, uint32_t *old_chain)
+{
+    uint8_t *buf = (uint8_t *)kmalloc(1024);
+    struct fat32_dir_entry *de;
+    uint32_t sector, off, fc;
+    uint8_t kept;
+
+    if (old_chain)
+        *old_chain = 0;
+    if (!buf)
+        return -1;
+    if (fat32_find_own_entry(vol, f, buf, &sector, &off) != 0) {
+        kfree(buf);
+        return -1;
+    }
+    de = (struct fat32_dir_entry *)&buf[off];
+    kept = (uint8_t)(de->attr & (FAT32_ATTR_HIDDEN | FAT32_ATTR_SYSTEM));
+    if (kept & ~attributes) {
+        kfree(buf);
+        return -VFS_OPEN_EACCES;
+    }
+    if (check_only) {
+        kfree(buf);
+        return 0;
+    }
+    /* One sector write publishes the empty file with its new attributes. The
+     * old chain is handed back to the caller, which frees it only once the
+     * device has made this sector durable. */
+    fc = ((uint32_t)de->first_cluster_hi << 16) | (uint32_t)de->first_cluster_lo;
+    de->attr = (uint8_t)((de->attr & (FAT32_ATTR_DIRECTORY | FAT32_ATTR_VOLUME_ID)) |
+                         (attributes & (FAT32_ATTR_READ_ONLY | FAT32_ATTR_HIDDEN | FAT32_ATTR_SYSTEM)) |
+                         FAT32_ATTR_ARCHIVE);
+    de->first_cluster_hi = 0;
+    de->first_cluster_lo = 0;
+    de->file_size = 0;
+    fat32_stamp_modify(de);
+    if (fat32_write_sectors_multi(vol, sector, 1, buf) != 0) {
+        /* An error is not proof the write did not land (a device can apply it
+         * and time out): read the device back. The new entry there is a
+         * publication; anything else, or no answer, leaves the file as it was
+         * on this side and the chain allocated. */
+        uint32_t i = 0;
+
+        if (!vol->read_only && blkdev_read(vol->dev, sector, 1, buf + 512) == 0)
+            while (i < 512 && buf[512 + i] == buf[i])
+                i++;
+        if (i != 512) {
+            kfree(buf);
+            fat32_dir_cache_invalidate(vol);
+            return -1;
+        }
+        fat32_sectors_written(vol, sector, 1, buf);
+    }
+    kfree(buf);
+    f->first_cluster = 0;
+    f->file_size = 0;
+    if (old_chain && fc >= 2)
+        *old_chain = fc;
+    fat32_dir_cache_invalidate(vol);
+    return 0;
+}
+
 int fat32_update_dir_size(struct fat32_volume *vol, struct fat32_file *f, uint32_t new_size)
 {
     uint32_t bytes_per_cluster = vol->bpb.sectors_per_cluster * 512;

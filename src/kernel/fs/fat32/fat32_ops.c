@@ -54,6 +54,7 @@ static int fat32_vfs_truncate(struct vfs_node *node, uint64_t new_size);
 static int fat32_vfs_mkdir(struct vfs_node *parent, const char *name);
 static int fat32_vfs_rmdir(struct vfs_node *parent, const char *name);
 static int fat32_vfs_set_attr(struct vfs_node *node, uint32_t attributes);
+static int fat32_vfs_replace(struct vfs_node *node, uint32_t attributes);
 static int fat32_vfs_set_times(struct vfs_node *node,
                                const filetime_t *ctime_p,
                                const filetime_t *mtime_p,
@@ -101,6 +102,7 @@ struct vfs_ops fat32_file_ops = {
     .mkdir   = (void *)0,
     .rmdir   = (void *)0,
     .set_attr = fat32_vfs_set_attr,
+    .replace  = fat32_vfs_replace,
     .set_times = fat32_vfs_set_times,
     .flush   = fat32_vfs_flush,
 };
@@ -132,6 +134,10 @@ static struct vfs_fs_driver fat32_driver = {
 
 /* ---- File operations ---- */
 
+_Static_assert(FAT32_ATTR_READ_ONLY == VFS_ATTR_READONLY && FAT32_ATTR_HIDDEN == VFS_ATTR_HIDDEN &&
+               FAT32_ATTR_SYSTEM == VFS_ATTR_SYSTEM && FAT32_ATTR_ARCHIVE == VFS_ATTR_ARCHIVE,
+               "FAT stores the Windows attribute bits");
+
 static int fat32_file_open(struct vfs_node *node, uint32_t flags)
 {
     struct fat32_volume *vol = vol_from_node(node);
@@ -141,6 +147,20 @@ static int fat32_file_open(struct vfs_node *node, uint32_t flags)
         (flags & (VFS_O_WRITE | VFS_O_APPEND | VFS_O_TRUNC | VFS_O_SUPERSEDE | VFS_O_DELETE |
                   VFS_O_DELETE_ON_CLOSE)))
         return -VFS_OPEN_EROFS;
+    /* A native overwrite or supersede of a hidden or system file must ask
+     * for those bits, as FastFAT refuses it (STATUS_ACCESS_DENIED): checked
+     * here so the open fails cleanly, and again by the replace itself. */
+    if (vol && (flags & (VFS_O_NTATTRS | VFS_O_TRUNC)) == (VFS_O_NTATTRS | VFS_O_TRUNC) &&
+        node->type & VFS_FILE) {
+        int rc;
+
+        spin_lock(&vol->lock);
+        rc = fat32_replace_entry(vol, (struct fat32_file *)node->fs_data, vfs_open_attrs(flags), 1,
+                                 (uint32_t *)0);
+        spin_unlock(&vol->lock);
+        if (rc != 0)
+            return rc;
+    }
     return 0;
 }
 
@@ -1113,6 +1133,41 @@ static int fat32_vfs_truncate(struct vfs_node *node, uint64_t new_size)
     return -1;
 }
 
+/* A native overwrite or supersede: the hidden and system check and the
+ * replacement are one step on the file's own entry under the volume lock, so
+ * no attribute change lands between them and a failure changes nothing. */
+static int fat32_vfs_replace(struct vfs_node *node, uint32_t attributes)
+{
+    struct fat32_file *f = (struct fat32_file *)node->fs_data;
+    struct fat32_volume *vol = f ? f->volume : (struct fat32_volume *)0;
+    uint32_t old_chain = 0;
+    int rc;
+
+    if (!vol || vol->read_only || (node->type & VFS_DIRECTORY) || !node->name[0])
+        return -1;
+    spin_lock(&vol->lock);
+    rc = fat32_replace_entry(vol, f, attributes, 0, &old_chain);
+    if (rc == 0)
+        node->size = 0;
+    spin_unlock(&vol->lock);
+    if (rc != 0 || old_chain < 2)
+        return rc;
+    /* The old chain is unreachable from the entry now; it becomes free space
+     * only after the device has made the entry durable, so no order of cache
+     * write-back can leave the old entry naming freed clusters. A failed sync
+     * keeps the chain allocated (lost space for fsck), never a reused one. */
+    if (fat32_device_sync(vol) != 0) {
+        klog(LOG_WARN, "fat32", "replace: device sync failed, chain at cluster %u kept for fsck",
+             (uint64_t)old_chain);
+        return 0;
+    }
+    spin_lock(&vol->lock);
+    fat32_free_chain(vol, old_chain);
+    scache_flush(vol);
+    spin_unlock(&vol->lock);
+    return 0;
+}
+
 static int fat32_vfs_mkdir(struct vfs_node *parent, const char *name)
 {
     struct fat32_volume *vol = vol_from_node(parent);
@@ -1181,10 +1236,20 @@ static int fat32_vfs_flush(struct vfs_node *node)
     spin_lock(&vol->lock);
     rc = fat32_flush_disk(vol);   /* FSInfo, then the cache; either failing fails */
     spin_unlock(&vol->lock);
+    if (fat32_device_sync(vol) != 0)
+        rc = -1;
+    return rc;
+}
+
+/* The device-cache sync of what reached blkdev_write, OUTSIDE vol->lock. */
+int fat32_device_sync(struct fat32_volume *vol)
+{
+    int rc = 0;
+
     /* Device-cache sync OUTSIDE the spinlock: driver flush paths can
-     * sleep (VirtIO waits on an event with interrupts enabled). Our
-     * sectors were submitted via blkdev_write under the lock above, so
-     * the sync covers them. Skip the (millisecond-class) device flush
+     * sleep (VirtIO waits on an event with interrupts enabled). The
+     * sectors were submitted via blkdev_write under vol->lock, so the
+     * sync covers them. Skip the (millisecond-class) device flush
      * when nothing reached blkdev_write since the last successful sync
      * -- NtFlushBuffersFile on an unchanged handle must not cost a
      * FLUSH CACHE EXT. The gate + sync pair runs under sync_mutex

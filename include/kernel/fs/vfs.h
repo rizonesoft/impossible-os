@@ -45,6 +45,24 @@ _Static_assert(VFS_MAX_DRIVES == 26, "VFS drive letters must be A-Z (26)");
                                  * DELETE right): shared only by FILE_SHARE_DELETE */
 #define VFS_O_SHARE_EXACT 0x800 /* bits 10:8 are the share mode as given: 0
                                  * shares nothing (a native ShareAccess) */
+#define VFS_O_NTATTRS    0x20000 /* a native overwrite or supersede: bits 31:24
+                                  * carry the caller's FileAttributes, and the
+                                  * file keeps its hidden and system bits only
+                                  * for a caller who asks for them */
+#define VFS_O_ATTR_SHIFT 24
+#define VFS_O_ATTR_MASK  0xFF000000u
+
+/* File attributes, the Windows FILE_ATTRIBUTE_* values (FAT stores the same). */
+#define VFS_ATTR_READONLY 0x01u
+#define VFS_ATTR_HIDDEN   0x02u
+#define VFS_ATTR_SYSTEM   0x04u
+#define VFS_ATTR_ARCHIVE  0x20u
+
+/* The attributes a VFS_O_NTATTRS open asked for. */
+static inline uint32_t vfs_open_attrs(uint32_t flags)
+{
+    return (flags & VFS_O_ATTR_MASK) >> VFS_O_ATTR_SHIFT;
+}
 
 /* Flags for vfs_rename_ex / vfs_node_ops::rename. */
 #define VFS_RENAME_REPLACE_EXISTING  0x01
@@ -137,6 +155,12 @@ struct vfs_ops {
      * directory: no op hands out storage the filesystem owns. */
     int      (*readdir_entry)(struct vfs_node *node, uint32_t index,
                               struct vfs_dirent *out);
+    /* A native overwrite or supersede of a file, as one step: refuse
+     * (-VFS_OPEN_EACCES, nothing changed) when the file keeps VFS_ATTR_HIDDEN
+     * or VFS_ATTR_SYSTEM the caller did not ask for, else truncate it to zero
+     * and give it the attributes asked for with VFS_ATTR_ARCHIVE. Optional: a
+     * filesystem without it is truncated. */
+    int      (*replace)(struct vfs_node *node, uint32_t attributes);
 };
 
 /* VFS node -- represents a file, directory, or mountpoint */
@@ -207,7 +231,9 @@ struct vfs_node *vfs_open(const char *path, uint32_t flags);
 /* Why vfs_open_node refused an open (*err; 0 when it opened). */
 #define VFS_OPEN_ENOENT        1   /* no such file, or no drive */
 #define VFS_OPEN_EEXIST        2   /* VFS_O_EXCL: the name exists; VFS_O_NONDIR: a directory */
-#define VFS_OPEN_EACCES        3   /* a truncate without write access */
+#define VFS_OPEN_EACCES        3   /* a truncate without write access, or an
+                                    * overwrite of a hidden or system file
+                                    * that does not ask for those bits */
 #define VFS_OPEN_EDELETE       4   /* the file is delete-pending */
 #define VFS_OPEN_ESHARE        5   /* another open's sharing refuses it */
 #define VFS_OPEN_ENOSLOT       6   /* every share slot of the file is taken */
@@ -219,6 +245,8 @@ struct vfs_node *vfs_open(const char *path, uint32_t flags);
 /* *created (optional) is 1 when this open made the file, so it is new and
  * empty and a VFS_O_TRUNC has nothing to do; 0 when it found it. */
 struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot, int *err, int *created);
+/* 0, or -VFS_OPEN_EACCES when a replace found hidden or system bits the open
+ * did not ask for (nothing changed), or -1 for any other failure. */
 int vfs_commit_open(struct vfs_node *node, int slot, uint32_t flags);
 
 /* Close one open. vfs_close_slot releases the exact share slot its open

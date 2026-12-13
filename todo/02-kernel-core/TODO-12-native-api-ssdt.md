@@ -106,7 +106,7 @@ title: "TODO-12 -- Native API Layer (Nt/Zw)"
 | 💎  |  41   | Review follow-up: Native signatures of thread and process creation                                 | §35                |  [ ]   |
 | 💎  |  42   | Review follow-up: Handle widths and the remaining native signatures                                | §41                |  [ ]   |
 | 💎  |  43   | Review follow-up 2: Native signatures of the file services -- 6 left when its review chain stopped | §35                |  [x]   |
-| 💎  |  44   | Review follow-up 3: Native signatures of the file services                                         | §43                |  [ ]   |
+| 💎  |  44   | Review follow-up 3: Native signatures of the file services                                         | §43                |  [x]   |
 | 💎  |  45   | FAT32 chain trust: one repair rule and checked successors                                          | §44                |  [ ]   |
 | 💎  |  46   | FAT32 write-path performance: growth, gaps and first clusters                                      | §45                |  [ ]   |
 
@@ -2359,18 +2359,28 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
 
 Section 43 (Review follow-up 2: Native signatures of the file services) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case. Split 2026-12-13 (20 items): the FAT32 chain-trust items moved to section 45 and the FAT32 write-path performance items to section 46.
 
-- [ ] Supersede destroys hidden and system FAT32 files without matching attributes
-  - P1, round pass at `28f6d800b`, `src/kernel/nt/nt_syscall.c:469-470`
-  - Recommendation: Carry requested attributes through the destructive open and enforce the stored hidden and system bits under the FAT32 volume lock before truncation. Test mismatched and matching attributes against populated files.
-  - Builds on the VFS attribute model in 05-storage-filesystems/TODO-04 section 22 (item: "The read-only file attribute holds"); this section carries FileAttributes from NtCreateFile.
-- [ ] FAT32 directory delete-on-close through a mounted FAT32 volume: open an empty and a nonempty directory with delete-on-close, close them, only the empty one goes (XREF: section 43)
-- [ ] A DELETE-only native open through user-mode dispatch: refused under a stdio pledge and an unveil without create, opened for an allowed task (XREF: section 43)
-- [ ] Read-only IXFS still grants changing opens
-  - Check first: section 43 round 5 claims this fixed ("IXFS on a read-only volume refuses changing opens and creates as write-protected").
-- [ ] Read-only directory replacement reports the wrong native status
-  - Check first: section 43 round 5 claims this fixed ("An overwrite or supersede of a directory collides (VFS_O_NONDIR) before a read-only driver's open policy").
+- [x] An overwrite or supersede of a hidden or system FAT32 file without those bits in FileAttributes is STATUS_ACCESS_DENIED and keeps the file (`fat32_replace_entry`)
+  - Checked at the driver open, rechecked under the volume lock at commit (`vfs_ops.replace`); `VFS_ATTR_*` and `vfs_ops.replace` are the interface 05-storage-filesystems/TODO-04 section 22 reuses.
+- [x] FAT32 directory delete-on-close through a mounted FAT32 volume removes only the empty directory (`test_fat32_native_replace_and_dir_delete`)
+- [x] A DELETE-only native open from ring 3 opens for an unrestricted task and is refused by the handler's gate under an unveil without create (`test_fileio.exe` 1e, which deletes only a file it created itself)
+  - The gate's pledge half, which ends the task, is tested in the kernel (`nt_file_open_gate` under `stdio rpath wpath`): a forked child would take a task slot later binaries need.
+- [x] Read-only IXFS refuses changing opens: verified, `test_ixfs_read_only_refuses_changing_opens` passes
+- [x] A directory overwrite or supersede on a read-only volume collides as FILE_EXISTS before the driver's open: verified in `test_nt_file_native.c` (the read-only directory case)
 - [x] [record] The closing handoff omits three outstanding performance findings
   - Done: the three are filed in this section.
+- [x] A failed replace keeps the file: attributes, zero size and zero first cluster go out in one directory-entry write, and the old chain is freed only after it (`test_fat32_failed_replace_keeps_file`)
+  - A write the device applied but reported failed is read back and counted as done, so the node never disagrees with the disk (round).
+- [x] The old chain becomes free space only after a device sync made the empty entry durable; a failed sync keeps it allocated for fsck (`test_fat32_replace_frees_after_sync`, round)
+- [x] The check and the replace act on one entry: a walk of the whole directory that refuses two matches, whatever place the file recorded (`test_fat32_replace_refuses_ambiguous_entry`)
+- [x] The packed attributes never reach a handle's granted access (`ob_file_open_uncommitted` strips them; asserted in the native test)
+- [x] Both end-to-end regressions run: native refusal with no handle, kept contents and no share left, and a refusal at commit through NtCreateFile is STATUS_ACCESS_DENIED with the delivered handle cleared (`test_nt_file_native.c`)
+
+> **Test runner:** `bash scripts/test.sh SUITE=fs` runs the `fat32:` and `NT file:` suites in `src/kernel/test/test_fat32.c` and `src/kernel/test/test_nt_file_native.c`, and `test_fileio.exe` runs in the user-mode pass of `bash scripts/test.sh`; `scripts\debug\kernel\run-fs-tests.bat` on Windows.
+> **Notes:**
+> - NtCreateFile carries FileAttributes on a truncating open as `VFS_O_NTATTRS` plus bits 31:24 of the VFS flags; nothing else reads those bits, and Ob strips them from granted access.
+> - FAT32 checks the stored hidden and system bits at the open (no change yet) and again at commit, where one sector write sets the asked attributes plus archive, size 0 and first cluster 0; the chain is freed after a device sync: Windows FastFAT behaviour.
+> - A driver without `replace` keeps the plain truncate, so IXFS and NTFS overwrite as before.
+> - Scope: FAT32 only; the NTFS and IXFS attribute model is 05-storage-filesystems/TODO-04 section 22.
 
 ## 45. FAT32 chain trust: one repair rule and checked successors
 
@@ -2387,6 +2397,7 @@ The chain-correctness half of section 44: fsck stops repairing case by case, and
 - [ ] [plan-delivery] Failed FAT32 growth leaves the first-cluster cache stale
   - P2, completion pass at `f9da0d054`, `src/kernel/fs/fat32/fat32_ops.c:1052-1063`
   - Recommendation: Invalidate the affected directory listing when first-cluster publication succeeds or has an uncertain outcome. Add a regression starting with a zero-cluster file, failing the subsequent size update, closing and reopening, then verifying retry reuses the allocation and fsck finds no lost chain.
+- [ ] Releasing a chain reports what it could not free (`fat32_free_chain` returns its result), so a replace or truncate that left clusters allocated records it for fsck instead of losing them silently (section 44 round)
 
 ## 46. FAT32 write-path performance: growth, gaps and first clusters
 

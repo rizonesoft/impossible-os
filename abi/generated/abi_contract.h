@@ -611,6 +611,8 @@
 #define SSDT_NtRemoveIoCompletion        0x008A
 #define SSDT_NtQuerySystemInformation    0x00D0
 #define SSDT_NtQueryDirectoryObject      0x0122
+#define SSDT_NtPledge                    0x03DB
+#define SSDT_NtUnveil                    0x03DC
 #define SSDT_NtQueryEnvironmentVariable  0x03DD
 #define SSDT_NtSetEnvironmentVariable    0x03DE
 

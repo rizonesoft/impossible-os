@@ -640,7 +640,9 @@ struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot, int 
 
         if (orc != 0) {
             vfs_remove_handle_at(node, slot_idx);
-            VFS_OPEN_FAIL(orc == -VFS_OPEN_EROFS ? VFS_OPEN_EROFS : VFS_OPEN_EIO);
+            VFS_OPEN_FAIL(orc == -VFS_OPEN_EROFS   ? VFS_OPEN_EROFS
+                          : orc == -VFS_OPEN_EACCES ? VFS_OPEN_EACCES
+                                                    : VFS_OPEN_EIO);
         }
     }
 
@@ -652,14 +654,31 @@ struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot, int 
 
 #undef VFS_OPEN_FAIL
 
+static int vfs_write_lock(struct vfs_node *node);
+static void vfs_write_unlock(struct vfs_node *node, int held);
+
 int vfs_commit_open(struct vfs_node *node, int slot, uint32_t flags)
 {
     if (!node)
         return -1;
     /* VFS_O_TRUNC truncates a file to zero (directories never get here with
      * it: vfs_open_node masks it); a truncate the driver refuses fails. */
-    if ((flags & VFS_O_TRUNC) && (node->type & VFS_FILE) && vfs_truncate_node(node, 0) != 0)
-        return -1;
+    if ((flags & VFS_O_TRUNC) && (node->type & VFS_FILE)) {
+        /* A native overwrite or supersede is the driver's one step: its
+         * attribute check, the cut and the new attributes together. */
+        if ((flags & VFS_O_NTATTRS) && node->ops && node->ops->replace) {
+            int held = vfs_write_lock(node);
+            int rc = node->ops->replace(node, vfs_open_attrs(flags));
+
+            if (rc == 0)
+                node->size = 0;
+            vfs_write_unlock(node, held);
+            if (rc != 0)
+                return rc == -VFS_OPEN_EACCES ? -VFS_OPEN_EACCES : -1;
+        } else if (vfs_truncate_node(node, 0) != 0) {
+            return -1;
+        }
+    }
     /* A supersede reserved delete only to replace the file: once replaced,
      * its slot keeps the access the handle has (delete only if asked). */
     if ((flags & VFS_O_SUPERSEDE) && slot >= 0 && slot < VFS_MAX_HANDLES && node->open_handles[slot].active)

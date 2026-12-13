@@ -217,6 +217,10 @@ int      fat32_write_sectors_multi(struct fat32_volume *vol, uint32_t sector,
 
 /* FAT entry manipulation */
 uint32_t fat32_get_fat_entry(struct fat32_volume *vol, uint32_t cluster);
+/* The sector cache takes `count` sectors from `buf` as what the device now
+ * holds (after a direct write, or a write the device applied despite an
+ * error). Volume lock held. */
+void     fat32_sectors_written(struct fat32_volume *vol, uint32_t sector, uint32_t count, const void *buf);
 int      fat32_read_fat_entry(struct fat32_volume *vol, uint32_t cluster, uint32_t *out);
 #define FAT32_SET_PARTIAL (-2)   /* fat32_set_fat_entry: the FAT copies now disagree */
 int      fat32_set_fat_entry(struct fat32_volume *vol, uint32_t cluster,
@@ -399,6 +403,17 @@ int      fat32_read_dir(struct fat32_volume *vol, uint32_t cluster);
  * entry's recorded place when it still holds that file, else by a walk of its
  * directory, which records the place for the next update. */
 int      fat32_update_dir_size(struct fat32_volume *vol, struct fat32_file *f, uint32_t new_size);
+/* A native overwrite or supersede of `f` on its own directory entry (found at
+ * its recorded place, else as the one entry with its short name and first
+ * cluster): -VFS_OPEN_EACCES when the entry keeps a hidden or system bit
+ * `attributes` lacks, else unless `check_only` one sector write makes it an
+ * empty file with `attributes` plus archive, then its old chain is freed.
+ * -1 = not found, ambiguous, or nothing written. Volume lock held. */
+int      fat32_replace_entry(struct fat32_volume *vol, struct fat32_file *f, uint32_t attributes,
+                             int check_only, uint32_t *old_chain);
+/* The device-cache sync of everything that reached blkdev_write. Sleeps:
+ * never with vol->lock held. 0, or -1 when the device refused. */
+int      fat32_device_sync(struct fat32_volume *vol);
 #define FAT32_LINK_UNSURE (-2)   /* the entry's write failed: it may name the cluster */
 int      fat32_link_first_cluster(struct fat32_volume *vol, struct fat32_file *f, uint32_t cluster,
                                   uint32_t new_size);

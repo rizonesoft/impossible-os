@@ -2181,6 +2181,8 @@ SSDT_USER_ALLOWLIST = frozenset({
     'SSDT_NtCreateEvent',                # test_fileio: a refused read or write leaves its Event clear
     'SSDT_NtWaitForSingleObject',
     'SSDT_NtQueryInformationFile',       # test_fileio: a query with no status block is refused
+    'SSDT_NtPledge',                     # test_fileio: a DELETE-only open under a pledge and an unveil
+    'SSDT_NtUnveil',
 })
 
 # Similarly: ntstatus.h is hundreds of codes; we export the subset a
