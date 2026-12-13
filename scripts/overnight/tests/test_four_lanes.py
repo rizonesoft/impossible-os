@@ -6828,6 +6828,55 @@ def test_lane_5_revalidates_snapshot_when_metadata_changes_during_prep(helper_re
                 primary,
             )
 
+    # 14. Equal-size, preserved-mtime --candidates-json replacement during _prepare_worker:
+    #     snap_sig binds to the SHA-256 digest of the JSON bytes, so lane 5 detects the replacement,
+    #     reloads, and publishes the NEW selection's lease instead of the superseded one.
+    cjson_swap = helper_repo["tmp"] / "swap.json"
+    txt_a = json.dumps([{"todo_file": "todo/11-apps/TODO-02-app.md", "section": 1, "paths": ["user/ready.c"]}])
+    txt_b = json.dumps([{"todo_file": "todo/11-apps/TODO-02-app.md", "section": 1, "paths": ["user/done.c "]}])
+    # Exact equal byte length, swapping user/ready.c -> user/done.c (with trailing space padded in JSON).
+    txt_b = json.dumps([{"todo_file": "todo/11-apps/TODO-02-app.md", "section": 1, "paths": ["user/done.c"]}])
+    if len(txt_a) > len(txt_b):
+        txt_b = txt_b + (" " * (len(txt_a) - len(txt_b)))
+    elif len(txt_b) > len(txt_a):
+        txt_a = txt_a + (" " * (len(txt_b) - len(txt_a)))
+    assert len(txt_a.encode()) == len(txt_b.encode())
+    cjson_swap.write_text(txt_a)
+    orig_stat = cjson_swap.stat()
+    swapped_json = {"done": False}
+
+    def swapping_json_prep(*a, **k):
+        res = orig_prep(*a, **k)
+        if not swapped_json["done"]:
+            swapped_json["done"] = True
+            cjson_swap.write_text(txt_b)
+            os.utime(cjson_swap, ns=(orig_stat.st_atime_ns, orig_stat.st_mtime_ns))
+        return res
+
+    monkeypatch.setattr(bus, "_prepare_worker", swapping_json_prep)
+    assert bus.cmd_claim_next(
+        argparse.Namespace(lane="lane-5", candidates_json=str(cjson_swap), paths=None), primary) == 0
+    assert swapped_json["done"]
+    claims_s14 = json.loads((helper_repo["state"] / "impossible-os" / "lanes" / "bus" / "claims.json").read_text())
+    c_s14 = next(iter(claims_s14["claims"].values()))
+    assert "user/done.c" in c_s14["leased_paths"] and "user/ready.c" in c_s14["leased_paths"]
+    bus_cmd(primary, "release", "lane-5")
+
+    # 15. Malformed --candidates-json hints (fractional section, boolean section, scalar string paths)
+    #     are rejected with BusError before entering bus_lock().
+    monkeypatch.setattr(bus, "_prepare_worker", orig_prep)
+    for bad_payload, match in (
+        ([{"todo_file": "todo/11-apps/TODO-02-app.md", "section": 1.9}], "positive integer"),
+        ([{"todo_file": "todo/11-apps/TODO-02-app.md", "section": True}], "positive integer"),
+        ([{"todo_file": "todo/11-apps/TODO-02-app.md", "section": 1, "paths": "Makefile"}], "array of strings"),
+        ([{"todo_file": "../escape.md", "section": 1}], "canonical"),
+    ):
+        cjson_bad = helper_repo["tmp"] / "bad_hints.json"
+        cjson_bad.write_text(json.dumps(bad_payload))
+        with pytest.raises(bus.BusError, match=match):
+            bus.cmd_claim_next(
+                argparse.Namespace(lane="lane-5", candidates_json=str(cjson_bad), paths=None), primary)
+
 
 def test_lane_5_edge_cases_hardware_debt_fences_blocked_debt_cjson_and_unreadable_track(helper_repo):
     """Covers hardware-bound follow-ups, debt blocked by another lane's lease, --candidates-json intersection,

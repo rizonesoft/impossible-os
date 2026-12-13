@@ -989,18 +989,33 @@ def _parse_ref(ref: str) -> tuple[str, int] | None:
     return m.group(1), int(m.group(2))
 
 
-def _load_candidates_json_hints(candidates_json: Path) -> list[dict]:
-    """Parse --candidates-json into candidate identities and optional path hints without opening any live TODO file."""
+def _load_candidates_json_hints(candidates_json: Path) -> tuple[list[dict], str]:
+    """Parse --candidates-json into validated candidate identities and optional path hints via one bounded
+    descriptor-first read, returning (hints, sha256_digest) without opening any live TODO file."""
     raw, digest = _read_todo_entry_bytes(candidates_json)
     if raw is None:
         raise BusError(f"--candidates-json {candidates_json} cannot be read ({digest})")
-    data = json.loads(raw.decode("utf-8"))
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise BusError(f"--candidates-json {candidates_json} is not valid JSON: {exc}") from None
     if not isinstance(data, list):
         raise BusError("--candidates-json must contain a JSON array")
-    return [
-        {"todo_file": str(item["todo_file"]), "section": int(item["section"]), "paths": item.get("paths")}
-        for item in data
-    ]
+    hints: list[dict] = []
+    for idx, item in enumerate(data):
+        if not isinstance(item, dict):
+            raise BusError(f"--candidates-json[{idx}] must be a JSON object")
+        tf = item.get("todo_file")
+        if not isinstance(tf, str) or not _todo_file_ok(tf):
+            raise BusError(f"--candidates-json[{idx}].todo_file must be a canonical todo/*.md path")
+        sec = item.get("section")
+        if not isinstance(sec, int) or isinstance(sec, bool) or sec < 1:
+            raise BusError(f"--candidates-json[{idx}].section must be a positive integer")
+        paths = item.get("paths")
+        if paths is not None and (not isinstance(paths, list) or not all(isinstance(p, str) for p in paths)):
+            raise BusError(f"--candidates-json[{idx}].paths must be a JSON array of strings or null")
+        hints.append({"todo_file": tf, "section": sec, "paths": paths})
+    return hints, digest
 
 
 def _load_ready_candidates(repo_root: Path, candidates_json: Path | None, *,
@@ -1204,17 +1219,15 @@ class _SnapCorpus:
 def _load_lane5_snapshot(root: Path, *, candidates_json: Path | None = None,
                          load_ready: bool = True) -> tuple[tuple, set[str] | None, list[dict] | None,
                                                            dict[int, set[tuple[str, int]]] | None,
-                                                           _SnapCorpus]:
+                                                           _SnapCorpus, list[dict] | None]:
     """Capture one immutable copy of ROOT/todo via descriptor-first bounded reads, hash its exact bytes
-    into snap_sig, and compute lane 5's tracked plan refs, focus rows, indexed corpus, and authoritative ready set
-    exclusively from that immutable snapshot (pre-warming focus section indexes outside bus_lock())."""
+    (and optional candidates_json bytes) into snap_sig, and compute lane 5's tracked plan refs, focus rows,
+    indexed corpus, and authoritative ready set exclusively from that immutable snapshot."""
+    cjson_hints: list[dict] | None = None
     cjson_sig = None
     if candidates_json is not None:
-        try:
-            st = candidates_json.stat()
-            cjson_sig = (str(candidates_json), st.st_mtime_ns, st.st_size)
-        except OSError:
-            cjson_sig = (str(candidates_json), -1, -1)
+        cjson_hints, cjson_digest = _load_candidates_json_hints(candidates_json)
+        cjson_sig = (str(candidates_json), cjson_digest)
     with tempfile.TemporaryDirectory(prefix="lane5-snap-") as tmp:
         snap_dir = Path(tmp)
         todo_dir = root / "todo"
@@ -1242,12 +1255,12 @@ def _load_lane5_snapshot(root: Path, *, candidates_json: Path | None = None,
         snap_sig = (str(root), tuple(items), cjson_sig)
         snap_corpus = _SnapCorpus(corpus_files)
         if track_bad:
-            return snap_sig, None, None, None, snap_corpus
+            return snap_sig, None, None, None, snap_corpus, cjson_hints
         if bad_entry is not None:
             raise BusError(f"cannot snapshot {bad_entry[0]} ({bad_entry[1]}); lane 5 requires regular readable TODO files")
         tracked = _tracked_plan_refs(snap_dir)
         if tracked is None:
-            return snap_sig, None, None, None, snap_corpus
+            return snap_sig, None, None, None, snap_corpus, cjson_hints
         try:
             snap_rows: dict[int, set[tuple[str, int]]] | None = (
                 _focus_rows(snap_dir) if (snap_dir / FOCUS_PLAN).is_file() else None
@@ -1257,9 +1270,9 @@ def _load_lane5_snapshot(root: Path, *, candidates_json: Path | None = None,
         if snap_rows:
             snap_corpus.prewarm_files({k[0] for ph in snap_rows for k in snap_rows[ph]})
         if not load_ready:
-            return snap_sig, tracked, None, snap_rows, snap_corpus
+            return snap_sig, tracked, None, snap_rows, snap_corpus, cjson_hints
         ready = _load_lane5_authoritative_ready(snap_dir, script_root=root)
-        return snap_sig, tracked, ready, snap_rows, snap_corpus
+        return snap_sig, tracked, ready, snap_rows, snap_corpus, cjson_hints
 
 
 def cmd_beat(args: argparse.Namespace, repo_root: Path) -> int:
@@ -1895,15 +1908,12 @@ def _todo_corpus_hashes(root: Path) -> tuple[tuple[str, str], ...]:
 
 
 def _todo_snapshot_sig(root: Path, candidates_json: Path | None = None) -> tuple:
-    """Content signature of the primary checkout's TODO corpus (and optional candidates_json)."""
+    """Content signature of the primary checkout's TODO corpus (and optional candidates_json SHA-256 digest)."""
     items = _todo_corpus_hashes(root)
     cjson_sig = None
     if candidates_json is not None:
-        try:
-            st = candidates_json.stat()
-            cjson_sig = (str(candidates_json), st.st_mtime_ns, st.st_size)
-        except OSError:
-            cjson_sig = (str(candidates_json), -1, -1)
+        _raw, digest = _read_todo_entry_bytes(candidates_json)
+        cjson_sig = (str(candidates_json), digest)
     return (str(root), items, cjson_sig)
 
 
@@ -2012,7 +2022,8 @@ def _merge_lane5_inferred_paths(root: Path, lane_map: dict, cand: dict,
 
 
 def _worker_checkout_has_section(root: Path, prep: _WorkerPrep | None, todo_file: str, sec: int,
-                                 snap_sig: tuple) -> str | None:
+                                 snap_sig: tuple,
+                                 candidates_json: Path | None = None) -> str | None:
     """Verify PREP's worker worktree holds TODO_FILE SEC and matches the exact TODO corpus digest in SNAP_SIG
     using descriptor-first bounded reads (never blocking Path.read_text under bus_lock())."""
     if prep is None or not prep.worktree:
@@ -2035,7 +2046,7 @@ def _worker_checkout_has_section(root: Path, prep: _WorkerPrep | None, todo_file
             return f"worker checkout at {prep.base_sha[:12]} cannot verify TODO state ({rel}: {sd or wd}); fix and retry"
         if sd != wd:
             return f"worker checkout at {prep.base_sha[:12]} has stale TODO state ({rel}); commit on main and retry"
-    if _todo_snapshot_sig(root)[1] != snap_sig[1]:
+    if _todo_snapshot_sig(root, candidates_json) != snap_sig:
         raise _SnapshotStale()
     return None
 
@@ -2476,13 +2487,13 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
             # Lane 5 ALWAYS computes tracked refs + focus rows + live TODO graph (pile.py) + planner readiness from
             # one immutable snapshot matching snap_sig: --candidates-json or concurrent edits on main can never
             # bypass readiness, omit waiting debt, or poison leases.
-            snap_sig, tracked, auth_ready, snap_rows, snap_corpus = _load_lane5_snapshot(
+            snap_sig, tracked, auth_ready, snap_rows, snap_corpus, cjson_hints = _load_lane5_snapshot(
                 snap_root, candidates_json=cjson_path, load_ready=True)
             if tracked is None or auth_ready is None:
                 candidates = []
                 return
             if cjson_path is not None:
-                loaded = _load_candidates_json_hints(cjson_path)
+                loaded = cjson_hints or []
                 auth_map = {(c["todo_file"], int(c["section"])): c for c in auth_ready}
                 auth_debt = [c for c in auth_ready if _lane5_debt_match(c, tracked)]
                 debt_keys = {(c["todo_file"], int(c["section"])) for c in auth_debt}
@@ -2724,7 +2735,7 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                 return None
             if args.lane == LANE5_NAME:
                 wt_why = _worker_checkout_has_section(pin_root, prep, chosen["todo_file"], int(chosen["section"]),
-                                                      snap_sig)
+                                                      snap_sig, candidates_json=cjson_path)
                 if wt_why:
                     print(json.dumps({"status": "waiting-for-orchestrator", "lane": args.lane, "reason": wt_why}))
                     return WAIT_OFFLINE_EXIT
@@ -2808,7 +2819,7 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
     def load_snapshot() -> None:
         nonlocal snap_sig, tracked, ready_cands, snap_rows, snap_corpus
         if args.lane == LANE5_NAME:
-            snap_sig, tracked, ready_cands, snap_rows, snap_corpus = _load_lane5_snapshot(
+            snap_sig, tracked, ready_cands, snap_rows, snap_corpus, _ = _load_lane5_snapshot(
                 snap_root, load_ready=not _lane5_excluded_path(todo_file))
         else:
             snap_sig = _todo_snapshot_sig(snap_root)
@@ -3133,7 +3144,7 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
     def load_snapshot() -> None:
         nonlocal snap_sig, tracked, ready_cands, snap_rows, snap_corpus
         if args.lane == LANE5_NAME:
-            snap_sig, tracked, ready_cands, snap_rows, snap_corpus = _load_lane5_snapshot(
+            snap_sig, tracked, ready_cands, snap_rows, snap_corpus, _ = _load_lane5_snapshot(
                 snap_root, load_ready=not _lane5_excluded_path(todo_file))
         else:
             snap_sig = _todo_snapshot_sig(snap_root)
