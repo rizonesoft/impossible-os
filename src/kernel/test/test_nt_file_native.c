@@ -2383,6 +2383,58 @@ static int s35_strcmp(const char *a, const char *b)
     return (int)(uint8_t)*a - (int)(uint8_t)*b;
 }
 
+static int test_stat_refused(struct vfs_node *node, struct vfs_stat *st)
+{
+    (void)node;
+    (void)st;
+    return -1;
+}
+
+/* A metadata query whose filesystem stat fails (a device error, a volume
+ * lock it cannot take) fails with that error: the node's raw fields are what
+ * a writer may be changing, so they are not an answer. */
+static void test_nt_query_stat_failure_fails(void)
+{
+    HANDLE_TABLE *ht = &task_current()->handle_table;
+    const char *path = "C:\\Impossible\\test_s17_stat.txt";
+    FILE_STANDARD_INFORMATION si;
+    IO_STATUS_BLOCK iosb;
+    static struct vfs_ops failing;
+    struct vfs_ops *saved;
+    FILE_OBJECT *fo;
+    HANDLE fh;
+
+    if (vfs_create(path, VFS_FILE) != 0) {
+        TEST_SKIP("vfs_create failed (C: not mounted?)");
+        return;
+    }
+    fh = ob_create_file_handle(path, VFS_O_READ);
+    fo = fh == INVALID_HANDLE_VALUE ? (FILE_OBJECT *)0 : test_file_object(fh);
+    if (!fo || !fo->vfs_node || !fo->vfs_node->ops || !fo->vfs_node->ops->stat) {
+        TEST_SKIP("no file with a stat op for the query test");
+        if (fh != INVALID_HANDLE_VALUE)
+            NtClose(ht, fh);
+        vfs_unlink(path);
+        return;
+    }
+    saved = fo->vfs_node->ops;
+    failing = *saved;
+    failing.stat = test_stat_refused;
+    fo->vfs_node->ops = &failing;
+    {
+        const uint64_t q[SSDT_ARGC_MAX] = { (uint64_t)fh, (uint64_t)&iosb, (uint64_t)&si, sizeof(si),
+                                            FileStandardInformation };
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch_words(SSDT_NtQueryInformationFile, q),
+                       (uint64_t)STATUS_IO_DEVICE_ERROR, "a refused stat fails the query");
+        fo->vfs_node->ops = saved;
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch_words(SSDT_NtQueryInformationFile, q),
+                       (uint64_t)STATUS_SUCCESS, "and a stat that answers serves it");
+        TEST_ASSERT_EQ((uint64_t)si.EndOfFile, 0ull, "with the file's size");
+    }
+    NtClose(ht, fh);
+    vfs_unlink(path);
+}
+
 static void test_nt_query_directory_object_native(void)
 {
     HANDLE_TABLE *ht = &task_current()->handle_table;
@@ -2448,5 +2500,7 @@ void test_register_nt_file_native(void)
     test_suite_register_cat("NT file: a failed lock or query completes its Event", test_nt_failed_calls_complete_event,
                             TEST_CAT_FS);
     test_suite_register_cat("NT file: NtQueryDirectoryObject takes seven", test_nt_query_directory_object_native,
+                            TEST_CAT_FS);
+    test_suite_register_cat("NT file: a query whose stat fails reports it", test_nt_query_stat_failure_fails,
                             TEST_CAT_FS);
 }

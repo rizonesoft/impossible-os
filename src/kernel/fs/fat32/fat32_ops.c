@@ -228,9 +228,10 @@ static int fat32_file_open(struct vfs_node *node, uint32_t flags)
     return 0;
 }
 
-/* Close writes the volume's cached sectors and FSInfo back. A close refused
- * the lock, or whose write-back failed, reports it: the data may still be
- * only in the cache. */
+/* Close writes FSInfo and then the volume's cached sectors back
+ * (fat32_flush_disk: FSInfo is staged in the cache, so the cache goes last).
+ * A close refused the lock, or whose write-back failed, reports it: the data
+ * may still be only in the cache. */
 static int fat32_file_close(struct vfs_node *node)
 {
     struct fat32_volume *vol = vol_from_node(node);
@@ -240,11 +241,9 @@ static int fat32_file_close(struct vfs_node *node)
         return 0;
     if (fat32_lock(vol) != 0)
         return -1;
-    rc = scache_flush(vol);
-    if (fat32_fsinfo_flush(vol) != 0)
-        rc = -1;
+    rc = fat32_flush_disk(vol);
     fat32_unlock(vol);
-    return rc != 0 ? -1 : 0;
+    return rc;
 }
 
 /* A read under the volume lock: the FAT walks and the sector reads share the
@@ -1905,7 +1904,7 @@ int fat32_run_fsck(struct fat32_volume *vol, int fix)
     /* A replace that has detached its old chain and waits on the device sync
      * frees that chain itself; a repair now would free it first, and the
      * replace's free would then release clusters a new file may hold. */
-    if (fix && vol->reclaims_pending) {
+    if (fix && (vol->reclaims_pending || vol->sealed)) {
         fat32_unlock(vol);
         return -1;
     }

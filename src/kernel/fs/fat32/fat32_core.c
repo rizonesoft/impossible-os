@@ -554,6 +554,10 @@ int fat32_fsinfo_flush(struct fat32_volume *vol)
     uint8_t buf[512];
     int have = 0;   /* buf holds the primary sector already */
 
+    /* FSInfo is a hint. A volume that takes no writes keeps a recounted hint
+     * in memory rather than fail every flush and close over it. */
+    if (vol->read_only)
+        return 0;
     if (!vol->fsinfo_valid) {
         uint32_t ignored_count, ignored_next;
 
@@ -731,7 +735,10 @@ int fat32_release_cluster(struct fat32_volume *vol, uint32_t cluster)
 {
     int rc = fat32_set_fat_entry(vol, cluster, FAT32_FREE);
 
+    /* A cluster that could not be freed stays allocated with no file
+     * reaching it: the volume needs repair, so no clean marker vouches for it. */
     if (rc != 0) {
+        vol->needs_repair = 1;
         if (rc == FAT32_SET_PARTIAL)
             fat32_free_count_lost(vol);
         return -1;

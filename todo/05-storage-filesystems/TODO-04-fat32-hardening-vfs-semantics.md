@@ -471,6 +471,10 @@ Windows file system drivers support opportunistic locks that allow clients to ca
   - Also: close reports a refused lock and a failed write-back, stat reads the size under the lock, a chain free that stops early sets `needs_repair`, and a repair waits while `reclaims_pending`.
   - NVMe logs an I/O error only after releasing its queue gate, so a disk log sink cannot wait on the gate it holds.
 - [x] Round 1 findings outside this section are filed with their owners: the VFS unlink and last-close races (section 23 here) and transitive priority inheritance (XREF: 03-memory-concurrency/TODO-08 section 11)
+- [x] Round 2 fixes: `sleep_ms` with interrupts off waits on the monotonic clock, not `hlt`; an NVMe command that times out keeps its DMA page
+  - Also: close writes back through `fat32_flush_disk` (FSInfo, then the cache); a read-only volume keeps a recounted FSInfo hint in memory; a failed cluster release sets `needs_repair`.
+  - A metadata query whose stat fails fails (`STATUS_IO_DEVICE_ERROR`); `fat32_fsck` is internal and `fat32_run_fsck` refuses a repair on a sealed volume.
+- [x] Round 2 findings outside this section are filed: unreferenced FILE_OBJECTs in the NT file services (XREF: 05-storage-filesystems/TODO-05 section 3), dirty marker on every mount (section 22 here)
 
 **Test checkpoint:** Delete a large directory on a FAT32 volume: every device read and write of the operation runs with interrupts on and the volume lock held (fixture callbacks record both), timer ticks keep counting, and a reentrant caller, or a caller with interrupts off while another thread holds the lock, gets an error with no device I/O (one with interrupts off and the lock free tries once and proceeds). Test on: QEMU TCG (device emulation), bare metal.
 
@@ -648,10 +652,11 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
 - [ ] A truncate or replace never frees clusters a shared reader is still reading: readers and the cut share one sleepable lifetime rule, or freed clusters wait for readers of the old chain to drain (XREF: 02-kernel-core/TODO-12 section 44)
 - [ ] Every writable FAT32 mount sets the dirty marker before its first write, not only BlackBox (`partition.c`), so a session that ends without a clean marker is repaired at the next mount
   - Consumer: `needs_repair` and `reclaims_pending` withhold the clean marker after a replace that kept a chain (02-kernel-core/TODO-12 section 44); a volume that mounted clean keeps its old marker today.
+  - Also a consumer: a cluster release that fails sets `needs_repair` (section 17 round 2); on a non-BlackBox volume that withheld marker is the only thing that would send the next mount to repair.
 - [ ] The repair recovers a lost chain into `FOUND.NNN\FILENNNN.CHK` as chkdsk does, instead of freeing it (`fat32_fsck.c` lost-cluster pass)
   - A replace whose entry write could not be verified leaves the old chain allocated for exactly this (02-kernel-core/TODO-12 section 44); freeing it loses the contents a failed NtCreateFile promised to keep.
-- [ ] The final unmount closes admission to every mutation, not only a replace, under `vol->lock` before staging the clean marker, and keeps it closed through the shutdown flush
-  - `vol->sealed` (02-kernel-core/TODO-12 section 44) refuses a replace from `fat32_mark_clean` until `fat32_mark_dirty`; writes, creates, deletes and renames still run after it.
+- [x] The final unmount closes admission to every mutation, not only a replace, under `vol->lock` before staging the clean marker, and keeps it closed through the shutdown flush
+  - Shipped by section 17 round 1: every metadata change takes `fat32_lock_mutate`, which refuses a sealed volume until `fat32_mark_dirty`.
 
 **Test checkpoint:** `FAT32: a half-linked cluster stays allocated`, `FAT32: an open node keeps its directory`, `VFS: a truncate publishes the size under its lock` and `ntfs: a listing needs no node per entry` pass, and each fails with its fix removed.
 

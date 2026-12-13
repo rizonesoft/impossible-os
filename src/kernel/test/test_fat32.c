@@ -5603,6 +5603,55 @@ static void test_fat32_close_stat_fsck_refusals(void)
     fx_close(&fx);
 }
 
+/* Round 2 of the volume lock review. A close writes FSInfo before the cache
+ * (FSInfo is staged in the cache, so the other order leaves it unwritten); a
+ * read-only volume keeps a recounted hint in memory and its flush succeeds; a
+ * cluster that cannot be released marks the volume for repair; a sealed
+ * volume takes no repair. */
+static void test_fat32_round2_writeback_and_repair(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *n;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (fx.vol && fx.disk) {
+        *(uint32_t *)(fx.disk + 512u) = FSINFO_LEAD_SIG;
+        fx.vol->fsinfo_sector = 1u;
+        fx.vol->fsinfo_valid = 1;
+        fx_root_dir(&fx, &root);
+        n = fx_populated(&fx, &root, "a.txt", 0);
+        TEST_ASSERT(n != (struct vfs_node *)0, "a file to close");
+        if (n) {
+            fx.vol->fsinfo_free_count = 1234u;
+            fx.vol->fsinfo_dirty = 1;
+            TEST_ASSERT_EQ(fat32_file_ops.close(n), 0, "a close succeeds");
+            TEST_ASSERT_EQ(*(uint32_t *)(fx.disk + 512u + 488u), 1234u, "and its FSInfo count is on the disk");
+        }
+        fx.vol->read_only = 1;
+        fx.vol->fsinfo_free_count = 99u;
+        fx.vol->fsinfo_dirty = 1;
+        TEST_ASSERT_EQ(fat32_fsinfo_flush(fx.vol), 0, "a read-only volume's FSInfo flush succeeds");
+        TEST_ASSERT_EQ(*(uint32_t *)(fx.disk + 512u + 488u), 1234u, "and writes nothing");
+        fx.vol->read_only = 0;
+        fx.vol->fsinfo_dirty = 0;
+
+        fx.vol->sealed = 1;
+        TEST_ASSERT_EQ(fat32_run_fsck(fx.vol, 1), -1, "a sealed volume takes no repair");
+        TEST_ASSERT(fat32_run_fsck(fx.vol, 0) >= 0, "but can still be checked");
+        fx.vol->sealed = 0;
+
+        TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "the cache is written back");
+        scache_invalidate(fx.vol);
+        fx.vol->needs_repair = 0;
+        fx.fail_read_lba = FX_RESERVED;           /* the FAT sector cluster 5 lives in */
+        TEST_ASSERT_EQ(fat32_release_cluster(fx.vol, 5u), -1, "a release whose FAT cannot be read fails");
+        fx.fail_read_lba = FX_NO_FAULT;
+        TEST_ASSERT_EQ(fx.vol->needs_repair, 1, "and marks the volume for repair");
+    }
+    fx_close(&fx);
+}
+
 /* The mutex's owner check is read under its guard: a thread holding the
  * mutex is told so, and a thread that does not hold it is not, even with
  * thread id 0 (the id an unlocking owner's clear leaves behind). */
@@ -5939,6 +5988,8 @@ void test_register_fat32(void)
                             test_fat32_close_stat_fsck_refusals, TEST_CAT_FS);
     test_suite_register_cat("FAT32: the volume lock's owner check reads under its guard",
                             test_fat32_lock_owner_check_is_guarded, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: close writes FSInfo, a release failure needs repair",
+                            test_fat32_round2_writeback_and_repair, TEST_CAT_FS);
 }
 
 #endif /* KERNEL_TESTS */

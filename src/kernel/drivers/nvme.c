@@ -246,6 +246,9 @@ static void nvme_identify(struct nvme_controller *nc, uint32_t timeout_ms)
 }
 
 /* Forward declaration */
+/* 0 on success, NVME_IO_TIMEDOUT for a command the controller still holds
+ * (its buffer stays the device's), -1 for any other failure. */
+#define NVME_IO_TIMEDOUT (-2)
 static int nvme_submit_io_cmd(struct nvme_controller *nc,
                               struct nvme_sqe *cmd,
                               uint32_t timeout_ms);
@@ -448,7 +451,7 @@ static int nvme_submit_io_cmd(struct nvme_controller *nc,
      * to a disk on this controller, and that write would wait on the gate
      * this thread still held. */
     klog(LOG_ERROR, "nvme", "I/O timeout -- queue poisoned, no further I/O");
-    return -1;  /* timeout */
+    return NVME_IO_TIMEDOUT;
 
 done:
     /* Advance CQ head, flip phase on wrap */
@@ -788,6 +791,31 @@ int nvme_controller_count(void)
     return num_controllers;
 }
 
+#ifdef KERNEL_TESTS
+int nvme_test_install(const struct nvme_controller *fake)
+{
+    if (!fake || num_controllers >= NVME_MAX_CONTROLLERS)
+        return -1;
+    controllers[num_controllers] = *fake;
+    return num_controllers++;
+}
+
+void nvme_test_remove(int idx)
+{
+    if (idx >= 0 && idx == num_controllers - 1) {
+        nvme_memset(&controllers[idx], 0, sizeof(controllers[idx]));
+        num_controllers--;
+    }
+}
+#endif
+
+/* Keep a DMA page whose command timed out: the controller may still write it. */
+static void nvme_retain_dma(struct nvme_controller *nc, uintptr_t phys)
+{
+    nc->dma_retained++;
+    nc->dma_retained_last = phys;
+}
+
 struct nvme_controller *nvme_get_controller(int idx)
 {
     if (idx < 0 || idx >= num_controllers)
@@ -803,6 +831,7 @@ int nvme_read_sectors(int ctrl_idx, uint64_t lba, uint32_t count, void *buf)
     struct nvme_sqe cmd;
     uint32_t timeout_ms, sectors_done, chunk;
     uintptr_t dma_phys;
+    int rc;
     uint8_t *dma_buf;
     uint8_t *dst = (uint8_t *)buf;
 
@@ -846,10 +875,17 @@ int nvme_read_sectors(int ctrl_idx, uint64_t lba, uint32_t count, void *buf)
         /* CDW12: Number of Logical Blocks (0-based) */
         cmd.cdw12 = chunk - 1;
 
-        if (nvme_submit_io_cmd(nc, &cmd, timeout_ms) != 0) {
+        rc = nvme_submit_io_cmd(nc, &cmd, timeout_ms);
+        if (rc != 0) {
             klog(LOG_ERROR, "nvme", "read failed: LBA=%llu count=%u",
                  lba + sectors_done, (uint64_t)chunk);
-            pmm_free_frame(dma_phys);
+            /* A timed-out command is not cancelled: a late completion still
+             * DMAs into the page, so the device keeps it (one page per
+             * poisoned controller), never the allocator. */
+            if (rc != NVME_IO_TIMEDOUT)
+                pmm_free_frame(dma_phys);
+            else
+                nvme_retain_dma(nc, dma_phys);
             return -1;
         }
 
@@ -871,6 +907,7 @@ int nvme_write_sectors(int ctrl_idx, uint64_t lba, uint32_t count,
     struct nvme_sqe cmd;
     uint32_t timeout_ms, sectors_done, chunk;
     uintptr_t dma_phys;
+    int rc;
     uint8_t *dma_buf;
     const uint8_t *src = (const uint8_t *)buf;
 
@@ -914,10 +951,17 @@ int nvme_write_sectors(int ctrl_idx, uint64_t lba, uint32_t count,
         cmd.cdw11 = (uint32_t)((lba + sectors_done) >> 32);
         cmd.cdw12 = chunk - 1;
 
-        if (nvme_submit_io_cmd(nc, &cmd, timeout_ms) != 0) {
+        rc = nvme_submit_io_cmd(nc, &cmd, timeout_ms);
+        if (rc != 0) {
             klog(LOG_ERROR, "nvme", "write failed: LBA=%llu count=%u",
                  lba + sectors_done, (uint64_t)chunk);
-            pmm_free_frame(dma_phys);
+            /* A timed-out command is not cancelled: a late completion still
+             * DMAs into the page, so the device keeps it (one page per
+             * poisoned controller), never the allocator. */
+            if (rc != NVME_IO_TIMEDOUT)
+                pmm_free_frame(dma_phys);
+            else
+                nvme_retain_dma(nc, dma_phys);
             return -1;
         }
 

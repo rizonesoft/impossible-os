@@ -88,8 +88,10 @@ int fat32_is_dirty(struct fat32_volume *vol);
 void fat32_mark_dirty(struct fat32_volume *vol);
 void fat32_mark_clean(struct fat32_volume *vol);
 
-/* Run filesystem consistency check. fix=0 for read-only, fix=1 to repair.
- * Returns 0 if clean, >0 = number of errors found/fixed, -1 on failure. */
+/* Run filesystem consistency check under the volume lock. fix=0 for
+ * read-only, fix=1 to repair; a repair is refused (-1) on a sealed volume and
+ * while a replace still owns a detached chain. Returns 0 if clean, >0 =
+ * number of errors found/fixed, -1 on failure. */
 int fat32_run_fsck(struct fat32_volume *vol, int fix);
 
 /* ---- Write operations ---- */
@@ -121,8 +123,3 @@ int fat32_rename(uint32_t dir_cluster,
  * Returns 0 on success, -1 on failure. */
 int fat32_format(const struct blkdev *dev, const char *label);
 
-/* Filesystem consistency check.
- * Validates BPB, compares FAT1/FAT2, detects cross-linked chains and
- * lost clusters. fix=0: read-only scan. fix=1: repair (truncate cross-links,
- * free lost clusters). Returns 0 if clean, -1 if errors found/unfixable. */
-int fat32_fsck(struct fat32_volume *vol, int fix);

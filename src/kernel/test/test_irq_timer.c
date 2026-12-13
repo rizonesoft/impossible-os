@@ -13,6 +13,7 @@
 #include "kernel/irq.h"
 #include "kernel/smp.h"
 #include "kernel/timer.h"
+#include "kernel/sched/spinlock.h"
 #include "kernel/drivers/pic.h"
 #include "kernel/drivers/lapic.h"
 #include "kernel/drivers/hpet.h"
@@ -233,6 +234,20 @@ static void test_system_timer_selected(void)
                 "timer driver has a name");
 }
 
+/* A sleep with interrupts off returns, timed by the monotonic clock: the
+ * tick-driven backends would wait on hlt for a tick that cannot arrive. */
+static void test_sleep_ms_with_irqs_off(void)
+{
+    uint64_t flags = local_irq_save();
+    uint64_t a = mono_ns();
+    uint64_t b;
+
+    sleep_ms(2);
+    b = mono_ns();
+    local_irq_restore(flags);
+    TEST_ASSERT(b - a >= 2000000ULL, "an interrupts-off sleep_ms(2) waits at least 2 ms and returns");
+}
+
 static void test_uptime_ns_monotonic(void)
 {
     uint64_t a = uptime_ns();
@@ -446,6 +461,8 @@ void test_register_irq_timer(void)
         test_gsi_reverse_map, TEST_CAT_BOOT);
     test_suite_register_cat("irq_timer: system timer selected",
         test_system_timer_selected, TEST_CAT_BOOT);
+    test_suite_register_cat("Timer: sleep_ms with interrupts off returns",
+        test_sleep_ms_with_irqs_off, TEST_CAT_BOOT);
     test_suite_register_cat("irq_timer: uptime_ns monotonic",
         test_uptime_ns_monotonic, TEST_CAT_BOOT);
     test_suite_register_cat("irq_timer: HPET consistency",

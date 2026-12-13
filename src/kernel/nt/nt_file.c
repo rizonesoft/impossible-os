@@ -359,23 +359,25 @@ NTSTATUS nt_dir_search_expr(FILE_OBJECT *fo, const NT_DIR_NAME *name,
 
 /* ---- NtQueryInformationFile --------------------------------------------- */
 
-/* Fill st from the file's VFS node (stat op, else raw vfs_node fields). Called
- * only by the metadata info classes and only AFTER their buffer-size check, so
- * a too-small or cheap query never pays the (possibly allocating, disk-reading)
+/* Fill st from the file's VFS node: its filesystem's stat op, or the raw
+ * vfs_node fields when it has none. A stat op that fails (a device error, a
+ * volume lock it could not take) fails the query: the node's fields are
+ * what a writer may be changing, so they are no answer. Called only by the
+ * metadata info classes and only AFTER their buffer-size check, so a
+ * too-small or cheap query never pays the (possibly allocating, disk-reading)
  * stat cost. */
-static void nt_file_fill_stat(FILE_OBJECT *fo, struct vfs_stat *st)
+static NTSTATUS nt_file_fill_stat(FILE_OBJECT *fo, struct vfs_stat *st)
 {
-    int vfs_ret = -1;
     if (fo->vfs_node->ops && fo->vfs_node->ops->stat)
-        vfs_ret = fo->vfs_node->ops->stat(fo->vfs_node, st);
-    if (vfs_ret != 0) {
-        st->size = fo->vfs_node->size;
-        st->type = fo->vfs_node->type;
-        st->ctime = 0;
-        st->mtime = 0;
-        st->atime = 0;
-        st->blocks = 0;
-    }
+        return fo->vfs_node->ops->stat(fo->vfs_node, st) == 0 ? STATUS_SUCCESS
+                                                                : STATUS_IO_DEVICE_ERROR;
+    st->size = fo->vfs_node->size;
+    st->type = fo->vfs_node->type;
+    st->ctime = 0;
+    st->mtime = 0;
+    st->atime = 0;
+    st->blocks = 0;
+    return STATUS_SUCCESS;
 }
 
 /* Hand a file query's record to its caller, then the status block. `n` bytes of
@@ -439,7 +441,9 @@ static NTSTATUS NtQueryInformationFile_handler(uint64_t a1, uint64_t a2, uint64_
         FILE_BASIC_INFORMATION bi = {0};
         if (length < sizeof(bi))
             return STATUS_BUFFER_TOO_SMALL;
-        nt_file_fill_stat(fo, &st);
+        ps = nt_file_fill_stat(fo, &st);
+        if (!NT_SUCCESS(ps))
+            return ps;
         bi.CreationTime = vfs_seconds_to_filetime(st.ctime);
         bi.LastAccessTime = vfs_seconds_to_filetime(st.atime);
         bi.LastWriteTime = vfs_seconds_to_filetime(st.mtime);
@@ -452,7 +456,9 @@ static NTSTATUS NtQueryInformationFile_handler(uint64_t a1, uint64_t a2, uint64_
         FILE_STANDARD_INFORMATION si = {0};
         if (length < sizeof(si))
             return STATUS_BUFFER_TOO_SMALL;
-        nt_file_fill_stat(fo, &st);
+        ps = nt_file_fill_stat(fo, &st);
+        if (!NT_SUCCESS(ps))
+            return ps;
         si.AllocationSize = (st.size + 4095) & ~(uint64_t)4095;
         si.EndOfFile = st.size;
         si.NumberOfLinks = 1;
@@ -503,7 +509,9 @@ static NTSTATUS NtQueryInformationFile_handler(uint64_t a1, uint64_t a2, uint64_
         FILE_NETWORK_OPEN_INFORMATION noi = {0};
         if (length < sizeof(noi))
             return STATUS_BUFFER_TOO_SMALL;
-        nt_file_fill_stat(fo, &st);
+        ps = nt_file_fill_stat(fo, &st);
+        if (!NT_SUCCESS(ps))
+            return ps;
         noi.CreationTime = vfs_seconds_to_filetime(st.ctime);
         noi.LastAccessTime = vfs_seconds_to_filetime(st.atime);
         noi.LastWriteTime = vfs_seconds_to_filetime(st.mtime);

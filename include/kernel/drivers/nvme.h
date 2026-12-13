@@ -160,6 +160,8 @@ struct nvme_controller {
     uint8_t             io_queue_active;
     atomic_t            io_busy;        /* SMP-safe single-in-flight CAS gate; see nvme_submit_io_cmd */
     atomic_t            shutting_down;  /* set by nvme_shutdown; rejects new I/O before CC.SHN */
+    uint32_t            dma_retained;   /* DMA pages kept for a timed-out command, never freed */
+    uintptr_t           dma_retained_last; /* the last of them */
 
     /*: Namespace info */
     uint64_t            ns_lba_count;
@@ -188,3 +190,9 @@ int                     nvme_write_sectors(int ctrl_idx, uint64_t lba,
 int                     nvme_flush(int ctrl_idx);    /* NVM Flush -- flush volatile write cache */
 int                     nvme_shutdown(int ctrl_idx); /* CC.SHN normal shutdown + poll CSTS.SHST */
 void                    nvme_shutdown_all(void);     /* shutdown every active controller (poweroff/reboot) */
+#ifdef KERNEL_TESTS
+/* Install a caller-built controller in the next slot (its index, or -1) and
+ * take it out again; the fake's queues and registers are RAM the test owns. */
+int                     nvme_test_install(const struct nvme_controller *fake);
+void                    nvme_test_remove(int idx);
+#endif

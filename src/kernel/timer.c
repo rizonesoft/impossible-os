@@ -23,10 +23,42 @@
 /* THE single source of truth -- set once by timer_hal_init() */
 timer_driver_t *g_system_timer = (timer_driver_t *)0;
 
+/* Spins a stalled clock gets before the wait gives up: the monotonic clock
+ * has no hardware counter (its last-resort source counts timer interrupts),
+ * so nothing can time the wait with interrupts off. About tens of ms. */
+#define SLEEP_POLL_STALL_SPINS (1u << 22)
+
+/* A sleep with interrupts off. The backends wait for timer ticks with hlt,
+ * and with interrupts off no tick arrives to end it, so this one is timed by
+ * the monotonic clock, which reads a hardware counter (TSC, HPET or PM timer)
+ * and advances with interrupts off. */
+static void sleep_ms_polled(uint32_t ms)
+{
+    uint64_t now = mono_ns();
+    uint64_t end = now + (uint64_t)ms * 1000000ULL;
+    uint64_t last = now;
+    uint32_t stalled = 0;
+
+    while (now < end) {
+        __asm__ volatile("pause");
+        now = mono_ns();
+        if (now != last) {
+            last = now;
+            stalled = 0;
+        } else if (++stalled >= SLEEP_POLL_STALL_SPINS) {
+            return;
+        }
+    }
+}
+
 void sleep_ms(uint32_t ms)
 {
     if (!g_system_timer || !g_system_timer->sleep_ms)
         return;
+    if (!irqs_enabled()) {
+        sleep_ms_polled(ms);
+        return;
+    }
     g_system_timer->sleep_ms(ms);
 }
 
