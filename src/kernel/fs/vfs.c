@@ -1007,6 +1007,30 @@ int vfs_rotate(const char *path, const char *rotated)
     return vfs_rename(path, rotated);
 }
 
+/* The size only decides the rotation; the record goes to the end of whatever file
+ * the open finds, chosen under the node's write lock (vfs_append), so a stat that
+ * fails or is stale cannot place it over the head of an existing log. */
+int vfs_append_record(const char *path, const char *rotated, uint64_t rotate_bytes,
+                      const uint8_t *rec, uint32_t len)
+{
+    struct vfs_stat st;
+    struct vfs_node *f;
+    uint64_t at = 0;
+    int wr;
+
+    if (!path || !rec || len == 0)
+        return -1;
+    if (rotated && vfs_stat(path, &st) == 0 && st.size + (uint64_t)len > rotate_bytes &&
+        vfs_rotate(path, rotated) != 0)
+        klog(LOG_WARN, "vfs", "%s: rotation failed; appending past the limit", path);
+    f = vfs_open(path, VFS_O_WRITE | VFS_O_CREATE);
+    if (!f)
+        return -1;
+    wr = vfs_append(f, len, rec, &at);
+    vfs_close(f);
+    return wr;
+}
+
 int vfs_rename_ex(const char *old_path, const char *new_path, uint32_t flags)
 {
     const char *old_rest, *new_rest;

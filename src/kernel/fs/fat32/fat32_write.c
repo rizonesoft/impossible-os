@@ -286,9 +286,10 @@ static int fat32_rename_replace(struct fat32_volume *vol,
  * old ones go, so a crash leaves the file under both names rather than none, since
  * a file losing its only name is unrecoverable. Two entries in different sectors
  * cannot change together, so that window cannot be ordered away; fat32_fsck closes
- * it on the dirty mount that follows, keeping one name. A returned error closes it
- * here instead, by discarding the new entries from the cache. A new short name and a new run are written together: a
- * run is bound to its short name by checksum. */
+ * it on the dirty mount that follows, keeping one name. New entries that did not reach
+ * the device are discarded from the cache and the rename fails; once they are on the
+ * device they are never discarded. A new short name and a new run are written
+ * together: a run is bound to its short name by checksum. */
 static int fat32_rename_to_free_name(struct fat32_volume *vol, uint32_t dir_cluster,
                                      const struct fat32_dirent_loc *src,
                                      const char *new_name)
@@ -308,10 +309,16 @@ static int fat32_rename_to_free_name(struct fat32_volume *vol, uint32_t dir_clus
         return -1;
     }
     if (fat32_dir_remove_entries(vol, src) != 0) {
-        /* src is still there, so the new entries are what must go. */
-        (void)fat32_dir_discard_entries(vol, &pub);
-        klog(LOG_WARN, "fat32", "rename: old entries for '%s' not removed", new_name);
-        return -1;
+        /* The removal may have reached the device although it reported failure, and
+         * the new entries already have. Discarding them could land before src's
+         * restoration and leave the file with no name, so they stay and src goes from
+         * the cache, its removal retried by later flushes. A crash first leaves both
+         * names in this one directory, which the repair this marks resolves. */
+        (void)fat32_dir_discard_entries(vol, src);
+        vol->needs_repair = 1;
+        klog(LOG_WARN, "fat32", "rename: old entries for '%s' not yet removed on the device",
+             new_name);
+        return 0;
     }
     /* Only src's orphaned slots can still be in the cache; the rename itself is done. */
     (void)scache_flush(vol);

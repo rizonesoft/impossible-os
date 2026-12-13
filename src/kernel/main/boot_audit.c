@@ -336,40 +336,12 @@ audit_append_file(const char *path, const char *rotated_path,
 {
     if (!path || !line || len == 0) return 0;
 
-    /* Rotate if needed. vfs_stat returns 0 on success. */
-    struct vfs_stat st;
-    uint32_t append_offset = 0;
-    if (vfs_stat(path, &st) == 0) {
-        if (st.size + (uint64_t)len > BOOT_AUDIT_ROTATE_THRESHOLD) {
-            /* Rotate, keeping one older generation. vfs_rotate drops
-             * that generation first and never replace-renames, so a
-             * crash mid-rotation cannot lose the current log. On any
-             * rename failure we still attempt the append at offset
-             * st.size: bounded spillover is preferable to losing the
-             * record entirely. */
-            int rr = vfs_rotate(path, rotated_path);
-            if (rr == 0) {
-                append_offset = 0;
-            } else {
-                klog(LOG_WARN, "BOOT",
-                     "audit: rotation rename failed; appending past 4 MiB");
-                append_offset = (uint32_t)st.size;
-            }
-        } else {
-            append_offset = (uint32_t)st.size;
-        }
-    } else {
-        /* Stat failed -- file may not exist yet. Open with CREATE. */
-        append_offset = 0;
-    }
-
-    struct vfs_node *f = vfs_open(path, VFS_O_WRITE | VFS_O_CREATE);
-    if (!f) {
-        klog(LOG_WARN, "BOOT", "audit: cannot open %s", path);
-        return 0;
-    }
-    int wr = vfs_write(f, append_offset, (uint32_t)len, (const uint8_t *)line);
-    vfs_close(f);
+    /* Rotation keeps one older generation and never replace-renames; the
+     * record goes at the log's current end (vfs_append_record). A failed
+     * rotation still appends: bounded spillover is preferable to losing
+     * the record entirely. */
+    int wr = vfs_append_record(path, rotated_path, BOOT_AUDIT_ROTATE_THRESHOLD,
+                               (const uint8_t *)line, (uint32_t)len);
     if (wr < 0) {
         klog(LOG_WARN, "BOOT", "audit: write failed");
         return 0;

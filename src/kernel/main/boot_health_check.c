@@ -456,9 +456,6 @@ aggregate_name(enum boot_health_aggregate a)
 static int
 append_health_record(const char *line, size_t len)
 {
-    struct vfs_stat st;
-    uint32_t append_offset = 0;
-    struct vfs_node *f;
     int wr;
 
     if (!line || len == 0u) return 0;
@@ -468,29 +465,9 @@ append_health_record(const char *line, size_t len)
         return 0;
     }
 
-    if (vfs_stat(BOOT_HEALTH_REPORT_PATH, &st) == 0) {
-        if (st.size + (uint64_t)len > BOOT_HEALTH_REPORT_ROTATE_BYTES) {
-            int rr = vfs_rotate(BOOT_HEALTH_REPORT_PATH,
-                                BOOT_HEALTH_REPORT_ROTATED_PATH);
-            if (rr == 0) {
-                append_offset = 0;
-            } else {
-                klog(LOG_WARN, "BOOT",
-                     "health: rotation rename failed; appending past 4 MiB");
-                append_offset = (uint32_t)st.size;
-            }
-        } else {
-            append_offset = (uint32_t)st.size;
-        }
-    }
-
-    f = vfs_open(BOOT_HEALTH_REPORT_PATH, VFS_O_WRITE | VFS_O_CREATE);
-    if (!f) {
-        klog(LOG_WARN, "BOOT", "health: cannot open report path");
-        return 0;
-    }
-    wr = vfs_write(f, append_offset, (uint32_t)len, (const uint8_t *)line);
-    vfs_close(f);
+    wr = vfs_append_record(BOOT_HEALTH_REPORT_PATH, BOOT_HEALTH_REPORT_ROTATED_PATH,
+                           BOOT_HEALTH_REPORT_ROTATE_BYTES, (const uint8_t *)line,
+                           (uint32_t)len);
     if (wr < 0 || (uint32_t)wr != (uint32_t)len) {
         klog(LOG_WARN, "BOOT",
              "health: report short write %d/%u",

@@ -331,6 +331,13 @@ int vfs_rename_ex(const char *old_path, const char *new_path, uint32_t flags);
  * under one name or both. 0 on success; on failure `path` keeps its data. */
 int vfs_rotate(const char *path, const char *rotated);
 
+/* Append one record to the log at `path`, creating it if absent. When `rotated`
+ * is set and the record would take the log past `rotate_bytes`, the log rotates
+ * first (vfs_rotate; a failed rotation appends past the limit). The record goes
+ * at the log's current end. Returns the byte count written, or a negative value. */
+int vfs_append_record(const char *path, const char *rotated, uint64_t rotate_bytes,
+                      const uint8_t *rec, uint32_t len);
+
 /* Get file/directory metadata without opening */
 int vfs_stat(const char *path, struct vfs_stat *st);
 

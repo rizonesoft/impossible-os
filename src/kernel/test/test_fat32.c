@@ -45,6 +45,7 @@ struct fx_volume {
     uint64_t             disk_pages;
     uint64_t             fail_read_lba;     /* FX_NO_FAULT when disarmed */
     uint32_t             fail_read_skip;    /* reads of that LBA to let through first */
+    int                  fail_read_once;    /* the failing read disarms the fault */
     uint64_t             fail_write_lba;    /* FX_NO_FAULT when disarmed */
     uint64_t             landed_fail_lba;   /* written, then reported failed; FX_NO_FAULT when disarmed */
     uint32_t             writes;            /* device writes that landed */
@@ -85,8 +86,11 @@ static int fx_read(uint64_t lba, uint32_t count, void *buf, void *data)
         fx->watch_calls++;
     }
     if (fx->fail_read_lba >= lba && fx->fail_read_lba < lba + count) {
-        if (fx->fail_read_skip == 0)
+        if (fx->fail_read_skip == 0) {
+            if (fx->fail_read_once)
+                fx->fail_read_lba = FX_NO_FAULT;
             return -1;
+        }
         fx->fail_read_skip--;
     }
     memcpy(buf, fx->disk + lba * 512u, (size_t)count * 512u);
@@ -348,6 +352,7 @@ static void test_fat32_short_tail_follows_base(void)
 }
 
 static void fx_root_dir(struct fx_volume *fx, struct fat32_file *dir);
+static void fx_cold(struct fx_volume *fx);
 
 /* A long name whose first 98 aliases are taken gets ~99 from one walk of the
  * directory, not one walk per tail tried; a directory that cannot be read
@@ -1559,6 +1564,87 @@ static void test_fat32_replace_unflushed_switch_needs_repair(void)
     TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "NEW.TMP", &dst), 0,
                    "the source entry was removed, so the failure was the switch");
     TEST_ASSERT_EQ(fx.vol->needs_repair, 1, "the kept old chain marks the volume for repair");
+    fx_close(&fx);
+}
+
+/* A rename whose old-entry removal reached the device but reported failure keeps the
+ * new name: discarding it could land before the old entry's restoration, so a crash
+ * (here, the old entry's sector never written again) left the file with no name. */
+static void test_fat32_rename_keeps_a_name_after_unconfirmed_removal(void)
+{
+    struct fx_volume fx;
+    struct fat32_dirent_loc src, loc;
+    uint32_t src_sector;
+    int found;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "SRC.LOG"), 0, "the log created");
+    fx_pad_short(&fx, FX_ROOT_CLUSTER, FX_DIR_ENTRIES);   /* the new name lands in another sector */
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "SRC.LOG", &src), 1, "the log found");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "everything before the rename is on the device");
+    src_sector = cluster_to_sector(fx.vol, src.cluster) + src.byte_offset / 512u;
+    fx.landed_fail_lba = src_sector;
+    TEST_ASSERT_EQ(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "SRC.LOG", "DST.LOG", 0), 0,
+                   "the rename stands: the new name is already on the device");
+    fx.landed_fail_lba = FX_NO_FAULT;
+    TEST_ASSERT_EQ(fx.vol->needs_repair, 1, "the unconfirmed removal marks the volume for repair");
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "SRC.LOG", &loc), 0, "the old name is gone");
+    fx.fail_write_lba = src_sector;                      /* the old entry's sector never lands again */
+    fx_cold(&fx);
+    fx.fail_write_lba = FX_NO_FAULT;
+    found = fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "DST.LOG", &loc) == 1 ||
+            fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "SRC.LOG", &loc) == 1;
+    TEST_ASSERT(found, "the device still holds the file under a name");
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "DST.LOG", &loc), 1, "the new one");
+    fx_close(&fx);
+}
+
+/* A log record goes at the log's end even when the size check before it fails:
+ * a directory read failing once made the stat miss an existing log, and the open
+ * that followed found it and the record overwrote its head. */
+static void test_fat32_log_record_survives_a_failed_stat(void)
+{
+    static struct vfs_fs_driver drv;
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *f;
+    char path[] = "Z:\\EVENTS.LOG";
+    uint8_t buf[8];
+    char letter = 0, c;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_root_dir(&fx, &root);
+    drv.name = "test-fat32-log";
+    drv.ops = &fat32_dir_ops;
+    drv.priv_data = (void *)0;
+    for (c = 'Z'; c > 'C' && !letter; c--)
+        if (vfs_mount(c, &drv, &root.node) == 0)
+            letter = c;
+    if (!letter) {
+        TEST_SKIP("no free drive letter");
+        fx_close(&fx);
+        return;
+    }
+    path[0] = letter;
+    TEST_ASSERT_EQ(vfs_append_record(path, NULL, 0, (const uint8_t *)"OLD1", 4u), 4, "the first record");
+    fx_cold(&fx);
+    fx.fail_read_lba = cluster_to_sector(fx.vol, FX_ROOT_CLUSTER);
+    fx.fail_read_once = 1;
+    TEST_ASSERT_EQ(vfs_append_record(path, NULL, 0, (const uint8_t *)"NEW", 3u), 3, "the second record");
+    TEST_ASSERT(fx.fail_read_lba == FX_NO_FAULT, "a directory read failed on the way");
+    fx.fail_read_lba = FX_NO_FAULT;
+    fx.fail_read_once = 0;
+    f = vfs_open(path, VFS_O_READ);
+    TEST_ASSERT(f != NULL, "the log opens");
+    if (f) {
+        TEST_ASSERT_EQ(f->size, 7u, "both records are in the log");
+        TEST_ASSERT_EQ(vfs_read(f, 0, 7u, buf), 7, "and read back");
+        TEST_ASSERT(memcmp(buf, "OLD1NEW", 7u) == 0, "the first record is intact, the second after it");
+        vfs_close(f);
+    }
+    (void)vfs_unmount(letter);
     fx_close(&fx);
 }
 
@@ -5948,6 +6034,10 @@ void test_register_fat32(void)
                             test_fat32_replace_repeatedly, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a replace whose switch did not land needs repair",
                             test_fat32_replace_unflushed_switch_needs_repair, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a rename keeps a name after an unconfirmed removal",
+                            test_fat32_rename_keeps_a_name_after_unconfirmed_removal, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a log record survives a failed size check",
+                            test_fat32_log_record_survives_a_failed_stat, TEST_CAT_FS);
     test_suite_register_cat("FAT32: create refuses an existing name",
                             test_fat32_create_refuses_existing_name, TEST_CAT_FS);
     test_suite_register_cat("FAT32: failed rename rolls back",
