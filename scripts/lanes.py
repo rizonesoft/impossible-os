@@ -2495,9 +2495,14 @@ def _launch_writer(lane_map: dict, lane: str, life: dict, mode: str) -> None:
     # The prompt travels in a file, never in the tmux command: tmux refuses a command past about 16 KiB, and the
     # worker prompt alone is 12 KB (2026-12-13: lanes 11 to 13 refused to start). The writer's argv carries this
     # launch's marker where the prompt goes, and life_exec puts the file's text there before it execs.
-    prompt_file = sdir / f"prompt-{token}"
-    prompt_file.write_text(_prompt(lane_map, lane, mode, engine), encoding="utf-8")
-    prompt_file.chmod(0o600)
+    try:
+        for stale in sdir.glob("prompt-*"):               # a failed or stopped launch's file: nothing reads it now
+            stale.unlink(missing_ok=True)
+        fd = os.open(sdir / f"prompt-{token}", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)   # never readable by others
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(_prompt(lane_map, lane, mode, engine))
+    except OSError as exc:                               # a start that cannot write its prompt fails like any start
+        raise LifeError(f"could not write {lane}'s prompt file: {exc}") from exc
     mark = _prompt_mark(token)
     if engine == "codex":
         argv = _codex_argv(lane_map, lane, model, wt, mark)
@@ -3840,7 +3845,9 @@ def _expand_prompt(lane: str, token: str, argv: list[str]) -> list[str]:
     mark = _prompt_mark(token)
     if not any(mark in a for a in argv):
         return argv
-    text = (life_dir(lane) / f"prompt-{token}").read_text(encoding="utf-8")
+    path = life_dir(lane) / f"prompt-{token}"
+    text = path.read_text(encoding="utf-8")
+    path.unlink(missing_ok=True)                         # read once: the writer holds it in its argv from here
     return [a.replace(mark, text) for a in argv]
 
 

@@ -2351,6 +2351,9 @@ def test_a_long_worker_prompt_still_starts_the_lane(lane_env, tmp_path):
             time.sleep(0.2)
         assert marker in got and "--prompt-interactive=" + "x" * 100 in got
         assert "@@lane-prompt-" not in got
+        sdir = lane_env["state"] / "impossible-os/lanes/sessions/lane-1"
+        assert sdir.is_dir(), sdir
+        assert not list(sdir.glob("prompt-*")), list(sdir.glob("prompt-*"))     # read once, then removed
     finally:
         lane(ctx, "stop", "lane-1")
 
