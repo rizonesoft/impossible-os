@@ -238,6 +238,14 @@ struct fat32_volume {
     uint32_t            dir_cont_cluster;
     uint32_t            dir_cont_offset;
     struct fat32_chain_walk dir_cont_walk;
+    /* Where the run of the listing's first name starts (its first long-name
+     * slot, or its short entry), with the chain walk a fill from there
+     * resumes with: valid while dir_first_known. A new index takes it as
+     * where its first window starts (dir_index_adopt). */
+    uint32_t            dir_first_cluster;
+    uint32_t            dir_first_offset;
+    struct fat32_chain_walk dir_first_walk;
+    uint8_t             dir_first_known;
     /* The name indexes of the long directories looked up last, each made on
      * the first lookup past its directory's first listing (NULL until then,
      * or when no memory was free: then a lookup reads the directory in
@@ -368,6 +376,20 @@ static inline void fat32_dir_listing_drop(struct fat32_volume *vol)
     vol->dir_cache_valid = 0;
 }
 
+/* Directory `dir` changed its names: its listing and its name index go; the
+ * listings and indexes of other directories still match the disk. */
+static inline void fat32_dir_names_changed(struct fat32_volume *vol, uint32_t dir)
+{
+    uint32_t i;
+
+    if (vol->dir_cached_cluster == dir)
+        fat32_dir_listing_drop(vol);
+    for (i = 0; i < FAT32_DIR_INDEXES; i++) {
+        if (vol->dir_index[i] && vol->dir_index[i]->dir == dir)
+            vol->dir_index[i]->dir = FAT32_DIR_CACHE_NONE;
+    }
+}
+
 /* A directory changed its names: the listing and every name index go. */
 static inline void fat32_dir_cache_invalidate(struct fat32_volume *vol)
 {
@@ -439,6 +461,7 @@ void     fat32_free_count_lost(struct fat32_volume *vol);
 /* Cluster allocation */
 uint32_t fat32_alloc_cluster(struct fat32_volume *vol);
 void     fat32_free_chain(struct fat32_volume *vol, uint32_t cluster);
+void     fat32_forget_chain(struct fat32_volume *vol, uint32_t head);
 int      fat32_zero_cluster(struct fat32_volume *vol, uint32_t cluster);
 int      fat32_fill_fresh_cluster(struct fat32_volume *vol, uint32_t cluster, uint32_t off,
                                   const uint8_t *data, uint32_t len, uint8_t *scratch,

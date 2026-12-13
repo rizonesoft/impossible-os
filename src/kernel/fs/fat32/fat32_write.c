@@ -100,7 +100,7 @@ int fat32_create_file_vol(struct fat32_volume *vol, uint32_t dir_cluster,
         return -1;
     }
 
-    fat32_dir_cache_invalidate(vol);
+    fat32_dir_names_changed(vol, dir_cluster);
     return 0;
 }
 
@@ -177,7 +177,10 @@ int fat32_create_dir_vol(struct fat32_volume *vol, uint32_t parent_cluster,
         return -1;
     }
 
-    fat32_dir_cache_invalidate(vol);
+    /* The new directory's cluster may have been a removed one's: no index
+     * of that one may stand for it. */
+    fat32_dir_names_changed(vol, parent_cluster);
+    fat32_dir_names_changed(vol, new_cluster);
     return 0;
 }
 
@@ -278,7 +281,7 @@ static int fat32_rename_replace(struct fat32_volume *vol,
         fat32_free_chain(vol, old_first);
         scache_flush(vol);
     }
-    fat32_dir_cache_invalidate(vol);
+    fat32_dir_names_changed(vol, src->dir);
     return 0;
 }
 
@@ -615,9 +618,10 @@ int fat32_rmdir(struct fat32_volume *vol, uint32_t parent_cluster,
     /* A listing of the directory just removed names a cluster that is free now
      * and may become another directory's: it must not be taken as that one's. */
     if (vol->dir_cached_cluster == first) {
-        fat32_dir_cache_invalidate(vol);
+        fat32_dir_listing_drop(vol);
         vol->dir_cached_cluster = FAT32_DIR_CACHE_NONE;
     }
+    fat32_dir_names_changed(vol, first);
     if (first >= 2)
         fat32_free_chain(vol, first);
     scache_flush(vol);
@@ -641,7 +645,9 @@ int fat32_set_attr(struct fat32_volume *vol, uint32_t dir_cluster,
                                          FAT32_ATTR_ARCHIVE)));
     rc = fat32_dir_rewrite_entry(vol, &loc);
     scache_flush(vol);
-    fat32_dir_cache_invalidate(vol);
+    /* Attributes only: the names and their windows stand. */
+    if (vol->dir_cached_cluster == dir_cluster)
+        fat32_dir_listing_drop(vol);
     return rc;
 }
 

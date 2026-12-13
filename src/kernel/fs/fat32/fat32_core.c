@@ -739,7 +739,11 @@ uint32_t fat32_alloc_cluster(struct fat32_volume *vol)
  * it as it was. 0 or -1. */
 int fat32_release_cluster(struct fat32_volume *vol, uint32_t cluster)
 {
-    int rc = fat32_set_fat_entry(vol, cluster, FAT32_FREE);
+    /* Freeing moves fat_gen only through the chain's owner: fat32_free_chain
+     * forgets what the files of the freed chain proved, and a cut before a
+     * tail rewrote a link, which moves it (fat32_set_fat_entry). A reader of
+     * any other file keeps its place. */
+    int rc = fat32_set_fat_entry_gen(vol, cluster, FAT32_FREE, 1);
 
     /* A cluster that could not be freed stays allocated with no file
      * reaching it: the volume needs repair, so no clean marker vouches for it. */
@@ -897,6 +901,33 @@ out:
                     return;
 }
 
+static void fat32_forget_file_chain(struct fat32_file *f, uint32_t head)
+{
+    if (f->first_cluster == head || f->chain_first == head || f->read_first == head) {
+        f->chain_ok = 0;
+        f->read_valid = 0;
+        f->read_end_valid = 0;
+    }
+}
+
+/* The chain from `head` is about to be freed: every node that proved a part of
+ * it (its runs, reader places or the proof writes start from) forgets it. A
+ * chain is freed whole only from its first cluster, or after the link before
+ * it was rewritten (which moves fat_gen), so a node of another file keeps
+ * what it proved. */
+void fat32_forget_chain(struct fat32_volume *vol, uint32_t head)
+{
+    uint32_t i;
+
+    if (head < 2 || head >= FAT32_EOC)
+        return;
+    fat32_forget_file_chain(&vol->root_file, head);
+    for (i = 0; i < FAT32_MAX_DIR_ENTRIES; i++)
+        fat32_forget_file_chain(&vol->dir_files[i], head);
+    for (i = 0; i < FAT32_MAX_OPEN_FILES; i++)
+        fat32_forget_file_chain(&vol->open_files[i], head);
+}
+
 /* Release a chain in chain order, link by link: the fallback when the runs of
  * a chain could not be recorded. */
 static void fat32_free_chain_in_order(struct fat32_volume *vol, uint32_t cluster)
@@ -931,6 +962,8 @@ void fat32_free_chain(struct fat32_volume *vol, uint32_t cluster)
     struct fat32_run_list runs = FAT32_RUN_LIST_INIT;
     uint32_t c = cluster;
     int whole = 1;
+
+    fat32_forget_chain(vol, cluster);
 
     while (c >= 2 && c < FAT32_EOC) {
         uint32_t next;
