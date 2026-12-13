@@ -16,6 +16,7 @@
 #include "kernel/klog.h"
 #include "kernel/timer.h"
 #include "kernel/sched/task.h"
+#include "kernel/smp.h"
 
 /* ---- Static state ---- */
 
@@ -604,11 +605,10 @@ static int msc_scsi_command_held(struct xhci_controller *hc, struct xhci_device 
  * queue: a spinlock would hold IRQs off across the transfer's sleeps. It sits
  * outside usb_msc_info so init's state reset never clears a held gate. */
 static uint32_t msc_cmd_busy[XHCI_MAX_DEVICES];
-/* The thread holding each gate (NULL before the scheduler runs): a command
- * issued by the holder itself, such as a klog line inside the held command
- * reaching a log file on the same drive, is refused at once rather than left
- * waiting on its own gate. */
-static struct thread *msc_cmd_owner[XHCI_MAX_DEVICES];
+/* Who holds each gate (msc_gate_owner_token): a command issued by the holder
+ * itself, such as a klog line inside the held command reaching a log file on
+ * the same drive, is refused at once rather than left waiting on its own gate. */
+static uintptr_t msc_cmd_owner[XHCI_MAX_DEVICES];
 #define MSC_GATE_WAIT_MS 30000u   /* longer than any one command's retries */
 
 int msc_gate_wait_over(uint64_t start_ns, uint64_t now_ns, uint32_t sleeps)
@@ -621,9 +621,19 @@ int msc_gate_wait_over(uint64_t start_ns, uint64_t now_ns, uint32_t sleeps)
     return now_ns > start_ns && now_ns - start_ns >= (uint64_t)MSC_GATE_WAIT_MS * 1000000ull;
 }
 
+uintptr_t msc_gate_owner_token(const struct thread *t, uint32_t cpu)
+{
+    /* A thread is the holder once the scheduler runs (it may move between
+     * CPUs). Before it, nothing is preempted, so the CPU is the execution
+     * context; its token has bit 0 set, which no aligned thread pointer has. */
+    if (t)
+        return (uintptr_t)t;
+    return ((uintptr_t)cpu << 1) | 1u;
+}
+
 int msc_gate_acquire(int idx)
 {
-    struct thread *self = thread_current();
+    uintptr_t self = msc_gate_owner_token(thread_current(), smp_cpu_id());
     uint64_t start = uptime_ns();
     uint32_t sleeps = 0, expect;
 
@@ -634,7 +644,7 @@ int msc_gate_acquire(int idx)
         if (__atomic_compare_exchange_n(&msc_cmd_busy[idx], &expect, 1u, 0,
                                         __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
             break;
-        if (self && __atomic_load_n(&msc_cmd_owner[idx], __ATOMIC_RELAXED) == self)
+        if (__atomic_load_n(&msc_cmd_owner[idx], __ATOMIC_RELAXED) == self)
             return -1;   /* our own command holds it: waiting cannot end */
         if (msc_gate_wait_over(start, uptime_ns(), sleeps)) {
             klog(LOG_ERROR, "usb-msc", "Command gate busy for %u ms -- refused",
@@ -650,7 +660,7 @@ int msc_gate_acquire(int idx)
 
 void msc_gate_release(int idx)
 {
-    __atomic_store_n(&msc_cmd_owner[idx], NULL, __ATOMIC_RELAXED);
+    __atomic_store_n(&msc_cmd_owner[idx], (uintptr_t)0, __ATOMIC_RELAXED);
     __atomic_store_n(&msc_cmd_busy[idx], 0u, __ATOMIC_RELEASE);
 }
 

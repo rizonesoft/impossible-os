@@ -281,6 +281,21 @@ static void test_msc_gate_wait_bound(void)
     TEST_ASSERT_EQ(msc_gate_wait_over(s, s - 1, 10), 0, "a clock reading before the start is no time passed");
 }
 
+/* Before the scheduler there is no thread, so the gate knows its holder by CPU:
+ * the same CPU matches, another CPU (real contention) does not, and no CPU token
+ * equals a thread's. */
+static void test_msc_gate_owner_before_scheduler(void)
+{
+    static uint64_t fake_thread[4];
+    const struct thread *t = (const struct thread *)(void *)fake_thread;
+
+    TEST_ASSERT(msc_gate_owner_token(NULL, 0) != 0, "CPU 0 with no thread has a holder token");
+    TEST_ASSERT_EQ(msc_gate_owner_token(NULL, 3) & 1u, (uintptr_t)1, "a CPU token carries bit 0");
+    TEST_ASSERT(msc_gate_owner_token(NULL, 0) != msc_gate_owner_token(NULL, 1), "another CPU is contention");
+    TEST_ASSERT_EQ(msc_gate_owner_token(t, 0), (uintptr_t)t, "once threads run, the thread is the holder");
+    TEST_ASSERT(msc_gate_owner_token(t, 0) != msc_gate_owner_token(NULL, 0), "a CPU token is never a thread's");
+}
+
 /* A command issued from inside a held command on the same device (a log line
  * reaching a file on that drive) is refused at once, not left waiting. */
 static void test_msc_gate_refuses_its_holder(void)
@@ -464,6 +479,8 @@ void test_register_usb_boot(void)
                             test_usb_boot_residue_short, TEST_CAT_STORAGE);
     test_suite_register_cat("usb-boot: the command gate waits 30 s by the clock",
                             test_msc_gate_wait_bound, TEST_CAT_STORAGE);
+    test_suite_register_cat("usb-boot: the gate knows its holder before the scheduler",
+                            test_msc_gate_owner_before_scheduler, TEST_CAT_STORAGE);
     test_suite_register_cat("usb-boot: a gate holder's own nested command is refused",
                             test_msc_gate_refuses_its_holder, TEST_CAT_STORAGE);
     test_suite_register_cat("usb-boot: host-observed short-transfer policy",

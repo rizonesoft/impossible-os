@@ -218,6 +218,9 @@ msc_cmd_action_t msc_scsi_retry_decide(int rc, int rs_rc, msc_err_class_t cls,
  * (a nested command from inside the held one), or after 30 s of waiting by the
  * clock or 30000 one-millisecond sleeps, whichever comes first
  * (msc_gate_wait_over). msc_gate_release(idx) gives it back. */
+struct thread;
+/* The holder identity: the thread, or before the scheduler the CPU (bit 0 set). */
+uintptr_t msc_gate_owner_token(const struct thread *t, uint32_t cpu);
 int  msc_gate_wait_over(uint64_t start_ns, uint64_t now_ns, uint32_t sleeps);
 int  msc_gate_acquire(int idx);
 void msc_gate_release(int idx);
