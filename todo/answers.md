@@ -1124,3 +1124,7 @@ A: (lane 10, 2026-12-12, deciding under the Operating Mandate) Phase 4 only. Pha
 ## Q148 (08-graphics-ui/TODO-03 section 10): which foreground goes with a custom accent?
 
 A: (run decision, 2026-12-13) Choose black or white independently for normal, hover and pressed control fills by the higher contrast ratio. A single foreground can leave a middle tone unreadable after the fill changes. Keep Q146 defaults and the independent badge colours. Reversal would change the runtime pair selection, the design guidance and contrast tests. Saved preferences would need no migration.
+
+## Q149 (00-infrastructure/TODO-11 sections 38 and 40): which lanes take focus phases 6 and 7?
+
+A: (operator, 2026-12-13) Lane 14 takes phase 6, the UI framework engines (`08-graphics-ui/TODO-18`), after phases 4 and 5, which held six open rows; phase 6 builds on phase 4's tween engine and semantic node tree. Lane 12 takes phase 7, the desktop in the picture, after its phase 3 rows; it already owns the window manager file that holds phase 7's decorations and desktop icons. Neither phase had a lane, so both waited for main behind phases 1 and 2. Reversing it is one pin edit per lane in `.conclave/lanes.toml` and the shipped-pin test.

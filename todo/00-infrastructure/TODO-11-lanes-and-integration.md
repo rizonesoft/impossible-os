@@ -2036,6 +2036,7 @@ Temporary: they exist for the focus plan and are removed when its independent ph
   - claim-next (`waiting-for-pin`, exit 3), claim-section and assign refuse a row outside the pin, rechecked under the bus lock; no other worker takes a live pinned lane's rows
   - 11: phase 3 kernel (`03-memory-concurrency/TODO-06`, `TODO-07`, `02-kernel-core/TODO-08`, `04-drivers-hardware/TODO-02`)
   - 12: phase 3 desktop (`06-desktop-foundation/TODO-03`, `08-graphics-ui/TODO-08`, `09-desktop-shell/TODO-08`, `15-installer-release/TODO-04`)
+    - Since 2026-12-13 (Q149) also phase 7, the desktop in the picture, through its eight files (`08-graphics-ui/TODO-04`, `TODO-09` to `TODO-12`, `06-desktop-foundation/TODO-06`, `09-desktop-shell/TODO-09`); lane 14 takes phase 6 after phases 4 and 5
   - 13: phase 8 (`03-memory-concurrency/TODO-01`, `TODO-03`, `TODO-04`, `TODO-05`)
 - [x] Desktop shortcuts "Impossible OS Lane 11..13" (`lane-desktop.sh install`) with number badges (`campaign-icon.py number`) and the Neon runner mark
 - [x] Removal is one command: `lane.sh retire lane-11..lane-14` stops them, removes clean worktrees and merged branches, shortcuts and map entries

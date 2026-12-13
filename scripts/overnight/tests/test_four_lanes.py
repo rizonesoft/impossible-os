@@ -5706,8 +5706,11 @@ def test_the_retire_map_edit_takes_the_whole_table_and_only_it():
 SHIPPED_PINS = {   # the section's own list (operator, 2026-12-12, todo/answers.md Q141)
     "lane-11": ["phase 3", "todo/03-memory-concurrency/TODO-06", "todo/03-memory-concurrency/TODO-07",
                 "todo/02-kernel-core/TODO-08", "todo/04-drivers-hardware/TODO-02"],
-    "lane-12": ["phase 3", "todo/06-desktop-foundation/TODO-03", "todo/08-graphics-ui/TODO-08",
-                "todo/09-desktop-shell/TODO-08", "todo/15-installer-release/TODO-04"],
+    # Lane 12 also takes phase 7, the desktop in the picture, after its phase 3 rows (operator, 2026-12-13, Q149).
+    "lane-12": ["phase 3", "phase 7", "todo/06-desktop-foundation/TODO-03", "todo/08-graphics-ui/TODO-08",
+                "todo/09-desktop-shell/TODO-08", "todo/15-installer-release/TODO-04", "todo/08-graphics-ui/TODO-04",
+                "todo/08-graphics-ui/TODO-09", "todo/08-graphics-ui/TODO-10", "todo/08-graphics-ui/TODO-11",
+                "todo/08-graphics-ui/TODO-12", "todo/06-desktop-foundation/TODO-06", "todo/09-desktop-shell/TODO-09"],
     "lane-13": ["phase 8", "todo/03-memory-concurrency/TODO-01", "todo/03-memory-concurrency/TODO-03",
                 "todo/03-memory-concurrency/TODO-04", "todo/03-memory-concurrency/TODO-05"],
 }
@@ -5934,7 +5937,8 @@ def test_the_specified_pins_hold_disjoint_rows_of_the_real_focus_plan():
            for name, pin in SHIPPED_PINS.items()}
     assert all(got.values()), {n: len(v) for n, v in got.items()}
     assert not got["lane-11"] & got["lane-12"] and not got["lane-11"] & got["lane-13"] and not got["lane-12"] & got["lane-13"]
-    assert got["lane-11"] | got["lane-12"] == rows[3]          # phase 3 is split between 11 and 12, nothing left out
+    assert got["lane-11"] | (got["lane-12"] & rows[3]) == rows[3]   # phase 3 is split between 11 and 12, nothing left out
+    assert got["lane-12"] - rows[3] == rows[7]                    # and lane 12 holds every row of phase 7 (Q149)
     assert got["lane-13"] == rows[8]
 
 def test_a_focus_plan_cut_at_a_row_boundary_is_unreadable(temp_repo):
