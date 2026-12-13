@@ -3052,13 +3052,25 @@ def _integrator_serve_alive(state: Path | None = None) -> tuple[bool, dict | Non
     return False, rec
 
 
+@contextlib.contextmanager
+def _bounded_deadline(end: float):
+    """Temporarily cap lanes._DEADLINE to END so nested _bus_owner/_runner_live/_stop_request_update calls
+    share the caller's single absolute deadline."""
+    global _DEADLINE
+    prev = _DEADLINE
+    _DEADLINE = end if prev is None else min(prev, end)
+    try:
+        yield
+    finally:
+        _DEADLINE = prev
+
+
 def _ensure_integrator(lane: str = "", began: int | None = None) -> bool:
     """Start one `scripts/overnight/integrate.py serve` instance beside a live runner if none is already alive.
-    Serialized under `_integrator_ctrl_lock` with one deadline capped by `_left()` (including cleanup);
-    rejects superseded starts (stop generation > began or disarmed worker) before clearing shutdown intent or
-    launching. Returns True if a new instance was started, False if already running, superseded, or no runner."""
+    Serialized under `_integrator_ctrl_lock` with one deadline capped by `_left()` (propagated to nested waits
+    and cleanup); rejects superseded starts before clearing shutdown intent or launching."""
     end = time.monotonic() + _left(5.0)
-    with _integrator_ctrl_lock(end):
+    with _bounded_deadline(end), _integrator_ctrl_lock(end):
         try:
             _bus_owner(bind=False)
         except ForeignBus:
@@ -3077,14 +3089,16 @@ def _ensure_integrator(lane: str = "", began: int | None = None) -> bool:
         alive, _ = _integrator_serve_alive(st)
         if alive:
             return False
+        if time.monotonic() >= end - 0.35:
+            raise LifeError("integrator startup budget exhausted before launch", 2)
         script = LIFE_ROOT / "scripts" / "overnight" / "integrate.py"
         if not script.is_file():
             raise LifeError(f"integrator script missing at {script}")
         env = dict(os.environ)
         env["XDG_STATE_HOME"] = str(state_dir().parent.parent)
         env["IMPOSSIBLE_OS_PRIMARY_ROOT"] = str(LIFE_ROOT)
-        err_log = st / f".serve-launch-{os.getpid()}.err"
-        err_fd = os.open(err_log, os.O_RDWR | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        err_fd, err_name = tempfile.mkstemp(prefix=".serve-launch-", dir=st)
+        err_log = Path(err_name)
         try:
             proc = subprocess.Popen(
                 [sys.executable, str(script), "serve"],
@@ -3095,9 +3109,6 @@ def _ensure_integrator(lane: str = "", began: int | None = None) -> bool:
                 env=env,
                 start_new_session=True,  # LIFECYCLE-WAIVER: persistent integrator daemon stopped cooperatively by _stop_integrator
             )
-        finally:
-            os.close(err_fd)
-        try:
             # Reserve 0.25s within `end` for cleanup/reap so total startup never exceeds the command deadline.
             pub_end = max(time.monotonic(), end - 0.25)
             while time.monotonic() < pub_end:
@@ -3107,9 +3118,7 @@ def _ensure_integrator(lane: str = "", began: int | None = None) -> bool:
                         alive_race, _ = _integrator_serve_alive(st)
                         if alive_race:
                             return False
-                    diag = ""
-                    with contextlib.suppress(OSError):
-                        diag = err_log.read_bytes()[:400].decode("utf-8", errors="replace").strip()
+                    diag = os.pread(err_fd, 400, 0).decode("utf-8", errors="replace").strip()
                     raise LifeError(f"integrator daemon exited during startup (rc={rc}): {diag or 'no stderr'}")
                 alive_now, rec_now = _integrator_serve_alive(st)
                 if alive_now and rec_now is not None and rec_now.get("pid") == proc.pid:
@@ -3124,11 +3133,11 @@ def _ensure_integrator(lane: str = "", began: int | None = None) -> bool:
                 os.kill(proc.pid, signal.SIGTERM)
             with contextlib.suppress(OSError, subprocess.TimeoutExpired):
                 proc.wait(timeout=max(0.05, end - time.monotonic()))
-            diag = ""
-            with contextlib.suppress(OSError):
-                diag = err_log.read_bytes()[:400].decode("utf-8", errors="replace").strip()
+            diag = os.pread(err_fd, 400, 0).decode("utf-8", errors="replace").strip()
             raise LifeError(f"integrator daemon did not publish serve.json within deadline: {diag or 'no stderr'}", 2)
         finally:
+            with contextlib.suppress(OSError):
+                os.close(err_fd)
             with contextlib.suppress(OSError):
                 err_log.unlink(missing_ok=True)
 
@@ -3137,7 +3146,8 @@ def _any_other_lane_live(exclude: tuple[str, ...] = ()) -> bool:
     """True when any mapped worker lane outside EXCLUDE still has a live writer or armed lifecycle."""
     try:
         lm = working_map(LIFE_ROOT)
-        names = [n for n in _mapped_lanes(LIFE_LANES[1:]) if n not in exclude and n in (lm.get("lanes") or {})]
+        mapped = lm.get("lanes") or {}
+        names = [n for n in LIFE_LANES[1:] if n not in exclude and n in mapped]
     except Exception:  # noqa: BLE001
         names = [n for n in LIFE_LANES[1:] if n not in exclude]
     for one in names:
@@ -3149,12 +3159,10 @@ def _any_other_lane_live(exclude: tuple[str, ...] = ()) -> bool:
 
 def _stop_integrator(timeout: float = 15.0, *, force: bool = True, stop_gen: int | None = None) -> bool:
     """Stop the integrator daemon cooperatively via SIGTERM under `_integrator_ctrl_lock`, sharing one absolute
-    deadline capped by `_left(timeout)`. When `force=False`, reads pending stop requests before liveness so a
-    concurrent worker stop can never erase a peer's shutdown intent. When `force=True` with `stop_gen`, checks
-    whether a newer main start has already superseded this stop (runner live and `integrator_gen` cleared)."""
+    deadline capped by `_left(timeout)` and propagated into nested waits."""
     end = time.monotonic() + _left(timeout)
     try:
-        with _integrator_ctrl_lock(end):
+        with _bounded_deadline(end), _integrator_ctrl_lock(end):
             ig = _integrator_stop_pending()
             pending_before = _stop_request_at()
             if force and stop_gen is not None and ig < stop_gen and _runner_live():

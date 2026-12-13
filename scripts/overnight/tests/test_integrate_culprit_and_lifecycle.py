@@ -251,15 +251,21 @@ def test_step_shadow_to_live_transition_clears_stale_lease_and_runs_recheck(tmp_
     monkeypatch.setattr(integrate, "_land_locked", lambda st, repo, wt, held, **kw: events.append("live") or {"ok": True})
     ns = type("Args", (), {"worktree": tmp_path / "wt"})()
 
-    # Pre-seed a fresh live lease, then fall back to shadow: live.json MUST be cleared and recheck MUST run.
+    # Pre-seed a fresh live lease, then fall back to shadow with a ready handoff: live.json MUST be cleared and recheck MUST run.
     (state / lanes.INTEGRATOR_LEASE).write_text(json.dumps({"pid": os.getpid(), "at": time.time(), "admits": True}))
+    monkeypatch.setattr(integrate, "read_handoffs", lambda repo: {"h1": {"id": "h1", "state": "ready"}})
     assert integrate._step(ns, state, tmp_path) == 0
     assert events == ["recheck", "shadow"] and not (state / lanes.INTEGRATOR_LEASE).exists()
+
+    # Idle shadow (no ready handoffs) must NOT instantiate Cycle or fetch/reset the worktree.
+    monkeypatch.setattr(integrate, "read_handoffs", lambda repo: {})
+    assert integrate._step(ns, state, tmp_path) == 0
+    assert events == ["recheck", "shadow", "recheck"]
 
     # Record passes -> transitions automatically to live with no operator step.
     rec_state["passes"] = True
     assert integrate._step(ns, state, tmp_path) == 0
-    assert events == ["recheck", "shadow", "recheck", "live"]
+    assert events == ["recheck", "shadow", "recheck", "recheck", "live"]
 
     # Contention: holding single_instance(state) makes _step exit EXIT_BUSY without touching worktree.
     with integrate.single_instance(state):
@@ -614,6 +620,26 @@ def test_ensure_integrator_skips_on_foreign_bus(tmp_path, monkeypatch):
     monkeypatch.setattr(lanes, "_runner_live", lambda: True)
     monkeypatch.setattr(lanes, "_bus_owner", lambda bind=False: (_ for _ in ()).throw(lanes.ForeignBus("other-clone")))
     assert lanes._ensure_integrator(lane="main", began=0) is False
+
+
+def test_wrong_first_member_guess_reuses_green_solo_result_without_repeat_verify(tmp_path, monkeypatch):
+    """Performance P2 regression: a wrong first-member guess in a 2-member batch does not re-verify [m0] during halving."""
+    cycle, calls, recorded, art, repo = _make_cycle(tmp_path, "h2")
+    _enable_culprit_pair(repo)
+    members = [{"id": "h1"}, {"id": "h2"}]
+    red = {"status": "red", "label": "unit", "artifact": art, "paths": ["src/a.c"], "check": {"label": "unit"}}
+
+    def guess_h1(*a, **kw):
+        ans = mechanics.Answer({"culprit": "h1", "reason": "wrong first-member guess"})
+        ans.served = "anthropic/claude-opus-5-5"
+        ans.shape = "approved"
+        return ans
+
+    monkeypatch.setattr(mechanics, "ask", guess_h1)
+    suspect, stop = cycle._first_failing(members, red)
+    assert stop is None and suspect["id"] == "h2" and recorded == [("h2", "fail", "check")]
+    assert calls.count(("h1",)) == 1, f"repeated singleton check on h1: {calls}"
+
 
 
 

@@ -1017,6 +1017,7 @@ class Cycle:
         interaction, fall back to binary-search halving. Records fail (confirmed) or interaction, and returns the
         member to drop; or a reason to stop with nothing recorded."""
         want = red.get("label")
+        solo_green: dict[str, dict] = {}
         if len(members) >= 2:
             guessed = self._ask_culprit(members, red)
             if guessed is not None:
@@ -1030,11 +1031,16 @@ class Cycle:
                         return None, f"the base alone is not green on {want} ({base['status']})"
                     self.record(guessed, "fail", reason, [guessed], label=want, artifact=solo.get("artifact"))
                     return guessed, None
+                if solo["status"] == "green":
+                    solo_green[str(guessed["id"])] = solo
                 # Judge guessed wrong (solo green or failed a different check): fall back to halving.
         lo, hi = 1, len(members)
         while lo < hi:
             mid = (lo + hi) // 2
-            r = self.check(members[:mid])
+            if mid == 1 and str(members[0]["id"]) in solo_green:
+                r = solo_green[str(members[0]["id"])]
+            else:
+                r = self.check(members[:mid])
             if r["status"] == "inconclusive":
                 return None, r.get("why") or "inconclusive while isolating"
             if r["status"] == "red" and r.get("label") != want:
@@ -1045,7 +1051,12 @@ class Cycle:
                 lo = mid + 1
         suspect = members[lo - 1]
         last = self._last                      # the worktree still holds the last check's candidate
-        solo = last[1] if last and last[0] == (suspect["id"],) else self.check([suspect])
+        if str(suspect["id"]) in solo_green:
+            solo = solo_green[str(suspect["id"])]
+        elif last and last[0] == (suspect["id"],):
+            solo = last[1]
+        else:
+            solo = self.check([suspect])
         if solo["status"] == "inconclusive":
             return None, solo.get("why") or "inconclusive solo check"
         if solo["status"] == "green":
@@ -3010,10 +3021,10 @@ class Lander(Live):
         return [str(x) for x in (self._attempt_record(h, attempt).get("integrated_shas") or []) if x]
 
     # -- the step a journal is at
-    def land(self, ready=None) -> dict:
+    def land(self, ready=None, *, rechecked: list | None = None) -> dict:
         """Advance the journal one step, or build and push a new batch when there is none: `ready` is the ready
         handoffs, or a callable that returns them (asked only then; it raises Refused to start none)."""
-        out: dict = {"rechecked": self.recheck()}
+        out: dict = {"rechecked": self.recheck() if rechecked is None else rechecked}
         j = read_journal(self.state)
         if j is not None and j.get("held"):
             if not (self.state / HOLD).exists():   # a stop between the journal and the alert: the alert again
@@ -3802,6 +3813,7 @@ def _land_locked(
     *,
     j: dict | None = None,
     pre_rec: dict | None = None,
+    rechecked: list | None = None,
 ) -> dict:
     """Shared live-landing transaction (caller holds single_instance(state) and lease(state)):
     keeps lease unchanged while advancing an owned/held journal with no shadow scan, and judges admission
@@ -3828,7 +3840,7 @@ def _land_locked(
 
     lander = Lander(repo, wt, state, "auto")
     lander.admit = lambda: admits_new_batch(state, admission())   # a reselection always judges afresh
-    return lander.land(ready)
+    return lander.land(ready) if rechecked is None else lander.land(ready, rechecked=rechecked)
 
 
 def _land(args, state: Path, repo: Path) -> int:
@@ -3874,19 +3886,23 @@ def _step(args, state: Path, repo: Path) -> int:
             # Settle any outstanding held members or rollback intents and evaluate admission under one
             # failure-cleanup guard so a refused bus/fetch read never leaves a previous live lease active.
             try:
-                Lander(repo, wt, state, "auto").recheck()
-                rec = _compare(state, repo, locked=True)
+                rechecked = Lander(repo, wt, state, "auto").recheck()
+                handoffs = read_handoffs(repo)
+                ready = [h for h in handoffs.values() if h.get("state") == "ready"]
+                rec = _compare(state, repo, locked=True, handoffs=handoffs)
             except Exception:
                 _clear_lease(state)
                 raise
             if rec["passes"]:
                 with lease(state) as held:
-                    out = _land_locked(state, repo, wt, held, j=None, pre_rec=rec)
+                    out = _land_locked(state, repo, wt, held, j=None, pre_rec=rec, rechecked=rechecked)
                 print(json.dumps({"mode": "live", "result": out}, sort_keys=True, default=str))
                 return 0
             # Falling back to shadow clears any previous live lease so the runner can take ordinary handoffs immediately.
             _clear_lease(state)
-            ready = [h for h in read_handoffs(repo).values() if h.get("state") == "ready"]
+            if not ready:
+                print(json.dumps({"mode": "shadow", "observations": []}, sort_keys=True))
+                return 0
             cycle = Cycle(repo, wt, state, "auto")
             made = cycle.run(ready)
             print(json.dumps({"mode": "shadow", "base": cycle.base, "observations": made}, sort_keys=True))
@@ -3897,9 +3913,23 @@ def _step(args, state: Path, repo: Path) -> int:
 
 
 def _write_serve_record(state: Path, data: dict) -> None:
-    tmp = state / f".{SERVE_FILE}.{os.getpid()}.tmp"
-    tmp.write_text(json.dumps(data, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(tmp, state / SERVE_FILE)
+    """Atomically write `serve.json` through an exclusively created regular temp file (never blocks on a FIFO)."""
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{SERVE_FILE}.", dir=state)
+    tmp = Path(tmp_name)
+    try:
+        payload = (json.dumps(data, sort_keys=True) + "\n").encode("utf-8")
+        try:
+            view = memoryview(payload)
+            while view:
+                n = os.write(fd, view)
+                view = view[n:]
+        finally:
+            os.close(fd)
+        os.replace(tmp, state / SERVE_FILE)
+    except Exception:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        raise
 
 
 def _serve(args, state: Path, repo: Path) -> int:
@@ -4035,8 +4065,40 @@ def _compare(state: Path, repo: Path, locked: bool = False, handoffs: dict | Non
         except subprocess.TimeoutExpired:
             tip = TIP_TIMED_OUT
     observed = {o["handoff"] for o in obs if o.get("verdict") in CONCLUSIVE}
+    cache_path = state / "compare-cache.json"
+    cache_key = None
+    if tip != TIP_TIMED_OUT:
+        cache_key = hashlib.sha256(
+            json.dumps({"obs": obs, "bad": bad, "handoffs": handoffs, "tip": tip}, sort_keys=True, default=str).encode("utf-8")
+        ).hexdigest()
+        try:
+            cached = json.loads(read_nofollow(state, "compare-cache.json", limit=512 * 1024).decode("utf-8"))
+            if isinstance(cached, dict) and cached.get("key") == cache_key and isinstance(cached.get("rec"), dict):
+                return cached["rec"]
+        except (OSError, ValueError):
+            pass
     reverted, undecided = landing_outcomes(repo, handoffs, observed, tip=tip, deadline=deadline)
-    return compare(obs, handoffs, unreadable=bad, reverted=reverted, undecided=undecided)
+    rec = compare(obs, handoffs, unreadable=bad, reverted=reverted, undecided=undecided)
+    if cache_key is not None and not undecided:
+        try:
+            fd, tmp_name = tempfile.mkstemp(prefix=".compare-cache.", dir=state)
+            tmp = Path(tmp_name)
+            try:
+                payload = json.dumps({"key": cache_key, "rec": rec}, sort_keys=True, default=str).encode("utf-8")
+                try:
+                    view = memoryview(payload)
+                    while view:
+                        n = os.write(fd, view)
+                        view = view[n:]
+                finally:
+                    os.close(fd)
+                os.replace(tmp, cache_path)
+            except Exception:
+                with contextlib.suppress(OSError):
+                    tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return rec
 
 
 if __name__ == "__main__":
