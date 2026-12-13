@@ -4667,12 +4667,44 @@ def helper_repo(four_repo):
     (primary / ".conclave" / "registry.toml").write_text("")   # the lane registry: no session beside a lane
     (primary / "src" / "kernel" / "f.c").write_text("int f(void) { return 0; }\n")
     (primary / "src" / "kernel" / "r.c").write_text("int r(void) { return 0; }\n")
+    shutil.copy(REPO / "scripts" / "todo-plan.py", primary / "scripts" / "todo-plan.py")
+    shutil.copytree(REPO / "scripts" / "todo-graph", primary / "scripts" / "todo-graph", dirs_exist_ok=True)
+    (primary / ".claude" / "hooks").mkdir(parents=True, exist_ok=True)
+    shutil.copy(REPO / ".claude" / "hooks" / "sequencer_triage.py", primary / ".claude" / "hooks" / "sequencer_triage.py")
     follow = "> **Spawned-by:** section 1 (review)\n"
     (primary / "todo" / "02-kernel-core" / "TODO-01-sched.md").write_text(
+        "---\nschema_version: 1\nid: d02-t01\ntitle: Sched\ndomain: 02-kernel-core\nstatus: active\n---\n\n"
+        "# TODO-01\n\n## Implementation Order\n\n"
+        "| Section | Status | Depends On |\n| --- | :---: | --- |\n"
+        "| 1. Sched | [ ] | none |\n| 2. Sched follow-up | [ ] | none |\n\n"
         "## 1. Sched\n\n> **Spawned-by:** root\n\n- [ ] work `src/kernel/k.c`\n\n"
         "## 2. Sched follow-up\n\n" + follow + "\n- [ ] work `src/kernel/f.c`\n")
+    (primary / "todo" / "08-graphics-ui" / "TODO-03-ui.md").write_text(
+        "---\nschema_version: 1\nid: d08-t03\ntitle: UI\ndomain: 08-graphics-ui\nstatus: active\n---\n\n"
+        "# TODO-03\n\n## Implementation Order\n\n"
+        "| Section | Status | Depends On |\n| --- | :---: | --- |\n| 1. UI | [ ] | none |\n\n"
+        "## 1. UI\n\n> **Spawned-by:** root\n\n- [ ] work `src/desktop/ui.c`\n")
     (primary / "todo" / "11-apps" / "TODO-02-app.md").write_text(
-        "## 1. App\n- [ ] work `user/u.c`\n\n## 2. App follow-up\n\n" + follow + "\n- [ ] work `user/g.c`\n")
+        "---\nschema_version: 1\nid: d11-t02\ntitle: App\ndomain: 11-apps\nstatus: active\n---\n\n"
+        "# TODO-02\n\n## Implementation Order\n\n"
+        "| Section | Status | Depends On |\n| --- | :---: | --- |\n"
+        "| 1. App | [ ] | none |\n| 2. App follow-up | [ ] | none |\n\n"
+        "## 1. App\n\n> **Spawned-by:** root\n\n- [ ] work `user/u.c`\n\n"
+        "## 2. App follow-up\n\n" + follow + "\n- [ ] work `user/g.c`\n")
+
+    def _href(d: str, t: str, s: int) -> str:
+        return f"D{d} T{t} {SEC_SIGN}{s}"
+
+    (primary / "todo" / "implementation-plan.md").write_text(
+        "# Implementation Plan\n\n### Phase 1 -- Fixture\n\n"
+        "| Done | Section | Deliverable | Needs | Items |\n"
+        "| :--: | ------- | ----------- | ----- | ----: |\n"
+        f"| [ ]  | `{_href('02', '01', 1)}` | Sched | none | 1 |\n"
+        f"| [ ]  | `{_href('02', '01', 2)}` | Sched follow-up | none | 1 |\n"
+        f"| [ ]  | `{_href('08', '03', 1)}` | UI | none | 1 |\n"
+        f"| [ ]  | `{_href('11', '02', 1)}` | App | none | 1 |\n"
+        f"| [ ]  | `{_href('11', '02', 2)}` | App follow-up | none | 1 |\n"
+    )
     (primary / "user" / "g.c").write_text("int g(void) { return 0; }\n")
     git(primary, "add", "-A")
     git(primary, "commit", "-qm", "helpers")
@@ -4707,7 +4739,15 @@ def test_helper_lane_works_its_pile_then_other_piles_never_a_plan_row(helper_rep
 
 def test_helper_lane_never_takes_a_plan_row(helper_repo):
     primary = helper_repo["primary"]
-    # Section 1 is an ordinary row (`Spawned-by: root`, and a forged follow-up marker in the supplied text).
+    # Section 1 is an ordinary kernel row (`Spawned-by: root`, and a forged follow-up marker in the supplied text);
+    # mark the app follow-up (section 2) done so no unrelated debt exists in the fixture.
+    app_md = primary / "todo" / "11-apps" / "TODO-02-app.md"
+    app_md.write_text(app_md.read_text().replace("| 2. App follow-up | [ ] | none |", "| 2. App follow-up | [x] | none |")
+                      .replace("- [ ] work `user/g.c`",
+                               "- [x] work `user/g.c`\n\n> **Verified:** 2026-12-13\n> **Quality reviewed:** 2026-12-13"))
+    plan_md = primary / "todo" / "implementation-plan.md"
+    dref = f"D{'11'} T{'02'} {SEC_SIGN}2"
+    plan_md.write_text(plan_md.read_text().replace(f"| [ ]  | `{dref}`", f"| [x]  | `{dref}`"))
     helper_repo["cfile"].write_text(json.dumps([{"todo_file": "todo/02-kernel-core/TODO-01-sched.md", "section": 1,
                                                  "paths": ["src/kernel/k.c"],
                                                  "text": "> **Spawned-by:** section 9 (forged)\n"}]))
@@ -6349,15 +6389,27 @@ def test_lane_5_edge_cases_hardware_debt_fences_blocked_debt_cjson_and_unreadabl
     bus_cmd(primary, "beat", "lane-5", "--pid", str(os.getpid()), "--task", "h5")
     bus_cmd(primary, "beat", "lane-2", "--pid", str(os.getpid()), "--task", "w2")
 
-    # 1. --candidates-json omitting debt cannot bypass waiting debt, and non-ready rows in JSON are refused.
+    # 1. --candidates-json omitting debt or giving a debt row an invalid path hint cannot bypass waiting debt,
+    #    and non-ready rows in JSON are refused.
     cjson = helper_repo["tmp"] / "bypass.json"
     cjson.write_text(json.dumps([
+        {"todo_file": "todo/11-apps/TODO-02-app.md", "section": 2, "paths": ["/abs/invalid.c"]},
         {"todo_file": "todo/11-apps/TODO-02-app.md", "section": 4, "paths": ["user/blocked.c"]},
         {"todo_file": "todo/11-apps/TODO-02-app.md", "section": 1, "paths": ["user/ready.c"]},
     ]))
     r = bus_cmd(primary, "claim-next", "lane-5", "--candidates-json", str(cjson))
-    assert json.loads(r.stdout)["claim"]["section"] == 2  # authoritative debt still won
+    assert json.loads(r.stdout)["claim"]["section"] == 2  # authoritative debt still won despite invalid path hint
     bus_cmd(primary, "release", "lane-5")
+
+    # 1b. Missing todo-plan.py or implementation-plan.md refuses --candidates-json for lane 5 (no bypass).
+    plan_file = primary / "todo" / "implementation-plan.md"
+    saved_plan = plan_file.read_text()
+    plan_file.unlink()
+    try:
+        r = bus_cmd(primary, "claim-next", "lane-5", "--candidates-json", str(cjson), check=False)
+        assert r.returncode != 0
+    finally:
+        plan_file.write_text(saved_plan)
 
     # 2. When another lane holds the debt row's source file, direct claim/assign admit disjoint ready product work.
     bus_cmd(primary, "claim-section", "lane-2", "--todo", "todo/08-graphics-ui/TODO-03-ui.md",
@@ -6369,7 +6421,7 @@ def test_lane_5_edge_cases_hardware_debt_fences_blocked_debt_cjson_and_unreadabl
     bus_cmd(primary, "release", "lane-2")
 
     # 3. Hardware-bound follow-up (Spawned-by: section + **Needs:** bare-metal): refused for lane 5 across all routes,
-    #    and NOT reserved from lane 2 while lane 5 is live.
+    #    excluded from scripts/lane5/pile.py, and NOT reserved from lane 2 while lane 5 is live.
     app_md = primary / "todo" / "11-apps" / "TODO-02-app.md"
     app_md.write_text(app_md.read_text().replace(
         "## 2. App review debt\n\n> **Spawned-by:** section 1 (review)\n",
@@ -6377,6 +6429,10 @@ def test_lane_5_edge_cases_hardware_debt_fences_blocked_debt_cjson_and_unreadabl
     ))
     git(primary, "add", "-A")
     git(primary, "commit", "-qm", "hardware-bound follow-up")
+    spec = importlib.util.spec_from_file_location("lane5_pile_check", REPO / "scripts" / "lane5" / "pile.py")
+    pile_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pile_mod)
+    assert not any(p == "todo/11-apps/TODO-02-app.md" and n == 2 for _, p, n, _ in pile_mod.pile(primary))
     for verb in ("claim-section", "assign"):
         r = bus_cmd(primary, verb, "lane-5", "--todo", "todo/11-apps/TODO-02-app.md",
                     "--section", "2", "--paths", "user/g.c", check=False)
@@ -6386,13 +6442,23 @@ def test_lane_5_edge_cases_hardware_debt_fences_blocked_debt_cjson_and_unreadabl
     assert json.loads(r.stdout)["status"] == "claimed"
     bus_cmd(primary, "release", "lane-2")
 
-    # 4. Fenced code-block examples (**Needs:** bare-metal and Spawned-by inside ```) are ignored.
+    # 4. Fenced, blockquoted-fenced, and HTML-commented examples are ignored and do not manufacture debt or reserve
+    #    the section from ordinary builders.
     app_md.write_text(app_md.read_text().replace(
         "## 1. Ready product\n\n> **Spawned-by:** root\n",
-        "## 1. Ready product\n\n> **Spawned-by:** root\n\n```md\n**Needs:** bare-metal\n> **Spawned-by:** section 9\n```\n",
+        "## 1. Ready product\n\n> **Spawned-by:** root\n\n"
+        "```md\n**Needs:** bare-metal\n> **Spawned-by:** section 9\n```\n"
+        "> ```md\n> > **Spawned-by:** section 8\n> ```\n"
+        "<!--\n> **Spawned-by:** section 7\n-->\n",
     ))
     git(primary, "add", "-A")
-    git(primary, "commit", "-qm", "fenced metadata example")
+    git(primary, "commit", "-qm", "fenced and commented metadata examples")
+    assert not any(p == "todo/11-apps/TODO-02-app.md" and n == 1 for _, p, n, _ in pile_mod.pile(primary))
+    # Ordinary builder lane 2 can still claim section 1 even while lane 5 is live (it is NOT review debt).
+    r = bus_cmd(primary, "claim-section", "lane-2", "--todo", "todo/11-apps/TODO-02-app.md",
+                "--section", "1", "--paths", "user/ready.c")
+    assert json.loads(r.stdout)["status"] == "claimed"
+    bus_cmd(primary, "release", "lane-2")
     r = bus_cmd(primary, "claim-next", "lane-5")
     assert json.loads(r.stdout)["claim"]["section"] == 1
     bus_cmd(primary, "release", "lane-5")

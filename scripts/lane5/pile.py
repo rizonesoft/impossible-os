@@ -20,7 +20,6 @@ ROOT = Path(__file__).resolve().parents[2]
 SEC_SIGN = "\u00a7"
 FOLLOW_UP = re.compile(r"^> \*\*Spawned-by:\*\* section\b", re.M)
 NEEDS_RE = re.compile(r"^(?:>\s*)?\*\*Needs:\*\*[ \t]*(?P<value>.*?)\s*$", re.M)
-FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 REF_RE = re.compile(rf"`(D\d+ T\w+ {SEC_SIGN}\d+)`")
 PATH_REF_RE = re.compile(r"^todo/(\d\d)-[^/]+/TODO-([A-Za-z0-9]+)(?:-|\.md$)")
 OTHER_DOMAINS = ("00-", "01-", "02-", "03-", "04-", "05-")
@@ -29,27 +28,22 @@ OTHER_FILES = ("todo/08-graphics-ui/TODO-17-",                                  
                "todo/08-graphics-ui/TODO-07-", "todo/09-desktop-shell/TODO-02-", "todo/11-apps/TODO-15-")  # lane 14
 
 
-def strip_fenced(text: str) -> str:
-    """Drop fenced code blocks so documentation examples never look like section metadata."""
-    out: list[str] = []
-    fence: str | None = None
-    for line in (text or "").splitlines():
-        m = FENCE_RE.match(line)
-        if m:
-            tok = m.group(1)
-            if fence is None:
-                fence = tok
-            elif tok[0] == fence[0] and len(tok) >= len(fence) and not line[m.end():].strip():
-                fence = None
-            continue
-        if fence is None:
-            out.append(line)
-    return "\n".join(out)
+def _todo_fence():
+    spec = importlib.util.spec_from_file_location("todo_fence", ROOT / "scripts" / "todo_fence.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["todo_fence"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def mask_meta(text: str) -> str:
+    """Mask fenced code blocks (including blockquoted fences) and HTML comments via todo_fence."""
+    return _todo_fence().mask_text(text or "")
 
 
 def parse_needs(text: str) -> list[str]:
     needs: list[str] = []
-    for m in NEEDS_RE.finditer(strip_fenced(text)):
+    for m in NEEDS_RE.finditer(mask_meta(text)):
         for raw in m.group("value").split(","):
             tok = raw.strip().strip("`")
             if tok and tok.lower() != "none" and tok not in needs:
@@ -104,7 +98,7 @@ def is_debt_section(todo_file: str, section: int, text: str, tracked: set[str],
     eff_needs = list(needs) if needs is not None else parse_needs(text)
     if eff_needs:
         return False
-    return bool(FOLLOW_UP.search(strip_fenced(text)))
+    return bool(FOLLOW_UP.search(mask_meta(text)))
 
 
 def _plan():
@@ -118,13 +112,15 @@ def _plan():
 def pile(root: Path = ROOT) -> list[tuple[bool, str, int, str]]:
     tp = _plan()
     tracked = tracked_refs(root)
+    sections = tp.load_sections(root)
+    tp.read_bodies(sections, root)
     out = []
-    for ref, s in tp.load_sections(root).items():
+    for ref, s in sections.items():
         path = str(s.path)
         if s.box == "x" or ref in tracked or is_excluded_path(path) or s.needs:
             continue
         body = re.search(rf"^## {s.n}\. .*?(?=^## |\Z)", (root / path).read_text(encoding="utf-8"), re.M | re.S)
-        if body and FOLLOW_UP.search(strip_fenced(body.group(0))):
+        if body and FOLLOW_UP.search(mask_meta(body.group(0))):
             out.append((tp.buildable(s), path, s.n, s.title))
     return sorted(out, key=lambda r: (not r[0], r[1], r[2]))
 

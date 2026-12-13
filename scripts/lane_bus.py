@@ -1574,28 +1574,15 @@ class _SnapshotStale(Exception):
     """Raised under bus_lock when the primary checkout's TODO corpus changed since candidate loading."""
 
 
-def _strip_fenced_code(text: str) -> str:
-    """Drop fenced code blocks so documentation examples never match section metadata markers."""
-    out: list[str] = []
-    fence: str | None = None
-    for line in (text or "").splitlines():
-        m = FENCE_RE.match(line)
-        if m:
-            tok = m.group(1)
-            if fence is None:
-                fence = tok
-            elif tok[0] == fence[0] and len(tok) >= len(fence) and not line[m.end():].strip():
-                fence = None
-            continue
-        if fence is None:
-            out.append(line)
-    return "\n".join(out)
+def _mask_section_meta(text: str) -> str:
+    """Mask fenced code blocks (including blockquoted fences) and HTML comments via todo_fence."""
+    return _todo_fence().mask_text(text or "")
 
 
 def _parse_section_needs(text: str) -> list[str]:
-    """Extract non-'none' **Needs:** tokens from a section's body text, ignoring fenced code blocks."""
+    """Extract non-'none' **Needs:** tokens from a section's body text, ignoring fences and HTML comments."""
     needs: list[str] = []
-    for m in NEEDS_RE.finditer(_strip_fenced_code(text)):
+    for m in NEEDS_RE.finditer(_mask_section_meta(text)):
         for raw in m.group("value").split(","):
             tok = raw.strip().strip("`")
             if tok and tok.lower() != "none" and tok not in needs:
@@ -1675,7 +1662,7 @@ def _lane5_debt_match(cand: dict, tracked: set[str] | None = None) -> bool:
     ref = _todo_ref(tf, int(cand["section"]))
     if ref and ref in tracked:
         return False
-    return bool(FOLLOW_UP_RE.search(_strip_fenced_code(cand.get("text") or "")))
+    return bool(FOLLOW_UP_RE.search(_mask_section_meta(cand.get("text") or "")))
 
 
 def _todo_snapshot_sig(root: Path, candidates_json: Path | None = None) -> tuple:
@@ -1705,7 +1692,7 @@ def _pile_match(rule: str, cand: dict) -> bool:
     if rule.startswith("file:"):
         return tf == rule[len("file:"):]
     dom = rule[len("spawned-by:"):]
-    if not FOLLOW_UP_RE.search(_strip_fenced_code(cand.get("text") or "")):
+    if not FOLLOW_UP_RE.search(_mask_section_meta(cand.get("text") or "")):
         return False
     return dom == "*" or tf.startswith(f"todo/{dom}/")
 
@@ -2159,33 +2146,30 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
         nonlocal snap_sig, candidates, tracked
         snap_sig = _todo_snapshot_sig(snap_root, cjson_path)
         tracked = _tracked_plan_refs(snap_root)
-        loaded = _load_ready_candidates(snap_root, cjson_path)
-        if args.lane == LANE5_NAME and cjson_path is not None \
-                and (snap_root / "scripts" / "todo-plan.py").is_file() \
-                and (snap_root / "todo" / "implementation-plan.md").is_file():
-            # When the repo has a planner, --candidates-json cannot bypass readiness or omit waiting review debt:
-            # intersect supplied hints with the authoritative planner ready set and keep authoritative debt ahead.
+        if args.lane == LANE5_NAME and cjson_path is not None:
+            # Lane 5 ALWAYS requires authoritative planner readiness: --candidates-json can never bypass
+            # planner readiness, omit waiting debt, or poison debt leaseability with invalid path hints.
             auth_ready = _load_ready_candidates(snap_root, None)
+            loaded = _load_ready_candidates(snap_root, cjson_path)
             auth_map = {(c["todo_file"], int(c["section"])): c for c in auth_ready}
+            auth_debt = [c for c in auth_ready if _lane5_debt_match(c, tracked)]
+            debt_keys = {(c["todo_file"], int(c["section"])) for c in auth_debt}
             intersected: list[dict] = []
             seen_keys: set[tuple[str, int]] = set()
             for item in loaded:
                 k = (item["todo_file"], int(item["section"]))
                 rc = auth_map.get(k)
-                if rc is None or k in seen_keys:
+                if rc is None or k in seen_keys or k in debt_keys:
                     continue
                 seen_keys.add(k)
                 merged = dict(rc)
                 if item.get("paths") is not None:
                     merged["paths"] = item["paths"]
                 intersected.append(merged)
-            # Include any authoritative review-debt rows omitted from --candidates-json so debt always comes first.
-            extra_debt = [c for c in auth_ready
-                          if (c["todo_file"], int(c["section"])) not in seen_keys
-                          and _lane5_debt_match(c, tracked)]
-            candidates = extra_debt + intersected
+            # Authoritative debt rows always come first with their authoritative (inferred) leases.
+            candidates = auth_debt + intersected
         else:
-            candidates = loaded
+            candidates = _load_ready_candidates(snap_root, cjson_path)
 
     def attempt(prep: _WorkerPrep | None) -> int | None:
         with lanes.bus_lock():
