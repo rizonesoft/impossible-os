@@ -162,6 +162,8 @@ struct nvme_controller {
     atomic_t            shutting_down;  /* set by nvme_shutdown; rejects new I/O before CC.SHN */
     uint32_t            dma_retained;   /* DMA pages kept for a timed-out command, never freed */
     uint64_t            io_slept;       /* commands whose completion outlasted the spin and slept */
+    uint64_t            poll_sleeps;    /* one-millisecond sleeps of every wait, gate and completion */
+    uint32_t            test_gate_frees_on; /* tests: the gate try on which the other holder lets go */
     uintptr_t           dma_retained_last; /* the last of them */
 
     /*: Namespace info */
@@ -196,6 +198,10 @@ void                    nvme_shutdown_all(void);     /* shutdown every active co
  * on timeout. Every NVMe poll loop goes through it. */
 int nvme_poll_ms(int (*cond)(struct nvme_controller *, void *), struct nvme_controller *nc,
                  void *arg, uint32_t timeout_ms);
+/* The same, spending one-millisecond sleeps from *left_ms, which it lowers, so
+ * several waits of one operation share one budget. */
+int nvme_poll_budget(int (*cond)(struct nvme_controller *, void *), struct nvme_controller *nc,
+                     void *arg, uint32_t *left_ms);
 
 #ifdef KERNEL_TESTS
 /* Run a read or a flush on a caller-built controller (its registers and

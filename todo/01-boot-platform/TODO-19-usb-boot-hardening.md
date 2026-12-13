@@ -208,6 +208,8 @@ Add bounded timeouts to all bulk transfers. The current code polls the xHCI even
   - Control transfers keep their 500ms bound meanwhile, which is bounded and safe, just not recoverable.
 - [x] MSC command gate bounded on elapsed time (`msc_gate_wait_over`: 30 s by `uptime_ns`, or 30000 measured sleeps when the clock stands still)
   - The gate records its holder (the thread, or before the scheduler the CPU); the holder's own nested command (a klog reaching a disk sink on that drive) is refused at once.
+- [ ] The MSC command gate checks its deadline after each wait and before the retry, so a waiter that slept past it never starts a command
+  - Performance pass 1 of 05-storage-filesystems/TODO-04 section 17 (P3, `msc_gate_acquire`); held while lane-12 leases `usb_msc.c`. Done when a gate freed during the waiter's last sleep is refused.
   - XREF: 05-storage-filesystems/TODO-04 section 17 (round 6 item).
 - [x] Commit: `"drivers: USB bulk transfer timeouts -- TSC deadline, Stop Endpoint, retry integration"`
 

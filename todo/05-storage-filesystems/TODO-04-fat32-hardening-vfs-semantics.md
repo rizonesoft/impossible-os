@@ -492,6 +492,12 @@ Windows file system drivers support opportunistic locks that allow clients to ca
 - [x] Round 8: a directory extension whose link fails keeps its cluster and sets `needs_repair`, like every other kept cluster
 - [x] Round 9: log rotations go through `vfs_rotate` (drop the older copy, then a plain rename), never a replace that deletes the live log first; a replace whose switch did not land sets `needs_repair`
 - [x] Round 10: a rename whose old-entry removal is unconfirmed keeps the published new name (old name dropped from the cache, `needs_repair` set); log records go through `vfs_append_record`, at the log's real end
+- [x] Performance pass 1: a freed chain goes in FAT sector order; a sequential read starts where the last stopped; a cleanup deletes through its open directory and keeps the listing
+  - `fat32_free_chain` records the chain's runs, then releases them through `fat32_release_tail` (link by link only for a broken chain or no memory).
+  - `fat32_read` keeps a read cursor checked against `fat_gen` and the first cluster; `fat32_dir_remove_entries` drops the file's slot from a whole listing instead of discarding it.
+  - `vfs_unlink_in` deletes a child of an open directory with no path walk; the BlackBox cleanup uses it, so a low-space cleanup reads `Boot\` once.
+  - An NVMe command's gate and completion waits spend one budget (`nvme_poll_budget`), shutdown's drain and SHST wait too.
+  - The USB gate's deadline before a retry waits on lane-12's lease of `usb_msc.c`: 01-boot-platform/TODO-19 section 5 (item "The MSC command gate checks its deadline").
 
 **Test checkpoint:** Delete a large directory on a FAT32 volume: every device read and write of the operation runs with interrupts on and the volume lock held (fixture callbacks record both), timer ticks keep counting, and a reentrant caller, or a caller with interrupts off while another thread holds the lock, gets an error with no device I/O (one with interrupts off and the lock free tries once and proceeds). Test on: QEMU TCG (device emulation), bare metal.
 
@@ -623,8 +629,10 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
 - [ ] A node a lookup returns holds no reference until `vfs_open` counts it: take the reference inside the FAT32 and NTFS lookup, released on a failed open
 - [ ] A listing walks each directory block once per batch: a resumable VFS directory cursor replaces the per-index restart in IXFS and NTFS
   - Performance pass of 02-kernel-core/TODO-12 section 35: a 1,024-entry IXFS listing copies about 2 GiB of directory blocks; done when block reads are linear in entries.
-- [ ] A FAT32 transfer keeps its cluster position across 64 KiB chunks instead of walking the chain from `first_cluster` for each one
-  - Read and write paths; the cursor is dropped whenever the chain changes. Done when a sequential transfer reads each FAT link once.
+- [x] A FAT32 transfer keeps its cluster position across 64 KiB chunks instead of walking the chain from `first_cluster` for each one
+  - Writes start from the proven chain cursor (`fat32_chain_known`); reads from the read cursor of section 17's performance pass. Both drop when `fat_gen` or the first cluster changes.
+- [ ] A FAT32 delete of a listed file finds its entry from the place the listing recorded, not by scanning the directory from its start
+  - Performance pass 1 of section 17: emptying a listed directory still reads every cluster before each target. Done when it reads each directory cluster a bounded number of times.
 - [ ] A write that replaces a whole block (IXFS) or cluster (FAT32) does not read the old contents first
   - FAT32 half delivered by 02-kernel-core/TODO-12 section 43: a write moves only the sectors it touches and reads none it covers whole. IXFS remains.
   - IXFS work is owned by 05-storage-filesystems/TODO-06; done when a cold aligned overwrite issues no device reads for the replaced blocks.

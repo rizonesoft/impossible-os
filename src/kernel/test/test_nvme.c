@@ -220,8 +220,55 @@ static void test_nvme_gate_timeout_does_not_poison(void)
     fake_nvme_free(&f);
 }
 
+/* The wait for the queue gate and the wait for the completion share one
+ * deadline: a read whose gate frees just before it, and whose completion then
+ * never comes, sleeps no longer than the deadline in all. */
+static void test_nvme_gate_and_completion_share_one_deadline(void)
+{
+    static struct fake_nvme f;
+    static uint8_t buf[512];
+    int rc = fake_nvme_init(&f);
+
+    TEST_ASSERT_EQ(rc, 0, "fake controller memory allocated");
+    if (rc != 0)
+        return;
+    TEST_KLOG_EXPECT("nvme", "I/O timeout -- queue poisoned, no further I/O");
+    TEST_KLOG_EXPECT("nvme", "read failed: LBA=0 count=1");
+    atomic_set(&f.nc.io_busy, 1);               /* another command holds the gate */
+    f.nc.test_gate_frees_on = 400u;             /* and lets go after 399 of the 500 ms */
+    TEST_ASSERT_EQ(fake_read(&f.nc, buf), -1, "a read whose completion never comes fails");
+    TEST_ASSERT(f.nc.poll_sleeps <= 500u, "after sleeping no longer than its 500 ms deadline in all");
+    TEST_ASSERT(f.nc.poll_sleeps >= 399u, "having waited for the gate first");
+    fake_nvme_free(&f);
+}
+
+/* A gate taken only once the deadline is spent submits nothing: the read fails,
+ * the queue stays healthy and the gate is free again. */
+static void test_nvme_gate_taken_at_deadline_submits_nothing(void)
+{
+    static struct fake_nvme f;
+    static uint8_t buf[512];
+    int rc = fake_nvme_init(&f);
+
+    TEST_ASSERT_EQ(rc, 0, "fake controller memory allocated");
+    if (rc != 0)
+        return;
+    TEST_KLOG_EXPECT("nvme", "read failed: LBA=0 count=1");
+    atomic_set(&f.nc.io_busy, 1);
+    f.nc.test_gate_frees_on = 501u;             /* the try after the 500th sleep */
+    TEST_ASSERT_EQ(fake_read(&f.nc, buf), -1, "a read whose deadline passed in the queue fails");
+    TEST_ASSERT_EQ(f.nc.io_sq_tail, 0u, "without submitting");
+    TEST_ASSERT(f.nc.io_queue_active, "the queue is not poisoned");
+    TEST_ASSERT_EQ(atomic_read(&f.nc.io_busy), 0, "and the gate is free again");
+    fake_nvme_free(&f);
+}
+
 void test_register_nvme(void)
 {
+    test_suite_register_cat("nvme: the gate and the completion share one deadline",
+                            test_nvme_gate_and_completion_share_one_deadline, TEST_CAT_STORAGE);
+    test_suite_register_cat("nvme: a gate taken at the deadline submits nothing",
+                            test_nvme_gate_taken_at_deadline_submits_nothing, TEST_CAT_STORAGE);
     test_suite_register_cat("nvme: a timed-out read keeps its DMA page",
                             test_nvme_timeout_keeps_dma_page, TEST_CAT_STORAGE);
     test_suite_register_cat("nvme: a poll checks once more after its last sleep",

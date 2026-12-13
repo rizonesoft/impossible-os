@@ -611,6 +611,12 @@ int fat32_rmdir(struct fat32_volume *vol, uint32_t parent_cluster,
 
     if (fat32_dir_remove_entries(vol, &loc) != 0)
         return -1;
+    /* A listing of the directory just removed names a cluster that is free now
+     * and may become another directory's: it must not be taken as that one's. */
+    if (vol->dir_cached_cluster == first) {
+        fat32_dir_cache_invalidate(vol);
+        vol->dir_cached_cluster = FAT32_DIR_CACHE_NONE;
+    }
     if (first >= 2)
         fat32_free_chain(vol, first);
     scache_flush(vol);

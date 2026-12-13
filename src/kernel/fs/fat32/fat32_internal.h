@@ -130,6 +130,16 @@ struct fat32_file {
     uint32_t cur_cluster;
     uint32_t chain_len;
     uint32_t chain_tail;
+    /* Where the last read stopped: cluster read_cluster is the read_index-th
+     * of the chain from read_first, as the FAT stood at fat_gen read_gen. A
+     * link appended at the chain's end leaves fat_gen alone and moves no
+     * earlier cluster, so while both still match, a read at or past that index
+     * starts there instead of walking from the first cluster (fat32_read). */
+    uint8_t  read_ok;
+    uint32_t read_first;
+    uint64_t read_gen;
+    uint32_t read_index;
+    uint32_t read_cluster;
 };
 
 /* Per-volume state -- one for each mounted FAT32 partition.
@@ -149,6 +159,7 @@ struct fat32_volume {
     uint32_t            dir_file_count;
     uint32_t            dir_cached_cluster;  /* cluster whose entries are in dir_files[] */
     int                 dir_cache_valid;     /* dir_files[] is that directory's listing, even when empty */
+    uint64_t            dir_listings_built;  /* listings read from the disk (fat32_read_dir) */
     /* The nodes finddir returns. dir_files[] is the listing of one directory
      * and is rebuilt for every other directory listed, so a node a handle
      * holds must not live there: it would become another file's node. A

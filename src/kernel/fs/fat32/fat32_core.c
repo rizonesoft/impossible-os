@@ -897,11 +897,9 @@ out:
                     return;
 }
 
-/* Release a chain to the end. A walk that stops early (a loop, an unreadable
- * or free FAT entry, a release that fails) leaves clusters no file reaches, so
- * the volume is marked for repair: no clean marker goes down this session and
- * the next mount reclaims them. */
-void fat32_free_chain(struct fat32_volume *vol, uint32_t cluster)
+/* Release a chain in chain order, link by link: the fallback when the runs of
+ * a chain could not be recorded. */
+static void fat32_free_chain_in_order(struct fat32_volume *vol, uint32_t cluster)
 {
     struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
 
@@ -916,6 +914,45 @@ void fat32_free_chain(struct fat32_volume *vol, uint32_t cluster)
         }
         cluster = next;
     }
+}
+
+/* Release a chain to the end. The chain is walked first, read only, into runs
+ * of consecutive clusters, then freed in cluster order (fat32_release_tail), so
+ * each FAT sector in each copy is loaded and written back once however the
+ * chain wandered: freed in chain order, a file spread over more FAT sectors than
+ * the cache holds evicted and reloaded them once per fragment, under the volume
+ * lock. A chain that does not end cleanly (a loop, an unreadable or free FAT
+ * entry) is freed link by link to the break and marks the volume for repair, as
+ * does a release that fails: no clean marker goes down this session and the
+ * next mount reclaims the rest. */
+void fat32_free_chain(struct fat32_volume *vol, uint32_t cluster)
+{
+    struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
+    struct fat32_run_list runs = FAT32_RUN_LIST_INIT;
+    uint32_t c = cluster;
+    int whole = 1;
+
+    while (c >= 2 && c < FAT32_EOC) {
+        uint32_t next;
+
+        if (fat32_chain_visit(vol, c, &walk) != 0 ||
+            fat32_read_fat_entry(vol, c, &next) != 0 || next == FAT32_FREE) {
+            whole = 0;
+            break;
+        }
+        fat32_run_list_add(&runs, c);
+        if (runs.failed)
+            break;
+        c = next;
+    }
+    /* A corrupt chain, or one whose runs could not be recorded, goes link by link:
+     * a loop is found only after its clusters were recorded more than once, and the
+     * in-order release stops at a cluster it already freed. */
+    if (!whole || runs.failed)
+        fat32_free_chain_in_order(vol, cluster);
+    else if (runs.head)
+        fat32_release_tail(vol, cluster, &runs);
+    fat32_run_list_free(&runs);
 }
 
 /* Write the whole of `cluster`, which no file reaches yet, in one transfer:

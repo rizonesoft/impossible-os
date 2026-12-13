@@ -275,6 +275,7 @@ static int fat32_file_read_held(struct vfs_node *node, uint32_t offset, uint32_t
     struct fat32_file *f = (struct fat32_file *)node->fs_data;
     struct fat32_volume *vol;
     uint32_t cluster;
+    uint32_t index;              /* cluster's place in the chain */
     uint32_t bytes_per_cluster;
     uint32_t bytes_read = 0;
     uint32_t cluster_offset;
@@ -310,15 +311,24 @@ static int fat32_file_read_held(struct vfs_node *node, uint32_t offset, uint32_t
     }
     {
         uint32_t skip = offset / bytes_per_cluster;
-        uint32_t s;
+        uint32_t s = 0;
+
+        /* A sequential read starts where the last one stopped, so reading a
+         * file in chunks walks each link once, not once per chunk. */
+        if (f->read_ok && f->read_gen == vol->fat_gen && f->read_first == f->first_cluster &&
+            f->read_index <= skip) {
+            s = f->read_index;
+            cluster = f->read_cluster;
+        }
         /* A FAT that cannot be read is an error, never the end of the
          * file: a read that reached no byte for that reason fails. */
-        for (s = 0; s < skip && cluster < FAT32_EOC; s++) {
+        for (; s < skip && cluster < FAT32_EOC; s++) {
             if (fat32_next_cluster_checked(vol, cluster, &cluster) != 0) {
                 kfree(cluster_buf);
                 return -1;
             }
         }
+        index = s;
     }
     cluster_offset = offset % bytes_per_cluster;
 
@@ -350,8 +360,17 @@ static int fat32_file_read_held(struct vfs_node *node, uint32_t offset, uint32_t
 
         bytes_read += to_read;
         cluster_offset = 0;
-        if (bytes_read < size && fat32_next_cluster_checked(vol, cluster, &cluster) != 0)
-            break;
+        /* The last cluster read is where the next read in order starts. */
+        f->read_ok = 1;
+        f->read_first = f->first_cluster;
+        f->read_gen = vol->fat_gen;
+        f->read_index = index;
+        f->read_cluster = cluster;
+        if (bytes_read < size) {
+            if (fat32_next_cluster_checked(vol, cluster, &cluster) != 0)
+                break;
+            index++;
+        }
     }
 
     kfree(cluster_buf);
@@ -969,12 +988,10 @@ static int fat32_vfs_unlink(struct vfs_node *parent, const char *name)
     if (vol->read_only) return -1;
     if (fat32_lock_mutate(vol) != 0)
         return -1;
+    /* The removal keeps the cached listing current (fat32_dir_remove_entries). */
     rc = fat32_delete_file_vol(vol, dir_cluster, name);
-    if (rc == 0) {
-        fat32_dir_cache_invalidate(vol);
-        vol->dir_cached_cluster = 0;
+    if (rc == 0)
         scache_flush(vol);
-    }
     fat32_unlock(vol);
     return rc;
 }

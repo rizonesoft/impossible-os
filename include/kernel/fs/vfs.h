@@ -321,6 +321,10 @@ int vfs_create(const char *path, uint8_t type);
 
 /* Delete a file or directory */
 int vfs_unlink(const char *path);
+/* Delete `name` in the directory `dir` the caller holds open, with no path
+ * walk: a cleanup that lists a directory and deletes as it goes. Refuses an
+ * open file and a name with a separator. 0 on success. */
+int vfs_unlink_in(struct vfs_node *dir, const char *name);
 
 /* Rename a file or directory (both paths must be on the same drive) */
 int vfs_rename(const char *old_path, const char *new_path);

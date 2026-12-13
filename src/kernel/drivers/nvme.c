@@ -74,21 +74,43 @@ static void nvme_memset(void *dst, uint8_t val, uint64_t n)
 /* ---- Admin command submission ---- */
 
 
-/* Ask `cond` until it answers non-zero or `timeout_ms` one-millisecond sleeps
- * have passed, and once more after the last sleep, so a change during that
- * sleep is never taken for a timeout. Returns cond's answer, 0 on timeout. */
-int nvme_poll_ms(int (*cond)(struct nvme_controller *, void *), struct nvme_controller *nc,
-                 void *arg, uint32_t timeout_ms)
+/* Ask `cond` until it answers non-zero or the one-millisecond sleeps left in
+ * *left_ms are spent, and once more after the last sleep, so a change during
+ * that sleep is never taken for a timeout. Each sleep lowers *left_ms, so the
+ * waits of one command (its gate, then its completion) share one deadline.
+ * Returns cond's answer, 0 on timeout. */
+int nvme_poll_budget(int (*cond)(struct nvme_controller *, void *), struct nvme_controller *nc,
+                     void *arg, uint32_t *left_ms)
 {
-    for (uint32_t slept = 0;; slept++) {
+    for (;;) {
         int rc = cond(nc, arg);
 
         if (rc != 0)
             return rc;
-        if (slept >= timeout_ms)
+        if (*left_ms == 0)
             return 0;
         sleep_ms(1);
+        (*left_ms)--;
+        if (nc)
+            nc->poll_sleeps++;
     }
+}
+
+int nvme_poll_ms(int (*cond)(struct nvme_controller *, void *), struct nvme_controller *nc,
+                 void *arg, uint32_t timeout_ms)
+{
+    return nvme_poll_budget(cond, nc, arg, &timeout_ms);
+}
+
+/* 1 when this caller took the single-in-flight I/O gate. */
+static int nvme_gate_try(struct nvme_controller *nc, void *unused)
+{
+    (void)unused;
+#ifdef KERNEL_TESTS
+    if (nc->test_gate_frees_on && --nc->test_gate_frees_on == 0)
+        atomic_set(&nc->io_busy, 0);      /* the fake's other holder lets go now */
+#endif
+    return atomic_cmpxchg(&nc->io_busy, 0, 1) == 0;
 }
 
 /* 1 with the status word when the admin CQ head holds a new completion. */
@@ -446,15 +468,14 @@ static int nvme_submit_io_cmd(struct nvme_controller *nc,
      * flush on the shared I/O queue (QID 1). SMP-safe single-in-flight gate via
      * atomic CAS: a spinlock would hlt-hang (spin_lock disables IRQs, the poll
      * sleeps), and the kernel mutex wait-queue is not SMP-safe. Nothing is held
-     * across the sleep. Bounded by timeout_ms so acquisition counts against the
-     * deadline (a contended flush stays CAP.TO-bounded). */
-    {
-        uint32_t acq = 0;
-        while (atomic_cmpxchg(&nc->io_busy, 0, 1) != 0) {
-            if (acq++ >= timeout_ms)
-                return -1;   /* could not acquire the queue within the deadline */
-            sleep_ms(1);
-        }
+     * across the sleep. The wait for the gate and the wait for the completion
+     * spend one budget of timeout_ms, so a contended flush stays CAP.TO-bounded
+     * as a whole; a gate taken with nothing left submits nothing. */
+    if (nvme_poll_budget(nvme_gate_try, nc, NULL, &timeout_ms) != 1)
+        return -1;   /* could not acquire the queue within the deadline */
+    if (timeout_ms == 0) {
+        atomic_set(&nc->io_busy, 0);
+        return -1;   /* the deadline passed while it waited for the queue */
     }
     /* Now that we hold the gate, refuse to submit into a controller that is
      * shutting down (nvme_shutdown sets shutting_down then takes this same gate,
@@ -485,8 +506,8 @@ static int nvme_submit_io_cmd(struct nvme_controller *nc,
      * A completion usually lands within microseconds, so spin on it first: a
      * sleep_ms(1) waits a whole timer tick (10 ms at 100 Hz), and a mount that
      * reads sector by sector would pay that per command. The spin is bounded
-     * (about a millisecond of pauses) and does not count against timeout_ms,
-     * which only grows the wait. */
+     * (about a millisecond of pauses) and counts as one of the milliseconds
+     * left. */
     for (uint32_t spin = 0; spin < NVME_COMPLETION_SPIN; spin++) {
         cqe = &nc->io_cq[nc->io_cq_head];
         status = cqe->status;
@@ -495,7 +516,8 @@ static int nvme_submit_io_cmd(struct nvme_controller *nc,
         __asm__ volatile("pause");
     }
     nc->io_slept++;
-    if (nvme_poll_ms(nvme_io_cqe_ready, nc, &status, timeout_ms) == 1)
+    timeout_ms--;   /* the spin; nonzero above */
+    if (nvme_poll_budget(nvme_io_cqe_ready, nc, &status, &timeout_ms) == 1)
         goto done;
     /* Timeout: a completion may still arrive late for this command. With no
      * per-command CID matching in this polled path (phase bit only), the next
@@ -1076,13 +1098,9 @@ int nvme_shutdown(int ctrl_idx)
      * race a command that is still submitting or polling the shared queue. */
     atomic_set(&nc->shutting_down, 1);
     {
-        uint32_t acq = 0;
-        int held = 0;
-        for (;;) {
-            if (atomic_cmpxchg(&nc->io_busy, 0, 1) == 0) { held = 1; break; }
-            if (acq++ >= timeout_ms) break;
-            sleep_ms(1);
-        }
+        /* The drain and the SHST wait below share one budget of timeout_ms. */
+        int held = nvme_poll_budget(nvme_gate_try, nc, NULL, &timeout_ms) == 1;
+
         /* If the gate never drained, an in-flight command still owns it. Do NOT
          * write CC.SHN (it would race the still-polling submitter) and do NOT
          * clear io_busy (it belongs to that command). Fail closed -- the caller
@@ -1101,7 +1119,7 @@ int nvme_shutdown(int ctrl_idx)
     nvme_write32(nc->mmio_base, NVME_REG_CC, cc);
 
     {
-        int rc = nvme_poll_ms(nvme_csts_shut_down, nc, NULL, timeout_ms);
+        int rc = nvme_poll_budget(nvme_csts_shut_down, nc, NULL, &timeout_ms);
 
         if (rc < 0) {
             atomic_set(&nc->io_busy, 0);

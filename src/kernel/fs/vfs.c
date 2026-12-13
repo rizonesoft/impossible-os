@@ -986,6 +986,25 @@ int vfs_unlink(const char *path)
     return parent->ops->unlink(parent, name);
 }
 
+int vfs_unlink_in(struct vfs_node *dir, const char *name)
+{
+    const char *p;
+
+    if (!dir || !name || !name[0] || !(dir->type & VFS_DIRECTORY) || !dir->ops ||
+        !dir->ops->unlink || !dir->ops->finddir)
+        return -1;
+    for (p = name; *p; p++)
+        if (*p == '\\' || *p == '/')
+            return -1;   /* a name in this directory, not a path */
+    {
+        struct vfs_node *target = dir->ops->finddir(dir, name);
+
+        if (target && target->ref_count > 0)
+            return -1;   /* file is still open */
+    }
+    return dir->ops->unlink(dir, name);
+}
+
 int vfs_rename(const char *old_path, const char *new_path)
 {
     return vfs_rename_ex(old_path, new_path, 0);
@@ -997,14 +1016,19 @@ int vfs_rename(const char *old_path, const char *new_path)
  * copy goes first; the rename then takes a free name, whose new entries reach
  * the device before the old ones go, so a crash leaves the data under one name
  * or both, never none. */
+static int vfs_rotate_present(const char *path, const char *rotated)
+{
+    (void)vfs_unlink(rotated);
+    return vfs_rename(path, rotated);
+}
+
 int vfs_rotate(const char *path, const char *rotated)
 {
     struct vfs_stat st;
 
     if (vfs_stat(path, &st) != 0)
         return -1;           /* nothing to rotate: the older copy stays */
-    (void)vfs_unlink(rotated);
-    return vfs_rename(path, rotated);
+    return vfs_rotate_present(path, rotated);
 }
 
 /* The size only decides the rotation; the record goes to the end of whatever file
@@ -1021,7 +1045,7 @@ int vfs_append_record(const char *path, const char *rotated, uint64_t rotate_byt
     if (!path || !rec || len == 0)
         return -1;
     if (rotated && vfs_stat(path, &st) == 0 && st.size + (uint64_t)len > rotate_bytes &&
-        vfs_rotate(path, rotated) != 0)
+        vfs_rotate_present(path, rotated) != 0)
         klog(LOG_WARN, "vfs", "%s: rotation failed; appending past the limit", path);
     f = vfs_open(path, VFS_O_WRITE | VFS_O_CREATE);
     if (!f)
