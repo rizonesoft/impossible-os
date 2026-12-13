@@ -196,8 +196,6 @@ int url_parse(const char *input, char *buf, size_t buf_len, struct url *out)
             return -EINVAL;
         query_len = (size_t)(p - query);
     }
-    if (*p == '#' && !scan_component(p + 1, FRAGMENT))
-        return -EINVAL;
 
     /* Replacing :// with one NUL saves two bytes, enough to terminate
      * the host and insert a default slash even when input aliases buf. */
@@ -205,6 +203,8 @@ int url_parse(const char *input, char *buf, size_t buf_len, struct url *out)
     size_t host_len = (size_t)(host_end - host);
     size_t need = scheme_len + host_len + path_len + 3 + (query ? query_len + 1 : 0);
     if (need > buf_len)
+        return -EINVAL;
+    if (*p == '#' && !scan_component(p + 1, FRAGMENT))
         return -EINVAL;
     out->scheme = pack(&buf, secure ? "https" : "http", scheme_len);
     out->host = pack(&buf, host, host_len);
