@@ -2450,8 +2450,13 @@ On 2026-12-13 three Codex sessions stopped on their own and sat idle: Impossible
 - [ ] `.codex/hooks.json` gives every Codex session in this repository the Stop hook the other engines have
   - It runs `scripts/agy-hook-bridge.py codex-stop`: Codex sends Claude's payload (`session_id`, `transcript_path`, `cwd`) and is held with `{"decision": "block"}`
   - The same guards decide as for an agy lane (`stop_audit.py`, `overnight_guard.py stop`, `run_phase_guard.py stop`), through one function, so the engines cannot drift
+- [ ] The shared stop decision holds an unattended writer by the work it still holds, since the run's guards hold only the armed run
+  - A lane writer (`IMPOSSIBLE_OS_LANE`, not main) is held while it holds a claimed section, never while its lane is being stopped
+  - A standalone Codex writer (`IMPOSSIBLE_OS_CODEX_WRITER`, set by its launcher) is held while its checkout has uncommitted work, commits origin lacks, or a stash of its own
+  - An operator's session carries neither and is never held; a read that fails holds nothing
 - [ ] Codex approves the hook before a Codex lane starts: `scripts/codex-hook-trust.py` (from Impossible Brand, reviewed here) trusts the worktree and records the hook's hash through `codex app-server`
   - `lanes.py` runs it before it launches a Codex writer; a failure is printed and recorded, never a refused start, since Codex silently skips an unapproved hook
+  - `scripts/codex-lane/codex-lane.sh` (lane 5's standalone launcher until section 45 retires it) runs it too and marks its writer; another session approves with `python3 scripts/codex-hook-trust.py --root <checkout>`
 - [ ] Every Codex writer runs as a lane, so `lanes.py`'s heartbeat restarts a dead writer and nudges an idle one (`_codex_idle_secs`, already in place)
   - Lane 14 did in section 40; lane 5's Codex session moves in through section 45 (-> XREF section 45, item "lane 5's engine is one line of the map")
 - [ ] A Codex session's goal survives a restart: a Codex lane always starts fresh from `docs/infrastructure/lane-prompts/worker.md`, which opens with the operating mandate, so the goal is that prompt; verify and keep it
