@@ -1450,6 +1450,7 @@ def test_only_a_claim_the_lane_can_still_work_on_holds_it(tmp_path, monkeypatch)
         "b": {"owner": "lane-9", "state": "ready", "todo_file": "todo/b.md", "section": 1},
         "c": {"owner": "lane-9", "state": "landed", "todo_file": "todo/c.md", "section": 2},
         "f": {"owner": "lane-9", "state": "pending-ready-notify", "todo_file": "todo/f.md", "section": 6},
+        "h": {"owner": "lane-9", "state": "fix-requested", "todo_file": "todo/h.md", "section": 7},
         "g": {"owner": "lane-9", "state": "claimed", "todo_file": "todo/g.md"},
         "d": {"owner": "lane-2", "state": "claimed", "todo_file": "todo/d.md", "section": 4},
     }}
@@ -1457,7 +1458,7 @@ def test_only_a_claim_the_lane_can_still_work_on_holds_it(tmp_path, monkeypatch)
     assert lanes.actionable_claims("lane-9") is None                # an unbound bus (no repo.json) holds nothing
     mine = str(lanes._rev_path(lanes.LIFE_ROOT, "--path-format=absolute", "--git-common-dir").resolve())
     (tmp_path / "repo.json").write_text(json.dumps({"common_dir": mine}))
-    assert lanes.actionable_claims("lane-9") == ["todo/a.md section 3", "todo/e.md section 5"]
+    assert lanes.actionable_claims("lane-9") == ["todo/a.md section 3", "todo/e.md section 5", "todo/h.md section 7"]
     for owner in ("{torn", "{}", json.dumps({"common_dir": ""}), json.dumps({"common_dir": "/elsewhere/.git"})):
         (tmp_path / "repo.json").write_text(owner)          # the bus would refuse this worker's release
         assert lanes.actionable_claims("lane-9") is None, owner
@@ -1491,8 +1492,9 @@ def test_an_operator_codex_session_beside_an_armed_run_is_never_held(tmp_path):
     (root / ".claude/state/sequencer-run.json").write_text(json.dumps({"active": True, "phase": "SECTIONS"}))
     env = {k: v for k, v in os.environ.items()
            if k not in ("OVERNIGHT_SEQUENCER_RUN", "IMPOSSIBLE_OS_LANE", "IMPOSSIBLE_OS_CODEX_WRITER",
-                        "IMPOSSIBLE_OS_REVIEWER")}
-    for extra in ({}, {"OVERNIGHT_SEQUENCER_RUN": "1", "IMPOSSIBLE_OS_LANE": "lane-9", "IMPOSSIBLE_OS_REVIEWER": "1"}):
+                        "IMPOSSIBLE_OS_REVIEWER", "CODEX_REVIEWER_DISPATCH")}
+    for extra in ({}, {"OVERNIGHT_SEQUENCER_RUN": "1", "IMPOSSIBLE_OS_LANE": "lane-9", "IMPOSSIBLE_OS_REVIEWER": "1"},
+                  {"OVERNIGHT_SEQUENCER_RUN": "1", "IMPOSSIBLE_OS_CODEX_WRITER": "lane-5", "CODEX_REVIEWER_DISPATCH": "1"}):
         proc = subprocess.run([sys.executable, str(BRIDGE), "codex-stop"],
                               input=json.dumps({"session_id": CONV_ID, "cwd": str(root)}), cwd=str(root),
                               env={**env, **extra}, capture_output=True, text=True, timeout=60)

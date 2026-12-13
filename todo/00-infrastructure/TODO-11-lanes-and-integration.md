@@ -2457,8 +2457,8 @@ On 2026-12-13 three Codex sessions stopped on their own and sat idle: Impossible
 - [x] Codex approves the hook once per checkout through its own client: the first session in a checkout asks the person at the keyboard to trust the project hook, and Codex keeps the answer
   - The watcher answers that prompt in the lane's pane at each restart it makes; a helper script that approved through `codex app-server` was tried and removed after four review rounds kept finding process-lifecycle faults in it
   - A heartbeat restart reuses an approved checkout and is never asked; a new checkout or a changed `.codex/hooks.json` is asked again, so each is approved when it lands, and the watcher's park alert matches a writer left at the prompt
-- [x] Every Codex writer runs as a lane, so `lanes.py`'s heartbeat restarts a dead writer and nudges an idle one (`_codex_idle_secs`, already in place)
-  - Lane 14 did in section 40; until section 45 moves lane 5's Codex session in, the writer hold (`IMPOSSIBLE_OS_CODEX_WRITER`) holds it; section 45 moves it in (-> XREF section 45, item "lane 5's engine is one line of the map")
+- [x] Every mapped Codex lane gets `lanes.py`'s heartbeat, which restarts a dead writer and nudges an idle one (`_codex_idle_secs`, already in place)
+  - Lane 14 is mapped (section 40); lane 5's standalone Codex session has the Stop hook's writer hold but no heartbeat until section 45 maps it (-> XREF section 45) (-> XREF section 45, item "lane 5's engine is one line of the map")
 - [x] A Codex session's goal survives a restart: a Codex lane always starts fresh from `docs/infrastructure/lane-prompts/worker.md`, which opens with the operating mandate, so the goal is that prompt; verify and keep it
 - [x] Tests that fail first: the bridge holds a Codex stop exactly when it holds an agy stop and allows it otherwise; a malformed payload is held; the writer hold for lanes and standalone writers, reviewers, damaged bus state and pending stops
 - [x] Commit: `"lanes: every Codex session has the Stop hook and heartbeat the other engines have"`
@@ -2472,3 +2472,13 @@ On 2026-12-13 three Codex sessions stopped on their own and sat idle: Impossible
 - [x] An armed overnight guard can still trap an operator session
   - P2, plan pass at `8af7f7d75`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:2452-2456`
   - Recommendation: Resolve whether the session belongs to the unattended run before applying blocking guards. Preserve audit handling and test an unmarked operator alongside an armed run in the same checkout.
+
+- [ ] [plan-delivery] Rejected handoffs escape the writer hold
+  - P2, completion pass at `88b2402d4`, `scripts/lanes.py:561-562`
+  - Recommendation: Include fix-requested in the actionable states and test the complete claimed, ready, rejected, repaired and resubmitted lifecycle.
+- [ ] [plan-delivery] Alternate reviewer routes retain the writer's Stop hold
+  - P2, completion pass at `88b2402d4`, `scripts/codex-dispatch-with-files.sh:44-49`
+  - Recommendation: Apply the reviewer environment consistently to both alternate wrappers, clearing both writer markers and setting IMPOSSIBLE_OS_REVIEWER=1. Exercise each route with a stub companion under inherited writer and run markers.
+- [ ] [record] The completed heartbeat item still has a standalone exception
+  - P3, completion pass at `88b2402d4`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:2460-2461`
+  - Recommendation: Narrow the completed item to mapped Codex lanes and explicitly record standalone heartbeat recovery as outstanding under section 45.

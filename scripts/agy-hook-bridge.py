@@ -1323,7 +1323,8 @@ def _stop_reason(claude_payload: dict[str, Any], root: Path, cancelled: bool, ru
     # it is). Antigravity's hook keeps its fail-closed contract unchanged.
     # A read-only Astra pass a writer started (codex-dispatch.sh marks it) is never held, by any guard: it inherits
     # the writer's run markers, and holding it would starve the writer of the verdict it waits for.
-    if run_only and os.environ.get("IMPOSSIBLE_OS_REVIEWER") == "1":
+    if run_only and (os.environ.get("IMPOSSIBLE_OS_REVIEWER") == "1"
+                     or os.environ.get("CODEX_REVIEWER_DISPATCH") == "1"):   # every review route exports this
         return None
     if run_only and os.environ.get("OVERNIGHT_SEQUENCER_RUN") != "1":
         return _writer_hold_reason(str(claude_payload.get("cwd") or root), deadline)

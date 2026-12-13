@@ -559,11 +559,12 @@ def active_section_claims() -> dict[tuple[str, int], str]:
 
 
 # The claim states a worker can still act on; every other state (ready, landed, a recovery or notify state) is main's.
-ACTIONABLE_CLAIM_STATES = ("claimed", "assigned")
+ACTIONABLE_CLAIM_STATES = ("claimed", "assigned", "fix-requested")  # fix-requested: main sent the handoff back
 
 
 def actionable_claims(lane: str) -> list[str] | None:
-    """The sections LANE holds and can still work on (state claimed or assigned), as `<todo> section <N>`; None when
+    """The sections LANE holds and can still work on (claimed, assigned, or fix-requested after main rejected its
+    handoff), as `<todo> section <N>`; None when
     there is nothing the worker could clear: no claims file, claims.json unreadable or damaged, or the bus owner
     file (repo.json) missing, unreadable or bound to another repository than this one. Lanes section 47: a lane is held from stopping by these only, and never on
     damaged state, since a hold it cannot clear would trap it (Astra, round 1, 2026-12-13)."""
