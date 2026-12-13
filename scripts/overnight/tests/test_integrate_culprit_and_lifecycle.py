@@ -685,6 +685,58 @@ def test_ensure_integrator_refuses_to_reuse_stopping_daemon(tmp_path, monkeypatc
         lanes._DEADLINE = None
 
 
+def test_stale_main_finisher_single_snapshot_survives_restart_during_bus_owner(tmp_path, monkeypatch):
+    """Completion P2 regression: clearing integrator_gen during _bus_owner (between finisher admission and
+    reconcile) still preserves ig_seen from the single journal snapshot so _stop_integrator never signals."""
+    xdg = tmp_path / "xdg"
+    st = xdg / "impossible-os" / "lanes" / "bus" / "integrator"
+    st.mkdir(parents=True)
+    monkeypatch.setenv("XDG_STATE_HOME", str(xdg))
+    gen = lanes._stop_request_update(add=("main",))
+    lanes._stop_request_update(drop="main", upto=gen)
+    pid = os.getpid()
+    _, start = lanes.proc_identity(pid)
+    (st / "serve.json").write_text(json.dumps({"pid": pid, "start": start, "mode": "shadow"}))
+    # Simulate a restart clearing integrator_gen right inside _bus_owner.
+    monkeypatch.setattr(lanes, "_bus_owner", lambda bind=False: lanes._clear_integrator_stop_pending(upto=gen))
+    monkeypatch.setattr(lanes, "_runner_live", lambda: True)
+    monkeypatch.setattr(lanes, "reconcile", lambda one: None)
+    lanes._finish_pending("main")
+
+
+def test_real_serve_dispatches_real_step_and_publishes_shadow_mode(tmp_path):
+    """Completion P3 regression: real `integrate.py serve --once` spawns real `integrate.py step` against a real
+    git repo fixture, transitions to shadow mode, logs to cycle.log, and exits cleanly."""
+    xdg = tmp_path / "xdg"
+    bus_d = xdg / "impossible-os" / "lanes" / "bus"
+    bus_d.mkdir(parents=True)
+    (bus_d / "handoffs.json").write_text(json.dumps({"handoffs": {}}), encoding="utf-8")
+    repo = tmp_path / "repo"
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "--bare", "-q", str(origin)], check=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "T"], check=True)
+    (repo / "README.md").write_text("hi\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+    subprocess.run(["git", "-C", str(repo), "branch", "-M", "main"], check=True)
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", str(origin)], check=True)
+    subprocess.run(["git", "-C", str(repo), "push", "-q", "-u", "origin", "main"], check=True)
+    common = subprocess.run(["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                            capture_output=True, text=True, check=True).stdout.strip()
+    (bus_d / "repo.json").write_text(json.dumps({"common_dir": str(Path(common).resolve()), "root": str(repo)}), encoding="utf-8")
+    env = {**os.environ, "XDG_STATE_HOME": str(xdg)}
+    r = subprocess.run(
+        [sys.executable, str(REPO / "scripts" / "overnight" / "integrate.py"), "serve", "--once", "--worktree", str(tmp_path / "wt")],
+        cwd=str(repo), env=env, capture_output=True, text=True, timeout=30,
+    )
+    assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
+    log_text = (bus_d / "integrator" / "cycle.log").read_text(encoding="utf-8")
+    assert "serve: mode=shadow" in log_text and "serve: stopped" in log_text
+
+
+
 
 
 

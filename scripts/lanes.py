@@ -4401,17 +4401,18 @@ def _finish_pending(lane: str) -> None:
     """One attempt at LANE's pending stop, under the same locks a stop takes; for a claude main, then the
     runner stop, and main is taken out of the journal only once both succeeded. On a bus another clone
     owns it takes the stop's own decision (_foreign_bus_stop)."""
-    if lane not in _stop_request_at() and not _integrator_stop_pending():
+    j = _stop_journal()
+    gen = j["at"].get(lane, 0)
+    ig_seen = int(j.get("integrator_gen") or 0)
+    if not gen and not ig_seen:
         return                                       # already finished: a second finisher acts on nothing
     try:
         _bus_owner(bind=False)
     except ForeignBus as exc:
-        if lane in _stop_request_at():
+        if gen:
             _foreign_bus_stop((lane,), exc)
-        _clear_integrator_stop_pending()
+        _clear_integrator_stop_pending(upto=ig_seen)
         return
-    gen = _stop_request_at().get(lane, 0)
-    ig_seen = _integrator_stop_pending()
     err: Exception | None = None
     try:
         with (main_runner_lock() if lane == MAIN else contextlib.nullcontext()), lane_lock(lane):
@@ -4423,8 +4424,9 @@ def _finish_pending(lane: str) -> None:
             raise LifeError("scripts/run.sh stop failed or ran out of time for main", 2)
         if err is None:
             _stop_request_update(drop=MAIN, upto=gen)
-    if lane == MAIN or ig_seen or _integrator_stop_pending():
-        if not _stop_integrator(force=(lane == MAIN), stop_gen=(gen or ig_seen or None)):
+    stop_gen = gen or ig_seen
+    if stop_gen:
+        if not _stop_integrator(force=(lane == MAIN), stop_gen=stop_gen):
             err = err or LifeError("integrator daemon did not stop within its grace window", 2)
     if err is not None:
         raise err
