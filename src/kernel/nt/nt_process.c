@@ -32,45 +32,42 @@ extern int snprintf(char *buf, size_t size, const char *fmt, ...);
 
 static PROCESS_OBJECT *nt_get_or_alloc_process_object(struct task *t)
 {
-    char path[48];
-    void *obj = (void *)0;
-    PROCESS_OBJECT *po;
-
-    if (!t)
-        return (PROCESS_OBJECT *)0;
-
-    if (t->ob_process_obj && ObReferenceObjectSafe(t->ob_process_obj) == 0)
-        return (PROCESS_OBJECT *)t->ob_process_obj;
-
-    snprintf(path, sizeof(path), "\\KernelObjects\\Process%u", t->pid);
-    if (ObLookupObjectByName(path, ObpProcessType, 0, &obj) == 0 && obj)
-        return (PROCESS_OBJECT *)obj;
-
-    po = (PROCESS_OBJECT *)ob_alloc_object(ObpProcessType);
-    if (!po)
-        return (PROCESS_OBJECT *)0;
-    po->task = t;
-    po->pid  = t->pid;
-    return po;
+    return ob_process_get_or_create(t);
 }
 
-/* ---- Helper: look up task by HANDLE (PROCESS_OBJECT handle or legacy PID) */
-static struct task *task_from_handle(HANDLE h)
+/* ---- Shared type-checked process-handle resolver ------------------------ */
+struct task *nt_resolve_process_handle(HANDLE h)
 {
     HANDLE_TABLE_ENTRY *entry;
     uint32_t pid;
+
     if (h == CURRENT_PROCESS || h == 0)
         return task_current();
+
     entry = ObpLookupHandle(&task_current()->handle_table, h);
     if (entry && entry->object) {
         OBJECT_HEADER *hdr = OB_HEADER_FROM_BODY(entry->object);
         if (hdr->type == ObpProcessType)
             return ((PROCESS_OBJECT *)entry->object)->task;
+        /* Valid handle to a non-process object: never alias to a raw PID. */
+        return (struct task *)0;
     }
+
+    /* Canonical OB handles are multiples of 4: a closed or invalid OB handle
+     * must never alias an unrelated live PID with the same numeric value. */
+    if ((h & 3) == 0)
+        return (struct task *)0;
+
+    /* Legacy unaligned raw PID compatibility for internal kernel tests. */
     pid = (uint32_t)(uint64_t)(int32_t)h;
     if (pid >= task_count())
         return (struct task *)0;
     return task_get_by_pid(pid);
+}
+
+static struct task *task_from_handle(HANDLE h)
+{
+    return nt_resolve_process_handle(h);
 }
 
 /* ---- Helper: look up thread in a task ----------------------------------- */
@@ -140,82 +137,46 @@ static NTSTATUS NtCreateProcess_handler(uint64_t a1, uint64_t a2, uint64_t a3,
         }
     }
 
-    /* Pre-check caller handle-table capacity BEFORE allocating a published
-     * task slot so handle-table exhaustion never consumes TASK_MAX capacity. */
-    {
-        HANDLE_TABLE *ht = &task_current()->handle_table;
-        uint32_t lim = ht->handle_limit ? ht->handle_limit
-                                        : (uint32_t)HANDLE_TABLE_ABSOLUTE_MAX;
-        if (ht->count >= lim) {
-            if (inherited_filter)
-                kfree(inherited_filter);
-            return STATUS_NO_MEMORY;
-        }
-    }
-
-    /* Create the child task and bind a handle against its canonical
-     * \KernelObjects\Process<pid> PROCESS_OBJECT (so NtCreateProcess and
-     * NtOpenProcess always resolve to the exact same object body for WaitAll
-     * duplicate detection). Unwind and reclaim the unpublished tail slot on
-     * any failure so failed creations never leak PIDs or guarded stacks. */
+    /* Pre-allocate canonical PROCESS_OBJECT and reserve caller handle BEFORE
+     * allocating or publishing any task slot. task_create_nt_process() then
+     * performs all fallible child setup (token, job, quota, stack, unveil
+     * inheritance, handle inheritance, filter attach) privately and only
+     * increments num_tasks on full success -- zero PID exposure on failure. */
     {
         PROCESS_OBJECT *po;
         HANDLE h;
-        struct task *child;
 
-        pid = task_create((task_entry_t)0, "NtProcess");
-        if (pid < 0) {
+        po = (PROCESS_OBJECT *)ob_alloc_object(ObpProcessType);
+        if (!po) {
+            if (inherited_filter)
+                kfree(inherited_filter);
+            return STATUS_NO_MEMORY;
+        }
+        po->task = (struct task *)0;
+        po->pid  = 0;
+
+        h = ObpAllocateHandle(&task_current()->handle_table,
+                              po, GENERIC_ALL, 0);
+        if (h == INVALID_HANDLE_VALUE) {
+            ObDereferenceObject(po);
             if (inherited_filter)
                 kfree(inherited_filter);
             return STATUS_NO_MEMORY;
         }
 
-        child = task_get_by_pid((uint32_t)pid);
-        if (!child) {
-            if (inherited_filter)
-                kfree(inherited_filter);
-            return STATUS_UNSUCCESSFUL;
-        }
-
-        if (pledge_unveil_inherit(child, task_current()) != 0) {
-            task_terminate_remote(child, (int32_t)STATUS_INSUFFICIENT_RESOURCES);
-            task_cleanup((uint32_t)pid);
-            task_reclaim_unpublished_slot((uint32_t)pid);
+        pid = task_create_nt_process("NtProcess", inherit, po, inherited_filter);
+        if (pid < 0) {
+            ObpFreeHandle(&task_current()->handle_table, h);
+            ObDereferenceObject(po);
             if (inherited_filter)
                 kfree(inherited_filter);
             return STATUS_INSUFFICIENT_RESOURCES;
         }
 
-        if (inherit)
-            ob_handle_table_inherit(&task_current()->handle_table,
-                                    &child->handle_table);
-
-        po = nt_get_or_alloc_process_object(child);
-        if (!po) {
-            task_terminate_remote(child, (int32_t)STATUS_NO_MEMORY);
-            task_cleanup((uint32_t)pid);
-            task_reclaim_unpublished_slot((uint32_t)pid);
-            if (inherited_filter)
-                kfree(inherited_filter);
-            return STATUS_NO_MEMORY;
-        }
-
-        h = ObpAllocateHandle(&task_current()->handle_table,
-                              po, GENERIC_ALL, 0);
+        /* Drop creation ref; handle table + task->ob_process_obj + namespace
+         * hold their own references. */
         ObDereferenceObject(po);
-        if (h == INVALID_HANDLE_VALUE) {
-            task_terminate_remote(child, (int32_t)STATUS_NO_MEMORY);
-            task_cleanup((uint32_t)pid);
-            task_reclaim_unpublished_slot((uint32_t)pid);
-            if (inherited_filter)
-                kfree(inherited_filter);
-            return STATUS_NO_MEMORY;
-        }
-
         *out_handle = h;
-
-        if (inherited_filter)
-            syscall_filter_attach(child, inherited_filter);
     }
 
     klog(LOG_DEBUG, "nt", "NtCreateProcess: PID %u created", (uint64_t)pid);

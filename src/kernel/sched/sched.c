@@ -576,9 +576,14 @@ struct sched_wait_sub *sched_wait_sub_acquire(struct thread *thr, uint32_t count
                 subs[j].kind = SCHED_WAIT_OBJ_NONE;
                 subs[j].wait_seq = seq;
             }
-            thr->wait_subs_heap = 0u;
-            thr->wait_subs = subs;
-            __atomic_store_n(&thr->wait_sub_count, count, __ATOMIC_RELEASE);
+            {
+                uint64_t sf;
+                spin_lock_irqsave(&thr->wait_subs_lock, &sf);
+                thr->wait_subs_heap = 0u;
+                thr->wait_subs = subs;
+                __atomic_store_n(&thr->wait_sub_count, count, __ATOMIC_RELEASE);
+                spin_unlock_irqrestore(&thr->wait_subs_lock, sf);
+            }
             return subs;
         }
     }
@@ -597,9 +602,14 @@ struct sched_wait_sub *sched_wait_sub_acquire(struct thread *thr, uint32_t count
         subs[j].kind = SCHED_WAIT_OBJ_NONE;
         subs[j].wait_seq = seq;
     }
-    thr->wait_subs_heap = 1u;
-    thr->wait_subs = subs;
-    __atomic_store_n(&thr->wait_sub_count, count, __ATOMIC_RELEASE);
+    {
+        uint64_t sf;
+        spin_lock_irqsave(&thr->wait_subs_lock, &sf);
+        thr->wait_subs_heap = 1u;
+        thr->wait_subs = subs;
+        __atomic_store_n(&thr->wait_sub_count, count, __ATOMIC_RELEASE);
+        spin_unlock_irqrestore(&thr->wait_subs_lock, sf);
+    }
     return subs;
 }
 
@@ -608,15 +618,18 @@ void sched_wait_sub_detach_all(struct thread *thr)
     struct sched_wait_sub *subs;
     uint32_t count, i;
     uint8_t is_heap;
+    uint64_t sf;
 
     if (!thr)
         return;
 
+    spin_lock_irqsave(&thr->wait_subs_lock, &sf);
     count = __atomic_exchange_n(&thr->wait_sub_count, 0u, __ATOMIC_ACQ_REL);
     subs = thr->wait_subs;
     is_heap = thr->wait_subs_heap;
     thr->wait_subs = (struct sched_wait_sub *)0;
     thr->wait_subs_heap = 0u;
+    spin_unlock_irqrestore(&thr->wait_subs_lock, sf);
     if (!subs)
         return;
     if (count > SCHED_WAIT_SUB_MAX_OBJS)
@@ -906,8 +919,10 @@ int sched_set_thread_priority(uint32_t task_pid, uint32_t thread_id, uint32_t pr
         rc = 0;
     }
     spin_unlock_irqrestore(&rq->lock, flags);
-    if (rc == 0 && wait_m)
-        mutex_recompute_pi(wait_m);
+    if (rc == 0) {
+        (void)wait_m;
+        mutex_propagate_thread_pi(thr, 8u);
+    }
     return rc;
 }
 
@@ -944,8 +959,10 @@ int sched_set_thread_nt_priority(uint32_t task_pid, uint32_t thread_id,
         rc = 0;
     }
     spin_unlock_irqrestore(&rq->lock, flags);
-    if (rc == 0 && wait_m)
-        mutex_recompute_pi(wait_m);
+    if (rc == 0) {
+        (void)wait_m;
+        mutex_propagate_thread_pi(thr, 8u);
+    }
     return rc;
 }
 
@@ -973,11 +990,11 @@ static int thread_boost_sched_priority_impl(uint32_t task_pid, uint32_t thread_i
         rq = sched_rq_dispatch_target();
 
     spin_lock_irqsave(&rq->lock, &flags);
-    if (sched_thread_live_locked(t, thr)) {
+    if (sched_thread_live_locked(t, thr) &&
+        thr->sched_pi_counts[new_sched_prio] < 0xFFFFFFFFu) {
         uint8_t old_eff = thr->sched_prio;
         uint8_t eff;
-        if (thr->sched_pi_counts[new_sched_prio] < 255u)
-            thr->sched_pi_counts[new_sched_prio]++;
+        thr->sched_pi_counts[new_sched_prio]++;
         eff = sched_effective_prio_locked(thr);
         sched_apply_effective_locked(rq, thr, eff);
         if (eff != old_eff) {
@@ -987,8 +1004,10 @@ static int thread_boost_sched_priority_impl(uint32_t task_pid, uint32_t thread_i
         registered = 1;
     }
     spin_unlock_irqrestore(&rq->lock, flags);
-    if (propagate && eff_changed && wait_m)
-        mutex_recompute_pi(wait_m);
+    if (propagate && eff_changed) {
+        (void)wait_m;
+        mutex_propagate_thread_pi(thr, 8u);
+    }
     return registered;
 }
 
@@ -1039,8 +1058,10 @@ static void thread_unboost_sched_priority_impl(uint32_t task_pid, uint32_t threa
         }
     }
     spin_unlock_irqrestore(&rq->lock, flags);
-    if (propagate && eff_changed && wait_m)
-        mutex_recompute_pi(wait_m);
+    if (propagate && eff_changed) {
+        (void)wait_m;
+        mutex_propagate_thread_pi(thr, 8u);
+    }
 }
 
 void thread_unboost_sched_priority_local(uint32_t task_pid, uint32_t thread_id,

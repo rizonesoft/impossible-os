@@ -9,33 +9,34 @@
 #include "kernel/ob/ob.h"
 #include "kernel/ob/ob_ns.h"
 #include "kernel/sched/task.h"
+#include "kernel/sched/spinlock.h"
 #include "kernel/klog.h"
 
 extern int snprintf(char *buf, size_t size, const char *fmt, ...);
+
+/* Serializes canonical task->ob_process_obj installation, lookup, and
+ * teardown so two opens of a live PID can never produce distinct wrappers. */
+static spinlock_t g_ob_process_lock = SPINLOCK_INIT;
 
 /* --- Callbacks ----------------------------------------------------------- */
 
 /*
  * process_on_delete -- called when ref_count hits 0 after ObMakeTemporaryObject.
- * Task memory is already freed by task_cleanup(); just NULL the pointer.
+ * NEVER invokes task_cleanup synchronously: resource reclamation runs off-CPU
+ * in a safe reaper context (kworker for NT processes, launcher/waitpid barrier
+ * for POSIX/test children) so remote termination cannot be interrupted by a
+ * victim's KILL_ON_JOB_CLOSE handle and usermode isolation evidence stays intact.
  */
 static void process_on_delete(void *body)
 {
     PROCESS_OBJECT *po = (PROCESS_OBJECT *)body;
-    struct task *t = po->task;
-    uint32_t pid = po->pid;
+    uint64_t rflags;
 
-    if (t && t->ob_process_obj == body)
-        t->ob_process_obj = NULL;
+    spin_lock_irqsave(&g_ob_process_lock, &rflags);
+    if (po->task && po->task->ob_process_obj == body)
+        po->task->ob_process_obj = NULL;
     po->task = NULL;
-
-    /* Off-CPU resource reaping for NT-only parents when the last process
-     * handle closes after death (preserving exit_status while any handle
-     * stays open; task_cleanup is idempotent if task_waitpid already ran). */
-    if (t && pid != 0 && t != task_current() &&
-        __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == TASK_DEAD) {
-        task_cleanup(pid);
-    }
+    spin_unlock_irqrestore(&g_ob_process_lock, rflags);
 }
 
 /* --- Type registration --------------------------------------------------- */
@@ -59,22 +60,15 @@ void ob_process_type_init(void)
 
 /* --- Namespace integration ----------------------------------------------- */
 
-void ob_process_create(struct task *t)
+void ob_process_attach(struct task *t, PROCESS_OBJECT *po)
 {
-    PROCESS_OBJECT *po;
     OBJECT_HEADER *hdr;
     void *ko_dir = NULL;
     char name_buf[32];
+    uint64_t rflags;
 
-    if (!t)
+    if (!t || !po)
         return;
-
-    po = (PROCESS_OBJECT *)ob_alloc_object(ObpProcessType);
-    if (!po) {
-        klog(LOG_ERROR, "ob", "Failed to alloc Process object for PID %u",
-             (uint64_t)t->pid);
-        return;
-    }
 
     po->task = t;
     po->pid  = t->pid;
@@ -82,8 +76,10 @@ void ob_process_create(struct task *t)
     /* Keep canonical task-owned reference so NtCreateProcess and NtOpenProcess
      * ALWAYS resolve to the exact same PROCESS_OBJECT even if namespace
      * insertion fails. Dropped in ob_process_mark_dead(). */
+    spin_lock_irqsave(&g_ob_process_lock, &rflags);
     ObReferenceObject(po);
     t->ob_process_obj = po;
+    spin_unlock_irqrestore(&g_ob_process_lock, rflags);
 
     /* Mark permanent while process is alive */
     hdr = OB_HEADER_FROM_BODY(po);
@@ -95,9 +91,6 @@ void ob_process_create(struct task *t)
     if (ObLookupObjectByName("\\KernelObjects", ObpDirectoryType, 0, &ko_dir) == 0
         && ko_dir) {
         if (ObInsertObject(po, name_buf, ko_dir) != 0) {
-            /* Insert failed: clear OB_FLAG_PERMANENT so the creation-ref drop
-             * below frees the object instead of restoring a refcount on an
-             * unreachable permanent object that mark_dead can never reclaim. */
             OB_HEADER_FROM_BODY(po)->flags &= ~OB_FLAG_PERMANENT;
             klog(LOG_WARN, "ob", "Process%u not inserted -- namespace full?",
                  (uint64_t)t->pid);
@@ -108,18 +101,85 @@ void ob_process_create(struct task *t)
         klog(LOG_WARN, "ob", "\\KernelObjects not found -- Process%u not inserted",
              (uint64_t)t->pid);
     }
+}
 
-    /* Drop the creation ref -- the namespace holds its own (or, on insert
-     * failure with PERMANENT cleared above, this is the final ref and frees). */
+void ob_process_create(struct task *t)
+{
+    PROCESS_OBJECT *po;
+
+    if (!t)
+        return;
+
+    po = (PROCESS_OBJECT *)ob_alloc_object(ObpProcessType);
+    if (!po) {
+        klog(LOG_ERROR, "ob", "Failed to alloc Process object for PID %u",
+             (uint64_t)t->pid);
+        return;
+    }
+
+    ob_process_attach(t, po);
+
+    /* Drop the creation ref -- the task-owned canonical ref and namespace hold
+     * their own references. */
     ObDereferenceObject(po);
+}
+
+PROCESS_OBJECT *ob_process_get_or_create(struct task *t)
+{
+    uint64_t rflags;
+    PROCESS_OBJECT *po;
+    PROCESS_OBJECT *existing = NULL;
+
+    if (!t)
+        return NULL;
+
+    spin_lock_irqsave(&g_ob_process_lock, &rflags);
+    if (t->ob_process_obj && ObReferenceObjectSafe(t->ob_process_obj) == 0) {
+        existing = (PROCESS_OBJECT *)t->ob_process_obj;
+        spin_unlock_irqrestore(&g_ob_process_lock, rflags);
+        return existing;
+    }
+    if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == TASK_DEAD) {
+        spin_unlock_irqrestore(&g_ob_process_lock, rflags);
+        return NULL;
+    }
+    spin_unlock_irqrestore(&g_ob_process_lock, rflags);
+
+    /* Fallback if initial ob_process_create hit transient OOM: allocate one
+     * wrapper and install it canonically under g_ob_process_lock so subsequent
+     * opens always resolve to the exact same PROCESS_OBJECT. */
+    po = (PROCESS_OBJECT *)ob_alloc_object(ObpProcessType);
+    if (!po)
+        return NULL;
+    po->task = t;
+    po->pid  = t->pid;
+
+    spin_lock_irqsave(&g_ob_process_lock, &rflags);
+    if (t->ob_process_obj && ObReferenceObjectSafe(t->ob_process_obj) == 0) {
+        existing = (PROCESS_OBJECT *)t->ob_process_obj;
+        spin_unlock_irqrestore(&g_ob_process_lock, rflags);
+        ObDereferenceObject(po);
+        return existing;
+    }
+    if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == TASK_DEAD) {
+        spin_unlock_irqrestore(&g_ob_process_lock, rflags);
+        ObDereferenceObject(po);
+        return NULL;
+    }
+    ObReferenceObject(po); /* canonical task-owned reference */
+    t->ob_process_obj = po;
+    spin_unlock_irqrestore(&g_ob_process_lock, rflags);
+    return po;
 }
 
 void ob_process_mark_dead(uint32_t pid)
 {
     void *body = NULL;
     void *ko_dir = NULL;
+    void *canon = NULL;
     char path[64];
     struct task *t = task_get_by_pid(pid);
+    uint64_t rflags;
 
     snprintf(path, sizeof(path), "\\KernelObjects\\Process%u", pid);
 
@@ -138,9 +198,12 @@ void ob_process_mark_dead(uint32_t pid)
         ObDereferenceObject(body);  /* release lookup ref on body */
     }
 
-    if (t && t->ob_process_obj) {
-        void *canon = t->ob_process_obj;
+    if (t) {
+        spin_lock_irqsave(&g_ob_process_lock, &rflags);
+        canon = t->ob_process_obj;
         t->ob_process_obj = NULL;
-        ObDereferenceObject(canon);
+        spin_unlock_irqrestore(&g_ob_process_lock, rflags);
+        if (canon)
+            ObDereferenceObject(canon);
     }
 }

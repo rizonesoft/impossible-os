@@ -121,17 +121,29 @@ HANDLE NtCreateMutex(HANDLE_TABLE *ht, const char *name, int initial_owner)
     if (initial_owner)
         mutex_lock(&mo->mutex);
 
+    /* Reserve caller handle BEFORE inserting into \BaseNamedObjects so handle-
+     * table exhaustion never leaves an orphaned named mutant in the namespace
+     * and a retry with initial_owner=1 creates fresh ownership cleanly. */
+    h = ObpAllocateHandle(ht, mo, 0, 0);
+    if (h == INVALID_HANDLE_VALUE) {
+        if (initial_owner)
+            mutex_unlock(&mo->mutex);
+        ObDereferenceObject(mo);
+        return INVALID_HANDLE_VALUE;
+    }
+
     /* Insert into \BaseNamedObjects if named */
     if (name) {
         void *bno_dir = NULL;
         if (ObLookupObjectByName("\\BaseNamedObjects", ObpDirectoryType, 0,
                                  &bno_dir) == 0 && bno_dir) {
             if (ObInsertObject(mo, name, bno_dir) < 0) {
-                /* Name-collision race: redirect to the winner, free our loser
-                 * so one name == one mutex (mirrors ObCreateTimerEx). */
+                /* Name-collision race: drop our pre-allocated handle, unlock
+                 * our loser, and redirect to the winner so one name == one mutex. */
                 void *winner = NULL;
                 char wpath[128];
                 ObDereferenceObject(bno_dir);
+                ObpFreeHandle(ht, h);
                 if (initial_owner)
                     mutex_unlock(&mo->mutex);
                 snprintf(wpath, sizeof(wpath), "\\BaseNamedObjects\\%s", name);
@@ -149,9 +161,6 @@ HANDLE NtCreateMutex(HANDLE_TABLE *ht, const char *name, int initial_owner)
         }
     }
 
-    h = ObpAllocateHandle(ht, mo, 0, 0);
-    if (h == INVALID_HANDLE_VALUE && initial_owner)
-        mutex_unlock(&mo->mutex);
     ObDereferenceObject(mo);
     return h;
 }

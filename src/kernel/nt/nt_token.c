@@ -41,19 +41,12 @@ extern int32_t NtOpenThreadToken(ACCESS_TOKEN *impersonation_token,
 /* OB type for tokens (registered during ob_init) */
 extern const OBJECT_TYPE *ObpTokenType;
 
-/* task_from_handle is file-static in nt_process.c; duplicate the simple
- * PID-based resolver here.  Canonical process handle encoding matches
- * nt_process.c: CURRENT_PROCESS (-2) or the PID cast from int32_t. */
+#include "kernel/nt/nt_process.h"   /* nt_resolve_process_handle */
+
+/* Shared type-checked process-handle resolver (ObpProcessType). */
 static struct task *resolve_process_handle(HANDLE h)
 {
-    uint32_t pid;
-
-    if (h == CURRENT_PROCESS || h == 0)
-        return task_current();
-    pid = (uint32_t)(uint64_t)(int32_t)h;
-    if (pid >= task_count())
-        return (struct task *)0;
-    return task_get_by_pid(pid);
+    return nt_resolve_process_handle(h);
 }
 
 /* Resolve a thread handle.  CURRENT_THREAD returns the current thread;

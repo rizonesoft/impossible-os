@@ -34,6 +34,18 @@ void ob_process_type_init(void);
 void ob_process_create(struct task *t);
 
 /*
+ * ob_process_attach -- bind a pre-allocated PROCESS_OBJECT as the canonical
+ * object for t and insert it into \KernelObjects\Process<PID>.
+ */
+void ob_process_attach(struct task *t, PROCESS_OBJECT *po);
+
+/*
+ * ob_process_get_or_create -- return a referenced canonical PROCESS_OBJECT for
+ * live task t, installing one atomically if initial allocation failed.
+ */
+PROCESS_OBJECT *ob_process_get_or_create(struct task *t);
+
+/*
  * ob_process_mark_dead -- clear OB_FLAG_PERMANENT so the object can be
  * freed when all references are released.  Called from task_exit().
  */

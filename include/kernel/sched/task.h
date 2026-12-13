@@ -24,6 +24,7 @@
 #include "kernel/sched/spinlock.h"
 #include "kernel/sched/sched.h"   /* 40-level O(1) priority run queues */
 #include "kernel/sched/event.h"   /* event_t exit_event on struct task */
+#include "kernel/sched/workqueue.h" /* work_item_t reap_work on struct task */
 #include "kernel/sched/mutex.h"   /* mutex_t environ_lock (env is thread-context only) */
 #include "kernel/ipc/signal.h"
 #include "kernel/ob/handle_table.h"
@@ -360,6 +361,7 @@ struct thread {
     uint64_t    wait_deadline_ns;   /* monotonic deadline in ns (0 = infinite) */
     struct sched_wait_sub *wait_subs; /* active multi-wait subscription array */
     uint32_t    wait_sub_count;     /* number of active subscriptions in wait_subs */
+    spinlock_t  wait_subs_lock;     /* guards wait_subs/wait_sub_count for cross-thread PI */
     void       *wait_pinned_objs[64]; /* pinned Ob bodies held across an NT wait */
     uint32_t    wait_pinned_count;  /* count of pinned Ob bodies (released on retire) */
     uint8_t     pledge_pending; /* a fine handler-side pledge check on THIS thread
@@ -375,7 +377,7 @@ struct thread {
     uint32_t    base_priority;  /* NT compatibility base priority (0..31) */
     uint8_t     sched_prio;     /* scheduler effective priority (0 = highest, 39 = idle) */
     uint8_t     sched_base_prio;/* scheduler base priority before any PI boost */
-    uint8_t     sched_pi_counts[SCHED_PRIO_LEVELS]; /* active PI donation counts per level */
+    uint32_t    sched_pi_counts[SCHED_PRIO_LEVELS]; /* active PI donation counts per level */
     uint8_t     rq_queued;      /* 1 if currently linked in a run_queue_t */
     uint8_t     rq_prio;        /* priority level currently linked in (when rq_queued) */
     uint32_t    rq_cpu;         /* CPU run queue index (when rq_queued) */
@@ -761,6 +763,9 @@ struct task {
     int32_t  job_self_exit_code;    /* exit status for deferred job_on_close self-exit */
     event_t  exit_event;            /* manual-reset event signalled at TASK_DEAD transition */
     void    *ob_process_obj;        /* canonical PROCESS_OBJECT* for this task (ob_process.c) */
+    uint8_t  nt_auto_reap;          /* 1 for NtCreateProcess children: defer off-CPU reap to sys_wq */
+    uint8_t  cleaned_up;            /* atomic exactly-once guard for task_cleanup() */
+    work_item_t reap_work;          /* caller-owned work item for off-CPU NT process reaping */
     /* What joining `job` folded from this task's usage into the job's quota
      * block (kernel/quota/quota.h). Published with the membership and consumed
      * by the detach, both under job_lock, so exactly one detacher withdraws it.
@@ -2089,6 +2094,12 @@ void task_cleanup(uint32_t pid);
 
 /* Reclaim an unpublished tail task slot after a failed construction (e.g.
  * NtCreateProcess failing unveil inheritance before exposing the PID). */
+/* Create an NT process privately: pre-allocated canonical PROCESS_OBJECT,
+ * unveil inheritance, optional handle-table inheritance, and syscall-filter
+ * attachment all complete BEFORE num_tasks++ publishes the PID. */
+int task_create_nt_process(const char *name, uint32_t inherit_handles,
+                           void *prealloc_po,
+                           struct syscall_filter *inherited_filter);
 void task_reclaim_unpublished_slot(uint32_t pid);
 
 /* --- Thread API --- */

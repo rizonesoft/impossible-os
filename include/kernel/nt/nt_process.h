@@ -9,11 +9,19 @@
 #pragma once
 
 #include "kernel/types.h"
+#include "kernel/nt/nt_types.h"            /* HANDLE */
 #include "kernel/nt/quota_syscall_info.h"  /* ProcessQuotaLimits + QUOTA_LIMITS ABI */
+
+struct task;
 
 /* Register all process/thread SSDT handlers.
  * Call once during Phase 3, after ssdt_init(). */
 void nt_process_register_ssdt(void);
+
+/* Shared type-checked process-handle resolver (CURRENT_PROCESS, ObpProcessType
+ * handles, and unaligned legacy PIDs only; never aliases valid non-process or
+ * closed OB handles to live PIDs). */
+struct task *nt_resolve_process_handle(HANDLE h);
 
 /* ---- Thread information classes ----------------------------------------- */
 #define ThreadBasicInformation      0

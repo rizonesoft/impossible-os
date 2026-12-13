@@ -57,16 +57,12 @@ static JOB_OBJECT *job_lookup(HANDLE handle)
     return (JOB_OBJECT *)entry->object;
 }
 
-/* Resolve a process HANDLE to its task (PID-as-handle model; see file header). */
+#include "kernel/nt/nt_process.h"   /* nt_resolve_process_handle */
+
+/* Resolve a process HANDLE via the shared type-checked ObpProcessType resolver. */
 static struct task *proc_from_handle(HANDLE h)
 {
-    uint32_t pid;
-    if (h == CURRENT_PROCESS || h == 0)
-        return task_current();
-    pid = (uint32_t)(uint64_t)(int32_t)h;
-    if (pid >= task_count())
-        return (struct task *)0;
-    return task_get_by_pid(pid);
+    return nt_resolve_process_handle(h);
 }
 
 static void job_memcpy(void *dst, const void *src, uint32_t n)

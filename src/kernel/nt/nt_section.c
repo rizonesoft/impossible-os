@@ -24,16 +24,11 @@
 /* Windows STATUS_NOT_MAPPED_VIEW (local name avoids ntstatus.h churn) */
 #define NTSTA_NOT_MAPPED_VIEW ((NTSTATUS)0xC0000019)
 
+#include "kernel/nt/nt_process.h"   /* nt_resolve_process_handle */
+
 static struct task *task_from_process_handle(HANDLE h)
 {
-    uint32_t pid;
-
-    if (h == CURRENT_PROCESS || h == 0)
-        return task_current();
-    pid = (uint32_t)(uint64_t)(int32_t)h;
-    if (pid >= task_count())
-        return (struct task *)0;
-    return task_get_by_pid(pid);
+    return nt_resolve_process_handle(h);
 }
 
 /* Probe OBJECT_ATTRIBUTES + UNICODE_STRING for user callers; kernel tests

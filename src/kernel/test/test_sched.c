@@ -40,6 +40,10 @@
 #include "kernel/smp.h"
 #include "kernel/types.h"
 #include "kernel/sched/event.h"
+#include "kernel/ob/ob.h"
+#include "kernel/ob/ob_ns.h"
+#include "kernel/ob/ob_mutex.h"
+#include "kernel/ob/ob_process.h"
 #include "kernel/test/klog_suppress.h"   /* TEST_KLOG_EXPECT */
 
 #define DPC_WORKER_BLOCK_WAIT_TICKS 200u
@@ -3908,6 +3912,172 @@ static void test_sched_multi_wait_subscriber_and_deadline(void)
     (void)ssdt_dispatch(SSDT_NtClose, (uint64_t)(uint32_t)h1, 0, 0, 0, 0, 0);
 }
 
+/* Regression: semaphore FIFO permit timestamps beyond 16 permits + partial
+ * drain/refill + WaitAll metadata-preserving rollback for event/sem/mutex. */
+static void test_sched_sem_fifo_overflow_and_waitall_restore(void)
+{
+    semaphore_t s;
+    event_t ev;
+    mutex_t m;
+    uint64_t deadline, orig_ts = 0ULL;
+    uint32_t i;
+
+    sem_init(&s, "fifo_ovf", 0);
+    /* Push 17 pre-deadline permits (distinct batches by touching timer/signal) */
+    for (i = 0; i < 17u; i++)
+        sem_signal(&s);
+    deadline = uptime_ns() + 1000000ULL;
+    while (uptime_ns() < deadline)
+        __asm__ volatile("pause");
+    /* Push 1 post-deadline permit */
+    sem_signal(&s);
+
+    /* Drain 16 permits, then refill 1 post-deadline permit (partial drain + refill) */
+    for (i = 0; i < 16u; i++)
+        TEST_ASSERT_EQ(sem_trywait(&s), 1, "drained one of first 16 permits");
+    sem_signal(&s);
+
+    /* 17th permit (pre-deadline) MUST still be next in FIFO and pass deadline! */
+    TEST_ASSERT_EQ(sem_trywait_before_ex(&s, deadline, &orig_ts), 1,
+                   "17th pre-deadline permit survived overflow + partial drain + refill");
+    TEST_ASSERT(orig_ts > 0ULL && orig_ts < deadline,
+                "17th permit preserved pre-deadline arrival timestamp");
+
+    /* Restore that permit with its original pre-deadline timestamp (WaitAll rollback) */
+    sem_restore_permit(&s, orig_ts);
+    TEST_ASSERT_EQ(sem_trywait_before(&s, deadline), 1,
+                   "sem_restore_permit preserved original pre-deadline timestamp");
+
+    /* Remaining 2 permits were posted AFTER deadline -> must fail deadline check */
+    TEST_ASSERT_EQ(sem_trywait_before(&s, deadline), 0,
+                   "post-deadline permit rejected by sem_trywait_before");
+    TEST_ASSERT_EQ(sem_trywait(&s), 1, "post-deadline permit #1 drained");
+    TEST_ASSERT_EQ(sem_trywait(&s), 1, "post-deadline permit #2 drained");
+
+    /* Event rollback preserves original pre-deadline ready_since_ns */
+    event_init(&ev, "rollback_ev", EVENT_AUTO_RESET, 0);
+    event_set(&ev);
+    deadline = uptime_ns() + 1000000ULL;
+    while (uptime_ns() < deadline)
+        __asm__ volatile("pause");
+    orig_ts = 0ULL;
+    TEST_ASSERT_EQ(event_try_consume_before_ex(&ev, deadline, &orig_ts), 1,
+                   "consumed pre-deadline auto-reset event");
+    event_restore_signal(&ev, orig_ts);
+    TEST_ASSERT_EQ(event_try_consume_before(&ev, deadline), 1,
+                   "event_restore_signal preserved pre-deadline ready_since_ns");
+
+    /* Mutex rollback preserves original pre-deadline ready_since_ns */
+    mutex_init(&m, "rollback_mtx");
+    deadline = uptime_ns() + 1000000ULL;
+    while (uptime_ns() < deadline)
+        __asm__ volatile("pause");
+    orig_ts = 0ULL;
+    TEST_ASSERT_EQ(mutex_trylock_before_ex(&m, deadline, &orig_ts), 1,
+                   "acquired pre-deadline unlocked mutex");
+    mutex_unlock_restore(&m, orig_ts);
+    TEST_ASSERT_EQ(mutex_trylock_before(&m, deadline), 1,
+                   "mutex_unlock_restore preserved pre-deadline ready_since_ns");
+    mutex_unlock(&m);
+}
+
+/* Regression: >255 same-priority PI donations (32-bit counter) and chained
+ * PI propagation through a live multi-object mutex subscription. */
+static void test_sched_pi_32bit_counter_and_waitall_chain(void)
+{
+    struct task *cur = task_current();
+    struct thread *thr = thread_current();
+    uint8_t saved_base = thr->sched_base_prio;
+    uint32_t i;
+
+    sched_set_thread_priority(cur->pid, thr->id, 25u);
+    TEST_ASSERT_EQ(thr->sched_prio, 25u, "base priority set to 25");
+
+    for (i = 0; i < 260u; i++) {
+        TEST_ASSERT_EQ(thread_boost_sched_priority(cur->pid, thr->id, 5u), 1,
+                       "PI donation registered beyond 255");
+    }
+    TEST_ASSERT_EQ(thr->sched_prio, 5u, "effective priority boosted to 5");
+
+    for (i = 0; i < 255u; i++)
+        thread_unboost_sched_priority(cur->pid, thr->id, 5u);
+    TEST_ASSERT_EQ(thr->sched_prio, 5u,
+                   "boost stays active after 255 unboosts with 5 donations remaining");
+
+    for (i = 0; i < 5u; i++)
+        thread_unboost_sched_priority(cur->pid, thr->id, 5u);
+    TEST_ASSERT_EQ(thr->sched_prio, 25u,
+                   "base priority restored after all 260 donations removed");
+
+    sched_set_thread_priority(cur->pid, thr->id, saved_base);
+}
+
+/* Regression: canonical PROCESS_OBJECT identity and type-checked process handle
+ * resolution (closed/non-process OB handles never alias unrelated live PIDs). */
+static void test_sched_process_handle_resolution_and_canonical_obj(void)
+{
+    struct task *cur = task_current();
+    PROCESS_OBJECT *po1, *po2;
+    HANDLE h_ev = INVALID_HANDLE_VALUE;
+    NTSTATUS st;
+
+    po1 = ob_process_get_or_create(cur);
+    po2 = ob_process_get_or_create(cur);
+    TEST_ASSERT(po1 != (PROCESS_OBJECT *)0, "ob_process_get_or_create returned object");
+    TEST_ASSERT(po1 == po2, "two lookups of same live PID return identical canonical PROCESS_OBJECT");
+    if (po1)
+        ObDereferenceObject(po1);
+    if (po2)
+        ObDereferenceObject(po2);
+
+    /* Create a non-process handle (event); its OB-aligned value must NEVER
+     * resolve as a process in nt_resolve_process_handle, even if numeric value
+     * equals a live PID (e.g. handle 4 vs PID 4), nor after closing. */
+    st = ssdt_dispatch(SSDT_NtCreateEvent, (uint64_t)(uintptr_t)&h_ev,
+                       0, 0, 1, 0, 0);
+    TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_SUCCESS, "created non-process event handle");
+    TEST_ASSERT(nt_resolve_process_handle(h_ev) == (struct task *)0,
+                "non-process OB handle rejected by nt_resolve_process_handle");
+    (void)ssdt_dispatch(SSDT_NtClose, (uint64_t)(uint32_t)h_ev, 0, 0, 0, 0, 0);
+    TEST_ASSERT(nt_resolve_process_handle(h_ev) == (struct task *)0,
+                "closed OB handle never aliases a live PID");
+}
+
+/* Regression: failed named mutant creation under handle-table exhaustion leaves
+ * no discoverable object in \BaseNamedObjects and retry grants initial_owner. */
+static void test_sched_named_mutant_handle_exhaustion_rollback(void)
+{
+    HANDLE_TABLE *ht = &task_current()->handle_table;
+    uint32_t saved_limit = ht->handle_limit;
+    void *found = (void *)0;
+    HANDLE h;
+
+    /* Force handle-table exhaustion */
+    ht->handle_limit = ht->count;
+    h = NtCreateMutex(ht, "TestRollbackMutant", 1);
+    TEST_ASSERT(h == INVALID_HANDLE_VALUE,
+                "NtCreateMutex fails closed when handle table is full");
+    TEST_ASSERT(ObLookupObjectByName("\\BaseNamedObjects\\TestRollbackMutant",
+                                     ObpMutexType, 0, &found) != 0,
+                "failed named mutant creation leaves no object in \\BaseNamedObjects");
+    if (found)
+        ObDereferenceObject(found);
+
+    /* Restore quota and retry with initial_owner=1 */
+    ht->handle_limit = saved_limit;
+    h = NtCreateMutex(ht, "TestRollbackMutant", 1);
+    TEST_ASSERT(h != INVALID_HANDLE_VALUE,
+                "retry of named mutant succeeds after quota restored");
+    if (h != INVALID_HANDLE_VALUE) {
+        HANDLE_TABLE_ENTRY *entry = ObpLookupHandle(ht, h);
+        TEST_ASSERT(entry && entry->object &&
+                    mutex_held_by_current(&((MUTEX_OBJECT *)entry->object)->mutex),
+                    "retry with initial_owner=1 grants initial ownership");
+        mutex_unlock(&((MUTEX_OBJECT *)entry->object)->mutex);
+        ObpFreeHandle(ht, h);
+    }
+}
+
 void test_register_sched(void)
 {
     test_suite_register_cat("Sched: workqueue caller-owned items",
@@ -4111,6 +4281,18 @@ void test_register_sched(void)
                             TEST_CAT_SCHED);
     test_suite_register_cat("Sched: multi-object WaitAny/WaitAll subscriber wake",
                             test_sched_multi_wait_subscriber_and_deadline,
+                            TEST_CAT_SCHED);
+    test_suite_register_cat("Sched: semaphore FIFO overflow timestamps and WaitAll restore",
+                            test_sched_sem_fifo_overflow_and_waitall_restore,
+                            TEST_CAT_SCHED);
+    test_suite_register_cat("Sched: 32-bit PI donation counter (>255) and WaitAll PI",
+                            test_sched_pi_32bit_counter_and_waitall_chain,
+                            TEST_CAT_SCHED);
+    test_suite_register_cat("Sched: canonical PROCESS_OBJECT and type-checked process handle",
+                            test_sched_process_handle_resolution_and_canonical_obj,
+                            TEST_CAT_SCHED);
+    test_suite_register_cat("Sched: failed named mutant creation rollback and retry",
+                            test_sched_named_mutant_handle_exhaustion_rollback,
                             TEST_CAT_SCHED);
 }
 

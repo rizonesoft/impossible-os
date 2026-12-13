@@ -99,6 +99,10 @@ void mutex_sub_detach(mutex_t *m, struct sched_wait_sub *sub);
 
 /* Atomic deadline-checked trylock under m->guard for NtWaitForMultipleObjects. */
 int mutex_trylock_before(mutex_t *m, uint64_t deadline_ns);
+int mutex_trylock_before_ex(mutex_t *m, uint64_t deadline_ns,
+                            uint64_t *out_ready_since);
+int mutex_is_ready_before(mutex_t *m, uint64_t deadline_ns);
+void mutex_unlock_restore(mutex_t *m, uint64_t orig_ready_since_ns);
 
 /* Release a mutex owned by (or handed off to) a retiring thread, sharing the
  * full FIFO/deadline/PI unlock path so waiters are never stranded. */
@@ -118,3 +122,4 @@ void mutex_detach_thread(mutex_t *m, struct thread *thr);
  * up to a bounded depth. */
 void mutex_recompute_pi(mutex_t *m);
 void mutex_recompute_pi_depth(mutex_t *m, uint32_t depth);
+void mutex_propagate_thread_pi(struct thread *thr, uint32_t max_depth);

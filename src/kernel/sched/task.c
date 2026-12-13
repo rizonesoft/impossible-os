@@ -38,6 +38,7 @@
 #include "kernel/ipc/pgroup.h"       /* pgroup_note_exec, pgroup_jobctl_lock/unlock */
 #include "kernel/ob/handle_table.h"
 #include "kernel/ob/ob_process.h"
+#include "kernel/sched/workqueue.h"
 #include "kernel/ob/ob_thread.h"
 #include "kernel/ob/ob.h"
 #include "kernel/ob/ob_ns.h"
@@ -843,10 +844,17 @@ static void task_free_kernel_stack(uint8_t *stack_base);
 /* test_path / expect_digest are the KERNEL_TESTS loader inputs armed into
  * the new slot before publication; both are NULL for every non-launcher
  * caller and ignored entirely in the release flavor. */
+struct task_nt_create_opts {
+    uint32_t               inherit_handles;
+    PROCESS_OBJECT        *prealloc_po;
+    struct syscall_filter *inherited_filter;
+};
+
 static int task_create_internal(task_entry_t entry, const char *name,
                                 int arm_capture,
                                 const char *test_path,
-                                const uint8_t *expect_digest)
+                                const uint8_t *expect_digest,
+                                const struct task_nt_create_opts *nt_opts)
 {
     uint32_t pid;
     uint8_t *stack;
@@ -887,6 +895,8 @@ static int task_create_internal(task_entry_t entry, const char *name,
     tasks[pid].job_lock.flag = 0;    /* unlocked; guards t->job for assign/detach */
     event_init(&tasks[pid].exit_event, "task_exit", EVENT_MANUAL_RESET, 0);
     tasks[pid].ob_process_obj = NULL;
+    tasks[pid].nt_auto_reap   = 0;
+    tasks[pid].cleaned_up     = 0;
     /* Stale-slot reset of the quota fields MUST precede ob_job_fork_inherit:
      * joining a job now reads task->quota under task->quota_lock (the job
      * absorbs the joiner's usage), so a reused slot would hand that read a
@@ -1057,6 +1067,7 @@ static int task_create_internal(task_entry_t entry, const char *name,
     tasks[pid].threads[0].rq_owner  = (run_queue_t *)0;
     tasks[pid].threads[0].rq_next   = (struct thread *)0;
     tasks[pid].threads[0].rq_prev   = (struct thread *)0;
+    tasks[pid].threads[0].wait_subs_lock.flag = 0;
     tasks[pid].threads[0].previous_mode = 0;  /* KernelMode on slot reuse */
     fault_site_reset_thread(&tasks[pid].threads[0]);  /* no stale site marker */
     tasks[pid].threads[0].in_system_service = 0;  /* no syscall in flight on a reused slot */
@@ -1142,6 +1153,29 @@ static int task_create_internal(task_entry_t entry, const char *name,
     (void)test_path;
     (void)expect_digest;
 #endif
+    /* For NtCreateProcess, perform all fallible child setup privately BEFORE
+     * num_tasks++ publishes the PID, so a failure never exposes or leaks a
+     * task slot and never redirects an interleaved open to a replacement task. */
+    if (nt_opts) {
+        if (pledge_unveil_inherit(&tasks[pid], &tasks[current_task]) != 0) {
+            ob_handle_table_destroy(&tasks[pid].handle_table);
+            task_free_kernel_stack(stack);
+            quota_task_teardown(&tasks[pid]);
+            ob_job_detach_task(&tasks[pid]);
+            if (inherited_token)
+                PsDereferencePrimaryToken(inherited_token);
+            return -1;
+        }
+        if (nt_opts->inherit_handles)
+            ob_handle_table_inherit(&tasks[current_task].handle_table,
+                                    &tasks[pid].handle_table);
+        if (nt_opts->inherited_filter)
+            syscall_filter_attach(&tasks[pid], nt_opts->inherited_filter);
+        tasks[pid].nt_auto_reap = 1;
+        if (nt_opts->prealloc_po)
+            ob_process_attach(&tasks[pid], nt_opts->prealloc_po);
+    }
+
     /* Inherit the creator's process group + session AND publish the child in one
      * job-control critical section: a concurrent setsid group-reuse scan then
      * either sees this child (and rejects) or does not (child not yet a member) --
@@ -1156,7 +1190,8 @@ static int task_create_internal(task_entry_t entry, const char *name,
     }
 
     /* Register process and main thread with Object Manager */
-    ob_process_create(&tasks[pid]);
+    if (!nt_opts || !nt_opts->prealloc_po)
+        ob_process_create(&tasks[pid]);
     ob_thread_create(&tasks[pid].threads[0], pid);
 
     /* Enqueue main thread on the O(1) priority run queue now that the slot is
@@ -1173,7 +1208,21 @@ static int task_create_internal(task_entry_t entry, const char *name,
 int task_create(task_entry_t entry, const char *name)
 {
     return task_create_internal(entry, name, 0,
-                                (const char *)0, (const uint8_t *)0);
+                                (const char *)0, (const uint8_t *)0,
+                                (const struct task_nt_create_opts *)0);
+}
+
+int task_create_nt_process(const char *name, uint32_t inherit_handles,
+                           void *prealloc_po,
+                           struct syscall_filter *inherited_filter)
+{
+    struct task_nt_create_opts opts;
+    opts.inherit_handles  = inherit_handles;
+    opts.prealloc_po      = (PROCESS_OBJECT *)prealloc_po;
+    opts.inherited_filter = inherited_filter;
+    return task_create_internal((task_entry_t)0, name, 0,
+                                (const char *)0, (const uint8_t *)0,
+                                &opts);
 }
 
 int task_create_suspended(task_entry_t entry, const char *name)
@@ -1188,7 +1237,8 @@ int task_create_suspended(task_entry_t entry, const char *name)
      * before any tick can dispatch it. */
     flags = local_irq_save();
     pid = task_create_internal(entry, name, 0,
-                               (const char *)0, (const uint8_t *)0);
+                               (const char *)0, (const uint8_t *)0,
+                               (const struct task_nt_create_opts *)0);
     if (pid >= 0) {
         struct thread *thr = &tasks[pid].threads[0];
         thr->suspend_count = 1;
@@ -1229,7 +1279,8 @@ int task_create_captured(task_entry_t entry, const char *name,
                          const char *test_path,
                          const uint8_t *expect_digest)
 {
-    return task_create_internal(entry, name, 1, test_path, expect_digest);
+    return task_create_internal(entry, name, 1, test_path, expect_digest,
+                                (const struct task_nt_create_opts *)0);
 }
 #endif
 
@@ -2599,6 +2650,8 @@ static int task_fork_held(struct interrupt_frame *frame, const struct vm_space *
     tasks[child_pid].job_lock.flag = 0;   /* unlocked; guards t->job for assign/detach */
     event_init(&tasks[child_pid].exit_event, "task_exit", EVENT_MANUAL_RESET, 0);
     tasks[child_pid].ob_process_obj = NULL;
+    tasks[child_pid].nt_auto_reap   = 0;
+    tasks[child_pid].cleaned_up     = 0;
     /* Quota stale-slot reset BEFORE the job inherit: joining a job reads
      * task->quota under task->quota_lock, so a reused slot must not present a
      * prior tenant's freed block or a stale lock word (see task_create). */
@@ -4271,8 +4324,6 @@ void task_death_teardown(struct task *t)
     /* Drop the syscall-filter count so a dead-but-unreaped filtered task stops
      * taxing the global dispatch fast path (snapshot memory frees at reap). */
     syscall_filter_task_dead(t);
-    /* Mark the OB process object dead so it becomes reclaimable. */
-    ob_process_mark_dead(t->pid);
     /* SEAL the charge gate first: from here no new charge can be admitted
      * against this task, so the detach and the block release below cannot race a
      * charger that would bill blocks being torn down. Sealing does NOT wait for
@@ -4299,6 +4350,10 @@ void task_death_teardown(struct task *t)
      * NtWaitForSingleObject / NtWaitForMultipleObjects waiters wake
      * immediately without polling. Safe at elevated IRQL (irqsave lock). */
     event_set(&t->exit_event);
+    /* Mark the OB process object dead last, after all death notifications and
+     * teardown hooks have completed. process_on_delete never runs task_cleanup
+     * synchronously, so dropping the canonical reference cannot interrupt death. */
+    ob_process_mark_dead(t->pid);
 }
 
 #ifdef KERNEL_TESTS
@@ -4390,6 +4445,29 @@ void task_wake_waiting_parent(uint32_t pid)
     }
 }
 
+static void task_reap_work_fn(void *arg)
+{
+    struct task *t = (struct task *)arg;
+    if (!t || t->pid == 0 ||
+        __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != TASK_DEAD)
+        return;
+    if (t == task_current()) {
+        if (sys_wq)
+            workqueue_enqueue_item(sys_wq, &t->reap_work, task_reap_work_fn, t);
+        return;
+    }
+    task_cleanup(t->pid);
+}
+
+static void task_schedule_auto_reap(struct task *t)
+{
+    if (!t || !t->nt_auto_reap || t->pid == 0 || !sys_wq)
+        return;
+    if (__atomic_load_n(&t->cleaned_up, __ATOMIC_ACQUIRE) != 0u)
+        return;
+    workqueue_enqueue_item(sys_wq, &t->reap_work, task_reap_work_fn, t);
+}
+
 void task_terminate_remote(struct task *t, int32_t exit_code)
 {
     uint64_t irq_flags;
@@ -4410,6 +4488,12 @@ void task_terminate_remote(struct task *t, int32_t exit_code)
     task_death_teardown(t);
     task_wake_waiting_parent(t->pid);
     local_irq_restore(irq_flags);
+
+    /* Schedule off-CPU resource reaping for NT processes (nt_auto_reap == 1)
+     * AFTER death publication and parent wakeup have completed. Runs in
+     * sys_wq worker context so KILL_ON_JOB_CLOSE handles in the victim's table
+     * cannot kill the caller and self-handles break their own ref cycle. */
+    task_schedule_auto_reap(t);
 }
 
 static void task_exit_impl(int32_t status, int log_exit)
@@ -4467,6 +4551,11 @@ static void task_exit_impl(int32_t status, int log_exit)
 
     /* Wake parent if it's waiting on us */
     task_wake_waiting_parent(pid);
+
+    /* Schedule off-CPU resource reaping for NT-only children before yielding
+     * away forever (IRQ-safe caller-owned work item; runs on sys_wq after this
+     * task leaves the CPU). */
+    task_schedule_auto_reap(&tasks[pid]);
 
     /* Force IRQL back to PASSIVE_LEVEL before abandoning context.
      *
@@ -4576,6 +4665,11 @@ void task_cleanup(uint32_t pid)
         return;
 
     if (tasks[pid].state != TASK_DEAD)
+        return;
+
+    /* Exactly-once guard: concurrent or repeated callers (waitpid + kworker
+     * reaper) never double-free stacks, handle tables, or address spaces. */
+    if (__atomic_exchange_n(&tasks[pid].cleaned_up, 1u, __ATOMIC_ACQ_REL) != 0u)
         return;
 
     /* Free the syscall filter + its whole retire chain. Safe here: the task is
