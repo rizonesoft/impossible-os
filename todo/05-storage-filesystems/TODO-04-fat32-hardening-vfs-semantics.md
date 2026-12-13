@@ -504,6 +504,8 @@ Windows file system drivers support opportunistic locks that allow clients to ca
   - `fat32_dir_listing_at` and `fat32_dir_listing_find` move the window on from where it stopped (`dir_base`, `dir_more`, `dir_cont_*`), so each part of a directory is read once.
   - `read_run[FAT32_READ_RUNS]` holds contiguous runs of the chain, as Linux's per-inode FAT cache does; a contiguous file is one run, and a read inside a run walks no link.
   - The NVMe tick-rounding overrun it raised again stays with 04-drivers-hardware/TODO-08 section 5 (item "NVMe timeouts on a wall clock").
+- [x] Performance pass 4: a read takes at most one run slot and moves it along a fragmented chain, and a lookup that misses goes back to the first entry before the rest
+  - Two readers in a fragmented file keep their places; lookups back and forth read one part of the directory per turn, not the rest of it first.
 
 **Test checkpoint:** Delete a large directory on a FAT32 volume: every device read and write of the operation runs with interrupts on and the volume lock held (fixture callbacks record both), timer ticks keep counting, and a reentrant caller, or a caller with interrupts off while another thread holds the lock, gets an error with no device I/O (one with interrupts off and the lock free tries once and proceeds). Test on: QEMU TCG (device emulation), bare metal.
 

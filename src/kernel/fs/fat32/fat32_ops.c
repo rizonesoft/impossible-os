@@ -317,10 +317,13 @@ static uint32_t fat32_read_run_start(struct fat32_file *f, uint32_t keep, uint32
 
 /* The cluster after `cluster`, the k-th of f's chain, into *next: from the
  * run in *slot when it holds both, else from the FAT, and then the run grows
- * when next follows on or a new run starts when it does not (an end of chain
- * starts none). 0, or -1 when the FAT could not be read. */
+ * when next follows on, or the read's own run restarts at next when it does
+ * not (an end of chain starts none). A read takes at most one slot, *fresh,
+ * which it moves along a fragmented chain, so it evicts no other reader's
+ * place, whatever the chain looks like. 0, or -1 when the FAT could not be
+ * read. */
 static int fat32_read_run_next(struct fat32_volume *vol, struct fat32_file *f, uint32_t *slot,
-                               uint32_t k, uint32_t cluster, uint32_t *next)
+                               uint32_t *fresh, uint32_t k, uint32_t cluster, uint32_t *next)
 {
     uint32_t last = 0;
 
@@ -335,10 +338,17 @@ static int fat32_read_run_next(struct fat32_volume *vol, struct fat32_file *f, u
         return -1;
     if (*slot >= FAT32_READ_RUNS || *next < 2u || *next >= FAT32_EOC)
         return 0;
-    if (last == k && *next == cluster + 1u)
+    if (last == k && *next == cluster + 1u) {
         f->read_run[*slot].len++;
-    else
-        *slot = fat32_read_run_start(f, *slot, k + 1u, *next);
+    } else if (*fresh < FAT32_READ_RUNS) {
+        f->read_run[*fresh].index = k + 1u;
+        f->read_run[*fresh].cluster = *next;
+        f->read_run[*fresh].len = 1;
+        f->read_run[*fresh].used = ++f->read_tick;
+        *slot = *fresh;
+    } else {
+        *slot = *fresh = fat32_read_run_start(f, *slot, k + 1u, *next);
+    }
     return 0;
 }
 
@@ -349,6 +359,7 @@ static int fat32_file_read_held(struct vfs_node *node, uint32_t offset, uint32_t
     struct fat32_volume *vol;
     uint32_t cluster;
     uint32_t index, slot;        /* cluster's place in the chain; the read run it is in */
+    uint32_t fresh = FAT32_READ_RUNS;   /* the one run slot this read took */
     uint32_t bytes_per_cluster;
     uint32_t bytes_read = 0;
     uint32_t cluster_offset;
@@ -401,7 +412,7 @@ static int fat32_file_read_held(struct vfs_node *node, uint32_t offset, uint32_t
             cluster = f->read_run[slot].cluster + (s - f->read_run[slot].index);
             f->read_run[slot].used = ++f->read_tick;
         } else if (cluster >= 2u && cluster < FAT32_EOC) {
-            slot = fat32_read_run_start(f, FAT32_READ_RUNS, 0, cluster);
+            slot = fresh = fat32_read_run_start(f, FAT32_READ_RUNS, 0, cluster);
         } else {
             slot = FAT32_READ_RUNS;     /* no chain to learn runs of */
         }
@@ -410,7 +421,7 @@ static int fat32_file_read_held(struct vfs_node *node, uint32_t offset, uint32_t
         for (; s < skip && cluster < FAT32_EOC; s++) {
             uint32_t next;
 
-            if (fat32_read_run_next(vol, f, &slot, s, cluster, &next) != 0) {
+            if (fat32_read_run_next(vol, f, &slot, &fresh, s, cluster, &next) != 0) {
                 kfree(cluster_buf);
                 return -1;
             }
@@ -451,7 +462,7 @@ static int fat32_file_read_held(struct vfs_node *node, uint32_t offset, uint32_t
         if (bytes_read < size) {
             uint32_t next;
 
-            if (fat32_read_run_next(vol, f, &slot, index, cluster, &next) != 0)
+            if (fat32_read_run_next(vol, f, &slot, &fresh, index, cluster, &next) != 0)
                 break;
             cluster = next;
             index++;

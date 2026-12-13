@@ -1060,35 +1060,40 @@ int fat32_dir_listing_at(struct fat32_volume *vol, uint32_t dir_cluster, uint32_
     return 0;
 }
 
-/* The listing slot of `name` in `dir_cluster`, read on from the cached
- * entries and then from the directory's first if they do not hold it: NULL
- * when the directory has no such name or could not be read. */
+/* The listing slot of `name` in `dir_cluster`: the cached entries first,
+ * then the directory from its first entry on, the window already searched
+ * passed over. A lookup reads each part of the directory at most once more,
+ * and one near the start never reads the rest first. NULL when the directory
+ * has no such name or could not be read. */
 struct fat32_file *fat32_dir_listing_find(struct fat32_volume *vol, uint32_t dir_cluster,
                                           const char *name)
 {
-    int from_first;
-    uint32_t i;
+    uint32_t i, searched;
 
     if (!vol->dir_cache_valid || vol->dir_cached_cluster != dir_cluster) {
         if (fat32_read_dir(vol, dir_cluster) != 0)
             return (struct fat32_file *)0;
     }
-    from_first = (vol->dir_base == 0);
-    for (;;) {
-        for (i = 0; i < vol->dir_file_count; i++) {
-            if (fat32_strcasecmp(vol->dir_files[i].node.name, name))
-                return &vol->dir_files[i];
-        }
-        if (vol->dir_more) {
-            if (dir_slide(vol) != 0)
-                return (struct fat32_file *)0;
-        } else if (!from_first) {
-            from_first = 1;
-            if (fat32_read_dir(vol, dir_cluster) != 0)
-                return (struct fat32_file *)0;
-        } else {
+    for (i = 0; i < vol->dir_file_count; i++) {
+        if (fat32_strcasecmp(vol->dir_files[i].node.name, name))
+            return &vol->dir_files[i];
+    }
+    searched = vol->dir_base;
+    if (searched != 0) {
+        if (fat32_read_dir(vol, dir_cluster) != 0)
             return (struct fat32_file *)0;
+    } else if (!vol->dir_more || dir_slide(vol) != 0) {
+        return (struct fat32_file *)0;
+    }
+    for (;;) {
+        if (vol->dir_base != searched) {
+            for (i = 0; i < vol->dir_file_count; i++) {
+                if (fat32_strcasecmp(vol->dir_files[i].node.name, name))
+                    return &vol->dir_files[i];
+            }
         }
+        if (!vol->dir_more || dir_slide(vol) != 0)
+            return (struct fat32_file *)0;
     }
 }
 
