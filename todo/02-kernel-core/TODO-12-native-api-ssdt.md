@@ -2441,7 +2441,7 @@ The performance half of section 44: each item names the redundant FAT lookup or 
 - [ ] Writes beyond EOF zero and rewrite newly allocated destination clusters
   - Close with: same finding as "Writes beyond EOF zero and rewrite the newly allocated destination cluster" in this section.
 - [ ] A file's chain proof survives frees of other chains: invalidate per chain (chain epochs or a cluster-owner map), not by the volume-wide `fat_gen`, so an appender beside deletes walks no chain
-  - Moved from 05-storage-filesystems/TODO-04 section 17 (Q147); test: an append after an unrelated delete does no FAT lookup before the tail.
+  - Moved from 05-storage-filesystems/TODO-04 section 17 (Q150); test: an append after an unrelated delete does no FAT lookup before the tail.
 - [ ] Writes beyond EOF zero and rewrite fresh destination clusters
   - Close with: same finding as "Writes beyond EOF zero and rewrite the newly allocated destination cluster" in this section.
 - [ ] Small gapped writes perform two read-modify-write cycles per sector

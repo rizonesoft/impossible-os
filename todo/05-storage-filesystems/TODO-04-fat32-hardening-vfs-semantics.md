@@ -451,7 +451,7 @@ Windows file system drivers support opportunistic locks that allow clients to ca
 
 **Files:** [`src/kernel/fs/fat32/fat32_ops.c`](../../src/kernel/fs/fat32/fat32_ops.c), [`src/kernel/fs/fat32/fat32_write.c`](../../src/kernel/fs/fat32/fat32_write.c), [`src/kernel/fs/fat32/fat32_internal.h`](../../src/kernel/fs/fat32/fat32_internal.h) (lock type), [`src/kernel/klog_disk.c`](../../src/kernel/klog_disk.c) (the disk sink's context rule), [`src/kernel/test/test_fat32.c`](../../src/kernel/test/test_fat32.c), [`src/kernel/test/test_klog.c`](../../src/kernel/test/test_klog.c).
 
-- [x] The volume lock is a sleepable `mutex_t` held across each whole FAT32 operation, device I/O included, with interrupts on (Q147)
+- [x] The volume lock is a sleepable `mutex_t` held across each whole FAT32 operation, device I/O included, with interrupts on (Q150)
   - Same primitive as the VFS node lock and `sync_mutex`; Linux vfat and FastFAT hold one volume lock the same way. Priority inheritance answers the plan pass's starvation finding.
 - [x] `fat32_lock()` refuses with no I/O when it cannot wait: panic, a caller off CPU 0, IRQL above APC, or the caller already holding it (counted in `lock_reentries`); a caller that cannot sleep tries once
 - [x] Every volume entry point takes it: the `fat32_vfs_*` ops, open, close, read, write, `fat32_finddir`, `fat32_readdir_into`, `fat32_stat`, free-space counts, `fat32_mark_dirty`, `fat32_mark_clean`, `fat32_run_fsck`
@@ -459,7 +459,7 @@ Windows file system drivers support opportunistic locks that allow clients to ca
 - [x] `fat32_file_read` takes the lock, so a reader no longer races writers on sector-cache slot bookkeeping (valid, sector, last_access)
   - Done in 02-kernel-core/TODO-12 section 44: FAT walks read into a private buffer and a read never writes a dirty sector back; only the slot bookkeeping race remains.
 - [x] The directory listing is built and read under the volume lock: `fat32_read_dir`, `fat32_finddir` (through `fat32_open_node_locked`) and `fat32_readdir_into` never publish or read `dir_files` unlocked
-  - A rebuild paused across a replace, delete or rename must not republish the old entry (02-kernel-core/TODO-12 section 44, round 5; Q147).
+  - A rebuild paused across a replace, delete or rename must not republish the old entry (02-kernel-core/TODO-12 section 44, round 5; Q150).
 - [x] The klog disk sink drains only on CPU 0 with interrupts on, IRQL at most APC and no panic; otherwise the records stay in the ring, so an AP DPC or ISR never takes the VFS node lock or the volume lock
 - [x] Commit: `"fs/fat32: drop blocking disk I/O out of the cli vol->lock window"`
 - [x] The per-chain proof item moved to the FAT32 write-path performance work, where the chain cursor lives (XREF: 02-kernel-core/TODO-12 section 46)
