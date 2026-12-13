@@ -44,25 +44,25 @@ title: "TODO-06 -- Scheduler Enhancement"
 
 ## Implementation Order
 
-| ⭐  | Order | Section | Deliverable                                                                                                                                                           | Depends On                                                                  | Status |
-| --- | :---: | :-----: | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- | :----: |
-| 💎  |   1   |   §1    | 40-level priority queues + O(1) bitmap dequeue                                                                                                                        | --                                                                          |  [ ]   |
-| 💎  |   2   |   §2    | Dynamic priority aging (starvation prevention)                                                                                                                        | §1                                                                          |  [ ]   |
-| 💎  |   3   |   §8    | Scheduler tick calibration (RDTSC+HPET)                                                                                                                               | D02 T08 §23, D01 T11 §3, 01-boot-platform/TODO-09-cpu-boot-sequencing.md §4 |  [ ]   |
-| 💎  |   4   |   §3    | CFS vruntime + `prio_to_weight` table                                                                                                                                 | §1, §8 (tick calibration)                                                   |  [ ]   |
-| 💎  |   5   |   §4    | `SCHED_FIFO` / `SCHED_RR` real-time classes                                                                                                                           | §1, §3 (CFS baseline)                                                       |  [ ]   |
-| ⭐  |   6   |   §5    | `SCHED_DEADLINE` EDF scheduling                                                                                                                                       | §4 (RT infra), §3 (CFS)                                                     |  [ ]   |
-| 💎  |   7   |   §6    | CPU affinity (`ThreadAffinityMask`)                                                                                                                                   | §1 (per-CPU run queues)                                                     |  [ ]   |
-| ⭐  |   8   |   §7    | Scheduler stats + `/sys/sched` VFS file                                                                                                                               | §1–§5 (meaningful data)                                                     |  [ ]   |
-| 💎  |   9   |   §9    | CPU frequency scaling hook + P-state governors                                                                                                                        | §7 (load measurement), ACPI                                                 |  [ ]   |
-| 💎  |  10   |   §10   | Worker Factory syscalls wired to SSDT                                                                                                                                 | §1, D02 T12 §4                                                              |  [ ]   |
-| 💎  |  11   |   §11   | Per-thread kernel stack + TSS.rsp0 switching                                                                                                                          | --                                                                          |  [x]   |
-| 💎  |  12   |   §12   | Dynamic thread table + resource-driven thread limits                                                                                                                  | §11, D02 T11 §15, D02 T21 §9                                                |  [ ]   |
-| 💎  |  13   |   §13   | Dynamic task table + reusable PID slot allocation                                                                                                                     | §12                                                                         |  [ ]   |
-| ⭐  |  14   |   §14   | Process/job CPU bandwidth control (cap/reserve)                                                                                                                       | §8 (tick calibration), D02 T25 §7 (rate record)                             |  [ ]   |
-| 💎  |  15   |   §15   | Wait/wake transaction locking (lost-wakeup fix)                                                                                                                       | §1 (run-queue lock granularity)                                             |  [ ]   |
-| 💎  |  16   |   §16   | Move XSAVE/FPU ownership to `struct thread`                                                                                                                           | (none)                                                                      |  [ ]   |
-| 💎  |  17   |   §17   | Review follow-up: 40-Level Priority Queues + O(1) Bitmap Dequeue -- 9 implemented in §1 awaiting runtime verification (stdin/compositor full blocking wait follow-up) | §1                                                                          |  [/]   |
+| ⭐  | Order | Section | Deliverable                                                                                                                                                                     | Depends On                                                                  | Status |
+| --- | :---: | :-----: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- | :----: |
+| 💎  |   1   |   §1    | 40-level priority queues + O(1) bitmap dequeue                                                                                                                                  | --                                                                          |  [ ]   |
+| 💎  |   2   |   §2    | Dynamic priority aging (starvation prevention)                                                                                                                                  | §1                                                                          |  [ ]   |
+| 💎  |   3   |   §8    | Scheduler tick calibration (RDTSC+HPET)                                                                                                                                         | D02 T08 §23, D01 T11 §3, 01-boot-platform/TODO-09-cpu-boot-sequencing.md §4 |  [ ]   |
+| 💎  |   4   |   §3    | CFS vruntime + `prio_to_weight` table                                                                                                                                           | §1, §8 (tick calibration)                                                   |  [ ]   |
+| 💎  |   5   |   §4    | `SCHED_FIFO` / `SCHED_RR` real-time classes                                                                                                                                     | §1, §3 (CFS baseline)                                                       |  [ ]   |
+| ⭐  |   6   |   §5    | `SCHED_DEADLINE` EDF scheduling                                                                                                                                                 | §4 (RT infra), §3 (CFS)                                                     |  [ ]   |
+| 💎  |   7   |   §6    | CPU affinity (`ThreadAffinityMask`)                                                                                                                                             | §1 (per-CPU run queues)                                                     |  [ ]   |
+| ⭐  |   8   |   §7    | Scheduler stats + `/sys/sched` VFS file                                                                                                                                         | §1–§5 (meaningful data)                                                     |  [ ]   |
+| 💎  |   9   |   §9    | CPU frequency scaling hook + P-state governors                                                                                                                                  | §7 (load measurement), ACPI                                                 |  [ ]   |
+| 💎  |  10   |   §10   | Worker Factory syscalls wired to SSDT                                                                                                                                           | §1, D02 T12 §4                                                              |  [ ]   |
+| 💎  |  11   |   §11   | Per-thread kernel stack + TSS.rsp0 switching                                                                                                                                    | --                                                                          |  [x]   |
+| 💎  |  12   |   §12   | Dynamic thread table + resource-driven thread limits                                                                                                                            | §11, D02 T11 §15, D02 T21 §9                                                |  [ ]   |
+| 💎  |  13   |   §13   | Dynamic task table + reusable PID slot allocation                                                                                                                               | §12                                                                         |  [ ]   |
+| ⭐  |  14   |   §14   | Process/job CPU bandwidth control (cap/reserve)                                                                                                                                 | §8 (tick calibration), D02 T25 §7 (rate record)                             |  [ ]   |
+| 💎  |  15   |   §15   | Wait/wake transaction locking (lost-wakeup fix)                                                                                                                                 | §1 (run-queue lock granularity)                                             |  [ ]   |
+| 💎  |  16   |   §16   | Move XSAVE/FPU ownership to `struct thread`                                                                                                                                     | (none)                                                                      |  [ ]   |
+| 💎  |  17   |   §17   | Review follow-up: 40-Level Priority Queues + O(1) Bitmap Dequeue -- 9 implemented in §1 awaiting runtime verification (remaining follow-up: `nt_syscall.c` stdin blocking wait) | §1                                                                          |  [/]   |
 
 > 💎 = parity -- Windows and Linux both implement priority queues, aging, CFS-equivalent, RT classes, affinity, tick calibration, and cpufreq; Impossible OS must match.
 > ⭐ = exclusive -- `SCHED_DEADLINE` with GRUB bandwidth reclaim and the unified `/sys/sched` all-threads snapshot are differentiators over the base Windows NT scheduler.
@@ -326,6 +326,46 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
 - [/] Reconciliation record still claims superseded implementation and lacks repair tests
   - P3, reconciliation pass at `28a0f7888`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:65`
   - Reconciled: updated IO table row §17, §1 findings, and §17 construction-order status against HEAD, and added four deterministic regression tests in `src/kernel/test/test_sched.c` (awaiting Orchestrator full runtime verification).
+
+- [/] WaitAll donation stops after eight sibling mutexes
+  - P1, reconciliation pass at `a570a3262`, `src/kernel/sched/mutex.c:965-1008`
+  - Reconciled: replaced the 16-entry worklist with per-path depth-tracked DFS (`mutex_propagate_pi_dfs` / `mutex_propagate_thread_dfs`, max depth 8, 8-pointer ancestor cycle check) traversing all 64 `wait_subs[]` siblings with per-sibling `ObReferenceObjectSafe` pins; covered by live 9-mutex sibling test in `test_sched_pi_32bit_counter_and_waitall_chain`.
+- [/] Private process construction still shares an unreserved task slot
+  - P1, reconciliation pass at `a570a3262`, `src/kernel/sched/task.c:1156-1189`
+  - Reconciled: added exclusive `task_reserve_slot()` / `task_publish_slot()` / `task_release_reserved_slot()` guarded by `g_task_slot_lock` + `tasks[pid].published` across BOTH `task_create_internal` and `task_fork`, and gated `task_get_by_pid()` on `tasks[pid].published`.
+- [/] Terminating a partially completed WaitAll permanently consumes resources
+  - P1, reconciliation pass at `a570a3262`, `src/kernel/nt/nt_sync.c:1188-1218`
+  - Reconciled: replaced one-by-one acquire+rollback with indivisible lock-ordered `wait_all_try_commit_atomic()` acquiring all distinct object leaf spinlocks in ascending pointer order with IRQs masked, committing all objects atomically or consuming zero.
+- [/] Raw thread handles still resolve as unrelated processes
+  - P1, reconciliation pass at `a570a3262`, `src/kernel/nt/nt_process.c:56-65`
+  - Reconciled: removed raw-PID fallback from `nt_resolve_process_handle()` (accepts only `CURRENT_PROCESS`, `0`, and genuine `ObpProcessType` handles) and migrated `test_security.c:1430` to open a genuine process handle via `SSDT_NtOpenProcess`; covered by `test_sched_process_handle_resolution_and_canonical_obj`.
+- [/] Failed WaitAll can exceed the semaphore maximum
+  - P2, reconciliation pass at `a570a3262`, `src/kernel/sched/semaphore.c:649-660`
+  - Reconciled: `wait_all_try_commit_atomic()` holds all object locks simultaneously and never provisionally consumes or calls `sem_restore_permit` / `event_restore_signal` (removed); covered by real `SSDT_NtWaitForMultipleObjects(WaitAll)` test in `test_sched_sem_fifo_overflow_and_waitall_restore`.
+- [/] Timestamp pool exhaustion backdates late semaphore permits
+  - P2, reconciliation pass at `a570a3262`, `src/kernel/sched/semaphore.c:101-145`
+  - Reconciled: replaced the global timestamp pool with exact per-subscriber `sub->sem_eligible` accounting (`sem_subs_on_signal_locked` / `sem_subs_on_consume_locked` / `sem_trywait_before_sub`); zero pool, zero allocation, exact FIFO across arbitrary permit counts and mixed deadlines; covered by 40-permit mixed-deadline test in `test_sched_sem_fifo_overflow_and_waitall_restore`.
+- [/] Semaphore destruction leaks shared timestamp nodes
+  - P2, reconciliation pass at `a570a3262`, `src/kernel/ob/ob_semaphore.c:17-24`
+  - Reconciled: eliminated the shared timestamp node pool entirely via per-subscriber `sub->sem_eligible`, so semaphore destruction and `sem_init` reuse leak nothing.
+- [/] Canonical fallback can be overwritten by normal object registration
+  - P2, reconciliation pass at `a570a3262`, `src/kernel/ob/ob_process.c:73-82`
+  - Reconciled: `ob_process_attach()` now uses synchronized install-or-reuse under `g_ob_process_lock`, and both `task_create_internal` and `task_fork` register `ob_process_create()` BEFORE `task_publish_slot()`.
+- [/] NT construction ignores child handle-table allocation failure
+  - P2, reconciliation pass at `a570a3262`, `src/kernel/sched/task.c:1159-1176`
+  - Reconciled: `task_create_internal` checks `ob_handle_table_init()` and `ob_handle_table_inherit()` return values and unwinds all private resources + reserved slot on failure before publication.
+- [/] Degraded boot silently disables NT reclamation
+  - P2, reconciliation pass at `a570a3262`, `src/kernel/sched/task.c:4462-4469`
+  - Reconciled: `NtCreateProcess_handler` fails closed (`STATUS_INSUFFICIENT_RESOURCES`) when `sys_wq` is absent, guaranteeing every created NT process has an active off-CPU reaper.
+- [/] Tagged NtOpenThread handles fail token operations
+  - P2, reconciliation pass at `a570a3262`, `src/kernel/nt/nt_token.c:54-67`
+  - Reconciled: exported shared `nt_resolve_thread_handle()` (`include/kernel/nt/nt_process.h`) and wired `nt_token.c` to it; covered in `test_sched_process_handle_resolution_and_canonical_obj`.
+- [/] New regressions do not exercise their advertised failure paths
+  - P3, reconciliation pass at `a570a3262`, `src/kernel/test/test_sched.c:3915-4067`
+  - Reconciled: upgraded all four tests in `src/kernel/test/test_sched.c` to exercise 40-permit mixed-deadline per-sub accounting, real `SSDT_NtWaitForMultipleObjects(WaitAll)` non-consumption, live 9-mutex sibling PI propagation, canonical recovery from NULL `ob_process_obj` + raw thread handle rejection + tagged thread-0 decode, and non-empty handle-table exhaustion rollback.
+- [/] Section 17 still contradicts the reconciliation record
+  - P3, reconciliation pass at `a570a3262`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:643-649`
+  - Reconciled: updated §17 introduction, compositor entry (reflecting `compositor.c:551-556` `KeSetTimerNs` + `event_wait` and noting only `nt_syscall.c` stdin polling remains), IO table row, and §1 coverage claims against HEAD.
 
 ## 2. Dynamic Priority Aging
 
@@ -640,13 +680,13 @@ A third need comes from programs, not from a section: Impossible SDK programs th
 
 > **Spawned-by:** section 1 (review)
 
-> **User impact:** Remaining unresolved follow-up work (full stdin/compositor blocking waits, registered multi-object waits, unpublished `NtCreateProcess` construction, and full runtime verification) stays tracked here until this section lands.
+> **User impact:** All nine spawned findings have code fixes landed in section 1 and await Orchestrator runtime/boot verification on `main`; only `src/kernel/nt/nt_syscall.c` stdin blocking wait (leased by `main` under `TODO-12 §44`) remains as a follow-up.
 
-Section 1 (40-Level Priority Queues + O(1) Bitmap Dequeue) stopped its review chain (the spiral detector) at `95682c8a2` with these nine findings filed by `scripts/review_spawn.py`. Reconciled against `HEAD` (historical review refs preserved; items marked `[/]` have code fixes landed in section 1 and await full runtime verification or remaining deeper redesign):
+Section 1 (40-Level Priority Queues + O(1) Bitmap Dequeue) stopped its review chain (the spiral detector) at `95682c8a2` with these nine findings filed by `scripts/review_spawn.py`. Reconciled against `HEAD` (historical review refs preserved; all nine items marked `[/]` have code fixes landed in section 1 and await Orchestrator full runtime verification on `main`):
 
 - [/] Compositor demotion can permanently freeze the desktop
   - P1, round pass at `95682c8a2`, `src/kernel/main/compositor.c:527-537`
-  - Status at HEAD: IRQ-safe `KeSetTimer` + DPC priority backstop implemented in `src/kernel/main/compositor.c` (`4384aa7b0`, `a027c7de5`); remaining follow-up: replace shell stdin polling with input-ready blocking wait and deadline-driven compositor wait.
+  - Status at HEAD: `compositor.c:551-556` now uses `KeSetTimerNs` + blocking `event_wait` (no longer demoting or spin-polling); remaining out-of-lease follow-up: replace `src/kernel/nt/nt_syscall.c:811-819` stdin `yield()` loop with a blocking wait once `TODO-12 §44` releases its lease.
 - [/] Terminating tagged thread zero returns into the terminated process
   - P1, round pass at `95682c8a2`, `src/kernel/nt/nt_process.c:434-440`
   - Status at HEAD: Implemented in `src/kernel/nt/nt_process.c:450-455` (`4384aa7b0`, routes same-process thread-zero termination through nonreturning `task_exit`); awaits Orchestrator full test/stamp verification.
