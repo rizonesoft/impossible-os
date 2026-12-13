@@ -6551,6 +6551,48 @@ static void test_fat32_shutdown_flush_marks_in_use_first(void)
     fx_close(&fx);
 }
 
+/* An orderly shutdown seals every mounted FAT32 volume, not only X:, and
+ * passes over a root another filesystem mounted. */
+static struct vfs_node *s_seal_fat_root;
+static struct vfs_node *s_seal_other_root;
+
+static struct vfs_node *fx_seal_root_of(char letter)
+{
+    if (letter == 'D')
+        return s_seal_fat_root;
+    if (letter == 'E')
+        return s_seal_other_root;
+    return (struct vfs_node *)0;
+}
+
+static void test_fat32_shutdown_seals_every_mounted_volume(void)
+{
+    static struct vfs_ops other_ops;
+    struct vfs_node other;
+    struct fx_volume fx;
+    struct fat32_file root, lookalike;
+    const uint32_t *disk_fat;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    disk_fat = (const uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    fx_root_dir(&fx, &root);
+    memset(&other, 0, sizeof(other));
+    other.type = VFS_DIRECTORY;
+    other.ops = &other_ops;
+    lookalike = root;                     /* its private data reads like a FAT32 root */
+    other.fs_data = &lookalike;
+    TEST_ASSERT(fat32_volume_from_root(&other) == (struct fat32_volume *)0,
+                "another filesystem's root is not FAT32 whatever its data");
+    TEST_ASSERT_EQ(disk_fat[1] & 0x08000000u, 0u, "the written volume is marked in use");
+    s_seal_fat_root = &root.node;
+    s_seal_other_root = &other;
+    TEST_ASSERT_EQ(fat32_seal_mounted(fx_seal_root_of), 0, "every flush succeeds");
+    s_seal_fat_root = s_seal_other_root = (struct vfs_node *)0;
+    TEST_ASSERT((disk_fat[1] & 0x08000000u) != 0u, "a volume mounted as D: is marked clean on the device");
+    fx_close(&fx);
+}
+
 /* A shutdown whose flush failed is sealed with no clean marker staged: a
  * retry still puts the in-use marker on the device before the metadata. */
 static void test_fat32_shutdown_retry_marks_in_use_first(void)
@@ -7795,6 +7837,8 @@ void test_register_fat32(void)
                             test_fat32_unreadable_marker_still_marked, TEST_CAT_FS);
     test_suite_register_cat("fat32_shutdown_flush_marks_in_use_first",
                             test_fat32_shutdown_flush_marks_in_use_first, TEST_CAT_FS);
+    test_suite_register_cat("fat32_shutdown_seals_every_mounted_volume",
+                            test_fat32_shutdown_seals_every_mounted_volume, TEST_CAT_FS);
     test_suite_register_cat("fat32_shutdown_retry_marks_in_use_first",
                             test_fat32_shutdown_retry_marks_in_use_first, TEST_CAT_FS);
     test_suite_register_cat("fat32_stale_marker_sector_keeps_in_use",

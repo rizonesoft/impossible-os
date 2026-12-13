@@ -554,12 +554,15 @@ Windows file system drivers support opportunistic locks that allow clients to ca
   - Test: `fat32_mirror_repair_keeps_marker`; covered since by the rule below.
 - [x] Two rename-recovery findings of the reconciliation pass are filed in section 24, and section 22's remount tests are reopened there (reconciliation pass, P2 and P3)
 
-- [x] Until the volume is sealed, every write of a FAT copy's first sector goes out with the in-use bit, so no copy read before the marker puts the clean bit back (reconciliation pass, P1)
+- [x] Until the clean marker is staged, every write of a FAT copy's first sector goes out with the in-use bit, so no copy read before the marker puts the clean bit back (reconciliation pass, P1)
   - One rule in `fat32_dev_write` replaces the mirror-repair special case. Test: `fat32_stale_marker_sector_keeps_in_use`.
 - [x] A clean shutdown flushes the pending metadata before it seals the volume, so a session whose changes were all cached marks the volume in use first (reconciliation pass, lead)
   - Test: `fat32_shutdown_flush_marks_in_use_first`.
 - [x] Buffers go out as given only once the clean marker is staged, not once the volume is sealed, so a shutdown retried after a failed flush still marks the volume in use first (reconciliation pass, lead)
   - Test: `fat32_shutdown_retry_marks_in_use_first`.
+- [x] An orderly shutdown seals every mounted FAT32 volume (`fat32_seal_mounted`), so a written D: is not repaired in full at its next mount (performance pass, P2)
+  - `fat32_volume_from_root` refuses another filesystem's root. Test: `fat32_shutdown_seals_every_mounted_volume`.
+
 ---
 
 ## 18. Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)

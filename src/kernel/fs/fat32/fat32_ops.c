@@ -2021,7 +2021,9 @@ uint64_t fat32_get_total_bytes(struct fat32_volume *vol)
 
 struct fat32_volume *fat32_volume_from_root(struct vfs_node *root)
 {
-    if (!root || !root->fs_data)
+    /* Another filesystem's root carries its own fs_data: only a FAT32
+     * directory node holds a struct fat32_file. */
+    if (!root || root->ops != &fat32_dir_ops || !root->fs_data)
         return (struct fat32_volume *)0;
     struct fat32_file *ff = (struct fat32_file *)root->fs_data;
     return ff->volume;
@@ -2078,6 +2080,31 @@ void fat32_mark_clean(struct fat32_volume *vol)
     else
         fat32_set_clean_marker(vol);
     fat32_unlock(vol);
+}
+
+int fat32_seal_mounted(struct vfs_node *(*root_of)(char letter))
+{
+    int failed = 0;
+    char letter;
+
+    if (!root_of)
+        return 0;
+    /* Every written volume is marked in use, so a volume left out here is
+     * repaired in full at its next mount. A volume mounted under two letters
+     * is sealed twice, which writes the same marker again. */
+    for (letter = 'A'; letter <= 'Z'; letter++) {
+        struct vfs_node *root = root_of(letter);
+        struct fat32_volume *vol = fat32_volume_from_root(root);
+
+        if (!vol)
+            continue;
+        fat32_mark_clean(vol);
+        if (vfs_flush(root) != 0) {
+            klog(LOG_WARN, "fat32", "%c: cache flush failed: the clean marker may not be durable", (uint64_t)letter);
+            failed++;
+        }
+    }
+    return failed;
 }
 
 int fat32_run_fsck(struct fat32_volume *vol, int fix)

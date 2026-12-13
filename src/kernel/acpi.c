@@ -2448,29 +2448,19 @@ int acpi_enter_sleep_state(uint8_t state)
     return 0;
 }
 
-/* Pre-storage-quiesce shared by poweroff + reboot: flush the X: filesystem
- * sector cache to the block device (so the clean bit + pending writes reach the
- * controller cache), then flush + cleanly shut down every storage controller
- * (NVMe CC.SHN). MUST run with interrupts enabled (driver shutdown paths poll
- * via hlt). Multi-volume FS flush/unmount is the clean-shutdown orchestrator's
- * job; this covers the BlackBox X: volume that ACPI itself marks clean. */
+/* Pre-storage-quiesce shared by poweroff + reboot: mark every mounted FAT32
+ * volume clean and flush it to its block device (so the clean bit + pending
+ * writes reach the controller cache), then flush + cleanly shut down every
+ * storage controller (NVMe CC.SHN). MUST run with interrupts enabled (driver
+ * shutdown paths poll via hlt). Stopping writers and unmounting stay with the
+ * clean-shutdown orchestrator in the ACPI power management roadmap. */
 static void acpi_storage_quiesce(void)
 {
-    extern int vfs_is_mounted(char letter);
     extern struct vfs_node *vfs_get_drive_root(char letter);
-    extern int vfs_flush(struct vfs_node *node);
     extern int blkdev_shutdown_all(void);
 
-    if (vfs_is_mounted('X')) {
-        struct vfs_node *x_root = vfs_get_drive_root('X');
-        if (x_root) {
-            struct fat32_volume *vol = fat32_volume_from_root(x_root);
-            if (vol) fat32_mark_clean(vol);
-            if (vfs_flush(x_root) != 0)
-                printk("[ACPI] WARNING: X: cache flush failed -- "
-                       "clean bit may not be durable\n");
-        }
-    }
+    if (fat32_seal_mounted(vfs_get_drive_root) != 0)
+        printk("[ACPI] WARNING: a volume's cache flush failed -- its clean bit may not be durable\n");
     if (blkdev_shutdown_all() != 0)
         printk("[ACPI] WARNING: storage did not cleanly quiesce\n");
     /* That the steps ran, for the shutdown leg; what they report is in the warnings. */
