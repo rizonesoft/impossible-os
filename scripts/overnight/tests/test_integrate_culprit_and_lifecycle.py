@@ -589,6 +589,34 @@ def test_foreign_bus_finish_pending_clears_integrator_gen_without_re_stopping_ru
     assert called == [] and lanes._integrator_stop_pending() == 0
 
 
+def test_superseded_main_stop_does_not_kill_restarted_integrator(tmp_path, monkeypatch):
+    """Round-5 P2 regression: an older main stop whose integrator_gen was cleared by a newer main restart must NOT
+    kill the newly restarted integrator daemon."""
+    xdg = tmp_path / "xdg"
+    st = xdg / "impossible-os" / "lanes" / "bus" / "integrator"
+    st.mkdir(parents=True)
+    monkeypatch.setenv("XDG_STATE_HOME", str(xdg))
+    pid = os.getpid()
+    _, start = lanes.proc_identity(pid)
+    (st / "serve.json").write_text(json.dumps({"pid": pid, "start": start, "mode": "shadow"}))
+    gen = lanes._stop_request_update(add=("main",))
+    lanes._clear_integrator_stop_pending(upto=gen)
+    monkeypatch.setattr(lanes, "_runner_live", lambda: True)
+    # Must return True WITHOUT signalling our own PID!
+    assert lanes._stop_integrator(timeout=2.0, force=True, stop_gen=gen) is True
+
+
+def test_ensure_integrator_skips_on_foreign_bus(tmp_path, monkeypatch):
+    """Round-5 P2 regression: Claude main startup on a foreign bus must not touch the foreign clone's daemon."""
+    xdg = tmp_path / "xdg"
+    (xdg / "impossible-os" / "lanes" / "bus" / "integrator").mkdir(parents=True)
+    monkeypatch.setenv("XDG_STATE_HOME", str(xdg))
+    monkeypatch.setattr(lanes, "_runner_live", lambda: True)
+    monkeypatch.setattr(lanes, "_bus_owner", lambda bind=False: (_ for _ in ()).throw(lanes.ForeignBus("other-clone")))
+    assert lanes._ensure_integrator(lane="main", began=0) is False
+
+
+
 
 
 

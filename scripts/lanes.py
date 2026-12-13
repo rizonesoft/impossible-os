@@ -3059,6 +3059,10 @@ def _ensure_integrator(lane: str = "", began: int | None = None) -> bool:
     launching. Returns True if a new instance was started, False if already running, superseded, or no runner."""
     end = time.monotonic() + _left(5.0)
     with _integrator_ctrl_lock(end):
+        try:
+            _bus_owner(bind=False)
+        except ForeignBus:
+            return False
         if lane and began is not None and _stop_last(lane) > began:
             return False
         if lane and lane != MAIN:
@@ -3143,26 +3147,29 @@ def _any_other_lane_live(exclude: tuple[str, ...] = ()) -> bool:
     return False
 
 
-def _stop_integrator(timeout: float = 15.0, *, force: bool = True) -> bool:
+def _stop_integrator(timeout: float = 15.0, *, force: bool = True, stop_gen: int | None = None) -> bool:
     """Stop the integrator daemon cooperatively via SIGTERM under `_integrator_ctrl_lock`, sharing one absolute
-    deadline capped by `_left(timeout)`. When `force=False`, rechecks `_any_other_lane_live()` INSIDE the lock
-    so a concurrent worker start never loses its daemon to an older last-worker stop. Clears the durable
-    integrator-stop-pending record only once shutdown is confirmed (or superseded by a live worker)."""
+    deadline capped by `_left(timeout)`. When `force=False`, reads pending stop requests before liveness so a
+    concurrent worker stop can never erase a peer's shutdown intent. When `force=True` with `stop_gen`, checks
+    whether a newer main start has already superseded this stop (runner live and `integrator_gen` cleared)."""
     end = time.monotonic() + _left(timeout)
     try:
         with _integrator_ctrl_lock(end):
             ig = _integrator_stop_pending()
-            if not force and _any_other_lane_live():
-                # Preserve shutdown intent while another lane still has a pending stop request.
-                if not _stop_request_at():
-                    _clear_integrator_stop_pending(upto=ig)
+            pending_before = _stop_request_at()
+            if force and stop_gen is not None and ig < stop_gen and _runner_live():
                 return True
+            if not force:
+                if _any_other_lane_live():
+                    if not pending_before:
+                        _clear_integrator_stop_pending(upto=ig)
+                    return True
             st = _integrator_state_dir()
             signalled: set[tuple[int, str]] = set()
             while True:
                 alive, rec = _integrator_serve_alive(st)
                 if not alive:
-                    if not _stop_request_at():
+                    if not pending_before and not _stop_request_at():
                         _clear_integrator_stop_pending(upto=ig)
                     return True
                 pid = rec.get("pid") if isinstance(rec, dict) else None
@@ -3180,7 +3187,7 @@ def _stop_integrator(timeout: float = 15.0, *, force: bool = True) -> bool:
                 time.sleep(min(0.05, max(0.0, end - time.monotonic())))
             alive_after, _ = _integrator_serve_alive(st)
             if not alive_after:
-                if not _stop_request_at():
+                if not pending_before and not _stop_request_at():
                     _clear_integrator_stop_pending(upto=ig)
                 return True
             return False
@@ -4180,11 +4187,10 @@ def life_stop(lane: str) -> int:
             _ensure_finisher(MAIN)
         elif not main_failed:
             _stop_request_update(drop=MAIN, upto=main_gen)
-    if lane == "all" or MAIN in lanes_to or _integrator_stop_pending():
-        if not _stop_integrator(force=(lane == "all" or MAIN in lanes_to)):
-            failed.append(LifeError("integrator daemon did not stop within its grace window; retry stop", 2))
-            for one in lanes_to:
-                _ensure_finisher(one)
+    if not _stop_integrator(force=(lane == "all" or MAIN in lanes_to), stop_gen=main_gen if MAIN in lanes_to else gen):
+        failed.append(LifeError("integrator daemon did not stop within its grace window; retry stop", 2))
+        for one in lanes_to:
+            _ensure_finisher(one)
     if failed:
         # A timeout anywhere keeps the timeout status (2), whichever lock or call ran out of time.
         raise LifeError("; ".join(dict.fromkeys(str(e) for e in failed)), 2 if any(e.code == 2 for e in failed) else 1)
@@ -4369,7 +4375,7 @@ def _finish_pending(lane: str) -> None:
         if err is None:
             _stop_request_update(drop=MAIN, upto=gen)
     if lane == MAIN or _integrator_stop_pending():
-        if not _stop_integrator(force=(lane == MAIN)):
+        if not _stop_integrator(force=(lane == MAIN), stop_gen=gen or None):
             err = err or LifeError("integrator daemon did not stop within its grace window", 2)
     if err is not None:
         raise err
