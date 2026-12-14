@@ -446,20 +446,23 @@ void vmm_reclaim_empty_tables(uintptr_t virt)
     spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
 }
 
-/* Software-ignored PTE bits 52..55 used to stash prior permission bits across
- * an unlocked batched SMP TLB shootdown so vmm_protect_range() can roll back
- * every modified page atomically without allocating memory. */
+/* Software-ignored PTE bits 52..56 used to stash prior permission bits (52..55)
+ * plus a non-zero modified-leaf marker (bit 56, VMM_WAS_VALID) across an
+ * unlocked batched SMP TLB shootdown so vmm_protect_range() can roll back every
+ * modified page atomically without allocating memory, including backed
+ * PROT_NONE / PAGE_NOACCESS pages whose prior permission bits are all zero. */
 #define VMM_WAS_SHIFT   52u
 #define VMM_WAS_PRESENT (1ULL << (VMM_WAS_SHIFT + 0u))
 #define VMM_WAS_WRITE   (1ULL << (VMM_WAS_SHIFT + 1u))
 #define VMM_WAS_USER    (1ULL << (VMM_WAS_SHIFT + 2u))
 #define VMM_WAS_NX      (1ULL << (VMM_WAS_SHIFT + 3u))
-#define VMM_WAS_MASK    (0xFULL << VMM_WAS_SHIFT)
+#define VMM_WAS_VALID   (1ULL << (VMM_WAS_SHIFT + 4u))
+#define VMM_WAS_MASK    (0x1FULL << VMM_WAS_SHIFT)
 #define VMM_PROT_BITS   (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER | VMM_FLAG_NX)
 
 static inline uint64_t vmm_pack_was(uint64_t pte)
 {
-    uint64_t w = 0ULL;
+    uint64_t w = VMM_WAS_VALID;
     if (pte & VMM_FLAG_PRESENT)  w |= VMM_WAS_PRESENT;
     if (pte & VMM_FLAG_WRITABLE) w |= VMM_WAS_WRITE;
     if (pte & VMM_FLAG_USER)     w |= VMM_WAS_USER;
@@ -686,7 +689,7 @@ static int vmm_protect_range_internal(uintptr_t addr, uint64_t size,
             for (; va < stop; va += VMM_PAGE_SIZE) {
                 pte_t *leaf = &pt[pt_index(va)];
                 pte_t e = *leaf;
-                if (e != 0 && !SWAP_IS_SWAPPED(e) && (e & VMM_WAS_MASK) != 0) {
+                if (e != 0 && !SWAP_IS_SWAPPED(e) && (e & VMM_WAS_VALID) != 0) {
                     uint64_t old_prot = vmm_unpack_was(e);
                     *leaf = (e & ~(VMM_PROT_BITS | VMM_WAS_MASK)) | old_prot;
                 }
@@ -722,7 +725,7 @@ static int vmm_protect_range_internal(uintptr_t addr, uint64_t size,
             for (; va < stop; va += VMM_PAGE_SIZE) {
                 pte_t *leaf = &pt[pt_index(va)];
                 pte_t e = *leaf;
-                if (e != 0 && !SWAP_IS_SWAPPED(e) && (e & VMM_WAS_MASK) != 0)
+                if (e != 0 && !SWAP_IS_SWAPPED(e) && (e & VMM_WAS_VALID) != 0)
                     (void)__atomic_fetch_and(leaf, ~VMM_WAS_MASK, __ATOMIC_RELEASE);
             }
         }
