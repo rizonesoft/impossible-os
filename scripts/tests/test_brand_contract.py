@@ -2104,6 +2104,46 @@ class SubreaperShimReaper(unittest.TestCase):
         self.assertLess(cli_elapsed, 0.8)
         self.assertEqual(_host_pids_with_token(tok_cli), [])
 
+        # BaseException (KeyboardInterrupt) interrupting _spawn_supervised's done.wait()
+        # while Popen is delayed marks the job cancelled so the worker kills the late proc.
+        kb_reaped = threading.Event()
+        kb_kills = []
+
+        class KbLateProc:
+            pid = 999995
+            stdin = stdout = stderr = None
+            def kill(self):
+                kb_kills.append((self.pid, __import__("signal").SIGKILL))
+            def wait(self, timeout=None):
+                kb_reaped.set()
+                return 0
+
+        def kb_late_popen(*_a, **_kw):
+            time.sleep(0.08)
+            return KbLateProc()
+
+        real_ev = threading.Event
+
+        class InterruptingEvent:
+            def __init__(self):
+                self._ev = real_ev()
+            def set(self):
+                self._ev.set()
+            def is_set(self):
+                return self._ev.is_set()
+            def wait(self, timeout=None):
+                time.sleep(0.01)
+                raise KeyboardInterrupt("simulated ctrl-c during launch")
+
+        with mock.patch.object(bc.subprocess, "Popen", side_effect=kb_late_popen), \
+             mock.patch.object(bc.threading, "Event", InterruptingEvent):
+            try:
+                with self.assertRaises(KeyboardInterrupt):
+                    bc._spawn_supervised(["true"], deadline=time.monotonic() + 2.0)
+            finally:
+                self.assertTrue(kb_reaped.wait(timeout=2.0), "late proc was not killed after KeyboardInterrupt")
+        self.assertEqual(kb_kills, [(999995, __import__("signal").SIGKILL)])
+
     def test_mirror_tree_skips_concurrent_workspaces_worktrees_and_enforces_flat_dir_deadline(self):
         from unittest import mock
 
@@ -2114,18 +2154,60 @@ class SubreaperShimReaper(unittest.TestCase):
             (root / ".claude/agents/checks-runner.md").write_text("# ok\n")
             (root / ".claude/worktrees/w1/build").mkdir(parents=True)
             (root / ".claude/worktrees/w1/build/big.o").write_text("artifact")
-            # Simulated concurrent extraction workspaces under repo-local TMPDIR.
+            # Simulated concurrent extraction workspace (with .brand_contract_tmp marker) is skipped,
+            # while a tracked source directory named brand-contract-ext-* is preserved.
             (root / "tmp/brand-contract-ext-worker1/clean_snap").mkdir(parents=True)
+            (root / "tmp/brand-contract-ext-worker1/.brand_contract_tmp").write_text("")
             (root / "tmp/brand-contract-ext-worker1/clean_snap/marker").write_text("w1")
+            (root / "include/brand-contract-ext-common").mkdir(parents=True)
+            (root / "include/brand-contract-ext-common/options.h").write_text("#define OPT 1\n")
+            os.symlink("build_info.h", root / "include/alias.h")
             work2 = root / "tmp/brand-contract-ext-worker2"
             work2.mkdir(parents=True)
             dst = work2 / "clean_snap"
 
-            bc._mirror_tree(root, dst, set(), prune_dir=work2)
+            bc._mirror_tree(root, dst, {"include/build_info.h"}, prune_dir=work2)
             self.assertTrue((dst / ".claude/agents/checks-runner.md").is_symlink())
             self.assertFalse((dst / ".claude/worktrees").exists())
             self.assertFalse((dst / "tmp/brand-contract-ext-worker1").exists())
             self.assertFalse((dst / "tmp/brand-contract-ext-worker2").exists())
+            self.assertTrue((dst / "include/brand-contract-ext-common/options.h").is_symlink())
+            self.assertTrue((dst / "include/alias.h").is_symlink())
+            self.assertEqual(os.readlink(dst / "include/alias.h"), "build_info.h")
+
+            # Staged snapshot exports skip-worktree tracked entries (--ignore-skip-worktree-bits).
+            git_repo = root / "git_skip_wt"
+            git_repo.mkdir()
+            subprocess.run(["git", "-C", str(git_repo), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(git_repo), "config", "user.email", "t@t"], check=True)
+            subprocess.run(["git", "-C", str(git_repo), "config", "user.name", "t"], check=True)
+            (git_repo / "include").mkdir()
+            (git_repo / "include/kept.h").write_text("#define KEPT 1\n")
+            subprocess.run(["git", "-C", str(git_repo), "add", "include/kept.h"], check=True)
+            subprocess.run(["git", "-C", str(git_repo), "update-index", "--skip-worktree", "include/kept.h"], check=True)
+            snap_out = bc._snapshot_for_compile(bc.Tree(git_repo, staged=True), root / "snap_work")
+            self.assertTrue((snap_out / "include/kept.h").is_file())
+
+            # push_macro / pop_macro restoring a bounded __builtin_LINE() helper is refused by
+            # _check_macro_redefinitions (historical #define bodies are preserved across #undef).
+            pm_root = root / "pm_src"
+            pm_root.mkdir()
+            (pm_root / "helper.h").write_text(
+                "#define HELPER (__builtin_LINE() > 10 && __builtin_LINE() < 500 ? 32 : 24)\n"
+                "#pragma push_macro(\"HELPER\")\n"
+                "#undef HELPER\n"
+                "#define HELPER 24\n"
+                "#pragma pop_macro(\"HELPER\")\n"
+            )
+            (pm_root / "tu.c").write_text(
+                "#include \"helper.h\"\n"
+                "#define XCUR_TARGET_SIZE HELPER\n"
+                "int cursor_init(void) { return XCUR_TARGET_SIZE; }\n"
+            )
+            cc = bc._find_tool(("clang-19", "clang", "gcc"), "C compiler")
+            with self.assertRaises(bc.ContractError) as ctx_pm:
+                bc._check_macro_redefinitions([cc], [f"-I{pm_root}"], pm_root / "tu.c", "tu.c", pm_root, ("cursor_init",), set())
+            self.assertIn("__builtin_", str(ctx_pm.exception))
 
             # Extraction-level deadline check: charge simulated time for BOTH symlink creation
             # and TemporaryDirectory teardown (unlink) inside _compile_extractors, proving the

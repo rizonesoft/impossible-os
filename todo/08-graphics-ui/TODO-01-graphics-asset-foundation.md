@@ -639,6 +639,19 @@ The one check that needs the operator: the pinned CI image (`ghcr.io/rizonesoft/
   - P3, reconciliation pass at `b33de28e2`, `todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md:622-624`
   - Resolution: Corrected sections 17 and 21 to credit the transitive macro-closure refusal (`##`, `%:%:`, `??=??=`, non-ASCII/UCN/`$`, `__LINE__`/`__COUNTER__`, `__builtin_*`) as the primary guard and describe the two `#line` `_Static_assert` checks as supplementary compiler checks.
 
+- [/] Restored helper macros bypass the builtin closure check
+  - P2, reconciliation pass at `7c8eb7b4c`, `scripts/brand_contract.py:1019-1059`
+  - Resolution: `_check_macro_redefinitions()` now accumulates every historical `#define` body per macro name (never dropping earlier definitions on `#undef`) and walks all historical bodies in the transitive closure from `_CONTRACT_MACROS`, closing `#pragma push_macro` / `pop_macro` restoration bypasses; covered by `push_macro`/`pop_macro` `__builtin_LINE()` regression.
+- [/] Symlink aliases bypass the generated-header canary
+  - P2, reconciliation pass at `7c8eb7b4c`, `scripts/brand_contract.py:522-535`
+  - Resolution: `_mirror_tree()` now recreates relative symlinks inside `mirror_root` with their original link text (and rebases repo-internal absolute symlinks into `mirror_root`) so tracked aliases to `GENERATED_HDRS` resolve inside the mirror and trigger `_check_gen_header_canary()`; covered in working-tree and `--staged` regressions.
+- [/] The supposedly complete staged snapshot still drops tracked inputs
+  - P2, reconciliation pass at `7c8eb7b4c`, `scripts/brand_contract.py:522-528`
+  - Resolution: `_snapshot_for_compile()` passes `--ignore-skip-worktree-bits` to `git checkout-index -a -f`, and `_mirror_tree()` only prunes `brand-contract-ext-*` temporary workspaces marked with `.brand_contract_tmp` (preserving tracked directories such as `include/brand-contract-ext-common/`); covered by skip-worktree and tracked-directory regressions.
+- [/] Interrupted launch waits abandon ownership of the supervisor
+  - P2, reconciliation pass at `7c8eb7b4c`, `scripts/brand_contract.py:803-820`
+  - Resolution: `_spawn_supervised()` now catches `BaseException` around `done.wait()`, marks `state["cancelled"] = True` under the shared lock, and reaps any already-published process before re-raising; covered by a deterministic `KeyboardInterrupt` regression with delayed `Popen` and surviving caller.
+
 ## 18. Avoid duplicate display writes during drags
 
 > **Spawned-by:** section 1 (review)

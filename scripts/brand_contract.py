@@ -373,7 +373,7 @@ def _snapshot_for_compile(tree: Tree, work: Path, *, deadline: float | None = No
         # Reserve 60% of remaining budget for teardown and downstream work.
         snap_deadline = now + (deadline - now) * 0.4
     rc_co, _, err_co = _run_bounded(
-        ["git", "-C", str(tree.root), "checkout-index", "-a", "-f", f"--prefix={snap}/"],
+        ["git", "-C", str(tree.root), "checkout-index", "-a", "-f", "--ignore-skip-worktree-bits", f"--prefix={snap}/"],
         timeout=120, deadline=snap_deadline, label="git checkout-index",
     )
     if rc_co:
@@ -522,7 +522,9 @@ def _mirror_tree(src_root: Path, dst_root: Path, exclude_rels: set[str],
                 if entry.is_dir(follow_symlinks=False):
                     if rel_dir == Path(".") and name in skip_top:
                         continue
-                    if rel_path in skip_rel or name.startswith("brand-contract-ext-"):
+                    if rel_path in skip_rel:
+                        continue
+                    if name.startswith("brand-contract-ext-") and (Path(entry.path) / ".brand_contract_tmp").is_file():
                         continue
                     if prune_resolved is not None and Path(entry.path).resolve() == prune_resolved:
                         continue
@@ -532,7 +534,17 @@ def _mirror_tree(src_root: Path, dst_root: Path, exclude_rels: set[str],
                         continue
                     dst_entry = cur_dst / name
                     if not dst_entry.exists() and not dst_entry.is_symlink():
-                        os.symlink(os.path.abspath(entry.path), dst_entry)
+                        if entry.is_symlink():
+                            link_target = os.readlink(entry.path)
+                            if os.path.isabs(link_target):
+                                src_abs = str(src_root.resolve())
+                                if link_target == src_abs:
+                                    link_target = str(dst_root)
+                                elif link_target.startswith(src_abs + os.sep):
+                                    link_target = str(dst_root / link_target[len(src_abs) + 1:])
+                            os.symlink(link_target, dst_entry)
+                        else:
+                            os.symlink(os.path.abspath(entry.path), dst_entry)
 
 
 def _check_gen_header_canary(cc_cmd: list, flags: list, src: Path, rel: str, snap: Path,
@@ -804,8 +816,16 @@ def _spawn_supervised(cmd: list, *, cwd: str | None = None, stdin_pipe: bool = F
     state: dict = {"cancelled": False}
     done = threading.Event()
     _get_spawn_queue().put((cmd, cwd, stdin_pipe, kw, lock, state, done, deadline))
-    rem = max(0.0, deadline - time.monotonic())
-    done.wait(timeout=rem)
+    try:
+        rem = max(0.0, deadline - time.monotonic())
+        done.wait(timeout=rem)
+    except BaseException:
+        with lock:
+            state["cancelled"] = True
+            proc = state.get("proc")
+        if proc is not None:
+            _reap_process_tree(proc, deadline=deadline)
+        raise
     with lock:
         if "proc" in state:
             proc = state["proc"]
@@ -1020,9 +1040,7 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
         if m:
             directive, name, body = m.group(1), m.group(2), m.group(3)
             if directive == "define":
-                all_defs[name] = body
-            elif directive == "undef":
-                all_defs.pop(name, None)
+                all_defs.setdefault(name, []).append(body)
             allow_codepoints = (cur_file == codepoints_resolved
                                 and directive == "define" and name == "FLUENT_ICON_COUNT")
             if past_cutoff and not allow_codepoints:
@@ -1037,8 +1055,9 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
                     raise ContractError(f"{rel}: contract macro {name} is actively redefined in the translation unit")
         cur_line += 1
 
-    # Refuse location-dependent __LINE__/__COUNTER__ anywhere in the transitive macro closure
-    # reachable from any contract macro (including helper headers outside `watched`).
+    # Refuse location-dependent __LINE__/__COUNTER__/__builtin_* and token pasting across ALL
+    # historical #define bodies in the transitive macro closure reachable from any contract macro
+    # (including helpers saved/restored via #pragma push_macro / pop_macro).
     visited = set()
     stack = [m for m in _CONTRACT_MACROS if m in all_defs]
     while stack:
@@ -1046,19 +1065,19 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
         if cur_m in visited:
             continue
         visited.add(cur_m)
-        body = all_defs.get(cur_m, "")
-        if (not body.isascii() or "$" in body or "\\u" in body or "\\U" in body):
-            raise ContractError(
-                f"{rel}: contract macro dependency {cur_m} contains non-ASCII, UCN, or dollar identifier token"
-            )
-        if ("##" in body or "%:%:" in body or "??=??=" in body
-                or re.search(r"\b(?:__LINE__|__COUNTER__|__builtin_\w+)\b", body)):
-            raise ContractError(
-                f"{rel}: contract macro dependency {cur_m} uses location-dependent __LINE__/__COUNTER__/__builtin_* or token pasting (##/%:%:)"
-            )
-        for tok in re.findall(r"\b[A-Za-z_]\w*\b", body):
-            if tok in all_defs and tok not in visited:
-                stack.append(tok)
+        for body in all_defs.get(cur_m, ()):
+            if (not body.isascii() or "$" in body or "\\u" in body or "\\U" in body):
+                raise ContractError(
+                    f"{rel}: contract macro dependency {cur_m} contains non-ASCII, UCN, or dollar identifier token"
+                )
+            if ("##" in body or "%:%:" in body or "??=??=" in body
+                    or re.search(r"\b(?:__LINE__|__COUNTER__|__builtin_\w+)\b", body)):
+                raise ContractError(
+                    f"{rel}: contract macro dependency {cur_m} uses location-dependent __LINE__/__COUNTER__/__builtin_* or token pasting (##/%:%:)"
+                )
+            for tok in re.findall(r"\b[A-Za-z_]\w*\b", body):
+                if tok in all_defs and tok not in visited:
+                    stack.append(tok)
 
     norm = stdout
     if mirror_root is not None:
@@ -1270,6 +1289,7 @@ def _compile_extractors(tree: Tree) -> dict:
     deadline = tree.deadline if tree.deadline is not None else (time.monotonic() + _COMPILE_DEADLINE_S)
     with tempfile.TemporaryDirectory(prefix="brand-contract-ext-") as td:
         work = Path(td)
+        (work / ".brand_contract_tmp").write_text("", encoding="utf-8")
         snap_t0 = time.monotonic()
         snap = _snapshot_for_compile(tree, work, deadline=deadline)
         snap_elapsed = max(0.0, time.monotonic() - snap_t0) if tree.staged else 0.0
