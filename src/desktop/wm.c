@@ -978,10 +978,10 @@ static int input_dispatch_core(struct key_event ev,
         return 1;
 
     if (ev.pressed && ev.ascii != 0) {
+        if (has_target &&
+            target_term_session_gen != terminal_get_input_session_gen())
+            return 0;
         if (terminal_is_open()) {
-            if (has_target &&
-                target_term_session_gen != terminal_get_input_session_gen())
-                return 0;
             terminal_key_input(ev.ascii);
             return 1;
         }

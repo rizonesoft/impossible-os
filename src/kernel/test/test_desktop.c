@@ -2481,37 +2481,45 @@ static void test_input_key_event_queue_and_dispatch(void)
         TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
                        "terminal ring empty after headless flood command");
 
-        /* Session-boundary slot reclamation regression: fill all 512 slots
-         * with 256 F5 + 256 printable makes before session creation, reset the
-         * session (reclaiming stale pre-session slots), then inject dir+Enter
-         * before the first stdin drain and verify intact delivery. */
-        keyboard_reset_state();
-        input_set_live_desktop(0);
-        terminal_test_force_close();
-        for (i = 0; i < (int)(KEY_EVENT_QUEUE_SIZE / 2u); i++)
-            keyboard_inject_scancode(0x3Fu); /* 256 F5 makes */
-        for (i = 0; i < (int)(KEY_EVENT_QUEUE_SIZE / 2u); i++)
-            keyboard_inject_scancode(0x1Eu); /* 256 'a' makes -> 512 full */
-        TEST_ASSERT_EQ((uint64_t)input_key_queue_pending(), (uint64_t)KEY_EVENT_QUEUE_SIZE,
-                       "pre-session queue is full (512/512) before session creation");
-        terminal_test_force_open();
-        terminal_test_reset_input_session();
-        TEST_ASSERT_EQ((uint64_t)input_key_queue_pending(), (uint64_t)0,
-                       "session reset reclaims all 512 invalidated pre-session slots");
-        keyboard_inject_scancode(0x20u); /* 'd' */
-        keyboard_inject_scancode(0x17u); /* 'i' */
-        keyboard_inject_scancode(0x13u); /* 'r' */
-        keyboard_inject_scancode(0x1Cu); /* Enter */
-        TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'d',
-                       "post-reclaim 'd' delivered to new session");
-        TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'i',
-                       "post-reclaim 'i' delivered to new session");
-        TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'r',
-                       "post-reclaim 'r' delivered to new session");
-        TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'\n',
-                       "post-reclaim Enter delivered to new session");
-        TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
-                       "terminal ring empty after post-reclaim command");
+        /* Session-boundary slot reclamation regression: repeat with an
+         * incidental Welcome window focused before terminal creation (real boot
+         * ordering), filling all 512 slots with 256 F5 + 256 printable makes,
+         * resetting the session, and submitting dir+Enter before first drain. */
+        {
+            int h_welcome;
+            wm_test_reset();
+            keyboard_reset_state();
+            input_set_live_desktop(0);
+            terminal_test_force_close();
+            h_welcome = wm_test_install_window(10, 10, 300, 180);
+            TEST_ASSERT(h_welcome >= 0, "installed Welcome window for pre-session flood");
+            wm_test_set_focused(h_welcome);
+            for (i = 0; i < (int)(KEY_EVENT_QUEUE_SIZE / 2u); i++)
+                keyboard_inject_scancode(0x3Fu); /* 256 F5 makes */
+            for (i = 0; i < (int)(KEY_EVENT_QUEUE_SIZE / 2u); i++)
+                keyboard_inject_scancode(0x1Eu); /* 256 'a' makes -> 512 full */
+            TEST_ASSERT_EQ((uint64_t)input_key_queue_pending(), (uint64_t)KEY_EVENT_QUEUE_SIZE,
+                           "pre-session Welcome-focused queue is full (512/512)");
+            terminal_test_force_open();
+            terminal_test_reset_input_session();
+            TEST_ASSERT_EQ((uint64_t)input_key_queue_pending(), (uint64_t)0,
+                           "session reset reclaims all 512 stale Welcome-focused boot slots");
+            keyboard_inject_scancode(0x20u); /* 'd' */
+            keyboard_inject_scancode(0x17u); /* 'i' */
+            keyboard_inject_scancode(0x13u); /* 'r' */
+            keyboard_inject_scancode(0x1Cu); /* Enter */
+            TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'d',
+                           "post-reclaim 'd' delivered to new session");
+            TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'i',
+                           "post-reclaim 'i' delivered to new session");
+            TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'r',
+                           "post-reclaim 'r' delivered to new session");
+            TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'\n',
+                           "post-reclaim Enter delivered to new session");
+            TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
+                           "terminal ring empty after post-reclaim command");
+            wm_destroy_window(h_welcome);
+        }
         terminal_test_force_close();
     }
 
@@ -2933,11 +2941,16 @@ static void test_input_terminal_launch_and_reap_lifecycle(void)
                                 mock_shell_cleanup);
     terminal_test_set_window_creator(mock_term_create_window);
 
-    /* 1. Failed boot terminal_open() must preserve console fallback even after
-     *    live compositor ownership begins, for both PS/2 and USB HID input,
+    /* 1. Failed boot terminal_open() must isolate pre-session commands before
+     *    compositor takeover AND preserve console fallback after live
+     *    compositor ownership begins, for both PS/2 and USB HID input,
      *    without forwarding keys from focused application controls. */
     {
         int h_app, tb;
+        /* Queue a pre-session command before failed boot terminal_open() */
+        keyboard_inject_scancode(0x20u); /* 'd' */
+        keyboard_inject_scancode(0x1Cu); /* Enter */
+        keyboard_console_push('q');
         s_mock_term_fail_create = 1;
         TEST_ASSERT_EQ((uint64_t)(int64_t)terminal_open(), (uint64_t)(int64_t)-1,
                        "simulated boot terminal_open() failure returns -1");
@@ -2948,6 +2961,10 @@ static void test_input_terminal_launch_and_reap_lifecycle(void)
                        "shell PID registration without a terminal window preserves console fallback");
         TEST_ASSERT_EQ((uint64_t)terminal_needs_console_fallback(), (uint64_t)1,
                        "degraded boot mode explicitly enables console keyboard fallback");
+        /* Before compositor takeover, cmd.exe reading stdin must see zero
+         * pre-session queued keys or console bytes. */
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)0,
+                       "degraded boot isolates pre-session input before compositor takeover");
 
         /* Live compositor claims ownership with no focused window */
         input_set_live_desktop(1);

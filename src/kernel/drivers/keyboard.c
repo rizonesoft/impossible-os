@@ -20,6 +20,7 @@
 #include "kernel/klog.h"
 #include "kernel/ipc/signal.h"
 #include "kernel/sched/spinlock.h"
+#include "desktop/controls.h"
 #include "desktop/terminal.h"
 #include "desktop/wm.h"
 
@@ -216,6 +217,7 @@ static const uint8_t hid_usage_to_set1[HID_USAGE_MAX] = {
 struct queued_key_event {
     struct key_event ev;
     uint8_t          has_target;
+    uint8_t          captured_live;
     int32_t          target_window;
     uint32_t         target_gen;
     uint32_t         target_focus_rev;
@@ -236,6 +238,8 @@ int input_push_key_event(const struct key_event *ev)
     uint32_t target_gen = 0;
     uint32_t target_focus_rev = 0;
     uint32_t term_session_gen = 0;
+
+    uint8_t captured_live = (uint8_t)(input_is_live_desktop() != 0);
 
     if (!ev)
         return -1;
@@ -266,6 +270,7 @@ int input_push_key_event(const struct key_event *ev)
     }
     s_key_evt_ring[s_key_evt_head].ev               = *ev;
     s_key_evt_ring[s_key_evt_head].has_target       = 1u;
+    s_key_evt_ring[s_key_evt_head].captured_live    = captured_live;
     s_key_evt_ring[s_key_evt_head].target_window    = target_window;
     s_key_evt_ring[s_key_evt_head].target_gen       = target_gen;
     s_key_evt_ring[s_key_evt_head].target_focus_rev = target_focus_rev;
@@ -321,7 +326,8 @@ void input_reclaim_stale_terminal_events(uint32_t valid_term_session_gen)
         struct queued_key_event e = s_key_evt_ring[src];
         int keep = (e.term_session_gen == valid_term_session_gen);
         if (!keep && e.has_target && e.target_window >= 0 &&
-            !terminal_matches_window((int)e.target_window, e.target_gen)) {
+            !terminal_matches_window((int)e.target_window, e.target_gen) &&
+            (e.captured_live || ctrl_has_focused_control((int)e.target_window))) {
             keep = 1;
         }
         if (keep) {

@@ -130,6 +130,13 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
   - P2, plan pass at `c57b1c547`, `src/desktop/terminal.c:183-190`
   - Implemented: `term_reset_input_session()` calls `input_reclaim_stale_terminal_events(new_gen)` to compact `s_key_evt_ring` in place under `s_key_evt_lock`, freeing stale terminal/pre-session slots while preserving queued events for unrelated windows; tested in `test_input_key_event_queue_and_dispatch()`.
 
+- [/] [plan] Failed terminal creation bypasses pre-session input isolation
+  - P2, plan pass at `4109d0c70`, `src/desktop/terminal.c:256-260`
+  - Implemented: failed boot `terminal_open()` calls `term_reset_input_session()` and `keyboard_console_clear()`, and non-live console delivery in `input_dispatch_targeted()` enforces `target_term_session_gen`; tested in `test_input_terminal_launch_and_reap_lifecycle()`.
+- [/] [plan] Reclamation preserves stale Welcome-window events that headless dispatch cannot use
+  - P2, plan pass at `4109d0c70`, `src/kernel/drivers/keyboard.c:322-326`
+  - Implemented: `struct queued_key_event` records `captured_live`, and `input_reclaim_stale_terminal_events()` preserves stale non-terminal events only when `captured_live || ctrl_has_focused_control(target_window)`, reclaiming incidental Welcome-focused boot events; tested in `test_input_key_event_queue_and_dispatch()`.
+
 ## 3. Focus Model and Tab Navigation
 Tab key cycles focus between controls within the focused window.
 
