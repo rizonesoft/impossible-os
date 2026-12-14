@@ -380,12 +380,19 @@ static void test_tween_engine(void)
     TEST_ASSERT_EQ(ctx.calls, 1, "cleared callback does not fire on replacement completion");
 
     /* Long duration past 65535 ms (elapsed << 16 overflows uint32_t) and UINT32_MAX saturation. */
+    ctx = (struct tween_cb_ctx){ &tw, 0, 0, -1, 0xffffffffu, 0 };
     gfx_tween_start(&tw, 0, 1000, 131072, NULL);
+    tw.on_complete = tween_on_done;
+    tw.userdata = &ctx;
     gfx_tween_update(&tw, 65536);
     TEST_ASSERT_EQ(gfx_tween_value(&tw), 500, "long duration avoids 32-bit shift overflow at 65536 ms");
+    TEST_ASSERT_EQ(ctx.calls, 0, "long tween does not complete at midpoint");
     gfx_tween_update(&tw, 0xffffffffu);
     TEST_ASSERT_EQ(gfx_tween_value(&tw), 1000, "UINT32_MAX delta saturates cleanly");
     TEST_ASSERT_EQ(gfx_tween_active(&tw), 0, "saturated tween completes");
+    TEST_ASSERT_EQ(ctx.calls, 1, "saturated tween fires on_complete once");
+    TEST_ASSERT_EQ(ctx.saw_elapsed, 131072, "saturated callback observes clamped elapsed_ms == duration_ms");
+    TEST_ASSERT_EQ(tw.elapsed_ms, 131072, "saturated tween clamps elapsed_ms to duration_ms");
 
     /* Extreme int32_t span with overshoot clamps to int32_t bounds without UB. */
     gfx_tween_start(&tw, LOW_COORD, HIGH_COORD, 100, tween_ease_overshoot_cb);
