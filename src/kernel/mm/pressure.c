@@ -100,6 +100,9 @@ static volatile int              s_init_retry_token = -1;
 static volatile uint64_t         s_last_init_retry_ns = 0ULL;
 static volatile int              s_dispatch_queued = 0;
 static volatile int              s_disk_flush_queued = 0;
+static volatile int              s_glyph_evicted = 0;
+static volatile int              s_glyph_restore_queued = 0;
+static uint8_t                   s_glyph_restore_streak = 0;
 
 /* Dedicated PASSIVE_LEVEL fallback worker (spawned if boot-time sys_wq is
  * absent). Runs directly as a kthread without workqueue_create(), avoiding
@@ -219,10 +222,12 @@ static void mm_pressure_pending_push_locked(mm_pressure_level_t level, uint64_t 
 static void mm_pressure_builtin_glyph_evict(mm_pressure_level_t level)
 {
     if (level == MM_PRESSURE_NORMAL) {
-        (void)ttf_glyph_cache_restore();
+        if (ttf_glyph_cache_restore() > 0u)
+            __atomic_store_n(&s_glyph_evicted, 0, __ATOMIC_RELEASE);
         return;
     }
-    (void)ttf_glyph_cache_evict();
+    if (ttf_glyph_cache_evict() > 0u)
+        __atomic_store_n(&s_glyph_evicted, 1, __ATOMIC_RELEASE);
 }
 
 static void mm_pressure_flush_all_disks(void)
@@ -288,6 +293,10 @@ static void mm_pressure_worker_fn(void)
         mm_pressure_dispatch_pending();
         if (__atomic_exchange_n(&s_disk_flush_queued, 0, __ATOMIC_ACQ_REL))
             mm_pressure_flush_all_disks();
+        if (__atomic_exchange_n(&s_glyph_restore_queued, 0, __ATOMIC_ACQ_REL)) {
+            if (ttf_glyph_cache_restore() > 0u)
+                __atomic_store_n(&s_glyph_evicted, 0, __ATOMIC_RELEASE);
+        }
 
         spin_lock_irqsave(&s_worker_lock, &flags);
         if (!__atomic_load_n(&s_worker_kick, __ATOMIC_ACQUIRE)) {
@@ -296,7 +305,9 @@ static void mm_pressure_worker_fn(void)
             spin_lock_irqsave(&s_pressure_lock, &pflags);
             pending = s_pending_count;
             spin_unlock_irqrestore(&s_pressure_lock, pflags);
-            if (pending == 0u && !__atomic_load_n(&s_disk_flush_queued, __ATOMIC_ACQUIRE)) {
+            if (pending == 0u &&
+                !__atomic_load_n(&s_disk_flush_queued, __ATOMIC_ACQUIRE) &&
+                !__atomic_load_n(&s_glyph_restore_queued, __ATOMIC_ACQUIRE)) {
                 thr->state = THREAD_BLOCKED;
                 should_sleep = 1;
             }
@@ -375,9 +386,14 @@ static void mm_pressure_queue_async_disk_flush(void)
 static uint64_t mm_pressure_direct_reclaim_bounded(void)
 {
     uint64_t reclaimed = 0;
+    uint32_t glyph_pages;
     mm_slab_reaper_fn_t reaper;
 
-    reclaimed += (uint64_t)ttf_glyph_cache_evict();
+    glyph_pages = ttf_glyph_cache_evict();
+    if (glyph_pages > 0u) {
+        __atomic_store_n(&s_glyph_evicted, 1, __ATOMIC_RELEASE);
+        reclaimed += (uint64_t)glyph_pages;
+    }
     reaper = __atomic_load_n(&s_slab_reaper, __ATOMIC_ACQUIRE);
     if (reaper)
         reclaimed += reaper();
@@ -769,6 +785,17 @@ mm_pressure_level_t mm_pressure_sample(uint64_t free_frames)
         mm_pressure_pending_push_locked(next, free_frames);
     }
 
+    if (next == MM_PRESSURE_NORMAL && free_frames >= MM_PRESSURE_THRESH_LOW_FRAMES &&
+        __atomic_load_n(&s_glyph_evicted, __ATOMIC_ACQUIRE)) {
+        if (++s_glyph_restore_streak >= MM_PRESSURE_HYSTERESIS_TICKS) {
+            s_glyph_restore_streak = 0;
+            __atomic_store_n(&s_glyph_restore_queued, 1, __ATOMIC_RELEASE);
+            should_dispatch = 1;
+        }
+    } else {
+        s_glyph_restore_streak = 0;
+    }
+
     if (s_pending_count > 0u)
         should_dispatch = 1;
 
@@ -782,6 +809,10 @@ mm_pressure_level_t mm_pressure_sample(uint64_t free_frames)
 
 void mm_pressure_dispatch_pending(void)
 {
+    mm_pressure_pending_rec_t logs[MM_PRESSURE_PENDING_RING];
+    uint32_t log_count = 0;
+    uint32_t k;
+
     if (KeGetCurrentIrql() != PASSIVE_LEVEL)
         return;
 
@@ -814,17 +845,24 @@ void mm_pressure_dispatch_pending(void)
         if (!have_work)
             break;
 
-        /* Run shrinker callbacks BEFORE klog() so slow or contended serial
-         * UART output can never delay critical memory reclamation. */
+        /* Run all shrinker callbacks across all pending transitions BEFORE
+         * serial klog() output so slow UART transmission never delays
+         * queued HIGH/CRITICAL reclamation. */
         for (i = 0; i < count; i++)
             snapshot[i](level);
 
-        {
-            uint32_t free_mib = (uint32_t)(free_frames / (1024ULL * 1024ULL / PMM_FRAME_SIZE));
-            log_level_t log_lvl = (level == MM_PRESSURE_NORMAL) ? LOG_INFO : LOG_WARN;
-            klog(log_lvl, "MM", "PRESSURE %s -- %u MiB free",
-                 mm_pressure_level_name(level), (uint64_t)free_mib);
+        if (log_count < MM_PRESSURE_PENDING_RING) {
+            logs[log_count].level = level;
+            logs[log_count].free_frames = free_frames;
+            log_count++;
         }
+    }
+
+    for (k = 0; k < log_count; k++) {
+        uint32_t free_mib = (uint32_t)(logs[k].free_frames / (1024ULL * 1024ULL / PMM_FRAME_SIZE));
+        log_level_t log_lvl = (logs[k].level == MM_PRESSURE_NORMAL) ? LOG_INFO : LOG_WARN;
+        klog(log_lvl, "MM", "PRESSURE %s -- %u MiB free",
+             mm_pressure_level_name(logs[k].level), (uint64_t)free_mib);
     }
 }
 
@@ -863,8 +901,14 @@ void mm_pressure_notify_frames_freed(uint64_t freed_count)
 uintptr_t pmm_alloc_frame_wait_budget(uint32_t timeout_ms, uint64_t *io_deadline_ns)
 {
     uintptr_t phys;
+    uint64_t entry_coarse = 0ULL;
     uint64_t deadline_ns;
     quota_stall_token_t stall_tok;
+
+    /* Cheap entry timestamp (zero PMTMR port reads on uncontended fast path)
+     * so the initial pmm_alloc_frame() attempt is included in timeout_ms. */
+    if (timeout_ms > 0u && (!io_deadline_ns || *io_deadline_ns == 0ULL))
+        entry_coarse = mono_ns_coarse();
 
 #ifdef KERNEL_TESTS
     {
@@ -875,8 +919,8 @@ uintptr_t pmm_alloc_frame_wait_budget(uint32_t timeout_ms, uint64_t *io_deadline
     }
 #endif
 
-    /* Uncontended fast path: zero mono_ns() / PMTMR port reads, zero stall
-     * accounting, and zero reclaim overhead. */
+    /* Uncontended fast path: zero precise mono_ns() / PMTMR port reads, zero
+     * stall accounting, and zero reclaim overhead. */
 #ifdef KERNEL_TESTS
     if (__atomic_load_n(&s_test_force_miss, __ATOMIC_ACQUIRE) > 0 &&
         __atomic_sub_fetch(&s_test_force_miss, 1, __ATOMIC_ACQ_REL) >= 0) {
@@ -911,12 +955,11 @@ uintptr_t pmm_alloc_frame_wait_budget(uint32_t timeout_ms, uint64_t *io_deadline
     if (timeout_ms == 0u || KeGetCurrentIrql() != PASSIVE_LEVEL)
         return 0;
 
-    /* Lazily capture one shared absolute deadline on the first miss so bulk
-     * multi-page allocations share a single bounded reclaim budget. */
+    /* Share one absolute deadline anchored at entry_coarse across bulk pages. */
     if (io_deadline_ns && *io_deadline_ns != 0ULL) {
         deadline_ns = *io_deadline_ns;
     } else {
-        deadline_ns = mono_ns() + (uint64_t)timeout_ms * 1000000ULL;
+        deadline_ns = entry_coarse + (uint64_t)timeout_ms * 1000000ULL;
         if (io_deadline_ns)
             *io_deadline_ns = deadline_ns;
     }
@@ -1185,6 +1228,15 @@ int mm_pressure_test_exercise_init_recovery(void)
     mm_pressure_init();
     if (!mm_pressure_is_ready())
         failed_as_expected = 1;
+
+    /* Clean up any kworker retry token registered during the injected failure
+     * so we deterministically exercise the no-kworker PASSIVE_LEVEL allocation
+     * recovery path without leaking a periodic callback. */
+    {
+        int tok = __atomic_exchange_n(&s_init_retry_token, -1, __ATOMIC_ACQ_REL);
+        if (tok >= 0)
+            (void)kworker_unregister(tok);
+    }
 
     /* Restore worker-started state (no duplicate task) and clear injection,
      * leaving s_ready=0 so a normal successful PASSIVE_LEVEL allocation

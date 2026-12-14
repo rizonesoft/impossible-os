@@ -326,6 +326,19 @@ void user_vm_test_fail_after(uint32_t frames)
 }
 #endif
 
+/* Non-blocking single-frame allocation for fork/page-table construction where
+ * task_fork_held() forbids yielding while the child task slot is unpublished. */
+static uintptr_t vm_frame_alloc(void)
+{
+#ifdef KERNEL_TESTS
+    if (__atomic_load_n(&s_vm_fail_after, __ATOMIC_RELAXED) != 0 &&
+        __atomic_sub_fetch(&s_vm_fail_after, 1u, __ATOMIC_RELAXED) == 0)
+        return 0;
+#endif
+    return pmm_alloc_frame();
+}
+
+/* Sleepable shared-budget frame allocation for user_vm_commit() bulk chains. */
 static uintptr_t vm_frame_alloc_budget(uint64_t *io_deadline_ns)
 {
 #ifdef KERNEL_TESTS
@@ -334,12 +347,6 @@ static uintptr_t vm_frame_alloc_budget(uint64_t *io_deadline_ns)
         return 0;
 #endif
     return pmm_alloc_frame_wait_budget(MM_PRESSURE_ALLOC_WAIT_MS, io_deadline_ns);
-}
-
-static uintptr_t vm_frame_alloc(void)
-{
-    uint64_t dl = 0ULL;
-    return vm_frame_alloc_budget(&dl);
 }
 
 static int vm_chain_alloc(uint64_t count, uintptr_t *out)
