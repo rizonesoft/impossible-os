@@ -663,6 +663,13 @@ def _located(e, root):
     to rows a reader keeps or checks, after its filters; this checkout's own rows (root None) are left as
     they are, since resolve_log already reads them here."""
     if root:
+        if e.get("imported_from"):
+            # An integrator's disposable candidate manifest holds imported rows whose transcripts live in
+            # main's `.claude/overnight/reviews/imported/`, not in the candidate worktree. Only rebind
+            # imported rows to `root` when `root` actually has an `imported/` store (e.g. main or a
+            # copied main checkout); otherwise keep the row's own imported transcript path intact.
+            if not (pathlib.Path(root) / REVIEWS_TAIL / "imported").exists():
+                return dict(e)
         e = dict(e)
         e["_manifest_root"] = str(root)
         for key in ("logFile", "parent_log"):

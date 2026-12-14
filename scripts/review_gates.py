@@ -1532,7 +1532,7 @@ def _record(manifest, record):
     try:
         review_pin.append_stop_record(manifest, record)
         return True
-    except OSError as exc:  # fail-direction: an unrecorded stop leaves the section on the normal stamp rules
+    except (OSError, review_pin.Refused) as exc:  # fail-direction: an unrecorded stop leaves the section on the normal stamp rules
         print("review_gates: the stop ledger could not be written (%s)" % exc, file=sys.stderr)
         return False
 

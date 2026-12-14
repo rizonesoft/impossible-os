@@ -465,8 +465,8 @@ if [ "$PIN_KIND" = "1" ]; then
     # working tree is fingerprinted: a plan refused at the ceiling never hashes a large dirty checkout first
     # (performance pass of section 77). The authoritative recheck runs again under the section lock.
     # A plan's early cap check is strictly read-only: when spent, skip candidate fingerprinting and prompt
-    # assembly and flow directly into the section-locked review-admit + authoritative cap check below, so
-    # an exhausted worker that already handed off cannot mutate the TODO before ownership admission.
+    # assembly and flow directly into the section-locked ownership admission + authoritative cap check below,
+    # so an exhausted worker that already handed off cannot mutate the TODO before admission.
     EARLY_PLAN_CAP=0
     if [ "$KIND" = "plan" ]; then
         CAP_RC=0
