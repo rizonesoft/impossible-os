@@ -77,6 +77,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  55   |   §55   | A waiting worker blocks on the bus instead of polling with model turns                                                                     | §21                                       |  [ ]   |
 | ⭐  |  56   |   §56   | Plan tracks are hand-written: no merge, rollback or patch identity treats them as generated                                                | §21                                       |  [ ]   |
 | ⭐  |  57   |   §57   | Activate the integrator culprit judge replay (`anthropic/claude-opus-5-5` with the `integrator` key)                                       | §25                                       |  [ ]   |
+| ⭐  |  58   |   §58   | Review follow-up: Receipt binding and worker handoff: transcript, lock and manifest fixes -- 3 left at the review cap                      | §22                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -3019,6 +3020,26 @@ The worker brief says to "wait cleanly and re-poll later" (`docs/infrastructure/
 
 - [ ] Record passing `culprit` replay evidence on an authorized host with the `integrator` key and enable live culprit selection in `.conclave/mechanics.json`
   - Run `python3 scripts/overnight/replay/mechanics/replay.py culprit --record --provider anthropic/claude-opus-5-5`, verify `mechanics.may_act('culprit')` returns `True`, and commit `scripts/overnight/replay/mechanics/culprit@anthropic-claude-opus-5-5.json` with `.conclave/mechanics.json`.
+
+---
+
+## 58. Review follow-up: Receipt binding and worker handoff: transcript, lock and manifest fixes
+
+> **Spawned-by:** section 22 (review)
+
+> **User impact:** [repair-adversarial] Spend reads remain independent of both manifest integrity checks, and the other findings below, stay in the shipped code until this section lands.
+
+Section 22 (Receipt binding and worker handoff: transcript, lock and manifest fixes) reached its review cap with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [ ] [repair-adversarial] Spend reads remain independent of both manifest integrity checks
+  - P2, reconciliation pass at `70cdc9c56`, `scripts/lane_bus.py:4155-4161`
+  - Recommendation: Calculate spend and section depth from the same immutable manifest snapshot used for receipt selection. Add a capped-handoff regression that temporarily substitutes a plan-only manifest specifically during spent_passes, restores the original before verification, and requires either a retry or plan-only handoff.
+- [ ] Receipt selection still accepts a stale clean chain
+  - P2, round pass at `f0da741a7`, `scripts/lane_bus.py:4280-4283`
+  - Recommendation: Select newest receipts from the same frozen history used for spend, preserving refusal and unreadable-line semantics. Add a regression that temporarily removes the newest blocking round during selection and requires refusal.
+- [ ] Section-start lookup can still change the effective pass cap
+  - P2, round pass at `f0da741a7`, `scripts/lane_bus.py:4122-4127`
+  - Recommendation: Derive the covering start from the validated snapshot plan using plan_start and retain the existing ancestry checks. Add a regression exercising the ordinary-to-deep cap transition during a transient section-start substitution.
 
 ---
 
