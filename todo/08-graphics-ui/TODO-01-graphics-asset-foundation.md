@@ -621,10 +621,23 @@ The one check that needs the operator: the pinned CI image (`ghcr.io/rizonesoft/
 
 - [/] Token pasting bypasses the location-dependent macro closure
   - P2, reconciliation pass at `80fc2a18e`, `scripts/brand_contract.py:840-856`
-  - Resolution: Every extractor TU now emits compiler-evaluated `_Static_assert` checks comparing each contract macro at `#line 1` vs `#line 100000` (and two `__COUNTER__` steps) in addition to the transitive macro-closure check, closing direct, transitive, and token-pasted `__LINE__`/`__COUNTER__` synthesis by construction; covered by pasted `__LINE__` and `__COUNTER__` regressions.
+  - Resolution: The transitive macro-closure check in `_check_macro_redefinitions()` refuses token pasting (`##`, `%:%:`, `??=??=`), non-ASCII/UCN/dollar identifier tokens, `__LINE__`/`__COUNTER__`, and `__builtin_*` across the reachable macro closure as the primary guard, supplemented by `#line 1` vs `#line 100000` compiler `_Static_assert` checks (preserving production `__FILE__`); covered by pasted `__LINE__`, `__COUNTER__`, and `__builtin_LINE()` regressions.
 - [/] Staged snapshots omit tracked include inputs and defeat the generated-header comparison
   - P2, reconciliation pass at `80fc2a18e`, `scripts/brand_contract.py:276-284`
-  - Resolution: `_snapshot_for_compile()` now exports all tracked files under `Makefile`, `include/`, `src/`, `tools/`, and `libs/` (including `.inc` tables) and `tu_root` mirrors all non-augmented files across those trees; covered by combined `<build_info.h>` + `<boot/uefi/bsod_font_body.inc>` working-tree and `--staged` regressions.
+  - Resolution: `_snapshot_for_compile()` now exports the complete staged git index via `git checkout-index -a` and `_mirror_tree()` mirrors the entire snapshot tree (excluding only exact `GENERATED_HDRS` paths and augmented primary `.c` files) into `clean_snap`, `canary_snap`, and `tu_root`; covered by combined `<build_info.h>` + `<boot/uefi/bsod_font_body.inc>` and `<../user/include/abi_numbers.h>` regressions.
+
+- [/] Clang's __builtin_LINE() bypasses both location checks
+  - P2, reconciliation pass at `b33de28e2`, `scripts/brand_contract.py:849-858`
+  - Resolution: Extended the transitive macro-closure check in `_check_macro_redefinitions()` to refuse any `__builtin_*` token reachable from `_CONTRACT_MACROS`; added bounded `__builtin_LINE()` regression excluding both sampled `#line` locations.
+- [/] Staged snapshots still omit compiler-visible tracked headers
+  - P2, reconciliation pass at `b33de28e2`, `scripts/brand_contract.py:269-281`
+  - Resolution: Replaced directory-allowlisted staged exports with full `git checkout-index -a` and unified `_mirror_tree()` for `clean_snap`, `canary_snap`, and `tu_root` (rebasing `tu_root` flags as well); added combined `<build_info.h>` + `<../user/include/abi_numbers.h>` working-tree and `--staged` regression.
+- [/] Literal scanner silently drops valid C whitespace before calls
+  - P2, reconciliation pass at `b33de28e2`, `scripts/brand_contract.py:1737-1742`
+  - Resolution: Updated `_literal_names()` to accept the full C whitespace set (`" \t\r\n\f\v"`) before `(` and after `#`; added `\f` and `\v` call regressions.
+- [/] The reconciliation record attributes token-pasting refusal to the wrong mechanism
+  - P3, reconciliation pass at `b33de28e2`, `todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md:622-624`
+  - Resolution: Corrected sections 17 and 21 to credit the transitive macro-closure refusal (`##`, `%:%:`, `??=??=`, non-ASCII/UCN/`$`, `__LINE__`/`__COUNTER__`, `__builtin_*`) as the primary guard and describe the two `#line` `_Static_assert` checks as supplementary compiler checks.
 
 ## 18. Avoid duplicate display writes during drags
 
@@ -713,13 +726,13 @@ Section 17 (Compiler-Evaluated Brand Contract Inputs) stopped its review chain (
   - Resolved in section 17: `_build_gen_header_mirrors()` and `_check_macro_redefinitions()` run compiler-evaluated differential `-dD -E` checks across complete `clean_snap` (exact `GENERATED_HDRS` paths excluded) vs `canary_snap` (exact `GENERATED_HDRS` paths stubbed with `#error`); covered in clean and `--staged` modes by `test_extractor_preserves_production_header_order_and_blocks_transitive_gen_probes`.
 - [/] The temporary source tree changes quoted include resolution
   - P2, round pass at `7e1d53398`, `scripts/brand_contract.py:939-948`
-  - Resolved in section 17 (`f4028acf0`): `tu_root` mirrors `include/`, `src/`, and `tools/` headers via symlinks so relative quoted includes (including `../../libs/lz4/lz4.h`) resolve identically in clean and `--staged` extraction; covered in `test_brand_contract.py`.
+  - Resolved in section 17: `_mirror_tree()` mirrors the complete snapshot tree (excluding only exact `GENERATED_HDRS` paths and augmented primary `.c` files) into `clean_snap`, `canary_snap`, and `tu_root` so all relative and cross-directory includes resolve identically in clean and `--staged` extraction; covered in `test_brand_contract.py`.
 - [/] The image writer still misses target-specific host flags
   - P2, round pass at `7e1d53398`, `scripts/brand_contract.py:352-356`
   - Resolved in section 17 (`f4028acf0`): `Makefile` defines a dedicated `$(BUILD_DIR)/tools/mkfs-ixfs` rule queried by `_makefile_build_env()` via `make -n`; covered by target-specific flag mutation test in `test_brand_contract.py`.
 - [/] Re-evaluating macros after the consumer can still approve the wrong capacity
   - P2, round pass at `7e1d53398`, `scripts/brand_contract.py:853-873`
-  - Resolved in section 17: extractor TUs emit compiler-evaluated `#line 1` vs `#line 100000` `_Static_assert` checks for every contract macro (catching direct, transitive, and token-pasted `__LINE__`/`__COUNTER__` expansions), alongside late `#define`/`#undef` refusal after consumer functions; covered in `test_brand_contract.py`.
+  - Resolved in section 17: `_check_macro_redefinitions()` refuses late `#define`/`#undef` after consumer functions and refuses token pasting (`##`, `%:%:`, `??=??=`), non-ASCII/UCN/dollar tokens, `__LINE__`/`__COUNTER__`, and `__builtin_*` across the transitive macro closure as the primary guard, supplemented by `#line 1` vs `#line 100000` compiler `_Static_assert` checks; covered in `test_brand_contract.py`.
 - [/] The build ignores the new name-table refusal and can publish stale icons
   - P2, round pass at `7e1d53398`, `Makefile:1194-1197`
   - Resolved in section 17 (`f4028acf0`): `sysroot-icons` recipe propagates packer failure with `&&` and never copies a stale `icons.ires`; covered by `test_parallel_compiler_failure_reaps_sibling_process_groups`.

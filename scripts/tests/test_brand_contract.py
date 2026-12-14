@@ -1086,8 +1086,30 @@ class ContractGeneration(unittest.TestCase):
             bc.generate(bc.Tree(self.root, staged=True))
         self.assertIn("build_info.h", str(ctx_inc.exception))
 
+        # P2: Tracked headers outside include/src/tools/libs (e.g. user/include/abi_numbers.h)
+        # must also be preserved in staged snapshots and mirrors so combined probes fail.
+        user_hdr = self.root / "user/include/abi_numbers.h"
+        user_hdr.parent.mkdir(parents=True, exist_ok=True)
+        user_hdr.write_text("#define ABI_NUMBERS_H 1\n")
+        helper.write_text(
+            "#if __has_include(<build_info.h>) && __has_include(<../user/include/abi_numbers.h>)\n"
+            "#define BC_HELPER_TARGET 32\n#else\n#define BC_HELPER_TARGET 24\n#endif\n"
+        )
+        refused(self, self.root, "build_info.h")
+        subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True)
+        with self.assertRaises(bc.ContractError) as ctx_usr:
+            bc.generate(bc.Tree(self.root, staged=True))
+        self.assertIn("build_info.h", str(ctx_usr.exception))
+
+        # P2: Location-sensitive compiler builtins (e.g. __builtin_LINE()) with a bounded range
+        # excluding both sampled #line locations must be refused in the reachable macro closure.
+        helper.write_text(
+            "#define BC_HELPER_TARGET ((__builtin_LINE() >= 390 && __builtin_LINE() <= 410) ? 32 : 24)\n"
+        )
+        refused(self, self.root, "__builtin_")
+
         # P2: Indirect AND token-pasted location-/counter-dependent macros (__LINE__, __COUNTER__,
-        # JOIN(__LI,NE__), JOIN(__COU,NTER__)) must be refused by the compiler #line _Static_assert.
+        # JOIN(__LI,NE__), JOIN(__COU,NTER__)) must be refused by the transitive macro closure.
         helper.write_text("#define BC_HELPER_TARGET ((__LINE__ < 600) ? 32 : 24)\n")
         refused(self, self.root, "__LINE__")
         helper.write_text(
@@ -1114,17 +1136,22 @@ class ContractGeneration(unittest.TestCase):
         refused(self, self.root, "token pasting")
 
         # P2: _literal_names stays strictly O(n) on both repeated incomplete calls in inactive C
-        # and repeated complete literal calls.
+        # and repeated complete literal calls, and accepts all C whitespace (including \f and \v).
         import time
         (self.root / "src/apps").mkdir(parents=True, exist_ok=True)
         scale_c = self.root / "src/apps/bc_literal_scale.c"
         scale_c.write_text(
             "#if 0\n" + ("icon_get_by_name(\n" * 2000) + "#endif\n"
-            "void f(void) {\n" + ('    (void)icon_get_by_name("computer");\n' * 2000) + "}\n"
+            "void f(void) {\n" + ('    (void)icon_get_by_name("computer");\n' * 2000)
+            + '    (void)icon_get_by_name\f("missing_ff");\n'
+            + '    (void)icon_get_by_name\v("missing_vt");\n'
+            + "}\n"
         )
         t0 = time.monotonic()
         lits = bc._literal_names(bc.Tree(self.root))
         self.assertIn("computer", lits)
+        self.assertIn("missing_ff", lits)
+        self.assertIn("missing_vt", lits)
         self.assertLess(time.monotonic() - t0, 0.5, "_literal_names must stay O(n)")
         scale_c.unlink()
 

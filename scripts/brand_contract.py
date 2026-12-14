@@ -259,29 +259,23 @@ def _find_tool(candidates: tuple, label: str) -> str:
 
 
 def _snapshot_for_compile(tree: Tree, work: Path, *, deadline: float | None = None) -> Path:
-    """Return a directory containing the judged snapshot's C sources and headers.
-    For the working tree this is tree.root directly; for --staged it exports only
-    staged index blobs via git checkout-index so unstaged edits cannot leak."""
+    """Return a directory containing the judged snapshot's complete tracked tree.
+    For the working tree this is tree.root directly; for --staged it exports the full
+    staged git index via git checkout-index -a so every tracked header anywhere in the
+    repository (include/, src/, tools/, libs/, user/, etc.) is visible while unstaged
+    edits cannot leak."""
     if not tree.staged:
         return tree.root
     snap = work / "snap"
     snap.mkdir(parents=True, exist_ok=True)
-    rc_ls, out_ls, err_ls = _run_bounded(
-        ["git", "-C", str(tree.root), "ls-files", "--cached", "-z", "--",
-         "Makefile", "include", "src", "tools", "libs"],
-        timeout=120, deadline=deadline, label="git ls-files",
-    )
-    if rc_ls:
-        raise ContractError(f"git ls-files: {err_ls.strip()}")
-    wanted = [rel for rel in out_ls.split("\0") if rel]
-    if not wanted:
-        raise ContractError("staged snapshot has no kernel or tool sources to compile")
     rc_co, _, err_co = _run_bounded(
-        ["git", "-C", str(tree.root), "checkout-index", f"--prefix={snap}/", "-f", "-z", "--stdin"],
-        stdin_text="\0".join(wanted) + "\0", timeout=120, deadline=deadline, label="git checkout-index",
+        ["git", "-C", str(tree.root), "checkout-index", "-a", "-f", f"--prefix={snap}/"],
+        timeout=120, deadline=deadline, label="git checkout-index",
     )
     if rc_co:
         raise ContractError(f"git checkout-index: {err_co.strip()}")
+    if not any(snap.iterdir()):
+        raise ContractError("staged snapshot has no tracked sources to compile")
     return snap
 
 
@@ -386,36 +380,51 @@ def _clean_compile_flags(raw_flags: list, is_clang: bool, snap: Path, drop_src: 
     return out
 
 
+def _mirror_tree(src_root: Path, dst_root: Path, exclude_rels: set[str]) -> None:
+    """Mirror src_root into dst_root using symlinks, excluding exact normalized relative paths
+    in exclude_rels (and skipping .git). Directories that contain no excluded path are symlinked
+    as a single entry so every repository directory (include/, src/, tools/, libs/, user/, etc.)
+    is preserved with minimal filesystem overhead."""
+    norm_excl = {os.path.normpath(p).lstrip("./") for p in exclude_rels if p}
+    split_dirs: set[str] = set()
+    for rel in norm_excl:
+        parent = Path(rel).parent
+        while str(parent) not in ("", "."):
+            split_dirs.add(parent.as_posix())
+            parent = parent.parent
+
+    def _walk(rel_dir: Path) -> None:
+        cur_src = src_root / rel_dir
+        cur_dst = dst_root / rel_dir
+        cur_dst.mkdir(parents=True, exist_ok=True)
+        for entry in cur_src.iterdir():
+            if rel_dir == Path(".") and entry.name == ".git":
+                continue
+            rel_path = entry.name if rel_dir == Path(".") else (rel_dir / entry.name).as_posix()
+            if rel_path in norm_excl:
+                continue
+            dst_entry = cur_dst / entry.name
+            if entry.is_dir() and not entry.is_symlink() and rel_path in split_dirs:
+                _walk(Path(rel_path))
+            elif not dst_entry.exists() and not dst_entry.is_symlink():
+                os.symlink(os.path.abspath(entry), dst_entry)
+
+    _walk(Path("."))
+
+
 def _build_gen_header_mirrors(snap: Path, work: Path, gen_hdr_rels: list) -> tuple[Path, Path]:
-    """Create two complete symlink-mirrored snapshot roots preserving the production directory
-    layout (include/, src/, tools/, libs/) for compiler-evaluated GENERATED_HDRS checking:
-    - clean_snap: excludes all GENERATED_HDRS files,
+    """Create two complete symlink-mirrored snapshot roots preserving the entire repository
+    directory layout for compiler-evaluated GENERATED_HDRS checking:
+    - clean_snap: excludes all exact GENERATED_HDRS paths,
     - canary_snap: identical to clean_snap plus #error canary stubs at every GENERATED_HDRS path.
     Rebasing every -I flag and primary source into each root catches relative probes such as
-    __has_include("../../include/build_info.h") through -Isrc/kernel as well as direct/aliased/
-    token-pasted probes."""
+    __has_include("../../include/build_info.h") or <../user/include/abi_numbers.h> as well as
+    direct/aliased/token-pasted probes."""
     gen_rels = {os.path.normpath(p).lstrip("./") for p in gen_hdr_rels}
     clean_snap = work / "clean_snap"
     canary_snap = work / "canary_snap"
-    clean_snap.mkdir(parents=True, exist_ok=True)
-    canary_snap.mkdir(parents=True, exist_ok=True)
-    for sub in ("include", "src", "tools", "libs"):
-        src_sub = snap / sub
-        if not src_sub.is_dir():
-            continue
-        for dirpath, _dirnames, filenames in os.walk(src_sub):
-            rel_dir = Path(dirpath).relative_to(snap)
-            (clean_snap / rel_dir).mkdir(parents=True, exist_ok=True)
-            (canary_snap / rel_dir).mkdir(parents=True, exist_ok=True)
-            for fn in filenames:
-                rel_posix = (rel_dir / fn).as_posix()
-                if rel_posix in gen_rels:
-                    continue
-                target = (Path(dirpath) / fn).resolve()
-                for dst_root in (clean_snap, canary_snap):
-                    dst = dst_root / rel_dir / fn
-                    if not dst.exists():
-                        os.symlink(target, dst)
+    _mirror_tree(snap, clean_snap, gen_rels)
+    _mirror_tree(snap, canary_snap, gen_rels)
     stub = '#error "brand_contract: build-time generated header included"\n'
     for rel in sorted(gen_rels):
         dst = canary_snap / rel
@@ -851,9 +860,9 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
                 f"{rel}: contract macro dependency {cur_m} contains non-ASCII, UCN, or dollar identifier token"
             )
         if ("##" in body or "%:%:" in body or "??=??=" in body
-                or re.search(r"\b(?:__LINE__|__COUNTER__)\b", body)):
+                or re.search(r"\b(?:__LINE__|__COUNTER__|__builtin_\w+)\b", body)):
             raise ContractError(
-                f"{rel}: contract macro dependency {cur_m} uses location-dependent __LINE__/__COUNTER__ or token pasting (##/%:%:)"
+                f"{rel}: contract macro dependency {cur_m} uses location-dependent __LINE__/__COUNTER__/__builtin_* or token pasting (##/%:%:)"
             )
         for tok in re.findall(r"\b[A-Za-z_]\w*\b", body):
             if tok in all_defs and tok not in visited:
@@ -1308,25 +1317,11 @@ const uint64_t bc_vals[] = {{
         objs = {}
         if to_compile:
             tu_root = work / "tu"
-            tu_root.mkdir(parents=True, exist_ok=True)
-            # Mirror surrounding tracked source/include/inc files via symlinks so relative
-            # includes (e.g. "../../libs/lz4/lz4.h" or ".inc" tables) resolve identically to the
-            # production source tree while keeping the augmented .c files isolated.
+            # Mirror the complete snapshot tree via symlinks, excluding only the augmented
+            # primary .c files and exact GENERATED_HDRS paths, so every tracked header anywhere
+            # in the repository (include/, src/, tools/, libs/, user/, etc.) resolves identically.
             augmented_rels = {rel for _, rel, _, _, _ in to_compile}
-            for sub in ("include", "src", "tools", "libs"):
-                src_sub = snap / sub
-                if not src_sub.is_dir():
-                    continue
-                for dirpath, _dirnames, filenames in os.walk(src_sub):
-                    rel_dir = Path(dirpath).relative_to(snap)
-                    dst_dir = tu_root / rel_dir
-                    dst_dir.mkdir(parents=True, exist_ok=True)
-                    for fn in filenames:
-                        if (rel_dir / fn).as_posix() in augmented_rels:
-                            continue
-                        dst_f = dst_dir / fn
-                        if not dst_f.exists():
-                            os.symlink((Path(dirpath) / fn).resolve(), dst_f)
+            _mirror_tree(snap, tu_root, augmented_rels | gen_rels)
             procs = []
             try:
                 if deadline - time.monotonic() <= 0:
@@ -1336,7 +1331,8 @@ const uint64_t bc_vals[] = {{
                     cpath.parent.mkdir(parents=True, exist_ok=True)
                     opath = work / f"ext_{key}.o"
                     cpath.write_text(src, encoding="utf-8")
-                    proc = _spawn_supervised([*cc_cmd, *flags, "-c", rel, "-o", str(opath)], cwd=str(tu_root))
+                    tu_flags = _rebase_flags_to_snap(flags, snap, tu_root)
+                    proc = _spawn_supervised([*cc_cmd, *tu_flags, "-c", rel, "-o", str(opath)], cwd=str(tu_root))
                     procs.append((key, rel, opath, proc))
 
                 def _wait_one(item):
@@ -1718,7 +1714,7 @@ def _literal_names(tree: Tree) -> dict:
             if at_bol and c == "#":
                 at_bol = False
                 i += 1
-                while i < n and text[i] in (" ", "\t"):
+                while i < n and text[i] in (" ", "\t", "\f", "\v"):
                     i += 1
                 dstart = i
                 while i < n and (text[i].isalnum() or text[i] == "_"):
@@ -1736,7 +1732,7 @@ def _literal_names(tree: Tree) -> dict:
                     i += 1
                 if text[istart:i] == "icon_get_by_name":
                     j = i
-                    while j < n and text[j] in (" ", "\t", "\r", "\n"):
+                    while j < n and text[j] in (" ", "\t", "\r", "\n", "\f", "\v"):
                         j += 1
                     if j < n and text[j] == "(":
                         frame = [cond_depth > 0, j + 1, False]
