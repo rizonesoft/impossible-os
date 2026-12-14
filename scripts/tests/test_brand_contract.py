@@ -1115,6 +1115,38 @@ class ContractGeneration(unittest.TestCase):
         (self.root / "tools/irespack.c").write_text(pack_orig)
         subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True)
 
+        # P2: Tracked files under .claude/ (e.g. .claude/agents/checks-runner.md) must remain
+        # visible in mirrors so combined tracked + generated-header probes fail in both modes.
+        claude_tracked = self.root / ".claude/agents/checks-runner.md"
+        claude_tracked.parent.mkdir(parents=True, exist_ok=True)
+        claude_tracked.write_text("# tracked agent doc\n")
+        edit(self.root, "tools/irespack.c", "#define IRES_VERSION    1",
+             '#if __has_include("../.claude/agents/checks-runner.md") && __has_include("../include/build_info.h")\n'
+             '#define IRES_VERSION    2\n#else\n#define IRES_VERSION    1\n#endif')
+        refused(self, self.root, "build_info.h")
+        subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True)
+        with self.assertRaises(bc.ContractError) as ctx_claude:
+            bc.generate(bc.Tree(self.root, staged=True))
+        self.assertIn("build_info.h", str(ctx_claude.exception))
+        (self.root / "tools/irespack.c").write_text(pack_orig)
+        subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True)
+
+        # P2: TMPDIR pointing inside the working checkout must not cause recursive mirror expansion.
+        repo_tmp = self.root / "tmp"
+        repo_tmp.mkdir(parents=True, exist_ok=True)
+        old_tmpdir = os.environ.get("TMPDIR")
+        old_tempdir = tempfile.tempdir
+        try:
+            os.environ["TMPDIR"] = str(repo_tmp)
+            tempfile.tempdir = str(repo_tmp)
+            self.assertEqual(generate(self.root)["cursors"]["rules"]["target_size"], 24)
+        finally:
+            if old_tmpdir is None:
+                os.environ.pop("TMPDIR", None)
+            else:
+                os.environ["TMPDIR"] = old_tmpdir
+            tempfile.tempdir = old_tempdir
+
         # P2: Location-sensitive compiler builtins (e.g. __builtin_LINE()) with a bounded range
         # excluding both sampled #line locations must be refused in the reachable macro closure.
         helper.write_text(

@@ -380,18 +380,33 @@ def _clean_compile_flags(raw_flags: list, is_clang: bool, snap: Path, drop_src: 
     return out
 
 
-def _mirror_tree(src_root: Path, dst_root: Path, exclude_rels: set[str]) -> None:
+def _mirror_tree(src_root: Path, dst_root: Path, exclude_rels: set[str],
+                 *, prune_dir: Path | None = None, deadline: float | None = None) -> None:
     """Mirror src_root into dst_root with real directories and file-level symlinks,
-    excluding exact normalized relative paths in exclude_rels (and skipping .git, .claude,
-    and build). Real directory ancestry ensures relative traversal such as
+    excluding exact normalized relative paths in exclude_rels (and skipping .git, build,
+    runtime .claude/overnight, and prune_dir so repo-local TMPDIR never recurses).
+    Real directory ancestry ensures relative traversal such as
     __has_include("../include/build_info.h") from tools/ stays inside dst_root."""
     norm_excl = {os.path.normpath(p).lstrip("./") for p in exclude_rels if p}
-    skip_top = {".git", ".claude", "build"}
+    skip_top = {".git", "build"}
+    skip_rel = {".claude/overnight"}
+    prune_resolved = prune_dir.resolve() if prune_dir is not None else None
     dst_root.mkdir(parents=True, exist_ok=True)
     for dirpath, dirnames, filenames in os.walk(src_root):
+        if deadline is not None and time.monotonic() > deadline:
+            raise ContractError("brand_contract: extraction deadline exceeded while mirroring snapshot")
         rel_dir = Path(dirpath).relative_to(src_root)
-        if rel_dir == Path("."):
-            dirnames[:] = [d for d in dirnames if d not in skip_top]
+        kept = []
+        for d in dirnames:
+            if rel_dir == Path(".") and d in skip_top:
+                continue
+            d_rel = d if rel_dir == Path(".") else (rel_dir / d).as_posix()
+            if d_rel in skip_rel:
+                continue
+            if prune_resolved is not None and (Path(dirpath) / d).resolve() == prune_resolved:
+                continue
+            kept.append(d)
+        dirnames[:] = kept
         cur_dst = dst_root if rel_dir == Path(".") else (dst_root / rel_dir)
         cur_dst.mkdir(parents=True, exist_ok=True)
         for fn in filenames:
@@ -403,7 +418,8 @@ def _mirror_tree(src_root: Path, dst_root: Path, exclude_rels: set[str]) -> None
                 os.symlink(os.path.abspath(os.path.join(dirpath, fn)), dst_entry)
 
 
-def _build_gen_header_mirrors(snap: Path, work: Path, gen_hdr_rels: list) -> tuple[Path, Path]:
+def _build_gen_header_mirrors(snap: Path, work: Path, gen_hdr_rels: list,
+                              *, deadline: float | None = None) -> tuple[Path, Path]:
     """Create two complete symlink-mirrored snapshot roots preserving the entire repository
     directory layout for compiler-evaluated GENERATED_HDRS checking:
     - clean_snap: excludes all exact GENERATED_HDRS paths,
@@ -414,8 +430,8 @@ def _build_gen_header_mirrors(snap: Path, work: Path, gen_hdr_rels: list) -> tup
     gen_rels = {os.path.normpath(p).lstrip("./") for p in gen_hdr_rels}
     clean_snap = work / "clean_snap"
     canary_snap = work / "canary_snap"
-    _mirror_tree(snap, clean_snap, gen_rels)
-    _mirror_tree(snap, canary_snap, gen_rels)
+    _mirror_tree(snap, clean_snap, gen_rels, prune_dir=work, deadline=deadline)
+    _mirror_tree(snap, canary_snap, gen_rels, prune_dir=work, deadline=deadline)
     stub = '#error "brand_contract: build-time generated header included"\n'
     for rel in sorted(gen_rels):
         dst = canary_snap / rel
@@ -1091,7 +1107,9 @@ def _compile_extractors(tree: Tree) -> dict:
         env = _makefile_build_env(snap, deadline=deadline)
         gen_hdr_rels = [os.path.normpath(p).lstrip("./") for p in shlex.split(env.get("GENERATED_HDRS", "")) if p]
         gen_rels = set(gen_hdr_rels)
-        clean_snap, canary_snap = _build_gen_header_mirrors(snap, work, gen_hdr_rels) if gen_hdr_rels else (None, None)
+        clean_snap, canary_snap = (
+            _build_gen_header_mirrors(snap, work, gen_hdr_rels, deadline=deadline) if gen_hdr_rels else (None, None)
+        )
         objcopy = _find_tool((env["OBJCOPY"], "llvm-objcopy-19", "llvm-objcopy"), "ELF section extractor")
 
         icon_cc, icon_flags = _tu_spec(snap, env, "icon")
@@ -1312,7 +1330,7 @@ const uint64_t bc_vals[] = {{
             # primary .c files and exact GENERATED_HDRS paths, so every tracked header anywhere
             # in the repository (include/, src/, tools/, libs/, user/, etc.) resolves identically.
             augmented_rels = {rel for _, rel, _, _, _ in to_compile}
-            _mirror_tree(snap, tu_root, augmented_rels | gen_rels)
+            _mirror_tree(snap, tu_root, augmented_rels | gen_rels, prune_dir=work, deadline=deadline)
             procs = []
             try:
                 if deadline - time.monotonic() <= 0:
