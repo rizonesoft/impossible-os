@@ -88,9 +88,10 @@ The first-use fixes from the testers' complaints of 2026-12-08 (todo/answers.md 
 | Done | Section       | Deliverable                                                            | Needs | Items |
 | :--: | ------------- | ---------------------------------------------------------------------- | ----- | ----: |
 | [x]  | `D06 T03 §1`  | Modifier Key Tracking                                                  | none  |    10 |
-| [ ]  | `D06 T03 §2`  | Key Event Struct + Dispatch Pipeline                                   | none  |     5 |
+| [ ]  | `D06 T03 §2`  | Key Event Struct + Dispatch Pipeline                                   | none  |    50 |
+| [ ]  | `D06 T03 §6`  | Review follow-up: Key Event Struct + Dispatch Pipeline                 | none  |     6 |
 | [ ]  | `D06 T03 §3`  | Focus Model and Tab Navigation                                         | none  |     6 |
-| [ ]  | `D06 T03 §5`  | Bare-Metal Input Bugs (Focus + Mouse)                                  | none  |    11 |
+| [ ]  | `D06 T03 §5`  | Bare-Metal Input Bugs (Focus + Mouse)                                  | none  |    12 |
 | [ ]  | `D09 T08 §1`  | Terminal Cell Grid                                                     | none  |    15 |
 | [ ]  | `D08 T08 §1`  | Minimize / Maximize / Restore                                          | none  |    11 |
 | [ ]  | `D08 T08 §8`  | Compositor Performance                                                 | none  |    13 |
@@ -228,4 +229,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                              | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                | none  |    13 |
 
-<!-- track: end sha256=dcbd8649c71c3669c1897e53955fd63b5817e4c7313cdb034fa80167315123e8 -->
+<!-- track: end sha256=a1682922fa0b2e8629d8f4ab1f046a879c61e81bc79d6052a56aeec6bf5b2ee3 -->

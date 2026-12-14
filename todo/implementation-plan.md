@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1083 of 2982 sections complete (36%).** 125 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1083 of 2984 sections complete (36%).** 125 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -429,7 +429,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 
 Nothing runs until the machine boots, and a boot defect hides every defect behind it. This phase carries the loader, the boot_info handoff, boot entries and the menu, Secure Boot and TPM measurement, diagnostics, network boot, resume and recovery. Rows that wait on later work (the installer, storage repair) sit in the phase of what they wait on. The phase opens with the higher-half kernel relocation (D02 T33 sections 2 to 7): the kernel image ends within 10 KB of the 0x800000 user base, and those six rows lead every other product row until they are done (operator, 2026-12-06; `todo-plan.py --check` refuses a plan that moves them). Behind them come the first-use rows public testers hit on 2026-12-08 (keyboard input and focus, the terminal, working window buttons, and the demo-image gate that proves them; `todo/answers.md` Q118). Then the Windows 11 desktop's base (operator, 2026-12-09, Q122): the building blocks the UI engines need (theme, render targets, clip and transform state, the core tween engine, accessibility nodes, file associations), the Impossible SDK import, then the UI framework engines (D08 T18 sections 1 to 24) in order.
 
-> **Pinned first:** `D05 T04 §24`, `D02 T12 §44`, `D02 T12 §47`, `D05 T04 §23`, `D02 T12 §45`, `D02 T12 §46`, `D05 T04 §19`, `D05 T04 §20`, `D02 T12 §41`, `D02 T12 §42`, `D02 T12 §36`, `D02 T12 §37`, `D02 T12 §38`, `D02 T12 §39`, `D02 T12 §40`, `D02 T12 §3`, `D02 T12 §6`, `D02 T05 §1`, `D02 T05 §3`, `D02 T15 §4`, `D02 T05 §9`, `D02 T12 §14`, `D02 T14 §14`, `D02 T33 §20`, `D02 T33 §7`, `D02 T33 §19`, `D01 T27 §9`, `D10 T07 §5`, `D02 T33 §11`, `D06 T03 §2`, `D06 T03 §3`, `D06 T03 §5`, `D09 T08 §1`, `D08 T08 §1`, `D08 T08 §8`, `D08 T08 §9`, `D08 T08 §11`, `D15 T04 §9`, `D03 T06 §1`, `D03 T06 §2`, `D02 T08 §23`, `D03 T06 §8`, `D03 T06 §3`, `D03 T06 §15`, `D03 T06 §16`, `D03 T06 §6`, `D03 T07 §8`, `D03 T07 §1`, `D03 T07 §9`, `D03 T07 §3`, `D03 T07 §6`, `D03 T07 §4`, `D04 T02 §7`, `D08 T08 §12`, `D08 T07 §1`, `D09 T02 §1`, `D08 T01 §11`, `D08 T01 §16`, `D08 T01 §17`, `D08 T01 §12`, `D08 T01 §13`, `D08 T01 §15`, `D08 T01 §14`, `D08 T01 §20`, `D11 T15 §1`, `D08 T18 §1`, `D08 T18 §2`, `D08 T18 §3`, `D08 T18 §4`, `D08 T18 §5`, `D08 T18 §6`, `D08 T18 §7`, `D08 T18 §8`, `D08 T18 §9`, `D08 T18 §10`, `D08 T18 §11`, `D08 T18 §12`, `D08 T18 §13`, `D08 T18 §14`, `D08 T18 §15`, `D08 T18 §16`, `D08 T18 §17`, `D08 T18 §18`, `D08 T18 §19`, `D08 T18 §20`, `D08 T18 §21`, `D08 T18 §22`, `D08 T18 §23`, `D08 T18 §24`, `D08 T08 §2`, `D08 T09 §3`, `D08 T08 §4`, `D06 T06 §2`, `D08 T10 §1`, `D08 T10 §5`, `D08 T04 §2`, `D08 T04 §3`, `D08 T11 §1`, `D08 T11 §2`, `D08 T11 §3`, `D08 T11 §8`, `D08 T11 §4`, `D08 T12 §2`, `D08 T12 §5`, `D08 T12 §3`, `D09 T09 §1`, `D09 T09 §2`, `D09 T09 §3`, `D08 T08 §10`, `D03 T01 §1`, `D03 T01 §3`, `D03 T01 §15`, `D03 T01 §14`, `D03 T03 §2`, `D03 T04 §1`, `D03 T04 §2`, `D03 T04 §3`, `D03 T04 §4`, `D03 T04 §5`, `D03 T03 §16`, `D03 T03 §3`, `D03 T05 §8`, `D03 T05 §1`
+> **Pinned first:** `D05 T04 §24`, `D02 T12 §44`, `D02 T12 §47`, `D05 T04 §23`, `D02 T12 §45`, `D02 T12 §46`, `D05 T04 §19`, `D05 T04 §20`, `D02 T12 §41`, `D02 T12 §42`, `D02 T12 §36`, `D02 T12 §37`, `D02 T12 §38`, `D02 T12 §39`, `D02 T12 §40`, `D02 T12 §3`, `D02 T12 §6`, `D02 T05 §1`, `D02 T05 §3`, `D02 T15 §4`, `D02 T05 §9`, `D02 T12 §14`, `D02 T14 §14`, `D02 T33 §20`, `D02 T33 §7`, `D02 T33 §19`, `D01 T27 §9`, `D10 T07 §5`, `D02 T33 §11`, `D06 T03 §2`, `D06 T03 §6`, `D06 T03 §3`, `D06 T03 §5`, `D09 T08 §1`, `D08 T08 §1`, `D08 T08 §8`, `D08 T08 §9`, `D08 T08 §11`, `D15 T04 §9`, `D03 T06 §1`, `D03 T06 §2`, `D02 T08 §23`, `D03 T06 §8`, `D03 T06 §3`, `D03 T06 §15`, `D03 T06 §16`, `D03 T06 §6`, `D03 T07 §8`, `D03 T07 §1`, `D03 T07 §9`, `D03 T07 §3`, `D03 T07 §6`, `D03 T07 §4`, `D04 T02 §7`, `D08 T08 §12`, `D08 T07 §1`, `D09 T02 §1`, `D08 T01 §11`, `D08 T01 §16`, `D08 T01 §17`, `D08 T01 §12`, `D08 T01 §13`, `D08 T01 §15`, `D08 T01 §14`, `D08 T01 §20`, `D11 T15 §1`, `D08 T18 §1`, `D08 T18 §2`, `D08 T18 §3`, `D08 T18 §4`, `D08 T18 §5`, `D08 T18 §6`, `D08 T18 §7`, `D08 T18 §8`, `D08 T18 §9`, `D08 T18 §10`, `D08 T18 §11`, `D08 T18 §12`, `D08 T18 §13`, `D08 T18 §14`, `D08 T18 §15`, `D08 T18 §16`, `D08 T18 §17`, `D08 T18 §18`, `D08 T18 §19`, `D08 T18 §20`, `D08 T18 §21`, `D08 T18 §22`, `D08 T18 §23`, `D08 T18 §24`, `D08 T08 §2`, `D08 T09 §3`, `D08 T08 §4`, `D06 T06 §2`, `D08 T10 §1`, `D08 T10 §5`, `D08 T04 §2`, `D08 T04 §3`, `D08 T11 §1`, `D08 T11 §2`, `D08 T11 §3`, `D08 T11 §8`, `D08 T11 §4`, `D08 T12 §2`, `D08 T12 §5`, `D08 T12 §3`, `D09 T09 §1`, `D09 T09 §2`, `D09 T09 §3`, `D08 T08 §10`, `D03 T01 §1`, `D03 T01 §3`, `D03 T01 §15`, `D03 T01 §14`, `D03 T03 §2`, `D03 T04 §1`, `D03 T04 §2`, `D03 T04 §3`, `D03 T04 §4`, `D03 T04 §5`, `D03 T03 §16`, `D03 T03 §3`, `D03 T05 §8`, `D03 T05 §1`
 
 | Done | Section       | Deliverable                                                                                          | Needs      | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ---------- | ----: |
@@ -462,9 +462,10 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D01 T27 §9`  | Stable Ids for Discovered OS Entries                                                                 | none       |     4 |
 | [ ]  | `D10 T07 §5`  | Base Relocations                                                                                     | none       |     9 |
 | [ ]  | `D02 T33 §11` | Unpark the Ceiling-Stalled Kernel Queue                                                              | none       |    11 |
-| [ ]  | `D06 T03 §2`  | Key Event Struct + Dispatch Pipeline                                                                 | none       |     5 |
+| [ ]  | `D06 T03 §2`  | Key Event Struct + Dispatch Pipeline                                                                 | none       |    50 |
+| [ ]  | `D06 T03 §6`  | Review follow-up: Key Event Struct + Dispatch Pipeline                                               | none       |     6 |
 | [ ]  | `D06 T03 §3`  | Focus Model and Tab Navigation                                                                       | none       |     6 |
-| [ ]  | `D06 T03 §5`  | Bare-Metal Input Bugs (Focus + Mouse)                                                                | none       |    11 |
+| [ ]  | `D06 T03 §5`  | Bare-Metal Input Bugs (Focus + Mouse)                                                                | none       |    12 |
 | [ ]  | `D09 T08 §1`  | Terminal Cell Grid                                                                                   | none       |    15 |
 | [ ]  | `D08 T08 §1`  | Minimize / Maximize / Restore                                                                        | none       |    11 |
 | [ ]  | `D08 T08 §8`  | Compositor Performance                                                                               | none       |    13 |
@@ -603,6 +604,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D00 T11 §59` | Review follow-up: Integration check scope: path equivalence, stalled checks and guest locks          | none       |     3 |
 | [ ]  | `D00 T12 §4`  | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated                 | none       |     4 |
 | [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                                                 | none       |    11 |
+| [ ]  | `D00 T14 §9`  | The integrator reads each batch before it lands                                                      | none       |     5 |
 | [x]  | `D02 T12 §35` | Review follow-up: Native signatures of the file services                                             | none       |    51 |
 | [x]  | `D02 T12 §34` | Per-service SSDT argument counts                                                                     | none       |    59 |
 | [x]  | `D02 T33 §27` | Review follow-up 2: Per-Process PML4: Kernel High Shared, User Low Private                           | none       |    18 |
@@ -2135,31 +2137,32 @@ Disks need the driver model of Phase 4, and everything from the registry hives t
 
 The window manager, the compositor, the input system and the control library are the base the graphics stack and the shell are built on, so they precede both.
 
-| Done | Section      | Deliverable                               | Needs | Items |
-| :--: | ------------ | ----------------------------------------- | ----- | ----: |
-| [x]  | `D06 T01 §1` | Minimize, Maximize, Restore               | none  |     1 |
-| [x]  | `D06 T01 §2` | Resize by Dragging Window Edges           | none  |     1 |
-| [x]  | `D06 T01 §3` | Snap to Left/Right Half                   | none  |     1 |
-| [x]  | `D06 T01 §4` | Global Hotkeys                            | none  |     1 |
-| [x]  | `D06 T02 §1` | Dirty Rect Tracking Infrastructure        | none  |     1 |
-| [/]  | `D06 T02 §2` | Partial Wallpaper Restore                 | none  |     2 |
-| [/]  | `D06 T02 §3` | Per-Window Damage and Compositor Loop     | none  |     3 |
-| [/]  | `D06 T02 §4` | Frame Timing and VSync                    | none  |     2 |
-| [ ]  | `D06 T02 §5` | Terminal Render Clipping (Boot Bleed Fix) | none  |     4 |
-| [ ]  | `D06 T03 §4` | Global Hotkey Dispatch Table              | none  |     6 |
-| [/]  | `D06 T04 §1` | Checkbox and Radio Button                 | none  |     2 |
-| [/]  | `D06 T04 §2` | Progress Bar                              | none  |     2 |
-| [/]  | `D06 T04 §3` | Listbox with Scrollbar                    | none  |     2 |
-| [/]  | `D06 T04 §4` | Combobox (Dropdown)                       | none  |     2 |
-| [/]  | `D06 T04 §5` | Context Menu (Popup)                      | none  |     2 |
-| [/]  | `D06 T05 §1` | Desktop Icon Click Actions                | none  |     2 |
-| [x]  | `D06 T05 §4` | Start Menu Program Launch                 | none  |     1 |
-| [/]  | `D06 T05 §5` | Power and Settings Buttons                | none  |     2 |
-| [x]  | `D06 T06 §1` | Icon Data Model and Grid Layout           | none  |     1 |
-| [/]  | `D06 T06 §3` | Dynamic Icons from Desktop Directory      | none  |     3 |
-| [/]  | `D06 T06 §4` | Icon Interaction (Select, Drag, Rename)   | none  |     4 |
-| [ ]  | `D06 T06 §5` | Shortcut (.lnk) File Support              | none  |     6 |
-| [ ]  | `D06 T06 §6` | File Type Icon Association                | none  |     7 |
+| Done | Section      | Deliverable                                            | Needs | Items |
+| :--: | ------------ | ------------------------------------------------------ | ----- | ----: |
+| [x]  | `D06 T01 §1` | Minimize, Maximize, Restore                            | none  |     1 |
+| [x]  | `D06 T01 §2` | Resize by Dragging Window Edges                        | none  |     1 |
+| [x]  | `D06 T01 §3` | Snap to Left/Right Half                                | none  |     1 |
+| [x]  | `D06 T01 §4` | Global Hotkeys                                         | none  |     1 |
+| [x]  | `D06 T02 §1` | Dirty Rect Tracking Infrastructure                     | none  |     1 |
+| [/]  | `D06 T02 §2` | Partial Wallpaper Restore                              | none  |     2 |
+| [/]  | `D06 T02 §3` | Per-Window Damage and Compositor Loop                  | none  |     3 |
+| [/]  | `D06 T02 §4` | Frame Timing and VSync                                 | none  |     2 |
+| [ ]  | `D06 T02 §5` | Terminal Render Clipping (Boot Bleed Fix)              | none  |     4 |
+| [ ]  | `D06 T03 §4` | Global Hotkey Dispatch Table                           | none  |     6 |
+| [/]  | `D06 T04 §1` | Checkbox and Radio Button                              | none  |     2 |
+| [/]  | `D06 T04 §2` | Progress Bar                                           | none  |     2 |
+| [/]  | `D06 T04 §3` | Listbox with Scrollbar                                 | none  |     2 |
+| [/]  | `D06 T04 §4` | Combobox (Dropdown)                                    | none  |     2 |
+| [/]  | `D06 T04 §5` | Context Menu (Popup)                                   | none  |     2 |
+| [ ]  | `D06 T04 §6` | Textbox Proportional Layout, Clipping, and Hit-Testing | none  |     6 |
+| [/]  | `D06 T05 §1` | Desktop Icon Click Actions                             | none  |     2 |
+| [x]  | `D06 T05 §4` | Start Menu Program Launch                              | none  |     1 |
+| [/]  | `D06 T05 §5` | Power and Settings Buttons                             | none  |     2 |
+| [x]  | `D06 T06 §1` | Icon Data Model and Grid Layout                        | none  |     1 |
+| [/]  | `D06 T06 §3` | Dynamic Icons from Desktop Directory                   | none  |     3 |
+| [/]  | `D06 T06 §4` | Icon Interaction (Select, Drag, Rename)                | none  |     4 |
+| [ ]  | `D06 T06 §5` | Shortcut (.lnk) File Support                           | none  |     6 |
+| [ ]  | `D06 T06 §6` | File Type Icon Association                             | none  |     7 |
 
 ### Phase 7 -- Networking
 
