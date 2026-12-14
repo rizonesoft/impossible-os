@@ -179,7 +179,7 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
 - [/] [plan] Boot backlog bypasses the live interactive reservation
   - P2, plan pass at `456744d6c`, `src/kernel/drivers/keyboard.c:264-290`
   - Recommendation: Provide independent interactive admission capacity across mode transitions, preserving previously accepted shell bytes. Add a takeover regression with a full downstream ring and 512 pending non-live character presses, then require immediate Gallery delivery before a shell read.
-  - Implemented: removing shared-queue backpressure and enforcing admission capacity reservation ensures every drain empties `s_key_evt_ring` cleanly into the 1024-byte downstream rings without starving Gallery across boot takeover or live mode.
+  - Implemented: removing shared-queue backpressure and enforcing admission capacity reservation ensures every `wm_needs_redraw()` drain (which runs BEFORE `wm_handle_mouse()` focus transitions) empties `s_key_evt_ring` cleanly into the 1024-byte downstream rings without starving Gallery across boot takeover or live mode; verified with 1023-byte takeover boundary + independent live Gallery delivery in `test_input_key_event_queue_and_dispatch()`.
 - [/] [plan] Asynchronous reclamation can replay an already applied textbox edit
   - P2, plan pass at `456744d6c`, `src/desktop/wm.c:1059-1081`
   - Implemented: `input_drain_key_events_locked()` pops each event atomically via `input_pop_key_event_targeted()` BEFORE dispatching, eliminating peek-then-consume offset drift and replay under concurrent `input_reclaim_stale_terminal_events()`.
@@ -214,6 +214,23 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
   - P3, reconciliation pass at `44d4dc021`, `todo/06-desktop-foundation/TODO-03-input-system.md:200-207`
   - Recommendation: Reconcile the remaining dispatch and capacity descriptions with s_dispatch_busy, the shared 256-slot non-character threshold and both 1024-byte downstream rings. Correct the diagram and distinguish the two remaining section 6 obligations from the original three findings.
   - Implemented: reconciled all remaining `s_dispatch_busy`, shared 256-slot non-character threshold, and 1024-byte `TERM_INPUT_BUF` / `KB_BUFFER_SIZE` descriptions in `TODO-03` and `docs/desktop/input-system.md` (including the mermaid diagram) and updated the §6 Implementation Order row to distinguish the 2 remaining cross-subsystem items from the 3 at chain stop.
+
+- [/] Physical USB modifier-only reports still bypass combined modifier tracking
+  - P2, reconciliation pass at `47bb8b716`, `src/kernel/drivers/xhci_dev.c:1396-1415`
+  - Recommendation: Publish validated per-device modifier updates before processing new usages, release the source on teardown and exercise mixed-device input through the physical parser.
+  - Tracked in §6 (`TODO-03` line 292) and owned by `01-boot-platform/TODO-17-xhci-usb-boot.md §7` (outside §2 lease; `keyboard_usb_update_modifiers()` / `keyboard_usb_source_release()` are already shipped).
+- [/] Repeated shell replacement permanently consumes scheduler slots
+  - P2, reconciliation pass at `47bb8b716`, `src/kernel/sched/task.c:832-837`
+  - Recommendation: Implement scheduler-owned slot reuse with stable task identity and verify more than TASK_MAX replacement cycles followed by unrelated task creation.
+  - Tracked in §6 (`TODO-03` line 295) and owned by `03-memory-concurrency/TODO-06-scheduler-enhancement.md §13` (outside §2 lease; `terminal.c` already calls `task_cleanup()` on exited/failed shells).
+- [/] Takeover regression leaves shared-queue saturation untested
+  - P3, reconciliation pass at `47bb8b716`, `src/kernel/test/test_desktop.c:2781-2803`
+  - Recommendation: Add a takeover case with 511 occupied downstream bytes and 512 queued shell characters. Verify the promised interactive admission behavior and exact shell readback, or explicitly reconcile the plan with the enforced compositor ordering.
+  - Implemented: reconciled the §2 takeover note (line 182) with the enforced compositor ordering (`wm_needs_redraw()` drains `s_key_evt_ring` before `wm_handle_mouse()` can change focus on a live desktop), alongside the 1023-byte takeover boundary + independent live Gallery `"go"` regression in `test_input_key_event_queue_and_dispatch()`.
+- [/] Public input contract still describes obsolete capacity and admission rules
+  - P3, reconciliation pass at `47bb8b716`, `include/kernel/input.h:41-63`
+  - Recommendation: Document the 512-event queue, 256-event disposable traffic threshold, 1023 usable downstream bytes and every admission rejection condition.
+  - Implemented: updated `KEY_EVENT_QUEUE_SIZE` and `input_push_key_event()` contract comments in `include/kernel/input.h:41-66` to document the 512-event queue, 256-event disposable traffic threshold, 1023 usable downstream bytes (`TERM_INPUT_BUF` / `KB_BUFFER_SIZE`), and all admission rejection conditions.
 
 ## 3. Focus Model and Tab Navigation
 Tab key cycles focus between controls within the focused window.

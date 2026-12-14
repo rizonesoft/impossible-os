@@ -38,8 +38,11 @@ uint16_t input_get_modifiers(void);
  * focused control -> focused terminal (dropping unhandled or unfocused keys
  * on a live desktop; falling back to open terminal or console ring only in
  * non-live headless/boot/test modes). */
-/* Capacity of the IRQ-safe key event queue. 512 slots hold 256 full PS/2
- * make+break pairs, matching TERM_INPUT_BUF (255-char headless type-ahead). */
+/* Capacity of the IRQ-safe key event queue (512 events). Disposable
+ * non-character traffic is capped once queue occupancy reaches 256 (exempting
+ * character presses, Alt+F4, and focused-control extended Delete). Both
+ * downstream shell rings (TERM_INPUT_BUF and KB_BUFFER_SIZE) are 1024 bytes
+ * (1023 usable slots each) with atomic admission-time capacity reservation. */
 #define KEY_EVENT_QUEUE_SIZE 512u
 
 struct key_event {
@@ -59,7 +62,10 @@ typedef int (*input_hotkey_fn)(const struct key_event *ev);
 void input_set_hotkey_handler(input_hotkey_fn fn);
 
 /* Push a key event into the IRQ-safe key event queue.
- * Returns 0 on success, -1 if ev is NULL or the queue is full (event dropped). */
+ * Returns 0 on success, -1 if ev is NULL, the queue is full (512 events),
+ * disposable non-character traffic hits the 256-event threshold, or a
+ * shell-bound character press cannot reserve a free slot in its 1023-byte
+ * downstream ring (TERM_INPUT_BUF or KB_BUFFER_SIZE) (event dropped). */
 int input_push_key_event(const struct key_event *ev);
 
 /* Pop the oldest key event from the IRQ-safe key event queue.
