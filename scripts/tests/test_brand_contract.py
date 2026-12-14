@@ -462,7 +462,7 @@ class ContractGeneration(unittest.TestCase):
              "    uint8_t width;\n    uint16_t height;\n} ires_size_entry_t;")
         edit(self.root, "src/kernel/icon_store.c", "    uint16_t width;\n    uint16_t height;\n} ires_size_entry_t;",
              "    uint8_t width;\n    uint16_t height;\n} ires_size_entry_t;")
-        refused(self, self.root, "1 to 255")
+        refused(self, self.root, "compiler refused extractor TU")
         (self.root / "tools/irespack.c").write_text(packer)
         (self.root / "src/kernel/icon_store.c").write_text(store)
 
@@ -550,21 +550,64 @@ class ContractGeneration(unittest.TestCase):
         (self.root / "tools/irespack.c").write_text(packer)
 
         # P2: Extractor include search path matches production in BOTH working tree and --staged
-        # (<include/cursor.h> is absent; tracked <libs/lz4/lz4.h> under src/ is present).
+        # (<include/cursor.h> is absent; tracked <libs/lz4/lz4.h> and generated <boot_proto_sha.h> are present).
         edit(self.root, "src/kernel/drivers/cursor.c", "#define XCUR_TARGET_SIZE 24",
              "#if __has_include(<include/cursor.h>)\n#define XCUR_TARGET_SIZE 32\n#else\n#define XCUR_TARGET_SIZE 24\n#endif")
         self.assertEqual(generate(self.root)["cursors"]["rules"]["target_size"], 24)
         (self.root / "src/kernel/drivers/cursor.c").write_text(cur_c)
 
         edit(self.root, "src/kernel/drivers/cursor.c", "#define XCUR_TARGET_SIZE 24",
-             "#if __has_include(<libs/lz4/lz4.h>)\n#define XCUR_TARGET_SIZE 32\n#else\n#define XCUR_TARGET_SIZE 24\n#endif")
-        work_target = generate(self.root)["cursors"]["rules"]["target_size"]
-        self.assertEqual(work_target, 32)
+             "#if __has_include(<libs/lz4/lz4.h>) && __has_include(<boot_proto_sha.h>)\n"
+             "#define XCUR_TARGET_SIZE 32\n#else\n#define XCUR_TARGET_SIZE 24\n#endif")
+        self.assertEqual(generate(self.root)["cursors"]["rules"]["target_size"], 32)
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True)
-        staged_target = bc.generate(bc.Tree(self.root, staged=True))["cursors"]["rules"]["target_size"]
-        self.assertEqual(staged_target, 32)
+        self.assertEqual(bc.generate(bc.Tree(self.root, staged=True))["cursors"]["rules"]["target_size"], 32)
         (self.root / "src/kernel/drivers/cursor.c").write_text(cur_c)
+
+        # P1: __INCLUDE_LEVEL__ is 0 (primary TU, not #include'd), so a level-gated 64-byte table is caught.
+        edit(self.root, "tools/irespack.c", "#define IRES_NAME_TABLE_MAX 4096",
+             "#if __INCLUDE_LEVEL__ > 0\n#define IRES_NAME_TABLE_MAX 4096\n#else\n#define IRES_NAME_TABLE_MAX 64\n#endif")
+        refused(self, self.root, "64 fit")
+        (self.root / "tools/irespack.c").write_text(packer)
+
+        # P1: scalar_storage_order("big-endian") on packer ires_header_t is refused by wire-specimen comparison.
+        edit(self.root, "tools/irespack.c", "typedef struct __attribute__((packed)) {",
+             'typedef struct __attribute__((packed, scalar_storage_order("big-endian"))) {')
+        refused(self, self.root, "incompatible byte order")
+        (self.root / "tools/irespack.c").write_text(packer)
+
+        # P2: KERNEL_TU_FLAGS defines from Makefile reach cursor extraction directly.
+        mk_orig = (self.root / "Makefile").read_text()
+        edit(self.root, "Makefile", "KERNEL_TU_FLAGS = $(CFLAGS)", "KERNEL_TU_FLAGS = $(CFLAGS) -DTEST_TU_TARGET=32")
+        edit(self.root, "src/kernel/drivers/cursor.c", "#define XCUR_TARGET_SIZE 24",
+             "#ifdef TEST_TU_TARGET\n#define XCUR_TARGET_SIZE 32\n#else\n#define XCUR_TARGET_SIZE 24\n#endif")
+        self.assertEqual(generate(self.root)["cursors"]["rules"]["target_size"], 32)
+        (self.root / "Makefile").write_text(mk_orig)
+        (self.root / "src/kernel/drivers/cursor.c").write_text(cur_c)
+
+        # P3: Isolate loader_size_count_max with every other size limit at >= 256.
+        base_ext = bc._compile_extractors(bc.Tree(self.root))
+        base_ext["pack"]["max_sizes"] = 256
+        base_ext["pack"]["icon_data_sizes_len"] = 256
+        base_ext["pack"]["size_count"] = 256
+        base_ext["pack"]["supported_sizes"] = list(range(1, 257))
+        base_ext["pack"]["accepted_icons"] = ["folder_closed", None]
+        base_ext["pack"]["size_table_bytes"] = 256 * base_ext["pack"]["size_elem_bytes"]
+        base_ext["pack"]["per_icon_sizes_bytes"] = 256 * base_ext["pack"]["wire_layout"][28]
+        wl = list(base_ext["pack"]["wire_layout"])
+        wl[20] = 65535  # ires_header_t.size_count max = uint16_t
+        base_ext["pack"]["wire_layout"] = tuple(wl)
+        base_ext["icon"]["wire_layout"] = tuple(wl)
+        base_ext["icon"]["ires_max_sizes"] = 256
+        base_ext["icon"]["ires_sizes_len"] = 256
+        base_ext["icon"]["ires_icon_sizes_len"] = 256
+        base_ext["icon"]["ires_size_count_max"] = 255
+        with mock.patch.object(bc, "_compile_extractors", return_value=base_ext):
+            refused(self, self.root, "1 to 255 fit")
+        base_ext["icon"]["ires_size_count_max"] = 65535
+        with mock.patch.object(bc, "_compile_extractors", return_value=base_ext):
+            self.assertEqual(generate(self.root)["limits"]["ires_sizes"], 256)
 
     def test_parallel_compiler_failure_reaps_sibling_process_groups(self):
         # P3: Both sibling failure (with an exited wrapper leaving a sleeping grandchild reparented
@@ -584,8 +627,8 @@ class ContractGeneration(unittest.TestCase):
         fake_fail.chmod(0o755)
         fake_sleep.chmod(0o755)
         real_tu_spec = bc._tu_spec
-        def patched_spec(snap, env, kind):
-            cc, flags = real_tu_spec(snap, env, kind)
+        def patched_spec(snap, env, kind, *args):
+            cc, flags = real_tu_spec(snap, env, kind, *args)
             if kind == "icon":
                 return [str(fake_fail)], []
             if kind == "packer":

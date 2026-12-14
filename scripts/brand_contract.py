@@ -241,8 +241,8 @@ def _makefile_build_env(snap: Path) -> dict:
         return _MAKE_ENV_CACHE[key]
     probe = (
         "include Makefile\n.PHONY: _bc_probe\n_bc_probe:\n"
-        "\t@printf 'CC=%s\\nHOST_CC=%s\\nOBJCOPY=%s\\nCFLAGS=%s\\nSIMD_CFLAGS=%s\\n' "
-        "'$(CC)' '$(HOST_CC)' '$(OBJCOPY)' '$(CFLAGS)' '$(SIMD_CFLAGS)'\n"
+        "\t@printf 'CC=%s\\nHOST_CC=%s\\nOBJCOPY=%s\\nCFLAGS=%s\\nSIMD_CFLAGS=%s\\nKERNEL_TU_FLAGS=%s\\nGENERATED_HDRS=%s\\nBUILD_DIR=%s\\n' "
+        "'$(CC)' '$(HOST_CC)' '$(OBJCOPY)' '$(CFLAGS)' '$(SIMD_CFLAGS)' '$(KERNEL_TU_FLAGS)' '$(GENERATED_HDRS)' '$(BUILD_DIR)'\n"
     )
     make_bin = _find_tool(("make",), "GNU Make")
     rc, stdout, stderr = _run_bounded(
@@ -256,26 +256,51 @@ def _makefile_build_env(snap: Path) -> dict:
         k, sep, v = line.partition("=")
         if sep:
             env[k.strip()] = v.strip()
-    for need in ("CC", "HOST_CC", "OBJCOPY", "CFLAGS", "SIMD_CFLAGS"):
+    for need in ("CC", "HOST_CC", "OBJCOPY", "CFLAGS", "SIMD_CFLAGS", "KERNEL_TU_FLAGS"):
         if not env.get(need):
             raise ContractError(f"{INPUTS['makefile']}: could not read {need}")
     _MAKE_ENV_CACHE[key] = env
     return env
 
 
-def _clean_compile_flags(raw_flags: list, is_clang: bool) -> list:
+def _clean_compile_flags(raw_flags: list, is_clang: bool, snap: Path, build_overlay: Path | None = None,
+                         build_dir_name: str = "build") -> list:
     out = []
-    skip_next = False
-    for tok in raw_flags:
-        if skip_next:
-            skip_next = False
-            continue
+    i = 0
+    while i < len(raw_flags):
+        tok = raw_flags[i]
         if tok in ("-MF", "-MT", "-MQ", "-o"):
-            skip_next = True
+            i += 2
             continue
         if tok in ("-MMD", "-MP", "-MD", "-g", "-nostdlib", "-Werror"):
+            i += 1
+            continue
+        if tok in ("-I", "-isystem") and i + 1 < len(raw_flags):
+            p = raw_flags[i + 1]
+            if not os.path.isabs(p):
+                if build_overlay is not None and (p == build_dir_name or p.startswith(build_dir_name + "/")):
+                    sub = p[len(build_dir_name):].lstrip("/")
+                    out += [tok, str(build_overlay / sub if sub else build_overlay)]
+                else:
+                    out += [tok, str(snap / p)]
+            else:
+                out += [tok, p]
+            i += 2
+            continue
+        if tok.startswith("-I") and len(tok) > 2:
+            p = tok[2:]
+            if not os.path.isabs(p):
+                if build_overlay is not None and (p == build_dir_name or p.startswith(build_dir_name + "/")):
+                    sub = p[len(build_dir_name):].lstrip("/")
+                    out.append("-I" + str(build_overlay / sub if sub else build_overlay))
+                else:
+                    out.append("-I" + str(snap / p))
+            else:
+                out.append(tok)
+            i += 1
             continue
         out.append(tok)
+        i += 1
     if is_clang:
         out += ["-Werror=integer-overflow", "-Werror=constant-conversion", "-Werror=overflow"]
     else:
@@ -283,33 +308,51 @@ def _clean_compile_flags(raw_flags: list, is_clang: bool) -> list:
     return out
 
 
-def _tu_spec(snap: Path, env: dict, kind: str) -> tuple:
+def _prepare_generated_headers(snap: Path, env: dict, work: Path) -> Path:
+    """Materialize $(BUILD_DIR)-rooted GENERATED_HDRS into work/gen_build so production
+    __has_include(<boot_proto_sha.h>) etc. match identically in clean and --staged snapshots."""
+    bdir = env.get("BUILD_DIR", "build").rstrip("/")
+    overlay = work / "gen_build"
+    (overlay / "generated").mkdir(parents=True, exist_ok=True)
+    for rel in shlex.split(env.get("GENERATED_HDRS", "")):
+        if rel.startswith(bdir + "/"):
+            sub = rel[len(bdir) + 1:]
+            dst = overlay / sub
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            src = snap / rel
+            if src.is_file():
+                shutil.copy2(src, dst)
+            elif not dst.exists():
+                dst.write_text("/* generated header placeholder for contract extraction */\n", encoding="utf-8")
+    return overlay
+
+
+def _tu_spec(snap: Path, env: dict, kind: str, build_overlay: Path | None = None) -> tuple:
     """Return (compiler_argv_prefix, flags) derived from the judged Makefile, rebased onto snap."""
-    if kind in ("icon", "cursor"):
+    bdir = env.get("BUILD_DIR", "build").rstrip("/")
+    if kind == "icon":
         cc_parts = shlex.split(env["CC"])
         cc_bin = _find_tool((cc_parts[0], "clang-19", "clang"), "kernel C compiler")
         is_clang = "clang" in Path(cc_bin).name
-        base = _clean_compile_flags(shlex.split(env["SIMD_CFLAGS" if kind == "icon" else "CFLAGS"]), is_clang)
-        if kind == "icon":
-            extra = [
-                "-Wno-unused-function", "-Wno-sign-compare",
-                "-isystem", str(snap / "include/freestanding"),
-                f"-I{snap / 'include'}", f"-I{snap / 'src/kernel'}", f"-I{snap / 'build/generated'}",
-            ]
-        else:
-            extra = [
-                f"-I{snap / 'include'}", f"-I{snap / 'src/kernel'}",
-                f"-I{snap / 'build/generated'}", f"-I{snap / 'src'}", f"-I{snap / 'build'}",
-            ]
-        return [cc_bin, *cc_parts[1:]], base + extra
+        raw = [
+            *shlex.split(env["SIMD_CFLAGS"]),
+            "-Wno-unused-function", "-Wno-sign-compare",
+            "-isystem", "include/freestanding",
+            "-Iinclude", "-Isrc/kernel", f"-I{bdir}/generated",
+        ]
+        return [cc_bin, *cc_parts[1:]], _clean_compile_flags(raw, is_clang, snap, build_overlay, bdir)
+    if kind == "cursor":
+        cc_parts = shlex.split(env["CC"])
+        cc_bin = _find_tool((cc_parts[0], "clang-19", "clang"), "kernel C compiler")
+        is_clang = "clang" in Path(cc_bin).name
+        raw = shlex.split(env["KERNEL_TU_FLAGS"])
+        return [cc_bin, *cc_parts[1:]], _clean_compile_flags(raw, is_clang, snap, build_overlay, bdir)
     host_parts = shlex.split(env["HOST_CC"])
     host_bin = _find_tool((host_parts[0], "gcc", "clang-19", "clang"), "host C compiler")
     is_clang = "clang" in Path(host_bin).name
-    base = _clean_compile_flags(["-O2"], is_clang)
-    if kind == "packer":
-        return [host_bin, *host_parts[1:]], base + [f"-I{snap / 'tools'}"]
-    if kind == "mkfs":
-        return [host_bin, *host_parts[1:]], base
+    raw = ["-O2", "-Itools"] if kind == "packer" else ["-O2"]
+    if kind in ("packer", "mkfs"):
+        return [host_bin, *host_parts[1:]], _clean_compile_flags(raw, is_clang, snap, build_overlay, bdir)
     raise ContractError(f"unknown extractor kind {kind!r}")
 
 
@@ -350,17 +393,25 @@ def _proc_descendants(root_pid: int) -> list:
 
 
 def _reap_process_tree(proc: subprocess.Popen) -> None:
-    """Kill proc and every live descendant without detaching from the enclosing process group."""
-    for pid in reversed(_proc_descendants(proc.pid)):
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError, OSError):
-            pass
+    """Ask the subreaper supervisor to cancel and reap all descendants (even ones forked during
+    cancellation), then fall back to SIGKILL if it does not exit promptly."""
     if proc.poll() is None:
         try:
-            os.kill(proc.pid, signal.SIGKILL)
+            os.kill(proc.pid, signal.SIGTERM)
         except (ProcessLookupError, PermissionError, OSError):
             pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            for pid in reversed(_proc_descendants(proc.pid)):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError, OSError):
+                    pass
+            try:
+                os.kill(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
     for stream in (proc.stdout, proc.stderr):
         if stream is not None:
             try:
@@ -368,19 +419,56 @@ def _reap_process_tree(proc: subprocess.Popen) -> None:
             except OSError:
                 pass
     try:
-        proc.wait(timeout=10)
+        proc.wait(timeout=5)
     except subprocess.TimeoutExpired:
         pass
 
 
 _SUBREAPER_SHIM = (
     "import ctypes, os, signal, subprocess, sys\n"
+    "from pathlib import Path\n"
     "try:\n"
     "    libc = ctypes.CDLL('libc.so.6')\n"
     "    libc.prctl(1, int(signal.SIGKILL))\n"
     "    libc.prctl(36, 1)\n"
     "except Exception:\n"
     "    pass\n"
+    "def _descendants(root):\n"
+    "    ch = {}\n"
+    "    try:\n"
+    "        for n in os.listdir('/proc'):\n"
+    "            if not n.isdigit(): continue\n"
+    "            try:\n"
+    "                s = Path(f'/proc/{n}/stat').read_text()\n"
+    "                r = s.rfind(')')\n"
+    "                if r >= 0:\n"
+    "                    ch.setdefault(int(s[r+2:].split()[1]), []).append(int(n))\n"
+    "            except Exception:\n"
+    "                pass\n"
+    "    except Exception:\n"
+    "        pass\n"
+    "    out, st = [], [root]\n"
+    "    while st:\n"
+    "        c = st.pop()\n"
+    "        for x in ch.get(c, ()):\n"
+    "            out.append(x)\n"
+    "            st.append(x)\n"
+    "    return out\n"
+    "cancelled = [False]\n"
+    "def _cancel(sig, frm):\n"
+    "    cancelled[0] = True\n"
+    "    me = os.getpid()\n"
+    "    while True:\n"
+    "        for pid in reversed(_descendants(me)):\n"
+    "            try: os.kill(pid, signal.SIGKILL)\n"
+    "            except Exception: pass\n"
+    "        try:\n"
+    "            os.waitpid(-1, 0)\n"
+    "        except ChildProcessError:\n"
+    "            if not _descendants(me):\n"
+    "                break\n"
+    "    os._exit(128 + sig)\n"
+    "signal.signal(signal.SIGTERM, _cancel)\n"
     "p = subprocess.Popen(sys.argv[1:])\n"
     "rc = p.wait()\n"
     "while True:\n"
@@ -679,12 +767,13 @@ def _compile_extractors(tree: Tree) -> dict:
         work = Path(td)
         snap = _snapshot_for_compile(tree, work)
         env = _makefile_build_env(snap)
+        build_overlay = _prepare_generated_headers(snap, env, work)
         objcopy = _find_tool((env["OBJCOPY"], "llvm-objcopy-19", "llvm-objcopy"), "ELF section extractor")
 
-        icon_cc, icon_flags = _tu_spec(snap, env, "icon")
-        cur_cc, cur_flags = _tu_spec(snap, env, "cursor")
-        pack_cc, pack_flags = _tu_spec(snap, env, "packer")
-        mkfs_cc, mkfs_flags = _tu_spec(snap, env, "mkfs")
+        icon_cc, icon_flags = _tu_spec(snap, env, "icon", build_overlay)
+        cur_cc, cur_flags = _tu_spec(snap, env, "cursor", build_overlay)
+        pack_cc, pack_flags = _tu_spec(snap, env, "packer", build_overlay)
+        mkfs_cc, mkfs_flags = _tu_spec(snap, env, "mkfs", build_overlay)
 
         _check_macro_redefinitions(icon_cc, icon_flags, snap / INPUTS["icon_store"], INPUTS["icon_store"], snap, ("ires_load", "icon_get_by_name"))
         _check_macro_redefinitions(cur_cc, cur_flags, snap / INPUTS["cursor_driver"], INPUTS["cursor_driver"], snap, ("xcur_parse", "xcur_load", "cursor_init"))
@@ -699,10 +788,28 @@ def _compile_extractors(tree: Tree) -> dict:
         icon_enum_init = ", ".join(f"(int64_t)({m})" for m in icon_members)
         cursor_enum_init = ", ".join(f"(int64_t)({m})" for m in cursor_members)
 
+        icon_src = (snap / INPUTS["icon_store"]).read_text(encoding="utf-8")
+        pack_src = (snap / INPUTS["irespack"]).read_text(encoding="utf-8")
+        cur_src = (snap / INPUTS["cursor_driver"]).read_text(encoding="utf-8")
+        mkfs_src = (snap / INPUTS["mkfs"]).read_text(encoding="utf-8")
+
+        wire_specimen = """\
+__attribute__((section(".brand_contract_wire"), used))
+const struct __attribute__((packed)) {
+    ires_header_t hdr;
+    ires_size_entry_t sz;
+    ires_index_entry_t idx;
+} bc_wire_specimen = {
+    .hdr = { .magic = 0x11223344u, .version = 0x5566u, .icon_count = 0x7788u, .size_count = 1u, .reserved = {0xAAu, 0xBBu, 0xCCu}, .file_size = 0x12345678u },
+    .sz  = { .data_offset = 0x87654321u, .width = 0x1357u, .height = 0x2468u },
+    .idx = { .icon_id = 0xCAFEu, .name_offset = 0xBEEFu },
+};
+"""
+
         ext_icon_c = f"""\
 #include "{(snap / INPUTS['icon_header']).resolve()}"
 _Static_assert(ICON_TOTAL_COUNT <= 65536, "system_icon_t: ICON_TOTAL_COUNT exceeds bound");
-#include "{(snap / INPUTS['icon_store']).resolve()}"
+{icon_src}
 {_BC_COMMON_PRELUDE}
 BC_CHECK_PAREN(IRES_MAGIC);
 BC_CHECK_PAREN(IRES_VERSION);
@@ -710,6 +817,7 @@ BC_CHECK_PAREN(IRES_MAX_SIZES);
 BC_CHECK_PAREN(IRES_COLOR_COUNT);
 BC_CHECK_PAREN(IRES_MAX_FILE_BYTES);
 _Static_assert(sizeof(icon_codepoints[0]) == sizeof(uint32_t), "icon_codepoints element must be uint32_t");
+{wire_specimen}
 __attribute__((section(".brand_contract"), used))
 const uint64_t bc_vals[] = {{
     (uint64_t)ICON_MONO_COUNT,
@@ -742,7 +850,7 @@ const void *const bc_ptrs[] = {{ icon_names, icon_codepoints }};
 """
 
         ext_pack_c = f"""\
-#include "{(snap / INPUTS['irespack']).resolve()}"
+{pack_src}
 {_BC_COMMON_PRELUDE}
 BC_CHECK_PAREN(IRES_MAGIC);
 BC_CHECK_PAREN(IRES_VERSION);
@@ -752,6 +860,7 @@ BC_CHECK_PAREN(MAX_NAME_LEN);
 BC_CHECK_PAREN(IRES_NAME_TABLE_MAX);
 BC_CHECK_PAREN(SIZE_COUNT);
 _Static_assert(sizeof(supported_sizes[0]) == sizeof(uint16_t), "supported_sizes element must be uint16_t");
+{wire_specimen}
 __attribute__((section(".brand_contract"), used))
 const uint64_t bc_vals[] = {{
     (uint64_t)IRES_MAGIC,
@@ -783,7 +892,7 @@ const void *const bc_ptrs[] = {{ supported_sizes, accepted_icons }};
         ext_cur_c = f"""\
 #include "{(snap / INPUTS['cursor_header']).resolve()}"
 _Static_assert(CURSOR_COUNT <= 1024, "cursor_shape_t: CURSOR_COUNT exceeds bound");
-#include "{(snap / INPUTS['cursor_driver']).resolve()}"
+{cur_src}
 {_BC_COMMON_PRELUDE}
 BC_CHECK_PAREN(CURSOR_MAX_SIZE);
 BC_CHECK_PAREN(XCUR_MAGIC);
@@ -810,7 +919,7 @@ const void *const bc_ptrs[] = {{ cursor_filenames }};
 """
 
         ext_mkfs_c = f"""\
-#include "{(snap / INPUTS['mkfs']).resolve()}"
+{mkfs_src}
 {_BC_COMMON_PRELUDE}
 BC_CHECK_PAREN(IXFS_MAX_NAME);
 __attribute__((section(".brand_contract"), used))
@@ -865,6 +974,8 @@ const uint64_t bc_vals[] = {{
         pv = read_u64s("pack")
         cv = read_u64s("cursor")
         mv = read_u64s("mkfs")
+        icon_wire = _dump_section(objcopy, objs["icon"], ".brand_contract_wire", work / "icon.wire")
+        pack_wire = _dump_section(objcopy, objs["pack"], ".brand_contract_wire", work / "pack.wire")
 
         icon_elf = _Elf64Object(objs["icon"].read_bytes(), INPUTS["icon_store"])
         pack_elf = _Elf64Object(objs["pack"].read_bytes(), INPUTS["irespack"])
@@ -895,7 +1006,7 @@ const uint64_t bc_vals[] = {{
                 "icon_size_w_max": iv[15], "icon_size_w_signed": iv[16],
                 "icon_size_h_max": iv[17], "icon_size_h_signed": iv[18],
                 "ires_size_count_max": iv[19], "ires_size_count_signed": iv[20],
-                "wire_layout": iv[21:],
+                "wire_layout": iv[21:], "wire_specimen": icon_wire,
             },
             "pack": {
                 "ires_magic": pv[0], "ires_version": pv[1],
@@ -908,7 +1019,7 @@ const uint64_t bc_vals[] = {{
                 "size_elem_signed": pv[14], "size_elem_max": pv[15],
                 "icon_data_w_max": pv[16], "icon_data_h_max": pv[17],
                 "icon_data_bytes_max": pv[18], "icon_data_bytes_signed": pv[19],
-                "wire_layout": pv[20:],
+                "wire_layout": pv[20:], "wire_specimen": pack_wire,
             },
             "cursor": {
                 "enum": list(zip(cursor_members, read_i64s("cursor"))),
@@ -1078,6 +1189,10 @@ def _packer_inputs(pack: dict, icon: dict) -> dict:
         which = ", ".join(diff) or "IRES wire structs"
         raise ContractError(f"{rel} and {INPUTS['icon_store']} define {which} differently: "
                             f"the loader would misread the archive")
+    if pack["wire_specimen"] != icon["wire_specimen"]:
+        raise ContractError(f"{rel} and {INPUTS['icon_store']} serialize IRES wire structs with incompatible byte order")
+    if not pack["wire_specimen"].startswith(struct.pack("<IH", 0x11223344, 0x5566)):
+        raise ContractError(f"{rel}: IRES wire header must serialize little-endian")
     sizes = pack["supported_sizes"]
     if pack["size_count"] != len(sizes):
         raise ContractError(f"{rel}: SIZE_COUNT ({pack['size_count']}) must equal the length of supported_sizes[] ({len(sizes)})")
