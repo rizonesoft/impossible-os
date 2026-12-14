@@ -771,6 +771,46 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
   - P3, reconciliation pass at `3c52156d6`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:636-697`
   - Reconciled (`23581ad8a`): updated lines 634-771 to reflect the revert of deferred `sys_wq` close and `cancel_disable` at `23581ad8a` and the move to §18.
 
+- [/] Cancellation can discard a detached last close
+  - P1, reconciliation pass at `0ba14d6f2`, `src/kernel/ob/handle_table.c:365-390`
+  - Deferred to §18 (per Watcher directive): durable last-close ownership and `TASK_TERMINATING` coordination.
+- [/] waitpid removes the child's only remaining signaler
+  - P1, reconciliation pass at `0ba14d6f2`, `src/kernel/sched/task.c:4943-4948`
+  - Deferred to §18: per-thread `exit_event` wait in `task_waitpid()` preserving runnable parent siblings.
+- [/] A cancelled reaper permanently abandons process cleanup
+  - P1, reconciliation pass at `0ba14d6f2`, `src/kernel/sched/task.c:4984-4987`
+  - Deferred to §18: durable cleanup owner, separate in-progress vs completed state, and blocking completion event.
+- [/] The system reaper and storage recovery worker can be terminated
+  - P1, reconciliation pass at `0ba14d6f2`, `src/kernel/sched/task.c:4782-4799`
+  - Deferred to §18: central essential-worker termination, job-assignment, and priority protection.
+- [/] Remote death can lose its auto-reap submission
+  - P1, reconciliation pass at `0ba14d6f2`, `src/kernel/sched/task.c:4796-4807`
+  - Deferred to §18: atomic auto-reap submission inside the death-publication IRQ-masked interval.
+- [/] A suspended thread can own a filesystem mutex indefinitely
+  - P1, reconciliation pass at `0ba14d6f2`, `src/kernel/nt/nt_process.c:489-502`
+  - Deferred to §18: kernel-only suspension exclusion separate from user NT mutants and mutex handoff coordination.
+- [/] Blocking file I/O can resume through a freed FILE_OBJECT
+  - P1, reconciliation pass at `0ba14d6f2`, `src/kernel/nt/nt_syscall.c:256-265`
+  - Deferred to §18: shared atomic file/pipe I/O lifetime pinning across NT and legacy handle ABIs.
+- [/] Completion-event lookup can dereference a freed object
+  - P1, reconciliation pass at `0ba14d6f2`, `src/kernel/nt/nt_sync.c:194-204`
+  - Deferred to §18: atomic handle lookup-and-pin in `nt_io_completion_begin()`.
+- [/] Cancellation leaves I/O completion waiters asleep
+  - P1, reconciliation pass at `0ba14d6f2`, `src/kernel/nt/nt_syscall.c:908-912`
+  - Deferred to §18: thread-registered I/O operation with terminal status publication, event signaling, and bounce-buffer release on cancellation.
+- [/] Pipe shutdown strands multiple blocked readers or writers
+  - P1, reconciliation pass at `0ba14d6f2`, `src/kernel/ipc/pipe.c:396-404`
+  - Deferred to §18: persistent pipe endpoint closure with atomic predicate/waiter registration and broadcast wake.
+- [/] A shutdown wake still permits a write into a full pipe
+  - P2, reconciliation pass at `0ba14d6f2`, `src/kernel/ipc/pipe.c:396-399`
+  - Deferred to §18: post-wake endpoint state and ring capacity recheck under pipe lock.
+- [/] Concurrent last closes still skip delete-on-close
+  - P2, reconciliation pass at `0ba14d6f2`, `src/kernel/ob/ob_file.c:38-44`
+  - Deferred to §18: node-layer VFS `vfs_release` last-open serialization (`src/kernel/fs/vfs.c`).
+- [/] Section 18 omits work explicitly handed to it
+  - P3, reconciliation pass at `0ba14d6f2`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:1127-1135`
+  - Reconciled: expanded §18 with explicit items for per-thread `waitpid`, essential-worker lifecycle/priority and atomic auto-reap, shared file/pipe I/O lifetime, atomic completion-event pin, and cancellation-safe buffer ownership, and added `src/kernel/nt/nt_sync.c` and `src/kernel/ob/ob_job.c` to `**Files:**`.
+
 ## 2. Dynamic Priority Aging
 
 Guarantee every thread eventually runs by boosting the effective priority of READY threads that have been waiting too long -- an exponential moving average (`sleep_avg`) raises the effective priority toward 0 while the thread starves, and resets when it runs.
@@ -1124,15 +1164,19 @@ Section 1 (40-Level Priority Queues + O(1) Bitmap Dequeue) stopped its review ch
 
 Deferred-close (`sys_wq`) and synchronous `cancel_disable` prototypes attempted during section 1 reconciliation were reverted at `23581ad8a` per Watcher directive because closing the full class cleanly spans process lifecycle states, VFS node-layer locking (`src/kernel/fs/vfs.c`), pipe wait transactions, and I/O completion status blocks.
 
-**Files:** `src/kernel/ob/handle_table.c`, `src/kernel/ob/ob_file.c`, `src/kernel/fs/vfs.c`, `src/kernel/ipc/pipe.c`, `src/kernel/sched/sched.c`, `src/kernel/sched/task.c`, `src/kernel/sched/mutex.c`, `src/kernel/nt/nt_process.c`, `src/kernel/nt/nt_syscall.c`, `src/kernel/test/test_sched.c`
+**Files:** `src/kernel/ob/handle_table.c`, `src/kernel/ob/ob_file.c`, `src/kernel/ob/ob_job.c`, `src/kernel/fs/vfs.c`, `src/kernel/ipc/pipe.c`, `src/kernel/sched/sched.c`, `src/kernel/sched/task.c`, `src/kernel/sched/mutex.c`, `src/kernel/sched/syscall.c`, `src/kernel/nt/nt_process.c`, `src/kernel/nt/nt_sync.c`, `src/kernel/nt/nt_syscall.c`, `src/kernel/test/test_sched.c`
 
 - [ ] Add monotonic `TASK_TERMINATING` process state so protected closers keep wait/wake eligibility until drained before `TASK_DEAD` publication and reaping
 - [ ] Serialize `cancel_disable` entry with remote termination (including thread zero) and commit `KILL_ON_JOB_CLOSE` self-exit on balanced outermost exit
-- [ ] Replace reaper polling with blocking completion events for cancellation-region drainage and reap completion (safe when waiter outranks finishing thread)
+- [ ] Replace reaper polling with a durable cleanup owner and blocking completion events for cancellation-region drainage and reap completion (safe when waiter outranks finishing thread)
+- [ ] Switch `task_waitpid()` to per-thread `exit_event` waiting so sibling threads in the parent process stay runnable
+- [ ] Protect essential kernel workers (`sys_wq` reaper/storage recovery) from user termination, job assignment, and priority demotion, and submit auto-reap atomically inside death publication
 - [ ] Track kernel-only suspension exclusion separately from user NT mutants and align mutex handoff with suspension so suspended waiters never hold FS locks
+- [ ] Pin `FILE_OBJECT` + underlying pipe/VFS resource lifetime atomically across both NT and legacy handle I/O ABIs, and pin completion events atomically in `nt_io_completion_begin()`
+- [ ] Register active I/O operations and bounce buffers (including stdin/stdout) on the thread so cancellation publishes terminal status, signals completion, and frees buffers/pins exactly once
 - [ ] Serialize VFS `vfs_release` last-open and delete-on-close transitions at the node layer (`src/kernel/fs/vfs.c`) against concurrent opens and closes
-- [ ] Make pipe shutdown predicate + waiter registration atomic, recheck endpoint state/capacity after wake, and publish terminal I/O status on cancellation
-- [ ] Add runtime regressions: paused real last-close + sibling termination, self-owned kill-on-close reap, high-priority reaper, suspended NT mutant, concurrent delete-on-close
+- [ ] Make pipe shutdown persistent with atomic predicate/waiter registration, broadcast wake, and post-wake endpoint/capacity recheck under the pipe lock
+- [ ] Add runtime regressions: paused real last-close + sibling termination, self-owned kill-on-close reap, high-priority reaper, per-thread waitpid, suspended NT mutant, concurrent delete-on-close
 
 ---
 
