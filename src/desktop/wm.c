@@ -999,6 +999,9 @@ int wm_create_window(const char *title, int32_t x, int32_t y,
     if ((w->flags & WM_FLAG_VISIBLE) && !(w->flags & WM_FLAG_MINIMIZED))
         wm_focus_window((int)i);
 
+    if (ui_access_ready())
+        ui_access_rebuild_window((int32_t)i);
+
     mark_dirty();
     return (int)i;
 }
@@ -1091,6 +1094,9 @@ static void wm_finish_destroy_slot(int handle)
 
     gfx_surface_destroy_ex(&old_client);
     gfx_surface_destroy_ex(&old_shadow);
+
+    if (ui_access_ready())
+        ui_access_rebuild_tree();
 
     mark_dirty();
 }
@@ -3177,10 +3183,6 @@ void wm_composite(void)
 
     /* Draw start menu if open (overlays taskbar) */
     desktop_draw_start_menu();
-
-    /* Keep the UIA semantic tree synchronized with every composited frame */
-    if (ui_access_ready())
-        ui_access_rebuild_tree();
 }
 
 /* ============================================================================

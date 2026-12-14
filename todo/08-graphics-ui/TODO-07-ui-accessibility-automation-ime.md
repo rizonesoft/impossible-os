@@ -211,7 +211,7 @@ Section 1 (Semantic Node Tree, Roles, States, Values, and Action Descriptors) st
   - Resolution: Resolved in Section 1 via `custom_publish_seq` coherence guard + atomic `wm_snapshot_window()` under `s_close_lock`.
 - [/] Production desktop never publishes the semantic tree
   - P2, round pass at `4d219d89c`, `todo/08-graphics-ui/TODO-07-ui-accessibility-automation-ime.md:69-84`
-  - Resolution: Resolved in Section 1 (`desktop_init()` calls `ui_access_init()`, `wm_composite()` calls `ui_access_rebuild_tree()`, `gallery.c` names `tb_input`, `terminal.c` registers/unregisters `term_ui_text_provider`).
+  - Resolution: Resolved in Section 1 (`desktop_init()` calls `ui_access_init()` + `ui_access_rebuild_tree()`, `wm_create_window()`/`wm_finish_destroy_slot()` refresh UIA on window lifecycle outside `wm_composite()`, `gallery.c` names `tb_input`, `terminal.c` registers/unregisters `term_ui_text_provider`).
 - [/] Window nodes still discard displayed captions, descriptions, and inventory IDs
   - P2, round pass at `4d219d89c`, `src/desktop/ui_access_tree.c:1179-1186` (extended at completion `815bde6a4` for `description` and `inventory_id`)
   - Resolution: Resolved in Section 1 via `wm_snapshot_window()` + `wm_set_window_accessible_metadata()` + `test_uia_window_metadata_and_atomic_focus_rev`.

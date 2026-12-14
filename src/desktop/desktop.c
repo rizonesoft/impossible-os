@@ -132,6 +132,8 @@ void desktop_init(void)
 {
     theme_init();
     ui_access_init();
+    if (ui_access_ready())
+        ui_access_rebuild_tree();
     /* Load wallpaper from Registry path (JPEG/PNG, runtime decoded) */
     load_wallpaper();
 }
