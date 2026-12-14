@@ -138,6 +138,9 @@ int ctrl_ready(void);
 /* Test-only: free the window pool and reset to uninitialized so a test can
  * drive ctrl_init()'s OOM path via pmm_alloc_fail_next(). */
 void ctrl_test_reset_for_fault_injection(void);
+/* Test-only: inject a deterministic proportional text-width measurer so Phase 3
+ * textbox rendering and hit-testing tests can run before ttf_mgr_init(). */
+void ctrl_test_set_measure_fn(int (*fn)(const char *s));
 #endif
 
 /* Create controls -- returns control ID (>= 0) or -1 on failure */

@@ -2574,6 +2574,18 @@ static int mock_term_create_window(void)
     return wm_test_install_window(50, 30, 320, 200);
 }
 
+static int mock_proportional_measure(const char *s)
+{
+    int w = 0;
+    while (s && *s) {
+        if (*s == 'W') w += 12;
+        else if (*s == 'i') w += 4;
+        else w += 7;
+        s++;
+    }
+    return w;
+}
+
 static void test_input_dispatch_focus_isolation_and_hid(void)
 {
     int h_anchor;
@@ -3126,16 +3138,21 @@ static void test_input_terminal_launch_and_reap_lifecycle(void)
         wm_destroy_window(h_drag);
     }
 
-    /* 10. Wide-character textbox clipping & caret visibility regression:
-     *     type 24 'W' characters via input_dispatch into a 48px-wide textbox
-     *     on a guarded window buffer and assert zero pixels painted outside
-     *     the textbox bounds [x, x+w). */
+    /* 10. Wide-character textbox clipping, caret visibility, and proportional
+     *     mouse hit-testing regression (using deterministic proportional
+     *     metrics: 'W'=12px, 'i'=4px, other=7px):
+     *     - Type 24 'W' chars into a 48px textbox on a guarded 80x40 buffer.
+     *     - Assert all 24 'W' chars stored, visible glyph + caret pixels drawn
+     *       inside [4+4, 4+48-4), and zero pixels modified outside [4,52)x[4,28).
+     *     - Click in proportional wide ('WW') and narrow ('iiii') text and
+     *       scrolled text, then type 'X' to verify exact insertion boundary. */
     {
         static uint32_t tb_buf[40 * 80];
         const uint32_t GUARD = 0xCAFEBABEu;
         int h_tb = wm_test_install_window(0, 0, 80, 40);
         int tb_id;
-        uint32_t r, c, oob_pixels = 0u;
+        uint32_t r, c, oob_pixels = 0u, glyph_pixels = 0u, caret_pixels = 0u;
+        const char *txt;
         int k;
 
         TEST_ASSERT(h_tb >= 0, "installed window for wide-text textbox clipping test");
@@ -3145,6 +3162,8 @@ static void test_input_terminal_launch_and_reap_lifecycle(void)
         wm_test_set_client_surface(h_tb, tb_buf, 80u, 40u, 80u);
         if (!ctrl_ready())
             ctrl_init();
+        ctrl_test_set_measure_fn(mock_proportional_measure);
+
         tb_id = ctrl_create_textbox(h_tb, 4, 4, 48, 24);
         TEST_ASSERT(tb_id >= 0, "created 48px textbox for wide-character clip test");
         ctrl_set_focus(h_tb, tb_id);
@@ -3153,17 +3172,58 @@ static void test_input_terminal_launch_and_reap_lifecycle(void)
         for (k = 0; k < 24; k++)
             keyboard_inject_hid_key(0x1A, MOD_LSHIFT); /* 'W' */
         (void)input_drain_key_events();
+
+        txt = ctrl_get_text(h_tb, tb_id);
+        TEST_ASSERT(txt && txt[0] == 'W' && txt[23] == 'W' && txt[24] == '\0',
+                    "all 24 wide 'W' characters reached textbox");
+
         ctrl_draw_all(h_tb);
         for (r = 0; r < 40u; r++) {
             for (c = 0; c < 80u; c++) {
-                if ((c < 4u || c >= 52u || r < 4u || r >= 28u) &&
-                    tb_buf[r * 80u + c] != GUARD) {
-                    oob_pixels++;
+                uint32_t px = tb_buf[r * 80u + c];
+                if (c < 4u || c >= 52u || r < 4u || r >= 28u) {
+                    if (px != GUARD)
+                        oob_pixels++;
+                } else if (c >= 8u && c < 48u && r >= 5u && r < 27u) {
+                    if (px == CTRL_COLOR_TEXT)
+                        glyph_pixels++;
+                    if (px == CTRL_COLOR_CURSOR)
+                        caret_pixels++;
                 }
             }
         }
         TEST_ASSERT_EQ((uint64_t)oob_pixels, (uint64_t)0,
                        "wide 'W' input never paints outside textbox bounds");
+        TEST_ASSERT(glyph_pixels > 0u,
+                    "visible glyph pixels painted inside textbox interior");
+        TEST_ASSERT(caret_pixels > 0u,
+                    "caret remains visible inside textbox interior after 24 wide W");
+
+        /* Scrolled click-then-edit: after 24 'W' (scroll_offset=21, showing 3 W),
+         * clicking at x=4+4+12=20 (after 1st visible 'W' = index 22) and typing
+         * 'x' inserts at index 22 (not 24). */
+        ctrl_handle_mouse(h_tb, 20, 12, 1);
+        ctrl_handle_mouse(h_tb, 20, 12, 0);
+        keyboard_inject_hid_key(0x1B, 0x00); /* 'x' */
+        (void)input_drain_key_events();
+        txt = ctrl_get_text(h_tb, tb_id);
+        TEST_ASSERT(txt && txt[22] == 'x' && txt[23] == 'W' && txt[24] == 'W',
+                    "scrolled proportional click selects exact boundary in wide W text");
+
+        /* Narrow text ('iiii', 4px each): clicking at x=4+4+8=16 (after 2nd 'i')
+         * selects index 2, so typing 'x' yields "iixii". */
+        ctrl_set_text(h_tb, tb_id, "iiii");
+        ctrl_draw_all(h_tb);
+        ctrl_handle_mouse(h_tb, 16, 12, 1);
+        ctrl_handle_mouse(h_tb, 16, 12, 0);
+        keyboard_inject_hid_key(0x1B, 0x00); /* 'x' */
+        (void)input_drain_key_events();
+        txt = ctrl_get_text(h_tb, tb_id);
+        TEST_ASSERT(txt && txt[0] == 'i' && txt[1] == 'i' &&
+                    txt[2] == 'x' && txt[3] == 'i' && txt[4] == 'i',
+                    "proportional click selects exact boundary in narrow iiii text");
+
+        ctrl_test_set_measure_fn((int (*)(const char *))0);
         input_set_live_desktop(0);
         wm_test_set_client_surface(h_tb, (uint32_t *)0, 0u, 0u, 0u);
         wm_destroy_window(h_tb);

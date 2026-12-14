@@ -116,6 +116,15 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
   - Recommendation: Exercise both interrupt states explicitly in a context where enabling interrupts is safe. Capture IF immediately after each drain, check every callback against the expected state, assert the non-live drain consumed its event, and restore the original flags before reporting assertions.
   - Implemented: `test_input_key_event_queue_and_dispatch` explicitly tests IF=1 (checking every callback + post-drain RFLAGS) and IF=0 (asserting `nonlive_drained == 1` + post-drain RFLAGS) and restores original flags before reporting assertions.
 
+- [/] [design] Mouse clicks select the wrong insertion point in proportional text
+  - P2, plan pass at `76d681a2a`, `src/desktop/controls.c:906-926`
+  - Recommendation: Resolve the clicked insertion boundary using the same measured prefix advances and scroll offset as draw_textbox(). Cover wide, narrow and horizontally scrolled text with click-then-edit tests.
+  - Implemented: `ctrl_handle_mouse()` (`CTRL_TEXTBOX`) resolves clicks via nearest measured prefix advance from `scroll_offset` using the same `ctrl_measure_str()` helper as `draw_textbox()`, and `ctrl_set_text()` resets `scroll_offset = 0`; covered for wide `'W'`, narrow `'i'`, and horizontally scrolled click-then-edit in `test_input_terminal_launch_and_reap_lifecycle`.
+- [/] [plan] The guarded textbox regression runs before fonts are initialized
+  - P3, plan pass at `76d681a2a`, `src/kernel/test/test_desktop.c:3153-3166`
+  - Recommendation: Run this regression with an initialized proportional font or a deterministic font fixture. Assert that all 24 characters reached the textbox, visible glyph pixels were painted, the caret is inside the interior, and surrounding pixels remain unchanged.
+  - Implemented: `ctrl_test_set_measure_fn()` supplies deterministic proportional widths (`'W'=12`, `'i'=4`) before `ttf_mgr_init()`; test asserts all 24 `'W'` stored, visible glyph + caret pixels inside interior, and 0 out-of-bounds pixels.
+
 ## 3. Focus Model and Tab Navigation
 Tab key cycles focus between controls within the focused window.
 
