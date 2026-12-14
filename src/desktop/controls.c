@@ -740,9 +740,22 @@ static void draw_textbox(struct control *c)
         }
     }
 
-    /* Adjust scroll_offset using measured proportional widths so cursor stays inside avail_px */
+    /* Adjust scroll_offset using measured proportional widths so cursor stays inside avail_px
+     * and shortening/replacing scrolled text reveals available preceding characters. */
+    if (c->data.textbox.scroll_offset > c->data.textbox.text_len)
+        c->data.textbox.scroll_offset = c->data.textbox.text_len;
     if (c->data.textbox.cursor_pos < c->data.textbox.scroll_offset) {
         c->data.textbox.scroll_offset = c->data.textbox.cursor_pos;
+    }
+    while (c->data.textbox.scroll_offset > 0u) {
+        uint32_t cand = c->data.textbox.scroll_offset - 1u;
+        uint32_t fit = ctrl_textbox_visible_len(f, c->data.textbox.text,
+                                                c->data.textbox.text_len,
+                                                cand, avail_px, avg_cw);
+        if (cand + fit < c->data.textbox.text_len ||
+            c->data.textbox.cursor_pos > cand + fit)
+            break;
+        c->data.textbox.scroll_offset = cand;
     }
     while (c->data.textbox.scroll_offset < c->data.textbox.cursor_pos) {
         uint32_t fit = ctrl_textbox_visible_len(f, c->data.textbox.text,
@@ -1082,9 +1095,11 @@ int ctrl_handle_mouse(int window_handle, int32_t cx, int32_t cy,
 
                 if (cw->focused_id != c->id) {
                     cw->focused_id = c->id;
-                    focus_bumped = 1;
                     ctrl_bump_rev_locked();
                 }
+                /* Always bump input focus rev on focusable click so live control focus
+                 * supersedes any earlier custom-node focus in the same window. */
+                focus_bumped = 1;
 
                 for (j = 0; j < cw->count; j++) {
                     if (cw->controls[j].id == c->id)
@@ -1385,6 +1400,7 @@ void ctrl_set_text(int window_handle, int ctrl_id, const char *text)
                 ctrl_strcpy(c->data.textbox.text, text, CTRL_TEXT_MAX);
                 c->data.textbox.text_len = ctrl_strlen(c->data.textbox.text);
                 c->data.textbox.cursor_pos = c->data.textbox.text_len;
+                c->data.textbox.scroll_offset = 0u;
                 dirty = 1;
                 break;
             default:
@@ -1534,9 +1550,11 @@ void ctrl_set_focus(int window_handle, int ctrl_id)
             if (ctrl_is_focusable(target)) {
                 if (cw->focused_id != ctrl_id) {
                     cw->focused_id = ctrl_id;
-                    changed = 1;
                     ctrl_bump_rev_locked();
                 }
+                /* Always bump input focus rev so explicit live control focus supersedes
+                 * any previously focused custom semantic node in the same window. */
+                changed = 1;
                 for (i = 0; i < cw->count; i++) {
                     if (cw->controls[i].id == ctrl_id)
                         cw->controls[i].state |= CTRL_STATE_FOCUSED;

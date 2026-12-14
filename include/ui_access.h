@@ -282,7 +282,11 @@ int ui_access_remove_subtree(ui_node_id_t node_id);
 
 int  ui_access_register_text_provider(int32_t window_handle, uint32_t window_gen,
                                       ui_text_surface_provider_fn fn, void *ctx);
-void ui_access_unregister_text_provider(int32_t window_handle, uint32_t window_gen);
+/* Passive-level synchronous teardown: rejects IRQL >= DISPATCH_LEVEL before modifying
+ * registration (UI_ACCESS_ERR_INVALID). Returns UI_ACCESS_OK once all cross-CPU
+ * in-flight callbacks have drained (or after scheduling deferred self-retirement if
+ * called from within the provider's own callback). */
+int  ui_access_unregister_text_provider(int32_t window_handle, uint32_t window_gen);
 
 /* ---- Role helper ---- */
 

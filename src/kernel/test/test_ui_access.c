@@ -7,6 +7,7 @@
 #include "ui_access.h"
 #include "desktop/controls.h"
 #include "desktop/wm.h"
+#include "kernel/sched/irql.h"
 #include "libc/string.h"
 #include "kernel/test/test.h"
 
@@ -573,6 +574,81 @@ static void test_uia_textbox_name_stable_across_value_edits(void)
         }
     }
 
+    /* Shortening a horizontally scrolled textbox via ctrl_set_text or repeated Backspace
+     * must pull scroll_offset back so nonempty text never renders blank; exact-width
+     * unfocused first-click must place caret inside visible text. */
+    {
+        int tb_sc = ctrl_create_textbox(wh, 10, 140, 60, 24);
+        TEST_ASSERT(tb_sc >= 0, "create narrow scrolled textbox");
+        if (tb_sc >= 0) {
+            struct ctrl_window snap;
+            int idx;
+            uint32_t k;
+            char buf[64];
+
+            ctrl_set_focus(wh, tb_sc);
+            ctrl_set_text(wh, tb_sc, "0123456789ABCDEFGHIJ");
+            ctrl_draw(wh, tb_sc);
+
+            /* Replacing with short nonempty string resets scroll_offset so text is visible */
+            ctrl_set_text(wh, tb_sc, "Hi");
+            ctrl_draw(wh, tb_sc);
+            memset(&snap, 0, sizeof(snap));
+            TEST_ASSERT_EQ(ctrl_snapshot_window(wh, wgen, &snap), 0, "snapshot after short replace");
+            {
+                int found_idx = -1;
+                for (idx = 0; idx < snap.count; idx++) {
+                    if (snap.controls[idx].id == tb_sc) {
+                        found_idx = idx;
+                        break;
+                    }
+                }
+                TEST_ASSERT(found_idx >= 0, "found tb_sc after short replace");
+                if (found_idx >= 0) {
+                    TEST_ASSERT_EQ(snap.controls[found_idx].data.textbox.scroll_offset, 0u,
+                                   "short replacement reset scroll_offset to 0");
+                    TEST_ASSERT_EQ(snap.controls[found_idx].data.textbox.text_len, 2u,
+                                   "short replacement text_len == 2");
+                }
+            }
+
+            /* Repeated Backspace from horizontally scrolled state pulls viewport leftward */
+            ctrl_set_text(wh, tb_sc, "0123456789ABCDEFGHIJ");
+            ctrl_draw(wh, tb_sc);
+            for (k = 0; k < 18u; k++)
+                (void)ctrl_handle_key(wh, '\b');
+            ctrl_draw(wh, tb_sc);
+            memset(&snap, 0, sizeof(snap));
+            TEST_ASSERT_EQ(ctrl_snapshot_window(wh, wgen, &snap), 0, "snapshot after backspaces");
+            {
+                int found_idx = -1;
+                for (idx = 0; idx < snap.count; idx++) {
+                    if (snap.controls[idx].id == tb_sc) {
+                        found_idx = idx;
+                        break;
+                    }
+                }
+                TEST_ASSERT(found_idx >= 0, "found tb_sc after backspaces");
+                if (found_idx >= 0) {
+                    TEST_ASSERT_EQ(snap.controls[found_idx].data.textbox.text_len, 2u,
+                                   "backspace reduced text_len to 2");
+                    TEST_ASSERT_EQ(snap.controls[found_idx].data.textbox.scroll_offset, 0u,
+                                   "backspace pulled scroll_offset back to reveal remaining text");
+                }
+            }
+
+            /* Exact-width unfocused draw + first-click near right edge + insert 'Z' */
+            ctrl_set_focus(wh, -1);
+            ctrl_set_text(wh, tb_sc, "ABCDEFGH");
+            ctrl_draw(wh, tb_sc);
+            (void)ctrl_handle_mouse(wh, 10 + 54, 140 + 12, 0x01);
+            (void)ctrl_handle_mouse(wh, 10 + 54, 140 + 12, 0x00);
+            TEST_ASSERT_EQ(ctrl_handle_key(wh, 'Z'), 1, "first-click focused textbox accepts key");
+            TEST_ASSERT(ctrl_copy_text(wh, tb_sc, buf, sizeof(buf)) == 9,
+                        "first-click inserted Z into textbox");
+        }
+    }
+
     /* Scrollbar UINT32_MAX range safety (no 32-bit overflow or int32 truncation) */
     {
         int sb_max = ctrl_create_scrollbar(wh, 220, 10, 16, 120, CTRL_SCROLLBAR_VERT,
@@ -838,38 +914,85 @@ static void test_uia_text_surface_provider_and_lifecycle(void)
         ui_access_unregister_text_provider(w1_new, g1_new);
     }
 
-    /* Move w2, focus w2, refresh ONLY w1 -> w2's cached text surface translates without invoking w2 */
+    /* Move w2, resize + recovery, replace provider, elevated-IRQL unregister rejection, and retire */
     {
         ui_node_id_t surf2_id = ui_access_find_text_surface_node(w2, g2);
         ui_node_t s2_before, s2_after;
         uint32_t ts2_before_move = ts2.call_count;
+        KIRQL old_irql = PASSIVE_LEVEL;
+        mock_term_state_t ts2_rep = { "ReplacedW2", 0u, 0u, 0, 0, 0, 0, 0, 0, -1, (void *)0, 0u };
+
         memset(&s2_before, 0, sizeof(s2_before));
         memset(&s2_after, 0, sizeof(s2_after));
-        if (ui_access_get_node(surf2_id, &s2_before) == UI_ACCESS_OK) {
-            wm_move_window(w2, 110, 130); /* moved by (+30, +50) from (80, 80) */
-            wm_test_set_focused(w2);
-            ui_access_rebuild_window(w1);
-            TEST_ASSERT_EQ(ts2.call_count, ts2_before_move,
-                           "move + partial refresh did not invoke w2 provider");
-            if (ui_access_get_node(surf2_id, &s2_after) == UI_ACCESS_OK) {
-                TEST_ASSERT_EQ(s2_after.x, s2_before.x + 30, "cached text surface x translated");
-                TEST_ASSERT_EQ(s2_after.y, s2_before.y + 50, "cached text surface y translated");
-            } else {
-                TEST_ASSERT(0, "get moved cached text surface");
-            }
+        TEST_ASSERT(surf2_id != UI_NODE_ID_NONE, "w2 text surface published before dest checks");
+        TEST_ASSERT_EQ(ui_access_get_node(surf2_id, &s2_before), UI_ACCESS_OK,
+                       "initial w2 text surface lookup must succeed");
 
-            /* Unregister w2's provider and refresh ONLY w1 -> w2's retired surface becomes stale */
-            ui_access_unregister_text_provider(w2, g2);
-            ui_access_rebuild_window(w1);
-            TEST_ASSERT_EQ(ui_access_find_text_surface_node(w2, g2), UI_NODE_ID_NONE,
-                           "unregistered destination provider retired during w1 refresh");
-            TEST_ASSERT_EQ(ui_access_get_node(surf2_id, &s2_after), UI_ACCESS_ERR_STALE_HANDLE,
-                           "retired destination text surface ID is stale");
-        }
+        /* Elevated-IRQL unregister/register must fail WITHOUT modifying registration */
+        KeRaiseIrql(DISPATCH_LEVEL, &old_irql);
+        TEST_ASSERT_EQ(ui_access_unregister_text_provider(w2, g2), UI_ACCESS_ERR_INVALID,
+                       "unregister rejected at DISPATCH_LEVEL");
+        TEST_ASSERT_EQ(ui_access_register_text_provider(w2, g2, mock_term_provider, &ts2_rep),
+                       UI_ACCESS_ERR_INVALID, "register rejected at DISPATCH_LEVEL");
+        KeLowerIrql(old_irql);
+
+        /* Move w2, focus w2, refresh ONLY w1 -> cached surface translates without invoking w2 */
+        wm_move_window(w2, 110, 130); /* moved by (+30, +50) from (80, 80) */
+        wm_test_set_focused(w2);
+        ui_access_rebuild_window(w1);
+        TEST_ASSERT_EQ(ts2.call_count, ts2_before_move,
+                       "move + partial refresh did not invoke w2 provider");
+        TEST_ASSERT_EQ(ui_access_get_node(surf2_id, &s2_after), UI_ACCESS_OK,
+                       "get moved cached text surface");
+        TEST_ASSERT_EQ(s2_after.x, s2_before.x + 30, "cached text surface x translated");
+        TEST_ASSERT_EQ(s2_after.y, s2_before.y + 50, "cached text surface y translated");
+
+        /* Resize w2, refresh ONLY w1 -> cached surface marked UNAVAILABLE|OFFSCREEN */
+        wm_resize_window(w2, 420u, 280u);
+        ui_access_rebuild_window(w1);
+        TEST_ASSERT_EQ(ts2.call_count, ts2_before_move,
+                       "resize + partial refresh did not invoke w2 provider");
+        TEST_ASSERT_EQ(ui_access_get_node(surf2_id, &s2_after), UI_ACCESS_OK,
+                       "get resized cached text surface");
+        TEST_ASSERT((s2_after.states & UI_STATE_UNAVAILABLE) != 0u &&
+                    (s2_after.states & UI_STATE_OFFSCREEN) != 0u &&
+                    (s2_after.states & UI_STATE_VISIBLE) == 0u,
+                    "resized destination text surface marked unavailable and offscreen");
+
+        /* Direct rebuild of w2 recovers fresh visible text surface */
+        ui_access_rebuild_window(w2);
+        TEST_ASSERT(ts2.call_count > ts2_before_move, "direct w2 rebuild invoked provider");
+        TEST_ASSERT_EQ(ui_access_get_node(surf2_id, &s2_after), UI_ACCESS_OK,
+                       "get recovered w2 text surface");
+        TEST_ASSERT((s2_after.states & UI_STATE_VISIBLE) != 0u &&
+                    (s2_after.states & UI_STATE_UNAVAILABLE) == 0u,
+                    "direct w2 rebuild recovered visible surface");
+
+        /* Replace w2 provider, refresh ONLY w1 -> stale surface from old reg_gen retired */
+        TEST_ASSERT_EQ(ui_access_register_text_provider(w2, g2, mock_term_provider, &ts2_rep),
+                       UI_ACCESS_OK, "replace destination w2 provider");
+        ui_access_rebuild_window(w1);
+        TEST_ASSERT_EQ(ts2_rep.call_count, 0u, "partial w1 refresh did not invoke new w2 provider");
+        TEST_ASSERT_EQ(ui_access_find_text_surface_node(w2, g2), UI_NODE_ID_NONE,
+                       "replaced destination surface retired during w1 refresh");
+        TEST_ASSERT_EQ(ui_access_get_node(surf2_id, &s2_after), UI_ACCESS_ERR_STALE_HANDLE,
+                       "replaced destination surface ID is stale");
+
+        /* Publish replacement, then unregister w2 and refresh ONLY w1 -> retired cleanly */
+        ui_access_rebuild_window(w2);
+        surf2_id = ui_access_find_text_surface_node(w2, g2);
+        TEST_ASSERT(surf2_id != UI_NODE_ID_NONE, "replacement w2 surface published");
+        TEST_ASSERT_EQ(ui_access_unregister_text_provider(w2, g2), UI_ACCESS_OK,
+                       "passive-level unregister succeeded");
+        ui_access_rebuild_window(w1);
+        TEST_ASSERT_EQ(ui_access_find_text_surface_node(w2, g2), UI_NODE_ID_NONE,
+                       "unregistered destination provider retired during w1 refresh");
+        TEST_ASSERT_EQ(ui_access_get_node(surf2_id, &s2_after), UI_ACCESS_ERR_STALE_HANDLE,
+                       "retired destination text surface ID is stale");
         wm_test_set_focused(w1);
     }
 
-    ui_access_unregister_text_provider(w2, g2);
+    (void)ui_access_unregister_text_provider(w2, g2);
     uia_test_teardown();
 }
 
@@ -1079,9 +1202,107 @@ static void test_uia_custom_subtrees_churn_and_rollback(void)
         ui_access_rebuild_tree();
     }
 
+    /* Newly focused live control supersedes previously focused custom node in same window,
+     * and moving/resizing a window translates/invalidates nested custom descendants in both
+     * destination and full/target rebuild paths. */
+    {
+        int tb_f = ctrl_create_textbox(w1, 10, 10, 100, 24);
+        ui_node_id_t tb_fid, c_foc = 0, w2_menu = 0, w2_leaf = 0;
+        ui_node_t mn, ln;
+        TEST_ASSERT(tb_f >= 0, "create textbox for custom focus override test");
+        wm_test_set_focused(w1);
+        ui_access_rebuild_tree();
+        tb_fid = ui_access_find_control_node(w1, g1, tb_f, ctrl_get_generation(w1, tb_f));
+        TEST_ASSERT(tb_fid != UI_NODE_ID_NONE, "tb_f published");
+
+        memset(&d, 0, sizeof(d));
+        d.parent_id = w1_id;
+        d.owner_kind = UI_OWNER_CUSTOM;
+        d.window_handle = w1;
+        d.window_gen = g1;
+        d.item_id = 41001;
+        d.item_gen = 1u;
+        d.role = UI_ROLE_MENU_ITEM;
+        d.states = UI_STATE_VISIBLE | UI_STATE_ENABLED | UI_STATE_FOCUSABLE | UI_STATE_FOCUSED;
+        d.name = "FocusedCustom";
+        TEST_ASSERT_EQ(ui_access_upsert_node(&d, &c_foc), UI_ACCESS_OK, "upsert focused custom");
+        TEST_ASSERT_EQ(ui_access_get_focused_node_id(), c_foc, "custom item initially focused");
+
+        /* Give live textbox focus -> BOTH partial and full rebuilds must give focus to textbox */
+        ctrl_set_focus(w1, tb_f);
+        ui_access_rebuild_window(w1);
+        TEST_ASSERT_EQ(ui_access_get_focused_node_id(), tb_fid,
+                       "partial rebuild gave focus to newly focused textbox over stale custom");
+        TEST_ASSERT_EQ(ui_access_get_node(c_foc, &node), UI_ACCESS_OK, "get stale custom");
+        TEST_ASSERT((node.states & UI_STATE_FOCUSED) == 0u, "stale custom lost FOCUSED bit");
+        ui_access_rebuild_tree();
+        TEST_ASSERT_EQ(ui_access_get_focused_node_id(), tb_fid,
+                       "full rebuild kept focus on textbox over stale custom");
+        TEST_ASSERT_EQ(ui_access_remove_subtree(c_foc), UI_ACCESS_OK, "clean custom focus node");
+        ctrl_destroy(w1, tb_f);
+
+        /* Nested custom descendants under w2: translate on move (dest + full), invalidate on resize */
+        memset(&d, 0, sizeof(d));
+        d.parent_id = w2_id;
+        d.owner_kind = UI_OWNER_CUSTOM;
+        d.window_handle = w2;
+        d.window_gen = g2;
+        d.item_id = 41010;
+        d.item_gen = 1u;
+        d.role = UI_ROLE_MENU;
+        d.states = UI_STATE_VISIBLE | UI_STATE_ENABLED;
+        d.x = 100; d.y = 120; d.w = 80; d.h = 60;
+        d.name = "W2Menu";
+        TEST_ASSERT_EQ(ui_access_upsert_node(&d, &w2_menu), UI_ACCESS_OK, "upsert w2 menu");
+        d.parent_id = w2_menu;
+        d.item_id = 41011;
+        d.role = UI_ROLE_MENU_ITEM;
+        d.x = 105; d.y = 140; d.w = 70; d.h = 20;
+        d.name = "W2MenuItem";
+        TEST_ASSERT_EQ(ui_access_upsert_node(&d, &w2_leaf), UI_ACCESS_OK, "upsert nested w2 item");
+
+        /* Destination move path: move w2 (+25, +35), focus w2, refresh ONLY w1 */
+        wm_move_window(w2, 75, 85);
+        wm_test_set_focused(w2);
+        ui_access_rebuild_window(w1);
+        memset(&mn, 0, sizeof(mn));
+        memset(&ln, 0, sizeof(ln));
+        TEST_ASSERT_EQ(ui_access_get_node(w2_menu, &mn), UI_ACCESS_OK, "get dest moved menu");
+        TEST_ASSERT_EQ(ui_access_get_node(w2_leaf, &ln), UI_ACCESS_OK, "get dest moved leaf");
+        TEST_ASSERT_EQ(mn.x, 125, "dest moved menu x");
+        TEST_ASSERT_EQ(mn.y, 155, "dest moved menu y");
+        TEST_ASSERT_EQ(ln.x, 130, "dest moved nested leaf x");
+        TEST_ASSERT_EQ(ln.y, 175, "dest moved nested leaf y");
+
+        /* Full rebuild move path: move w2 (+10, +20), full rebuild */
+        wm_move_window(w2, 85, 105);
+        ui_access_rebuild_tree();
+        TEST_ASSERT_EQ(ui_access_get_node(w2_menu, &mn), UI_ACCESS_OK, "get full moved menu");
+        TEST_ASSERT_EQ(ui_access_get_node(w2_leaf, &ln), UI_ACCESS_OK, "get full moved leaf");
+        TEST_ASSERT_EQ(mn.x, 135, "full moved menu x");
+        TEST_ASSERT_EQ(mn.y, 175, "full moved menu y");
+        TEST_ASSERT_EQ(ln.x, 140, "full moved nested leaf x");
+        TEST_ASSERT_EQ(ln.y, 195, "full moved nested leaf y");
+
+        /* Resize path: resize w2, target rebuild invalidates nested custom geometry */
+        wm_resize_window(w2, 260u, 190u);
+        ui_access_rebuild_window(w2);
+        TEST_ASSERT_EQ(ui_access_get_node(w2_menu, &mn), UI_ACCESS_OK, "get resized menu");
+        TEST_ASSERT_EQ(ui_access_get_node(w2_leaf, &ln), UI_ACCESS_OK, "get resized leaf");
+        TEST_ASSERT((mn.states & UI_STATE_UNAVAILABLE) != 0u &&
+                    (mn.states & UI_STATE_OFFSCREEN) != 0u, "resized menu invalidated");
+        TEST_ASSERT((ln.states & UI_STATE_UNAVAILABLE) != 0u &&
+                    (ln.states & UI_STATE_OFFSCREEN) != 0u, "resized nested leaf invalidated");
+
+        TEST_ASSERT_EQ(ui_access_remove_subtree(w2_menu), UI_ACCESS_OK, "clean w2 custom subtree");
+        wm_test_set_focused(w1);
+        ui_access_rebuild_tree();
+    }
+
     /* Pool-exhaustion rollback: fill pool to UI_ACCESS_MAX_NODES, capture representative
-     * IDs and root child order, add another window, verify rebuild aborts cleanly preserving
-     * rev/focus/count/identities/children, then free 1 node and verify retry advances rev. */
+     * IDs and root child order, add another window, verify BOTH full and distinct-target
+     * partial rebuilds abort cleanly preserving rev/focus/count/identities/children,
+     * then free 1 node and verify distinct-target partial retry advances rev. */
     {
         ui_node_id_t first_filler = 0;
         ui_node_id_t root_kids_before[4];
@@ -1119,16 +1340,17 @@ static void test_uia_custom_subtrees_churn_and_rollback(void)
         w_extra = wm_test_create_window_ex("Overflow", 80, 80, 120, 90, WM_DEFAULT_FLAGS);
         TEST_ASSERT(w_extra >= 0, "create overflow window");
 
-        /* Rebuild (both full and partial) must abort cleanly and preserve rev, count, focus, IDs */
+        /* Rebuild (full + distinct-target partial refreshing w1 while w_extra is focused dest)
+         * must abort cleanly and preserve rev, count, focus, IDs */
         TEST_ASSERT_EQ(ui_access_rebuild_tree(), cnt_before, "exhausted rebuild kept prior node count");
         TEST_ASSERT_EQ(ui_access_get_tree_revision(), rev_before, "exhausted rebuild kept prior rev");
         TEST_ASSERT_EQ(ui_access_get_focused_node_id(), foc_before, "exhausted rebuild kept prior focus");
-        TEST_ASSERT_EQ(ui_access_rebuild_window(w_extra), cnt_before,
-                       "exhausted partial rebuild kept prior node count");
+        TEST_ASSERT_EQ(ui_access_rebuild_window(w1), cnt_before,
+                       "exhausted distinct-target partial rebuild kept prior node count");
         TEST_ASSERT_EQ(ui_access_get_tree_revision(), rev_before,
-                       "exhausted partial rebuild kept prior rev");
+                       "exhausted distinct-target partial rebuild kept prior rev");
         TEST_ASSERT_EQ(ui_access_get_focused_node_id(), foc_before,
-                       "exhausted partial rebuild kept prior focus");
+                       "exhausted distinct-target partial rebuild kept prior focus");
         TEST_ASSERT_EQ(ui_access_find_window_node(w1, g1), w1_id, "w1 ID preserved on rollback");
         TEST_ASSERT_EQ(ui_access_find_window_node(w2, g2), w2_id, "w2 ID preserved on rollback");
         if (ui_access_get_children_ids(UI_NODE_ID_ROOT, root_kids_after, 4u, &rk_cnt_after) == UI_ACCESS_OK) {
@@ -1139,14 +1361,14 @@ static void test_uia_custom_subtrees_churn_and_rollback(void)
             TEST_ASSERT(0, "get root children after rollback");
         }
 
-        /* Free one filler node -> capture rev_after_remove, then retry rebuild must advance it */
+        /* Free one filler node -> capture rev_after_remove, then retry distinct-target partial rebuild */
         TEST_ASSERT_EQ(ui_access_remove_subtree(first_filler), UI_ACCESS_OK, "free one filler");
         rev_after_remove = ui_access_get_tree_revision();
-        (void)ui_access_rebuild_tree();
+        (void)ui_access_rebuild_window(w1);
         TEST_ASSERT(ui_access_get_tree_revision() > rev_after_remove,
-                    "retry rebuild itself advanced rev");
+                    "distinct-target partial retry advanced rev");
         TEST_ASSERT(ui_access_find_window_node(w_extra, wm_get_window_generation(w_extra)) != UI_NODE_ID_NONE,
-                    "overflow window published after freeing slot");
+                    "overflow destination window published after freeing slot");
     }
 
     uia_test_teardown();
