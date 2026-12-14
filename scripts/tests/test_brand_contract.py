@@ -993,6 +993,39 @@ class ContractGeneration(unittest.TestCase):
                 st_tree.read_bytes("no/such/blob")
             self.assertIn("missing from the index", str(ctx_miss.exception))
 
+    def test_extractor_preserves_production_header_order_and_blocks_transitive_gen_probes(self):
+        # P2: Original source must see its exact production header environment before extractor
+        # declarations are appended (defining a macro conditional on CURSOR_MAX_SIZE before
+        # #include <cursor.h> must match production, not a pre-injected cursor.h).
+        orig_cur = (self.root / "src/kernel/drivers/cursor.c").read_text()
+        edit(
+            self.root, "src/kernel/drivers/cursor.c",
+            '#include "cursor.h"',
+            '#ifndef CURSOR_MAX_SIZE\n#define BC_TEST_PREFERRED 32\n#else\n#define BC_TEST_PREFERRED 24\n#endif\n#include "cursor.h"',
+        )
+        edit(self.root, "src/kernel/drivers/cursor.c", "#define XCUR_TARGET_SIZE 24", "#define XCUR_TARGET_SIZE BC_TEST_PREFERRED")
+        self.assertEqual(generate(self.root)["cursors"]["rules"]["target_size"], 32)
+        (self.root / "src/kernel/drivers/cursor.c").write_text(orig_cur)
+
+        # P2: A transitive helper header probing a build-time generated header (build_info.h)
+        # via __has_include must be refused in BOTH clean and --staged modes.
+        helper = self.root / "include/bc_gen_probe_helper.h"
+        helper.write_text(
+            "#if __has_include(<build_info.h>)\n#define BC_HELPER_TARGET 32\n#else\n#define BC_HELPER_TARGET 24\n#endif\n"
+        )
+        edit(
+            self.root, "src/kernel/drivers/cursor.c",
+            '#include "cursor.h"',
+            '#include "cursor.h"\n#include "bc_gen_probe_helper.h"',
+        )
+        edit(self.root, "src/kernel/drivers/cursor.c", "#define XCUR_TARGET_SIZE 24", "#define XCUR_TARGET_SIZE BC_HELPER_TARGET")
+        refused(self, self.root, "build_info.h")
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True)
+        with self.assertRaises(bc.ContractError) as ctx_st:
+            bc.generate(bc.Tree(self.root, staged=True))
+        self.assertIn("build_info.h", str(ctx_st.exception))
+
     def test_tu_cache_reuses_unchanged_tus_and_invalidates_on_edit(self):
         # P2: Unchanged TUs are reused from _TU_EXTRACT_CACHE (0 compiler spawns on repeat),
         # while editing a header invalidates only the affected TU(s).

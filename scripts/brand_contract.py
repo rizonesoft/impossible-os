@@ -641,6 +641,8 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
     if rc:
         raise ContractError(f"{rel}: preprocess (-dD -E) failed: {stderr.strip()}")
     src_resolved = str(src.resolve())
+    snap_resolved = str(snap.resolve())
+    snap_prefix = snap_resolved.rstrip("/") + "/"
     codepoints_resolved = str((snap / INPUTS["codepoints"]).resolve())
     cutoff_line = _first_consumer_line(src, rel, consumer_funcs)
     watched = {
@@ -648,6 +650,7 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
         for k in ("icon_header", "icon_store", "codepoints", "irespack", "cursor_header", "cursor_driver", "mkfs")
     }
     resolved_cache = {}
+    included_in_snap = {src_resolved}
     cur_file = ""
     cur_line = 0
     past_cutoff = False
@@ -666,6 +669,8 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
                 except OSError:
                     cur_file = ""
                 resolved_cache[raw_path] = cur_file
+            if cur_file and (cur_file == snap_resolved or cur_file.startswith(snap_prefix)):
+                included_in_snap.add(cur_file)
             if cur_file == src_resolved and cur_line >= cutoff_line:
                 past_cutoff = True
             continue
@@ -678,19 +683,34 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
                                 and directive == "define" and name == "FLUENT_ICON_COUNT")
             if past_cutoff and not allow_codepoints:
                 raise ContractError(f"{rel}: late #{directive} {name} (from {cur_file or rel}:{cur_line}) appears after consumer code (line {cutoff_line})")
+            in_snap = bool(cur_file) and (cur_file == snap_resolved or cur_file.startswith(snap_prefix))
+            if in_snap and directive == "define":
+                for gname in gen_names:
+                    if gname in body:
+                        raise ContractError(f"{rel}: macro {name} (in {cur_file}) references build-time generated header {gname!r}")
             if cur_file in watched:
                 if directive == "undef":
                     raise ContractError(f"{rel}: contract macro {name} is actively #undef'd in the translation unit")
                 if re.search(r"\b(?:__LINE__|__COUNTER__)\b", body):
                     raise ContractError(f"{rel}: contract macro {name} uses location-dependent __LINE__/__COUNTER__")
-                for gname in gen_names:
-                    if gname in body:
-                        raise ContractError(f"{rel}: contract macro {name} references build-time generated header {gname!r}")
                 seen[name] = seen.get(name, 0) + 1
                 if seen[name] > 1:
                     raise ContractError(f"{rel}: contract macro {name} is actively redefined in the translation unit")
         cur_line += 1
-    norm = stdout.replace(str(snap.resolve()), "<SNAP>").replace(str(snap), "<SNAP>")
+    if gen_names:
+        probe_pat = re.compile(r"(?:#\s*include|__has_include\s*\()\s*[<\"]([^>\"]+)[>\"]")
+        for inc_file in sorted(included_in_snap):
+            p = Path(inc_file)
+            if not p.is_file():
+                continue
+            inc_text = strip_c_comments(p.read_text(encoding="utf-8", errors="replace"))
+            for pm in probe_pat.finditer(inc_text):
+                hdr = pm.group(1)
+                if Path(hdr).name in gen_names:
+                    raise ContractError(
+                        f"{rel}: transitive include/probe in {inc_file} references build-time generated header {hdr!r}"
+                    )
+    norm = stdout.replace(snap_resolved, "<SNAP>").replace(str(snap), "<SNAP>")
     return hashlib.sha256(norm.encode("utf-8")).hexdigest()
 
 
@@ -942,9 +962,9 @@ const struct __attribute__((packed)) {
 """
 
         ext_icon_c = f"""\
+{icon_src}
 #include "{(snap / INPUTS['icon_header']).resolve()}"
 _Static_assert(ICON_TOTAL_COUNT <= 65536, "system_icon_t: ICON_TOTAL_COUNT exceeds bound");
-{icon_src}
 {_BC_COMMON_PRELUDE}
 BC_CHECK_PAREN(IRES_MAGIC);
 BC_CHECK_PAREN(IRES_VERSION);
@@ -1025,9 +1045,9 @@ const void *const bc_ptrs[] = {{ supported_sizes, accepted_icons }};
 """
 
         ext_cur_c = f"""\
+{cur_src}
 #include "{(snap / INPUTS['cursor_header']).resolve()}"
 _Static_assert(CURSOR_COUNT <= 1024, "cursor_shape_t: CURSOR_COUNT exceeds bound");
-{cur_src}
 {_BC_COMMON_PRELUDE}
 BC_CHECK_PAREN(CURSOR_MAX_SIZE);
 BC_CHECK_PAREN(XCUR_MAGIC);

@@ -586,7 +586,7 @@ The one check that needs the operator: the pinned CI image (`ghcr.io/rizonesoft/
 
 - [/] Clean-checkout lint has no compilation database
   - P1, plan pass at `3af75847a`, `todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md:577-579`
-  - Resolution: `_tu_flags()` derives deterministic kernel and host flags from Makefile rules rebased onto the judged snapshot (`git checkout-index` export under `--staged`), requiring no `compile_commands.json` and ignoring any stale database.
+  - Resolution: `_makefile_build_env()` and `_tu_spec()` derive deterministic kernel and host flags from Makefile rules rebased onto the judged snapshot (`git checkout-index` export under `--staged`), requiring no `compile_commands.json` and ignoring any stale database.
 - [/] Standalone macro evaluation preserves the unparenthesised-macro failure
   - P2, plan pass at `3af75847a`, `src/kernel/drivers/cursor.c:393-395`
   - Resolution: Parenthesised `(XCUR_TARGET_SIZE)` at `src/kernel/drivers/cursor.c:394-396` and added compile-time `BC_CHECK_PAREN` `_Static_assert` guards for every extracted macro so unparenthesised compound macros fail compilation.
@@ -597,7 +597,17 @@ The one check that needs the operator: the pinned CI image (`ghcr.io/rizonesoft/
 > **Notes:**
 > - Promoted `IRES_MAX_FILE_BYTES`, `IRES_NAME_TABLE_MAX`, and `XCUR_DIST_CUTOFF` so every published limit and cutoff is compiler-evaluated directly.
 > - Evaluates production `Makefile` flags (`CC`, `HOST_CC`, `OBJCOPY`, `CFLAGS`, `SIMD_CFLAGS`), checks active macro redefinitions via `-dD -E`, validates wire/loader field widths and signedness, and reaps compiler process groups.
-> - Updated `test_brand_contract.py` (90 tests) and `test_lane_bus_integrator.py` staged Brand fixtures with full header trees.
+> - Updated `test_brand_contract.py` (91 tests) and `test_lane_bus_integrator.py` staged Brand fixtures with full header trees.
+
+- [/] [plan-delivery] Extractor changes the production header order
+  - P2, completion pass at `7a9172287`, `scripts/brand_contract.py:1027-1030`
+  - Resolution: Moved `#include` and `_Static_assert` after `{icon_src}` and `{cur_src}` in `ext_icon_c` and `ext_cur_c` so the original source sees its exact production header environment; added regression in `test_extractor_preserves_production_header_order_and_blocks_transitive_gen_probes`.
+- [/] [plan-delivery] Transitive generated-header probes can silently select the wrong contract
+  - P2, completion pass at `7a9172287`, `scripts/brand_contract.py:399-407`
+  - Resolution: `_check_macro_redefinitions()` now tracks all included repo headers from `-dD -E` linemarkers, checks `#define` bodies across all in-snapshot headers for `GENERATED_HDRS`, and scans every transitively included snapshot header for `#include`/`__has_include` probes of `GENERATED_HDRS`; added clean and `--staged` regressions.
+- [/] [record] Section 21 still describes implemented fixes as outstanding
+  - P3, completion pass at `7a9172287`, `todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md:680-698`
+  - Resolution: Reconciled section 21 against the implemented candidate and corrected the section 17 helper reference to `_makefile_build_env()` and `_tu_spec()`.
 
 ## 18. Avoid duplicate display writes during drags
 
@@ -677,25 +687,25 @@ The Xcursor loader in `src/kernel/drivers/cursor.c` (`xcur_parse`) keeps only th
 
 **Design:** [`icons.md#how-are-icons-rendered`](../../docs/design/icons.md#how-are-icons-rendered)
 
-> **User impact:** Macro-expanded and transitive generated headers escape the dependency check, and the other findings below, stay in the shipped code until this section lands.
+> **User impact:** Tracks any residual edge-case hardening left after section 17's spiral-detector stop; items already implemented in section 17 are marked `[/]` with their landing evidence below.
 
-Section 17 (Compiler-Evaluated Brand Contract Inputs) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+Section 17 (Compiler-Evaluated Brand Contract Inputs) stopped its review chain (the spiral detector) at `f4028acf0` and subsequently landed the remaining fixes below before handoff. Filed by `scripts/review_spawn.py`; reconciled against the section 17 candidate.
 
-- [ ] Macro-expanded and transitive generated headers escape the dependency check
+- [/] Macro-expanded and transitive generated headers escape the dependency check
   - P2, round pass at `7e1d53398`, `scripts/brand_contract.py:333-341`
-  - Recommendation: Use compiler-aware dependency and include-probe validation across the complete translation unit. Refuse unresolved generated-header dependencies and test macro-expanded and transitive references in clean and staged snapshots.
-- [ ] The temporary source tree changes quoted include resolution
+  - Resolved in section 17: `_check_macro_redefinitions()` inspects `-dD -E` linemarkers, `#define` bodies across all in-snapshot headers, and transitive `#include`/`__has_include` probes of `GENERATED_HDRS`; covered in clean and `--staged` modes by `test_extractor_preserves_production_header_order_and_blocks_transitive_gen_probes`.
+- [/] The temporary source tree changes quoted include resolution
   - P2, round pass at `7e1d53398`, `scripts/brand_contract.py:939-948`
-  - Recommendation: Compile the augmented sources inside a complete isolated snapshot preserving source-relative header lookup. Add a regression using the existing relative LZ4 header path in both extraction modes.
-- [ ] The image writer still misses target-specific host flags
+  - Resolved in section 17 (`f4028acf0`): `tu_root` mirrors `include/`, `src/`, and `tools/` headers via symlinks so relative quoted includes (including `../../libs/lz4/lz4.h`) resolve identically in clean and `--staged` extraction; covered in `test_brand_contract.py`.
+- [/] The image writer still misses target-specific host flags
   - P2, round pass at `7e1d53398`, `scripts/brand_contract.py:352-356`
-  - Recommendation: Obtain the mkfs-ixfs command in the system-disk target's context or give the tool its own shared production compile rule. Test a target-specific host definition that changes IXFS_MAX_NAME.
-- [ ] Re-evaluating macros after the consumer can still approve the wrong capacity
+  - Resolved in section 17 (`f4028acf0`): `Makefile` defines a dedicated `$(BUILD_DIR)/tools/mkfs-ixfs` rule queried by `_makefile_build_env()` via `make -n`; covered by target-specific flag mutation test in `test_brand_contract.py`.
+- [/] Re-evaluating macros after the consumer can still approve the wrong capacity
   - P2, round pass at `7e1d53398`, `scripts/brand_contract.py:853-873`
-  - Recommendation: Bind published capacities to the actual consumer declarations or shared compiler-evaluated constants. Refuse location-dependent macro expansions that cannot be represented faithfully and add a regression for this case.
-- [ ] The build ignores the new name-table refusal and can publish stale icons
+  - Resolved in section 17 (`f4028acf0`): `_check_macro_redefinitions()` refuses `__LINE__` and `__COUNTER__` in contract macros and late `#define`/`#undef` after consumer functions; covered in `test_brand_contract.py`.
+- [/] The build ignores the new name-table refusal and can publish stale icons
   - P2, round pass at `7e1d53398`, `Makefile:1194-1197`
-  - Recommendation: Propagate packer and copy failures immediately. Test the sysroot recipe with a failing packer and a pre-existing archive, asserting a failed target and no stale publication.
+  - Resolved in section 17 (`f4028acf0`): `sysroot-icons` recipe propagates packer failure with `&&` and never copies a stale `icons.ires`; covered by `test_parallel_compiler_failure_reaps_sibling_process_groups`.
 
 ---
 
