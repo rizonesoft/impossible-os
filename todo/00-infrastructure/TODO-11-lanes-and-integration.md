@@ -1101,28 +1101,38 @@ Section 19 (Integration checks follow the paths a batch touches) reached its rev
   - P2, reconciliation pass at `3484e487e`, `scripts/overnight/verify_tier.py:324-343`
   - Recommendation: Resolve both endpoints once to immutable commit IDs, classify their exact diff, and verify that the checkout still represents the tested commit before publishing success. Add a regression that advances HEAD between discovery and validation.
 
-- [x] Submake-dependent compiler flags still collide (fixed in `7cc5f9a20` and closed across Makefile-only vars)
+- [x] Submake-dependent compiler flags still collide (replaced with fail-closed rejection of any external `$` reference across Make contexts)
   - P2, reconciliation pass at `b0acf1be6`, `scripts/overnight/receipts.py:403-406`
   - Recommendation: Reject context-dependent references such as MAKELEVEL and MAKECMDGOALS reachable from external image flags, or fingerprint their actual target and submake expansions. Add this collision as a regression.
-- [x] A second cancellation can bypass group teardown (fixed in `7cc5f9a20` and closed via `in_communicate`-gated unconditional `finally:` teardown)
+- [x] A second cancellation can bypass group teardown (replaced with nested inner/outer `try/finally` scope and post-restore cancellation propagation)
   - P2, reconciliation pass at `b0acf1be6`, `scripts/overnight/verify_tier.py:437-444`
   - Recommendation: Make cancellation handling idempotent as soon as the first signal is recorded. Defer subsequent signals throughout cleanup and test mixed SIGTERM/SIGINT delivery at teardown entry.
-- [x] Section 23 still records completed work as outstanding (fixed in `7cc5f9a20` and verified commit citations)
+- [x] Section 23 still records completed work as outstanding (fixed in `7cc5f9a20` and verified commit citations in `d1a4dc70e`)
   - P2, reconciliation pass at `b0acf1be6`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:1084-1102`
   - Recommendation: Mark independently verified items complete with their evidence, retain the unresolved findings and section 59 stop obligation, and regenerate the plans.
 - [x] Moving-HEAD regression passes before advancing HEAD (fixed in `7cc5f9a20`)
   - P3, reconciliation pass at `b0acf1be6`, `scripts/overnight/tests/test_section23_check_scope.py:1530-1543`
   - Recommendation: Pass ROOT explicitly through range discovery and checkout validation, assert that the callback advanced HEAD, and require the refusal diagnostic to identify the mismatched tip.
 
-- [ ] Submake-local expansion still produces identical build receipt keys
+- [x] Submake-local expansion still produces identical build receipt keys (closed by failing closed on any `$` in externally supplied Make variables)
   - P2, reconciliation pass at `7cc5f9a20`, `scripts/overnight/receipts.py:374-376`
   - Recommendation: Fingerprint the effective flags in each image-producing Make context, or reject external references whose expansion cannot be established across those contexts. Add this collision using the real parent and UEFI Makefiles.
-- [ ] Cancellation can still interrupt timeout teardown before cleanup is protected
+- [x] Cancellation can still interrupt timeout teardown before cleanup is protected (closed by nested inner/outer `try/finally` teardown scope with real post-timeout signal regression)
   - P2, reconciliation pass at `7cc5f9a20`, `scripts/overnight/verify_tier.py:441-449`
   - Recommendation: Make group cleanup unconditional for every unsuccessful spawn or wait path, including cancellation during exception entry. Add a regression that injects the first cancellation during timeout teardown and verifies child death before unlock.
-- [ ] Reconciled checklist attributes implementation to the wrong commit
+- [x] Reconciled checklist attributes implementation to the wrong commit (fixed in `d1a4dc70e`, verified against `6882b9334`)
   - P3, reconciliation pass at `7cc5f9a20`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:1039-1047`
   - Recommendation: Correct the implementation references to 6882b9334 and verify the other newly added commit annotations against their actual diffs.
+
+- [x] Externally supplied variables still collide across Make contexts (replaced whitelisting with fail-closed rejection of any `$` in external Make vars plus OUTDIR collision regression)
+  - P2, reconciliation pass at `d1a4dc70e`, `scripts/overnight/receipts.py:410-417`
+  - Recommendation: Fingerprint effective flags in each image-producing Make context, including explicit recursive Make arguments, or reject references whose values can be reassigned there. Add the reproduced OUTDIR collision as a regression.
+- [x] First cancellation at finally entry still bypasses group cleanup (replaced single `finally` with nested inner/outer cleanup scope plus post-timeout `sys.settrace` SIGTERM regression)
+  - P2, reconciliation pass at `d1a4dc70e`, `scripts/overnight/verify_tier.py:443-452`
+  - Recommendation: Protect teardown with an outer cleanup scope that remains active if cancellation interrupts the transition out of communicate. Inject the first SIGTERM after TimeoutExpired at cleanup entry and assert group death and handler restoration.
+- [x] Cancellation after successful communication is silently discarded (propagate deferred cancellation after handler restoration plus regression)
+  - P2, reconciliation pass at `d1a4dc70e`, `scripts/overnight/verify_tier.py:444-460`
+  - Recommendation: After restoring handlers, propagate any deferred cancellation before returning a successful result. Add a regression injecting cancellation between successful communication and handler restoration.
 
 ---
 
@@ -2516,8 +2526,8 @@ Lane 14 ran as a standalone Codex session (`scripts/lane14/lane14.sh`, now retir
 > - Every admission (claim-next, claim-section, assign) decides inside its locked attempt from one current view of the primary checkout and lane map: protected rows refused (`_protected_row`, Q147), leases inferred strictly through `todo_fence`, the published branch and worktree the ones verified.
 > - Phase 5 (the SDK import) stays with main until section 46; lane 5's engine and claims are section 45.
 > **Verified:** 2026-12-13 | commit `1ce13639f` | 20/20 items, 2 plan findings moved to section 45 | build N/A (scripts and TODO only; lane 10 runs no OS build) | tests 484 passed on `1ce13639f` (bosun: watcher panes, integrator, lifecycle, four-lane, stop recovery, registry)
-> **Deferred:** [M] Lane 5 keeps the wrong model when only its engine switches (reason: lane 5 is its own section) -> XREF: 00-infrastructure/TODO-11 §45 (item: "A lane may name a model per engine" at line 2686)
-> **Deferred:** [M] Lane 5 cannot claim ready rows after its review debt (reason: lane 5 is its own section) -> XREF: 00-infrastructure/TODO-11 §45 (item: "Lane 5's claims: its pile" at line 2687)
+> **Deferred:** [M] Lane 5 keeps the wrong model when only its engine switches (reason: lane 5 is its own section) -> XREF: 00-infrastructure/TODO-11 §45 (item: "A lane may name a model per engine" at line 2696)
+> **Deferred:** [M] Lane 5 cannot claim ready rows after its review debt (reason: lane 5 is its own section) -> XREF: 00-infrastructure/TODO-11 §45 (item: "Lane 5's claims: its pile" at line 2697)
 > **Quality reviewed:** 2026-12-13 | Codex 22x (1 plan, 12 round, 1 performance, 1 completion, 7 reconciliation, the last 3 closing passes after the cap) | 44 of 46 findings fixed, 2 moved to section 45; the last closing reconciliation clean on `1ce13639f`; the one performance pass read `06b4105ab` (its five findings fixed), and the later admission fixes were read by rounds 8 to 12 and the closing passes, not by a second performance pass (caps spent) | scope: N/A (lane tooling; no kernel, boot or UI surface)
 ## 41. Review follow-up: Temporary lanes 11 to 13 for focus-plan work, with strict pins
 

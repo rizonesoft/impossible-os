@@ -529,7 +529,8 @@ def test_makeflags_cc_override_changes_build_config_and_toolchain_cmds(tmp_path:
     cmds = receipts._toolchain_cmds(repo)
     assert cmds[0][0] == "clang-18" and cmds[1][0] == "yasm"
 
-    # 4) Recursive MAKEFLAGS expansion (`KERNEL_TESTS=$(BUILD_MODE)`) distinguishes BUILD_MODE=on vs off.
+    # 4) External `$` reference in MAKEFLAGS (`KERNEL_TESTS=$(BUILD_MODE)`) fails closed so no
+    #    target- or submake-dependent expansion can ever reuse a stale disk receipt.
     (repo / "Makefile").write_text(
         "CC := clang-19\nAS := nasm\nLD := ld.lld-19\nKERNEL_TESTS ?= on\n",
         encoding="utf-8",
@@ -538,12 +539,10 @@ def test_makeflags_cc_override_changes_build_config_and_toolchain_cmds(tmp_path:
     _git(repo, "commit", "-qm", "makefile recursive")
     monkeypatch.setenv("MAKEFLAGS", "-- KERNEL_TESTS=$(BUILD_MODE)")
     monkeypatch.setenv("BUILD_MODE", "on")
-    assert receipts.record_build(repo) == 0
-    k_on = receipts.build_input_key(repo)
-    assert receipts.check_build(repo)[0] is True
+    assert receipts.build_input_key(repo) is None
+    assert receipts.check_build(repo)[0] is False
     monkeypatch.setenv("BUILD_MODE", "off")
-    k_off = receipts.build_input_key(repo)
-    assert k_off != k_on
+    assert receipts.build_input_key(repo) is None
     assert receipts.check_build(repo)[0] is False
 
 
@@ -1075,33 +1074,23 @@ def test_target_dependent_make_flag_and_empty_tool_overrides(
     assert receipts.build_input_key(repo) is None
     assert receipts.check_build(repo)[0] is False
 
-    # Simple indirect `$(EXE_OPT)` reference transitively fingerprints EXE_OPT.
+    # Any external `$` reference (including simple `$(EXE_OPT)`, `$(QUIET)`, `$(MAKELEVEL)`,
+    # `$(VERSION_MAJOR)`, or `$(OUTDIR)` overridden by a recursive submake) fails closed.
     monkeypatch.setenv("USER_CFLAGS", "-O2 $(EXE_OPT)")
     monkeypatch.setenv("EXE_OPT", "-O0")
-    k_o0 = receipts.build_input_key(repo)
-    assert k_o0 is not None
-    assert receipts.record_build(repo) == 0
-    assert receipts.check_build(repo)[0] is True
+    assert receipts.build_input_key(repo) is None
+    assert receipts.check_build(repo)[0] is False
     monkeypatch.setenv("EXE_OPT", "-O3")
-    k_o3 = receipts.build_input_key(repo)
-    assert k_o3 is not None and k_o3 != k_o0
+    assert receipts.build_input_key(repo) is None
     assert receipts.check_build(repo)[0] is False
 
-    # Excluded Make variables (like QUIET) referenced by an image-producing flag must still be
-    # traversed so target-dependent expressions hidden inside them fail closed.
     monkeypatch.setenv("USER_CFLAGS", "-O2 $(QUIET)")
     monkeypatch.setenv("QUIET", "$(if $(filter userland,$(MAKECMDGOALS)),$(EXE_OPT))")
     monkeypatch.setenv("EXE_OPT", "-O0")
     assert receipts.build_input_key(repo) is None
     assert receipts.check_build(repo)[0] is False
-    monkeypatch.setenv("EXE_OPT", "-O3")
-    assert receipts.build_input_key(repo) is None
-    assert receipts.check_build(repo)[0] is False
     monkeypatch.delenv("QUIET", raising=False)
 
-    # Context-dependent Make variables (MAKELEVEL, MAKECMDGOALS, CURDIR) and Makefile-only
-    # variables (like VERSION_MAJOR, which differs in submakes such as src/boot/uefi/Makefile)
-    # reachable from external image flags must fail closed.
     monkeypatch.setenv("QUIET", "0")
     monkeypatch.setenv("USER_CFLAGS", "-DBOOT_INFO_VERSION=$(MAKELEVEL)$(QUIET)")
     assert receipts.build_input_key(repo) is None
@@ -1111,10 +1100,19 @@ def test_target_dependent_make_flag_and_empty_tool_overrides(
     assert receipts.check_build(repo)[0] is False
     monkeypatch.delenv("QUIET", raising=False)
     monkeypatch.setenv("USER_CFLAGS", "-O2")
+
+    # Real-Makefile submake collisions: VERSION_MAJOR (Makefile-only) and exported OUTDIR=""
+    # (overridden to build/tools in the UEFI submake at Makefile:601) both fail closed.
     monkeypatch.setenv("EXTRA_CFLAGS", "-DBOOT_INFO_VERSION=$(VERSION_MAJOR)126")
     assert receipts.build_input_key(REPO) is None
     monkeypatch.setenv("EXTRA_CFLAGS", "-DBOOT_INFO_VERSION=261$(VERSION_MAJOR)")
     assert receipts.build_input_key(REPO) is None
+    monkeypatch.setenv("OUTDIR", "")
+    monkeypatch.setenv("EXTRA_CFLAGS", '-DBOOT_INFO_VERSION=sizeof("$(OUTDIR)") -DOTHER=sizeof("")')
+    assert receipts.build_input_key(REPO) is None
+    monkeypatch.setenv("EXTRA_CFLAGS", '-DBOOT_INFO_VERSION=sizeof("") -DOTHER=sizeof("$(OUTDIR)")')
+    assert receipts.build_input_key(REPO) is None
+    monkeypatch.delenv("OUTDIR", raising=False)
     monkeypatch.delenv("EXTRA_CFLAGS", raising=False)
 
     # Restore USER_CFLAGS and verify explicitly empty CC, AS, LD each fail closed.
@@ -1448,37 +1446,74 @@ def test_sigterm_at_popen_spawn_boundary_still_reaps_child(tmp_path: Path, monke
     with pytest.raises(ProcessLookupError):
         os.kill(spawned_mixed[0], 0)
 
-    # First cancellation (SIGTERM) arriving right after TimeoutExpired (at finally/teardown entry)
-    # must NOT interrupt `_stop_group(proc)`: child must still be killed and reaped before unlock.
+    # First cancellation (SIGTERM) injected AFTER communicate() raises TimeoutExpired at the
+    # exact entry of the inner `finally:` must unwind into the outer `finally:` so `_stop_group`
+    # still kills and reaps the real sleeping child and restores previous signal handlers.
     spawned_to: list[int] = []
     injected_to = False
+    saw_timeout = False
+    orig_term_before = signal.getsignal(signal.SIGTERM)
+    orig_int_before = signal.getsignal(signal.SIGINT)
     monkeypatch.setattr(verify_tier.signal, "signal", orig_signal)
+    monkeypatch.setattr(verify_tier.subprocess, "Popen", orig_popen)
 
-    def _popen_timeout_then_term(*args, **kwargs):
+    def _popen_record(*args, **kwargs):
         p = orig_popen(*args, **kwargs)
         spawned_to.append(p.pid)
-        orig_comm = p.communicate
-        def _comm_timeout(*cargs, **ckwargs):
-            nonlocal injected_to
-            if not injected_to and ckwargs.get("timeout") != 10:
-                injected_to = True
-                os.kill(os.getpid(), signal.SIGTERM)
-                raise subprocess.TimeoutExpired(args[0], 0.1)
-            return orig_comm(*cargs, **ckwargs)
-        p.communicate = _comm_timeout
         return p
 
-    monkeypatch.setattr(verify_tier.subprocess, "Popen", _popen_timeout_then_term)
-    with pytest.raises((subprocess.TimeoutExpired, SystemExit)):
-        with verify_tier.boot_conf_lock(repo) as lfd:
-            verify_tier._run_group(
-                [sys.executable, "-c", "import time; time.sleep(30)"],
-                cwd=repo, timeout=10.0, pass_fds=(lfd,),
-            )
-    assert injected_to is True
+    def _trace_inject_after_timeout(frame, event, arg):
+        nonlocal saw_timeout, injected_to
+        if frame.f_code.co_name == "_run_group":
+            if event == "exception" and arg[0] is subprocess.TimeoutExpired:
+                saw_timeout = True
+            elif saw_timeout and not injected_to and event == "line":
+                injected_to = True
+                os.kill(os.getpid(), signal.SIGTERM)
+        return _trace_inject_after_timeout
+
+    monkeypatch.setattr(verify_tier.subprocess, "Popen", _popen_record)
+    sys.settrace(_trace_inject_after_timeout)
+    try:
+        with pytest.raises(SystemExit) as to_exc:
+            with verify_tier.boot_conf_lock(repo) as lfd:
+                verify_tier._run_group(
+                    [sys.executable, "-c", "import time; time.sleep(30)"],
+                    cwd=repo, timeout=0.15, pass_fds=(lfd,),
+                )
+    finally:
+        sys.settrace(None)
+    assert to_exc.value.code == 143
+    assert saw_timeout is True and injected_to is True
     assert len(spawned_to) == 1
     with pytest.raises(ProcessLookupError):
         os.kill(spawned_to[0], 0)
+    assert signal.getsignal(signal.SIGTERM) is orig_term_before
+    assert signal.getsignal(signal.SIGINT) is orig_int_before
+
+    # Cancellation (SIGTERM) arriving AFTER successful communicate() and BEFORE previous handlers
+    # are restored must NOT be silently discarded: handlers are restored and SystemExit(143) is raised.
+    injected_post = False
+
+    def _sig_inject_before_restore(sig, handler):
+        nonlocal injected_post
+        if not injected_post and sig == signal.SIGTERM and handler is orig_term_before:
+            injected_post = True
+            os.kill(os.getpid(), signal.SIGTERM)
+        return orig_signal(sig, handler)
+
+    monkeypatch.setattr(verify_tier.subprocess, "Popen", orig_popen)
+    monkeypatch.setattr(verify_tier.signal, "signal", _sig_inject_before_restore)
+    with pytest.raises(SystemExit) as post_exc:
+        with verify_tier.boot_conf_lock(repo) as lfd:
+            verify_tier._run_group(
+                [sys.executable, "-c", "print('ok')"],
+                cwd=repo, timeout=10.0, pass_fds=(lfd,),
+            )
+    assert post_exc.value.code == 143
+    assert injected_post is True
+    assert signal.getsignal(signal.SIGTERM) is orig_term_before
+    assert signal.getsignal(signal.SIGINT) is orig_int_before
 
 
 def test_pclock_run_with_group_timeout_counts_startup_against_deadline(

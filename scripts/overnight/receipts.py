@@ -367,54 +367,19 @@ def _effective_make_tools(project: Path | None, *, ctx: ReceiptContext | None = 
     return _effective_make_vars(project, ("CC", "AS", "LD"), ctx=ctx)
 
 
-_SIMPLE_MAKE_REF_RE = re.compile(r"\$\(([A-Za-z_][A-Za-z0-9_]*)\)|\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
-# GNU Make context-dependent variables whose values differ between top-level and submakes
-# (e.g. `src/boot/uefi`) or across target invocations: fail closed if an external image flag
-# reaches any of them.
-_MAKE_CONTEXT_VARS = frozenset({
-    "MAKELEVEL", "MAKECMDGOALS", "CURDIR", "MAKE_RESTARTS", "MAKEFILE_LIST",
-})
-
-
-def _resolve_external_make_refs(
+def _has_external_make_ref(
     seed_names: set[str],
     overrides: dict[str, str],
-) -> set[str] | None:
-    """Validate and transitively collect simple `$(VAR)` / `${VAR}` references from external
-    definitions (environment + MAKEFLAGS) for `seed_names`. Returns None (fail closed) if any
-    external definition contains a Make function, automatic variable (`$@`, `$<`, ...),
-    context-dependent variable (`MAKELEVEL`, `MAKECMDGOALS`, `CURDIR`, ...), or non-simple `$`
-    expression whose target-dependent or submake expansion cannot be fingerprinted."""
-    names = set(seed_names)
-    checked: set[str] = set()
-    while True:
-        pending = names - checked
-        if not pending:
-            return names
-        for name in pending:
-            checked.add(name)
-            for raw_val in (os.environ.get(name), overrides.get(name)):
-                if raw_val is None or "$" not in raw_val:
-                    continue
-                # Strip all simple `$(IDENT)` / `${IDENT}` references and collect their names;
-                # any remaining `$` (e.g. `$@`, `$(if ...)`, `$(shell ...)`, `$$`) fails closed.
-                referenced: set[str] = set()
-                def _take(m: re.Match[str]) -> str:
-                    ref = m.group(1) or m.group(2)
-                    if ref:
-                        referenced.add(ref)
-                    return ""
-                remainder = _SIMPLE_MAKE_REF_RE.sub(_take, raw_val)
-                if "$" in remainder or (referenced & _MAKE_CONTEXT_VARS):
-                    return None
-                # Every referenced variable in an external `$` expression must itself be externally
-                # supplied (in os.environ or MAKEFLAGS overrides) so its expansion is identical in
-                # the top-level Makefile and every submake (e.g. src/boot/uefi/Makefile). Any
-                # Makefile-only variable (like VERSION_MAJOR) fails closed.
-                for ref in referenced:
-                    if ref not in os.environ and ref not in overrides:
-                        return None
-                names.update(referenced)
+) -> bool:
+    """Return True if any externally supplied Make variable (environment or MAKEFLAGS override)
+    in `seed_names` contains `$`. Any external `$` expression can expand differently across
+    targets or recursive submakes (e.g. `src/boot/uefi/Makefile` overriding `OUTDIR`), so
+    `build_config()` fails closed instead of trying to whitelist individual variable names."""
+    for name in seed_names:
+        for raw_val in (os.environ.get(name), overrides.get(name)):
+            if raw_val is not None and "$" in raw_val:
+                return True
+    return False
 
 
 def build_config(project: Path, *, ctx: ReceiptContext | None = None) -> str | None:
@@ -423,8 +388,8 @@ def build_config(project: Path, *, ctx: ReceiptContext | None = None) -> str | N
     variable (for `MAKEFLAGS=-e`), and effective compiler/assembler/linker/flag variables under
     the actual invocation environment, plus signing key presence and certificate hash.
     Fails closed (returns None) when the Makefile cannot be read, Make cannot evaluate it, a
-    required tool (CC/AS/LD) is explicitly empty, or an external definition contains a dynamic
-    or target-dependent Make expression."""
+    required tool (CC/AS/LD) is explicitly empty, or an external definition contains a `$`
+    reference whose target- or submake-dependent expansion cannot be proven identical."""
     inv = _make_var_inventory(project)
     if inv is None:
         return None
@@ -437,10 +402,9 @@ def build_config(project: Path, *, ctx: ReceiptContext | None = None) -> str | N
         | (set(overrides) - _MAKE_NOT_CONFIG)
         | env_assigned
     )
-    resolved_names = _resolve_external_make_refs(seed, overrides)
-    if resolved_names is None:
+    if _has_external_make_ref(seed, overrides):
         return None
-    all_names = tuple(sorted(resolved_names))
+    all_names = tuple(sorted(seed))
     expanded = ctx.make_vars(all_names) if ctx is not None else _effective_make_vars(project, all_names)
     if expanded is None:
         return None

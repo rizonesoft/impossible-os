@@ -398,6 +398,11 @@ def _run_group(argv: list[str], cwd: Path, timeout: float, *,
     keep any held lock open for the entire child lifetime."""
     import threading
 
+    def _raise_cancel(signum: int) -> None:
+        if signum == signal.SIGINT:
+            raise KeyboardInterrupt
+        raise SystemExit(128 + signum)
+
     prev_term = None
     prev_int = None
     installed_sigs = False
@@ -409,13 +414,13 @@ def _run_group(argv: list[str], cwd: Path, timeout: float, *,
             if sig_received is None:
                 sig_received = signum
             # Only raise while blocked inside primary `proc.communicate(...)`, and clear
-            # `in_communicate` first so NO signal (first or second) can ever interrupt `Popen`,
-            # `finally:` entry, `SIG_IGN` installation, or `_stop_group(proc)` teardown.
+            # `in_communicate` first. Because `communicate()` sits inside an inner `try/finally`
+            # nested inside the outer cleanup `try/finally`, even a signal firing at the entry
+            # of the inner `finally:` unwinds into the outer `finally:` with `in_communicate`
+            # already False, so outer teardown and handler restoration can never be interrupted.
             if in_communicate:
                 in_communicate = False
-                if signum == signal.SIGINT:
-                    raise KeyboardInterrupt
-                raise SystemExit(128 + signum)
+                _raise_cancel(signum)
         prev_term = signal.signal(signal.SIGTERM, _on_cancel)
         prev_int = signal.signal(signal.SIGINT, _on_cancel)
         installed_sigs = True
@@ -423,28 +428,28 @@ def _run_group(argv: list[str], cwd: Path, timeout: float, *,
     completed_ok = False
     abs_deadline = time.monotonic() + timeout
     try:
+        if sig_received is not None:
+            _raise_cancel(sig_received)
         # A check in its own group so the budget stops it and its children as one; it is waited on here.
         proc = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                 env=env, pass_fds=pass_fds,
                                 start_new_session=True)  # LIFECYCLE-WAIVER: stopped with its group on expiry
         if sig_received is not None:
-            if sig_received == signal.SIGINT:
-                raise KeyboardInterrupt
-            raise SystemExit(128 + sig_received)
-        comm_left = abs_deadline - time.monotonic()
-        if comm_left <= 0.0:
-            raise subprocess.TimeoutExpired(argv, timeout)
-        in_communicate = True
-        if sig_received is not None:
+            _raise_cancel(sig_received)
+        try:
+            comm_left = abs_deadline - time.monotonic()
+            if comm_left <= 0.0:
+                raise subprocess.TimeoutExpired(argv, timeout)
+            in_communicate = True
+            if sig_received is not None:
+                in_communicate = False
+                _raise_cancel(sig_received)
+            out, err = proc.communicate(timeout=comm_left)
             in_communicate = False
-            if sig_received == signal.SIGINT:
-                raise KeyboardInterrupt
-            raise SystemExit(128 + sig_received)
-        out, err = proc.communicate(timeout=comm_left)
-        in_communicate = False
-        completed_ok = True
+            completed_ok = True
+        finally:
+            in_communicate = False
     finally:
-        in_communicate = False
         if proc is not None and not completed_ok:
             if installed_sigs:
                 signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -457,6 +462,8 @@ def _run_group(argv: list[str], cwd: Path, timeout: float, *,
         if installed_sigs:
             signal.signal(signal.SIGTERM, prev_term)
             signal.signal(signal.SIGINT, prev_int)
+    if sig_received is not None:
+        _raise_cancel(sig_received)
     return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
 
