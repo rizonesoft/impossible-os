@@ -878,20 +878,24 @@ void input_set_hotkey_handler(input_hotkey_fn fn)
     __atomic_store_n(&s_hotkey_handler, fn, __ATOMIC_RELEASE);
 }
 
-static int wm_deliver_terminal_char(char c, uint8_t *inout_reserved)
+static int wm_deliver_terminal_char(char c, uint8_t *inout_reserved,
+                                    uint32_t damage_seq)
 {
     if (inout_reserved && *inout_reserved) {
-        int rc = input_deliver_terminal_char_reserved(c);
+        uint8_t res = *inout_reserved;
+        int rc = input_deliver_terminal_char_reserved(c, res, damage_seq);
         *inout_reserved = 0u;
         return rc;
     }
     return terminal_key_input(c);
 }
 
-static int wm_deliver_console_char(char c, uint8_t *inout_reserved)
+static int wm_deliver_console_char(char c, uint8_t *inout_reserved,
+                                   uint32_t damage_seq)
 {
     if (inout_reserved && *inout_reserved) {
-        int rc = input_deliver_console_char_reserved(c);
+        uint8_t res = *inout_reserved;
+        int rc = input_deliver_console_char_reserved(c, res, damage_seq);
         *inout_reserved = 0u;
         return rc;
     }
@@ -905,7 +909,8 @@ static int input_dispatch_core(struct key_event ev,
                                int32_t target_window,
                                uint32_t target_gen,
                                uint32_t target_focus_rev,
-                               uint32_t target_term_session_gen)
+                               uint32_t target_term_session_gen,
+                               uint32_t damage_seq)
 {
     input_hotkey_fn hk;
     int32_t focused = -1;
@@ -966,7 +971,7 @@ static int input_dispatch_core(struct key_event ev,
                 if (has_target &&
                     target_term_session_gen != terminal_get_input_session_gen())
                     return 0;
-                return wm_deliver_console_char(ev.ascii, inout_reserved);
+                return wm_deliver_console_char(ev.ascii, inout_reserved, damage_seq);
             }
             return 0;
         }
@@ -979,7 +984,7 @@ static int input_dispatch_core(struct key_event ev,
                 target_term_session_gen != terminal_get_input_session_gen())
                 return 0;
             if (ev.pressed && ev.ascii != 0)
-                return wm_deliver_terminal_char(ev.ascii, inout_reserved);
+                return wm_deliver_terminal_char(ev.ascii, inout_reserved, damage_seq);
             return 0;
         }
 
@@ -988,7 +993,7 @@ static int input_dispatch_core(struct key_event ev,
             if (has_target &&
                 target_term_session_gen != terminal_get_input_session_gen())
                 return 0;
-            return wm_deliver_console_char(ev.ascii, inout_reserved);
+            return wm_deliver_console_char(ev.ascii, inout_reserved, damage_seq);
         }
         return 0;
     }
@@ -1008,8 +1013,8 @@ static int input_dispatch_core(struct key_event ev,
             target_term_session_gen != terminal_get_input_session_gen())
             return 0;
         if (terminal_is_open())
-            return wm_deliver_terminal_char(ev.ascii, inout_reserved);
-        return wm_deliver_console_char(ev.ascii, inout_reserved);
+            return wm_deliver_terminal_char(ev.ascii, inout_reserved, damage_seq);
+        return wm_deliver_console_char(ev.ascii, inout_reserved, damage_seq);
     }
 
     return 0;
@@ -1020,7 +1025,7 @@ int input_dispatch(struct key_event ev)
     int rc;
 
     input_dispatch_acquire();
-    rc = input_dispatch_core(ev, 0u, 0u, (uint8_t *)0, -1, 0u, 0u, 0u);
+    rc = input_dispatch_core(ev, 0u, 0u, (uint8_t *)0, -1, 0u, 0u, 0u, 0u);
     input_dispatch_release();
     return rc;
 }
@@ -1035,6 +1040,7 @@ static int input_drain_key_events_locked(void)
     uint32_t target_gen = 0;
     uint32_t target_focus_rev = 0;
     uint32_t target_term_session_gen = 0;
+    uint32_t damage_seq = 0;
     uint32_t budget = KEY_EVENT_QUEUE_SIZE;
     int count = 0;
 
@@ -1047,13 +1053,15 @@ static int input_drain_key_events_locked(void)
                                         &counts_as_shell_char,
                                         &target_window, &target_gen,
                                         &target_focus_rev,
-                                        &target_term_session_gen)) {
+                                        &target_term_session_gen,
+                                        &damage_seq)) {
         (void)input_dispatch_core(ev, has_target, captured_live,
                                   &counts_as_shell_char,
                                   target_window, target_gen,
-                                  target_focus_rev, target_term_session_gen);
+                                  target_focus_rev, target_term_session_gen,
+                                  damage_seq);
         if (counts_as_shell_char)
-            input_release_shell_char_reservation(counts_as_shell_char);
+            input_release_shell_char_reservation(counts_as_shell_char, damage_seq);
         count++;
     }
     return count;

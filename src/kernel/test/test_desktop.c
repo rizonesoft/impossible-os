@@ -3750,26 +3750,26 @@ static void test_input_ctrl_c_overflow_wrap_and_dispatch_rc(void)
         (void)terminal_trygetchar();
     TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)3u,
                    "terminal: reserved HID Ctrl+C delivered into slot 1023");
-    /* Line is now damaged from rejected 'z': verify that if a focus change
-     * discards an admitted Ctrl+C before delivery, damage protection stays
-     * active when returning to the terminal (preventing Enter from executing
-     * the uncancelled truncated prefix), and only clears on confirmed 0x03. */
+    /* Line is now damaged from rejected 'z' (newer dmg_seq than the older HID
+     * Ctrl+C above, so draining that older Ctrl+C did NOT clear damage!):
+     * queue PS/2 Ctrl+C, change focus before drain (same-batch rejection),
+     * then refocus terminal and queue 'e' + Enter in the SAME drain batch
+     * before draining -> PS/2 Ctrl+C is discarded, 'e' is suppressed at
+     * delivery, and Enter converts to 0x03 cancel! */
     keyboard_inject_scancode(0x1Du); /* LCtrl make */
     keyboard_inject_scancode(0x2Eu); /* 'c' -> admitted as CANCEL_IN_FLIGHT */
     keyboard_inject_scancode(0xAEu);
     keyboard_inject_scancode(0x9Du);
-    wm_test_set_focused(h_g);        /* focus changes before drain -> 0x03 dropped! */
-    (void)input_drain_key_events();
-    TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
-                   "focus change discards pending Ctrl+C without delivering to terminal");
-    wm_test_set_focused(h_t);        /* return to terminal: damage MUST remain active */
-    keyboard_inject_scancode(0x1Cu); /* Enter -> still converted to 0x03 cancel */
+    wm_test_set_focused(h_g);        /* focus changes before drain */
+    wm_test_set_focused(h_t);        /* return to terminal (new focus_rev!) in SAME batch */
+    keyboard_inject_scancode(0x12u); /* 'e' admitted behind CANCEL_IN_FLIGHT at new rev */
+    keyboard_inject_scancode(0x1Cu); /* Enter admitted behind CANCEL_IN_FLIGHT at new rev */
     keyboard_inject_scancode(0x18u); /* 'o' */
     keyboard_inject_scancode(0x25u); /* 'k' */
     keyboard_inject_scancode(0x1Cu); /* '\n' */
     (void)input_drain_key_events();
     TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)3u,
-                   "terminal: Enter after dropped Ctrl+C still delivers 0x03 cancel");
+                   "terminal: same-batch Enter behind rejected Ctrl+C delivers 0x03 cancel (not 'e' or Enter)");
     TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'o',
                    "terminal: 'o' delivers intact after confirmed damage clear");
     TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'k',
@@ -3836,7 +3836,7 @@ static void test_input_ctrl_c_overflow_wrap_and_dispatch_rc(void)
         struct key_event ev_x = { 0x2Du, 'x', 0u, 1u, 0u };
         struct key_event popped;
         uint8_t popped_res = 0u;
-        uint32_t cur_gen;
+        uint32_t cur_gen, popped_dmg_seq = 0u;
 
         for (k = 0; k < TERM_INPUT_BUF - 3; k++)
             (void)terminal_key_input('r'); /* 1021 bytes, 2 free */
@@ -3847,7 +3847,8 @@ static void test_input_ctrl_c_overflow_wrap_and_dispatch_rc(void)
         TEST_ASSERT_EQ((uint64_t)input_pop_key_event_targeted(&popped, (uint8_t *)0,
                                                               (uint8_t *)0, &popped_res,
                                                               (int32_t *)0, (uint32_t *)0,
-                                                              (uint32_t *)0, &cur_gen),
+                                                              (uint32_t *)0, &cur_gen,
+                                                              &popped_dmg_seq),
                        (uint64_t)1, "popped 'p' holding in-flight reservation");
         TEST_ASSERT_EQ((uint64_t)popped_res, (uint64_t)1, "popped 'p' holds reservation");
         /* Reclaim stale 's' (different gen): must free 1 slot, keeping 'p' reserved */
@@ -3856,8 +3857,9 @@ static void test_input_ctrl_c_overflow_wrap_and_dispatch_rc(void)
                        "reclaim freed 's' slot while preserving 'p' in-flight reservation");
         TEST_ASSERT_EQ((uint64_t)(int64_t)input_push_key_event(&ev_x), (uint64_t)(int64_t)-1,
                        "2nd admission rejected because 'p' in-flight reservation still counts");
-        TEST_ASSERT_EQ((uint64_t)input_deliver_terminal_char_reserved(popped.ascii), (uint64_t)1,
-                       "retiring 'p' delivers into slot 1022 cleanly");
+        TEST_ASSERT_EQ((uint64_t)input_deliver_terminal_char_reserved(popped.ascii, popped_res,
+                                                                      popped_dmg_seq),
+                       (uint64_t)1, "retiring 'p' delivers into slot 1022 cleanly");
         input_key_queue_reset();
         for (k = 0; k < TERM_INPUT_BUF - 1; k++)
             (void)terminal_trygetchar();

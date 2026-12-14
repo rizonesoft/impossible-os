@@ -237,6 +237,7 @@ struct queued_key_event {
     uint32_t         target_gen;
     uint32_t         target_focus_rev;
     uint32_t         term_session_gen;
+    uint32_t         damage_seq;
 };
 
 static struct queued_key_event s_key_evt_ring[KEY_EVENT_QUEUE_SIZE];
@@ -256,8 +257,10 @@ static uint32_t                s_key_evt_drops = 0;
 #define SHELL_RES_CONSOLE_CANCEL 0x04u
 static uint8_t                 s_term_line_damaged = 0;
 static uint32_t                s_term_damage_gen = 0;
+static uint32_t                s_term_damage_seq = 0;
 static uint8_t                 s_console_line_damaged = 0;
 static uint32_t                s_console_damage_gen = 0;
+static uint32_t                s_console_damage_seq = 0;
 static spinlock_t              s_key_evt_lock = SPINLOCK_INIT;
 
 int input_push_key_event(const struct key_event *ev)
@@ -332,6 +335,7 @@ int input_push_key_event(const struct key_event *ev)
         struct key_event queued_ev = *ev;
         uint8_t *line_damaged = targets_term ? &s_term_line_damaged : &s_console_line_damaged;
         uint32_t *damage_gen  = targets_term ? &s_term_damage_gen   : &s_console_damage_gen;
+        uint32_t *damage_seq  = targets_term ? &s_term_damage_seq   : &s_console_damage_seq;
         int clear_damage_on_admit = 0;
 
         if (counts_as_shell_char && *line_damaged == 1u &&
@@ -359,6 +363,7 @@ int input_push_key_event(const struct key_event *ev)
             if (s_key_evt_shell_chars >= free_space) {
                 *line_damaged = 1u;
                 *damage_gen   = term_session_gen;
+                (*damage_seq)++;
                 s_key_evt_drops++;
                 spin_unlock_irqrestore(&s_key_evt_lock, flags);
                 return -1;
@@ -368,6 +373,7 @@ int input_push_key_event(const struct key_event *ev)
             if (counts_as_shell_char) {
                 *line_damaged = 1u;
                 *damage_gen   = term_session_gen;
+                (*damage_seq)++;
             }
             s_key_evt_drops++;
             spin_unlock_irqrestore(&s_key_evt_lock, flags);
@@ -388,6 +394,7 @@ int input_push_key_event(const struct key_event *ev)
         s_key_evt_ring[s_key_evt_head].target_gen           = target_gen;
         s_key_evt_ring[s_key_evt_head].target_focus_rev     = target_focus_rev;
         s_key_evt_ring[s_key_evt_head].term_session_gen     = term_session_gen;
+        s_key_evt_ring[s_key_evt_head].damage_seq           = counts_as_shell_char ? *damage_seq : 0u;
         s_key_evt_head = (s_key_evt_head + 1u) % KEY_EVENT_QUEUE_SIZE;
         s_key_evt_count++;
         if (counts_as_shell_char)
@@ -404,7 +411,8 @@ int input_pop_key_event_targeted(struct key_event *out,
                                  int32_t *out_target_window,
                                  uint32_t *out_target_gen,
                                  uint32_t *out_focus_rev,
-                                 uint32_t *out_term_session_gen)
+                                 uint32_t *out_term_session_gen,
+                                 uint32_t *out_damage_seq)
 {
     uint64_t flags;
     uint8_t was_shell_char;
@@ -438,57 +446,81 @@ int input_pop_key_event_targeted(struct key_event *out,
         *out_focus_rev = s_key_evt_ring[s_key_evt_tail].target_focus_rev;
     if (out_term_session_gen)
         *out_term_session_gen = s_key_evt_ring[s_key_evt_tail].term_session_gen;
+    if (out_damage_seq)
+        *out_damage_seq = s_key_evt_ring[s_key_evt_tail].damage_seq;
     s_key_evt_tail = (s_key_evt_tail + 1u) % KEY_EVENT_QUEUE_SIZE;
     s_key_evt_count--;
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
     return 1;
 }
 
-void input_release_shell_char_reservation(uint8_t res_flags)
+void input_release_shell_char_reservation(uint8_t res_flags, uint32_t damage_seq)
 {
     uint64_t flags;
     spin_lock_irqsave(&s_key_evt_lock, &flags);
     if ((res_flags & SHELL_RES_HELD) && s_key_evt_shell_chars > 0u)
         s_key_evt_shell_chars--;
-    if ((res_flags & SHELL_RES_TERM_CANCEL) && s_term_line_damaged == 2u)
+    if ((res_flags & SHELL_RES_TERM_CANCEL) && s_term_line_damaged == 2u &&
+        damage_seq == s_term_damage_seq)
         s_term_line_damaged = 1u;
-    if ((res_flags & SHELL_RES_CONSOLE_CANCEL) && s_console_line_damaged == 2u)
+    if ((res_flags & SHELL_RES_CONSOLE_CANCEL) && s_console_line_damaged == 2u &&
+        damage_seq == s_console_damage_seq)
         s_console_line_damaged = 1u;
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
 }
 
-int input_deliver_terminal_char_reserved(char c)
+int input_deliver_terminal_char_reserved(char c, uint8_t res_flags, uint32_t damage_seq)
 {
     uint64_t flags;
-    int rc;
+    int rc = 0;
     spin_lock_irqsave(&s_key_evt_lock, &flags);
-    rc = terminal_key_input(c);
+    if (s_term_line_damaged == 1u && damage_seq == s_term_damage_seq) {
+        /* Dependent event admitted behind a rejected cancellation: suppress
+         * non-terminators and convert the next terminator to 0x03 cancel. */
+        if (c == '\n' || c == '\r' || c == 3) {
+            rc = terminal_key_input((char)3);
+            if (rc)
+                s_term_line_damaged = 0u;
+        }
+    } else {
+        rc = terminal_key_input(c);
+        if ((res_flags & SHELL_RES_TERM_CANCEL) &&
+            damage_seq == s_term_damage_seq) {
+            if (rc && s_term_line_damaged == 2u)
+                s_term_line_damaged = 0u;
+            else if (!rc && s_term_line_damaged == 2u)
+                s_term_line_damaged = 1u;
+        }
+    }
     if (s_key_evt_shell_chars > 0u)
         s_key_evt_shell_chars--;
-    if (c == 3) {
-        if (rc && s_term_line_damaged != 0u)
-            s_term_line_damaged = 0u;
-        else if (!rc && s_term_line_damaged == 2u)
-            s_term_line_damaged = 1u;
-    }
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
     return rc;
 }
 
-int input_deliver_console_char_reserved(char c)
+int input_deliver_console_char_reserved(char c, uint8_t res_flags, uint32_t damage_seq)
 {
     uint64_t flags;
-    int rc;
+    int rc = 0;
     spin_lock_irqsave(&s_key_evt_lock, &flags);
-    rc = keyboard_console_push(c);
+    if (s_console_line_damaged == 1u && damage_seq == s_console_damage_seq) {
+        if (c == '\n' || c == '\r' || c == 3) {
+            rc = keyboard_console_push((char)3);
+            if (rc)
+                s_console_line_damaged = 0u;
+        }
+    } else {
+        rc = keyboard_console_push(c);
+        if ((res_flags & SHELL_RES_CONSOLE_CANCEL) &&
+            damage_seq == s_console_damage_seq) {
+            if (rc && s_console_line_damaged == 2u)
+                s_console_line_damaged = 0u;
+            else if (!rc && s_console_line_damaged == 2u)
+                s_console_line_damaged = 1u;
+        }
+    }
     if (s_key_evt_shell_chars > 0u)
         s_key_evt_shell_chars--;
-    if (c == 3) {
-        if (rc && s_console_line_damaged != 0u)
-            s_console_line_damaged = 0u;
-        else if (!rc && s_console_line_damaged == 2u)
-            s_console_line_damaged = 1u;
-    }
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
     return rc;
 }
@@ -537,7 +569,8 @@ int input_pop_key_event(struct key_event *out)
     return input_pop_key_event_targeted(out, (uint8_t *)0, (uint8_t *)0,
                                         (uint8_t *)0,
                                         (int32_t *)0, (uint32_t *)0,
-                                        (uint32_t *)0, (uint32_t *)0);
+                                        (uint32_t *)0, (uint32_t *)0,
+                                        (uint32_t *)0);
 }
 
 uint32_t input_key_queue_pending(void)
@@ -574,8 +607,10 @@ void input_key_queue_reset(void)
     s_key_evt_drops = 0;
     s_term_line_damaged = 0;
     s_term_damage_gen = 0;
+    s_term_damage_seq = 0;
     s_console_line_damaged = 0;
     s_console_damage_gen = 0;
+    s_console_damage_seq = 0;
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
 }
 
