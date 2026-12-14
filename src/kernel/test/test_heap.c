@@ -1205,47 +1205,58 @@ static void test_heap_reverse_teardown_coalescing(void)
         }
     }
 
-    /* Mixed-size bin fallback: place 4 undersized 144-byte blocks ahead of an
-     * isolated 176-byte block in bin 8, disable growth, and verify kmalloc(160)
-     * still finds the 5th node instead of returning false OOM. */
+    /* Best-fit Treap regressions (capped, zero growth):
+     * (a) 528, 528, 512 sequence: removing one 528 must still find the second
+     *     528 behind 512 (zero false OOM after arbitrary removal).
+     * (b) 528 + 1024 sequence: kmalloc(520) must pick exact-fit 528 and
+     *     preserve the 1024-byte extent for kmalloc(1016). */
     {
-        void *big = kmalloc(160U); /* need=176 (bin 8) */
-        void *sep0 = kmalloc(32U);
-        void *small[4];
-        void *seps[4];
-        void *found;
+        void *a1 = kmalloc(520U);  /* need=528 */
+        void *s1 = kmalloc(32U);
+        void *a2 = kmalloc(520U);  /* need=528 */
+        void *s2 = kmalloc(32U);
+        void *a3 = kmalloc(504U);  /* need=512 */
+        void *s3 = kmalloc(32U);
+        void *b1 = kmalloc(1016U); /* need=1024 */
+        void *s4 = kmalloc(32U);
+        void *r1, *r2, *r3;
         uint64_t saved_max;
         uint32_t segs_before;
 
-        for (i = 0U; i < 4U; i++) {
-            small[i] = kmalloc(136U); /* need=144 (bin 8) */
-            seps[i]  = kmalloc(32U);
-        }
-        /* Free big first so it sits at tail, then 4 small blocks at head. */
-        if (big)
-            kfree(big);
-        for (i = 0U; i < 4U; i++) {
-            if (small[i])
-                kfree(small[i]);
-        }
+        TEST_ASSERT(a1 && s1 && a2 && s2 && a3 && s3 && b1 && s4,
+                    "best-fit Treap fixture allocations succeeded");
+        if (a1 && a2 && a3 && b1) {
+            kfree(a1);
+            kfree(a2);
+            kfree(a3);
+            kfree(b1);
 
-        saved_max   = heap_test_set_max(heap_get_total());
-        segs_before = heap_get_segment_count();
-        found       = kmalloc(160U);
-        (void)heap_test_set_max(saved_max);
+            saved_max   = heap_test_set_max(heap_get_total());
+            segs_before = heap_get_segment_count();
+            r1 = kmalloc(520U);
+            r2 = kmalloc(520U);
+            r3 = kmalloc(1016U);
+            (void)heap_test_set_max(saved_max);
 
-        TEST_ASSERT(found != NULL,
-                    "mixed-size bin finds 176-byte fit behind 4 smaller bin-8 nodes");
-        TEST_ASSERT_EQ(heap_get_segment_count(), segs_before,
-                       "mixed-size bin fallback did not grow heap");
-        if (found)
-            kfree(found);
-        if (sep0)
-            kfree(sep0);
-        for (i = 0U; i < 4U; i++) {
-            if (seps[i])
-                kfree(seps[i]);
+            TEST_ASSERT(r1 != NULL && r2 != NULL,
+                        "Treap best-fit found both 528-byte extents across 528/528/512 sequence");
+            TEST_ASSERT(r3 != NULL,
+                        "Treap best-fit preserved 1024-byte extent for subsequent 1016-byte request");
+            TEST_ASSERT_EQ(heap_get_segment_count(), segs_before,
+                           "best-fit Treap satisfied all 3 requests without growing");
+            if (r1) kfree(r1);
+            if (r2) kfree(r2);
+            if (r3) kfree(r3);
+        } else {
+            if (a1) kfree(a1);
+            if (a2) kfree(a2);
+            if (a3) kfree(a3);
+            if (b1) kfree(b1);
         }
+        if (s1) kfree(s1);
+        if (s2) kfree(s2);
+        if (s3) kfree(s3);
+        if (s4) kfree(s4);
     }
 
     TEST_ASSERT_EQ(heap_get_used(), used_before,

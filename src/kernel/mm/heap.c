@@ -169,22 +169,23 @@ static uint64_t             used_bytes;
 static uint64_t             s_heap_max_bytes = HEAP_DEFAULT_MAX_MIB * HEAP_MIB_BYTES;
 static uint64_t             s_seg_canary_secret;
 
-/* Two-Level Segregated Fit (TLSF) O(1) free lists (protected by s_heap_lock).
- * 22 first-level classes x 16 second-level subdivisions = 352 bins (2,816 B
- * BSS), covering 16 B .. 512 MiB. Bins in fl=0 (16..240 B) and fl=1 (256..496 B)
- * are exact 16-byte classes (zero mixed sizes up to 496 B; <= 6.25% slack
- * above 512 B). Allocation is loop-free O(1): rounding up to the next sub-bin
- * boundary guarantees node 1 fits; insert keeps the largest block at head so
- * the O(1) floor-bin head check also reuses exact-sized large extents. While a
- * block is free (is_free==1, cookie==0), req_size/redzone_front/tag hold
- * free_next/free_prev/seg_idx so struct block_header stays 48 bytes and freed
- * payloads remain zeroed. */
-#define TLSF_SL_BITS   4U
-#define TLSF_SL_COUNT  (1U << TLSF_SL_BITS)
-#define TLSF_FL_COUNT  22U
-static struct block_header *s_tlsf_bins[TLSF_FL_COUNT][TLSF_SL_COUNT];
-static uint32_t             s_tlsf_fl_mask;
-static uint16_t             s_tlsf_sl_mask[TLSF_FL_COUNT];
+/* Hybrid O(1) exact small bins + O(log N) best-fit randomized Treap (protected
+ * by s_heap_lock):
+ * - Small free blocks (16..496 B, 16-byte aligned): 31 exact 16-byte bins
+ *   (s_small_bins[0..30], s_small_mask) -> loop-free O(1) exact best-fit.
+ * - Large free blocks (>= 512 B): intrusive randomized Treap (s_large_root)
+ *   keyed by (size, addr) with deterministic address-hash priority -> exact
+ *   best-fit in O(log N) with zero false OOMs after arbitrary removals and
+ *   zero premature splitting of larger extents.
+ * While a block is free (is_free==1, cookie==0), req_size/redzone_front/tag
+ * store left(next)/right(prev)/seg_idx so struct block_header stays 48 bytes
+ * and freed payloads remain zeroed. */
+#define HEAP_SMALL_BINS     31U   /* bins 0..30 => sizes 16..496 bytes */
+#define HEAP_SMALL_MAX_SIZE 496ULL
+static struct block_header *s_small_bins[HEAP_SMALL_BINS];
+static uint32_t             s_small_mask;
+static struct block_header *s_large_root;
+static uint64_t             s_free_bytes_total;
 
 static inline struct block_header *heap_free_next(const struct block_header *b)
 {
@@ -208,84 +209,188 @@ static inline void heap_set_free_prev(struct block_header *b,
     b->redzone_front = (uint64_t)(uintptr_t)prv;
 }
 
-static inline void tlsf_mapping_insert(uint64_t size,
-                                       uint32_t *out_fl, uint32_t *out_sl)
+static inline uint64_t heap_treap_prio(const struct block_header *b)
 {
-    if (size < 256ULL) {
-        *out_fl = 0U;
-        *out_sl = (uint32_t)(size >> 4);
-    } else {
-        uint32_t msb = 63U - (uint32_t)__builtin_clzll(size);
-        uint32_t fl  = msb - 7U;
-        uint32_t sl  = (uint32_t)((size >> (msb - TLSF_SL_BITS)) & (TLSF_SL_COUNT - 1U));
-        if (fl >= TLSF_FL_COUNT) {
-            fl = TLSF_FL_COUNT - 1U;
-            sl = TLSF_SL_COUNT - 1U;
-        }
-        *out_fl = fl;
-        *out_sl = sl;
-    }
+    uint64_t x = ((uint64_t)(uintptr_t)b) ^ s_seg_canary_secret;
+    x ^= x >> 33;
+    x *= 0xFF51AFD7ED558CCDULL;
+    x ^= x >> 33;
+    return x;
 }
 
-static inline void tlsf_mapping_search(uint64_t size,
-                                       uint32_t *out_fl, uint32_t *out_sl)
+static inline int heap_treap_lt(const struct block_header *a,
+                                const struct block_header *b)
 {
-    if (size >= 512ULL) {
-        uint32_t msb  = 63U - (uint32_t)__builtin_clzll(size);
-        uint64_t step = 1ULL << (msb - TLSF_SL_BITS);
-        size = (size + step - 1ULL) & ~(step - 1ULL);
+    return (a->size < b->size) ||
+           (a->size == b->size && (uintptr_t)a < (uintptr_t)b);
+}
+
+static inline void heap_treap_set_child(struct block_header *parent,
+                                        int is_right,
+                                        struct block_header *child)
+{
+    if (!parent)
+        s_large_root = child;
+    else if (is_right)
+        heap_set_free_prev(parent, child);
+    else
+        heap_set_free_next(parent, child);
+}
+
+/* Top-down iterative Treap insert (zero recursion, O(log N)).
+ * Left child lives in req_size (free_next); right child in redzone_front (free_prev). */
+static void heap_treap_insert(struct block_header *node)
+{
+    struct block_header *parent = (struct block_header *)0;
+    struct block_header *cur = s_large_root;
+    int is_right = 0;
+    uint64_t nprio = heap_treap_prio(node);
+    struct block_header *L = (struct block_header *)0;
+    struct block_header *R = (struct block_header *)0;
+    struct block_header *l_tail = (struct block_header *)0;
+    struct block_header *r_tail = (struct block_header *)0;
+
+    while (cur && heap_treap_prio(cur) >= nprio) {
+        parent = cur;
+        if (heap_treap_lt(node, cur)) {
+            is_right = 0;
+            cur = heap_free_next(cur);
+        } else {
+            is_right = 1;
+            cur = heap_free_prev(cur);
+        }
     }
-    tlsf_mapping_insert(size, out_fl, out_sl);
+
+    /* Split subtree rooted at `cur` into L (< node) and R (> node). */
+    while (cur) {
+        if (heap_treap_lt(cur, node)) {
+            struct block_header *nxt = heap_free_prev(cur);
+            if (!l_tail)
+                L = cur;
+            else
+                heap_set_free_prev(l_tail, cur);
+            l_tail = cur;
+            cur = nxt;
+        } else {
+            struct block_header *nxt = heap_free_next(cur);
+            if (!r_tail)
+                R = cur;
+            else
+                heap_set_free_next(r_tail, cur);
+            r_tail = cur;
+            cur = nxt;
+        }
+    }
+    if (l_tail)
+        heap_set_free_prev(l_tail, (struct block_header *)0);
+    if (r_tail)
+        heap_set_free_next(r_tail, (struct block_header *)0);
+
+    heap_set_free_next(node, L);
+    heap_set_free_prev(node, R);
+    heap_treap_set_child(parent, is_right, node);
+}
+
+/* Top-down iterative Treap remove (zero recursion, O(log N)). */
+static void heap_treap_remove(struct block_header *node)
+{
+    struct block_header *parent = (struct block_header *)0;
+    struct block_header *cur = s_large_root;
+    struct block_header *L;
+    struct block_header *R;
+    int is_right = 0;
+
+    while (cur && cur != node) {
+        parent = cur;
+        if (heap_treap_lt(node, cur)) {
+            is_right = 0;
+            cur = heap_free_next(cur);
+        } else {
+            is_right = 1;
+            cur = heap_free_prev(cur);
+        }
+    }
+    if (!cur)
+        return;
+
+    L = heap_free_next(node);
+    R = heap_free_prev(node);
+    while (L && R) {
+        if (heap_treap_prio(L) >= heap_treap_prio(R)) {
+            heap_treap_set_child(parent, is_right, L);
+            parent   = L;
+            is_right = 1;
+            L        = heap_free_prev(L);
+        } else {
+            heap_treap_set_child(parent, is_right, R);
+            parent   = R;
+            is_right = 0;
+            R        = heap_free_next(R);
+        }
+    }
+    heap_treap_set_child(parent, is_right, L ? L : R);
+    heap_set_free_next(node, (struct block_header *)0);
+    heap_set_free_prev(node, (struct block_header *)0);
+}
+
+/* Exact best-fit search in the large Treap (zero recursion, O(log N)). */
+static struct block_header *heap_treap_best_fit(size_t need)
+{
+    struct block_header *cur = s_large_root;
+    struct block_header *best = (struct block_header *)0;
+
+    while (cur) {
+        if (cur->size >= need) {
+            best = cur;
+            cur  = heap_free_next(cur);
+        } else {
+            cur  = heap_free_prev(cur);
+        }
+    }
+    return best;
 }
 
 static void heap_freelist_insert(const struct heap_segment *seg,
                                  struct block_header *b)
 {
-    uint32_t fl, sl;
-    struct block_header *head;
-
-    tlsf_mapping_insert(b->size, &fl, &sl);
-    head = s_tlsf_bins[fl][sl];
-
     b->tag = seg->seg_idx;
-    if (!head || b->size >= head->size) {
+    s_free_bytes_total += b->size;
+
+    if (b->size <= HEAP_SMALL_MAX_SIZE) {
+        uint32_t bin = (b->size <= 16ULL) ? 0U : (uint32_t)((b->size - 1ULL) >> 4);
+        struct block_header *head = s_small_bins[bin];
         heap_set_free_prev(b, (struct block_header *)0);
         heap_set_free_next(b, head);
         if (head)
             heap_set_free_prev(head, b);
-        s_tlsf_bins[fl][sl] = b;
+        s_small_bins[bin] = b;
+        s_small_mask |= (1U << bin);
     } else {
-        struct block_header *after = heap_free_next(head);
-        heap_set_free_prev(b, head);
-        heap_set_free_next(b, after);
-        heap_set_free_next(head, b);
-        if (after)
-            heap_set_free_prev(after, b);
+        heap_treap_insert(b);
     }
-    s_tlsf_sl_mask[fl] |= (uint16_t)(1U << sl);
-    s_tlsf_fl_mask     |= (1U << fl);
 }
 
 static void heap_freelist_remove(struct block_header *b)
 {
-    uint32_t fl, sl;
-    struct block_header *prv = heap_free_prev(b);
-    struct block_header *nxt = heap_free_next(b);
+    s_free_bytes_total -= b->size;
 
-    tlsf_mapping_insert(b->size, &fl, &sl);
-    if (prv)
-        heap_set_free_next(prv, nxt);
-    else
-        s_tlsf_bins[fl][sl] = nxt;
-    if (nxt)
-        heap_set_free_prev(nxt, prv);
-    if (!s_tlsf_bins[fl][sl]) {
-        s_tlsf_sl_mask[fl] &= (uint16_t)~(1U << sl);
-        if (s_tlsf_sl_mask[fl] == 0U)
-            s_tlsf_fl_mask &= ~(1U << fl);
+    if (b->size <= HEAP_SMALL_MAX_SIZE) {
+        uint32_t bin = (b->size <= 16ULL) ? 0U : (uint32_t)((b->size - 1ULL) >> 4);
+        struct block_header *prv = heap_free_prev(b);
+        struct block_header *nxt = heap_free_next(b);
+        if (prv)
+            heap_set_free_next(prv, nxt);
+        else
+            s_small_bins[bin] = nxt;
+        if (nxt)
+            heap_set_free_prev(nxt, prv);
+        if (!s_small_bins[bin])
+            s_small_mask &= ~(1U << bin);
+        heap_set_free_prev(b, (struct block_header *)0);
+        heap_set_free_next(b, (struct block_header *)0);
+    } else {
+        heap_treap_remove(b);
     }
-    heap_set_free_prev(b, (struct block_header *)0);
-    heap_set_free_next(b, (struct block_header *)0);
 }
 
 static inline uint64_t heap_bm_index(const struct heap_segment *seg,
@@ -827,18 +932,16 @@ boot_result_t heap_init(void)
     int primary_ok;   /* the +1 guard frame is owned ONLY on this path */
     struct heap_segment *seg;
 
-    s_seg_head       = (struct heap_segment *)0;
-    s_seg_tail       = (struct heap_segment *)0;
-    s_seg_count      = 0;
-    total_heap_size  = 0;
-    used_bytes       = 0;
-    s_tlsf_fl_mask   = 0U;
-    for (i = 0; i < TLSF_FL_COUNT; i++) {
-        uint32_t j;
-        s_tlsf_sl_mask[i] = 0U;
-        for (j = 0; j < TLSF_SL_COUNT; j++)
-            s_tlsf_bins[i][j] = (struct block_header *)0;
-    }
+    s_seg_head         = (struct heap_segment *)0;
+    s_seg_tail         = (struct heap_segment *)0;
+    s_seg_count        = 0;
+    total_heap_size    = 0;
+    used_bytes         = 0;
+    s_small_mask       = 0U;
+    s_large_root       = (struct block_header *)0;
+    s_free_bytes_total = 0ULL;
+    for (i = 0; i < HEAP_SMALL_BINS; i++)
+        s_small_bins[i] = (struct block_header *)0;
     {
         uint64_t tbl_bytes = (uint64_t)HEAP_SEG_TABLE_MAX * sizeof(struct heap_segment *);
         uint64_t tbl_pages = (tbl_bytes + HEAP_PAGE_SIZE - 1ULL) / HEAP_PAGE_SIZE;
@@ -1051,17 +1154,15 @@ static void *heap_claim_block_locked(struct heap_segment *seg,
     return (void *)user;
 }
 
-/* Core allocator -- assumes s_heap_lock is held. Strict loop-free O(1) TLSF
- * lookup: rounds `need` up to the next sub-bin boundary so node 1 is
- * mathematically guaranteed to fit; checks only the head of the floor bin
- * as a 1-node O(1) fallback when no higher bin is occupied. */
+/* Core allocator -- assumes s_heap_lock is held.
+ * 1) Small requests (<= 496 B): exact 16-byte bin lookup in O(1) via s_small_mask.
+ * 2) Large requests (>= 512 B) or when no small bin fits: exact best-fit in
+ *    O(log N) via the intrusive randomized Treap (s_large_root). */
 static void *kmalloc_locked(size_t req, uint32_t tag)
 {
     struct block_header *curr = (struct block_header *)0;
     struct heap_segment *seg;
     size_t need;
-    uint32_t fl, sl;
-    uint32_t sl_map;
 
     if (s_heap_poisoned)
         return (void *)0;
@@ -1070,33 +1171,18 @@ static void *kmalloc_locked(size_t req, uint32_t tag)
      * so the next split block stays 16-aligned. req <= KMALLOC_MAX so this
      * cannot wrap. */
     need = (req + HEAP_REDZONE_BACK_SIZE + 15) & ~((size_t)15);
-    tlsf_mapping_search(need, &fl, &sl);
 
-    /* 1) Check same first-level class at or above `sl`. */
-    sl_map = (uint32_t)s_tlsf_sl_mask[fl] & (~0U << sl);
-    if (sl_map != 0U) {
-        sl   = (uint32_t)__builtin_ctz(sl_map);
-        curr = s_tlsf_bins[fl][sl];
-    } else if (fl + 1U < TLSF_FL_COUNT) {
-        /* 2) Jump in O(1) to lowest non-empty higher first-level class. */
-        uint32_t fl_map = s_tlsf_fl_mask & (~0U << (fl + 1U));
-        if (fl_map != 0U) {
-            fl   = (uint32_t)__builtin_ctz(fl_map);
-            sl   = (uint32_t)__builtin_ctz((uint32_t)s_tlsf_sl_mask[fl]);
-            curr = s_tlsf_bins[fl][sl];
+    if (need <= HEAP_SMALL_MAX_SIZE) {
+        uint32_t min_bin = (need <= 16U) ? 0U : (uint32_t)((need - 1U) >> 4);
+        uint32_t avail   = s_small_mask & (~0U << min_bin);
+        if (avail != 0U) {
+            uint32_t hit = (uint32_t)__builtin_ctz(avail);
+            curr = s_small_bins[hit];
         }
     }
 
-    /* 3) O(1) single-node check of the floor bin head when no higher bin is
-     * occupied (reuses exact-sized blocks like a freed 507 KiB segment). */
-    if (!curr) {
-        uint32_t f_fl, f_sl;
-        struct block_header *cand;
-        tlsf_mapping_insert(need, &f_fl, &f_sl);
-        cand = s_tlsf_bins[f_fl][f_sl];
-        if (cand && cand->is_free && cand->cookie == 0 && cand->size >= need)
-            curr = cand;
-    }
+    if (!curr)
+        curr = heap_treap_best_fit(need);
 
     if (!curr || !curr->is_free || curr->cookie != 0 || curr->size < need)
         return (void *)0;
@@ -1721,27 +1807,11 @@ uint64_t heap_get_used(void)
 
 uint64_t heap_get_free(void)
 {
-    uint32_t fl, sl;
-    uint64_t free_bytes = 0;
+    uint64_t free_bytes;
     uint64_t irq_flags;
 
     spin_lock_irqsave(&s_heap_lock, &irq_flags);
-    if (s_heap_poisoned) {
-        spin_unlock_irqrestore(&s_heap_lock, irq_flags);
-        return 0;
-    }
-    for (fl = 0U; fl < TLSF_FL_COUNT; fl++) {
-        if (!s_tlsf_sl_mask[fl])
-            continue;
-        for (sl = 0U; sl < TLSF_SL_COUNT; sl++) {
-            struct block_header *curr = s_tlsf_bins[fl][sl];
-            while (curr) {
-                if (curr->is_free)
-                    free_bytes += curr->size;
-                curr = heap_free_next(curr);
-            }
-        }
-    }
+    free_bytes = s_heap_poisoned ? 0ULL : s_free_bytes_total;
     spin_unlock_irqrestore(&s_heap_lock, irq_flags);
 
     return free_bytes;
@@ -1931,15 +2001,15 @@ uint64_t heap_test_largest_free_block(void)
     uint64_t irq_flags;
 
     spin_lock_irqsave(&s_heap_lock, &irq_flags);
-    if (s_tlsf_fl_mask != 0U) {
-        uint32_t fl = 31U - (uint32_t)__builtin_clz(s_tlsf_fl_mask);
-        uint32_t sl = 31U - (uint32_t)__builtin_clz((uint32_t)s_tlsf_sl_mask[fl]);
-        struct block_header *curr = s_tlsf_bins[fl][sl];
-        while (curr) {
-            if (curr->is_free && curr->cookie == 0 && curr->size > largest)
-                largest = curr->size;
-            curr = heap_free_next(curr);
-        }
+    if (s_large_root) {
+        struct block_header *cur = s_large_root;
+        while (heap_free_prev(cur))
+            cur = heap_free_prev(cur);
+        largest = cur->size;
+    } else if (s_small_mask != 0U) {
+        uint32_t top = 31U - (uint32_t)__builtin_clz(s_small_mask);
+        if (s_small_bins[top])
+            largest = s_small_bins[top]->size;
     }
     spin_unlock_irqrestore(&s_heap_lock, irq_flags);
     return largest;
