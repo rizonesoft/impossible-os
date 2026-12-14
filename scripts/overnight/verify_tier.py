@@ -402,12 +402,16 @@ def _run_group(argv: list[str], cwd: Path, timeout: float, *,
     prev_int = None
     installed_sigs = False
     in_spawn = False
+    in_teardown = False
     sig_received: int | None = None
     if threading.current_thread() is threading.main_thread():
         def _on_cancel(signum, _frame):
             nonlocal sig_received
-            if sig_received is None:
-                sig_received = signum
+            # Idempotent: once a cancellation or teardown has started, ignore subsequent
+            # signals so a second SIGINT/SIGTERM can never bypass `_stop_group(proc)`.
+            if sig_received is not None or in_teardown:
+                return
+            sig_received = signum
             if not in_spawn:
                 if signum == signal.SIGINT:
                     raise KeyboardInterrupt
@@ -436,6 +440,7 @@ def _run_group(argv: list[str], cwd: Path, timeout: float, *,
         out, err = proc.communicate(timeout=comm_left)
     except BaseException:
         in_spawn = False
+        in_teardown = True
         if proc is not None:
             # Ignore further SIGTERM/SIGINT during group teardown so cleanup always finishes and reaps.
             if installed_sigs:
@@ -448,6 +453,7 @@ def _run_group(argv: list[str], cwd: Path, timeout: float, *,
                 pass  # deadline: the group is killed; a pipe a detached grandchild holds is abandoned
         raise
     finally:
+        in_teardown = False
         if installed_sigs:
             signal.signal(signal.SIGTERM, prev_term)
             signal.signal(signal.SIGINT, prev_int)
@@ -544,10 +550,12 @@ def main(argv: list[str] | None = None) -> int:
             if args.run and range_paths is _ORIG_RANGE_PATHS:
                 b_oid, h_oid = _resolve_range(args.range_spec, ROOT, deadline=deadline)
                 effective_range = f"{b_oid}..{h_oid}"
+            rp_kwargs: dict[str, object] = {}
+            if _runner_accepts(range_paths, "root"):
+                rp_kwargs["root"] = ROOT
             if deadline is not None and _runner_accepts(range_paths, "deadline"):
-                paths += range_paths(effective_range, deadline=deadline)
-            else:
-                paths += range_paths(effective_range)
+                rp_kwargs["deadline"] = deadline
+            paths += range_paths(effective_range, **rp_kwargs)
         except (ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:  # fail-direction: exit 2
             print(f"verify_tier: {exc}", file=sys.stderr)
             return 2
@@ -556,10 +564,12 @@ def main(argv: list[str] | None = None) -> int:
     tested = None
     if args.run and effective_range:
         try:
+            cp_kwargs: dict[str, object] = {}
+            if _runner_accepts(checkout_problem, "root"):
+                cp_kwargs["root"] = ROOT
             if deadline is not None and _runner_accepts(checkout_problem, "deadline"):
-                tested, problem = checkout_problem(effective_range, deadline=deadline)
-            else:
-                tested, problem = checkout_problem(effective_range)
+                cp_kwargs["deadline"] = deadline
+            tested, problem = checkout_problem(effective_range, **cp_kwargs)
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
             print(f"verify_tier: {exc}", file=sys.stderr)
             return 2
@@ -593,10 +603,12 @@ def main(argv: list[str] | None = None) -> int:
         ok, results = run_checks(plan, budget=args.budget - (time.monotonic() - started))
         if ok and effective_range:
             try:
+                post_kwargs: dict[str, object] = {}
+                if _runner_accepts(checkout_problem, "root"):
+                    post_kwargs["root"] = ROOT
                 if deadline is not None and _runner_accepts(checkout_problem, "deadline"):
-                    _, post_problem = checkout_problem(effective_range, deadline=deadline)
-                else:
-                    _, post_problem = checkout_problem(effective_range)
+                    post_kwargs["deadline"] = deadline
+                _, post_problem = checkout_problem(effective_range, **post_kwargs)
             except (RuntimeError, subprocess.TimeoutExpired) as exc:
                 print(f"verify_tier: {exc}", file=sys.stderr)
                 return 2

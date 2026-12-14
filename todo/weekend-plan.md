@@ -35,7 +35,7 @@ Lane 10 builds this part (the [lane test plan](lane-test-plan.md) is its order):
 | [x]  | `D00 T11 §21` | The runner hands integration to the integrator                                           | none  |    66 |
 | [x]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes                     | none  |    16 |
 | [x]  | `D00 T11 §22` | Receipt binding and worker handoff: transcript, lock and manifest fixes                  | none  |    20 |
-| [ ]  | `D00 T11 §23` | Integration check scope: path equivalence, stalled checks and guest locks                | none  |    37 |
+| [ ]  | `D00 T11 §23` | Integration check scope: path equivalence, stalled checks and guest locks                | none  |    41 |
 | [ ]  | `D00 T11 §31` | Shadow report: bounded line alignment                                                    | none  |     2 |
 | [ ]  | `D00 T11 §32` | Integrator checkout: symbolic targets and Git metadata trust                             | none  |     3 |
 | [x]  | `D00 T11 §33` | Live candidates: ambiguous handoff records and stamp cost                                | none  |    18 |
@@ -60,4 +60,4 @@ The judge uses and their open follow-ups ([TODO-12](00-infrastructure/TODO-12-sm
 | [ ]  | `D00 T12 §9`  | The smart exit sorts nit-picking well enough to act                                  | none     |    40 |
 | [ ]  | `D00 T12 §10` | Spiral detector threshold: rebase, redesign and legacy stop handling                 | none     |     9 |
 
-<!-- track: end sha256=4f852354e428aab6963720e4e0e772220aa1f95c72225491e135a21790a22077 -->
+<!-- track: end sha256=47bfbc8f559465fc46796c9a8aa87d0bad2ab4a42f43638b8322efd5600a5a96 -->

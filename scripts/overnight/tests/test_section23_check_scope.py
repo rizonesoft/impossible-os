@@ -1099,6 +1099,17 @@ def test_target_dependent_make_flag_and_empty_tool_overrides(
     assert receipts.check_build(repo)[0] is False
     monkeypatch.delenv("QUIET", raising=False)
 
+    # Context-dependent Make variables (MAKELEVEL, MAKECMDGOALS, CURDIR) reachable from external
+    # image flags (e.g. EXTRA_CFLAGS=-DBOOT_INFO_VERSION=$(MAKELEVEL)$(QUIET)) must fail closed.
+    monkeypatch.setenv("QUIET", "0")
+    monkeypatch.setenv("USER_CFLAGS", "-DBOOT_INFO_VERSION=$(MAKELEVEL)$(QUIET)")
+    assert receipts.build_input_key(repo) is None
+    assert receipts.check_build(repo)[0] is False
+    monkeypatch.setenv("USER_CFLAGS", "-DBOOT_INFO_VERSION=$(QUIET)$(MAKELEVEL)")
+    assert receipts.build_input_key(repo) is None
+    assert receipts.check_build(repo)[0] is False
+    monkeypatch.delenv("QUIET", raising=False)
+
     # Restore USER_CFLAGS and verify explicitly empty CC, AS, LD each fail closed.
     monkeypatch.setenv("USER_CFLAGS", "-O2")
     for tool in ("CC", "AS", "LD"):
@@ -1396,6 +1407,40 @@ def test_sigterm_at_popen_spawn_boundary_still_reaps_child(tmp_path: Path, monke
         with pytest.raises(ProcessLookupError):
             os.kill(spawned_pids[0], 0)
 
+    # Mixed SIGTERM followed immediately by SIGINT at teardown entry must remain idempotent
+    # and still execute `_stop_group` (never bypass cleanup).
+    spawned_mixed: list[int] = []
+    orig_signal = verify_tier.signal.signal
+    injected = False
+
+    def _popen_then_term(*args, **kwargs):
+        p = orig_popen(*args, **kwargs)
+        spawned_mixed.append(p.pid)
+        os.kill(os.getpid(), signal.SIGTERM)
+        return p
+
+    def _sig_inject_int(sig, handler):
+        nonlocal injected
+        res = orig_signal(sig, handler)
+        if not injected and sig == signal.SIGTERM and handler == signal.SIG_IGN:
+            injected = True
+            os.kill(os.getpid(), signal.SIGINT)
+        return res
+
+    monkeypatch.setattr(verify_tier.subprocess, "Popen", _popen_then_term)
+    monkeypatch.setattr(verify_tier.signal, "signal", _sig_inject_int)
+    with pytest.raises(SystemExit) as excinfo:
+        with verify_tier.boot_conf_lock(repo) as lfd:
+            verify_tier._run_group(
+                [sys.executable, "-c", "import time; time.sleep(30)"],
+                cwd=repo, timeout=10.0, pass_fds=(lfd,),
+            )
+    assert excinfo.value.code == 143
+    assert injected is True
+    assert len(spawned_mixed) == 1
+    with pytest.raises(ProcessLookupError):
+        os.kill(spawned_mixed[0], 0)
+
 
 def test_pclock_run_with_group_timeout_counts_startup_against_deadline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -1512,11 +1557,11 @@ def test_generated_only_launch_performs_single_candidate_walk(tmp_path: Path, mo
 
 
 def test_verify_tier_main_refuses_when_head_advances_between_discovery_and_validation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ):
     """Resolving `BASE..HEAD` once to immutable OIDs in `verify_tier.main --run`: if `HEAD`
     advances from a docs-only commit to a kernel commit between discovery and `checkout_problem`,
-    `main` must refuse with exit 2 instead of certifying the new kernel commit with docs checks."""
+    `main` must refuse with exit 2 and report the mismatched tip."""
     repo = _init_git_repo(tmp_path)
     (repo / "docs").mkdir(exist_ok=True)
     (repo / "docs" / "a.md").write_text("v1\n", encoding="utf-8")
@@ -1529,18 +1574,23 @@ def test_verify_tier_main_refuses_when_head_advances_between_discovery_and_valid
 
     monkeypatch.setattr(verify_tier, "ROOT", repo)
     orig_checkout = verify_tier.checkout_problem
+    callback_ran: list[bool] = []
 
     def _advance_head_then_check(spec, root=repo, deadline=None):
+        callback_ran.append(True)
         # Advance HEAD to a new kernel commit right before checkout validation.
         (repo / "src" / "kernel").mkdir(parents=True, exist_ok=True)
         (repo / "src" / "kernel" / "new.c").write_text("int k = 1;\n", encoding="utf-8")
         _git(repo, "add", "src/kernel/new.c")
         _git(repo, "commit", "-qm", "late kernel commit")
-        return orig_checkout(spec, root=repo, deadline=deadline)
+        return orig_checkout(spec, root=root, deadline=deadline)
 
     monkeypatch.setattr(verify_tier, "checkout_problem", _advance_head_then_check)
     rc = verify_tier.main(["--range", f"{base_oid}..HEAD", "--run"])
+    err = capsys.readouterr().err
     assert rc == 2
+    assert callback_ran == [True], "checkout_problem callback never ran"
+    assert "not the range's tip" in err
 
 
 

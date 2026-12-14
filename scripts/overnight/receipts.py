@@ -368,6 +368,12 @@ def _effective_make_tools(project: Path | None, *, ctx: ReceiptContext | None = 
 
 
 _SIMPLE_MAKE_REF_RE = re.compile(r"\$\(([A-Za-z_][A-Za-z0-9_]*)\)|\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+# GNU Make context-dependent variables whose values differ between top-level and submakes
+# (e.g. `src/boot/uefi`) or across target invocations: fail closed if an external image flag
+# reaches any of them.
+_MAKE_CONTEXT_VARS = frozenset({
+    "MAKELEVEL", "MAKECMDGOALS", "CURDIR", "MAKE_RESTARTS", "MAKEFILE_LIST",
+})
 
 
 def _resolve_external_make_refs(
@@ -376,8 +382,9 @@ def _resolve_external_make_refs(
 ) -> set[str] | None:
     """Validate and transitively collect simple `$(VAR)` / `${VAR}` references from external
     definitions (environment + MAKEFLAGS) for `seed_names`. Returns None (fail closed) if any
-    external definition contains a Make function, automatic variable (`$@`, `$<`, ...), or
-    non-simple `$` expression whose target-dependent or indirect expansion cannot be fingerprinted."""
+    external definition contains a Make function, automatic variable (`$@`, `$<`, ...),
+    context-dependent variable (`MAKELEVEL`, `MAKECMDGOALS`, `CURDIR`, ...), or non-simple `$`
+    expression whose target-dependent or submake expansion cannot be fingerprinted."""
     names = set(seed_names)
     checked: set[str] = set()
     while True:
@@ -398,7 +405,7 @@ def _resolve_external_make_refs(
                         referenced.add(ref)
                     return ""
                 remainder = _SIMPLE_MAKE_REF_RE.sub(_take, raw_val)
-                if "$" in remainder:
+                if "$" in remainder or (referenced & _MAKE_CONTEXT_VARS):
                     return None
                 # Do NOT subtract _MAKE_NOT_CONFIG here: if an image-producing flag explicitly
                 # references QUIET or another excluded name, traverse it so target-dependent
