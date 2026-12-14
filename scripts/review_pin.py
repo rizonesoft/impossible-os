@@ -1106,6 +1106,34 @@ def _pending_success(receipt) -> bool:
         return True
 
 
+def spent_passes_in(rows, todo, section, *, root=None, cap=None, pending=False):
+    """Count checked, complete passes (every kind) for one section over an already-decoded iterable of
+    manifest rows (newest first), locating each matching row against `root`. Shared by spent_passes()
+    and handoff validation so spend is computed from one immutable manifest snapshot."""
+    spent = 0
+    counted: set = set()
+    sec_key = section_key(section)
+    for raw in rows:
+        if not isinstance(raw, dict):
+            continue
+        if (raw.get("todo") == todo and section_key(raw.get("section", "")) == sec_key
+                and raw.get("kind") in PASS_KINDS):
+            e = _located(dict(raw), root)
+            if (pending and _pending_success(e)) or receipt_complete(e):
+                # Pending first: a broker status only ever goes from unpublished to published, so a status
+                # published between the two reads is seen by the second, and a spent slot never drops out of
+                # the count (review of section 77, round 5: the other order read neither).
+                job = e.get("jobId")
+                if job:
+                    if job in counted:
+                        continue
+                    counted.add(job)
+                spent += 1
+                if cap is not None and spent >= cap:
+                    break
+    return spent
+
+
 def spent_passes(manifest, todo, section, cap=None, pending=False):
     """How many checked, complete passes (every kind) one section has had: its spend against pass_cap. The ONE
     count the commit gate's at-cap waiver and the round guard's ceiling both read, so the loop a session runs
@@ -1115,32 +1143,34 @@ def spent_passes(manifest, todo, section, cap=None, pending=False):
     A job counts once: a worker's pass imported into main's manifest (lane_bus.py integrate-import) can be
     published again with a newer placement, and it is still one pass."""
     import json
-    spent = 0
-    counted: set = set()
     foreign = _foreign_root(manifest)
-    for line in _newest_first(manifest):               # Refused when the manifest cannot be read at all
-        try:
-            e = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(e, dict) and e.get("todo") == todo and section_key(e.get("section", "")) == section_key(section) \
-                and e.get("kind") in PASS_KINDS and _located(e, foreign) is e \
-                and ((pending and _pending_success(e)) or receipt_complete(e)):
-            # Pending first: a broker status only ever goes from unpublished to published, so a status
-            # published between the two reads is seen by the second, and a spent slot never drops out of
-            # the count (review of section 77, round 5: the other order read neither).
-            job = e.get("jobId")
-            if job:
-                if job in counted:
-                    continue
-                counted.add(job)
-            spent += 1
-            if cap is not None and spent >= cap:
-                break
-    return spent
+
+    def _decoded():
+        for line in _newest_first(manifest):           # Refused when the manifest cannot be read at all
+            try:
+                yield json.loads(line)
+            except ValueError:
+                continue
+
+    return spent_passes_in(_decoded(), todo, section, root=foreign, cap=cap, pending=pending)
 
 
 DEEP_TIER = "deep"
+
+
+def section_is_deep_in(pin, rows, todo, section, changed_paths=()):
+    """Whether a section is on the kernel and boot cap, evaluated over already-decoded manifest rows."""
+    if pin.get("effort") is not None and changed_paths and tier_for(pin, changed_paths) == DEEP_TIER:
+        return True
+    sec_key = section_key(section)
+    for e in rows:
+        # A plan's paths are the commit before the section's code (HEAD~1), never the section's own, so a plan
+        # receipt never makes a section deep (review of section 77: an infrastructure section after a kernel
+        # commit would otherwise run on the kernel cap with nothing filtered).
+        if isinstance(e, dict) and e.get("todo") == todo and section_key(e.get("section", "")) == sec_key \
+                and e.get("kind") != "plan" and (e.get("tier") == DEEP_TIER or e.get("deep") is True):
+            return True
+    return False
 
 
 def section_is_deep(pin, manifest, todo, section, changed_paths=()):
@@ -1150,18 +1180,15 @@ def section_is_deep(pin, manifest, todo, section, changed_paths=()):
     import json
     if pin.get("effort") is not None and changed_paths and tier_for(pin, changed_paths) == DEEP_TIER:
         return True
-    for line in _newest_first(manifest):
-        try:
-            e = json.loads(line)
-        except ValueError:
-            continue
-        # A plan's paths are the commit before the section's code (HEAD~1), never the section's own, so a plan
-        # receipt never makes a section deep (review of section 77: an infrastructure section after a kernel
-        # commit would otherwise run on the kernel cap with nothing filtered).
-        if isinstance(e, dict) and e.get("todo") == todo and section_key(e.get("section", "")) == section_key(section) \
-                and e.get("kind") != "plan" and (e.get("tier") == DEEP_TIER or e.get("deep") is True):
-            return True
-    return False
+
+    def _decoded():
+        for line in _newest_first(manifest):
+            try:
+                yield json.loads(line)
+            except ValueError:
+                continue
+
+    return section_is_deep_in(pin, _decoded(), todo, section, changed_paths)
 
 
 def section_cap(pin, manifest, todo, section, changed_paths=(), deep=None):

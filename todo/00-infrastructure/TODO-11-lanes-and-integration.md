@@ -971,6 +971,10 @@ Section 18 (Review receipts bind to the diff, and workers run the whole chain) r
   - P2, completion pass at `a1b91d19b`, `scripts/review_pin.py:570-579`
   - Recommendation: Add O_NOFOLLOW to the shared reverse reader and test rejection of a symlink targeting a valid regular manifest through spent_passes and newest_receipts.
 
+- [ ] [repair-adversarial] Spend reads remain independent of both manifest integrity checks
+  - P2, reconciliation pass at `70cdc9c56`, `scripts/lane_bus.py:4155-4161`
+  - Recommendation: Calculate spend and section depth from the same immutable manifest snapshot used for receipt selection. Add a capped-handoff regression that temporarily substitutes a plan-only manifest specifically during spent_passes, restores the original before verification, and requires either a retry or plan-only handoff.
+
 ---
 
 ## 23. Integration check scope: path equivalence, stalled checks and guest locks

@@ -4071,13 +4071,9 @@ def _validate_astra_receipts(
     by_job: dict[str, dict] = {}
     named_ids = set(receipts)
     section_jobs = _SectionJobs(todo_file, str(section), review_pin)
-    init_hash = hashlib.sha256()
-    init_bytes = 0
+    section_rows: list[dict] = []
     with stream:
-        init_st = os.fstat(stream.fileno())
         for raw_b in stream:
-            init_hash.update(raw_b)
-            init_bytes += len(raw_b)
             ln = raw_b.decode("utf-8", errors="replace")
             s = ln.strip()
             if not s:
@@ -4088,6 +4084,8 @@ def _validate_astra_receipts(
                 section_jobs.torn_line(ln.rstrip("\n"))
                 continue
             section_jobs.row(obj)
+            if isinstance(obj, dict) and section_jobs.ours(obj):
+                section_rows.append(obj)
             jid = str(obj.get("jobId") or "").strip() if isinstance(obj, dict) else ""
             if jid and (jid in named_ids or section_jobs.ours(obj)):
                 by_job[jid] = obj
@@ -4116,49 +4114,22 @@ def _validate_astra_receipts(
     def _base_accepted(b: str) -> bool:
         return bool(b) and (b in (base_sha, claim_base) or b == _covering_start())
 
-    def _verify_manifest_prefix() -> None:
-        """Verify manifest still has the same regular-file identity and its initial byte prefix is unchanged."""
-        st = os.lstat(manifest)
-        if (not stat.S_ISREG(st.st_mode)
-                or (st.st_dev, st.st_ino) != (init_st.st_dev, init_st.st_ino)
-                or st.st_size < init_st.st_size):
-            raise OSError(f"{manifest} was replaced or truncated during handoff validation")
-        check_h = hashlib.sha256()
-        fh = _open_regular_read(manifest, "Astra review manifest", binary=True)
-        if fh is None:
-            raise OSError(f"{manifest} disappeared during handoff validation")
-        with fh:
-            rem = init_bytes
-            while rem > 0:
-                chunk = fh.read(min(65536, rem))
-                if not chunk:
-                    raise OSError(f"{manifest} shrank during handoff validation")
-                check_h.update(chunk)
-                rem -= len(chunk)
-        if check_h.hexdigest() != init_hash.hexdigest():
-            raise OSError(f"{manifest} was rewritten in place during handoff validation")
-
     def _spend() -> tuple[int, int, int]:
-        """(passes spent, pass cap, closing cap) for the section, as codex-dispatch.sh applies them: at the
-        pass cap it runs no round, only closing passes (performance, completion, reconciliation); past the
-        pass cap plus the closing cap it runs nothing and the commit gate accepts the stamp without a clean
-        pass, the open findings going to a Spawned-by follow-up. The handoff follows the same steps: before
-        this a capped section could not hand off at all (lane-3, an automation-hardening section, 2026-12-01). Unknown is
-        (0, 1, 0): nothing spent, so the round is still required."""
+        """(passes spent, pass cap, closing cap) for the section, computed directly from the immutable
+        `section_rows` snapshot read once at entry (never reopening `manifest` on disk, eliminating TOCTOU
+        replacement/rewrite races). Any read/pin error propagates as BusRetry (exit 75)."""
         try:
             pin = review_pin.load_pin()
-            # The dispatcher takes the cap from the paths its pass would review (the section start or claim
-            # base to the head): a follow-up that first touches kernel or boot code is on the deep cap there,
-            # and must be here too, or a plan alone would pass a head the dispatcher still runs a round on.
             changed = _git_output(git_tree, "diff", "--name-only", "-z", _covering_start() or base_sha, head_sha)
             paths = tuple(p for p in changed.split("\0") if p)
-            _verify_manifest_prefix()
-            cap = int(review_pin.section_cap(pin, manifest, todo_file, section, paths))
+            deep = (pin["deep_pass_cap"] != pin["pass_cap"]
+                    and review_pin.section_is_deep_in(pin, reversed(section_rows), todo_file, section, paths))
+            cap = int(pin["deep_pass_cap"] if deep else pin["pass_cap"])
             closing = int(pin.get("closing_cap") or 0)
-            spent = int(review_pin.spent_passes(manifest, todo_file, section, cap=cap + closing + 1))
-            _verify_manifest_prefix()
-            if spent == 0:
-                raise OSError(f"{manifest} reported 0 spent passes despite verified receipts")
+            root = review_pin._checkout_of(manifest)
+            spent = int(review_pin.spent_passes_in(
+                reversed(section_rows), todo_file, section, root=root, cap=cap + closing + 1,
+            ))
             return spent, cap, closing
         except Exception as exc:  # fail-closed: an indeterminate spend must not make a capped chain importable
             raise BusRetry(

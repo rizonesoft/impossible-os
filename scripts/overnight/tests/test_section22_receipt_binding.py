@@ -305,7 +305,7 @@ def test_failed_spend_lookup_raises_bus_retry_and_publishes_no_handoff(tmp_path:
         raise review_pin.Refused("simulated spend read failure")
 
     # 1. With spend lookup failing -> BusRetry (exit 75), claim stays claimed, no handoff published.
-    monkeypatch.setattr(review_pin, "spent_passes", boom)
+    monkeypatch.setattr(review_pin, "spent_passes_in", boom)
     with pytest.raises(lane_bus.BusRetry) as ei:
         lane_bus.cmd_handoff(args, primary)
     assert ei.value.code == 75
@@ -318,101 +318,23 @@ def test_failed_spend_lookup_raises_bus_retry_and_publishes_no_handoff(tmp_path:
     if handoffs_file.exists():
         assert json.loads(handoffs_file.read_text(encoding="utf-8")).get("handoffs", {}) == {}
 
-    # 1b. Disappearing manifest right before _spend() -> BusRetry (exit 75), no handoff published.
+    # 2. Transient manifest substitution during spent_passes_in (swap to plan-only manifest and restore):
+    #    because _spend evaluates the immutable initial section_rows snapshot without reopening manifest,
+    #    the capped worker STILL computes its true spend and hands off plan-only (review_carry=False).
     monkeypatch.undo()
     _bind_env()
-    orig_section_cap = review_pin.section_cap
     manifest_backup = manifest.read_bytes()
+    plan_only = (json.dumps(rows[0]) + "\n").encode("utf-8")
+    orig_spent_in = review_pin.spent_passes_in
 
-    def unlink_then_cap(*a, **kw):
-        manifest.unlink(missing_ok=True)
-        return orig_section_cap(*a, **kw)
+    def swap_during_spend(*a, **kw):
+        manifest.write_bytes(plan_only)
+        try:
+            return orig_spent_in(*a, **kw)
+        finally:
+            manifest.write_bytes(manifest_backup)
 
-    monkeypatch.setattr(review_pin, "section_cap", unlink_then_cap)
-    with pytest.raises(lane_bus.BusRetry) as ei_gone:
-        lane_bus.cmd_handoff(args, primary)
-    assert ei_gone.value.code == 75
-    assert "review spend" in str(ei_gone.value)
-    if handoffs_file.exists():
-        assert json.loads(handoffs_file.read_text(encoding="utf-8")).get("handoffs", {}) == {}
-    manifest.write_bytes(manifest_backup)
-
-    # 1c. Replacing manifest with a smaller plan-only manifest before _spend() -> BusRetry (exit 75), no publish.
-    monkeypatch.undo()
-    _bind_env()
-    plan_only = json.dumps(rows[0]) + "\n"
-    orig_load_pin_for_swap = review_pin.load_pin
-    swapped = {"done": False}
-
-    def swap_before_spend(p=fixture_pin_path):
-        if not swapped["done"]:
-            swapped["done"] = True
-            tmp_m = manifest.with_suffix(".swap")
-            tmp_m.write_text(plan_only, encoding="utf-8")
-            os.replace(tmp_m, manifest)
-        return orig_load_pin_for_swap(p)
-
-    monkeypatch.setattr(review_pin, "load_pin", swap_before_spend)
-    with pytest.raises(lane_bus.BusRetry) as ei_swap:
-        lane_bus.cmd_handoff(args, primary)
-    assert ei_swap.value.code == 75
-    assert "review spend" in str(ei_swap.value)
-    if handoffs_file.exists():
-        assert json.loads(handoffs_file.read_text(encoding="utf-8")).get("handoffs", {}) == {}
-    manifest.write_bytes(manifest_backup)
-
-    # 1d. Same-inode, equal-size in-place rewrite removing passes before _spend() -> BusRetry (exit 75).
-    monkeypatch.undo()
-    _bind_env()
-    swapped2 = {"done": False}
-    orig_size = len(manifest_backup)
-    padded_plan = (plan_only.rstrip("\n") + " " * max(0, orig_size - len(plan_only)) + "\n").encode("utf-8")[:orig_size]
-
-    def rewrite_in_place(p=fixture_pin_path):
-        if not swapped2["done"]:
-            swapped2["done"] = True
-            with open(manifest, "r+b") as fh:
-                fh.seek(0)
-                fh.write(padded_plan)
-                fh.flush()
-        return orig_load_pin_for_swap(p)
-
-    monkeypatch.setattr(review_pin, "load_pin", rewrite_in_place)
-    with pytest.raises(lane_bus.BusRetry) as ei_rw:
-        lane_bus.cmd_handoff(args, primary)
-    assert ei_rw.value.code == 75
-    assert "review spend" in str(ei_rw.value)
-    if handoffs_file.exists():
-        assert json.loads(handoffs_file.read_text(encoding="utf-8")).get("handoffs", {}) == {}
-    manifest.write_bytes(manifest_backup)
-
-    # 1e. Equal-size single LF->CR rewrite (leaving positive spend < cap!) -> BusRetry identifying in-place rewrite.
-    monkeypatch.undo()
-    _bind_env()
-    swapped3 = {"done": False}
-    cr_bytes = manifest_backup.replace(b"\n", b"\r", 1)
-
-    def rewrite_lf_to_cr(p=fixture_pin_path):
-        if not swapped3["done"]:
-            swapped3["done"] = True
-            with open(manifest, "r+b") as fh:
-                fh.seek(0)
-                fh.write(cr_bytes)
-                fh.flush()
-        return orig_load_pin_for_swap(p)
-
-    monkeypatch.setattr(review_pin, "load_pin", rewrite_lf_to_cr)
-    with pytest.raises(lane_bus.BusRetry) as ei_cr:
-        lane_bus.cmd_handoff(args, primary)
-    assert ei_cr.value.code == 75
-    assert "rewritten in place" in str(ei_cr.value)
-    if handoffs_file.exists():
-        assert json.loads(handoffs_file.read_text(encoding="utf-8")).get("handoffs", {}) == {}
-    manifest.write_bytes(manifest_backup)
-
-    # 2. Capped control: without spend failure, the capped worker hands off plan-only (review_carry=False).
-    monkeypatch.undo()
-    _bind_env()
+    monkeypatch.setattr(review_pin, "spent_passes_in", swap_during_spend)
     assert lane_bus.cmd_handoff(args, primary) == 0
     ho_all = json.loads(handoffs_file.read_text(encoding="utf-8"))["handoffs"]
     assert len(ho_all) == 1
