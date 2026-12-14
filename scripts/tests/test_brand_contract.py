@@ -689,6 +689,7 @@ class ContractGeneration(unittest.TestCase):
         with mock.patch.dict(bc._TU_EXTRACT_CACHE, {}, clear=True), \
              mock.patch.object(bc, "_tu_spec", side_effect=patched_spec), \
              mock.patch.object(bc, "_check_macro_redefinitions", return_value="mock-pre"), \
+             mock.patch.object(bc, "_check_gen_header_canary", return_value=None), \
              mock.patch.object(bc, "_preprocessed_enum_members", return_value=["ICON_MONO_COUNT"]):
             with self.assertRaises(bc.ContractError):
                 bc._compile_extractors(bc.Tree(self.root))
@@ -814,6 +815,7 @@ class ContractGeneration(unittest.TestCase):
         with mock.patch.dict(bc._TU_EXTRACT_CACHE, {}, clear=True), \
              mock.patch.object(bc, "_tu_spec", side_effect=patched_spec), \
              mock.patch.object(bc, "_check_macro_redefinitions", return_value="mock-pre"), \
+             mock.patch.object(bc, "_check_gen_header_canary", return_value=None), \
              mock.patch.object(bc, "_preprocessed_enum_members", return_value=["ICON_MONO_COUNT"]):
             with self.assertRaises(bc.ContractError):
                 bc._compile_extractors(bc.Tree(self.root))
@@ -846,6 +848,7 @@ class ContractGeneration(unittest.TestCase):
         with mock.patch.dict(bc._TU_EXTRACT_CACHE, {}, clear=True), \
              mock.patch.object(bc, "_tu_spec", side_effect=patched_utf8), \
              mock.patch.object(bc, "_check_macro_redefinitions", return_value="mock-pre"), \
+             mock.patch.object(bc, "_check_gen_header_canary", return_value=None), \
              mock.patch.object(bc, "_preprocessed_enum_members", return_value=["ICON_MONO_COUNT"]):
             with self.assertRaises(bc.ContractError) as ctx:
                 bc._compile_extractors(bc.Tree(self.root))
@@ -878,6 +881,7 @@ class ContractGeneration(unittest.TestCase):
         with mock.patch.dict(bc._TU_EXTRACT_CACHE, {}, clear=True), \
              mock.patch.object(bc, "_tu_spec", side_effect=patched_sub), \
              mock.patch.object(bc, "_check_macro_redefinitions", return_value="mock-pre"), \
+             mock.patch.object(bc, "_check_gen_header_canary", return_value=None), \
              mock.patch.object(bc, "_preprocessed_enum_members", return_value=["ICON_MONO_COUNT"]), \
              mock.patch.object(cf.ThreadPoolExecutor, "submit", failing_second_submit):
             with self.assertRaises(RuntimeError):
@@ -2044,16 +2048,15 @@ class SubreaperShimReaper(unittest.TestCase):
                     raise subprocess.TimeoutExpired(["fake"], timeout or 0)
 
             r_budget = 4.0
-            killpg_sigs = []
             with mock.patch.object(bc, "_spawn_supervised", return_value=FakeStalledProc()), \
-                 mock.patch.object(os, "killpg", side_effect=lambda p, s: killpg_sigs.append((p, s))), \
+                 mock.patch.object(bc, "_proc_descendants_tree", return_value=[]), \
                  mock.patch.object(os, "kill", side_effect=lambda p, s: killed_sigs.append((p, s))), \
                  mock.patch.object(bc.time, "monotonic", side_effect=lambda: sim_r[0]):
                 with self.assertRaises(bc.ContractError) as ctx_r:
                     bc._run_bounded(["fake"], timeout=60, deadline=r_budget, label="stalled-sup")
             self.assertIn("timed out", str(ctx_r.exception))
             self.assertLessEqual(sim_r[0], r_budget + 1e-6)
-            self.assertTrue(any(sig == __import__("signal").SIGKILL for _, sig in killpg_sigs))
+            self.assertTrue(any(sig == __import__("signal").SIGKILL for _, sig in killed_sigs))
 
             # Delayed spawn (0.12s with 0.20s budget) in BOTH _run_bounded and _run_bounded_bytes
             # recomputes the communication budget after spawn and stays within the deadline.
@@ -2078,20 +2081,26 @@ class SubreaperShimReaper(unittest.TestCase):
                     return DelayedProc()
 
                 with mock.patch.object(bc, "_spawn_supervised", side_effect=delayed_spawn2), \
-                     mock.patch.object(os, "killpg", lambda _p, _s: None), \
+                     mock.patch.object(bc, "_proc_descendants_tree", return_value=[]), \
                      mock.patch.object(os, "kill", lambda _p, _s: None), \
                      mock.patch.object(bc.time, "monotonic", side_effect=lambda: sim_d[0]):
                     with self.assertRaises(bc.ContractError):
                         runner(["fake"], timeout=60, deadline=0.20, label="delayed-spawn")
                 self.assertLessEqual(sim_d[0], 0.20 + 1e-6)
 
-            # Real process-group escalation: a live descendant spawned inside _spawn_supervised
-            # is terminated via O(1) os.killpg even when deadline has already expired (zero /proc scans).
+            # Real stalled-supervisor escalation with a setsid()-detached worker: O(descendants)
+            # /proc/<pid>/task/*/children reaches the detached worker even when the supervisor is
+            # SIGSTOPped and cannot handle SIGTERM.
+            import signal
+            import sys
             import time
-            pid_file = root / "grandchild.pid"
+            pid_file = root / "detached.pid"
             real_proc = bc._spawn_supervised([
-                "sh", "-c", f"sleep 60 & echo $! > {pid_file}; wait",
+                sys.executable, "-c",
+                f"import os, subprocess, time; p = subprocess.Popen(['sleep', '60'], start_new_session=True); "
+                f"open({str(pid_file)!r}, 'w').write(str(p.pid)); time.sleep(60)",
             ])
+            gc_pid = None
             try:
                 t_wait = time.monotonic() + 5.0
                 while not pid_file.exists() or not pid_file.read_text().strip():
@@ -2099,7 +2108,8 @@ class SubreaperShimReaper(unittest.TestCase):
                         break
                     time.sleep(0.02)
                 gc_pid = int(pid_file.read_text().strip())
-                bc._reap_process_trees([real_proc], timeout=5.0, deadline=time.monotonic())
+                os.kill(real_proc.pid, signal.SIGSTOP)
+                bc._reap_process_trees([real_proc], timeout=0.10, deadline=time.monotonic() + 0.10)
                 t_dead = time.monotonic() + 2.0
                 alive = True
                 while time.monotonic() < t_dead:
@@ -2109,12 +2119,48 @@ class SubreaperShimReaper(unittest.TestCase):
                     except ProcessLookupError:
                         alive = False
                         break
-                self.assertFalse(alive, f"grandchild {gc_pid} survived O(1) killpg escalation")
+                self.assertFalse(alive, f"setsid-detached worker {gc_pid} survived stalled-supervisor escalation")
             finally:
-                try:
-                    os.killpg(real_proc.pid, __import__("signal").SIGKILL)
-                except ProcessLookupError:
-                    pass
+                for p_clean in (gc_pid, real_proc.pid):
+                    if p_clean is not None:
+                        try:
+                            os.kill(p_clean, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+
+            # Source/flag preparation exhausting work_deadline before _spawn_supervised prevents
+            # launching even a single compiler.
+            prep_src = root / "prep_src"
+            for rel in (bc.INPUTS["icon_store"], bc.INPUTS["irespack"],
+                        bc.INPUTS["cursor_driver"], bc.INPUTS["mkfs"],
+                        bc.INPUTS["icon_header"], bc.INPUTS["cursor_header"]):
+                p = prep_src / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("/* stub */\n")
+            (prep_src / "Makefile").write_text("GENERATED_HDRS :=\n")
+            sim_p = [0.019]
+            prep_launched = []
+            real_rebase = bc._rebase_flags_to_snap
+
+            def slow_rebase(*args, **kwargs):
+                sim_p[0] += 0.003
+                return real_rebase(*args, **kwargs)
+
+            bc._TU_EXTRACT_CACHE.clear()
+            prep_env = {"HOST_CC": "cc", "OBJCOPY": "llvm-objcopy", "GENERATED_HDRS": "", "BUILD_DIR": "build"}
+            prep_tree = bc.Tree(prep_src, deadline=0.020)
+            with mock.patch.object(bc, "_makefile_build_env", return_value=prep_env), \
+                 mock.patch.object(bc, "_find_tool", return_value="/usr/bin/true"), \
+                 mock.patch.object(bc, "_tu_spec", return_value=(["cc"], [])), \
+                 mock.patch.object(bc, "_check_macro_redefinitions", return_value="d"), \
+                 mock.patch.object(bc, "_preprocessed_enum_members", return_value=["A"]), \
+                 mock.patch.object(bc, "_rebase_flags_to_snap", side_effect=slow_rebase), \
+                 mock.patch.object(bc, "_spawn_supervised", side_effect=lambda *a, **kw: prep_launched.append(a)), \
+                 mock.patch.object(bc.time, "monotonic", side_effect=lambda: sim_p[0]):
+                with self.assertRaises(bc.ContractError) as ctx_p:
+                    bc._compile_extractors(prep_tree)
+            self.assertIn("deadline exceeded", str(ctx_p.exception))
+            self.assertEqual(prep_launched, [])
 
             # Delayed-spawn parallel compiler batch stops launching once work_deadline expires
             # and reaps already-launched supervisors without starting remaining TUs.

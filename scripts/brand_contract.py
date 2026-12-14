@@ -518,13 +518,8 @@ def _tu_spec(snap: Path, env: dict, kind: str) -> tuple:
 
 
 def _set_pdeathsig() -> None:
-    """Place the supervisor in its own process group (pgid == pid) so O(1) os.killpg(pid, SIGKILL)
-    terminates the entire compiler tree without host-wide /proc scans, and ask the Linux kernel
-    to SIGKILL this child if its parent dies (even on parent SIGKILL)."""
-    try:
-        os.setpgrp()
-    except OSError:
-        pass
+    """Keep the supervisor in the enclosing gate's process group (so enclosing os.killpg kills
+    the whole tree) and ask the Linux kernel to SIGKILL this child if its parent dies."""
     try:
         libc = ctypes.CDLL("libc.so.6")
         libc.prctl(1, int(signal.SIGKILL))  # PR_SET_PDEATHSIG = 1
@@ -532,12 +527,41 @@ def _set_pdeathsig() -> None:
         pass
 
 
+def _proc_descendants_tree(root_pids: list) -> list:
+    """Walk ONLY the process subtrees rooted at root_pids via Linux /proc/<pid>/task/*/children
+    in O(descendants) time (never scanning unrelated host /proc entries), surviving setsid()
+    and process-group changes."""
+    out, stack, seen = [], list(root_pids), set(root_pids)
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(f"/proc/{cur}/task") as tids:
+                for tid in tids:
+                    try:
+                        data = Path(f"{tid.path}/children").read_bytes()
+                    except OSError:
+                        continue
+                    for tok in data.split():
+                        try:
+                            cpid = int(tok)
+                        except ValueError:
+                            continue
+                        if cpid not in seen:
+                            seen.add(cpid)
+                            out.append(cpid)
+                            stack.append(cpid)
+        except OSError:
+            continue
+    return out
+
+
 _REAP_BUDGET_S = 1.0
 
 
 def _reap_process_trees(procs: list, timeout: float = 5.0, *, deadline: float | None = None) -> None:
     """Signal all live subreaper supervisors together and wait within one shared teardown budget
-    bounded by the absolute deadline; escalate via O(1) process-group SIGKILL (never scanning /proc)."""
+    bounded by the absolute deadline; escalate via O(descendants) /proc/<pid>/task/*/children
+    SIGKILL (reaching setsid-detached workers without host-wide /proc scans)."""
     live = [p for p in procs if p.poll() is None]
     for proc in live:
         try:
@@ -554,15 +578,17 @@ def _reap_process_trees(procs: list, timeout: float = 5.0, *, deadline: float | 
             proc.wait(timeout=rem)
         except subprocess.TimeoutExpired:
             stalled.append(proc)
-    for proc in stalled:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError, OSError):
-            pass
-        try:
-            os.kill(proc.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError, OSError):
-            pass
+    if stalled:
+        for pid in reversed(_proc_descendants_tree([p.pid for p in stalled])):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+        for proc in stalled:
+            try:
+                os.kill(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
     for proc in procs:
         for stream in (proc.stdout, proc.stderr):
             if stream is not None:
@@ -594,25 +620,23 @@ _SUBREAPER_SHIM = (
     "except Exception:\n"
     "    pass\n"
     "def _descendants(root):\n"
-    "    ch = {}\n"
-    "    try:\n"
-    "        for n in os.listdir('/proc'):\n"
-    "            if not n.isdigit(): continue\n"
-    "            try:\n"
-    "                s = Path(f'/proc/{n}/stat').read_bytes()\n"
-    "                r = s.rfind(b')')\n"
-    "                if r >= 0:\n"
-    "                    ch.setdefault(int(s[r+2:].split()[1]), []).append(int(n))\n"
-    "            except Exception:\n"
-    "                pass\n"
-    "    except Exception:\n"
-    "        pass\n"
-    "    out, st = [], [root]\n"
+    "    out, st, seen = [], [root], {root}\n"
     "    while st:\n"
     "        c = st.pop()\n"
-    "        for x in ch.get(c, ()):\n"
-    "            out.append(x)\n"
-    "            st.append(x)\n"
+    "        try:\n"
+    "            with os.scandir(f'/proc/{c}/task') as tids:\n"
+    "                for tid in tids:\n"
+    "                    try:\n"
+    "                        for tok in Path(f'{tid.path}/children').read_bytes().split():\n"
+    "                            x = int(tok)\n"
+    "                            if x not in seen:\n"
+    "                                seen.add(x)\n"
+    "                                out.append(x)\n"
+    "                                st.append(x)\n"
+    "                    except Exception:\n"
+    "                        pass\n"
+    "        except Exception:\n"
+    "            pass\n"
     "    return out\n"
     "def _reap_all():\n"
     "    me = os.getpid()\n"
@@ -1372,6 +1396,8 @@ const uint64_t bc_vals[] = {{
                     opath = work / f"ext_{key}.o"
                     cpath.write_text(src, encoding="utf-8")
                     tu_flags = _rebase_flags_to_snap(flags, snap, mirror_root)
+                    if work_deadline - time.monotonic() <= 0:
+                        raise ContractError("brand_contract: extraction deadline exceeded before launching extractor TU")
                     proc = _spawn_supervised([*cc_cmd, *tu_flags, "-c", rel, "-o", str(opath)], cwd=str(mirror_root))
                     procs.append((key, rel, opath, proc))
                     if work_deadline - time.monotonic() <= 0:
