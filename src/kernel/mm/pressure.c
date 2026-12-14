@@ -260,13 +260,13 @@ static void mm_pressure_builtin_glyph_evict(mm_pressure_level_t level)
 
 static void mm_pressure_flush_all_disks(void)
 {
-    char drive;
+    int drive;
 
     if (KeGetCurrentIrql() != PASSIVE_LEVEL)
         return;
 
     for (drive = 'A'; drive <= 'Z'; drive++) {
-        struct vfs_node *root = vfs_get_drive_root(drive);
+        struct vfs_node *root = vfs_get_drive_root((char)drive);
         if (root)
             (void)vfs_flush(root);
     }
