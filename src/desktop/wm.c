@@ -36,6 +36,7 @@
 #include "kernel/ob/ob_info_file.h"
 #include "kernel/sched/seqlock.h"
 #include "kernel/sched/spinlock.h"
+#include "kernel/sched/task.h"
 #include "desktop/desktop.h"
 
 /* ---- Internal state ---- */
@@ -55,7 +56,11 @@ static volatile uint32_t s_pending_close_count = 0;
 static uint32_t s_next_window_gen = 0;
 static uint32_t s_input_focus_rev = 0;
 static spinlock_t s_close_lock = SPINLOCK_INIT;
-static spinlock_t s_dispatch_lock = SPINLOCK_INIT;
+/* Consumer-side input dispatch serialization: atomic busy flag (NOT a CLI/STI
+ * spinlock) so incoming IF is preserved for both IF=0 (INT 0x80) and IF=1
+ * callers, interrupts remain enabled during 512-event drains, and preemption
+ * cannot strand an owner. */
+static volatile uint32_t s_dispatch_busy = 0u;
 static volatile uint8_t s_live_desktop = 0;
 static input_hotkey_fn s_hotkey_handler = (input_hotkey_fn)0;
 
@@ -135,15 +140,13 @@ static inline void mark_dirty(void) { wm_mark_dirty(); }
 
 int wm_needs_redraw(void)
 {
-    uint64_t dflags;
-
     /* Live compositor_run() is the sole caller of wm_needs_redraw(). Claim
-     * exclusive desktop input ownership under s_dispatch_lock so an in-flight
-     * on-demand stdin drain cannot overlap the transition, then drain queued
-     * keyboard events BEFORE wm_handle_mouse() and gallery_render(). */
-    spin_lock_irqsave(&s_dispatch_lock, &dflags);
-    __atomic_store_n(&s_live_desktop, 1u, __ATOMIC_RELEASE);
-    spin_unlock_irqrestore(&s_dispatch_lock, dflags);
+     * exclusive desktop input ownership on first entry via
+     * input_set_live_desktop(1) so an in-flight on-demand stdin drain cannot
+     * overlap the transition, then drain queued keyboard events BEFORE
+     * wm_handle_mouse() and gallery_render(). */
+    if (!__atomic_load_n(&s_live_desktop, __ATOMIC_ACQUIRE))
+        input_set_live_desktop(1);
 
     input_drain_key_events();
     if (__atomic_load_n(&s_pending_close_count, __ATOMIC_ACQUIRE) > 0u)
@@ -830,12 +833,38 @@ int wm_process_pending_closes(void)
 
 /* ---- Unified key event dispatch pipeline ---- */
 
+static inline uint64_t wm_read_rflags(void)
+{
+    uint64_t r;
+    __asm__ volatile("pushfq; popq %0" : "=r"(r) :: "memory");
+    return r;
+}
+
+static int input_dispatch_tryacquire(void)
+{
+    return (__atomic_exchange_n(&s_dispatch_busy, 1u, __ATOMIC_ACQUIRE) == 0u) ? 1 : 0;
+}
+
+static void input_dispatch_acquire(void)
+{
+    while (!input_dispatch_tryacquire()) {
+        if ((wm_read_rflags() & (1ULL << 9)) != 0ULL)
+            yield();
+        else
+            __asm__ volatile("pause" ::: "memory");
+    }
+}
+
+static void input_dispatch_release(void)
+{
+    __atomic_store_n(&s_dispatch_busy, 0u, __ATOMIC_RELEASE);
+}
+
 void input_set_live_desktop(int live)
 {
-    /* Consumer-only lock (never taken from an ISR): keep IRQs enabled. */
-    spin_lock(&s_dispatch_lock);
+    input_dispatch_acquire();
     __atomic_store_n(&s_live_desktop, live ? 1u : 0u, __ATOMIC_RELEASE);
-    spin_unlock(&s_dispatch_lock);
+    input_dispatch_release();
 }
 
 int input_is_live_desktop(void)
@@ -944,9 +973,9 @@ int input_dispatch(struct key_event ev)
 {
     int rc;
 
-    spin_lock(&s_dispatch_lock);
+    input_dispatch_acquire();
     rc = input_dispatch_core(ev, 0u, -1, 0u, 0u, 0u);
-    spin_unlock(&s_dispatch_lock);
+    input_dispatch_release();
     return rc;
 }
 
@@ -979,12 +1008,11 @@ int input_drain_key_events(void)
 {
     int count;
 
-    /* Serialize consumer pop + dispatch under s_dispatch_lock without masking
-     * interrupts across consumer work (only leaf queue/focus/ring locks mask
-     * IRQs). Preserves FIFO ordering and live/headless handover. */
-    spin_lock(&s_dispatch_lock);
+    /* Serialize consumer pop + dispatch without masking or altering IF; only
+     * leaf queue/focus/ring locks mask IRQs briefly. */
+    input_dispatch_acquire();
     count = input_drain_key_events_locked();
-    spin_unlock(&s_dispatch_lock);
+    input_dispatch_release();
     return count;
 }
 
@@ -992,12 +1020,24 @@ int input_drain_key_events_on_demand(void)
 {
     int count = 0;
 
-    /* Validate non-live eligibility under s_dispatch_lock so a concurrent
-     * compositor takeover cannot overlap an unrestricted on-demand drain. */
-    spin_lock(&s_dispatch_lock);
+    /* Fast path: when live compositor owns dispatch, return immediately
+     * without touching s_dispatch_busy or altering incoming IF (e.g. INT 0x80). */
+    if (__atomic_load_n(&s_live_desktop, __ATOMIC_ACQUIRE))
+        return 0;
+
+    /* If entered with IF clear (e.g. INT 0x80 SYS_READ) and another consumer
+     * is already draining (possibly preempted on this CPU), use non-blocking
+     * trylock so we can never deadlock or alter IF. */
+    if ((wm_read_rflags() & (1ULL << 9)) == 0ULL) {
+        if (!input_dispatch_tryacquire())
+            return 0;
+    } else {
+        input_dispatch_acquire();
+    }
+
     if (!__atomic_load_n(&s_live_desktop, __ATOMIC_ACQUIRE))
         count = input_drain_key_events_locked();
-    spin_unlock(&s_dispatch_lock);
+    input_dispatch_release();
     return count;
 }
 

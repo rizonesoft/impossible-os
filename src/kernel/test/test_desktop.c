@@ -2280,6 +2280,28 @@ static void test_registry_panic_policy_cache_sync(void)
 }
 
 static int s_test_hotkey_hits = 0;
+static int s_replenish_remaining = 0;
+static int s_replenish_if_enabled_seen = 0;
+
+static int test_replenish_hotkey_handler(const struct key_event *ev)
+{
+    uint64_t rflags;
+    (void)ev;
+    __asm__ volatile("pushfq; popq %0" : "=r"(rflags) :: "memory");
+    if ((rflags & (1ULL << 9)) != 0ULL)
+        s_replenish_if_enabled_seen = 1;
+    if (s_replenish_remaining > 0) {
+        struct key_event next_ev;
+        next_ev.scancode = 0x1Eu;
+        next_ev.ascii = 'r';
+        next_ev.modifiers = 0u;
+        next_ev.pressed = 1u;
+        next_ev.extended = 0u;
+        if (input_push_key_event(&next_ev) == 0)
+            s_replenish_remaining--;
+    }
+    return 1;
+}
 static struct key_event s_test_hotkey_last;
 
 static int test_hotkey_spy(const struct key_event *ev)
@@ -2429,6 +2451,65 @@ static void test_input_key_event_queue_and_dispatch(void)
         TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
                        "terminal ring empty after 40 type-ahead chars");
         terminal_test_force_close();
+    }
+
+    /* Interrupt preservation & bounded batch drain under producer replenishment:
+     * 1) With IF enabled, dispatch callback observes IF=1, exactly
+     *    KEY_EVENT_QUEUE_SIZE events drain in one batch, and replenished
+     *    events beyond the batch remain queued.
+     * 2) With IF disabled, input_drain_key_events_on_demand() preserves IF=0
+     *    on return in both live and non-live modes. */
+    {
+        uint64_t saved_rflags, after_live_rflags, after_nonlive_rflags;
+        int drained;
+
+        keyboard_reset_state();
+        input_key_queue_reset();
+        s_replenish_remaining = 10;
+        s_replenish_if_enabled_seen = 0;
+        input_set_hotkey_handler(test_replenish_hotkey_handler);
+
+        for (i = 0; i < (int)KEY_EVENT_QUEUE_SIZE; i++) {
+            ev.scancode = 0x1Eu;
+            ev.ascii = 'q';
+            ev.modifiers = 0u;
+            ev.pressed = 1u;
+            ev.extended = 0u;
+            (void)input_push_key_event(&ev);
+        }
+        __asm__ volatile("pushfq; popq %0" : "=r"(saved_rflags) :: "memory");
+        drained = input_drain_key_events();
+        TEST_ASSERT_EQ((uint64_t)drained, (uint64_t)KEY_EVENT_QUEUE_SIZE,
+                       "bounded drain consumes exactly KEY_EVENT_QUEUE_SIZE events");
+        TEST_ASSERT_EQ((uint64_t)s_replenish_if_enabled_seen,
+                       (uint64_t)(((saved_rflags & (1ULL << 9)) != 0ULL) ? 1 : 0),
+                       "dispatch callback preserves caller IF state");
+        TEST_ASSERT_EQ((uint64_t)input_key_queue_pending(), (uint64_t)10,
+                       "replenished events beyond one batch remain queued");
+        input_set_hotkey_handler((input_hotkey_fn)0);
+        input_key_queue_reset();
+
+        /* IF=0 preservation across on-demand drain (live=1 and live=0) */
+        __asm__ volatile("pushfq; popq %0; cli" : "=r"(saved_rflags) :: "memory");
+        input_set_live_desktop(1);
+        (void)input_drain_key_events_on_demand();
+        __asm__ volatile("pushfq; popq %0" : "=r"(after_live_rflags) :: "memory");
+        input_set_live_desktop(0);
+        ev.scancode = 0x1Eu;
+        ev.ascii = 'k';
+        ev.modifiers = 0u;
+        ev.pressed = 1u;
+        ev.extended = 0u;
+        (void)input_push_key_event(&ev);
+        (void)input_drain_key_events_on_demand();
+        __asm__ volatile("pushfq; popq %0" : "=r"(after_nonlive_rflags) :: "memory");
+        if ((saved_rflags & (1ULL << 9)) != 0ULL)
+            __asm__ volatile("sti" ::: "memory");
+
+        TEST_ASSERT_EQ(after_live_rflags & (1ULL << 9), (uint64_t)0,
+                       "on-demand drain preserves IF=0 when live desktop active");
+        TEST_ASSERT_EQ(after_nonlive_rflags & (1ULL << 9), (uint64_t)0,
+                       "on-demand drain preserves IF=0 when draining in non-live mode");
     }
 
     /* USB HID function-key (F7-F12) and PrintScreen parity with PS/2 */
