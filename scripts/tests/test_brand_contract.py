@@ -1827,11 +1827,13 @@ class SubreaperShimReaper(unittest.TestCase):
             prefix = bc._pidns_prefix()
         self.assertEqual(prefix[:4], ["/usr/bin/unshare", "--user", "--map-current-user", "--pid"])
 
-        # Tight deadlines below _MIN_LAUNCH_BUDGET_S (e.g. 1ms) are refused before Popen in BOTH
-        # actual bounded runners, keeping real wall-clock elapsed time strictly within the deadline.
+        # Tight deadlines below _MIN_LAUNCH_BUDGET_S (e.g. 1ms) are refused BEFORE both
+        # shutil.which AND Popen in both bounded runners.
         import time
+        import uuid
         for runner in (bc._run_bounded, bc._run_bounded_bytes):
             with mock.patch.object(bc, "_PIDNS_PREFIX_CACHE", bc._UNSET), \
+                 mock.patch.object(bc.shutil, "which", side_effect=AssertionError("must not lookup under tight budget")), \
                  mock.patch.object(bc.subprocess, "Popen", side_effect=AssertionError("must not spawn under tight budget")):
                 t0 = time.monotonic()
                 with self.assertRaises(bc.ContractError) as ctx_t:
@@ -1839,6 +1841,32 @@ class SubreaperShimReaper(unittest.TestCase):
                 elapsed = time.monotonic() - t0
             self.assertIn("deadline exceeded", str(ctx_t.exception))
             self.assertLess(elapsed, 0.001)
+
+        # Admitted launch (55ms budget) whose preexec_fn blocks for 80ms returns promptly at the
+        # 55ms deadline instead of waiting 80ms, and cancels/reaps the late-finishing child.
+        import sys
+        for runner in (bc._run_bounded, bc._run_bounded_bytes):
+            tok_slow = f"bc_slow_preexec_{uuid.uuid4().hex}"
+            orig_pdeath = bc._set_pdeathsig
+
+            def slow_pdeath():
+                time.sleep(0.08)
+                orig_pdeath()
+
+            with mock.patch.object(bc, "_set_pdeathsig", slow_pdeath):
+                t0 = time.monotonic()
+                with self.assertRaises(bc.ContractError) as ctx_s:
+                    runner(
+                        [sys.executable, "-c", "import time; time.sleep(30)", tok_slow],
+                        timeout=60, deadline=t0 + 0.055, label="slow-preexec",
+                    )
+                elapsed = time.monotonic() - t0
+            self.assertIn("timed out", str(ctx_s.exception))
+            self.assertLess(elapsed, 0.075, f"caller waited for 80ms preexec ({elapsed:.3f}s)")
+            t_wait = time.monotonic() + 2.0
+            while _host_pids_with_token(tok_slow) and time.monotonic() < t_wait:
+                time.sleep(0.02)
+            self.assertEqual(_host_pids_with_token(tok_slow), [])
 
     def test_mirror_tree_skips_concurrent_workspaces_worktrees_and_enforces_flat_dir_deadline(self):
         from unittest import mock
