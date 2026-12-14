@@ -589,10 +589,13 @@ _SUBREAPER_SHIM = (
     "    return out\n"
     "def _reap_all():\n"
     "    me = os.getpid()\n"
-    "    try:\n"
-    "        os.waitpid(-1, os.WNOHANG)\n"
-    "    except ChildProcessError:\n"
-    "        return\n"
+    "    while True:\n"
+    "        try:\n"
+    "            pid, _ = os.waitpid(-1, os.WNOHANG)\n"
+    "        except ChildProcessError:\n"
+    "            return\n"
+    "        if pid == 0:\n"
+    "            break\n"
     "    while True:\n"
     "        for pid in reversed(_descendants(me)):\n"
     "            try: os.kill(pid, signal.SIGKILL)\n"
@@ -843,12 +846,16 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
             continue
         visited.add(cur_m)
         body = all_defs.get(cur_m, "")
+        if (not body.isascii() or "$" in body or "\\u" in body or "\\U" in body):
+            raise ContractError(
+                f"{rel}: contract macro dependency {cur_m} contains non-ASCII, UCN, or dollar identifier token"
+            )
         if ("##" in body or "%:%:" in body or "??=??=" in body
                 or re.search(r"\b(?:__LINE__|__COUNTER__)\b", body)):
             raise ContractError(
                 f"{rel}: contract macro dependency {cur_m} uses location-dependent __LINE__/__COUNTER__ or token pasting (##/%:%:)"
             )
-        for tok in re.findall(r"(?:\\u[0-9A-Fa-f]{4}|\\U[0-9A-Fa-f]{8}|[\w$])+", body):
+        for tok in re.findall(r"\b[A-Za-z_]\w*\b", body):
             if tok in all_defs and tok not in visited:
                 stack.append(tok)
 

@@ -1095,12 +1095,18 @@ class ContractGeneration(unittest.TestCase):
             "#define BC_HELPER_TARGET ((BC_JOIN2(__LI, NE__) >= 300 && BC_JOIN2(__LI, NE__) <= 499) ? 32 : 24)\n"
         )
         refused(self, self.root, "token pasting")
-        for join_id in ("BC_JOIN2", "$BC_JOIN2", "\u0394BC_JOIN2"):
+        for join_def, join_ref, needle in (
+            ("BC_JOIN2", "BC_JOIN2", "token pasting"),
+            ("$BC_JOIN2", "$BC_JOIN2", "non-ASCII, UCN, or dollar"),
+            ("\u0394BC_JOIN2", "\u0394BC_JOIN2", "non-ASCII, UCN, or dollar"),
+            ("\u0394BC_JOIN2", "\\u0394BC_JOIN2", "non-ASCII, UCN, or dollar"),
+            ("J\u0301OIN", "J\u0301OIN", "non-ASCII, UCN, or dollar"),
+        ):
             helper.write_text(
-                f"#define {join_id}(a, b) a %:%: b\n"
-                f"#define BC_HELPER_TARGET (({join_id}(__LI, NE__) >= 300 && {join_id}(__LI, NE__) <= 499) ? 32 : 24)\n"
+                f"#define {join_def}(a, b) a %:%: b\n"
+                f"#define BC_HELPER_TARGET (({join_ref}(__LI, NE__) >= 300 && {join_ref}(__LI, NE__) <= 499) ? 32 : 24)\n"
             )
-            refused(self, self.root, "token pasting")
+            refused(self, self.root, needle)
         helper.write_text(
             "#define BC_JOIN2(a, b) a##b\n"
             "#define BC_HELPER_TARGET (24 + BC_JOIN2(__COU, NTER__))\n"
