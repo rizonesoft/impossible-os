@@ -2801,13 +2801,15 @@ static void test_input_terminal_launch_and_reap_lifecycle(void)
      *    textbox), and reaps the failed PID on retry. */
     {
         int h_gal = wm_test_install_window(120, 60, 240, 140);
-        int tb_id = -1;
+        int tb_id;
+        const char *txt;
         TEST_ASSERT(h_gal >= 0, "installed Gallery window for cross-window isolation test");
-        if (ctrl_ready()) {
-            tb_id = ctrl_create_textbox(h_gal, 10, 10, 160, 24);
-            TEST_ASSERT(tb_id >= 0, "created Gallery textbox");
-            ctrl_set_focus(h_gal, tb_id);
-        }
+        if (!ctrl_ready())
+            ctrl_init();
+        TEST_ASSERT(ctrl_ready(), "controls subsystem ready for Gallery preservation test");
+        tb_id = ctrl_create_textbox(h_gal, 10, 10, 160, 24);
+        TEST_ASSERT(tb_id >= 0, "created Gallery textbox");
+        ctrl_set_focus(h_gal, tb_id);
         wm_test_set_focused(h_gal);
         input_set_live_desktop(1);
         keyboard_inject_hid_key(0x0A, 0x00); /* 'g' queued for Gallery textbox */
@@ -2816,11 +2818,9 @@ static void test_input_terminal_launch_and_reap_lifecycle(void)
 
         /* Drain live desktop: Gallery textbox must still receive 'g'! */
         (void)input_drain_key_events();
-        if (tb_id >= 0) {
-            const char *txt = ctrl_get_text(h_gal, tb_id);
-            TEST_ASSERT(txt && txt[0] == 'g' && txt[1] == '\0',
-                        "async shell failure preserves queued Gallery textbox input");
-        }
+        txt = ctrl_get_text(h_gal, tb_id);
+        TEST_ASSERT(txt && txt[0] == 'g' && txt[1] == '\0',
+                    "async shell failure preserves queued Gallery textbox input");
         wm_destroy_window(h_gal);
         wm_test_set_focused(h_term);
         input_set_live_desktop(0);

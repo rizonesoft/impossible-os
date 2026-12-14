@@ -1105,7 +1105,9 @@ void wm_put_pixel(int handle, uint32_t x, uint32_t y, uint32_t color)
     if (handle < 0 || handle >= WM_MAX_WINDOWS)
         return;
     w = &windows[handle];
-    if (!w->active || x >= w->width || y >= w->height)
+    if (!w->active || !w->client.pixels ||
+        x >= w->width || y >= w->height ||
+        x >= w->client.width || y >= w->client.height)
         return;
 
     w->client.pixels[y * w->client.stride + x] = color;
@@ -1117,15 +1119,18 @@ void wm_fill_rect(int handle, uint32_t x, uint32_t y,
     struct wm_window *win;
     uint32_t row, col;
     uint32_t x1, y1;
+    uint32_t max_w, max_h;
 
     if (handle < 0 || handle >= WM_MAX_WINDOWS)
         return;
     win = &windows[handle];
-    if (!win->active)
+    if (!win->active || !win->client.pixels)
         return;
 
-    x1 = (x + w_size > win->width)  ? win->width  : x + w_size;
-    y1 = (y + h_size > win->height) ? win->height : y + h_size;
+    max_w = (win->width < win->client.width) ? win->width : win->client.width;
+    max_h = (win->height < win->client.height) ? win->height : win->client.height;
+    x1 = (x + w_size > max_w) ? max_w : x + w_size;
+    y1 = (y + h_size > max_h) ? max_h : y + h_size;
 
     for (row = y; row < y1; row++) {
         for (col = x; col < x1; col++) {
