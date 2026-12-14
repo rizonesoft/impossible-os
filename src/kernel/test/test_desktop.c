@@ -2916,20 +2916,21 @@ static void test_input_terminal_launch_and_reap_lifecycle(void)
 
     /* 8. Backed-surface drawing bounds regression for wm_put_pixel/wm_fill_rect:
      *    logical window (20x16) strictly larger than client surface (12x8)
-     *    inside a guarded 16x12 pixel buffer with sentinel borders on the right
-     *    (cols 12..15) and bottom (rows 8..11). */
+     *    inside a guarded 25x21 pixel buffer (stride 25, covering the entire
+     *    requested rectangle through (25,21)) with sentinel borders outside
+     *    the 12x8 client region. */
     {
-        static uint32_t guarded_buf[12 * 16];
+        static uint32_t guarded_buf[21 * 25];
         const uint32_t SENTINEL = 0xDEADBEEFu;
         int h_draw = wm_test_install_window(10, 10, 20, 16);
         uint32_t r, c;
 
         TEST_ASSERT(h_draw >= 0, "installed logical 20x16 window for guarded surface test");
-        for (r = 0; r < 12u; r++)
-            for (c = 0; c < 16u; c++)
-                guarded_buf[r * 16u + c] = SENTINEL;
+        for (r = 0; r < 21u; r++)
+            for (c = 0; c < 25u; c++)
+                guarded_buf[r * 25u + c] = SENTINEL;
 
-        wm_test_set_client_surface(h_draw, guarded_buf, 12u, 8u, 16u);
+        wm_test_set_client_surface(h_draw, guarded_buf, 12u, 8u, 25u);
         wm_fill_rect(h_draw, 0, 0, 12, 8, 0xFF010203u);
 
         /* Last valid pixel (11, 7) succeeds; out-of-client-bounds (12, 7) and
@@ -2937,32 +2938,31 @@ static void test_input_terminal_launch_and_reap_lifecycle(void)
         wm_put_pixel(h_draw, 11, 7, 0xFFAABBCCu);
         wm_put_pixel(h_draw, 12, 7, 0xFFBAD001u);
         wm_put_pixel(h_draw, 11, 8, 0xFFBAD002u);
-        TEST_ASSERT_EQ((uint64_t)guarded_buf[7 * 16 + 11], (uint64_t)0xFFAABBCCu,
+        TEST_ASSERT_EQ((uint64_t)guarded_buf[7 * 25 + 11], (uint64_t)0xFFAABBCCu,
                        "wm_put_pixel writes last valid client pixel (11,7)");
-        TEST_ASSERT_EQ((uint64_t)guarded_buf[7 * 16 + 12], (uint64_t)SENTINEL,
+        TEST_ASSERT_EQ((uint64_t)guarded_buf[7 * 25 + 12], (uint64_t)SENTINEL,
                        "wm_put_pixel preserves right-guard sentinel (12,7)");
-        TEST_ASSERT_EQ((uint64_t)guarded_buf[8 * 16 + 11], (uint64_t)SENTINEL,
+        TEST_ASSERT_EQ((uint64_t)guarded_buf[8 * 25 + 11], (uint64_t)SENTINEL,
                        "wm_put_pixel preserves bottom-guard sentinel (11,8)");
 
         /* Clipped rect extending past client (12x8) AND logical (20x16) bounds */
         wm_fill_rect(h_draw, 10, 6, 15, 15, 0xFF112233u);
-        TEST_ASSERT_EQ((uint64_t)guarded_buf[6 * 16 + 10], (uint64_t)0xFF112233u,
+        TEST_ASSERT_EQ((uint64_t)guarded_buf[6 * 25 + 10], (uint64_t)0xFF112233u,
                        "wm_fill_rect writes inside clipped rect (10,6)");
-        TEST_ASSERT_EQ((uint64_t)guarded_buf[7 * 16 + 11], (uint64_t)0xFF112233u,
+        TEST_ASSERT_EQ((uint64_t)guarded_buf[7 * 25 + 11], (uint64_t)0xFF112233u,
                        "wm_fill_rect writes bottom-right client corner (11,7)");
         TEST_ASSERT_EQ((uint64_t)guarded_buf[0], (uint64_t)0xFF010203u,
                        "wm_fill_rect preserves unaffected top-left pixel");
-        TEST_ASSERT_EQ((uint64_t)guarded_buf[6 * 16 + 9], (uint64_t)0xFF010203u,
+        TEST_ASSERT_EQ((uint64_t)guarded_buf[6 * 25 + 9], (uint64_t)0xFF010203u,
                        "wm_fill_rect preserves unaffected pixel left of rect");
 
-        /* Every right-guard (cols 12..15) and bottom-guard (rows 8..11) sentinel
-         * must remain untouched. */
+        /* Every sentinel outside the 12x8 client surface must remain untouched. */
         {
             uint32_t sentinel_corrupted = 0u;
-            for (r = 0; r < 12u; r++) {
-                for (c = 0; c < 16u; c++) {
+            for (r = 0; r < 21u; r++) {
+                for (c = 0; c < 25u; c++) {
                     if ((r >= 8u || c >= 12u) &&
-                        guarded_buf[r * 16u + c] != SENTINEL) {
+                        guarded_buf[r * 25u + c] != SENTINEL) {
                         sentinel_corrupted++;
                     }
                 }
