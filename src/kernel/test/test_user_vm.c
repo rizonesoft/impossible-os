@@ -752,6 +752,9 @@ static void test_uvm_stack_guard_classified(void)
     TEST_ASSERT(!pf_hits_user_stack_guard(0, main_stack, main_stack), "main: the stack itself is not");
     TEST_ASSERT(!pf_hits_user_stack_guard(0, main_stack, main_stack - VMM_PAGE_SIZE - 1), "main: below the guard");
     TEST_ASSERT(pf_hits_user_stack_guard(own, main_stack, own - 8), "secondary: its own guard");
+    TEST_ASSERT(pf_hits_user_stack_guard(own, main_stack, own - 1), "secondary: last byte of its guard");
+    TEST_ASSERT(pf_hits_user_stack_guard(own, main_stack, own - VMM_PAGE_SIZE), "secondary: first byte");
+    TEST_ASSERT(!pf_hits_user_stack_guard(own, main_stack, own - VMM_PAGE_SIZE - 1), "secondary: below its guard");
     TEST_ASSERT(!pf_hits_user_stack_guard(own, main_stack, main_stack - 8), "secondary: not the main guard");
     TEST_ASSERT(!pf_hits_user_stack_guard(own, main_stack, own), "secondary: its stack is not");
     TEST_ASSERT(!pf_hits_user_stack_guard(0, 0, 0x10), "no stack: nothing is a guard");
@@ -822,6 +825,54 @@ out:
         vmm_destroy_user_pml4(r);
 }
 
+/* A change no CPU confirms over a span whose ends differ and whose middle,
+ * a whole page-table chunk included, does not: the ends go back to what they
+ * were, the middle is never touched, and no rollback mark is left anywhere. */
+static void test_uvm_protect_rollback_spares_unchanged(void)
+{
+    const uint64_t pages = 1100, mark = 1ULL << 58;
+    uintptr_t r = vmm_create_user_pml4(), at = 0;
+    uint64_t old = 0, *lo, *hi, *in1, *mid;
+    uint64_t i;
+    int stray = 0;
+
+    if (!r || user_vm_reserve(r, &at, pages, 1, UVM_RW, 0) != USER_VM_OK) {
+        TEST_SKIP("no memory for 1100 pages");
+        goto out;
+    }
+    TEST_ASSERT_EQ(user_vm_protect(r, at, 1, VMM_FLAG_PRESENT | VMM_FLAG_NX, &old), USER_VM_OK,
+                   "first page read-only");
+    TEST_ASSERT_EQ(user_vm_protect(r, at + (pages - 1) * VMM_PAGE_SIZE, 1, VMM_FLAG_PRESENT | VMM_FLAG_NX, &old),
+                   USER_VM_OK, "last page read-only");
+    lo = user_vm_test_leaf(r, at);
+    hi = user_vm_test_leaf(r, at + (pages - 1) * VMM_PAGE_SIZE);
+    in1 = user_vm_test_leaf(r, at + VMM_PAGE_SIZE);
+    mid = user_vm_test_leaf(r, at + 550 * VMM_PAGE_SIZE);
+    if (!lo || !hi || !in1 || !mid) {
+        TEST_SKIP("no leaves");
+        goto out;
+    }
+    *in1 |= mark;
+    *mid |= mark;
+    tlb_test_fail_next(1);
+    TEST_ASSERT_EQ(user_vm_protect(r, at, pages, UVM_RW, &old), USER_VM_STALE, "a change no CPU confirms");
+    (void)tlb_test_fail_none();
+    TEST_ASSERT((*lo & VMM_FLAG_WRITABLE) == 0 && (*hi & VMM_FLAG_WRITABLE) == 0, "both ends read-only again");
+    TEST_ASSERT((*in1 & mark) && (*mid & mark), "the unchanged leaves were not rewritten");
+    for (i = 0; i < pages; i++) {
+        uint64_t *l = user_vm_test_leaf(r, at + i * VMM_PAGE_SIZE);
+
+        if (!l || (*l & (0x1FULL << 52)))
+            stray++;
+    }
+    TEST_ASSERT_EQ(stray, 0, "no leaf keeps a rollback mark");
+    *in1 &= ~mark;
+    *mid &= ~mark;
+out:
+    if (r)
+        vmm_destroy_user_pml4(r);
+}
+
 /* A process may hold one reservation for every granule of the window, however
  * large a region's record is. */
 static void test_uvm_reservation_count(void)
@@ -851,6 +902,8 @@ void test_register_user_vm(void)
                             TEST_CAT_MM);
     test_suite_register_cat("UserVm: a free extent is reported whole", test_uvm_free_extent_whole, TEST_CAT_MM);
     test_suite_register_cat("UserVm: a stack guard fault is classified", test_uvm_stack_guard_classified, TEST_CAT_MM);
+    test_suite_register_cat("UserVm: a failed protect spares what did not change",
+                            test_uvm_protect_rollback_spares_unchanged, TEST_CAT_MM);
     test_suite_register_cat("UserVm: the old protection is told", test_uvm_protect_tells, TEST_CAT_MM);
     test_suite_register_cat("UserVm: roots are private", test_uvm_roots_are_private, TEST_CAT_MM);
     test_suite_register_cat("UserVm: reserve, commit, protect, free", test_uvm_lifecycle, TEST_CAT_MM);
