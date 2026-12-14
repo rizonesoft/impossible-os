@@ -204,6 +204,22 @@ Poll PMM free-frame count at 1 Hz; broadcast pressure level to registered callba
 > - Blocking allocation path `pmm_alloc_frame_wait()` with publish-then-recheck SMP wakeup from `pmm_free_frame()` / `pmm_free_contiguous()`, single absolute deadline, bounded non-blocking direct reclaim + async disk flush, `QUOTA_STALL_MEM` instrumentation (`quota_stall_declare_instrumented` in `mm_pressure_init()` wired from `quota_pressure_init()`), and real `PASSIVE_LEVEL` production caller in `src/kernel/mm/mmap.c`.
 > - Unit tests in `src/kernel/test/test_pressure.c` (6 suites registered in `src/kernel/test/test_runner.c` under `TEST_CAT_MM`), including an isolated PMM-backed LRU glyph fixture and publish-then-recheck race regression.
 
+- [ ] Reversed workqueue return checks permanently suppress reclaim after queue exhaustion
+  - P2, plan pass at `ec3cdf280`, `src/kernel/mm/pressure.c:156-196`
+  - Recommendation: Check for zero on enqueue failure at both sites, retain the queued flag until worker execution, and retry pending transitions after admission failure. Exercise pool exhaustion and recovery in a regression test.
+- [ ] Memory PSI reports valid measurements without a reachable production producer
+  - P2, plan pass at `ec3cdf280`, `src/kernel/mm/pressure.c:509-511`
+  - Recommendation: Migrate a demonstrably reachable sleep-permitted production allocation path before declaring the domain instrumented. Verify a positive stall-time delta after aggregation through that path.
+- [ ] Runtime timer resolution changes invalidate five-second hysteresis
+  - P2, plan pass at `ec3cdf280`, `src/kernel/mm/pressure.c:513-524`
+  - Recommendation: Schedule qualification against monotonic elapsed time and rearm appropriately across heartbeat changes. Test both faster and slower timer resolution transitions.
+- [ ] The shared auto-reset event collapses concurrent frame notifications
+  - P3, plan pass at `ec3cdf280`, `src/kernel/mm/pressure.c:403-408`
+  - Recommendation: Use a generation-aware timed wait or a counting wake mechanism and exercise multiple simultaneous waiters against one contiguous free.
+- [ ] The allocation deadline excludes the initial allocation attempt
+  - P3, plan pass at `ec3cdf280`, `src/kernel/mm/pressure.c:422-435`
+  - Recommendation: Capture the absolute deadline at entry, check remaining budget before subsequent reclaim and retry work, and test elapsed time with a controlled delay in the initial attempt.
+
 
 ---
 

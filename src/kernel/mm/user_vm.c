@@ -14,6 +14,7 @@
 #include "kernel/mm/heap.h"
 #include "kernel/mm/vmm.h"
 #include "kernel/mm/pmm.h"
+#include "kernel/mm/pressure.h"
 #include "kernel/mm/tlb.h"
 #include "kernel/sched/mutex.h"
 #include "kernel/sched/spinlock.h"
@@ -332,7 +333,7 @@ static uintptr_t vm_frame_alloc(void)
         __atomic_sub_fetch(&s_vm_fail_after, 1u, __ATOMIC_RELAXED) == 0)
         return 0;
 #endif
-    return pmm_alloc_frame();
+    return pmm_alloc_frame_wait(MM_PRESSURE_ALLOC_WAIT_MS);
 }
 
 static int vm_chain_alloc(uint64_t count, uintptr_t *out)
