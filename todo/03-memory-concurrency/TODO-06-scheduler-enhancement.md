@@ -501,7 +501,7 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
   - Reconciled (`22b7cf882`): `mutex_propagate_pi_dfs()` now always recurses to `owner_thr` when `depth + 1u < max_depth`, letting `pi_walk_claim_owner()` skip already-visited `(owner, prio)` at `<= depth` in O(1) while admitting any shorter route or priority change regardless of shared-mutex convergence.
 - [/] Single-mutex donation reaches one owner farther than timeout cleanup
   - P2, reconciliation pass at `fd7a0a5b8`, `src/kernel/sched/mutex.c:796-813`
-  - Reconciled (`22b7cf882`): single-mutex registration (`mutex_lock` and `mutex_lock_timed_before`) now passes `7u` to `mutex_propagate_thread_pi(pi_owner_thr, 7u)` after donating to hop 1, matching `mutex_recompute_pi()`'s 8-hop total budget.
+  - Historical note: initially passed `7u` from `mutex_lock` and `mutex_lock_timeout`; superseded at `a59d36704` by the full-graph iterative PI worklist (`pi_worklist_drain`, no arbitrary 8-hop cutoff).
 - [/] Multi-wait storage can still leak during acquisition
   - P2, reconciliation pass at `fd7a0a5b8`, `src/kernel/sched/sched.c:563-612`
   - Reconciled (`22b7cf882`): `sched_wait_sub_acquire()` now masks `local_irq_save()` across both static pool claim and `kmalloc` overflow allocation through `thr->wait_subs` publication.
@@ -517,6 +517,34 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
 - [/] Reconciliation records still overstate closure
   - P3, reconciliation pass at `fd7a0a5b8`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:800-830`
   - Reconciled: corrected §17 `ob_job.c` description (`job_on_close` defers self-exit via `defer_self_exit=1`; explicit termination passes `defer_self_exit=0`), updated IO row §17 and §1 records to match `22b7cf882`, and kept `nt_syscall.c` explicitly open `[ ]`.
+
+- [/] Section enumeration dereferences the private reservation sentinel
+  - P1, reconciliation pass at `d01bac555`, `src/kernel/ob/handle_table.c:460-465`
+  - Reconciled (`a59d36704`): replaced the non-NULL object sentinel with private attribute bit `OBJ_SLOT_RESERVED` (`0x80000000u`) while `entry->object` stays `NULL`, so every direct table reader (including `ob_section.c:846-857`) naturally skips reserved slots.
+- [/] Ordinary allocation can overwrite a reservation or corrupt a growing table
+  - P1, reconciliation pass at `d01bac555`, `src/kernel/ob/handle_table.c:110-158`
+  - Reconciled (`a59d36704`): serialized slot scan, growth, claim, and free under `local_irq_save()` across both `obp_allocate_handle_inner()`, `ObpReserveHandleSlot()`, and `ObpFreeHandle()`, and revalidated `old_cap < new_cap` inside `handle_table_grow()` before copying.
+- [/] The shared process resolver still dereferences an unstable table entry
+  - P1, reconciliation pass at `d01bac555`, `src/kernel/nt/nt_process.c:46-52`
+  - Reconciled (`a59d36704`): `nt_resolve_process_handle()` now performs lookup, type check, `po->task` capture, and `published` check atomically under `local_irq_save()`.
+- [/] SignalAndWait still uses an unpinned signal object
+  - P1, reconciliation pass at `d01bac555`, `src/kernel/nt/nt_sync.c:1333-1359`
+  - Reconciled (`a59d36704`): added `nt_wait_lookup_and_pin_signal()` and updated `NtSignalAndWait_handler` to atomically resolve, pin, and track BOTH `wait_body` and `sig_body` for retirement before signaling, releasing both via `nt_wait_release_pins()`.
+- [/] Reserved process handles bypass Object Manager creation callbacks and accounting
+  - P2, reconciliation pass at `d01bac555`, `src/kernel/ob/handle_table.c:479-504`
+  - Reconciled (`a59d36704`): `ObpReserveHandleSlot()` now runs `ObpMapGenericAccess`, `ob_invoke_pre_callbacks(OB_OPERATION_HANDLE_CREATE, ...)`, and `on_open` before reserving; `ObpCommitReservedHandle()` shares `handle_table_publish_entry_locked()` (incrementing `total_handles_created`, type stats, `HANDLE CREATE` trace) and invokes `ob_invoke_post_callbacks()`.
+- [/] A second PI traversal can extend an existing donation beyond its cleanup budget
+  - P2, reconciliation pass at `d01bac555`, `src/kernel/sched/mutex.c:1094-1105`
+  - Reconciled (`a59d36704`): replaced the 8-hop recursive DFS with an iterative full-graph PI worklist (`pi_worklist_drain`, 512-thread bitset + `last_prio` fixpoint, 2048-iteration ceiling, zero recursion, zero arbitrary hop cutoff) so registration, overlapping recomputations, and cleanup always reach the full connected component.
+- [ ] NT stdin polling continues to starve lower-priority work
+  - P2, reconciliation pass at `d01bac555`, `src/kernel/nt/nt_syscall.c:811-819`
+  - Blocked on out-of-lease file: `src/kernel/nt/nt_syscall.c` remains leased by `main` (`TODO-12 §44`), so `expand-lease` refuses it; follow-up once `TODO-12 §44` releases its lease.
+- [/] The repair still lacks the requested cancellation and PI regressions
+  - P3, reconciliation pass at `d01bac555`, `src/kernel/test/test_sched.c:4085-4115`
+  - Status: runtime cancellation, reserved-handle interleaving, and converging/overlapping PI handler tests remain pending Orchestrator full test run / follow-up.
+- [/] Reconciliation records overstate handle and PI closure
+  - P3, reconciliation pass at `d01bac555`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:490-516`
+  - Reconciled: fixed `mutex_lock_timeout` naming, refreshed §17 thread-zero reference (`src/kernel/nt/nt_process.c:435-440`), updated §17 PI description to iterative full-graph worklist, and kept `nt_syscall.c` explicitly open `[ ]`.
 
 ## 2. Dynamic Priority Aging
 
@@ -840,7 +868,7 @@ Section 1 (40-Level Priority Queues + O(1) Bitmap Dequeue) stopped its review ch
   - Status at HEAD: `compositor.c:551-556` now uses `KeSetTimerNs` + blocking `event_wait` (no longer demoting or spin-polling); remaining out-of-lease follow-up: replace `src/kernel/nt/nt_syscall.c:811-819` stdin `yield()` loop with a blocking wait once `TODO-12 §44` releases its lease.
 - [/] Terminating tagged thread zero returns into the terminated process
   - P1, round pass at `95682c8a2`, `src/kernel/nt/nt_process.c:434-440`
-  - Status at HEAD: Implemented in `src/kernel/nt/nt_process.c:450-455` (`4384aa7b0`, routes same-process thread-zero termination through nonreturning `task_exit`); awaits Orchestrator full test/stamp verification.
+  - Status at HEAD: Implemented in `src/kernel/nt/nt_process.c:435-440` (`4384aa7b0`, routes same-process thread-zero termination through nonreturning `task_exit`); awaits Orchestrator full test/stamp verification.
 - [/] Job self-termination still permits execution after teardown
   - P1, round pass at `95682c8a2`, `src/kernel/ob/ob_job.c:103-107`
   - Status at HEAD: Explicit termination (`job_kill_all_members`, `defer_self_exit = 0`) exits the calling process immediately via `task_exit` (`src/kernel/ob/ob_job.c:112-124`), while `job_on_close` (`defer_self_exit = 1`) defers self-exit (`job_self_exit_pending`/`job_self_exit_code`) until `ObpFreeHandle` (`src/kernel/ob/handle_table.c`) finishes handle stats and `ObDereferenceObject`; awaits Orchestrator runtime verification.
@@ -858,7 +886,7 @@ Section 1 (40-Level Priority Queues + O(1) Bitmap Dequeue) stopped its review ch
   - Status at HEAD: Implemented in `src/kernel/sched/sched.c` (detaches array/overflow mutex waiters and recomputes PI including overflow waiters after releasing rq lock); awaits Orchestrator verification.
 - [/] Inherited priority changes stop at the first mutex
   - P2, round pass at `95682c8a2`, `src/kernel/sched/sched.c:699-709`
-  - Status at HEAD: Full 512-thread indexed `(best_depth, last_eff_prio)` memoized 8-hop cycle-aware `mutex_propagate_pi_dfs` / `mutex_propagate_thread_dfs` (covering array, overflow, and all 64 `WaitAll` siblings, excluding self-owned recursive loops) and 8-mutex + 9-sibling PI regressions implemented in `src/kernel/sched/mutex.c` and `src/kernel/test/test_sched.c`; awaits Orchestrator runtime verification.
+  - Status at HEAD: Iterative full-graph PI worklist (`pi_worklist_drain`, 512-thread bitset + `last_prio` fixpoint, zero recursion, zero arbitrary 8-hop cutoff, covering array, overflow, and all 64 `WaitAll` siblings while excluding self-owned recursive loops) implemented in `src/kernel/sched/mutex.c` (`a59d36704`); awaits Orchestrator runtime verification.
 - [/] Failed NtCreateProcess calls permanently consume task capacity
   - P2, round pass at `95682c8a2`, `src/kernel/nt/nt_process.c:169-178`
   - Status at HEAD: `NtCreateProcess_handler` pre-allocates `PROCESS_OBJECT` and caller handle before `task_create_nt_process()`, which reserves an exclusive unpublished slot (`task_reserve_slot` + cancellation-safe `create_txn`), completes token, job, quota, stack, handle-table init, unveil, strict handle inheritance, filter attach, and canonical `PROCESS_OBJECT` binding privately, then publishes via `task_publish_slot()` (advancing `published`, high-water `num_tasks`, and `task_publish_gen()`); awaits Orchestrator runtime verification.
