@@ -2281,15 +2281,18 @@ static void test_registry_panic_policy_cache_sync(void)
 
 static int s_test_hotkey_hits = 0;
 static int s_replenish_remaining = 0;
-static int s_replenish_if_enabled_seen = 0;
+static int s_replenish_expected_if = 1;
+static int s_replenish_if_mismatches = 0;
 
 static int test_replenish_hotkey_handler(const struct key_event *ev)
 {
     uint64_t rflags;
+    int cur_if;
     (void)ev;
     __asm__ volatile("pushfq; popq %0" : "=r"(rflags) :: "memory");
-    if ((rflags & (1ULL << 9)) != 0ULL)
-        s_replenish_if_enabled_seen = 1;
+    cur_if = ((rflags & (1ULL << 9)) != 0ULL) ? 1 : 0;
+    if (cur_if != s_replenish_expected_if)
+        s_replenish_if_mismatches++;
     if (s_replenish_remaining > 0) {
         struct key_event next_ev;
         next_ev.scancode = 0x1Eu;
@@ -2454,19 +2457,20 @@ static void test_input_key_event_queue_and_dispatch(void)
     }
 
     /* Interrupt preservation & bounded batch drain under producer replenishment:
-     * 1) With IF enabled, dispatch callback observes IF=1, exactly
-     *    KEY_EVENT_QUEUE_SIZE events drain in one batch, and replenished
-     *    events beyond the batch remain queued.
-     * 2) With IF disabled, input_drain_key_events_on_demand() preserves IF=0
-     *    on return in both live and non-live modes. */
+     * 1) Explicitly exercise IF=1: EVERY callback observes IF=1, RFLAGS after
+     *    drain preserves IF=1, exactly KEY_EVENT_QUEUE_SIZE events drain in
+     *    one batch, and replenished events beyond the batch remain queued.
+     * 2) Explicitly exercise IF=0: on-demand drain preserves IF=0 on return in
+     *    both live and non-live modes, and non-live drain consumes its event. */
     {
-        uint64_t saved_rflags, after_live_rflags, after_nonlive_rflags;
-        int drained;
+        uint64_t saved_rflags, after_if1_rflags, after_live_rflags, after_nonlive_rflags;
+        int drained, nonlive_drained;
 
         keyboard_reset_state();
         input_key_queue_reset();
         s_replenish_remaining = 10;
-        s_replenish_if_enabled_seen = 0;
+        s_replenish_expected_if = 1;
+        s_replenish_if_mismatches = 0;
         input_set_hotkey_handler(test_replenish_hotkey_handler);
 
         for (i = 0; i < (int)KEY_EVENT_QUEUE_SIZE; i++) {
@@ -2477,15 +2481,21 @@ static void test_input_key_event_queue_and_dispatch(void)
             ev.extended = 0u;
             (void)input_push_key_event(&ev);
         }
-        __asm__ volatile("pushfq; popq %0" : "=r"(saved_rflags) :: "memory");
+        __asm__ volatile("pushfq; popq %0; sti" : "=r"(saved_rflags) :: "memory");
         drained = input_drain_key_events();
+        __asm__ volatile("pushfq; popq %0" : "=r"(after_if1_rflags) :: "memory");
+        if ((saved_rflags & (1ULL << 9)) == 0ULL)
+            __asm__ volatile("cli" ::: "memory");
+
         TEST_ASSERT_EQ((uint64_t)drained, (uint64_t)KEY_EVENT_QUEUE_SIZE,
                        "bounded drain consumes exactly KEY_EVENT_QUEUE_SIZE events");
-        TEST_ASSERT_EQ((uint64_t)s_replenish_if_enabled_seen,
-                       (uint64_t)(((saved_rflags & (1ULL << 9)) != 0ULL) ? 1 : 0),
-                       "dispatch callback preserves caller IF state");
+        TEST_ASSERT_EQ((uint64_t)s_replenish_if_mismatches, (uint64_t)0,
+                       "every dispatch callback preserves IF=1 for enabled caller");
+        TEST_ASSERT_EQ((after_if1_rflags & (1ULL << 9)) ? (uint64_t)1 : (uint64_t)0,
+                       (uint64_t)1, "IF=1 preserved immediately after drain returns");
         TEST_ASSERT_EQ((uint64_t)input_key_queue_pending(), (uint64_t)10,
                        "replenished events beyond one batch remain queued");
+
         input_set_hotkey_handler((input_hotkey_fn)0);
         input_key_queue_reset();
 
@@ -2501,11 +2511,13 @@ static void test_input_key_event_queue_and_dispatch(void)
         ev.pressed = 1u;
         ev.extended = 0u;
         (void)input_push_key_event(&ev);
-        (void)input_drain_key_events_on_demand();
+        nonlive_drained = input_drain_key_events_on_demand();
         __asm__ volatile("pushfq; popq %0" : "=r"(after_nonlive_rflags) :: "memory");
         if ((saved_rflags & (1ULL << 9)) != 0ULL)
             __asm__ volatile("sti" ::: "memory");
 
+        TEST_ASSERT_EQ((uint64_t)nonlive_drained, (uint64_t)1,
+                       "IF=0 non-live on-demand drain consumed its queued event");
         TEST_ASSERT_EQ(after_live_rflags & (1ULL << 9), (uint64_t)0,
                        "on-demand drain preserves IF=0 when live desktop active");
         TEST_ASSERT_EQ(after_nonlive_rflags & (1ULL << 9), (uint64_t)0,
@@ -3112,6 +3124,49 @@ static void test_input_terminal_launch_and_reap_lifecycle(void)
         TEST_ASSERT_EQ((uint64_t)wm_needs_redraw(), (uint64_t)1,
                        "drag release wakes wm_needs_redraw for pending terminal damage");
         wm_destroy_window(h_drag);
+    }
+
+    /* 10. Wide-character textbox clipping & caret visibility regression:
+     *     type 24 'W' characters via input_dispatch into a 48px-wide textbox
+     *     on a guarded window buffer and assert zero pixels painted outside
+     *     the textbox bounds [x, x+w). */
+    {
+        static uint32_t tb_buf[40 * 80];
+        const uint32_t GUARD = 0xCAFEBABEu;
+        int h_tb = wm_test_install_window(0, 0, 80, 40);
+        int tb_id;
+        uint32_t r, c, oob_pixels = 0u;
+        int k;
+
+        TEST_ASSERT(h_tb >= 0, "installed window for wide-text textbox clipping test");
+        for (r = 0; r < 40u; r++)
+            for (c = 0; c < 80u; c++)
+                tb_buf[r * 80u + c] = GUARD;
+        wm_test_set_client_surface(h_tb, tb_buf, 80u, 40u, 80u);
+        if (!ctrl_ready())
+            ctrl_init();
+        tb_id = ctrl_create_textbox(h_tb, 4, 4, 48, 24);
+        TEST_ASSERT(tb_id >= 0, "created 48px textbox for wide-character clip test");
+        ctrl_set_focus(h_tb, tb_id);
+        wm_test_set_focused(h_tb);
+        input_set_live_desktop(1);
+        for (k = 0; k < 24; k++)
+            keyboard_inject_hid_key(0x1A, MOD_LSHIFT); /* 'W' */
+        (void)input_drain_key_events();
+        ctrl_draw_all(h_tb);
+        for (r = 0; r < 40u; r++) {
+            for (c = 0; c < 80u; c++) {
+                if ((c < 4u || c >= 52u || r < 4u || r >= 28u) &&
+                    tb_buf[r * 80u + c] != GUARD) {
+                    oob_pixels++;
+                }
+            }
+        }
+        TEST_ASSERT_EQ((uint64_t)oob_pixels, (uint64_t)0,
+                       "wide 'W' input never paints outside textbox bounds");
+        input_set_live_desktop(0);
+        wm_test_set_client_surface(h_tb, (uint32_t *)0, 0u, 0u, 0u);
+        wm_destroy_window(h_tb);
     }
 
     terminal_test_set_window_creator((int (*)(void))0);

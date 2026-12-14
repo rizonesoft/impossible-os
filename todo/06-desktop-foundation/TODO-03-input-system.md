@@ -107,6 +107,15 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
   - Recommendation: Keep the existing IRQ-safe Ctrl+C handling at ingestion, or preserve the original foreground target with appropriate lifetime protection. Cover foreground changes between enqueue and dispatch for both keyboard sources.
   - Implemented: both PS/2 `kb_process_scancode()` and USB `keyboard_inject_hid_key()` retain immediate IRQ-safe `signal_ctrl_c()` at ingestion (and `input_dispatch()` handles synthetic `ascii == 3` events when invoked directly).
 
+- [/] [design] Wide text can escape the textbox and hide its caret
+  - P2, plan pass at `ef01d8481`, `src/desktop/controls.c:551-599`
+  - Recommendation: Calculate the visible substring and scroll offset using measured glyph advances, clip drawing to the textbox interior, and test wide-character input through the new dispatch path with a guarded surface.
+  - Implemented: `draw_textbox()` computes `scroll_offset` and `draw_len` from `ttf_measure_width()`, `draw_text_left()` clips the target surface to the textbox interior while keeping window stride, and `test_input_terminal_launch_and_reap_lifecycle` asserts 24 wide `'W'` chars never paint outside a 48px textbox on a guarded buffer.
+- [/] [plan] The IF regression can pass without exercising IF=1 preservation
+  - P3, plan pass at `ef01d8481`, `src/kernel/test/test_desktop.c:2480-2512`
+  - Recommendation: Exercise both interrupt states explicitly in a context where enabling interrupts is safe. Capture IF immediately after each drain, check every callback against the expected state, assert the non-live drain consumed its event, and restore the original flags before reporting assertions.
+  - Implemented: `test_input_key_event_queue_and_dispatch` explicitly tests IF=1 (checking every callback + post-drain RFLAGS) and IF=0 (asserting `nonlive_drained == 1` + post-drain RFLAGS) and restores original flags before reporting assertions.
+
 ## 3. Focus Model and Tab Navigation
 Tab key cycles focus between controls within the focused window.
 
