@@ -4006,6 +4006,26 @@ def cmd_expand_lease(args: argparse.Namespace, repo_root: Path) -> int:
     return 0
 
 
+def _open_regular_read(path: Path, label: str):
+    """Open `path` for text reading with O_NOFOLLOW|O_NONBLOCK and S_ISREG validation so a FIFO/symlink
+    never hangs a locked handoff or import. Returns None when the path does not exist."""
+    try:
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise BusError(f"{label} {path} cannot be opened as a regular file ({exc})") from None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise BusError(f"{label} {path} is not a regular file")
+        fh = os.fdopen(fd, "r", encoding="utf-8", errors="replace")
+        fd = -1
+        return fh
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
 def _validate_astra_receipts(
     git_tree: Path,
     todo_file: str,
@@ -4039,17 +4059,19 @@ def _validate_astra_receipts(
                        ".claude/overnight/reviews/manifest.jsonl")
     reviews_dir = (git_tree / ".claude" / "overnight" / "reviews").resolve()
     manifest = reviews_dir / "manifest.jsonl"
-    if not manifest.is_file():
+    stream = _open_regular_read(manifest, "Astra review manifest")
+    if stream is None:
         raise BusError(f"missing Astra review manifest {manifest}; run the review passes via scripts/codex-dispatch.sh before handoff")
     review_pin = _load_review_pin()
     if review_pin is None:
+        stream.close()
         raise BusError(f"missing {HERE / 'review_pin.py'}; cannot verify Astra transcript verdicts")
     # One decode of the worker's manifest, streamed: the newest row of each job this handoff can use (the
     # section's, and the ones it names), and the section's jobs as _section_jobs reads them.
     by_job: dict[str, dict] = {}
     named_ids = set(receipts)
     section_jobs = _SectionJobs(todo_file, str(section), review_pin)
-    with open(manifest, encoding="utf-8", errors="replace") as stream:
+    with stream:
         for ln in stream:
             s = ln.strip()
             if not s:
@@ -6974,10 +6996,11 @@ def _section_jobs(manifest: Path, todo: str, section: str, review_pin) -> tuple[
     its pass, less the attempts it refused before their review read anything; the count of unreadable lines
     that may be such a pass). A broker's registration is not a result: its dispatcher has yet to take the
     section lock, and once a handoff is made the dispatcher refuses a worker's pass there (review-admit)."""
-    if not manifest.is_file():
+    fh = _open_regular_read(manifest, "review manifest")
+    if fh is None:
         return [], 0
-    with open(manifest, encoding="utf-8", errors="replace") as f:
-        return _section_jobs_in(f, todo, section, review_pin)
+    with fh:
+        return _section_jobs_in(fh, todo, section, review_pin)
 
 
 def _section_jobs_in(lines, todo: str, section: str, review_pin) -> tuple[list[str], int]:
@@ -7233,23 +7256,8 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
     refused: set[str] = set()
     key = review_pin.section_key(section)
     with contextlib.ExitStack() as stack:
-        stream: object = ()
-        if os.path.lexists(manifest):
-            try:
-                mfd = os.open(str(manifest), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            except OSError as exc:
-                raise BusError(f"handoff {hid}: {manifest} cannot be opened as a regular file ({exc})") from None
-            try:
-                mst = os.fstat(mfd)
-                if not stat.S_ISREG(mst.st_mode):
-                    os.close(mfd)
-                    raise BusError(f"handoff {hid}: {manifest} is not a regular file")
-                stream = stack.enter_context(os.fdopen(mfd, "r", encoding="utf-8", errors="replace"))
-            except BaseException:
-                if stream == ():
-                    with contextlib.suppress(OSError):
-                        os.close(mfd)
-                raise
+        fh = _open_regular_read(manifest, f"handoff {hid}:")
+        stream = stack.enter_context(fh) if fh is not None else ()
         for lineno, raw in enumerate(stream, 1):
             try:
                 obj = json.loads(raw)
