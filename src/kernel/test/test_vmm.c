@@ -1264,27 +1264,36 @@ static void test_vmm_prot_flags_and_range_rollback(void)
 
     /* Backed PROT_NONE -> RW and PROT_NONE -> RX rollback must restore Present=0
      * (all-zero prior protection bits tracked via VMM_WAS_VALID). */
-    TEST_ASSERT_EQ(vmm_protect_range(base, 2u * VMM_PAGE_SIZE, 0ULL), 0,
-                   "set both pages to PROT_NONE before rollback test");
-    tlb_test_fail_next(1u);
-    TEST_ASSERT_EQ(vmm_protect_range(base, 2u * VMM_PAGE_SIZE, VMM_KERNEL_RW), -1,
-                   "PROT_NONE -> RW fails when shootdown fails");
-    TEST_ASSERT_EQ(tlb_test_fail_none(), 0u, "PROT_NONE -> RW shootdown fault consumed");
-    TEST_ASSERT_EQ(vmm_query_flags(base) & (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE), 0ULL,
-                   "rollback restored page 0 to PROT_NONE after RW failure");
-    TEST_ASSERT_EQ(vmm_query_flags(base + VMM_PAGE_SIZE) & (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE), 0ULL,
-                   "rollback restored page 1 to PROT_NONE after RW failure");
-    tlb_test_fail_next(1u);
-    TEST_ASSERT_EQ(vmm_protect_range(base, 2u * VMM_PAGE_SIZE, VMM_FLAG_PRESENT), -1,
-                   "PROT_NONE -> RX fails when shootdown fails");
-    TEST_ASSERT_EQ(tlb_test_fail_none(), 0u, "PROT_NONE -> RX shootdown fault consumed");
-    TEST_ASSERT_EQ(vmm_query_flags(base) & (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_NX), 0ULL,
-                   "rollback restored page 0 to PROT_NONE after RX failure");
-    TEST_ASSERT_EQ(vmm_query_flags(base + VMM_PAGE_SIZE) & (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_NX), 0ULL,
-                   "rollback restored page 1 to PROT_NONE after RX failure");
-    TEST_ASSERT_EQ(vmm_get_physical(base), f0, "page 0 frame preserved across PROT_NONE rollback");
-    TEST_ASSERT_EQ(vmm_get_physical(base + VMM_PAGE_SIZE), f1,
-                   "page 1 frame preserved across PROT_NONE rollback");
+    {
+        const uint64_t pmask = VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE |
+                               VMM_FLAG_USER | VMM_FLAG_NX;
+        TEST_ASSERT_EQ(vmm_protect_range(base, 2u * VMM_PAGE_SIZE, 0ULL), 0,
+                       "set both pages to PROT_NONE before rollback test");
+        tlb_test_fail_next(1u);
+        TEST_ASSERT_EQ(vmm_protect_range(base, 2u * VMM_PAGE_SIZE, VMM_KERNEL_RW), -1,
+                       "PROT_NONE -> RW fails when shootdown fails");
+        TEST_ASSERT_EQ(tlb_test_fail_none(), 0u, "PROT_NONE -> RW shootdown fault consumed");
+        TEST_ASSERT_EQ(vmm_query_pte_raw(base) & pmask, 0ULL,
+                       "rollback restored page 0 raw prot to PROT_NONE after RW failure");
+        TEST_ASSERT_EQ(vmm_query_pte_raw(base + VMM_PAGE_SIZE) & pmask, 0ULL,
+                       "rollback restored page 1 raw prot to PROT_NONE after RW failure");
+        TEST_ASSERT_EQ(vmm_query_pte_raw(base) & PTE_ADDR_MASK, f0,
+                       "page 0 raw frame preserved after PROT_NONE -> RW rollback");
+        TEST_ASSERT_EQ(vmm_query_pte_raw(base + VMM_PAGE_SIZE) & PTE_ADDR_MASK, f1,
+                       "page 1 raw frame preserved after PROT_NONE -> RW rollback");
+        tlb_test_fail_next(1u);
+        TEST_ASSERT_EQ(vmm_protect_range(base, 2u * VMM_PAGE_SIZE, VMM_FLAG_PRESENT), -1,
+                       "PROT_NONE -> RX fails when shootdown fails");
+        TEST_ASSERT_EQ(tlb_test_fail_none(), 0u, "PROT_NONE -> RX shootdown fault consumed");
+        TEST_ASSERT_EQ(vmm_query_pte_raw(base) & pmask, 0ULL,
+                       "rollback restored page 0 raw prot to PROT_NONE after RX failure");
+        TEST_ASSERT_EQ(vmm_query_pte_raw(base + VMM_PAGE_SIZE) & pmask, 0ULL,
+                       "rollback restored page 1 raw prot to PROT_NONE after RX failure");
+        TEST_ASSERT_EQ(vmm_query_pte_raw(base) & PTE_ADDR_MASK, f0,
+                       "page 0 raw frame preserved after PROT_NONE -> RX rollback");
+        TEST_ASSERT_EQ(vmm_query_pte_raw(base + VMM_PAGE_SIZE) & PTE_ADDR_MASK, f1,
+                       "page 1 raw frame preserved after PROT_NONE -> RX rollback");
+    }
 
     vmm_unmap_page(base, 1);
     vmm_unmap_page(base + VMM_PAGE_SIZE, 1);
