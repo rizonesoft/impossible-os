@@ -289,6 +289,9 @@ static void test_uia_focus_minimize_dialog_and_actions(void)
     if (ui_access_get_node(dis_id, &node) == UI_ACCESS_OK) {
         TEST_ASSERT_EQ(node.fg_color, CTRL_COLOR_TEXT_DIM, "disabled button fg");
         TEST_ASSERT_EQ(node.bg_color, CTRL_COLOR_BG_DISABLED, "disabled button bg");
+        TEST_ASSERT((node.states & UI_STATE_FOCUSABLE) == 0u, "disabled button not focusable");
+        TEST_ASSERT((node.actions & (UI_ACTION_FOCUS | UI_ACTION_PRESS)) == 0u,
+                    "disabled button advertises no focus/press action");
     } else {
         TEST_ASSERT(0, "get disabled button");
     }
@@ -347,6 +350,17 @@ static void test_uia_focus_minimize_dialog_and_actions(void)
             ui_access_rebuild_window(w1);
             TEST_ASSERT_EQ(ui_access_get_focused_node_id(), w2_id,
                            "refreshing A dropped disabled tb2 focus and fell back to w2");
+
+            /* Re-enabling and focusing tb2 in B, then refreshing ONLY A MUST select tb2 */
+            ctrl_set_enabled(w2, tb2, 1);
+            ctrl_set_focus(w2, tb2);
+            ui_access_rebuild_window(w1);
+            TEST_ASSERT_EQ(ui_access_get_focused_node_id(), tb2_id,
+                           "refreshing A promoted newly re-enabled focused tb2 in B");
+            if (ui_access_get_node(tb2_id, &node) == UI_ACCESS_OK) {
+                TEST_ASSERT((node.states & (UI_STATE_ENABLED | UI_STATE_FOCUSED)) ==
+                            (UI_STATE_ENABLED | UI_STATE_FOCUSED), "tb2 enabled and focused");
+            }
 
             /* Clicking a label in w2 must NOT make the label focused in full or partial rebuild */
             {
@@ -489,6 +503,27 @@ static void test_uia_textbox_name_stable_across_value_edits(void)
         }
     }
 
+    /* Scrollbar UINT32_MAX range safety (no 32-bit overflow or int32 truncation) */
+    {
+        int sb_max = ctrl_create_scrollbar(wh, 220, 10, 16, 120, CTRL_SCROLLBAR_VERT,
+                                           0xFFFFFFFFu, 1u);
+        TEST_ASSERT(sb_max >= 0, "create UINT32_MAX scrollbar");
+        if (sb_max >= 0) {
+            uint32_t sbm_gen = ctrl_get_generation(wh, sb_max);
+            ui_node_id_t sbm_id;
+            ctrl_set_scroll_pos(wh, sb_max, 0x80000000u);
+            ui_access_rebuild_window(wh);
+            sbm_id = ui_access_find_control_node(wh, wgen, sb_max, sbm_gen);
+            if (ui_access_get_node(sbm_id, &node) == UI_ACCESS_OK) {
+                TEST_ASSERT_EQ(node.value.min_val, (int64_t)0, "UINT32_MAX scrollbar min_val 0");
+                TEST_ASSERT_EQ(node.value.max_val, (int64_t)0xFFFFFFFFu, "UINT32_MAX scrollbar max_val intact");
+                TEST_ASSERT_EQ(node.value.int_val, (int64_t)0x80000000u, "UINT32_MAX scrollbar pos intact");
+            } else {
+                TEST_ASSERT(0, "get UINT32_MAX scrollbar node");
+            }
+        }
+    }
+
     uia_test_teardown();
 }
 
@@ -502,6 +537,8 @@ typedef struct {
     int         self_unregister;
     int         self_replace;
     int         mutate_geometry;
+    int         mutate_ctrl_once;
+    int         mutate_ctrl_id;
     void       *replace_ctx;
     uint32_t    call_count;
 } mock_term_state_t;
@@ -517,6 +554,10 @@ static int mock_term_provider(int32_t window_handle, uint32_t window_gen,
     st->call_count++;
     if (st->attempt_reenter)
         (void)ui_access_rebuild_tree();
+    if (st->mutate_ctrl_once) {
+        st->mutate_ctrl_once = 0;
+        ctrl_set_text(window_handle, st->mutate_ctrl_id, "MutatedDuringCapture");
+    }
     if (st->mutate_geometry) {
         /* Mutate window bounds on every capture to trigger coherence retry abort */
         wm_resize_window(window_handle, 400u + (st->call_count % 7u) * 10u, 300u);
@@ -560,9 +601,9 @@ static void test_uia_text_surface_provider_and_lifecycle(void)
 {
     int w1, w2;
     uint32_t g1, g2;
-    mock_term_state_t ts1 = { "C:\\> dir", 0u, 8u, 0, 0, 0, 0, 0, (void *)0, 0u };
-    mock_term_state_t ts1_new = { "Replaced", 0u, 8u, 0, 0, 0, 0, 0, (void *)0, 0u };
-    mock_term_state_t ts2 = { "Other", 0u, 5u, 0, 0, 0, 0, 0, (void *)0, 0u };
+    mock_term_state_t ts1 = { "C:\\> dir", 0u, 8u, 0, 0, 0, 0, 0, 0, -1, (void *)0, 0u };
+    mock_term_state_t ts1_new = { "Replaced", 0u, 8u, 0, 0, 0, 0, 0, 0, -1, (void *)0, 0u };
+    mock_term_state_t ts2 = { "Other", 0u, 5u, 0, 0, 0, 0, 0, 0, -1, (void *)0, 0u };
     ui_node_id_t surf1, surf_rep, surf_reopen;
     ui_node_t node;
     uint32_t ts2_calls_before;
@@ -651,6 +692,26 @@ static void test_uia_text_surface_provider_and_lifecycle(void)
     TEST_ASSERT(surf_reopen != UI_NODE_ID_NONE && surf_reopen != surf1 && surf_reopen != surf_rep,
                 "re-registered surface has fresh ID (no resurrection)");
 
+    /* Provider mutating a control during capture triggers retry and publishes updated text */
+    {
+        int lbl_m = ctrl_create_label(w1, 4, 4, 120, 16, "BeforeMutate", CTRL_COLOR_TEXT);
+        if (lbl_m >= 0) {
+            uint32_t lbl_gen = ctrl_get_generation(w1, lbl_m);
+            ui_node_id_t lbl_id;
+            ts1.mutate_ctrl_once = 1;
+            ts1.mutate_ctrl_id = lbl_m;
+            ui_access_rebuild_window(w1);
+            lbl_id = ui_access_find_control_node(w1, g1, lbl_m, lbl_gen);
+            if (ui_access_get_node(lbl_id, &node) == UI_ACCESS_OK) {
+                TEST_ASSERT_EQ(strcmp(node.value.text, "MutatedDuringCapture"), 0,
+                               "ctrl_rev retry published post-mutation control text");
+            } else {
+                TEST_ASSERT(0, "get mutated label node");
+            }
+            ctrl_destroy(w1, lbl_m);
+        }
+    }
+
     /* Geometry mutation on every capture aborts BOTH single-window and full rebuilds cleanly */
     {
         uint32_t rev_before = ui_access_get_tree_revision();
@@ -666,7 +727,7 @@ static void test_uia_text_surface_provider_and_lifecycle(void)
 
     /* Replacement provider that fails on first capture MUST NOT preserve old provider's content */
     {
-        mock_term_state_t ts_fail_rep = { "ShouldNotShow", 0u, 0u, 1, 0, 0, 0, 0, (void *)0, 0u };
+        mock_term_state_t ts_fail_rep = { "ShouldNotShow", 0u, 0u, 1, 0, 0, 0, 0, 0, -1, (void *)0, 0u };
         TEST_ASSERT_EQ(ui_access_register_text_provider(w1, g1, mock_term_provider, &ts_fail_rep),
                        UI_ACCESS_OK, "replace with failing provider");
         ui_access_rebuild_window(w1);
@@ -872,6 +933,40 @@ static void test_uia_custom_subtrees_churn_and_rollback(void)
         TEST_ASSERT_EQ(id_second, id_first, "post-churn repeat upsert reuses same ID (no duplicate)");
         TEST_ASSERT_EQ(ui_access_get_node_count(), cnt_after_first, "node count unchanged on repeat upsert");
         TEST_ASSERT_EQ(ui_access_remove_subtree(id_first), UI_ACCESS_OK, "cleanup post-churn node");
+    }
+
+    /* Rebuild-path ID-map reclamation (use_pins=1): create 16 controls in w1, rebuild,
+     * destroy and recreate all 16 controls, rebuild again and verify surviving w1_id intact. */
+    {
+        int c_old[16];
+        int c_new[16];
+        ui_node_id_t old_ids[16];
+        for (i = 0; i < 16u; i++)
+            c_old[i] = ctrl_create_button(w1, 4u, 4u + i * 8u, 40u, 8u, "OldB", (ctrl_click_fn)0);
+        ui_access_rebuild_tree();
+        for (i = 0; i < 16u; i++) {
+            old_ids[i] = (c_old[i] >= 0)
+                             ? ui_access_find_control_node(w1, g1, c_old[i],
+                                                           ctrl_get_generation(w1, c_old[i]))
+                             : UI_NODE_ID_NONE;
+        }
+        ctrl_destroy_all(w1);
+        for (i = 0; i < 16u; i++)
+            c_new[i] = ctrl_create_button(w1, 4u, 4u + i * 8u, 40u, 8u, "NewB", (ctrl_click_fn)0);
+        ui_access_rebuild_tree();
+        TEST_ASSERT_EQ(ui_access_find_window_node(w1, g1), w1_id,
+                       "w1 ID survived full-map control replacement");
+        if (old_ids[0] != UI_NODE_ID_NONE) {
+            TEST_ASSERT_EQ(ui_access_get_node(old_ids[0], &node), UI_ACCESS_ERR_STALE_HANDLE,
+                           "replaced control ID is stale");
+        }
+        if (c_new[0] >= 0) {
+            TEST_ASSERT(ui_access_find_control_node(w1, g1, c_new[0],
+                                                    ctrl_get_generation(w1, c_new[0])) != UI_NODE_ID_NONE,
+                        "replacement control published");
+        }
+        ctrl_destroy_all(w1);
+        ui_access_rebuild_tree();
     }
 
     /* Pool-exhaustion rollback: fill pool to UI_ACCESS_MAX_NODES, capture representative

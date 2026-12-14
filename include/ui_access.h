@@ -123,10 +123,10 @@ typedef enum {
 
 typedef struct {
     ui_value_kind_t kind;
-    int32_t         int_val;
-    int32_t         min_val;
-    int32_t         max_val;
-    int32_t         page_size;
+    int64_t         int_val;
+    int64_t         min_val;
+    int64_t         max_val;
+    int64_t         page_size;
     uint32_t        caret_pos;
     uint32_t        caret_row;
     uint32_t        caret_col;
