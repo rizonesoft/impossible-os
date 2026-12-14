@@ -387,13 +387,13 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
   - Reconciled: `sched_wait_sub_detach_all()` keeps `thr->wait_subs` discoverable across per-entry locked claims until all objects are detached, then atomically claims and frees the backing slot.
 - [/] Handle inheritance still succeeds after dropping requested handles
   - P2, reconciliation pass at `4941cb163`, `src/kernel/sched/task.c:1232-1244`
-  - Reconciled: added strict `ob_handle_table_inherit_strict()` in `src/kernel/ob/handle_table.c` (grows child table to `max_inherit_idx + 1` before copying any handle, failing closed on OOM) and wired `task_create_internal` to it.
+  - Historical note: initially added pre-growth check ahead of `ob_handle_table_inherit`; superseded at `3b25a4b1f` by single-pass `ob_handle_table_inherit_strict()` pinning each object via `ObReferenceObjectSafe` before growing/installing and sharing `handle_table_record_inherited()`.
 - [/] Fork publishes a child after handle-table initialization fails
   - P2, reconciliation pass at `4941cb163`, `src/kernel/sched/task.c:2965`
-  - Reconciled: `task_fork` now checks `ob_handle_table_init()` and unwinds `create_txn` (address space, kstack, quota, job, unveil, token, filter, reserved slot) on failure.
+  - Reconciled: `task_fork` now checks `ob_handle_table_init()` under `local_irq_save()` and unwinds `create_txn` (address space, kstack, quota, job, unveil, token, filter, reserved slot) on failure.
 - [/] Preemption before semaphore subscription discards timely permits
   - P2, reconciliation pass at `4941cb163`, `src/kernel/sched/semaphore.c:86-94`
-  - Reconciled: added `s->ready_since_ns` tracking `0 -> positive` transitions so pre-existing timely permits survive delayed `sem_sub_attach()` and unsubscribed `WaitAny` fast-pass checks without crediting post-deadline releases.
+  - Historical note: initially added `s->ready_since_ns` for delayed attachment; superseded at `3b25a4b1f` by attaching all multi-wait subscriptions BEFORE publishing `thr->wait_deadline_ns` so every pre-existing semaphore permit is captured in `sub->sem_eligible` regardless of earlier mutex PI walks.
 - [/] Concurrent releases can still exceed MaximumCount
   - P2, reconciliation pass at `4941cb163`, `src/kernel/nt/nt_sync.c:485-497`
   - Reconciled: added atomic `sem_signal_checked()` under one `s->lock` acquisition and routed `sem_release_checked()` through it; covered in `test_sched_sem_fifo_overflow_and_waitall_restore`.
@@ -449,6 +449,40 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
 - [/] The reconciliation record overstates closure and retains obsolete publication claims
   - P3, reconciliation pass at `b1914ec1d`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:384-411`
   - Reconciled: marked the old `num_tasks++` note as historical, updated PI and test descriptions in §1 and §17 to match `b260555e7`, and kept `nt_syscall.c` explicitly open `[ ]` as lease-blocked.
+
+- [/] Aborted process wrappers still alias reusable task slots
+  - P1, reconciliation pass at `71bcab221`, `src/kernel/ob/ob_process.c:188-219`
+  - Reconciled (`3b25a4b1f`): added `ob_process_abort_unpublished(struct task *t)` taking `&tasks[pid]` directly (bypassing `task_get_by_pid`), unlinking `\KernelObjects\Process<PID>`, clearing `po->task = NULL` and `t->ob_process_obj = NULL` under `g_ob_process_lock`, and dropping the canonical ref; covered in `test_sched_process_handle_resolution_and_canonical_obj` (runtime verification awaits Orchestrator).
+- [/] Strict inheritance publishes child entries before acquiring their references
+  - P1, reconciliation pass at `71bcab221`, `src/kernel/ob/handle_table.c:531-555`
+  - Reconciled (`3b25a4b1f`): `ob_handle_table_inherit_strict()` now acquires `ObReferenceObjectSafe(obj)` under `local_irq_save()` BEFORE growing/installing, and commits `handle_table_record_inherited()` + `child->entries[i]` indivisibly under `local_irq_save()`, unwinding `obj` and `child` on OOM.
+- [/] Constructor acquisitions still precede transaction ownership
+  - P1, reconciliation pass at `71bcab221`, `src/kernel/sched/task.c:1074-1101`
+  - Reconciled (`3b25a4b1f`): wrapped every resource acquisition + `create_txn` flag update (job, quota, kstack, cr3, handle table, unveil, syscall filter, `ob_process`, `ob_thread`) in `local_irq_save()`/`local_irq_restore()` across both `task_create_internal` and `task_fork`.
+- [/] NT constructor rollback omits the caller handle and inherited filter
+  - P2, reconciliation pass at `71bcab221`, `src/kernel/sched/task.c:1328-1348`
+  - Reconciled (`3b25a4b1f`): added `task_create_txn_arm_nt(h, po, inherited_filter)` bound under `local_irq_save()` alongside `ObpAllocateHandle` in `NtCreateProcess_handler`; `task_abort_create_txn()` closes `caller_handle`, derefs `caller_po`, and calls `syscall_filter_task_teardown(&tasks[pid])` when attached (or `kfree(flt)` if unattached), while `task_publish_slot()` drops the `caller_po` creation ref on success.
+- [/] IRQ masking does not make semaphore eligibility simultaneous
+  - P2, reconciliation pass at `71bcab221`, `src/kernel/sched/semaphore.c:90-97`
+  - Reconciled (`3b25a4b1f`): `NtWaitForMultipleObjects_handler` now attaches all subscriptions FIRST while `thr->wait_deadline_ns == 0` (capturing every pre-existing permit in `sub->sem_eligible` regardless of earlier mutex PI walks), then computes and publishes `deadline` and arms `sched_wait_timer_arm()`; covered in `test_sched_sem_fifo_overflow_and_waitall_restore`.
+- [/] PI traversal loses the shorter route through a converging graph
+  - P2, reconciliation pass at `71bcab221`, `src/kernel/sched/mutex.c:1092-1101`
+  - Reconciled (`3b25a4b1f`): `pi_walk_claim_owner()` now distinguishes strictly shallower revisits (`return 2`), passing `force_deeper = 1` into `mutex_propagate_pi_dfs()` so `(pi_changed || force_deeper)` continues through newly unlocked downstream budget even when the immediate mutex donation is unchanged.
+- [/] Wait pins and overflow subscriptions still have cancellation leaks
+  - P2, reconciliation pass at `71bcab221`, `src/kernel/nt/nt_sync.c:825-839`
+  - Reconciled (`3b25a4b1f`): added `nt_wait_pin_one()` (atomic `ObReferenceObjectSafe` + `wait_pinned_objs` registration under `local_irq_save()`), updated `nt_wait_release_pins()` to pop pins one-by-one from the tail under `local_irq_save()`, and moved `kfree(subs)` inside `local_irq_save()` in `sched_wait_sub_detach_all()`.
+- [/] Strict inheritance drops the shipped HANDLE INHERIT trace
+  - P2, reconciliation pass at `71bcab221`, `src/kernel/ob/handle_table.c:557-564`
+  - Reconciled (`3b25a4b1f`): extracted shared `handle_table_record_inherited()` used by both `ob_handle_table_inherit()` and `ob_handle_table_inherit_strict()`, restoring the `g_ob_handle_trace` `HANDLE INHERIT` event.
+- [ ] NT stdin polling still starves lower-priority runnable threads
+  - P2, reconciliation pass at `71bcab221`, `src/kernel/nt/nt_syscall.c:811-819`
+  - Blocked on out-of-lease file: `src/kernel/nt/nt_syscall.c` remains leased by `main` (`TODO-12 §44`), so `expand-lease` refuses it; follow-up once `TODO-12 §44` releases its lease.
+- [/] Reconciliation tests still omit the reported failure interleavings
+  - P3, reconciliation pass at `71bcab221`, `src/kernel/test/test_sched.c:4050-4111`
+  - Reconciled (`3b25a4b1f`): added pre-ready attach-before-deadline semaphore test and `ob_process_abort_unpublished` invalidation test in `src/kernel/test/test_sched.c` (full runtime execution and remaining cancellation-interleaving coverage await Orchestrator test run / follow-up).
+- [/] Sections 1 and 17 overstate reconciliation closure
+  - P3, reconciliation pass at `71bcab221`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:419-451`
+  - Reconciled: marked superseded pre-growth and `ready_since_ns` notes as historical, updated §1 and §17 to match `3b25a4b1f`, kept `nt_syscall.c` explicitly open `[ ]`, and distinguished implemented code from pending Orchestrator runtime verification.
 
 ## 2. Dynamic Priority Aging
 
@@ -763,7 +797,7 @@ A third need comes from programs, not from a section: Impossible SDK programs th
 
 > **Spawned-by:** section 1 (review)
 
-> **User impact:** All nine spawned findings have code fixes landed in section 1 and await Orchestrator runtime/boot verification on `main`; only `src/kernel/nt/nt_syscall.c` stdin blocking wait (leased by `main` under `TODO-12 §44`) remains as a follow-up.
+> **User impact:** Code fixes for the nine spawned findings are landed in section 1 (`3b25a4b1f`) and await Orchestrator runtime/boot verification on `main`; `src/kernel/nt/nt_syscall.c` stdin blocking wait (leased by `main` under `TODO-12 §44`) and live cancellation-interleaving runtime tests remain open.
 
 Section 1 (40-Level Priority Queues + O(1) Bitmap Dequeue) stopped its review chain (the spiral detector) at `95682c8a2` with these nine findings filed by `scripts/review_spawn.py`. Reconciled against `HEAD` (historical review refs preserved; all nine items marked `[/]` have code fixes landed in section 1 and await Orchestrator full runtime verification on `main`):
 
