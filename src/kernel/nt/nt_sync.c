@@ -854,6 +854,50 @@ static NTSTATUS nt_wait_lookup_and_pin_handle(HANDLE h, void **out_body,
     return STATUS_SUCCESS;
 }
 
+/* Atomically resolve and pin a signalable operand (event, mutant, semaphore)
+ * for NtSignalAndWait, recording it in thr->wait_pinned_objs for cancellation. */
+static NTSTATUS nt_wait_lookup_and_pin_signal(HANDLE h, void **out_body,
+                                              const OBJECT_TYPE **out_type)
+{
+    struct task *cur = task_current();
+    struct thread *thr = thread_current();
+    HANDLE_TABLE_ENTRY *entry;
+    void *body;
+    const OBJECT_TYPE *type;
+    uint64_t pf;
+
+    if (!cur || !out_body || !out_type)
+        return STATUS_INVALID_HANDLE;
+
+    pf = local_irq_save();
+    entry = ObpLookupHandle(&cur->handle_table, h);
+    if (!entry || !entry->object) {
+        local_irq_restore(pf);
+        return STATUS_INVALID_HANDLE;
+    }
+    body = entry->object;
+    type = OB_HEADER_FROM_BODY(body)->type;
+    if (type != ObpEventType && type != ObpMutexType && type != ObpSemaphoreType) {
+        local_irq_restore(pf);
+        return STATUS_OBJECT_TYPE_MISMATCH;
+    }
+    if (ObReferenceObjectSafe(body) != 0) {
+        local_irq_restore(pf);
+        return STATUS_INVALID_HANDLE;
+    }
+    if (thr) {
+        uint32_t n = __atomic_load_n(&thr->wait_pinned_count, __ATOMIC_ACQUIRE);
+        if (n < 64u) {
+            thr->wait_pinned_objs[n] = body;
+            __atomic_store_n(&thr->wait_pinned_count, n + 1u, __ATOMIC_RELEASE);
+        }
+    }
+    local_irq_restore(pf);
+    *out_body = body;
+    *out_type = type;
+    return STATUS_SUCCESS;
+}
+
 static void nt_wait_release_pins(void *const *fallback_bodies, uint32_t fallback_count)
 {
     struct thread *thr = thread_current();
@@ -1310,10 +1354,11 @@ static NTSTATUS NtSignalAndWait_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     HANDLE signal_h = (HANDLE)(int32_t)a1;
     HANDLE wait_h = (HANDLE)(int32_t)a2;
     uint32_t timeout_ms;
-    HANDLE_TABLE_ENTRY *sig_entry, *wait_entry;
-    OBJECT_HEADER *sig_hdr;
-    const OBJECT_TYPE *wait_type;
-    void *wait_body;
+    const OBJECT_TYPE *wait_type = (const OBJECT_TYPE *)0;
+    const OBJECT_TYPE *sig_type  = (const OBJECT_TYPE *)0;
+    void *wait_body = (void *)0;
+    void *sig_body  = (void *)0;
+    void *pins[2];
     NTSTATUS status;
 
     (void)a3;
@@ -1322,53 +1367,50 @@ static NTSTATUS NtSignalAndWait_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     if (!NT_SUCCESS(st))
         return st;
 
-    /* Resolve, validate, and pin the WAIT object atomically BEFORE mutating
-     * the signal object, so a failed call has no visible side effects and
-     * retirement always discovers the pinned reference. */
-    (void)wait_entry;
+    /* Resolve, validate, and pin BOTH operands atomically BEFORE mutating the
+     * signal object so neither handle-table entry is ever reread and retirement
+     * always discovers both pinned references. */
     st = nt_wait_lookup_and_pin_handle(wait_h, &wait_body, &wait_type);
     if (!NT_SUCCESS(st))
         return st;
+    pins[0] = wait_body;
 
-    /* Signal the first object */
-    sig_entry = ObpLookupHandle(&task_current()->handle_table, signal_h);
-
-    if (!sig_entry || !sig_entry->object) {
-        nt_wait_release_pins(&wait_body, 1u);
-        return STATUS_INVALID_HANDLE;
+    st = nt_wait_lookup_and_pin_signal(signal_h, &sig_body, &sig_type);
+    if (!NT_SUCCESS(st)) {
+        nt_wait_release_pins(pins, 1u);
+        return st;
     }
+    pins[1] = sig_body;
 
-    sig_hdr = OB_HEADER_FROM_BODY(sig_entry->object);
-
-    if (sig_hdr->type == ObpEventType) {
-        event_set(&((EVENT_OBJECT *)sig_entry->object)->event);
-    } else if (sig_hdr->type == ObpMutexType) {
+    if (sig_type == ObpEventType) {
+        event_set(&((EVENT_OBJECT *)sig_body)->event);
+    } else if (sig_type == ObpMutexType) {
         /* Releasing a mutant requires ownership, same as NtReleaseMutant */
-        MUTEX_OBJECT *mo = (MUTEX_OBJECT *)sig_entry->object;
+        MUTEX_OBJECT *mo = (MUTEX_OBJECT *)sig_body;
         if (!mutant_owned_by_current(mo)) {
-            nt_wait_release_pins(&wait_body, 1u);
+            nt_wait_release_pins(pins, 2u);
             return STATUS_MUTANT_NOT_OWNED;
         }
         if (mo->recursion > 0)
             mo->recursion--;
         else
             mutex_unlock(&mo->mutex);
-    } else if (sig_hdr->type == ObpSemaphoreType) {
+    } else if (sig_type == ObpSemaphoreType) {
         /* Same MaximumCount enforcement as NtReleaseSemaphore */
         status = sem_release_checked(
-            (SEMAPHORE_OBJECT *)sig_entry->object, 1, (int32_t *)0);
+            (SEMAPHORE_OBJECT *)sig_body, 1, (int32_t *)0);
         if (!NT_SUCCESS(status)) {
-            nt_wait_release_pins(&wait_body, 1u);
+            nt_wait_release_pins(pins, 2u);
             return status;
         }
     } else {
-        nt_wait_release_pins(&wait_body, 1u);
+        nt_wait_release_pins(pins, 2u);
         return STATUS_OBJECT_TYPE_MISMATCH;
     }
 
     /* Then wait on the second (pinned) object */
     status = wait_on_body(wait_body, wait_type, timeout_ms);
-    nt_wait_release_pins(&wait_body, 1u);
+    nt_wait_release_pins(pins, 2u);
     return status;
 }
 

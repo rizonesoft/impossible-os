@@ -1066,7 +1066,7 @@ static void task_publish_slot(uint32_t pid, uint32_t parent_pid_for_pgid)
     spin_unlock_irqrestore(&g_task_slot_lock, sf);
     if (commit_h != INVALID_HANDLE_VALUE && drop_po && caller_pid < TASK_MAX)
         ObpCommitReservedHandle(&tasks[caller_pid].handle_table,
-                                commit_h, drop_po, GENERIC_ALL, 0);
+                                commit_h, drop_po, 0);
     if (drop_po)
         ObDereferenceObject(drop_po);
     local_irq_restore(pub_irq);

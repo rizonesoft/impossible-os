@@ -43,14 +43,21 @@ struct task *nt_resolve_process_handle(HANDLE h)
     if (h == CURRENT_PROCESS || h == 0)
         return task_current();
 
-    entry = ObpLookupHandle(&task_current()->handle_table, h);
-    if (entry && entry->object) {
-        OBJECT_HEADER *hdr = OB_HEADER_FROM_BODY(entry->object);
-        if (hdr->type == ObpProcessType) {
-            struct task *pt = ((PROCESS_OBJECT *)entry->object)->task;
-            if (pt && __atomic_load_n(&pt->published, __ATOMIC_ACQUIRE))
-                return pt;
+    {
+        uint64_t pf = local_irq_save();
+        entry = ObpLookupHandle(&task_current()->handle_table, h);
+        if (entry && entry->object) {
+            void *obj = entry->object;
+            OBJECT_HEADER *hdr = OB_HEADER_FROM_BODY(obj);
+            if (hdr->type == ObpProcessType) {
+                struct task *pt = ((PROCESS_OBJECT *)obj)->task;
+                if (pt && __atomic_load_n(&pt->published, __ATOMIC_ACQUIRE)) {
+                    local_irq_restore(pf);
+                    return pt;
+                }
+            }
         }
+        local_irq_restore(pf);
     }
     return (struct task *)0;
 }
@@ -150,7 +157,7 @@ static NTSTATUS NtCreateProcess_handler(uint64_t a1, uint64_t a2, uint64_t a3,
         po->task = (struct task *)0;
         po->pid  = 0;
 
-        h = ObpReserveHandleSlot(&task_current()->handle_table);
+        h = ObpReserveHandleSlot(&task_current()->handle_table, po, GENERIC_ALL);
         if (h == INVALID_HANDLE_VALUE) {
             ObDereferenceObject(po);
             if (inherited_filter)

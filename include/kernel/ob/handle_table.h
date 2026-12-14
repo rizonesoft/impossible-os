@@ -83,12 +83,14 @@ HANDLE ObpAllocateHandleNoCreateCb(HANDLE_TABLE *table, void *object,
 int ObpFreeHandle(HANDLE_TABLE *table, HANDLE handle);
 
 /* Private handle-slot reservation for cancellation-safe constructors:
- * ObpReserveHandleSlot claims an inaccessible slot (invisible to Lookup/Free)
- * until ObpCommitReservedHandle publishes the object or ObpCancelReservedHandle
+ * ObpReserveHandleSlot runs HANDLE_CREATE pre-callbacks and reserves a slot
+ * with object == NULL and OBJ_SLOT_RESERVED in attributes (invisible to every
+ * table reader) until ObpCommitReservedHandle publishes the object with the
+ * filtered access + post-callbacks + accounting, or ObpCancelReservedHandle
  * releases the reservation without ever touching a replacement handle. */
-HANDLE ObpReserveHandleSlot(HANDLE_TABLE *table);
+HANDLE ObpReserveHandleSlot(HANDLE_TABLE *table, void *object, uint32_t access);
 void   ObpCommitReservedHandle(HANDLE_TABLE *table, HANDLE handle, void *object,
-                               uint32_t access, uint32_t attrs);
+                               uint32_t attrs);
 void   ObpCancelReservedHandle(HANDLE_TABLE *table, HANDLE handle);
 
 /* Look up a handle. Returns entry pointer, or NULL if invalid. */

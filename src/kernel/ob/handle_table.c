@@ -22,10 +22,11 @@
 extern void *memset(void *s, int c, size_t n);
 extern void *memcpy(void *dst, const void *src, size_t n);
 
-/* Private sentinel marking a handle slot reserved by an in-flight constructor.
- * Invisible to ObpLookupHandle / ObpFreeHandle / inheritance so a sibling can
- * never wait on, close, or recycle a slot before publication commits. */
-#define HANDLE_SLOT_RESERVED ((void *)(uintptr_t)1)
+/* Private attribute bit marking a handle slot reserved by an in-flight
+ * constructor. entry->object stays NULL until ObpCommitReservedHandle commits
+ * the slot, so EVERY direct table reader (including ob_section.c) naturally
+ * skips it without any non-NULL sentinel dereference hazard. */
+#define OBJ_SLOT_RESERVED 0x80000000u
 
 /* Free the entry array with the SAME allocator that produced it. The array is
  * kmalloc'd while its byte size fits in a frame and pmm_alloc_contiguous'd once
@@ -86,8 +87,10 @@ void ob_handle_table_destroy(HANDLE_TABLE *table)
      * (leaving the object ref, handle count, and on_close -- e.g. vfs_close's
      * share-mode + delete-on-close release -- unrun while the array is freed). */
     for (i = 0; i < table->capacity; i++) {
-        if (table->entries[i].object == HANDLE_SLOT_RESERVED) {
-            table->entries[i].object = NULL;
+        if (!table->entries[i].object &&
+            (table->entries[i].attributes & OBJ_SLOT_RESERVED)) {
+            table->entries[i].attributes = 0;
+            table->entries[i].granted_access = 0;
             if (table->count > 0)
                 table->count--;
             continue;
@@ -142,12 +145,18 @@ static int handle_table_grow(HANDLE_TABLE *table)
     if (!new_entries)
         return -1;
 
-    /* Publish the replacement array BEFORE freeing the old backing store
-     * under local_irq_save so a reader or teardown never sees a freed table. */
+    /* Revalidate capacity under local_irq_save and publish the replacement
+     * array BEFORE freeing the old backing store so a concurrent grower can
+     * never cause memcpy overflow or memset underflow. */
     {
         uint64_t gf = local_irq_save();
         HANDLE_TABLE_ENTRY *old_entries = table->entries;
         uint32_t old_cap = table->capacity;
+        if (!old_entries || old_cap >= new_cap) {
+            local_irq_restore(gf);
+            handle_table_free_entries(new_entries, new_cap);
+            return old_entries ? 0 : -1;
+        }
         memcpy(new_entries, old_entries,
                old_cap * sizeof(HANDLE_TABLE_ENTRY));
         memset(&new_entries[old_cap], 0,
@@ -182,42 +191,73 @@ uint32_t ObpMapGenericAccess(const OBJECT_TYPE *type, uint32_t access)
 
 /* --- ObpAllocateHandle --------------------------------------------------- */
 
+/* Shared publication + ref/handle accounting + trace for both ordinary
+ * ObpAllocateHandle and ObpCommitReservedHandle. Caller holds local IRQs
+ * masked while updating the slot entry, then restores before post-callbacks. */
+static void handle_table_publish_entry_locked(HANDLE_TABLE *table, uint32_t idx,
+                                              void *object, uint32_t access,
+                                              uint32_t attrs,
+                                              OBJECT_HEADER **out_hdr)
+{
+    OBJECT_HEADER *hdr = OB_HEADER_FROM_BODY(object);
+    OBJECT_TYPE *mtype;
+    struct task *cur;
+
+    ObReferenceObject(object);
+    hdr->handle_count++;
+    mtype = ob_type_stats_slot(hdr->type);
+    if (mtype) {
+        int32_t cur_h = atomic_add_fetch_relaxed(&mtype->total_handles, 1);
+        ob_stat_lift_peak(&mtype->peak_handles, cur_h);
+    }
+
+    table->entries[idx].object         = object;
+    table->entries[idx].granted_access = access;
+    table->entries[idx].attributes     = attrs & ~OBJ_SLOT_RESERVED;
+
+    cur = task_current();
+    if (cur)
+        cur->total_handles_created++;
+    if (g_ob_handle_trace) {
+        klog(LOG_DEBUG, "ob", "HANDLE CREATE PID=%u H=0x%x obj=%p type=%s",
+             cur ? (uint64_t)cur->pid : 0,
+             ((uint64_t)idx * 4), object,
+             hdr->type && hdr->type->name ? hdr->type->name : "?");
+    }
+    if (out_hdr)
+        *out_hdr = hdr;
+}
+
 static HANDLE obp_allocate_handle_inner(HANDLE_TABLE *table, void *object,
                                         uint32_t access, uint32_t attrs,
                                         int fire_create_cb)
 {
     uint32_t i;
     OBJECT_HEADER *hdr;
+    uint64_t pf;
 
     if (!table->entries || !object)
         return INVALID_HANDLE_VALUE;
 
-    /* Object callbacks (S13): pre-callbacks can strip access bits or deny.
-     * Runs before the security check so callbacks filter first. Suppressed on
-     * the duplicate path (fire_create_cb == 0) -- NtDuplicateObject fires its
-     * own HANDLE_DUPLICATE callbacks, so a CREATE-only callback must not also
-     * filter the duplicate (operation mask stays authoritative). */
     hdr = OB_HEADER_FROM_BODY(object);
     access = ObpMapGenericAccess(hdr->type, access);
     if (fire_create_cb && hdr->type) {
         if (ob_invoke_pre_callbacks(OB_OPERATION_HANDLE_CREATE,
                                     object, hdr->type, &access) != 0)
-            return INVALID_HANDLE_VALUE;  /* callback denied */
+            return INVALID_HANDLE_VALUE;
     }
 
-    /* Security check hook: if the object has an SD and the type provides
-     * an on_open callback, call it to validate access.  Full SeAccessCheck
-     * enforcement is wired in TODO-11 S5; this is the structural hook. */
     if (hdr->security && hdr->type && hdr->type->on_open) {
         if (hdr->type->on_open(object, access) != 0)
-            return INVALID_HANDLE_VALUE;  /* access denied */
+            return INVALID_HANDLE_VALUE;
     }
 
-    /* Per-process handle quota (S14): deny if at limit. Log at LOG_WARN (an
-     * unexpected-but-handled degraded path per the klog severity contract), but
-     * ONCE per exhaustion episode -- the one-shot quota_warned guard keeps a
-     * process that hammers a full table from turning every denial into klog
-     * spinlock + serial/disk I/O (cleared in ObpFreeHandle when count drops). */
+    pf = local_irq_save();
+    if (!table->entries) {
+        local_irq_restore(pf);
+        return INVALID_HANDLE_VALUE;
+    }
+
     if (table->handle_limit > 0 && table->count >= table->handle_limit) {
         if (!table->quota_warned) {
             struct task *cur = task_current();
@@ -226,74 +266,37 @@ static HANDLE obp_allocate_handle_inner(HANDLE_TABLE *table, void *object,
                  (uint64_t)table->count, (uint64_t)table->handle_limit);
             table->quota_warned = 1;
         }
+        local_irq_restore(pf);
         return INVALID_HANDLE_VALUE;
     }
 
-    /* Find a free slot.
-     *
-     * Slot 0 is deliberately reserved (scan starts at i=1) so that
-     * `HANDLE = i * 4 = 0` is never a valid handle value. This matches
-     * Windows semantics where (HANDLE)0 == NULL means "no handle" and
-     * CloseHandle(NULL) returns FALSE. Without the reservation the
-     * first CreateFile would return handle 0, and Win32 callers
-     * (user/lib/win32.c CloseHandle) could not distinguish it from an
-     * uninitialized sentinel -- rejecting NULL at the Win32 boundary
-     * would then break legitimate closes. Codex quality review
-     * 2026-04-22 Critical. */
     for (i = 1; i < table->capacity; i++) {
-        if (!table->entries[i].object)
+        if (!table->entries[i].object &&
+            !(table->entries[i].attributes & OBJ_SLOT_RESERVED))
             goto found;
     }
 
-    /* Table full -- try to grow */
-    if (handle_table_grow(table) < 0)
+    if (handle_table_grow(table) < 0) {
+        local_irq_restore(pf);
         return INVALID_HANDLE_VALUE;
-
-    /* i is still == old capacity, which is now the first free slot */
-
-found:
-    table->entries[i].object         = object;
-    table->entries[i].granted_access = access;
-    table->entries[i].attributes     = attrs;
-    table->count++;
-
-    /* Bump object ref and handle counts */
-    ObReferenceObject(object);
-    hdr = OB_HEADER_FROM_BODY(object);
-    hdr->handle_count++;
-
-    /* Per-type handle statistics (relaxed -- pure diagnostics; the cur<=0 guard
-     * in ob_stat_lift_peak protects the peak from a transient negative produced
-     * by the not-yet-serialized slot claim/free, owned by S3). */
-    {
-        OBJECT_TYPE *mtype = ob_type_stats_slot(hdr->type);
-        if (mtype) {
-            int32_t cur = atomic_add_fetch_relaxed(&mtype->total_handles, 1);
-            ob_stat_lift_peak(&mtype->peak_handles, cur);
-        }
     }
 
-    /* Object callbacks (S13): post-callbacks with granted access. Suppressed on
-     * the duplicate path (see the pre-callback note above). */
+    for (i = 1; i < table->capacity; i++) {
+        if (!table->entries[i].object &&
+            !(table->entries[i].attributes & OBJ_SLOT_RESERVED))
+            goto found;
+    }
+    local_irq_restore(pf);
+    return INVALID_HANDLE_VALUE;
+
+found:
+    table->count++;
+    handle_table_publish_entry_locked(table, i, object, access, attrs, &hdr);
+    local_irq_restore(pf);
+
     if (fire_create_cb && hdr->type)
         ob_invoke_post_callbacks(OB_OPERATION_HANDLE_CREATE,
                                  object, hdr->type, access);
-
-    /* Handle event tracing (S15) */
-    if (g_ob_handle_trace) {
-        struct task *cur = task_current();
-        klog(LOG_DEBUG, "ob", "HANDLE CREATE PID=%u H=0x%x obj=%p type=%s",
-             cur ? (uint64_t)cur->pid : 0,
-             ((uint64_t)i * 4), object,
-             hdr->type && hdr->type->name ? hdr->type->name : "?");
-    }
-
-    /* Per-process cumulative handle counter (S14 diagnostics) */
-    {
-        struct task *cur = task_current();
-        if (cur)
-            cur->total_handles_created++;
-    }
 
     return (HANDLE)(i * 4);
 }
@@ -330,38 +333,42 @@ int ObpFreeHandle(HANDLE_TABLE *table, HANDLE handle)
         return -1;
 
     idx = (uint32_t)handle / 4;
-    if (idx >= table->capacity)
-        return -1;
+    {
+        uint64_t pf = local_irq_save();
+        if (!table->entries || idx >= table->capacity) {
+            local_irq_restore(pf);
+            return -1;
+        }
+        entry = &table->entries[idx];
+        if (!entry->object) {
+            local_irq_restore(pf);
+            return -1;
+        }
+        if (entry->attributes & OBJ_PROTECT_CLOSE) {
+            local_irq_restore(pf);
+            return -1;
+        }
+        body = entry->object;
+        hdr = OB_HEADER_FROM_BODY(body);
 
-    entry = &table->entries[idx];
-    if (!entry->object || entry->object == HANDLE_SLOT_RESERVED)
-        return -1;
+        /* Handle event tracing (S15) */
+        if (g_ob_handle_trace) {
+            struct task *cur = task_current();
+            klog(LOG_DEBUG, "ob", "HANDLE FREE PID=%u H=0x%x obj=%p type=%s",
+                 cur ? (uint64_t)cur->pid : 0,
+                 (uint64_t)handle, body,
+                 hdr->type && hdr->type->name ? hdr->type->name : "?");
+        }
 
-    if (entry->attributes & OBJ_PROTECT_CLOSE)
-        return -1;
-
-    body = entry->object;
-    hdr = OB_HEADER_FROM_BODY(body);
-
-    /* Handle event tracing (S15) */
-    if (g_ob_handle_trace) {
-        struct task *cur = task_current();
-        klog(LOG_DEBUG, "ob", "HANDLE FREE PID=%u H=0x%x obj=%p type=%s",
-             cur ? (uint64_t)cur->pid : 0,
-             (uint64_t)handle, body,
-             hdr->type && hdr->type->name ? hdr->type->name : "?");
+        /* Clear the slot atomically under local_irq_save */
+        entry->object = NULL;
+        entry->granted_access = 0;
+        entry->attributes = 0;
+        table->count--;
+        if (table->count < table->handle_limit)
+            table->quota_warned = 0;
+        local_irq_restore(pf);
     }
-
-    /* Clear the slot first */
-    entry->object = NULL;
-    entry->granted_access = 0;
-    entry->attributes = 0;
-    table->count--;
-
-    /* S14: re-arm the one-shot quota warning once the table is back below its
-     * limit, so a later re-exhaustion is reported again (one WARN per episode). */
-    if (table->count < table->handle_limit)
-        table->quota_warned = 0;
 
     /* Decrement handle count; call on_close if it drops to 0 */
     if (hdr->handle_count > 0)
@@ -419,22 +426,39 @@ HANDLE_TABLE_ENTRY *ObpLookupHandle(HANDLE_TABLE *table, HANDLE handle)
     if (idx >= table->capacity)
         return NULL;
 
-    if (!table->entries[idx].object ||
-        table->entries[idx].object == HANDLE_SLOT_RESERVED)
+    if (!table->entries[idx].object)
         return NULL;
 
     return &table->entries[idx];
 }
 
-HANDLE ObpReserveHandleSlot(HANDLE_TABLE *table)
+HANDLE ObpReserveHandleSlot(HANDLE_TABLE *table, void *object, uint32_t access)
 {
     uint64_t pf;
     uint32_t i;
+    OBJECT_HEADER *hdr;
 
-    if (!table || !table->entries)
+    if (!table || !table->entries || !object)
         return INVALID_HANDLE_VALUE;
 
+    /* Run ordinary HANDLE_CREATE pre-callbacks and on_open BEFORE reserving
+     * the slot or creating the child process, preserving filtered access. */
+    hdr = OB_HEADER_FROM_BODY(object);
+    access = ObpMapGenericAccess(hdr->type, access);
+    if (hdr->type) {
+        if (ob_invoke_pre_callbacks(OB_OPERATION_HANDLE_CREATE,
+                                    object, hdr->type, &access) != 0)
+            return INVALID_HANDLE_VALUE;
+        if (hdr->security && hdr->type->on_open &&
+            hdr->type->on_open(object, access) != 0)
+            return INVALID_HANDLE_VALUE;
+    }
+
     pf = local_irq_save();
+    if (!table->entries) {
+        local_irq_restore(pf);
+        return INVALID_HANDLE_VALUE;
+    }
     if (table->handle_limit > 0 && table->count >= table->handle_limit) {
         if (!table->quota_warned) {
             struct task *cur = task_current();
@@ -448,7 +472,8 @@ HANDLE ObpReserveHandleSlot(HANDLE_TABLE *table)
     }
 
     for (i = 1; i < table->capacity; i++) {
-        if (!table->entries[i].object)
+        if (!table->entries[i].object &&
+            !(table->entries[i].attributes & OBJ_SLOT_RESERVED))
             goto found;
     }
 
@@ -456,52 +481,50 @@ HANDLE ObpReserveHandleSlot(HANDLE_TABLE *table)
         local_irq_restore(pf);
         return INVALID_HANDLE_VALUE;
     }
+    for (i = 1; i < table->capacity; i++) {
+        if (!table->entries[i].object &&
+            !(table->entries[i].attributes & OBJ_SLOT_RESERVED))
+            goto found;
+    }
+    local_irq_restore(pf);
+    return INVALID_HANDLE_VALUE;
 
 found:
-    table->entries[i].object         = HANDLE_SLOT_RESERVED;
-    table->entries[i].granted_access = 0;
-    table->entries[i].attributes     = 0;
+    /* Keep object == NULL so every direct table reader ignores the slot. */
+    table->entries[i].object         = NULL;
+    table->entries[i].granted_access = access;
+    table->entries[i].attributes     = OBJ_SLOT_RESERVED;
     table->count++;
     local_irq_restore(pf);
     return (HANDLE)(i * 4);
 }
 
 void ObpCommitReservedHandle(HANDLE_TABLE *table, HANDLE handle, void *object,
-                             uint32_t access, uint32_t attrs)
+                             uint32_t attrs)
 {
     uint64_t pf;
     uint32_t idx;
-    OBJECT_HEADER *hdr;
+    uint32_t access = 0;
+    OBJECT_HEADER *hdr = NULL;
+    int committed = 0;
 
     if (!table || !table->entries || !object || handle < 0 || (handle & 3))
         return;
 
     pf = local_irq_save();
     idx = (uint32_t)handle / 4;
-    if (idx < table->capacity && table->entries[idx].object == HANDLE_SLOT_RESERVED) {
-        hdr = OB_HEADER_FROM_BODY(object);
-        access = ObpMapGenericAccess(hdr->type, access);
-        ObReferenceObject(object);
-        hdr->handle_count++;
-        {
-            OBJECT_TYPE *mtype = ob_type_stats_slot(hdr->type);
-            if (mtype) {
-                int32_t cur = atomic_add_fetch_relaxed(&mtype->total_handles, 1);
-                ob_stat_lift_peak(&mtype->peak_handles, cur);
-            }
-        }
-        table->entries[idx].object         = object;
-        table->entries[idx].granted_access = access;
-        table->entries[idx].attributes     = attrs;
-        if (g_ob_handle_trace) {
-            struct task *cur = task_current();
-            klog(LOG_DEBUG, "ob", "HANDLE CREATE PID=%u H=0x%x obj=%p type=%s",
-                 cur ? (uint64_t)cur->pid : 0,
-                 (uint64_t)handle, object,
-                 hdr->type && hdr->type->name ? hdr->type->name : "?");
-        }
+    if (table->entries && idx < table->capacity &&
+        !table->entries[idx].object &&
+        (table->entries[idx].attributes & OBJ_SLOT_RESERVED)) {
+        access = table->entries[idx].granted_access;
+        handle_table_publish_entry_locked(table, idx, object, access, attrs, &hdr);
+        committed = 1;
     }
     local_irq_restore(pf);
+
+    if (committed && hdr && hdr->type)
+        ob_invoke_post_callbacks(OB_OPERATION_HANDLE_CREATE,
+                                 object, hdr->type, access);
 }
 
 void ObpCancelReservedHandle(HANDLE_TABLE *table, HANDLE handle)
@@ -514,7 +537,9 @@ void ObpCancelReservedHandle(HANDLE_TABLE *table, HANDLE handle)
 
     pf = local_irq_save();
     idx = (uint32_t)handle / 4;
-    if (idx < table->capacity && table->entries[idx].object == HANDLE_SLOT_RESERVED) {
+    if (table->entries && idx < table->capacity &&
+        !table->entries[idx].object &&
+        (table->entries[idx].attributes & OBJ_SLOT_RESERVED)) {
         table->entries[idx].object         = NULL;
         table->entries[idx].granted_access = 0;
         table->entries[idx].attributes     = 0;
@@ -648,8 +673,7 @@ int ob_handle_table_inherit_strict(HANDLE_TABLE *parent, HANDLE_TABLE *child)
         obj = parent->entries[i].object;
         attrs = parent->entries[i].attributes;
         access = parent->entries[i].granted_access;
-        if (!obj || obj == HANDLE_SLOT_RESERVED ||
-            !(attrs & OBJ_INHERIT) || ObReferenceObjectSafe(obj) != 0) {
+        if (!obj || !(attrs & OBJ_INHERIT) || ObReferenceObjectSafe(obj) != 0) {
             local_irq_restore(pf);
             continue;
         }
