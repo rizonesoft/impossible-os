@@ -920,6 +920,46 @@ class ContractGeneration(unittest.TestCase):
             expired_tree.exists("Makefile")
         self.assertIn("deadline exceeded", str(ctx_ex.exception))
 
+        # P2: Live staged git wrapper leaving a background helper (both inherited and redirected
+        # streams) returns promptly and reaps the helper under Tree.read_bytes.
+        for mode, redir in (("inherited", ""), ("redirected", ">/dev/null 2>&1")):
+            fake_bin = self.tmp / f"fake_git_{mode}"
+            fake_bin.mkdir(exist_ok=True)
+            helper_pidfile = self.tmp / f"git_helper_{mode}.pid"
+            fake_git = fake_bin / "git"
+            fake_git.write_text(
+                f"#!/bin/sh\nsleep 30 {redir} &\necho $! > '{helper_pidfile}'\nprintf 'PAYLOAD'\nexit 0\n"
+            )
+            fake_git.chmod(0o755)
+            old_path = os.environ.get("PATH", "")
+            t0 = time.monotonic()
+            with mock.patch.dict(os.environ, {"PATH": f"{fake_bin}:{old_path}"}):
+                got = bc.Tree(self.root, staged=True, deadline=time.monotonic() + 5.0).read_bytes("Makefile")
+            self.assertEqual(got, b"PAYLOAD")
+            self.assertLess(time.monotonic() - t0, 3.0)
+            self.assertTrue(helper_pidfile.exists())
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(helper_pidfile.read_text().strip()), 0)
+
+        # P1: Final worker discovery (_worker_pending_contract / _worker_git_dirs) honours the
+        # shared gate deadline even when git rev-parse stalls.
+        stall_bin = self.tmp / "fake_git_stall"
+        stall_bin.mkdir(exist_ok=True)
+        stall_pidfile = self.tmp / "git_stall.pid"
+        stall_git = stall_bin / "git"
+        stall_git.write_text(f"#!/bin/sh\necho $$ > '{stall_pidfile}'\nsleep 30\n")
+        stall_git.chmod(0o755)
+        old_path = os.environ.get("PATH", "")
+        t0 = time.monotonic()
+        with mock.patch.dict(os.environ, {"PATH": f"{stall_bin}:{old_path}"}):
+            with self.assertRaises(bc.ContractError) as ctx_wd:
+                bc._worker_pending_contract(self.root, b"{}", deadline=time.monotonic() + 0.4)
+        self.assertIn("timed out", str(ctx_wd.exception))
+        self.assertLess(time.monotonic() - t0, 3.0)
+        if stall_pidfile.exists():
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(stall_pidfile.read_text().strip()), 0)
+
     def test_tu_cache_reuses_unchanged_tus_and_invalidates_on_edit(self):
         # P2: Unchanged TUs are reused from _TU_EXTRACT_CACHE (0 compiler spawns on repeat),
         # while editing a header invalidates only the affected TU(s).

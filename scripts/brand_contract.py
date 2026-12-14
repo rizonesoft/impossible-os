@@ -98,14 +98,13 @@ class Tree:
 
     def _git(self, *args: str) -> bytes:
         label = f"git {' '.join(args[:2])}"
-        timeout = self._budget(label)
-        try:
-            return subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True,
-                                  timeout=timeout).stdout
-        except subprocess.TimeoutExpired:
-            raise ContractError(f"{label}: timed out after {timeout:.1f}s") from None
-        except subprocess.CalledProcessError as error:
-            raise ContractError(f"{label}: {error.stderr.decode(errors='replace').strip()}") from None
+        rc, stdout, stderr = _run_bounded_bytes(
+            ["git", "-C", str(self.root), *args],
+            timeout=120, deadline=self.deadline, label=label,
+        )
+        if rc:
+            raise ContractError(f"{label}: {stderr.decode(errors='replace').strip()}")
+        return stdout
 
     def exists(self, rel: str) -> bool:
         if self.staged:
@@ -116,17 +115,14 @@ class Tree:
         if rel in self._cache:
             return self._cache[rel]
         if self.staged:
-            label = f"git show :{rel}"
-            timeout = self._budget(label)
-            try:
-                proc = subprocess.run(["git", "-C", str(self.root), "show", f":{rel}"],
-                                      capture_output=True, timeout=timeout)
-            except subprocess.TimeoutExpired:
-                raise ContractError(f"{label}: timed out after {timeout:.1f}s") from None
-            if proc.returncode:
+            rc, stdout, _stderr = _run_bounded_bytes(
+                ["git", "-C", str(self.root), "show", f":{rel}"],
+                timeout=120, deadline=self.deadline, label=f"git show :{rel}",
+            )
+            if rc:
                 raise ContractError(f"{rel}: missing from the index")
-            self._cache[rel] = proc.stdout
-            return proc.stdout
+            self._cache[rel] = stdout
+            return stdout
         path = self.root / rel
         if not path.is_file():
             raise ContractError(f"{rel}: missing")
@@ -152,17 +148,18 @@ class Tree:
         untracked files otherwise); a tree outside git is walked instead."""
         args = ["grep", "-l", "-F", "-z", "-e", needle]
         args += ["--cached"] if self.staged else ["--untracked"]
-        timeout = self._budget("git grep")
         try:
-            proc = subprocess.run(["git", "-C", str(self.root), *args, "--", *rel_dirs],
-                                  capture_output=True, timeout=timeout)
-        except (OSError, subprocess.TimeoutExpired) as error:
+            rc, stdout, stderr = _run_bounded_bytes(
+                ["git", "-C", str(self.root), *args, "--", *rel_dirs],
+                timeout=120, deadline=self.deadline, label="git grep",
+            )
+        except OSError as error:
             raise ContractError(f"git grep: {error}") from None
-        if proc.returncode in (0, 1) and not proc.stderr:
-            found = [p for p in proc.stdout.decode().split("\0") if p and p.endswith(suffixes)]
+        if rc in (0, 1) and not stderr:
+            found = [p for p in stdout.decode().split("\0") if p and p.endswith(suffixes)]
             return sorted(found)
         if self.staged:
-            raise ContractError(f"git grep: {proc.stderr.decode(errors='replace').strip()}")
+            raise ContractError(f"git grep: {stderr.decode(errors='replace').strip()}")
         return [rel for d in rel_dirs for rel in self.files(d, suffixes) if needle in self.read_text(rel)]
 
     def files(self, rel_dir: str, suffixes: tuple) -> list:
@@ -521,16 +518,37 @@ _SUBREAPER_SHIM = (
 )
 
 
-def _spawn_supervised(cmd: list, *, cwd: str | None = None, stdin_pipe: bool = False) -> subprocess.Popen:
+def _spawn_supervised(cmd: list, *, cwd: str | None = None, stdin_pipe: bool = False,
+                      text: bool = True) -> subprocess.Popen:
     """Launch cmd under a same-pgroup subreaper supervisor so BOTH enclosing process-group SIGKILL
     and internal /proc descendant reaping cover wrappers that exit leaving sleeping grandchildren."""
+    kw = {"text": True, "errors": "replace"} if text else {"text": False}
     return subprocess.Popen(
         [sys.executable, "-c", _SUBREAPER_SHIM, *cmd],
         cwd=cwd,
         stdin=subprocess.PIPE if stdin_pipe else None,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
-        preexec_fn=_set_pdeathsig,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        preexec_fn=_set_pdeathsig, **kw,
     )
+
+
+def _run_bounded_bytes(cmd: list, *, cwd: str | None = None, stdin_bytes: bytes | None = None,
+                       timeout: float = 60, deadline: float | None = None, label: str = "") -> tuple:
+    eff = timeout
+    if deadline is not None:
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            raise ContractError(f"{label or cmd[0]}: deadline exceeded")
+        eff = min(timeout, rem)
+    proc = _spawn_supervised(cmd, cwd=cwd, stdin_pipe=(stdin_bytes is not None), text=False)
+    try:
+        stdout, stderr = proc.communicate(input=stdin_bytes, timeout=eff)
+        return proc.returncode, stdout, stderr
+    except subprocess.TimeoutExpired:
+        _reap_process_tree(proc)
+        raise ContractError(f"{label or cmd[0]}: timed out after {eff:.1f}s") from None
+    finally:
+        _reap_process_tree(proc)
 
 
 def _run_bounded(cmd: list, *, cwd: str | None = None, stdin_text: str | None = None,
@@ -541,7 +559,7 @@ def _run_bounded(cmd: list, *, cwd: str | None = None, stdin_text: str | None = 
         if rem <= 0:
             raise ContractError(f"{label or cmd[0]}: extraction deadline exceeded")
         eff = min(timeout, rem)
-    proc = _spawn_supervised(cmd, cwd=cwd, stdin_pipe=(stdin_text is not None))
+    proc = _spawn_supervised(cmd, cwd=cwd, stdin_pipe=(stdin_text is not None), text=True)
     try:
         stdout, stderr = proc.communicate(input=stdin_text, timeout=eff)
         return proc.returncode, stdout, stderr
@@ -2162,12 +2180,24 @@ def validate_xcursor(data: bytes, rules: dict) -> dict:
 
 # ---------------------------------------------------------------- command line
 
-def _worker_git_dir(root: Path) -> Path | None:
-    r = subprocess.run(["git", "-C", str(root), "rev-parse", "--git-dir"], capture_output=True, text=True)
-    if r.returncode != 0 or not r.stdout.strip():
+def _worker_git_dirs(root: Path, *, deadline: float | None = None) -> tuple[Path, Path] | None:
+    rc, stdout, _stderr = _run_bounded(
+        ["git", "-C", str(root), "rev-parse", "--git-dir", "--git-common-dir"],
+        timeout=15, deadline=deadline, label="git rev-parse",
+    )
+    lines = [ln.strip() for ln in stdout.splitlines() if ln.strip()]
+    if rc != 0 or len(lines) < 2:
         return None
-    p = Path(r.stdout.strip())
-    return (p if p.is_absolute() else (root / p)).resolve()
+    gd, cd = Path(lines[0]), Path(lines[1])
+    gd = (gd if gd.is_absolute() else (root / gd)).resolve()
+    cd = (cd if cd.is_absolute() else (root / cd)).resolve()
+    return gd, cd
+
+
+def _worker_git_dir(root: Path, *, deadline: float | None = None,
+                    git_dirs: tuple[Path, Path] | None = None) -> Path | None:
+    dirs = git_dirs if git_dirs is not None else _worker_git_dirs(root, deadline=deadline)
+    return dirs[0] if dirs is not None else None
 
 
 def _import_lanes():
@@ -2181,42 +2211,40 @@ def _import_lanes():
         return None
 
 
-def _worker_contract_auth(root: Path) -> tuple[str, tuple[str, str, str] | None]:
+def _worker_contract_auth(root: Path, *, deadline: float | None = None,
+                          git_dirs: tuple[Path, Path] | None = None) -> tuple[str, tuple[str, str, str] | None]:
     """Return ('main', None), ('authorized', (lane, claim_id, base_sha)), or ('unauthorized', None)."""
+    dirs = git_dirs if git_dirs is not None else _worker_git_dirs(root, deadline=deadline)
     lanes = _import_lanes()
     if lanes is None:
         # Cannot load lanes: require positive primary-checkout confirmation, else fail closed.
-        r = subprocess.run(["git", "-C", str(root), "rev-parse", "--git-dir", "--git-common-dir"],
-                           capture_output=True, text=True)
-        lines = [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
-        if r.returncode != 0 or len(lines) < 2:
+        if dirs is None:
             resolved = root.resolve()
             in_repo = bool(os.environ.get("GIT_DIR")) or (resolved / ".conclave" / "lanes.toml").exists() or any(
                 (p / ".git").exists() for p in (resolved, *resolved.parents)
             )
             return ("unauthorized", None) if in_repo else ("main", None)
-        gd = Path(lines[0])
-        cd = Path(lines[1])
-        gd = gd if gd.is_absolute() else (root / gd).resolve()
-        cd = cd if cd.is_absolute() else (root / cd).resolve()
+        gd, cd = dirs
         if gd != cd or cd.name != ".git" or root.resolve() != cd.parent.resolve():
             return ("unauthorized", None)
         return ("main", None)
-    return lanes.worker_protected_auth(root, CONTRACT)
+    return lanes.worker_protected_auth(root, CONTRACT, git_dirs=dirs)
 
 
-def _worker_lane_authorized_for_contract(root: Path) -> tuple[str, str, str] | None:
+def _worker_lane_authorized_for_contract(root: Path, *, deadline: float | None = None,
+                                         git_dirs: tuple[Path, Path] | None = None) -> tuple[str, str, str] | None:
     """Return (lane_name, claim_id, base_sha) when ROOT is an authorized worker worktree; otherwise None."""
-    state, info = _worker_contract_auth(root)
+    state, info = _worker_contract_auth(root, deadline=deadline, git_dirs=git_dirs)
     return info if state == "authorized" else None
 
 
-def _worker_pending_contract(root: Path, staged_bytes: bytes) -> bytes | None:
-    auth = _worker_lane_authorized_for_contract(root)
+def _worker_pending_contract(root: Path, staged_bytes: bytes, *, deadline: float | None = None) -> bytes | None:
+    gdirs = _worker_git_dirs(root, deadline=deadline)
+    auth = _worker_lane_authorized_for_contract(root, deadline=deadline, git_dirs=gdirs)
     if not auth:
         return None
     _lane_name, claim_id, _base_sha = auth
-    gdir = _worker_git_dir(root)
+    gdir = _worker_git_dir(root, deadline=deadline, git_dirs=gdirs)
     if gdir is None:
         return None
     req_path = gdir / "protected-edits.json"
@@ -2293,7 +2321,7 @@ def main(argv=None) -> int:
             except ContractError as error:
                 print(f"brand-contract: {error}; run: python3 scripts/brand_contract.py", file=sys.stderr)
                 return 1
-            effective = _worker_pending_contract(args.root, raw) or raw
+            effective = _worker_pending_contract(args.root, raw, deadline=tree.deadline) or raw
             if effective == dumps(contract).encode("utf-8"):
                 return 0
             try:
@@ -2305,23 +2333,21 @@ def main(argv=None) -> int:
             return 1
         if args.staged:
             ap.error("--staged needs --check or --sizes")
-        auth_state, auth = _worker_contract_auth(args.root)
+        gdirs = _worker_git_dirs(args.root, deadline=tree.deadline)
+        auth_state, auth = _worker_contract_auth(args.root, deadline=tree.deadline, git_dirs=gdirs)
         if auth_state == "unauthorized":
             raise ContractError(
                 f"worker checkout lacks an active claim authorizing {CONTRACT}; refusing direct write"
             )
         if args.protected_out is not None or auth_state == "authorized":
-            try:
-                base_r = subprocess.run(
-                    ["git", "-C", str(args.root), "show", f":{CONTRACT}"],
-                    capture_output=True, timeout=15,
-                )
-            except subprocess.TimeoutExpired:
-                raise ContractError(f"timed out reading indexed {CONTRACT} from git") from None
-            if base_r.returncode == 0:
-                base_bytes = base_r.stdout
+            base_rc, base_out, base_err = _run_bounded_bytes(
+                ["git", "-C", str(args.root), "show", f":{CONTRACT}"],
+                timeout=15, deadline=tree.deadline, label=f"git show :{CONTRACT}",
+            )
+            if base_rc == 0:
+                base_bytes = base_out
             else:
-                err_txt = base_r.stderr.decode("utf-8", errors="replace").lower()
+                err_txt = base_err.decode("utf-8", errors="replace").lower()
                 if "does not exist" not in err_txt and "exists on disk, but not in" not in err_txt:
                     raise ContractError(f"git show :{CONTRACT} failed: {err_txt.strip()}")
                 wt_contract = args.root / CONTRACT
@@ -2351,7 +2377,7 @@ def main(argv=None) -> int:
             if auth:
                 entry["claim_id"] = auth[1]
                 entry["base_sha"] = auth[2]
-            gdir = _worker_git_dir(args.root)
+            gdir = _worker_git_dir(args.root, deadline=tree.deadline, git_dirs=gdirs)
             try:
                 if gdir is not None:
                     _write_protected_edit_file(gdir / "protected-edits.json", entry)
