@@ -138,6 +138,19 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
   - Recommendation: Exercise the actual clipped surface with an initialized font or a deterministic rasterizer fixture that receives the same gfx_surface_t as production. Include a glyph extending beyond its advance and verify the surrounding guard pixels.
   - Implemented: test rasterizer now writes directly through the production clipped `gfx_surface_t ws` (`ws.width`/`ws.stride`), extending 2px past advance so removing `clip_w` or corrupting `stride` fails the guard-sentinel assertions.
 
+- [/] [design] Hit-testing includes glyphs excluded from rendering
+  - P2, plan pass at `06d4865ad`, `src/desktop/controls.c:972-990`
+  - Recommendation: Share the measured visible range between rendering and hit-testing. Clamp clicks to its final insertion boundary and add a mixed-width click-then-edit regression.
+  - Implemented: shared `textbox_visible_len()` bounds both `draw_textbox()` and `ctrl_handle_mouse()`, tested on `"WWiiW"` in `test_input_terminal_launch_and_reap_lifecycle`.
+- [/] [design] Backspacing scrolled text can leave a nonempty textbox visibly blank
+  - P2, plan pass at `06d4865ad`, `src/desktop/controls.c:616-643`
+  - Recommendation: Reclaim available horizontal space after deletions by moving the visible start backward while the measured prefix still fits. Test backspacing through a scrolled suffix and verify remaining text stays visible.
+  - Implemented: `draw_textbox()` pulls `scroll_offset` backward while remaining text fits in `caret_limit`, verified by 3-backspace regression on 24 `'W'`.
+- [/] [plan] The guarded rasterizer test never reaches the clipping edge
+  - P3, plan pass at `06d4865ad`, `src/kernel/test/test_desktop.c:3167-3199`
+  - Recommendation: Use a measured run whose simulated ink crosses the interior edge, assert the padding retains its expected background, and verify that temporarily removing the width clip makes the test fail.
+  - Implemented: test rasterizer extends +6px past advance (crossing `clip_w=48`) and test asserts the 4px right padding retains `CTRL_COLOR_TEXTBOX_BG`.
+
 ## 3. Focus Model and Tab Navigation
 Tab key cycles focus between controls within the focused window.
 

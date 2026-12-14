@@ -3151,7 +3151,7 @@ static void test_input_terminal_launch_and_reap_lifecycle(void)
         const uint32_t GUARD = 0xCAFEBABEu;
         int h_tb = wm_test_install_window(0, 0, 80, 40);
         int tb_id;
-        uint32_t r, c, oob_pixels = 0u, glyph_pixels = 0u, caret_pixels = 0u;
+        uint32_t r, c, oob_pixels = 0u, pad_clobber = 0u, glyph_pixels = 0u, caret_pixels = 0u;
         const char *txt;
         int k;
 
@@ -3184,6 +3184,9 @@ static void test_input_terminal_launch_and_reap_lifecycle(void)
                 if (c < 4u || c >= 52u || r < 4u || r >= 28u) {
                     if (px != GUARD)
                         oob_pixels++;
+                } else if (c >= 48u && c < 51u && r >= 5u && r < 27u) {
+                    if (px != CTRL_COLOR_TEXTBOX_BG)
+                        pad_clobber++;
                 } else if (c >= 8u && c < 48u && r >= 5u && r < 27u) {
                     if (px == CTRL_COLOR_TEXT)
                         glyph_pixels++;
@@ -3194,10 +3197,55 @@ static void test_input_terminal_launch_and_reap_lifecycle(void)
         }
         TEST_ASSERT_EQ((uint64_t)oob_pixels, (uint64_t)0,
                        "wide 'W' input never paints outside textbox bounds");
+        TEST_ASSERT_EQ((uint64_t)pad_clobber, (uint64_t)0,
+                       "right interior padding retains background (width clip enforced)");
         TEST_ASSERT(glyph_pixels > 0u,
                     "visible glyph pixels painted inside textbox interior");
         TEST_ASSERT(caret_pixels > 0u,
                     "caret remains visible inside textbox interior after 24 wide W");
+
+        /* Backspacing 3 times from 24 'W' (scroll_offset=21) must pull back
+         * scroll_offset so remaining 21 'W' characters stay visible. */
+        {
+            uint32_t bs_glyphs = 0u;
+            keyboard_inject_hid_key(0x2A, 0x00); /* Backspace x3 */
+            keyboard_inject_hid_key(0x2A, 0x00);
+            keyboard_inject_hid_key(0x2A, 0x00);
+            (void)input_drain_key_events();
+            ctrl_draw_all(h_tb);
+            for (r = 5u; r < 27u; r++)
+                for (c = 8u; c < 48u; c++)
+                    if (tb_buf[r * 80u + c] == CTRL_COLOR_TEXT)
+                        bs_glyphs++;
+            TEST_ASSERT(bs_glyphs > 0u,
+                        "backspacing scrolled suffix keeps remaining text visible");
+            /* Restore 24 'W' for scrolled click test below */
+            for (k = 0; k < 3; k++)
+                keyboard_inject_hid_key(0x1A, MOD_LSHIFT);
+            (void)input_drain_key_events();
+            ctrl_draw_all(h_tb);
+        }
+
+        /* Mixed-width visible-range clamp: "WWiiW" is 44px; 40px interior renders
+         * only "WWii" (4 chars). Clicking at rel_x=39 (cx=47) must clamp to
+         * index 4 (not unrendered index 5). */
+        ctrl_set_text(h_tb, tb_id, "WWiiW");
+        ctrl_draw_all(h_tb);
+        /* Move caret to 0 by clicking rel_x=0 (cx=8) so scroll_offset=0 */
+        ctrl_handle_mouse(h_tb, 8, 12, 1);
+        ctrl_handle_mouse(h_tb, 8, 12, 0);
+        ctrl_draw_all(h_tb);
+        ctrl_handle_mouse(h_tb, 47, 12, 1); /* rel_x=39 -> clamped to index 4 */
+        ctrl_handle_mouse(h_tb, 47, 12, 0);
+        keyboard_inject_hid_key(0x1B, 0x00); /* 'x' -> "WWiixW" */
+        (void)input_drain_key_events();
+        txt = ctrl_get_text(h_tb, tb_id);
+        TEST_ASSERT(txt && txt[0] == 'W' && txt[1] == 'W' && txt[2] == 'i' &&
+                    txt[3] == 'i' && txt[4] == 'x' && txt[5] == 'W',
+                    "click clamps to last rendered glyph boundary (not invisible trailing W)");
+        /* Restore 24 'W' for scrolled click-then-edit below */
+        ctrl_set_text(h_tb, tb_id, "WWWWWWWWWWWWWWWWWWWWWWWW");
+        ctrl_draw_all(h_tb);
 
         /* Scrolled click-then-edit: after 24 'W' (scroll_offset=21, showing 3 W),
          * clicking at x=4+4+12=20 (after 1st visible 'W' = index 22) and typing

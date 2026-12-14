@@ -249,11 +249,11 @@ static void draw_text_left(int handle, uint32_t rx, uint32_t ry,
 #ifdef KERNEL_TESTS
         if (s_ctrl_test_measure_fn && len > 0 && ws.pixels) {
             /* Rasterize directly through the SAME clipped gfx_surface_t ws
-             * that production ttf_draw_string() receives, extending 2px past
-             * advance so removing clip_w or corrupting ws.stride fails the
-             * guard-sentinel assertions. */
+             * that production ttf_draw_string() receives, extending 6px past
+             * advance so ink crosses the interior edge and removing clip_w or
+             * corrupting ws.stride fails the padding/guard assertions. */
             int mw = s_ctrl_test_measure_fn(buf);
-            uint32_t want_end = rx + (mw > 0 ? (uint32_t)mw + 2u : 0u);
+            uint32_t want_end = rx + (mw > 0 ? (uint32_t)mw + 6u : 0u);
             uint32_t px;
             if (ty < ws.height) {
                 for (px = rx; px < want_end && px < ws.width; px++)
@@ -568,6 +568,39 @@ static void draw_label(struct control *c)
     }
 }
 
+static uint32_t textbox_visible_len(const struct control *c, ttf_font_t *f,
+                                    uint32_t inner_w)
+{
+    uint32_t start = c->data.textbox.scroll_offset;
+    uint32_t len = 0;
+
+    if (start >= c->data.textbox.text_len || inner_w == 0)
+        return 0;
+
+    if (ctrl_has_proportional_metrics(f)) {
+        char tmp[CTRL_TEXT_MAX];
+        while (start + len < c->data.textbox.text_len &&
+               len + 1 < CTRL_TEXT_MAX) {
+            int mw;
+            tmp[len] = c->data.textbox.text[start + len];
+            tmp[len + 1] = '\0';
+            mw = ctrl_measure_str(f, tmp);
+            if (mw > (int)inner_w && len > 0)
+                break;
+            len++;
+        }
+        return len;
+    }
+
+    {
+        uint32_t visible_chars = inner_w / 7u;
+        uint32_t rem = c->data.textbox.text_len - start;
+        if (visible_chars == 0)
+            visible_chars = 1;
+        return (rem > visible_chars) ? visible_chars : rem;
+    }
+}
+
 static void draw_textbox(struct control *c)
 {
     int handle = c->window_handle;
@@ -630,16 +663,20 @@ static void draw_textbox(struct control *c)
                 c->data.textbox.scroll_offset++;
             }
 
-            draw_len = 0;
-            while (c->data.textbox.scroll_offset + draw_len < c->data.textbox.text_len &&
-                   draw_len + 1 < CTRL_TEXT_MAX) {
+            /* Reclaim horizontal space after deletions so backspacing scrolled
+             * text never leaves a nonempty textbox visibly blank. */
+            while (c->data.textbox.scroll_offset > 0) {
+                uint32_t cand = c->data.textbox.scroll_offset - 1;
+                uint32_t n = c->data.textbox.text_len - cand;
                 int mw;
-                tmp[draw_len] = c->data.textbox.text[c->data.textbox.scroll_offset + draw_len];
-                tmp[draw_len + 1] = '\0';
+                if (n >= CTRL_TEXT_MAX) n = CTRL_TEXT_MAX - 1;
+                for (ti = 0; ti < n; ti++)
+                    tmp[ti] = c->data.textbox.text[cand + ti];
+                tmp[n] = '\0';
                 mw = ctrl_measure_str(f, tmp);
-                if (mw > (int)inner_w && draw_len > 0)
+                if (mw > (int)caret_limit)
                     break;
-                draw_len++;
+                c->data.textbox.scroll_offset = cand;
             }
         } else {
             visible_chars = inner_w / avg_cw;
@@ -649,10 +686,15 @@ static void draw_textbox(struct control *c)
                 c->data.textbox.scroll_offset =
                     c->data.textbox.cursor_pos - visible_chars + 1;
             }
-            draw_len = c->data.textbox.text_len - c->data.textbox.scroll_offset;
-            if (draw_len > visible_chars)
-                draw_len = visible_chars;
+            if (c->data.textbox.scroll_offset > 0 &&
+                c->data.textbox.text_len < c->data.textbox.scroll_offset + visible_chars) {
+                c->data.textbox.scroll_offset =
+                    (c->data.textbox.text_len >= visible_chars)
+                    ? (c->data.textbox.text_len - visible_chars + 1) : 0;
+            }
         }
+
+        draw_len = textbox_visible_len(c, f, inner_w);
 
         if (draw_len > 0 && inner_w > 0) {
             draw_text_left(handle, c->x + 4, c->y, inner_w, c->h,
@@ -959,19 +1001,21 @@ int ctrl_handle_mouse(int window_handle, int32_t cx, int32_t cy,
                     /* Click to position cursor using the exact same measured
                      * prefix advances and scroll_offset as draw_textbox(). */
                     int32_t rel_x = cx - (int32_t)(c->x + 4);
-                    uint32_t char_pos = c->data.textbox.scroll_offset;
+                    uint32_t inner_w = (c->w > 8) ? (c->w - 8) : 0;
                     ttf_font_t *tbf = ttf_get(FONT_UI, 14);
+                    uint32_t start = c->data.textbox.scroll_offset;
+                    uint32_t vis_len = textbox_visible_len(c, tbf, inner_w);
+                    uint32_t max_pos = start + vis_len;
+                    uint32_t char_pos = start;
 
-                    if (rel_x <= 0) {
-                        char_pos = c->data.textbox.scroll_offset;
+                    if (rel_x <= 0 || vis_len == 0) {
+                        char_pos = start;
                     } else if (ctrl_has_proportional_metrics(tbf)) {
                         char tmp[CTRL_TEXT_MAX];
-                        uint32_t start = c->data.textbox.scroll_offset;
                         uint32_t prev_w = 0;
                         uint32_t k = 0;
-                        char_pos = c->data.textbox.text_len;
-                        while (start + k < c->data.textbox.text_len &&
-                               k + 1 < CTRL_TEXT_MAX) {
+                        char_pos = max_pos;
+                        while (k < vis_len && k + 1 < CTRL_TEXT_MAX) {
                             int next_w;
                             tmp[k] = c->data.textbox.text[start + k];
                             tmp[k + 1] = '\0';
@@ -990,11 +1034,10 @@ int ctrl_handle_mouse(int window_handle, int32_t cx, int32_t cy,
                         }
                     } else {
                         uint32_t avg_cw = 7;
-                        char_pos = c->data.textbox.scroll_offset +
-                                   (uint32_t)rel_x / avg_cw;
+                        char_pos = start + (uint32_t)rel_x / avg_cw;
                     }
-                    if (char_pos > c->data.textbox.text_len)
-                        char_pos = c->data.textbox.text_len;
+                    if (char_pos > max_pos)
+                        char_pos = max_pos;
                     if (c->data.textbox.cursor_pos != char_pos) {
                         c->data.textbox.cursor_pos = char_pos;
                         wm_bump_input_focus_rev();
