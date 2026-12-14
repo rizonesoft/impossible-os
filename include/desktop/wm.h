@@ -270,6 +270,8 @@ int wm_test_install_window(int32_t x, int32_t y, uint32_t w, uint32_t h);
 void wm_test_set_client_surface(int handle, uint32_t *pixels,
                                 uint32_t width, uint32_t height,
                                 uint32_t stride);
+void wm_test_set_dragging(int handle, int dragging);
+void wm_test_clear_dirty(void);
 void wm_test_set_focused(int handle);
 #endif
 

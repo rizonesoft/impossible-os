@@ -400,8 +400,8 @@ void wm_destroy_window(int handle)
     if (w->close_requested) {
         w->close_requested = 0;
         w->close_req_gen = 0;
-        if (s_pending_close_count > 0u)
-            s_pending_close_count--;
+        if (__atomic_load_n(&s_pending_close_count, __ATOMIC_RELAXED) > 0u)
+            (void)__atomic_sub_fetch(&s_pending_close_count, 1u, __ATOMIC_RELEASE);
     }
     spin_unlock_irqrestore(&s_close_lock, cflags);
 
@@ -759,7 +759,7 @@ static void wm_close_window_if_gen(int handle, uint32_t gen)
         windows[handle].generation == gen) {
         if (!windows[handle].close_requested) {
             windows[handle].close_requested = 1;
-            s_pending_close_count++;
+            (void)__atomic_add_fetch(&s_pending_close_count, 1u, __ATOMIC_RELEASE);
         }
         windows[handle].close_req_gen = gen;
     }
@@ -779,7 +779,7 @@ void wm_close_focused_window(void)
     if (h >= 0 && h < WM_MAX_WINDOWS && windows[h].active && !windows[h].closing) {
         if (!windows[h].close_requested) {
             windows[h].close_requested = 1;
-            s_pending_close_count++;
+            (void)__atomic_add_fetch(&s_pending_close_count, 1u, __ATOMIC_RELEASE);
         }
         windows[h].close_req_gen = windows[h].generation;
     }
@@ -791,6 +791,10 @@ int wm_process_pending_closes(void)
     uint32_t i;
     int destroyed = 0;
 
+    /* Fast path: avoid 32 lock acquisitions per frame when no close is pending. */
+    if (__atomic_load_n(&s_pending_close_count, __ATOMIC_ACQUIRE) == 0u)
+        return 0;
+
     /* Drain all per-window pending close requests. Atomically validate each
      * window's generation and transition to closing=1 under s_close_lock so
      * no concurrent lifecycle caller can reuse the slot mid-teardown. */
@@ -798,13 +802,16 @@ int wm_process_pending_closes(void)
         uint64_t cflags;
         int claimed = 0;
 
+        if (__atomic_load_n(&s_pending_close_count, __ATOMIC_ACQUIRE) == 0u)
+            break;
+
         spin_lock_irqsave(&s_close_lock, &cflags);
         if (windows[i].close_requested) {
             uint32_t req_gen = windows[i].close_req_gen;
             windows[i].close_requested = 0;
             windows[i].close_req_gen = 0;
-            if (s_pending_close_count > 0u)
-                s_pending_close_count--;
+            if (__atomic_load_n(&s_pending_close_count, __ATOMIC_RELAXED) > 0u)
+                (void)__atomic_sub_fetch(&s_pending_close_count, 1u, __ATOMIC_RELEASE);
             if (windows[i].active && !windows[i].closing &&
                 windows[i].generation == req_gen) {
                 windows[i].closing = 1;
@@ -825,11 +832,10 @@ int wm_process_pending_closes(void)
 
 void input_set_live_desktop(int live)
 {
-    uint64_t dflags;
-
-    spin_lock_irqsave(&s_dispatch_lock, &dflags);
+    /* Consumer-only lock (never taken from an ISR): keep IRQs enabled. */
+    spin_lock(&s_dispatch_lock);
     __atomic_store_n(&s_live_desktop, live ? 1u : 0u, __ATOMIC_RELEASE);
-    spin_unlock_irqrestore(&s_dispatch_lock, dflags);
+    spin_unlock(&s_dispatch_lock);
 }
 
 int input_is_live_desktop(void)
@@ -936,12 +942,11 @@ static int input_dispatch_core(struct key_event ev,
 
 int input_dispatch(struct key_event ev)
 {
-    uint64_t dflags;
     int rc;
 
-    spin_lock_irqsave(&s_dispatch_lock, &dflags);
+    spin_lock(&s_dispatch_lock);
     rc = input_dispatch_core(ev, 0u, -1, 0u, 0u, 0u);
-    spin_unlock_irqrestore(&s_dispatch_lock, dflags);
+    spin_unlock(&s_dispatch_lock);
     return rc;
 }
 
@@ -953,9 +958,13 @@ static int input_drain_key_events_locked(void)
     uint32_t target_gen = 0;
     uint32_t target_focus_rev = 0;
     uint32_t target_term_session_gen = 0;
+    uint32_t budget = KEY_EVENT_QUEUE_SIZE;
     int count = 0;
 
-    while (input_pop_key_event_targeted(&ev, &has_target, &target_window,
+    /* Bound each drain batch to KEY_EVENT_QUEUE_SIZE so a concurrent producer
+     * cannot starve the compositor or shell consumer indefinitely. */
+    while (budget-- > 0u &&
+           input_pop_key_event_targeted(&ev, &has_target, &target_window,
                                         &target_gen, &target_focus_rev,
                                         &target_term_session_gen)) {
         (void)input_dispatch_core(ev, has_target, target_window,
@@ -968,29 +977,27 @@ static int input_drain_key_events_locked(void)
 
 int input_drain_key_events(void)
 {
-    uint64_t dflags;
     int count;
 
-    /* Serialize pop + dispatch under s_dispatch_lock so preemption or SMP
-     * callers can never interleave ctrl_handle_key() mutations or reverse
-     * FIFO delivery order. */
-    spin_lock_irqsave(&s_dispatch_lock, &dflags);
+    /* Serialize consumer pop + dispatch under s_dispatch_lock without masking
+     * interrupts across consumer work (only leaf queue/focus/ring locks mask
+     * IRQs). Preserves FIFO ordering and live/headless handover. */
+    spin_lock(&s_dispatch_lock);
     count = input_drain_key_events_locked();
-    spin_unlock_irqrestore(&s_dispatch_lock, dflags);
+    spin_unlock(&s_dispatch_lock);
     return count;
 }
 
 int input_drain_key_events_on_demand(void)
 {
-    uint64_t dflags;
     int count = 0;
 
     /* Validate non-live eligibility under s_dispatch_lock so a concurrent
      * compositor takeover cannot overlap an unrestricted on-demand drain. */
-    spin_lock_irqsave(&s_dispatch_lock, &dflags);
+    spin_lock(&s_dispatch_lock);
     if (!__atomic_load_n(&s_live_desktop, __ATOMIC_ACQUIRE))
         count = input_drain_key_events_locked();
-    spin_unlock_irqrestore(&s_dispatch_lock, dflags);
+    spin_unlock(&s_dispatch_lock);
     return count;
 }
 
@@ -1027,7 +1034,7 @@ void wm_test_reset(void)
         windows[i].dragging = 0;
     }
     focused_window = -1;
-    s_pending_close_count = 0;
+    __atomic_store_n(&s_pending_close_count, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&s_live_desktop, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&s_hotkey_handler, (input_hotkey_fn)0, __ATOMIC_RELEASE);
 }
@@ -1075,6 +1082,23 @@ void wm_test_set_client_surface(int handle, uint32_t *pixels,
     }
 }
 
+void wm_test_set_dragging(int handle, int dragging)
+{
+    if (handle < 0 || handle >= WM_MAX_WINDOWS || !windows[handle].active)
+        return;
+    if (dragging) {
+        windows[handle].dragging = 1;
+        drag_active = 1;
+    } else {
+        end_drag(&windows[handle]);
+    }
+}
+
+void wm_test_clear_dirty(void)
+{
+    __atomic_store_n(&needs_redraw, (uint8_t)0, __ATOMIC_SEQ_CST);
+}
+
 void wm_test_set_focused(int handle)
 {
     uint32_t i;
@@ -1103,7 +1127,7 @@ void wm_test_set_pending_close(int handle, uint32_t gen)
     spin_lock_irqsave(&s_close_lock, &cflags);
     if (!windows[handle].close_requested) {
         windows[handle].close_requested = 1;
-        s_pending_close_count++;
+        (void)__atomic_add_fetch(&s_pending_close_count, 1u, __ATOMIC_RELEASE);
     }
     windows[handle].close_req_gen = gen;
     spin_unlock_irqrestore(&s_close_lock, cflags);

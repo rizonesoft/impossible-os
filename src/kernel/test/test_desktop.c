@@ -2357,43 +2357,79 @@ static void test_input_key_event_queue_and_dispatch(void)
                    "consumed hotkey does not leak to console ring");
     input_set_hotkey_handler((input_hotkey_fn)0);
 
-    /* Exact 64-event capacity, 65th rejected, FIFO preserved, wraparound */
+    /* Exact KEY_EVENT_QUEUE_SIZE (512) capacity, 513th rejected, FIFO + wraparound */
     input_key_queue_reset();
-    for (i = 0; i < 64; i++) {
-        ev.scancode  = (uint8_t)(0x10 + (i & 0x3F));
-        ev.ascii     = (char)('0' + (i % 10));
-        ev.modifiers = 0;
-        ev.pressed   = 1;
-        ev.extended  = 0;
-        TEST_ASSERT_EQ((uint64_t)(int64_t)input_push_key_event(&ev), (uint64_t)0,
-                       "first 64 key_events fit in queue");
+    {
+        uint32_t push_failures = 0u;
+        uint32_t pop_mismatches = 0u;
+        uint32_t wrap_failures = 0u;
+        for (i = 0; i < (int)KEY_EVENT_QUEUE_SIZE; i++) {
+            ev.scancode  = (uint8_t)(0x10 + (i & 0x3F));
+            ev.ascii     = (char)('0' + (i % 10));
+            ev.modifiers = 0;
+            ev.pressed   = 1;
+            ev.extended  = 0;
+            if (input_push_key_event(&ev) != 0)
+                push_failures++;
+        }
+        TEST_ASSERT_EQ((uint64_t)push_failures, (uint64_t)0,
+                       "all KEY_EVENT_QUEUE_SIZE events fit in queue");
+        TEST_ASSERT_EQ((uint64_t)input_key_queue_pending(), (uint64_t)KEY_EVENT_QUEUE_SIZE,
+                       "queue holds exact KEY_EVENT_QUEUE_SIZE pending events");
+        TEST_ASSERT_EQ((uint64_t)input_key_queue_drops(), (uint64_t)0,
+                       "no drops at exact queue capacity");
+        /* Next push rejected */
+        ev.scancode = 0x55;
+        ev.ascii = 'Z';
+        TEST_ASSERT_EQ((uint64_t)(int64_t)input_push_key_event(&ev),
+                       (uint64_t)(int64_t)-1, "overflow key_event is rejected");
+        TEST_ASSERT_EQ((uint64_t)input_key_queue_drops(), (uint64_t)1,
+                       "overflow push increments drop count to 1");
+        /* Pop 16 and verify FIFO order, then push 16 more to verify wraparound */
+        for (i = 0; i < 16; i++) {
+            if (input_pop_key_event(&ev) != 1 ||
+                ev.scancode != (uint8_t)(0x10 + (i & 0x3F)))
+                pop_mismatches++;
+        }
+        TEST_ASSERT_EQ((uint64_t)pop_mismatches, (uint64_t)0,
+                       "FIFO pop preserves exact event order");
+        for (i = 0; i < 16; i++) {
+            ev.scancode = (uint8_t)(0x60 + i);
+            ev.ascii = 'w';
+            if (input_push_key_event(&ev) != 0)
+                wrap_failures++;
+        }
+        TEST_ASSERT_EQ((uint64_t)wrap_failures, (uint64_t)0,
+                       "wraparound pushes succeed after pop");
+        TEST_ASSERT_EQ((uint64_t)input_key_queue_pending(), (uint64_t)KEY_EVENT_QUEUE_SIZE,
+                       "wrapped queue reaches full capacity again");
     }
-    TEST_ASSERT_EQ((uint64_t)input_key_queue_pending(), (uint64_t)64,
-                   "queue holds exact 64 pending events");
-    TEST_ASSERT_EQ((uint64_t)input_key_queue_drops(), (uint64_t)0,
-                   "no drops at exact capacity 64");
-    /* 65th push rejected */
-    ev.scancode = 0x55;
-    ev.ascii = 'Z';
-    TEST_ASSERT_EQ((uint64_t)(int64_t)input_push_key_event(&ev),
-                   (uint64_t)(int64_t)-1, "65th key_event is rejected");
-    TEST_ASSERT_EQ((uint64_t)input_key_queue_drops(), (uint64_t)1,
-                   "65th push increments drop count to 1");
-    /* Pop 16 and verify FIFO order, then push 16 more to verify wraparound */
-    for (i = 0; i < 16; i++) {
-        TEST_ASSERT_EQ((uint64_t)input_pop_key_event(&ev), (uint64_t)1,
-                       "FIFO pop succeeds");
-        TEST_ASSERT_EQ((uint64_t)ev.scancode, (uint64_t)(uint8_t)(0x10 + (i & 0x3F)),
-                       "FIFO preserves exact event order");
+
+    /* Headless PS/2 type-ahead regression: 40 make+break pairs (80 events,
+     * exceeding the old 64-slot queue) before the first terminal_trygetchar()
+     * must deliver all 40 characters without truncation. */
+    {
+        uint32_t ta_mismatches = 0u;
+        keyboard_reset_state();
+        input_set_live_desktop(0);
+        terminal_test_force_open();
+        for (i = 0; i < 40; i++) {
+            /* Alternate 'a' (0x1E) and 'b' (0x30) with make + break */
+            uint8_t make = (i & 1) ? 0x30u : 0x1Eu;
+            keyboard_inject_scancode(make);
+            keyboard_inject_scancode((uint8_t)(make | 0x80u));
+        }
+        for (i = 0; i < 40; i++) {
+            char expected = (i & 1) ? 'b' : 'a';
+            if (terminal_trygetchar() != expected)
+                ta_mismatches++;
+        }
+        TEST_ASSERT_EQ((uint64_t)ta_mismatches, (uint64_t)0,
+                       "40 headless PS/2 make/break type-ahead pairs deliver intact");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
+                       "terminal ring empty after 40 type-ahead chars");
+        terminal_test_force_close();
     }
-    for (i = 0; i < 16; i++) {
-        ev.scancode = (uint8_t)(0x60 + i);
-        ev.ascii = 'w';
-        TEST_ASSERT_EQ((uint64_t)(int64_t)input_push_key_event(&ev), (uint64_t)0,
-                       "wraparound push succeeds after pop");
-    }
-    TEST_ASSERT_EQ((uint64_t)input_key_queue_pending(), (uint64_t)64,
-                   "wrapped queue reaches full capacity 64 again");
 
     /* USB HID function-key (F7-F12) and PrintScreen parity with PS/2 */
     input_key_queue_reset();
@@ -2972,6 +3008,29 @@ static void test_input_terminal_launch_and_reap_lifecycle(void)
         }
         wm_test_set_client_surface(h_draw, (uint32_t *)0, 0u, 0u, 0u);
         wm_destroy_window(h_draw);
+    }
+
+    /* 9. Stationary drag suppresses full-frame redraws from terminal_putchar()
+     *    and resumes repaint immediately when drag ends. */
+    {
+        int h_drag = wm_test_install_window(20, 20, 320, 200);
+        uint32_t gen_drag;
+        TEST_ASSERT(h_drag >= 0, "installed WM slot for drag-suppression test");
+        gen_drag = wm_get_window_generation(h_drag);
+        terminal_test_force_close();
+        terminal_test_bind_window(h_drag, gen_drag);
+        wm_test_set_dragging(h_drag, 1);
+        wm_test_clear_dirty();
+        terminal_putchar('X');
+        terminal_putchar('Y');
+        TEST_ASSERT_EQ((uint64_t)terminal_is_dirty(), (uint64_t)1,
+                       "terminal_putchar marks term_dirty during drag");
+        TEST_ASSERT_EQ((uint64_t)wm_needs_redraw(), (uint64_t)0,
+                       "stationary drag suppresses wm_needs_redraw on terminal output");
+        wm_test_set_dragging(h_drag, 0);
+        TEST_ASSERT_EQ((uint64_t)wm_needs_redraw(), (uint64_t)1,
+                       "drag release wakes wm_needs_redraw for pending terminal damage");
+        wm_destroy_window(h_drag);
     }
 
     terminal_test_set_window_creator((int (*)(void))0);

@@ -38,6 +38,10 @@ uint16_t input_get_modifiers(void);
  * focused control -> focused terminal (dropping unhandled or unfocused keys
  * on a live desktop; falling back to open terminal or console ring only in
  * non-live headless/boot/test modes). */
+/* Capacity of the IRQ-safe key event queue. 512 slots hold 256 full PS/2
+ * make+break pairs, matching TERM_INPUT_BUF (255-char headless type-ahead). */
+#define KEY_EVENT_QUEUE_SIZE 512u
+
 struct key_event {
     uint8_t  scancode;   /* Set 1 make scancode (bit 7 clear; 0 if unmapped) */
     char     ascii;      /* Translated character (0 for non-character keys) */

@@ -464,9 +464,11 @@ void terminal_putchar(char c)
         cursor_row = TERM_ROWS - 1;
     }
 
+    /* Publish terminal damage via term_dirty only: wm_needs_redraw() consumes
+     * terminal_is_dirty() when no window drag is active, and end_drag() marks
+     * WM dirty on release so output during a stationary drag never triggers
+     * redundant full-screen composites while terminal_render() is skipped. */
     __atomic_store_n(&term_dirty, 1, __ATOMIC_RELEASE);
-    if (term_window_valid())
-        wm_mark_dirty();
 }
 
 void terminal_puts(const char *s, int len)

@@ -211,7 +211,7 @@ static const uint8_t hid_usage_to_set1[HID_USAGE_MAX] = {
 };
 
 /* --- IRQ-safe key event queue --- */
-#define KEY_EVENT_QUEUE_SIZE 64
+/* KEY_EVENT_QUEUE_SIZE is defined in include/kernel/input.h (512 slots). */
 
 struct queued_key_event {
     struct key_event ev;
