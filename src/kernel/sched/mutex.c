@@ -657,7 +657,8 @@ retry_ordinary_handoff:
                 continue;
             if (sthr->wait_deadline_ns != 0ULL && now >= sthr->wait_deadline_ns)
                 continue;
-            if (sub->wait_seq < cand_seq) {
+            if (sub->wait_seq < cand_seq ||
+                (cand && sub->wait_seq == cand_seq && sub < cand)) {
                 cand_seq = sub->wait_seq;
                 cand = sub;
             }
@@ -843,7 +844,15 @@ void mutex_release_on_retire(mutex_t *m, struct thread *thr)
             m->on_abandon(m->ob_owner_body);
         mutex_unlock_core_locked(m, thr->parent_task, thr->id, thr);
     } else {
-        thread_held_mutex_remove(thr, m);
+        /* Only unlink m if it is genuinely still on thr's held list; never
+         * touch m->held_prev/held_next if another thread now owns m. */
+        mutex_t *cur_hm;
+        for (cur_hm = thr->held_mutex_head; cur_hm; cur_hm = cur_hm->held_next) {
+            if (cur_hm == m) {
+                thread_held_mutex_remove(thr, m);
+                break;
+            }
+        }
     }
     spin_unlock_irqrestore(&m->guard, rflags);
 }

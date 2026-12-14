@@ -806,15 +806,17 @@ static void sched_thread_cleanup_wait_state(struct thread *thr)
     sem = thr->sem_blocked_on;
     if (sem)
         sem_detach_thread(sem, thr);
-    /* Release every mutex owned by (or directly handed off to) this retiring
-     * thread BEFORE releasing wait_pinned_objs so waiters are never stranded. */
+    /* Detach multi-object subscriptions FIRST (consuming any unacknowledged
+     * WaitAny mutex handoff exactly once while preventing any further handoff),
+     * then release all remaining mutexes owned by this retiring thread BEFORE
+     * releasing wait_pinned_objs so waiters are never stranded. */
+    sched_wait_sub_detach_all(thr);
     while (thr->held_mutex_head) {
         mutex_t *hm = thr->held_mutex_head;
         mutex_release_on_retire(hm, thr);
         if (thr->held_mutex_head == hm)
             break;
     }
-    sched_wait_sub_detach_all(thr);
     task_abort_create_txn(thr);
 }
 

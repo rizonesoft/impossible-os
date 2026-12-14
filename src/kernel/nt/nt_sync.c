@@ -1422,26 +1422,31 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
                 }
                 for (i = 0; i < count; i++) {
                     int abandoned = 0;
+                    int acquired = 0;
                     struct sched_wait_sub *sub_i = subs ? &subs[i] : (struct sched_wait_sub *)0;
+                    uint64_t pf = local_irq_save();
                     if (thr && subs) {
                         uint8_t zero = 0u;
                         if (!__atomic_compare_exchange_n(&thr->wait_any_claimed, &zero, 1u, 0,
                                                          __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
                             /* A concurrent direct mutex handoff just arrived; handle it on retry. */
+                            local_irq_restore(pf);
                             break;
                         }
                     }
-                    if (wait_try_acquire_before_sub(bodies[i], types[i], sub_i,
-                                                    eff_deadline,
-                                                    &abandoned, &limit_hit)) {
+                    acquired = wait_try_acquire_before_sub(bodies[i], types[i], sub_i,
+                                                           eff_deadline,
+                                                           &abandoned, &limit_hit);
+                    if (!acquired && thr && subs)
+                        __atomic_store_n(&thr->wait_any_claimed, 0u, __ATOMIC_RELEASE);
+                    local_irq_restore(pf);
+                    if (acquired) {
                         wait_commit_abandoned(bodies[i], types[i]);
                         nt_multi_wait_cleanup(thr, timer_armed, subs, bodies, types, count);
                         return abandoned
                                ? (NTSTATUS)(STATUS_ABANDONED + i)
                                : (NTSTATUS)(STATUS_WAIT_0 + i);
                     }
-                    if (thr && subs)
-                        __atomic_store_n(&thr->wait_any_claimed, 0u, __ATOMIC_RELEASE);
                 }
                 if (thr && subs && __atomic_load_n(&thr->wait_any_claimed, __ATOMIC_ACQUIRE) != 0u)
                     continue;
