@@ -994,6 +994,23 @@ uint64_t mm_pressure_test_get_blocked_entries(void)
     return __atomic_load_n(&s_test_blocked_entries, __ATOMIC_RELAXED);
 }
 
+int mm_pressure_test_has_active_waiter(void)
+{
+    uint64_t flags;
+    uint32_t i;
+    int found = 0;
+
+    spin_lock_irqsave(&s_waitq_lock, &flags);
+    for (i = 0; i < MM_PRESSURE_MAX_WAITERS; i++) {
+        if (s_waitq[i].active) {
+            found = 1;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&s_waitq_lock, flags);
+    return found;
+}
+
 uint64_t mm_pressure_test_waitq_ticks_for_ms(uint64_t rem_ms)
 {
     return mm_pressure_waitq_ticks_for_ns(rem_ms * 1000000ULL);

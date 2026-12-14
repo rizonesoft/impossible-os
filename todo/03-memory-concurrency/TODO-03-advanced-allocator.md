@@ -283,6 +283,13 @@ Poll PMM free-frame count at 1 Hz; broadcast pressure level to registered callba
   - P3, plan pass at `7c2951725`, `src/kernel/test/test_pressure.c:552-589`
   - Recommendation: Require successful helper creation and observed 2000 Hz and 64 Hz rates, synchronize the helper with the specific blocked waiter, explicitly exercise the LAPIC fallback, and measure the interval using an independent calibrated counter. Report unsupported configurations explicitly.
 
+- [ ] An old-rate LAPIC expiration can still escape the IRR checks
+  - P2, plan pass at `7d3e11c13`, `src/kernel/drivers/lapic.c:1401-1419`
+  - Recommendation: Quiesce the outgoing countdown and reconcile pending expiration before publishing the new epoch. Add a deterministic regression forcing expiration between the final IRR sample and timer replacement, with an independent elapsed-time reference.
+- [ ] The slowdown regression can pass without a mid-wait transition
+  - P3, plan pass at `7d3e11c13`, `src/kernel/test/test_pressure.c:563-612`
+  - Recommendation: Require a successful 2000 Hz setup or explicitly report an unsupported configuration. Synchronize with the specific live waiter, verify successful release to 64 Hz before that waiter completes, and measure elapsed time using an independent calibrated counter while exercising the LAPIC fallback.
+
 
 ---
 

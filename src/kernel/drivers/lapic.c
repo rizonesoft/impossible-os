@@ -1387,24 +1387,26 @@ int lapic_timer_set_hz(uint32_t new_hz)
             return -1;   /* caller logs after releasing its locks */
     }
 
-    /* Bank completed ticks, any already-expired old-rate interrupt pending in
-     * LAPIC IRR (while IRQs are masked under s_timer_mode_lock), AND the
-     * elapsed partial-tick fraction of the current LAPIC countdown before
-     * rewriting ICR, so mid-tick or boundary heartbeat reprogramming charges
-     * every tick at its true rate on MONO_SRC_LAPIC. */
+    /* Quiesce the outgoing countdown (Intel SDM Vol 3A 10.5.4: writing ICR=0
+     * stops the LAPIC timer immediately) BEFORE sampling IRR and publishing
+     * the new epoch, so zero old-rate expirations can occur between the IRR
+     * check and programming the new ICR. */
     {
         uint32_t irr_reg = 0x200u + (((uint32_t)LAPIC_TIMER_VECTOR >> 5) * 0x10u);
         uint32_t irr_bit = 1u << ((uint32_t)LAPIC_TIMER_VECTOR & 31u);
         uint32_t old_icr = lapic_read(LAPIC_REG_TIMER_ICR);
-        int irr1 = (lapic_read(irr_reg) & irr_bit) ? 1 : 0;
         uint32_t old_ccr = lapic_read(LAPIC_REG_TIMER_CCR);
-        int irr2 = (lapic_read(irr_reg) & irr_bit) ? 1 : 0;
-        uint32_t elapsed = 0u;
+        int irr_pending;
         uint64_t partial_ns = 0ULL;
-        uint64_t extra_ticks = (uint64_t)(irr2 ? 1u : 0u);
+        uint64_t extra_ticks = 0ULL;
 
-        if (irr1 == irr2) {
-            elapsed = (old_icr > old_ccr) ? (old_icr - old_ccr) : 0u;
+        lapic_write(LAPIC_REG_TIMER_ICR, 0u);
+        irr_pending = (lapic_read(irr_reg) & irr_bit) ? 1 : 0;
+
+        if (irr_pending) {
+            extra_ticks = 1ULL;
+        } else if (old_icr > old_ccr) {
+            uint32_t elapsed = old_icr - old_ccr;
             partial_ns = ((uint64_t)elapsed * 1000000ULL) / (uint64_t)cal_ticks_per_ms;
         }
         mono_clock_tick_rebase_partial(new_hz, partial_ns, extra_ticks);
