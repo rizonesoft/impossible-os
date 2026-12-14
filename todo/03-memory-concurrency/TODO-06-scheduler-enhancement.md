@@ -576,7 +576,7 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
   - Reconciled (`9013d129f`): `ObpFreeHandle()` clears `job_self_exit_pending`, sets `exit_status`, and runs `sched_task_retire_all(cur)` before restoring IRQs, then exits; last-close vs sibling-termination runtime test is not yet implemented.
 - [/] The 64-mutex discovery limit still permits cyclic self-sustainment
   - P2, reconciliation pass at `14d03ad24`, `src/kernel/sched/mutex.c:1016-1020`
-  - Reconciled (`9013d129f`): raised `PI_COMP_MAX_MUTEXES` to 512 and `PI_WALK_MAX_ITERS` to 20480 (`PI_WALK_SLOTS * SCHED_PRIO_LEVELS`), covering the 512-thread table's reachable mutex component; 65-mutex cycle deboost runtime test is not yet implemented.
+  - Reconciled (`9013d129f`, superseded by `09551e70e`): replaced the fixed `comp_m[]` array with an intrusive `mutex_t::pi_comp_next` component list under `s_pi_lock` (zero fixed mutex cap; covers arbitrary multi-wait fanout) and added `test_sched_unbounded_cyclic_pi_deboost` (513-mutex intact-cycle withdrawal regression, awaiting Orchestrator runtime execution).
 - [/] IRQ masking does not protect a blocking last-close callback from cancellation
   - P2, reconciliation pass at `14d03ad24`, `src/kernel/ob/handle_table.c:363-386`
   - Reconciled (`9013d129f`): added `thr->pending_close_body` on `struct thread`; `ObpFreeHandle()` detaches the slot and records `pending_close_body` under `local_irq_save()`, restores IRQs for potentially blocking `on_close(body, 0)`, then re-masks IRQs to atomically claim and `ObDereferenceObject(drop)`, while `sched_thread_cleanup_wait_state()` drains `pending_close_body` on cancellation; contended IXFS delete-on-close runtime test is not yet implemented.
@@ -589,6 +589,31 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
 - [/] Reconciliation still overstates PI closure and lacks the requested regressions
   - P3, reconciliation pass at `14d03ad24`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:561-569`
   - Reconciled: corrected line 538 and §17 PI bounds to 512 mutexes / 20480 expansions under `s_pi_lock`, and explicitly distinguished unimplemented runtime cancellation/handle-replacement/cyclic-deboost regressions from pending Orchestrator execution.
+
+- [/] Cancellation can discard the last-close callback entirely
+  - P1, reconciliation pass at `f4b4c6ca5`, `src/kernel/ob/handle_table.c:387-397`
+  - Reconciled (`09551e70e`): non-file objects (`job_on_close`, `timer_on_close`, etc.) now keep `local_irq_save()` held continuously across slot detach, `on_close`, `ObDereferenceObject`, and deferred job self-exit; cancellable `ObpFileType` closes transfer ownership to `sys_wq` before restoring IRQs; live sibling-cancellation runtime test is not yet implemented.
+- [/] Deferred self-exit publishes TASK_DEAD before completing death notifications
+  - P1, reconciliation pass at `f4b4c6ca5`, `src/kernel/ob/handle_table.c:408-418`
+  - Reconciled (`09551e70e`): `ObpFreeHandle()` invokes `task_exit_from_fault(code)` directly while `local_irq_save()` is still held (single non-yielding, non-logging transition owning retirement, teardown, parent wakeup, and auto-reap, handling PID 0 without calling `task_terminate_remote`).
+- [/] Draining a pending file close can block the retiring process forever
+  - P1, reconciliation pass at `f4b4c6ca5`, `src/kernel/sched/sched.c:812-817`
+  - Reconciled (`09551e70e`): cancellable `ObpFileType` closes transfer to the live, uncancellable `sys_wq` worker via refcounted `ob_async_close_req` (with `on_sys_wq` inline guard to avoid self-deadlock), and `sched_thread_cleanup_wait_state()` only performs a non-blocking ref drop via `obp_release_pending_close_req()`; live contended-IXFS cancellation runtime test is not yet implemented.
+- [/] Priority publication still precedes cancellation-safe PI propagation
+  - P1, reconciliation pass at `f4b4c6ca5`, `src/kernel/sched/sched.c:946-959`
+  - Reconciled (`09551e70e`): wrapped both `sched_set_thread_priority()` and `sched_set_thread_nt_priority()` in an outer `local_irq_save()`/`local_irq_restore()` interval spanning `rq->lock` priority publication through `mutex_propagate_thread_pi()`; boundary-cancellation runtime test is not yet implemented.
+- [/] The 512-mutex cap still permits self-sustaining cyclic donations
+  - P2, reconciliation pass at `f4b4c6ca5`, `src/kernel/sched/mutex.c:1017-1021`
+  - Reconciled (`09551e70e`): replaced the fixed `comp_m[]` array with an intrusive `mutex_t::pi_comp_next` list (`pi_in_comp`, `pi_ob_pinned`) serialized by `s_pi_lock`, eliminating the mutex cap entirely, and added `test_sched_unbounded_cyclic_pi_deboost` (513-mutex intact-cycle withdrawal regression in `src/kernel/test/test_sched.c`, awaiting Orchestrator runtime execution).
+- [/] Cancellation can release the same VFS open twice
+  - P2, reconciliation pass at `f4b4c6ca5`, `src/kernel/sched/sched.c:812-817`
+  - Reconciled (`09551e70e`): `file_on_close()` and `file_on_delete()` in `src/kernel/ob/ob_file.c` atomically exchange `fo->pipe_id` and `fo->vfs_node` before closing for exact-once release, and cancellable file closes execute on `sys_wq`; two-open cancellation runtime test is not yet implemented.
+- [ ] NT stdin polling still excludes lower-priority runnable threads
+  - P2, reconciliation pass at `f4b4c6ca5`, `src/kernel/nt/nt_syscall.c:811-819`
+  - Blocked on out-of-lease file: `src/kernel/nt/nt_syscall.c` remains leased by `main` (`TODO-12 §44`), so `expand-lease` refuses it; `lane_bus.py message --to main --kind improve` sent (`9ecd059d7eb5`) for `main` to switch `NtReadFile` stdin polling to a blocking wait.
+- [/] The reconciliation record still claims complete PI coverage
+  - P3, reconciliation pass at `f4b4c6ca5`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:577-579`
+  - Reconciled: corrected line 579 and §17 to record the unbounded intrusive `pi_comp_next` component list and `test_sched_unbounded_cyclic_pi_deboost` (`09551e70e`), kept `nt_syscall.c` open `[ ]`, and kept unimplemented cancellation runtime tests explicitly distinguished from pending Orchestrator execution.
 
 ## 2. Dynamic Priority Aging
 
@@ -930,7 +955,7 @@ Section 1 (40-Level Priority Queues + O(1) Bitmap Dequeue) stopped its review ch
   - Status at HEAD: Implemented in `src/kernel/sched/sched.c` (detaches array/overflow mutex waiters and recomputes PI including overflow waiters after releasing rq lock); awaits Orchestrator verification.
 - [/] Inherited priority changes stop at the first mutex
   - P2, round pass at `95682c8a2`, `src/kernel/sched/sched.c:699-709`
-  - Status at HEAD: Two-phase strip-and-recompute iterative PI worklist (`s_pi_wl` guarded by `s_pi_lock` under `spin_lock_irqsave`, up to 512 reachable mutexes and 20480 expansions, 512-thread bitset, zero recursion, zero arbitrary 8-hop cutoff, stripping cyclic boosts before monotone recompute) implemented in `src/kernel/sched/mutex.c` (`9013d129f`); live cancellation/cyclic-deboost runtime regressions are not yet implemented and full suite execution awaits Orchestrator.
+  - Status at HEAD: Two-phase strip-and-recompute iterative PI worklist using an unbounded intrusive `mutex_t::pi_comp_next` component list (`s_pi_wl` guarded by `s_pi_lock` under `spin_lock_irqsave`, 512-thread bitset, 20480-expansion monotone fixpoint, zero recursion, zero fixed mutex cap) implemented in `src/kernel/sched/mutex.c` with `test_sched_unbounded_cyclic_pi_deboost` (513-mutex intact-cycle withdrawal regression) in `src/kernel/test/test_sched.c` (`09551e70e`); full suite execution awaits Orchestrator.
 - [/] Failed NtCreateProcess calls permanently consume task capacity
   - P2, round pass at `95682c8a2`, `src/kernel/nt/nt_process.c:169-178`
   - Status at HEAD: `NtCreateProcess_handler` pre-allocates `PROCESS_OBJECT` and caller handle before `task_create_nt_process()`, which reserves an exclusive unpublished slot (`task_reserve_slot` + cancellation-safe `create_txn`), completes token, job, quota, stack, handle-table init, unveil, strict handle inheritance, filter attach, and canonical `PROCESS_OBJECT` binding privately, then publishes via `task_publish_slot()` (advancing `published`, high-water `num_tasks`, and `task_publish_gen()`); awaits Orchestrator runtime verification.
