@@ -819,6 +819,19 @@ def _spawn_supervised(cmd: list, *, cwd: str | None = None, stdin_pipe: bool = F
     try:
         rem = max(0.0, deadline - time.monotonic())
         done.wait(timeout=rem)
+        with lock:
+            if "proc" in state:
+                proc = state["proc"]
+                if time.monotonic() >= deadline:
+                    state["cancelled"] = True
+                    _reap_process_tree(proc, deadline=deadline)
+                    raise ContractError(f"{cmd[0]}: timed out during supervisor launch")
+                return proc
+            if "exc" in state:
+                raise state["exc"]
+            state["cancelled"] = True
+    except ContractError:
+        raise
     except BaseException:
         with lock:
             state["cancelled"] = True
@@ -826,17 +839,6 @@ def _spawn_supervised(cmd: list, *, cwd: str | None = None, stdin_pipe: bool = F
         if proc is not None:
             _reap_process_tree(proc, deadline=deadline)
         raise
-    with lock:
-        if "proc" in state:
-            proc = state["proc"]
-            if time.monotonic() >= deadline:
-                state["cancelled"] = True
-                _reap_process_tree(proc, deadline=deadline)
-                raise ContractError(f"{cmd[0]}: timed out during supervisor launch")
-            return proc
-        if "exc" in state:
-            raise state["exc"]
-        state["cancelled"] = True
     raise ContractError(f"{cmd[0]}: timed out during supervisor launch")
 
 
