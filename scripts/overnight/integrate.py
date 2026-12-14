@@ -4235,9 +4235,13 @@ def _step(args, state: Path, repo: Path) -> int:
             if ready:
                 made.extend(cycle.run(ready))
             failed_bases: set[str] = set()
-            for _key, uh, ubase_s, force_reeval, sup_at in eligible[:BATCH_MAX]:
+            replayed_count = 0
+            for _key, uh, ubase_s, force_reeval, sup_at in eligible:
                 if ubase_s in failed_bases:
                     continue
+                if replayed_count >= BATCH_MAX:
+                    break
+                replayed_count += 1
                 replayed = cycle.replay_on_base(uh, ubase_s, force_reeval=force_reeval, supersedes=sup_at)
                 made.extend(replayed)
                 if any(

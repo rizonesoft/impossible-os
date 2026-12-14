@@ -1309,3 +1309,74 @@ def test_stale_successful_probe_invalidated_by_subsequent_replay_lookup_failure(
     out2 = json.loads(capsys.readouterr().out)
     assert replay_timeouts == 1
     assert out2["replay_backoff"]["h-flaky-1"]["status"] == "exhausted"
+
+
+def test_skipped_failed_base_replays_do_not_consume_batch_capacity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
+):
+    """When 11 fresh handoffs share a missing base followed by 1 healthy handoff, skipping the
+    remaining 10 failed-base handoffs must not consume BATCH_MAX capacity, so the healthy handoff
+    replays in the very same poll."""
+    env = _init_bus_repo(tmp_path, monkeypatch)
+    primary = env["primary"]
+    base_sha = _git(primary, "rev-parse", "HEAD").stdout.strip()
+    worker = tmp_path / "lane-healthy"
+    _git(primary, "worktree", "add", "--detach", "-q", str(worker), base_sha)
+    (worker / "docs" / "a.md").write_text("healthy\n", encoding="utf-8")
+    _git(worker, "add", "docs/a.md")
+    _git(worker, "commit", "-qm", "healthy edit")
+    healthy_sha = _git(worker, "rev-parse", "HEAD").stdout.strip()
+
+    state = integrate.state_dir()
+    state.mkdir(parents=True, exist_ok=True)
+    wt = tmp_path / "integrator-wt"
+    missing_base = "c" * 40
+
+    handoffs: dict[str, dict] = {}
+    records: list[dict] = []
+    for i in range(1, 12):
+        hid = f"h-miss-{i:02d}"
+        handoffs[hid] = {
+            "id": hid, "state": "rejected", "base_sha": base_sha, "head_sha": healthy_sha,
+            "commits": [healthy_sha], "reject_main_sha": missing_base,
+            "todo_file": "todo/t.md", "section": i, "created_at": float(i),
+        }
+        records.append({
+            "at": 100.0 + i, "handoff": hid, "head_sha": healthy_sha, "base": "a" * 40,
+            "members": [hid], "solo": True, "verdict": "land", "reason": "checks green",
+        })
+    handoffs["h-z-healthy"] = {
+        "id": "h-z-healthy", "state": "landed", "base_sha": base_sha, "head_sha": healthy_sha,
+        "commits": [healthy_sha], "pre_integration_main_sha": base_sha,
+        "todo_file": "todo/t.md", "section": 99, "created_at": 99.0,
+    }
+    records.append({
+        "at": 200.0, "handoff": "h-z-healthy", "head_sha": healthy_sha, "base": "a" * 40,
+        "members": ["h-z-healthy"], "solo": True, "verdict": "land", "reason": "checks green",
+    })
+    integrate.write_ledger(state, records)
+
+    monkeypatch.setattr(integrate, "read_handoffs", lambda r: handoffs)
+    monkeypatch.setattr(integrate.Lander, "recheck", lambda self: [])
+    monkeypatch.setattr(
+        integrate, "_compare",
+        lambda st, r, locked=True, handoffs=None: integrate.compare(integrate.read_ledger(st)[0], handoffs or {}),
+    )
+    monkeypatch.setattr(integrate, "sandbox_argv", lambda *a, **kw: [])
+    monkeypatch.setattr(
+        integrate.verify_tier, "_run_group",
+        lambda argv, cwd, timeout=60, env=None, pass_fds=(): subprocess.CompletedProcess(
+            argv, 0, json.dumps({"exit": 0, "label": "verify-lint", "state": "complete"}) + "\n", "",
+        ),
+    )
+    monkeypatch.setattr(
+        integrate.Cycle, "plan",
+        lambda self, paths, pfile="<p>": [{"label": "lint", "argv": ["true"], "heavy": False}],
+    )
+
+    ns = type("Args", (), {"worktree": wt})()
+    assert integrate._step(ns, state, primary) == 0
+    out = json.loads(capsys.readouterr().out)
+    by_h = {o["handoff"]: o for o in out["observations"]}
+    assert "h-z-healthy" in by_h and by_h["h-z-healthy"]["verdict"] == "land"
+    assert len(out["observations"]) == 2  # 1 failed-base lookup + 1 healthy replay
