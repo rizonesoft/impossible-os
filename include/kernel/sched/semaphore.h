@@ -33,6 +33,7 @@ typedef struct semaphore {
     struct thread    *overflow_tail;                  /* intrusive overflow FIFO tail */
     struct sched_wait_sub *multi_waiters;             /* NtWaitForMultipleObjects subscribers */
     uint64_t          ready_since_ns;                 /* monotonic ns of 0->positive transition */
+    uint64_t          last_signal_ns;                 /* monotonic ns of most recent permit signal */
     const char       *name;                           /* debug name */
 } semaphore_t;
 
@@ -42,6 +43,7 @@ typedef struct semaphore {
                          .overflow_tail = (struct thread *)0, \
                          .multi_waiters = (struct sched_wait_sub *)0, \
                          .ready_since_ns = ((c) > 0 ? 1ULL : 0ULL), \
+                         .last_signal_ns = ((c) > 0 ? 1ULL : 0ULL), \
                          .name = (n) }
 
 /* --- API --- */

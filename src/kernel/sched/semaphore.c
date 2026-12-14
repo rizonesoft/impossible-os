@@ -58,8 +58,10 @@ static void sem_subs_on_consume_locked(semaphore_t *s)
     struct sched_wait_sub *sub;
     uint32_t cap = (s->count > 0) ? (uint32_t)s->count : 0u;
 
-    if (cap == 0u)
+    if (cap == 0u) {
         s->ready_since_ns = 0ULL;
+        s->last_signal_ns = 0ULL;
+    }
     for (sub = s->multi_waiters; sub; sub = sub->next) {
         if (sub->sem_eligible > 0u)
             sub->sem_eligible--;
@@ -77,6 +79,7 @@ void sem_init(semaphore_t *s, const char *name, int32_t initial_count)
     s->overflow_tail = (struct thread *)0;
     s->multi_waiters = (struct sched_wait_sub *)0;
     s->ready_since_ns = (initial_count > 0) ? 1ULL : 0ULL;
+    s->last_signal_ns = (initial_count > 0) ? 1ULL : 0ULL;
     s->name = name;
 }
 
@@ -94,9 +97,12 @@ void sem_sub_attach(semaphore_t *s, struct sched_wait_sub *sub)
         uint64_t dl = sub->thr
             ? __atomic_load_n(&sub->thr->wait_deadline_ns, __ATOMIC_ACQUIRE)
             : 0ULL;
+        /* Only credit pre-existing permits after dl if EVERY permit currently
+         * in s was signaled strictly before dl (last_signal_ns < dl), so a
+         * late post-deadline permit can never be credited via an old timestamp. */
         if (s->count > 0 && sub->thr &&
             (dl == 0ULL || now < dl ||
-             (s->ready_since_ns != 0ULL && s->ready_since_ns < dl)))
+             (s->last_signal_ns != 0ULL && s->last_signal_ns < dl)))
             sub->sem_eligible = (uint32_t)s->count;
         else
             sub->sem_eligible = 0u;
@@ -301,6 +307,7 @@ void sem_signal(semaphore_t *s)
     if (added > 0u) {
         if (before <= 0 && s->count > 0)
             s->ready_since_ns = now ? now : 1ULL;
+        s->last_signal_ns = now ? now : 1ULL;
         sem_subs_on_signal_locked(s, now, added);
     }
     sem_notify_multi_locked(s, now, added);
@@ -329,6 +336,7 @@ void sem_signal_n(semaphore_t *s, int32_t n)
     if (added > 0u) {
         if (before <= 0 && s->count > 0)
             s->ready_since_ns = now ? now : 1ULL;
+        s->last_signal_ns = now ? now : 1ULL;
         sem_subs_on_signal_locked(s, now, added);
     }
     sem_notify_multi_locked(s, now, added);
@@ -364,6 +372,7 @@ int sem_signal_checked(semaphore_t *s, int32_t n, int32_t max_count,
     if (added > 0u) {
         if (before <= 0 && s->count > 0)
             s->ready_since_ns = now ? now : 1ULL;
+        s->last_signal_ns = now ? now : 1ULL;
         sem_subs_on_signal_locked(s, now, added);
     }
     sem_notify_multi_locked(s, now, added);

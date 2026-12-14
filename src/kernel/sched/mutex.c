@@ -18,6 +18,8 @@
  * ============================================================================ */
 
 #include "kernel/sched/mutex.h"
+#include "kernel/sched/event.h"
+#include "kernel/sched/semaphore.h"
 #include "kernel/sched/irql.h"
 #include "kernel/sched/task.h"
 #include "kernel/sched/ktimer.h"
@@ -28,6 +30,47 @@
 
 /* Track the highest lock order held by the current task (simple detection) */
 static uint32_t current_max_lock_order = 0;
+
+/* Lockless read-only readiness check for a WaitAll subscriber's OTHER objects:
+ * returns 1 if every other subscribed object on sthr appears currently ready
+ * (so this WaitAll transaction is eligible to win FIFO arbitration against
+ * younger ordinary/WaitAny contenders), 0 if any other object is unsignaled. */
+static int mutex_wait_all_others_ready(struct thread *sthr, struct task *st,
+                                       const mutex_t *self_m)
+{
+    uint32_t i, n;
+    struct sched_wait_sub *arr;
+
+    if (!sthr || !st)
+        return 0;
+    arr = sthr->wait_subs;
+    n = sthr->wait_sub_count;
+    if (!arr || n == 0u)
+        return 0;
+    for (i = 0u; i < n; i++) {
+        void *obj = arr[i].obj;
+        uint8_t kind = arr[i].kind;
+        if (!obj || kind == SCHED_WAIT_OBJ_NONE)
+            continue;
+        if (kind == SCHED_WAIT_OBJ_MUTEX) {
+            const mutex_t *om = (const mutex_t *)obj;
+            if (om == self_m)
+                continue;
+            if (atomic_read(&om->locked) &&
+                !(om->owner_task == st->pid && om->owner_thread == sthr->id))
+                return 0;
+        } else if (kind == SCHED_WAIT_OBJ_EVENT) {
+            const event_t *ev = (const event_t *)obj;
+            if (!atomic_read(&ev->state))
+                return 0;
+        } else if (kind == SCHED_WAIT_OBJ_SEM) {
+            const semaphore_t *s = (const semaphore_t *)obj;
+            if (__atomic_load_n(&s->count, __ATOMIC_ACQUIRE) <= 0)
+                return 0;
+        }
+    }
+    return 1;
+}
 
 static void mutex_overflow_unlink_locked(mutex_t *m, struct thread *thr)
 {
@@ -416,25 +459,34 @@ static void mutex_unlock_core_locked(mutex_t *m, uint32_t owner_task,
     }
 
     int retried_ordinary = 0;
+    uint64_t oldest_ready_wait_all_seq = ~0ULL;
+    uint64_t blocked_ord_seq = ~0ULL;
 
-    /* Only eligible WaitAny subscribers (unclaimed, not timed out) compete in
-     * FIFO sequence order against ordinary/overflow mutex waiters for direct
-     * handoff. WaitAll subscribers cannot accept single-object handoff alone,
-     * so they never stall FIFO handoff to an eligible WaitAny or ordinary
-     * waiter (they are woken whenever the mutex transitions to unlocked). */
+    /* Both eligible WaitAny subscribers and ready WaitAll subscribers (whose
+     * other subscribed objects are currently ready) compete in FIFO sequence
+     * order against ordinary/overflow mutex waiters. Unsatisfied WaitAll
+     * subscribers never stall FIFO handoff to eligible WaitAny/ordinary waiters. */
     for (sub = m->multi_waiters; sub; sub = sub->next) {
         struct thread *sthr = sub->thr;
         struct task *st;
-        if (!sthr || !sub->is_wait_any)
+        if (!sthr)
             continue;
         st = task_get_by_pid(sthr->parent_task);
         if (!st || st->state == TASK_DEAD || sthr->id >= st->num_threads ||
             __atomic_load_n(&sthr->state, __ATOMIC_ACQUIRE) == THREAD_DEAD)
             continue;
-        if (__atomic_load_n(&sthr->wait_any_claimed, __ATOMIC_ACQUIRE) != 0u ||
-            __atomic_load_n(&sthr->wait_outcome, __ATOMIC_ACQUIRE) == THREAD_WAIT_TIMED_OUT)
+        if (__atomic_load_n(&sthr->wait_outcome, __ATOMIC_ACQUIRE) == THREAD_WAIT_TIMED_OUT)
             continue;
-        if (sthr->wait_deadline_ns == 0ULL || now < sthr->wait_deadline_ns) {
+        if (sthr->wait_deadline_ns != 0ULL && now >= sthr->wait_deadline_ns)
+            continue;
+        if (sub->is_wait_any) {
+            if (__atomic_load_n(&sthr->wait_any_claimed, __ATOMIC_ACQUIRE) != 0u)
+                continue;
+            if (sub->wait_seq < oldest_sub_seq)
+                oldest_sub_seq = sub->wait_seq;
+        } else if (mutex_wait_all_others_ready(sthr, st, m)) {
+            if (sub->wait_seq < oldest_ready_wait_all_seq)
+                oldest_ready_wait_all_seq = sub->wait_seq;
             if (sub->wait_seq < oldest_sub_seq)
                 oldest_sub_seq = sub->wait_seq;
         }
@@ -467,8 +519,11 @@ retry_ordinary_handoff:
                 task_wake_thread(wt, wtid);
                 continue;
             }
-            if (oldest_sub_seq < wthr->wait_seq)
+            if (oldest_sub_seq < wthr->wait_seq) {
+                if (wthr->wait_seq < blocked_ord_seq)
+                    blocked_ord_seq = wthr->wait_seq;
                 break;
+            }
             {
                 uint8_t exp = THREAD_WAIT_PENDING;
                 if (__atomic_compare_exchange_n(&wthr->wait_outcome, &exp,
@@ -493,8 +548,11 @@ retry_ordinary_handoff:
             wthr->mutex_blocked_on = (mutex_t *)0;
             task_wake_thread(wt, wtid);
         } else {
-            if (oldest_sub_seq < wthr->wait_seq)
+            if (oldest_sub_seq < wthr->wait_seq) {
+                if (wthr->wait_seq < blocked_ord_seq)
+                    blocked_ord_seq = wthr->wait_seq;
                 break;
+            }
             wthr->mutex_blocked_on = (mutex_t *)0;
             thread_held_mutex_add(wthr, m);
             __atomic_store_n(&wthr->mutex_handed_off, 1u, __ATOMIC_RELEASE);
@@ -515,8 +573,11 @@ retry_ordinary_handoff:
             struct thread *wthr = m->overflow_head;
             struct task *wt;
             uint8_t out;
-            if (oldest_sub_seq < wthr->wait_seq)
+            if (oldest_sub_seq < wthr->wait_seq) {
+                if (wthr->wait_seq < blocked_ord_seq)
+                    blocked_ord_seq = wthr->wait_seq;
                 break;
+            }
             mutex_overflow_unlink_locked(m, wthr);
             if (wthr->mutex_blocked_on != m ||
                 __atomic_load_n(&wthr->state, __ATOMIC_ACQUIRE) != THREAD_BLOCKED)
@@ -567,13 +628,17 @@ retry_ordinary_handoff:
         }
     }
 
-    /* If an eligible WaitAny subscriber won the FIFO sequence comparison (or
-     * no ordinary/overflow waiter was eligible), directly hand off ownership
-     * to the oldest claimable WaitAny subscriber while preserving all other
-     * queued waiters. */
+    /* Direct handoff to the oldest claimable WaitAny subscriber that precedes
+     * BOTH any competing ordinary/overflow waiter (blocked_ord_seq) AND any
+     * ready WaitAll subscriber (oldest_ready_wait_all_seq). A younger WaitAny
+     * subscriber can therefore never bypass an older ordinary waiter or ready
+     * WaitAll after a concurrent claim loss. */
     while (!handed_off) {
         struct sched_wait_sub *cand = (struct sched_wait_sub *)0;
-        uint64_t cand_seq = ~0ULL;
+        uint64_t seq_cap = (blocked_ord_seq < oldest_ready_wait_all_seq)
+                           ? blocked_ord_seq
+                           : oldest_ready_wait_all_seq;
+        uint64_t cand_seq = seq_cap;
         for (sub = m->multi_waiters; sub; sub = sub->next) {
             struct thread *sthr = sub->thr;
             struct task *st;
@@ -628,13 +693,15 @@ retry_ordinary_handoff:
         }
     }
 
-    /* If an eligible WaitAny subscriber lost a concurrent claim/timeout race
-     * after blocking ordinary handoff, retry ordinary/overflow handoff once
-     * so queued waiters still get FIFO handoff without thundering herd. */
-    if (!handed_off && !retried_ordinary && oldest_sub_seq != ~0ULL &&
+    /* If an older WaitAny subscriber lost a concurrent claim/timeout race and
+     * the next oldest eligible contender is an ordinary/overflow waiter (ahead
+     * of any ready WaitAll), retry ordinary/overflow FIFO handoff once. */
+    if (!handed_off && !retried_ordinary &&
+        blocked_ord_seq < oldest_ready_wait_all_seq &&
         (m->num_waiters > 0u || m->overflow_head != (struct thread *)0)) {
         retried_ordinary = 1;
-        oldest_sub_seq = ~0ULL;
+        oldest_sub_seq = oldest_ready_wait_all_seq;
+        blocked_ord_seq = ~0ULL;
         goto retry_ordinary_handoff;
     }
 
