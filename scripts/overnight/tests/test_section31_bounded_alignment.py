@@ -403,7 +403,7 @@ def test_over_budget_adapted_pick_preserves_intervening_edit_through_documented_
     assert claims2[claim_key]["state"] == "fix-requested"
 
 
-def test_historical_reverse_patch_with_distant_tail_edit_resolves_cleanly(tmp_path):
+def test_historical_reverse_patch_with_distant_tail_edit_resolves_cleanly(tmp_path, monkeypatch):
     """A pre-integration historical revert retaining exact reverse patch-id over an intervening distant edit
     in the tail resolves cleanly as a true revert (not attributed to the worker)."""
     repo = _init_repo(tmp_path)
@@ -437,7 +437,103 @@ def test_historical_reverse_patch_with_distant_tail_edit_resolves_cleanly(tmp_pa
         "commits": [w_head],
         "leased_paths": ["src/hist.c"],
     }
+    # Assert that _is_true_revert_commit succeeds directly and actually invokes the Git fallback.
+    fallback_calls: list[str] = []
+    real_git_fb = lane_bus._single_path_overlaps_delta_git
+
+    def _spy_git_fb(*a, **kw):
+        fallback_calls.append(a[3])
+        return real_git_fb(*a, **kw)
+
+    monkeypatch.setattr(lane_bus, "_single_path_overlaps_delta_git", _spy_git_fb)
+    h1_fwd = lane_bus._commit_patch_id(repo, h1, reverse=False)
+    h1_rev = lane_bus._commit_patch_id(repo, h1, reverse=True)
+    rev_fwd = lane_bus._commit_patch_id(repo, rev_sha, reverse=False)
+    assert lane_bus._is_true_revert_commit(
+        repo, h1, rev_sha, orig_fwd=h1_fwd, orig_rev=h1_rev, cand_pid=rev_fwd, path_cache={},
+    ) is True
+    assert "src/hist.c" in fallback_calls
+
     uncertain: list[str] = []
     matches = lane_bus._matching_handoff_commits_on_tip(repo, handoff, rev_sha, uncertain_out=uncertain)
     assert matches == []
     assert uncertain == []
+
+
+def test_bidirectional_block_normalization_and_bounded_failed_shifts(tmp_path):
+    # Base [A, B, A, B, A, A, A] -> worker [X, X, A, B, Y, Y, Y] must keep [A, B] at 2..4.
+    base = ["A\n", "B\n", "A\n", "B\n", "A\n", "A\n", "A\n"]
+    worker = ["X\n", "X\n", "A\n", "B\n", "Y\n", "Y\n", "Y\n"]
+    assert lane_bus._line_opcodes(base, worker) == [
+        ("replace", 0, 2, 0, 2),
+        ("equal", 2, 4, 2, 4),
+        ("replace", 4, 7, 4, 7),
+    ]
+    repo = _init_repo(tmp_path)
+    b_sha = _commit(repo, {"src/blk.c": "".join(base)}, "base")
+    _git(repo, "checkout", "-q", "-b", "w-blk", b_sha)
+    w_sha = _commit(repo, {"src/blk.c": "".join(worker)}, "worker")
+    _git(repo, "checkout", "-q", "main")
+    unrel_sha = _commit(repo, {"src/blk.c": "A\nB\nY\nB\nA\nA\nA\n"}, "unrelated main edit")
+    assert lane_bus._single_path_overlaps_delta_mode(
+        repo, unrel_sha, b_sha, "src/blk.c", {}, b_sha, w_sha, strip_empty=True,
+    ) is False
+
+    # Failed normalization shifts must respect the deadline (deleted prefix [Z] + 500*A + 200k*C).
+    suf = ["A\n"] + ["C\n"] * 200_000
+    a_seq = ["Z\n"] + ["A\n"] * 500 + suf
+    b_seq = ["Q\n"] + suf
+    t0 = time.monotonic()
+    with lane_bus.git_deadline(t0 + 0.03):
+        with pytest.raises((subprocess.TimeoutExpired, lane_bus.AlignBudgetError)):
+            lane_bus._line_opcodes(a_seq, b_seq)
+    assert (time.monotonic() - t0) < 0.25
+
+
+def test_cr_only_and_unterminated_blobs_respect_deadline(monkeypatch):
+    # CR-only 1.5M lines and a 15 MB single unterminated line must both abort promptly under 1 ms deadline.
+    for raw_blob in (b"x\r" * 1_500_000, b"a" * 15_000_000):
+        monkeypatch.setattr(lane_bus, "_git_tree_entry", lambda r, rev, p: ("100644", f"oid-{rev}"))
+        monkeypatch.setattr(lane_bus, "_git_blob", lambda r, rev, p, b=raw_blob: b)
+        t0 = time.monotonic()
+        with lane_bus.git_deadline(t0 + 0.001):
+            with pytest.raises(subprocess.TimeoutExpired):
+                lane_bus._line_delta_profile(Path("."), "revA", "revB", "big.c", strip_empty=True)
+        assert (time.monotonic() - t0) < 0.05
+
+
+def test_git_fallback_matches_insertions_across_blank_lines_and_handles_color_and_binary(tmp_path):
+    repo = _init_repo(tmp_path)
+    base = _commit(repo, {"src/bl.c": "A\n\nB\n"}, "base")
+    payload = "".join(f"line_{i}\n" for i in range(lane_bus.ALIGN_MAX_EDITS + 10))
+    _git(repo, "checkout", "-q", "-b", "w-bl", base)
+    w_sha = _commit(repo, {"src/bl.c": "A\n" + payload + "\nB\n"}, "worker insert before blank")
+    _git(repo, "checkout", "-q", "main")
+    m_sha = _commit(repo, {"src/bl.c": "A\n\n" + payload + "B\n"}, "adapted insert after blank")
+    # Even with color.ui=always set in repo config, git diff fallback parses cleanly and matches across blank line.
+    _git(repo, "config", "color.ui", "always")
+    assert lane_bus._single_path_overlaps_delta_mode(
+        repo, m_sha, base, "src/bl.c", {}, base, w_sha, strip_empty=True,
+    ) is True
+
+    # Binary diff output must raise AlignBudgetError (indeterminate), never return an equal tail.
+    b1 = _commit(repo, {"src/bin.dat": "a\x00b\n"}, "bin1")
+    b2 = _commit(repo, {"src/bin.dat": "c\x00d\n"}, "bin2")
+    with pytest.raises(lane_bus.AlignBudgetError, match="binary"):
+        lane_bus._git_diff_opcodes_for_revs(repo, b1, b2, "src/bin.dat", 1, 1)
+
+
+def test_indexed_overlap_is_fast_on_4000_disjoint_replacement_hunks():
+    # 4,000 disjoint worker replace spans vs 4,000 disjoint candidate replace hunks must complete in O(R log R) (< 0.2s).
+    n_hunks = 4000
+    w_rep = [(i * 4, i * 4 + 1, {f"w{i}\n"}) for i in range(n_hunks)]
+    cand_ops = [("replace", i * 4 + 2, i * 4 + 3, i, i + 1) for i in range(n_hunks)]
+    s_head = [f"c{i}\n" for i in range(n_hunks)]
+    equal_runs = [(0, n_hunks * 4, 0)]
+    t0 = time.monotonic()
+    res = lane_bus._ops_overlap_worker_indexed(
+        set(), w_rep, {}, n_hunks * 4, n_hunks * 4, s_head, equal_runs, cand_ops, norm_set_fn=set,
+    )
+    elapsed = time.monotonic() - t0
+    assert res is False
+    assert elapsed < 0.25
