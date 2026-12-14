@@ -40,3 +40,17 @@ int pe_overlaps_range(uintptr_t root, uintptr_t base, uint64_t size);
 int pe_protect_range(uintptr_t root, uintptr_t base, uint64_t pages,
                      uint64_t new_vmm_flags,
                      int (*tell)(void *ctx, uint64_t old_prot), void *ctx);
+
+/* Query whether `va` belongs to a live PE image in `root` (synchronized with
+ * protection transactions). Returns 1 if owned by a live PE image and writes
+ * the image's AllocationBase and current effective VMM protection flags
+ * (backed leaf PTE if present or PAGE_NOACCESS, else deferred BSS run flags);
+ * returns 0 otherwise. */
+int pe_query_va(uintptr_t root, uintptr_t va,
+                uintptr_t *alloc_base_out, uint64_t *vmm_prot_out);
+
+/* Returns 1 if every PE image cloned from `src` into `dst` still matches the
+ * protection generation observed during pe_root_clone() and no protection
+ * transaction is active on `src`; returns 0 if a concurrent protection or
+ * rollback invalidated the fork snapshot. */
+int pe_root_clone_consistent(uintptr_t src, uintptr_t dst);

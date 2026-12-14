@@ -23,6 +23,7 @@
 #include "kernel/mm/user_range.h"
 #include "kernel/nt/kusd.h"
 #include "kernel/nt/service_numbers.h"
+#include "kernel/sched/mutex.h"
 #include "kernel/sched/spinlock.h"
 #include "kernel/sched/task.h"       /* fault_site_enter: the name-map site */
 #include "kernel/rtl/unwind.h"
@@ -306,6 +307,7 @@ typedef struct pe_active_image {
     /* Pages being backed right now, one claim per installer (0 = free). A
      * fault on a claimed page waits for it; other pages proceed. */
     uint64_t     backing_pages[PE_BACKING_SLOTS];
+    uint64_t     cloned_gen; /* s_pe_prot_gen snapshot captured by pe_root_clone() */
     uint8_t      in_use;
     uint8_t      unloading;
     uint8_t      prot_busy;
@@ -336,6 +338,13 @@ static void pe_dz_free_runs(pe_dz_run_t *runs, uintptr_t phys, uint64_t pages)
 
 static pe_active_image_t s_pe_images[PE_MAX_ACTIVE_IMAGES];
 static spinlock_t        s_pe_lock = SPINLOCK_INIT;
+/* PASSIVE_LEVEL mutex serializing pe_protect_range(), pe_root_clone(), and
+ * pe_query_va() without ever being touched by #PF. The short PTE-mutation +
+ * shootdown + dz_runs commit phase inside pe_protect_range() sets prot_busy
+ * under local_irq_save() so a timer tick can never preempt the owner on this
+ * CPU and deadlock a same-CPU #PF. */
+static mutex_t           s_pe_prot_mutex = MUTEX_INIT("pe_prot");
+static uint64_t          s_pe_prot_gen   = 1ULL;
 
 /* Whether `va` lies in image i of `root`. Caller holds s_pe_lock. */
 static int pe_image_holds(uint32_t i, uintptr_t root, uint64_t va)
@@ -397,12 +406,13 @@ int pe_root_clone(uintptr_t src, uintptr_t dst)
 
     src &= PTE_ADDR_MASK;
     dst &= PTE_ADDR_MASK;
+    mutex_lock(&s_pe_prot_mutex);
     for (i = 0; ; i++) {
         pe_dz_run_t *runs = (pe_dz_run_t *)0;
         uintptr_t runs_phys = 0;
         uint64_t runs_pages = 0;
         const pe_active_image_t *img;
-        uint64_t rflags;
+        uint64_t rflags, snap_gen;
         uint32_t count;
         int rc = -1;
 
@@ -411,6 +421,7 @@ int pe_root_clone(uintptr_t src, uintptr_t dst)
             i++;
         if (i == PE_MAX_ACTIVE_IMAGES) {
             spin_unlock_irqrestore(&s_pe_lock, rflags);
+            mutex_unlock(&s_pe_prot_mutex);
             return 0;
         }
         img = &s_pe_images[i];
@@ -418,15 +429,18 @@ int pe_root_clone(uintptr_t src, uintptr_t dst)
         spin_unlock_irqrestore(&s_pe_lock, rflags);
         if (count) {
             runs = pe_dz_alloc_runs(count, &runs_phys, &runs_pages);
-            if (!runs)
+            if (!runs) {
+                mutex_unlock(&s_pe_prot_mutex);
                 return -1;
+            }
         }
         spin_lock_irqsave(&s_pe_lock, &rflags);
         for (to = 0; to < PE_MAX_ACTIVE_IMAGES && s_pe_images[to].in_use; to++)
             ;
-        /* An image on its way out, or changed meanwhile, is not copied. */
-        if (to < PE_MAX_ACTIVE_IMAGES && img->in_use && img->root == src && !img->unloading &&
-            img->dz_count == count) {
+        /* An image on its way out, mid-protection, or changed meanwhile is not copied. */
+        if (to < PE_MAX_ACTIVE_IMAGES && img->in_use && img->root == src &&
+            !img->unloading && !img->prot_busy && img->dz_count == count) {
+            snap_gen = s_pe_prot_gen;
             pe_slot_clear(to);
             s_pe_images[to].base = img->base;
             s_pe_images[to].mapped_size = img->mapped_size;
@@ -438,15 +452,45 @@ int pe_root_clone(uintptr_t src, uintptr_t dst)
             s_pe_images[to].dz_pmm_pages = runs_pages;
             s_pe_images[to].dz_count = count;
             s_pe_images[to].dz_cap = count;
+            s_pe_images[to].cloned_gen = snap_gen;
             s_pe_images[to].in_use = 1;
             rc = 0;
         }
         spin_unlock_irqrestore(&s_pe_lock, rflags);
         if (rc != 0) {
             pe_dz_free_runs(runs, runs_phys, runs_pages);
+            mutex_unlock(&s_pe_prot_mutex);
             return -1;
         }
     }
+}
+
+int pe_root_clone_consistent(uintptr_t src, uintptr_t dst)
+{
+    uint64_t rflags;
+    uint32_t i;
+    int ok = 1;
+
+    src &= PTE_ADDR_MASK;
+    dst &= PTE_ADDR_MASK;
+    if (!src || !dst)
+        return 1;
+    spin_lock_irqsave(&s_pe_lock, &rflags);
+    for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
+        if (s_pe_images[i].in_use && s_pe_images[i].root == src &&
+            s_pe_images[i].prot_busy) {
+            ok = 0;
+            break;
+        }
+        if (s_pe_images[i].in_use && s_pe_images[i].root == dst &&
+            s_pe_images[i].cloned_gen != 0ULL &&
+            s_pe_images[i].cloned_gen != s_pe_prot_gen) {
+            ok = 0;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&s_pe_lock, rflags);
+    return ok;
 }
 
 /* Binary search `img->dz_runs` for `page_va`. Caller holds s_pe_lock. */
@@ -614,7 +658,7 @@ int pe_protect_range(uintptr_t root, uintptr_t base, uint64_t pages,
                      uint64_t new_vmm_flags,
                      int (*tell)(void *ctx, uint64_t old_prot), void *ctx)
 {
-    uint64_t end, rflags, old_prot = 0;
+    uint64_t end, rflags, tx_irq, old_prot = 0;
     uint64_t eff_flags = new_vmm_flags & (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE |
                                           VMM_FLAG_USER | VMM_FLAG_NX);
     int slot = -1;
@@ -631,62 +675,34 @@ int pe_protect_range(uintptr_t root, uintptr_t base, uint64_t pages,
     if (!cpu_has(CPU_FEATURE_NX))
         eff_flags &= ~VMM_FLAG_NX;
 
-    /* Locate the owning live PE image in `root` and serialize against
-     * concurrent protection updates and demand-zero page installers. */
-    for (;;) {
-        int found = -1;
-        int busy = 0;
-        spin_lock_irqsave(&s_pe_lock, &rflags);
-        for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
-            pe_active_image_t *img = &s_pe_images[i];
-            if (!img->in_use || img->unloading || img->root != root)
-                continue;
-            if (base >= img->base && end <= img->base + (uint64_t)img->mapped_size) {
-                found = (int)i;
-                if (img->prot_busy) {
-                    busy = 1;
-                } else {
-                    img->prot_busy = 1;
-                    img->active_faults++;
-                }
-                break;
-            }
-        }
-        spin_unlock_irqrestore(&s_pe_lock, rflags);
-        if (found < 0)
-            return PE_PROT_NOT_OWNED;
-        if (!busy) {
-            slot = found;
-            break;
-        }
-        tlb_shootdown_service();
-        __asm__ volatile("pause");
-    }
+    /* Serialize against concurrent pe_protect_range(), pe_root_clone(), and
+     * pe_query_va() at PASSIVE_LEVEL before entering the non-preemptible
+     * prot_busy critical section. */
+    mutex_lock(&s_pe_prot_mutex);
 
-    /* Wait for any in-flight demand-zero installer on [base, end) to finish
-     * before inspecting PTEs or mutating dz_runs. */
-    for (;;) {
-        int overlap = 0;
-        uint32_t k;
-        spin_lock_irqsave(&s_pe_lock, &rflags);
-        for (k = 0; k < PE_BACKING_SLOTS; k++) {
-            uint64_t bp = s_pe_images[slot].backing_pages[k];
-            if (bp >= base && bp < end) {
-                overlap = 1;
-                break;
-            }
-        }
-        spin_unlock_irqrestore(&s_pe_lock, rflags);
-        if (!overlap)
+    spin_lock_irqsave(&s_pe_lock, &rflags);
+    for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
+        pe_active_image_t *img = &s_pe_images[i];
+        if (!img->in_use || img->unloading || img->root != root)
+            continue;
+        if (base >= img->base && end <= img->base + (uint64_t)img->mapped_size) {
+            slot = (int)i;
+            img->active_faults++;
             break;
-        tlb_shootdown_service();
-        __asm__ volatile("pause");
+        }
+    }
+    spin_unlock_irqrestore(&s_pe_lock, rflags);
+    if (slot < 0) {
+        mutex_unlock(&s_pe_prot_mutex);
+        return PE_PROT_NOT_OWNED;
     }
 
     /* Compute OldProtect for `base` from its live PTE if backed, else from its
-     * deferred demand-zero run. */
+     * deferred demand-zero run. Safe at PASSIVE_LEVEL because s_pe_prot_mutex
+     * blocks concurrent protection updates and pe_ensure_page_backed_pinned()
+     * only installs the existing dz_flags. */
     {
-        uint64_t raw_pte = (root == vmm_active_root()) ? vmm_query_pte_raw(base) : 0;
+        uint64_t raw_pte = vmm_query_pte_raw(base);
         if (raw_pte != 0 && !SWAP_IS_SWAPPED(raw_pte)) {
             old_prot = raw_pte & (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE |
                                   VMM_FLAG_USER | VMM_FLAG_NX);
@@ -702,12 +718,13 @@ int pe_protect_range(uintptr_t root, uintptr_t base, uint64_t pages,
 
     if (tell && tell(ctx, old_prot) != 0) {
         rc = PE_PROT_UNTOLD;
-        goto out_release;
+        goto out_unpin;
     }
 
-    /* Grow dz_runs only by the exact split headroom needed for [base, end).
-     * Uses kmalloc <= 4 KiB and pmm_alloc_pages_hhdm above 4 KiB so large
-     * fragmented BSS regions never hit a fixed 4 KiB ceiling. */
+    /* Grow dz_runs only by the exact split headroom needed for [base, end),
+     * while still at PASSIVE_LEVEL with interrupts enabled. Uses kmalloc <= 4 KiB
+     * and pmm_alloc_pages_hhdm above 4 KiB so large fragmented BSS regions
+     * never hit a fixed 4 KiB ceiling. */
     {
         uint32_t need_cap = 0;
         pe_dz_run_t *new_runs = (pe_dz_run_t *)0;
@@ -729,7 +746,7 @@ int pe_protect_range(uintptr_t root, uintptr_t base, uint64_t pages,
             new_runs = pe_dz_alloc_runs(need_cap, &new_phys, &new_pages);
             if (!new_runs) {
                 rc = PE_PROT_NOMEM;
-                goto out_release;
+                goto out_unpin;
             }
             spin_lock_irqsave(&s_pe_lock, &rflags);
             old_runs  = s_pe_images[slot].dz_runs;
@@ -747,27 +764,115 @@ int pe_protect_range(uintptr_t root, uintptr_t base, uint64_t pages,
         }
     }
 
+    /* Non-preemptible transaction: disable local interrupts before setting
+     * prot_busy so a timer tick can never preempt this CPU while prot_busy=1
+     * and deadlock a same-CPU #PF. Every wait loop below services pending TLB
+     * shootdown requests. */
+    tx_irq = local_irq_save();
+
+    spin_lock_irqsave(&s_pe_lock, &rflags);
+    s_pe_images[slot].prot_busy = 1;
+    s_pe_prot_gen++;
+    spin_unlock_irqrestore(&s_pe_lock, rflags);
+
+    /* Wait for any in-flight demand-zero installer on [base, end) to finish
+     * before mutating PTEs or dz_runs. */
+    for (;;) {
+        int overlap = 0;
+        uint32_t k;
+        spin_lock_irqsave(&s_pe_lock, &rflags);
+        for (k = 0; k < PE_BACKING_SLOTS; k++) {
+            uint64_t bp = s_pe_images[slot].backing_pages[k];
+            if (bp >= base && bp < end) {
+                overlap = 1;
+                break;
+            }
+        }
+        spin_unlock_irqrestore(&s_pe_lock, rflags);
+        if (!overlap)
+            break;
+        tlb_shootdown_service();
+        __asm__ volatile("pause");
+    }
+
     /* Atomically update all already-backed PTEs in [base, end) with one
      * batched SMP TLB shootdown and bounded rollback on failure so a failed
      * shootdown never leaves preceding pages mutated. */
     if (vmm_protect_present_range((uintptr_t)base, end - base, eff_flags) != 0) {
         rc = PE_PROT_STALE;
-        goto out_release;
+    } else {
+        /* Commit the new protection to deferred demand-zero runs while
+         * prot_busy still blocks any concurrent first-touch installer. */
+        spin_lock_irqsave(&s_pe_lock, &rflags);
+        pe_dz_apply_protect_locked(&s_pe_images[slot], base, end, eff_flags);
+        spin_unlock_irqrestore(&s_pe_lock, rflags);
     }
 
-    /* Commit the new protection to deferred demand-zero runs while prot_busy
-     * still blocks any concurrent first-touch installer. */
-    spin_lock_irqsave(&s_pe_lock, &rflags);
-    pe_dz_apply_protect_locked(&s_pe_images[slot], base, end, eff_flags);
-    spin_unlock_irqrestore(&s_pe_lock, rflags);
-
-out_release:
     spin_lock_irqsave(&s_pe_lock, &rflags);
     s_pe_images[slot].prot_busy = 0;
+    s_pe_prot_gen++;
     if (s_pe_images[slot].active_faults > 0)
         s_pe_images[slot].active_faults--;
     spin_unlock_irqrestore(&s_pe_lock, rflags);
+
+    local_irq_restore(tx_irq);
+    mutex_unlock(&s_pe_prot_mutex);
     return rc;
+
+out_unpin:
+    spin_lock_irqsave(&s_pe_lock, &rflags);
+    if (s_pe_images[slot].active_faults > 0)
+        s_pe_images[slot].active_faults--;
+    spin_unlock_irqrestore(&s_pe_lock, rflags);
+    mutex_unlock(&s_pe_prot_mutex);
+    return rc;
+}
+
+int pe_query_va(uintptr_t root, uintptr_t va,
+                uintptr_t *alloc_base_out, uint64_t *vmm_prot_out)
+{
+    uint64_t page_va = va & ~(uint64_t)(VMM_PAGE_SIZE - 1u);
+    uint64_t rflags, dz_f = 0;
+    uintptr_t img_base = 0;
+    uint32_t i;
+    int found = 0, has_dz = 0;
+
+    root &= PTE_ADDR_MASK;
+    if (!root)
+        return 0;
+
+    mutex_lock(&s_pe_prot_mutex);
+    spin_lock_irqsave(&s_pe_lock, &rflags);
+    for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
+        const pe_active_image_t *img = &s_pe_images[i];
+        if (!img->in_use || img->unloading || img->root != root)
+            continue;
+        if (page_va >= img->base && page_va < img->base + (uint64_t)img->mapped_size) {
+            img_base = (uintptr_t)img->base;
+            has_dz = pe_dz_find_flags_locked(img, page_va, &dz_f);
+            found = 1;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&s_pe_lock, rflags);
+
+    if (found) {
+        uint64_t raw_pte = vmm_query_pte_raw_in(root, (uintptr_t)page_va);
+        uint64_t prot = 0;
+        if (raw_pte != 0 && !SWAP_IS_SWAPPED(raw_pte)) {
+            prot = raw_pte & (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE |
+                              VMM_FLAG_USER | VMM_FLAG_NX);
+        } else if (has_dz) {
+            prot = dz_f & (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE |
+                           VMM_FLAG_USER | VMM_FLAG_NX);
+        }
+        if (alloc_base_out)
+            *alloc_base_out = img_base;
+        if (vmm_prot_out)
+            *vmm_prot_out = prot;
+    }
+    mutex_unlock(&s_pe_prot_mutex);
+    return found;
 }
 
 int pe_is_image_va(uintptr_t va)

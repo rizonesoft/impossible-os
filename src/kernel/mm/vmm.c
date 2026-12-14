@@ -42,6 +42,7 @@
 #include "kernel/wer.h"                  /* WerpReportFault -- serial WER hook on the user terminal */
 #include "kernel/boot_halt.h"           /* boot_halt: fatal NX-policy enforcement failure */
 #include "kernel/bugcheck.h"            /* KeBugCheckEx: pt_walk hard-error on a corrupt PTE */
+#include "kernel/pe_loader.h"           /* pe_root_clone_consistent */
 #include "kernel/sched/spinlock.h"      /* s_mmio_lock: SMP-safe MMIO VA allocator (unconditional) */
 #include "kernel/sched/task.h"          /* task_exit: contain user-mode PE demand-zero OOM */
 #include "kernel/smp.h"                 /* smp_this_cpu() + MAX_CPUS: per-CPU #PF exception scratch */
@@ -507,17 +508,24 @@ int vmm_prot_to_flags(uint32_t prot, uint64_t *out_flags)
  * stall the transaction holder's shootdown. */
 static volatile uint32_t s_vmm_prot_busy = 0u;
 
-static void vmm_prot_tx_lock(void)
+/* Disable local interrupts while holding s_vmm_prot_busy so a timer tick can
+ * never preempt the transaction owner on this CPU and deadlock a same-CPU
+ * contender. Waiters service pending TLB shootdowns so an IRQ-off contender
+ * never stalls the owner's shootdown. */
+static uint64_t vmm_prot_tx_lock(void)
 {
+    uint64_t irq = local_irq_save();
     while (__atomic_exchange_n(&s_vmm_prot_busy, 1u, __ATOMIC_ACQUIRE) != 0u) {
         tlb_shootdown_service();
         __asm__ volatile("pause");
     }
+    return irq;
 }
 
-static void vmm_prot_tx_unlock(void)
+static void vmm_prot_tx_unlock(uint64_t irq)
 {
     __atomic_store_n(&s_vmm_prot_busy, 0u, __ATOMIC_RELEASE);
+    local_irq_restore(irq);
 }
 
 static int vmm_protect_range_internal(uintptr_t addr, uint64_t size,
@@ -525,7 +533,7 @@ static int vmm_protect_range_internal(uintptr_t addr, uint64_t size,
 {
     uintptr_t start, end, va;
     uintptr_t first_mod = 0, last_mod = 0;
-    uint64_t pages, mod_count = 0, rflags;
+    uint64_t pages, mod_count = 0, rflags, tx_irq;
     uint32_t mod_pages, tries;
     pte_t *root, *leaf;
 
@@ -547,7 +555,7 @@ static int vmm_protect_range_internal(uintptr_t addr, uint64_t size,
         new_flags &= ~VMM_FLAG_NX;
     new_flags &= VMM_PROT_BITS;
 
-    vmm_prot_tx_lock();
+    tx_irq = vmm_prot_tx_lock();
 
     /* Two-phase atomic validation + mutation under s_vmm_pt_lock so a rejected
      * page never leaves earlier pages partially mutated. */
@@ -559,12 +567,12 @@ static int vmm_protect_range_internal(uintptr_t addr, uint64_t size,
             if (allow_unmapped)
                 continue;
             spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-            vmm_prot_tx_unlock();
+            vmm_prot_tx_unlock(tx_irq);
             return -1;
         }
         if (SWAP_IS_SWAPPED(*leaf)) {
             spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-            vmm_prot_tx_unlock();
+            vmm_prot_tx_unlock(tx_irq);
             return -1;
         }
     }
@@ -587,7 +595,7 @@ static int vmm_protect_range_internal(uintptr_t addr, uint64_t size,
     spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
 
     if (mod_count == 0) {
-        vmm_prot_tx_unlock();
+        vmm_prot_tx_unlock(tx_irq);
         return 0;
     }
 
@@ -611,7 +619,7 @@ static int vmm_protect_range_internal(uintptr_t addr, uint64_t size,
                              (uint64_t)first_mod, (uint64_t)mod_pages,
                              new_flags, (uint64_t)tries);
         }
-        vmm_prot_tx_unlock();
+        vmm_prot_tx_unlock(tx_irq);
         return -1;
     }
 
@@ -623,7 +631,7 @@ static int vmm_protect_range_internal(uintptr_t addr, uint64_t size,
             (void)__atomic_fetch_and(leaf, ~VMM_WAS_MASK, __ATOMIC_RELEASE);
     }
     spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-    vmm_prot_tx_unlock();
+    vmm_prot_tx_unlock(tx_irq);
     return 0;
 }
 
@@ -2138,7 +2146,35 @@ static int copy_owned(uintptr_t table, int level, uintptr_t base, uintptr_t dst,
 
 int vmm_copy_user_pages(uintptr_t src, uintptr_t dst, uintptr_t skip, uintptr_t skip_end)
 {
-    return copy_owned(src & PTE_ADDR_MASK, 3, 0, dst, skip, skip_end);
+    int rc = copy_owned(src & PTE_ADDR_MASK, 3, 0, dst, skip, skip_end);
+    if (rc == 0 && !pe_root_clone_consistent(src, dst))
+        return -1;
+    return rc;
+}
+
+uint64_t vmm_query_pte_raw_in(uintptr_t pml4_phys, uintptr_t virt)
+{
+    const uint64_t index[4] = { pml4_index(virt), pdpt_index(virt), pd_index(virt), pt_index(virt) };
+    uintptr_t table = pml4_phys & PTE_ADDR_MASK;
+    uint64_t rflags;
+    pte_t e = 0;
+    int level;
+
+    if (!table)
+        return 0;
+    spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+    for (level = 0; level < 3; level++) {
+        e = pt_walk(table)[index[level]];
+        if (!(e & VMM_FLAG_PRESENT) || (e & VMM_FLAG_HUGE)) {
+            e = 0;
+            goto out;
+        }
+        table = (uintptr_t)(e & PTE_ADDR_MASK);
+    }
+    e = pt_walk(table)[index[3]];
+out:
+    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+    return e;
 }
 
 int vmm_user_leaf(uintptr_t pml4_phys, uintptr_t virt, uintptr_t *phys, uint64_t *prot)

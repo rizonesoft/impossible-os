@@ -155,6 +155,16 @@ Change page permissions on an existing mapping -- essential for W^X policy, JIT 
   - P2, plan pass at `abef8dd89`, `src/kernel/pe.c:637-645`
   - Recommendation: Compute the actual split requirement for the requested interval, coalesce adjacent equal-permission runs, and support larger fragmented images with appropriately sized storage. Add a regression that fragments a large BSS, restores it uniformly and then protects an unrelated backed page.
 
+- [ ] A preempted protector can deadlock a first-touch fault on the same CPU
+  - P1, plan pass at `0e83cf97f`, `src/kernel/pe.c:646-655`
+  - Recommendation: Make transaction ownership nonpreemptible until release, or implement a fault-safe waiting protocol that guarantees owner progress. Cover forced same-CPU preemption immediately after acquiring each ownership flag.
+- [ ] Fork can inherit two different protection generations
+  - P2, plan pass at `0e83cf97f`, `src/kernel/pe.c:753-762`
+  - Recommendation: Coordinate fork with the entire PE protection transaction. Hold a snapshot exclusion mechanism across both metadata cloning and leaf copying, or validate a generation covering both and discard inconsistent child roots. Test fork during forward mutation and rollback.
+- [ ] Successful PE protection changes can still query as free memory
+  - P2, plan pass at `0e83cf97f`, `src/kernel/nt/nt_memory.c:287-292`
+  - Recommendation: Add a root-aware PE protection query that reads backed and deferred permissions under transaction synchronization. Use it in NtQueryVirtualMemory and verify the returned state and protection before first touch, after PAGE_NOACCESS and after restoration.
+
 ## 2. W^X Enforcement
 
 Disallow write-and-execute simultaneously on any mapping. Enforced in the VMM so no user-mode or kernel path can bypass it -- a hard kernel-level security invariant.

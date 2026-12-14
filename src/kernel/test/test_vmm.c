@@ -1384,9 +1384,20 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
                 "MAP_FIXED refused overlapping live PE image");
 
     /* 2) Deferred PE BSS protection change BEFORE first touch: tighten page 0
-     * from RW to RO while PTE is still absent, then trigger first-touch fault
-     * and verify the installed leaf is read-only. */
+     * from RW to RO while PTE is still absent, verify root-aware PE query
+     * reports the deferred protection before first touch, then trigger
+     * first-touch fault and verify the installed leaf is read-only. */
     TEST_ASSERT_EQ(vmm_query_pte_raw(bss_va), 0ULL, "BSS page 0 unbacked before protect");
+    {
+        uintptr_t qbase = 0;
+        uint64_t qprot = 0;
+        TEST_ASSERT_EQ(pe_query_va(vmm_active_root(), bss_va, &qbase, &qprot), 1,
+                       "pe_query_va recognizes untouched deferred BSS page");
+        TEST_ASSERT_EQ(qbase, img_base, "pe_query_va reports PE AllocationBase");
+        TEST_ASSERT((qprot & (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE)) ==
+                    (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE),
+                    "pe_query_va reports deferred RW before protect");
+    }
     TEST_ASSERT_EQ(vmm_prot_to_flags(PROT_READ, &ro_flags), 0, "PROT_READ flags");
     TEST_ASSERT_EQ(vmm_prot_to_flags(PROT_READ | PROT_WRITE, &rw_flags), 0, "PROT_RW flags");
     TEST_ASSERT_EQ(vmm_prot_to_flags(PROT_READ | PROT_EXEC, &rx_flags), 0, "PROT_RX flags");
@@ -1395,6 +1406,14 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
                    PE_PROT_OK, "pe_protect_range updated deferred BSS page 0 to RO");
     TEST_ASSERT((old_prot & VMM_FLAG_WRITABLE) != 0,
                 "deferred BSS old_prot reported original RW flags");
+    {
+        uintptr_t qbase = 0;
+        uint64_t qprot = 0;
+        TEST_ASSERT_EQ(pe_query_va(vmm_active_root(), bss_va, &qbase, &qprot), 1,
+                       "pe_query_va recognizes deferred RO BSS page");
+        TEST_ASSERT((qprot & VMM_FLAG_PRESENT) != 0 && (qprot & VMM_FLAG_WRITABLE) == 0,
+                    "pe_query_va reports updated deferred RO protection");
+    }
     TEST_ASSERT_EQ(vmm_query_pte_raw(bss_va), 0ULL,
                    "BSS page 0 stayed deferred (no eager frame) after protect");
     TEST_ASSERT_EQ(pe_handle_demand_zero_fault(bss_va, 0x4ULL), 1,
@@ -1423,8 +1442,9 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
     TEST_ASSERT((vmm_query_flags(bss_va) & VMM_FLAG_WRITABLE) == 0,
                 "failed PE protect rolled back backed BSS page 0 to RO");
 
-    /* 4) Deferred PROT_NONE on BSS page 1: first-touch fault is DENIED without
-     * backing a physical frame. */
+    /* 4) Deferred PROT_NONE on BSS page 1 + backed PAGE_NOACCESS query on BSS
+     * page 0: pe_query_va must report both as live image pages with PROT_NONE,
+     * and first-touch fault on deferred PROT_NONE is DENIED without backing. */
     TEST_ASSERT_EQ(pe_protect_range(vmm_active_root(), bss_va + VMM_PAGE_SIZE, 1u, 0ULL,
                                     (int (*)(void *, uint64_t))0, (void *)0),
                    PE_PROT_OK, "pe_protect_range set deferred BSS page 1 to PROT_NONE");
@@ -1432,6 +1452,51 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
                    "first-touch fault on deferred PROT_NONE BSS page 1 is DENIED");
     TEST_ASSERT_EQ(vmm_query_pte_raw(bss_va + VMM_PAGE_SIZE), 0ULL,
                    "deferred PROT_NONE BSS page 1 allocated no frame");
+    {
+        uintptr_t qbase = 0;
+        uint64_t qprot = 1;
+        TEST_ASSERT_EQ(pe_query_va(vmm_active_root(), bss_va + VMM_PAGE_SIZE, &qbase, &qprot), 1,
+                       "pe_query_va recognizes deferred PAGE_NOACCESS BSS page");
+        TEST_ASSERT_EQ(qprot & VMM_FLAG_PRESENT, 0ULL,
+                       "pe_query_va reports PAGE_NOACCESS on deferred PROT_NONE page");
+    }
+    TEST_ASSERT_EQ(pe_protect_range(vmm_active_root(), bss_va, 1u, 0ULL,
+                                    (int (*)(void *, uint64_t))0, (void *)0),
+                   PE_PROT_OK, "pe_protect_range set backed BSS page 0 to PAGE_NOACCESS");
+    {
+        uintptr_t qbase = 0;
+        uint64_t qprot = 1;
+        TEST_ASSERT_EQ(pe_query_va(vmm_active_root(), bss_va, &qbase, &qprot), 1,
+                       "pe_query_va recognizes backed PAGE_NOACCESS BSS page");
+        TEST_ASSERT_EQ(qprot & VMM_FLAG_PRESENT, 0ULL,
+                       "pe_query_va reports PAGE_NOACCESS on backed PROT_NONE page");
+    }
+    TEST_ASSERT_EQ(pe_protect_range(vmm_active_root(), bss_va, 1u, ro_flags,
+                                    (int (*)(void *, uint64_t))0, (void *)0),
+                   PE_PROT_OK, "restored backed BSS page 0 from PAGE_NOACCESS to RO");
+
+    /* 5) Fork snapshot generation check: pe_root_clone() + consistent check
+     * succeeds when no parent protection runs, and detects invalidation when a
+     * parent protection or rolled-back shootdown occurs before copy finishes. */
+    {
+        uintptr_t child_root = vmm_create_user_pml4();
+        TEST_ASSERT(child_root != 0, "created scratch child PML4 for PE fork snapshot test");
+        if (child_root) {
+            TEST_ASSERT_EQ(pe_root_clone(vmm_active_root(), child_root), 0,
+                           "pe_root_clone copied PE image metadata");
+            TEST_ASSERT_EQ(pe_root_clone_consistent(vmm_active_root(), child_root), 1,
+                           "clone snapshot consistent before parent protection");
+            tlb_test_fail_next(1u);
+            TEST_ASSERT_EQ(pe_protect_range(vmm_active_root(), text_va, 1u, rw_flags,
+                                            (int (*)(void *, uint64_t))0, (void *)0),
+                           PE_PROT_STALE, "rolled-back parent PE protect bumps generation");
+            TEST_ASSERT_EQ(tlb_test_fail_none(), 0u, "rollback fault consumed");
+            TEST_ASSERT_EQ(pe_root_clone_consistent(vmm_active_root(), child_root), 0,
+                           "clone snapshot invalidated by concurrent parent protection/rollback");
+            pe_root_gone(child_root);
+            vmm_destroy_user_pml4(child_root);
+        }
+    }
 
     /* 5) Fragment deferred BSS past the 4 KiB kmalloc run-table threshold
      * (>170 runs), uniformly restore the full BSS (coalescing back to 1 run),

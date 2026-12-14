@@ -398,6 +398,11 @@ uint64_t vmm_query_flags(uintptr_t virt);
  * zero PTE from a non-present PAGE_NOACCESS / swapped PTE with a frame. */
 uint64_t vmm_query_pte_raw(uintptr_t virt);
 
+/* Root-aware raw leaf PTE query: walks `pml4_phys` under s_vmm_pt_lock and
+ * returns the leaf PTE (including non-present PAGE_NOACCESS leaves with a
+ * retained physical frame) or 0 if no leaf exists. */
+uint64_t vmm_query_pte_raw_in(uintptr_t pml4_phys, uintptr_t virt);
+
 /* How many page-table levels are missing to hold a 4 KiB leaf
  * at virt: 3 when no PDPT is there, 2 when no PD, 1 when no PT, 0 when the
  * PT exists. Read-only, under the VMM page-table lock. */
