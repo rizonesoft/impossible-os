@@ -23,6 +23,7 @@
 #include "kernel/sched/apc.h"
 #include "kernel/sched/task.h"
 #include "kernel/bugcheck.h"
+#include "kernel/rtl/unwind.h"   /* RtlCaptureStackBackTrace: violation call chain */
 
 /* ---- IRQL contract enforcement mode -------------------------------------- *
  *
@@ -277,17 +278,37 @@ int irql_tick_lower_to_dispatch(void)
 
 /* ---- Debug assertion: IRQL contract check -------------------------------- */
 
+/* Return addresses above the violated check, so a violation names its call path
+ * rather than only the function that holds the check (a CI-only violation in
+ * event_wait on 2026-12-14 could not say which waiter was at DISPATCH). Frame 0
+ * is the function holding the IRQL_REQUIRE_* check. Taken only at or below
+ * DISPATCH_LEVEL, the walker's contract; above it the chain stays zero. Always
+ * inlined into its two callers, so skipping one frame skips the _irql_check_*
+ * frame itself. */
+#define IRQL_VIOLATION_CHAIN 3u
+
+static inline __attribute__((always_inline))
+void irql_violation_chain(KIRQL cur, void **out)
+{
+    if (cur <= DISPATCH_LEVEL)
+        (void)RtlCaptureStackBackTrace(1u, IRQL_VIOLATION_CHAIN, out, (uint32_t *)0);
+}
+
 void _irql_check_max(KIRQL max_irql, const char *caller)
 {
     struct per_cpu_data *pcpu = smp_this_cpu();
     KIRQL cur = pcpu->current_irql;
 
     if (cur > max_irql) {
+        void *chain[IRQL_VIOLATION_CHAIN] = { 0 };
         irql_record_violation(pcpu, (uint64_t)cur, (uint64_t)max_irql);
+        irql_violation_chain(cur, chain);
         klog(LOG_ERROR, "irql",
-             "IRQL violation in %s: CPU %u at IRQL %u, max allowed %u",
+             "IRQL violation in %s: CPU %u at IRQL %u, max allowed %u, from %p <- %p <- %p",
              caller ? caller : "?",
-             (uint64_t)pcpu->cpu_id, (uint64_t)cur, (uint64_t)max_irql);
+             (uint64_t)pcpu->cpu_id, (uint64_t)cur, (uint64_t)max_irql,
+             (uint64_t)(uintptr_t)chain[0], (uint64_t)(uintptr_t)chain[1],
+             (uint64_t)(uintptr_t)chain[2]);
     }
 }
 
@@ -297,11 +318,15 @@ void _irql_check_min(KIRQL min_irql, const char *caller)
     KIRQL cur = pcpu->current_irql;
 
     if (cur < min_irql) {
+        void *chain[IRQL_VIOLATION_CHAIN] = { 0 };
         irql_record_violation(pcpu, (uint64_t)cur, (uint64_t)min_irql);
+        irql_violation_chain(cur, chain);
         klog(LOG_ERROR, "irql",
-             "IRQL violation in %s: CPU %u at IRQL %u, min required %u",
+             "IRQL violation in %s: CPU %u at IRQL %u, min required %u, from %p <- %p <- %p",
              caller ? caller : "?",
-             (uint64_t)pcpu->cpu_id, (uint64_t)cur, (uint64_t)min_irql);
+             (uint64_t)pcpu->cpu_id, (uint64_t)cur, (uint64_t)min_irql,
+             (uint64_t)(uintptr_t)chain[0], (uint64_t)(uintptr_t)chain[1],
+             (uint64_t)(uintptr_t)chain[2]);
     }
 }
 

@@ -2068,7 +2068,7 @@ static void test_apc_rundown_runs(void)
  * above it (per-CPU irql_violations). */
 static void test_irql_require_at_most(void)
 {
-    TEST_KLOG_EXPECT("irql", "IRQL violation in test_irql_require_at_most");
+    TEST_KLOG_EXPECT("irql", "max allowed 1, from 0xffffffff");
     struct per_cpu_data *c = smp_this_cpu();
     uint32_t v0 = c->irql_violations;
     KIRQL old;
@@ -2083,7 +2083,7 @@ static void test_irql_require_at_most(void)
 /* Test: IRQL_REQUIRE_AT_LEAST counts a violation below the level, passes at it. */
 static void test_irql_require_at_least(void)
 {
-    TEST_KLOG_EXPECT("irql", "IRQL violation in test_irql_require_at_least");
+    TEST_KLOG_EXPECT("irql", "min required 2, from 0xffffffff");
     struct per_cpu_data *c = smp_this_cpu();
     uint32_t v0 = c->irql_violations;
     KIRQL old;
