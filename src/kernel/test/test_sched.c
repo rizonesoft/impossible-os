@@ -4471,25 +4471,34 @@ static void test_sched_async_file_close_pool_exhausted_and_once(void)
         return;
     }
 
-    /* Part 1: isolated workqueue with exhausted 64-node pool still accepts and
-     * runs a caller-owned workqueue_enqueue_item without touching sys_wq. */
+    /* Part 1: worker-less isolated workqueue fixture proves exact 64-node pool
+     * exhaustion (every pooled enqueue 0..63 returns 1, 65th returns 0) and
+     * that caller-owned workqueue_enqueue_item still succeeds (returns 1) with
+     * zero live background worker (no workqueue_destroy UAF). */
     {
-        workqueue_t *twq = workqueue_create("test_exh_wq");
-        TEST_ASSERT(twq != (workqueue_t *)0, "created isolated workqueue for exhaustion test");
+        workqueue_t *twq = (workqueue_t *)kmalloc(sizeof(workqueue_t));
+        TEST_ASSERT(twq != (workqueue_t *)0, "allocated isolated workqueue fixture");
         if (twq) {
             work_item_t owned_item;
-            volatile uint32_t owned_ran = 0u;
             uint32_t i;
-            /* Fill all 64 pool nodes while holding twq->lock_flag? Better: enqueue
-             * 64 pooled items, then enqueue 1 caller-owned item and flush. */
-            for (i = 0; i < WQ_POOL_SIZE; i++)
-                (void)workqueue_enqueue(twq, test_exh_dummy_work, (void *)0);
-            rc = workqueue_enqueue_item(twq, &owned_item, test_exh_dummy_work, (void *)&owned_ran);
-            TEST_ASSERT_EQ(rc, 1, "caller-owned workqueue_enqueue_item returned 1 even with full pool");
-            workqueue_flush(twq);
-            TEST_ASSERT_EQ(__atomic_load_n(&owned_ran, __ATOMIC_ACQUIRE), 1u,
-                           "caller-owned item executed exactly once on isolated workqueue");
-            workqueue_destroy(twq);
+            memset(twq, 0, sizeof(*twq));
+            event_init(&twq->wake_ev, "test_exh_ev", EVENT_AUTO_RESET, 0);
+            for (i = 0; i + 1u < WQ_POOL_SIZE; i++)
+                twq->pool[i].next = &twq->pool[i + 1u];
+            twq->pool[WQ_POOL_SIZE - 1u].next = (work_item_t *)0;
+            twq->free_head = &twq->pool[0];
+
+            for (i = 0; i < WQ_POOL_SIZE; i++) {
+                rc = workqueue_enqueue(twq, test_exh_dummy_work, (void *)0);
+                TEST_ASSERT_EQ(rc, 1, "pooled enqueue succeeded before pool exhaustion");
+            }
+            rc = workqueue_enqueue(twq, test_exh_dummy_work, (void *)0);
+            TEST_ASSERT_EQ(rc, 0, "65th pooled enqueue rejected once 64-node pool exhausted");
+
+            rc = workqueue_enqueue_item(twq, &owned_item, test_exh_dummy_work, (void *)0);
+            TEST_ASSERT_EQ(rc, 1, "caller-owned workqueue_enqueue_item returned 1 on exhausted pool");
+            TEST_ASSERT(twq->tail == &owned_item, "caller-owned item linked onto exhausted queue");
+            kfree(twq);
         }
     }
 
@@ -4536,6 +4545,11 @@ static void test_sched_async_file_close_pool_exhausted_and_once(void)
                    "file_on_close ran on sys_wq and cleared fo->pipe_id to -1");
     TEST_ASSERT_EQ(atomic_read(&OB_HEADER_FROM_BODY(fo)->ref_count), 1,
                    "sys_wq and caller released handle+wait refs leaving exactly test ref=1");
+    {
+        uint8_t eof_byte = 0;
+        TEST_ASSERT_EQ(pipe_read(pipe_id, &eof_byte, 1u), 0,
+                       "pipe_read observed EOF after sys_wq ran file_on_close on write end");
+    }
 
     ObDereferenceObject(fo);
     pipe_close(pipe_id, PIPE_READ);
@@ -4760,7 +4774,7 @@ void test_register_sched(void)
     test_suite_register_cat("Sched: 513-mutex intact cycle PI withdrawal deboost",
                             test_sched_unbounded_cyclic_pi_deboost,
                             TEST_CAT_SCHED);
-    test_suite_register_cat("Sched: async file close with exhausted sys_wq pool",
+    test_suite_register_cat("Sched: isolated pool exhaustion + observable pipe async close",
                             test_sched_async_file_close_pool_exhausted_and_once,
                             TEST_CAT_SCHED);
 }

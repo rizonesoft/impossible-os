@@ -35,18 +35,32 @@ static void file_on_close(void *body, uint32_t handle_count)
 
     (void)handle_count;
 
+    /* Record close_pending before checking active_io (paired with ACQ_REL
+     * decrement in ob_file_io_end). If an NtReadFile/NtWriteFile is still
+     * active (possibly suspended), do NOT block sys_wq on fo->pos_lock and do
+     * NOT free the pipe slot yet -- ob_file_io_end schedules deferred close
+     * once the last active I/O drains. */
+    __atomic_store_n(&fo->close_pending, 1u, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&fo->active_io, __ATOMIC_ACQUIRE) != 0u)
+        return;
+
     pid = __atomic_exchange_n(&fo->pipe_id, -1, __ATOMIC_ACQ_REL);
     if (pid >= 0)
         pipe_close(pid, fo->pipe_end);
 
-    /* Serialize VFS node close with active NtReadFile/NtWriteFile holding
-     * fo->pos_lock (same lock order: fo->pos_lock -> VFS/IXFS vol_mutex) so a
-     * concurrent last close never closes the VFS node under in-flight I/O. */
-    mutex_lock(&fo->pos_lock);
     node = __atomic_exchange_n(&fo->vfs_node, NULL, __ATOMIC_ACQ_REL);
     if (node)
         ob_file_close_node(fo, node);
-    mutex_unlock(&fo->pos_lock);
+}
+
+void ob_file_io_end(FILE_OBJECT *fo)
+{
+    if (!fo)
+        return;
+    if (__atomic_sub_fetch(&fo->active_io, 1u, __ATOMIC_ACQ_REL) == 0u &&
+        __atomic_load_n(&fo->close_pending, __ATOMIC_ACQUIRE) != 0u) {
+        ob_file_schedule_deferred_close(fo);
+    }
 }
 
 /*

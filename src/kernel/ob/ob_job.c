@@ -351,6 +351,8 @@ NTSTATUS ob_job_assign(JOB_OBJECT *job, struct task *t)
 
     if (!job || !t)
         return STATUS_INVALID_PARAMETER;
+    if (sys_wq && t->pid == (uint32_t)sys_wq->worker_pid)
+        return STATUS_ACCESS_DENIED;
 
     /* Serialize with the task's own detach under the per-task job_lock (lock
      * order job_lock -> job->lock). Liveness is authoritative here: task_exit

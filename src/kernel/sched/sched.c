@@ -12,8 +12,11 @@
 #include "kernel/sched/semaphore.h"
 #include "kernel/mm/heap.h"    /* kmalloc/kfree overflow past 16-slot sub pool */
 #include "kernel/ob/ob.h"
+#include "kernel/ob/ob_file.h"
 #include "kernel/acpi.h"       /* MAX_CPUS */
 #include "kernel/klog.h"
+
+extern void nt_io_buf_put_pub(void *b, uint32_t n);
 
 /* Per-CPU run queues, each guarded by its own IRQ-safe spinlock. */
 static run_queue_t g_run_queues[MAX_CPUS];
@@ -824,8 +827,18 @@ static void sched_thread_cleanup_wait_state(struct thread *thr)
     {
         void *io_fo = __atomic_exchange_n(&thr->nt_io_pinned_file,
                                           (void *)0, __ATOMIC_ACQ_REL);
-        if (io_fo)
+        if (io_fo) {
+            ob_file_io_end((FILE_OBJECT *)io_fo);
             ObDereferenceObject(io_fo);
+        }
+    }
+    {
+        void *io_buf = __atomic_exchange_n(&thr->nt_io_buf,
+                                           (void *)0, __ATOMIC_ACQ_REL);
+        uint32_t io_len = thr->nt_io_buf_len;
+        thr->nt_io_buf_len = 0u;
+        if (io_buf)
+            nt_io_buf_put_pub(io_buf, io_len);
     }
 }
 

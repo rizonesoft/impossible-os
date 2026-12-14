@@ -640,6 +640,9 @@ static NTSTATUS NtSetInformationThread_handler(uint64_t a1, uint64_t a2, uint64_
         uint32_t prio;
         if (length < sizeof(uint32_t))
             return STATUS_BUFFER_TOO_SMALL;
+        if (owner && ((sys_wq && owner->pid == (uint32_t)sys_wq->worker_pid) ||
+                      (ssdt_previous_mode() != 0 && owner->cr3 == 0)))
+            return STATUS_ACCESS_DENIED;
         prio = *(uint32_t *)buffer;
         if (prio > THREAD_PRIO_REALTIME)
             return STATUS_INVALID_PARAMETER;
@@ -877,6 +880,9 @@ static NTSTATUS NtSetInformationProcess_handler(uint64_t a1, uint64_t a2, uint64
         uint32_t prio;
         if (length < sizeof(uint32_t))
             return STATUS_BUFFER_TOO_SMALL;
+        if ((sys_wq && t->pid == (uint32_t)sys_wq->worker_pid) ||
+            (ssdt_previous_mode() != 0 && t->cr3 == 0))
+            return STATUS_ACCESS_DENIED;
         prio = *(uint32_t *)buffer;
         if (prio > THREAD_PRIO_REALTIME)
             return STATUS_INVALID_PARAMETER;

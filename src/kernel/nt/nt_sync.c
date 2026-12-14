@@ -224,17 +224,20 @@ void nt_io_completion_end(NT_IO_COMPLETION *c)
 
     if (!c->event)
         return;
+    /* Keep interrupts masked across claim, event_set, and ObDereferenceObject
+     * (all non-blocking) so cancellation can never abandon a claimed event pin
+     * or leave the completion event unsignaled after I/O finishes. */
     pf = local_irq_save();
     cur_thr = thread_current();
     ev = cur_thr
         ? __atomic_exchange_n(&cur_thr->nt_io_comp_event, (void *)0, __ATOMIC_ACQ_REL)
         : c->event;
     c->event = (void *)0;
+    if (ev) {
+        event_set(&((EVENT_OBJECT *)ev)->event);
+        ObDereferenceObject(ev);
+    }
     local_irq_restore(pf);
-    if (!ev)
-        return;
-    event_set(&((EVENT_OBJECT *)ev)->event);
-    ObDereferenceObject(ev);
 }
 
 /* ---- NtSetEvent (0x0072) ------------------------------------------------

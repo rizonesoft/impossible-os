@@ -51,8 +51,15 @@ typedef struct file_object {
     work_item_t      close_work;  /* caller-owned sys_wq item for cancellation-safe
                                    * last-handle close (zero kmalloc, zero pool node) */
     event_t          close_done;  /* signaled by sys_wq once file_on_close finishes */
+    uint32_t         active_io;   /* count of in-flight NtReadFile/NtWriteFile ops */
     uint8_t          close_queued;/* atomic 0->1 guard against double-enqueue */
+    uint8_t          close_pending;/* 1 once last handle closed; defers close until active_io==0 */
 } FILE_OBJECT;
+
+/* Shared helper: schedule FILE_OBJECT's embedded close_work on sys_wq when the
+ * last active I/O drains after close_pending was set. */
+void ob_file_schedule_deferred_close(FILE_OBJECT *fo);
+void ob_file_io_end(FILE_OBJECT *fo);
 
 /* --- API ----------------------------------------------------------------- */
 

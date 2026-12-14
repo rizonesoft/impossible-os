@@ -352,6 +352,23 @@ static void ob_async_file_close_worker(void *arg)
     ObDereferenceObject(arg);
 }
 
+void ob_file_schedule_deferred_close(FILE_OBJECT *fo)
+{
+    if (!fo || !sys_wq)
+        return;
+    if (__atomic_exchange_n(&fo->close_queued, 1u, __ATOMIC_ACQ_REL) != 0u)
+        return;
+    if (ObReferenceObjectSafe(fo) != 0) {
+        __atomic_store_n(&fo->close_queued, 0u, __ATOMIC_RELEASE);
+        return;
+    }
+    if (workqueue_enqueue_item(sys_wq, &fo->close_work,
+                               ob_async_file_close_worker, fo) == 0) {
+        __atomic_store_n(&fo->close_queued, 0u, __ATOMIC_RELEASE);
+        ObDereferenceObject(fo);
+    }
+}
+
 int ObpFreeHandle(HANDLE_TABLE *table, HANDLE handle)
 {
     uint32_t idx;
@@ -393,13 +410,6 @@ int ObpFreeHandle(HANDLE_TABLE *table, HANDLE handle)
         hdr = OB_HEADER_FROM_BODY(body);
         is_file = (ObpFileType && hdr->type == ObpFileType);
         on_sys_wq = (sys_wq && cur && cur->pid == (uint32_t)sys_wq->worker_pid);
-
-        /* Degraded boot without sys_wq: never detach a cancellable user
-         * thread's last file handle without a durable close executor. */
-        if (is_file && hdr->handle_count <= 1u && !sys_wq && cur && cur->cr3 != 0) {
-            local_irq_restore(pf);
-            return -1;
-        }
 
         /* Handle event tracing (S15) */
         if (g_ob_handle_trace) {

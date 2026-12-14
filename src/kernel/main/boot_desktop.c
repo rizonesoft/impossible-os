@@ -171,10 +171,13 @@ void boot_phase3(void)
         scheduler_enable();
         sys_wq = workqueue_create("sys_wq");
         scheduler_disable();
-        if (sys_wq)
+        if (sys_wq) {
             klog(LOG_DEBUG, "wq", "sys_wq created");
-        else
-            klog(LOG_ERROR, "wq", "sys_wq creation FAILED");
+        } else {
+            klog(LOG_ERROR, "wq", "sys_wq creation FAILED -- cannot start userland");
+            for (;;)
+                __asm__ volatile("cli; hlt");
+        }
     }
 
     /* Register the runtime tunable registry's core knobs now that the work

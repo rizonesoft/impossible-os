@@ -221,6 +221,44 @@ static void nt_io_buf_put(uint8_t *b, uint32_t n)
         pmm_free_run(b, (n + NT_IO_PAGE - 1u) / NT_IO_PAGE);
 }
 
+void nt_io_buf_put_pub(void *b, uint32_t n)
+{
+    nt_io_buf_put((uint8_t *)b, n);
+}
+
+static uint8_t *nt_io_buf_get_tracked(uint64_t want, uint32_t *got)
+{
+    uint8_t *kb = nt_io_buf_get(want, got);
+    uint64_t pf;
+    struct thread *cur_thr;
+
+    if (!kb)
+        return (uint8_t *)0;
+    pf = local_irq_save();
+    cur_thr = thread_current();
+    if (cur_thr) {
+        cur_thr->nt_io_buf_len = *got;
+        __atomic_store_n(&cur_thr->nt_io_buf, kb, __ATOMIC_RELEASE);
+    }
+    local_irq_restore(pf);
+    return kb;
+}
+
+static void nt_io_buf_put_tracked(uint8_t *b, uint32_t n)
+{
+    uint64_t pf = local_irq_save();
+    struct thread *cur_thr = thread_current();
+    void *claimed = cur_thr
+        ? __atomic_exchange_n(&cur_thr->nt_io_buf, (void *)0, __ATOMIC_ACQ_REL)
+        : (void *)b;
+    uint32_t len = cur_thr ? cur_thr->nt_io_buf_len : n;
+    if (cur_thr)
+        cur_thr->nt_io_buf_len = 0u;
+    if (claimed)
+        nt_io_buf_put((uint8_t *)claimed, len);
+    local_irq_restore(pf);
+}
+
 /* The caller's status block, written by previous mode. It was probed before
  * the call took its Event (nt_io_prepare); one unmapped meanwhile by another
  * thread does not change what the call did, so the call returns that. */
@@ -282,6 +320,13 @@ static FILE_OBJECT *nt_io_file_pin(HANDLE fd, int want_pipe_end, uint32_t want_v
         local_irq_restore(pf);
         return (FILE_OBJECT *)0;
     }
+    __atomic_add_fetch(&fo->active_io, 1u, __ATOMIC_ACQ_REL);
+    if (__atomic_load_n(&fo->close_pending, __ATOMIC_ACQUIRE) != 0u) {
+        ob_file_io_end(fo);
+        ObDereferenceObject(body);
+        local_irq_restore(pf);
+        return (FILE_OBJECT *)0;
+    }
     if (cur_thr)
         __atomic_store_n(&cur_thr->nt_io_pinned_file, body, __ATOMIC_RELEASE);
     local_irq_restore(pf);
@@ -295,9 +340,11 @@ static void nt_io_file_unpin(FILE_OBJECT *fo)
     void *claimed = cur_thr
         ? __atomic_exchange_n(&cur_thr->nt_io_pinned_file, (void *)0, __ATOMIC_ACQ_REL)
         : (void *)fo;
-    local_irq_restore(pf);
-    if (claimed)
+    if (claimed) {
+        ob_file_io_end((FILE_OBJECT *)claimed);
         ObDereferenceObject(claimed);
+    }
+    local_irq_restore(pf);
 }
 
 /* ---- NtCreateFile / NtOpenFile ------------------------------------------
@@ -599,7 +646,7 @@ static NTSTATUS nt_write_file(uint64_t a1, uint64_t a2, uint64_t a3,
             nt_iosb(iosb, STATUS_SUCCESS, 0);
             return STATUS_SUCCESS;
         }
-        kb = nt_io_buf_get(len, &kn);
+        kb = nt_io_buf_get_tracked(len, &kn);
         if (!kb) {
             nt_io_file_unpin(fo);
             nt_iosb(iosb, STATUS_INSUFFICIENT_RESOURCES, 0);
@@ -640,7 +687,7 @@ static NTSTATUS nt_write_file(uint64_t a1, uint64_t a2, uint64_t a3,
             node = __atomic_load_n(&fo->vfs_node, __ATOMIC_ACQUIRE);
             if (!node) {
                 mutex_unlock(&fo->pos_lock);
-                nt_io_buf_put(kb, kn);
+                nt_io_buf_put_tracked(kb, kn);
                 nt_io_file_unpin(fo);
                 goto bad_handle;
             }
@@ -678,7 +725,7 @@ static NTSTATUS nt_write_file(uint64_t a1, uint64_t a2, uint64_t a3,
                 fo->offset = pos + done;
             mutex_unlock(&fo->pos_lock);
         }
-        nt_io_buf_put(kb, kn);
+        nt_io_buf_put_tracked(kb, kn);
         nt_io_file_unpin(fo);
         if (done)
             task_acct_note_write_io(task_current(), done);
@@ -778,7 +825,7 @@ static NTSTATUS nt_read_file(uint64_t a1, uint64_t a2, uint64_t a3,
             nt_iosb(iosb, STATUS_SUCCESS, 0);
             return STATUS_SUCCESS;
         }
-        kb = nt_io_buf_get(len, &kn);
+        kb = nt_io_buf_get_tracked(len, &kn);
         if (!kb) {
             nt_io_file_unpin(fo);
             nt_iosb(iosb, STATUS_INSUFFICIENT_RESOURCES, 0);
@@ -808,7 +855,7 @@ static NTSTATUS nt_read_file(uint64_t a1, uint64_t a2, uint64_t a3,
             node = __atomic_load_n(&fo->vfs_node, __ATOMIC_ACQUIRE);
             if (!node) {
                 mutex_unlock(&fo->pos_lock);
-                nt_io_buf_put(kb, kn);
+                nt_io_buf_put_tracked(kb, kn);
                 nt_io_file_unpin(fo);
                 goto bad_handle;
             }
@@ -843,7 +890,7 @@ static NTSTATUS nt_read_file(uint64_t a1, uint64_t a2, uint64_t a3,
                 st = STATUS_END_OF_FILE;
             mutex_unlock(&fo->pos_lock);
         }
-        nt_io_buf_put(kb, kn);
+        nt_io_buf_put_tracked(kb, kn);
         nt_io_file_unpin(fo);
         if (done)
             task_acct_note_read_io(task_current(), done);
@@ -853,31 +900,28 @@ bad_handle:
         return STATUS_INVALID_HANDLE;
     }
 
-    /* stdin: block for the first character BEFORE allocating kb so terminating
-     * a blocked reader leaks zero kernel buffer (completion event is released
-     * by sched_thread_cleanup_wait_state via thr->nt_io_comp_event). */
-    {
-        char first_c = 0;
-
-        for (;;) {
-            first_c = nt_stdin_trygetchar();
-            if (first_c != 0)
-                break;
-            /* Block off the run queue for a short monotonic interval instead of
-             * busy-yielding at level 20 so lower-priority threads (21..39) always
-             * make progress while stdin is idle. */
-            {
-                static event_t s_nt_stdin_dummy_ev =
-                    EVENT_INIT("nt_stdin_poll", EVENT_AUTO_RESET, 0);
-                (void)event_wait_timeout(&s_nt_stdin_dummy_ev, 5u);
-            }
+    /* stdin: allocate cancellation-tracked kb BEFORE consuming the first byte
+     * so OOM never discards queued input and cancelling a blocked reader frees
+     * kb via sched_thread_cleanup_wait_state. */
+    kb = nt_io_buf_get_tracked(len, &kn);
+    if (!kb) {
+        nt_iosb(iosb, STATUS_INSUFFICIENT_RESOURCES, 0);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    for (;;) {
+        char c = nt_stdin_trygetchar();
+        if (c != 0) {
+            kb[done++] = (uint8_t)c;
+            break;
         }
-        kb = nt_io_buf_get(len, &kn);
-        if (!kb) {
-            nt_iosb(iosb, STATUS_INSUFFICIENT_RESOURCES, 0);
-            return STATUS_INSUFFICIENT_RESOURCES;
+        /* Block off the run queue for a short monotonic interval instead of
+         * busy-yielding at level 20 so lower-priority threads (21..39) always
+         * make progress while stdin is idle. */
+        {
+            static event_t s_nt_stdin_dummy_ev =
+                EVENT_INIT("nt_stdin_poll", EVENT_AUTO_RESET, 0);
+            (void)event_wait_timeout(&s_nt_stdin_dummy_ev, 5u);
         }
-        kb[done++] = (uint8_t)first_c;
     }
     while (done < kn) {
         char c = nt_stdin_trygetchar();
@@ -887,7 +931,7 @@ bad_handle:
         kb[done++] = (uint8_t)c;
     }
     st = nt_put(ubuf, kb, done);
-    nt_io_buf_put(kb, kn);
+    nt_io_buf_put_tracked(kb, kn);
     if (!NT_SUCCESS(st)) {
         nt_iosb(iosb, st, 0);
         return st;

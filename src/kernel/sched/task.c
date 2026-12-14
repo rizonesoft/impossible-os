@@ -4804,26 +4804,25 @@ void task_terminate_remote(struct task *t, int32_t exit_code)
 
     if (!t || t->state == TASK_DEAD)
         return;
+    /* Essential system workqueue worker is never remotely terminable
+     * (protects direct kills, job termination, and kill-on-job-close). */
+    if (sys_wq && t->pid == (uint32_t)sys_wq->worker_pid)
+        return;
 #ifdef KERNEL_TESTS
     /* BEFORE the DEAD publish: the reap fence must be read while this
      * thread's death is still the current event. */
     task_utest_cap_note_task_death(t);
 #endif
     /* Keep interrupts masked across retirement, status publication, teardown,
-     * and parent wakeup so self-termination (e.g. via ob_job_terminate)
-     * cannot be preempted mid-teardown after TASK_DEAD is visible. */
+     * parent wakeup, and NT auto-reap submission so self-termination or
+     * caller cancellation cannot strand an NT child without a queued reap. */
     irq_flags = local_irq_save();
     sched_task_retire_all(t);
     t->exit_status = exit_code;
     task_death_teardown(t);
     task_wake_waiting_parent(t->pid);
-    local_irq_restore(irq_flags);
-
-    /* Schedule off-CPU resource reaping for NT processes (nt_auto_reap == 1)
-     * AFTER death publication and parent wakeup have completed. Runs in
-     * sys_wq worker context so KILL_ON_JOB_CLOSE handles in the victim's table
-     * cannot kill the caller and self-handles break their own ref cycle. */
     task_schedule_auto_reap(t);
+    local_irq_restore(irq_flags);
 }
 
 static void task_exit_impl(int32_t status, int log_exit)
@@ -5005,9 +5004,11 @@ void task_cleanup(uint32_t pid)
     /* Delegate reaping to the live, uncancellable sys_wq worker when called
      * from any other task (e.g. a parent in SYS_WAITPID) so sibling
      * termination mid-waitpid can never strand a half-cleaned child with
-     * cleaned_up=1 and unclosed file handles / share reservations. */
+     * cleaned_up=1 and unclosed file handles / share reservations. Check
+     * reap_finished (NOT cleaned_up) so a second waitpid caller still waits on
+     * reap_done until the worker finishes freeing all child resources. */
     if (sys_wq && cur && cur->pid != (uint32_t)sys_wq->worker_pid) {
-        if (__atomic_load_n(&tasks[pid].cleaned_up, __ATOMIC_ACQUIRE) != 0u)
+        if (__atomic_load_n(&tasks[pid].reap_finished, __ATOMIC_ACQUIRE) != 0u)
             return;
         task_enqueue_reap_work(&tasks[pid]);
         if (tasks[pid].reap_done_inited)
@@ -5261,6 +5262,7 @@ void task_cleanup(uint32_t pid)
 
     tasks[pid].kernel_rsp = 0;
     tasks[pid].rsp = 0;
+    __atomic_store_n(&tasks[pid].reap_finished, 1u, __ATOMIC_RELEASE);
 }
 
 /* ============================================================================
