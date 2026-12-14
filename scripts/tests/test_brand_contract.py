@@ -1056,6 +1056,26 @@ class ContractGeneration(unittest.TestCase):
                 bc.generate(bc.Tree(self.root, staged=True))
             self.assertIn("build_info.h", str(ctx_v.exception))
 
+        # P2: Unrelated tracked headers sharing a generated basename (e.g. mbedtls build_info.h)
+        # must be preserved in both clean and canary mirrors so combined probes still fail.
+        mbed_hdr = self.root / "src/libs/mbedtls/include/mbedtls/build_info.h"
+        mbed_hdr.parent.mkdir(parents=True, exist_ok=True)
+        mbed_hdr.write_text("/* tracked third-party header */\n")
+        helper.write_text(
+            "#if __has_include(<build_info.h>) && __has_include(<libs/mbedtls/include/mbedtls/build_info.h>)\n"
+            "#define BC_HELPER_TARGET 32\n#else\n#define BC_HELPER_TARGET 24\n#endif\n"
+        )
+        refused(self, self.root, "build_info.h")
+        subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True)
+        with self.assertRaises(bc.ContractError) as ctx_mb:
+            bc.generate(bc.Tree(self.root, staged=True))
+        self.assertIn("build_info.h", str(ctx_mb.exception))
+
+        # P2: Indirect location-dependent macro (__LINE__ in a helper header outside `watched`)
+        # reachable from a contract macro must be refused via transitive macro-closure checking.
+        helper.write_text("#define BC_HELPER_TARGET ((__LINE__ < 600) ? 32 : 24)\n")
+        refused(self, self.root, "__LINE__")
+
         # P2: Linear comment stripper and function-definition scanner handle 16,000 repeated
         # unmatched /*x prefixes AND 8,000 repeated incomplete declarations in O(n) time across
         # both _first_consumer_line and function_body.

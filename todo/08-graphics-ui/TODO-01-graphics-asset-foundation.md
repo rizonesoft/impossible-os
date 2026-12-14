@@ -604,10 +604,20 @@ The one check that needs the operator: the pinned CI image (`ghcr.io/rizonesoft/
   - Resolution: Moved `#include` and `_Static_assert` after `{icon_src}` and `{cur_src}` in `ext_icon_c` and `ext_cur_c` so the original source sees its exact production header environment; added regression in `test_extractor_preserves_production_header_order_and_blocks_transitive_gen_probes`.
 - [/] [plan-delivery] Transitive generated-header probes can silently select the wrong contract
   - P2, completion pass at `7a9172287`, `scripts/brand_contract.py:399-407`
-  - Resolution: `_check_macro_redefinitions()` now tracks all included repo headers from `-dD -E` linemarkers, checks `#define` bodies across all in-snapshot headers for `GENERATED_HDRS`, and scans every transitively included snapshot header for `#include`/`__has_include` probes of `GENERATED_HDRS`; added clean and `--staged` regressions.
+  - Resolution: `_build_gen_header_mirrors()` and `_check_macro_redefinitions()` run compiler-evaluated differential `-dD -E` checks across complete `clean_snap` (exact `GENERATED_HDRS` paths excluded) vs `canary_snap` (exact `GENERATED_HDRS` paths stubbed with `#error`), refusing any TU whose preprocessed output changes or errors when `GENERATED_HDRS` are present; covered in clean and `--staged` modes for direct, stringified, aliased, token-pasted, char-literal-preceded, relative `-Isrc/kernel`, and mbedTLS same-basename probes.
 - [/] [record] Section 21 still describes implemented fixes as outstanding
   - P3, completion pass at `7a9172287`, `todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md:680-698`
   - Resolution: Reconciled section 21 against the implemented candidate and corrected the section 17 helper reference to `_makefile_build_env()` and `_tu_spec()`.
+
+- [/] Canary mirrors discard unrelated tracked headers with generated basenames
+  - P2, reconciliation pass at `23871acb8`, `scripts/brand_contract.py:405-435`
+  - Resolution: `_build_gen_header_mirrors()` and `_check_macro_redefinitions()` now filter and stub only exact normalized `GENERATED_HDRS` paths (preserving unrelated same-basename headers like `src/libs/mbedtls/include/mbedtls/build_info.h` and removing synthetic `include/<basename>` aliases); covered in clean and `--staged` regressions.
+- [/] Transitive location-dependent macros still publish the wrong consumer value
+  - P2, reconciliation pass at `23871acb8`, `scripts/brand_contract.py:815-824`
+  - Resolution: `_check_macro_redefinitions()` now builds the transitive macro-dependency closure reachable from `_CONTRACT_MACROS` across all `-dD -E` `#define`s and refuses any reachable `__LINE__` or `__COUNTER__`; covered by indirect helper-header regression.
+- [/] The reconciliation record describes a removed validation mechanism
+  - P3, reconciliation pass at `23871acb8`, `todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md:605-607`
+  - Resolution: Updated section 17 and section 21 descriptions to document the actual `clean_snap` vs `canary_snap` differential `-dD -E` comparison and transitive macro-closure check.
 
 ## 18. Avoid duplicate display writes during drags
 
@@ -693,7 +703,7 @@ Section 17 (Compiler-Evaluated Brand Contract Inputs) stopped its review chain (
 
 - [/] Macro-expanded and transitive generated headers escape the dependency check
   - P2, round pass at `7e1d53398`, `scripts/brand_contract.py:333-341`
-  - Resolved in section 17: `_check_macro_redefinitions()` inspects `-dD -E` linemarkers, `#define` bodies across all in-snapshot headers, and transitive `#include`/`__has_include` probes of `GENERATED_HDRS`; covered in clean and `--staged` modes by `test_extractor_preserves_production_header_order_and_blocks_transitive_gen_probes`.
+  - Resolved in section 17: `_build_gen_header_mirrors()` and `_check_macro_redefinitions()` run compiler-evaluated differential `-dD -E` checks across complete `clean_snap` (exact `GENERATED_HDRS` paths excluded) vs `canary_snap` (exact `GENERATED_HDRS` paths stubbed with `#error`); covered in clean and `--staged` modes by `test_extractor_preserves_production_header_order_and_blocks_transitive_gen_probes`.
 - [/] The temporary source tree changes quoted include resolution
   - P2, round pass at `7e1d53398`, `scripts/brand_contract.py:939-948`
   - Resolved in section 17 (`f4028acf0`): `tu_root` mirrors `include/`, `src/`, and `tools/` headers via symlinks so relative quoted includes (including `../../libs/lz4/lz4.h`) resolve identically in clean and `--staged` extraction; covered in `test_brand_contract.py`.
@@ -702,7 +712,7 @@ Section 17 (Compiler-Evaluated Brand Contract Inputs) stopped its review chain (
   - Resolved in section 17 (`f4028acf0`): `Makefile` defines a dedicated `$(BUILD_DIR)/tools/mkfs-ixfs` rule queried by `_makefile_build_env()` via `make -n`; covered by target-specific flag mutation test in `test_brand_contract.py`.
 - [/] Re-evaluating macros after the consumer can still approve the wrong capacity
   - P2, round pass at `7e1d53398`, `scripts/brand_contract.py:853-873`
-  - Resolved in section 17 (`f4028acf0`): `_check_macro_redefinitions()` refuses `__LINE__` and `__COUNTER__` in contract macros and late `#define`/`#undef` after consumer functions; covered in `test_brand_contract.py`.
+  - Resolved in section 17: `_check_macro_redefinitions()` refuses `__LINE__` and `__COUNTER__` anywhere in the transitive macro-dependency closure reachable from `_CONTRACT_MACROS` as well as late `#define`/`#undef` after consumer functions; covered in `test_brand_contract.py`.
 - [/] The build ignores the new name-table refusal and can publish stale icons
   - P2, round pass at `7e1d53398`, `Makefile:1194-1197`
   - Resolved in section 17 (`f4028acf0`): `sysroot-icons` recipe propagates packer failure with `&&` and never copies a stale `icons.ires`; covered by `test_parallel_compiler_failure_reaps_sibling_process_groups`.

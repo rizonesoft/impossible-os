@@ -402,8 +402,7 @@ def _build_gen_header_mirrors(snap: Path, work: Path, gen_hdr_rels: list) -> tup
     Rebasing every -I flag and primary source into each root catches relative probes such as
     __has_include("../../include/build_info.h") through -Isrc/kernel as well as direct/aliased/
     token-pasted probes."""
-    gen_names = {Path(p).name for p in gen_hdr_rels}
-    gen_rels = {p.lstrip("./") for p in gen_hdr_rels}
+    gen_rels = {os.path.normpath(p).lstrip("./") for p in gen_hdr_rels}
     clean_snap = work / "clean_snap"
     canary_snap = work / "canary_snap"
     clean_snap.mkdir(parents=True, exist_ok=True)
@@ -418,7 +417,7 @@ def _build_gen_header_mirrors(snap: Path, work: Path, gen_hdr_rels: list) -> tup
             (canary_snap / rel_dir).mkdir(parents=True, exist_ok=True)
             for fn in filenames:
                 rel_posix = (rel_dir / fn).as_posix()
-                if fn in gen_names or rel_posix in gen_rels:
+                if rel_posix in gen_rels:
                     continue
                 target = (Path(dirpath) / fn).resolve()
                 for dst_root in (clean_snap, canary_snap):
@@ -426,13 +425,11 @@ def _build_gen_header_mirrors(snap: Path, work: Path, gen_hdr_rels: list) -> tup
                     if not dst.exists():
                         os.symlink(target, dst)
     stub = '#error "brand_contract: build-time generated header included"\n'
-    for rel in gen_hdr_rels:
-        candidates = [rel.lstrip("./"), f"include/{Path(rel).name}"]
-        for cand in candidates:
-            dst = canary_snap / cand
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            if not dst.exists():
-                dst.write_text(stub, encoding="utf-8")
+    for rel in sorted(gen_rels):
+        dst = canary_snap / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if not dst.exists():
+            dst.write_text(stub, encoding="utf-8")
     return clean_snap, canary_snap
 
 
@@ -758,17 +755,26 @@ def _first_consumer_line(src: Path, rel: str, funcs: tuple) -> int:
     return min(lines)
 
 
+_CONTRACT_MACROS = frozenset({
+    "IRES_MAGIC", "IRES_VERSION", "IRES_MAX_SIZES", "IRES_COLOR_COUNT", "IRES_MAX_FILE_BYTES",
+    "MAX_ICONS", "MAX_SIZES", "MAX_NAME_LEN", "IRES_NAME_TABLE_MAX", "SIZE_COUNT",
+    "CURSOR_MAX_SIZE", "XCUR_MAGIC", "XCUR_IMAGE_TYPE", "XCUR_TARGET_SIZE", "XCUR_MAX_FILE",
+    "XCUR_DIST_CUTOFF", "IXFS_MAX_NAME",
+})
+
+
 def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, snap: Path,
-                               consumer_funcs: tuple, gen_names: set,
+                               consumer_funcs: tuple, gen_rels: set,
                                *, deadline: float | None = None,
                                canary_flags: list | None = None,
                                canary_src: Path | None = None,
                                clean_snap: Path | None = None,
                                canary_snap: Path | None = None) -> str:
     """Run the compiler's own preprocessor (-dD -E) and refuse any active redefinition, #undef,
-    late #define (at or after the earliest consumer function), location-dependent macro (__LINE__/
-    __COUNTER__), or any compiler-observable dependency on build-time GENERATED_HDRS (proven by
-    comparing clean_snap vs canary_snap preprocessed streams).
+    late #define (at or after the earliest consumer function), direct or transitive location-
+    dependent macro (__LINE__/__COUNTER__) reachable from contract macros, or any compiler-
+    observable dependency on build-time GENERATED_HDRS (proven by comparing clean_snap vs
+    canary_snap preprocessed streams).
     Returns a snapshot-path-normalised SHA-256 digest of the preprocessed stream for TU caching."""
     rc, stdout, stderr = _run_bounded(
         [*cc_cmd, "-dD", "-E", *flags, str(src)],
@@ -778,6 +784,7 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
         raise ContractError(f"{rel}: preprocess (-dD -E) failed: {stderr.strip()}")
     src_resolved = str(src.resolve())
     snap_resolved = str(snap.resolve())
+    snap_prefix = snap_resolved.rstrip("/") + "/"
     codepoints_resolved = str((snap / INPUTS["codepoints"]).resolve())
     cutoff_line = _first_consumer_line(src, rel, consumer_funcs)
     watched = {
@@ -789,13 +796,12 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
     cur_line = 0
     past_cutoff = False
     seen = {}
+    all_defs = {}
     for line in stdout.splitlines():
         lm = re.match(r'^#\s+(\d+)\s+"([^"]+)"', line)
         if lm:
             cur_line = int(lm.group(1))
             raw_path = lm.group(2)
-            if Path(raw_path).name in gen_names:
-                raise ContractError(f"{rel}: depends on build-time generated header {raw_path!r}")
             cur_file = resolved_cache.get(raw_path)
             if cur_file is None:
                 try:
@@ -803,14 +809,20 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
                 except OSError:
                     cur_file = ""
                 resolved_cache[raw_path] = cur_file
+            if cur_file.startswith(snap_prefix) and cur_file[len(snap_prefix):] in gen_rels:
+                raise ContractError(f"{rel}: depends on build-time generated header {raw_path!r}")
             if cur_file == src_resolved and cur_line >= cutoff_line:
                 past_cutoff = True
             continue
         if cur_file == src_resolved and cur_line >= cutoff_line:
             past_cutoff = True
-        m = re.match(r"^[ \t]*#[ \t]*(define|undef)[ \t]+([A-Za-z_]\w*)\b(.*)$", line)
+        m = re.match(r"^[ \t]*#[ \t]*(define|undef)[ \t]+([A-Za-z_]\w*)(?:\([^)]*\))?(.*)$", line)
         if m:
             directive, name, body = m.group(1), m.group(2), m.group(3)
+            if directive == "define":
+                all_defs[name] = body
+            elif directive == "undef":
+                all_defs.pop(name, None)
             allow_codepoints = (cur_file == codepoints_resolved
                                 and directive == "define" and name == "FLUENT_ICON_COUNT")
             if past_cutoff and not allow_codepoints:
@@ -825,6 +837,24 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
                     raise ContractError(f"{rel}: contract macro {name} is actively redefined in the translation unit")
         cur_line += 1
 
+    # Refuse location-dependent __LINE__/__COUNTER__ anywhere in the transitive macro closure
+    # reachable from any contract macro (including helper headers outside `watched`).
+    visited = set()
+    stack = [m for m in _CONTRACT_MACROS if m in all_defs]
+    while stack:
+        cur_m = stack.pop()
+        if cur_m in visited:
+            continue
+        visited.add(cur_m)
+        body = all_defs.get(cur_m, "")
+        if re.search(r"\b(?:__LINE__|__COUNTER__)\b", body):
+            raise ContractError(
+                f"{rel}: contract macro dependency {cur_m} uses location-dependent __LINE__/__COUNTER__"
+            )
+        for tok in re.findall(r"\b[A-Za-z_]\w*\b", body):
+            if tok in all_defs and tok not in visited:
+                stack.append(tok)
+
     def _norm_pre(text: str, root_dir: Path | None) -> str:
         s = text
         if root_dir is not None:
@@ -832,20 +862,20 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
         return s.replace(snap_resolved, "<SNAP>").replace(str(snap), "<SNAP>")
 
     norm = _norm_pre(stdout, clean_snap)
-    if gen_names and canary_flags is not None and canary_src is not None:
+    if gen_rels and canary_flags is not None and canary_src is not None:
         rc2, stdout2, stderr2 = _run_bounded(
             [*cc_cmd, "-dD", "-E", *canary_flags, str(canary_src)],
             timeout=60, deadline=deadline, label=f"{rel}: generated-header canary (-dD -E)",
         )
         if rc2 != 0:
             raise ContractError(
-                f"{rel}: depends on build-time generated header (GENERATED_HDRS: {', '.join(sorted(gen_names))}): "
+                f"{rel}: depends on build-time generated header (GENERATED_HDRS: {', '.join(sorted(gen_rels))}): "
                 f"{stderr2.strip()}"
             )
         if _norm_pre(stdout2, canary_snap) != norm:
             raise ContractError(
                 f"{rel}: preprocessing output changes when build-time generated headers "
-                f"({', '.join(sorted(gen_names))}) are present"
+                f"({', '.join(sorted(gen_rels))}) are present"
             )
     return hashlib.sha256(norm.encode("utf-8")).hexdigest()
 
@@ -1055,8 +1085,8 @@ def _compile_extractors(tree: Tree) -> dict:
         work = Path(td)
         snap = _snapshot_for_compile(tree, work, deadline=deadline)
         env = _makefile_build_env(snap, deadline=deadline)
-        gen_hdr_rels = [p for p in shlex.split(env.get("GENERATED_HDRS", "")) if p]
-        gen_names = {Path(p).name for p in gen_hdr_rels}
+        gen_hdr_rels = [os.path.normpath(p).lstrip("./") for p in shlex.split(env.get("GENERATED_HDRS", "")) if p]
+        gen_rels = set(gen_hdr_rels)
         clean_snap, canary_snap = _build_gen_header_mirrors(snap, work, gen_hdr_rels) if gen_hdr_rels else (None, None)
         objcopy = _find_tool((env["OBJCOPY"], "llvm-objcopy-19", "llvm-objcopy"), "ELF section extractor")
 
@@ -1077,10 +1107,10 @@ def _compile_extractors(tree: Tree) -> dict:
         mkfs_pf, mkfs_ps, mkfs_cf, mkfs_cs = _pre_spec(mkfs_flags, INPUTS["mkfs"])
 
         pre_digests = {
-            "icon": _check_macro_redefinitions(icon_cc, icon_pf, icon_ps, INPUTS["icon_store"], snap, ("ires_load", "icon_get_by_name"), gen_names, deadline=deadline, canary_flags=icon_cf, canary_src=icon_cs, clean_snap=clean_snap, canary_snap=canary_snap),
-            "cursor": _check_macro_redefinitions(cur_cc, cur_pf, cur_ps, INPUTS["cursor_driver"], snap, ("xcur_parse", "xcur_load", "cursor_init"), gen_names, deadline=deadline, canary_flags=cur_cf, canary_src=cur_cs, clean_snap=clean_snap, canary_snap=canary_snap),
-            "pack": _check_macro_redefinitions(pack_cc, pack_pf, pack_ps, INPUTS["irespack"], snap, ("find_size_index", "main"), gen_names, deadline=deadline, canary_flags=pack_cf, canary_src=pack_cs, clean_snap=clean_snap, canary_snap=canary_snap),
-            "mkfs": _check_macro_redefinitions(mkfs_cc, mkfs_pf, mkfs_ps, INPUTS["mkfs"], snap, (), gen_names, deadline=deadline, canary_flags=mkfs_cf, canary_src=mkfs_cs, clean_snap=clean_snap, canary_snap=canary_snap),
+            "icon": _check_macro_redefinitions(icon_cc, icon_pf, icon_ps, INPUTS["icon_store"], snap, ("ires_load", "icon_get_by_name"), gen_rels, deadline=deadline, canary_flags=icon_cf, canary_src=icon_cs, clean_snap=clean_snap, canary_snap=canary_snap),
+            "cursor": _check_macro_redefinitions(cur_cc, cur_pf, cur_ps, INPUTS["cursor_driver"], snap, ("xcur_parse", "xcur_load", "cursor_init"), gen_rels, deadline=deadline, canary_flags=cur_cf, canary_src=cur_cs, clean_snap=clean_snap, canary_snap=canary_snap),
+            "pack": _check_macro_redefinitions(pack_cc, pack_pf, pack_ps, INPUTS["irespack"], snap, ("find_size_index", "main"), gen_rels, deadline=deadline, canary_flags=pack_cf, canary_src=pack_cs, clean_snap=clean_snap, canary_snap=canary_snap),
+            "mkfs": _check_macro_redefinitions(mkfs_cc, mkfs_pf, mkfs_ps, INPUTS["mkfs"], snap, (), gen_rels, deadline=deadline, canary_flags=mkfs_cf, canary_src=mkfs_cs, clean_snap=clean_snap, canary_snap=canary_snap),
         }
 
         icon_members = _preprocessed_enum_members(
