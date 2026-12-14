@@ -13,6 +13,7 @@
 #include "desktop/terminal.h"
 #include "desktop/wm.h"
 #include "desktop/font.h"
+#include "kernel/drivers/keyboard.h"
 #include "kernel/input.h"
 #include "kernel/klog.h"
 #include "kernel/main/shell_loader.h"
@@ -183,7 +184,8 @@ uint32_t terminal_get_input_session_gen(void)
 static void term_reset_input_session(void)
 {
     uint64_t flags;
-    (void)__atomic_add_fetch(&term_input_session_gen, 1u, __ATOMIC_ACQ_REL);
+    uint32_t new_gen = __atomic_add_fetch(&term_input_session_gen, 1u, __ATOMIC_ACQ_REL);
+    input_reclaim_stale_terminal_events(new_gen);
     spin_lock_irqsave(&term_input_lock, &flags);
     ring_head = 0;
     ring_tail = 0;
@@ -258,20 +260,33 @@ int terminal_open(void)
         return -1;
     }
 
-    reattach = (term_session_active && term_has_live_shell()) ? 1 : 0;
-    if (!reattach) {
-        /* Fresh session: clear text buffer and reset input session before
-         * publishing term_handle. */
-        for (r = 0; r < TERM_ROWS; r++)
-            for (c = 0; c < TERM_COLS; c++)
-                term_cells[r][c] = ' ';
-        cursor_row = 0;
-        cursor_col = 0;
-        term_reset_input_session();
-        term_session_active = 1;
+    {
+        int degraded_handover =
+            (__atomic_load_n(&term_open_failed, __ATOMIC_ACQUIRE) != 0 &&
+             !term_session_active && term_has_live_shell()) ? 1 : 0;
+
+        reattach = (term_session_active && term_has_live_shell()) ? 1 : 0;
+        __atomic_store_n(&term_open_failed, 0, __ATOMIC_RELEASE);
+        if (!reattach) {
+            /* Fresh session (or degraded console-to-window handover): clear text
+             * buffer and reset input session before publishing term_handle. */
+            for (r = 0; r < TERM_ROWS; r++)
+                for (c = 0; c < TERM_COLS; c++)
+                    term_cells[r][c] = ' ';
+            cursor_row = 0;
+            cursor_col = 0;
+            term_reset_input_session();
+            if (degraded_handover) {
+                /* Clear stranded fallback console bytes and inject Ctrl+C so
+                 * the live shell cancels any hidden partial readline() prefix
+                 * and prints a fresh prompt in the newly opened window. */
+                keyboard_console_clear();
+                terminal_key_input((char)3);
+            }
+            term_session_active = 1;
+        }
     }
 
-    __atomic_store_n(&term_open_failed, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&term_dirty, 1, __ATOMIC_RELEASE);
     term_window_gen = wm_get_window_generation(new_handle);
     term_handle = new_handle;

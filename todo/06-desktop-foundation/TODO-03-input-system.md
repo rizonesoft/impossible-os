@@ -123,6 +123,13 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
   - Recommendation: Preserve character capacity under non-character pressure through a bounded headless consumer or an explicit queue admission policy. Add a regression that injects repeated unhandled function keys followed by printable input and Enter before the first stdin read.
   - Implemented: `input_push_key_event()` reserves the upper half of the 512-slot ring (256 slots, matching `TERM_INPUT_BUF`) for character-producing press events and Alt+F4 when `!input_is_live_desktop()`, and `test_input_key_event_queue_and_dispatch()` verifies 600 unhandled PS/2 F5 events followed by `dir\n` deliver intact.
 
+- [/] [plan] Recovering the terminal hides the live shell's partially entered command
+  - P2, plan pass at `c57b1c547`, `src/desktop/terminal.c:261-277`
+  - Implemented: `terminal_open()` detects degraded-to-window handover (`term_open_failed && !term_session_active && term_has_live_shell()`), clears `term_open_failed`, clears stranded `kb_buf` bytes via `keyboard_console_clear()`, and injects `0x03` (Ctrl+C) into `input_ring` before publishing `term_session_active = 1` so `cmd.exe`'s `readline()` cancels any hidden partial line and prints a fresh prompt; tested in `test_input_terminal_launch_and_reap_lifecycle()`.
+- [/] [plan] Invalidated boot events still occupy the reserved character capacity
+  - P2, plan pass at `c57b1c547`, `src/desktop/terminal.c:183-190`
+  - Implemented: `term_reset_input_session()` calls `input_reclaim_stale_terminal_events(new_gen)` to compact `s_key_evt_ring` in place under `s_key_evt_lock`, freeing stale terminal/pre-session slots while preserving queued events for unrelated windows; tested in `test_input_key_event_queue_and_dispatch()`.
+
 ## 3. Focus Model and Tab Navigation
 Tab key cycles focus between controls within the focused window.
 

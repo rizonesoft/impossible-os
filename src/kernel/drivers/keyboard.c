@@ -310,6 +310,32 @@ int input_pop_key_event_targeted(struct key_event *out,
     return 1;
 }
 
+void input_reclaim_stale_terminal_events(uint32_t valid_term_session_gen)
+{
+    uint64_t flags;
+    uint32_t i, kept = 0;
+
+    spin_lock_irqsave(&s_key_evt_lock, &flags);
+    for (i = 0; i < s_key_evt_count; i++) {
+        uint32_t src = (s_key_evt_tail + i) % KEY_EVENT_QUEUE_SIZE;
+        struct queued_key_event e = s_key_evt_ring[src];
+        int keep = (e.term_session_gen == valid_term_session_gen);
+        if (!keep && e.has_target && e.target_window >= 0 &&
+            !terminal_matches_window((int)e.target_window, e.target_gen)) {
+            keep = 1;
+        }
+        if (keep) {
+            uint32_t dst = (s_key_evt_tail + kept) % KEY_EVENT_QUEUE_SIZE;
+            if (dst != src)
+                s_key_evt_ring[dst] = e;
+            kept++;
+        }
+    }
+    s_key_evt_head = (s_key_evt_tail + kept) % KEY_EVENT_QUEUE_SIZE;
+    s_key_evt_count = kept;
+    spin_unlock_irqrestore(&s_key_evt_lock, flags);
+}
+
 int input_pop_key_event(struct key_event *out)
 {
     return input_pop_key_event_targeted(out, (uint8_t *)0,
@@ -834,6 +860,15 @@ void keyboard_console_push(char c)
 {
     if (c != 0)
         kb_buffer_push(c);
+}
+
+void keyboard_console_clear(void)
+{
+    uint64_t flags;
+    spin_lock_irqsave(&kb_lock, &flags);
+    kb_head = 0;
+    kb_tail = 0;
+    spin_unlock_irqrestore(&kb_lock, flags);
 }
 
 char keyboard_scancode_ascii(uint8_t scancode)

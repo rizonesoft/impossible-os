@@ -2480,6 +2480,38 @@ static void test_input_key_event_queue_and_dispatch(void)
                        "headless Enter survives 600 unhandled function keys");
         TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
                        "terminal ring empty after headless flood command");
+
+        /* Session-boundary slot reclamation regression: fill all 512 slots
+         * with 256 F5 + 256 printable makes before session creation, reset the
+         * session (reclaiming stale pre-session slots), then inject dir+Enter
+         * before the first stdin drain and verify intact delivery. */
+        keyboard_reset_state();
+        input_set_live_desktop(0);
+        terminal_test_force_close();
+        for (i = 0; i < (int)(KEY_EVENT_QUEUE_SIZE / 2u); i++)
+            keyboard_inject_scancode(0x3Fu); /* 256 F5 makes */
+        for (i = 0; i < (int)(KEY_EVENT_QUEUE_SIZE / 2u); i++)
+            keyboard_inject_scancode(0x1Eu); /* 256 'a' makes -> 512 full */
+        TEST_ASSERT_EQ((uint64_t)input_key_queue_pending(), (uint64_t)KEY_EVENT_QUEUE_SIZE,
+                       "pre-session queue is full (512/512) before session creation");
+        terminal_test_force_open();
+        terminal_test_reset_input_session();
+        TEST_ASSERT_EQ((uint64_t)input_key_queue_pending(), (uint64_t)0,
+                       "session reset reclaims all 512 invalidated pre-session slots");
+        keyboard_inject_scancode(0x20u); /* 'd' */
+        keyboard_inject_scancode(0x17u); /* 'i' */
+        keyboard_inject_scancode(0x13u); /* 'r' */
+        keyboard_inject_scancode(0x1Cu); /* Enter */
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'d',
+                       "post-reclaim 'd' delivered to new session");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'i',
+                       "post-reclaim 'i' delivered to new session");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'r',
+                       "post-reclaim 'r' delivered to new session");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'\n',
+                       "post-reclaim Enter delivered to new session");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
+                       "terminal ring empty after post-reclaim command");
         terminal_test_force_close();
     }
 
@@ -2952,6 +2984,30 @@ static void test_input_terminal_launch_and_reap_lifecycle(void)
                        "focused textbox received USB HID 'e' during degraded boot");
 
         wm_destroy_window(h_app);
+
+        /* Degraded-to-window handover: leave an unread fallback byte in kb_buf
+         * (while cmd.exe also holds a partially consumed line), then recover
+         * via terminal_launch_from_desktop(). Verify kb_buf is cleared (no
+         * stranded bytes), Ctrl+C (0x03) is queued to cancel any hidden
+         * partial readline() prefix, fallback disables, and no second shell
+         * is spawned. */
+        keyboard_inject_scancode(0x2Cu); /* PS/2 'z' -> unread in kb_buf */
+        (void)input_drain_key_events();
+        TEST_ASSERT_EQ((uint64_t)terminal_launch_from_desktop(), (uint64_t)0,
+                       "degraded-to-window terminal recovery succeeds");
+        TEST_ASSERT_EQ((uint64_t)terminal_needs_console_fallback(), (uint64_t)0,
+                       "console fallback disables once terminal window opens");
+        TEST_ASSERT_EQ((uint64_t)terminal_is_open(), (uint64_t)1,
+                       "terminal session active after degraded recovery");
+        TEST_ASSERT_EQ((uint64_t)s_mock_shell_spawn_calls, (uint64_t)0,
+                       "degraded recovery retains existing live shell without respawning");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)0,
+                       "degraded recovery clears stranded unread console fallback bytes");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)3u,
+                       "degraded recovery injects Ctrl+C to cancel hidden partial shell line");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
+                       "terminal ring clean after handover Ctrl+C");
+
         input_set_live_desktop(0);
         s_mock_shell_alive_pid = 0u;
     }

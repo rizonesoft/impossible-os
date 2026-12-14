@@ -83,6 +83,11 @@ uint32_t input_key_queue_pending(void);
 /* Return the cumulative number of key events dropped due to queue overflow. */
 uint32_t input_key_queue_drops(void);
 
+/* Reclaim queued key events whose terminal input session generation is stale
+ * (except events targeting an unrelated WM window), freeing ring capacity at
+ * session boundaries without waiting for the next drain. IRQ-safe. */
+void input_reclaim_stale_terminal_events(uint32_t valid_term_session_gen);
+
 /* Clear all pending events from the key event queue. IRQ-safe. */
 void input_key_queue_reset(void);
 
