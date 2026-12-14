@@ -187,7 +187,7 @@ uint64_t mm_pressure_test_get_wakeups(void);
 uint64_t mm_pressure_test_get_async_flushes(void);
 uint64_t mm_pressure_test_get_wait_entries(void);
 uint64_t mm_pressure_test_get_blocked_entries(void);
-int      mm_pressure_test_has_active_waiter(void);
+int      mm_pressure_test_is_thread_waiting(uint32_t pid, uint32_t tid);
 uint64_t mm_pressure_test_waitq_ticks_for_ms(uint64_t rem_ms);
 int      mm_pressure_test_wait_gen_once(uint64_t observed_gen, uint32_t timeout_ms);
 void     mm_pressure_test_waiters_add(uint32_t delta);

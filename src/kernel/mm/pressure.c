@@ -97,7 +97,9 @@ static volatile int              s_disk_flush_queued = 0;
 /* Optional SLAB reaper hook (atomic pointer). */
 static mm_slab_reaper_fn_t       s_slab_reaper = (mm_slab_reaper_fn_t)0;
 
-/* 1 Hz monotonic-time-gated single-shot timer and DPC. */
+/* 1 Hz monotonic-time-gated single-shot timer and DPC (serialized by
+ * s_poll_timer_lock so timer DPC and rate-change callback never race KeSetTimer). */
+static spinlock_t                s_poll_timer_lock = SPINLOCK_INIT;
 static kernel_timer_t            s_poll_timer;
 static KDPC                      s_poll_dpc;
 
@@ -344,6 +346,15 @@ int mm_pressure_timer_step(uint64_t now_ns, uint32_t current_hz,
     return 0;
 }
 
+static void mm_pressure_rearm_poll_timer(uint64_t next_ticks)
+{
+    uint64_t flags;
+
+    spin_lock_irqsave(&s_poll_timer_lock, &flags);
+    KeSetTimer(&s_poll_timer, system_get_ticks() + next_ticks, &s_poll_dpc);
+    spin_unlock_irqrestore(&s_poll_timer_lock, flags);
+}
+
 static void mm_pressure_timer_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)
 {
     uint64_t next_ticks = MM_PRESSURE_MAX_REARM_TICKS;
@@ -359,13 +370,13 @@ static void mm_pressure_timer_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)
 #ifdef KERNEL_TESTS
     if (__atomic_load_n(&s_test_paused, __ATOMIC_ACQUIRE)) {
         next_ticks = mm_pressure_ticks_for_ns(MM_PRESSURE_POLL_INTERVAL_NS, hz);
-        KeSetTimer(&s_poll_timer, system_get_ticks() + next_ticks, &s_poll_dpc);
+        mm_pressure_rearm_poll_timer(next_ticks);
         return;
     }
 #endif
 
     (void)mm_pressure_timer_step(mono_ns(), hz, pmm_get_free_frames(), &next_ticks);
-    KeSetTimer(&s_poll_timer, system_get_ticks() + next_ticks, &s_poll_dpc);
+    mm_pressure_rearm_poll_timer(next_ticks);
 }
 
 /* ---- Scheduler-backed generation wait & timeout DPC ---------------------- */
@@ -435,13 +446,28 @@ void mm_pressure_on_timer_rate_change(void)
 {
     uint64_t flags;
     uint64_t now_ns;
+    uint64_t next_ticks = MM_PRESSURE_MAX_REARM_TICKS;
 
     if (!mm_pressure_is_ready())
         return;
+
+    now_ns = mono_ns();
+
+    /* Service overdue 1 Hz pressure sampling independently of waiter presence
+     * so rapid repeated rate changes cannot starve pressure detection. */
+#ifdef KERNEL_TESTS
+    if (!__atomic_load_n(&s_test_paused, __ATOMIC_ACQUIRE))
+#endif
+    {
+        if (mm_pressure_timer_step(now_ns, system_get_freq(),
+                                   pmm_get_free_frames(), &next_ticks)) {
+            mm_pressure_rearm_poll_timer(next_ticks);
+        }
+    }
+
     if (__atomic_load_n(&s_waiters, __ATOMIC_SEQ_CST) == 0u)
         return;
 
-    now_ns = mono_ns();
     spin_lock_irqsave(&s_waitq_lock, &flags);
     mm_pressure_waitq_sweep_locked(now_ns);
     spin_unlock_irqrestore(&s_waitq_lock, flags);
@@ -994,7 +1020,7 @@ uint64_t mm_pressure_test_get_blocked_entries(void)
     return __atomic_load_n(&s_test_blocked_entries, __ATOMIC_RELAXED);
 }
 
-int mm_pressure_test_has_active_waiter(void)
+int mm_pressure_test_is_thread_waiting(uint32_t pid, uint32_t tid)
 {
     uint64_t flags;
     uint32_t i;
@@ -1002,7 +1028,7 @@ int mm_pressure_test_has_active_waiter(void)
 
     spin_lock_irqsave(&s_waitq_lock, &flags);
     for (i = 0; i < MM_PRESSURE_MAX_WAITERS; i++) {
-        if (s_waitq[i].active) {
+        if (s_waitq[i].active && s_waitq[i].pid == pid && s_waitq[i].tid == tid) {
             found = 1;
             break;
         }

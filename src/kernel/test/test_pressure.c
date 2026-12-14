@@ -415,6 +415,17 @@ static void test_pressure_timer_resolution_resilience(void)
     TEST_ASSERT_EQ(mm_pressure_test_waitq_ticks_for_ms(14ULL), 0ULL,
                    "14 ms sub-tick remainder returns 0 ticks (no overshoot rearm)");
 
+    /* Repeated 64 Hz <-> 65 Hz rate changes across 5+ s of sustained CRITICAL
+     * pressure still qualify CRITICAL without relying on periodic ticks. */
+    mm_pressure_test_set_last_poll_ns(t0);
+    for (i = 1u; i <= MM_PRESSURE_HYSTERESIS_TICKS; i++) {
+        uint32_t alt_hz = (i & 1u) ? 65u : 64u;
+        (void)mm_pressure_timer_step(t0 + (uint64_t)i * MM_PRESSURE_POLL_INTERVAL_NS,
+                                     alt_hz, crit_frames, &next_ticks);
+    }
+    TEST_ASSERT_EQ((int)mm_pressure_get_level(), (int)MM_PRESSURE_CRITICAL,
+                   "5 s of alternating 64/65 Hz rate-change polls qualifies CRITICAL");
+
     mm_pressure_test_restore(&saved);
 }
 
@@ -475,9 +486,11 @@ static void test_freer_thread(void *arg)
 }
 
 /* Helper kthread that drops heartbeat resolution 2000 Hz -> 64 Hz ONLY AFTER
- * the allocator is live in s_waitq[] (THREAD_BLOCKED). */
+ * the specific target allocator (pid, tid) is live in s_waitq[] (THREAD_BLOCKED). */
 static volatile int      s_res_ready;
 static volatile int      s_res_go;
+static volatile uint32_t s_res_target_pid;
+static volatile uint32_t s_res_target_tid;
 static volatile uint32_t s_res_after_release;
 static volatile uint64_t s_res_release_ns;
 static volatile int      s_res_fired;
@@ -486,18 +499,23 @@ static void test_res_slowdown_thread(void *arg)
 {
     uint64_t deadline;
     uint32_t actual = 0;
+    uint32_t tpid;
+    uint32_t ttid;
 
     (void)arg;
     __atomic_store_n(&s_res_ready, 1, __ATOMIC_RELEASE);
     while (!__atomic_load_n(&s_res_go, __ATOMIC_ACQUIRE))
         yield();
 
-    /* Synchronize directly on the live blocked waiter in s_waitq[]. */
+    tpid = __atomic_load_n(&s_res_target_pid, __ATOMIC_ACQUIRE);
+    ttid = __atomic_load_n(&s_res_target_tid, __ATOMIC_ACQUIRE);
+
+    /* Synchronize directly on the specific blocked allocator in s_waitq[]. */
     deadline = mono_ns() + 100000000ULL;
-    while (!mm_pressure_test_has_active_waiter() && mono_ns() < deadline)
+    while (!mm_pressure_test_is_thread_waiting(tpid, ttid) && mono_ns() < deadline)
         yield();
 
-    if (mm_pressure_test_has_active_waiter()) {
+    if (mm_pressure_test_is_thread_waiting(tpid, ttid)) {
         (void)KeSetTimerResolution(TIMER_RES_MINIMUM, 0, &actual);
         __atomic_store_n(&s_res_after_release, actual, __ATOMIC_RELEASE);
         __atomic_store_n(&s_res_release_ns, mono_ns(), __ATOMIC_RELEASE);
@@ -567,8 +585,12 @@ static void test_pressure_blocking_alloc_and_psi(void)
         int rtid = -1;
 
         if (raised_res) {
+            struct task *cur = task_current();
+            struct thread *thr = thread_current();
             __atomic_store_n(&s_res_ready, 0, __ATOMIC_RELEASE);
             __atomic_store_n(&s_res_go, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&s_res_target_pid, cur ? cur->pid : 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&s_res_target_tid, thr ? thr->id : 0u, __ATOMIC_RELEASE);
             __atomic_store_n(&s_res_after_release, 0u, __ATOMIC_RELEASE);
             __atomic_store_n(&s_res_release_ns, 0ULL, __ATOMIC_RELEASE);
             __atomic_store_n(&s_res_fired, 0, __ATOMIC_RELEASE);
@@ -603,12 +625,12 @@ static void test_pressure_blocking_alloc_and_psi(void)
                     "timed wait actually entered THREAD_BLOCKED");
         if (raised_res && rtid >= 0) {
             TEST_ASSERT_EQ(__atomic_load_n(&s_res_fired, __ATOMIC_ACQUIRE), 1,
-                           "mid-wait resolution slowdown helper ran while waiter was live");
+                           "mid-wait resolution slowdown helper ran while target waiter was live");
             TEST_ASSERT(__atomic_load_n(&s_res_release_ns, __ATOMIC_ACQUIRE) <= t1,
-                        "resolution slowdown occurred BEFORE waiter completed");
-            TEST_ASSERT(__atomic_load_n(&s_res_after_release, __ATOMIC_ACQUIRE) >
-                        (uint32_t)TIMER_RES_MINIMUM,
-                        "heartbeat actually slowed down after release");
+                        "resolution slowdown occurred BEFORE target waiter completed");
+            TEST_ASSERT_EQ(__atomic_load_n(&s_res_after_release, __ATOMIC_ACQUIRE),
+                           (uint32_t)TIMER_RES_DEFAULT,
+                           "heartbeat returned to TIMER_RES_DEFAULT (64 Hz) after release");
         }
         TEST_ASSERT((t1 - t0) <= 48000000ULL,
                     "40 ms blocked wait across 2000->64 Hz slowdown finished within tight bound");

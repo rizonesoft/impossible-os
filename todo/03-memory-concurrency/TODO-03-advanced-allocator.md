@@ -290,6 +290,13 @@ Poll PMM free-frame count at 1 Hz; broadcast pressure level to registered callba
   - P3, plan pass at `7d3e11c13`, `src/kernel/test/test_pressure.c:563-612`
   - Recommendation: Require a successful 2000 Hz setup or explicitly report an unsupported configuration. Synchronize with the specific live waiter, verify successful release to 64 Hz before that waiter completes, and measure elapsed time using an independent calibrated counter while exercising the LAPIC fallback.
 
+- [ ] Repeated rate changes can indefinitely postpone pressure notifications
+  - P2, plan pass at `3fa3a573b`, `src/kernel/mm/pressure.c:434-447`
+  - Recommendation: Service overdue pressure sampling independently of waiter presence during rate changes, with serialized poll scheduling. Add a regression that repeatedly changes the rate before expiration for more than five seconds of independently measured sustained pressure.
+- [ ] The slowdown regression can still pass without exercising the required transition
+  - P3, plan pass at `3fa3a573b`, `src/kernel/test/test_pressure.c:564-614`
+  - Recommendation: Explicitly report unsupported setup, identify the target waiter by thread and registration generation, verify the release reaches TIMER_RES_DEFAULT and 64 Hz, and measure elapsed time with an independent calibrated counter while exercising the LAPIC fallback.
+
 
 ---
 
