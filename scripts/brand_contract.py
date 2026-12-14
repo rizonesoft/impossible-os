@@ -234,7 +234,7 @@ def _snapshot_for_compile(tree: Tree, work: Path) -> Path:
 _MAKE_ENV_CACHE = {}
 
 
-def _makefile_build_env(snap: Path) -> dict:
+def _makefile_build_env(snap: Path, *, deadline: float | None = None) -> dict:
     """Query the judged snapshot's Makefile for OBJCOPY, HOST_CC, GENERATED_HDRS, BUILD_DIR and
     the exact per-target dry-run compile commands (including target-specific flag additions)."""
     mk = snap / INPUTS["makefile"]
@@ -251,7 +251,7 @@ def _makefile_build_env(snap: Path) -> dict:
     make_bin = _find_tool(("make",), "GNU Make")
     rc, stdout, stderr = _run_bounded(
         [make_bin, "--no-print-directory", "-s", "-f", "-", "_bc_probe"],
-        cwd=str(snap), stdin_text=probe, timeout=60, label=f"{INPUTS['makefile']}: make probe",
+        cwd=str(snap), stdin_text=probe, timeout=60, deadline=deadline, label=f"{INPUTS['makefile']}: make probe",
     )
     if rc:
         raise ContractError(f"{INPUTS['makefile']}: make probe failed: {stderr.strip()}")
@@ -272,7 +272,7 @@ def _makefile_build_env(snap: Path) -> dict:
             f"{bdir}/kernel/icon_store.o", f"{bdir}/kernel/drivers/cursor.o",
             f"{bdir}/tools/irespack", f"{bdir}/tools/mkfs-ixfs",
         ],
-        cwd=str(snap), timeout=60, label=f"{INPUTS['makefile']}: make -n target commands",
+        cwd=str(snap), timeout=60, deadline=deadline, label=f"{INPUTS['makefile']}: make -n target commands",
     )
     if rc2:
         raise ContractError(f"{INPUTS['makefile']}: make -n failed: {dry_err.strip()}")
@@ -399,16 +399,19 @@ def _proc_descendants(root_pid: int) -> list:
     return out
 
 
-def _reap_process_tree(proc: subprocess.Popen) -> None:
-    """Ask the subreaper supervisor to cancel and reap all descendants (even ones forked during
-    cancellation), then fall back to SIGKILL if it does not exit promptly."""
-    if proc.poll() is None:
+def _reap_process_trees(procs: list, timeout: float = 5.0) -> None:
+    """Signal all live subreaper supervisors together and wait within one shared teardown budget."""
+    live = [p for p in procs if p.poll() is None]
+    for proc in live:
         try:
             os.kill(proc.pid, signal.SIGTERM)
         except (ProcessLookupError, PermissionError, OSError):
             pass
+    end = time.monotonic() + timeout
+    for proc in live:
+        rem = max(0.0, end - time.monotonic())
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=rem)
         except subprocess.TimeoutExpired:
             for pid in reversed(_proc_descendants(proc.pid)):
                 try:
@@ -419,16 +422,26 @@ def _reap_process_tree(proc: subprocess.Popen) -> None:
                 os.kill(proc.pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError, OSError):
                 pass
-    for stream in (proc.stdout, proc.stderr):
-        if stream is not None:
+    for proc in procs:
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+    end2 = time.monotonic() + min(2.0, timeout)
+    for proc in procs:
+        if proc.poll() is None:
             try:
-                stream.close()
-            except OSError:
+                proc.wait(timeout=max(0.0, end2 - time.monotonic()))
+            except subprocess.TimeoutExpired:
                 pass
-    try:
-        proc.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        pass
+
+
+def _reap_process_tree(proc: subprocess.Popen) -> None:
+    """Ask the subreaper supervisor to cancel and reap all descendants (even ones forked during
+    cancellation), then fall back to SIGKILL if it does not exit promptly."""
+    _reap_process_trees([proc], timeout=5.0)
 
 
 _SUBREAPER_SHIM = (
@@ -461,9 +474,7 @@ _SUBREAPER_SHIM = (
     "            out.append(x)\n"
     "            st.append(x)\n"
     "    return out\n"
-    "cancelled = [False]\n"
-    "def _cancel(sig, frm):\n"
-    "    cancelled[0] = True\n"
+    "def _reap_all():\n"
     "    me = os.getpid()\n"
     "    while True:\n"
     "        for pid in reversed(_descendants(me)):\n"
@@ -474,10 +485,15 @@ _SUBREAPER_SHIM = (
     "        except ChildProcessError:\n"
     "            if not _descendants(me):\n"
     "                break\n"
+    "def _cancel(sig, frm):\n"
+    "    _reap_all()\n"
     "    os._exit(128 + sig)\n"
     "signal.signal(signal.SIGTERM, _cancel)\n"
     "p = subprocess.Popen(sys.argv[1:])\n"
     "rc = p.wait()\n"
+    "if rc != 0:\n"
+    "    _reap_all()\n"
+    "    sys.exit(rc)\n"
     "while True:\n"
     "    try:\n"
     "        os.waitpid(-1, 0)\n"
@@ -494,20 +510,26 @@ def _spawn_supervised(cmd: list, *, cwd: str | None = None, stdin_pipe: bool = F
         [sys.executable, "-c", _SUBREAPER_SHIM, *cmd],
         cwd=cwd,
         stdin=subprocess.PIPE if stdin_pipe else None,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
         preexec_fn=_set_pdeathsig,
     )
 
 
 def _run_bounded(cmd: list, *, cwd: str | None = None, stdin_text: str | None = None,
-                 timeout: int = 60, label: str = "") -> tuple:
+                 timeout: float = 60, deadline: float | None = None, label: str = "") -> tuple:
+    eff = timeout
+    if deadline is not None:
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            raise ContractError(f"{label or cmd[0]}: extraction deadline exceeded")
+        eff = min(timeout, rem)
     proc = _spawn_supervised(cmd, cwd=cwd, stdin_pipe=(stdin_text is not None))
     try:
-        stdout, stderr = proc.communicate(input=stdin_text, timeout=timeout)
+        stdout, stderr = proc.communicate(input=stdin_text, timeout=eff)
         return proc.returncode, stdout, stderr
     except subprocess.TimeoutExpired:
         _reap_process_tree(proc)
-        raise ContractError(f"{label or cmd[0]}: timed out after {timeout}s") from None
+        raise ContractError(f"{label or cmd[0]}: timed out after {eff:.1f}s") from None
     finally:
         _reap_process_tree(proc)
 
@@ -534,23 +556,26 @@ def _first_consumer_line(src: Path, rel: str, funcs: tuple) -> int:
 
 
 def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, snap: Path,
-                               consumer_funcs: tuple, gen_names: set) -> str:
+                               consumer_funcs: tuple, gen_names: set,
+                               *, deadline: float | None = None) -> str:
     """Run the compiler's own preprocessor (-dD -E) and refuse any active redefinition, #undef,
     late #define (at or after the earliest consumer function), location-dependent macro (__LINE__/
     __COUNTER__), or transitive/macro-expanded build-time generated header dependency.
     Returns a snapshot-path-normalised SHA-256 digest of the preprocessed stream for TU caching."""
     rc, stdout, stderr = _run_bounded(
         [*cc_cmd, "-dD", "-E", *flags, str(src)],
-        timeout=60, label=f"{rel}: preprocess (-dD -E)",
+        timeout=60, deadline=deadline, label=f"{rel}: preprocess (-dD -E)",
     )
     if rc:
         raise ContractError(f"{rel}: preprocess (-dD -E) failed: {stderr.strip()}")
     src_resolved = str(src.resolve())
+    codepoints_resolved = str((snap / INPUTS["codepoints"]).resolve())
     cutoff_line = _first_consumer_line(src, rel, consumer_funcs)
     watched = {
         str((snap / INPUTS[k]).resolve())
         for k in ("icon_header", "icon_store", "codepoints", "irespack", "cursor_header", "cursor_driver", "mkfs")
     }
+    resolved_cache = {}
     cur_file = ""
     cur_line = 0
     past_cutoff = False
@@ -562,10 +587,13 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
             raw_path = lm.group(2)
             if Path(raw_path).name in gen_names:
                 raise ContractError(f"{rel}: depends on build-time generated header {raw_path!r}")
-            try:
-                cur_file = str(Path(raw_path).resolve())
-            except OSError:
-                cur_file = ""
+            cur_file = resolved_cache.get(raw_path)
+            if cur_file is None:
+                try:
+                    cur_file = str(Path(raw_path).resolve())
+                except OSError:
+                    cur_file = ""
+                resolved_cache[raw_path] = cur_file
             if cur_file == src_resolved and cur_line >= cutoff_line:
                 past_cutoff = True
             continue
@@ -574,7 +602,7 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
         m = re.match(r"^[ \t]*#[ \t]*(define|undef)[ \t]+([A-Za-z_]\w*)\b(.*)$", line)
         if m:
             directive, name, body = m.group(1), m.group(2), m.group(3)
-            allow_codepoints = (cur_file == str((snap / INPUTS["codepoints"]).resolve())
+            allow_codepoints = (cur_file == codepoints_resolved
                                 and directive == "define" and name == "FLUENT_ICON_COUNT")
             if past_cutoff and not allow_codepoints:
                 raise ContractError(f"{rel}: late #{directive} {name} (from {cur_file or rel}:{cur_line}) appears after consumer code (line {cutoff_line})")
@@ -594,9 +622,13 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
     return hashlib.sha256(norm.encode("utf-8")).hexdigest()
 
 
-def _preprocessed_enum_members(cc_cmd: list, flags: list, header: Path, type_name: str, rel: str) -> list:
+def _preprocessed_enum_members(cc_cmd: list, flags: list, header: Path, type_name: str, rel: str,
+                               *, deadline: float | None = None) -> list:
     """Run the C preprocessor on `header` and collect the member identifiers of `typedef enum { ... } type_name;`."""
-    rc, text, stderr = _run_bounded([*cc_cmd, "-E", "-P", *flags, str(header)], timeout=60, label=f"{rel}: preprocess")
+    rc, text, stderr = _run_bounded(
+        [*cc_cmd, "-E", "-P", *flags, str(header)],
+        timeout=60, deadline=deadline, label=f"{rel}: preprocess",
+    )
     if rc:
         raise ContractError(f"{rel}: preprocess failed: {stderr.strip()}")
     end = re.search(r"\}\s*" + re.escape(type_name) + r"\s*;", text)
@@ -618,13 +650,14 @@ def _preprocessed_enum_members(cc_cmd: list, flags: list, header: Path, type_nam
     return members
 
 
-def _dump_sections(objcopy: str, obj_path: Path, section_outs: dict, discard_out: Path) -> dict:
+def _dump_sections(objcopy: str, obj_path: Path, section_outs: dict, discard_out: Path,
+                   *, deadline: float | None = None) -> dict:
     """Dump all requested ELF sections from obj_path in one llvm-objcopy invocation."""
     args = [objcopy]
     for sec, out_path in section_outs.items():
         args += ["--dump-section", f"{sec}={out_path}"]
     args += [str(obj_path), str(discard_out)]
-    rc, _, stderr = _run_bounded(args, timeout=60, label=f"llvm-objcopy {obj_path.name}")
+    rc, _, stderr = _run_bounded(args, timeout=60, deadline=deadline, label=f"llvm-objcopy {obj_path.name}")
     if rc:
         raise ContractError(f"llvm-objcopy {obj_path.name}: {stderr.strip()}")
     return {sec: out_path.read_bytes() for sec, out_path in section_outs.items()}
@@ -789,10 +822,11 @@ def _compile_extractors(tree: Tree) -> dict:
     using Makefile-owned production compilers/flags, then extract their compiler-evaluated
     values via llvm-objcopy and ELF64 relocation tables. Unchanged TUs are reused in-process
     by (compiler, flags, preprocessed dependency digest, augmented source digest)."""
+    deadline = time.monotonic() + _COMPILE_DEADLINE_S
     with tempfile.TemporaryDirectory(prefix="brand-contract-ext-") as td:
         work = Path(td)
         snap = _snapshot_for_compile(tree, work)
-        env = _makefile_build_env(snap)
+        env = _makefile_build_env(snap, deadline=deadline)
         _check_no_generated_header_deps(snap, env)
         objcopy = _find_tool((env["OBJCOPY"], "llvm-objcopy-19", "llvm-objcopy"), "ELF section extractor")
 
@@ -803,16 +837,16 @@ def _compile_extractors(tree: Tree) -> dict:
 
         gen_names = {Path(p).name for p in shlex.split(env.get("GENERATED_HDRS", "")) if p}
         pre_digests = {
-            "icon": _check_macro_redefinitions(icon_cc, icon_flags, snap / INPUTS["icon_store"], INPUTS["icon_store"], snap, ("ires_load", "icon_get_by_name"), gen_names),
-            "cursor": _check_macro_redefinitions(cur_cc, cur_flags, snap / INPUTS["cursor_driver"], INPUTS["cursor_driver"], snap, ("xcur_parse", "xcur_load", "cursor_init"), gen_names),
-            "pack": _check_macro_redefinitions(pack_cc, pack_flags, snap / INPUTS["irespack"], INPUTS["irespack"], snap, ("find_size_index", "main"), gen_names),
-            "mkfs": _check_macro_redefinitions(mkfs_cc, mkfs_flags, snap / INPUTS["mkfs"], INPUTS["mkfs"], snap, (), gen_names),
+            "icon": _check_macro_redefinitions(icon_cc, icon_flags, snap / INPUTS["icon_store"], INPUTS["icon_store"], snap, ("ires_load", "icon_get_by_name"), gen_names, deadline=deadline),
+            "cursor": _check_macro_redefinitions(cur_cc, cur_flags, snap / INPUTS["cursor_driver"], INPUTS["cursor_driver"], snap, ("xcur_parse", "xcur_load", "cursor_init"), gen_names, deadline=deadline),
+            "pack": _check_macro_redefinitions(pack_cc, pack_flags, snap / INPUTS["irespack"], INPUTS["irespack"], snap, ("find_size_index", "main"), gen_names, deadline=deadline),
+            "mkfs": _check_macro_redefinitions(mkfs_cc, mkfs_flags, snap / INPUTS["mkfs"], INPUTS["mkfs"], snap, (), gen_names, deadline=deadline),
         }
 
         icon_members = _preprocessed_enum_members(
-            icon_cc, icon_flags, snap / INPUTS["icon_header"], "system_icon_t", INPUTS["icon_header"])
+            icon_cc, icon_flags, snap / INPUTS["icon_header"], "system_icon_t", INPUTS["icon_header"], deadline=deadline)
         cursor_members = _preprocessed_enum_members(
-            cur_cc, cur_flags, snap / INPUTS["cursor_header"], "cursor_shape_t", INPUTS["cursor_header"])
+            cur_cc, cur_flags, snap / INPUTS["cursor_header"], "cursor_shape_t", INPUTS["cursor_header"], deadline=deadline)
 
         icon_enum_init = ", ".join(f"(int64_t)({m})" for m in icon_members)
         cursor_enum_init = ", ".join(f"(int64_t)({m})" for m in cursor_members)
@@ -1001,8 +1035,9 @@ const uint64_t bc_vals[] = {{
                         if not dst_f.exists():
                             os.symlink((Path(dirpath) / fn).resolve(), dst_f)
             procs = []
-            deadline = time.monotonic() + _COMPILE_DEADLINE_S
             try:
+                if deadline - time.monotonic() <= 0:
+                    raise ContractError("brand_contract: extraction deadline exceeded before compiling extractor TUs")
                 for key, rel, src, cc_cmd, flags in to_compile:
                     cpath = tu_root / rel
                     cpath.parent.mkdir(parents=True, exist_ok=True)
@@ -1022,20 +1057,19 @@ const uint64_t bc_vals[] = {{
 
                 with concurrent.futures.ThreadPoolExecutor(max_workers=len(procs)) as pool:
                     futs = [pool.submit(_wait_one, item) for item in procs]
-                    for fut in concurrent.futures.as_completed(futs):
-                        key, rel, opath, rc, stderr = fut.result()
-                        if rc is None:
-                            for _, _, _, p in procs:
-                                _reap_process_tree(p)
-                            raise ContractError(f"{rel}: compiler timed out compiling extractor TU")
-                        if rc != 0:
-                            for _, _, _, p in procs:
-                                _reap_process_tree(p)
-                            raise ContractError(f"{rel}: compiler refused extractor TU:\n{stderr.strip()}")
-                        objs[key] = opath
+                    try:
+                        for fut in concurrent.futures.as_completed(futs):
+                            key, rel, opath, rc, stderr = fut.result()
+                            if rc is None:
+                                raise ContractError(f"{rel}: compiler timed out compiling extractor TU")
+                            if rc != 0:
+                                raise ContractError(f"{rel}: compiler refused extractor TU:\n{stderr.strip()}")
+                            objs[key] = opath
+                    except BaseException:
+                        _reap_process_trees([p for _, _, _, p in procs])
+                        raise
             finally:
-                for _, _, _, proc in procs:
-                    _reap_process_tree(proc)
+                _reap_process_trees([p for _, _, _, p in procs])
 
         def unpack_u64s(key: str, raw: bytes) -> tuple:
             if len(raw) % 8 != 0:
@@ -1052,7 +1086,7 @@ const uint64_t bc_vals[] = {{
                 ".brand_contract": work / "icon.vals",
                 ".brand_contract_enum": work / "icon.enum",
                 ".brand_contract_wire": work / "icon.wire",
-            }, work / "icon.discard.o")
+            }, work / "icon.discard.o", deadline=deadline)
             iv = unpack_u64s("icon", secs[".brand_contract"])
             icon_elf = _Elf64Object(objs["icon"].read_bytes(), INPUTS["icon_store"])
             icon_names_len, icon_cp_len = iv[8], iv[9]
@@ -1078,7 +1112,7 @@ const uint64_t bc_vals[] = {{
             secs = _dump_sections(objcopy, objs["pack"], {
                 ".brand_contract": work / "pack.vals",
                 ".brand_contract_wire": work / "pack.wire",
-            }, work / "pack.discard.o")
+            }, work / "pack.discard.o", deadline=deadline)
             pv = unpack_u64s("pack", secs[".brand_contract"])
             pack_elf = _Elf64Object(objs["pack"].read_bytes(), INPUTS["irespack"])
             sup_len, sup_elem_sz, acc_len = pv[7], pv[8], pv[9]
@@ -1104,7 +1138,7 @@ const uint64_t bc_vals[] = {{
             secs = _dump_sections(objcopy, objs["cursor"], {
                 ".brand_contract": work / "cursor.vals",
                 ".brand_contract_enum": work / "cursor.enum",
-            }, work / "cursor.discard.o")
+            }, work / "cursor.discard.o", deadline=deadline)
             cv = unpack_u64s("cursor", secs[".brand_contract"])
             cur_elf = _Elf64Object(objs["cursor"].read_bytes(), INPUTS["cursor_driver"])
             cur_names_len = cv[6]
@@ -1122,7 +1156,7 @@ const uint64_t bc_vals[] = {{
         if "mkfs" in objs:
             secs = _dump_sections(objcopy, objs["mkfs"], {
                 ".brand_contract": work / "mkfs.vals",
-            }, work / "mkfs.discard.o")
+            }, work / "mkfs.discard.o", deadline=deadline)
             mv = unpack_u64s("mkfs", secs[".brand_contract"])
             result["mkfs"] = {
                 "ixfs_max_name": mv[0], "d_name_len": mv[1],

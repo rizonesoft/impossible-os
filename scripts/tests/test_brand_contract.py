@@ -131,7 +131,11 @@ class ContractGeneration(unittest.TestCase):
         (self.root / "src" / "apps" / "fixture.c").write_text(f'void f(void) {{ icon_get_by_name("{name}"); }}\n')
 
     def test_two_runs_are_byte_identical_and_the_repository_contract_is_current(self):
-        self.assertEqual(bc.dumps(generate(self.root)), bc.dumps(generate(self.root)))
+        with mock.patch.dict(bc._TU_EXTRACT_CACHE, {}, clear=True):
+            first = bc.dumps(generate(self.root))
+        with mock.patch.dict(bc._TU_EXTRACT_CACHE, {}, clear=True):
+            second = bc.dumps(generate(self.root))
+        self.assertEqual(first, second)
         # The committed contract against the whole repository (every caller under src/ and user/),
         # not the fixture, which copies only the fixed inputs.
         self.assertEqual(bc.dumps(generate(ROOT)), (ROOT / bc.CONTRACT).read_text())
@@ -801,12 +805,11 @@ class ContractGeneration(unittest.TestCase):
         fake_fail.chmod(0o755)
         real_tu_spec = bc._tu_spec
         def patched_spec(snap, env, kind, *args):
-            cc, flags = real_tu_spec(snap, env, kind, *args)
             if kind == "icon":
                 return [str(fake_stall)], []
             if kind == "packer":
                 return [str(fake_fail)], []
-            return cc, flags
+            return [str(fake_stall)], []
         t0 = time.monotonic()
         with mock.patch.dict(bc._TU_EXTRACT_CACHE, {}, clear=True), \
              mock.patch.object(bc, "_tu_spec", side_effect=patched_spec), \
@@ -820,6 +823,51 @@ class ContractGeneration(unittest.TestCase):
         pid = int(child_pidfile.read_text().strip())
         with self.assertRaises(ProcessLookupError):
             os.kill(pid, 0)
+
+        # P2: Invalid UTF-8 diagnostics from a failing compiler with a stalled sibling must fail fast
+        # without raising UnicodeDecodeError or waiting for ThreadPoolExecutor to drain the stalled sibling.
+        bad_utf8_child = self.tmp / "utf8_stall.pid"
+        fake_stall2 = self.tmp / "utf8_stall.sh"
+        fake_utf8_fail = self.tmp / "utf8_fail.sh"
+        fake_stall2.write_text(f"#!/bin/sh\nsleep 30 &\necho $! > '{bad_utf8_child}'\nwait\n")
+        fake_utf8_fail.write_text(
+            f"#!/bin/sh\ni=0\nwhile [ ! -f '{bad_utf8_child}' ] && [ $i -lt 50 ]; do sleep 0.05; i=$((i+1)); done\n"
+            f"printf '\\xff\\xfe bad diag\\n' >&2\nexit 1\n"
+        )
+        fake_stall2.chmod(0o755)
+        fake_utf8_fail.chmod(0o755)
+        def patched_utf8(snap, env, kind, *args):
+            if kind == "icon":
+                return [str(fake_stall2)], []
+            if kind == "packer":
+                return [str(fake_utf8_fail)], []
+            return [str(fake_stall2)], []
+        t0 = time.monotonic()
+        with mock.patch.dict(bc._TU_EXTRACT_CACHE, {}, clear=True), \
+             mock.patch.object(bc, "_tu_spec", side_effect=patched_utf8), \
+             mock.patch.object(bc, "_check_macro_redefinitions", return_value="mock-pre"), \
+             mock.patch.object(bc, "_preprocessed_enum_members", return_value=["ICON_MONO_COUNT"]):
+            with self.assertRaises(bc.ContractError) as ctx:
+                bc._compile_extractors(bc.Tree(self.root))
+        self.assertLess(time.monotonic() - t0, 5.0)
+        self.assertIn("bad diag", str(ctx.exception))
+        self.assertTrue(bad_utf8_child.exists())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(bad_utf8_child.read_text().strip()), 0)
+
+        # P2: A failing wrapper that leaves a long-lived sleeping child must report failure immediately
+        # and reap its surviving descendant instead of blocking until the sleeper exits.
+        leak_pidfile = self.tmp / "fail_leak.pid"
+        fake_leak_fail = self.tmp / "fail_leak.sh"
+        fake_leak_fail.write_text(f"#!/bin/sh\nsleep 30 &\necho $! > '{leak_pidfile}'\nexit 1\n")
+        fake_leak_fail.chmod(0o755)
+        t0 = time.monotonic()
+        rc, _, _ = bc._run_bounded([str(fake_leak_fail)], timeout=30, label="fail-leak")
+        self.assertEqual(rc, 1)
+        self.assertLess(time.monotonic() - t0, 5.0)
+        self.assertTrue(leak_pidfile.exists())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(leak_pidfile.read_text().strip()), 0)
 
     def test_tu_cache_reuses_unchanged_tus_and_invalidates_on_edit(self):
         # P2: Unchanged TUs are reused from _TU_EXTRACT_CACHE (0 compiler spawns on repeat),
