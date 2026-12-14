@@ -992,11 +992,16 @@ int ctrl_handle_mouse(int window_handle, int32_t cx, int32_t cy,
         return 0;
     }
 
-    /* Handle scrollbar dragging first */
+    /* Handle scrollbar dragging first (only while enabled and visible) */
     for (i = 0; i < cw->count; i++) {
         struct control *c = &cw->controls[i];
         if (c->type != CTRL_SCROLLBAR || !c->data.scrollbar.dragging)
             continue;
+        if (!(c->state & CTRL_STATE_ENABLED) || !(c->state & CTRL_STATE_VISIBLE)) {
+            c->data.scrollbar.dragging = 0;
+            ctrl_bump_rev_locked();
+            continue;
+        }
 
         if (left_now) {
             uint32_t track_len = 0u, thumb_len = 0u, thumb_pos_cur = 0u;
@@ -1072,6 +1077,7 @@ int ctrl_handle_mouse(int window_handle, int32_t cx, int32_t cy,
             struct control *c = &cw->controls[top_hit];
             if (ctrl_is_focusable(c)) {
                 int j;
+                int was_focused = (c->state & CTRL_STATE_FOCUSED) ? 1 : 0;
                 consumed = 1;
 
                 if (cw->focused_id != c->id) {
@@ -1098,12 +1104,14 @@ int ctrl_handle_mouse(int window_handle, int32_t cx, int32_t cy,
                     break;
 
                 case CTRL_TEXTBOX:
-                    /* Capture textbox-specific snapshot for proportional TTF hit-testing outside lock. */
+                    /* Capture textbox-specific snapshot using the viewport width that was
+                     * actually displayed BEFORE focus changed (unfocused uses full raw_a,
+                     * focused reserves 1px for caret). */
                     hit_tb_id = c->id;
                     hit_tb_gen = c->generation;
                     {
                         uint32_t raw_a = (c->w > 8u) ? (c->w - 8u) : 0u;
-                        hit_tb_avail_px = (raw_a > 1u) ? (raw_a - 1u) : raw_a;
+                        hit_tb_avail_px = (was_focused && raw_a > 1u) ? (raw_a - 1u) : raw_a;
                     }
                     hit_tb_rel_x = cx - (int32_t)(c->x + 4);
                     if (hit_tb_rel_x < 0) hit_tb_rel_x = 0;
@@ -1565,6 +1573,8 @@ void ctrl_set_enabled(int window_handle, int ctrl_id, int enabled)
                     cw->controls[i].state |= CTRL_STATE_ENABLED;
                 } else {
                     cw->controls[i].state &= ~CTRL_STATE_ENABLED;
+                    if (cw->controls[i].type == CTRL_SCROLLBAR)
+                        cw->controls[i].data.scrollbar.dragging = 0;
                     if (cw->focused_id == ctrl_id) {
                         cw->focused_id = -1;
                         cw->controls[i].state &= ~CTRL_STATE_FOCUSED;

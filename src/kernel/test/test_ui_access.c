@@ -395,22 +395,54 @@ static void test_uia_focus_minimize_dialog_and_actions(void)
                 }
             }
 
-            /* Recreating B's controls and refreshing A retires old tb2 ID cleanly */
-            ctrl_destroy_all(w2);
+            /* Recreating B's controls across 2 generations and refreshing A retires old IDs cleanly */
             {
-                int tb2_new = ctrl_create_textbox(w2, 10, 10, 140, 24);
-                if (tb2_new >= 0) {
-                    uint32_t tb2n_gen = ctrl_get_generation(w2, tb2_new);
+                int round_k;
+                ui_node_id_t prev_tb_id = tb2_id;
+                for (round_k = 0; round_k < 2; round_k++) {
+                    int tb2_new;
+                    uint32_t tb2n_gen;
                     ui_node_id_t tb2n_id;
+                    ctrl_destroy_all(w2);
+                    tb2_new = ctrl_create_textbox(w2, 10, 10, 140, 24);
+                    TEST_ASSERT(tb2_new >= 0, "recreate B textbox");
+                    if (tb2_new < 0)
+                        break;
+                    tb2n_gen = ctrl_get_generation(w2, tb2_new);
                     ctrl_set_focus(w2, tb2_new);
                     ui_access_rebuild_window(w1);
                     tb2n_id = ui_access_find_control_node(w2, g2, tb2_new, tb2n_gen);
-                    TEST_ASSERT(tb2n_id != UI_NODE_ID_NONE && tb2n_id != tb2_id,
+                    TEST_ASSERT(tb2n_id != UI_NODE_ID_NONE && tb2n_id != prev_tb_id,
                                 "new B control published on A refresh");
                     TEST_ASSERT_EQ(ui_access_get_focused_node_id(), tb2n_id,
                                    "new B control focused on A refresh");
-                    TEST_ASSERT_EQ(ui_access_get_node(tb2_id, &node), UI_ACCESS_ERR_STALE_HANDLE,
+                    TEST_ASSERT_EQ(ui_access_get_node(prev_tb_id, &node), UI_ACCESS_ERR_STALE_HANDLE,
                                    "obsolete B control retired on A refresh");
+                    prev_tb_id = tb2n_id;
+                }
+            }
+
+            /* Brand-new foreground window w3 focused BEFORE ever being published -> refreshing w1
+             * constructs w3 and its focused textbox transactionally. */
+            {
+                int w3 = wm_test_create_window_ex("BrandNew", 140, 140, 220, 140, WM_DEFAULT_FLAGS);
+                TEST_ASSERT(w3 >= 0, "create brand-new w3");
+                if (w3 >= 0) {
+                    uint32_t g3 = wm_get_window_generation(w3);
+                    int tb3 = ctrl_create_textbox(w3, 8, 8, 120, 24);
+                    TEST_ASSERT(tb3 >= 0, "create tb3 in brand-new w3");
+                    if (tb3 >= 0) {
+                        uint32_t tb3_gen = ctrl_get_generation(w3, tb3);
+                        ui_node_id_t tb3_id;
+                        ctrl_set_focus(w3, tb3);
+                        wm_test_set_focused(w3);
+                        ui_access_rebuild_window(w1);
+                        tb3_id = ui_access_find_control_node(w3, g3, tb3, tb3_gen);
+                        TEST_ASSERT(tb3_id != UI_NODE_ID_NONE, "unseen w3 textbox published on w1 refresh");
+                        TEST_ASSERT_EQ(ui_access_get_focused_node_id(), tb3_id,
+                                       "unseen w3 textbox focused on w1 refresh");
+                    }
+                    wm_destroy_window(w3);
                 }
             }
         }
@@ -559,6 +591,15 @@ static void test_uia_textbox_name_stable_across_value_edits(void)
             } else {
                 TEST_ASSERT(0, "get UINT32_MAX scrollbar node");
             }
+
+            /* Start thumb drag, disable scrollbar, drag further -> value MUST NOT change */
+            ctrl_set_scroll_pos(wh, sb_max, 0u);
+            (void)ctrl_handle_mouse(wh, 228, 16, 0x01); /* press on top thumb */
+            ctrl_set_enabled(wh, sb_max, 0);
+            (void)ctrl_handle_mouse(wh, 228, 100, 0x01); /* drag while disabled */
+            (void)ctrl_handle_mouse(wh, 228, 100, 0x00);
+            TEST_ASSERT_EQ(ctrl_get_scroll_pos(wh, sb_max), 0u,
+                           "disabled scrollbar canceled active drag");
         }
     }
 
