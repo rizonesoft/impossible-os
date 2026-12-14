@@ -1928,6 +1928,45 @@ class SubreaperShimReaper(unittest.TestCase):
             self.assertIn("deadline exceeded", str(ctx.exception))
             self.assertLessEqual(sim_now[0], budget)
 
+            # Downstream expiration after mirror completion: mirror finishes in ~0.12s (120 files),
+            # downstream work advances clock to work_deadline, and teardown of the single mirror
+            # still completes within the caller's total budget.
+            mid_src = root / "mid_src"
+            mid_src.mkdir()
+            (mid_src / "Makefile").write_text("GENERATED_HDRS := include/build_info.h\n")
+            for i in range(120):
+                (mid_src / f"m{i:04d}.h").write_text("")
+            sim_now2 = [0.0]
+
+            def timed_symlink2(*args, **kwargs):
+                sim_now2[0] += 0.001
+                return real_symlink(*args, **kwargs)
+
+            def timed_unlink2(*args, **kwargs):
+                sim_now2[0] += 0.0005
+                return real_unlink(*args, **kwargs)
+
+            def fake_check_macro(*args, **kwargs):
+                # Consume up to the passed work_deadline, then fail as a timeout.
+                dl = kwargs.get("deadline")
+                if dl is not None:
+                    sim_now2[0] = max(sim_now2[0], dl)
+                raise bc.ContractError("downstream deadline exceeded")
+
+            budget2 = 0.50
+            tree2 = bc.Tree(mid_src, deadline=budget2)
+            with mock.patch.object(bc, "_makefile_build_env", return_value=fake_env), \
+                 mock.patch.object(bc, "_find_tool", return_value="/usr/bin/true"), \
+                 mock.patch.object(bc, "_tu_spec", return_value=(["cc"], [])), \
+                 mock.patch.object(bc, "_check_macro_redefinitions", side_effect=fake_check_macro), \
+                 mock.patch.object(bc.time, "monotonic", side_effect=lambda: sim_now2[0]), \
+                 mock.patch.object(os, "symlink", side_effect=timed_symlink2), \
+                 mock.patch.object(os, "unlink", side_effect=timed_unlink2):
+                with self.assertRaises(bc.ContractError) as ctx2:
+                    bc._compile_extractors(tree2)
+            self.assertIn("deadline exceeded", str(ctx2.exception))
+            self.assertLessEqual(sim_now2[0], budget2)
+
 
 if __name__ == "__main__":
     unittest.main()

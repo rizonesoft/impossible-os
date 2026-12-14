@@ -431,27 +431,32 @@ def _mirror_tree(src_root: Path, dst_root: Path, exclude_rels: set[str],
                         os.symlink(os.path.abspath(entry.path), dst_entry)
 
 
-def _build_gen_header_mirrors(snap: Path, work: Path, gen_hdr_rels: list,
-                              *, deadline: float | None = None) -> tuple[Path, Path]:
-    """Create two complete symlink-mirrored snapshot roots preserving the entire repository
-    directory layout for compiler-evaluated GENERATED_HDRS checking:
-    - clean_snap: excludes all exact GENERATED_HDRS paths,
-    - canary_snap: identical to clean_snap plus #error canary stubs at every GENERATED_HDRS path.
-    Rebasing every -I flag and primary source into each root catches relative probes such as
-    __has_include("../../include/build_info.h") or <../user/include/abi_numbers.h> as well as
-    direct/aliased/token-pasted probes."""
-    gen_rels = {os.path.normpath(p).lstrip("./") for p in gen_hdr_rels}
-    clean_snap = work / "clean_snap"
-    canary_snap = work / "canary_snap"
-    _mirror_tree(snap, clean_snap, gen_rels, prune_dir=work, deadline=deadline)
-    _mirror_tree(snap, canary_snap, gen_rels, prune_dir=work, deadline=deadline)
-    stub = '#error "brand_contract: build-time generated header included"\n'
-    for rel in sorted(gen_rels):
-        dst = canary_snap / rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        if not dst.exists():
-            dst.write_text(stub, encoding="utf-8")
-    return clean_snap, canary_snap
+def _check_gen_header_canary(cc_cmd: list, flags: list, src: Path, rel: str, snap: Path,
+                             mirror_root: Path, gen_rels: set, clean_digest: str,
+                             *, deadline: float | None = None) -> None:
+    """Re-preprocess a TU with #error stubs materialized at every exact GENERATED_HDRS path
+    inside mirror_root and refuse if compilation errors or the normalized stream diverges."""
+    rc2, stdout2, stderr2 = _run_bounded(
+        [*cc_cmd, "-dD", "-E", *flags, str(src)],
+        timeout=60, deadline=deadline, label=f"{rel}: generated-header canary (-dD -E)",
+    )
+    if rc2 != 0:
+        raise ContractError(
+            f"{rel}: depends on build-time generated header (GENERATED_HDRS: {', '.join(sorted(gen_rels))}): "
+            f"{stderr2.strip()}"
+        )
+    snap_resolved = str(snap.resolve())
+    norm2 = (
+        stdout2.replace(str(mirror_root.resolve()), "<SNAP>")
+        .replace(str(mirror_root), "<SNAP>")
+        .replace(snap_resolved, "<SNAP>")
+        .replace(str(snap), "<SNAP>")
+    )
+    if hashlib.sha256(norm2.encode("utf-8")).hexdigest() != clean_digest:
+        raise ContractError(
+            f"{rel}: preprocessing output changes when build-time generated headers "
+            f"({', '.join(sorted(gen_rels))}) are present"
+        )
 
 
 def _rebase_flags_to_snap(flags: list, old_snap: Path, new_snap: Path) -> list:
@@ -794,16 +799,11 @@ _CONTRACT_MACROS = frozenset({
 def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, snap: Path,
                                consumer_funcs: tuple, gen_rels: set,
                                *, deadline: float | None = None,
-                               canary_flags: list | None = None,
-                               canary_src: Path | None = None,
-                               clean_snap: Path | None = None,
-                               canary_snap: Path | None = None) -> str:
+                               mirror_root: Path | None = None) -> str:
     """Run the compiler's own preprocessor (-dD -E) and refuse any active redefinition, #undef,
-    late #define (at or after the earliest consumer function), direct or transitive location-
-    dependent macro (__LINE__/__COUNTER__) reachable from contract macros, or any compiler-
-    observable dependency on build-time GENERATED_HDRS (proven by comparing clean_snap vs
-    canary_snap preprocessed streams).
-    Returns a snapshot-path-normalised SHA-256 digest of the preprocessed stream for TU caching."""
+    late #define (at or after the earliest consumer function), or direct/transitive location-
+    dependent macro (__LINE__/__COUNTER__/__builtin_*) or token pasting reachable from contract
+    macros. Returns a snapshot-path-normalised SHA-256 digest of the preprocessed stream."""
     rc, stdout, stderr = _run_bounded(
         [*cc_cmd, "-dD", "-E", *flags, str(src)],
         timeout=60, deadline=deadline, label=f"{rel}: preprocess (-dD -E)",
@@ -888,28 +888,10 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
             if tok in all_defs and tok not in visited:
                 stack.append(tok)
 
-    def _norm_pre(text: str, root_dir: Path | None) -> str:
-        s = text
-        if root_dir is not None:
-            s = s.replace(str(root_dir.resolve()), "<SNAP>").replace(str(root_dir), "<SNAP>")
-        return s.replace(snap_resolved, "<SNAP>").replace(str(snap), "<SNAP>")
-
-    norm = _norm_pre(stdout, clean_snap)
-    if gen_rels and canary_flags is not None and canary_src is not None:
-        rc2, stdout2, stderr2 = _run_bounded(
-            [*cc_cmd, "-dD", "-E", *canary_flags, str(canary_src)],
-            timeout=60, deadline=deadline, label=f"{rel}: generated-header canary (-dD -E)",
-        )
-        if rc2 != 0:
-            raise ContractError(
-                f"{rel}: depends on build-time generated header (GENERATED_HDRS: {', '.join(sorted(gen_rels))}): "
-                f"{stderr2.strip()}"
-            )
-        if _norm_pre(stdout2, canary_snap) != norm:
-            raise ContractError(
-                f"{rel}: preprocessing output changes when build-time generated headers "
-                f"({', '.join(sorted(gen_rels))}) are present"
-            )
+    norm = stdout
+    if mirror_root is not None:
+        norm = norm.replace(str(mirror_root.resolve()), "<SNAP>").replace(str(mirror_root), "<SNAP>")
+    norm = norm.replace(snap_resolved, "<SNAP>").replace(str(snap), "<SNAP>")
     return hashlib.sha256(norm.encode("utf-8")).hexdigest()
 
 
@@ -1120,9 +1102,15 @@ def _compile_extractors(tree: Tree) -> dict:
         env = _makefile_build_env(snap, deadline=deadline)
         gen_hdr_rels = [os.path.normpath(p).lstrip("./") for p in shlex.split(env.get("GENERATED_HDRS", "")) if p]
         gen_rels = set(gen_hdr_rels)
-        clean_snap, canary_snap = (
-            _build_gen_header_mirrors(snap, work, gen_hdr_rels, deadline=deadline) if gen_hdr_rels else (None, None)
-        )
+        mirror_root = work / "mirror"
+        mirror_t0 = time.monotonic()
+        _mirror_tree(snap, mirror_root, gen_rels, prune_dir=work, deadline=deadline)
+        mirror_elapsed = max(0.0, time.monotonic() - mirror_t0)
+        # Extraction-wide teardown reserve: keep mirror_elapsed free for TemporaryDirectory cleanup
+        # across all downstream preprocessing, canary, compilation, and objcopy steps.
+        work_deadline = deadline - mirror_elapsed
+        if time.monotonic() >= work_deadline:
+            raise ContractError("brand_contract: extraction deadline exceeded after mirroring snapshot")
         objcopy = _find_tool((env["OBJCOPY"], "llvm-objcopy-19", "llvm-objcopy"), "ELF section extractor")
 
         icon_cc, icon_flags = _tu_spec(snap, env, "icon")
@@ -1130,28 +1118,50 @@ def _compile_extractors(tree: Tree) -> dict:
         pack_cc, pack_flags = _tu_spec(snap, env, "packer")
         mkfs_cc, mkfs_flags = _tu_spec(snap, env, "mkfs")
 
-        def _pre_spec(fl: list, rel: str) -> tuple[list, Path, list | None, Path | None]:
-            if clean_snap is None:
-                return fl, snap / rel, None, None
-            return (_rebase_flags_to_snap(fl, snap, clean_snap), clean_snap / rel,
-                    _rebase_flags_to_snap(fl, snap, canary_snap), canary_snap / rel)
+        icon_mf = _rebase_flags_to_snap(icon_flags, snap, mirror_root)
+        cur_mf = _rebase_flags_to_snap(cur_flags, snap, mirror_root)
+        pack_mf = _rebase_flags_to_snap(pack_flags, snap, mirror_root)
+        mkfs_mf = _rebase_flags_to_snap(mkfs_flags, snap, mirror_root)
 
-        icon_pf, icon_ps, icon_cf, icon_cs = _pre_spec(icon_flags, INPUTS["icon_store"])
-        cur_pf, cur_ps, cur_cf, cur_cs = _pre_spec(cur_flags, INPUTS["cursor_driver"])
-        pack_pf, pack_ps, pack_cf, pack_cs = _pre_spec(pack_flags, INPUTS["irespack"])
-        mkfs_pf, mkfs_ps, mkfs_cf, mkfs_cs = _pre_spec(mkfs_flags, INPUTS["mkfs"])
-
+        pre_tus = (
+            ("icon", icon_cc, icon_mf, INPUTS["icon_store"], ("ires_load", "icon_get_by_name")),
+            ("cursor", cur_cc, cur_mf, INPUTS["cursor_driver"], ("xcur_parse", "xcur_load", "cursor_init")),
+            ("pack", pack_cc, pack_mf, INPUTS["irespack"], ("find_size_index", "main")),
+            ("mkfs", mkfs_cc, mkfs_mf, INPUTS["mkfs"], ()),
+        )
         pre_digests = {
-            "icon": _check_macro_redefinitions(icon_cc, icon_pf, icon_ps, INPUTS["icon_store"], snap, ("ires_load", "icon_get_by_name"), gen_rels, deadline=deadline, canary_flags=icon_cf, canary_src=icon_cs, clean_snap=clean_snap, canary_snap=canary_snap),
-            "cursor": _check_macro_redefinitions(cur_cc, cur_pf, cur_ps, INPUTS["cursor_driver"], snap, ("xcur_parse", "xcur_load", "cursor_init"), gen_rels, deadline=deadline, canary_flags=cur_cf, canary_src=cur_cs, clean_snap=clean_snap, canary_snap=canary_snap),
-            "pack": _check_macro_redefinitions(pack_cc, pack_pf, pack_ps, INPUTS["irespack"], snap, ("find_size_index", "main"), gen_rels, deadline=deadline, canary_flags=pack_cf, canary_src=pack_cs, clean_snap=clean_snap, canary_snap=canary_snap),
-            "mkfs": _check_macro_redefinitions(mkfs_cc, mkfs_pf, mkfs_ps, INPUTS["mkfs"], snap, (), gen_rels, deadline=deadline, canary_flags=mkfs_cf, canary_src=mkfs_cs, clean_snap=clean_snap, canary_snap=canary_snap),
+            key: _check_macro_redefinitions(
+                cc, mf, mirror_root / rel, rel, snap, funcs, gen_rels,
+                deadline=work_deadline, mirror_root=mirror_root,
+            )
+            for key, cc, mf, rel, funcs in pre_tus
         }
+        if gen_rels:
+            stub = '#error "brand_contract: build-time generated header included"\n'
+            created_stubs = []
+            try:
+                for rel in sorted(gen_rels):
+                    dst = mirror_root / rel
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    if not dst.exists() and not dst.is_symlink():
+                        dst.write_text(stub, encoding="utf-8")
+                        created_stubs.append(dst)
+                for key, cc, mf, rel, _ in pre_tus:
+                    _check_gen_header_canary(
+                        cc, mf, mirror_root / rel, rel, snap, mirror_root,
+                        gen_rels, pre_digests[key], deadline=work_deadline,
+                    )
+            finally:
+                for dst in created_stubs:
+                    try:
+                        dst.unlink()
+                    except OSError:
+                        pass
 
         icon_members = _preprocessed_enum_members(
-            icon_cc, icon_flags, snap / INPUTS["icon_header"], "system_icon_t", INPUTS["icon_header"], deadline=deadline)
+            icon_cc, icon_flags, snap / INPUTS["icon_header"], "system_icon_t", INPUTS["icon_header"], deadline=work_deadline)
         cursor_members = _preprocessed_enum_members(
-            cur_cc, cur_flags, snap / INPUTS["cursor_header"], "cursor_shape_t", INPUTS["cursor_header"], deadline=deadline)
+            cur_cc, cur_flags, snap / INPUTS["cursor_header"], "cursor_shape_t", INPUTS["cursor_header"], deadline=work_deadline)
 
         icon_enum_init = ", ".join(f"(int64_t)({m})" for m in icon_members)
         cursor_enum_init = ", ".join(f"(int64_t)({m})" for m in cursor_members)
@@ -1338,28 +1348,24 @@ const uint64_t bc_vals[] = {{
 
         objs = {}
         if to_compile:
-            tu_root = work / "tu"
-            # Mirror the complete snapshot tree via symlinks, excluding only the augmented
-            # primary .c files and exact GENERATED_HDRS paths, so every tracked header anywhere
-            # in the repository (include/, src/, tools/, libs/, user/, etc.) resolves identically.
-            augmented_rels = {rel for _, rel, _, _, _ in to_compile}
-            _mirror_tree(snap, tu_root, augmented_rels | gen_rels, prune_dir=work, deadline=deadline)
             procs = []
             try:
-                if deadline - time.monotonic() <= 0:
+                if work_deadline - time.monotonic() <= 0:
                     raise ContractError("brand_contract: extraction deadline exceeded before compiling extractor TUs")
                 for key, rel, src, cc_cmd, flags in to_compile:
-                    cpath = tu_root / rel
+                    cpath = mirror_root / rel
                     cpath.parent.mkdir(parents=True, exist_ok=True)
+                    if cpath.is_symlink() or cpath.exists():
+                        cpath.unlink()
                     opath = work / f"ext_{key}.o"
                     cpath.write_text(src, encoding="utf-8")
-                    tu_flags = _rebase_flags_to_snap(flags, snap, tu_root)
-                    proc = _spawn_supervised([*cc_cmd, *tu_flags, "-c", rel, "-o", str(opath)], cwd=str(tu_root))
+                    tu_flags = _rebase_flags_to_snap(flags, snap, mirror_root)
+                    proc = _spawn_supervised([*cc_cmd, *tu_flags, "-c", rel, "-o", str(opath)], cwd=str(mirror_root))
                     procs.append((key, rel, opath, proc))
 
                 def _wait_one(item):
                     key, rel, opath, proc = item
-                    rem = max(0.1, deadline - time.monotonic())
+                    rem = max(0.1, work_deadline - time.monotonic())
                     try:
                         _, stderr = proc.communicate(timeout=rem)
                     except subprocess.TimeoutExpired:
@@ -1397,7 +1403,7 @@ const uint64_t bc_vals[] = {{
                 ".brand_contract": work / "icon.vals",
                 ".brand_contract_enum": work / "icon.enum",
                 ".brand_contract_wire": work / "icon.wire",
-            }, work / "icon.discard.o", deadline=deadline)
+            }, work / "icon.discard.o", deadline=work_deadline)
             iv = unpack_u64s("icon", secs[".brand_contract"])
             icon_elf = _Elf64Object(objs["icon"].read_bytes(), INPUTS["icon_store"])
             icon_names_len, icon_cp_len = iv[8], iv[9]
@@ -1423,7 +1429,7 @@ const uint64_t bc_vals[] = {{
             secs = _dump_sections(objcopy, objs["pack"], {
                 ".brand_contract": work / "pack.vals",
                 ".brand_contract_wire": work / "pack.wire",
-            }, work / "pack.discard.o", deadline=deadline)
+            }, work / "pack.discard.o", deadline=work_deadline)
             pv = unpack_u64s("pack", secs[".brand_contract"])
             pack_elf = _Elf64Object(objs["pack"].read_bytes(), INPUTS["irespack"])
             sup_len, sup_elem_sz, acc_len = pv[7], pv[8], pv[9]
@@ -1449,7 +1455,7 @@ const uint64_t bc_vals[] = {{
             secs = _dump_sections(objcopy, objs["cursor"], {
                 ".brand_contract": work / "cursor.vals",
                 ".brand_contract_enum": work / "cursor.enum",
-            }, work / "cursor.discard.o", deadline=deadline)
+            }, work / "cursor.discard.o", deadline=work_deadline)
             cv = unpack_u64s("cursor", secs[".brand_contract"])
             cur_elf = _Elf64Object(objs["cursor"].read_bytes(), INPUTS["cursor_driver"])
             cur_names_len = cv[6]
@@ -1467,7 +1473,7 @@ const uint64_t bc_vals[] = {{
         if "mkfs" in objs:
             secs = _dump_sections(objcopy, objs["mkfs"], {
                 ".brand_contract": work / "mkfs.vals",
-            }, work / "mkfs.discard.o", deadline=deadline)
+            }, work / "mkfs.discard.o", deadline=work_deadline)
             mv = unpack_u64s("mkfs", secs[".brand_contract"])
             result["mkfs"] = {
                 "ixfs_max_name": mv[0], "d_name_len": mv[1],
