@@ -614,3 +614,51 @@ def test_unterminated_16mib_decode_is_linear_and_large_indexed_hunk_respects_dea
                 set(), w_rep, {}, 1, 1, s_head, equal_runs, cand_ops, norm_set_fn=set,
             )
     assert (time.monotonic() - t1) < 0.05
+
+
+def test_git_fallback_normalizes_repeated_runs_and_refuses_cr_only_and_bounds_worker_prep(tmp_path, monkeypatch):
+    # 1. Base AABABBB, worker XAXAXXX + 2,005 Z lines (triggers Git fallback), unrelated main AABXBBB -> False.
+    repo = _init_repo(tmp_path)
+    base = _commit(repo, {"src/gn.c": "".join(f"{c}\n" for c in "AABABBB")}, "base")
+    _git(repo, "checkout", "-q", "-b", "w-gn", base)
+    w_sha = _commit(
+        repo,
+        {"src/gn.c": "".join(f"{c}\n" for c in "XAXAXXX") + "Z\n" * (lane_bus.ALIGN_MAX_EDITS + 5)},
+        "worker over-budget",
+    )
+    _git(repo, "checkout", "-q", "main")
+    m_sha = _commit(repo, {"src/gn.c": "".join(f"{c}\n" for c in "AABXBBB")}, "unrelated main")
+    assert lane_bus._single_path_overlaps_delta_mode(
+        repo, m_sha, base, "src/gn.c", {}, base, w_sha, strip_empty=True,
+    ) is False
+
+    # 2. CR-only over-budget blob must raise AlignBudgetError (indeterminate), never silently lose edits.
+    cr_base = b"".join(f"r{i}\r".encode() for i in range(lane_bus.ALIGN_MAX_EDITS + 15))
+    cr_work = b"".join(f"w{i}\r".encode() for i in range(lane_bus.ALIGN_MAX_EDITS + 15))
+    (repo / "src/cr.c").write_bytes(cr_base)
+    _git(repo, "add", "src/cr.c")
+    _git(repo, "commit", "-q", "-m", "cr base")
+    cr_b = _git(repo, "rev-parse", "HEAD")
+    (repo / "src/cr.c").write_bytes(cr_work)
+    _git(repo, "add", "src/cr.c")
+    _git(repo, "commit", "-q", "-m", "cr work")
+    cr_w = _git(repo, "rev-parse", "HEAD")
+    with pytest.raises(lane_bus.AlignBudgetError, match="bare CR"):
+        lane_bus._single_path_overlaps_delta_git(repo, cr_w, cr_b, "src/cr.c", cr_b, cr_w, strip_empty=True)
+
+    # 3. Worker-side million-line replacement hunk in Git fallback must abort promptly under 1 ms deadline.
+    n = 1_000_000
+    w_head = [f"w_{i}\n" for i in range(n)]
+    monkeypatch.setattr(
+        lane_bus, "_git_blob_lines",
+        lambda r, rev, p, keepends=True: (True, w_head if rev == "wh" else ["x\n"]),
+    )
+    monkeypatch.setattr(
+        lane_bus, "_git_diff_opcodes_for_revs",
+        lambda r, ra, rb, p, la, lb, ignore_cr=False: [("replace", 0, la, 0, lb)] if ra != rb else [("equal", 0, la, 0, lb)],
+    )
+    t0 = time.monotonic()
+    with lane_bus.git_deadline(t0 + 0.001):
+        with pytest.raises(subprocess.TimeoutExpired):
+            lane_bus._single_path_overlaps_delta_git(Path("."), "sh", "sb", "big.c", "wb", "wh", strip_empty=False)
+    assert (time.monotonic() - t0) < 0.05

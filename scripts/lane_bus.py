@@ -6765,6 +6765,8 @@ def _normalize_equal_runs(
         if not pass_changed:
             break
         work = _coalesce_opcodes(work)
+    if work_ctr[0] > ALIGN_MAX_WORK:
+        raise AlignBudgetError(f"equal-run normalization exceeded work limit ({ALIGN_MAX_WORK} steps)")
     return work
 
 
@@ -6834,16 +6836,18 @@ def _handoff_worker_commits_and_pids(repo_root: Path, handoff: dict) -> tuple[li
     return worker_commits, pids
 
 
-def _prepare_lines(lines: list[str], *, strip_empty: bool) -> list[str]:
-    """Deadline-aware line preparation avoiding unnecessary copies when strip_empty is False."""
+def _prepare_lines(lines: list[str], *, strip_empty: bool, strip_eol: bool = False) -> list[str]:
+    """Deadline-aware line preparation avoiding unnecessary copies when strip_empty and strip_eol are False."""
     _check_align_deadline()
-    if not strip_empty:
+    if not strip_empty and not strip_eol:
         return lines
     out: list[str] = []
     for idx, ln in enumerate(lines):
         if (idx & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
             _check_align_deadline()
-        if ln.strip():
+        if strip_eol:
+            ln = ln.rstrip("\r\n")
+        if not strip_empty or ln.strip():
             out.append(ln)
     return out
 
@@ -7125,6 +7129,7 @@ def _ops_overlap_worker_indexed(
                     for b_i in range(b_lo, b_hi):
                         _charge(1)
                         if b_i in w_del:
+                            _check_align_deadline()
                             return True
         elif tag == "replace":
             b_ivs = _mapped_intervals(si1, si2)
@@ -7132,9 +7137,11 @@ def _ops_overlap_worker_indexed(
                 continue
             s_added = _bounded_added_set(sj1, sj2)
             if _intervals_hit_rep(b_ivs, s_added, inclusive=False):
+                _check_align_deadline()
                 return True
             # slot in b_idxs or (slot - 1 in b_idxs) <=> slot in [b_lo, b_hi] for each [b_lo, b_hi)
             if _intervals_hit_ins([(lo, hi) for lo, hi in b_ivs], s_added, pad_right=0):
+                _check_align_deadline()
                 return True
         elif tag == "insert":
             b_hi = _map_s_index(equal_runs, run_starts, si1)
@@ -7153,10 +7160,23 @@ def _ops_overlap_worker_indexed(
             if slot_lo is not None and slot_hi is not None:
                 s_added = _bounded_added_set(sj1, sj2)
                 if _intervals_hit_ins([(slot_lo, slot_hi)], s_added, pad_right=0):
+                    _check_align_deadline()
                     return True
                 if _intervals_hit_rep([(slot_lo, slot_hi)], s_added, inclusive=True):
+                    _check_align_deadline()
                     return True
+    _check_align_deadline()
     return False
+
+
+def _assert_git_compatible_line_endings(lines: list[str], path: str) -> None:
+    """Git diff splits records only on LF, while Python splitlines splits on bare CR too.
+    Refuse fallback alignment (raising AlignBudgetError) when a blob contains bare CR record terminators."""
+    for idx, ln in enumerate(lines):
+        if (idx & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
+            _check_align_deadline()
+        if ln.endswith("\r"):
+            raise AlignBudgetError(f"bare CR line endings in {path!r} are incompatible with git diff coordinates")
 
 
 def _single_path_overlaps_delta_git(
@@ -7164,12 +7184,14 @@ def _single_path_overlaps_delta_git(
     worker_base: str, worker_head: str, *, strip_empty: bool,
 ) -> bool:
     """Bounded C-level git-diff fallback when pure-Python alignment exceeds ALIGN_MAX_EDITS / ALIGN_MAX_WORK.
-    When strip_empty=True, ignores CR-at-EOL and projects hunk coordinates into the exact same blank-stripped
-    line space used by the Python matcher, with indexed O(R log R) overlap matching under a shared work budget."""
+    Validates LF-compatible record boundaries, normalizes equal runs identically to the Python matcher, and
+    enforces a shared work and deadline budget across worker profile construction and indexed candidate matching."""
     _, w_base_lines = _git_blob_lines(repo_root, worker_base, path, keepends=True) if worker_base else (False, [])
     _, w_head_lines = _git_blob_lines(repo_root, worker_head, path, keepends=True) if worker_head else (False, [])
     _, s_base_lines = _git_blob_lines(repo_root, sha_parent, path, keepends=True) if sha_parent else (False, [])
     _, s_head_lines = _git_blob_lines(repo_root, sha, path, keepends=True) if sha else (False, [])
+    for seq in (w_base_lines, w_head_lines, s_base_lines, s_head_lines):
+        _assert_git_compatible_line_endings(seq, path)
 
     w_ops_raw = _git_diff_opcodes_for_revs(
         repo_root, worker_base, worker_head, path, len(w_base_lines), len(w_head_lines), ignore_cr=strip_empty,
@@ -7189,31 +7211,60 @@ def _single_path_overlaps_delta_git(
         w_ops = _translate_ops_to_norm(w_ops_raw, map_wb, map_wh)
         b_ops = _translate_ops_to_norm(b_ops_raw, map_wb, map_sb)
         c_ops = _translate_ops_to_norm(c_ops_raw, map_sb, map_sh)
-        w_head_norm = _prepare_lines([ln.rstrip("\r\n") for ln in w_head_lines], strip_empty=True)
-        s_head_norm = _prepare_lines([ln.rstrip("\r\n") for ln in s_head_lines], strip_empty=True)
+        w_base_norm = _prepare_lines(w_base_lines, strip_empty=True, strip_eol=True)
+        w_head_norm = _prepare_lines(w_head_lines, strip_empty=True, strip_eol=True)
+        s_base_norm = _prepare_lines(s_base_lines, strip_empty=True, strip_eol=True)
+        s_head_norm = _prepare_lines(s_head_lines, strip_empty=True, strip_eol=True)
         base_len, s_base_len = map_wb[-1], map_sb[-1]
-        norm_fn = set
     else:
         w_ops, b_ops, c_ops = w_ops_raw, b_ops_raw, c_ops_raw
-        w_head_norm, s_head_norm = w_head_lines, s_head_lines
+        w_base_norm, w_head_norm = w_base_lines, w_head_lines
+        s_base_norm, s_head_norm = s_base_lines, s_head_lines
         base_len, s_base_len = len(w_base_lines), len(s_base_lines)
-        norm_fn = set
+
+    # Apply the same bounded fixpoint equal-run normalization as the Python matcher.
+    w_ops = _normalize_equal_runs(w_base_norm, w_head_norm, w_ops)
+    b_ops = _normalize_equal_runs(w_base_norm, s_base_norm, b_ops)
+    c_ops = _normalize_equal_runs(s_base_norm, s_head_norm, c_ops)
+
+    # Build worker profile sets and deletion indices incrementally under the shared deadline and work budget.
+    prep_work = 0
+    next_dl = ALIGN_DEADLINE_STRIDE
+
+    def _prep_charge(n: int = 1) -> None:
+        nonlocal prep_work, next_dl
+        prep_work += n
+        if prep_work >= next_dl:
+            _check_align_deadline()
+            next_dl = prep_work + ALIGN_DEADLINE_STRIDE
+        if prep_work > ALIGN_MAX_WORK:
+            raise AlignBudgetError(f"worker profile preparation exceeded work limit ({ALIGN_MAX_WORK} steps)")
 
     w_del: set[int] = set()
     w_rep: list[tuple[int, int, set[str]]] = []
     w_ins: dict[int, set[str]] = {}
     for tag, i1, i2, j1, j2 in w_ops:
+        _prep_charge(1)
         if tag == "delete":
-            w_del.update(range(i1, i2))
+            for idx_d in range(i1, i2):
+                _prep_charge(1)
+                w_del.add(idx_d)
         elif tag == "replace":
-            w_rep.append((i1, i2, norm_fn(w_head_norm[j1:j2])))
+            added: set[str] = set()
+            for idx_j in range(j1, j2):
+                _prep_charge(1)
+                added.add(w_head_norm[idx_j])
+            w_rep.append((i1, i2, added))
         elif tag == "insert":
-            w_ins.setdefault(i1, set()).update(norm_fn(w_head_norm[j1:j2]))
+            slot_set = w_ins.setdefault(i1, set())
+            for idx_j in range(j1, j2):
+                _prep_charge(1)
+                slot_set.add(w_head_norm[idx_j])
     if not (w_del or w_rep or w_ins):
         return False
     equal_runs = [(si1, si2, bi1 - si1) for tag, bi1, bi2, si1, si2 in b_ops if tag == "equal" and si2 > si1]
     return _ops_overlap_worker_indexed(
-        w_del, w_rep, w_ins, base_len, s_base_len, s_head_norm, equal_runs, c_ops, norm_set_fn=norm_fn,
+        w_del, w_rep, w_ins, base_len, s_base_len, s_head_norm, equal_runs, c_ops, norm_set_fn=set,
     )
 
 
