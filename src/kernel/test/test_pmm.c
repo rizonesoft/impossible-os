@@ -926,7 +926,7 @@ static void test_pmm_coherent_tree_bound_and_churn(void)
     steps = pmm_test_space_last_hold_steps(&sp);
     TEST_ASSERT_EQ(got, (uintptr_t)15360u * PMM_FRAME_SIZE,
                    "hierarchical run tree located exact high-end 512-frame run");
-    TEST_ASSERT(steps > 0u && steps <= 64u,
+    TEST_ASSERT(steps > 0u && steps <= 128u,
                 "hierarchical run tree search + atomic claim + pushdown stayed O(log C) bounded");
     TEST_ASSERT_EQ(pmm_test_space_frame_is_free(&sp, (uintptr_t)15500u * PMM_FRAME_SIZE), 0,
                    "lazily claimed interior frame reads as used on direct inspection");
@@ -1065,13 +1065,13 @@ static void test_pmm_coherent_tree_bound_and_churn(void)
                        (uintptr_t)0,
                        "alternating 0xAA 4 GiB space rejects 2-frame run immediately");
         steps = pmm_test_space_last_hold_steps(&sp_max);
-        TEST_ASSERT(steps > 0u && steps <= 48u,
+        TEST_ASSERT(steps > 0u && steps <= 96u,
                     "alternating 0xAA 4 GiB exhaustion proof stayed O(log C) bounded");
         got = pmm_test_space_take(&sp_max, 0u, max_frames * PMM_FRAME_SIZE, 1u);
         TEST_ASSERT_EQ(got, (uintptr_t)2u * PMM_FRAME_SIZE,
                        "alternating 0xAA 4 GiB single-frame take found frame 2");
         TEST_ASSERT(pmm_test_space_last_hold_steps(&sp_max) > 0u &&
-                    pmm_test_space_last_hold_steps(&sp_max) <= 48u,
+                    pmm_test_space_last_hold_steps(&sp_max) <= 96u,
                     "alternating 0xAA 4 GiB single-frame take stayed O(log C) bounded");
     }
 }

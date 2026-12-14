@@ -727,6 +727,19 @@ static uint64_t pmm_run_scan_leaf_range(struct pmm_space *sp, uint64_t lo,
                 f += 64ull;
                 continue;
             }
+            /* Mixed full 64-bit word: O(1) SWAR check skips bit-by-bit loop
+             * whenever neither the carry-prefix nor any interior run fits. */
+            {
+                uint32_t w_lead  = (uint32_t)__builtin_ctzll(w);
+                uint32_t w_trail = (uint32_t)__builtin_clzll(w);
+                if (carry + (uint64_t)w_lead >= count)
+                    return f - carry;
+                if ((uint64_t)pmm_u64_max_zero_run(w) < count) {
+                    carry = (uint64_t)w_trail;
+                    f += 64ull;
+                    continue;
+                }
+            }
         }
 
         while (bit < end_b) {
