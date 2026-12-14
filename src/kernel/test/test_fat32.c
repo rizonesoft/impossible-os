@@ -7321,6 +7321,58 @@ static void fx_alternating_fat_walk(uint32_t nsec, int fragmented)
     fx_close(&fx);
 }
 
+/* A damaged root directory: the file's name first, then a chain of deleted
+ * entries running past the 2 MiB a FAT directory may hold, with no end entry.
+ * The replace's ownership walk stops at that size and refuses, so it never
+ * scans a volume-sized chain under the volume lock, and the file is kept
+ * (performance pass 8 P2). */
+static void test_fat32_replace_walk_stops_at_directory_limit(void)
+{
+    const uint32_t tail = 100u, tail_len = 520u;     /* with the root's cluster, 521 > 512 */
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *n;
+    uint32_t *fat;
+    uint32_t c, i, bpc;
+    uint8_t *base;
+
+    TEST_ASSERT_EQ(fx_open_sized(&fx, 16384u, 8u), 0, "fixture volume of 4 KiB clusters");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_root_dir(&fx, &root);
+    n = fx_populated(&fx, &root, "h.txt", FAT32_ATTR_HIDDEN);
+    TEST_ASSERT(n != NULL, "a populated hidden file first in the root");
+    if (n) {
+        fx_cold(&fx);
+        bpc = fx.vol->bpb.sectors_per_cluster * 512u;
+        fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+        base = fx.disk + (uint64_t)cluster_to_sector(fx.vol, FX_ROOT_CLUSTER) * 512u;
+        for (i = 0; i < bpc; i += 32u)
+            if (base[i] == 0x00)
+                base[i] = 0xE5;
+        fat[FX_ROOT_CLUSTER] = tail;
+        fat[FX_FAT_SECTORS * FAT32_ENTRIES_PER_SECTOR + FX_ROOT_CLUSTER] = tail;
+        for (c = 0; c < tail_len; c++) {
+            base = fx.disk + (uint64_t)cluster_to_sector(fx.vol, tail + c) * 512u;
+            memset(base, 0, bpc);
+            for (i = 0; i < bpc; i += 32u)
+                base[i] = 0xE5;
+            fat[tail + c] = (c + 1u < tail_len) ? tail + c + 1u : 0x0FFFFFFFu;
+            fat[FX_FAT_SECTORS * FAT32_ENTRIES_PER_SECTOR + tail + c] = fat[tail + c];
+        }
+        fx_cold(&fx);
+        /* Directory cluster 512 is tail + 510: nothing after it is read. */
+        fx.watch_lo = cluster_to_sector(fx.vol, tail + 511u);
+        fx.watch_hi = cluster_to_sector(fx.vol, tail + tail_len);
+        fx.watch_calls = 0;
+        TEST_ASSERT(n->ops->replace(n, FAT32_ATTR_HIDDEN) != 0,
+                    "a replace in a directory past its size limit is refused");
+        TEST_ASSERT_EQ((uint64_t)fx.watch_calls, 0ull, "reading nothing past 2 MiB of directory");
+        fx.watch_hi = 0;
+        TEST_ASSERT(fx_holds_hello(n), "and the file keeps its data");
+    }
+    fx_close(&fx);
+}
+
 static void test_fat32_replace_walk_alternating_fat_sectors(void)
 {
     fx_alternating_fat_walk(9u, 0);
@@ -8567,6 +8619,8 @@ void test_register_fat32(void)
                             test_fat32_replace_walk_reads_fat_once_dirty_cache, TEST_CAT_FS);
     test_suite_register_cat("fat32: a replace walk keeps alternating FAT sectors",
                             test_fat32_replace_walk_alternating_fat_sectors, TEST_CAT_FS);
+    test_suite_register_cat("fat32: a replace walk stops at the 2 MiB directory limit",
+                            test_fat32_replace_walk_stops_at_directory_limit, TEST_CAT_FS);
     test_suite_register_cat("fat32: a replace walk on fragmented memory keeps 24 FAT sectors",
                             test_fat32_replace_walk_fragmented_memory, TEST_CAT_FS);
     test_suite_register_cat("fat32: an ownership walk with twelve free frames keeps every FAT sector",

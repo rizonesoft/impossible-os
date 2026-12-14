@@ -1973,6 +1973,7 @@ static int fat32_find_own_entry(struct fat32_volume *vol, struct fat32_file *f, 
     uint32_t per_run = (spc && spc < FAT32_OWN_WALK_SECTORS) ? FAT32_OWN_WALK_SECTORS / spc : 1u;
     struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
     uint32_t found_sector = 0, found_off = 0, found_dc = 0, found_di = 0;
+    uint32_t walked = 0, max_clusters;
     int names = 0, matches = 0, rc = -1;
     struct fat32_own_fat *of;
     uint8_t *run;
@@ -1987,6 +1988,11 @@ static int fat32_find_own_entry(struct fat32_volume *vol, struct fat32_file *f, 
      * FAT sector once, whatever the sector cache holds. */
     if (spc == 0)
         return -1;
+    /* A directory holds at most 65536 entries (2 MiB): a chain that runs past
+     * that with no end entry is damaged, and proving the owner unique would
+     * mean scanning it all under the volume lock, so the walk refuses there
+     * and the replace leaves the file as it is. */
+    max_clusters = (FAT32_DIR_INDEX_NAMES * 32u + spc * 512u - 1u) / (spc * 512u);
     run = (uint8_t *)kmalloc(FAT32_OWN_WALK_SECTORS * 512u);
     if (!run)
         return -1;
@@ -2008,6 +2014,8 @@ static int fat32_find_own_entry(struct fat32_volume *vol, struct fat32_file *f, 
         uint32_t first = dc, nclus = 1, next = 0, total, sec, si;
         int chain_err = 0;
 
+        if (walked >= max_clusters)
+            goto out;
         /* Gather the run. Every cluster is visited once, when it joins; an
          * error past the first fails the walk only if the directory does
          * not end before it. */
@@ -2016,7 +2024,7 @@ static int fat32_find_own_entry(struct fat32_volume *vol, struct fat32_file *f, 
                 chain_err = 1;
                 break;
             }
-            if (nclus >= per_run || next != dc + 1u)
+            if (nclus >= per_run || next != dc + 1u || walked + nclus >= max_clusters)
                 break;
             if (fat32_chain_visit(vol, next, &walk) != 0) {
                 chain_err = 1;
@@ -2025,6 +2033,7 @@ static int fat32_find_own_entry(struct fat32_volume *vol, struct fat32_file *f, 
             dc = next;
             nclus++;
         }
+        walked += nclus;
         sec = cluster_to_sector(vol, first);
         total = nclus * spc;
         for (si = 0; si < total; si += FAT32_OWN_WALK_SECTORS) {
