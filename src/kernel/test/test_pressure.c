@@ -12,6 +12,7 @@
 #include "kernel/quota/quota_stall.h"
 #include "kernel/sched/irql.h"
 #include "kernel/sched/task.h"
+#include "kernel/sched/workqueue.h"
 #include "kernel/time/mono_clock.h"
 #include "kernel/time/timer_resolution.h"
 #include "kernel/timer.h"
@@ -33,6 +34,26 @@ static volatile uint32_t s_high_seq;
 static volatile uint32_t s_crit_seq;
 static volatile uint32_t s_norm_seq;
 static volatile int      s_norm_last;
+
+static volatile uint32_t s_storm_wq_ran;
+
+static void test_storm_wq_cb(void *arg)
+{
+    (void)arg;
+    __atomic_store_n(&s_storm_wq_ran, 1u, __ATOMIC_RELEASE);
+}
+
+/* Independent elapsed-time counter (calibrated TSC when trusted, independent
+ * of LAPIC tick-epoch and PMTMR wrap-extension; falls back to mono_ns()). */
+static uint64_t test_independent_ns(void)
+{
+    uint64_t hz = mono_tsc_hz();
+    if (hz > 0ULL) {
+        uint64_t raw = mono_tsc_raw();
+        return (uint64_t)(((__uint128_t)raw * 1000000000ULL) / hz);
+    }
+    return mono_ns();
+}
 
 static void test_cb_norm(mm_pressure_level_t level)
 {
@@ -436,6 +457,85 @@ static void test_pressure_timer_resolution_resilience(void)
 
     mm_pressure_test_restore(&saved);
 
+    /* Live pre-expiration 64/65 Hz resolution storm WITHOUT voluntary yield:
+     * verify LAPIC deadline preservation keeps timer ticks firing and lets
+     * sys_wq execute queued callbacks instead of starving indefinitely. */
+    if (mm_pressure_is_ready() && sys_wq) {
+        uint32_t actual = 0;
+        uint64_t ticks0 = system_get_ticks();
+        uint64_t ind0 = test_independent_ns();
+        uint32_t iters = 0;
+        int raised_65 = (KeSetTimerResolution(153846u, 1, &actual) == STATUS_SUCCESS);
+
+        if (raised_65) {
+            (void)KeSetTimerResolution(153846u, 0, &actual);
+            __atomic_store_n(&s_storm_wq_ran, 0u, __ATOMIC_RELEASE);
+            if (workqueue_enqueue(sys_wq, test_storm_wq_cb, (void *)0) == 1) {
+                while (!__atomic_load_n(&s_storm_wq_ran, __ATOMIC_ACQUIRE)) {
+                    (void)KeSetTimerResolution(153846u, 1, &actual);
+                    (void)KeSetTimerResolution(153846u, 0, &actual);
+                    iters++;
+                    if ((test_independent_ns() - ind0) > 250000000ULL || iters > 50000u)
+                        break;
+                }
+                TEST_ASSERT_EQ(__atomic_load_n(&s_storm_wq_ran, __ATOMIC_ACQUIRE), 1u,
+                               "sys_wq callback ran during non-yielding 64/65 Hz resolution storm");
+                TEST_ASSERT(system_get_ticks() > ticks0,
+                            "system ticks advanced during non-yielding 64/65 Hz resolution storm");
+            }
+        }
+    }
+
+    /* Missing sys_wq regression (separate from temporary queue saturation):
+     * 1) If both sys_wq and fallback worker creation fail, PASSIVE_LEVEL
+     *    transitions drain synchronously rather than becoming undeliverable.
+     * 2) Once fallback worker creation succeeds, callbacks deliver via the
+     *    dedicated mm_pressure fallback workqueue. */
+    {
+        mm_pressure_test_state_t wq_saved;
+        uint64_t low_f = MM_PRESSURE_THRESH_LOW_FRAMES - 1ULL;
+        uint64_t norm_f = MM_PRESSURE_THRESH_LOW_FRAMES + 4096ULL;
+        uint64_t wait_t0;
+        int reg;
+
+        mm_pressure_test_save_and_reset(&wq_saved);
+        __atomic_store_n(&s_cb_low_calls, 0u, __ATOMIC_RELAXED);
+        __atomic_store_n(&s_cb_norm_calls, 0u, __ATOMIC_RELAXED);
+        reg = mm_pressure_register(MM_PRESSURE_NORMAL, test_cb_norm);
+        TEST_ASSERT(reg >= 0, "registered callback for missing-sys_wq regression");
+
+        mm_pressure_test_hide_sys_wq_set(1);
+        mm_pressure_test_fail_fallback_wq_set(1);
+        for (i = 0u; i < MM_PRESSURE_HYSTERESIS_TICKS; i++)
+            (void)mm_pressure_sample(low_f);
+        TEST_ASSERT_EQ((int)mm_pressure_get_level(), (int)MM_PRESSURE_LOW,
+                       "reached LOW with sys_wq and fallback worker unavailable");
+        TEST_ASSERT(__atomic_load_n(&s_cb_norm_calls, __ATOMIC_ACQUIRE) >= 1u,
+                    "degraded PASSIVE_LEVEL drain delivered callback when no workqueue exists");
+        TEST_ASSERT_EQ(mm_pressure_test_pending_count(), 0u,
+                       "degraded PASSIVE_LEVEL drain emptied pending ring");
+
+        /* Now allow fallback workqueue creation while sys_wq remains hidden. */
+        mm_pressure_test_fail_fallback_wq_set(0);
+        for (i = 0u; i < MM_PRESSURE_HYSTERESIS_TICKS; i++)
+            (void)mm_pressure_sample(norm_f);
+        TEST_ASSERT_EQ((int)mm_pressure_get_level(), (int)MM_PRESSURE_NORMAL,
+                       "recovered to NORMAL with dedicated fallback workqueue");
+        TEST_ASSERT_EQ(mm_pressure_test_has_fallback_wq(), 1,
+                       "dedicated fallback mm_pressure workqueue created lazily");
+        wait_t0 = test_independent_ns();
+        while (__atomic_load_n(&s_cb_norm_calls, __ATOMIC_ACQUIRE) < 2u &&
+               (test_independent_ns() - wait_t0) < 250000000ULL) {
+            yield();
+        }
+        TEST_ASSERT(__atomic_load_n(&s_cb_norm_calls, __ATOMIC_ACQUIRE) >= 2u,
+                    "dedicated fallback workqueue delivered recovery callback");
+
+        if (reg >= 0)
+            (void)mm_pressure_unregister(reg);
+        mm_pressure_test_restore(&wq_saved);
+    }
+
     /* Exercise live mm_pressure_on_timer_rate_change() with zero waiters. */
     if (mm_pressure_is_ready()) {
         uint64_t stale_ns = mono_ns();
@@ -594,7 +694,7 @@ static void test_pressure_blocking_alloc_and_psi(void)
      *    helper on actual THREAD_BLOCKED entry, checks observed rates, and
      *    measures elapsed time with precise mono_ns(). */
     {
-        uint64_t t0, t1;
+        uint64_t t0, t1, ind0, ind1;
         uint64_t blocked_before = mm_pressure_test_get_blocked_entries();
         uint32_t actual_res = 0;
         int raised_res = (KeSetTimerResolution(TIMER_RES_MINIMUM, 1, &actual_res) == STATUS_SUCCESS &&
@@ -624,7 +724,9 @@ static void test_pressure_blocking_alloc_and_psi(void)
         if (rtid >= 0)
             __atomic_store_n(&s_res_go, 1, __ATOMIC_RELEASE);
         t0 = mono_ns();
+        ind0 = test_independent_ns();
         frame = pmm_alloc_frame_wait(40u);
+        ind1 = test_independent_ns();
         t1 = mono_ns();
         pmm_alloc_fail_countdown_clear();
         pmm_alloc_fail_max_injections_clear();
@@ -655,6 +757,8 @@ static void test_pressure_blocking_alloc_and_psi(void)
         }
         TEST_ASSERT((t1 - t0) <= 48000000ULL,
                     "40 ms blocked wait across 2000->64 Hz slowdown finished within tight bound");
+        TEST_ASSERT((ind1 - ind0) <= 48000000ULL,
+                    "40 ms blocked wait elapsed within tight bound on independent counter");
     }
 
     /* 5. Multi-waiter broadcast wakeup without signal collapse. */

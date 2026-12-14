@@ -178,6 +178,9 @@ void mm_pressure_test_set_before_wait_hook(mm_pressure_test_hook_t hook, void *c
 void mm_pressure_test_set_initial_hook(mm_pressure_test_hook_t hook, void *ctx);
 
 void     mm_pressure_test_fail_enqueue_set(int fail);
+void     mm_pressure_test_hide_sys_wq_set(int hide);
+void     mm_pressure_test_fail_fallback_wq_set(int fail);
+int      mm_pressure_test_has_fallback_wq(void);
 int      mm_pressure_test_is_dispatch_queued(void);
 uint32_t mm_pressure_test_pending_count(void);
 void     mm_pressure_test_force_miss_set(int count);

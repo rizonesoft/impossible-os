@@ -93,6 +93,8 @@ static volatile int              s_current_level = (int)MM_PRESSURE_NORMAL;
 static volatile int              s_ready = 0;
 static volatile int              s_dispatch_queued = 0;
 static volatile int              s_disk_flush_queued = 0;
+static workqueue_t              *s_pressure_wq = (workqueue_t *)0;
+static volatile int              s_wq_creating = 0;
 
 /* Optional SLAB reaper hook (atomic pointer). */
 static mm_slab_reaper_fn_t       s_slab_reaper = (mm_slab_reaper_fn_t)0;
@@ -124,6 +126,8 @@ static volatile uint64_t         s_free_gen = 0;
 #ifdef KERNEL_TESTS
 static volatile int              s_test_paused           = 0;
 static volatile int              s_test_fail_enqueue     = 0;
+static volatile int              s_test_hide_sys_wq      = 0;
+static volatile int              s_test_fail_fallback_wq = 0;
 static volatile int              s_test_force_miss       = 0;
 static mm_pressure_test_hook_t   s_test_before_wait_hook = (mm_pressure_test_hook_t)0;
 static void                     *s_test_before_wait_ctx  = (void *)0;
@@ -232,16 +236,56 @@ static void mm_pressure_builtin_slab_reap(mm_pressure_level_t level)
         (void)fn();
 }
 
+/* Return the active workqueue (sys_wq preferred, else dedicated fallback). */
+static workqueue_t *mm_pressure_active_wq(void)
+{
+    workqueue_t *wq;
+#ifdef KERNEL_TESTS
+    if (__atomic_load_n(&s_test_hide_sys_wq, __ATOMIC_ACQUIRE))
+        return __atomic_load_n(&s_pressure_wq, __ATOMIC_ACQUIRE);
+#endif
+    wq = __atomic_load_n(&sys_wq, __ATOMIC_ACQUIRE);
+    if (wq)
+        return wq;
+    return __atomic_load_n(&s_pressure_wq, __ATOMIC_ACQUIRE);
+}
+
+/* Attempt lazy creation of a dedicated fallback workqueue at PASSIVE_LEVEL
+ * when boot-time sys_wq creation failed. */
+static workqueue_t *mm_pressure_ensure_fallback_wq(void)
+{
+    workqueue_t *wq = mm_pressure_active_wq();
+    if (wq)
+        return wq;
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL)
+        return (workqueue_t *)0;
+#ifdef KERNEL_TESTS
+    if (__atomic_load_n(&s_test_fail_fallback_wq, __ATOMIC_ACQUIRE))
+        return (workqueue_t *)0;
+#endif
+    if (__atomic_exchange_n(&s_wq_creating, 1, __ATOMIC_ACQ_REL) == 0) {
+        if (!__atomic_load_n(&s_pressure_wq, __ATOMIC_ACQUIRE)) {
+            workqueue_t *created = workqueue_create("mm_pressure");
+            if (created)
+                __atomic_store_n(&s_pressure_wq, created, __ATOMIC_RELEASE);
+        }
+        __atomic_store_n(&s_wq_creating, 0, __ATOMIC_RELEASE);
+    }
+    return mm_pressure_active_wq();
+}
+
 /* Wrapper around workqueue_enqueue (returns 1 on success, 0 on failure). */
 static int mm_pressure_wq_submit(work_fn_t fn, void *arg)
 {
+    workqueue_t *wq;
 #ifdef KERNEL_TESTS
     if (__atomic_load_n(&s_test_fail_enqueue, __ATOMIC_ACQUIRE))
         return 0;
 #endif
-    if (!sys_wq)
+    wq = mm_pressure_active_wq();
+    if (!wq)
         return 0;
-    return workqueue_enqueue(sys_wq, fn, arg);
+    return workqueue_enqueue(wq, fn, arg);
 }
 
 /* Async workqueue wrapper for disk flush triggered by direct reclaim. */
@@ -292,14 +336,26 @@ static void mm_pressure_schedule_dispatch(void)
 {
 #ifdef KERNEL_TESTS
     if (__atomic_load_n(&s_test_paused, __ATOMIC_ACQUIRE) &&
-        !__atomic_load_n(&s_test_fail_enqueue, __ATOMIC_ACQUIRE)) {
+        !__atomic_load_n(&s_test_fail_enqueue, __ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&s_test_hide_sys_wq, __ATOMIC_ACQUIRE)) {
         return;
     }
 #endif
     if (__atomic_exchange_n(&s_dispatch_queued, 1, __ATOMIC_ACQ_REL) == 0) {
         if (mm_pressure_wq_submit(mm_pressure_dispatch_wq, (void *)0) == 0) {
-            /* Enqueue failed (e.g. sys_wq saturated): release queued flag so
-             * the next sample/tick retries the preserved FIFO transitions. */
+            /* If no workqueue exists (boot-time sys_wq creation failed) and we
+             * are at PASSIVE_LEVEL, try to create a dedicated fallback worker;
+             * if even that fails under OOM, drain synchronously so notifications
+             * and shrinkers are never permanently undeliverable. */
+            if (!mm_pressure_active_wq() && KeGetCurrentIrql() == PASSIVE_LEVEL) {
+                if (mm_pressure_ensure_fallback_wq() &&
+                    mm_pressure_wq_submit(mm_pressure_dispatch_wq, (void *)0) != 0) {
+                    return;
+                }
+                mm_pressure_dispatch_pending();
+            }
+            /* Enqueue failed (e.g. sys_wq saturated) or synchronous drain
+             * completed: release queued flag so future samples retry. */
             __atomic_store_n(&s_dispatch_queued, 0, __ATOMIC_RELEASE);
         }
     }
@@ -462,6 +518,15 @@ void mm_pressure_on_timer_rate_change(void)
         if (mm_pressure_timer_step(now_ns, system_get_freq(),
                                    pmm_get_free_frames(), &next_ticks)) {
             mm_pressure_rearm_poll_timer(next_ticks);
+        }
+        if (!mm_pressure_active_wq() && KeGetCurrentIrql() == PASSIVE_LEVEL) {
+            uint64_t pflags;
+            uint32_t pending;
+            spin_lock_irqsave(&s_pressure_lock, &pflags);
+            pending = s_pending_count;
+            spin_unlock_irqrestore(&s_pressure_lock, pflags);
+            if (pending > 0u)
+                mm_pressure_schedule_dispatch();
         }
     }
 
@@ -811,6 +876,15 @@ uintptr_t pmm_alloc_frame_wait(uint32_t timeout_ms)
      * asynchronous disk flush so slow storage I/O cannot blow timeout_ms. */
     (void)mm_pressure_direct_reclaim_bounded();
     mm_pressure_queue_async_disk_flush();
+    if (!mm_pressure_active_wq()) {
+        uint64_t pflags;
+        uint32_t pending;
+        spin_lock_irqsave(&s_pressure_lock, &pflags);
+        pending = s_pending_count;
+        spin_unlock_irqrestore(&s_pressure_lock, pflags);
+        if (pending > 0u)
+            mm_pressure_schedule_dispatch();
+    }
 
 #ifdef KERNEL_TESTS
     {
@@ -883,6 +957,15 @@ void mm_pressure_init(void)
     KeInitializeTimer(&s_poll_timer);
     KeSetTimer(&s_poll_timer, system_get_ticks() + first_ticks, &s_poll_dpc);
 
+    /* Ensure a PASSIVE_LEVEL dispatch worker is available even if boot-time
+     * sys_wq creation failed; fall back to lazy retry + synchronous drain. */
+    if (!mm_pressure_active_wq()) {
+        if (!mm_pressure_ensure_fallback_wq()) {
+            klog(LOG_WARN, "MM",
+                 "pressure: sys_wq absent and fallback worker creation failed -- degraded PASSIVE drain");
+        }
+    }
+
     __atomic_store_n(&s_ready, 1, __ATOMIC_RELEASE);
     klog(LOG_INFO, "MM",
          "pressure: 4 levels armed (LOW<64M HIGH<16M CRIT<4M, 1 Hz, %u-tick hysteresis)",
@@ -947,6 +1030,8 @@ void mm_pressure_test_restore(const mm_pressure_test_state_t *saved)
         spin_unlock_irqrestore(&s_pressure_lock, flags);
     }
     __atomic_store_n(&s_test_fail_enqueue, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_test_hide_sys_wq, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_test_fail_fallback_wq, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&s_test_paused, 0, __ATOMIC_RELEASE);
 }
 
@@ -973,6 +1058,21 @@ void mm_pressure_test_set_initial_hook(mm_pressure_test_hook_t hook, void *ctx)
 void mm_pressure_test_fail_enqueue_set(int fail)
 {
     __atomic_store_n(&s_test_fail_enqueue, fail ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+void mm_pressure_test_hide_sys_wq_set(int hide)
+{
+    __atomic_store_n(&s_test_hide_sys_wq, hide ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+void mm_pressure_test_fail_fallback_wq_set(int fail)
+{
+    __atomic_store_n(&s_test_fail_fallback_wq, fail ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+int mm_pressure_test_has_fallback_wq(void)
+{
+    return (__atomic_load_n(&s_pressure_wq, __ATOMIC_ACQUIRE) != (workqueue_t *)0) ? 1 : 0;
 }
 
 void mm_pressure_test_force_miss_set(int count)

@@ -307,6 +307,19 @@ Poll PMM free-frame count at 1 Hz; broadcast pressure level to registered callba
   - P3, plan pass at `6bfe4b27e`, `src/kernel/test/test_pressure.c:583-636`
   - Recommendation: Explicitly report unsupported configurations, require successful setup on a capable BSP, verify the live heartbeat frequencies, and measure the blocked interval with an independent calibrated counter while exercising the LAPIC fallback.
 
+- [ ] Repeated resolution changes can indefinitely starve reclaim and blocked allocators
+  - P1, plan pass at `bc2dcf475`, `src/kernel/drivers/lapic.c:1403-1422`
+  - Recommendation: Preserve the next scheduler interrupt deadline across reprogramming or provide an independent preemption source. Exercise repeated pre-expiration resolution changes from a running caller and verify that a separate worker executes callbacks and a blocked allocator returns within its budget.
+- [ ] Pending LAPIC interrupts discard elapsed time after periodic reload
+  - P2, plan pass at `bc2dcf475`, `src/kernel/drivers/lapic.c:1397-1412`
+  - Recommendation: Reconcile the pending expiration and elapsed post-reload fraction together using a coherent countdown snapshot or independent elapsed-time source. Add a regression with an already-pending periodic interrupt and a partially elapsed reloaded countdown.
+- [ ] Missing sys_wq leaves pressure notifications permanently undeliverable
+  - P2, plan pass at `bc2dcf475`, `src/kernel/mm/pressure.c:236-245`
+  - Recommendation: Provide a recoverable PASSIVE_LEVEL dispatch path when sys_wq creation fails, or make initialization retry worker creation and expose degraded readiness until dispatch is operational. Test boot-time worker absence separately from temporary queue saturation.
+- [ ] Timer regressions still bypass the redesigned clock and scheduling paths
+  - P3, plan pass at `bc2dcf475`, `src/kernel/test/test_pressure.c:418-446`
+  - Recommendation: Drive real resolution changes across multiple 24-bit PMTMR wraps and the LAPIC fallback, measure elapsed time independently, and assert callback execution and allocator completion as well as hysteresis state.
+
 
 ---
 

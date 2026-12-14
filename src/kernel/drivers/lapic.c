@@ -1207,8 +1207,11 @@ timer_driver_t lapic_driver = {
     .arm_oneshot = lapic_timer_arm_oneshot,
 };
 
+static uint64_t s_lapic_unfired_counts = 0ULL;
+
 static uint64_t lapic_timer_handler(struct interrupt_frame *frame)
 {
+    __atomic_store_n(&s_lapic_unfired_counts, 0ULL, __ATOMIC_RELEASE);
     lapic_tick_count++;
     timer_tick_callback_fire();
     lapic_eoi();
@@ -1259,6 +1262,7 @@ static uint64_t lapic_timer_handler(struct interrupt_frame *frame)
      * stop. Minimal reprogram, no logging in the ISR. The tickless-idle
      * governor will own true one-shot residency when it lands. */
     if (__atomic_exchange_n(&s_oneshot_armed, 0, __ATOMIC_ACQ_REL)) {
+        __atomic_store_n(&s_lapic_unfired_counts, 0ULL, __ATOMIC_RELEASE);
         /* Preserve a concurrent quiesce's mask bit: an rt_call on
          * another CPU may have masked the LVT after this interrupt was
          * accepted, and the restore must not unmask it into firmware */
@@ -1296,6 +1300,7 @@ void lapic_timer_resume_fixup(void)
             return;
     }
     if (__atomic_exchange_n(&s_oneshot_armed, 0, __ATOMIC_ACQ_REL)) {
+        __atomic_store_n(&s_lapic_unfired_counts, 0ULL, __ATOMIC_RELEASE);
         uint64_t icr64 = (cal_ticks_per_ms > 0 && lapic_timer_hz > 0)
                            ? (uint64_t)cal_ticks_per_ms * 1000ULL
                                  / lapic_timer_hz
@@ -1359,6 +1364,8 @@ void lapic_timer_init(uint32_t hz)
     }
 
     /* Configure LAPIC timer: divide by 1, periodic mode, dedicated vector */
+    __atomic_store_n(&s_lapic_unfired_counts, 0ULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_oneshot_armed, 0, __ATOMIC_RELEASE);
     lapic_write(LAPIC_REG_TIMER_DCR, TIMER_DIV_1);
     lapic_write(LAPIC_REG_LVT_TIMER, LVT_TIMER_PERIODIC | LAPIC_TIMER_VECTOR);
     lapic_write(LAPIC_REG_TIMER_ICR, icr);
@@ -1387,39 +1394,103 @@ int lapic_timer_set_hz(uint32_t new_hz)
             return -1;   /* caller logs after releasing its locks */
     }
 
-    /* Quiesce the outgoing countdown (Intel SDM Vol 3A 10.5.4: writing ICR=0
-     * stops the LAPIC timer immediately) BEFORE sampling IRR and publishing
-     * the new epoch, so zero old-rate expirations can occur between the IRR
-     * check and programming the new ICR. */
-    {
-        uint32_t irr_reg = 0x200u + (((uint32_t)LAPIC_TIMER_VECTOR >> 5) * 0x10u);
-        uint32_t irr_bit = 1u << ((uint32_t)LAPIC_TIMER_VECTOR & 31u);
-        uint32_t old_icr = lapic_read(LAPIC_REG_TIMER_ICR);
-        uint32_t old_ccr = lapic_read(LAPIC_REG_TIMER_CCR);
-        int irr_pending;
-        uint64_t partial_ns = 0ULL;
-        uint64_t extra_ticks = 0ULL;
-
-        lapic_write(LAPIC_REG_TIMER_ICR, 0u);
-        irr_pending = (lapic_read(irr_reg) & irr_bit) ? 1 : 0;
-
-        if (irr_pending) {
-            extra_ticks = 1ULL;
-        } else if (old_icr > old_ccr) {
-            uint32_t elapsed = old_icr - old_ccr;
-            partial_ns = ((uint64_t)elapsed * 1000000ULL) / (uint64_t)cal_ticks_per_ms;
-        }
-        mono_clock_tick_rebase_partial(new_hz, partial_ns, extra_ticks);
-    }
-
     {
         uint64_t icr64 = (uint64_t)cal_ticks_per_ms * 1000ULL / new_hz;
         icr = (icr64 > 0xFFFFFFFFULL) ? 0xFFFFFFFFu : (uint32_t)icr64;
+        if (icr == 0u)
+            icr = 1u;
     }
-    if (icr == 0) icr = 1;
 
-    lapic_write(LAPIC_REG_TIMER_ICR, icr);
-    lapic_timer_hz = new_hz;
+    /* Quiesce the outgoing countdown (Intel SDM Vol 3A 10.5.4: writing ICR=0
+     * stops the LAPIC timer immediately) BEFORE sampling post-quiesce IRR and
+     * publishing the new epoch. Sampling irr_before -> old_ccr -> ICR=0 ->
+     * irr_after reconciles BOTH a pending periodic expiration AND any elapsed
+     * fraction of the reloaded period, and preserving unfired counts in a
+     * shortened one-shot guarantees rapid repeated rate changes cannot starve
+     * the scheduler tick, DPC drain, or workqueues. */
+    {
+        uint32_t irr_reg = 0x200u + (((uint32_t)LAPIC_TIMER_VECTOR >> 5) * 0x10u);
+        uint32_t irr_bit = 1u << ((uint32_t)LAPIC_TIMER_VECTOR & 31u);
+        uint32_t cur_lvt = lapic_read(LAPIC_REG_LVT_TIMER);
+        uint32_t mask_bit = cur_lvt & LVT_MASKED;
+        int was_oneshot = __atomic_load_n(&s_oneshot_armed, __ATOMIC_ACQUIRE);
+        uint32_t old_icr = lapic_read(LAPIC_REG_TIMER_ICR);
+        int irr_before = (lapic_read(irr_reg) & irr_bit) ? 1 : 0;
+        uint32_t old_ccr = lapic_read(LAPIC_REG_TIMER_CCR);
+        int irr_after;
+        uint64_t elapsed_counts = 0ULL;
+        uint64_t extra_ticks = 0ULL;
+        uint64_t partial_ns = 0ULL;
+
+        lapic_write(LAPIC_REG_TIMER_ICR, 0u);
+        irr_after = (lapic_read(irr_reg) & irr_bit) ? 1 : 0;
+
+        if (irr_before) {
+            extra_ticks = 1ULL;
+            /* Periodic mode automatically reloads CCR on expiration, so any
+             * progress below old_icr belongs to the reloaded period. One-shot
+             * stops at CCR=0 and has no post-reload progress. */
+            if (!was_oneshot && old_icr > old_ccr)
+                elapsed_counts = (uint64_t)(old_icr - old_ccr);
+        } else if (irr_after) {
+            /* Expiration occurred in the tiny window between irr_before and ICR=0. */
+            extra_ticks = 1ULL;
+            elapsed_counts = 0ULL;
+        } else if (old_icr > old_ccr) {
+            elapsed_counts = (uint64_t)(old_icr - old_ccr);
+        }
+
+        if (extra_ticks != 0ULL) {
+            if (elapsed_counts > 0ULL) {
+                partial_ns = (elapsed_counts * 1000000ULL) / (uint64_t)cal_ticks_per_ms;
+            }
+            mono_clock_tick_rebase_partial(new_hz, partial_ns, extra_ticks);
+            __atomic_store_n(&s_lapic_unfired_counts, 0ULL, __ATOMIC_RELEASE);
+            __atomic_store_n(&s_oneshot_armed, 0, __ATOMIC_RELEASE);
+            lapic_timer_hz = new_hz;
+            lapic_write(LAPIC_REG_TIMER_DCR, TIMER_DIV_1);
+            lapic_write(LAPIC_REG_LVT_TIMER,
+                        LVT_TIMER_PERIODIC | LAPIC_TIMER_VECTOR | mask_bit);
+            lapic_write(LAPIC_REG_TIMER_ICR, icr);
+        } else {
+            uint64_t unfired = __atomic_load_n(&s_lapic_unfired_counts, __ATOMIC_ACQUIRE) +
+                               elapsed_counts;
+            if (unfired == 0ULL) {
+                mono_clock_tick_rebase_partial(new_hz, 0ULL, 0ULL);
+                __atomic_store_n(&s_oneshot_armed, 0, __ATOMIC_RELEASE);
+                lapic_timer_hz = new_hz;
+                lapic_write(LAPIC_REG_TIMER_DCR, TIMER_DIV_1);
+                lapic_write(LAPIC_REG_LVT_TIMER,
+                            LVT_TIMER_PERIODIC | LAPIC_TIMER_VECTOR | mask_bit);
+                lapic_write(LAPIC_REG_TIMER_ICR, icr);
+            } else if (unfired < (uint64_t)icr) {
+                uint32_t first_icr = (uint32_t)((uint64_t)icr - unfired);
+                if (first_icr == 0u)
+                    first_icr = 1u;
+                __atomic_store_n(&s_lapic_unfired_counts, unfired, __ATOMIC_RELEASE);
+                mono_clock_tick_rebase_partial(new_hz, 0ULL, 0ULL);
+                lapic_timer_hz = new_hz;
+                __atomic_store_n(&s_oneshot_armed, 1, __ATOMIC_RELEASE);
+                lapic_write(LAPIC_REG_TIMER_DCR, TIMER_DIV_1);
+                lapic_write(LAPIC_REG_LVT_TIMER,
+                            LVT_TIMER_ONESHOT | LAPIC_TIMER_VECTOR | mask_bit);
+                lapic_write(LAPIC_REG_TIMER_ICR, first_icr);
+            } else {
+                uint64_t bank_counts = unfired - (uint64_t)icr;
+                if (bank_counts > 0ULL) {
+                    partial_ns = (bank_counts * 1000000ULL) / (uint64_t)cal_ticks_per_ms;
+                }
+                __atomic_store_n(&s_lapic_unfired_counts, (uint64_t)icr, __ATOMIC_RELEASE);
+                mono_clock_tick_rebase_partial(new_hz, partial_ns, 0ULL);
+                lapic_timer_hz = new_hz;
+                __atomic_store_n(&s_oneshot_armed, 1, __ATOMIC_RELEASE);
+                lapic_write(LAPIC_REG_TIMER_DCR, TIMER_DIV_1);
+                lapic_write(LAPIC_REG_LVT_TIMER,
+                            LVT_TIMER_ONESHOT | LAPIC_TIMER_VECTOR | mask_bit);
+                lapic_write(LAPIC_REG_TIMER_ICR, 1u);
+            }
+        }
+    }
 
     /* No logging here: timer_set_tick_hz holds the mode lock across this
      * call and klog can flush to disk -- the syscall layer logs after
