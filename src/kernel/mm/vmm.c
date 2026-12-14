@@ -494,53 +494,39 @@ int vmm_prot_to_flags(uint32_t prot, uint64_t *out_flags)
     return 0;
 }
 
-int vmm_protect(uintptr_t virt, uint64_t new_flags)
+/* Bounded recovery shootdown rounds on rollback failure, matching
+ * user_vm.c:VM_UNDO_TRIES. A CPU that answers none of these rounds is dead
+ * and could retain revoked permissions, so we bugcheck rather than return
+ * incoherent page tables. */
+#define VMM_UNDO_TRIES 3u
+
+/* Transaction ownership flag serializing vmm_protect* calls across unlocked
+ * batched SMP TLB shootdowns and bounded recovery so VMM_WAS_* stashed bits
+ * and rollback state can never be clobbered by a concurrent call. Waiters
+ * service pending TLB shootdown requests so an IRQ-off contender can never
+ * stall the transaction holder's shootdown. */
+static volatile uint32_t s_vmm_prot_busy = 0u;
+
+static void vmm_prot_tx_lock(void)
 {
-    uint64_t rflags, old_leaf;
-    pte_t *root, *leaf;
-
-    virt &= ~((uintptr_t)0xFFF);
-    if (virt >= MM_USER_END && (new_flags & VMM_FLAG_USER))
-        return -1;
-    if (!cpu_has(CPU_FEATURE_NX))
-        new_flags &= ~VMM_FLAG_NX;
-
-    spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
-    root = vmm_root_of(virt);
-    leaf = leaf_slot(root, virt, 0, 0);
-    /* An untouched page or a swapped-out one has no protection to change; a
-     * page made inaccessible (Present clear, its frame kept) has. */
-    if (!leaf || *leaf == 0 || SWAP_IS_SWAPPED(*leaf)) {
-        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-        return -1;
+    while (__atomic_exchange_n(&s_vmm_prot_busy, 1u, __ATOMIC_ACQUIRE) != 0u) {
+        tlb_shootdown_service();
+        __asm__ volatile("pause");
     }
-    old_leaf = *leaf;
-    /* Ring 3 needs the User bit at every level, and tables made for a page
-     * that was inaccessible at first lack it. */
-    if (new_flags & VMM_FLAG_USER)
-        (void)leaf_slot(root, virt, 0, new_flags);
-    *leaf = (*leaf & (PTE_ADDR_MASK | VMM_FLAG_PAGE_OWNED)) | new_flags;
-    vmm_flush_tlb(virt);
-    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-
-    if (tlb_shootdown(virt, 1u) != 0) {
-        spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
-        leaf = leaf_slot(vmm_root_of(virt), virt, 0, 0);
-        if (leaf && *leaf != 0 && !SWAP_IS_SWAPPED(*leaf)) {
-            *leaf = old_leaf;
-            vmm_flush_tlb(virt);
-        }
-        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-        (void)tlb_shootdown(virt, 1u);
-        return -1;
-    }
-    return 0;
 }
 
-int vmm_protect_range(uintptr_t addr, uint64_t size, uint64_t new_flags)
+static void vmm_prot_tx_unlock(void)
+{
+    __atomic_store_n(&s_vmm_prot_busy, 0u, __ATOMIC_RELEASE);
+}
+
+static int vmm_protect_range_internal(uintptr_t addr, uint64_t size,
+                                      uint64_t new_flags, int allow_unmapped)
 {
     uintptr_t start, end, va;
-    uint64_t pages, rflags;
+    uintptr_t first_mod = 0, last_mod = 0;
+    uint64_t pages, mod_count = 0, rflags;
+    uint32_t mod_pages, tries;
     pte_t *root, *leaf;
 
     if (size == 0)
@@ -559,6 +545,9 @@ int vmm_protect_range(uintptr_t addr, uint64_t size, uint64_t new_flags)
         return -1;
     if (!cpu_has(CPU_FEATURE_NX))
         new_flags &= ~VMM_FLAG_NX;
+    new_flags &= VMM_PROT_BITS;
+
+    vmm_prot_tx_lock();
 
     /* Two-phase atomic validation + mutation under s_vmm_pt_lock so a rejected
      * page never leaves earlier pages partially mutated. */
@@ -566,46 +555,92 @@ int vmm_protect_range(uintptr_t addr, uint64_t size, uint64_t new_flags)
     for (va = start; va < end; va += VMM_PAGE_SIZE) {
         root = vmm_root_of(va);
         leaf = leaf_slot(root, va, 0, 0);
-        if (!leaf || *leaf == 0 || SWAP_IS_SWAPPED(*leaf)) {
+        if (!leaf || *leaf == 0) {
+            if (allow_unmapped)
+                continue;
             spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+            vmm_prot_tx_unlock();
+            return -1;
+        }
+        if (SWAP_IS_SWAPPED(*leaf)) {
+            spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+            vmm_prot_tx_unlock();
             return -1;
         }
     }
     for (va = start; va < end; va += VMM_PAGE_SIZE) {
         uint64_t was;
         root = vmm_root_of(va);
-        leaf = leaf_slot(root, va, 0, (new_flags & VMM_FLAG_USER) ? new_flags : 0);
+        leaf = leaf_slot(root, va, 0, 0);
+        if (!leaf || *leaf == 0)
+            continue;
+        if (new_flags & VMM_FLAG_USER)
+            leaf = leaf_slot(root, va, 0, new_flags);
         was = vmm_pack_was(*leaf);
-        *leaf = (*leaf & (PTE_ADDR_MASK | VMM_FLAG_PAGE_OWNED)) | new_flags | was;
+        *leaf = (*leaf & ~(VMM_PROT_BITS | VMM_WAS_MASK)) | new_flags | was;
         vmm_flush_tlb(va);
+        if (mod_count == 0)
+            first_mod = va;
+        last_mod = va;
+        mod_count++;
     }
     spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
 
-    if (tlb_shootdown(start, (uint32_t)pages) != 0) {
+    if (mod_count == 0) {
+        vmm_prot_tx_unlock();
+        return 0;
+    }
+
+    mod_pages = (uint32_t)(((last_mod - first_mod) / VMM_PAGE_SIZE) + 1ULL);
+    if (tlb_shootdown(first_mod, mod_pages) != 0) {
         spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
-        for (va = start; va < end; va += VMM_PAGE_SIZE) {
+        for (va = first_mod; va <= last_mod; va += VMM_PAGE_SIZE) {
             root = vmm_root_of(va);
             leaf = leaf_slot(root, va, 0, 0);
             if (leaf && *leaf != 0 && !SWAP_IS_SWAPPED(*leaf)) {
                 uint64_t old_prot = vmm_unpack_was(*leaf);
-                *leaf = (*leaf & (PTE_ADDR_MASK | VMM_FLAG_PAGE_OWNED)) | old_prot;
+                *leaf = (*leaf & ~(VMM_PROT_BITS | VMM_WAS_MASK)) | old_prot;
                 vmm_flush_tlb(va);
             }
         }
         spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-        (void)tlb_shootdown(start, (uint32_t)pages);
+
+        for (tries = 0; tlb_shootdown(first_mod, mod_pages) != 0; tries++) {
+            if (tries + 1u == VMM_UNDO_TRIES)
+                KeBugCheckEx(BUGCHECK_IOS_INVARIANT_VIOLATION,
+                             (uint64_t)first_mod, (uint64_t)mod_pages,
+                             new_flags, (uint64_t)tries);
+        }
+        vmm_prot_tx_unlock();
         return -1;
     }
 
     spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
-    for (va = start; va < end; va += VMM_PAGE_SIZE) {
+    for (va = first_mod; va <= last_mod; va += VMM_PAGE_SIZE) {
         root = vmm_root_of(va);
         leaf = leaf_slot(root, va, 0, 0);
         if (leaf && *leaf != 0 && !SWAP_IS_SWAPPED(*leaf))
             (void)__atomic_fetch_and(leaf, ~VMM_WAS_MASK, __ATOMIC_RELEASE);
     }
     spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+    vmm_prot_tx_unlock();
     return 0;
+}
+
+int vmm_protect(uintptr_t virt, uint64_t new_flags)
+{
+    return vmm_protect_range_internal(virt & ~((uintptr_t)0xFFF),
+                                      VMM_PAGE_SIZE, new_flags, 0);
+}
+
+int vmm_protect_range(uintptr_t addr, uint64_t size, uint64_t new_flags)
+{
+    return vmm_protect_range_internal(addr, size, new_flags, 0);
+}
+
+int vmm_protect_present_range(uintptr_t addr, uint64_t size, uint64_t new_flags)
+{
+    return vmm_protect_range_internal(addr, size, new_flags, 1);
 }
 
 /* Read-modify-write the PTE flag bits for one 4 KiB page, splitting a covering

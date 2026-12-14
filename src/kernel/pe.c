@@ -16,6 +16,7 @@
 #include "kernel/mm/heap.h"
 #include "kernel/mm/memmap.h"
 #include "kernel/mm/pmm.h"
+#include "kernel/mm/tlb.h"
 #include "kernel/mm/vmm.h"
 #include "kernel/cpuid.h"
 #include "kernel/mm/swap.h"
@@ -536,14 +537,14 @@ int pe_protect_range(uintptr_t root, uintptr_t base, uint64_t pages,
                      uint64_t new_vmm_flags,
                      int (*tell)(void *ctx, uint64_t old_prot), void *ctx)
 {
-    uint64_t end, va, rflags, old_prot = 0;
+    uint64_t end, rflags, old_prot = 0;
     uint64_t eff_flags = new_vmm_flags & (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE |
                                           VMM_FLAG_USER | VMM_FLAG_NX);
     int slot = -1;
     uint32_t i;
     int rc = PE_PROT_OK;
 
-    if (pages == 0 || (base & (VMM_PAGE_SIZE - 1u)) != 0)
+    if (pages == 0 || (base & (VMM_PAGE_SIZE - 1u)) != 0 || root != vmm_active_root())
         return PE_PROT_NOT_OWNED;
     if (pages > (~0ULL - (uint64_t)base) / VMM_PAGE_SIZE)
         return PE_PROT_NOT_OWNED;
@@ -581,6 +582,7 @@ int pe_protect_range(uintptr_t root, uintptr_t base, uint64_t pages,
             slot = found;
             break;
         }
+        tlb_shootdown_service();
         __asm__ volatile("pause");
     }
 
@@ -600,6 +602,7 @@ int pe_protect_range(uintptr_t root, uintptr_t base, uint64_t pages,
         spin_unlock_irqrestore(&s_pe_lock, rflags);
         if (!overlap)
             break;
+        tlb_shootdown_service();
         __asm__ volatile("pause");
     }
 
@@ -658,18 +661,12 @@ int pe_protect_range(uintptr_t root, uintptr_t base, uint64_t pages,
         }
     }
 
-    /* Update any already-backed PTEs in [base, end) (only when operating on
-     * the active address space). */
-    if (root == vmm_active_root()) {
-        for (va = base; va < end; va += VMM_PAGE_SIZE) {
-            uint64_t raw_pte = vmm_query_pte_raw(va);
-            if (raw_pte != 0 && !SWAP_IS_SWAPPED(raw_pte)) {
-                if (vmm_protect(va, eff_flags) != 0) {
-                    rc = PE_PROT_STALE;
-                    goto out_release;
-                }
-            }
-        }
+    /* Atomically update all already-backed PTEs in [base, end) with one
+     * batched SMP TLB shootdown and bounded rollback on failure so a failed
+     * shootdown never leaves preceding pages mutated. */
+    if (vmm_protect_present_range((uintptr_t)base, end - base, eff_flags) != 0) {
+        rc = PE_PROT_STALE;
+        goto out_release;
     }
 
     /* Commit the new protection to deferred demand-zero runs while prot_busy
@@ -859,16 +856,11 @@ static int pe_ensure_page_backed_pinned(uint64_t page_va, int slot,
         return PE_DZ_FAULT_DENIED;
     }
 
-    /* Disable local interrupts before claiming the page so the installer is
-     * never preempted on this CPU while its claim is held (an IRQ-off #PF on
-     * the same CPU would otherwise spin on a suspended installer), while
-     * keeping IRQL at PASSIVE_LEVEL during pmm_alloc_frame() and
-     * vmm_map_user_leaf(). The claim is per page: one installer allocates the data
-     * frame and page tables for a given absent page, a second fault on that
-     * page waits and then finds it backed, and faults on other pages of the
-     * image proceed in parallel (vmm_map_user_leaf serializes the table writes). */
-    __asm__ volatile("pushfq; pop %0; cli" : "=r"(saved_rflags) :: "memory");
-
+    /* Keep interrupts restored while waiting for prot_busy or a page-claim
+     * slot, and service pending TLB shootdowns so a waiting CPU never stalls a
+     * protector's SMP shootdown even if the caller entered with IRQs off. Once
+     * backing_pages[claim] is claimed, hold interrupts disabled until the claim
+     * is released so this CPU cannot be preempted while holding the claim. */
     for (;;) {
         int same = 0;
         int free_i = -1;
@@ -879,8 +871,6 @@ static int pe_ensure_page_backed_pinned(uint64_t page_va, int slot,
             if (s_pe_images[slot].active_faults > 0)
                 s_pe_images[slot].active_faults--;
             spin_unlock_irqrestore(&s_pe_lock, rflags);
-            if (saved_rflags & 0x200ULL)
-                __asm__ volatile("sti" ::: "memory");
             /* A retiring image must contain ring-3 faults locally instead of
              * returning UNHANDLED and reaching kernel panic. */
             return is_user ? PE_DZ_FAULT_DENIED : PE_DZ_FAULT_UNHANDLED;
@@ -898,17 +888,17 @@ static int pe_ensure_page_backed_pinned(uint64_t page_va, int slot,
                 if (s_pe_images[slot].active_faults > 0)
                     s_pe_images[slot].active_faults--;
                 spin_unlock_irqrestore(&s_pe_lock, rflags);
-                if (saved_rflags & 0x200ULL)
-                    __asm__ volatile("sti" ::: "memory");
                 return PE_DZ_FAULT_DENIED;
             }
             dz_flags = cur_flags;
             s_pe_images[slot].backing_pages[free_i] = page_va;
             claim = free_i;
-            spin_unlock_irqrestore(&s_pe_lock, rflags);
+            saved_rflags = rflags;
+            spin_unlock(&s_pe_lock);
             break;
         }
         spin_unlock_irqrestore(&s_pe_lock, rflags);
+        tlb_shootdown_service();
         __asm__ volatile("pause");
     }
 

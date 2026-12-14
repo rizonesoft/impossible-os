@@ -1239,22 +1239,25 @@ static void test_vmm_prot_flags_and_range_rollback(void)
     TEST_ASSERT_EQ(vmm_get_physical(base), f0, "page 0 physical frame preserved");
     TEST_ASSERT_EQ(vmm_get_physical(base + VMM_PAGE_SIZE), f1, "page 1 physical frame preserved");
 
-    /* Failed SMP TLB shootdown on vmm_protect_range must roll back every page. */
-    tlb_test_fail_next(1u);
+    /* Consecutive forward + first recovery shootdown failure must retry
+     * recovery (VMM_UNDO_TRIES=3) and restore every page coherently. */
+    tlb_test_fail_next(2u);
     TEST_ASSERT_EQ(vmm_protect_range(base, 2u * VMM_PAGE_SIZE, VMM_KERNEL_RO), -1,
-                   "vmm_protect_range fails when TLB shootdown fails");
-    TEST_ASSERT_EQ(tlb_test_fail_none(), 0u, "shootdown fault was consumed");
+                   "vmm_protect_range fails on consecutive forward+recovery fault");
+    TEST_ASSERT_EQ(tlb_test_fail_none(), 0u,
+                   "both forward and first recovery shootdown faults were consumed");
     TEST_ASSERT((vmm_query_flags(base) & VMM_FLAG_WRITABLE) != 0 &&
                 (vmm_query_flags(base + VMM_PAGE_SIZE) & VMM_FLAG_WRITABLE) != 0,
-                "shootdown failure rolled back both pages to writable");
+                "bounded recovery restored both pages to writable");
 
-    /* Same rollback guarantee on single-page vmm_protect(). */
-    tlb_test_fail_next(1u);
+    /* Same consecutive forward+recovery guarantee on single-page vmm_protect(). */
+    tlb_test_fail_next(2u);
     TEST_ASSERT_EQ(vmm_protect(base, VMM_KERNEL_RO), -1,
                    "vmm_protect fails when TLB shootdown fails");
-    TEST_ASSERT_EQ(tlb_test_fail_none(), 0u, "single-page shootdown fault consumed");
+    TEST_ASSERT_EQ(tlb_test_fail_none(), 0u,
+                   "single-page forward and recovery shootdown faults consumed");
     TEST_ASSERT((vmm_query_flags(base) & VMM_FLAG_WRITABLE) != 0,
-                "single-page shootdown failure rolled back page 0 to writable");
+                "single-page bounded recovery restored page 0 to writable");
 
     vmm_unmap_page(base, 1);
     vmm_unmap_page(base + VMM_PAGE_SIZE, 1);
@@ -1315,14 +1318,17 @@ static int test_pe_old_prot_cb(void *ctx, uint64_t old_prot)
 
 static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
 {
-    /* Minimal valid PE32+ image with 1 BSS-only section (2 pages = 8 KiB) at
-     * an unused 4 GiB+ preferred base to verify deferred PE BSS protection
-     * changes before first touch and MAP_FIXED refusal over live PE images. */
-    static uint8_t img[512];
+    /* Minimal valid PE32+ image with executable .text (RVA 0x1000, 1 page) and
+     * deferred RW .bss (RVA 0x2000, 2 pages = 8 KiB) at an unused 4 GiB+
+     * preferred base to verify deferred PE BSS protection changes before first
+     * touch, atomic multi-page PE rollback on shootdown failure, and MAP_FIXED
+     * refusal over live PE images. */
+    static uint8_t img[1024];
     const uint64_t img_base = 0x0000000180000000ULL;
-    const uint64_t bss_va   = img_base + 0x1000ULL;
+    const uint64_t text_va  = img_base + 0x1000ULL;
+    const uint64_t bss_va   = img_base + 0x2000ULL;
     uint64_t entry = 0, old_prot = 0;
-    uint64_t ro_flags = 0;
+    uint64_t ro_flags = 0, rw_flags = 0;
     int rc;
 
     memset(img, 0, sizeof(img));
@@ -1331,30 +1337,39 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
     img[0x3C] = 0x40;
     /* PE signature */
     img[0x40] = 'P'; img[0x41] = 'E';
-    /* COFF header at 0x44: Machine=AMD64(0x8664), NumSections=1, OptSize=0xF0, Chars=0x0022 */
+    /* COFF header at 0x44: Machine=AMD64(0x8664), NumSections=2, OptSize=0xF0, Chars=0x0022 */
     img[0x44] = 0x64; img[0x45] = 0x86;
-    img[0x46] = 0x01; img[0x47] = 0x00;
+    img[0x46] = 0x02; img[0x47] = 0x00;
     img[0x54] = 0xF0; img[0x55] = 0x00;
     img[0x56] = 0x22; img[0x57] = 0x00;
     /* Optional header at 0x58: Magic=PE32+(0x020B), EntryPoint=0x1000, ImageBase=img_base,
-     * SectionAlignment=0x1000, FileAlignment=0x200, SizeOfImage=0x3000, SizeOfHeaders=0x200 */
+     * SectionAlignment=0x1000, FileAlignment=0x200, SizeOfImage=0x4000, SizeOfHeaders=0x200 */
     img[0x58] = 0x0B; img[0x59] = 0x02;
     img[0x58 + 16] = 0x00; img[0x58 + 17] = 0x10; /* AddressOfEntryPoint = 0x1000 */
     memcpy(img + 0x58 + 24, &img_base, sizeof(img_base));
     img[0x58 + 32] = 0x00; img[0x58 + 33] = 0x10; /* SectionAlignment = 0x1000 */
     img[0x58 + 36] = 0x00; img[0x58 + 37] = 0x02; /* FileAlignment = 0x200 */
-    img[0x58 + 56] = 0x00; img[0x58 + 57] = 0x30; /* SizeOfImage = 0x3000 */
+    img[0x58 + 56] = 0x00; img[0x58 + 57] = 0x40; /* SizeOfImage = 0x4000 */
     img[0x58 + 60] = 0x00; img[0x58 + 61] = 0x02; /* SizeOfHeaders = 0x200 */
     img[0x58 + 68] = 0x03;                        /* Subsystem = WINDOWS_CUI */
-    /* Section 0 header at 0x148: ".bss", VirtualSize=0x2000, VirtualAddress=0x1000,
-     * SizeOfRawData=0, PointerToRawData=0, Characteristics=RW|UNINIT(0xC0000080) */
-    memcpy(img + 0x148, ".bss", 4);
-    img[0x148 + 8]  = 0x00; img[0x148 + 9]  = 0x20; /* VirtualSize = 0x2000 */
+    /* Section 0 header at 0x148: ".text", VirtualSize=0x1000, VirtualAddress=0x1000,
+     * SizeOfRawData=0x200, PointerToRawData=0x200, Characteristics=CODE|EXEC|READ(0x60000020) */
+    memcpy(img + 0x148, ".text", 5);
+    img[0x148 + 8]  = 0x00; img[0x148 + 9]  = 0x10; /* VirtualSize = 0x1000 */
     img[0x148 + 12] = 0x00; img[0x148 + 13] = 0x10; /* VirtualAddress = 0x1000 */
-    img[0x148 + 36] = 0x80; img[0x148 + 39] = 0xC0; /* 0xC0000080 */
+    img[0x148 + 16] = 0x00; img[0x148 + 17] = 0x02; /* SizeOfRawData = 0x200 */
+    img[0x148 + 20] = 0x00; img[0x148 + 21] = 0x02; /* PointerToRawData = 0x200 */
+    img[0x148 + 36] = 0x20; img[0x148 + 39] = 0x60; /* 0x60000020 */
+    img[0x200] = 0xC3; /* ret */
+    /* Section 1 header at 0x170: ".bss", VirtualSize=0x2000, VirtualAddress=0x2000,
+     * SizeOfRawData=0, PointerToRawData=0, Characteristics=RW|UNINIT(0xC0000080) */
+    memcpy(img + 0x170, ".bss", 4);
+    img[0x170 + 8]  = 0x00; img[0x170 + 9]  = 0x20; /* VirtualSize = 0x2000 */
+    img[0x170 + 12] = 0x00; img[0x170 + 13] = 0x20; /* VirtualAddress = 0x2000 */
+    img[0x170 + 36] = 0x80; img[0x170 + 39] = 0xC0; /* 0xC0000080 */
 
     rc = pe_load_ex(img, sizeof(img), &entry);
-    TEST_ASSERT_EQ(rc, PE_OK, "loaded minimal PE32+ BSS-only image");
+    TEST_ASSERT_EQ(rc, PE_OK, "loaded minimal PE32+ .text + .bss image");
     if (rc != PE_OK)
         return;
 
@@ -1370,6 +1385,7 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
      * and verify the installed leaf is read-only. */
     TEST_ASSERT_EQ(vmm_query_pte_raw(bss_va), 0ULL, "BSS page 0 unbacked before protect");
     TEST_ASSERT_EQ(vmm_prot_to_flags(PROT_READ, &ro_flags), 0, "PROT_READ flags");
+    TEST_ASSERT_EQ(vmm_prot_to_flags(PROT_READ | PROT_WRITE, &rw_flags), 0, "PROT_RW flags");
     TEST_ASSERT_EQ(pe_protect_range(vmm_active_root(), bss_va, 1u, ro_flags,
                                     test_pe_old_prot_cb, &old_prot),
                    PE_PROT_OK, "pe_protect_range updated deferred BSS page 0 to RO");
@@ -1389,7 +1405,21 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
             TEST_ASSERT((f & VMM_FLAG_NX) != 0, "first-touch honored NX on BSS page 0");
     }
 
-    /* 3) Deferred PROT_NONE on BSS page 1: first-touch fault is DENIED without
+    /* 3) Atomic multi-page PE protection rollback on shootdown failure:
+     * span backed .text (RO/RX), backed BSS page 0 (RO), and deferred BSS
+     * page 1 (RW). A failed shootdown must leave every page unchanged. */
+    tlb_test_fail_next(2u);
+    TEST_ASSERT_EQ(pe_protect_range(vmm_active_root(), text_va, 3u, rw_flags,
+                                    (int (*)(void *, uint64_t))0, (void *)0),
+                   PE_PROT_STALE, "pe_protect_range fails atomically on shootdown failure");
+    TEST_ASSERT_EQ(tlb_test_fail_none(), 0u,
+                   "PE forward and first recovery shootdown faults were consumed");
+    TEST_ASSERT((vmm_query_flags(text_va) & VMM_FLAG_WRITABLE) == 0,
+                "failed PE protect rolled back backed .text page to RO");
+    TEST_ASSERT((vmm_query_flags(bss_va) & VMM_FLAG_WRITABLE) == 0,
+                "failed PE protect rolled back backed BSS page 0 to RO");
+
+    /* 4) Deferred PROT_NONE on BSS page 1: first-touch fault is DENIED without
      * backing a physical frame. */
     TEST_ASSERT_EQ(pe_protect_range(vmm_active_root(), bss_va + VMM_PAGE_SIZE, 1u, 0ULL,
                                     (int (*)(void *, uint64_t))0, (void *)0),

@@ -378,6 +378,11 @@ int vmm_protect(uintptr_t virt, uint64_t new_flags);
  * Returns 0 on success, -1 if any page is unmapped/swapped or shootdown failed. */
 int vmm_protect_range(uintptr_t addr, uint64_t size, uint64_t new_flags);
 
+/* Like vmm_protect_range(), but skips unmapped (zero) leaf PTEs instead of
+ * failing. Used by PE image protection to update all already-backed pages in a
+ * range atomically with one batched SMP TLB shootdown and bounded rollback. */
+int vmm_protect_present_range(uintptr_t addr, uint64_t size, uint64_t new_flags);
+
 /* W^X primitives (TODO-27 sec3): split-aware read-modify-write that preserves
  * other PTE flags. vmm_set_nx sets PTE.NX (range stays R/W but non-exec);
  * vmm_set_ro clears PTE.WRITABLE (range stays executable but read-only). Local

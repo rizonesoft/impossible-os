@@ -135,6 +135,19 @@ Change page permissions on an existing mapping -- essential for W^X policy, JIT 
 > - Verified `pmm_init()`, `vmm_init()`, `heap_init()` already return `boot_result_t`, and `kstack.c` guard quarantine is already shipped. User-stack guard hole placement in `src/kernel/sched/task.c` (currently leased by `main` for `TODO-06 §16`) and catchable ring-3 `EXCEPTION_STACK_OVERFLOW` delivery coordinate with `§13` (auto-growing user stacks).
 > - Added unit tests in `src/kernel/test/test_vmm.c` (`test_vmm_prot_flags_and_range_rollback`, `test_vmm_mprotect_ownership_and_pledge`, `test_vmm_pe_bss_deferred_protect_and_fixed_overlap`). Full QEMU `scripts/test.sh` awaits `main` integration.
 
+- [ ] PE range protection commits preceding pages on failure
+  - P2, plan pass at `d42b8b21c`, `src/kernel/pe.c:663-678`
+  - Recommendation: Treat backed leaves and deferred runs as one transaction. Prevalidate the range, retain all original permissions, batch invalidation and restore every changed leaf before returning failure. Test failure after the first backed page.
+- [ ] IRQ-disabled first-touch wait obstructs the protector's shootdown
+  - P2, plan pass at `d42b8b21c`, `src/kernel/pe.c:894-913`
+  - Recommendation: Make the wait service pending TLB requests or redesign the claim protocol so an IRQ-disabled waiter cannot obstruct the protection transaction. Exercise concurrent first touch and backed-page protection on separate CPUs.
+- [ ] Rollback discards a failed recovery shootdown
+  - P2, plan pass at `d42b8b21c`, `src/kernel/mm/vmm.c:526-535`
+  - Recommendation: Apply the existing bounded recovery contract to both protection functions and retain transaction ownership until recovery completes. Inject consecutive forward and recovery failures in the regression suite.
+- [ ] The deferred PE regression image cannot pass preflight
+  - P3, plan pass at `d42b8b21c`, `src/kernel/test/test_vmm.c:1351-1359`
+  - Recommendation: Construct a valid image with a separate executable entry section and deferred RW BSS section, update the layout offsets and run the registered MM test through all assertions.
+
 ## 2. W^X Enforcement
 
 Disallow write-and-execute simultaneously on any mapping. Enforced in the VMM so no user-mode or kernel path can bypass it -- a hard kernel-level security invariant.
