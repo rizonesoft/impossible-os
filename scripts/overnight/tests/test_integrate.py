@@ -1875,12 +1875,13 @@ def test_alignment_is_bounded_in_size_and_by_the_deadline():
     edited = big[:100] + ["changed\n"] + big[101:]
     assert lane_bus._line_opcodes(big, edited) == [                 # only the changed line is aligned
         ("equal", 0, 100, 0, 100), ("replace", 100, 101, 100, 101), ("equal", 101, 30000, 101, 30000)]
+    over_budget_a = ["}\n"] * (lane_bus.ALIGN_MAX_EDITS + 10) + ["a\n"]
+    over_budget_b = ["b\n"] + ["{\n"] * 5
+    with pytest.raises(lane_bus.AlignBudgetError):                   # bounded for callers without a deadline too
+        lane_bus._line_opcodes(over_budget_a, over_budget_b)
     with lane_bus.git_deadline(time.monotonic() + 600):
-        with pytest.raises(lane_bus.BusError, match="too many to align"):
-            lane_bus._line_opcodes(["}\n"] * lane_bus.ALIGN_MAX_LINES + ["a\n"], ["b\n"] + ["{\n"] * 5)
-    with lane_bus.git_deadline(time.monotonic() + lane_bus.ALIGN_START_SECS / 2):
-        with pytest.raises(subprocess.TimeoutExpired):              # too little time left to start one
-            lane_bus._line_opcodes(["a\n"], ["b\n"])
+        with pytest.raises(lane_bus.ReadError):
+            lane_bus._line_opcodes(over_budget_a, over_budget_b)
 
     class Watched(list):
         reads = 0
@@ -1892,12 +1893,12 @@ def test_alignment_is_bounded_in_size_and_by_the_deadline():
         with pytest.raises(subprocess.TimeoutExpired):              # past the deadline not one line is read
             lane_bus._line_opcodes(Watched(["x\n"] * 1000), Watched(["x\n"] * 1000))
     assert Watched.reads == 0
-    wide = [f"{i}\n" for i in range(3000)]                       # two edits 2,998 lines apart
+    wide = ["}\n" if i % 2 == 0 else "{\n" for i in range(20002)]   # two edits 20,000 lines apart, repetitive middle
     apart = ["first\n"] + wide[1:-1] + ["last\n"]
-    assert lane_bus._line_opcodes(wide, apart)[0] == ("replace", 0, 1, 0, 1)   # no deadline: no cap
+    expected_wide = [("replace", 0, 1, 0, 1), ("equal", 1, 20001, 1, 20001), ("replace", 20001, 20002, 20001, 20002)]
+    assert lane_bus._line_opcodes(wide, apart) == expected_wide
     with lane_bus.git_deadline(time.monotonic() + 600):
-        with pytest.raises(lane_bus.ReadError, match="too many to align"):
-            lane_bus._line_opcodes(wide, apart)
+        assert lane_bus._line_opcodes(wide, apart) == expected_wide
     assert lane_bus._line_opcodes(["a\n"], ["b\n"]) == [("replace", 0, 1, 0, 1)]
 
 

@@ -24,7 +24,7 @@ Commands:
 from __future__ import annotations
 
 import argparse
-from difflib import SequenceMatcher
+import bisect
 import collections
 import contextlib
 import fcntl
@@ -6394,36 +6394,197 @@ def _git_blob_lines(repo_root: Path, rev: str, path: str, *, keepends: bool = Fa
     return True, data.decode("utf-8", errors="replace").splitlines(keepends=keepends)
 
 
-# SequenceMatcher cannot be interrupted and its time grows with the square of a repetitive input, so only the
-# region two versions do not share is aligned, capped at ALIGN_MAX_LINES (measured 2026-12-05: 3,001 lines of
-# alternating braces a side took 0.67 s), and it starts only while ALIGN_START_SECS of the deadline remain.
+# Bounded linear-space Myers diff (Myers 1986 divide-and-conquer) used by both callers (shadow report and bus verification).
+# Edit distance is capped at ALIGN_MAX_EDITS and total inner-loop work at ALIGN_MAX_WORK so repetitive or
+# adversarial inputs stay bounded in both time and memory; sparse distant edits (e.g. 20,000 lines apart)
+# have small edit distance D and finish in O((N + M) * D) time and O(D) space.
 ALIGN_MAX_LINES = 2000
+ALIGN_MAX_EDITS = 2000
+ALIGN_MAX_WORK = 2_000_000
+ALIGN_DEADLINE_STRIDE = 4096
 ALIGN_START_SECS = 2.0
 
 
-def _line_opcodes(a: list[str], b: list[str]) -> list[tuple[str, int, int, int, int]]:
-    """SequenceMatcher opcodes for two line lists. The shared head and tail are equal runs read without the
-    matcher; the region between is refused past ALIGN_MAX_LINES, and never started with less than
-    ALIGN_START_SECS of the `git_deadline` left, so a started alignment ends before it."""
-    _git_timeout()                               # past the deadline nothing is trimmed either
-    head = 0
-    while head < len(a) and head < len(b) and a[head] == b[head]:
-        head += 1
-    tail = 0
-    while tail < len(a) - head and tail < len(b) - head and a[-1 - tail] == b[-1 - tail]:
-        tail += 1
-    mid_a, mid_b = a[head:len(a) - tail], b[head:len(b) - tail]
-    if _GIT_DEADLINE[0] is not None and len(mid_a) + len(mid_b) > ALIGN_MAX_LINES:
-        raise ReadError(f"{len(mid_a) + len(mid_b)} changed lines are too many to align (limit {ALIGN_MAX_LINES})")
-    if _GIT_DEADLINE[0] is not None and _git_timeout(ALIGN_START_SECS) < ALIGN_START_SECS:
+class AlignBudgetError(ReadError):
+    """Raised when line alignment exceeds ALIGN_MAX_EDITS or ALIGN_MAX_WORK."""
+
+
+def _check_align_deadline() -> None:
+    if _GIT_DEADLINE[0] is not None and time.monotonic() >= _GIT_DEADLINE[0]:
         raise subprocess.TimeoutExpired(["align"], 0)
-    ops: list[tuple[str, int, int, int, int]] = [("equal", 0, head, 0, head)] if head else []
-    if mid_a or mid_b:
-        ops += [(t, i1 + head, i2 + head, j1 + head, j2 + head)
-                for t, i1, i2, j1, j2 in SequenceMatcher(None, mid_a, mid_b, autojunk=False).get_opcodes()]
+
+
+def _myers_middle_snake(
+    a: list[str], a0: int, a1: int, b: list[str], b0: int, b1: int,
+    max_d: int, work: list[int],
+) -> tuple[int, int, int, int, int]:
+    """Return (x, y, u, v, ses_len) for an optimal middle snake of a[a0:a1] vs b[b0:b1] in O(D) space."""
+    n = a1 - a0
+    m = b1 - b0
+    delta = n - m
+    odd = (delta & 1) != 0
+    limit = min(max_d, (n + m + 1) // 2)
+    size = 2 * limit + 3
+    offset = limit + 1
+    vf = [0] * size
+    vb = [0] * size
+    vf[offset + 1] = 0
+    vb[offset + 1] = 0
+    for d in range(limit + 1):
+        _check_align_deadline()
+        # Forward step
+        for k in range(-d, d + 1, 2):
+            work[0] += 1
+            if work[0] > ALIGN_MAX_WORK:
+                raise AlignBudgetError(f"alignment exceeded work limit ({ALIGN_MAX_WORK} steps)")
+            if k == -d or (k != d and vf[offset + k - 1] < vf[offset + k + 1]):
+                x = vf[offset + k + 1]
+            else:
+                x = vf[offset + k - 1] + 1
+            y = x - k
+            x0, y0 = x, y
+            stride = 0
+            while x < n and y < m and a[a0 + x] == b[b0 + y]:
+                x += 1
+                y += 1
+                work[0] += 1
+                stride += 1
+                if stride >= ALIGN_DEADLINE_STRIDE:
+                    stride = 0
+                    _check_align_deadline()
+                    if work[0] > ALIGN_MAX_WORK:
+                        raise AlignBudgetError(f"alignment exceeded work limit ({ALIGN_MAX_WORK} steps)")
+            vf[offset + k] = x
+            if odd and (delta - (d - 1)) <= k <= (delta + (d - 1)):
+                rev_k = delta - k
+                if x + vb[offset + rev_k] >= n:
+                    return a0 + x0, b0 + y0, a0 + x, b0 + y, 2 * d - 1
+        # Backward step
+        for k in range(-d, d + 1, 2):
+            work[0] += 1
+            if work[0] > ALIGN_MAX_WORK:
+                raise AlignBudgetError(f"alignment exceeded work limit ({ALIGN_MAX_WORK} steps)")
+            if k == -d or (k != d and vb[offset + k - 1] < vb[offset + k + 1]):
+                x = vb[offset + k + 1]
+            else:
+                x = vb[offset + k - 1] + 1
+            y = x - k
+            x0, y0 = x, y
+            stride = 0
+            while x < n and y < m and a[a1 - 1 - x] == b[b1 - 1 - y]:
+                x += 1
+                y += 1
+                work[0] += 1
+                stride += 1
+                if stride >= ALIGN_DEADLINE_STRIDE:
+                    stride = 0
+                    _check_align_deadline()
+                    if work[0] > ALIGN_MAX_WORK:
+                        raise AlignBudgetError(f"alignment exceeded work limit ({ALIGN_MAX_WORK} steps)")
+            vb[offset + k] = x
+            if not odd and (delta - d) <= k <= (delta + d):
+                fwd_k = delta - k
+                if vf[offset + fwd_k] + x >= n:
+                    return a1 - x, b1 - y, a1 - x0, b1 - y0, 2 * d
+    raise AlignBudgetError(f"diff exceeds alignment edit limit (edits > {ALIGN_MAX_EDITS})")
+
+
+def _myers_diff(
+    a: list[str], a0: int, a1: int, b: list[str], b0: int, b1: int,
+    max_edits: int, work: list[int], out: list[tuple[str, int, int, int, int]],
+) -> None:
+    """Append raw (tag, i1, i2, j1, j2) opcodes for a[a0:a1] vs b[b0:b1] into `out`."""
+    _check_align_deadline()
+    # Trim shared head and tail with periodic deadline checks.
+    head = 0
+    max_head = min(a1 - a0, b1 - b0)
+    while head < max_head and a[a0 + head] == b[b0 + head]:
+        head += 1
+        if (head & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
+            _check_align_deadline()
+    if head:
+        out.append(("equal", a0, a0 + head, b0, b0 + head))
+        a0 += head
+        b0 += head
+    tail = 0
+    max_tail = min(a1 - a0, b1 - b0)
+    while tail < max_tail and a[a1 - 1 - tail] == b[b1 - 1 - tail]:
+        tail += 1
+        if (tail & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
+            _check_align_deadline()
+    a1_mid = a1 - tail
+    b1_mid = b1 - tail
+    n = a1_mid - a0
+    m = b1_mid - b0
+    if n == 0 and m > 0:
+        if m > max_edits:
+            raise AlignBudgetError(f"diff exceeds alignment edit limit (edits > {ALIGN_MAX_EDITS})")
+        out.append(("insert", a0, a0, b0, b1_mid))
+    elif m == 0 and n > 0:
+        if n > max_edits:
+            raise AlignBudgetError(f"diff exceeds alignment edit limit (edits > {ALIGN_MAX_EDITS})")
+        out.append(("delete", a0, a1_mid, b0, b0))
+    elif n > 0 and m > 0:
+        if abs(n - m) > max_edits:
+            raise AlignBudgetError(f"diff exceeds alignment edit limit (edits > {ALIGN_MAX_EDITS})")
+        x, y, u, v, ses = _myers_middle_snake(a, a0, a1_mid, b, b0, b1_mid, (max_edits + 1) // 2, work)
+        if ses > max_edits:
+            raise AlignBudgetError(f"diff exceeds alignment edit limit (edits > {ALIGN_MAX_EDITS})")
+        if ses <= 1:
+            if x > a0:
+                out.append(("delete", a0, x, b0, b0))
+            elif y > b0:
+                out.append(("insert", a0, a0, b0, y))
+            if u > x:
+                out.append(("equal", x, u, y, v))
+            if a1_mid > u:
+                out.append(("delete", u, a1_mid, v, v))
+            elif b1_mid > v:
+                out.append(("insert", u, u, v, b1_mid))
+        else:
+            _myers_diff(a, a0, x, b, b0, y, (ses + 1) // 2, work, out)
+            if u > x:
+                out.append(("equal", x, u, y, v))
+            _myers_diff(a, u, a1_mid, b, v, b1_mid, ses // 2, work, out)
     if tail:
-        ops.append(("equal", len(a) - tail, len(a), len(b) - tail, len(b)))
+        out.append(("equal", a1_mid, a1, b1_mid, b1))
+
+
+def _coalesce_opcodes(raw: list[tuple[str, int, int, int, int]]) -> list[tuple[str, int, int, int, int]]:
+    """Merge adjacent same-tag ops and adjacent delete+insert / insert+delete pairs into replace."""
+    merged: list[tuple[str, int, int, int, int]] = []
+    for tag, i1, i2, j1, j2 in raw:
+        if i1 == i2 and j1 == j2:
+            continue
+        if merged and merged[-1][0] == tag:
+            pt, pi1, _pi2, pj1, _pj2 = merged[-1]
+            merged[-1] = (pt, pi1, i2, pj1, j2)
+        else:
+            merged.append((tag, i1, i2, j1, j2))
+    ops: list[tuple[str, int, int, int, int]] = []
+    idx = 0
+    while idx < len(merged):
+        tag, i1, i2, j1, j2 = merged[idx]
+        if tag in ("delete", "insert") and idx + 1 < len(merged):
+            nt, ni1, ni2, nj1, nj2 = merged[idx + 1]
+            if {tag, nt} == {"delete", "insert"}:
+                ops.append(("replace", min(i1, ni1), max(i2, ni2), min(j1, nj1), max(j2, nj2)))
+                idx += 2
+                continue
+        ops.append((tag, i1, i2, j1, j2))
+        idx += 1
     return ops
+
+
+def _line_opcodes(a: list[str], b: list[str]) -> list[tuple[str, int, int, int, int]]:
+    """Bounded linear-space Myers opcodes for two line lists, enforcing ALIGN_MAX_EDITS, ALIGN_MAX_WORK,
+    and periodic `git_deadline` checks across trimming and alignment for every caller."""
+    _check_align_deadline()
+    if a is b:
+        return [("equal", 0, len(a), 0, len(b))] if a else []
+    raw: list[tuple[str, int, int, int, int]] = []
+    _myers_diff(a, 0, len(a), b, 0, len(b), ALIGN_MAX_EDITS, [0], raw)
+    return _coalesce_opcodes(raw)
 
 
 def _tree_entries(repo_root: Path, rev: str, paths) -> dict[str, tuple[str, str]]:
@@ -6485,9 +6646,13 @@ def _line_delta_profile(
     repo_root: Path, rev_a: str, rev_b: str, path: str, *, strip_empty: bool = True,
 ) -> tuple[str, str, list[str], set[int], list[tuple[int, int, set[str]]], dict[int, set[str]]]:
     """Return (mode_a, mode_b, seq_a, del_indices, rep_spans, ins_slots) across rev_a..rev_b."""
-    mode_a, _ = _git_tree_entry(repo_root, rev_a, path) if rev_a else ("", "")
-    mode_b, _ = _git_tree_entry(repo_root, rev_b, path) if rev_b else ("", "")
+    mode_a, oid_a = _git_tree_entry(repo_root, rev_a, path) if rev_a else ("", "")
+    mode_b, oid_b = _git_tree_entry(repo_root, rev_b, path) if rev_b else ("", "")
     keepends = not strip_empty
+    if oid_a and oid_a == oid_b:
+        _, lines_a = _git_blob_lines(repo_root, rev_a, path, keepends=keepends) if rev_a else (False, [])
+        seq_a = [ln for ln in lines_a if ln.strip()] if strip_empty else list(lines_a)
+        return mode_a, mode_b, seq_a, set(), [], {}
     _, lines_a = _git_blob_lines(repo_root, rev_a, path, keepends=keepends) if rev_a else (False, [])
     _, lines_b = _git_blob_lines(repo_root, rev_b, path, keepends=keepends) if rev_b else (False, [])
     seq_a = [ln for ln in lines_a if ln.strip()] if strip_empty else list(lines_a)
@@ -6505,6 +6670,42 @@ def _line_delta_profile(
     return mode_a, mode_b, seq_a, del_indices, rep_spans, ins_slots
 
 
+def _map_s_index(equal_runs: list[tuple[int, int, int]], starts: list[int], s_idx: int) -> int | None:
+    """Translate a single s_base_seq index to base_seq via sorted equal-run intervals in O(log K)."""
+    if not equal_runs or s_idx < 0:
+        return None
+    pos = bisect.bisect_right(starts, s_idx) - 1
+    if pos < 0:
+        return None
+    si1, si2, delta = equal_runs[pos]
+    if si1 <= s_idx < si2:
+        return s_idx + delta
+    return None
+
+
+def _map_s_range(equal_runs: list[tuple[int, int, int]], starts: list[int], si1: int, si2: int) -> set[int]:
+    """Translate only the s_base_seq indices in [si1, si2) that fall inside equal_runs, checking deadline."""
+    out: set[int] = set()
+    if not equal_runs or si1 >= si2:
+        return out
+    pos = max(0, bisect.bisect_right(starts, si1) - 1)
+    steps = 0
+    while pos < len(equal_runs):
+        r_lo, r_hi, delta = equal_runs[pos]
+        if r_lo >= si2:
+            break
+        if r_hi > si1:
+            lo = max(si1, r_lo)
+            hi = min(si2, r_hi)
+            for s_i in range(lo, hi):
+                out.add(s_i + delta)
+                steps += 1
+                if (steps & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
+                    _check_align_deadline()
+        pos += 1
+    return out
+
+
 def _single_path_overlaps_delta_mode(
     repo_root: Path,
     sha: str,
@@ -6519,40 +6720,46 @@ def _single_path_overlaps_delta_mode(
     if path not in worker_profiles:
         worker_profiles[path] = _line_delta_profile(repo_root, worker_base, worker_head, path, strip_empty=strip_empty)
     w_m0, w_m1, base_seq, w_del_indices, w_rep_spans, w_ins_slots = worker_profiles[path]
-    s_m0, s_m1 = (
-        _git_tree_entry(repo_root, sha_parent, path)[0] if sha_parent else "",
-        _git_tree_entry(repo_root, sha, path)[0] if sha else "",
-    )
+    s_m0, s_oid0 = _git_tree_entry(repo_root, sha_parent, path) if sha_parent else ("", "")
+    s_m1, s_oid1 = _git_tree_entry(repo_root, sha, path) if sha else ("", "")
     if w_m0 == "" and w_m1 != "" and s_m0 == "" and s_m1 != "":
         return True
     if w_m0 != "" and w_m1 == "" and s_m0 != "" and s_m1 == "":
         return True
     if w_m0 != w_m1 and s_m0 != s_m1 and s_m1 == w_m1:
         return True
+    if s_oid0 == s_oid1:
+        return False
+    if not (w_del_indices or w_rep_spans or w_ins_slots):
+        return False
     keepends = not strip_empty
     _, lines_s0 = _git_blob_lines(repo_root, sha_parent, path, keepends=keepends) if sha_parent else (False, [])
     _, lines_s1 = _git_blob_lines(repo_root, sha, path, keepends=keepends) if sha else (False, [])
     s_base_seq = [ln for ln in lines_s0 if ln.strip()] if strip_empty else list(lines_s0)
     s_head_seq = [ln for ln in lines_s1 if ln.strip()] if strip_empty else list(lines_s1)
-    s_to_b: dict[int, int] = {}
-    for tag, bi1, bi2, si1, _si2 in _line_opcodes(base_seq, s_base_seq):
-        if tag == "equal":
-            for off in range(bi2 - bi1):
-                s_to_b[si1 + off] = bi1 + off
+    equal_runs: list[tuple[int, int, int]] = []
+    for tag, bi1, bi2, si1, si2 in _line_opcodes(base_seq, s_base_seq):
+        if tag == "equal" and si2 > si1:
+            equal_runs.append((si1, si2, bi1 - si1))
+    run_starts = [r[0] for r in equal_runs]
     for tag, si1, si2, sj1, sj2 in _line_opcodes(s_base_seq, s_head_seq):
+        _check_align_deadline()
         if tag == "delete":
-            if {s_to_b[i] for i in range(si1, si2) if i in s_to_b} & w_del_indices:
+            if _map_s_range(equal_runs, run_starts, si1, si2) & w_del_indices:
                 return True
         elif tag == "replace":
-            b_idxs = {s_to_b[i] for i in range(si1, si2) if i in s_to_b}
+            b_idxs = _map_s_range(equal_runs, run_starts, si1, si2)
             s_added = set(s_head_seq[sj1:sj2])
             if any((b_idxs & set(range(wi1, wi2))) and (s_added & w_added) for wi1, wi2, w_added in w_rep_spans):
                 return True
             if any((slot in b_idxs or (slot - 1 in b_idxs)) and (s_added & w_added) for slot, w_added in w_ins_slots.items()):
                 return True
         elif tag == "insert":
-            b_hi = s_to_b[si1] if si1 in s_to_b else (len(base_seq) if si1 == len(s_base_seq) else None)
-            b_lo = (s_to_b[si1 - 1] + 1) if (si1 - 1) in s_to_b else (0 if si1 == 0 else None)
+            b_hi = _map_s_index(equal_runs, run_starts, si1)
+            if b_hi is None and si1 == len(s_base_seq):
+                b_hi = len(base_seq)
+            b_prev = _map_s_index(equal_runs, run_starts, si1 - 1)
+            b_lo = (b_prev + 1) if b_prev is not None else (0 if si1 == 0 else None)
             if b_lo is None and b_hi is None:
                 slot_lo = slot_hi = None
             elif b_lo is None:
@@ -6771,6 +6978,7 @@ def _matching_handoff_commits_on_tip(
     *,
     lane_map: dict | None = None,
     since: str | None = None,
+    conservative_on_budget: bool = False,
 ) -> list[str]:
     """`since`, when given, is a commit on the range whose history is already settled (a proven rollback):
     only the commits after it are scanned."""
@@ -6806,19 +7014,32 @@ def _matching_handoff_commits_on_tip(
             window_entries.append((sha, pid, rpid))
             continue
         rev_candidates = [e for e in (*prior_entries, *window_entries) if e[2] and pid == e[2]]
-        if any(
-            _is_true_revert_commit(
-                repo_root, orig_sha, sha, orig_fwd=orig_fwd, orig_rev=orig_rev, cand_pid=pid, path_cache=path_cache,
-            )
-            for orig_sha, orig_fwd, orig_rev in rev_candidates
-        ):
+        is_rev = False
+        for orig_sha, orig_fwd, orig_rev in rev_candidates:
+            try:
+                if _is_true_revert_commit(
+                    repo_root, orig_sha, sha, orig_fwd=orig_fwd, orig_rev=orig_rev, cand_pid=pid, path_cache=path_cache,
+                ):
+                    is_rev = True
+                    break
+            except AlignBudgetError:
+                if not conservative_on_budget:
+                    raise
+        if is_rev:
             continue
         window_entries.append((sha, pid, rpid))
-        if _commit_matches_worker_hunk(
-            repo_root, handoff, lane_map, sha,
-            worker_entries=worker_entries, worker_commits=worker_commits,
-            worker_pids=worker_pids, pid=pid, path_cache=path_cache,
-        ):
+        try:
+            hunk_matched = _commit_matches_worker_hunk(
+                repo_root, handoff, lane_map, sha,
+                worker_entries=worker_entries, worker_commits=worker_commits,
+                worker_pids=worker_pids, pid=pid, path_cache=path_cache,
+            )
+        except AlignBudgetError:
+            if not conservative_on_budget:
+                raise
+            # Independently verified patch-id match still matches; otherwise fall through to leased-path check.
+            hunk_matched = bool(pid and pid in worker_pids)
+        if hunk_matched:
             matches.append(sha)
             prior_entries.append((sha, pid, rpid))
             continue
@@ -6857,7 +7078,18 @@ def _matching_handoff_commits_on_tip(
                             for h_sha, h_fwd, h_rev in pre_entries
                         ):
                             continue
-                    if not _commit_overlaps_worker_delta(repo_root, sha, touched_nongen, worker_profiles, worker_base, worker_head):
+                    try:
+                        overlaps = _commit_overlaps_worker_delta(
+                            repo_root, sha, touched_nongen, worker_profiles, worker_base, worker_head,
+                        )
+                    except AlignBudgetError:
+                        if not conservative_on_budget:
+                            raise
+                        # Rollback recovery: commit is already confined to leased worker paths and is not a
+                        # revert of prior history, so treat an over-budget diff conservatively as a match
+                        # rather than blocking rollback and stranding the claim.
+                        overlaps = True
+                    if not overlaps:
                         continue
                     matches.append(sha)
                     prior_entries.append((sha, pid, rpid))
@@ -7814,8 +8046,9 @@ def cmd_integrate_rollback_begin(args: argparse.Namespace, repo_root: Path) -> i
         with _stale_first(args.handoff_id, getattr(args, "attempt", None), handoff_snapshot):
             ref_to_check = main_ref if _git_ok(repo_root, "show-ref", "--verify", "--quiet", main_ref) else "HEAD"
             scanned_tip = _git_output(repo_root, "rev-parse", "--verify", f"{ref_to_check}^{{commit}}")
-            discovered_shas = _matching_handoff_commits_on_tip(repo_root, handoff_snapshot, scanned_tip,
-                                                               lane_map=lane_map)
+            discovered_shas = _matching_handoff_commits_on_tip(
+                repo_root, handoff_snapshot, scanned_tip, lane_map=lane_map, conservative_on_budget=True,
+            )
     with lanes.bus_lock(), contextlib.ExitStack() as held:
         handoffs_data = _load_handoffs()
         handoff = handoffs_data["handoffs"].get(args.handoff_id)
