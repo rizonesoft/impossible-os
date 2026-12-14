@@ -53,65 +53,13 @@ static void sem_subs_on_signal_locked(semaphore_t *s, uint64_t now, uint32_t add
     }
 }
 
-static void sem_batch_push_locked(semaphore_t *s, uint64_t ts_ns, uint32_t added)
-{
-    if (!s || added == 0u)
-        return;
-    if (s->batch_len > 0u) {
-        uint8_t tail = (uint8_t)((s->batch_head + s->batch_len - 1u) % SEM_BATCH_RING_CAP);
-        if (s->batches[tail].ts_ns == ts_ns || s->batch_len >= SEM_BATCH_RING_CAP) {
-            if (ts_ns > s->batches[tail].ts_ns)
-                s->batches[tail].ts_ns = ts_ns;
-            s->batches[tail].count += added;
-            return;
-        }
-    }
-    {
-        uint8_t idx = (uint8_t)((s->batch_head + s->batch_len) % SEM_BATCH_RING_CAP);
-        s->batches[idx].ts_ns = ts_ns;
-        s->batches[idx].count = added;
-        s->batch_len++;
-    }
-}
-
-static void sem_batch_pop_one_locked(semaphore_t *s)
-{
-    if (!s || s->batch_len == 0u)
-        return;
-    if (s->batches[s->batch_head].count > 1u) {
-        s->batches[s->batch_head].count--;
-    } else {
-        s->batches[s->batch_head].count = 0u;
-        s->batches[s->batch_head].ts_ns = 0ULL;
-        s->batch_head = (uint8_t)((s->batch_head + 1u) % SEM_BATCH_RING_CAP);
-        s->batch_len--;
-    }
-}
-
-static uint32_t sem_batch_count_before_locked(const semaphore_t *s, uint64_t dl)
-{
-    uint32_t total = 0u;
-    uint8_t k;
-    for (k = 0u; k < s->batch_len; k++) {
-        uint8_t idx = (uint8_t)((s->batch_head + k) % SEM_BATCH_RING_CAP);
-        if (s->batches[idx].ts_ns < dl)
-            total += s->batches[idx].count;
-    }
-    return total;
-}
-
 static void sem_subs_on_consume_locked(semaphore_t *s)
 {
     struct sched_wait_sub *sub;
     uint32_t cap = (s->count > 0) ? (uint32_t)s->count : 0u;
 
-    sem_batch_pop_one_locked(s);
-    if (cap == 0u) {
+    if (cap == 0u)
         s->ready_since_ns = 0ULL;
-        s->last_signal_ns = 0ULL;
-        s->batch_head = 0u;
-        s->batch_len  = 0u;
-    }
     for (sub = s->multi_waiters; sub; sub = sub->next) {
         if (sub->sem_eligible > 0u)
             sub->sem_eligible--;
@@ -129,11 +77,6 @@ void sem_init(semaphore_t *s, const char *name, int32_t initial_count)
     s->overflow_tail = (struct thread *)0;
     s->multi_waiters = (struct sched_wait_sub *)0;
     s->ready_since_ns = (initial_count > 0) ? 1ULL : 0ULL;
-    s->last_signal_ns = (initial_count > 0) ? 1ULL : 0ULL;
-    s->batch_head = 0u;
-    s->batch_len  = 0u;
-    if (initial_count > 0)
-        sem_batch_push_locked(s, 1ULL, (uint32_t)initial_count);
     s->name = name;
 }
 
@@ -151,19 +94,10 @@ void sem_sub_attach(semaphore_t *s, struct sched_wait_sub *sub)
         uint64_t dl = sub->thr
             ? __atomic_load_n(&sub->thr->wait_deadline_ns, __ATOMIC_ACQUIRE)
             : 0ULL;
-        /* Credit exact count of outstanding permits released strictly before dl
-         * using the FIFO permit-batch ring (neither overcredits late permits
-         * nor undercredits earlier permits when a late release arrives). */
-        if (s->count > 0 && sub->thr) {
-            if (dl == 0ULL || now < dl) {
-                sub->sem_eligible = (uint32_t)s->count;
-            } else {
-                uint32_t elig = sem_batch_count_before_locked(s, dl);
-                sub->sem_eligible = (elig <= (uint32_t)s->count) ? elig : (uint32_t)s->count;
-            }
-        } else {
+        if (s->count > 0 && sub->thr && (dl == 0ULL || now < dl))
+            sub->sem_eligible = (uint32_t)s->count;
+        else
             sub->sem_eligible = 0u;
-        }
     }
     sub->prev = (struct sched_wait_sub *)0;
     sub->next = s->multi_waiters;
@@ -363,11 +297,8 @@ void sem_signal(semaphore_t *s)
     (void)sem_wake_one_locked(s, now);
     added = (s->count > before) ? (uint32_t)(s->count - before) : 0u;
     if (added > 0u) {
-        uint64_t ts = now ? now : 1ULL;
         if (before <= 0 && s->count > 0)
-            s->ready_since_ns = ts;
-        s->last_signal_ns = ts;
-        sem_batch_push_locked(s, ts, added);
+            s->ready_since_ns = now ? now : 1ULL;
         sem_subs_on_signal_locked(s, now, added);
     }
     sem_notify_multi_locked(s, now, added);
@@ -394,11 +325,8 @@ void sem_signal_n(semaphore_t *s, int32_t n)
     }
     added = (s->count > before) ? (uint32_t)(s->count - before) : 0u;
     if (added > 0u) {
-        uint64_t ts = now ? now : 1ULL;
         if (before <= 0 && s->count > 0)
-            s->ready_since_ns = ts;
-        s->last_signal_ns = ts;
-        sem_batch_push_locked(s, ts, added);
+            s->ready_since_ns = now ? now : 1ULL;
         sem_subs_on_signal_locked(s, now, added);
     }
     sem_notify_multi_locked(s, now, added);
@@ -432,11 +360,8 @@ int sem_signal_checked(semaphore_t *s, int32_t n, int32_t max_count,
     }
     added = (s->count > before) ? (uint32_t)(s->count - before) : 0u;
     if (added > 0u) {
-        uint64_t ts = now ? now : 1ULL;
         if (before <= 0 && s->count > 0)
-            s->ready_since_ns = ts;
-        s->last_signal_ns = ts;
-        sem_batch_push_locked(s, ts, added);
+            s->ready_since_ns = now ? now : 1ULL;
         sem_subs_on_signal_locked(s, now, added);
     }
     sem_notify_multi_locked(s, now, added);

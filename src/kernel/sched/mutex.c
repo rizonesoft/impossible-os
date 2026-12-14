@@ -186,10 +186,11 @@ void mutex_init(mutex_t *m, const char *name)
     m->on_abandon     = (void (*)(void *))0;
     m->ready_since_ns = 1ULL;
     m->acquired_at_ns = 0ULL;
-    m->pi_comp_next   = (mutex_t *)0;
-    m->pi_in_comp     = 0;
-    m->pi_ob_pinned   = 0;
-    m->name           = name;
+    m->pi_comp_next      = (mutex_t *)0;
+    m->pi_in_comp        = 0;
+    m->pi_ob_pinned      = 0;
+    m->wait_all_reserved = (struct thread *)0;
+    m->name              = name;
 }
 
 void mutex_sub_attach(mutex_t *m, struct sched_wait_sub *sub)
@@ -213,6 +214,45 @@ void mutex_sub_attach(mutex_t *m, struct sched_wait_sub *sub)
         mutex_recompute_pi(m);
 }
 
+static void mutex_unlock_core_locked(mutex_t *m, uint32_t owner_task,
+                                     uint32_t owner_tid, struct thread *owner_thr);
+
+/* Return 1 if m is currently reserved for a live, subscribed, ready WaitAll
+ * transaction belonging to a thread other than caller_thr. Clears stale or
+ * unready reservations lazily under m->guard. */
+static int mutex_reserved_for_other_locked(mutex_t *m, struct thread *caller_thr)
+{
+    struct thread *r = m->wait_all_reserved;
+    struct task *rt;
+    struct sched_wait_sub *sub;
+    int subscribed = 0;
+
+    if (!r || r == caller_thr)
+        return 0;
+    rt = task_get_by_pid(r->parent_task);
+    if (!rt || rt->state == TASK_DEAD || r->id >= rt->num_threads ||
+        __atomic_load_n(&r->state, __ATOMIC_ACQUIRE) == THREAD_DEAD ||
+        __atomic_load_n(&r->wait_outcome, __ATOMIC_ACQUIRE) == THREAD_WAIT_TIMED_OUT) {
+        m->wait_all_reserved = (struct thread *)0;
+        return 0;
+    }
+    if (r->wait_deadline_ns != 0ULL && uptime_ns() >= r->wait_deadline_ns) {
+        m->wait_all_reserved = (struct thread *)0;
+        return 0;
+    }
+    for (sub = m->multi_waiters; sub; sub = sub->next) {
+        if (sub->thr == r && !sub->is_wait_any) {
+            subscribed = 1;
+            break;
+        }
+    }
+    if (!subscribed || !mutex_wait_all_others_ready(r, rt, m)) {
+        m->wait_all_reserved = (struct thread *)0;
+        return 0;
+    }
+    return 1;
+}
+
 void mutex_sub_detach(mutex_t *m, struct sched_wait_sub *sub)
 {
     uint64_t rflags;
@@ -228,6 +268,16 @@ void mutex_sub_detach(mutex_t *m, struct sched_wait_sub *sub)
         sub->next->prev = sub->prev;
     sub->next = (struct sched_wait_sub *)0;
     sub->prev = (struct sched_wait_sub *)0;
+    if (m->wait_all_reserved == sub->thr) {
+        m->wait_all_reserved = (struct thread *)0;
+        if (!atomic_read(&m->locked) &&
+            (m->num_waiters > 0u || m->overflow_head != (struct thread *)0 ||
+             m->multi_waiters != (struct sched_wait_sub *)0)) {
+            /* Release the reservation and hand off to the next eligible waiter. */
+            atomic_set(&m->locked, 1);
+            mutex_unlock_core_locked(m, 0u, 0u, (struct thread *)0);
+        }
+    }
     was_locked = atomic_read(&m->locked) ? 1 : 0;
     spin_unlock_irqrestore(&m->guard, rflags);
     if (was_locked)
@@ -277,10 +327,11 @@ static void mutex_install_owner_locked(mutex_t *m, struct task *task,
     uint8_t best = (uint8_t)SCHED_PRIO_LEVELS;
 
     atomic_set(&m->locked, 1);
-    m->owner_task     = task->pid;
-    m->owner_thread   = tid;
-    m->ready_since_ns = 0ULL;
-    m->acquired_at_ns = now ? now : 1ULL;
+    m->owner_task        = task->pid;
+    m->owner_thread      = tid;
+    m->ready_since_ns    = 0ULL;
+    m->acquired_at_ns    = now ? now : 1ULL;
+    m->wait_all_reserved = (struct thread *)0;
     thread_held_mutex_add(thr, m);
 
     for (sub = m->multi_waiters; sub; sub = sub->next) {
@@ -313,7 +364,7 @@ static int mutex_take_or_wait(mutex_t *m, struct task *task, struct thread *thre
         local_irq_restore(outer_flags);
         return -1;
     }
-    if (!atomic_read(&m->locked)) {
+    if (!atomic_read(&m->locked) && !mutex_reserved_for_other_locked(m, thread)) {
         mutex_install_owner_locked(m, task, thread);
         spin_unlock_irqrestore(&m->guard, rflags);
         local_irq_restore(outer_flags);
@@ -460,6 +511,7 @@ static void mutex_unlock_core_locked(mutex_t *m, uint32_t owner_task,
 
     int retried_ordinary = 0;
     uint64_t oldest_ready_wait_all_seq = ~0ULL;
+    struct sched_wait_sub *best_ready_wait_all = (struct sched_wait_sub *)0;
     uint64_t blocked_ord_seq = ~0ULL;
 
     /* Both eligible WaitAny subscribers and ready WaitAll subscribers (whose
@@ -485,8 +537,10 @@ static void mutex_unlock_core_locked(mutex_t *m, uint32_t owner_task,
             if (sub->wait_seq < oldest_sub_seq)
                 oldest_sub_seq = sub->wait_seq;
         } else if (mutex_wait_all_others_ready(sthr, st, m)) {
-            if (sub->wait_seq < oldest_ready_wait_all_seq)
+            if (sub->wait_seq < oldest_ready_wait_all_seq) {
                 oldest_ready_wait_all_seq = sub->wait_seq;
+                best_ready_wait_all = sub;
+            }
             if (sub->wait_seq < oldest_sub_seq)
                 oldest_sub_seq = sub->wait_seq;
         }
@@ -753,6 +807,27 @@ retry_ordinary_handoff:
         return;
     }
 
+    /* If an older ready WaitAll won FIFO arbitration, reserve the mutex for it
+     * while keeping younger ordinary/overflow waiters queued (zero thundering
+     * herd and zero starvation by younger high-priority contenders). */
+    if (best_ready_wait_all && best_ready_wait_all->thr) {
+        struct thread *sthr = best_ready_wait_all->thr;
+        struct task *st = task_get_by_pid(sthr->parent_task);
+        if (st && st->state != TASK_DEAD && sthr->id < st->num_threads &&
+            __atomic_load_n(&sthr->state, __ATOMIC_ACQUIRE) != THREAD_DEAD) {
+            m->owner_task        = 0;
+            m->owner_thread      = 0;
+            m->acquired_at_ns    = 0ULL;
+            m->ready_since_ns    = now ? now : 1ULL;
+            m->wait_all_reserved = sthr;
+            atomic_set(&m->locked, 0);
+            __atomic_store_n(&sthr->wait_notified, 1u, __ATOMIC_RELEASE);
+            if (__atomic_load_n(&sthr->state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED)
+                task_wake_thread(st, sthr->id);
+            return;
+        }
+    }
+
     for (i = 0; i < m->num_waiters; i++) {
         struct task *wt = task_get_by_pid(m->waiter_tasks[i]);
         uint32_t wtid = m->waiter_threads[i];
@@ -902,7 +977,7 @@ int mutex_lock_timeout(mutex_t *m, uint32_t timeout_ms)
             }
         } else if (mutex_owned_by_locked(m, cur->pid, thr->id)) {
             res = 0;
-        } else if (!atomic_read(&m->locked)) {
+        } else if (!atomic_read(&m->locked) && !mutex_reserved_for_other_locked(m, thr)) {
             uint8_t exp = THREAD_WAIT_PENDING;
             if (__atomic_compare_exchange_n(&thr->wait_outcome, &exp,
                                             THREAD_WAIT_SIGNALED, 0,
@@ -997,13 +1072,13 @@ int mutex_trylock(mutex_t *m)
     uint64_t rflags;
 
     spin_lock_irqsave(&m->guard, &rflags);
-    if (atomic_read(&m->locked)) {
+    cur_task   = task_current();
+    cur_thread = thread_current();
+    if (atomic_read(&m->locked) || mutex_reserved_for_other_locked(m, cur_thread)) {
         spin_unlock_irqrestore(&m->guard, rflags);
         return 0;
     }
 
-    cur_task   = task_current();
-    cur_thread = thread_current();
     mutex_install_owner_locked(m, cur_task, cur_thread);
     spin_unlock_irqrestore(&m->guard, rflags);
 
@@ -1038,12 +1113,13 @@ int mutex_trylock_before(mutex_t *m, uint64_t deadline_ns)
     uint64_t rflags;
 
     spin_lock_irqsave(&m->guard, &rflags);
-    if (!mutex_is_ready_before_locked(m, deadline_ns)) {
+    cur_task   = task_current();
+    cur_thread = thread_current();
+    if (!mutex_is_ready_before_locked(m, deadline_ns) ||
+        mutex_reserved_for_other_locked(m, cur_thread)) {
         spin_unlock_irqrestore(&m->guard, rflags);
         return 0;
     }
-    cur_task   = task_current();
-    cur_thread = thread_current();
     mutex_install_owner_locked(m, cur_task, cur_thread);
     spin_unlock_irqrestore(&m->guard, rflags);
 
