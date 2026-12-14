@@ -226,7 +226,10 @@ static void mm_pressure_try_glyph_restore(void)
 
     if (mm_pressure_get_level() != MM_PRESSURE_NORMAL)
         return;
-    if (pmm_get_free_frames() < MM_PRESSURE_THRESH_LOW_FRAMES)
+    /* Require >= 64 frames (256 KiB) headroom above the LOW threshold so
+     * allocating the 17-page glyph cache cannot push free frames back below
+     * LOW and trigger a restore/evict oscillation loop. */
+    if (pmm_get_free_frames() < (MM_PRESSURE_THRESH_LOW_FRAMES + 64ULL))
         return;
 
     ev_gen = __atomic_load_n(&s_glyph_evict_gen, __ATOMIC_ACQUIRE);
@@ -268,6 +271,9 @@ static void mm_pressure_flush_all_disks(void)
 static void mm_pressure_builtin_disk_flush(mm_pressure_level_t level)
 {
     (void)level;
+    /* Consume any already-queued direct-reclaim flush so simultaneous HIGH
+     * transition + direct reclaim perform one full disk traversal, not two. */
+    __atomic_store_n(&s_disk_flush_queued, 0, __ATOMIC_RELEASE);
     mm_pressure_flush_all_disks();
 }
 
@@ -802,7 +808,8 @@ mm_pressure_level_t mm_pressure_sample(uint64_t free_frames)
         mm_pressure_pending_push_locked(next, free_frames);
     }
 
-    if (next == MM_PRESSURE_NORMAL && free_frames >= MM_PRESSURE_THRESH_LOW_FRAMES &&
+    if (next == MM_PRESSURE_NORMAL &&
+        free_frames >= (MM_PRESSURE_THRESH_LOW_FRAMES + 64ULL) &&
         __atomic_load_n(&s_glyph_evict_gen, __ATOMIC_ACQUIRE) !=
         __atomic_load_n(&s_glyph_restored_gen, __ATOMIC_ACQUIRE)) {
         if (++s_glyph_restore_streak >= MM_PRESSURE_HYSTERESIS_TICKS) {
@@ -885,6 +892,10 @@ void mm_pressure_dispatch_pending(void)
     for (k = 0; k < log_count; k++) {
         uint32_t free_mib = (uint32_t)(logs[k].free_frames / (1024ULL * 1024ULL / PMM_FRAME_SIZE));
         log_level_t log_lvl = (logs[k].level == MM_PRESSURE_NORMAL) ? LOG_INFO : LOG_WARN;
+        /* Service any newly arrived direct-reclaim disk flush before emitting
+         * the next diagnostic record so slow UART output never delays it. */
+        if (__atomic_exchange_n(&s_disk_flush_queued, 0, __ATOMIC_ACQ_REL))
+            mm_pressure_flush_all_disks();
         klog(log_lvl, "MM", "PRESSURE %s -- %u MiB free",
              mm_pressure_level_name(logs[k].level), (uint64_t)free_mib);
     }
