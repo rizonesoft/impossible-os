@@ -302,6 +302,49 @@ def test_living_serve_daemon_does_not_pin_handover_lease_past_grace(tmp_path, mo
     assert lanes.integrator_live() is False
 
 
+@contextlib.contextmanager
+def _reap_spawned_pgroups(monkeypatch):
+    """Track every subprocess spawned by lanes.subprocess.Popen and kill its entire process group on teardown."""
+    real_popen = lanes.subprocess.Popen
+    spawned: list[subprocess.Popen] = []
+
+    def _tracking_popen(*args, **kwargs):
+        proc = real_popen(*args, **kwargs)
+        spawned.append(proc)
+        return proc
+
+    monkeypatch.setattr(lanes.subprocess, "Popen", _tracking_popen)
+    try:
+        yield spawned
+    finally:
+        for proc in spawned:
+            pgid = None
+            with contextlib.suppress(ProcessLookupError, OSError):
+                pgid = os.getpgid(proc.pid)
+            if pgid is not None and pgid != os.getpgrp():
+                with contextlib.suppress(ProcessLookupError, OSError):
+                    os.killpg(pgid, signal.SIGTERM)
+            else:
+                with contextlib.suppress(ProcessLookupError, OSError):
+                    os.kill(proc.pid, signal.SIGTERM)
+        deadline = time.monotonic() + 1.0
+        for proc in spawned:
+            rem = max(0.05, deadline - time.monotonic())
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                proc.wait(timeout=rem)
+            pgid = None
+            with contextlib.suppress(ProcessLookupError, OSError):
+                pgid = os.getpgid(proc.pid)
+            if pgid is not None and pgid != os.getpgrp():
+                with contextlib.suppress(ProcessLookupError, OSError):
+                    os.killpg(pgid, signal.SIGKILL)
+            elif proc.poll() is None:
+                with contextlib.suppress(ProcessLookupError, OSError):
+                    os.kill(proc.pid, signal.SIGKILL)
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                proc.wait(timeout=1.0)
+
+
 def test_lane_ensure_and_stop_integrator_starts_one_instance_and_stops_cleanly(tmp_path, monkeypatch):
     """Fixture lane start with a live runner starts ONE integrator daemon; a second start does not start another;
     stopping stops it cleanly."""
@@ -328,26 +371,83 @@ def test_lane_ensure_and_stop_integrator_starts_one_instance_and_stops_cleanly(t
         "(st / 'cycle.log').write_text('2026-12-13 serve: mode=shadow\\n')\n"
         "stop = [False]\n"
         "signal.signal(signal.SIGTERM, lambda *_: stop.__setitem__(0, True))\n"
-        "while not stop[0]:\n"
+        "end = time.monotonic() + 30.0\n"
+        "while not stop[0] and time.monotonic() < end:\n"
         "    time.sleep(0.05)\n"
         "(st / 'serve.json').unlink(missing_ok=True)\n"
         "os.close(fd)\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(lanes, "LIFE_ROOT", fake_root)
-    try:
+    with _reap_spawned_pgroups(monkeypatch) as spawned:
+        try:
+            assert lanes._ensure_integrator() is True
+            alive1, rec1 = lanes._integrator_serve_alive(st)
+            assert alive1 is True and rec1 and rec1["mode"] == "shadow"
+            # Second start must NOT start another instance.
+            assert lanes._ensure_integrator() is False
+            alive2, rec2 = lanes._integrator_serve_alive(st)
+            assert alive2 is True and rec2["pid"] == rec1["pid"]
+            # Stopping stops it cleanly.
+            assert lanes._stop_integrator(timeout=5.0) is True
+            assert lanes._integrator_serve_alive(st)[0] is False
+        finally:
+            lanes._stop_integrator(timeout=2.0)
+    for proc in spawned:
+        assert proc.poll() is not None
+
+
+def test_lane_ensure_and_stop_integrator_teardown_kills_process_group(tmp_path, monkeypatch):
+    """Regression: a test-spawned integrator daemon and any grandchild in its process group never outlive teardown."""
+    xdg = tmp_path / "xdg"
+    st = xdg / "impossible-os" / "lanes" / "bus" / "integrator"
+    st.mkdir(parents=True)
+    monkeypatch.setenv("XDG_STATE_HOME", str(xdg))
+    monkeypatch.setattr(lanes, "_runner_live", lambda: True)
+
+    fake_root = tmp_path / "root"
+    fake_script = fake_root / "scripts" / "overnight" / "integrate.py"
+    fake_script.parent.mkdir(parents=True)
+    child_pid_file = tmp_path / "grandchild.pid"
+    fake_script.write_text(
+        "import fcntl, json, os, signal, subprocess, sys, time\n"
+        "from pathlib import Path\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "st = Path(os.environ['XDG_STATE_HOME']) / 'impossible-os' / 'lanes' / 'bus' / 'integrator'\n"
+        "st.mkdir(parents=True, exist_ok=True)\n"
+        "fd = os.open(st / 'serve.lock', os.O_RDWR | os.O_CREAT, 0o600)\n"
+        "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+        f"Path({str(child_pid_file)!r}).write_text(str(child.pid))\n"
+        "stat_f = Path(f'/proc/{os.getpid()}/stat').read_text()\n"
+        "start = stat_f[stat_f.rfind(')') + 2:].split()[19]\n"
+        "(st / 'serve.json').write_text(json.dumps({'pid': os.getpid(), 'start': start, 'mode': 'shadow'}))\n"
+        "end = time.monotonic() + 30.0\n"
+        "while time.monotonic() < end:\n"
+        "    time.sleep(0.05)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(lanes, "LIFE_ROOT", fake_root)
+    with _reap_spawned_pgroups(monkeypatch) as spawned:
         assert lanes._ensure_integrator() is True
-        alive1, rec1 = lanes._integrator_serve_alive(st)
-        assert alive1 is True and rec1 and rec1["mode"] == "shadow"
-        # Second start must NOT start another instance.
-        assert lanes._ensure_integrator() is False
-        alive2, rec2 = lanes._integrator_serve_alive(st)
-        assert alive2 is True and rec2["pid"] == rec1["pid"]
-        # Stopping stops it cleanly.
-        assert lanes._stop_integrator(timeout=5.0) is True
-        assert lanes._integrator_serve_alive(st)[0] is False
-    finally:
-        lanes._stop_integrator(timeout=2.0)
+        daemons = [p for p in spawned if any("integrate.py" in str(a) for a in (p.args or ()))]
+        assert len(daemons) == 1
+        daemon_proc = daemons[0]
+        daemon_pid = daemon_proc.pid
+        child_pid = int(child_pid_file.read_text().strip())
+    # After teardown, BOTH the SIGTERM-ignoring daemon and its grandchild must be dead.
+    assert daemon_proc.poll() is not None
+    for pid in (daemon_pid, child_pid):
+        deadline = time.monotonic() + 2.0
+        alive = True
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                alive = False
+                break
+            time.sleep(0.05)
+        assert not alive, f"process {pid} survived teardown"
 
 
 def test_watcher_reads_integrator_cycle_log_safely_and_refuses_symlinks(tmp_path):
@@ -587,12 +687,13 @@ def test_ensure_integrator_startup_timeout_respects_command_deadline(tmp_path, m
     monkeypatch.setattr(lanes, "LIFE_ROOT", fake_root)
     lanes._set_deadline(0.4)
     t0 = time.monotonic()
-    try:
-        with pytest.raises(lanes.LifeError, match="did not publish serve.json"):
-            lanes._ensure_integrator()
-        assert time.monotonic() - t0 < 1.2
-    finally:
-        lanes._DEADLINE = None
+    with _reap_spawned_pgroups(monkeypatch):
+        try:
+            with pytest.raises(lanes.LifeError, match="did not publish serve.json"):
+                lanes._ensure_integrator()
+            assert time.monotonic() - t0 < 1.2
+        finally:
+            lanes._DEADLINE = None
 
 
 def test_foreign_bus_finish_pending_clears_integrator_gen_without_re_stopping_runner(tmp_path, monkeypatch):
