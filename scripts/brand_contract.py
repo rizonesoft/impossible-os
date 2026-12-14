@@ -84,16 +84,28 @@ class ToolchainError(ContractError):
 class Tree:
     """The files a contract is generated from: the working tree, or the git index (--staged)."""
 
-    def __init__(self, root: Path, staged: bool = False):
-        self.root, self.staged = Path(root), staged
+    def __init__(self, root: Path, staged: bool = False, deadline: float | None = None):
+        self.root, self.staged, self.deadline = Path(root), staged, deadline
         self._cache = {}
 
+    def _budget(self, label: str, default: float = 120.0) -> float:
+        if self.deadline is None:
+            return default
+        rem = self.deadline - time.monotonic()
+        if rem <= 0:
+            raise ContractError(f"{label}: deadline exceeded")
+        return min(default, rem)
+
     def _git(self, *args: str) -> bytes:
+        label = f"git {' '.join(args[:2])}"
+        timeout = self._budget(label)
         try:
             return subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True,
-                                  timeout=120).stdout
+                                  timeout=timeout).stdout
+        except subprocess.TimeoutExpired:
+            raise ContractError(f"{label}: timed out after {timeout:.1f}s") from None
         except subprocess.CalledProcessError as error:
-            raise ContractError(f"git {' '.join(args[:2])}: {error.stderr.decode(errors='replace').strip()}") from None
+            raise ContractError(f"{label}: {error.stderr.decode(errors='replace').strip()}") from None
 
     def exists(self, rel: str) -> bool:
         if self.staged:
@@ -104,7 +116,13 @@ class Tree:
         if rel in self._cache:
             return self._cache[rel]
         if self.staged:
-            proc = subprocess.run(["git", "-C", str(self.root), "show", f":{rel}"], capture_output=True, timeout=120)
+            label = f"git show :{rel}"
+            timeout = self._budget(label)
+            try:
+                proc = subprocess.run(["git", "-C", str(self.root), "show", f":{rel}"],
+                                      capture_output=True, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                raise ContractError(f"{label}: timed out after {timeout:.1f}s") from None
             if proc.returncode:
                 raise ContractError(f"{rel}: missing from the index")
             self._cache[rel] = proc.stdout
@@ -134,8 +152,10 @@ class Tree:
         untracked files otherwise); a tree outside git is walked instead."""
         args = ["grep", "-l", "-F", "-z", "-e", needle]
         args += ["--cached"] if self.staged else ["--untracked"]
+        timeout = self._budget("git grep")
         try:
-            proc = subprocess.run(["git", "-C", str(self.root), *args, "--", *rel_dirs], capture_output=True, timeout=120)
+            proc = subprocess.run(["git", "-C", str(self.root), *args, "--", *rel_dirs],
+                                  capture_output=True, timeout=timeout)
         except (OSError, subprocess.TimeoutExpired) as error:
             raise ContractError(f"git grep: {error}") from None
         if proc.returncode in (0, 1) and not proc.stderr:
@@ -496,14 +516,7 @@ _SUBREAPER_SHIM = (
     "signal.signal(signal.SIGTERM, _cancel)\n"
     "p = subprocess.Popen(sys.argv[1:])\n"
     "rc = p.wait()\n"
-    "if rc != 0:\n"
-    "    _reap_all()\n"
-    "    sys.exit(rc)\n"
-    "while True:\n"
-    "    try:\n"
-    "        os.waitpid(-1, 0)\n"
-    "    except ChildProcessError:\n"
-    "        break\n"
+    "_reap_all()\n"
     "sys.exit(rc)\n"
 )
 
@@ -827,7 +840,7 @@ def _compile_extractors(tree: Tree) -> dict:
     using Makefile-owned production compilers/flags, then extract their compiler-evaluated
     values via llvm-objcopy and ELF64 relocation tables. Unchanged TUs are reused in-process
     by (compiler, flags, preprocessed dependency digest, augmented source digest)."""
-    deadline = time.monotonic() + _COMPILE_DEADLINE_S
+    deadline = tree.deadline if tree.deadline is not None else (time.monotonic() + _COMPILE_DEADLINE_S)
     with tempfile.TemporaryDirectory(prefix="brand-contract-ext-") as td:
         work = Path(td)
         snap = _snapshot_for_compile(tree, work, deadline=deadline)
@@ -1566,6 +1579,8 @@ def _cursor_inputs(tree: Tree, cur: dict, guest_name_bytes: int, bodies: dict) -
 
 def generate(tree: Tree) -> dict:
     """The contract for the tree, after every source-side check (outputs are never read)."""
+    if tree.deadline is None:
+        tree.deadline = time.monotonic() + _COMPILE_DEADLINE_S
     bodies = check_pins(tree)
     extracted = _compile_extractors(tree)
     icons_in = _icon_inputs(extracted["icon"])
@@ -2258,7 +2273,7 @@ def main(argv=None) -> int:
                     help="write the brand-contract.json update as a protected-edit request JSON instead of modifying docs/design/brand-contract.json")
     ap.add_argument("--root", type=Path, default=ROOT, help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
-    tree = Tree(args.root, staged=args.staged)
+    tree = Tree(args.root, staged=args.staged, deadline=time.monotonic() + _COMPILE_DEADLINE_S)
     try:
         contract = generate(tree)
         if args.sizes:

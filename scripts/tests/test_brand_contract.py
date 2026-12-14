@@ -892,19 +892,33 @@ class ContractGeneration(unittest.TestCase):
             bc._snapshot_for_compile(bc.Tree(self.root, staged=True), self.tmp / "snap_dl", deadline=time.monotonic() - 1.0)
         self.assertIn("deadline exceeded", str(ctx_dl.exception))
 
-        # P2: A failing wrapper that leaves a long-lived sleeping child must report failure immediately
-        # and reap its surviving descendant instead of blocking until the sleeper exits.
-        leak_pidfile = self.tmp / "fail_leak.pid"
-        fake_leak_fail = self.tmp / "fail_leak.sh"
-        fake_leak_fail.write_text(f"#!/bin/sh\nsleep 30 &\necho $! > '{leak_pidfile}'\nexit 1\n")
-        fake_leak_fail.chmod(0o755)
-        t0 = time.monotonic()
-        rc, _, _ = bc._run_bounded([str(fake_leak_fail)], timeout=30, label="fail-leak")
-        self.assertEqual(rc, 1)
-        self.assertLess(time.monotonic() - t0, 5.0)
-        self.assertTrue(leak_pidfile.exists())
-        with self.assertRaises(ProcessLookupError):
-            os.kill(int(leak_pidfile.read_text().strip()), 0)
+        # P2: A failing or successful wrapper that leaves a long-lived sleeping child (even with
+        # redirected streams) must return immediately and reap its surviving descendant instead of
+        # blocking until the sleeper exits.
+        for label, rc_val in (("fail_leak", 1), ("ok_leak", 0)):
+            leak_pidfile = self.tmp / f"{label}.pid"
+            fake_leak = self.tmp / f"{label}.sh"
+            fake_leak.write_text(f"#!/bin/sh\nsleep 30 >/dev/null 2>&1 &\necho $! > '{leak_pidfile}'\nexit {rc_val}\n")
+            fake_leak.chmod(0o755)
+            t0 = time.monotonic()
+            rc, _, _ = bc._run_bounded([str(fake_leak)], timeout=30, label=label)
+            self.assertEqual(rc, rc_val)
+            self.assertLess(time.monotonic() - t0, 5.0)
+            self.assertTrue(leak_pidfile.exists())
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(leak_pidfile.read_text().strip()), 0)
+
+        # P2: Staged Tree reads (before and after extraction) respect the shared gate deadline.
+        expired_tree = bc.Tree(self.root, staged=True, deadline=time.monotonic() - 1.0)
+        with self.assertRaises(bc.ContractError) as ctx_rb:
+            expired_tree.read_bytes("Makefile")
+        self.assertIn("deadline exceeded", str(ctx_rb.exception))
+        with self.assertRaises(bc.ContractError) as ctx_gr:
+            expired_tree.files_containing("icon_get_by_name", ("src",), (".c",))
+        self.assertIn("deadline exceeded", str(ctx_gr.exception))
+        with self.assertRaises(bc.ContractError) as ctx_ex:
+            expired_tree.exists("Makefile")
+        self.assertIn("deadline exceeded", str(ctx_ex.exception))
 
     def test_tu_cache_reuses_unchanged_tus_and_invalidates_on_edit(self):
         # P2: Unchanged TUs are reused from _TU_EXTRACT_CACHE (0 compiler spawns on repeat),
