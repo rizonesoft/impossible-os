@@ -5765,7 +5765,6 @@ def _hold_tip(repo_root: Path | _CheckoutBinding, ref: str, sha: str):
         with contextlib.suppress(OSError, subprocess.TimeoutExpired):
             proc.wait(timeout=1.0)
 
-    prepared = False
     try:
         proc.stdin.write(f"start\nverify {ref} {sha}\nprepare\n".encode())
         proc.stdin.flush()
@@ -5808,25 +5807,44 @@ def _hold_tip(repo_root: Path | _CheckoutBinding, ref: str, sha: str):
                         raise BusError(f"{ref} moved from {sha[:12]} before the decision was written ({err[-200:]})")
                     raise BusRetry(f"git could not lock {ref}: {err[-200:]}; retry")
                 got += chunk
-        prepared = True
         _verify_checkout_binding(binding)
         yield
     finally:
-        if prepared:
-            # A prepared transaction holds a real ref .lock file: always request abort with a dedicated bounded
-            # cleanup allowance so Git removes the lockfile cleanly even if the receipt body exceeded LOCKED_TIP_SECS.
-            try:
-                if proc.poll() is None:
-                    proc.stdin.write(b"abort\n")
-                    proc.stdin.close()
-            except OSError:
-                pass
-            try:
-                proc.wait(timeout=1.0)
-            except subprocess.TimeoutExpired:
+        # Always give a started transaction a bounded graceful-abort window (even if preparation timed out
+        # before the parent consumed both acks, Git may already hold the ref .lock file). Drain stdout/stderr
+        # concurrently while waiting so Git cannot block on a full pipe before unlinking its lockfile.
+        if proc.poll() is None:
+            with contextlib.suppress(OSError, ValueError):
+                proc.stdin.write(b"abort\n")
+            with contextlib.suppress(OSError, ValueError):
+                proc.stdin.close()
+            cleanup_deadline = time.monotonic() + 1.0
+            open_fds = [
+                p.fileno()
+                for p in (proc.stdout, proc.stderr)
+                if p is not None and not p.closed
+            ]
+            while proc.poll() is None:
+                rem = cleanup_deadline - time.monotonic()
+                if rem <= 0:
+                    break
+                if open_fds:
+                    ready = select.select(open_fds, [], [], min(rem, 0.05))[0]
+                    for fd in ready:
+                        try:
+                            data = os.read(fd, 4096)
+                        except OSError:
+                            data = b""
+                        if not data:
+                            open_fds.remove(fd)
+                else:
+                    try:
+                        proc.wait(timeout=rem)
+                    except subprocess.TimeoutExpired:
+                        _kill_group()
+                    break
+            if proc.poll() is None:
                 _kill_group()
-        else:
-            _kill_group()
         for pipe in (proc.stdin, proc.stdout, proc.stderr):
             with contextlib.suppress(OSError):
                 if pipe is not None and not pipe.closed:

@@ -736,3 +736,56 @@ def test_fresh_isolated_protected_commit_refuses_intervening_head_advance(four_r
     assert rc != 0 and intervened[0]
     hos, _claims = it._records(four_repo)
     assert not hos[hid].get("protected_applied_at")
+
+
+def test_hold_tip_preparation_timeout_after_prepare_still_aborts_and_frees_lock(four_repo, monkeypatch):
+    """P2 perf regression: if the parent is descheduled after Git prepares the transaction and wakes up past
+    LOCKED_TIP_SECS before consuming the acks, _hold_tip must gracefully abort and drain pipes so no .lock file
+    is stranded on refs/heads/main."""
+    import select
+    import subprocess
+    import time
+
+    primary = four_repo["primary"]
+    tip = git(primary, "rev-parse", "refs/heads/main").stdout.strip()
+
+    real_popen = subprocess.Popen
+    real_monotonic = time.monotonic
+    captured: list[subprocess.Popen] = []
+
+    def _capture_popen(*args, **kwargs):
+        proc = real_popen(*args, **kwargs)
+        captured.append(proc)
+        return proc
+
+    calls = [0]
+
+    def _delayed_monotonic():
+        calls[0] += 1
+        if calls[0] == 1:
+            return 1000.0
+        if calls[0] == 2:
+            # Wait until Git has actually prepared and written its acks to stdout (holding the real .lock file),
+            # then simulate the parent waking up after LOCKED_TIP_SECS has already elapsed.
+            assert captured, "expected update-ref Popen before preparation deadline check"
+            ready = select.select([captured[0].stdout.fileno()], [], [], 2.0)[0]
+            assert ready, "git update-ref did not become readable within 2s"
+            return 1000.0 + bus.LOCKED_TIP_SECS + 1.0
+        return real_monotonic()
+
+    monkeypatch.setattr(bus.subprocess, "Popen", _capture_popen)
+    monkeypatch.setattr(bus.time, "monotonic", _delayed_monotonic)
+
+    with pytest.raises(bus.BusRetry):
+        with bus._hold_tip(primary, "refs/heads/main", tip):
+            pytest.fail("_hold_tip should have timed out before yielding")
+
+    # Git must have exited cleanly (not SIGKILLed while holding the lockfile) and unlinked main.lock.
+    assert captured and captured[0].returncode == 0
+    assert not (primary / ".git" / "refs" / "heads" / "main.lock").exists()
+
+    # A subsequent real commit on main must succeed immediately without lock contention.
+    (primary / "after_prep_timeout.txt").write_text("unlocked\n", encoding="utf-8")
+    git(primary, "add", "after_prep_timeout.txt")
+    res = git(primary, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "commit after prep timeout")
+    assert res.returncode == 0, res.stderr
