@@ -86,8 +86,10 @@ int input_pop_key_event_targeted(struct key_event *out,
                                  uint32_t *out_term_session_gen);
 
 /* Release one in-flight shell-character capacity reservation after
- * input_dispatch_core() has dropped an event without delivering it. IRQ-safe. */
-void input_release_shell_char_reservation(void);
+ * input_dispatch_core() has dropped an event without delivering it. If
+ * res_flags carries a pending damage-cancellation bit, damage protection is
+ * restored so the uncancelled prefix cannot execute on a later Enter. IRQ-safe. */
+void input_release_shell_char_reservation(uint8_t res_flags);
 
 /* Atomically insert a character into the terminal/console ring AND retire its
  * in-flight capacity reservation under s_key_evt_lock (preserving the

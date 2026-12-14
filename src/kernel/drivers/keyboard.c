@@ -245,10 +245,15 @@ static uint32_t                s_key_evt_tail = 0;
 static uint32_t                s_key_evt_count = 0;
 static uint32_t                s_key_evt_shell_chars = 0;
 static uint32_t                s_key_evt_drops = 0;
-/* Per-destination command-line damage state: when shell-bound admission drops
- * a character on overflow, subsequent bytes of that damaged line are refused
- * and the next terminator/cancellation (\n, \r, or 0x03) is delivered as 0x03
- * (Ctrl+C) once capacity allows, so readline() never executes an altered line. */
+/* Per-destination command-line damage state:
+ *   0 = clean
+ *   1 = damaged (overflow dropped a byte; drop further non-terminators and
+ *       convert the next terminator/Ctrl+C to 0x03)
+ *   2 = cancellation in flight (0x03 admitted; cleared to 0 ONLY upon
+ *       confirmed downstream insertion, or reverted to 1 if dropped). */
+#define SHELL_RES_HELD           0x01u
+#define SHELL_RES_TERM_CANCEL    0x02u
+#define SHELL_RES_CONSOLE_CANCEL 0x04u
 static uint8_t                 s_term_line_damaged = 0;
 static uint32_t                s_term_damage_gen = 0;
 static uint8_t                 s_console_line_damaged = 0;
@@ -329,7 +334,8 @@ int input_push_key_event(const struct key_event *ev)
         uint32_t *damage_gen  = targets_term ? &s_term_damage_gen   : &s_console_damage_gen;
         int clear_damage_on_admit = 0;
 
-        if (counts_as_shell_char && *line_damaged && *damage_gen == term_session_gen) {
+        if (counts_as_shell_char && *line_damaged == 1u &&
+            *damage_gen == term_session_gen) {
             if (queued_ev.ascii != '\n' && queued_ev.ascii != '\r' &&
                 queued_ev.ascii != 3) {
                 /* Drop further bytes of an already-damaged command line until
@@ -339,8 +345,8 @@ int input_push_key_event(const struct key_event *ev)
                 return -1;
             }
             /* Convert terminator/cancellation of a damaged line to Ctrl+C
-             * (0x03) so readline() cancels the truncated prefix instead of
-             * executing an altered command. */
+             * (0x03) and keep damage protection active until confirmed
+             * downstream delivery. */
             queued_ev.ascii = 3;
             clear_damage_on_admit = 1;
         }
@@ -367,8 +373,12 @@ int input_push_key_event(const struct key_event *ev)
             spin_unlock_irqrestore(&s_key_evt_lock, flags);
             return -1;
         }
-        if (clear_damage_on_admit)
-            *line_damaged = 0u;
+        if (clear_damage_on_admit) {
+            *line_damaged = 2u; /* CANCEL_IN_FLIGHT until confirmed delivery */
+            counts_as_shell_char |= targets_term
+                ? SHELL_RES_TERM_CANCEL
+                : SHELL_RES_CONSOLE_CANCEL;
+        }
         s_key_evt_ring[s_key_evt_head].ev                   = queued_ev;
         s_key_evt_ring[s_key_evt_head].has_target           = 1u;
         s_key_evt_ring[s_key_evt_head].captured_live        = captured_live;
@@ -417,7 +427,7 @@ int input_pop_key_event_targeted(struct key_event *out,
         /* Caller holds the reservation until delivery completes, then calls
          * input_release_shell_char_reservation(). */
         *out_counts_as_shell_char = was_shell_char;
-    } else if (was_shell_char && s_key_evt_shell_chars > 0u) {
+    } else if ((was_shell_char & SHELL_RES_HELD) && s_key_evt_shell_chars > 0u) {
         s_key_evt_shell_chars--;
     }
     if (out_target_window)
@@ -434,12 +444,16 @@ int input_pop_key_event_targeted(struct key_event *out,
     return 1;
 }
 
-void input_release_shell_char_reservation(void)
+void input_release_shell_char_reservation(uint8_t res_flags)
 {
     uint64_t flags;
     spin_lock_irqsave(&s_key_evt_lock, &flags);
-    if (s_key_evt_shell_chars > 0u)
+    if ((res_flags & SHELL_RES_HELD) && s_key_evt_shell_chars > 0u)
         s_key_evt_shell_chars--;
+    if ((res_flags & SHELL_RES_TERM_CANCEL) && s_term_line_damaged == 2u)
+        s_term_line_damaged = 1u;
+    if ((res_flags & SHELL_RES_CONSOLE_CANCEL) && s_console_line_damaged == 2u)
+        s_console_line_damaged = 1u;
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
 }
 
@@ -451,6 +465,12 @@ int input_deliver_terminal_char_reserved(char c)
     rc = terminal_key_input(c);
     if (s_key_evt_shell_chars > 0u)
         s_key_evt_shell_chars--;
+    if (c == 3) {
+        if (rc && s_term_line_damaged != 0u)
+            s_term_line_damaged = 0u;
+        else if (!rc && s_term_line_damaged == 2u)
+            s_term_line_damaged = 1u;
+    }
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
     return rc;
 }
@@ -463,6 +483,12 @@ int input_deliver_console_char_reserved(char c)
     rc = keyboard_console_push(c);
     if (s_key_evt_shell_chars > 0u)
         s_key_evt_shell_chars--;
+    if (c == 3) {
+        if (rc && s_console_line_damaged != 0u)
+            s_console_line_damaged = 0u;
+        else if (!rc && s_console_line_damaged == 2u)
+            s_console_line_damaged = 1u;
+    }
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
     return rc;
 }

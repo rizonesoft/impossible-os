@@ -1053,7 +1053,7 @@ static int input_drain_key_events_locked(void)
                                   target_window, target_gen,
                                   target_focus_rev, target_term_session_gen);
         if (counts_as_shell_char)
-            input_release_shell_char_reservation();
+            input_release_shell_char_reservation(counts_as_shell_char);
         count++;
     }
     return count;

@@ -3750,23 +3750,32 @@ static void test_input_ctrl_c_overflow_wrap_and_dispatch_rc(void)
         (void)terminal_trygetchar();
     TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)3u,
                    "terminal: reserved HID Ctrl+C delivered into slot 1023");
-    /* Line is now damaged from rejected 'z': physical PS/2 Ctrl+C clears damage */
+    /* Line is now damaged from rejected 'z': verify that if a focus change
+     * discards an admitted Ctrl+C before delivery, damage protection stays
+     * active when returning to the terminal (preventing Enter from executing
+     * the uncancelled truncated prefix), and only clears on confirmed 0x03. */
     keyboard_inject_scancode(0x1Du); /* LCtrl make */
-    keyboard_inject_scancode(0x2Eu); /* 'c' -> PS/2 Ctrl+C clears damaged state */
+    keyboard_inject_scancode(0x2Eu); /* 'c' -> admitted as CANCEL_IN_FLIGHT */
     keyboard_inject_scancode(0xAEu);
     keyboard_inject_scancode(0x9Du);
+    wm_test_set_focused(h_g);        /* focus changes before drain -> 0x03 dropped! */
+    (void)input_drain_key_events();
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
+                   "focus change discards pending Ctrl+C without delivering to terminal");
+    wm_test_set_focused(h_t);        /* return to terminal: damage MUST remain active */
+    keyboard_inject_scancode(0x1Cu); /* Enter -> still converted to 0x03 cancel */
     keyboard_inject_scancode(0x18u); /* 'o' */
     keyboard_inject_scancode(0x25u); /* 'k' */
     keyboard_inject_scancode(0x1Cu); /* '\n' */
     (void)input_drain_key_events();
     TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)3u,
-                   "terminal: PS/2 Ctrl+C clears damaged line with 0x03");
+                   "terminal: Enter after dropped Ctrl+C still delivers 0x03 cancel");
     TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'o',
-                   "terminal: 'o' delivers intact after PS/2 Ctrl+C damage clear");
+                   "terminal: 'o' delivers intact after confirmed damage clear");
     TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'k',
-                   "terminal: 'k' delivers intact after PS/2 Ctrl+C damage clear");
+                   "terminal: 'k' delivers intact after confirmed damage clear");
     TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'\n',
-                   "terminal: Enter delivers intact after PS/2 Ctrl+C damage clear");
+                   "terminal: Enter delivers intact after confirmed damage clear");
 
     /* 2. Admission overflow refuses damaged command through its next Enter
      *    on the terminal ring, then delivers the next command intact. */
