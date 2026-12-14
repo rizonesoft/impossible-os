@@ -96,6 +96,19 @@ def _host_pids_with_token(token: str) -> list[int]:
     return found
 
 
+def _host_pids_after_kill(token: str, timeout: float = 2.0) -> list[int]:
+    """The PIDs still carrying token once a SIGKILL has had time to land: a killed process stays
+    in /proc with its argv until the kernel finishes its exit, and an orphaned grandchild (the
+    process-group fallback) is reaped by init on its own schedule, so an immediate scan races it."""
+    import time
+    deadline = time.monotonic() + timeout
+    pids = _host_pids_with_token(token)
+    while pids and time.monotonic() < deadline:
+        time.sleep(0.02)
+        pids = _host_pids_with_token(token)
+    return pids
+
+
 def edit(root: Path, rel: str, old: str, new: str, count: int = 1) -> None:
     path = root / rel
     text = path.read_text()
@@ -720,7 +733,7 @@ class ContractGeneration(unittest.TestCase):
                 bc._compile_extractors(bc.Tree(self.root))
         self.assertTrue(wrapper_pidfile.exists(), "sleeper wrapper was never launched")
         self.assertTrue(child_pidfile.exists(), "sleeper descendant was never launched")
-        self.assertEqual(_host_pids_with_token(tok_sib), [], "sibling descendant survived cancellation")
+        self.assertEqual(_host_pids_after_kill(tok_sib), [], "sibling descendant survived cancellation")
 
         # Enclosing process-group SIGKILL (matching lane_bus._run_gate_pgroup) also kills BOTH
         # ordinary children AND setsid()-detached workers atomically when PID namespaces are active.
@@ -752,8 +765,8 @@ class ContractGeneration(unittest.TestCase):
                 t_dead = time.monotonic() + 2.0
                 while (_host_pids_with_token(tok_enc) or _host_pids_with_token(tok_enc_det)) and time.monotonic() < t_dead:
                     time.sleep(0.02)
-                self.assertEqual(_host_pids_with_token(tok_enc), [])
-                self.assertEqual(_host_pids_with_token(tok_enc_det), [])
+                self.assertEqual(_host_pids_after_kill(tok_enc), [])
+                self.assertEqual(_host_pids_after_kill(tok_enc_det), [])
             finally:
                 if runner.poll() is None:
                     try:
@@ -779,7 +792,7 @@ class ContractGeneration(unittest.TestCase):
             self.assertTrue(bad_pid.exists(), "non-UTF-8 child never started")
         finally:
             bc._reap_process_tree(sup)
-        self.assertEqual(_host_pids_with_token(tok_nonutf8), [])
+        self.assertEqual(_host_pids_after_kill(tok_nonutf8), [])
 
         # P3: Fork-during-cancellation: wrapper continuously forks short-lived sleepers while alive
         # (bounded to 50 iterations); cancellation terminates all late-forked children atomically.
@@ -799,7 +812,7 @@ class ContractGeneration(unittest.TestCase):
             self.assertTrue(fork_log.exists(), "fork loop never spawned children")
         finally:
             bc._reap_process_tree(sup2)
-        self.assertEqual(_host_pids_with_token(tok_fork), [])
+        self.assertEqual(_host_pids_after_kill(tok_fork), [])
 
         # P2: sysroot-icons Makefile recipe propagates packer failure and never copies stale build/icons.ires.
         mk_build = self.tmp / "mk_fail_build"
@@ -854,7 +867,7 @@ class ContractGeneration(unittest.TestCase):
         elapsed = time.monotonic() - t0
         self.assertLess(elapsed, 5.0, f"later compiler failure was masked by stalled first compiler ({elapsed:.2f}s)")
         self.assertTrue(child_pidfile.exists(), "stalled first compiler descendant never started")
-        self.assertEqual(_host_pids_with_token(tok_rev), [])
+        self.assertEqual(_host_pids_after_kill(tok_rev), [])
 
         # P2: Invalid UTF-8 diagnostics from a failing compiler with a stalled sibling must fail fast
         # without raising UnicodeDecodeError or waiting for ThreadPoolExecutor to drain the stalled sibling.
@@ -889,7 +902,7 @@ class ContractGeneration(unittest.TestCase):
         self.assertIn("\ufffd", str(ctx.exception))
         self.assertIn("bad diag", str(ctx.exception))
         self.assertTrue(bad_utf8_child.exists())
-        self.assertEqual(_host_pids_with_token(tok_utf8), [])
+        self.assertEqual(_host_pids_after_kill(tok_utf8), [])
 
         # P2: Partial executor submission failure (e.g. 2nd thread creation raises RuntimeError)
         # cancels and reaps the stalled first compiler before ThreadPoolExecutor shuts down.
@@ -922,7 +935,7 @@ class ContractGeneration(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 bc._compile_extractors(bc.Tree(self.root))
         self.assertLess(time.monotonic() - t0, 5.0)
-        self.assertEqual(_host_pids_with_token(tok_sub), [])
+        self.assertEqual(_host_pids_after_kill(tok_sub), [])
 
         # P2: Staged snapshot preparation honours the shared extraction deadline.
         with self.assertRaises(bc.ContractError) as ctx_dl:
@@ -946,7 +959,7 @@ class ContractGeneration(unittest.TestCase):
             self.assertEqual(rc, rc_val)
             self.assertLess(time.monotonic() - t0, 5.0)
             self.assertTrue(leak_pidfile.exists())
-            self.assertEqual(_host_pids_with_token(tok_leak), [])
+            self.assertEqual(_host_pids_after_kill(tok_leak), [])
 
         # P2: Staged Tree reads (before and after extraction) respect the shared gate deadline.
         expired_tree = bc.Tree(self.root, staged=True, deadline=time.monotonic() - 1.0)
@@ -981,7 +994,7 @@ class ContractGeneration(unittest.TestCase):
             self.assertEqual(got, b"PAYLOAD")
             self.assertLess(time.monotonic() - t0, 3.0)
             self.assertTrue(helper_pidfile.exists())
-            self.assertEqual(_host_pids_with_token(tok_gh), [])
+            self.assertEqual(_host_pids_after_kill(tok_gh), [])
 
         # P1: Final worker discovery (_worker_pending_contract / _worker_git_dirs) honours the
         # shared gate deadline even when git rev-parse stalls.
@@ -1001,7 +1014,7 @@ class ContractGeneration(unittest.TestCase):
                 bc._worker_pending_contract(self.root, b"{}", deadline=time.monotonic() + 0.4)
         self.assertIn("timed out", str(ctx_wd.exception))
         self.assertLess(time.monotonic() - t0, 3.0)
-        self.assertEqual(_host_pids_with_token(tok_gst), [])
+        self.assertEqual(_host_pids_after_kill(tok_gst), [])
 
         # P2: Failed or malformed git rev-parse discovery runs git ONCE and never falls back to
         # lanes.worker_protected_auth (which would run an unsupervised subprocess.run).
@@ -1863,7 +1876,7 @@ class SubreaperShimReaper(unittest.TestCase):
                     self.assertEqual(out_ok.strip(), "pgroup-ok")
                     with self.assertRaises(bc.ContractError):
                         bc._run_bounded([str(pg_wrapper)], timeout=60, deadline=time.monotonic() + 0.25, label="pgroup-reap")
-                self.assertEqual(_host_pids_with_token(tok_pg), [], "pgroup fallback leaked grandchild after timeout")
+                self.assertEqual(_host_pids_after_kill(tok_pg), [], "pgroup fallback leaked grandchild after timeout")
             finally:
                 bc._PIDNS_PREFIX_CACHE = saved_cache_pg
 
@@ -2115,7 +2128,7 @@ class SubreaperShimReaper(unittest.TestCase):
             r_sr = subprocess.run([sys.executable, "-c", sr_code], timeout=10)
             self.assertEqual(r_sr.returncode, 0)
             self.assertFalse(marker_file.exists(), "workload ran despite parent dying before setpriv")
-            self.assertEqual(_host_pids_with_token(tok_sr), [])
+            self.assertEqual(_host_pids_after_kill(tok_sr), [])
 
         # Complete CLI process exit under a timed-out supervised worker (including delayed Popen
         # return before CLI shutdown) leaves zero surviving children.
@@ -2141,7 +2154,7 @@ class SubreaperShimReaper(unittest.TestCase):
         cli_elapsed = time.monotonic() - t_cli0
         self.assertEqual(r_cli.returncode, 0)
         self.assertLess(cli_elapsed, 0.8)
-        self.assertEqual(_host_pids_with_token(tok_cli), [])
+        self.assertEqual(_host_pids_after_kill(tok_cli), [])
 
         # BaseException (KeyboardInterrupt) interrupting _spawn_supervised's done.wait()
         # while Popen is delayed marks the job cancelled so the worker kills the late proc.
@@ -2483,7 +2496,7 @@ class SubreaperShimReaper(unittest.TestCase):
                 t_dead = time.monotonic() + 2.0
                 while _host_pids_with_token(tok_det) and time.monotonic() < t_dead:
                     time.sleep(0.02)
-                self.assertEqual(_host_pids_with_token(tok_det), [], "worker survived escalation")
+                self.assertEqual(_host_pids_after_kill(tok_det), [], "worker survived escalation")
             finally:
                 try:
                     os.kill(real_proc.pid, signal.SIGKILL)
