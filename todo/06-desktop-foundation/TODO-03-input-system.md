@@ -107,62 +107,12 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
   - Recommendation: Keep the existing IRQ-safe Ctrl+C handling at ingestion, or preserve the original foreground target with appropriate lifetime protection. Cover foreground changes between enqueue and dispatch for both keyboard sources.
   - Implemented: both PS/2 `kb_process_scancode()` and USB `keyboard_inject_hid_key()` retain immediate IRQ-safe `signal_ctrl_c()` at ingestion (and `input_dispatch()` handles synthetic `ascii == 3` events when invoked directly).
 
-- [/] [design] Wide text can escape the textbox and hide its caret
-  - P2, plan pass at `ef01d8481`, `src/desktop/controls.c:551-599`
-  - Recommendation: Calculate the visible substring and scroll offset using measured glyph advances, clip drawing to the textbox interior, and test wide-character input through the new dispatch path with a guarded surface.
-  - Implemented: `draw_textbox()` computes `scroll_offset` and `draw_len` from `ttf_measure_width()`, `draw_text_left()` clips the target surface to the textbox interior while keeping window stride, and `test_input_terminal_launch_and_reap_lifecycle` asserts 24 wide `'W'` chars never paint outside a 48px textbox on a guarded buffer.
 - [/] [plan] The IF regression can pass without exercising IF=1 preservation
   - P3, plan pass at `ef01d8481`, `src/kernel/test/test_desktop.c:2480-2512`
   - Recommendation: Exercise both interrupt states explicitly in a context where enabling interrupts is safe. Capture IF immediately after each drain, check every callback against the expected state, assert the non-live drain consumed its event, and restore the original flags before reporting assertions.
   - Implemented: `test_input_key_event_queue_and_dispatch` explicitly tests IF=1 (checking every callback + post-drain RFLAGS) and IF=0 (asserting `nonlive_drained == 1` + post-drain RFLAGS) and restores original flags before reporting assertions.
-
-- [/] [design] Mouse clicks select the wrong insertion point in proportional text
-  - P2, plan pass at `76d681a2a`, `src/desktop/controls.c:906-926`
-  - Recommendation: Resolve the clicked insertion boundary using the same measured prefix advances and scroll offset as draw_textbox(). Cover wide, narrow and horizontally scrolled text with click-then-edit tests.
-  - Implemented: `ctrl_handle_mouse()` (`CTRL_TEXTBOX`) resolves clicks via nearest measured prefix advance from `scroll_offset` using the same `ctrl_measure_str()` helper as `draw_textbox()`, and `ctrl_set_text()` resets `scroll_offset = 0`; covered for wide `'W'`, narrow `'i'`, and horizontally scrolled click-then-edit in `test_input_terminal_launch_and_reap_lifecycle`.
-- [/] [plan] The guarded textbox regression runs before fonts are initialized
-  - P3, plan pass at `76d681a2a`, `src/kernel/test/test_desktop.c:3153-3166`
-  - Recommendation: Run this regression with an initialized proportional font or a deterministic font fixture. Assert that all 24 characters reached the textbox, visible glyph pixels were painted, the caret is inside the interior, and surrounding pixels remain unchanged.
-  - Implemented: `ctrl_test_set_measure_fn()` supplies deterministic proportional widths (`'W'=12`, `'i'=4`) before `ttf_mgr_init()`; test asserts all 24 `'W'` stored, visible glyph + caret pixels inside interior, and 0 out-of-bounds pixels.
-
-- [/] [design] Odd-width glyphs select the wrong insertion boundary
-  - P2, plan pass at `be445ca7e`, `src/desktop/controls.c:975-984`
-  - Recommendation: Compare twice the relative click distance against the sum of adjacent prefix advances, or round the midpoint upward. Add click-then-edit assertions at pixels 3 and 4 of a 7-pixel glyph.
-  - Implemented: `ctrl_handle_mouse()` compares `2 * rel_x < prev_w + next_w` and `test_input_terminal_launch_and_reap_lifecycle` asserts `rel_x=3` (-> index 0) and `rel_x=4` (-> index 1) on 7px glyphs.
-- [/] [design] Focused textboxes still omit the specified active appearance and clear action
-  - P2, plan pass at `be445ca7e`, `src/desktop/controls.c:567-608`
-  - Recommendation: Apply the specified focused fill, rounded stroke and underline, reserve space for the focused nonempty clear button in both layout and hit-testing, and cover its appearance and clearing behavior.
-  - Scoped to focus visual indicator work in §3 ("Focused control gets visual indicator") and `08-graphics-ui/TODO-04`.
-- [/] [plan] The guarded rendering test bypasses production glyph clipping
-  - P3, plan pass at `be445ca7e`, `src/desktop/controls.c:247-263`
-  - Recommendation: Exercise the actual clipped surface with an initialized font or a deterministic rasterizer fixture that receives the same gfx_surface_t as production. Include a glyph extending beyond its advance and verify the surrounding guard pixels.
-  - Implemented: test rasterizer now writes directly through the production clipped `gfx_surface_t ws` (`ws.width`/`ws.stride`), extending 2px past advance so removing `clip_w` or corrupting `stride` fails the guard-sentinel assertions.
-
-- [/] [design] Hit-testing includes glyphs excluded from rendering
-  - P2, plan pass at `06d4865ad`, `src/desktop/controls.c:972-990`
-  - Recommendation: Share the measured visible range between rendering and hit-testing. Clamp clicks to its final insertion boundary and add a mixed-width click-then-edit regression.
-  - Implemented: shared `textbox_visible_len()` bounds both `draw_textbox()` and `ctrl_handle_mouse()`, tested on `"WWiiW"` in `test_input_terminal_launch_and_reap_lifecycle`.
-- [/] [design] Backspacing scrolled text can leave a nonempty textbox visibly blank
-  - P2, plan pass at `06d4865ad`, `src/desktop/controls.c:616-643`
-  - Recommendation: Reclaim available horizontal space after deletions by moving the visible start backward while the measured prefix still fits. Test backspacing through a scrolled suffix and verify remaining text stays visible.
-  - Implemented: `draw_textbox()` pulls `scroll_offset` backward while remaining text fits in `caret_limit`, verified by 3-backspace regression on 24 `'W'`.
-- [/] [plan] The guarded rasterizer test never reaches the clipping edge
-  - P3, plan pass at `06d4865ad`, `src/kernel/test/test_desktop.c:3167-3199`
-  - Recommendation: Use a measured run whose simulated ink crosses the interior edge, assert the padding retains its expected background, and verify that temporarily removing the width clip makes the test fail.
-  - Implemented: test rasterizer extends +6px past advance (crossing `clip_w=48`) and test asserts the 4px right padding retains `CTRL_COLOR_TEXTBOX_BG`.
-
-- [/] [design] A stale scroll offset can corrupt subsequent textbox edits
-  - P1, plan pass at `dd7a913e7`, `src/desktop/controls.c:1006-1012`
-  - Recommendation: Maintain scroll_offset <= cursor_pos <= text_len during edits and clamp the hit-testing start to the current text length. Add a regression that drains four backspaces, clicks before drawing, then inserts a character and verifies the complete string.
-  - Implemented: `ctrl_handle_key()` maintains `scroll_offset <= cursor_pos` on Backspace and `ctrl_handle_mouse()` clamps `scroll_offset <= text_len`; tested with 4 backspaces + click-before-draw + insert `'y'`.
-- [/] [plan] The WWiiW regression starts at offset 1 and selects index 5
-  - P2, plan pass at `dd7a913e7`, `src/kernel/test/test_desktop.c:3232-3245`
-  - Recommendation: Position the caret at zero before the first draw, while ctrl_set_text() still leaves scroll_offset at zero. Then draw, click the right edge and verify the expected insertion.
-  - Implemented: `test_desktop.c` clicks left edge before the first draw so `scroll_offset == 0` and `cursor_pos == 0`, then draws and asserts `"WWiixW"`.
-- [/] [design] The clipping surface still permits ink in the left padding
-  - P2, plan pass at `dd7a913e7`, `src/desktop/controls.c:240-246`
-  - Recommendation: Use an interior-origin surface with the original window stride and local drawing coordinates. Exercise negative left overhang in the fixture and assert both padding regions retain their background.
-  - Implemented: `draw_text_left()` creates an interior-origin `gfx_surface_t` (`fb + ry*cw + rx`, `sub_w x sub_h`, stride `cw`); test rasterizer exercises `-2px` left and `+6px` right overhang and asserts both paddings stay `CTRL_COLOR_TEXTBOX_BG`.
+- [/] Textbox layout, clipping, hit-testing, and scroll pullback -> XREF: `06-desktop-foundation/TODO-04-control-library.md §6`
+  - Filed as a `Spawned-by` follow-up section in `TODO-04` §6 so §2 stays strictly scoped to the key-event struct and dispatch pipeline.
 
 ## 3. Focus Model and Tab Navigation
 Tab key cycles focus between controls within the focused window.

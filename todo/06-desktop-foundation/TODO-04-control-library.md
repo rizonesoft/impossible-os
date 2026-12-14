@@ -22,13 +22,14 @@ title: "TODO-04 -- Control Library Completion"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable               | Depends On | Status |
-| --- | :---: | ------------------------- | ---------- | :----: |
-| 💎  |   1   | Checkbox and radio button | --         |  [/]   |
-| 💎  |   2   | Progress bar              | --         |  [/]   |
-| 💎  |   3   | Listbox with scrollbar    | --         |  [/]   |
-| 💎  |   4   | Combobox (dropdown)       | §3         |  [/]   |
-| 💎  |   5   | Context menu (popup)      | --         |  [/]   |
+| ⭐  | Order | Deliverable                                  | Depends On | Status |
+| --- | :---: | -------------------------------------------- | ---------- | :----: |
+| 💎  |   1   | Checkbox and radio button                    | --         |  [/]   |
+| 💎  |   2   | Progress bar                                 | --         |  [/]   |
+| 💎  |   3   | Listbox with scrollbar                       | --         |  [/]   |
+| 💎  |   4   | Combobox (dropdown)                          | §3         |  [/]   |
+| 💎  |   5   | Context menu (popup)                         | --         |  [/]   |
+| 💎  |   6   | Textbox proportional layout, clip & hit-test | --         |  [ ]   |
 ---
 
 ## 1. Checkbox and Radio Button
@@ -91,14 +92,35 @@ The one context menu engine is `context_menu_show()` owned by `08-graphics-ui/TO
 
 **Test checkpoint:** No `menu_create` / `menu_show` symbols exist; right-click on the desktop opens the 08 TODO-09 §2 menu (View, Sort by, Refresh | New | Display settings, Personalize | Open in Terminal, Show more options).
 
+## 6. Textbox Proportional Layout, Clipping, and Hit-Testing
+
+> **Spawned-by:** section 2 (review) -- from `06-desktop-foundation/TODO-03-input-system.md` §2
+> **User impact:** Wide glyphs (`'W'`), negative left bearings (`'j'`), odd-width clicks, and scrolled backspaces misrender or misplace edits in the gallery textbox until this lands.
+
+**Design:** [`controls.md#text-box-password-box-and-search-box`](../../docs/design/controls.md#text-box-password-box-and-search-box)
+**Files:** `src/desktop/controls.c`, `include/desktop/controls.h`, `src/kernel/test/test_desktop.c`
+
+Fix textbox rendering, horizontal scrolling, interior clipping, proportional click hit-testing, and focused styling in `src/desktop/controls.c` as one cohesive change (split out of `TODO-03` §2 so key-event dispatch stays cleanly scoped).
+
+- [ ] Compute textbox visible substring and `scroll_offset` from measured glyph advances and clip to an interior-origin sub-surface
+  - Evidence: `src/desktop/controls.c:551-599` (wide `'W'` escapes interior / hides caret; negative left bearing `'j'` paints into left padding).
+- [ ] Share the measured visible range with `ctrl_handle_mouse()` (`src/desktop/controls.c:865-890`) using exact `2 * rel_x < prev_w + next_w` nearest-boundary rounding for odd-width glyphs, clamped to rendered characters
+- [ ] Maintain `scroll_offset <= cursor_pos <= text_len` on edits/deletions (`src/desktop/controls.c:1032-1052`, `ctrl_set_text()`), and pull `scroll_offset` backward after deletions so backspacing scrolled text never leaves a nonempty textbox blank
+- [ ] Apply the `docs/design/controls.md` focused textbox fill, 2 px accent underline, and clear button for nonempty focused textboxes (`src/desktop/controls.c:515-599`)
+- [ ] Add guarded-surface proportional rendering, padding-clip, backspace-scroll, and click-then-edit regressions in `src/kernel/test/test_desktop.c`
+- [ ] Commit
+
+**Test checkpoint:** Wide (`'W'`), narrow (`'i'`), negative-bearing (`'j'`), and odd-width (`7 px`) text stay clipped inside the textbox interior with visible caret, exact click placement, and scroll pullback on backspace.
+
 ---
 
 ## OS Comparison
 
-| ⭐  | Feature        | 🪟 Win11    | 🐧 Linux (GTK) | 🚀 Impossible OS |
-| --- | -------------- | ----------- | -------------- | ---------------- |
-| 💎  | Checkbox/Radio | ✅ Built-in | ✅ Built-in    | ⬜ §1            |
-| 💎  | Progress bar   | ✅ Built-in | ✅ Built-in    | ⬜ §2            |
-| 💎  | Listbox        | ✅ Built-in | ✅ Built-in    | ⬜ §3            |
-| 💎  | Combobox       | ✅ Built-in | ✅ Built-in    | ⬜ §4            |
-| 💎  | Context menu   | ✅ Built-in | ✅ Built-in    | ⬜ §5            |
+| ⭐  | Feature             | 🪟 Win11    | 🐧 Linux (GTK) | 🚀 Impossible OS |
+| --- | ------------------- | ----------- | -------------- | ---------------- |
+| 💎  | Checkbox/Radio      | ✅ Built-in | ✅ Built-in    | ⬜ §1            |
+| 💎  | Progress bar        | ✅ Built-in | ✅ Built-in    | ⬜ §2            |
+| 💎  | Listbox             | ✅ Built-in | ✅ Built-in    | ⬜ §3            |
+| 💎  | Combobox            | ✅ Built-in | ✅ Built-in    | ⬜ §4            |
+| 💎  | Context menu        | ✅ Built-in | ✅ Built-in    | ⬜ §5            |
+| 💎  | Textbox layout/clip | ✅ Built-in | ✅ Built-in    | ⬜ §6            |
