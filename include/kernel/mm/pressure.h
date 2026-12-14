@@ -1,13 +1,16 @@
 /* ============================================================================
  * pressure.h -- Kernel Memory Pressure Notifications & Reclaim Seam
  *
- * Polls PMM free-frame count at 1 Hz (measured in monotonic nanoseconds,
- * immune to KeSetTimerResolution heartbeat changes), runs a per-threshold
- * 5-tick hysteresis state machine across four severity levels, and dispatches
- * registered shrinker callbacks at PASSIVE_LEVEL (never in ISR or spinlock).
+ * Polls PMM free-frame count at 1 Hz (measured in monotonic nanoseconds with
+ * bounded timer re-arm so KeSetTimerResolution heartbeat changes never cause
+ * premature sampling or multi-second stalls), runs a per-threshold 5-tick
+ * hysteresis state machine across four severity levels, queues transitions in
+ * a bounded FIFO ring, and dispatches registered shrinker callbacks at
+ * PASSIVE_LEVEL (never in ISR or spinlock).
  *
  * Also provides the blocking frame-allocation path (pmm_alloc_frame_wait)
- * that instruments the PSI QUOTA_STALL_MEM domain around reclaim waits.
+ * with scheduler-backed THREAD_BLOCKED waiting, broadcast wakeup, and PSI
+ * QUOTA_STALL_MEM instrumentation.
  * ============================================================================ */
 
 #pragma once
@@ -48,8 +51,11 @@ _Static_assert(MM_PRESSURE_THRESH_CRIT_FRAMES < MM_PRESSURE_THRESH_HIGH_FRAMES &
 
 #define MM_PRESSURE_HYSTERESIS_TICKS   5u            /* consecutive ticks per boundary */
 #define MM_PRESSURE_MAX_CALLBACKS      32u           /* static callback table slots    */
+#define MM_PRESSURE_MAX_WAITERS        32u           /* scheduler-backed wait slots    */
+#define MM_PRESSURE_PENDING_RING       16u           /* FIFO transition ring capacity  */
 #define MM_PRESSURE_POLL_INTERVAL_MS   1000u         /* 1 Hz periodic poll             */
 #define MM_PRESSURE_POLL_INTERVAL_NS   1000000000ULL /* 1 s in monotonic nanoseconds   */
+#define MM_PRESSURE_MAX_REARM_TICKS    32ULL         /* <= 0.5 s even at 64 Hz floor   */
 #define MM_PRESSURE_ALLOC_WAIT_MS      250u          /* default blocking alloc budget  */
 
 /* ---- Callback types ------------------------------------------------------ */
@@ -99,73 +105,70 @@ void mm_pressure_register_slab_reaper(mm_slab_reaper_fn_t reaper);
 /* ---- Polling & dispatch -------------------------------------------------- */
 
 /* Feed one free-frame sample into the per-threshold 5-tick hysteresis machine.
- * Safe at any IRQL. On a level transition (or when an earlier enqueue failed),
- * records the transition and queues PASSIVE_LEVEL dispatch on sys_wq.
- * Returns the resulting debounced pressure level. */
+ * Safe at any IRQL. Appends qualified transitions to the FIFO pending ring and
+ * queues PASSIVE_LEVEL dispatch on sys_wq. Returns the debounced level. */
 mm_pressure_level_t mm_pressure_sample(uint64_t free_frames);
 
 /* Monotonic-time-gated 1 Hz poll step shared by the timer DPC and unit tests.
  * Only feeds `free_frames` into mm_pressure_sample() once at least
  * MM_PRESSURE_POLL_INTERVAL_NS has elapsed since the previous sample, and
- * computes `*out_next_ticks` for the current heartbeat `current_hz`.
- * Returns 1 if a 1 Hz sample was taken, 0 if deferred (heartbeat sped up). */
+ * computes `*out_next_ticks` capped at MM_PRESSURE_MAX_REARM_TICKS so a
+ * 2000 Hz -> 64 Hz heartbeat slowdown never delays the next check past 0.5 s.
+ * Returns 1 if a 1 Hz sample was taken, 0 if deferred. */
 int mm_pressure_timer_step(uint64_t now_ns, uint32_t current_hz,
                            uint64_t free_frames, uint64_t *out_next_ticks);
 
-/* Drain any pending pressure transition log and callbacks at PASSIVE_LEVEL.
- * No-op if called above PASSIVE_LEVEL or when nothing is pending. */
+/* Drain all pending pressure transitions (logs and callbacks) in FIFO order
+ * at PASSIVE_LEVEL. No-op above PASSIVE_LEVEL or when the ring is empty. */
 void mm_pressure_dispatch_pending(void);
 
 /* ---- Blocking allocation & wakeup seam ----------------------------------- */
 
 /* Notify waiting allocators that physical frames were returned to the PMM.
  * Called by pmm_free_frame() / pmm_free_contiguous() after releasing the PMM
- * lock. Zero-waiter fast path is a single atomic load. */
+ * lock. Broadcast-wakes all blocked waiters; zero-waiter fast path is one
+ * atomic load. */
 void mm_pressure_notify_frames_freed(uint64_t freed_count);
 
 /* Blocking single-frame allocator for sleepable PASSIVE_LEVEL callers.
  * Captures the absolute deadline at entry (covering the initial allocation
  * attempt, bounded non-blocking reclaim, and retries). On exhaustion at
  * PASSIVE_LEVEL, records a QUOTA_STALL_MEM stall, runs bounded non-blocking
- * reclaim, queues async disk flush, and waits on generation-aware frame-free
- * notifications with publish-then-recheck ordering. Fails fast (returns 0
- * without sleeping) above PASSIVE_LEVEL, before mm_pressure_init(), or when
- * timeout_ms == 0. */
+ * reclaim, queues async disk flush, and blocks (THREAD_BLOCKED) on the
+ * generation-aware wait queue until woken by frame release or deadline.
+ * Fails fast (returns 0 without sleeping) above PASSIVE_LEVEL, before
+ * mm_pressure_init(), or when timeout_ms == 0. */
 uintptr_t pmm_alloc_frame_wait(uint32_t timeout_ms);
 
 #ifdef KERNEL_TESTS
-/* Snapshot/restore the hysteresis state machine and pause live background
- * timer/workqueue interference while unit tests run deterministic sequences. */
-typedef struct mm_pressure_test_state {
+typedef struct mm_pressure_pending_entry {
     mm_pressure_level_t level;
-    uint8_t  below_streak[MM_PRESSURE_LEVEL_COUNT - 1];
-    uint8_t  above_streak[MM_PRESSURE_LEVEL_COUNT - 1];
-    uint8_t  pending_valid;
-    mm_pressure_level_t pending_level;
-    uint64_t pending_free_frames;
-    uint64_t last_poll_ns;
-    int      dispatch_queued;
+    uint64_t            free_frames;
+} mm_pressure_pending_entry_t;
+
+typedef struct mm_pressure_test_state {
+    mm_pressure_level_t         level;
+    uint8_t                     below_streak[MM_PRESSURE_LEVEL_COUNT - 1];
+    uint8_t                     above_streak[MM_PRESSURE_LEVEL_COUNT - 1];
+    uint32_t                    pending_head;
+    uint32_t                    pending_count;
+    mm_pressure_pending_entry_t pending_ring[MM_PRESSURE_PENDING_RING];
+    uint64_t                    last_poll_ns;
+    int                         dispatch_queued;
 } mm_pressure_test_state_t;
 
 void mm_pressure_test_save_and_reset(mm_pressure_test_state_t *saved);
 void mm_pressure_test_restore(const mm_pressure_test_state_t *saved);
 void mm_pressure_test_set_last_poll_ns(uint64_t ns);
 
-/* Optional hook invoked inside pmm_alloc_frame_wait() right after the initial
- * pmm_alloc_frame() fails and right BEFORE publishing the waiter count. */
 typedef void (*mm_pressure_test_hook_t)(void *ctx);
 void mm_pressure_test_set_before_wait_hook(mm_pressure_test_hook_t hook, void *ctx);
-
-/* Optional hook invoked right BEFORE the initial pmm_alloc_frame() inside
- * pmm_alloc_frame_wait(), to simulate contention/delay in the initial attempt. */
 void mm_pressure_test_set_initial_hook(mm_pressure_test_hook_t hook, void *ctx);
 
-/* Simulate sys_wq pool exhaustion (1 = force workqueue_enqueue failure, 0 = normal). */
-void mm_pressure_test_fail_enqueue_set(int fail);
-int  mm_pressure_test_is_dispatch_queued(void);
-int  mm_pressure_test_has_pending(void);
+void     mm_pressure_test_fail_enqueue_set(int fail);
+int      mm_pressure_test_is_dispatch_queued(void);
+uint32_t mm_pressure_test_pending_count(void);
 
-/* Generation-aware wait/notify test helpers for multi-waiter regression. */
 uint64_t mm_pressure_test_get_free_gen(void);
 uint64_t mm_pressure_test_get_wakeups(void);
 uint64_t mm_pressure_test_get_async_flushes(void);

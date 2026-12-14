@@ -220,6 +220,19 @@ Poll PMM free-frame count at 1 Hz; broadcast pressure level to registered callba
   - P3, plan pass at `ec3cdf280`, `src/kernel/mm/pressure.c:422-435`
   - Recommendation: Capture the absolute deadline at entry, check remaining budget before subsequent reclaim and retry work, and test elapsed time with a controlled delay in the initial attempt.
 
+- [ ] Heartbeat slowdown leaves the outstanding timer armed for up to 31.25 seconds
+  - P2, plan pass at `a64b0269e`, `src/kernel/mm/pressure.c:300-301`
+  - Recommendation: Schedule against a monotonic deadline through a timer mechanism that responds to heartbeat changes, or rearm outstanding pressure timers when the rate changes. Test a real armed timer across a 2000 Hz to 64 Hz transition.
+- [ ] Yield polling can starve the thread that would satisfy an allocation
+  - P2, plan pass at `a64b0269e`, `src/kernel/mm/pressure.c:306-314`
+  - Recommendation: Use a scheduler-backed timed wait with atomic generation rechecking and broadcast wakeup. Test actual concurrent waiters with a lower-priority freeing thread and verify allocation succeeds before the deadline.
+- [ ] Queue saturation can still erase a qualified pressure transition
+  - P2, plan pass at `a64b0269e`, `src/kernel/mm/pressure.c:431-441`
+  - Recommendation: Preserve undelivered qualifying transitions across queue admission failures and worker delays. Add a regression that drives HIGH followed by NORMAL while dispatch is unavailable, then restores normal workqueue admission and verifies delivery.
+- [ ] The PSI regression accepts zero measured stall time
+  - P3, plan pass at `a64b0269e`, `src/kernel/test/test_pressure.c:540-557`
+  - Recommendation: Inject allocation exhaustion through a real user_vm commit, allow a controlled stall followed by reclaim, aggregate the stall accounting, and assert a strictly positive memory stall delta.
+
 
 ---
 

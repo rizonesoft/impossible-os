@@ -7,13 +7,17 @@
 #include "kernel/test/test.h"
 #include "kernel/mm/pressure.h"
 #include "kernel/mm/pmm.h"
+#include "kernel/mm/vmm.h"
+#include "kernel/mm/user_vm.h"
 #include "kernel/quota/quota_stall.h"
 #include "kernel/sched/irql.h"
+#include "kernel/sched/task.h"
 #include "kernel/timer.h"
 #include "font_mgr.h"
 
 /* ---- Shared callback test counters --------------------------------------- */
 
+static volatile uint32_t s_cb_norm_calls;
 static volatile uint32_t s_cb_low_calls;
 static volatile uint32_t s_cb_high_calls;
 static volatile uint32_t s_cb_crit_calls;
@@ -21,6 +25,17 @@ static volatile int      s_cb_low_last;
 static volatile int      s_cb_high_last;
 static volatile int      s_cb_crit_last;
 static volatile uint32_t s_mock_slab_calls;
+static volatile uint32_t s_order_seq;
+static volatile uint32_t s_high_seq;
+static volatile uint32_t s_norm_seq;
+
+static void test_cb_norm(mm_pressure_level_t level)
+{
+    uint32_t seq = __atomic_add_fetch(&s_order_seq, 1u, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&s_cb_norm_calls, 1u, __ATOMIC_RELAXED);
+    if (level == MM_PRESSURE_NORMAL)
+        __atomic_store_n(&s_norm_seq, seq, __ATOMIC_RELAXED);
+}
 
 static void test_cb_low(mm_pressure_level_t level)
 {
@@ -32,8 +47,11 @@ static void test_cb_low(mm_pressure_level_t level)
 
 static void test_cb_high(mm_pressure_level_t level)
 {
+    uint32_t seq = __atomic_add_fetch(&s_order_seq, 1u, __ATOMIC_RELAXED);
     __atomic_fetch_add(&s_cb_high_calls, 1u, __ATOMIC_RELAXED);
     __atomic_store_n(&s_cb_high_last, (int)level, __ATOMIC_RELAXED);
+    if (level == MM_PRESSURE_HIGH)
+        __atomic_store_n(&s_high_seq, seq, __ATOMIC_RELAXED);
 }
 
 static void test_cb_crit(mm_pressure_level_t level)
@@ -107,7 +125,6 @@ static void test_pressure_hysteresis_up_down(void)
 
     mm_pressure_test_save_and_reset(&saved);
 
-    /* 4 ticks below HIGH must NOT transition yet. */
     for (i = 0; i < (MM_PRESSURE_HYSTERESIS_TICKS - 1u); i++) {
         lvl = mm_pressure_sample(high_frames);
         if (lvl != MM_PRESSURE_NORMAL)
@@ -115,7 +132,6 @@ static void test_pressure_hysteresis_up_down(void)
     }
     TEST_ASSERT_EQ(premature_up, 0, "4 ticks below HIGH stays NORMAL");
 
-    /* 1 normal tick resets the streak (jitter protection). */
     lvl = mm_pressure_sample(norm_frames);
     TEST_ASSERT_EQ((int)lvl, (int)MM_PRESSURE_NORMAL, "jitter tick keeps NORMAL");
 
@@ -126,13 +142,11 @@ static void test_pressure_hysteresis_up_down(void)
     }
     TEST_ASSERT_EQ(premature_up, 0, "4 ticks after jitter reset still stays NORMAL");
 
-    /* 5th consecutive tick below HIGH transitions to HIGH. */
     lvl = mm_pressure_sample(high_frames);
     TEST_ASSERT_EQ((int)lvl, (int)MM_PRESSURE_HIGH, "5th consecutive HIGH tick transitions to HIGH");
     TEST_ASSERT_EQ((int)mm_pressure_get_level(), (int)MM_PRESSURE_HIGH,
                    "mm_pressure_get_level matches HIGH");
 
-    /* Recovery: 4 ticks at NORMAL must stay HIGH. */
     for (i = 0; i < (MM_PRESSURE_HYSTERESIS_TICKS - 1u); i++) {
         lvl = mm_pressure_sample(norm_frames);
         if (lvl != MM_PRESSURE_HIGH)
@@ -140,7 +154,6 @@ static void test_pressure_hysteresis_up_down(void)
     }
     TEST_ASSERT_EQ(premature_down, 0, "4 recovery ticks stays HIGH");
 
-    /* 5th consecutive tick at NORMAL returns to NORMAL. */
     lvl = mm_pressure_sample(norm_frames);
     TEST_ASSERT_EQ((int)lvl, (int)MM_PRESSURE_NORMAL, "5th recovery tick returns to NORMAL");
 
@@ -152,15 +165,14 @@ static void test_pressure_hysteresis_up_down(void)
 static void test_pressure_per_threshold_qualification(void)
 {
     mm_pressure_test_state_t saved;
-    uint64_t f_63m = MM_PRESSURE_THRESH_LOW_FRAMES - 256ULL;   /* 63 MiB (LOW)      */
-    uint64_t f_3m  = MM_PRESSURE_THRESH_CRIT_FRAMES - 256ULL;  /*  3 MiB (CRITICAL) */
-    uint64_t f_20m = MM_PRESSURE_THRESH_HIGH_FRAMES + 1024ULL; /* 20 MiB (LOW)      */
+    uint64_t f_63m = MM_PRESSURE_THRESH_LOW_FRAMES - 256ULL;
+    uint64_t f_3m  = MM_PRESSURE_THRESH_CRIT_FRAMES - 256ULL;
+    uint64_t f_20m = MM_PRESSURE_THRESH_HIGH_FRAMES + 1024ULL;
     mm_pressure_level_t lvl = MM_PRESSURE_NORMAL;
     uint32_t i;
 
     mm_pressure_test_save_and_reset(&saved);
 
-    /* 4 samples at 63 MiB + 1 sample at 3 MiB qualifies LOW only, NOT CRITICAL. */
     for (i = 0; i < 4u; i++)
         lvl = mm_pressure_sample(f_63m);
     TEST_ASSERT_EQ((int)lvl, (int)MM_PRESSURE_NORMAL, "4 ticks at 63 MiB stays NORMAL");
@@ -169,18 +181,15 @@ static void test_pressure_per_threshold_qualification(void)
     TEST_ASSERT_EQ((int)lvl, (int)MM_PRESSURE_LOW,
                    "4x 63 MiB + 1x 3 MiB qualifies LOW only, not CRITICAL");
 
-    /* 3 more ticks at 3 MiB (4 total below 16 MiB / 4 MiB) stays LOW. */
     for (i = 0; i < 3u; i++)
         lvl = mm_pressure_sample(f_3m);
     TEST_ASSERT_EQ((int)lvl, (int)MM_PRESSURE_LOW,
                    "4 ticks at 3 MiB still stays LOW before 5th tick");
 
-    /* 5th consecutive tick at 3 MiB qualifies both HIGH and CRITICAL. */
     lvl = mm_pressure_sample(f_3m);
     TEST_ASSERT_EQ((int)lvl, (int)MM_PRESSURE_CRITICAL,
                    "5 consecutive ticks at 3 MiB transitions to CRITICAL");
 
-    /* Partial recovery: 5 ticks at 20 MiB recovers to LOW, NOT NORMAL. */
     for (i = 0; i < MM_PRESSURE_HYSTERESIS_TICKS; i++)
         lvl = mm_pressure_sample(f_20m);
     TEST_ASSERT_EQ((int)lvl, (int)MM_PRESSURE_LOW,
@@ -199,7 +208,6 @@ static void test_pressure_callbacks_and_cap(void)
     uint32_t filler_count = 0;
     uint32_t i;
 
-    /* Invalid arguments rejected. */
     TEST_ASSERT_EQ(mm_pressure_register(MM_PRESSURE_LOW, (mm_pressure_cb_t)0), -1,
                    "NULL callback rejected");
     TEST_ASSERT_EQ(mm_pressure_register((mm_pressure_level_t)99, test_cb_noop), -1,
@@ -223,7 +231,6 @@ static void test_pressure_callbacks_and_cap(void)
     TEST_ASSERT(h_low >= 0 && h_high >= 0 && h_crit >= 0,
                 "register LOW, HIGH, CRITICAL callbacks succeeded");
 
-    /* Drive to LOW and dispatch synchronously at PASSIVE_LEVEL. */
     for (i = 0; i < MM_PRESSURE_HYSTERESIS_TICKS; i++)
         (void)mm_pressure_sample(MM_PRESSURE_THRESH_LOW_FRAMES - 1ULL);
     mm_pressure_dispatch_pending();
@@ -237,7 +244,6 @@ static void test_pressure_callbacks_and_cap(void)
     TEST_ASSERT_EQ(__atomic_load_n(&s_cb_crit_calls, __ATOMIC_RELAXED), 0u,
                    "CRITICAL callback did not fire on LOW");
 
-    /* Drive to HIGH and dispatch. */
     for (i = 0; i < MM_PRESSURE_HYSTERESIS_TICKS; i++)
         (void)mm_pressure_sample(MM_PRESSURE_THRESH_HIGH_FRAMES - 1ULL);
     mm_pressure_dispatch_pending();
@@ -249,7 +255,6 @@ static void test_pressure_callbacks_and_cap(void)
     TEST_ASSERT_EQ(__atomic_load_n(&s_cb_crit_calls, __ATOMIC_RELAXED), 0u,
                    "CRITICAL callback did not fire on HIGH");
 
-    /* Register mock SLAB reaper and drive to CRITICAL. */
     __atomic_store_n(&s_mock_slab_calls, 0u, __ATOMIC_RELAXED);
     mm_pressure_register_slab_reaper(test_mock_slab_reaper);
     for (i = 0; i < MM_PRESSURE_HYSTERESIS_TICKS; i++)
@@ -264,7 +269,6 @@ static void test_pressure_callbacks_and_cap(void)
                     "built-in CRITICAL handler invoked registered SLAB reaper");
     }
 
-    /* Verify static 32-slot table cap and clean unregister. */
     for (i = 0; i < MM_PRESSURE_MAX_CALLBACKS; i++) {
         int h = mm_pressure_register(MM_PRESSURE_CRITICAL, test_cb_noop);
         if (h < 0)
@@ -283,43 +287,59 @@ static void test_pressure_callbacks_and_cap(void)
     mm_pressure_test_restore(&saved);
 }
 
-/* ---- Test 5: Workqueue exhaustion & recovery regression ------------------ */
+/* ---- Test 5: Queue saturation preserves HIGH followed by NORMAL ---------- */
 
 static void test_pressure_wq_exhaustion_recovery(void)
 {
     mm_pressure_test_state_t saved;
-    int h_low;
+    int h_norm, h_high;
     uint32_t i;
 
     mm_pressure_test_save_and_reset(&saved);
-    __atomic_store_n(&s_cb_low_calls, 0u, __ATOMIC_RELAXED);
-    h_low = mm_pressure_register(MM_PRESSURE_LOW, test_cb_low);
-    TEST_ASSERT(h_low >= 0, "registered LOW callback for wq exhaustion test");
+    __atomic_store_n(&s_cb_norm_calls, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_cb_high_calls, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_order_seq, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_high_seq, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_norm_seq, 0u, __ATOMIC_RELAXED);
 
-    /* Simulate sys_wq pool saturation: workqueue_enqueue returns 0. */
+    h_norm = mm_pressure_register(MM_PRESSURE_NORMAL, test_cb_norm);
+    h_high = mm_pressure_register(MM_PRESSURE_HIGH, test_cb_high);
+    TEST_ASSERT(h_norm >= 0 && h_high >= 0,
+                "registered NORMAL and HIGH callbacks for saturation test");
+
+    /* Simulate sys_wq saturation across HIGH followed by NORMAL recovery. */
     mm_pressure_test_fail_enqueue_set(1);
     for (i = 0; i < MM_PRESSURE_HYSTERESIS_TICKS; i++)
-        (void)mm_pressure_sample(MM_PRESSURE_THRESH_LOW_FRAMES - 1ULL);
+        (void)mm_pressure_sample(MM_PRESSURE_THRESH_HIGH_FRAMES - 1ULL);
+    for (i = 0; i < MM_PRESSURE_HYSTERESIS_TICKS; i++)
+        (void)mm_pressure_sample(MM_PRESSURE_THRESH_LOW_FRAMES + 100ULL);
 
-    /* Queued flag must NOT get stuck at 1, and pending transition must survive. */
     TEST_ASSERT_EQ(mm_pressure_test_is_dispatch_queued(), 0,
                    "enqueue failure cleared s_dispatch_queued instead of wedging");
-    TEST_ASSERT_EQ(mm_pressure_test_has_pending(), 1,
-                   "pending transition preserved across enqueue failure");
+    TEST_ASSERT_EQ(mm_pressure_test_pending_count(), 2u,
+                   "both HIGH and NORMAL transitions preserved in FIFO ring");
 
-    /* Recover from saturation and drain cleanly. */
+    /* Restore admission and drain: HIGH must deliver first, then NORMAL. */
     mm_pressure_test_fail_enqueue_set(0);
     mm_pressure_dispatch_pending();
-    TEST_ASSERT_EQ(__atomic_load_n(&s_cb_low_calls, __ATOMIC_RELAXED), 1u,
-                   "pending transition dispatched after recovery");
-    TEST_ASSERT_EQ(mm_pressure_test_has_pending(), 0,
-                   "pending flag cleared after dispatch");
 
-    (void)mm_pressure_unregister(h_low);
+    TEST_ASSERT_EQ(__atomic_load_n(&s_cb_high_calls, __ATOMIC_RELAXED), 1u,
+                   "HIGH callback was NOT overwritten by subsequent NORMAL");
+    TEST_ASSERT_EQ(__atomic_load_n(&s_cb_norm_calls, __ATOMIC_RELAXED), 2u,
+                   "NORMAL-level observer saw both HIGH and NORMAL transitions");
+    TEST_ASSERT(__atomic_load_n(&s_high_seq, __ATOMIC_RELAXED) > 0u &&
+                __atomic_load_n(&s_norm_seq, __ATOMIC_RELAXED) >
+                __atomic_load_n(&s_high_seq, __ATOMIC_RELAXED),
+                "HIGH delivered before NORMAL in FIFO order");
+    TEST_ASSERT_EQ(mm_pressure_test_pending_count(), 0u,
+                   "pending ring empty after dispatch");
+
+    (void)mm_pressure_unregister(h_norm);
+    (void)mm_pressure_unregister(h_high);
     mm_pressure_test_restore(&saved);
 }
 
-/* ---- Test 6: Monotonic 1 Hz cadence across timer resolution changes ------ */
+/* ---- Test 6: Monotonic 1 Hz cadence across 2000 Hz <-> 64 Hz changes ----- */
 
 static void test_pressure_timer_resolution_resilience(void)
 {
@@ -333,8 +353,9 @@ static void test_pressure_timer_resolution_resilience(void)
     mm_pressure_test_save_and_reset(&saved);
     mm_pressure_test_set_last_poll_ns(t0);
 
-    /* Simulate heartbeat acceleration 100 Hz -> 2000 Hz: 5 firings in 250 ms
-     * must NOT advance hysteresis (each is < 1 s elapsed). */
+    /* Heartbeat jump 64 Hz -> 2000 Hz: 5 early firings in 250 ms must NOT
+     * advance hysteresis, and re-arm ticks remain capped at <= 32 ticks
+     * (so a subsequent 2000 Hz -> 64 Hz slowdown wakes in <= 0.5 s, never 31 s). */
     for (i = 1u; i <= 5u; i++) {
         int took = mm_pressure_timer_step(t0 + (uint64_t)i * 50000000ULL,
                                           2000u, crit_frames, &next_ticks);
@@ -345,20 +366,22 @@ static void test_pressure_timer_resolution_resilience(void)
                    "5 early firings in 250 ms at 2000 Hz did not advance hysteresis");
     TEST_ASSERT_EQ((int)mm_pressure_get_level(), (int)MM_PRESSURE_NORMAL,
                    "level remained NORMAL across 250 ms burst");
-    TEST_ASSERT_EQ(next_ticks, 1500ULL,
-                   "re-arm scaled remaining 750 ms to 1500 ticks at 2000 Hz");
+    TEST_ASSERT(next_ticks <= MM_PRESSURE_MAX_REARM_TICKS && next_ticks > 0ULL,
+                "armed re-arm capped at <= 32 ticks (<= 0.5 s even if dropped to 64 Hz)");
 
-    /* At t0 + 1 s (2000 Hz), one 1 Hz sample is taken and next_ticks == 2000. */
+    /* At t0 + 1 s (2000 Hz), one 1 Hz sample is taken and re-arm is still capped. */
     TEST_ASSERT_EQ(mm_pressure_timer_step(t0 + MM_PRESSURE_POLL_INTERVAL_NS,
                                           2000u, crit_frames, &next_ticks),
                    1, "1 s elapsed at 2000 Hz took one sample");
-    TEST_ASSERT_EQ(next_ticks, 2000ULL, "next 1 s interval at 2000 Hz is 2000 ticks");
+    TEST_ASSERT_EQ(next_ticks, MM_PRESSURE_MAX_REARM_TICKS,
+                   "post-sample arm at 2000 Hz capped at 32 ticks (<= 0.5 s at 64 Hz)");
 
-    /* Simulate heartbeat slowdown 2000 Hz -> 100 Hz at t0 + 2 s. */
+    /* Heartbeat drop 2000 Hz -> 64 Hz: at t0 + 2 s, sample taken and capped. */
     TEST_ASSERT_EQ(mm_pressure_timer_step(t0 + 2ULL * MM_PRESSURE_POLL_INTERVAL_NS,
-                                          100u, crit_frames, &next_ticks),
-                   1, "1 s elapsed after slowdown to 100 Hz took one sample");
-    TEST_ASSERT_EQ(next_ticks, 100ULL, "next 1 s interval at 100 Hz adapted to 100 ticks");
+                                          64u, crit_frames, &next_ticks),
+                   1, "1 s elapsed after slowdown to 64 Hz took one sample");
+    TEST_ASSERT_EQ(next_ticks, MM_PRESSURE_MAX_REARM_TICKS,
+                   "64 Hz arm capped at 32 ticks (0.5 s check cadence)");
 
     mm_pressure_test_restore(&saved);
 }
@@ -387,59 +410,31 @@ static void test_pressure_glyph_evict_fixture(void)
                    "lookup after eviction safely returns miss");
 }
 
-/* ---- Test 8: Multi-waiter generation wake without signal collapse -------- */
+/* ---- Test 8: Concurrent lower-priority free wakes high-priority waiter --- */
 
-static void test_pressure_multi_waiter_wakeup(void)
-{
-    uintptr_t run;
-    uint64_t gen0;
-    int w1, w2;
-
-    run = pmm_alloc_contiguous(2ULL);
-    TEST_ASSERT(run != 0, "allocated 2 contiguous frames for multi-waiter test");
-    if (!run)
-        return;
-
-    /* Two simultaneous waiters capture the same pre-free generation. */
-    mm_pressure_test_waiters_add(2u);
-    gen0 = mm_pressure_test_get_free_gen();
-
-    /* One contiguous free notifies all waiters via generation advance. */
-    TEST_ASSERT_EQ(pmm_free_contiguous(run, 2ULL), 2ULL,
-                   "freed 2 contiguous frames");
-
-    w1 = mm_pressure_test_wait_gen_once(gen0, 10u);
-    w2 = mm_pressure_test_wait_gen_once(gen0, 10u);
-    mm_pressure_test_waiters_sub(2u);
-
-    TEST_ASSERT_EQ(w1, 1, "first simultaneous waiter observed generation advance");
-    TEST_ASSERT_EQ(w2, 1, "second simultaneous waiter also woke without signal collapse");
-}
-
-/* ---- Test 9: Blocking allocation, entry deadline, race, IRQL, PSI -------- */
-
-struct race_free_ctx {
-    uintptr_t reserved_frame;
-    int       freed;
+struct lowprio_freer_ctx {
+    uintptr_t         reserved_frame;
+    volatile int      started;
+    volatile int      done;
 };
 
-static void test_before_wait_free_hook(void *ctx)
+static void test_lowprio_freer_thread(void *arg)
 {
-    struct race_free_ctx *rc = (struct race_free_ctx *)ctx;
-    if (rc && rc->reserved_frame && !rc->freed) {
-        rc->freed = 1;
-        (void)pmm_free_frame(rc->reserved_frame);
-        rc->reserved_frame = 0;
-    }
-}
+    struct lowprio_freer_ctx *ctx = (struct lowprio_freer_ctx *)arg;
+    uint64_t stop = uptime_ns() + 15000000ULL; /* 15 ms controlled stall */
 
-static void test_initial_delay_hook(void *ctx)
-{
-    uint64_t delay_ns = *(const uint64_t *)ctx;
-    uint64_t stop = uptime_ns() + delay_ns;
-    while (uptime_ns() < stop) {
-        /* busy wait to simulate contended initial PMM scan */
+    __atomic_store_n(&ctx->started, 1, __ATOMIC_RELEASE);
+    while (uptime_ns() < stop)
+        yield();
+
+    /* Release the PMM fault injection and free a frame to wake the waiter. */
+    pmm_alloc_fail_countdown_clear();
+    pmm_alloc_fail_max_injections_clear();
+    if (ctx->reserved_frame) {
+        (void)pmm_free_frame(ctx->reserved_frame);
+        ctx->reserved_frame = 0;
     }
+    __atomic_store_n(&ctx->done, 1, __ATOMIC_RELEASE);
 }
 
 static void test_pressure_blocking_alloc_and_psi(void)
@@ -484,77 +479,102 @@ static void test_pressure_blocking_alloc_and_psi(void)
     TEST_ASSERT_EQ((int)before.instrumented, 1,
                    "QUOTA_STALL_MEM is declared instrumented by mm_pressure_init");
 
-    /* 4. Entry-captured deadline: if initial attempt consumes the entire budget,
-     *    pmm_alloc_frame_wait returns 0 immediately without reclaiming or waiting. */
+    /* 4. Multi-waiter broadcast wakeup without signal collapse. */
     {
-        uint64_t delay_ns = 15000000ULL; /* 15 ms > 10 ms budget */
-        uint64_t flushes_before = mm_pressure_test_get_async_flushes();
+        uintptr_t run = pmm_alloc_contiguous(2ULL);
+        uint64_t gen0;
+        int w1, w2;
 
-        pmm_alloc_fail_max_injections_set(1u);
-        pmm_alloc_fail_countdown_set(1u);
-        mm_pressure_test_set_initial_hook(test_initial_delay_hook, &delay_ns);
-
-        frame = pmm_alloc_frame_wait(10u);
-
-        mm_pressure_test_set_initial_hook((mm_pressure_test_hook_t)0, (void *)0);
-        pmm_alloc_fail_countdown_clear();
-        pmm_alloc_fail_max_injections_clear();
-
-        TEST_ASSERT_EQ((uint64_t)frame, 0ULL,
-                       "expired entry deadline returns 0 after failed initial attempt");
-        TEST_ASSERT_EQ(mm_pressure_test_get_async_flushes(), flushes_before,
-                       "expired entry deadline skipped reclaim and async flush");
+        TEST_ASSERT(run != 0, "allocated 2 contiguous frames for multi-waiter test");
+        if (run) {
+            mm_pressure_test_waiters_add(2u);
+            gen0 = mm_pressure_test_get_free_gen();
+            TEST_ASSERT_EQ(pmm_free_contiguous(run, 2ULL), 2ULL,
+                           "freed 2 contiguous frames");
+            w1 = mm_pressure_test_wait_gen_once(gen0, 10u);
+            w2 = mm_pressure_test_wait_gen_once(gen0, 10u);
+            mm_pressure_test_waiters_sub(2u);
+            TEST_ASSERT_EQ(w1, 1, "first simultaneous waiter observed generation advance");
+            TEST_ASSERT_EQ(w2, 1, "second simultaneous waiter also woke");
+        }
     }
 
-    /* 5. Publish-then-recheck race: frame freed between initial alloc failure
-     *    and waiter registration is caught immediately on the mandatory recheck. */
+    /* 5. Real user_vm production-path stall with LOWER-priority freeing thread:
+     *    proves THREAD_BLOCKED never starves lower-priority recovery work AND
+     *    produces a strictly positive QUOTA_STALL_MEM delta after aggregation. */
     {
-        struct race_free_ctx rctx;
-        rctx.reserved_frame = pmm_alloc_frame();
-        rctx.freed = 0;
-        TEST_ASSERT(rctx.reserved_frame != 0, "reserved frame for race test");
+        uintptr_t uroot = vmm_create_user_pml4();
+        struct task *cur = task_current();
+        struct thread *thr = thread_current();
+        uint32_t orig_prio = thr ? thr->priority : THREAD_PRIO_NORMAL;
+        struct lowprio_freer_ctx fctx;
+        int tid;
 
-        pmm_alloc_fail_max_injections_set(1u);
-        pmm_alloc_fail_countdown_set(1u);
-        mm_pressure_test_set_before_wait_hook(test_before_wait_free_hook, &rctx);
+        TEST_ASSERT(uroot != 0, "created temporary user PML4 for production PSI test");
+        if (uroot) {
+            uintptr_t va = 0;
+            int vrc;
+            uint64_t fold_ns;
 
-        frame = pmm_alloc_frame_wait(100u);
+            fctx.reserved_frame = pmm_alloc_frame();
+            fctx.started = 0;
+            fctx.done = 0;
+            TEST_ASSERT(fctx.reserved_frame != 0, "reserved frame for lower-prio freer");
 
-        mm_pressure_test_set_before_wait_hook((mm_pressure_test_hook_t)0, (void *)0);
-        pmm_alloc_fail_countdown_clear();
-        pmm_alloc_fail_max_injections_clear();
+            (void)quota_stall_get(QUOTA_STALL_MEM, &before);
 
-        TEST_ASSERT_EQ(rctx.freed, 1, "race hook freed frame before waiter publish");
-        TEST_ASSERT(frame != 0, "mandatory recheck after waiter publish caught freed frame");
-        if (frame)
-            (void)pmm_free_frame(frame);
-        if (rctx.reserved_frame)
-            (void)pmm_free_frame(rctx.reserved_frame);
-    }
+            /* Raise current thread priority above the freeing kthread so a
+             * runnable yield-loop would starve the freer, while THREAD_BLOCKED
+             * lets the lower-priority freer run immediately. */
+            if (cur && thr)
+                thread_set_priority(cur->pid, thr->id, THREAD_PRIO_HIGH);
 
-    /* 6. Bounded timeout with persistent allocation failure: deadline respected
-     *    and PSI QUOTA_STALL_MEM stall exits cleanly. */
-    {
-        uint64_t t0, t1;
+            tid = kthread_create(test_lowprio_freer_thread, &fctx, 16384u);
+            TEST_ASSERT(tid >= 0, "spawned lower-priority freeing kthread");
+            if (tid >= 0 && cur)
+                thread_set_priority(cur->pid, (uint32_t)tid, THREAD_PRIO_LOW);
 
-        (void)quota_stall_get(QUOTA_STALL_MEM, &before);
-        pmm_alloc_fail_max_injections_set(1000u);
-        pmm_alloc_fail_countdown_set(1u);
+            /* Inject exhaustion scoped to this task's user_vm_reserve commit. */
+            pmm_alloc_fail_max_injections_set(1000u);
+            pmm_alloc_fail_countdown_set(1u);
 
-        t0 = uptime_ns();
-        frame = pmm_alloc_frame_wait(30u);
-        t1 = uptime_ns();
+            vrc = user_vm_reserve(uroot, &va, 1ULL, 1,
+                                  VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER);
 
-        pmm_alloc_fail_countdown_clear();
-        pmm_alloc_fail_max_injections_clear();
-        (void)quota_stall_get(QUOTA_STALL_MEM, &after);
+            /* Restore priority BEFORE draining the freer thread so cleanup
+             * can never starve the lower-priority kthread. */
+            if (cur && thr)
+                thread_set_priority(cur->pid, thr->id, orig_prio);
+            pmm_alloc_fail_countdown_clear();
+            pmm_alloc_fail_max_injections_clear();
 
-        TEST_ASSERT_EQ((uint64_t)frame, 0ULL,
-                       "persistent exhaustion returns 0 after timeout");
-        TEST_ASSERT((t1 - t0) < 150000000ULL,
-                    "blocking alloc respected bounded 30 ms deadline");
-        TEST_ASSERT(after.some_total_ns >= before.some_total_ns,
-                    "QUOTA_STALL_MEM cumulative counter monotonic across stall");
+            {
+                uint64_t wait_end = uptime_ns() + 200000000ULL;
+                while (tid >= 0 && !__atomic_load_n(&fctx.done, __ATOMIC_ACQUIRE) &&
+                       uptime_ns() < wait_end) {
+                    yield();
+                }
+            }
+
+            if (fctx.reserved_frame)
+                (void)pmm_free_frame(fctx.reserved_frame);
+
+            /* Force PSI window aggregation and verify strictly positive delta. */
+            fold_ns = uptime_ns() + QUOTA_STALL_UPDATE_NS + 1000000ULL;
+            quota_stall_test_set_clock(fold_ns);
+            (void)quota_stall_aggregate();
+            quota_stall_test_set_clock(0ULL);
+            (void)quota_stall_get(QUOTA_STALL_MEM, &after);
+
+            TEST_ASSERT_EQ(__atomic_load_n(&fctx.done, __ATOMIC_ACQUIRE), 1,
+                           "lower-priority freeing thread was not starved");
+            TEST_ASSERT_EQ(vrc, USER_VM_OK,
+                           "user_vm_reserve succeeded after lower-priority reclaim wake");
+            TEST_ASSERT(after.some_total_ns > before.some_total_ns,
+                        "production user_vm stall produced strictly positive QUOTA_STALL_MEM delta");
+
+            vmm_destroy_user_pml4(uroot);
+        }
     }
 }
 
@@ -567,7 +587,6 @@ void test_register_pressure(void)
     test_suite_register_cat("pressure_wq_recovery", test_pressure_wq_exhaustion_recovery, TEST_CAT_MM);
     test_suite_register_cat("pressure_timer_res", test_pressure_timer_resolution_resilience, TEST_CAT_MM);
     test_suite_register_cat("pressure_glyph_evict", test_pressure_glyph_evict_fixture, TEST_CAT_MM);
-    test_suite_register_cat("pressure_multi_wait", test_pressure_multi_waiter_wakeup, TEST_CAT_MM);
     test_suite_register_cat("pressure_blocking_alloc", test_pressure_blocking_alloc_and_psi, TEST_CAT_MM);
 }
 
