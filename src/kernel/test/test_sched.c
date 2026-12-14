@@ -3457,6 +3457,7 @@ static void test_sched_process_retirement_and_ap_wakeup(void)
         TEST_ASSERT_EQ(rc, 0x42, "normal-exit child returned status 0x42");
         TEST_ASSERT_EQ(rq_verify_invariants(sched_rq_dispatch_target()), 0,
                        "rq invariants valid after normal process exit + reap");
+        task_test_reclaim_tail_slot((uint32_t)pid_norm);
     }
 
     /* 2. Remote process termination with a queued sibling thread */
@@ -3489,6 +3490,7 @@ static void test_sched_process_retirement_and_ap_wakeup(void)
         TEST_ASSERT_EQ(rc, 0x55, "remotely terminated child returned status 0x55");
         TEST_ASSERT_EQ(rq_verify_invariants(sched_rq_dispatch_target()), 0,
                        "rq invariants valid after remote process termination + reap");
+        task_test_reclaim_tail_slot((uint32_t)pid_rem);
     }
 
     /* 3. AP-originated wakeup places waiter on BSP queue and executes it */
@@ -4284,6 +4286,20 @@ static void test_sched_named_mutant_handle_exhaustion_rollback(void)
                     "retry with initial_owner=1 grants initial ownership");
         mutex_unlock(&((MUTEX_OBJECT *)entry->object)->mutex);
         ObpFreeHandle(ht, h);
+        {
+            void *body = (void *)0;
+            void *bno = (void *)0;
+            if (ObLookupObjectByName("\\BaseNamedObjects\\TestRollbackMutant",
+                                     ObpMutexType, 0, &body) == 0 && body) {
+                ObMakeTemporaryObject(body);
+                if (ObLookupObjectByName("\\BaseNamedObjects", ObpDirectoryType, 0,
+                                         &bno) == 0 && bno) {
+                    ObpRemoveFromDirectory(bno, body);
+                    ObDereferenceObject(bno);
+                }
+                ObDereferenceObject(body);
+            }
+        }
     }
     if (dummy != INVALID_HANDLE_VALUE)
         (void)ssdt_dispatch(SSDT_NtClose, (uint64_t)(uint32_t)dummy, 0, 0, 0, 0, 0);

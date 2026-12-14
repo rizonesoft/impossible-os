@@ -142,8 +142,9 @@ static void mutex_dead_func(void *arg)
     mutex_unlock(&s_dead_mutex);
 }
 
-/* An unlock leaves no queued thread asleep, so that one terminated before it
- * takes the mutex strands nobody. */
+/* An unlock skips a dead waiter entry and hands ownership directly to the
+ * next live queued waiter (FIFO single-waiter handoff); each subsequent unlock
+ * passes ownership to the next waiter so nobody is stranded. */
 static void test_mutex_dead_waiter(void)
 {
     struct task *t = task_current();
@@ -173,7 +174,7 @@ static void test_mutex_dead_waiter(void)
                 asleep++;
         local_irq_restore(flags);
     }
-    TEST_ASSERT_EQ(asleep, 0u, "the unlock woke both");
+    TEST_ASSERT_EQ(asleep, 1u, "the unlock passed dead slot and woke one live waiter");
     for (i = 0; i < 1000u && s_dead_got < 2u; i++)
         yield();
     TEST_ASSERT_EQ(s_dead_got, 2u, "and both got the mutex");

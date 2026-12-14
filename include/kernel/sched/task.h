@@ -2301,3 +2301,10 @@ void tls_set_value(uint32_t pid, uint32_t index, uint64_t value);
 /* Switch from old_rsp to new_rsp. Saves callee-saved regs on old stack,
  * restores them from new stack, then returns into the new task. */
 extern void switch_context(uint64_t *old_rsp, uint64_t new_rsp);
+
+#ifdef KERNEL_TESTS
+/* Reclaim a reaped, cleaned-up tail slot (pid == num_tasks - 1) so kernel
+ * tests that exercise task_create() do not exhaust TASK_MAX=32 before UTEST
+ * runs (until general scheduler task-slot reuse ships). */
+void task_test_reclaim_tail_slot(uint32_t pid);
+#endif

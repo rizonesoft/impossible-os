@@ -938,6 +938,28 @@ static void task_release_reserved_slot(uint32_t pid)
     spin_unlock_irqrestore(&g_task_slot_lock, rflags);
 }
 
+#ifdef KERNEL_TESTS
+void task_test_reclaim_tail_slot(uint32_t pid)
+{
+    uint64_t rflags;
+
+    if (pid == 0u || pid >= TASK_MAX)
+        return;
+    spin_lock_irqsave(&g_task_slot_lock, &rflags);
+    if (pid + 1u == num_tasks &&
+        !s_task_slot_reserved[pid] &&
+        tasks[pid].state == TASK_DEAD &&
+        tasks[pid].cleaned_up &&
+        !tasks[pid].ob_process_obj) {
+        __atomic_store_n(&tasks[pid].published, 0u, __ATOMIC_RELEASE);
+        memset(&tasks[pid], 0, sizeof(tasks[pid]));
+        num_tasks = pid;
+        __atomic_fetch_add(&g_task_pub_gen, 1u, __ATOMIC_ACQ_REL);
+    }
+    spin_unlock_irqrestore(&g_task_slot_lock, rflags);
+}
+#endif
+
 void task_abort_create_txn(struct thread *thr)
 {
     uint64_t abort_irq;
