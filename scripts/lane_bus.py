@@ -4071,7 +4071,8 @@ def _validate_astra_receipts(
     by_job: dict[str, dict] = {}
     named_ids = set(receipts)
     section_jobs = _SectionJobs(todo_file, str(section), review_pin)
-    section_rows: list[dict] = []
+    section_entries: list[dict | None] = []
+    manifest_root = review_pin._checkout_of(manifest)
     with stream:
         for raw_b in stream:
             ln = raw_b.decode("utf-8", errors="replace")
@@ -4082,13 +4083,16 @@ def _validate_astra_receipts(
                 obj = json.loads(s)
             except ValueError:
                 section_jobs.torn_line(ln.rstrip("\n"))
+                if review_pin.unreadable_line_may_be(ln.rstrip("\n"), todo_file):
+                    section_entries.append(None)
                 continue
             section_jobs.row(obj)
             if isinstance(obj, dict) and section_jobs.ours(obj):
-                section_rows.append(obj)
+                section_entries.append(obj)
             jid = str(obj.get("jobId") or "").strip() if isinstance(obj, dict) else ""
             if jid and (jid in named_ids or section_jobs.ours(obj)):
                 by_job[jid] = obj
+    section_rows = [e for e in section_entries if isinstance(e, dict)]
     start_memo: list[str] = []
 
     def _covering_start() -> str:
@@ -4101,7 +4105,9 @@ def _validate_astra_receipts(
         if not start_memo:
             found = ""
             try:
-                raw = str(review_pin.section_start(manifest, todo_file, section) or "").strip()
+                raw = str(review_pin.section_start_in(
+                    reversed(section_entries), todo_file, section, root=manifest_root,
+                ) or "").strip()
             except Exception:  # fail-direction: no start read means only the claim base is accepted
                 raw = ""
             if raw and _git_ok(git_tree, "cat-file", "-e", f"{raw}^{{commit}}"):
@@ -4278,7 +4284,9 @@ def _validate_astra_receipts(
         return carry
 
     try:
-        found, readable = review_pin.newest_receipts(manifest, todo_file, section, PASS_KINDS_ALL)
+        found, readable = review_pin.newest_receipts_in(
+            reversed(section_entries), todo_file, section, PASS_KINDS_ALL, root=manifest_root,
+        )
     except Exception as exc:  # fail-direction: an unreadable manifest proves no chain
         raise BusError(f"the review chain of {todo_file} section {section} could not be read from {manifest} ({exc})") from exc
     plan = found.get("plan", (None, 0))[0]

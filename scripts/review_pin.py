@@ -815,6 +815,34 @@ def broker_log(receipt, root=None, prefer=False):
     return os.path.join(os.path.dirname(log), f"{m.group(2)}-{m.group(1)}.out")
 
 
+def newest_receipts_in(entries, todo, section, kinds, *, root=None, checked=False, first=False):
+    """Same newest-first selection as newest_receipts(), over an already-decoded iterable of entries
+    (each a manifest dict, or None representing an unreadable line that may belong to `todo`) in
+    newest-first order. Preserves refusal and unreadable-line semantics without reopening the manifest."""
+    found, age, refused = {}, 0, set()
+    sec_key = section_key(section) if section is not None else None
+    for raw in entries:
+        age += 1
+        if raw is None:
+            return found, False
+        if not isinstance(raw, dict) or raw.get("todo") != todo or raw.get("kind") not in kinds:
+            continue
+        if raw.get("refused") is True:
+            refused.add(raw.get("jobId"))
+            continue
+        if raw.get("jobId") in refused:
+            continue
+        if sec_key is not None and section_key(raw.get("section", "")) != sec_key:
+            continue
+        e = _located(dict(raw), root)
+        if checked and not receipt_complete(e):
+            continue
+        found.setdefault(e["kind"], (e, age))
+        if first or len(found) == len(kinds):
+            break
+    return found, True
+
+
 def newest_receipts(manifest, todo, section, kinds, checked=False, first=False):
     """(newest receipt per kind, readable) for one TODO, and one section unless `section` is None: the ONE
     reader of the manifest the commit gate (section_commit_gate._pass_receipts) and this module's bases share.
@@ -830,36 +858,20 @@ def newest_receipts(manifest, todo, section, kinds, checked=False, first=False):
     trusted. With `first`, the read ends at the first match of any kind (a question about the newest of
     several kinds together). Refused when the manifest cannot be read at all."""
     import json
-    found, age, refused = {}, 0, set()
     foreign = _foreign_root(manifest)
-    for line in _newest_first(manifest):               # Refused when the manifest cannot be read at all
-        if not line.strip():
-            continue
-        age += 1
-        try:
-            e = json.loads(line)
-        except ValueError:
-            if unreadable_line_may_be(line, todo):
-                return found, False
-            continue
-        if not isinstance(e, dict) or e.get("todo") != todo or e.get("kind") not in kinds:
-            continue
-        # An attempt the dispatcher refused before its review read nothing: its refusal row, and the row the
-        # broker registered for it at launch (older, same job id), are neither a pass nor a pass still running.
-        if e.get("refused") is True:
-            refused.add(e.get("jobId"))
-            continue
-        if e.get("jobId") in refused:
-            continue
-        if section is not None and section_key(e.get("section", "")) != section_key(section):
-            continue
-        _located(e, foreign)
-        if checked and not receipt_complete(e):
-            continue
-        found.setdefault(e["kind"], (e, age))
-        if first or len(found) == len(kinds):
-            break                                      # every kind has its newest: older lines cannot matter
-    return found, True
+
+    def _decoded():
+        for line in _newest_first(manifest):           # Refused when the manifest cannot be read at all
+            if not line.strip():
+                continue
+            try:
+                yield json.loads(line)
+            except ValueError:
+                if unreadable_line_may_be(line, todo):
+                    yield None
+                continue
+
+    return newest_receipts_in(_decoded(), todo, section, kinds, root=foreign, checked=checked, first=first)
 
 
 def section_chain(manifest, todo, section):
@@ -1263,6 +1275,15 @@ def plan_start(receipt):
     its head. The one reading section_start, section_status and the commit gate share."""
     inherited = receipt.get("inherit_base")
     return inherited if isinstance(inherited, str) and len(inherited) >= 7 else receipt["head"]
+
+
+def section_start_in(entries, todo, section, *, root=None):
+    """Where a section's code starts, evaluated over already-decoded newest-first manifest entries."""
+    found, ok = newest_receipts_in(entries, todo, section, ("plan",), root=root, checked=True, first=True)
+    if not ok and not found:
+        raise Refused(f"an unreadable manifest line may be a plan pass of {todo} section {section}")
+    plan = found.get("plan", (None, 0))[0]
+    return plan_start(plan) if plan else ""
 
 
 def section_start(manifest, todo, section):

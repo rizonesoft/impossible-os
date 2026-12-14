@@ -341,6 +341,34 @@ def test_failed_spend_lookup_raises_bus_retry_and_publishes_no_handoff(tmp_path:
     ho = next(iter(ho_all.values()))
     assert ho["review_carry"] is False and ho["state"] == "ready"
 
+    # 3. Single-pass receipt selection: if a newer blocking round is present in the initial manifest,
+    #    temporarily removing it on disk during newest_receipts_in still sees the frozen blocking round
+    #    and refuses carry (never selects the older clean round).
+    blocking_row = {
+        **_write_receipt(reviews, name="5-blocking-round.out", todo=todo, section=1, kind="round",
+                         head=head, base=base,
+                         body="- [high] P2: Blocker (src/a.c:1)\n  Recommendation: Fix.\nHIGHEST: P2\n"),
+        "index_tree": head_tree, "worktree_sha256": clean_work,
+    }
+    full_with_blocker = (manifest_backup.decode("utf-8") + json.dumps(blocking_row) + "\n").encode("utf-8")
+    manifest.write_bytes(full_with_blocker)
+    orig_newest_in = review_pin.newest_receipts_in
+
+    def hide_blocker_on_disk(*a, **kw):
+        manifest.write_bytes(manifest_backup)
+        try:
+            return orig_newest_in(*a, **kw)
+        finally:
+            manifest.write_bytes(full_with_blocker)
+
+    monkeypatch.setattr(review_pin, "newest_receipts_in", hide_blocker_on_disk)
+    # Use uncapped pin (pass_cap=20) so a clean chain WOULD carry, proving the blocking round is enforced!
+    monkeypatch.setattr(review_pin, "load_pin", lambda p=REPO / ".conclave" / "reviewers.toml": orig_load_pin(p))
+    with pytest.raises(lane_bus.BusError, match="blocking|severity|P2"):
+        lane_bus._validate_astra_receipts(
+            worker, todo, 1, base, head, [r["jobId"] for r in rows], claim_base=base,
+        )
+
 
 # ---------------------------------------------------------------------------- 3. Exhausted worker plan retry after handoff
 
