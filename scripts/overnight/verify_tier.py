@@ -200,7 +200,13 @@ def checks(tier: str, paths, root: Path = ROOT, paths_file: str = "<changed-path
     ]
     # The control-plane manifest names paths of any tier (a README beside the runner code included), and
     # its suite is owed whatever the extension makes the tier.
-    if (control_plane(paths) if control_plane else touches_control_plane(paths, root, deadline=deadline)):
+    if control_plane:
+        cp_hit = control_plane(paths)
+    elif deadline is not None and _runner_accepts(touches_control_plane, "deadline"):
+        cp_hit = touches_control_plane(paths, root, deadline=deadline)
+    else:
+        cp_hit = touches_control_plane(paths, root)
+    if cp_hit:
         out.append({"label": "runner-suite", "cmd": ["bash", "scripts/overnight/tests/run-all.sh"],
                     "heavy": True})
     if rank >= TIERS.index("tooling"):
@@ -477,7 +483,10 @@ def main(argv: list[str] | None = None) -> int:
         paths.append(p)
     if args.range_spec:
         try:
-            paths += range_paths(args.range_spec, deadline=deadline)
+            if deadline is not None and _runner_accepts(range_paths, "deadline"):
+                paths += range_paths(args.range_spec, deadline=deadline)
+            else:
+                paths += range_paths(args.range_spec)
         except (ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:  # fail-direction: exit 2
             print(f"verify_tier: {exc}", file=sys.stderr)
             return 2
@@ -486,7 +495,10 @@ def main(argv: list[str] | None = None) -> int:
     tested = None
     if args.run and args.range_spec:
         try:
-            tested, problem = checkout_problem(args.range_spec, deadline=deadline)
+            if deadline is not None and _runner_accepts(checkout_problem, "deadline"):
+                tested, problem = checkout_problem(args.range_spec, deadline=deadline)
+            else:
+                tested, problem = checkout_problem(args.range_spec)
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
             print(f"verify_tier: {exc}", file=sys.stderr)
             return 2
@@ -495,7 +507,10 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     listing = ROOT / "build" / "verify-tier" / f"changed-paths-{os.getpid()}.txt"
     try:
-        plan = checks(tier, paths, ROOT, str(listing) if args.run else paths_file, deadline=deadline)
+        if deadline is not None and _runner_accepts(checks, "deadline"):
+            plan = checks(tier, paths, ROOT, str(listing) if args.run else paths_file, deadline=deadline)
+        else:
+            plan = checks(tier, paths, ROOT, str(listing) if args.run else paths_file)
     except subprocess.TimeoutExpired as exc:
         print(f"verify_tier: {exc}", file=sys.stderr)
         return 2

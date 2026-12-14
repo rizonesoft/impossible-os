@@ -181,33 +181,45 @@ def _receipt_lookup_budget() -> float:
     return min(_RECEIPT_LOOKUP_CAP_SECS, left - _SMOKE_FALLBACK_RESERVE_SECS)
 
 
-def _try_smoke_receipt(root: Path) -> str | None:
-    """Under the post-commit lock, check whether the current smoke receipt already covers this
-    tree with the same content binding as step 16 (no unstaged smoke inputs + valid smoke receipt).
-    Starts the deadline before module loading and bounds every subprocess; returns the receipt
-    reason on hit, or None on miss, timeout, or error."""
-    budget = _receipt_lookup_budget()
-    if budget <= 0.0:
-        return None
-    deadline = time.monotonic() + budget
-
-    def _remaining(cap: float) -> float:
-        return max(0.0, min(float(cap), deadline - time.monotonic()))
-
+def _run_smoke_receipt_check_sync(root: Path) -> str | None:
+    """Synchronous body of the smoke-receipt check (runs inside a bounded worker subprocess)."""
     receipts = scg._tree_module(root, "receipts")
-    if receipts is None or _remaining(1.0) <= 0.0:
+    if receipts is None:
         return None
-    ctx = receipts.ReceiptContext(root, remaining=_remaining) if hasattr(receipts, "ReceiptContext") else None
+    ctx = receipts.ReceiptContext(root) if hasattr(receipts, "ReceiptContext") else None
     try:
         unstaged = scg._unstaged_smoke_inputs(root, receipts, ctx=ctx)
-        if unstaged is None or unstaged or _remaining(1.0) <= 0.0:
+        if unstaged is None or unstaged:
             return None
         ok, why = receipts.check_smoke(root, ctx=ctx) if ctx is not None else receipts.check_smoke(root)
-        if _remaining(1.0) <= 0.0:
-            return None
         return why if ok else None
     except Exception:
         return None
+
+
+def _try_smoke_receipt(root: Path) -> str | None:
+    """Under the post-commit lock, check whether the current smoke receipt already covers this
+    tree with the same content binding as step 16 (no unstaged smoke inputs + valid smoke receipt).
+    Runs the entire lookup (module loading, git, Make, and receipt/image reads) inside a
+    group-bounded subprocess so any stalled I/O is killed and reaped within `budget`, preserving
+    the fallback smoke reserve."""
+    budget = _receipt_lookup_budget()
+    if budget <= 0.0:
+        return None
+    try:
+        r = pclock.run_with_group_timeout(
+            [sys.executable, str(Path(__file__).resolve()), "--check-receipt", str(root)],
+            budget,
+            env=os.environ.copy(),
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if r.returncode != 0:
+        return None
+    for line in (r.stdout or "").splitlines():
+        if line.startswith("HIT:"):
+            return line[4:].strip()
+    return None
 
 
 def _for_tree(root: str) -> int:
@@ -298,4 +310,10 @@ def _for_tree(root: str) -> int:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--check-receipt":
+        hit = _run_smoke_receipt_check_sync(Path(sys.argv[2]))
+        if hit is not None:
+            print(f"HIT:{hit}")
+            sys.exit(0)
+        sys.exit(1)
     sys.exit(main())

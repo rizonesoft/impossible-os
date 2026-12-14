@@ -151,9 +151,9 @@ def test_rollover_computes_build_and_toolchain_keys_once_and_short_circuits(tmp_
         build_key_calls.append(p)
         return orig_bk(p, ctx=ctx)
 
-    def _spy_tc(*, ctx=None):
+    def _spy_tc(project=None, *, ctx=None):
         tc_calls.append(True)
-        return orig_tc(ctx=ctx)
+        return orig_tc(project, ctx=ctx)
 
     monkeypatch.setattr(receipts, "build_input_key", _spy_bk)
     monkeypatch.setattr(receipts, "toolchain_key", _spy_tc)
@@ -254,12 +254,23 @@ def test_post_commit_smoketest_boot_reuses_receipt_and_bounds_stalled_lookup(tmp
     monkeypatch.setattr(pcsb.pclock, "try_acquire", lambda: contextlib.nullcontext((True, None)))
 
     smoke_runs = []
+    real_run_group = pcsb.pclock.run_with_group_timeout
 
     def _fake_smoke(argv, timeout_sec, env=None):
+        if "--check-receipt" in argv:
+            return real_run_group(argv, timeout_sec, env=env)
         smoke_runs.append(argv)
         return subprocess.CompletedProcess(argv, 0, "SMOKE TEST PASSED\nKVM acceleration enabled\n", "")
 
     monkeypatch.setattr(pcsb.pclock, "run_with_group_timeout", _fake_smoke)
+    # Use a real subprocess lookup via --check-receipt (needs scripts/overnight/receipts.py in repo).
+    (repo / "scripts" / "overnight").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(OVERNIGHT / "receipts.py", repo / "scripts" / "overnight" / "receipts.py")
+    shutil.copy2(OVERNIGHT / "verify_tier.py", repo / "scripts" / "overnight" / "verify_tier.py")
+    _git(repo, "add", "scripts")
+    _git(repo, "commit", "-qm", "add receipt scripts")
+    assert receipts.record_build(repo) == 0
+    assert receipts.record_smoke(repo) == 0
 
     # 1) Valid smoke receipt + clean worktree -> reuses receipt without running test-smoke.sh.
     assert pcsb._for_tree(str(repo)) == 0
@@ -273,13 +284,17 @@ def test_post_commit_smoketest_boot_reuses_receipt_and_bounds_stalled_lookup(tmp
     assert "SMOKE TEST PASSED" in out2 and len(smoke_runs) == 1
     (repo / "src" / "a.c").write_text("int a(void) { return 1; }\n", encoding="utf-8")
 
-    # 3) Stalled receipt lookup times out within bounded lookup budget and still runs fallback smoke.
+    # 3) Genuinely delayed lookup (real sleeping subprocess) is killed & reaped within budget,
+    #    and fallback test-smoke.sh still runs promptly.
     monkeypatch.setattr(pcsb, "_RECEIPT_LOOKUP_CAP_SECS", 0.25)
 
-    def _stalled_worktree(self):
-        raise subprocess.TimeoutExpired(["git"], 0.25)
+    def _slow_lookup_then_smoke(argv, timeout_sec, env=None):
+        if "--check-receipt" in argv:
+            return real_run_group([sys.executable, "-c", "import time; time.sleep(5)"], timeout_sec, env=env)
+        smoke_runs.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "SMOKE TEST PASSED\nKVM acceleration enabled\n", "")
 
-    monkeypatch.setattr(receipts.ReceiptContext, "worktree_inventory", _stalled_worktree)
+    monkeypatch.setattr(pcsb.pclock, "run_with_group_timeout", _slow_lookup_then_smoke)
     t0 = time.monotonic()
     assert pcsb._for_tree(str(repo)) == 0
     elapsed = time.monotonic() - t0
@@ -484,22 +499,35 @@ def test_review_candidate_rejects_deleted_count_and_untracked_coverage_notes(tmp
 
 def test_makeflags_cc_override_changes_build_config_and_toolchain_cmds(tmp_path: Path, monkeypatch):
     repo = _init_git_repo(tmp_path)
-    (repo / "Makefile").write_text("CC := clang-19\nFLAVOR ?= dev\n", encoding="utf-8")
+    (repo / "Makefile").write_text("CC := clang-19\nAS := nasm\nLD := ld.lld-19\nFLAVOR ?= dev\n", encoding="utf-8")
     _git(repo, "add", "Makefile")
     _git(repo, "commit", "-qm", "makefile cc")
 
+    # 1) Exported CC=clang-18 WITHOUT MAKEFLAGS=-e leaves CC := clang-19 in force.
     monkeypatch.delenv("MAKEFLAGS", raising=False)
-    monkeypatch.delenv("CC", raising=False)
+    monkeypatch.setenv("CC", "clang-18")
     base_cfg = receipts.build_config(repo)
     base_key = receipts.build_input_key(repo)
-    assert receipts._toolchain_cmds()[0][0] == "clang-19"
+    assert "effective_CC=clang-19" in (base_cfg or "")
+    assert receipts._toolchain_cmds(repo)[0][0] == "clang-19"
 
-    monkeypatch.setenv("MAKEFLAGS", "-- CC=clang-18")
+    # 2) Exported CC=clang-18 WITH MAKEFLAGS=-e overrides CC := clang-19 -> clang-18.
+    monkeypatch.setenv("MAKEFLAGS", "-e")
+    e_cfg = receipts.build_config(repo)
+    e_key = receipts.build_input_key(repo)
+    assert e_cfg != base_cfg and "effective_CC=clang-18" in (e_cfg or "")
+    assert e_key != base_key
+    assert receipts._toolchain_cmds(repo)[0][0] == "clang-18"
+
+    # 3) Command-line MAKEFLAGS override of CC and AS changes both config and toolchain probes.
+    monkeypatch.delenv("CC", raising=False)
+    monkeypatch.setenv("MAKEFLAGS", "-- CC=clang-18 AS=yasm")
     alt_cfg = receipts.build_config(repo)
     alt_key = receipts.build_input_key(repo)
-    assert alt_cfg != base_cfg and "CC=clang-18" in (alt_cfg or "")
+    assert alt_cfg != base_cfg and "effective_CC=clang-18" in (alt_cfg or "") and "effective_AS=yasm" in (alt_cfg or "")
     assert alt_key != base_key
-    assert receipts._toolchain_cmds()[0][0] == "clang-18"
+    cmds = receipts._toolchain_cmds(repo)
+    assert cmds[0][0] == "clang-18" and cmds[1][0] == "yasm"
 
 
 def test_integrate_check_env_preserves_boot_conf_lock_held_and_contended_lock_spends_budget(tmp_path: Path):

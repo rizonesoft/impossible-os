@@ -623,18 +623,39 @@ $(wc -l < "$UNTRACKED_FILE") untracked entries are part of the candidate and app
     # last reviewed candidate, the head of this section's newest checked completion or reconciliation pass, and
     # the repaired candidate, HEAD with the working tree. With no such pass on record there is no repair to name.
     if [ "$KIND" = "reconciliation" ]; then
-        if [ -z "${REPAIR_FROM:-}" ]; then                     # an owed section: its base came from the debt record
-            REPAIR_FROM="$(python3 "$PIN_TOOL" --repair-base "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl")" || {
-                echo "[$SELF_NAME] BLOCK -- the last reviewed candidate of this section could not be read (reason above)" >&2; exit 2; }
+        if [ -n "${REVIEW_HISTORICAL_RECONCILE:-}" ]; then
+            # Supported follow-up reconciliation route for a legacy completion receipt whose unverified
+            # README.md prevents repair_base() from trusting it: verifies both historical endpoints
+            # independently against git history, keeps the section's pass cap enforced, and always
+            # runs unscoped (FIX_FROM="").
+            HIST_BASE="${REVIEW_HISTORICAL_RECONCILE%%..*}"
+            HIST_END="${REVIEW_HISTORICAL_RECONCILE#*..}"
+            if [ -z "$HIST_BASE" ] || [ -z "$HIST_END" ] || [ "$HIST_BASE" = "$REVIEW_HISTORICAL_RECONCILE" ]; then
+                echo "[$SELF_NAME] BLOCK -- REVIEW_HISTORICAL_RECONCILE must be BASE..END" >&2; exit 2
+            fi
+            REPAIR_OID="$(git rev-parse --quiet --verify "${HIST_BASE}^{commit}" 2>/dev/null)" || {
+                echo "[$SELF_NAME] BLOCK -- historical reconciliation base ${HIST_BASE:0:10} is not a commit" >&2; exit 2; }
+            REPAIR_HEAD="$(git rev-parse --quiet --verify "${HIST_END}^{commit}" 2>/dev/null)" || {
+                echo "[$SELF_NAME] BLOCK -- historical reconciliation end ${HIST_END:0:10} is not a commit" >&2; exit 2; }
+            git merge-base --is-ancestor "$REPAIR_OID" "$REPAIR_HEAD" 2>/dev/null \
+                && git merge-base --is-ancestor "$REPAIR_HEAD" "$CAND_HEAD" 2>/dev/null || {
+                echo "[$SELF_NAME] BLOCK -- historical reconciliation range ${HIST_BASE:0:10}..${HIST_END:0:10} is not on this history" >&2; exit 2; }
+            REPAIR_FROM="$REPAIR_OID"
+            FIX_FROM=""
+        else
+            if [ -z "${REPAIR_FROM:-}" ]; then                     # an owed section: its base came from the debt record
+                REPAIR_FROM="$(python3 "$PIN_TOOL" --repair-base "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl")" || {
+                    echo "[$SELF_NAME] BLOCK -- the last reviewed candidate of this section could not be read (reason above)" >&2; exit 2; }
+            fi
+            if [ -z "$REPAIR_FROM" ]; then
+                echo "[$SELF_NAME] BLOCK -- a reconciliation follows a completion: this section has no checked completion or reconciliation pass to start the repair from" >&2
+                exit 2
+            fi
+            REPAIR_HEAD="$CAND_HEAD"
+            REPAIR_OID="$(git rev-parse --quiet --verify "${REPAIR_FROM}^{commit}" 2>/dev/null)" \
+                && git merge-base --is-ancestor "$REPAIR_OID" "$REPAIR_HEAD" 2>/dev/null || {
+                echo "[$SELF_NAME] BLOCK -- the last reviewed candidate ${REPAIR_FROM:0:10} is not a commit in this history (a reset or rebase left its receipt behind); dispatch the completion again" >&2; exit 2; }
         fi
-        if [ -z "$REPAIR_FROM" ]; then
-            echo "[$SELF_NAME] BLOCK -- a reconciliation follows a completion: this section has no checked completion or reconciliation pass to start the repair from" >&2
-            exit 2
-        fi
-        REPAIR_HEAD="$CAND_HEAD"
-        REPAIR_OID="$(git rev-parse --quiet --verify "${REPAIR_FROM}^{commit}" 2>/dev/null)" \
-            && git merge-base --is-ancestor "$REPAIR_OID" "$REPAIR_HEAD" 2>/dev/null || {
-            echo "[$SELF_NAME] BLOCK -- the last reviewed candidate ${REPAIR_FROM:0:10} is not a commit in this history (a reset or rebase left its receipt behind); dispatch the completion again" >&2; exit 2; }
         # The mode is chosen first and the prompt built for it (completion pass of section 77): scoped only when
         # the repair starts at the very receipt fix_base read (its transcript reads whole and it read a committed
         # candidate); otherwise the reconciliation reviews the whole section and every finding counts.

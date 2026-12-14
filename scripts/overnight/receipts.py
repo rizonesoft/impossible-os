@@ -75,6 +75,7 @@ class ReceiptContext:
         self._build_key = _UNSET
         self._toolchain_key = _UNSET
         self._image_key = _UNSET
+        self._make_tools = _UNSET
         self.timed_out = False
 
     def _timeout(self, cap: float) -> float | None:
@@ -130,9 +131,14 @@ class ReceiptContext:
             self._build_key = build_input_key(self.project, ctx=self)
         return self._build_key
 
+    def make_tools(self) -> dict[str, str] | None:
+        if self._make_tools is _UNSET:
+            self._make_tools = _effective_make_tools(self.project, ctx=self)
+        return self._make_tools
+
     def toolchain_key(self) -> str | None:
         if self._toolchain_key is _UNSET:
-            self._toolchain_key = toolchain_key(ctx=self)
+            self._toolchain_key = toolchain_key(self.project, ctx=self)
         return self._toolchain_key
 
     def image_key(self) -> str:
@@ -261,15 +267,57 @@ def _makeflags_vars() -> dict[str, str]:
     return out
 
 
-def build_config(project: Path) -> str | None:
+_MAKE_TOOLS_EVAL = '__receipt_print_tools:; @printf "CC=%s\\nAS=%s\\nLD=%s\\n" "$(CC)" "$(AS)" "$(LD)"'
+
+
+def _effective_make_tools(project: Path | None, *, ctx: ReceiptContext | None = None) -> dict[str, str] | None:
+    """Ask GNU Make for the effective CC, AS, and LD assignments under the current invocation
+    environment (including MAKEFLAGS, `-e`, and command-line overrides of `:=` variables).
+    Returns None when Make fails or times out on an existing Makefile."""
+    defaults = {"CC": "clang-19", "AS": "nasm", "LD": "ld.lld-19"}
+    if project is None or not (project / "Makefile").is_file():
+        overrides = _makeflags_vars()
+        return {
+            "CC": overrides.get("CC") or defaults["CC"],
+            "AS": overrides.get("AS") or defaults["AS"],
+            "LD": overrides.get("LD") or defaults["LD"],
+        }
+    cmd = ["make", "-s", "-C", str(project), "-f", "Makefile", "--eval", _MAKE_TOOLS_EVAL, "__receipt_print_tools"]
+    if ctx is not None:
+        r = ctx.run_cmd(cmd, timeout=15)
+        if r is None or r.returncode != 0:
+            return None
+        out = r.stdout.decode("utf-8", "replace") if isinstance(r.stdout, bytes) else (r.stdout or "")
+    else:
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        except Exception:
+            return None
+        if r.returncode != 0:
+            return None
+        out = r.stdout or ""
+    found: dict[str, str] = {}
+    for line in out.splitlines():
+        k, sep, v = line.partition("=")
+        if sep and k in defaults:
+            found[k] = v.strip() or defaults[k]
+    for k, dv in defaults.items():
+        found.setdefault(k, dv)
+    return found
+
+
+def build_config(project: Path, *, ctx: ReceiptContext | None = None) -> str | None:
     """The build configuration the file inventory cannot see. Every Makefile knob the environment can set
     (the kernel flavor, UBSAN, exception telemetry, ACPICA, the alternate boot layouts, the shim, the disk
     format, the signing key paths: whatever `NAME ?=` lines the Makefile has, so a new knob is covered
-    without an edit here), each as the value the build would use; and what the build signs with (whether
-    the git-ignored private key exists, never its bytes, and the certificate's hash). None when the
-    Makefile cannot be read."""
+    without an edit here), effective Make toolchain assignments (CC/AS/LD under the actual invocation
+    environment including `-e` and MAKEFLAGS), and what the build signs with (whether the git-ignored
+    private key exists, never its bytes, and the certificate's hash). None when the Makefile cannot be read."""
     knobs = _make_knobs(project)
     if knobs is None:
+        return None
+    tools = ctx.make_tools() if ctx is not None else _effective_make_tools(project)
+    if tools is None:
         return None
     resolved: dict[str, str] = {}
     overrides = _makeflags_vars()
@@ -290,6 +338,7 @@ def build_config(project: Path) -> str | None:
 
     all_names = sorted(set(knobs) | (set(overrides) - _MAKE_NOT_CONFIG))
     parts = [f"{name}={value(name)}" for name in all_names]
+    parts.append(f"effective_CC={tools['CC']} effective_AS={tools['AS']} effective_LD={tools['LD']}")
     key = project / value("MOK_KEY") if "MOK_KEY" in knobs else project / "keys/MOK.key"
     crt = project / value("MOK_CRT") if "MOK_CRT" in knobs else project / "keys/MOK.cer"
     try:
@@ -312,7 +361,7 @@ def build_input_key(project: Path, *, ctx: ReceiptContext | None = None) -> str 
     blobs = _worktree_blob_map(project, lambda n: _in_build_inputs(n) or _image_tier(vt, n), ctx=ctx)
     if blobs is None:
         return None
-    config = build_config(project)
+    config = build_config(project, ctx=ctx)
     if config is None:
         return None
     h = hashlib.sha256()
@@ -322,22 +371,21 @@ def build_input_key(project: Path, *, ctx: ReceiptContext | None = None) -> str 
     return h.hexdigest()
 
 
-def _toolchain_cmds() -> list[list[str]]:
-    """Resolve the active compiler, assembler, and linker executables, honoring MAKEFLAGS overrides
-    (e.g. `MAKEFLAGS='-- CC=clang-18'`) so alternate compilers bind to their own version banner."""
-    overrides = _makeflags_vars()
-    cc = overrides.get("CC") or os.environ.get("CC") or "clang-19"
-    nasm = overrides.get("NASM") or os.environ.get("NASM") or "nasm"
-    ld = overrides.get("LD") or os.environ.get("LD") or "ld.lld-19"
-    return [[cc, "--version"], [nasm, "-v"], [ld, "--version"]]
+def _toolchain_cmds(project: Path | None = None, *, ctx: ReceiptContext | None = None) -> list[list[str]]:
+    """Resolve the active compiler, assembler, and linker executables from Make under the current
+    invocation environment so alternate compilers/assemblers bind to their own version banners."""
+    tools = (ctx.make_tools() if ctx is not None else _effective_make_tools(project)) or {
+        "CC": "clang-19", "AS": "nasm", "LD": "ld.lld-19",
+    }
+    return [[tools["CC"], "--version"], [tools["AS"], "-v"], [tools["LD"], "--version"]]
 
 
-def toolchain_key(*, ctx: ReceiptContext | None = None) -> str | None:
+def toolchain_key(project: Path | None = None, *, ctx: ReceiptContext | None = None) -> str | None:
     """Fingerprint of the toolchain version banners. A missing tool hashes as
     its absence -- receipt comparisons still work, they just bind to 'absent'.
     When `ctx` is bounded by a deadline and times out, returns None (indeterminate)."""
     h = hashlib.sha256()
-    for cmd in _toolchain_cmds():
+    for cmd in _toolchain_cmds(project, ctx=ctx):
         if ctx is not None:
             r = ctx.run_cmd(cmd, timeout=15)
             if ctx.timed_out:
@@ -406,7 +454,7 @@ def record_build(project: Path, expect: str | None = None) -> int:
     rp.parent.mkdir(parents=True, exist_ok=True)
     rp.write_text(json.dumps({
         "build_input_key": key,
-        "toolchain_key": toolchain_key(),
+        "toolchain_key": toolchain_key(project),
         "epoch": int(time.time()),
     }))
     print(f"build receipt recorded ({key[:12]})")
@@ -426,7 +474,7 @@ def check_build(project: Path, *, ctx: ReceiptContext | None = None) -> tuple[bo
         return False, "git unavailable for fingerprinting"
     if rec.get("build_input_key") != key:
         return False, "build inputs changed since the receipted build"
-    tc = ctx.toolchain_key() if ctx is not None else toolchain_key()
+    tc = ctx.toolchain_key() if ctx is not None else toolchain_key(project)
     if tc is None:
         return False, "toolchain probe timed out"
     if rec.get("toolchain_key") != tc:
@@ -464,7 +512,7 @@ def record_suite(project: Path, suite: str, booted: str | None = None) -> int:
         data = json.loads(p.read_text())
     except (OSError, ValueError):
         data = {}
-    data[suite] = {"build_input_key": key, "toolchain_key": toolchain_key(),
+    data[suite] = {"build_input_key": key, "toolchain_key": toolchain_key(project),
                    "epoch": int(time.time())}
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(data))
@@ -484,7 +532,7 @@ def check_suite(project: Path, suite: str, *, ctx: ReceiptContext | None = None)
         return False, "git unavailable for fingerprinting"
     if rec.get("build_input_key") != key:
         return False, "build inputs changed since the receipted suite run"
-    tc = ctx.toolchain_key() if ctx is not None else toolchain_key()
+    tc = ctx.toolchain_key() if ctx is not None else toolchain_key(project)
     if tc is None:
         return False, "toolchain probe timed out"
     if rec.get("toolchain_key") != tc:
@@ -552,7 +600,7 @@ def record_smoke(project: Path, markers: str = SMOKE_MARKERS_DEFAULT,
     rp = smoke_receipt_path(project)
     rp.parent.mkdir(parents=True, exist_ok=True)
     rp.write_text(json.dumps({
-        "build_input_key": key, "toolchain_key": toolchain_key(),
+        "build_input_key": key, "toolchain_key": toolchain_key(project),
         "image_key": img, "markers": markers, "epoch": int(time.time())}))
     print(f"smoke receipt recorded ({key[:12]}, image {img[:12]})")
     return 0
@@ -654,7 +702,7 @@ def check_smoke(project: Path, markers: str = SMOKE_MARKERS_DEFAULT,
         return False, "git unavailable for fingerprinting"
     if rec.get("build_input_key") != key:
         return False, "build inputs changed since the receipted smoke"
-    tc = ctx.toolchain_key() if ctx is not None else toolchain_key()
+    tc = ctx.toolchain_key() if ctx is not None else toolchain_key(project)
     if tc is None:
         return False, "toolchain probe timed out"
     if rec.get("toolchain_key") != tc:
