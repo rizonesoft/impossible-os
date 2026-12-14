@@ -1337,7 +1337,21 @@ static void heap_growth_report_fn(void *ctx)
         klog(LOG_INFO, "mm", "[HEAP] grew to %u KiB", (uint64_t)(t / 1024ULL));
 }
 
-static EX_WORK_ITEM s_heap_report_wi = { heap_growth_report_fn, (void *)0, EX_WI_IDLE };
+/* Two items: a busy item (queued, or running and about to go DONE) cannot be
+ * queued again, so a milestone posted while one is busy queues the other.
+ * Each run reads the pending total when it starts, so a post is reported by
+ * a run that starts after it. Only a full worker queue drops a report, and
+ * the next milestone retries it. */
+static EX_WORK_ITEM s_heap_report_wi[2] = {
+    { heap_growth_report_fn, (void *)0, EX_WI_IDLE },
+    { heap_growth_report_fn, (void *)0, EX_WI_IDLE },
+};
+
+static void heap_queue_report_work(void)
+{
+    if (ExQueueWorkItem(&s_heap_report_wi[0]) != 0)
+        (void)ExQueueWorkItem(&s_heap_report_wi[1]);
+}
 
 /* Post a milestone; the larger pending one wins. */
 static void heap_post_growth_report(uint64_t total)
@@ -1353,13 +1367,13 @@ static void heap_post_growth_report(uint64_t total)
 static void heap_queue_growth_report(uint64_t total)
 {
     heap_post_growth_report(total);
-    (void)ExQueueWorkItem(&s_heap_report_wi);
+    heap_queue_report_work();
 }
 
 void heap_report_pending_growth(void)
 {
     if (__atomic_load_n(&s_heap_report_total, __ATOMIC_ACQUIRE))
-        (void)ExQueueWorkItem(&s_heap_report_wi);
+        heap_queue_report_work();
 }
 
 static void *kmalloc_with_grow(size_t req, uint32_t tag)
@@ -2086,9 +2100,13 @@ int heap_test_segment_index_check(void)
     int n = 0;
 
     spin_lock_irqsave(&s_heap_lock, &irq_flags);
-    if (!s_seg_by_base || s_seg_by_base_partial || s_seg_by_base_n != s_seg_count) {
+    if (!s_seg_by_base || s_seg_by_base_partial) {
         spin_unlock_irqrestore(&s_heap_lock, irq_flags);
         return -2;                       /* no complete index on this heap */
+    }
+    if (s_seg_by_base_n != s_seg_count) {
+        spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+        return -1;                       /* a published segment missed the index */
     }
     /* One pass over the sorted index: each entry resolves to itself at its
      * first and last byte, and one byte below its base resolves to the

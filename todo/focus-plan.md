@@ -221,10 +221,10 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T04 §3`  | Background Reclaim + Modified-Page Writer                                   | none  |     8 |
 | [ ]  | `D03 T04 §4`  | Lazy File-Backed Pager + Soft/Hard Fault Resolution                         | none  |     8 |
 | [ ]  | `D03 T04 §5`  | Replacement Policy + Refault Tracking                                       | none  |    10 |
-| [/]  | `D03 T03 §1`  | Growable Kernel Heap + SMP Spinlock                                         | none  |    35 |
-| [ ]  | `D03 T03 §16` | Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Regression | none  |    34 |
+| [/]  | `D03 T03 §1`  | Growable Kernel Heap + SMP Spinlock                                         | none  |    36 |
+| [ ]  | `D03 T03 §16` | Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Regression | none  |    35 |
 | [ ]  | `D03 T03 §3`  | vmalloc -- Virtual Contiguous Allocator                                     | none  |     7 |
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                              | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                | none  |    13 |
 
-<!-- track: end sha256=5edabd2e8fc16a30db785553271f0403e34e8247142e70a907439e5418fc7135 -->
+<!-- track: end sha256=c263ad9e382d5ad169fea68d5525422fa3b78890278cfc8bfc0da21fe9286e2e -->
