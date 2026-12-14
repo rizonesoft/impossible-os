@@ -43,6 +43,13 @@ void *krealloc(void *ptr, size_t new_size);
 uint64_t heap_get_total(void);
 uint64_t heap_get_used(void);
 uint64_t heap_get_free(void);
+uint64_t heap_get_max(void);
+uint32_t heap_get_segment_count(void);
+
+/* Apply configurable maximum heap cap from HKLM\SYSTEM\Memory\HeapMaxMiB
+ * (and optional heap_max_mib boot argument), clamped to [1, 256] MiB and
+ * never below current total_heap_size. Called once after registry init. */
+void heap_apply_registry_config(void);
 
 /* Returns 1 if `ptr` is inside the kmalloc heap range, 0 if it is
  * elsewhere (likely a PMM pointer or NULL). Cheap 2-comparison check.
@@ -118,4 +125,11 @@ void     kmalloc_fail_task_filter_clear(void);
 void     kmalloc_fail_max_injections_set(uint32_t max);
 void     kmalloc_fail_max_injections_clear(void);
 uint32_t kmalloc_fail_fired_counter(void);
+
+/* Test-only hooks for growable-heap verification (test_heap.c). */
+uint64_t heap_test_set_max(uint64_t new_max_bytes);
+int      heap_test_verify_all_canaries(void);
+int      heap_test_same_segment(const void *a, const void *b);
+int      heap_test_check_corrupted_canary(void);
+uint64_t heap_test_segment_overhead(uint64_t raw_pages);
 #endif /* KERNEL_TESTS */

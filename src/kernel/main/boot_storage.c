@@ -1306,6 +1306,9 @@ void boot_phase2(void)
      * registry is up (HKLM\SYSTEM\Logs\Levels\<tag> + \RateLimit\<tag>). No-op until
      * an admin sets the keys; without this call the registry log config never loads. */
     klog_load_levels_from_registry();
+    /* Apply configurable heap maximum cap (HKLM\SYSTEM\Memory\HeapMaxMiB,
+     * default 16 MiB) now that the registry is populated. */
+    heap_apply_registry_config();
     /* Publish readiness only now -- tree is fully populated + log-config
      * applied, so the panic-path registry write (gated on this flag) is safe. */
     kernel_subsystem_set_ready(SUBSYS_REGISTRY, true);

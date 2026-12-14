@@ -6,8 +6,10 @@
 
 #include "kernel/test/test.h"
 #include "kernel/mm/heap.h"
+#include "kernel/mm/pmm.h"
 #include "kernel/sched/irql.h"          /* KeRaiseIrql / KeLowerIrql for gate test */
 #include "kernel/types.h"
+#include "registry.h"
 
 /* Test: basic kmalloc + kfree round-trip */
 static void test_heap_alloc_free(void)
@@ -437,6 +439,138 @@ static void test_heap_redzone_exact_fit(void)
     kfree(p2);
 }
 
+/* Test: on-demand dynamic growth into new 256 KiB segments, heap_owns across
+ * segments, segment isolation on free, and intact trailing canaries. */
+static void test_heap_dynamic_growth_and_isolation(void)
+{
+    void *ptrs[32];
+    uint32_t n = 0;
+    uint32_t segs_before = heap_get_segment_count();
+    uint64_t total_before = heap_get_total();
+    uint32_t owns_ok = 1;
+    uint32_t i;
+
+    for (i = 0; i < 32U; i++) {
+        ptrs[i] = kmalloc(32768U);
+        if (!ptrs[i])
+            break;
+        ((uint8_t *)ptrs[i])[0] = (uint8_t)(0x40U + i);
+        ((uint8_t *)ptrs[i])[32767] = (uint8_t)(0x80U + i);
+        if (!heap_owns(ptrs[i]))
+            owns_ok = 0;
+        n++;
+        if (heap_get_segment_count() > segs_before)
+            break;
+    }
+
+    TEST_ASSERT(n > 0U, "allocated chunks to trigger heap growth");
+    TEST_ASSERT(heap_get_segment_count() > segs_before,
+                "heap grew by adding at least one new segment");
+    TEST_ASSERT(heap_get_total() > total_before,
+                "total_heap_size increased after growth");
+    TEST_ASSERT_EQ(owns_ok, 1U, "heap_owns() returns 1 across all segments");
+    TEST_ASSERT_EQ(heap_test_verify_all_canaries(), 1,
+                   "all segment canaries intact after growth");
+
+    for (i = 0; i < n; i++)
+        kfree(ptrs[i]);
+
+    TEST_ASSERT_EQ(heap_test_verify_all_canaries(), 1,
+                   "all segment canaries intact after multi-segment kfree");
+}
+
+/* Test: oversized single allocation (>= 256 KiB, e.g. IXFS 8 GiB bitmap) and
+ * krealloc growth across segments preserve payload bytes and canaries. */
+static void test_heap_oversized_alloc_and_krealloc(void)
+{
+    const size_t sz1 = 262144U; /* 256 KiB payload */
+    const size_t sz2 = 327680U; /* 320 KiB payload */
+    uint8_t *p = (uint8_t *)kmalloc(sz1);
+    uint8_t *p2;
+
+    TEST_ASSERT(p != NULL, "kmalloc(256 KiB) succeeds via request-sized segment growth");
+    if (!p)
+        return;
+    TEST_ASSERT_EQ(heap_owns(p), 1, "heap_owns() covers oversized segment");
+    p[0]       = 0x5A;
+    p[sz1 - 1] = 0xA5;
+
+    p2 = (uint8_t *)krealloc(p, sz2);
+    TEST_ASSERT(p2 != NULL, "krealloc(256 KiB -> 320 KiB) succeeds");
+    if (!p2) {
+        kfree(p);
+        return;
+    }
+    TEST_ASSERT(p2[0] == 0x5A && p2[sz1 - 1] == 0xA5,
+                "krealloc preserved payload bytes across segment growth");
+    p2[sz2 - 1] = 0x3C;
+    kfree(p2);
+    TEST_ASSERT_EQ(heap_test_verify_all_canaries(), 1,
+                   "segment canaries intact after oversized alloc/krealloc/kfree");
+}
+
+/* Test: RDRAND-seeded segment canary detects tampering cleanly. */
+static void test_heap_segment_canary_detection(void)
+{
+    TEST_ASSERT_EQ(heap_test_verify_all_canaries(), 1,
+                   "all live segment canaries match expected secret");
+    TEST_ASSERT_EQ(heap_test_check_corrupted_canary(), 1,
+                   "tampered segment canary triggers HEAP_FAULT_SEGMENT_CANARY");
+}
+
+/* Test: heap maximum cap blocks growth cleanly and HeapMaxMiB registry key
+ * updates heap_get_max() via heap_apply_registry_config(). */
+static void test_heap_max_cap_and_registry(void)
+{
+    uint64_t cur_total = heap_get_total();
+    uint64_t prev_max  = heap_test_set_max(cur_total);
+    uint64_t free_pmm_before = pmm_get_free_frames();
+    void *blocked;
+    HKEY hkey = (HKEY)0;
+    uint32_t reg_val = 32U;
+
+    /* Request strictly larger than total_heap_size cannot fit and must NOT grow. */
+    blocked = kmalloc((size_t)(cur_total + 4096ULL));
+    TEST_ASSERT(blocked == NULL, "allocation exceeding heap max cap returns NULL");
+    TEST_ASSERT_EQ(heap_get_total(), cur_total, "heap total unchanged when capped");
+    TEST_ASSERT_EQ(pmm_get_free_frames(), free_pmm_before,
+                   "capped allocation leaked zero PMM frames");
+
+    /* Restore cap before touching registry (registry may allocate). */
+    (void)heap_test_set_max(prev_max);
+
+    if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\Memory", 0, NULL, 0,
+                       KEY_ALL_ACCESS, NULL, &hkey, NULL) == ERROR_SUCCESS) {
+        long rc = RegSetValueEx(hkey, "HeapMaxMiB", 0, REG_DWORD,
+                                (const uint8_t *)&reg_val, sizeof(reg_val));
+        TEST_ASSERT_EQ(rc, ERROR_SUCCESS, "RegSetValueEx(HeapMaxMiB=32) succeeds");
+        heap_apply_registry_config();
+        TEST_ASSERT_EQ(heap_get_max(), 32ULL * 1024ULL * 1024ULL,
+                       "heap_apply_registry_config() applied HeapMaxMiB=32");
+        (void)RegDeleteValue(hkey, "HeapMaxMiB");
+        RegCloseKey(hkey);
+    }
+
+    (void)heap_test_set_max(prev_max);
+}
+
+/* Test: dynamic growth is refused above PASSIVE_LEVEL (ISR/DPC safety). */
+static void test_heap_irql_no_grow(void)
+{
+    KIRQL old_irql = PASSIVE_LEVEL;
+    uint32_t segs_before = heap_get_segment_count();
+    uint64_t total_before = heap_get_total();
+    void *p;
+
+    KeRaiseIrql(DISPATCH_LEVEL, &old_irql);
+    p = kmalloc((size_t)(total_before + 4096ULL));
+    KeLowerIrql(old_irql);
+
+    TEST_ASSERT(p == NULL, "DISPATCH_LEVEL kmalloc refuses dynamic growth");
+    TEST_ASSERT_EQ(heap_get_segment_count(), segs_before,
+                   "segment count unchanged at DISPATCH_LEVEL");
+}
+
 /* Registration */
 void test_register_heap(void)
 {
@@ -451,6 +585,16 @@ void test_register_heap(void)
     test_suite_register_cat("Heap: zero alloc", test_heap_zero_alloc, TEST_CAT_MM);
     test_suite_register_cat("Heap: no overlap", test_heap_no_overlap, TEST_CAT_MM);
     test_suite_register_cat("Heap: realloc", test_heap_realloc, TEST_CAT_MM);
+    test_suite_register_cat("Heap: dynamic 256 KiB segment growth & isolation",
+                            test_heap_dynamic_growth_and_isolation, TEST_CAT_MM);
+    test_suite_register_cat("Heap: oversized 256 KiB alloc & krealloc growth",
+                            test_heap_oversized_alloc_and_krealloc, TEST_CAT_MM);
+    test_suite_register_cat("Heap: RDRAND segment canary detection",
+                            test_heap_segment_canary_detection, TEST_CAT_MM);
+    test_suite_register_cat("Heap: max cap enforcement & HeapMaxMiB registry",
+                            test_heap_max_cap_and_registry, TEST_CAT_MM);
+    test_suite_register_cat("Heap: DISPATCH_LEVEL growth refusal",
+                            test_heap_irql_no_grow, TEST_CAT_MM);
     test_suite_register_cat("Heap: fault-inject kmalloc_fail_next",
                             test_heap_fault_inject_next, TEST_CAT_MM);
     test_suite_register_cat("Heap: fault-inject countdown(N)",

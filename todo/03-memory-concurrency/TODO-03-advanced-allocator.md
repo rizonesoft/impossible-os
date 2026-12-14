@@ -119,6 +119,24 @@ Replace the fixed 2 MiB first-fit allocator with a growable, SMP-safe heap. Star
 
 **Regression risk:** Touches every kmalloc caller. If spinlock deadlocks in interrupt context -> triple fault. Use `irqsave` variant. Rollback: revert to fixed 2 MiB + no lock (known working).
 
+- [ ] Losing a growth race can return an unmapped guard frame to the PMM
+  - P1, plan pass at `eef01cbb0`, `src/kernel/mm/vmm.c:2683-2690`
+  - Recommendation: Track guard ownership and installation state explicitly. Uninstall installed guards outside the heap lock before returning frames. Retain or defer any run whose mapping cannot be restored. Exercise both the cap race and forced restoration failure.
+- [ ] Per-segment guards exhaust the shared kernel-stack guard table
+  - P2, plan pass at `eef01cbb0`, `src/kernel/sched/task.c:3143-3152`
+  - Recommendation: Budget the maximum simultaneous heap guards, including unpublished growth candidates, or reserve stack capacity independently. Update the capacity assertion and test stack allocation after sustained heap growth.
+- [ ] Fixed-size segments regress legitimate single allocations
+  - P2, plan pass at `eef01cbb0`, `src/kernel/fs/ixfs/ixfs_format.c:430-436`
+  - Recommendation: Specify request-sized growth rounded to 256 KiB increments, including the segment header, bitmap, block header, redzone, alignment and canary. Reject requests that cannot fit the remaining cap before allocating. Test a 256 KiB payload and larger krealloc moves.
+- [ ] The proposed registry hook always sees the default on normal boot
+  - P2, plan pass at `eef01cbb0`, `src/kernel/main/boot_storage.c:1296-1308`
+  - Recommendation: Define an actual configuration source available before applying the cap, or apply it after SYSTEM hive restoration is wired. Verify a nondefault value through the real boot path, including reboot persistence.
+- [ ] The verification plan omits the required concurrent allocation checkpoint
+  - P3, plan pass at `eef01cbb0`, `todo/03-memory-concurrency/TODO-03-advanced-allocator.md:118-120`
+  - Recommendation: Add a synchronized two-CPU growth test near the cap, verify distinct allocations and heap_owns visibility, and reconcile PMM frame and guard counts after the losing candidate is discarded. Include the specified boot-platform checks.
+
+> **Implementation note (lane-13, pending Orchestrator build/test/stamp):** Implemented growable SMP-safe kernel heap in `include/kernel/mm/heap.h`, `src/kernel/mm/heap.c`, `src/kernel/main/boot_storage.c`, and `src/kernel/test/test_heap.c`: append-only `struct heap_segment` linked list with embedded per-segment block-start shadow bitmaps (zero static BSS bitmap), initial 256 KiB segment (`pmm_alloc_contiguous(64 + 1)` keeping the single budgeted initial guard page per `task.c:3144`), on-demand request-sized 256 KiB-aligned growth outside `s_heap_lock` at `PASSIVE_LEVEL` only (no extra guard slots, concurrent-grower retry + clean `pmm_free_contiguous` rollback, `[HEAP] grew to %u KiB` log), per-segment isolated free lists so coalescing and `krealloc` never cross segment boundaries, lock-free acquire/release `heap_owns()`, RDRAND-seeded trailing segment canary checked on every `kfree`/`kfree_tagged`/`krealloc` (`HEAP_FAULT_SEGMENT_CANARY`), `heap_apply_registry_config()` wired after `registry_populate_defaults()` reading `HKLM\SYSTEM\Memory\HeapMaxMiB` (default 16 MiB, clamped `[1, 256]` MiB), and 5 new unit tests in `test_heap.c`.
+
 ---
 
 ## 2. Memory Pressure Notifications

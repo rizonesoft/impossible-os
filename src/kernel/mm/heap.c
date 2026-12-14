@@ -21,14 +21,21 @@
 #include "kernel/klog.h"
 #include "kernel/bugcheck.h"        /* KeBugCheckEx on heap-corruption detection */
 #include "kernel/sched/spinlock.h"  /* irqsave heap lock for SMP-safe alloc/free */
+#include "kernel/sched/irql.h"      /* KeGetCurrentIrql -- PASSIVE_LEVEL growth gate */
+#include "registry.h"               /* RegGetValue for HKLM\SYSTEM\Memory\HeapMaxMiB */
 #ifdef KERNEL_TESTS
-#include "kernel/smp.h"                 /* smp_this_cpu() for per-CPU countdown */
-#include "kernel/sched/irql.h"          /* KeGetCurrentIrql for thread-context gate */
-#include "kernel/sched/task.h" /* task_current() for task-filter gate */
+#include "kernel/smp.h"             /* smp_this_cpu() for per-CPU countdown */
+#include "kernel/sched/task.h"      /* task_current() for task-filter gate */
 #endif
-/* Heap size constants */
-#define HEAP_INITIAL_PAGES  512      /* 512 pages = 2 MiB */
-#define HEAP_PAGE_SIZE      4096
+
+/* Heap size and segment constants */
+#define HEAP_PAGE_SIZE         4096ULL
+#define HEAP_SEG_DEFAULT_PAGES 64ULL                   /* 256 KiB initial + growth quantum */
+#define HEAP_DEFAULT_MAX_MIB   16ULL                   /* default 16 MiB cap */
+#define HEAP_MIN_MAX_MIB       1ULL                    /* minimum configurable cap */
+#define HEAP_MAX_MAX_MIB       256ULL                  /* maximum configurable cap */
+#define HEAP_MIB_BYTES         (1024ULL * 1024ULL)
+#define HEAP_SEG_CANARY_RESERVE 16ULL                  /* 16-aligned tail slot holding 8B canary */
 
 /* Block header -- sits before every allocation.
  *
@@ -117,46 +124,154 @@ _Static_assert(__builtin_offsetof(struct block_header, next) == 8,
 #endif
 
 /* Minimum usable block size (avoid tiny fragments) */
-#define MIN_BLOCK_SIZE  16
-
-/* Head of the block list */
-static struct block_header *heap_start_block;
-static uint64_t total_heap_size;
-static uint64_t used_bytes;
-
-/* Block-start shadow bitmap: one bit per 16-byte-aligned offset in the
- * arena, set iff a real block header starts there. It gives O(1) exact-
- * membership for kfree/krealloc (an aligned pointer into the INTERIOR of a
- * live allocation maps to an offset with no bit set -> rejected as wild)
- * without the O(n) chain walk that would otherwise run with IRQs disabled.
- * Sized for the maximum heap (HEAP_INITIAL_PAGES); the fallback heap can
- * only be smaller. Touched only under s_heap_lock. */
+#define MIN_BLOCK_SIZE       16
 #define HEAP_BITMAP_GRANULE  MIN_BLOCK_SIZE   /* block starts are 16-aligned */
-#define HEAP_BITMAP_BITS     (HEAP_INITIAL_PAGES * HEAP_PAGE_SIZE / HEAP_BITMAP_GRANULE)
-static uint64_t s_block_bitmap[HEAP_BITMAP_BITS / 64];
 
-static inline uint64_t heap_bm_index(const struct block_header *b)
+/* Dynamic heap segment header -- embedded at offset 0 of each segment's HHDM
+ * backing run, followed immediately by the segment's own block-start shadow
+ * bitmap, then the 16-byte-aligned block arena, and a trailing 8-byte
+ * RDRAND-seeded canary word.
+ *
+ * Segments form an append-only singly-linked list (published with
+ * __ATOMIC_RELEASE, walked lock-free with __ATOMIC_ACQUIRE in heap_owns()).
+ * Each segment owns its own block_header list (first_block) whose tail has
+ * next == NULL so coalescing and krealloc in-place merges never cross
+ * non-contiguous segment boundaries. */
+struct heap_segment {
+    uintptr_t            base;        /* HHDM start of usable block arena (16-aligned) */
+    uint64_t             size;        /* usable block arena bytes (16-aligned) */
+    uintptr_t            raw_phys;    /* physical base from pmm_alloc_contiguous */
+    uint64_t             raw_pages;   /* physical pages owned (excluding initial guard) */
+    uint64_t            *bitmap;      /* per-segment block-start shadow bitmap */
+    uint64_t             bitmap_bits; /* usable_size / HEAP_BITMAP_GRANULE */
+    uint64_t            *canary_ptr;  /* trailing 8-byte segment canary address */
+    uint64_t             canary_val;  /* RDRAND-seeded expected canary value */
+    struct block_header *first_block; /* head of this segment's block list */
+    struct heap_segment *next;        /* append-only next segment pointer */
+};
+
+static struct heap_segment *s_seg_head;
+static struct heap_segment *s_seg_tail;
+static uint32_t             s_seg_count;
+static uint64_t             total_heap_size;
+static uint64_t             used_bytes;
+static uint64_t             s_heap_max_bytes = HEAP_DEFAULT_MAX_MIB * HEAP_MIB_BYTES;
+static uint64_t             s_seg_canary_secret;
+
+static inline uint64_t heap_bm_index(const struct heap_segment *seg,
+                                     const struct block_header *b)
 {
-    return ((uintptr_t)b - (uintptr_t)heap_start_block) / HEAP_BITMAP_GRANULE;
+    return ((uintptr_t)b - seg->base) / HEAP_BITMAP_GRANULE;
 }
-static inline void heap_bm_set(const struct block_header *b)
+static inline void heap_bm_set(const struct heap_segment *seg,
+                               const struct block_header *b)
 {
-    uint64_t i = heap_bm_index(b);
-    if (i < HEAP_BITMAP_BITS)
-        s_block_bitmap[i >> 6] |= (1ULL << (i & 63));
+    uint64_t i = heap_bm_index(seg, b);
+    if (i < seg->bitmap_bits)
+        seg->bitmap[i >> 6] |= (1ULL << (i & 63));
 }
-static inline void heap_bm_clear(const struct block_header *b)
+static inline void heap_bm_clear(const struct heap_segment *seg,
+                                 const struct block_header *b)
 {
-    uint64_t i = heap_bm_index(b);
-    if (i < HEAP_BITMAP_BITS)
-        s_block_bitmap[i >> 6] &= ~(1ULL << (i & 63));
+    uint64_t i = heap_bm_index(seg, b);
+    if (i < seg->bitmap_bits)
+        seg->bitmap[i >> 6] &= ~(1ULL << (i & 63));
 }
-static inline int heap_bm_test(const struct block_header *b)
+static inline int heap_bm_test(const struct heap_segment *seg,
+                               const struct block_header *b)
 {
-    uint64_t i = heap_bm_index(b);
-    if (i >= HEAP_BITMAP_BITS)
+    uint64_t i = heap_bm_index(seg, b);
+    if (i >= seg->bitmap_bits)
         return 0;
-    return (int)((s_block_bitmap[i >> 6] >> (i & 63)) & 1u);
+    return (int)((seg->bitmap[i >> 6] >> (i & 63)) & 1u);
+}
+
+/* Lock-free segment lookup: segments are append-only and never freed once
+ * published with __ATOMIC_RELEASE on s_seg_head / seg->next. */
+static struct heap_segment *heap_find_segment(const void *ptr)
+{
+    uintptr_t addr = (uintptr_t)ptr;
+    struct heap_segment *seg = __atomic_load_n(&s_seg_head, __ATOMIC_ACQUIRE);
+
+    while (seg) {
+        if (addr >= seg->base && addr < seg->base + seg->size)
+            return seg;
+        seg = __atomic_load_n(&seg->next, __ATOMIC_ACQUIRE);
+    }
+    return (struct heap_segment *)0;
+}
+
+/* Seed per-boot segment canary secret using RDRAND when available (CPUID.1.ECX
+ * bit 30), mixed with RDTSC and physical base entropy so non-RDRAND guests
+ * still get a non-zero high-entropy secret. */
+static uint64_t heap_seed_canary_secret(uintptr_t entropy)
+{
+    uint32_t eax = 1u, ebx = 0u, ecx = 0u, edx = 0u;
+    uint32_t lo = 0u, hi = 0u;
+    uint64_t val = 0ULL;
+
+    __asm__ volatile ("cpuid"
+                      : "+a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx));
+    if (ecx & (1u << 30)) {
+        int tries;
+        for (tries = 0; tries < 10; tries++) {
+            unsigned char ok = 0;
+            uint64_t r = 0ULL;
+            __asm__ volatile ("rdrand %0; setc %1"
+                              : "=r"(r), "=qm"(ok) :: "cc");
+            if (ok && r != 0ULL) {
+                val = r;
+                break;
+            }
+        }
+    }
+    __asm__ volatile ("rdtsc" : "=a"(lo), "=d"(hi));
+    val ^= (((uint64_t)hi << 32) | (uint64_t)lo) ^ ((uint64_t)entropy * 0x9E3779B97F4A7C15ULL);
+    /* SplitMix64 avalanche */
+    val ^= val >> 30;
+    val *= 0xBF58476D1CE4E5B9ULL;
+    val ^= val >> 27;
+    val *= 0x94D049BB133111EBULL;
+    val ^= val >> 31;
+    if (val == 0ULL)
+        val = 0x517CC1B727220A95ULL;
+    return val;
+}
+
+/* Compute overhead bytes (segment header + bitmap + trailing canary slot) for
+ * a segment of `raw_pages` 4 KiB pages. */
+static uint64_t heap_segment_overhead_bytes(uint64_t raw_pages)
+{
+    uint64_t raw_bytes   = raw_pages * HEAP_PAGE_SIZE;
+    uint64_t hdr_aligned = (sizeof(struct heap_segment) + 15ULL) & ~15ULL;
+    uint64_t bm_bits_max = raw_bytes / HEAP_BITMAP_GRANULE;
+    uint64_t bm_words    = (bm_bits_max + 63ULL) / 64ULL;
+    uint64_t bm_bytes    = ((bm_words * sizeof(uint64_t)) + 15ULL) & ~15ULL;
+    return hdr_aligned + bm_bytes + HEAP_SEG_CANARY_RESERVE;
+}
+
+/* Compute raw page count (rounded up to 256 KiB = 64-page increments) needed
+ * to hold a single block of `need` data bytes (plus HEADER_SIZE and segment
+ * metadata/bitmap/canary). */
+static uint64_t heap_pages_for_need(size_t need)
+{
+    uint64_t min_usable = (uint64_t)need + HEADER_SIZE;
+    uint64_t pages = HEAP_SEG_DEFAULT_PAGES;
+
+    if (min_usable > (HEAP_SEG_DEFAULT_PAGES * HEAP_PAGE_SIZE) -
+                     heap_segment_overhead_bytes(HEAP_SEG_DEFAULT_PAGES)) {
+        /* Estimate pages including ~1% bitmap + header overhead, then round up
+         * to 64-page (256 KiB) increments and verify exact fit. */
+        uint64_t est = (min_usable + (min_usable / 64ULL) + 4096ULL +
+                        HEAP_PAGE_SIZE - 1ULL) / HEAP_PAGE_SIZE;
+        pages = ((est + HEAP_SEG_DEFAULT_PAGES - 1ULL) / HEAP_SEG_DEFAULT_PAGES) *
+                HEAP_SEG_DEFAULT_PAGES;
+        while (pages * HEAP_PAGE_SIZE <= heap_segment_overhead_bytes(pages) ||
+               pages * HEAP_PAGE_SIZE - heap_segment_overhead_bytes(pages) < min_usable) {
+            pages += HEAP_SEG_DEFAULT_PAGES;
+        }
+    }
+    return pages;
 }
 
 /* SMP serialization: kmalloc/kfree/krealloc walk and mutate the shared
@@ -177,12 +292,13 @@ static volatile int s_heap_poisoned;
  * the heap lock if the crashdump path ever allocates). */
 enum heap_fault_class {
     HEAP_FAULT_NONE = 0,
-    HEAP_FAULT_WILD,          /* ptr not owned by the heap */
-    HEAP_FAULT_MISALIGNED,    /* ptr not 16-aligned (not a kmalloc result) */
-    HEAP_FAULT_COOKIE,        /* header cookie mismatch (forged/smashed header) */
-    HEAP_FAULT_REDZONE_FRONT, /* underflow into header */
-    HEAP_FAULT_REDZONE_BACK,  /* overflow past user data */
-    HEAP_FAULT_TAG,           /* kfree_tagged pool-tag mismatch */
+    HEAP_FAULT_WILD,           /* ptr not owned by the heap */
+    HEAP_FAULT_MISALIGNED,     /* ptr not 16-aligned (not a kmalloc result) */
+    HEAP_FAULT_COOKIE,         /* header cookie mismatch (forged/smashed header) */
+    HEAP_FAULT_REDZONE_FRONT,  /* underflow into header */
+    HEAP_FAULT_REDZONE_BACK,   /* overflow past user data */
+    HEAP_FAULT_TAG,            /* kfree_tagged pool-tag mismatch */
+    HEAP_FAULT_SEGMENT_CANARY, /* trailing RDRAND-seeded segment canary smashed */
 };
 
 struct heap_fault {
@@ -237,15 +353,27 @@ static inline uint64_t *heap_redzone_back(struct block_header *block)
  * Ordered so that range + alignment + header-bounds are checked with NO
  * dereference of the candidate header, so a wild/non-heap pointer never
  * faults before classification. */
-static int heap_classify(void *ptr, struct block_header **out,
-                         struct heap_fault *f)
+static int heap_classify(void *ptr, struct heap_segment **out_seg,
+                         struct block_header **out, struct heap_fault *f)
 {
+    struct heap_segment *seg;
     struct block_header *block;
+    uint64_t got_canary;
 
-    /* Not part of the heap arena (e.g. a PMM pointer or a wild value). */
-    if (!heap_owns(ptr)) {
+    /* Not part of any heap segment (e.g. a PMM pointer or a wild value). */
+    seg = heap_find_segment(ptr);
+    if (!seg) {
         f->cls = HEAP_FAULT_WILD;
         f->ptr = (uint64_t)(uintptr_t)ptr;
+        return -1;
+    }
+    /* Check the owning segment's trailing RDRAND-seeded canary word. */
+    got_canary = *(volatile uint64_t *)seg->canary_ptr;
+    if (got_canary != seg->canary_val) {
+        f->cls  = HEAP_FAULT_SEGMENT_CANARY;
+        f->ptr  = (uint64_t)(uintptr_t)ptr;
+        f->got  = got_canary;
+        f->want = seg->canary_val;
         return -1;
     }
     /* Every kmalloc result is 16-aligned; anything else is not ours. */
@@ -255,8 +383,8 @@ static int heap_classify(void *ptr, struct block_header **out,
         return -1;
     }
     /* The header sits HEADER_SIZE below the user pointer; reject pointers
-     * so close to the arena base that the header would precede it. */
-    if ((uint8_t *)ptr < (uint8_t *)heap_start_block + HEADER_SIZE) {
+     * so close to the segment base that the header would precede it. */
+    if ((uintptr_t)ptr < seg->base + HEADER_SIZE) {
         f->cls = HEAP_FAULT_WILD;
         f->ptr = (uint64_t)(uintptr_t)ptr;
         return -1;
@@ -264,13 +392,9 @@ static int heap_classify(void *ptr, struct block_header **out,
 
     block = (struct block_header *)((uint8_t *)ptr - HEADER_SIZE);
 
-    /* Exact-membership proof in O(1): the block-start bitmap has a bit set
-     * iff a real header starts at this offset. An aligned pointer into the
-     * INTERIOR of a live allocation derives a fake header whose offset has
-     * no bit set, so a crafted payload cannot pose as a block start and get
-     * the middle of a live block freed. (Replaces the prior O(n) chain walk
-     * that ran with IRQs disabled under s_heap_lock.) */
-    if (!heap_bm_test(block)) {
+    /* Exact-membership proof in O(1): the per-segment block-start bitmap has
+     * a bit set iff a real header starts at this offset. */
+    if (!heap_bm_test(seg, block)) {
         f->cls = HEAP_FAULT_WILD;
         f->ptr = (uint64_t)(uintptr_t)ptr;
         return -1;
@@ -278,9 +402,7 @@ static int heap_classify(void *ptr, struct block_header **out,
 
     /* is_free is self-validated against the cookie. Every genuinely free
      * block carries cookie == 0 (cleared on free + on split); an allocated
-     * block carries a nonzero cookie. So a single-byte header smash that
-     * flips is_free on a LIVE block (is_free sits below the front redzone)
-     * is caught here -- it would have is_free == 1 but a nonzero cookie. */
+     * block carries a nonzero cookie. */
     if (block->is_free) {
         if (block->cookie == 0)
             return 1;   /* genuine double-free / use-after-free (silent) */
@@ -298,12 +420,6 @@ static int heap_classify(void *ptr, struct block_header **out,
         f->want = heap_cookie_for(block);
         return -1;
     }
-    /* Bound the back-redzone offset to the block's data area before
-     * dereferencing it. req_size is itself a (possibly corrupt) header
-     * field, so the check must NOT use overflow-prone addition: a forged
-     * req_size near UINT64_MAX would wrap req_size + 8 to a small value,
-     * pass, and let heap_redzone_back() read out of bounds. Use a
-     * subtraction that cannot wrap (guarded by the req_size > size case). */
     if (block->req_size > block->size ||
         block->size - block->req_size < HEAP_REDZONE_BACK_SIZE) {
         f->cls = HEAP_FAULT_REDZONE_BACK;
@@ -327,18 +443,18 @@ static int heap_classify(void *ptr, struct block_header **out,
         return -1;
     }
 
-    /* Checked last, so a corrupt header still reports as corrupt. Another free
-     * owns this block, which makes this call a double free, exactly as if that
-     * free had already finished. */
     if (block->scrubbing)
         return 1;
 
+    if (out_seg)
+        *out_seg = seg;
     *out = block;
     return 0;
 }
 
 /* --- Internal: split a block if it's large enough --- */
-static void block_split(struct block_header *block, size_t size)
+static void block_split(const struct heap_segment *seg,
+                        struct block_header *block, size_t size)
 {
     if (block->size >= size + HEADER_SIZE + MIN_BLOCK_SIZE) {
         struct block_header *new_block;
@@ -348,22 +464,19 @@ static void block_split(struct block_header *block, size_t size)
         new_block->scrubbing = 0;
         new_block->cookie = 0;   /* free blocks carry cookie == 0 (free marker) */
         new_block->next = block->next;
-        heap_bm_set(new_block);   /* a new block header starts here */
+        heap_bm_set(seg, new_block);   /* a new block header starts here */
 
         block->size = size;
         block->next = new_block;
     }
 }
 
-/* --- Internal: coalesce adjacent free blocks (lock held) ---
- * Enforces the free-cookie invariant: a block is treated as free only when
- * is_free is set AND cookie == 0. A live neighbor whose is_free byte was
- * smashed to 1 (cookie still nonzero) is NOT absorbed -- it is reported as
- * corruption (fault filled, heap poisoned) so the caller BugChecks rather
- * than swallowing a live allocation into an overlapping free block. */
-static void coalesce_free_blocks(struct heap_fault *f)
+/* --- Internal: coalesce adjacent free blocks within ONE segment (lock held) ---
+ * Never crosses segment boundaries because each segment owns its own
+ * NULL-terminated first_block chain. Enforces the free-cookie invariant. */
+static void coalesce_free_blocks(struct heap_segment *seg, struct heap_fault *f)
 {
-    struct block_header *curr = heap_start_block;
+    struct block_header *curr = seg->first_block;
 
     while (curr && curr->next) {
         struct block_header *nxt = curr->next;
@@ -379,7 +492,7 @@ static void coalesce_free_blocks(struct heap_fault *f)
 
         if (curr->is_free && curr->cookie == 0 &&
             nxt->is_free && nxt->cookie == 0) {
-            heap_bm_clear(nxt);   /* absorbed block header disappears */
+            heap_bm_clear(seg, nxt);   /* absorbed block header disappears */
             curr->size += HEADER_SIZE + nxt->size;
             curr->next = nxt->next;
         } else {
@@ -388,91 +501,136 @@ static void coalesce_free_blocks(struct heap_fault *f)
     }
 }
 
+/* Initialize a newly allocated contiguous run as a self-contained heap_segment.
+ * Runs OUTSIDE s_heap_lock: zeroes only metadata + bitmap + initial header
+ * (kmalloc zeroes caller payload outside s_heap_lock). Returns NULL if the
+ * physical range cannot be mapped in HHDM or is too small. */
+static struct heap_segment *heap_init_segment(uintptr_t raw_phys, uint64_t raw_pages)
+{
+    uint64_t raw_bytes   = raw_pages * HEAP_PAGE_SIZE;
+    uint64_t hdr_aligned = (sizeof(struct heap_segment) + 15ULL) & ~15ULL;
+    uint64_t bm_bits_max = raw_bytes / HEAP_BITMAP_GRANULE;
+    uint64_t bm_words    = (bm_bits_max + 63ULL) / 64ULL;
+    uint64_t bm_bytes    = ((bm_words * sizeof(uint64_t)) + 15ULL) & ~15ULL;
+    uint64_t arena_off   = hdr_aligned + bm_bytes;
+    uint64_t canary_off;
+    uint64_t usable_size;
+    uint8_t *virt;
+    struct heap_segment *seg;
+    struct block_header *first;
+
+    if (raw_phys == 0 || raw_pages == 0)
+        return (struct heap_segment *)0;
+    if (raw_bytes <= arena_off + HEAP_SEG_CANARY_RESERVE + HEADER_SIZE + MIN_BLOCK_SIZE)
+        return (struct heap_segment *)0;
+
+    virt = (uint8_t *)mm_phys_to_hhdm(raw_phys);
+    if (!virt)
+        return (struct heap_segment *)0;
+
+    canary_off  = raw_bytes - HEAP_SEG_CANARY_RESERVE;
+    usable_size = (canary_off - arena_off) & ~15ULL;
+
+    /* Zero segment header + per-segment bitmap + initial block header. */
+    heap_fast_zero(virt, arena_off + HEADER_SIZE);
+
+    seg              = (struct heap_segment *)virt;
+    seg->base        = (uintptr_t)(virt + arena_off);
+    seg->size        = usable_size;
+    seg->raw_phys    = raw_phys;
+    seg->raw_pages   = raw_pages;
+    seg->bitmap      = (uint64_t *)(virt + hdr_aligned);
+    seg->bitmap_bits = usable_size / HEAP_BITMAP_GRANULE;
+    seg->canary_ptr  = (uint64_t *)(virt + canary_off);
+    seg->canary_val  = s_seg_canary_secret ^ (uint64_t)seg->base;
+    seg->next        = (struct heap_segment *)0;
+
+    first            = (struct block_header *)seg->base;
+    first->size      = usable_size - HEADER_SIZE;
+    first->is_free   = 1;
+    first->scrubbing = 0;
+    first->cookie    = 0;
+    first->next      = (struct block_header *)0;
+    seg->first_block = first;
+
+    heap_bm_set(seg, first);
+    *(volatile uint64_t *)seg->canary_ptr = seg->canary_val;
+    return seg;
+}
+
 boot_result_t heap_init(void)
 {
     uintptr_t heap_base;
+    uint64_t pages = HEAP_SEG_DEFAULT_PAGES;
     size_t i;
     int primary_ok;   /* the +1 guard frame is owned ONLY on this path */
+    struct heap_segment *seg;
 
-    total_heap_size = 0;
-    used_bytes = 0;
+    s_seg_head       = (struct heap_segment *)0;
+    s_seg_tail       = (struct heap_segment *)0;
+    s_seg_count      = 0;
+    total_heap_size  = 0;
+    used_bytes       = 0;
+    s_heap_max_bytes = HEAP_DEFAULT_MAX_MIB * HEAP_MIB_BYTES;
 
-    /* Allocate the full heap (plus its guard frame) as ONE contiguous run.
-     * The PMM bitmap search skips reserved windows (kernel image, user ELF
-     * range at 0x800000), so this lands wherever 2 MiB + 4 KiB actually
-     * fits. The historical frame-by-frame loop silently truncated the heap
-     * at the first reserved frame: a kernel image growing toward 0x800000
-     * shrank the heap to a fraction of HEAP_INITIAL_PAGES and boot died of
-     * heap exhaustion much later (fork's user-stack kmalloc was the first
-     * visible casualty). `heap_base` is physical; the heap is used at its
-     * direct-map address. */
-    heap_base = pmm_alloc_contiguous(HEAP_INITIAL_PAGES + 1);
+    /* Allocate the initial 256 KiB segment (plus its single initial guard
+     * frame) as ONE contiguous run. The shared guard table budgets one
+     * heap-end guard (task.c:3144); dynamic growth segments carry their
+     * trailing RDRAND-seeded canary without consuming extra guard slots. */
+    heap_base = pmm_alloc_contiguous(pages + 1ULL);
     if (heap_base != 0) {
-        i = HEAP_INITIAL_PAGES;
-        primary_ok = 1;   /* HEAP_INITIAL_PAGES+1 frames are all owned */
+        i = (size_t)pages;
+        primary_ok = 1;
     } else {
         primary_ok = 0;
-        /* Degraded fallback: grow frame-by-frame from the lowest free
-         * frame and keep whatever contiguous run exists. */
-        klog(LOG_WARN, "mm",
-             "Heap: no contiguous %u KiB run -- falling back to partial heap",
-             (uint64_t)((HEAP_INITIAL_PAGES + 1) * HEAP_PAGE_SIZE / 1024));
-        heap_base = pmm_alloc_frame();
-        if (heap_base == 0) {
-            klog(LOG_ERROR, "mm", "Heap: out of physical memory");
-            return BOOT_FATAL;
-        }
-        for (i = 1; i < HEAP_INITIAL_PAGES; i++) {
-            uintptr_t frame = pmm_alloc_frame();
-            if (frame == 0) {
-                klog(LOG_ERROR, "mm",
-                     "Heap: out of physical memory at page %u", (uint64_t)i);
-                break;
+        heap_base = pmm_alloc_contiguous(pages);
+        if (heap_base != 0) {
+            i = (size_t)pages;
+        } else {
+            klog(LOG_WARN, "mm",
+                 "Heap: no contiguous %u KiB run -- falling back to partial heap",
+                 (uint64_t)(pages * HEAP_PAGE_SIZE / 1024ULL));
+            heap_base = pmm_alloc_frame();
+            if (heap_base == 0) {
+                klog(LOG_ERROR, "mm", "Heap: out of physical memory");
+                return BOOT_FATAL;
             }
-            /* Verify contiguity */
-            if (frame != heap_base + i * HEAP_PAGE_SIZE) {
-                /* Non-contiguous -- still usable but we stop here */
-                pmm_free_frame(frame);
-                break;
+            for (i = 1; i < (size_t)pages; i++) {
+                uintptr_t frame = pmm_alloc_frame();
+                if (frame == 0) {
+                    klog(LOG_ERROR, "mm",
+                         "Heap: out of physical memory at page %u", (uint64_t)i);
+                    break;
+                }
+                if (frame != heap_base + i * HEAP_PAGE_SIZE) {
+                    pmm_free_frame(frame);
+                    break;
+                }
             }
         }
     }
 
-    total_heap_size = i * HEAP_PAGE_SIZE;
-
-    /* Zero the heap region */
-    {
-        uint8_t *p = (uint8_t *)mm_phys_to_hhdm(heap_base);
-        uint64_t j;
-        for (j = 0; j < total_heap_size; j++)
-            p[j] = 0;
+    s_seg_canary_secret = heap_seed_canary_secret(heap_base);
+    seg = heap_init_segment(heap_base, (uint64_t)i);
+    if (!seg) {
+        pmm_free_contiguous(heap_base, (uint64_t)i + (primary_ok ? 1ULL : 0ULL));
+        klog(LOG_ERROR, "mm", "Heap: failed to initialize initial segment");
+        return BOOT_FATAL;
     }
 
-    /* Create the initial free block spanning the entire heap. The heap was
-     * just zeroed, so cookie == 0 (the free-state marker) already holds. The
-     * block-start bitmap is BSS-zeroed; set the bit for this first header. */
-    heap_start_block = (struct block_header *)mm_phys_to_hhdm(heap_base);
-    heap_start_block->size = total_heap_size - HEADER_SIZE;
-    heap_start_block->is_free = 1;
-    heap_start_block->scrubbing = 0;
-    heap_start_block->next = (struct block_header *)0;
-    heap_bm_set(heap_start_block);
+    s_seg_tail      = seg;
+    s_seg_count     = 1U;
+    total_heap_size = (uint64_t)i * HEAP_PAGE_SIZE;
+    __atomic_store_n(&s_seg_head, seg, __ATOMIC_RELEASE);
 
-    /* Install guard page immediately after heap end. Ownership of the
-     * guard frame is tracked by primary_ok, NOT by `i`: the fallback loop
-     * can also reach i == HEAP_INITIAL_PAGES (if 512 frames happened to be
-     * contiguous) WITHOUT having allocated the +1 frame, so keying off `i`
-     * would clear a PTE for a frame PMM still considers free -- a later
-     * pmm_alloc_frame() could then hand that not-present frame to another
-     * subsystem (false guard-page panic / ownership corruption). On the
-     * fallback path we explicitly claim the adjacent frame and only guard
-     * it if PMM actually returned heap_end. */
+    /* Install guard page immediately after the initial segment. Ownership of
+     * the guard frame is tracked by primary_ok. */
     {
         uintptr_t heap_end = heap_base + total_heap_size;
         uintptr_t guard;
 
         if (primary_ok) {
-            guard = heap_end;  /* +1 frame of the contiguous run, owned */
+            guard = heap_end;
         } else {
             guard = pmm_alloc_frame();
             if (guard != heap_end) {
@@ -483,22 +641,22 @@ boot_result_t heap_init(void)
         if (guard == heap_end) {
             if (vmm_install_stack_guard((uintptr_t)mm_phys_to_hhdm(guard), guard,
                                         "GUARD: kernel heap overflow") != VMM_GUARD_OK) {
-                /* No guard, whatever the reason. Never free the frame: the
-                 * next owner would sit right after the heap, and a one-page
-                 * overrun would corrupt it. It stays as silent padding. */
-                klog(LOG_WARN, "mm", "Kernel heap: %u KiB at %p (guard install failed -- frame retained as padding)",
-                       (uint64_t)(total_heap_size / 1024), heap_base);
+                klog(LOG_WARN, "mm",
+                     "Kernel heap: %u KiB at %p (guard install failed -- frame retained as padding)",
+                     (uint64_t)(total_heap_size / 1024ULL), heap_base);
             } else {
-                klog(LOG_INFO, "mm", "Kernel heap: %u KiB at %p (guard at %p)",
-                       (uint64_t)(total_heap_size / 1024), heap_base, guard);
+                klog(LOG_INFO, "mm", "Kernel heap: %u KiB at %p (guard at %p, max %u MiB)",
+                     (uint64_t)(total_heap_size / 1024ULL), heap_base, guard,
+                     (uint64_t)(s_heap_max_bytes / HEAP_MIB_BYTES));
             }
         } else {
-            klog(LOG_INFO, "mm", "Kernel heap: %u KiB at %p (no guard -- non-contiguous)",
-                   (uint64_t)(total_heap_size / 1024), heap_base);
+            klog(LOG_INFO, "mm", "Kernel heap: %u KiB at %p (no guard -- non-contiguous, max %u MiB)",
+                 (uint64_t)(total_heap_size / 1024ULL), heap_base,
+                 (uint64_t)(s_heap_max_bytes / HEAP_MIB_BYTES));
         }
     }
 
-    return (heap_start_block && total_heap_size > 0) ? BOOT_OK : BOOT_FATAL;
+    return BOOT_OK;
 }
 
 #ifdef KERNEL_TESTS
@@ -577,7 +735,7 @@ uint32_t kmalloc_fail_fired_counter(void)
  * OOM / poisoned heap. */
 static void *kmalloc_locked(size_t req, uint32_t tag)
 {
-    struct block_header *curr;
+    struct heap_segment *seg;
     size_t need;
 
     if (s_heap_poisoned)
@@ -588,35 +746,128 @@ static void *kmalloc_locked(size_t req, uint32_t tag)
      * cannot wrap. */
     need = (req + HEAP_REDZONE_BACK_SIZE + 15) & ~((size_t)15);
 
-    curr = heap_start_block;
-    while (curr) {
-        /* Only reuse a GENUINELY free block: a free block carries cookie==0.
-         * A block whose is_free byte was smashed to 1 on a live allocation
-         * still holds its allocated (nonzero) cookie, so it is skipped here
-         * rather than reused into an overlapping allocation. */
-        if (curr->is_free && curr->cookie == 0 && curr->size >= need) {
-            uint8_t *user;
+    for (seg = s_seg_head; seg; seg = seg->next) {
+        struct block_header *curr = seg->first_block;
+        while (curr) {
+            if (curr->is_free && curr->cookie == 0 && curr->size >= need) {
+                uint8_t *user;
 
-            block_split(curr, need);
-            curr->is_free       = 0;
-            curr->scrubbing     = 0;
-            curr->req_size      = req;
-            curr->tag           = tag;
-            curr->cookie        = heap_cookie_for(curr);
-            curr->redzone_front = HEAP_REDZONE_FRONT;
-            user = (uint8_t *)curr + HEADER_SIZE;
-            *heap_redzone_back(curr) = HEAP_REDZONE_BACK;
-            used_bytes += curr->size;
-            /* Zeroing the user region is done by the caller AFTER releasing
-             * s_heap_lock (the block is now privately owned) so the
-             * IRQ-disabled lock is not held across an O(req) loop. */
-            return (void *)user;
+                block_split(seg, curr, need);
+                curr->is_free       = 0;
+                curr->scrubbing     = 0;
+                curr->req_size      = req;
+                curr->tag           = tag;
+                curr->cookie        = heap_cookie_for(curr);
+                curr->redzone_front = HEAP_REDZONE_FRONT;
+                user = (uint8_t *)curr + HEADER_SIZE;
+                *heap_redzone_back(curr) = HEAP_REDZONE_BACK;
+                used_bytes += curr->size;
+                return (void *)user;
+            }
+            curr = curr->next;
         }
-        curr = curr->next;
     }
 
-    /* Out of heap memory */
+    /* Out of heap memory in current segments */
     return (void *)0;
+}
+
+/* Attempt to allocate, growing the heap by a request-sized 256 KiB-aligned
+ * segment outside s_heap_lock when existing segments cannot satisfy `req`.
+ * Never grows above PASSIVE_LEVEL (ISR/DPC callers must not invoke PMM
+ * contiguous allocation or segment setup). Concurrent growers race cleanly:
+ * after re-acquiring s_heap_lock, we retry kmalloc_locked() first so if
+ * another CPU already grew the heap, the losing candidate is freed back to
+ * PMM with zero leaked frames and no VMM guard teardown hazard. */
+static void *kmalloc_with_grow(size_t req, uint32_t tag)
+{
+    void *result;
+    uint64_t irq_flags;
+    size_t need = (req + HEAP_REDZONE_BACK_SIZE + 15) & ~((size_t)15);
+    uint64_t grow_pages;
+    uint64_t grow_bytes;
+    uintptr_t new_phys;
+    struct heap_segment *new_seg;
+    uint64_t logged_total = 0ULL;
+
+    spin_lock_irqsave(&s_heap_lock, &irq_flags);
+    result = kmalloc_locked(req, tag);
+    if (result || s_heap_poisoned) {
+        spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+        return result;
+    }
+
+    /* Refuse dynamic growth above PASSIVE_LEVEL (e.g. RTL8139 RX ISR). */
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
+        spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+        return (void *)0;
+    }
+
+    grow_pages = heap_pages_for_need(need);
+    grow_bytes = grow_pages * HEAP_PAGE_SIZE;
+    if (grow_bytes > s_heap_max_bytes ||
+        total_heap_size > s_heap_max_bytes - grow_bytes) {
+        spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+        return (void *)0;
+    }
+    spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+
+    /* Allocate and initialize the candidate segment OUTSIDE s_heap_lock.
+     * Dynamic segments do not install VMM guard pages (preserving the shared
+     * guard table for kernel stacks and ensuring clean PMM rollback on race);
+     * each segment carries a trailing RDRAND-seeded canary checked on kfree. */
+    new_phys = pmm_alloc_contiguous(grow_pages);
+    if (!new_phys)
+        return (void *)0;
+
+    new_seg = heap_init_segment(new_phys, grow_pages);
+    if (!new_seg) {
+        pmm_free_contiguous(new_phys, grow_pages);
+        return (void *)0;
+    }
+
+    spin_lock_irqsave(&s_heap_lock, &irq_flags);
+    if (s_heap_poisoned) {
+        spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+        pmm_free_contiguous(new_phys, grow_pages);
+        return (void *)0;
+    }
+
+    /* Retry first: if another CPU grew the heap while we were outside the
+     * lock, reuse its segment and return our redundant candidate to PMM. */
+    result = kmalloc_locked(req, tag);
+    if (result) {
+        spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+        pmm_free_contiguous(new_phys, grow_pages);
+        return result;
+    }
+
+    if (grow_bytes > s_heap_max_bytes ||
+        total_heap_size > s_heap_max_bytes - grow_bytes) {
+        spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+        pmm_free_contiguous(new_phys, grow_pages);
+        return (void *)0;
+    }
+
+    if (s_seg_tail) {
+        __atomic_store_n(&s_seg_tail->next, new_seg, __ATOMIC_RELEASE);
+        s_seg_tail = new_seg;
+    } else {
+        s_seg_tail = new_seg;
+        __atomic_store_n(&s_seg_head, new_seg, __ATOMIC_RELEASE);
+    }
+    s_seg_count++;
+    total_heap_size += grow_bytes;
+    logged_total     = total_heap_size;
+
+    result = kmalloc_locked(req, tag);
+    spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+
+    if (logged_total > 0ULL) {
+        klog(LOG_INFO, "mm", "[HEAP] grew to %u KiB",
+             (uint64_t)(logged_total / 1024ULL));
+    }
+    return result;
 }
 
 #ifdef KERNEL_TESTS
@@ -691,7 +942,6 @@ static int heap_fault_injection_fires(void)
 void *kmalloc(size_t size)
 {
     void *result;
-    uint64_t irq_flags;
 
     if (size == 0)
         return (void *)0;
@@ -706,9 +956,7 @@ void *kmalloc(size_t size)
     if (size > KMALLOC_MAX)
         return (void *)0;
 
-    spin_lock_irqsave(&s_heap_lock, &irq_flags);
-    result = kmalloc_locked(size, 0);
-    spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+    result = kmalloc_with_grow(size, 0);
 #if HEAP_INIT_ON_ALLOC
     /* Zero the now-privately-owned region OUTSIDE the lock so the
      * IRQ-disabled critical section is not held across an O(size) loop. */
@@ -724,15 +972,8 @@ void *kmalloc(size_t size)
 void *kmalloc_zeroed(size_t size)
 {
     void *result;
-    uint64_t irq_flags;
 
 #ifdef KERNEL_TESTS
-    /* Same injection gate as kmalloc(), and in the SAME position relative to
-     * the size checks: consuming the countdown here but not there (or vice
-     * versa) would make an armed "fail the next allocation" behave differently
-     * across the two entry points, which is exactly the drift extracting the
-     * gate was meant to remove. Checked before the heap is touched, so a
-     * forced failure leaves the free list exactly as a real OOM would. */
     if (heap_fault_injection_fires())
         return (void *)0;
 #endif
@@ -740,9 +981,7 @@ void *kmalloc_zeroed(size_t size)
     if (size == 0 || size > KMALLOC_MAX)
         return (void *)0;
 
-    spin_lock_irqsave(&s_heap_lock, &irq_flags);
-    result = kmalloc_locked(size, 0);
-    spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+    result = kmalloc_with_grow(size, 0);
     if (result)   /* zero outside the lock (block is privately owned) */
         heap_fast_zero(result, size);
     return result;
@@ -754,14 +993,11 @@ void *kmalloc_zeroed(size_t size)
 void *kmalloc_tagged(size_t size, uint32_t tag)
 {
     void *result;
-    uint64_t irq_flags;
 
     if (size == 0 || size > KMALLOC_MAX)
         return (void *)0;
 
-    spin_lock_irqsave(&s_heap_lock, &irq_flags);
-    result = kmalloc_locked(size, tag);
-    spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+    result = kmalloc_with_grow(size, tag);
 #if HEAP_INIT_ON_ALLOC
     if (result)   /* zero outside the lock (block is privately owned) */
         heap_fast_zero(result, size);
@@ -769,20 +1005,22 @@ void *kmalloc_tagged(size_t size, uint32_t tag)
     return result;
 }
 
-/* Decide whether a block may be freed (lock held). Returns 1 with *out set. Sets
- * fault->cls on corruption (the caller raises the BugCheck after releasing the
- * lock); a double-free returns 0 silently. `check_tag` verifies the pool tag. */
+/* Decide whether a block may be freed (lock held). Returns 1 with *out_seg
+ * and *out set. Sets fault->cls on corruption (the caller raises the BugCheck
+ * after releasing the lock); a double-free returns 0 silently. */
 static int heap_free_validate(void *ptr, uint32_t want_tag, int check_tag,
+                              struct heap_segment **out_seg,
                               struct block_header **out,
                               struct heap_fault *fault)
 {
+    struct heap_segment *seg = (void *)0;
     struct block_header *block = (void *)0;
     int r;
 
     if (s_heap_poisoned)
         return 0;   /* heap already known-corrupt; refuse to mutate */
 
-    r = heap_classify(ptr, &block, fault);
+    r = heap_classify(ptr, &seg, &block, fault);
     if (r == 1)
         return 0;   /* double-free protection (silent, as before) */
     if (r < 0) {
@@ -799,45 +1037,39 @@ static int heap_free_validate(void *ptr, uint32_t want_tag, int check_tag,
         return 0;
     }
 
+    if (out_seg)
+        *out_seg = seg;
     *out = block;
     return 1;
 }
 
-/* Return a validated block to the pool. Caller holds s_heap_lock. */
-static void heap_free_publish(struct block_header *block,
+/* Return a validated block to its owning segment's pool. Caller holds s_heap_lock. */
+static void heap_free_publish(struct heap_segment *seg,
+                              struct block_header *block,
                               struct heap_fault *fault)
 {
     block->cookie  = 0;
     block->is_free = 1;
     used_bytes -= block->size;
-    /* Coalescing may detect a corrupt (is_free-smashed) neighbor and fill
-     * `fault`; the caller raises the BugCheck after releasing the lock. */
-    coalesce_free_blocks(fault);
+    /* Coalescing stays strictly within `seg` and may detect a corrupt
+     * neighbor; the caller raises the BugCheck after releasing the lock. */
+    coalesce_free_blocks(seg, fault);
 }
 
 #ifdef KERNEL_TESTS
 void (*heap_test_scrub_observer)(const void *payload, size_t bytes);
 #endif
 
-/* Free a block, scrubbing it with s_heap_lock NOT held so a large free never
- * spends its scrub with interrupts off or other CPUs spinning on the lock.
- *
- * The claim is what makes dropping the lock safe. Under the lock this free takes
- * `scrubbing`, and the block stays allocated, so nothing can be handed these
- * bytes. A free that cannot claim is finished inside that first critical section:
- * a duplicate sees the claim in heap_classify, as it would a free block, and
- * leaves, and a fault is recorded there. It must not come back for a second lock,
- * because by then the address may belong to a new allocation. Only the claimant
- * returns, to release the claim and re-validate before publishing. */
 static void heap_free_scrubbed(void *ptr, uint32_t want_tag, int check_tag,
                                struct heap_fault *fault)
 {
+    struct heap_segment *seg = (void *)0;
     struct block_header *block = (void *)0;
     uint64_t irq_flags;
     uint64_t bytes;
 
     spin_lock_irqsave(&s_heap_lock, &irq_flags);
-    if (!heap_free_validate(ptr, want_tag, check_tag, &block, fault)) {
+    if (!heap_free_validate(ptr, want_tag, check_tag, &seg, &block, fault)) {
         spin_unlock_irqrestore(&s_heap_lock, irq_flags);
         return;
     }
@@ -849,17 +1081,15 @@ static void heap_free_scrubbed(void *ptr, uint32_t want_tag, int check_tag,
     heap_secure_zero(ptr, bytes);
 #endif
 #ifdef KERNEL_TESTS
-    /* After the scrub and before the block can be reused: the only point at
-     * which a test can read these bytes without racing another CPU. */
     if (heap_test_scrub_observer)
         heap_test_scrub_observer(ptr, bytes);
 #endif
-    (void)bytes;   /* consumed only by the two optional blocks above */
+    (void)bytes;
 
     spin_lock_irqsave(&s_heap_lock, &irq_flags);
     block->scrubbing = 0;
-    if (heap_free_validate(ptr, 0, 0, &block, fault))
-        heap_free_publish(block, fault);
+    if (heap_free_validate(ptr, 0, 0, &seg, &block, fault))
+        heap_free_publish(seg, block, fault);
     spin_unlock_irqrestore(&s_heap_lock, irq_flags);
 }
 
@@ -902,12 +1132,14 @@ void kfree_tagged(void *ptr, uint32_t tag)
 
 void *krealloc(void *ptr, size_t new_size)
 {
+    struct heap_segment *seg = (void *)0;
     struct block_header *block = (void *)0;
     struct heap_fault fault = { HEAP_FAULT_NONE, 0, 0, 0 };
     void *new_ptr;
     void *ret;
     size_t copy_size;
     size_t need;
+    uint32_t saved_tag;
     uint64_t irq_flags;
     int r;
 
@@ -934,7 +1166,7 @@ void *krealloc(void *ptr, size_t new_size)
 
     /* A realloc of a corrupt or already-freed block is a use-after-free
      * bug -- classify and BugCheck rather than trust block->size/next. */
-    r = heap_classify(ptr, &block, &fault);
+    r = heap_classify(ptr, &seg, &block, &fault);
     if (r != 0) {
         if (r == 1) {                       /* freed block -> UAF */
             fault.cls = HEAP_FAULT_COOKIE;
@@ -954,27 +1186,19 @@ void *krealloc(void *ptr, size_t new_size)
         *heap_redzone_back(block) = HEAP_REDZONE_BACK;
         spin_unlock_irqrestore(&s_heap_lock, irq_flags);
 #if HEAP_ZERO_ON_FREE
-        /* A shrink keeps the capacity but lowers req_size, so the later free
-         * would never reach these bytes. Scrub them while the caller owns the
-         * block, after the new back redzone. */
         if (old_req > new_size + HEAP_REDZONE_BACK_SIZE)
             heap_secure_zero((uint8_t *)ptr + new_size + HEAP_REDZONE_BACK_SIZE,
                              old_req - new_size - HEAP_REDZONE_BACK_SIZE);
 #endif
 #if HEAP_INIT_ON_ALLOC
-        /* Zero the newly-exposed slack (init-on-alloc only covered the old
-         * request) so a grow does not leak stale block contents. */
         if (new_size > old_req)
             heap_fast_zero((uint8_t *)ptr + old_req, new_size - old_req);
 #endif
         return ptr;
     }
 
-    /* Try to grow in place by merging with the next free block. */
+    /* Try to grow in place by merging with the next free block within `seg`. */
     if (block->next && block->next->is_free) {
-        /* Enforce the free-cookie invariant before absorbing the neighbor:
-         * a live block whose is_free byte was smashed (cookie still nonzero)
-         * must NOT be merged into this allocation. */
         if (block->next->cookie != 0) {
             fault.cls  = HEAP_FAULT_COOKIE;
             fault.ptr  = (uint64_t)(uintptr_t)((uint8_t *)block->next + HEADER_SIZE);
@@ -988,18 +1212,16 @@ void *krealloc(void *ptr, size_t new_size)
         uint64_t combined = block->size + HEADER_SIZE + block->next->size;
         if (combined >= need) {
             size_t old_req = block->req_size;
-            heap_bm_clear(block->next);   /* absorbed block header disappears */
+            heap_bm_clear(seg, block->next);   /* absorbed block header disappears */
             used_bytes -= block->size;
             block->size = combined;
             block->next = block->next->next;
-            block_split(block, need);
+            block_split(seg, block, need);
             used_bytes += block->size;
             block->req_size = new_size;
             *heap_redzone_back(block) = HEAP_REDZONE_BACK;
             spin_unlock_irqrestore(&s_heap_lock, irq_flags);
 #if HEAP_INIT_ON_ALLOC
-            /* Zero from the old request end through the new size: the merged
-             * region held freed-block bytes that must not leak to the caller. */
             if (new_size > old_req)
                 heap_fast_zero((uint8_t *)ptr + old_req, new_size - old_req);
 #endif
@@ -1007,18 +1229,16 @@ void *krealloc(void *ptr, size_t new_size)
         }
     }
 
-    /* Allocate the new block (preserving the pool tag) under the lock, but
-     * do the O(copy_size) copy + the old-block free OUTSIDE the lock so the
-     * IRQ-disabled critical section never spans a large memcpy. The old
-     * block stays allocated (caller-owned, single-owner) during the copy,
-     * so it is stable; the new block is privately owned. */
-    new_ptr = kmalloc_locked(new_size, block->tag);
-    if (!new_ptr) {
-        spin_unlock_irqrestore(&s_heap_lock, irq_flags);
-        return (void *)0;   /* old block left intact */
-    }
+    /* Out-of-place move: snapshot tag and copy_size, drop s_heap_lock, and
+     * allocate via kmalloc_with_grow() so krealloc can grow the heap on
+     * demand if existing segments are full (old block stays caller-owned). */
+    saved_tag = block->tag;
     copy_size = block->req_size < new_size ? block->req_size : new_size;
     spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+
+    new_ptr = kmalloc_with_grow(new_size, saved_tag);
+    if (!new_ptr)
+        return (void *)0;   /* old block left intact */
 
 #if HEAP_INIT_ON_ALLOC
     heap_fast_zero(new_ptr, new_size);   /* zero, then copy over the head */
@@ -1031,9 +1251,6 @@ void *krealloc(void *ptr, size_t new_size)
             dst[i] = src[i];
     }
 
-    /* Re-acquire the lock to free the old (still-valid, caller-owned)
-     * block. If another CPU poisoned the heap meanwhile, the free
-     * no-ops and the old block leaks -- harmless, the system is panicking. */
     heap_free_scrubbed(ptr, 0, 0, &fault);
     if (fault.cls != HEAP_FAULT_NONE)
         heap_corruption_panic(&fault);
@@ -1044,54 +1261,182 @@ void *krealloc(void *ptr, size_t new_size)
 
 uint64_t heap_get_total(void)
 {
-    return total_heap_size;
+    uint64_t total;
+    uint64_t irq_flags;
+
+    spin_lock_irqsave(&s_heap_lock, &irq_flags);
+    total = total_heap_size;
+    spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+    return total;
 }
 
-/* Returns 1 if `ptr` falls inside the kmalloc heap range, 0 otherwise.
- * Used by callers that may be holding a pointer that could be either
- * kmalloc-allocated or PMM-allocated (e.g., task_cleanup's stack_base
- * which some callers once kmalloc'd and others took from the PMM). Avoids passing PMM pointers to kfree, which
- * would dereference garbage as a block_header and corrupt the free list.
- *
- * Discovered 2026-04-20: the user-mode test launcher's task_cleanup hung
- * indefinitely on `kfree(stack_base)` because stack_base was a PMM
- * pointer from task_exec, not a kmalloc pointer. */
+uint64_t heap_get_max(void)
+{
+    uint64_t max_b;
+    uint64_t irq_flags;
+
+    spin_lock_irqsave(&s_heap_lock, &irq_flags);
+    max_b = s_heap_max_bytes;
+    spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+    return max_b;
+}
+
+uint32_t heap_get_segment_count(void)
+{
+    uint32_t cnt;
+    uint64_t irq_flags;
+
+    spin_lock_irqsave(&s_heap_lock, &irq_flags);
+    cnt = s_seg_count;
+    spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+    return cnt;
+}
+
+/* Lock-free ISR-safe ownership check across all published heap segments. */
 int heap_owns(const void *ptr)
 {
-    uintptr_t addr = (uintptr_t)ptr;
-    uintptr_t base = (uintptr_t)heap_start_block;
-    if (addr < base) return 0;
-    if (addr >= base + total_heap_size) return 0;
-    return 1;
+    return heap_find_segment(ptr) != (struct heap_segment *)0 ? 1 : 0;
 }
 
 uint64_t heap_get_used(void)
 {
-    return used_bytes;
+    uint64_t used;
+    uint64_t irq_flags;
+
+    spin_lock_irqsave(&s_heap_lock, &irq_flags);
+    used = used_bytes;
+    spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+    return used;
 }
 
 uint64_t heap_get_free(void)
 {
-    struct block_header *curr;
+    struct heap_segment *seg;
     uint64_t free_bytes = 0;
     uint64_t irq_flags;
 
-    /* Walks the free list, so it must hold the lock against a concurrent
-     * split/coalesce mutating the `next` chain. */
     spin_lock_irqsave(&s_heap_lock, &irq_flags);
-    /* Refuse to walk a known-corrupt free list (a `next` pointer may be
-     * garbage in the unlock->BugCheck window); report 0 conservatively. */
     if (s_heap_poisoned) {
         spin_unlock_irqrestore(&s_heap_lock, irq_flags);
         return 0;
     }
-    curr = heap_start_block;
-    while (curr) {
-        if (curr->is_free)
-            free_bytes += curr->size;
-        curr = curr->next;
+    for (seg = s_seg_head; seg; seg = seg->next) {
+        struct block_header *curr = seg->first_block;
+        while (curr) {
+            if (curr->is_free)
+                free_bytes += curr->size;
+            curr = curr->next;
+        }
     }
     spin_unlock_irqrestore(&s_heap_lock, irq_flags);
 
     return free_bytes;
 }
+
+void heap_apply_registry_config(void)
+{
+    uint32_t reg_mib = 0U;
+    uint32_t size = sizeof(reg_mib);
+    uint32_t type = 0U;
+    uint64_t desired_bytes = 0ULL;
+    uint64_t irq_flags;
+    long rc;
+
+    rc = RegGetValue(HKEY_LOCAL_MACHINE, "SYSTEM\\Memory", "HeapMaxMiB",
+                     RRF_RT_REG_DWORD, &type, &reg_mib, &size);
+    if (rc == ERROR_SUCCESS && size == sizeof(reg_mib)) {
+        if (reg_mib < (uint32_t)HEAP_MIN_MAX_MIB)
+            reg_mib = (uint32_t)HEAP_MIN_MAX_MIB;
+        if (reg_mib > (uint32_t)HEAP_MAX_MAX_MIB)
+            reg_mib = (uint32_t)HEAP_MAX_MAX_MIB;
+        desired_bytes = (uint64_t)reg_mib * HEAP_MIB_BYTES;
+    }
+
+    if (desired_bytes == 0ULL)
+        return;
+
+    spin_lock_irqsave(&s_heap_lock, &irq_flags);
+    if (desired_bytes < total_heap_size)
+        desired_bytes = total_heap_size;
+    s_heap_max_bytes = desired_bytes;
+    spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+
+    klog(LOG_INFO, "mm", "Kernel heap: max cap set to %u MiB",
+         (uint64_t)(desired_bytes / HEAP_MIB_BYTES));
+}
+
+#ifdef KERNEL_TESTS
+uint64_t heap_test_set_max(uint64_t new_max_bytes)
+{
+    uint64_t prev;
+    uint64_t irq_flags;
+
+    spin_lock_irqsave(&s_heap_lock, &irq_flags);
+    prev = s_heap_max_bytes;
+    if (new_max_bytes > HEAP_MAX_MAX_MIB * HEAP_MIB_BYTES)
+        new_max_bytes = HEAP_MAX_MAX_MIB * HEAP_MIB_BYTES;
+    s_heap_max_bytes = new_max_bytes;
+    spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+    return prev;
+}
+
+int heap_test_verify_all_canaries(void)
+{
+    struct heap_segment *seg;
+    uint64_t irq_flags;
+    int ok = 1;
+
+    spin_lock_irqsave(&s_heap_lock, &irq_flags);
+    for (seg = s_seg_head; seg; seg = seg->next) {
+        if (!seg->canary_ptr ||
+            *(volatile uint64_t *)seg->canary_ptr != seg->canary_val) {
+            ok = 0;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+    return ok;
+}
+
+int heap_test_same_segment(const void *a, const void *b)
+{
+    struct heap_segment *sa = heap_find_segment(a);
+    struct heap_segment *sb = heap_find_segment(b);
+    return (sa != (struct heap_segment *)0 && sa == sb) ? 1 : 0;
+}
+
+int heap_test_check_corrupted_canary(void)
+{
+    void *p = kmalloc(64);
+    struct heap_segment *seg = (void *)0;
+    struct block_header *blk = (void *)0;
+    struct heap_fault fault = { HEAP_FAULT_NONE, 0, 0, 0 };
+    uint64_t irq_flags;
+    uint64_t saved;
+    int r;
+
+    if (!p)
+        return 0;
+
+    spin_lock_irqsave(&s_heap_lock, &irq_flags);
+    seg = heap_find_segment(p);
+    if (!seg || !seg->canary_ptr) {
+        spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+        kfree(p);
+        return 0;
+    }
+    saved = *(volatile uint64_t *)seg->canary_ptr;
+    *(volatile uint64_t *)seg->canary_ptr = saved ^ 0xA5A5A5A5A5A5A5A5ULL;
+    r = heap_classify(p, (struct heap_segment **)0, &blk, &fault);
+    *(volatile uint64_t *)seg->canary_ptr = saved;
+    spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+
+    kfree(p);
+    return (r == -1 && fault.cls == HEAP_FAULT_SEGMENT_CANARY) ? 1 : 0;
+}
+
+uint64_t heap_test_segment_overhead(uint64_t raw_pages)
+{
+    return heap_segment_overhead_bytes(raw_pages);
+}
+#endif /* KERNEL_TESTS */
