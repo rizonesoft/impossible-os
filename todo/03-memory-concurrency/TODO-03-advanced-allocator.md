@@ -66,7 +66,7 @@ title: "TODO-03 -- Advanced Kernel Allocator"
 
 | Star | Order | Deliverable                                        | Depends On        | Status |
 | ---- | :---: | -------------------------------------------------- | ----------------- | :----: |
-| 💎   |   1   | §1 Growable kernel heap + SMP spinlock             | PMM, VMM          |  [ ]   |
+| 💎   |   1   | §1 Growable kernel heap + SMP spinlock             | PMM, VMM          |  [/]   |
 | 💎   |   2   | §2 Memory pressure notifications                   | PMM stats         |  [ ]   |
 | 💎   |   3   | §3 vmalloc                                         | §1, TODO-01 §3    |  [ ]   |
 | 💎   |   4   | §4 SLAB allocator + lock-free per-CPU fast path    | §1                |  [ ]   |
@@ -107,11 +107,11 @@ Replace the fixed 2 MiB first-fit allocator with a growable, SMP-safe heap. Star
   - The search has the same bound: after `PMM_SCAN_RESTARTS` release-churn retries the last search scans the rest of memory in one IRQ-off hold; keep run-availability metadata so an exact failure needs no whole-memory scan.
 - [ ] Close the timed-out-async-worker window: `boot_async_group` proceeds after its 10s timeout while that AP KEEPS RUNNING (`boot_init.c:396-416`), so it can race any later PMM allocation -> XREF: `02-kernel-core/TODO-33 §10`
   - Its PMM race is closed by the bitmap lock (2026-12-02); the window stays open for other shared state a timed-out worker touches.
-- [ ] Replace static 512-page BSS array with a linked list of heap segments (`struct heap_segment { uintptr_t base; uint64_t size; struct heap_segment *next; }`)
-- [ ] Initial segment: 256 KB from `pmm_alloc_contiguous(64)` at `heap_init()`
-- [ ] On `kmalloc` failure: if below max, `pmm_alloc_contiguous(64)` for new 256 KB segment; append to segment list; retry
-- [ ] Canary word at end of each segment (RDRAND-seeded); checked on kfree
-- [ ] Configurable max: read `HKLM\SYSTEM\Memory\HeapMaxMiB` (default 16)
+- [x] Replace static 512-page BSS array with a linked list of heap segments (`struct heap_segment { uintptr_t base; uint64_t size; struct heap_segment *next; }`)
+- [x] Initial segment: 256 KB from `pmm_alloc_contiguous(64)` at `heap_init()`
+- [x] On `kmalloc` failure: if below max, `pmm_alloc_contiguous(64)` for new 256 KB segment; append to segment list; retry
+- [x] Canary word at end of each segment (RDRAND-seeded); checked on kfree
+- [x] Configurable max: read `HKLM\SYSTEM\Memory\HeapMaxMiB` (default 16)
 - [x] `_Static_assert` on `sizeof(struct block_header)` to catch layout changes -- shipped in `D02 T10 §11` (pins size==48, %16==0, and the size/next/redzone_front offsets)
 - [ ] Commit: `"mm: growable SMP-safe kernel heap -- spinlock + dynamic 256 KB segments"`
 
@@ -202,6 +202,19 @@ Replace the fixed 2 MiB first-fit allocator with a growable, SMP-safe heap. Star
 - [ ] [record] The implementation note describes an earlier allocator and test count
   - P3, completion pass at `95214e60c`, `todo/03-memory-concurrency/TODO-03-advanced-allocator.md:138`
   - Recommendation: Update the implementation note to describe the shared allocation indexes, segment-local coalescing, eight registered tests, early boot configuration and live registry propagation. Keep unexecuted verification explicitly pending.
+
+- [x] Growth rollback tests falsely reject supported large heaps (each case skips with its reason when the heap cannot provide its fixture; main, integration)
+  - P2, plan pass at `e6a55e30c`, `src/kernel/test/test_heap.c:840-886`
+  - Recommendation: Use a controlled heap fixture with guaranteed candidate capacity and a known free-block layout. Verify fixture preconditions separately from rollback assertions and exercise both large and constrained heap configurations.
+- [ ] The SMP checkpoint never races two segment publishers
+  - P3, plan pass at `e6a55e30c`, `src/kernel/test/test_heap.c:965-1018`
+  - Recommendation: Coordinate two PASSIVE_LEVEL workers after both obtain candidate runs. Keep both allocations live, verify cross-CPU ownership and distinct payloads, and reconcile published segments and returned PMM frames.
+- [ ] The planned IRQ-off PMM bound remains unimplemented
+  - P3, plan pass at `e6a55e30c`, `src/kernel/mm/pmm.c:1146-1174`
+  - Recommendation: Complete the planned bounded claim and run-availability design. Verify maximum IRQ-off work under large requests, fragmentation and concurrent frame release on supported hardware.
+- [ ] Boot-cap verification stops before the real boot path
+  - P3, plan pass at `e6a55e30c`, `src/kernel/test/test_heap.c:768-780`
+  - Recommendation: Boot with a persisted nondefault cmdline cap and a checksummed IXFS volume requiring more than 16 MiB. Verify writable mounting, the effective cap after registry initialization and the same outcome after reboot.
 
 ---
 

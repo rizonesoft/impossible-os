@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1081 of 2978 sections complete (36%).** 125 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1081 of 2978 sections complete (36%).** 126 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -551,7 +551,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D03 T04 §3`  | Background Reclaim + Modified-Page Writer                                                            | none       |     8 |
 | [ ]  | `D03 T04 §4`  | Lazy File-Backed Pager + Soft/Hard Fault Resolution                                                  | none       |     8 |
 | [ ]  | `D03 T04 §5`  | Replacement Policy + Refault Tracking                                                                | none       |    10 |
-| [ ]  | `D03 T03 §1`  | Growable Kernel Heap + SMP Spinlock                                                                  | none       |    12 |
+| [/]  | `D03 T03 §1`  | Growable Kernel Heap + SMP Spinlock                                                                  | none       |    41 |
 | [ ]  | `D03 T03 §3`  | vmalloc -- Virtual Contiguous Allocator                                                              | none       |     7 |
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                       | none       |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                         | none       |    13 |

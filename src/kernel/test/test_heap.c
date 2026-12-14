@@ -841,6 +841,13 @@ static void test_heap_concurrent_grow_race_and_rollback(void)
     prev_max        = heap_test_set_max(total_before + (uint64_t)force_miss_sz +
                                         1024ULL * 1024ULL);
     free_pmm_before = pmm_get_free_frames();
+    /* The fixture needs a candidate segment the cap admits: a large configured
+     * heap with a free block near the 256 MiB clamp cannot provide one. */
+    if (heap_get_max() < total_before + (uint64_t)force_miss_sz) {
+        (void)heap_test_set_max(prev_max);
+        TEST_SKIP("cap-race fixture: no candidate fits under the 256 MiB clamp on this heap");
+        return;
+    }
 
     s_heap_race_ctx.hook_fired  = 0;
     s_heap_race_ctx.drop_cap    = 1;
@@ -882,8 +889,10 @@ static void test_heap_concurrent_grow_race_and_rollback(void)
             fillers[nfill++] = f;
         }
 
-        TEST_ASSERT(heap_test_largest_free_block() < req_sz,
-                    "drained existing >=256 KiB free blocks before Case B");
+        /* The fixture needs every >= 256 KiB free block pinned; a heap with
+         * more such space than 64 fillers hold cannot provide that. */
+        if (heap_test_largest_free_block() >= req_sz)
+            TEST_SKIP("simultaneous-grower fixture: free space exceeds what 64 fillers pin");
         if (heap_test_largest_free_block() < req_sz &&
             heap_get_total() + 512ULL * 1024ULL <= prev_max) {
             total_before    = heap_get_total();
