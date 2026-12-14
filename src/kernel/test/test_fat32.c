@@ -1859,7 +1859,7 @@ static void test_fat32_fsck_unreadable_fat_repairs_nothing(void)
     fat1 = fx.disk + fat_off;
     fat2 = fat1 + (uint64_t)fx.vol->bpb.fat_size_sectors * 512u;
 
-    /* A lost cluster in FAT sector 0, in both copies, which a repair would free. */
+    /* A lost cluster in FAT sector 0, in both copies, which a repair would report. */
     *(uint32_t *)(fat1 + lost * 4u) = FAT32_EOC;
     *(uint32_t *)(fat2 + lost * 4u) = FAT32_EOC;
     for (i = 0; i < fat_len; i++) sum_before = sum_before * 31u + fat1[i];
@@ -1881,7 +1881,7 @@ static void test_fat32_fsck_unreadable_fat_repairs_nothing(void)
 static void test_fat32_fsck_walk_read_failure_keeps_live_tail(void)
 {
     TEST_KLOG_EXPECT("fsck", "FAT entry for cluster 200 unreadable");
-    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster recovery pass");
+    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster pass");
     struct fx_volume fx;
     uint8_t *fat1, *fat2;
     uint32_t c, f;
@@ -2185,7 +2185,7 @@ static void test_fat32_dot_names_are_refused(void)
 static void test_fat32_fsck_owner_scan_failure_is_not_clean(void)
 {
     TEST_KLOG_EXPECT("fsck", "could not drop the second name");
-    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster recovery pass");
+    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster pass");
     struct fx_volume fx;
     struct fat32_dirent_loc first, second;
 
@@ -2219,7 +2219,7 @@ static void test_fat32_fsck_owner_scan_failure_is_not_clean(void)
  * directory would hand its children to the lost-cluster pass. */
 static void test_fat32_fsck_file_directory_conflict(void)
 {
-    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster recovery pass");
+    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster pass");
     struct fx_volume fx;
     struct fat32_dirent_loc file, dir;
     uint32_t child, dir_cluster;
@@ -2803,7 +2803,7 @@ static void test_fat32_fsck_duplicate_directory_keeps_children(void)
  * nothing says which name is right, so the old report-only behaviour stands. */
 static void test_fat32_fsck_keeps_names_across_directories(void)
 {
-    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster recovery pass");
+    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster pass");
     struct fx_volume fx;
     struct fat32_dirent_loc in_a, in_b;
     uint32_t a, b;
@@ -5259,7 +5259,7 @@ static void test_fat32_shrink_frees_fragmented_tail(void)
 static void test_fat32_fsck_unreadable_directory_chain_ends(void)
 {
     TEST_KLOG_EXPECT("fsck", "FAT entry for cluster 300 unreadable");
-    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster recovery pass");
+    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster pass");
     struct fx_volume fx;
     struct fat32_dir_entry *de;
     uint32_t *disk_fat;
@@ -5289,7 +5289,7 @@ static void test_fat32_fsck_unreadable_directory_chain_ends(void)
  * fsck cannot tell which owns it, so it drops neither and frees nothing. */
 static void test_fat32_fsck_file_directory_collision_refused(void)
 {
-    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster recovery pass");
+    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster pass");
     struct fx_volume fx;
     struct fat32_dirent_loc loc;
     struct fat32_file f;
@@ -5455,7 +5455,7 @@ static void fx_dir_tail_collision(int file_first)
 
 static void test_fat32_fsck_directory_tail_collision_refused(void)
 {
-    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster recovery pass");
+    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster pass");
     fx_dir_tail_collision(1);
     fx_dir_tail_collision(0);
 }
@@ -5465,7 +5465,7 @@ static void test_fat32_fsck_directory_tail_collision_refused(void)
 static void test_fat32_fsck_failed_walk_stops(void)
 {
     TEST_KLOG_EXPECT("fsck", "FAT entry for cluster 300 unreadable");
-    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster recovery pass");
+    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster pass");
     struct fx_volume fx;
     uint32_t *disk_fat;
     uint32_t lba, i;
@@ -5566,7 +5566,7 @@ static void test_fat32_flush_reports_fsinfo_failure(void)
 static void test_fat32_fsck_failed_loop_cut_stops(void)
 {
     TEST_KLOG_EXPECT("fsck", "truncate FAT write failed");
-    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster recovery pass");
+    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster pass");
     struct fx_volume fx;
     uint32_t *disk_fat;
     uint32_t d, e, lba;
@@ -5630,7 +5630,7 @@ static void test_fat32_fsck_ends_chain_on_free_entry(void)
 static void test_fat32_fsck_last_slot_failure_stops(void)
 {
     TEST_KLOG_EXPECT("fsck", "FAT entry for cluster 300 unreadable");
-    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster recovery pass");
+    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster pass");
     struct fx_volume fx;
     struct fat32_dir_entry *de;
     uint32_t *disk_fat;
@@ -5665,7 +5665,7 @@ static void test_fat32_fsck_last_slot_failure_stops(void)
  * repaired or freed and the repair fails. */
 static void test_fat32_fsck_short_chain_refused(void)
 {
-    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster recovery pass");
+    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster pass");
     struct fx_volume fx;
     struct fat32_file f;
     static uint8_t blk[1024];
@@ -5697,7 +5697,7 @@ static void test_fat32_fsck_short_chain_refused(void)
  * write does not take the marker for a cluster. */
 static void test_fat32_bad_link_refused(void)
 {
-    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster recovery pass");
+    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster pass");
     struct fx_volume fx;
     struct fat32_file f;
     static uint8_t blk[1024];
@@ -5736,7 +5736,7 @@ static void test_fat32_bad_link_refused(void)
 static void test_fat32_fsck_failed_drop_stops(void)
 {
     TEST_KLOG_EXPECT("fsck", "could not drop the second name");
-    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster recovery pass");
+    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster pass");
     struct fx_volume fx;
     uint32_t d1, d2, lba;
 
@@ -5764,7 +5764,7 @@ static void test_fat32_fsck_failed_drop_stops(void)
  * would leave one cluster of the two its size needs, and free the second. */
 static void test_fat32_fsck_short_loop_cut_refused(void)
 {
-    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster recovery pass");
+    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster pass");
     struct fx_volume fx;
     struct fat32_file f;
     static uint8_t blk[1024];
@@ -5837,13 +5837,13 @@ static void fx_two_sizes_case(int shorter_first, int broken)
 
 static void test_fat32_fsck_duplicate_shorter_first(void)
 {
-    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster recovery pass");
+    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster pass");
     fx_two_sizes_case(1, 1);
 }
 
 static void test_fat32_fsck_duplicate_longer_first(void)
 {
-    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster recovery pass");
+    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster pass");
     fx_two_sizes_case(0, 1);
 }
 
@@ -5851,13 +5851,13 @@ static void test_fat32_fsck_duplicate_longer_first(void)
  * length is the file's cannot be told, and neither name is dropped. */
 static void test_fat32_fsck_duplicate_intact_shorter_first(void)
 {
-    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster recovery pass");
+    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster pass");
     fx_two_sizes_case(1, 0);
 }
 
 static void test_fat32_fsck_duplicate_intact_longer_first(void)
 {
-    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster recovery pass");
+    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster pass");
     fx_two_sizes_case(0, 0);
 }
 
@@ -5865,7 +5865,7 @@ static void test_fat32_fsck_duplicate_intact_longer_first(void)
  * allocated and must not be freed as lost. */
 static void test_fat32_fsck_data_without_first_cluster_refused(void)
 {
-    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster recovery pass");
+    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster pass");
     struct fx_volume fx;
     struct fat32_file f;
     struct fat32_dirent_loc loc;
@@ -6299,7 +6299,7 @@ static void test_fat32_fsck_names_table_grows(void)
  * marker: fsck refuses it, and the file's data path does not read or write it. */
 static void test_fat32_invalid_first_cluster_refused(void)
 {
-    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster recovery pass");
+    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster pass");
     struct fx_volume fx;
     struct fat32_file f;
     struct fat32_dirent_loc loc;
@@ -6332,14 +6332,13 @@ static void test_fat32_invalid_first_cluster_refused(void)
     fx_close(&fx);
 }
 
-/* A repair recovers lost chains into FOUND.000 as chkdsk does, never frees
- * them: single clusters, a chain, and a cycle (ended where it closes). */
-static void test_fat32_fsck_recovers_lost_chains(void)
+/* A repair leaves lost chains allocated, as chkdsk without /f does: single
+ * clusters, a chain and a cycle keep their FAT entries, the repair succeeds,
+ * and the free count it installs does not count them as free. */
+static void test_fat32_fsck_keeps_lost_chains(void)
 {
     struct fx_volume fx;
-    struct fat32_dirent_loc loc;
-    uint32_t *fat1, *fat2, found, c;
-    char name[16];
+    uint32_t *fat1, *fat2, c;
 
     TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
     if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
@@ -6351,86 +6350,27 @@ static void test_fat32_fsck_recovers_lost_chains(void)
     for (c = 500u; c < 506u; c++)
         FX_LOST(c, 0x0FFFFFFFu);                  /* six lost clusters */
     FX_LOST(600u, 601u); FX_LOST(601u, 602u); FX_LOST(602u, 0x0FFFFFFFu);
-    FX_LOST(700u, 701u); FX_LOST(701u, 700u);     /* a cycle: no head */
+    FX_LOST(700u, 701u); FX_LOST(701u, 700u);     /* a cycle */
 #undef FX_LOST
     TEST_ASSERT_EQ(fat32_fsck(fx.vol, 1), 0, "the repair succeeds");
-    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "FOUND.000", &loc), 1,
-                   "the recovery directory exists");
-    found = fx_first_cluster(&loc);
-    for (c = 0; c < 8u; c++) {
-        snprintf(name, sizeof(name), "FILE%04u.CHK", (unsigned)c);
-        TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, found, name, &loc), 1, "each lost chain is a file");
-    }
-    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, found, "FILE0006.CHK", &loc), 1, "the chain's file");
-    TEST_ASSERT_EQ(fx_first_cluster(&loc), 600u, "starts at the chain's head");
-    TEST_ASSERT_EQ(loc.de.file_size, 3u * 512u, "and covers all three clusters");
-    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, found, "FILE0007.CHK", &loc), 1, "the cycle's file");
-    TEST_ASSERT_EQ(fx_first_cluster(&loc), 700u, "starts where it was entered");
     TEST_ASSERT_EQ(fat32_get_fat_entry(fx.vol, 501u), 0x0FFFFFFFu, "a lost cluster is not freed");
-    TEST_ASSERT_EQ(fat32_get_fat_entry(fx.vol, 701u) >= FAT32_EOC, 1, "the cycle ends where it closed");
-    TEST_ASSERT_EQ(fx.vol->fsinfo_count_exact, 1, "the free count stays exact");
+    TEST_ASSERT_EQ(fat32_get_fat_entry(fx.vol, 600u), 601u, "a lost chain keeps its links");
+    TEST_ASSERT_EQ(fat32_get_fat_entry(fx.vol, 701u), 700u, "and so does a cycle");
+    TEST_ASSERT_EQ(fx.vol->fsinfo_count_exact, 1, "the free count is exact");
     TEST_ASSERT_EQ(fx.vol->fsinfo_free_count, fat32_count_free_clusters(fx.vol),
-                   "and counts the clusters the recovery directory took");
-    TEST_ASSERT_EQ(fx.vol->needs_repair, 0, "a complete recovery leaves nothing for the next repair");
-    TEST_ASSERT_EQ(fat32_fsck(fx.vol, 0), 0, "and the volume reads clean");
+                   "and does not count the lost clusters as free");
     fx_close(&fx);
-}
-
-/* A lost chain the repair cannot publish (here a full volume: the root's one
- * cluster is full and every other cluster is lost or bad, so FOUND.000 has
- * nowhere to go) stays allocated, and the volume stays marked for repair, so
- * no clean marker is written over it and the next mount tries again. */
-static void test_fat32_fsck_unrecovered_chain_stays_marked(void)
-{
-    struct fx_volume fx;
-    struct fat32_dir_entry *de;
-    uint32_t *fat1, *fat2, c, e, max;
-
-    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
-    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
-    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on disk");
-    scache_invalidate(fx.vol);
-    de = (struct fat32_dir_entry *)(fx.disk + (uint64_t)cluster_to_sector(fx.vol, FX_ROOT_CLUSTER) * 512u);
-    for (e = 0; e < 512u / sizeof(*de); e++) {
-        memset(&de[e], 0, sizeof(de[e]));
-        memcpy(de[e].name, "R00     TXT", 11);
-        de[e].name[1] = (uint8_t)('0' + e / 10u);
-        de[e].name[2] = (uint8_t)('0' + e % 10u);
-        de[e].attr = FAT32_ATTR_ARCHIVE;
-    }
-    fat1 = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
-    fat2 = fat1 + FX_FAT_SECTORS * 128u;
-    max = (fx.vol->bpb.total_sectors - fx.vol->bpb.first_data_sector) / fx.vol->bpb.sectors_per_cluster + 2u;
-    for (c = 3; c < max; c++)
-        if (fat1[c] == 0u) {
-            fat1[c] = (c == 500u) ? 0x0FFFFFFFu : FAT32_BAD;
-            fat2[c] = fat1[c];
-        }
-    fx_cold(&fx);
-    TEST_ASSERT_EQ(fat32_fsck(fx.vol, 1), 0, "the volume still mounts");
-    TEST_ASSERT_EQ(fx.vol->needs_repair, 1, "an unrecovered chain leaves the volume marked for repair");
-    TEST_ASSERT_EQ(fat32_get_fat_entry(fx.vol, 500u), 0x0FFFFFFFu, "and the chain allocated");
-    fx_close(&fx);
-}
-
-/* The recovered file covers the whole chain up to the largest FAT32 size:
- * a 4 GiB chain of 512-byte clusters keeps all 4,294,967,295 bytes. */
-static void test_fat32_fsck_recovered_size_caps_at_max(void)
-{
-    TEST_ASSERT_EQ(fsck_recovered_size(3u, 512u), 1536u, "a short chain is its clusters");
-    TEST_ASSERT_EQ(fsck_recovered_size(8388608u, 512u), 0xFFFFFFFFu,
-                   "a 4 GiB chain keeps the largest file size, not one cluster less");
-    TEST_ASSERT_EQ(fsck_recovered_size(0xFFFFFFFFu, 65536u), 0xFFFFFFFFu, "and never wraps");
 }
 
 /* A torn replacement write that leaves an entry naming a free cluster: the
  * repair gives the entry that cluster, and the file's real chain, which no
- * entry names any more, is recovered with its data instead of freed. */
+ * entry names any more, stays allocated with its data, across a remount,
+ * instead of being freed for the next file. */
 static void test_fat32_fsck_torn_first_cluster_keeps_data(void)
 {
     struct fx_volume fx;
     struct fat32_dirent_loc loc;
-    uint32_t orig, found, i;
+    uint32_t orig, i;
     uint8_t *data;
 
     TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
@@ -6445,22 +6385,22 @@ static void test_fat32_fsck_torn_first_cluster_keeps_data(void)
     loc.de.first_cluster_lo = 900u;               /* the torn write's first cluster */
     TEST_ASSERT_EQ(fat32_dir_rewrite_entry(fx.vol, &loc), 0, "entry torn");
     TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on disk");
-    scache_invalidate(fx.vol);
     data = fx.disk + (uint64_t)cluster_to_sector(fx.vol, orig) * 512u;
     for (i = 0; i < 512u; i++)
         data[i] = (uint8_t)(i * 7u + 3u);
+    fx_cold(&fx);
     TEST_ASSERT_EQ(fat32_fsck(fx.vol, 1), 0, "the repair succeeds");
-    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "FOUND.000", &loc), 1,
-                   "the recovery directory exists");
-    found = fx_first_cluster(&loc);
-    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, found, "FILE0000.CHK", &loc), 1, "the old chain is a file");
-    TEST_ASSERT_EQ(fx_first_cluster(&loc), orig, "naming the file's original cluster");
-    TEST_ASSERT(fat32_get_fat_entry(fx.vol, orig) >= FAT32_EOC, "which stays allocated");
     TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on disk");
+    fx_cold(&fx);
+    TEST_ASSERT(fat32_get_fat_entry(fx.vol, orig) >= FAT32_EOC, "the original chain stays allocated");
+    TEST_ASSERT_EQ(fat32_get_fat_entry(fx.vol, 900u) >= FAT32_EOC, 1, "the entry's cluster is its own");
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "G.BIN"), 0, "a new file");
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "G.BIN", &loc), 1, "is listed");
+    TEST_ASSERT(fx_first_cluster(&loc) != orig, "and is not handed the old chain");
     for (i = 0; i < 512u; i++)
         if (data[i] != (uint8_t)(i * 7u + 3u))
             break;
-    TEST_ASSERT_EQ(i, 512u, "with its data intact");
+    TEST_ASSERT_EQ(i, 512u, "whose data is intact");
     fx_close(&fx);
 }
 
@@ -8466,14 +8406,10 @@ void test_register_fat32(void)
                             test_fat32_fsck_names_table_grows, TEST_CAT_FS);
     test_suite_register_cat("FAT32: an invalid first cluster is refused",
                             test_fat32_invalid_first_cluster_refused, TEST_CAT_FS);
-    test_suite_register_cat("FAT32: fsck recovers lost chains to FOUND.000",
-                            test_fat32_fsck_recovers_lost_chains, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: fsck keeps lost chains allocated",
+                            test_fat32_fsck_keeps_lost_chains, TEST_CAT_FS);
     test_suite_register_cat("FAT32: fsck keeps a torn entry's original chain",
                             test_fat32_fsck_torn_first_cluster_keeps_data, TEST_CAT_FS);
-    test_suite_register_cat("FAT32: fsck keeps an unrecovered chain marked for repair",
-                            test_fat32_fsck_unrecovered_chain_stays_marked, TEST_CAT_FS);
-    test_suite_register_cat("FAT32: fsck recovered size caps at 4 GiB - 1",
-                            test_fat32_fsck_recovered_size_caps_at_max, TEST_CAT_FS);
     test_suite_register_cat("FAT32: fsck compare stops on an unreadable sector",
                             test_fat32_fsck_compare_stops_on_unreadable, TEST_CAT_FS);
     test_suite_register_cat("FAT32: alias tails come from one walk of the directory",

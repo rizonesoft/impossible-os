@@ -114,6 +114,15 @@ static void ata_channel_give(void)
     atomic_set(&s_ata_channel_busy, 0);
 }
 
+/* --- 400ns delay by reading alternate status 4 times --- */
+static void ata_delay(void)
+{
+    inb(ATA_ALT_STATUS);
+    inb(ATA_ALT_STATUS);
+    inb(ATA_ALT_STATUS);
+    inb(ATA_ALT_STATUS);
+}
+
 /* --- Wait for BSY to clear (with timeout) --- */
 static int ata_wait_bsy(void)
 {
@@ -135,19 +144,52 @@ int ata_command_result(uint8_t (*read_status)(void))
     uint32_t timeout = 100000;
     uint8_t status;
 
-    /* Done is BSY and DRQ both clear: a device still asking for data (DRQ)
-     * has not finished the command, whatever its error bits say yet. An
-     * error or fault with BSY clear ends it at once. */
+    /* Done is BSY and DRQ both clear with DRDY set: a device still asking
+     * for data (DRQ) has not finished the command, whatever its error bits
+     * say yet. An error or fault with BSY clear ends it at once, and so does
+     * a status with DRDY clear (0x00 is no device answering at all): an ATA
+     * device reports DRDY when it completes a command, so a done status
+     * without it acknowledges nothing. */
     do {
         status = read_status();
         if (!(status & ATA_SR_BSY)) {
             if (status & (ATA_SR_ERR | ATA_SR_DF))
                 return -1;
             if (!(status & ATA_SR_DRQ))
-                return 0;
+                return (status & ATA_SR_DRDY) ? 0 : -1;
         }
     } while (--timeout);
     return -1;  /* timed out */
+}
+
+int ata_channel_idle(uint8_t (*read_status)(void))
+{
+    uint32_t timeout = 100000;
+
+    /* Ready for a new command is BSY and DRQ both clear: a DRQ left over from
+     * a transaction that timed out is a data phase the device still expects
+     * to finish, and a command written over it is lost or mixed into it. */
+    do {
+        if (!(read_status() & (ATA_SR_BSY | ATA_SR_DRQ)))
+            return 0;
+    } while (--timeout);
+    return -1;
+}
+
+/* Wait until the channel can take a command. A channel left mid-transfer by
+ * a timed-out transaction is reset once (SRST), which abandons that transfer
+ * cleanly; if it is still not idle the command is refused, never issued. */
+static int ata_ready_for_command(void)
+{
+    if (ata_channel_idle(ata_read_status) == 0)
+        return 0;
+    klog(LOG_WARN, "ata", "channel not idle (status 0x%x); resetting it",
+         (uint64_t)inb(ATA_STATUS));
+    outb(ATA_DEV_CTRL, 0x04);
+    ata_delay();
+    outb(ATA_DEV_CTRL, 0x00);
+    ata_delay();
+    return ata_channel_idle(ata_read_status);
 }
 
 /* --- Wait for DRQ to set --- */
@@ -169,14 +211,6 @@ static int ata_wait_drq(void)
     return -1;  /* timeout */
 }
 
-/* --- 400ns delay by reading alternate status 4 times --- */
-static void ata_delay(void)
-{
-    inb(ATA_ALT_STATUS);
-    inb(ATA_ALT_STATUS);
-    inb(ATA_ALT_STATUS);
-    inb(ATA_ALT_STATUS);
-}
 
 /* Drives that answered IDENTIFY (attempted) and that completed it (usable).
  * Written only by the CPU running ata_init, read by that same CPU right after
@@ -355,7 +389,7 @@ static int ata_read_sectors_locked(uint32_t lba, uint8_t count, void *buffer)
         return -1;
 
     /* Wait for drive to be ready */
-    if (ata_wait_bsy() < 0)
+    if (ata_ready_for_command() < 0)
         return -1;
 
     /* Select drive + LBA mode + top 4 bits of LBA */
@@ -397,7 +431,7 @@ static int ata_write_sectors_locked(uint32_t lba, uint8_t count, const void *buf
     if (count == 0)
         return -1;
 
-    if (ata_wait_bsy() < 0)
+    if (ata_ready_for_command() < 0)
         return -1;
 
     /* Select drive + LBA mode + top 4 bits */
@@ -438,7 +472,7 @@ static int ata_flush_locked(void)
 {
     if (!drives[0].present)
         return -1;
-    if (ata_wait_bsy() < 0)
+    if (ata_ready_for_command() < 0)
         return -1;
     outb(ATA_DRIVE_HEAD, 0xE0);  /* master, LBA mode */
     ata_delay();

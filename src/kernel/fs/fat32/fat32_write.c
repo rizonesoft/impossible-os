@@ -109,34 +109,6 @@ int fat32_create_file_vol(struct fat32_volume *vol, uint32_t dir_cluster,
     return 0;
 }
 
-/* Publish an entry for a chain that already exists (fsck's recovery of a lost
- * chain). Nothing is allocated or freed: a refusal leaves the chain as it was. */
-int fat32_create_file_chain_vol(struct fat32_volume *vol, uint32_t dir_cluster,
-                                const char *name, uint32_t first_cluster, uint32_t size)
-{
-    struct fat32_dir_entry de;
-    struct fat32_dirent_loc existing;
-    int i;
-
-    if (!name || !name[0] || first_cluster < 2)
-        return -1;
-    if (fat32_dir_lookup(vol, dir_cluster, name, &existing) != 0)
-        return -1;
-    for (i = 0; i < 32; i++)
-        ((uint8_t *)&de)[i] = 0;
-    if (fat32_generate_sfn(vol, dir_cluster, name, de.name) != 0)
-        return -1;
-    de.attr = FAT32_ATTR_ARCHIVE;
-    de.first_cluster_hi = (uint16_t)(first_cluster >> 16);
-    de.first_cluster_lo = (uint16_t)(first_cluster & 0xFFFF);
-    de.file_size = size;
-    fat32_stamp_create(&de);
-    if (fat32_dir_publish(vol, dir_cluster, name, &de, &existing) != 0)
-        return -1;
-    fat32_dir_names_changed(vol, dir_cluster);
-    return 0;
-}
-
 int fat32_create_dir_vol(struct fat32_volume *vol, uint32_t parent_cluster,
                           const char *name)
 {

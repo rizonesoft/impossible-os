@@ -51,9 +51,13 @@ int ata_write_sectors(uint32_t lba, uint8_t count, const void *buffer);
  * finished without error, -1 on an error, a drive fault or a timeout. */
 int ata_flush(void);
 
-/* How the command in flight ended, read through `read_status`: 0 when BSY
- * cleared with neither ERR nor DF set, -1 otherwise (and on a timeout). */
+/* How the command in flight ended, read through `read_status`: 0 when BSY and
+ * DRQ cleared with DRDY set and neither ERR nor DF, -1 otherwise (an absent
+ * device's 0x00 included, and on a timeout). */
 int ata_command_result(uint8_t (*read_status)(void));
+/* 0 once the channel can take a new command (BSY and DRQ clear), -1 when it
+ * stays busy or mid-transfer. */
+int ata_channel_idle(uint8_t (*read_status)(void));
 
 /* Get info about detected drives */
 const struct ata_drive *ata_get_drive(uint8_t drive_num);

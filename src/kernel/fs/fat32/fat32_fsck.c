@@ -11,7 +11,6 @@
 
 #include "fat32_internal.h"
 #include "kernel/mm/pmm.h"
-#include "libc/string.h"
 
 /* Bitset helpers for the visited[] array */
 static inline void bitset_set(uint8_t *bits, uint32_t idx)
@@ -335,7 +334,7 @@ static void names_next_dir(struct fsck_names *n)
  * subdirectory reached for the first time on `q`. Returns the count of
  * cross-links detected. Sets *traversal_failed = 1 on ANY failure that left
  * the visited bitmap incomplete -- the caller MUST then skip the lost-cluster
- * recovery pass, which would otherwise claim every cluster the walk missed.
+ * pass, which would otherwise count every cluster the walk missed as lost.
  *
  * A directory entry naming a directory already walked is a second path into
  * it: a cycle (an entry pointing back at an ancestor, or the root) or a
@@ -369,7 +368,7 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
                                      cluster_buf) != 0) {
             /* Read failure mid-walk: the visited bitmap is incomplete
              * for any subdirectories not yet reached. Mark the walk
-             * failed so fsck skips the lost-cluster recovery pass. */
+             * failed so fsck skips the lost-cluster pass. */
             *traversal_failed = 1;
             return cross_links;
         }
@@ -645,135 +644,6 @@ static uint32_t walk_directory(struct fat32_volume *vol, uint8_t *visited,
     return cross_links;
 }
 
-/* Follow one lost chain from `head` through clusters of the lost set `lost`,
- * ending it where it would run into a free, live, already recovered or invalid
- * cluster. Returns its length, or 0 when a FAT read or write failed
- * (*fat_failed set on a failed write). */
-static uint32_t fsck_salvage_chain(struct fat32_volume *vol, uint8_t *visited, const uint8_t *lost,
-                                   uint32_t head, uint32_t max_cluster, int *fat_failed)
-{
-    uint32_t cur = head, n = 0, v;
-
-    for (;;) {
-        bitset_set(visited, cur);
-        n++;
-        if (fat32_read_fat_entry(vol, cur, &v) != 0)
-            return 0;
-        if (v >= FAT32_EOC)
-            return n;
-        if (v < 2 || v >= max_cluster || !bitset_test(lost, v) || bitset_test(visited, v)) {
-            if (fat32_set_fat_entry(vol, cur, 0x0FFFFFFF) != 0) {
-                klog(LOG_ERROR, "fsck", "end-of-chain write failed at cluster %u",
-                     (uint64_t)cur);
-                *fat_failed = 1;
-                return 0;
-            }
-            return n;
-        }
-        cur = v;
-    }
-}
-
-/* A recovered chain's file size: the whole chain, capped at the largest
- * size a FAT32 entry holds, so a 4 GiB chain keeps every byte a file could. */
-uint32_t fsck_recovered_size(uint32_t clusters, uint32_t cluster_bytes)
-{
-    uint64_t b = (uint64_t)clusters * cluster_bytes;
-
-    return b > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)b;
-}
-
-/* chkdsk's recovery of lost clusters: each lost chain becomes a file
- * FOUND.NNN\FILENNNN.CHK instead of free space, so data a torn directory
- * write orphaned (a replaced entry whose old chain no entry names any more)
- * can still be read back. The lost set is taken before anything is created,
- * so the clusters the recovery directory itself takes are never mistaken for
- * lost ones. A chain that cannot be published stays allocated: space is lost
- * until the next repair, never data. Returns 0 when every lost chain was
- * recovered, 1 when some stay allocated unrecovered (no memory, an
- * unreadable FAT sector, no room for the entry), -1 when a FAT write failed. */
-static int fsck_salvage_lost(struct fat32_volume *vol, uint8_t *visited, uint32_t max_cluster,
-                             uint32_t bitset_pages)
-{
-    uint32_t bpc = vol->bpb.sectors_per_cluster * 512u;
-    uint32_t c, v, n, files = 0, kept = 0, found_dir = 0;
-    uint8_t *lost, *pointed;
-    int fat_failed = 0, no_dir = 0, unread = 0, pass;
-    char name[16];
-
-    lost = (uint8_t *)pmm_alloc_run(2u * bitset_pages);
-    if (!lost) {
-        klog(LOG_WARN, "fsck", "no memory to recover lost chains; they stay allocated");
-        return 1;
-    }
-    pointed = lost + (size_t)bitset_pages * 4096u;
-    __builtin_memset(lost, 0, (size_t)bitset_pages * 2u * 4096u);
-    for (c = 2; c < max_cluster; c++) {
-        if (bitset_test(visited, c))
-            continue;
-        if (fat32_read_fat_entry(vol, c, &v) != 0) {
-            unread = 1;
-            goto out;   /* unreadable: recover nothing, free nothing */
-        }
-        if (v == FAT32_FREE || (v >= FAT32_RESERVED_LO && v <= FAT32_BAD))
-            continue;
-        bitset_set(lost, c);
-        if (v >= 2 && v < max_cluster)
-            bitset_set(pointed, v);
-    }
-    /* Heads first (lost clusters no lost cluster links to); then what is
-     * left, which is only cycles, entered anywhere. */
-    for (pass = 0; pass < 2 && !fat_failed; pass++) {
-        for (c = 2; c < max_cluster && !fat_failed; c++) {
-            if (!bitset_test(lost, c) || bitset_test(visited, c) ||
-                (pass == 0 && bitset_test(pointed, c)))
-                continue;
-            n = fsck_salvage_chain(vol, visited, lost, c, max_cluster, &fat_failed);
-            if (n == 0) {
-                kept++;
-                continue;
-            }
-            if (!found_dir && !no_dir) {
-                uint32_t k;
-                struct fat32_dirent_loc loc;
-                for (k = 0; k < 1000u && !found_dir; k++) {
-                    int lr;
-                    snprintf(name, sizeof(name), "FOUND.%03u", (unsigned)k);
-                    lr = fat32_dir_lookup(vol, vol->bpb.root_cluster, name, &loc);
-                    if (lr < 0)
-                        break;
-                    if (lr > 0)
-                        continue;
-                    if (fat32_create_dir_vol(vol, vol->bpb.root_cluster, name) != 0 ||
-                        fat32_dir_lookup(vol, vol->bpb.root_cluster, name, &loc) != 1)
-                        break;
-                    found_dir = ((uint32_t)loc.de.first_cluster_hi << 16) | loc.de.first_cluster_lo;
-                }
-                if (!found_dir)
-                    no_dir = 1;
-            }
-            snprintf(name, sizeof(name), "FILE%04u.CHK", (unsigned)files);
-            if (no_dir || files > 9999u ||
-                fat32_create_file_chain_vol(vol, found_dir, name, c,
-                                            fsck_recovered_size(n, bpc)) != 0) {
-                kept++;
-                continue;
-            }
-            files++;
-        }
-    }
-    if (files || kept)
-        klog(LOG_WARN, "fsck", "lost chains: %u recovered to FOUND, %u left allocated",
-             (uint64_t)files, (uint64_t)kept);
-    if (files && scache_flush(vol) != 0)
-        fat_failed = 1;
-out:
-    pmm_free_run((void *)lost, 2u * bitset_pages);
-    if (fat_failed)
-        return -1;
-    return (kept || unread) ? 1 : 0;
-}
-
 int fat32_fsck(struct fat32_volume *vol, int fix)
 {
     uint32_t total_data_clusters;
@@ -814,8 +684,7 @@ int fat32_fsck(struct fat32_volume *vol, int fix)
     fat_mirror = fat32_compare_repair_fats(vol, (fix ? FAT32_CMP_FIX : 0) | FAT32_CMP_STOP);
     if (fat_mirror < 0) {
         /* An unreadable FAT sector reads as end-of-chain in the walk below, so
-         * a live file's tail would look lost and the recovery pass would claim
-         * it. Stop before any repair touches the volume. */
+         * a live file's tail would look lost and a repair would cut it. Stop before any repair touches the volume. */
         klog(LOG_ERROR, "fsck", "FAT mirror unreadable or unrepairable; refusing to walk or repair");
         return -1;
     }
@@ -859,16 +728,15 @@ int fat32_fsck(struct fat32_volume *vol, int fix)
      *
      * SAFETY GATE: only run this in fix mode if the directory walk
      * fully completed. A partial walk leaves the visited bitmap with
-     * unmarked file/subdir clusters; running the lost-cluster recovery
-     * pass on an incomplete map would hand live data to a recovery
-     * file, cross-linking it (deleting that file would then free a live
-     * file's clusters). Read-only mode (fix=0) still scans to count
+     * unmarked file/subdir clusters, so live data would count as lost.
+     * The pass frees nothing in either case (lost chains stay allocated),
+     * but a count taken over a partial walk would be wrong. Read-only mode (fix=0) still scans to count
      * "lost-or-unwalked" clusters for the diagnostic, but does not
      * mutate the FAT. */
     if (traversal_failed) {
         klog(LOG_ERROR, "fsck",
              "directory traversal incomplete; SKIPPING lost-cluster "
-             "recovery pass (would claim live data on a partial walk)");
+             "pass (a partial walk cannot tell live clusters from lost ones)");
     }
     /* A repair over a failed walk frees nothing, so it reads nothing more:
      * the count stays unknown and the mount refuses the volume anyway. A
@@ -894,35 +762,26 @@ int fat32_fsck(struct fat32_volume *vol, int fix)
         if (fat_val >= FAT32_RESERVED_LO && fat_val <= FAT32_BAD)
             continue;
         if (fat_val != FAT32_FREE && !bitset_test(visited, cluster)) {
-            lost_clusters++;   /* recovered below, never freed */
+            lost_clusters++;   /* reported, never freed */
         }
     }
-    /* A lost chain may be the only copy of a file's data (a torn entry write
-     * leaves the old chain named by nothing): repair recovers it to a file,
-     * as chkdsk does, and frees nothing. A failed FAT write fails the mount. */
+    /* A lost chain is left allocated: it may be the only copy of a file's
+     * data (a torn entry write leaves the old chain named by nothing), and
+     * freeing it would hand that data to the next file. Space stays lost
+     * until a repair that can prove what each chain is recovers it (the
+     * FAT32 chain-trust repair), never data. chkdsk without /f
+     * does the same. */
+    if (fix && lost_clusters)
+        klog(LOG_WARN, "fsck", "%u lost clusters left allocated, not freed",
+             (uint64_t)lost_clusters);
+
     /* This pass read every FAT entry: its count is the volume's free count,
      * so the mount (and the next query) need not scan the FAT again. A read
-     * that failed leaves the count unknown. It is installed before the
-     * recovery below, whose allocations then keep it exact. */
+     * that failed leaves the count unknown. */
     vol->fsinfo_free_count = count_exact ? free_counted : FSINFO_UNKNOWN;
     vol->fsinfo_count_exact = count_exact;
     if (vol->fsinfo_valid)
         vol->fsinfo_dirty = 1;
-
-    if (fix && !traversal_failed && lost_clusters) {
-        int sr = fsck_salvage_lost(vol, visited, max_cluster, bitset_pages);
-
-        if (sr < 0) {
-            repair_failed = 1;
-            vol->fsinfo_free_count = FSINFO_UNKNOWN;
-            vol->fsinfo_count_exact = 0;
-        } else if (sr > 0) {
-            /* The volume mounts, but stays marked for repair: no clean
-             * marker is written over a chain no file names yet, so the
-             * next mount's repair tries again. */
-            vol->needs_repair = 1;
-        }
-    }
 
     /* Free the bitset */
     {
@@ -949,14 +808,14 @@ int fat32_fsck(struct fat32_volume *vol, int fix)
 
     /* Return contract:
      *   0  = filesystem is now consistent. In fix=1 mode this means
-     *        the walk completed AND every repair write (truncate,
-     *        end of chain, recovery) succeeded; the FS no longer has the errors fsck
+     *        the walk completed AND every repair write (truncate +
+     *        free) succeeded; the FS no longer has the errors fsck
      *        found. In fix=0 mode it means no errors were found.
      *   -1 = filesystem state is NOT trustworthy. Possible causes:
      *        (a) traversal_failed -- incomplete walk; no mutations
      *            possible without risking data loss.
      *        (b) repair_failed -- fix=1 attempted a FAT write
-     *            (truncate, end of chain or recovery) that returned -1; the FS may now
+     *            (truncate or free) that returned -1; the FS may now
      *            be in a torn state somewhere between original and
      *            repaired.
      *        (c) fix=0 reported errors that have not been repaired.

@@ -207,7 +207,7 @@ Implement `fat32_fsck(vol, fix)` to validate BPB, compare FAT1/FAT2, detect cros
 
 - [x] `fat32_fsck(vol, fix)` in new `fat32_fsck.c`: validates BPB via `fat32_validate_bpb()`; compares FAT1/FAT2 via `fat32_compare_repair_fats()`; walks all directory entries recursively from root cluster; builds `visited[]` bitset (1 bit per cluster, PMM-allocated)
 - [x] Cross-link detection: walks each chain marking visited[]; if already set: logs `"cross-linked chain at cluster N"`; if fix: truncates at previous cluster
-- [x] Lost cluster detection: scans all FAT entries; if allocated but not in visited[]: `lost_count++`; if fix: recovers its chain to `FOUND.NNN` (since 2026-12-14; it was freed before)
+- [x] Lost cluster detection: scans all FAT entries; if allocated but not in visited[]: `lost_count++`; reported and left allocated, never freed (since 2026-12-14)
 - [x] Report: `"N errors, N cross-links, N lost clusters -- Clean/Fixed/Errors remain"`; returns 0 (clean) or -1 (errors)
 - [x] Public API: `fat32_fsck(vol, fix)` in `fat32.h`
 - [x] `chkdsk` shell command: moved to `05-storage-filesystems/TODO-13-partition-tools-storage-suite.md §4` -- kernel `fat32_fsck()` API is ready; shell wiring is §4's scope
@@ -750,7 +750,7 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
   - Consumer: `needs_repair` and `reclaims_pending` withhold the clean marker after a replace that kept a chain (02-kernel-core/TODO-12 section 44); until section 17 a volume that mounted clean kept its old marker.
   - Also a consumer: a cluster release that fails sets `needs_repair` (section 17 round 2); on a non-BlackBox volume that withheld marker is the only thing that would send the next mount to repair.
   - So do a half-written allocation and a truncate cut that may land late (section 17 round 3); test them through write-back and a remount of an initially clean volume.
-- [x] The repair recovers a lost chain into `FOUND.NNN\FILENNNN.CHK` as chkdsk does, instead of freeing it (`fsck_salvage_lost`; `test_fat32_fsck_recovers_lost_chains`; landed with 02-kernel-core/TODO-12 section 44)
+- [x] The repair keeps a lost chain allocated and reports it, instead of freeing it (`test_fat32_fsck_keeps_lost_chains`; landed with 02-kernel-core/TODO-12 section 44); recovering it to `FOUND.NNN` is 02-kernel-core/TODO-12 section 45
   - A replace whose entry write could not be verified leaves the old chain allocated for exactly this (02-kernel-core/TODO-12 section 44); freeing it loses the contents a failed NtCreateFile promised to keep.
 - [x] The final unmount closes admission to every mutation, not only a replace, under `vol->lock` before staging the clean marker, and keeps it closed through the shutdown flush
   - Shipped by section 17 round 1: every metadata change takes `fat32_lock_mutate`, which refuses a sealed volume until `fat32_mark_dirty`.

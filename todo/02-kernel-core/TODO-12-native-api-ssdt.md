@@ -2379,7 +2379,7 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [x] Both end-to-end regressions run: native refusal with no handle, kept contents and no share left, and a refusal at commit through NtCreateFile is STATUS_ACCESS_DENIED with the delivered handle cleared (`test_nt_file_native.c`)
 - [x] The walk refuses a damaged directory: a second live entry with the file's short name, or another name on its first cluster (`test_fat32_replace_refuses_ambiguous_entry`, three shapes; round 1)
 - [x] An entry write that errs and cannot be read back stops writes and marks the volume for repair (`needs_repair`, read-only; `test_fat32_replace_unverifiable_write`; round 1)
-  - Limit (round 7 P1) closed on 2026-12-14: the next mount's repair recovers the kept chain to `FOUND.NNN` (05-storage-filesystems/TODO-04 section 22).
+  - Limit (round 7 P1) closed on 2026-12-14: the next mount's repair keeps the chain allocated, never frees it; naming it in `FOUND.NNN` is section 45.
 - [x] A kept chain, or a free that did not reach the device, marks the volume for repair, so the unmount writes no clean marker (`fat32_mark_clean`; asserted in `test_fat32_replace_frees_after_sync`; round 1)
 - [x] A hidden system file is refused when only one of the two bits is asked for (`test_fat32_replace_keeps_hidden_and_system`; round 1)
 - [x] An unmount while a replace waits on its sync leaves no clean marker, and a free whose FAT write-back fails marks the volume for repair (`reclaims_pending`; `test_fat32_replace_reclaim_window`; round 2)
@@ -2409,7 +2409,7 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [x] Concurrent ATA flush can redirect a write to the wrong sector (fixed: one channel gate per read, write and flush, `ata_channel_take`; `test_ata_channel_serializes`)
   - P1, plan pass at `3c567700f`, `src/kernel/drivers/ata.c:388-397`
   - Recommendation: Serialize complete read, write and flush transactions with one ATA channel lock, including register programming, data transfer and completion polling. Test an interleaved flush against a write with nonzero upper LBA bits.
-- [x] Dirty-mount repair can free the original chain after a torn replacement (fixed: fsck recovers lost chains to `FOUND.NNN`, `fsck_salvage_lost`; `test_fat32_fsck_torn_first_cluster_keeps_data`)
+- [x] Dirty-mount repair can free the original chain after a torn replacement (fixed: fsck keeps lost chains allocated; `test_fat32_fsck_torn_first_cluster_keeps_data` remounts and checks it)
   - P1, plan pass at `3c567700f`, `src/kernel/fs/fat32/fat32_dir.c:1908-1918`
   - Recommendation: Make uncertain replacement recovery durable across remount. Preserve sufficient original-entry and chain information to recover safely, or refuse destructive automatic repair when ownership cannot be established. Add a torn first-cluster regression that remounts and verifies the original data remains recoverable.
 - [x] Fragmented directory walks repeatedly read the same FAT sectors (fixed: eight walk-local FAT sector slots, `fat32_own_fat_entry`; `test_fat32_replace_walk_alternating_fat_sectors`)
@@ -2417,9 +2417,9 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
   - Recommendation: Retain previously visited FAT sectors across nonconsecutive references for the duration of the ownership walk. Add an alternating-sector fragmented directory fixture with a fully dirty cache and assert the device-read count against distinct FAT sectors.
 - [x] An ATA write or flush completes only with BSY and DRQ both clear, after the 400 ns settle; ERR or DF still fails at once (`ata_command_result`; stale-DRQ cases in `test_ata_command_result_reads_errors`; round P1)
 - [x] The round P1 on a lookup's node slot reused before the VFS claims it stays with its owner: 05-storage-filesystems/TODO-04 section 23 (item: "A lookup reserves the slot it returns under the volume lock")
-- [x] A recovery that leaves a chain unpublished keeps the volume marked for repair, so no clean marker covers it (`needs_repair`; `test_fat32_fsck_unrecovered_chain_stays_marked`; round P2)
-- [x] The scanned free count is installed before the recovery, whose allocations keep it exact (`test_fat32_fsck_recovers_lost_chains`; round P2)
-- [x] A recovered file covers its whole chain up to 4 GiB - 1 bytes (`fsck_recovered_size`; `test_fat32_fsck_recovered_size_caps_at_max`; round P2)
+- [x] The FOUND.NNN recovery is taken out: rounds 1 and 2 found five defects in it (incomplete recovery reported clean, stale free count, size, publication before a durable allocation, order lost on a reread); lost chains are kept and reported (Q151)
+  - `test_fat32_fsck_keeps_lost_chains`; the recovery is rebuilt on section 45's proven volume map (item: "Recover lost chains to `FOUND.NNN`").
+- [x] An ATA command ending with DRDY clear (0x00: no device) is not a completion, and a channel left mid-transfer is reset once and refused, never given the next command (`ata_channel_idle`; round 2 P1, P2)
 - [x] The ownership walk keeps every distinct FAT sector it read, up to the 4096 a legal directory reaches (`fat32_own_fat_entry`; nine-sector cycle in `test_fat32_replace_walk_alternating_fat_sectors`; round P2)
 - [x] The round P2 on a failed create closing a reused handle number is filed in its owner: 02-kernel-core/TODO-05 section 3 (item: "A failed NtCreateFile closes the handle it delivered under the table lock")
 - [x] The round's other findings are filed with their owners
@@ -2441,6 +2441,8 @@ The chain-correctness half of section 44: fsck stops repairing case by case, and
 - [ ] [plan-delivery] Failed FAT32 growth leaves the first-cluster cache stale
   - P2, completion pass at `f9da0d054`, `src/kernel/fs/fat32/fat32_ops.c:1052-1063`
   - Recommendation: Invalidate the affected directory listing when first-cluster publication succeeds or has an uncertain outcome. Add a regression starting with a zero-cluster file, failing the subsequent size update, closing and reopening, then verifying retry reuses the allocation and fsck finds no lost chain.
+- [ ] Recover lost chains to `FOUND.NNN\FILENNNN.CHK` as chkdsk /f does, once the volume map proves each chain whole
+  - Done when: the directory's allocation is durable before its entry is published; an unreadable FAT stops the recovery with chain order kept; an append cursor avoids rescans; a remount test reads a recovered file back.
 - [ ] Releasing a chain reports what it could not free (`fat32_free_chain` returns its result), so a replace or truncate that left clusters allocated records it for fsck instead of losing them silently (section 44 round)
 
 ## 46. FAT32 write-path performance: growth, gaps and first clusters

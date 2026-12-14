@@ -978,6 +978,9 @@ static void test_ata_command_result_reads_errors(void)
     static const uint8_t stuck[] = { 0x80 };                /* BSY forever */
     static const uint8_t drq[] = { 0x58, 0x58, 0x50 };      /* DRDY|DSC|DRQ twice, then done */
     static const uint8_t drq_err[] = { 0x58, 0x51 };        /* still in the data phase, then ERR */
+    static const uint8_t absent[] = { 0x00 };               /* no device answering */
+    static const uint8_t gone[] = { 0x80, 0x58, 0x00 };     /* BSY, DRQ, then nobody */
+    static const uint8_t drq_stuck[] = { 0x58 };            /* a data phase never finished */
     const struct blkdev *ata = blkdev_get("ata0");
 
     TEST_ASSERT_EQ(ata_fake_result(ok, 3), 0, "a command that ends clean succeeds");
@@ -988,6 +991,14 @@ static void test_ata_command_result_reads_errors(void)
     TEST_ASSERT_EQ(ata_fake_result(drq, 3), 0, "a drive still asking for data has not finished");
     TEST_ASSERT_EQ(ata_fake_pos, 3u, "the command ends once DRQ clears");
     TEST_ASSERT_EQ(ata_fake_result(drq_err, 2), -1, "an error after the data phase fails the command");
+    TEST_ASSERT_EQ(ata_fake_result(absent, 1), -1, "a status of zero (no device) is not a completion");
+    TEST_ASSERT_EQ(ata_fake_result(gone, 3), -1, "nor is zero after the busy and data phases");
+    ata_fake_seq = drq_stuck; ata_fake_len = 1; ata_fake_pos = 0;
+    TEST_ASSERT_EQ(ata_channel_idle(ata_fake_status), -1,
+                   "a channel left mid-transfer is not ready for the next command");
+    ata_fake_seq = drq; ata_fake_len = 3; ata_fake_pos = 0;
+    TEST_ASSERT_EQ(ata_channel_idle(ata_fake_status), 0, "it is once DRQ clears");
+    TEST_ASSERT_EQ(ata_fake_pos, 3u, "and not before");
     if (!ata)
         TEST_SKIP("no ata0 disk on this machine");
     else
