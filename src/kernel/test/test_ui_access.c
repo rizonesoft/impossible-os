@@ -343,10 +343,11 @@ static void test_uia_focus_minimize_dialog_and_actions(void)
                 TEST_ASSERT((node.states & UI_STATE_FOCUSED) == 0u, "tb1 lost focus");
             }
 
-            /* Disabling tb2 in B and refreshing ONLY A MUST NOT keep disabled tb2 focused */
+            /* Publish disabled tb2 in B first, then re-enable + focus tb2 and refresh ONLY A */
             ctrl_set_enabled(w2, tb2, 0);
             ctrl_set_focus(w2, tb2); /* explicit focus on disabled control must be rejected */
             TEST_ASSERT_EQ(ctrl_has_focused_control(w2), 0, "ctrl_set_focus rejected disabled tb2");
+            ui_access_rebuild_window(w2); /* publish disabled tb2 node */
             ui_access_rebuild_window(w1);
             TEST_ASSERT_EQ(ui_access_get_focused_node_id(), w2_id,
                            "refreshing A dropped disabled tb2 focus and fell back to w2");
@@ -362,17 +363,54 @@ static void test_uia_focus_minimize_dialog_and_actions(void)
                             (UI_STATE_ENABLED | UI_STATE_FOCUSED), "tb2 enabled and focused");
             }
 
-            /* Clicking a label in w2 must NOT make the label focused in full or partial rebuild */
+            /* Minimize B, publish, then restore + focus B and refresh ONLY A -> B & tb2 focused */
+            wm_minimize(w2);
+            ui_access_rebuild_window(w2);
+            wm_restore(w2);
+            wm_test_set_focused(w2);
+            ui_access_rebuild_window(w1);
+            TEST_ASSERT_EQ(ui_access_get_focused_node_id(), tb2_id,
+                           "refreshing A after restoring minimized B recovers tb2 focus");
+
+            /* Clicking a label in w2 while tb2 is focused preserves tb2; after clearing focus,
+             * clicking or focusing the label leaves no control focused. */
             {
                 int lbl2 = ctrl_create_label(w2, 10, 50, 120, 20, "Static", CTRL_COLOR_TEXT);
                 if (lbl2 >= 0) {
                     (void)ctrl_handle_mouse(w2, 20, 58, 0x01);
                     (void)ctrl_handle_mouse(w2, 20, 58, 0x00);
                     ctrl_set_focus(w2, lbl2);
-                    TEST_ASSERT_EQ(ctrl_has_focused_control(w2), 0, "label cannot hold focus");
+                    TEST_ASSERT_EQ(ctrl_has_focused_control(w2), 1,
+                                   "rejecting label preserved existing tb2 focus");
+
+                    ctrl_set_focus(w2, -1);
+                    (void)ctrl_handle_mouse(w2, 20, 58, 0x01);
+                    (void)ctrl_handle_mouse(w2, 20, 58, 0x00);
+                    ctrl_set_focus(w2, lbl2);
+                    TEST_ASSERT_EQ(ctrl_has_focused_control(w2), 0,
+                                   "label cannot acquire focus from empty state");
                     ui_access_rebuild_window(w1);
                     TEST_ASSERT_EQ(ui_access_get_focused_node_id(), w2_id,
                                    "partial rebuild does not focus label");
+                }
+            }
+
+            /* Recreating B's controls and refreshing A retires old tb2 ID cleanly */
+            ctrl_destroy_all(w2);
+            {
+                int tb2_new = ctrl_create_textbox(w2, 10, 10, 140, 24);
+                if (tb2_new >= 0) {
+                    uint32_t tb2n_gen = ctrl_get_generation(w2, tb2_new);
+                    ui_node_id_t tb2n_id;
+                    ctrl_set_focus(w2, tb2_new);
+                    ui_access_rebuild_window(w1);
+                    tb2n_id = ui_access_find_control_node(w2, g2, tb2_new, tb2n_gen);
+                    TEST_ASSERT(tb2n_id != UI_NODE_ID_NONE && tb2n_id != tb2_id,
+                                "new B control published on A refresh");
+                    TEST_ASSERT_EQ(ui_access_get_focused_node_id(), tb2n_id,
+                                   "new B control focused on A refresh");
+                    TEST_ASSERT_EQ(ui_access_get_node(tb2_id, &node), UI_ACCESS_ERR_STALE_HANDLE,
+                                   "obsolete B control retired on A refresh");
                 }
             }
         }

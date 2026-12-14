@@ -684,12 +684,11 @@ static uint32_t ctrl_textbox_visible_len(ttf_font_t *f, const char *text,
     uint32_t fit = 0u;
     char prefix[CTRL_TEXT_MAX];
 
-    if (scroll_offset >= text_len)
+    if (scroll_offset >= text_len || avail_px == 0u)
         return 0u;
     rem = text_len - scroll_offset;
     if (!f) {
-        uint32_t max_c = (avg_cw > 0u) ? (avail_px / avg_cw) : 1u;
-        if (max_c == 0u) max_c = 1u;
+        uint32_t max_c = (avg_cw > 0u) ? (avail_px / avg_cw) : 0u;
         return (rem < max_c) ? rem : max_c;
     }
     while (fit < rem && fit < CTRL_TEXT_MAX - 1u) {
@@ -697,7 +696,7 @@ static uint32_t ctrl_textbox_visible_len(ttf_font_t *f, const char *text,
         prefix[fit] = text[scroll_offset + fit];
         prefix[fit + 1u] = '\0';
         w = ttf_measure_width(f, prefix);
-        if (w > (int)avail_px && fit > 0u)
+        if (w > (int)avail_px)
             break;
         fit++;
     }
@@ -710,7 +709,9 @@ static void draw_textbox(struct control *c)
     uint32_t focused = (c->state & CTRL_STATE_FOCUSED);
     uint32_t border_color = focused ? CTRL_COLOR_CURSOR : CTRL_COLOR_BORDER;
     uint32_t bg = CTRL_COLOR_TEXTBOX_BG;
-    uint32_t avail_px = (c->w > 8u) ? (c->w - 8u) : 1u;
+    uint32_t raw_avail = (c->w > 8u) ? (c->w - 8u) : 0u;
+    /* Reserve 1px for the vertical caret when focused so exact-width text never hides it. */
+    uint32_t avail_px = (focused && raw_avail > 1u) ? (raw_avail - 1u) : raw_avail;
     uint32_t draw_len;
     int px_size = 14;
     ttf_font_t *f = ttf_get(FONT_UI, px_size);
@@ -963,11 +964,11 @@ int ctrl_handle_mouse(int window_handle, int32_t cx, int32_t cy,
     uint32_t tb_avg_cw = 7u;
     int hit_tb_id = -1;
     uint32_t hit_tb_gen = 0u;
-    uint32_t hit_tb_rev = 0u;
-    uint32_t hit_tb_avail_px = 1u;
+    uint32_t hit_tb_avail_px = 0u;
     int32_t hit_tb_rel_x = 0;
     uint32_t hit_tb_scroll = 0u;
     uint32_t hit_tb_len = 0u;
+    uint32_t hit_tb_cursor = 0u;
     char hit_tb_text[CTRL_TEXT_MAX];
 
     /* Pre-measure textbox average glyph width OUTSIDE s_ctrl_lock. */
@@ -1097,15 +1098,18 @@ int ctrl_handle_mouse(int window_handle, int32_t cx, int32_t cy,
                     break;
 
                 case CTRL_TEXTBOX:
-                    /* Capture textbox text + revision for proportional TTF glyph hit-testing outside lock. */
+                    /* Capture textbox-specific snapshot for proportional TTF hit-testing outside lock. */
                     hit_tb_id = c->id;
                     hit_tb_gen = c->generation;
-                    hit_tb_rev = s_ctrl_rev;
-                    hit_tb_avail_px = (c->w > 8u) ? (c->w - 8u) : 1u;
+                    {
+                        uint32_t raw_a = (c->w > 8u) ? (c->w - 8u) : 0u;
+                        hit_tb_avail_px = (raw_a > 1u) ? (raw_a - 1u) : raw_a;
+                    }
                     hit_tb_rel_x = cx - (int32_t)(c->x + 4);
                     if (hit_tb_rel_x < 0) hit_tb_rel_x = 0;
                     hit_tb_scroll = c->data.textbox.scroll_offset;
                     hit_tb_len = c->data.textbox.text_len;
+                    hit_tb_cursor = c->data.textbox.cursor_pos;
                     ctrl_strcpy(hit_tb_text, c->data.textbox.text, CTRL_TEXT_MAX);
                     dirty = 1;
                     break;
@@ -1200,11 +1204,17 @@ int ctrl_handle_mouse(int window_handle, int32_t cx, int32_t cy,
         {
             uint32_t post_gen = wm_get_window_generation(window_handle);
             spin_lock_irqsave(&s_ctrl_lock, &flags);
-            if (post_gen == live_gen && s_ctrl_rev == hit_tb_rev) {
+            if (post_gen == live_gen) {
                 cw = get_ctrl_window_locked(window_handle, post_gen);
                 if (cw) {
                     struct control *tc = find_control(cw, hit_tb_id);
-                    if (tc && tc->type == CTRL_TEXTBOX && tc->generation == hit_tb_gen) {
+                    /* Validate THIS textbox's own content/caret/viewport (unrelated control
+                     * mutations in the pool never discard a valid click on this textbox). */
+                    if (tc && tc->type == CTRL_TEXTBOX && tc->generation == hit_tb_gen &&
+                        tc->data.textbox.text_len == hit_tb_len &&
+                        tc->data.textbox.scroll_offset == hit_tb_scroll &&
+                        tc->data.textbox.cursor_pos == hit_tb_cursor &&
+                        memcmp(tc->data.textbox.text, hit_tb_text, hit_tb_len) == 0) {
                         if (char_pos > tc->data.textbox.text_len)
                             char_pos = tc->data.textbox.text_len;
                         if (tc->data.textbox.cursor_pos != char_pos) {
