@@ -795,7 +795,7 @@ void terminal_on_window_destroyed(int handle, uint32_t gen)
             term_session_active = 0;
     }
     if (unreg_gen != 0u && ui_access_ready())
-        (void)ui_access_unregister_text_provider((int32_t)handle, unreg_gen);
+        (void)ui_access_retire_text_provider_async((int32_t)handle, unreg_gen);
 }
 
 void terminal_close(void)
@@ -815,7 +815,7 @@ void terminal_close(void)
     spin_unlock_irqrestore(&term_shell_lock, flags);
 
     if (h >= 0 && h < WM_MAX_WINDOWS && gen != 0u && ui_access_ready())
-        (void)ui_access_unregister_text_provider((int32_t)h, gen);
+        (void)ui_access_retire_text_provider_async((int32_t)h, gen);
 
     if (h >= 0 && h < WM_MAX_WINDOWS && gen != 0u &&
         wm_get_window_generation(h) == gen) {

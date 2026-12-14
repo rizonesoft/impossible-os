@@ -325,11 +325,17 @@ int  ui_access_read_text_range(ui_node_id_t node_id,
                                uint32_t *out_caret_row,
                                uint32_t *out_caret_col,
                                uint32_t *out_total_rows);
-/* Passive-level synchronous teardown: rejects IRQL >= DISPATCH_LEVEL before modifying
- * registration (UI_ACCESS_ERR_INVALID). Returns UI_ACCESS_OK once all cross-CPU
- * in-flight callbacks have drained (or after scheduling deferred self-retirement if
- * called from within the provider's own callback). */
+/* Passive-level synchronous teardown: rejects IRQL >= DISPATCH_LEVEL and cross-provider
+ * callback contexts before modifying registration (UI_ACCESS_ERR_INVALID). Returns
+ * UI_ACCESS_OK once all matching cross-CPU in-flight callbacks have drained (or after
+ * scheduling deferred self-retirement if called from within the provider's own callback). */
 int  ui_access_unregister_text_provider(int32_t window_handle, uint32_t window_gen);
+
+/* Non-blocking asynchronous retirement: safe from any IRQL and from inside any provider
+ * callback. Immediately frees idle matching slots (and marks dirty) or marks in-flight
+ * slots for deferred retirement when their active callbacks finish. For callers whose
+ * provider context outlives registration (e.g., static/global window teardown). */
+int  ui_access_retire_text_provider_async(int32_t window_handle, uint32_t window_gen);
 
 /* ---- Role helper ---- */
 

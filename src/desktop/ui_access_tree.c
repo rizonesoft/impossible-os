@@ -55,10 +55,14 @@ typedef struct {
     ui_node_id_t    node_id;
 } uia_id_entry_t;
 
-typedef struct uia_drain_waiter {
+typedef struct uia_drain_group {
     event_t                  ev;
-    atomic_t                 done;
+    atomic_t                 remaining;
     uint8_t                  use_ev;
+} uia_drain_group_t;
+
+typedef struct uia_drain_waiter {
+    uia_drain_group_t       *group;
     struct uia_drain_waiter *next;
 } uia_drain_waiter_t;
 
@@ -1222,13 +1226,16 @@ static uia_drain_waiter_t *uia_finish_provider_cb_locked(int prov_idx, uia_activ
 
 static void uia_wake_drain_waiters(uia_drain_waiter_t *wake_list)
 {
-    /* Signal every detached stack-allocated waiter node once without touching it afterward. */
+    /* Decrement each detached waiter's completion group once; only the final
+     * decrement signals the event, and never touches `g` afterward. */
     while (wake_list) {
         uia_drain_waiter_t *next = wake_list->next;
-        if (wake_list->use_ev)
-            event_set(&wake_list->ev);
-        else
-            atomic_set(&wake_list->done, 1);
+        uia_drain_group_t *g = wake_list->group;
+        uint8_t use_ev = g->use_ev;
+        if (atomic_dec_and_test(&g->remaining)) {
+            if (use_ev)
+                event_set(&g->ev);
+        }
         wake_list = next;
     }
 }
@@ -1909,24 +1916,25 @@ int ui_access_register_text_provider(int32_t window_handle, uint32_t window_gen,
                     return UI_ACCESS_ERR_INVALID;
                 }
                 p->retiring = 1u;
-                if (uia_can_block_wait(caller_irql)) {
+                {
+                    uia_drain_group_t group;
                     uia_drain_waiter_t waiter;
-                    event_init(&waiter.ev, "uia_prov_wait", EVENT_MANUAL_RESET, 0);
-                    atomic_set(&waiter.done, 0);
-                    waiter.use_ev = 1u;
+                    int can_block = uia_can_block_wait(caller_irql);
+
+                    atomic_set(&group.remaining, 1);
+                    group.use_ev = can_block ? 1u : 0u;
+                    if (can_block)
+                        event_init(&group.ev, "uia_prov_wait", EVENT_MANUAL_RESET, 0);
+                    waiter.group = &group;
                     waiter.next = p->waiters;
                     p->waiters = &waiter;
                     spin_unlock_irqrestore(&s_uia_lock, flags);
-                    event_wait(&waiter.ev);
-                } else {
-                    uia_drain_waiter_t waiter;
-                    atomic_set(&waiter.done, 0);
-                    waiter.use_ev = 0u;
-                    waiter.next = p->waiters;
-                    p->waiters = &waiter;
-                    spin_unlock_irqrestore(&s_uia_lock, flags);
-                    while (atomic_read(&waiter.done) == 0)
-                        __builtin_ia32_pause();
+                    if (can_block) {
+                        event_wait(&group.ev);
+                    } else {
+                        while (atomic_read(&group.remaining) > 0)
+                            __builtin_ia32_pause();
+                    }
                 }
                 continue;
             }
@@ -2068,6 +2076,39 @@ int ui_access_read_text_range(ui_node_id_t node_id,
     return (rc == 0) ? UI_ACCESS_OK : UI_ACCESS_ERR_NOT_FOUND;
 }
 
+int ui_access_retire_text_provider_async(int32_t window_handle, uint32_t window_gen)
+{
+    uint64_t flags;
+    uint32_t i;
+
+    if (!ui_access_ready())
+        return UI_ACCESS_ERR_NOT_READY;
+
+    spin_lock_irqsave(&s_uia_lock, &flags);
+    for (i = 0; i < UI_ACCESS_MAX_TEXT_PROVIDERS; i++) {
+        uia_text_provider_t *p = &s_uia->text_providers[i];
+        if (p->active && p->window_handle == window_handle &&
+            (window_gen == 0u || p->window_gen == window_gen)) {
+            p->retiring = 1u;
+            p->pending_replace = 0u;
+            if (p->in_flight > 0u) {
+                p->deferred_remove = 1u;
+            } else {
+                p->active = 0u;
+                p->retiring = 0u;
+                p->deferred_remove = 0u;
+                p->fn = (ui_text_surface_provider_fn)0;
+                p->range_fn = (ui_text_surface_range_fn)0;
+                p->ctx = (void *)0;
+                p->reg_gen = 0u;
+                ui_access_mark_dirty(window_handle);
+            }
+        }
+    }
+    spin_unlock_irqrestore(&s_uia_lock, flags);
+    return UI_ACCESS_OK;
+}
+
 int ui_access_unregister_text_provider(int32_t window_handle, uint32_t window_gen)
 {
     KIRQL caller_irql;
@@ -2087,18 +2128,35 @@ int ui_access_unregister_text_provider(int32_t window_handle, uint32_t window_ge
         return UI_ACCESS_ERR_INVALID;
     }
 
-    /* Because s_uia_rebuild_busy serializes all rebuilds, at most ONE provider slot
-     * can have in_flight > 0 at any instant. Attach a private stack-allocated waiter
-     * directly under the initial retirement lock and consume its completion once without
-     * rediscovering the slot by generation (immune to 32-bit reg_gen wraparound). */
+    /* Range reads acquire provider references independently of s_uia_rebuild_busy, so
+     * wildcard teardown (window_gen == 0) can match multiple simultaneously in-flight
+     * generations on a reused window handle. Attach one link per in-flight slot to a
+     * shared completion group under the initial lock so teardown waits for ALL of them. */
     {
-        uia_drain_waiter_t waiter;
+        uia_drain_group_t group;
+        uia_drain_waiter_t links[UI_ACCESS_MAX_TEXT_PROVIDERS];
         int can_block = uia_can_block_wait(caller_irql);
-        int need_wait = 0;
+        uint32_t wait_count = 0u;
 
         spin_lock_irqsave(&s_uia_lock, &flags);
         {
             uint32_t cb_mask = uia_caller_active_cb_mask_locked(caller_irql);
+            /* Pre-scan BEFORE mutating any slot: synchronous teardown cannot safely block
+             * waiting on a distinct provider from inside another provider's callback
+             * (A<->B wait cycle) and must not falsely report UI_ACCESS_OK while that
+             * target callback still holds its context. Callers that do not own ctx
+             * synchronously should call ui_access_retire_text_provider_async(). */
+            if (cb_mask != 0u) {
+                for (i = 0; i < UI_ACCESS_MAX_TEXT_PROVIDERS; i++) {
+                    uia_text_provider_t *p = &s_uia->text_providers[i];
+                    if (p->active && p->window_handle == window_handle &&
+                        (window_gen == 0u || p->window_gen == window_gen) &&
+                        p->in_flight > 0u && (cb_mask & (1u << i)) == 0u) {
+                        spin_unlock_irqrestore(&s_uia_lock, flags);
+                        return UI_ACCESS_ERR_INVALID;
+                    }
+                }
+            }
             for (i = 0; i < UI_ACCESS_MAX_TEXT_PROVIDERS; i++) {
                 uia_text_provider_t *p = &s_uia->text_providers[i];
                 if (p->active && p->window_handle == window_handle &&
@@ -2107,17 +2165,11 @@ int ui_access_unregister_text_provider(int32_t window_handle, uint32_t window_ge
                     p->pending_replace = 0u;
                     if (p->in_flight > 0u) {
                         p->deferred_remove = 1u;
-                        /* Never block from inside ANY active provider callback (neither self
-                         * nor cross-provider, preventing A<->B mutual teardown deadlocks):
-                         * deferred_remove retires and frees the slot cleanly when in_flight hits 0. */
-                        if (cb_mask == 0u && !need_wait) {
-                            need_wait = 1;
-                            atomic_set(&waiter.done, 0);
-                            waiter.use_ev = can_block ? 1u : 0u;
-                            if (can_block)
-                                event_init(&waiter.ev, "uia_unreg_wait", EVENT_MANUAL_RESET, 0);
-                            waiter.next = p->waiters;
-                            p->waiters = &waiter;
+                        if ((cb_mask & (1u << i)) == 0u) {
+                            links[wait_count].group = &group;
+                            links[wait_count].next = p->waiters;
+                            p->waiters = &links[wait_count];
+                            wait_count++;
                         }
                     } else {
                         p->active = 0u;
@@ -2131,14 +2183,20 @@ int ui_access_unregister_text_provider(int32_t window_handle, uint32_t window_ge
                     }
                 }
             }
+            if (wait_count > 0u) {
+                atomic_set(&group.remaining, (int32_t)wait_count);
+                group.use_ev = can_block ? 1u : 0u;
+                if (can_block)
+                    event_init(&group.ev, "uia_unreg_wait", EVENT_MANUAL_RESET, 0);
+            }
         }
         spin_unlock_irqrestore(&s_uia_lock, flags);
 
-        if (need_wait) {
-            if (can_block)
-                event_wait(&waiter.ev);
-            else {
-                while (atomic_read(&waiter.done) == 0)
+        if (wait_count > 0u) {
+            if (can_block) {
+                event_wait(&group.ev);
+            } else {
+                while (atomic_read(&group.remaining) > 0)
                     __builtin_ia32_pause();
             }
         }

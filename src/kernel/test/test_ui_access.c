@@ -1900,6 +1900,86 @@ static int uia_noop_snap_provider(int32_t window_handle, uint32_t window_gen,
     return 0;
 }
 
+typedef struct {
+    ui_node_id_t node_id;
+    atomic_t     entered;
+    atomic_t     release;
+    atomic_t     done;
+} uia_range_gate_t;
+
+static int uia_gate_range_cb(int32_t window_handle, uint32_t window_gen,
+                             uint32_t start_row, uint32_t row_count,
+                             char *out_buf, uint32_t out_cap,
+                             uint32_t *out_len, uint32_t *out_caret_row,
+                             uint32_t *out_caret_col, uint32_t *out_total_rows,
+                             void *ctx)
+{
+    uia_range_gate_t *g = (uia_range_gate_t *)ctx;
+    uint32_t spins;
+    (void)window_handle;
+    (void)window_gen;
+    (void)start_row;
+    (void)row_count;
+    if (g) {
+        atomic_set(&g->entered, 1);
+        for (spins = 0u; spins < 50000u && atomic_read(&g->release) == 0; spins++)
+            yield();
+    }
+    if (out_buf && out_cap > 2u) {
+        out_buf[0] = 'G'; out_buf[1] = 'T'; out_buf[2] = '\0';
+    }
+    if (out_len) *out_len = 2u;
+    if (out_caret_row) *out_caret_row = 0u;
+    if (out_caret_col) *out_caret_col = 2u;
+    if (out_total_rows) *out_total_rows = 1u;
+    return 0;
+}
+
+static void uia_range_gate_worker(void *arg)
+{
+    uia_range_gate_t *g = (uia_range_gate_t *)arg;
+    char buf[16];
+    uint32_t len = 0u, cr = 0u, cc = 0u, tr = 0u;
+    (void)ui_access_read_text_range(g->node_id, 0u, 1u, buf, sizeof(buf),
+                                    &len, &cr, &cc, &tr);
+    atomic_set(&g->done, 1);
+}
+
+typedef struct {
+    int32_t  target_wh;
+    uint32_t target_gen;
+    int      sync_rc;
+    int      async_rc;
+} uia_cross_unreg_ctx_t;
+
+static int uia_cross_unreg_range_cb(int32_t window_handle, uint32_t window_gen,
+                                    uint32_t start_row, uint32_t row_count,
+                                    char *out_buf, uint32_t out_cap,
+                                    uint32_t *out_len, uint32_t *out_caret_row,
+                                    uint32_t *out_caret_col, uint32_t *out_total_rows,
+                                    void *ctx)
+{
+    uia_cross_unreg_ctx_t *cu = (uia_cross_unreg_ctx_t *)ctx;
+    (void)window_handle;
+    (void)window_gen;
+    (void)start_row;
+    (void)row_count;
+    if (cu) {
+        /* Synchronous cross-provider teardown must be rejected before mutating target. */
+        cu->sync_rc = ui_access_unregister_text_provider(cu->target_wh, cu->target_gen);
+        /* Explicit non-blocking async retirement must succeed and defer removal. */
+        cu->async_rc = ui_access_retire_text_provider_async(cu->target_wh, cu->target_gen);
+    }
+    if (out_buf && out_cap > 2u) {
+        out_buf[0] = 'X'; out_buf[1] = 'U'; out_buf[2] = '\0';
+    }
+    if (out_len) *out_len = 2u;
+    if (out_caret_row) *out_caret_row = 0u;
+    if (out_caret_col) *out_caret_col = 2u;
+    if (out_total_rows) *out_total_rows = 1u;
+    return 0;
+}
+
 static int uia_self_retire_range_cb(int32_t window_handle, uint32_t window_gen,
                                     uint32_t start_row, uint32_t row_count,
                                     char *out_buf, uint32_t out_cap,
@@ -2135,6 +2215,166 @@ static void test_uia_production_terminal_and_dirty_sync(void)
     TEST_ASSERT_EQ(ui_access_get_node(bg_id, &tb_node), UI_ACCESS_ERR_STALE_HANDLE,
                    "bg window stale ID returns STALE_HANDLE");
     (void)ui_access_unregister_text_provider(w_fg, g_fg);
+
+    /* 7. Overlapping callbacks on distinct providers: synchronous cross-provider
+     * unregister must return UI_ACCESS_ERR_INVALID without mutating B, while
+     * ui_access_retire_text_provider_async() retires B cleanly once B drains. */
+    {
+        int w_a = wm_test_create_window_ex("CrossA", 10, 10, 180, 100, WM_DEFAULT_FLAGS);
+        int w_b = wm_test_create_window_ex("CrossB", 200, 10, 180, 100, WM_DEFAULT_FLAGS);
+        TEST_ASSERT(w_a >= 0 && w_b >= 0, "create cross-provider windows");
+        if (w_a >= 0 && w_b >= 0) {
+            uint32_t g_a = wm_get_window_generation(w_a);
+            uint32_t g_b = wm_get_window_generation(w_b);
+            uia_range_gate_t gate_b;
+            uia_cross_unreg_ctx_t cu;
+            ui_node_id_t ts_a, ts_b;
+            int tid_b;
+            uint32_t spins;
+            char rbuf[16];
+            uint32_t rlen = 0u, rcr = 0u, rcc = 0u, rtr = 0u;
+
+            memset(&gate_b, 0, sizeof(gate_b));
+            atomic_set(&gate_b.entered, 0);
+            atomic_set(&gate_b.release, 0);
+            atomic_set(&gate_b.done, 0);
+            cu.target_wh = w_b;
+            cu.target_gen = g_b;
+            cu.sync_rc = 0;
+            cu.async_rc = -1;
+
+            TEST_ASSERT_EQ(ui_access_register_text_provider(w_a, g_a, uia_noop_snap_provider, &cu),
+                           UI_ACCESS_OK, "register provider A");
+            TEST_ASSERT_EQ(ui_access_set_text_range_provider(w_a, g_a, uia_cross_unreg_range_cb),
+                           UI_ACCESS_OK, "set range provider A");
+            TEST_ASSERT_EQ(ui_access_register_text_provider(w_b, g_b, uia_noop_snap_provider, &gate_b),
+                           UI_ACCESS_OK, "register provider B");
+            TEST_ASSERT_EQ(ui_access_set_text_range_provider(w_b, g_b, uia_gate_range_cb),
+                           UI_ACCESS_OK, "set range provider B");
+            ui_access_rebuild_tree();
+            ts_a = ui_access_find_text_surface_node(w_a, g_a);
+            ts_b = ui_access_find_text_surface_node(w_b, g_b);
+            TEST_ASSERT(ts_a != UI_NODE_ID_NONE && ts_b != UI_NODE_ID_NONE,
+                        "both cross-provider text surfaces published");
+            gate_b.node_id = ts_b;
+            tid_b = kthread_create(uia_range_gate_worker, &gate_b, 0u);
+            TEST_ASSERT(tid_b >= 0, "spawn provider B range worker");
+            if (tid_b >= 0) {
+                for (spins = 0u; spins < 50000u && atomic_read(&gate_b.entered) == 0; spins++)
+                    yield();
+                TEST_ASSERT_EQ(atomic_read(&gate_b.entered), 1, "provider B entered range callback");
+                TEST_ASSERT_EQ(ui_access_read_text_range(ts_a, 0u, 1u, rbuf, sizeof(rbuf),
+                                                         &rlen, &rcr, &rcc, &rtr),
+                               UI_ACCESS_OK, "provider A range callback ran while B in-flight");
+                TEST_ASSERT_EQ(cu.sync_rc, UI_ACCESS_ERR_INVALID,
+                               "cross-provider synchronous unregister rejected");
+                TEST_ASSERT_EQ(cu.async_rc, UI_ACCESS_OK,
+                               "cross-provider async retirement accepted");
+                atomic_set(&gate_b.release, 1);
+                for (spins = 0u; spins < 50000u && atomic_read(&gate_b.done) == 0; spins++)
+                    yield();
+                TEST_ASSERT_EQ(atomic_read(&gate_b.done), 1, "provider B range worker drained");
+                ui_access_flush_dirty_quiet();
+                TEST_ASSERT_EQ(ui_access_find_text_surface_node(w_b, g_b), UI_NODE_ID_NONE,
+                               "provider B retired and flushed after drain");
+            }
+            (void)ui_access_unregister_text_provider(w_a, g_a);
+            wm_destroy_window(w_b);
+            wm_destroy_window(w_a);
+        }
+    }
+
+    /* 8. Wildcard unregister (window_gen == 0) with two overlapping in-flight
+     * generations on the same window handle must wait for BOTH slots even when
+     * the first slot finishes before the second slot. */
+    {
+        int w_r1 = wm_test_create_window_ex("Reuse1", 10, 10, 180, 100, WM_DEFAULT_FLAGS);
+        TEST_ASSERT(w_r1 >= 0, "create reuse gen1 window");
+        if (w_r1 >= 0) {
+            uint32_t g_r1 = wm_get_window_generation(w_r1);
+            uia_range_gate_t gate1, gate2;
+            uia_drain_sync_t wsync;
+            ui_node_id_t ts_r1, ts_r2;
+            int w_r2, t1, t2, tu;
+            uint32_t g_r2, spins;
+
+            memset(&gate1, 0, sizeof(gate1));
+            memset(&gate2, 0, sizeof(gate2));
+            memset(&wsync, 0, sizeof(wsync));
+            TEST_ASSERT_EQ(ui_access_register_text_provider(w_r1, g_r1, uia_noop_snap_provider, &gate1),
+                           UI_ACCESS_OK, "register gen1 provider");
+            TEST_ASSERT_EQ(ui_access_set_text_range_provider(w_r1, g_r1, uia_gate_range_cb),
+                           UI_ACCESS_OK, "set gen1 range provider");
+            ui_access_rebuild_tree();
+            ts_r1 = ui_access_find_text_surface_node(w_r1, g_r1);
+            TEST_ASSERT(ts_r1 != UI_NODE_ID_NONE, "gen1 text surface published");
+            gate1.node_id = ts_r1;
+            t1 = kthread_create(uia_range_gate_worker, &gate1, 0u);
+            TEST_ASSERT(t1 >= 0, "spawn gen1 range worker");
+            for (spins = 0u; spins < 50000u && atomic_read(&gate1.entered) == 0; spins++)
+                yield();
+            TEST_ASSERT_EQ(atomic_read(&gate1.entered), 1, "gen1 range callback active");
+
+            wm_destroy_window(w_r1);
+            w_r2 = wm_test_create_window_ex("Reuse2", 20, 20, 180, 100, WM_DEFAULT_FLAGS);
+            g_r2 = (w_r2 >= 0) ? wm_get_window_generation(w_r2) : 0u;
+            TEST_ASSERT(w_r2 == w_r1 && g_r2 != 0u && g_r2 != g_r1,
+                        "reused window handle with new generation");
+            if (w_r2 == w_r1 && g_r2 != 0u && g_r2 != g_r1) {
+                TEST_ASSERT_EQ(ui_access_register_text_provider(w_r2, g_r2, uia_noop_snap_provider, &gate2),
+                               UI_ACCESS_OK, "register gen2 provider on same handle");
+                TEST_ASSERT_EQ(ui_access_set_text_range_provider(w_r2, g_r2, uia_gate_range_cb),
+                               UI_ACCESS_OK, "set gen2 range provider");
+                ui_access_rebuild_tree();
+                ts_r2 = ui_access_find_text_surface_node(w_r2, g_r2);
+                TEST_ASSERT(ts_r2 != UI_NODE_ID_NONE, "gen2 text surface published");
+                gate2.node_id = ts_r2;
+                t2 = kthread_create(uia_range_gate_worker, &gate2, 0u);
+                TEST_ASSERT(t2 >= 0, "spawn gen2 range worker");
+                for (spins = 0u; spins < 50000u && atomic_read(&gate2.entered) == 0; spins++)
+                    yield();
+                TEST_ASSERT_EQ(atomic_read(&gate2.entered), 1, "gen2 range callback active");
+
+                wsync.win_handle = w_r1;
+                wsync.win_gen = 0u;
+                wsync.unreg_rc = -1;
+                atomic_set(&wsync.unreg_done, 0);
+                tu = kthread_create(uia_unreg_worker, &wsync, 0u);
+                TEST_ASSERT(tu >= 0, "spawn wildcard unregister worker");
+                for (spins = 0u; spins < 16u; spins++)
+                    yield();
+                TEST_ASSERT_EQ(atomic_read(&wsync.unreg_done), 0,
+                               "wildcard unregister blocks while both generations active");
+
+                /* Release gen1 first; wildcard unregister must still wait for gen2. */
+                atomic_set(&gate1.release, 1);
+                for (spins = 0u; spins < 50000u && atomic_read(&gate1.done) == 0; spins++)
+                    yield();
+                TEST_ASSERT_EQ(atomic_read(&gate1.done), 1, "gen1 worker exited");
+                for (spins = 0u; spins < 32u; spins++)
+                    yield();
+                TEST_ASSERT_EQ(atomic_read(&wsync.unreg_done), 0,
+                               "wildcard unregister still blocks after gen1 drains while gen2 active");
+
+                /* Release gen2; now wildcard unregister completes with UI_ACCESS_OK. */
+                atomic_set(&gate2.release, 1);
+                for (spins = 0u; spins < 50000u && atomic_read(&gate2.done) == 0; spins++)
+                    yield();
+                for (spins = 0u; spins < 50000u && atomic_read(&wsync.unreg_done) == 0; spins++)
+                    yield();
+                TEST_ASSERT_EQ(atomic_read(&gate2.done), 1, "gen2 worker exited");
+                TEST_ASSERT_EQ(atomic_read(&wsync.unreg_done), 1,
+                               "wildcard unregister completed after both generations drained");
+                TEST_ASSERT_EQ(wsync.unreg_rc, UI_ACCESS_OK, "wildcard unregister returned OK");
+                wm_destroy_window(w_r2);
+            } else {
+                atomic_set(&gate1.release, 1);
+                for (spins = 0u; spins < 50000u && atomic_read(&gate1.done) == 0; spins++)
+                    yield();
+                (void)ui_access_unregister_text_provider(w_r1, g_r1);
+            }
+        }
+    }
 
     uia_test_teardown();
 }
