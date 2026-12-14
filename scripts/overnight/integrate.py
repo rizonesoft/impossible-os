@@ -4060,10 +4060,14 @@ def _step(args, state: Path, repo: Path) -> int:
             # Settle any outstanding held members or rollback intents and evaluate admission under one
             # failure-cleanup guard so a refused bus/fetch read never leaves a previous live lease active.
             try:
+                ledger_snap: dict = {}
                 rechecked = Lander(repo, wt, state, "auto").recheck()
                 handoffs = read_handoffs(repo)
                 ready = [h for h in handoffs.values() if h.get("state") == "ready"]
-                rec = _compare(state, repo, locked=True, handoffs=handoffs)
+                if _compare is _ORIG_COMPARE:
+                    rec = _compare(state, repo, locked=True, handoffs=handoffs, ledger_out=ledger_snap)
+                else:
+                    rec = _compare(state, repo, locked=True, handoffs=handoffs)
             except Exception:
                 _clear_lease(state)
                 raise
@@ -4074,24 +4078,36 @@ def _step(args, state: Path, repo: Path) -> int:
                 return 0
             # Falling back to shadow clears any previous live lease so the runner can take ordinary handoffs immediately.
             _clear_lease(state)
-            ledger_obs, unreadable = read_ledger(state)
+            if "obs" in ledger_snap:
+                ledger_obs, unreadable = ledger_snap["obs"], ledger_snap["bad"]
+            else:
+                ledger_obs, unreadable = read_ledger(state)
+            retry_marker = state / "replay-retry"
+            try:
+                retry_after_mtime = retry_marker.stat().st_mtime if retry_marker.exists() else 0.0
+            except OSError:
+                retry_after_mtime = 0.0
             # Single O(N) index over the ledger by (handoff, head_sha, base): avoids O(handoffs * obs) scans.
             latest_conclusive: dict[tuple[str, object, str], dict] = {}
-            inconc_stats: dict[tuple[str, object, str], list] = {}  # [count_at_rev, last_at]
+            inconc_stats: dict[tuple[str, object, str], list] = {}  # [count_since_reset, last_at, last_reason]
             for o in ledger_obs:
                 key = (str(o.get("handoff") or ""), o.get("head_sha"), str(o.get("base") or ""))
                 v = o.get("verdict")
                 if v in CONCLUSIVE:
                     latest_conclusive[key] = o
                 elif v == "inconclusive" and int(o.get("verifier_rev") or 1) >= SHADOW_VERIFIER_REV:
-                    st = inconc_stats.get(key)
                     oat = float(o.get("at") or 0.0)
+                    if retry_after_mtime and oat < retry_after_mtime:
+                        continue
+                    reason = str(o.get("reason") or "")
+                    st = inconc_stats.get(key)
                     if st is None:
-                        inconc_stats[key] = [1, oat]
+                        inconc_stats[key] = [1, oat, reason]
                     else:
                         st[0] += 1
-                        if oat > st[1]:
+                        if oat >= st[1]:
                             st[1] = oat
+                            st[2] = reason
             candidates: list[tuple[dict, str, bool, float | None]] = []
             for row in (rec.get("rows") or []):
                 uh = handoffs.get(row.get("handoff", ""))
@@ -4122,17 +4138,27 @@ def _step(args, state: Path, repo: Path) -> int:
             replay_backoff: dict[str, dict] = {}
             for uh, ubase_s, force_reeval, sup_at in candidates:
                 st = inconc_stats.get((str(uh["id"]), uh.get("head_sha"), ubase_s))
-                attempts, last_at = (st[0], st[1]) if st is not None else (0, 0.0)
+                attempts, last_at, last_reason = (st[0], st[1], st[2]) if st is not None else (0, 0.0, "")
                 if attempts >= REPLAY_MAX_ATTEMPTS:
-                    replay_backoff[str(uh["id"])] = {"attempts": attempts, "status": "exhausted"}
-                    continue
-                cooldown = 0.0 if attempts == 0 else (3600.0 if attempts >= 7 else 60.0 * (2 ** (attempts - 1)))
-                if attempts > 0 and (now - last_at) < cooldown:
-                    replay_backoff[str(uh["id"])] = {
-                        "attempts": attempts,
-                        "retry_after": round(cooldown - (now - last_at), 1),
-                    }
-                    continue
+                    # Recover automatically when a previously missing decision base commit becomes available.
+                    recovered = False
+                    if last_reason in ("decision base commit not found", "decision base lookup timed out"):
+                        try:
+                            chk = git(repo, "cat-file", "-e", f"{ubase_s}^{{commit}}", check=False, timeout=5.0)
+                            recovered = chk.returncode == 0
+                        except subprocess.TimeoutExpired:
+                            recovered = False
+                    if not recovered:
+                        replay_backoff[str(uh["id"])] = {"attempts": attempts, "status": "exhausted"}
+                        continue
+                else:
+                    cooldown = 0.0 if attempts == 0 else (3600.0 if attempts >= 7 else 60.0 * (2 ** (attempts - 1)))
+                    if attempts > 0 and (now - last_at) < cooldown:
+                        replay_backoff[str(uh["id"])] = {
+                            "attempts": attempts,
+                            "retry_after": round(cooldown - (now - last_at), 1),
+                        }
+                        continue
                 eligible.append(((attempts, last_at, str(uh["id"])), uh, ubase_s, force_reeval, sup_at))
             eligible.sort(key=lambda item: item[0])
             if not ready and not eligible:
@@ -4296,13 +4322,17 @@ def _serve(args, state: Path, repo: Path) -> int:
         os.close(lock_fd)
 
 
-def _compare(state: Path, repo: Path, locked: bool = False, handoffs: dict | None = None) -> dict:
+def _compare(state: Path, repo: Path, locked: bool = False, handoffs: dict | None = None,
+             ledger_out: dict | None = None) -> dict:
     """The record from one ledger snapshot, one bus snapshot and the fetched main's commit, taken together
     under the cycle lock so no observation is appended between them; the git reads of the landings run after
     it is released, over those snapshots and immutable objects. BlockingIOError while a cycle runs."""
     fmt = git(repo, "rev-parse", "--show-object-format").stdout.strip()
     with (contextlib.nullcontext() if locked else single_instance(state)):   # `locked`: the caller holds it
         obs, bad = read_ledger(state, {"sha1": 40, "sha256": 64}.get(fmt))
+        if ledger_out is not None:
+            ledger_out["obs"] = obs
+            ledger_out["bad"] = bad
         if handoffs is None:
             handoffs = read_handoffs(repo)
         deadline = time.monotonic() + LANDING_SCAN_SECS    # the scan's one clock starts at the tip read
@@ -4311,12 +4341,14 @@ def _compare(state: Path, repo: Path, locked: bool = False, handoffs: dict | Non
                 tip = published_tip(repo)
         except subprocess.TimeoutExpired:
             tip = TIP_TIMED_OUT
-    observed = {o["handoff"] for o in obs if o.get("verdict") in CONCLUSIVE}
+    conclusive_obs = [o for o in obs if o.get("verdict") in CONCLUSIVE]
+    observed = {o["handoff"] for o in conclusive_obs}
     cache_path = state / "compare-cache.json"
     cache_key = None
     if tip != TIP_TIMED_OUT:
         cache_key = hashlib.sha256(
-            json.dumps({"obs": obs, "bad": bad, "handoffs": handoffs, "tip": tip}, sort_keys=True, default=str).encode("utf-8")
+            json.dumps({"obs": conclusive_obs, "bad": bad, "handoffs": handoffs, "tip": tip},
+                       sort_keys=True, default=str).encode("utf-8")
         ).hexdigest()
         try:
             cached = json.loads(read_nofollow(state, "compare-cache.json", limit=512 * 1024).decode("utf-8"))
@@ -4346,6 +4378,9 @@ def _compare(state: Path, repo: Path, locked: bool = False, handoffs: dict | Non
         except OSError:
             pass
     return rec
+
+
+_ORIG_COMPARE = _compare
 
 
 if __name__ == "__main__":

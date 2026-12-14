@@ -787,9 +787,13 @@ SA_FILE="src/kernel/crypto/sha1.c"
 # Write synthetic fixture objects into a private temp object store with the repo's
 # object dir as alternate, so the gate tests work even when .git/objects is mounted
 # read-only (e.g., inside the integrator's bwrap sandbox) and leave zero loose junk.
-SA_OBJ_DIR="$(mktemp -d -t sa-fixture-objs.XXXXXX)"
-# shellcheck disable=SC2064
-trap "rm -rf '$SA_OBJ_DIR'" EXIT INT TERM
+if [ -n "${TMPDIR_HOOK:-}" ] && [ -d "$TMPDIR_HOOK" ]; then
+    SA_OBJ_DIR="$(mktemp -d "$TMPDIR_HOOK/sa-fixture-objs.XXXXXX")"
+else
+    SA_OBJ_DIR="$(mktemp -d -t sa-fixture-objs.XXXXXX)"
+    # shellcheck disable=SC2064
+    trap "rm -rf '$SA_OBJ_DIR'" EXIT INT TERM
+fi
 SA_ORIG_OBJ_DIR="${GIT_OBJECT_DIRECTORY:-}"
 SA_ORIG_ALT_DIR="${GIT_ALTERNATE_OBJECT_DIRECTORIES:-}"
 SA_COMMON_OBJS="$(git -C "$REPO_ROOT" rev-parse --path-format=absolute --git-common-dir)/objects"

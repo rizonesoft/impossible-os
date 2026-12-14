@@ -949,3 +949,143 @@ def test_replay_lookup_timeout_records_inconclusive_without_aborting(
     assert len(obs) == 1
     assert obs[0]["verdict"] == "inconclusive"
     assert "timed out" in obs[0]["reason"]
+
+
+def test_exhausted_replay_recovers_on_dependency_return_and_operator_retry_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
+):
+    """After 5 inconclusive attempts, a replay recovers automatically when a missing decision-base
+    commit becomes available, and any other exhausted failure resumes when `state/replay-retry`
+    is touched (without changing the handoff or verifier revision)."""
+    env = _init_bus_repo(tmp_path, monkeypatch)
+    primary = env["primary"]
+    base_sha = _git(primary, "rev-parse", "HEAD").stdout.strip()
+    worker = tmp_path / "lane-rec"
+    _git(primary, "worktree", "add", "--detach", "-q", str(worker), base_sha)
+    (worker / "docs" / "a.md").write_text("recovered\n", encoding="utf-8")
+    _git(worker, "add", "docs/a.md")
+    _git(worker, "commit", "-qm", "recovered edit")
+    rec_sha = _git(worker, "rev-parse", "HEAD").stdout.strip()
+
+    state = integrate.state_dir()
+    state.mkdir(parents=True, exist_ok=True)
+    wt = tmp_path / "integrator-wt"
+    now = time.time()
+
+    handoffs = {
+        "h-commit-back": {
+            "id": "h-commit-back", "state": "landed", "base_sha": base_sha, "head_sha": rec_sha,
+            "commits": [rec_sha], "pre_integration_main_sha": base_sha,
+            "todo_file": "todo/t.md", "section": 1, "created_at": 1.0,
+        },
+        "h-budget-ex": {
+            "id": "h-budget-ex", "state": "landed", "base_sha": base_sha, "head_sha": rec_sha,
+            "commits": [rec_sha], "pre_integration_main_sha": base_sha,
+            "todo_file": "todo/t.md", "section": 2, "created_at": 2.0,
+        },
+    }
+    records = [
+        {"at": 100.0, "handoff": "h-commit-back", "head_sha": rec_sha, "base": "a" * 40,
+         "members": ["h-commit-back"], "solo": True, "verdict": "land", "reason": "checks green"},
+        {"at": 101.0, "handoff": "h-budget-ex", "head_sha": rec_sha, "base": "a" * 40,
+         "members": ["h-budget-ex"], "solo": True, "verdict": "land", "reason": "checks green"},
+    ]
+    for _ in range(integrate.REPLAY_MAX_ATTEMPTS):
+        records.append({
+            "at": now - 10.0, "handoff": "h-commit-back", "head_sha": rec_sha, "base": base_sha,
+            "members": ["h-commit-back"], "solo": True, "verdict": "inconclusive",
+            "reason": "decision base commit not found", "verifier_rev": integrate.SHADOW_VERIFIER_REV,
+        })
+        records.append({
+            "at": now - 10.0, "handoff": "h-budget-ex", "head_sha": rec_sha, "base": base_sha,
+            "members": ["h-budget-ex"], "solo": True, "verdict": "inconclusive",
+            "reason": "the check budget ran out", "verifier_rev": integrate.SHADOW_VERIFIER_REV,
+        })
+    integrate.write_ledger(state, records)
+
+    monkeypatch.setattr(integrate, "read_handoffs", lambda r: handoffs)
+    monkeypatch.setattr(integrate.Lander, "recheck", lambda self: [])
+    monkeypatch.setattr(
+        integrate, "_compare",
+        lambda st, r, locked=True, handoffs=None: integrate.compare(integrate.read_ledger(st)[0], handoffs or {}),
+    )
+    monkeypatch.setattr(integrate, "sandbox_argv", lambda *a, **kw: [])
+    monkeypatch.setattr(
+        integrate.verify_tier, "_run_group",
+        lambda argv, cwd, timeout=60, env=None, pass_fds=(): subprocess.CompletedProcess(
+            argv, 0, json.dumps({"exit": 0, "label": "verify-lint", "state": "complete"}) + "\n", "",
+        ),
+    )
+    monkeypatch.setattr(
+        integrate.Cycle, "plan",
+        lambda self, paths, pfile="<p>": [{"label": "lint", "argv": ["true"], "heavy": False}],
+    )
+
+    ns = type("Args", (), {"worktree": wt})()
+    # Step 1: h-commit-back recovers automatically (base_sha now exists); h-budget-ex stays exhausted.
+    assert integrate._step(ns, state, primary) == 0
+    out1 = json.loads(capsys.readouterr().out)
+    assert out1["replay_backoff"]["h-budget-ex"]["status"] == "exhausted"
+    assert [o["handoff"] for o in out1["observations"]] == ["h-commit-back"]
+    assert out1["observations"][0]["verdict"] == "land"
+
+    # Touch state/replay-retry -> h-budget-ex resumes and succeeds!
+    (state / "replay-retry").write_text("retry\n", encoding="utf-8")
+    assert integrate._step(ns, state, primary) == 0
+    out2 = json.loads(capsys.readouterr().out)
+    assert [o["handoff"] for o in out2["observations"]] == ["h-budget-ex"]
+    assert out2["observations"][0]["verdict"] == "land"
+
+
+def test_inconclusive_append_reuses_compare_cache_while_conclusive_invalidates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """Appending an inconclusive observation must not invalidate `compare-cache.json` (avoiding
+    repeated `landing_outcomes` scans), whereas appending a conclusive observation must invalidate it."""
+    env = _init_bus_repo(tmp_path, monkeypatch)
+    primary = env["primary"]
+    base_sha = _git(primary, "rev-parse", "HEAD").stdout.strip()
+    state = integrate.state_dir()
+    state.mkdir(parents=True, exist_ok=True)
+    handoffs = {
+        "h1": {
+            "id": "h1", "state": "landed", "base_sha": base_sha, "head_sha": base_sha,
+            "commits": [base_sha], "pre_integration_main_sha": base_sha,
+            "todo_file": "todo/t.md", "section": 1, "created_at": 1.0,
+        },
+    }
+    base_rec = {
+        "at": 100.0, "handoff": "h1", "head_sha": base_sha, "base": base_sha,
+        "members": ["h1"], "solo": True, "verdict": "land", "reason": "checks green",
+    }
+    integrate.write_ledger(state, [base_rec])
+
+    scan_calls = 0
+
+    def _fake_outcomes(repo, hs, ids, tip=None, deadline=None):
+        nonlocal scan_calls
+        scan_calls += 1
+        return set(), {}
+
+    monkeypatch.setattr(integrate, "landing_outcomes", _fake_outcomes)
+    monkeypatch.setattr(integrate, "published_tip", lambda r: base_sha)
+
+    # First compare populates cache.
+    integrate._compare(state, primary, locked=True, handoffs=handoffs)
+    assert scan_calls == 1
+
+    # Append inconclusive observation -> cache MUST be reused (scan_calls stays 1).
+    integrate.write_ledger(state, [base_rec, {
+        "at": 101.0, "handoff": "h1", "head_sha": base_sha, "base": "f" * 40,
+        "members": ["h1"], "solo": True, "verdict": "inconclusive", "reason": "missing",
+    }])
+    integrate._compare(state, primary, locked=True, handoffs=handoffs)
+    assert scan_calls == 1
+
+    # Append conclusive observation -> cache MUST be invalidated (scan_calls becomes 2).
+    integrate.write_ledger(state, [base_rec, {
+        "at": 102.0, "handoff": "h1", "head_sha": base_sha, "base": base_sha,
+        "members": ["h1"], "solo": True, "verdict": "land", "reason": "re-verified",
+    }])
+    integrate._compare(state, primary, locked=True, handoffs=handoffs)
+    assert scan_calls == 2
