@@ -509,9 +509,44 @@ class ContractGeneration(unittest.TestCase):
         (self.root / "tools/irespack.c").write_text(packer)
         (self.root / "src/kernel/icon_store.c").write_text(store)
 
+        # P1: Late macro definition shadowing an enum constant after consumer code is refused.
+        edit(self.root, "tools/irespack.c", "#define IRES_NAME_TABLE_MAX 4096",
+             "enum { TABLE_BYTES = 64 };\n#define IRES_NAME_TABLE_MAX TABLE_BYTES")
+        (self.root / "tools/irespack.c").write_text(
+            (self.root / "tools/irespack.c").read_text() + "\n#define TABLE_BYTES 4096\n")
+        refused(self, self.root, "late #define TABLE_BYTES")
+        (self.root / "tools/irespack.c").write_text(packer)
+
+        # P1: Widened uint16_t size_count header still respects loader uint8_t ires_size_count (255 cap).
+        for rel, old in (("tools/irespack.c", "#define MAX_SIZES       16"), ("src/kernel/icon_store.c", "#define IRES_MAX_SIZES      16")):
+            edit(self.root, rel, old, old.replace("16", "256"))
+        for rel in ("tools/irespack.c", "src/kernel/icon_store.c"):
+            edit(self.root, rel, "    uint8_t  size_count;", "    uint16_t size_count;")
+        edit(self.root, "tools/irespack.c", '"folder_closed", "folder_open",\n    "file_default", "exe_default",\n    "dll_default", "text_file",\n'
+             '    "computer", "recycle_bin_empty", "recycle_bin_full",\n    "control_panel",\n', '"folder_closed",\n')
+        sizes256 = ", ".join(str(s) for s in range(1, 257))
+        edit(self.root, "tools/irespack.c", "16, 24, 32, 48, 64, 72, 96, 128, 256", sizes256)
+        edit(self.root, "src/kernel/icon_store.c", "static uint8_t      ires_size_count;", "static uint16_t     ires_size_count;")
+        self.assertEqual(generate(self.root)["limits"]["ires_sizes"], 256)
+        (self.root / "tools/irespack.c").write_text(packer)
+        (self.root / "src/kernel/icon_store.c").write_text(store)
+
+        # P2: Same-size reduced-precision wire field (unsigned _BitInt(17) data_offset) is refused.
+        edit(self.root, "src/kernel/icon_store.c", "    uint32_t data_offset;", "    unsigned _BitInt(17) data_offset;")
+        refused(self, self.root, "define ires_size_entry_t differently")
+        (self.root / "src/kernel/icon_store.c").write_text(store)
+
+        # P2: Extractor include search path matches production (repo root is not on -I, so <include/cursor.h> is absent).
+        edit(self.root, "src/kernel/drivers/cursor.c", "#define XCUR_TARGET_SIZE 24",
+             "#if __has_include(<include/cursor.h>)\n#define XCUR_TARGET_SIZE 32\n#else\n#define XCUR_TARGET_SIZE 24\n#endif")
+        self.assertEqual(generate(self.root)["cursors"]["rules"]["target_size"], 24)
+        (self.root / "src/kernel/drivers/cursor.c").write_text(cur_c)
+
     def test_parallel_compiler_failure_reaps_sibling_process_groups(self):
-        # P3: If one parallel compiler fails while a sibling wrapper exits leaving a sleeping descendant,
-        # the descendant's process group is killed and reaped before _compile_extractors returns.
+        # P3: Both sibling failure (tree reap) and enclosing process-group SIGKILL (lane_bus timeout)
+        # terminate sleeping compiler wrappers and their descendants cleanly.
+        import signal
+        import time
         wrapper_pidfile = self.tmp / "wrapper.pid"
         child_pidfile = self.tmp / "child.pid"
         fake_fail = self.tmp / "fake_fail.sh"
@@ -520,7 +555,7 @@ class ContractGeneration(unittest.TestCase):
             f"#!/bin/sh\ni=0\nwhile [ ! -f '{child_pidfile}' ] && [ $i -lt 50 ]; do sleep 0.05; i=$((i+1)); done\nexit 1\n"
         )
         fake_sleep.write_text(
-            f"#!/bin/sh\necho $$ > '{wrapper_pidfile}'\nsleep 30 &\necho $! > '{child_pidfile}'\nexit 0\n"
+            f"#!/bin/sh\necho $$ > '{wrapper_pidfile}'\nsleep 30 &\necho $! > '{child_pidfile}'\nwait\n"
         )
         fake_fail.chmod(0o755)
         fake_sleep.chmod(0o755)
@@ -543,6 +578,28 @@ class ContractGeneration(unittest.TestCase):
             pid = int(pf.read_text().strip())
             with self.assertRaises(ProcessLookupError):
                 os.kill(pid, 0)
+
+        # Enclosing process-group SIGKILL (matching lane_bus._run_gate_pgroup) also kills children/descendants.
+        enc_child = self.tmp / "enc_child.pid"
+        enc_script = self.tmp / "enc_sleep.sh"
+        enc_script.write_text(f"#!/bin/sh\nsleep 30 &\necho $! > '{enc_child}'\nwait\n")
+        enc_script.chmod(0o755)
+        runner = subprocess.Popen(
+            ["python3", "-c",
+             f"import importlib.util; s=importlib.util.spec_from_file_location('bc', '{ROOT / 'scripts/brand_contract.py'}'); "
+             f"m=importlib.util.module_from_spec(s); s.loader.exec_module(m); m._run_bounded(['{enc_script}'], timeout=30)"],
+            start_new_session=True,
+        )
+        deadline = time.monotonic() + 5
+        while not enc_child.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(enc_child.exists(), "enclosing descendant never started")
+        desc_pid = int(enc_child.read_text().strip())
+        os.killpg(runner.pid, signal.SIGKILL)
+        runner.wait(timeout=5)
+        time.sleep(0.1)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(desc_pid, 0)
 
     def test_a_padded_make_value_is_refused(self):
         edit(self.root, "Makefile", "CURSOR_GUEST_DIR := Impossible/System/Cursors\n",

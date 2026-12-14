@@ -276,7 +276,7 @@ int main(int argc, char **argv)
     hdr.magic      = IRES_MAGIC;
     hdr.version    = IRES_VERSION;
     hdr.icon_count = (uint16_t)icon_count;
-    hdr.size_count = (uint8_t)SIZE_COUNT;
+    hdr.size_count = SIZE_COUNT;
     hdr.file_size  = total_file_size;
     fwrite(&hdr, sizeof(hdr), 1, fp);
 
