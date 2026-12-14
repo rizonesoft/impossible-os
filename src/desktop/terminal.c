@@ -15,7 +15,9 @@
 #include "desktop/font.h"
 #include "kernel/input.h"
 #include "kernel/klog.h"
+#include "kernel/main/shell_loader.h"
 #include "kernel/sched/spinlock.h"
+#include "kernel/sched/task.h"
 
 /* ---- Internal state ---- */
 
@@ -37,6 +39,14 @@ static spinlock_t term_input_lock = SPINLOCK_INIT;
 static int          term_handle = -1;
 static uint32_t     term_window_gen = 0;
 static volatile int term_dirty;  /* 1 = needs re-render */
+
+/* Console session + shell task ownership (separated from WM window lifetime so
+ * closing the window clears term_handle/term_window_gen immediately without
+ * detaching a live shell's console I/O or spawning competing shell readers). */
+static int          term_session_active = 0;
+static spinlock_t   term_shell_lock = SPINLOCK_INIT;
+static uint32_t     term_shell_pid = 0;
+static uint8_t      term_shell_launching = 0;
 
 /* ---- Colors ---- */
 #define TERM_BG   0xFF0C0C0C   /* Win11 Command Prompt black    */
@@ -81,15 +91,81 @@ static void scroll_up(void)
 
 /* ---- Lifecycle ---- */
 
+static int term_window_valid(void)
+{
+    return (term_handle >= 0 && term_handle < WM_MAX_WINDOWS &&
+            term_window_gen != 0u &&
+            wm_get_window_generation(term_handle) == term_window_gen) ? 1 : 0;
+}
+
+static int term_has_live_shell_locked(void)
+{
+    if (term_shell_launching)
+        return 1;
+    if (term_shell_pid != 0) {
+        struct task *t = task_get_by_pid(term_shell_pid);
+        if (t && __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != TASK_DEAD)
+            return 1;
+    }
+    return 0;
+}
+
+static int term_has_live_shell(void)
+{
+    uint64_t flags;
+    int alive;
+    spin_lock_irqsave(&term_shell_lock, &flags);
+    alive = term_has_live_shell_locked();
+    spin_unlock_irqrestore(&term_shell_lock, flags);
+    return alive;
+}
+
+/* Establish a fresh input session: invalidate any queued key events from the
+ * previous session via focus-rev bump, then clear unread bytes in input_ring. */
+static void term_reset_input_session(void)
+{
+    uint64_t flags;
+    wm_bump_input_focus_rev();
+    spin_lock_irqsave(&term_input_lock, &flags);
+    ring_head = 0;
+    ring_tail = 0;
+    spin_unlock_irqrestore(&term_input_lock, flags);
+}
+
+void terminal_register_shell_pid(uint32_t pid)
+{
+    uint64_t flags;
+    if (pid == 0)
+        return;
+    spin_lock_irqsave(&term_shell_lock, &flags);
+    term_shell_pid = pid;
+    term_shell_launching = 0;
+    term_session_active = 1;
+    spin_unlock_irqrestore(&term_shell_lock, flags);
+}
+
+void terminal_unregister_shell_pid(uint32_t pid)
+{
+    uint64_t flags;
+    if (pid == 0)
+        return;
+    spin_lock_irqsave(&term_shell_lock, &flags);
+    if (term_shell_pid == pid) {
+        term_shell_pid = 0;
+        term_shell_launching = 0;
+    }
+    spin_unlock_irqrestore(&term_shell_lock, flags);
+}
+
 int terminal_open(void)
 {
     int r, c;
     int new_handle;
-    uint64_t flags;
+    int reattach;
 
-    if (term_handle >= 0) {
-        /* Already open: raise and focus so Start > Terminal brings it forward
-         * and restores keyboard focus from Gallery or another window. */
+    if (term_window_valid()) {
+        /* Already open with a live WM window: raise and focus so
+         * Start > Terminal brings it forward without disturbing the session. */
         wm_raise_window(term_handle);
         wm_focus_window(term_handle);
         return 0;
@@ -104,20 +180,19 @@ int terminal_open(void)
         return -1;
     }
 
-    /* Clear text buffer */
-    for (r = 0; r < TERM_ROWS; r++)
-        for (c = 0; c < TERM_COLS; c++)
-            term_cells[r][c] = ' ';
+    reattach = (term_session_active && term_has_live_shell()) ? 1 : 0;
+    if (!reattach) {
+        /* Fresh session: clear text buffer and reset input session before
+         * publishing term_handle. */
+        for (r = 0; r < TERM_ROWS; r++)
+            for (c = 0; c < TERM_COLS; c++)
+                term_cells[r][c] = ' ';
+        cursor_row = 0;
+        cursor_col = 0;
+        term_reset_input_session();
+        term_session_active = 1;
+    }
 
-    cursor_row = 0;
-    cursor_col = 0;
-    /* Reset the input ring under the lock, THEN publish term_handle last: a
-     * keyboard IRQ / HID poll only routes to terminal_key_input once
-     * terminal_is_open() (term_handle >= 0), by which point the ring is ready. */
-    spin_lock_irqsave(&term_input_lock, &flags);
-    ring_head = 0;
-    ring_tail = 0;
-    spin_unlock_irqrestore(&term_input_lock, flags);
     __atomic_store_n(&term_dirty, 1, __ATOMIC_RELEASE);
     term_window_gen = wm_get_window_generation(new_handle);
     term_handle = new_handle;
@@ -133,25 +208,108 @@ int terminal_open(void)
     return 0;
 }
 
-void terminal_close(void)
+int terminal_launch_from_desktop(void)
 {
-    if (term_handle >= 0) {
-        int h = term_handle;
+    uint64_t flags;
+    uint32_t dead_pid = 0;
+    int need_shell = 0;
+
+    if (terminal_open() != 0)
+        return -1;
+
+    spin_lock_irqsave(&term_shell_lock, &flags);
+    if (term_shell_launching) {
+        need_shell = 0;
+    } else if (term_shell_pid != 0) {
+        struct task *t = task_get_by_pid(term_shell_pid);
+        if (t && __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != TASK_DEAD) {
+            need_shell = 0;
+        } else {
+            dead_pid = term_shell_pid;
+            term_shell_pid = 0;
+            term_shell_launching = 1;
+            need_shell = 1;
+        }
+    } else {
+        term_shell_launching = 1;
+        need_shell = 1;
+    }
+    spin_unlock_irqrestore(&term_shell_lock, flags);
+
+    if (!need_shell)
+        return 0;
+
+    /* Reap dead shell resources before launching its replacement, and
+     * establish a fresh input session so unread or queued commands from
+     * the exited session cannot run in the new shell. */
+    if (dead_pid != 0)
+        task_cleanup(dead_pid);
+
+    term_reset_input_session();
+
+    {
+        int new_pid = task_create(shell_loader_func, "ShellLoader");
+        spin_lock_irqsave(&term_shell_lock, &flags);
+        if (new_pid < 0) {
+            term_shell_launching = 0;
+            spin_unlock_irqrestore(&term_shell_lock, flags);
+            klog(LOG_ERROR, "TERM", "Failed to launch shell task");
+            return -1;
+        }
+        /* Only record new_pid if shell_loader_func has not already registered
+         * (and possibly exited/unregistered) before we reacquired the lock. */
+        if (term_shell_launching) {
+            term_shell_pid = (uint32_t)new_pid;
+            term_shell_launching = 0;
+        }
+        spin_unlock_irqrestore(&term_shell_lock, flags);
+    }
+    return 0;
+}
+
+void terminal_on_window_destroyed(int handle, uint32_t gen)
+{
+    if (handle < 0 || handle >= WM_MAX_WINDOWS)
+        return;
+    if (term_handle == handle &&
+        (term_window_gen == 0u || term_window_gen == gen)) {
         term_handle = -1;
         term_window_gen = 0;
+        if (!term_has_live_shell())
+            term_session_active = 0;
+    }
+}
+
+void terminal_close(void)
+{
+    int h = term_handle;
+    uint32_t gen = term_window_gen;
+    uint64_t flags;
+
+    term_handle = -1;
+    term_window_gen = 0;
+    term_session_active = 0;
+    spin_lock_irqsave(&term_shell_lock, &flags);
+    term_shell_pid = 0;
+    term_shell_launching = 0;
+    spin_unlock_irqrestore(&term_shell_lock, flags);
+
+    if (h >= 0 && h < WM_MAX_WINDOWS && gen != 0u &&
+        wm_get_window_generation(h) == gen) {
         wm_destroy_window(h);
     }
 }
 
 int terminal_matches_window(int handle, uint32_t gen)
 {
-    return (term_handle >= 0 && term_handle == handle &&
+    return (term_handle >= 0 && term_handle < WM_MAX_WINDOWS &&
+            term_handle == handle &&
             term_window_gen != 0u && term_window_gen == gen) ? 1 : 0;
 }
 
 int terminal_is_open(void)
 {
-    return (term_handle >= 0) ? 1 : 0;
+    return (term_session_active || term_handle >= 0) ? 1 : 0;
 }
 
 int terminal_get_handle(void)
@@ -163,7 +321,7 @@ int terminal_get_handle(void)
 
 void terminal_putchar(char c)
 {
-    if (term_handle < 0)
+    if (!terminal_is_open())
         return;
 
     switch (c) {
@@ -179,7 +337,8 @@ void terminal_putchar(char c)
     case '\b':
         if (cursor_col > 0) {
             cursor_col--;
-            term_cells[cursor_row][cursor_col] = ' ';
+            if (cursor_row >= 0 && cursor_row < TERM_ROWS)
+                term_cells[cursor_row][cursor_col] = ' ';
         }
         break;
 
@@ -198,20 +357,26 @@ void terminal_putchar(char c)
                 cursor_col = 0;
                 cursor_row++;
             }
+            /* Scroll BEFORE writing term_cells so wrapping from the last
+             * column of the bottom row never indexes row TERM_ROWS. */
+            while (cursor_row >= TERM_ROWS) {
+                scroll_up();
+                cursor_row = TERM_ROWS - 1;
+            }
             term_cells[cursor_row][cursor_col] = c;
             cursor_col++;
         }
         break;
     }
 
-    /* Scroll if needed */
+    /* Scroll if needed (for \n and \t) */
     while (cursor_row >= TERM_ROWS) {
         scroll_up();
         cursor_row = TERM_ROWS - 1;
     }
 
     __atomic_store_n(&term_dirty, 1, __ATOMIC_RELEASE);
-    if (term_handle >= 0 && term_handle < WM_MAX_WINDOWS)
+    if (term_window_valid())
         wm_mark_dirty();
 }
 
@@ -269,7 +434,7 @@ int terminal_get_buffer(char *dest, int dest_capacity)
     if (!dest || dest_capacity < need)
         return -1;
 
-    if (term_handle < 0)
+    if (!terminal_is_open())
         return 0;   /* terminal not open; honest zero-byte snapshot */
 
     /* term_cells is row-major; copy row-by-row into the flat dest. The
@@ -289,7 +454,7 @@ int terminal_buffer_contains(const char *needle)
     int nlen = 0;
     int i, j;
 
-    if (!needle || term_handle < 0)
+    if (!needle || !terminal_is_open())
         return 0;
 
     while (needle[nlen] != '\0')
@@ -341,6 +506,8 @@ void terminal_test_force_open(void)
     ring_tail = 0;
     spin_unlock_irqrestore(&term_input_lock, flags);
     term_dirty = 0;
+    term_window_gen = 0;
+    term_session_active = 1;
     /* Publish the sentinel handle last (>= 0 makes terminal_is_open() true),
      * after the ring is reset -- same ordering as the real terminal_open. */
     term_handle = 0x7FFFFFFE;
@@ -348,7 +515,40 @@ void terminal_test_force_open(void)
 
 void terminal_test_force_close(void)
 {
+    uint64_t flags;
     term_handle = -1;
+    term_window_gen = 0;
+    term_session_active = 0;
+    spin_lock_irqsave(&term_shell_lock, &flags);
+    term_shell_pid = 0;
+    term_shell_launching = 0;
+    spin_unlock_irqrestore(&term_shell_lock, flags);
+}
+
+void terminal_test_bind_window(int handle, uint32_t gen)
+{
+    int r, c;
+    uint64_t flags;
+
+    for (r = 0; r < TERM_ROWS; r++)
+        for (c = 0; c < TERM_COLS; c++)
+            term_cells[r][c] = ' ';
+
+    cursor_row = 0;
+    cursor_col = 0;
+    spin_lock_irqsave(&term_input_lock, &flags);
+    ring_head = 0;
+    ring_tail = 0;
+    spin_unlock_irqrestore(&term_input_lock, flags);
+    term_dirty = 0;
+    term_session_active = 1;
+    term_window_gen = gen;
+    term_handle = handle;
+}
+
+void terminal_test_reset_input_session(void)
+{
+    term_reset_input_session();
 }
 #endif
 
@@ -356,7 +556,7 @@ void terminal_test_force_close(void)
 
 int terminal_is_dirty(void)
 {
-    return (term_handle >= 0 && term_handle < WM_MAX_WINDOWS &&
+    return (term_window_valid() &&
             __atomic_load_n(&term_dirty, __ATOMIC_ACQUIRE) != 0) ? 1 : 0;
 }
 
@@ -365,7 +565,7 @@ void terminal_render(void)
     int r, c;
     uint32_t px, py;
 
-    if (term_handle < 0 || term_handle >= WM_MAX_WINDOWS)
+    if (!term_window_valid())
         return;
     if (__atomic_exchange_n(&term_dirty, 0, __ATOMIC_ACQ_REL) == 0)
         return;

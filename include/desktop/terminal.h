@@ -24,6 +24,21 @@ int terminal_open(void);
 /* Close the terminal window and free resources. */
 void terminal_close(void);
 
+/* Notify the terminal that WM window (handle, gen) is being destroyed before
+ * its slot becomes reusable. Clears window ownership without breaking a live
+ * shell's console session attachment. */
+void terminal_on_window_destroyed(int handle, uint32_t gen);
+
+/* Shared shell-task ownership hooks (used by shell_loader_func and Start >
+ * Terminal so only one active shell reads the terminal input ring). */
+void terminal_register_shell_pid(uint32_t pid);
+void terminal_unregister_shell_pid(uint32_t pid);
+
+/* Open/focus the terminal from Start > Terminal and launch a shell only if no
+ * active shell task is already running (focus-only when active; reaps a dead
+ * shell and resets the input session before launching a replacement). */
+int terminal_launch_from_desktop(void);
+
 /* 1 if (handle, gen) matches the live terminal WM window instance, 0
  * otherwise. Generation-checked so a destroyed-and-reused window slot can
  * never receive terminal input. */
@@ -97,4 +112,10 @@ int terminal_buffer_contains(const char *needle);
  * -1 without a WM call. */
 void terminal_test_force_open(void);
 void terminal_test_force_close(void);
+/* Test-only: bind the terminal to a real WM test slot and generation so live
+ * desktop dispatch and destruction/reuse paths can be exercised end to end. */
+void terminal_test_bind_window(int handle, uint32_t gen);
+/* Test-only: invoke the coordinated new-session input reset (focus-rev bump +
+ * terminal ring clear) used when launching a replacement shell. */
+void terminal_test_reset_input_session(void);
 #endif

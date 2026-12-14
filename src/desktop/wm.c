@@ -356,6 +356,7 @@ static void wm_finish_destroy_slot(int handle)
     gfx_surface_destroy_ex(&w->client);
     gfx_surface_destroy_ex(&w->shadow.mask);
     gallery_on_window_destroyed(handle);
+    terminal_on_window_destroyed(handle, w->generation);
 
     spin_lock_irqsave(&s_close_lock, &cflags);
     w->flags &= ~WM_FLAG_FOCUSED;

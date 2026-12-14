@@ -2595,22 +2595,84 @@ static void test_input_dispatch_focus_isolation_and_hid(void)
                        "two distinct Alt+F4 targets both close on one drain");
     }
 
-    /* Generation-checked terminal_matches_window rejects wrong/stale generation,
-     * and extended Delete on focused terminal is NOT delivered as Backspace (0x7F). */
-    TEST_ASSERT_EQ((uint64_t)terminal_matches_window(0, 1u), (uint64_t)0,
-                   "terminal_matches_window rejects non-matching window/generation");
+    /* Real WM-slot terminal-generation regression:
+     * 1) Live PS/2 and HID delivery succeed when (handle, gen) matches.
+     * 2) Same handle with a mismatched generation is rejected.
+     * 3) Live extended Delete (PS/2 E0 53 and HID 0x4C) is suppressed.
+     * 4) Coordinated session reset drops both unread ring bytes and queued events.
+     * 5) Destruction + slot reuse clears terminal ownership and blocks delivery.
+     * 6) Uninterrupted printable run across bottom-right cell scrolls before write. */
     {
-        struct key_event del_ev;
-        del_ev.scancode = 0x53;
-        del_ev.ascii = 0;
-        del_ev.modifiers = 0;
-        del_ev.pressed = 1;
-        del_ev.extended = 1;
-        input_set_live_desktop(0);
-        TEST_ASSERT_EQ((uint64_t)input_dispatch(del_ev), (uint64_t)0,
-                       "extended Delete is not delivered as Backspace to terminal");
+        int h_term = wm_test_install_window(20, 20, 320, 200);
+        uint32_t gen_term;
+        int h_reused;
+        uint32_t gen_reused;
+        int k;
+
+        TEST_ASSERT(h_term >= 0, "installed real WM slot for terminal live-route test");
+        gen_term = wm_get_window_generation(h_term);
+        TEST_ASSERT(gen_term != 0u, "terminal WM slot has nonzero generation");
+        terminal_test_bind_window(h_term, gen_term);
+        wm_test_set_focused(h_term);
+        input_set_live_desktop(1);
+
+        TEST_ASSERT_EQ((uint64_t)terminal_matches_window(h_term, gen_term), (uint64_t)1,
+                       "terminal_matches_window accepts matching (handle, gen)");
+        TEST_ASSERT_EQ((uint64_t)terminal_matches_window(h_term, gen_term + 1u), (uint64_t)0,
+                       "terminal_matches_window rejects same handle with wrong generation");
+
+        /* Live PS/2 ('a') + USB HID ('b') delivery to focused terminal */
+        keyboard_inject_scancode(0x1E); /* PS/2 'a' make */
+        keyboard_inject_scancode(0x9E); /* PS/2 'a' break */
+        keyboard_inject_hid_key(0x05, 0x00); /* HID 'b' */
+        (void)input_drain_key_events();
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)'a',
+                       "live PS/2 key delivered to matching focused terminal");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)'b',
+                       "live USB HID key delivered to matching focused terminal");
+
+        /* Live Delete suppression on focused terminal */
+        keyboard_inject_scancode(0xE0);
+        keyboard_inject_scancode(0x53); /* PS/2 Delete */
+        keyboard_inject_hid_key(0x4C, 0x00); /* HID Delete */
+        (void)input_drain_key_events();
         TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
-                       "terminal ring stays empty after Delete");
+                       "live Delete is suppressed on focused terminal");
+
+        /* Coordinated replacement-shell session reset drops unread + queued input */
+        keyboard_inject_hid_key(0x14, 0x00); /* 'q' -> drain into ring */
+        (void)input_drain_key_events();
+        keyboard_inject_hid_key(0x1A, 0x00); /* 'w' -> remains queued */
+        terminal_test_reset_input_session();
+        (void)input_drain_key_events();
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
+                       "session reset drops both unread ring bytes and queued events");
+
+        /* Bottom-row wrapping across all TERM_ROWS*TERM_COLS cells + 1 char */
+        for (k = 0; k < TERM_ROWS * TERM_COLS; k++)
+            terminal_putchar('A');
+        terminal_putchar('Z');
+        TEST_ASSERT_EQ((uint64_t)terminal_buffer_contains("Z"), (uint64_t)1,
+                       "bottom-row printable wrap scrolls before writing cell");
+
+        /* Window destruction clears terminal ownership before slot reuse */
+        wm_destroy_window(h_term);
+        TEST_ASSERT_EQ((uint64_t)(int64_t)terminal_get_handle(), (uint64_t)(int64_t)-1,
+                       "wm_destroy_window clears terminal window handle");
+        TEST_ASSERT_EQ((uint64_t)terminal_matches_window(h_term, gen_term), (uint64_t)0,
+                       "terminal_matches_window rejects destroyed terminal handle");
+
+        h_reused = wm_test_install_window(40, 40, 200, 120);
+        TEST_ASSERT(h_reused >= 0, "reinstalled window after terminal destruction");
+        gen_reused = wm_get_window_generation(h_reused);
+        wm_test_set_focused(h_reused);
+        TEST_ASSERT_EQ((uint64_t)terminal_matches_window(h_reused, gen_reused), (uint64_t)0,
+                       "reused window slot never matches destroyed terminal");
+        keyboard_inject_scancode(0x2C); /* PS/2 'z' */
+        keyboard_inject_hid_key(0x1C, 0x00); /* HID 'y' */
+        (void)input_drain_key_events();
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
+                       "reused window slot cannot deliver live keys to terminal");
     }
 
     wm_test_reset();

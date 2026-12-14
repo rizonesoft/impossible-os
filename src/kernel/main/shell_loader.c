@@ -9,6 +9,7 @@
  * site, bypassing any header, so the misfiling was invisible at compile time.
  * ============================================================================ */
 
+#include "desktop/terminal.h"
 #include "kernel/types.h"
 #include "kernel/klog.h"
 #include "kernel/main/shell_loader.h"
@@ -19,19 +20,28 @@
 
 void shell_loader_func(void)
 {
+    struct task *cur = task_current();
+    uint32_t my_pid = cur ? cur->pid : 0;
     struct vfs_node *file;
     uint8_t *buf;
     uint64_t fsize;
     int nread;
 
+    /* Share shell-task ownership with Start > Terminal so boot and desktop
+     * launches never run competing shell readers against the same input ring. */
+    if (my_pid != 0)
+        terminal_register_shell_pid(my_pid);
+
     if (!vfs_is_mounted('C')) {
         klog(LOG_WARN, "cmd", "C:\\ not mounted");
+        terminal_unregister_shell_pid(my_pid);
         return;
     }
 
     file = vfs_open("C:\\cmd.exe", VFS_O_READ);
     if (!file) {
         klog(LOG_WARN, "cmd", "cmd.exe not found on C:\\");
+        terminal_unregister_shell_pid(my_pid);
         return;
     }
 
@@ -60,6 +70,7 @@ void shell_loader_func(void)
         klog(LOG_WARN, "cmd", "cmd.exe size %u out of range (1..%u)",
              fsize, (uint64_t)EXEC_KMALLOC_STAGE_MAX);
         vfs_close(file);
+        terminal_unregister_shell_pid(my_pid);
         return;
     }
 
@@ -67,6 +78,7 @@ void shell_loader_func(void)
     if (!buf) {
         klog(LOG_ERROR, "cmd", "cannot allocate buffer");
         vfs_close(file);
+        terminal_unregister_shell_pid(my_pid);
         return;
     }
 
@@ -76,6 +88,7 @@ void shell_loader_func(void)
         klog(LOG_ERROR, "cmd", "short read (%d of %u bytes)",
              (int64_t)nread, fsize);
         kfree(buf);
+        terminal_unregister_shell_pid(my_pid);
         return;
     }
 
@@ -94,6 +107,7 @@ void shell_loader_func(void)
         task_exec_staging_release(&st);   /* no-op when task_exec released */
         if (erc < 0) {
             klog(LOG_ERROR, "cmd", "exec failed");
+            terminal_unregister_shell_pid(my_pid);
             /* Past task_exec's commit point the shell image is gone; this task
              * must not continue as if it still had one. */
             if (erc == TASK_EXEC_IMAGE_DESTROYED)
