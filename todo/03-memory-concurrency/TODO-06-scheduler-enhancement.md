@@ -1212,13 +1212,15 @@ Deferred-close (`sys_wq`) and synchronous `cancel_disable` prototypes attempted 
 - [ ] Add monotonic `TASK_TERMINATING` process state so protected closers keep wait/wake eligibility until drained before `TASK_DEAD` publication and reaping
 - [ ] Serialize `cancel_disable` entry with remote termination (including thread zero) and commit `KILL_ON_JOB_CLOSE` self-exit on balanced outermost exit
 - [ ] Replace reaper polling with a durable cleanup owner and blocking completion events for cancellation-region drainage and reap completion (safe when waiter outranks finishing thread)
-- [ ] Switch `task_waitpid()` to per-thread `exit_event` waiting so sibling threads in the parent process stay runnable
+- [/] Switch `task_waitpid()` to per-thread `exit_event` waiting so sibling threads in the parent process stay runnable
+  - Landed in `00192c997` (`src/kernel/sched/task.c:4945`); awaits Orchestrator runtime verification and sibling-dependent child-exit regression.
 - [ ] Protect essential kernel workers (`sys_wq` reaper/storage recovery) from user termination, job assignment, and priority demotion, and submit auto-reap atomically inside death publication
 - [ ] Track kernel-only suspension exclusion separately from user NT mutants and align mutex handoff with suspension so suspended waiters never hold FS locks
 - [ ] Pin `FILE_OBJECT` + underlying pipe/VFS resource lifetime atomically across both NT and legacy handle I/O ABIs, and pin completion events atomically in `nt_io_completion_begin()`
 - [ ] Register active I/O operations and bounce buffers (including stdin/stdout) on the thread so cancellation publishes terminal status, signals completion, and frees buffers/pins exactly once
 - [ ] Serialize VFS `vfs_release` last-open and delete-on-close transitions at the node layer (`src/kernel/fs/vfs.c`) against concurrent opens and closes
 - [ ] Make pipe shutdown persistent with atomic predicate/waiter registration, broadcast wake, and post-wake reader/writer count and endpoint recheck under the pipe lock (preventing EOF underflow and full-pipe overwrite)
+- [ ] Add `WaitAll` FIFO reservation with PI accounting, paired-clock single-object deadlines, and one-shot `KeSetTimerNs` hardware deadlines (after `§8` / `02-kernel-core/TODO-08 §23`)
 - [ ] Add runtime regressions: paused real last-close + sibling termination, self-owned kill-on-close reap, high-priority reaper, per-thread waitpid, suspended NT mutant, concurrent delete-on-close
 
 ---
