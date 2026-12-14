@@ -1634,7 +1634,7 @@ Memory protection, the allocators, paging and reclaim, the scheduler, SMP and th
 | [ ]  | `D03 T01 §9`  | Heap Canaries + Double-Free Detection                                              | none  |     4 |
 | [ ]  | `D03 T01 §10` | Kernel Memory Leak Detector                                                        | none  |     7 |
 | [ ]  | `D03 T01 §11` | MMIO Mapping with UC Attributes + HPET Validation                                  | none  |    12 |
-| [/]  | `D03 T01 §12` | Per-Process User Page Mapping (`vmm_map_user_page`)                                | none  |    12 |
+| [/]  | `D03 T01 §12` | Per-Process User Page Mapping (`vmm_map_user_page`)                                | none  |    13 |
 | [ ]  | `D03 T01 §13` | Auto-Growing User Stacks                                                           | none  |     6 |
 | [ ]  | `D03 T01 §16` | Process Memory Counters (`GetProcessMemoryInfo`)                                   | none  |     8 |
 | [ ]  | `D03 T02 §1`  | User-Space ASLR                                                                    | none  |     8 |
