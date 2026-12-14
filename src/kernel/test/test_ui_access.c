@@ -1601,6 +1601,33 @@ static void test_uia_custom_subtrees_churn_and_rollback(void)
 
         TEST_ASSERT_EQ(ui_access_remove_subtree(w2_menu), UI_ACCESS_OK, "clean w2 custom subtree");
         TEST_ASSERT_EQ(ui_access_remove_subtree(post_move_item), UI_ACCESS_OK, "clean post-move item");
+
+        /* A -> B (remove_subtree) -> A (unfocused custom insert) must reconcile active focus back to A */
+        {
+            ui_node_id_t tmp_rm = 0, tmp_ins = 0;
+            wm_test_set_focused(w1);
+            ui_access_rebuild_tree();
+            memset(&d, 0, sizeof(d));
+            d.parent_id = UI_NODE_ID_ROOT;
+            d.owner_kind = UI_OWNER_CUSTOM;
+            d.window_handle = -1;
+            d.item_id = 41090;
+            d.item_gen = 1u;
+            d.role = UI_ROLE_LIST_ITEM;
+            d.states = UI_STATE_VISIBLE | UI_STATE_ENABLED;
+            d.name = "TmpRemove";
+            TEST_ASSERT_EQ(ui_access_upsert_node(&d, &tmp_rm), UI_ACCESS_OK, "upsert tmp_rm");
+            wm_test_set_focused(w2);
+            TEST_ASSERT_EQ(ui_access_remove_subtree(tmp_rm), UI_ACCESS_OK, "remove while w2 focused");
+            TEST_ASSERT_EQ(ui_access_get_focused_node_id(), w2_id, "remove reconciled focus to w2");
+            wm_test_set_focused(w1);
+            d.item_id = 41091;
+            d.name = "TmpInsert";
+            TEST_ASSERT_EQ(ui_access_upsert_node(&d, &tmp_ins), UI_ACCESS_OK, "unfocused insert after back to w1");
+            TEST_ASSERT_EQ(ui_access_get_focused_node_id(), w1_id,
+                           "unfocused insert after B-removal reconciled active focus back to w1");
+            TEST_ASSERT_EQ(ui_access_remove_subtree(tmp_ins), UI_ACCESS_OK, "clean tmp_ins");
+        }
         wm_test_set_focused(w1);
         ui_access_rebuild_tree();
     }
