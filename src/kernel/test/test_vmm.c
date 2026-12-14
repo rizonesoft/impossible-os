@@ -1327,10 +1327,11 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
      * touch, IRQL preservation on first-touch backing, atomic multi-page PE
      * rollback on shootdown failure, >170-run BSS fragmentation + uniform
      * coalescing + unrelated .text protect, and MAP_FIXED overlap refusal. */
-    static uint8_t img[1024];
+    static uint8_t img[1536];
     const uint64_t img_base = 0x0000000180000000ULL;
     const uint64_t text_va  = img_base + 0x1000ULL;
-    const uint64_t bss_va   = img_base + 0x2000ULL;
+    const uint64_t data_va  = img_base + 0x2000ULL;
+    const uint64_t bss_va   = img_base + 0x3000ULL;
     const uint32_t bss_pages = 400u;
     uint64_t entry = 0, old_prot = 0;
     uint64_t ro_flags = 0, rw_flags = 0, rx_flags = 0;
@@ -1343,19 +1344,19 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
     img[0x3C] = 0x40;
     /* PE signature */
     img[0x40] = 'P'; img[0x41] = 'E';
-    /* COFF header at 0x44: Machine=AMD64(0x8664), NumSections=2, OptSize=0xF0, Chars=0x0022 */
+    /* COFF header at 0x44: Machine=AMD64(0x8664), NumSections=3, OptSize=0xF0, Chars=0x0022 */
     img[0x44] = 0x64; img[0x45] = 0x86;
-    img[0x46] = 0x02; img[0x47] = 0x00;
+    img[0x46] = 0x03; img[0x47] = 0x00;
     img[0x54] = 0xF0; img[0x55] = 0x00;
     img[0x56] = 0x22; img[0x57] = 0x00;
     /* Optional header at 0x58: Magic=PE32+(0x020B), EntryPoint=0x1000, ImageBase=img_base,
-     * SectionAlignment=0x1000, FileAlignment=0x200, SizeOfImage=0x4000, SizeOfHeaders=0x200 */
+     * SectionAlignment=0x1000, FileAlignment=0x200, SizeOfImage=0x193000, SizeOfHeaders=0x200 */
     img[0x58] = 0x0B; img[0x59] = 0x02;
     img[0x58 + 16] = 0x00; img[0x58 + 17] = 0x10; /* AddressOfEntryPoint = 0x1000 */
     memcpy(img + 0x58 + 24, &img_base, sizeof(img_base));
     img[0x58 + 32] = 0x00; img[0x58 + 33] = 0x10; /* SectionAlignment = 0x1000 */
     img[0x58 + 36] = 0x00; img[0x58 + 37] = 0x02; /* FileAlignment = 0x200 */
-    img[0x58 + 56] = 0x00; img[0x58 + 57] = 0x20; img[0x58 + 58] = 0x19; /* SizeOfImage = 0x192000 */
+    img[0x58 + 56] = 0x00; img[0x58 + 57] = 0x30; img[0x58 + 58] = 0x19; /* SizeOfImage = 0x193000 */
     img[0x58 + 60] = 0x00; img[0x58 + 61] = 0x02; /* SizeOfHeaders = 0x200 */
     img[0x58 + 68] = 0x03;                        /* Subsystem = WINDOWS_CUI */
     /* Section 0 header at 0x148: ".text", VirtualSize=0x1000, VirtualAddress=0x1000,
@@ -1367,17 +1368,30 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
     img[0x148 + 20] = 0x00; img[0x148 + 21] = 0x02; /* PointerToRawData = 0x200 */
     img[0x148 + 36] = 0x20; img[0x148 + 39] = 0x60; /* 0x60000020 */
     img[0x200] = 0xC3; /* ret */
-    /* Section 1 header at 0x170: ".bss", VirtualSize=0x190000 (400 pages), VirtualAddress=0x2000,
-     * SizeOfRawData=0, PointerToRawData=0, Characteristics=RW|UNINIT(0xC0000080) */
-    memcpy(img + 0x170, ".bss", 4);
-    img[0x170 + 8]  = 0x00; img[0x170 + 9]  = 0x00; img[0x170 + 10] = 0x19; /* VirtualSize = 0x190000 */
+    /* Section 1 header at 0x170: ".data", VirtualSize=0x1000, VirtualAddress=0x2000,
+     * SizeOfRawData=0x200, PointerToRawData=0x400, Characteristics=INIT|READ|WRITE(0xC0000040) */
+    memcpy(img + 0x170, ".data", 5);
+    img[0x170 + 8]  = 0x00; img[0x170 + 9]  = 0x10; /* VirtualSize = 0x1000 */
     img[0x170 + 12] = 0x00; img[0x170 + 13] = 0x20; /* VirtualAddress = 0x2000 */
-    img[0x170 + 36] = 0x80; img[0x170 + 39] = 0xC0; /* 0xC0000080 */
+    img[0x170 + 16] = 0x00; img[0x170 + 17] = 0x02; /* SizeOfRawData = 0x200 */
+    img[0x170 + 20] = 0x00; img[0x170 + 21] = 0x04; /* PointerToRawData = 0x400 */
+    img[0x170 + 36] = 0x40; img[0x170 + 39] = 0xC0; /* 0xC0000040 */
+    img[0x400] = 0x42;
+    /* Section 2 header at 0x198: ".bss", VirtualSize=0x190000 (400 pages), VirtualAddress=0x3000,
+     * SizeOfRawData=0, PointerToRawData=0, Characteristics=RW|UNINIT(0xC0000080) */
+    memcpy(img + 0x198, ".bss", 4);
+    img[0x198 + 8]  = 0x00; img[0x198 + 9]  = 0x00; img[0x198 + 10] = 0x19; /* VirtualSize = 0x190000 */
+    img[0x198 + 12] = 0x00; img[0x198 + 13] = 0x30; /* VirtualAddress = 0x3000 */
+    img[0x198 + 36] = 0x80; img[0x198 + 39] = 0xC0; /* 0xC0000080 */
 
     rc = pe_load_ex(img, sizeof(img), &entry);
-    TEST_ASSERT_EQ(rc, PE_OK, "loaded minimal PE32+ .text + .bss image");
+    TEST_ASSERT_EQ(rc, PE_OK, "loaded minimal PE32+ .text + .data + .bss image");
     if (rc != PE_OK)
         return;
+
+    /* Bind NT VM test root to vmm_active_root() so SSDT NtQueryVirtualMemory
+     * queries the same address space the PE image was loaded into. */
+    nt_vm_test_root(vmm_active_root());
 
     /* 1) Live PE image reservation overlap refusal for MAP_FIXED. */
     TEST_ASSERT_EQ(pe_overlaps_range(vmm_active_root(), img_base, VMM_PAGE_SIZE), 1,
@@ -1415,6 +1429,16 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
         TEST_ASSERT_EQ(mbi.Protect, PAGE_READWRITE, "NtQueryVirtualMemory Protect=PAGE_READWRITE");
         TEST_ASSERT_EQ(mbi.AllocationProtect, PAGE_READWRITE,
                        "NtQueryVirtualMemory AllocationProtect=PAGE_READWRITE");
+        /* Eager file-backed .data section must also report its true RW AllocationProtect. */
+        memset(&mbi, 0, sizeof(mbi));
+        TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtQueryVirtualMemory, (uint64_t)-1, data_va,
+                                     MemoryBasicInformation, (uint64_t)(uintptr_t)&mbi,
+                                     sizeof(mbi), (uint64_t)(uintptr_t)&ret_len),
+                       STATUS_SUCCESS, "NtQueryVirtualMemory succeeded on file-backed .data");
+        TEST_ASSERT_EQ(mbi.Type, MEM_IMAGE, "file-backed .data Type=MEM_IMAGE");
+        TEST_ASSERT_EQ(mbi.Protect, PAGE_READWRITE, "file-backed .data Protect=PAGE_READWRITE");
+        TEST_ASSERT_EQ(mbi.AllocationProtect, PAGE_READWRITE,
+                       "file-backed .data AllocationProtect=PAGE_READWRITE");
     }
     TEST_ASSERT_EQ(vmm_prot_to_flags(PROT_READ, &ro_flags), 0, "PROT_READ flags");
     TEST_ASSERT_EQ(vmm_prot_to_flags(PROT_READ | PROT_WRITE, &rw_flags), 0, "PROT_RW flags");
@@ -1449,10 +1473,10 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
     }
 
     /* 3) Atomic multi-page PE protection rollback on shootdown failure:
-     * span backed .text (RO/RX), backed BSS page 0 (RO), and deferred BSS
-     * page 1 (RW). A failed shootdown must leave every page unchanged. */
+     * span backed .text (RX), backed .data (RW), backed BSS page 0 (RO), and
+     * deferred BSS page 1 (RW). A failed shootdown must leave every page unchanged. */
     tlb_test_fail_next(2u);
-    TEST_ASSERT_EQ(pe_protect_range(vmm_active_root(), text_va, 3u, rw_flags,
+    TEST_ASSERT_EQ(pe_protect_range(vmm_active_root(), text_va, 4u, rw_flags,
                                     (int (*)(void *, uint64_t))0, (void *)0),
                    PE_PROT_STALE, "pe_protect_range fails atomically on shootdown failure");
     TEST_ASSERT_EQ(tlb_test_fail_none(), 0u,
@@ -1461,6 +1485,23 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
                 "failed PE protect rolled back backed .text page to RO");
     TEST_ASSERT((vmm_query_flags(bss_va) & VMM_FLAG_WRITABLE) == 0,
                 "failed PE protect rolled back backed BSS page 0 to RO");
+
+    /* Protect file-backed .data to RO and verify AllocationProtect stays RW. */
+    TEST_ASSERT_EQ(pe_protect_range(vmm_active_root(), data_va, 1u, ro_flags,
+                                    (int (*)(void *, uint64_t))0, (void *)0),
+                   PE_PROT_OK, "pe_protect_range tightened file-backed .data to RO");
+    {
+        MEMORY_BASIC_INFORMATION mbi;
+        uint64_t ret_len = 0;
+        memset(&mbi, 0, sizeof(mbi));
+        TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtQueryVirtualMemory, (uint64_t)-1, data_va,
+                                     MemoryBasicInformation, (uint64_t)(uintptr_t)&mbi,
+                                     sizeof(mbi), (uint64_t)(uintptr_t)&ret_len),
+                       STATUS_SUCCESS, "NtQueryVirtualMemory succeeded on RO .data");
+        TEST_ASSERT_EQ(mbi.Protect, PAGE_READONLY, "file-backed .data Protect=PAGE_READONLY");
+        TEST_ASSERT_EQ(mbi.AllocationProtect, PAGE_READWRITE,
+                       "file-backed .data AllocationProtect remained PAGE_READWRITE after RO");
+    }
 
     /* 4) Deferred PROT_NONE on BSS page 1 + backed PAGE_NOACCESS query on BSS
      * page 0: pe_query_va must report both as live image pages with PROT_NONE,
@@ -1573,6 +1614,7 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
                                     (int (*)(void *, uint64_t))0, (void *)0),
                    PE_PROT_OK, "protecting unrelated backed .text page succeeded after fragmentation");
 
+    nt_vm_test_root(0);
     pe_unload(img_base);
     TEST_ASSERT_EQ(pe_overlaps_range(vmm_active_root(), img_base, VMM_PAGE_SIZE), 0,
                    "pe_overlaps_range clears after pe_unload");

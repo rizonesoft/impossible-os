@@ -175,6 +175,16 @@ Change page permissions on an existing mapping -- essential for W^X policy, JIT 
   - P2, plan pass at `8c7c46ca1`, `src/kernel/nt/nt_memory.c:349-355`
   - Recommendation: Retain the original image allocation protection independently of mutable PTE and deferred-run permissions. Verify AllocationProtect remains stable through protection changes using the actual NT query handler.
 
+- [ ] Concurrent PE faults can terminate a process during a protection change that rolls back
+  - P1, plan pass at `903aa919e`, `src/kernel/mm/vmm.c:588-610`
+  - Recommendation: Synchronize backed-page fault classification with the PE protection transaction. Wait while servicing pending shootdowns, then re-read the committed PTE before deciding whether to deny access. Exercise a concurrent write during an injected failed revocation.
+- [ ] AllocationProtect is fabricated for eagerly backed PE sections
+  - P2, plan pass at `903aa919e`, `src/kernel/pe.c:892-904`
+  - Recommendation: Retain immutable original permissions for all header and section spans, including eager pages, and carry them through fork. Add NT query assertions for file-backed RW and non-executable RO sections before and after protection changes.
+- [ ] The kernel regression queries a different root from the loaded PE image
+  - P2, plan pass at `903aa919e`, `src/kernel/test/test_vmm.c:1408-1417`
+  - Recommendation: Bind the NT test root to the image's active root for every SSDT query and clear it on teardown. Run the registered MM suite and verify all three NT query cases execute successfully.
+
 ## 2. W^X Enforcement
 
 Disallow write-and-execute simultaneously on any mapping. Enforced in the VMM so no user-mode or kernel path can bypass it -- a hard kernel-level security invariant.
