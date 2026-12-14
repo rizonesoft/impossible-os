@@ -145,7 +145,7 @@ def section_receipts(manifest, todo, section, strict=False):
         if strict and damaged:
             raise Indeterminate("a damaged manifest line may be a receipt of %s" % todo)
         rows = [dict(e) for e in cached]
-        _refresh_complete(rows, strict)
+        _refresh_complete(rows, strict, review_pin._checkout_of(manifest))
         return rows
     rows, damaged = [], False
     try:
@@ -171,15 +171,16 @@ def section_receipts(manifest, todo, section, strict=False):
         _SECTION_ROWS[key] = ([dict(e) for e in rows], damaged)
     if strict and damaged:
         raise Indeterminate("a damaged manifest line may be a receipt of %s" % todo)
-    _refresh_complete(rows, strict)
+    _refresh_complete(rows, strict, review_pin._checkout_of(manifest))
     return rows
 
 
 _SECTION_ROWS = {}
 
 
-def _refresh_complete(rows, strict):
+def _refresh_complete(rows, strict, root=None):
     for e in rows:
+        review_pin._located(e, root)
         e.pop("_complete", None)
         try:
             e["_complete"] = review_pin.receipt_complete(e)

@@ -951,6 +951,16 @@ Section 18 (Review receipts bind to the diff, and workers run the whole chain) r
 - [ ] The performance pass is owed on the final candidate (the last read `6cbefedbb`; its P2 was fixed in `99bacc5c4`)
 - [ ] The completion pass of this section reads every fix above and ends below a blocking level
 
+- [ ] Cap filing can omit outstanding findings after a checkout move
+  - P2, plan pass at `1f291f375`, `scripts/review_spawn.py:81-93`
+  - Recommendation: Resolve matching rows against _checkout_of(manifest) before checking completion and retain the located rows for finding extraction. Test cap filing and stamp validation with divergent statuses.
+- [ ] Spiral detection still evaluates the old checkout's review history
+  - P2, plan pass at `1f291f375`, `scripts/review_gates.py:160-185`
+  - Recommendation: Locate matching rows against the manifest checkout before completion checks and transcript reads, including the cache-hit path. Test both status directions and repeated reads.
+- [ ] Import can report unchanged using an invalid local receipt
+  - P2, plan pass at `1f291f375`, `scripts/lane_bus.py:7261-7263`
+  - Recommendation: Locate existing imported rows against main's checkout before deciding they are in place. Apply the same checkout preference to queued broker status reads at line 7239. Add a copied-main import retry regression.
+
 ---
 
 ## 23. Integration check scope: path equivalence, stalled checks and guest locks

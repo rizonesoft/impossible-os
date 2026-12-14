@@ -153,6 +153,10 @@ if [[ "$FIRST_LINE" =~ ^\[review-kind:[[:space:]]*([a-zA-Z-]+)\] ]]; then
     KIND="${BASH_REMATCH[1],,}"
 fi
 TODO_PATH="$(review_prompt_todo_path "$FIRST_LINE")"
+if [ -n "$TODO_PATH" ] && ! review_prompt_todo_is_canonical "$TODO_PATH"; then
+    echo "[$SELF_NAME] BLOCK -- TODO path '$TODO_PATH' is not in canonical repo-relative form (expected todo/<domain>/<file>.md with no ., .., //, or trailing slash)" >&2
+    exit 2
+fi
 SECTION="$(review_prompt_section_of "$FIRST_LINE")"
 # A pass of the reviewer pin (.conclave/reviewers.toml): the pin must hold and
 # Codex must be configured for its model, the pass's lenses are appended with
@@ -460,16 +464,20 @@ if [ "$PIN_KIND" = "1" ]; then
     # A plan's admission needs no candidate (its cap comes from receipts alone), so it is decided before the
     # working tree is fingerprinted: a plan refused at the ceiling never hashes a large dirty checkout first
     # (performance pass of section 77). The authoritative recheck runs again under the section lock.
+    # A plan's early cap check is strictly read-only: when spent, skip candidate fingerprinting and prompt
+    # assembly and flow directly into the section-locked review-admit + authoritative cap check below, so
+    # an exhausted worker that already handed off cannot mutate the TODO before ownership admission.
+    EARLY_PLAN_CAP=0
     if [ "$KIND" = "plan" ]; then
         CAP_RC=0
         python3 "$PIN_TOOL" --pass-allowed "$KIND" "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" || CAP_RC=$?
         if [ "$CAP_RC" = "3" ]; then
-            file_findings --cap
-            echo "[$SELF_NAME] BLOCK -- the section's review caps are spent; no further '$KIND' pass (reason above)" >&2; exit 2
+            EARLY_PLAN_CAP=1
         elif [ "$CAP_RC" != "0" ]; then
             echo "[$SELF_NAME] BLOCK -- the section's pass spend could not be read from the reviews manifest (reason above)" >&2; exit 2
         fi
     fi
+    if [ "$EARLY_PLAN_CAP" != "1" ]; then
     UNTRACKED_FILE="$PATHS_FILE.untracked"
     CAND_WORK="$(timeout -k 5 "$CANDIDATE_READ_SECS" python3 "$CAND_TOOL" prepare --base "$BASE_OID" --head "$CAND_HEAD" --exclude "$REVIEWS_DIR" \
             --out "$PATHS_FILE" --untracked-out "$UNTRACKED_FILE")" || {
@@ -646,6 +654,7 @@ $(python3 "$SCOPE_TOOL" --recheck "$RECHECK_LOG")"
     PROMPT="$PROMPT
 
 $PIN_LENSES"
+    fi
 fi
 STAMP="$(date +%Y%m%d-%H%M%S)"
 # The transcript itself is created before the reviewer starts: an existing
@@ -747,6 +756,8 @@ if [ -n "$LOG_FILE" ]; then
             say "[$SELF_NAME] BLOCK -- the section's review caps are spent; no further '$KIND' pass (reason above)"; exit 2
         elif [ "$CAP_RC" != "0" ]; then
             say "[$SELF_NAME] BLOCK -- the section's pass spend could not be read from the reviews manifest (reason above)"; exit 2
+        elif [ "${EARLY_PLAN_CAP:-0}" = "1" ]; then
+            say "[$SELF_NAME] BLOCK -- the section's spend changed while this plan pass was waiting; dispatch it again"; exit 2
         fi
     fi
     # The candidate is identified BEFORE the reviewer runs. Read afterwards, a

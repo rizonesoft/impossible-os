@@ -81,14 +81,18 @@ class FileError(Exception):
 def _receipts(manifest, todo, section):
     """The section's complete passes, oldest first."""
     rows = []
+    root = review_pin._checkout_of(manifest)
     for line in review_pin._newest_first(manifest):
         try:
             e = json.loads(line)
         except ValueError:
             continue
-        if isinstance(e, dict) and e.get("todo") == todo and review_pin.section_key(e.get("section", "")) == \
-                review_pin.section_key(section) and e.get("kind") in review_pin.PASS_KINDS and review_pin.receipt_complete(e):
-            rows.append(e)
+        if (isinstance(e, dict) and e.get("todo") == todo
+                and review_pin.section_key(e.get("section", "")) == review_pin.section_key(section)
+                and e.get("kind") in review_pin.PASS_KINDS):
+            review_pin._located(e, root)
+            if review_pin.receipt_complete(e):
+                rows.append(e)
     rows.reverse()
     return rows
 

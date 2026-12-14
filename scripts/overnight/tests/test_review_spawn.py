@@ -297,7 +297,8 @@ def test_an_older_kind_cannot_run_uncounted_on_a_pinned_section(tmp_path, monkey
 
 def test_the_dispatcher_files_findings_at_the_cap_and_after_gap_passes():
     text = (SCRIPTS / "codex-dispatch.sh").read_text()
-    assert text.count("file_findings --cap") == 2
+    assert text.count("file_findings --cap") == 1
+    assert text.index("review-admit") < text.index("file_findings --cap")
     gaps = 'file_findings --gaps "$KIND" --transcript "$LOG_FILE" --head "$TREE_HEAD"'
     assert gaps in text and text.index(gaps) < text.index('mv -fT "$done_tmp" "$LOG_FILE.done"')
     assert '"$KIND:${DECLARED_HIGHEST:-$PASS_HIGHEST}"' in text     # a settled finding is still filed

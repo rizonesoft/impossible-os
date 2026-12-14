@@ -4104,8 +4104,10 @@ def _validate_astra_receipts(
             paths = tuple(p for p in changed.split("\0") if p)
             cap = int(review_pin.section_cap(pin, manifest, todo_file, section, paths))
             return int(review_pin.spent_passes(manifest, todo_file, section)), cap, int(pin.get("closing_cap") or 0)
-        except Exception:  # fail-direction: an unreadable pin or manifest keeps the round required
-            return 0, 1, 0
+        except Exception as exc:  # fail-closed: an indeterminate spend must not make a capped chain importable
+            raise BusRetry(
+                f"review spend for {todo_file} section {section} could not be read ({exc}); retry handoff"
+            ) from exc
 
     place_memo: dict[str, str] = {}
     index_memo: dict[str, str] = {}
@@ -7231,12 +7233,13 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
                     native.append(obj)          # a plan too: the stamp gate reads main's newest plan
                 elif not obj.get("route"):
                     queued.append(obj)
+    main_root = review_pin._checkout_of(manifest)
     for obj in queued:
         jid = str(obj.get("jobId") or "")
         # Its dispatcher's own receipt (counted above) or refusal (a pass that never ran) answers for it.
         if jid in refused or (newest.get(jid) or {}).get("route") == "codex-dispatch.sh":
             continue
-        log = review_pin.resolve_log(obj.get("logFile"))
+        log = review_pin.resolve_log(obj.get("logFile"), main_root, prefer=True)
         try:
             status = review_pin.published_status(log + ".done") if log else None
         except review_pin.Refused as exc:
@@ -7260,7 +7263,10 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
 
     def _in_place(rec: dict) -> bool:
         cur = newest.get(str(rec.get("jobId") or ""))
-        return bool(cur) and cur.get("moved_to") == rec.get("moved_to") and review_pin.receipt_complete(cur)
+        if not cur or cur.get("moved_to") != rec.get("moved_to"):
+            return False
+        located = review_pin._located(dict(cur), main_root)
+        return review_pin.receipt_complete(located)
 
     def _publish(payload: str) -> None:
         """Under the bus lock: publish only for the handoff as it was read (a rollback, a new record or a new
@@ -9354,6 +9360,8 @@ def cmd_review_admit(args: argparse.Namespace, repo_root: Path) -> int:
     integrating or rolling back): review ownership moved to main with the handoff, and a worker pass now could
     land a verdict behind the chain main imports and stamps. It comes back to the worker with a fix request.
     codex-dispatch.sh asks this under the section's review lock, so no handoff or import can interleave."""
+    if not _todo_file_ok(args.todo):
+        raise BusError(f"invalid todo path {args.todo!r}: expected canonical repo-relative todo/<...>.md")
     lane_map = _load_map(repo_root)
     # Strict: a lookup that fails (a stalled git call) is an error the dispatcher refuses on, never "no lane".
     cwd = Path.cwd().resolve()

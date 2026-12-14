@@ -41,6 +41,11 @@ if ! [[ "$FIRST_LINE" =~ ^\[review-kind:[[:space:]]+(design|adversarial-impl|adv
     echo "[codex-bg-dispatch] BLOCK -- first nonblank prompt line must start with [review-kind: <kind>] <todo-path>." >&2
     exit 2
 fi
+TODO_PATH="$(review_prompt_todo_path "$FIRST_LINE")"
+if [[ -n "$TODO_PATH" ]] && ! review_prompt_todo_is_canonical "$TODO_PATH"; then
+    echo "[codex-bg-dispatch] BLOCK -- TODO path '$TODO_PATH' is not in canonical repo-relative form (expected todo/<domain>/<file>.md with no ., .., //, or trailing slash)" >&2
+    exit 2
+fi
 
 # Default to the codex plugin's marketplaces install path under $HOME.
 # The plugin is per-user, so $HOME is the correct anchor (works on any host

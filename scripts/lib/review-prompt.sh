@@ -22,11 +22,29 @@ review_prompt_first_line() {
     return 0
 }
 
-# The first todo/...md path on the line, or nothing.
+# The first todo/...md path token on the line (preserving noncanonical prefix/suffix
+# such as `./todo/...md` or `todo/...md/` so callers can reject it), or nothing.
 review_prompt_todo_path() {
-    if [[ "$1" =~ (todo/[^[:space:]]+\.md) ]]; then
-        printf '%s' "${BASH_REMATCH[1]}"
+    local pat='(^|[[:space:](`"'\''])([^[:space:](`"'\'']*todo/[^[:space:])`"'\'',;:]*\.md[^[:space:])`"'\'',;:]*)'
+    if [[ "$1" =~ $pat ]]; then
+        printf '%s' "${BASH_REMATCH[2]}"
     fi
+    return 0
+}
+
+# Whether a TODO path is in canonical repo-relative form (matches lane_bus._todo_file_ok):
+# starts with todo/, ends with .md, `/`-separated, no empty, `.` or `..` segments, and only
+# [A-Za-z0-9._/-] characters.
+review_prompt_todo_is_canonical() {
+    local p="$1" seg
+    [[ -n "$p" && "$p" == todo/*.md && "$p" != *\\* && "$p" =~ ^[A-Za-z0-9._/-]+$ ]] || return 1
+    local IFS='/'
+    local -a parts
+    read -ra parts <<< "$p"
+    (( ${#parts[@]} >= 2 )) || return 1
+    for seg in "${parts[@]}"; do
+        [[ -n "$seg" && "$seg" != "." && "$seg" != ".." ]] || return 1
+    done
     return 0
 }
 

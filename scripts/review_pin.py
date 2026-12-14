@@ -624,7 +624,13 @@ def resolve_log(path, root=None, prefer=False):
     other path is returned as recorded."""
     import os
     text = str(path or "")
-    if not text or REVIEWS_TAIL not in text or (os.path.lexists(text) and not (prefer and root)):
+    if not text or REVIEWS_TAIL not in text:
+        return text
+    if prefer and root:
+        prefix = str(pathlib.Path(root) / REVIEWS_TAIL)
+        if text == prefix or text.startswith(prefix + "/"):
+            return text
+    elif os.path.lexists(text):
         return text
     tail = text.split(REVIEWS_TAIL, 1)[1]
     if not tail or tail.startswith("/") or ".." in tail.split("/"):
@@ -642,10 +648,10 @@ def _checkout_of(manifest):
 
 
 def _foreign_root(manifest):
-    """The checkout holding `manifest` when that is another checkout than this one (a worker lane's manifest,
-    read by a handoff run from main), else None. Read once per scan, never per row."""
-    root = _checkout_of(manifest)
-    return root if root and pathlib.Path(root) != pathlib.Path(REPO) else None
+    """The checkout holding `manifest` when it sits at a standard reviews manifest path, including when that
+    checkout equals REPO (so a copied checkout still prefers its own transcripts over an accessible old copy).
+    Read once per scan, never per row."""
+    return _checkout_of(manifest)
 
 
 def _located(e, root):
