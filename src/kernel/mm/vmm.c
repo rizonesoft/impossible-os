@@ -2361,6 +2361,35 @@ uintptr_t vmm_scan_prot_match_in(uintptr_t pml4_phys, uintptr_t start,
     return end;
 }
 
+uintptr_t vmm_next_used_in(uintptr_t pml4_phys, uintptr_t start, uintptr_t end)
+{
+    uintptr_t va = start & ~((uintptr_t)0xFFF);
+    pte_t *root;
+
+    pml4_phys &= PTE_ADDR_MASK;
+    if (!pml4_phys || va >= end)
+        return va < end ? end : va;
+    root = (pte_t *)mm_phys_to_hhdm(pml4_phys);
+    while (va < end) {
+        uintptr_t chunk_end = end, stop;
+        uint64_t rflags;
+        pte_t *pt;
+
+        spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+        pt = vmm_pt_for_va(root, va, 0, &chunk_end);
+        stop = (chunk_end < end && chunk_end > va) ? chunk_end : end;
+        for (; pt && va < stop; va += VMM_PAGE_SIZE) {
+            if (pt[pt_index(va)] != 0) {
+                spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+                return va;
+            }
+        }
+        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+        va = stop;
+    }
+    return end;
+}
+
 int vmm_user_leaf(uintptr_t pml4_phys, uintptr_t virt, uintptr_t *phys, uint64_t *prot)
 {
     const pte_t need = VMM_FLAG_PRESENT | VMM_FLAG_USER;

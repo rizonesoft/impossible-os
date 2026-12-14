@@ -26,11 +26,16 @@
 #define PT_SPAN       (512ULL * VMM_PAGE_SIZE)
 #define VM_PAGES      ((USER_VM_LIMIT - USER_VM_BASE) / VMM_PAGE_SIZE)
 
+/* The window lies below 4 GiB, so a region's bounds are 32-bit: a record is 12
+ * bytes, smaller than the 16 two pointers took before AllocationProtect was kept,
+ * so keeping it costs no capacity and no copying. */
 struct vm_region {
-    uintptr_t base, end;
-    uint32_t  alloc_protect; /* the caller's code for what it reserved with (NT: PAGE_*):
-                              * NtQueryVirtualMemory's AllocationProtect, kept when it changes */
+    uint32_t base, end;
+    uint32_t alloc_protect; /* the caller's code for what it reserved with (NT: PAGE_*):
+                             * NtQueryVirtualMemory's AllocationProtect, kept when it changes */
 };
+_Static_assert(USER_VM_LIMIT <= 0x100000000ULL, "region bounds are 32-bit");
+_Static_assert(sizeof(struct vm_region) == 12, "a region record is 12 bytes");
 
 struct vm_space {
     struct vm_space  *next;
@@ -169,8 +174,8 @@ static void vm_add(struct vm_space *s, uintptr_t base, uintptr_t end, uint32_t a
     uint32_t at = vm_index(s, base);
 
     memmove(&s->r[at + 1u], &s->r[at], (s->count++ - at) * sizeof(s->r[0]));
-    s->r[at].base = base;
-    s->r[at].end = end;
+    s->r[at].base = (uint32_t)base;
+    s->r[at].end = (uint32_t)end;
     s->r[at].alloc_protect = alloc_protect;
 }
 
@@ -190,9 +195,9 @@ static void vm_cut(struct vm_space *s, uintptr_t base, uintptr_t end)
         s->count--;
         memmove(r, r + 1, (size_t)(s->r + s->count - r) * sizeof(*r));
     } else if (r->base == base) {
-        r->base = end;
+        r->base = (uint32_t)end;
     } else {
-        r->end = base;
+        r->end = (uint32_t)base;
         if (after > end)
             vm_add(s, end, after, r->alloc_protect);
     }
@@ -496,9 +501,14 @@ int user_vm_reserve(uintptr_t root, uintptr_t *base, uint64_t pages, int commit,
 }
 
 /* A committed leaf's protection before a change, kept in bits the CPU ignores
- * until every CPU has dropped the old translation. */
+ * until every CPU has dropped the old translation. VM_WAS_VALID marks a leaf
+ * the change rewrote: an old PAGE_NOACCESS is all zero, and the change touches
+ * only the leaves whose protection differs. */
 #define VM_WAS_SHIFT 52
-#define VM_WAS_MASK  (0xFULL << VM_WAS_SHIFT)
+#define VM_WAS_VALID (1ULL << 56)
+#define VM_WAS_MASK  ((0xFULL << VM_WAS_SHIFT) | VM_WAS_VALID)
+_Static_assert((VM_WAS_MASK & (PTE_ADDR_MASK | VMM_PKU_KEY(0xF) | VMM_FLAG_NX)) == 0,
+               "the old protection lives in bits the CPU ignores");
 #define VM_AD        (VMM_FLAG_ACCESSED | VMM_FLAG_DIRTY)
 
 static pte_t vm_leaf_changed(pte_t l, uint64_t bits)
@@ -506,7 +516,7 @@ static pte_t vm_leaf_changed(pte_t l, uint64_t bits)
     uint64_t was = (l & (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER)) |
                    ((l & VMM_FLAG_NX) ? 8u : 0u);
 
-    return (l & (PTE_ADDR_MASK | VM_AD)) | VMM_FLAG_PAGE_OWNED | bits | (was << VM_WAS_SHIFT);
+    return (l & (PTE_ADDR_MASK | VM_AD)) | VMM_FLAG_PAGE_OWNED | bits | (was << VM_WAS_SHIFT) | VM_WAS_VALID;
 }
 
 static pte_t vm_leaf_restored(pte_t l)
@@ -548,7 +558,7 @@ static void vm_restore(uintptr_t root, uintptr_t start, uintptr_t end)
         stop = vm_chunk_end(va, end);
         l = vm_leaf(root, va);
         for (; l && va < stop; va += VMM_PAGE_SIZE, l++) {
-            if (*l & VMM_FLAG_PAGE_OWNED)
+            if ((*l & (VMM_FLAG_PAGE_OWNED | VM_WAS_VALID)) == (VMM_FLAG_PAGE_OWNED | VM_WAS_VALID))
                 vm_leaf_restore(l);
         }
     }
@@ -659,8 +669,8 @@ int user_vm_protect_tell(uintptr_t root, uintptr_t base, uint64_t pages, uint64_
                          int (*tell)(void *ctx, uint64_t old_prot), void *ctx)
 {
     struct vm_space *s;
-    uintptr_t va, end;
-    uint64_t bits = vm_prot_bits(prot), changed = 0;
+    uintptr_t va, end, first = 0, last = 0;
+    uint64_t bits = vm_prot_bits(prot);
     int rc = USER_VM_OK;
 
     if (!vm_range_ok(root, base, pages))
@@ -679,36 +689,43 @@ int user_vm_protect_tell(uintptr_t root, uintptr_t base, uint64_t pages, uint64_
         if (!l)
             rc = USER_VM_NOT_COMMITTED;
         for (; l && va < stop && rc == USER_VM_OK; va += VMM_PAGE_SIZE, l++) {
-            changed |= (*l ^ bits) & (USER_VM_PROT_MASK | VMM_FLAG_USER);
             if (!vm_is_committed(*l))
                 rc = USER_VM_NOT_COMMITTED;
+            else if ((*l ^ bits) & (USER_VM_PROT_MASK | VMM_FLAG_USER)) {
+                first = first ? first : va;
+                last = va + VMM_PAGE_SIZE;
+            }
         }
     }
     if (rc == USER_VM_OK && tell && tell(ctx, vm_read(root, base) & USER_VM_PROT_MASK) != 0)
         rc = USER_VM_UNTOLD;
-    if (rc == USER_VM_OK && changed) {
+    if (rc == USER_VM_OK && first) {
         /* Keep local interrupts disabled across leaf mutation, SMP shootdown,
          * and bounded rollback so a timer tick cannot preempt this CPU and
-         * expose uncommitted restrictive PTEs to a sibling thread on this CPU. */
+         * expose uncommitted restrictive PTEs to a sibling thread on this CPU.
+         * Only [first, last), the span of leaves whose protection differs, is
+         * rewritten and flushed, and inside it only those leaves. */
         uint64_t tx_irq = local_irq_save();
-        for (va = base; va < end;) {
-            uintptr_t stop = vm_chunk_end(va, end);
+        for (va = first; va < last;) {
+            uintptr_t stop = vm_chunk_end(va, last);
             pte_t *l = vm_leaf(root, va);
 
             for (; va < stop; va += VMM_PAGE_SIZE, l++)
-                vm_leaf_change(l, bits);
+                if ((*l ^ bits) & (USER_VM_PROT_MASK | VMM_FLAG_USER))
+                    vm_leaf_change(l, bits);
         }
-        if (tlb_shootdown(base, (uint32_t)pages) != 0)
+        if (tlb_shootdown(first, (uint32_t)((last - first) / VMM_PAGE_SIZE)) != 0)
             rc = USER_VM_STALE;
         if (rc != USER_VM_OK)
-            vm_restore(root, base, end);
-        for (va = base; va < end && rc == USER_VM_OK;) {
-            uintptr_t stop = vm_chunk_end(va, end);
+            vm_restore(root, first, last);
+        for (va = first; va < last && rc == USER_VM_OK;) {
+            uintptr_t stop = vm_chunk_end(va, last);
             pte_t *l = vm_leaf(root, va);
 
             /* The CPU may set A and D meanwhile. */
             for (; va < stop; va += VMM_PAGE_SIZE, l++)
-                (void)__atomic_fetch_and(l, ~VM_WAS_MASK, __ATOMIC_RELEASE);
+                if (*l & VM_WAS_VALID)
+                    (void)__atomic_fetch_and(l, ~VM_WAS_MASK, __ATOMIC_RELEASE);
         }
         local_irq_restore(tx_irq);
     }

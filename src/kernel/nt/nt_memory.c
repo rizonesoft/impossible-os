@@ -379,6 +379,15 @@ static NTSTATUS NtQueryVirtualMemory_handler(uint64_t a1, uint64_t a2, uint64_t 
                 mbi.Protect = PAGE_NOACCESS;
                 mbi.AllocationProtect = PAGE_NOACCESS;
                 mbi.Type = MEM_PRIVATE;
+            } else if (raw_pte == 0) {
+                /* A free extent runs to the next used leaf, the next image, or
+                 * the private window, so walking the address space by
+                 * BaseAddress + RegionSize takes one call per extent. */
+                uintptr_t from = (uintptr_t)mbi.BaseAddress + VMM_PAGE_SIZE;
+                uintptr_t limit = from <= USER_VM_BASE ? USER_VM_BASE : MM_USER_END;
+
+                limit = pe_next_image_base(root, (uintptr_t)mbi.BaseAddress, limit);
+                mbi.RegionSize = vmm_next_used_in(root, from, limit) - mbi.BaseAddress;
             }
         }
     }

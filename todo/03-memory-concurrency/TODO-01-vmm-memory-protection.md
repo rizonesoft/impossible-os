@@ -279,6 +279,9 @@ Change page permissions on an existing mapping -- essential for W^X policy, JIT 
   - Recommendation: Reference the actual hardening owner and distinguish the effective NX prerequisite from separately deferred SMEP and SMAP enablement.
 - [x] A private allocation keeps the PAGE_* value it was made with (`vm_region.alloc_protect`, through splits and fork): AllocationProtect, PAGE_NOACCESS and PAGE_EXECUTE included; the list holds 8192 regions (round on main, P2)
 - [x] User code can call mprotect: `sys_mprotect()` and `PROT_*` in `user/include/syscall.h`, driven from ring 3 by `test_syscall.exe` with a query of the result (round on main, P2)
+- [x] A protection change rewrites and flushes only the span of leaves whose protection differs, and only those leaves in it (`VM_WAS_VALID`); a 512 MiB range with one page to change touches one (performance pass, P2)
+- [x] NtQueryVirtualMemory reports a free extent outside the private window whole, to the next used leaf or image (`vmm_next_used_in`, `pe_next_image_base`), not 4 KiB at a time (performance pass, P2)
+- [x] A region record is 12 bytes (32-bit bounds, the window is below 4 GiB), so keeping AllocationProtect costs no capacity and no copying (performance pass, P2)
 
 ## 2. W^X Enforcement
 

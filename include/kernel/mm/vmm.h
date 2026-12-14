@@ -412,6 +412,12 @@ uintptr_t vmm_scan_prot_match_in(uintptr_t pml4_phys, uintptr_t start,
                                  uintptr_t end, uint64_t want_prot,
                                  uint64_t absent_prot);
 
+/* The first page in [start, end) of `pml4_phys` whose leaf entry is not zero
+ * (mapped, PAGE_NOACCESS with a frame kept, or swapped out), or `end` when
+ * there is none. Absent tables are skipped whole, so a free extent of any size
+ * is found in time proportional to the tables that exist. */
+uintptr_t vmm_next_used_in(uintptr_t pml4_phys, uintptr_t start, uintptr_t end);
+
 /* How many page-table levels are missing to hold a 4 KiB leaf
  * at virt: 3 when no PDPT is there, 2 when no PD, 1 when no PT, 0 when the
  * PT exists. Read-only, under the VMM page-table lock. */

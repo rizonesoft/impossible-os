@@ -741,6 +741,71 @@ out:
         vmm_destroy_user_pml4(r);
 }
 
+/* A free extent outside the private window is reported whole: up to the next
+ * used leaf, past empty tables, and never across the window or the user end. */
+static void test_uvm_free_extent_whole(void)
+{
+    const uintptr_t far = 0x100000000000ULL, below = 0x10000000ULL;
+    uintptr_t r = vmm_create_user_pml4(), frame = 0;
+    MEMORY_BASIC_INFORMATION mbi;
+
+    if (!r || !(frame = pmm_alloc_frame())) {
+        TEST_SKIP("no memory for a root");
+        goto out;
+    }
+    if (vmm_map_user_page(r, far + 0x200000ULL + 3 * VMM_PAGE_SIZE, frame) != 0) {
+        pmm_free_frame(frame);
+        TEST_SKIP("no memory for tables");
+        goto out;
+    }
+    TEST_ASSERT_EQ(uvm_nt_query(r, far, &mbi), STATUS_SUCCESS, "query of a free page far up");
+    TEST_ASSERT_EQ(mbi.State, MEM_FREE, "it is free");
+    TEST_ASSERT_EQ(mbi.RegionSize, 0x200000ULL + 3 * VMM_PAGE_SIZE, "the extent runs to the mapped page");
+    TEST_ASSERT_EQ(uvm_nt_query(r, far + 0x200000ULL + 4 * VMM_PAGE_SIZE, &mbi), STATUS_SUCCESS, "past it");
+    TEST_ASSERT_EQ(mbi.BaseAddress + mbi.RegionSize, MM_USER_END, "the last extent runs to the user end");
+    TEST_ASSERT_EQ(uvm_nt_query(r, below, &mbi), STATUS_SUCCESS, "below the window");
+    TEST_ASSERT(mbi.RegionSize > VMM_PAGE_SIZE && mbi.BaseAddress + mbi.RegionSize <= USER_VM_BASE,
+                "a free extent below the window stops at it");
+out:
+    if (r)
+        vmm_destroy_user_pml4(r);
+}
+
+/* A protection change over a large range rewrites only the leaves whose
+ * protection differs: a mark in a bit the change would not keep survives on the
+ * others, and the one that differed is changed. */
+static void test_uvm_protect_touches_only_what_differs(void)
+{
+    uintptr_t r = vmm_create_user_pml4(), at = 0;
+    const uint64_t mark = 1ULL << 58;
+    uint64_t old = 0, *l0, *l10, *l63;
+
+    if (!r || user_vm_reserve(r, &at, 64, 1, UVM_RW, 0) != USER_VM_OK) {
+        TEST_SKIP("no memory for a root");
+        goto out;
+    }
+    TEST_ASSERT_EQ(user_vm_protect(r, at + 10 * VMM_PAGE_SIZE, 1, VMM_FLAG_PRESENT | VMM_FLAG_NX, &old), USER_VM_OK,
+                   "one page made read-only");
+    l0 = user_vm_test_leaf(r, at);
+    l10 = user_vm_test_leaf(r, at + 10 * VMM_PAGE_SIZE);
+    l63 = user_vm_test_leaf(r, at + 63 * VMM_PAGE_SIZE);
+    if (!l0 || !l10 || !l63) {
+        TEST_SKIP("no leaves");
+        goto out;
+    }
+    *l0 |= mark;
+    *l63 |= mark;
+    TEST_ASSERT_EQ(user_vm_protect(r, at, 64, UVM_RW, &old), USER_VM_OK, "all 64 made read-write");
+    TEST_ASSERT((*l10 & VMM_FLAG_WRITABLE) != 0, "the one that differed is writable again");
+    TEST_ASSERT_EQ(*l10 & (0x1FULL << 52), 0, "and keeps no old protection");
+    TEST_ASSERT((*l0 & mark) && (*l63 & mark), "the leaves that did not differ were not rewritten");
+    *l0 &= ~mark;
+    *l63 &= ~mark;
+out:
+    if (r)
+        vmm_destroy_user_pml4(r);
+}
+
 /* A process may hold one reservation for every granule of the window, however
  * large a region's record is. */
 static void test_uvm_reservation_count(void)
@@ -766,6 +831,9 @@ void test_register_user_vm(void)
 {
     test_suite_register_cat("UserVm: AllocationProtect is kept", test_uvm_allocation_protect_kept, TEST_CAT_MM);
     test_suite_register_cat("UserVm: a reservation per granule", test_uvm_reservation_count, TEST_CAT_MM);
+    test_suite_register_cat("UserVm: protect touches only what differs", test_uvm_protect_touches_only_what_differs,
+                            TEST_CAT_MM);
+    test_suite_register_cat("UserVm: a free extent is reported whole", test_uvm_free_extent_whole, TEST_CAT_MM);
     test_suite_register_cat("UserVm: the old protection is told", test_uvm_protect_tells, TEST_CAT_MM);
     test_suite_register_cat("UserVm: roots are private", test_uvm_roots_are_private, TEST_CAT_MM);
     test_suite_register_cat("UserVm: reserve, commit, protect, free", test_uvm_lifecycle, TEST_CAT_MM);

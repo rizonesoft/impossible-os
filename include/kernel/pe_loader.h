@@ -25,6 +25,10 @@ void pe_unload(uint64_t image_base);
  * `root` (or any global root-0 reservation), 0 otherwise. */
 int pe_overlaps_range(uintptr_t root, uintptr_t base, uint64_t size);
 
+/* The lowest base above `va` of a live PE32+ image in `root` (or a global
+ * root-0 one), or `limit` when there is none below it. */
+uintptr_t pe_next_image_base(uintptr_t root, uintptr_t va, uintptr_t limit);
+
 /* Result codes for pe_protect_range(). */
 #define PE_PROT_OK        0
 #define PE_PROT_NOT_OWNED (-1)

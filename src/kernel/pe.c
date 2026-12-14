@@ -673,6 +673,26 @@ int pe_overlaps_range(uintptr_t root, uintptr_t base, uint64_t size)
     return hit;
 }
 
+uintptr_t pe_next_image_base(uintptr_t root, uintptr_t va, uintptr_t limit)
+{
+    uint64_t rflags;
+    uint32_t i;
+
+    spin_lock_irqsave(&s_pe_lock, &rflags);
+    for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
+        const pe_active_image_t *img = &s_pe_images[i];
+
+        if (!img->in_use || img->unloading)
+            continue;
+        if (img->root != 0 && root != 0 && img->root != root)
+            continue;
+        if (img->base > va && img->base < limit)
+            limit = img->base;
+    }
+    spin_unlock_irqrestore(&s_pe_lock, rflags);
+    return limit;
+}
+
 /* Count how many 512-byte split-chunk buffers [base, end) -> new_flags needs
  * (at most 2: only the first and last boundary chunks can be partial splits of
  * a currently uniform DZ chunk). O(1). Caller holds s_pe_lock. */
