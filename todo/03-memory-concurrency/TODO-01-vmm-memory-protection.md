@@ -185,6 +185,13 @@ Change page permissions on an existing mapping -- essential for W^X policy, JIT 
   - P2, plan pass at `903aa919e`, `src/kernel/test/test_vmm.c:1408-1417`
   - Recommendation: Bind the NT test root to the image's active root for every SSDT query and clear it on teardown. Run the registered MM suite and verify all three NT query cases execute successfully.
 
+- [ ] Import resolution can leak an image pin and hang rollback forever
+  - P1, plan pass at `11f88b742`, `src/kernel/pe.c:1087-1090`
+  - Recommendation: Balance every acquired pin on the non-DZ return path, or provide separate lookup modes for fault classification and backing. Add a malformed-image regression that places an import descriptor in an eager PAGE_NOACCESS section and verifies rollback completes and releases the reservation.
+- [ ] The backed-page fault check still races a new protection transaction
+  - P1, plan pass at `11f88b742`, `src/kernel/pe.c:1264-1281`
+  - Recommendation: Capture prot_gen alongside the stable busy check and deferred flags, read the leaf, then revalidate the generation and busy state under s_pe_lock before accepting the classification. Retry on change while servicing shootdowns. Add an SMP regression that forces a failed revocation between the initial check and leaf read.
+
 ## 2. W^X Enforcement
 
 Disallow write-and-execute simultaneously on any mapping. Enforced in the VMM so no user-mode or kernel path can bypass it -- a hard kernel-level security invariant.

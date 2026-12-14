@@ -1618,6 +1618,25 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
     pe_unload(img_base);
     TEST_ASSERT_EQ(pe_overlaps_range(vmm_active_root(), img_base, VMM_PAGE_SIZE), 0,
                    "pe_overlaps_range clears after pe_unload");
+
+    /* 7) Malformed-image import-in-PAGE_NOACCESS rollback regression:
+     * place the import directory inside an eager PAGE_NOACCESS section (no
+     * R/W/X characteristics) so pe_import_ensure_readable() calls
+     * pe_ensure_page_backed() on a non-DZ owned page; verify pe_load_ex()
+     * rejects cleanly without leaking active_faults or hanging pe_unload(). */
+    {
+        /* Point Import Directory (DataDirectory[1], OptHdr + 120) to .data
+         * (RVA 0x2000, size 20) and clear R/W/X characteristics on .data so
+         * it loads as an eager PAGE_NOACCESS section. */
+        img[0x58 + 108] = 0x02; /* NumberOfRvaAndSizes = 2 */
+        img[0x58 + 120] = 0x00; img[0x58 + 121] = 0x20; /* Import RVA = 0x2000 */
+        img[0x58 + 124] = 0x14;                         /* Import Size = 20 */
+        img[0x170 + 36] = 0x40; img[0x170 + 39] = 0x00; /* CNT_INITIALIZED_DATA only (NOACCESS) */
+        rc = pe_load_ex(img, sizeof(img), &entry);
+        TEST_ASSERT(rc != PE_OK, "import descriptor in eager PAGE_NOACCESS section rejected");
+        TEST_ASSERT_EQ(pe_overlaps_range(vmm_active_root(), img_base, VMM_PAGE_SIZE), 0,
+                       "failed PAGE_NOACCESS import load rolled back and released reservation");
+    }
 }
 
 void test_register_vmm(void)

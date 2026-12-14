@@ -1214,8 +1214,16 @@ static int pe_ensure_page_backed(uint64_t va)
     if ((vmm_query_flags((uintptr_t)page_va) & VMM_FLAG_PRESENT) != 0)
         return PE_DZ_FAULT_HANDLED;
 
-    if (!pe_dz_lookup(page_va, vmm_active_root(), &dz_flags, &slot, (enum pe_va_owner *)0))
+    if (!pe_dz_lookup(page_va, vmm_active_root(), &dz_flags, &slot, (enum pe_va_owner *)0)) {
+        if (slot >= 0) {
+            uint64_t rflags;
+            spin_lock_irqsave(&s_pe_lock, &rflags);
+            if (s_pe_images[slot].active_faults > 0)
+                s_pe_images[slot].active_faults--;
+            spin_unlock_irqrestore(&s_pe_lock, rflags);
+        }
         return PE_DZ_FAULT_UNHANDLED;
+    }
 
     return pe_ensure_page_backed_pinned(page_va, slot, dz_flags, 0);
 }
@@ -1254,27 +1262,43 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
         goto out_unpin;
     }
 
-    /* Synchronize with any in-flight PE protection transaction before
-     * classifying the leaf PTE so a sibling CPU never observes uncommitted
-     * restrictive PTEs from a protection change that subsequently rolls back. */
+    /* Seqlock-style snapshot against any in-flight PE protection transaction:
+     * capture !prot_busy and prot_gen before reading the leaf PTE, then
+     * revalidate both afterward so a sibling CPU can never classify an
+     * uncommitted restrictive PTE from a protection change that rolls back. */
     if (pin_slot >= 0) {
         for (;;) {
-            uint64_t rflags;
-            int busy;
+            uint64_t rflags, gen1 = 0, gen2 = 0;
+            int busy1 = 0, busy2 = 0;
+
             spin_lock_irqsave(&s_pe_lock, &rflags);
-            busy = s_pe_images[pin_slot].prot_busy;
-            if (!busy && is_dz)
+            busy1 = s_pe_images[pin_slot].prot_busy;
+            gen1  = s_pe_images[pin_slot].prot_gen;
+            if (!busy1 && is_dz)
                 is_dz = pe_dz_find_flags_locked(&s_pe_images[pin_slot], page_va, &dz_flags);
             spin_unlock_irqrestore(&s_pe_lock, rflags);
-            if (!busy)
+            if (busy1) {
+                tlb_shootdown_service();
+                __asm__ volatile("pause");
+                continue;
+            }
+
+            raw_pte = vmm_query_pte_raw((uintptr_t)page_va);
+
+            spin_lock_irqsave(&s_pe_lock, &rflags);
+            busy2 = s_pe_images[pin_slot].prot_busy;
+            gen2  = s_pe_images[pin_slot].prot_gen;
+            spin_unlock_irqrestore(&s_pe_lock, rflags);
+            if (!busy2 && gen1 == gen2)
                 break;
             tlb_shootdown_service();
             __asm__ volatile("pause");
         }
+    } else {
+        raw_pte = vmm_query_pte_raw((uintptr_t)page_va);
     }
 
     /* Classify once against the committed leaf PTE. */
-    raw_pte = vmm_query_pte_raw((uintptr_t)page_va);
     if ((raw_pte & VMM_FLAG_PRESENT) != 0) {
         if ((err_code & 0x2ULL) != 0 && !(raw_pte & VMM_FLAG_WRITABLE)) {
             rc = PE_DZ_FAULT_DENIED;
