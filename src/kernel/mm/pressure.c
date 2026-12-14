@@ -27,6 +27,7 @@
 #include "kernel/sched/workqueue.h"
 #include "kernel/sched/kworker.h"
 #include "kernel/sched/task.h"
+#include "kernel/ob/ob_job.h"
 #include "kernel/fs/vfs.h"
 #include "kernel/time/mono_clock.h"
 #include "kernel/timer.h"
@@ -92,6 +93,7 @@ static volatile int              s_current_level = (int)MM_PRESSURE_NORMAL;
 
 /* Lifecycle and async dispatch coalescing flags. */
 static volatile int              s_ready = 0;
+static volatile int              s_subsys_wired = 0;
 static volatile int              s_init_attempted = 0;
 static volatile int              s_init_busy = 0;
 static volatile int              s_init_retry_token = -1;
@@ -260,6 +262,10 @@ static void mm_pressure_worker_fn(void)
     if (!cur || !thr)
         return;
 
+    /* Detach from any inherited user job so job teardown can never kill the
+     * global kernel pressure worker. */
+    ob_job_detach_task(cur);
+
     {
         uint64_t flags;
         spin_lock_irqsave(&s_worker_lock, &flags);
@@ -300,25 +306,25 @@ static void mm_pressure_worker_fn(void)
 
 static int mm_pressure_start_fallback_worker(void)
 {
-    struct task *cur;
-
     if (__atomic_load_n(&s_worker_started, __ATOMIC_ACQUIRE))
         return 1;
     if (KeGetCurrentIrql() != PASSIVE_LEVEL)
-        return 0;
-    /* Never spawn the permanent system pressure worker from a user process
-     * or job-bound task, since task_create() inherits current_task's job. */
-    cur = task_current();
-    if (cur && (cur->cr3 != 0 || cur->job != (struct job_object *)0))
         return 0;
 #ifdef KERNEL_TESTS
     if (__atomic_load_n(&s_test_fail_worker_create, __ATOMIC_ACQUIRE))
         return 0;
 #endif
     if (__atomic_exchange_n(&s_worker_started, 1, __ATOMIC_ACQ_REL) == 0) {
-        if (task_create(mm_pressure_worker_fn, "mm_pressure") < 0) {
+        int pid = task_create(mm_pressure_worker_fn, "mm_pressure");
+        if (pid < 0) {
             __atomic_store_n(&s_worker_started, 0, __ATOMIC_RELEASE);
             return 0;
+        }
+        /* Detach immediately from any user job inherited by task_create(). */
+        {
+            struct task *wt = task_get_by_pid((uint32_t)pid);
+            if (wt)
+                ob_job_detach_task(wt);
         }
     }
     return 1;
@@ -1001,32 +1007,33 @@ void mm_pressure_init(void)
         return;
     }
 
-    /* Register built-in shrinkers:
-     *   LOW      -> glyph cache eviction
-     *   HIGH     -> mounted disk buffer flush
-     *   CRITICAL -> SLAB reaper hook (active once SLAB registers slab_reap_all) */
-    if (mm_pressure_register(MM_PRESSURE_LOW, mm_pressure_builtin_glyph_evict) < 0)
-        klog(LOG_WARN, "MM", "pressure: failed to register glyph cache shrinker");
-    if (mm_pressure_register(MM_PRESSURE_HIGH, mm_pressure_builtin_disk_flush) < 0)
-        klog(LOG_WARN, "MM", "pressure: failed to register disk buffer flusher");
-    if (mm_pressure_register(MM_PRESSURE_CRITICAL, mm_pressure_builtin_slab_reap) < 0)
-        klog(LOG_WARN, "MM", "pressure: failed to register SLAB reaper hook");
-
-    /* Declare the PSI memory stall domain instrumented now that user_vm.c
-     * (and mmap.c) route sleepable page allocations through pmm_alloc_frame_wait(). */
-    quota_stall_declare_instrumented(QUOTA_STALL_MEM);
-
-    /* Initialize the wait-queue timeout timer + DPC. */
-    KeInitializeDpc(&s_waitq_dpc, mm_pressure_waitq_dpc, (void *)0);
-    KeInitializeTimer(&s_waitq_timer);
-
-    /* Arm the 1 Hz single-shot timer + DPC gated on monotonic mono_ns(). */
-    s_last_poll_ns = mono_ns();
+    /* Register built-in shrinkers and initialize kernel_timer_t / KDPC objects
+     * EXACTLY ONCE so recovery retries never double-register callbacks or
+     * call KeInitializeTimer() on an already-linked live timer. */
     first_ticks = mm_pressure_ticks_for_ns(MM_PRESSURE_POLL_INTERVAL_NS, system_get_freq());
+    if (__atomic_exchange_n(&s_subsys_wired, 1, __ATOMIC_ACQ_REL) == 0) {
+        if (mm_pressure_register(MM_PRESSURE_LOW, mm_pressure_builtin_glyph_evict) < 0)
+            klog(LOG_WARN, "MM", "pressure: failed to register glyph cache shrinker");
+        if (mm_pressure_register(MM_PRESSURE_HIGH, mm_pressure_builtin_disk_flush) < 0)
+            klog(LOG_WARN, "MM", "pressure: failed to register disk buffer flusher");
+        if (mm_pressure_register(MM_PRESSURE_CRITICAL, mm_pressure_builtin_slab_reap) < 0)
+            klog(LOG_WARN, "MM", "pressure: failed to register SLAB reaper hook");
 
-    KeInitializeDpc(&s_poll_dpc, mm_pressure_timer_dpc, (void *)0);
-    KeInitializeTimer(&s_poll_timer);
-    KeSetTimer(&s_poll_timer, system_get_ticks() + first_ticks, &s_poll_dpc);
+        /* Declare the PSI memory stall domain instrumented now that user_vm.c
+         * (and mmap.c) route sleepable page allocations through pmm_alloc_frame_wait(). */
+        quota_stall_declare_instrumented(QUOTA_STALL_MEM);
+
+        /* Initialize the wait-queue timeout timer + DPC. */
+        KeInitializeDpc(&s_waitq_dpc, mm_pressure_waitq_dpc, (void *)0);
+        KeInitializeTimer(&s_waitq_timer);
+
+        /* Initialize the 1 Hz single-shot timer + DPC gated on mono_ns(). */
+        KeInitializeDpc(&s_poll_dpc, mm_pressure_timer_dpc, (void *)0);
+        KeInitializeTimer(&s_poll_timer);
+    }
+
+    s_last_poll_ns = mono_ns();
+    mm_pressure_rearm_poll_timer(first_ticks);
 
     __atomic_store_n(&s_ready, 1, __ATOMIC_RELEASE);
     {

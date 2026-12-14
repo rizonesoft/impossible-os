@@ -391,6 +391,12 @@ Poll PMM free-frame count at 1 Hz; broadcast pressure level to registered callba
   - P3, plan pass at `4ddb624e8`, `src/kernel/test/test_pressure.c:598-604`
   - Recommendation: Exercise an isolated first-start failure with kworker unavailable, restore creation capacity, perform a successful PASSIVE_LEVEL allocation, and assert readiness and actual callback execution.
 
+- [ ] Recovery regression can hang the kernel timer ISR
+  - P1, plan pass at `c958be843`, `src/kernel/mm/pressure.c:1149-1166`
+- [ ] Combined startup failure leaves user allocations unable to recover pressure monitoring
+  - P2, plan pass at `c958be843`, `src/kernel/mm/pressure.c:305-313`
+  - Recommendation: Provide a recovery route that creates a standalone system task without inheriting the requesting process's job, or dispatch retries through an independently available kernel-owned execution context. Test both workers initially unavailable, then recover through a user-context allocation with s_worker_started still zero.
+
 
 ---
 
