@@ -839,9 +839,10 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
             continue
         visited.add(cur_m)
         body = all_defs.get(cur_m, "")
-        if "##" in body or re.search(r"\b(?:__LINE__|__COUNTER__)\b", body):
+        if ("##" in body or "%:%:" in body or "??=??=" in body
+                or re.search(r"\b(?:__LINE__|__COUNTER__)\b", body)):
             raise ContractError(
-                f"{rel}: contract macro dependency {cur_m} uses location-dependent __LINE__/__COUNTER__ or token pasting (##)"
+                f"{rel}: contract macro dependency {cur_m} uses location-dependent __LINE__/__COUNTER__ or token pasting (##/%:%:)"
             )
         for tok in re.findall(r"\b[A-Za-z_]\w*\b", body):
             if tok in all_defs and tok not in visited:

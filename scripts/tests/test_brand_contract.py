@@ -1096,6 +1096,11 @@ class ContractGeneration(unittest.TestCase):
         )
         refused(self, self.root, "token pasting")
         helper.write_text(
+            "#define BC_JOIN2(a, b) a %:%: b\n"
+            "#define BC_HELPER_TARGET ((BC_JOIN2(__LI, NE__) >= 300 && BC_JOIN2(__LI, NE__) <= 499) ? 32 : 24)\n"
+        )
+        refused(self, self.root, "token pasting")
+        helper.write_text(
             "#define BC_JOIN2(a, b) a##b\n"
             "#define BC_HELPER_TARGET (24 + BC_JOIN2(__COU, NTER__))\n"
         )
