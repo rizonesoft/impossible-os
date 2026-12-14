@@ -48,7 +48,8 @@ uint32_t heap_get_segment_count(void);
 
 /* Apply configurable maximum heap cap from HKLM\SYSTEM\Memory\HeapMaxMiB,
  * clamped to [1, 256] MiB and never below current total_heap_size. Called
- * after registry_populate_defaults() and registry_load_hives(). */
+ * after registry_populate_defaults() and automatically on live updates to
+ * HKLM\SYSTEM\Memory\HeapMaxMiB via registry.c. */
 void heap_apply_registry_config(void);
 
 /* Returns 1 if `ptr` is inside the kmalloc heap range, 0 if it is
@@ -132,5 +133,6 @@ int      heap_test_verify_all_canaries(void);
 int      heap_test_same_segment(const void *a, const void *b);
 int      heap_test_check_corrupted_canary(void);
 uint64_t heap_test_segment_overhead(uint64_t raw_pages);
+uint64_t heap_test_largest_free_block(void);
 void     heap_test_set_grow_hook(void (*fn)(void *ctx), void *ctx);
 #endif /* KERNEL_TESTS */

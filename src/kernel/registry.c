@@ -25,6 +25,7 @@
  * ============================================================================ */
 
 #include "registry.h"
+#include "kernel/mm/heap.h"
 #include "kernel/sched/spinlock.h"
 #include "kernel/mm/pmm.h"          /* frame-backed key/value pools via the HHDM */
 #include "kernel/nt/nls_cp.h"
@@ -2362,6 +2363,14 @@ static long reg_set_value_direct(reg_key_t *key, const char *lpValueName,
     /* Value set/modified -- notify LAST_SET watchers (covers RegSetValueEx and
      * RegCopyTree, which both funnel value writes through this chokepoint). */
     reg_dispatch_notify(key, REG_NOTIFY_CHANGE_LAST_SET, lpValueName);
+    /* Propagate live HKLM\SYSTEM\Memory\HeapMaxMiB updates to the kernel heap
+     * cap immediately (outside s_crash_ctrl_sync_lock). */
+    if (reg_root_hklm && key->parent && key->parent->parent == reg_root_hklm &&
+        reg_stricmp(key->parent->name, "SYSTEM") == 0 &&
+        reg_stricmp(key->name, "Memory") == 0 &&
+        reg_stricmp(vname, "HeapMaxMiB") == 0) {
+        heap_apply_registry_config();
+    }
     return ERROR_SUCCESS;
 }
 

@@ -778,16 +778,21 @@ static void *kmalloc_locked(size_t req, uint32_t tag)
 #ifdef KERNEL_TESTS
 static void     (*s_test_grow_hook)(void *ctx);
 static void      *s_test_grow_hook_ctx;
+static int        s_test_grow_hook_armed;
 static uint32_t   s_test_grow_hook_pid;
+static uint32_t   s_test_grow_hook_cpu;
 
 void heap_test_set_grow_hook(void (*fn)(void *ctx), void *ctx)
 {
     uint64_t irq_flags;
     struct task *t = task_current();
+    struct per_cpu_data *pc = smp_this_cpu();
     spin_lock_irqsave(&s_heap_lock, &irq_flags);
-    s_test_grow_hook     = fn;
-    s_test_grow_hook_ctx = ctx;
-    s_test_grow_hook_pid = (fn && t) ? t->pid : 0U;
+    s_test_grow_hook       = fn;
+    s_test_grow_hook_ctx   = ctx;
+    s_test_grow_hook_armed = fn ? 1 : 0;
+    s_test_grow_hook_pid   = t ? t->pid : 0U;
+    s_test_grow_hook_cpu   = pc ? pc->cpu_id : 0U;
     spin_unlock_irqrestore(&s_heap_lock, irq_flags);
 }
 #endif
@@ -848,16 +853,21 @@ static void *kmalloc_with_grow(size_t req, uint32_t tag)
         void (*hook)(void *ctx) = (void (*)(void *))0;
         void *hook_ctx = (void *)0;
         struct task *t = task_current();
+        struct per_cpu_data *pc = smp_this_cpu();
         uint32_t cur_pid = t ? t->pid : 0U;
+        uint32_t cur_cpu = pc ? pc->cpu_id : 0U;
 
         spin_lock_irqsave(&s_heap_lock, &irq_flags);
-        if (s_test_grow_hook &&
-            (s_test_grow_hook_pid == 0U || s_test_grow_hook_pid == cur_pid)) {
-            hook                 = s_test_grow_hook;
-            hook_ctx             = s_test_grow_hook_ctx;
-            s_test_grow_hook     = (void (*)(void *))0;
-            s_test_grow_hook_ctx = (void *)0;
-            s_test_grow_hook_pid = 0U;
+        if (s_test_grow_hook_armed && s_test_grow_hook &&
+            s_test_grow_hook_cpu == cur_cpu &&
+            s_test_grow_hook_pid == cur_pid) {
+            hook                   = s_test_grow_hook;
+            hook_ctx               = s_test_grow_hook_ctx;
+            s_test_grow_hook       = (void (*)(void *))0;
+            s_test_grow_hook_ctx   = (void *)0;
+            s_test_grow_hook_armed = 0;
+            s_test_grow_hook_pid   = 0U;
+            s_test_grow_hook_cpu   = 0U;
         }
         spin_unlock_irqrestore(&s_heap_lock, irq_flags);
         if (hook)
@@ -1477,5 +1487,24 @@ int heap_test_check_corrupted_canary(void)
 uint64_t heap_test_segment_overhead(uint64_t raw_pages)
 {
     return heap_segment_overhead_bytes(raw_pages);
+}
+
+uint64_t heap_test_largest_free_block(void)
+{
+    struct heap_segment *seg;
+    uint64_t largest = 0ULL;
+    uint64_t irq_flags;
+
+    spin_lock_irqsave(&s_heap_lock, &irq_flags);
+    for (seg = s_seg_head; seg; seg = seg->next) {
+        struct block_header *curr = seg->first_block;
+        while (curr) {
+            if (curr->is_free && curr->cookie == 0 && curr->size > largest)
+                largest = curr->size;
+            curr = curr->next;
+        }
+    }
+    spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+    return largest;
 }
 #endif /* KERNEL_TESTS */
