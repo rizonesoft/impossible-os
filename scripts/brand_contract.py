@@ -546,18 +546,20 @@ def _pidns_prefix(*, deadline: float | None = None) -> list:
     if not unshare:
         raise ToolchainError("toolchain missing: unshare is required for atomic PID-namespace supervision")
     prefix = [unshare, "--user", "--map-current-user", "--pid", "--fork", "--kill-child=SIGKILL", "--"]
-    probe_timeout = 5.0
-    if deadline is not None:
-        rem = deadline - time.monotonic()
-        if rem <= 0:
-            raise ContractError("brand_contract: deadline exceeded before PID namespace probe")
-        probe_timeout = min(5.0, max(0.0, rem - min(0.05, rem * 0.25)))
+    if deadline is not None and time.monotonic() >= deadline:
+        raise ContractError("brand_contract: deadline exceeded before PID namespace probe")
     probe = subprocess.Popen(
         [*prefix, "true"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         preexec_fn=_set_pdeathsig,
     )
     try:
+        probe_timeout = 5.0
+        if deadline is not None:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                raise subprocess.TimeoutExpired(prefix, 0.0)
+            probe_timeout = min(5.0, max(0.0, rem - min(0.05, rem * 0.25)))
         rc = probe.wait(timeout=probe_timeout)
     except subprocess.TimeoutExpired:
         try:

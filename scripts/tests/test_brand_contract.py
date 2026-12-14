@@ -1843,6 +1843,7 @@ class SubreaperShimReaper(unittest.TestCase):
                 raise subprocess.TimeoutExpired(["unshare"], timeout or 0)
 
         def fake_popen(cmd, *a, **kw):
+            sim_c[0] += 0.002  # simulate 2ms process startup time before wait()
             popen_cmds.append(cmd)
             return SlowProbe()
 
