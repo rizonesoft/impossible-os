@@ -170,18 +170,21 @@ static uint64_t             s_heap_max_bytes = HEAP_DEFAULT_MAX_MIB * HEAP_MIB_B
 static uint64_t             s_seg_canary_secret;
 
 /* Two-Level Segregated Fit (TLSF) O(1) free lists (protected by s_heap_lock).
- * 24 first-level classes x 8 second-level subdivisions = 192 bins (1,536 bytes
- * BSS), covering 16 B .. 1 GiB. Bins in fl=0 (16..112 B) and fl=1 (128..240 B)
- * are exact 16-byte classes. Allocation is loop-free O(1): rounding up to the
- * next bin boundary guarantees node 1 fits. While a block is free (is_free==1,
- * cookie==0), req_size/redzone_front/tag hold free_next/free_prev/seg_idx so
- * struct block_header stays 48 bytes and freed payloads remain zeroed. */
-#define TLSF_SL_BITS   3U
+ * 22 first-level classes x 16 second-level subdivisions = 352 bins (2,816 B
+ * BSS), covering 16 B .. 512 MiB. Bins in fl=0 (16..240 B) and fl=1 (256..496 B)
+ * are exact 16-byte classes (zero mixed sizes up to 496 B; <= 6.25% slack
+ * above 512 B). Allocation is loop-free O(1): rounding up to the next sub-bin
+ * boundary guarantees node 1 fits; insert keeps the largest block at head so
+ * the O(1) floor-bin head check also reuses exact-sized large extents. While a
+ * block is free (is_free==1, cookie==0), req_size/redzone_front/tag hold
+ * free_next/free_prev/seg_idx so struct block_header stays 48 bytes and freed
+ * payloads remain zeroed. */
+#define TLSF_SL_BITS   4U
 #define TLSF_SL_COUNT  (1U << TLSF_SL_BITS)
-#define TLSF_FL_COUNT  24U
+#define TLSF_FL_COUNT  22U
 static struct block_header *s_tlsf_bins[TLSF_FL_COUNT][TLSF_SL_COUNT];
 static uint32_t             s_tlsf_fl_mask;
-static uint8_t              s_tlsf_sl_mask[TLSF_FL_COUNT];
+static uint16_t             s_tlsf_sl_mask[TLSF_FL_COUNT];
 
 static inline struct block_header *heap_free_next(const struct block_header *b)
 {
@@ -208,12 +211,12 @@ static inline void heap_set_free_prev(struct block_header *b,
 static inline void tlsf_mapping_insert(uint64_t size,
                                        uint32_t *out_fl, uint32_t *out_sl)
 {
-    if (size < 128ULL) {
+    if (size < 256ULL) {
         *out_fl = 0U;
         *out_sl = (uint32_t)(size >> 4);
     } else {
         uint32_t msb = 63U - (uint32_t)__builtin_clzll(size);
-        uint32_t fl  = msb - 6U;
+        uint32_t fl  = msb - 7U;
         uint32_t sl  = (uint32_t)((size >> (msb - TLSF_SL_BITS)) & (TLSF_SL_COUNT - 1U));
         if (fl >= TLSF_FL_COUNT) {
             fl = TLSF_FL_COUNT - 1U;
@@ -227,7 +230,7 @@ static inline void tlsf_mapping_insert(uint64_t size,
 static inline void tlsf_mapping_search(uint64_t size,
                                        uint32_t *out_fl, uint32_t *out_sl)
 {
-    if (size >= 256ULL) {
+    if (size >= 512ULL) {
         uint32_t msb  = 63U - (uint32_t)__builtin_clzll(size);
         uint64_t step = 1ULL << (msb - TLSF_SL_BITS);
         size = (size + step - 1ULL) & ~(step - 1ULL);
@@ -245,12 +248,21 @@ static void heap_freelist_insert(const struct heap_segment *seg,
     head = s_tlsf_bins[fl][sl];
 
     b->tag = seg->seg_idx;
-    heap_set_free_prev(b, (struct block_header *)0);
-    heap_set_free_next(b, head);
-    if (head)
-        heap_set_free_prev(head, b);
-    s_tlsf_bins[fl][sl] = b;
-    s_tlsf_sl_mask[fl] |= (uint8_t)(1U << sl);
+    if (!head || b->size >= head->size) {
+        heap_set_free_prev(b, (struct block_header *)0);
+        heap_set_free_next(b, head);
+        if (head)
+            heap_set_free_prev(head, b);
+        s_tlsf_bins[fl][sl] = b;
+    } else {
+        struct block_header *after = heap_free_next(head);
+        heap_set_free_prev(b, head);
+        heap_set_free_next(b, after);
+        heap_set_free_next(head, b);
+        if (after)
+            heap_set_free_prev(after, b);
+    }
+    s_tlsf_sl_mask[fl] |= (uint16_t)(1U << sl);
     s_tlsf_fl_mask     |= (1U << fl);
 }
 
@@ -268,7 +280,7 @@ static void heap_freelist_remove(struct block_header *b)
     if (nxt)
         heap_set_free_prev(nxt, prv);
     if (!s_tlsf_bins[fl][sl]) {
-        s_tlsf_sl_mask[fl] &= (uint8_t)~(1U << sl);
+        s_tlsf_sl_mask[fl] &= (uint16_t)~(1U << sl);
         if (s_tlsf_sl_mask[fl] == 0U)
             s_tlsf_fl_mask &= ~(1U << fl);
     }
