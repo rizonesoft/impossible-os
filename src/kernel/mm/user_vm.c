@@ -28,6 +28,8 @@
 
 struct vm_region {
     uintptr_t base, end;
+    uint32_t  alloc_protect; /* the caller's code for what it reserved with (NT: PAGE_*):
+                              * NtQueryVirtualMemory's AllocationProtect, kept when it changes */
 };
 
 struct vm_space {
@@ -40,8 +42,12 @@ struct vm_space {
     uintptr_t         low;       /* no granule below it is free */
 };
 
+/* A process may hold one reservation per granule of the window (8192 of them),
+ * whatever a region costs: the frames follow from that, not the other way. */
+#define VM_MAX_REGIONS ((uint32_t)((USER_VM_LIMIT - USER_VM_BASE) / USER_VM_GRANULE))
 #define VM_PER_FRAME  ((uint32_t)(VMM_PAGE_SIZE / sizeof(struct vm_region)))
-#define VM_MAX_FRAMES 32u
+#define VM_MAX_FRAMES ((VM_MAX_REGIONS + VM_PER_FRAME - 1u) / VM_PER_FRAME)
+_Static_assert(VM_MAX_FRAMES * VM_PER_FRAME >= VM_MAX_REGIONS, "the list holds one region per granule");
 
 static spinlock_t s_vm_lock = SPINLOCK_INIT;    /* the list of spaces, not what is in them */
 static struct vm_space *s_vm_spaces;    /* one per process that has memory */
@@ -156,14 +162,16 @@ static int vm_room(struct vm_space *s)
     return USER_VM_OK;
 }
 
-/* Add [base, end) to the list; vm_room() came first. Mutex held. */
-static void vm_add(struct vm_space *s, uintptr_t base, uintptr_t end)
+/* Add [base, end), reserved with alloc_protect, to the list; vm_room() came
+ * first. Mutex held. */
+static void vm_add(struct vm_space *s, uintptr_t base, uintptr_t end, uint32_t alloc_protect)
 {
     uint32_t at = vm_index(s, base);
 
     memmove(&s->r[at + 1u], &s->r[at], (s->count++ - at) * sizeof(s->r[0]));
     s->r[at].base = base;
     s->r[at].end = end;
+    s->r[at].alloc_protect = alloc_protect;
 }
 
 /* Take [base, end) out of the region that holds it. A hole in its middle makes
@@ -186,7 +194,7 @@ static void vm_cut(struct vm_space *s, uintptr_t base, uintptr_t end)
     } else {
         r->end = base;
         if (after > end)
-            vm_add(s, end, after);
+            vm_add(s, end, after, r->alloc_protect);
     }
 }
 
@@ -232,6 +240,11 @@ static pte_t *vm_leaf(uintptr_t root, uintptr_t va)
 uint64_t *user_vm_test_leaf(uintptr_t root, uintptr_t va)
 {
     return (uint64_t *)vm_leaf(root, va);
+}
+
+uint32_t user_vm_test_regions_per_frame(void)
+{
+    return VM_PER_FRAME;
 }
 #endif
 
@@ -435,7 +448,8 @@ int user_vm_commit(uintptr_t root, uintptr_t base, uint64_t pages, uint64_t prot
     return rc;
 }
 
-int user_vm_reserve(uintptr_t root, uintptr_t *base, uint64_t pages, int commit, uint64_t prot)
+int user_vm_reserve(uintptr_t root, uintptr_t *base, uint64_t pages, int commit, uint64_t prot,
+                    uint32_t alloc_protect)
 {
     uintptr_t at = *base, end;
     struct vm_space *s;
@@ -467,7 +481,7 @@ int user_vm_reserve(uintptr_t root, uintptr_t *base, uint64_t pages, int commit,
     if (rc == USER_VM_OK)
         rc = vm_room(s);
     if (rc == USER_VM_OK) {
-        vm_add(s, at, end);
+        vm_add(s, at, end, alloc_protect);
         if (commit)
             rc = vm_commit_held(root, at, end, vm_prot_bits(prot));
         if (rc != USER_VM_OK)
@@ -736,6 +750,7 @@ static void vm_query_held(uintptr_t root, const struct vm_space *s, struct user_
     state = vm_state(vm_read(root, out->base));
     out->reserved = 1;
     out->alloc_base = r->base;
+    out->alloc_protect = r->alloc_protect;
     out->committed = state != 0;
     out->prot = state & USER_VM_PROT_MASK;
     while (at < r->end) {

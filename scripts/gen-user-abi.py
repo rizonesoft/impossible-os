@@ -2168,6 +2168,8 @@ SSDT_USER_ALLOWLIST = frozenset({
     'SSDT_NtWriteVirtualMemory',
     'SSDT_NtAllocateVirtualMemory',
     'SSDT_NtProtectVirtualMemory',
+    'SSDT_NtQueryVirtualMemory',         # test_syscall: mprotect keeps AllocationProtect
+    'SSDT_NtFreeVirtualMemory',
     'SSDT_NtQueryInformationProcess',
     'SSDT_NtReadFile',                   # test_fileio: the native file services
     'SSDT_NtLockFile',

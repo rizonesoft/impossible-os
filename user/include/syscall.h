@@ -241,6 +241,27 @@ static inline long sys_netinfo(struct user_net_config *buf, size_t size)
     return syscall2(SYS_NETINFO, (long)buf, (long)size);
 }
 
+/* --- Memory protection --- */
+
+/* Page protection bits for sys_mprotect(); the values are the kernel's
+ * (include/kernel/mm/vmm.h, mmap.h) and the POSIX ones. PROT_NONE makes the
+ * pages inaccessible; PROT_EXEC is honoured only where the page may run. */
+#ifndef PROT_NONE
+#define PROT_NONE   0x00
+#define PROT_READ   0x01
+#define PROT_WRITE  0x02
+#define PROT_EXEC   0x04
+#endif
+
+/* Change the protection of the calling process's pages in [addr, addr+len).
+ * addr must be page-aligned and the range must be memory the process owns
+ * (a private allocation or a loaded image). Returns 0 on success, -1 on a
+ * refused or invalid range; nothing changes on failure. */
+static inline long sys_mprotect(void *addr, size_t len, int prot)
+{
+    return syscall3(SYS_MPROTECT, (long)addr, (long)len, (long)prot);
+}
+
 /* --- Logging --- */
 
 /* Returns the calling task's PID (>= 1; PID 0 is the kernel idle

@@ -603,7 +603,9 @@
 #define SSDT_NtQueryInformationProcess   0x0034
 #define SSDT_NtYieldExecution            0x0044
 #define SSDT_NtAllocateVirtualMemory     0x0050
+#define SSDT_NtFreeVirtualMemory         0x0051
 #define SSDT_NtProtectVirtualMemory      0x0052
+#define SSDT_NtQueryVirtualMemory        0x0053
 #define SSDT_NtReadVirtualMemory         0x0057
 #define SSDT_NtWriteVirtualMemory        0x0058
 #define SSDT_NtCreateEvent               0x0070

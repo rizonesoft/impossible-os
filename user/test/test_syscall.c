@@ -27,6 +27,8 @@
 
 #include "test.h"
 #include "kusd.h"
+#include "ntsys.h"
+#include "abi_numbers.h"   /* SSDT_ numbers and their argument counts */
 
 /* The shared page holds a tick snapshot and can trail the syscall. */
 static uint64_t shared_ticks(volatile const USER_KSYSTEM_TIME *clock,
@@ -255,6 +257,41 @@ int main(void)
          * which is the exact signal ships. */
         UTEST_ASSERT(sys_closehandle(dh) == 0,
                      "sys_closehandle(dir) returns 0");
+    }
+
+    /* ---- SYS_MPROTECT: the public wrapper reaches the kernel --------- *
+     * One read-write private page: made read-only and queried through
+     * NtQueryVirtualMemory (Protect changes, AllocationProtect does not),
+     * made writable again and written, and refused for an unaligned base
+     * and for memory the process does not own. */
+    {
+        unsigned long long base = 0, size = 0x1000ULL, ret = 0;
+        unsigned long long mbi[6] = {0};   /* MEMORY_BASIC_INFORMATION, 48 bytes */
+        long long st = (long long)nt_syscall(SSDT_NtAllocateVirtualMemory, 0xFFFFFFFFFFFFFFFEULL,
+                                             NT_ARG(&base), 0ULL, NT_ARG(&size), 0x3000ULL, 0x04ULL);
+
+        UTEST_ASSERT(st == 0 && base != 0, "a read-write page to protect");
+        if (st == 0 && base != 0) {
+            UTEST_ASSERT(sys_mprotect((void *)base, 0x1000, PROT_READ) == 0,
+                         "sys_mprotect(page, 4096, PROT_READ) returns 0");
+            st = (long long)nt_syscall(SSDT_NtQueryVirtualMemory, 0xFFFFFFFFFFFFFFFEULL, base, 0ULL,
+                                       NT_ARG(mbi), sizeof(mbi), NT_ARG(&ret));
+            UTEST_ASSERT(st == 0 && (unsigned)(mbi[4] >> 32) == 0x02u,
+                         "the page now queries as PAGE_READONLY");
+            UTEST_ASSERT(st == 0 && (unsigned)mbi[2] == 0x04u,
+                         "and AllocationProtect is still PAGE_READWRITE");
+            UTEST_ASSERT(sys_mprotect((void *)base, 0x1000, PROT_READ | PROT_WRITE) == 0,
+                         "sys_mprotect back to PROT_READ | PROT_WRITE returns 0");
+            *(volatile unsigned char *)base = 0x5A;
+            UTEST_ASSERT(*(volatile unsigned char *)base == 0x5A, "and the page takes a write");
+            UTEST_ASSERT(sys_mprotect((void *)(base + 1), 0x1000, PROT_READ) == -1,
+                         "an unaligned base is refused with -1");
+            size = 0;
+            nt_syscall(SSDT_NtFreeVirtualMemory, 0xFFFFFFFFFFFFFFFEULL, NT_ARG(&base), NT_ARG(&size),
+                       0x8000ULL);
+        }
+        UTEST_ASSERT(sys_mprotect((void *)0x100000000000ULL, 0x1000, PROT_READ) == -1,
+                     "memory the process does not own is refused with -1");
     }
 
     UTEST_END();

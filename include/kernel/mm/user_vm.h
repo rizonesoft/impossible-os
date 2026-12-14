@@ -34,8 +34,13 @@
 #define USER_VM_GRANULE  0x10000ULL
 
 /* Reserve `pages` at *base, or where they fit when *base is 0 (*base receives
- * the address); `commit` backs them with zeroed frames too. All or nothing. */
-int user_vm_reserve(uintptr_t root, uintptr_t *base, uint64_t pages, int commit, uint64_t prot);
+ * the address); `commit` backs them with zeroed frames too. All or nothing.
+ * `alloc_protect` is the caller's own code for the protection it asked for (the
+ * NT layer's PAGE_* value, which `prot` cannot hold: PAGE_EXECUTE and
+ * PAGE_EXECUTE_READ map to the same bits), kept with the allocation and given
+ * back by user_vm_query(); 0 when the caller has none. */
+int user_vm_reserve(uintptr_t root, uintptr_t *base, uint64_t pages, int commit, uint64_t prot,
+                    uint32_t alloc_protect);
 /* This and the calls below take a range inside one allocation. Back every page
  * of it; pages that are already committed stay as they are. All or nothing. */
 int user_vm_commit(uintptr_t root, uintptr_t base, uint64_t pages, uint64_t prot);
@@ -59,6 +64,7 @@ struct user_vm_info {
     int       reserved;     /* allocated */
     int       committed;
     uint64_t  prot;         /* committed: its protection */
+    uint32_t  alloc_protect; /* reserved: user_vm_reserve()'s alloc_protect, kept as it was */
 };
 int user_vm_query(uintptr_t root, uintptr_t va, struct user_vm_info *out);
 
@@ -79,6 +85,8 @@ void user_vm_root_gone(uintptr_t root);
 /* The frame request after `frames - 1` more fails; 0 clears it. */
 /* The page-table entry of va. */
 uint64_t *user_vm_test_leaf(uintptr_t root, uintptr_t va);
+/* How many regions one frame of a process's list holds. */
+uint32_t user_vm_test_regions_per_frame(void);
 void user_vm_test_fail_after(uint32_t frames);
 #endif
 

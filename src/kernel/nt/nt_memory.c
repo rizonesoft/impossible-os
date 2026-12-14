@@ -183,7 +183,7 @@ static NTSTATUS NtAllocateVirtualMemory_handler(uint64_t a1, uint64_t a2, uint64
     at = (uintptr_t)start;
     if (base != 0 && at == 0)
         return STATUS_INVALID_PARAMETER;    /* rounds down to the NULL page */
-    rc = reserve ? user_vm_reserve(root, &at, pages, (type & MEM_COMMIT) != 0, prot)
+    rc = reserve ? user_vm_reserve(root, &at, pages, (type & MEM_COMMIT) != 0, prot, (uint32_t)a6)
                  : user_vm_commit(root, at, pages, prot);
     if (rc == USER_VM_NOT_OWNED)
         return STATUS_CONFLICTING_ADDRESSES;    /* commit of what was never reserved */
@@ -347,7 +347,9 @@ static NTSTATUS NtQueryVirtualMemory_handler(uint64_t a1, uint64_t a2, uint64_t 
             mbi.AllocationBase = info.alloc_base;
             mbi.State = info.committed ? MEM_COMMITTED : MEM_RESERVED;
             mbi.Protect = info.committed ? vmm_to_page_protect(info.prot) : 0;
-            mbi.AllocationProtect = mbi.Protect;
+            /* The protection the allocation was made with, not what a later
+             * NtProtectVirtualMemory or mprotect changed it to. */
+            mbi.AllocationProtect = info.alloc_protect ? info.alloc_protect : mbi.Protect;
             mbi.Type = MEM_PRIVATE;
         }
     } else if (root) {

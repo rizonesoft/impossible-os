@@ -79,7 +79,8 @@ Change page permissions on an existing mapping -- essential for W^X policy, JIT 
 **Files:** `include/kernel/mm/vmm.h`, `src/kernel/mm/vmm.c`, `src/kernel/sched/syscall.c`
 
 > [!IMPORTANT]
-> → XREF: `01-boot-platform/TODO-09-cpu-boot-sequencing.md §2` -- EFER.NXE must be set and `CR4.SMEP`/`CR4.SMAP` active before this section is implemented; NX-based protection has no effect without it.
+> → XREF: `01-boot-platform/TODO-09-cpu-boot-sequencing.md §2` -- `EFER.NXE` must be set before this section's NX protection means anything; `cpu_harden()` sets it on the BSP and every AP with a readback, and that is the configuration the tests and the boot matrix run.
+> → XREF: `02-kernel-core/TODO-10-kernel-security-hardening.md §2` -- `CR4.SMEP`/`CR4.SMAP` are not active on any platform yet (`hv_supports_cr4_smep_smap()` returns 0 until kernel PTEs drop User); they guard the kernel from user pages and are not a prerequisite of user page protection here.
 > → XREF: `02-kernel-core/TODO-11-peb-teb-user-abi.md §1` -- TEB allocation is where the guard page below the stack is placed; coordinate guard page size and offset there.
 
 - [ ] Define `PROT_NONE`, `PROT_READ`, `PROT_WRITE`, `PROT_EXEC` constants in `include/kernel/mm/vmm.h`
@@ -276,6 +277,8 @@ Change page permissions on an existing mapping -- essential for W^X policy, JIT 
 - [ ] [record] CPU prerequisite remains inconsistent with the supported configuration
   - P3, reconciliation pass at `8683eda20`, `todo/03-memory-concurrency/TODO-01-vmm-memory-protection.md:81-83`
   - Recommendation: Reference the actual hardening owner and distinguish the effective NX prerequisite from separately deferred SMEP and SMAP enablement.
+- [x] A private allocation keeps the PAGE_* value it was made with (`vm_region.alloc_protect`, through splits and fork): AllocationProtect, PAGE_NOACCESS and PAGE_EXECUTE included; the list holds 8192 regions (round on main, P2)
+- [x] User code can call mprotect: `sys_mprotect()` and `PROT_*` in `user/include/syscall.h`, driven from ring 3 by `test_syscall.exe` with a query of the result (round on main, P2)
 
 ## 2. W^X Enforcement
 
@@ -460,6 +463,10 @@ Map an arbitrary PMM-allocated physical frame into a specific process PML4 at a 
       Filed 2026-07-28 from TODO-21 §19's adversarial review. A runtime `vmm_install_guard_page()` splits the kernel PD entry and clears a PTE in the new page table; a process root cloned earlier still holds the original 2 MiB huge value, so the guard is not present under that CR3 and a stack overflow crosses it silently. Needs either a live-root registry that replays kernel-PD mutations, or sharing the kernel PD by reference -- which conflicts with the per-entry User clearing this clone performs.
 - [ ] Privatize cloned kernel PDs before splitting a huge page outside PD[4]: `vmm_create_user_pml4` shares PDPT[1..511] by raw pointer, so `uthread_create` PDPT[1] stacks mutate the global kernel PD. Filed from D01 T10 §8; consumer D02 T11 §14.
 - [ ] Make `task_exec` fork+exec private-frame remap atomic under OOM: on `pmm_alloc_frame` failure it continues into `exec_load` and corrupts the parent image; preallocate-or-rollback and fail exec. Filed from D01 T10 §8; see TODO-05 §1 COW fork.
+- [ ] Ring-3 test of `sys_mprotect` on a PE image page and under a CORE-only pledge (the dispatcher's two other paths; private memory is covered by `test_syscall.exe`)
+- [ ] Raise the user probe ceiling `MM_USER_PROBE_ADDRESS` (0x7FFF0000) to the x64 user range (Windows: 0x7FFFFFFF0000) so NT output buffers in a PE image's `.data` above 2 GiB are accepted
+  - From the TODO-01 section 1 round on main (P2): an x64 PE at its default ImageBase 0x140000000 passing a `.data` result buffer to NtProtectVirtualMemory, NtQueryVirtualMemory or any NT call gets STATUS_ACCESS_VIOLATION from `ProbeForWrite` (`include/kernel/nt/zw.h:62`).
+  - 35 uses across the kernel: `cpu_security.c` user_va classification, `env.c`, the SSDT tests; keep KUSD at 0x7FFE0000. Done when a ring-3 PE above 4 GiB queries into its own `.data`, and a kernel address is still refused.
 - [ ] In the `task_exec` private-frame remap loop, zero via `zero_page` not a scalar qword loop, and batch one TLB flush after all PTEs install instead of per-page INVLPG. Filed from D01 T10 §8 perf review.
 
 **Test checkpoint:** Unit test passes (pattern write through identity map, read through mapped user VA). `task_exec()` path still works (it uses `vmm_set_user_page()` for the ELF range, which is unchanged). Boot completes normally on QEMU WHPX, TCG, VirtualBox, bare metal.
