@@ -619,62 +619,6 @@ def bus_dir() -> Path:
     return state_dir() / "bus"
 
 
-INTEGRATOR_LEASE = "live.json"     # in the integrator's state directory, bus_dir() / "integrator"
-INTEGRATOR_GRACE = 900.0           # seconds a lease outlives its owner's last write
-INTEGRATOR_SKEW = 60.0             # a lease written later than this past now is malformed, not live for longer
-
-
-def integrator_lease_path() -> Path:
-    return bus_dir() / "integrator" / INTEGRATOR_LEASE
-
-
-def boot_clock() -> tuple[str, float]:
-    """(this boot's id, seconds since it began): an elapsed clock no wall-clock step moves, and the boot it counts
-    in, so a lease's age is measured on it while the boot matches (the integrator handover)."""
-    try:
-        boot = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
-    except OSError:
-        boot = ""
-    return boot, time.clock_gettime(time.CLOCK_BOOTTIME)
-
-
-def integrator_live(now: float | None = None) -> bool:
-    """Whether the scripted integrator takes new batches (the integrator handover): its lease names an owner that still
-    runs with the same start time, or one whose last write is under INTEGRATOR_GRACE seconds old. No lease is not
-    live; a lease that cannot be read or does not hold what the integrator writes is refused, never guessed."""
-    path = integrator_lease_path()
-    try:
-        rec = json.loads(_read_record(path).decode("utf-8"))
-    except FileNotFoundError:
-        return False
-    except (OSError, ValueError) as exc:
-        raise LaneError(f"the integrator's lease {path} cannot be read ({exc}); "
-                        "remove it once no integrator runs") from None
-    now = time.time() if now is None else now
-    pid, start, at = (rec.get("pid"), rec.get("start"), rec.get("at")) if isinstance(rec, dict) else (None,) * 3
-    boot, up = (rec.get("boot"), rec.get("up")) if isinstance(rec, dict) else (None, None)
-    if (type(pid) is not int or pid <= 0 or not isinstance(start, str) or not start
-            or type(at) not in (int, float) or not math.isfinite(at)
-            or (boot is not None and (not isinstance(boot, str) or type(up) not in (int, float)
-                                      or not math.isfinite(up)))):
-        raise LaneError(f"the integrator's lease {path} is malformed; remove it once no integrator runs")
-    this_boot, up_now = boot_clock() if boot else (None, None)
-    if boot and boot != this_boot:
-        # A lease from an earlier boot names an owner that cannot still run, whatever process now holds its pid:
-        # a start time counts from boot, so a later boot can repeat both.
-        return False
-    if proc_state(pid, start) == ALIVE:
-        return True
-    if boot:
-        # The grace runs on the boot's elapsed clock, so a wall-clock step (backward or forward) never stretches
-        # or cuts it.
-        if up > up_now + INTEGRATOR_SKEW:
-            raise LaneError(f"the integrator's lease {path} is malformed; remove it once no integrator runs")
-        return up_now - up < INTEGRATOR_GRACE
-    if at > now + INTEGRATOR_SKEW:          # a lease written before the boot clock: wall time, as it was
-        raise LaneError(f"the integrator's lease {path} is malformed; remove it once no integrator runs")
-    return now - at < INTEGRATOR_GRACE
-
 
 BUS_LOCK_SECS = 10.0
 
@@ -689,7 +633,7 @@ def bus_lock(timeout: float = BUS_LOCK_SECS, shared: bool = False):
     """Exclusive flock over all lane records and direct bus metadata, taken within TIMEOUT and the command's
     deadline (the single-transaction lane lifecycle: a suspended `lane_bus.py status` holding it hung `stop all` forever).
     `shared`: a reader's lock (LOCK_SH) through a read-only descriptor, for a reader that writes nothing and may run
-    where the state directory is mounted read-only (the integrator's sandboxed commit gates); it still excludes
+    where the state directory is mounted read-only (a sandboxed commit gate); it still excludes
     every writer. With no lock file yet no writer has ever held the bus, and the read goes on without one."""
     b = bus_dir()
     lock_path = b / "bus.lock"
@@ -838,27 +782,10 @@ def dynamic_leases(lane_map: dict, lane_states: dict[str, str] | None = None) ->
     return leases
 
 
-_LEGACY_INTEGRATOR = object()
-
-
-def _claim_integrator_tree(entry: dict):
-    """Resolved attempt_tree when CLAIM is held by an active integrator attempt, _LEGACY_INTEGRATOR when a
-    pre-upgrade main-owned integrating/rolling-back claim omits attempt_tree (fail-closed), else None."""
-    if entry.get("owner") != MAIN or entry.get("state") not in ("integrating", "rolling-back"):
-        return None
-    if "attempt_tree" not in entry:
-        return _LEGACY_INTEGRATOR
-    tree = entry.get("attempt_tree")
-    if isinstance(tree, str) and tree.strip():
-        return Path(tree).resolve()
-    return None
-
 
 def active_section_claims() -> dict[tuple[str, int], str]:
     """Read active section claims from bus/claims.json -> {(todo_file, section_n): owner}.
-    Returns empty dict if absent; returns {("", -1): "unknown"} if unreadable/corrupt while claims exist.
-    Claims held by an active integrator attempt (owner=main with attempt_tree set on the claim) are
-    reported under owner 'integrator' so runner triage treats them as reserved."""
+    Returns empty dict if absent; returns {("", -1): "unknown"} if unreadable/corrupt while claims exist."""
     claims_path = bus_dir() / "claims.json"
     try:
         raw = _read_record(claims_path, max_bytes=CLAIMS_MAX)
@@ -886,8 +813,6 @@ def active_section_claims() -> dict[tuple[str, int], str]:
         sec = entry.get("section")
         own = entry.get("owner")
         if isinstance(tf, str) and isinstance(sec, int) and not isinstance(sec, bool) and isinstance(own, str) and own:
-            if _claim_integrator_tree(entry) is not None:
-                own = "integrator"
             out[(tf, sec)] = own
     return out
 
@@ -939,10 +864,8 @@ def stop_pending(lane: str) -> bool:
         return True
 
 
-def active_claim_leases(self_worktree: Path | None = None) -> tuple[dict[str, list[str]], bool]:
-    """Read active non-landed claim leases from bus/claims.json -> ({owner: [paths]}, damaged).
-    When SELF_WORKTREE matches an active integrator attempt's attempt_tree, that attempt's lease stays
-    under MAIN so the integrator's own stamp commit is allowed while runner callers see 'integrator'."""
+def active_claim_leases() -> tuple[dict[str, list[str]], bool]:
+    """Read active non-landed claim leases from bus/claims.json -> ({owner: [paths]}, damaged)."""
     claims_path = bus_dir() / "claims.json"
     try:
         raw = _read_record(claims_path, max_bytes=CLAIMS_MAX)
@@ -959,7 +882,6 @@ def active_claim_leases(self_worktree: Path | None = None) -> tuple[dict[str, li
             return {}, True
     except (ValueError, TypeError, RecursionError):
         return {}, True
-    self_resolved = self_worktree.resolve() if self_worktree is not None else None
     out: dict[str, list[str]] = {}
     for entry in claims.values():
         if not isinstance(entry, dict):
@@ -976,9 +898,6 @@ def active_claim_leases(self_worktree: Path | None = None) -> tuple[dict[str, li
             return {}, True
         if own != MAIN and not (own in MANUAL_LANE_NAMES and entry.get("manual") is True) and any(covers_orchestrator_only(p) for p in lp):
             return {}, True
-        int_tree = _claim_integrator_tree(entry)
-        if int_tree is _LEGACY_INTEGRATOR or (isinstance(int_tree, Path) and (self_resolved is None or self_resolved != int_tree)):
-            own = "integrator"
         out.setdefault(own, []).extend(lp)
     return out, False
 
@@ -1705,16 +1624,16 @@ def check_staged(cwd: Path, replay: bool = False) -> int:
             with bus_lock(shared=True):            # a read: the gate may run with the state mounted read-only
                 lane_states = states(lane_map)
                 leases = dynamic_leases(lane_map, lane_states)
-                c_leases, claims_bad = active_claim_leases(self_worktree=toplevel)
+                c_leases, claims_bad = active_claim_leases()
         else:
             lane_states = states(lane_map)
             leases = dynamic_leases(lane_map, lane_states)
-            c_leases, claims_bad = active_claim_leases(self_worktree=toplevel)
+            c_leases, claims_bad = active_claim_leases()
             if bus_dir().exists():
                 with bus_lock(shared=True):
                     lane_states = states(lane_map)
                     leases = dynamic_leases(lane_map, lane_states)
-                    c_leases, claims_bad = active_claim_leases(self_worktree=toplevel)
+                    c_leases, claims_bad = active_claim_leases()
         if claims_bad:
             raise LaneError("bus/claims.json cannot be read or is damaged")
         ident = caller_identity()
@@ -1928,7 +1847,7 @@ def _stop_journal() -> dict:
     try:                                             # a FIFO or a huge file in its place never blocks a stop
         data = json.loads(_read_record(path).decode("utf-8"))
     except FileNotFoundError:
-        return {"at": {}, "last": {}, "gen": 0, "integrator_gen": 0}
+        return {"at": {}, "last": {}, "gen": 0}
     except (OSError, ValueError) as exc:
         raise LifeError(f"cannot read the stop request {path} ({exc}); fix or remove it, then retry") from None
     def lanes_ok(m) -> bool:
@@ -1937,15 +1856,17 @@ def _stop_journal() -> dict:
         raise LifeError(f"the stop request {path} is not one a lane command writes; fix or remove it, then retry")
     if set(data) == {"at", "root"}:                   # the shape before the counter
         at = data["at"]
-        return {"at": dict(at), "last": dict(at), "gen": max(at.values(), default=0), "integrator_gen": 0}
+        return {"at": dict(at), "last": dict(at), "gen": max(at.values(), default=0)}
+    # `integrator_gen` was written by the retired scripted integrator's stop reconciliation: still read, never
+    # written, so a journal an older checkout left behind loads unchanged.
     ig = data.get("integrator_gen", 0)
     if not ({"at", "last", "gen", "root"} <= set(data) <= {"at", "last", "gen", "root", "integrator_gen"}) \
             or not lanes_ok(data.get("last")) \
             or type(data.get("gen")) is not int or data["gen"] < 0 \
-            or type(ig) is not int or ig < 0 or ig > data["gen"] \
+            or type(ig) is not int or ig < 0 \
             or any(v > data["gen"] for v in (*data["at"].values(), *data["last"].values())):
         raise LifeError(f"the stop request {path} is not one a lane command writes; fix or remove it, then retry")
-    return {"at": data["at"], "last": data["last"], "gen": data["gen"], "integrator_gen": ig}
+    return {"at": data["at"], "last": data["last"], "gen": data["gen"]}
 
 
 def _stop_request_at() -> dict[str, int]:
@@ -1969,32 +1890,27 @@ def _stop_request() -> set[str]:
     return set(_stop_request_at())
 
 
-def _stop_request_update(add: tuple[str, ...] = (), drop: str = "", upto: int = 0, *, clear_integrator: bool = False) -> int:
+def _stop_request_update(add: tuple[str, ...] = (), drop: str = "", upto: int = 0) -> int:
     """Name every lane in ADD in the pending stop in ONE write, at one new generation (so a start that
     began earlier can tell this stop came after it), or remove DROP from the pending stops once the stop
     requested at UPTO is finished: one requested later is a newer stop, and stays for whoever finishes it.
     Each lane's latest generation is kept after its stop is finished. Returns the generation written."""
     with _flock(state_dir() / "locks" / "stop-request.lock", 10, "the stop request lock"):
-        return _stop_request_write(add, drop, upto, clear_integrator=clear_integrator)
+        return _stop_request_write(add, drop, upto)
 
 
-def _stop_request_write(add: tuple[str, ...] = (), drop: str = "", upto: int = 0, *, clear_integrator: bool = False) -> int:
+def _stop_request_write(add: tuple[str, ...] = (), drop: str = "", upto: int = 0) -> int:
     """_stop_request_update's write, for a caller that already holds the journal lock."""
     j = _stop_journal()
-    at, last, gen, ig = dict(j["at"]), dict(j["last"]), j["gen"], j["integrator_gen"]
+    at, last, gen = dict(j["at"]), dict(j["last"]), j["gen"]
     if add:
         gen += 1
         at.update({one: gen for one in add})
         last.update({one: gen for one in add})
-        ig = gen  # atomic with the stop publication: every stop reconciles integrator state
     if drop and at.get(drop, 0) <= upto:
         at.pop(drop, None)
-    if clear_integrator and (upto == 0 or ig <= upto):
-        ig = 0
-    if (at, last, gen, ig) != (j["at"], j["last"], j["gen"], j["integrator_gen"]):
+    if (at, last, gen) != (j["at"], j["last"], j["gen"]):
         payload = {"at": dict(sorted(at.items())), "gen": gen, "last": dict(sorted(last.items())), "root": str(LIFE_ROOT)}
-        if ig:
-            payload["integrator_gen"] = ig
         _atomic_write(_stop_request_path(), json.dumps(payload, sort_keys=True) + "\n")
     return gen
 
@@ -2958,290 +2874,6 @@ def _lane_path(life: dict) -> str:
     return life.get("path") or os.environ.get("PATH", "")
 
 
-def _integrator_state_dir() -> Path:
-    return bus_dir() / "integrator"
-
-
-def _read_serve_record(path: Path, max_bytes: int = 65536) -> dict | None:
-    """Bounded, non-blocking regular-file JSON read for `serve.json` (never blocks on a FIFO or follows symlinks)."""
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        fd = os.open(path, flags)
-    except OSError:
-        return None
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
-            return None
-        chunks = []
-        left = max_bytes + 1
-        while left > 0:
-            buf = os.read(fd, min(8192, left))
-            if not buf:
-                break
-            chunks.append(buf)
-            left -= len(buf)
-        data = b"".join(chunks)
-        if len(data) > max_bytes:
-            return None
-        raw = json.loads(data.decode("utf-8"))
-        return raw if isinstance(raw, dict) else None
-    except (OSError, ValueError):
-        return None
-    finally:
-        os.close(fd)
-
-
-def _integrator_stop_pending() -> int:
-    """Generation of pending integrator shutdown reconciliation in the stop journal, or 0 when clear."""
-    try:
-        return int(_stop_journal().get("integrator_gen") or 0)
-    except LifeError:
-        return 0
-
-
-def _clear_integrator_stop_pending(upto: int = 0) -> None:
-    with contextlib.suppress(LifeError, OSError):
-        _stop_request_update(upto=upto, clear_integrator=True)
-
-
-@contextlib.contextmanager
-def _integrator_ctrl_lock(end: float):
-    """Serialize integrator start/stop reconciliation across concurrent lane starts, stops, and finishers
-    within the caller's single absolute deadline END (already capped by `_left()`)."""
-    path = state_dir() / "integrator-ctrl.lock"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    try:
-        while True:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.monotonic() >= end:
-                    raise LifeError("timed out waiting for integrator control lock", 2) from None
-                time.sleep(min(0.05, max(0.0, end - time.monotonic())))
-        yield
-    finally:
-        with contextlib.suppress(OSError):
-            fcntl.flock(fd, fcntl.LOCK_UN)
-        os.close(fd)
-
-
-def _integrator_serve_alive(state: Path | None = None) -> tuple[bool, dict | None]:
-    """Return (alive, serve_record) for the single integrator daemon (`serve.json` + `serve.lock`)."""
-    st = state if state is not None else _integrator_state_dir()
-    rec = _read_serve_record(st / "serve.json")
-    if rec is not None:
-        pid, start = rec.get("pid"), rec.get("start")
-        if isinstance(pid, int) and isinstance(start, str) and start and proc_state(pid, start) == ALIVE:
-            return True, rec
-    lock_path = st / "serve.lock"
-    if lock_path.exists():
-        try:
-            fd = os.open(lock_path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                fcntl.flock(fd, fcntl.LOCK_UN)
-            except BlockingIOError:
-                return True, rec
-            finally:
-                os.close(fd)
-        except OSError:
-            pass
-    return False, rec
-
-
-@contextlib.contextmanager
-def _bounded_deadline(end: float):
-    """Temporarily cap lanes._DEADLINE to END so nested _bus_owner/_runner_live/_stop_request_update calls
-    share the caller's single absolute deadline."""
-    global _DEADLINE
-    prev = _DEADLINE
-    _DEADLINE = end if prev is None else min(prev, end)
-    try:
-        yield
-    finally:
-        _DEADLINE = prev
-
-
-def _serve_stopping_matches(st: Path, rec: dict | None) -> bool:
-    """True when `serve.stopping` marks the currently recorded daemon `(pid, start)` as already committed to shutdown."""
-    if not isinstance(rec, dict):
-        return False
-    mark = _read_serve_record(st / "serve.stopping")
-    return bool(mark and mark.get("pid") == rec.get("pid") and mark.get("start") == rec.get("start"))
-
-
-def _mark_serve_stopping(st: Path, pid: int, start: str) -> None:
-    fd, tmp_name = tempfile.mkstemp(prefix=".serve.stopping.", dir=st)
-    tmp = Path(tmp_name)
-    try:
-        payload = (json.dumps({"pid": pid, "start": start}, sort_keys=True) + "\n").encode("utf-8")
-        try:
-            os.write(fd, payload)
-        finally:
-            os.close(fd)
-        os.replace(tmp, st / "serve.stopping")
-    except Exception:
-        with contextlib.suppress(OSError):
-            tmp.unlink(missing_ok=True)
-
-
-def _clear_serve_stopping(st: Path) -> None:
-    with contextlib.suppress(OSError):
-        (st / "serve.stopping").unlink(missing_ok=True)
-
-
-def _ensure_integrator(lane: str = "", began: int | None = None) -> bool:
-    """Start one `scripts/overnight/integrate.py serve` instance beside a live runner if none is already alive.
-    Serialized under `_integrator_ctrl_lock` with one deadline capped by `_left()` (propagated to nested waits
-    and cleanup); rejects superseded starts and never reuses a daemon already committed to shutdown."""
-    end = time.monotonic() + _left(5.0)
-    with _bounded_deadline(end), _integrator_ctrl_lock(end):
-        try:
-            _bus_owner(bind=False)
-        except ForeignBus:
-            return False
-        if lane and began is not None and _stop_last(lane) > began:
-            return False
-        if lane and lane != MAIN:
-            life, _ = read_life(lane)
-            if not life.get("armed"):
-                return False
-        if not _runner_live():
-            return False
-        st = _integrator_state_dir()
-        st.mkdir(parents=True, exist_ok=True)
-        alive, rec = _integrator_serve_alive(st)
-        if alive and _serve_stopping_matches(st, rec):
-            # Previous daemon is already committed to shutdown: wait within our deadline for it to retire before
-            # clearing shutdown intent or launching a replacement.
-            while alive and time.monotonic() < end - 0.35:
-                time.sleep(min(0.05, max(0.0, (end - 0.35) - time.monotonic())))
-                alive, rec = _integrator_serve_alive(st)
-            if alive:
-                raise LifeError("previous integrator daemon is still stopping; retry start", 2)
-            _clear_serve_stopping(st)
-        _clear_integrator_stop_pending()
-        if alive:
-            return False
-        if time.monotonic() >= end - 0.35:
-            raise LifeError("integrator startup budget exhausted before launch", 2)
-        script = LIFE_ROOT / "scripts" / "overnight" / "integrate.py"
-        if not script.is_file():
-            raise LifeError(f"integrator script missing at {script}")
-        env = dict(os.environ)
-        env["XDG_STATE_HOME"] = str(state_dir().parent.parent)
-        env["IMPOSSIBLE_OS_PRIMARY_ROOT"] = str(LIFE_ROOT)
-        err_fd, err_name = tempfile.mkstemp(prefix=".serve-launch-", dir=st)
-        err_log = Path(err_name)
-        try:
-            proc = subprocess.Popen(
-                [sys.executable, str(script), "serve"],
-                cwd=str(LIFE_ROOT),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=err_fd,
-                env=env,
-                start_new_session=True,  # LIFECYCLE-WAIVER: persistent integrator daemon stopped cooperatively by _stop_integrator
-            )
-            # Reserve 0.25s within `end` for cleanup/reap so total startup never exceeds the command deadline.
-            pub_end = max(time.monotonic(), end - 0.25)
-            while time.monotonic() < pub_end:
-                rc = proc.poll()
-                if rc is not None:
-                    if rc == 75:  # EXIT_BUSY: another instance raced and won
-                        alive_race, _ = _integrator_serve_alive(st)
-                        if alive_race:
-                            return False
-                    diag = os.pread(err_fd, 400, 0).decode("utf-8", errors="replace").strip()
-                    raise LifeError(f"integrator daemon exited during startup (rc={rc}): {diag or 'no stderr'}")
-                alive_now, rec_now = _integrator_serve_alive(st)
-                if alive_now and rec_now is not None and rec_now.get("pid") == proc.pid:
-                    return True
-                time.sleep(min(0.05, max(0.0, pub_end - time.monotonic())))
-            # Final check before timing out: if it published right at the deadline, accept it cleanly.
-            alive_now, rec_now = _integrator_serve_alive(st)
-            if alive_now and rec_now is not None and rec_now.get("pid") == proc.pid:
-                return True
-            # Cooperative SIGTERM (never SIGKILL on the group, which would bypass step child-session cleanup).
-            with contextlib.suppress(ProcessLookupError, OSError):
-                os.kill(proc.pid, signal.SIGTERM)
-            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-                proc.wait(timeout=max(0.05, end - time.monotonic()))
-            diag = os.pread(err_fd, 400, 0).decode("utf-8", errors="replace").strip()
-            raise LifeError(f"integrator daemon did not publish serve.json within deadline: {diag or 'no stderr'}", 2)
-        finally:
-            with contextlib.suppress(OSError):
-                os.close(err_fd)
-            with contextlib.suppress(OSError):
-                err_log.unlink(missing_ok=True)
-
-
-def _any_other_lane_live(exclude: tuple[str, ...] = ()) -> bool:
-    """True when any mapped worker lane outside EXCLUDE still has a live writer or armed lifecycle."""
-    try:
-        lm = working_map(LIFE_ROOT)
-        mapped = lm.get("lanes") or {}
-        names = [n for n in LIFE_LANES[1:] if n not in exclude and n in mapped]
-    except Exception:  # noqa: BLE001
-        names = [n for n in LIFE_LANES[1:] if n not in exclude]
-    for one in names:
-        life, _ = read_life(one)
-        if life.get("armed") or _running(life, "writer") == ALIVE:
-            return True
-    return False
-
-
-def _stop_integrator(timeout: float = 15.0, *, force: bool = True, stop_gen: int | None = None) -> bool:
-    """Stop the integrator daemon cooperatively via SIGTERM under `_integrator_ctrl_lock`, sharing one absolute
-    deadline capped by `_left(timeout)` and propagated into nested waits."""
-    end = time.monotonic() + _left(timeout)
-    try:
-        with _bounded_deadline(end), _integrator_ctrl_lock(end):
-            ig = _integrator_stop_pending()
-            pending_before = _stop_request_at()
-            if force and stop_gen is not None and ig < stop_gen and _runner_live():
-                return True
-            if not force:
-                if _any_other_lane_live():
-                    if not pending_before:
-                        _clear_integrator_stop_pending(upto=ig)
-                    return True
-            st = _integrator_state_dir()
-            signalled: set[tuple[int, str]] = set()
-            while True:
-                alive, rec = _integrator_serve_alive(st)
-                if not alive:
-                    _clear_serve_stopping(st)
-                    if not pending_before and not _stop_request_at():
-                        _clear_integrator_stop_pending(upto=ig)
-                    return True
-                pid = rec.get("pid") if isinstance(rec, dict) else None
-                start = rec.get("start") if isinstance(rec, dict) else None
-                if isinstance(pid, int) and isinstance(start, str) and start and proc_state(pid, start) == ALIVE:
-                    key = (pid, start)
-                    if key not in signalled:
-                        _mark_serve_stopping(st, pid, start)
-                        with contextlib.suppress(ProcessLookupError, OSError):
-                            os.kill(pid, signal.SIGTERM)
-                        signalled.add(key)
-                    with contextlib.suppress(ChildProcessError):
-                        os.waitpid(pid, os.WNOHANG)
-                if time.monotonic() >= end:
-                    break
-                time.sleep(min(0.05, max(0.0, end - time.monotonic())))
-            alive_after, _ = _integrator_serve_alive(st)
-            if not alive_after:
-                _clear_serve_stopping(st)
-                if not pending_before and not _stop_request_at():
-                    _clear_integrator_stop_pending(upto=ig)
-                return True
-            return False
-    except LifeError:
-        return False
-
 
 def _ensure_heartbeat(lane: str, life: dict) -> None:
     if _running(life, "heartbeat") != DEAD:
@@ -3688,7 +3320,6 @@ def life_start(lane: str, mode: str, began: int | None = None) -> int:
         if rc != 0:
             raise LifeError(f"scripts/run.sh start --engine claude failed or ran out of time for {lane}",
                             2 if rc in (2, 124) else 1)
-        _ensure_integrator(lane=lane, began=began)
         return 0
     _bus_owner(bind=False)
     for tool in ("tmux", "git"):
@@ -3767,7 +3398,6 @@ def life_start(lane: str, mode: str, began: int | None = None) -> int:
             write_life(lane, life)
             _finish_stop(lane, life)
             raise
-    _ensure_integrator(lane=lane, began=began)
     return 0
 
 
@@ -4235,10 +3865,6 @@ def life_stop(lane: str) -> int:
             _ensure_finisher(MAIN)
         elif not main_failed:
             _stop_request_update(drop=MAIN, upto=main_gen)
-    if not _stop_integrator(force=(lane == "all" or MAIN in lanes_to), stop_gen=main_gen if MAIN in lanes_to else gen):
-        failed.append(LifeError("integrator daemon did not stop within its grace window; retry stop", 2))
-        for one in lanes_to:
-            _ensure_finisher(one)
     if failed:
         # A timeout anywhere keeps the timeout status (2), whichever lock or call ran out of time.
         raise LifeError("; ".join(dict.fromkeys(str(e) for e in failed)), 2 if any(e.code == 2 for e in failed) else 1)
@@ -4262,7 +3888,6 @@ def _foreign_bus_stop(lanes: tuple[str, ...], exc: ForeignBus) -> None:
     if any(read_life(one)[0].get("root") == str(LIFE_ROOT) for one in lanes) or not (MAIN in lanes and engine is True):
         for one in lanes:
             _stop_request_update(drop=one, upto=at.get(one, 0))
-        _clear_integrator_stop_pending()
         raise exc
     for one in lanes:
         if one != MAIN:
@@ -4272,7 +3897,7 @@ def _foreign_bus_stop(lanes: tuple[str, ...], exc: ForeignBus) -> None:
         _ensure_finisher(MAIN)
         raise LifeError("scripts/run.sh stop failed or ran out of time for main; run "
                         "'bash scripts/lane.sh stop orchestrator' again", 2) from None
-    _stop_request_update(drop=MAIN, upto=at.get(MAIN, 0), clear_integrator=True)
+    _stop_request_update(drop=MAIN, upto=at.get(MAIN, 0))
 
 
 # --- the finisher (the single-transaction lane lifecycle) -------------------------------------------------------------
@@ -4403,15 +4028,12 @@ def _finish_pending(lane: str) -> None:
     owns it takes the stop's own decision (_foreign_bus_stop)."""
     j = _stop_journal()
     gen = j["at"].get(lane, 0)
-    ig_seen = int(j.get("integrator_gen") or 0)
-    if not gen and not ig_seen:
+    if not gen:
         return                                       # already finished: a second finisher acts on nothing
     try:
         _bus_owner(bind=False)
     except ForeignBus as exc:
-        if gen:
-            _foreign_bus_stop((lane,), exc)
-        _clear_integrator_stop_pending(upto=ig_seen)
+        _foreign_bus_stop((lane,), exc)
         return
     err: Exception | None = None
     try:
@@ -4424,10 +4046,6 @@ def _finish_pending(lane: str) -> None:
             raise LifeError("scripts/run.sh stop failed or ran out of time for main", 2)
         if err is None:
             _stop_request_update(drop=MAIN, upto=gen)
-    stop_gen = gen or ig_seen
-    if stop_gen:
-        if not _stop_integrator(force=(lane == MAIN), stop_gen=stop_gen):
-            err = err or LifeError("integrator daemon did not stop within its grace window", 2)
     if err is not None:
         raise err
 
@@ -4490,7 +4108,7 @@ def life_finish(lane: str) -> int:
                     _log(lane, f"stop finisher: {exc}; retrying in {delay:g}s")
             try:
                 with _journal_lock():
-                    if lane not in _stop_request_at() and not _integrator_stop_pending():
+                    if lane not in _stop_request_at():
                         os.close(fd)                 # released under the journal lock (see above)
                         fd = -1
                         return 0

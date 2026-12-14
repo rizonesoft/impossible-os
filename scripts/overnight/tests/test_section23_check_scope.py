@@ -341,7 +341,7 @@ def test_verify_tier_kept_disk_handoff_isolated_retry_and_lock_cancellation(tmp_
     assert "KEEP_DISK=1" not in seen[0][0] and seen[0][1] == "1" and len(seen[0][2]) == 1 and seen[0][3] is True
     assert "KEEP_DISK=1" in seen[1][0] and seen[1][1] == "1" and len(seen[1][2]) == 1 and seen[1][3] is True
 
-    # 2) Isolated ci-parity retry (like integrate.py base_run) does NOT inject KEEP_DISK=1.
+    # 2) Isolated ci-parity retry (an isolated retry) does NOT inject KEEP_DISK=1.
     seen.clear()
     ok2, _res2 = verify_tier.run_checks([parity_entry], root=repo, runner=_fake_runner)
     assert ok2 is True and len(seen) == 1
@@ -551,7 +551,6 @@ def test_cancellation_with_descendant_keeps_lock_until_reaped(tmp_path: Path):
     cancels a supervisor whose descendant delays exit on SIGTERM, a background thread probing
     `.boot-conf.lock` must NOT acquire the lock until strictly after the descendant exits."""
     import threading
-    import integrate
 
     repo = _init_git_repo(tmp_path)
     ready_file = tmp_path / "desc-ready"
@@ -715,38 +714,6 @@ def test_generated_only_receipt_survives_full_worker_handoff_and_import(tmp_path
     assert imported_round.get("generated_only_dirty") is True
     assert review_pin.worktree_is_clean(imported_round) is True
 
-
-def test_integrate_check_env_preserves_boot_conf_lock_held_and_contended_lock_spends_budget(tmp_path: Path):
-    import integrate as integ
-    repo = _init_git_repo(tmp_path)
-    # 1) check_env() alone uses `env -i` (strips BOOT_CONF_LOCK_HELD), while injecting
-    #    `["env", "BOOT_CONF_LOCK_HELD=1"]` after prefix preserves it inside the child.
-    probe = integ.check_env() + ["env", "BOOT_CONF_LOCK_HELD=1", "sh", "-c", 'printf "%s" "$BOOT_CONF_LOCK_HELD"']
-    r = subprocess.run(probe, capture_output=True, text=True, check=True)
-    assert r.stdout == "1"
-
-    # 2) Contended .boot-conf.lock spending the entire budget refuses to launch build (exit 124).
-    plan = verify_tier.checks("product", ["src/a.c"], root=repo)
-    build_entry = next(c for c in plan if c["label"] == "build")
-    parity_entry = next(c for c in plan if c["label"] == "ci-parity")
-    launched = []
-
-    def _never_runner(argv, cwd, timeout, **kw):
-        launched.append(argv)
-        return subprocess.CompletedProcess(argv, 0, "", "")
-
-    lock_fd = os.open(str(repo / ".boot-conf.lock"), os.O_CREAT | os.O_RDWR, 0o644)
-    try:
-        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        ok, res = verify_tier.run_checks([build_entry, parity_entry], root=repo, runner=_never_runner, budget=0.2)
-    finally:
-        fcntl.flock(lock_fd, fcntl.LOCK_UN)
-        os.close(lock_fd)
-    assert ok is False and res[-1]["exit"] == 124 and launched == []
-
-    # 3) Expired discovery deadline fails immediately without waiting 60s.
-    with pytest.raises(subprocess.TimeoutExpired):
-        verify_tier.range_paths("HEAD~1..HEAD", root=repo, deadline=time.monotonic() - 1.0)
 
 
 def test_post_commit_reserve_skips_lookup_when_low_and_real_delay_falls_back(tmp_path: Path, monkeypatch, capsys):
@@ -1177,169 +1144,6 @@ def test_target_dependent_make_flag_and_empty_tool_overrides(
             assert receipts.toolchain_key(repo) is None, f"{tool}='' did not fail closed in toolchain_key"
             assert receipts.check_build(repo)[0] is False, f"{tool}='' did not miss check_build"
 
-
-def test_integrate_cycle_check_cancellation_keeps_lock_until_descendant_reaped(tmp_path: Path):
-    """Production `integrate.Cycle._check` cancellation path: Cycle._check owns `lock_stack` /
-    `boot_conf_lock` and invokes `verify_tier.run_checks(..., lock_fd=lock_fd)` one leg at a time.
-    Expiring its deadline during an active `build` leg with a delayed descendant must keep
-    `.boot-conf.lock` unavailable strictly until after the descendant exits."""
-    import threading
-    import integrate
-
-    repo = _init_git_repo(tmp_path)
-    state_dir = tmp_path / "state"
-    state_dir.mkdir()
-    ready_file = tmp_path / "int-desc-ready"
-    desc_exit_file = tmp_path / "int-desc-exit"
-    desc_code = (
-        "import pathlib, signal, time\n"
-        "def _on_term(_sig, _frm):\n"
-        "    time.sleep(0.35)\n"
-        f"    pathlib.Path({str(desc_exit_file)!r}).write_text(f'{{time.monotonic():.6f}}')\n"
-        "    raise SystemExit(0)\n"
-        "signal.signal(signal.SIGTERM, _on_term)\n"
-        f"pathlib.Path({str(ready_file)!r}).write_text('ready')\n"
-        "while True:\n"
-        "    time.sleep(0.05)\n"
-    )
-    supervisor_code = (
-        "import os, subprocess, sys\n"
-        "assert os.environ.get('BOOT_CONF_LOCK_HELD') == '1'\n"
-        f"p = subprocess.Popen([sys.executable, '-c', {desc_code!r}])\n"
-        "p.wait()\n"
-    )
-
-    acquired_at: list[float] = []
-    blocked_seen: list[bool] = []
-    stop_probe = threading.Event()
-
-    def _probe_loop():
-        t0 = time.monotonic()
-        while not ready_file.exists() and time.monotonic() - t0 < 5.0 and not stop_probe.is_set():
-            time.sleep(0.005)
-        pfd = os.open(str(repo / ".boot-conf.lock"), os.O_RDWR | os.O_CREAT, 0o644)
-        try:
-            while not stop_probe.is_set():
-                try:
-                    fcntl.flock(pfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    blocked_seen.append(True)
-                    time.sleep(0.005)
-                else:
-                    acquired_at.append(time.monotonic())
-                    fcntl.flock(pfd, fcntl.LOCK_UN)
-                    return
-        finally:
-            os.close(pfd)
-
-    cycle = integrate.Cycle.__new__(integrate.Cycle)
-    cycle.wt = repo
-    cycle.state = state_dir
-    cycle.sandbox = []
-    cycle.runner = verify_tier._run_group
-
-    t = threading.Thread(target=_probe_loop, daemon=True)
-    t.start()
-    try:
-        res = cycle._check(
-            [],
-            plan_paths=[],
-            plan=[
-                {"label": "build", "argv": [sys.executable, "-c", supervisor_code]},
-                {"label": "ci-parity", "argv": [sys.executable, "-c", "pass"]},
-            ],
-            assembled=True,
-            deadline=time.monotonic() + 0.45,
-        )
-    finally:
-        t.join(timeout=5.0)
-        stop_probe.set()
-
-    assert res["status"] == "inconclusive"
-    assert res["label"] == "build"
-    assert blocked_seen, "competing probe never observed Cycle._check .boot-conf.lock contention"
-    assert desc_exit_file.exists(), "delayed descendant under Cycle._check never reached SIGTERM exit"
-    assert acquired_at, "competing probe never acquired .boot-conf.lock after Cycle._check teardown"
-    desc_exited = float(desc_exit_file.read_text().strip())
-    assert acquired_at[0] >= desc_exited, (
-        f"Cycle._check released lock at {acquired_at[0]:.6f} BEFORE descendant exited at {desc_exited:.6f}"
-    )
-
-
-def test_integrate_cycle_check_allows_lock_files_across_build_to_parity(tmp_path: Path):
-    """Real-Git `Cycle._check` handoff: creating `.boot-conf.lock` and `.build.lock` (ignored by
-    `.gitignore`) during `build` must NOT trigger `tree_dirty`, so `Cycle._check` reaches `ci-parity`
-    with `KEEP_DISK=1` and returns `green`."""
-    import integrate
-
-    repo = _init_git_repo(tmp_path)
-    (repo / ".gitignore").write_text(
-        ".boot-conf.lock\n.build.lock\n.build_number\nbuild/\n"
-        ".claude/state/*\n!.claude/state/.keep\n"
-        "include/build_info.h\nsrc/boot/uefi/*.o\nsrc/boot/uefi/*.d\nsrc/boot/uefi/.uefi-cflags.stamp\n",
-        encoding="utf-8",
-    )
-    (repo / ".claude" / "state").mkdir(parents=True, exist_ok=True)
-    (repo / ".claude" / "state" / ".keep").write_text("", encoding="utf-8")
-    _git(repo, "add", ".gitignore", ".claude/state/.keep")
-    _git(repo, "commit", "-qm", "add gitignore")
-
-    state_dir = tmp_path / "state"
-    state_dir.mkdir()
-    parity_seen_file = tmp_path / "parity-seen.txt"
-
-    build_code = (
-        "import json, os, pathlib\n"
-        "assert os.environ.get('BOOT_CONF_LOCK_HELD') == '1'\n"
-        "pathlib.Path('.build.lock').write_text('1')\n"
-        "pathlib.Path('.build_number').write_text('42')\n"
-        "pathlib.Path('include').mkdir(exist_ok=True)\n"
-        "pathlib.Path('include/build_info.h').write_text('#define BUILD_NUM 42\\n')\n"
-        "pathlib.Path('src/boot/uefi').mkdir(parents=True, exist_ok=True)\n"
-        "pathlib.Path('src/boot/uefi/bootx64.o').write_bytes(b'obj')\n"
-        "pathlib.Path('src/boot/uefi/bootx64.d').write_text('bootx64.o: bootx64.c\\n')\n"
-        "pathlib.Path('src/boot/uefi/.uefi-cflags.stamp').write_text('flags\\n')\n"
-        "print(json.dumps({'exit': 0, 'label': 'verify-build', 'state': 'complete'}))\n"
-    )
-    parity_code = (
-        "import contextlib, io, json, os, pathlib, sys\n"
-        f"sys.path.insert(0, {str(REPO / 'scripts' / 'overnight')!r})\n"
-        "import receipts\n"
-        "assert os.environ.get('BOOT_CONF_LOCK_HELD') == '1'\n"
-        "with contextlib.redirect_stdout(io.StringIO()):\n"
-        "    assert receipts.record_suite(pathlib.Path('.'), 'ci-parity', 'PASS') == 0\n"
-        f"pathlib.Path({str(parity_seen_file)!r}).write_text(os.environ.get('KEEP_DISK', '') + ':' + ' '.join(sys.argv[1:]))\n"
-        "print(json.dumps({'exit': 0, 'label': 'verify-ci-parity', 'state': 'complete'}))\n"
-    )
-
-    cycle = integrate.Cycle.__new__(integrate.Cycle)
-    cycle.wt = repo
-    cycle.state = state_dir
-    cycle.sandbox = []
-    cycle.runner = verify_tier._run_group
-
-    res = cycle._check(
-        [],
-        plan_paths=[],
-        plan=[
-            {"label": "build", "argv": [sys.executable, "-c", build_code]},
-            {"label": "ci-parity", "argv": [sys.executable, "-c", parity_code, "bash", "scripts/test-ci-parity.sh"]},
-        ],
-        assembled=True,
-        deadline=time.monotonic() + 30.0,
-    )
-    assert res["status"] == "green", f"expected green handoff, got {res}"
-    assert parity_seen_file.exists()
-    assert "KEEP_DISK=1" in parity_seen_file.read_text()
-    assert (repo / ".claude" / "state" / "suite-receipts.json").is_file()
-    assert integrate.check_output(".boot-conf.lock") is True
-    assert integrate.check_output(".build.lock") is True
-    assert integrate.check_output(".claude/state/suite-receipts.json") is True
-    assert integrate.check_output("include/build_info.h") is True
-    assert integrate.check_output("src/boot/uefi/bootx64.o") is True
-    assert integrate.check_output("src/boot/uefi/.uefi-cflags.stamp") is True
-    assert integrate.check_output("src/boot/uefi/stray.c") is False
-    assert integrate.check_output("src/.boot-conf.lock") is False
 
 
 def test_standalone_sigterm_stops_check_group_and_holds_lock_until_reaped(tmp_path: Path):

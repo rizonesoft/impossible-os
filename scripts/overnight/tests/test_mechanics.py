@@ -759,9 +759,9 @@ SONNET, GEMINI = "anthropic/claude-sonnet-5-5", "google/gemini-4-neon"
 
 
 def routed(monkeypatch):
-    """loop-detect stands in for an integrator use: its own key and a two-pair order."""
-    monkeypatch.setitem(m.ROUTES, "loop-detect", ("integrator", (("google", "gemini-4-neon"),
-                                                                 ("anthropic", "claude-sonnet-5-5"))))
+    """loop-detect stands in for a routed use: a key and a two-pair order (no production use is routed today)."""
+    monkeypatch.setitem(m.ROUTES, "loop-detect", ("mechanics", (("google", "gemini-4-neon"),
+                                                                ("anthropic", "claude-sonnet-5-5"))))
 
 
 def serving(pair, verdict="yes", via="api"):
@@ -792,7 +792,7 @@ def test_a_routed_use_acts_only_on_a_pair_its_replay_passed_on(tmp_path, monkeyp
     root = setup(tmp_path, serving(SONNET), monkeypatch)
     # Nothing approved: the whole order is asked, the answer is returned for the report, and nothing acts.
     answer = ask(root)
-    assert requests(root)[0]["key"] == "integrator"
+    assert requests(root)[0]["key"] == "mechanics"
     assert requests(root)[0]["providers"] == [{"provider": "google", "model": "gemini-4-neon"},
                                               {"provider": "anthropic", "model": "claude-sonnet-5-5"}]
     assert answer.shape == "report" and not m.decide("loop-detect", "nudge", root=root, answer=answer)
@@ -850,7 +850,7 @@ def test_a_pair_the_route_retired_never_serves_though_its_replay_passed(tmp_path
     root = setup(tmp_path, serving(SONNET), monkeypatch)
     approve(root, SONNET)
     approve(root, GEMINI)
-    monkeypatch.setitem(m.ROUTES, "loop-detect", ("integrator", (("google", "gemini-4-neon"),)))
+    monkeypatch.setitem(m.ROUTES, "loop-detect", ("mechanics", (("google", "gemini-4-neon"),)))
     assert ask(root) is None
     assert requests(root)[-1]["providers"] == [{"provider": "google", "model": "gemini-4-neon"}]
     assert judge_lines(root)[-1]["judge"] == "unapproved" and judge_lines(root)[-1]["served_by"] == SONNET
@@ -986,19 +986,6 @@ def test_a_pinned_replay_that_never_reached_its_pair_does_not_pass(tmp_path, mon
     with pytest.raises(SystemExit):
         _replay(tmp_path, monkeypatch, serving(SONNET), _asks_once, "--provider", "openai/o3")
 
-
-def test_the_integrator_uses_ask_with_their_own_key_and_order(tmp_path, monkeypatch):
-    """The production routes, not a stand-in: pre-read and culprit are real uses, asked with the integrator key."""
-    root = setup(tmp_path, serving(SONNET), monkeypatch)
-    for use, order in (("pre-read", ["google/gemini-4-neon", "openai/gpt-6.3-astra", SONNET]),
-                       ("culprit", ["anthropic/claude-opus-5-5", "openai/gpt-6.3-astra"]),
-                       ("integration-read", ["google/gemini-4-neon", "openai/gpt-6.3-astra", SONNET])):
-        answer = m.ask(use, "q", [m.excerpt("diff", "x")], SCHEMA, root=root)
-        req = requests(root)[-1]
-        assert req["key"] == "integrator" and req["use"] == use
-        assert ["%s/%s" % (p["provider"], p["model"]) for p in req["providers"]] == order
-        assert answer.shape == "report" and not m.decide(use, "merge", root=root, answer=answer)
-        assert use in m.status(root)
 
 
 def test_a_serving_tag_after_long_diagnostics_is_still_read(tmp_path, monkeypatch):

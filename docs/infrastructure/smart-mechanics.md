@@ -1,4 +1,4 @@
-<!-- docs: covers=todo/00-infrastructure/TODO-12-smart-mechanics.md sources=scripts/mechanics.py,scripts/review_gates.py,scripts/review_spawn.py,scripts/overnight/verify_tier.py,scripts/overnight/loop_detect.py,scripts/overnight/todo_judge.py,scripts/overnight/replay/mechanics/replay.py,.conclave/mechanics.json reviewed=2026-12-08 -->
+<!-- docs: covers=todo/00-infrastructure/TODO-12-smart-mechanics.md sources=scripts/mechanics.py,scripts/review_gates.py,scripts/review_spawn.py,scripts/overnight/verify_tier.py,scripts/overnight/loop_detect.py,scripts/overnight/todo_judge.py,scripts/overnight/replay/mechanics/replay.py,.conclave/mechanics.json reviewed=2026-12-15 -->
 # Smart Mechanics: the Judge Uses
 
 The smart mechanics are the places where the repository's own scripts used to get a judgment wrong with a regex or a fixed rule: matching a repeated finding class, scoping a review, spotting a duplicate section, matching a park to its answer and telling a loop from a wait. Each one is a deterministic script that asks the Conclave judge one narrow question and decides for itself. They were built in [Smart mechanics: dispatcher gates and the judge uses](../../todo/00-infrastructure/TODO-12-smart-mechanics.md#2-smart-mechanics-dispatcher-gates-and-the-judge-uses) from the operator's handover of 2026-11-28.
@@ -35,15 +35,11 @@ The worker diff pre-read for the Orchestrator (handover use 4b) waits for the Cl
 
 ## Which key and which providers does a use ask?
 
-Every request names its key: `mechanics` for the uses above, `integrator` for the scripted integrator's two uses (its own Anthropic Console workspace at $120 a month, `~/.conclave/secrets/anthropic-integrator.env`). The judge, still Conclave-SDK's and shared by every repository, reads the key it is told and stops every use for the rest of the UTC day once the day's spend reaches $8 (`judge: daily spend cap reached` on its standard error, exit 1); the caller then keeps its behaviour, like any failed call.
+Every request names its key: `mechanics` for the uses above. The scripted integrator's three uses (`pre-read`, `culprit`, `integration-read`) and its `integrator` key went with the integrator on 2026-12-14 ([the three-lane system](../specs/2026-12-14-three-lane-simplification-design.md)); their replays are in git history.
 
 A use with a route in `mechanics.ROUTES` also names a provider order, each provider with its model, and the judge falls over to the next pair when one fails. Effort is medium on every provider. The integrator's two uses are registered with their routes now, so their requests are valid and counted; the pre-read's replay comes with [section 4 of the smart-mechanics roadmap](../../todo/00-infrastructure/TODO-12-smart-mechanics.md#4-smart-mechanics-use-4b-the-judge-pre-reads-each-worker-diff-before-it-is-integrated) and the culprit's with [section 25 of the lanes roadmap](../../todo/00-infrastructure/TODO-11-lanes-and-integration.md#25-the-integrator-names-a-red-batchs-culprit-and-starts-with-the-lanes), and until a replay passes on a pair each only reports:
 
-| Use | Key | Provider order |
-| --- | --- | --- |
-| `pre-read` (the worker diff read before the integrator merges) | `integrator` | Google `gemini-4-neon`, OpenAI `gpt-6.3-astra`, Anthropic `claude-sonnet-5-5` |
-| `culprit` (which handoff in a failed batch broke it) | `integrator` | Anthropic `claude-opus-5-5`, OpenAI `gpt-6.3-astra` |
-| `integration-read` (batch fit read before live landing; deeper read on `DEEP_PATHS`, report-only until replay) | `integrator` | Google `gemini-4-neon`, OpenAI `gpt-6.3-astra`, Anthropic `claude-sonnet-5-5` |
+No production use is routed today: `mechanics.ROUTES` is empty, and the routing below applies to the next use that names a provider order.
 
 The order is a preference; the replays are the permission. A routed use acts only on an answer from a provider/model pair its own replay passed on: `replay.py <use> --record --provider <provider>/<model>` replays on that one pair, passes only if that pair itself answered (a replay that never reached it proves nothing), writes its evidence to `<use>@<provider>-<model>.json` and settles only that pair under `"pairs"` in the use's record. A routed use with approved pairs asks only those, in route order; with none it asks the whole order and only reports. `ask()` returns an answer that says which pair served it, and `decide(..., answer=)` checks that pair is still approved when the use acts, so a pair withdrawn while the judge was answering is never acted on; a decision about a routed use with no answer never acts. The uses without a route ask in the judge's default shape (no provider list, Opus 5.5), the shape their replays ran in.
 

@@ -5315,9 +5315,6 @@ def cmd_integrate_begin(args: argparse.Namespace, repo_root: Path) -> int:
                                     and (claim.get("state") != "integrating" or claim.get("owner") != lanes.MAIN))
             if state != "ready" and not interrupted_recovery:
                 raise BusError(f"handoff {args.handoff_id} is in state {state!r}, not 'ready'")
-            if state == "ready" and handoff.get("route") != "main" and lanes.integrator_live():
-                raise BusError(f"handoff {args.handoff_id} is the integrator's: it is live and lands ordinary "
-                               "handoffs; the runner takes only those routed to main (the integrator handover)")
             # A handoff the integrator held reaches the runner only through a requeue or a deferral, which
             # archived the integrator's attempt: none of its picks are in the runner's range.
             if not handoff.get("attempt"):
@@ -10826,16 +10823,6 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
         )
         if handoff.get("state") not in ("integrating", "ready", "rolling-back") and not interrupted_reject:
             raise BusError(f"handoff {args.handoff_id} is {handoff.get('state')!r}, cannot reject")
-        if (
-            handoff.get("state") == "ready"
-            and handoff.get("route") != "main"
-            and wt is None
-            and lanes.integrator_live()
-        ):
-            raise BusError(
-                f"handoff {args.handoff_id} is ready for the live integrator; "
-                "the runner takes or rejects only ready handoffs routed to main (the integrator handover)"
-            )
         if claim is not None and claim.get("handoff_id") not in (None, args.handoff_id):
             raise BusError(f"handoff {args.handoff_id} is superseded by {claim.get('handoff_id')!r}")
         if rolled_back and not interrupted_reject:
@@ -10962,16 +10949,6 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
             raise BusError(f"handoff {args.handoff_id} head_sha changed during reject check")
         if claim is not None and claim.get("handoff_id") not in (None, args.handoff_id):
             raise BusError(f"handoff {args.handoff_id} is superseded by {claim.get('handoff_id')!r}")
-        if (
-            handoff.get("state") == "ready"
-            and handoff.get("route") != "main"
-            and wt is None
-            and lanes.integrator_live()
-        ):
-            raise BusError(
-                f"handoff {args.handoff_id} is ready for the live integrator; "
-                "the runner takes or rejects only ready handoffs routed to main (the integrator handover)"
-            )
         decided = scanned_tip or decision_tip   # the batch verdict's tip, or the one a ready rejection records
         if not interrupted_reject:
             if not decided or binding is None:

@@ -1635,39 +1635,6 @@ def test_a_rollback_built_on_a_newer_tip_whose_neighbour_moved_the_context_still
     assert not bus._inverse_applies_as(repo, b, t, u, git(repo, "rev-parse", "HEAD").stdout.strip())
 
 
-def _lease(fx, live: bool = True) -> None:
-    """The integrator's lease as integrate.py writes it: this process while `live`, else long dead."""
-    path = fx["state"] / "impossible-os" / "lanes" / "bus" / "integrator" / lanes.INTEGRATOR_LEASE
-    path.parent.mkdir(parents=True, exist_ok=True)
-    _, start = lanes.proc_identity(__import__("os").getpid())
-    at = __import__("time").time() - (0 if live else 2 * lanes.INTEGRATOR_GRACE)
-    path.write_text(json.dumps({"pid": __import__("os").getpid(), "start": start if live else start + "x", "at": at}))
-
-
-def test_a_live_integrator_keeps_ordinary_handoffs_and_the_runner_keeps_main_routed_ones(four_repo):
-    """The integrator handover: while the integrator's lease is live the runner's integrate-begin refuses an ordinary
-    ready handoff; a handoff routed back to main stays the runner's; a lapsed lease hands everything back."""
-    primary = four_repo["primary"]
-    hid, _base, _head = _handoff(four_repo)
-    _lease(four_repo)
-    r = bus_cmd(primary, "integrate-begin", hid, check=False)
-    assert r.returncode == 2 and "integrator's" in r.stderr, r.stderr
-    assert _records(four_repo)[0][hid]["state"] == "ready"            # refused before any write
-    _lease(four_repo, live=False)
-    bus_cmd(primary, "integrate-begin", hid)                         # the runner takes it once the lease lapsed
-
-
-def test_a_handoff_the_integrator_deferred_stays_the_runner_s_while_it_is_live(four_repo):
-    primary = four_repo["primary"]
-    hid, _base, _head = _handoff(four_repo)
-    wt = _integrator_tree(four_repo)
-    tip = git(primary, "rev-parse", "main").stdout.strip()
-    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", tip)
-    bus_cmd(primary, "integrate-defer", hid, "--attempt", "a1", "--kind", "chain", "--reason", "needs a hand",
-            "--detail", "chain")
-    _lease(four_repo)
-    bus_cmd(primary, "integrate-begin", hid)                         # route main: the runner's
-
 
 def test_a_main_claim_counts_the_paths_an_integrator_attempt_holds(four_repo):
     """The integrator's claim is owned by main, but its paths are in flight in its own worktree: a main claim of
@@ -2498,7 +2465,7 @@ def test_pinned_worker_claims_phase5_row_and_main_lands_protected_imports_json(f
     3. Direct worker edits to todo/imports.json are refused by both lanes.py judge and lane_bus.py handoff.
     4. `imports.py --pull` in the worker writes a protected-edit request without touching todo/imports.json, and
        `imports.py --check` passes on the worker checkout against the pending request.
-    5. The handoff is routed to `main` (skipped by integrate.Live.select), worker cannot run integrate-apply-protected,
+    5. The handoff is routed to `main` worker cannot run integrate-apply-protected,
        main applies and lands the protected change, and a protected-only revert is caught by survival classification."""
     import hashlib
     import os
@@ -2506,7 +2473,6 @@ def test_pinned_worker_claims_phase5_row_and_main_lands_protected_imports_json(f
     import subprocess
     import sys
     sys.path.insert(0, str(REPO / "scripts" / "overnight"))
-    import integrate as integ
 
     primary, wt14, todo15_rel, repos_dir = _setup_phase5_import_repo(four_repo)
     rows = bus._focus_rows(primary)
@@ -2601,8 +2567,6 @@ def test_pinned_worker_claims_phase5_row_and_main_lands_protected_imports_json(f
     hid = ho["handoff_id"]
     assert ho.get("route") == "main" and ho.get("defer_reason") == "protected-edits", ho
     assert len(ho.get("protected_edits") or []) == 1 and ho["protected_edits"][0]["path"] == "todo/imports.json"
-    live = integ.Live(primary, four_repo["tmp"] / "int-wt", four_repo["state"] / "int", sandbox=None)
-    assert live.select([dict(ho, id=hid)]) == []
 
     # Worker cannot run integrate-apply-protected (main only).
     r_worker_apply = bus_cmd(wt14, "integrate-apply-protected", hid, check=False)
@@ -2687,8 +2651,6 @@ def test_pinned_worker_claims_phase5_row_and_main_lands_protected_imports_json(f
     with pytest.raises(bus.BusError, match="reverted"):
         bus._landing_stands(primary, hos_after[hid], reverted_tip, adapted=False, mode="verified",
                             worker_commits=[head], landed_at=prot_commit)
-    outcomes, undecided = integ.landing_outcomes(primary, hos_after, [hid], tip=reverted_tip)
-    assert hid not in outcomes and hid in undecided and "undone" in undecided[hid], (outcomes, undecided)
 
 
 def test_protected_apply_rejects_concurrent_main_edit_and_resumes_after_interruption(four_repo):

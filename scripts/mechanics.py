@@ -16,7 +16,7 @@ A use acts only once `.conclave/mechanics.json` records its replay as passed
 (`{"uses": {"<use>": {"replay": "passed", "evidence": "...", "at": "YYYY-MM-DD"}}}`); until then the caller
 logs what it would have done with `report_only()` and changes nothing.
 
-Every request names its key (`mechanics`, or `integrator` for the integrator's uses). A use with a route in
+Every request names its key (`mechanics`). A use with a route in
 ROUTES also names its provider order, and acts only on an answer from a provider/model pair its own replay passed
 on (`"pairs": {"<provider>/<model>": {"evidence": ..., "at": ...}}` beside the record): `ask()` returns an
 Answer that says which pair served it and how it was asked, and `decide(..., answer=)` checks that pair is still
@@ -49,20 +49,14 @@ DEFAULT_TIMEOUT = 420          # the judge's own API limit is 300 s, its subscri
 EXCERPT_CHARS = 6000           # below the judge's 8000-character excerpt limit
 MAX_EXCERPTS = 40
 USES = ("one-pass", "design-gate", "spiral-detector", "smart-exit", "review-scope", "duplicate-section",
-        "park-matcher", "loop-detect", "narrow-scope", "pre-read", "culprit", "integration-read")
+        "park-matcher", "loop-detect", "narrow-scope")
 EXIT_OK, EXIT_SWITCHED = 0, 3
-KEYS = ("mechanics", "integrator")
 # A use's key and provider order, most preferred first (the judge falls over to the next pair when one fails).
 # Effort is medium on every provider (the judge's own setting). A use listed here acts only on pairs its replay
 # passed on, so the order is a preference and the replays are the permission; a use not listed asks in the
 # judge's default shape (no provider list, the mechanics key), exactly as its replay ran.
-ROUTES = {
-    "pre-read": ("integrator", (("google", "gemini-4-neon"), ("openai", "gpt-6.3-astra"),
-                                ("anthropic", "claude-sonnet-5-5"))),
-    "culprit": ("integrator", (("anthropic", "claude-opus-5-5"), ("openai", "gpt-6.3-astra"))),
-    "integration-read": ("integrator", (("google", "gemini-4-neon"), ("openai", "gpt-6.3-astra"),
-                                        ("anthropic", "claude-sonnet-5-5"))),
-}
+# The three routed uses (pre-read, culprit, integration-read) went with the scripted integrator (the three-lane system).
+ROUTES: dict = {}
 SERVED_RE = re.compile(r"^judge: served by ([a-z]+/[A-Za-z0-9._-]+) \((?:api|cache)\)$", re.M)
 CAPPED_RE = re.compile(r"^judge: daily spend cap reached(?![A-Za-z0-9_])", re.M)
 OUTPUT_LIMIT = 1 << 20

@@ -191,3 +191,15 @@ def test_lock_bound_does_not_trap_orphaned_grandchildren_as_zombies():
     )
     r = subprocess.run(push_lock.lock_bound([sys.executable, "-c", probe], 30.0), timeout=10)
     assert r.returncode == 0
+
+
+def test_the_retired_integrator_still_forwards_push_lock(bus):
+    """A session on an older checkout pushes with `integrate.py push-lock`: it reaches the same lock until every
+    live session has rebased; every other verb of the retired integrator is refused."""
+    shim = SCRIPTS / "overnight" / "integrate.py"
+    probe = "import sys; sys.exit(0 if __import__('os').environ.get('IMPOSSIBLE_OS_PUSH_LOCK_HELD') == '1' else 9)"
+    r = subprocess.run([sys.executable, str(shim), "push-lock", "--", sys.executable, "-c", probe],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
+    r = subprocess.run([sys.executable, str(shim), "cycle"], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 2 and "retired" in r.stderr

@@ -183,37 +183,6 @@ def spiral_alerts(day: dict, recent: dict) -> list[str]:
     return [f"ALERT spiral? {sec} has {n} review passes in 24 h" for sec, n in day.items() if n >= 20 and sec in recent]
 
 
-def integrator_log_tail(state: Path, max_lines: int = 5, max_bytes: int = 16384) -> list[str]:
-    """Bounded, non-blocking regular-file tail of the integrator's `cycle.log`. Refuses symlinks and FIFOs."""
-    path = state / "cycle.log"
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        fd = os.open(path, flags)
-    except OSError:
-        return []
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            return []
-        size = st.st_size
-        if size > max_bytes:
-            os.lseek(fd, size - max_bytes, os.SEEK_SET)
-        chunks = []
-        left = max_bytes
-        while left > 0:
-            buf = os.read(fd, min(4096, left))
-            if not buf:
-                break
-            chunks.append(buf)
-            left -= len(buf)
-        text = b"".join(chunks).decode("utf-8", errors="replace")
-        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-        return lines[-max_lines:]
-    except OSError:
-        return []
-    finally:
-        os.close(fd)
-
 
 def _read_regular_json(path: Path, max_bytes: int = 65536) -> dict | None:
     """Bounded, non-blocking regular-file JSON read (refuses FIFOs, symlinks, and oversized files)."""
@@ -244,63 +213,6 @@ def _read_regular_json(path: Path, max_bytes: int = 65536) -> dict | None:
     finally:
         os.close(fd)
 
-
-def integrator_summary(state: Path | None = None, max_lines: int = 5) -> str:
-    """Compact status + latest `cycle.log` lines for the watcher's one-call digest."""
-    st = state if state is not None else integrator_state()
-    if st is None:
-        return "integrator: state unavailable"
-    mode = "stopped"
-    rec = _read_regular_json(st / "serve.json")
-    if rec is not None and isinstance(rec.get("pid"), int):
-        pid, start = rec.get("pid"), rec.get("start")
-        alive = False
-        if isinstance(start, str) and start:
-            sys.path.insert(0, str(ROOT / "scripts"))
-            import lanes
-            alive = lanes.proc_state(pid, start) == lanes.ALIVE
-        if alive:
-            mode = str(rec.get("mode") or "running")
-    tail = integrator_log_tail(st, max_lines=max_lines)
-    if not tail:
-        return f"integrator: {mode} (no cycle.log yet)"
-    return "\n".join([f"integrator: {mode}"] + [f"  log: {ln[:200]}" for ln in tail])
-
-
-def integrator_alerts(state: Path) -> list[str]:
-    """ALERT lines for what the scripted integrator holds for a person: a held journal (a conflicting rollback,
-    CI cancelled past its re-runs), each member whose outcome on main it could not decide, and recent refusals
-    logged to cycle.log."""
-    out = []
-    try:
-        hold = json.loads((state / "hold.json").read_text())
-        out.append(f"ALERT integrator holds attempt {hold.get('attempt')}: {hold.get('why')}")
-    except FileNotFoundError:
-        pass  # fail-direction: no hold file is the normal state, nothing held
-    except (OSError, ValueError):
-        out.append("ALERT integrator hold record damaged")
-    held = state / "held"
-    for p in sorted(held.glob("*.json")) if held.is_dir() else []:
-        try:
-            rec = json.loads(p.read_text())
-            out.append(f"ALERT integrator holds {rec.get('handoff')} ({rec.get('owed')}): {rec.get('why')}")
-        except (OSError, ValueError):
-            out.append(f"ALERT integrator held record {p.name} damaged")
-    for ln in integrator_log_tail(state, max_lines=5):
-        if "refused:" in ln or "step failed" in ln:
-            out.append(f"ALERT integrator log: {ln[:200]}")
-    return out
-
-
-def integrator_state() -> Path | None:
-    """The integrator's state directory (the lane bus directory's integrator/), or None when lanes.py cannot
-    load."""
-    try:
-        sys.path.insert(0, str(ROOT / "scripts"))
-        import lanes
-        return lanes.bus_dir() / "integrator"
-    except Exception:  # noqa: BLE001  fail-direction: no state directory means no integrator alert
-        return None
 
 
 def pin_alerts(pin_path: Path, config_path: Path) -> list[str]:
@@ -512,9 +424,6 @@ def main() -> int:
         for a in loop_alerts(ln, v["recent"]):
             print(a)
     for a in loop_alerts("main", main_recent):
-        print(a)
-    istate = integrator_state()
-    for a in integrator_alerts(istate) if istate else []:
         print(a)
     if any(r.get("conclusion") == "failure" for r in ci):
         print(f"ALERT CI red on origin/main {origin[:9]}: {snap['ci_head']}")
