@@ -2345,9 +2345,14 @@ static void test_heap_two_passive_publishers_race(void)
     {
         int worker_reaped = heap_test_reap_kthread_bounded(cur_t, wtid);
         if (!worker_reaped) {
+            /* Signal cancellation while scheduling is still enabled and run a
+             * bounded post-cancel reap pass so a woken worker exits and its
+             * stack/thread slot are reclaimed via thread_join(). */
             __atomic_store_n(&s_two_pub_ctx.cancel, 1U, __ATOMIC_RELEASE);
-            __atomic_store_n(&s_heap_worker_undrained, 1U, __ATOMIC_RELEASE);
+            worker_reaped = heap_test_reap_kthread_bounded(cur_t, wtid);
         }
+        if (!worker_reaped)
+            __atomic_store_n(&s_heap_worker_undrained, 1U, __ATOMIC_RELEASE);
         scheduler_disable();
 
         (void)heap_test_set_max(prev_max);

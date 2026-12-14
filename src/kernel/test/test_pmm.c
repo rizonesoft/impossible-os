@@ -995,15 +995,17 @@ static void test_pmm_coherent_tree_bound_and_churn(void)
         }
         bm_odd[0] = 0xFFu;
         bm_aligned[0] = 0xFFu;
-        pmm_test_space_init(&sp_odd, bm_odd, 1000u);
-        pmm_test_space_init(&sp_aligned, bm_aligned, 1024u);
 
+        /* Complete aligned baseline before initializing sp_odd (both use the
+         * single static test run-tree buffer via pmm_test_space_init). */
+        pmm_test_space_init(&sp_aligned, bm_aligned, 1024u);
         got = pmm_test_space_take(&sp_aligned, (uintptr_t)960u * PMM_FRAME_SIZE,
                                   (uintptr_t)1000u * PMM_FRAME_SIZE, 36u);
         steps_aligned = pmm_test_space_last_hold_steps(&sp_aligned);
         TEST_ASSERT_EQ(got, (uintptr_t)960u * PMM_FRAME_SIZE,
                        "word-aligned baseline space allocated trailing 36-frame run");
 
+        pmm_test_space_init(&sp_odd, bm_odd, 1000u);
         got = pmm_test_space_take(&sp_odd, (uintptr_t)960u * PMM_FRAME_SIZE,
                                   (uintptr_t)1000u * PMM_FRAME_SIZE, 36u);
         steps_odd = pmm_test_space_last_hold_steps(&sp_odd);
