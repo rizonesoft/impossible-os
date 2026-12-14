@@ -32,6 +32,7 @@
  * ========================================================================== */
 
 #include "kernel/quota/quota_pressure.h"
+#include "kernel/mm/pressure.h"
 #include "kernel/quota/quota_stall.h"    /* the independent stall lane */
 #include "kernel/quota/quota.h"
 #include "kernel/knf/knf.h"
@@ -1852,6 +1853,7 @@ void quota_pressure_init(void)
      * a measurement of anything, and dividing a window's growth by it would
      * report a fraction of an interval nobody observed. */
     quota_stall_init();
+    mm_pressure_init();
 
     /* Create all three channels and pre-size their retention buffers here, at
      * PASSIVE_LEVEL. Without the reservation a publish from the drain would have

@@ -15,6 +15,7 @@
 #include "kernel/mm/mmap.h"
 #include "kernel/mm/vmm.h"
 #include "kernel/mm/pmm.h"
+#include "kernel/mm/pressure.h"
 #include "kernel/mm/heap.h"
 #include "kernel/fs/vfs.h"
 #include "kernel/klog.h"
@@ -120,7 +121,7 @@ void *mmap(void *addr, uint64_t length, uint32_t prot, uint32_t flags,
     {
         uintptr_t va;
         for (va = base; va < base + aligned_len; va += VMM_PAGE_SIZE) {
-            uintptr_t frame_addr = pmm_alloc_frame();
+            uintptr_t frame_addr = pmm_alloc_frame_wait(MM_PRESSURE_ALLOC_WAIT_MS);
             uint64_t vmm_flags;
 
             if (!frame_addr) {

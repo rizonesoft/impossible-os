@@ -33,6 +33,7 @@
  * ============================================================================ */
 
 #include "font_mgr.h"
+#include "kernel/sched/spinlock.h"
 #include "gfx.h"
 #include "stb_truetype.h"
 #include "kernel/mm/heap.h"
@@ -74,7 +75,10 @@ typedef struct lru_glyph {
     uint8_t  bitmap[LRU_BMP_MAX];
 } lru_glyph_t;
 
+static spinlock_t s_lru_lock = SPINLOCK_INIT;
 static lru_glyph_t *lru_cache;  /* PMM-allocated array of LRU_SIZE entries */
+static uintptr_t s_lru_phys;    /* physical base of lru_cache for eviction */
+static uint32_t s_lru_pages;    /* page count of lru_cache for eviction */
 static uint32_t lru_next;        /* ring pointer for next eviction */
 
 /* Hash (codepoint, slot, px_size) into a non-zero key */
@@ -87,27 +91,51 @@ static uint32_t lru_key(int codepoint, int slot, int px_size)
     return h;
 }
 
-/* Search LRU cache for a matching entry. O(n) linear scan is fine for 128 entries. */
-static lru_glyph_t *lru_find(uint32_t key)
+/* Search LRU cache for a matching entry and copy it into caller storage under
+ * s_lru_lock so a concurrent eviction can never free memory in use by a reader. */
+static int lru_find_copy(uint32_t key, lru_glyph_t *out)
 {
+    uint64_t flags;
     uint32_t i;
-    if (!lru_cache) return (void *)0;
-    for (i = 0; i < LRU_SIZE; i++) {
-        if (lru_cache[i].key == key)
-            return &lru_cache[i];
+    int found = 0;
+
+    if (!out)
+        return 0;
+
+    spin_lock_irqsave(&s_lru_lock, &flags);
+    if (lru_cache) {
+        for (i = 0; i < LRU_SIZE; i++) {
+            if (lru_cache[i].key == key) {
+                *out = lru_cache[i];
+                found = 1;
+                break;
+            }
+        }
     }
-    return (void *)0;
+    spin_unlock_irqrestore(&s_lru_lock, flags);
+    return found;
 }
 
 /* Insert a glyph into the LRU cache (evicts oldest via ring pointer).
- * Returns the entry, or NULL if bitmap too large. */
-static lru_glyph_t *lru_insert(uint32_t key, const uint8_t *bmp,
-                                 int w, int h, int xoff, int yoff, int advance)
+ * Returns 1 if inserted, 0 if cache evicted/unallocated or bitmap too large. */
+static int lru_insert(uint32_t key, const uint8_t *bmp,
+                      int w, int h, int xoff, int yoff, int advance)
 {
+    uint64_t flags;
+    uint32_t bmp_bytes;
     lru_glyph_t *ent;
-    uint32_t bmp_bytes = (uint32_t)(w * h);
-    if (!lru_cache || bmp_bytes > LRU_BMP_MAX)
-        return (void *)0;
+
+    if (w < 0 || h < 0)
+        return 0;
+    bmp_bytes = (uint32_t)(w * h);
+    if (bmp_bytes > LRU_BMP_MAX)
+        return 0;
+
+    spin_lock_irqsave(&s_lru_lock, &flags);
+    if (!lru_cache) {
+        spin_unlock_irqrestore(&s_lru_lock, flags);
+        return 0;
+    }
     ent = &lru_cache[lru_next % LRU_SIZE];
     lru_next++;
     ent->key     = key;
@@ -117,9 +145,83 @@ static lru_glyph_t *lru_insert(uint32_t key, const uint8_t *bmp,
     ent->yoff    = (int16_t)yoff;
     ent->advance = (int16_t)advance;
     ent->_pad    = 0;
-    memcpy(ent->bitmap, bmp, bmp_bytes);
-    return ent;
+    if (bmp && bmp_bytes > 0)
+        memcpy(ent->bitmap, bmp, bmp_bytes);
+    spin_unlock_irqrestore(&s_lru_lock, flags);
+    return 1;
 }
+
+uint32_t ttf_glyph_cache_evict(void)
+{
+    uint64_t flags;
+    uintptr_t phys;
+    uint32_t pages;
+
+    spin_lock_irqsave(&s_lru_lock, &flags);
+    phys = s_lru_phys;
+    pages = s_lru_pages;
+    lru_cache = (lru_glyph_t *)0;
+    s_lru_phys = 0;
+    s_lru_pages = 0;
+    lru_next = 0;
+    spin_unlock_irqrestore(&s_lru_lock, flags);
+
+    if (phys && pages) {
+        (void)pmm_free_contiguous(phys, (uint64_t)pages);
+        return pages;
+    }
+    return 0;
+}
+
+#ifdef KERNEL_TESTS
+uint32_t ttf_test_lru_alloc_fixture(void)
+{
+    uint32_t lru_bytes = LRU_SIZE * sizeof(lru_glyph_t);
+    uint32_t lru_pages = (lru_bytes + 4095u) / 4096u;
+    uintptr_t phys;
+    uint64_t flags;
+
+    /* Evict any existing fixture first so we never leak pages. */
+    (void)ttf_glyph_cache_evict();
+
+    phys = pmm_alloc_contiguous((uint64_t)lru_pages);
+    if (!phys)
+        return 0;
+
+    memset(mm_phys_to_hhdm(phys), 0, lru_bytes);
+
+    spin_lock_irqsave(&s_lru_lock, &flags);
+    if (lru_cache) {
+        spin_unlock_irqrestore(&s_lru_lock, flags);
+        (void)pmm_free_contiguous(phys, (uint64_t)lru_pages);
+        return 0;
+    }
+    lru_cache = (lru_glyph_t *)mm_phys_to_hhdm(phys);
+    s_lru_phys = phys;
+    s_lru_pages = lru_pages;
+    lru_next = 0;
+    spin_unlock_irqrestore(&s_lru_lock, flags);
+    return lru_pages;
+}
+
+int ttf_test_lru_insert_sample(int codepoint, int slot, int px_size, int advance)
+{
+    uint8_t bmp[4] = { 0xFF, 0x80, 0x40, 0xFF };
+    uint32_t lk = lru_key(codepoint, slot, px_size);
+    return lru_insert(lk, bmp, 2, 2, 0, 0, advance);
+}
+
+int ttf_test_lru_lookup_sample(int codepoint, int slot, int px_size, int *out_advance)
+{
+    lru_glyph_t copy;
+    uint32_t lk = lru_key(codepoint, slot, px_size);
+    if (!lru_find_copy(lk, &copy))
+        return 0;
+    if (out_advance)
+        *out_advance = (int)copy.advance;
+    return 1;
+}
+#endif
 
 /* ---- Internal state ---- */
 
@@ -371,9 +473,14 @@ void ttf_mgr_init(void)
         uint32_t lru_pages = (lru_bytes + 4095) / 4096;
         uintptr_t lru_phys = pmm_alloc_contiguous(lru_pages);
         if (lru_phys) {
+            uint64_t lru_flags;
+            memset(mm_phys_to_hhdm(lru_phys), 0, lru_bytes);
+            spin_lock_irqsave(&s_lru_lock, &lru_flags);
             lru_cache = (lru_glyph_t *)mm_phys_to_hhdm(lru_phys);
-            memset(lru_cache, 0, lru_bytes);
+            s_lru_phys = lru_phys;
+            s_lru_pages = lru_pages;
             lru_next = 0;
+            spin_unlock_irqrestore(&s_lru_lock, lru_flags);
             klog(LOG_INFO, "GFX", "LRU glyph cache: %u entries (%u KB, %u pages)",
                    (uint64_t)LRU_SIZE,
                    (uint64_t)(lru_bytes / 1024),
@@ -381,6 +488,8 @@ void ttf_mgr_init(void)
         } else {
             klog(LOG_ERROR, "GFX", "Failed to allocate LRU glyph cache");
             lru_cache = (void *)0;
+            s_lru_phys = 0;
+            s_lru_pages = 0;
         }
     }
 
@@ -559,25 +668,25 @@ int ttf_draw_char(gfx_surface_t *s, ttf_font_t *f, int32_t x, int32_t y,
         uint32_t cg = GFX_GREEN(color);
         uint32_t cb = GFX_BLUE(color);
         uint32_t lk = lru_key(codepoint, slot, f->pixel_size);
-        lru_glyph_t *lhit = lru_find(lk);
+        lru_glyph_t lhit;
 
-        if (lhit) {
-            /* LRU hit -- blit directly, no FPU needed */
+        if (lru_find_copy(lk, &lhit)) {
+            /* LRU hit -- blit directly from stack copy, no FPU needed */
             int32_t base_y = y + cached_ascent[slot][cache_size_index(f->pixel_size) >= 0
                 ? cache_size_index(f->pixel_size) : 0];
             glyph_entry_t tmp_ge;
             glyph_atlas_t tmp_atlas;
             tmp_ge.atlas_x = 0;
             tmp_ge.atlas_y = 0;
-            tmp_ge.width  = lhit->width;
-            tmp_ge.height = lhit->height;
-            tmp_ge.xoff   = lhit->xoff;
-            tmp_ge.yoff   = lhit->yoff;
-            tmp_atlas.pixels = lhit->bitmap;
-            tmp_atlas.width  = (uint16_t)lhit->width;
-            tmp_atlas.height = (uint16_t)lhit->height;
+            tmp_ge.width  = lhit.width;
+            tmp_ge.height = lhit.height;
+            tmp_ge.xoff   = lhit.xoff;
+            tmp_ge.yoff   = lhit.yoff;
+            tmp_atlas.pixels = lhit.bitmap;
+            tmp_atlas.width  = (uint16_t)lhit.width;
+            tmp_atlas.height = (uint16_t)lhit.height;
             blit_cached_glyph(s, &tmp_atlas, &tmp_ge, x, base_y, cr, cg, cb, color);
-            return lhit->advance;
+            return lhit.advance;
         }
 
         /* LRU miss -- rasterize via stb_truetype */
@@ -660,24 +769,24 @@ int ttf_draw_string(gfx_surface_t *s, ttf_font_t *f, int32_t x, int32_t y,
                 /* Non-ASCII: check LRU, then fall through to stb_truetype */
                 {
                     uint32_t lk = lru_key(cp, slot, f->pixel_size);
-                    lru_glyph_t *lhit = lru_find(lk);
+                    lru_glyph_t lhit;
 
-                    if (lhit) {
-                        /* LRU hit -- blit from cache (no FPU needed) */
+                    if (lru_find_copy(lk, &lhit)) {
+                        /* LRU hit -- blit from stack copy (no FPU needed) */
                         glyph_entry_t tmp_ge;
                         glyph_atlas_t tmp_atlas;
                         tmp_ge.atlas_x = 0;
                         tmp_ge.atlas_y = 0;
-                        tmp_ge.width  = lhit->width;
-                        tmp_ge.height = lhit->height;
-                        tmp_ge.xoff   = lhit->xoff;
-                        tmp_ge.yoff   = lhit->yoff;
-                        tmp_atlas.pixels = lhit->bitmap;
-                        tmp_atlas.width  = (uint16_t)lhit->width;
-                        tmp_atlas.height = (uint16_t)lhit->height;
+                        tmp_ge.width  = lhit.width;
+                        tmp_ge.height = lhit.height;
+                        tmp_ge.xoff   = lhit.xoff;
+                        tmp_ge.yoff   = lhit.yoff;
+                        tmp_atlas.pixels = lhit.bitmap;
+                        tmp_atlas.width  = (uint16_t)lhit.width;
+                        tmp_atlas.height = (uint16_t)lhit.height;
                         blit_cached_glyph(s, &tmp_atlas, &tmp_ge, cursor_x, base_y,
                                           cr, cg, cb, color);
-                        cursor_x += lhit->advance;
+                        cursor_x += lhit.advance;
                     } else {
                         /* LRU miss -- rasterize */
                         int width, height, xoff, yoff;

@@ -130,6 +130,10 @@ int pmm_test_free_observe_retake(uintptr_t addr, int *seen_free);
 /* Allocate a single 4 KiB physical frame. Returns physical address, or 0 on failure */
 uintptr_t pmm_alloc_frame(void);
 
+/* Blocking single-frame allocator for sleepable PASSIVE_LEVEL callers.
+ * Defined in src/kernel/mm/pressure.c; fails fast above PASSIVE_LEVEL. */
+uintptr_t pmm_alloc_frame_wait(uint32_t timeout_ms);
+
 /* Allocate N contiguous 4 KiB frames. Returns base physical address, or 0 on failure */
 uintptr_t pmm_alloc_contiguous(uint64_t count);
 

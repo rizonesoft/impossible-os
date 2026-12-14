@@ -109,3 +109,17 @@ int ttf_measure_width(ttf_font_t *f, const char *text);
 
 /* Get the line height (ascent - descent + line_gap, scaled). */
 int ttf_line_height(ttf_font_t *f);
+
+/* Evict the PMM-backed non-ASCII LRU glyph cache under memory pressure.
+ * SMP-safe: detaches the cache under its spinlock and releases the backing
+ * physical frames to the PMM. Returns the number of 4 KiB frames freed. */
+uint32_t ttf_glyph_cache_evict(void);
+
+#ifdef KERNEL_TESTS
+/* Isolated PMM-backed LRU fixture helpers for memory-pressure unit tests
+ * (boot_tests_run executes before ttf_mgr_init). */
+uint32_t ttf_test_lru_alloc_fixture(void);
+int      ttf_test_lru_insert_sample(int codepoint, int slot, int px_size, int advance);
+int      ttf_test_lru_lookup_sample(int codepoint, int slot, int px_size, int *out_advance);
+#endif
+

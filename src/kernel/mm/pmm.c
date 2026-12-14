@@ -15,6 +15,7 @@
  * ============================================================================ */
 
 #include "kernel/mm/pmm.h"
+#include "kernel/mm/pressure.h"
 #include "kernel/mm/memmap.h"           /* HHDM extent check + phys->virt alias */
 #include "kernel/mm/user_range.h"
 #include "kernel/mm/boot_reserved.h"
@@ -1274,9 +1275,14 @@ static uint64_t free_run(struct pmm_space *sp, uintptr_t base, uint64_t count)
 
 uint64_t pmm_free_contiguous(uintptr_t base, uint64_t count)
 {
+    uint64_t released;
+
     if (!base)
         return 0;
-    return free_run(&s_pmm, base, count);
+    released = free_run(&s_pmm, base, count);
+    if (released > 0)
+        mm_pressure_notify_frames_freed(released);
+    return released;
 }
 
 #ifdef KERNEL_TESTS
@@ -1427,6 +1433,8 @@ int pmm_free_frame(uintptr_t addr)
         TRACK_NOTE(1, frame);
     }
     pmm_unlock(sp, flags);
+    if (released)
+        mm_pressure_notify_frames_freed(1ULL);
     return released;
 }
 

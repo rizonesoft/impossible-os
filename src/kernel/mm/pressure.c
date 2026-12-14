@@ -1,0 +1,596 @@
+/* ============================================================================
+ * pressure.c -- Kernel Memory Pressure Notifications & Reclaim Seam
+ *
+ * Implements:
+ *   - 4-level memory pressure classifier (NORMAL / LOW / HIGH / CRITICAL)
+ *   - Per-threshold 5-tick consecutive hysteresis in both directions
+ *   - Static 32-slot callback table protected by an irqsave spinlock
+ *   - 1 Hz kernel timer + DPC sampler that offloads logging and shrinker
+ *     callbacks to sys_wq at PASSIVE_LEVEL (never inside ISR or spinlock)
+ *   - Built-in shrinkers: glyph cache eviction (LOW), disk buffer flush (HIGH),
+ *     SLAB reaper hook (CRITICAL)
+ *   - Blocking frame allocation path (pmm_alloc_frame_wait) with single
+ *     absolute deadline, bounded non-blocking direct reclaim, publish-then-
+ *     recheck SMP wakeup, and PSI QUOTA_STALL_MEM instrumentation
+ * ============================================================================ */
+
+#include "kernel/mm/pressure.h"
+#include "kernel/mm/pmm.h"
+#include "kernel/quota/quota_stall.h"
+#include "kernel/sched/spinlock.h"
+#include "kernel/sched/irql.h"
+#include "kernel/sched/ktimer.h"
+#include "kernel/sched/dpc.h"
+#include "kernel/sched/workqueue.h"
+#include "kernel/sched/event.h"
+#include "kernel/fs/vfs.h"
+#include "kernel/timer.h"
+#include "kernel/klog.h"
+#include "font_mgr.h"
+
+/* System work queue created in Phase 3 (boot_desktop.c) before quota_pressure_init. */
+extern workqueue_t *sys_wq;
+
+/* ---- Parallel tables & compile-time invariants --------------------------- */
+
+static const char *const s_level_names[MM_PRESSURE_LEVEL_COUNT] = {
+    "NORMAL",
+    "LOW",
+    "HIGH",
+    "CRITICAL"
+};
+
+_Static_assert(sizeof(s_level_names) / sizeof(s_level_names[0]) == MM_PRESSURE_LEVEL_COUNT,
+               "s_level_names must match MM_PRESSURE_LEVEL_COUNT");
+
+/* Boundary thresholds separating:
+ *   [0] NORMAL <-> LOW      (64 MiB)
+ *   [1] LOW    <-> HIGH     (16 MiB)
+ *   [2] HIGH   <-> CRITICAL ( 4 MiB) */
+static const uint64_t s_thresh_frames[MM_PRESSURE_LEVEL_COUNT - 1] = {
+    MM_PRESSURE_THRESH_LOW_FRAMES,
+    MM_PRESSURE_THRESH_HIGH_FRAMES,
+    MM_PRESSURE_THRESH_CRIT_FRAMES
+};
+
+_Static_assert(sizeof(s_thresh_frames) / sizeof(s_thresh_frames[0]) ==
+               (MM_PRESSURE_LEVEL_COUNT - 1),
+               "s_thresh_frames must have one threshold per level boundary");
+
+/* ---- Callback table & hysteresis state ----------------------------------- */
+
+typedef struct mm_pressure_slot {
+    uint8_t             active;
+    mm_pressure_level_t min_level;
+    mm_pressure_cb_t    cb;
+} mm_pressure_slot_t;
+
+/* Protects s_slots, s_below_streak, s_above_streak, s_pending_* and level
+ * transitions. ISR/DPC-reachable so always acquired with spin_lock_irqsave.
+ * Never held across klog, VFS I/O, or callback invocation. */
+static spinlock_t           s_pressure_lock = SPINLOCK_INIT;
+static mm_pressure_slot_t   s_slots[MM_PRESSURE_MAX_CALLBACKS];
+static uint8_t              s_below_streak[MM_PRESSURE_LEVEL_COUNT - 1];
+static uint8_t              s_above_streak[MM_PRESSURE_LEVEL_COUNT - 1];
+static uint8_t              s_pending_valid;
+static mm_pressure_level_t  s_pending_level;
+static uint64_t             s_pending_free_frames;
+
+/* Current debounced level (atomic acquire/release for lock-free readers). */
+static volatile int         s_current_level = (int)MM_PRESSURE_NORMAL;
+
+/* Lifecycle and async dispatch coalescing flags. */
+static volatile int         s_ready = 0;
+static volatile int         s_dispatch_queued = 0;
+static volatile int         s_disk_flush_queued = 0;
+
+/* Optional SLAB reaper hook (atomic pointer). */
+static mm_slab_reaper_fn_t  s_slab_reaper = (mm_slab_reaper_fn_t)0;
+
+/* 1 Hz periodic polling timer and DPC. */
+static kernel_timer_t       s_poll_timer;
+static KDPC                 s_poll_dpc;
+
+/* Blocking allocation wait queue and publish-then-recheck state. */
+static DEFINE_EVENT(s_reclaim_event, EVENT_AUTO_RESET, 0);
+static volatile uint32_t    s_waiters = 0;
+static volatile uint64_t    s_free_gen = 0;
+
+#ifdef KERNEL_TESTS
+static mm_pressure_test_hook_t s_test_before_wait_hook = (mm_pressure_test_hook_t)0;
+static void                   *s_test_before_wait_ctx  = (void *)0;
+static volatile uint64_t       s_test_wakeups          = 0;
+static volatile uint64_t       s_test_async_flushes    = 0;
+#endif
+
+/* ---- Built-in shrinkers -------------------------------------------------- */
+
+static void mm_pressure_builtin_glyph_evict(mm_pressure_level_t level)
+{
+    (void)level;
+    (void)ttf_glyph_cache_evict();
+}
+
+static void mm_pressure_flush_all_disks(void)
+{
+    char drive;
+
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL)
+        return;
+
+    for (drive = 'A'; drive <= 'Z'; drive++) {
+        struct vfs_node *root = vfs_get_drive_root(drive);
+        if (root)
+            (void)vfs_flush(root);
+    }
+}
+
+static void mm_pressure_builtin_disk_flush(mm_pressure_level_t level)
+{
+    (void)level;
+    mm_pressure_flush_all_disks();
+}
+
+static void mm_pressure_builtin_slab_reap(mm_pressure_level_t level)
+{
+    mm_slab_reaper_fn_t fn;
+
+    (void)level;
+    fn = __atomic_load_n(&s_slab_reaper, __ATOMIC_ACQUIRE);
+    if (fn)
+        (void)fn();
+}
+
+/* Async workqueue wrapper for disk flush triggered by direct reclaim. */
+static void mm_pressure_disk_flush_wq(void *arg)
+{
+    (void)arg;
+    __atomic_store_n(&s_disk_flush_queued, 0, __ATOMIC_RELEASE);
+    mm_pressure_flush_all_disks();
+}
+
+static void mm_pressure_queue_async_disk_flush(void)
+{
+    if (!sys_wq)
+        return;
+    if (__atomic_exchange_n(&s_disk_flush_queued, 1, __ATOMIC_ACQ_REL) == 0) {
+        if (workqueue_enqueue(sys_wq, mm_pressure_disk_flush_wq, (void *)0) != 0) {
+            __atomic_store_n(&s_disk_flush_queued, 0, __ATOMIC_RELEASE);
+        } else {
+#ifdef KERNEL_TESTS
+            __atomic_fetch_add(&s_test_async_flushes, 1ULL, __ATOMIC_RELAXED);
+#endif
+        }
+    }
+}
+
+/* Bounded, non-blocking reclaim safe to run synchronously inside
+ * pmm_alloc_frame_wait() without blowing its timeout budget. */
+static uint64_t mm_pressure_direct_reclaim_bounded(void)
+{
+    uint64_t reclaimed = 0;
+    mm_slab_reaper_fn_t reaper;
+
+    reclaimed += (uint64_t)ttf_glyph_cache_evict();
+    reaper = __atomic_load_n(&s_slab_reaper, __ATOMIC_ACQUIRE);
+    if (reaper)
+        reclaimed += reaper();
+    return reclaimed;
+}
+
+/* ---- Workqueue dispatch for pressure transitions ------------------------- */
+
+static void mm_pressure_dispatch_wq(void *arg)
+{
+    (void)arg;
+    __atomic_store_n(&s_dispatch_queued, 0, __ATOMIC_RELEASE);
+    mm_pressure_dispatch_pending();
+}
+
+static void mm_pressure_schedule_dispatch(void)
+{
+    if (!sys_wq)
+        return;
+    if (__atomic_exchange_n(&s_dispatch_queued, 1, __ATOMIC_ACQ_REL) == 0) {
+        if (workqueue_enqueue(sys_wq, mm_pressure_dispatch_wq, (void *)0) != 0)
+            __atomic_store_n(&s_dispatch_queued, 0, __ATOMIC_RELEASE);
+    }
+}
+
+/* ---- 1 Hz timer DPC ------------------------------------------------------ */
+
+static void mm_pressure_timer_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)
+{
+    (void)dpc;
+    (void)ctx;
+    (void)arg1;
+    (void)arg2;
+    (void)mm_pressure_sample(pmm_get_free_frames());
+}
+
+/* ---- Public API ---------------------------------------------------------- */
+
+mm_pressure_level_t mm_pressure_classify(uint64_t free_frames)
+{
+    if (free_frames < MM_PRESSURE_THRESH_CRIT_FRAMES)
+        return MM_PRESSURE_CRITICAL;
+    if (free_frames < MM_PRESSURE_THRESH_HIGH_FRAMES)
+        return MM_PRESSURE_HIGH;
+    if (free_frames < MM_PRESSURE_THRESH_LOW_FRAMES)
+        return MM_PRESSURE_LOW;
+    return MM_PRESSURE_NORMAL;
+}
+
+mm_pressure_level_t mm_pressure_get_level(void)
+{
+    return (mm_pressure_level_t)__atomic_load_n(&s_current_level, __ATOMIC_ACQUIRE);
+}
+
+const char *mm_pressure_level_name(mm_pressure_level_t level)
+{
+    if ((uint32_t)level >= (uint32_t)MM_PRESSURE_LEVEL_COUNT)
+        return "UNKNOWN";
+    return s_level_names[level];
+}
+
+int mm_pressure_is_ready(void)
+{
+    return __atomic_load_n(&s_ready, __ATOMIC_ACQUIRE) ? 1 : 0;
+}
+
+int mm_pressure_register(mm_pressure_level_t min_level, mm_pressure_cb_t callback)
+{
+    uint64_t flags;
+    uint32_t i;
+    int slot = -1;
+
+    if (!callback || (uint32_t)min_level >= (uint32_t)MM_PRESSURE_LEVEL_COUNT)
+        return -1;
+
+    spin_lock_irqsave(&s_pressure_lock, &flags);
+    for (i = 0; i < MM_PRESSURE_MAX_CALLBACKS; i++) {
+        if (!s_slots[i].active) {
+            s_slots[i].active = 1;
+            s_slots[i].min_level = min_level;
+            s_slots[i].cb = callback;
+            slot = (int)i;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&s_pressure_lock, flags);
+    return slot;
+}
+
+int mm_pressure_unregister(int handle)
+{
+    uint64_t flags;
+    int rc = -1;
+
+    if (handle < 0 || (uint32_t)handle >= MM_PRESSURE_MAX_CALLBACKS)
+        return -1;
+
+    spin_lock_irqsave(&s_pressure_lock, &flags);
+    if (s_slots[handle].active) {
+        s_slots[handle].active = 0;
+        s_slots[handle].min_level = MM_PRESSURE_NORMAL;
+        s_slots[handle].cb = (mm_pressure_cb_t)0;
+        rc = 0;
+    }
+    spin_unlock_irqrestore(&s_pressure_lock, flags);
+    return rc;
+}
+
+void mm_pressure_register_slab_reaper(mm_slab_reaper_fn_t reaper)
+{
+    __atomic_store_n(&s_slab_reaper, reaper, __ATOMIC_RELEASE);
+}
+
+mm_pressure_level_t mm_pressure_sample(uint64_t free_frames)
+{
+    uint64_t flags;
+    uint32_t b;
+    mm_pressure_level_t cur;
+    mm_pressure_level_t next;
+    int transitioned = 0;
+
+    spin_lock_irqsave(&s_pressure_lock, &flags);
+
+    /* Update per-boundary consecutive streaks. Each boundary requires
+     * MM_PRESSURE_HYSTERESIS_TICKS consecutive samples on the new side
+     * before the level may cross that boundary. */
+    for (b = 0; b < (MM_PRESSURE_LEVEL_COUNT - 1); b++) {
+        if (free_frames < s_thresh_frames[b]) {
+            if (s_below_streak[b] < MM_PRESSURE_HYSTERESIS_TICKS)
+                s_below_streak[b]++;
+            s_above_streak[b] = 0;
+        } else {
+            if (s_above_streak[b] < MM_PRESSURE_HYSTERESIS_TICKS)
+                s_above_streak[b]++;
+            s_below_streak[b] = 0;
+        }
+    }
+
+    cur = (mm_pressure_level_t)__atomic_load_n(&s_current_level, __ATOMIC_RELAXED);
+    next = cur;
+
+    while (next < MM_PRESSURE_CRITICAL &&
+           s_below_streak[next] >= MM_PRESSURE_HYSTERESIS_TICKS) {
+        next = (mm_pressure_level_t)((int)next + 1);
+    }
+    while (next > MM_PRESSURE_NORMAL &&
+           s_above_streak[next - 1] >= MM_PRESSURE_HYSTERESIS_TICKS) {
+        next = (mm_pressure_level_t)((int)next - 1);
+    }
+
+    if (next != cur) {
+        __atomic_store_n(&s_current_level, (int)next, __ATOMIC_RELEASE);
+        s_pending_valid = 1;
+        s_pending_level = next;
+        s_pending_free_frames = free_frames;
+        transitioned = 1;
+    }
+
+    spin_unlock_irqrestore(&s_pressure_lock, flags);
+
+    if (transitioned)
+        mm_pressure_schedule_dispatch();
+
+    return next;
+}
+
+void mm_pressure_dispatch_pending(void)
+{
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL)
+        return;
+
+    for (;;) {
+        mm_pressure_cb_t snapshot[MM_PRESSURE_MAX_CALLBACKS];
+        uint32_t count = 0;
+        mm_pressure_level_t level = MM_PRESSURE_NORMAL;
+        uint64_t free_frames = 0;
+        uint64_t flags;
+        uint32_t i;
+        int have_work = 0;
+
+        spin_lock_irqsave(&s_pressure_lock, &flags);
+        if (s_pending_valid) {
+            have_work = 1;
+            s_pending_valid = 0;
+            level = s_pending_level;
+            free_frames = s_pending_free_frames;
+
+            for (i = 0; i < MM_PRESSURE_MAX_CALLBACKS; i++) {
+                if (s_slots[i].active && s_slots[i].cb &&
+                    s_slots[i].min_level <= level) {
+                    snapshot[count++] = s_slots[i].cb;
+                }
+            }
+        }
+        spin_unlock_irqrestore(&s_pressure_lock, flags);
+
+        if (!have_work)
+            break;
+
+        {
+            uint32_t free_mib = (uint32_t)(free_frames / (1024ULL * 1024ULL / PMM_FRAME_SIZE));
+            log_level_t log_lvl = (level == MM_PRESSURE_NORMAL) ? LOG_INFO : LOG_WARN;
+            klog(log_lvl, "MM", "PRESSURE %s -- %u MiB free",
+                 mm_pressure_level_name(level), (uint64_t)free_mib);
+        }
+
+        for (i = 0; i < count; i++)
+            snapshot[i](level);
+    }
+}
+
+void mm_pressure_notify_frames_freed(uint64_t freed_count)
+{
+    uint32_t waiters;
+    uint32_t wakes;
+    uint32_t i;
+
+    if (freed_count == 0ULL)
+        return;
+
+    /* Zero-waiter fast path: single seq-cst load pairs with the waiter's
+     * seq-cst increment in pmm_alloc_frame_wait() before its recheck. */
+    waiters = __atomic_load_n(&s_waiters, __ATOMIC_SEQ_CST);
+    if (waiters == 0u)
+        return;
+
+    __atomic_fetch_add(&s_free_gen, 1ULL, __ATOMIC_SEQ_CST);
+
+    wakes = (freed_count < (uint64_t)waiters) ? (uint32_t)freed_count : waiters;
+    if (wakes > (uint32_t)EVENT_MAX_WAITERS)
+        wakes = (uint32_t)EVENT_MAX_WAITERS;
+
+    for (i = 0; i < wakes; i++) {
+        event_set(&s_reclaim_event);
+#ifdef KERNEL_TESTS
+        __atomic_fetch_add(&s_test_wakeups, 1ULL, __ATOMIC_RELAXED);
+#endif
+    }
+}
+
+uintptr_t pmm_alloc_frame_wait(uint32_t timeout_ms)
+{
+    uintptr_t phys;
+    uint64_t start_ns;
+    uint64_t deadline_ns;
+    quota_stall_token_t stall_tok;
+
+    /* Fast path: no contention, no stall accounting, no reclaim overhead. */
+    phys = pmm_alloc_frame();
+    if (phys)
+        return phys;
+
+    /* Non-sleepable contexts or zero budget fail fast without waiting. */
+    if (timeout_ms == 0u ||
+        KeGetCurrentIrql() != PASSIVE_LEVEL ||
+        !mm_pressure_is_ready()) {
+        return 0;
+    }
+
+    start_ns = uptime_ns();
+    deadline_ns = start_ns + (uint64_t)timeout_ms * 1000000ULL;
+
+    stall_tok = quota_stall_task_stalled(QUOTA_STALL_MEM);
+
+    /* Bounded, non-blocking direct reclaim (glyph LRU + slab reaper), plus
+     * asynchronous disk flush so slow storage I/O cannot blow timeout_ms. */
+    (void)mm_pressure_direct_reclaim_bounded();
+    mm_pressure_queue_async_disk_flush();
+
+#ifdef KERNEL_TESTS
+    {
+        mm_pressure_test_hook_t hook =
+            __atomic_load_n(&s_test_before_wait_hook, __ATOMIC_ACQUIRE);
+        if (hook)
+            hook(__atomic_load_n(&s_test_before_wait_ctx, __ATOMIC_RELAXED));
+    }
+#endif
+
+    /* Publish-then-recheck protocol: publish waiter count with SEQ_CST BEFORE
+     * rechecking pmm_alloc_frame(), pairing with mm_pressure_notify_frames_freed()
+     * so a frame freed concurrently cannot be missed. */
+    __atomic_fetch_add(&s_waiters, 1u, __ATOMIC_SEQ_CST);
+
+    for (;;) {
+        uint64_t gen = __atomic_load_n(&s_free_gen, __ATOMIC_SEQ_CST);
+        uint64_t now_ns;
+        uint64_t rem_ms;
+
+        phys = pmm_alloc_frame();
+        if (phys)
+            break;
+
+        now_ns = uptime_ns();
+        if (now_ns >= deadline_ns)
+            break;
+
+        /* If a free notification landed during the allocation check, retry
+         * immediately without sleeping. */
+        if (__atomic_load_n(&s_free_gen, __ATOMIC_SEQ_CST) != gen)
+            continue;
+
+        rem_ms = (deadline_ns - now_ns + 999999ULL) / 1000000ULL;
+        if (rem_ms > (uint64_t)MM_PRESSURE_WAIT_SLICE_MS)
+            rem_ms = (uint64_t)MM_PRESSURE_WAIT_SLICE_MS;
+        if (rem_ms == 0ULL)
+            rem_ms = 1ULL;
+
+        (void)event_wait_timeout(&s_reclaim_event, (uint32_t)rem_ms);
+    }
+
+    __atomic_fetch_sub(&s_waiters, 1u, __ATOMIC_SEQ_CST);
+    quota_stall_task_unstalled(&stall_tok);
+    return phys;
+}
+
+void mm_pressure_init(void)
+{
+    uint32_t hz;
+    uint64_t period_ticks;
+
+    if (__atomic_load_n(&s_ready, __ATOMIC_ACQUIRE))
+        return;
+
+    /* Register built-in shrinkers:
+     *   LOW      -> glyph cache eviction
+     *   HIGH     -> mounted disk buffer flush
+     *   CRITICAL -> SLAB reaper hook (active once SLAB registers slab_reap_all) */
+    if (mm_pressure_register(MM_PRESSURE_LOW, mm_pressure_builtin_glyph_evict) < 0)
+        klog(LOG_WARN, "MM", "pressure: failed to register glyph cache shrinker");
+    if (mm_pressure_register(MM_PRESSURE_HIGH, mm_pressure_builtin_disk_flush) < 0)
+        klog(LOG_WARN, "MM", "pressure: failed to register disk buffer flusher");
+    if (mm_pressure_register(MM_PRESSURE_CRITICAL, mm_pressure_builtin_slab_reap) < 0)
+        klog(LOG_WARN, "MM", "pressure: failed to register SLAB reaper hook");
+
+    /* Declare the PSI memory stall domain instrumented now that mmap() routes
+     * sleepable frame allocations through pmm_alloc_frame_wait(). */
+    quota_stall_declare_instrumented(QUOTA_STALL_MEM);
+
+    /* Arm the 1 Hz periodic sampler timer + DPC. */
+    hz = system_get_freq();
+    period_ticks = (hz != 0u)
+        ? (((uint64_t)hz * (uint64_t)MM_PRESSURE_POLL_INTERVAL_MS) / 1000ULL)
+        : 100ULL;
+    if (period_ticks == 0ULL)
+        period_ticks = 1ULL;
+
+    KeInitializeDpc(&s_poll_dpc, mm_pressure_timer_dpc, (void *)0);
+    KeInitializeTimer(&s_poll_timer);
+    KeSetTimerEx(&s_poll_timer, system_get_ticks() + period_ticks,
+                 period_ticks, &s_poll_dpc);
+
+    __atomic_store_n(&s_ready, 1, __ATOMIC_RELEASE);
+    klog(LOG_INFO, "MM",
+         "pressure: 4 levels armed (LOW<64M HIGH<16M CRIT<4M, 1 Hz, %u-tick hysteresis)",
+         (uint64_t)MM_PRESSURE_HYSTERESIS_TICKS);
+}
+
+#ifdef KERNEL_TESTS
+void mm_pressure_test_save_and_reset(mm_pressure_test_state_t *saved)
+{
+    uint64_t flags;
+    uint32_t i;
+
+    spin_lock_irqsave(&s_pressure_lock, &flags);
+    if (saved) {
+        saved->level = (mm_pressure_level_t)__atomic_load_n(&s_current_level, __ATOMIC_RELAXED);
+        for (i = 0; i < (MM_PRESSURE_LEVEL_COUNT - 1); i++) {
+            saved->below_streak[i] = s_below_streak[i];
+            saved->above_streak[i] = s_above_streak[i];
+        }
+        saved->pending_valid = s_pending_valid;
+        saved->pending_level = s_pending_level;
+        saved->pending_free_frames = s_pending_free_frames;
+    }
+
+    __atomic_store_n(&s_current_level, (int)MM_PRESSURE_NORMAL, __ATOMIC_RELEASE);
+    for (i = 0; i < (MM_PRESSURE_LEVEL_COUNT - 1); i++) {
+        s_below_streak[i] = 0;
+        s_above_streak[i] = 0;
+    }
+    s_pending_valid = 0;
+    s_pending_level = MM_PRESSURE_NORMAL;
+    s_pending_free_frames = 0;
+    spin_unlock_irqrestore(&s_pressure_lock, flags);
+}
+
+void mm_pressure_test_restore(const mm_pressure_test_state_t *saved)
+{
+    uint64_t flags;
+    uint32_t i;
+
+    if (!saved)
+        return;
+
+    spin_lock_irqsave(&s_pressure_lock, &flags);
+    __atomic_store_n(&s_current_level, (int)saved->level, __ATOMIC_RELEASE);
+    for (i = 0; i < (MM_PRESSURE_LEVEL_COUNT - 1); i++) {
+        s_below_streak[i] = saved->below_streak[i];
+        s_above_streak[i] = saved->above_streak[i];
+    }
+    s_pending_valid = saved->pending_valid;
+    s_pending_level = saved->pending_level;
+    s_pending_free_frames = saved->pending_free_frames;
+    spin_unlock_irqrestore(&s_pressure_lock, flags);
+}
+
+void mm_pressure_test_set_before_wait_hook(mm_pressure_test_hook_t hook, void *ctx)
+{
+    __atomic_store_n(&s_test_before_wait_ctx, ctx, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_test_before_wait_hook, hook, __ATOMIC_RELEASE);
+}
+
+uint64_t mm_pressure_test_get_wakeups(void)
+{
+    return __atomic_load_n(&s_test_wakeups, __ATOMIC_RELAXED);
+}
+
+uint64_t mm_pressure_test_get_async_flushes(void)
+{
+    return __atomic_load_n(&s_test_async_flushes, __ATOMIC_RELAXED);
+}
+#endif /* KERNEL_TESTS */

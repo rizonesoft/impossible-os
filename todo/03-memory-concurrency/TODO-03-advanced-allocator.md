@@ -182,6 +182,29 @@ Poll PMM free-frame count at 1 Hz; broadcast pressure level to registered callba
 
 **Test checkpoint:** Artificially exhaust PMM -> serial shows `[MM] PRESSURE HIGH -- %u MiB free`. Restore frames -> returns to NORMAL after 5 ticks.
 
+- [ ] A frame freed before waiter registration can be missed
+  - P2, plan pass at `f6791fcce`, `src/kernel/mm/pmm.c:1420-1430`
+  - Recommendation: Specify a publish-then-recheck protocol with ordered waiter registration, allocation retries after every wake, and one absolute deadline. Test a free between the initial allocation failure and waiter registration, including multiple waiters.
+- [ ] Synchronous reclaim can exceed the allocation timeout
+  - P2, plan pass at `f6791fcce`, `src/kernel/fs/fat32/fat32_ops.c:1534-1571`
+  - Recommendation: Keep synchronous allocation reclaim limited to bounded, nonblocking shrinkers. Dispatch disk flush asynchronously and measure the allocation deadline from entry, including reclaim and retries.
+- [ ] Memory stall reporting becomes valid without a production producer
+  - P2, plan pass at `f6791fcce`, `src/kernel/quota/quota_stall.c:1066-1072`
+  - Recommendation: Identify and migrate a real sleep-permitted allocation caller, expanding the lease if necessary. Keep the domain undeclared until the producer is wired and verify a real failed allocation followed by reclaim produces measurable stall time.
+- [ ] Directional hysteresis can promote a level before its threshold qualifies
+  - P2, plan pass at `f6791fcce`, `todo/03-memory-concurrency/TODO-03-advanced-allocator.md:175-179`
+  - Recommendation: Track consecutive qualification per threshold in both directions and commit only qualified boundaries. Add mixed-severity escalation and recovery sequences with explicit expected levels.
+- [ ] The planned glyph eviction test runs before the production cache exists
+  - P3, plan pass at `f6791fcce`, `src/kernel/main/boot_desktop.c:412-575`
+  - Recommendation: Provide an isolated PMM-backed LRU fixture and assert the exact released frame count, idempotent second eviction, and safe lookup across eviction.
+
+> **Notes (worker lane-13):**
+> - Implemented `include/kernel/mm/pressure.h` and `src/kernel/mm/pressure.c`: 4 levels (`NORMAL >= 64 MiB`, `LOW < 64 MiB`, `HIGH < 16 MiB`, `CRITICAL < 4 MiB`), per-threshold 5-tick consecutive hysteresis in both directions, static 32-slot callback table protected by irqsave spinlock, 1 Hz `kernel_timer_t` + `KDPC` sampler offloading transition logs (`[MM] PRESSURE <LEVEL> -- <N> MiB free`) and shrinker callbacks to `sys_wq` at `PASSIVE_LEVEL`.
+> - Built-in shrinkers: SMP-safe `ttf_glyph_cache_evict()` (`src/kernel/gfx/gfx_text.c`, `include/font_mgr.h`) detaching and freeing the PMM-backed LRU glyph cache on `LOW`, mounted drive flush via `vfs_get_drive_root()` + `vfs_flush()` on `HIGH`, and `mm_pressure_register_slab_reaper()` hook on `CRITICAL` ready for section 5 (`slab_reap_all()`).
+> - Blocking allocation path `pmm_alloc_frame_wait()` with publish-then-recheck SMP wakeup from `pmm_free_frame()` / `pmm_free_contiguous()`, single absolute deadline, bounded non-blocking direct reclaim + async disk flush, `QUOTA_STALL_MEM` instrumentation (`quota_stall_declare_instrumented` in `mm_pressure_init()` wired from `quota_pressure_init()`), and real `PASSIVE_LEVEL` production caller in `src/kernel/mm/mmap.c`.
+> - Unit tests in `src/kernel/test/test_pressure.c` (6 suites registered in `src/kernel/test/test_runner.c` under `TEST_CAT_MM`), including an isolated PMM-backed LRU glyph fixture and publish-then-recheck race regression.
+
+
 ---
 
 ## 3. vmalloc -- Virtual Contiguous Allocator
