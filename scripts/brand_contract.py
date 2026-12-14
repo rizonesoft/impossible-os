@@ -264,14 +264,19 @@ def _makefile_build_env(snap: Path) -> dict:
     rc2, dry_out, dry_err = _run_bounded(
         [
             make_bin, "--no-print-directory", "-n", "GENERATED_HDRS=",
-            "-W", INPUTS["icon_store"], "-W", INPUTS["cursor_driver"], "-W", INPUTS["irespack"],
-            f"{bdir}/kernel/icon_store.o", f"{bdir}/kernel/drivers/cursor.o", f"{bdir}/tools/irespack",
+            "-W", INPUTS["icon_store"], "-W", INPUTS["cursor_driver"],
+            "-W", INPUTS["irespack"], "-W", INPUTS["mkfs"],
+            f"{bdir}/kernel/icon_store.o", f"{bdir}/kernel/drivers/cursor.o",
+            f"{bdir}/tools/irespack", f"{bdir}/tools/mkfs-ixfs",
         ],
         cwd=str(snap), timeout=60, label=f"{INPUTS['makefile']}: make -n target commands",
     )
     if rc2:
         raise ContractError(f"{INPUTS['makefile']}: make -n failed: {dry_err.strip()}")
-    targets = (("icon", INPUTS["icon_store"]), ("cursor", INPUTS["cursor_driver"]), ("packer", INPUTS["irespack"]))
+    targets = (
+        ("icon", INPUTS["icon_store"]), ("cursor", INPUTS["cursor_driver"]),
+        ("packer", INPUTS["irespack"]), ("mkfs", INPUTS["mkfs"]),
+    )
     cmds = {}
     for line in dry_out.splitlines():
         s = line.strip()
@@ -286,7 +291,7 @@ def _makefile_build_env(snap: Path) -> dict:
         for kind, src_rel in targets:
             if src_rel in toks:
                 cmds[kind] = toks
-    for kind in ("icon", "cursor", "packer"):
+    for kind in ("icon", "cursor", "packer", "mkfs"):
         if kind not in cmds:
             raise ContractError(f"{INPUTS['makefile']}: could not extract production compile command for {kind}")
     env["cmds"] = cmds
@@ -343,17 +348,15 @@ def _check_no_generated_header_deps(snap: Path, env: dict) -> None:
 
 def _tu_spec(snap: Path, env: dict, kind: str) -> tuple:
     """Return (compiler_argv_prefix, flags) derived from the judged Makefile's per-target command."""
-    if kind in ("icon", "cursor", "packer"):
+    if kind in ("icon", "cursor", "packer", "mkfs"):
         toks = env["cmds"][kind]
         cc_bin = _find_tool((toks[0], "clang-19", "clang", "gcc"), f"{kind} C compiler")
         is_clang = "clang" in Path(cc_bin).name
-        drop_src = {"icon": INPUTS["icon_store"], "cursor": INPUTS["cursor_driver"], "packer": INPUTS["irespack"]}[kind]
+        drop_src = {
+            "icon": INPUTS["icon_store"], "cursor": INPUTS["cursor_driver"],
+            "packer": INPUTS["irespack"], "mkfs": INPUTS["mkfs"],
+        }[kind]
         return [cc_bin], _clean_compile_flags(toks[1:], is_clang, snap, drop_src=drop_src)
-    if kind == "mkfs":
-        host_parts = shlex.split(env["HOST_CC"])
-        host_bin = _find_tool((host_parts[0], "gcc", "clang-19", "clang"), "host C compiler")
-        is_clang = "clang" in Path(host_bin).name
-        return [host_bin, *host_parts[1:]], _clean_compile_flags(["-O2"], is_clang, snap)
     raise ContractError(f"unknown extractor kind {kind!r}")
 
 
@@ -528,9 +531,10 @@ def _first_consumer_line(src: Path, rel: str, funcs: tuple) -> int:
 
 
 def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, snap: Path,
-                               consumer_funcs: tuple) -> None:
+                               consumer_funcs: tuple, gen_names: set) -> None:
     """Run the compiler's own preprocessor (-dD -E) and refuse any active redefinition, #undef,
-    or late #define (at or after the earliest consumer function) in the judged contract files."""
+    late #define (at or after the earliest consumer function), location-dependent macro (__LINE__/
+    __COUNTER__), or transitive/macro-expanded build-time generated header dependency."""
     rc, stdout, stderr = _run_bounded(
         [*cc_cmd, "-dD", "-E", *flags, str(src)],
         timeout=60, label=f"{rel}: preprocess (-dD -E)",
@@ -551,8 +555,11 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
         lm = re.match(r'^#\s+(\d+)\s+"([^"]+)"', line)
         if lm:
             cur_line = int(lm.group(1))
+            raw_path = lm.group(2)
+            if Path(raw_path).name in gen_names:
+                raise ContractError(f"{rel}: depends on build-time generated header {raw_path!r}")
             try:
-                cur_file = str(Path(lm.group(2)).resolve())
+                cur_file = str(Path(raw_path).resolve())
             except OSError:
                 cur_file = ""
             if cur_file == src_resolved and cur_line >= cutoff_line:
@@ -560,9 +567,9 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
             continue
         if cur_file == src_resolved and cur_line >= cutoff_line:
             past_cutoff = True
-        m = re.match(r"^[ \t]*#[ \t]*(define|undef)[ \t]+([A-Za-z_]\w*)\b", line)
+        m = re.match(r"^[ \t]*#[ \t]*(define|undef)[ \t]+([A-Za-z_]\w*)\b(.*)$", line)
         if m:
-            directive, name = m.group(1), m.group(2)
+            directive, name, body = m.group(1), m.group(2), m.group(3)
             allow_codepoints = (cur_file == str((snap / INPUTS["codepoints"]).resolve())
                                 and directive == "define" and name == "FLUENT_ICON_COUNT")
             if past_cutoff and not allow_codepoints:
@@ -570,6 +577,11 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
             if cur_file in watched:
                 if directive == "undef":
                     raise ContractError(f"{rel}: contract macro {name} is actively #undef'd in the translation unit")
+                if re.search(r"\b(?:__LINE__|__COUNTER__)\b", body):
+                    raise ContractError(f"{rel}: contract macro {name} uses location-dependent __LINE__/__COUNTER__")
+                for gname in gen_names:
+                    if gname in body:
+                        raise ContractError(f"{rel}: contract macro {name} references build-time generated header {gname!r}")
                 seen[name] = seen.get(name, 0) + 1
                 if seen[name] > 1:
                     raise ContractError(f"{rel}: contract macro {name} is actively redefined in the translation unit")
@@ -776,10 +788,11 @@ def _compile_extractors(tree: Tree) -> dict:
         pack_cc, pack_flags = _tu_spec(snap, env, "packer")
         mkfs_cc, mkfs_flags = _tu_spec(snap, env, "mkfs")
 
-        _check_macro_redefinitions(icon_cc, icon_flags, snap / INPUTS["icon_store"], INPUTS["icon_store"], snap, ("ires_load", "icon_get_by_name"))
-        _check_macro_redefinitions(cur_cc, cur_flags, snap / INPUTS["cursor_driver"], INPUTS["cursor_driver"], snap, ("xcur_parse", "xcur_load", "cursor_init"))
-        _check_macro_redefinitions(pack_cc, pack_flags, snap / INPUTS["irespack"], INPUTS["irespack"], snap, ("find_size_index", "main"))
-        _check_macro_redefinitions(mkfs_cc, mkfs_flags, snap / INPUTS["mkfs"], INPUTS["mkfs"], snap, ())
+        gen_names = {Path(p).name for p in shlex.split(env.get("GENERATED_HDRS", "")) if p}
+        _check_macro_redefinitions(icon_cc, icon_flags, snap / INPUTS["icon_store"], INPUTS["icon_store"], snap, ("ires_load", "icon_get_by_name"), gen_names)
+        _check_macro_redefinitions(cur_cc, cur_flags, snap / INPUTS["cursor_driver"], INPUTS["cursor_driver"], snap, ("xcur_parse", "xcur_load", "cursor_init"), gen_names)
+        _check_macro_redefinitions(pack_cc, pack_flags, snap / INPUTS["irespack"], INPUTS["irespack"], snap, ("find_size_index", "main"), gen_names)
+        _check_macro_redefinitions(mkfs_cc, mkfs_flags, snap / INPUTS["mkfs"], INPUTS["mkfs"], snap, (), gen_names)
 
         icon_members = _preprocessed_enum_members(
             icon_cc, icon_flags, snap / INPUTS["icon_header"], "system_icon_t", INPUTS["icon_header"])
@@ -937,6 +950,23 @@ const uint64_t bc_vals[] = {{
             ("mkfs", INPUTS["mkfs"], ext_mkfs_c, mkfs_cc, mkfs_flags),
         ]
         tu_root = work / "tu"
+        tu_root.mkdir(parents=True, exist_ok=True)
+        # Mirror surrounding headers via symlinks so quoted relative includes (e.g. "../../libs/lz4/lz4.h")
+        # resolve identically to the production source tree while keeping the 4 augmented .c files isolated.
+        for sub in ("include", "src", "tools"):
+            src_sub = snap / sub
+            if not src_sub.is_dir():
+                continue
+            for dirpath, _dirnames, filenames in os.walk(src_sub):
+                rel_dir = Path(dirpath).relative_to(snap)
+                dst_dir = tu_root / rel_dir
+                dst_dir.mkdir(parents=True, exist_ok=True)
+                for fn in filenames:
+                    if not fn.endswith(".h"):
+                        continue
+                    dst_f = dst_dir / fn
+                    if not dst_f.exists():
+                        os.symlink((Path(dirpath) / fn).resolve(), dst_f)
         procs = []
         objs = {}
         try:

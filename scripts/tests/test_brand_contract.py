@@ -577,12 +577,35 @@ class ContractGeneration(unittest.TestCase):
         (self.root / "src/kernel/drivers/cursor.c").write_text(cur_c)
 
         edit(self.root, "src/kernel/drivers/cursor.c", "#define XCUR_TARGET_SIZE 24",
-             "#if __has_include(<libs/lz4/lz4.h>)\n#define XCUR_TARGET_SIZE 32\n#else\n#define XCUR_TARGET_SIZE 24\n#endif")
+             '#define GEN "boot_proto_sha.h"\n#if __has_include(GEN)\n#define XCUR_TARGET_SIZE 32\n#else\n#define XCUR_TARGET_SIZE 24\n#endif')
+        refused(self, self.root, "boot_proto_sha.h")
+        (self.root / "src/kernel/drivers/cursor.c").write_text(cur_c)
+
+        edit(self.root, "src/kernel/drivers/cursor.c", "#define XCUR_TARGET_SIZE 24",
+             '#if __has_include(<libs/lz4/lz4.h>) && __has_include("../../libs/lz4/lz4.h")\n'
+             '#define XCUR_TARGET_SIZE 32\n#else\n#define XCUR_TARGET_SIZE 24\n#endif')
         self.assertEqual(generate(self.root)["cursors"]["rules"]["target_size"], 32)
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True)
         self.assertEqual(bc.generate(bc.Tree(self.root, staged=True))["cursors"]["rules"]["target_size"], 32)
         (self.root / "src/kernel/drivers/cursor.c").write_text(cur_c)
+
+        # P2: Location-dependent __LINE__ macro is refused.
+        edit(self.root, "tools/irespack.c", "#define IRES_NAME_TABLE_MAX 4096",
+             "#define IRES_NAME_TABLE_MAX (__LINE__ < 300 ? 64 : 4096)")
+        refused(self, self.root, "__LINE__/__COUNTER__")
+        (self.root / "tools/irespack.c").write_text(packer)
+
+        # P2: Target-specific HOST_CC addition on $(BUILD_DIR)/tools/mkfs-ixfs reaches mkfs extraction.
+        mk_orig = (self.root / "Makefile").read_text()
+        mkfs_orig = (self.root / "tools/mkfs-ixfs.c").read_text()
+        edit(self.root, "Makefile", "$(BUILD_DIR)/tools/mkfs-ixfs: tools/mkfs-ixfs.c",
+             "$(BUILD_DIR)/tools/mkfs-ixfs: HOST_CC += -DTEST_MKFS_MAX=100\n$(BUILD_DIR)/tools/mkfs-ixfs: tools/mkfs-ixfs.c")
+        edit(self.root, "tools/mkfs-ixfs.c", "#define IXFS_MAX_NAME        252",
+             "#ifdef TEST_MKFS_MAX\n#define IXFS_MAX_NAME        TEST_MKFS_MAX\n#else\n#define IXFS_MAX_NAME        252\n#endif")
+        self.assertEqual(generate(self.root)["limits"]["guest_name_bytes"], 99)
+        (self.root / "Makefile").write_text(mk_orig)
+        (self.root / "tools/mkfs-ixfs.c").write_text(mkfs_orig)
 
         # P1: __INCLUDE_LEVEL__ == 0 AND __FILE__ == "tools/irespack.c" match production directly.
         edit(self.root, "tools/irespack.c", "#define IRES_NAME_TABLE_MAX 4096",
@@ -710,6 +733,42 @@ class ContractGeneration(unittest.TestCase):
         bc._reap_process_tree(sup)
         with self.assertRaises(ProcessLookupError):
             os.kill(npid, 0)
+
+        # P3: Fork-during-cancellation: wrapper continuously forks short-lived sleepers while alive;
+        # supervisor loops kill+wait until ECHILD so no late-forked child survives.
+        fork_log = self.tmp / "forked.pids"
+        fork_sh = self.tmp / "fork_loop.sh"
+        fork_sh.write_text(
+            f"#!/bin/sh\nwhile true; do sleep 30 & echo $! >> '{fork_log}'; sleep 0.02; done\n"
+        )
+        fork_sh.chmod(0o755)
+        sup2 = bc._spawn_supervised([str(fork_sh)])
+        deadline = time.monotonic() + 5
+        while (not fork_log.exists() or len(fork_log.read_text().splitlines()) < 3) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(fork_log.exists(), "fork loop never spawned children")
+        bc._reap_process_tree(sup2)
+        for line in fork_log.read_text().splitlines():
+            if line.strip().isdigit():
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(int(line.strip()), 0)
+
+        # P2: sysroot-icons Makefile recipe propagates packer failure and never copies stale build/icons.ires.
+        mk_build = self.tmp / "mk_fail_build"
+        (mk_build / "tools").mkdir(parents=True, exist_ok=True)
+        (mk_build / "sysroot/Impossible/Icons").mkdir(parents=True, exist_ok=True)
+        (mk_build / "sysroot/.dirs-stamp").write_text("")
+        (mk_build / "icons.ires").write_bytes(b"STALE")
+        fake_pack = mk_build / "tools/irespack"
+        fake_pack.write_text("#!/bin/sh\nexit 1\n")
+        fake_pack.chmod(0o755)
+        r = subprocess.run(
+            ["make", "-s", "-o", "host-tools", f"BUILD_DIR={mk_build}", f"ICON_SRCS={ROOT / 'resources/icons/src/computer.svg'}",
+             f"{mk_build}/sysroot/Impossible/Icons/icons.ires"],
+            cwd=ROOT, capture_output=True, text=True, timeout=60,
+        )
+        self.assertNotEqual(r.returncode, 0, "sysroot-icons must fail when irespack exits non-zero")
+        self.assertFalse((mk_build / "sysroot/Impossible/Icons/icons.ires").exists(), "stale icons.ires was copied")
 
     def test_a_padded_make_value_is_refused(self):
         edit(self.root, "Makefile", "CURSOR_GUEST_DIR := Impossible/System/Cursors\n",
