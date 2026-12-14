@@ -28,6 +28,7 @@ title: "TODO-14 -- Worker Hosts"
 | ⭐  |   6   |   §6    | The Azure Windows 11 reference VM and lane 8's Linux home           | none                         |  [ ]   |
 | ⭐  |   7   |   §7    | The lanes move to their hosts, measured before and after            | §4, §5, §6                   |  [ ]   |
 | ⭐  |   8   |   §8    | The integrator trial and its rollout                                | §7, TODO-11 §21, TODO-11 §25 |  [ ]   |
+| ⭐  |   9   |   §9    | The integrator reads each batch before it lands                     | §8                           |  [ ]   |
 
 ## 1. bosun-srv: Ubuntu Server install and tailnet join
 
@@ -168,3 +169,17 @@ The integrator is built ([live batches](TODO-11-lanes-and-integration.md#24-the-
   - P2, reconciliation pass at `eea9bec12`, `scripts/overnight/integrate.py:4457-4464`
 
 ---
+
+## 9. The integrator reads each batch before it lands
+
+> **Spawned-by:** root
+> **User impact:** today main reads every handoff's diff before landing it and sends back what does not fit; the integrator runs only the mechanical gates, so a handoff that passes every test but fits main badly would land unread.
+
+Operator decision 2026-12-14: the integrator gets the integration read that main does today, through the Conclave judge (provider routing per use, Claude Code as the fallback), so main can leave integration without lowering the bar. It is an integration check, not a review: Astra stays the only reviewer of a section's own correctness, and the read asks only whether the batch fits main.
+
+- [ ] A judge use `integration-read` returns fit or reject, with evidence, for each handoff in a batch
+  - It checks conflicts with other sections or main, drift from a cited design spec, scope outside the section, and changed shared contracts (ABI, lane map, plan, orchestrator-only files)
+- [ ] Kernel and boot handoffs (`DEEP_PATHS`) get the deeper read; one judge call per batch
+- [ ] A reject goes back through `integrate-reject` at stage `integration-read`, so the lane gets an ordinary fix request
+- [ ] The read is report-only until a replay on past sent-back handoffs is recorded in `.conclave/mechanics.json`
+- [ ] Its spend counts against the judge's daily cap; a judge failure lands the batch on the mechanical gates alone
