@@ -397,6 +397,16 @@ Poll PMM free-frame count at 1 Hz; broadcast pressure level to registered callba
   - P2, plan pass at `c958be843`, `src/kernel/mm/pressure.c:305-313`
   - Recommendation: Provide a recovery route that creates a standalone system task without inheriting the requesting process's job, or dispatch retries through an independently available kernel-owned execution context. Test both workers initially unavailable, then recover through a user-context allocation with s_worker_started still zero.
 
+- [ ] A full user job still prevents pressure recovery
+  - P2, plan pass at `87170970a`, `src/kernel/mm/pressure.c:317-327`
+  - Recommendation: Provide a scheduler-owned system-task creation path that skips user job inheritance before admission and publication. Exercise recovery from a job already at its active-process limit.
+- [ ] Job termination can permanently strand the published pressure worker
+  - P2, plan pass at `87170970a`, `src/kernel/mm/pressure.c:318-328`
+  - Recommendation: Create the worker outside the requesting job from the outset, before it can enter the job's member array. Add a synchronized termination regression that verifies subsequent callback execution.
+- [ ] Recovery regression restores the worker before exercising successful creation
+  - P3, plan pass at `87170970a`, `src/kernel/mm/pressure.c:1148-1176`
+  - Recommendation: Exercise isolated startup with both workers unavailable, retain s_worker_started at zero through the successful user-context allocation, and verify actual worker startup and callback delivery.
+
 
 ---
 
