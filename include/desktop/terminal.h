@@ -63,6 +63,9 @@ int terminal_get_handle(void);
 /* Render the terminal contents to its WM window. Call once per frame. */
 void terminal_render(void);
 
+/* 1 if the terminal has unrendered output damage pending for an open window. */
+int terminal_is_dirty(void);
+
 /* ---- Introspection (desktop UI test framework hook) ---- */
 
 /* Copy the terminal's text grid into dest as a flat TERM_ROWS*TERM_COLS

@@ -2492,13 +2492,24 @@ static void test_input_dispatch_focus_isolation_and_hid(void)
         ctrl_set_text(h_box, tb_id, "ab");
     }
 
-    /* Key queued before a control focus change is DROPPED (focus_rev mismatch) */
+    /* Key queued before a control focus change is DROPPED (focus_rev mismatch),
+     * while redundant re-focusing of the same window/control preserves it. */
     {
         int tb_id2 = ctrl_create_textbox(h_box, 10, 44, 160, 24);
         TEST_ASSERT(tb_id2 >= 0, "created second textbox in same window");
         ctrl_set_focus(h_box, tb_id);
         keyboard_inject_hid_key(0x06, 0x00); /* 'c' queued while tb_id focused */
-        ctrl_set_focus(h_box, tb_id2);       /* control focus changes in same window */
+        wm_focus_window(h_box);              /* redundant same-window click */
+        ctrl_set_focus(h_box, tb_id);        /* redundant same-control focus */
+        (void)input_drain_key_events();
+        tb_text = ctrl_get_text(h_box, tb_id);
+        TEST_ASSERT(tb_text != (const char *)0 && tb_text[0] == 'a' &&
+                    tb_text[1] == 'b' && tb_text[2] == 'c' && tb_text[3] == '\0',
+                    "redundant focus assignment preserved queued key");
+        ctrl_set_text(h_box, tb_id, "ab");
+
+        keyboard_inject_hid_key(0x06, 0x00); /* 'c' queued while tb_id focused */
+        ctrl_set_focus(h_box, tb_id2);       /* actual control focus change */
         (void)input_drain_key_events();
         tb_text = ctrl_get_text(h_box, tb_id2);
         TEST_ASSERT(tb_text != (const char *)0 && tb_text[0] == '\0',
@@ -2572,12 +2583,29 @@ static void test_input_dispatch_focus_isolation_and_hid(void)
                        "unfocused live desktop drops key instead of leaking to background terminal");
     }
 
-    /* Shell launch claim/release and exit recovery */
+    /* Two distinct Alt+F4 targets queued before one drain both close cleanly */
+    {
+        int h_t1 = wm_test_install_window(20, 20, 120, 80);
+        int h_t2 = wm_test_install_window(160, 20, 120, 80);
+        TEST_ASSERT(h_t1 >= 0 && h_t2 >= 0, "installed two windows for multi-Alt+F4 test");
+        wm_test_set_focused(h_t1);
+        keyboard_inject_hid_key(0x3D, MOD_LALT);
+        wm_test_set_focused(h_t2);
+        keyboard_inject_hid_key(0x3D, MOD_LALT);
+        TEST_ASSERT_EQ((uint64_t)wm_process_pending_closes(), (uint64_t)2,
+                       "two distinct Alt+F4 targets both close on one drain");
+    }
+
+    /* Shell launch claim resets unread terminal input so replacement shell
+     * never inherits stale commands, and failed launch release allows relaunch. */
     terminal_clear_shell_pid(0);
+    terminal_key_input('Q');
     TEST_ASSERT_EQ((uint64_t)terminal_has_active_shell(), (uint64_t)0,
                    "no active shell initially");
     TEST_ASSERT_EQ((uint64_t)terminal_try_claim_shell_launch(), (uint64_t)1,
                    "first shell launch claim succeeds");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
+                   "claiming new shell session clears stale unread input ring");
     TEST_ASSERT_EQ((uint64_t)terminal_try_claim_shell_launch(), (uint64_t)0,
                    "second concurrent shell launch claim is rejected");
     terminal_release_shell_launch();

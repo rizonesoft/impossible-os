@@ -163,10 +163,12 @@ void gallery_open(void)
                                    0xFF9B9B9B);
 
     gallery_created = 1;
-    /* Preserve initial keyboard focus on an already-open Command Prompt so
-     * post-boot typing reaches the shell immediately without an extra click. */
-    if (terminal_is_open() && terminal_get_handle() >= 0)
+    /* Keep Command Prompt both visible (top z-order) and focused after boot
+     * window creation so immediate typing is visible and reaches the shell. */
+    if (terminal_is_open() && terminal_get_handle() >= 0) {
+        wm_raise_window(terminal_get_handle());
         wm_focus_window(terminal_get_handle());
+    }
     wm_mark_dirty();
 
     klog(LOG_INFO, "GALLERY", "Control Gallery opened");

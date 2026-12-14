@@ -89,7 +89,7 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
 - [/] Headless mode permanently stops queued keyboard delivery
   - P2, plan pass at `6a1376866`, `todo/06-desktop-foundation/TODO-03-input-system.md:77-82`
   - Recommendation: Define a non-rendering dispatch path for headless operation and an explicit handover when the compositor starts. Test real IRQ-style enqueue and consumption without advancing a frame.
-  - Implemented: `terminal_trygetchar()` and `keyboard_trygetchar()` (and `keyboard_getchar()`) call `input_drain_key_events()` before reading their ring buffers, so headless `sys_read(STDIN_FD)` and pre-desktop callers drain queued IRQ/HID events without needing a running compositor frame loop.
+  - Implemented: `terminal_trygetchar()` and `keyboard_trygetchar()` (and `keyboard_getchar()`) call `input_drain_key_events_on_demand()` (gated under `s_dispatch_lock` on `!s_live_desktop`) before reading their ring buffers, so headless `sys_read(STDIN_FD)` and pre-desktop callers drain queued IRQ/HID events without needing a running compositor frame loop.
 - [/] USB keyboards can bypass the entire dispatch pipeline
   - P2, plan pass at `6a1376866`, `todo/06-desktop-foundation/TODO-03-input-system.md:76-78`
   - Recommendation: Specify a common event producer for PS/2 and HID, define how HID usages map to key identities, and explicitly scope release support against the deferred xHCI work. Test HID delivery to a focused textbox and hotkey consumption.

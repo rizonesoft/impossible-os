@@ -78,6 +78,8 @@ struct wm_window {
     uint32_t  mica_color;           /* 0 = not computed yet */
     uint32_t  generation;           /* monotonic per-instance generation */
     uint8_t   closing;              /* 1 while teardown is in progress */
+    uint8_t   close_requested;      /* 1 when deferred close is queued */
+    uint32_t  close_req_gen;        /* generation snapshotted at close request */
 };
 
 /* ---- Lifecycle ---- */

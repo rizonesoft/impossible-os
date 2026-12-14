@@ -35,7 +35,9 @@ uint16_t input_get_modifiers(void);
 
 /* Canonical keyboard event produced by PS/2 IRQ1 and USB HID injection and
  * routed through input_dispatch(): global hotkeys -> WM -> focused window ->
- * focused control -> terminal (or console ring when no WM window is focused). */
+ * focused control -> focused terminal (dropping unhandled or unfocused keys
+ * on a live desktop; falling back to open terminal or console ring only in
+ * non-live headless/boot/test modes). */
 struct key_event {
     uint8_t  scancode;   /* Set 1 make scancode (bit 7 clear; 0 if unmapped) */
     char     ascii;      /* Translated character (0 for non-character keys) */

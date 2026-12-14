@@ -50,9 +50,8 @@ static uint8_t prev_buttons = 0;
 /* Dirty flag -- when set, the compositor will redraw on next call */
 static volatile uint8_t needs_redraw = 1;
 
-/* Deferred close request (generation-checked) + global hotkey hook + dispatch lock */
-static volatile int pending_close_handle = -1;
-static uint32_t pending_close_gen = 0;
+/* Deferred close request (per-window generation-checked) + global hotkey hook + dispatch lock */
+static volatile uint32_t s_pending_close_count = 0;
 static uint32_t s_next_window_gen = 0;
 static uint32_t s_input_focus_rev = 0;
 static spinlock_t s_close_lock = SPINLOCK_INIT;
@@ -143,7 +142,9 @@ int wm_needs_redraw(void)
     spin_unlock_irqrestore(&s_dispatch_lock, dflags);
 
     input_drain_key_events();
-    if (__atomic_load_n(&pending_close_handle, __ATOMIC_ACQUIRE) >= 0)
+    if (__atomic_load_n(&s_pending_close_count, __ATOMIC_ACQUIRE) > 0u)
+        return 1;
+    if (terminal_is_dirty())
         return 1;
     return (int)__atomic_load_n(&needs_redraw, __ATOMIC_SEQ_CST);
 }
@@ -304,6 +305,8 @@ int wm_create_window(const char *title, int32_t x, int32_t y,
             s_next_window_gen = 1;
         w->generation = s_next_window_gen;
         w->closing = 0;
+        w->close_requested = 0;
+        w->close_req_gen = 0;
         w->active = 1;
         spin_unlock_irqrestore(&s_close_lock, cflags);
     }
@@ -387,9 +390,11 @@ void wm_destroy_window(int handle)
         return;
     }
     w->closing = 1;
-    if (pending_close_handle == handle) {
-        pending_close_handle = -1;
-        pending_close_gen = 0;
+    if (w->close_requested) {
+        w->close_requested = 0;
+        w->close_req_gen = 0;
+        if (s_pending_close_count > 0u)
+            s_pending_close_count--;
     }
     spin_unlock_irqrestore(&s_close_lock, cflags);
 
@@ -472,19 +477,27 @@ void wm_focus_window(int handle)
 {
     uint32_t i;
     uint64_t cflags;
+    int new_focus;
 
     spin_lock_irqsave(&s_close_lock, &cflags);
-    /* Remove focus from all */
-    for (i = 0; i < WM_MAX_WINDOWS; i++)
-        windows[i].flags &= ~WM_FLAG_FOCUSED;
-
+    new_focus = focused_window;
     if (handle >= 0 && handle < WM_MAX_WINDOWS &&
         windows[handle].active && !windows[handle].closing) {
-        windows[handle].flags |= WM_FLAG_FOCUSED;
-        focused_window = handle;
-        s_input_focus_rev++;
+        new_focus = handle;
     } else if (handle < 0) {
-        focused_window = -1;
+        new_focus = -1;
+    }
+
+    /* Remove focus from all and apply new_focus */
+    for (i = 0; i < WM_MAX_WINDOWS; i++)
+        windows[i].flags &= ~WM_FLAG_FOCUSED;
+    if (new_focus >= 0)
+        windows[new_focus].flags |= WM_FLAG_FOCUSED;
+
+    /* Advance focus revision ONLY when the effective focused window changes so
+     * clicking inside an already-focused window never drops in-flight keys. */
+    if (focused_window != new_focus) {
+        focused_window = new_focus;
         s_input_focus_rev++;
     }
     spin_unlock_irqrestore(&s_close_lock, cflags);
@@ -721,50 +734,57 @@ void wm_snapshot_focused_target(int32_t *out_handle, uint32_t *out_gen,
 
 void wm_close_focused_window(void)
 {
-    /* IRQ-safe enqueue: snapshot both the focused handle and its monotonic
-     * generation under s_close_lock so a window destroyed and reused before
-     * wm_process_pending_closes() is never closed by a stale Alt+F4. */
+    /* IRQ-safe enqueue: record per-window (close_requested, close_req_gen)
+     * under s_close_lock so duplicate Alt+F4 presses for the same window
+     * coalesce cleanly while distinct targets never overwrite each other. */
     uint64_t cflags;
     int h;
 
     spin_lock_irqsave(&s_close_lock, &cflags);
     h = focused_window;
     if (h >= 0 && h < WM_MAX_WINDOWS && windows[h].active && !windows[h].closing) {
-        pending_close_handle = h;
-        pending_close_gen = windows[h].generation;
+        if (!windows[h].close_requested) {
+            windows[h].close_requested = 1;
+            s_pending_close_count++;
+        }
+        windows[h].close_req_gen = windows[h].generation;
     }
     spin_unlock_irqrestore(&s_close_lock, cflags);
 }
 
 int wm_process_pending_closes(void)
 {
-    uint64_t cflags;
-    int h;
-    uint32_t gen;
-    int claimed = 0;
+    uint32_t i;
+    int destroyed = 0;
 
-    /* Atomically validate generation and transition the slot to closing=1
-     * under s_close_lock so no concurrent lifecycle caller can reuse the slot
-     * between validation and teardown. Do NOT drain key events here (this runs
-     * after gallery_render() in compositor_run()). */
-    spin_lock_irqsave(&s_close_lock, &cflags);
-    h = pending_close_handle;
-    gen = pending_close_gen;
-    if (h >= 0) {
-        pending_close_handle = -1;
-        pending_close_gen = 0;
-        if (h < WM_MAX_WINDOWS && windows[h].active &&
-            !windows[h].closing && windows[h].generation == gen) {
-            windows[h].closing = 1;
-            claimed = 1;
+    /* Drain all per-window pending close requests. Atomically validate each
+     * window's generation and transition to closing=1 under s_close_lock so
+     * no concurrent lifecycle caller can reuse the slot mid-teardown. */
+    for (i = 0; i < WM_MAX_WINDOWS; i++) {
+        uint64_t cflags;
+        int claimed = 0;
+
+        spin_lock_irqsave(&s_close_lock, &cflags);
+        if (windows[i].close_requested) {
+            uint32_t req_gen = windows[i].close_req_gen;
+            windows[i].close_requested = 0;
+            windows[i].close_req_gen = 0;
+            if (s_pending_close_count > 0u)
+                s_pending_close_count--;
+            if (windows[i].active && !windows[i].closing &&
+                windows[i].generation == req_gen) {
+                windows[i].closing = 1;
+                claimed = 1;
+            }
+        }
+        spin_unlock_irqrestore(&s_close_lock, cflags);
+
+        if (claimed) {
+            wm_finish_destroy_slot((int)i);
+            destroyed++;
         }
     }
-    spin_unlock_irqrestore(&s_close_lock, cflags);
-
-    if (!claimed)
-        return 0;
-    wm_finish_destroy_slot(h);
-    return 1;
+    return destroyed;
 }
 
 /* ---- Unified key event dispatch pipeline ---- */
@@ -947,6 +967,8 @@ void wm_test_reset(void)
         ctrl_destroy_all((int)i);
         windows[i].active = 0;
         windows[i].closing = 0;
+        windows[i].close_requested = 0;
+        windows[i].close_req_gen = 0;
         gfx_surface_destroy_ex(&windows[i].client);
         gfx_surface_destroy_ex(&windows[i].shadow.mask);
         windows[i].flags = 0;
@@ -958,11 +980,7 @@ void wm_test_reset(void)
         windows[i].dragging = 0;
     }
     focused_window = -1;
-    /* Drop any deferred-close request from a prior test so a fresh
-     * synthetic window installed in slot 0 cannot be destroyed by a
-     * stale enqueue. Codex [M] quality review of section 8. */
-    pending_close_handle = -1;
-    pending_close_gen = 0;
+    s_pending_close_count = 0;
     __atomic_store_n(&s_live_desktop, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&s_hotkey_handler, (input_hotkey_fn)0, __ATOMIC_RELEASE);
 }
@@ -988,6 +1006,8 @@ int wm_test_install_window(int32_t x, int32_t y, uint32_t w, uint32_t h)
                 s_next_window_gen = 1;
             windows[i].generation = s_next_window_gen;
             windows[i].closing = 0;
+            windows[i].close_requested = 0;
+            windows[i].close_req_gen = 0;
             windows[i].active = 1;
             spin_unlock_irqrestore(&s_close_lock, cflags);
             return (int)i;
@@ -1009,17 +1029,24 @@ void wm_test_set_focused(int handle)
     for (i = 0; i < WM_MAX_WINDOWS; i++)
         windows[i].flags &= ~WM_FLAG_FOCUSED;
     windows[handle].flags |= WM_FLAG_FOCUSED;
-    focused_window = handle;
-    s_input_focus_rev++;
+    if (focused_window != handle) {
+        focused_window = handle;
+        s_input_focus_rev++;
+    }
     spin_unlock_irqrestore(&s_close_lock, cflags);
 }
 
 void wm_test_set_pending_close(int handle, uint32_t gen)
 {
     uint64_t cflags;
+    if (handle < 0 || handle >= WM_MAX_WINDOWS)
+        return;
     spin_lock_irqsave(&s_close_lock, &cflags);
-    pending_close_handle = handle;
-    pending_close_gen = gen;
+    if (!windows[handle].close_requested) {
+        windows[handle].close_requested = 1;
+        s_pending_close_count++;
+    }
+    windows[handle].close_req_gen = gen;
     spin_unlock_irqrestore(&s_close_lock, cflags);
 }
 #endif
