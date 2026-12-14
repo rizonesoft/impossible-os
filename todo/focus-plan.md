@@ -93,7 +93,8 @@ The first-use fixes from the testers' complaints of 2026-12-08 (todo/answers.md 
 | [ ]  | `D06 T03 §3`  | Focus Model and Tab Navigation                                                           | none  |     6 |
 | [ ]  | `D06 T03 §5`  | Bare-Metal Input Bugs (Focus + Mouse)                                                    | none  |    12 |
 | [ ]  | `D09 T08 §1`  | Terminal Cell Grid                                                                       | none  |    15 |
-| [ ]  | `D08 T08 §1`  | Minimize / Maximize / Restore                                                            | none  |    11 |
+| [ ]  | `D08 T08 §1`  | Minimize / Maximize / Restore                                                            | none  |   114 |
+| [ ]  | `D08 T08 §13` | Review follow-up: Minimize / Maximize / Restore                                          | none  |    12 |
 | [ ]  | `D08 T08 §8`  | Compositor Performance                                                                   | none  |    13 |
 | [ ]  | `D08 T08 §9`  | Desktop Responsiveness                                                                   | none  |     4 |
 | [ ]  | `D08 T08 §11` | Frozen Apps Never Freeze Anything Else                                                   | none  |     6 |
@@ -233,4 +234,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                  | none  |    13 |
 
-<!-- track: end sha256=41e3cd7768b5c23d74ca2285c767fc4448a38f46b61e9c7e798a7a16d26874fc -->
+<!-- track: end sha256=69f3937bc95738f42e6b2c71efcb0e8717c30c42291f7f80dd3e4c89fd2816c5 -->
