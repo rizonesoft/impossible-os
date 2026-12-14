@@ -10,18 +10,16 @@
 #define GFX_I32_MAX ((int64_t)__INT32_MAX__)
 #define GFX_I32_MIN (-GFX_I32_MAX - 1)
 
-/* Exact floor(prod / 2^16) using unsigned 128-bit magnitude shifts:
- * matches arithmetic right shift semantics for negative fractional products,
- * avoids implementation-defined signed shifts and avoids 128-bit div libcalls. */
+/* Exact floor((delta * eased) / 2^16) in 64-bit integer arithmetic:
+ * |delta| <= 2^32 - 1 and |eased| <= 2^31, so |prod| <= 2^63 - 2^31 fits
+ * int64_t without overflow. Adding 2^63 in uint64_t maps [-2^63, 2^63-1]
+ * to [0, 2^64-1], so logical shift right by 16 minus 2^47 gives exact
+ * floor division with no signed-shift UB and compiles to imul + sar. */
 static int64_t fixed16_floor_mul(int64_t delta, int32_t eased)
 {
-    __int128 prod = (__int128)delta * (__int128)eased;
-    if (prod >= 0)
-        return (int64_t)((unsigned __int128)prod >> GFX_FIXED_SHIFT);
-
-    unsigned __int128 mag = (unsigned __int128)(-(prod + 1)) + 1u;
-    unsigned __int128 q = (mag + ((unsigned __int128)GFX_FIXED_ONE - 1u)) >> GFX_FIXED_SHIFT;
-    return -(int64_t)q;
+    int64_t prod = delta * (int64_t)eased;
+    uint64_t biased = (uint64_t)prod + (1ull << 63);
+    return (int64_t)(biased >> GFX_FIXED_SHIFT) - (1ll << (63 - GFX_FIXED_SHIFT));
 }
 
 static int32_t clamp_i32(int64_t v)

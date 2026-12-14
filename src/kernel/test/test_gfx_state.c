@@ -256,6 +256,18 @@ static int32_t tween_ease_neg_lsb_cb(int32_t t)
     return -1;
 }
 
+static int32_t tween_ease_i32_min_cb(int32_t t)
+{
+    (void)t;
+    return LOW_COORD;
+}
+
+static int32_t tween_ease_i32_max_cb(int32_t t)
+{
+    (void)t;
+    return HIGH_COORD;
+}
+
 struct tween_cb_ctx {
     gfx_tween_t *tw;
     int calls;
@@ -394,13 +406,25 @@ static void test_tween_engine(void)
     TEST_ASSERT_EQ(ctx.saw_elapsed, 131072, "saturated callback observes clamped elapsed_ms == duration_ms");
     TEST_ASSERT_EQ(tw.elapsed_ms, 131072, "saturated tween clamps elapsed_ms to duration_ms");
 
-    /* Extreme int32_t span with overshoot clamps to int32_t bounds without UB. */
+    /* Extreme int32_t spans with overshoot, INT32_MIN, and INT32_MAX easing clamp without UB. */
     gfx_tween_start(&tw, LOW_COORD, HIGH_COORD, 100, tween_ease_overshoot_cb);
     gfx_tween_update(&tw, 50);
     TEST_ASSERT_EQ(gfx_tween_value(&tw), HIGH_COORD, "extreme overshoot clamps to INT32_MAX");
     gfx_tween_start(&tw, LOW_COORD, HIGH_COORD, 100, tween_ease_undershoot_cb);
     gfx_tween_update(&tw, 50);
     TEST_ASSERT_EQ(gfx_tween_value(&tw), LOW_COORD, "extreme undershoot clamps to INT32_MIN");
+    gfx_tween_start(&tw, LOW_COORD, HIGH_COORD, 100, tween_ease_i32_min_cb);
+    gfx_tween_update(&tw, 50);
+    TEST_ASSERT_EQ(gfx_tween_value(&tw), LOW_COORD, "forward max span with INT32_MIN easing clamps to INT32_MIN");
+    gfx_tween_start(&tw, LOW_COORD, HIGH_COORD, 100, tween_ease_i32_max_cb);
+    gfx_tween_update(&tw, 50);
+    TEST_ASSERT_EQ(gfx_tween_value(&tw), HIGH_COORD, "forward max span with INT32_MAX easing clamps to INT32_MAX");
+    gfx_tween_start(&tw, HIGH_COORD, LOW_COORD, 100, tween_ease_i32_min_cb);
+    gfx_tween_update(&tw, 50);
+    TEST_ASSERT_EQ(gfx_tween_value(&tw), HIGH_COORD, "reverse max span with INT32_MIN easing clamps to INT32_MAX");
+    gfx_tween_start(&tw, HIGH_COORD, LOW_COORD, 100, tween_ease_i32_max_cb);
+    gfx_tween_update(&tw, 50);
+    TEST_ASSERT_EQ(gfx_tween_value(&tw), LOW_COORD, "reverse max span with INT32_MAX easing clamps to INT32_MIN");
 }
 
 void test_register_gfx_state(void)
