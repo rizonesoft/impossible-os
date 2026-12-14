@@ -2429,6 +2429,8 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [x] The wait for a busy ATA channel is bounded by elapsed time on the monotonic clock, not a count of tick-long sleeps (`ata_channel_take`; `test_ata_channel_wait_is_elapsed_time`; performance P2)
 - [x] The ownership walk's FAT sector store grows a PMM frame at a time, so fragmented memory keeps every sector (`fat32_own_fat_index`; `test_fat32_replace_walk_fragmented_memory`)
 - [x] A waiter that wakes past its ATA channel budget gives up even if the channel just came free (`ata_channel_expired`; `test_ata_channel_late_release_times_out`; performance P2)
+- [x] A waiter that wins the ATA channel past its budget gives it back and fails (post-CAS check; `test_ata_channel_preempted_past_budget`; performance P2)
+- [x] The ownership walk's hash grows from one frame as the store fills, and a failed growth frees its frames (`fat32_own_grow`; `test_fat32_replace_walk_scarce_frames`; performance P2)
 
 ## 45. FAT32 chain trust: one repair rule and checked successors
 
