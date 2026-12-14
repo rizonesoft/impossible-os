@@ -1038,6 +1038,33 @@ class ContractGeneration(unittest.TestCase):
             bc.generate(bc.Tree(self.root, staged=True))
         self.assertIn("computed __has_include", str(ctx_st2.exception))
 
+        # P2: Aliased __has_include (#define BC_HAS __has_include) must be refused in BOTH clean and --staged modes.
+        helper.write_text(
+            "#define BC_HAS __has_include\n"
+            "#define BC_STR(x) #x\n"
+            "#if BC_HAS(BC_STR(build_info.h))\n#define BC_HELPER_TARGET 32\n#else\n#define BC_HELPER_TARGET 24\n#endif\n"
+        )
+        refused(self, self.root, "aliased or bare __has_include")
+        subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True)
+        with self.assertRaises(bc.ContractError) as ctx_st3:
+            bc.generate(bc.Tree(self.root, staged=True))
+        self.assertIn("aliased or bare __has_include", str(ctx_st3.exception))
+
+        # P2: Linear token scanner skips string literals (no quadratic backtracking on 32,000 spaces)
+        # and accepts legal multi-space, tab, and comment-separated literal includes/probes.
+        import time
+        helper.write_text(
+            '#include  \t /* ok */ "cursor.h"\n'
+            '#if __has_include( \t /* ok */ "cursor.h" )\n'
+            '#define BC_HELPER_TARGET 24\n'
+            '#endif\n'
+            'static const char *bc_big_str = "__has_include(' + (" " * 32000) + '";\n'
+        )
+        t0 = time.monotonic()
+        bc._scan_file_for_gen_hdrs(helper, "helper.h", {"build_info.h"}, set())
+        self.assertLess(time.monotonic() - t0, 0.5, "linear header scanner must not backtrack on long strings")
+        self.assertEqual(generate(self.root)["cursors"]["rules"]["target_size"], 24)
+
     def test_tu_cache_reuses_unchanged_tus_and_invalidates_on_edit(self):
         # P2: Unchanged TUs are reused from _TU_EXTRACT_CACHE (0 compiler spawns on repeat),
         # while editing a header invalidates only the affected TU(s).

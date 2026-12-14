@@ -391,34 +391,107 @@ def _clean_compile_flags(raw_flags: list, is_clang: bool, snap: Path, drop_src: 
 
 
 def _scan_file_for_gen_hdrs(path: Path, rel_label: str, gen_names: set, scanned: set) -> None:
-    """Scan one snapshot file (at most once per extraction) for direct or computed #include /
-    __has_include / __has_include_next references to build-time GENERATED_HDRS."""
+    """Linear O(n) token scan of one snapshot file (at most once per extraction) refusing:
+    - any #include / #include_next / __has_include / __has_include_next of a GENERATED_HDRS file,
+    - any computed (non-literal) #include or __has_include(...) operand, and
+    - any bare/aliased reference to __has_include / __has_include_next (e.g. #define H __has_include).
+    Skips C string and character literals and consumes whitespace without backtracking."""
     resolved = str(path.resolve())
     if resolved in scanned or not path.is_file():
         return
     text = strip_c_comments(path.read_text(encoding="utf-8", errors="replace"))
-    # Direct literal #include / __has_include / __has_include_next
-    lit_pat = re.compile(r"(?:#[ \t]*include(?:_next)?|__has_include(?:_next)?[ \t]*\()[ \t]*[<\"]([^>\"]+)[>\"]")
-    for m in lit_pat.finditer(text):
-        inc = m.group(1)
-        if Path(inc).name in gen_names:
-            raise ContractError(
-                f"{rel_label}: references build-time generated header {inc!r} (in {resolved}), "
-                f"which is not reproducible in clean or --staged contract extraction"
-            )
-    # Computed (non-literal) __has_include(...) or __has_include_next(...) or #include MACRO
-    comp_probe = re.search(r"__has_include(?:_next)?[ \t]*\([ \t]*(?![<\"])([^)\n]+)\)", text)
-    if comp_probe:
-        raise ContractError(
-            f"{rel_label}: computed __has_include({comp_probe.group(1).strip()}) (in {resolved}) "
-            f"is refused because it can probe build-time generated headers"
-        )
-    comp_inc = re.search(r"^[ \t]*#[ \t]*include(?:_next)?[ \t]+(?![<\"])([^\n]+)", text, re.M)
-    if comp_inc:
-        raise ContractError(
-            f"{rel_label}: computed #include {comp_inc.group(1).strip()} (in {resolved}) "
-            f"is refused because it can include build-time generated headers"
-        )
+    n = len(text)
+    i = 0
+    at_bol = True
+    while i < n:
+        c = text[i]
+        if c == "\n":
+            at_bol = True
+            i += 1
+            continue
+        if c in (" ", "\t", "\r", "\f", "\v"):
+            i += 1
+            continue
+        if c in ('"', "'"):
+            at_bol = False
+            quote = c
+            i += 1
+            while i < n and text[i] != quote:
+                i += 2 if text[i] == "\\" else 1
+            i += 1
+            continue
+        if at_bol and c == "#":
+            at_bol = False
+            i += 1
+            while i < n and text[i] in (" ", "\t"):
+                i += 1
+            dstart = i
+            while i < n and (text[i].isalnum() or text[i] == "_"):
+                i += 1
+            directive = text[dstart:i]
+            if directive in ("include", "include_next"):
+                while i < n and text[i] in (" ", "\t"):
+                    i += 1
+                if i < n and text[i] in ('"', "<"):
+                    closer = '"' if text[i] == '"' else ">"
+                    i += 1
+                    hstart = i
+                    while i < n and text[i] not in (closer, "\n"):
+                        i += 1
+                    hdr = text[hstart:i]
+                    if Path(hdr).name in gen_names:
+                        raise ContractError(
+                            f"{rel_label}: references build-time generated header {hdr!r} (in {resolved}), "
+                            f"which is not reproducible in clean or --staged contract extraction"
+                        )
+                    if i < n and text[i] == closer:
+                        i += 1
+                else:
+                    eol = text.find("\n", i)
+                    rest = (text[i:eol] if eol >= 0 else text[i:]).strip()
+                    raise ContractError(
+                        f"{rel_label}: computed #{directive} {rest} (in {resolved}) "
+                        f"is refused because it can include build-time generated headers"
+                    )
+            continue
+        at_bol = False
+        if c.isalpha() or c == "_":
+            istart = i
+            while i < n and (text[i].isalnum() or text[i] == "_"):
+                i += 1
+            ident = text[istart:i]
+            if ident in ("__has_include", "__has_include_next"):
+                while i < n and text[i] in (" ", "\t", "\r", "\n"):
+                    i += 1
+                if i >= n or text[i] != "(":
+                    raise ContractError(
+                        f"{rel_label}: aliased or bare {ident} (in {resolved}) "
+                        f"is refused because it can probe build-time generated headers"
+                    )
+                i += 1  # consume '('
+                while i < n and text[i] in (" ", "\t", "\r", "\n"):
+                    i += 1
+                if i < n and text[i] in ('"', "<"):
+                    closer = '"' if text[i] == '"' else ">"
+                    i += 1
+                    hstart = i
+                    while i < n and text[i] not in (closer, "\n"):
+                        i += 1
+                    hdr = text[hstart:i]
+                    if Path(hdr).name in gen_names:
+                        raise ContractError(
+                            f"{rel_label}: references build-time generated header {hdr!r} (in {resolved}), "
+                            f"which is not reproducible in clean or --staged contract extraction"
+                        )
+                    if i < n and text[i] == closer:
+                        i += 1
+                else:
+                    raise ContractError(
+                        f"{rel_label}: computed {ident}(...) (in {resolved}) "
+                        f"is refused because it can probe build-time generated headers"
+                    )
+            continue
+        i += 1
     scanned.add(resolved)
 
 
