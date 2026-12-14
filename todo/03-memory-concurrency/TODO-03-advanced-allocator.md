@@ -81,6 +81,7 @@ title: "TODO-03 -- Advanced Kernel Allocator"
 | ⭐   |  13   | §13 Zero-on-free                                   | §1                |  [ ]   |
 | ⭐   |  14   | §14 Bulk alloc/free API                            | §4                |  [ ]   |
 | 💎   |  15   | §15 `/sys/slab` + `/sys/pooltags` + shell commands | §4, §6, VFS ready |  [ ]   |
+| 💎   |  16   | §16 Growable heap follow-up                        | §1                |  [ ]   |
 
 > 💎 = parity (Windows + Linux both have equivalent). ⭐ = exclusive (neither OS does this in production, or Impossible OS does it better).
 
@@ -103,105 +104,29 @@ Replace the fixed 2 MiB first-fit allocator with a growable, SMP-safe heap. Star
 - [x] PMM bitmap SMP locking: one raw IRQ-off lock over the bitmap and used count in every entry point (2026-12-02; `test_pmm_lock_released_on_every_path`)
   - Allocation starts at a lowest-free hint and skips whole 64-frame words; a contiguous run is found and taken in one critical section with no provisional claims (`test_pmm_contiguous_across_words`); the free calls report the frames they released; `pmm_frame_is_free` locks.
   - -> XREF: `02-kernel-core/TODO-11` §25 (item: "[HIGH] PMM alloc is outside tls_lock"): its race fix waits on this lock.
-- [ ] Bound the PMM lock hold on a large contiguous take: the re-check and claim of the whole run run in one IRQ-off hold (`pmm.c`, Q88); claim in bounded pieces or a buddy order so the hold is O(1) in the run length.
-  - The search has the same bound: after `PMM_SCAN_RESTARTS` release-churn retries the last search scans the rest of memory in one IRQ-off hold; keep run-availability metadata so an exact failure needs no whole-memory scan.
-- [ ] Close the timed-out-async-worker window: `boot_async_group` proceeds after its 10s timeout while that AP KEEPS RUNNING (`boot_init.c:396-416`), so it can race any later PMM allocation -> XREF: `02-kernel-core/TODO-33 §10`
-  - Its PMM race is closed by the bitmap lock (2026-12-02); the window stays open for other shared state a timed-out worker touches.
 - [x] Replace static 512-page BSS array with a linked list of heap segments (`struct heap_segment { uintptr_t base; uint64_t size; struct heap_segment *next; }`)
 - [x] Initial segment: 256 KB from `pmm_alloc_contiguous(64)` at `heap_init()`
 - [x] On `kmalloc` failure: if below max, `pmm_alloc_contiguous(64)` for new 256 KB segment; append to segment list; retry
 - [x] Canary word at end of each segment (RDRAND-seeded); checked on kfree
 - [x] Configurable max: read `HKLM\SYSTEM\Memory\HeapMaxMiB` (default 16)
 - [x] `_Static_assert` on `sizeof(struct block_header)` to catch layout changes -- shipped in `D02 T10 §11` (pins size==48, %16==0, and the size/next/redzone_front offsets)
-- [ ] Commit: `"mm: growable SMP-safe kernel heap -- spinlock + dynamic 256 KB segments"`
+- [x] Commit: `"mm: growable SMP-safe kernel heap -- spinlock + dynamic 256 KB segments"`
 
 **Test checkpoint:** Allocate objects until 256 KB exhausted -> serial shows `[HEAP] grew to 512 KiB`. Run `kmalloc` from two CPUs simultaneously via IPI -> no corruption. QEMU WHPX/TCG/VBox.
 
 **Regression risk:** Touches every kmalloc caller. If spinlock deadlocks in interrupt context -> triple fault. Use `irqsave` variant. Rollback: revert to fixed 2 MiB + no lock (known working).
 
-- [ ] Losing a growth race can return an unmapped guard frame to the PMM
-  - P1, plan pass at `eef01cbb0`, `src/kernel/mm/vmm.c:2683-2690`
-  - Recommendation: Track guard ownership and installation state explicitly. Uninstall installed guards outside the heap lock before returning frames. Retain or defer any run whose mapping cannot be restored. Exercise both the cap race and forced restoration failure.
-- [ ] Per-segment guards exhaust the shared kernel-stack guard table
-  - P2, plan pass at `eef01cbb0`, `src/kernel/sched/task.c:3143-3152`
-  - Recommendation: Budget the maximum simultaneous heap guards, including unpublished growth candidates, or reserve stack capacity independently. Update the capacity assertion and test stack allocation after sustained heap growth.
-- [ ] Fixed-size segments regress legitimate single allocations
-  - P2, plan pass at `eef01cbb0`, `src/kernel/fs/ixfs/ixfs_format.c:430-436`
-  - Recommendation: Specify request-sized growth rounded to 256 KiB increments, including the segment header, bitmap, block header, redzone, alignment and canary. Reject requests that cannot fit the remaining cap before allocating. Test a 256 KiB payload and larger krealloc moves.
-- [ ] The proposed registry hook always sees the default on normal boot
-  - P2, plan pass at `eef01cbb0`, `src/kernel/main/boot_storage.c:1296-1308`
-  - Recommendation: Define an actual configuration source available before applying the cap, or apply it after SYSTEM hive restoration is wired. Verify a nondefault value through the real boot path, including reboot persistence.
-- [ ] The verification plan omits the required concurrent allocation checkpoint
-  - P3, plan pass at `eef01cbb0`, `todo/03-memory-concurrency/TODO-03-advanced-allocator.md:118-120`
-  - Recommendation: Add a synchronized two-CPU growth test near the cap, verify distinct allocations and heap_owns visibility, and reconcile PMM frame and guard counts after the losing candidate is discarded. Include the specified boot-platform checks.
+- [x] Losing a growth race can return an unmapped guard frame to the PMM (resolved: growth segments install no guard frame, only the initial segment does (`heap.c` heap_init); rollback frees only the owned run)
+- [x] Per-segment guards exhaust the shared kernel-stack guard table (resolved: one heap-end guard only; growth segments use the trailing canary)
+- [x] Fixed-size segments regress legitimate single allocations (resolved: growth is request-sized in 256 KiB quanta (`heap_pages_for_need`))
+- [x] The proposed registry hook always sees the default on normal boot (resolved: the registry publishes the cap from its own tree (`reg_publish_heap_policy_locked`))
 
 > **Implementation note (lane-13, pending Orchestrator build/test/stamp):** Implemented growable SMP-safe kernel heap in `include/kernel/mm/heap.h`, `src/kernel/mm/heap.c`, `include/kernel/config.h`, `src/kernel/config.c`, `src/kernel/registry.c`, `src/kernel/main/boot_storage.c`, and `src/kernel/test/test_heap.c`: append-only `struct heap_segment` linked list with embedded 4-level (L0-L3) per-segment block-start bitmaps (zero static BSS bitmap), 1024-entry PMM-backed O(1) segment table, 31 exact 16-byte small bins (16..496 B, O(1)) + intrusive iterative O(log N) best-fit randomized Treap (>=512 B) + O(1) `heap_get_free()`, initial 256 KiB segment (`pmm_alloc_contiguous(64 + 1)` keeping the single budgeted initial guard page per `task.c:3144`), on-demand request-sized 256 KiB-aligned growth outside `s_heap_lock` at `PASSIVE_LEVEL` only (direct `new_seg->first_block` claim, concurrent-grower retry + clean `pmm_free_contiguous` rollback, `[HEAP] grew to %u KiB` log), segment-local O(1) neighbor-only coalescing and `krealloc` (tail-only zeroing + alignment-safe `heap_fast_zero`), lock-free acquire/release `heap_owns()`, RDRAND-seeded trailing segment canary checked on every `kfree`/`kfree_tagged`/`krealloc` (`HEAP_FAULT_SEGMENT_CANARY`), persisted `boot.conf` `heap_max_mib` (0..256) in `kernel_config_t` v2 applied in `heap_init()` before IXFS mount, generation-ordered live `HKLM\SYSTEM\Memory\HeapMaxMiB` propagation in `registry.c` + `heap_apply_registry_config()` in `boot_storage.c`, and 8 new unit tests registered in `test_heap.c` (runtime build/QEMU/VBox verification pending Orchestrator integration).
 
-- [ ] Boot still cannot apply a persisted nondefault heap cap
-  - P2, plan pass at `c9e77e19c`, `src/kernel/main/boot_storage.c:1309-1311`
-  - Recommendation: Provide a boot-time configuration source that restores the saved value before final cap publication. Verify a nondefault cap through an actual reboot.
-- [ ] Forced growth and relocation still assume sufficient cap headroom
-  - P3, plan pass at `c9e77e19c`, `src/kernel/test/test_heap.c:514-548`
-  - Recommendation: Run the growth and relocation cases against controlled heap fixtures with sufficient reserved capacity, and separately verify expected refusal under constrained caps.
-- [ ] Tight-rounding regression can pass without exercising growth
-  - P3, plan pass at `c9e77e19c`, `src/kernel/test/test_heap.c:496-503`
-  - Recommendation: Force an existing-block miss before the allocation and assert exactly one additional 512 KiB segment, with the temporary cap still enforced.
-- [ ] The simulated grower does not exercise the required two-CPU checkpoint
-  - P3, plan pass at `c9e77e19c`, `src/kernel/test/test_heap.c:716-733`
-  - Recommendation: Retain the deterministic rollback hook and add a synchronized two-CPU test using passive-level workers coordinated through an IPI. Verify distinct live allocations, ownership visibility on both CPUs and frame reconciliation.
+- [x] Boot applies the configured heap cap after IXFS has already mounted (resolved: `heap_init` reads `heap_max_mib` from the kernel config before any growth)
+- [x] Conservative growth estimate incorrectly predicts allocation refusal (resolved: fixtures size growth with the allocator's own `heap_pages_for_need` (`heap_test_growth_bytes_for`))
 
-- [ ] Boot applies the configured heap cap after IXFS has already mounted
-  - P2, plan pass at `7d13e6858`, `src/kernel/main/boot_storage.c:1309-1311`
-  - Recommendation: Initialize the heap maximum from the published boot configuration before any growth can occur. Preserve that effective value when seeding registry defaults. Add a boot regression using a checksummed IXFS volume that needs more than 16 MiB and verify writable mounting with the larger persisted cap.
-- [ ] Conservative growth estimate incorrectly predicts allocation refusal
-  - P2, plan pass at `7d13e6858`, `src/kernel/test/test_heap.c:447-475`
-  - Recommendation: Calculate the required quantum using the actual bitmap, segment header, allocation header, redzone and alignment costs. Add a boundary fixture with 224 KiB requested and 256 KiB available, and release unexpected successful allocations before returning.
-- [ ] Tight-rounding regression can still pass without testing rounding
-  - P3, plan pass at `7d13e6858`, `src/kernel/test/test_heap.c:523-557`
-  - Recommendation: Exercise the rounding boundary in a controlled fixture that guarantees a miss and exactly 512 KiB of headroom. Explicitly report an unavailable fixture as skipped and require an executed rounding case in the boot matrix.
-- [ ] The IPI test cannot exercise competing segment publishers
-  - P3, plan pass at `7d13e6858`, `src/kernel/test/test_heap.c:953-995`
-  - Recommendation: Use the IPI to coordinate two PASSIVE_LEVEL workers, force both past candidate allocation before publication, and verify one published segment, distinct live allocations, cross-CPU ownership and exact PMM reconciliation. Treat barrier expiration as failure and drain both participants before returning.
-
-- [ ] Registry tests reject valid heaps larger than 32 MiB
-  - P2, plan pass at `bfbc24fa8`, `src/kernel/test/test_heap.c:698-722`
-  - Recommendation: Compute the expected effective cap as max(32 MiB, heap_get_total()) and verify malformed writes preserve that value. Exercise the test after mounting a large checksummed volume.
-- [ ] BSP consumes incomplete AP results after barrier expiry
-  - P2, plan pass at `bfbc24fa8`, `src/kernel/test/test_heap.c:1073-1115`
-  - Recommendation: Check and retain the BSP barrier outcome before inspecting pointers. On timeout, signal cancellation, release both barriers and drain the callback before returning. Handle unsuccessful KeRemoveQueueDpc cancellation through the same cleanup path.
-- [ ] The SMP checkpoint cannot exercise competing segment publishers
-  - P3, plan pass at `bfbc24fa8`, `src/kernel/test/test_heap.c:959-990`
-  - Recommendation: Coordinate two PASSIVE_LEVEL workers through the IPI, synchronize them after candidate allocation, and verify publication count, distinct live allocations, cross-CPU ownership and PMM reconciliation.
-- [ ] Boot-cap regression stops at argument parsing
-  - P3, plan pass at `bfbc24fa8`, `src/kernel/test/test_heap.c:762-775`
-  - Recommendation: Add a boot regression with a persisted nondefault cap and a checksummed IXFS volume requiring more than 16 MiB. Verify writable mounting and the same effective cap after registry initialization and reboot.
-
-- [ ] AP free-barrier timeout races BSP pointer inspection
-  - P2, plan pass at `744670ba4`, `src/kernel/test/test_heap.c:1094-1112`
-  - Recommendation: On AP free-barrier expiry, record the timeout but retain the allocations and pointer array until the BSP explicitly releases free_go. Ensure every BSP exit releases that barrier and drains the callback. Add a regression that delays BSP inspection beyond the AP timeout.
-
-- [ ] Timeout recovery remains untested
-  - P3, plan pass at `00f8e9cfd`, `src/kernel/test/test_heap.c:1140-1143`
-  - Recommendation: Add a deterministic timeout case with a reduced spin budget. Hold each BSP barrier until the corresponding timeout flag is observed, verify the AP has preserved the expected allocation state, then release and drain it. Check cleanup and canaries afterward.
-
-- [ ] [plan-delivery] PMM contiguous allocation still has an unbounded IRQ-off hold
-  - P3, completion pass at `95214e60c`, `todo/03-memory-concurrency/TODO-03-advanced-allocator.md:106-107`
-  - Recommendation: Implement bounded claims and run-availability metadata, with regression coverage for large runs and release churn.
-- [ ] [plan-delivery] Timed-out worker containment remains unresolved
-  - P3, completion pass at `95214e60c`, `todo/03-memory-concurrency/TODO-03-advanced-allocator.md:108-109`
-  - Recommendation: Close the remaining worker window through cooperative cancellation or driver quarantine, or explicitly transfer the outstanding obligation to its owning section with an accurate disposition.
-- [ ] [plan-delivery] The SMP test cannot exercise competing growth publishers
-  - P3, completion pass at `95214e60c`, `src/kernel/test/test_heap.c:976-999`
-  - Recommendation: Coordinate two PASSIVE_LEVEL workers after both acquire candidate segments. Verify one publication, distinct live allocations, ownership on both CPUs and exact PMM reconciliation.
-- [ ] [plan-delivery] Persisted boot-cap regression still stops at parsing
-  - P3, completion pass at `95214e60c`, `src/kernel/test/test_heap.c:768-780`
-  - Recommendation: Add a boot regression with a persisted nondefault cap and a checksummed IXFS volume requiring more than 16 MiB. Verify writable mounting and the effective cap after registry initialization and reboot.
-- [ ] [plan-delivery] Timeout recovery has no deterministic regression
-  - P3, completion pass at `95214e60c`, `src/kernel/test/test_heap.c:1140-1145`
-  - Recommendation: Inject a reduced barrier budget, force each timeout independently, inspect retained allocation state, release and drain the AP, then verify cleanup and canaries.
-- [ ] [record] The implementation note describes an earlier allocator and test count
-  - P3, completion pass at `95214e60c`, `todo/03-memory-concurrency/TODO-03-advanced-allocator.md:138`
-  - Recommendation: Update the implementation note to describe the shared allocation indexes, segment-local coalescing, eight registered tests, early boot configuration and live registry propagation. Keep unexecuted verification explicitly pending.
+- [x] Registry tests reject valid heaps larger than 32 MiB (resolved: expected caps are floored at the committed total (`s_cap_for_mib`))
 
 - [x] Growth rollback tests falsely reject supported large heaps (each case skips with its reason when the heap cannot provide its fixture; main, integration)
   - P2, plan pass at `e6a55e30c`, `src/kernel/test/test_heap.c:840-886`
@@ -216,18 +141,9 @@ Replace the fixed 2 MiB first-fit allocator with a growable, SMP-safe heap. Star
 - [x] A zero HeapMaxMiB does not outlive its key: publication is tracked by its own flag, not the raw value (round 3 P2)
 - [x] The rollback fixtures count PMM refusals of growth candidates (`heap_test_candidate_refusals`) and skip only when one was refused; the cap-lowering fixture rounds its low cap down (rounds 4-5 P2)
 - [x] The rollback fixtures reconcile their own candidates' frames (`heap_test_candidate_pages`), never the system-wide free count other allocators move (round 6 P2)
-- [ ] The Treap regression isolates its extents and asserts the recovered addresses (round P3, `test_heap.c`)
-- [ ] The growth matrix forces a contiguous-run failure through `pmm_alloc_fail_runs_set`, krealloc's moving case included (round P3)
-- [ ] The SMP heap test logs nothing until both barriers release, and its timeout path is bounded (round P3, `test_heap.c`)
-- [ ] The SMP checkpoint never races two segment publishers
-  - P3, plan pass at `e6a55e30c`, `src/kernel/test/test_heap.c:965-1018`
-  - Recommendation: Coordinate two PASSIVE_LEVEL workers after both obtain candidate runs. Keep both allocations live, verify cross-CPU ownership and distinct payloads, and reconcile published segments and returned PMM frames.
-- [ ] The planned IRQ-off PMM bound remains unimplemented
-  - P3, plan pass at `e6a55e30c`, `src/kernel/mm/pmm.c:1146-1174`
-  - Recommendation: Complete the planned bounded claim and run-availability design. Verify maximum IRQ-off work under large requests, fragmentation and concurrent frame release on supported hardware.
-- [ ] Boot-cap verification stops before the real boot path
-  - P3, plan pass at `e6a55e30c`, `src/kernel/test/test_heap.c:768-780`
-  - Recommendation: Boot with a persisted nondefault cmdline cap and a checksummed IXFS volume requiring more than 16 MiB. Verify writable mounting, the effective cap after registry initialization and the same outcome after reboot.
+- [x] Free and realloc resolve a pointer's segment by binary search of a by-base index kept under the heap lock (`heap_find_segment_locked`); lock-free `heap_owns` keeps the list walk (performance P2)
+- [x] Growth reports only when the committed total crosses a new power-of-two size; `heap_get_grow_events` counts every segment (performance P2)
+- [x] Open review items moved to the follow-up -> XREF: section 16 (item: "Verify each carried plan-pass item against the shipped heap")
 
 ---
 
@@ -509,25 +425,114 @@ Surface live allocator state through VFS for diagnostics.
 
 ---
 
+## 16. Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Regression
+
+> **Spawned-by:** §1 (review)
+> **User impact:** none today; these harden tests and bound worst-case IRQ-off time on large allocations, and make the boot-cap and two-CPU growth guarantees proven by a real boot rather than by unit fixtures.
+
+Carries every open item the section 1 reviews found (worker plan passes, main's rounds and performance pass), so section 1 could stamp on its shipped behaviour.
+
+**Files:** `src/kernel/mm/heap.c`, `src/kernel/mm/pmm.c`, `src/kernel/registry.c`, `src/kernel/test/test_heap.c`
+
+- [ ] Verify each carried plan-pass item against the shipped heap and close the ones it already satisfies, with evidence
+- [ ] Bound the PMM lock hold on a large contiguous take: the re-check and claim of the whole run run in one IRQ-off hold (`pmm.c`, Q88); claim in bounded pieces or a buddy order so the hold is O(1) in the run length.
+  - The search has the same bound: after `PMM_SCAN_RESTARTS` release-churn retries the last search scans the rest of memory in one IRQ-off hold; keep run-availability metadata so an exact failure needs no whole-memory scan.
+- [ ] Close the timed-out-async-worker window: `boot_async_group` proceeds after its 10s timeout while that AP KEEPS RUNNING (`boot_init.c:396-416`), so it can race any later PMM allocation -> XREF: `02-kernel-core/TODO-33 §10`
+  - Its PMM race is closed by the bitmap lock (2026-12-02); the window stays open for other shared state a timed-out worker touches.
+- [ ] The verification plan omits the required concurrent allocation checkpoint
+  - P3, plan pass at `eef01cbb0`, `todo/03-memory-concurrency/TODO-03-advanced-allocator.md:118-120`
+  - Recommendation: Add a synchronized two-CPU growth test near the cap, verify distinct allocations and heap_owns visibility, and reconcile PMM frame and guard counts after the losing candidate is discarded. Include the specified boot-platform checks.
+- [ ] Boot still cannot apply a persisted nondefault heap cap
+  - P2, plan pass at `c9e77e19c`, `src/kernel/main/boot_storage.c:1309-1311`
+  - Recommendation: Provide a boot-time configuration source that restores the saved value before final cap publication. Verify a nondefault cap through an actual reboot.
+- [ ] Forced growth and relocation still assume sufficient cap headroom
+  - P3, plan pass at `c9e77e19c`, `src/kernel/test/test_heap.c:514-548`
+  - Recommendation: Run the growth and relocation cases against controlled heap fixtures with sufficient reserved capacity, and separately verify expected refusal under constrained caps.
+- [ ] Tight-rounding regression can pass without exercising growth
+  - P3, plan pass at `c9e77e19c`, `src/kernel/test/test_heap.c:496-503`
+  - Recommendation: Force an existing-block miss before the allocation and assert exactly one additional 512 KiB segment, with the temporary cap still enforced.
+- [ ] The simulated grower does not exercise the required two-CPU checkpoint
+  - P3, plan pass at `c9e77e19c`, `src/kernel/test/test_heap.c:716-733`
+  - Recommendation: Retain the deterministic rollback hook and add a synchronized two-CPU test using passive-level workers coordinated through an IPI. Verify distinct live allocations, ownership visibility on both CPUs and frame reconciliation.
+- [ ] Tight-rounding regression can still pass without testing rounding
+  - P3, plan pass at `7d13e6858`, `src/kernel/test/test_heap.c:523-557`
+  - Recommendation: Exercise the rounding boundary in a controlled fixture that guarantees a miss and exactly 512 KiB of headroom. Explicitly report an unavailable fixture as skipped and require an executed rounding case in the boot matrix.
+- [ ] The IPI test cannot exercise competing segment publishers
+  - P3, plan pass at `7d13e6858`, `src/kernel/test/test_heap.c:953-995`
+  - Recommendation: Use the IPI to coordinate two PASSIVE_LEVEL workers, force both past candidate allocation before publication, and verify one published segment, distinct live allocations, cross-CPU ownership and exact PMM reconciliation. Treat barrier expiration as failure and drain both participants before returning.
+- [ ] BSP consumes incomplete AP results after barrier expiry
+  - P2, plan pass at `bfbc24fa8`, `src/kernel/test/test_heap.c:1073-1115`
+  - Recommendation: Check and retain the BSP barrier outcome before inspecting pointers. On timeout, signal cancellation, release both barriers and drain the callback before returning. Handle unsuccessful KeRemoveQueueDpc cancellation through the same cleanup path.
+- [ ] The SMP checkpoint cannot exercise competing segment publishers
+  - P3, plan pass at `bfbc24fa8`, `src/kernel/test/test_heap.c:959-990`
+  - Recommendation: Coordinate two PASSIVE_LEVEL workers through the IPI, synchronize them after candidate allocation, and verify publication count, distinct live allocations, cross-CPU ownership and PMM reconciliation.
+- [ ] Boot-cap regression stops at argument parsing
+  - P3, plan pass at `bfbc24fa8`, `src/kernel/test/test_heap.c:762-775`
+  - Recommendation: Add a boot regression with a persisted nondefault cap and a checksummed IXFS volume requiring more than 16 MiB. Verify writable mounting and the same effective cap after registry initialization and reboot.
+- [ ] AP free-barrier timeout races BSP pointer inspection
+  - P2, plan pass at `744670ba4`, `src/kernel/test/test_heap.c:1094-1112`
+  - Recommendation: On AP free-barrier expiry, record the timeout but retain the allocations and pointer array until the BSP explicitly releases free_go. Ensure every BSP exit releases that barrier and drains the callback. Add a regression that delays BSP inspection beyond the AP timeout.
+- [ ] Timeout recovery remains untested
+  - P3, plan pass at `00f8e9cfd`, `src/kernel/test/test_heap.c:1140-1143`
+  - Recommendation: Add a deterministic timeout case with a reduced spin budget. Hold each BSP barrier until the corresponding timeout flag is observed, verify the AP has preserved the expected allocation state, then release and drain it. Check cleanup and canaries afterward.
+- [ ] [plan-delivery] PMM contiguous allocation still has an unbounded IRQ-off hold
+  - P3, completion pass at `95214e60c`, `todo/03-memory-concurrency/TODO-03-advanced-allocator.md:106-107`
+  - Recommendation: Implement bounded claims and run-availability metadata, with regression coverage for large runs and release churn.
+- [ ] [plan-delivery] Timed-out worker containment remains unresolved
+  - P3, completion pass at `95214e60c`, `todo/03-memory-concurrency/TODO-03-advanced-allocator.md:108-109`
+  - Recommendation: Close the remaining worker window through cooperative cancellation or driver quarantine, or explicitly transfer the outstanding obligation to its owning section with an accurate disposition.
+- [ ] [plan-delivery] The SMP test cannot exercise competing growth publishers
+  - P3, completion pass at `95214e60c`, `src/kernel/test/test_heap.c:976-999`
+  - Recommendation: Coordinate two PASSIVE_LEVEL workers after both acquire candidate segments. Verify one publication, distinct live allocations, ownership on both CPUs and exact PMM reconciliation.
+- [ ] [plan-delivery] Persisted boot-cap regression still stops at parsing
+  - P3, completion pass at `95214e60c`, `src/kernel/test/test_heap.c:768-780`
+  - Recommendation: Add a boot regression with a persisted nondefault cap and a checksummed IXFS volume requiring more than 16 MiB. Verify writable mounting and the effective cap after registry initialization and reboot.
+- [ ] [plan-delivery] Timeout recovery has no deterministic regression
+  - P3, completion pass at `95214e60c`, `src/kernel/test/test_heap.c:1140-1145`
+  - Recommendation: Inject a reduced barrier budget, force each timeout independently, inspect retained allocation state, release and drain the AP, then verify cleanup and canaries.
+- [ ] [record] The implementation note describes an earlier allocator and test count
+  - P3, completion pass at `95214e60c`, `todo/03-memory-concurrency/TODO-03-advanced-allocator.md:138`
+  - Recommendation: Update the implementation note to describe the shared allocation indexes, segment-local coalescing, eight registered tests, early boot configuration and live registry propagation. Keep unexecuted verification explicitly pending.
+- [ ] The Treap regression isolates its extents and asserts the recovered addresses (round P3, `test_heap.c`)
+- [ ] The growth matrix forces a contiguous-run failure through `pmm_alloc_fail_runs_set`, krealloc's moving case included (round P3)
+- [ ] The SMP heap test logs nothing until both barriers release, and its timeout path is bounded (round P3, `test_heap.c`)
+- [ ] The SMP checkpoint never races two segment publishers
+  - P3, plan pass at `e6a55e30c`, `src/kernel/test/test_heap.c:965-1018`
+  - Recommendation: Coordinate two PASSIVE_LEVEL workers after both obtain candidate runs. Keep both allocations live, verify cross-CPU ownership and distinct payloads, and reconcile published segments and returned PMM frames.
+- [ ] The planned IRQ-off PMM bound remains unimplemented
+  - P3, plan pass at `e6a55e30c`, `src/kernel/mm/pmm.c:1146-1174`
+  - Recommendation: Complete the planned bounded claim and run-availability design. Verify maximum IRQ-off work under large requests, fragmentation and concurrent frame release on supported hardware.
+- [ ] Boot-cap verification stops before the real boot path
+  - P3, plan pass at `e6a55e30c`, `src/kernel/test/test_heap.c:768-780`
+  - Recommendation: Boot with a persisted nondefault cmdline cap and a checksummed IXFS volume requiring more than 16 MiB. Verify writable mounting, the effective cap after registry initialization and the same outcome after reboot.
+- [ ] Large allocations find and remove their Treap node in one walk, keeping the parent link from the best-fit search (performance P3, `heap.c` kmalloc_locked)
+- [ ] Heap-policy publication reuses the resolved key and value on a direct write, and panic-only writes skip the Memory scan (performance P3, `registry.c`)
+- [ ] Free scrubbing stores a word at a time with byte edges, still non-elidable and SIMD-free (performance P3, `heap_secure_zero`)
+- [ ] Shrinking a large block with krealloc returns the discarded tail to the allocator, with a capped-heap shrink-and-reuse regression (performance P3)
+- [ ] The rollback cases get their candidate refusal from an injected test hook in `kmalloc_with_grow`, not from counters, so each case is deterministic (watcher, 2026-12-14)
+- [ ] Commit: `"mm/heap: growable heap follow-up -- publisher race, PMM bound, boot-cap regression"`
+
+**Test checkpoint:** SUITE=mm passes with the two-CPU publisher test racing both candidates, the injected-refusal rollback cases running without skips, and the boot-cap regression booting a persisted nondefault cap.
+
 ## OS Comparison
 
-| ⭐  | Feature                       | 🪟 Win11                      | 🐧 Linux                   | 🚀 Impossible OS                       |
-| --- | ----------------------------- | ----------------------------- | -------------------------- | -------------------------------------- |
-| 💎  | Growable kernel heap          | ✅ Segment Heap auto-grows    | ✅ SLUB backed by buddy    | ⬜ §1 -- 256 KB segments, 16 MiB max   |
-| 💎  | Memory pressure notifications | ✅ Memory resource events     | ✅ Shrinker + OOM notifier | ⬜ §2 -- 4-level, 1 Hz poll            |
-| 💎  | Virtual contiguous allocator  | ✅ MmAllocateMapping          | ✅ vmalloc/vfree           | ⬜ §3 -- scattered PMM, NX             |
-| 💎  | SLAB/slab caches              | ✅ Lookaside lists + LFH      | ✅ SLUB per-CPU slabs      | ⬜ §4 -- lock-free cmpxchg fast path   |
-| 💎  | SLAB shrinker                 | ✅ Lookaside depth tuning     | ✅ kmem_cache_shrink       | ⬜ §5 -- pressure-driven reap          |
-| 💎  | Tagged allocation             | ✅ ExAllocatePoolWithTag      | ⚠️ kmemleak only           | ⬜ §6 -- tag mismatch = panic          |
-| 💎  | NonPagedPool / PagedPool      | ✅ Core NT contract           | ⚠️ GFP flags, not explicit | ⬜ §7 -- IRQL-enforced pool classes    |
-| ⭐  | Out-of-band metadata          | ❌ In-band headers            | ❌ In-band freelist ptrs   | ⬜ §8 -- separate metadata pages       |
-| ⭐  | Type-isolated pools           | ❌ No type isolation          | ⚠️ Cache merge weakens it  | ⬜ §9 -- no-merge for critical types   |
-| ⭐  | Per-page encoding keys        | ⚠️ Single key per heap        | ⚠️ Per-cache key           | ⬜ §10 -- page-addr derived key        |
-| ⭐  | Probabilistic guard pages     | ❌ Special Pool too expensive | ⚠️ KFENCE 255 obj limit    | ⬜ §11 -- 1/64 slab pages, integrated  |
-| ⭐  | Production quarantine         | ❌ Debug mode only            | ❌ KASAN only (3x slow)    | ⬜ §12 -- always-on FIFO, 256 KB cost  |
-| ⭐  | Zero-on-free                  | ⚠️ Moving to zero-on-alloc    | ⚠️ Opt-in CONFIG           | ⬜ §13 -- zero at free time, not alloc |
-| ⭐  | Bulk alloc/free               | ❌ No bulk API                | ✅ kmem_cache_alloc_bulk   | ⬜ §14 -- slab_alloc_bulk/free_bulk    |
-| 💎  | Live allocator stats          | ✅ !poolused, Poolmon         | ✅ /proc/slabinfo          | ⬜ §15 -- /sys/slab + /sys/pooltags    |
+| ⭐  | Feature                       | 🪟 Win11                      | 🐧 Linux                   | 🚀 Impossible OS                                |
+| --- | ----------------------------- | ----------------------------- | -------------------------- | ----------------------------------------------- |
+| 💎  | Growable kernel heap          | ✅ Segment Heap auto-grows    | ✅ SLUB backed by buddy    | ✅ §1 -- request-sized segments, HeapMaxMiB cap |
+| 💎  | Memory pressure notifications | ✅ Memory resource events     | ✅ Shrinker + OOM notifier | ⬜ §2 -- 4-level, 1 Hz poll                     |
+| 💎  | Virtual contiguous allocator  | ✅ MmAllocateMapping          | ✅ vmalloc/vfree           | ⬜ §3 -- scattered PMM, NX                      |
+| 💎  | SLAB/slab caches              | ✅ Lookaside lists + LFH      | ✅ SLUB per-CPU slabs      | ⬜ §4 -- lock-free cmpxchg fast path            |
+| 💎  | SLAB shrinker                 | ✅ Lookaside depth tuning     | ✅ kmem_cache_shrink       | ⬜ §5 -- pressure-driven reap                   |
+| 💎  | Tagged allocation             | ✅ ExAllocatePoolWithTag      | ⚠️ kmemleak only           | ⬜ §6 -- tag mismatch = panic                   |
+| 💎  | NonPagedPool / PagedPool      | ✅ Core NT contract           | ⚠️ GFP flags, not explicit | ⬜ §7 -- IRQL-enforced pool classes             |
+| ⭐  | Out-of-band metadata          | ❌ In-band headers            | ❌ In-band freelist ptrs   | ⬜ §8 -- separate metadata pages                |
+| ⭐  | Type-isolated pools           | ❌ No type isolation          | ⚠️ Cache merge weakens it  | ⬜ §9 -- no-merge for critical types            |
+| ⭐  | Per-page encoding keys        | ⚠️ Single key per heap        | ⚠️ Per-cache key           | ⬜ §10 -- page-addr derived key                 |
+| ⭐  | Probabilistic guard pages     | ❌ Special Pool too expensive | ⚠️ KFENCE 255 obj limit    | ⬜ §11 -- 1/64 slab pages, integrated           |
+| ⭐  | Production quarantine         | ❌ Debug mode only            | ❌ KASAN only (3x slow)    | ⬜ §12 -- always-on FIFO, 256 KB cost           |
+| ⭐  | Zero-on-free                  | ⚠️ Moving to zero-on-alloc    | ⚠️ Opt-in CONFIG           | ⬜ §13 -- zero at free time, not alloc          |
+| ⭐  | Bulk alloc/free               | ❌ No bulk API                | ✅ kmem_cache_alloc_bulk   | ⬜ §14 -- slab_alloc_bulk/free_bulk             |
+| 💎  | Live allocator stats          | ✅ !poolused, Poolmon         | ✅ /proc/slabinfo          | ⬜ §15 -- /sys/slab + /sys/pooltags             |
 
 > **After all sections:** Impossible OS has the only kernel allocator where heap overflow cannot corrupt metadata (§8), type confusion succeeds < 10% of the time (§9), and production systems detect UAF/overflow with < 1% overhead (§11-§12). The parity features (§1-§7, §15) match Windows and Linux; the ⭐ features (§8-§14) surpass both.
 

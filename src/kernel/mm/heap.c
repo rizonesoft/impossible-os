@@ -161,9 +161,16 @@ struct heap_segment {
 #define HEAP_SEG_TABLE_MAX ((uint32_t)((HEAP_MAX_MAX_MIB * HEAP_MIB_BYTES) / \
                                        (HEAP_SEG_DEFAULT_PAGES * HEAP_PAGE_SIZE)))
 static struct heap_segment **s_seg_table;
+/* Segments ordered by base address, for the O(log n) lookup free and realloc
+ * do under s_heap_lock. Written only under the lock; lock-free readers
+ * (heap_owns) walk the published list instead. Segments are never removed. */
+static struct heap_segment **s_seg_by_base;
+static uint32_t             s_seg_by_base_n;
+static int                  s_seg_by_base_partial;  /* a segment missed the index */
 static struct heap_segment *s_seg_head;
 static struct heap_segment *s_seg_tail;
 static uint32_t             s_seg_count;
+static uint64_t             s_heap_grow_events;  /* segments added since boot */
 static uint64_t             total_heap_size;
 static uint64_t             used_bytes;
 static uint64_t             s_heap_max_bytes = HEAP_DEFAULT_MAX_MIB * HEAP_MIB_BYTES;
@@ -456,6 +463,53 @@ static struct heap_segment *heap_find_segment(const void *ptr)
     return (struct heap_segment *)0;
 }
 
+/* Record a newly published segment in the by-base index. Caller holds
+ * s_heap_lock. Growth is rare and the index holds at most HEAP_SEG_TABLE_MAX
+ * entries, so the shift is bounded. */
+static void heap_seg_index_insert_locked(struct heap_segment *seg)
+{
+    uint32_t lo = 0U, hi = s_seg_by_base_n, i;
+
+    if (!s_seg_by_base || s_seg_by_base_n >= HEAP_SEG_TABLE_MAX) {
+        s_seg_by_base_partial = 1;
+        return;
+    }
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2U;
+        if (s_seg_by_base[mid]->base < seg->base)
+            lo = mid + 1U;
+        else
+            hi = mid;
+    }
+    for (i = s_seg_by_base_n; i > lo; i--)
+        s_seg_by_base[i] = s_seg_by_base[i - 1U];
+    s_seg_by_base[lo] = seg;
+    s_seg_by_base_n++;
+}
+
+/* Segment lookup for callers holding s_heap_lock: binary search of the
+ * by-base index, or the published list when the index is incomplete. */
+static struct heap_segment *heap_find_segment_locked(const void *ptr)
+{
+    uintptr_t addr = (uintptr_t)ptr;
+    uint32_t lo = 0U, hi = s_seg_by_base_n;
+    struct heap_segment *seg;
+
+    if (s_seg_by_base_partial || !s_seg_by_base)
+        return heap_find_segment(ptr);
+    while (lo < hi) {                     /* first segment with base > addr */
+        uint32_t mid = lo + (hi - lo) / 2U;
+        if (s_seg_by_base[mid]->base <= addr)
+            lo = mid + 1U;
+        else
+            hi = mid;
+    }
+    if (lo == 0U)
+        return (struct heap_segment *)0;
+    seg = s_seg_by_base[lo - 1U];
+    return (addr < seg->base + seg->size) ? seg : (struct heap_segment *)0;
+}
+
 /* Seed per-boot segment canary secret using RDRAND when available (CPUID.1.ECX
  * bit 30), mixed with RDTSC and physical base entropy so non-RDRAND guests
  * still get a non-zero high-entropy secret. */
@@ -723,7 +777,7 @@ static int heap_classify(void *ptr, struct heap_segment **out_seg,
     int r;
 
     /* Not part of any heap segment (e.g. a PMM pointer or a wild value). */
-    seg = heap_find_segment(ptr);
+    seg = heap_find_segment_locked(ptr);
     if (!seg) {
         f->cls = HEAP_FAULT_WILD;
         f->ptr = (uint64_t)(uintptr_t)ptr;
@@ -958,16 +1012,22 @@ boot_result_t heap_init(void)
     for (i = 0; i < HEAP_SMALL_BINS; i++)
         s_small_bins[i] = (struct block_header *)0;
     {
-        uint64_t tbl_bytes = (uint64_t)HEAP_SEG_TABLE_MAX * sizeof(struct heap_segment *);
+        /* Two tables in one run: by index, then by base address. */
+        uint64_t tbl_bytes = 2ULL * (uint64_t)HEAP_SEG_TABLE_MAX * sizeof(struct heap_segment *);
         uint64_t tbl_pages = (tbl_bytes + HEAP_PAGE_SIZE - 1ULL) / HEAP_PAGE_SIZE;
         uintptr_t tbl_phys = pmm_alloc_contiguous(tbl_pages);
         if (tbl_phys) {
             s_seg_table = (struct heap_segment **)mm_phys_to_hhdm(tbl_phys);
-            if (s_seg_table)
+            if (s_seg_table) {
                 heap_fast_zero(s_seg_table, tbl_pages * HEAP_PAGE_SIZE);
+                s_seg_by_base = s_seg_table + HEAP_SEG_TABLE_MAX;
+            }
         } else {
-            s_seg_table = (struct heap_segment **)0;
+            s_seg_table   = (struct heap_segment **)0;
+            s_seg_by_base = (struct heap_segment **)0;
         }
+        s_seg_by_base_n       = 0U;
+        s_seg_by_base_partial = 0;
     }
     {
         const kernel_config_t *kcfg = kernel_config_get();
@@ -1031,6 +1091,7 @@ boot_result_t heap_init(void)
     seg->seg_idx    = 0U;
     if (s_seg_table)
         s_seg_table[0] = seg;
+    heap_seg_index_insert_locked(seg);
     s_seg_count     = 1U;
     total_heap_size = (uint64_t)i * HEAP_PAGE_SIZE;
     heap_freelist_insert(seg, seg->first_block);
@@ -1207,7 +1268,7 @@ static void *kmalloc_locked(size_t req, uint32_t tag)
         heap_freelist_remove(curr);
         seg = (s_seg_table && sidx < HEAP_SEG_TABLE_MAX)
                   ? s_seg_table[sidx]
-                  : heap_find_segment((uint8_t *)curr + HEADER_SIZE);
+                  : heap_find_segment_locked((uint8_t *)curr + HEADER_SIZE);
     }
     if (!seg) {
         s_heap_poisoned = 1;
@@ -1379,9 +1440,18 @@ static void *kmalloc_with_grow(size_t req, uint32_t tag)
         s_seg_tail = new_seg;
         __atomic_store_n(&s_seg_head, new_seg, __ATOMIC_RELEASE);
     }
+    heap_seg_index_insert_locked(new_seg);
     s_seg_count++;
     total_heap_size += grow_bytes;
-    logged_total     = total_heap_size;
+    __atomic_add_fetch(&s_heap_grow_events, 1ULL, __ATOMIC_RELAXED);
+    /* Diagnostic delivery is synchronous (serial, disk), so growth reports
+     * only when the committed total crosses a new power-of-two size: a heap
+     * that grows to 256 MiB prints a handful of lines, not one per segment.
+     * heap_get_grow_events() carries the full count. */
+    logged_total = 0ULL;
+    if ((total_heap_size ^ (total_heap_size - grow_bytes)) >
+        (total_heap_size - grow_bytes))
+        logged_total = total_heap_size;
 
     /* Claim directly from new_seg->first_block without re-searching old segments. */
     result = heap_claim_block_locked(new_seg, new_seg->first_block, req, need, tag);
@@ -1812,6 +1882,11 @@ uint64_t heap_get_max(void)
     return max_b;
 }
 
+uint64_t heap_get_grow_events(void)
+{
+    return __atomic_load_n(&s_heap_grow_events, __ATOMIC_RELAXED);
+}
+
 uint32_t heap_get_segment_count(void)
 {
     uint32_t cnt;
@@ -1958,6 +2033,32 @@ int heap_test_verify_all_canaries(void)
     return ok;
 }
 
+/* Every published segment resolves to itself through the locked lookup at
+ * its first and last byte, and one byte below its base does not. Returns the
+ * number of segments checked, or -1 on the first mismatch. */
+int heap_test_segment_index_check(void)
+{
+    uint64_t irq_flags;
+    struct heap_segment *seg;
+    int n = 0;
+
+    spin_lock_irqsave(&s_heap_lock, &irq_flags);
+    for (seg = s_seg_head; seg; seg = seg->next) {
+        struct heap_segment *below = heap_find_segment((const void *)(seg->base - 1U));
+        if (heap_find_segment_locked((const void *)seg->base) != seg ||
+            heap_find_segment_locked((const void *)(seg->base + seg->size - 1U)) != seg ||
+            heap_find_segment_locked((const void *)(seg->base - 1U)) != below) {
+            n = -1;
+            break;
+        }
+        n++;
+    }
+    if (n >= 0 && !s_seg_by_base_partial && (uint32_t)n != s_seg_by_base_n)
+        n = -1;
+    spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+    return n;
+}
+
 int heap_test_same_segment(const void *a, const void *b)
 {
     struct heap_segment *sa = heap_find_segment(a);
@@ -2005,7 +2106,7 @@ int heap_test_check_corrupted_canary(void)
         return 0;
 
     spin_lock_irqsave(&s_heap_lock, &irq_flags);
-    seg = heap_find_segment(p);
+    seg = heap_find_segment_locked(p);
     if (!seg || !seg->canary_ptr) {
         spin_unlock_irqrestore(&s_heap_lock, irq_flags);
         kfree(p);

@@ -45,6 +45,7 @@ uint64_t heap_get_used(void);
 uint64_t heap_get_free(void);
 uint64_t heap_get_max(void);
 uint32_t heap_get_segment_count(void);
+uint64_t heap_get_grow_events(void);   /* segments added by growth since boot */
 
 /* Apply configurable maximum heap cap from HKLM\SYSTEM\Memory\HeapMaxMiB,
  * clamped to [1, 256] MiB and never below current total_heap_size. Called
@@ -155,6 +156,9 @@ void     heap_test_set_grow_hook(void (*fn)(void *ctx), void *ctx);
 /* How many growth candidates the PMM has refused since boot: a rollback
  * fixture that saw a refusal during its attempt is a missing fixture. */
 uint32_t heap_test_candidate_refusals(void);
+/* Locked by-base segment lookup agrees with the published list; returns the
+ * segment count checked or -1. */
+int      heap_test_segment_index_check(void);
 /* Pages growth candidates took from the PMM and pages rollback returned,
  * since boot: a fixture reconciles its own candidates by these, never by the
  * system-wide free count other allocators move. */

@@ -1144,6 +1144,31 @@ static void test_heap_concurrent_grow_race_and_rollback(void)
                    "all segment canaries intact after concurrent growth race");
 }
 
+/* Test: the locked by-base segment index agrees with the published list after
+ * growth, and growth is counted even when it is not logged. */
+static void test_heap_segment_index_and_grow_count(void)
+{
+    uint64_t ev0 = heap_get_grow_events();
+    uint32_t segs0 = heap_get_segment_count();
+    size_t   sz = (size_t)heap_test_largest_free_block() + 4096U;
+    uint64_t prev_max = heap_test_set_max(heap_get_total() + heap_test_growth_bytes_for(sz));
+    void    *p;
+    int      n;
+
+    p = kmalloc(sz);
+    (void)heap_test_set_max(prev_max);
+    if (p) {
+        TEST_ASSERT_EQ(heap_get_segment_count(), segs0 + 1U, "the request grew one segment");
+        TEST_ASSERT_EQ(heap_get_grow_events(), ev0 + 1ULL, "the growth was counted");
+        TEST_ASSERT_EQ(heap_owns(p), 1, "the new block is owned");
+    }
+    n = heap_test_segment_index_check();
+    TEST_ASSERT(n >= 1, "every segment resolves through the by-base index");
+    TEST_ASSERT_EQ((uint32_t)n, heap_get_segment_count(), "the index covers every segment");
+    if (p)
+        kfree(p);
+}
+
 /* Test: dynamic growth is refused above PASSIVE_LEVEL (ISR/DPC safety). */
 static void test_heap_irql_no_grow(void)
 {
@@ -1509,6 +1534,8 @@ void test_register_heap(void)
                             test_heap_concurrent_grow_race_and_rollback, TEST_CAT_MM);
     test_suite_register_cat("Heap: DISPATCH_LEVEL growth refusal",
                             test_heap_irql_no_grow, TEST_CAT_MM);
+    test_suite_register_cat("Heap: by-base segment index and growth count",
+                            test_heap_segment_index_and_grow_count, TEST_CAT_MM);
     test_suite_register_cat("Heap: 2-CPU IPI concurrent kmalloc/kfree",
                             test_heap_smp_ipi_concurrent_alloc, TEST_CAT_MM);
     test_suite_register_cat("Heap: reverse-order teardown & O(1) neighbor coalescing",

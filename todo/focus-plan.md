@@ -209,21 +209,22 @@ The Start menu, taskbar, desktop icons and File Explorer of the [interactive moc
 
 Memory is used only when touched, a full PC makes room, compresses and then uses the page file, keeping the window in use quick, and only when both are full is an allocation refused, instead of killing a program, and copying a process is nearly free (operator, 2026-12-11). It waits for phase 3, whose idle processors do the clearing, and is measured against Linux on the same machine.
 
-| Done | Section       | Deliverable                                         | Needs | Items |
-| :--: | ------------- | --------------------------------------------------- | ----- | ----: |
-| [ ]  | `D03 T01 §1`  | `mprotect` / `NtProtectVirtualMemory`               | none  |    11 |
-| [ ]  | `D03 T01 §3`  | Demand Paging -- MEM_RESERVE / MEM_COMMIT           | none  |    14 |
-| [ ]  | `D03 T01 §15` | Commit Charge Tracking + Enforcement                | none  |     6 |
-| [ ]  | `D03 T01 §14` | NtLockVirtualMemory / mlock -- Pin Pages in RAM     | none  |     6 |
-| [ ]  | `D03 T03 §2`  | Memory Pressure Notifications                       | none  |     7 |
-| [ ]  | `D03 T04 §1`  | Pagefile Manager + Swap Metadata Foundation         | none  |    12 |
-| [ ]  | `D03 T04 §2`  | Working-Set Tracking + Lock-Aware Residency Rules   | none  |     8 |
-| [ ]  | `D03 T04 §3`  | Background Reclaim + Modified-Page Writer           | none  |     8 |
-| [ ]  | `D03 T04 §4`  | Lazy File-Backed Pager + Soft/Hard Fault Resolution | none  |     8 |
-| [ ]  | `D03 T04 §5`  | Replacement Policy + Refault Tracking               | none  |    10 |
-| [/]  | `D03 T03 §1`  | Growable Kernel Heap + SMP Spinlock                 | none  |    54 |
-| [ ]  | `D03 T03 §3`  | vmalloc -- Virtual Contiguous Allocator             | none  |     7 |
-| [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                      | none  |    11 |
-| [ ]  | `D03 T05 §1`  | COW `fork()`                                        | none  |    13 |
+| Done | Section       | Deliverable                                                                 | Needs | Items |
+| :--: | ------------- | --------------------------------------------------------------------------- | ----- | ----: |
+| [ ]  | `D03 T01 §1`  | `mprotect` / `NtProtectVirtualMemory`                                       | none  |    11 |
+| [ ]  | `D03 T01 §3`  | Demand Paging -- MEM_RESERVE / MEM_COMMIT                                   | none  |    14 |
+| [ ]  | `D03 T01 §15` | Commit Charge Tracking + Enforcement                                        | none  |     6 |
+| [ ]  | `D03 T01 §14` | NtLockVirtualMemory / mlock -- Pin Pages in RAM                             | none  |     6 |
+| [ ]  | `D03 T03 §2`  | Memory Pressure Notifications                                               | none  |     7 |
+| [ ]  | `D03 T04 §1`  | Pagefile Manager + Swap Metadata Foundation                                 | none  |    12 |
+| [ ]  | `D03 T04 §2`  | Working-Set Tracking + Lock-Aware Residency Rules                           | none  |     8 |
+| [ ]  | `D03 T04 §3`  | Background Reclaim + Modified-Page Writer                                   | none  |     8 |
+| [ ]  | `D03 T04 §4`  | Lazy File-Backed Pager + Soft/Hard Fault Resolution                         | none  |     8 |
+| [ ]  | `D03 T04 §5`  | Replacement Policy + Refault Tracking                                       | none  |    10 |
+| [/]  | `D03 T03 §1`  | Growable Kernel Heap + SMP Spinlock                                         | none  |    31 |
+| [ ]  | `D03 T03 §16` | Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Regression | none  |    33 |
+| [ ]  | `D03 T03 §3`  | vmalloc -- Virtual Contiguous Allocator                                     | none  |     7 |
+| [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                              | none  |    11 |
+| [ ]  | `D03 T05 §1`  | COW `fork()`                                                                | none  |    13 |
 
-<!-- track: end sha256=8bc402baa08628e5a763cf76b4aa1f1723df20ab79f5c3fdf351010761239bca -->
+<!-- track: end sha256=40604924cf1c6e92b96ace40be44ff50f9c74c394e6974e701b1033381cdd8f5 -->
