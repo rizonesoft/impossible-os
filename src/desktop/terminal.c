@@ -392,13 +392,21 @@ static void term_copy_cstr(char *dst, const char *src, uint32_t cap)
 static int term_ui_text_provider(int32_t window_handle, uint32_t window_gen,
                                  ui_text_surface_snapshot_t *out, void *ctx)
 {
+    wm_window_snapshot_t wsnap;
+    int32_t client_x, client_y;
     uint64_t gflags;
-    int rows, cols, last_row, r, c;
+    int rows, cols, col_off, eff_col, vis_col, last_row, r, c;
     uint32_t pos = 0u;
 
     (void)ctx;
     if (!out)
         return -1;
+
+    /* Capture coherent screen-space window geometry OUTSIDE term_grid_lock. */
+    if (wm_snapshot_window((int)window_handle, window_gen, &wsnap) != 0)
+        return -1;
+    client_x = wsnap.x + ((wsnap.flags & WM_FLAG_DECORATED) ? (int32_t)WM_BORDER_WIDTH : 0);
+    client_y = wsnap.y + ((wsnap.flags & WM_FLAG_DECORATED) ? (int32_t)WM_TITLEBAR_HEIGHT : 0);
 
     spin_lock_irqsave(&term_grid_lock, &gflags);
     if (term_handle != (int)window_handle || term_window_gen == 0u ||
@@ -410,14 +418,13 @@ static int term_ui_text_provider(int32_t window_handle, uint32_t window_gen,
     term_copy_cstr(out->name, "Command Prompt Terminal", UI_ACCESS_NAME_MAX);
     term_copy_cstr(out->description, "Command Prompt character grid", UI_ACCESS_DESC_MAX);
     term_copy_cstr(out->inventory_id, "app.terminal.grid", UI_ACCESS_INVENTORY_MAX);
-    out->x = 0;
-    out->y = 0;
-    out->w = term_client_w;
-    out->h = term_client_h;
+    out->x = client_x;
+    out->y = client_y;
+    out->w = wsnap.width;
+    out->h = wsnap.height;
     out->fg_color = TERM_FG;
     out->bg_color = TERM_BG;
-    out->caret_row = (cursor_row >= 0) ? (uint32_t)cursor_row : 0u;
-    out->caret_col = (cursor_col >= 0) ? (uint32_t)cursor_col : 0u;
+
     rows = term_view_rows;
     cols = term_view_cols;
     if (rows < 0) rows = 0;
@@ -428,11 +435,23 @@ static int term_ui_text_provider(int32_t window_handle, uint32_t window_gen,
     out->cols = (uint32_t)cols;
     out->readonly = 0u;
 
+    term_sync_view_col_off_locked(cols);
+    col_off = term_view_col_off;
+    if (col_off < 0) col_off = 0;
+    if (col_off > TERM_MAX_COLS) col_off = TERM_MAX_COLS;
+    eff_col = term_effective_cursor_col_locked(cols);
+    vis_col = eff_col - col_off;
+    if (vis_col < 0) vis_col = 0;
+    if (cols > 0 && vis_col >= cols) vis_col = cols - 1;
+    out->caret_row = (cursor_row >= 0 && cursor_row < rows) ? (uint32_t)cursor_row : 0u;
+    out->caret_col = (uint32_t)vis_col;
+
     last_row = (cursor_row >= 0 && cursor_row < rows) ? cursor_row : 0;
     for (r = rows - 1; r > last_row; r--) {
         int non_blank = 0;
-        for (c = 0; c < cols; c++) {
-            if (term_cells[r][c] != ' ' && term_cells[r][c] != '\0') {
+        for (c = 0; c < cols && col_off + c < TERM_MAX_COLS; c++) {
+            char ch = term_cells[r][col_off + c];
+            if (ch != ' ' && ch != '\0') {
                 non_blank = 1;
                 break;
             }
@@ -445,12 +464,15 @@ static int term_ui_text_provider(int32_t window_handle, uint32_t window_gen,
 
     for (r = 0; r <= last_row && r < rows && pos + 1u < UI_ACCESS_VALUE_MAX; r++) {
         int end_c = cols - 1;
+        if (col_off + end_c >= TERM_MAX_COLS)
+            end_c = TERM_MAX_COLS - col_off - 1;
         while (end_c >= 0 &&
-               (term_cells[r][end_c] == ' ' || term_cells[r][end_c] == '\0')) {
+               (term_cells[r][col_off + end_c] == ' ' ||
+                term_cells[r][col_off + end_c] == '\0')) {
             end_c--;
         }
         for (c = 0; c <= end_c && pos + 1u < UI_ACCESS_VALUE_MAX; c++) {
-            char ch = term_cells[r][c];
+            char ch = term_cells[r][col_off + c];
             out->text[pos++] = (ch >= 0x20 && ch < 0x7F) ? ch : ' ';
         }
         if (r < last_row && pos + 1u < UI_ACCESS_VALUE_MAX)
@@ -548,6 +570,8 @@ int terminal_open(void)
     }
 
     __atomic_store_n(&term_dirty, 1, __ATOMIC_RELEASE);
+    if (term_handle >= 0)
+        ui_access_mark_dirty((int32_t)term_handle);
     __atomic_store_n(&term_bg_dirty, 1, __ATOMIC_RELEASE);
     term_window_gen = wm_get_window_generation(new_handle);
     term_handle = new_handle;
@@ -727,6 +751,8 @@ void terminal_on_window_resized(int handle, uint32_t gen,
     spin_unlock_irqrestore(&term_grid_lock, gflags);
     __atomic_store_n(&term_bg_dirty, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&term_dirty, 1, __ATOMIC_RELEASE);
+    if (term_handle >= 0)
+        ui_access_mark_dirty((int32_t)term_handle);
     wm_mark_dirty();
 }
 
@@ -850,6 +876,8 @@ void terminal_putchar(char c)
      * WM dirty on release so output during a stationary drag never triggers
      * redundant full-screen composites while terminal_render() is skipped. */
     __atomic_store_n(&term_dirty, 1, __ATOMIC_RELEASE);
+    if (term_handle >= 0)
+        ui_access_mark_dirty((int32_t)term_handle);
 }
 
 void terminal_puts(const char *s, int len)

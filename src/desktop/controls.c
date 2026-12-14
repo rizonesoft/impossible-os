@@ -10,6 +10,7 @@
  * ============================================================================ */
 
 #include "desktop/controls.h"
+#include "ui_access.h"
 #include "desktop/wm.h"
 #include "ui_access.h"
 #include "desktop/font.h"       /* bitmap font -- kept as fallback */
@@ -101,6 +102,8 @@ static void ctrl_bump_win_rev_locked(int window_handle, uint32_t window_gen)
             ctrl_win_rev[window_handle] = wn;
         }
     }
+    if (window_handle >= 0 && window_handle < CTRL_MAX_WINDOWS)
+        ui_access_mark_dirty((int32_t)window_handle);
 }
 
 uint32_t ctrl_get_revision(void)

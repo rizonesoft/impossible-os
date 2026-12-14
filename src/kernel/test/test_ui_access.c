@@ -6,6 +6,7 @@
 
 #include "ui_access.h"
 #include "desktop/controls.h"
+#include "desktop/terminal.h"
 #include "desktop/wm.h"
 #include "font_mgr.h"
 #include "kernel/atomic.h"
@@ -1850,6 +1851,145 @@ static void test_uia_window_metadata_and_atomic_focus_rev(void)
     uia_test_teardown();
 }
 
+static int s_term_test_wh = -1;
+
+static int uia_test_create_term_window(void)
+{
+    s_term_test_wh = wm_test_create_window_ex("Command Prompt", 50, 30,
+                                              640u, 384u,
+                                              WM_DEFAULT_FLAGS);
+    return s_term_test_wh;
+}
+
+typedef struct {
+    int bg_win;
+    int fired;
+} uia_busy_close_ctx_t;
+
+static int uia_busy_close_provider(int32_t window_handle, uint32_t window_gen,
+                                   ui_text_surface_snapshot_t *out, void *ctx)
+{
+    uia_busy_close_ctx_t *bc = (uia_busy_close_ctx_t *)ctx;
+    (void)window_handle;
+    (void)window_gen;
+    if (bc && !bc->fired && bc->bg_win >= 0) {
+        bc->fired = 1;
+        /* Destroy an unrelated background window WHILE s_uia_rebuild_busy is held:
+         * wm_destroy_window() hits the busy rebuild and sets s_uia_full_dirty,
+         * which the owning rebuild must drain before returning. */
+        wm_destroy_window(bc->bg_win);
+    }
+    memset(out, 0, sizeof(*out));
+    out->x = 10; out->y = 10; out->w = 100; out->h = 40;
+    out->rows = 1u; out->cols = 10u;
+    out->text[0] = 'O'; out->text[1] = 'K'; out->text[2] = '\0';
+    return 0;
+}
+
+static void test_uia_production_terminal_and_dirty_sync(void)
+{
+    uint32_t tgen;
+    ui_node_id_t ts_id;
+    ui_node_t ts_node;
+    int w_ctl, tb;
+    uint32_t g_ctl;
+    ui_node_id_t tb_id;
+    ui_node_t tb_node;
+    int w_fg, w_bg;
+    uint32_t g_fg, g_bg;
+    ui_node_id_t bg_id;
+    uia_busy_close_ctx_t bc;
+
+    uia_test_setup();
+    s_term_test_wh = -1;
+    terminal_test_set_window_creator(uia_test_create_term_window);
+
+    /* 1. Production terminal_open() registers term_ui_text_provider + metadata and
+     * publishes screen-space client coordinates (not screen origin 0,0). */
+    TEST_ASSERT_EQ(terminal_open(), 0, "production terminal_open succeeds");
+    TEST_ASSERT(s_term_test_wh >= 0, "terminal window created");
+    tgen = wm_get_window_generation(s_term_test_wh);
+    ts_id = ui_access_find_text_surface_node(s_term_test_wh, tgen);
+    TEST_ASSERT(ts_id != UI_NODE_ID_NONE, "terminal text surface node published on open");
+    TEST_ASSERT_EQ(ui_access_get_node(ts_id, &ts_node), UI_ACCESS_OK, "get terminal text surface");
+    TEST_ASSERT_EQ(ts_node.x, 50 + (int32_t)WM_BORDER_WIDTH, "terminal surface screen x");
+    TEST_ASSERT_EQ(ts_node.y, 30 + (int32_t)WM_TITLEBAR_HEIGHT, "terminal surface screen y");
+    TEST_ASSERT_EQ(strcmp(ts_node.name, "Command Prompt Terminal"), 0, "terminal surface name");
+
+    /* 2. Terminal output + move mark UIA dirty; flush_dirty_quiet updates without explicit rebuild. */
+    terminal_putchar('H');
+    terminal_putchar('i');
+    wm_move_window(s_term_test_wh, 90, 75);
+    ui_access_flush_dirty_quiet();
+    TEST_ASSERT_EQ(ui_access_get_node(ts_id, &ts_node), UI_ACCESS_OK, "get updated terminal node");
+    TEST_ASSERT_EQ(ts_node.x, 90 + (int32_t)WM_BORDER_WIDTH, "moved terminal surface screen x");
+    TEST_ASSERT_EQ(ts_node.y, 75 + (int32_t)WM_TITLEBAR_HEIGHT, "moved terminal surface screen y");
+    TEST_ASSERT_EQ(strcmp(ts_node.value.text, "Hi"), 0, "terminal output reflected via dirty flush");
+    TEST_ASSERT_EQ(ts_node.value.caret_col, 2u, "terminal caret col matches output");
+
+    /* 3. Narrowed viewport + exact-width caret clamping: caret_col stays < cols. */
+    wm_resize_window(s_term_test_wh, 80u, 80u);
+    terminal_on_window_resized(s_term_test_wh, tgen, 80u, 80u);
+    {
+        int i;
+        for (i = 0; i < 12; i++)
+            terminal_putchar((char)('a' + i));
+    }
+    ui_access_flush_dirty_quiet();
+    TEST_ASSERT_EQ(ui_access_get_node(ts_id, &ts_node), UI_ACCESS_OK, "get narrowed terminal node");
+    TEST_ASSERT(ts_node.value.caret_col < (uint32_t)TERM_COLS, "narrowed caret col within viewport");
+
+    /* 4. terminal_close() unregisters provider and retires text surface node. */
+    terminal_close();
+    terminal_test_set_window_creator((int (*)(void))0);
+    ui_access_flush_dirty_quiet();
+    TEST_ASSERT_EQ(ui_access_get_node(ts_id, &ts_node), UI_ACCESS_ERR_STALE_HANDLE,
+                   "closed terminal text surface retired");
+
+    /* 5. Control mutations mark UIA dirty and drain via ui_access_flush_dirty_quiet(). */
+    w_ctl = wm_test_create_window_ex("Gallery Host", 20, 20, 320, 200, WM_DEFAULT_FLAGS);
+    TEST_ASSERT(w_ctl >= 0, "create control host window");
+    g_ctl = wm_get_window_generation(w_ctl);
+    wm_focus_window(w_ctl);
+    tb = ctrl_create_textbox(w_ctl, 10, 20, 180, 26);
+    TEST_ASSERT(tb >= 0, "create textbox");
+    ctrl_set_accessible_name(w_ctl, tb, "Search Box");
+    ctrl_set_focus(w_ctl, tb);
+    ctrl_set_text(w_ctl, tb, "hello");
+    ui_access_flush_dirty_quiet();
+    tb_id = ui_access_find_control_node(w_ctl, g_ctl, tb,
+                                        ctrl_get_generation(w_ctl, tb));
+    TEST_ASSERT(tb_id != UI_NODE_ID_NONE, "textbox published via dirty flush");
+    TEST_ASSERT_EQ(ui_access_get_node(tb_id, &tb_node), UI_ACCESS_OK, "get flushed textbox");
+    TEST_ASSERT_EQ(strcmp(tb_node.name, "Search Box"), 0, "flushed textbox name");
+    TEST_ASSERT_EQ(strcmp(tb_node.value.text, "hello"), 0, "flushed textbox value");
+    TEST_ASSERT((tb_node.states & UI_STATE_FOCUSED) != 0u, "flushed textbox focused");
+
+    /* 6. Closing an unrelated background window during a busy partial rebuild
+     * must not lose its retirement: the owning rebuild drains s_uia_full_dirty. */
+    w_fg = wm_test_create_window_ex("FG", 10, 10, 200, 120, WM_DEFAULT_FLAGS);
+    w_bg = wm_test_create_window_ex("BG", 60, 60, 200, 120, WM_DEFAULT_FLAGS);
+    TEST_ASSERT(w_fg >= 0 && w_bg >= 0, "create fg and bg windows");
+    g_fg = wm_get_window_generation(w_fg);
+    g_bg = wm_get_window_generation(w_bg);
+    ui_access_rebuild_tree();
+    bg_id = ui_access_find_window_node(w_bg, g_bg);
+    TEST_ASSERT(bg_id != UI_NODE_ID_NONE, "bg window published before busy close");
+    bc.bg_win = w_bg;
+    bc.fired = 0;
+    TEST_ASSERT_EQ(ui_access_register_text_provider(w_fg, g_fg, uia_busy_close_provider, &bc),
+                   UI_ACCESS_OK, "register busy-close provider on fg");
+    (void)ui_access_rebuild_window(w_fg);
+    TEST_ASSERT_EQ(bc.fired, 1, "busy-close provider fired during partial rebuild");
+    TEST_ASSERT_EQ(ui_access_find_window_node(w_bg, g_bg), UI_NODE_ID_NONE,
+                   "bg window retired despite overlapping partial rebuild");
+    TEST_ASSERT_EQ(ui_access_get_node(bg_id, &tb_node), UI_ACCESS_ERR_STALE_HANDLE,
+                   "bg window stale ID returns STALE_HANDLE");
+    (void)ui_access_unregister_text_provider(w_fg, g_fg);
+
+    uia_test_teardown();
+}
+
 void test_register_ui_access(void)
 {
     test_suite_register_cat("UI Access: tree rebuild and stable IDs",
@@ -1866,6 +2006,8 @@ void test_register_ui_access(void)
                             test_uia_custom_subtrees_churn_and_rollback, TEST_CAT_DESKTOP);
     test_suite_register_cat("UI Access: window metadata and atomic focus rev",
                             test_uia_window_metadata_and_atomic_focus_rev, TEST_CAT_DESKTOP);
+    test_suite_register_cat("UI Access: production terminal and dirty sync",
+                            test_uia_production_terminal_and_dirty_sync, TEST_CAT_DESKTOP);
 }
 
 #endif /* KERNEL_TESTS */

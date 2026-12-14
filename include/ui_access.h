@@ -258,6 +258,15 @@ uint32_t ui_access_rebuild_tree(void);
  * serial logging (used by wm_process_pending_closes inside presentation budget). */
 uint32_t ui_access_rebuild_tree_quiet(void);
 
+/* Lock-free, IRQ-safe dirty notification for semantic state mutations.
+ * Pass window_handle >= 0 for a single-window mutation, or < 0 for a full
+ * desktop/focus/lifecycle rebuild. Drained quietly by ui_access_flush_dirty_quiet(). */
+void ui_access_mark_dirty(int32_t window_handle);
+
+/* Drain any pending dirty semantic mutations quietly (zero work when clean;
+ * zero synchronous serial logging). Re-arms pending flags if busy/incoherent. */
+void ui_access_flush_dirty_quiet(void);
+
 /* Rebuild/refresh a single window subtree (or full tree if window_handle < 0). */
 uint32_t ui_access_rebuild_window(int32_t window_handle);
 

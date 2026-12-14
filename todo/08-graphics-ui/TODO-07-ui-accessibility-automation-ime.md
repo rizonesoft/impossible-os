@@ -73,17 +73,17 @@ Create the canonical semantic tree that turns windows and controls into accessib
 > - Added canonical semantic tree (`include/ui_access.h`, `src/desktop/ui_access_tree.c`) with generation-bound stable `ui_node_id_t` (`uint32_t`, matching `wcag.h`), roles, states, values, actions, screen bounds, and `inventory_id`.
 > - Extended `controls.h`/`controls.c` with per-control generations, `window_gen` stale-slot auto-retirement, `ctrl_set_accessible_name`/`description`/`inventory_id`, and provider-backed `ctrl_get_accessible_name`/`role`.
 > - Added `ui_access_register_text_provider()` for lock-order-safe text-surface snapshots and reconciled semantic focus against `wm_snapshot_focused_target()` so background/minimized controls are never focused.
-> - Registered 7 `TEST_CAT_DESKTOP` suites in `src/kernel/test/test_ui_access.c` via `test_register_ui_access()` in `src/kernel/test/test_runner.c`.
+> - Registered 8 `TEST_CAT_DESKTOP` suites in `src/kernel/test/test_ui_access.c` via `test_register_ui_access()` in `src/kernel/test/test_runner.c`.
 
 - [/] [plan] Window focus changes can leave a background control semantically focused
   - P2, plan pass at `7af602d64`, `src/desktop/controls.c:835-850`
   - Resolution: `ui_access_rebuild_tree()` reconciles control focus against `wm_snapshot_focused_target()` visible non-minimized window generation; covered by cross-window focus assertions in `test_uia_focus_minimize_dialog_and_actions`.
 - [/] [plan] The existing textbox has no accessible name source
   - P2, plan pass at `7af602d64`, `src/desktop/gallery.c:149-152`
-  - Resolution: Added `ctrl_set_accessible_name()`, wired `gallery.c` to name `tb_input` `"Gallery Text Input"`, and kept `UI_ROLE_TEXTBOX` name independent of live editable value text; covered by `test_uia_textbox_name_stable_across_value_edits`.
+  - Resolution: Added `ctrl_set_accessible_name()`, wired `gallery.c` to name `tb_input` `"Gallery Text Input"`, and kept `UI_ROLE_TEXTBOX` name independent of live editable value text; API behavior covered by `test_uia_textbox_name_stable_across_value_edits` and dirty-flush control sync by `test_uia_production_terminal_and_dirty_sync`.
 - [/] [plan] Command Prompt remains an opaque window without a text provider
   - P2, plan pass at `7af602d64`, `src/desktop/terminal.c:1047-1064`
-  - Resolution: Added `ui_access_register_text_provider()` invoked outside `s_uia_lock`, wired `term_ui_text_provider` registration in `terminal_open()` and teardown in `terminal_on_window_destroyed()`/`terminal_close()`; covered by `test_uia_text_surface_provider_and_lifecycle`.
+  - Resolution: Added `ui_access_register_text_provider()` invoked outside `s_uia_lock`, wired `term_ui_text_provider` registration in `terminal_open()` and teardown in `terminal_on_window_destroyed()`/`terminal_close()`; provider contract covered by `test_uia_text_surface_provider_and_lifecycle` and production `terminal_open()`/`terminal_close()` lifecycle by `test_uia_production_terminal_and_dirty_sync`.
 
 - [/] Updating a resized custom parent makes stale descendants visible again
   - P2, completion pass at `815bde6a4`, `src/desktop/ui_access_tree.c:2915-2918`
@@ -97,7 +97,7 @@ Create the canonical semantic tree that turns windows and controls into accessib
 
 - [/] Parent propagation invalidates freshly republished children before the window rebuild
   - P2, reconciliation pass at `3da0bbf1d`, `src/desktop/ui_access_tree.c:2918-2931`
-  - Resolution: `ui_access_upsert_node()` now compares same-window custom descendants against the coherent current WM owner geometry snapshot (`cmeta.owner_w`/`owner_h`, retried up to 3 times if `tree_rev` advances before lock) instead of stale `live_win_slot`, falling back to `live_win_slot` only when `!cmeta.has_owner_geom`; covered by pre-rebuild resize + focused-child-then-parent republish regression in `test_uia_custom_subtrees_churn_and_rollback`.
+  - Resolution: `ui_access_upsert_node()` now compares same-window custom descendants (whose `publish_seq <= pub_seq_before`) against a single atomic `wm_snapshot_window()` geometry snapshot (`cmeta.owner_w`/`owner_h`) instead of stale `live_win_slot`, falling back to `live_win_slot` only when `!cmeta.has_owner_geom`; covered by pre-rebuild resize + focused-child-then-parent republish regression in `test_uia_custom_subtrees_churn_and_rollback`.
 
 - [/] Retry exhaustion accepts a known stale geometry snapshot
   - P2, reconciliation pass at `b44ab2465`, `src/desktop/ui_access_tree.c:2802-2805`
@@ -117,6 +117,28 @@ Create the canonical semantic tree that turns windows and controls into accessib
 - [/] Follow-up inventory still counts repaired findings as outstanding
   - P3, reconciliation pass at `b44ab2465`, `todo/08-graphics-ui/TODO-07-ui-accessibility-automation-ime.md:173-192`
   - Resolution: Reconciled all 6 Section 7 items below to `[/]` with their landed implementations now that the desktop/WM lease expanded into Section 1.
+
+- [/] Production semantic state stops updating after window creation
+  - P2, reconciliation pass at `1ee0bc094`, `src/desktop/wm.c:1002-1003`
+  - Resolution: Added lock-free `ui_access_mark_dirty()` at WM, control, and Terminal mutation sites and drained via `ui_access_flush_dirty_quiet()` in `wm_composite()` (zero work on paint-only frames, zero serial I/O); covered by `test_uia_production_terminal_and_dirty_sync`.
+- [/] Terminal text surface is published at the screen origin
+  - P2, reconciliation pass at `1ee0bc094`, `src/desktop/terminal.c:413-416`
+  - Resolution: `term_ui_text_provider()` now snapshots coherent WM bounds via `wm_snapshot_window()` and computes screen-space client origin using decoration offsets; covered by `test_uia_production_terminal_and_dirty_sync`.
+- [/] Terminal accessibility reads hidden columns and reports an out-of-range caret
+  - P2, reconciliation pass at `1ee0bc094`, `src/desktop/terminal.c:419-455`
+  - Resolution: `term_ui_text_provider()` now shares `term_sync_view_col_off_locked()` and `term_effective_cursor_col_locked()`, slices rows from `term_view_col_off`, and reports viewport-relative clamped `caret_col`; covered by `test_uia_production_terminal_and_dirty_sync`.
+- [/] The actual drag writer bypasses the new atomic geometry snapshot
+  - P2, reconciliation pass at `1ee0bc094`, `src/desktop/wm.c:3326-3327`
+  - Resolution: `wm_handle_mouse_at()` now commits drag `x`/`y` atomically under `s_close_lock` after validating `active && !closing && dragging`, keeping dirty-region math outside the lock.
+- [/] An older upsert can roll back a newer focus publication
+  - P2, reconciliation pass at `1ee0bc094`, `src/desktop/ui_access_tree.c:2821-2824`
+  - Resolution: Tracked `active_foc_rev` in `uia_state_t`; `ui_access_upsert_node()` and `ui_access_remove_subtree()` now refuse to roll back to a strictly older `foc_rev < active_foc_rev`, preserving the live tree's newer focus target.
+- [/] A busy rebuild can silently lose a window retirement
+  - P2, reconciliation pass at `1ee0bc094`, `src/desktop/ui_access_tree.c:1982-1988`
+  - Resolution: Busy/incoherent rebuild exits now set `s_uia_full_dirty` (or window dirty bit), and the owning rebuild drains pending `s_uia_full_dirty` via `ui_access_flush_dirty_quiet()` before returning; covered by `test_uia_production_terminal_and_dirty_sync`.
+- [/] The reconciliation record still describes obsolete behavior and mock-only coverage
+  - P3, reconciliation pass at `1ee0bc094`, `todo/08-graphics-ui/TODO-07-ui-accessibility-automation-ime.md:196-202`
+  - Resolution: Updated Section 1 line 100 (removed obsolete retry description), distinguished API-level vs production-lifecycle tests in lines 83/86, and updated Section 7's User impact statement to reflect all 6 items resolved in Section 1.
 
 ## 2. Provider/Query API, Focus/Hit-Test Lookup, and Accessibility Events
 
@@ -193,7 +215,7 @@ Add a first-class automation transport that lets Impossible OS do better than pi
 
 > **Spawned-by:** section 1 (review)
 
-> **User impact:** Background control focus changes still discard active-window keystrokes, and the other findings below, stay in the shipped code until this section lands.
+> **User impact:** All 6 spawned review items below have been resolved in Section 1 after the desktop/WM lease expanded (`wm.h`, `wm.c`, `desktop.c`, `gallery.c`, `terminal.c`); this section remains as a reconciled record for `main` verification and stamping.
 
 Section 1 (Semantic Node Tree, Roles, States, Values, and Action Descriptors) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 

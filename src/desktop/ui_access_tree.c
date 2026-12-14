@@ -152,14 +152,27 @@ typedef struct {
     ui_node_id_t        focused_node_id;
     int32_t             active_foc_wh;
     uint32_t            active_foc_gen;
+    uint32_t            active_foc_rev;
 } uia_state_t;
 
 static atomic_t     s_uia_init_state = ATOMIC_INIT(UIA_INIT_UNINIT);
 static atomic_t     s_uia_rebuild_busy = ATOMIC_INIT(0);
+static volatile uint32_t s_uia_dirty_mask = 0u;
+static volatile uint32_t s_uia_full_dirty = 0u;
 static uia_state_t *s_uia = (uia_state_t *)0;
 static uintptr_t    s_uia_phys = 0;
 static uint64_t     s_uia_pages = 0;
 static spinlock_t   s_uia_lock = SPINLOCK_INIT;
+
+void ui_access_mark_dirty(int32_t window_handle)
+{
+    if (window_handle < 0 || window_handle >= WM_MAX_WINDOWS) {
+        __atomic_store_n(&s_uia_full_dirty, 1u, __ATOMIC_RELEASE);
+    } else {
+        (void)__atomic_or_fetch(&s_uia_dirty_mask, (1u << (uint32_t)window_handle),
+                                __ATOMIC_RELEASE);
+    }
+}
 
 /* ---- String helpers ---- */
 
@@ -1746,6 +1759,8 @@ void ui_access_test_reset(void)
 
     spin_lock_irqsave(&s_uia_lock, &flags);
     memset(s_uia, 0, sizeof(*s_uia));
+    __atomic_store_n(&s_uia_dirty_mask, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_uia_full_dirty, 0u, __ATOMIC_RELEASE);
     s_uia->next_node_id = UI_NODE_ID_ROOT + 1u;
     s_uia->next_prov_gen = 0u;
     s_uia->active_prov_slot = -1;
@@ -1980,6 +1995,7 @@ static uint32_t uia_rebuild_tree_impl(int quiet)
         return 0u;
 
     if (atomic_cmpxchg(&s_uia_rebuild_busy, 0, 1) != 0) {
+        ui_access_mark_dirty(-1);
         spin_lock_irqsave(&s_uia_lock, &lflags);
         out_nodes = s_uia->node_count;
         spin_unlock_irqrestore(&s_uia_lock, lflags);
@@ -2049,6 +2065,7 @@ static uint32_t uia_rebuild_tree_impl(int quiet)
             out_rev = s_uia->tree_rev;
             spin_unlock_irqrestore(&s_uia_lock, lflags);
             atomic_set(&s_uia_rebuild_busy, 0);
+            ui_access_mark_dirty(-1);
             if (!quiet) {
                 klog(LOG_WARN, "UIA",
                      "tree rebuild aborted (incoherent snapshot after retries); preserved rev=%u",
@@ -2128,6 +2145,7 @@ static uint32_t uia_rebuild_tree_impl(int quiet)
         s_uia->focused_node_id = stage_focused_id;
         s_uia->active_foc_wh = foc_wh;
         s_uia->active_foc_gen = foc_gen;
+        s_uia->active_foc_rev = foc_rev;
         s_uia->tree_rev++;
     }
 
@@ -2152,15 +2170,21 @@ static uint32_t uia_rebuild_tree_impl(int quiet)
 
 uint32_t ui_access_rebuild_tree(void)
 {
-    return uia_rebuild_tree_impl(0);
+    uint32_t n = uia_rebuild_tree_impl(0);
+    if (__atomic_load_n(&s_uia_full_dirty, __ATOMIC_ACQUIRE) != 0u)
+        ui_access_flush_dirty_quiet();
+    return n;
 }
 
 uint32_t ui_access_rebuild_tree_quiet(void)
 {
-    return uia_rebuild_tree_impl(1);
+    uint32_t n = uia_rebuild_tree_impl(1);
+    if (__atomic_load_n(&s_uia_full_dirty, __ATOMIC_ACQUIRE) != 0u)
+        ui_access_flush_dirty_quiet();
+    return n;
 }
 
-uint32_t ui_access_rebuild_window(int32_t window_handle)
+static uint32_t uia_rebuild_window_impl(int32_t window_handle, int quiet)
 {
     uint64_t lflags;
     int32_t foc_wh = -1;
@@ -2179,7 +2203,7 @@ uint32_t ui_access_rebuild_window(int32_t window_handle)
     uint32_t snap_publish_seq = 0u;
 
     if (window_handle < 0)
-        return ui_access_rebuild_tree();
+        return uia_rebuild_tree_impl(quiet);
 
     if (atomic_read(&s_uia_init_state) == UIA_INIT_UNINIT)
         ui_access_init();
@@ -2187,11 +2211,14 @@ uint32_t ui_access_rebuild_window(int32_t window_handle)
         return 0u;
 
     if (atomic_cmpxchg(&s_uia_rebuild_busy, 0, 1) != 0) {
+        ui_access_mark_dirty(window_handle);
         spin_lock_irqsave(&s_uia_lock, &lflags);
         out_nodes = s_uia->node_count;
         spin_unlock_irqrestore(&s_uia_lock, lflags);
-        klog(LOG_WARN, "UIA", "reentrant window rebuild skipped (wh=%d)",
-             (int64_t)window_handle);
+        if (!quiet) {
+            klog(LOG_WARN, "UIA", "reentrant window rebuild skipped (wh=%d)",
+                 (int64_t)window_handle);
+        }
         return out_nodes;
     }
 
@@ -2287,9 +2314,12 @@ uint32_t ui_access_rebuild_window(int32_t window_handle)
             out_rev = s_uia->tree_rev;
             spin_unlock_irqrestore(&s_uia_lock, lflags);
             atomic_set(&s_uia_rebuild_busy, 0);
-            klog(LOG_WARN, "UIA",
-                 "window rebuild aborted (wh=%d incoherent after retries); preserved rev=%u",
-                 (int64_t)window_handle, (uint64_t)out_rev);
+            ui_access_mark_dirty(window_handle);
+            if (!quiet) {
+                klog(LOG_WARN, "UIA",
+                     "window rebuild aborted (wh=%d incoherent after retries); preserved rev=%u",
+                     (int64_t)window_handle, (uint64_t)out_rev);
+            }
             return out_nodes;
         }
 
@@ -2527,6 +2557,7 @@ uint32_t ui_access_rebuild_window(int32_t window_handle)
         s_uia->focused_node_id = stage_focused_id;
         s_uia->active_foc_wh = foc_wh;
         s_uia->active_foc_gen = foc_gen;
+        s_uia->active_foc_rev = foc_rev;
         s_uia->tree_rev++;
     }
 
@@ -2536,11 +2567,43 @@ uint32_t ui_access_rebuild_window(int32_t window_handle)
     spin_unlock_irqrestore(&s_uia_lock, lflags);
     atomic_set(&s_uia_rebuild_busy, 0);
 
-    if (build_rc != UI_ACCESS_OK) {
+    if (build_rc != UI_ACCESS_OK && !quiet) {
         klog(LOG_WARN, "UIA", "window rebuild aborted (wh=%d pool exhausted); preserved rev=%u",
              (int64_t)window_handle, (uint64_t)out_rev);
     }
     return out_nodes;
+}
+
+uint32_t ui_access_rebuild_window(int32_t window_handle)
+{
+    uint32_t n = uia_rebuild_window_impl(window_handle, 0);
+    if (__atomic_load_n(&s_uia_full_dirty, __ATOMIC_ACQUIRE) != 0u)
+        ui_access_flush_dirty_quiet();
+    return n;
+}
+
+void ui_access_flush_dirty_quiet(void)
+{
+    int iter;
+    if (!ui_access_ready())
+        return;
+    for (iter = 0; iter < 2; iter++) {
+        uint32_t full = __atomic_exchange_n(&s_uia_full_dirty, 0u, __ATOMIC_ACQ_REL);
+        uint32_t mask = __atomic_exchange_n(&s_uia_dirty_mask, 0u, __ATOMIC_ACQ_REL);
+        if (!full && mask == 0u)
+            return;
+        if (full || (mask & (mask - 1u)) != 0u) {
+            (void)uia_rebuild_tree_impl(1);
+        } else {
+            int32_t wh = 0;
+            while (wh < WM_MAX_WINDOWS && ((mask >> (uint32_t)wh) & 1u) == 0u)
+                wh++;
+            if (wh < WM_MAX_WINDOWS)
+                (void)uia_rebuild_window_impl(wh, 1);
+            else
+                (void)uia_rebuild_tree_impl(1);
+        }
+    }
 }
 
 /* ---- Node lookup & traversal ---- */
@@ -2988,28 +3051,40 @@ int ui_access_upsert_node(const ui_node_desc_t *desc, ui_node_id_t *out_id)
     else
         memset(&n->value, 0, sizeof(n->value));
 
-    /* Fast path: brand-new unfocused insertion while WM focus target is unchanged
-     * cannot alter existing focus or active window state, avoiding O(N) pool scans. */
-    if (!was_existing && !(n->states & UI_STATE_FOCUSED) &&
-        foc_wh == s_uia->active_foc_wh && foc_gen == s_uia->active_foc_gen) {
-        n->states &= ~(UI_STATE_FOCUSED | UI_STATE_ACTIVE);
-    } else {
-        /* Reconcile global focus so background/hidden custom upserts never steal focus,
-         * and hiding the previously focused custom node restores focus to the active window. */
-        preferred_focus = s_uia->focused_node_id;
-        if (n->states & UI_STATE_FOCUSED) {
-            if ((n->states & UI_STATE_ENABLED) &&
-                uia_node_ancestors_visible_and_active_in(s_uia->nodes, n->id,
-                                                         foc_wh, foc_gen)) {
-                preferred_focus = n->id;
+    /* Guard against a delayed upsert rolling back a newer focus publication:
+     * if another CPU already published a strictly newer foc_rev, reconcile
+     * against the live tree's newer focus target instead of our stale sample. */
+    {
+        int stale_focus = (s_uia->active_foc_rev != 0u &&
+                           (int32_t)(foc_rev - s_uia->active_foc_rev) < 0);
+        int32_t eff_foc_wh = stale_focus ? s_uia->active_foc_wh : foc_wh;
+        uint32_t eff_foc_gen = stale_focus ? s_uia->active_foc_gen : foc_gen;
+        uint32_t eff_foc_rev = stale_focus ? s_uia->active_foc_rev : foc_rev;
+
+        /* Fast path: brand-new unfocused insertion while WM focus target is unchanged
+         * cannot alter existing focus or active window state, avoiding O(N) pool scans. */
+        if (!was_existing && !(n->states & UI_STATE_FOCUSED) &&
+            eff_foc_wh == s_uia->active_foc_wh && eff_foc_gen == s_uia->active_foc_gen) {
+            n->states &= ~(UI_STATE_FOCUSED | UI_STATE_ACTIVE);
+        } else {
+            /* Reconcile global focus so background/hidden custom upserts never steal focus,
+             * and hiding the previously focused custom node restores focus to the active window. */
+            preferred_focus = s_uia->focused_node_id;
+            if (!stale_focus && (n->states & UI_STATE_FOCUSED)) {
+                if ((n->states & UI_STATE_ENABLED) &&
+                    uia_node_ancestors_visible_and_active_in(s_uia->nodes, n->id,
+                                                             eff_foc_wh, eff_foc_gen)) {
+                    preferred_focus = n->id;
+                }
+            } else if (preferred_focus == n->id && !(n->states & UI_STATE_FOCUSED)) {
+                preferred_focus = UI_NODE_ID_NONE;
             }
-        } else if (preferred_focus == n->id) {
-            preferred_focus = UI_NODE_ID_NONE;
+            uia_reconcile_global_focus_in(s_uia->nodes, eff_foc_wh, eff_foc_gen,
+                                          preferred_focus, &s_uia->focused_node_id);
+            s_uia->active_foc_wh = eff_foc_wh;
+            s_uia->active_foc_gen = eff_foc_gen;
+            s_uia->active_foc_rev = eff_foc_rev;
         }
-        uia_reconcile_global_focus_in(s_uia->nodes, foc_wh, foc_gen,
-                                      preferred_focus, &s_uia->focused_node_id);
-        s_uia->active_foc_wh = foc_wh;
-        s_uia->active_foc_gen = foc_gen;
     }
 
     s_uia->tree_rev++;
@@ -3050,10 +3125,18 @@ int ui_access_remove_subtree(ui_node_id_t node_id)
     }
     uia_detach_from_parent_in(s_uia->nodes, slot);
     uia_deactivate_subtree_in(s_uia->nodes, &s_uia->node_count, node_id);
-    uia_reconcile_global_focus_in(s_uia->nodes, foc_wh, foc_gen,
-                                  s_uia->focused_node_id, &s_uia->focused_node_id);
-    s_uia->active_foc_wh = foc_wh;
-    s_uia->active_foc_gen = foc_gen;
+    {
+        int stale_focus = (s_uia->active_foc_rev != 0u &&
+                           (int32_t)(foc_rev - s_uia->active_foc_rev) < 0);
+        int32_t eff_foc_wh = stale_focus ? s_uia->active_foc_wh : foc_wh;
+        uint32_t eff_foc_gen = stale_focus ? s_uia->active_foc_gen : foc_gen;
+        uint32_t eff_foc_rev = stale_focus ? s_uia->active_foc_rev : foc_rev;
+        uia_reconcile_global_focus_in(s_uia->nodes, eff_foc_wh, eff_foc_gen,
+                                      s_uia->focused_node_id, &s_uia->focused_node_id);
+        s_uia->active_foc_wh = eff_foc_wh;
+        s_uia->active_foc_gen = eff_foc_gen;
+        s_uia->active_foc_rev = eff_foc_rev;
+    }
     s_uia->tree_rev++;
     spin_unlock_irqrestore(&s_uia_lock, flags);
     return UI_ACCESS_OK;

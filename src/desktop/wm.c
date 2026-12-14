@@ -1097,6 +1097,8 @@ static void wm_finish_destroy_slot(int handle, int sync_uia)
 
     if (sync_uia && ui_access_ready())
         ui_access_rebuild_tree();
+    else
+        ui_access_mark_dirty(-1);
 
     mark_dirty();
 }
@@ -1146,6 +1148,7 @@ void wm_move_window(int handle, int32_t x, int32_t y)
     windows[handle].x = x;
     windows[handle].y = y;
     spin_unlock_irqrestore(&s_close_lock, cflags);
+    ui_access_mark_dirty((int32_t)handle);
     mark_dirty();
 }
 
@@ -1279,6 +1282,7 @@ static int wm_resize_window_gen(int handle, uint32_t expected_gen,
     gfx_surface_destroy_ex(&old_shadow);
     terminal_on_window_resized(handle, committed_gen, width, height);
 
+    ui_access_mark_dirty((int32_t)handle);
     mark_dirty();
     return 1;
 }
@@ -1357,6 +1361,7 @@ void wm_focus_window(int handle)
     wm_apply_focus_locked(new_focus);
     spin_unlock_irqrestore(&s_close_lock, cflags);
 
+    ui_access_mark_dirty(-1);
     mark_dirty();
 }
 
@@ -1419,6 +1424,7 @@ void wm_minimize(int handle)
     wm_persist_window_state(title_copy, WM_STATE_MINIMIZED, pre_min_max,
                             sx, sy, sw, sh);
     wm_queue_transition_log(handle, WM_TLOG_MINIMIZE, sx, sy, sw, sh);
+    ui_access_mark_dirty(-1);
     mark_dirty();
 }
 
@@ -1541,6 +1547,7 @@ void wm_maximize(int handle)
     wm_persist_window_state(title_copy, WM_STATE_MAXIMIZED, 0u,
                             sx, sy, sw, sh);
     wm_queue_transition_log(handle, WM_TLOG_MAXIMIZE, sx, sy, sw, sh);
+    ui_access_mark_dirty(-1);
     mark_dirty();
 }
 
@@ -1687,6 +1694,7 @@ void wm_restore(int handle)
         wm_anim_restore(handle);
         wm_persist_window_state(title_copy, new_state, 0u, nx, ny, nw, nh);
         wm_queue_transition_log(handle, WM_TLOG_RESTORE, log_x, log_y, log_w, log_h);
+        ui_access_mark_dirty(-1);
         mark_dirty();
         return;
     }
@@ -1767,6 +1775,7 @@ void wm_restore(int handle)
         wm_persist_window_state(title_copy, WM_STATE_RESTORED, 0u,
                                 nx, ny, nw, nh);
         wm_queue_transition_log(handle, WM_TLOG_RESTORE, nx, ny, nw, nh);
+        ui_access_mark_dirty(-1);
         mark_dirty();
         return;
     }
@@ -2079,6 +2088,7 @@ int wm_set_window_accessible_metadata(int handle, const char *description,
     str_copy(w->accessible_desc, description ? description : "", WM_ACCESSIBLE_DESC_MAX);
     str_copy(w->inventory_id, inventory_id ? inventory_id : "", WM_INVENTORY_ID_MAX);
     spin_unlock_irqrestore(&s_close_lock, cflags);
+    ui_access_mark_dirty((int32_t)handle);
     return 0;
 }
 
@@ -2185,7 +2195,7 @@ int wm_process_pending_closes(void)
         }
     }
     if (destroyed > 0 && ui_access_ready())
-        (void)ui_access_rebuild_tree_quiet();
+        ui_access_flush_dirty_quiet();
     return destroyed;
 }
 
@@ -3185,6 +3195,11 @@ void wm_composite(void)
 
     /* Draw start menu if open (overlays taskbar) */
     desktop_draw_start_menu();
+
+    /* Drain any pending semantic mutations quietly (1 atomic load when clean;
+     * zero work on paint-only frames and zero synchronous serial I/O). */
+    if (ui_access_ready())
+        ui_access_flush_dirty_quiet();
 }
 
 /* ============================================================================
@@ -3318,15 +3333,26 @@ void wm_handle_mouse_at(int32_t mx, int32_t my, uint8_t buttons, uint64_t event_
                     if (new_x < 0)             new_x = 0;
                     if (new_y < 0)             new_y = 0;
 
-                    /* Move window. Keep drag_offset_x/y locked to the initial
-                     * titlebar grab point rather than mutating it on screen-edge
-                     * clamping so window position is a pure function of the
-                     * pointer coordinates (independent of input polling/coalescing
-                     * cadence and matching Win11/Wayland grab-point anchoring). */
-                    windows[i].x = new_x;
-                    windows[i].y = new_y;
+                    /* Commit drag coordinates atomically under s_close_lock so
+                     * concurrent wm_snapshot_window() callers never observe a torn
+                     * (new_x, old_y) pair. Keep dirty-region math outside the lock. */
+                    {
+                        uint64_t dflags;
+                        int committed_drag = 0;
+                        spin_lock_irqsave(&s_close_lock, &dflags);
+                        if (windows[i].active && !windows[i].closing &&
+                            windows[i].dragging) {
+                            windows[i].x = new_x;
+                            windows[i].y = new_y;
+                            committed_drag = 1;
+                        }
+                        spin_unlock_irqrestore(&s_close_lock, dflags);
+                        if (!committed_drag)
+                            continue;
+                    }
 
                     if (new_x != old_x || new_y != old_y) {
+                        ui_access_mark_dirty((int32_t)i);
                         windows[i].drag_moved = 1u;
                         /* Compute union of old and new rects as dirty region.
                          * Expand by shadow margin (blur radius + y-offset) so the
