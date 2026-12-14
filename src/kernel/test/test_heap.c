@@ -2168,6 +2168,7 @@ struct heap_two_pub_ctx {
     volatile uint32_t arrived;
     volatile uint32_t release;
     volatile uint32_t cancel;
+    volatile uint32_t cleanup_state; /* 0=active, 1=bsp_timed_out, 2=worker_exited */
     volatile uint32_t rendezvous_timed_out;
     volatile uint32_t worker_irql_ok;
     volatile uint32_t bsp_ptr_ready;
@@ -2201,39 +2202,44 @@ static void heap_two_pub_worker_fn(void *vctx)
     uint32_t spins = 0U;
 
     c->worker_irql_ok = (KeGetCurrentIrql() == PASSIVE_LEVEL) ? 1U : 0U;
-    if (__atomic_load_n(&c->cancel, __ATOMIC_ACQUIRE)) {
-        __atomic_store_n(&c->worker_done, 1U, __ATOMIC_RELEASE);
-        return;
+    if (!__atomic_load_n(&c->cancel, __ATOMIC_ACQUIRE)) {
+        heap_test_set_grow_hook_slot(1U, t ? t->pid : 0U, thr ? thr->id : 0U,
+                                     heap_two_pub_rendezvous_hook, c);
+        c->worker_ptr = kmalloc(c->req_sz);
+        heap_test_set_grow_hook_slot(1U, 0U, 0U, (void (*)(void *))0, (void *)0);
+        if (c->worker_ptr) {
+            uint8_t *b = (uint8_t *)c->worker_ptr;
+            b[0]              = 0xCCU;
+            b[c->req_sz - 1U] = 0xDDU;
+        }
+
+        /* Wait for BSP to publish bsp_ptr so worker can perform reciprocal
+         * heap_owns() and payload check while both allocations are live. */
+        while (!__atomic_load_n(&c->bsp_ptr_ready, __ATOMIC_ACQUIRE) &&
+               !__atomic_load_n(&c->cancel, __ATOMIC_ACQUIRE) &&
+               spins++ < 50000000U)
+            thread_yield();
+        if (!__atomic_load_n(&c->cancel, __ATOMIC_ACQUIRE) &&
+            __atomic_load_n(&c->bsp_ptr_ready, __ATOMIC_ACQUIRE) &&
+            c->bsp_ptr && c->worker_ptr) {
+            const uint8_t *bp = (const uint8_t *)c->bsp_ptr;
+            if (heap_owns(c->worker_ptr) && heap_owns(bp) &&
+                bp[0] == 0xAAU && bp[c->req_sz - 1U] == 0xBBU)
+                c->worker_recip_ok = 1U;
+        }
     }
-    heap_test_set_grow_hook_slot(1U, t ? t->pid : 0U, thr ? thr->id : 0U,
-                                 heap_two_pub_rendezvous_hook, c);
-    c->worker_ptr = kmalloc(c->req_sz);
-    heap_test_set_grow_hook_slot(1U, 0U, 0U, (void (*)(void *))0, (void *)0);
-    if (__atomic_load_n(&c->cancel, __ATOMIC_ACQUIRE)) {
+
+    /* Atomic cleanup ownership handoff: if BSP timed out first (prev == 1U),
+     * worker reclaims both allocations cleanly before signalling worker_done. */
+    if (__atomic_exchange_n(&c->cleanup_state, 2U, __ATOMIC_ACQ_REL) == 1U) {
         if (c->worker_ptr) {
             kfree(c->worker_ptr);
             c->worker_ptr = (void *)0;
         }
-        __atomic_store_n(&c->worker_done, 1U, __ATOMIC_RELEASE);
-        return;
-    }
-    if (c->worker_ptr) {
-        uint8_t *b = (uint8_t *)c->worker_ptr;
-        b[0]              = 0xCCU;
-        b[c->req_sz - 1U] = 0xDDU;
-    }
-
-    /* Wait for BSP to publish bsp_ptr so worker can perform reciprocal
-     * heap_owns() and payload check while both allocations are live. */
-    while (!__atomic_load_n(&c->bsp_ptr_ready, __ATOMIC_ACQUIRE) &&
-           spins++ < 50000000U)
-        thread_yield();
-    if (__atomic_load_n(&c->bsp_ptr_ready, __ATOMIC_ACQUIRE) &&
-        c->bsp_ptr && c->worker_ptr) {
-        const uint8_t *bp = (const uint8_t *)c->bsp_ptr;
-        if (heap_owns(c->worker_ptr) && heap_owns(bp) &&
-            bp[0] == 0xAAU && bp[c->req_sz - 1U] == 0xBBU)
-            c->worker_recip_ok = 1U;
+        if (c->bsp_ptr) {
+            kfree(c->bsp_ptr);
+            c->bsp_ptr = (void *)0;
+        }
     }
     __atomic_store_n(&c->worker_done, 1U, __ATOMIC_RELEASE);
 }
@@ -2288,6 +2294,7 @@ static void test_heap_two_passive_publishers_race(void)
     s_two_pub_ctx.arrived              = 0U;
     s_two_pub_ctx.release              = 0U;
     s_two_pub_ctx.cancel               = 0U;
+    s_two_pub_ctx.cleanup_state        = 0U;
     s_two_pub_ctx.rendezvous_timed_out = 0U;
     s_two_pub_ctx.worker_irql_ok       = 0U;
     s_two_pub_ctx.bsp_ptr_ready        = 0U;
@@ -2349,8 +2356,19 @@ static void test_heap_two_passive_publishers_race(void)
         TEST_ASSERT_EQ(worker_reaped, 1,
                        "competing publisher worker reached THREAD_DEAD and was reaped");
         if (!worker_reaped) {
-            /* Free BSP-exclusive fillers (never referenced by worker); leave
-             * bsp_ptr/worker_ptr pinned since worker did not quiesce. */
+            /* Atomic ownership handoff: if worker already exited its critical
+             * section (prev == 2U), BSP reclaims both allocations now; else
+             * worker inherits ownership and frees both on exit. */
+            if (__atomic_exchange_n(&s_two_pub_ctx.cleanup_state, 1U, __ATOMIC_ACQ_REL) == 2U) {
+                if (s_two_pub_ctx.worker_ptr) {
+                    kfree(s_two_pub_ctx.worker_ptr);
+                    s_two_pub_ctx.worker_ptr = (void *)0;
+                }
+                if (s_two_pub_ctx.bsp_ptr) {
+                    kfree(s_two_pub_ctx.bsp_ptr);
+                    s_two_pub_ctx.bsp_ptr = (void *)0;
+                }
+            }
             for (i = 0U; i < nfill; i++)
                 kfree(fillers[i]);
             return;

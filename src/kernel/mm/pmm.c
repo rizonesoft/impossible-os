@@ -742,7 +742,11 @@ static uint64_t pmm_run_find_in_tree(struct pmm_space *sp, uint64_t run_start,
     last_leaf = (uint32_t)((end - 1ull) / L);
 
     if (first_leaf == last_leaf) {
-        pmm_run_materialize_leaf(sp, first_leaf, &steps);
+        pmm_run_push_ancestors(sp, first_leaf, &steps);
+        if ((uint64_t)sp->run_tree[N + first_leaf].max_run < count) {
+            sp->last_hold_steps = steps;
+            return end;
+        }
         ans = pmm_run_scan_leaf_range(sp, run_start, end, count, &carry, end, &steps);
         sp->last_hold_steps = steps;
         return ans;
@@ -751,11 +755,15 @@ static uint64_t pmm_run_find_in_tree(struct pmm_space *sp, uint64_t run_start,
     /* 1) Optional left partial leaf. */
     if (run_start % L != 0ull) {
         uint64_t next_edge = ((uint64_t)first_leaf + 1ull) * L;
-        pmm_run_materialize_leaf(sp, first_leaf, &steps);
-        ans = pmm_run_scan_leaf_range(sp, run_start, next_edge, count, &carry, end, &steps);
-        if (ans < end) {
-            sp->last_hold_steps = steps;
-            return ans;
+        pmm_run_push_ancestors(sp, first_leaf, &steps);
+        if (sp->run_tree[N + first_leaf].max_run == 0u) {
+            carry = 0ull;
+        } else {
+            ans = pmm_run_scan_leaf_range(sp, run_start, next_edge, count, &carry, end, &steps);
+            if (ans < end) {
+                sp->last_hold_steps = steps;
+                return ans;
+            }
         }
         first_leaf++;
     }
@@ -838,10 +846,12 @@ static uint64_t pmm_run_find_in_tree(struct pmm_space *sp, uint64_t run_start,
     /* 4) Optional right partial leaf. */
     if (has_right_partial) {
         uint64_t rlo = (uint64_t)right_leaf * L;
-        pmm_run_materialize_leaf(sp, right_leaf, &steps);
-        ans = pmm_run_scan_leaf_range(sp, rlo, end, count, &carry, end, &steps);
-        sp->last_hold_steps = steps;
-        return ans;
+        pmm_run_push_ancestors(sp, right_leaf, &steps);
+        if (sp->run_tree[N + right_leaf].max_run > 0u) {
+            ans = pmm_run_scan_leaf_range(sp, rlo, end, count, &carry, end, &steps);
+            sp->last_hold_steps = steps;
+            return ans;
+        }
     }
 
     sp->last_hold_steps = steps;
