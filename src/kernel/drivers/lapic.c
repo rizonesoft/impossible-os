@@ -1415,29 +1415,35 @@ int lapic_timer_set_hz(uint32_t new_hz)
         uint32_t mask_bit = cur_lvt & LVT_MASKED;
         int was_oneshot = __atomic_load_n(&s_oneshot_armed, __ATOMIC_ACQUIRE);
         uint32_t old_icr = lapic_read(LAPIC_REG_TIMER_ICR);
-        int irr_before = (lapic_read(irr_reg) & irr_bit) ? 1 : 0;
-        uint32_t old_ccr = lapic_read(LAPIC_REG_TIMER_CCR);
-        int irr_after;
+        uint32_t ccr1 = lapic_read(LAPIC_REG_TIMER_CCR);
+        int irr1 = (lapic_read(irr_reg) & irr_bit) ? 1 : 0;
+        uint32_t ccr2 = lapic_read(LAPIC_REG_TIMER_CCR);
+        int irr2;
         uint64_t elapsed_counts = 0ULL;
         uint64_t extra_ticks = 0ULL;
         uint64_t partial_ns = 0ULL;
 
         lapic_write(LAPIC_REG_TIMER_ICR, 0u);
-        irr_after = (lapic_read(irr_reg) & irr_bit) ? 1 : 0;
+        irr2 = (lapic_read(irr_reg) & irr_bit) ? 1 : 0;
 
-        if (irr_before) {
+        if (irr1) {
+            /* Expiration happened before ccr2 was read: ccr2 is unambiguously
+             * in the reloaded period (for periodic mode). */
             extra_ticks = 1ULL;
-            /* Periodic mode automatically reloads CCR on expiration, so any
-             * progress below old_icr belongs to the reloaded period. One-shot
-             * stops at CCR=0 and has no post-reload progress. */
-            if (!was_oneshot && old_icr > old_ccr)
-                elapsed_counts = (uint64_t)(old_icr - old_ccr);
-        } else if (irr_after) {
-            /* Expiration occurred in the tiny window between irr_before and ICR=0. */
+            if (!was_oneshot && old_icr > ccr2)
+                elapsed_counts = (uint64_t)(old_icr - ccr2);
+        } else if (irr2) {
             extra_ticks = 1ULL;
-            elapsed_counts = 0ULL;
-        } else if (old_icr > old_ccr) {
-            elapsed_counts = (uint64_t)(old_icr - old_ccr);
+            /* If the down-counter jumped upward (ccr2 > ccr1), periodic reload
+             * happened between ccr1 and ccr2 so ccr2 is already in the reloaded
+             * period; capture its elapsed progress too. Otherwise expiration
+             * occurred between ccr2 and ICR=0 with ccr2 at the bottom. */
+            if (!was_oneshot && ccr2 > ccr1 && old_icr > ccr2)
+                elapsed_counts = (uint64_t)(old_icr - ccr2);
+            else
+                elapsed_counts = 0ULL;
+        } else if (old_icr > ccr2) {
+            elapsed_counts = (uint64_t)(old_icr - ccr2);
         }
 
         if (extra_ticks != 0ULL) {

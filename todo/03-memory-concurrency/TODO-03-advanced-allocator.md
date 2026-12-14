@@ -320,6 +320,22 @@ Poll PMM free-frame count at 1 Hz; broadcast pressure level to registered callba
   - P3, plan pass at `bc2dcf475`, `src/kernel/test/test_pressure.c:418-446`
   - Recommendation: Drive real resolution changes across multiple 24-bit PMTMR wraps and the LAPIC fallback, measure elapsed time independently, and assert callback execution and allocator completion as well as hysteresis state.
 
+- [ ] Missing workqueues still strand pressure notifications
+  - P2, plan pass at `21e3c309e`, `src/kernel/mm/pressure.c:344-359`
+  - Recommendation: Provide an independently scheduled PASSIVE_LEVEL recovery path that retries worker creation and drains pending transitions without requiring another allocation failure. Test recovery through the actual polling DPC.
+- [ ] Degraded dispatch reintroduces synchronous disk I/O into timed allocation
+  - P2, plan pass at `21e3c309e`, `src/kernel/mm/pressure.c:875-887`
+  - Recommendation: Keep blocking notification callbacks off the timed allocation path even during degraded operation. Exercise a pending HIGH transition with both queues unavailable and a delayed disk flush.
+- [ ] Lazy fallback creation can publish a queue whose worker already exited
+  - P2, plan pass at `21e3c309e`, `src/kernel/mm/pressure.c:266-270`
+  - Recommendation: Bind the worker to its queue before making it runnable, or use a startup handshake that prevents premature lookup. Force scheduling between task publication and creator return in a regression.
+- [ ] Expiration between the first IRR read and CCR read still loses reload progress
+  - P2, plan pass at `21e3c309e`, `src/kernel/drivers/lapic.c:1418-1438`
+  - Recommendation: Use an independent elapsed-time reference or a snapshot protocol that distinguishes pre-expiration CCR from post-reload CCR. Add a deterministic regression covering expiration before CCR sampling with measurable reload progress.
+- [ ] The independent timing regression becomes circular on the LAPIC fallback
+  - P3, plan pass at `21e3c309e`, `src/kernel/test/test_pressure.c:48-56`
+  - Recommendation: Exercise the LAPIC fallback with a separately qualified elapsed-time reference, or explicitly report independent timing coverage as unavailable. Verify the active source and require actual resolution transitions during the storm.
+
 
 ---
 
