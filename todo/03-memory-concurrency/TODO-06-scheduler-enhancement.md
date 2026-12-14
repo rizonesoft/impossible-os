@@ -63,6 +63,7 @@ title: "TODO-06 -- Scheduler Enhancement"
 | 💎  |  15   |   §15   | Wait/wake transaction locking (lost-wakeup fix)                                                                                        | §1 (run-queue lock granularity)                                             |  [ ]   |
 | 💎  |  16   |   §16   | Move XSAVE/FPU ownership to `struct thread`                                                                                            | (none)                                                                      |  [ ]   |
 | 💎  |  17   |   §17   | Review follow-up: 40-Level Priority Queues + O(1) Bitmap Dequeue -- all 9 implemented in §1 awaiting Orchestrator runtime verification | §1                                                                          |  [/]   |
+| 💎  |  18   |   §18   | Review follow-up: Cancellation-safe last-handle close and process termination lifecycle                                                | §1                                                                          |  [ ]   |
 
 > 💎 = parity -- Windows and Linux both implement priority queues, aging, CFS-equivalent, RT classes, affinity, tick calibration, and cpufreq; Impossible OS must match.
 > ⭐ = exclusive -- `SCHED_DEADLINE` with GRUB bandwidth reclaim and the unified `/sys/sched` all-threads snapshot are differentiators over the base Windows NT scheduler.
@@ -592,13 +593,13 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
 
 - [/] Cancellation can discard the last-close callback entirely
   - P1, reconciliation pass at `f4b4c6ca5`, `src/kernel/ob/handle_table.c:387-397`
-  - Reconciled (`09551e70e`, superseded by `52aa17ec7`): non-file objects keep `local_irq_save()` held continuously across slot detach, `on_close`, `ObDereferenceObject`, and deferred job self-exit; cancellable `ObpFileType` last closes transfer to `sys_wq` via embedded `FILE_OBJECT::close_work`/`close_done` (`workqueue_enqueue_item`) in one `local_irq_save()` interval; live sibling-cancellation runtime test is not yet implemented.
+  - Reconciled (`23581ad8a`): deferred `sys_wq` close (`09551e70e`/`52aa17ec7`) and `cancel_disable` (`a76d719ac`) reverted per Watcher directive; moved cancellation-safe last-handle close to §18 (`Spawned-by: section 1`).
 - [/] Deferred self-exit publishes TASK_DEAD before completing death notifications
   - P1, reconciliation pass at `f4b4c6ca5`, `src/kernel/ob/handle_table.c:408-418`
   - Reconciled (`09551e70e`): `ObpFreeHandle()` invokes `task_exit_from_fault(code)` directly while `local_irq_save()` is still held (single non-yielding, non-logging transition owning retirement, teardown, parent wakeup, and auto-reap, handling PID 0 without calling `task_terminate_remote`).
 - [/] Draining a pending file close can block the retiring process forever
   - P1, reconciliation pass at `f4b4c6ca5`, `src/kernel/sched/sched.c:812-817`
-  - Reconciled (`09551e70e`, superseded by `52aa17ec7`): cancellable `ObpFileType` last closes transfer to `sys_wq` via embedded `FILE_OBJECT::close_work`/`close_done` (`workqueue_enqueue_item`, with `on_sys_wq` inline guard); `sched_thread_cleanup_wait_state()` drops only the caller's wait pin via `obp_release_pending_close_req()` (non-blocking: `ref_count >= 2` while `sys_wq` runs `file_on_close`, or `vfs_node == NULL && pipe_id == -1` after `file_on_close` finishes); live contended-IXFS cancellation runtime test is not yet implemented.
+  - Reconciled (`23581ad8a`): removed `pending_close_req` / `pending_close_body` from `sched_thread_cleanup_wait_state()` alongside the deferred-close revert; cancellation-safe last close tracked in §18.
 - [/] Priority publication still precedes cancellation-safe PI propagation
   - P1, reconciliation pass at `f4b4c6ca5`, `src/kernel/sched/sched.c:946-959`
   - Reconciled (`09551e70e`): wrapped both `sched_set_thread_priority()` and `sched_set_thread_nt_priority()` in an outer `local_irq_save()`/`local_irq_restore()` interval spanning `rq->lock` priority publication through `mutex_propagate_thread_pi()`; boundary-cancellation runtime test is not yet implemented.
@@ -607,7 +608,7 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
   - Reconciled (`09551e70e`): replaced the fixed `comp_m[]` array with an intrusive `mutex_t::pi_comp_next` list (`pi_in_comp`, `pi_ob_pinned`) serialized by `s_pi_lock`, eliminating the mutex cap entirely, and added `test_sched_unbounded_cyclic_pi_deboost` (513-mutex intact-cycle withdrawal regression in `src/kernel/test/test_sched.c`, awaiting Orchestrator runtime execution).
 - [/] Cancellation can release the same VFS open twice
   - P2, reconciliation pass at `f4b4c6ca5`, `src/kernel/sched/sched.c:812-817`
-  - Reconciled (`09551e70e`, completed by `52aa17ec7`): `file_on_close()` and `file_on_delete()` in `src/kernel/ob/ob_file.c` atomically exchange `fo->pipe_id` and `fo->vfs_node` before closing for exact-once release, and cancellable last file closes execute on `sys_wq` via embedded `FILE_OBJECT::close_work`; two-open cancellation runtime test is not yet implemented.
+  - Reconciled (`09551e70e`, `23581ad8a`): `file_on_close()` and `file_on_delete()` in `src/kernel/ob/ob_file.c` atomically exchange `fo->pipe_id` and `fo->vfs_node` before closing for exact-once release, and `sched_thread_cleanup_wait_state()` no longer runs `ObDereferenceObject` on pending closes; node-layer VFS delete-on-close serialization tracked in §18.
 - [/] NT stdin polling still excludes lower-priority runnable threads
   - P2, reconciliation pass at `f4b4c6ca5`, `src/kernel/nt/nt_syscall.c:811-819`
   - Reconciled (`1821b3c48`): after `main` released `src/kernel/nt/nt_syscall.c`, replaced the stdin `yield()` loop with `event_wait_timeout(&s_nt_stdin_dummy_ev, 5u)` matching `src/kernel/sched/syscall.c`; awaits Orchestrator runtime verification.
@@ -617,112 +618,158 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
 
 - [/] Successful enqueue frees the worker's request and releases the object twice
   - P1, reconciliation pass at `2a4d479d6`, `src/kernel/ob/handle_table.c:479-501`
-  - Reconciled (`52aa17ec7`, replaced by `a76d719ac`): replaced the entire deferred `sys_wq` close machinery with synchronous non-cancellable `ObpFreeHandle()` (`thread_cancel_disable`/`thread_cancel_enable` + `OBJ_SLOT_RESERVED` held until `on_close` and `ObDereferenceObject` finish; zero queue, zero allocation, zero worker); proven by `test_sched_sync_noncancellable_last_close` (observable pipe close with `sys_wq = NULL`, `ob_file_test_close_count` delta == 1, `ref_count == 1`, EOF, and live `NtTerminateThread` deferral during `thread_cancel_disable`), awaiting Orchestrator runtime execution.
+  - Reconciled (`23581ad8a`): deferred `sys_wq` close and `cancel_disable` reverted; `ObpFreeHandle()` no longer enqueues to any workqueue; cancellation-safe last close tracked in §18.
 - [/] Workqueue exhaustion waits forever for an unsubmitted close
   - P1, reconciliation pass at `2a4d479d6`, `src/kernel/ob/handle_table.c:477-494`
-  - Reconciled (`52aa17ec7`, replaced by `a76d719ac`): `ObpFreeHandle()` no longer uses `sys_wq` or any workqueue at all (synchronous non-cancellable close in the closing thread); `test_sched_sync_noncancellable_last_close` proves completion with `sys_wq = NULL`, awaiting Orchestrator runtime execution.
+  - Reconciled (`23581ad8a`): `ObpFreeHandle()` no longer uses `sys_wq` or any workqueue; cancellation-safe last close tracked in §18.
 - [/] Allocation failure restores the original cancellable last-close gap
   - P1, reconciliation pass at `2a4d479d6`, `src/kernel/ob/handle_table.c:416-437`
-  - Reconciled (`52aa17ec7`): zero `kmalloc` in `ObpFreeHandle()` (storage lives inside `FILE_OBJECT` for its lifetime), eliminating the OOM fallback path entirely.
+  - Reconciled (`23581ad8a`): zero `kmalloc` and zero workqueue in `ObpFreeHandle()`; cancellation-safe last close tracked in §18.
 - [/] Request preallocation permits closing a replacement handle
   - P2, reconciliation pass at `2a4d479d6`, `src/kernel/ob/handle_table.c:409-437`
-  - Reconciled (`52aa17ec7`): removed the preallocation unlock-and-retry loop; `ObpFreeHandle()` now validates, detaches, updates stats, pins, and calls `workqueue_enqueue_item()` in one single `local_irq_save()` interval.
+  - Reconciled (`23581ad8a`): request preallocation loop removed along with deferred close; slot-reservation-across-close tracked in §18.
 - [/] Reconciliation incorrectly records durable file-close ownership
   - P3, reconciliation pass at `2a4d479d6`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:595-610`
-  - Reconciled: updated lines 595-610 and 618-632 to record `52aa17ec7` (embedded `FILE_OBJECT::close_work`/`close_done` + `test_sched_async_file_close_pool_exhausted_and_once`) and `1821b3c48` (`nt_syscall.c` blocking stdin wait), keeping implementation distinct from Orchestrator runtime execution and remaining live-cancellation runtime tests.
+  - Reconciled (`23581ad8a`): updated lines 594-771 to reflect the revert of deferred `sys_wq` close and `cancel_disable` at `23581ad8a` and the move to §18.
 
 - [/] Degraded boot still permits cancellation to discard the last close
   - P1, reconciliation pass at `dd71dea4f`, `src/kernel/ob/handle_table.c:469-474`
-  - Reconciled (`28ac143e7`, superseded by `89867c62b`): removed the `!sys_wq` refusal so `ob_handle_table_destroy` never drops handles, and made `sys_wq` creation mandatory at boot (`boot_desktop.c` halts before userland if `sys_wq` creation fails).
+  - Reconciled (`23581ad8a`): reverted the deferred `sys_wq` close and `cancel_disable` machinery per Watcher directive; moved cancellation-safe last-handle close to §18 (`Spawned-by: section 1`).
 - [/] A terminated workqueue worker strands every subsequent last close
   - P1, reconciliation pass at `dd71dea4f`, `src/kernel/ob/handle_table.c:432-456`
-  - Reconciled (`28ac143e7`): `SYS_KILL` (`src/kernel/sched/syscall.c`) now rejects killing `sys_wq->worker_pid` and any kernel task (`t->cr3 == 0`) from user space, and `NtTerminateProcess`/`NtTerminateThread`/`NtSuspendThread`/`NtResumeThread` (`src/kernel/nt/nt_process.c`) return `STATUS_ACCESS_DENIED` for `sys_wq->worker_pid`; runtime test awaits Orchestrator.
+  - Reconciled (`23581ad8a`): deferred `sys_wq` close reverted; tracked in §18.
 - [/] Cancellation during waitpid reaping permanently abandons the remaining handle sweep
   - P1, reconciliation pass at `dd71dea4f`, `src/kernel/ob/handle_table.c:455-467`
-  - Reconciled (`28ac143e7`): `task_cleanup()` (`src/kernel/sched/task.c`) now delegates reaping to the uncancellable `sys_wq` worker via embedded `t->reap_work`/`t->reap_done` (atomic `reap_enqueued` guard) whenever called from another task (including `SYS_WAITPID`), so cancelling the waiter never strands child handle cleanup; waitpid-cancellation runtime test is not yet implemented.
+  - Reconciled (`23581ad8a`): deferred `sys_wq` reaping and `cancel_disable` reverted; tracked in §18.
 - [/] Concurrent file I/O can outlive the file object used by the new close worker
   - P1, reconciliation pass at `dd71dea4f`, `src/kernel/nt/nt_syscall.c:761-795`
-  - Reconciled (`28ac143e7`): replaced `nt_io_file()` with atomic `nt_io_file_pin()`/`nt_io_file_unpin()` registering `thr->nt_io_pinned_file` under `local_irq_save()` across `NtReadFile` and `NtWriteFile` (released on retirement in `sched_thread_cleanup_wait_state`), re-checked `fo->vfs_node` under `fo->pos_lock`, and serialized `file_on_close()` VFS close with `fo->pos_lock` (`src/kernel/ob/ob_file.c`, same lock order `pos_lock -> VFS/IXFS`); concurrent-close I/O pause test is not yet implemented.
+  - Reconciled (`23581ad8a`): deferred close worker and I/O pinning protocol reverted; tracked in §18.
 - [/] Cancelling a blocked stdin read leaks its kernel buffer and completion reference
   - P2, reconciliation pass at `dd71dea4f`, `src/kernel/nt/nt_syscall.c:806-836`
-  - Reconciled (`28ac143e7`): `nt_read_file()` now waits for the first stdin byte BEFORE calling `nt_io_buf_get()` (zero kernel buffer allocated while blocked), and `nt_io_completion_begin()`/`nt_io_completion_end()` (`src/kernel/nt/nt_sync.c`) track the pinned completion event in `thr->nt_io_comp_event` for exact-once release on return or retirement; repeated stdin-cancellation runtime test is not yet implemented.
+  - Reconciled (`23581ad8a`): I/O bounce-buffer/completion tracking reverted alongside deferred close; tracked in §18.
 - [/] The exhaustion regression can permanently lose shared workqueue pool nodes
   - P2, reconciliation pass at `dd71dea4f`, `src/kernel/test/test_sched.c:4480-4490`
-  - Reconciled (`28ac143e7`, superseded by `89867c62b`): `test_sched_async_file_close_pool_exhausted_and_once` now uses a worker-less heap `workqueue_t` fixture (no `workqueue_create`/`workqueue_destroy` UAF) asserting all 64 pooled enqueues return `1`, the 65th returns `0`, and `workqueue_enqueue_item` returns `1`; awaits Orchestrator runtime execution.
+  - Reconciled (`23581ad8a`): removed deferred-close workqueue exhaustion fixture along with deferred close.
 - [/] The new regression never establishes exactly-once close execution
   - P3, reconciliation pass at `dd71dea4f`, `src/kernel/test/test_sched.c:4466-4496`
-  - Reconciled (`28ac143e7`): Part 2 of `test_sched_async_file_close_pool_exhausted_and_once` now uses an observable real pipe `FILE_OBJECT` with a retained test reference, asserting `fo->pipe_id == -1` and `ref_count == 1` after `ObpFreeHandle()`; delayed-worker cancellation runtime test is not yet implemented and full suite execution awaits Orchestrator.
+  - Reconciled (`23581ad8a`): removed deferred-close regression along with deferred close; replacement tracked in §18.
 - [/] The roadmap still lists the repaired stdin wait as outstanding
   - P3, reconciliation pass at `dd71dea4f`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:65`
-  - Reconciled: updated IO row §17 (line 65) and reconciled earlier open stdin entries (lines 443, 477, 508, 539) against `1821b3c48`, preserving historical review references and distinguishing implementation from Orchestrator runtime verification.
+  - Reconciled: `1821b3c48` (`NtReadFile` blocking stdin wait) remains landed; §17 and earlier stdin entries reflect `1821b3c48` awaiting Orchestrator runtime verification.
 
 - [/] Job termination can still retire the system workqueue
   - P1, reconciliation pass at `6027a22da`, `src/kernel/sched/task.c:4801-4818`
-  - Reconciled (`89867c62b`): enforced `sys_wq->worker_pid` protection at the shared `task_terminate_remote()` lifecycle boundary (`src/kernel/sched/task.c`) and rejected `sys_wq` admission in `ob_job_assign()` (`src/kernel/ob/ob_job.c`, `STATUS_ACCESS_DENIED`); targeted job-termination regression is not yet implemented.
+  - Reconciled (`23581ad8a`): deferred `sys_wq` close reverted; tracked in §18.
 - [/] Degraded process rundown discards handles whose close was refused
   - P1, reconciliation pass at `6027a22da`, `src/kernel/ob/handle_table.c:397-402`
-  - Reconciled (`89867c62b`): removed the `!sys_wq` refusal from `ObpFreeHandle()` so `ob_handle_table_destroy()` never drops refused closes, and made `sys_wq` creation mandatory at boot (`src/kernel/main/boot_desktop.c` halts before userland if `sys_wq` creation fails).
+  - Reconciled (`23581ad8a`): deferred `sys_wq` close reverted; `ObpFreeHandle()` no longer refuses closes or halts boot on missing `sys_wq`.
 - [/] File-object pins do not preserve the lifetime of pipe slots
   - P1, reconciliation pass at `6027a22da`, `src/kernel/nt/nt_syscall.c:788-792`
-  - Reconciled (`89867c62b`): added atomic `FILE_OBJECT::active_io` + `close_pending` (`include/kernel/ob/ob_file.h`); `nt_io_file_pin()` increments `active_io` under `local_irq_save()`, `file_on_close()` defers `pipe_close`/`ob_file_close_node` while `active_io > 0`, and `ob_file_io_end()` schedules deferred close on `sys_wq` when `active_io` drains to 0; concurrent pipe-close runtime test is not yet implemented.
+  - Reconciled (`23581ad8a`): `active_io` deferred pipe close reverted; tracked in §18.
 - [/] A suspended I/O owner can stop the sole system worker
   - P1, reconciliation pass at `6027a22da`, `src/kernel/ob/ob_file.c:42-49`
-  - Reconciled (`89867c62b`): removed `mutex_lock(&fo->pos_lock)` from `file_on_close()` so `sys_wq` never blocks on a suspendable caller's mutex; `file_on_close()` sets `close_pending` and defers resource release until `ob_file_io_end()` sees `active_io == 0`.
+  - Reconciled (`23581ad8a`): deferred `sys_wq` close reverted; tracked in §18.
 - [/] The isolated exhaustion test frees a live worker's queue
   - P1, reconciliation pass at `6027a22da`, `src/kernel/test/test_sched.c:4487-4493`
-  - Reconciled (`89867c62b`): replaced `workqueue_create`/`workqueue_destroy` with a worker-less heap `workqueue_t` fixture (zero background worker, zero UAF) asserting all 64 pooled enqueues succeed (`1`), the 65th fails (`0`), and `workqueue_enqueue_item()` succeeds (`1`) and links at `twq->tail`; awaits Orchestrator runtime execution.
+  - Reconciled (`23581ad8a`): removed deferred-close exhaustion fixture along with deferred close.
 - [/] Process priority changes can starve the system worker indefinitely
   - P1, reconciliation pass at `6027a22da`, `src/kernel/nt/nt_process.c:875-886`
-  - Reconciled (`89867c62b`): `ProcessPriorityClass`, `ThreadPriority`, and `ThreadBasePriority` in `src/kernel/nt/nt_process.c` now return `STATUS_ACCESS_DENIED` when targeting `sys_wq->worker_pid` or any kernel task (`cr3 == 0`) from user mode; targeted priority-competitor regression is not yet implemented.
+  - Reconciled (`23581ad8a`): deferred `sys_wq` close reverted; tracked in §18.
 - [/] Cancellation can interrupt the final release of both new I/O pins
   - P2, reconciliation pass at `6027a22da`, `src/kernel/nt/nt_sync.c:227-237`
-  - Reconciled (`89867c62b`): `nt_io_completion_end()` (`src/kernel/nt/nt_sync.c`) and `nt_io_file_unpin()` (`src/kernel/nt/nt_syscall.c`) now keep `local_irq_save()` held across claim, `event_set`/`ob_file_io_end`, and `ObDereferenceObject`; boundary-cancellation runtime test is not yet implemented.
+  - Reconciled (`23581ad8a`): I/O pin protocol reverted; tracked in §18.
 - [/] Blocking pipe operations still leak their kernel buffers on termination
   - P2, reconciliation pass at `6027a22da`, `src/kernel/nt/nt_syscall.c:781-792`
-  - Reconciled (`89867c62b`, completed for stdout in `130293026`): added `thr->nt_io_buf` + `thr->nt_io_buf_len` (`include/kernel/sched/task.h`), tracked all `NtReadFile`/`NtWriteFile` (including stdout) bounce buffers atomically under `local_irq_save()` via `nt_io_buf_get_tracked()`/`nt_io_buf_put_tracked()`, and released them on retirement via `nt_io_buf_put_pub()` in `sched_thread_cleanup_wait_state()`; cancellation-leak runtime test is not yet implemented.
+  - Reconciled (`23581ad8a`): tracked I/O buffer cleanup reverted alongside deferred close; tracked in §18.
 - [/] Allocation failure consumes the first stdin character
   - P2, reconciliation pass at `6027a22da`, `src/kernel/nt/nt_syscall.c:862-880`
-  - Reconciled (`89867c62b`): `nt_read_file()` now allocates cancellation-tracked `kb` via `nt_io_buf_get_tracked()` BEFORE calling `nt_stdin_trygetchar()`, so OOM never consumes/drops queued stdin bytes and cancellation releases `kb` cleanly.
+  - Reconciled (`23581ad8a`): reverted with I/O buffer tracking; tracked in §18.
 - [/] A second reap caller can return before cleanup finishes
   - P2, reconciliation pass at `6027a22da`, `src/kernel/sched/task.c:5009-5021`
-  - Reconciled (`89867c62b`): added `struct task::reap_finished` published at the end of `task_cleanup()` right before `event_set(&t->reap_done)`, and switched non-`sys_wq` callers in `task_cleanup()` to check `reap_finished` (not `cleaned_up`) so concurrent waitpid callers always wait until cleanup completes.
+  - Reconciled (`23581ad8a`): deferred `sys_wq` reaping reverted; blocking reap completion tracked in §18.
 - [/] Remote termination can abandon NT auto-reaping before submission
   - P2, reconciliation pass at `6027a22da`, `src/kernel/sched/task.c:4816-4826`
-  - Reconciled (`89867c62b`): moved `task_schedule_auto_reap(t)` inside `local_irq_save()`/`local_irq_restore()` in `task_terminate_remote()` alongside death publication and parent wakeup.
+  - Reconciled (`23581ad8a`): deferred close/reap changes reverted; tracked in §18.
 - [/] The replacement regression does not establish exhaustion or exactly-once execution
   - P3, reconciliation pass at `6027a22da`, `src/kernel/test/test_sched.c:4483-4491`
-  - Reconciled (`89867c62b`): Part 1 now deterministically asserts all 64 pooled enqueues return `1`, the 65th returns `0`, and `workqueue_enqueue_item` returns `1` on a worker-less fixture; Part 2 asserts `fo->pipe_id == -1`, `ref_count == 1`, and `pipe_read == 0` (EOF) on an observable pipe close; delayed-worker cancellation runtime test remains unimplemented and full suite execution awaits Orchestrator.
+  - Reconciled (`23581ad8a`): removed deferred-close exhaustion fixture; replacement close regression tracked in §18.
 - [/] The roadmap still claims the removed live-pool exhaustion test
   - P3, reconciliation pass at `6027a22da`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:623`
-  - Reconciled: updated line 623 and the `test_sched.c` registration string to accurately separate the worker-less isolated pool exhaustion fixture, observable pipe close verification, and remaining cancellation runtime tests.
+  - Reconciled (`23581ad8a`): updated all deferred-close entries to note revert at `23581ad8a` and handoff to §18.
 
 - [/] Legacy handle I/O bypasses the new file lifetime protocol
   - P1, reconciliation pass at `d682089d6`, `src/kernel/ob/ob_file.c:43-53`
-  - Reconciled (`130293026`): extracted shared `ob_file_io_pin_handle()`/`ob_file_io_unpin_handle()` in `src/kernel/ob/ob_file.c` (atomic `local_irq_save()` lookup, `ObReferenceObjectSafe`, `active_io++`, `close_pending` check, and `thr->nt_io_pinned_file` registration) and routed BOTH `ob_file_read`/`ob_file_write` (`SYS_READHANDLE`/`SYS_WRITEHANDLE`) and `NtReadFile`/`NtWriteFile` through it; legacy-I/O concurrent-close runtime test is not yet implemented.
+  - Reconciled (`23581ad8a`): file lifetime protocol reverted; tracked in §18.
 - [/] A suspended FAT32 lock holder can still stop the sole system worker
   - P1, reconciliation pass at `d682089d6`, `src/kernel/ob/ob_file.c:43-53`
-  - Reconciled (`130293026`): `NtSuspendThread_handler` (`src/kernel/nt/nt_process.c`) now defers parking whenever `thr->held_mutex_head != NULL`, and `mutex_unlock()` (`src/kernel/sched/mutex.c`) parks the thread cleanly once its last kernel mutex (`FAT32 vol->lock`, `IXFS vol_mutex`, `fo->pos_lock`, etc.) is released; two-file volume-suspend runtime test is not yet implemented.
+  - Reconciled (`23581ad8a`): deferred `sys_wq` close and `held_mutex_head` suspend deferral reverted; kernel-only suspend exclusion tracked in §18.
 - [/] Deferred pipe close can strand multiple blocked readers permanently
   - P1, reconciliation pass at `d682089d6`, `src/kernel/ob/ob_file.c:38-49`
-  - Reconciled (`130293026`): `pipe_close()` (`src/kernel/ipc/pipe.c`) now drains and wakes ALL queued array + overflow waiters on `p->readable`/`p->writable` on endpoint close so multiple concurrent readers/writers all observe EOF/EPIPE; multi-reader pipe-close runtime test is not yet implemented.
+  - Reconciled (`23581ad8a`): deferred pipe close and `pipe_close` broadcast reverted; atomic pipe shutdown tracked in §18.
 - [/] waitpid removes every runnable sibling from the parent process
   - P1, reconciliation pass at `d682089d6`, `src/kernel/sched/sched.c:521-532`
-  - Reconciled (`130293026`): `task_waitpid()` (`src/kernel/sched/task.c`) now blocks ONLY the calling thread on `tasks[child_pid].exit_event` (`EVENT_MANUAL_RESET`, signaled in `task_death_teardown`), leaving all runnable sibling threads in the parent process undisturbed; sibling-unblocked waitpid runtime test is not yet implemented.
+  - Reconciled (`23581ad8a`): reverted with reaping changes; per-thread waitpid + termination lifecycle tracked in §18.
 - [/] Buffer allocation remains cancellable before ownership registration
   - P2, reconciliation pass at `d682089d6`, `src/kernel/nt/nt_syscall.c:229-245`
-  - Reconciled (`130293026`): `nt_io_buf_get_tracked()` now performs `nt_io_buf_get()` and `thr->nt_io_buf` publication atomically inside one `local_irq_save()`/`local_irq_restore()` interval; allocation-boundary cancellation runtime test is not yet implemented.
+  - Reconciled (`23581ad8a`): tracked I/O buffer allocation reverted; tracked in §18.
 - [/] stdout still leaks its bounce buffer when the writer is terminated
   - P2, reconciliation pass at `d682089d6`, `src/kernel/nt/nt_syscall.c:744-777`
-  - Reconciled (`130293026`): switched the `STDOUT_FD` branch of `nt_write_file()` to `nt_io_buf_get_tracked()`/`nt_io_buf_put_tracked()`; stdout-cancellation runtime test is not yet implemented.
+  - Reconciled (`23581ad8a`): tracked I/O buffer cleanup reverted; tracked in §18.
 - [/] Retirement can leave a completed I/O event reset
   - P2, reconciliation pass at `d682089d6`, `src/kernel/sched/sched.c:821-826`
-  - Reconciled (`130293026`): `sched_thread_cleanup_wait_state()` now calls `event_set(&((EVENT_OBJECT *)io_ev)->event)` before `ObDereferenceObject(io_ev)` when claiming `thr->nt_io_comp_event`, guaranteeing the event is signaled exactly once across normal completion or retirement; completion-boundary cancellation runtime test is not yet implemented.
+  - Reconciled (`23581ad8a`): I/O completion tracking reverted; terminal status + event signaling tracked in §18.
 - [/] The regression still cannot establish exactly-once close execution
   - P3, reconciliation pass at `d682089d6`, `src/kernel/test/test_sched.c:4537-4552`
-  - Reconciled (`130293026`, completed by `a76d719ac`): `test_sched_sync_noncancellable_last_close` asserts `ob_file_test_close_count()` delta == 1, `ref_count == 1`, `pipe_read == 0` (EOF) with `sys_wq = NULL`, and live `NtTerminateThread` deferral during `thread_cancel_disable()` until region completion; full suite execution awaits Orchestrator.
+  - Reconciled (`23581ad8a`): removed `test_sched_sync_noncancellable_last_close` alongside `cancel_disable`; replacement regression tracked in §18.
 - [/] The reconciliation record still describes superseded behavior and missing tests
   - P3, reconciliation pass at `d682089d6`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:636-682`
-  - Reconciled: marked lines 636 and 651 explicitly superseded by `89867c62b`, marked lines 661 and 676 regressions as not yet implemented, updated line 682 to reflect stdout tracking in `130293026`, and kept all unimplemented runtime tests distinct from pending Orchestrator execution.
+  - Reconciled (`23581ad8a`): all superseded worker and `cancel_disable` records now explicitly state their revert at `23581ad8a` and move to §18.
+
+- [/] Kill-on-job-close permanently prevents process reaping
+  - P1, reconciliation pass at `3c52156d6`, `src/kernel/ob/handle_table.c:421-431`
+  - Reconciled (`23581ad8a`): reverted `cancel_disable` in `ObpFreeHandle()` and kept non-yielding `task_exit_from_fault()` for `job_self_exit_pending`; balanced cancellation-region exit tracked in §18.
+- [/] Reaper polling starves the thread needed to finish cleanup
+  - P1, reconciliation pass at `3c52156d6`, `src/kernel/sched/task.c:5007-5031`
+  - Reconciled (`23581ad8a`): reverted `task_cleanup()` `cancel_disable` spin-yield loop; blocking reap/drainage events tracked in §18.
+- [/] Blocked protected closers cannot wake after process retirement
+  - P1, reconciliation pass at `3c52156d6`, `src/kernel/sched/sched.c:918-944`
+  - Reconciled (`23581ad8a`): reverted `cancel_disable` retirement deferral; `TASK_TERMINATING` lifecycle state tracked in §18.
+- [/] Dispatch resurrects a process after its death notification
+  - P1, reconciliation pass at `3c52156d6`, `src/kernel/sched/sched.c:429-436`
+  - Reconciled (`23581ad8a`): reverted `cancel_disable` runnable exception in `sched_thread_is_runnable()`; monotonic `TASK_TERMINATING` state tracked in §18.
+- [/] Main-thread death bypasses the protected-region exception
+  - P1, reconciliation pass at `3c52156d6`, `src/kernel/sched/task.c:4858-4866`
+  - Reconciled (`23581ad8a`): reverted `cancel_disable` retirement deferral; thread-zero termination deferral tracked in §18.
+- [/] Mutex unlock can suspend a supposedly non-suspendable close
+  - P1, reconciliation pass at `3c52156d6`, `src/kernel/sched/mutex.c:674-693`
+  - Reconciled (`23581ad8a`): reverted `mutex_unlock()` suspend hook and `NtSuspendThread` deferral; shared kernel-only suspension predicate tracked in §18.
+- [/] A suspended mutex waiter can still acquire and retain a filesystem lock
+  - P1, reconciliation pass at `3c52156d6`, `src/kernel/nt/nt_process.c:509-520`
+  - Reconciled (`23581ad8a`): reverted `NtSuspendThread` deferral; mutex handoff vs suspension coordination tracked in §18.
+- [/] Termination checks cancellation depth before an interruptible retirement gap
+  - P1, reconciliation pass at `3c52156d6`, `src/kernel/nt/nt_process.c:450-473`
+  - Reconciled (`23581ad8a`): reverted `NtTerminateThread` `cancel_disable` check; atomic cancellation-region entry/retirement tracked in §18.
+- [/] Pipe shutdown still loses readers between predicate testing and wait registration
+  - P1, reconciliation pass at `3c52156d6`, `src/kernel/ipc/pipe.c:402-407`
+  - Reconciled (`23581ad8a`): reverted `src/kernel/ipc/pipe.c` cleanly to base (`6a6c967d4e`); transactional pipe shutdown tracked in §18.
+- [/] Broadcast shutdown lets blocked writers commit bytes to a closed full pipe
+  - P2, reconciliation pass at `3c52156d6`, `src/kernel/ipc/pipe.c:396-401`
+  - Reconciled (`23581ad8a`): reverted `src/kernel/ipc/pipe.c` cleanly to base (`6a6c967d4e`); post-wake pipe capacity/state recheck tracked in §18.
+- [/] Suspension is indefinitely deferred by user-owned NT mutants
+  - P2, reconciliation pass at `3c52156d6`, `src/kernel/nt/nt_process.c:514-520`
+  - Reconciled (`23581ad8a`): reverted `held_mutex_head` suspend deferral in `NtSuspendThread`; user-mutant-safe suspension tracked in §18.
+- [/] Cancellation signals I/O completion without a terminal status
+  - P2, reconciliation pass at `3c52156d6`, `src/kernel/sched/sched.c:820-826`
+  - Reconciled (`23581ad8a`): reverted `nt_io_comp_event` retirement signaling; terminal I/O status-block protocol tracked in §18.
+- [/] Concurrent synchronous closes can skip delete-on-close
+  - P2, reconciliation pass at `3c52156d6`, `src/kernel/ob/handle_table.c:402-408`
+  - Reconciled (`23581ad8a`): node-layer VFS last-open serialization (`src/kernel/fs/vfs.c`) is outside §1 scope; tracked in §18.
+- [/] The cancellation regression never interrupts an actual close
+  - P3, reconciliation pass at `3c52156d6`, `src/kernel/test/test_sched.c:4548-4586`
+  - Reconciled (`23581ad8a`): removed `test_sched_sync_noncancellable_last_close`; paused real last-close regression tracked in §18.
+- [/] Reconciliation records still claim removed worker behavior and tests
+  - P3, reconciliation pass at `3c52156d6`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:636-697`
+  - Reconciled (`23581ad8a`): updated lines 634-771 to reflect the revert of deferred `sys_wq` close and `cancel_disable` at `23581ad8a` and the move to §18.
 
 ## 2. Dynamic Priority Aging
 
@@ -1068,6 +1115,24 @@ Section 1 (40-Level Priority Queues + O(1) Bitmap Dequeue) stopped its review ch
 - [/] Failed NtCreateProcess calls permanently consume task capacity
   - P2, round pass at `95682c8a2`, `src/kernel/nt/nt_process.c:169-178`
   - Status at HEAD: `NtCreateProcess_handler` pre-allocates `PROCESS_OBJECT` and caller handle before `task_create_nt_process()`, which reserves an exclusive unpublished slot (`task_reserve_slot` + cancellation-safe `create_txn`), completes token, job, quota, stack, handle-table init, unveil, strict handle inheritance, filter attach, and canonical `PROCESS_OBJECT` binding privately, then publishes via `task_publish_slot()` (advancing `published`, high-water `num_tasks`, and `task_publish_gen()`); awaits Orchestrator runtime verification.
+
+## 18. Review follow-up: Cancellation-Safe Last-Handle Close and Process Termination Lifecycle
+
+> **Spawned-by:** section 1 (review)
+
+> **User impact:** Closing the last handle to a file, pipe, or `KILL_ON_JOB_CLOSE` job while a sibling terminates or suspends the closing thread needs a dedicated `TASK_TERMINATING` lifecycle state, kernel-only suspension exclusion, and VFS node serialization so teardown never deadlocks or drops cleanup.
+
+Deferred-close (`sys_wq`) and synchronous `cancel_disable` prototypes attempted during section 1 reconciliation were reverted at `23581ad8a` per Watcher directive because closing the full class cleanly spans process lifecycle states, VFS node-layer locking (`src/kernel/fs/vfs.c`), pipe wait transactions, and I/O completion status blocks.
+
+**Files:** `src/kernel/ob/handle_table.c`, `src/kernel/ob/ob_file.c`, `src/kernel/fs/vfs.c`, `src/kernel/ipc/pipe.c`, `src/kernel/sched/sched.c`, `src/kernel/sched/task.c`, `src/kernel/sched/mutex.c`, `src/kernel/nt/nt_process.c`, `src/kernel/nt/nt_syscall.c`, `src/kernel/test/test_sched.c`
+
+- [ ] Add monotonic `TASK_TERMINATING` process state so protected closers keep wait/wake eligibility until drained before `TASK_DEAD` publication and reaping
+- [ ] Serialize `cancel_disable` entry with remote termination (including thread zero) and commit `KILL_ON_JOB_CLOSE` self-exit on balanced outermost exit
+- [ ] Replace reaper polling with blocking completion events for cancellation-region drainage and reap completion (safe when waiter outranks finishing thread)
+- [ ] Track kernel-only suspension exclusion separately from user NT mutants and align mutex handoff with suspension so suspended waiters never hold FS locks
+- [ ] Serialize VFS `vfs_release` last-open and delete-on-close transitions at the node layer (`src/kernel/fs/vfs.c`) against concurrent opens and closes
+- [ ] Make pipe shutdown predicate + waiter registration atomic, recheck endpoint state/capacity after wake, and publish terminal I/O status on cancellation
+- [ ] Add runtime regressions: paused real last-close + sibling termination, self-owned kill-on-close reap, high-priority reaper, suspended NT mutant, concurrent delete-on-close
 
 ---
 
