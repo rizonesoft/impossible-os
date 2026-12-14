@@ -784,6 +784,15 @@ fi
 rm -rf "$HV_DIR"
 SA_GATE="$REPO_ROOT/scripts/hooks/static-analysis-gate.sh"
 SA_FILE="src/kernel/crypto/sha1.c"
+# Write synthetic fixture objects into a private temp object store with the repo's
+# object dir as alternate, so the gate tests work even when .git/objects is mounted
+# read-only (e.g., inside the integrator's bwrap sandbox) and leave zero loose junk.
+SA_OBJ_DIR="$(mktemp -d -t sa-fixture-objs.XXXXXX)"
+SA_ORIG_OBJ_DIR="${GIT_OBJECT_DIRECTORY:-}"
+SA_ORIG_ALT_DIR="${GIT_ALTERNATE_OBJECT_DIRECTORIES:-}"
+SA_COMMON_OBJS="$(git -C "$REPO_ROOT" rev-parse --path-format=absolute --git-common-dir)/objects"
+export GIT_OBJECT_DIRECTORY="$SA_OBJ_DIR"
+export GIT_ALTERNATE_OBJECT_DIRECTORIES="${SA_ORIG_ALT_DIR:+$SA_ORIG_ALT_DIR:}$SA_COMMON_OBJS"
 # sa_fixture <mode> <path> <text> [<mode> <path> <text>]...: a child commit of
 # HEAD. Mode 100644 appends the text to the path (created when absent); mode
 # 120000 makes the path a symlink to the text. Prints the commit id.
@@ -1062,6 +1071,17 @@ if [ "$(git -C "$REPO_ROOT" status --porcelain=v1 -z | sha256sum)" = "$SA_STATE_
 else
     t_fail "the gate fixtures leave the checkout and the index as they were"
 fi
+if [ -n "$SA_ORIG_OBJ_DIR" ]; then
+    export GIT_OBJECT_DIRECTORY="$SA_ORIG_OBJ_DIR"
+else
+    unset GIT_OBJECT_DIRECTORY
+fi
+if [ -n "$SA_ORIG_ALT_DIR" ]; then
+    export GIT_ALTERNATE_OBJECT_DIRECTORIES="$SA_ORIG_ALT_DIR"
+else
+    unset GIT_ALTERNATE_OBJECT_DIRECTORIES
+fi
+rm -rf "$SA_OBJ_DIR"
 
 # ============================================================================
 # Supported-host profile + reproducible env + unsupported-host fallback
@@ -7863,12 +7883,12 @@ PYEOF
         t_fail "heuristic_warn_misses: hw_misslog_writer" "out: $HW_PY_OUT"
     fi
 
-    # 2. emit_warn writes stderr WARN line
+    # 2. emit_warn writes stderr WARN line (redirect log to HW_TMP so the checkout stays clean)
     HW_STDERR="$(python3 - <<PYEOF 2>&1 >/dev/null
 import sys, os
 sys.path.insert(0, os.path.join("$REPO_ROOT", ".claude/hooks"))
 import _heuristic_misses as hm
-hm.emit_warn(None, 1, "test-signal", "test-detail")
+hm.emit_warn("$HW_TMP", 1, "test-signal", "test-detail")
 PYEOF
 )"
     if grep -q "\[heuristic-step-1\] WARN -- test-detail" <<<"$HW_STDERR" \
@@ -7895,7 +7915,7 @@ PYEOF
 import sys, os
 sys.path.insert(0, os.path.join("$REPO_ROOT", ".claude/hooks"))
 import _heuristic_misses as hm
-hm.emit_warn(None, $HW_S, "$HW_SIGNAL", "step-$HW_S detail")
+hm.emit_warn("$HW_TMP", $HW_S, "$HW_SIGNAL", "step-$HW_S detail")
 PYEOF
 )"
         if grep -q "\[heuristic-step-$HW_S\] WARN" <<<"$HW_OUT" \
@@ -12037,22 +12057,18 @@ if ! ABI_WT_BASE=$(mktemp -d 2>/dev/null) || [ ! -d "$ABI_WT_BASE" ]; then
     _abi_setup_fail "mktemp -d failed, so the worktree fixture never ran"
 else
     ABI_WT="$ABI_WT_BASE/wt"
-    if ! git -C "$REPO_ROOT" worktree add --detach "$ABI_WT" HEAD >/dev/null 2>&1; then
+    ABI_HEAD="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || true)"
+    if [ -z "$ABI_HEAD" ] \
+       || ! (git clone --quiet --shared --no-checkout "$REPO_ROOT" "$ABI_WT" >/dev/null 2>&1 \
+             && git -C "$ABI_WT" checkout --quiet --detach "$ABI_HEAD" >/dev/null 2>&1); then
         # A FAILURE, not a skip: this suite runs from inside the git checkout it
-        # is testing, so worktree-add failing is a real problem and reporting it
+        # is testing, so cloning HEAD failing is a real problem and reporting it
         # as a pass is precisely the fail-open shape this fixture guards against.
-        _abi_setup_fail "git worktree add failed, so the stale-contract refusal was never exercised"
+        _abi_setup_fail "git clone --shared failed, so the stale-contract refusal was never exercised"
     else
-        # Scoped cleanup armed IMMEDIATELY after creation, and it removes only
-        # THIS worktree -- a repo-wide `git worktree prune` would reach unrelated
-        # stale worktrees that are none of this fixture's business.
-        #
-        # bash keeps ONE handler per signal, and this file arms successive EXIT
-        # traps that each replace the previous one, so ours must carry the
-        # cleanup already in force ($CRSW_TMP) forward or an interrupted run
-        # would leak it instead.
+        # Scoped cleanup armed IMMEDIATELY after creation.
         # shellcheck disable=SC2064
-        trap "git -C '$REPO_ROOT' worktree remove --force '$ABI_WT' >/dev/null 2>&1; rm -rf '$ABI_WT_BASE' \"\$CRSW_TMP\"" EXIT INT TERM
+        trap "rm -rf '$ABI_WT_BASE' \"\$CRSW_TMP\"" EXIT INT TERM
 
         for _abi_cand in Makefile scripts/gen-user-abi.py scripts/abi-stamp-check.sh; do
             if ! cp "$REPO_ROOT/$_abi_cand" "$ABI_WT/$_abi_cand" 2>/dev/null ||
@@ -12204,9 +12220,6 @@ fi
 # Tear down HERE, then RESTORE the handler that was in force before this fixture
 # armed its own -- disarming outright would drop the $CRSW_TMP cleanup for the
 # remainder of the run. Only this worktree is touched.
-if [ -n "$ABI_WT" ]; then
-    git -C "$REPO_ROOT" worktree remove --force "$ABI_WT" >/dev/null 2>&1
-fi
 [ -n "$ABI_WT_BASE" ] && rm -rf "$ABI_WT_BASE"
 trap 'rm -rf "$CRSW_TMP"' EXIT
 trap - INT TERM

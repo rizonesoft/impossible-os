@@ -414,9 +414,10 @@ def publish_lease(state: Path) -> None:
 
 
 def clear_lease(state: Path) -> None:
-    with lanes.bus_lock():
-        with contextlib.suppress(FileNotFoundError):
-            (state / lanes.INTEGRATOR_LEASE).unlink()
+    """Remove the live lease without acquiring lanes.bus_lock(): unlink is atomic and owned by
+    single_instance(), so failed-call cleanup always hands back immediately even under bus contention."""
+    with contextlib.suppress(FileNotFoundError):
+        (state / lanes.INTEGRATOR_LEASE).unlink()
 
 
 class Lease:

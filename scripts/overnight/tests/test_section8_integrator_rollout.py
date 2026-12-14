@@ -886,3 +886,32 @@ def test_step_rejected_handoff_red_replay_admits_live_and_contradiction_blocks(
     cmp_contra = integrate.compare(integrate.read_ledger(state)[0], handoffs)
     assert cmp_contra["passes"] is False
     assert any(d["handoff"] == "h-rej-10" and d["result"] == "disagree" for d in cmp_contra["disagreements"])
+
+
+def test_clear_lease_succeeds_immediately_under_bus_lock_contention_and_preserves_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """If a live call fails after publishing its lease while `lanes.bus_lock()` is contended,
+    `lease()` finalization must still unlink `live.json` immediately and propagate the original
+    exception rather than masking it with `BusContention`."""
+    _init_bus_repo(tmp_path, monkeypatch)
+    state = integrate.state_dir()
+    state.mkdir(parents=True, exist_ok=True)
+
+    orig_bus_lock = lanes.bus_lock
+    contended = False
+
+    def _maybe_contended_lock(*a, **kw):
+        if contended:
+            raise lanes.BusContention("simulated bus lock timeout during cleanup")
+        return orig_bus_lock(*a, **kw)
+
+    monkeypatch.setattr(lanes, "bus_lock", _maybe_contended_lock)
+    with pytest.raises(RuntimeError, match="original live failure"):
+        with integrate.lease(state) as held:
+            held.set(True)
+            assert lanes.integrator_live() is True
+            contended = True
+            raise RuntimeError("original live failure")
+    assert not (state / lanes.INTEGRATOR_LEASE).exists()
+    assert lanes.integrator_live() is False
