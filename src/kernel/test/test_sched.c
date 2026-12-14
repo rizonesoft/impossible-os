@@ -5237,10 +5237,12 @@ static void test_sched_xsave_alloc_failure_fail_closed(void)
     TEST_ASSERT_EQ((uint64_t)c_retry.fpu_used_after, 1u, "recovery marked fpu_used=1");
     TEST_ASSERT(c_retry.area_after != 0u, "recovery allocated valid XSAVE area");
 
-    /* Case 3: isolated child task main thread (tid 0, pid > 0) hits definitive
-     * OOM -> fails closed via task_exit(-1) in a single attempt and cleans up. */
+    /* Case 3: isolated child task main thread (tid 0, pid > 0) hits real PMM
+     * allocator failure (not wrapper short-circuit) -> fails closed via
+     * task_exit(-1) in exactly one PMM attempt without a redundant scan. */
     {
         uint32_t tasks_before = task_count();
+        uint64_t att0 = 0u, inj0 = 0u;
         memset(&c_main, 0, sizeof(c_main));
         event_init(&c_main.go_ev, "nm_main_go", EVENT_MANUAL_RESET, 0);
         __atomic_store_n(&s_nm_main_ctx, &c_main, __ATOMIC_RELEASE);
@@ -5251,19 +5253,31 @@ static void test_sched_xsave_alloc_failure_fail_closed(void)
         if (cpid > 0) {
             struct task *ct = task_get_by_pid((uint32_t)cpid);
             TEST_ASSERT(ct != (struct task *)0, "resolved child task pointer");
+            att0 = sched_test_xsave_alloc_attempts();
+            inj0 = pmm_alloc_fail_injections_triggered();
             if (ct) {
                 TEST_ASSERT_EQ((uint64_t)klog_watch_expect_thread(
                                    "sched", "nm_handler: XSAVE alloc failed",
                                    &ct->threads[0], __FILE__, __LINE__),
                                (uint64_t)KLOG_WATCH_OK,
                                "registered thread-scoped #NM LOG_ERROR expectation for child main");
-                sched_test_fail_next_xsave_alloc(&ct->threads[0], 1u);
+                /* Fail inside PMM itself (both 1-page pmm_alloc_frame and
+                 * multi-page pmm_alloc_contiguous) for this child task only. */
+                pmm_alloc_fail_runs_set(ct, 1u);
+                pmm_alloc_fail_task_filter_set((uint32_t)cpid);
+                pmm_alloc_fail_max_injections_set(1u);
+                pmm_alloc_fail_countdown_set(1u);
             }
             event_set(&c_main.go_ev);
             status = task_waitpid((uint32_t)cpid);
-            TEST_ASSERT_EQ((uint64_t)sched_test_xsave_fail_remaining(), 0u,
-                           "child main-thread #NM consumed OOM injection");
-            sched_test_fail_next_xsave_alloc((struct thread *)0, 0u);
+            pmm_alloc_fail_runs_clear();
+            pmm_alloc_fail_countdown_clear();
+            pmm_alloc_fail_task_filter_clear();
+            pmm_alloc_fail_max_injections_clear();
+            TEST_ASSERT_EQ(sched_test_xsave_alloc_attempts() - att0, 1u,
+                           "child main-thread #NM made exactly one XSAVE allocation attempt");
+            TEST_ASSERT_EQ(pmm_alloc_fail_injections_triggered() - inj0, 1u,
+                           "real PMM allocator failed exactly once without redundant #NM retry");
             if (ct) {
                 TEST_ASSERT_EQ((uint64_t)ct->state, (uint64_t)TASK_DEAD,
                                "child task transitioned to TASK_DEAD");

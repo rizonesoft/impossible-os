@@ -659,15 +659,10 @@ static uint64_t nm_handler(struct interrupt_frame *frame)
     if (!thr->fpu_used || !thr->xsave_area) {
         /* First FPU use -- allocate and load clean per-thread FPU state.
          * pmm_alloc_contiguous() already handles concurrent releases internally
-         * (PMM_SCAN_RESTARTS); only retry if free frames strictly increased
-         * during the failed scan, avoiding a redundant full fragmented-memory
-         * scan with interrupts disabled. Fail closed on exhaustion: never set
-         * fpu_used=1 and never return with CR0.TS cleared over stale state. */
-        uint64_t free_before = pmm_get_free_frames();
-        int rc = thread_alloc_xsave_with_pku(thr, pku_on);
-        if (rc != 0 && pmm_get_free_frames() > free_before)
-            rc = thread_alloc_xsave_with_pku(thr, pku_on);
-        if (rc != 0) {
+         * (PMM_SCAN_RESTARTS via sp->gen); do not repeat a full PMM scan with
+         * interrupts disabled after definitive exhaustion. Fail closed: never
+         * set fpu_used=1 and never return with CR0.TS cleared over stale state. */
+        if (thread_alloc_xsave_with_pku(thr, pku_on) != 0) {
             fpu_set_cr0_ts();
 #ifdef KERNEL_TESTS
             __atomic_store_n(&s_test_last_nm_cpl, (uint32_t)(frame->cs & 3u), __ATOMIC_RELEASE);
