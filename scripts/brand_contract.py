@@ -589,6 +589,10 @@ _SUBREAPER_SHIM = (
     "    return out\n"
     "def _reap_all():\n"
     "    me = os.getpid()\n"
+    "    try:\n"
+    "        os.waitpid(-1, os.WNOHANG)\n"
+    "    except ChildProcessError:\n"
+    "        return\n"
     "    while True:\n"
     "        for pid in reversed(_descendants(me)):\n"
     "            try: os.kill(pid, signal.SIGKILL)\n"
@@ -808,7 +812,7 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
             continue
         if cur_file == src_resolved and cur_line >= cutoff_line:
             past_cutoff = True
-        m = re.match(r"^[ \t]*#[ \t]*(define|undef)[ \t]+([A-Za-z_]\w*)(?:\([^)]*\))?(.*)$", line)
+        m = re.match(r"^[ \t]*#[ \t]*(define|undef)[ \t]+([^\s(]+)(?:\([^)]*\))?(.*)$", line)
         if m:
             directive, name, body = m.group(1), m.group(2), m.group(3)
             if directive == "define":
@@ -844,7 +848,7 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
             raise ContractError(
                 f"{rel}: contract macro dependency {cur_m} uses location-dependent __LINE__/__COUNTER__ or token pasting (##/%:%:)"
             )
-        for tok in re.findall(r"\b[A-Za-z_]\w*\b", body):
+        for tok in re.findall(r"(?:\\u[0-9A-Fa-f]{4}|\\U[0-9A-Fa-f]{8}|[\w$])+", body):
             if tok in all_defs and tok not in visited:
                 stack.append(tok)
 
