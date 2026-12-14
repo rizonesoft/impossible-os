@@ -238,20 +238,14 @@ output = "commits"
 role = "worker"
 branch = "lane/lane-12"
 temporary = true
+# Phase 7 is lane 14's while lanes 11 to 13 are down for the Gemini usage reset (operator, 2026-12-14); it moves back
+# here, with its files, when lane 12 restarts.
 pin = [
     "phase 3",
-    "phase 7",
     "todo/06-desktop-foundation/TODO-03",
     "todo/08-graphics-ui/TODO-08",
     "todo/09-desktop-shell/TODO-08",
     "todo/15-installer-release/TODO-04",
-    "todo/08-graphics-ui/TODO-04",
-    "todo/08-graphics-ui/TODO-09",
-    "todo/08-graphics-ui/TODO-10",
-    "todo/08-graphics-ui/TODO-11",
-    "todo/08-graphics-ui/TODO-12",
-    "todo/06-desktop-foundation/TODO-06",
-    "todo/09-desktop-shell/TODO-09",
 ]
 limits = { memory = "6G", cpu = "200%" }
 
@@ -294,6 +288,18 @@ pin = [
     "phase 4",
     "phase 5",
     "phase 6",
+    # Phase 7 (the window manager and desktop) moves here while lanes 11 to 13 are down for the Gemini usage reset
+    # (operator, 2026-12-14); lane 12 keeps its pin and takes phase 7 back when it restarts.
+    "phase 7",
+    "todo/08-graphics-ui/TODO-08",
+    "todo/08-graphics-ui/TODO-09",
+    "todo/08-graphics-ui/TODO-10",
+    "todo/08-graphics-ui/TODO-11",
+    "todo/08-graphics-ui/TODO-12",
+    "todo/06-desktop-foundation/TODO-06",
+    "todo/09-desktop-shell/TODO-08",
+    "todo/09-desktop-shell/TODO-09",
+    "todo/15-installer-release/TODO-04",
     "todo/08-graphics-ui/TODO-01",
     "todo/08-graphics-ui/TODO-03",
     "todo/08-graphics-ui/TODO-04",

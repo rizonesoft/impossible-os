@@ -5711,11 +5711,10 @@ def test_the_retire_map_edit_takes_the_whole_table_and_only_it():
 SHIPPED_PINS = {   # the section's own list (operator, 2026-12-12, todo/answers.md Q141)
     "lane-11": ["phase 3", "todo/03-memory-concurrency/TODO-06", "todo/03-memory-concurrency/TODO-07",
                 "todo/02-kernel-core/TODO-08", "todo/04-drivers-hardware/TODO-02"],
-    # Lane 12 also takes phase 7, the desktop in the picture, after its phase 3 rows (operator, 2026-12-13, Q149).
-    "lane-12": ["phase 3", "phase 7", "todo/06-desktop-foundation/TODO-03", "todo/08-graphics-ui/TODO-08",
-                "todo/09-desktop-shell/TODO-08", "todo/15-installer-release/TODO-04", "todo/08-graphics-ui/TODO-04",
-                "todo/08-graphics-ui/TODO-09", "todo/08-graphics-ui/TODO-10", "todo/08-graphics-ui/TODO-11",
-                "todo/08-graphics-ui/TODO-12", "todo/06-desktop-foundation/TODO-06", "todo/09-desktop-shell/TODO-09"],
+    # Phase 7 moved from lane 12 to lane 14 while lanes 11 to 13 are down for the Gemini usage reset
+    # (operator, 2026-12-14; it took phase 7 on 2026-12-13, Q149).
+    "lane-12": ["phase 3", "todo/06-desktop-foundation/TODO-03", "todo/08-graphics-ui/TODO-08",
+                "todo/09-desktop-shell/TODO-08", "todo/15-installer-release/TODO-04"],
     "lane-13": ["phase 8", "todo/03-memory-concurrency/TODO-01", "todo/03-memory-concurrency/TODO-03",
                 "todo/03-memory-concurrency/TODO-04", "todo/03-memory-concurrency/TODO-05"],
 }
@@ -5946,8 +5945,21 @@ def test_the_specified_pins_hold_disjoint_rows_of_the_real_focus_plan():
     # so "nothing left out" is measured against the leasable rows of each phase.
     leasable = {ph: {k for k in rows.get(ph, ()) if bus._worker_leasable(REPO, k)} for ph in (3, 7, 8)}
     assert got["lane-11"] | (got["lane-12"] & rows[3]) == leasable[3]   # phase 3 is split between 11 and 12
-    assert got["lane-12"] - rows[3] == leasable[7]                       # and lane 12 holds phase 7 (Q149)
+    assert not got["lane-12"] - rows[3]                                  # phase 7 is lane 14's for now (2026-12-14)
     assert got["lane-13"] == leasable[8]
+
+def test_lane_14_holds_phase_7_while_lanes_11_to_13_are_down():
+    """Operator, 2026-12-14: phase 7 (the window manager and desktop) is lane 14's until lane 12 restarts."""
+    spec = importlib.util.spec_from_file_location("lane_bus_phase7", BUS_PY)
+    bus = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bus)
+    rows = bus._focus_rows(REPO)
+    lane_map = lanes.working_map(REPO)
+    pin14 = lane_map["lanes"]["lane-14"]["pin"]
+    leasable7 = {k for k in rows.get(7, ()) if bus._worker_leasable(REPO, k)}
+    got = {k for k in leasable7 if bus._pin_match(REPO, {"pin": pin14}, {"todo_file": k[0], "section": k[1]}, rows)}
+    assert leasable7 and got == leasable7
+
 
 def test_a_focus_plan_cut_at_a_row_boundary_is_unreadable(temp_repo):
     """Round 6: a save that ends cleanly after a whole row still lacks the writer's end mark."""
