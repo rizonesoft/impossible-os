@@ -1144,6 +1144,27 @@ static void heap_refusal_iso_worker_fn(void *vctx)
     __atomic_store_n(&c->done, 1U, __ATOMIC_RELEASE);
 }
 
+/* Wait with a bounded yield loop until thread `wtid` in task `t` has reached
+ * THREAD_DEAD (published by thread_exit), then reap it via thread_join() which
+ * hits its immediate THREAD_DEAD fast path with zero missed-wakeup hang risk.
+ * Returns 1 if confirmed dead and joined, 0 on timeout. */
+static int heap_test_reap_kthread_bounded(struct task *t, int wtid)
+{
+    uint32_t spins = 0U;
+    if (!t || wtid < 0 || (uint32_t)wtid >= THREAD_MAX)
+        return 0;
+    while (spins++ < 50000000U) {
+        uint8_t st = __atomic_load_n(&t->threads[wtid].state, __ATOMIC_ACQUIRE);
+        if (st == THREAD_DEAD || st == THREAD_FREE) {
+            if (st == THREAD_DEAD)
+                (void)thread_join((uint32_t)wtid);
+            return 1;
+        }
+        thread_yield();
+    }
+    return 0;
+}
+
 /* Independent deterministic PMM run-refusal matrix: exercises injected PMM
  * contiguous-run failures on BOTH kmalloc() growth and moving krealloc(), plus
  * real cross-thread caller-refusal isolation. */
@@ -1208,7 +1229,7 @@ static void test_heap_pmm_run_refusal_matrix(void)
      * actual PMM refusal, and assert BSP's refusal count remains 0. */
     {
         int wtid;
-        uint32_t spins = 0U;
+        int reaped = 0;
         uint32_t bsp_refused;
 
         s_ref_iso_ctx.grow_sz  = grow_sz;
@@ -1218,19 +1239,13 @@ static void test_heap_pmm_run_refusal_matrix(void)
         heap_test_caller_refusal_begin(cur_pid, cur_tid);
         scheduler_enable();
         wtid = kthread_create(heap_refusal_iso_worker_fn, &s_ref_iso_ctx, 0U);
-        if (wtid >= 0) {
-            while (!__atomic_load_n(&s_ref_iso_ctx.done, __ATOMIC_ACQUIRE) &&
-                   spins++ < 50000000U)
-                thread_yield();
-            for (spins = 0U; spins < 8U; spins++)
-                thread_yield();
-            if (__atomic_load_n(&s_ref_iso_ctx.done, __ATOMIC_ACQUIRE))
-                (void)thread_join((uint32_t)wtid);
-        }
+        if (wtid >= 0)
+            reaped = heap_test_reap_kthread_bounded(cur_t, wtid);
         scheduler_disable();
         bsp_refused = heap_test_caller_refusal_end();
 
         TEST_ASSERT(wtid >= 0, "spawned unrelated helper thread for refusal isolation");
+        TEST_ASSERT_EQ(reaped, 1, "unrelated helper thread reached THREAD_DEAD and was reaped");
         TEST_ASSERT_EQ(__atomic_load_n(&s_ref_iso_ctx.done, __ATOMIC_ACQUIRE), 1U,
                        "unrelated helper thread completed its refused allocation");
         TEST_ASSERT_EQ(s_ref_iso_ctx.got_null, 1,
@@ -1544,6 +1559,16 @@ static void test_heap_smp_ipi_concurrent_alloc(void)
             __asm__ volatile("pause");
     }
     ap_drained = __atomic_load_n(&s_heap_smp_ap_done, __ATOMIC_ACQUIRE);
+    /* Ownership transfer on AP abort: if AP aborted with live blocks retained,
+     * BSP reclaims them after confirming AP finished (ap_drained == 1). */
+    if (ap_drained && __atomic_load_n(&s_heap_smp_aborted, __ATOMIC_ACQUIRE)) {
+        for (i = 0U; i < HEAP_SMP_IPI_BATCH; i++) {
+            if (s_heap_smp_ap_ptrs[i]) {
+                kfree(s_heap_smp_ap_ptrs[i]);
+                s_heap_smp_ap_ptrs[i] = (void *)0;
+            }
+        }
+    }
 
     TEST_ASSERT_EQ(queued_ok, 1U, "queued remote AP DPC via wake IPI");
     TEST_ASSERT_EQ(ap_ready, 1U, "target AP entered IPI DPC callback");
@@ -1618,6 +1643,14 @@ static void test_heap_smp_ipi_concurrent_alloc(void)
                    spins++ < HEAP_SMP_DRAIN_CAP)
                 __asm__ volatile("pause");
             drained2 = __atomic_load_n(&s_heap_smp_ap_done, __ATOMIC_ACQUIRE);
+            if (drained2 && __atomic_load_n(&s_heap_smp_aborted, __ATOMIC_ACQUIRE)) {
+                for (i = 0U; i < HEAP_SMP_IPI_BATCH; i++) {
+                    if (s_heap_smp_ap_ptrs[i]) {
+                        kfree(s_heap_smp_ap_ptrs[i]);
+                        s_heap_smp_ap_ptrs[i] = (void *)0;
+                    }
+                }
+            }
         }
 
         TEST_ASSERT_EQ(saw_go_to, 1U,
@@ -1628,6 +1661,8 @@ static void test_heap_smp_ipi_concurrent_alloc(void)
                        "AP retained intact allocations across free-barrier expiry until BSP release");
         TEST_ASSERT_EQ(drained2, 1U,
                        "AP drained cleanly after timeout-recovery release");
+        TEST_ASSERT_EQ(__atomic_load_n(&s_heap_smp_aborted, __ATOMIC_ACQUIRE), 0U,
+                       "Phase 2 AP callback completed without abort or leaked blocks");
     }
 
     TEST_ASSERT_EQ(heap_test_verify_all_canaries(), 1,
@@ -1736,8 +1771,10 @@ static void test_heap_reverse_teardown_coalescing(void)
             TEST_ASSERT(r1 != NULL && r2 != NULL,
                         "Treap best-fit found both 528-byte extents across 528/528/512 sequence");
             if (isolated) {
-                TEST_ASSERT((r1 == a1 || r1 == a2 || r2 == a1 || r2 == a2) && r1 != r2,
-                            "Treap best-fit recovered isolated 528-byte extents without coalescing");
+                TEST_ASSERT((r1 == a1 && r2 == a2) || (r1 == a2 && r2 == a1),
+                            "Treap best-fit recovered exact isolated 528-byte pair {a1, a2}");
+                TEST_ASSERT(r3 == b1,
+                            "Treap best-fit recovered exact isolated 1024-byte address b1");
             }
             TEST_ASSERT(r3 != NULL,
                         "Treap best-fit preserved 1024-byte extent for subsequent 1016-byte request");
@@ -1814,82 +1851,106 @@ static void test_heap_krealloc_shrink_and_reuse(void)
     size_t i;
     int prefix_ok = 1;
 
-    /* Carve guaranteed adjacent [p (64 KiB) | succ (32 KiB)] by allocating
-     * 100 KiB, shrinking to 64 KiB (creating a 36 KiB free tail right after p),
-     * and allocating succ (32 KiB) from that tail. */
-    p = (uint8_t *)kmalloc(arena_sz);
-    TEST_ASSERT(p != NULL, "allocated 100 KiB arena for shrink-and-coalesce test");
-    if (!p)
-        return;
-    p = (uint8_t *)krealloc(p, big_sz);
-    TEST_ASSERT(p != NULL, "initial arena shrink to 64 KiB succeeded");
-    if (!p)
-        return;
-    succ = (uint8_t *)kmalloc(succ_sz);
-    TEST_ASSERT(succ != NULL, "allocated 32 KiB successor block");
-    if (!succ) {
-        kfree(p);
-        return;
-    }
-    adjacent = ((uintptr_t)succ == (uintptr_t)p + big_need + 48U) ? 1 : 0;
+    /* Pin any existing >= 32 KiB free blocks so `succ` (32 KiB) MUST land in
+     * `p`'s freshly shrunk 36 KiB tail and `reused` (80 KiB) MUST come from
+     * the coalesced (63 KiB tail + 32 KiB succ) extent. */
+    {
+        void *pin[64];
+        uint32_t npin = 0U;
+        uint32_t pi;
 
-    for (i = 0U; i < big_sz; i++)
-        p[i] = (uint8_t)((i * 7U + 0x33U) & 0xFFU);
-
-    /* Free successor so shrinking `p` must coalesce its 63 KiB tail with the
-     * 32 KiB free successor (~95 KiB total). */
-    kfree(succ);
-
-    s_shrink_scrub_target   = (const void *)(p + small_sz + 8U);
-    s_shrink_scrub_len      = big_sz - small_sz - 8U;
-    s_shrink_scrub_seen     = 0;
-    s_shrink_scrub_all_zero = 0;
-    heap_test_scrub_observer = heap_shrink_scrub_obs_fn;
-
-    used_before_shrink = heap_get_used();
-    saved_max   = heap_test_set_max(heap_get_total());
-    segs_before = heap_get_segment_count();
-
-    p_shrunk = (uint8_t *)krealloc(p, small_sz);
-    heap_test_scrub_observer = (void (*)(const void *, size_t))0;
-
-    TEST_ASSERT(p_shrunk == p, "shrinking krealloc stayed in place");
-    used_after_shrink = heap_get_used();
-    TEST_ASSERT_EQ(used_before_shrink - used_after_shrink,
-                   (uint64_t)(big_need - small_need),
-                   "shrinking krealloc reduced used_bytes by exact aligned size delta");
-    TEST_ASSERT_EQ(s_shrink_scrub_seen, 1,
-                   "krealloc shrink invoked scrub observer before publishing tail");
-    TEST_ASSERT_EQ(s_shrink_scrub_all_zero, 1,
-                   "krealloc shrink scrubbed every discarded tail byte to zero before publish");
-
-    if (p_shrunk) {
-        for (i = 0U; i < small_sz; i++) {
-            if (p_shrunk[i] != (uint8_t)((i * 7U + 0x33U) & 0xFFU)) {
-                prefix_ok = 0;
+        while (npin < 64U && heap_test_largest_free_block() >= succ_sz) {
+            void *f = kmalloc(succ_sz);
+            if (!f)
                 break;
-            }
+            pin[npin++] = f;
         }
-        TEST_ASSERT_EQ(prefix_ok, 1, "shrunk block preserved retained 1 KiB prefix");
-    }
+        if (heap_test_largest_free_block() >= succ_sz) {
+            for (pi = 0U; pi < npin; pi++)
+                kfree(pin[pi]);
+            TEST_SKIP("shrink-and-reuse fixture: free space exceeds 64 x 32 KiB pins");
+            return;
+        }
 
-    /* Under the tight cap, allocate 80 KiB (strictly larger than both the 63 KiB
-     * tail alone and the 32 KiB successor alone): succeeds without growth, and
-     * when `succ` was adjacent recovers the exact tail address p + small_need + 48. */
-    reused = (uint8_t *)kmalloc(reuse_sz);
-    (void)heap_test_set_max(saved_max);
-    TEST_ASSERT(reused != NULL,
-                "80 KiB allocation reused coalesced shrink tail + successor under cap");
-    TEST_ASSERT_EQ(heap_get_segment_count(), segs_before,
-                   "shrink-and-reuse added zero segments");
-    if (reused && adjacent) {
+        p = (uint8_t *)kmalloc(arena_sz);
+        if (!p) {
+            for (pi = 0U; pi < npin; pi++)
+                kfree(pin[pi]);
+            TEST_SKIP("shrink-and-reuse fixture: unable to allocate 100 KiB arena");
+            return;
+        }
+        p = (uint8_t *)krealloc(p, big_sz);
+        TEST_ASSERT(p != NULL, "initial arena shrink to 64 KiB succeeded");
+        if (!p) {
+            for (pi = 0U; pi < npin; pi++)
+                kfree(pin[pi]);
+            return;
+        }
+        succ = (uint8_t *)kmalloc(succ_sz);
+        TEST_ASSERT(succ != NULL, "allocated 32 KiB successor block from shrunk tail");
+        if (!succ) {
+            kfree(p);
+            for (pi = 0U; pi < npin; pi++)
+                kfree(pin[pi]);
+            return;
+        }
+        adjacent = ((uintptr_t)succ == (uintptr_t)p + big_need + 48U) ? 1 : 0;
+        TEST_ASSERT_EQ(adjacent, 1,
+                       "successor block is physically adjacent to shrunk 64 KiB block");
+
+        for (i = 0U; i < big_sz; i++)
+            p[i] = (uint8_t)((i * 7U + 0x33U) & 0xFFU);
+
+        kfree(succ);
+
+        s_shrink_scrub_target   = (const void *)(p + small_sz + 8U);
+        s_shrink_scrub_len      = big_sz - small_sz - 8U;
+        s_shrink_scrub_seen     = 0;
+        s_shrink_scrub_all_zero = 0;
+        heap_test_scrub_observer = heap_shrink_scrub_obs_fn;
+
+        used_before_shrink = heap_get_used();
+        saved_max   = heap_test_set_max(heap_get_total());
+        segs_before = heap_get_segment_count();
+
+        p_shrunk = (uint8_t *)krealloc(p, small_sz);
+        heap_test_scrub_observer = (void (*)(const void *, size_t))0;
+
+        TEST_ASSERT(p_shrunk == p, "shrinking krealloc stayed in place");
+        used_after_shrink = heap_get_used();
+        TEST_ASSERT_EQ(used_before_shrink - used_after_shrink,
+                       (uint64_t)(big_need - small_need),
+                       "shrinking krealloc reduced used_bytes by exact aligned size delta");
+        TEST_ASSERT_EQ(s_shrink_scrub_seen, 1,
+                       "krealloc shrink invoked scrub observer before publishing tail");
+        TEST_ASSERT_EQ(s_shrink_scrub_all_zero, 1,
+                       "krealloc shrink scrubbed every discarded tail byte to zero before publish");
+
+        if (p_shrunk) {
+            for (i = 0U; i < small_sz; i++) {
+                if (p_shrunk[i] != (uint8_t)((i * 7U + 0x33U) & 0xFFU)) {
+                    prefix_ok = 0;
+                    break;
+                }
+            }
+            TEST_ASSERT_EQ(prefix_ok, 1, "shrunk block preserved retained 1 KiB prefix");
+        }
+
+        reused = (uint8_t *)kmalloc(reuse_sz);
+        (void)heap_test_set_max(saved_max);
+        TEST_ASSERT(reused != NULL,
+                    "80 KiB allocation reused coalesced shrink tail + successor under cap");
+        TEST_ASSERT_EQ(heap_get_segment_count(), segs_before,
+                       "shrink-and-reuse added zero segments");
         TEST_ASSERT_EQ((uintptr_t)reused, (uintptr_t)p + small_need + 48U,
-                       "80 KiB reuse recovered exact coalesced tail address");
+                       "80 KiB reuse unconditionally recovered exact coalesced tail address");
+        if (reused)
+            kfree(reused);
+        if (p_shrunk)
+            kfree(p_shrunk);
+        for (pi = 0U; pi < npin; pi++)
+            kfree(pin[pi]);
     }
-    if (reused)
-        kfree(reused);
-    if (p_shrunk)
-        kfree(p_shrunk);
     TEST_ASSERT_EQ(heap_test_verify_all_canaries(), 1,
                    "segment canaries intact after krealloc shrink-and-reuse");
 }
@@ -2074,7 +2135,6 @@ static void test_heap_two_passive_publishers_race(void)
     struct task *cur_t = task_current();
     struct thread *cur_thr = thread_current();
     uint32_t bsp_irql_ok = (KeGetCurrentIrql() == PASSIVE_LEVEL) ? 1U : 0U;
-    uint32_t spins;
     int wtid;
 
     TEST_ASSERT(seg_bytes > overhead &&
@@ -2144,22 +2204,23 @@ static void test_heap_two_passive_publishers_race(void)
     }
     s_two_pub_ctx.bsp_ptr = bsp_ptr;
     __atomic_store_n(&s_two_pub_ctx.bsp_ptr_ready, 1U, __ATOMIC_RELEASE);
-    /* Release worker if rendezvous did not already open, then wait with a
-     * bounded loop for worker_done before calling thread_join so thread_join
-     * hits its fast THREAD_DEAD path without risking a missed-wakeup hang. */
+    /* Release worker if rendezvous did not already open, then wait until the
+     * worker thread actually reaches THREAD_DEAD before calling thread_join
+     * (zero missed-wakeup hang risk). Never free pointers if worker failed to
+     * quiesce cleanly. */
     __atomic_store_n(&s_two_pub_ctx.release, 1U, __ATOMIC_RELEASE);
-    spins = 0U;
-    while (!__atomic_load_n(&s_two_pub_ctx.worker_done, __ATOMIC_ACQUIRE) &&
-           spins++ < 50000000U)
-        thread_yield();
-    for (spins = 0U; spins < 8U; spins++)
-        thread_yield();
-    if (__atomic_load_n(&s_two_pub_ctx.worker_done, __ATOMIC_ACQUIRE))
-        (void)thread_join((uint32_t)wtid);
-    scheduler_disable();
+    {
+        int worker_reaped = heap_test_reap_kthread_bounded(cur_t, wtid);
+        scheduler_disable();
 
-    (void)heap_test_set_max(prev_max);
-    heap_test_candidate_pages(&taken1, &ret1);
+        (void)heap_test_set_max(prev_max);
+        heap_test_candidate_pages(&taken1, &ret1);
+
+        TEST_ASSERT_EQ(worker_reaped, 1,
+                       "competing publisher worker reached THREAD_DEAD and was reaped");
+        if (!worker_reaped)
+            return;
+    }
 
     TEST_ASSERT_EQ(bsp_irql_ok, 1U, "BSP publisher ran at PASSIVE_LEVEL");
     TEST_ASSERT_EQ(s_two_pub_ctx.worker_irql_ok, 1U,

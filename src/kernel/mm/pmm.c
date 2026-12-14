@@ -225,7 +225,8 @@ static inline void pmm_run_mark_node_lazy_used(struct pmm_run_node *n)
     n->lazy_used = 1u;
 }
 
-static void pmm_run_fill_leaf_used_bitmap(struct pmm_space *sp, uint32_t leaf_idx)
+static void pmm_run_fill_leaf_used_bitmap(struct pmm_space *sp, uint32_t leaf_idx,
+                                          uint32_t *steps)
 {
     uint64_t L = sp->run_leaf_frames;
     uint64_t lo = (uint64_t)leaf_idx * L;
@@ -241,12 +242,18 @@ static void pmm_run_fill_leaf_used_bitmap(struct pmm_space *sp, uint32_t leaf_id
             uint64_t all = ~0ull;
             __builtin_memcpy(sp->bitmap + f / 8u, &all, sizeof(all));
             f += 64u;
+            if (steps)
+                (*steps)++;
         } else if ((f & 7u) == 0u && hi - f >= 8u) {
             sp->bitmap[f / 8u] = 0xFFu;
             f += 8u;
+            if (steps)
+                (*steps)++;
         } else {
             sp->bitmap[f / 8u] |= (uint8_t)(1u << (f % 8u));
             f++;
+            if (steps)
+                (*steps)++;
         }
     }
 }
@@ -255,7 +262,8 @@ static void pmm_run_fill_leaf_used_bitmap(struct pmm_space *sp, uint32_t leaf_id
  * down to leaf `leaf_idx` (stopping at the leaf itself without touching
  * sp->bitmap). Guarantees no descendant of a lazy_used ancestor can be read
  * with stale child summaries during a clipped range query or sub-claim. */
-static void pmm_run_push_ancestors(struct pmm_space *sp, uint32_t leaf_idx)
+static void pmm_run_push_ancestors(struct pmm_space *sp, uint32_t leaf_idx,
+                                   uint32_t *steps)
 {
     uint32_t N;
     uint32_t path[16];
@@ -272,6 +280,8 @@ static void pmm_run_push_ancestors(struct pmm_space *sp, uint32_t leaf_idx)
     }
     while (depth > 0u) {
         uint32_t cur = path[--depth];
+        if (steps)
+            (*steps)++;
         if (sp->run_tree[cur].lazy_used) {
             sp->run_tree[cur].lazy_used = 0u;
             pmm_run_mark_node_lazy_used(&sp->run_tree[cur * 2u]);
@@ -283,14 +293,15 @@ static void pmm_run_push_ancestors(struct pmm_space *sp, uint32_t leaf_idx)
 /* Materialize any deferred lazy_used mark on `leaf_idx` into sp->bitmap in
  * bounded O(log C + leaf_words) time before a direct bitmap read/write.
  * Caller holds sp->lock. */
-static void pmm_run_materialize_leaf(struct pmm_space *sp, uint32_t leaf_idx)
+static void pmm_run_materialize_leaf(struct pmm_space *sp, uint32_t leaf_idx,
+                                     uint32_t *steps)
 {
     if (!sp->run_tree || leaf_idx >= sp->run_leaves)
         return;
-    pmm_run_push_ancestors(sp, leaf_idx);
+    pmm_run_push_ancestors(sp, leaf_idx, steps);
     if (sp->run_tree[sp->run_leaves + leaf_idx].lazy_used) {
         sp->run_tree[sp->run_leaves + leaf_idx].lazy_used = 0u;
-        pmm_run_fill_leaf_used_bitmap(sp, leaf_idx);
+        pmm_run_fill_leaf_used_bitmap(sp, leaf_idx, steps);
     }
 }
 
@@ -310,7 +321,7 @@ static void pmm_run_materialize_range(struct pmm_space *sp, uint64_t start,
     if (last_leaf >= sp->run_leaves)
         last_leaf = sp->run_leaves - 1u;
     for (k = first_leaf; k <= last_leaf; k++)
-        pmm_run_materialize_leaf(sp, k);
+        pmm_run_materialize_leaf(sp, k, (uint32_t *)0);
 }
 
 static inline uint64_t pmm_run_word_raw(const struct pmm_space *sp, uint64_t w)
@@ -320,7 +331,8 @@ static inline uint64_t pmm_run_word_raw(const struct pmm_space *sp, uint64_t w)
     return v;
 }
 
-static void pmm_run_recompute_leaf(struct pmm_space *sp, uint32_t leaf_idx)
+static void pmm_run_recompute_leaf(struct pmm_space *sp, uint32_t leaf_idx,
+                                   uint32_t *steps)
 {
     uint64_t L = sp->run_leaf_frames;
     uint64_t lo = (uint64_t)leaf_idx * L;
@@ -345,6 +357,8 @@ static void pmm_run_recompute_leaf(struct pmm_space *sp, uint32_t leaf_idx)
     while (f < hi) {
         if ((f & 63u) == 0u && hi - f >= 64u) {
             uint64_t w = pmm_run_word_raw(sp, f >> 6);
+            if (steps)
+                (*steps)++;
             if (w == 0ull) {
                 cur += 64u;
                 if (in_lead)
@@ -438,7 +452,7 @@ static void pmm_run_tree_init(struct pmm_space *sp, struct pmm_run_node *buf,
     sp->last_hold_steps = 0u;
 
     for (i = 0u; i < leaves; i++)
-        pmm_run_recompute_leaf(sp, i);
+        pmm_run_recompute_leaf(sp, i, (uint32_t *)0);
     for (i = leaves - 1u; i >= 1u; i--)
         sp->run_tree[i] = pmm_run_merge(sp->run_tree[i * 2u],
                                         sp->run_tree[i * 2u + 1u]);
@@ -511,16 +525,14 @@ static void pmm_run_claim_bounded(struct pmm_space *sp, uint64_t start,
         uint64_t klo = (uint64_t)first_leaf * L;
         uint64_t khi = (klo + L < sp->total) ? (klo + L) : sp->total;
         if (start == klo && end == khi) {
-            pmm_run_materialize_leaf(sp, first_leaf);
+            pmm_run_materialize_leaf(sp, first_leaf, steps);
             pmm_run_mark_node_lazy_used(&sp->run_tree[N + first_leaf]);
             if (steps)
                 (*steps)++;
         } else {
-            pmm_run_materialize_leaf(sp, first_leaf);
+            pmm_run_materialize_leaf(sp, first_leaf, steps);
             pmm_run_set_bits_raw(sp, start, end, steps);
-            pmm_run_recompute_leaf(sp, first_leaf);
-            if (steps)
-                (*steps)++;
+            pmm_run_recompute_leaf(sp, first_leaf, steps);
         }
         pmm_run_bubble_up(sp, first_leaf, steps);
         used_add(sp, count);
@@ -530,12 +542,10 @@ static void pmm_run_claim_bounded(struct pmm_space *sp, uint64_t start,
     /* Left partial leaf (if unaligned). */
     if (start % L != 0ull) {
         uint64_t next_edge = ((uint64_t)first_leaf + 1ull) * L;
-        pmm_run_materialize_leaf(sp, first_leaf);
+        pmm_run_materialize_leaf(sp, first_leaf, steps);
         pmm_run_set_bits_raw(sp, start, next_edge, steps);
-        pmm_run_recompute_leaf(sp, first_leaf);
+        pmm_run_recompute_leaf(sp, first_leaf, steps);
         pmm_run_bubble_up(sp, first_leaf, steps);
-        if (steps)
-            (*steps)++;
         first_leaf++;
     }
 
@@ -544,12 +554,10 @@ static void pmm_run_claim_bounded(struct pmm_space *sp, uint64_t start,
         uint64_t rlo = (uint64_t)last_leaf * L;
         uint64_t rhi = (rlo + L < sp->total) ? (rlo + L) : sp->total;
         if (end < rhi) {
-            pmm_run_materialize_leaf(sp, last_leaf);
+            pmm_run_materialize_leaf(sp, last_leaf, steps);
             pmm_run_set_bits_raw(sp, rlo, end, steps);
-            pmm_run_recompute_leaf(sp, last_leaf);
+            pmm_run_recompute_leaf(sp, last_leaf, steps);
             pmm_run_bubble_up(sp, last_leaf, steps);
-            if (steps)
-                (*steps)++;
             last_leaf--;
         }
     }
@@ -564,8 +572,8 @@ static void pmm_run_claim_bounded(struct pmm_space *sp, uint64_t start,
         uint32_t nt = 0u;
         uint32_t i;
 
-        pmm_run_push_ancestors(sp, first_leaf);
-        pmm_run_push_ancestors(sp, last_leaf);
+        pmm_run_push_ancestors(sp, first_leaf, steps);
+        pmm_run_push_ancestors(sp, last_leaf, steps);
 
         while (li <= ri) {
             if (li & 1u) {
@@ -627,7 +635,7 @@ static void pmm_run_update_range(struct pmm_space *sp, uint64_t start,
             n->trail = 0u;
             n->len = (uint32_t)(khi - klo);
         } else {
-            pmm_run_recompute_leaf(sp, k);
+            pmm_run_recompute_leaf(sp, k, (uint32_t *)0);
         }
     }
 
@@ -732,7 +740,7 @@ static uint64_t pmm_run_find_in_tree(struct pmm_space *sp, uint64_t run_start,
     last_leaf = (uint32_t)((end - 1ull) / L);
 
     if (first_leaf == last_leaf) {
-        pmm_run_materialize_leaf(sp, first_leaf);
+        pmm_run_materialize_leaf(sp, first_leaf, &steps);
         ans = pmm_run_scan_leaf_range(sp, run_start, end, count, &carry, end, &steps);
         sp->last_hold_steps = steps;
         return ans;
@@ -741,7 +749,7 @@ static uint64_t pmm_run_find_in_tree(struct pmm_space *sp, uint64_t run_start,
     /* 1) Optional left partial leaf. */
     if (run_start % L != 0ull) {
         uint64_t next_edge = ((uint64_t)first_leaf + 1ull) * L;
-        pmm_run_materialize_leaf(sp, first_leaf);
+        pmm_run_materialize_leaf(sp, first_leaf, &steps);
         ans = pmm_run_scan_leaf_range(sp, run_start, next_edge, count, &carry, end, &steps);
         if (ans < end) {
             sp->last_hold_steps = steps;
@@ -768,8 +776,8 @@ static uint64_t pmm_run_find_in_tree(struct pmm_space *sp, uint64_t run_start,
         uint32_t ri = N + last_leaf;
         uint32_t idx;
 
-        pmm_run_push_ancestors(sp, first_leaf);
-        pmm_run_push_ancestors(sp, last_leaf);
+        pmm_run_push_ancestors(sp, first_leaf, &steps);
+        pmm_run_push_ancestors(sp, last_leaf, &steps);
 
         while (li <= ri) {
             if (li & 1u)
@@ -828,7 +836,7 @@ static uint64_t pmm_run_find_in_tree(struct pmm_space *sp, uint64_t run_start,
     /* 4) Optional right partial leaf. */
     if (has_right_partial) {
         uint64_t rlo = (uint64_t)right_leaf * L;
-        pmm_run_materialize_leaf(sp, right_leaf);
+        pmm_run_materialize_leaf(sp, right_leaf, &steps);
         ans = pmm_run_scan_leaf_range(sp, rlo, end, count, &carry, end, &steps);
         sp->last_hold_steps = steps;
         return ans;
@@ -850,7 +858,7 @@ static void set_run(struct pmm_space *sp, uint64_t start, uint64_t count)
 static inline int frame_is_free_locked(struct pmm_space *sp, uint64_t frame)
 {
     if (sp->run_tree && sp->run_leaf_frames > 0u)
-        pmm_run_materialize_leaf(sp, (uint32_t)(frame / sp->run_leaf_frames));
+        pmm_run_materialize_leaf(sp, (uint32_t)(frame / sp->run_leaf_frames), (uint32_t *)0);
     return bitmap_test(sp, frame) ? 0 : 1;
 }
 
@@ -1039,7 +1047,7 @@ int pmm_test_free_observe_retake(uintptr_t addr, int *seen_free)
         return 0;
     flags = pmm_lock(sp);
     if (sp->run_tree && sp->run_leaf_frames > 0u)
-        pmm_run_materialize_leaf(sp, (uint32_t)(frame / sp->run_leaf_frames));
+        pmm_run_materialize_leaf(sp, (uint32_t)(frame / sp->run_leaf_frames), (uint32_t *)0);
     owned = bitmap_test(sp, frame) ? 1 : 0;
     if (owned) {
         bitmap_clear(sp, frame);
@@ -2131,7 +2139,7 @@ int pmm_free_frame(uintptr_t addr)
 
     flags = pmm_lock(sp);
     if (sp->run_tree && sp->run_leaf_frames > 0u)
-        pmm_run_materialize_leaf(sp, (uint32_t)(frame / sp->run_leaf_frames));
+        pmm_run_materialize_leaf(sp, (uint32_t)(frame / sp->run_leaf_frames), (uint32_t *)0);
     if (bitmap_test(sp, frame)) {
         bitmap_clear(sp, frame);
         used_sub(sp, 1);

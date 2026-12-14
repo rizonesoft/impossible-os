@@ -35,7 +35,7 @@ OVMF_VARS="${OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}"
 OVMF_VARS_CP="$PROJECT/build/heap-boot-cap-ovmf-vars.fd"
 QEMU_PID=""
 SUMMARY_RE='=== [0-9]+ tests? passed, [0-9]+ (failed|FAILED)'
-CLEAN_SUMMARY_RE='=== [0-9]+ tests? passed, 0 failed, [0-9]+ skipped, [0-9]+ pending, 0 leaked, 0 quota-leaked'
+CLEAN_SUMMARY_RE='=== [1-9][0-9]* tests? passed, 0 failed, [0-9]+ skipped, [0-9]+ pending, 0 leaked, 0 quota-leaked'
 
 cd "$PROJECT"
 
@@ -142,7 +142,21 @@ for boot_n in 1 2; do
         exit 1
     fi
     if ! grep -qE "$CLEAN_SUMMARY_RE" "$LOG"; then
-        echo "[HEAP-CAP] FAIL boot ${boot_n}: missing clean canonical test_runner summary in $LOG" >&2
+        echo "[HEAP-CAP] FAIL boot ${boot_n}: missing clean nonempty test_runner summary in $LOG" >&2
+        exit 1
+    fi
+    for req_suite in \
+        "Heap: max cap enforcement & HeapMaxMiB registry" \
+        "Heap: PMM run-refusal matrix & caller isolation" \
+        "Heap: krealloc shrink returns tail & capped reuse" \
+        "Heap: two PASSIVE_LEVEL competing segment publishers race"; do
+        if ! grep -qF "$req_suite" "$LOG"; then
+            echo "[HEAP-CAP] FAIL boot ${boot_n}: mandatory suite missing from log: $req_suite" >&2
+            exit 1
+        fi
+    done
+    if grep -qE "SKIP:.*(two-publisher|PMM run-refusal|shrink-and-reuse)" "$LOG"; then
+        echo "[HEAP-CAP] FAIL boot ${boot_n}: mandatory heap checkpoint skipped ($LOG)" >&2
         exit 1
     fi
     if grep -qE "BUGCHECK|STOP 0x" "$LOG"; then

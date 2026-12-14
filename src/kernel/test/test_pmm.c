@@ -926,8 +926,8 @@ static void test_pmm_coherent_tree_bound_and_churn(void)
     steps = pmm_test_space_last_hold_steps(&sp);
     TEST_ASSERT_EQ(got, (uintptr_t)15360u * PMM_FRAME_SIZE,
                    "hierarchical run tree located exact high-end 512-frame run");
-    TEST_ASSERT(steps > 0u && steps <= 48u,
-                "hierarchical run tree search + atomic claim stayed O(log C) bounded");
+    TEST_ASSERT(steps > 0u && steps <= 64u,
+                "hierarchical run tree search + atomic claim + pushdown stayed O(log C) bounded");
     TEST_ASSERT_EQ(pmm_test_space_frame_is_free(&sp, (uintptr_t)15500u * PMM_FRAME_SIZE), 0,
                    "lazily claimed interior frame reads as used on direct inspection");
 
@@ -943,8 +943,8 @@ static void test_pmm_coherent_tree_bound_and_churn(void)
     steps = pmm_test_space_last_hold_steps(&sp);
     TEST_ASSERT_EQ(got, (uintptr_t)0,
                    "exhaustion proof returns 0 once 512-frame run is taken");
-    TEST_ASSERT(steps > 0u && steps <= 32u,
-                "coherent exhaustion proof finished in bounded O(log C) steps");
+    TEST_ASSERT(steps > 0u && steps <= 48u,
+                "coherent exhaustion proof + pushdown finished in bounded O(log C) steps");
 
     /* 3) Free 512-frame run and verify clipped [lo, hi) boundary handling. */
     TEST_ASSERT_EQ(pmm_test_space_free(&sp, (uintptr_t)15360u * PMM_FRAME_SIZE, 512u),
@@ -975,7 +975,7 @@ static void test_pmm_coherent_tree_bound_and_churn(void)
         TEST_ASSERT_EQ(got, (uintptr_t)128u * PMM_FRAME_SIZE,
                        "release churn final coherent tree query found freed cross-leaf run");
         TEST_ASSERT(pmm_test_space_last_hold_steps(&sp) > 0u &&
-                    pmm_test_space_last_hold_steps(&sp) <= 64u,
+                    pmm_test_space_last_hold_steps(&sp) <= 96u,
                     "release churn coherent final pass ran via tree and stayed O(log C) bounded");
     }
 }
