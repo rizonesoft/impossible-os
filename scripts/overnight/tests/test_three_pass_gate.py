@@ -597,6 +597,40 @@ def test_without_skill_state_the_staged_todo_diff_names_the_section(tmp_path):
     assert not ok, "the file's own matter alone names no section"
 
 
+def test_skill_state_for_another_todo_leaves_the_staged_diff_to_name_the_section(tmp_path, monkeypatch):
+    """2026-12-15: main's review of a native-API section was the skill in flight while main landed lane 13's
+    memory-protection section, whose round receipts were complete; the fix commit was held for the old
+    re-adversarial pass because the skill state named another file. The staged TODO diff names the section."""
+    root, h = _history(tmp_path)
+    for name in ("_skill_entry_stale", "_entry_is_foreign"):
+        monkeypatch.setattr(gate, name, lambda *a, **k: False)
+    monkeypatch.setattr(gate, "_skill_entry_finished", lambda *a, **k: False)
+    manifest = root / gate._PASS_MANIFEST
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(json.dumps(_receipt("plan", h["plan"], 1, "7")) + "\n")
+    (root / ".claude/state").mkdir(parents=True, exist_ok=True)
+    (root / ".claude/state/last-review-stamps.json").write_text("{}")
+    other = "todo/02-other/TODO-09-other.md"
+    (root / ".claude/state/skill-progress.json").write_text(
+        json.dumps({"review-todo-section": {"todo_path": other, "args": f"{other} section 44"}}))
+    assert gate._active_section(root) == (other, "44")
+
+    def hold(body):
+        (root / "src/kernel/a.c").write_text("int a = 1;\nspinlock_t sa_lock;\n")
+        (root / TODO).write_text(body)
+        _git(root, "add", "src/kernel/a.c", TODO)
+        try:
+            return gate._re_adversarial_trigger_check(root, ["src/kernel/a.c"], [TODO])
+        finally:
+            _git(root, "reset", "-q", "--hard", "HEAD")
+
+    in_seven = BODY.replace("## 7. Seven\n\n- [x] item\n", "## 7. Seven\n\n- [x] item\n- [x] another\n") + "\n"
+    assert hold(in_seven) == (True, "")
+    in_eight = BODY.replace("## 8. Eight\n\n- [ ] item\n", "## 8. Eight\n\n- [x] item\n") + "\n"
+    ok, why = hold(in_eight)
+    assert not ok and "re-adversarial" in why, "receipts for section 7 do not release section 8"
+
+
 def test_one_comparison_of_two_commits_is_run_once_and_given_a_short_wait(tmp_path, monkeypatch):
     root, h = _history(tmp_path)
     gate._commit_diffs.clear()

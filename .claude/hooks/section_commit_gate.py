@@ -3332,16 +3332,18 @@ def _attribute_review_todo(root: Path, todo_files: list[str]) -> str:
     section's own TODO alongside stale reciprocal-XREF edits in OTHER TODOs
     (TODO-22 + TODO-12/TODO-07 on the 2026-07-13 run), first-staged picked the
     wrong file, blocked the commit, and forced a `git restore --staged` dance.
-    The active-section context is the authoritative owner. Falls back to the
-    first staged TODO .md only when there is no active section context.
+    The active-section context is the authoritative owner while the commit
+    stages its TODO or no TODO at all. A commit that stages other TODOs and
+    not the active one is about those (2026-12-15: main landed a lane's
+    memory-protection section while its review of a native-API section was
+    the skill in flight, and the fix was judged against the other file's
+    receipts); the first staged TODO .md is then the owner.
     """
     active = _active_section_todo(root)
-    if active:
+    staged = [tf for tf in todo_files if tf and tf.endswith(".md") and "todo/" in tf.replace("\\", "/")]
+    if active and (active in staged or not staged):
         return active
-    for tf in todo_files:
-        if tf and tf.endswith(".md") and "todo/" in tf.replace("\\", "/"):
-            return tf
-    return ""
+    return staged[0] if staged else ""
 
 
 def _re_adversarial_trigger_check(
@@ -3467,8 +3469,10 @@ def _re_adversarial_trigger_check(
         return (True, "")
 
     active_todo, active_section = _active_section(root)
-    if not active_todo:
-        # No skill state at all (a Codex writer): the staged TODO diff names the section, or nothing does.
+    if active_todo != todo:
+        # No skill state (a Codex writer), or skill state for another TODO (main landing a lane's section while
+        # its own review of another file is in flight, 2026-12-15): the staged TODO diff names the section, or
+        # nothing does.
         active_todo, active_section = todo, _staged_todo_section(root, todo)
     if active_section and active_todo == todo and any(
             _receipt_complete(receipt)

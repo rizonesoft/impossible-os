@@ -51,7 +51,7 @@ static void test_uvm_roots_are_private(void)
         TEST_SKIP("no memory for two roots");
         goto out;
     }
-    TEST_ASSERT_EQ(user_vm_reserve(a, &at, 3, 1, UVM_RW), USER_VM_OK, "the first process allocates");
+    TEST_ASSERT_EQ(user_vm_reserve(a, &at, 3, 1, UVM_RW, 0), USER_VM_OK, "the first process allocates");
     TEST_ASSERT(at >= USER_VM_BASE && at < USER_VM_LIMIT && (at & (USER_VM_GRANULE - 1)) == 0,
                 "inside the range, on the granularity");
     TEST_ASSERT(uvm_word(a, at) != (uint64_t *)0, "and its root maps the page");
@@ -61,7 +61,7 @@ static void test_uvm_roots_are_private(void)
     TEST_ASSERT_EQ(info.reserved, 0, "and the address is free there");
 
     same = at;
-    TEST_ASSERT_EQ(user_vm_reserve(b, &same, 1, 1, UVM_RW), USER_VM_OK,
+    TEST_ASSERT_EQ(user_vm_reserve(b, &same, 1, 1, UVM_RW, 0), USER_VM_OK,
                    "so it allocates the same address");
     TEST_ASSERT_EQ((uint64_t)same, (uint64_t)at, "exactly there");
     if (uvm_word(a, at) && uvm_word(b, at)) {
@@ -70,11 +70,11 @@ static void test_uvm_roots_are_private(void)
         TEST_ASSERT_EQ(*uvm_word(a, at), 0x41ULL, "in a frame of its own");
     }
     same = at;
-    TEST_ASSERT_EQ(user_vm_reserve(a, &same, 1, 0, UVM_RW), USER_VM_CONFLICT, "a taken page is refused");
-    TEST_ASSERT_EQ(user_vm_reserve(vmm_get_kernel_cr3(), &same, 1, 1, UVM_RW), USER_VM_RANGE,
+    TEST_ASSERT_EQ(user_vm_reserve(a, &same, 1, 0, UVM_RW, 0), USER_VM_CONFLICT, "a taken page is refused");
+    TEST_ASSERT_EQ(user_vm_reserve(vmm_get_kernel_cr3(), &same, 1, 1, UVM_RW, 0), USER_VM_RANGE,
                    "the kernel root never holds a process's memory");
     same = USER_VM_LIMIT - VMM_PAGE_SIZE;
-    TEST_ASSERT_EQ(user_vm_reserve(a, &same, 2, 0, UVM_RW), USER_VM_RANGE, "nor an address past the range");
+    TEST_ASSERT_EQ(user_vm_reserve(a, &same, 2, 0, UVM_RW, 0), USER_VM_RANGE, "nor an address past the range");
 out:
     if (a)
         vmm_destroy_user_pml4(a);
@@ -92,7 +92,7 @@ static void test_uvm_lifecycle(void)
         TEST_SKIP("no memory for a root");
         return;
     }
-    TEST_ASSERT_EQ(user_vm_reserve(r, &at, 4, 0, 0), USER_VM_OK, "four pages reserved");
+    TEST_ASSERT_EQ(user_vm_reserve(r, &at, 4, 0, 0, 0), USER_VM_OK, "four pages reserved");
     TEST_ASSERT(uvm_word(r, at) == (uint64_t *)0, "a reservation maps nothing");
     TEST_ASSERT_EQ(user_vm_protect(r, at, 1, UVM_RW, &old), USER_VM_NOT_COMMITTED,
                    "and has no protection to change");
@@ -231,7 +231,7 @@ static void test_uvm_fork_and_reclaim(void)
     uint64_t before = pmm_get_free_frames(), old;
     uintptr_t a = vmm_create_user_pml4(), b = vmm_create_user_pml4(), at = 0;
 
-    if (a && b && user_vm_reserve(a, &at, 64, 1, UVM_RW) == USER_VM_OK && uvm_word(a, at)) {
+    if (a && b && user_vm_reserve(a, &at, 64, 1, UVM_RW, 0) == USER_VM_OK && uvm_word(a, at)) {
         uint32_t taken = 0;
         uintptr_t c;
         pte_t *leaf, was;
@@ -287,9 +287,9 @@ static void test_uvm_placement(void)
         TEST_SKIP("no memory for a root");
         return;
     }
-    TEST_ASSERT_EQ(user_vm_reserve(r, &a, 1, 0, 0), USER_VM_OK, "one");
-    TEST_ASSERT_EQ(user_vm_reserve(r, &b, 1, 0, 0), USER_VM_OK, "two");
-    TEST_ASSERT_EQ(user_vm_reserve(r, &c, 17, 0, 0), USER_VM_OK, "three");
+    TEST_ASSERT_EQ(user_vm_reserve(r, &a, 1, 0, 0, 0), USER_VM_OK, "one");
+    TEST_ASSERT_EQ(user_vm_reserve(r, &b, 1, 0, 0, 0), USER_VM_OK, "two");
+    TEST_ASSERT_EQ(user_vm_reserve(r, &c, 17, 0, 0, 0), USER_VM_OK, "three");
     low = a;
     TEST_ASSERT(low >= USER_VM_BASE && low < b, "the first is lowest");
     TEST_ASSERT_EQ((uint64_t)c, (uint64_t)(a + 2 * USER_VM_GRANULE), "in order");
@@ -297,21 +297,21 @@ static void test_uvm_placement(void)
     TEST_ASSERT_EQ(user_vm_query(r, a, &info), USER_VM_OK, "query");
     TEST_ASSERT_EQ(info.pages, (uint64_t)(USER_VM_GRANULE / VMM_PAGE_SIZE), "free up to the second");
     a = 0;
-    TEST_ASSERT_EQ(user_vm_reserve(r, &a, 17, 0, 0), USER_VM_OK, "one too large for the gap");
+    TEST_ASSERT_EQ(user_vm_reserve(r, &a, 17, 0, 0, 0), USER_VM_OK, "one too large for the gap");
     TEST_ASSERT_EQ((uint64_t)a, (uint64_t)(c + 2 * USER_VM_GRANULE), "goes after the last");
     a = 0;
-    TEST_ASSERT_EQ(user_vm_reserve(r, &a, 1, 0, 0), USER_VM_OK, "one that fits");
+    TEST_ASSERT_EQ(user_vm_reserve(r, &a, 1, 0, 0, 0), USER_VM_OK, "one that fits");
     TEST_ASSERT_EQ((uint64_t)a, (uint64_t)low, "takes the gap");
 
     /* 24 pages across two page tables that are not there yet. */
     big = ((USER_VM_BASE + 0x8000000ULL) & ~0x1FFFFFULL) - USER_VM_GRANULE;
     user_vm_test_fail_after(26);
     pmm_test_track_begin();
-    TEST_ASSERT_EQ(user_vm_reserve(r, &big, 24, 1, UVM_RW), USER_VM_NOMEM, "no frame for a commit");
+    TEST_ASSERT_EQ(user_vm_reserve(r, &big, 24, 1, UVM_RW, 0), USER_VM_NOMEM, "no frame for a commit");
     TEST_ASSERT_EQ(pmm_test_track_end(&taken), 1, "so every frame it took goes back, page tables' too");
     TEST_ASSERT(taken >= 24u, "and it took them");
     user_vm_test_fail_after(0);
-    TEST_ASSERT_EQ(user_vm_reserve(r, &big, 24, 1, UVM_RW), USER_VM_OK, "so nothing was reserved either");
+    TEST_ASSERT_EQ(user_vm_reserve(r, &big, 24, 1, UVM_RW, 0), USER_VM_OK, "so nothing was reserved either");
 
     pages = 1;
     TEST_ASSERT_EQ(user_vm_release(r, c + 4 * VMM_PAGE_SIZE, &pages), USER_VM_OK, "a page out of the middle");
@@ -339,7 +339,7 @@ static void test_uvm_many_allocations(void)
     }
     for (i = 0; i < 600; i++) {
         at = 0;
-        if (user_vm_reserve(r, &at, 1, 0, 0) != USER_VM_OK || (i && at != first + i * USER_VM_GRANULE))
+        if (user_vm_reserve(r, &at, 1, 0, 0, 0) != USER_VM_OK || (i && at != first + i * USER_VM_GRANULE))
             bad++;
         first = i ? first : at;
     }
@@ -375,7 +375,7 @@ static void test_uvm_full(void)
         TEST_SKIP("no memory for a root");
         return;
     }
-    while (n < 5000u && user_vm_reserve(r, &at, 16, 0, 0) == USER_VM_OK) {
+    while (n < 5000u && user_vm_reserve(r, &at, 16, 0, 0, 0) == USER_VM_OK) {
         first = first ? first : at;
         at = 0;
         n++;
@@ -405,7 +405,7 @@ static void uvm_churn(void *arg)
         uintptr_t at = UVM_CHURN_AT;
         uint64_t pages = 0;
 
-        if (user_vm_reserve(root, &at, UVM_CHURN_PAGES, 1, UVM_RW) == USER_VM_OK &&
+        if (user_vm_reserve(root, &at, UVM_CHURN_PAGES, 1, UVM_RW, 0) == USER_VM_OK &&
             user_vm_release(root, at, &pages) == USER_VM_OK)
             __atomic_fetch_add(&s_uvm_churned, 1u, __ATOMIC_RELAXED);
         yield();
@@ -421,7 +421,7 @@ static void test_uvm_fork_is_one_moment(void)
     uint32_t i, torn = 0;
     int tid;
 
-    if (!r || user_vm_reserve(r, &keep, 1, 0, 0) != USER_VM_OK) {
+    if (!r || user_vm_reserve(r, &keep, 1, 0, 0, 0) != USER_VM_OK) {
         TEST_SKIP("no memory for a root");
         goto out;
     }
@@ -455,7 +455,7 @@ out:
 static void test_uvm_list_and_hole(void)
 {
     uintptr_t r = vmm_create_user_pml4(), c = vmm_create_user_pml4(), at, hole;
-    const uint32_t per_frame = VMM_PAGE_SIZE / (2u * sizeof(uintptr_t)), full = 17u * per_frame;
+    const uint32_t per_frame = user_vm_test_regions_per_frame(), full = 17u * per_frame;
     uint64_t one = 1;
     uint32_t i;
 
@@ -465,26 +465,26 @@ static void test_uvm_list_and_hole(void)
     }
     for (i = 0; i < full; i++) {
         at = 0;
-        if (user_vm_reserve(r, &at, 1, 0, UVM_RW) != USER_VM_OK)
+        if (user_vm_reserve(r, &at, 1, 0, UVM_RW, 0) != USER_VM_OK)
             break;
     }
     TEST_ASSERT_EQ(i, full, "seventeen frames of regions");
     TEST_ASSERT_EQ(uvm_fork(r, c), USER_VM_OK, "are forked");
     at = 0;
-    TEST_ASSERT_EQ(user_vm_reserve(c, &at, 1, 0, UVM_RW), USER_VM_OK, "and the child reserves one more");
+    TEST_ASSERT_EQ(user_vm_reserve(c, &at, 1, 0, UVM_RW, 0), USER_VM_OK, "and the child reserves one more");
 
     vmm_destroy_user_pml4(c);
     c = vmm_create_user_pml4();
     if (!c)
         goto out;
     hole = 0;
-    TEST_ASSERT_EQ(user_vm_reserve(c, &hole, 2, 0, UVM_RW), USER_VM_OK, "two pages");
+    TEST_ASSERT_EQ(user_vm_reserve(c, &hole, 2, 0, UVM_RW, 0), USER_VM_OK, "two pages");
     TEST_ASSERT_EQ(user_vm_release(c, hole, &one), USER_VM_OK, "the first goes");
     at = 0;
-    TEST_ASSERT_EQ(user_vm_reserve(c, &at, 2, 0, UVM_RW), USER_VM_OK, "two more do not fit there");
+    TEST_ASSERT_EQ(user_vm_reserve(c, &at, 2, 0, UVM_RW, 0), USER_VM_OK, "two more do not fit there");
     TEST_ASSERT(at != hole, "so they go elsewhere");
     at = 0;
-    TEST_ASSERT_EQ(user_vm_reserve(c, &at, 1, 0, UVM_RW), USER_VM_OK, "one page");
+    TEST_ASSERT_EQ(user_vm_reserve(c, &at, 1, 0, UVM_RW, 0), USER_VM_OK, "one page");
     TEST_ASSERT_EQ((uint64_t)at, (uint64_t)hole, "goes in the hole");
 out:
     if (r)
@@ -545,7 +545,7 @@ static void test_uvm_results_are_probed(void)
     NTSTATUS st_ro = 0, st_rw = 0, st_old = 0, st_query = 0;
     uint32_t mode;
 
-    if (!r || user_vm_reserve(r, &at, 2, 1, UVM_RW) != USER_VM_OK || !uvm_word(r, at)) {
+    if (!r || user_vm_reserve(r, &at, 2, 1, UVM_RW, 0) != USER_VM_OK || !uvm_word(r, at)) {
         TEST_SKIP("no memory for a root");
         goto out;
     }
@@ -592,8 +592,8 @@ static void test_uvm_frees_through_the_call(void)
     NTSTATUS st_dec, st_rel;
     uint64_t home, got_base = 0, got_size = 0;
 
-    if (!r || user_vm_reserve(r, &words, 1, 1, UVM_RW) != USER_VM_OK ||
-        user_vm_reserve(r, &at, 4, 1, UVM_RW) != USER_VM_OK || !uvm_word(r, words)) {
+    if (!r || user_vm_reserve(r, &words, 1, 1, UVM_RW, 0) != USER_VM_OK ||
+        user_vm_reserve(r, &at, 4, 1, UVM_RW, 0) != USER_VM_OK || !uvm_word(r, words)) {
         TEST_SKIP("no memory for a root");
         goto out;
     }
@@ -641,7 +641,7 @@ static void test_uvm_protect_tells(void)
     uintptr_t r = vmm_create_user_pml4(), at = 0;
     uint64_t told[3] = {0}, old = 0;
 
-    if (!r || user_vm_reserve(r, &at, 2, 0, 0) != USER_VM_OK ||
+    if (!r || user_vm_reserve(r, &at, 2, 0, 0, 0) != USER_VM_OK ||
         user_vm_commit(r, at, 1, UVM_RW) != USER_VM_OK) {
         TEST_SKIP("no memory for a root");
         goto out;
@@ -660,8 +660,112 @@ out:
         vmm_destroy_user_pml4(r);
 }
 
+/* One native memory call on root, from kernel mode. */
+static NTSTATUS uvm_nt(uintptr_t root, uint32_t number, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5,
+                       uint64_t a6)
+{
+    uint32_t mode = ssdt_previous_mode();
+    NTSTATUS st;
+
+    nt_vm_test_root(root);
+    ssdt_set_previous_mode(SSDT_KERNEL_MODE);
+    st = ssdt_dispatch(number, (uint64_t)-1, a2, a3, a4, a5, a6);
+    ssdt_set_previous_mode(mode);
+    nt_vm_test_root(0);
+    return st;
+}
+
+/* NtAllocateVirtualMemory of `pages` with `type` and `protect`; 0 when refused. */
+static uintptr_t uvm_nt_alloc(uintptr_t root, uint64_t pages, uint32_t type, uint32_t protect)
+{
+    uint64_t base = 0, size = pages * VMM_PAGE_SIZE;
+
+    return uvm_nt(root, 0x0050u, (uint64_t)(uintptr_t)&base, 0, (uint64_t)(uintptr_t)&size, type,
+                  protect) == STATUS_SUCCESS ? (uintptr_t)base : 0;
+}
+
+/* NtQueryVirtualMemory of va. */
+static NTSTATUS uvm_nt_query(uintptr_t root, uintptr_t va, MEMORY_BASIC_INFORMATION *mbi)
+{
+    memset(mbi, 0, sizeof(*mbi));
+    return uvm_nt(root, 0x0053u, va, MemoryBasicInformation, (uint64_t)(uintptr_t)mbi, sizeof(*mbi), 0);
+}
+
+/* AllocationProtect is the protection the allocation was asked for with, as
+ * asked: a later change of the pages changes Protect, not it; PAGE_NOACCESS and
+ * PAGE_EXECUTE come back as themselves, before a commit too; a fork keeps it. */
+static void test_uvm_allocation_protect_kept(void)
+{
+    uintptr_t r = vmm_create_user_pml4(), child = vmm_create_user_pml4(), rw = 0, na = 0, x = 0;
+    uint64_t base, size = VMM_PAGE_SIZE, old = 0;
+    struct user_vm_info info;
+    MEMORY_BASIC_INFORMATION mbi;
+
+    if (r && child) {
+        rw = uvm_nt_alloc(r, 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        na = uvm_nt_alloc(r, 1, MEM_RESERVE, PAGE_NOACCESS);
+        x = uvm_nt_alloc(r, 1, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE);
+    }
+    if (!rw || !na || !x) {
+        TEST_SKIP("no memory for the allocations");
+        goto out;
+    }
+    base = rw;
+    TEST_ASSERT_EQ(uvm_nt(r, 0x0052u, (uint64_t)(uintptr_t)&base, (uint64_t)(uintptr_t)&size, PAGE_READONLY,
+                          (uint64_t)(uintptr_t)&old, 0), STATUS_SUCCESS, "a read-write page made read-only");
+    TEST_ASSERT_EQ(uvm_nt_query(r, rw, &mbi), STATUS_SUCCESS, "and asked about");
+    TEST_ASSERT_EQ(mbi.Protect, PAGE_READONLY, "Protect is the protection now");
+    TEST_ASSERT_EQ(mbi.AllocationProtect, PAGE_READWRITE, "AllocationProtect is the one it was made with");
+
+    TEST_ASSERT_EQ(uvm_nt_query(r, na, &mbi), STATUS_SUCCESS, "a PAGE_NOACCESS reservation");
+    TEST_ASSERT_EQ(mbi.State, MEM_RESERVED, "is reserved");
+    TEST_ASSERT_EQ(mbi.AllocationProtect, PAGE_NOACCESS, "and says PAGE_NOACCESS before a commit");
+    base = na;
+    size = VMM_PAGE_SIZE;
+    TEST_ASSERT_EQ(uvm_nt(r, 0x0050u, (uint64_t)(uintptr_t)&base, 0, (uint64_t)(uintptr_t)&size, MEM_COMMIT,
+                          PAGE_READWRITE), STATUS_SUCCESS, "committed read-write");
+    TEST_ASSERT_EQ(uvm_nt_query(r, na, &mbi), STATUS_SUCCESS, "asked again");
+    TEST_ASSERT_EQ(mbi.Protect, PAGE_READWRITE, "it is read-write");
+    TEST_ASSERT_EQ(mbi.AllocationProtect, PAGE_NOACCESS, "and was made PAGE_NOACCESS");
+
+    TEST_ASSERT_EQ(uvm_nt_query(r, x, &mbi), STATUS_SUCCESS, "a PAGE_EXECUTE allocation");
+    TEST_ASSERT_EQ(mbi.AllocationProtect, PAGE_EXECUTE, "says PAGE_EXECUTE, not PAGE_EXECUTE_READ");
+
+    TEST_ASSERT_EQ(uvm_fork(r, child), USER_VM_OK, "the process forks");
+    TEST_ASSERT_EQ(user_vm_query(child, rw, &info), USER_VM_OK, "the child asks");
+    TEST_ASSERT_EQ(info.alloc_protect, PAGE_READWRITE, "and its copy keeps it");
+out:
+    if (child)
+        vmm_destroy_user_pml4(child);
+    if (r)
+        vmm_destroy_user_pml4(r);
+}
+
+/* A process may hold one reservation for every granule of the window, however
+ * large a region's record is. */
+static void test_uvm_reservation_count(void)
+{
+    uintptr_t r = vmm_create_user_pml4(), at;
+    const uint32_t want = (uint32_t)((USER_VM_LIMIT - USER_VM_BASE) / USER_VM_GRANULE);
+    uint32_t n = 0;
+
+    if (!r) {
+        TEST_SKIP("no memory for a root");
+        return;
+    }
+    for (at = 0; n < want; n++, at = 0)
+        if (user_vm_reserve(r, &at, 1, 0, 0, 0) != USER_VM_OK)
+            break;
+    TEST_ASSERT_EQ(n, want, "every granule holds a reservation");
+    at = 0;
+    TEST_ASSERT(user_vm_reserve(r, &at, 1, 0, 0, 0) != USER_VM_OK, "and the window is then full");
+    vmm_destroy_user_pml4(r);
+}
+
 void test_register_user_vm(void)
 {
+    test_suite_register_cat("UserVm: AllocationProtect is kept", test_uvm_allocation_protect_kept, TEST_CAT_MM);
+    test_suite_register_cat("UserVm: a reservation per granule", test_uvm_reservation_count, TEST_CAT_MM);
     test_suite_register_cat("UserVm: the old protection is told", test_uvm_protect_tells, TEST_CAT_MM);
     test_suite_register_cat("UserVm: roots are private", test_uvm_roots_are_private, TEST_CAT_MM);
     test_suite_register_cat("UserVm: reserve, commit, protect, free", test_uvm_lifecycle, TEST_CAT_MM);

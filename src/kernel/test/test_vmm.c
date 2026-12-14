@@ -1319,7 +1319,7 @@ static void test_vmm_mprotect_ownership_and_pledge(void)
     TEST_ASSERT_EQ(user_vm_protect(root, USER_VM_BASE, 1u, ro_flags, &old_prot),
                    USER_VM_NOT_OWNED, "unowned range refused");
 
-    TEST_ASSERT_EQ(user_vm_reserve(root, &base, 2u, 1, rw_flags), USER_VM_OK,
+    TEST_ASSERT_EQ(user_vm_reserve(root, &base, 2u, 1, rw_flags, 0), USER_VM_OK,
                    "reserved+committed 2 private pages");
     TEST_ASSERT_EQ(user_vm_protect(root, base, 1u, ro_flags, &old_prot), USER_VM_OK,
                    "protected first page RW -> RO");

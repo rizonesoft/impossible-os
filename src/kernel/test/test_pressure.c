@@ -957,7 +957,7 @@ static void test_pressure_blocking_alloc_and_psi(void)
             /* Reserve metadata BEFORE enabling injection so user_vm_commit
              * enters vm_commit_held -> vm_frame_alloc -> pmm_alloc_frame_wait. */
             rrc = user_vm_reserve(uroot, &va, 1ULL, 0,
-                                  VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER);
+                                  VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER, 0);
             TEST_ASSERT_EQ(rrc, USER_VM_OK, "reserved VM region prior to injection");
 
             if (rrc == USER_VM_OK) {
