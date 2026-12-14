@@ -1622,6 +1622,46 @@ static void test_uia_custom_subtrees_churn_and_rollback(void)
                         (ln.states & UI_STATE_OFFSCREEN) != 0u &&
                         (ln.states & UI_STATE_VISIBLE) == 0u,
                         "stale child remained unavailable after parent-only republish");
+
+            /* Resize active w2, republish focused child THEN parent BEFORE rebuild:
+             * fresh child must stay available and focused both immediately and after rebuild. */
+            wm_focus_window(w2);
+            wm_resize_window(w2, 300u, 220u);
+            {
+                ui_node_desc_t lp;
+                memset(&lp, 0, sizeof(lp));
+                lp.parent_id = w2_menu;
+                lp.owner_kind = UI_OWNER_CUSTOM;
+                lp.window_handle = w2;
+                lp.window_gen = g2;
+                lp.item_id = 41011;
+                lp.item_gen = 1u;
+                lp.role = UI_ROLE_MENU_ITEM;
+                lp.states = UI_STATE_VISIBLE | UI_STATE_ENABLED |
+                            UI_STATE_FOCUSABLE | UI_STATE_FOCUSED;
+                lp.x = 140; lp.y = 195; lp.w = 80; lp.h = 22;
+                lp.name = "W2Leaf";
+                TEST_ASSERT_EQ(ui_access_upsert_node(&lp, (ui_node_id_t *)0), UI_ACCESS_OK,
+                               "republish focused child after resize before rebuild");
+            }
+            mp.w = 100; mp.h = 72;
+            TEST_ASSERT_EQ(ui_access_upsert_node(&mp, (ui_node_id_t *)0), UI_ACCESS_OK,
+                           "republish parent after focused child before rebuild");
+            TEST_ASSERT_EQ(ui_access_get_node(w2_leaf, &ln), UI_ACCESS_OK,
+                           "get fresh focused child immediately after parent republish");
+            TEST_ASSERT((ln.states & UI_STATE_VISIBLE) != 0u &&
+                        (ln.states & UI_STATE_FOCUSED) != 0u &&
+                        (ln.states & UI_STATE_UNAVAILABLE) == 0u &&
+                        (ln.states & UI_STATE_OFFSCREEN) == 0u,
+                        "fresh child stayed visible and focused immediately before rebuild");
+            ui_access_rebuild_window(w2);
+            TEST_ASSERT_EQ(ui_access_get_node(w2_leaf, &ln), UI_ACCESS_OK,
+                           "get fresh focused child after window rebuild");
+            TEST_ASSERT((ln.states & UI_STATE_VISIBLE) != 0u &&
+                        (ln.states & UI_STATE_FOCUSED) != 0u &&
+                        (ln.states & UI_STATE_UNAVAILABLE) == 0u &&
+                        (ln.states & UI_STATE_OFFSCREEN) == 0u,
+                        "fresh child stayed visible and focused after rebuild");
         }
 
         TEST_ASSERT_EQ(ui_access_remove_subtree(w2_menu), UI_ACCESS_OK, "clean w2 custom subtree");

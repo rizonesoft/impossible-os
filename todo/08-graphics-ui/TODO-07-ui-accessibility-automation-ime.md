@@ -95,6 +95,10 @@ Create the canonical semantic tree that turns windows and controls into accessib
   - P3, completion pass at `815bde6a4`, `todo/08-graphics-ui/TODO-07-ui-accessibility-automation-ime.md:78-80`
   - Resolution: Updated line 80 to cite `test_uia_focus_minimize_dialog_and_actions`.
 
+- [/] Parent propagation invalidates freshly republished children before the window rebuild
+  - P2, reconciliation pass at `3da0bbf1d`, `src/desktop/ui_access_tree.c:2918-2931`
+  - Resolution: `ui_access_upsert_node()` now compares same-window custom descendants against the coherent current WM owner geometry snapshot (`cmeta.owner_w`/`owner_h`, retried up to 3 times if `tree_rev` advances before lock) instead of stale `live_win_slot`, falling back to `live_win_slot` only when `!cmeta.has_owner_geom`; covered by pre-rebuild resize + focused-child-then-parent republish regression in `test_uia_custom_subtrees_churn_and_rollback`.
+
 ## 2. Provider/Query API, Focus/Hit-Test Lookup, and Accessibility Events
 
 Add the programmatic API that lets screen readers, automation tools, and Win32k consumers query and react to the semantic tree.

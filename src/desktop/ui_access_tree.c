@@ -2766,37 +2766,44 @@ int ui_access_upsert_node(const ui_node_desc_t *desc, ui_node_id_t *out_id)
     }
 
     /* Capture live owning window geometry & per-window focus claim rev OUTSIDE s_uia_lock
-     * so post-move/post-resize upserts bind to current geometry and never double-translate. */
-    memset(&cmeta, 0, sizeof(cmeta));
-    cmeta.declared_visible = (desc->states & UI_STATE_VISIBLE) ? 1u : 0u;
-    cmeta.declared_unavailable = (desc->states & UI_STATE_UNAVAILABLE) ? 1u : 0u;
-    if (desc->window_handle >= 0 && desc->window_gen != 0u) {
-        int32_t wx = 0, wy = 0;
-        uint32_t ww = 0u, wh = 0u;
-        uint32_t wflags;
-        cmeta.ctrl_focus_claim_rev =
-            ctrl_get_window_focus_claim_rev(desc->window_handle, desc->window_gen);
-        if (wm_get_window_generation(desc->window_handle) == desc->window_gen &&
-            wm_get_window_rect(desc->window_handle, &wx, &wy, &ww, &wh) == 0) {
-            wflags = wm_get_window_flags(desc->window_handle);
-            if (wm_get_window_generation(desc->window_handle) == desc->window_gen) {
-                cmeta.owner_x = wx;
-                cmeta.owner_y = wy;
-                if (wflags & WM_FLAG_DECORATED) {
-                    cmeta.owner_w = ww + 2u * WM_BORDER_WIDTH;
-                    cmeta.owner_h = wh + WM_TITLEBAR_HEIGHT + WM_BORDER_WIDTH;
-                } else {
-                    cmeta.owner_w = ww;
-                    cmeta.owner_h = wh;
+     * so post-move/post-resize upserts bind to current geometry and never double-translate.
+     * Retry up to 3 times if a concurrent rebuild/publish advances tree_rev before we lock. */
+    for (int attempt = 0; attempt < 3; attempt++) {
+        uint32_t rev_before = __atomic_load_n(&s_uia->tree_rev, __ATOMIC_ACQUIRE);
+        memset(&cmeta, 0, sizeof(cmeta));
+        cmeta.declared_visible = (desc->states & UI_STATE_VISIBLE) ? 1u : 0u;
+        cmeta.declared_unavailable = (desc->states & UI_STATE_UNAVAILABLE) ? 1u : 0u;
+        if (desc->window_handle >= 0 && desc->window_gen != 0u) {
+            int32_t wx = 0, wy = 0;
+            uint32_t ww = 0u, wh = 0u;
+            uint32_t wflags;
+            cmeta.ctrl_focus_claim_rev =
+                ctrl_get_window_focus_claim_rev(desc->window_handle, desc->window_gen);
+            if (wm_get_window_generation(desc->window_handle) == desc->window_gen &&
+                wm_get_window_rect(desc->window_handle, &wx, &wy, &ww, &wh) == 0) {
+                wflags = wm_get_window_flags(desc->window_handle);
+                if (wm_get_window_generation(desc->window_handle) == desc->window_gen) {
+                    cmeta.owner_x = wx;
+                    cmeta.owner_y = wy;
+                    if (wflags & WM_FLAG_DECORATED) {
+                        cmeta.owner_w = ww + 2u * WM_BORDER_WIDTH;
+                        cmeta.owner_h = wh + WM_TITLEBAR_HEIGHT + WM_BORDER_WIDTH;
+                    } else {
+                        cmeta.owner_w = ww;
+                        cmeta.owner_h = wh;
+                    }
+                    cmeta.has_owner_geom = 1u;
                 }
-                cmeta.has_owner_geom = 1u;
             }
         }
+
+        wm_snapshot_focused_target(&foc_wh, &foc_gen, &foc_rev);
+
+        spin_lock_irqsave(&s_uia_lock, &flags);
+        if (s_uia->tree_rev == rev_before || attempt == 2)
+            break;
+        spin_unlock_irqrestore(&s_uia_lock, flags);
     }
-
-    wm_snapshot_focused_target(&foc_wh, &foc_gen, &foc_rev);
-
-    spin_lock_irqsave(&s_uia_lock, &flags);
     pslot = uia_find_slot_locked(desc->parent_id);
     if (pslot < 0) {
         ui_node_id_t next_id = s_uia->next_node_id;
@@ -2918,13 +2925,22 @@ int ui_access_upsert_node(const ui_node_desc_t *desc, ui_node_id_t *out_id)
                 int desc_geom_mismatch = 0;
                 if (cm_i->has_owner_geom && cn_i->window_handle >= 0 &&
                     cn_i->window_handle < WM_MAX_WINDOWS && cn_i->window_gen != 0u) {
-                    int16_t wslot_i = s_uia->live_win_slot[cn_i->window_handle];
-                    if (wslot_i >= 0 && s_uia->nodes[wslot_i].active &&
-                        s_uia->nodes[wslot_i].owner_kind == UI_OWNER_WINDOW &&
-                        s_uia->nodes[wslot_i].window_gen == cn_i->window_gen &&
-                        (s_uia->nodes[wslot_i].w != cm_i->owner_w ||
-                         s_uia->nodes[wslot_i].h != cm_i->owner_h)) {
-                        desc_geom_mismatch = 1;
+                    if (cmeta.has_owner_geom &&
+                        cn_i->window_handle == n->window_handle &&
+                        cn_i->window_gen == n->window_gen) {
+                        if (cm_i->owner_w != cmeta.owner_w ||
+                            cm_i->owner_h != cmeta.owner_h) {
+                            desc_geom_mismatch = 1;
+                        }
+                    } else {
+                        int16_t wslot_i = s_uia->live_win_slot[cn_i->window_handle];
+                        if (wslot_i >= 0 && s_uia->nodes[wslot_i].active &&
+                            s_uia->nodes[wslot_i].owner_kind == UI_OWNER_WINDOW &&
+                            s_uia->nodes[wslot_i].window_gen == cn_i->window_gen &&
+                            (s_uia->nodes[wslot_i].w != cm_i->owner_w ||
+                             s_uia->nodes[wslot_i].h != cm_i->owner_h)) {
+                            desc_geom_mismatch = 1;
+                        }
                     }
                 }
                 uia_apply_effective_custom_state(cn_i, cm_i,
