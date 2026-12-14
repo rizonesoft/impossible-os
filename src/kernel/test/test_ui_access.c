@@ -1887,6 +1887,19 @@ static int uia_busy_close_provider(int32_t window_handle, uint32_t window_gen,
     return 0;
 }
 
+static int uia_noop_snap_provider(int32_t window_handle, uint32_t window_gen,
+                                  ui_text_surface_snapshot_t *out, void *ctx)
+{
+    (void)window_handle;
+    (void)window_gen;
+    (void)ctx;
+    memset(out, 0, sizeof(*out));
+    out->x = 10; out->y = 10; out->w = 100; out->h = 40;
+    out->rows = 1u; out->cols = 10u;
+    out->text[0] = 'O'; out->text[1] = 'K'; out->text[2] = '\0';
+    return 0;
+}
+
 static int uia_self_retire_range_cb(int32_t window_handle, uint32_t window_gen,
                                     uint32_t start_row, uint32_t row_count,
                                     char *out_buf, uint32_t out_cap,
@@ -1903,7 +1916,7 @@ static int uia_self_retire_range_cb(int32_t window_handle, uint32_t window_gen,
     } else if (mode && *mode == 2) {
         /* Self-replace from inside range callback must defer without deadlocking. */
         (void)ui_access_register_text_provider(window_handle, window_gen,
-                                               uia_busy_close_provider, (void *)0);
+                                               uia_noop_snap_provider, (void *)0);
     }
     if (out_buf && out_cap > 2u) {
         out_buf[0] = 'R'; out_buf[1] = 'G'; out_buf[2] = '\0';
@@ -2045,7 +2058,7 @@ static void test_uia_production_terminal_and_dirty_sync(void)
             char sr_buf[16];
             uint32_t sr_len = 0u;
             ui_node_id_t min_ts = ui_access_find_text_surface_node(w_min, g_min);
-            TEST_ASSERT_EQ(ui_access_register_text_provider(w_min, g_min, uia_busy_close_provider, &sr_mode),
+            TEST_ASSERT_EQ(ui_access_register_text_provider(w_min, g_min, uia_noop_snap_provider, &sr_mode),
                            UI_ACCESS_OK, "replace provider with self-replace ctx");
             TEST_ASSERT_EQ(ui_access_set_text_range_provider(w_min, g_min, uia_self_retire_range_cb),
                            UI_ACCESS_OK, "attach range callback for self-replace");
@@ -2055,7 +2068,7 @@ static void test_uia_production_terminal_and_dirty_sync(void)
                                                      &sr_len, (uint32_t *)0, (uint32_t *)0, (uint32_t *)0),
                            UI_ACCESS_OK, "range self-replace completes without deadlock");
             sr_mode = 1;
-            TEST_ASSERT_EQ(ui_access_register_text_provider(w_min, g_min, uia_busy_close_provider, &sr_mode),
+            TEST_ASSERT_EQ(ui_access_register_text_provider(w_min, g_min, uia_noop_snap_provider, &sr_mode),
                            UI_ACCESS_OK, "re-register provider with self-unregister ctx");
             TEST_ASSERT_EQ(ui_access_set_text_range_provider(w_min, g_min, uia_self_retire_range_cb),
                            UI_ACCESS_OK, "attach range callback for self-unregister");

@@ -66,6 +66,7 @@ typedef struct uia_active_cb {
     int32_t               slot;
     uint32_t              cpu;
     struct thread        *thread;
+    struct uia_active_cb *prev;
     struct uia_active_cb *next;
 } uia_active_cb_t;
 
@@ -1162,21 +1163,23 @@ static void uia_push_active_cb_locked(uia_active_cb_t *cb, int32_t slot)
     cb->slot = slot;
     cb->cpu = smp_cpu_id();
     cb->thread = thread_current();
+    cb->prev = (uia_active_cb_t *)0;
     cb->next = s_uia->active_cbs;
+    if (s_uia->active_cbs)
+        s_uia->active_cbs->prev = cb;
     s_uia->active_cbs = cb;
 }
 
 static void uia_pop_active_cb_locked(uia_active_cb_t *cb)
 {
-    uia_active_cb_t **pp = &s_uia->active_cbs;
-    while (*pp) {
-        if (*pp == cb) {
-            *pp = cb->next;
-            cb->next = (uia_active_cb_t *)0;
-            return;
-        }
-        pp = &(*pp)->next;
-    }
+    if (cb->prev)
+        cb->prev->next = cb->next;
+    else if (s_uia->active_cbs == cb)
+        s_uia->active_cbs = cb->next;
+    if (cb->next)
+        cb->next->prev = cb->prev;
+    cb->prev = (uia_active_cb_t *)0;
+    cb->next = (uia_active_cb_t *)0;
 }
 
 static uia_drain_waiter_t *uia_finish_provider_cb_locked(int prov_idx, uia_active_cb_t *cb)
@@ -1819,6 +1822,29 @@ void ui_access_test_reset(void)
 
 /* ---- Text-surface provider registration (with callback-safe deferred retirement) ---- */
 
+static int uia_is_any_callback_locked(KIRQL caller_irql)
+{
+    uint32_t cpu;
+    struct thread *cur;
+    uia_active_cb_t *cb;
+
+    if (caller_irql >= DISPATCH_LEVEL)
+        return 0;
+    cpu = smp_cpu_id();
+    cur = thread_current();
+    for (cb = s_uia->active_cbs; cb; cb = cb->next) {
+        if (cb->cpu == cpu) {
+            if (cb->thread != (struct thread *)0) {
+                if (cur == cb->thread)
+                    return 1;
+            } else {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 static int uia_is_self_callback_locked(int slot, KIRQL caller_irql)
 {
     uint32_t cpu;
@@ -1886,18 +1912,26 @@ int ui_access_register_text_provider(int32_t window_handle, uint32_t window_gen,
         }
         if (replace_slot >= 0) {
             uia_text_provider_t *p = &s_uia->text_providers[replace_slot];
-            p->retiring = 1u;
             if (p->in_flight > 0u) {
                 /* Callback-context self-replacement: defer swap ONLY for the executing context. */
                 if (uia_is_self_callback_locked(replace_slot, caller_irql)) {
+                    p->retiring = 1u;
                     p->deferred_remove = 0u;
                     p->pending_replace = 1u;
                     p->pending_fn = fn;
                     p->pending_ctx = ctx;
                     p->pending_reg_gen = uia_alloc_prov_gen_locked();
                     spin_unlock_irqrestore(&s_uia_lock, flags);
+                    ui_access_mark_dirty(window_handle);
                     return UI_ACCESS_OK;
                 }
+                /* Reject cross-provider blocking replacement from inside another active
+                 * callback before mutating target state (prevents A<->B wait cycles). */
+                if (uia_is_any_callback_locked(caller_irql)) {
+                    spin_unlock_irqrestore(&s_uia_lock, flags);
+                    return UI_ACCESS_ERR_INVALID;
+                }
+                p->retiring = 1u;
                 if (uia_can_block_wait(caller_irql)) {
                     uia_drain_waiter_t waiter;
                     event_init(&waiter.ev, "uia_prov_wait", EVENT_MANUAL_RESET, 0);
@@ -2086,6 +2120,20 @@ int ui_access_unregister_text_provider(int32_t window_handle, uint32_t window_ge
         int need_wait = 0;
 
         spin_lock_irqsave(&s_uia_lock, &flags);
+        /* Pre-check before mutating any slot: reject cross-provider blocking teardown
+         * from inside another active callback to prevent mutual A<->B deadlock cycles. */
+        if (uia_is_any_callback_locked(caller_irql)) {
+            for (i = 0; i < UI_ACCESS_MAX_TEXT_PROVIDERS; i++) {
+                uia_text_provider_t *p = &s_uia->text_providers[i];
+                if (p->active && p->window_handle == window_handle &&
+                    (window_gen == 0u || p->window_gen == window_gen) &&
+                    p->in_flight > 0u &&
+                    !uia_is_self_callback_locked((int)i, caller_irql)) {
+                    spin_unlock_irqrestore(&s_uia_lock, flags);
+                    return UI_ACCESS_ERR_INVALID;
+                }
+            }
+        }
         for (i = 0; i < UI_ACCESS_MAX_TEXT_PROVIDERS; i++) {
             uia_text_provider_t *p = &s_uia->text_providers[i];
             if (p->active && p->window_handle == window_handle &&
