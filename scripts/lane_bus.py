@@ -5483,6 +5483,7 @@ def _checkout_git_dir(
     repo_root: Path,
     *,
     expect_commondir: bool = False,
+    expected_git_dir_id: tuple[int, int] | None = None,
 ) -> tuple[Path, tuple[int, int], tuple[int, int], bool]:
     """Resolve `repo_root / '.git'` directly without walking up parent directories or following a .git symlink.
     Returns (git_dir, (st_dev, st_ino) of git_dir, (st_dev, st_ino) of common_dir, has_commondir); raises
@@ -5525,6 +5526,11 @@ def _checkout_git_dir(
         raise ReadError(f"checkout {repo_root} git_dir {git_dir} is unreadable ({exc})") from exc
     if not stat.S_ISDIR(gd_st.st_mode):
         raise ReadError(f"checkout {repo_root} git_dir {git_dir} is not a directory")
+    gd_id = (gd_st.st_dev, gd_st.st_ino)
+    if expected_git_dir_id is not None and gd_id != expected_git_dir_id:
+        raise ReadError(
+            f"checkout {repo_root} Git metadata changed during verification (refusing to trust new gitdir)"
+        )
     common_dir = git_dir
     has_commondir = False
     commondir_file = git_dir / "commondir"
@@ -5564,7 +5570,7 @@ def _checkout_git_dir(
         raise ReadError(f"checkout {repo_root} common_dir {common_dir} is unreadable ({exc})") from exc
     if not stat.S_ISDIR(cd_st.st_mode):
         raise ReadError(f"checkout {repo_root} common_dir {common_dir} is not a directory")
-    return git_dir, (gd_st.st_dev, gd_st.st_ino), (cd_st.st_dev, cd_st.st_ino), has_commondir
+    return git_dir, gd_id, (cd_st.st_dev, cd_st.st_ino), has_commondir
 
 
 def _bind_checkout(repo_root: Path) -> _CheckoutBinding:
@@ -5575,7 +5581,11 @@ def _bind_checkout(repo_root: Path) -> _CheckoutBinding:
 
 def _verify_checkout_binding(binding: _CheckoutBinding) -> None:
     """Fail closed if `binding.repo_root`'s .git metadata disappeared or was replaced by another Git directory."""
-    _gd, gd_id, cd_id, _has_cm = _checkout_git_dir(binding.repo_root, expect_commondir=binding.has_commondir)
+    _gd, gd_id, cd_id, _has_cm = _checkout_git_dir(
+        binding.repo_root,
+        expect_commondir=binding.has_commondir,
+        expected_git_dir_id=binding.git_dir_id,
+    )
     if gd_id != binding.git_dir_id or cd_id != binding.common_dir_id:
         raise ReadError(
             f"checkout {binding.repo_root} Git metadata changed during verification (refusing to trust new gitdir)"
