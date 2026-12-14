@@ -332,7 +332,7 @@ class ContractGeneration(unittest.TestCase):
     def test_preprocessor_and_make_forms_are_refused(self):
         cases = [
             ("include/cursor.h", "#define CURSOR_MAX_SIZE  48", "#define CURSOR_MAX_SIZE  48\n#undef CURSOR_MAX_SIZE\n#define CURSOR_MAX_SIZE 16",
-             "outside 1..16 per axis"),
+             "actively #undef'd"),
             ("include/cursor.h", "#define CURSOR_MAX_SIZE  48", "#ifdef SMALL\n#define CURSOR_MAX_SIZE  48\n#endif",
              "CURSOR_MAX_SIZE"),
             ("Makefile", "## sysroot-cursors:", "sysroot-cursors: CURSOR_SRCS := resources/cursors/default\n## sysroot-cursors:",
@@ -401,7 +401,7 @@ class ContractGeneration(unittest.TestCase):
             (self.root / rel).write_text(original)
         for rel, old in (("tools/irespack.c", "#define IRES_VERSION    1"), ("src/kernel/icon_store.c", "#define IRES_VERSION        1")):
             edit(self.root, rel, old, old.replace("1", "65536"))
-        refused(self, self.root, "IRES_VERSION", "constant-conversion")
+        refused(self, self.root, "IRES_VERSION", "overflow")
 
     def test_shipped_sources_codepoints_and_conditional_calls(self):
         source = (self.root / "resources/icons/src/computer.svg").read_text()
@@ -428,6 +428,82 @@ class ContractGeneration(unittest.TestCase):
         with mock.patch.object(bc.shutil, "which", return_value=None):
             with self.assertRaises(bc.ToolchainError):
                 generate(self.root)
+
+    def test_plus_zero_macros_redefs_width_narrowing_cutoff_and_context(self):
+        # P1: + 0 unparenthesised macros are refused for both CURSOR_MAX_SIZE and SIZE_COUNT.
+        cur_h = (self.root / "include/cursor.h").read_text()
+        edit(self.root, "include/cursor.h", "#define CURSOR_MAX_SIZE  48", "#define CURSOR_MAX_SIZE  48 + 0")
+        refused(self, self.root, "CURSOR_MAX_SIZE must be fully parenthesised")
+        (self.root / "include/cursor.h").write_text(cur_h)
+
+        packer = (self.root / "tools/irespack.c").read_text()
+        edit(self.root, "tools/irespack.c", "#define SIZE_COUNT (sizeof(supported_sizes) / sizeof(supported_sizes[0]))",
+             "#define SIZE_COUNT 9 + 0")
+        refused(self, self.root, "SIZE_COUNT must be fully parenthesised")
+        (self.root / "tools/irespack.c").write_text(packer)
+
+        # P2: __OPTIMIZE__ production context is preserved from Makefile (-O2).
+        cur_c = (self.root / "src/kernel/drivers/cursor.c").read_text()
+        edit(self.root, "src/kernel/drivers/cursor.c", "#define XCUR_TARGET_SIZE 24",
+             "#ifdef __OPTIMIZE__\n#define XCUR_TARGET_SIZE 32\n#else\n#define XCUR_TARGET_SIZE 24\n#endif")
+        self.assertEqual(generate(self.root)["cursors"]["rules"]["target_size"], 32)
+        (self.root / "src/kernel/drivers/cursor.c").write_text(cur_c)
+
+        # P2: Redefining a contract macro after its consumer function is refused.
+        edit(self.root, "src/kernel/drivers/cursor.c", "#define XCUR_TARGET_SIZE 24", "#define XCUR_TARGET_SIZE 32")
+        (self.root / "src/kernel/drivers/cursor.c").write_text(
+            (self.root / "src/kernel/drivers/cursor.c").read_text() + "\n#undef XCUR_TARGET_SIZE\n#define XCUR_TARGET_SIZE 24\n")
+        refused(self, self.root, "XCUR_TARGET_SIZE", "actively #undef'd")
+        (self.root / "src/kernel/drivers/cursor.c").write_text(cur_c)
+
+        # P2: Narrowing ires_size_entry_t.width to uint8_t on BOTH sides is refused (256 overflows uint8_t).
+        store = (self.root / "src/kernel/icon_store.c").read_text()
+        edit(self.root, "tools/irespack.c", "    uint16_t width;\n    uint16_t height;\n} ires_size_entry_t;",
+             "    uint8_t width;\n    uint16_t height;\n} ires_size_entry_t;")
+        edit(self.root, "src/kernel/icon_store.c", "    uint16_t width;\n    uint16_t height;\n} ires_size_entry_t;",
+             "    uint8_t width;\n    uint16_t height;\n} ires_size_entry_t;")
+        refused(self, self.root, "1 to 255")
+        (self.root / "tools/irespack.c").write_text(packer)
+        (self.root / "src/kernel/icon_store.c").write_text(store)
+
+        # P2: Narrowing loader ires_sizes[] element type from uint16_t to uint8_t is refused.
+        edit(self.root, "src/kernel/icon_store.c", "static uint16_t     ires_sizes[IRES_MAX_SIZES];",
+             "static uint8_t      ires_sizes[IRES_MAX_SIZES];")
+        refused(self, self.root, "1 to 255")
+        (self.root / "src/kernel/icon_store.c").write_text(store)
+
+        # P3: Equivalent decimal spelling of XCUR_DIST_CUTOFF compiles to the exact same cutoff.
+        edit(self.root, "src/kernel/drivers/cursor.c", "#define XCUR_DIST_CUTOFF 0xffffffffu",
+             "#define XCUR_DIST_CUTOFF 4294967295u")
+        self.assertEqual(generate(self.root)["cursors"]["rules"]["distance_cutoff"], 0xFFFFFFFF)
+        (self.root / "src/kernel/drivers/cursor.c").write_text(cur_c)
+
+    def test_parallel_compiler_failure_reaps_sibling_process_groups(self):
+        # P3: If one parallel compiler fails while a sibling sleeps, the sibling's process group is killed and reaped.
+        pidfile = self.tmp / "sleeper.pid"
+        fake_fail = self.tmp / "fake_fail.sh"
+        fake_sleep = self.tmp / "fake_sleep.sh"
+        fake_fail.write_text("#!/bin/sh\nexit 1\n")
+        fake_sleep.write_text(f"#!/bin/sh\necho $$ > {pidfile}\nsleep 30\n")
+        fake_fail.chmod(0o755)
+        fake_sleep.chmod(0o755)
+        real_tu_spec = bc._tu_spec
+        def patched_spec(snap, env, kind):
+            cc, flags = real_tu_spec(snap, env, kind)
+            if kind == "icon":
+                return [str(fake_fail)], []
+            if kind == "pack":
+                return [str(fake_sleep)], []
+            return cc, flags
+        with mock.patch.object(bc, "_tu_spec", side_effect=patched_spec), \
+             mock.patch.object(bc, "_check_macro_redefinitions"), \
+             mock.patch.object(bc, "_preprocessed_enum_members", return_value=["ICON_MONO_COUNT"]):
+            with self.assertRaises(bc.ContractError):
+                bc._compile_extractors(bc.Tree(self.root))
+        if pidfile.exists():
+            pid = int(pidfile.read_text().strip())
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
 
     def test_a_padded_make_value_is_refused(self):
         edit(self.root, "Makefile", "CURSOR_GUEST_DIR := Impossible/System/Cursors\n",

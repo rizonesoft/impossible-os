@@ -594,8 +594,9 @@ The one check that needs the operator: the pinned CI image (`ghcr.io/rizonesoft/
   - Resolution: Added `_Elf64Object` relocation-aware reader resolving `.brand_contract_ptrs` and `R_X86_64_64` string-table relocations (distinguishing `NULL` slots from valid string pointers) alongside `llvm-objcopy-19 --dump-section` for `.brand_contract` and `.brand_contract_enum`.
 
 > **Notes:**
-> - Promoted `IRES_MAX_FILE_BYTES` in `src/kernel/icon_store.c` and `IRES_NAME_TABLE_MAX` in `tools/irespack.c` so both limits are compiler-evaluated directly.
-> - Updated `make_tree()` in `scripts/tests/test_brand_contract.py` to populate read-only headers via a cached hardlink template; added `ToolchainError` distinction and clean-checkout / stale `compile_commands.json` tests.
+> - Promoted `IRES_MAX_FILE_BYTES`, `IRES_NAME_TABLE_MAX`, and `XCUR_DIST_CUTOFF` so every published limit and cutoff is compiler-evaluated directly.
+> - Evaluates production `Makefile` flags (`CC`, `HOST_CC`, `OBJCOPY`, `CFLAGS`, `SIMD_CFLAGS`), checks active macro redefinitions via `-dD -E`, validates wire/loader field widths and signedness, and reaps compiler process groups.
+> - Updated `test_brand_contract.py` (88 tests) and `test_lane_bus_integrator.py` staged Brand fixtures with full header trees.
 
 ## 18. Avoid duplicate display writes during drags
 

@@ -3284,6 +3284,12 @@ def test_unauthorized_worker_refusal_locked_requests_and_staged_brand_gate(four_
             dst_p = primary / rel
             dst_p.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src_p, dst_p)
+    shutil.copytree(REPO / "include", primary / "include", dirs_exist_ok=True)
+    shutil.copy2(REPO / "tools" / "stb_image.h", primary / "tools" / "stb_image.h")
+    for hdr in (REPO / "src" / "kernel").rglob("*.h"):
+        dst_h = primary / hdr.relative_to(REPO)
+        dst_h.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(hdr, dst_h)
     icon_src_dir = REPO / "resources" / "icons" / "src"
     if icon_src_dir.is_dir():
         shutil.copytree(icon_src_dir, primary / "resources" / "icons" / "src", dirs_exist_ok=True)
@@ -3308,6 +3314,7 @@ def test_unauthorized_worker_refusal_locked_requests_and_staged_brand_gate(four_
         capture_output=True, text=True, env=env_wt,
     )
     assert gate_fail.returncode != 0, gate_fail.stdout + gate_fail.stderr
+    assert "stale" in (gate_fail.stdout + gate_fail.stderr), gate_fail.stdout + gate_fail.stderr
     # Run real brand_contract.py in wt14 -> writes claim-bound pending request, leaves brand-contract.json untouched.
     gen_r = subprocess.run(
         [sys.executable, str(wt14 / "scripts" / "brand_contract.py"), "--root", str(wt14)],
