@@ -11,6 +11,7 @@
  * ============================================================================ */
 
 #include "desktop/gallery.h"
+#include "ui_access.h"
 #include "desktop/controls.h"
 #include "desktop/terminal.h"
 #include "desktop/wm.h"
@@ -125,6 +126,8 @@ void gallery_open(void)
 
     gallery_handle = h;
     gallery_created = 0;
+    wm_set_window_accessible_metadata(h, "Interactive control gallery window",
+                                      "app.gallery.main");
 
     /* Clear client area */
     {
@@ -150,6 +153,8 @@ void gallery_open(void)
     lbl_body = ctrl_create_label(h, CARD_PAD + 4, 98, 280, 16,
                                  "Type in the box below:", 0xFFC0C0C0);
     tb_input = ctrl_create_textbox(h, CARD_PAD + 4, 120, 280, 26);
+    if (tb_input >= 0)
+        ctrl_set_accessible_name(h, tb_input, "Gallery Text Input");
 
     /* == Section 3: ScrollBars (y=162) == */
     sb_horiz = ctrl_create_scrollbar(h, CARD_PAD + 4, 184, 240, 18,
@@ -171,6 +176,8 @@ void gallery_open(void)
         wm_focus_window(terminal_get_handle());
     }
     wm_mark_dirty();
+    if (ui_access_ready())
+        ui_access_rebuild_window(h);
 
     klog(LOG_INFO, "GALLERY", "Control Gallery opened");
 }

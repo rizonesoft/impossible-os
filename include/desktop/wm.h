@@ -14,8 +14,10 @@
 
 /* ---- Constants ---- */
 
-#define WM_MAX_WINDOWS     32
-#define WM_TITLE_MAX       64
+#define WM_MAX_WINDOWS          32
+#define WM_TITLE_MAX            64
+#define WM_ACCESSIBLE_DESC_MAX  128
+#define WM_INVENTORY_ID_MAX     64
 #define WM_TITLEBAR_HEIGHT 32
 #define WM_BORDER_WIDTH    1
 #define WM_CORNER_RADIUS   THEME_RADIUS_WINDOW  /* 8 px per docs/design/shell.md#window-chrome */
@@ -75,6 +77,8 @@ struct wm_window {
     uint8_t  pre_min_maximized;     /* 1 if maximized prior to minimize */
     uint32_t flags;
     char     title[WM_TITLE_MAX];
+    char     accessible_desc[WM_ACCESSIBLE_DESC_MAX];
+    char     inventory_id[WM_INVENTORY_ID_MAX];
     gfx_surface_t client;
     gfx_shadow_t shadow;
     int32_t  z_order;               /* higher = on top */
@@ -282,9 +286,39 @@ uint32_t wm_get_window_generation(int handle);
 void wm_snapshot_focused_target(int32_t *out_handle, uint32_t *out_gen,
                                 uint32_t *out_focus_rev);
 
+/* Coherent snapshot of an active window's geometry, flags, title, and
+ * accessibility metadata copied atomically under s_close_lock. */
+typedef struct {
+    int32_t  handle;
+    uint32_t generation;
+    int32_t  x;
+    int32_t  y;
+    uint32_t width;
+    uint32_t height;
+    uint32_t flags;
+    char     title[WM_TITLE_MAX];
+    char     accessible_desc[WM_ACCESSIBLE_DESC_MAX];
+    char     inventory_id[WM_INVENTORY_ID_MAX];
+} wm_window_snapshot_t;
+
+/* Atomically snapshot an active non-closing window under s_close_lock.
+ * If expected_gen != 0, fails with -1 when the window generation differs.
+ * Returns 0 on success, -1 if invalid/inactive/closing/mismatched, -2 if out is NULL. */
+int wm_snapshot_window(int handle, uint32_t expected_gen, wm_window_snapshot_t *out);
+
+/* Set accessible description and inventory ID for an active window under s_close_lock.
+ * Passing NULL clears that field. Returns 0 on success, -1 if invalid/inactive/closing. */
+int wm_set_window_accessible_metadata(int handle, const char *description,
+                                      const char *inventory_id);
+
 /* Bump the global input-focus revision (called on control focus or caret
  * changes so in-flight queued keys from before the click are invalidated). */
 void wm_bump_input_focus_rev(void);
+
+/* Atomically check that (handle, gen) is the active visible non-minimized
+ * focused window and increment s_input_focus_rev under a single s_close_lock
+ * acquisition. Returns 1 if bumped, 0 otherwise. */
+int wm_bump_input_focus_if_active(int32_t handle, uint32_t gen);
 
 /* Drain all per-window pending close requests in thread context and destroy
  * each window whose generation still matches its queued request. Called once

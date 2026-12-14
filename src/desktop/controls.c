@@ -73,15 +73,9 @@ static uint32_t ctrl_bump_claim_rev_locked(int window_handle, uint32_t window_ge
 
 static void ctrl_bump_input_focus_if_active_window(int window_handle, uint32_t window_gen)
 {
-    int32_t foc_wh = -1;
-    uint32_t foc_gen = 0u;
-    uint32_t foc_rev = 0u;
-
     if (window_gen == 0u)
         return;
-    wm_snapshot_focused_target(&foc_wh, &foc_gen, &foc_rev);
-    if (foc_wh == window_handle && foc_gen == window_gen)
-        wm_bump_input_focus_rev();
+    (void)wm_bump_input_focus_if_active((int32_t)window_handle, window_gen);
 }
 static uintptr_t           ctrl_windows_phys;
 static uint64_t            ctrl_windows_pages;

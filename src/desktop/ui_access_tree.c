@@ -87,6 +87,9 @@ typedef struct {
     uint32_t                   w;
     uint32_t                   h;
     uint32_t                   flags;
+    char                       title[WM_TITLE_MAX];
+    char                       accessible_desc[WM_ACCESSIBLE_DESC_MAX];
+    char                       inventory_id[WM_INVENTORY_ID_MAX];
     uint8_t                    has_controls;
     struct ctrl_window         controls;
     uint32_t                   ctrl_focus_claim_rev;
@@ -1132,9 +1135,7 @@ static void uia_populate_control_node(ui_node_t *node,
 static int uia_snapshot_one_window(int32_t h, uia_win_stage_t *ws)
 {
     uint32_t wgen = wm_get_window_generation(h);
-    int32_t wx = 0, wy = 0;
-    uint32_t ww = 0, wh = 0;
-    uint32_t wflags;
+    wm_window_snapshot_t wsnap;
     uint64_t lflags;
     int prov_idx = -1;
     uint32_t prov_gen = 0u;
@@ -1144,21 +1145,20 @@ static int uia_snapshot_one_window(int32_t h, uia_win_stage_t *ws)
 
     if (wgen == 0u)
         return -1;
-    if (wm_get_window_rect(h, &wx, &wy, &ww, &wh) != 0)
-        return -1;
-    wflags = wm_get_window_flags(h);
-
-    if (wm_get_window_generation(h) != wgen)
+    if (wm_snapshot_window(h, wgen, &wsnap) != 0)
         return -1;
 
     memset(ws, 0, sizeof(*ws));
     ws->handle = h;
-    ws->gen = wgen;
-    ws->x = wx;
-    ws->y = wy;
-    ws->w = ww;
-    ws->h = wh;
-    ws->flags = wflags;
+    ws->gen = wsnap.generation;
+    ws->x = wsnap.x;
+    ws->y = wsnap.y;
+    ws->w = wsnap.width;
+    ws->h = wsnap.height;
+    ws->flags = wsnap.flags;
+    uia_str_copy(ws->title, wsnap.title, WM_TITLE_MAX);
+    uia_str_copy(ws->accessible_desc, wsnap.accessible_desc, WM_ACCESSIBLE_DESC_MAX);
+    uia_str_copy(ws->inventory_id, wsnap.inventory_id, WM_INVENTORY_ID_MAX);
 
     if (ctrl_snapshot_window(h, wgen, &ws->controls) == 0)
         ws->has_controls = 1;
@@ -1249,17 +1249,15 @@ static int uia_snapshot_one_window(int32_t h, uia_win_stage_t *ws)
 
 static int uia_revalidate_window_snapshot(const uia_win_stage_t *ws)
 {
-    int32_t wx = 0, wy = 0;
-    uint32_t ww = 0, wh = 0;
-    uint32_t wflags;
+    wm_window_snapshot_t wsnap;
 
-    if (wm_get_window_generation(ws->handle) != ws->gen)
+    if (wm_snapshot_window(ws->handle, ws->gen, &wsnap) != 0)
         return -1;
-    if (wm_get_window_rect(ws->handle, &wx, &wy, &ww, &wh) != 0)
+    if (wsnap.x != ws->x || wsnap.y != ws->y ||
+        wsnap.width != ws->w || wsnap.height != ws->h ||
+        wsnap.flags != ws->flags) {
         return -1;
-    wflags = wm_get_window_flags(ws->handle);
-    if (wx != ws->x || wy != ws->y || ww != ws->w || wh != ws->h || wflags != ws->flags)
-        return -1;
+    }
     return 0;
 }
 
@@ -1385,7 +1383,12 @@ static int uia_build_window_in_stage_locked(const uia_win_stage_t *ws,
     wn->fg_color = 0u;
     wn->bg_color = 0u;
     wn->tab_index = -1;
-    uia_format_window_fallback_name(ws->handle, wn->name, UI_ACCESS_NAME_MAX);
+    if (ws->title[0] != '\0')
+        uia_str_copy(wn->name, ws->title, UI_ACCESS_NAME_MAX);
+    else
+        uia_format_window_fallback_name(ws->handle, wn->name, UI_ACCESS_NAME_MAX);
+    uia_str_copy(wn->description, ws->accessible_desc, UI_ACCESS_DESC_MAX);
+    uia_str_copy(wn->inventory_id, ws->inventory_id, UI_ACCESS_INVENTORY_MAX);
     wn->owner_kind = UI_OWNER_WINDOW;
     wn->window_handle = ws->handle;
     wn->window_gen = ws->gen;
@@ -2217,13 +2220,21 @@ uint32_t ui_access_rebuild_window(int32_t window_handle)
             }
 
             if (!capture_failed && foc_wh >= 0 && foc_wh != window_handle && foc_gen != 0u) {
+                wm_window_snapshot_t dsnap;
                 pre_dest_ctrl_rev = ctrl_get_window_revision(foc_wh, foc_gen);
-                if (wm_get_window_generation(foc_wh) == foc_gen &&
-                    wm_get_window_rect(foc_wh, &dest_ws->x, &dest_ws->y,
-                                       &dest_ws->w, &dest_ws->h) == 0) {
+                if (wm_snapshot_window(foc_wh, foc_gen, &dsnap) == 0) {
                     dest_ws->handle = foc_wh;
-                    dest_ws->gen = foc_gen;
-                    dest_ws->flags = wm_get_window_flags(foc_wh);
+                    dest_ws->gen = dsnap.generation;
+                    dest_ws->x = dsnap.x;
+                    dest_ws->y = dsnap.y;
+                    dest_ws->w = dsnap.width;
+                    dest_ws->h = dsnap.height;
+                    dest_ws->flags = dsnap.flags;
+                    uia_str_copy(dest_ws->title, dsnap.title, WM_TITLE_MAX);
+                    uia_str_copy(dest_ws->accessible_desc, dsnap.accessible_desc,
+                                 WM_ACCESSIBLE_DESC_MAX);
+                    uia_str_copy(dest_ws->inventory_id, dsnap.inventory_id,
+                                 WM_INVENTORY_ID_MAX);
                     if (ctrl_snapshot_window(foc_wh, foc_gen, &dest_ws->controls) == 0)
                         dest_ws->has_controls = 1;
                     dest_ws->ctrl_focus_claim_rev =
@@ -2765,45 +2776,36 @@ int ui_access_upsert_node(const ui_node_desc_t *desc, ui_node_id_t *out_id)
         return UI_ACCESS_ERR_INVALID;
     }
 
-    /* Capture live owning window geometry & per-window focus claim rev OUTSIDE s_uia_lock
-     * so post-move/post-resize upserts bind to current geometry and never double-translate.
-     * Retry up to 3 times if a concurrent rebuild/publish advances tree_rev before we lock. */
-    for (int attempt = 0; attempt < 3; attempt++) {
-        uint32_t rev_before = __atomic_load_n(&s_uia->tree_rev, __ATOMIC_ACQUIRE);
-        memset(&cmeta, 0, sizeof(cmeta));
-        cmeta.declared_visible = (desc->states & UI_STATE_VISIBLE) ? 1u : 0u;
-        cmeta.declared_unavailable = (desc->states & UI_STATE_UNAVAILABLE) ? 1u : 0u;
-        if (desc->window_handle >= 0 && desc->window_gen != 0u) {
-            int32_t wx = 0, wy = 0;
-            uint32_t ww = 0u, wh = 0u;
-            uint32_t wflags;
-            cmeta.ctrl_focus_claim_rev =
-                ctrl_get_window_focus_claim_rev(desc->window_handle, desc->window_gen);
-            if (wm_get_window_generation(desc->window_handle) == desc->window_gen &&
-                wm_get_window_rect(desc->window_handle, &wx, &wy, &ww, &wh) == 0) {
-                wflags = wm_get_window_flags(desc->window_handle);
-                if (wm_get_window_generation(desc->window_handle) == desc->window_gen) {
-                    cmeta.owner_x = wx;
-                    cmeta.owner_y = wy;
-                    if (wflags & WM_FLAG_DECORATED) {
-                        cmeta.owner_w = ww + 2u * WM_BORDER_WIDTH;
-                        cmeta.owner_h = wh + WM_TITLEBAR_HEIGHT + WM_BORDER_WIDTH;
-                    } else {
-                        cmeta.owner_w = ww;
-                        cmeta.owner_h = wh;
-                    }
-                    cmeta.has_owner_geom = 1u;
-                }
+    /* Capture live owning window geometry & per-window focus claim rev ONCE outside
+     * s_uia_lock using an atomic wm_snapshot_window() copy so post-move/post-resize
+     * upserts bind to the descriptor's coherent WM geometry without tearing or rebinding.
+     * Recording pub_seq_before guarantees an older parent sample can never invalidate a
+     * descendant published concurrently after this snapshot. */
+    uint32_t pub_seq_before = __atomic_load_n(&s_uia->custom_publish_seq, __ATOMIC_ACQUIRE);
+    memset(&cmeta, 0, sizeof(cmeta));
+    cmeta.declared_visible = (desc->states & UI_STATE_VISIBLE) ? 1u : 0u;
+    cmeta.declared_unavailable = (desc->states & UI_STATE_UNAVAILABLE) ? 1u : 0u;
+    if (desc->window_handle >= 0 && desc->window_gen != 0u) {
+        wm_window_snapshot_t wsnap;
+        cmeta.ctrl_focus_claim_rev =
+            ctrl_get_window_focus_claim_rev(desc->window_handle, desc->window_gen);
+        if (wm_snapshot_window(desc->window_handle, desc->window_gen, &wsnap) == 0) {
+            cmeta.owner_x = wsnap.x;
+            cmeta.owner_y = wsnap.y;
+            if (wsnap.flags & WM_FLAG_DECORATED) {
+                cmeta.owner_w = wsnap.width + 2u * WM_BORDER_WIDTH;
+                cmeta.owner_h = wsnap.height + WM_TITLEBAR_HEIGHT + WM_BORDER_WIDTH;
+            } else {
+                cmeta.owner_w = wsnap.width;
+                cmeta.owner_h = wsnap.height;
             }
+            cmeta.has_owner_geom = 1u;
         }
-
-        wm_snapshot_focused_target(&foc_wh, &foc_gen, &foc_rev);
-
-        spin_lock_irqsave(&s_uia_lock, &flags);
-        if (s_uia->tree_rev == rev_before || attempt == 2)
-            break;
-        spin_unlock_irqrestore(&s_uia_lock, flags);
     }
+
+    wm_snapshot_focused_target(&foc_wh, &foc_gen, &foc_rev);
+
+    spin_lock_irqsave(&s_uia_lock, &flags);
     pslot = uia_find_slot_locked(desc->parent_id);
     if (pslot < 0) {
         ui_node_id_t next_id = s_uia->next_node_id;
@@ -2928,8 +2930,9 @@ int ui_access_upsert_node(const ui_node_desc_t *desc, ui_node_id_t *out_id)
                     if (cmeta.has_owner_geom &&
                         cn_i->window_handle == n->window_handle &&
                         cn_i->window_gen == n->window_gen) {
-                        if (cm_i->owner_w != cmeta.owner_w ||
-                            cm_i->owner_h != cmeta.owner_h) {
+                        if ((int32_t)(cm_i->publish_seq - pub_seq_before) <= 0 &&
+                            (cm_i->owner_w != cmeta.owner_w ||
+                             cm_i->owner_h != cmeta.owner_h)) {
                             desc_geom_mismatch = 1;
                         }
                     } else {

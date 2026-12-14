@@ -8,6 +8,7 @@
  * ============================================================================ */
 
 #include "desktop/desktop.h"
+#include "ui_access.h"
 #include "gfx.h"
 #include "kernel/drivers/framebuffer.h"
 #include "desktop/font.h"       /* bitmap font -- kept for early boot fallback */
@@ -130,6 +131,7 @@ static uint32_t slen(const char *s)
 void desktop_init(void)
 {
     theme_init();
+    ui_access_init();
     /* Load wallpaper from Registry path (JPEG/PNG, runtime decoded) */
     load_wallpaper();
 }

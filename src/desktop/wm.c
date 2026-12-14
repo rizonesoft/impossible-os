@@ -24,6 +24,7 @@
 #include "desktop/controls.h"
 #include "desktop/gallery.h"
 #include "desktop/terminal.h"
+#include "ui_access.h"
 #include "kernel/drivers/framebuffer.h"
 #include "kernel/drivers/keyboard.h"
 #include "kernel/input.h"
@@ -963,6 +964,9 @@ int wm_create_window(const char *title, int32_t x, int32_t y,
     w->min_hover = 0;
     w->max_hover = 0;
     w->mica_color = 0;
+    str_copy(w->title, title_buf, WM_TITLE_MAX);
+    w->accessible_desc[0] = '\0';
+    w->inventory_id[0] = '\0';
     {
         uint64_t cflags;
         spin_lock_irqsave(&s_close_lock, &cflags);
@@ -978,8 +982,6 @@ int wm_create_window(const char *title, int32_t x, int32_t y,
         w->active = 1;
         spin_unlock_irqrestore(&s_close_lock, cflags);
     }
-
-    str_copy(w->title, title_buf, WM_TITLE_MAX);
 
     /* Place on top of all existing windows */
     {
@@ -1125,13 +1127,19 @@ void wm_destroy_window(int handle)
 
 void wm_move_window(int handle, int32_t x, int32_t y)
 {
+    uint64_t cflags;
+
     if (handle < 0 || handle >= WM_MAX_WINDOWS)
         return;
-    if (!windows[handle].active)
-        return;
 
+    spin_lock_irqsave(&s_close_lock, &cflags);
+    if (!windows[handle].active || windows[handle].closing) {
+        spin_unlock_irqrestore(&s_close_lock, cflags);
+        return;
+    }
     windows[handle].x = x;
     windows[handle].y = y;
+    spin_unlock_irqrestore(&s_close_lock, cflags);
     mark_dirty();
 }
 
@@ -1993,6 +2001,79 @@ void wm_bump_input_focus_rev(void)
     spin_lock_irqsave(&s_close_lock, &cflags);
     s_input_focus_rev++;
     spin_unlock_irqrestore(&s_close_lock, cflags);
+}
+
+int wm_bump_input_focus_if_active(int32_t handle, uint32_t gen)
+{
+    uint64_t cflags;
+    int bumped = 0;
+
+    if (gen == 0u || handle < 0 || handle >= WM_MAX_WINDOWS)
+        return 0;
+
+    spin_lock_irqsave(&s_close_lock, &cflags);
+    if (focused_window == (int)handle &&
+        windows[handle].active && !windows[handle].closing &&
+        (windows[handle].flags & WM_FLAG_VISIBLE) &&
+        !(windows[handle].flags & WM_FLAG_MINIMIZED) &&
+        windows[handle].generation == gen) {
+        s_input_focus_rev++;
+        bumped = 1;
+    }
+    spin_unlock_irqrestore(&s_close_lock, cflags);
+    return bumped;
+}
+
+int wm_snapshot_window(int handle, uint32_t expected_gen, wm_window_snapshot_t *out)
+{
+    uint64_t cflags;
+    struct wm_window *w;
+
+    if (!out)
+        return -2;
+    if (handle < 0 || handle >= WM_MAX_WINDOWS)
+        return -1;
+
+    w = &windows[handle];
+    spin_lock_irqsave(&s_close_lock, &cflags);
+    if (!w->active || w->closing || w->generation == 0u ||
+        (expected_gen != 0u && w->generation != expected_gen)) {
+        spin_unlock_irqrestore(&s_close_lock, cflags);
+        return -1;
+    }
+    out->handle = (int32_t)handle;
+    out->generation = w->generation;
+    out->x = w->x;
+    out->y = w->y;
+    out->width = w->width;
+    out->height = w->height;
+    out->flags = w->flags;
+    str_copy(out->title, w->title, WM_TITLE_MAX);
+    str_copy(out->accessible_desc, w->accessible_desc, WM_ACCESSIBLE_DESC_MAX);
+    str_copy(out->inventory_id, w->inventory_id, WM_INVENTORY_ID_MAX);
+    spin_unlock_irqrestore(&s_close_lock, cflags);
+    return 0;
+}
+
+int wm_set_window_accessible_metadata(int handle, const char *description,
+                                      const char *inventory_id)
+{
+    uint64_t cflags;
+    struct wm_window *w;
+
+    if (handle < 0 || handle >= WM_MAX_WINDOWS)
+        return -1;
+
+    w = &windows[handle];
+    spin_lock_irqsave(&s_close_lock, &cflags);
+    if (!w->active || w->closing) {
+        spin_unlock_irqrestore(&s_close_lock, cflags);
+        return -1;
+    }
+    str_copy(w->accessible_desc, description ? description : "", WM_ACCESSIBLE_DESC_MAX);
+    str_copy(w->inventory_id, inventory_id ? inventory_id : "", WM_INVENTORY_ID_MAX);
+    spin_unlock_irqrestore(&s_close_lock, cflags);
+    return 0;
 }
 
 void wm_snapshot_focused_target(int32_t *out_handle, uint32_t *out_gen,
@@ -3096,6 +3177,10 @@ void wm_composite(void)
 
     /* Draw start menu if open (overlays taskbar) */
     desktop_draw_start_menu();
+
+    /* Keep the UIA semantic tree synchronized with every composited frame */
+    if (ui_access_ready())
+        ui_access_rebuild_tree();
 }
 
 /* ============================================================================

@@ -1772,6 +1772,84 @@ static void test_uia_custom_subtrees_churn_and_rollback(void)
     uia_test_teardown();
 }
 
+static void test_uia_window_metadata_and_atomic_focus_rev(void)
+{
+    int w1, w2;
+    uint32_t g1, g2;
+    ui_node_id_t w1_id, w2_id;
+    ui_node_t n1, n2;
+    wm_window_snapshot_t snap;
+    int32_t foc_wh = -1;
+    uint32_t foc_gen = 0u, rev_before = 0u, rev_after = 0u;
+
+    uia_test_setup();
+
+    w1 = wm_test_create_window_ex("Settings Panel", 40, 50, 320, 200, WM_DEFAULT_FLAGS);
+    w2 = wm_test_create_window_ex("", 120, 90, 240, 160, WM_DEFAULT_FLAGS);
+    TEST_ASSERT(w1 >= 0 && w2 >= 0, "create titled and untitled windows");
+    g1 = wm_get_window_generation(w1);
+    g2 = wm_get_window_generation(w2);
+
+    TEST_ASSERT_EQ(wm_set_window_accessible_metadata(w1, "System configuration window",
+                                                     "app.settings.main"),
+                   0, "set window accessible metadata");
+
+    /* Coherent WM snapshot verifies title, metadata, and generation guard */
+    memset(&snap, 0, sizeof(snap));
+    TEST_ASSERT_EQ(wm_snapshot_window(w1, g1, &snap), 0, "snapshot w1 succeeds");
+    TEST_ASSERT_EQ(strcmp(snap.title, "Settings Panel"), 0, "snapshot title matches");
+    TEST_ASSERT_EQ(strcmp(snap.accessible_desc, "System configuration window"), 0,
+                   "snapshot accessible_desc matches");
+    TEST_ASSERT_EQ(strcmp(snap.inventory_id, "app.settings.main"), 0,
+                   "snapshot inventory_id matches");
+    TEST_ASSERT_EQ(wm_snapshot_window(w1, g1 + 1u, &snap), -1,
+                   "snapshot rejects mismatched generation");
+
+    /* Full rebuild publishes caption, description, inventory_id; empty title uses fallback */
+    TEST_ASSERT(ui_access_rebuild_tree() >= 3u, "full rebuild publishes windows");
+    w1_id = ui_access_find_window_node(w1, g1);
+    w2_id = ui_access_find_window_node(w2, g2);
+    TEST_ASSERT(w1_id != UI_NODE_ID_NONE && w2_id != UI_NODE_ID_NONE, "find window nodes");
+    TEST_ASSERT_EQ(ui_access_get_node(w1_id, &n1), UI_ACCESS_OK, "get w1 node");
+    TEST_ASSERT_EQ(ui_access_get_node(w2_id, &n2), UI_ACCESS_OK, "get w2 node");
+    TEST_ASSERT_EQ(strcmp(n1.name, "Settings Panel"), 0, "w1 node uses displayed caption");
+    TEST_ASSERT_EQ(strcmp(n1.description, "System configuration window"), 0,
+                   "w1 node preserves description");
+    TEST_ASSERT_EQ(strcmp(n1.inventory_id, "app.settings.main"), 0,
+                   "w1 node preserves inventory_id");
+    TEST_ASSERT(n2.name[0] == 'W' && n2.name[1] == 'i', "untitled window uses fallback name");
+
+    /* Partial rebuild preserves updated caption/metadata */
+    TEST_ASSERT_EQ(wm_set_window_accessible_metadata(w1, "Updated settings view",
+                                                     "app.settings.v2"),
+                   0, "update w1 accessible metadata");
+    (void)ui_access_rebuild_window(w1);
+    TEST_ASSERT_EQ(ui_access_get_node(w1_id, &n1), UI_ACCESS_OK, "get w1 node after partial");
+    TEST_ASSERT_EQ(strcmp(n1.name, "Settings Panel"), 0, "w1 caption preserved after partial");
+    TEST_ASSERT_EQ(strcmp(n1.description, "Updated settings view"), 0,
+                   "w1 description updated on partial rebuild");
+    TEST_ASSERT_EQ(strcmp(n1.inventory_id, "app.settings.v2"), 0,
+                   "w1 inventory_id updated on partial rebuild");
+
+    /* Atomic wm_bump_input_focus_if_active: focus switch from w1 to w2 means
+     * a delayed bump for w1 or stale gen never invalidates w2's input_focus_rev. */
+    wm_focus_window(w2);
+    wm_snapshot_focused_target(&foc_wh, &foc_gen, &rev_before);
+    TEST_ASSERT_EQ(foc_wh, w2, "w2 is focused");
+    TEST_ASSERT_EQ(wm_bump_input_focus_if_active(w1, g1), 0,
+                   "inactive w1 cannot bump active w2 input_focus_rev");
+    TEST_ASSERT_EQ(wm_bump_input_focus_if_active(w2, g2 + 1u), 0,
+                   "stale w2 gen cannot bump input_focus_rev");
+    wm_snapshot_focused_target(&foc_wh, &foc_gen, &rev_after);
+    TEST_ASSERT_EQ(rev_after, rev_before, "w2 input_focus_rev preserved");
+    TEST_ASSERT_EQ(wm_bump_input_focus_if_active(w2, g2), 1,
+                   "active w2 with matching gen bumps input_focus_rev");
+    wm_snapshot_focused_target(&foc_wh, &foc_gen, &rev_after);
+    TEST_ASSERT_EQ(rev_after, rev_before + 1u, "w2 input_focus_rev advanced by 1");
+
+    uia_test_teardown();
+}
+
 void test_register_ui_access(void)
 {
     test_suite_register_cat("UI Access: tree rebuild and stable IDs",
@@ -1786,6 +1864,8 @@ void test_register_ui_access(void)
                             test_uia_text_surface_provider_and_lifecycle, TEST_CAT_DESKTOP);
     test_suite_register_cat("UI Access: custom subtrees churn and rollback",
                             test_uia_custom_subtrees_churn_and_rollback, TEST_CAT_DESKTOP);
+    test_suite_register_cat("UI Access: window metadata and atomic focus rev",
+                            test_uia_window_metadata_and_atomic_focus_rev, TEST_CAT_DESKTOP);
 }
 
 #endif /* KERNEL_TESTS */

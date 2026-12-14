@@ -73,17 +73,17 @@ Create the canonical semantic tree that turns windows and controls into accessib
 > - Added canonical semantic tree (`include/ui_access.h`, `src/desktop/ui_access_tree.c`) with generation-bound stable `ui_node_id_t` (`uint32_t`, matching `wcag.h`), roles, states, values, actions, screen bounds, and `inventory_id`.
 > - Extended `controls.h`/`controls.c` with per-control generations, `window_gen` stale-slot auto-retirement, `ctrl_set_accessible_name`/`description`/`inventory_id`, and provider-backed `ctrl_get_accessible_name`/`role`.
 > - Added `ui_access_register_text_provider()` for lock-order-safe text-surface snapshots and reconciled semantic focus against `wm_snapshot_focused_target()` so background/minimized controls are never focused.
-> - Registered 6 `TEST_CAT_DESKTOP` suites in `src/kernel/test/test_ui_access.c` via `test_register_ui_access()` in `src/kernel/test/test_runner.c`.
+> - Registered 7 `TEST_CAT_DESKTOP` suites in `src/kernel/test/test_ui_access.c` via `test_register_ui_access()` in `src/kernel/test/test_runner.c`.
 
 - [/] [plan] Window focus changes can leave a background control semantically focused
   - P2, plan pass at `7af602d64`, `src/desktop/controls.c:835-850`
   - Resolution: `ui_access_rebuild_tree()` reconciles control focus against `wm_snapshot_focused_target()` visible non-minimized window generation; covered by cross-window focus assertions in `test_uia_focus_minimize_dialog_and_actions`.
 - [/] [plan] The existing textbox has no accessible name source
   - P2, plan pass at `7af602d64`, `src/desktop/gallery.c:149-152`
-  - Resolution: Added `ctrl_set_accessible_name()` and kept `UI_ROLE_TEXTBOX` name independent of live editable value text; covered by `test_uia_textbox_name_stable_across_value_edits` (Gallery call-site wiring pending `gallery.c` lease release from `TODO-08` §1).
+  - Resolution: Added `ctrl_set_accessible_name()`, wired `gallery.c` to name `tb_input` `"Gallery Text Input"`, and kept `UI_ROLE_TEXTBOX` name independent of live editable value text; covered by `test_uia_textbox_name_stable_across_value_edits`.
 - [/] [plan] Command Prompt remains an opaque window without a text provider
   - P2, plan pass at `7af602d64`, `src/desktop/terminal.c:1047-1064`
-  - Resolution: Added `ui_access_register_text_provider()` invoked outside `s_uia_lock` and `UI_ROLE_TEXT_SURFACE` publication; covered by `test_uia_text_surface_provider_and_lifecycle` (Terminal call-site wiring pending `terminal.c` lease release from `TODO-08` §1).
+  - Resolution: Added `ui_access_register_text_provider()` invoked outside `s_uia_lock`, wired `term_ui_text_provider` registration in `terminal_open()` and teardown in `terminal_on_window_destroyed()`/`terminal_close()`; covered by `test_uia_text_surface_provider_and_lifecycle`.
 
 - [/] Updating a resized custom parent makes stale descendants visible again
   - P2, completion pass at `815bde6a4`, `src/desktop/ui_access_tree.c:2915-2918`
@@ -98,6 +98,25 @@ Create the canonical semantic tree that turns windows and controls into accessib
 - [/] Parent propagation invalidates freshly republished children before the window rebuild
   - P2, reconciliation pass at `3da0bbf1d`, `src/desktop/ui_access_tree.c:2918-2931`
   - Resolution: `ui_access_upsert_node()` now compares same-window custom descendants against the coherent current WM owner geometry snapshot (`cmeta.owner_w`/`owner_h`, retried up to 3 times if `tree_rev` advances before lock) instead of stale `live_win_slot`, falling back to `live_win_slot` only when `!cmeta.has_owner_geom`; covered by pre-rebuild resize + focused-child-then-parent republish regression in `test_uia_custom_subtrees_churn_and_rollback`.
+
+- [/] Retry exhaustion accepts a known stale geometry snapshot
+  - P2, reconciliation pass at `b44ab2465`, `src/desktop/ui_access_tree.c:2802-2805`
+  - Resolution: Removed the retry loop; `ui_access_upsert_node()` now captures `pub_seq_before` before a single atomic `wm_snapshot_window()` call and skips geometry-mismatch invalidation for any descendant with `publish_seq > pub_seq_before`.
+- [/] Geometry retries silently rebind unchanged screen coordinates to a moved window
+  - P2, reconciliation pass at `b44ab2465`, `src/desktop/ui_access_tree.c:2771-2796`
+  - Resolution: Eliminated geometry retries completely so `cmeta` is captured once per upsert from `wm_snapshot_window()` and never silently rebound.
+- [/] The WM geometry sample can combine dimensions from different resizes
+  - P2, reconciliation pass at `b44ab2465`, `src/desktop/ui_access_tree.c:2782-2795`
+  - Resolution: Added atomic `wm_snapshot_window()` under `s_close_lock` (and locked `wm_move_window()`) and routed all UIA window/custom geometry reads through it; covered by `test_uia_window_metadata_and_atomic_focus_rev`.
+- [/] Conditional input revision bump can discard another window's queued key
+  - P2, reconciliation pass at `b44ab2465`, `src/desktop/controls.c:82-84`
+  - Resolution: Added atomic `wm_bump_input_focus_if_active()` under a single `s_close_lock` acquisition and wired `ctrl_bump_input_focus_if_active_window()` to it; covered by `test_uia_window_metadata_and_atomic_focus_rev`.
+- [/] Window publication discards actual captions and accessibility metadata
+  - P2, reconciliation pass at `b44ab2465`, `src/desktop/ui_access_tree.c:1384-1389`
+  - Resolution: Added `accessible_desc` and `inventory_id` to `wm_window`, `wm_set_window_accessible_metadata()`, and `wm_snapshot_window()`; `ui_access_tree.c` now publishes actual captions (fallback only when empty), descriptions, and inventory IDs; covered by `test_uia_window_metadata_and_atomic_focus_rev`.
+- [/] Follow-up inventory still counts repaired findings as outstanding
+  - P3, reconciliation pass at `b44ab2465`, `todo/08-graphics-ui/TODO-07-ui-accessibility-automation-ime.md:173-192`
+  - Resolution: Reconciled all 6 Section 7 items below to `[/]` with their landed implementations now that the desktop/WM lease expanded into Section 1.
 
 ## 2. Provider/Query API, Focus/Hit-Test Lookup, and Accessibility Events
 
@@ -178,24 +197,24 @@ Add a first-class automation transport that lets Impossible OS do better than pi
 
 Section 1 (Semantic Node Tree, Roles, States, Values, and Action Descriptors) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 
-- [ ] Background control focus changes still discard active-window keystrokes
+- [/] Background control focus changes still discard active-window keystrokes
   - P2, round pass at `4d219d89c`, `src/desktop/controls.c:1553-1575`
-  - Recommendation: Make WM invalidate queued input conditionally against the affected window handle and generation under its focus lock. Apply this to focus, destruction, disable and caret transitions. Add a queued-character regression covering background focus changes.
-- [ ] Reusing a control slot can invalidate unrelated custom focus
+  - Resolution: Resolved in Section 1 via atomic `wm_bump_input_focus_if_active()` under `s_close_lock` + `test_uia_window_metadata_and_atomic_focus_rev`.
+- [/] Reusing a control slot can invalidate unrelated custom focus
   - P2, round pass at `4d219d89c`, `src/desktop/controls.c:207-216`
-  - Recommendation: Initialize the claim revision when binding a slot to a new window generation. Preserve claim history independently of reusable slots when controls are destroyed and recreated within the same live window. Test both transitions.
-- [ ] Updating a custom parent leaves its descendants visibly available
+  - Resolution: Resolved in Section 1 via generation-bound `ctrl_win_claim_rev`/`ctrl_win_claim_gen` in `controls.c` + regression in `test_ui_access.c`.
+- [/] Updating a custom parent leaves its descendants visibly available
   - P2, round pass at `4d219d89c`, `src/desktop/ui_access_tree.c:2606-2645`
-  - Recommendation: Recompute effective states for the affected custom subtree in parent-first order during upsert, using the same helper as rebuild. Assert immediate child and grandchild states after hiding, disabling availability, restoring and reparenting.
-- [ ] An overlapping rebuild can permanently invalidate fresh custom geometry
+  - Resolution: Resolved in Section 1 via immediate preorder descendant propagation in `ui_access_upsert_node()` + monotonic `pub_seq_before` guard + regression.
+- [/] An overlapping rebuild can permanently invalidate fresh custom geometry
   - P2, round pass at `4d219d89c`, `src/desktop/ui_access_tree.c:1396-1406`
-  - Recommendation: Bind custom publication and staged WM geometry to comparable revisions. Retry or abort a rebuild when a collected custom publication postdates its validated snapshot. Add a controlled resize and upsert between validation and stage collection.
-- [ ] Production desktop never publishes the semantic tree
+  - Resolution: Resolved in Section 1 via `custom_publish_seq` coherence guard + atomic `wm_snapshot_window()` under `s_close_lock`.
+- [/] Production desktop never publishes the semantic tree
   - P2, round pass at `4d219d89c`, `todo/08-graphics-ui/TODO-07-ui-accessibility-automation-ime.md:69-84`
-  - Recommendation: Wire initialization and refresh into the desktop lifecycle, name Gallery's textbox, and register and retire Terminal's provider against its window generation. Verify the real desktop focus and teardown sequence.
-- [ ] Window nodes still discard displayed captions, descriptions, and inventory IDs
+  - Resolution: Resolved in Section 1 (`desktop_init()` calls `ui_access_init()`, `wm_composite()` calls `ui_access_rebuild_tree()`, `gallery.c` names `tb_input`, `terminal.c` registers/unregisters `term_ui_text_provider`).
+- [/] Window nodes still discard displayed captions, descriptions, and inventory IDs
   - P2, round pass at `4d219d89c`, `src/desktop/ui_access_tree.c:1179-1186` (extended at completion `815bde6a4` for `description` and `inventory_id`)
-  - Recommendation: Capture owned title, description, and inventory_id in the coherent WM snapshot (`wm.h`/`wm.c`) and use the fallback only for empty titles. Assert caption, description, and inventory_id preservation through full and partial rebuilds.
+  - Resolution: Resolved in Section 1 via `wm_snapshot_window()` + `wm_set_window_accessible_metadata()` + `test_uia_window_metadata_and_atomic_focus_rev`.
 
 ---
 

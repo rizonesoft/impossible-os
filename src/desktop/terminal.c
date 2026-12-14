@@ -13,6 +13,7 @@
 #include "desktop/terminal.h"
 #include "desktop/wm.h"
 #include "desktop/font.h"
+#include "ui_access.h"
 #include "kernel/drivers/keyboard.h"
 #include "kernel/input.h"
 #include "kernel/klog.h"
@@ -374,6 +375,92 @@ void terminal_report_shell_failure(uint32_t pid, const char *reason)
     }
 }
 
+static void term_copy_cstr(char *dst, const char *src, uint32_t cap)
+{
+    uint32_t i = 0u;
+    if (!dst || cap == 0u)
+        return;
+    if (src) {
+        while (src[i] && i + 1u < cap) {
+            dst[i] = src[i];
+            i++;
+        }
+    }
+    dst[i] = '\0';
+}
+
+static int term_ui_text_provider(int32_t window_handle, uint32_t window_gen,
+                                 ui_text_surface_snapshot_t *out, void *ctx)
+{
+    uint64_t gflags;
+    int rows, cols, last_row, r, c;
+    uint32_t pos = 0u;
+
+    (void)ctx;
+    if (!out)
+        return -1;
+
+    spin_lock_irqsave(&term_grid_lock, &gflags);
+    if (term_handle != (int)window_handle || term_window_gen == 0u ||
+        term_window_gen != window_gen) {
+        spin_unlock_irqrestore(&term_grid_lock, gflags);
+        return -1;
+    }
+
+    term_copy_cstr(out->name, "Command Prompt Terminal", UI_ACCESS_NAME_MAX);
+    term_copy_cstr(out->description, "Command Prompt character grid", UI_ACCESS_DESC_MAX);
+    term_copy_cstr(out->inventory_id, "app.terminal.grid", UI_ACCESS_INVENTORY_MAX);
+    out->x = 0;
+    out->y = 0;
+    out->w = term_client_w;
+    out->h = term_client_h;
+    out->fg_color = TERM_FG;
+    out->bg_color = TERM_BG;
+    out->caret_row = (cursor_row >= 0) ? (uint32_t)cursor_row : 0u;
+    out->caret_col = (cursor_col >= 0) ? (uint32_t)cursor_col : 0u;
+    rows = term_view_rows;
+    cols = term_view_cols;
+    if (rows < 0) rows = 0;
+    if (rows > TERM_MAX_ROWS) rows = TERM_MAX_ROWS;
+    if (cols < 0) cols = 0;
+    if (cols > TERM_MAX_COLS) cols = TERM_MAX_COLS;
+    out->rows = (uint32_t)rows;
+    out->cols = (uint32_t)cols;
+    out->readonly = 0u;
+
+    last_row = (cursor_row >= 0 && cursor_row < rows) ? cursor_row : 0;
+    for (r = rows - 1; r > last_row; r--) {
+        int non_blank = 0;
+        for (c = 0; c < cols; c++) {
+            if (term_cells[r][c] != ' ' && term_cells[r][c] != '\0') {
+                non_blank = 1;
+                break;
+            }
+        }
+        if (non_blank) {
+            last_row = r;
+            break;
+        }
+    }
+
+    for (r = 0; r <= last_row && r < rows && pos + 1u < UI_ACCESS_VALUE_MAX; r++) {
+        int end_c = cols - 1;
+        while (end_c >= 0 &&
+               (term_cells[r][end_c] == ' ' || term_cells[r][end_c] == '\0')) {
+            end_c--;
+        }
+        for (c = 0; c <= end_c && pos + 1u < UI_ACCESS_VALUE_MAX; c++) {
+            char ch = term_cells[r][c];
+            out->text[pos++] = (ch >= 0x20 && ch < 0x7F) ? ch : ' ';
+        }
+        if (r < last_row && pos + 1u < UI_ACCESS_VALUE_MAX)
+            out->text[pos++] = '\n';
+    }
+    out->text[pos] = '\0';
+    spin_unlock_irqrestore(&term_grid_lock, gflags);
+    return 0;
+}
+
 int terminal_open(void)
 {
     int r, c;
@@ -464,6 +551,12 @@ int terminal_open(void)
     __atomic_store_n(&term_bg_dirty, 1, __ATOMIC_RELEASE);
     term_window_gen = wm_get_window_generation(new_handle);
     term_handle = new_handle;
+    wm_set_window_accessible_metadata(new_handle, "Command Prompt terminal window",
+                                      "app.terminal.main");
+    if (ui_access_ready() && term_window_gen != 0u) {
+        (void)ui_access_register_text_provider((int32_t)new_handle, term_window_gen,
+                                               term_ui_text_provider, (void *)0);
+    }
 
     /* Fill window background */
     wm_fill_rect(term_handle, 0, 0, term_client_w, term_client_h, TERM_BG);
@@ -474,6 +567,8 @@ int terminal_open(void)
         wm_raise_window(term_handle);
         wm_focus_window(term_handle);
     }
+    if (ui_access_ready())
+        ui_access_rebuild_window((int32_t)term_handle);
 
     klog(LOG_INFO, "TERM", "Command Prompt window opened (%ux%u chars)",
            (uint64_t)term_view_cols, (uint64_t)term_view_rows);
@@ -553,15 +648,19 @@ int terminal_launch_from_desktop(void)
 
 void terminal_on_window_destroyed(int handle, uint32_t gen)
 {
+    uint32_t unreg_gen = 0u;
     if (handle < 0 || handle >= WM_MAX_WINDOWS)
         return;
     if (term_handle == handle &&
         (term_window_gen == 0u || term_window_gen == gen)) {
+        unreg_gen = (gen != 0u) ? gen : term_window_gen;
         term_handle = -1;
         term_window_gen = 0;
         if (!term_has_live_shell())
             term_session_active = 0;
     }
+    if (unreg_gen != 0u && ui_access_ready())
+        (void)ui_access_unregister_text_provider((int32_t)handle, unreg_gen);
 }
 
 void terminal_close(void)
@@ -579,6 +678,9 @@ void terminal_close(void)
     __atomic_store_n(&term_shell_failed, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&term_no_shell_notified, 0, __ATOMIC_RELEASE);
     spin_unlock_irqrestore(&term_shell_lock, flags);
+
+    if (h >= 0 && h < WM_MAX_WINDOWS && gen != 0u && ui_access_ready())
+        (void)ui_access_unregister_text_provider((int32_t)h, gen);
 
     if (h >= 0 && h < WM_MAX_WINDOWS && gen != 0u &&
         wm_get_window_generation(h) == gen) {
