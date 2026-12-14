@@ -63,6 +63,7 @@ Owner: TODO-08-automation-hardening section 4.
 """
 
 import collections
+import contextlib
 import json
 import os
 import re
@@ -796,8 +797,27 @@ def _staged_source_files(root: Path) -> list[str]:
 # kept for the rest of the invocation, with the staged documents read from it.
 _staged_listing: dict[str, list[str]] = {}
 _staged_deleted: dict[str, set[str]] = {}
+_staged_smoke_paths: dict[str, list[str]] = {}
+_receipt_contexts: dict[str, object] = {}
+_in_gate_session: bool = False
 _staged_docs: dict[tuple[str, str], list[str]] = {}
 _head_docs: dict[tuple[str, str], list[str]] = {}       # HEAD's copies, read with the staged ones
+
+
+@contextlib.contextmanager
+def _gate_session(root: Path):
+    """Scope staged-path and receipt-context caches to a single gate evaluation so standalone
+    helper calls in tests never observe stale state across mutations."""
+    global _in_gate_session
+    prev = _in_gate_session
+    _in_gate_session = True
+    key = str(root)
+    _receipt_contexts.pop(key, None)
+    try:
+        yield
+    finally:
+        _receipt_contexts.pop(key, None)
+        _in_gate_session = prev
 
 
 def _staged_paths(root: Path, fresh: bool = False) -> list[str]:
@@ -806,6 +826,7 @@ def _staged_paths(root: Path, fresh: bool = False) -> list[str]:
     commit as no commit at all and pass it unchecked."""
     key = str(root)
     if fresh:
+        _receipt_contexts.pop(key, None)
         for cache in (_staged_docs, _head_docs):
             for doc in [k for k in cache if k[0] == key]:
                 del cache[doc]
@@ -817,17 +838,21 @@ def _staged_paths(root: Path, fresh: bool = False) -> list[str]:
             )
         except Exception as exc:
             raise _StagedReadError("the staged path list") from exc
-        paths, deleted = _parse_name_status(out)
-        _staged_listing[key], _staged_deleted[key] = paths, deleted
+        paths, deleted, smoke_paths = _parse_name_status(out)
+        _staged_listing[key] = paths
+        _staged_deleted[key] = deleted
+        _staged_smoke_paths[key] = smoke_paths
     return _staged_listing[key]
 
 
-def _parse_name_status(out: str) -> tuple[list[str], set[str]]:
+def _parse_name_status(out: str) -> tuple[list[str], set[str], list[str]]:
     """`git diff --name-status -z`: each entry is a status and a path, or a rename or copy status and two
-    paths (the new one listed, as --name-only lists it). Returns the paths and those the commit deletes."""
+    paths (the new one listed in `paths`, both old and new in `smoke_paths`). Returns
+    `(paths, deleted, smoke_paths)`."""
     tokens = out.split("\x00")
     paths: list[str] = []
     deleted: set[str] = set()
+    smoke_paths: list[str] = []
     i = 0
     while i < len(tokens):
         status = tokens[i]
@@ -835,15 +860,20 @@ def _parse_name_status(out: str) -> tuple[list[str], set[str]]:
             i += 1
             continue
         if status[0] in "RC" and i + 2 < len(tokens):
-            paths.append(tokens[i + 2])
+            if tokens[i + 1]:
+                smoke_paths.append(tokens[i + 1])
+            if tokens[i + 2]:
+                paths.append(tokens[i + 2])
+                smoke_paths.append(tokens[i + 2])
             i += 3
             continue
         if i + 1 < len(tokens) and tokens[i + 1]:
             paths.append(tokens[i + 1])
+            smoke_paths.append(tokens[i + 1])
             if status[0] == "D":
                 deleted.add(tokens[i + 1])
         i += 2
-    return paths, deleted
+    return paths, deleted, smoke_paths
 
 
 def _index_worktree_desync(root: Path, paths: list[str]) -> list[str]:
@@ -903,7 +933,8 @@ def _detect_signature(root: Path) -> tuple[str, list[str], list[str], dict[str, 
         # A boot config or script carries no source extension, yet a section whose change is one is still a
         # section commit (it needs the build, the review and the step-16 smoke like any source). Both names
         # of a rename count, so a config moved out of the boot tier is still seen.
-        others = [p for p in _smoke_staged_paths(root) if p not in src and p not in todos]
+        known = set(src) | set(todos)
+        others = [p for p in _staged_smoke_paths.get(str(root), ()) if p not in known]
         boot_extra = _smoke_boot_paths(others, root)
     except _StagedReadError:
         return ("unknown", [], [], {})                 # the commit's shape cannot be read: it is refused
@@ -1201,16 +1232,43 @@ def _impl_order_flips_with_status(root: Path, todo_files: list[str]) -> tuple[li
 # ----------------------------------------------------------------------
 
 
+def _gate_receipt_run(cmd: list[str], *, cwd: Path | None = None,
+                      input_bytes: bytes | None = None, timeout: float = 60):
+    return _proc.run(
+        cmd,
+        cwd=str(cwd) if cwd is not None else None,
+        input=input_bytes,
+        capture_output=True,
+        timeout=timeout,
+    )
+
+
+def _gate_receipt_context(root: Path, receipts):
+    """Operation-local ReceiptContext shared across build, unstaged-smoke, and step-16 checks
+    under the commit gate's bounded `_proc` runner and `_hook_left` deadline."""
+    if not hasattr(receipts, "ReceiptContext"):
+        return None
+    if not _in_gate_session:
+        return receipts.ReceiptContext(root, run=_gate_receipt_run, remaining=_hook_left)
+    key = str(root)
+    ctx = _receipt_contexts.get(key)
+    if ctx is None:
+        ctx = receipts.ReceiptContext(root, run=_gate_receipt_run, remaining=_hook_left)
+        _receipt_contexts[key] = ctx
+    return ctx
+
+
 def _build_receipt_check(root: Path) -> tuple[bool, str]:
     """Content-addressed build receipt check via scripts/overnight/receipts.py.
     (valid, reason); any import/exec failure reads as 'no receipt' so the
     caller falls back to the legacy TTL path (never a false pass)."""
     try:
-        import importlib.util
-        spec = importlib.util.spec_from_file_location(
-            "overnight_receipts", str(root / "scripts/overnight/receipts.py"))
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
+        mod = _tree_module(root, "receipts")
+        if mod is None:
+            return (False, "receipt module unavailable")
+        ctx = _gate_receipt_context(root, mod)
+        if ctx is not None:
+            return mod.check_build(root, ctx=ctx)
         return mod.check_build(root)
     except Exception as exc:  # noqa: BLE001
         return (False, f"receipt module unavailable ({exc})")
@@ -2227,6 +2285,21 @@ def _candidate_head(root: Path, kind: str, receipt: dict, current_head: str) -> 
     return (moved_to, "")
 
 
+def _worktree_is_clean(receipt: dict) -> bool:
+    """Whether `receipt` reviewed a clean committed candidate (clean worktree or verified generated-only dirt)."""
+    if str(receipt.get("worktree_sha256") or "").strip() == _CLEAN_WORKTREE:
+        return True
+    if receipt.get("dirty_overflow") is not False:
+        return False
+    dirty = receipt.get("dirty_paths")
+    if not isinstance(dirty, list) or not dirty or not all(isinstance(p, str) and p for p in dirty):
+        return False
+    pure = lambda p: p in _FINAL_PASS_GENERATED_FILES or any(p.startswith(d) for d in _FINAL_PASS_GENERATED_DIRS)
+    if receipt.get("generated_only_dirty") is True:
+        return all(pure(p) or p == "README.md" for p in dirty)
+    return all(pure(p) for p in dirty)
+
+
 def _capped_round_covers(root: Path, receipt: dict, current_head: str) -> tuple[bool, str]:
     """The round at the pass cap: its level and the fixes made after it no longer hold the stamp, but it must
     be a complete pass that read a commit, clean, in this candidate's history (never a round from another
@@ -2234,7 +2307,7 @@ def _capped_round_covers(root: Path, receipt: dict, current_head: str) -> tuple[
     if not _receipt_complete(receipt):
         return (False, "round has no checked, complete receipt (still running, incomplete, or not "
                        "dispatched with scripts/codex-dispatch.sh)")
-    if receipt.get("worktree_sha256") != _CLEAN_WORKTREE:
+    if not _worktree_is_clean(receipt):
         return (False, "round read uncommitted changes, not a commit; commit them and dispatch it again")
     if not current_head:
         return (False, "round: HEAD could not be read")
@@ -2260,7 +2333,7 @@ def _pass_covers(root: Path, kind: str, receipt: dict | None, current_head: str,
                        f"dispatched with scripts/codex-dispatch.sh)")
     # The pass must have read a commit, with nothing staged or changed beside it: one that read uncommitted
     # changes reviewed bytes the stamp may not carry (they can be discarded before the stamp is staged).
-    if receipt.get("worktree_sha256") != _CLEAN_WORKTREE:
+    if not _worktree_is_clean(receipt):
         return (False, f"{kind} read uncommitted changes, not a commit; commit them and dispatch it again")
     if not current_head:
         return (False, f"{kind}: HEAD could not be read")
@@ -3808,6 +3881,11 @@ def _harness_main() -> int:
 
 
 def _evaluate(root: Path, mode: str, cmd: str = "") -> int:
+    with _gate_session(root):
+        return _evaluate_inner(root, mode, cmd)
+
+
+def _evaluate_inner(root: Path, mode: str, cmd: str = "") -> int:
     """Shared signature + evidence evaluation. Pre-signature errors
     fail OPEN; post-signature errors and missing evidence fail CLOSED.
 
@@ -4578,24 +4656,33 @@ def _smoke_boot_paths(paths: list[str], root: Path | None = None) -> list[str]:
 
 def _smoke_staged_paths(root: Path) -> list[str]:
     """Every staged path with renames split into both names (a kernel source moved to an app keeps its
-    boot-side name), NUL-delimited. Raises _StagedReadError when git cannot answer."""
-    try:
-        out = _proc.check_output(["git", "diff", "--cached", "--no-renames", "--name-only", "-z"],
-                                 cwd=str(root), text=True, timeout=5, stderr=subprocess.DEVNULL)
-    except Exception as exc:
-        raise _StagedReadError("the staged path list for the smoke check") from exc
-    return [p for p in out.split("\x00") if p]
+    boot-side name), reused from the single `_staged_paths` parse within an active gate session."""
+    key = str(root)
+    if not _in_gate_session or key not in _staged_smoke_paths:
+        _staged_paths(root, fresh=not _in_gate_session)
+    return _staged_smoke_paths[key]
 
 
-def _unstaged_smoke_inputs(root: Path, receipts) -> list[str] | None:
+def _unstaged_smoke_inputs(root: Path, receipts, *, ctx=None) -> list[str] | None:
     """Smoke-receipt inputs (receipts.smoke_input_member) whose working copy differs from the index, or that
     are untracked: the smoke boots the working tree, so any of these makes it say nothing about the staged
     commit, a companion change left unstaged included. None when git cannot answer."""
+    if ctx is not None and hasattr(ctx, "unstaged_smoke_inputs"):
+        try:
+            return ctx.unstaged_smoke_inputs()
+        except Exception:
+            return None
+    wait = _hook_left(5)
+    if wait <= 0:
+        return None
     try:
         changed = _proc.check_output(["git", "diff", "--no-renames", "--name-only", "-z"],
-                                     cwd=str(root), text=True, timeout=5, stderr=subprocess.DEVNULL)
+                                     cwd=str(root), text=True, timeout=wait, stderr=subprocess.DEVNULL)
+        wait2 = _hook_left(5)
+        if wait2 <= 0:
+            return None
         untracked = _proc.check_output(["git", "ls-files", "-z", "--others", "--exclude-standard"],
-                                       cwd=str(root), text=True, timeout=5, stderr=subprocess.DEVNULL)
+                                       cwd=str(root), text=True, timeout=wait2, stderr=subprocess.DEVNULL)
     except Exception:
         return None
     names = [p for p in (changed + "\x00" + untracked).split("\x00") if p]
@@ -4665,7 +4752,8 @@ def _step16_smoke_check(
     receipts = _tree_module(root, "receipts")
     if receipts is None:
         return (False, "scripts/overnight/receipts.py could not be loaded to read the smoke receipt")
-    unstaged = _unstaged_smoke_inputs(root, receipts)
+    ctx = _gate_receipt_context(root, receipts)
+    unstaged = _unstaged_smoke_inputs(root, receipts, ctx=ctx)
     if unstaged is None:
         return (False, "git could not compare the staged smoke inputs with the working tree")
     if unstaged:
@@ -4675,7 +4763,7 @@ def _step16_smoke_check(
             f"rest) and re-run `bash scripts/test-smoke.sh`."
         ))
     try:
-        ok, why = receipts.check_smoke(root)
+        ok, why = receipts.check_smoke(root, ctx=ctx) if ctx is not None else receipts.check_smoke(root)
     except Exception as exc:
         return (False, f"the smoke receipt could not be checked ({exc})")
     if not ok:

@@ -4363,7 +4363,7 @@ def _validate_astra_receipts(
         rec_base = str(rec.get("base") or "").strip()
         if not _base_accepted(rec_base):
             raise BusError(f"Astra {kind} receipt {rid!r} used base {rec_base[:12]!r}, expected {base_sha[:12]}")
-        if str(rec.get("worktree_sha256") or "").strip() != CLEAN_WORKTREE:
+        if not review_pin.worktree_is_clean(rec):
             raise BusError(f"Astra {kind} receipt {rid!r} read uncommitted changes (worktree_sha256 != CLEAN_WORKTREE); re-run it on a clean commit")
         if str(rec.get("index_tree") or "").strip() != _index_name(rec_head or head_sha):
             raise BusError(f"Astra {kind} receipt {rid!r} index_tree mismatches {rec_head[:12]} tree; re-run it cleanly")

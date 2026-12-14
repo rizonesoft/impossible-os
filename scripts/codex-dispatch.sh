@@ -332,7 +332,13 @@ CANDIDATE_READ_SECS="${CANDIDATE_READ_SECS:-300}"
 # Every git command this dispatcher runs is bounded the same way: a function in front of the binary, so a
 # slow ancestry walk or a stalled lookup refuses the pass (each caller's failure branch) instead of holding it.
 git() { timeout -k 5 "$CANDIDATE_READ_SECS" git "$@"; }
-candidate_id() { timeout -k 5 "$CANDIDATE_READ_SECS" python3 "$CAND_TOOL" launch --exclude "$REVIEWS_DIR"; }
+candidate_id() {
+    if [ -n "${1:-}" ]; then
+        timeout -k 5 "$CANDIDATE_READ_SECS" python3 "$CAND_TOOL" launch --exclude "$REVIEWS_DIR" --meta-out "$1"
+    else
+        timeout -k 5 "$CANDIDATE_READ_SECS" python3 "$CAND_TOOL" launch --exclude "$REVIEWS_DIR"
+    fi
+}
 case "$KIND" in plan|round|performance|completion|reconciliation) PIN_KIND=1 ;; esac
 # An older kind (re-adversarial, adversarial, ...) is never counted against the cap, so a section already reviewed
 # on the pinned schedule may not run one (2026-12-02: the PE loader core section dispatched a re-adversarial at 53 of 55).
@@ -763,7 +769,9 @@ if [ -n "$LOG_FILE" ]; then
     # The candidate is identified BEFORE the reviewer runs. Read afterwards, a
     # commit made by another caller during the review would be named as the
     # one reviewed, and the commit gate would bind the pass to it.
-    LAUNCH_ID="$(candidate_id)" || {
+    CAND_META_FILE="$(mktemp "${TMPDIR:-/tmp}/codex-cand-meta.XXXXXX")"
+    LAUNCH_ID="$(candidate_id "$CAND_META_FILE")" || {
+        rm -f "$CAND_META_FILE"
         echo "[$SELF_NAME] BLOCK -- the working tree could not be read at launch (reason above)" >&2; exit 2; }
     read -r TREE_HEAD TREE_INDEX TREE_WORK <<< "$LAUNCH_ID"
     # A detached job from the broker carries the candidate the broker registered: one that moved before this
@@ -827,10 +835,25 @@ ${PROMPT#*$'\n'}" ;;
 $SCOPE_TEXT" ;;
             esac
         fi
-        # What differed from HEAD at launch, path by path: the spiral detector blames only findings on the rest.
-        REL_REVIEWS="$(realpath --relative-to="$(git rev-parse --show-toplevel)" "$REVIEWS_DIR" 2>/dev/null)"
-        { read -r DIRTY_JSON; read -r DIRTY_OVERFLOW; } < <(python3 "$GATES" dirty --exclude "${REL_REVIEWS:-}")
-        [ -n "$DIRTY_JSON" ] || { DIRTY_JSON="[]"; DIRTY_OVERFLOW="true"; }
+        # What differed from HEAD at launch, path by path, bound to the exact candidate capture above:
+        # the spiral detector blames only findings on the rest, and generated_only_dirty lets receipts
+        # taken beside post-commit stat refreshes stand as committed-candidate reviews.
+        DIRTY_JSON="[]"; DIRTY_OVERFLOW="true"; GENERATED_ONLY_DIRTY="false"
+        if [ -s "${CAND_META_FILE:-}" ]; then
+            { read -r DIRTY_JSON; read -r DIRTY_OVERFLOW; read -r GENERATED_ONLY_DIRTY; } < <(
+                python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+print(json.dumps(d.get("dirty_paths", []), separators=(",", ":")))
+print("true" if d.get("dirty_overflow") else "false")
+print("true" if d.get("generated_only_dirty") else "false")
+' "$CAND_META_FILE" 2>/dev/null
+            )
+            [ -n "$DIRTY_JSON" ] || { DIRTY_JSON="[]"; DIRTY_OVERFLOW="true"; GENERATED_ONLY_DIRTY="false"; }
+        fi
+        rm -f "${CAND_META_FILE:-}"
+    else
+        rm -f "${CAND_META_FILE:-}"
     fi
     # The pass is admitted and its candidate and smart gates checked: a scoped one now learns whether settled
     # code counts at its own level. Always on DEEP_PATHS; elsewhere narrowed unless the narrow-scope judge, once
@@ -937,6 +960,7 @@ $SCOPE_TEXT" ;;
         "opt:design_sha256=$DESIGN_SHA" "opt:redesign_of=$REDESIGN_OF" "opt:inherit_base=$INHERIT_BASE" \
         "opt:json:dirty_paths=$([ "$PIN_KIND" = "1" ] && printf '%s' "$DIRTY_JSON")" \
         "opt:bool:dirty_overflow=$([ "$PIN_KIND" = "1" ] && printf '%s' "$DIRTY_OVERFLOW")" \
+        "opt:bool:generated_only_dirty=$([ "$PIN_KIND" = "1" ] && printf '%s' "${GENERATED_ONLY_DIRTY:-false}")" \
         "opt:parent=${CODEX_BROKER_JOB:-}" "opt:parent_log=${CODEX_BROKER_LOG:-}" \
         || { say "[$SELF_NAME] the receipt could not be written to $REVIEWS_DIR/manifest.jsonl; a pass kind will not be credited"
              # A review with no receipt cannot be credited or found: report it

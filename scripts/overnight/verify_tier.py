@@ -28,6 +28,9 @@ Design: docs/specs/2026-12-02-scripted-integrator-design.md part 2.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
+import inspect
 import json
 import os
 import posixpath
@@ -291,15 +294,77 @@ def _stop_group(proc: subprocess.Popen, grace: float = 10) -> None:
         pass  # deadline: the group was sent KILL; a leader the kernel has not yet reaped is left to init
 
 
-def _run_group(argv: list[str], cwd: Path, timeout: float) -> subprocess.CompletedProcess:
-    """Run one check in its own process group; past `timeout` seconds the whole group is stopped and
-    TimeoutExpired raised, so a hung check leaves no process behind."""
+def with_kept_disk(argv: list[str]) -> list[str]:
+    """Return a copy of a `ci-parity` argv with `KEEP_DISK=1` inserted before `QUIET=1` (or at end).
+    Never mutates the caller's list."""
+    out = list(argv)
+    if "KEEP_DISK=1" in out:
+        return out
+    try:
+        idx = out.index("QUIET=1")
+        out.insert(idx, "KEEP_DISK=1")
+    except ValueError:
+        out.append("KEEP_DISK=1")
+    return out
+
+
+@contextlib.contextmanager
+def boot_conf_lock(root: Path, timeout: float = 30.0):
+    """Hold `root/.boot-conf.lock` exclusively across a `build` -> `ci-parity` kept-disk handoff.
+    Yields the open lock file descriptor (or None if contended past `timeout`), and closes it on exit."""
+    lock_path = Path(root) / ".boot-conf.lock"
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
+    locked = False
+    try:
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.05)
+        if locked:
+            yield fd
+        else:
+            os.close(fd)
+            fd = -1
+            yield None
+    finally:
+        if fd >= 0:
+            try:
+                if locked:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+
+
+def _runner_accepts(runner, name: str) -> bool:
+    try:
+        sig = inspect.signature(runner)
+    except (TypeError, ValueError):
+        return False
+    return (
+        name in sig.parameters
+        or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+    )
+
+
+def _run_group(argv: list[str], cwd: Path, timeout: float, *,
+               env: dict[str, str] | None = None,
+               pass_fds: tuple[int, ...] = ()) -> subprocess.CompletedProcess:
+    """Run one check in its own process group; past `timeout` seconds or on cancellation the whole
+    group is stopped and reaped before returning/raising, so a hung or cancelled check leaves no
+    process behind. Inherited `pass_fds` keep any held lock open for the entire child lifetime."""
     # A check in its own group so the budget stops it and its children as one; it is waited on here.
     proc = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            env=env, pass_fds=pass_fds,
                             start_new_session=True)  # LIFECYCLE-WAIVER: stopped with its group on expiry
     try:
         out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
+    except BaseException:
         _stop_group(proc)
         try:
             proc.communicate(timeout=10)
@@ -312,29 +377,65 @@ def _run_group(argv: list[str], cwd: Path, timeout: float) -> subprocess.Complet
 DEFAULT_BUDGET = 4 * 3600  # seconds for a whole --run; the slowest tier (boot) takes well under one hour
 
 
+def _has_build_to_parity(plan: list[dict]) -> bool:
+    labels = [c.get("label") for c in plan]
+    return "build" in labels and "ci-parity" in labels and labels.index("build") < labels.index("ci-parity")
+
+
 def run_checks(plan: list[dict], root: Path = ROOT, runner=_run_group,
-               budget: float = DEFAULT_BUDGET) -> tuple[bool, list[dict]]:
+               budget: float = DEFAULT_BUDGET, *,
+               lock_fd: int | None = None,
+               env: dict[str, str] | None = None) -> tuple[bool, list[dict]]:
     """Run the checks in order, stopping at the first that fails or when the run's `budget` (seconds, wall
-    clock) is spent; a check still running then is stopped with its whole process group. Each result keeps
-    run-artifact's envelope (its last stdout line) so a caller reads the verdict and the transcript path,
-    never the raw output."""
+    clock) is spent; a check still running then is stopped with its whole process group. When `plan` runs
+    `build` followed by `ci-parity`, holds `.boot-conf.lock` uninterrupted across both legs (passing the
+    lock fd + `BOOT_CONF_LOCK_HELD=1` to children) and hands the verified disk to `ci-parity` via
+    `KEEP_DISK=1` only after `build` succeeds under that lock. Isolated `ci-parity` runs still rebuild."""
     results = []
     deadline = time.monotonic() + budget
-    for c in plan:
-        remaining = deadline - time.monotonic()
-        try:
-            if remaining <= 0:
-                raise subprocess.TimeoutExpired(c["argv"], 0)
-            r = runner(c["argv"], cwd=root, timeout=remaining)
-        except subprocess.TimeoutExpired:
-            results.append({"label": c["label"], "exit": 124, "envelope": None,
-                            "problem": f"stopped: the run's {budget:g}s budget ran out"})
-            return False, results
-        envelope, problem = _envelope(r.stdout or "", f"verify-{c['label']}")
-        exit_code = envelope["exit"] if envelope else r.returncode
-        results.append({"label": c["label"], "exit": exit_code, "envelope": envelope, "problem": problem})
-        if exit_code != 0 or r.returncode != 0 or envelope is None:
-            return False, results
+    handoff = _has_build_to_parity(plan) and lock_fd is None
+    built_under_lock = False
+    accepts_env = _runner_accepts(runner, "env")
+    accepts_fds = _runner_accepts(runner, "pass_fds")
+
+    with contextlib.ExitStack() as stack:
+        active_lock_fd = lock_fd
+        for c in plan:
+            remaining = deadline - time.monotonic()
+            label = c["label"]
+            argv = c["argv"]
+            if handoff and label == "build" and active_lock_fd is None and remaining > 0:
+                active_lock_fd = stack.enter_context(boot_conf_lock(root, timeout=min(30.0, remaining)))
+            if label == "ci-parity" and built_under_lock and active_lock_fd is not None:
+                argv = with_kept_disk(argv)
+            kwargs: dict[str, object] = {}
+            if active_lock_fd is not None and label in ("build", "ci-parity"):
+                if accepts_env:
+                    child_env = dict(os.environ if env is None else env)
+                    child_env["BOOT_CONF_LOCK_HELD"] = "1"
+                    kwargs["env"] = child_env
+                if accepts_fds:
+                    kwargs["pass_fds"] = (active_lock_fd,)
+            elif env is not None and accepts_env:
+                kwargs["env"] = env
+            try:
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(argv, 0)
+                r = runner(argv, cwd=root, timeout=remaining, **kwargs)
+            except subprocess.TimeoutExpired:
+                results.append({"label": label, "exit": 124, "envelope": None,
+                                "problem": f"stopped: the run's {budget:g}s budget ran out"})
+                return False, results
+            envelope, problem = _envelope(r.stdout or "", f"verify-{label}")
+            exit_code = envelope["exit"] if envelope else r.returncode
+            results.append({"label": label, "exit": exit_code, "envelope": envelope, "problem": problem})
+            if exit_code != 0 or r.returncode != 0 or envelope is None:
+                return False, results
+            if label == "build" and active_lock_fd is not None:
+                built_under_lock = True
+            if handoff and label == "ci-parity" and active_lock_fd is not None:
+                stack.close()
+                active_lock_fd = None
     return True, results
 
 

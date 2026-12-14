@@ -1,0 +1,444 @@
+#!/usr/bin/env python3
+"""Regression tests for integration check scope, shared receipt context,
+kept-disk handoff with lock preservation, cached commit signature paths,
+and generated-only dirty review receipts."""
+
+from __future__ import annotations
+
+import fcntl
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[3]
+SCRIPTS = REPO / "scripts"
+OVERNIGHT = SCRIPTS / "overnight"
+HOOKS = REPO / ".claude" / "hooks"
+for p in (SCRIPTS, SCRIPTS / "lib", OVERNIGHT, HOOKS):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+import generated_files
+import lane_bus
+import receipts
+import review_candidate
+import review_pin
+import review_spawn
+import verify_tier
+
+
+def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return subprocess.run(
+        ["git", *args], cwd=cwd, env=env, capture_output=True, text=True, check=True,
+    )
+
+
+def _init_git_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "t@example.com")
+    _git(repo, "config", "user.name", "Test")
+    (repo / ".gitignore").write_text("build/\n.claude/\n", encoding="utf-8")
+    (repo / "Makefile").write_text("FLAVOR ?= dev\n", encoding="utf-8")
+    (repo / "src").mkdir()
+    (repo / "src" / "a.c").write_text("int a(void) { return 1; }\n", encoding="utf-8")
+    (repo / "COUNT.md").write_text("# Count\nLines: 100\n", encoding="utf-8")
+    (repo / "README.md").write_text(
+        "# Impossible OS\n"
+        "<!-- COUNT-BADGE:START -->\n![Lines](https://example.com/100)\n<!-- COUNT-BADGE:END -->\n"
+        "<!-- project:lines -->100<!-- /project -->\n"
+        "Real prose line.\n",
+        encoding="utf-8",
+    )
+    (repo / "docs" / "test-coverage").mkdir(parents=True)
+    (repo / "docs" / "test-coverage" / "coverage.json").write_text('{"n": 1}\n', encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "init")
+    return repo
+
+
+# ---------------------------------------------------------------------------
+# Item 1: scope poll caching + fast prefilter
+# ---------------------------------------------------------------------------
+
+
+def test_launcher_announced_file_stops_at_first_match_and_prefilters(tmp_path: Path):
+    log = tmp_path / "serial.log"
+    lines = ["noise line " + str(i) + "\n" for i in range(5000)]
+    lines.insert(5, "\x1b[32mTEST-SCOPE: suite=all kernel=run utest=all\x1b[0m\n")
+    log.write_text("".join(lines), encoding="utf-8")
+    assert receipts.launcher_announced_file(log) is True
+    assert receipts.main(["launcher-announced", str(log)]) == 0
+
+    absent = tmp_path / "absent.log"
+    absent.write_text("TEST-SCOPE: suite=all kernel=run utest=skip\n", encoding="utf-8")
+    assert receipts.launcher_announced_file(absent) is False
+    assert receipts.main(["launcher-announced", str(absent)]) == 1
+
+
+def test_test_sh_latches_scope_announced_and_uses_key_only_snapshot():
+    text = (SCRIPTS / "test.sh").read_text(encoding="utf-8")
+    assert "SCOPE_ANNOUNCED=0" in text
+    assert 'if [ "$UMODE_NEEDED" -eq 0 ] && [ "$SCOPE_ANNOUNCED" -eq 1 ]; then' in text
+    assert "announced) SCOPE_ANNOUNCED=1; UMODE_NEEDED=1 ;;" in text
+    assert 'receipts.py" snapshot "$PROJECT" --key-only' in text
+
+
+# ---------------------------------------------------------------------------
+# Item 5 & 6: shared ReceiptContext, lazy rollover, and --key-only snapshot
+# ---------------------------------------------------------------------------
+
+
+def test_snapshot_key_only_skips_image_key(tmp_path: Path, monkeypatch):
+    repo = _init_git_repo(tmp_path)
+    (repo / "build").mkdir()
+    (repo / "build" / "kernel.exe").write_bytes(b"kernel")
+    (repo / "build" / "tools").mkdir()
+    (repo / "build" / "tools" / "BOOTX64.EFI").write_bytes(b"efi")
+    assert receipts.record_build(repo) == 0
+
+    img_calls = []
+    orig_img = receipts.image_key
+
+    def _spy_img(p):
+        img_calls.append(p)
+        return orig_img(p)
+
+    monkeypatch.setattr(receipts, "image_key", _spy_img)
+    snap = receipts.snapshot(repo, include_image=False)
+    assert snap is not None and snap[0] and snap[1] == ""
+    assert img_calls == []
+
+    # Full snapshot still hashes image artifacts.
+    full = receipts.snapshot(repo, include_image=True)
+    assert full is not None and full[0] == snap[0] and full[1]
+    assert len(img_calls) == 1
+
+
+def test_rollover_computes_build_and_toolchain_keys_once_and_short_circuits(tmp_path: Path, monkeypatch):
+    repo = _init_git_repo(tmp_path)
+    (repo / "build").mkdir()
+    (repo / "build" / "kernel.exe").write_bytes(b"kernel")
+    (repo / "build" / "tools").mkdir()
+    (repo / "build" / "tools" / "BOOTX64.EFI").write_bytes(b"efi")
+    assert receipts.record_build(repo) == 0
+    assert receipts.record_suite(repo, "all") == 0
+    assert receipts.record_smoke(repo) == 0
+    key = receipts.build_input_key(repo)
+    vdir = repo / ".claude" / "state" / "artifact-verdicts"
+    vdir.mkdir(parents=True, exist_ok=True)
+    for idx, label in enumerate(receipts.J1_LABELS, 1):
+        (vdir / f"{label}.json").write_text(json.dumps({
+            "state": "complete", "exit": 0,
+            "build_input_key": key, "start_input_key": key, "epoch": 100 + idx,
+        }), encoding="utf-8")
+
+    build_key_calls = []
+    tc_calls = []
+    orig_bk = receipts.build_input_key
+    orig_tc = receipts.toolchain_key
+
+    def _spy_bk(p, *, ctx=None):
+        build_key_calls.append(p)
+        return orig_bk(p, ctx=ctx)
+
+    def _spy_tc(*, ctx=None):
+        tc_calls.append(True)
+        return orig_tc(ctx=ctx)
+
+    monkeypatch.setattr(receipts, "build_input_key", _spy_bk)
+    monkeypatch.setattr(receipts, "toolchain_key", _spy_tc)
+    assert receipts.record_rollover(repo) == 0
+    assert len(build_key_calls) == 1
+    assert len(tc_calls) == 1
+
+    # Short-circuit on build receipt failure without invoking check_suite or check_smoke.
+    (repo / "build" / "build-receipt.json").unlink()
+    suite_calls = []
+    smoke_calls = []
+    monkeypatch.setattr(receipts, "check_suite", lambda *a, **kw: (suite_calls.append(1), (True, "ok"))[1])
+    monkeypatch.setattr(receipts, "check_smoke", lambda *a, **kw: (smoke_calls.append(1), (True, "ok"))[1])
+    assert receipts.record_rollover(repo) == 1
+    assert suite_calls == [] and smoke_calls == []
+
+
+# ---------------------------------------------------------------------------
+# Item 2 & 7: section_commit_gate shared ReceiptContext + cached smoke staged paths
+# ---------------------------------------------------------------------------
+
+
+def test_section_commit_gate_caches_staged_smoke_paths_and_shares_receipt_context(tmp_path: Path, monkeypatch):
+    repo = _init_git_repo(tmp_path)
+    spec = importlib.util.spec_from_file_location("scg_s23", HOOKS / "section_commit_gate.py")
+    scg = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(scg)
+
+    # Stage a rename of src/a.c -> src/b.c; _detect_signature + _smoke_staged_paths must run git diff --cached ONCE.
+    _git(repo, "mv", "src/a.c", "src/b.c")
+    diff_cached_calls = []
+    orig_co = scg._proc.check_output
+
+    def _spy_co(cmd, *args, **kwargs):
+        if len(cmd) >= 3 and cmd[0] == "git" and cmd[1] == "diff" and "--cached" in cmd:
+            diff_cached_calls.append(cmd)
+        return orig_co(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(scg._proc, "check_output", _spy_co)
+    scg._ensure_crc()
+    with scg._gate_session(repo):
+        scg._detect_signature(repo)
+        smoke_paths = scg._smoke_staged_paths(repo)
+    assert "src/a.c" in smoke_paths and "src/b.c" in smoke_paths
+    assert len(diff_cached_calls) == 1
+
+    # Shared ReceiptContext: _build_receipt_check + _unstaged_smoke_inputs + check_smoke share one git ls-files -s
+    # and route through scg._proc.run under scg._hook_left.
+    monkeypatch.setattr(scg, "_tree_module", lambda r, name: receipts if name == "receipts" else None)
+    (repo / "build").mkdir()
+    (repo / "build" / "kernel.exe").write_bytes(b"k")
+    (repo / "build" / "tools").mkdir()
+    (repo / "build" / "tools" / "BOOTX64.EFI").write_bytes(b"e")
+    assert receipts.record_build(repo) == 0
+    assert receipts.record_smoke(repo) == 0
+
+    proc_run_cmds = []
+    orig_run = scg._proc.run
+
+    def _spy_run(cmd, *args, **kwargs):
+        proc_run_cmds.append((cmd, kwargs.get("timeout")))
+        return orig_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(scg._proc, "run", _spy_run)
+    with scg._gate_session(repo):
+        ok_b, _ = scg._build_receipt_check(repo)
+        assert ok_b is True
+        ctx = scg._gate_receipt_context(repo, receipts)
+        assert scg._unstaged_smoke_inputs(repo, receipts, ctx=ctx) == []
+        ok_s, _ = receipts.check_smoke(repo, ctx=ctx)
+        assert ok_s is True
+    ls_files_calls = [c for c, _t in proc_run_cmds if "ls-files" in c and "-s" in c]
+    assert len(ls_files_calls) == 1
+    assert all(t is not None and t > 0 for _c, t in proc_run_cmds)
+
+
+# ---------------------------------------------------------------------------
+# Item 3 + Plan Finding 6: post-commit smoke receipt hit + bounded fallback
+# ---------------------------------------------------------------------------
+
+
+def test_post_commit_smoketest_boot_reuses_receipt_and_bounds_stalled_lookup(tmp_path: Path, monkeypatch, capsys):
+    repo = _init_git_repo(tmp_path)
+    (repo / "build").mkdir()
+    (repo / "build" / "kernel.exe").write_bytes(b"k")
+    (repo / "build" / "tools").mkdir()
+    (repo / "build" / "tools" / "BOOTX64.EFI").write_bytes(b"e")
+    assert receipts.record_build(repo) == 0
+    assert receipts.record_smoke(repo) == 0
+
+    spec = importlib.util.spec_from_file_location("pcsb_s23", HOOKS / "post_commit_smoketest_boot.py")
+    pcsb = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pcsb)
+
+    monkeypatch.setattr(pcsb, "_needs_smoke", lambda changed, root: True)
+    monkeypatch.setattr(pcsb.scg, "_tree_module", lambda r, name: receipts if name == "receipts" else None)
+    import contextlib
+    monkeypatch.setattr(pcsb.pclock, "try_acquire", lambda: contextlib.nullcontext((True, None)))
+
+    smoke_runs = []
+
+    def _fake_smoke(argv, timeout_sec, env=None):
+        smoke_runs.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "SMOKE TEST PASSED\nKVM acceleration enabled\n", "")
+
+    monkeypatch.setattr(pcsb.pclock, "run_with_group_timeout", _fake_smoke)
+
+    # 1) Valid smoke receipt + clean worktree -> reuses receipt without running test-smoke.sh.
+    assert pcsb._for_tree(str(repo)) == 0
+    out1 = capsys.readouterr().out
+    assert "SMOKE RECEIPT HIT" in out1 and smoke_runs == []
+
+    # 2) Unstaged smoke input -> falls through to test-smoke.sh.
+    (repo / "src" / "a.c").write_text("int a(void) { return 2; }\n", encoding="utf-8")
+    assert pcsb._for_tree(str(repo)) == 0
+    out2 = capsys.readouterr().out
+    assert "SMOKE TEST PASSED" in out2 and len(smoke_runs) == 1
+    (repo / "src" / "a.c").write_text("int a(void) { return 1; }\n", encoding="utf-8")
+
+    # 3) Stalled receipt lookup times out within bounded lookup budget and still runs fallback smoke.
+    monkeypatch.setattr(pcsb, "_RECEIPT_LOOKUP_CAP_SECS", 0.25)
+
+    def _stalled_worktree(self):
+        raise subprocess.TimeoutExpired(["git"], 0.25)
+
+    monkeypatch.setattr(receipts.ReceiptContext, "worktree_inventory", _stalled_worktree)
+    t0 = time.monotonic()
+    assert pcsb._for_tree(str(repo)) == 0
+    elapsed = time.monotonic() - t0
+    out3 = capsys.readouterr().out
+    assert "SMOKE TEST PASSED" in out3 and len(smoke_runs) == 2 and elapsed < 2.0
+
+
+# ---------------------------------------------------------------------------
+# Item 4 + Plan Findings 1 & 5: kept-disk handoff, isolated retry, cancellation
+# ---------------------------------------------------------------------------
+
+
+def test_verify_tier_kept_disk_handoff_isolated_retry_and_lock_cancellation(tmp_path: Path):
+    repo = _init_git_repo(tmp_path)
+    plan = verify_tier.checks("product", ["src/a.c"], root=repo)
+    labels = [c["label"] for c in plan]
+    assert "build" in labels and "ci-parity" in labels
+    # Base plan's ci-parity entry must NOT hardcode KEEP_DISK=1 (so isolated base_run rebuilds).
+    parity_entry = next(c for c in plan if c["label"] == "ci-parity")
+    assert "KEEP_DISK=1" not in parity_entry["argv"]
+
+    # 1) Full build -> ci-parity plan passes KEEP_DISK=1 and holds .boot-conf.lock across both legs.
+    seen: list[tuple[list[str], str | None, tuple[int, ...], bool]] = []
+
+    def _fake_runner(argv, cwd, timeout, *, env=None, pass_fds=()):
+        # Verify lock is actually held during build and ci-parity by probing nonblocking flock.
+        probe_fd = os.open(str(cwd / ".boot-conf.lock"), os.O_CREAT | os.O_RDWR, 0o644)
+        try:
+            try:
+                fcntl.flock(probe_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                lock_held = False
+                fcntl.flock(probe_fd, fcntl.LOCK_UN)
+            except BlockingIOError:
+                lock_held = True
+        finally:
+            os.close(probe_fd)
+        seen.append((list(argv), (env or {}).get("BOOT_CONF_LOCK_HELD"), tuple(pass_fds), lock_held))
+        lbl = next(a for a in argv if a.startswith("verify-"))
+        return subprocess.CompletedProcess(argv, 0, json.dumps({"label": lbl, "exit": 0, "state": "complete"}), "")
+
+    build_entry = next(c for c in plan if c["label"] == "build")
+    ok, _res = verify_tier.run_checks([build_entry, parity_entry], root=repo, runner=_fake_runner)
+    assert ok is True and len(seen) == 2
+    assert "KEEP_DISK=1" not in seen[0][0] and seen[0][1] == "1" and len(seen[0][2]) == 1 and seen[0][3] is True
+    assert "KEEP_DISK=1" in seen[1][0] and seen[1][1] == "1" and len(seen[1][2]) == 1 and seen[1][3] is True
+
+    # 2) Isolated ci-parity retry (like integrate.py base_run) does NOT inject KEEP_DISK=1.
+    seen.clear()
+    ok2, _res2 = verify_tier.run_checks([parity_entry], root=repo, runner=_fake_runner)
+    assert ok2 is True and len(seen) == 1
+    assert "KEEP_DISK=1" not in seen[0][0]
+
+    # 3) Cancellation during _run_group with inherited lock fd stops & reaps the child before releasing lock.
+    with verify_tier.boot_conf_lock(repo) as lock_fd:
+        assert lock_fd is not None
+        with pytest.raises(subprocess.TimeoutExpired):
+            verify_tier._run_group(
+                [sys.executable, "-c", "import time; time.sleep(30)"],
+                cwd=repo,
+                timeout=0.3,
+                env={**os.environ, "BOOT_CONF_LOCK_HELD": "1"},
+                pass_fds=(lock_fd,),
+            )
+    # After exit, child is reaped and lock is completely free.
+    check_fd = os.open(str(repo / ".boot-conf.lock"), os.O_RDWR)
+    try:
+        fcntl.flock(check_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(check_fd, fcntl.LOCK_UN)
+    finally:
+        os.close(check_fd)
+
+
+# ---------------------------------------------------------------------------
+# Item 9 + Plan Findings 2, 3, 4: generated-only dirty receipts across all readers
+# ---------------------------------------------------------------------------
+
+
+def test_review_candidate_classifies_generated_only_dirt_and_rejects_manual_readme(tmp_path: Path, monkeypatch):
+    repo = _init_git_repo(tmp_path)
+    monkeypatch.chdir(repo)
+    meta = tmp_path / "meta.json"
+
+    # 1) Unstaged regenerated COUNT.md + docs/test-coverage/coverage.json + badge-only README.md -> generated_only_dirty=True.
+    (repo / "COUNT.md").write_text("# Count\nLines: 200\n", encoding="utf-8")
+    (repo / "docs" / "test-coverage" / "coverage.json").write_text('{"n": 2}\n', encoding="utf-8")
+    (repo / "README.md").write_text(
+        "# Impossible OS\n"
+        "<!-- COUNT-BADGE:START -->\n![Lines](https://example.com/200)\n<!-- COUNT-BADGE:END -->\n"
+        "<!-- project:lines -->200<!-- /project -->\n"
+        "Real prose line.\n",
+        encoding="utf-8",
+    )
+    _head, _idx, digest = review_candidate.launch(meta_out=str(meta))
+    assert digest != review_pin.CLEAN_WORKTREE
+    d = json.loads(meta.read_text(encoding="utf-8"))
+    assert d["generated_only_dirty"] is True and d["dirty_overflow"] is False
+    assert set(d["dirty_paths"]) == {"COUNT.md", "README.md", "docs/test-coverage/coverage.json"}
+
+    # 2) Unstaged MANUAL edit to README.md (index unchanged!) -> generated_only_dirty=False.
+    (repo / "README.md").write_text(
+        "# Impossible OS\n"
+        "<!-- COUNT-BADGE:START -->\n![Lines](https://example.com/200)\n<!-- COUNT-BADGE:END -->\n"
+        "<!-- project:lines -->200<!-- /project -->\n"
+        "HAND EDITED PROSE.\n",
+        encoding="utf-8",
+    )
+    review_candidate.launch(meta_out=str(meta))
+    d2 = json.loads(meta.read_text(encoding="utf-8"))
+    assert d2["generated_only_dirty"] is False
+
+    # 3) Staged change to COUNT.md -> generated_only_dirty=False (staged divergence from HEAD).
+    _git(repo, "checkout", "--", "README.md")
+    _git(repo, "add", "COUNT.md")
+    review_candidate.launch(meta_out=str(meta))
+    d3 = json.loads(meta.read_text(encoding="utf-8"))
+    assert d3["generated_only_dirty"] is False
+
+
+def test_worktree_is_clean_consistent_across_pin_spawn_gate_and_lane_bus():
+    spec = importlib.util.spec_from_file_location("scg_s23_wt", HOOKS / "section_commit_gate.py")
+    scg = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(scg)
+
+    verified_gen = {
+        "worktree_sha256": "1" * 64,
+        "dirty_paths": ["COUNT.md", "README.md", "docs/test-coverage/coverage.json"],
+        "dirty_overflow": False,
+        "generated_only_dirty": True,
+    }
+    pre_flag_pure = {
+        "worktree_sha256": "1" * 64,
+        "dirty_paths": ["COUNT.md", "docs/test-coverage/coverage.md"],
+        "dirty_overflow": False,
+    }
+    pre_flag_unverified_readme = {
+        "worktree_sha256": "1" * 64,
+        "dirty_paths": ["README.md"],
+        "dirty_overflow": False,
+    }
+    non_generated = {
+        "worktree_sha256": "1" * 64,
+        "dirty_paths": ["src/a.c"],
+        "dirty_overflow": False,
+        "generated_only_dirty": True,
+    }
+    overflowed = {
+        "worktree_sha256": "1" * 64,
+        "dirty_paths": ["COUNT.md"],
+        "dirty_overflow": True,
+        "generated_only_dirty": True,
+    }
+
+    for rec, expected in (
+        (verified_gen, True),
+        (pre_flag_pure, True),
+        (pre_flag_unverified_readme, False),
+        (non_generated, False),
+        (overflowed, False),
+    ):
+        assert review_pin.worktree_is_clean(rec) is expected
+        assert review_spawn._clean_candidate(review_pin, rec) is expected
+        assert scg._worktree_is_clean(rec) is expected

@@ -818,22 +818,48 @@ class Cycle:
         if plan is None:
             plan = self.plan(paths, str(paths_file))
         prefix = check_env() + self.sandbox
-        for c in plan:
-            left = deadline - time.monotonic()
-            if left <= 0:
-                return dict(expired, label=c["label"])
-            wrapped = dict(c, argv=prefix + c["argv"])
-            ok, results = verify_tier.run_checks([wrapped], root=self.wt, runner=self.runner, budget=left)
-            res = results[-1] if results else {}
-            if tree_dirty(self.wt, head):
-                return {"status": "inconclusive", "label": c["label"], "why": "the check changed the candidate"}
-            if time.monotonic() > deadline:
-                return dict(expired, label=c["label"])
-            if not ok:
-                if res.get("envelope") is None:   # a timeout or an unreadable verdict proves nothing
-                    return {"status": "inconclusive", "label": c["label"], "why": res.get("problem")}
-                art = (res.get("envelope") or {}).get("artifact") or (res.get("envelope") or {}).get("log")
-                return {"status": "red", "label": c["label"], "artifact": art, "paths": paths, "check": c}
+        handoff = verify_tier._has_build_to_parity(plan)
+        built_under_lock = False
+        with contextlib.ExitStack() as lock_stack:
+            lock_fd = None
+            for c in plan:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return dict(expired, label=c["label"])
+                label = c["label"]
+                if handoff and label == "build" and lock_fd is None:
+                    lock_fd = lock_stack.enter_context(
+                        verify_tier.boot_conf_lock(self.wt, timeout=min(30.0, left)),
+                    )
+                base_argv = c["argv"]
+                if label == "ci-parity" and built_under_lock and lock_fd is not None:
+                    base_argv = verify_tier.with_kept_disk(base_argv)
+                wrapped = dict(c, argv=prefix + base_argv)
+                # Pass lock_fd and BOOT_CONF_LOCK_HELD=1 across build -> ci-parity only;
+                # isolated parity retries (e.g. base_run) have handoff=False and rebuild normally.
+                if lock_fd is not None and label in ("build", "ci-parity"):
+                    ok, results = verify_tier.run_checks(
+                        [wrapped], root=self.wt, runner=self.runner, budget=left, lock_fd=lock_fd,
+                    )
+                else:
+                    ok, results = verify_tier.run_checks(
+                        [wrapped], root=self.wt, runner=self.runner, budget=left,
+                    )
+                res = results[-1] if results else {}
+                if tree_dirty(self.wt, head):
+                    return {"status": "inconclusive", "label": label, "why": "the check changed the candidate"}
+                if time.monotonic() > deadline:
+                    return dict(expired, label=label)
+                if not ok:
+                    if res.get("envelope") is None:   # a timeout or an unreadable verdict proves nothing
+                        return {"status": "inconclusive", "label": label, "why": res.get("problem")}
+                    art = (res.get("envelope") or {}).get("artifact") or (res.get("envelope") or {}).get("log")
+                    return {"status": "red", "label": label, "artifact": art, "paths": paths, "check": c}
+                if label == "build" and lock_fd is not None:
+                    built_under_lock = True
+                if handoff and label == "ci-parity" and lock_fd is not None:
+                    lock_stack.close()
+                    lock_fd = None
         return {"status": "green", "label": None, "paths": paths}
 
     def base_run(self, entry: dict, paths: list[str]) -> dict:

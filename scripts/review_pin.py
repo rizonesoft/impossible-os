@@ -561,6 +561,31 @@ def unreadable_line_may_be(line, todo):
 CLEAN_WORKTREE = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
 
+def worktree_is_clean(receipt) -> bool:
+    """Whether `receipt` reviewed a clean committed candidate: either `worktree_sha256 == CLEAN_WORKTREE`,
+    or every dirty entry recorded at launch was strictly a regenerated statistics file (verified at
+    candidate-capture time by `review_candidate.py` when `README.md` is present; pre-flag receipts are
+    accepted only when every dirty path is a pure generated file like `COUNT.md` or `docs/test-coverage/*`,
+    never an unverified historical `README.md`)."""
+    if not isinstance(receipt, dict):
+        return False
+    if str(receipt.get("worktree_sha256") or "").strip() == CLEAN_WORKTREE:
+        return True
+    if receipt.get("dirty_overflow") is not False:
+        return False
+    dirty = receipt.get("dirty_paths")
+    if not isinstance(dirty, list) or not dirty or not all(isinstance(p, str) and p for p in dirty):
+        return False
+    import os
+    lib_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")
+    if lib_dir not in sys.path:
+        sys.path.insert(0, lib_dir)
+    import generated_files
+    if receipt.get("generated_only_dirty") is True:
+        return all(generated_files.is_generated_candidate_path(p) for p in dirty)
+    return all(generated_files.is_pure_generated_path(p) for p in dirty)
+
+
 def _newest_first(manifest, block=1 << 16):
     """The reviews manifest one line at a time from its end, so a lookup of the newest receipt stops there
     instead of decoding the whole history (it only grows). A missing manifest has no lines; one that cannot
@@ -1275,7 +1300,7 @@ def fix_base(manifest, todo, section, kind, base=""):
         return "", ""
     if cut or not highest(text):
         return "", ""
-    if found.get("worktree_sha256") != CLEAN_WORKTREE or (base and found.get("base") != base):
+    if not worktree_is_clean(found) or (base and found.get("base") != base):
         return "", str(log)
     return placed_head(found), str(log)
 
@@ -1350,7 +1375,7 @@ def repair_base(manifest, todo, section, field="head"):
     found = _newest(manifest, todo, section, ("completion", "reconciliation"), "the repair's start")
     if found is None:
         return ""
-    if found.get("worktree_sha256") != CLEAN_WORKTREE:
+    if not worktree_is_clean(found):
         raise Refused(f"the newest checked {found['kind']} of {todo} section {section} read uncommitted changes at "
                       f"{found['head'][:10]}; dispatch the completion again on a committed candidate")
     if field == "range":

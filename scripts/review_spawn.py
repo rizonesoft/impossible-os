@@ -210,7 +210,7 @@ def _clean_candidate(root, receipt):
     """Whether a pass read exactly its head commit. The dispatcher's digest is of `git status --porcelain`, which
     lists staged and unstaged changes alike, so CLEAN_WORKTREE means the index and the working tree both equal
     HEAD (review_candidate.launch)."""
-    return receipt.get("worktree_sha256") == review_pin.CLEAN_WORKTREE
+    return review_pin.worktree_is_clean(receipt)
 
 
 def sort_digest(findings, context=()):

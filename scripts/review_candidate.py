@@ -31,10 +31,14 @@ import stat
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
 import bounded_run                                         # the shared bounded runner beside this script
+import generated_files                                     # shared generated-stat file classification
 
 TIMEOUT = 120
 CHUNK = 1 << 20
+DIRTY_CAP = 200
+README_MAX = 4 << 20
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 PATHSPEC_ENV = ("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS")
 KINDS = {stat.S_IFIFO: "named pipe", stat.S_IFSOCK: "socket", stat.S_IFCHR: "character device",
@@ -234,7 +238,92 @@ def snapshot(exclude=""):
     return _read(top, scope)[0]
 
 
-def launch(exclude=""):
+def _read_regular_bytes(top_fd, rel: bytes, max_bytes: int = README_MAX) -> bytes | None:
+    """Read a regular working-tree file without following links, verifying stability. Returns None on any
+    non-regular entry, link, oversized file, or concurrent change."""
+    try:
+        pfd, name = _parent(top_fd, rel)
+    except OSError:
+        return None
+    try:
+        st = os.stat(name, dir_fd=pfd, follow_symlinks=False)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
+            return None
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=pfd)
+        try:
+            opened = os.fstat(fd)
+            if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (st.st_dev, st.st_ino):
+                return None
+            if opened.st_size > max_bytes:
+                return None
+            chunks = []
+            left = opened.st_size
+            while left:
+                chunk = os.read(fd, min(left, CHUNK))
+                if not chunk:
+                    return None
+                chunks.append(chunk)
+                left -= len(chunk)
+            after = os.fstat(fd)
+        finally:
+            os.close(fd)
+        if (after.st_size, after.st_mtime_ns, after.st_mode) != (
+            opened.st_size, opened.st_mtime_ns, opened.st_mode,
+        ):
+            return None
+        now = os.stat(name, dir_fd=pfd, follow_symlinks=False)
+        if (now.st_dev, now.st_ino) != (opened.st_dev, opened.st_ino) or now.st_mode != opened.st_mode:
+            return None
+        return b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        os.close(pfd)
+
+
+def _classify_dirty(top, status, head):
+    """Classify working-tree dirt from the same `_status` walk that produced `worktree_sha256`.
+    Returns `(dirty_paths, dirty_overflow, generated_only_dirty)`."""
+    raw, untracked, _tracked = status
+    records = [rec for rec in raw.split(b"\0") if rec]
+    all_paths = sorted({os.fsdecode(rec[3:]) for rec in records if len(rec) > 3})
+    overflow = len(all_paths) > DIRTY_CAP
+    dirty_paths = all_paths[:DIRTY_CAP]
+    if not records or overflow or head == EMPTY_TREE:
+        return dirty_paths, overflow, False
+    # Untracked files are allowed only if every one is a pure generated file (never README.md or arbitrary files).
+    for rel in untracked:
+        if not generated_files.is_pure_generated_path(os.fsdecode(rel)):
+            return dirty_paths, overflow, False
+    need_readme = False
+    for rec in records:
+        if len(rec) <= 3 or rec[:3] == b"?? ":
+            continue
+        # Any staged divergence from HEAD (rec[0] != ' ') disqualifies generated-only classification.
+        if rec[:1] != b" ":
+            return dirty_paths, overflow, False
+        path = os.fsdecode(rec[3:])
+        if generated_files.is_pure_generated_path(path):
+            continue
+        if path == "README.md" and rec[1:2] == b"M":
+            need_readme = True
+            continue
+        return dirty_paths, overflow, False
+    if need_readme:
+        rc, head_bytes, _err = _run(top, ("show", f"{head}:README.md"))
+        if rc != 0:
+            return dirty_paths, overflow, False
+        top_fd = os.open(top, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            work_bytes = _read_regular_bytes(top_fd, b"README.md")
+        finally:
+            os.close(top_fd)
+        if work_bytes is None or not generated_files.readme_only_regenerated_bytes(head_bytes, work_bytes):
+            return dirty_paths, overflow, False
+    return dirty_paths, overflow, True
+
+
+def launch(exclude="", meta_out=""):
     """(HEAD, index, digest) of one candidate, for a launch row: HEAD and the index are read before and after
     the digest, and a commit or an index change meanwhile refuses, so the three name one candidate. HEAD is
     "unknown" before the first commit. The index is named by a digest of every staged entry (`git ls-files -s`:
@@ -252,9 +341,26 @@ def launch(exclude=""):
                           f"{err.decode(errors='replace').strip()})")
         return "staged-" + h.hexdigest()
     before = index()
-    digest, head, _notes, _status_read = _read(top, scope)
+    digest, head, _notes, status_read = _read(top, scope)
+    meta = None
+    if meta_out:
+        dirty_paths, dirty_overflow, gen_only = _classify_dirty(top, status_read, head)
+        # Re-verify digest if we classified a dirty tree as generated-only so concurrent edits to
+        # README.md/other files between _read and _classify_dirty cannot slip past.
+        if gen_only:
+            recheck_digest, recheck_head, _n2, _s2 = _read(top, scope)
+            if recheck_digest != digest or recheck_head != head:
+                raise Refused("the candidate changed while generated-only dirt was classified; run again")
+        meta = {
+            "dirty_paths": dirty_paths,
+            "dirty_overflow": dirty_overflow,
+            "generated_only_dirty": gen_only,
+        }
     if index() != before:
         raise Refused("the candidate changed while it was read (a commit, or a change to the index); run again")
+    if meta_out and meta is not None:
+        with open(meta_out, "w", encoding="utf-8") as mf:
+            json.dump(meta, mf)
     return ("unknown" if head == EMPTY_TREE else head), before, digest
 
 
@@ -291,6 +397,7 @@ def main(argv=None):
     s.add_argument("--exclude", default="")
     s = sub.add_parser("launch")
     s.add_argument("--exclude", default="")
+    s.add_argument("--meta-out", default="")
     p = sub.add_parser("prepare")
     p.add_argument("--base", required=True)
     p.add_argument("--head", required=True)
@@ -303,7 +410,7 @@ def main(argv=None):
             print(snapshot(args.exclude))
             return 0
         if args.cmd == "launch":
-            print(*launch(args.exclude))
+            print(*launch(args.exclude, args.meta_out))
             return 0
         digest, covered, notes = prepare(args.base, args.head, args.exclude)
         with open(args.out, "wb") as f:

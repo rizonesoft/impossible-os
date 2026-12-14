@@ -1052,6 +1052,25 @@ Section 19 (Integration checks follow the paths a batch touches) reached its rev
 - [x] CI's tooling pack: the flavor-stamp checks read the stamp's `extra=` field, and a flags change rewrites it
 - [x] The commit gate refuses a commit when `_tree_modules.py` cannot load, never passes it unjudged (CI caught it)
 
+- [ ] KEEP_DISK breaks isolated parity retries and bypasses the integration lock
+  - P2, plan pass at `6ad14b9d9`, `scripts/overnight/integrate.py:825-845`
+  - Recommendation: Enable KEEP_DISK only after a successful build under the same uninterrupted lock. Share that execution context with integration and retain the normal rebuilding path for standalone parity retries. Test a failing candidate followed by a clean base replay.
+- [ ] The new receipt flag cannot unblock the owed historical reconciliation
+  - P2, plan pass at `6ad14b9d9`, `scripts/review_pin.py:1340-1362`
+  - Recommendation: Specify a supported recovery path that establishes the historical candidate and exact repair endpoint, including the existing review cap. Reproduce the old receipt shape in a regression and demonstrate that the intended reconciliation is admitted without treating an unverified historical README change as generated.
+- [ ] Worker handoff still rejects generated-only review receipts
+  - P2, plan pass at `6ad14b9d9`, `scripts/lane_bus.py:4366-4369`
+  - Recommendation: Centralize the committed-candidate predicate and apply it to handoff and import validation as well. Preserve the index-tree check and exercise a generated-only receipt through a real handoff and import.
+- [ ] The existing README comparison cannot establish that unstaged edits are generated
+  - P2, plan pass at `6ad14b9d9`, `.claude/hooks/section_commit_gate.py:1850-1864`
+  - Recommendation: Extract the generated-region comparison into a bytes-based helper. Classify the actual working copy against HEAD during candidate capture, bind the classification and dirty paths to that capture, and reject staged divergence or concurrent changes. Test an unstaged manual edit with an unchanged index.
+- [ ] Parent-only lock ownership leaves a running guest unprotected on cancellation
+  - P2, plan pass at `6ad14b9d9`, `scripts/overnight/verify_tier.py:294-309`
+  - Recommendation: Keep lock ownership valid for the entire child lifetime and terminate and reap the active group on cancellation before releasing it. Add a cancellation regression that verifies a competing lock acquisition cannot succeed while the guest substitute remains active.
+- [ ] Post-commit receipt lookup can consume the smoke hook's entire deadline
+  - P2, plan pass at `6ad14b9d9`, `.claude/hooks/post_commit_smoketest_boot.py:178-197`
+  - Recommendation: Give the post-commit ReceiptContext a bounded lookup allowance derived from the hook deadline, reserve time for the fallback smoke, and reuse its inventory across both checks. Test a stalled receipt lookup followed by a successful fallback within budget.
+
 ---
 
 ## 24. The scripted integrator lands live batches

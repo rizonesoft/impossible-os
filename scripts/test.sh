@@ -4409,8 +4409,9 @@ else
     echo -e "${GREEN}[TEST]${RESET} Build OK"
 fi
 # The build key of the image this run boots, taken now: the suite receipt names what booted, so a source saved
-# while the guest runs leaves a receipt for the old key, which check-suite then refuses.
-SUITE_BOOTED=$(python3 "$PROJECT/scripts/overnight/receipts.py" snapshot "$PROJECT" 2>/dev/null || true)
+# while the guest runs leaves a receipt for the old key, which check-suite then refuses. Only the validated
+# build key is consumed here (`--key-only` skips hashing kernel.exe and BOOTX64.EFI).
+SUITE_BOOTED=$(python3 "$PROJECT/scripts/overnight/receipts.py" snapshot "$PROJECT" --key-only 2>/dev/null || true)
 SUITE_SCOPE=""
 
 # --- Step 2: Patch boot.conf for test mode ---
@@ -4787,6 +4788,7 @@ mono_now() {
 rm -f "$UTEST_POLL_STATE"
 POLL_DEADLINE=$(( $(mono_now) + TIMEOUT ))
 FOUND=0
+SCOPE_ANNOUNCED=0
 while [ "$(mono_now)" -lt "$POLL_DEADLINE" ]; do
     sleep 1
     # Recheck the deadline immediately after the sleep, BEFORE the grep and
@@ -4846,6 +4848,9 @@ while [ "$(mono_now)" -lt "$POLL_DEADLINE" ]; do
         if [ "$UMODE_NEEDED" -eq 0 ] && [ -n "$POLL_UF" ]; then
             UMODE_NEEDED=1
         fi
+        if [ "$UMODE_NEEDED" -eq 0 ] && [ "$SCOPE_ANNOUNCED" -eq 1 ]; then
+            UMODE_NEEDED=1
+        fi
         # The guest's TEST-SCOPE line says whether the launcher will run, and it is logged before the
         # kernel summary; a launcher announced there is waited for even before its frame appears.
         if [ "$UMODE_NEEDED" -eq 0 ]; then
@@ -4857,7 +4862,7 @@ while [ "$(mono_now)" -lt "$POLL_DEADLINE" ]; do
                 break
             fi
             case "$(utest_scope_poll "$TEST_LOG" "$REMAIN")" in
-            announced) UMODE_NEEDED=1 ;;
+            announced) SCOPE_ANNOUNCED=1; UMODE_NEEDED=1 ;;
             absent) ;;
             *)
                 # As an inconclusive frame scan above: poll again, the deadline ends the run.

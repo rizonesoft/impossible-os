@@ -57,7 +57,93 @@ TOOLCHAIN_CMDS = [
 ]
 
 
-def _git(project: Path, *args: str, timeout: int = 60) -> str | None:
+_UNSET = object()
+
+
+class ReceiptContext:
+    """Operation-local cache and bounded subprocess runner for receipt checks.
+
+    Shares one git worktree inventory (`staged`, `changed`, `untracked`), `build_input_key`,
+    `toolchain_key`, and `image_key` across build/suite/smoke/rollover checks in the same
+    operation, and bounds every subprocess to `remaining(cap)` (using `run` when supplied)."""
+
+    def __init__(self, project: Path, *, run=None, remaining=None):
+        self.project = Path(project)
+        self._run = run
+        self._remaining = remaining
+        self._inventory = _UNSET
+        self._build_key = _UNSET
+        self._toolchain_key = _UNSET
+        self._image_key = _UNSET
+        self.timed_out = False
+
+    def _timeout(self, cap: float) -> float | None:
+        if self._remaining is None:
+            return cap
+        left = float(self._remaining(cap))
+        if left <= 0:
+            self.timed_out = True
+            return None
+        return min(cap, left)
+
+    def run_cmd(self, cmd: list[str], *, cwd: Path | None = None,
+                input_bytes: bytes | None = None, timeout: float = 60):
+        t = self._timeout(timeout)
+        if t is None:
+            return None
+        try:
+            if self._run is not None:
+                return self._run(cmd, cwd=cwd, input_bytes=input_bytes, timeout=t)
+            return subprocess.run(cmd, cwd=str(cwd) if cwd is not None else None,
+                                  input=input_bytes, capture_output=True, timeout=t)
+        except subprocess.TimeoutExpired:
+            self.timed_out = True
+            return None
+        except Exception:
+            return None
+
+    def git(self, *args: str, timeout: float = 60) -> str | None:
+        r = self.run_cmd(["git", "-C", str(self.project), *args], timeout=timeout)
+        if r is None or r.returncode != 0:
+            return None
+        out = r.stdout
+        return out.decode("utf-8", "replace") if isinstance(out, bytes) else out
+
+    def worktree_inventory(self) -> tuple[str, str, str] | None:
+        if self._inventory is _UNSET:
+            staged = self.git("ls-files", "-s", "-z")
+            changed = None if staged is None else self.git("diff", "--no-renames", "--name-only", "-z")
+            untracked = None if changed is None else self.git("ls-files", "-z", "--others", "--exclude-standard")
+            self._inventory = None if untracked is None else (staged, changed, untracked)
+        return self._inventory
+
+    def unstaged_smoke_inputs(self) -> list[str] | None:
+        inv = self.worktree_inventory()
+        if inv is None:
+            return None
+        _staged, changed, untracked = inv
+        return sorted({p for p in changed.split("\x00") + untracked.split("\x00")
+                       if p and smoke_input_member(p)})
+
+    def build_input_key(self) -> str | None:
+        if self._build_key is _UNSET:
+            self._build_key = build_input_key(self.project, ctx=self)
+        return self._build_key
+
+    def toolchain_key(self) -> str | None:
+        if self._toolchain_key is _UNSET:
+            self._toolchain_key = toolchain_key(ctx=self)
+        return self._toolchain_key
+
+    def image_key(self) -> str:
+        if self._image_key is _UNSET:
+            self._image_key = image_key(self.project)
+        return self._image_key
+
+
+def _git(project: Path, *args: str, timeout: int = 60, ctx: ReceiptContext | None = None) -> str | None:
+    if ctx is not None:
+        return ctx.git(*args, timeout=timeout)
     try:
         r = subprocess.run(["git", "-C", str(project), *args],
                            capture_output=True, timeout=timeout)
@@ -66,16 +152,22 @@ def _git(project: Path, *args: str, timeout: int = 60) -> str | None:
         return None
 
 
-def _worktree_blob_map(project: Path, member) -> dict[str, str] | None:
+def _worktree_blob_map(project: Path, member, ctx: ReceiptContext | None = None) -> dict[str, str] | None:
     """{path: blob sha of its working-tree content} for every tracked or untracked (not ignored) file that
     `member` accepts. An unchanged tracked file takes its index blob; a file that differs from the index or
     is untracked is hashed, so the same bytes give the same map staged or not. A deleted file is absent.
     None when git cannot answer."""
-    staged = _git(project, "ls-files", "-s", "-z")
-    changed = _git(project, "diff", "--no-renames", "--name-only", "-z")
-    untracked = _git(project, "ls-files", "-z", "--others", "--exclude-standard")
-    if staged is None or changed is None or untracked is None:
-        return None
+    if ctx is not None:
+        inv = ctx.worktree_inventory()
+        if inv is None:
+            return None
+        staged, changed, untracked = inv
+    else:
+        staged = _git(project, "ls-files", "-s", "-z")
+        changed = _git(project, "diff", "--no-renames", "--name-only", "-z")
+        untracked = _git(project, "ls-files", "-z", "--others", "--exclude-standard")
+        if staged is None or changed is None or untracked is None:
+            return None
     blobs: dict[str, str] = {}
     for entry in staged.split("\x00"):
         header, _, path = entry.partition("\t")
@@ -87,12 +179,20 @@ def _worktree_blob_map(project: Path, member) -> dict[str, str] | None:
         blobs.pop(path, None)
     present = [p for p in redo if (project / p).is_file()]
     if present:
-        try:
-            r = subprocess.run(["git", "-C", str(project), "hash-object", "--stdin-paths"],
-                               input="\n".join(present).encode(), capture_output=True, timeout=120)
-        except Exception:
-            return None
-        shas = r.stdout.decode().split()
+        payload = "\n".join(present).encode()
+        if ctx is not None:
+            r = ctx.run_cmd(["git", "-C", str(project), "hash-object", "--stdin-paths"],
+                            input_bytes=payload, timeout=120)
+            if r is None:
+                return None
+        else:
+            try:
+                r = subprocess.run(["git", "-C", str(project), "hash-object", "--stdin-paths"],
+                                   input=payload, capture_output=True, timeout=120)
+            except Exception:
+                return None
+        out = r.stdout.decode() if isinstance(r.stdout, bytes) else r.stdout
+        shas = out.split()
         if r.returncode != 0 or len(shas) != len(present):
             return None
         blobs.update(zip(present, shas))
@@ -199,7 +299,7 @@ def build_config(project: Path) -> str | None:
     return "\n".join(parts)
 
 
-def build_input_key(project: Path) -> str | None:
+def build_input_key(project: Path, *, ctx: ReceiptContext | None = None) -> str | None:
     """Content fingerprint of everything building the image reads: the working-tree content of the build
     input paths and of every product- and boot-tier path outside them (verify_tier: the packers, the
     installed test manifests, the ESP staging and signing scripts, the keys, the shim), and the build
@@ -208,7 +308,7 @@ def build_input_key(project: Path) -> str | None:
     vt = _classifier()
     if vt is None:
         return None
-    blobs = _worktree_blob_map(project, lambda n: _in_build_inputs(n) or _image_tier(vt, n))
+    blobs = _worktree_blob_map(project, lambda n: _in_build_inputs(n) or _image_tier(vt, n), ctx=ctx)
     if blobs is None:
         return None
     config = build_config(project)
@@ -221,11 +321,24 @@ def build_input_key(project: Path) -> str | None:
     return h.hexdigest()
 
 
-def toolchain_key() -> str:
+def toolchain_key(*, ctx: ReceiptContext | None = None) -> str | None:
     """Fingerprint of the toolchain version banners. A missing tool hashes as
-    its absence -- receipt comparisons still work, they just bind to 'absent'."""
+    its absence -- receipt comparisons still work, they just bind to 'absent'.
+    When `ctx` is bounded by a deadline and times out, returns None (indeterminate)."""
     h = hashlib.sha256()
     for cmd in TOOLCHAIN_CMDS:
+        if ctx is not None:
+            r = ctx.run_cmd(cmd, timeout=15)
+            if ctx.timed_out:
+                return None
+            if r is None:
+                h.update((cmd[0] + ":absent").encode())
+                continue
+            raw = r.stdout or r.stderr
+            text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else (raw or "")
+            first = text.splitlines()
+            h.update((cmd[0] + ":" + (first[0] if first else "")).encode())
+            continue
         try:
             r = subprocess.run(cmd, capture_output=True, timeout=15)
             first = (r.stdout or r.stderr).decode("utf-8", "replace").splitlines()
@@ -289,7 +402,7 @@ def record_build(project: Path, expect: str | None = None) -> int:
     return 0
 
 
-def check_build(project: Path) -> tuple[bool, str]:
+def check_build(project: Path, *, ctx: ReceiptContext | None = None) -> tuple[bool, str]:
     """(valid, reason). Valid iff a receipt exists and both fingerprints
     match the CURRENT tree/toolchain -- age is irrelevant by design."""
     rp = receipt_path(project)
@@ -297,12 +410,15 @@ def check_build(project: Path) -> tuple[bool, str]:
         rec = json.loads(rp.read_text())
     except (OSError, ValueError):
         return False, "no build receipt (build/build-receipt.json missing or unreadable)"
-    key = build_input_key(project)
+    key = ctx.build_input_key() if ctx is not None else build_input_key(project)
     if key is None:
         return False, "git unavailable for fingerprinting"
     if rec.get("build_input_key") != key:
         return False, "build inputs changed since the receipted build"
-    if rec.get("toolchain_key") != toolchain_key():
+    tc = ctx.toolchain_key() if ctx is not None else toolchain_key()
+    if tc is None:
+        return False, "toolchain probe timed out"
+    if rec.get("toolchain_key") != tc:
         return False, "toolchain changed since the receipted build"
     return True, f"receipt matches current build inputs ({key[:12]})"
 
@@ -345,19 +461,22 @@ def record_suite(project: Path, suite: str, booted: str | None = None) -> int:
     return 0
 
 
-def check_suite(project: Path, suite: str) -> tuple[bool, str]:
+def check_suite(project: Path, suite: str, *, ctx: ReceiptContext | None = None) -> tuple[bool, str]:
     try:
         rec = json.loads(suite_receipts_path(project).read_text()).get(suite)
     except (OSError, ValueError):
         rec = None
     if not rec:
         return False, f"no receipt for suite {suite}"
-    key = build_input_key(project)
+    key = ctx.build_input_key() if ctx is not None else build_input_key(project)
     if key is None:
         return False, "git unavailable for fingerprinting"
     if rec.get("build_input_key") != key:
         return False, "build inputs changed since the receipted suite run"
-    if rec.get("toolchain_key") != toolchain_key():
+    tc = ctx.toolchain_key() if ctx is not None else toolchain_key()
+    if tc is None:
+        return False, "toolchain probe timed out"
+    if rec.get("toolchain_key") != tc:
         return False, "toolchain changed since the receipted suite run"
     return True, f"suite {suite} green over current inputs ({key[:12]})"
 
@@ -435,6 +554,8 @@ _SCOPE_RE = re.compile(r"TEST-SCOPE: suite=(\S+) kernel=(\S+) utest=(\S+)$")
 def _scope_lines(log_text: str) -> list:
     found = []
     for line in log_text.splitlines():
+        if "TEST-SCOPE: " not in line:
+            continue
         line = _ANSI_RE.sub("", line).strip()
         at = line.find("TEST-SCOPE: ")
         if at >= 0:
@@ -448,6 +569,22 @@ def launcher_announced(log_text: str) -> bool:
     completed framed run, even one whose filter matches nothing. The line is logged before the kernel
     sweep, so it is in the log by the time the kernel summary is."""
     return any(m is not None and m.group(3) in ("all", "filtered") for m in _scope_lines(log_text))
+
+
+def launcher_announced_file(path: Path) -> bool:
+    """Stream `path` line by line and return True as soon as a TEST-SCOPE line announces the launcher,
+    avoiding decoding or regex-scanning the entire serial log."""
+    with open(path, "rb") as fh:
+        for raw in fh:
+            if b"TEST-SCOPE: " not in raw:
+                continue
+            line = _ANSI_RE.sub("", raw.decode("utf-8", "replace")).strip()
+            at = line.find("TEST-SCOPE: ")
+            if at >= 0:
+                m = _SCOPE_RE.search(line[at:])
+                if m is not None and m.group(3) in ("all", "filtered"):
+                    return True
+    return False
 
 
 def launcher_missing(log_text: str, launcher_completed: bool) -> bool:
@@ -472,11 +609,13 @@ def suite_scope(log_text: str, launcher_completed: bool) -> str | None:
     return suite if kernel == "run" and utest == "all" and launcher_completed else None
 
 
-def snapshot(project: Path) -> tuple[str, str] | None:
+def snapshot(project: Path, *, include_image: bool = True,
+             ctx: ReceiptContext | None = None) -> tuple[str, str] | None:
     """(build key, image key) of the build in build/ when its receipt still matches the tree, else None.
     A runner takes it when it chooses the image to boot and hands it to record-suite or record-smoke, so the
-    receipt names what booted rather than what the tree holds when the guest finishes."""
-    built, _ = check_build(project)
+    receipt names what booted rather than what the tree holds when the guest finishes. When `include_image`
+    is False, skips hashing build/kernel.exe and BOOTX64.EFI and returns (key, "")."""
+    built, _ = check_build(project, ctx=ctx)
     if not built:
         return None
     try:
@@ -485,25 +624,32 @@ def snapshot(project: Path) -> tuple[str, str] | None:
         return None  # fail-direction: no snapshot, so the runner records no receipt
     if not isinstance(key, str) or not key:
         return None
-    return key, image_key(project)
+    if not include_image:
+        return key, ""
+    img = ctx.image_key() if ctx is not None else image_key(project)
+    return key, img
 
 
-def check_smoke(project: Path, markers: str = SMOKE_MARKERS_DEFAULT
-                ) -> tuple[bool, str]:
+def check_smoke(project: Path, markers: str = SMOKE_MARKERS_DEFAULT,
+                *, ctx: ReceiptContext | None = None) -> tuple[bool, str]:
     """(valid, reason). Valid iff build inputs, toolchain, built image, AND the
     expected markers all match the receipt -- age irrelevant by design."""
     try:
         rec = json.loads(smoke_receipt_path(project).read_text())
     except (OSError, ValueError):
         return False, "no smoke receipt (record with receipts.py record-smoke .)"
-    key = build_input_key(project)
+    key = ctx.build_input_key() if ctx is not None else build_input_key(project)
     if key is None:
         return False, "git unavailable for fingerprinting"
     if rec.get("build_input_key") != key:
         return False, "build inputs changed since the receipted smoke"
-    if rec.get("toolchain_key") != toolchain_key():
+    tc = ctx.toolchain_key() if ctx is not None else toolchain_key()
+    if tc is None:
+        return False, "toolchain probe timed out"
+    if rec.get("toolchain_key") != tc:
         return False, "toolchain changed since the receipted smoke"
-    if rec.get("image_key") != image_key(project):
+    img = ctx.image_key() if ctx is not None else image_key(project)
+    if rec.get("image_key") != img:
         return False, "built image changed since the receipted smoke"
     if markers and rec.get("markers") != markers:
         return False, "expected smoke markers differ from the receipt"
@@ -560,13 +706,18 @@ def record_rollover(project: Path) -> int:
     # test-smoke.sh the smoke, each naming what it built or booted when it chose the image. The rollover
     # writes none of them (a receipt written here would name what the tree holds now, not what ran); it
     # requires each to match the current tree and image, after the verdicts say every leg passed.
-    key = build_input_key(project)
+    ctx = ReceiptContext(project)
+    key = ctx.build_input_key()
     why = "build inputs unreadable" if key is None else j1_verdict_problem(project, key)
     if why:
         print(f"rollover receipt set NOT recorded: {why}", file=sys.stderr)
         return 1
-    for name, (ok, reason) in (("build", check_build(project)), ("suite all", check_suite(project, "all")),
-                               ("smoke", check_smoke(project))):
+    for name, checker in (
+        ("build", lambda: check_build(project, ctx=ctx)),
+        ("suite all", lambda: check_suite(project, "all", ctx=ctx)),
+        ("smoke", lambda: check_smoke(project, ctx=ctx)),
+    ):
+        ok, reason = checker()
         if not ok:
             print(f"rollover receipt set NOT recorded: the {name} receipt does not cover this tree ({reason}); "
                   "re-run the J1 chain", file=sys.stderr)
@@ -626,11 +777,10 @@ def main(argv: list[str]) -> int:
             print("usage: receipts.py launcher-announced GUEST_LOG", file=sys.stderr)
             return 2
         try:
-            text = project.read_bytes().decode("utf-8", "replace")
+            return 0 if launcher_announced_file(project) else 1
         except OSError as exc:
             print(f"receipts: cannot read {project} ({exc})", file=sys.stderr)
             return 3  # inconclusive, never "absent": the poll asks again
-        return 0 if launcher_announced(text) else 1
     if argv[0] == "launcher-check":
         if len(argv) != 3 or argv[2] not in ("0", "1"):
             print("usage: receipts.py launcher-check GUEST_LOG LAUNCHER_COMPLETED(0|1)", file=sys.stderr)
@@ -660,11 +810,15 @@ def main(argv: list[str]) -> int:
         print(scope)
         return 0
     if argv[0] == "snapshot":
-        snap = snapshot(project)
+        key_only = len(argv) == 3 and argv[2] == "--key-only"
+        if len(argv) > 3 or (len(argv) == 3 and not key_only):
+            print("usage: receipts.py snapshot PROJECT_DIR [--key-only]", file=sys.stderr)
+            return 2
+        snap = snapshot(project, include_image=not key_only)
         if snap is None:
             print("receipts: the build in build/ does not match the tree; no snapshot", file=sys.stderr)
             return 1
-        print(f"{snap[0]} {snap[1]}")
+        print(snap[0] if key_only else f"{snap[0]} {snap[1]}")
         return 0
     if argv[0] == "record-smoke":
         if len(argv) == 2:
