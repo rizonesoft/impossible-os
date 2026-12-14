@@ -355,6 +355,8 @@ _Static_assert((XSAVE_ALIGN & (XSAVE_ALIGN - 1u)) == 0u, "XSAVE_ALIGN must be po
 #ifdef KERNEL_TESTS
 static struct thread * volatile s_test_fail_xsave_target = (struct thread *)0;
 static volatile uint32_t s_test_fail_xsave_alloc = 0;
+static volatile uint64_t s_test_xsave_live_pages = 0;
+static volatile uint64_t s_test_xsave_free_events = 0;
 
 void sched_test_fail_next_xsave_alloc(struct thread *target, uint32_t count)
 {
@@ -367,6 +369,16 @@ void sched_test_fail_next_xsave_alloc(struct thread *target, uint32_t count)
 uint32_t sched_test_xsave_fail_remaining(void)
 {
     return __atomic_load_n(&s_test_fail_xsave_alloc, __ATOMIC_ACQUIRE);
+}
+
+uint64_t sched_test_xsave_live_pages(void)
+{
+    return __atomic_load_n(&s_test_xsave_live_pages, __ATOMIC_ACQUIRE);
+}
+
+uint64_t sched_test_xsave_free_events(void)
+{
+    return __atomic_load_n(&s_test_xsave_free_events, __ATOMIC_ACQUIRE);
 }
 #endif
 
@@ -553,6 +565,9 @@ int thread_alloc_xsave(struct thread *thr)
 
     thr->xsave_area  = area;
     thr->xsave_pages = pages;
+#ifdef KERNEL_TESTS
+    __atomic_fetch_add(&s_test_xsave_live_pages, (uint64_t)pages, __ATOMIC_ACQ_REL);
+#endif
     return 0;
 }
 
@@ -571,8 +586,13 @@ void thread_free_xsave(struct thread *thr)
     thr->fpu_used    = 0;
     thr->pkru        = THREAD_PKRU_DEFAULT;
 
-    if (area && pages > 0u)
+    if (area && pages > 0u) {
         pmm_free_run(area, pages);
+#ifdef KERNEL_TESTS
+        __atomic_fetch_sub(&s_test_xsave_live_pages, (uint64_t)pages, __ATOMIC_ACQ_REL);
+        __atomic_fetch_add(&s_test_xsave_free_events, 1u, __ATOMIC_ACQ_REL);
+#endif
+    }
 }
 
 void task_alloc_xsave(struct task *t)
@@ -603,7 +623,7 @@ static uint64_t nm_handler(struct interrupt_frame *frame)
          * and never return with CR0.TS cleared over another thread's state. */
         if (thread_alloc_xsave(thr) != 0 && thread_alloc_xsave(thr) != 0) {
             fpu_set_cr0_ts();
-            klog(LOG_WARN, "sched",
+            klog(LOG_ERROR, "sched",
                  "nm_handler: XSAVE alloc failed for PID %u TID %u -- failing closed",
                  (uint64_t)current_task, (uint64_t)current_thread);
             if (current_thread != SCHED_IDLE_TID) {
@@ -4687,8 +4707,13 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
             tasks[pid].threads[0].xsave_pages = 0;
             tasks[pid].threads[0].fpu_used = 0;
             tasks[pid].threads[0].pkru = THREAD_PKRU_DEFAULT;
-            if (old_xsave && old_xsave_pages > 0u)
+            if (old_xsave && old_xsave_pages > 0u) {
                 pmm_free_run(old_xsave, old_xsave_pages);
+#ifdef KERNEL_TESTS
+                __atomic_fetch_sub(&s_test_xsave_live_pages, (uint64_t)old_xsave_pages, __ATOMIC_ACQ_REL);
+                __atomic_fetch_add(&s_test_xsave_free_events, 1u, __ATOMIC_ACQ_REL);
+#endif
+            }
             if (pid == current_task) {
                 fpu_set_cr0_ts();
                 if (fpu_pku_active())

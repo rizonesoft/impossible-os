@@ -399,9 +399,12 @@ static int watch_observe(struct klog_watch_state *st, const klog_entry_t *e,
 
     if (st->mode == KLOG_WATCH_SUITE) {
         int owned = klog_watch_ctx_owns(&st->owner, from);
-        for (uint32_t i = 0; owned && i < r->n_expects; i++) {
+        for (uint32_t i = 0; i < r->n_expects; i++) {
             struct klog_watch_expect *x = &r->expects[i];
-            if (klog_tag_is(tag, x->tag) && watch_contains(e->message, x->text)) {
+            int ctx_ok = x->target_thread
+                             ? (from && from->valid && from->thread == x->target_thread)
+                             : owned;
+            if (ctx_ok && klog_tag_is(tag, x->tag) && watch_contains(e->message, x->text)) {
                 if (x->hits != WATCH_COUNT_MAX)
                     x->hits++;
                 return 1;
@@ -542,8 +545,8 @@ void klog_watch_suite_end(struct klog_watch_report *out)
     spin_unlock_irqrestore(&s_klog_lock, f);
 }
 
-static int watch_register(const char *tag, const char *text, const char *file, int line,
-                          int optional)
+static int watch_register(const char *tag, const char *text, const void *target_thread,
+                          const char *file, int line, int optional)
 {
     struct klog_watch_expect x;
     uint64_t f;
@@ -551,6 +554,7 @@ static int watch_register(const char *tag, const char *text, const char *file, i
 
     if (rc != KLOG_WATCH_OK)
         return rc;
+    x.target_thread = target_thread;
     spin_lock_irqsave(&s_klog_lock, &f);
     rc = watch_add(&s_watch_live, &x);
     spin_unlock_irqrestore(&s_klog_lock, f);
@@ -559,12 +563,21 @@ static int watch_register(const char *tag, const char *text, const char *file, i
 
 int klog_watch_expect(const char *tag, const char *text, const char *file, int line)
 {
-    return watch_register(tag, text, file, line, 0);
+    return watch_register(tag, text, (const void *)0, file, line, 0);
+}
+
+int klog_watch_expect_thread(const char *tag, const char *text,
+                             const void *target_thread,
+                             const char *file, int line)
+{
+    if (!target_thread)
+        return KLOG_WATCH_ERR_ARG;
+    return watch_register(tag, text, target_thread, file, line, 0);
 }
 
 int klog_watch_allow(const char *tag, const char *text, const char *file, int line)
 {
-    return watch_register(tag, text, file, line, 1);
+    return watch_register(tag, text, (const void *)0, file, line, 1);
 }
 
 uint32_t klog_watch_failures(const struct klog_watch_report *r)
