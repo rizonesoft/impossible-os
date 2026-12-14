@@ -163,6 +163,19 @@ Replace the fixed 2 MiB first-fit allocator with a growable, SMP-safe heap. Star
   - P3, plan pass at `7d13e6858`, `src/kernel/test/test_heap.c:953-995`
   - Recommendation: Use the IPI to coordinate two PASSIVE_LEVEL workers, force both past candidate allocation before publication, and verify one published segment, distinct live allocations, cross-CPU ownership and exact PMM reconciliation. Treat barrier expiration as failure and drain both participants before returning.
 
+- [ ] Registry tests reject valid heaps larger than 32 MiB
+  - P2, plan pass at `bfbc24fa8`, `src/kernel/test/test_heap.c:698-722`
+  - Recommendation: Compute the expected effective cap as max(32 MiB, heap_get_total()) and verify malformed writes preserve that value. Exercise the test after mounting a large checksummed volume.
+- [ ] BSP consumes incomplete AP results after barrier expiry
+  - P2, plan pass at `bfbc24fa8`, `src/kernel/test/test_heap.c:1073-1115`
+  - Recommendation: Check and retain the BSP barrier outcome before inspecting pointers. On timeout, signal cancellation, release both barriers and drain the callback before returning. Handle unsuccessful KeRemoveQueueDpc cancellation through the same cleanup path.
+- [ ] The SMP checkpoint cannot exercise competing segment publishers
+  - P3, plan pass at `bfbc24fa8`, `src/kernel/test/test_heap.c:959-990`
+  - Recommendation: Coordinate two PASSIVE_LEVEL workers through the IPI, synchronize them after candidate allocation, and verify publication count, distinct live allocations, cross-CPU ownership and PMM reconciliation.
+- [ ] Boot-cap regression stops at argument parsing
+  - P3, plan pass at `bfbc24fa8`, `src/kernel/test/test_heap.c:762-775`
+  - Recommendation: Add a boot regression with a persisted nondefault cap and a checksummed IXFS volume requiring more than 16 MiB. Verify writable mounting and the same effective cap after registry initialization and reboot.
+
 ---
 
 ## 2. Memory Pressure Notifications

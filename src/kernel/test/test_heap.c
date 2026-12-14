@@ -694,32 +694,38 @@ static void test_heap_max_cap_and_registry(void)
     had_orig = (q_rc == ERROR_SUCCESS) ? 1 : 0;
 
     /* 1) Live write via RegSetValueEx automatically propagates to heap_get_max()
-     * WITHOUT a manual heap_apply_registry_config() call. */
-    val = 32U;
-    TEST_ASSERT_EQ(RegSetValueEx(hkey, "HeapMaxMiB", 0, REG_DWORD,
-                                 (const uint8_t *)&val, sizeof(val)),
-                   ERROR_SUCCESS, "RegSetValueEx(HeapMaxMiB=32) succeeds");
-    TEST_ASSERT_EQ(heap_get_max(), 32ULL * 1024ULL * 1024ULL,
-                   "live RegSetValueEx(HeapMaxMiB=32) updated heap_get_max()");
-
-    /* 2) Wrong type (REG_SZ): ignored cleanly, keeping 32 MiB */
+     * WITHOUT a manual heap_apply_registry_config() call (floored at total_heap_size
+     * when running on a heap already larger than 32 MiB). */
     {
-        static const char bad_str[] = "64";
-        TEST_ASSERT_EQ(RegSetValueEx(hkey, "HeapMaxMiB", 0, REG_SZ,
-                                     (const uint8_t *)bad_str, (uint32_t)sizeof(bad_str)),
-                       ERROR_SUCCESS, "RegSetValueEx(REG_SZ) succeeds");
-        TEST_ASSERT_EQ(heap_get_max(), 32ULL * 1024ULL * 1024ULL,
-                       "REG_SZ HeapMaxMiB ignored cleanly");
-    }
-
-    /* 3) Malformed size (2-byte REG_DWORD): ignored cleanly, keeping 32 MiB */
-    {
-        uint16_t bad_sz = 64U;
+        uint64_t expected_32m = 32ULL * 1024ULL * 1024ULL;
+        val = 32U;
         TEST_ASSERT_EQ(RegSetValueEx(hkey, "HeapMaxMiB", 0, REG_DWORD,
-                                     (const uint8_t *)&bad_sz, sizeof(bad_sz)),
-                       ERROR_SUCCESS, "RegSetValueEx(2-byte REG_DWORD) succeeds");
-        TEST_ASSERT_EQ(heap_get_max(), 32ULL * 1024ULL * 1024ULL,
-                       "malformed-size HeapMaxMiB ignored cleanly");
+                                     (const uint8_t *)&val, sizeof(val)),
+                       ERROR_SUCCESS, "RegSetValueEx(HeapMaxMiB=32) succeeds");
+        if (heap_get_total() > expected_32m)
+            expected_32m = heap_get_total();
+        TEST_ASSERT_EQ(heap_get_max(), expected_32m,
+                       "live RegSetValueEx(HeapMaxMiB=32) updated heap_get_max()");
+
+        /* 2) Wrong type (REG_SZ): ignored cleanly, keeping effective 32 MiB cap */
+        {
+            static const char bad_str[] = "64";
+            TEST_ASSERT_EQ(RegSetValueEx(hkey, "HeapMaxMiB", 0, REG_SZ,
+                                         (const uint8_t *)bad_str, (uint32_t)sizeof(bad_str)),
+                           ERROR_SUCCESS, "RegSetValueEx(REG_SZ) succeeds");
+            TEST_ASSERT_EQ(heap_get_max(), expected_32m,
+                           "REG_SZ HeapMaxMiB ignored cleanly");
+        }
+
+        /* 3) Malformed size (2-byte REG_DWORD): ignored cleanly, keeping cap */
+        {
+            uint16_t bad_sz = 64U;
+            TEST_ASSERT_EQ(RegSetValueEx(hkey, "HeapMaxMiB", 0, REG_DWORD,
+                                         (const uint8_t *)&bad_sz, sizeof(bad_sz)),
+                           ERROR_SUCCESS, "RegSetValueEx(2-byte REG_DWORD) succeeds");
+            TEST_ASSERT_EQ(heap_get_max(), expected_32m,
+                           "malformed-size HeapMaxMiB ignored cleanly");
+        }
     }
 
     /* 4) Upper clamp: 999 MiB -> 256 MiB */
@@ -1052,7 +1058,14 @@ static void test_heap_smp_ipi_concurrent_alloc(void)
     TEST_ASSERT_EQ(__atomic_load_n(&s_heap_smp_ap_ready, __ATOMIC_ACQUIRE), 1U,
                    "target AP entered IPI DPC callback");
     if (!__atomic_load_n(&s_heap_smp_ap_ready, __ATOMIC_ACQUIRE)) {
-        KeRemoveQueueDpc(&dpc);
+        if (!KeRemoveQueueDpc(&dpc)) {
+            /* Callback was already dequeued by the AP: release both barriers
+             * and drain it before returning so it cannot outlive the test. */
+            __atomic_store_n(&s_heap_smp_go, 1U, __ATOMIC_RELEASE);
+            __atomic_store_n(&s_heap_smp_free_go, 1U, __ATOMIC_RELEASE);
+            while (!__atomic_load_n(&s_heap_smp_ap_done, __ATOMIC_ACQUIRE))
+                __asm__ volatile("pause");
+        }
         return;
     }
 
@@ -1070,47 +1083,61 @@ static void test_heap_smp_ipi_concurrent_alloc(void)
         }
     }
 
-    spins = 0U;
-    while (!__atomic_load_n(&s_heap_smp_ap_alloc_done, __ATOMIC_ACQUIRE) &&
-           spins++ < 50000000U)
-        __asm__ volatile("pause");
+    {
+        uint32_t ap_alloc_done;
+        uint32_t ap_done_on_time;
 
-    for (i = 0U; i < HEAP_SMP_IPI_BATCH; i++) {
-        if (s_heap_smp_ap_ptrs[i]) {
-            ap_ok++;
-            if (!heap_owns(s_heap_smp_ap_ptrs[i]))
-                cross_owns_ok = 0U;
-            for (j = 0U; j < HEAP_SMP_IPI_BATCH; j++) {
-                if (bsp_ptrs[j] == s_heap_smp_ap_ptrs[i])
-                    distinct_ok = 0U;
+        spins = 0U;
+        while (!__atomic_load_n(&s_heap_smp_ap_alloc_done, __ATOMIC_ACQUIRE) &&
+               spins++ < 50000000U)
+            __asm__ volatile("pause");
+        ap_alloc_done = __atomic_load_n(&s_heap_smp_ap_alloc_done, __ATOMIC_ACQUIRE);
+
+        /* Only inspect AP pointers if the release-acquire alloc barrier completed. */
+        if (ap_alloc_done) {
+            for (i = 0U; i < HEAP_SMP_IPI_BATCH; i++) {
+                if (s_heap_smp_ap_ptrs[i]) {
+                    ap_ok++;
+                    if (!heap_owns(s_heap_smp_ap_ptrs[i]))
+                        cross_owns_ok = 0U;
+                    for (j = 0U; j < HEAP_SMP_IPI_BATCH; j++) {
+                        if (bsp_ptrs[j] == s_heap_smp_ap_ptrs[i])
+                            distinct_ok = 0U;
+                    }
+                }
             }
         }
+
+        /* Always release AP to free concurrently with BSP and drain it fully. */
+        __atomic_store_n(&s_heap_smp_free_go, 1U, __ATOMIC_RELEASE);
+        for (i = 0U; i < HEAP_SMP_IPI_BATCH; i++) {
+            if (bsp_ptrs[i])
+                kfree(bsp_ptrs[i]);
+        }
+
+        spins = 0U;
+        while (!__atomic_load_n(&s_heap_smp_ap_done, __ATOMIC_ACQUIRE) &&
+               spins++ < 50000000U)
+            __asm__ volatile("pause");
+        ap_done_on_time = __atomic_load_n(&s_heap_smp_ap_done, __ATOMIC_ACQUIRE);
+        while (!__atomic_load_n(&s_heap_smp_ap_done, __ATOMIC_ACQUIRE))
+            __asm__ volatile("pause");
+
+        TEST_ASSERT_EQ(ap_alloc_done, 1U,
+                       "AP completed allocations before BSP barrier expiry");
+        TEST_ASSERT_EQ(s_heap_smp_ap_cpu, slot, "AP callback ran on target CPU");
+        TEST_ASSERT_EQ(bsp_ok, HEAP_SMP_IPI_BATCH, "BSP allocated all 16 concurrent blocks");
+        TEST_ASSERT_EQ(ap_ok, HEAP_SMP_IPI_BATCH, "AP allocated all 16 concurrent blocks");
+        TEST_ASSERT_EQ(distinct_ok, 1U, "BSP and AP live allocations are pairwise distinct");
+        TEST_ASSERT_EQ(s_heap_smp_ap_owns_ok, 1U, "AP heap_owns() saw all AP allocations");
+        TEST_ASSERT_EQ(cross_owns_ok, 1U, "BSP heap_owns() saw all BSP and AP allocations");
+        TEST_ASSERT_EQ(__atomic_load_n(&s_heap_smp_go_timed_out, __ATOMIC_ACQUIRE), 0U,
+                       "AP start barrier did not time out");
+        TEST_ASSERT_EQ(__atomic_load_n(&s_heap_smp_free_timed_out, __ATOMIC_ACQUIRE), 0U,
+                       "AP free barrier did not time out");
+        TEST_ASSERT_EQ(ap_done_on_time, 1U,
+                       "AP completed concurrent kfree within timeout");
     }
-
-    /* Release AP to free concurrently with BSP. */
-    __atomic_store_n(&s_heap_smp_free_go, 1U, __ATOMIC_RELEASE);
-    for (i = 0U; i < HEAP_SMP_IPI_BATCH; i++) {
-        if (bsp_ptrs[i])
-            kfree(bsp_ptrs[i]);
-    }
-
-    spins = 0U;
-    while (!__atomic_load_n(&s_heap_smp_ap_done, __ATOMIC_ACQUIRE) &&
-           spins++ < 50000000U)
-        __asm__ volatile("pause");
-
-    TEST_ASSERT_EQ(s_heap_smp_ap_cpu, slot, "AP callback ran on target CPU");
-    TEST_ASSERT_EQ(bsp_ok, HEAP_SMP_IPI_BATCH, "BSP allocated all 16 concurrent blocks");
-    TEST_ASSERT_EQ(ap_ok, HEAP_SMP_IPI_BATCH, "AP allocated all 16 concurrent blocks");
-    TEST_ASSERT_EQ(distinct_ok, 1U, "BSP and AP live allocations are pairwise distinct");
-    TEST_ASSERT_EQ(s_heap_smp_ap_owns_ok, 1U, "AP heap_owns() saw all AP allocations");
-    TEST_ASSERT_EQ(cross_owns_ok, 1U, "BSP heap_owns() saw all BSP and AP allocations");
-    TEST_ASSERT_EQ(__atomic_load_n(&s_heap_smp_go_timed_out, __ATOMIC_ACQUIRE), 0U,
-                   "AP start barrier did not time out");
-    TEST_ASSERT_EQ(__atomic_load_n(&s_heap_smp_free_timed_out, __ATOMIC_ACQUIRE), 0U,
-                   "AP free barrier did not time out");
-    TEST_ASSERT_EQ(__atomic_load_n(&s_heap_smp_ap_done, __ATOMIC_ACQUIRE), 1U,
-                   "AP completed concurrent kfree");
     TEST_ASSERT_EQ(heap_test_verify_all_canaries(), 1,
                    "all segment canaries intact after 2-CPU IPI concurrent alloc/free");
 }
