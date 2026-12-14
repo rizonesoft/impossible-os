@@ -776,15 +776,18 @@ static void *kmalloc_locked(size_t req, uint32_t tag)
  * another CPU already grew the heap, the losing candidate is freed back to
  * PMM with zero leaked frames and no VMM guard teardown hazard. */
 #ifdef KERNEL_TESTS
-static void (*s_test_grow_hook)(void *ctx);
-static void  *s_test_grow_hook_ctx;
+static void     (*s_test_grow_hook)(void *ctx);
+static void      *s_test_grow_hook_ctx;
+static uint32_t   s_test_grow_hook_pid;
 
 void heap_test_set_grow_hook(void (*fn)(void *ctx), void *ctx)
 {
     uint64_t irq_flags;
+    struct task *t = task_current();
     spin_lock_irqsave(&s_heap_lock, &irq_flags);
     s_test_grow_hook     = fn;
     s_test_grow_hook_ctx = ctx;
+    s_test_grow_hook_pid = (fn && t) ? t->pid : 0U;
     spin_unlock_irqrestore(&s_heap_lock, irq_flags);
 }
 #endif
@@ -842,13 +845,20 @@ static void *kmalloc_with_grow(size_t req, uint32_t tag)
 
 #ifdef KERNEL_TESTS
     {
-        void (*hook)(void *ctx);
-        void *hook_ctx;
+        void (*hook)(void *ctx) = (void (*)(void *))0;
+        void *hook_ctx = (void *)0;
+        struct task *t = task_current();
+        uint32_t cur_pid = t ? t->pid : 0U;
+
         spin_lock_irqsave(&s_heap_lock, &irq_flags);
-        hook                 = s_test_grow_hook;
-        hook_ctx             = s_test_grow_hook_ctx;
-        s_test_grow_hook     = (void (*)(void *))0;
-        s_test_grow_hook_ctx = (void *)0;
+        if (s_test_grow_hook &&
+            (s_test_grow_hook_pid == 0U || s_test_grow_hook_pid == cur_pid)) {
+            hook                 = s_test_grow_hook;
+            hook_ctx             = s_test_grow_hook_ctx;
+            s_test_grow_hook     = (void (*)(void *))0;
+            s_test_grow_hook_ctx = (void *)0;
+            s_test_grow_hook_pid = 0U;
+        }
         spin_unlock_irqrestore(&s_heap_lock, irq_flags);
         if (hook)
             hook(hook_ctx);

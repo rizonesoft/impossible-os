@@ -557,7 +557,8 @@ static void test_heap_segment_canary_detection(void)
 }
 
 /* Test: heap maximum cap blocks growth cleanly and HeapMaxMiB registry key
- * updates heap_get_max() with proper clamping and full state restoration. */
+ * updates heap_get_max() with proper clamping, type/size validation, and full
+ * unfiltered snapshot/restore of any pre-existing value. */
 static void test_heap_max_cap_and_registry(void)
 {
     uint64_t cur_total = heap_get_total();
@@ -565,8 +566,8 @@ static void test_heap_max_cap_and_registry(void)
     uint64_t free_pmm_before = pmm_get_free_frames();
     void *blocked;
     HKEY hkey = (HKEY)0;
-    uint32_t orig_val = 0U;
-    uint32_t orig_size = sizeof(orig_val);
+    uint8_t orig_buf[64];
+    uint32_t orig_len = (uint32_t)sizeof(orig_buf);
     uint32_t orig_type = 0U;
     int had_orig = 0;
     long rc;
@@ -590,9 +591,10 @@ static void test_heap_max_cap_and_registry(void)
         return;
     }
 
-    if (RegGetValue(HKEY_LOCAL_MACHINE, "SYSTEM\\Memory", "HeapMaxMiB",
-                    RRF_RT_REG_DWORD, &orig_type, &orig_val, &orig_size) == ERROR_SUCCESS &&
-        orig_size == sizeof(orig_val)) {
+    /* Unfiltered snapshot so non-DWORD or oversized existing values are never
+     * misclassified as absent and destroyed. */
+    if (RegQueryValueEx(hkey, "HeapMaxMiB", NULL, &orig_type,
+                        orig_buf, &orig_len) == ERROR_SUCCESS) {
         had_orig = 1;
     }
 
@@ -605,7 +607,29 @@ static void test_heap_max_cap_and_registry(void)
     TEST_ASSERT_EQ(heap_get_max(), 32ULL * 1024ULL * 1024ULL,
                    "heap_apply_registry_config() applied HeapMaxMiB=32");
 
-    /* 2) Upper clamp: 999 MiB -> 256 MiB */
+    /* 2) Wrong type (REG_SZ): must be ignored, keeping 32 MiB */
+    {
+        static const char bad_str[] = "64";
+        TEST_ASSERT_EQ(RegSetValueEx(hkey, "HeapMaxMiB", 0, REG_SZ,
+                                     (const uint8_t *)bad_str, (uint32_t)sizeof(bad_str)),
+                       ERROR_SUCCESS, "RegSetValueEx(REG_SZ) succeeds");
+        heap_apply_registry_config();
+        TEST_ASSERT_EQ(heap_get_max(), 32ULL * 1024ULL * 1024ULL,
+                       "REG_SZ HeapMaxMiB ignored cleanly");
+    }
+
+    /* 3) Malformed size (2-byte REG_DWORD): must be ignored, keeping 32 MiB */
+    {
+        uint16_t bad_sz = 64U;
+        TEST_ASSERT_EQ(RegSetValueEx(hkey, "HeapMaxMiB", 0, REG_DWORD,
+                                     (const uint8_t *)&bad_sz, sizeof(bad_sz)),
+                       ERROR_SUCCESS, "RegSetValueEx(2-byte REG_DWORD) succeeds");
+        heap_apply_registry_config();
+        TEST_ASSERT_EQ(heap_get_max(), 32ULL * 1024ULL * 1024ULL,
+                       "malformed-size HeapMaxMiB ignored cleanly");
+    }
+
+    /* 4) Upper clamp: 999 MiB -> 256 MiB */
     val = 999U;
     TEST_ASSERT_EQ(RegSetValueEx(hkey, "HeapMaxMiB", 0, REG_DWORD,
                                  (const uint8_t *)&val, sizeof(val)),
@@ -614,7 +638,7 @@ static void test_heap_max_cap_and_registry(void)
     TEST_ASSERT_EQ(heap_get_max(), 256ULL * 1024ULL * 1024ULL,
                    "heap_apply_registry_config() clamped 999 MiB to 256 MiB");
 
-    /* 3) Lower clamp: 0 MiB -> max(1 MiB, total_heap_size) */
+    /* 5) Lower clamp: 0 MiB -> max(1 MiB, total_heap_size) */
     val = 0U;
     TEST_ASSERT_EQ(RegSetValueEx(hkey, "HeapMaxMiB", 0, REG_DWORD,
                                  (const uint8_t *)&val, sizeof(val)),
@@ -630,8 +654,9 @@ static void test_heap_max_cap_and_registry(void)
 
     /* Restore exact original registry state and runtime cap. */
     if (had_orig) {
-        (void)RegSetValueEx(hkey, "HeapMaxMiB", 0, REG_DWORD,
-                            (const uint8_t *)&orig_val, sizeof(orig_val));
+        TEST_ASSERT_EQ(RegSetValueEx(hkey, "HeapMaxMiB", 0, orig_type,
+                                     orig_buf, orig_len),
+                       ERROR_SUCCESS, "restored original HeapMaxMiB value");
     } else {
         (void)RegDeleteValue(hkey, "HeapMaxMiB");
     }
@@ -639,54 +664,69 @@ static void test_heap_max_cap_and_registry(void)
     (void)heap_test_set_max(prev_max);
 }
 
-/* Deterministic concurrent-grower race fixtures using heap_test_set_grow_hook */
+/* Deterministic concurrent-grower race fixtures using static lifetime */
 struct heap_race_ctx {
-    void    *winner_ptr;
-    size_t   winner_size;
+    int      hook_fired;
     int      drop_cap;
+    size_t   winner_size;
     uint64_t cap_to_set;
+    int      winner_ok;
 };
+
+static struct heap_race_ctx s_heap_race_ctx;
 
 static void heap_race_hook_fn(void *arg)
 {
     struct heap_race_ctx *ctx = (struct heap_race_ctx *)arg;
+    ctx->hook_fired = 1;
     if (ctx->drop_cap) {
         (void)heap_test_set_max(ctx->cap_to_set);
     } else {
-        /* Winner grows the heap and allocates before the outer grower re-acquires
-         * s_heap_lock; the outer grower must reuse this segment (or free its
-         * redundant candidate cleanly with zero PMM leaks). */
-        ctx->winner_ptr = kmalloc(ctx->winner_size);
+        /* Winner grows the heap by adding a segment large enough for the outer
+         * request, then frees its block so the outer grower (already holding
+         * its own candidate segment) reuses winner's segment and rolls back
+         * its redundant candidate to PMM. */
+        void *w = kmalloc(ctx->winner_size);
+        if (w) {
+            ctx->winner_ok = 1;
+            kfree(w);
+        }
     }
 }
 
 static void test_heap_concurrent_grow_race_and_rollback(void)
 {
-    const size_t req_sz = 196608U; /* 192 KiB -> forces growth when segments full */
     uint64_t free_pmm_before;
     uint32_t segs_before;
     uint64_t total_before;
     uint64_t prev_max;
-    void *outer_ptr;
-    struct heap_race_ctx ctx;
+    size_t   force_miss_sz;
+    void    *outer_ptr;
 
-    /* Case A: Cap-race rollback -- another CPU lowers/exhausts the cap while
-     * our grower is outside s_heap_lock. Candidate must be freed to PMM cleanly. */
+    /* Case A: Cap-race rollback -- guarantee initial miss AND sufficient cap
+     * headroom so candidate allocation runs and triggers the hook; hook drops
+     * cap to total_before; outer grower must return NULL with exact segment
+     * and PMM frame reconciliation (zero leaked frames). */
     total_before    = heap_get_total();
     segs_before     = heap_get_segment_count();
-    prev_max        = heap_test_set_max(total_before + 1024ULL * 1024ULL);
+    force_miss_sz   = (size_t)(total_before + 4096ULL);
+    prev_max        = heap_test_set_max(total_before + (uint64_t)force_miss_sz +
+                                        1024ULL * 1024ULL);
     free_pmm_before = pmm_get_free_frames();
 
-    ctx.winner_ptr  = (void *)0;
-    ctx.winner_size = 0;
-    ctx.drop_cap    = 1;
-    ctx.cap_to_set  = total_before;
-    heap_test_set_grow_hook(heap_race_hook_fn, &ctx);
+    s_heap_race_ctx.hook_fired  = 0;
+    s_heap_race_ctx.drop_cap    = 1;
+    s_heap_race_ctx.winner_size = 0;
+    s_heap_race_ctx.cap_to_set  = total_before;
+    s_heap_race_ctx.winner_ok   = 0;
+    heap_test_set_grow_hook(heap_race_hook_fn, &s_heap_race_ctx);
 
-    outer_ptr = kmalloc((size_t)(total_before + 4096ULL));
+    outer_ptr = kmalloc(force_miss_sz);
     heap_test_set_grow_hook((void (*)(void *))0, (void *)0);
     (void)heap_test_set_max(prev_max);
 
+    TEST_ASSERT_EQ(s_heap_race_ctx.hook_fired, 1,
+                   "cap-race test actually allocated candidate and invoked hook");
     TEST_ASSERT(outer_ptr == NULL,
                 "cap-race losing grower returns NULL after rechecking cap");
     TEST_ASSERT_EQ(heap_get_segment_count(), segs_before,
@@ -694,36 +734,47 @@ static void test_heap_concurrent_grow_race_and_rollback(void)
     TEST_ASSERT_EQ(pmm_get_free_frames(), free_pmm_before,
                    "cap-race losing grower returned all candidate PMM frames");
 
-    /* Case B: Simultaneous-grower reuse -- winner publishes a 512 KiB segment
-     * (large enough for both winner and loser) while outer grower is outside
-     * s_heap_lock; outer grower reuses winner's segment and frees its own
-     * candidate back to PMM so exactly 1 segment is added. */
-    total_before = heap_get_total();
-    segs_before  = heap_get_segment_count();
-    prev_max     = heap_test_set_max(total_before + 2ULL * 1024ULL * 1024ULL);
+    /* Case B: Simultaneous-grower reuse -- outer misses and allocates a
+     * candidate; hook runs winner kmalloc(force_miss_sz)+kfree() publishing 1
+     * new segment; outer re-acquires lock, reuses winner's segment, and frees
+     * its own redundant candidate back to PMM so exactly 1 segment is added
+     * and PMM delta matches exact added pages (zero leaked frames). */
+    total_before    = heap_get_total();
+    segs_before     = heap_get_segment_count();
+    force_miss_sz   = (size_t)(total_before + 4096ULL);
+    prev_max        = heap_test_set_max(total_before + (uint64_t)force_miss_sz * 2ULL +
+                                        2ULL * 1024ULL * 1024ULL);
+    free_pmm_before = pmm_get_free_frames();
 
-    ctx.winner_ptr  = (void *)0;
-    ctx.winner_size = 4096U;
-    ctx.drop_cap    = 0;
-    ctx.cap_to_set  = 0;
-    /* Trigger outer growth with a request larger than existing free space
-     * (504 KiB), while winner allocates 4 KiB first -- if winner also grows,
-     * verify both allocations are valid, distinct, owned, and zero frames leak. */
-    heap_test_set_grow_hook(heap_race_hook_fn, &ctx);
-    outer_ptr = kmalloc(req_sz);
+    s_heap_race_ctx.hook_fired  = 0;
+    s_heap_race_ctx.drop_cap    = 0;
+    s_heap_race_ctx.winner_size = force_miss_sz;
+    s_heap_race_ctx.cap_to_set  = 0;
+    s_heap_race_ctx.winner_ok   = 0;
+    heap_test_set_grow_hook(heap_race_hook_fn, &s_heap_race_ctx);
+
+    outer_ptr = kmalloc(force_miss_sz);
     heap_test_set_grow_hook((void (*)(void *))0, (void *)0);
     (void)heap_test_set_max(prev_max);
 
-    TEST_ASSERT(outer_ptr != NULL, "outer grower succeeded");
-    if (ctx.winner_ptr) {
-        TEST_ASSERT(ctx.winner_ptr != outer_ptr,
-                    "concurrent winner and outer allocations are distinct");
-        TEST_ASSERT(heap_owns(ctx.winner_ptr) && heap_owns(outer_ptr),
-                    "heap_owns() covers both concurrent allocations");
-        kfree(ctx.winner_ptr);
+    TEST_ASSERT_EQ(s_heap_race_ctx.hook_fired, 1,
+                   "concurrent-reuse test allocated candidate and invoked hook");
+    TEST_ASSERT_EQ(s_heap_race_ctx.winner_ok, 1,
+                   "concurrent winner published a segment");
+    TEST_ASSERT(outer_ptr != NULL,
+                "outer grower succeeded by reusing winner's segment");
+    TEST_ASSERT_EQ(heap_get_segment_count(), segs_before + 1U,
+                   "simultaneous growers added exactly 1 segment, not 2");
+    {
+        uint64_t added_bytes = heap_get_total() - total_before;
+        uint64_t added_pages = added_bytes / 4096ULL;
+        TEST_ASSERT_EQ(pmm_get_free_frames(), free_pmm_before - added_pages,
+                       "losing candidate frames returned to PMM with zero leak");
     }
-    if (outer_ptr)
+    if (outer_ptr) {
+        TEST_ASSERT_EQ(heap_owns(outer_ptr), 1, "heap_owns() covers reused segment");
         kfree(outer_ptr);
+    }
     TEST_ASSERT_EQ(heap_test_verify_all_canaries(), 1,
                    "all segment canaries intact after concurrent growth race");
 }
