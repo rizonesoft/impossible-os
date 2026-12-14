@@ -966,3 +966,66 @@ def test_short_circuit_set_intersection_and_cached_git_worker_profile(tmp_path, 
             repo, sha, parent, "src/big.c", profiles, base, w_sha, strip_empty=True,
         ) is False
     assert calls["worker_git"] == 1 and "src/big.c" in profiles
+
+
+def test_prepare_lines_and_prefix_map_poll_deadline_by_bytes():
+    """3,500 whitespace-only 32 KiB lines must abort promptly on a 1 ms deadline in both
+    _prepare_lines and _norm_prefix_map instead of polling only by line count."""
+    lines = [" " * 32_768 + "\n"] * 3_500
+    t0 = time.monotonic()
+    with lane_bus.git_deadline(t0 + 0.001):
+        with pytest.raises(subprocess.TimeoutExpired):
+            lane_bus._prepare_lines(lines, strip_empty=True, strip_eol=True)
+    assert (time.monotonic() - t0) < 0.05
+
+    t1 = time.monotonic()
+    with lane_bus.git_deadline(t1 + 0.001):
+        with pytest.raises(subprocess.TimeoutExpired):
+            lane_bus._norm_prefix_map(lines)
+    assert (time.monotonic() - t1) < 0.05
+
+
+def test_git_fallback_preserves_disjoint_replacements_across_blank_line(tmp_path):
+    """Two disjoint 600-line replacements separated by one unchanged blank line (2,400 total edits)
+    must not fail with AlignBudgetError when coalesced in _translate_ops_to_norm."""
+    repo = _init_repo(tmp_path)
+    base_txt = (
+        "".join(f"old_a_{i}\n" for i in range(600))
+        + "\n"
+        + "".join(f"old_b_{i}\n" for i in range(600))
+        + "anchor_end\n"
+    )
+    work_txt = (
+        "".join(f"new_a_{i}\n" for i in range(600))
+        + "\n"
+        + "".join(f"new_b_{i}\n" for i in range(600))
+        + "anchor_end\n"
+    )
+    main_txt = (
+        "".join(f"old_a_{i}\n" for i in range(600))
+        + "\n"
+        + "".join(f"old_b_{i}\n" for i in range(600))
+        + "anchor_end_main\n"
+    )
+    base = _commit(repo, {"src/disj.c": base_txt}, "base")
+    _git(repo, "checkout", "-q", "-b", "w-disj", base)
+    w_sha = _commit(repo, {"src/disj.c": work_txt}, "worker")
+    _git(repo, "checkout", "-q", "main")
+    m_sha = _commit(repo, {"src/disj.c": main_txt}, "unrelated main")
+    assert lane_bus._single_path_overlaps_delta_mode(
+        repo, m_sha, base, "src/disj.c", {}, base, w_sha, strip_empty=True,
+    ) is False
+
+
+def test_decode_blob_resolves_cr_and_crlf_at_chunk_boundaries():
+    """A 1,040,000-char record terminated by CR or CRLF followed by a 10,000-char record must decode
+    identically at chunk-boundary offsets (8,574, 8,575, 8,576 leading newlines)."""
+    for term in (b"\r", b"\r\n"):
+        rec1 = b"x" * 1_040_000 + term
+        rec2 = b"y" * 10_000 + b"\n"
+        for lead in (8_574, 8_575, 8_576):
+            blob = (b"\n" * lead) + rec1 + rec2
+            lines = lane_bus._decode_blob_lines_bounded(blob, keepends=True)
+            assert len(lines) == lead + 2
+            assert len(lines[lead]) == len(rec1)
+            assert len(lines[lead + 1]) == len(rec2)

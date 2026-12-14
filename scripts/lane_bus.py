@@ -6416,6 +6416,19 @@ def _decode_blob_lines_bounded(data: bytes, *, keepends: bool = False) -> list[s
         # so the per-record size cap never charges subsequent lines in the same chunk against it.
         rest = chunk
         if carry_parts:
+            # Resolve a carried trailing CR against the start of `rest` before charging subsequent records.
+            if carry_parts[-1].endswith("\r"):
+                if rest and rest[0] == "\n":
+                    if carry_chars + 1 > ALIGN_MAX_CARRY_CHARS:
+                        raise AlignBudgetError(
+                            f"unterminated line exceeded size limit ({ALIGN_MAX_CARRY_CHARS} chars)",
+                        )
+                    carry_parts.append("\n")
+                    rest = rest[1:]
+                out.extend("".join(carry_parts).splitlines(keepends=keepends))
+                carry_parts.clear()
+                carry_chars = 0
+        if carry_parts:
             if rest:
                 idx_nl = rest.find("\n")
                 idx_cr = rest.find("\r")
@@ -7002,18 +7015,23 @@ def _handoff_worker_commits_and_pids(repo_root: Path, handoff: dict) -> tuple[li
 
 
 def _prepare_lines(lines: list[str], *, strip_empty: bool, strip_eol: bool = False) -> list[str]:
-    """Deadline-aware line preparation avoiding unnecessary copies when strip_empty and strip_eol are False."""
+    """Byte-sensitive deadline-aware line preparation avoiding unnecessary copies when both flags are False."""
     _check_align_deadline()
     if not strip_empty and not strip_eol:
         return lines
     out: list[str] = []
-    for idx, ln in enumerate(lines):
-        if (idx & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
+    scanned = 0
+    next_dl = ALIGN_DEADLINE_STRIDE
+    for ln in lines:
+        scanned += (len(ln) >> 6) + 1
+        if scanned >= next_dl:
             _check_align_deadline()
+            next_dl = scanned + ALIGN_DEADLINE_STRIDE
         if strip_eol:
             ln = ln.rstrip("\r\n")
         if not strip_empty or ln.strip():
             out.append(ln)
+    _check_align_deadline()
     return out
 
 
@@ -7247,14 +7265,20 @@ def _git_diff_opcodes_for_revs(
 
 def _norm_prefix_map(lines: list[str]) -> list[int]:
     """Prefix count of non-empty lines so raw index `i` maps in O(1) to normalized (blank-stripped) index."""
+    _check_align_deadline()
     out = [0] * (len(lines) + 1)
     acc = 0
+    scanned = 0
+    next_dl = ALIGN_DEADLINE_STRIDE
     for idx, ln in enumerate(lines):
-        if (idx & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
+        scanned += (len(ln) >> 6) + 1
+        if scanned >= next_dl:
             _check_align_deadline()
+            next_dl = scanned + ALIGN_DEADLINE_STRIDE
         if ln.strip():
             acc += 1
         out[idx + 1] = acc
+    _check_align_deadline()
     return out
 
 
@@ -7328,7 +7352,36 @@ def _translate_ops_to_norm(
             suf_b -= 1
         if pi1 < suf_a and pj1 < suf_b:
             if coalesced:
-                _myers_diff(a_norm, pi1, suf_a, b_norm, pj1, suf_b, ALIGN_MAX_EDITS, work_ctr, refined)
+                # Check whether a_norm[pi1:suf_a] and b_norm[pj1:suf_b] share any line before invoking Myers,
+                # so disjoint replacements coalesced across an unchanged blank line never hit ALIGN_MAX_EDITS.
+                a_len, b_len = suf_a - pi1, suf_b - pj1
+                small_seq, s0, s1, big_seq, b0, b1 = (
+                    (a_norm, pi1, suf_a, b_norm, pj1, suf_b)
+                    if a_len <= b_len
+                    else (b_norm, pj1, suf_b, a_norm, pi1, suf_a)
+                )
+                small_set: set[str] = set()
+                for k in range(s0, s1):
+                    work_ctr[0] += 1
+                    if (work_ctr[0] & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
+                        _check_align_deadline()
+                    if work_ctr[0] > ALIGN_MAX_WORK:
+                        raise AlignBudgetError(f"opcode refinement exceeded work limit ({ALIGN_MAX_WORK} steps)")
+                    small_set.add(small_seq[k])
+                has_common = False
+                for k in range(b0, b1):
+                    work_ctr[0] += 1
+                    if (work_ctr[0] & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
+                        _check_align_deadline()
+                    if work_ctr[0] > ALIGN_MAX_WORK:
+                        raise AlignBudgetError(f"opcode refinement exceeded work limit ({ALIGN_MAX_WORK} steps)")
+                    if big_seq[k] in small_set:
+                        has_common = True
+                        break
+                if has_common:
+                    _myers_diff(a_norm, pi1, suf_a, b_norm, pj1, suf_b, ALIGN_MAX_EDITS, work_ctr, refined)
+                else:
+                    refined.append(("replace", pi1, suf_a, pj1, suf_b))
             else:
                 refined.append(("replace", pi1, suf_a, pj1, suf_b))
         elif pi1 < suf_a:
