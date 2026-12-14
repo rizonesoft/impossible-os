@@ -369,6 +369,25 @@ def _effective_make_tools(project: Path | None, *, ctx: ReceiptContext | None = 
     return _effective_make_vars(project, ("CC", "AS", "LD"), ctx=ctx)
 
 
+def _makeflags_env_overrides() -> bool:
+    """Return True if inherited MAKEFLAGS/GNUMAKEFLAGS enables `-e` / `--environment-overrides`."""
+    for env_key in ("GNUMAKEFLAGS", "MAKEFLAGS"):
+        for word in re.split(r"(?<!\\) +", os.environ.get(env_key, "")):  # parser-allow: make's escaping
+            if not word:
+                continue
+            if word == "--":
+                break
+            if word == "--environment-overrides":
+                return True
+            if word.startswith("-") and not word.startswith("--") and "e" in word[1:]:
+                return True
+            # GNU Make encodes leading single-letter flags in MAKEFLAGS without a leading `-`
+            # (e.g. `MAKEFLAGS="re -- FOO=bar"`).
+            if "=" not in word and not word.startswith("-") and word.isalpha() and "e" in word:
+                return True
+    return False
+
+
 def _has_external_make_ref(
     seed_names: set[str],
     overrides: dict[str, str],
@@ -420,6 +439,15 @@ def build_config(project: Path, *, ctx: ReceiptContext | None = None) -> str | N
                 return None
 
     parts = [f"{name}={expanded.get(name, '')}" for name in all_names]
+    # Include external override presence and values explicitly: a MAKEFLAGS or `-e` override
+    # whose value happens to match the parent Makefile's default (e.g. `OBJCOPY=llvm-objcopy-19`)
+    # still overrides submakes with a different default (e.g. `src/boot/uefi/Makefile`'s `objcopy`).
+    for name in sorted(set(overrides) - _MAKE_NOT_CONFIG):
+        parts.append(f"makeflags_override_{name}={overrides[name]}")
+    if _makeflags_env_overrides():
+        for name in all_names:
+            if name in os.environ:
+                parts.append(f"env_override_{name}={os.environ[name]}")
     parts.append(
         f"effective_CC={expanded.get('CC', 'clang-19')} "
         f"effective_AS={expanded.get('AS', 'nasm')} "
@@ -473,7 +501,7 @@ def _toolchain_cmds(project: Path | None = None, *, ctx: ReceiptContext | None =
         return None
     return [
         [tools.get("CC") or "clang-19", "--version"],
-        [tools.get("AS") or "nasm", "-v"],
+        [tools.get("AS") or "nasm", "--version"],
         [tools.get("LD") or "ld.lld-19", "--version"],
     ]
 

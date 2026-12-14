@@ -1102,17 +1102,18 @@ def test_target_dependent_make_flag_and_empty_tool_overrides(
     monkeypatch.setenv("USER_CFLAGS", "-O2")
 
     # Real-Makefile submake collisions: VERSION_MAJOR (Makefile-only), exported OUTDIR=""
-    # (overridden to build/tools in the UEFI submake at Makefile:601), and MAKEFLAGS `+=` / `?=`
-    # assignments with `$$(MAKELEVEL)` all fail closed.
+    # (overridden to build/tools in the UEFI submake at Makefile:601), MAKEFLAGS `+=` / `?=`
+    # assignments with `$$(MAKELEVEL)`, and literal `OBJCOPY=llvm-objcopy-19` (matches parent
+    # default while overriding UEFI submake's GNU `objcopy`) all fail closed or change the key.
     monkeypatch.setenv("EXTRA_CFLAGS", "-DBOOT_INFO_VERSION=$(VERSION_MAJOR)126")
     assert receipts.build_input_key(REPO) is None
     monkeypatch.setenv("EXTRA_CFLAGS", "-DBOOT_INFO_VERSION=261$(VERSION_MAJOR)")
-    assert receipts.build_input_key(REPO) is None
+    assert receipts.build_config(REPO) is None
     monkeypatch.setenv("OUTDIR", "")
     monkeypatch.setenv("EXTRA_CFLAGS", '-DBOOT_INFO_VERSION=sizeof("$(OUTDIR)") -DOTHER=sizeof("")')
-    assert receipts.build_input_key(REPO) is None
+    assert receipts.build_config(REPO) is None
     monkeypatch.setenv("EXTRA_CFLAGS", '-DBOOT_INFO_VERSION=sizeof("") -DOTHER=sizeof("$(OUTDIR)")')
-    assert receipts.build_input_key(REPO) is None
+    assert receipts.build_config(REPO) is None
     monkeypatch.delenv("OUTDIR", raising=False)
     monkeypatch.delenv("EXTRA_CFLAGS", raising=False)
     for mf_val in (
@@ -1122,7 +1123,21 @@ def test_target_dependent_make_flag_and_empty_tool_overrides(
         "-- EXTRA_CFLAGS?=-DBOOT_INFO_VERSION=26+0*0+$$(MAKELEVEL)",
     ):
         monkeypatch.setenv("MAKEFLAGS", mf_val)
-        assert receipts.build_input_key(REPO) is None, f"MAKEFLAGS={mf_val!r} did not fail closed"
+        assert receipts.build_config(REPO) is None, f"MAKEFLAGS={mf_val!r} did not fail closed"
+    # Literal OBJCOPY override matching parent Makefile's default (`llvm-objcopy-19`) still
+    # overrides `src/boot/uefi/Makefile` (`OBJCOPY := objcopy`), so it must change the key.
+    monkeypatch.delenv("MAKEFLAGS", raising=False)
+    monkeypatch.delenv("OBJCOPY", raising=False)
+    default_repo_cfg = receipts.build_config(REPO)
+    assert default_repo_cfg is not None
+    monkeypatch.setenv("MAKEFLAGS", "-- OBJCOPY=llvm-objcopy-19")
+    override_repo_cfg = receipts.build_config(REPO)
+    assert override_repo_cfg is not None and override_repo_cfg != default_repo_cfg
+    monkeypatch.setenv("MAKEFLAGS", "-e")
+    monkeypatch.setenv("OBJCOPY", "llvm-objcopy-19")
+    env_override_repo_cfg = receipts.build_config(REPO)
+    assert env_override_repo_cfg is not None and env_override_repo_cfg != default_repo_cfg
+    monkeypatch.delenv("OBJCOPY", raising=False)
     monkeypatch.setenv("MAKEFLAGS", "-e")
 
     # Restore USER_CFLAGS and verify explicitly empty CC, AS, LD each fail closed.
@@ -1232,10 +1247,13 @@ def test_integrate_cycle_check_allows_lock_files_across_build_to_parity(tmp_path
     repo = _init_git_repo(tmp_path)
     (repo / ".gitignore").write_text(
         ".boot-conf.lock\n.build.lock\n.build_number\nbuild/\n"
+        ".claude/state/*\n!.claude/state/.keep\n"
         "include/build_info.h\nsrc/boot/uefi/*.o\nsrc/boot/uefi/*.d\nsrc/boot/uefi/.uefi-cflags.stamp\n",
         encoding="utf-8",
     )
-    _git(repo, "add", ".gitignore")
+    (repo / ".claude" / "state").mkdir(parents=True, exist_ok=True)
+    (repo / ".claude" / "state" / ".keep").write_text("", encoding="utf-8")
+    _git(repo, "add", ".gitignore", ".claude/state/.keep")
     _git(repo, "commit", "-qm", "add gitignore")
 
     state_dir = tmp_path / "state"
@@ -1256,8 +1274,12 @@ def test_integrate_cycle_check_allows_lock_files_across_build_to_parity(tmp_path
         "print(json.dumps({'exit': 0, 'label': 'verify-build', 'state': 'complete'}))\n"
     )
     parity_code = (
-        "import json, os, pathlib, sys\n"
+        "import contextlib, io, json, os, pathlib, sys\n"
+        f"sys.path.insert(0, {str(REPO / 'scripts' / 'overnight')!r})\n"
+        "import receipts\n"
         "assert os.environ.get('BOOT_CONF_LOCK_HELD') == '1'\n"
+        "with contextlib.redirect_stdout(io.StringIO()):\n"
+        "    assert receipts.record_suite(pathlib.Path('.'), 'ci-parity', 'PASS') == 0\n"
         f"pathlib.Path({str(parity_seen_file)!r}).write_text(os.environ.get('KEEP_DISK', '') + ':' + ' '.join(sys.argv[1:]))\n"
         "print(json.dumps({'exit': 0, 'label': 'verify-ci-parity', 'state': 'complete'}))\n"
     )
@@ -1281,8 +1303,10 @@ def test_integrate_cycle_check_allows_lock_files_across_build_to_parity(tmp_path
     assert res["status"] == "green", f"expected green handoff, got {res}"
     assert parity_seen_file.exists()
     assert "KEEP_DISK=1" in parity_seen_file.read_text()
+    assert (repo / ".claude" / "state" / "suite-receipts.json").is_file()
     assert integrate.check_output(".boot-conf.lock") is True
     assert integrate.check_output(".build.lock") is True
+    assert integrate.check_output(".claude/state/suite-receipts.json") is True
     assert integrate.check_output("include/build_info.h") is True
     assert integrate.check_output("src/boot/uefi/bootx64.o") is True
     assert integrate.check_output("src/boot/uefi/.uefi-cflags.stamp") is True

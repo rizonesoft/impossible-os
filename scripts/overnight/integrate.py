@@ -706,6 +706,7 @@ _EXPECTED_EXACT_OUTPUTS = frozenset({
     ".boot-conf.lock",
     ".build.lock",
     ".build_number",
+    ".claude/state/suite-receipts.json",
     "include/build_info.h",
     "src/boot/uefi/.uefi-cflags.stamp",
 })
@@ -713,11 +714,11 @@ _EXPECTED_EXACT_OUTPUTS = frozenset({
 
 def check_output(path: str) -> bool:
     """An ignored path a check is expected to leave: the top-level build directory, a tool cache at
-    the top, exact build/lock/generated files (`.boot-conf.lock`, `.build.lock`, `.build_number`,
-    `include/build_info.h`, `src/boot/uefi/.uefi-cflags.stamp`), or direct UEFI loader compiled
-    outputs (`src/boot/uefi/*.o`, `*.d`, `*.so`), none of which any build searches for sources.
-    Anything else ignored (src/kernel/build/x.c, stray .c/.h/.asm files, or __pycache__ under src/)
-    is still rejected."""
+    the top, exact build/lock/receipt/generated files (`.boot-conf.lock`, `.build.lock`,
+    `.build_number`, `.claude/state/suite-receipts.json`, `include/build_info.h`,
+    `src/boot/uefi/.uefi-cflags.stamp`), or direct UEFI loader compiled outputs (`src/boot/uefi/*.o`,
+    `*.d`, `*.so`), none of which any build searches for sources. Anything else ignored
+    (src/kernel/build/x.c, stray .c/.h/.asm files, or __pycache__ under src/) is still rejected."""
     clean = path.strip('"').rstrip("/")
     if clean in _EXPECTED_EXACT_OUTPUTS:
         return True

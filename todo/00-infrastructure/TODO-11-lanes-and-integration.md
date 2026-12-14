@@ -1138,6 +1138,13 @@ Section 19 (Integration checks follow the paths a batch touches) reached its rev
   - P2, reconciliation pass at `db5201bed`, `scripts/overnight/receipts.py:397-406`
   - Recommendation: Reject dollar-bearing inherited MAKEFLAGS before parsing assignments, or obtain the complete assignment set from GNU Make. Add real parent/UEFI regressions for both += and ?= and correct the closure record.
 
+- [x] Successful parity runs leave an output the integrator rejects (allow exact `.claude/state/suite-receipts.json` output and publish it in the real-Git handoff regression)
+  - P2, completion pass at `a3802bb58`, `scripts/overnight/integrate.py:705-711`
+  - Recommendation: Allow the exact suite receipt output and extend the real-Git handoff regression to publish it through record_suite before asserting a green result.
+- [x] Parent and UEFI Make contexts still produce identical receipt keys for different tools (include MAKEFLAGS and `-e` external override presence/values in build config plus OBJCOPY collision regression)
+  - P2, completion pass at `a3802bb58`, `scripts/overnight/receipts.py:403-426`
+  - Recommendation: Fingerprint effective settings in each image-producing Make context, or include external override presence and values wherever submake defaults differ. Add the reproduced OBJCOPY collision as a receipt-miss regression.
+
 ---
 
 ## 24. The scripted integrator lands live batches
