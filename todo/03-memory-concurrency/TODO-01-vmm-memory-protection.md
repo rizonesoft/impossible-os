@@ -212,6 +212,16 @@ Change page permissions on an existing mapping -- essential for W^X policy, JIT 
   - P3, plan pass at `044ac1cd8`, `src/kernel/test/test_vmm.c:1584-1605`
   - Recommendation: Exercise vmm_copy_user_pages() with both unchanged and invalidated source generations, verify copied permissions on success, and verify child-root cleanup and frame reclamation after rejection.
 
+- [ ] PE shootdown failure is reported as memory exhaustion
+  - P2, plan pass at `f1b10c1ff`, `src/kernel/nt/nt_memory.c:295-299`
+  - Recommendation: Reserve STATUS_NO_MEMORY for PE_PROT_NOMEM and translate PE_PROT_STALE consistently with USER_VM_STALE. Add an SSDT regression injecting a failed PE shootdown and checking both the returned status and restored permissions.
+- [ ] The regression suite never overlaps protection with a remote fault
+  - P3, plan pass at `f1b10c1ff`, `src/kernel/test/test_vmm.c:1446-1487`
+  - Recommendation: Add a deterministic two-CPU test using the existing TLB remote-probe infrastructure. Overlap first-touch installation with revocation and backed-page classification with rollback. Assert bounded completion, final permissions and the fault result.
+- [ ] The rollback regression does not verify deferred state restoration
+  - P3, plan pass at `f1b10c1ff`, `src/kernel/test/test_vmm.c:1475-1487`
+  - Recommendation: Use a target protection different from the deferred page's original protection. After rollback, query that page, verify it remains unbacked, fault it in and assert its original effective permissions.
+
 ## 2. W^X Enforcement
 
 Disallow write-and-execute simultaneously on any mapping. Enforced in the VMM so no user-mode or kernel path can bypass it -- a hard kernel-level security invariant.

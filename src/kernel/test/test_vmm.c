@@ -1472,19 +1472,43 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
             TEST_ASSERT((f & VMM_FLAG_NX) != 0, "first-touch honored NX on BSS page 0");
     }
 
-    /* 3) Atomic multi-page PE protection rollback on shootdown failure:
-     * span backed .text (RX), backed .data (RW), backed BSS page 0 (RO), and
-     * deferred BSS page 1 (RW). A failed shootdown must leave every page unchanged. */
-    tlb_test_fail_next(2u);
-    TEST_ASSERT_EQ(pe_protect_range(vmm_active_root(), text_va, 4u, rw_flags,
-                                    (int (*)(void *, uint64_t))0, (void *)0),
-                   PE_PROT_STALE, "pe_protect_range fails atomically on shootdown failure");
-    TEST_ASSERT_EQ(tlb_test_fail_none(), 0u,
-                   "PE forward and first recovery shootdown faults were consumed");
-    TEST_ASSERT((vmm_query_flags(text_va) & VMM_FLAG_WRITABLE) == 0,
-                "failed PE protect rolled back backed .text page to RO");
-    TEST_ASSERT((vmm_query_flags(bss_va) & VMM_FLAG_WRITABLE) == 0,
-                "failed PE protect rolled back backed BSS page 0 to RO");
+    /* 3) Atomic multi-page PE protection rollback on shootdown failure via
+     * SSDT NtProtectVirtualMemory: span backed .text (RX), backed .data (RW),
+     * backed BSS page 0 (RO), and deferred BSS page 1 (RW), requesting
+     * PAGE_READONLY (distinct from .data and deferred BSS page 1). A failed
+     * shootdown must return STATUS_UNSUCCESSFUL and leave every backed and
+     * deferred page unchanged. */
+    {
+        uint64_t rbase = text_va;
+        uint64_t rsize = 4ULL * VMM_PAGE_SIZE;
+        uint32_t rold = 0;
+        MEMORY_BASIC_INFORMATION mbi;
+        uint64_t ret_len = 0;
+        tlb_test_fail_next(2u);
+        TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtProtectVirtualMemory, (uint64_t)-1,
+                                     (uint64_t)(uintptr_t)&rbase,
+                                     (uint64_t)(uintptr_t)&rsize,
+                                     PAGE_READONLY,
+                                     (uint64_t)(uintptr_t)&rold, 0),
+                       STATUS_UNSUCCESSFUL,
+                       "NtProtectVirtualMemory returns STATUS_UNSUCCESSFUL on PE shootdown failure");
+        TEST_ASSERT_EQ(tlb_test_fail_none(), 0u,
+                       "PE forward and first recovery shootdown faults were consumed");
+        TEST_ASSERT((vmm_query_flags(data_va) & VMM_FLAG_WRITABLE) != 0,
+                    "failed PE protect rolled back backed .data page to RW");
+        TEST_ASSERT((vmm_query_flags(bss_va) & VMM_FLAG_WRITABLE) == 0,
+                    "failed PE protect preserved backed BSS page 0 RO");
+        TEST_ASSERT_EQ(vmm_query_pte_raw(bss_va + VMM_PAGE_SIZE), 0ULL,
+                       "failed PE protect kept deferred BSS page 1 unbacked");
+        memset(&mbi, 0, sizeof(mbi));
+        TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtQueryVirtualMemory, (uint64_t)-1,
+                                     bss_va + VMM_PAGE_SIZE, MemoryBasicInformation,
+                                     (uint64_t)(uintptr_t)&mbi, sizeof(mbi),
+                                     (uint64_t)(uintptr_t)&ret_len),
+                       STATUS_SUCCESS, "NtQueryVirtualMemory succeeded on deferred BSS page 1 after rollback");
+        TEST_ASSERT_EQ(mbi.Protect, PAGE_READWRITE,
+                       "failed PE protect left deferred BSS page 1 at original PAGE_READWRITE");
+    }
 
     /* Protect file-backed .data to RO through the actual NtProtectVirtualMemory
      * SSDT handler at its 4 GiB+ PE address and verify AllocationProtect stays RW. */

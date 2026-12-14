@@ -294,8 +294,10 @@ static NTSTATUS NtProtectVirtualMemory_handler(uint64_t a1, uint64_t a2, uint64_
         }
         if (prc == PE_PROT_UNTOLD)
             return STATUS_ACCESS_VIOLATION;
-        if (prc == PE_PROT_NOMEM || prc == PE_PROT_STALE)
+        if (prc == PE_PROT_NOMEM)
             return STATUS_NO_MEMORY;
+        if (prc == PE_PROT_STALE)
+            return STATUS_UNSUCCESSFUL;
         return STATUS_MEMORY_NOT_ALLOCATED;
     }
     if (rc != USER_VM_OK)
