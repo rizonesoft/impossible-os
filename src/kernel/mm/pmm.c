@@ -40,7 +40,7 @@ static uint64_t bitmap_size;     /* bytes in the bitmap */
  * the lowest-free hint, the release generation and the lock. Production has
  * one (s_pmm); a test builds its own over a fixture bitmap, so the production
  * scanner runs on frames no other CPU can touch (pmm_test_space_*). */
-#define PMM_RUN_TREE_LEAVES 256u
+#define PMM_RUN_TREE_LEAVES 4096u
 static struct pmm_run_node s_pmm_run_tree[2u * PMM_RUN_TREE_LEAVES];
 #ifdef KERNEL_TESTS
 static struct pmm_run_node s_pmm_test_run_tree[2u * PMM_RUN_TREE_LEAVES];
@@ -331,6 +331,50 @@ static inline uint64_t pmm_run_word_raw(const struct pmm_space *sp, uint64_t w)
     return v;
 }
 
+/* Compute the longest contiguous run of 0-bits (free frames) inside a 64-bit
+ * bitmap word in O(1) constant time via SWAR prefix-AND doubling (zero
+ * data-dependent loops even on alternating 0xAAAAAAAAAAAAAAAA patterns). */
+static inline uint32_t pmm_u64_max_zero_run(uint64_t w)
+{
+    uint64_t z = ~w;
+    uint64_t r1, r2, r4, r8, r16, r32, cur;
+    uint32_t best, step;
+
+    if (z == 0ull)
+        return 0u;
+    if (z == ~0ull)
+        return 64u;
+    if ((z & (z >> 1)) == 0ull)
+        return 1u;
+
+    r1  = z;
+    r2  = r1  & (r1  >> 1);
+    r4  = r2  & (r2  >> 2);
+    r8  = r4  & (r4  >> 4);
+    r16 = r8  & (r8  >> 8);
+    r32 = r16 & (r16 >> 16);
+
+    if (r32)      { cur = r32; best = 32u; }
+    else if (r16) { cur = r16; best = 16u; }
+    else if (r8)  { cur = r8;  best = 8u;  }
+    else if (r4)  { cur = r4;  best = 4u;  }
+    else          { cur = r2;  best = 2u;  }
+
+    for (step = best >> 1; step >= 1u; step >>= 1) {
+        uint64_t next;
+        if (step == 16u)      next = cur & (r16 >> best);
+        else if (step == 8u)  next = cur & (r8  >> best);
+        else if (step == 4u)  next = cur & (r4  >> best);
+        else if (step == 2u)  next = cur & (r2  >> best);
+        else                  next = cur & (r1  >> best);
+        if (next) {
+            cur = next;
+            best += step;
+        }
+    }
+    return best;
+}
+
 static void pmm_run_recompute_leaf(struct pmm_space *sp, uint32_t leaf_idx,
                                    uint32_t *steps)
 {
@@ -374,33 +418,20 @@ static void pmm_run_recompute_leaf(struct pmm_space *sp, uint32_t leaf_idx,
                 f += 64u;
                 continue;
             }
-            /* Mixed 64-bit word: jump across free/used bit runs via ctzll. */
+            /* Mixed 64-bit word: O(1) constant-time SWAR summary (zero bit loops). */
             {
-                uint32_t bit = 0u;
-                while (bit < 64u) {
-                    uint64_t rem = w >> bit;
-                    if ((rem & 1ull) == 0ull) {
-                        uint32_t run = rem ? (uint32_t)__builtin_ctzll(rem)
-                                           : (64u - bit);
-                        if (run > 64u - bit)
-                            run = 64u - bit;
-                        cur += run;
-                        if (in_lead)
-                            lead += run;
-                        bit += run;
-                    } else {
-                        uint64_t inv = ~rem;
-                        uint32_t run = inv ? (uint32_t)__builtin_ctzll(inv)
-                                           : (64u - bit);
-                        if (run > 64u - bit)
-                            run = 64u - bit;
-                        if (cur > max_run)
-                            max_run = cur;
-                        cur = 0u;
-                        in_lead = 0;
-                        bit += run;
-                    }
-                }
+                uint32_t w_lead  = (uint32_t)__builtin_ctzll(w);
+                uint32_t w_trail = (uint32_t)__builtin_clzll(w);
+                uint32_t w_max   = pmm_u64_max_zero_run(w);
+                cur += w_lead;
+                if (in_lead)
+                    lead += w_lead;
+                if (cur > max_run)
+                    max_run = cur;
+                if (w_max > max_run)
+                    max_run = w_max;
+                cur = w_trail;
+                in_lead = 0;
             }
             f += 64u;
         } else {

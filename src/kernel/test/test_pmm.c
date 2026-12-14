@@ -1018,41 +1018,61 @@ static void test_pmm_coherent_tree_bound_and_churn(void)
                        "released trailing partial-word run cleanly");
     }
 
-    /* 6) Maximum-geometry 4096-frame leaf fixture (1048576 frames = 4 GiB):
+    /* 6) Maximum-geometry 4 GiB fixture (1048576 frames = 4096 leaves * 256 frames):
      * fragmented partial-left + full-lazy-middle + partial-right claim, clipped
-     * sub-claim rejection inside lazy leaf, and lazy materialization bound. */
+     * sub-claim rejection inside lazy leaves, lazy materialization, and
+     * alternating-bit (0xAA) constant-time SWAR leaf update verification. */
     {
-        static uint8_t bm_max[131072]; /* 1048576 bits = 256 leaves * 4096 frames/leaf */
+        static uint8_t bm_max[131072]; /* 1048576 bits = 4 GiB simulated space */
         const uint64_t max_frames = 1048576ull;
         struct pmm_space sp_max;
         for (f = 0; f < sizeof(bm_max); f++)
             bm_max[f] = 0xFFu;
         pmm_test_space_init(&sp_max, bm_max, max_frames);
-        /* Free 5200 contiguous frames spanning leaves 250 (partial), 251 (full), 252 (partial). */
+        /* Free 5200 contiguous frames spanning partial left, full lazy middle, partial right. */
         (void)pmm_test_space_free(&sp_max, (uintptr_t)1027584ull * PMM_FRAME_SIZE, 5200u);
         got = pmm_test_space_take(&sp_max, 0u, max_frames * PMM_FRAME_SIZE, 5000u);
         steps = pmm_test_space_last_hold_steps(&sp_max);
         TEST_ASSERT_EQ(got, (uintptr_t)1027584ull * PMM_FRAME_SIZE,
-                       "4096-frame leaf fixture allocated 5000-frame cross-leaf run");
-        TEST_ASSERT(steps > 0u && steps <= 256u,
-                    "4096-frame leaf partial+lazy claim stayed O(log C + leaf_words) bounded");
-        /* Lower sp_max.hint below leaf 251 without touching/materializing leaf
-         * 251 so the clipped query genuinely traverses the run tree and pushes
-         * down lazy_used on leaf 251. */
+                       "4 GiB fixture allocated 5000-frame cross-leaf run");
+        TEST_ASSERT(steps > 0u && steps <= 128u,
+                    "4 GiB partial+lazy claim stayed O(log C + leaf_words) bounded");
+        /* Lower sp_max.hint below lazy interior leaves without materializing them
+         * so the clipped query genuinely traverses the run tree and rejects in O(log C). */
         (void)pmm_test_space_free(&sp_max, (uintptr_t)1024000ull * PMM_FRAME_SIZE, 1u);
         TEST_ASSERT_EQ(pmm_test_space_take(&sp_max,
                                            (uintptr_t)1028096ull * PMM_FRAME_SIZE,
                                            (uintptr_t)1032192ull * PMM_FRAME_SIZE, 64u),
                        (uintptr_t)0,
-                       "4096-frame leaf clipped query inside lazy middle leaf returns 0");
+                       "4 GiB clipped query inside lazy interior leaves returns 0");
         steps = pmm_test_space_last_hold_steps(&sp_max);
         TEST_ASSERT(steps > 0u && steps <= 64u,
-                    "4096-frame clipped lazy-leaf query walked tree and stayed O(log C) bounded");
+                    "4 GiB clipped lazy-leaf query walked tree and stayed O(log C) bounded");
         TEST_ASSERT_EQ(pmm_test_space_frame_is_free(&sp_max,
                                                     (uintptr_t)1030000ull * PMM_FRAME_SIZE),
-                       0, "4096-frame lazy leaf materializes as used on inspection");
+                       0, "4 GiB lazy leaf materializes as used on inspection");
         TEST_ASSERT_EQ(pmm_test_space_free(&sp_max, got, 5000u), 5000u,
-                       "4096-frame leaf fixture freed all 5000 frames cleanly");
+                       "4 GiB fixture freed all 5000 frames cleanly");
+
+        /* Alternating-bit (0xAA) fragmentation: O(1) SWAR leaf summary proves
+         * exhaustion for count=2 in O(log C) without scanning bit-by-bit, while
+         * single-frame take succeeds in O(log C + 1 word). */
+        for (f = 0; f < sizeof(bm_max); f++)
+            bm_max[f] = 0xAAu;
+        bm_max[0] |= 0x01u; /* keep frame 0 used so first free frame is frame 2 (non-zero phys) */
+        pmm_test_space_init(&sp_max, bm_max, max_frames);
+        TEST_ASSERT_EQ(pmm_test_space_take(&sp_max, 0u, max_frames * PMM_FRAME_SIZE, 2u),
+                       (uintptr_t)0,
+                       "alternating 0xAA 4 GiB space rejects 2-frame run immediately");
+        steps = pmm_test_space_last_hold_steps(&sp_max);
+        TEST_ASSERT(steps > 0u && steps <= 48u,
+                    "alternating 0xAA 4 GiB exhaustion proof stayed O(log C) bounded");
+        got = pmm_test_space_take(&sp_max, 0u, max_frames * PMM_FRAME_SIZE, 1u);
+        TEST_ASSERT_EQ(got, (uintptr_t)2u * PMM_FRAME_SIZE,
+                       "alternating 0xAA 4 GiB single-frame take found frame 2");
+        TEST_ASSERT(pmm_test_space_last_hold_steps(&sp_max) > 0u &&
+                    pmm_test_space_last_hold_steps(&sp_max) <= 48u,
+                    "alternating 0xAA 4 GiB single-frame take stayed O(log C) bounded");
     }
 }
 
