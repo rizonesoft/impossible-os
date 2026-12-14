@@ -1159,3 +1159,84 @@ def test_exhausted_probes_deduplicate_and_cooldown_across_polls_with_ready_work(
     assert integrate._step(ns, state, primary) == 0
     capsys.readouterr()
     assert probe_calls == 1 and ready_runs == [1, 1]
+
+
+def test_successful_recovery_probes_cached_and_rotate_past_batch_max(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
+):
+    """With 7 exhausted recovered bases and competing fresh replays occupying BATCH_MAX, poll 1
+    probes bases 1..6 and caches found=True; poll 2 probes base 7 without re-probing 1..6."""
+    env = _init_bus_repo(tmp_path, monkeypatch)
+    primary = env["primary"]
+    base_sha = _git(primary, "rev-parse", "HEAD").stdout.strip()
+    state = integrate.state_dir()
+    state.mkdir(parents=True, exist_ok=True)
+    wt = tmp_path / "integrator-wt"
+    now = time.time()
+
+    handoffs: dict[str, dict] = {}
+    records: list[dict] = []
+    # 7 exhausted bases (distinct SHAs) + 12 fresh 0-attempt replays that occupy BATCH_MAX.
+    for i in range(1, 8):
+        hid = f"h-rec-{i}"
+        bsha = f"{i:040x}"
+        handoffs[hid] = {
+            "id": hid, "state": "landed", "base_sha": base_sha, "head_sha": base_sha,
+            "commits": [base_sha], "pre_integration_main_sha": bsha,
+            "todo_file": "todo/t.md", "section": i, "created_at": float(i),
+        }
+        records.append({
+            "at": 100.0 + i, "handoff": hid, "head_sha": base_sha, "base": "a" * 40,
+            "members": [hid], "solo": True, "verdict": "land", "reason": "checks green",
+        })
+        for _ in range(integrate.REPLAY_MAX_ATTEMPTS):
+            records.append({
+                "at": now - 10.0, "handoff": hid, "head_sha": base_sha, "base": bsha,
+                "members": [hid], "solo": True, "verdict": "inconclusive",
+                "reason": "decision base commit not found", "verifier_rev": integrate.SHADOW_VERIFIER_REV,
+            })
+    for j in range(1, 13):
+        hid = f"h-fresh-{j:02d}"
+        handoffs[hid] = {
+            "id": hid, "state": "landed", "base_sha": base_sha, "head_sha": base_sha,
+            "commits": [base_sha], "pre_integration_main_sha": base_sha,
+            "todo_file": "todo/t.md", "section": 50 + j, "created_at": 50.0 + j,
+        }
+        records.append({
+            "at": 200.0 + j, "handoff": hid, "head_sha": base_sha, "base": "a" * 40,
+            "members": [hid], "solo": True, "verdict": "land", "reason": "checks green",
+        })
+    integrate.write_ledger(state, records)
+
+    probed_polls: list[list[str]] = []
+    current_poll: list[str] = []
+    orig_git = integrate.git
+
+    def _recording_git(repo, *args, **kw):
+        if args and args[0] == "cat-file":
+            current_poll.append(args[2].split("^")[0])
+            return subprocess.CompletedProcess(["git", *args], 0, "", "")
+        return orig_git(repo, *args, **kw)
+
+    monkeypatch.setattr(integrate, "git", _recording_git)
+    monkeypatch.setattr(integrate, "read_handoffs", lambda r: handoffs)
+    monkeypatch.setattr(integrate.Lander, "recheck", lambda self: [])
+    monkeypatch.setattr(
+        integrate, "_compare",
+        lambda st, r, locked=True, handoffs=None: integrate.compare(integrate.read_ledger(st)[0], handoffs or {}),
+    )
+    monkeypatch.setattr(integrate.Cycle, "replay_on_base", lambda self, h, b, **kw: [])
+
+    ns = type("Args", (), {"worktree": wt})()
+    current_poll = []
+    assert integrate._step(ns, state, primary) == 0
+    capsys.readouterr()
+    probed_polls.append(list(current_poll))
+
+    current_poll = []
+    assert integrate._step(ns, state, primary) == 0
+    capsys.readouterr()
+    probed_polls.append(list(current_poll))
+
+    assert len(probed_polls[0]) == integrate.BATCH_MAX
+    assert probed_polls[1] == [f"{7:040x}"]

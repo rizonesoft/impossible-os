@@ -4135,11 +4135,15 @@ def _step(args, state: Path, repo: Path) -> int:
                         candidates.append((uh, ubase_s, True, latest.get("at")))
             now = time.time()
             probe_cache_path = state / "replay-probe-cache.json"
-            probe_cache: dict[str, float] = {}
+            probe_cache: dict[str, dict] = {}
             try:
                 raw_pc = json.loads(read_nofollow(state, "replay-probe-cache.json", limit=128 * 1024).decode("utf-8"))
                 if isinstance(raw_pc, dict):
-                    probe_cache = {str(k): float(v) for k, v in raw_pc.items() if isinstance(v, (int, float))}
+                    for k, v in raw_pc.items():
+                        if isinstance(v, dict) and isinstance(v.get("at"), (int, float)):
+                            probe_cache[str(k)] = {"at": float(v["at"]), "found": bool(v.get("found"))}
+                        elif isinstance(v, (int, float)):
+                            probe_cache[str(k)] = {"at": float(v), "found": False}
             except (OSError, ValueError):
                 probe_cache = {}
             probe_cooldown = 300.0
@@ -4166,26 +4170,38 @@ def _step(args, state: Path, repo: Path) -> int:
                     continue
                 eligible.append(((attempts, last_at, str(uh["id"])), uh, ubase_s, force_reeval, sup_at))
             # Deduplicated, cooldown-gated, budget-bounded recovery probes for exhausted missing/timed-out bases.
+            # Successful probes are cached with found=True so they never re-probe or monopolize rotation while
+            # waiting for replay capacity.
             probe_dirty = False
+            for stale_b in [b for b in probe_cache if b not in exhausted_missing]:
+                probe_cache.pop(stale_b, None)
+                probe_dirty = True
+            recovered_bases: set[str] = {
+                b for b in exhausted_missing if (probe_cache.get(b) or {}).get("found") is True
+            }
             due_bases = sorted(
-                (b for b in exhausted_missing if (now - probe_cache.get(b, 0.0)) >= probe_cooldown),
-                key=lambda b: (probe_cache.get(b, 0.0), b),
+                (
+                    b for b in exhausted_missing
+                    if b not in recovered_bases
+                    and (now - float((probe_cache.get(b) or {}).get("at") or 0.0)) >= probe_cooldown
+                ),
+                key=lambda b: (float((probe_cache.get(b) or {}).get("at") or 0.0), b),
             )
             probe_deadline = time.monotonic() + 5.0
-            recovered_bases: set[str] = set()
             for ubase_s in due_bases[:BATCH_MAX]:
                 left = probe_deadline - time.monotonic()
                 if left <= 0.05:
                     break
-                probe_cache[ubase_s] = now
-                probe_dirty = True
+                found = False
                 try:
                     chk = git(repo, "cat-file", "-e", f"{ubase_s}^{{commit}}", check=False, timeout=left)
-                    if chk.returncode == 0:
-                        recovered_bases.add(ubase_s)
-                        probe_cache.pop(ubase_s, None)
+                    found = chk.returncode == 0
                 except subprocess.TimeoutExpired:
                     log(state, f"recovery probe timed out for base {ubase_s[:12]}")
+                probe_cache[ubase_s] = {"at": now, "found": found}
+                probe_dirty = True
+                if found:
+                    recovered_bases.add(ubase_s)
             if probe_dirty:
                 try:
                     lanes._atomic_write(probe_cache_path, json.dumps(probe_cache, sort_keys=True))
