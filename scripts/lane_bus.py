@@ -4071,9 +4071,14 @@ def _validate_astra_receipts(
     by_job: dict[str, dict] = {}
     named_ids = set(receipts)
     section_jobs = _SectionJobs(todo_file, str(section), review_pin)
+    init_hash = hashlib.sha256()
+    init_bytes = 0
     with stream:
         init_st = os.fstat(stream.fileno())
         for ln in stream:
+            raw_b = ln.encode("utf-8", "replace")
+            init_hash.update(raw_b)
+            init_bytes += len(raw_b)
             s = ln.strip()
             if not s:
                 continue
@@ -4111,6 +4116,33 @@ def _validate_astra_receipts(
     def _base_accepted(b: str) -> bool:
         return bool(b) and (b in (base_sha, claim_base) or b == _covering_start())
 
+    def _verify_manifest_prefix() -> None:
+        """Verify manifest still has the same regular-file identity and its initial byte prefix is unchanged."""
+        st = os.lstat(manifest)
+        if (not stat.S_ISREG(st.st_mode)
+                or (st.st_dev, st.st_ino) != (init_st.st_dev, init_st.st_ino)
+                or st.st_size < init_st.st_size):
+            raise OSError(f"{manifest} was replaced or truncated during handoff validation")
+        check_h = hashlib.sha256()
+        fh = _open_regular_read(manifest, "Astra review manifest")
+        if fh is None:
+            raise OSError(f"{manifest} disappeared during handoff validation")
+        with fh:
+            rem = init_bytes
+            while rem > 0:
+                ln = fh.readline()
+                if not ln:
+                    raise OSError(f"{manifest} shrank during handoff validation")
+                chunk = ln.encode("utf-8", "replace")
+                if len(chunk) > rem:
+                    check_h.update(chunk[:rem])
+                    rem = 0
+                else:
+                    check_h.update(chunk)
+                    rem -= len(chunk)
+        if check_h.hexdigest() != init_hash.hexdigest():
+            raise OSError(f"{manifest} was rewritten in place during handoff validation")
+
     def _spend() -> tuple[int, int, int]:
         """(passes spent, pass cap, closing cap) for the section, as codex-dispatch.sh applies them: at the
         pass cap it runs no round, only closing passes (performance, completion, reconciliation); past the
@@ -4125,19 +4157,11 @@ def _validate_astra_receipts(
             # and must be here too, or a plan alone would pass a head the dispatcher still runs a round on.
             changed = _git_output(git_tree, "diff", "--name-only", "-z", _covering_start() or base_sha, head_sha)
             paths = tuple(p for p in changed.split("\0") if p)
-            st_before = os.lstat(manifest)
-            if (not stat.S_ISREG(st_before.st_mode)
-                    or (st_before.st_dev, st_before.st_ino) != (init_st.st_dev, init_st.st_ino)
-                    or st_before.st_size < init_st.st_size):
-                raise OSError(f"{manifest} was replaced or truncated before spend lookup")
+            _verify_manifest_prefix()
             cap = int(review_pin.section_cap(pin, manifest, todo_file, section, paths))
             closing = int(pin.get("closing_cap") or 0)
             spent = int(review_pin.spent_passes(manifest, todo_file, section, cap=cap + closing + 1))
-            st_after = os.lstat(manifest)
-            if (not stat.S_ISREG(st_after.st_mode)
-                    or (st_after.st_dev, st_after.st_ino) != (init_st.st_dev, init_st.st_ino)
-                    or st_after.st_size < init_st.st_size):
-                raise OSError(f"{manifest} was replaced or truncated during spend lookup")
+            _verify_manifest_prefix()
             if spent == 0:
                 raise OSError(f"{manifest} reported 0 spent passes despite verified receipts")
             return spent, cap, closing
@@ -7464,6 +7488,8 @@ def _import_stops(review_pin, manifest: Path, stop_lines) -> None:
         if json.dumps(rec, sort_keys=True) not in have:
             try:
                 review_pin.append_stop_record(manifest, rec)
+            except BlockingIOError as exc:
+                raise BusRetry(f"stop ledger {stops_file} is locked ({exc}); retry import") from None
             except (review_pin.Refused, OSError) as exc:
                 raise BusError(f"stop ledger {stops_file} could not be updated ({exc})") from None
             have.add(json.dumps(rec, sort_keys=True))

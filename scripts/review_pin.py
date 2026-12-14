@@ -950,10 +950,10 @@ def stop_records(manifest, todo, section):
     return out
 
 
-def append_stop_record(manifest, record):
-    """One ledger line, appended under an exclusive descriptor flock with leading-newline recovery
+def append_stop_record(manifest, record, timeout=1.0):
+    """One ledger line, appended under a bounded nonblocking exclusive flock with leading-newline recovery
     if a prior interrupted write left an unterminated line. Opens with O_NOFOLLOW|O_NONBLOCK and
-    verifies S_ISREG so a FIFO/symlink never blocks the bus."""
+    verifies S_ISREG so a FIFO/symlink never blocks the bus. Raises BlockingIOError if contended past timeout."""
     import fcntl
     import json
     import os
@@ -969,7 +969,15 @@ def append_stop_record(manifest, record):
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise Refused(f"{p} is not a regular file")
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise BlockingIOError(f"{p} lock busy after {timeout:.2f}s") from None
+                time.sleep(0.02)
         st = os.fstat(fd)
         if st.st_size > 0 and os.pread(fd, 1, st.st_size - 1) != b"\n":
             line = b"\n" + line

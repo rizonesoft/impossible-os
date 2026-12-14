@@ -361,6 +361,31 @@ def test_failed_spend_lookup_raises_bus_retry_and_publishes_no_handoff(tmp_path:
         assert json.loads(handoffs_file.read_text(encoding="utf-8")).get("handoffs", {}) == {}
     manifest.write_bytes(manifest_backup)
 
+    # 1d. Same-inode, equal-size in-place rewrite removing passes before _spend() -> BusRetry (exit 75).
+    monkeypatch.undo()
+    _bind_env()
+    swapped2 = {"done": False}
+    orig_size = len(manifest_backup)
+    padded_plan = (plan_only.rstrip("\n") + " " * max(0, orig_size - len(plan_only)) + "\n").encode("utf-8")[:orig_size]
+
+    def rewrite_in_place(p=fixture_pin_path):
+        if not swapped2["done"]:
+            swapped2["done"] = True
+            with open(manifest, "r+b") as fh:
+                fh.seek(0)
+                fh.write(padded_plan)
+                fh.flush()
+        return orig_load_pin_for_swap(p)
+
+    monkeypatch.setattr(review_pin, "load_pin", rewrite_in_place)
+    with pytest.raises(lane_bus.BusRetry) as ei_rw:
+        lane_bus.cmd_handoff(args, primary)
+    assert ei_rw.value.code == 75
+    assert "review spend" in str(ei_rw.value)
+    if handoffs_file.exists():
+        assert json.loads(handoffs_file.read_text(encoding="utf-8")).get("handoffs", {}) == {}
+    manifest.write_bytes(manifest_backup)
+
     # 2. Capped control: without spend failure, the capped worker hands off plan-only (review_carry=False).
     monkeypatch.undo()
     _bind_env()
@@ -870,3 +895,15 @@ def test_fifo_stop_ledger_fails_promptly_on_read_and_append(tmp_path: Path):
     review_pin.append_stop_record(unterm_m, {"todo": "todo/a.md", "section": 1, "trigger": "second"})
     recs = review_pin.stop_records(unterm_m, "todo/a.md", 1)
     assert [r["trigger"] for r in recs] == ["first", "second"]
+
+    # Contended stop-ledger flock fails promptly with BusRetry instead of hanging bus_lock.
+    import fcntl
+    hold_fd = os.open(str(unterm_stops), os.O_RDWR)
+    try:
+        fcntl.flock(hold_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        t5 = time.monotonic()
+        with pytest.raises(lane_bus.BusRetry, match="locked"):
+            lane_bus._import_stops(review_pin, unterm_m, [{"todo": "todo/a.md", "section": 1, "trigger": "third"}])
+        assert time.monotonic() - t5 < 2.5
+    finally:
+        os.close(hold_fd)
