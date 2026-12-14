@@ -12,6 +12,7 @@
 #include "kernel/nt/ntstatus.h"
 #include "kernel/nt/service_numbers.h"
 #include "kernel/nt/zw.h"           /* ssdt_previous_mode, try_copy_* */
+#include "kernel/mm/swap.h"
 #include "kernel/mm/user_vm.h"
 #include "kernel/mm/user_range.h"
 #include "kernel/mm/vmm.h"
@@ -367,6 +368,16 @@ static NTSTATUS NtQueryVirtualMemory_handler(uint64_t a1, uint64_t a2, uint64_t 
             mbi.Protect = vmm_to_page_protect(prot | VMM_FLAG_PRESENT);
             mbi.AllocationProtect = mbi.Protect;
             mbi.Type = MEM_PRIVATE;
+        } else {
+            uint64_t raw_pte = vmm_query_pte_raw_in(root, (uintptr_t)mbi.BaseAddress);
+            if ((raw_pte & VMM_FLAG_PAGE_OWNED) != 0 && !SWAP_IS_SWAPPED(raw_pte)) {
+                /* Occupied non-present owned leaf (e.g. PROT_NONE stack guard). */
+                mbi.AllocationBase = mbi.BaseAddress;
+                mbi.State = MEM_COMMITTED;
+                mbi.Protect = PAGE_NOACCESS;
+                mbi.AllocationProtect = PAGE_NOACCESS;
+                mbi.Type = MEM_PRIVATE;
+            }
         }
     }
     st = nt_put((void *)a4, &mbi, sizeof(mbi));

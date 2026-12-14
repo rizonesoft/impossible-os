@@ -3330,7 +3330,18 @@ static int task_fork_held(struct interrupt_frame *frame, const struct vm_space *
         tasks[child_pid].threads[0].special_apc_disable = 0;
         spin_unlock_irqrestore(&tasks[child_pid].threads[0].apc_lock, af);
     }
-    tasks[child_pid].user_stack_base = tasks[parent_pid_val].user_stack_base;
+    {
+        struct thread *caller_th = thread_current();
+        if (caller_th && caller_th->user_stack_va != 0) {
+            tasks[child_pid].threads[0].user_stack_va    = caller_th->user_stack_va;
+            tasks[child_pid].threads[0].user_stack_pages = caller_th->user_stack_pages;
+            tasks[child_pid].user_stack_base             = (uint8_t *)caller_th->user_stack_va;
+        } else {
+            tasks[child_pid].threads[0].user_stack_va    = 0;
+            tasks[child_pid].threads[0].user_stack_pages = 0;
+            tasks[child_pid].user_stack_base             = tasks[parent_pid_val].user_stack_base;
+        }
+    }
     tasks[child_pid].name = tasks[parent_pid_val].name;
     /* Inherit output-capture ownership unchanged: a fork()'d descendant's
      * writes belong to the same test binary as its parent, not to a new
@@ -3968,7 +3979,7 @@ static uintptr_t exec_address_space(int is_pe)
     uint32_t saved = fault_site_enter(FAULT_SITE_EXEC_PRIVATE_FRAMES);
     uintptr_t root = vmm_create_user_pml4();
     uintptr_t stack_guard = is_pe ? USER_ELF_BASE : USER_IMAGE_END;
-    uintptr_t stack_usable = stack_guard + VMM_PAGE_SIZE;
+    uintptr_t stack_usable = is_pe ? (USER_ELF_BASE + USER_STACK_GUARD_SIZE) : USER_MAIN_STACK_BASE;
     int failed = !root || kusd_map(root) != 0 ||
                  vmm_fill_user_pages(root, USER_ELF_BASE, stack_guard, VMM_USER_RW, NULL, NULL) != 0 ||
                  vmm_fill_user_pages(root, stack_guard, stack_usable, 0ULL, NULL, NULL) != 0 ||
@@ -4347,9 +4358,10 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
         }
     }
 
-    /* The main stack is the top of the image window above its 1-page PROT_NONE
-     * guard page; all of the window (above the guard) for a PE. */
-    tasks[pid].user_stack_base = (uint8_t *)((is_pe ? USER_ELF_BASE : USER_IMAGE_END) + VMM_PAGE_SIZE);
+    /* The main stack is the top 16 KiB above its 1-page PROT_NONE guard page
+     * (and the full window above USER_ELF_BASE + guard for a PE). */
+    tasks[pid].user_stack_base = (uint8_t *)(is_pe ? (USER_ELF_BASE + USER_STACK_GUARD_SIZE)
+                                                   : USER_MAIN_STACK_BASE);
 
     /* ---- Build Linux x86-64 initial user stack frame ----
      *

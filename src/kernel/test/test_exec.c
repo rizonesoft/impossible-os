@@ -284,18 +284,32 @@ static void test_elf_reject_executable_stack(void)
     TEST_ASSERT_EQ(elf_parse(s_elf_buf, sizeof(s_elf_buf)).success, 0, "an executable one");
 }
 
-/* A program's stack is never executable: the top of the image window, and all
- * of it for a PE. */
+/* A program's stack is never executable: the top 16 KiB above its 1-page
+ * PROT_NONE guard page (and the window above USER_ELF_BASE + guard for a PE). */
 static void test_exec_stack_no_execute(void)
 {
     static const struct { int is_pe; uintptr_t va; int nx; } want[] = {
         { 0, USER_ELF_BASE, 0 }, { 0, USER_IMAGE_END - 4096u, 0 },
-        { 0, USER_IMAGE_END, 1 }, { 0, USER_ELF_END - 4096u, 1 },
-        { 1, USER_ELF_BASE, 1 }, { 1, USER_ELF_END - 4096u, 1 },
+        { 0, USER_MAIN_STACK_BASE, 1 }, { 0, USER_ELF_END - 4096u, 1 },
+        { 1, USER_ELF_BASE + USER_STACK_GUARD_SIZE, 1 }, { 1, USER_ELF_END - 4096u, 1 },
+    };
+    static const struct { int is_pe; uintptr_t guard_va; } guards[] = {
+        { 0, USER_IMAGE_END },
+        { 1, USER_ELF_BASE },
     };
     uint32_t i;
 
     if (!cpu_has(CPU_FEATURE_NX)) { TEST_SKIP("no NX on this CPU"); return; }
+    for (i = 0; i < sizeof(guards) / sizeof(guards[0]); i++) {
+        uintptr_t root = task_exec_test_address_space(guards[i].is_pe);
+        uint64_t raw;
+
+        if (!root) { TEST_SKIP("no memory for an address space"); return; }
+        raw = vmm_query_pte_raw_in(root, guards[i].guard_va);
+        TEST_ASSERT((raw & VMM_FLAG_PAGE_OWNED) != 0 && (raw & VMM_FLAG_PRESENT) == 0,
+                    "stack guard page is owned and non-present (PROT_NONE)");
+        vmm_destroy_user_pml4(root);
+    }
     for (i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
         uintptr_t root = task_exec_test_address_space(want[i].is_pe), phys;
         uint64_t prot = 0;

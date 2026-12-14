@@ -27,10 +27,13 @@
 #define USER_ELF_SIZE   0x100000UL   /* 1 MiB total region size */
 #define USER_ELF_END    (USER_ELF_BASE + USER_ELF_SIZE)  /* 0x900000 */
 
-/* An ELF or EIF image ends below the main thread's stack, which is the top of
- * the range. (A PE's image is elsewhere, and its stack has the whole range.) */
-#define USER_MAIN_STACK_SIZE 0x4000UL
-#define USER_IMAGE_END  (USER_ELF_END - USER_MAIN_STACK_SIZE)  /* 0x8FC000 */
+/* An ELF or EIF image ends below the main thread's 1-page PROT_NONE guard
+ * page and full 16 KiB usable stack at the top of the range. (A PE's image is
+ * elsewhere, so its guard sits at USER_ELF_BASE and its stack uses the rest.) */
+#define USER_MAIN_STACK_SIZE  0x4000UL
+#define USER_STACK_GUARD_SIZE 0x1000UL
+#define USER_MAIN_STACK_BASE  (USER_ELF_END - USER_MAIN_STACK_SIZE)           /* 0x8FC000 */
+#define USER_IMAGE_END        (USER_MAIN_STACK_BASE - USER_STACK_GUARD_SIZE)  /* 0x8FB000 */
 
 /* PD index for the 2 MiB region containing user ELF (0x800000 >> 21 = 4) */
 #define USER_PD_INDEX   (USER_ELF_BASE >> 21)
