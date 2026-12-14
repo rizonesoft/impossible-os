@@ -52,7 +52,6 @@ typedef struct mutex {
     struct mutex     *pi_comp_next;        /* intrusive PI component list (s_pi_lock) */
     uint8_t           pi_in_comp;          /* 1 while linked in active PI component */
     uint8_t           pi_ob_pinned;        /* 1 if ob_owner_body pinned by PI walk */
-    struct thread    *wait_all_reserved;  /* ready WaitAll thread holding FIFO reservation on unlock */
     const char       *name;               /* debug name (e.g., "heap_lock") */
 } mutex_t;
 
@@ -66,7 +65,6 @@ typedef struct mutex {
                         .ob_owner_body = (void *)0, .on_abandon = (void (*)(void *))0, \
                         .ready_since_ns = 1ULL, .acquired_at_ns = 0ULL, \
                         .pi_comp_next = (struct mutex *)0, .pi_in_comp = 0, .pi_ob_pinned = 0, \
-                        .wait_all_reserved = (struct thread *)0, \
                         .name = (n) }
 
 /* --- API --- */

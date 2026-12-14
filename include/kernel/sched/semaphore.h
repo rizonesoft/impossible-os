@@ -23,6 +23,15 @@ struct sched_wait_sub;
 #define SEM_MAX_WAITERS  16
 
 /* Semaphore structure */
+/* Bounded FIFO ring of permit release batches for exact pre-deadline
+ * eligibility accounting in sem_sub_attach(). */
+#define SEM_BATCH_RING_CAP 8
+
+typedef struct sem_permit_batch {
+    uint64_t ts_ns;
+    uint32_t count;
+} sem_permit_batch_t;
+
 typedef struct semaphore {
     volatile int32_t  count;                          /* current count */
     spinlock_t        lock;                           /* serializes count + wait queue */
@@ -33,6 +42,10 @@ typedef struct semaphore {
     struct thread    *overflow_tail;                  /* intrusive overflow FIFO tail */
     struct sched_wait_sub *multi_waiters;             /* NtWaitForMultipleObjects subscribers */
     uint64_t          ready_since_ns;                 /* monotonic ns of 0->positive transition */
+    uint64_t          last_signal_ns;                 /* monotonic ns of most recent permit signal */
+    sem_permit_batch_t batches[SEM_BATCH_RING_CAP];   /* FIFO ring of permit release timestamps */
+    uint8_t           batch_head;
+    uint8_t           batch_len;
     const char       *name;                           /* debug name */
 } semaphore_t;
 
@@ -42,6 +55,10 @@ typedef struct semaphore {
                          .overflow_tail = (struct thread *)0, \
                          .multi_waiters = (struct sched_wait_sub *)0, \
                          .ready_since_ns = ((c) > 0 ? 1ULL : 0ULL), \
+                         .last_signal_ns = ((c) > 0 ? 1ULL : 0ULL), \
+                         .batches = { { .ts_ns = ((c) > 0 ? 1ULL : 0ULL), .count = ((c) > 0 ? (uint32_t)(c) : 0u) } }, \
+                         .batch_head = 0u, \
+                         .batch_len = ((c) > 0 ? 1u : 0u), \
                          .name = (n) }
 
 /* --- API --- */
