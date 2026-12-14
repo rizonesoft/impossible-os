@@ -400,7 +400,10 @@ def _resolve_external_make_refs(
                 remainder = _SIMPLE_MAKE_REF_RE.sub(_take, raw_val)
                 if "$" in remainder:
                     return None
-                names.update(referenced - _MAKE_NOT_CONFIG)
+                # Do NOT subtract _MAKE_NOT_CONFIG here: if an image-producing flag explicitly
+                # references QUIET or another excluded name, traverse it so target-dependent
+                # expressions hidden inside that variable still fail closed.
+                names.update(referenced)
 
 
 def build_config(project: Path, *, ctx: ReceiptContext | None = None) -> str | None:

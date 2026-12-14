@@ -1087,6 +1087,18 @@ def test_target_dependent_make_flag_and_empty_tool_overrides(
     assert k_o3 is not None and k_o3 != k_o0
     assert receipts.check_build(repo)[0] is False
 
+    # Excluded Make variables (like QUIET) referenced by an image-producing flag must still be
+    # traversed so target-dependent expressions hidden inside them fail closed.
+    monkeypatch.setenv("USER_CFLAGS", "-O2 $(QUIET)")
+    monkeypatch.setenv("QUIET", "$(if $(filter userland,$(MAKECMDGOALS)),$(EXE_OPT))")
+    monkeypatch.setenv("EXE_OPT", "-O0")
+    assert receipts.build_input_key(repo) is None
+    assert receipts.check_build(repo)[0] is False
+    monkeypatch.setenv("EXE_OPT", "-O3")
+    assert receipts.build_input_key(repo) is None
+    assert receipts.check_build(repo)[0] is False
+    monkeypatch.delenv("QUIET", raising=False)
+
     # Restore USER_CFLAGS and verify explicitly empty CC, AS, LD each fail closed.
     monkeypatch.setenv("USER_CFLAGS", "-O2")
     for tool in ("CC", "AS", "LD"):
@@ -1192,7 +1204,11 @@ def test_integrate_cycle_check_allows_lock_files_across_build_to_parity(tmp_path
     import integrate
 
     repo = _init_git_repo(tmp_path)
-    (repo / ".gitignore").write_text(".boot-conf.lock\n.build.lock\n.build_number\nbuild/\n", encoding="utf-8")
+    (repo / ".gitignore").write_text(
+        ".boot-conf.lock\n.build.lock\n.build_number\nbuild/\n"
+        "include/build_info.h\nsrc/boot/uefi/*.o\nsrc/boot/uefi/*.d\nsrc/boot/uefi/.uefi-cflags.stamp\n",
+        encoding="utf-8",
+    )
     _git(repo, "add", ".gitignore")
     _git(repo, "commit", "-qm", "add gitignore")
 
@@ -1205,6 +1221,12 @@ def test_integrate_cycle_check_allows_lock_files_across_build_to_parity(tmp_path
         "assert os.environ.get('BOOT_CONF_LOCK_HELD') == '1'\n"
         "pathlib.Path('.build.lock').write_text('1')\n"
         "pathlib.Path('.build_number').write_text('42')\n"
+        "pathlib.Path('include').mkdir(exist_ok=True)\n"
+        "pathlib.Path('include/build_info.h').write_text('#define BUILD_NUM 42\\n')\n"
+        "pathlib.Path('src/boot/uefi').mkdir(parents=True, exist_ok=True)\n"
+        "pathlib.Path('src/boot/uefi/bootx64.o').write_bytes(b'obj')\n"
+        "pathlib.Path('src/boot/uefi/bootx64.d').write_text('bootx64.o: bootx64.c\\n')\n"
+        "pathlib.Path('src/boot/uefi/.uefi-cflags.stamp').write_text('flags\\n')\n"
         "print(json.dumps({'exit': 0, 'label': 'verify-build', 'state': 'complete'}))\n"
     )
     parity_code = (
@@ -1235,6 +1257,10 @@ def test_integrate_cycle_check_allows_lock_files_across_build_to_parity(tmp_path
     assert "KEEP_DISK=1" in parity_seen_file.read_text()
     assert integrate.check_output(".boot-conf.lock") is True
     assert integrate.check_output(".build.lock") is True
+    assert integrate.check_output("include/build_info.h") is True
+    assert integrate.check_output("src/boot/uefi/bootx64.o") is True
+    assert integrate.check_output("src/boot/uefi/.uefi-cflags.stamp") is True
+    assert integrate.check_output("src/boot/uefi/stray.c") is False
     assert integrate.check_output("src/.boot-conf.lock") is False
 
 
@@ -1340,27 +1366,35 @@ def test_post_commit_receipt_budget_reserves_reap_allowance(monkeypatch: pytest.
 
 
 def test_sigterm_at_popen_spawn_boundary_still_reaps_child(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """Delivering SIGTERM right at the Popen return boundary must be deferred until `proc` is
-    assigned, then unwind through `_stop_group(proc)` so no child survives."""
+    """Delivering SIGTERM or SIGINT right at the Popen return boundary must be deferred until `proc`
+    is assigned, then unwind through `_stop_group(proc)` so no child survives and `.boot-conf.lock`
+    is never released while the child is still alive."""
     import signal
 
     repo = _init_git_repo(tmp_path)
     orig_popen = verify_tier.subprocess.Popen
-    spawned_pids: list[int] = []
 
-    def _popen_then_sigterm(*args, **kwargs):
-        p = orig_popen(*args, **kwargs)
-        spawned_pids.append(p.pid)
-        os.kill(os.getpid(), signal.SIGTERM)
-        return p
+    for sig, expected_exc in ((signal.SIGTERM, SystemExit), (signal.SIGINT, KeyboardInterrupt)):
+        spawned_pids: list[int] = []
 
-    monkeypatch.setattr(verify_tier.subprocess, "Popen", _popen_then_sigterm)
-    with pytest.raises(SystemExit) as excinfo:
-        verify_tier._run_group([sys.executable, "-c", "import time; time.sleep(30)"], cwd=repo, timeout=10.0)
-    assert excinfo.value.code == 143
-    assert len(spawned_pids) == 1
-    with pytest.raises(ProcessLookupError):
-        os.kill(spawned_pids[0], 0)
+        def _popen_then_sig(*args, _sig=sig, **kwargs):
+            p = orig_popen(*args, **kwargs)
+            spawned_pids.append(p.pid)
+            os.kill(os.getpid(), _sig)
+            return p
+
+        monkeypatch.setattr(verify_tier.subprocess, "Popen", _popen_then_sig)
+        with pytest.raises(expected_exc) as excinfo:
+            with verify_tier.boot_conf_lock(repo) as lfd:
+                verify_tier._run_group(
+                    [sys.executable, "-c", "import time; time.sleep(30)"],
+                    cwd=repo, timeout=10.0, pass_fds=(lfd,),
+                )
+        if expected_exc is SystemExit:
+            assert excinfo.value.code == 143
+        assert len(spawned_pids) == 1
+        with pytest.raises(ProcessLookupError):
+            os.kill(spawned_pids[0], 0)
 
 
 def test_pclock_run_with_group_timeout_counts_startup_against_deadline(

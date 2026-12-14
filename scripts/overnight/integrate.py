@@ -702,18 +702,28 @@ def tree_dirty(wt: Path, head: str) -> bool:
     return any(line.startswith("!! ") and not check_output(line[3:]) for line in ignored.splitlines())
 
 
-_EXPECTED_TOP_LOCK_FILES = frozenset({".boot-conf.lock", ".build.lock", ".build_number"})
+_EXPECTED_EXACT_OUTPUTS = frozenset({
+    ".boot-conf.lock",
+    ".build.lock",
+    ".build_number",
+    "include/build_info.h",
+    "src/boot/uefi/.uefi-cflags.stamp",
+})
 
 
 def check_output(path: str) -> bool:
     """An ignored path a check is expected to leave: the top-level build directory, a tool cache at
-    the top, or an exact top-level build/guest lock file (`.boot-conf.lock`, `.build.lock`,
-    `.build_number`), which no build searches for sources. Anything else ignored (src/kernel/build/x.c
-    by the build/ rule, a file in a __pycache__ under src/, which the sandbox stops Python writing)
-    could feed the build."""
+    the top, exact build/lock/generated files (`.boot-conf.lock`, `.build.lock`, `.build_number`,
+    `include/build_info.h`, `src/boot/uefi/.uefi-cflags.stamp`), or direct UEFI loader compiled
+    outputs (`src/boot/uefi/*.o`, `*.d`, `*.so`), none of which any build searches for sources.
+    Anything else ignored (src/kernel/build/x.c, stray .c/.h/.asm files, or __pycache__ under src/)
+    is still rejected."""
     clean = path.strip('"').rstrip("/")
-    if "/" not in clean and clean in _EXPECTED_TOP_LOCK_FILES:
+    if clean in _EXPECTED_EXACT_OUTPUTS:
         return True
+    if clean.startswith("src/boot/uefi/") and "/" not in clean[len("src/boot/uefi/"):]:
+        if clean.endswith((".o", ".d", ".so")):
+            return True
     return clean.split("/")[0] in ("build", ".pytest_cache", ".ruff_cache")
 
 
