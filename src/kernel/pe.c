@@ -578,6 +578,21 @@ int pe_overlaps_range(uintptr_t root, uintptr_t base, uint64_t size)
     return hit;
 }
 
+/* Return the smallest index i in [0, count] with runs[i].end > base. */
+static uint32_t pe_dz_lower_bound(const pe_dz_run_t *runs, uint32_t count,
+                                  uint64_t base)
+{
+    uint32_t lo = 0, hi = count;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2u;
+        if (runs[mid].end <= base)
+            lo = mid + 1u;
+        else
+            hi = mid;
+    }
+    return lo;
+}
+
 /* Compute exact extra dz_run slots required to apply [base, end) -> new_flags
  * before coalescing. Returns 0 when no run splits (e.g. .text or full-run
  * uniform restore). Caller holds s_pe_lock. */
@@ -588,11 +603,10 @@ static uint32_t pe_dz_extra_splits_locked(const pe_active_image_t *img,
     uint32_t i, extra = 0;
     if (!img->dz_runs || img->dz_count == 0)
         return 0;
-    for (i = 0; i < img->dz_count; i++) {
+    i = pe_dz_lower_bound(img->dz_runs, img->dz_count, base);
+    for (; i < img->dz_count; i++) {
         pe_dz_run_t r = img->dz_runs[i];
         uint64_t ov_lo, ov_hi;
-        if (r.end <= base)
-            continue;
         if (r.start >= end)
             break;
         if (r.flags == new_flags)
@@ -608,21 +622,20 @@ static uint32_t pe_dz_extra_splits_locked(const pe_active_image_t *img,
 }
 
 /* Split/update sorted disjoint `dz_runs` in `img` for [base, end) -> new_flags,
- * then coalesce adjacent equal-permission runs. Caller holds s_pe_lock and
- * guarantees `img->dz_count + pe_dz_extra_splits_locked(...) <= img->dz_cap`. */
+ * then coalesce adjacent equal-permission runs around the modified window.
+ * Caller holds s_pe_lock and guarantees
+ * `img->dz_count + pe_dz_extra_splits_locked(...) <= img->dz_cap`. */
 static void pe_dz_apply_protect_locked(pe_active_image_t *img, uint64_t base,
                                        uint64_t end, uint64_t new_flags)
 {
-    uint32_t i = 0;
+    uint32_t start_i, end_i, i;
     if (!img->dz_runs || img->dz_count == 0)
         return;
+    start_i = pe_dz_lower_bound(img->dz_runs, img->dz_count, base);
+    i = start_i;
     while (i < img->dz_count) {
         pe_dz_run_t r = img->dz_runs[i];
         uint64_t ov_lo, ov_hi;
-        if (r.end <= base) {
-            i++;
-            continue;
-        }
         if (r.start >= end)
             break;
         ov_lo = (r.start > base) ? r.start : base;
@@ -677,20 +690,35 @@ static void pe_dz_apply_protect_locked(pe_active_image_t *img, uint64_t base,
             i += 3u;
         }
     }
+    end_i = i;
+    if (end_i == start_i)
+        return;
     /* Coalesce adjacent equal-permission runs (preserving immutable orig_flags)
-     * so uniform restores shrink the table back down. */
+     * across only the affected window [start_i - 1, end_i] so uniform restores
+     * shrink the table back down without rescanning untouched entries. */
     if (img->dz_count > 1u) {
-        uint32_t out = 1u;
-        for (i = 1u; i < img->dz_count; i++) {
-            if (img->dz_runs[out - 1u].end == img->dz_runs[i].start &&
-                img->dz_runs[out - 1u].flags == img->dz_runs[i].flags &&
-                img->dz_runs[out - 1u].orig_flags == img->dz_runs[i].orig_flags) {
-                img->dz_runs[out - 1u].end = img->dz_runs[i].end;
-            } else {
-                img->dz_runs[out++] = img->dz_runs[i];
+        uint32_t coal_lo = (start_i > 0u) ? (start_i - 1u) : 0u;
+        uint32_t coal_hi = (end_i < img->dz_count) ? end_i : (img->dz_count - 1u);
+        if (coal_hi > coal_lo) {
+            uint32_t out = coal_lo + 1u;
+            for (i = coal_lo + 1u; i <= coal_hi; i++) {
+                if (img->dz_runs[out - 1u].end == img->dz_runs[i].start &&
+                    img->dz_runs[out - 1u].flags == img->dz_runs[i].flags &&
+                    img->dz_runs[out - 1u].orig_flags == img->dz_runs[i].orig_flags) {
+                    img->dz_runs[out - 1u].end = img->dz_runs[i].end;
+                } else {
+                    img->dz_runs[out++] = img->dz_runs[i];
+                }
+            }
+            if (out < coal_hi + 1u) {
+                uint32_t tail = img->dz_count - (coal_hi + 1u);
+                uint32_t removed = (coal_hi + 1u) - out;
+                uint32_t k;
+                for (k = 0; k < tail; k++)
+                    img->dz_runs[out + k] = img->dz_runs[coal_hi + 1u + k];
+                img->dz_count -= removed;
             }
         }
-        img->dz_count = out;
     }
 }
 
@@ -902,6 +930,47 @@ static void pe_page_prot_locked(const pe_active_image_t *img, uintptr_t root,
                           VMM_FLAG_USER | VMM_FLAG_NX);
 }
 
+static uint64_t pe_orig_span_locked(const pe_active_image_t *img, uint64_t va,
+                                    uint64_t limit, uint64_t *orig_out)
+{
+    uint32_t lo = 0, hi = img->orig_runs ? img->orig_count : 0;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2u;
+        if (img->orig_runs[mid].end <= va)
+            lo = mid + 1u;
+        else
+            hi = mid;
+    }
+    if (img->orig_runs && lo < img->orig_count && va >= img->orig_runs[lo].start) {
+        *orig_out = img->orig_runs[lo].flags &
+                    (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE |
+                     VMM_FLAG_USER | VMM_FLAG_NX);
+        return (img->orig_runs[lo].end < limit) ? img->orig_runs[lo].end : limit;
+    }
+    *orig_out = 0;
+    if (img->orig_runs && lo < img->orig_count && img->orig_runs[lo].start < limit)
+        return img->orig_runs[lo].start;
+    return limit;
+}
+
+static uint64_t pe_dz_span_locked(const pe_active_image_t *img, uint64_t va,
+                                  uint64_t limit, uint64_t *dz_prot_out)
+{
+    uint32_t lo = (img->dz_runs && img->dz_count > 0)
+                  ? pe_dz_lower_bound(img->dz_runs, img->dz_count, va)
+                  : 0;
+    if (img->dz_runs && lo < img->dz_count && va >= img->dz_runs[lo].start) {
+        *dz_prot_out = img->dz_runs[lo].flags &
+                       (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE |
+                        VMM_FLAG_USER | VMM_FLAG_NX);
+        return (img->dz_runs[lo].end < limit) ? img->dz_runs[lo].end : limit;
+    }
+    *dz_prot_out = 0;
+    if (img->dz_runs && lo < img->dz_count && img->dz_runs[lo].start < limit)
+        return img->dz_runs[lo].start;
+    return limit;
+}
+
 int pe_query_va(uintptr_t root, uintptr_t va,
                 uintptr_t *alloc_base_out, uint64_t *region_size_out,
                 uint64_t *vmm_prot_out, uint64_t *alloc_prot_out)
@@ -933,16 +1002,28 @@ int pe_query_va(uintptr_t root, uintptr_t va,
     spin_unlock_irqrestore(&s_pe_lock, rflags);
 
     if (slot >= 0) {
+        const pe_active_image_t *img = &s_pe_images[slot];
         /* s_pe_prot_mutex excludes concurrent pe_protect_range() and active_faults
          * excludes pe_unload(), so dz_runs / orig_runs are stable across the walk. */
-        pe_page_prot_locked(&s_pe_images[slot], root, page_va, &base_prot, &base_orig);
+        pe_page_prot_locked(img, root, page_va, &base_prot, &base_orig);
         cur_va = page_va + VMM_PAGE_SIZE;
         while (cur_va < img_end) {
-            uint64_t p_prot = 0, p_orig = 0;
-            pe_page_prot_locked(&s_pe_images[slot], root, cur_va, &p_prot, &p_orig);
-            if (p_prot != base_prot || p_orig != base_orig)
+            uint64_t orig_f = 0, dz_f = 0;
+            uint64_t orig_end = pe_orig_span_locked(img, cur_va, img_end, &orig_f);
+            uint64_t dz_end, span_end;
+            uintptr_t next_va;
+            if (orig_f != base_orig)
                 break;
-            cur_va += VMM_PAGE_SIZE;
+            dz_end = pe_dz_span_locked(img, cur_va, orig_end, &dz_f);
+            span_end = (orig_end < dz_end) ? orig_end : dz_end;
+            if (span_end <= cur_va)
+                break;
+            next_va = vmm_scan_prot_match_in(root, (uintptr_t)cur_va,
+                                             (uintptr_t)span_end,
+                                             base_prot, dz_f);
+            cur_va = (uint64_t)next_va;
+            if (cur_va < span_end)
+                break;
         }
         spin_lock_irqsave(&s_pe_lock, &rflags);
         if (s_pe_images[slot].active_faults > 0)

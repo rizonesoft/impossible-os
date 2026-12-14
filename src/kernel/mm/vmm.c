@@ -528,6 +528,42 @@ static void vmm_prot_tx_unlock(uint64_t irq)
     local_irq_restore(irq);
 }
 
+/* Resolve the PT array covering `va` in `root`, or NULL if any upper table is
+ * absent or huge; writes the next VA past the absent/huge subtree to *skip_to
+ * so sparse range walks skip empty 512 GiB / 1 GiB / 2 MiB subtrees in O(1).
+ * Caller holds s_vmm_pt_lock. */
+static pte_t *vmm_pt_for_va(pte_t *root, uintptr_t va, int ensure_user,
+                            uintptr_t *skip_to)
+{
+    uint64_t pml4_i = pml4_index(va);
+    uint64_t pdpt_i = pdpt_index(va);
+    uint64_t pd_i   = pd_index(va);
+    pte_t *pdpt, *pd;
+
+    if (!(root[pml4_i] & VMM_FLAG_PRESENT)) {
+        *skip_to = (va & ~((1ULL << 39) - 1ULL)) + (1ULL << 39);
+        return (pte_t *)0;
+    }
+    if (ensure_user && !(root[pml4_i] & VMM_FLAG_USER))
+        root[pml4_i] |= VMM_FLAG_USER;
+    pdpt = (pte_t *)mm_phys_to_hhdm(root[pml4_i] & PTE_ADDR_MASK);
+    if (!(pdpt[pdpt_i] & VMM_FLAG_PRESENT) || (pdpt[pdpt_i] & VMM_FLAG_HUGE)) {
+        *skip_to = (va & ~((1ULL << 30) - 1ULL)) + (1ULL << 30);
+        return (pte_t *)0;
+    }
+    if (ensure_user && !(pdpt[pdpt_i] & VMM_FLAG_USER))
+        pdpt[pdpt_i] |= VMM_FLAG_USER;
+    pd = (pte_t *)mm_phys_to_hhdm(pdpt[pdpt_i] & PTE_ADDR_MASK);
+    if (!(pd[pd_i] & VMM_FLAG_PRESENT) || (pd[pd_i] & VMM_FLAG_HUGE)) {
+        *skip_to = (va & ~((1ULL << 21) - 1ULL)) + (1ULL << 21);
+        return (pte_t *)0;
+    }
+    if (ensure_user && !(pd[pd_i] & VMM_FLAG_USER))
+        pd[pd_i] |= VMM_FLAG_USER;
+    *skip_to = (va & ~((1ULL << 21) - 1ULL)) + (1ULL << 21);
+    return (pte_t *)mm_phys_to_hhdm(pd[pd_i] & PTE_ADDR_MASK);
+}
+
 static int vmm_protect_range_internal(uintptr_t addr, uint64_t size,
                                       uint64_t new_flags, int allow_unmapped)
 {
@@ -535,7 +571,8 @@ static int vmm_protect_range_internal(uintptr_t addr, uint64_t size,
     uintptr_t first_mod = 0, last_mod = 0;
     uint64_t pages, mod_count = 0, rflags, tx_irq;
     uint32_t mod_pages, tries;
-    pte_t *root, *leaf;
+    int ensure_user;
+    pte_t *root;
 
     if (size == 0)
         return 0;
@@ -554,43 +591,72 @@ static int vmm_protect_range_internal(uintptr_t addr, uint64_t size,
     if (!cpu_has(CPU_FEATURE_NX))
         new_flags &= ~VMM_FLAG_NX;
     new_flags &= VMM_PROT_BITS;
+    ensure_user = (new_flags & VMM_FLAG_USER) != 0;
 
     tx_irq = vmm_prot_tx_lock();
 
-    /* Two-phase atomic validation + mutation under s_vmm_pt_lock so a rejected
-     * page never leaves earlier pages partially mutated. */
+    /* Two-phase atomic validation + mutation under s_vmm_pt_lock, traversing
+     * by 2 MiB PT chunks and skipping absent subtrees in O(1) when
+     * allow_unmapped is set. */
     spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
-    for (va = start; va < end; va += VMM_PAGE_SIZE) {
-        root = vmm_root_of(va);
-        leaf = leaf_slot(root, va, 0, 0);
-        if (!leaf || *leaf == 0) {
-            if (allow_unmapped)
+    root = vmm_root_of(start);
+    for (va = start; va < end;) {
+        uintptr_t chunk_end = end, stop;
+        pte_t *pt;
+        if (va >= MM_USER_END && start < MM_USER_END)
+            root = vmm_root_of(va);
+        pt = vmm_pt_for_va(root, va, 0, &chunk_end);
+        stop = (chunk_end < end && chunk_end > va) ? chunk_end : end;
+        if (!pt) {
+            if (allow_unmapped) {
+                va = stop;
                 continue;
+            }
             spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
             vmm_prot_tx_unlock(tx_irq);
             return -1;
         }
-        if (SWAP_IS_SWAPPED(*leaf)) {
-            spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-            vmm_prot_tx_unlock(tx_irq);
-            return -1;
+        for (; va < stop; va += VMM_PAGE_SIZE) {
+            pte_t e = pt[pt_index(va)];
+            if (e == 0) {
+                if (allow_unmapped)
+                    continue;
+                spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+                vmm_prot_tx_unlock(tx_irq);
+                return -1;
+            }
+            if (SWAP_IS_SWAPPED(e)) {
+                spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+                vmm_prot_tx_unlock(tx_irq);
+                return -1;
+            }
         }
     }
-    for (va = start; va < end; va += VMM_PAGE_SIZE) {
-        uint64_t was;
-        root = vmm_root_of(va);
-        leaf = leaf_slot(root, va, 0, 0);
-        if (!leaf || *leaf == 0)
+    root = vmm_root_of(start);
+    for (va = start; va < end;) {
+        uintptr_t chunk_end = end, stop;
+        pte_t *pt;
+        if (va >= MM_USER_END && start < MM_USER_END)
+            root = vmm_root_of(va);
+        pt = vmm_pt_for_va(root, va, ensure_user, &chunk_end);
+        stop = (chunk_end < end && chunk_end > va) ? chunk_end : end;
+        if (!pt) {
+            va = stop;
             continue;
-        if (new_flags & VMM_FLAG_USER)
-            leaf = leaf_slot(root, va, 0, new_flags);
-        was = vmm_pack_was(*leaf);
-        *leaf = (*leaf & ~(VMM_PROT_BITS | VMM_WAS_MASK)) | new_flags | was;
-        vmm_flush_tlb(va);
-        if (mod_count == 0)
-            first_mod = va;
-        last_mod = va;
-        mod_count++;
+        }
+        for (; va < stop; va += VMM_PAGE_SIZE) {
+            pte_t *leaf = &pt[pt_index(va)];
+            pte_t e = *leaf;
+            uint64_t was;
+            if (e == 0 || (e & VMM_PROT_BITS) == new_flags)
+                continue;
+            was = vmm_pack_was(e);
+            *leaf = (e & ~(VMM_PROT_BITS | VMM_WAS_MASK)) | new_flags | was;
+            if (mod_count == 0)
+                first_mod = va;
+            last_mod = va;
+            mod_count++;
+        }
     }
     spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
 
@@ -599,16 +665,31 @@ static int vmm_protect_range_internal(uintptr_t addr, uint64_t size,
         return 0;
     }
 
+    /* tlb_shootdown() flushes the local range at tlb.c:144 and every online
+     * remote CPU in one batched round. */
     mod_pages = (uint32_t)(((last_mod - first_mod) / VMM_PAGE_SIZE) + 1ULL);
     if (tlb_shootdown(first_mod, mod_pages) != 0) {
+        uintptr_t mod_end = last_mod + VMM_PAGE_SIZE;
         spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
-        for (va = first_mod; va <= last_mod; va += VMM_PAGE_SIZE) {
-            root = vmm_root_of(va);
-            leaf = leaf_slot(root, va, 0, 0);
-            if (leaf && *leaf != 0 && !SWAP_IS_SWAPPED(*leaf)) {
-                uint64_t old_prot = vmm_unpack_was(*leaf);
-                *leaf = (*leaf & ~(VMM_PROT_BITS | VMM_WAS_MASK)) | old_prot;
-                vmm_flush_tlb(va);
+        root = vmm_root_of(first_mod);
+        for (va = first_mod; va < mod_end;) {
+            uintptr_t chunk_end = mod_end, stop;
+            pte_t *pt;
+            if (va >= MM_USER_END && first_mod < MM_USER_END)
+                root = vmm_root_of(va);
+            pt = vmm_pt_for_va(root, va, 0, &chunk_end);
+            stop = (chunk_end < mod_end && chunk_end > va) ? chunk_end : mod_end;
+            if (!pt) {
+                va = stop;
+                continue;
+            }
+            for (; va < stop; va += VMM_PAGE_SIZE) {
+                pte_t *leaf = &pt[pt_index(va)];
+                pte_t e = *leaf;
+                if (e != 0 && !SWAP_IS_SWAPPED(e) && (e & VMM_WAS_MASK) != 0) {
+                    uint64_t old_prot = vmm_unpack_was(e);
+                    *leaf = (e & ~(VMM_PROT_BITS | VMM_WAS_MASK)) | old_prot;
+                }
             }
         }
         spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
@@ -623,14 +704,30 @@ static int vmm_protect_range_internal(uintptr_t addr, uint64_t size,
         return -1;
     }
 
-    spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
-    for (va = first_mod; va <= last_mod; va += VMM_PAGE_SIZE) {
-        root = vmm_root_of(va);
-        leaf = leaf_slot(root, va, 0, 0);
-        if (leaf && *leaf != 0 && !SWAP_IS_SWAPPED(*leaf))
-            (void)__atomic_fetch_and(leaf, ~VMM_WAS_MASK, __ATOMIC_RELEASE);
+    {
+        uintptr_t mod_end = last_mod + VMM_PAGE_SIZE;
+        spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+        root = vmm_root_of(first_mod);
+        for (va = first_mod; va < mod_end;) {
+            uintptr_t chunk_end = mod_end, stop;
+            pte_t *pt;
+            if (va >= MM_USER_END && first_mod < MM_USER_END)
+                root = vmm_root_of(va);
+            pt = vmm_pt_for_va(root, va, 0, &chunk_end);
+            stop = (chunk_end < mod_end && chunk_end > va) ? chunk_end : mod_end;
+            if (!pt) {
+                va = stop;
+                continue;
+            }
+            for (; va < stop; va += VMM_PAGE_SIZE) {
+                pte_t *leaf = &pt[pt_index(va)];
+                pte_t e = *leaf;
+                if (e != 0 && !SWAP_IS_SWAPPED(e) && (e & VMM_WAS_MASK) != 0)
+                    (void)__atomic_fetch_and(leaf, ~VMM_WAS_MASK, __ATOMIC_RELEASE);
+            }
+        }
+        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
     }
-    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
     vmm_prot_tx_unlock(tx_irq);
     return 0;
 }
@@ -2192,6 +2289,50 @@ uint64_t vmm_query_pte_raw_in(uintptr_t pml4_phys, uintptr_t virt)
 out:
     spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
     return e;
+}
+
+uintptr_t vmm_scan_prot_match_in(uintptr_t pml4_phys, uintptr_t start,
+                                 uintptr_t end, uint64_t want_prot,
+                                 uint64_t absent_prot)
+{
+    uintptr_t va = start & ~((uintptr_t)0xFFF);
+    pte_t *root;
+
+    pml4_phys &= PTE_ADDR_MASK;
+    if (!pml4_phys || va >= end)
+        return va;
+    want_prot &= VMM_PROT_BITS;
+    absent_prot &= VMM_PROT_BITS;
+    root = (pte_t *)mm_phys_to_hhdm(pml4_phys);
+
+    while (va < end) {
+        uintptr_t chunk_end = end, stop;
+        uint64_t rflags;
+        pte_t *pt;
+
+        spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+        pt = vmm_pt_for_va(root, va, 0, &chunk_end);
+        stop = (chunk_end < end && chunk_end > va) ? chunk_end : end;
+        if (!pt) {
+            spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+            if (absent_prot != want_prot)
+                return va;
+            va = stop;
+            continue;
+        }
+        for (; va < stop; va += VMM_PAGE_SIZE) {
+            pte_t e = pt[pt_index(va)];
+            uint64_t prot = (e != 0 && !SWAP_IS_SWAPPED(e))
+                            ? (e & VMM_PROT_BITS)
+                            : absent_prot;
+            if (prot != want_prot) {
+                spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+                return va;
+            }
+        }
+        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+    }
+    return end;
 }
 
 int vmm_user_leaf(uintptr_t pml4_phys, uintptr_t virt, uintptr_t *phys, uint64_t *prot)

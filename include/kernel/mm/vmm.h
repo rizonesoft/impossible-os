@@ -403,6 +403,15 @@ uint64_t vmm_query_pte_raw(uintptr_t virt);
  * retained physical frame) or 0 if no leaf exists. */
 uint64_t vmm_query_pte_raw_in(uintptr_t pml4_phys, uintptr_t virt);
 
+/* Advance from `start` up to `end` across pages whose effective protection
+ * matches `want_prot` (using `absent_prot` for absent/unbacked leaf PTEs).
+ * Walks page-table chunks and skips absent subtrees in O(1) when
+ * `absent_prot == want_prot`. Returns the first page VA < end that mismatches,
+ * or `end` if the entire range matches. */
+uintptr_t vmm_scan_prot_match_in(uintptr_t pml4_phys, uintptr_t start,
+                                 uintptr_t end, uint64_t want_prot,
+                                 uint64_t absent_prot);
+
 /* How many page-table levels are missing to hold a 4 KiB leaf
  * at virt: 3 when no PDPT is there, 2 when no PD, 1 when no PT, 0 when the
  * PT exists. Read-only, under the VMM page-table lock. */
