@@ -656,8 +656,12 @@ void sched_wait_sub_detach_all(struct thread *thr)
             event_sub_detach((event_t *)obj, entry);
         else if (kind == SCHED_WAIT_OBJ_MUTEX) {
             mutex_sub_detach((mutex_t *)obj, entry);
-            if (__atomic_exchange_n(&entry->handed_off, 0u, __ATOMIC_ACQ_REL) != 0u)
-                mutex_release_on_retire((mutex_t *)obj, thr);
+            if (__atomic_exchange_n(&entry->handed_off, 0u, __ATOMIC_ACQ_REL) != 0u) {
+                if (__atomic_load_n(&thr->state, __ATOMIC_ACQUIRE) == THREAD_DEAD)
+                    mutex_release_on_retire((mutex_t *)obj, thr);
+                else
+                    mutex_unlock((mutex_t *)obj);
+            }
         }
         else if (kind == SCHED_WAIT_OBJ_SEM)
             sem_sub_detach((semaphore_t *)obj, entry);

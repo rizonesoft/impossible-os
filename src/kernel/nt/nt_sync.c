@@ -1169,14 +1169,18 @@ static NTSTATUS wait_on_handle(HANDLE handle, uint32_t timeout_ms)
  * absolute deadline resolves to a poll).  Without a wall-clock source an
  * absolute deadline is treated as expired rather than hanging forever,
  * and a huge finite interval clamps BELOW the infinite sentinel. */
-static NTSTATUS nt_timeout_to_ms(uint64_t timeout_ptr, uint32_t *out_ms)
+static NTSTATUS nt_timeout_to_deadline(uint64_t timeout_ptr, uint32_t *out_ms,
+                                       uint64_t *out_deadline_ns)
 {
     int64_t t;
     FILETIME now = 0;
+    uint64_t mono_now = 0ULL;
     uint32_t ms;
     NTSTATUS st;
 
     *out_ms = 0xFFFFFFFF;       /* infinite */
+    if (out_deadline_ns)
+        *out_deadline_ns = 0ULL;
     if (!timeout_ptr)
         return STATUS_SUCCESS;
     st = nt_get(&t, (const void *)timeout_ptr, sizeof(t));
@@ -1185,19 +1189,32 @@ static NTSTATUS nt_timeout_to_ms(uint64_t timeout_ptr, uint32_t *out_ms)
     *out_ms = 0;                /* poll */
     if (t == 0)
         return STATUS_SUCCESS;
-    if (t > 0) {
-        /* Sourced, not merely initialized: an unsourced clock returns
-         * placeholder-plus-monotonic time and a future deadline would
-         * clamp to a ~49-day wait instead of polling. */
-        if (!wall_clock_time_sourced())
-            return STATUS_SUCCESS;
-        now = KeQuerySystemTime();
-        if (now == FILETIME_NOW_PLACEHOLDER)
-            return STATUS_SUCCESS;
+    {
+        uint64_t pf = local_irq_save();
+        mono_now = uptime_ns();
+        if (t > 0) {
+            if (!wall_clock_time_sourced()) {
+                local_irq_restore(pf);
+                return STATUS_SUCCESS;
+            }
+            now = KeQuerySystemTime();
+            if (now == FILETIME_NOW_PLACEHOLDER) {
+                local_irq_restore(pf);
+                return STATUS_SUCCESS;
+            }
+        }
+        local_irq_restore(pf);
     }
     ms = ke_delay_interval_to_ms(t, now);
     *out_ms = ms == 0xFFFFFFFF ? 0xFFFFFFFE : ms;
+    if (out_deadline_ns && *out_ms != 0 && *out_ms != 0xFFFFFFFF)
+        *out_deadline_ns = mono_now + (uint64_t)(*out_ms) * 1000000ULL;
     return STATUS_SUCCESS;
+}
+
+static NTSTATUS nt_timeout_to_ms(uint64_t timeout_ptr, uint32_t *out_ms)
+{
+    return nt_timeout_to_deadline(timeout_ptr, out_ms, (uint64_t *)0);
 }
 
 /* ---- NtWaitForSingleObject (0x0006) -- upgraded -------------------------
@@ -1239,14 +1256,9 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
     if (wait_type != WaitAll && wait_type != WaitAny)
         return STATUS_INVALID_PARAMETER;
 
-    NTSTATUS st = nt_timeout_to_ms(a5, &timeout_ms);
+    NTSTATUS st = nt_timeout_to_deadline(a5, &timeout_ms, &deadline);
     if (!NT_SUCCESS(st))
         return st;
-    /* Capture the monotonic deadline immediately at timeout conversion so
-     * handle resolution and multi-mutex PI setup never extend a finite or
-     * absolute deadline. */
-    if (timeout_ms != 0 && timeout_ms != 0xFFFFFFFF)
-        deadline = uptime_ns() + (uint64_t)timeout_ms * 1000000ULL;
 
     /* Phase A: resolve, validate, and pin the ENTIRE handle array inside ONE
      * single local_irq_save() interval so a sibling cannot replace a repeated
@@ -1455,6 +1467,29 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
 
             if (timeout_ms == 0 ||
                 (timeout_ms != 0xFFFFFFFF && uptime_ns() >= deadline)) {
+                /* Atomically claim timeout outcome first, then acknowledge any
+                 * timely WaitAny direct mutex handoff that won before expiry. */
+                if (thr && timeout_ms != 0 && timeout_ms != 0xFFFFFFFF) {
+                    uint8_t exp = THREAD_WAIT_PENDING;
+                    (void)__atomic_compare_exchange_n(&thr->wait_outcome, &exp,
+                                                      THREAD_WAIT_TIMED_OUT, 0,
+                                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+                }
+                if (wait_type == WaitAny && subs) {
+                    for (i = 0; i < count; i++) {
+                        if (types[i] == ObpMutexType &&
+                            __atomic_exchange_n(&subs[i].handed_off, 0u, __ATOMIC_ACQ_REL) != 0u) {
+                            MUTEX_OBJECT *mo = (MUTEX_OBJECT *)bodies[i];
+                            int abandoned = mo->abandoned;
+                            mo->recursion = 0u;
+                            wait_commit_abandoned(bodies[i], types[i]);
+                            nt_multi_wait_cleanup(thr, timer_armed, subs, bodies, types, count);
+                            return abandoned
+                                   ? (NTSTATUS)(STATUS_ABANDONED + i)
+                                   : (NTSTATUS)(STATUS_WAIT_0 + i);
+                        }
+                    }
+                }
                 nt_multi_wait_cleanup(thr, timer_armed, subs, bodies, types, count);
                 return limit_hit ? STATUS_MUTANT_LIMIT_EXCEEDED : STATUS_TIMEOUT;
             }
