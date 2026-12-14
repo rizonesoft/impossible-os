@@ -511,6 +511,12 @@ struct thread {
                                       * so a future effective-token reader never sees a torn ptr.
                                       * MUST be reset to NULL on thread-slot (re)creation -- a stale
                                       * pointer from a prior tenant would silently impersonate. */
+    /* --- Per-thread FPU/SIMD + PKRU state (lazy XSAVE) --- */
+    void       *xsave_area;     /* 64-byte-aligned XSAVE buffer; NULL = not yet allocated */
+    uint32_t    xsave_pages;    /* PMM page count for xsave_area (0 when NULL) */
+    uint32_t    pkru;           /* per-thread PKRU value (0x55555554 default when PKU enabled) */
+    uint8_t     fpu_used;       /* 1 = this thread has an allocated, active XSAVE buffer */
+    uint8_t     _fpu_pad[7];
     uint64_t    root_override;  /* page table this thread runs on instead of its task's, while it
                                  * is inside a firmware call; 0 = none. Written only by the thread
                                  * itself (sched_set_root_override), read by the context switch.
@@ -699,10 +705,6 @@ struct task {
     struct thread threads[THREAD_MAX];   /* thread pool for this task */
     uint32_t     num_threads;            /* number of threads (>= 1, thread 0 = main) */
     mutex_t      thread_lock;            /* held to make, reap, end or suspend one of them */
-    /* --- FPU/SIMD state (lazy XSAVE) --- */
-    void       *xsave_area;     /* 64-byte-aligned XSAVE buffer; NULL = not yet allocated */
-    uint8_t     fpu_used;       /* 1 = this thread has touched FP/SIMD registers */
-    uint8_t     _fpu_pad[7];
     /* --- Signal state --- */
     struct signal_state signals;         /* per-task signal handlers + pending mask */
     /* --- Object Manager handle table --- */
@@ -1564,8 +1566,23 @@ void task_assign_initial_token(void);
 /* Create a new kernel thread. Returns PID or -1 on failure. */
 int task_create(task_entry_t entry, const char *name);
 
-/* Allocate the XSAVE area for a task (lazy -- called on first FPU use). */
+/* Default PKRU value: key 0 full access, keys 1-15 access-disabled. */
+#define THREAD_PKRU_DEFAULT  0x55555554u
+
+/* Allocate and initialize a thread's XSAVE/FXSAVE area (lazy, on first FPU use
+ * or fork inheritance). Returns 0 on success, -1 on allocation/alignment failure. */
+int thread_alloc_xsave(struct thread *thr);
+
+/* Free a thread's XSAVE/FXSAVE area and reset its FPU/PKRU state. Idempotent. */
+void thread_free_xsave(struct thread *thr);
+
+/* Legacy main-thread wrapper delegating to thread_alloc_xsave(&t->threads[0]). */
 void task_alloc_xsave(struct task *t);
+
+#ifdef KERNEL_TESTS
+/* Arm a countdown of forced XSAVE allocation failures for fail-closed #NM tests. */
+void sched_test_fail_next_xsave_alloc(uint32_t count);
+#endif
 
 /* Voluntarily yield the CPU to the next ready task. */
 void yield(void);

@@ -1453,24 +1453,43 @@ Two shipped sections are already blocked on this and neither owns it, which is w
 
 A third need comes from programs, not from a section: Impossible SDK programs that run threaded on this OS (Office, Isotone, Recto) need the SSE2 baseline kept per user thread; the approved design `impossible-sdk` `docs/specs/2026-11-27-sdk-as-platform-design.md` files this as an OS need, and the last three items below are it -> XREF: `11-apps/TODO-16-office.md` §4, `11-apps/TODO-17-isotone.md` §4, `11-apps/TODO-05-pdf-viewer.md` §21
 
-- [ ] Move `xsave_area` and `fpu_used` from `struct task` to `struct thread`, and audit every reader of both fields rather than only the scheduler's
-- [ ] Allocate and free the per-thread area on the thread lifecycle, not the task lifecycle, keeping the existing `xsave_size_max` sizing and 64-byte alignment
-  - `pmm_alloc_contiguous()` is the existing allocator here, and it does not zero: the area needs FCW `0x037F` at offset 0 and MXCSR `0x1F80` at offset 24 before first use, exactly as the task-scoped path does today.
-- [ ] Fail closed when the area cannot be allocated: `nm_handler()` in `task.c` sets `fpu_used` before checking `xsave_area` and skips the clean load, so the thread runs on the previous owner's registers
-  - Found by the TODO-10 section 27 review, 2026-09-30. The save path then also skips it (NULL area), so its own state is lost. Retry, terminate or block, but never run on stale state; add an allocation-failure test.
-- [ ] Save and restore the area in BOTH `schedule()` and `schedule_now()`; a cooperative yield that skips the save is the same corruption with a narrower window
-- [ ] Add a regression test that fails on the CURRENT shared-buffer model: two threads of one process write distinct SIMD register patterns, yield to each other, and each reads its own pattern back
-- [ ] Preserve the x64 baseline per user thread: each starts from its own clean x87 and SSE state and keeps XMM0 to XMM15, MXCSR and the x87 state across every switch
-  - A new thread's state is FCW `0x037F` and MXCSR `0x1F80`, never its creator's or a sibling's; SSE2 is the only vector state a user program may rely on
-  - Impossible SDK programs built with the SDK toolchain (Rizonesoft Office, Isotone and Recto, `11-apps/TODO-16-office.md` §4, `11-apps/TODO-17-isotone.md` §4, `11-apps/TODO-05-pdf-viewer.md` §21) are compiled for that baseline and run threaded here, so each waits for this item
-- [ ] AVX stays optional and is detected at run time: the area holds YMM state only when `g_cpu.xcr0_active` includes it
-  - A program tests CPUID and XGETBV for itself, and a CPU or hypervisor without AVX runs the same program unchanged on its SSE2 path
-- [ ] Add a user-mode threaded regression beside the kernel one, run on QEMU TCG (no AVX) and on KVM (AVX)
-  - Two threads of one user program, started with `CreateThread` through the PE loader, set different XMM and MXCSR values, yield to each other, and each reads its own back
-- [ ] Report what the move costs per thread and confirm the kernel image still links, because `xsave_size_max` on an AMX-capable CPU is several KiB and the thread table is sized in the hundreds
-- [ ] Commit: `"kernel/sched: move XSAVE/FPU state ownership from struct task to struct thread"`
+- [/] Move `xsave_area` and `fpu_used` from `struct task` to `struct thread`, and audit every reader of both fields rather than only the scheduler's
+  - Implemented in `include/kernel/sched/task.h` and `src/kernel/sched/task.c` (`xsave_area`, `xsave_pages`, `pkru`, `fpu_used` moved to `struct thread`; zero remaining `struct task` FPU readers; awaits Orchestrator full build/test stamp).
+- [/] Allocate and free the per-thread area on the thread lifecycle, not the task lifecycle, keeping the existing `xsave_size_max` sizing and 64-byte alignment
+  - Implemented `thread_alloc_xsave()` / `thread_free_xsave()` using `pmm_alloc_run()` / `pmm_free_run()` with 64-byte runtime alignment verification, scalar zeroing, FCW `0x037F` at offset 0, MXCSR `0x1F80` at offset 24, `XSTATE_BV` bit 0, and PKRU default `0x55555554` + `XSTATE_BV` bit 9 when `pku_enabled`; wired into `task_init()`, `task_create()`, `kthread_build()`, `uthread_build()`, `thread_reap_kernel_slot()`, `thread_join()`, `task_cleanup()`, and `task_abort_create_txn()`.
+- [/] Fail closed when the area cannot be allocated: `nm_handler()` in `task.c` sets `fpu_used` before checking `xsave_area` and skips the clean load, so the thread runs on the previous owner's registers
+  - `nm_handler()` resolves `task_thread_slot(current_task, current_thread)` (idle-safe), retries `thread_alloc_xsave()` once, and on failure re-arms `CR0.TS=1`, keeps `fpu_used=0`, logs `LOG_ERROR`, and terminates cleanly (`thread_exit(-1)` / `task_exit(-1)` / `boot_halt` on PID 0/idle); sets `fpu_used=1` strictly after clean `xrstor`/`fxrstor`. Regression test: `test_sched_xsave_alloc_failure_fail_closed` in `src/kernel/test/test_sched.c`.
+- [/] Save and restore the area in BOTH `schedule()` and `schedule_now()`; a cooperative yield that skips the save is the same corruption with a narrower window
+  - Both `schedule_now()` and `schedule()` call shared per-thread `fpu_save_thread(prev_thr)` and `fpu_restore_or_defer_thread(next_thr)`.
+- [/] Add a regression test that fails on the CURRENT shared-buffer model: two threads of one process write distinct SIMD register patterns, yield to each other, and each reads its own pattern back
+  - Added `test_sched_per_thread_simd_isolation_yield` (XMM0-15, conditional YMM0-15, MXCSR, FCW, x87 ST(0)) and `test_sched_per_thread_simd_isolation_preempt` (timer-preemption without yield) in `src/kernel/test/test_sched.c`.
+- [/] Preserve the x64 baseline per user thread: each starts from its own clean x87 and SSE state and keeps XMM0 to XMM15, MXCSR and the x87 state across every switch
+  - Verified clean initial FCW `0x037F` and MXCSR `0x1F80` on fresh threads, reused slots (`test_sched_xsave_lifecycle_and_slot_reuse`), and synchronous `SYS_EXEC` (`user/test/test_loader_pe.c`).
+- [/] AVX stays optional and is detected at run time: the area holds YMM state only when `g_cpu.xcr0_active` includes it
+  - `fpu_load_area()` / `fpu_save_thread()` pass `g_cpu.xcr0_active` directly to `xsave`/`xsaveopt`/`xrstor` and fall back to `fxsave`/`fxrstor` without XSAVE; both kernel and PE32+ user tests probe CPUID + XGETBV at runtime.
+- [/] Add a user-mode threaded regression beside the kernel one, run on QEMU TCG (no AVX) and on KVM (AVX)
+  - Added `pe_fpu_thread_test()` in `user/test/test_loader_pe.c` (PE32+ binary loaded through the PE loader, spawning a secondary thread via `NtCreateThread` through a Win64 ABI entry thunk, verifying all 16 XMM / conditional YMM registers and MXCSR across 12 yields).
+- [/] Report what the move costs per thread and confirm the kernel image still links, because `xsave_size_max` on an AMX-capable CPU is several KiB and the thread table is sized in the hundreds
+  - Static TCB cost: +24 bytes per `struct thread` (`xsave_area` 8B + `xsave_pages` 4B + `pkru` 4B + `fpu_used` 1B + 7B pad) minus 16 bytes removed from `struct task` -> net +11,776 bytes (~11.5 KiB) in static BSS across `TASK_MAX=32` x `THREAD_MAX=16` (512 thread slots). Runtime PMM cost: `ceil(g_cpu.xsave_size_max / 4096)` 4 KiB pages lazily allocated only for threads that touch FPU/SIMD and freed on thread reap/join/cleanup (1 page = 4 KiB on SSE2/AVX/AVX-512 up to 4096B; 3 pages = 12 KiB on AMX-capable CPUs).
+- [/] Commit: `"kernel/sched: move XSAVE/FPU state ownership from struct task to struct thread"`
 
 **Test checkpoint:** `bash scripts/build.sh` -> `=== BUILD OK ===`; full `bash scripts/test.sh` green with the new sibling-thread SIMD-isolation case passing and the existing `sched` suite unchanged; `bash scripts/test-smoke.sh` boots to `C:\>` (an FPU save/restore regression shows up as a hang or garbage output, not a failing assertion). Scope: the ownership move plus its test. It does NOT implement AMX (TODO-09 §17) or CET XSS (TODO-10 §9); it removes the blocker both of those name. Platforms: QEMU KVM + TCG; **bare metal**.
+
+- [/] Synchronous exec can retain the outgoing image's live FP registers
+  - P1, plan pass at `65c57ddfa`, `src/kernel/sched/task.c:4559-4583`
+  - Fixed: `task_exec_claimed()` detaches/clears `threads[0]` XSAVE/FPU/PKRU and arms `CR0.TS=1` + default PKRU under `pub_flags` (freeing the old buffer after IRQ restore), and `task_exec_take_pending_frame()` also arms `CR0.TS=1` + applies `threads[0].pkru` before returning `exec_frame`. Tested by dirtying MXCSR before `SYS_EXEC` in `user/test/test_loader_pe.c`.
+- [/] Fork must snapshot the calling thread, including live hardware state
+  - P1, plan pass at `65c57ddfa`, `src/kernel/sched/task.c:2825-2832`
+  - Fixed: `task_fork_held()` snapshots `&tasks[parent_pid_val].threads[current_thread]` live FPU + PKRU state into independently allocated `tasks[child_pid].threads[0].xsave_area` before publication, unwinding via `task_abort_create_txn()` on OOM. Tested by `test_sched_secondary_thread_fork_fpu_snapshot` in `src/kernel/test/test_sched.c`.
+- [/] Lazy FP ownership does not establish per-thread PKRU state
+  - P2, plan pass at `65c57ddfa`, `src/kernel/sched/task.c:444-463`
+  - Fixed: `struct thread.pkru` is saved (`rdpkru`) and restored (`wrpkru`) on every switch, exec, fork, and first `#NM` load independently of `fpu_used` when `pku_enabled`. Tested by `test_sched_per_thread_pkru_before_simd` in `src/kernel/test/test_sched.c`.
+- [/] The PE worker cannot directly use a normal Win64 C entry point
+  - P2, plan pass at `65c57ddfa`, `src/kernel/sched/task.c:5805-5830`
+  - Fixed: `user/test/test_loader_pe.c` uses `__attribute__((naked)) pe_thread_entry_thunk` to bridge `RDI` -> `RCX` + 32-byte Win64 home space + 16-byte alignment and terminates via `SSDT_NtTerminateThread`, with XMM/YMM load-yield-store inside controlled inline asm.
+- [/] The proposed regressions leave preemption and upper vector state untested
+  - P3, plan pass at `65c57ddfa`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:1460-1469`
+  - Fixed: added `test_sched_per_thread_simd_isolation_preempt` (timer-driven `schedule()` without yield), all 16 XMM registers + FCW/MXCSR + x87, and conditional YMM0-15 upper-half checks when CPUID + XGETBV permit AVX.
 
 ## 17. Review follow-up: 40-Level Priority Queues + O(1) Bitmap Dequeue
 
