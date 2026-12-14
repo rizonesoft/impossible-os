@@ -299,11 +299,19 @@ static void test_tween_engine(void)
     TEST_ASSERT_EQ(gfx_tween_value(&tw), 0, "zero delta preserves start value");
     TEST_ASSERT_EQ(gfx_tween_active(&tw), 1, "zero delta keeps tween active");
 
-    gfx_tween_update(&tw, 100);
-    TEST_ASSERT_EQ(gfx_tween_value(&tw), 500, "midpoint linear interpolation");
-    TEST_ASSERT_EQ(ctx.calls, 0, "callback not called before completion");
+    gfx_tween_update(&tw, 50);
+    TEST_ASSERT_EQ(gfx_tween_value(&tw), 250, "quarter linear interpolation");
+    TEST_ASSERT_EQ(ctx.calls, 0, "callback not called at quarter");
 
-    gfx_tween_update(&tw, 100);
+    gfx_tween_update(&tw, 50);
+    TEST_ASSERT_EQ(gfx_tween_value(&tw), 500, "cumulative midpoint linear interpolation");
+    TEST_ASSERT_EQ(ctx.calls, 0, "callback not called at midpoint");
+
+    gfx_tween_update(&tw, 50);
+    TEST_ASSERT_EQ(gfx_tween_value(&tw), 750, "cumulative three-quarter linear interpolation");
+    TEST_ASSERT_EQ(ctx.calls, 0, "callback not called at three-quarter");
+
+    gfx_tween_update(&tw, 50);
     TEST_ASSERT_EQ(gfx_tween_value(&tw), 1000, "completion snaps to exact to");
     TEST_ASSERT_EQ(gfx_tween_active(&tw), 0, "completion clears active");
     TEST_ASSERT_EQ(ctx.calls, 1, "on_complete called once");
@@ -358,8 +366,13 @@ static void test_tween_engine(void)
     TEST_ASSERT_EQ(ctx.calls, 1, "reentrant callback fires once");
     TEST_ASSERT_EQ(gfx_tween_active(&tw), 1, "restarted tween remains active");
     TEST_ASSERT_EQ(gfx_tween_value(&tw), 100, "restarted tween starts at new from");
+    TEST_ASSERT(tw.on_complete == NULL && tw.userdata == NULL, "restart clears prior callback and userdata");
     gfx_tween_update(&tw, 50);
     TEST_ASSERT_EQ(gfx_tween_value(&tw), 150, "restarted tween advances normally");
+    gfx_tween_update(&tw, 50);
+    TEST_ASSERT_EQ(gfx_tween_value(&tw), 200, "restarted tween completes to new to");
+    TEST_ASSERT_EQ(gfx_tween_active(&tw), 0, "restarted tween clears active on completion");
+    TEST_ASSERT_EQ(ctx.calls, 1, "cleared callback does not fire on replacement completion");
 
     /* Large duration (> 65535 ms) and UINT32_MAX delta_ms saturation. */
     gfx_tween_start(&tw, 0, 1000, 100000, NULL);
