@@ -1848,6 +1848,62 @@ def test_an_adapted_landing_survives_a_rebase_of_main_before_its_push(four_repo,
         assert r.returncode != 0 and "not strictly ahead" in r.stdout + r.stderr
 
 
+def test_recording_a_rebased_copy_counts_one_landing(four_repo):
+    """After main rebases before its push, main may record the rewritten copy of a pick as well: the two records
+    name one landing, so the landing stands with that copy once, where before it was refused as not ahead of
+    main (2026-12-14)."""
+    primary = four_repo["primary"]
+    hid, _base, _head = _handoff(four_repo)
+    (primary / "notes.txt").write_text("local\n")
+    git(primary, "add", "notes.txt")
+    git(primary, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "local, unpushed")
+    local = git(primary, "rev-parse", "HEAD").stdout.strip()
+    bus_cmd(primary, "integrate-begin", hid)
+    (primary / "src/kernel/k.c").write_text("int k(void) { return 8; }\n")
+    git(primary, "add", "src/kernel/k.c")
+    git(primary, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "resolve by hand")
+    resolution = git(primary, "rev-parse", "HEAD").stdout.strip()
+    bus_cmd(primary, "integrate-record", hid, "--shas", resolution, "--adapted")
+    git(primary, "checkout", "-q", "-B", "rebased", f"{local}^")
+    (primary / "upstream.txt").write_text("someone else\n")
+    git(primary, "add", "upstream.txt")
+    git(primary, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "upstream")
+    git(primary, "-c", "core.hooksPath=/dev/null", "cherry-pick", local)
+    git(primary, "-c", "core.hooksPath=/dev/null", "cherry-pick", resolution)
+    tip = git(primary, "rev-parse", "HEAD").stdout.strip()
+    git(primary, "checkout", "-q", "-B", "main", tip)
+    bus_cmd(primary, "integrate-record", hid, "--shas", tip, "--adapted")
+    bus_cmd(primary, "integrate-done", hid, "--main-sha", tip, "--adapted")
+    hos, _claims = _records(four_repo)
+    assert hos[hid]["landing_commits"] == [tip]
+
+
+def test_a_plain_pick_lands_after_main_rebases_before_its_push(four_repo):
+    """A worker commit picked as is, recorded, then rewritten by main's rebase onto a moved origin, and its copy
+    recorded too: the landing finds the copy after the point the rebase diverged from, not only after the
+    recorded base the rebase took off history (2026-12-14)."""
+    primary = four_repo["primary"]
+    hid, _base, head = _handoff(four_repo)
+    (primary / "notes.txt").write_text("local\n")
+    git(primary, "add", "notes.txt")
+    git(primary, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "local, unpushed")
+    local = git(primary, "rev-parse", "HEAD").stdout.strip()
+    bus_cmd(primary, "integrate-begin", hid)
+    picked = _pick(primary, head)
+    bus_cmd(primary, "integrate-record", hid, "--shas", picked)
+    git(primary, "checkout", "-q", "-B", "rebased", f"{local}^")
+    (primary / "upstream.txt").write_text("someone else\n")
+    git(primary, "add", "upstream.txt")
+    git(primary, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "upstream")
+    git(primary, "-c", "core.hooksPath=/dev/null", "cherry-pick", local)
+    copy = _pick(primary, picked)
+    git(primary, "checkout", "-q", "-B", "main", copy)
+    bus_cmd(primary, "integrate-record", hid, "--shas", copy)
+    bus_cmd(primary, "integrate-done", hid, "--main-sha", copy)
+    hos, _claims = _records(four_repo)
+    assert hos[hid]["landing_commits"] == [copy]
+
+
 def test_both_import_success_paths_return_the_rows_main_holds(four_repo):
     """The stamp builds its review copy from the rows the import reports, so both success paths name them:
     `imported` the rows it appended, `unchanged` the rows already in place, each as main's manifest holds it."""

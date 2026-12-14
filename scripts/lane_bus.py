@@ -8104,7 +8104,8 @@ def _verify_landing_in_main(
 
 def _rebased_picks(repo_root: Path, handoff: dict, base: str, main_sha: str) -> list[str]:
     """Each recorded pick's copy in `base..main_sha`, matched by patch identity, in the picks' order; [] when
-    any pick has none (or none was recorded)."""
+    any pick has none (or none was recorded). A pick recorded after the rebase is its own copy, and the pick it
+    rewrote is then already counted."""
     picks = [str(x) for x in (handoff.get("integrated_shas") or []) if x]
     if not picks:
         return []
@@ -8114,11 +8115,20 @@ def _rebased_picks(repo_root: Path, handoff: dict, base: str, main_sha: str) -> 
         if pid:
             by_pid.setdefault(pid, []).append(c)
     out: list[str] = []
+    in_range = {m for v in by_pid.values() for m in v}
+    on_main = [c for c in picks if c in in_range]
     for c in picks:
-        copies = [m for m in by_pid.get(_commit_patch_id(repo_root, c), []) if m not in out]
-        if not copies:
+        if c in on_main:                               # a pick recorded after the rebase is its own copy
+            if c not in out:
+                out.append(c)
+            continue
+        pid = _commit_patch_id(repo_root, c)
+        copies = [m for m in by_pid.get(pid, []) if m not in out and m not in on_main]
+        if copies:
+            out.append(copies[0])
+        elif not any(m in on_main for m in by_pid.get(pid, [])):
             return []
-        out.append(copies[0])
+        # else the rebase rewrote this pick and its copy is recorded too: one landing, already counted
     return out
 
 
@@ -8168,9 +8178,10 @@ def _copies_on_main(repo_root: Path, handoff: dict, worker_commits: list[str], m
     """Each worker commit's own landing on main, in main's order: the commit itself when it is an ancestor,
     else an unused commit after the pre-integration base with its patch identity, whatever order the copies
     landed in. BusError when a worker commit has no copy of its own (the mapping must be one to one)."""
-    pre = str(handoff.get("pre_integration_main_sha") or handoff.get("base_sha") or "")
+    # The recorded base, or after a rebase of main before its push the point the landing now starts from.
+    pre = _landing_base(repo_root, handoff, main_sha)
     main_range = ([c for c in _git_output(repo_root, "rev-list", "--reverse", f"{pre}..{main_sha}").splitlines() if c]
-                  if pre and _is_ancestor(repo_root, pre, main_sha) else [])
+                  if pre else [])
     position = {c: i for i, c in enumerate(main_range)}
     candidates = iter(dict.fromkeys([*(x for x in prefer or [] if x in position), *main_range]))
     by_pid: dict[str, collections.deque[str]] = {}    # candidates read so far, by identity, preference order
