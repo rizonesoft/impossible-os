@@ -426,7 +426,11 @@ static int sched_thread_is_runnable(const struct task *t, const struct thread *t
 
     if (!t || !thr || thr->id == SCHED_IDLE_TID)
         return 0;
-    if (!sched_owner_is_runnable(t))
+    /* Keep a thread inside a non-cancellable kernel region (cancel_disable > 0,
+     * e.g. synchronous ObpFreeHandle) runnable even after TASK_DEAD is published
+     * so it finishes its last close and retires cleanly on thread_cancel_enable. */
+    if (!sched_owner_is_runnable(t) &&
+        __atomic_load_n(&thr->cancel_disable, __ATOMIC_ACQUIRE) == 0u)
         return 0;
     thst = __atomic_load_n(&thr->state, __ATOMIC_ACQUIRE);
     return (thst == THREAD_READY || thst == THREAD_RUNNING);
@@ -814,12 +818,6 @@ static void sched_thread_cleanup_wait_state(struct thread *thr)
     sched_wait_sub_detach_all(thr);
     task_abort_create_txn(thr);
     {
-        void *pclose = __atomic_exchange_n(&thr->pending_close_req,
-                                           (void *)0, __ATOMIC_ACQ_REL);
-        if (pclose)
-            obp_release_pending_close_req(pclose);
-    }
-    {
         void *io_ev = __atomic_exchange_n(&thr->nt_io_comp_event,
                                           (void *)0, __ATOMIC_ACQ_REL);
         if (io_ev) {
@@ -845,6 +843,58 @@ static void sched_thread_cleanup_wait_state(struct thread *thr)
     }
 }
 
+void thread_cancel_disable(void)
+{
+    uint64_t pf = local_irq_save();
+    struct thread *thr = thread_current();
+    if (thr)
+        __atomic_add_fetch(&thr->cancel_disable, 1u, __ATOMIC_ACQ_REL);
+    local_irq_restore(pf);
+}
+
+void thread_cancel_enable(void)
+{
+    uint64_t pf = local_irq_save();
+    struct thread *thr = thread_current();
+    if (!thr) {
+        local_irq_restore(pf);
+        return;
+    }
+    if (thr->cancel_disable > 0u &&
+        __atomic_sub_fetch(&thr->cancel_disable, 1u, __ATOMIC_ACQ_REL) == 0u) {
+        if (__atomic_load_n(&thr->cancel_pending, __ATOMIC_ACQUIRE) != 0u) {
+            int32_t code = thr->cancel_exit_code;
+            struct task *cur = task_current();
+            __atomic_store_n(&thr->cancel_pending, 0u, __ATOMIC_RELEASE);
+            local_irq_restore(pf);
+            if (cur && thr->id == 0u && cur->pid != 0u)
+                task_exit_from_fault(code);
+            thread_exit(code); /* non-returning */
+        }
+        if (thr->held_mutex_head == (mutex_t *)0 &&
+            __atomic_load_n(&thr->suspend_count, __ATOMIC_ACQUIRE) > 0u) {
+            uint64_t af;
+            int park = 0;
+            spin_lock_irqsave(&thr->apc_lock, &af);
+            if (thr->suspend_count > 0u &&
+                thr->held_mutex_head == (mutex_t *)0 &&
+                (thr->state == THREAD_READY || thr->state == THREAD_RUNNING)) {
+                thr->suspended_while_blocked = 0;
+                thr->state = THREAD_BLOCKED;
+                park = 1;
+            }
+            spin_unlock_irqrestore(&thr->apc_lock, af);
+            local_irq_restore(pf);
+            if (park) {
+                sched_remove_if_not_runnable(thr);
+                yield();
+            }
+            return;
+        }
+    }
+    local_irq_restore(pf);
+}
+
 void sched_task_retire_all(struct task *t)
 {
     run_queue_t *rq;
@@ -852,14 +902,17 @@ void sched_task_retire_all(struct task *t)
     uint32_t ti, n;
     mutex_t *waits[THREAD_MAX];
     uint32_t n_waits = 0;
+    struct thread *self_thr = thread_current();
+    uint8_t deferred[THREAD_MAX];
 
     if (!t)
         return;
 
-    /* Publish TASK_DEAD, unlink every queued sibling, and record mutex waits
-     * under rq->lock; complete all mutex detaches, unacked handoff releases,
-     * and PI recomputations BEFORE dropping wait_pinned_objs so no object
-     * can be freed while mutex cleanup still touches it. */
+    /* Publish TASK_DEAD, unlink every cancellable queued sibling, and record
+     * mutex waits under rq->lock; siblings currently inside a non-cancellable
+     * region (cancel_disable > 0, e.g. synchronous ObpFreeHandle) are marked
+     * cancel_pending=1 so they finish their last close and retire themselves
+     * on thread_cancel_enable(). */
     rq = sched_rq_dispatch_target();
     spin_lock_irqsave(&rq->lock, &flags);
     __atomic_store_n(&t->state, TASK_DEAD, __ATOMIC_RELEASE);
@@ -868,6 +921,14 @@ void sched_task_retire_all(struct task *t)
         n = THREAD_MAX;
     for (ti = 0; ti < n; ti++) {
         struct thread *thr = &t->threads[ti];
+        deferred[ti] = 0;
+        if (thr != self_thr &&
+            __atomic_load_n(&thr->cancel_disable, __ATOMIC_ACQUIRE) > 0u) {
+            thr->cancel_exit_code = t->exit_status;
+            __atomic_store_n(&thr->cancel_pending, 1u, __ATOMIC_RELEASE);
+            deferred[ti] = 1;
+            continue;
+        }
         if (thr->rq_queued && thr->rq_owner == rq)
             rq_unlink_locked(rq, thr);
         if (thr->mutex_blocked_on && n_waits < THREAD_MAX) {
@@ -878,6 +939,8 @@ void sched_task_retire_all(struct task *t)
 
     for (ti = 0; ti < n; ti++) {
         struct thread *thr = &t->threads[ti];
+        if (deferred[ti])
+            continue;
         if (thr->mutex_blocked_on)
             mutex_detach_thread(thr->mutex_blocked_on, thr);
         sched_thread_cleanup_wait_state(thr);

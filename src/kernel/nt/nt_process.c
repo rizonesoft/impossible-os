@@ -448,6 +448,19 @@ static NTSTATUS NtTerminateThread_handler(uint64_t a1, uint64_t a2)
     }
 
     thread_change_begin();
+    /* Respect non-cancellable kernel regions (e.g. synchronous ObpFreeHandle):
+     * defer retirement until thr calls thread_cancel_enable(). */
+    {
+        uint64_t cf = local_irq_save();
+        if (__atomic_load_n(&thr->cancel_disable, __ATOMIC_ACQUIRE) > 0u) {
+            thr->cancel_exit_code = (int32_t)exit_code;
+            __atomic_store_n(&thr->cancel_pending, 1u, __ATOMIC_RELEASE);
+            local_irq_restore(cf);
+            thread_change_end();
+            return STATUS_SUCCESS;
+        }
+        local_irq_restore(cf);
+    }
 #ifdef KERNEL_TESTS
     /* This path publishes THREAD_DEAD directly rather than routing through
      * thread_exit or task_terminate_remote, so it is its own death transition
@@ -500,7 +513,8 @@ static NTSTATUS NtSuspendThread_handler(uint64_t a1, uint64_t a2)
                     thr->suspended_while_blocked = 1;
                 } else if (thr->state == THREAD_READY || thr->state == THREAD_RUNNING) {
                     thr->suspended_while_blocked = 0;
-                    if (thr->held_mutex_head == (mutex_t *)0) {
+                    if (thr->held_mutex_head == (mutex_t *)0 &&
+                        __atomic_load_n(&thr->cancel_disable, __ATOMIC_ACQUIRE) == 0u) {
                         thr->state = THREAD_BLOCKED;
                         need_remove = 1;
                     }

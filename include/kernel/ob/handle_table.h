@@ -113,10 +113,5 @@ void *ObpPinEntryBySlot(HANDLE_TABLE *table, uint32_t slot,
 int ob_handle_table_inherit(HANDLE_TABLE *parent, HANDLE_TABLE *child);
 int ob_handle_table_inherit_strict(HANDLE_TABLE *parent, HANDLE_TABLE *child);
 
-/* Non-blocking release of a cancelled thread's caller reference to an
- * in-flight sys_wq async file-close request (safe to call from TASK_DEAD
- * retirement; sys_wq finishes file_on_close + ObDereferenceObject independently). */
-void obp_release_pending_close_req(void *req_ptr);
-
 /* Set per-process handle limit. Clamped to HANDLE_TABLE_ABSOLUTE_MAX. */
 void ob_handle_table_set_limit(HANDLE_TABLE *table, uint32_t new_limit);

@@ -71,7 +71,19 @@ void ob_file_io_end(FILE_OBJECT *fo)
         return;
     if (__atomic_sub_fetch(&fo->active_io, 1u, __ATOMIC_ACQ_REL) == 0u &&
         __atomic_load_n(&fo->close_pending, __ATOMIC_ACQUIRE) != 0u) {
-        ob_file_schedule_deferred_close(fo);
+        /* Last active I/O drained after last handle closed: close the
+         * underlying pipe/VFS node synchronously in this thread inside a
+         * non-cancellable region (no workqueue, no allocation). */
+        int pid;
+        struct vfs_node *node;
+        thread_cancel_disable();
+        pid = __atomic_exchange_n(&fo->pipe_id, -1, __ATOMIC_ACQ_REL);
+        if (pid >= 0)
+            pipe_close(pid, fo->pipe_end);
+        node = __atomic_exchange_n(&fo->vfs_node, NULL, __ATOMIC_ACQ_REL);
+        if (node)
+            ob_file_close_node(fo, node);
+        thread_cancel_enable();
     }
 }
 
@@ -124,16 +136,22 @@ FILE_OBJECT *ob_file_io_pin_handle(HANDLE_TABLE *ht, HANDLE fd,
 
 void ob_file_io_unpin_handle(FILE_OBJECT *fo)
 {
-    uint64_t pf = local_irq_save();
-    struct thread *cur_thr = thread_current();
-    void *claimed = cur_thr
+    uint64_t pf;
+    struct thread *cur_thr;
+    void *claimed;
+
+    thread_cancel_disable();
+    pf = local_irq_save();
+    cur_thr = thread_current();
+    claimed = cur_thr
         ? __atomic_exchange_n(&cur_thr->nt_io_pinned_file, (void *)0, __ATOMIC_ACQ_REL)
         : (void *)fo;
+    local_irq_restore(pf);
     if (claimed) {
         ob_file_io_end((FILE_OBJECT *)claimed);
         ObDereferenceObject(claimed);
     }
-    local_irq_restore(pf);
+    thread_cancel_enable();
 }
 
 /*

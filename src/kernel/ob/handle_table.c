@@ -10,14 +10,11 @@
 #include "kernel/tunables.h"
 #include "kernel/ob/ob.h"
 #include "kernel/ob/ob_callback.h"
-#include "kernel/ob/ob_file.h"
 #include "kernel/ob/ob_trace.h"
 #include "kernel/mm/heap.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/klog.h"
 #include "kernel/sched/task.h"
-#include "kernel/sched/event.h"
-#include "kernel/sched/workqueue.h"
 #include "kernel/sched/spinlock.h"
 #include "kernel/nt/nt_types.h"
 #include "kernel/security/generic_mapping.h"
@@ -320,63 +317,33 @@ HANDLE ObpAllocateHandleNoCreateCb(HANDLE_TABLE *table, void *object,
 
 /* --- ObpFreeHandle ------------------------------------------------------- */
 
-/* Cancellation-safe last-handle file close executed on the live, uncancellable
- * sys_wq kernel worker using FILE_OBJECT's embedded work_item_t and event_t:
- *   - Zero kmalloc (cannot fail under OOM; no unlock-and-retry slot-reuse race).
- *   - Caller-owned workqueue_enqueue_item (never consumes a 64-node pool slot,
- *     cannot fail under workqueue pool exhaustion).
- *   - Handle slot's reference transfers exclusively to sys_wq; caller takes one
- *     extra ObReferenceObject(body) registered in cur_thr->pending_close_req so
- *     fo->close_done stays alive during event_wait(&fo->close_done).
- *   - If a sibling cancels the caller during event_wait:
- *       * While sys_wq still runs file_on_close: ref_count >= 2, so caller's
- *         ObDereferenceObject only decrements 2 -> 1 (non-blocking).
- *       * After sys_wq finishes file_on_close and drops its ref: fo->vfs_node
- *         is NULL and fo->pipe_id is -1, so caller's final ObDereferenceObject
- *         only kfrees metadata strings (non-blocking). */
-void obp_release_pending_close_req(void *body_ptr)
-{
-    if (body_ptr)
-        ObDereferenceObject(body_ptr);
-}
-
-static void ob_async_file_close_worker(void *arg)
-{
-    FILE_OBJECT *fo = (FILE_OBJECT *)arg;
-    OBJECT_HEADER *hdr = OB_HEADER_FROM_BODY(arg);
-
-    if (hdr->type && hdr->type->on_close)
-        hdr->type->on_close(arg, 0);
-    __atomic_store_n(&fo->close_queued, 0u, __ATOMIC_RELEASE);
-    event_set(&fo->close_done);
-    ObDereferenceObject(arg);
-}
-
-void ob_file_schedule_deferred_close(FILE_OBJECT *fo)
-{
-    if (!fo || !sys_wq)
-        return;
-    if (__atomic_exchange_n(&fo->close_queued, 1u, __ATOMIC_ACQ_REL) != 0u)
-        return;
-    if (ObReferenceObjectSafe(fo) != 0) {
-        __atomic_store_n(&fo->close_queued, 0u, __ATOMIC_RELEASE);
-        return;
-    }
-    if (workqueue_enqueue_item(sys_wq, &fo->close_work,
-                               ob_async_file_close_worker, fo) == 0) {
-        __atomic_store_n(&fo->close_queued, 0u, __ATOMIC_RELEASE);
-        ObDereferenceObject(fo);
-    }
-}
-
+/* Invariant: a last close always completes synchronously and exactly once in
+ * the closing thread inside a non-cancellable region (thread_cancel_disable /
+ * thread_cancel_enable) BEFORE the handle slot becomes reusable. No workqueue,
+ * no allocation, and no background worker are involved:
+ *   1. Enter thread_cancel_disable() before detaching the handle.
+ *   2. Under local_irq_save(), clear entry->object (so no reader or second
+ *      close can observe it) while holding OBJ_SLOT_RESERVED (so no allocator
+ *      can reuse the slot until on_close and ObDereferenceObject finish), and
+ *      update handle_count / type stats.
+ *   3. Restore IRQs and run on_close + ObDereferenceObject synchronously in
+ *      this thread (safe to block on IXFS/FAT32 locks because cancel_disable
+ *      defers remote termination and suspension until exit).
+ *   4. Under local_irq_save(), release OBJ_SLOT_RESERVED (making the slot
+ *      reusable) and commit any deferred KILL_ON_JOB_CLOSE exit via
+ *      task_exit_from_fault().
+ *   5. Call thread_cancel_enable() to retire immediately if termination arrived
+ *      during the close. */
 int ObpFreeHandle(HANDLE_TABLE *table, HANDLE handle)
 {
     uint32_t idx;
     HANDLE_TABLE_ENTRY *entry;
     OBJECT_HEADER *hdr;
     void *body;
+    int was_last = 0;
+    uint64_t pf;
 
-    if (handle < 0 || !table->entries)
+    if (!table || handle < 0 || !table->entries)
         return -1;
 
     /* Reject non-canonical handles: low 2 bits are reserved and must be zero,
@@ -385,128 +352,84 @@ int ObpFreeHandle(HANDLE_TABLE *table, HANDLE handle)
         return -1;
 
     idx = (uint32_t)handle / 4;
-    {
-        uint64_t pf = local_irq_save();
+
+    thread_cancel_disable();
+
+    pf = local_irq_save();
+    if (!table->entries || idx >= table->capacity) {
+        local_irq_restore(pf);
+        thread_cancel_enable();
+        return -1;
+    }
+    entry = &table->entries[idx];
+    if (!entry->object) {
+        local_irq_restore(pf);
+        thread_cancel_enable();
+        return -1;
+    }
+    if (entry->attributes & OBJ_PROTECT_CLOSE) {
+        local_irq_restore(pf);
+        thread_cancel_enable();
+        return -1;
+    }
+    body = entry->object;
+    hdr = OB_HEADER_FROM_BODY(body);
+
+    /* Handle event tracing (S15) */
+    if (g_ob_handle_trace) {
         struct task *cur = task_current();
-        struct thread *cur_thr = thread_current();
-        int was_last = 0;
-        int is_file;
-        int on_sys_wq;
+        klog(LOG_DEBUG, "ob", "HANDLE FREE PID=%u H=0x%x obj=%p type=%s",
+             cur ? (uint64_t)cur->pid : 0,
+             (uint64_t)handle, body,
+             hdr->type && hdr->type->name ? hdr->type->name : "?");
+    }
 
-        if (!table->entries || idx >= table->capacity) {
-            local_irq_restore(pf);
-            return -1;
-        }
-        entry = &table->entries[idx];
-        if (!entry->object) {
-            local_irq_restore(pf);
-            return -1;
-        }
-        if (entry->attributes & OBJ_PROTECT_CLOSE) {
-            local_irq_restore(pf);
-            return -1;
-        }
-        body = entry->object;
-        hdr = OB_HEADER_FROM_BODY(body);
-        is_file = (ObpFileType && hdr->type == ObpFileType);
-        on_sys_wq = (sys_wq && cur && cur->pid == (uint32_t)sys_wq->worker_pid);
+    /* Detach entry->object while holding OBJ_SLOT_RESERVED so the handle slot
+     * cannot be reused until the synchronous last close has completed. */
+    entry->object = NULL;
+    entry->granted_access = 0;
+    entry->attributes = OBJ_SLOT_RESERVED;
 
-        /* Handle event tracing (S15) */
-        if (g_ob_handle_trace) {
-            klog(LOG_DEBUG, "ob", "HANDLE FREE PID=%u H=0x%x obj=%p type=%s",
-                 cur ? (uint64_t)cur->pid : 0,
-                 (uint64_t)handle, body,
-                 hdr->type && hdr->type->name ? hdr->type->name : "?");
-        }
+    if (hdr->handle_count > 0)
+        hdr->handle_count--;
+    was_last = (hdr->handle_count == 0);
 
-        /* Detach slot and update handle_count / type stats in ONE single
-         * local_irq_save() interval (no unlock/retry, no slot-replacement race). */
-        entry->object = NULL;
-        entry->granted_access = 0;
-        entry->attributes = 0;
-        table->count--;
+    {
+        OBJECT_TYPE *mtype = ob_type_stats_slot(hdr->type);
+        if (mtype)
+            atomic_sub_fetch_relaxed(&mtype->total_handles, 1);
+    }
+    local_irq_restore(pf);
+
+    /* Execute last-close callback and drop handle reference synchronously in
+     * the closing thread (non-cancellable and non-suspendable). */
+    if (was_last && hdr->type && hdr->type->on_close)
+        hdr->type->on_close(body, 0);
+    ObDereferenceObject(body);
+
+    /* Release the slot for reuse ONLY AFTER the close has completed, and
+     * commit any deferred KILL_ON_JOB_CLOSE exit in one non-yielding step. */
+    pf = local_irq_save();
+    if (table->entries && idx < table->capacity &&
+        (table->entries[idx].attributes & OBJ_SLOT_RESERVED)) {
+        table->entries[idx].attributes = 0;
+        if (table->count > 0)
+            table->count--;
         if (table->count < table->handle_limit)
             table->quota_warned = 0;
-
-        if (hdr->handle_count > 0)
-            hdr->handle_count--;
-        was_last = (hdr->handle_count == 0);
-
-        {
-            OBJECT_TYPE *mtype = ob_type_stats_slot(hdr->type);
-            if (mtype)
-                atomic_sub_fetch_relaxed(&mtype->total_handles, 1);
-        }
-
-        if (is_file) {
-            if (!was_last) {
-                /* Another open handle still holds a reference (ref_count >= 2),
-                 * so ObDereferenceObject cannot reach 0 or invoke on_delete. */
-                ObDereferenceObject(body);
-                local_irq_restore(pf);
-                return 0;
-            }
-            if (sys_wq && !on_sys_wq) {
-                FILE_OBJECT *fo = (FILE_OBJECT *)body;
-                /* Pin body for caller wait BEFORE restoring IRQs; transfer the
-                 * handle slot's ref to sys_wq via embedded caller-owned item. */
-                ObReferenceObject(body);
-                if (cur_thr)
-                    __atomic_store_n(&cur_thr->pending_close_req, body, __ATOMIC_RELEASE);
-                if (__atomic_exchange_n(&fo->close_queued, 1u, __ATOMIC_ACQ_REL) == 0u) {
-                    event_init(&fo->close_done, "ob_close", EVENT_MANUAL_RESET, 0);
-                    /* workqueue_enqueue_item returns 1 on success (embedded item
-                     * cannot fail for pool exhaustion; args are non-NULL). */
-                    if (workqueue_enqueue_item(sys_wq, &fo->close_work,
-                                               ob_async_file_close_worker, body) == 0) {
-                        __atomic_store_n(&fo->close_queued, 0u, __ATOMIC_RELEASE);
-                        event_set(&fo->close_done);
-                        ObDereferenceObject(body);
-                    }
-                } else {
-                    /* An earlier last-close worker is already running on sys_wq
-                     * for this FILE_OBJECT; drop our handle ref (worker + our
-                     * caller pin keep ref_count >= 2) and wait for close_done. */
-                    ObDereferenceObject(body);
-                }
-                local_irq_restore(pf);
-                event_wait(&fo->close_done);
-                pf = local_irq_save();
-                {
-                    void *claimed = cur_thr
-                        ? __atomic_exchange_n(&cur_thr->pending_close_req,
-                                              (void *)0, __ATOMIC_ACQ_REL)
-                        : body;
-                    if (claimed)
-                        ObDereferenceObject(claimed);
-                }
-                local_irq_restore(pf);
-                return 0;
-            }
-            /* Running on sys_wq itself (uncancellable) or early boot before sys_wq. */
-            local_irq_restore(pf);
-            if (hdr->type && hdr->type->on_close)
-                hdr->type->on_close(body, 0);
-            ObDereferenceObject(body);
-            return 0;
-        }
-
-        /* Non-file objects (jobs, timers, mutexes, events, sections, etc.):
-         * on_close and on_delete are non-blocking, so keep local_irq_save()
-         * held through on_close, ObDereferenceObject, and any deferred
-         * KILL_ON_JOB_CLOSE process exit (single non-yielding transition via
-         * task_exit_from_fault, never publishing TASK_DEAD early). */
-        if (was_last && hdr->type && hdr->type->on_close)
-            hdr->type->on_close(body, 0);
-        ObDereferenceObject(body);
+    }
+    {
+        struct task *cur = task_current();
         if (cur && cur->job_self_exit_pending) {
             int32_t code = cur->job_self_exit_code;
             cur->job_self_exit_pending = 0;
             task_exit_from_fault(code); /* non-logging, enters CLI directly, never returns */
         }
-        local_irq_restore(pf);
-        return 0;
     }
+    local_irq_restore(pf);
+
+    thread_cancel_enable();
+    return 0;
 }
 
 /* --- ObpLookupHandle ----------------------------------------------------- */

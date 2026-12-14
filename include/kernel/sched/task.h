@@ -364,7 +364,9 @@ struct thread {
     spinlock_t  wait_subs_lock;     /* guards wait_subs/wait_sub_count for cross-thread PI */
     void       *wait_pinned_objs[64]; /* pinned Ob bodies held across an NT wait */
     uint32_t    wait_pinned_count;  /* count of pinned Ob bodies (released on retire) */
-    void       *pending_close_req;  /* caller ref to sys_wq async file-close req (non-blocking drop on cancel) */
+    uint32_t    cancel_disable;     /* > 0: non-cancellable kernel region (e.g. ObpFreeHandle) */
+    uint8_t     cancel_pending;     /* 1: remote termination deferred until cancel_disable == 0 */
+    int32_t     cancel_exit_code;   /* saved exit code for deferred remote termination */
     void       *nt_io_pinned_file;  /* pinned FILE_OBJECT* held across active NtReadFile/NtWriteFile */
     void       *nt_io_comp_event;   /* pinned EVENT_OBJECT* held across nt_io_completion_begin..end */
     void       *nt_io_buf;          /* cancellation-tracked NtReadFile/NtWriteFile bounce buffer */

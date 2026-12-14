@@ -4992,7 +4992,7 @@ void task_reclaim_unpublished_slot(uint32_t pid)
 
 void task_cleanup(uint32_t pid)
 {
-    struct task *cur = task_current();
+    uint32_t ti, n;
 
     if (pid >= num_tasks || pid == 0)
         return;
@@ -5000,25 +5000,36 @@ void task_cleanup(uint32_t pid)
     if (tasks[pid].state != TASK_DEAD)
         return;
 
-    /* Delegate reaping to the live, uncancellable sys_wq worker when called
-     * from any other task (e.g. a parent in SYS_WAITPID) so sibling
-     * termination mid-waitpid can never strand a half-cleaned child with
-     * cleaned_up=1 and unclosed file handles / share reservations. Check
-     * reap_finished (NOT cleaned_up) so a second waitpid caller still waits on
-     * reap_done until the worker finishes freeing all child resources. */
-    if (sys_wq && cur && cur->pid != (uint32_t)sys_wq->worker_pid) {
-        if (__atomic_load_n(&tasks[pid].reap_finished, __ATOMIC_ACQUIRE) != 0u)
-            return;
-        task_enqueue_reap_work(&tasks[pid]);
-        if (tasks[pid].reap_done_inited)
-            event_wait(&tasks[pid].reap_done);
-        return;
+    /* Run process reap inside a non-cancellable region so sibling termination
+     * mid-waitpid cannot abandon the child's handle sweep or stack reclaim. */
+    thread_cancel_disable();
+
+    /* Wait for any sibling of the dead child still finishing a non-cancellable
+     * last close before reclaiming its handle table, stacks, and CR3. */
+    for (;;) {
+        int any_busy = 0;
+        n = __atomic_load_n(&tasks[pid].num_threads, __ATOMIC_ACQUIRE);
+        if (n > THREAD_MAX)
+            n = THREAD_MAX;
+        for (ti = 0; ti < n; ti++) {
+            if (__atomic_load_n(&tasks[pid].threads[ti].cancel_disable,
+                                __ATOMIC_ACQUIRE) > 0u) {
+                any_busy = 1;
+                break;
+            }
+        }
+        if (!any_busy)
+            break;
+        yield();
     }
 
-    /* Exactly-once guard: concurrent or repeated callers (waitpid + kworker
-     * reaper) never double-free stacks, handle tables, or address spaces. */
-    if (__atomic_exchange_n(&tasks[pid].cleaned_up, 1u, __ATOMIC_ACQ_REL) != 0u)
+    /* Exactly-once claim guard: concurrent callers wait until reap_finished. */
+    if (__atomic_exchange_n(&tasks[pid].cleaned_up, 1u, __ATOMIC_ACQ_REL) != 0u) {
+        while (__atomic_load_n(&tasks[pid].reap_finished, __ATOMIC_ACQUIRE) == 0u)
+            yield();
+        thread_cancel_enable();
         return;
+    }
 
     /* Free the syscall filter + its whole retire chain. Safe here: the task is
      * DEAD, so no thread of it can be mid-dispatch reading a retired snapshot. */
@@ -5262,6 +5273,7 @@ void task_cleanup(uint32_t pid)
     tasks[pid].kernel_rsp = 0;
     tasks[pid].rsp = 0;
     __atomic_store_n(&tasks[pid].reap_finished, 1u, __ATOMIC_RELEASE);
+    thread_cancel_enable();
 }
 
 /* ============================================================================

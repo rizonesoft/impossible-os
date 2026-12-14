@@ -236,3 +236,9 @@ void sched_wait_timeout_dpc(struct _KDPC *dpc, void *ctx, void *arg1, void *arg2
  * and binds callbacks to thr->wait_gen so stale DPCs never affect a new wait. */
 void sched_wait_timer_arm(struct thread *thr, uint64_t deadline_ns);
 void sched_wait_timer_disarm(struct thread *thr);
+
+/* Non-cancellable kernel region (e.g. synchronous last-handle close in
+ * ObpFreeHandle and process reap in task_cleanup): defers remote termination
+ * and suspension until cancel_disable drops to 0. */
+void thread_cancel_disable(void);
+void thread_cancel_enable(void);
