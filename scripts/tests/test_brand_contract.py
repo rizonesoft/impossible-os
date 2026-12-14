@@ -77,7 +77,8 @@ def make_tree(base: Path) -> Path:
 
 
 def _host_pids_with_token(token: str) -> list[int]:
-    """Return host PIDs whose /proc/<pid>/cmdline contains token (works across PID namespaces)."""
+    """Return host PIDs whose /proc/<pid>/cmdline has token as an exact NUL-delimited argv entry
+    (never matching inside a wrapper's python -c source code)."""
     needle = token.encode("utf-8")
     me = os.getpid()
     found = []
@@ -88,7 +89,7 @@ def _host_pids_with_token(token: str) -> list[int]:
         if pid == me:
             continue
         try:
-            if needle in Path(f"/proc/{name}/cmdline").read_bytes():
+            if needle in Path(f"/proc/{name}/cmdline").read_bytes().split(b"\0"):
                 found.append(pid)
         except OSError:
             continue
@@ -1809,106 +1810,54 @@ class ProtectedWorkerContract(unittest.TestCase):
 
 
 class SubreaperShimReaper(unittest.TestCase):
-    def _load_reap_all(self, fake_os):
-        # Extract only _descendants and _reap_all from _SUBREAPER_SHIM without
-        # executing the supervisor's top-level prctl() or Popen() setup in the test runner.
-        _, tail = bc._SUBREAPER_SHIM.split("def _descendants(", 1)
-        fn_src = "def _descendants(" + tail.split("def _cancel(", 1)[0]
-        ns = {"os": fake_os, "signal": __import__("signal"), "Path": Path}
-        exec(compile(fn_src, "<subreaper_shim>", "exec"), ns)
-        return ns
+    def test_pidns_supervision_requires_unshare_and_bounds_cold_probe(self):
+        from unittest import mock
 
-    def test_reap_all_drains_wnohang_for_exited_and_cancelled_live_children(self):
-        import ctypes
-        import sys
-        import types
+        # Missing unshare must fail explicitly with ToolchainError (no unsafe fallback).
+        with mock.patch.object(bc, "_PIDNS_PREFIX_CACHE", bc._UNSET), \
+             mock.patch.object(bc.shutil, "which", return_value=None):
+            with self.assertRaises(bc.ToolchainError):
+                bc._pidns_prefix()
 
-        # Record process-wide prctl state before running so we prove the test
-        # does not alter PR_SET_CHILD_SUBREAPER or PR_SET_PDEATHSIG on the runner.
-        libc = None
-        before_pdeath = before_subreaper = None
-        if sys.platform.startswith("linux"):
-            libc = ctypes.CDLL("libc.so.6")
-            pdeath = ctypes.c_int(0)
-            subreaper = ctypes.c_int(0)
-            libc.prctl(2, ctypes.byref(pdeath), 0, 0, 0)      # PR_GET_PDEATHSIG
-            libc.prctl(37, ctypes.byref(subreaper), 0, 0, 0)  # PR_GET_CHILD_SUBREAPER
-            before_pdeath = pdeath.value
-            before_subreaper = subreaper.value
+        # Failing unshare probe must fail explicitly with ToolchainError.
+        class FailingProbe:
+            pid = 999991
+            def wait(self, timeout=None): return 1
 
-        # Case 1: 8 initially exited children -> drained via WNOHANG with zero /proc scans.
-        exited = list(range(101, 109))
-        scans = 0
+        with mock.patch.object(bc, "_PIDNS_PREFIX_CACHE", bc._UNSET), \
+             mock.patch.object(bc.shutil, "which", return_value="/usr/bin/unshare"), \
+             mock.patch.object(bc.subprocess, "Popen", return_value=FailingProbe()):
+            with self.assertRaises(bc.ToolchainError):
+                bc._pidns_prefix()
 
-        def fake_descendants_exited(_me):
-            nonlocal scans
-            scans += 1
-            return []
+        # Cold-cache delayed probe exceeding caller deadline raises ContractError without
+        # launching the requested command and keeps elapsed time within the deadline.
+        sim_c = [0.0]
+        popen_cmds = []
 
-        def fake_waitpid_exited(_pid, flags):
-            if exited:
-                return (exited.pop(0), 0)
-            raise ChildProcessError()
+        class SlowProbe:
+            pid = 999992
+            def wait(self, timeout=None):
+                if timeout is not None:
+                    sim_c[0] += timeout
+                raise subprocess.TimeoutExpired(["unshare"], timeout or 0)
 
-        fake_os_1 = types.SimpleNamespace(
-            getpid=lambda: 99999,
-            WNOHANG=os.WNOHANG,
-            waitpid=fake_waitpid_exited,
-            kill=lambda _p, _s: None,
-        )
-        ns = self._load_reap_all(fake_os_1)
-        ns["_descendants"] = fake_descendants_exited
-        ns["_reap_all"]()
-        self.assertEqual(exited, [])
-        self.assertEqual(scans, 0)
+        def fake_popen(cmd, *a, **kw):
+            popen_cmds.append(cmd)
+            return SlowProbe()
 
-        # Case 2: 8 initially live children killed together -> 1 /proc scan, then WNOHANG drains all remaining statuses.
-        live = set(range(201, 209))
-        ready = []
-        killed = []
-        scans = 0
-
-        def fake_descendants_live(_me):
-            nonlocal scans
-            scans += 1
-            return sorted(live)
-
-        def fake_kill_live(pid, sig):
-            killed.append((pid, sig))
-            if pid in live:
-                live.remove(pid)
-                ready.append(pid)
-
-        def fake_waitpid_live(_pid, flags):
-            if ready:
-                return (ready.pop(0), 0)
-            if live:
-                if flags & os.WNOHANG:
-                    return (0, 0)
-                raise AssertionError("blocking waitpid reached with live children still unkilled")
-            raise ChildProcessError()
-
-        fake_os_2 = types.SimpleNamespace(
-            getpid=lambda: 99999,
-            WNOHANG=os.WNOHANG,
-            waitpid=fake_waitpid_live,
-            kill=fake_kill_live,
-        )
-        ns2 = self._load_reap_all(fake_os_2)
-        ns2["_descendants"] = fake_descendants_live
-        ns2["_reap_all"]()
-        self.assertEqual(live, set())
-        self.assertEqual(ready, [])
-        self.assertEqual(len(killed), 8)
-        self.assertEqual(scans, 1)
-
-        if libc is not None:
-            after_pdeath = ctypes.c_int(0)
-            after_subreaper = ctypes.c_int(0)
-            libc.prctl(2, ctypes.byref(after_pdeath), 0, 0, 0)
-            libc.prctl(37, ctypes.byref(after_subreaper), 0, 0, 0)
-            self.assertEqual(after_pdeath.value, before_pdeath)
-            self.assertEqual(after_subreaper.value, before_subreaper)
+        with mock.patch.object(bc, "_PIDNS_PREFIX_CACHE", bc._UNSET), \
+             mock.patch.object(bc.shutil, "which", return_value="/usr/bin/unshare"), \
+             mock.patch.object(bc.subprocess, "Popen", side_effect=fake_popen), \
+             mock.patch.object(os, "kill", lambda _p, _s: None), \
+             mock.patch.object(bc.time, "monotonic", side_effect=lambda: sim_c[0]):
+            with self.assertRaises(bc.ContractError) as ctx_p:
+                bc._run_bounded(["echo", "never"], timeout=60, deadline=0.003, label="cold-probe")
+        self.assertIn("timed out", str(ctx_p.exception))
+        self.assertEqual(len(popen_cmds), 1)
+        self.assertEqual(popen_cmds[0][-1], "true")
+        # Probe wait + bounded SIGKILL reap wait stay strictly within the 3ms caller deadline.
+        self.assertLessEqual(sim_c[0], 0.003 + 1e-6)
 
     def test_mirror_tree_skips_concurrent_workspaces_worktrees_and_enforces_flat_dir_deadline(self):
         from unittest import mock
@@ -2085,7 +2034,6 @@ class SubreaperShimReaper(unittest.TestCase):
 
             r_budget = 4.0
             with mock.patch.object(bc, "_spawn_supervised", return_value=FakeStalledProc()), \
-                 mock.patch.object(bc, "_proc_descendants_tree", return_value=[]), \
                  mock.patch.object(os, "kill", side_effect=lambda p, s: killed_sigs.append((p, s))), \
                  mock.patch.object(bc.time, "monotonic", side_effect=lambda: sim_r[0]):
                 with self.assertRaises(bc.ContractError) as ctx_r:
@@ -2117,7 +2065,6 @@ class SubreaperShimReaper(unittest.TestCase):
                     return DelayedProc()
 
                 with mock.patch.object(bc, "_spawn_supervised", side_effect=delayed_spawn2), \
-                     mock.patch.object(bc, "_proc_descendants_tree", return_value=[]), \
                      mock.patch.object(os, "kill", lambda _p, _s: None), \
                      mock.patch.object(bc.time, "monotonic", side_effect=lambda: sim_d[0]):
                     with self.assertRaises(bc.ContractError):
@@ -2125,36 +2072,45 @@ class SubreaperShimReaper(unittest.TestCase):
                 self.assertLessEqual(sim_d[0], 0.20 + 1e-6)
 
             # Real stalled-supervisor escalation with a setsid()-detached multithreaded worker:
-            # PID-namespace O(1) SIGKILL kills the detached worker and all threads atomically
-            # even when the supervisor is SIGSTOPped and the teardown budget is tiny.
+            # worker signals readiness AFTER starting all 32 threads, and PID-namespace O(1) SIGKILL
+            # kills the detached worker and all threads atomically within the teardown budget.
             import signal
             import sys
             import time
             import uuid
-            pid_file = root / "detached.ready"
+            threads_ready = root / "threads.ready"
             tok_det = f"bc_det_{uuid.uuid4().hex}"
             worker_py = (
                 "import threading, time\n"
+                "ev = threading.Event()\n"
+                "started = []\n"
+                "def _w():\n"
+                "    started.append(1)\n"
+                "    ev.wait(60)\n"
                 "for _ in range(32):\n"
-                "    threading.Thread(target=time.sleep, args=(60,), daemon=True).start()\n"
+                "    threading.Thread(target=_w, daemon=True).start()\n"
+                "while len(started) < 32:\n"
+                "    time.sleep(0.005)\n"
+                f"open({str(threads_ready)!r}, 'w').write('ready')\n"
                 "time.sleep(60)\n"
             )
             real_proc = bc._spawn_supervised([
                 sys.executable, "-c",
                 f"import subprocess, sys, time; "
                 f"subprocess.Popen([sys.executable, '-c', {worker_py!r}, {tok_det!r}], start_new_session=True); "
-                f"open({str(pid_file)!r}, 'w').write('ready'); time.sleep(60)",
+                f"time.sleep(60)",
             ])
             try:
                 t_wait = time.monotonic() + 5.0
-                while (not pid_file.exists() or not _host_pids_with_token(tok_det)) and time.monotonic() < t_wait:
+                while (not threads_ready.exists() or not _host_pids_with_token(tok_det)) and time.monotonic() < t_wait:
                     time.sleep(0.02)
-                self.assertTrue(_host_pids_with_token(tok_det), "detached worker never started")
+                self.assertTrue(threads_ready.exists(), "detached 32-thread worker never finished starting threads")
+                self.assertTrue(_host_pids_with_token(tok_det), "detached worker argv token not visible")
                 os.kill(real_proc.pid, signal.SIGSTOP)
                 t_reap0 = time.monotonic()
                 bc._reap_process_trees([real_proc], timeout=0.05, deadline=t_reap0 + 0.05)
                 reap_elapsed = time.monotonic() - t_reap0
-                self.assertLess(reap_elapsed, 0.25)
+                self.assertLess(reap_elapsed, 0.10)
                 t_dead = time.monotonic() + 2.0
                 while _host_pids_with_token(tok_det) and time.monotonic() < t_dead:
                     time.sleep(0.02)

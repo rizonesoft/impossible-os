@@ -527,68 +527,63 @@ def _set_pdeathsig() -> None:
         pass
 
 
-def _proc_descendants_tree(root_pids: list) -> list:
-    """Walk ONLY the process subtrees rooted at root_pids via Linux /proc/<pid>/task/*/children
-    in O(descendants) time (never scanning unrelated host /proc entries), surviving setsid()
-    and process-group changes."""
-    out, stack, seen = [], list(root_pids), set(root_pids)
-    while stack:
-        cur = stack.pop()
-        try:
-            with os.scandir(f"/proc/{cur}/task") as tids:
-                for tid in tids:
-                    try:
-                        data = Path(f"{tid.path}/children").read_bytes()
-                    except OSError:
-                        continue
-                    for tok in data.split():
-                        try:
-                            cpid = int(tok)
-                        except ValueError:
-                            continue
-                        if cpid not in seen:
-                            seen.add(cpid)
-                            out.append(cpid)
-                            stack.append(cpid)
-        except OSError:
-            continue
-    return out
-
-
 _REAP_BUDGET_S = 1.0
-
-
 _UNSET = object()
-_PIDNS_PREFIX_CACHE: list | None | object = _UNSET
+_PIDNS_PREFIX_CACHE: list | object = _UNSET
 
 
-def _pidns_prefix() -> list | None:
-    """Probe once for unprivileged Linux user+PID namespace support (unshare --user
-    --map-current-user --pid --fork --kill-child=SIGKILL). When available, killing or
-    exiting the supervisor causes the kernel (zap_pid_ns_processes) to atomically SIGKILL
-    every descendant in O(1) regardless of setsid(), concurrent forks, or thread count."""
+def _pidns_prefix(*, deadline: float | None = None) -> list:
+    """Require unprivileged Linux user+PID namespace supervision (unshare --user
+    --map-current-user --pid --fork --kill-child=SIGKILL). Killing or exiting the supervisor
+    causes the kernel (zap_pid_ns_processes) to atomically SIGKILL every descendant in O(1)
+    regardless of setsid(), concurrent forks, or thread count. Probe is bounded by deadline."""
     global _PIDNS_PREFIX_CACHE
     if _PIDNS_PREFIX_CACHE is not _UNSET:
         return _PIDNS_PREFIX_CACHE
+    if deadline is not None and time.monotonic() >= deadline:
+        raise ContractError("brand_contract: deadline exceeded before PID namespace probe")
     unshare = shutil.which("unshare")
-    if unshare:
-        prefix = [unshare, "--user", "--map-current-user", "--pid", "--fork", "--kill-child=SIGKILL", "--"]
+    if not unshare:
+        raise ToolchainError("toolchain missing: unshare is required for atomic PID-namespace supervision")
+    prefix = [unshare, "--user", "--map-current-user", "--pid", "--fork", "--kill-child=SIGKILL", "--"]
+    probe_timeout = 5.0
+    if deadline is not None:
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            raise ContractError("brand_contract: deadline exceeded before PID namespace probe")
+        probe_timeout = min(5.0, max(0.0, rem - min(0.05, rem * 0.25)))
+    probe = subprocess.Popen(
+        [*prefix, "true"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        preexec_fn=_set_pdeathsig,
+    )
+    try:
+        rc = probe.wait(timeout=probe_timeout)
+    except subprocess.TimeoutExpired:
         try:
-            r = subprocess.run([*prefix, "true"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
-            if r.returncode == 0:
-                _PIDNS_PREFIX_CACHE = prefix
-                return prefix
-        except (OSError, subprocess.SubprocessError):
+            os.kill(probe.pid, signal.SIGKILL)
+        except OSError:
             pass
-    _PIDNS_PREFIX_CACHE = None
-    return None
+        try:
+            reap_rem = max(0.0, deadline - time.monotonic()) if deadline is not None else 0.05
+            probe.wait(timeout=reap_rem)
+        except subprocess.TimeoutExpired:
+            pass
+        raise ContractError("brand_contract: PID namespace probe timed out") from None
+    if rc != 0:
+        raise ToolchainError(
+            "toolchain missing: unprivileged PID namespace supervision "
+            "(unshare --user --map-current-user --pid --fork --kill-child=SIGKILL) is unavailable"
+        )
+    _PIDNS_PREFIX_CACHE = prefix
+    return prefix
 
 
 def _reap_process_trees(procs: list, timeout: float = 5.0, *, deadline: float | None = None) -> None:
-    """Signal all live supervisors together and wait within one shared teardown budget bounded
-    by the absolute deadline. PID-namespace supervisors escalate via O(1) SIGKILL (kernel
-    zap_pid_ns_processes atomically terminates all threads, setsid-detached workers, and
-    concurrent forks); fallback subreaper supervisors walk /proc/<pid>/task/*/children."""
+    """Signal all live PID-namespace supervisors together and wait within one shared teardown
+    budget bounded by the absolute deadline; escalate via O(1) SIGKILL so the kernel
+    (zap_pid_ns_processes) atomically terminates all threads, setsid-detached workers, and
+    concurrent forks with zero /proc walks."""
     live = [p for p in procs if p.poll() is None]
     for proc in live:
         try:
@@ -605,19 +600,11 @@ def _reap_process_trees(procs: list, timeout: float = 5.0, *, deadline: float | 
             proc.wait(timeout=rem)
         except subprocess.TimeoutExpired:
             stalled.append(proc)
-    if stalled:
-        fallback_pids = [p.pid for p in stalled if not getattr(p, "_bc_pidns", False)]
-        if fallback_pids:
-            for pid in reversed(_proc_descendants_tree(fallback_pids)):
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError, OSError):
-                    pass
-        for proc in stalled:
-            try:
-                os.kill(proc.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError, OSError):
-                pass
+    for proc in stalled:
+        try:
+            os.kill(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
     for proc in procs:
         for stream in (proc.stdout, proc.stderr):
             if stream is not None:
@@ -634,101 +621,32 @@ def _reap_process_trees(procs: list, timeout: float = 5.0, *, deadline: float | 
 
 
 def _reap_process_tree(proc: subprocess.Popen, *, deadline: float | None = None) -> None:
-    """Ask the subreaper supervisor to cancel and reap all descendants (even ones forked during
-    cancellation), then fall back to SIGKILL within the shared teardown deadline."""
+    """Cancel and reap a PID-namespace supervisor within the shared teardown deadline."""
     _reap_process_trees([proc], timeout=5.0, deadline=deadline)
 
 
-_SUBREAPER_SHIM = (
-    "import ctypes, os, signal, subprocess, sys\n"
-    "from pathlib import Path\n"
-    "try:\n"
-    "    libc = ctypes.CDLL('libc.so.6')\n"
-    "    libc.prctl(1, int(signal.SIGKILL))\n"
-    "    libc.prctl(36, 1)\n"
-    "except Exception:\n"
-    "    pass\n"
-    "def _descendants(root):\n"
-    "    out, st, seen = [], [root], {root}\n"
-    "    while st:\n"
-    "        c = st.pop()\n"
-    "        try:\n"
-    "            with os.scandir(f'/proc/{c}/task') as tids:\n"
-    "                for tid in tids:\n"
-    "                    try:\n"
-    "                        for tok in Path(f'{tid.path}/children').read_bytes().split():\n"
-    "                            x = int(tok)\n"
-    "                            if x not in seen:\n"
-    "                                seen.add(x)\n"
-    "                                out.append(x)\n"
-    "                                st.append(x)\n"
-    "                    except Exception:\n"
-    "                        pass\n"
-    "        except Exception:\n"
-    "            pass\n"
-    "    return out\n"
-    "def _reap_all():\n"
-    "    me = os.getpid()\n"
-    "    while True:\n"
-    "        while True:\n"
-    "            try:\n"
-    "                pid, _ = os.waitpid(-1, os.WNOHANG)\n"
-    "            except ChildProcessError:\n"
-    "                return\n"
-    "            if pid == 0:\n"
-    "                break\n"
-    "        for pid in reversed(_descendants(me)):\n"
-    "            try: os.kill(pid, signal.SIGKILL)\n"
-    "            except Exception: pass\n"
-    "        try:\n"
-    "            os.waitpid(-1, 0)\n"
-    "        except ChildProcessError:\n"
-    "            if not _descendants(me):\n"
-    "                return\n"
-    "def _cancel(sig, frm):\n"
-    "    _reap_all()\n"
-    "    os._exit(128 + sig)\n"
-    "signal.signal(signal.SIGTERM, _cancel)\n"
-    "p = subprocess.Popen(sys.argv[1:])\n"
-    "rc = p.wait()\n"
-    "_reap_all()\n"
-    "sys.exit(rc)\n"
-)
-
-
 def _spawn_supervised(cmd: list, *, cwd: str | None = None, stdin_pipe: bool = False,
-                      text: bool = True) -> subprocess.Popen:
-    """Launch cmd in the enclosing gate's process group under a PID-namespace supervisor
-    (unshare --user --map-current-user --pid --fork --kill-child=SIGKILL) when available,
-    or fall back to the subreaper shim so every descendant dies atomically on cancellation."""
+                      text: bool = True, deadline: float | None = None) -> subprocess.Popen:
+    """Launch cmd in the enclosing gate's process group under an unprivileged PID-namespace
+    supervisor (unshare --user --map-current-user --pid --fork --kill-child=SIGKILL)."""
+    prefix = _pidns_prefix(deadline=deadline)
+    if deadline is not None and time.monotonic() >= deadline:
+        raise ContractError(f"{cmd[0]}: deadline exceeded after PID namespace setup")
     kw = {"text": True, "errors": "replace"} if text else {"text": False}
-    prefix = _pidns_prefix()
-    if prefix is not None:
-        proc = subprocess.Popen(
-            [*prefix, *cmd],
-            cwd=cwd,
-            stdin=subprocess.PIPE if stdin_pipe else None,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            preexec_fn=_set_pdeathsig, **kw,
-        )
-        proc._bc_pidns = True
-        return proc
-    proc = subprocess.Popen(
-        [sys.executable, "-c", _SUBREAPER_SHIM, *cmd],
+    return subprocess.Popen(
+        [*prefix, *cmd],
         cwd=cwd,
         stdin=subprocess.PIPE if stdin_pipe else None,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         preexec_fn=_set_pdeathsig, **kw,
     )
-    proc._bc_pidns = False
-    return proc
 
 
 def _run_bounded_bytes(cmd: list, *, cwd: str | None = None, stdin_bytes: bytes | None = None,
                        timeout: float = 60, deadline: float | None = None, label: str = "") -> tuple:
     if deadline is not None and time.monotonic() >= deadline:
         raise ContractError(f"{label or cmd[0]}: deadline exceeded")
-    proc = _spawn_supervised(cmd, cwd=cwd, stdin_pipe=(stdin_bytes is not None), text=False)
+    proc = _spawn_supervised(cmd, cwd=cwd, stdin_pipe=(stdin_bytes is not None), text=False, deadline=deadline)
     reaped = False
     eff = timeout
     try:
@@ -753,7 +671,7 @@ def _run_bounded(cmd: list, *, cwd: str | None = None, stdin_text: str | None = 
                  timeout: float = 60, deadline: float | None = None, label: str = "") -> tuple:
     if deadline is not None and time.monotonic() >= deadline:
         raise ContractError(f"{label or cmd[0]}: extraction deadline exceeded")
-    proc = _spawn_supervised(cmd, cwd=cwd, stdin_pipe=(stdin_text is not None), text=True)
+    proc = _spawn_supervised(cmd, cwd=cwd, stdin_pipe=(stdin_text is not None), text=True, deadline=deadline)
     reaped = False
     eff = timeout
     try:
@@ -1441,7 +1359,10 @@ const uint64_t bc_vals[] = {{
                     tu_flags = _rebase_flags_to_snap(flags, snap, mirror_root)
                     if work_deadline - time.monotonic() <= 0:
                         raise ContractError("brand_contract: extraction deadline exceeded before launching extractor TU")
-                    proc = _spawn_supervised([*cc_cmd, *tu_flags, "-c", rel, "-o", str(opath)], cwd=str(mirror_root))
+                    proc = _spawn_supervised(
+                        [*cc_cmd, *tu_flags, "-c", rel, "-o", str(opath)],
+                        cwd=str(mirror_root), deadline=work_deadline,
+                    )
                     procs.append((key, rel, opath, proc))
                     if work_deadline - time.monotonic() <= 0:
                         raise ContractError("brand_contract: extraction deadline exceeded while launching extractor TUs")
