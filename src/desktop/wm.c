@@ -1051,7 +1051,7 @@ static void wm_apply_focus_locked(int new_focus)
  * s_close_lock. Retires controls, surfaces, and terminal handle BEFORE
  * publishing active=0 so the handle cannot be reused mid-teardown, then
  * selects the top surviving visible window as the new focus target. */
-static void wm_finish_destroy_slot(int handle)
+static void wm_finish_destroy_slot(int handle, int sync_uia)
 {
     struct wm_window *w = &windows[handle];
     gfx_surface_t old_client = {0};
@@ -1095,7 +1095,7 @@ static void wm_finish_destroy_slot(int handle)
     gfx_surface_destroy_ex(&old_client);
     gfx_surface_destroy_ex(&old_shadow);
 
-    if (ui_access_ready())
+    if (sync_uia && ui_access_ready())
         ui_access_rebuild_tree();
 
     mark_dirty();
@@ -1124,7 +1124,7 @@ void wm_destroy_window(int handle)
     }
     spin_unlock_irqrestore(&s_close_lock, cflags);
 
-    wm_finish_destroy_slot(handle);
+    wm_finish_destroy_slot(handle, 1);
 }
 
 /* ============================================================================
@@ -2180,10 +2180,12 @@ int wm_process_pending_closes(void)
         spin_unlock_irqrestore(&s_close_lock, cflags);
 
         if (claimed) {
-            wm_finish_destroy_slot((int)i);
+            wm_finish_destroy_slot((int)i, 0);
             destroyed++;
         }
     }
+    if (destroyed > 0 && ui_access_ready())
+        (void)ui_access_rebuild_tree_quiet();
     return destroyed;
 }
 

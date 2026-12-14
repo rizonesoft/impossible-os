@@ -254,6 +254,10 @@ void ui_access_test_reset(void);
  * against the active visible WM window. Returns total active node count. */
 uint32_t ui_access_rebuild_tree(void);
 
+/* Coalesced frame-critical rebuild: identical semantics without synchronous
+ * serial logging (used by wm_process_pending_closes inside presentation budget). */
+uint32_t ui_access_rebuild_tree_quiet(void);
+
 /* Rebuild/refresh a single window subtree (or full tree if window_handle < 0). */
 uint32_t ui_access_rebuild_window(int32_t window_handle);
 

@@ -1955,7 +1955,7 @@ int ui_access_unregister_text_provider(int32_t window_handle, uint32_t window_ge
 
 /* ---- Full & per-window tree rebuild ---- */
 
-uint32_t ui_access_rebuild_tree(void)
+static uint32_t uia_rebuild_tree_impl(int quiet)
 {
     uint64_t lflags;
     int32_t foc_wh = -1;
@@ -2136,13 +2136,25 @@ uint32_t ui_access_rebuild_tree(void)
     atomic_set(&s_uia_rebuild_busy, 0);
 
     if (build_rc != UI_ACCESS_OK) {
-        klog(LOG_WARN, "UIA", "tree rebuild aborted (pool exhausted); preserved rev=%u nodes=%u",
-             (uint64_t)out_rev, (uint64_t)out_nodes);
-    } else {
+        if (!quiet) {
+            klog(LOG_WARN, "UIA", "tree rebuild aborted (pool exhausted); preserved rev=%u nodes=%u",
+                 (uint64_t)out_rev, (uint64_t)out_nodes);
+        }
+    } else if (!quiet) {
         klog(LOG_INFO, "UIA", "tree rebuild nodes=%u rev=%u",
              (uint64_t)out_nodes, (uint64_t)out_rev);
     }
     return out_nodes;
+}
+
+uint32_t ui_access_rebuild_tree(void)
+{
+    return uia_rebuild_tree_impl(0);
+}
+
+uint32_t ui_access_rebuild_tree_quiet(void)
+{
+    return uia_rebuild_tree_impl(1);
 }
 
 uint32_t ui_access_rebuild_window(int32_t window_handle)
