@@ -1101,8 +1101,9 @@ def test_target_dependent_make_flag_and_empty_tool_overrides(
     monkeypatch.delenv("QUIET", raising=False)
     monkeypatch.setenv("USER_CFLAGS", "-O2")
 
-    # Real-Makefile submake collisions: VERSION_MAJOR (Makefile-only) and exported OUTDIR=""
-    # (overridden to build/tools in the UEFI submake at Makefile:601) both fail closed.
+    # Real-Makefile submake collisions: VERSION_MAJOR (Makefile-only), exported OUTDIR=""
+    # (overridden to build/tools in the UEFI submake at Makefile:601), and MAKEFLAGS `+=` / `?=`
+    # assignments with `$$(MAKELEVEL)` all fail closed.
     monkeypatch.setenv("EXTRA_CFLAGS", "-DBOOT_INFO_VERSION=$(VERSION_MAJOR)126")
     assert receipts.build_input_key(REPO) is None
     monkeypatch.setenv("EXTRA_CFLAGS", "-DBOOT_INFO_VERSION=261$(VERSION_MAJOR)")
@@ -1114,6 +1115,15 @@ def test_target_dependent_make_flag_and_empty_tool_overrides(
     assert receipts.build_input_key(REPO) is None
     monkeypatch.delenv("OUTDIR", raising=False)
     monkeypatch.delenv("EXTRA_CFLAGS", raising=False)
+    for mf_val in (
+        "-- EXTRA_CFLAGS+=-DBOOT_INFO_VERSION=26+$$(MAKELEVEL)*0+0",
+        "-- EXTRA_CFLAGS+=-DBOOT_INFO_VERSION=26+0*0+$$(MAKELEVEL)",
+        "-- EXTRA_CFLAGS?=-DBOOT_INFO_VERSION=26+$$(MAKELEVEL)*0+0",
+        "-- EXTRA_CFLAGS?=-DBOOT_INFO_VERSION=26+0*0+$$(MAKELEVEL)",
+    ):
+        monkeypatch.setenv("MAKEFLAGS", mf_val)
+        assert receipts.build_input_key(REPO) is None, f"MAKEFLAGS={mf_val!r} did not fail closed"
+    monkeypatch.setenv("MAKEFLAGS", "-e")
 
     # Restore USER_CFLAGS and verify explicitly empty CC, AS, LD each fail closed.
     monkeypatch.setenv("USER_CFLAGS", "-O2")

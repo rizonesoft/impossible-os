@@ -279,19 +279,21 @@ _MAKE_EFFECTIVE_FLAG_VARS = frozenset({
 })
 
 
-# parser-allow: a word of MAKEFLAGS that assigns a variable (`NAME=value`, `NAME:=value`)
-_MAKEFLAGS_VAR_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:::=|:=|=)(.*)\Z", re.S)
+# parser-allow: a word of MAKEFLAGS/GNUMAKEFLAGS that assigns a variable (`=`, `:=`, `::=`, `:::=`, `+=`, `?=`, `!=`)
+_MAKEFLAGS_VAR_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?::::=|::=|:=|\+=|\?=|!=|=)(.*)\Z", re.S)
 
 
 def _makeflags_vars() -> dict[str, str]:
-    """The variable assignments MAKEFLAGS carries (`make VAR=x` passes them to sub-makes, and build.sh passes
-    an inherited MAKEFLAGS to make): make takes them over the environment and every `?=` default. Words are
-    split on unescaped spaces, as make writes them; a flag word (`-j8`, `--jobserver-auth=3,4`) is not one."""
+    """The variable assignments MAKEFLAGS / GNUMAKEFLAGS carry (`make VAR=x` passes them to sub-makes, and
+    build.sh passes an inherited MAKEFLAGS to make): make takes them over the environment and every `?=`
+    default. Words are split on unescaped spaces, as make writes them; a flag word (`-j8`,
+    `--jobserver-auth=3,4`) is not one."""
     out: dict[str, str] = {}
-    for word in re.split(r"(?<!\\) +", os.environ.get("MAKEFLAGS", "")):  # parser-allow: make's escaping
-        m = _MAKEFLAGS_VAR_RE.match(word.replace("\\ ", " "))
-        if m:
-            out[m.group(1)] = m.group(2)
+    for env_key in ("GNUMAKEFLAGS", "MAKEFLAGS"):
+        for word in re.split(r"(?<!\\) +", os.environ.get(env_key, "")):  # parser-allow: make's escaping
+            m = _MAKEFLAGS_VAR_RE.match(word.replace("\\ ", " "))
+            if m:
+                out[m.group(1)] = m.group(2)
     return out
 
 
@@ -371,10 +373,13 @@ def _has_external_make_ref(
     seed_names: set[str],
     overrides: dict[str, str],
 ) -> bool:
-    """Return True if any externally supplied Make variable (environment or MAKEFLAGS override)
+    """Return True if inherited `MAKEFLAGS`/`GNUMAKEFLAGS` or any externally supplied Make variable
     in `seed_names` contains `$`. Any external `$` expression can expand differently across
-    targets or recursive submakes (e.g. `src/boot/uefi/Makefile` overriding `OUTDIR`), so
-    `build_config()` fails closed instead of trying to whitelist individual variable names."""
+    targets or recursive submakes (e.g. `src/boot/uefi/Makefile` overriding `OUTDIR` or
+    `MAKELEVEL`), so `build_config()` fails closed before parsing assignments."""
+    for env_key in ("MAKEFLAGS", "GNUMAKEFLAGS"):
+        if "$" in os.environ.get(env_key, ""):
+            return True
     for name in seed_names:
         for raw_val in (os.environ.get(name), overrides.get(name)):
             if raw_val is not None and "$" in raw_val:
