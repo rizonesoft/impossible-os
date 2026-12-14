@@ -44,27 +44,27 @@ title: "TODO-06 -- Scheduler Enhancement"
 
 ## Implementation Order
 
-| ⭐  | Order | Section | Deliverable                                                                                                                            | Depends On                                                                  | Status |
-| --- | :---: | :-----: | -------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- | :----: |
-| 💎  |   1   |   §1    | 40-level priority queues + O(1) bitmap dequeue                                                                                         | --                                                                          |  [ ]   |
-| 💎  |   2   |   §2    | Dynamic priority aging (starvation prevention)                                                                                         | §1                                                                          |  [ ]   |
-| 💎  |   3   |   §8    | Scheduler tick calibration (RDTSC+HPET)                                                                                                | D02 T08 §23, D01 T11 §3, 01-boot-platform/TODO-09-cpu-boot-sequencing.md §4 |  [ ]   |
-| 💎  |   4   |   §3    | CFS vruntime + `prio_to_weight` table                                                                                                  | §1, §8 (tick calibration)                                                   |  [ ]   |
-| 💎  |   5   |   §4    | `SCHED_FIFO` / `SCHED_RR` real-time classes                                                                                            | §1, §3 (CFS baseline)                                                       |  [ ]   |
-| ⭐  |   6   |   §5    | `SCHED_DEADLINE` EDF scheduling                                                                                                        | §4 (RT infra), §3 (CFS)                                                     |  [ ]   |
-| 💎  |   7   |   §6    | CPU affinity (`ThreadAffinityMask`)                                                                                                    | §1 (per-CPU run queues)                                                     |  [ ]   |
-| ⭐  |   8   |   §7    | Scheduler stats + `/sys/sched` VFS file                                                                                                | §1–§5 (meaningful data)                                                     |  [ ]   |
-| 💎  |   9   |   §9    | CPU frequency scaling hook + P-state governors                                                                                         | §7 (load measurement), ACPI                                                 |  [ ]   |
-| 💎  |  10   |   §10   | Worker Factory syscalls wired to SSDT                                                                                                  | §1, D02 T12 §4                                                              |  [ ]   |
-| 💎  |  11   |   §11   | Per-thread kernel stack + TSS.rsp0 switching                                                                                           | --                                                                          |  [x]   |
-| 💎  |  12   |   §12   | Dynamic thread table + resource-driven thread limits                                                                                   | §11, D02 T11 §15, D02 T21 §9                                                |  [ ]   |
-| 💎  |  13   |   §13   | Dynamic task table + reusable PID slot allocation                                                                                      | §12                                                                         |  [ ]   |
-| ⭐  |  14   |   §14   | Process/job CPU bandwidth control (cap/reserve)                                                                                        | §8 (tick calibration), D02 T25 §7 (rate record)                             |  [ ]   |
-| 💎  |  15   |   §15   | Wait/wake transaction locking (lost-wakeup fix)                                                                                        | §1 (run-queue lock granularity)                                             |  [ ]   |
-| 💎  |  16   |   §16   | Move XSAVE/FPU ownership to `struct thread`                                                                                            | (none)                                                                      |  [ ]   |
-| 💎  |  17   |   §17   | Review follow-up: 40-Level Priority Queues + O(1) Bitmap Dequeue -- all 9 implemented in §1 awaiting Orchestrator runtime verification | §1                                                                          |  [/]   |
-| 💎  |  18   |   §18   | Review follow-up: Cancellation-safe last-handle close and process termination lifecycle                                                | §1                                                                          |  [ ]   |
-| 💎  |  19   |   §19   | Review follow-up: Move XSAVE / FPU State Ownership from `struct task` to `struct thread` -- 1 left when its review chain stopped       | §16                                                                         |  [ ]   |
+| ⭐  | Order | Section | Deliverable                                                                                                                                                 | Depends On                                                                  | Status |
+| --- | :---: | :-----: | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- | :----: |
+| 💎  |   1   |   §1    | 40-level priority queues + O(1) bitmap dequeue                                                                                                              | --                                                                          |  [ ]   |
+| 💎  |   2   |   §2    | Dynamic priority aging (starvation prevention)                                                                                                              | §1                                                                          |  [ ]   |
+| 💎  |   3   |   §8    | Scheduler tick calibration (RDTSC+HPET)                                                                                                                     | D02 T08 §23, D01 T11 §3, 01-boot-platform/TODO-09-cpu-boot-sequencing.md §4 |  [ ]   |
+| 💎  |   4   |   §3    | CFS vruntime + `prio_to_weight` table                                                                                                                       | §1, §8 (tick calibration)                                                   |  [ ]   |
+| 💎  |   5   |   §4    | `SCHED_FIFO` / `SCHED_RR` real-time classes                                                                                                                 | §1, §3 (CFS baseline)                                                       |  [ ]   |
+| ⭐  |   6   |   §5    | `SCHED_DEADLINE` EDF scheduling                                                                                                                             | §4 (RT infra), §3 (CFS)                                                     |  [ ]   |
+| 💎  |   7   |   §6    | CPU affinity (`ThreadAffinityMask`)                                                                                                                         | §1 (per-CPU run queues)                                                     |  [ ]   |
+| ⭐  |   8   |   §7    | Scheduler stats + `/sys/sched` VFS file                                                                                                                     | §1–§5 (meaningful data)                                                     |  [ ]   |
+| 💎  |   9   |   §9    | CPU frequency scaling hook + P-state governors                                                                                                              | §7 (load measurement), ACPI                                                 |  [ ]   |
+| 💎  |  10   |   §10   | Worker Factory syscalls wired to SSDT                                                                                                                       | §1, D02 T12 §4                                                              |  [ ]   |
+| 💎  |  11   |   §11   | Per-thread kernel stack + TSS.rsp0 switching                                                                                                                | --                                                                          |  [x]   |
+| 💎  |  12   |   §12   | Dynamic thread table + resource-driven thread limits                                                                                                        | §11, D02 T11 §15, D02 T21 §9                                                |  [ ]   |
+| 💎  |  13   |   §13   | Dynamic task table + reusable PID slot allocation                                                                                                           | §12                                                                         |  [ ]   |
+| ⭐  |  14   |   §14   | Process/job CPU bandwidth control (cap/reserve)                                                                                                             | §8 (tick calibration), D02 T25 §7 (rate record)                             |  [ ]   |
+| 💎  |  15   |   §15   | Wait/wake transaction locking (lost-wakeup fix)                                                                                                             | §1 (run-queue lock granularity)                                             |  [ ]   |
+| 💎  |  16   |   §16   | Move XSAVE/FPU ownership to `struct thread`                                                                                                                 | (none)                                                                      |  [ ]   |
+| 💎  |  17   |   §17   | Review follow-up: 40-Level Priority Queues + O(1) Bitmap Dequeue -- all 9 implemented in §1 awaiting Orchestrator runtime verification                      | §1                                                                          |  [/]   |
+| 💎  |  18   |   §18   | Review follow-up: Cancellation-safe last-handle close and process termination lifecycle                                                                     | §1                                                                          |  [ ]   |
+| 💎  |  19   |   §19   | Review follow-up: Move XSAVE / FPU State Ownership from `struct task` to `struct thread` -- 1 implemented in §16 awaiting Orchestrator runtime verification | §16                                                                         |  [/]   |
 
 > 💎 = parity -- Windows and Linux both implement priority queues, aging, CFS-equivalent, RT classes, affinity, tick calibration, and cpufreq; Impossible OS must match.
 > ⭐ = exclusive -- `SCHED_DEADLINE` with GRUB bandwidth reclaim and the unified `/sys/sched` all-threads snapshot are differentiators over the base Windows NT scheduler.
@@ -1459,7 +1459,7 @@ A third need comes from programs, not from a section: Impossible SDK programs th
 - [/] Allocate and free the per-thread area on the thread lifecycle, not the task lifecycle, keeping the existing `xsave_size_max` sizing and 64-byte alignment
   - Implemented `thread_alloc_xsave()` / `thread_free_xsave()` using `pmm_alloc_run()` / `pmm_free_run()` with 64-byte runtime alignment verification, scalar zeroing, FCW `0x037F` at offset 0, MXCSR `0x1F80` at offset 24, `XSTATE_BV` bit 0, and PKRU default `0x55555554` + `XSTATE_BV` bit 9 when `pku_enabled`; wired into `task_init()`, `task_create()`, `kthread_build()`, `uthread_build()`, `thread_reap_kernel_slot()`, `thread_join()`, `task_cleanup()`, and `task_abort_create_txn()`.
 - [/] Fail closed when the area cannot be allocated: `nm_handler()` in `task.c` sets `fpu_used` before checking `xsave_area` and skips the clean load, so the thread runs on the previous owner's registers
-  - `nm_handler()` resolves `task_thread_slot(current_task, current_thread)` (idle-safe), retries `thread_alloc_xsave()` once, and on failure re-arms `CR0.TS=1`, keeps `fpu_used=0`, logs `LOG_ERROR`, and terminates cleanly (`thread_exit(-1)` / `task_exit(-1)` / `boot_halt` on PID 0/idle); sets `fpu_used=1` strictly after clean `xrstor`/`fxrstor`. Regression test: `test_sched_xsave_alloc_failure_fail_closed` in `src/kernel/test/test_sched.c`.
+  - `nm_handler()` resolves `task_thread_slot(current_task, current_thread)` (idle-safe), makes a single `thread_alloc_xsave_with_pku()` attempt (`pmm_alloc_contiguous()` handles concurrent releases internally via `PMM_SCAN_RESTARTS`, avoiding a redundant full PMM scan with interrupts disabled), and on failure re-arms `CR0.TS=1`, keeps `fpu_used=0`, logs `LOG_ERROR`, and terminates cleanly (`thread_exit(-1)` / `task_exit(-1)` / `boot_halt` on PID 0/idle); sets `fpu_used=1` strictly after clean `xrstor64`/`fxrstor64`. Regression test: `test_sched_xsave_alloc_failure_fail_closed` (including real PMM single-attempt OOM and ring-3 CPL=3 `#NM`) in `src/kernel/test/test_sched.c`.
 - [/] Save and restore the area in BOTH `schedule()` and `schedule_now()`; a cooperative yield that skips the save is the same corruption with a narrower window
   - Both `schedule_now()` and `schedule()` call shared per-thread `fpu_save_thread(prev_thr)` and `fpu_restore_or_defer_thread(next_thr)`.
 - [/] Add a regression test that fails on the CURRENT shared-buffer model: two threads of one process write distinct SIMD register patterns, yield to each other, and each reads its own pattern back
@@ -1471,26 +1471,39 @@ A third need comes from programs, not from a section: Impossible SDK programs th
 - [/] Add a user-mode threaded regression beside the kernel one, run on QEMU TCG (no AVX) and on KVM (AVX)
   - Added `pe_fpu_thread_test()` in `user/test/test_loader_pe.c` (PE32+ binary loaded through the PE loader, spawning a secondary thread via `NtCreateThread` through a Win64 ABI entry thunk, verifying all 16 XMM / conditional YMM registers and MXCSR across 12 yields).
 - [/] Report what the move costs per thread and confirm the kernel image still links, because `xsave_size_max` on an AMX-capable CPU is several KiB and the thread table is sized in the hundreds
-  - Static TCB cost: +24 bytes per `struct thread` (`xsave_area` 8B + `xsave_pages` 4B + `pkru` 4B + `fpu_used` 1B + 7B pad) minus 16 bytes removed from `struct task` -> net +11,776 bytes (~11.5 KiB) in static BSS across `TASK_MAX=32` x `THREAD_MAX=16` (512 thread slots). Runtime PMM cost: `ceil(g_cpu.xsave_size_max / 4096)` 4 KiB pages lazily allocated only for threads that touch FPU/SIMD and freed on thread reap/join/cleanup (1 page = 4 KiB on SSE2/AVX/AVX-512 up to 4096B; 3 pages = 12 KiB on AMX-capable CPUs).
+  - Static task-table delta: +24 bytes per `struct thread` (`xsave_area` 8B + `xsave_pages` 4B + `pkru` 4B + `fpu_used` 1B + 7B pad) minus 16 bytes removed from `struct task` -> net +11,776 bytes (~11.5 KiB) across `tasks[TASK_MAX=32]` x `THREAD_MAX=16` (512 thread slots). Runtime PMM cost per allocated buffer: `ceil(max(g_cpu.xsave_size_max, 512) / 4096)` 4 KiB pages (1 page = 4 KiB on legacy 512B FXSAVE fallback and SSE2/AVX/AVX-512 up to 4096B; 3 pages = 12 KiB on AMX-capable CPUs), freed on thread reap/join/cleanup. Allocation occurs in two paths: (1) lazily on first `#NM` for threads that execute FPU/SIMD, and (2) eagerly in `task_fork_held()` for every child forked from an FPU-using caller (even if the child never subsequently uses SIMD). Full kernel link and boot verification await Orchestrator on `main`.
 - [/] Commit: `"kernel/sched: move XSAVE/FPU state ownership from struct task to struct thread"`
 
 **Test checkpoint:** `bash scripts/build.sh` -> `=== BUILD OK ===`; full `bash scripts/test.sh` green with the new sibling-thread SIMD-isolation case passing and the existing `sched` suite unchanged; `bash scripts/test-smoke.sh` boots to `C:\>` (an FPU save/restore regression shows up as a hang or garbage output, not a failing assertion). Scope: the ownership move plus its test. It does NOT implement AMX (TODO-09 §17) or CET XSS (TODO-10 §9); it removes the blocker both of those name. Platforms: QEMU KVM + TCG; **bare metal**.
 
 - [/] Synchronous exec can retain the outgoing image's live FP registers
   - P1, plan pass at `65c57ddfa`, `src/kernel/sched/task.c:4559-4583`
-  - Fixed: `task_exec_claimed()` detaches/clears `threads[0]` XSAVE/FPU/PKRU and arms `CR0.TS=1` + default PKRU under `pub_flags` (freeing the old buffer after IRQ restore), and `task_exec_take_pending_frame()` also arms `CR0.TS=1` + applies `threads[0].pkru` before returning `exec_frame`. Tested by dirtying MXCSR before `SYS_EXEC` in `user/test/test_loader_pe.c`.
+  - Fixed: `task_exec_claimed()` frees the outgoing `threads[0]` XSAVE buffer, resets `fpu_used`/`pkru`, and arms `CR0.TS=1` + default PKRU inside the `pub_flags` IRQ-masked critical section BEFORE publishing `exec_pending` and restoring interrupts; `task_exec_take_pending_frame()` also arms `CR0.TS=1` + applies `threads[0].pkru` before returning `exec_frame`. Tested by dirtying MXCSR before `SYS_EXEC` in `user/test/test_loader_pe.c`.
 - [/] Fork must snapshot the calling thread, including live hardware state
   - P1, plan pass at `65c57ddfa`, `src/kernel/sched/task.c:2825-2832`
-  - Fixed: `task_fork_held()` snapshots `&tasks[parent_pid_val].threads[current_thread]` live FPU + PKRU state into independently allocated `tasks[child_pid].threads[0].xsave_area` before publication, unwinding via `task_abort_create_txn()` on OOM. Tested by `test_sched_secondary_thread_fork_fpu_snapshot` in `src/kernel/test/test_sched.c`.
+  - Fixed: `task_fork_held()` captures `&tasks[parent_pid_val].threads[current_thread]` live FPU + PKRU state once under `fpu_irq` and copies it into an independently allocated raw buffer (`thread_alloc_xsave_raw()`) on `tasks[child_pid].threads[0]` before publication, unwinding via `task_abort_create_txn()` on OOM. Tested by `test_sched_secondary_thread_fork_fpu_snapshot` in `src/kernel/test/test_sched.c`.
 - [/] Lazy FP ownership does not establish per-thread PKRU state
   - P2, plan pass at `65c57ddfa`, `src/kernel/sched/task.c:444-463`
-  - Fixed: `struct thread.pkru` is saved (`rdpkru`) and restored (`wrpkru`) on every switch, exec, fork, and first `#NM` load independently of `fpu_used` when `pku_enabled`. Tested by `test_sched_per_thread_pkru_before_simd` in `src/kernel/test/test_sched.c`.
+  - Fixed: `struct thread.pkru` is saved (`rdpkru`) and restored (`wrpkru`) on every switch, exec, fork, and `#NM` independently of `fpu_used`, gated by sampling the executing CPU's live `CR4.PKE` bit once per switch/fault/fork (`fpu_pku_active()`). Tested by `test_sched_per_thread_pkru_before_simd` (including AP capability skew) in `src/kernel/test/test_sched.c`.
 - [/] The PE worker cannot directly use a normal Win64 C entry point
   - P2, plan pass at `65c57ddfa`, `src/kernel/sched/task.c:5805-5830`
   - Fixed: `user/test/test_loader_pe.c` uses `__attribute__((naked)) pe_thread_entry_thunk` to bridge `RDI` -> `RCX` + 32-byte Win64 home space + 16-byte alignment and terminates via `SSDT_NtTerminateThread`, with XMM/YMM load-yield-store inside controlled inline asm.
 - [/] The proposed regressions leave preemption and upper vector state untested
   - P3, plan pass at `65c57ddfa`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:1460-1469`
   - Fixed: added `test_sched_per_thread_simd_isolation_preempt` (timer-driven `schedule()` without yield), all 16 XMM registers + FCW/MXCSR + x87, and conditional YMM0-15 upper-half checks when CPUID + XGETBV permit AVX.
+
+- [/] [plan-delivery] Required build and runtime verification remains outstanding
+  - P3, completion pass at `22581c0ac`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:1471-1477`
+  - Worker lane scope: full OS build, kernel/PE32+ TCG+KVM test suites, smoke boot, and final `[x]` stamps run on `main` by the Orchestrator at integration.
+- [/] [record] Section 19 still reports an already implemented P1 as outstanding
+  - P3, completion pass at `22581c0ac`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:1566-1572`
+  - Reconciled below in section 19 and its Implementation Order row (`[/]` with landed fix `93a46f4f6`, preserving historical ref and pending runtime verification).
+- [/] [record] Section 16 describes superseded allocation and exec behavior
+  - P3, completion pass at `22581c0ac`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:1462-1481`
+  - Reconciled above: single `#NM` allocation attempt, IRQ-masked exec buffer reclamation before `exec_pending` publication, and executing-CPU `CR4.PKE` gating.
+- [/] [record] PMM cost excludes inherited fork allocations
+  - P3, completion pass at `22581c0ac`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:1473-1474`
+  - Reconciled above: reports static task-table delta (+11,776B), 512B legacy FXSAVE fallback, lazy first-use `#NM` allocations, and eager `task_fork_held()` child allocations separately.
 
 ## 17. Review follow-up: 40-Level Priority Queues + O(1) Bitmap Dequeue
 
@@ -1563,13 +1576,13 @@ Deferred-close (`sys_wq`) and synchronous `cancel_disable` prototypes attempted 
 
 > **Spawned-by:** section 16 (review)
 
-> **User impact:** XSAVE lifecycle worker can die before signaling readiness, and the other findings below, stay in the shipped code until this section lands.
+> **User impact:** Code fix for the spawned readiness-hang finding (`93a46f4f6`) is landed in section 16 and awaits Orchestrator runtime verification on `main`.
 
-Section 16 (Move XSAVE / FPU State Ownership from `struct task` to `struct thread`) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+Section 16 (Move XSAVE / FPU State Ownership from `struct task` to `struct thread`) stopped its review chain (the spiral detector) at `59092ce57` with this finding filed by `scripts/review_spawn.py`. Reconciled against `HEAD` (historical review ref preserved; fix landed in `93a46f4f6` and awaits Orchestrator full runtime verification on `main`):
 
-- [ ] XSAVE lifecycle worker can die before signaling readiness
+- [/] XSAVE lifecycle worker can die before signaling readiness
   - P1, round pass at `59092ce57`, `src/kernel/test/test_sched.c:5428-5440`
-  - Recommendation: Make both readiness waits observe worker termination as well as readiness, with a bounded fallback. Always release and reap any surviving worker before returning. Exercise the early-death path using the existing scoped XSAVE allocation-failure injection and assert that the parent completes cleanup.
+  - Status at HEAD: Implemented in `93a46f4f6` (`test_xsave_wait_ready_or_dead()` bounded readiness-or-`THREAD_DEAD` wait, unconditional `release_ev` + `thread_join()`, and early-death `tid3` regression with scoped XSAVE OOM injection in `src/kernel/test/test_sched.c`); awaits Orchestrator runtime verification on `main`.
 
 ---
 
