@@ -216,17 +216,17 @@ int wm_get_window_rect(int handle, int32_t *x, int32_t *y,
                        uint32_t *w, uint32_t *h);
 
 /* Post a deferred close request for whichever window is currently
- * focused. IRQ-safe: only records the focused handle into a single-slot
- * pending-close queue. Actual destruction happens on the next call to
- * wm_process_pending_closes() from thread context, NOT from the IRQ
- * that posted the request.
- *
- * Why deferred: wm_destroy_window() calls pmm_free_pages(), and the
- * compositor walks the windows[] array without IRQ masking. Running
- * destruction directly from the keyboard IRQ races both the PMM bitmap
- * and the compositor's traversal, so the close request is queued and
- * drained from thread context. */
+ * focused. IRQ-safe: records a per-window (close_requested, close_req_gen)
+ * entry under s_close_lock so duplicate Alt+F4 presses for the same window
+ * coalesce cleanly while distinct targets never overwrite each other, and a
+ * destroyed-and-reused slot is never closed by a stale generation. Actual
+ * destruction happens on the next call to wm_process_pending_closes() from
+ * thread context, NOT from the IRQ that posted the request. */
 void wm_close_focused_window(void);
+
+/* Return the monotonic generation of an active non-closing window, or 0 if
+ * handle is invalid or inactive. */
+uint32_t wm_get_window_generation(int handle);
 
 /* IRQ-safe snapshot of the currently focused window handle, its monotonic
  * generation, and the global input-focus revision (bumped on window focus,
@@ -239,12 +239,11 @@ void wm_snapshot_focused_target(int32_t *out_handle, uint32_t *out_gen,
  * changes so in-flight queued keys from before the click are invalidated). */
 void wm_bump_input_focus_rev(void);
 
-/* Drain the pending-close queue in thread context and destroy any
- * window whose close was requested since the last drain. Called once
- * per compositor frame (before wm_composite) so Alt+F4 user-visible
- * latency stays within one frame. Returns the number of windows
- * actually destroyed (0 or 1 today; coalesced multi-close can land
- * once the queue is widened). */
+/* Drain all per-window pending close requests in thread context and destroy
+ * each window whose generation still matches its queued request. Called once
+ * per compositor frame (before wm_composite) so Alt+F4 user-visible latency
+ * stays within one frame. Returns the number of windows actually destroyed
+ * (0..WM_MAX_WINDOWS). */
 int wm_process_pending_closes(void);
 
 #ifdef KERNEL_TESTS

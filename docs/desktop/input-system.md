@@ -46,7 +46,7 @@ Type in the Command Prompt after boot. Arrow keys recall shell history and Alt+F
 
 - **Tab navigation**: [Focus Model and Tab Navigation](../../todo/06-desktop-foundation/TODO-03-input-system.md#3-focus-model-and-tab-navigation), with Enter and Escape for dialogs.
 - **Hotkey table**: [Global Hotkey Dispatch Table](../../todo/06-desktop-foundation/TODO-03-input-system.md#4-global-hotkey-dispatch-table). [Keyboard Shortcuts](../../todo/08-graphics-ui/TODO-08-window-manager.md#5-keyboard-shortcuts--task-switching) in the window manager roadmap plans a second table; reconciling them into one is filed in section 4.
-- **Bare-metal bugs**: [Bare-Metal Input Bugs](../../todo/06-desktop-foundation/TODO-03-input-system.md#5-bare-metal-input-bugs-focus--mouse) (mouse boundary jump and bare-metal keyboard focus verification; `wm_destroy_window()` now clears `term_handle` via `terminal_on_window_destroyed()`).
+- **Bare-metal bugs**: [Bare-Metal Input Bugs](../../todo/06-desktop-foundation/TODO-03-input-system.md#5-bare-metal-input-bugs-focus--mouse) (mouse boundary jump, bare-metal keyboard focus verification, and clearing `term_handle` on caption/Alt+F4 close alongside detached shell lifecycle; §2 prevents reused window slots from stealing terminal input via `terminal_matches_window()` generation validation).
 - **Input methods**: composition for East Asian languages builds on this pipeline in [UI Accessibility, Automation and IME](../graphics/accessibility-ime.md).
 
 ## How does it compare with Windows 11 and Linux?

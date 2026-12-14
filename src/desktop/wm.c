@@ -78,6 +78,10 @@ static void end_drag(struct wm_window *w)
     drag_active = 0;
     drag_dirty_x = drag_dirty_y = 0;
     drag_dirty_w = drag_dirty_h = 0;
+    /* If terminal output arrived while dragging suppressed terminal_render(),
+     * schedule an immediate repaint now that the drag ended. */
+    if (terminal_is_dirty())
+        wm_mark_dirty();
 }
 
 static void str_copy(char *dst, const char *src, uint32_t max)
@@ -144,7 +148,10 @@ int wm_needs_redraw(void)
     input_drain_key_events();
     if (__atomic_load_n(&s_pending_close_count, __ATOMIC_ACQUIRE) > 0u)
         return 1;
-    if (terminal_is_dirty())
+    /* Exclude pending terminal damage while dragging suppresses
+     * terminal_render() so a stationary drag never spins full frames;
+     * end_drag() marks dirty on drag release. */
+    if (!drag_active && terminal_is_dirty())
         return 1;
     return (int)__atomic_load_n(&needs_redraw, __ATOMIC_SEQ_CST);
 }
@@ -348,7 +355,6 @@ static void wm_finish_destroy_slot(int handle)
     ctrl_destroy_all(handle);
     gfx_surface_destroy_ex(&w->client);
     gfx_surface_destroy_ex(&w->shadow.mask);
-    terminal_on_window_destroyed(handle);
     gallery_on_window_destroyed(handle);
 
     spin_lock_irqsave(&s_close_lock, &cflags);
@@ -571,16 +577,10 @@ int wm_get_window_rect(int handle, int32_t *x, int32_t *y,
     return 0;
 }
 
-/* Single-slot pending-close queue. A `volatile int` is enough: the IRQ
- * writer and the compositor-thread reader never access this from
- * different CPUs at the same time today (keyboard IRQ routes to the
- * BSP only, compositor runs on the BSP only), and a lost update just
- * means "the user pressed Alt+F4 twice within one frame and one of
- * them closed a window that the next frame would have closed anyway"
- * -- both outcomes are indistinguishable from the user's perspective.
- * When the queue widens to multiple pending handles, replace with an
- * atomic ring buffer and update the concurrency contract in wm.h. */
-/* pending_close_handle / pending_close_gen / s_close_lock declared above. */
+/* Per-window generation-checked deferred close state (s_pending_close_count
+ * and per-slot close_requested / close_req_gen under s_close_lock) declared
+ * above; compositor_run() drains keyboard input via wm_needs_redraw() before
+ * and after wm_handle_mouse() (both pre-render). */
 
 /* ---- Frame timing + drop oracle (desktop UI test section 10) -------- */
 
@@ -700,6 +700,20 @@ void wm_frame_stats_reset_for_test(void)
     seqlock_write_unlock(&s_frame_lock);
 }
 #endif
+
+uint32_t wm_get_window_generation(int handle)
+{
+    uint64_t cflags;
+    uint32_t gen = 0;
+
+    if (handle < 0 || handle >= WM_MAX_WINDOWS)
+        return 0;
+    spin_lock_irqsave(&s_close_lock, &cflags);
+    if (windows[handle].active && !windows[handle].closing)
+        gen = windows[handle].generation;
+    spin_unlock_irqrestore(&s_close_lock, cflags);
+    return gen;
+}
 
 void wm_bump_input_focus_rev(void)
 {
@@ -860,7 +874,7 @@ static int input_dispatch_core(struct key_event ev,
         if (ev.pressed && ctrl_char != 0 && ctrl_handle_key(focused, ctrl_char))
             return 1;
 
-        if (terminal_is_open() && terminal_get_handle() == focused) {
+        if (terminal_matches_window(focused, focused_gen)) {
             if (ev.pressed && ev.ascii != 0) {
                 terminal_key_input(ev.ascii);
                 return 1;

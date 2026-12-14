@@ -2422,7 +2422,6 @@ static void test_input_dispatch_focus_isolation_and_hid(void)
     keyboard_reset_state();
     wm_test_reset();
     terminal_test_force_close();
-    terminal_clear_shell_pid(0);
     ctrl_init();
 
     /* 1. Headless boot ordering (live_desktop == 0): Terminal open, Gallery on
@@ -2596,23 +2595,10 @@ static void test_input_dispatch_focus_isolation_and_hid(void)
                        "two distinct Alt+F4 targets both close on one drain");
     }
 
-    /* Shell launch claim resets unread terminal input so replacement shell
-     * never inherits stale commands, and failed launch release allows relaunch. */
-    terminal_clear_shell_pid(0);
-    terminal_key_input('Q');
-    TEST_ASSERT_EQ((uint64_t)terminal_has_active_shell(), (uint64_t)0,
-                   "no active shell initially");
-    TEST_ASSERT_EQ((uint64_t)terminal_try_claim_shell_launch(), (uint64_t)1,
-                   "first shell launch claim succeeds");
-    TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
-                   "claiming new shell session clears stale unread input ring");
-    TEST_ASSERT_EQ((uint64_t)terminal_try_claim_shell_launch(), (uint64_t)0,
-                   "second concurrent shell launch claim is rejected");
-    terminal_release_shell_launch();
-    TEST_ASSERT_EQ((uint64_t)terminal_has_active_shell(), (uint64_t)0,
-                   "failed launch release allows relaunch");
-
-    /* Delete on focused terminal is NOT delivered as Backspace (0x7F) */
+    /* Generation-checked terminal_matches_window rejects wrong/stale generation,
+     * and extended Delete on focused terminal is NOT delivered as Backspace (0x7F). */
+    TEST_ASSERT_EQ((uint64_t)terminal_matches_window(0, 1u), (uint64_t)0,
+                   "terminal_matches_window rejects non-matching window/generation");
     {
         struct key_event del_ev;
         del_ev.scancode = 0x53;

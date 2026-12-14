@@ -1100,13 +1100,8 @@ int desktop_handle_click(int32_t mx, int32_t my, uint8_t buttons)
 
                     /* Dispatch by label name */
                     if (item->label[0] == 'T') { /* Terminal */
-                        if (terminal_open() == 0 && terminal_try_claim_shell_launch()) {
-                            int pid = task_create(shell_loader_func, "ShellLoader");
-                            if (pid > 0)
-                                terminal_set_shell_pid((uint32_t)pid);
-                            else
-                                terminal_release_shell_launch();
-                        }
+                        terminal_open();
+                        task_create(shell_loader_func, "ShellLoader");
                     } else if (item->label[0] == 'A' && item->label[1] == 'b') { /* About */
                         int h = wm_create_window("About Impossible OS",
                                                  200, 150, 350, 180,

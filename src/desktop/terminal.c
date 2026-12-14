@@ -16,7 +16,6 @@
 #include "kernel/input.h"
 #include "kernel/klog.h"
 #include "kernel/sched/spinlock.h"
-#include "kernel/sched/task.h"
 
 /* ---- Internal state ---- */
 
@@ -34,34 +33,10 @@ static int      ring_tail;   /* next read position */
  * shell thread; irqsave so an SMP read cannot race a keyboard ISR push. */
 static spinlock_t term_input_lock = SPINLOCK_INIT;
 
-/* Window handle & shell session ownership */
-static int      term_handle = -1;
+/* Window handle + generation (prevents reused slots from matching terminal) */
+static int          term_handle = -1;
+static uint32_t     term_window_gen = 0;
 static volatile int term_dirty;  /* 1 = needs re-render */
-static uint8_t  s_term_session_initialized = 0;
-static uint32_t s_term_shell_pid = 0;
-static uint8_t  s_term_shell_launching = 0;
-static spinlock_t s_term_shell_lock = SPINLOCK_INIT;
-
-static void terminal_reset_session_buffers(void)
-{
-    int r, c;
-    uint64_t flags;
-
-    for (r = 0; r < TERM_ROWS; r++)
-        for (c = 0; c < TERM_COLS; c++)
-            term_cells[r][c] = ' ';
-
-    cursor_row = 0;
-    cursor_col = 0;
-    spin_lock_irqsave(&term_input_lock, &flags);
-    ring_head = 0;
-    ring_tail = 0;
-    spin_unlock_irqrestore(&term_input_lock, flags);
-    s_term_session_initialized = 1;
-    __atomic_store_n(&term_dirty, 1, __ATOMIC_RELEASE);
-    if (term_handle >= 0 && term_handle < WM_MAX_WINDOWS)
-        wm_mark_dirty();
-}
 
 /* ---- Colors ---- */
 #define TERM_BG   0xFF0C0C0C   /* Win11 Command Prompt black    */
@@ -108,7 +83,9 @@ static void scroll_up(void)
 
 int terminal_open(void)
 {
+    int r, c;
     int new_handle;
+    uint64_t flags;
 
     if (term_handle >= 0) {
         /* Already open: raise and focus so Start > Terminal brings it forward
@@ -127,14 +104,22 @@ int terminal_open(void)
         return -1;
     }
 
-    /* Preserve the live screen buffer, cursor, and input ring when reattaching
-     * to an active shell session so an unfinished command and prompt stay
-     * visible; clear only for a brand-new session. */
-    if (!s_term_session_initialized || !terminal_has_active_shell()) {
-        terminal_reset_session_buffers();
-    } else {
-        __atomic_store_n(&term_dirty, 1, __ATOMIC_RELEASE);
-    }
+    /* Clear text buffer */
+    for (r = 0; r < TERM_ROWS; r++)
+        for (c = 0; c < TERM_COLS; c++)
+            term_cells[r][c] = ' ';
+
+    cursor_row = 0;
+    cursor_col = 0;
+    /* Reset the input ring under the lock, THEN publish term_handle last: a
+     * keyboard IRQ / HID poll only routes to terminal_key_input once
+     * terminal_is_open() (term_handle >= 0), by which point the ring is ready. */
+    spin_lock_irqsave(&term_input_lock, &flags);
+    ring_head = 0;
+    ring_tail = 0;
+    spin_unlock_irqrestore(&term_input_lock, flags);
+    __atomic_store_n(&term_dirty, 1, __ATOMIC_RELEASE);
+    term_window_gen = wm_get_window_generation(new_handle);
     term_handle = new_handle;
 
     /* Fill window background */
@@ -153,97 +138,15 @@ void terminal_close(void)
     if (term_handle >= 0) {
         int h = term_handle;
         term_handle = -1;
+        term_window_gen = 0;
         wm_destroy_window(h);
     }
 }
 
-void terminal_on_window_destroyed(int handle)
+int terminal_matches_window(int handle, uint32_t gen)
 {
-    if (handle >= 0 && term_handle == handle)
-        term_handle = -1;
-}
-
-static int terminal_has_active_shell_locked(uint32_t *out_dead_pid)
-{
-    if (out_dead_pid)
-        *out_dead_pid = 0u;
-    if (s_term_shell_launching)
-        return 1;
-    if (s_term_shell_pid != 0u) {
-        struct task *t = task_get_by_pid(s_term_shell_pid);
-        if (t && t->state != TASK_DEAD)
-            return 1;
-        if (t && t->state == TASK_DEAD && out_dead_pid)
-            *out_dead_pid = s_term_shell_pid;
-        s_term_shell_pid = 0u;
-    }
-    return 0;
-}
-
-int terminal_has_active_shell(void)
-{
-    uint64_t flags;
-    uint32_t dead_pid = 0u;
-    int active;
-
-    spin_lock_irqsave(&s_term_shell_lock, &flags);
-    active = terminal_has_active_shell_locked(&dead_pid);
-    spin_unlock_irqrestore(&s_term_shell_lock, flags);
-    if (dead_pid != 0u)
-        task_cleanup(dead_pid);
-    return active;
-}
-
-void terminal_set_shell_pid(uint32_t pid)
-{
-    uint64_t flags;
-
-    spin_lock_irqsave(&s_term_shell_lock, &flags);
-    s_term_shell_pid = pid;
-    s_term_shell_launching = 0u;
-    spin_unlock_irqrestore(&s_term_shell_lock, flags);
-}
-
-void terminal_clear_shell_pid(uint32_t pid)
-{
-    uint64_t flags;
-
-    spin_lock_irqsave(&s_term_shell_lock, &flags);
-    if (pid == 0u || s_term_shell_pid == pid)
-        s_term_shell_pid = 0u;
-    s_term_shell_launching = 0u;
-    spin_unlock_irqrestore(&s_term_shell_lock, flags);
-}
-
-int terminal_try_claim_shell_launch(void)
-{
-    uint64_t flags;
-    uint32_t dead_pid = 0u;
-    int claimed = 0;
-
-    spin_lock_irqsave(&s_term_shell_lock, &flags);
-    if (!terminal_has_active_shell_locked(&dead_pid)) {
-        s_term_shell_launching = 1u;
-        claimed = 1;
-    }
-    spin_unlock_irqrestore(&s_term_shell_lock, flags);
-    if (dead_pid != 0u)
-        task_cleanup(dead_pid);
-    /* Reset screen and unread input ring when starting a genuinely new shell
-     * session (even if the terminal window remained open after a prior exit)
-     * so the replacement shell never inherits stale unread commands. */
-    if (claimed)
-        terminal_reset_session_buffers();
-    return claimed;
-}
-
-void terminal_release_shell_launch(void)
-{
-    uint64_t flags;
-
-    spin_lock_irqsave(&s_term_shell_lock, &flags);
-    s_term_shell_launching = 0u;
-    spin_unlock_irqrestore(&s_term_shell_lock, flags);
+    return (term_handle >= 0 && term_handle == handle &&
+            term_window_gen != 0u && term_window_gen == gen) ? 1 : 0;
 }
 
 int terminal_is_open(void)
@@ -260,10 +163,7 @@ int terminal_get_handle(void)
 
 void terminal_putchar(char c)
 {
-    /* Continue updating the live session grid even while detached (window
-     * closed with an active shell) so reopening repaints all output produced
-     * while detached. Drop only when no window or live session exists. */
-    if (term_handle < 0 && !(s_term_session_initialized && terminal_has_active_shell()))
+    if (term_handle < 0)
         return;
 
     switch (c) {
