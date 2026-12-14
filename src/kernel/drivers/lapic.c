@@ -1382,13 +1382,31 @@ void lapic_timer_init(uint32_t hz)
          (uint64_t)hz);
 }
 
+/* Overflow-safe freestanding TSC delta -> ns conversion using bounded 64-bit
+ * arithmetic (avoids __uint128_t division / __udivti3 in -nostdlib builds). */
+static uint64_t lapic_tsc_delta_to_ns(uint64_t delta, uint64_t freq_hz)
+{
+    uint64_t sec, rem;
+
+    if (freq_hz == 0ULL || delta == 0ULL)
+        return 0ULL;
+    sec = delta / freq_hz;
+    rem = delta % freq_hz;
+    while (rem > (~0ULL / 1000000000ULL) && freq_hz > 1ULL) {
+        rem >>= 1;
+        freq_hz >>= 1;
+    }
+    return sec * 1000000000ULL + (rem * 1000000000ULL) / freq_hz;
+}
+
 /* Reconcile elapsed time at heartbeat reprogramming.
  * Preferred (when tsc_elapsed_ns > 0, derived from invariant/calibrated TSC
  * anchored at the last tick/rebase):
  *   - irr_any != 0: one pending interrupt will charge 1 old period when it
- *     runs; bank any excess (tsc_elapsed_ns - old_period_ns) directly so
- *     multi-period SMIs and post-reload progress are preserved without
- *     CCR ambiguity or double-counting.
+ *     runs; include any carried_unfired_counts from a shortened one-shot and
+ *     bank excess ((carried_ns + tsc_elapsed_ns) - old_period_ns) directly so
+ *     multi-period SMIs, consecutive rebases, and post-reload progress are
+ *     preserved without CCR ambiguity or double-counting.
  *   - irr_any == 0: convert tsc_elapsed_ns into elapsed_counts for the
  *     unfired-deadline one-shot accumulator.
  * Fallback (no calibrated TSC, tsc_elapsed_ns == 0):
@@ -1396,6 +1414,7 @@ void lapic_timer_init(uint32_t hz)
 static void lapic_reconcile_elapsed(uint32_t old_hz, uint32_t old_icr,
                                     uint32_t ccr1, int irr1,
                                     uint32_t ccr2, int irr2, int was_oneshot,
+                                    uint64_t carried_unfired_counts,
                                     uint64_t tsc_elapsed_ns, uint32_t ticks_per_ms,
                                     uint64_t *out_extra_ticks,
                                     uint64_t *out_bank_ns,
@@ -1409,9 +1428,13 @@ static void lapic_reconcile_elapsed(uint32_t old_hz, uint32_t old_icr,
     if (tsc_elapsed_ns > 0ULL) {
         if (irr_any) {
             uint64_t old_period_ns = (old_hz > 0u) ? (1000000000ULL / (uint64_t)old_hz) : 0ULL;
+            uint64_t carried_ns = (ticks_per_ms > 0u)
+                ? ((carried_unfired_counts * 1000000ULL) / (uint64_t)ticks_per_ms)
+                : 0ULL;
+            uint64_t total_ns = carried_ns + tsc_elapsed_ns;
             extra_ticks = 1ULL;
-            if (tsc_elapsed_ns > old_period_ns)
-                bank_ns = tsc_elapsed_ns - old_period_ns;
+            if (total_ns > old_period_ns)
+                bank_ns = total_ns - old_period_ns;
         } else if (ticks_per_ms > 0u) {
             elapsed_counts = (tsc_elapsed_ns * (uint64_t)ticks_per_ms) / 1000000ULL;
         }
@@ -1436,13 +1459,14 @@ static void lapic_reconcile_elapsed(uint32_t old_hz, uint32_t old_icr,
 void lapic_test_reconcile_elapsed(uint32_t old_hz, uint32_t old_icr,
                                   uint32_t ccr1, int irr1,
                                   uint32_t ccr2, int irr2, int was_oneshot,
+                                  uint64_t carried_unfired_counts,
                                   uint64_t tsc_elapsed_ns, uint32_t ticks_per_ms,
                                   uint64_t *out_extra_ticks,
                                   uint64_t *out_bank_ns,
                                   uint64_t *out_elapsed_counts)
 {
     lapic_reconcile_elapsed(old_hz, old_icr, ccr1, irr1, ccr2, irr2, was_oneshot,
-                            tsc_elapsed_ns, ticks_per_ms,
+                            carried_unfired_counts, tsc_elapsed_ns, ticks_per_ms,
                             out_extra_ticks, out_bank_ns, out_elapsed_counts);
 }
 #endif
@@ -1483,6 +1507,7 @@ int lapic_timer_set_hz(uint32_t new_hz)
         uint32_t cur_lvt = lapic_read(LAPIC_REG_LVT_TIMER);
         uint32_t mask_bit = cur_lvt & LVT_MASKED;
         int was_oneshot = __atomic_load_n(&s_oneshot_armed, __ATOMIC_ACQUIRE);
+        uint64_t carried = __atomic_load_n(&s_lapic_unfired_counts, __ATOMIC_ACQUIRE);
         uint32_t old_icr = lapic_read(LAPIC_REG_TIMER_ICR);
         uint32_t ccr1 = lapic_read(LAPIC_REG_TIMER_CCR);
         int irr1 = (lapic_read(irr_reg) & irr_bit) ? 1 : 0;
@@ -1502,11 +1527,12 @@ int lapic_timer_set_hz(uint32_t new_hz)
         __atomic_store_n(&s_lapic_last_tsc, tsc_now, __ATOMIC_RELEASE);
 
         if (tsc_freq > 0ULL && tsc_prev > 0ULL && tsc_now > tsc_prev) {
-            tsc_elapsed_ns = (uint64_t)(((__uint128_t)(tsc_now - tsc_prev) * 1000000000ULL) / tsc_freq);
+            tsc_elapsed_ns = lapic_tsc_delta_to_ns(tsc_now - tsc_prev, tsc_freq);
         }
 
         lapic_reconcile_elapsed(lapic_timer_hz, old_icr, ccr1, irr1, ccr2, irr2,
-                                was_oneshot, tsc_elapsed_ns, cal_ticks_per_ms,
+                                was_oneshot, carried, tsc_elapsed_ns,
+                                cal_ticks_per_ms,
                                 &extra_ticks, &partial_ns, &elapsed_counts);
 
         if (extra_ticks != 0ULL) {

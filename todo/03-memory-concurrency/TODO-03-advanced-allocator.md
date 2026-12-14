@@ -359,6 +359,19 @@ Poll PMM free-frame count at 1 Hz; broadcast pressure level to registered callba
   - P3, plan pass at `73d3d3fc5`, `src/kernel/test/test_pressure.c:469-509`
   - Recommendation: Establish the tick and time baselines after probing, synchronize callback admission with the measured interval, and require at least one complete observed cycle before evaluating callback progress.
 
+- [ ] TSC conversion introduces an unavailable compiler runtime dependency
+  - P1, plan pass at `b49c3c783`, `src/kernel/drivers/lapic.c:1504-1505`
+  - Recommendation: Replace the division with an overflow-safe freestanding conversion using bounded 64-bit quotient and remainder arithmetic. Verify the generated object and complete kernel link.
+- [ ] Pending shortened one-shots discard previously accumulated elapsed time
+  - P2, plan pass at `b49c3c783`, `src/kernel/drivers/lapic.c:1409-1415`
+  - Recommendation: Include the carried unfired duration when reconciling a pending shortened one-shot, or preserve a logical epoch anchor across rebases. Add a regression covering two consecutive rebases with a delayed one-shot expiration.
+- [ ] Worker recovery runs only after the allocator has exhausted its frames
+  - P2, plan pass at `b49c3c783`, `src/kernel/mm/pressure.c:875-890`
+  - Recommendation: Schedule bounded initialization recovery from a kernel-owned PASSIVE_LEVEL context while frames are available, independently of allocation failure. Inject boot worker creation failure, restore availability and verify that polling, callbacks and blocking allocation recover without forcing another OOM.
+- [ ] Recovery can attach the permanent pressure worker to a user process
+  - P2, plan pass at `b49c3c783`, `src/kernel/mm/pressure.c:886-889`
+  - Recommendation: Create the worker through a persistent kernel task or dispatch recovery to a kernel-owned executor. Test successful recovery from a user allocation followed by termination of that process and subsequent pressure dispatch.
+
 
 ---
 

@@ -25,6 +25,7 @@
 #include "kernel/sched/ktimer.h"
 #include "kernel/sched/dpc.h"
 #include "kernel/sched/workqueue.h"
+#include "kernel/sched/kworker.h"
 #include "kernel/sched/task.h"
 #include "kernel/fs/vfs.h"
 #include "kernel/time/mono_clock.h"
@@ -93,6 +94,7 @@ static volatile int              s_current_level = (int)MM_PRESSURE_NORMAL;
 static volatile int              s_ready = 0;
 static volatile int              s_init_attempted = 0;
 static volatile int              s_init_busy = 0;
+static volatile int              s_init_retry_token = -1;
 static volatile int              s_dispatch_queued = 0;
 static volatile int              s_disk_flush_queued = 0;
 
@@ -247,14 +249,13 @@ static void mm_pressure_builtin_slab_reap(mm_pressure_level_t level)
         (void)fn();
 }
 
-/* Dedicated PASSIVE_LEVEL pressure worker thread (spawned at mm_pressure_init,
- * independent of sys_wq so a missing or wedged sys_wq worker can never strand
- * pressure notifications or async disk flushes). */
-static void mm_pressure_worker_fn(void *arg)
+/* Dedicated PASSIVE_LEVEL pressure worker task (spawned via task_create as a
+ * standalone persistent kernel task at mm_pressure_init, never attached to a
+ * user process and independent of sys_wq). */
+static void mm_pressure_worker_fn(void)
 {
     struct task *cur = task_current();
     struct thread *thr = thread_current();
-    (void)arg;
 
     if (!cur || !thr)
         return;
@@ -308,7 +309,7 @@ static int mm_pressure_start_fallback_worker(void)
         return 0;
 #endif
     if (__atomic_exchange_n(&s_worker_started, 1, __ATOMIC_ACQ_REL) == 0) {
-        if (kthread_create(mm_pressure_worker_fn, (void *)0, 16384u) < 0) {
+        if (task_create(mm_pressure_worker_fn, "mm_pressure") < 0) {
             __atomic_store_n(&s_worker_started, 0, __ATOMIC_RELEASE);
             return 0;
         }
@@ -937,6 +938,12 @@ uintptr_t pmm_alloc_frame_wait(uint32_t timeout_ms)
     return phys;
 }
 
+static void mm_pressure_init_retry_cb(void *ctx)
+{
+    (void)ctx;
+    mm_pressure_init();
+}
+
 void mm_pressure_init(void)
 {
     uint64_t first_ticks;
@@ -954,13 +961,19 @@ void mm_pressure_init(void)
         return;
     }
 
-    /* Spawn our dedicated PASSIVE_LEVEL pressure worker kthread before
-     * publishing readiness. This avoids any dependency on sys_wq or
-     * workqueue_create()'s worker_pid startup race. If kthread_create fails
-     * under extreme OOM, leave s_ready=0 so retries stay idempotent. */
+    /* Spawn our dedicated persistent kernel task (task_create) before
+     * publishing readiness. If creation fails transiently under boot OOM,
+     * schedule a 1 s PASSIVE_LEVEL recovery callback on kworker so recovery
+     * runs while frames are available (never waiting for another OOM). */
     if (!mm_pressure_start_fallback_worker()) {
+        if (__atomic_load_n(&s_init_retry_token, __ATOMIC_ACQUIRE) < 0 &&
+            kworker_is_started()) {
+            int tok = kworker_register(mm_pressure_init_retry_cb, (void *)0, 1000u);
+            if (tok >= 0)
+                __atomic_store_n(&s_init_retry_token, tok, __ATOMIC_RELEASE);
+        }
         klog(LOG_WARN, "MM",
-             "pressure: dedicated worker kthread failed -- remaining unready (will retry)");
+             "pressure: dedicated worker task failed -- remaining unready (scheduled kworker retry)");
         __atomic_store_n(&s_init_busy, 0, __ATOMIC_RELEASE);
         return;
     }
@@ -993,6 +1006,11 @@ void mm_pressure_init(void)
     KeSetTimer(&s_poll_timer, system_get_ticks() + first_ticks, &s_poll_dpc);
 
     __atomic_store_n(&s_ready, 1, __ATOMIC_RELEASE);
+    {
+        int tok = __atomic_exchange_n(&s_init_retry_token, -1, __ATOMIC_ACQ_REL);
+        if (tok >= 0)
+            (void)kworker_unregister(tok);
+    }
     __atomic_store_n(&s_init_busy, 0, __ATOMIC_RELEASE);
     klog(LOG_INFO, "MM",
          "pressure: 4 levels armed (LOW<64M HIGH<16M CRIT<4M, 1 Hz, %u-tick hysteresis)",

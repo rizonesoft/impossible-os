@@ -52,9 +52,15 @@ static uint64_t test_independent_ns(int *out_independent)
     uint64_t hz = mono_tsc_hz();
     if (hz > 0ULL) {
         uint64_t raw = mono_tsc_raw();
+        uint64_t sec = raw / hz;
+        uint64_t rem = raw % hz;
+        while (rem > (~0ULL / 1000000000ULL) && hz > 1ULL) {
+            rem >>= 1;
+            hz >>= 1;
+        }
         if (out_independent)
             *out_independent = 1;
-        return (uint64_t)(((__uint128_t)raw * 1000000000ULL) / hz);
+        return sec * 1000000000ULL + (rem * 1000000000ULL) / hz;
     }
     if (out_independent)
         *out_independent = 0;
@@ -532,6 +538,7 @@ static void test_pressure_timer_resolution_resilience(void)
         extern void lapic_test_reconcile_elapsed(uint32_t old_hz, uint32_t old_icr,
                                                  uint32_t ccr1, int irr1,
                                                  uint32_t ccr2, int irr2, int was_oneshot,
+                                                 uint64_t carried_unfired_counts,
                                                  uint64_t tsc_elapsed_ns, uint32_t ticks_per_ms,
                                                  uint64_t *out_extra_ticks,
                                                  uint64_t *out_bank_ns,
@@ -541,21 +548,30 @@ static void test_pressure_timer_resolution_resilience(void)
         uint64_t elapsed = 0ULL;
 
         lapic_test_reconcile_elapsed(2000u, 500u, 400u, 0, 200u, 1, 0,
-                                     1300000ULL, 1000u,
+                                     0ULL, 1300000ULL, 1000u,
                                      &extra, &bank_ns, &elapsed);
         TEST_ASSERT_EQ(extra, 1ULL, "multi-expiration SMI banks single pending IRR tick");
         TEST_ASSERT_EQ(bank_ns, 800000ULL,
                        "multi-expiration SMI banks missed period + reload progress (800 us)");
 
+        /* Shortened one-shot carrying 400 us unfired counts + 300 us stall at
+         * 2000 Hz (500 us period) must total 700 us = 1 tick + 200 us excess. */
+        lapic_test_reconcile_elapsed(2000u, 100u, 0u, 1, 0u, 1, 1,
+                                     400ULL, 300000ULL, 1000u,
+                                     &extra, &bank_ns, &elapsed);
+        TEST_ASSERT_EQ(extra, 1ULL, "shortened one-shot rebase banks pending IRR tick");
+        TEST_ASSERT_EQ(bank_ns, 200000ULL,
+                       "shortened one-shot preserves carried 400 us + 300 us = 700 us total");
+
         lapic_test_reconcile_elapsed(2000u, 500u, 10u, 0, 5u, 1, 0,
-                                     515000ULL, 1000u,
+                                     0ULL, 515000ULL, 1000u,
                                      &extra, &bank_ns, &elapsed);
         TEST_ASSERT_EQ(extra, 1ULL, "SMI-after-CCR2 banks single pending IRR tick");
         TEST_ASSERT_EQ(bank_ns, 15000ULL,
                        "SMI-after-CCR2 banks only 15 us excess (no outgoing-period double-count)");
 
         lapic_test_reconcile_elapsed(2000u, 500u, 10u, 0, 5u, 1, 0,
-                                     0ULL, 1000u,
+                                     0ULL, 0ULL, 1000u,
                                      &extra, &bank_ns, &elapsed);
         TEST_ASSERT_EQ(extra, 1ULL, "no-TSC post-CCR2 expiration banks pending tick");
         TEST_ASSERT_EQ(bank_ns, 0ULL, "no-TSC post-CCR2 expiration does not double-count");
