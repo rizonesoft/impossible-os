@@ -336,6 +336,16 @@ Poll PMM free-frame count at 1 Hz; broadcast pressure level to registered callba
   - P3, plan pass at `21e3c309e`, `src/kernel/test/test_pressure.c:48-56`
   - Recommendation: Exercise the LAPIC fallback with a separately qualified elapsed-time reference, or explicitly report independent timing coverage as unavailable. Verify the active source and require actual resolution transitions during the storm.
 
+- [ ] A dead sys_wq worker still strands every pressure notification
+  - P2, plan pass at `df0a127f2`, `src/kernel/mm/pressure.c:966-974`
+  - Recommendation: Bind the primary worker to its queue before making it runnable, or require a positive worker startup acknowledgement before selecting sys_wq. Exercise preemption between task publication and creator return.
+- [ ] The two-sample LAPIC snapshot still loses reload progress across firmware interruptions
+  - P2, plan pass at `df0a127f2`, `src/kernel/drivers/lapic.c:1434-1445`
+  - Recommendation: Use an independent elapsed-time reference where available to reconcile delayed snapshots, and explicitly handle the ambiguous fallback case. Add a deterministic snapshot regression with irr1 clear, irr2 set and a post-reload ccr2 below ccr1.
+- [ ] The storm regression counts refused and unchanged requests as real transitions
+  - P3, plan pass at `df0a127f2`, `src/kernel/test/test_pressure.c:475-497`
+  - Recommendation: Require successful workqueue admission and verify both actual resolution and system_get_freq() after each set and release. Count complete observed 65-to-64 Hz cycles and explicitly report unsupported or overridden configurations.
+
 
 ---
 

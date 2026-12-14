@@ -463,7 +463,7 @@ static void test_pressure_timer_resolution_resilience(void)
 
     mm_pressure_test_restore(&saved);
 
-    /* Live pre-expiration 64/65 Hz resolution storm WITHOUT voluntary yield:
+/* Live pre-expiration 64/65 Hz resolution storm WITHOUT voluntary yield:
      * verify LAPIC deadline preservation keeps timer ticks firing and lets
      * sys_wq execute queued callbacks instead of starving indefinitely. */
     if (mm_pressure_is_ready() && sys_wq) {
@@ -472,24 +472,37 @@ static void test_pressure_timer_resolution_resilience(void)
         int has_ind = 0;
         uint64_t ind0 = test_independent_ns(&has_ind);
         uint32_t iters = 0;
-        uint32_t transitions = 0;
-        int raised_65 = (KeSetTimerResolution(153846u, 1, &actual) == STATUS_SUCCESS);
+        uint32_t complete_cycles = 0;
+        int probe_set_ok = (KeSetTimerResolution(153846u, 1, &actual) == STATUS_SUCCESS &&
+                            actual <= 153846u && system_get_freq() >= 65u);
+        int probe_rel_ok = 0;
 
-        if (raised_65) {
+        if (probe_set_ok) {
+            probe_rel_ok = (KeSetTimerResolution(153846u, 0, &actual) == STATUS_SUCCESS &&
+                            actual == TIMER_RES_DEFAULT && system_get_freq() == 64u);
+        } else {
             (void)KeSetTimerResolution(153846u, 0, &actual);
+        }
+
+        if (probe_set_ok && probe_rel_ok) {
+            int enq;
             __atomic_store_n(&s_storm_wq_ran, 0u, __ATOMIC_RELEASE);
-            if (workqueue_enqueue(sys_wq, test_storm_wq_cb, (void *)0) == 1) {
+            enq = workqueue_enqueue(sys_wq, test_storm_wq_cb, (void *)0);
+            TEST_ASSERT_EQ(enq, 1, "workqueue admitted storm callback");
+            if (enq == 1) {
                 while (!__atomic_load_n(&s_storm_wq_ran, __ATOMIC_ACQUIRE)) {
-                    if (KeSetTimerResolution(153846u, 1, &actual) == STATUS_SUCCESS)
-                        transitions++;
-                    if (KeSetTimerResolution(153846u, 0, &actual) == STATUS_SUCCESS)
-                        transitions++;
+                    int s_ok = (KeSetTimerResolution(153846u, 1, &actual) == STATUS_SUCCESS &&
+                                actual <= 153846u && system_get_freq() >= 65u);
+                    int r_ok = (KeSetTimerResolution(153846u, 0, &actual) == STATUS_SUCCESS &&
+                                actual == TIMER_RES_DEFAULT && system_get_freq() == 64u);
+                    if (s_ok && r_ok)
+                        complete_cycles++;
                     iters++;
                     if ((test_independent_ns((int *)0) - ind0) > 250000000ULL || iters > 50000u)
                         break;
                 }
-                TEST_ASSERT(transitions > 0u,
-                            "resolution storm executed real 64/65 Hz transitions");
+                TEST_ASSERT(complete_cycles > 0u,
+                            "resolution storm completed real observed 65->64 Hz cycles");
                 TEST_ASSERT_EQ(__atomic_load_n(&s_storm_wq_ran, __ATOMIC_ACQUIRE), 1u,
                                "sys_wq callback ran during non-yielding 64/65 Hz resolution storm");
                 TEST_ASSERT(system_get_ticks() > ticks0,
@@ -497,14 +510,42 @@ static void test_pressure_timer_resolution_resilience(void)
             }
         } else {
             klog(LOG_INFO, "TEST",
-                 "pressure: 64/65 Hz storm skipped (backend refused 65 Hz, src=%s)",
-                 mono_clock_source_name());
+                 "pressure: 64/65 Hz storm skipped (backend fixed or overridden, actual=%u freq=%u src=%s)",
+                 (uint64_t)actual, (uint64_t)system_get_freq(), mono_clock_source_name());
         }
         if (!has_ind) {
             klog(LOG_INFO, "TEST",
                  "pressure: independent TSC counter unavailable (active src=%s)",
                  mono_clock_source_name());
         }
+    }
+
+    /* Deterministic LAPIC pre-quiesce snapshot reconciliation regression:
+     * irr1=0, irr2=1, periodic mode, ccr2 <= ccr1 across an SMI lasting longer
+     * than ccr1's remaining countdown must bank BOTH the pending tick AND the
+     * post-reload elapsed fraction (old_icr - ccr2). */
+    {
+        extern void lapic_test_reconcile_snapshot(uint32_t old_icr, uint32_t ccr1, int irr1,
+                                                  uint32_t ccr2, int irr2, int was_oneshot,
+                                                  uint64_t snap_ns, uint32_t ticks_per_ms,
+                                                  uint64_t *out_extra_ticks,
+                                                  uint64_t *out_elapsed_counts);
+        uint64_t extra = 0ULL;
+        uint64_t elapsed = 0ULL;
+        /* 2000 Hz at 1000 ticks/ms -> old_icr=500 (500 us). ccr1=400 (400 us left),
+         * SMI lasts 700 us (snap_ns=700000 > ccr1_ns=400000), ccr2=200 (300 us into
+         * reloaded period, with ccr2 <= ccr1). */
+        lapic_test_reconcile_snapshot(500u, 400u, 0, 200u, 1, 0, 700000ULL, 1000u,
+                                      &extra, &elapsed);
+        TEST_ASSERT_EQ(extra, 1ULL, "SMI-reloaded snapshot banks pending tick");
+        TEST_ASSERT_EQ(elapsed, 300ULL,
+                       "SMI-reloaded snapshot preserves post-reload elapsed counts when ccr2 <= ccr1");
+
+        /* Normal post-ccr2 expiration (snap_ns=1000 < ccr1_ns=10000): elapsed=0. */
+        lapic_test_reconcile_snapshot(500u, 10u, 0, 5u, 1, 0, 1000ULL, 1000u,
+                                      &extra, &elapsed);
+        TEST_ASSERT_EQ(extra, 1ULL, "post-ccr2 expiration banks pending tick");
+        TEST_ASSERT_EQ(elapsed, 0ULL, "post-ccr2 expiration does not double-count ccr2");
     }
 
     /* Missing sys_wq regression (separate from temporary queue saturation):

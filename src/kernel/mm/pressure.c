@@ -244,17 +244,9 @@ static void mm_pressure_builtin_slab_reap(mm_pressure_level_t level)
         (void)fn();
 }
 
-/* Return sys_wq when available (unless hidden by test). */
-static workqueue_t *mm_pressure_active_wq(void)
-{
-#ifdef KERNEL_TESTS
-    if (__atomic_load_n(&s_test_hide_sys_wq, __ATOMIC_ACQUIRE))
-        return (workqueue_t *)0;
-#endif
-    return __atomic_load_n(&sys_wq, __ATOMIC_ACQUIRE);
-}
-
-/* Dedicated PASSIVE_LEVEL fallback worker thread. */
+/* Dedicated PASSIVE_LEVEL pressure worker thread (spawned at mm_pressure_init,
+ * independent of sys_wq so a missing or wedged sys_wq worker can never strand
+ * pressure notifications or async disk flushes). */
 static void mm_pressure_worker_fn(void *arg)
 {
     struct task *cur = task_current();
@@ -280,6 +272,8 @@ static void mm_pressure_worker_fn(void *arg)
         __atomic_store_n(&s_worker_kick, 0, __ATOMIC_RELEASE);
         __atomic_store_n(&s_dispatch_queued, 0, __ATOMIC_RELEASE);
         mm_pressure_dispatch_pending();
+        if (__atomic_exchange_n(&s_disk_flush_queued, 0, __ATOMIC_ACQ_REL))
+            mm_pressure_flush_all_disks();
 
         spin_lock_irqsave(&s_worker_lock, &flags);
         if (!__atomic_load_n(&s_worker_kick, __ATOMIC_ACQUIRE)) {
@@ -288,7 +282,7 @@ static void mm_pressure_worker_fn(void *arg)
             spin_lock_irqsave(&s_pressure_lock, &pflags);
             pending = s_pending_count;
             spin_unlock_irqrestore(&s_pressure_lock, pflags);
-            if (pending == 0u) {
+            if (pending == 0u && !__atomic_load_n(&s_disk_flush_queued, __ATOMIC_ACQUIRE)) {
                 thr->state = THREAD_BLOCKED;
                 should_sleep = 1;
             }
@@ -320,6 +314,10 @@ static int mm_pressure_wake_fallback_worker(void)
     uint64_t flags;
     int started;
 
+#ifdef KERNEL_TESTS
+    if (__atomic_load_n(&s_test_fail_enqueue, __ATOMIC_ACQUIRE))
+        return 0;
+#endif
     spin_lock_irqsave(&s_worker_lock, &flags);
     started = __atomic_load_n(&s_worker_started, __ATOMIC_ACQUIRE);
     if (started) {
@@ -334,32 +332,10 @@ static int mm_pressure_wake_fallback_worker(void)
     return started;
 }
 
-/* Wrapper around workqueue_enqueue (returns 1 on success, 0 on failure). */
-static int mm_pressure_wq_submit(work_fn_t fn, void *arg)
-{
-    workqueue_t *wq;
-#ifdef KERNEL_TESTS
-    if (__atomic_load_n(&s_test_fail_enqueue, __ATOMIC_ACQUIRE))
-        return 0;
-#endif
-    wq = mm_pressure_active_wq();
-    if (!wq)
-        return 0;
-    return workqueue_enqueue(wq, fn, arg);
-}
-
-/* Async workqueue wrapper for disk flush triggered by direct reclaim. */
-static void mm_pressure_disk_flush_wq(void *arg)
-{
-    (void)arg;
-    __atomic_store_n(&s_disk_flush_queued, 0, __ATOMIC_RELEASE);
-    mm_pressure_flush_all_disks();
-}
-
 static void mm_pressure_queue_async_disk_flush(void)
 {
     if (__atomic_exchange_n(&s_disk_flush_queued, 1, __ATOMIC_ACQ_REL) == 0) {
-        if (mm_pressure_wq_submit(mm_pressure_disk_flush_wq, (void *)0) == 0) {
+        if (mm_pressure_wake_fallback_worker() == 0) {
             __atomic_store_n(&s_disk_flush_queued, 0, __ATOMIC_RELEASE);
         } else {
 #ifdef KERNEL_TESTS
@@ -383,14 +359,7 @@ static uint64_t mm_pressure_direct_reclaim_bounded(void)
     return reclaimed;
 }
 
-/* ---- Workqueue dispatch for pressure transitions ------------------------- */
-
-static void mm_pressure_dispatch_wq(void *arg)
-{
-    (void)arg;
-    __atomic_store_n(&s_dispatch_queued, 0, __ATOMIC_RELEASE);
-    mm_pressure_dispatch_pending();
-}
+/* ---- Dedicated kthread dispatch for pressure transitions ----------------- */
 
 static void mm_pressure_schedule_dispatch(void)
 {
@@ -402,12 +371,10 @@ static void mm_pressure_schedule_dispatch(void)
     }
 #endif
     if (__atomic_exchange_n(&s_dispatch_queued, 1, __ATOMIC_ACQ_REL) == 0) {
-        if (mm_pressure_wq_submit(mm_pressure_dispatch_wq, (void *)0) != 0)
+        if (mm_pressure_wake_fallback_worker())
             return;
-        if (!mm_pressure_active_wq() && mm_pressure_wake_fallback_worker())
-            return;
-        /* Enqueue failed (e.g. sys_wq saturated): release queued flag so
-         * the next sample/tick retries the preserved FIFO transitions. */
+        /* Dispatch unavailable: release queued flag so the next sample/tick
+         * retries the preserved FIFO transitions. */
         __atomic_store_n(&s_dispatch_queued, 0, __ATOMIC_RELEASE);
     }
 }
@@ -963,13 +930,13 @@ void mm_pressure_init(void)
     if (__atomic_load_n(&s_ready, __ATOMIC_ACQUIRE))
         return;
 
-    /* Require a working PASSIVE_LEVEL dispatch worker before publishing
-     * readiness: prefer sys_wq, else spawn our dedicated fallback kthread. If
-     * both fail under extreme OOM, leave s_ready=0 so a later init retry
-     * remains idempotent and notifications are never stranded silently. */
-    if (!mm_pressure_active_wq() && !mm_pressure_start_fallback_worker()) {
+    /* Spawn our dedicated PASSIVE_LEVEL pressure worker kthread before
+     * publishing readiness. This avoids any dependency on sys_wq or
+     * workqueue_create()'s worker_pid startup race. If kthread_create fails
+     * under extreme OOM, leave s_ready=0 so retries stay idempotent. */
+    if (!mm_pressure_start_fallback_worker()) {
         klog(LOG_WARN, "MM",
-             "pressure: sys_wq absent and fallback kthread failed -- remaining unready");
+             "pressure: dedicated worker kthread failed -- remaining unready");
         return;
     }
 

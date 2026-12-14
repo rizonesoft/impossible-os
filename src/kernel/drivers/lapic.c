@@ -1377,6 +1377,58 @@ void lapic_timer_init(uint32_t hz)
          (uint64_t)hz);
 }
 
+/* Pure reconciliation of the LAPIC pre-quiesce snapshot (ccr1 -> irr1 ->
+ * ccr2 -> ICR=0 -> irr2). Uses snap_ns (independent TSC delta between ccr1
+ * and ccr2 when available) to detect a periodic reload across an SMI even
+ * when ccr2 <= ccr1. */
+static void lapic_reconcile_snapshot(uint32_t old_icr, uint32_t ccr1, int irr1,
+                                     uint32_t ccr2, int irr2, int was_oneshot,
+                                     uint64_t snap_ns, uint32_t ticks_per_ms,
+                                     uint64_t *out_extra_ticks,
+                                     uint64_t *out_elapsed_counts)
+{
+    uint64_t extra_ticks = 0ULL;
+    uint64_t elapsed_counts = 0ULL;
+
+    if (irr1) {
+        /* Expiration happened before ccr2 was read: ccr2 is unambiguously
+         * in the reloaded period (for periodic mode). */
+        extra_ticks = 1ULL;
+        if (!was_oneshot && old_icr > ccr2)
+            elapsed_counts = (uint64_t)(old_icr - ccr2);
+    } else if (irr2) {
+        extra_ticks = 1ULL;
+        if (!was_oneshot && old_icr > ccr2) {
+            int reloaded_before_ccr2 = (ccr2 > ccr1);
+            if (!reloaded_before_ccr2 && snap_ns > 0ULL && ticks_per_ms > 0u) {
+                uint64_t ccr1_ns = ((uint64_t)ccr1 * 1000000ULL) / (uint64_t)ticks_per_ms;
+                if (snap_ns > ccr1_ns)
+                    reloaded_before_ccr2 = 1;
+            }
+            if (reloaded_before_ccr2)
+                elapsed_counts = (uint64_t)(old_icr - ccr2);
+        }
+    } else if (old_icr > ccr2) {
+        elapsed_counts = (uint64_t)(old_icr - ccr2);
+    }
+
+    *out_extra_ticks = extra_ticks;
+    *out_elapsed_counts = elapsed_counts;
+}
+
+#ifdef KERNEL_TESTS
+void lapic_test_reconcile_snapshot(uint32_t old_icr, uint32_t ccr1, int irr1,
+                                   uint32_t ccr2, int irr2, int was_oneshot,
+                                   uint64_t snap_ns, uint32_t ticks_per_ms,
+                                   uint64_t *out_extra_ticks,
+                                   uint64_t *out_elapsed_counts)
+{
+    lapic_reconcile_snapshot(old_icr, ccr1, irr1, ccr2, irr2, was_oneshot,
+                             snap_ns, ticks_per_ms,
+                             out_extra_ticks, out_elapsed_counts);
+}
+#endif
+
 int lapic_timer_set_hz(uint32_t new_hz)
 {
     uint32_t icr;
@@ -1403,21 +1455,24 @@ int lapic_timer_set_hz(uint32_t new_hz)
 
     /* Quiesce the outgoing countdown (Intel SDM Vol 3A 10.5.4: writing ICR=0
      * stops the LAPIC timer immediately) BEFORE sampling post-quiesce IRR and
-     * publishing the new epoch. Sampling irr_before -> old_ccr -> ICR=0 ->
-     * irr_after reconciles BOTH a pending periodic expiration AND any elapsed
-     * fraction of the reloaded period, and preserving unfired counts in a
-     * shortened one-shot guarantees rapid repeated rate changes cannot starve
-     * the scheduler tick, DPC drain, or workqueues. */
+     * publishing the new epoch. Two-sample ccr1 -> irr1 -> ccr2 -> ICR=0 ->
+     * irr2 plus independent TSC delta reconciles both pending periodic
+     * expiration and reloaded-period progress even across an SMI. */
     {
+        extern uint64_t boot_timing_tsc_freq(void);
         uint32_t irr_reg = 0x200u + (((uint32_t)LAPIC_TIMER_VECTOR >> 5) * 0x10u);
         uint32_t irr_bit = 1u << ((uint32_t)LAPIC_TIMER_VECTOR & 31u);
         uint32_t cur_lvt = lapic_read(LAPIC_REG_LVT_TIMER);
         uint32_t mask_bit = cur_lvt & LVT_MASKED;
         int was_oneshot = __atomic_load_n(&s_oneshot_armed, __ATOMIC_ACQUIRE);
         uint32_t old_icr = lapic_read(LAPIC_REG_TIMER_ICR);
+        uint64_t tsc0 = lapic_rdtsc();
         uint32_t ccr1 = lapic_read(LAPIC_REG_TIMER_CCR);
         int irr1 = (lapic_read(irr_reg) & irr_bit) ? 1 : 0;
         uint32_t ccr2 = lapic_read(LAPIC_REG_TIMER_CCR);
+        uint64_t tsc1 = lapic_rdtsc();
+        uint64_t tsc_freq = boot_timing_tsc_freq();
+        uint64_t snap_ns = 0ULL;
         int irr2;
         uint64_t elapsed_counts = 0ULL;
         uint64_t extra_ticks = 0ULL;
@@ -1426,25 +1481,13 @@ int lapic_timer_set_hz(uint32_t new_hz)
         lapic_write(LAPIC_REG_TIMER_ICR, 0u);
         irr2 = (lapic_read(irr_reg) & irr_bit) ? 1 : 0;
 
-        if (irr1) {
-            /* Expiration happened before ccr2 was read: ccr2 is unambiguously
-             * in the reloaded period (for periodic mode). */
-            extra_ticks = 1ULL;
-            if (!was_oneshot && old_icr > ccr2)
-                elapsed_counts = (uint64_t)(old_icr - ccr2);
-        } else if (irr2) {
-            extra_ticks = 1ULL;
-            /* If the down-counter jumped upward (ccr2 > ccr1), periodic reload
-             * happened between ccr1 and ccr2 so ccr2 is already in the reloaded
-             * period; capture its elapsed progress too. Otherwise expiration
-             * occurred between ccr2 and ICR=0 with ccr2 at the bottom. */
-            if (!was_oneshot && ccr2 > ccr1 && old_icr > ccr2)
-                elapsed_counts = (uint64_t)(old_icr - ccr2);
-            else
-                elapsed_counts = 0ULL;
-        } else if (old_icr > ccr2) {
-            elapsed_counts = (uint64_t)(old_icr - ccr2);
+        if (tsc_freq > 0ULL && tsc1 > tsc0) {
+            snap_ns = (uint64_t)(((__uint128_t)(tsc1 - tsc0) * 1000000000ULL) / tsc_freq);
         }
+
+        lapic_reconcile_snapshot(old_icr, ccr1, irr1, ccr2, irr2, was_oneshot,
+                                 snap_ns, cal_ticks_per_ms,
+                                 &extra_ticks, &elapsed_counts);
 
         if (extra_ticks != 0ULL) {
             if (elapsed_counts > 0ULL) {
