@@ -760,13 +760,15 @@ def _restore_and_check_dirty(wt: Path, head: str) -> str:
                  if ln and ln != "?? .boot-conf.lock"]
     if untracked:
         return "untracked: " + ", ".join(untracked[:8])
+    ignored = git(wt, "status", "--porcelain", "--ignored=matching", "--untracked-files=normal").stdout
+    bad_ign = [ln for ln in ignored.splitlines() if ln.startswith("!! ") and not check_output(ln[3:])]
+    if bad_ign:
+        return "ignored: " + ", ".join(bad_ign[:8])
     return ""
 
 
 def tree_dirty_detail(wt: Path, head: str) -> str:
-    """Empty string when the candidate tree is clean; otherwise a compact diagnostic naming what changed.
-    Compares tracked and untracked-not-ignored paths only (git-ignored files such as compile_commands.json
-    or hook state are never part of any commit)."""
+    """Empty string when the candidate tree is clean; otherwise a compact diagnostic naming what changed."""
     def g(*args, check=True):
         return git(wt, *args, check=check)
 
@@ -780,6 +782,10 @@ def tree_dirty_detail(wt: Path, head: str) -> str:
                  if ln and ln != "?? .boot-conf.lock"]
     if untracked:
         return "untracked: " + ", ".join(untracked[:8])
+    ignored = g("status", "--porcelain", "--ignored=matching", "--untracked-files=normal").stdout
+    bad_ign = [ln for ln in ignored.splitlines() if ln.startswith("!! ") and not check_output(ln[3:])]
+    if bad_ign:
+        return "ignored: " + ", ".join(bad_ign[:8])
     return ""
 
 
@@ -796,6 +802,7 @@ _EXPECTED_EXACT_OUTPUTS = frozenset({
     ".build.lock",
     ".build_number",
     ".claude/state/suite-receipts.json",
+    "compile_commands.json",
     "include/build_info.h",
     "src/boot/uefi/.uefi-cflags.stamp",
 })
@@ -804,20 +811,24 @@ _EXPECTED_EXACT_OUTPUTS = frozenset({
 def check_output(path: str) -> bool:
     """An ignored path a check is expected to leave: the top-level build directory, a tool cache at
     the top, exact build/lock/receipt/generated files (`.boot-conf.lock`, `.build.lock`,
-    `.build_number`, `.claude/state/suite-receipts.json`, `include/build_info.h`,
+    `.build_number`, `.claude/state/suite-receipts.json`, `compile_commands.json`, `include/build_info.h`,
     `src/boot/uefi/.uefi-cflags.stamp`), git-ignored harness hook state (`.claude/state/*`,
-    `.claude/overnight/*`), or direct UEFI loader compiled outputs (`src/boot/uefi/*.o`,
-    `*.d`, `*.so`), none of which any build searches for sources. Anything else ignored
-    (src/kernel/build/x.c, stray .c/.h/.asm files, or __pycache__ under src/) is still rejected."""
+    `.claude/overnight/*`), Python bytecode caches under `scripts/` or `.claude/`, or direct UEFI loader
+    compiled outputs (`src/boot/uefi/*.o`, `*.d`, `*.so`), none of which any build searches for sources.
+    Anything else ignored (src/kernel/build/x.c, stray .c/.h/.asm files, or __pycache__ under src/) is
+    still rejected."""
     clean = path.strip('"').rstrip("/")
     if clean in _EXPECTED_EXACT_OUTPUTS:
         return True
     if clean in (".claude/state", ".claude/overnight") or clean.startswith((".claude/state/", ".claude/overnight/")):
         return True
+    parts = clean.split("/")
+    if parts[0] in ("scripts", ".claude") and "__pycache__" in parts:
+        return True
     if clean.startswith("src/boot/uefi/") and "/" not in clean[len("src/boot/uefi/"):]:
         if clean.endswith((".o", ".d", ".so")):
             return True
-    return clean.split("/")[0] in ("build", ".pytest_cache", ".ruff_cache")
+    return parts[0] in ("build", ".pytest_cache", ".ruff_cache")
 
 
 SHADOW_VERIFIER_REV = 2  # rev 2: unstamped shadow uses todo-plan.py --check --ignore-freshness for todo/ paths

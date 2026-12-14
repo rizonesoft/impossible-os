@@ -2371,7 +2371,7 @@ def test_tree_dirty_ignores_gitignored_check_outputs_like_compile_commands(fx):
     """(b) Git-ignored files written by checks (e.g. compile_commands.json, hook state) do not make
     _clean_check_tree() or tree_dirty_detail() report the candidate dirty; untracked non-ignored files do."""
     repo = fx["repo"]
-    head = commit(repo, {".gitignore": "compile_commands.json\n.claude/\n"}, "gitignore")
+    head = commit(repo, {".gitignore": "compile_commands.json\n.claude/state/\n.claude/overnight/\n"}, "gitignore")
     (repo / "compile_commands.json").write_text("[]\n")
     (repo / ".claude" / "state").mkdir(parents=True, exist_ok=True)
     (repo / ".claude" / "state" / "session.json").write_text("{}\n")
