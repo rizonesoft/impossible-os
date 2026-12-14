@@ -659,13 +659,24 @@ static uint64_t s_cap_for_mib(uint32_t mib)
     return heap_get_total() > cap ? heap_get_total() : cap;
 }
 
-/* A LAST_SET watcher on SYSTEM\Memory records the cap it sees. */
+/* A LAST_SET watcher on SYSTEM\\Memory records the cap it sees and tries
+ * an allocation that needs growth past the lowered cap. */
 static uint64_t s_cap_seen_by_watcher;
+static size_t   s_watch_grow_sz;
+static int      s_watch_grow_got;
 static void heap_cap_watch_cb(const char *key_path, uint32_t change_type,
                               const char *value_name, void *ctx)
 {
+    void *p;
+
     (void)key_path; (void)change_type; (void)value_name; (void)ctx;
     s_cap_seen_by_watcher = heap_get_max();
+    if (!s_watch_grow_sz)
+        return;
+    p = kmalloc(s_watch_grow_sz);
+    s_watch_grow_got = p != NULL;
+    if (p)
+        kfree(p);
 }
 
 /* The cap follows the HeapMaxMiB the tree holds, whichever mutation moved it,
@@ -686,18 +697,43 @@ static void test_heap_cap_follows_registry_binding(void)
                    "Memory holds HeapMaxMiB=20");
     TEST_ASSERT_EQ(heap_get_max(), s_cap_for_mib(20U), "the cap is 20 MiB");
 
-    /* A watcher hears of a lowered cap only once the heap enforces it. */
-    id = reg_notify_register(mem, REG_NOTIFY_CHANGE_LAST_SET, 0, heap_cap_watch_cb,
-                             (void *)0, 0);
-    TEST_ASSERT(id != 0, "a LAST_SET watcher on Memory");
-    s_cap_seen_by_watcher = 0;
-    TEST_ASSERT_EQ(RegSetValueEx(mem, "HeapMaxMiB", 0, REG_DWORD,
-                                 (const uint8_t *)&v24, sizeof(v24)), ERROR_SUCCESS,
-                   "HeapMaxMiB=24");
-    TEST_ASSERT_EQ(s_cap_seen_by_watcher, s_cap_for_mib(24U),
-                   "the watcher saw the new cap already enforced");
-    if (id)
-        RegUnregisterNotify(id);
+    /* A watcher hears of a lowered cap only once the heap enforces it: a high
+     * cap that admits a growth, then a low one at the committed total. */
+    {
+        uint64_t mib = 1024ULL * 1024ULL;
+        size_t sz = (size_t)(heap_test_largest_free_block() + 4096ULL);
+        uint64_t grow = heap_test_growth_bytes_for(sz);
+        uint32_t lo = (uint32_t)((heap_get_total() + mib - 1ULL) / mib);
+        uint32_t hi = (uint32_t)((heap_get_total() + grow + mib - 1ULL) / mib) + 1U;
+        uint32_t segs = heap_get_segment_count();
+
+        if (hi > 256U || !grow) {
+            TEST_SKIP("cap-lowering fixture: no growth fits under the 256 MiB clamp");
+        } else {
+            TEST_ASSERT_EQ(RegSetValueEx(mem, "HeapMaxMiB", 0, REG_DWORD,
+                                         (const uint8_t *)&hi, sizeof(hi)), ERROR_SUCCESS,
+                           "a cap that admits the growth");
+            id = reg_notify_register(mem, REG_NOTIFY_CHANGE_LAST_SET, 0, heap_cap_watch_cb,
+                                     (void *)0, 0);
+            TEST_ASSERT(id != 0, "a LAST_SET watcher on Memory");
+            s_cap_seen_by_watcher = 0;
+            s_watch_grow_sz = sz;
+            s_watch_grow_got = -1;
+            TEST_ASSERT_EQ(RegSetValueEx(mem, "HeapMaxMiB", 0, REG_DWORD,
+                                         (const uint8_t *)&lo, sizeof(lo)), ERROR_SUCCESS,
+                           "the cap lowered to the committed total");
+            s_watch_grow_sz = 0;
+            if (id)
+                RegUnregisterNotify(id);
+            TEST_ASSERT_EQ(s_cap_seen_by_watcher, s_cap_for_mib(lo),
+                           "the watcher saw the lowered cap already enforced");
+            TEST_ASSERT_EQ(s_watch_grow_got, 0, "the watcher's growth past the lowered cap is refused");
+            TEST_ASSERT_EQ(heap_get_segment_count(), segs, "no segment published past the cap");
+        }
+        TEST_ASSERT_EQ(RegSetValueEx(mem, "HeapMaxMiB", 0, REG_DWORD,
+                                     (const uint8_t *)&v24, sizeof(v24)), ERROR_SUCCESS,
+                       "HeapMaxMiB=24");
+    }
 
     /* A sibling holding another cap renamed into place is the cap. */
     TEST_ASSERT_EQ(RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\MemoryAlt", 0, (void *)0, 0,
@@ -885,6 +921,29 @@ static void test_heap_max_cap_and_registry(void)
     (void)heap_test_set_max(prev_max);
 }
 
+/* 1 when the PMM can hand out `runs` simultaneous contiguous runs of
+ * `bytes` each right now (probed and returned at once). A fixture that needs
+ * candidate segments checks this first, so a fragmented machine reports a
+ * missing fixture, never an allocator failure. */
+static int heap_pmm_can_supply(uint64_t bytes, uint32_t runs)
+{
+    uintptr_t got[2] = { 0, 0 };
+    uint64_t pages = (bytes + 4095ULL) / 4096ULL;
+    uint32_t i, ok = 1;
+
+    if (runs > 2U)
+        return 0;
+    for (i = 0; i < runs; i++) {
+        got[i] = pmm_alloc_contiguous(pages);
+        if (!got[i])
+            ok = 0;
+    }
+    for (i = 0; i < runs; i++)
+        if (got[i])
+            (void)pmm_free_contiguous(got[i], pages);
+    return (int)ok;
+}
+
 /* Deterministic concurrent-grower race fixtures using static lifetime */
 struct heap_race_ctx {
     int      hook_fired;
@@ -943,6 +1002,11 @@ static void test_heap_concurrent_grow_race_and_rollback(void)
         TEST_SKIP("cap-race fixture: no candidate fits under the 256 MiB clamp on this heap");
         return;
     }
+    if (!heap_pmm_can_supply(heap_test_growth_bytes_for(force_miss_sz), 1U)) {
+        (void)heap_test_set_max(prev_max);
+        TEST_SKIP("cap-race fixture: no contiguous physical run for the candidate");
+        return;
+    }
 
     s_heap_race_ctx.hook_fired  = 0;
     s_heap_race_ctx.drop_cap    = 1;
@@ -988,7 +1052,9 @@ static void test_heap_concurrent_grow_race_and_rollback(void)
          * more such space than 64 fillers hold cannot provide that. */
         if (heap_test_largest_free_block() >= req_sz)
             TEST_SKIP("simultaneous-grower fixture: free space exceeds what 64 fillers pin");
-        if (heap_test_largest_free_block() < req_sz &&
+        else if (!heap_pmm_can_supply(heap_test_growth_bytes_for(req_sz), 2U))
+            TEST_SKIP("simultaneous-grower fixture: no two contiguous physical runs");
+        else if (heap_test_largest_free_block() < req_sz &&
             heap_get_total() + 512ULL * 1024ULL <= prev_max) {
             total_before    = heap_get_total();
             segs_before     = heap_get_segment_count();

@@ -1764,8 +1764,9 @@ static int reg_value_affects_policy(const char *vname)
  * Memory or an ancestor). Published under s_crash_ctrl_sync_lock, so it is
  * serialized with every mutation and enforced before any watcher is
  * notified; lock order is registry then heap. A missing or malformed value
- * means the default. Only a changed value is published, so an unrelated
- * policy write never resets the cap. */
+ * means the default, once a Memory key has existed: before it first does
+ * (defaults still populating) the heap keeps its boot cap. Only a changed
+ * value is published, so an unrelated policy write never resets the cap. */
 static uint32_t s_heap_policy_mib;
 static uint64_t s_heap_max_cfg_gen;
 
@@ -1780,6 +1781,8 @@ static void reg_publish_heap_policy_locked(void)
     v = mem ? reg_find_value_in_key(mem, "HeapMaxMiB") : (reg_value_t *)0;
     if (v && v->type == REG_DWORD && v->data_size == sizeof(uint32_t))
         reg_memcpy(&mib, v->data, sizeof(uint32_t));
+    else if (!mem && s_heap_policy_mib == 0U)
+        return;   /* no binding yet (defaults still populating): the boot cap stays */
     if (mib == s_heap_policy_mib)
         return;
     s_heap_policy_mib = mib;

@@ -551,7 +551,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D03 T04 §3`  | Background Reclaim + Modified-Page Writer                                                            | none       |     8 |
 | [ ]  | `D03 T04 §4`  | Lazy File-Backed Pager + Soft/Hard Fault Resolution                                                  | none       |     8 |
 | [ ]  | `D03 T04 §5`  | Replacement Policy + Refault Tracking                                                                | none       |    10 |
-| [/]  | `D03 T03 §1`  | Growable Kernel Heap + SMP Spinlock                                                                  | none       |    48 |
+| [/]  | `D03 T03 §1`  | Growable Kernel Heap + SMP Spinlock                                                                  | none       |    51 |
 | [ ]  | `D03 T03 §3`  | vmalloc -- Virtual Contiguous Allocator                                                              | none       |     7 |
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                       | none       |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                         | none       |    13 |
