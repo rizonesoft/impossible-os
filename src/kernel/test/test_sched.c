@@ -4838,31 +4838,40 @@ static void test_simd_preempt_worker(void *arg)
     deadline_ns = uptime_ns() + 1000000000ULL;
     {
         uint32_t mspins = 0;
+        uint64_t last_tick = start_tick;
+        int first_sample = 1;
         for (;;) {
             uint64_t now_ticks = system_get_ticks();
-            uint32_t prev = __atomic_exchange_n(ctx->last_owner, ctx->id, __ATOMIC_ACQ_REL);
-            if (prev != 0u && prev != ctx->id)
-                __atomic_fetch_add(ctx->alternations, 1u, __ATOMIC_ACQ_REL);
+            /* Snapshot/compare SIMD state and track alternations only on tick
+             * transitions (or first sample) so a stalled clock cannot burn
+             * billions of redundant byte comparisons before the spin cap. */
+            if (first_sample || now_ticks != last_tick) {
+                uint32_t prev = __atomic_exchange_n(ctx->last_owner, ctx->id, __ATOMIC_ACQ_REL);
+                first_sample = 0;
+                last_tick = now_ticks;
+                if (prev != 0u && prev != ctx->id)
+                    __atomic_fetch_add(ctx->alternations, 1u, __ATOMIC_ACQ_REL);
 
-            if (ctx->use_avx) {
-                test_fpu_store_ymm16(got_ymm);
-                for (i = 0; i < 512u; i++) {
-                    if (got_ymm[i] != want_ymm[i]) {
-                        ctx->mismatches++;
-                        break;
+                if (ctx->use_avx) {
+                    test_fpu_store_ymm16(got_ymm);
+                    for (i = 0; i < 512u; i++) {
+                        if (got_ymm[i] != want_ymm[i]) {
+                            ctx->mismatches++;
+                            break;
+                        }
+                    }
+                } else {
+                    test_fpu_store_xmm16(got_xmm);
+                    for (i = 0; i < 256u; i++) {
+                        if (got_xmm[i] != want_xmm[i]) {
+                            ctx->mismatches++;
+                            break;
+                        }
                     }
                 }
-            } else {
-                test_fpu_store_xmm16(got_xmm);
-                for (i = 0; i < 256u; i++) {
-                    if (got_xmm[i] != want_xmm[i]) {
-                        ctx->mismatches++;
-                        break;
-                    }
-                }
+                if (test_fpu_read_mxcsr() != ctx->target_mxcsr)
+                    ctx->mismatches++;
             }
-            if (test_fpu_read_mxcsr() != ctx->target_mxcsr)
-                ctx->mismatches++;
             if (now_ticks - start_tick >= 12u &&
                 __atomic_load_n(ctx->alternations, __ATOMIC_ACQUIRE) >= 2u) {
                 ctx->ticks_seen = (uint32_t)(now_ticks - start_tick);
@@ -5172,22 +5181,26 @@ static void test_sched_xsave_alloc_failure_fail_closed(void)
         }
     }
 
-    /* Case 1: secondary thread exhausts initial alloc + retry -> fails closed. */
+    /* Case 1: secondary thread hits definitive XSAVE OOM -> fails closed on a
+     * single attempt without repeating a full PMM scan with IRQs disabled. */
     memset(&c_fail, 0, sizeof(c_fail));
     event_init(&c_fail.go_ev, "nm_fail_go", EVENT_MANUAL_RESET, 0);
     tid = kthread_create(test_nm_alloc_fail_worker, &c_fail, 0);
     TEST_ASSERT(tid > 0, "created #NM allocation-failure worker");
     if (tid > 0) {
+        uint64_t att0 = sched_test_xsave_alloc_attempts();
         TEST_ASSERT_EQ((uint64_t)klog_watch_expect_thread(
                            "sched", "nm_handler: XSAVE alloc failed",
                            &cur->threads[tid], __FILE__, __LINE__),
                        (uint64_t)KLOG_WATCH_OK,
                        "registered thread-scoped #NM LOG_ERROR expectation for worker");
-        sched_test_fail_next_xsave_alloc(&cur->threads[tid], 2u);
+        sched_test_fail_next_xsave_alloc(&cur->threads[tid], 1u);
         event_set(&c_fail.go_ev);
         status = thread_join((uint32_t)tid);
         TEST_ASSERT_EQ((uint64_t)sched_test_xsave_fail_remaining(), 0u,
-                       "both #NM XSAVE failure injections were consumed by target worker");
+                       "#NM XSAVE failure injection was consumed by target worker");
+        TEST_ASSERT_EQ(sched_test_xsave_alloc_attempts() - att0, 1u,
+                       "#NM definitive OOM did not repeat a redundant PMM scan");
         sched_test_fail_next_xsave_alloc((struct thread *)0, 0u);
     }
     TEST_ASSERT_EQ((uint64_t)(uint32_t)status, (uint64_t)(uint32_t)(-1),
@@ -5203,29 +5216,29 @@ static void test_sched_xsave_alloc_failure_fail_closed(void)
     TEST_ASSERT_EQ((uint64_t)diff, 0u,
                    "parent XMM0-15 registers uncorrupted after child #NM OOM");
 
-    /* Case 2: single failure succeeds on retry -> clean state & valid ownership. */
+    /* Case 2: subsequent worker after OOM clears succeeds cleanly on first #NM
+     * with clean FCW/MXCSR and valid per-thread ownership. */
     memset(&c_retry, 0, sizeof(c_retry));
     event_init(&c_retry.go_ev, "nm_retry_go", EVENT_MANUAL_RESET, 0);
     tid = kthread_create(test_nm_alloc_fail_worker, &c_retry, 0);
-    TEST_ASSERT(tid > 0, "created #NM single-retry worker");
+    TEST_ASSERT(tid > 0, "created #NM recovery worker");
     if (tid > 0) {
-        sched_test_fail_next_xsave_alloc(&cur->threads[tid], 1u);
+        uint64_t att0 = sched_test_xsave_alloc_attempts();
         event_set(&c_retry.go_ev);
         status = thread_join((uint32_t)tid);
-        TEST_ASSERT_EQ((uint64_t)sched_test_xsave_fail_remaining(), 0u,
-                       "single #NM failure injection was consumed before retry succeeded");
-        sched_test_fail_next_xsave_alloc((struct thread *)0, 0u);
+        TEST_ASSERT_EQ(sched_test_xsave_alloc_attempts() - att0, 1u,
+                       "recovery worker allocated XSAVE in a single PMM attempt");
     }
-    TEST_ASSERT_EQ((uint64_t)(uint32_t)status, 0u, "single-retry worker exited cleanly");
+    TEST_ASSERT_EQ((uint64_t)(uint32_t)status, 0u, "recovery worker exited cleanly");
     TEST_ASSERT_EQ((uint64_t)__atomic_load_n(&c_retry.reached_after, __ATOMIC_ACQUIRE), 1u,
-                   "single-retry worker resumed after retry succeeded");
-    TEST_ASSERT_EQ((uint64_t)c_retry.init_fcw, 0x037Fu, "retry loaded clean FCW 0x037F");
-    TEST_ASSERT_EQ((uint64_t)c_retry.init_mxcsr, 0x1F80u, "retry loaded clean MXCSR 0x1F80");
-    TEST_ASSERT_EQ((uint64_t)c_retry.fpu_used_after, 1u, "retry marked fpu_used=1");
-    TEST_ASSERT(c_retry.area_after != 0u, "retry allocated valid XSAVE area");
+                   "recovery worker resumed after clean XSAVE allocation");
+    TEST_ASSERT_EQ((uint64_t)c_retry.init_fcw, 0x037Fu, "recovery loaded clean FCW 0x037F");
+    TEST_ASSERT_EQ((uint64_t)c_retry.init_mxcsr, 0x1F80u, "recovery loaded clean MXCSR 0x1F80");
+    TEST_ASSERT_EQ((uint64_t)c_retry.fpu_used_after, 1u, "recovery marked fpu_used=1");
+    TEST_ASSERT(c_retry.area_after != 0u, "recovery allocated valid XSAVE area");
 
-    /* Case 3: isolated child task main thread (tid 0, pid > 0) exhausts both
-     * attempts -> fails closed via task_exit(-1) and cleans up cleanly. */
+    /* Case 3: isolated child task main thread (tid 0, pid > 0) hits definitive
+     * OOM -> fails closed via task_exit(-1) in a single attempt and cleans up. */
     {
         uint32_t tasks_before = task_count();
         memset(&c_main, 0, sizeof(c_main));
@@ -5244,12 +5257,12 @@ static void test_sched_xsave_alloc_failure_fail_closed(void)
                                    &ct->threads[0], __FILE__, __LINE__),
                                (uint64_t)KLOG_WATCH_OK,
                                "registered thread-scoped #NM LOG_ERROR expectation for child main");
-                sched_test_fail_next_xsave_alloc(&ct->threads[0], 2u);
+                sched_test_fail_next_xsave_alloc(&ct->threads[0], 1u);
             }
             event_set(&c_main.go_ev);
             status = task_waitpid((uint32_t)cpid);
             TEST_ASSERT_EQ((uint64_t)sched_test_xsave_fail_remaining(), 0u,
-                           "child main-thread #NM consumed both OOM injections");
+                           "child main-thread #NM consumed OOM injection");
             sched_test_fail_next_xsave_alloc((struct thread *)0, 0u);
             if (ct) {
                 TEST_ASSERT_EQ((uint64_t)ct->state, (uint64_t)TASK_DEAD,
@@ -5325,14 +5338,14 @@ static void test_sched_xsave_alloc_failure_fail_closed(void)
                                    &ct->threads[0], __FILE__, __LINE__),
                                (uint64_t)KLOG_WATCH_OK,
                                "registered thread-scoped #NM LOG_ERROR expectation for ring-3 child");
-                sched_test_fail_next_xsave_alloc(&ct->threads[0], 2u);
+                sched_test_fail_next_xsave_alloc(&ct->threads[0], 1u);
             }
             event_set(&c_r3.enter_ev);
             status = task_waitpid((uint32_t)cpid);
             if (c_r3.r3_code_phys && c_r3.r3_stack_phys && c_r3.r3_root_phys)
                 r3_released = pmm_test_track_end(&r3_nalloc);
             TEST_ASSERT_EQ((uint64_t)sched_test_xsave_fail_remaining(), 0u,
-                           "ring-3 main-thread #NM consumed both OOM injections");
+                           "ring-3 main-thread #NM consumed OOM injection");
             sched_test_fail_next_xsave_alloc((struct thread *)0, 0u);
             TEST_ASSERT_EQ((uint64_t)sched_test_last_nm_cpl(), 3u,
                            "nm_handler received genuine CPL=3 ring-3 exception frame");
@@ -5539,13 +5552,13 @@ static void test_sched_xsave_lifecycle_and_slot_reuse(void)
                            &cur->threads[tid3], __FILE__, __LINE__),
                        (uint64_t)KLOG_WATCH_OK,
                        "registered thread-scoped #NM LOG_ERROR expectation for early-death worker");
-        sched_test_fail_next_xsave_alloc(&cur->threads[tid3], 2u);
+        sched_test_fail_next_xsave_alloc(&cur->threads[tid3], 1u);
         event_set(&c3.start_ev);
         ready3 = test_xsave_wait_ready_or_dead(&c3, &cur->threads[tid3]);
         event_set(&c3.release_ev);
         st3 = thread_join((uint32_t)tid3);
         TEST_ASSERT_EQ((uint64_t)sched_test_xsave_fail_remaining(), 0u,
-                       "early-death worker consumed both XSAVE OOM injections");
+                       "early-death worker consumed XSAVE OOM injection");
         sched_test_fail_next_xsave_alloc((struct thread *)0, 0u);
         TEST_ASSERT_EQ((uint64_t)ready3, 0u,
                        "parent observed early worker death before ready barrier without hanging");

@@ -1586,6 +1586,7 @@ void     sched_test_fail_next_xsave_alloc(struct thread *target, uint32_t count)
 uint32_t sched_test_xsave_fail_remaining(void);
 uint64_t sched_test_xsave_live_pages(void);
 uint64_t sched_test_xsave_free_events(void);
+uint64_t sched_test_xsave_alloc_attempts(void);
 uint32_t sched_test_last_nm_cpl(void);
 #endif
 

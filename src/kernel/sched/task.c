@@ -357,6 +357,7 @@ static struct thread * volatile s_test_fail_xsave_target = (struct thread *)0;
 static volatile uint32_t s_test_fail_xsave_alloc = 0;
 static volatile uint64_t s_test_xsave_live_pages = 0;
 static volatile uint64_t s_test_xsave_free_events = 0;
+static volatile uint64_t s_test_xsave_alloc_attempts = 0;
 static volatile uint32_t s_test_last_nm_cpl = 0xFFFFFFFFu;
 
 void sched_test_fail_next_xsave_alloc(struct thread *target, uint32_t count)
@@ -380,6 +381,11 @@ uint64_t sched_test_xsave_live_pages(void)
 uint64_t sched_test_xsave_free_events(void)
 {
     return __atomic_load_n(&s_test_xsave_free_events, __ATOMIC_ACQUIRE);
+}
+
+uint64_t sched_test_xsave_alloc_attempts(void)
+{
+    return __atomic_load_n(&s_test_xsave_alloc_attempts, __ATOMIC_ACQUIRE);
 }
 
 uint32_t sched_test_last_nm_cpl(void)
@@ -433,7 +439,7 @@ static inline void fpu_load_area(const void *area)
     }
 }
 
-static inline void fpu_save_thread(struct thread *thr)
+static inline void fpu_save_thread(struct thread *thr, int pku_on)
 {
     extern struct cpu_features g_cpu;
     if (!thr)
@@ -441,7 +447,7 @@ static inline void fpu_save_thread(struct thread *thr)
 
     /* RDPKRU operates independently of CR0.TS, so preserve per-thread PKRU
      * even before the thread executes its first SIMD/x87 instruction. */
-    if (fpu_pku_active())
+    if (pku_on)
         thr->pkru = fpu_read_pkru();
 
     if (thr->fpu_used && thr->xsave_area) {
@@ -466,7 +472,7 @@ static inline void fpu_save_thread(struct thread *thr)
     }
 }
 
-static inline void fpu_restore_or_defer_thread(struct thread *thr)
+static inline void fpu_restore_or_defer_thread(struct thread *thr, int pku_on)
 {
     if (!thr) {
         fpu_set_cr0_ts();
@@ -484,11 +490,14 @@ static inline void fpu_restore_or_defer_thread(struct thread *thr)
 
     /* Establish per-thread PKRU regardless of lazy FPU state (and ensure it
      * matches thr->pkru even if xsaveopt init-optimization omitted PKRU). */
-    if (fpu_pku_active())
+    if (pku_on)
         fpu_write_pkru(thr->pkru);
 }
 
-int thread_alloc_xsave(struct thread *thr)
+/* Allocate a 64-byte-aligned XSAVE/FXSAVE buffer without initializing its
+ * payload (used directly by fork before copying the parent snapshot, and by
+ * thread_alloc_xsave_with_pku before writing fresh architectural defaults). */
+static int thread_alloc_xsave_raw(struct thread *thr)
 {
     extern struct cpu_features g_cpu;
     uint32_t size, pages;
@@ -500,6 +509,7 @@ int thread_alloc_xsave(struct thread *thr)
         return 0;  /* already allocated */
 
 #ifdef KERNEL_TESTS
+    __atomic_fetch_add(&s_test_xsave_alloc_attempts, 1u, __ATOMIC_ACQ_REL);
     {
         struct thread *tgt = __atomic_load_n(&s_test_fail_xsave_target, __ATOMIC_ACQUIRE);
         if (tgt && (tgt == thr || tgt == thread_current())) {
@@ -534,47 +544,66 @@ int thread_alloc_xsave(struct thread *thr)
         return -1;
     }
 
-    /* Zero the buffer with a scalar loop (no SSE inside #NM), then set
-     * architectural defaults. */
-    {
-        uint8_t *p = (uint8_t *)area;
-        uint32_t i;
-        for (i = 0; i < pages * 4096u; i++)
-            p[i] = 0;
-
-        /* FCW at offset 0 in FXSAVE/XSAVE layout (Intel SDM Vol. 1 Table 10-2).
-         * Default 0x037F = all x87 exceptions masked, double precision,
-         * round-to-nearest (same as FINIT). */
-        *(uint16_t *)(p + 0) = 0x037Fu;
-
-        /* MXCSR at offset 24 in FXSAVE/XSAVE layout (Intel SDM Vol. 1 Table 10-2).
-         * Default 0x1F80 = all SIMD exceptions masked. */
-        *(uint32_t *)(p + 24) = 0x1F80u;
-
-        /* Set XSTATE_BV header: bit 0 = x87 initial state present */
-        if (size >= FXSAVE_SIZE + 64u)
-            p[FXSAVE_SIZE] = 0x01u;
-
-        /* PKRU initial value: preserve thr->pkru (THREAD_PKRU_DEFAULT unless
-         * the thread already executed WRPKRU prior to its first SIMD op). */
-        if (fpu_pku_active() &&
-            g_cpu.pkru_xsave_offset > 0u &&
-            size >= 4u &&
-            g_cpu.pkru_xsave_offset <= size - 4u) {
-            *(uint32_t *)(p + g_cpu.pkru_xsave_offset) = thr->pkru;
-            if (size >= FXSAVE_SIZE + 64u) {
-                uint64_t *xstate_bv = (uint64_t *)(p + FXSAVE_SIZE);
-                *xstate_bv |= (1ULL << 9);
-            }
-        }
-    }
-
     thr->xsave_area  = area;
     thr->xsave_pages = pages;
 #ifdef KERNEL_TESTS
     __atomic_fetch_add(&s_test_xsave_live_pages, (uint64_t)pages, __ATOMIC_ACQ_REL);
 #endif
     return 0;
+}
+
+static void thread_init_xsave_defaults(struct thread *thr, int pku_on)
+{
+    extern struct cpu_features g_cpu;
+    uint32_t size = g_cpu.xsave_size_max ? g_cpu.xsave_size_max : FXSAVE_SIZE;
+    uint8_t *p = (uint8_t *)thr->xsave_area;
+    uint32_t i;
+
+    /* Zero the buffer with a scalar loop (no SSE inside #NM), then set
+     * architectural defaults. */
+    for (i = 0; i < thr->xsave_pages * 4096u; i++)
+        p[i] = 0;
+
+    /* FCW at offset 0 in FXSAVE/XSAVE layout (Intel SDM Vol. 1 Table 10-2).
+     * Default 0x037F = all x87 exceptions masked, double precision,
+     * round-to-nearest (same as FINIT). */
+    *(uint16_t *)(p + 0) = 0x037Fu;
+
+    /* MXCSR at offset 24 in FXSAVE/XSAVE layout (Intel SDM Vol. 1 Table 10-2).
+     * Default 0x1F80 = all SIMD exceptions masked. */
+    *(uint32_t *)(p + 24) = 0x1F80u;
+
+    /* Set XSTATE_BV header: bit 0 = x87 initial state present */
+    if (size >= FXSAVE_SIZE + 64u)
+        p[FXSAVE_SIZE] = 0x01u;
+
+    /* PKRU initial value: preserve thr->pkru (THREAD_PKRU_DEFAULT unless
+     * the thread already executed WRPKRU prior to its first SIMD op). */
+    if (pku_on &&
+        g_cpu.pkru_xsave_offset > 0u &&
+        size >= 4u &&
+        g_cpu.pkru_xsave_offset <= size - 4u) {
+        *(uint32_t *)(p + g_cpu.pkru_xsave_offset) = thr->pkru;
+        if (size >= FXSAVE_SIZE + 64u) {
+            uint64_t *xstate_bv = (uint64_t *)(p + FXSAVE_SIZE);
+            *xstate_bv |= (1ULL << 9);
+        }
+    }
+}
+
+static int thread_alloc_xsave_with_pku(struct thread *thr, int pku_on)
+{
+    int had_area = (thr && thr->xsave_area != (void *)0);
+    if (thread_alloc_xsave_raw(thr) != 0)
+        return -1;
+    if (!had_area)
+        thread_init_xsave_defaults(thr, pku_on);
+    return 0;
+}
+
+int thread_alloc_xsave(struct thread *thr)
+{
+    return thread_alloc_xsave_with_pku(thr, fpu_pku_active());
 }
 
 void thread_free_xsave(struct thread *thr)
@@ -613,21 +642,32 @@ void task_alloc_xsave(struct task *t)
 static uint64_t nm_handler(struct interrupt_frame *frame)
 {
     struct thread *thr = task_thread_slot(current_task, current_thread);
+    int pku_on;
 
     if (!thr) {
         fpu_set_cr0_ts();
         boot_halt("nm_handler: invalid current thread slot");
     }
 
+    /* Sample local CR4.PKE once for this fault (never changes mid-handler). */
+    pku_on = fpu_pku_active();
+
     /* Preserve any WRPKRU executed by this thread before its first SIMD op. */
-    if (fpu_pku_active())
+    if (pku_on)
         thr->pkru = fpu_read_pkru();
 
     if (!thr->fpu_used || !thr->xsave_area) {
         /* First FPU use -- allocate and load clean per-thread FPU state.
-         * Fail closed if allocation fails (retry once): never set fpu_used=1
-         * and never return with CR0.TS cleared over another thread's state. */
-        if (thread_alloc_xsave(thr) != 0 && thread_alloc_xsave(thr) != 0) {
+         * pmm_alloc_contiguous() already handles concurrent releases internally
+         * (PMM_SCAN_RESTARTS); only retry if free frames strictly increased
+         * during the failed scan, avoiding a redundant full fragmented-memory
+         * scan with interrupts disabled. Fail closed on exhaustion: never set
+         * fpu_used=1 and never return with CR0.TS cleared over stale state. */
+        uint64_t free_before = pmm_get_free_frames();
+        int rc = thread_alloc_xsave_with_pku(thr, pku_on);
+        if (rc != 0 && pmm_get_free_frames() > free_before)
+            rc = thread_alloc_xsave_with_pku(thr, pku_on);
+        if (rc != 0) {
             fpu_set_cr0_ts();
 #ifdef KERNEL_TESTS
             __atomic_store_n(&s_test_last_nm_cpl, (uint32_t)(frame->cs & 3u), __ATOMIC_RELEASE);
@@ -646,14 +686,14 @@ static uint64_t nm_handler(struct interrupt_frame *frame)
 
         __asm__ volatile ("clts");
         fpu_load_area(thr->xsave_area);
-        if (fpu_pku_active())
+        if (pku_on)
             fpu_write_pkru(thr->pkru);
         thr->fpu_used = 1u;
     } else {
         /* Already owns an initialized buffer; restore it cleanly. */
         __asm__ volatile ("clts");
         fpu_load_area(thr->xsave_area);
-        if (fpu_pku_active())
+        if (pku_on)
             fpu_write_pkru(thr->pkru);
     }
 
@@ -1850,8 +1890,9 @@ uint64_t schedule_now(struct interrupt_frame *frame)
      * context switch out. */
     __atomic_fetch_add(&tasks[prev_task].vol_ctxsw, 1ull, __ATOMIC_RELAXED);
 
-    /* FPU/SIMD + PKRU save for cooperative path (per-thread, mirrors schedule). */
-    fpu_save_thread(prev_thr);
+    /* FPU/SIMD + PKRU save for cooperative path (sample local CR4.PKE once). */
+    int switch_pku_on = fpu_pku_active();
+    fpu_save_thread(prev_thr, switch_pku_on);
 
     /* Save current task/thread's interrupt frame pointer
      * (skip if exec_pending -- don't overwrite the exec'd frame).
@@ -2043,8 +2084,8 @@ uint64_t schedule_now(struct interrupt_frame *frame)
         }
     }
 
-    /* FPU/SIMD + PKRU restore for cooperative path (per-thread, mirrors schedule) */
-    fpu_restore_or_defer_thread(next_thr);
+    /* FPU/SIMD + PKRU restore for cooperative path (reuses switch_pku_on) */
+    fpu_restore_or_defer_thread(next_thr, switch_pku_on);
 
     /* Return the correct RSP: idle stack, secondary thread stack, or task stack */
     if (next_thread == SCHED_IDLE_TID)
@@ -2174,8 +2215,11 @@ uint64_t schedule(struct interrupt_frame *frame)
     }
 
     /* --- Lazy per-thread FPU + PKRU: save prev_thr, restore/defer next_thr --- */
-    fpu_save_thread(prev_thr);
-    fpu_restore_or_defer_thread(next_thr);
+    {
+        int switch_pku_on = fpu_pku_active();
+        fpu_save_thread(prev_thr, switch_pku_on);
+        fpu_restore_or_defer_thread(next_thr, switch_pku_on);
+    }
 
     /* Switch to next task/thread */
     if (next_thread != SCHED_IDLE_TID)
@@ -3381,30 +3425,34 @@ static int task_fork_held(struct interrupt_frame *frame, const struct vm_space *
      * create_txn steps) so cancellation can never strand an unrecorded run. */
     {
         struct thread *caller_thr = &tasks[parent_pid_val].threads[current_thread];
+        int pku_on;
         int caller_used_fpu;
         int alloc_failed = 0;
         uint64_t fpu_irq = local_irq_save();
 
-        if (fpu_pku_active())
-            caller_thr->pkru = fpu_read_pkru();
+        pku_on = fpu_pku_active();
+        /* Capture caller's live PKRU + XSAVE state once (no redundant RDPKRU). */
+        fpu_save_thread(caller_thr, pku_on);
         tasks[child_pid].threads[0].pkru = caller_thr->pkru;
         caller_used_fpu = (caller_thr->fpu_used && caller_thr->xsave_area != (void *)0);
         if (caller_used_fpu) {
-            fpu_save_thread(caller_thr);
-            if (thread_alloc_xsave(&tasks[child_pid].threads[0]) != 0) {
+            /* Allocate raw buffer without redundant zero/default pass; overwrite
+             * directly from caller's snapshot and zero only any unmatched tail. */
+            if (thread_alloc_xsave_raw(&tasks[child_pid].threads[0]) != 0) {
                 alloc_failed = 1;
             } else {
                 const uint8_t *src = (const uint8_t *)caller_thr->xsave_area;
                 uint8_t *dst = (uint8_t *)tasks[child_pid].threads[0].xsave_area;
-                uint32_t copy_pages = caller_thr->xsave_pages;
-                uint32_t copy_bytes, bi;
+                uint32_t child_bytes = tasks[child_pid].threads[0].xsave_pages * 4096u;
+                uint32_t copy_bytes = caller_thr->xsave_pages * 4096u;
+                uint32_t bi;
 
-                if (copy_pages > tasks[child_pid].threads[0].xsave_pages)
-                    copy_pages = tasks[child_pid].threads[0].xsave_pages;
-                copy_bytes = copy_pages * 4096u;
+                if (copy_bytes > child_bytes)
+                    copy_bytes = child_bytes;
                 for (bi = 0; bi < copy_bytes; bi++)
                     dst[bi] = src[bi];
-                tasks[child_pid].threads[0].pkru = caller_thr->pkru;
+                for (; bi < child_bytes; bi++)
+                    dst[bi] = 0;
                 tasks[child_pid].threads[0].fpu_used = 1u;
             }
         }
