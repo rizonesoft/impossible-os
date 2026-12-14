@@ -965,6 +965,54 @@ class Cycle:
         reset(self.repo, self.wt, self.base)
         return self.observations()[start:]
 
+    def replay_on_base(self, h: dict, decision_base: str) -> list[dict]:
+        """Replay one terminal handoff solo on the exact immutable base SHA `main` decided on,
+        recovering shadow evidence when `origin/main` moved between shadow observation and `main`'s
+        `integrate-begin`."""
+        check_commit = git(self.repo, "rev-parse", "--verify", f"{decision_base}^{{commit}}", check=False)
+        if check_commit.returncode != 0:
+            return []
+        base_oid = check_commit.stdout.strip()
+        if any(
+            o.get("handoff") == h["id"]
+            and o.get("base") == base_oid
+            and o.get("verdict") in CONCLUSIVE
+            for o in self.observations()
+        ):
+            return []
+        self.base = base_oid
+        ensure_worktree(self.repo, self.wt, self.base)
+        if self.sandbox == "auto":
+            self.sandbox = sandbox_argv(self.repo, self.wt, state=self.state)
+            if self.sandbox is None:
+                log(self.state, "no bwrap: every check is inconclusive")
+        self.hooks.mkdir(parents=True, exist_ok=True)
+        start = len(self.observations())
+        deadline = time.monotonic() + self.budget
+        spent = "the check budget ran out"
+        try:
+            with candidate_clock(deadline):
+                applied, conflicts = self.assemble([h])
+        except (PickError, subprocess.TimeoutExpired) as exc:
+            self.record(h, "inconclusive", spent if isinstance(exc, subprocess.TimeoutExpired) else str(exc), [h])
+            reset(self.repo, self.wt, self.base)
+            return self.observations()[start:]
+        if conflicts:
+            self.record(h, "reject", "conflict", [h])
+            reset(self.repo, self.wt, self.base)
+            return self.observations()[start:]
+        r = self.check(applied, assembled=True, deadline=deadline)
+        if r["status"] == "green":
+            self.record(h, "land", "checks green", applied, tier=verify_tier.classify(r["paths"]))
+        elif r["status"] == "inconclusive":
+            self.record(h, "inconclusive", r.get("why") or "", applied, label=r.get("label"))
+        else:
+            _suspect, stop = self._first_failing(applied, r)
+            if stop:
+                self.record(h, "inconclusive", stop, applied)
+        reset(self.repo, self.wt, self.base)
+        return self.observations()[start:]
+
     def _culprit_evidence(self, members: list[dict], red: dict) -> list[dict]:
         """Bounded excerpts for the culprit judge: failing check tail plus per-handoff diffstats.
         Never sends a whole repo file (mechanics.excerpt enforces per-excerpt size)."""
@@ -1493,14 +1541,21 @@ class BusRefused(Exception):
 
 
 def bus(repo: Path, *args: str) -> dict:
-    """One lane bus verb, run as the primary checkout's own script from the primary checkout (the bus authorizes
-    the orchestrator by its working directory). Its JSON on success; BusRefused otherwise."""
+    """One lane bus verb, run with `repo`'s `lane_bus.py` against the primary checkout (the bus authorizes
+    the orchestrator by its working directory). When `integrate.py` runs from a linked worktree (such as the
+    mechanics lane or a tools checkout), resolving the primary checkout for `cwd` and `--repo-root` keeps live
+    bus operations authorized without touching the primary working tree. Its JSON on success; BusRefused
+    otherwise."""
     # A timeout (the candidate's clock or the verb's own limit) is never a refusal: the verb may have written,
     # so the caller settles the member from its record (Live.assemble, Live._settle), never from the verb.
+    primary = lane_bus._primary_root(repo)
+    script = repo / "scripts" / "lane_bus.py"
+    if not script.is_file():
+        script = primary / "scripts" / "lane_bus.py"
     timeout = _clock_left(BUS_SECS, ["lane_bus.py", *args])
     try:
-        r = subprocess.run([sys.executable, str(repo / "scripts" / "lane_bus.py"), "--repo-root", str(repo), *args],
-                           cwd=repo, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run([sys.executable, str(script), "--repo-root", str(primary), *args],
+                           cwd=primary, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise
     except OSError as exc:
@@ -3954,11 +4009,28 @@ def _step(args, state: Path, repo: Path) -> int:
                 return 0
             # Falling back to shadow clears any previous live lease so the runner can take ordinary handoffs immediately.
             _clear_lease(state)
-            if not ready:
+            unmatched: list[tuple[dict, str]] = []
+            for row in rec["rows"]:
+                if (
+                    row.get("result") in ("unresolved", "uncounted")
+                    and row.get("why") == "no observation on the base the runner decided on"
+                ):
+                    uh = handoffs.get(row["handoff"])
+                    if uh:
+                        ubase = uh.get("pre_integration_main_sha") or (
+                            uh.get("reject_main_sha") if uh.get("state") == "rejected" else None
+                        )
+                        if ubase:
+                            unmatched.append((uh, str(ubase)))
+            if not ready and not unmatched:
                 print(json.dumps({"mode": "shadow", "observations": []}, sort_keys=True))
                 return 0
             cycle = Cycle(repo, wt, state, "auto")
-            made = cycle.run(ready)
+            made: list[dict] = []
+            if ready:
+                made.extend(cycle.run(ready))
+            for uh, ubase in unmatched[:BATCH_MAX]:
+                made.extend(cycle.replay_on_base(uh, ubase))
             print(json.dumps({"mode": "shadow", "base": cycle.base, "observations": made}, sort_keys=True))
             return 0
     except BlockingIOError:

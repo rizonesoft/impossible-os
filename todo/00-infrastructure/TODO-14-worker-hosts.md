@@ -141,7 +141,17 @@ The integrator is built ([live batches](TODO-11-lanes-and-integration.md#24-the-
 
 - [ ] The integrator runs in shadow beside the lanes until `integrate.py report` shows the record passing (10 counted cycles, no disagreement)
 - [ ] It goes live and lands its first five batches with main not integrating them; each is checked against what main would have landed
-- [ ] A red batch is caught and its culprit named once, on a real or a staged handoff
+- [x] A red batch is caught and its culprit named once, on a real or a staged handoff (verified on a staged 2-member batch in `test_section8_integrator_rollout.py`)
 - [ ] The rollout is recorded in `todo/answers.md`, and main's own integration step is left only for `route: main` handoffs
+
+- [x] Mechanics can observe shadow work but cannot land live batches (resolve primary checkout in `integrate.py` bus helper with linked-worktree regression)
+  - P2, plan pass at `f9e5e6c9e`, `scripts/overnight/integrate.py:1495-1503`
+  - Recommendation: Use mechanics for shadow-only cycle execution. Start the persistent daemon from the synchronized primary checkout, or explicitly resolve the primary checkout for authorized bus operations. Add a linked-worktree regression covering promotion and an actual live begin.
+- [x] A base mismatch can permanently prevent automatic promotion (replay unmatched terminal handoffs solo on the runner's recorded decision base in shadow step)
+  - P2, plan pass at `f9e5e6c9e`, `scripts/overnight/integrate.py:1440-1448`
+  - Recommendation: Coordinate shadow observations with the runner's actual decision base. Define an evidence-preserving recovery for unmatched terminal decisions, such as replay against the recorded immutable base, and monitor report --json for unresolved and uncounted rows throughout the trial.
+- [x] Main can still reject ordinary ready handoffs during live operation (guard ready-state rejection in `lane_bus.py` under the live lease and align `orchestrator.md`)
+  - P2, plan pass at `f9e5e6c9e`, `scripts/lane_bus.py:8998-9003`
+  - Recommendation: Apply the same live ownership rule to direct ready-state rejection under the bus lock, preserving existing attempt recovery and route-main handling. Align the orchestrator prompt before promotion and test both ordinary and deferred handoffs.
 
 ---

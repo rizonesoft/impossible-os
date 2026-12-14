@@ -8999,6 +8999,16 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
         )
         if handoff.get("state") not in ("integrating", "ready", "rolling-back") and not interrupted_reject:
             raise BusError(f"handoff {args.handoff_id} is {handoff.get('state')!r}, cannot reject")
+        if (
+            handoff.get("state") == "ready"
+            and handoff.get("route") != "main"
+            and wt is None
+            and lanes.integrator_live()
+        ):
+            raise BusError(
+                f"handoff {args.handoff_id} is ready for the live integrator; "
+                "the runner takes or rejects only ready handoffs routed to main (the integrator handover)"
+            )
         if claim is not None and claim.get("handoff_id") not in (None, args.handoff_id):
             raise BusError(f"handoff {args.handoff_id} is superseded by {claim.get('handoff_id')!r}")
         if rolled_back and not interrupted_reject:
