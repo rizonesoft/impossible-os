@@ -5765,6 +5765,7 @@ def _hold_tip(repo_root: Path | _CheckoutBinding, ref: str, sha: str):
         with contextlib.suppress(OSError, subprocess.TimeoutExpired):
             proc.wait(timeout=1.0)
 
+    prepared = False
     try:
         proc.stdin.write(f"start\nverify {ref} {sha}\nprepare\n".encode())
         proc.stdin.flush()
@@ -5807,18 +5808,21 @@ def _hold_tip(repo_root: Path | _CheckoutBinding, ref: str, sha: str):
                         raise BusError(f"{ref} moved from {sha[:12]} before the decision was written ({err[-200:]})")
                     raise BusRetry(f"git could not lock {ref}: {err[-200:]}; retry")
                 got += chunk
+        prepared = True
         _verify_checkout_binding(binding)
         yield
     finally:
         # Always give a started transaction a bounded graceful-abort window (even if preparation timed out
-        # before the parent consumed both acks, Git may already hold the ref .lock file). Drain stdout/stderr
-        # concurrently while waiting so Git cannot block on a full pipe before unlinking its lockfile.
+        # before the parent consumed both acks, Git may already hold the ref .lock file). Keep the grace
+        # tight on preparation failure so stalled children stay within the hold budget, while draining
+        # stdout/stderr concurrently so Git cannot block on a full pipe before unlinking its lockfile.
         if proc.poll() is None:
             with contextlib.suppress(OSError, ValueError):
                 proc.stdin.write(b"abort\n")
             with contextlib.suppress(OSError, ValueError):
                 proc.stdin.close()
-            cleanup_deadline = time.monotonic() + 1.0
+            cleanup_grace = 1.0 if prepared else min(0.25, LOCKED_TIP_SECS)
+            cleanup_deadline = time.monotonic() + cleanup_grace
             open_fds = [
                 p.fileno()
                 for p in (proc.stdout, proc.stderr)
