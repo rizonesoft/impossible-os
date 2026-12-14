@@ -5523,8 +5523,10 @@ def _checkout_git_dir(repo_root: Path) -> tuple[Path, tuple[int, int], tuple[int
     commondir_file = git_dir / "commondir"
     try:
         cm_st = os.lstat(commondir_file)
-    except OSError:
+    except FileNotFoundError:
         cm_st = None
+    except OSError as exc:
+        raise ReadError(f"checkout {repo_root} commondir is unreadable ({exc})") from exc
     if cm_st is not None and stat.S_ISREG(cm_st.st_mode):
         try:
             rel_cm = commondir_file.read_text(encoding="utf-8").strip()
@@ -5559,6 +5561,10 @@ def _bind_checkout(repo_root: Path) -> _CheckoutBinding:
 def _verify_checkout_binding(binding: _CheckoutBinding) -> None:
     """Fail closed if `binding.repo_root`'s .git metadata disappeared or was replaced by another Git directory."""
     _gd, gd_id, cd_id = _checkout_git_dir(binding.repo_root)
+    if gd_id == binding.git_dir_id and cd_id == gd_id and binding.common_dir_id != binding.git_dir_id:
+        raise BusRetry(
+            f"checkout {binding.repo_root} commondir disappeared during verification; retry"
+        )
     if gd_id != binding.git_dir_id or cd_id != binding.common_dir_id:
         raise ReadError(
             f"checkout {binding.repo_root} Git metadata changed during verification (refusing to trust new gitdir)"

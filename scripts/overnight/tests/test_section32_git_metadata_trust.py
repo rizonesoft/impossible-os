@@ -397,6 +397,22 @@ def test_checkout_git_dir_disappearance_after_lstat_raises_bus_retry(four_repo, 
     monkeypatch.setattr(os, "open", _enoent_on_wt_open)
     with pytest.raises(bus.BusRetry):
         bus._checkout_git_dir(wt)
+    monkeypatch.setattr(os, "open", real_open)
+
+    # 3. Linked checkout revalidation: commondir disappears before os.lstat(commondir) -> BusRetry (exit 75).
+    wt_binding = bus._bind_checkout(wt)
+    assert wt_binding.common_dir_id != wt_binding.git_dir_id
+    commondir_p = wt_binding.git_dir / "commondir"
+    real_lstat = os.lstat
+
+    def _enoent_on_commondir_lstat(path, *args, **kwargs):
+        if Path(path) == commondir_p:
+            raise FileNotFoundError(2, "No such file or directory", str(path))
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", _enoent_on_commondir_lstat)
+    with pytest.raises(bus.BusRetry):
+        bus._verify_checkout_binding(wt_binding)
 
 
 @pytest.mark.parametrize("noop", [True, False], ids=["noop", "real-commit"])
