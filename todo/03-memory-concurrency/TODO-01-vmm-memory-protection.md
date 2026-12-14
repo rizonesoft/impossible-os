@@ -48,24 +48,25 @@ title: "TODO-01 -- VMM Memory Protection & Diagnostics"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable                                                | Depends On                                                     | Status |
-| --- | :---: | ---------------------------------------------------------- | -------------------------------------------------------------- | :----: |
-| 💎  |   1   | `mprotect` / `NtProtectVirtualMemory` + guard pages        | 01-boot-platform/TODO-09-cpu-boot-sequencing.md §2, D02 T11 §7 |  [ ]   |
-| 💎  |   2   | W^X enforcement in VMM                                     | §1                                                             |  [ ]   |
-| 💎  |   3   | Demand paging -- MEM_RESERVE / MEM_COMMIT                  | §1                                                             |  [ ]   |
-| 💎  |   4   | `NtQueryVirtualMemory` -- `MEMORY_BASIC_INFORMATION`       | §1, §2, §3                                                     |  [ ]   |
-| 💎  |   5   | `VirtualAlloc` / `VirtualFree` / `VirtualProtect` wrappers | §3, §4                                                         |  [ ]   |
-| ⭐  |   6   | kmalloc size audit -- migrate oversized call-sites         | --                                                             |  [ ]   |
-| ⭐  |   7   | Build-time kmalloc lint                                    | §6                                                             |  [ ]   |
-| 💎  |   8   | PMM statistics -- `mm_stats_t` + `meminfo`                 | --                                                             |  [ ]   |
-| 💎  |   9   | Heap canaries + double-free detection                      | --                                                             |  [ ]   |
-| 💎  |  10   | Kernel memory leak detector                                | §9                                                             |  [ ]   |
-| 💎  |  11   | MMIO mapping with UC attributes + HPET validation          | --                                                             |  [ ]   |
-| 💎  |  12   | Per-process user page mapping (`vmm_map_user_page`)        | --                                                             |  [/]   |
-| 💎  |  13   | Auto-growing user stacks                                   | §1                                                             |  [ ]   |
-| 💎  |  14   | NtLockVirtualMemory / mlock -- pin pages in RAM            | §3                                                             |  [ ]   |
-| 💎  |  15   | Commit charge tracking + enforcement                       | §3                                                             |  [ ]   |
-| 💎  |  16   | Process memory counters (`GetProcessMemoryInfo`)           | §8                                                             |  [ ]   |
+| ⭐  | Order | Deliverable                                                         | Depends On                                                     | Status |
+| --- | :---: | ------------------------------------------------------------------- | -------------------------------------------------------------- | :----: |
+| 💎  |   1   | `mprotect` / `NtProtectVirtualMemory` + guard pages                 | 01-boot-platform/TODO-09-cpu-boot-sequencing.md §2, D02 T11 §7 |  [ ]   |
+| 💎  |   2   | W^X enforcement in VMM                                              | §1                                                             |  [ ]   |
+| 💎  |   3   | Demand paging -- MEM_RESERVE / MEM_COMMIT                           | §1                                                             |  [ ]   |
+| 💎  |   4   | `NtQueryVirtualMemory` -- `MEMORY_BASIC_INFORMATION`                | §1, §2, §3                                                     |  [ ]   |
+| 💎  |   5   | `VirtualAlloc` / `VirtualFree` / `VirtualProtect` wrappers          | §3, §4                                                         |  [ ]   |
+| ⭐  |   6   | kmalloc size audit -- migrate oversized call-sites                  | --                                                             |  [ ]   |
+| ⭐  |   7   | Build-time kmalloc lint                                             | §6                                                             |  [ ]   |
+| 💎  |   8   | PMM statistics -- `mm_stats_t` + `meminfo`                          | --                                                             |  [ ]   |
+| 💎  |   9   | Heap canaries + double-free detection                               | --                                                             |  [ ]   |
+| 💎  |  10   | Kernel memory leak detector                                         | §9                                                             |  [ ]   |
+| 💎  |  11   | MMIO mapping with UC attributes + HPET validation                   | --                                                             |  [ ]   |
+| 💎  |  12   | Per-process user page mapping (`vmm_map_user_page`)                 | --                                                             |  [/]   |
+| 💎  |  13   | Auto-growing user stacks                                            | §1                                                             |  [ ]   |
+| 💎  |  14   | NtLockVirtualMemory / mlock -- pin pages in RAM                     | §3                                                             |  [ ]   |
+| 💎  |  15   | Commit charge tracking + enforcement                                | §3                                                             |  [ ]   |
+| 💎  |  16   | Process memory counters (`GetProcessMemoryInfo`)                    | §8                                                             |  [ ]   |
+| 💎  |  17   | Private-memory protection under concurrent dispatch + overlap tests | §1                                                             |  [ ]   |
 
 > 💎 = parity -- Windows and Linux both implement these memory management features; Impossible OS must match.
 > ⭐ = exclusive -- build-time allocator lint that fails the build on unannotated bare `kmalloc` calls is not present in Windows or Linux toolchains by default.
@@ -83,46 +84,46 @@ Change page permissions on an existing mapping -- essential for W^X policy, JIT 
 > → XREF: `02-kernel-core/TODO-10-kernel-security-hardening.md §2` -- `CR4.SMEP`/`CR4.SMAP` are not active on any platform yet (`hv_supports_cr4_smep_smap()` returns 0 until kernel PTEs drop User); they guard the kernel from user pages and are not a prerequisite of user page protection here.
 > → XREF: `02-kernel-core/TODO-11-peb-teb-user-abi.md §1` -- TEB allocation is where the guard page below the stack is placed; coordinate guard page size and offset there.
 
-- [ ] Define `PROT_NONE`, `PROT_READ`, `PROT_WRITE`, `PROT_EXEC` constants in `include/kernel/mm/vmm.h`
-- [ ] Implement `vmm_protect(virt, size, prot)` -- walk PTEs for range; map `PROT_WRITE` → R/W=1, `PROT_EXEC` → NX=0, `PROT_NONE` → Present=0 (access fault on touch)
-- [ ] `invlpg` on every modified PTE address to invalidate TLB; on SMP, IPI shootdown for other CPUs
-- [ ] Protection changes over deferred PE BSS: `vmm_protect()` on a PE image page with no PTE yet records the protection so the first-touch fault maps it with that protection.
+- [x] Define `PROT_NONE`, `PROT_READ`, `PROT_WRITE`, `PROT_EXEC` constants in `include/kernel/mm/vmm.h`
+- [x] Implement `vmm_protect(virt, size, prot)` -- walk PTEs for range; map `PROT_WRITE` → R/W=1, `PROT_EXEC` → NX=0, `PROT_NONE` → Present=0 (access fault on touch)
+- [x] `invlpg` on every modified PTE address to invalidate TLB; on SMP, IPI shootdown for other CPUs
+- [x] Protection changes over deferred PE BSS: `vmm_protect()` on a PE image page with no PTE yet records the protection so the first-touch fault maps it with that protection.
       -> XREF: `10-platform-services/TODO-07-win32-pe-loader.md` section 4 (BSS mapped on first touch)
-- [ ] Fixed allocations respect a live PE image: `MAP_FIXED` mmap and `NtAllocateVirtualMemory` at an explicit base refuse any range overlapping a loaded PE image's reservation.
+- [x] Fixed allocations respect a live PE image: `MAP_FIXED` mmap and `NtAllocateVirtualMemory` at an explicit base refuse any range overlapping a loaded PE image's reservation.
       -> XREF: `10-platform-services/TODO-07-win32-pe-loader.md` section 4 (preferred-base reservation)
-- [ ] Wire `mprotect(addr, len, prot)` POSIX syscall → `vmm_protect()`
-- [ ] Wire `NtProtectVirtualMemory(handle, &base, &size, new_protect, &old_protect)` → `vmm_protect()` (→ XREF `02-kernel-core/TODO-12-native-api-ssdt.md`)
-- [ ] Allocate one PROT_NONE guard page below each thread's initial stack in `thread_create()`; page fault on guard page → deliver `EXCEPTION_STACK_OVERFLOW`
-- [ ] Update `pmm_init()`, `vmm_init()`, `heap_init()` to return `boot_result_t` instead of `void` -- moved from TODO-01 §8
+- [x] Wire `mprotect(addr, len, prot)` POSIX syscall → `vmm_protect()`
+- [x] Wire `NtProtectVirtualMemory(handle, &base, &size, new_protect, &old_protect)` → `vmm_protect()` (→ XREF `02-kernel-core/TODO-12-native-api-ssdt.md`)
+- [x] Allocate one PROT_NONE guard page below each thread's initial stack in `thread_create()`; page fault on guard page → deliver `EXCEPTION_STACK_OVERFLOW`
+- [x] Update `pmm_init()`, `vmm_init()`, `heap_init()` to return `boot_result_t` instead of `void` -- moved from TODO-01 §8
 - [x] Bounded quarantine + retry owner for stack runs whose guard teardown was REFUSED, covering all three stack classes (task, thread, AP)
       Done in `src/kernel/mm/kstack.c`: a refused release waits in a list there and the next stack allocation retries it. -> XREF: `02-kernel-core/TODO-33-higher-half-kernel-relocation.md` §25
-- [ ] Commit: `"mm: mprotect / NtProtectVirtualMemory + stack guard pages"`
+- [x] Commit: `"mm: mprotect / NtProtectVirtualMemory + stack guard pages"`
 
-- [ ] Deferred PE faults can install stale permissions after protection succeeds
+- [x] Deferred PE faults can install stale permissions after protection succeeds
   - P1, plan pass at `43023b831`, `src/kernel/pe.c:619-646`
   - Recommendation: Serialize protection changes with the existing per-image page claims and unload pins. Revalidate effective protection before publishing the leaf. Test concurrent first touch and permission revocation.
-- [ ] Batched shootdown has no specified failure or rollback protocol
+- [x] Batched shootdown has no specified failure or rollback protocol
   - P1, plan pass at `43023b831`, `src/kernel/mm/vmm.c:478-497`
   - Recommendation: Prevalidate under address-space ownership, retain original permissions, serialize through shootdown completion and implement coherent rollback on every failure. Reuse the recovery contract in user_vm.c:524-542 and cover failed forward and recovery rounds.
-- [ ] The syscall plan lacks mapping ownership enforcement
+- [x] The syscall plan lacks mapping ownership enforcement
   - P1, plan pass at `43023b831`, `src/kernel/mm/vmm.c:453-472`
   - Recommendation: Introduce an ownership-aware protection entry point that validates the complete range against the active process's mapping owners, preserves immutable PTE attributes and refuses supervisor mappings before mutation.
-- [ ] Adding SYS_MPROTECT without regenerating the ABI contract breaks the build
+- [x] Adding SYS_MPROTECT without regenerating the ABI contract breaks the build
   - P1, plan pass at `43023b831`, `Makefile:345-357`
   - Recommendation: Allocate an unused legacy syscall number, preserve all existing reservations, regenerate abi/generated/abi_contract.h with scripts/gen-user-abi.py, add the user wrapper and run make check-abi in both supported build flavors.
-- [ ] NtProtectVirtualMemory rejects every PE image before reaching protection logic
+- [x] NtProtectVirtualMemory rejects every PE image before reaching protection logic
   - P2, plan pass at `43023b831`, `src/kernel/nt/nt_memory.c:138-145`
   - Recommendation: Separate general protection range validation from private allocation limits. Dispatch NT protection by root and mapping owner, preserving OldProtect reporting and mixed-range failure semantics. Keep the private allocation boundary intact and test actual PE addresses.
-- [ ] The proposed guard fault route cannot deliver a catchable user exception
+- [x] The proposed guard fault route cannot deliver a catchable user exception
   - P2, plan pass at `43023b831`, `src/kernel/except.c:288-298`
   - Recommendation: Classify the guard in the registered VMM page-fault path and implement or explicitly coordinate ring-3 exception delivery with usable exception-stack space. Verify an undebugged process can catch the overflow.
-- [ ] Main-thread guard placement conflicts with the executable layout
+- [x] Main-thread guard placement conflicts with the executable layout
   - P2, plan pass at `43023b831`, `src/kernel/sched/task.c:3969-3973`
   - Recommendation: Reserve guard space explicitly in the main image and stack layout, coordinate ELF and EIF bounds and TEB reporting, and include the guard in secondary stack allocation, fork and teardown ownership.
-- [ ] Pledged processes will be terminated by the new syscall
+- [x] Pledged processes will be terminated by the new syscall
   - P2, plan pass at `43023b831`, `src/kernel/nt/pledge.c:361-391`
   - Recommendation: Classify SYS_MPROTECT consistently with the existing own-memory policy and test the pledged INT 0x80 path.
-- [ ] The plan overlooks the section's unmet CPU prerequisite
+- [x] The plan overlooks the section's unmet CPU prerequisite
   - P2, plan pass at `43023b831`, `src/kernel/cpu_security.c:153-160`
   - Recommendation: Reconcile the prerequisite with the CPU hardening owner and verify effective EFER and CR4 state on supported CPUs before claiming section completion.
 
@@ -134,147 +135,92 @@ Change page permissions on an existing mapping -- essential for W^X policy, JIT 
 > - Updated `NtProtectVirtualMemory` and `NtQueryVirtualMemory` (`src/kernel/nt/nt_memory.c`) to validate target VAs against `MM_USER_END` (supporting 4 GiB+ PE images while keeping output-buffer probes on `MM_USER_PROBE_ADDRESS`), dispatch strictly through `user_vm_protect_tell()` -> `pe_protect_range()`, and report `PAGE_OWNED` non-present stack guards as `MEM_COMMITTED` + `PAGE_NOACCESS`.
 > - Wired `SYS_MPROTECT` (`49`) in `include/kernel/sched/syscall.h`, regenerated `abi/generated/abi_contract.h` (`make check-abi` clean), classified `SYS_MPROTECT` as `PLEDGE_REQ_CORE` in `src/kernel/nt/pledge.c`, and routed `SYS_MPROTECT` in `src/kernel/sched/syscall.c` through `user_vm_protect()` -> `pe_protect_range()`.
 > - Installed 1-page `PROT_NONE` (`VMM_FLAG_PAGE_OWNED`, `Present=0`) guard pages below full 16 KiB main user stacks (`USER_IMAGE_END = 0x8FB000`, `USER_MAIN_STACK_BASE = 0x8FC000`) and secondary user stacks (`uthread_create`), preserved secondary-thread fork stack bounds in `task_fork()`, and classified guard hits as `EXCEPTION_STACK_OVERFLOW` in `page_fault_handler()`. Catchable ring-3 SEH exception handover (`except.c:288-298`, `KiUserExceptionDispatcher`) is owned by `todo/02-kernel-core/TODO-23-exception-dispatch-seh.md` §5 (kernel trap-frame delivery) and `todo/12-user-platform-sdk/TODO-04-ntdll-user-runtime.md` §5 (user-mode dispatch); delivery on reserved stack after a guard hit is filed in TODO-23 §5.
-> - Added unit tests in `src/kernel/test/test_vmm.c` (`test_vmm_prot_flags_and_range_rollback`, `test_vmm_mprotect_ownership_and_pledge`, `test_vmm_pe_bss_deferred_protect_and_fixed_overlap`) and updated `test_exec_stack_no_execute()` in `src/kernel/test/test_exec.c`. Full QEMU `scripts/test.sh` awaits `main` integration.
+> - Added unit tests in `src/kernel/test/test_vmm.c` (`test_vmm_prot_flags_and_range_rollback`, `test_vmm_mprotect_ownership_and_pledge`, `test_vmm_pe_bss_deferred_protect_and_fixed_overlap`) and updated `test_exec_stack_no_execute()` in `src/kernel/test/test_exec.c`. On main: build, the full suite (76286) and the boot matrix green.
 
-- [ ] PE range protection commits preceding pages on failure
+- [x] PE range protection commits preceding pages on failure
   - P2, plan pass at `d42b8b21c`, `src/kernel/pe.c:663-678`
   - Recommendation: Treat backed leaves and deferred runs as one transaction. Prevalidate the range, retain all original permissions, batch invalidation and restore every changed leaf before returning failure. Test failure after the first backed page.
-- [ ] IRQ-disabled first-touch wait obstructs the protector's shootdown
+- [x] IRQ-disabled first-touch wait obstructs the protector's shootdown
   - P2, plan pass at `d42b8b21c`, `src/kernel/pe.c:894-913`
   - Recommendation: Make the wait service pending TLB requests or redesign the claim protocol so an IRQ-disabled waiter cannot obstruct the protection transaction. Exercise concurrent first touch and backed-page protection on separate CPUs.
-- [ ] Rollback discards a failed recovery shootdown
+- [x] Rollback discards a failed recovery shootdown
   - P2, plan pass at `d42b8b21c`, `src/kernel/mm/vmm.c:526-535`
   - Recommendation: Apply the existing bounded recovery contract to both protection functions and retain transaction ownership until recovery completes. Inject consecutive forward and recovery failures in the regression suite.
-- [ ] The deferred PE regression image cannot pass preflight
+- [x] The deferred PE regression image cannot pass preflight
   - P3, plan pass at `d42b8b21c`, `src/kernel/test/test_vmm.c:1351-1359`
   - Recommendation: Construct a valid image with a separate executable entry section and deferred RW BSS section, update the layout offsets and run the registered MM test through all assertions.
 
-- [ ] First-touch claim release enables interrupts and leaks DISPATCH_LEVEL
-  - P1, plan pass at `abef8dd89`, `src/kernel/pe.c:894-898`
-  - Recommendation: Release the lock with spin_unlock_irqrestore using the saved flags with IF cleared, preserving the original flags separately for local_irq_restore after releasing the claim. Verify IRQL and IF preservation on success and allocation failure, and exercise same-CPU contention.
-- [ ] Deferred run fragmentation permanently prevents subsequent PE protection changes
+- [x] Deferred run fragmentation permanently prevents subsequent PE protection changes
   - P2, plan pass at `abef8dd89`, `src/kernel/pe.c:637-645`
   - Recommendation: Compute the actual split requirement for the requested interval, coalesce adjacent equal-permission runs, and support larger fragmented images with appropriately sized storage. Add a regression that fragments a large BSS, restores it uniformly and then protects an unrelated backed page.
 
-- [ ] A preempted protector can deadlock a first-touch fault on the same CPU
+- [x] A preempted protector can deadlock a first-touch fault on the same CPU
   - P1, plan pass at `0e83cf97f`, `src/kernel/pe.c:646-655`
   - Recommendation: Make transaction ownership nonpreemptible until release, or implement a fault-safe waiting protocol that guarantees owner progress. Cover forced same-CPU preemption immediately after acquiring each ownership flag.
-- [ ] Fork can inherit two different protection generations
+- [x] Fork can inherit two different protection generations
   - P2, plan pass at `0e83cf97f`, `src/kernel/pe.c:753-762`
   - Recommendation: Coordinate fork with the entire PE protection transaction. Hold a snapshot exclusion mechanism across both metadata cloning and leaf copying, or validate a generation covering both and discard inconsistent child roots. Test fork during forward mutation and rollback.
-- [ ] Successful PE protection changes can still query as free memory
+- [x] Successful PE protection changes can still query as free memory
   - P2, plan pass at `0e83cf97f`, `src/kernel/nt/nt_memory.c:287-292`
   - Recommendation: Add a root-aware PE protection query that reads backed and deferred permissions under transaction synchronization. Use it in NtQueryVirtualMemory and verify the returned state and protection before first touch, after PAGE_NOACCESS and after restoration.
 
-- [ ] Contended PE cloning can leak the unpublished child address space
+- [x] Contended PE cloning can leak the unpublished child address space
   - P2, plan pass at `8c7c46ca1`, `src/kernel/pe.c:403-410`
   - Recommendation: Acquire snapshot serialization before entering the non-yielding fork transaction, or use a nonblocking acquisition that unwinds the allocated root on contention. Test retirement during a contended fork.
-- [ ] Unrelated processes can invalidate a valid PE fork
+- [x] Unrelated processes can invalidate a valid PE fork
   - P2, plan pass at `8c7c46ca1`, `src/kernel/pe.c:478-490`
   - Recommendation: Track protection generations per source root or image and validate only the corresponding cloned records. Add a two-root regression proving unrelated protection changes leave the snapshot valid.
-- [ ] PE queries overwrite allocation protection with current protection
+- [x] PE queries overwrite allocation protection with current protection
   - P2, plan pass at `8c7c46ca1`, `src/kernel/nt/nt_memory.c:349-355`
   - Recommendation: Retain the original image allocation protection independently of mutable PTE and deferred-run permissions. Verify AllocationProtect remains stable through protection changes using the actual NT query handler.
 
-- [ ] Concurrent PE faults can terminate a process during a protection change that rolls back
+- [x] Concurrent PE faults can terminate a process during a protection change that rolls back
   - P1, plan pass at `903aa919e`, `src/kernel/mm/vmm.c:588-610`
   - Recommendation: Synchronize backed-page fault classification with the PE protection transaction. Wait while servicing pending shootdowns, then re-read the committed PTE before deciding whether to deny access. Exercise a concurrent write during an injected failed revocation.
-- [ ] AllocationProtect is fabricated for eagerly backed PE sections
+- [x] AllocationProtect is fabricated for eagerly backed PE sections
   - P2, plan pass at `903aa919e`, `src/kernel/pe.c:892-904`
   - Recommendation: Retain immutable original permissions for all header and section spans, including eager pages, and carry them through fork. Add NT query assertions for file-backed RW and non-executable RO sections before and after protection changes.
-- [ ] The kernel regression queries a different root from the loaded PE image
+- [x] The kernel regression queries a different root from the loaded PE image
   - P2, plan pass at `903aa919e`, `src/kernel/test/test_vmm.c:1408-1417`
   - Recommendation: Bind the NT test root to the image's active root for every SSDT query and clear it on teardown. Run the registered MM suite and verify all three NT query cases execute successfully.
 
-- [ ] Import resolution can leak an image pin and hang rollback forever
+- [x] Import resolution can leak an image pin and hang rollback forever
   - P1, plan pass at `11f88b742`, `src/kernel/pe.c:1087-1090`
   - Recommendation: Balance every acquired pin on the non-DZ return path, or provide separate lookup modes for fault classification and backing. Add a malformed-image regression that places an import descriptor in an eager PAGE_NOACCESS section and verifies rollback completes and releases the reservation.
-- [ ] The backed-page fault check still races a new protection transaction
+- [x] The backed-page fault check still races a new protection transaction
   - P1, plan pass at `11f88b742`, `src/kernel/pe.c:1264-1281`
   - Recommendation: Capture prot_gen alongside the stable busy check and deferred flags, read the leaf, then revalidate the generation and busy state under s_pe_lock before accepting the classification. Retry on change while servicing shootdowns. Add an SMP regression that forces a failed revocation between the initial check and leaf read.
 
-- [ ] Both protection syscalls reject every valid PE image
-  - P2, plan pass at `bc2d9a0b6`, `src/kernel/nt/nt_memory.c:245-258`
-  - Recommendation: Validate target virtual addresses against MM_USER_END with overflow-safe rounding in both dispatchers. Preserve the separate caller-buffer probe rules and mapping ownership checks. Exercise both actual syscall paths against the high-address PE fixture.
-- [ ] NtQueryVirtualMemory rejects the new PE query regression
+- [x] NtQueryVirtualMemory rejects the new PE query regression
   - P2, plan pass at `bc2d9a0b6`, `src/kernel/nt/nt_memory.c:327-328`
   - Recommendation: Validate the queried address against the architectural user-address limit while retaining the existing output-buffer probes. Run the high-address SSDT query regression before and after protection changes.
-- [ ] The regression suite does not exercise concurrent protection and first touch
-  - P3, plan pass at `bc2d9a0b6`, `src/kernel/test/test_vmm.c:1446-1489`
-  - Recommendation: Add a deterministic two-CPU regression using the existing TLB remote-probe infrastructure to overlap first touch and backed-fault classification with protection and rollback. Assert completion and final leaf permissions.
 
-- [ ] The import rollback regression fails the kernel error watch
+- [x] The import rollback regression fails the kernel error watch
   - P2, plan pass at `044ac1cd8`, `src/kernel/test/test_vmm.c:1642-1647`
   - Recommendation: Declare TEST_KLOG_EXPECT("pe", "import resolution failed (while resolving imports)") before pe_load_ex and assert PE_ERR_IMPORTS specifically. Run the registered MM suite with the error watch enabled.
-- [ ] Private-memory rollback lacks the fault synchronization added for PE images
-  - P3, plan pass at `044ac1cd8`, `src/kernel/sched/syscall.c:1375-1381`
-  - Recommendation: Extend the protection transaction and fault-revalidation design to private mappings before enabling concurrent user dispatch. Add a deterministic failed-revocation regression covering a private-page writer.
-- [ ] The fork regression never exercises the leaf-copy consistency gate
-  - P3, plan pass at `044ac1cd8`, `src/kernel/test/test_vmm.c:1584-1605`
-  - Recommendation: Exercise vmm_copy_user_pages() with both unchanged and invalidated source generations, verify copied permissions on success, and verify child-root cleanup and frame reclamation after rejection.
 
-- [ ] PE shootdown failure is reported as memory exhaustion
+- [x] PE shootdown failure is reported as memory exhaustion
   - P2, plan pass at `f1b10c1ff`, `src/kernel/nt/nt_memory.c:295-299`
   - Recommendation: Reserve STATUS_NO_MEMORY for PE_PROT_NOMEM and translate PE_PROT_STALE consistently with USER_VM_STALE. Add an SSDT regression injecting a failed PE shootdown and checking both the returned status and restored permissions.
-- [ ] The regression suite never overlaps protection with a remote fault
-  - P3, plan pass at `f1b10c1ff`, `src/kernel/test/test_vmm.c:1446-1487`
-  - Recommendation: Add a deterministic two-CPU test using the existing TLB remote-probe infrastructure. Overlap first-touch installation with revocation and backed-page classification with rollback. Assert bounded completion, final permissions and the fault result.
-- [ ] The rollback regression does not verify deferred state restoration
-  - P3, plan pass at `f1b10c1ff`, `src/kernel/test/test_vmm.c:1475-1487`
-  - Recommendation: Use a target protection different from the deferred page's original protection. After rollback, query that page, verify it remains unbacked, fault it in and assert its original effective permissions.
 
-- [ ] Private-memory protection can terminate a sibling during a failed transaction
-  - P1, plan pass at `31b63faae`, `src/kernel/mm/user_vm.c:675-686`
-- [ ] Rollback regression never exercises an overlapping fault
-  - P3, plan pass at `31b63faae`, `src/kernel/test/test_vmm.c:1475-1510`
-  - Recommendation: Add a deterministic overlapping fault and protection regression using the existing remote CPU test infrastructure. Verify acknowledgement, bounded completion, restored access and unchanged deferred permissions.
-- [ ] The legacy syscall regression bypasses the syscall
-  - P3, plan pass at `31b63faae`, `src/kernel/test/test_vmm.c:1286-1310`
-  - Recommendation: Add the user wrapper and a ring-3 regression invoking syscall 49 under a CORE-only pledge, covering owned private memory, deferred PE memory and rejected unowned ranges.
-
-- [ ] PE queries truncate every protection region to one page
+- [x] PE queries truncate every protection region to one page
   - P2, plan pass at `b966efb0e`, `src/kernel/nt/nt_memory.c:352-360`
   - Recommendation: Extend pe_query_va() to return the contiguous region length under protection serialization, accounting for backed and deferred pages. Assert RegionSize before protection, after splitting a run and after uniform restoration.
-- [ ] Private-memory rollback remains invisible to remote fault classification
-  - P3, plan pass at `b966efb0e`, `src/kernel/mm/user_vm.c:675-699`
-  - Recommendation: Add a fault-safe private protection transaction indicator and committed-PTE revalidation before enabling concurrent user dispatch. Cover failed revocation with an overlapping private-page access.
-- [ ] The rollback regression never overlaps a remote fault with protection
-  - P3, plan pass at `b966efb0e`, `src/kernel/test/test_vmm.c:1475-1510`
-  - Recommendation: Add deterministic two-CPU coverage using the existing remote-probe infrastructure. Force first-touch and backed-page classification to overlap protection and rollback, then assert bounded completion, fault disposition and final permissions.
-- [ ] The legacy mprotect regression bypasses syscall 49
-  - P3, plan pass at `b966efb0e`, `src/kernel/test/test_vmm.c:1286-1310`
-  - Recommendation: Add a user-mode wrapper and a ring-3 INT 0x80 regression covering owned private pages, deferred high-address PE pages and rejected unowned ranges under a CORE-only pledge.
 
-- [ ] Rollback regression never overlaps protection with a remote fault
-  - P3, plan pass at `db7c8fb7c`, `src/kernel/test/test_vmm.c:1475-1515`
-  - Recommendation: Use the existing remote CPU probe infrastructure to overlap backed-page classification and deferred first touch with protection and rollback. Assert bounded completion, acknowledgement, fault disposition and final permissions.
-- [ ] Legacy mprotect regression bypasses syscall 49
-  - P3, plan pass at `db7c8fb7c`, `src/kernel/test/test_vmm.c:1280-1310`
-  - Recommendation: Add the user wrapper and a ring-3 syscall 49 regression under a CORE-only pledge covering owned private pages, deferred high-address PE pages and rejected unowned ranges.
-
-- [ ] [plan-delivery] Direct vmm_protect rejects untouched PE BSS
+- [x] [plan-delivery] Direct vmm_protect rejects untouched PE BSS
   - P2, completion pass at `e0601167b`, `src/kernel/mm/vmm.c:738-747`
   - Recommendation: Route public protection requests for owned PE ranges through the PE transaction while retaining the internal backed-leaf primitive. Test direct vmm_protect on untouched BSS and verify the first-touch permissions.
-- [ ] [plan-delivery] Legacy syscall coverage still bypasses syscall 49
-  - P3, completion pass at `e0601167b`, `src/kernel/test/test_vmm.c:1302-1342`
-  - Recommendation: Add the user wrapper and exercise INT 0x80 syscall 49 under a CORE-only pledge against private memory, deferred PE memory and an unowned range.
-- [ ] [plan-delivery] Protection rollback tests never overlap a remote fault
-  - P3, completion pass at `e0601167b`, `src/kernel/test/test_vmm.c:1502-1535`
-  - Recommendation: Use the remote CPU probe infrastructure to deterministically overlap first touch and backed-page fault classification with protection and rollback. Assert bounded completion, fault disposition and final permissions.
-- [ ] [record] The CPU prerequisite points to an owner that explicitly defers it
+- [x] [record] The CPU prerequisite points to an owner that explicitly defers it
   - P3, completion pass at `e0601167b`, `todo/03-memory-concurrency/TODO-01-vmm-memory-protection.md:81-83`
   - Recommendation: Reconcile the prerequisite with the actual CPU hardening owner, distinguish NX availability from SMEP/SMAP enablement, and record the effective supported configuration.
-- [ ] [record] Implementation notes describe superseded behavior
+- [x] [record] Implementation notes describe superseded behavior
   - P3, completion pass at `e0601167b`, `todo/03-memory-concurrency/TODO-01-vmm-memory-protection.md:130-135`
   - Recommendation: Refresh the implementation notes and exception-delivery cross-reference against the candidate while preserving the Orchestrator-owned completion stamps.
 
-- [ ] [record] Exception handover points to a nonexistent TODO
+- [x] [record] Exception handover points to a nonexistent TODO
   - P3, reconciliation pass at `8683eda20`, `todo/03-memory-concurrency/TODO-01-vmm-memory-protection.md:135`
   - Recommendation: Reference TODO-23-exception-dispatch-seh.md §5 for kernel trap-frame delivery and TODO-04-ntdll-user-runtime.md §5 for user-mode dispatch.
-- [ ] [plan-delivery] Rollback coverage still serializes first touch and protection
-  - P3, reconciliation pass at `8683eda20`, `src/kernel/test/test_vmm.c:1518-1557`
-  - Recommendation: Use the existing remote CPU probe infrastructure to overlap deferred first touch and backed-page fault classification with protection and rollback. Assert bounded completion, fault disposition and final permissions.
-- [ ] [record] CPU prerequisite remains inconsistent with the supported configuration
+- [x] [record] CPU prerequisite remains inconsistent with the supported configuration
   - P3, reconciliation pass at `8683eda20`, `todo/03-memory-concurrency/TODO-01-vmm-memory-protection.md:81-83`
   - Recommendation: Reference the actual hardening owner and distinguish the effective NX prerequisite from separately deferred SMEP and SMAP enablement.
 - [x] A private allocation keeps the PAGE_* value it was made with (`vm_region.alloc_protect`, through splits and fork): AllocationProtect, PAGE_NOACCESS and PAGE_EXECUTE included; the list holds 8192 regions (round on main, P2)
@@ -285,12 +231,11 @@ Change page permissions on an existing mapping -- essential for W^X policy, JIT 
 - [x] The rewrite and cleanup skip page-table chunks with no leaf to change (validation still reads every leaf); the list's frames are counted in bytes, 8192 regions in 24 frames (performance pass 2, P3)
 - [x] The stack-guard classification of a user fault is `pf_hits_user_stack_guard()`, tested at both edges for the main and a secondary stack (completion pass, P3)
 
-- [ ] [plan-delivery] User stack guard classification lacks regression coverage
-  - P3, completion pass at `32fdbacc3`, `src/kernel/test/test_exec.c:303-312`
-  - Recommendation: Add a secondary-thread guard installation regression and exercise the production fault classification for main and secondary stacks, including adjacent addresses.
-- [ ] [record] Completed performance items overstate the work eliminated
+- [x] [record] Completed performance items overstate the work eliminated
   - P3, completion pass at `32fdbacc3`, `todo/03-memory-concurrency/TODO-01-vmm-memory-protection.md:282-285`
   - Recommendation: Describe the full validation scan separately from selective mutation and contiguous-span shootdown. Qualify the 512 MiB claim as an inferred rewrite count or provide measured evidence.
+
+> **Test runner:** `bash scripts/test.sh SUITE=mm` (`test_vmm.c`, `test_user_vm.c`, `test_exec.c`; `run-mm-tests.bat` on Windows) plus `test_syscall.exe` in ring 3; expected all pass.
 
 ## 2. W^X Enforcement
 
@@ -556,8 +501,24 @@ Expose per-process memory statistics: working set size, peak working set, page f
 
 ---
 
-## OS Comparison
+## 17. Private-Memory Protection Under Concurrent Dispatch
 
+> **Spawned-by:** §1 (review)
+> **User impact:** none while ring-3 runs only on the BSP; once a process's threads run on several CPUs, a failed private-memory protect can end a sibling thread mid-access.
+
+Section 1's private-memory protect briefly installs the new (possibly more restrictive) leaves before its shootdown is acknowledged, and its rollback is invisible to a fault on another CPU. The PE path already closes this with `prot_busy` and fault revalidation; private memory needs the same before per-CPU run queues let one process run on two CPUs. The section also carries the two-CPU tests section 1 never had.
+
+**Files:** `src/kernel/mm/user_vm.c`, `src/kernel/mm/vmm.c`, `src/kernel/test/test_vmm.c`, `src/kernel/test/test_user_vm.c`
+
+- [ ] A private protect publishes a fault-visible transaction indicator; a user fault in its range waits for it and revalidates the committed leaf before it is classified
+- [ ] Two-CPU test: a remote writer faults on a private page during a protect whose shootdown fails; it resumes on the restored leaf and keeps running
+- [ ] Two-CPU test: deferred first touch and backed-page fault classification overlap a PE protect and its rollback; bounded completion, final permissions asserted
+- [ ] The first-touch test asserts IRQL and IF are unchanged after backing (`test_vmm.c`, the claim in its comment)
+- [ ] After a rejected fork the leaf-copy gate frees every frame it copied (pmm count asserted)
+- [ ] After a rolled-back PE protect, a deferred page is faulted in and its original effective permissions asserted
+- [ ] Commit: `"mm: private protect is fault-safe across CPUs, two-CPU protect tests"`
+
+## OS Comparison
 
 | ⭐  | Feature                 | 🪟 Win11              | 🐧 Linux              | 🚀 Impossible OS         |
 | --- | ----------------------- | --------------------- | --------------------- | ------------------------ |
