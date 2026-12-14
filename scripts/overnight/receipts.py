@@ -356,10 +356,12 @@ def _effective_make_vars(
     found: dict[str, str] = {}
     origins: dict[str, str] = {}
     cmd_overrides: dict[str, str] = {}
-    env_override_mode = False
+    env_mode_origin: str | None = None
+    env_mode_count = 0
     for line in out.splitlines():
         if line.startswith("__RENVMODE__="):
-            env_override_mode = line.partition("=")[2].strip() == "environment override"
+            env_mode_origin = line.partition("=")[2].strip()
+            env_mode_count += 1
         elif line.startswith("__RVAR__"):
             k, sep, v = line[8:].partition("=")
             if sep and k in valid_names:
@@ -374,6 +376,12 @@ def _effective_make_vars(
             orig, sep2, val = after.partition("|")
             if sep1 and sep2 and orig.strip() == "command line" and vname not in _MAKE_NOT_CONFIG:
                 cmd_overrides[vname] = val.strip()
+    # Fail closed unless the controlled probe produced exactly one expected origin (`file` or
+    # `environment override`); a command-line assignment to `__RECEIPT_ENV_PROBE` or missing
+    # probe output cannot disable environment-override detection.
+    if env_mode_count != 1 or env_mode_origin not in ("file", "environment override"):
+        return None
+    env_override_mode = env_mode_origin == "environment override"
     if env_override_mode:
         found["__env_override_mode__"] = "1"
     for n in valid_names:

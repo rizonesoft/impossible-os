@@ -1160,6 +1160,11 @@ def test_target_dependent_make_flag_and_empty_tool_overrides(
     with_abbrev_cfg = receipts.build_config(REPO)
     monkeypatch.delenv("MAKEFLAGS", raising=False)
     assert with_abbrev_cfg != receipts.build_config(REPO)
+    # Attempting to shadow the controlled probe via command-line MAKEFLAGS must fail closed.
+    for probe_shadow in ("-- __RECEIPT_ENV_PROBE=1", "-e -- __RECEIPT_ENV_PROBE=1"):
+        monkeypatch.setenv("MAKEFLAGS", probe_shadow)
+        assert receipts.build_input_key(REPO) is None, f"MAKEFLAGS={probe_shadow!r} did not fail closed"
+        assert receipts.toolchain_key(REPO) is None, f"MAKEFLAGS={probe_shadow!r} did not fail closed in toolchain_key"
     monkeypatch.delenv("CFLAGS_STAMP", raising=False)
     monkeypatch.setenv("MAKEFLAGS", "-e")
 
