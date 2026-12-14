@@ -150,6 +150,19 @@ Replace the fixed 2 MiB first-fit allocator with a growable, SMP-safe heap. Star
   - P3, plan pass at `c9e77e19c`, `src/kernel/test/test_heap.c:716-733`
   - Recommendation: Retain the deterministic rollback hook and add a synchronized two-CPU test using passive-level workers coordinated through an IPI. Verify distinct live allocations, ownership visibility on both CPUs and frame reconciliation.
 
+- [ ] Boot applies the configured heap cap after IXFS has already mounted
+  - P2, plan pass at `7d13e6858`, `src/kernel/main/boot_storage.c:1309-1311`
+  - Recommendation: Initialize the heap maximum from the published boot configuration before any growth can occur. Preserve that effective value when seeding registry defaults. Add a boot regression using a checksummed IXFS volume that needs more than 16 MiB and verify writable mounting with the larger persisted cap.
+- [ ] Conservative growth estimate incorrectly predicts allocation refusal
+  - P2, plan pass at `7d13e6858`, `src/kernel/test/test_heap.c:447-475`
+  - Recommendation: Calculate the required quantum using the actual bitmap, segment header, allocation header, redzone and alignment costs. Add a boundary fixture with 224 KiB requested and 256 KiB available, and release unexpected successful allocations before returning.
+- [ ] Tight-rounding regression can still pass without testing rounding
+  - P3, plan pass at `7d13e6858`, `src/kernel/test/test_heap.c:523-557`
+  - Recommendation: Exercise the rounding boundary in a controlled fixture that guarantees a miss and exactly 512 KiB of headroom. Explicitly report an unavailable fixture as skipped and require an executed rounding case in the boot matrix.
+- [ ] The IPI test cannot exercise competing segment publishers
+  - P3, plan pass at `7d13e6858`, `src/kernel/test/test_heap.c:953-995`
+  - Recommendation: Use the IPI to coordinate two PASSIVE_LEVEL workers, force both past candidate allocation before publication, and verify one published segment, distinct live allocations, cross-CPU ownership and exact PMM reconciliation. Treat barrier expiration as failure and drain both participants before returning.
+
 ---
 
 ## 2. Memory Pressure Notifications

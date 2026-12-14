@@ -139,6 +139,7 @@ int      heap_test_same_segment(const void *a, const void *b);
 uint64_t heap_test_segment_size_of(const void *ptr);
 int      heap_test_check_corrupted_canary(void);
 uint64_t heap_test_segment_overhead(uint64_t raw_pages);
+uint64_t heap_test_growth_bytes_for(size_t payload_sz);
 uint64_t heap_test_largest_free_block(void);
 uint64_t heap_test_get_applied_gen(void);
 void     heap_test_set_applied_gen(uint64_t gen);

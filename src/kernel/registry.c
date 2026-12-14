@@ -3435,7 +3435,12 @@ void registry_populate_defaults(void)
                        (const char *)0, 0, KEY_ALL_ACCESS, (void *)0,
                        &hKey, &disp) == ERROR_SUCCESS) {
         RegSetDword(hKey, "SwapSlots", 64);
-        RegSetDword(hKey, "HeapMaxMiB", 16);
+        {
+            uint32_t init_heap_mib = (uint32_t)(heap_get_max() / (1024ULL * 1024ULL));
+            if (init_heap_mib == 0U)
+                init_heap_mib = 16U;
+            RegSetDword(hKey, "HeapMaxMiB", init_heap_mib);
+        }
         RegCloseKey(hKey);
         count += 1;
     }

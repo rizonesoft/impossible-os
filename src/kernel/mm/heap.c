@@ -568,7 +568,18 @@ boot_result_t heap_init(void)
     s_seg_count      = 0;
     total_heap_size  = 0;
     used_bytes       = 0;
-    s_heap_max_bytes = HEAP_DEFAULT_MAX_MIB * HEAP_MIB_BYTES;
+    {
+        const kernel_config_t *kcfg = kernel_config_get();
+        uint64_t boot_mib = HEAP_DEFAULT_MAX_MIB;
+        if (kcfg && kcfg->heap_max_mib != 0U) {
+            boot_mib = (uint64_t)kcfg->heap_max_mib;
+            if (boot_mib < HEAP_MIN_MAX_MIB)
+                boot_mib = HEAP_MIN_MAX_MIB;
+            if (boot_mib > HEAP_MAX_MAX_MIB)
+                boot_mib = HEAP_MAX_MAX_MIB;
+        }
+        s_heap_max_bytes = boot_mib * HEAP_MIB_BYTES;
+    }
 
     /* Allocate the initial 256 KiB segment (plus its single initial guard
      * frame) as ONE contiguous run. The shared guard table budgets one
@@ -1550,6 +1561,15 @@ int heap_test_check_corrupted_canary(void)
 uint64_t heap_test_segment_overhead(uint64_t raw_pages)
 {
     return heap_segment_overhead_bytes(raw_pages);
+}
+
+uint64_t heap_test_growth_bytes_for(size_t payload_sz)
+{
+    size_t need;
+    if (payload_sz == 0 || payload_sz > KMALLOC_MAX)
+        return 0ULL;
+    need = (payload_sz + HEAP_REDZONE_BACK_SIZE + 15) & ~((size_t)15);
+    return heap_pages_for_need(need) * HEAP_PAGE_SIZE;
 }
 
 uint64_t heap_test_largest_free_block(void)
