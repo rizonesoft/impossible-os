@@ -244,6 +244,13 @@ Change page permissions on an existing mapping -- essential for W^X policy, JIT 
   - P3, plan pass at `b966efb0e`, `src/kernel/test/test_vmm.c:1286-1310`
   - Recommendation: Add a user-mode wrapper and a ring-3 INT 0x80 regression covering owned private pages, deferred high-address PE pages and rejected unowned ranges under a CORE-only pledge.
 
+- [ ] Rollback regression never overlaps protection with a remote fault
+  - P3, plan pass at `db7c8fb7c`, `src/kernel/test/test_vmm.c:1475-1515`
+  - Recommendation: Use the existing remote CPU probe infrastructure to overlap backed-page classification and deferred first touch with protection and rollback. Assert bounded completion, acknowledgement, fault disposition and final permissions.
+- [ ] Legacy mprotect regression bypasses syscall 49
+  - P3, plan pass at `db7c8fb7c`, `src/kernel/test/test_vmm.c:1280-1310`
+  - Recommendation: Add the user wrapper and a ring-3 syscall 49 regression under a CORE-only pledge covering owned private pages, deferred high-address PE pages and rejected unowned ranges.
+
 ## 2. W^X Enforcement
 
 Disallow write-and-execute simultaneously on any mapping. Enforced in the VMM so no user-mode or kernel path can bypass it -- a hard kernel-level security invariant.
