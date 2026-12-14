@@ -180,6 +180,10 @@ Replace the fixed 2 MiB first-fit allocator with a growable, SMP-safe heap. Star
   - P2, plan pass at `744670ba4`, `src/kernel/test/test_heap.c:1094-1112`
   - Recommendation: On AP free-barrier expiry, record the timeout but retain the allocations and pointer array until the BSP explicitly releases free_go. Ensure every BSP exit releases that barrier and drains the callback. Add a regression that delays BSP inspection beyond the AP timeout.
 
+- [ ] Timeout recovery remains untested
+  - P3, plan pass at `00f8e9cfd`, `src/kernel/test/test_heap.c:1140-1143`
+  - Recommendation: Add a deterministic timeout case with a reduced spin budget. Hold each BSP barrier until the corresponding timeout flag is observed, verify the AP has preserved the expected allocation state, then release and drain it. Check cleanup and canaries afterward.
+
 ---
 
 ## 2. Memory Pressure Notifications
