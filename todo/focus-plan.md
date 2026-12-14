@@ -213,22 +213,23 @@ The Start menu, taskbar, desktop icons and File Explorer of the [interactive moc
 
 Memory is used only when touched, a full PC makes room, compresses and then uses the page file, keeping the window in use quick, and only when both are full is an allocation refused, instead of killing a program, and copying a process is nearly free (operator, 2026-12-11). It waits for phase 3, whose idle processors do the clearing, and is measured against Linux on the same machine.
 
-| Done | Section       | Deliverable                                                                 | Needs | Items |
-| :--: | ------------- | --------------------------------------------------------------------------- | ----- | ----: |
-| [ ]  | `D03 T01 §1`  | `mprotect` / `NtProtectVirtualMemory`                                       | none  |    11 |
-| [ ]  | `D03 T01 §3`  | Demand Paging -- MEM_RESERVE / MEM_COMMIT                                   | none  |    14 |
-| [ ]  | `D03 T01 §15` | Commit Charge Tracking + Enforcement                                        | none  |     6 |
-| [ ]  | `D03 T01 §14` | NtLockVirtualMemory / mlock -- Pin Pages in RAM                             | none  |     6 |
-| [ ]  | `D03 T03 §2`  | Memory Pressure Notifications                                               | none  |    74 |
-| [ ]  | `D03 T04 §1`  | Pagefile Manager + Swap Metadata Foundation                                 | none  |    12 |
-| [ ]  | `D03 T04 §2`  | Working-Set Tracking + Lock-Aware Residency Rules                           | none  |     8 |
-| [ ]  | `D03 T04 §3`  | Background Reclaim + Modified-Page Writer                                   | none  |     8 |
-| [ ]  | `D03 T04 §4`  | Lazy File-Backed Pager + Soft/Hard Fault Resolution                         | none  |     8 |
-| [ ]  | `D03 T04 §5`  | Replacement Policy + Refault Tracking                                       | none  |    10 |
-| [x]  | `D03 T03 §1`  | Growable Kernel Heap + SMP Spinlock                                         | none  |    35 |
-| [ ]  | `D03 T03 §16` | Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Regression | none  |    40 |
-| [ ]  | `D03 T03 §3`  | vmalloc -- Virtual Contiguous Allocator                                     | none  |     7 |
-| [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                              | none  |    11 |
-| [ ]  | `D03 T05 §1`  | COW `fork()`                                                                | none  |    13 |
+| Done | Section       | Deliverable                                                                                   | Needs | Items |
+| :--: | ------------- | --------------------------------------------------------------------------------------------- | ----- | ----: |
+| [ ]  | `D03 T01 §1`  | `mprotect` / `NtProtectVirtualMemory`                                                         | none  |    11 |
+| [ ]  | `D03 T01 §3`  | Demand Paging -- MEM_RESERVE / MEM_COMMIT                                                     | none  |    14 |
+| [ ]  | `D03 T01 §15` | Commit Charge Tracking + Enforcement                                                          | none  |     6 |
+| [ ]  | `D03 T01 §14` | NtLockVirtualMemory / mlock -- Pin Pages in RAM                                               | none  |     6 |
+| [ ]  | `D03 T03 §2`  | Memory Pressure Notifications                                                                 | none  |    74 |
+| [ ]  | `D03 T04 §1`  | Pagefile Manager + Swap Metadata Foundation                                                   | none  |    12 |
+| [ ]  | `D03 T04 §2`  | Working-Set Tracking + Lock-Aware Residency Rules                                             | none  |     8 |
+| [ ]  | `D03 T04 §3`  | Background Reclaim + Modified-Page Writer                                                     | none  |     8 |
+| [ ]  | `D03 T04 §4`  | Lazy File-Backed Pager + Soft/Hard Fault Resolution                                           | none  |     8 |
+| [ ]  | `D03 T04 §5`  | Replacement Policy + Refault Tracking                                                         | none  |    10 |
+| [x]  | `D03 T03 §1`  | Growable Kernel Heap + SMP Spinlock                                                           | none  |    35 |
+| [ ]  | `D03 T03 §16` | Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Regression                   | none  |    58 |
+| [ ]  | `D03 T03 §17` | Review follow-up: Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Regression | none  |     3 |
+| [ ]  | `D03 T03 §3`  | vmalloc -- Virtual Contiguous Allocator                                                       | none  |     7 |
+| [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                | none  |    11 |
+| [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                  | none  |    13 |
 
-<!-- track: end sha256=3b3d961ddba9a17e47d9c85680be2a87ffc2401b23e4bf32f44c9684b3ff590e -->
+<!-- track: end sha256=54ab02f0e1caa034c11ca527c154f07565776ee5eaccb3a7715a2e497b9257df -->
