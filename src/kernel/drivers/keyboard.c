@@ -34,7 +34,7 @@ static inline uint8_t inb(uint16_t port)
 }
 
 /* --- Circular input buffer --- */
-#define KB_BUFFER_SIZE 256
+#define KB_BUFFER_SIZE 1024
 
 static char kb_buffer[KB_BUFFER_SIZE];
 static volatile uint32_t kb_head = 0;  /* write position (IRQ side) */
@@ -54,21 +54,18 @@ static volatile uint8_t s_kbd_present;
  * Written once by the initialising CPU before the record is taken. */
 static int s_kbd_probe_rc = BOOT_PROBE_ABSENT;
 
-static int kb_buffer_push(char c)
+static void kb_buffer_push(char c)
 {
     /* Called from IRQ context -- use irqsave (IRQs are already off here,
      * so irqrestore will NOT blindly re-enable them). */
     uint64_t flags;
-    int pushed = 0;
     spin_lock_irqsave(&kb_lock, &flags);
     uint32_t next = (kb_head + 1) % KB_BUFFER_SIZE;
     if (next != kb_tail) {
         kb_buffer[kb_head] = c;
         kb_head = next;
-        pushed = 1;
     }
     spin_unlock_irqrestore(&kb_lock, flags);
-    return pushed;
 }
 
 /* --- Modifier key state ---
@@ -221,12 +218,10 @@ struct queued_key_event {
     struct key_event ev;
     uint8_t          has_target;
     uint8_t          captured_live;
-    uint8_t          validated_dest;   /* 0=unvalidated, 1=terminal, 2=console */
     int32_t          target_window;
     uint32_t         target_gen;
     uint32_t         target_focus_rev;
     uint32_t         term_session_gen;
-    uint64_t         seq;
 };
 
 static struct queued_key_event s_key_evt_ring[KEY_EVENT_QUEUE_SIZE];
@@ -234,7 +229,6 @@ static uint32_t                s_key_evt_head = 0;
 static uint32_t                s_key_evt_tail = 0;
 static uint32_t                s_key_evt_count = 0;
 static uint32_t                s_key_evt_drops = 0;
-static uint64_t                s_key_evt_seq = 0;
 static spinlock_t              s_key_evt_lock = SPINLOCK_INIT;
 
 int input_push_key_event(const struct key_event *ev)
@@ -258,30 +252,15 @@ int input_push_key_event(const struct key_event *ev)
     term_session_gen = terminal_get_input_session_gen();
 
     spin_lock_irqsave(&s_key_evt_lock, &flags);
-    {
+    if (!captured_live) {
+        int is_char_press = (ev->pressed && ev->ascii != 0);
         int is_alt_f4 = (ev->pressed && !ev->extended &&
                          (ev->modifiers & MOD_ALT) && ev->scancode == 0x3Eu);
-        if (!captured_live) {
-            int is_char_press = (ev->pressed && ev->ascii != 0);
-            if (!is_char_press && !is_alt_f4 &&
-                s_key_evt_count >= (KEY_EVENT_QUEUE_SIZE / 2u)) {
-                s_key_evt_drops++;
-                spin_unlock_irqrestore(&s_key_evt_lock, flags);
-                return -1;
-            }
-        } else if (!is_alt_f4 && s_key_evt_count >= (KEY_EVENT_QUEUE_SIZE / 2u)) {
-            /* Reserve the upper half of the shared queue (256 slots) for
-             * non-shell interactive windows and hotkeys so a saturated shell
-             * backlog can never starve Gallery or other focused controls. */
-            int targets_shell =
-                terminal_matches_window((int)target_window, target_gen) ||
-                (terminal_needs_console_fallback() &&
-                 (target_window < 0 || !ctrl_has_focused_control((int)target_window)));
-            if (targets_shell) {
-                s_key_evt_drops++;
-                spin_unlock_irqrestore(&s_key_evt_lock, flags);
-                return -1;
-            }
+        if (!is_char_press && !is_alt_f4 &&
+            s_key_evt_count >= (KEY_EVENT_QUEUE_SIZE / 2u)) {
+            s_key_evt_drops++;
+            spin_unlock_irqrestore(&s_key_evt_lock, flags);
+            return -1;
         }
     }
     if (s_key_evt_count >= KEY_EVENT_QUEUE_SIZE) {
@@ -292,12 +271,10 @@ int input_push_key_event(const struct key_event *ev)
     s_key_evt_ring[s_key_evt_head].ev               = *ev;
     s_key_evt_ring[s_key_evt_head].has_target       = 1u;
     s_key_evt_ring[s_key_evt_head].captured_live    = captured_live;
-    s_key_evt_ring[s_key_evt_head].validated_dest   = 0u;
     s_key_evt_ring[s_key_evt_head].target_window    = target_window;
     s_key_evt_ring[s_key_evt_head].target_gen       = target_gen;
     s_key_evt_ring[s_key_evt_head].target_focus_rev = target_focus_rev;
     s_key_evt_ring[s_key_evt_head].term_session_gen = term_session_gen;
-    s_key_evt_ring[s_key_evt_head].seq              = ++s_key_evt_seq;
     s_key_evt_head = (s_key_evt_head + 1u) % KEY_EVENT_QUEUE_SIZE;
     s_key_evt_count++;
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
@@ -306,6 +283,7 @@ int input_push_key_event(const struct key_event *ev)
 
 int input_pop_key_event_targeted(struct key_event *out,
                                  uint8_t *out_has_target,
+                                 uint8_t *out_captured_live,
                                  int32_t *out_target_window,
                                  uint32_t *out_target_gen,
                                  uint32_t *out_focus_rev,
@@ -324,6 +302,8 @@ int input_pop_key_event_targeted(struct key_event *out,
     *out = s_key_evt_ring[s_key_evt_tail].ev;
     if (out_has_target)
         *out_has_target = s_key_evt_ring[s_key_evt_tail].has_target;
+    if (out_captured_live)
+        *out_captured_live = s_key_evt_ring[s_key_evt_tail].captured_live;
     if (out_target_window)
         *out_target_window = s_key_evt_ring[s_key_evt_tail].target_window;
     if (out_target_gen)
@@ -336,100 +316,6 @@ int input_pop_key_event_targeted(struct key_event *out,
     s_key_evt_count--;
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
     return 1;
-}
-
-int input_peek_key_event_at(uint32_t offset,
-                            struct key_event *out,
-                            uint8_t *out_has_target,
-                            uint8_t *out_captured_live,
-                            uint8_t *out_validated_dest,
-                            int32_t *out_target_window,
-                            uint32_t *out_target_gen,
-                            uint32_t *out_focus_rev,
-                            uint32_t *out_term_session_gen,
-                            uint64_t *out_seq)
-{
-    uint64_t flags;
-    uint32_t idx;
-    if (!out)
-        return 0;
-
-    spin_lock_irqsave(&s_key_evt_lock, &flags);
-    if (offset >= s_key_evt_count) {
-        spin_unlock_irqrestore(&s_key_evt_lock, flags);
-        return 0;
-    }
-    idx = (s_key_evt_tail + offset) % KEY_EVENT_QUEUE_SIZE;
-    *out = s_key_evt_ring[idx].ev;
-    if (out_has_target)
-        *out_has_target = s_key_evt_ring[idx].has_target;
-    if (out_captured_live)
-        *out_captured_live = s_key_evt_ring[idx].captured_live;
-    if (out_validated_dest)
-        *out_validated_dest = s_key_evt_ring[idx].validated_dest;
-    if (out_target_window)
-        *out_target_window = s_key_evt_ring[idx].target_window;
-    if (out_target_gen)
-        *out_target_gen = s_key_evt_ring[idx].target_gen;
-    if (out_focus_rev)
-        *out_focus_rev = s_key_evt_ring[idx].target_focus_rev;
-    if (out_term_session_gen)
-        *out_term_session_gen = s_key_evt_ring[idx].term_session_gen;
-    if (out_seq)
-        *out_seq = s_key_evt_ring[idx].seq;
-    spin_unlock_irqrestore(&s_key_evt_lock, flags);
-    return 1;
-}
-
-void input_mark_key_event_dest_at_if_seq(uint32_t offset, uint64_t seq, uint8_t dest)
-{
-    uint64_t flags;
-    uint32_t i;
-    spin_lock_irqsave(&s_key_evt_lock, &flags);
-    if (offset < s_key_evt_count) {
-        uint32_t start = (s_key_evt_tail + offset) % KEY_EVENT_QUEUE_SIZE;
-        if (s_key_evt_ring[start].seq == seq) {
-            struct queued_key_event base = s_key_evt_ring[start];
-            for (i = offset; i < s_key_evt_count; i++) {
-                uint32_t idx = (s_key_evt_tail + i) % KEY_EVENT_QUEUE_SIZE;
-                struct queued_key_event *e = &s_key_evt_ring[idx];
-                if (e->has_target != base.has_target ||
-                    e->captured_live != base.captured_live ||
-                    e->target_window != base.target_window ||
-                    e->target_gen != base.target_gen ||
-                    e->target_focus_rev != base.target_focus_rev ||
-                    e->term_session_gen != base.term_session_gen)
-                    break;
-                if (e->ev.pressed && e->ev.ascii != 0)
-                    e->validated_dest = dest;
-            }
-        }
-    }
-    spin_unlock_irqrestore(&s_key_evt_lock, flags);
-}
-
-void input_consume_key_event_at_if_seq(uint32_t offset, uint64_t seq)
-{
-    uint64_t flags;
-    spin_lock_irqsave(&s_key_evt_lock, &flags);
-    if (offset < s_key_evt_count) {
-        uint32_t pos = (s_key_evt_tail + offset) % KEY_EVENT_QUEUE_SIZE;
-        if (s_key_evt_ring[pos].seq == seq) {
-            if (offset == 0u) {
-                s_key_evt_tail = (s_key_evt_tail + 1u) % KEY_EVENT_QUEUE_SIZE;
-            } else {
-                uint32_t i;
-                for (i = offset; i > 0u; i--) {
-                    uint32_t dst = (s_key_evt_tail + i) % KEY_EVENT_QUEUE_SIZE;
-                    uint32_t src = (s_key_evt_tail + i - 1u) % KEY_EVENT_QUEUE_SIZE;
-                    s_key_evt_ring[dst] = s_key_evt_ring[src];
-                }
-                s_key_evt_tail = (s_key_evt_tail + 1u) % KEY_EVENT_QUEUE_SIZE;
-            }
-            s_key_evt_count--;
-        }
-    }
-    spin_unlock_irqrestore(&s_key_evt_lock, flags);
 }
 
 void input_reclaim_stale_terminal_events(uint32_t valid_term_session_gen)
@@ -461,7 +347,7 @@ void input_reclaim_stale_terminal_events(uint32_t valid_term_session_gen)
 
 int input_pop_key_event(struct key_event *out)
 {
-    return input_pop_key_event_targeted(out, (uint8_t *)0,
+    return input_pop_key_event_targeted(out, (uint8_t *)0, (uint8_t *)0,
                                         (int32_t *)0, (uint32_t *)0,
                                         (uint32_t *)0, (uint32_t *)0);
 }
@@ -979,16 +865,10 @@ char keyboard_trygetchar(void)
     return c;
 }
 
-int keyboard_console_try_push(char c)
-{
-    if (c == 0)
-        return 1;
-    return kb_buffer_push(c);
-}
-
 void keyboard_console_push(char c)
 {
-    (void)keyboard_console_try_push(c);
+    if (c != 0)
+        kb_buffer_push(c);
 }
 
 void keyboard_console_clear(void)

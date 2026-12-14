@@ -13,7 +13,7 @@
 /* ---- Terminal dimensions (in characters) ---- */
 #define TERM_COLS    80
 #define TERM_ROWS    20
-#define TERM_INPUT_BUF 256
+#define TERM_INPUT_BUF 1024
 
 /* ---- Lifecycle ---- */
 
@@ -70,11 +70,6 @@ void terminal_puts(const char *s, int len);
 
 /* Feed a keyboard character into the terminal's input ring buffer. */
 void terminal_key_input(char c);
-
-/* Try to feed a keyboard character into the terminal's input ring buffer.
- * Returns 1 if inserted (or intentionally discarded for a failed/missing shell),
- * or 0 if input_ring is full so dispatch can preserve FIFO backpressure. */
-int terminal_try_key_input(char c);
 
 /* Try to consume one character from the input ring buffer.
  * Returns the character, or 0 if the buffer is empty. */

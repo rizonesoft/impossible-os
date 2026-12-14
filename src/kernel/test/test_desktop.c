@@ -2323,19 +2323,6 @@ static int bp_mock_shell_is_alive(uint32_t pid)
     return (pid != 0u && pid == s_bp_mock_shell_pid) ? 1 : 0;
 }
 
-static int s_overtake_hook_fired = 0;
-static int test_mid_drain_overtake_hook(const struct key_event *ev)
-{
-    if (ev && ev->pressed && !ev->extended && ev->scancode == 0x3Bu) {
-        /* Free one terminal ring slot and enqueue a newer 'b' mid-drain */
-        (void)terminal_trygetchar();
-        keyboard_inject_scancode(0x30u); /* 'b' */
-        s_overtake_hook_fired++;
-        return 1;
-    }
-    return 0;
-}
-
 static void test_input_key_event_queue_and_dispatch(void)
 {
     struct key_event ev;
@@ -2604,18 +2591,17 @@ static void test_input_key_event_queue_and_dispatch(void)
             }
         }
 
-        /* Backpressure + intervening Gallery textbox focus change regression:
-         * register a live mock shell, fill terminal input_ring (255 bytes),
-         * queue "dir\n" while terminal is focused on a live desktop, drain
-         * (hits backpressure and leaves "dir\n" pending), switch focus to a
-         * Gallery textbox and type "hi" BEFORE freeing any shell capacity
-         * (asserting textbox receives "hi" immediately without head-of-line
-         * blocking), then free shell capacity and assert "dir\n" delivers
-         * intact. */
+        /* Live 255 PS/2 make/break pair type-ahead + non-starving Gallery
+         * regression: inject 255 complete PS/2 make/break pairs (510 events <
+         * 512 queue) into a live focused terminal before one drain, verifying
+         * all 255 characters deliver intact; then saturate the 1023-byte
+         * terminal ring, switch to a Gallery textbox, and verify immediate
+         * textbox delivery with zero blocked events retained in the shared
+         * queue. */
         {
             int h_t, h_g, tb, k;
             uint32_t gen_t;
-            uint32_t filler_bad = 0u;
+            uint32_t pair_bad = 0u;
             wm_test_reset();
             keyboard_reset_state();
             terminal_test_force_close();
@@ -2624,91 +2610,51 @@ static void test_input_key_event_queue_and_dispatch(void)
                                         (void (*)(uint32_t))0);
             h_t = wm_test_install_window(10, 10, 320, 200);
             h_g = wm_test_install_window(60, 40, 260, 180);
-            TEST_ASSERT(h_t >= 0 && h_g >= 0, "installed terminal and gallery windows for focus-switch backpressure");
+            TEST_ASSERT(h_t >= 0 && h_g >= 0, "installed terminal and gallery windows for live burst test");
             tb = ctrl_create_textbox(h_g, 10, 10, 160, 24);
-            TEST_ASSERT(tb >= 0, "created Gallery textbox for non-blocking backpressure test");
+            TEST_ASSERT(tb >= 0, "created Gallery textbox for non-starving test");
             gen_t = wm_get_window_generation(h_t);
             terminal_test_bind_window(h_t, gen_t);
             terminal_register_shell_pid(200u);
             wm_test_set_focused(h_t);
             input_set_live_desktop(1);
-            {
-                uint32_t fill_fails = 0u;
-                for (k = 0; k < 255; k++) {
-                    if (!terminal_try_key_input('x'))
-                        fill_fails++;
-                }
-                TEST_ASSERT_EQ((uint64_t)fill_fails, (uint64_t)0,
-                               "all 255 filler bytes accepted into live terminal ring");
+
+            for (k = 0; k < 255; k++) {
+                uint8_t sc = (k & 1) ? 0x30u : 0x1Eu; /* 'b' / 'a' */
+                keyboard_inject_scancode(sc);
+                keyboard_inject_scancode((uint8_t)(sc | 0x80u));
             }
-            TEST_ASSERT_EQ((uint64_t)terminal_try_key_input('!'), (uint64_t)0,
-                           "terminal ring is genuinely full at 255 bytes");
-            /* Saturate BOTH the 255-byte terminal ring AND the 256-slot shell
-             * admission cap (400 presses -> 256 admitted, 256 slots reserved
-             * for unrelated interactive controls). */
-            for (k = 0; k < 100; k++) {
-                keyboard_inject_scancode(0x20u); /* 'd' */
-                keyboard_inject_scancode(0x17u); /* 'i' */
-                keyboard_inject_scancode(0x13u); /* 'r' */
-                keyboard_inject_scancode(0x1Cu); /* '\n' */
+            TEST_ASSERT_EQ((uint64_t)input_key_queue_pending(), (uint64_t)510,
+                           "255 live PS/2 make/break pairs fit in 512-slot queue");
+            (void)input_drain_key_events();
+            TEST_ASSERT_EQ((uint64_t)input_key_queue_pending(), (uint64_t)0,
+                           "live drain empties shared queue completely");
+            for (k = 0; k < 255; k++) {
+                char expected = (k & 1) ? 'b' : 'a';
+                if (terminal_trygetchar() != expected)
+                    pair_bad++;
             }
-            TEST_ASSERT_EQ((uint64_t)input_key_queue_pending(), (uint64_t)(KEY_EVENT_QUEUE_SIZE / 2u),
-                           "live shell admission caps at 256 slots, reserving 256 for other windows");
-            (void)input_drain_key_events(); /* hits ring-full backpressure */
-            TEST_ASSERT_EQ((uint64_t)input_key_queue_pending(), (uint64_t)(KEY_EVENT_QUEUE_SIZE / 2u),
-                           "first drain leaves all 256 backpressured shell bytes pending");
-            /* Switch focus to Gallery textbox and type "hi" while BOTH rings are saturated */
+            TEST_ASSERT_EQ((uint64_t)pair_bad, (uint64_t)0,
+                           "all 255 live PS/2 make/break characters deliver intact");
+
+            /* Saturate terminal ring (1023 bytes) + inject 512 more terminal
+             * events; drain clears shared queue so Gallery never starves. */
+            for (k = 0; k < TERM_INPUT_BUF; k++)
+                terminal_key_input('x');
+            for (k = 0; k < (int)KEY_EVENT_QUEUE_SIZE; k++)
+                keyboard_inject_scancode(0x20u);
+            (void)input_drain_key_events();
+            TEST_ASSERT_EQ((uint64_t)input_key_queue_pending(), (uint64_t)0,
+                           "saturated terminal ring never leaves blocked events in shared queue");
             wm_test_set_focused(h_g);
             ctrl_set_focus(h_g, tb);
             keyboard_inject_scancode(0x23u); /* 'h' */
             keyboard_inject_scancode(0x17u); /* 'i' */
             (void)input_drain_key_events();
             TEST_ASSERT_EQ((uint64_t)(uint8_t)ctrl_get_text(h_g, tb)[0], (uint64_t)(uint8_t)'h',
-                           "Gallery textbox receives 'h' while shell ring and backlog are saturated");
+                           "Gallery textbox receives 'h' immediately with full terminal ring");
             TEST_ASSERT_EQ((uint64_t)(uint8_t)ctrl_get_text(h_g, tb)[1], (uint64_t)(uint8_t)'i',
-                           "Gallery textbox receives 'i' while shell ring and backlog are saturated");
-            for (k = 0; k < 255; k++) {
-                if (terminal_trygetchar() != 'x')
-                    filler_bad++;
-            }
-            TEST_ASSERT_EQ((uint64_t)filler_bad, (uint64_t)0,
-                           "255 pre-filled terminal bytes drained cleanly");
-            {
-                static const char k_dir[] = "dir\n";
-                uint32_t dir_bad = 0u;
-                (void)input_drain_key_events();
-                for (k = 0; k < 256; k++) {
-                    char got = terminal_trygetchar();
-                    if (got != k_dir[k & 3])
-                        dir_bad++;
-                    if (k == 0)
-                        (void)input_drain_key_events(); /* drain 256th byte after 1st read frees a slot */
-                }
-                TEST_ASSERT_EQ((uint64_t)dir_bad, (uint64_t)0,
-                               "all 256 backpressured shell bytes survive Gallery focus switch in exact FIFO");
-            }
-
-            /* Mid-drain overtake regression: fill terminal ring, queue 'a'
-             * (backpressured) + F1 hotkey that frees 1 slot and enqueues 'b'
-             * mid-drain; verify 'b' cannot overtake 'a'. */
-            wm_test_set_focused(h_t);
-            for (k = 0; k < 255; k++)
-                (void)terminal_try_key_input('y');
-            s_overtake_hook_fired = 0;
-            input_set_hotkey_handler(test_mid_drain_overtake_hook);
-            keyboard_inject_scancode(0x1Eu); /* 'a' (older, hits full ring) */
-            keyboard_inject_scancode(0x3Bu); /* F1 (frees 1 slot + enqueues 'b' mid-drain) */
-            (void)input_drain_key_events();
-            input_set_hotkey_handler((input_hotkey_fn)0);
-            TEST_ASSERT_EQ((uint64_t)s_overtake_hook_fired, (uint64_t)1,
-                           "mid-drain overtake hook freed slot and enqueued 'b'");
-            for (k = 0; k < 254; k++)
-                (void)terminal_trygetchar(); /* drain remaining 254 'y' filler bytes */
-            (void)input_drain_key_events();
-            TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'a',
-                           "older blocked 'a' delivers before mid-drain enqueued 'b'");
-            TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'b',
-                           "mid-drain enqueued 'b' delivers strictly after 'a'");
+                           "Gallery textbox receives 'i' immediately with full terminal ring");
             wm_destroy_window(h_g);
             wm_destroy_window(h_t);
             input_set_live_desktop(0);

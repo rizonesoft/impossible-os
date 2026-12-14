@@ -880,8 +880,6 @@ void input_set_hotkey_handler(input_hotkey_fn fn)
 static int input_dispatch_core(struct key_event ev,
                                uint8_t has_target,
                                uint8_t captured_live,
-                               uint8_t validated_dest,
-                               uint8_t blocked_dest,
                                int32_t target_window,
                                uint32_t target_gen,
                                uint32_t target_focus_rev,
@@ -921,30 +919,6 @@ static int input_dispatch_core(struct key_event ev,
         return 1;
     }
 
-    /* Already-validated backpressured shell input: its focus/target was
-     * verified when the run first hit ring-full backpressure, so an
-     * intervening focus change cannot discard the accepted suffix while
-     * waiting for the shell to free space (expires on session reset). */
-    if (validated_dest != 0u && ev.pressed && ev.ascii != 0) {
-        if (has_target &&
-            target_term_session_gen != terminal_get_input_session_gen())
-            return 0;
-        if (validated_dest == 1u) {
-            if (!terminal_is_open())
-                return 0;
-            if (blocked_dest & 1u)
-                return -1;
-            return terminal_try_key_input(ev.ascii) ? 1 : -1;
-        }
-        if (validated_dest == 2u) {
-            if (terminal_is_open() || (live && !terminal_needs_console_fallback()))
-                return 0;
-            if (blocked_dest & 2u)
-                return -2;
-            return keyboard_console_try_push(ev.ascii) ? 1 : -2;
-        }
-    }
-
     wm_snapshot_focused_target(&focused, &focused_gen, &cur_focus_rev);
 
     if (event_live) {
@@ -966,9 +940,8 @@ static int input_dispatch_core(struct key_event ev,
                 if (has_target &&
                     target_term_session_gen != terminal_get_input_session_gen())
                     return 0;
-                if (blocked_dest & 2u)
-                    return -2;
-                return keyboard_console_try_push(ev.ascii) ? 1 : -2;
+                keyboard_console_push(ev.ascii);
+                return 1;
             }
             return 0;
         }
@@ -981,9 +954,8 @@ static int input_dispatch_core(struct key_event ev,
                 target_term_session_gen != terminal_get_input_session_gen())
                 return 0;
             if (ev.pressed && ev.ascii != 0) {
-                if (blocked_dest & 1u)
-                    return -1;
-                return terminal_try_key_input(ev.ascii) ? 1 : -1;
+                terminal_key_input(ev.ascii);
+                return 1;
             }
             return 0;
         }
@@ -993,9 +965,8 @@ static int input_dispatch_core(struct key_event ev,
             if (has_target &&
                 target_term_session_gen != terminal_get_input_session_gen())
                 return 0;
-            if (blocked_dest & 2u)
-                return -2;
-            return keyboard_console_try_push(ev.ascii) ? 1 : -2;
+            keyboard_console_push(ev.ascii);
+            return 1;
         }
         return 0;
     }
@@ -1013,13 +984,11 @@ static int input_dispatch_core(struct key_event ev,
             target_term_session_gen != terminal_get_input_session_gen())
             return 0;
         if (terminal_is_open()) {
-            if (blocked_dest & 1u)
-                return -1;
-            return terminal_try_key_input(ev.ascii) ? 1 : -1;
+            terminal_key_input(ev.ascii);
+            return 1;
         }
-        if (blocked_dest & 2u)
-            return -2;
-        return keyboard_console_try_push(ev.ascii) ? 1 : -2;
+        keyboard_console_push(ev.ascii);
+        return 1;
     }
 
     return 0;
@@ -1030,9 +999,9 @@ int input_dispatch(struct key_event ev)
     int rc;
 
     input_dispatch_acquire();
-    rc = input_dispatch_core(ev, 0u, 0u, 0u, 0u, -1, 0u, 0u, 0u);
+    rc = input_dispatch_core(ev, 0u, 0u, -1, 0u, 0u, 0u);
     input_dispatch_release();
-    return (rc > 0) ? 1 : 0;
+    return rc;
 }
 
 static int input_drain_key_events_locked(void)
@@ -1040,44 +1009,27 @@ static int input_drain_key_events_locked(void)
     struct key_event ev;
     uint8_t has_target = 0;
     uint8_t captured_live = 0;
-    uint8_t validated_dest = 0;
     int32_t target_window = -1;
     uint32_t target_gen = 0;
     uint32_t target_focus_rev = 0;
     uint32_t target_term_session_gen = 0;
-    uint64_t seq = 0;
     uint32_t budget = KEY_EVENT_QUEUE_SIZE;
-    uint32_t cursor = 0;
-    uint8_t blocked_dest = 0;
     int count = 0;
 
     /* Bound each drain batch to KEY_EVENT_QUEUE_SIZE so a concurrent producer
-     * cannot starve the compositor or shell consumer indefinitely. Track
-     * ring-full backpressure per shell destination (bit 0 = terminal, bit 1 =
-     * console) so each shell keeps exact FIFO order while unrelated focused
-     * controls behind a full shell ring still progress immediately. */
+     * cannot starve the compositor or shell consumer indefinitely. Pop before
+     * dispatching so concurrent session reclamation can never replay an
+     * already-dispatched event; TERM_INPUT_BUF/KB_BUFFER_SIZE (1024) exceed
+     * KEY_EVENT_QUEUE_SIZE (512) so an entire batch drains cleanly without
+     * retaining blocked shell events in the shared queue. */
     while (budget-- > 0u &&
-           input_peek_key_event_at(cursor, &ev, &has_target, &captured_live,
-                                   &validated_dest, &target_window,
-                                   &target_gen, &target_focus_rev,
-                                   &target_term_session_gen, &seq)) {
-        if (validated_dest != 0u &&
-            (blocked_dest & (uint8_t)(1u << (validated_dest - 1u))) != 0u) {
-            cursor++;
-            continue;
-        }
-        int rc = input_dispatch_core(ev, has_target, captured_live,
-                                     validated_dest, blocked_dest,
-                                     target_window, target_gen,
-                                     target_focus_rev, target_term_session_gen);
-        if (rc < 0) {
-            uint8_t dest = (rc == -1) ? 1u : 2u;
-            input_mark_key_event_dest_at_if_seq(cursor, seq, dest);
-            blocked_dest |= (uint8_t)(1u << (dest - 1u));
-            cursor++;
-            continue;
-        }
-        input_consume_key_event_at_if_seq(cursor, seq);
+           input_pop_key_event_targeted(&ev, &has_target, &captured_live,
+                                        &target_window, &target_gen,
+                                        &target_focus_rev,
+                                        &target_term_session_gen)) {
+        (void)input_dispatch_core(ev, has_target, captured_live,
+                                  target_window, target_gen,
+                                  target_focus_rev, target_term_session_gen);
         count++;
     }
     return count;

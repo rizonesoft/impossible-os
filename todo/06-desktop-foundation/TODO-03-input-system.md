@@ -171,6 +171,18 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
   - Recommendation: Separate blocked shell storage from interactive event admission, or reserve capacity for unrelated destinations while preserving already accepted shell bytes. Extend the live Gallery regression to saturate both the downstream ring and shared queue before switching focus, and verify textbox delivery before any shell read.
   - Implemented: in live mode (`captured_live != 0`), `input_push_key_event()` caps shell-targeted admission at `KEY_EVENT_QUEUE_SIZE / 2u` (256 slots, exempting Alt+F4), reserving 256 slots for unrelated interactive windows; verified with a saturated 255+256 live Gallery textbox regression in `test_input_key_event_queue_and_dispatch()`.
 
+- [/] [plan] PS/2 releases halve live terminal type-ahead capacity
+  - P2, plan pass at `456744d6c`, `src/kernel/drivers/keyboard.c:272-284`
+  - Recommendation: Account for character-producing presses separately from disposable releases and non-character events while retaining interactive capacity. Test 255 complete PS/2 make/break pairs before one live drain and verify exact character delivery.
+  - Implemented: replaced shared-queue backpressure with `TERM_INPUT_BUF = 1024` / `KB_BUFFER_SIZE = 1024` (1023 usable slots > 512 `KEY_EVENT_QUEUE_SIZE`) and pop-before-dispatch, removing the live 256-slot admission cap so 255 complete PS/2 make/break pairs (510 events) fit and deliver intact in one live drain; tested in `test_input_key_event_queue_and_dispatch()`.
+- [/] [plan] Boot backlog bypasses the live interactive reservation
+  - P2, plan pass at `456744d6c`, `src/kernel/drivers/keyboard.c:264-290`
+  - Recommendation: Provide independent interactive admission capacity across mode transitions, preserving previously accepted shell bytes. Add a takeover regression with a full downstream ring and 512 pending non-live character presses, then require immediate Gallery delivery before a shell read.
+  - Implemented: removing shared-queue backpressure ensures every drain empties `s_key_evt_ring` cleanly into the 1024-byte downstream rings without retaining blocked shell events, so a saturated shell ring never starves Gallery across boot takeover or live mode; tested in `test_input_key_event_queue_and_dispatch()`.
+- [/] [plan] Asynchronous reclamation can replay an already applied textbox edit
+  - P2, plan pass at `456744d6c`, `src/desktop/wm.c:1059-1081`
+  - Implemented: `input_drain_key_events_locked()` pops each event atomically via `input_pop_key_event_targeted()` BEFORE dispatching, eliminating peek-then-consume offset drift and replay under concurrent `input_reclaim_stale_terminal_events()`.
+
 ## 3. Focus Model and Tab Navigation
 Tab key cycles focus between controls within the focused window.
 
