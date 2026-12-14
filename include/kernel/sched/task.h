@@ -364,6 +364,20 @@ struct thread {
     spinlock_t  wait_subs_lock;     /* guards wait_subs/wait_sub_count for cross-thread PI */
     void       *wait_pinned_objs[64]; /* pinned Ob bodies held across an NT wait */
     uint32_t    wait_pinned_count;  /* count of pinned Ob bodies (released on retire) */
+    /* Cancellation-safe private task/fork construction record (unwound exactly
+     * once by task_abort_create_txn() if this thread is retired mid-create). */
+    struct {
+        volatile uint8_t active;
+        uint8_t  job_joined;
+        uint8_t  quota_inited;
+        uint8_t  unveil_inited;
+        uint8_t  ht_inited;
+        uint32_t slot;
+        uint8_t *kstack;
+        void    *token;
+        void    *filter;
+        uintptr_t cr3;
+    } create_txn;
     uint8_t     pledge_pending; /* a fine handler-side pledge check on THIS thread
                                  * flagged a violation; the dispatch tail terminates
                                  * on this (not the NTSTATUS value, which an audit
@@ -2101,6 +2115,14 @@ void task_cleanup(uint32_t pid);
 int task_create_nt_process(const char *name, uint32_t inherit_handles,
                            void *prealloc_po,
                            struct syscall_filter *inherited_filter);
+/* Monotonic generation incremented on every task slot publication (used by
+ * ob_job accounting collector to detect out-of-order lower-PID publications). */
+uint64_t task_publish_gen(void);
+
+/* Exactly-once unwind of an in-flight private task/fork construction if the
+ * constructing thread is terminated before publication. */
+void task_abort_create_txn(struct thread *thr);
+
 void task_reclaim_unpublished_slot(uint32_t pid);
 
 /* --- Thread API --- */

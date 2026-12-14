@@ -485,17 +485,12 @@ static NTSTATUS NtOpenSemaphore_handler(uint64_t a1, uint64_t a2, uint64_t a3)
 static NTSTATUS sem_release_checked(SEMAPHORE_OBJECT *so,
                                     int32_t release_count, int32_t *prev)
 {
-    int32_t cur = sem_value(&so->semaphore);
+    int32_t prev_val = 0;
 
-    if ((int64_t)cur + (int64_t)release_count > (int64_t)so->max_count)
+    if (!sem_signal_checked(&so->semaphore, release_count, so->max_count, &prev_val))
         return STATUS_SEMAPHORE_LIMIT_EXCEEDED;
     if (prev)
-        *prev = cur;
-
-    /* Batched release: O(waiters), not O(release_count) -- a ring-3
-     * caller can pass a ReleaseCount up to MaximumCount (INT32_MAX). */
-    sem_signal_n(&so->semaphore, release_count);
-
+        *prev = prev_val;
     return STATUS_SUCCESS;
 }
 
@@ -735,9 +730,9 @@ static int wait_all_try_commit_atomic(void *const *bodies,
                                       int32_t *out_first_abandoned)
 {
     spinlock_t *locks[MAXIMUM_WAIT_OBJECTS];
+    uint64_t    lock_flags[MAXIMUM_WAIT_OBJECTS];
     uint32_t n_locks = 0u;
     uint32_t i, j;
-    uint64_t rflags;
     int all_ready = 1;
     int limit_hit = 0;
 
@@ -765,9 +760,10 @@ static int wait_all_try_commit_atomic(void *const *bodies,
             locks[n_locks++] = lk;
     }
 
-    rflags = local_irq_save();
+    /* Acquire all locks in ascending address order using nested irqsave so
+     * RFLAGS.IF stays clear until the outermost lock (locks[0]) is released. */
     for (i = 0; i < n_locks; i++)
-        spin_lock(locks[i]);
+        spin_lock_irqsave(locks[i], &lock_flags[i]);
 
     for (i = 0; i < count; i++) {
         const struct sched_wait_sub *sub = subs ? &subs[i] : (const struct sched_wait_sub *)0;
@@ -787,8 +783,7 @@ static int wait_all_try_commit_atomic(void *const *bodies,
     }
 
     for (i = n_locks; i > 0u; i--)
-        spin_unlock(locks[i - 1u]);
-    local_irq_restore(rflags);
+        spin_unlock_irqrestore(locks[i - 1u], lock_flags[i - 1u]);
 
     if (limit_hit)
         return -1;

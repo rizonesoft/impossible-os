@@ -32,6 +32,7 @@ typedef struct semaphore {
     struct thread    *overflow_head;                  /* intrusive overflow FIFO head */
     struct thread    *overflow_tail;                  /* intrusive overflow FIFO tail */
     struct sched_wait_sub *multi_waiters;             /* NtWaitForMultipleObjects subscribers */
+    uint64_t          ready_since_ns;                 /* monotonic ns of 0->positive transition */
     const char       *name;                           /* debug name */
 } semaphore_t;
 
@@ -40,6 +41,7 @@ typedef struct semaphore {
                          .overflow_head = (struct thread *)0, \
                          .overflow_tail = (struct thread *)0, \
                          .multi_waiters = (struct sched_wait_sub *)0, \
+                         .ready_since_ns = ((c) > 0 ? 1ULL : 0ULL), \
                          .name = (n) }
 
 /* --- API --- */
@@ -57,6 +59,12 @@ void sem_signal(semaphore_t *s);
  * blocked waiters. O(waiters), NOT O(n) -- use for a batched release with
  * a large (possibly caller-supplied) count instead of looping sem_signal(). */
 void sem_signal_n(semaphore_t *s, int32_t n);
+
+/* Atomically check (count + n <= max_count), capture previous count, add n
+ * permits, wake waiters, and update multi-wait subscribers under one s->lock.
+ * Returns 1 on success, 0 if count + n would exceed max_count (or n <= 0). */
+int sem_signal_checked(semaphore_t *s, int32_t n, int32_t max_count,
+                       int32_t *out_prev);
 
 /* Try to decrement without blocking. Returns 1 on success, 0 if would block. */
 int sem_trywait(semaphore_t *s);

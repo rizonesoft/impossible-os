@@ -888,14 +888,45 @@ int mutex_is_locked(mutex_t *m)
     return atomic_read(&m->locked) ? 1 : 0;
 }
 
-static void mutex_propagate_pi_dfs(mutex_t *cur, mutex_t **path,
+#define PI_WALK_MAX_OWNERS 32u
+
+struct pi_walk_state {
+    struct thread *owners[PI_WALK_MAX_OWNERS];
+    uint8_t        best_depth[PI_WALK_MAX_OWNERS];
+    uint32_t       n_owners;
+};
+
+static int pi_walk_claim_owner(struct pi_walk_state *st, struct thread *thr,
+                               uint32_t depth)
+{
+    uint32_t i;
+    for (i = 0; i < st->n_owners; i++) {
+        if (st->owners[i] == thr) {
+            if (depth >= (uint32_t)st->best_depth[i])
+                return 0; /* already expanded at same or shallower depth */
+            st->best_depth[i] = (uint8_t)depth;
+            return 1;
+        }
+    }
+    if (st->n_owners >= PI_WALK_MAX_OWNERS)
+        return 0;
+    st->owners[st->n_owners]     = thr;
+    st->best_depth[st->n_owners] = (uint8_t)depth;
+    st->n_owners++;
+    return 1;
+}
+
+static void mutex_propagate_pi_dfs(mutex_t *cur, struct thread *source_thr,
+                                   struct pi_walk_state *st, mutex_t **path,
                                    uint32_t depth, uint32_t max_depth);
 
 /* Traverse every live mutex wait of thr (single-mutex blocked_on plus ALL up
- * to 64 WaitAll subscriptions), pinning each OB mutant safely one at a time
- * so every sibling at every depth up to max_depth receives propagation with
- * independent per-path depth tracking and cycle detection. */
-static void mutex_propagate_thread_dfs(struct thread *thr, mutex_t **path,
+ * to 64 WaitAll subscriptions), bounded by reachable owners (st) and effective
+ * priority changes so converging DAGs and recursive self-owned WaitAll sets
+ * never cause combinatorial expansion. */
+static void mutex_propagate_thread_dfs(struct thread *thr,
+                                       struct pi_walk_state *st,
+                                       mutex_t **path,
                                        uint32_t depth, uint32_t max_depth)
 {
     mutex_t *bm;
@@ -903,12 +934,14 @@ static void mutex_propagate_thread_dfs(struct thread *thr, mutex_t **path,
 
     if (!thr || depth >= max_depth)
         return;
+    if (!pi_walk_claim_owner(st, thr, depth))
+        return;
 
     bm = thr->mutex_blocked_on;
     if (bm) {
         void *body = bm->ob_owner_body;
         if (!body || ObReferenceObjectSafe(body) == 0) {
-            mutex_propagate_pi_dfs(bm, path, depth, max_depth);
+            mutex_propagate_pi_dfs(bm, thr, st, path, depth, max_depth);
             if (body)
                 ObDereferenceObject(body);
         }
@@ -937,14 +970,15 @@ static void mutex_propagate_thread_dfs(struct thread *thr, mutex_t **path,
         if (done)
             break;
         if (sm) {
-            mutex_propagate_pi_dfs(sm, path, depth, max_depth);
+            mutex_propagate_pi_dfs(sm, thr, st, path, depth, max_depth);
             if (body)
                 ObDereferenceObject(body);
         }
     }
 }
 
-static void mutex_propagate_pi_dfs(mutex_t *cur, mutex_t **path,
+static void mutex_propagate_pi_dfs(mutex_t *cur, struct thread *source_thr,
+                                   struct pi_walk_state *st, mutex_t **path,
                                    uint32_t depth, uint32_t max_depth)
 {
     uint64_t rflags;
@@ -952,6 +986,7 @@ static void mutex_propagate_pi_dfs(mutex_t *cur, mutex_t **path,
     uint8_t best = (uint8_t)SCHED_PRIO_LEVELS;
     uint32_t owner_pid = 0u, owner_tid = 0u;
     int is_locked = 0;
+    int pi_changed = 0;
 
     if (!cur || depth >= max_depth)
         return;
@@ -969,6 +1004,17 @@ static void mutex_propagate_pi_dfs(mutex_t *cur, mutex_t **path,
         spin_unlock_irqrestore(&cur->guard, rflags);
         return;
     }
+    owner_pid = cur->owner_task;
+    owner_tid = cur->owner_thread;
+
+    /* Exclude self-owned recursive dependencies (a thread waiting in WaitAll on
+     * a mutant it already owns cannot donate priority to itself). */
+    if (source_thr &&
+        source_thr->parent_task == owner_pid && source_thr->id == owner_tid) {
+        spin_unlock_irqrestore(&cur->guard, rflags);
+        return;
+    }
+
     for (i = 0; i < cur->num_waiters; i++) {
         struct task *wt = task_get_by_pid(cur->waiter_tasks[i]);
         uint32_t wtid = cur->waiter_threads[i];
@@ -1005,6 +1051,7 @@ static void mutex_propagate_pi_dfs(mutex_t *cur, mutex_t **path,
         struct sched_wait_sub *sub;
         for (sub = cur->multi_waiters; sub; sub = sub->next) {
             if (sub->thr &&
+                !(sub->thr->parent_task == owner_pid && sub->thr->id == owner_tid) &&
                 __atomic_load_n(&sub->thr->state, __ATOMIC_ACQUIRE) != THREAD_DEAD &&
                 sub->thr->sched_prio < best)
                 best = sub->thr->sched_prio;
@@ -1013,55 +1060,63 @@ static void mutex_propagate_pi_dfs(mutex_t *cur, mutex_t **path,
 
     if (best < SCHED_PRIO_LEVELS) {
         if (!cur->pi_active) {
-            if (thread_boost_sched_priority_local(cur->owner_task, cur->owner_thread, best)) {
+            if (thread_boost_sched_priority_local(owner_pid, owner_tid, best)) {
                 cur->pi_active = 1;
                 cur->pi_prio = best;
+                pi_changed = 1;
             }
         } else if (best != cur->pi_prio) {
             uint8_t old_prio = cur->pi_prio;
-            if (thread_boost_sched_priority_local(cur->owner_task, cur->owner_thread, best)) {
-                thread_unboost_sched_priority_local(cur->owner_task, cur->owner_thread, old_prio);
+            if (thread_boost_sched_priority_local(owner_pid, owner_tid, best)) {
+                thread_unboost_sched_priority_local(owner_pid, owner_tid, old_prio);
                 cur->pi_prio = best;
+                pi_changed = 1;
             }
         }
     } else if (cur->pi_active) {
         uint8_t old_prio = cur->pi_prio;
         cur->pi_active = 0;
         cur->pi_prio = 0;
-        thread_unboost_sched_priority_local(cur->owner_task, cur->owner_thread, old_prio);
+        thread_unboost_sched_priority_local(owner_pid, owner_tid, old_prio);
+        pi_changed = 1;
     }
 
-    owner_pid = cur->owner_task;
-    owner_tid = cur->owner_thread;
     spin_unlock_irqrestore(&cur->guard, rflags);
 
-    if (depth + 1u < max_depth) {
+    if (pi_changed && depth + 1u < max_depth) {
         struct task *ot = task_get_by_pid(owner_pid);
-        if (ot && ot->state != TASK_DEAD && owner_tid < ot->num_threads)
-            mutex_propagate_thread_dfs(&ot->threads[owner_tid], path,
-                                       depth + 1u, max_depth);
+        if (ot && ot->state != TASK_DEAD && owner_tid < ot->num_threads) {
+            struct thread *owner_thr = &ot->threads[owner_tid];
+            if (owner_thr != source_thr)
+                mutex_propagate_thread_dfs(owner_thr, st, path,
+                                           depth + 1u, max_depth);
+        }
     }
 }
 
 static void mutex_propagate_pi(mutex_t *start, mutex_t *origin, uint32_t max_hops)
 {
+    struct pi_walk_state st;
     mutex_t *path[8];
     uint32_t depth = 0u;
+    st.n_owners = 0u;
     if (max_hops > 8u)
         max_hops = 8u;
     if (origin && max_hops > 0u)
         path[depth++] = origin;
-    mutex_propagate_pi_dfs(start, path, depth, max_hops);
+    mutex_propagate_pi_dfs(start, (struct thread *)0, &st, path, depth, max_hops);
 }
 
 void mutex_propagate_thread_pi(struct thread *thr, uint32_t max_depth)
 {
+    struct pi_walk_state st;
     mutex_t *path[8];
     if (!thr || max_depth == 0u)
         return;
+    st.n_owners = 0u;
     if (max_depth > 8u)
         max_depth = 8u;
-    mutex_propagate_thread_dfs(thr, path, 0u, max_depth);
+    mutex_propagate_thread_dfs(thr, &st, path, 0u, max_depth);
 }
 
 void mutex_recompute_pi_depth(mutex_t *m, uint32_t depth)

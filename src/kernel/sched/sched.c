@@ -615,41 +615,55 @@ struct sched_wait_sub *sched_wait_sub_acquire(struct thread *thr, uint32_t count
 
 void sched_wait_sub_detach_all(struct thread *thr)
 {
-    struct sched_wait_sub *subs;
-    uint32_t count, i;
-    uint8_t is_heap;
+    struct sched_wait_sub *subs = (struct sched_wait_sub *)0;
+    uint32_t i;
+    uint8_t is_heap = 0u;
     uint64_t sf;
 
     if (!thr)
         return;
 
-    spin_lock_irqsave(&thr->wait_subs_lock, &sf);
-    count = __atomic_exchange_n(&thr->wait_sub_count, 0u, __ATOMIC_ACQ_REL);
-    subs = thr->wait_subs;
-    is_heap = thr->wait_subs_heap;
-    thr->wait_subs = (struct sched_wait_sub *)0;
-    thr->wait_subs_heap = 0u;
-    spin_unlock_irqrestore(&thr->wait_subs_lock, sf);
-    if (!subs)
-        return;
-    if (count > SCHED_WAIT_SUB_MAX_OBJS)
-        count = SCHED_WAIT_SUB_MAX_OBJS;
+    /* Keep thr->wait_subs discoverable until EVERY object entry is unlinked so
+     * concurrent thread retirement can finish any remaining detaches and never
+     * drop wait_pinned_objs while an object still points at a subscription. */
+    for (i = 0; i < SCHED_WAIT_SUB_MAX_OBJS; i++) {
+        void *obj = (void *)0;
+        uint8_t kind = SCHED_WAIT_OBJ_NONE;
+        struct sched_wait_sub *entry = (struct sched_wait_sub *)0;
 
-    for (i = 0; i < count; i++) {
-        void *obj = subs[i].obj;
-        uint8_t kind = subs[i].kind;
+        spin_lock_irqsave(&thr->wait_subs_lock, &sf);
+        if (!thr->wait_subs || i >= thr->wait_sub_count) {
+            spin_unlock_irqrestore(&thr->wait_subs_lock, sf);
+            break;
+        }
+        entry = &thr->wait_subs[i];
+        obj   = entry->obj;
+        kind  = entry->kind;
+        entry->obj  = (void *)0;
+        entry->kind = SCHED_WAIT_OBJ_NONE;
+        spin_unlock_irqrestore(&thr->wait_subs_lock, sf);
+
         if (!obj || kind == SCHED_WAIT_OBJ_NONE)
             continue;
         if (kind == SCHED_WAIT_OBJ_EVENT)
-            event_sub_detach((event_t *)obj, &subs[i]);
+            event_sub_detach((event_t *)obj, entry);
         else if (kind == SCHED_WAIT_OBJ_MUTEX)
-            mutex_sub_detach((mutex_t *)obj, &subs[i]);
+            mutex_sub_detach((mutex_t *)obj, entry);
         else if (kind == SCHED_WAIT_OBJ_SEM)
-            sem_sub_detach((semaphore_t *)obj, &subs[i]);
-        subs[i].obj = (void *)0;
-        subs[i].kind = SCHED_WAIT_OBJ_NONE;
+            sem_sub_detach((semaphore_t *)obj, entry);
     }
 
+    /* All entries unlinked: atomically claim and release the backing slot. */
+    spin_lock_irqsave(&thr->wait_subs_lock, &sf);
+    subs = thr->wait_subs;
+    is_heap = thr->wait_subs_heap;
+    thr->wait_subs = (struct sched_wait_sub *)0;
+    thr->wait_sub_count = 0u;
+    thr->wait_subs_heap = 0u;
+    spin_unlock_irqrestore(&thr->wait_subs_lock, sf);
+
+    if (!subs)
+        return;
     if (is_heap) {
         kfree(subs);
         return;
@@ -780,6 +794,7 @@ static void sched_thread_cleanup_wait_state(struct thread *thr)
             break;
     }
     sched_wait_sub_detach_all(thr);
+    task_abort_create_txn(thr);
 }
 
 void sched_task_retire_all(struct task *t)

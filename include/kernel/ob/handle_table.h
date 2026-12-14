@@ -93,6 +93,7 @@ HANDLE_TABLE_ENTRY *ObpLookupHandle(HANDLE_TABLE *table, HANDLE handle);
  * inheritable slot; if a grow fails it inherits what fits and logs a warning.
  * Returns the number of handles inherited (>= 0), or -1 for invalid arguments. */
 int ob_handle_table_inherit(HANDLE_TABLE *parent, HANDLE_TABLE *child);
+int ob_handle_table_inherit_strict(HANDLE_TABLE *parent, HANDLE_TABLE *child);
 
 /* Set per-process handle limit. Clamped to HANDLE_TABLE_ABSOLUTE_MAX. */
 void ob_handle_table_set_limit(HANDLE_TABLE *table, uint32_t new_limit);

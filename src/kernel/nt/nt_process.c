@@ -257,8 +257,9 @@ static NTSTATUS create_thread(HANDLE *out_handle, HANDLE process, thread_entry_t
         }
     }
 
-    /* Return thread ID as handle (simplified; proper OB handle allocation later) */
-    handle = (HANDLE)tid;
+    /* Return disjoint tagged thread handle (matches NtOpenThread; never collides
+     * with OB handle slots 4, 8, 12, ... in nt_resolve_process_handle). */
+    handle = (HANDLE)(uintptr_t)(NT_THREAD_HANDLE_TAG | (uint32_t)tid);
     (void)nt_put(out_handle, &handle, sizeof(handle));
 
     klog(LOG_DEBUG, "nt", "NtCreateThread: TID %u (suspended=%u)",

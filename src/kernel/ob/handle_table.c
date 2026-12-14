@@ -510,6 +510,33 @@ int ob_handle_table_inherit(HANDLE_TABLE *parent, HANDLE_TABLE *child)
     return (int)count;
 }
 
+/* Strict all-or-fail handle inheritance for private NT process construction:
+ * grows child table to cover the highest inheritable slot BEFORE copying any
+ * entry, returning -1 with zero handles copied if growth fails. */
+int ob_handle_table_inherit_strict(HANDLE_TABLE *parent, HANDLE_TABLE *child)
+{
+    uint32_t i;
+    uint32_t max_inherit_idx = 0;
+
+    if (!parent || !child || !parent->entries || !child->entries)
+        return -1;
+
+    for (i = 1; i < parent->capacity; i++) {
+        if (parent->entries[i].object &&
+            (parent->entries[i].attributes & OBJ_INHERIT))
+            max_inherit_idx = i;
+    }
+    if (max_inherit_idx == 0)
+        return 0;
+
+    while (child->capacity <= max_inherit_idx) {
+        if (handle_table_grow(child) < 0)
+            return -1;
+    }
+
+    return ob_handle_table_inherit(parent, child);
+}
+
 /* --- ob_handle_table_set_limit (S14) ------------------------------------- */
 
 void ob_handle_table_set_limit(HANDLE_TABLE *table, uint32_t new_limit)

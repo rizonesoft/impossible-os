@@ -3976,6 +3976,19 @@ static void test_sched_sem_fifo_overflow_and_waitall_restore(void)
     sem_sub_detach(&s, &sub_early);
     sem_sub_detach(&s, &sub_late);
 
+    /* Verify atomic sem_signal_checked enforces MaximumCount and captures exact PreviousCount */
+    {
+        semaphore_t cs;
+        int32_t prev = -1;
+        sem_init(&cs, "checked_sem", 0);
+        TEST_ASSERT_EQ(sem_signal_checked(&cs, 1, 1, &prev), 1,
+                       "sem_signal_checked succeeds 0 -> 1 (max=1)");
+        TEST_ASSERT_EQ(prev, 0, "sem_signal_checked captured PreviousCount=0");
+        TEST_ASSERT_EQ(sem_signal_checked(&cs, 1, 1, &prev), 0,
+                       "sem_signal_checked rejects 1 -> 2 when max=1");
+        TEST_ASSERT_EQ(sem_value(&cs), 1, "semaphore count stayed at MaximumCount=1");
+    }
+
     /* Real NtWaitForMultipleObjects(WaitAll) with ready auto-reset event +
      * unready semaphore: must return STATUS_TIMEOUT and leave the auto-reset
      * event STILL signalled (zero provisional consumption). */
@@ -4107,12 +4120,38 @@ static void test_sched_process_handle_resolution_and_canonical_obj(void)
     TEST_ASSERT(nt_resolve_process_handle((HANDLE)1) == (struct task *)0,
                 "raw thread handle 1 never aliases live PID 1");
 
-    /* Tagged NtOpenThread handle for thread 0 resolves to thread 0 */
+    /* Real SSDT_NtOpenThread -> SSDT_NtOpenThreadToken / Ex for thread 0
+     * verifies tagged thread handles work across token operations and never
+     * collide with OB process-handle slots 4, 8, 12. */
     {
-        struct task *rt = (struct task *)0;
-        struct thread *rthr = nt_resolve_thread_handle((HANDLE)0x40000000, &rt);
-        TEST_ASSERT(rthr == &cur->threads[0] && rt == cur,
-                    "tagged NtOpenThread handle resolves thread 0 cleanly");
+        HANDLE h_thr0 = INVALID_HANDLE_VALUE;
+        HANDLE h_tok = INVALID_HANDLE_VALUE;
+        CLIENT_ID cid;
+        cid.UniqueProcess = cur->pid;
+        cid.UniqueThread  = 0;
+        st = ssdt_dispatch(SSDT_NtOpenThread, (uint64_t)(uintptr_t)&h_thr0,
+                           0, 0, (uint64_t)(uintptr_t)&cid, 0, 0);
+        TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_SUCCESS,
+                       "NtOpenThread opened tagged handle for thread 0");
+        TEST_ASSERT(((uint32_t)h_thr0 & 0x40000000u) != 0u,
+                    "NtOpenThread handle carries disjoint tag bit");
+        TEST_ASSERT(nt_resolve_process_handle(h_thr0) == (struct task *)0,
+                    "tagged thread handle never resolves as a process handle");
+        st = ssdt_dispatch(SSDT_NtOpenThreadToken, (uint64_t)(uint32_t)h_thr0,
+                           0x0008u /* TOKEN_QUERY */, 0,
+                           (uint64_t)(uintptr_t)&h_tok, 0, 0);
+        TEST_ASSERT(st == STATUS_SUCCESS || st == STATUS_NO_TOKEN,
+                    "NtOpenThreadToken accepted tagged thread-0 handle (not STATUS_INVALID_HANDLE)");
+        if (st == STATUS_SUCCESS && h_tok != INVALID_HANDLE_VALUE)
+            (void)ssdt_dispatch(SSDT_NtClose, (uint64_t)(uint32_t)h_tok, 0, 0, 0, 0, 0);
+        h_tok = INVALID_HANDLE_VALUE;
+        st = ssdt_dispatch(SSDT_NtOpenThreadTokenEx, (uint64_t)(uint32_t)h_thr0,
+                           0x0008u /* TOKEN_QUERY */, 0, 0,
+                           (uint64_t)(uintptr_t)&h_tok, 0);
+        TEST_ASSERT(st == STATUS_SUCCESS || st == STATUS_NO_TOKEN,
+                    "NtOpenThreadTokenEx accepted tagged thread-0 handle (not STATUS_INVALID_HANDLE)");
+        if (st == STATUS_SUCCESS && h_tok != INVALID_HANDLE_VALUE)
+            (void)ssdt_dispatch(SSDT_NtClose, (uint64_t)(uint32_t)h_tok, 0, 0, 0, 0, 0);
     }
 
     /* Non-process OB handle and closed OB handle both rejected */

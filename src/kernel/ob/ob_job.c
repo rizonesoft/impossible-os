@@ -832,14 +832,14 @@ void ob_job_collect_accounting(JOB_OBJECT *job,
     job_sums_zero(&persistent);
 
     for (attempt = 0; attempt < JOB_COLLECT_MAX_RETRIES; attempt++) {
-        uint64_t gen0, gen1;
-        uint32_t off, pub0, pub1;
+        uint64_t gen0, gen1, pub0, pub1;
+        uint32_t off;
 
         spin_lock_irqsave(&job->lock, &flags);
         gen0 = job->member_gen;
-        /* Publication sequence, sampled inside the same critical section as the
-         * snapshot so it cannot be reordered against the compaction below. */
-        pub0 = task_count();
+        /* Publication generation, sampled inside the same critical section as
+         * the snapshot so out-of-order lower-PID publications always retry. */
+        pub0 = task_publish_gen();
         job_snapshot_locked(job, pids, &n, &persistent,
                             &total_processes, &active, &total_terminated);
         spin_unlock_irqrestore(&job->lock, flags);
@@ -861,7 +861,7 @@ void ob_job_collect_accounting(JOB_OBJECT *job,
         job_gen_churn_maybe(job);
 #endif
         gen1 = job->member_gen;
-        pub1 = task_count();
+        pub1 = task_publish_gen();
         spin_unlock_irqrestore(&job->lock, flags);
 
         /* TWO conditions, because they catch different events.
