@@ -592,13 +592,13 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
 
 - [/] Cancellation can discard the last-close callback entirely
   - P1, reconciliation pass at `f4b4c6ca5`, `src/kernel/ob/handle_table.c:387-397`
-  - Reconciled (`09551e70e`): non-file objects (`job_on_close`, `timer_on_close`, etc.) now keep `local_irq_save()` held continuously across slot detach, `on_close`, `ObDereferenceObject`, and deferred job self-exit; cancellable `ObpFileType` closes transfer ownership to `sys_wq` before restoring IRQs; live sibling-cancellation runtime test is not yet implemented.
+  - Reconciled (`09551e70e`, superseded by `52aa17ec7`): non-file objects keep `local_irq_save()` held continuously across slot detach, `on_close`, `ObDereferenceObject`, and deferred job self-exit; cancellable `ObpFileType` last closes transfer to `sys_wq` via embedded `FILE_OBJECT::close_work`/`close_done` (`workqueue_enqueue_item`) in one `local_irq_save()` interval; live sibling-cancellation runtime test is not yet implemented.
 - [/] Deferred self-exit publishes TASK_DEAD before completing death notifications
   - P1, reconciliation pass at `f4b4c6ca5`, `src/kernel/ob/handle_table.c:408-418`
   - Reconciled (`09551e70e`): `ObpFreeHandle()` invokes `task_exit_from_fault(code)` directly while `local_irq_save()` is still held (single non-yielding, non-logging transition owning retirement, teardown, parent wakeup, and auto-reap, handling PID 0 without calling `task_terminate_remote`).
 - [/] Draining a pending file close can block the retiring process forever
   - P1, reconciliation pass at `f4b4c6ca5`, `src/kernel/sched/sched.c:812-817`
-  - Reconciled (`09551e70e`): cancellable `ObpFileType` closes transfer to the live, uncancellable `sys_wq` worker via refcounted `ob_async_close_req` (with `on_sys_wq` inline guard to avoid self-deadlock), and `sched_thread_cleanup_wait_state()` only performs a non-blocking ref drop via `obp_release_pending_close_req()`; live contended-IXFS cancellation runtime test is not yet implemented.
+  - Reconciled (`09551e70e`, superseded by `52aa17ec7`): cancellable `ObpFileType` last closes transfer to `sys_wq` via embedded `FILE_OBJECT::close_work`/`close_done` (`workqueue_enqueue_item`, with `on_sys_wq` inline guard); `sched_thread_cleanup_wait_state()` drops only the caller's wait pin via `obp_release_pending_close_req()` (non-blocking: `ref_count >= 2` while `sys_wq` runs `file_on_close`, or `vfs_node == NULL && pipe_id == -1` after `file_on_close` finishes); live contended-IXFS cancellation runtime test is not yet implemented.
 - [/] Priority publication still precedes cancellation-safe PI propagation
   - P1, reconciliation pass at `f4b4c6ca5`, `src/kernel/sched/sched.c:946-959`
   - Reconciled (`09551e70e`): wrapped both `sched_set_thread_priority()` and `sched_set_thread_nt_priority()` in an outer `local_irq_save()`/`local_irq_restore()` interval spanning `rq->lock` priority publication through `mutex_propagate_thread_pi()`; boundary-cancellation runtime test is not yet implemented.
@@ -607,13 +607,29 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
   - Reconciled (`09551e70e`): replaced the fixed `comp_m[]` array with an intrusive `mutex_t::pi_comp_next` list (`pi_in_comp`, `pi_ob_pinned`) serialized by `s_pi_lock`, eliminating the mutex cap entirely, and added `test_sched_unbounded_cyclic_pi_deboost` (513-mutex intact-cycle withdrawal regression in `src/kernel/test/test_sched.c`, awaiting Orchestrator runtime execution).
 - [/] Cancellation can release the same VFS open twice
   - P2, reconciliation pass at `f4b4c6ca5`, `src/kernel/sched/sched.c:812-817`
-  - Reconciled (`09551e70e`): `file_on_close()` and `file_on_delete()` in `src/kernel/ob/ob_file.c` atomically exchange `fo->pipe_id` and `fo->vfs_node` before closing for exact-once release, and cancellable file closes execute on `sys_wq`; two-open cancellation runtime test is not yet implemented.
-- [ ] NT stdin polling still excludes lower-priority runnable threads
+  - Reconciled (`09551e70e`, completed by `52aa17ec7`): `file_on_close()` and `file_on_delete()` in `src/kernel/ob/ob_file.c` atomically exchange `fo->pipe_id` and `fo->vfs_node` before closing for exact-once release, and cancellable last file closes execute on `sys_wq` via embedded `FILE_OBJECT::close_work`; two-open cancellation runtime test is not yet implemented.
+- [/] NT stdin polling still excludes lower-priority runnable threads
   - P2, reconciliation pass at `f4b4c6ca5`, `src/kernel/nt/nt_syscall.c:811-819`
-  - Blocked on out-of-lease file: `src/kernel/nt/nt_syscall.c` remains leased by `main` (`TODO-12 §44`), so `expand-lease` refuses it; `lane_bus.py message --to main --kind improve` sent (`9ecd059d7eb5`) for `main` to switch `NtReadFile` stdin polling to a blocking wait.
+  - Reconciled (`1821b3c48`): after `main` released `src/kernel/nt/nt_syscall.c`, replaced the stdin `yield()` loop with `event_wait_timeout(&s_nt_stdin_dummy_ev, 5u)` matching `src/kernel/sched/syscall.c`; awaits Orchestrator runtime verification.
 - [/] The reconciliation record still claims complete PI coverage
   - P3, reconciliation pass at `f4b4c6ca5`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:577-579`
   - Reconciled: corrected line 579 and §17 to record the unbounded intrusive `pi_comp_next` component list and `test_sched_unbounded_cyclic_pi_deboost` (`09551e70e`), kept `nt_syscall.c` open `[ ]`, and kept unimplemented cancellation runtime tests explicitly distinguished from pending Orchestrator execution.
+
+- [/] Successful enqueue frees the worker's request and releases the object twice
+  - P1, reconciliation pass at `2a4d479d6`, `src/kernel/ob/handle_table.c:479-501`
+  - Reconciled (`52aa17ec7`): removed `kmalloc`'d `ob_async_close_req`; embedded `close_work`/`close_done`/`close_queued` directly in `FILE_OBJECT` (`include/kernel/ob/ob_file.h`) and switched to `workqueue_enqueue_item()` honoring nonzero success with exclusive handle-ref transfer to `sys_wq`; added `test_sched_async_file_close_pool_exhausted_and_once` in `src/kernel/test/test_sched.c` (awaiting Orchestrator runtime execution).
+- [/] Workqueue exhaustion waits forever for an unsubmitted close
+  - P1, reconciliation pass at `2a4d479d6`, `src/kernel/ob/handle_table.c:477-494`
+  - Reconciled (`52aa17ec7`): embedded caller-owned `work_item_t close_work` in `FILE_OBJECT` and used `workqueue_enqueue_item()`, which never takes a 64-node pool slot; `test_sched_async_file_close_pool_exhausted_and_once` exercises `ObpFreeHandle(FILE_OBJECT)` with `sys_wq->free_head == NULL` (awaiting Orchestrator runtime execution).
+- [/] Allocation failure restores the original cancellable last-close gap
+  - P1, reconciliation pass at `2a4d479d6`, `src/kernel/ob/handle_table.c:416-437`
+  - Reconciled (`52aa17ec7`): zero `kmalloc` in `ObpFreeHandle()` (storage lives inside `FILE_OBJECT` for its lifetime), eliminating the OOM fallback path entirely.
+- [/] Request preallocation permits closing a replacement handle
+  - P2, reconciliation pass at `2a4d479d6`, `src/kernel/ob/handle_table.c:409-437`
+  - Reconciled (`52aa17ec7`): removed the preallocation unlock-and-retry loop; `ObpFreeHandle()` now validates, detaches, updates stats, pins, and calls `workqueue_enqueue_item()` in one single `local_irq_save()` interval.
+- [/] Reconciliation incorrectly records durable file-close ownership
+  - P3, reconciliation pass at `2a4d479d6`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:595-610`
+  - Reconciled: updated lines 595-610 and 618-632 to record `52aa17ec7` (embedded `FILE_OBJECT::close_work`/`close_done` + `test_sched_async_file_close_pool_exhausted_and_once`) and `1821b3c48` (`nt_syscall.c` blocking stdin wait), keeping implementation distinct from Orchestrator runtime execution and remaining live-cancellation runtime tests.
 
 ## 2. Dynamic Priority Aging
 
@@ -928,13 +944,13 @@ A third need comes from programs, not from a section: Impossible SDK programs th
 
 > **Spawned-by:** section 1 (review)
 
-> **User impact:** Code fixes for the nine spawned findings are landed in section 1 (`3b25a4b1f`) and await Orchestrator runtime/boot verification on `main`; `src/kernel/nt/nt_syscall.c` stdin blocking wait (leased by `main` under `TODO-12 §44`) and live cancellation-interleaving runtime tests remain open.
+> **User impact:** Code fixes for all nine spawned findings (including `src/kernel/nt/nt_syscall.c` stdin blocking wait in `1821b3c48`) are landed in section 1 and await Orchestrator runtime/boot verification on `main`.
 
 Section 1 (40-Level Priority Queues + O(1) Bitmap Dequeue) stopped its review chain (the spiral detector) at `95682c8a2` with these nine findings filed by `scripts/review_spawn.py`. Reconciled against `HEAD` (historical review refs preserved; all nine items marked `[/]` have code fixes landed in section 1 and await Orchestrator full runtime verification on `main`):
 
 - [/] Compositor demotion can permanently freeze the desktop
   - P1, round pass at `95682c8a2`, `src/kernel/main/compositor.c:527-537`
-  - Status at HEAD: `compositor.c:551-556` now uses `KeSetTimerNs` + blocking `event_wait` (no longer demoting or spin-polling); remaining out-of-lease follow-up: replace `src/kernel/nt/nt_syscall.c:811-819` stdin `yield()` loop with a blocking wait once `TODO-12 §44` releases its lease.
+  - Status at HEAD: `compositor.c:551-556` uses `KeSetTimerNs` + blocking `event_wait`, and `src/kernel/nt/nt_syscall.c:811-825` (`1821b3c48`) uses `event_wait_timeout(&s_nt_stdin_dummy_ev, 5u)` matching `src/kernel/sched/syscall.c`; awaits Orchestrator runtime verification.
 - [/] Terminating tagged thread zero returns into the terminated process
   - P1, round pass at `95682c8a2`, `src/kernel/nt/nt_process.c:434-440`
   - Status at HEAD: Implemented in `src/kernel/nt/nt_process.c:435-440` (`4384aa7b0`, routes same-process thread-zero termination through nonreturning `task_exit`); awaits Orchestrator full test/stamp verification.
