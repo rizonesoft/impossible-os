@@ -243,18 +243,19 @@ static int nt_vm_tell_old(void *ctx, uint64_t old_prot)
 }
 
 /* Like nt_vm_pages(), but allows any canonical user-mode range up to
- * MM_USER_PROBE_ADDRESS so NtProtectVirtualMemory can reach live PE images
- * loaded above USER_VM_LIMIT (4 GiB+) as well as private VM allocations. */
+ * MM_USER_END so NtProtectVirtualMemory can reach live PE images loaded at
+ * 4 GiB+ as well as private VM allocations (keeping output-buffer probes on
+ * MM_USER_PROBE_ADDRESS unchanged). */
 static NTSTATUS nt_vm_protect_pages(uint64_t base, uint64_t size,
                                     uint64_t *start, uint64_t *pages)
 {
     uint64_t s, end;
-    if (size == 0 || base >= MM_USER_PROBE_ADDRESS ||
-        size > MM_USER_PROBE_ADDRESS - base)
+    if (size == 0 || base >= MM_USER_END ||
+        size > MM_USER_END - base)
         return STATUS_INVALID_PARAMETER;
     s = base & ~(uint64_t)(VMM_PAGE_SIZE - 1);
     end = (base + size + VMM_PAGE_SIZE - 1) & ~(uint64_t)(VMM_PAGE_SIZE - 1);
-    if (end <= s || end > MM_USER_PROBE_ADDRESS)
+    if (end <= s || end > MM_USER_END)
         return STATUS_INVALID_PARAMETER;
     *start = s;
     *pages = (end - s) / VMM_PAGE_SIZE;
@@ -324,7 +325,7 @@ static NTSTATUS NtQueryVirtualMemory_handler(uint64_t a1, uint64_t a2, uint64_t 
     st = nt_vm_root(a1, &root);
     if (!NT_SUCCESS(st))
         return st;
-    if (a2 >= MM_USER_PROBE_ADDRESS)
+    if (a2 >= MM_USER_END)
         return STATUS_INVALID_PARAMETER;
     st = nt_vm_probe(a4, sizeof(mbi));
     if (NT_SUCCESS(st) && a6)

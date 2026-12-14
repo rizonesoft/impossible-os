@@ -192,6 +192,16 @@ Change page permissions on an existing mapping -- essential for W^X policy, JIT 
   - P1, plan pass at `11f88b742`, `src/kernel/pe.c:1264-1281`
   - Recommendation: Capture prot_gen alongside the stable busy check and deferred flags, read the leaf, then revalidate the generation and busy state under s_pe_lock before accepting the classification. Retry on change while servicing shootdowns. Add an SMP regression that forces a failed revocation between the initial check and leaf read.
 
+- [ ] Both protection syscalls reject every valid PE image
+  - P2, plan pass at `bc2d9a0b6`, `src/kernel/nt/nt_memory.c:245-258`
+  - Recommendation: Validate target virtual addresses against MM_USER_END with overflow-safe rounding in both dispatchers. Preserve the separate caller-buffer probe rules and mapping ownership checks. Exercise both actual syscall paths against the high-address PE fixture.
+- [ ] NtQueryVirtualMemory rejects the new PE query regression
+  - P2, plan pass at `bc2d9a0b6`, `src/kernel/nt/nt_memory.c:327-328`
+  - Recommendation: Validate the queried address against the architectural user-address limit while retaining the existing output-buffer probes. Run the high-address SSDT query regression before and after protection changes.
+- [ ] The regression suite does not exercise concurrent protection and first touch
+  - P3, plan pass at `bc2d9a0b6`, `src/kernel/test/test_vmm.c:1446-1489`
+  - Recommendation: Add a deterministic two-CPU regression using the existing TLB remote-probe infrastructure to overlap first touch and backed-fault classification with protection and rollback. Assert completion and final leaf permissions.
+
 ## 2. W^X Enforcement
 
 Disallow write-and-execute simultaneously on any mapping. Enforced in the VMM so no user-mode or kernel path can bypass it -- a hard kernel-level security invariant.

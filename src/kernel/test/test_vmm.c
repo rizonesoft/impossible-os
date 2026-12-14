@@ -1486,13 +1486,23 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
     TEST_ASSERT((vmm_query_flags(bss_va) & VMM_FLAG_WRITABLE) == 0,
                 "failed PE protect rolled back backed BSS page 0 to RO");
 
-    /* Protect file-backed .data to RO and verify AllocationProtect stays RW. */
-    TEST_ASSERT_EQ(pe_protect_range(vmm_active_root(), data_va, 1u, ro_flags,
-                                    (int (*)(void *, uint64_t))0, (void *)0),
-                   PE_PROT_OK, "pe_protect_range tightened file-backed .data to RO");
+    /* Protect file-backed .data to RO through the actual NtProtectVirtualMemory
+     * SSDT handler at its 4 GiB+ PE address and verify AllocationProtect stays RW. */
     {
+        uint64_t pbase = data_va;
+        uint64_t psize = VMM_PAGE_SIZE;
+        uint32_t old_win_prot = 0;
         MEMORY_BASIC_INFORMATION mbi;
         uint64_t ret_len = 0;
+        TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtProtectVirtualMemory, (uint64_t)-1,
+                                     (uint64_t)(uintptr_t)&pbase,
+                                     (uint64_t)(uintptr_t)&psize,
+                                     PAGE_READONLY,
+                                     (uint64_t)(uintptr_t)&old_win_prot, 0),
+                       STATUS_SUCCESS,
+                       "NtProtectVirtualMemory tightened 4 GiB+ file-backed .data to RO");
+        TEST_ASSERT_EQ(old_win_prot, PAGE_READWRITE,
+                       "NtProtectVirtualMemory returned OldProtect=PAGE_READWRITE");
         memset(&mbi, 0, sizeof(mbi));
         TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtQueryVirtualMemory, (uint64_t)-1, data_va,
                                      MemoryBasicInformation, (uint64_t)(uintptr_t)&mbi,

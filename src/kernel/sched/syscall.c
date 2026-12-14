@@ -1364,12 +1364,12 @@ static uint64_t syscall_handler(struct interrupt_frame *frame)
         ret = -1;
         if (!cur || !cur->cr3 || len == 0 ||
             (base & (VMM_PAGE_SIZE - 1u)) != 0 ||
-            base >= MM_USER_PROBE_ADDRESS ||
-            len > MM_USER_PROBE_ADDRESS - base ||
+            base >= MM_USER_END ||
+            len > MM_USER_END - base ||
             vmm_prot_to_flags(prot, &vmm_flags) != 0)
             break;
         end = (base + len + VMM_PAGE_SIZE - 1u) & ~(uint64_t)(VMM_PAGE_SIZE - 1u);
-        if (end <= base || end > MM_USER_PROBE_ADDRESS)
+        if (end <= base || end > MM_USER_END)
             break;
         pages = (end - base) / VMM_PAGE_SIZE;
         {
