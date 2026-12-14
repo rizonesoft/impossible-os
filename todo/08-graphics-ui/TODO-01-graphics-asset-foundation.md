@@ -619,6 +619,13 @@ The one check that needs the operator: the pinned CI image (`ghcr.io/rizonesoft/
   - P3, reconciliation pass at `23871acb8`, `todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md:605-607`
   - Resolution: Updated section 17 and section 21 descriptions to document the actual `clean_snap` vs `canary_snap` differential `-dD -E` comparison and transitive macro-closure check.
 
+- [/] Token pasting bypasses the location-dependent macro closure
+  - P2, reconciliation pass at `80fc2a18e`, `scripts/brand_contract.py:840-856`
+  - Resolution: Every extractor TU now emits compiler-evaluated `_Static_assert` checks comparing each contract macro at `#line 1` vs `#line 100000` (and two `__COUNTER__` steps) in addition to the transitive macro-closure check, closing direct, transitive, and token-pasted `__LINE__`/`__COUNTER__` synthesis by construction; covered by pasted `__LINE__` and `__COUNTER__` regressions.
+- [/] Staged snapshots omit tracked include inputs and defeat the generated-header comparison
+  - P2, reconciliation pass at `80fc2a18e`, `scripts/brand_contract.py:276-284`
+  - Resolution: `_snapshot_for_compile()` now exports all tracked files under `Makefile`, `include/`, `src/`, `tools/`, and `libs/` (including `.inc` tables) and `tu_root` mirrors all non-augmented files across those trees; covered by combined `<build_info.h>` + `<boot/uefi/bsod_font_body.inc>` working-tree and `--staged` regressions.
+
 ## 18. Avoid duplicate display writes during drags
 
 > **Spawned-by:** section 1 (review)
@@ -712,7 +719,7 @@ Section 17 (Compiler-Evaluated Brand Contract Inputs) stopped its review chain (
   - Resolved in section 17 (`f4028acf0`): `Makefile` defines a dedicated `$(BUILD_DIR)/tools/mkfs-ixfs` rule queried by `_makefile_build_env()` via `make -n`; covered by target-specific flag mutation test in `test_brand_contract.py`.
 - [/] Re-evaluating macros after the consumer can still approve the wrong capacity
   - P2, round pass at `7e1d53398`, `scripts/brand_contract.py:853-873`
-  - Resolved in section 17: `_check_macro_redefinitions()` refuses `__LINE__` and `__COUNTER__` anywhere in the transitive macro-dependency closure reachable from `_CONTRACT_MACROS` as well as late `#define`/`#undef` after consumer functions; covered in `test_brand_contract.py`.
+  - Resolved in section 17: extractor TUs emit compiler-evaluated `#line 1` vs `#line 100000` `_Static_assert` checks for every contract macro (catching direct, transitive, and token-pasted `__LINE__`/`__COUNTER__` expansions), alongside late `#define`/`#undef` refusal after consumer functions; covered in `test_brand_contract.py`.
 - [/] The build ignores the new name-table refusal and can publish stale icons
   - P2, round pass at `7e1d53398`, `Makefile:1194-1197`
   - Resolved in section 17 (`f4028acf0`): `sysroot-icons` recipe propagates packer failure with `&&` and never copies a stale `icons.ires`; covered by `test_parallel_compiler_failure_reaps_sibling_process_groups`.

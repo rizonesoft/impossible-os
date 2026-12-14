@@ -268,20 +268,12 @@ def _snapshot_for_compile(tree: Tree, work: Path, *, deadline: float | None = No
     snap.mkdir(parents=True, exist_ok=True)
     rc_ls, out_ls, err_ls = _run_bounded(
         ["git", "-C", str(tree.root), "ls-files", "--cached", "-z", "--",
-         "Makefile", "include", "src", "tools"],
+         "Makefile", "include", "src", "tools", "libs"],
         timeout=120, deadline=deadline, label="git ls-files",
     )
     if rc_ls:
         raise ContractError(f"git ls-files: {err_ls.strip()}")
-    wanted = []
-    for rel in out_ls.split("\0"):
-        if not rel:
-            continue
-        if (rel.startswith("include/") or rel in (
-                "Makefile", "tools/irespack.c", "tools/mkfs-ixfs.c",
-                "src/kernel/icon_store.c", "src/kernel/drivers/cursor.c")
-                or (rel.startswith(("src/", "tools/")) and rel.endswith(".h"))):
-            wanted.append(rel)
+    wanted = [rel for rel in out_ls.split("\0") if rel]
     if not wanted:
         raise ContractError("staged snapshot has no kernel or tool sources to compile")
     rc_co, _, err_co = _run_bounded(
@@ -1139,6 +1131,19 @@ const struct __attribute__((packed)) {
 };
 """
 
+        def _loc_checks(macros: tuple) -> str:
+            lines = []
+            for m in macros:
+                lines.append(
+                    f"_Static_assert(\n"
+                    f'#line 1 "bc_loc_a.c"\n'
+                    f"    ((uint64_t)({m})) ==\n"
+                    f'#line 100000 "bc_loc_b.c"\n'
+                    f"    ((uint64_t)({m})),\n"
+                    f'    "{m} is location- or counter-dependent");'
+                )
+            return "\n".join(lines)
+
         ext_icon_c = f"""\
 {icon_src}
 #include "{(snap / INPUTS['icon_header']).resolve()}"
@@ -1149,6 +1154,7 @@ BC_CHECK_PAREN(IRES_VERSION);
 BC_CHECK_PAREN(IRES_MAX_SIZES);
 BC_CHECK_PAREN(IRES_COLOR_COUNT);
 BC_CHECK_PAREN(IRES_MAX_FILE_BYTES);
+{_loc_checks(("IRES_MAGIC", "IRES_VERSION", "IRES_MAX_SIZES", "IRES_COLOR_COUNT", "IRES_MAX_FILE_BYTES"))}
 _Static_assert(sizeof(icon_codepoints[0]) == sizeof(uint32_t), "icon_codepoints element must be uint32_t");
 {wire_specimen}
 __attribute__((section(".brand_contract"), used))
@@ -1192,6 +1198,7 @@ BC_CHECK_PAREN(MAX_SIZES);
 BC_CHECK_PAREN(MAX_NAME_LEN);
 BC_CHECK_PAREN(IRES_NAME_TABLE_MAX);
 BC_CHECK_PAREN(SIZE_COUNT);
+{_loc_checks(("IRES_MAGIC", "IRES_VERSION", "MAX_ICONS", "MAX_SIZES", "MAX_NAME_LEN", "IRES_NAME_TABLE_MAX", "SIZE_COUNT"))}
 _Static_assert(sizeof(supported_sizes[0]) == sizeof(uint16_t), "supported_sizes element must be uint16_t");
 {wire_specimen}
 __attribute__((section(".brand_contract"), used))
@@ -1233,6 +1240,7 @@ BC_CHECK_PAREN(XCUR_IMAGE_TYPE);
 BC_CHECK_PAREN(XCUR_TARGET_SIZE);
 BC_CHECK_PAREN(XCUR_MAX_FILE);
 BC_CHECK_PAREN(XCUR_DIST_CUTOFF);
+{_loc_checks(("CURSOR_MAX_SIZE", "XCUR_MAGIC", "XCUR_IMAGE_TYPE", "XCUR_TARGET_SIZE", "XCUR_MAX_FILE", "XCUR_DIST_CUTOFF"))}
 __attribute__((section(".brand_contract"), used))
 const uint64_t bc_vals[] = {{
     (uint64_t)CURSOR_COUNT,
@@ -1255,6 +1263,7 @@ const void *const bc_ptrs[] = {{ cursor_filenames }};
 {mkfs_src}
 {_BC_COMMON_PRELUDE}
 BC_CHECK_PAREN(IXFS_MAX_NAME);
+{_loc_checks(("IXFS_MAX_NAME",))}
 __attribute__((section(".brand_contract"), used))
 const uint64_t bc_vals[] = {{
     (uint64_t)IXFS_MAX_NAME,
@@ -1288,9 +1297,11 @@ const uint64_t bc_vals[] = {{
         if to_compile:
             tu_root = work / "tu"
             tu_root.mkdir(parents=True, exist_ok=True)
-            # Mirror surrounding headers via symlinks so quoted relative includes (e.g. "../../libs/lz4/lz4.h")
-            # resolve identically to the production source tree while keeping the augmented .c files isolated.
-            for sub in ("include", "src", "tools"):
+            # Mirror surrounding tracked source/include/inc files via symlinks so relative
+            # includes (e.g. "../../libs/lz4/lz4.h" or ".inc" tables) resolve identically to the
+            # production source tree while keeping the augmented .c files isolated.
+            augmented_rels = {rel for _, rel, _, _, _ in to_compile}
+            for sub in ("include", "src", "tools", "libs"):
                 src_sub = snap / sub
                 if not src_sub.is_dir():
                     continue
@@ -1299,7 +1310,7 @@ const uint64_t bc_vals[] = {{
                     dst_dir = tu_root / rel_dir
                     dst_dir.mkdir(parents=True, exist_ok=True)
                     for fn in filenames:
-                        if not fn.endswith(".h"):
+                        if (rel_dir / fn).as_posix() in augmented_rels:
                             continue
                         dst_f = dst_dir / fn
                         if not dst_f.exists():
