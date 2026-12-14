@@ -28,11 +28,13 @@ static volatile uint32_t s_mock_slab_calls;
 static volatile uint32_t s_order_seq;
 static volatile uint32_t s_high_seq;
 static volatile uint32_t s_norm_seq;
+static volatile int      s_norm_last;
 
 static void test_cb_norm(mm_pressure_level_t level)
 {
     uint32_t seq = __atomic_add_fetch(&s_order_seq, 1u, __ATOMIC_RELAXED);
     __atomic_fetch_add(&s_cb_norm_calls, 1u, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_norm_last, (int)level, __ATOMIC_RELAXED);
     if (level == MM_PRESSURE_NORMAL)
         __atomic_store_n(&s_norm_seq, seq, __ATOMIC_RELAXED);
 }
@@ -307,30 +309,39 @@ static void test_pressure_wq_exhaustion_recovery(void)
     TEST_ASSERT(h_norm >= 0 && h_high >= 0,
                 "registered NORMAL and HIGH callbacks for saturation test");
 
-    /* Simulate sys_wq saturation across HIGH followed by NORMAL recovery. */
+    /* Simulate sustained saturation (> 16 transitions: 9 cycles of LOW/HIGH
+     * = 18 transitions, then a final NORMAL recovery = 19th transition). */
     mm_pressure_test_fail_enqueue_set(1);
-    for (i = 0; i < MM_PRESSURE_HYSTERESIS_TICKS; i++)
-        (void)mm_pressure_sample(MM_PRESSURE_THRESH_HIGH_FRAMES - 1ULL);
+    {
+        uint32_t cycle;
+        for (cycle = 0; cycle < 9u; cycle++) {
+            for (i = 0; i < MM_PRESSURE_HYSTERESIS_TICKS; i++)
+                (void)mm_pressure_sample(MM_PRESSURE_THRESH_LOW_FRAMES - 1ULL);
+            for (i = 0; i < MM_PRESSURE_HYSTERESIS_TICKS; i++)
+                (void)mm_pressure_sample(MM_PRESSURE_THRESH_HIGH_FRAMES - 1ULL);
+        }
+    }
     for (i = 0; i < MM_PRESSURE_HYSTERESIS_TICKS; i++)
         (void)mm_pressure_sample(MM_PRESSURE_THRESH_LOW_FRAMES + 100ULL);
 
     TEST_ASSERT_EQ(mm_pressure_test_is_dispatch_queued(), 0,
                    "enqueue failure cleared s_dispatch_queued instead of wedging");
-    TEST_ASSERT_EQ(mm_pressure_test_pending_count(), 2u,
-                   "both HIGH and NORMAL transitions preserved in FIFO ring");
+    TEST_ASSERT_EQ(mm_pressure_test_pending_count(), (uint32_t)MM_PRESSURE_PENDING_RING,
+                   "sustained overflow saturated FIFO ring at capacity");
 
-    /* Restore admission and drain: HIGH must deliver first, then NORMAL. */
+    /* Restore admission and drain: severe HIGH obligation AND final NORMAL
+     * recovery must both be delivered, finishing at NORMAL. */
     mm_pressure_test_fail_enqueue_set(0);
     mm_pressure_dispatch_pending();
 
-    TEST_ASSERT_EQ(__atomic_load_n(&s_cb_high_calls, __ATOMIC_RELAXED), 1u,
-                   "HIGH callback was NOT overwritten by subsequent NORMAL");
-    TEST_ASSERT_EQ(__atomic_load_n(&s_cb_norm_calls, __ATOMIC_RELAXED), 2u,
-                   "NORMAL-level observer saw both HIGH and NORMAL transitions");
+    TEST_ASSERT(__atomic_load_n(&s_cb_high_calls, __ATOMIC_RELAXED) >= 1u,
+                "severe HIGH callback preserved across >16-transition overflow");
+    TEST_ASSERT_EQ(__atomic_load_n(&s_norm_last, __ATOMIC_RELAXED), (int)MM_PRESSURE_NORMAL,
+                   "final delivered state after overflow is NORMAL (recovery not dropped)");
     TEST_ASSERT(__atomic_load_n(&s_high_seq, __ATOMIC_RELAXED) > 0u &&
                 __atomic_load_n(&s_norm_seq, __ATOMIC_RELAXED) >
                 __atomic_load_n(&s_high_seq, __ATOMIC_RELAXED),
-                "HIGH delivered before NORMAL in FIFO order");
+                "HIGH delivered before final NORMAL recovery");
     TEST_ASSERT_EQ(mm_pressure_test_pending_count(), 0u,
                    "pending ring empty after dispatch");
 
@@ -383,6 +394,13 @@ static void test_pressure_timer_resolution_resilience(void)
     TEST_ASSERT_EQ(next_ticks, MM_PRESSURE_MAX_REARM_TICKS,
                    "64 Hz arm capped at 32 ticks (0.5 s check cadence)");
 
+    /* Allocation wait timer policy: 250 ms budget computes against 64 Hz floor
+     * (16 ticks = 250 ms worst-case even on instantaneous 2000 Hz -> 64 Hz drop). */
+    TEST_ASSERT_EQ(mm_pressure_test_waitq_ticks_for_ms(250ULL), 16ULL,
+                   "250 ms wait arms <= 16 ticks (<= 250 ms at 64 Hz floor)");
+    TEST_ASSERT_EQ(mm_pressure_test_waitq_ticks_for_ms(30ULL), 1ULL,
+                   "30 ms wait arms 1 tick (<= 16 ms at 64 Hz floor)");
+
     mm_pressure_test_restore(&saved);
 }
 
@@ -410,26 +428,31 @@ static void test_pressure_glyph_evict_fixture(void)
                    "lookup after eviction safely returns miss");
 }
 
-/* ---- Test 8: Concurrent lower-priority free wakes high-priority waiter --- */
+/* ---- Test 8: Concurrent NORMAL-priority free wakes HIGH-priority waiter -- */
 
-struct lowprio_freer_ctx {
-    uintptr_t         reserved_frame;
-    volatile int      started;
-    volatile int      done;
+struct freer_ctx {
+    uintptr_t    reserved_frame;
+    volatile int ready;
+    volatile int go;
+    volatile int done;
 };
 
-static void test_lowprio_freer_thread(void *arg)
-{
-    struct lowprio_freer_ctx *ctx = (struct lowprio_freer_ctx *)arg;
-    uint64_t stop = uptime_ns() + 15000000ULL; /* 15 ms controlled stall */
+/* Static storage so the helper thread can never dereference expired stack. */
+static struct freer_ctx s_fctx;
 
-    __atomic_store_n(&ctx->started, 1, __ATOMIC_RELEASE);
+static void test_freer_thread(void *arg)
+{
+    struct freer_ctx *ctx = (struct freer_ctx *)arg;
+    uint64_t stop;
+
+    __atomic_store_n(&ctx->ready, 1, __ATOMIC_RELEASE);
+    while (!__atomic_load_n(&ctx->go, __ATOMIC_ACQUIRE))
+        yield();
+
+    stop = uptime_ns() + 15000000ULL; /* 15 ms controlled stall */
     while (uptime_ns() < stop)
         yield();
 
-    /* Release the PMM fault injection and free a frame to wake the waiter. */
-    pmm_alloc_fail_countdown_clear();
-    pmm_alloc_fail_max_injections_clear();
     if (ctx->reserved_frame) {
         (void)pmm_free_frame(ctx->reserved_frame);
         ctx->reserved_frame = 0;
@@ -449,23 +472,30 @@ static void test_pressure_blocking_alloc_and_psi(void)
     if (frame)
         (void)pmm_free_frame(frame);
 
-    /* 2. Raised IRQL (DISPATCH_LEVEL) fails fast without sleeping. */
+    /* 2. Raised IRQL (DISPATCH_LEVEL) fails fast without reclaiming or sleeping. */
     {
         KIRQL old_irql;
         uint64_t t0, t1;
+        uint64_t waits_before = mm_pressure_test_get_wait_entries();
+        uint64_t flushes_before = mm_pressure_test_get_async_flushes();
 
-        pmm_alloc_fail_max_injections_set(1u);
-        pmm_alloc_fail_countdown_set(1u);
+        mm_pressure_test_force_miss_set(1);
         KeRaiseIrql(DISPATCH_LEVEL, &old_irql);
         t0 = uptime_ns();
         frame = pmm_alloc_frame_wait(100u);
         t1 = uptime_ns();
         KeLowerIrql(old_irql);
-        pmm_alloc_fail_countdown_clear();
-        pmm_alloc_fail_max_injections_clear();
+        mm_pressure_test_force_miss_set(0);
+
+        if (frame)
+            (void)pmm_free_frame(frame);
 
         TEST_ASSERT_EQ((uint64_t)frame, 0ULL,
                        "pmm_alloc_frame_wait fails fast at DISPATCH_LEVEL");
+        TEST_ASSERT_EQ(mm_pressure_test_get_wait_entries(), waits_before,
+                       "DISPATCH_LEVEL miss skipped blocking wait");
+        TEST_ASSERT_EQ(mm_pressure_test_get_async_flushes(), flushes_before,
+                       "DISPATCH_LEVEL miss skipped async disk flush");
         TEST_ASSERT((t1 - t0) < 25000000ULL,
                     "DISPATCH_LEVEL fail-fast did not sleep");
     }
@@ -499,79 +529,89 @@ static void test_pressure_blocking_alloc_and_psi(void)
         }
     }
 
-    /* 5. Real user_vm production-path stall with LOWER-priority freeing thread:
-     *    proves THREAD_BLOCKED never starves lower-priority recovery work AND
-     *    produces a strictly positive QUOTA_STALL_MEM delta after aggregation. */
+    /* 5. Real user_vm_commit production-path stall with NORMAL-priority freeing
+     *    thread while allocator runs at HIGH priority: proves THREAD_BLOCKED
+     *    never starves lower-priority recovery work AND produces a strictly
+     *    positive QUOTA_STALL_MEM delta after aggregation. */
     {
         uintptr_t uroot = vmm_create_user_pml4();
         struct task *cur = task_current();
         struct thread *thr = thread_current();
         uint32_t orig_prio = thr ? thr->priority : THREAD_PRIO_NORMAL;
-        struct lowprio_freer_ctx fctx;
-        int tid;
+        int tid = -1;
 
         TEST_ASSERT(uroot != 0, "created temporary user PML4 for production PSI test");
         if (uroot) {
             uintptr_t va = 0;
-            int vrc;
+            int rrc;
+            int crc = USER_VM_NOMEM;
+            uint64_t waits_before;
             uint64_t fold_ns;
 
-            fctx.reserved_frame = pmm_alloc_frame();
-            fctx.started = 0;
-            fctx.done = 0;
-            TEST_ASSERT(fctx.reserved_frame != 0, "reserved frame for lower-prio freer");
-
-            (void)quota_stall_get(QUOTA_STALL_MEM, &before);
-
-            /* Raise current thread priority above the freeing kthread so a
-             * runnable yield-loop would starve the freer, while THREAD_BLOCKED
-             * lets the lower-priority freer run immediately. */
-            if (cur && thr)
-                thread_set_priority(cur->pid, thr->id, THREAD_PRIO_HIGH);
-
-            tid = kthread_create(test_lowprio_freer_thread, &fctx, 16384u);
-            TEST_ASSERT(tid >= 0, "spawned lower-priority freeing kthread");
-            if (tid >= 0 && cur)
-                thread_set_priority(cur->pid, (uint32_t)tid, THREAD_PRIO_LOW);
-
-            /* Inject exhaustion scoped to this task's user_vm_reserve commit. */
-            pmm_alloc_fail_max_injections_set(1000u);
-            pmm_alloc_fail_countdown_set(1u);
-
-            vrc = user_vm_reserve(uroot, &va, 1ULL, 1,
+            /* Reserve metadata BEFORE enabling injection so user_vm_commit
+             * enters vm_commit_held -> vm_frame_alloc -> pmm_alloc_frame_wait. */
+            rrc = user_vm_reserve(uroot, &va, 1ULL, 0,
                                   VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER);
+            TEST_ASSERT_EQ(rrc, USER_VM_OK, "reserved VM region prior to injection");
 
-            /* Restore priority BEFORE draining the freer thread so cleanup
-             * can never starve the lower-priority kthread. */
-            if (cur && thr)
-                thread_set_priority(cur->pid, thr->id, orig_prio);
-            pmm_alloc_fail_countdown_clear();
-            pmm_alloc_fail_max_injections_clear();
+            if (rrc == USER_VM_OK) {
+                s_fctx.reserved_frame = pmm_alloc_frame();
+                __atomic_store_n(&s_fctx.ready, 0, __ATOMIC_RELEASE);
+                __atomic_store_n(&s_fctx.go, 0, __ATOMIC_RELEASE);
+                __atomic_store_n(&s_fctx.done, 0, __ATOMIC_RELEASE);
+                TEST_ASSERT(s_fctx.reserved_frame != 0, "reserved frame for freer thread");
 
-            {
-                uint64_t wait_end = uptime_ns() + 200000000ULL;
-                while (tid >= 0 && !__atomic_load_n(&fctx.done, __ATOMIC_ACQUIRE) &&
-                       uptime_ns() < wait_end) {
-                    yield();
+                (void)quota_stall_get(QUOTA_STALL_MEM, &before);
+                waits_before = mm_pressure_test_get_wait_entries();
+
+                /* Helper stays at THREAD_PRIO_NORMAL (equal to sys_wq so it
+                 * cannot starve behind sys_wq, yet strictly below HIGH). */
+                tid = kthread_create(test_freer_thread, &s_fctx, 16384u);
+                TEST_ASSERT(tid >= 0, "spawned NORMAL-priority freeing kthread");
+                if (tid >= 0) {
+                    while (!__atomic_load_n(&s_fctx.ready, __ATOMIC_ACQUIRE))
+                        yield();
+
+                    if (cur && thr)
+                        thread_set_priority(cur->pid, thr->id, THREAD_PRIO_HIGH);
+
+                    /* Fail initial attempt + pre-block recheck (2 fires); 3rd
+                     * attempt after freer wakes us succeeds cleanly on any CPU. */
+                    pmm_alloc_fail_max_injections_set(2u);
+                    pmm_alloc_fail_countdown_set(1u);
+                    __atomic_store_n(&s_fctx.go, 1, __ATOMIC_RELEASE);
+
+                    crc = user_vm_commit(uroot, va, 1ULL,
+                                         VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER);
+
+                    if (cur && thr)
+                        thread_set_priority(cur->pid, thr->id, orig_prio);
+                    pmm_alloc_fail_countdown_clear();
+                    pmm_alloc_fail_max_injections_clear();
+
+                    (void)thread_join((uint32_t)tid);
                 }
+
+                if (s_fctx.reserved_frame) {
+                    (void)pmm_free_frame(s_fctx.reserved_frame);
+                    s_fctx.reserved_frame = 0;
+                }
+
+                fold_ns = uptime_ns() + QUOTA_STALL_UPDATE_NS + 1000000ULL;
+                quota_stall_test_set_clock(fold_ns);
+                (void)quota_stall_aggregate();
+                quota_stall_test_set_clock(0ULL);
+                (void)quota_stall_get(QUOTA_STALL_MEM, &after);
+
+                TEST_ASSERT_EQ(__atomic_load_n(&s_fctx.done, __ATOMIC_ACQUIRE), 1,
+                               "NORMAL-priority freeing thread ran and completed");
+                TEST_ASSERT(mm_pressure_test_get_wait_entries() > waits_before,
+                            "user_vm_commit actually entered pmm_alloc_frame_wait blocking path");
+                TEST_ASSERT_EQ(crc, USER_VM_OK,
+                               "user_vm_commit succeeded after reclaim wakeup");
+                TEST_ASSERT(after.some_total_ns > before.some_total_ns,
+                            "production user_vm_commit stall accrued positive QUOTA_STALL_MEM delta");
             }
-
-            if (fctx.reserved_frame)
-                (void)pmm_free_frame(fctx.reserved_frame);
-
-            /* Force PSI window aggregation and verify strictly positive delta. */
-            fold_ns = uptime_ns() + QUOTA_STALL_UPDATE_NS + 1000000ULL;
-            quota_stall_test_set_clock(fold_ns);
-            (void)quota_stall_aggregate();
-            quota_stall_test_set_clock(0ULL);
-            (void)quota_stall_get(QUOTA_STALL_MEM, &after);
-
-            TEST_ASSERT_EQ(__atomic_load_n(&fctx.done, __ATOMIC_ACQUIRE), 1,
-                           "lower-priority freeing thread was not starved");
-            TEST_ASSERT_EQ(vrc, USER_VM_OK,
-                           "user_vm_reserve succeeded after lower-priority reclaim wake");
-            TEST_ASSERT(after.some_total_ns > before.some_total_ns,
-                        "production user_vm stall produced strictly positive QUOTA_STALL_MEM delta");
 
             vmm_destroy_user_pml4(uroot);
         }

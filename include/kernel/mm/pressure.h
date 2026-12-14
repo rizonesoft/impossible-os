@@ -55,6 +55,7 @@ _Static_assert(MM_PRESSURE_THRESH_CRIT_FRAMES < MM_PRESSURE_THRESH_HIGH_FRAMES &
 #define MM_PRESSURE_PENDING_RING       16u           /* FIFO transition ring capacity  */
 #define MM_PRESSURE_POLL_INTERVAL_MS   1000u         /* 1 Hz periodic poll             */
 #define MM_PRESSURE_POLL_INTERVAL_NS   1000000000ULL /* 1 s in monotonic nanoseconds   */
+#define MM_PRESSURE_MIN_HZ             64u           /* minimum supported LAPIC Hz     */
 #define MM_PRESSURE_MAX_REARM_TICKS    32ULL         /* <= 0.5 s even at 64 Hz floor   */
 #define MM_PRESSURE_ALLOC_WAIT_MS      250u          /* default blocking alloc budget  */
 
@@ -168,10 +169,13 @@ void mm_pressure_test_set_initial_hook(mm_pressure_test_hook_t hook, void *ctx);
 void     mm_pressure_test_fail_enqueue_set(int fail);
 int      mm_pressure_test_is_dispatch_queued(void);
 uint32_t mm_pressure_test_pending_count(void);
+void     mm_pressure_test_force_miss_set(int count);
 
 uint64_t mm_pressure_test_get_free_gen(void);
 uint64_t mm_pressure_test_get_wakeups(void);
 uint64_t mm_pressure_test_get_async_flushes(void);
+uint64_t mm_pressure_test_get_wait_entries(void);
+uint64_t mm_pressure_test_waitq_ticks_for_ms(uint64_t rem_ms);
 int      mm_pressure_test_wait_gen_once(uint64_t observed_gen, uint32_t timeout_ms);
 void     mm_pressure_test_waiters_add(uint32_t delta);
 void     mm_pressure_test_waiters_sub(uint32_t delta);

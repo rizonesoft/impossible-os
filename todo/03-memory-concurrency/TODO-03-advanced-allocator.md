@@ -233,6 +233,22 @@ Poll PMM free-frame count at 1 Hz; broadcast pressure level to registered callba
   - P3, plan pass at `a64b0269e`, `src/kernel/test/test_pressure.c:540-557`
   - Recommendation: Inject allocation exhaustion through a real user_vm commit, allow a controlled stall followed by reclaim, aggregate the stall accounting, and assert a strictly positive memory stall delta.
 
+- [ ] Heartbeat slowdown can double the allocation timeout
+  - P2, plan pass at `9027b9e16`, `src/kernel/mm/pressure.c:368-370`
+  - Recommendation: Give allocation waits a deadline-aware timer policy that accounts for the minimum supported heartbeat or rearms on resolution changes. Exercise a real blocked allocation across a 2000 Hz to 64 Hz transition and measure elapsed time.
+- [ ] Sustained dispatch saturation permanently discards recovery notifications
+  - P2, plan pass at `9027b9e16`, `src/kernel/mm/pressure.c:154-169`
+  - Recommendation: Define an overflow policy that preserves outstanding severe reclaim obligations and guarantees delivery of the latest qualified state. Test more than 16 transitions during admission failure, then restore admission and verify the final observer state.
+- [ ] PSI regression injects failure before reaching the blocking allocator
+  - P2, plan pass at `9027b9e16`, `src/kernel/test/test_pressure.c:537-542`
+  - Recommendation: Prepare the VM space and reserve the region without committing before enabling injection, then exercise user_vm_commit. Scope injection to the intended allocation and verify that the blocking path was entered.
+- [ ] The low-priority helper can starve and outlive its stack context
+  - P2, plan pass at `9027b9e16`, `src/kernel/test/test_pressure.c:532-560`
+  - Recommendation: Use a freeing thread below the allocator but at least equal to the permanently runnable normal-priority worker. Establish explicit synchronization before injection and guarantee helper completion and thread_join before releasing its context or frame, including failure paths.
+- [ ] Raised-IRQL regression cannot force the allocation failure it asserts
+  - P2, plan pass at `9027b9e16`, `src/kernel/test/test_pressure.c:457-470`
+  - Recommendation: Provide a test seam that can force the initial allocation miss at DISPATCH_LEVEL without changing production PMM behavior. Verify that reclaim and waiting are skipped, and release any unexpectedly successful allocation.
+
 
 ---
 

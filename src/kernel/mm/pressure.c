@@ -121,12 +121,14 @@ static volatile uint64_t         s_free_gen = 0;
 #ifdef KERNEL_TESTS
 static volatile int              s_test_paused           = 0;
 static volatile int              s_test_fail_enqueue     = 0;
+static volatile int              s_test_force_miss       = 0;
 static mm_pressure_test_hook_t   s_test_before_wait_hook = (mm_pressure_test_hook_t)0;
 static void                     *s_test_before_wait_ctx  = (void *)0;
 static mm_pressure_test_hook_t   s_test_initial_hook     = (mm_pressure_test_hook_t)0;
 static void                     *s_test_initial_ctx      = (void *)0;
 static volatile uint64_t         s_test_wakeups          = 0;
 static volatile uint64_t         s_test_async_flushes    = 0;
+static volatile uint64_t         s_test_wait_entries     = 0;
 #endif
 
 /* ---- Helpers ------------------------------------------------------------- */
@@ -151,6 +153,20 @@ static uint64_t mm_pressure_ticks_for_ns(uint64_t delay_ns, uint32_t hz)
     return ticks;
 }
 
+/* Deadline-aware tick budget for allocation wait timers: compute against
+ * MM_PRESSURE_MIN_HZ (64 Hz) floor so even an immediate 2000 Hz -> 64 Hz
+ * heartbeat slowdown can never overshoot the caller's remaining timeout. */
+static uint64_t mm_pressure_waitq_ticks_for_ns(uint64_t rem_ns)
+{
+    uint64_t rem_ms = rem_ns / 1000000ULL;
+    uint64_t ticks = ((uint64_t)MM_PRESSURE_MIN_HZ * rem_ms) / 1000ULL;
+    if (ticks == 0ULL)
+        ticks = 1ULL;
+    if (ticks > MM_PRESSURE_MAX_REARM_TICKS)
+        ticks = MM_PRESSURE_MAX_REARM_TICKS;
+    return ticks;
+}
+
 static void mm_pressure_pending_push_locked(mm_pressure_level_t level, uint64_t free_frames)
 {
     if (s_pending_count < MM_PRESSURE_PENDING_RING) {
@@ -159,13 +175,16 @@ static void mm_pressure_pending_push_locked(mm_pressure_level_t level, uint64_t 
         s_pending_ring[idx].free_frames = free_frames;
         s_pending_count++;
     } else {
-        /* Ring full under sustained saturation: keep the highest severity in
-         * the tail slot so a recovery never erases a severe pressure event. */
+        /* Ring full under sustained saturation: fold the prior tail into the
+         * penultimate slot if it had higher severity (preserving severe
+         * reclaim obligations), and always store the latest qualified state
+         * in the tail slot so recovery notifications are never discarded. */
+        uint32_t prev = (s_pending_head + s_pending_count - 2u) % MM_PRESSURE_PENDING_RING;
         uint32_t tail = (s_pending_head + s_pending_count - 1u) % MM_PRESSURE_PENDING_RING;
-        if (level >= s_pending_ring[tail].level) {
-            s_pending_ring[tail].level = level;
-            s_pending_ring[tail].free_frames = free_frames;
-        }
+        if (s_pending_ring[tail].level >= s_pending_ring[prev].level)
+            s_pending_ring[prev] = s_pending_ring[tail];
+        s_pending_ring[tail].level = level;
+        s_pending_ring[tail].free_frames = free_frames;
     }
 }
 
@@ -366,7 +385,7 @@ static void mm_pressure_arm_waitq_timer_locked(uint64_t now_ns)
     }
 
     if (any) {
-        uint64_t ticks = mm_pressure_ticks_for_ns(min_rem_ns, system_get_freq());
+        uint64_t ticks = mm_pressure_waitq_ticks_for_ns(min_rem_ns);
         KeSetTimer(&s_waitq_timer, system_get_ticks() + ticks, &s_waitq_dpc);
     }
 }
@@ -691,7 +710,16 @@ uintptr_t pmm_alloc_frame_wait(uint32_t timeout_ms)
 #endif
 
     /* Fast path: no contention, no stall accounting, no reclaim overhead. */
+#ifdef KERNEL_TESTS
+    if (__atomic_load_n(&s_test_force_miss, __ATOMIC_ACQUIRE) > 0 &&
+        __atomic_sub_fetch(&s_test_force_miss, 1, __ATOMIC_ACQ_REL) >= 0) {
+        phys = 0;
+    } else {
+        phys = pmm_alloc_frame();
+    }
+#else
     phys = pmm_alloc_frame();
+#endif
     if (phys)
         return phys;
 
@@ -703,6 +731,9 @@ uintptr_t pmm_alloc_frame_wait(uint32_t timeout_ms)
         return 0;
     }
 
+#ifdef KERNEL_TESTS
+    __atomic_fetch_add(&s_test_wait_entries, 1ULL, __ATOMIC_RELAXED);
+#endif
     stall_tok = quota_stall_task_stalled(QUOTA_STALL_MEM);
 
     /* Bounded, non-blocking direct reclaim (glyph LRU + slab reaper), plus
@@ -870,6 +901,11 @@ void mm_pressure_test_fail_enqueue_set(int fail)
     __atomic_store_n(&s_test_fail_enqueue, fail ? 1 : 0, __ATOMIC_RELEASE);
 }
 
+void mm_pressure_test_force_miss_set(int count)
+{
+    __atomic_store_n(&s_test_force_miss, count > 0 ? count : 0, __ATOMIC_RELEASE);
+}
+
 int mm_pressure_test_is_dispatch_queued(void)
 {
     return __atomic_load_n(&s_dispatch_queued, __ATOMIC_ACQUIRE);
@@ -898,6 +934,16 @@ uint64_t mm_pressure_test_get_wakeups(void)
 uint64_t mm_pressure_test_get_async_flushes(void)
 {
     return __atomic_load_n(&s_test_async_flushes, __ATOMIC_RELAXED);
+}
+
+uint64_t mm_pressure_test_get_wait_entries(void)
+{
+    return __atomic_load_n(&s_test_wait_entries, __ATOMIC_RELAXED);
+}
+
+uint64_t mm_pressure_test_waitq_ticks_for_ms(uint64_t rem_ms)
+{
+    return mm_pressure_waitq_ticks_for_ns(rem_ms * 1000000ULL);
 }
 
 int mm_pressure_test_wait_gen_once(uint64_t observed_gen, uint32_t timeout_ms)
