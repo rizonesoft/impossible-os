@@ -86,7 +86,7 @@ void user_vm_root_gone(uintptr_t root);
 /* The page-table entry of va. */
 uint64_t *user_vm_test_leaf(uintptr_t root, uintptr_t va);
 /* How many regions one frame of a process's list holds. */
-uint32_t user_vm_test_regions_per_frame(void);
+uint32_t user_vm_test_capacity(uint32_t frames); /* regions `frames` frames hold */
 void user_vm_test_fail_after(uint32_t frames);
 #endif
 

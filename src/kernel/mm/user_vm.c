@@ -50,9 +50,15 @@ struct vm_space {
 /* A process may hold one reservation per granule of the window (8192 of them),
  * whatever a region costs: the frames follow from that, not the other way. */
 #define VM_MAX_REGIONS ((uint32_t)((USER_VM_LIMIT - USER_VM_BASE) / USER_VM_GRANULE))
-#define VM_PER_FRAME  ((uint32_t)(VMM_PAGE_SIZE / sizeof(struct vm_region)))
-#define VM_MAX_FRAMES ((VM_MAX_REGIONS + VM_PER_FRAME - 1u) / VM_PER_FRAME)
-_Static_assert(VM_MAX_FRAMES * VM_PER_FRAME >= VM_MAX_REGIONS, "the list holds one region per granule");
+/* Records may cross frame boundaries, so capacity is counted in bytes. */
+#define VM_CAPACITY(frames) ((uint32_t)((uint64_t)(frames) * VMM_PAGE_SIZE / sizeof(struct vm_region)))
+#define VM_FRAMES_FOR(n) \
+    ((uint32_t)(((uint64_t)(n) * sizeof(struct vm_region) + VMM_PAGE_SIZE - 1u) / VMM_PAGE_SIZE))
+#define VM_MAX_FRAMES       VM_FRAMES_FOR(VM_MAX_REGIONS)
+_Static_assert(VM_CAPACITY(VM_MAX_FRAMES) >= VM_MAX_REGIONS, "the list holds one region per granule");
+/* The window in page-table chunks, for a protection change's map of the chunks it changes. */
+#define VM_CHUNKS     ((uint32_t)((USER_VM_LIMIT - USER_VM_BASE) / PT_SPAN))
+_Static_assert((USER_VM_LIMIT - USER_VM_BASE) % PT_SPAN == 0 && VM_CHUNKS % 64u == 0, "whole chunks");
 
 static spinlock_t s_vm_lock = SPINLOCK_INIT;    /* the list of spaces, not what is in them */
 static struct vm_space *s_vm_spaces;    /* one per process that has memory */
@@ -149,7 +155,7 @@ static int vm_room(struct vm_space *s)
     uint32_t frames = s->frames ? s->frames * 2u : 1u, had = s->frames;
     struct vm_region *r, *old = s->r;
 
-    if (s->count < s->frames * VM_PER_FRAME)
+    if (s->count < VM_CAPACITY(s->frames))
         return USER_VM_OK;
     if (frames > VM_MAX_FRAMES)
         frames = VM_MAX_FRAMES;
@@ -247,9 +253,9 @@ uint64_t *user_vm_test_leaf(uintptr_t root, uintptr_t va)
     return (uint64_t *)vm_leaf(root, va);
 }
 
-uint32_t user_vm_test_regions_per_frame(void)
+uint32_t user_vm_test_capacity(uint32_t frames)
 {
-    return VM_PER_FRAME;
+    return VM_CAPACITY(frames);
 }
 #endif
 
@@ -670,7 +676,7 @@ int user_vm_protect_tell(uintptr_t root, uintptr_t base, uint64_t pages, uint64_
 {
     struct vm_space *s;
     uintptr_t va, end, first = 0, last = 0;
-    uint64_t bits = vm_prot_bits(prot);
+    uint64_t bits = vm_prot_bits(prot), chunks[VM_CHUNKS / 64u] = { 0 };
     int rc = USER_VM_OK;
 
     if (!vm_range_ok(root, base, pages))
@@ -692,8 +698,11 @@ int user_vm_protect_tell(uintptr_t root, uintptr_t base, uint64_t pages, uint64_
             if (!vm_is_committed(*l))
                 rc = USER_VM_NOT_COMMITTED;
             else if ((*l ^ bits) & (USER_VM_PROT_MASK | VMM_FLAG_USER)) {
+                uint32_t c = (uint32_t)((va - USER_VM_BASE) / PT_SPAN);
+
                 first = first ? first : va;
                 last = va + VMM_PAGE_SIZE;
+                chunks[c / 64u] |= 1ULL << (c % 64u);
             }
         }
     }
@@ -704,12 +713,18 @@ int user_vm_protect_tell(uintptr_t root, uintptr_t base, uint64_t pages, uint64_
          * and bounded rollback so a timer tick cannot preempt this CPU and
          * expose uncommitted restrictive PTEs to a sibling thread on this CPU.
          * Only [first, last), the span of leaves whose protection differs, is
-         * rewritten and flushed, and inside it only those leaves. */
+         * flushed, and inside it only the chunks holding such leaves are
+         * walked, and only those leaves rewritten. */
         uint64_t tx_irq = local_irq_save();
         for (va = first; va < last;) {
             uintptr_t stop = vm_chunk_end(va, last);
+            uint32_t c = (uint32_t)((va - USER_VM_BASE) / PT_SPAN);
             pte_t *l = vm_leaf(root, va);
 
+            if (!(chunks[c / 64u] & (1ULL << (c % 64u)))) {
+                va = stop;
+                continue;
+            }
             for (; va < stop; va += VMM_PAGE_SIZE, l++)
                 if ((*l ^ bits) & (USER_VM_PROT_MASK | VMM_FLAG_USER))
                     vm_leaf_change(l, bits);
@@ -720,8 +735,13 @@ int user_vm_protect_tell(uintptr_t root, uintptr_t base, uint64_t pages, uint64_
             vm_restore(root, first, last);
         for (va = first; va < last && rc == USER_VM_OK;) {
             uintptr_t stop = vm_chunk_end(va, last);
+            uint32_t c = (uint32_t)((va - USER_VM_BASE) / PT_SPAN);
             pte_t *l = vm_leaf(root, va);
 
+            if (!(chunks[c / 64u] & (1ULL << (c % 64u)))) {
+                va = stop;
+                continue;
+            }
             /* The CPU may set A and D meanwhile. */
             for (; va < stop; va += VMM_PAGE_SIZE, l++)
                 if (*l & VM_WAS_VALID)
@@ -874,7 +894,7 @@ int user_vm_fork(const struct vm_space *from, uintptr_t dst)
     to = vm_space_get(dst);
     if (!to)
         return USER_VM_NOMEM;
-    to->frames = (from->count + VM_PER_FRAME - 1u) / VM_PER_FRAME;
+    to->frames = VM_FRAMES_FOR(from->count);
     to->r = pmm_alloc_run(to->frames);
     if (!to->r)
         return USER_VM_NOMEM;

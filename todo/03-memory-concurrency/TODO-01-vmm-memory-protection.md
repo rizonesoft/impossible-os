@@ -282,6 +282,7 @@ Change page permissions on an existing mapping -- essential for W^X policy, JIT 
 - [x] A protection change rewrites and flushes only the span of leaves whose protection differs, and only those leaves in it (`VM_WAS_VALID`); a 512 MiB range with one page to change touches one (performance pass, P2)
 - [x] NtQueryVirtualMemory reports a free extent outside the private window whole, to the next used leaf or image (`vmm_next_used_in`, `pe_next_image_base`), not 4 KiB at a time (performance pass, P2)
 - [x] A region record is 12 bytes (32-bit bounds, the window is below 4 GiB), so keeping AllocationProtect costs no capacity and no copying (performance pass, P2)
+- [x] A protection change walks only the page-table chunks holding a leaf it changes, and the list's frames are counted in bytes (8192 regions in 24 frames) (performance pass 2, P3)
 
 ## 2. W^X Enforcement
 

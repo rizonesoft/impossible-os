@@ -455,7 +455,7 @@ out:
 static void test_uvm_list_and_hole(void)
 {
     uintptr_t r = vmm_create_user_pml4(), c = vmm_create_user_pml4(), at, hole;
-    const uint32_t per_frame = user_vm_test_regions_per_frame(), full = 17u * per_frame;
+    const uint32_t full = user_vm_test_capacity(17u);
     uint64_t one = 1;
     uint32_t i;
 
