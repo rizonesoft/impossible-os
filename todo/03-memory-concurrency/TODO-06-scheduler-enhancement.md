@@ -1098,6 +1098,70 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
   - P3, reconciliation pass at `96cf89418`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:1408`
   - Deferred to §18 (tracked explicitly in §18 runtime regression checklist).
 
+- [/] Forced retirement exposes incomplete filesystem updates
+  - P1, reconciliation pass at `41487197a`, `src/kernel/sched/sched.c:829-844`
+  - Deferred to §18 (`[settled]`; safe-point termination deferral + separation of kernel critical regions from user mutants, linked to §15).
+- [/] Synchronization operations retain unpinned objects
+  - P1, reconciliation pass at `41487197a`, `src/kernel/nt/nt_sync.c:67-80`
+  - Deferred to §18 (`[settled]`; atomic typed handle lookup + reference pinning across `sync_lookup` consumers).
+- [/] Cancellation can discard a detached last close
+  - P1, reconciliation pass at `41487197a`, `src/kernel/ob/handle_table.c:365-390`
+  - Deferred to §18 (`[settled]`; Watcher directive reverted deferred/synchronous close prototype).
+- [/] Interrupted process cleanup cannot resume
+  - P1, reconciliation pass at `41487197a`, `src/kernel/sched/task.c:4983-5008`
+  - Deferred to §18 (`[settled]`; durable cleanup owner + blocking completion events).
+- [/] Essential workqueue termination strands storage recovery
+  - P1, reconciliation pass at `41487197a`, `src/kernel/sched/syscall.c:1138-1156`
+  - Deferred to §18 (`[settled]`; essential kernel worker protection).
+- [/] Remote termination can lose or duplicate reap submission
+  - P1, reconciliation pass at `41487197a`, `src/kernel/sched/task.c:4786-4807`
+  - Deferred to §18 (`[settled]`; atomic death publication + reap submission).
+- [/] Suspension can strand a filesystem mutex owner
+  - P1, reconciliation pass at `41487197a`, `src/kernel/nt/nt_process.c:489-504`
+  - Deferred to §18 (`[settled]`; kernel-only suspension exclusion separate from user NT mutants).
+- [/] Blocking file operations retain unpinned objects
+  - P1, reconciliation pass at `41487197a`, `src/kernel/nt/nt_syscall.c:256-265`
+  - Deferred to §18 (`[settled]`; atomic `FILE_OBJECT` + pipe/VFS resource pinning).
+- [/] Completion-event lookup races final close
+  - P1, reconciliation pass at `41487197a`, `src/kernel/nt/nt_sync.c:194-204`
+  - Deferred to §18 (`[settled]`; atomic handle lookup + event pin in `nt_io_completion_begin`).
+- [/] Cancellation abandons pending I/O completion
+  - P1, reconciliation pass at `41487197a`, `src/kernel/nt/nt_syscall.c:908-936`
+  - Deferred to §18 (`[settled]`; thread-registered active I/O completion + bounce-buffer ownership).
+- [/] Pipe shutdown leaves additional waiters asleep
+  - P1, reconciliation pass at `41487197a`, `src/kernel/ipc/pipe.c:396-404`
+  - Deferred to §18 (`[settled]`; persistent pipe shutdown + atomic waiter registration + broadcast wake).
+- [/] Competing readers can underflow the pipe count at EOF
+  - P1, reconciliation pass at `41487197a`, `src/kernel/ipc/pipe.c:363-372`
+  - Deferred to §18 (`[settled]`; post-wake pipe lock recheck of count and endpoint state).
+- [/] Thread join can miss its only exit notification
+  - P1, reconciliation pass at `41487197a`, `src/kernel/sched/task.c:6108-6140`
+  - Owned by §15 (`thread_join`/`thread_exit` wait/wake transaction locking).
+- [/] Retirement still loses registered wait references on cancellation
+  - P2, reconciliation pass at `41487197a`, `src/kernel/sched/sched.c:783-790`
+  - Deferred to §18 (`[settled]`; cancellation-safe tail-pop in `sched_thread_release_pins`).
+- [/] Remote thread death precedes exit-status publication
+  - P2, reconciliation pass at `41487197a`, `src/kernel/nt/nt_process.c:456-460`
+  - Owned by §15 (`[settled]`; `NtTerminateThread` status-before-`THREAD_DEAD` publication added to §15).
+- [/] Semaphore history overflow erases timely permits
+  - P2, reconciliation pass at `41487197a`, `src/kernel/sched/semaphore.c:60-66`
+  - Deferred to §18 (`[settled]`; unbounded distinct-timestamp batch history).
+- [/] Ready WaitAll loses FIFO ownership to younger contenders
+  - P2, reconciliation pass at `41487197a`, `src/kernel/sched/mutex.c:775-813`
+  - Deferred to §18 (`[settled]`; `WaitAll` FIFO reservation with PI accounting and cancellation-safe release).
+- [/] Shutdown permits a write into a full pipe
+  - P2, reconciliation pass at `41487197a`, `src/kernel/ipc/pipe.c:303-317`
+  - Deferred to §18 (`[settled]`; post-wake capacity + reader-open recheck under pipe lock).
+- [/] Concurrent final closes can skip delete-on-close
+  - P2, reconciliation pass at `41487197a`, `src/kernel/fs/vfs.c:739-756`
+  - Deferred to §18 (`[settled]`; `src/kernel/fs/vfs.c` is outside §1 lease).
+- [/] Section 15 does not own the recorded exit-status repair
+  - P3, reconciliation pass at `41487197a`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:1079-1081`
+  - Reconciled: added `src/kernel/nt/nt_process.c` and explicit `NtTerminateThread` status-before-`THREAD_DEAD` publication item + preempting-joiner regression to §15.
+- [/] Held-mutant retirement and WaitAny regressions remain absent
+  - P3, reconciliation pass at `41487197a`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:1472-1473`
+  - Deferred to §18 (tracked explicitly in §18 runtime regression checklist).
+
 ## 2. Dynamic Priority Aging
 
 Guarantee every thread eventually runs by boosting the effective priority of READY threads that have been waiting too long -- an exponential moving average (`sleep_avg`) raises the effective priority toward 0 while the thread starves, and resets when it runs.
@@ -1348,7 +1412,7 @@ Enforce the CPU rate-limit records published by the quota subsystem: a per-perio
 
 Every wait primitive publishes its waiter into the queue BEFORE setting `THREAD_BLOCKED`, and checks its predicate outside any lock. A waker running in that window finds the thread not yet blocked, dequeues it, and the wake is LOST: the waiter then stores `THREAD_BLOCKED` and sleeps forever. Confirmed in `enqueue_and_block` (`src/kernel/sched/event.c`) and present in the semaphore, mutex, condvar, and rwlock wait paths plus the `thread_join`/`thread_exit` handshake.
 
-**Files:** `src/kernel/sched/event.c`, `semaphore.c`, `mutex.c`, `condvar.c`, `rwlock.c`, `task.c`, `src/kernel/ob/ob_mutex.c`
+**Files:** `src/kernel/sched/event.c`, `semaphore.c`, `mutex.c`, `condvar.c`, `rwlock.c`, `task.c`, `src/kernel/ob/ob_mutex.c`, `src/kernel/nt/nt_process.c`
 
 > [!IMPORTANT]
 > This is a LATENT pre-existing race, not a regression: before the accounting seam landed, the waker's unconditional `state = THREAD_READY` was overwritten by the waiter's own `THREAD_BLOCKED` store, losing the wake identically. Swapping two stores is NOT sufficient; the predicate, the state transition, and the queue mutation must be one transaction.
@@ -1361,6 +1425,7 @@ Every wait primitive publishes its waiter into the queue BEFORE setting `THREAD_
 - [ ] Resolve the interrupted task through PER-CPU scheduler state: the tick charges `tasks[current_task]`, one global cursor, so once APs schedule a tick can bill the wrong process. -> XREF: `02-kernel-core/TODO-25 §7`
 - [ ] Derive the tick quantum from the ACTUAL elapsed monotonic delta, not the nominal rate: a one-shot/tickless arm charges a full nominal quantum for an arbitrary interval. -> XREF: `02-kernel-core/TODO-25-kernel-resource-accounting-quotas.md §7`
 - [ ] `thread_join`/`thread_exit` handshake: publish join metadata and blocked state as one transaction, re-check target death before sleeping. -> XREF: `02-kernel-core/TODO-25-kernel-resource-accounting-quotas.md §7`
+- [ ] `NtTerminateThread` status-before-death publication: write final `exit_status` before the release-store of `THREAD_DEAD` in `src/kernel/nt/nt_process.c` and synchronize `thread_join` observation with a preempting-joiner regression.
 - [ ] A thread terminated by another dies at a safe point, never inside a kernel lock
   - The FAT32 volume lock is a `mutex_t` held across device I/O since 05-storage-filesystems/TODO-04 section 17, so a holder killed mid-operation also strands that volume. -> XREF: `05-storage-filesystems/TODO-04-fat32-hardening-vfs-semantics.md §17`
   - `NtTerminateThread` (`src/kernel/nt/nt_process.c`) marks it dead at once, and a mutex it held stays taken. -> XREF: `02-kernel-core/TODO-33-higher-half-kernel-relocation.md §22`
