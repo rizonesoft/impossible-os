@@ -3290,6 +3290,9 @@ Operator decision 2026-12-14 (`todo/answers.md` Q153). Design: [three interchang
 - [ ] The manual lanes 17, 18 and 19 become lanes 4 (Claude), 5 (Codex) and 6 (Gemini): map, launchers, shortcuts and the watcher registry together
   - Their claims are released before the switch; their worktrees are `../impossible-os-manual-4` to `-6`, never the parked `../impossible-os-lane-4` to `-6`
   - The bus takes a manual lane as a message sender
+- [ ] Numbers exist only for lanes 1 to 3 (workers) and 4 to 6 (manual Claude, Codex, Gemini) (operator, 2026-12-15)
+  - The watcher (9), the mechanics session (10), the SDK campaign (15) and the Brand campaign (16) lose their numbers in `scripts/lane_registry.py`, `.conclave/registry.toml` and shortcut names
+  - `steer.sh` and the watcher digest address them by name; the "Impossible OS - Watcher" shortcut stays exactly as it is
 - [ ] The Windows desktop shortcuts follow the three-lane system, through `scripts/lane-desktop.sh`, never by hand; its installer removes shortcuts it no longer generates
   - Go: Lane 4 Kernel helper, 5 Review debt helper, 6 Drivers helper, 7 Docs helper, 8 Inventory helper, 10 Mechanics (Neon), 11 to 13 Focus, 14
   - Renamed: Lane 1 to 3 Gemini campaign become Impossible OS Lane 1 to 3 (engine from the map); Lane 17 to 19 Manual become Lane 4 to 6 Manual (Claude, Codex, Gemini)

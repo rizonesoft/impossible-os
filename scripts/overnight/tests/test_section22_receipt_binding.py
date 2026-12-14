@@ -283,7 +283,9 @@ def test_failed_spend_lookup_raises_bus_retry_and_publishes_no_handoff(tmp_path:
     def _bind_env() -> None:
         monkeypatch.chdir(worker)
         for k in list(os.environ):
-            if k.startswith(("IMPOSSIBLE_OS_", "OVERNIGHT_")):
+            # The harness boundary stays: without it the caller walk climbs past the harness to whoever ran the
+            # suites (a manual lane's push names that lane, and every worker call is refused as its own).
+            if k.startswith(("IMPOSSIBLE_OS_", "OVERNIGHT_")) and k != lanes_mod.TEST_BOUNDARY_ENV:
                 monkeypatch.delenv(k, raising=False)
         monkeypatch.setenv("XDG_STATE_HOME", str(state))
         monkeypatch.setenv("IMPOSSIBLE_OS_PRIMARY_ROOT", str(primary))
@@ -717,7 +719,7 @@ def test_copied_main_import_repairs_invalid_local_and_retries_unfinished_broker(
 
     monkeypatch.chdir(worker)
     for k in list(os.environ):
-        if k.startswith(("IMPOSSIBLE_OS_", "OVERNIGHT_")):
+        if k.startswith(("IMPOSSIBLE_OS_", "OVERNIGHT_")) and k != lanes_mod.TEST_BOUNDARY_ENV:   # the boundary stays
             monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("XDG_STATE_HOME", str(state))
     monkeypatch.setenv("IMPOSSIBLE_OS_PRIMARY_ROOT", str(primary))
