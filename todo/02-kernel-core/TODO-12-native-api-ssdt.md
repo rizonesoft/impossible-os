@@ -2379,7 +2379,7 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [x] Both end-to-end regressions run: native refusal with no handle, kept contents and no share left, and a refusal at commit through NtCreateFile is STATUS_ACCESS_DENIED with the delivered handle cleared (`test_nt_file_native.c`)
 - [x] The walk refuses a damaged directory: a second live entry with the file's short name, or another name on its first cluster (`test_fat32_replace_refuses_ambiguous_entry`, three shapes; round 1)
 - [x] An entry write that errs and cannot be read back stops writes and marks the volume for repair (`needs_repair`, read-only; `test_fat32_replace_unverifiable_write`; round 1)
-  - Limit (round 7 P1): if that write did land, the next mount's repair frees the kept chain; keeping its bytes is 05-storage-filesystems/TODO-04 section 22 (item: "The repair recovers a lost chain into `FOUND.NNN\FILENNNN.CHK`").
+  - Limit (round 7 P1) closed on 2026-12-14: the next mount's repair recovers the kept chain to `FOUND.NNN` (05-storage-filesystems/TODO-04 section 22).
 - [x] A kept chain, or a free that did not reach the device, marks the volume for repair, so the unmount writes no clean marker (`fat32_mark_clean`; asserted in `test_fat32_replace_frees_after_sync`; round 1)
 - [x] A hidden system file is refused when only one of the two bits is asked for (`test_fat32_replace_keeps_hidden_and_system`; round 1)
 - [x] An unmount while a replace waits on its sync leaves no clean marker, and a free whose FAT write-back fails marks the volume for repair (`reclaims_pending`; `test_fat32_replace_reclaim_window`; round 2)
@@ -2405,6 +2405,16 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [x] A failed entry write whose read-back is neither the old nor the new sector (a torn write) marks the volume for repair and read-only (`test_fat32_replace_torn_entry_write`; plan P1)
 - [x] On one-sector clusters the ownership walk reads consecutive directory clusters in one request of up to eight sectors (`test_fat32_replace_reads_small_clusters_in_runs`; performance P2)
 - [x] The ownership walk reads each FAT sector once through a private snapshot, even with every cache slot dirty (`fat32_fat_entry_snap`; `test_fat32_replace_walk_reads_fat_once_dirty_cache`; performance P2)
+
+- [x] Concurrent ATA flush can redirect a write to the wrong sector (fixed: one channel gate per read, write and flush, `ata_channel_take`; `test_ata_channel_serializes`)
+  - P1, plan pass at `3c567700f`, `src/kernel/drivers/ata.c:388-397`
+  - Recommendation: Serialize complete read, write and flush transactions with one ATA channel lock, including register programming, data transfer and completion polling. Test an interleaved flush against a write with nonzero upper LBA bits.
+- [x] Dirty-mount repair can free the original chain after a torn replacement (fixed: fsck recovers lost chains to `FOUND.NNN`, `fsck_salvage_lost`; `test_fat32_fsck_torn_first_cluster_keeps_data`)
+  - P1, plan pass at `3c567700f`, `src/kernel/fs/fat32/fat32_dir.c:1908-1918`
+  - Recommendation: Make uncertain replacement recovery durable across remount. Preserve sufficient original-entry and chain information to recover safely, or refuse destructive automatic repair when ownership cannot be established. Add a torn first-cluster regression that remounts and verifies the original data remains recoverable.
+- [x] Fragmented directory walks repeatedly read the same FAT sectors (fixed: eight walk-local FAT sector slots, `fat32_own_fat_entry`; `test_fat32_replace_walk_alternating_fat_sectors`)
+  - P2, plan pass at `3c567700f`, `src/kernel/fs/fat32/fat32_dir.c:1737-1748`
+  - Recommendation: Retain previously visited FAT sectors across nonconsecutive references for the duration of the ownership walk. Add an alternating-sector fragmented directory fixture with a fully dirty cache and assert the device-read count against distinct FAT sectors.
 
 ## 45. FAT32 chain trust: one repair rule and checked successors
 

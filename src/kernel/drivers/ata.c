@@ -19,6 +19,8 @@
 #include "kernel/drivers/ata.h"
 #include "kernel/klog.h"
 #include "kernel/boot_probe.h"
+#include "kernel/atomic.h"
+#include "kernel/timer.h"
 /* Primary ATA bus ports */
 #define ATA_DATA       0x1F0
 #define ATA_ERROR      0x1F1
@@ -75,6 +77,42 @@ static inline void outw(uint16_t port, uint16_t val)
 
 /* Detected drives */
 static struct ata_drive drives[2];  /* [0] = master, [1] = slave */
+
+/* The primary channel's task file is one set of registers shared by every
+ * command: a read, write or flush is a sequence of register writes, a command
+ * and a data or completion phase, and another CPU's command landing inside
+ * that sequence rewrites the drive/head register (LBA bits 24-27) under it,
+ * so a write lands on the wrong sector. One transaction at a time holds the
+ * channel, from its first register write to its completion. A CAS gate, as
+ * NVMe's queue gate: a spinlock would hold IRQs off across a PIO transfer,
+ * and nothing is held across the 1 ms waits for a busy channel. */
+#define ATA_CHANNEL_WAIT_MS 5000u
+static atomic_t s_ata_channel_busy;
+static uint32_t s_ata_channel_wait_ms = ATA_CHANNEL_WAIT_MS;
+#ifdef KERNEL_TESTS
+static uint32_t s_ata_test_transactions;   /* transactions that took the channel */
+#endif
+
+static int ata_channel_take(void)
+{
+    uint32_t left = s_ata_channel_wait_ms;
+
+    while (atomic_cmpxchg(&s_ata_channel_busy, 0, 1) != 0) {
+        if (left == 0)
+            return -1;
+        sleep_ms(1);
+        left--;
+    }
+#ifdef KERNEL_TESTS
+    s_ata_test_transactions++;
+#endif
+    return 0;
+}
+
+static void ata_channel_give(void)
+{
+    atomic_set(&s_ata_channel_busy, 0);
+}
 
 /* --- Wait for BSY to clear (with timeout) --- */
 static int ata_wait_bsy(void)
@@ -297,7 +335,7 @@ int ata_init(void)
     return s_ata_attempted ? BOOT_PROBE_FAILED : BOOT_PROBE_ABSENT;
 }
 
-int ata_read_sectors(uint32_t lba, uint8_t count, void *buffer)
+static int ata_read_sectors_locked(uint32_t lba, uint8_t count, void *buffer)
 {
     uint16_t *buf = (uint16_t *)buffer;
     uint8_t sc = count;
@@ -340,7 +378,7 @@ int ata_read_sectors(uint32_t lba, uint8_t count, void *buffer)
     return 0;
 }
 
-int ata_write_sectors(uint32_t lba, uint8_t count, const void *buffer)
+static int ata_write_sectors_locked(uint32_t lba, uint8_t count, const void *buffer)
 {
     const uint16_t *buf = (const uint16_t *)buffer;
     uint8_t sc = count;
@@ -385,7 +423,7 @@ int ata_write_sectors(uint32_t lba, uint8_t count, const void *buffer)
     return ata_command_result(ata_read_status);
 }
 
-int ata_flush(void)
+static int ata_flush_locked(void)
 {
     if (!drives[0].present)
         return -1;
@@ -396,6 +434,58 @@ int ata_flush(void)
     outb(ATA_COMMAND, ATA_CMD_CACHE_FLUSH);
     return ata_command_result(ata_read_status);
 }
+
+int ata_read_sectors(uint32_t lba, uint8_t count, void *buffer)
+{
+    int rc;
+
+    if (!drives[0].present || count == 0)
+        return -1;
+    if (ata_channel_take() != 0)
+        return -1;
+    rc = ata_read_sectors_locked(lba, count, buffer);
+    ata_channel_give();
+    return rc;
+}
+
+int ata_write_sectors(uint32_t lba, uint8_t count, const void *buffer)
+{
+    int rc;
+
+    if (!drives[0].present || count == 0)
+        return -1;
+    if (ata_channel_take() != 0)
+        return -1;
+    rc = ata_write_sectors_locked(lba, count, buffer);
+    ata_channel_give();
+    return rc;
+}
+
+int ata_flush(void)
+{
+    int rc;
+
+    if (!drives[0].present)
+        return -1;
+    if (ata_channel_take() != 0)
+        return -1;
+    rc = ata_flush_locked();
+    ata_channel_give();
+    return rc;
+}
+
+#ifdef KERNEL_TESTS
+/* Present a drive without hardware, hold or release the channel as another
+ * CPU's transaction would, and bound the wait for it; returns the count of
+ * transactions that took the channel. */
+uint32_t ata_test_channel(int fake_present, int hold, uint32_t wait_ms)
+{
+    drives[0].present = (uint8_t)(fake_present != 0);
+    atomic_set(&s_ata_channel_busy, hold ? 1 : 0);
+    s_ata_channel_wait_ms = wait_ms;
+    return s_ata_test_transactions;
+}
+#endif
 
 const struct ata_drive *ata_get_drive(uint8_t drive_num)
 {

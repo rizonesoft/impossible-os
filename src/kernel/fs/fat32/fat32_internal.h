@@ -617,6 +617,8 @@ int      fat32_create_file_vol(struct fat32_volume *vol, uint32_t dir_cluster,
                                 const char *name);
 int      fat32_create_dir_vol(struct fat32_volume *vol, uint32_t parent_cluster,
                                const char *name);
+int      fat32_create_file_chain_vol(struct fat32_volume *vol, uint32_t dir_cluster,
+                                      const char *name, uint32_t first_cluster, uint32_t size);
 int      fat32_delete_file_vol(struct fat32_volume *vol, uint32_t dir_cluster,
                                 const char *name);
 int      fat32_rename_vol(struct fat32_volume *vol, uint32_t dir_cluster,

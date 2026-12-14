@@ -57,3 +57,7 @@ int ata_command_result(uint8_t (*read_status)(void));
 
 /* Get info about detected drives */
 const struct ata_drive *ata_get_drive(uint8_t drive_num);
+
+#ifdef KERNEL_TESTS
+uint32_t ata_test_channel(int fake_present, int hold, uint32_t wait_ms);
+#endif

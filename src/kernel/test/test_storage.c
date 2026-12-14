@@ -989,8 +989,33 @@ static void test_ata_command_result_reads_errors(void)
         TEST_ASSERT(ata->flush != NULL, "the ata0 block device flushes the drive's cache");
 }
 
+/* A read, write or flush programs the shared task file only while it holds
+ * the channel: with another CPU's transaction holding it, a flush waits and,
+ * past its bound, fails without reaching a register. */
+static void test_ata_channel_serializes(void)
+{
+    const struct ata_drive *d = ata_get_drive(0);
+    int was_present = d ? d->present : 0;
+    uint32_t before, after;
+    uint8_t buf[512];
+
+    before = ata_test_channel(1, 1, 0);
+    TEST_ASSERT_EQ((uint64_t)(int64_t)ata_flush(), (uint64_t)(int64_t)-1,
+                   "a flush against a held channel fails");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)ata_write_sectors(0x1000000u, 1, buf), (uint64_t)(int64_t)-1,
+                   "a write against a held channel fails");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)ata_read_sectors(0x1000000u, 1, buf), (uint64_t)(int64_t)-1,
+                   "a read against a held channel fails");
+    after = ata_test_channel(1, 1, 0);
+    TEST_ASSERT_EQ((uint64_t)after, (uint64_t)before,
+                   "no transaction reached the task file while another held the channel");
+    (void)ata_test_channel(was_present, 0, 5000u);
+}
+
 void test_register_storage(void)
 {
+    test_suite_register_cat("Storage: ATA channel serializes transactions",
+                            test_ata_channel_serializes, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: an ATA command ending in ERR fails", test_ata_command_result_reads_errors,
                             TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: VirtIO layout is checked", test_virtio_untrusted_layout,

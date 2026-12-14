@@ -1727,6 +1727,37 @@ out:
  * another entry naming the file's first cluster (a cross-link, whose chain a
  * replace must not free). 0 found (*sector_out, *off_out set), -1 not found,
  * unreadable or ambiguous. */
+/* The FAT sectors an ownership walk has read, kept for the walk: a fragmented
+ * directory alternates between a few FAT sectors, and with every cache slot
+ * dirty each read would go to the device again. Round-robin replacement. */
+#define FAT32_OWN_FAT_SLOTS 8u
+struct fat32_own_fat {
+    uint8_t *buf;                          /* FAT32_OWN_FAT_SLOTS * 512 bytes */
+    uint32_t sector[FAT32_OWN_FAT_SLOTS];
+    uint32_t used, victim;
+};
+
+static int fat32_own_fat_entry(struct fat32_volume *vol, struct fat32_own_fat *of,
+                               uint32_t cluster, uint32_t *out)
+{
+    uint32_t fs = vol->bpb.first_fat_sector + (cluster * 4u) / 512u, i;
+    uint8_t *slot;
+
+    for (i = 0; i < of->used; i++)
+        if (of->sector[i] == fs)
+            break;
+    if (i == of->used) {
+        i = (of->used < FAT32_OWN_FAT_SLOTS) ? of->used++ : of->victim++ % FAT32_OWN_FAT_SLOTS;
+        of->sector[i] = 0;   /* no FAT sector is sector 0: a failed read matches nothing */
+        if (fat32_read_sector(vol, fs, of->buf + i * 512u) != 0)
+            return -1;
+        of->sector[i] = fs;
+    }
+    slot = of->buf + i * 512u;
+    *out = *(const uint32_t *)&slot[(cluster * 4u) % 512u] & 0x0FFFFFFF;
+    return 0;
+}
+
 static int fat32_find_own_entry(struct fat32_volume *vol, struct fat32_file *f, uint8_t *buf,
                                 uint32_t *sector_out, uint32_t *off_out)
 {
@@ -1735,9 +1766,8 @@ static int fat32_find_own_entry(struct fat32_volume *vol, struct fat32_file *f, 
     uint32_t per_run = (spc && spc < FAT32_OWN_WALK_SECTORS) ? FAT32_OWN_WALK_SECTORS / spc : 1u;
     struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
     uint32_t found_sector = 0, found_off = 0, found_dc = 0, found_di = 0;
-    int names = 0, matches = 0, rc = -1, have_snap = 0;
-    uint32_t snap_sector = 0;
-    uint8_t snap[512];   /* the FAT sector of the last successor read */
+    int names = 0, matches = 0, rc = -1;
+    struct fat32_own_fat of = { 0 };
     uint8_t *run;
 
     /* Always the whole directory, never the recorded place alone: a replace
@@ -1753,6 +1783,11 @@ static int fat32_find_own_entry(struct fat32_volume *vol, struct fat32_file *f, 
     run = (uint8_t *)kmalloc(FAT32_OWN_WALK_SECTORS * 512u);
     if (!run)
         return -1;
+    of.buf = (uint8_t *)kmalloc(FAT32_OWN_FAT_SLOTS * 512u);
+    if (!of.buf) {
+        kfree(run);
+        return -1;
+    }
     if (dc < 2 || dc >= FAT32_EOC || fat32_chain_visit(vol, dc, &walk) != 0)
         goto out;
     for (;;) {
@@ -1763,7 +1798,7 @@ static int fat32_find_own_entry(struct fat32_volume *vol, struct fat32_file *f, 
          * error past the first fails the walk only if the directory does
          * not end before it. */
         for (;;) {
-            if (fat32_fat_entry_snap(vol, dc, snap, &snap_sector, &have_snap, &next) != 0) {
+            if (fat32_own_fat_entry(vol, &of, dc, &next) != 0) {
                 chain_err = 1;
                 break;
             }
@@ -1835,6 +1870,7 @@ walked:
     *off_out = found_off;
     rc = 0;
 out:
+    kfree(of.buf);
     kfree(run);
     return rc;
 }
