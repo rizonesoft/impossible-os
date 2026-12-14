@@ -558,10 +558,37 @@ def _proc_descendants_tree(root_pids: list) -> list:
 _REAP_BUDGET_S = 1.0
 
 
+_UNSET = object()
+_PIDNS_PREFIX_CACHE: list | None | object = _UNSET
+
+
+def _pidns_prefix() -> list | None:
+    """Probe once for unprivileged Linux user+PID namespace support (unshare --user
+    --map-current-user --pid --fork --kill-child=SIGKILL). When available, killing or
+    exiting the supervisor causes the kernel (zap_pid_ns_processes) to atomically SIGKILL
+    every descendant in O(1) regardless of setsid(), concurrent forks, or thread count."""
+    global _PIDNS_PREFIX_CACHE
+    if _PIDNS_PREFIX_CACHE is not _UNSET:
+        return _PIDNS_PREFIX_CACHE
+    unshare = shutil.which("unshare")
+    if unshare:
+        prefix = [unshare, "--user", "--map-current-user", "--pid", "--fork", "--kill-child=SIGKILL", "--"]
+        try:
+            r = subprocess.run([*prefix, "true"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+            if r.returncode == 0:
+                _PIDNS_PREFIX_CACHE = prefix
+                return prefix
+        except (OSError, subprocess.SubprocessError):
+            pass
+    _PIDNS_PREFIX_CACHE = None
+    return None
+
+
 def _reap_process_trees(procs: list, timeout: float = 5.0, *, deadline: float | None = None) -> None:
-    """Signal all live subreaper supervisors together and wait within one shared teardown budget
-    bounded by the absolute deadline; escalate via O(descendants) /proc/<pid>/task/*/children
-    SIGKILL (reaching setsid-detached workers without host-wide /proc scans)."""
+    """Signal all live supervisors together and wait within one shared teardown budget bounded
+    by the absolute deadline. PID-namespace supervisors escalate via O(1) SIGKILL (kernel
+    zap_pid_ns_processes atomically terminates all threads, setsid-detached workers, and
+    concurrent forks); fallback subreaper supervisors walk /proc/<pid>/task/*/children."""
     live = [p for p in procs if p.poll() is None]
     for proc in live:
         try:
@@ -579,11 +606,13 @@ def _reap_process_trees(procs: list, timeout: float = 5.0, *, deadline: float | 
         except subprocess.TimeoutExpired:
             stalled.append(proc)
     if stalled:
-        for pid in reversed(_proc_descendants_tree([p.pid for p in stalled])):
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError, OSError):
-                pass
+        fallback_pids = [p.pid for p in stalled if not getattr(p, "_bc_pidns", False)]
+        if fallback_pids:
+            for pid in reversed(_proc_descendants_tree(fallback_pids)):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError, OSError):
+                    pass
         for proc in stalled:
             try:
                 os.kill(proc.pid, signal.SIGKILL)
@@ -669,16 +698,30 @@ _SUBREAPER_SHIM = (
 
 def _spawn_supervised(cmd: list, *, cwd: str | None = None, stdin_pipe: bool = False,
                       text: bool = True) -> subprocess.Popen:
-    """Launch cmd under a same-pgroup subreaper supervisor so BOTH enclosing process-group SIGKILL
-    and internal /proc descendant reaping cover wrappers that exit leaving sleeping grandchildren."""
+    """Launch cmd in the enclosing gate's process group under a PID-namespace supervisor
+    (unshare --user --map-current-user --pid --fork --kill-child=SIGKILL) when available,
+    or fall back to the subreaper shim so every descendant dies atomically on cancellation."""
     kw = {"text": True, "errors": "replace"} if text else {"text": False}
-    return subprocess.Popen(
+    prefix = _pidns_prefix()
+    if prefix is not None:
+        proc = subprocess.Popen(
+            [*prefix, *cmd],
+            cwd=cwd,
+            stdin=subprocess.PIPE if stdin_pipe else None,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            preexec_fn=_set_pdeathsig, **kw,
+        )
+        proc._bc_pidns = True
+        return proc
+    proc = subprocess.Popen(
         [sys.executable, "-c", _SUBREAPER_SHIM, *cmd],
         cwd=cwd,
         stdin=subprocess.PIPE if stdin_pipe else None,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         preexec_fn=_set_pdeathsig, **kw,
     )
+    proc._bc_pidns = False
+    return proc
 
 
 def _run_bounded_bytes(cmd: list, *, cwd: str | None = None, stdin_bytes: bytes | None = None,
@@ -2581,9 +2624,6 @@ def _worker_git_dirs(root: Path, *, deadline: float | None = None) -> tuple[Path
     gd = (gd if gd.is_absolute() else (root / gd)).resolve()
     cd = (cd if cd.is_absolute() else (root / cd)).resolve()
     return gd, cd
-
-
-_UNSET = object()
 
 
 def _worker_git_dir(root: Path, *, deadline: float | None = None,

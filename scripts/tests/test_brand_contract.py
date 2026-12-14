@@ -76,6 +76,25 @@ def make_tree(base: Path) -> Path:
     return root
 
 
+def _host_pids_with_token(token: str) -> list[int]:
+    """Return host PIDs whose /proc/<pid>/cmdline contains token (works across PID namespaces)."""
+    needle = token.encode("utf-8")
+    me = os.getpid()
+    found = []
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        if pid == me:
+            continue
+        try:
+            if needle in Path(f"/proc/{name}/cmdline").read_bytes():
+                found.append(pid)
+        except OSError:
+            continue
+    return found
+
+
 def edit(root: Path, rel: str, old: str, new: str, count: int = 1) -> None:
     path = root / rel
     text = path.read_text()
@@ -662,19 +681,24 @@ class ContractGeneration(unittest.TestCase):
             self.assertEqual(generate(self.root)["limits"]["ires_sizes"], 256)
 
     def test_parallel_compiler_failure_reaps_sibling_process_groups(self):
-        # P3: Both sibling failure (with an exited wrapper leaving a sleeping grandchild reparented
-        # to the subreaper supervisor) and enclosing process-group SIGKILL terminate all descendants.
+        # P3: Both sibling failure (with an exited wrapper leaving a sleeping grandchild) and
+        # enclosing process-group SIGKILL (including setsid-detached workers) terminate all descendants.
         import signal
+        import sys
         import time
+        import uuid
         wrapper_pidfile = self.tmp / "wrapper.pid"
         child_pidfile = self.tmp / "child.pid"
+        tok_sib = f"bc_sib_{uuid.uuid4().hex}"
         fake_fail = self.tmp / "fake_fail.sh"
         fake_sleep = self.tmp / "fake_sleep.sh"
         fake_fail.write_text(
             f"#!/bin/sh\ni=0\nwhile [ ! -f '{child_pidfile}' ] && [ $i -lt 50 ]; do sleep 0.05; i=$((i+1)); done\nsleep 0.1\nexit 1\n"
         )
         fake_sleep.write_text(
-            f"#!/bin/sh\necho $$ > '{wrapper_pidfile}'\nsleep 30 &\necho $! > '{child_pidfile}'\nexit 0\n"
+            f"#!/bin/sh\necho $$ > '{wrapper_pidfile}'\n"
+            f"'{sys.executable}' -c 'import time; time.sleep(30)' '{tok_sib}' &\n"
+            f"echo $! > '{child_pidfile}'\nexit 0\n"
         )
         fake_fail.chmod(0o755)
         fake_sleep.chmod(0o755)
@@ -695,33 +719,39 @@ class ContractGeneration(unittest.TestCase):
                 bc._compile_extractors(bc.Tree(self.root))
         self.assertTrue(wrapper_pidfile.exists(), "sleeper wrapper was never launched")
         self.assertTrue(child_pidfile.exists(), "sleeper descendant was never launched")
-        for pf in (wrapper_pidfile, child_pidfile):
-            pid = int(pf.read_text().strip())
-            with self.assertRaises(ProcessLookupError):
-                os.kill(pid, 0)
+        self.assertEqual(_host_pids_with_token(tok_sib), [], "sibling descendant survived cancellation")
 
-        # Enclosing process-group SIGKILL (matching lane_bus._run_gate_pgroup) also kills children/descendants.
+        # Enclosing process-group SIGKILL (matching lane_bus._run_gate_pgroup) also kills BOTH
+        # ordinary children AND setsid()-detached workers atomically.
         enc_child = self.tmp / "enc_child.pid"
-        enc_script = self.tmp / "enc_sleep.sh"
-        enc_script.write_text(f"#!/bin/sh\nsleep 30 &\necho $! > '{enc_child}'\nwait\n")
-        enc_script.chmod(0o755)
+        tok_enc = f"bc_enc_{uuid.uuid4().hex}"
+        tok_enc_det = f"bc_enc_det_{uuid.uuid4().hex}"
+        enc_py = (
+            f"import subprocess, sys, time\n"
+            f"subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)', {tok_enc!r}])\n"
+            f"subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)', {tok_enc_det!r}], start_new_session=True)\n"
+            f"open({str(enc_child)!r}, 'w').write('ready')\n"
+            f"time.sleep(30)\n"
+        )
         runner = subprocess.Popen(
-            ["python3", "-c",
-             f"import importlib.util; s=importlib.util.spec_from_file_location('bc', '{ROOT / 'scripts/brand_contract.py'}'); "
-             f"m=importlib.util.module_from_spec(s); s.loader.exec_module(m); m._run_bounded(['{enc_script}'], timeout=30)"],
+            [sys.executable, "-c",
+             f"import importlib.util, sys; s=importlib.util.spec_from_file_location('bc', '{ROOT / 'scripts/brand_contract.py'}'); "
+             f"m=importlib.util.module_from_spec(s); s.loader.exec_module(m); m._run_bounded([sys.executable, '-c', {enc_py!r}], timeout=30)"],
             start_new_session=True,
         )
         try:
             deadline = time.monotonic() + 5
-            while not enc_child.exists() and time.monotonic() < deadline:
+            while (not enc_child.exists() or not _host_pids_with_token(tok_enc_det)) and time.monotonic() < deadline:
                 time.sleep(0.05)
             self.assertTrue(enc_child.exists(), "enclosing descendant never started")
-            desc_pid = int(enc_child.read_text().strip())
+            self.assertTrue(_host_pids_with_token(tok_enc_det), "detached enclosing worker never started")
             os.killpg(runner.pid, signal.SIGKILL)
             runner.wait(timeout=5)
-            time.sleep(0.1)
-            with self.assertRaises(ProcessLookupError):
-                os.kill(desc_pid, 0)
+            t_dead = time.monotonic() + 2.0
+            while (_host_pids_with_token(tok_enc) or _host_pids_with_token(tok_enc_det)) and time.monotonic() < t_dead:
+                time.sleep(0.02)
+            self.assertEqual(_host_pids_with_token(tok_enc), [])
+            self.assertEqual(_host_pids_with_token(tok_enc_det), [])
         finally:
             if runner.poll() is None:
                 try:
@@ -730,33 +760,33 @@ class ContractGeneration(unittest.TestCase):
                     pass
                 runner.wait(timeout=5)
 
-        # P3: Non-UTF-8 child process name is still discovered and killed by the byte-safe /proc scanner.
+        # P3: Non-UTF-8 child process name is still discovered and killed cleanly.
         bad_pid = self.tmp / "nonutf8.pid"
+        tok_nonutf8 = f"bc_nonutf8_{uuid.uuid4().hex}"
         nonutf8_py = (
             f"import ctypes, os, time\n"
             f"ctypes.CDLL('libc.so.6').prctl(15, b'bc\\xffchild\\x00', 0, 0, 0)\n"
-            f"open('{bad_pid}', 'w').write(str(os.getpid()))\n"
+            f"open('{bad_pid}', 'w').write('ready')\n"
             f"time.sleep(30)\n"
         )
-        sup = bc._spawn_supervised(["python3", "-c", nonutf8_py])
+        sup = bc._spawn_supervised([sys.executable, "-c", nonutf8_py, tok_nonutf8])
         try:
             deadline = time.monotonic() + 5
             while not bad_pid.exists() and time.monotonic() < deadline:
                 time.sleep(0.05)
             self.assertTrue(bad_pid.exists(), "non-UTF-8 child never started")
-            npid = int(bad_pid.read_text().strip())
         finally:
             bc._reap_process_tree(sup)
-        with self.assertRaises(ProcessLookupError):
-            os.kill(npid, 0)
+        self.assertEqual(_host_pids_with_token(tok_nonutf8), [])
 
         # P3: Fork-during-cancellation: wrapper continuously forks short-lived sleepers while alive
-        # (bounded to 50 iterations so a test fault never forks forever); supervisor loops kill+wait
-        # until ECHILD so no late-forked child survives.
+        # (bounded to 50 iterations); cancellation terminates all late-forked children atomically.
         fork_log = self.tmp / "forked.pids"
+        tok_fork = f"bc_fork_{uuid.uuid4().hex}"
         fork_sh = self.tmp / "fork_loop.sh"
         fork_sh.write_text(
-            f"#!/bin/sh\ni=0\nwhile [ $i -lt 50 ]; do sleep 30 & echo $! >> '{fork_log}'; sleep 0.02; i=$((i+1)); done\n"
+            f"#!/bin/sh\ni=0\nwhile [ $i -lt 50 ]; do '{sys.executable}' -c 'import time; time.sleep(30)' '{tok_fork}' & "
+            f"echo $! >> '{fork_log}'; sleep 0.02; i=$((i+1)); done\n"
         )
         fork_sh.chmod(0o755)
         sup2 = bc._spawn_supervised([str(fork_sh)])
@@ -767,10 +797,7 @@ class ContractGeneration(unittest.TestCase):
             self.assertTrue(fork_log.exists(), "fork loop never spawned children")
         finally:
             bc._reap_process_tree(sup2)
-        for line in fork_log.read_text().splitlines():
-            if line.strip().isdigit():
-                with self.assertRaises(ProcessLookupError):
-                    os.kill(int(line.strip()), 0)
+        self.assertEqual(_host_pids_with_token(tok_fork), [])
 
         # P2: sysroot-icons Makefile recipe propagates packer failure and never copies stale build/icons.ires.
         mk_build = self.tmp / "mk_fail_build"
@@ -792,12 +819,15 @@ class ContractGeneration(unittest.TestCase):
     def test_reversed_order_parallel_compiler_failure_cancels_stalled_first_sibling(self):
         # P2: When the first launched compiler stalls and a later compiler fails immediately,
         # concurrent draining cancels and reaps the stalled first compiler without waiting for the deadline.
+        import sys
         import time
+        import uuid
         child_pidfile = self.tmp / "rev_child.pid"
+        tok_rev = f"bc_rev_{uuid.uuid4().hex}"
         fake_stall = self.tmp / "rev_stall.sh"
         fake_fail = self.tmp / "rev_fail.sh"
         fake_stall.write_text(
-            f"#!/bin/sh\nsleep 30 &\necho $! > '{child_pidfile}'\nwait\n"
+            f"#!/bin/sh\n'{sys.executable}' -c 'import time; time.sleep(30)' '{tok_rev}' &\necho $! > '{child_pidfile}'\nwait\n"
         )
         fake_fail.write_text(
             f"#!/bin/sh\ni=0\nwhile [ ! -f '{child_pidfile}' ] && [ $i -lt 50 ]; do sleep 0.05; i=$((i+1)); done\nexit 1\n"
@@ -822,16 +852,17 @@ class ContractGeneration(unittest.TestCase):
         elapsed = time.monotonic() - t0
         self.assertLess(elapsed, 5.0, f"later compiler failure was masked by stalled first compiler ({elapsed:.2f}s)")
         self.assertTrue(child_pidfile.exists(), "stalled first compiler descendant never started")
-        pid = int(child_pidfile.read_text().strip())
-        with self.assertRaises(ProcessLookupError):
-            os.kill(pid, 0)
+        self.assertEqual(_host_pids_with_token(tok_rev), [])
 
         # P2: Invalid UTF-8 diagnostics from a failing compiler with a stalled sibling must fail fast
         # without raising UnicodeDecodeError or waiting for ThreadPoolExecutor to drain the stalled sibling.
         bad_utf8_child = self.tmp / "utf8_stall.pid"
+        tok_utf8 = f"bc_utf8_{uuid.uuid4().hex}"
         fake_stall2 = self.tmp / "utf8_stall.sh"
         fake_utf8_fail = self.tmp / "utf8_fail.sh"
-        fake_stall2.write_text(f"#!/bin/sh\nsleep 30 &\necho $! > '{bad_utf8_child}'\nwait\n")
+        fake_stall2.write_text(
+            f"#!/bin/sh\n'{sys.executable}' -c 'import time; time.sleep(30)' '{tok_utf8}' &\necho $! > '{bad_utf8_child}'\nwait\n"
+        )
         fake_utf8_fail.write_text(
             f"#!/bin/sh\ni=0\nwhile [ ! -f '{bad_utf8_child}' ] && [ $i -lt 50 ]; do sleep 0.05; i=$((i+1)); done\n"
             f"printf '\\377\\376 bad diag\\n' >&2\nexit 1\n"
@@ -856,15 +887,17 @@ class ContractGeneration(unittest.TestCase):
         self.assertIn("\ufffd", str(ctx.exception))
         self.assertIn("bad diag", str(ctx.exception))
         self.assertTrue(bad_utf8_child.exists())
-        with self.assertRaises(ProcessLookupError):
-            os.kill(int(bad_utf8_child.read_text().strip()), 0)
+        self.assertEqual(_host_pids_with_token(tok_utf8), [])
 
         # P2: Partial executor submission failure (e.g. 2nd thread creation raises RuntimeError)
         # cancels and reaps the stalled first compiler before ThreadPoolExecutor shuts down.
         import concurrent.futures as cf
         sub_child = self.tmp / "sub_stall.pid"
+        tok_sub = f"bc_sub_{uuid.uuid4().hex}"
         fake_sub_stall = self.tmp / "sub_stall.sh"
-        fake_sub_stall.write_text(f"#!/bin/sh\nsleep 30 &\necho $! > '{sub_child}'\nwait\n")
+        fake_sub_stall.write_text(
+            f"#!/bin/sh\n'{sys.executable}' -c 'import time; time.sleep(30)' '{tok_sub}' &\necho $! > '{sub_child}'\nwait\n"
+        )
         fake_sub_stall.chmod(0o755)
         real_submit = cf.ThreadPoolExecutor.submit
         calls = [0]
@@ -887,9 +920,7 @@ class ContractGeneration(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 bc._compile_extractors(bc.Tree(self.root))
         self.assertLess(time.monotonic() - t0, 5.0)
-        if sub_child.exists():
-            with self.assertRaises(ProcessLookupError):
-                os.kill(int(sub_child.read_text().strip()), 0)
+        self.assertEqual(_host_pids_with_token(tok_sub), [])
 
         # P2: Staged snapshot preparation honours the shared extraction deadline.
         with self.assertRaises(bc.ContractError) as ctx_dl:
@@ -901,16 +932,19 @@ class ContractGeneration(unittest.TestCase):
         # blocking until the sleeper exits.
         for label, rc_val in (("fail_leak", 1), ("ok_leak", 0)):
             leak_pidfile = self.tmp / f"{label}.pid"
+            tok_leak = f"bc_leak_{label}_{uuid.uuid4().hex}"
             fake_leak = self.tmp / f"{label}.sh"
-            fake_leak.write_text(f"#!/bin/sh\nsleep 30 >/dev/null 2>&1 &\necho $! > '{leak_pidfile}'\nexit {rc_val}\n")
+            fake_leak.write_text(
+                f"#!/bin/sh\n'{sys.executable}' -c 'import time; time.sleep(30)' '{tok_leak}' >/dev/null 2>&1 &\n"
+                f"echo $! > '{leak_pidfile}'\nexit {rc_val}\n"
+            )
             fake_leak.chmod(0o755)
             t0 = time.monotonic()
             rc, _, _ = bc._run_bounded([str(fake_leak)], timeout=30, label=label)
             self.assertEqual(rc, rc_val)
             self.assertLess(time.monotonic() - t0, 5.0)
             self.assertTrue(leak_pidfile.exists())
-            with self.assertRaises(ProcessLookupError):
-                os.kill(int(leak_pidfile.read_text().strip()), 0)
+            self.assertEqual(_host_pids_with_token(tok_leak), [])
 
         # P2: Staged Tree reads (before and after extraction) respect the shared gate deadline.
         expired_tree = bc.Tree(self.root, staged=True, deadline=time.monotonic() - 1.0)
@@ -930,9 +964,11 @@ class ContractGeneration(unittest.TestCase):
             fake_bin = self.tmp / f"fake_git_{mode}"
             fake_bin.mkdir(exist_ok=True)
             helper_pidfile = self.tmp / f"git_helper_{mode}.pid"
+            tok_gh = f"bc_gh_{mode}_{uuid.uuid4().hex}"
             fake_git = fake_bin / "git"
             fake_git.write_text(
-                f"#!/bin/sh\nsleep 30 {redir} &\necho $! > '{helper_pidfile}'\nprintf 'PAYLOAD'\nexit 0\n"
+                f"#!/bin/sh\n'{sys.executable}' -c 'import time; time.sleep(30)' '{tok_gh}' {redir} &\n"
+                f"echo $! > '{helper_pidfile}'\nprintf 'PAYLOAD'\nexit 0\n"
             )
             fake_git.chmod(0o755)
             old_path = os.environ.get("PATH", "")
@@ -942,16 +978,18 @@ class ContractGeneration(unittest.TestCase):
             self.assertEqual(got, b"PAYLOAD")
             self.assertLess(time.monotonic() - t0, 3.0)
             self.assertTrue(helper_pidfile.exists())
-            with self.assertRaises(ProcessLookupError):
-                os.kill(int(helper_pidfile.read_text().strip()), 0)
+            self.assertEqual(_host_pids_with_token(tok_gh), [])
 
         # P1: Final worker discovery (_worker_pending_contract / _worker_git_dirs) honours the
         # shared gate deadline even when git rev-parse stalls.
         stall_bin = self.tmp / "fake_git_stall"
         stall_bin.mkdir(exist_ok=True)
         stall_pidfile = self.tmp / "git_stall.pid"
+        tok_gst = f"bc_gst_{uuid.uuid4().hex}"
         stall_git = stall_bin / "git"
-        stall_git.write_text(f"#!/bin/sh\necho $$ > '{stall_pidfile}'\nsleep 30\n")
+        stall_git.write_text(
+            f"#!/bin/sh\necho $$ > '{stall_pidfile}'\nexec '{sys.executable}' -c 'import time; time.sleep(30)' '{tok_gst}'\n"
+        )
         stall_git.chmod(0o755)
         old_path = os.environ.get("PATH", "")
         t0 = time.monotonic()
@@ -960,9 +998,7 @@ class ContractGeneration(unittest.TestCase):
                 bc._worker_pending_contract(self.root, b"{}", deadline=time.monotonic() + 0.4)
         self.assertIn("timed out", str(ctx_wd.exception))
         self.assertLess(time.monotonic() - t0, 3.0)
-        if stall_pidfile.exists():
-            with self.assertRaises(ProcessLookupError):
-                os.kill(int(stall_pidfile.read_text().strip()), 0)
+        self.assertEqual(_host_pids_with_token(tok_gst), [])
 
         # P2: Failed or malformed git rev-parse discovery runs git ONCE and never falls back to
         # lanes.worker_protected_auth (which would run an unsupervised subprocess.run).
@@ -2088,48 +2124,50 @@ class SubreaperShimReaper(unittest.TestCase):
                         runner(["fake"], timeout=60, deadline=0.20, label="delayed-spawn")
                 self.assertLessEqual(sim_d[0], 0.20 + 1e-6)
 
-            # Real stalled-supervisor escalation with a setsid()-detached worker: O(descendants)
-            # /proc/<pid>/task/*/children reaches the detached worker even when the supervisor is
-            # SIGSTOPped and cannot handle SIGTERM.
+            # Real stalled-supervisor escalation with a setsid()-detached multithreaded worker:
+            # PID-namespace O(1) SIGKILL kills the detached worker and all threads atomically
+            # even when the supervisor is SIGSTOPped and the teardown budget is tiny.
             import signal
             import sys
             import time
-            pid_file = root / "detached.pid"
+            import uuid
+            pid_file = root / "detached.ready"
+            tok_det = f"bc_det_{uuid.uuid4().hex}"
+            worker_py = (
+                "import threading, time\n"
+                "for _ in range(32):\n"
+                "    threading.Thread(target=time.sleep, args=(60,), daemon=True).start()\n"
+                "time.sleep(60)\n"
+            )
             real_proc = bc._spawn_supervised([
                 sys.executable, "-c",
-                f"import os, subprocess, time; p = subprocess.Popen(['sleep', '60'], start_new_session=True); "
-                f"open({str(pid_file)!r}, 'w').write(str(p.pid)); time.sleep(60)",
+                f"import subprocess, sys, time; "
+                f"subprocess.Popen([sys.executable, '-c', {worker_py!r}, {tok_det!r}], start_new_session=True); "
+                f"open({str(pid_file)!r}, 'w').write('ready'); time.sleep(60)",
             ])
-            gc_pid = None
             try:
                 t_wait = time.monotonic() + 5.0
-                while not pid_file.exists() or not pid_file.read_text().strip():
-                    if time.monotonic() > t_wait:
-                        break
+                while (not pid_file.exists() or not _host_pids_with_token(tok_det)) and time.monotonic() < t_wait:
                     time.sleep(0.02)
-                gc_pid = int(pid_file.read_text().strip())
+                self.assertTrue(_host_pids_with_token(tok_det), "detached worker never started")
                 os.kill(real_proc.pid, signal.SIGSTOP)
-                bc._reap_process_trees([real_proc], timeout=0.10, deadline=time.monotonic() + 0.10)
+                t_reap0 = time.monotonic()
+                bc._reap_process_trees([real_proc], timeout=0.05, deadline=t_reap0 + 0.05)
+                reap_elapsed = time.monotonic() - t_reap0
+                self.assertLess(reap_elapsed, 0.25)
                 t_dead = time.monotonic() + 2.0
-                alive = True
-                while time.monotonic() < t_dead:
-                    try:
-                        os.kill(gc_pid, 0)
-                        time.sleep(0.02)
-                    except ProcessLookupError:
-                        alive = False
-                        break
-                self.assertFalse(alive, f"setsid-detached worker {gc_pid} survived stalled-supervisor escalation")
+                while _host_pids_with_token(tok_det) and time.monotonic() < t_dead:
+                    time.sleep(0.02)
+                self.assertEqual(_host_pids_with_token(tok_det), [], "setsid-detached worker survived escalation")
             finally:
-                for p_clean in (gc_pid, real_proc.pid):
-                    if p_clean is not None:
-                        try:
-                            os.kill(p_clean, signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass
+                try:
+                    os.kill(real_proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
 
-            # Source/flag preparation exhausting work_deadline before _spawn_supervised prevents
-            # launching even a single compiler.
+            # Source/flag preparation exhausting work_deadline on the 5th rebase call (first
+            # compiler-loop rebase, after the 4 preprocessing rebases) triggers the pre-launch
+            # check immediately before _spawn_supervised with zero compilers launched.
             prep_src = root / "prep_src"
             for rel in (bc.INPUTS["icon_store"], bc.INPUTS["irespack"],
                         bc.INPUTS["cursor_driver"], bc.INPUTS["mkfs"],
@@ -2140,10 +2178,13 @@ class SubreaperShimReaper(unittest.TestCase):
             (prep_src / "Makefile").write_text("GENERATED_HDRS :=\n")
             sim_p = [0.019]
             prep_launched = []
+            rebase_calls = [0]
             real_rebase = bc._rebase_flags_to_snap
 
             def slow_rebase(*args, **kwargs):
-                sim_p[0] += 0.003
+                rebase_calls[0] += 1
+                if rebase_calls[0] == 5:
+                    sim_p[0] += 0.003
                 return real_rebase(*args, **kwargs)
 
             bc._TU_EXTRACT_CACHE.clear()
@@ -2159,7 +2200,8 @@ class SubreaperShimReaper(unittest.TestCase):
                  mock.patch.object(bc.time, "monotonic", side_effect=lambda: sim_p[0]):
                 with self.assertRaises(bc.ContractError) as ctx_p:
                     bc._compile_extractors(prep_tree)
-            self.assertIn("deadline exceeded", str(ctx_p.exception))
+            self.assertEqual(rebase_calls[0], 5)
+            self.assertIn("before launching extractor TU", str(ctx_p.exception))
             self.assertEqual(prep_launched, [])
 
             # Delayed-spawn parallel compiler batch stops launching once work_deadline expires
