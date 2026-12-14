@@ -28,14 +28,14 @@ title: "TODO-03 -- Input System"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable                                                                                    | Depends On | Status |
-| --- | :---: | ---------------------------------------------------------------------------------------------- | ---------- | :----: |
-| 💎  |   1   | Modifier key tracking                                                                          | --         |  [x]   |
-| 💎  |   2   | Key event struct + dispatch pipeline                                                           | §1         |  [ ]   |
-| 💎  |   3   | Focus model and Tab navigation                                                                 | §2         |  [ ]   |
-| 💎  |   4   | Global hotkey dispatch table                                                                   | §2         |  [ ]   |
-| 💎  |   5   | Bare-metal input bugs (focus + mouse)                                                          | §2, §3     |  [ ]   |
-| 💎  |   6   | Review follow-up: Key Event Struct + Dispatch Pipeline -- 3 left when its review chain stopped | §2         |  [ ]   |
+| ⭐  | Order | Deliverable                                                                                                      | Depends On | Status |
+| --- | :---: | ---------------------------------------------------------------------------------------------------------------- | ---------- | :----: |
+| 💎  |   1   | Modifier key tracking                                                                                            | --         |  [x]   |
+| 💎  |   2   | Key event struct + dispatch pipeline                                                                             | §1         |  [ ]   |
+| 💎  |   3   | Focus model and Tab navigation                                                                                   | §2         |  [ ]   |
+| 💎  |   4   | Global hotkey dispatch table                                                                                     | §2         |  [ ]   |
+| 💎  |   5   | Bare-metal input bugs (focus + mouse)                                                                            | §2, §3     |  [ ]   |
+| 💎  |   6   | Review follow-up: Key Event Struct + Dispatch Pipeline -- 2 remaining cross-subsystem items (of 3 at chain stop) | §2         |  [ ]   |
 
 ---
 
@@ -79,7 +79,7 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
 - [/] Keyboard ISR builds `key_event` and pushes to event queue
   - Both PS/2 `kb_process_scancode()` (make + break + `0xE0` arrows) and USB HID `keyboard_inject_hid_key()` (via `hid_usage_to_set1[]` + arrows) push `struct key_event` into the IRQ-safe 512-entry ring buffer (`input_push_key_event()`); HID break events remain scoped to `01-boot-platform/TODO-17 §7`.
 - [/] `input_dispatch(key_event)`: global hotkeys → WM → focused window → focused control → terminal
-  - Implemented in `src/desktop/wm.c` under `s_dispatch_lock` with `input_set_hotkey_handler()` hook for §4, focused-control dispatch (`ctrl_handle_key()`, with extended Delete translated to `0x7F` for controls only), generation-checked focused-terminal routing (`terminal_matches_window()`, `terminal_on_window_destroyed()` separating window ownership from live shell session ownership, `terminal_launch_from_desktop()` with terminal-specific `term_input_session_gen` + ring reset preserving unrelated windows, visible failure diagnostics, and `task_cleanup()` reap for exited/failed shells; scheduler `TASK_MAX` PID-slot recycling is tracked in `03-memory-concurrency/TODO-06-scheduler-enhancement.md §13`, `gallery_on_window_destroyed()`, and `ctrl_destroy_all()` during `closing` teardown), and explicit non-live-desktop fallback (`keyboard_console_push()` / headless terminal).
+  - Implemented in `src/desktop/wm.c` under IF-preserving atomic `s_dispatch_busy` with `input_set_hotkey_handler()` hook for §4, focused-control dispatch (`ctrl_handle_key()`, with extended Delete translated to `0x7F` for controls only), generation-checked focused-terminal routing (`terminal_matches_window()`, `terminal_on_window_destroyed()` separating window ownership from live shell session ownership, `terminal_launch_from_desktop()` with terminal-specific `term_input_session_gen` + ring reset preserving unrelated windows, visible failure diagnostics, and `task_cleanup()` reap for exited/failed shells; scheduler `TASK_MAX` PID-slot recycling is tracked in `03-memory-concurrency/TODO-06-scheduler-enhancement.md §13`, `gallery_on_window_destroyed()`, and `ctrl_destroy_all()` during `closing` teardown), and explicit non-live-desktop fallback (`keyboard_console_push()` / headless terminal).
   - Drained exclusively from pre-render `wm_needs_redraw()` on a live desktop (with ingestion-time `(window, generation, focus_rev)` validation and non-dragging `terminal_is_dirty()` repaint wakeup), and on demand via `input_drain_key_events_on_demand()` from `terminal_trygetchar()` / `keyboard_trygetchar()` in non-live headless/boot/test modes.
 - [/] If no consumer handles the event, drop it
   - Key releases (`pressed == 0`), non-character keys, and unhandled keys on a non-terminal focused window (e.g. Enter in a gallery textbox) return 0 and never leak to a background terminal or console ring.
@@ -90,7 +90,7 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
 - [/] Headless mode permanently stops queued keyboard delivery
   - P2, plan pass at `6a1376866`, `todo/06-desktop-foundation/TODO-03-input-system.md:77-82`
   - Recommendation: Define a non-rendering dispatch path for headless operation and an explicit handover when the compositor starts. Test real IRQ-style enqueue and consumption without advancing a frame.
-  - Implemented: `terminal_trygetchar()` and `keyboard_trygetchar()` (and `keyboard_getchar()`) call `input_drain_key_events_on_demand()` (gated under `s_dispatch_lock` on `!s_live_desktop`) before reading their ring buffers, so headless `sys_read(STDIN_FD)` and pre-desktop callers drain queued IRQ/HID events without needing a running compositor frame loop.
+  - Implemented: `terminal_trygetchar()` and `keyboard_trygetchar()` (and `keyboard_getchar()`) call `input_drain_key_events_on_demand()` (gated under IF-preserving atomic `s_dispatch_busy` on `!s_live_desktop`) before reading their 1024-byte ring buffers, so headless `sys_read(STDIN_FD)` and pre-desktop callers drain queued IRQ/HID events without needing a running compositor frame loop.
 - [/] USB keyboards can bypass the entire dispatch pipeline
   - P2, plan pass at `6a1376866`, `todo/06-desktop-foundation/TODO-03-input-system.md:76-78`
   - Recommendation: Specify a common event producer for PS/2 and HID, define how HID usages map to key identities, and explicitly scope release support against the deferred xHCI work. Test HID delivery to a focused textbox and hotkey consumption.
@@ -122,7 +122,7 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
 - [/] [plan] Non-character events can exhaust headless type-ahead capacity
   - P2, plan pass at `dc2465b37`, `src/kernel/drivers/keyboard.c:250-255`
   - Recommendation: Preserve character capacity under non-character pressure through a bounded headless consumer or an explicit queue admission policy. Add a regression that injects repeated unhandled function keys followed by printable input and Enter before the first stdin read.
-  - Implemented: `input_push_key_event()` reserves the upper half of the 512-slot ring (256 slots, matching `TERM_INPUT_BUF`) for character-producing press events and Alt+F4 when `!input_is_live_desktop()`, and `test_input_key_event_queue_and_dispatch()` verifies 600 unhandled PS/2 F5 events followed by `dir\n` deliver intact.
+  - Implemented: `input_push_key_event()` caps disposable non-character events past slot 256 across both headless and live modes (exempting character-producing press events, Alt+F4, and focused-control extended Delete) paired with both 1024-byte downstream rings (`TERM_INPUT_BUF` and `KB_BUFFER_SIZE`), and `test_input_key_event_queue_and_dispatch()` verifies 600 unhandled PS/2 F5 events followed by `dir\n` deliver intact.
 
 - [/] [plan] Recovering the terminal hides the live shell's partially entered command
   - P2, plan pass at `c57b1c547`, `src/desktop/terminal.c:261-277`
@@ -205,6 +205,15 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
   - P3, completion pass at `c4ffc7a60`, `todo/06-desktop-foundation/TODO-03-input-system.md:258-268`
   - Recommendation: Reconcile the interrupt-state entry against the final implementation and regression, update the section 6 impact statement and implementation-order count, and retain the genuinely outstanding USB and scheduler obligations.
   - Implemented: marked the already-fixed interrupt-state item `[/]` in §6 with its `wm.c` + `test_desktop.c` evidence and updated §6's user-impact line to reflect the two genuinely remaining cross-subsystem obligations (USB HID modifier publication and scheduler `TASK_MAX` slot recycling).
+
+- [/] Saturation recovery remains untested on console and across takeover
+  - P3, reconciliation pass at `44d4dc021`, `src/kernel/test/test_desktop.c:2701-2718`
+  - Recommendation: Exercise both downstream rings at capacity with distinguishable accepted suffixes and rejected excess input. Repeat the terminal boundary case with the suffix queued before compositor takeover, verify independent Gallery delivery, then compare every accepted byte.
+  - Implemented: extended `test_input_key_event_queue_and_dispatch()` in `src/kernel/test/test_desktop.c` with both a 1023-byte console-ring saturation/rejection/readback recovery fixture (`1020` `'c'` + `"ok\n"`) and a 1023-byte terminal boot-takeover boundary fixture (`1020` `'p'` + `"ir\n"`, excess rejected, independent live Gallery `"go"` delivery, full byte-exact FIFO readback).
+- [/] Reconciliation claims exceed the corrected implementation record
+  - P3, reconciliation pass at `44d4dc021`, `todo/06-desktop-foundation/TODO-03-input-system.md:200-207`
+  - Recommendation: Reconcile the remaining dispatch and capacity descriptions with s_dispatch_busy, the shared 256-slot non-character threshold and both 1024-byte downstream rings. Correct the diagram and distinguish the two remaining section 6 obligations from the original three findings.
+  - Implemented: reconciled all remaining `s_dispatch_busy`, shared 256-slot non-character threshold, and 1024-byte `TERM_INPUT_BUF` / `KB_BUFFER_SIZE` descriptions in `TODO-03` and `docs/desktop/input-system.md` (including the mermaid diagram) and updated the §6 Implementation Order row to distinguish the 2 remaining cross-subsystem items from the 3 at chain stop.
 
 ## 3. Focus Model and Tab Navigation
 Tab key cycles focus between controls within the focused window.

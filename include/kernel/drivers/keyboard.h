@@ -9,6 +9,9 @@
 
 #include "kernel/types.h"
 
+/* Console fallback circular input buffer size (1023 usable slots, > KEY_EVENT_QUEUE_SIZE). */
+#define KB_BUFFER_SIZE 1024
+
 /* Special key codes (non-ASCII, returned by keyboard_getchar) */
 #define KEY_NONE       0
 #define KEY_ESCAPE     27

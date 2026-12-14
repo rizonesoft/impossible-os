@@ -33,8 +33,7 @@ static inline uint8_t inb(uint16_t port)
     return ret;
 }
 
-/* --- Circular input buffer --- */
-#define KB_BUFFER_SIZE 1024
+/* --- Circular input buffer (KB_BUFFER_SIZE defined in keyboard.h) --- */
 
 static char kb_buffer[KB_BUFFER_SIZE];
 static volatile uint32_t kb_head = 0;  /* write position (IRQ side) */

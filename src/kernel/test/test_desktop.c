@@ -2748,15 +2748,17 @@ static void test_input_key_event_queue_and_dispatch(void)
                                         (void (*)(uint32_t))0);
         }
 
-        /* Atomic non-live -> live boot handover regression: Gallery is focused
-         * over Terminal before compositor_run(); a boot command "dir\n" has
-         * its prefix delivered in non-live mode, then live ownership begins
-         * before its suffix drains. Assert the suffix still reaches Terminal
-         * intact with a live shell registered, while a post-takeover key on
-         * Gallery is dropped. */
+        /* Atomic non-live -> live boot handover + terminal boundary recovery
+         * regression: Gallery (with focused textbox) is active over Terminal
+         * before compositor_run(); fill Terminal to 1020/1023 bytes (3 free),
+         * deliver prefix 'd' in non-live mode, queue 3-byte suffix "ir\n"
+         * before live takeover, reject a 4th excess byte at admission, switch
+         * to live ownership, verify independent Gallery textbox delivery ("go")
+         * before any terminal read, then read back all 1023 terminal bytes in
+         * exact FIFO order. */
         {
-            int h_t, h_g;
-            uint32_t gen_t;
+            int h_t, h_g, tb, k;
+            uint32_t gen_t, drops_before, read_bad = 0u;
             wm_test_reset();
             keyboard_reset_state();
             terminal_test_force_close();
@@ -2767,6 +2769,8 @@ static void test_input_key_event_queue_and_dispatch(void)
             h_t = wm_test_install_window(10, 10, 320, 200);
             h_g = wm_test_install_window(60, 40, 260, 180);
             TEST_ASSERT(h_t >= 0 && h_g >= 0, "installed terminal and gallery for boot handover");
+            tb = ctrl_create_textbox(h_g, 8, 8, 120, 24);
+            TEST_ASSERT(tb >= 0, "added Gallery textbox for takeover isolation");
             gen_t = wm_get_window_generation(h_t);
             terminal_test_bind_window(h_t, gen_t);
             terminal_register_shell_pid(200u);
@@ -2774,15 +2778,37 @@ static void test_input_key_event_queue_and_dispatch(void)
             keyboard_inject_scancode(0x20u); /* 'd' */
             TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'d',
                            "non-live boot prefix 'd' reaches terminal with Gallery focused");
-            /* Suffix queued before live takeover */
+            /* Fill terminal ring to 1020/1023 bytes (3 free slots remaining) */
+            for (k = 0; k < TERM_INPUT_BUF - 4; k++)
+                terminal_key_input('p');
+            TEST_ASSERT_EQ((uint64_t)terminal_input_free_space(), (uint64_t)3,
+                           "terminal ring has exactly 3 free slots before takeover suffix");
+            /* Suffix queued before live takeover fills the last 3 reserved slots */
             keyboard_inject_scancode(0x17u); /* 'i' */
             keyboard_inject_scancode(0x13u); /* 'r' */
             keyboard_inject_scancode(0x1Cu); /* '\n' */
+            drops_before = input_key_queue_drops();
+            keyboard_inject_scancode(0x2Du); /* excess 'x' -> rejected at admission */
+            TEST_ASSERT(input_key_queue_drops() > drops_before,
+                        "excess pre-takeover shell input rejected at capacity");
             /* Live compositor claims ownership before suffix drains */
             input_set_live_desktop(1);
-            /* Post-takeover key on Gallery must NOT reach Terminal */
-            keyboard_inject_scancode(0x2Cu); /* 'z' on live Gallery */
+            ctrl_set_focus(h_g, tb);
+            /* Post-takeover keys on focused Gallery textbox deliver independently */
+            keyboard_inject_scancode(0x22u); /* 'g' */
+            keyboard_inject_scancode(0x18u); /* 'o' */
             (void)input_drain_key_events();
+            TEST_ASSERT_EQ((uint64_t)(uint8_t)ctrl_get_text(h_g, tb)[0], (uint64_t)(uint8_t)'g',
+                           "post-takeover Gallery textbox receives 'g' independently");
+            TEST_ASSERT_EQ((uint64_t)(uint8_t)ctrl_get_text(h_g, tb)[1], (uint64_t)(uint8_t)'o',
+                           "post-takeover Gallery textbox receives 'o' independently");
+            /* Verify all 1023 terminal bytes (1020 'p' + "ir\n") in exact FIFO order */
+            for (k = 0; k < TERM_INPUT_BUF - 4; k++) {
+                if (terminal_trygetchar() != 'p')
+                    read_bad++;
+            }
+            TEST_ASSERT_EQ((uint64_t)read_bad, (uint64_t)0,
+                           "all 1020 pre-filled terminal bytes read back intact across takeover");
             TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'i',
                            "pre-takeover suffix 'i' reaches terminal after live handover");
             TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'r',
@@ -2790,13 +2816,47 @@ static void test_input_key_event_queue_and_dispatch(void)
             TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'\n',
                            "pre-takeover Enter reaches terminal after live handover");
             TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
-                           "post-takeover Gallery 'z' dropped cleanly");
+                           "terminal ring empty after 1023-byte takeover recovery readback");
             wm_destroy_window(h_g);
             wm_destroy_window(h_t);
             input_set_live_desktop(0);
             s_bp_mock_shell_pid = 0u;
             terminal_test_set_shell_ops((int (*)(void))0, (int (*)(uint32_t))0,
                                         (void (*)(uint32_t))0);
+        }
+
+        /* Console ring (KB_BUFFER_SIZE = 1024, 1023 usable) saturation, excess
+         * rejection, and byte-exact recovery readback regression: */
+        {
+            int k;
+            uint32_t drops_before, read_bad = 0u;
+            wm_test_reset();
+            keyboard_reset_state();
+            terminal_test_force_close();
+            input_set_live_desktop(0);
+            for (k = 0; k < KB_BUFFER_SIZE - 4; k++)
+                keyboard_console_push('c');
+            keyboard_inject_scancode(0x18u); /* 'o' -> slot 1021 */
+            keyboard_inject_scancode(0x25u); /* 'k' -> slot 1022 */
+            keyboard_inject_scancode(0x1Cu); /* '\n' -> slot 1023 */
+            drops_before = input_key_queue_drops();
+            keyboard_inject_scancode(0x2Du); /* excess 'x' -> rejected at admission */
+            TEST_ASSERT(input_key_queue_drops() > drops_before,
+                        "full console ring rejects excess shell input at admission");
+            for (k = 0; k < KB_BUFFER_SIZE - 4; k++) {
+                if (keyboard_trygetchar() != 'c')
+                    read_bad++;
+            }
+            TEST_ASSERT_EQ((uint64_t)read_bad, (uint64_t)0,
+                           "all 1020 pre-filled console bytes read back intact");
+            TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)(uint8_t)'o',
+                           "console boundary suffix 'o' reads back in exact FIFO order");
+            TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)(uint8_t)'k',
+                           "console boundary suffix 'k' reads back in exact FIFO order");
+            TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)(uint8_t)'\n',
+                           "console boundary suffix Enter reads back in exact FIFO order");
+            TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)0,
+                           "console ring empty after 1023-byte recovery readback");
         }
         terminal_test_force_close();
     }
