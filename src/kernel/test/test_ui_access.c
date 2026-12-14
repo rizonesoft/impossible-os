@@ -339,6 +339,28 @@ static void test_uia_focus_minimize_dialog_and_actions(void)
             if (ui_access_get_node(tb1_id, &node) == UI_ACCESS_OK) {
                 TEST_ASSERT((node.states & UI_STATE_FOCUSED) == 0u, "tb1 lost focus");
             }
+
+            /* Disabling tb2 in B and refreshing ONLY A MUST NOT keep disabled tb2 focused */
+            ctrl_set_enabled(w2, tb2, 0);
+            ctrl_set_focus(w2, tb2); /* explicit focus on disabled control must be rejected */
+            TEST_ASSERT_EQ(ctrl_has_focused_control(w2), 0, "ctrl_set_focus rejected disabled tb2");
+            ui_access_rebuild_window(w1);
+            TEST_ASSERT_EQ(ui_access_get_focused_node_id(), w2_id,
+                           "refreshing A dropped disabled tb2 focus and fell back to w2");
+
+            /* Clicking a label in w2 must NOT make the label focused in full or partial rebuild */
+            {
+                int lbl2 = ctrl_create_label(w2, 10, 50, 120, 20, "Static", CTRL_COLOR_TEXT);
+                if (lbl2 >= 0) {
+                    (void)ctrl_handle_mouse(w2, 20, 58, 0x01);
+                    (void)ctrl_handle_mouse(w2, 20, 58, 0x00);
+                    ctrl_set_focus(w2, lbl2);
+                    TEST_ASSERT_EQ(ctrl_has_focused_control(w2), 0, "label cannot hold focus");
+                    ui_access_rebuild_window(w1);
+                    TEST_ASSERT_EQ(ui_access_get_focused_node_id(), w2_id,
+                                   "partial rebuild does not focus label");
+                }
+            }
         }
     }
 
@@ -629,14 +651,29 @@ static void test_uia_text_surface_provider_and_lifecycle(void)
     TEST_ASSERT(surf_reopen != UI_NODE_ID_NONE && surf_reopen != surf1 && surf_reopen != surf_rep,
                 "re-registered surface has fresh ID (no resurrection)");
 
-    /* Geometry mutation on every capture aborts rebuild cleanly preserving previous rev */
+    /* Geometry mutation on every capture aborts BOTH single-window and full rebuilds cleanly */
     {
         uint32_t rev_before = ui_access_get_tree_revision();
         ts1.mutate_geometry = 1;
         (void)ui_access_rebuild_window(w1);
+        TEST_ASSERT_EQ(ui_access_get_tree_revision(), rev_before,
+                       "single-window incoherent retry exhausted preserved prior rev");
+        (void)ui_access_rebuild_tree();
         ts1.mutate_geometry = 0;
         TEST_ASSERT_EQ(ui_access_get_tree_revision(), rev_before,
-                       "incoherent geometry retry exhausted preserved prior rev");
+                       "full-tree incoherent retry exhausted preserved prior rev");
+    }
+
+    /* Replacement provider that fails on first capture MUST NOT preserve old provider's content */
+    {
+        mock_term_state_t ts_fail_rep = { "ShouldNotShow", 0u, 0u, 1, 0, 0, 0, 0, (void *)0, 0u };
+        TEST_ASSERT_EQ(ui_access_register_text_provider(w1, g1, mock_term_provider, &ts_fail_rep),
+                       UI_ACCESS_OK, "replace with failing provider");
+        ui_access_rebuild_window(w1);
+        TEST_ASSERT_EQ(ui_access_find_text_surface_node(w1, g1), UI_NODE_ID_NONE,
+                       "failed replacement did not preserve previous provider surface");
+        TEST_ASSERT_EQ(ui_access_get_node(surf_reopen, &node), UI_ACCESS_ERR_STALE_HANDLE,
+                       "replaced surface ID is stale");
     }
 
     /* External unregister + rebuild retires surface cleanly; close + reopen gets fresh ID */
@@ -795,9 +832,12 @@ static void test_uia_custom_subtrees_churn_and_rollback(void)
     }
     TEST_ASSERT_EQ(ui_access_remove_subtree(menu_id), UI_ACCESS_OK, "remove menu subtree");
 
-    /* ID-map churn (>2100 ephemeral custom nodes), then retain a post-churn node and upsert it twice */
-    for (i = 0; i < 2100u; i++) {
+    /* ID-map churn (>4200 ephemeral custom nodes, exceeding UIA_ID_MAP_CAP=4096)
+     * exercises cursor + live-hash reclamation; assert every insertion succeeds,
+     * then retain a post-churn node and upsert it twice to verify no duplicate ID. */
+    for (i = 0; i < 4200u; i++) {
         ui_node_id_t tmp_id = 0;
+        int urc;
         memset(&d, 0, sizeof(d));
         d.parent_id = UI_NODE_ID_ROOT;
         d.owner_kind = UI_OWNER_CUSTOM;
@@ -807,8 +847,11 @@ static void test_uia_custom_subtrees_churn_and_rollback(void)
         d.role = UI_ROLE_LIST_ITEM;
         d.states = UI_STATE_VISIBLE | UI_STATE_ENABLED;
         d.name = "Ephemeral";
-        if (ui_access_upsert_node(&d, &tmp_id) == UI_ACCESS_OK)
-            (void)ui_access_remove_subtree(tmp_id);
+        urc = ui_access_upsert_node(&d, &tmp_id);
+        TEST_ASSERT_EQ(urc, UI_ACCESS_OK, "churn upsert succeeded");
+        if (urc != UI_ACCESS_OK)
+            break;
+        (void)ui_access_remove_subtree(tmp_id);
     }
     {
         ui_node_id_t id_first = 0, id_second = 0;

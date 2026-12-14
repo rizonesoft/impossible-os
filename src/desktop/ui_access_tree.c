@@ -27,6 +27,7 @@
 #include "kernel/klog.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/sched/spinlock.h"
+#include "kernel/sched/task.h"
 #include "kernel/smp.h"
 #include "libc/string.h"
 
@@ -106,6 +107,7 @@ typedef struct {
     uint32_t            next_prov_gen;
     int32_t             active_prov_slot;
     uint32_t            active_prov_cpu;
+    struct thread      *active_prov_thread;
     ui_node_id_t        focused_node_id;
 } uia_state_t;
 
@@ -973,6 +975,7 @@ static int uia_snapshot_one_window(int32_t h, uia_win_stage_t *ws)
             prov_ctx = p->ctx;
             s_uia->active_prov_slot = (int32_t)i;
             s_uia->active_prov_cpu = smp_cpu_id();
+            s_uia->active_prov_thread = thread_current();
             break;
         }
     }
@@ -985,6 +988,7 @@ static int uia_snapshot_one_window(int32_t h, uia_win_stage_t *ws)
         {
             uia_text_provider_t *p = &s_uia->text_providers[prov_idx];
             s_uia->active_prov_slot = -1;
+            s_uia->active_prov_thread = (struct thread *)0;
             if (p->in_flight > 0u)
                 p->in_flight--;
 
@@ -1396,6 +1400,26 @@ void ui_access_test_reset(void)
 
 /* ---- Text-surface provider registration (with callback-safe deferred retirement) ---- */
 
+static int uia_is_self_callback_locked(int slot)
+{
+    struct thread *cur;
+
+    if (s_uia->active_prov_slot != slot)
+        return 0;
+    cur = thread_current();
+    if (s_uia->active_prov_thread != (struct thread *)0)
+        return (cur == s_uia->active_prov_thread) ? 1 : 0;
+    return (smp_cpu_id() == s_uia->active_prov_cpu) ? 1 : 0;
+}
+
+static void uia_drain_wait(void)
+{
+    if (thread_current() != (struct thread *)0)
+        yield();
+    else
+        __builtin_ia32_pause();
+}
+
 int ui_access_register_text_provider(int32_t window_handle, uint32_t window_gen,
                                      ui_text_surface_provider_fn fn, void *ctx)
 {
@@ -1427,9 +1451,8 @@ int ui_access_register_text_provider(int32_t window_handle, uint32_t window_gen,
             uia_text_provider_t *p = &s_uia->text_providers[replace_slot];
             p->retiring = 1u;
             if (p->in_flight > 0u) {
-                /* Callback-context self-replacement: defer swap ONLY on the executing CPU. */
-                if (s_uia->active_prov_slot == replace_slot &&
-                    s_uia->active_prov_cpu == smp_cpu_id()) {
+                /* Callback-context self-replacement: defer swap ONLY for the executing context. */
+                if (uia_is_self_callback_locked(replace_slot)) {
                     p->deferred_remove = 0u;
                     p->pending_replace = 1u;
                     p->pending_fn = fn;
@@ -1439,7 +1462,7 @@ int ui_access_register_text_provider(int32_t window_handle, uint32_t window_gen,
                     return UI_ACCESS_OK;
                 }
                 spin_unlock_irqrestore(&s_uia_lock, flags);
-                __builtin_ia32_pause();
+                uia_drain_wait();
                 continue;
             }
             p->fn = fn;
@@ -1491,9 +1514,8 @@ void ui_access_unregister_text_provider(int32_t window_handle, uint32_t window_g
                 p->retiring = 1u;
                 p->pending_replace = 0u;
                 if (p->in_flight > 0u) {
-                    /* Callback-context self-unregister: defer final cleanup ONLY on executing CPU. */
-                    if (s_uia->active_prov_slot == (int32_t)i &&
-                        s_uia->active_prov_cpu == smp_cpu_id()) {
+                    /* Callback-context self-unregister: defer cleanup ONLY for executing context. */
+                    if (uia_is_self_callback_locked((int)i)) {
                         p->deferred_remove = 1u;
                     } else {
                         busy = 1;
@@ -1512,7 +1534,7 @@ void ui_access_unregister_text_provider(int32_t window_handle, uint32_t window_g
 
         if (!busy)
             return;
-        __builtin_ia32_pause();
+        uia_drain_wait();
     }
 }
 
@@ -1549,26 +1571,48 @@ uint32_t ui_access_rebuild_tree(void)
         return out_nodes;
     }
 
-    /* 1. Capture coherent WM focus + window/control/text-surface snapshots OUTSIDE s_uia_lock.
-     * Revalidate focus_rev and every captured window's generation/rect/flags; retry up to 2x.
+    /* 1. Capture coherent WM focus + complete window membership + controls + text surfaces
+     * OUTSIDE s_uia_lock. Validate focus_rev, ctrl_rev, ALL window slot generations (catching
+     * failed captures, new windows, destroys, and handle reuse), and every window's bounds/flags.
      * If still incoherent after the final attempt, ABORT and preserve the previous revision. */
     {
         int coherent = 0;
+        uint32_t pre_gens[WM_MAX_WINDOWS];
         for (attempt = 0; attempt < 3; attempt++) {
             int32_t post_foc_wh = -1;
             uint32_t post_foc_gen = 0u;
             uint32_t post_foc_rev = 0u;
+            uint32_t pre_ctrl_rev = ctrl_get_revision();
+            int capture_failed = 0;
 
             win_count = 0u;
             wm_snapshot_focused_target(&foc_wh, &foc_gen, &foc_rev);
             for (h = 0; h < WM_MAX_WINDOWS; h++) {
-                if (uia_snapshot_one_window(h, &s_uia->stage_wins[win_count]) == 0)
+                pre_gens[h] = wm_get_window_generation(h);
+                if (pre_gens[h] == 0u)
+                    continue;
+                if (uia_snapshot_one_window(h, &s_uia->stage_wins[win_count]) == 0 &&
+                    s_uia->stage_wins[win_count].gen == pre_gens[h]) {
                     win_count++;
+                } else {
+                    capture_failed = 1;
+                    break;
+                }
             }
 
             wm_snapshot_focused_target(&post_foc_wh, &post_foc_gen, &post_foc_rev);
-            coherent = (post_foc_wh == foc_wh && post_foc_gen == foc_gen &&
-                        post_foc_rev == foc_rev);
+            coherent = (!capture_failed &&
+                        post_foc_wh == foc_wh && post_foc_gen == foc_gen &&
+                        post_foc_rev == foc_rev &&
+                        ctrl_get_revision() == pre_ctrl_rev);
+            if (coherent) {
+                for (h = 0; h < WM_MAX_WINDOWS; h++) {
+                    if (wm_get_window_generation(h) != pre_gens[h]) {
+                        coherent = 0;
+                        break;
+                    }
+                }
+            }
             if (coherent) {
                 for (i = 0; i < win_count; i++) {
                     if (uia_revalidate_window_snapshot(&s_uia->stage_wins[i]) != 0) {
@@ -1717,24 +1761,31 @@ uint32_t ui_access_rebuild_window(int32_t window_handle)
             int32_t post_foc_wh = -1;
             uint32_t post_foc_gen = 0u;
             uint32_t post_foc_rev = 0u;
+            uint32_t pre_ctrl_rev = ctrl_get_revision();
+            uint32_t pre_wgen = wm_get_window_generation(window_handle);
+            int capture_failed = 0;
 
             has_live_win = 0;
             dest_has_focused_ctrl = 0;
             wm_snapshot_focused_target(&foc_wh, &foc_gen, &foc_rev);
-            if (uia_snapshot_one_window(window_handle, &s_uia->stage_wins[0]) == 0)
-                has_live_win = 1;
+            if (pre_wgen != 0u) {
+                if (uia_snapshot_one_window(window_handle, &s_uia->stage_wins[0]) == 0 &&
+                    s_uia->stage_wins[0].gen == pre_wgen) {
+                    has_live_win = 1;
+                } else {
+                    capture_failed = 1;
+                }
+            }
 
-            if (foc_wh >= 0 && foc_wh != window_handle && foc_gen != 0u) {
+            if (!capture_failed && foc_wh >= 0 && foc_wh != window_handle && foc_gen != 0u) {
                 if (ctrl_snapshot_window(foc_wh, foc_gen, &s_uia->stage_dest_cw) == 0 &&
                     s_uia->stage_dest_cw.focused_id >= 0) {
                     int di;
                     for (di = 0; di < s_uia->stage_dest_cw.count && di < CTRL_MAX_PER_WINDOW; di++) {
                         const struct control *dc = &s_uia->stage_dest_cw.controls[di];
-                        if (dc->type != CTRL_NONE &&
-                            dc->id == s_uia->stage_dest_cw.focused_id &&
+                        if (dc->id == s_uia->stage_dest_cw.focused_id &&
                             (dc->state & CTRL_STATE_FOCUSED) &&
-                            (dc->state & CTRL_STATE_ENABLED) &&
-                            (dc->state & CTRL_STATE_VISIBLE)) {
+                            ctrl_is_focusable(dc)) {
                             dest_has_focused_ctrl = 1;
                             dest_ctrl_id = dc->id;
                             dest_ctrl_gen = dc->generation;
@@ -1745,8 +1796,10 @@ uint32_t ui_access_rebuild_window(int32_t window_handle)
             }
 
             wm_snapshot_focused_target(&post_foc_wh, &post_foc_gen, &post_foc_rev);
-            coherent = (post_foc_wh == foc_wh && post_foc_gen == foc_gen &&
-                        post_foc_rev == foc_rev);
+            coherent = (!capture_failed &&
+                        post_foc_wh == foc_wh && post_foc_gen == foc_gen &&
+                        post_foc_rev == foc_rev &&
+                        ctrl_get_revision() == pre_ctrl_rev);
             if (coherent && has_live_win) {
                 if (uia_revalidate_window_snapshot(&s_uia->stage_wins[0]) != 0)
                     coherent = 0;
@@ -1778,18 +1831,29 @@ uint32_t ui_access_rebuild_window(int32_t window_handle)
         s_uia->stage_node_count = s_uia->node_count;
         preferred_focus = s_uia->focused_node_id;
 
-        /* If focus transferred to another window with a focused control, prefer that control. */
-        if (dest_has_focused_ctrl) {
-            for (i = 0; i < UI_ACCESS_MAX_NODES; i++) {
-                const ui_node_t *dn = &s_uia->stage_nodes[i];
-                if (dn->active &&
-                    dn->owner_kind == UI_OWNER_CONTROL &&
-                    dn->window_handle == foc_wh &&
-                    dn->window_gen == foc_gen &&
-                    dn->item_id == dest_ctrl_id &&
-                    dn->item_gen == dest_ctrl_gen) {
-                    preferred_focus = dn->id;
-                    break;
+        /* Reconcile destination window control preference against the live snapshot so
+         * an obsolete/disabled destination control is never retained as focused. */
+        if (foc_wh >= 0 && foc_wh != window_handle) {
+            if (dest_has_focused_ctrl) {
+                preferred_focus = UI_NODE_ID_NONE;
+                for (i = 0; i < UI_ACCESS_MAX_NODES; i++) {
+                    const ui_node_t *dn = &s_uia->stage_nodes[i];
+                    if (dn->active &&
+                        dn->owner_kind == UI_OWNER_CONTROL &&
+                        dn->window_handle == foc_wh &&
+                        dn->window_gen == foc_gen &&
+                        dn->item_id == dest_ctrl_id &&
+                        dn->item_gen == dest_ctrl_gen) {
+                        preferred_focus = dn->id;
+                        break;
+                    }
+                }
+            } else if (preferred_focus != UI_NODE_ID_NONE) {
+                int pf_slot = uia_find_slot_in(s_uia->stage_nodes, preferred_focus);
+                if (pf_slot >= 0 &&
+                    s_uia->stage_nodes[pf_slot].owner_kind == UI_OWNER_CONTROL &&
+                    s_uia->stage_nodes[pf_slot].window_handle == foc_wh) {
+                    preferred_focus = UI_NODE_ID_NONE;
                 }
             }
         }

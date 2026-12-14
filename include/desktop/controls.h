@@ -242,6 +242,14 @@ int ctrl_get_accessible_role(int window_handle, int ctrl_id);
 int ctrl_snapshot_window(int window_handle, uint32_t window_gen,
                          struct ctrl_window *out);
 
+/* Shared focus-eligibility predicate used by ctrl_set_focus, ctrl_handle_mouse,
+ * ctrl_has_focused_control, and ui_access_tree.c so input routing and UIA agree. */
+int ctrl_is_focusable(const struct control *c);
+
+/* Monotonic control-pool mutation revision incremented under s_ctrl_lock on
+ * every create, destroy, focus, enable, text, scroll, or metadata change. */
+uint32_t ctrl_get_revision(void);
+
 /* Shared canonical metadata/color resolvers used by both ctrl_get_accessible_name,
  * control renderers, and ui_access_tree.c so helpers, pixels, and UIA nodes agree. */
 int  ctrl_resolve_accessible_name(const struct control *c, char *out_buf, uint32_t buf_size);
