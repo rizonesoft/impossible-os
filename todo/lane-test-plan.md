@@ -18,6 +18,7 @@ The rows lanes 1 to 3 need before they are tested properly: the runner hands int
 | [x]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes                        | none  |    16 |
 | [x]  | `D00 T11 §22` | Receipt binding and worker handoff: transcript, lock and manifest fixes                     | none  |    20 |
 | [ ]  | `D00 T11 §23` | Integration check scope: path equivalence, stalled checks and guest locks                   | none  |    22 |
+| [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                                        | none  |     4 |
 | [ ]  | `D00 T11 §31` | Shadow report: bounded line alignment                                                       | none  |     2 |
 | [ ]  | `D00 T11 §32` | Integrator checkout: symbolic targets and Git metadata trust                                | none  |     3 |
 | [x]  | `D00 T11 §33` | Live candidates: ambiguous handoff records and stamp cost                                   | none  |    18 |
@@ -26,9 +27,8 @@ The rows lanes 1 to 3 need before they are tested properly: the runner hands int
 | [ ]  | `D00 T11 §36` | Live candidates: Git read failures and deadline misclassification                           | none  |     2 |
 | [ ]  | `D00 T11 §37` | A handoff that changes an item count still carries its review chain                         | none  |     5 |
 | [ ]  | `D00 T12 §4`  | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated        | none  |     4 |
-| [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                                        | none  |     4 |
 | [ ]  | `D00 T11 §44` | Every imported source updates itself                                                        | none  |     8 |
 | [ ]  | `D00 T11 §55` | A waiting worker blocks on the bus instead of polling with model turns                      | none  |     4 |
 | [ ]  | `D00 T11 §56` | Plan tracks are hand-written: no merge, rollback or patch identity treats them as generated | none  |     5 |
 
-<!-- track: end sha256=1f7deef47294e3223b5da3332f595ca0a6c40b82c3916c32274cf6acee06b215 -->
+<!-- track: end sha256=9163495e81eec7aac8d2596ebe583027d7189c6f4aec08f6df8f5efe1074e9f1 -->
