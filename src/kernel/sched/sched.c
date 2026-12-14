@@ -815,6 +815,18 @@ static void sched_thread_cleanup_wait_state(struct thread *thr)
         if (pclose)
             obp_release_pending_close_req(pclose);
     }
+    {
+        void *io_ev = __atomic_exchange_n(&thr->nt_io_comp_event,
+                                          (void *)0, __ATOMIC_ACQ_REL);
+        if (io_ev)
+            ObDereferenceObject(io_ev);
+    }
+    {
+        void *io_fo = __atomic_exchange_n(&thr->nt_io_pinned_file,
+                                          (void *)0, __ATOMIC_ACQ_REL);
+        if (io_fo)
+            ObDereferenceObject(io_fo);
+    }
 }
 
 void sched_task_retire_all(struct task *t)

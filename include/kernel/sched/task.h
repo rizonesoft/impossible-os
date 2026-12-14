@@ -365,6 +365,8 @@ struct thread {
     void       *wait_pinned_objs[64]; /* pinned Ob bodies held across an NT wait */
     uint32_t    wait_pinned_count;  /* count of pinned Ob bodies (released on retire) */
     void       *pending_close_req;  /* caller ref to sys_wq async file-close req (non-blocking drop on cancel) */
+    void       *nt_io_pinned_file;  /* pinned FILE_OBJECT* held across active NtReadFile/NtWriteFile */
+    void       *nt_io_comp_event;   /* pinned EVENT_OBJECT* held across nt_io_completion_begin..end */
     /* Cancellation-safe private task/fork construction record (unwound exactly
      * once by task_abort_create_txn() if this thread is retired mid-create). */
     struct {
@@ -786,7 +788,10 @@ struct task {
     uint8_t  nt_auto_reap;          /* 1 for NtCreateProcess children: defer off-CPU reap to sys_wq */
     uint8_t  cleaned_up;            /* atomic exactly-once guard for task_cleanup() */
     uint8_t  published;             /* 1 once slot construction finished and PID is visible */
-    work_item_t reap_work;          /* caller-owned work item for off-CPU NT process reaping */
+    uint8_t  reap_enqueued;         /* atomic 0->1 guard so reap_work is never double-enqueued */
+    uint8_t  reap_done_inited;      /* 1 once reap_done event is initialized */
+    work_item_t reap_work;          /* caller-owned work item for off-CPU process reaping */
+    event_t  reap_done;             /* signaled by sys_wq once task_cleanup finishes */
     /* What joining `job` folded from this task's usage into the job's quota
      * block (kernel/quota/quota.h). Published with the membership and consumed
      * by the detach, both under job_lock, so exactly one detacher withdraws it.

@@ -252,16 +252,52 @@ static NTSTATUS nt_io_vfs_error(const struct vfs_node *node, int writing)
     return STATUS_IO_DEVICE_ERROR;
 }
 
-/* The FILE_OBJECT of a handle, or NULL. */
-static FILE_OBJECT *nt_io_file(HANDLE fd, HANDLE_TABLE_ENTRY **entry_out)
+/* Atomically look up, validate access, pin via ObReferenceObjectSafe, and
+ * register FILE_OBJECT in cur_thr->nt_io_pinned_file under local_irq_save so
+ * concurrent NtClose cannot free the object while I/O holds pos_lock, and
+ * cancellation releases the pin cleanly without leaking. */
+static FILE_OBJECT *nt_io_file_pin(HANDLE fd, int want_pipe_end, uint32_t want_vfs_access)
 {
+    uint64_t pf = local_irq_save();
+    struct thread *cur_thr = thread_current();
     HANDLE_TABLE_ENTRY *entry = ObpLookupHandle(&task_current()->handle_table, fd);
-    void *body = entry ? __atomic_load_n(&entry->object, __ATOMIC_ACQUIRE) : (void *)0;
+    void *body = entry ? entry->object : (void *)0;
+    FILE_OBJECT *fo;
 
-    if (!body || OB_HEADER_FROM_BODY(body)->type != ObpFileType)
+    if (!body || OB_HEADER_FROM_BODY(body)->type != ObpFileType) {
+        local_irq_restore(pf);
         return (FILE_OBJECT *)0;
-    *entry_out = entry;
-    return (FILE_OBJECT *)body;
+    }
+    fo = (FILE_OBJECT *)body;
+    if (fo->pipe_id < 0 && !fo->vfs_node) {
+        local_irq_restore(pf);
+        return (FILE_OBJECT *)0;
+    }
+    if (fo->pipe_id >= 0 ? fo->pipe_end != want_pipe_end
+                         : !ob_file_handle_may(entry, want_vfs_access)) {
+        local_irq_restore(pf);
+        return (FILE_OBJECT *)0;
+    }
+    if (ObReferenceObjectSafe(body) != 0) {
+        local_irq_restore(pf);
+        return (FILE_OBJECT *)0;
+    }
+    if (cur_thr)
+        __atomic_store_n(&cur_thr->nt_io_pinned_file, body, __ATOMIC_RELEASE);
+    local_irq_restore(pf);
+    return fo;
+}
+
+static void nt_io_file_unpin(FILE_OBJECT *fo)
+{
+    uint64_t pf = local_irq_save();
+    struct thread *cur_thr = thread_current();
+    void *claimed = cur_thr
+        ? __atomic_exchange_n(&cur_thr->nt_io_pinned_file, (void *)0, __ATOMIC_ACQ_REL)
+        : (void *)fo;
+    local_irq_restore(pf);
+    if (claimed)
+        ObDereferenceObject(claimed);
 }
 
 /* ---- NtCreateFile / NtOpenFile ------------------------------------------
@@ -551,56 +587,63 @@ static NTSTATUS nt_write_file(uint64_t a1, uint64_t a2, uint64_t a3,
     }
 
     if (fd != (HANDLE)STDOUT_FD) {
-        HANDLE_TABLE_ENTRY *entry = (HANDLE_TABLE_ENTRY *)0;
-        FILE_OBJECT *fo = nt_io_file(fd, &entry);
+        FILE_OBJECT *fo = nt_io_file_pin(fd, PIPE_WRITE, VFS_O_WRITE);
         uint64_t pos = 0;
         int to_end = 0;
 
-        if (!fo || (fo->pipe_id < 0 && !fo->vfs_node))
+        if (!fo)
             goto bad_handle;
 
-        /* Pipe direction and VFS access gates, as in ob_file_write: only the
-         * write end of a pipe writes, and a file needs VFS_O_WRITE. */
-        if (fo->pipe_id >= 0 ? fo->pipe_end != PIPE_WRITE
-                             : !ob_file_handle_may(entry, VFS_O_WRITE))
-            goto bad_handle;
         if (!ubuf || len == 0) {
+            nt_io_file_unpin(fo);
             nt_iosb(iosb, STATUS_SUCCESS, 0);
             return STATUS_SUCCESS;
         }
         kb = nt_io_buf_get(len, &kn);
         if (!kb) {
+            nt_io_file_unpin(fo);
             nt_iosb(iosb, STATUS_INSUFFICIENT_RESOURCES, 0);
             return STATUS_INSUFFICIENT_RESOURCES;
         }
 
         if (fo->pipe_id >= 0) {
-            while (done < len) {
-                uint32_t n = (len - done < kn) ? (uint32_t)(len - done) : kn;
-                int32_t w;
+            int32_t pipe_id = __atomic_load_n(&fo->pipe_id, __ATOMIC_ACQUIRE);
+            if (pipe_id < 0) {
+                st = STATUS_PIPE_BROKEN;
+            } else {
+                while (done < len) {
+                    uint32_t n = (len - done < kn) ? (uint32_t)(len - done) : kn;
+                    int32_t w;
 
-                st = nt_get(kb, ubuf + done, n);
-                if (!NT_SUCCESS(st))
-                    break;
-                w = pipe_write(fo->pipe_id, kb, n);
-                if (w < 0) {
-                    st = STATUS_PIPE_BROKEN;
-                    break;
+                    st = nt_get(kb, ubuf + done, n);
+                    if (!NT_SUCCESS(st))
+                        break;
+                    w = pipe_write(pipe_id, kb, n);
+                    if (w < 0) {
+                        st = STATUS_PIPE_BROKEN;
+                        break;
+                    }
+                    done += (uint64_t)w;
+                    if ((uint32_t)w < n)
+                        break;
                 }
-                done += (uint64_t)w;
-                if ((uint32_t)w < n)
-                    break;
             }
         } else {
-            struct vfs_node *node = fo->vfs_node;
+            struct vfs_node *node;
             int held;
 
             /* The position is chosen, written at and moved as one step of
              * this file object (pos_lock), then of the node (write_lock).
-             * An explicit ByteOffset is used for this call; the handle
-             * position becomes where the bytes went only once they are
-             * written, so a refused offset never sticks to the handle. */
+             * Re-check fo->vfs_node under pos_lock so a concurrent last close
+             * cannot leave us operating on a cleared node. */
             mutex_lock(&fo->pos_lock);
+            node = __atomic_load_n(&fo->vfs_node, __ATOMIC_ACQUIRE);
+            if (!node) {
+                mutex_unlock(&fo->pos_lock);
+                nt_io_buf_put(kb, kn);
+                nt_io_file_unpin(fo);
+                goto bad_handle;
+            }
             held = vfs_write_begin(node);
             pos = fo->offset;
             if (byte_offset && *byte_offset == FILE_WRITE_TO_END_OF_FILE)
@@ -636,6 +679,7 @@ static NTSTATUS nt_write_file(uint64_t a1, uint64_t a2, uint64_t a3,
             mutex_unlock(&fo->pos_lock);
         }
         nt_io_buf_put(kb, kn);
+        nt_io_file_unpin(fo);
         if (done)
             task_acct_note_write_io(task_current(), done);
         return nt_io_result(iosb, st, done);
@@ -724,29 +768,28 @@ static NTSTATUS nt_read_file(uint64_t a1, uint64_t a2, uint64_t a3,
     }
 
     if (fd != (HANDLE)STDIN_FD) {
-        HANDLE_TABLE_ENTRY *entry = (HANDLE_TABLE_ENTRY *)0;
-        FILE_OBJECT *fo = nt_io_file(fd, &entry);
+        FILE_OBJECT *fo = nt_io_file_pin(fd, PIPE_READ, VFS_O_READ);
         uint64_t pos;
 
-        if (!fo || (fo->pipe_id < 0 && !fo->vfs_node))
-            goto bad_handle;
-        if (fo->pipe_id >= 0 ? fo->pipe_end != PIPE_READ
-                             : !ob_file_handle_may(entry, VFS_O_READ))
+        if (!fo)
             goto bad_handle;
         if (!ubuf || len == 0) {
+            nt_io_file_unpin(fo);
             nt_iosb(iosb, STATUS_SUCCESS, 0);
             return STATUS_SUCCESS;
         }
         kb = nt_io_buf_get(len, &kn);
         if (!kb) {
+            nt_io_file_unpin(fo);
             nt_iosb(iosb, STATUS_INSUFFICIENT_RESOURCES, 0);
             return STATUS_INSUFFICIENT_RESOURCES;
         }
 
         if (fo->pipe_id >= 0) {
+            int32_t pipe_id = __atomic_load_n(&fo->pipe_id, __ATOMIC_ACQUIRE);
             /* A pipe read returns what is there once the first byte is: one
              * buffer's worth. */
-            int32_t r = pipe_read(fo->pipe_id, kb, kn);
+            int32_t r = (pipe_id >= 0) ? pipe_read(pipe_id, kb, kn) : -1;
 
             if (r < 0) {
                 st = STATUS_PIPE_BROKEN;
@@ -756,13 +799,19 @@ static NTSTATUS nt_read_file(uint64_t a1, uint64_t a2, uint64_t a3,
                     done = (uint64_t)r;
             }
         } else {
-            struct vfs_node *node = fo->vfs_node;
+            struct vfs_node *node;
 
             /* Choosing the position, reading and moving it are one step of
-             * the file object (pos_lock). An explicit ByteOffset is used
-             * for this call; the handle moves only by bytes the caller
-             * received. */
+             * the file object (pos_lock). Re-check fo->vfs_node under pos_lock
+             * so a concurrent last close cannot leave us reading a cleared node. */
             mutex_lock(&fo->pos_lock);
+            node = __atomic_load_n(&fo->vfs_node, __ATOMIC_ACQUIRE);
+            if (!node) {
+                mutex_unlock(&fo->pos_lock);
+                nt_io_buf_put(kb, kn);
+                nt_io_file_unpin(fo);
+                goto bad_handle;
+            }
             pos = fo->offset;
             if (byte_offset && *byte_offset != FILE_USE_FILE_POINTER_POSITION)
                 pos = *byte_offset;
@@ -795,6 +844,7 @@ static NTSTATUS nt_read_file(uint64_t a1, uint64_t a2, uint64_t a3,
             mutex_unlock(&fo->pos_lock);
         }
         nt_io_buf_put(kb, kn);
+        nt_io_file_unpin(fo);
         if (done)
             task_acct_note_read_io(task_current(), done);
         return nt_io_result(iosb, st, done);
@@ -803,27 +853,31 @@ bad_handle:
         return STATUS_INVALID_HANDLE;
     }
 
-    /* stdin: block for the first character, then take what is waiting. */
-    kb = nt_io_buf_get(len, &kn);
-    if (!kb) {
-        nt_iosb(iosb, STATUS_INSUFFICIENT_RESOURCES, 0);
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-    for (;;) {
-        char c = nt_stdin_trygetchar();
+    /* stdin: block for the first character BEFORE allocating kb so terminating
+     * a blocked reader leaks zero kernel buffer (completion event is released
+     * by sched_thread_cleanup_wait_state via thr->nt_io_comp_event). */
+    {
+        char first_c = 0;
 
-        if (c != 0) {
-            kb[done++] = (uint8_t)c;
-            break;
+        for (;;) {
+            first_c = nt_stdin_trygetchar();
+            if (first_c != 0)
+                break;
+            /* Block off the run queue for a short monotonic interval instead of
+             * busy-yielding at level 20 so lower-priority threads (21..39) always
+             * make progress while stdin is idle. */
+            {
+                static event_t s_nt_stdin_dummy_ev =
+                    EVENT_INIT("nt_stdin_poll", EVENT_AUTO_RESET, 0);
+                (void)event_wait_timeout(&s_nt_stdin_dummy_ev, 5u);
+            }
         }
-        /* Block off the run queue for a short monotonic interval instead of
-         * busy-yielding at level 20 so lower-priority threads (21..39) always
-         * make progress while stdin is idle. */
-        {
-            static event_t s_nt_stdin_dummy_ev =
-                EVENT_INIT("nt_stdin_poll", EVENT_AUTO_RESET, 0);
-            (void)event_wait_timeout(&s_nt_stdin_dummy_ev, 5u);
+        kb = nt_io_buf_get(len, &kn);
+        if (!kb) {
+            nt_iosb(iosb, STATUS_INSUFFICIENT_RESOURCES, 0);
+            return STATUS_INSUFFICIENT_RESOURCES;
         }
+        kb[done++] = (uint8_t)first_c;
     }
     while (done < kn) {
         char c = nt_stdin_trygetchar();

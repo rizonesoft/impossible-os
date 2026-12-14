@@ -394,6 +394,13 @@ int ObpFreeHandle(HANDLE_TABLE *table, HANDLE handle)
         is_file = (ObpFileType && hdr->type == ObpFileType);
         on_sys_wq = (sys_wq && cur && cur->pid == (uint32_t)sys_wq->worker_pid);
 
+        /* Degraded boot without sys_wq: never detach a cancellable user
+         * thread's last file handle without a durable close executor. */
+        if (is_file && hdr->handle_count <= 1u && !sys_wq && cur && cur->cr3 != 0) {
+            local_irq_restore(pf);
+            return -1;
+        }
+
         /* Handle event tracing (S15) */
         if (g_ob_handle_trace) {
             klog(LOG_DEBUG, "ob", "HANDLE FREE PID=%u H=0x%x obj=%p type=%s",

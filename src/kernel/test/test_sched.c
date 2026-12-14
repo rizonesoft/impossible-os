@@ -42,6 +42,7 @@
 #include "kernel/sched/event.h"
 #include "kernel/ob/ob.h"
 #include "kernel/ob/ob_file.h"
+#include "kernel/ipc/pipe.h"
 #include "kernel/ob/ob_ns.h"
 #include "kernel/ob/ob_mutex.h"
 #include "kernel/ob/ob_process.h"
@@ -4445,17 +4446,24 @@ out_free:
     }
 }
 
-/* Regression: cancellation-safe last-handle FILE_OBJECT close via embedded
- * FILE_OBJECT::close_work (workqueue_enqueue_item) succeeds even when sys_wq's
- * 64-node shared pool is completely exhausted, completes synchronously, and
- * never double-dereferences or leaks the handle slot. */
+/* Regression: (1) isolated workqueue caller-owned item succeeds even when the
+ * 64-node shared pool is exhausted (never mutating live sys_wq->free_head);
+ * (2) ObpFreeHandle on an observable pipe FILE_OBJECT runs file_on_close
+ * exactly once on sys_wq (clearing fo->pipe_id to -1) and drops exactly the
+ * handle reference (leaving only the test's retained reference). */
+static void test_exh_dummy_work(void *arg)
+{
+    volatile uint32_t *cnt = (volatile uint32_t *)arg;
+    if (cnt)
+        __atomic_add_fetch(cnt, 1u, __ATOMIC_ACQ_REL);
+}
+
 static void test_sched_async_file_close_pool_exhausted_and_once(void)
 {
     struct task *cur = task_current();
     FILE_OBJECT *fo = NULL;
     HANDLE h;
-    uint64_t wqf;
-    work_item_t *saved_free = NULL;
+    int pipe_id;
     int rc;
 
     if (!cur || !ObpFileType || !sys_wq) {
@@ -4463,37 +4471,74 @@ static void test_sched_async_file_close_pool_exhausted_and_once(void)
         return;
     }
 
+    /* Part 1: isolated workqueue with exhausted 64-node pool still accepts and
+     * runs a caller-owned workqueue_enqueue_item without touching sys_wq. */
+    {
+        workqueue_t *twq = workqueue_create("test_exh_wq");
+        TEST_ASSERT(twq != (workqueue_t *)0, "created isolated workqueue for exhaustion test");
+        if (twq) {
+            work_item_t owned_item;
+            volatile uint32_t owned_ran = 0u;
+            uint32_t i;
+            /* Fill all 64 pool nodes while holding twq->lock_flag? Better: enqueue
+             * 64 pooled items, then enqueue 1 caller-owned item and flush. */
+            for (i = 0; i < WQ_POOL_SIZE; i++)
+                (void)workqueue_enqueue(twq, test_exh_dummy_work, (void *)0);
+            rc = workqueue_enqueue_item(twq, &owned_item, test_exh_dummy_work, (void *)&owned_ran);
+            TEST_ASSERT_EQ(rc, 1, "caller-owned workqueue_enqueue_item returned 1 even with full pool");
+            workqueue_flush(twq);
+            TEST_ASSERT_EQ(__atomic_load_n(&owned_ran, __ATOMIC_ACQUIRE), 1u,
+                           "caller-owned item executed exactly once on isolated workqueue");
+            workqueue_destroy(twq);
+        }
+    }
+
+    /* Part 2: observable pipe FILE_OBJECT closed via ObpFreeHandle on live
+     * sys_wq runs file_on_close exactly once and releases exactly 1 ref. */
+    {
+        int pfds[2] = { -1, -1 };
+        rc = pipe_create(pfds);
+        pipe_id = (rc == 0) ? pfds[0] : -1;
+    }
+    TEST_ASSERT(pipe_id >= 0, "pipe_create succeeded for observable async close");
+    if (pipe_id < 0)
+        return;
+
     fo = (FILE_OBJECT *)ob_alloc_object(ObpFileType);
     TEST_ASSERT(fo != (FILE_OBJECT *)0, "ob_alloc_object(ObpFileType) succeeded");
-    if (!fo)
+    if (!fo) {
+        pipe_close(pipe_id, PIPE_READ);
+        pipe_close(pipe_id, PIPE_WRITE);
         return;
-    fo->pipe_id = -1;
+    }
+    fo->pipe_id  = pipe_id;
+    fo->pipe_end = PIPE_WRITE;
     fo->vfs_node = NULL;
 
+    /* Retain the creation reference as our test pin (ref_count = 1), then
+     * ObpAllocateHandle adds the handle reference (ref_count = 2). */
     h = ObpAllocateHandle(&cur->handle_table, fo, 0x001F01FFu, 0);
-    /* Drop creation ref so the handle slot holds the sole reference. */
-    ObDereferenceObject(fo);
-    TEST_ASSERT(h >= 0, "ObpAllocateHandle for FILE_OBJECT succeeded");
-    if (h < 0)
+    TEST_ASSERT(h >= 0, "ObpAllocateHandle for pipe FILE_OBJECT succeeded");
+    if (h < 0) {
+        ObDereferenceObject(fo);
+        pipe_close(pipe_id, PIPE_READ);
         return;
-
-    /* Exhaust sys_wq's 64-node shared pool before closing the file handle. */
-    spin_lock_irqsave((spinlock_t *)&sys_wq->lock_flag, &wqf);
-    saved_free = sys_wq->free_head;
-    sys_wq->free_head = (work_item_t *)0;
-    spin_unlock_irqrestore((spinlock_t *)&sys_wq->lock_flag, wqf);
+    }
 
     rc = ObpFreeHandle(&cur->handle_table, h);
 
-    spin_lock_irqsave((spinlock_t *)&sys_wq->lock_flag, &wqf);
-    sys_wq->free_head = saved_free;
-    spin_unlock_irqrestore((spinlock_t *)&sys_wq->lock_flag, wqf);
-
-    TEST_ASSERT_EQ(rc, 0, "ObpFreeHandle(FILE_OBJECT) succeeded with exhausted sys_wq pool");
+    TEST_ASSERT_EQ(rc, 0, "ObpFreeHandle(pipe FILE_OBJECT) succeeded via sys_wq");
     TEST_ASSERT(ObpLookupHandle(&cur->handle_table, h) == (HANDLE_TABLE_ENTRY *)0,
                 "closed FILE_OBJECT handle slot is cleared");
     TEST_ASSERT(thread_current()->pending_close_req == (void *)0,
                 "pending_close_req cleared cleanly after synchronous async close");
+    TEST_ASSERT_EQ(__atomic_load_n(&fo->pipe_id, __ATOMIC_ACQUIRE), -1,
+                   "file_on_close ran on sys_wq and cleared fo->pipe_id to -1");
+    TEST_ASSERT_EQ(atomic_read(&OB_HEADER_FROM_BODY(fo)->ref_count), 1,
+                   "sys_wq and caller released handle+wait refs leaving exactly test ref=1");
+
+    ObDereferenceObject(fo);
+    pipe_close(pipe_id, PIPE_READ);
 }
 
 void test_register_sched(void)

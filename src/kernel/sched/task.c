@@ -4768,15 +4768,34 @@ static void task_reap_work_fn(void *arg)
         return;
     }
     task_cleanup(t->pid);
+    if (t->reap_done_inited)
+        event_set(&t->reap_done);
+}
+
+static void task_enqueue_reap_work(struct task *t)
+{
+    uint64_t pf;
+    if (!t || t->pid == 0 || !sys_wq)
+        return;
+    if (__atomic_load_n(&t->cleaned_up, __ATOMIC_ACQUIRE) != 0u)
+        return;
+    pf = local_irq_save();
+    if (!t->reap_done_inited) {
+        event_init(&t->reap_done, "task_reap", EVENT_MANUAL_RESET, 0);
+        t->reap_done_inited = 1;
+    }
+    if (__atomic_exchange_n(&t->reap_enqueued, 1u, __ATOMIC_ACQ_REL) == 0u) {
+        if (workqueue_enqueue_item(sys_wq, &t->reap_work, task_reap_work_fn, t) == 0)
+            __atomic_store_n(&t->reap_enqueued, 0u, __ATOMIC_RELEASE);
+    }
+    local_irq_restore(pf);
 }
 
 static void task_schedule_auto_reap(struct task *t)
 {
     if (!t || !t->nt_auto_reap || t->pid == 0 || !sys_wq)
         return;
-    if (__atomic_load_n(&t->cleaned_up, __ATOMIC_ACQUIRE) != 0u)
-        return;
-    workqueue_enqueue_item(sys_wq, &t->reap_work, task_reap_work_fn, t);
+    task_enqueue_reap_work(t);
 }
 
 void task_terminate_remote(struct task *t, int32_t exit_code)
@@ -4975,11 +4994,26 @@ void task_reclaim_unpublished_slot(uint32_t pid)
 
 void task_cleanup(uint32_t pid)
 {
+    struct task *cur = task_current();
+
     if (pid >= num_tasks || pid == 0)
         return;
 
     if (tasks[pid].state != TASK_DEAD)
         return;
+
+    /* Delegate reaping to the live, uncancellable sys_wq worker when called
+     * from any other task (e.g. a parent in SYS_WAITPID) so sibling
+     * termination mid-waitpid can never strand a half-cleaned child with
+     * cleaned_up=1 and unclosed file handles / share reservations. */
+    if (sys_wq && cur && cur->pid != (uint32_t)sys_wq->worker_pid) {
+        if (__atomic_load_n(&tasks[pid].cleaned_up, __ATOMIC_ACQUIRE) != 0u)
+            return;
+        task_enqueue_reap_work(&tasks[pid]);
+        if (tasks[pid].reap_done_inited)
+            event_wait(&tasks[pid].reap_done);
+        return;
+    }
 
     /* Exactly-once guard: concurrent or repeated callers (waitpid + kworker
      * reaper) never double-free stacks, handle tables, or address spaces. */

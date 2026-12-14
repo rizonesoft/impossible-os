@@ -354,6 +354,8 @@ static NTSTATUS NtTerminateProcess_handler(uint64_t a1, uint64_t a2)
     t = task_from_handle(handle);
     if (!t)
         return STATUS_INVALID_HANDLE;
+    if (sys_wq && t->pid == (uint32_t)sys_wq->worker_pid)
+        return STATUS_ACCESS_DENIED;
 
     /* pledge: self-termination is survival-core, but terminating ANOTHER process
      * requires the `proc` category (matching the legacy SYS_KILL gate). The
@@ -408,6 +410,8 @@ static NTSTATUS NtTerminateThread_handler(uint64_t a1, uint64_t a2)
     thr = thread_from_handle(handle, &owner);
     if (!thr)
         return STATUS_INVALID_HANDLE;
+    if (owner && sys_wq && owner->pid == (uint32_t)sys_wq->worker_pid)
+        return STATUS_ACCESS_DENIED;
 
     /* pledge: terminating a thread in ANOTHER process requires `proc`, like
      * NtTerminateProcess and SYS_KILL. Own-thread termination is core. Snapshot
@@ -479,6 +483,8 @@ static NTSTATUS NtSuspendThread_handler(uint64_t a1, uint64_t a2)
     thr = thread_from_handle(handle, &owner);
     if (!thr)
         return STATUS_INVALID_HANDLE;
+    if (owner && sys_wq && owner->pid == (uint32_t)sys_wq->worker_pid)
+        return STATUS_ACCESS_DENIED;
 
     other = thr != thread_current();
     if (other)
@@ -527,6 +533,8 @@ static NTSTATUS NtResumeThread_handler(uint64_t a1, uint64_t a2)
     thr = thread_from_handle(handle, &owner);
     if (!thr)
         return STATUS_INVALID_HANDLE;
+    if (owner && sys_wq && owner->pid == (uint32_t)sys_wq->worker_pid)
+        return STATUS_ACCESS_DENIED;
 
     {
         int need_enqueue = 0;

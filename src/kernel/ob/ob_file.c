@@ -39,9 +39,14 @@ static void file_on_close(void *body, uint32_t handle_count)
     if (pid >= 0)
         pipe_close(pid, fo->pipe_end);
 
+    /* Serialize VFS node close with active NtReadFile/NtWriteFile holding
+     * fo->pos_lock (same lock order: fo->pos_lock -> VFS/IXFS vol_mutex) so a
+     * concurrent last close never closes the VFS node under in-flight I/O. */
+    mutex_lock(&fo->pos_lock);
     node = __atomic_exchange_n(&fo->vfs_node, NULL, __ATOMIC_ACQ_REL);
     if (node)
         ob_file_close_node(fo, node);
+    mutex_unlock(&fo->pos_lock);
 }
 
 /*
