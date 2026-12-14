@@ -135,7 +135,7 @@ Replace the fixed 2 MiB first-fit allocator with a growable, SMP-safe heap. Star
   - P3, plan pass at `eef01cbb0`, `todo/03-memory-concurrency/TODO-03-advanced-allocator.md:118-120`
   - Recommendation: Add a synchronized two-CPU growth test near the cap, verify distinct allocations and heap_owns visibility, and reconcile PMM frame and guard counts after the losing candidate is discarded. Include the specified boot-platform checks.
 
-> **Implementation note (lane-13, pending Orchestrator build/test/stamp):** Implemented growable SMP-safe kernel heap in `include/kernel/mm/heap.h`, `src/kernel/mm/heap.c`, `src/kernel/main/boot_storage.c`, and `src/kernel/test/test_heap.c`: append-only `struct heap_segment` linked list with embedded per-segment block-start shadow bitmaps (zero static BSS bitmap), initial 256 KiB segment (`pmm_alloc_contiguous(64 + 1)` keeping the single budgeted initial guard page per `task.c:3144`), on-demand request-sized 256 KiB-aligned growth outside `s_heap_lock` at `PASSIVE_LEVEL` only (no extra guard slots, concurrent-grower retry + clean `pmm_free_contiguous` rollback, `[HEAP] grew to %u KiB` log), per-segment isolated free lists so coalescing and `krealloc` never cross segment boundaries, lock-free acquire/release `heap_owns()`, RDRAND-seeded trailing segment canary checked on every `kfree`/`kfree_tagged`/`krealloc` (`HEAP_FAULT_SEGMENT_CANARY`), `heap_apply_registry_config()` wired after `registry_populate_defaults()` reading `HKLM\SYSTEM\Memory\HeapMaxMiB` (default 16 MiB, clamped `[1, 256]` MiB), and 5 new unit tests in `test_heap.c`.
+> **Implementation note (lane-13, pending Orchestrator build/test/stamp):** Implemented growable SMP-safe kernel heap in `include/kernel/mm/heap.h`, `src/kernel/mm/heap.c`, `include/kernel/config.h`, `src/kernel/config.c`, `src/kernel/registry.c`, `src/kernel/main/boot_storage.c`, and `src/kernel/test/test_heap.c`: append-only `struct heap_segment` linked list with embedded 4-level (L0-L3) per-segment block-start bitmaps (zero static BSS bitmap), 1024-entry PMM-backed O(1) segment table, 31 exact 16-byte small bins (16..496 B, O(1)) + intrusive iterative O(log N) best-fit randomized Treap (>=512 B) + O(1) `heap_get_free()`, initial 256 KiB segment (`pmm_alloc_contiguous(64 + 1)` keeping the single budgeted initial guard page per `task.c:3144`), on-demand request-sized 256 KiB-aligned growth outside `s_heap_lock` at `PASSIVE_LEVEL` only (direct `new_seg->first_block` claim, concurrent-grower retry + clean `pmm_free_contiguous` rollback, `[HEAP] grew to %u KiB` log), segment-local O(1) neighbor-only coalescing and `krealloc` (tail-only zeroing + alignment-safe `heap_fast_zero`), lock-free acquire/release `heap_owns()`, RDRAND-seeded trailing segment canary checked on every `kfree`/`kfree_tagged`/`krealloc` (`HEAP_FAULT_SEGMENT_CANARY`), persisted `boot.conf` `heap_max_mib` (0..256) in `kernel_config_t` v2 applied in `heap_init()` before IXFS mount, generation-ordered live `HKLM\SYSTEM\Memory\HeapMaxMiB` propagation in `registry.c` + `heap_apply_registry_config()` in `boot_storage.c`, and 8 new unit tests registered in `test_heap.c` (runtime build/QEMU/VBox verification pending Orchestrator integration).
 
 - [ ] Boot still cannot apply a persisted nondefault heap cap
   - P2, plan pass at `c9e77e19c`, `src/kernel/main/boot_storage.c:1309-1311`
@@ -183,6 +183,25 @@ Replace the fixed 2 MiB first-fit allocator with a growable, SMP-safe heap. Star
 - [ ] Timeout recovery remains untested
   - P3, plan pass at `00f8e9cfd`, `src/kernel/test/test_heap.c:1140-1143`
   - Recommendation: Add a deterministic timeout case with a reduced spin budget. Hold each BSP barrier until the corresponding timeout flag is observed, verify the AP has preserved the expected allocation state, then release and drain it. Check cleanup and canaries afterward.
+
+- [ ] [plan-delivery] PMM contiguous allocation still has an unbounded IRQ-off hold
+  - P3, completion pass at `95214e60c`, `todo/03-memory-concurrency/TODO-03-advanced-allocator.md:106-107`
+  - Recommendation: Implement bounded claims and run-availability metadata, with regression coverage for large runs and release churn.
+- [ ] [plan-delivery] Timed-out worker containment remains unresolved
+  - P3, completion pass at `95214e60c`, `todo/03-memory-concurrency/TODO-03-advanced-allocator.md:108-109`
+  - Recommendation: Close the remaining worker window through cooperative cancellation or driver quarantine, or explicitly transfer the outstanding obligation to its owning section with an accurate disposition.
+- [ ] [plan-delivery] The SMP test cannot exercise competing growth publishers
+  - P3, completion pass at `95214e60c`, `src/kernel/test/test_heap.c:976-999`
+  - Recommendation: Coordinate two PASSIVE_LEVEL workers after both acquire candidate segments. Verify one publication, distinct live allocations, ownership on both CPUs and exact PMM reconciliation.
+- [ ] [plan-delivery] Persisted boot-cap regression still stops at parsing
+  - P3, completion pass at `95214e60c`, `src/kernel/test/test_heap.c:768-780`
+  - Recommendation: Add a boot regression with a persisted nondefault cap and a checksummed IXFS volume requiring more than 16 MiB. Verify writable mounting and the effective cap after registry initialization and reboot.
+- [ ] [plan-delivery] Timeout recovery has no deterministic regression
+  - P3, completion pass at `95214e60c`, `src/kernel/test/test_heap.c:1140-1145`
+  - Recommendation: Inject a reduced barrier budget, force each timeout independently, inspect retained allocation state, release and drain the AP, then verify cleanup and canaries.
+- [ ] [record] The implementation note describes an earlier allocator and test count
+  - P3, completion pass at `95214e60c`, `todo/03-memory-concurrency/TODO-03-advanced-allocator.md:138`
+  - Recommendation: Update the implementation note to describe the shared allocation indexes, segment-local coalescing, eight registered tests, early boot configuration and live registry propagation. Keep unexecuted verification explicitly pending.
 
 ---
 
