@@ -1095,11 +1095,13 @@ int ctrl_handle_mouse(int window_handle, int32_t cx, int32_t cy,
 
                 if (cw->focused_id != c->id) {
                     cw->focused_id = c->id;
-                    ctrl_bump_rev_locked();
+                    focus_bumped = 1;
                 }
-                /* Always bump input focus rev on focusable click so live control focus
-                 * supersedes any earlier custom-node focus in the same window. */
-                focus_bumped = 1;
+                /* Always advance this window's semantic focus claim rev so clicking a live
+                 * control supersedes custom-node focus without dropping queued keys on
+                 * redundant same-control clicks. */
+                cw->focus_claim_rev++;
+                ctrl_bump_rev_locked();
 
                 for (j = 0; j < cw->count; j++) {
                     if (cw->controls[j].id == c->id)
@@ -1550,11 +1552,13 @@ void ctrl_set_focus(int window_handle, int ctrl_id)
             if (ctrl_is_focusable(target)) {
                 if (cw->focused_id != ctrl_id) {
                     cw->focused_id = ctrl_id;
-                    ctrl_bump_rev_locked();
+                    changed = 1;
                 }
-                /* Always bump input focus rev so explicit live control focus supersedes
-                 * any previously focused custom semantic node in the same window. */
-                changed = 1;
+                /* Always advance this window's semantic focus claim rev so explicit live
+                 * control focus supersedes custom-node focus without dropping queued keys
+                 * when focused_id did not change. */
+                cw->focus_claim_rev++;
+                ctrl_bump_rev_locked();
                 for (i = 0; i < cw->count; i++) {
                     if (cw->controls[i].id == ctrl_id)
                         cw->controls[i].state |= CTRL_STATE_FOCUSED;
@@ -1867,4 +1871,28 @@ int ctrl_snapshot_window(int window_handle, uint32_t window_gen,
     }
     spin_unlock_irqrestore(&s_ctrl_lock, flags);
     return rc;
+}
+
+uint32_t ctrl_get_window_focus_claim_rev(int window_handle, uint32_t window_gen)
+{
+    uint64_t flags;
+    uint32_t i;
+    uint32_t rev = 0u;
+
+    if (window_gen == 0u || atomic_read(&ctrl_init_state) != CTRL_INIT_READY)
+        return 0u;
+
+    spin_lock_irqsave(&s_ctrl_lock, &flags);
+    if (ctrl_windows) {
+        for (i = 0; i < CTRL_MAX_WINDOWS; i++) {
+            if (ctrl_windows[i].active &&
+                ctrl_windows[i].window_handle == window_handle &&
+                ctrl_windows[i].window_gen == window_gen) {
+                rev = ctrl_windows[i].focus_claim_rev;
+                break;
+            }
+        }
+    }
+    spin_unlock_irqrestore(&s_ctrl_lock, flags);
+    return rev;
 }

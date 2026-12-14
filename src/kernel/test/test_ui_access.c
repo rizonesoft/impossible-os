@@ -7,6 +7,7 @@
 #include "ui_access.h"
 #include "desktop/controls.h"
 #include "desktop/wm.h"
+#include "font_mgr.h"
 #include "kernel/sched/irql.h"
 #include "libc/string.h"
 #include "kernel/test/test.h"
@@ -637,15 +638,43 @@ static void test_uia_textbox_name_stable_across_value_edits(void)
                 }
             }
 
-            /* Exact-width unfocused draw + first-click near right edge + insert 'Z' */
-            ctrl_set_focus(wh, -1);
-            ctrl_set_text(wh, tb_sc, "ABCDEFGH");
-            ctrl_draw(wh, tb_sc);
-            (void)ctrl_handle_mouse(wh, 10 + 54, 140 + 12, 0x01);
-            (void)ctrl_handle_mouse(wh, 10 + 54, 140 + 12, 0x00);
-            TEST_ASSERT_EQ(ctrl_handle_key(wh, 'Z'), 1, "first-click focused textbox accepts key");
-            TEST_ASSERT(ctrl_copy_text(wh, tb_sc, buf, sizeof(buf)) == 9,
-                        "first-click inserted Z into textbox");
+            /* Measured exact-width unfocused draw + first-click near right edge + insert 'Z':
+             * assert exact caret placement ("ABCDEFGHZ") and that redundant same-control focus
+             * does not advance WM's input focus revision (preserving queued keystrokes). */
+            {
+                ttf_font_t *tbf = ttf_get(FONT_UI, 14);
+                int mw = tbf ? ttf_measure_width(tbf, "ABCDEFGH") : 56;
+                uint32_t exact_w = (uint32_t)((mw > 0 ? mw : 56) + 8);
+                int tb_ex = ctrl_create_textbox(wh, 10, 170, exact_w, 24);
+                int32_t fw = -1;
+                uint32_t fg = 0u, rev_a = 0u, rev_b = 0u;
+                TEST_ASSERT(tb_ex >= 0, "create measured exact-width textbox");
+                if (tb_ex >= 0) {
+                    ctrl_set_focus(wh, -1);
+                    ctrl_set_text(wh, tb_ex, "ABCDEFGH");
+                    ctrl_draw(wh, tb_ex);
+                    (void)ctrl_handle_mouse(wh, 10 + (int32_t)exact_w - 5, 170 + 12, 0x01);
+                    (void)ctrl_handle_mouse(wh, 10 + (int32_t)exact_w - 5, 170 + 12, 0x00);
+                    TEST_ASSERT_EQ(ctrl_handle_key(wh, 'Z'), 1, "exact-width first-click accepts key");
+                    TEST_ASSERT_EQ(ctrl_copy_text(wh, tb_ex, buf, sizeof(buf)), 9,
+                                   "exact-width first-click len == 9");
+                    TEST_ASSERT_EQ(strcmp(buf, "ABCDEFGHZ"), 0,
+                                   "exact-width first-click inserted Z at exact end caret");
+
+                    /* Redundant ctrl_set_focus and same-caret click must NOT bump WM focus_rev */
+                    wm_snapshot_focused_target(&fw, &fg, &rev_a);
+                    ctrl_set_focus(wh, tb_ex);
+                    wm_snapshot_focused_target(&fw, &fg, &rev_b);
+                    TEST_ASSERT_EQ(rev_b, rev_a,
+                                   "redundant ctrl_set_focus preserved WM input focus_rev");
+                    (void)ctrl_handle_mouse(wh, 10 + (int32_t)exact_w - 5, 170 + 12, 0x01);
+                    (void)ctrl_handle_mouse(wh, 10 + (int32_t)exact_w - 5, 170 + 12, 0x00);
+                    wm_snapshot_focused_target(&fw, &fg, &rev_b);
+                    TEST_ASSERT_EQ(rev_b, rev_a,
+                                   "redundant same-textbox click preserved WM input focus_rev");
+                    ctrl_destroy(wh, tb_ex);
+                }
+            }
         }
     }
 
@@ -691,6 +720,9 @@ typedef struct {
     int         attempt_reenter;
     int         self_unregister;
     int         self_replace;
+    int         test_irql_in_flight;
+    int         irql_unreg_rc;
+    int         irql_reg_rc;
     int         mutate_geometry;
     int         mutate_ctrl_once;
     int         mutate_ctrl_id;
@@ -716,6 +748,15 @@ static int mock_term_provider(int32_t window_handle, uint32_t window_gen,
     if (st->mutate_geometry) {
         /* Mutate window bounds on every capture to trigger coherence retry abort */
         wm_resize_window(window_handle, 400u + (st->call_count % 7u) * 10u, 300u);
+    }
+    if (st->test_irql_in_flight) {
+        KIRQL old_irql = PASSIVE_LEVEL;
+        st->test_irql_in_flight = 0;
+        KeRaiseIrql(DISPATCH_LEVEL, &old_irql);
+        st->irql_unreg_rc = ui_access_unregister_text_provider(window_handle, window_gen);
+        st->irql_reg_rc = ui_access_register_text_provider(window_handle, window_gen,
+                                                           mock_term_provider, ctx);
+        KeLowerIrql(old_irql);
     }
     if (st->self_unregister) {
         st->self_unregister = 0;
@@ -756,9 +797,9 @@ static void test_uia_text_surface_provider_and_lifecycle(void)
 {
     int w1, w2;
     uint32_t g1, g2;
-    mock_term_state_t ts1 = { "C:\\> dir", 0u, 8u, 0, 0, 0, 0, 0, 0, -1, (void *)0, 0u };
-    mock_term_state_t ts1_new = { "Replaced", 0u, 8u, 0, 0, 0, 0, 0, 0, -1, (void *)0, 0u };
-    mock_term_state_t ts2 = { "Other", 0u, 5u, 0, 0, 0, 0, 0, 0, -1, (void *)0, 0u };
+    mock_term_state_t ts1 = { "C:\\> dir", 0u, 8u, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, (void *)0, 0u };
+    mock_term_state_t ts1_new = { "Replaced", 0u, 8u, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, (void *)0, 0u };
+    mock_term_state_t ts2 = { "Other", 0u, 5u, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, (void *)0, 0u };
     ui_node_id_t surf1, surf_rep, surf_reopen;
     ui_node_t node;
     uint32_t ts2_calls_before;
@@ -882,7 +923,7 @@ static void test_uia_text_surface_provider_and_lifecycle(void)
 
     /* Replacement provider that fails on first capture MUST NOT preserve old provider's content */
     {
-        mock_term_state_t ts_fail_rep = { "ShouldNotShow", 0u, 0u, 1, 0, 0, 0, 0, 0, -1, (void *)0, 0u };
+        mock_term_state_t ts_fail_rep = { "ShouldNotShow", 0u, 0u, 1, 0, 0, 0, 0, 0, 0, 0, 0, -1, (void *)0, 0u };
         TEST_ASSERT_EQ(ui_access_register_text_provider(w1, g1, mock_term_provider, &ts_fail_rep),
                        UI_ACCESS_OK, "replace with failing provider");
         ui_access_rebuild_window(w1);
@@ -920,7 +961,7 @@ static void test_uia_text_surface_provider_and_lifecycle(void)
         ui_node_t s2_before, s2_after;
         uint32_t ts2_before_move = ts2.call_count;
         KIRQL old_irql = PASSIVE_LEVEL;
-        mock_term_state_t ts2_rep = { "ReplacedW2", 0u, 0u, 0, 0, 0, 0, 0, 0, -1, (void *)0, 0u };
+        mock_term_state_t ts2_rep = { "ReplacedW2", 0u, 0u, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, (void *)0, 0u };
 
         memset(&s2_before, 0, sizeof(s2_before));
         memset(&s2_after, 0, sizeof(s2_after));
@@ -928,7 +969,20 @@ static void test_uia_text_surface_provider_and_lifecycle(void)
         TEST_ASSERT_EQ(ui_access_get_node(surf2_id, &s2_before), UI_ACCESS_OK,
                        "initial w2 text surface lookup must succeed");
 
-        /* Elevated-IRQL unregister/register must fail WITHOUT modifying registration */
+        /* In-flight elevated-IRQL unregister/register must fail WITHOUT modifying registration */
+        ts2.test_irql_in_flight = 1;
+        ts2.irql_unreg_rc = UI_ACCESS_OK;
+        ts2.irql_reg_rc = UI_ACCESS_OK;
+        ui_access_rebuild_window(w2);
+        TEST_ASSERT_EQ(ts2.irql_unreg_rc, UI_ACCESS_ERR_INVALID,
+                       "in-flight unregister rejected at DISPATCH_LEVEL");
+        TEST_ASSERT_EQ(ts2.irql_reg_rc, UI_ACCESS_ERR_INVALID,
+                       "in-flight register rejected at DISPATCH_LEVEL");
+        TEST_ASSERT_EQ(ui_access_find_text_surface_node(w2, g2), surf2_id,
+                       "in-flight DISPATCH_LEVEL rejection preserved provider registration");
+        ts2_before_move = ts2.call_count;
+
+        /* Idle elevated-IRQL unregister/register also rejected without modifying registration */
         KeRaiseIrql(DISPATCH_LEVEL, &old_irql);
         TEST_ASSERT_EQ(ui_access_unregister_text_provider(w2, g2), UI_ACCESS_ERR_INVALID,
                        "unregister rejected at DISPATCH_LEVEL");
@@ -1207,10 +1261,12 @@ static void test_uia_custom_subtrees_churn_and_rollback(void)
      * destination and full/target rebuild paths. */
     {
         int tb_f = ctrl_create_textbox(w1, 10, 10, 100, 24);
-        ui_node_id_t tb_fid, c_foc = 0, w2_menu = 0, w2_leaf = 0;
-        ui_node_t mn, ln;
-        TEST_ASSERT(tb_f >= 0, "create textbox for custom focus override test");
+        int tb_bg = ctrl_create_textbox(w2, 10, 10, 100, 24);
+        ui_node_id_t tb_fid, c_foc = 0, w2_menu = 0, w2_leaf = 0, post_move_item = 0;
+        ui_node_t mn, ln, pm;
+        TEST_ASSERT(tb_f >= 0 && tb_bg >= 0, "create textboxes for custom focus override test");
         wm_test_set_focused(w1);
+        ctrl_set_focus(w1, tb_f);
         ui_access_rebuild_tree();
         tb_fid = ui_access_find_control_node(w1, g1, tb_f, ctrl_get_generation(w1, tb_f));
         TEST_ASSERT(tb_fid != UI_NODE_ID_NONE, "tb_f published");
@@ -1228,7 +1284,14 @@ static void test_uia_custom_subtrees_churn_and_rollback(void)
         TEST_ASSERT_EQ(ui_access_upsert_node(&d, &c_foc), UI_ACCESS_OK, "upsert focused custom");
         TEST_ASSERT_EQ(ui_access_get_focused_node_id(), c_foc, "custom item initially focused");
 
-        /* Give live textbox focus -> BOTH partial and full rebuilds must give focus to textbox */
+        /* Background window control focus MUST NOT invalidate active window's custom focus */
+        ctrl_set_focus(w2, tb_bg);
+        ui_access_rebuild_window(w1);
+        TEST_ASSERT_EQ(ui_access_get_focused_node_id(), c_foc,
+                       "background window ctrl_set_focus preserved active custom focus");
+
+        /* Same-window explicit ctrl_set_focus (even when tb_f was already focused_id)
+         * supersedes custom focus in BOTH partial and full rebuilds */
         ctrl_set_focus(w1, tb_f);
         ui_access_rebuild_window(w1);
         TEST_ASSERT_EQ(ui_access_get_focused_node_id(), tb_fid,
@@ -1240,8 +1303,11 @@ static void test_uia_custom_subtrees_churn_and_rollback(void)
                        "full rebuild kept focus on textbox over stale custom");
         TEST_ASSERT_EQ(ui_access_remove_subtree(c_foc), UI_ACCESS_OK, "clean custom focus node");
         ctrl_destroy(w1, tb_f);
+        ctrl_destroy(w2, tb_bg);
 
-        /* Nested custom descendants under w2: translate on move (dest + full), invalidate on resize */
+        /* Nested custom descendants under w2: translate on move (dest + full),
+         * post-move upsert NOT double-translated, minimize/restore effective visibility,
+         * and resize invalidation */
         memset(&d, 0, sizeof(d));
         d.parent_id = w2_id;
         d.owner_kind = UI_OWNER_CUSTOM;
@@ -1261,18 +1327,47 @@ static void test_uia_custom_subtrees_churn_and_rollback(void)
         d.name = "W2MenuItem";
         TEST_ASSERT_EQ(ui_access_upsert_node(&d, &w2_leaf), UI_ACCESS_OK, "upsert nested w2 item");
 
-        /* Destination move path: move w2 (+25, +35), focus w2, refresh ONLY w1 */
+        /* Destination move path: move w2 (+25, +35), upsert fresh item AFTER move before rebuild */
         wm_move_window(w2, 75, 85);
+        d.parent_id = w2_id;
+        d.item_id = 41012;
+        d.role = UI_ROLE_LIST_ITEM;
+        d.x = 200; d.y = 210; d.w = 60; d.h = 20;
+        d.name = "PostMoveItem";
+        TEST_ASSERT_EQ(ui_access_upsert_node(&d, &post_move_item), UI_ACCESS_OK,
+                       "upsert custom item after wm_move_window before rebuild");
         wm_test_set_focused(w2);
         ui_access_rebuild_window(w1);
         memset(&mn, 0, sizeof(mn));
         memset(&ln, 0, sizeof(ln));
+        memset(&pm, 0, sizeof(pm));
         TEST_ASSERT_EQ(ui_access_get_node(w2_menu, &mn), UI_ACCESS_OK, "get dest moved menu");
         TEST_ASSERT_EQ(ui_access_get_node(w2_leaf, &ln), UI_ACCESS_OK, "get dest moved leaf");
+        TEST_ASSERT_EQ(ui_access_get_node(post_move_item, &pm), UI_ACCESS_OK, "get post-move item");
         TEST_ASSERT_EQ(mn.x, 125, "dest moved menu x");
         TEST_ASSERT_EQ(mn.y, 155, "dest moved menu y");
         TEST_ASSERT_EQ(ln.x, 130, "dest moved nested leaf x");
         TEST_ASSERT_EQ(ln.y, 175, "dest moved nested leaf y");
+        TEST_ASSERT_EQ(pm.x, 200, "post-move custom item x not double-translated");
+        TEST_ASSERT_EQ(pm.y, 210, "post-move custom item y not double-translated");
+
+        /* Minimize w2 -> nested custom descendants become OFFSCREEN (!VISIBLE); restore -> VISIBLE */
+        wm_minimize(w2);
+        ui_access_rebuild_tree();
+        TEST_ASSERT_EQ(ui_access_get_node(w2_menu, &mn), UI_ACCESS_OK, "get minimized menu");
+        TEST_ASSERT_EQ(ui_access_get_node(w2_leaf, &ln), UI_ACCESS_OK, "get minimized leaf");
+        TEST_ASSERT((mn.states & UI_STATE_OFFSCREEN) != 0u &&
+                    (mn.states & UI_STATE_VISIBLE) == 0u, "minimized menu is offscreen");
+        TEST_ASSERT((ln.states & UI_STATE_OFFSCREEN) != 0u &&
+                    (ln.states & UI_STATE_VISIBLE) == 0u, "minimized nested leaf is offscreen");
+        wm_restore(w2);
+        ui_access_rebuild_tree();
+        TEST_ASSERT_EQ(ui_access_get_node(w2_menu, &mn), UI_ACCESS_OK, "get restored menu");
+        TEST_ASSERT_EQ(ui_access_get_node(w2_leaf, &ln), UI_ACCESS_OK, "get restored leaf");
+        TEST_ASSERT((mn.states & UI_STATE_VISIBLE) != 0u &&
+                    (mn.states & UI_STATE_OFFSCREEN) == 0u, "restored menu recovered visible");
+        TEST_ASSERT((ln.states & UI_STATE_VISIBLE) != 0u &&
+                    (ln.states & UI_STATE_OFFSCREEN) == 0u, "restored nested leaf recovered visible");
 
         /* Full rebuild move path: move w2 (+10, +20), full rebuild */
         wm_move_window(w2, 85, 105);
@@ -1295,6 +1390,7 @@ static void test_uia_custom_subtrees_churn_and_rollback(void)
                     (ln.states & UI_STATE_OFFSCREEN) != 0u, "resized nested leaf invalidated");
 
         TEST_ASSERT_EQ(ui_access_remove_subtree(w2_menu), UI_ACCESS_OK, "clean w2 custom subtree");
+        TEST_ASSERT_EQ(ui_access_remove_subtree(post_move_item), UI_ACCESS_OK, "clean post-move item");
         wm_test_set_focused(w1);
         ui_access_rebuild_tree();
     }

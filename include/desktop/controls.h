@@ -121,6 +121,7 @@ struct ctrl_window {
     struct control controls[CTRL_MAX_PER_WINDOW];
     int            count;           /* number of active controls */
     int            focused_id;      /* ID of focused control (-1 = none) */
+    uint32_t       focus_claim_rev; /* per-window monotonic claim counter (supersedes custom focus) */
     uint8_t        active;          /* 1 if this slot is in use */
     int            window_handle;   /* matching WM window handle */
     uint32_t       window_gen;      /* bound WM window generation */
@@ -249,6 +250,11 @@ int ctrl_is_focusable(const struct control *c);
 /* Monotonic control-pool mutation revision incremented under s_ctrl_lock on
  * every create, destroy, focus, enable, text, scroll, or metadata change. */
 uint32_t ctrl_get_revision(void);
+
+/* Read-only per-window focus claim revision (incremented on every explicit focus
+ * assignment or focusable control click in that window, without disturbing WM's
+ * queued-input focus revision when focused_id is unchanged). */
+uint32_t ctrl_get_window_focus_claim_rev(int window_handle, uint32_t window_gen);
 
 /* Shared canonical metadata/color resolvers used by both ctrl_get_accessible_name,
  * control renderers, and ui_access_tree.c so helpers, pixels, and UIA nodes agree. */
