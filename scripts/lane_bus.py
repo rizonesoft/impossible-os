@@ -5442,49 +5442,256 @@ def _candidate_tree(repo_root: Path, tree: str) -> Path:
 
 LOCKED_TIP_SECS = 2.0   # a tip read while the bus lock is held: well inside other lanes' lock wait
 
+_GIT_ENV_STRIP = frozenset({
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CEILING_DIRECTORIES",
+})
+
+
+class _CheckoutBinding:
+    """Identity of one checkout's direct .git directory and common directory, captured at admission and
+    revalidated before and after holding a ref so disappearance or gitfile replacement fails closed."""
+
+    __slots__ = ("repo_root", "git_dir", "git_dir_id", "common_dir_id")
+
+    def __init__(
+        self,
+        repo_root: Path,
+        git_dir: Path,
+        git_dir_id: tuple[int, int],
+        common_dir_id: tuple[int, int],
+    ) -> None:
+        self.repo_root = repo_root
+        self.git_dir = git_dir
+        self.git_dir_id = git_dir_id
+        self.common_dir_id = common_dir_id
+
+
+def _git_dir_env() -> dict[str, str]:
+    """Environment for explicit --git-dir calls: strips GIT_* overrides so Git never redirects to another repo."""
+    return {k: v for k, v in os.environ.items() if k not in _GIT_ENV_STRIP}
+
+
+def _checkout_git_dir(repo_root: Path) -> tuple[Path, tuple[int, int], tuple[int, int]]:
+    """Resolve `repo_root / '.git'` directly without walking up parent directories or following a .git symlink.
+    Returns (git_dir, (st_dev, st_ino) of git_dir, (st_dev, st_ino) of common_dir); raises ReadError when missing
+    or malformed."""
+    dot_git = repo_root / ".git"
+    try:
+        st = os.lstat(dot_git)
+    except OSError as exc:
+        raise ReadError(f"checkout {repo_root} has no direct .git metadata ({exc})") from exc
+    if stat.S_ISDIR(st.st_mode):
+        git_dir = dot_git.resolve()
+    elif stat.S_ISREG(st.st_mode):
+        try:
+            fd = os.open(str(dot_git), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+            try:
+                raw = os.read(fd, 8192)
+            finally:
+                os.close(fd)
+        except OSError as exc:
+            raise ReadError(f"checkout {repo_root} .git file is unreadable ({exc})") from exc
+        first = raw.decode("utf-8", errors="replace").splitlines()
+        if not first or not first[0].startswith("gitdir:"):
+            raise ReadError(f"checkout {repo_root} .git file is malformed")
+        rel = first[0][len("gitdir:"):].strip()
+        if not rel:
+            raise ReadError(f"checkout {repo_root} .git file names an empty gitdir")
+        target = Path(rel)
+        git_dir = (target if target.is_absolute() else (repo_root / target)).resolve()
+    else:
+        raise ReadError(f"checkout {repo_root} .git is neither a directory nor a regular gitfile")
+    try:
+        gd_st = os.stat(git_dir)
+    except OSError as exc:
+        raise ReadError(f"checkout {repo_root} git_dir {git_dir} is unreadable ({exc})") from exc
+    if not stat.S_ISDIR(gd_st.st_mode):
+        raise ReadError(f"checkout {repo_root} git_dir {git_dir} is not a directory")
+    common_dir = git_dir
+    commondir_file = git_dir / "commondir"
+    try:
+        cm_st = os.lstat(commondir_file)
+    except OSError:
+        cm_st = None
+    if cm_st is not None and stat.S_ISREG(cm_st.st_mode):
+        try:
+            rel_cm = commondir_file.read_text(encoding="utf-8").strip()
+            if rel_cm:
+                cm_path = Path(rel_cm)
+                common_dir = (cm_path if cm_path.is_absolute() else (git_dir / cm_path)).resolve()
+        except OSError as exc:
+            raise ReadError(f"checkout {repo_root} commondir is unreadable ({exc})") from exc
+    try:
+        cd_st = os.stat(common_dir)
+    except OSError as exc:
+        raise ReadError(f"checkout {repo_root} common_dir {common_dir} is unreadable ({exc})") from exc
+    if not stat.S_ISDIR(cd_st.st_mode):
+        raise ReadError(f"checkout {repo_root} common_dir {common_dir} is not a directory")
+    return git_dir, (gd_st.st_dev, gd_st.st_ino), (cd_st.st_dev, cd_st.st_ino)
+
+
+def _bind_checkout(repo_root: Path) -> _CheckoutBinding:
+    """Capture the direct Git directory and common-directory identity for `repo_root`."""
+    git_dir, gd_id, cd_id = _checkout_git_dir(repo_root)
+    return _CheckoutBinding(repo_root, git_dir, gd_id, cd_id)
+
+
+def _verify_checkout_binding(binding: _CheckoutBinding) -> None:
+    """Fail closed if `binding.repo_root`'s .git metadata disappeared or was replaced by another Git directory."""
+    _gd, gd_id, cd_id = _checkout_git_dir(binding.repo_root)
+    if gd_id != binding.git_dir_id or cd_id != binding.common_dir_id:
+        raise ReadError(
+            f"checkout {binding.repo_root} Git metadata changed during verification (refusing to trust new gitdir)"
+        )
+
+
+def _ensure_binding(repo_root: Path | _CheckoutBinding) -> _CheckoutBinding:
+    return repo_root if isinstance(repo_root, _CheckoutBinding) else _bind_checkout(repo_root)
+
+
+def _git_dir_run(git_dir: Path, *args: str, timeout: float | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", "--git-dir", str(git_dir), *args],
+        capture_output=True,
+        text=True,
+        timeout=_git_timeout() if timeout is None else timeout,
+        env=_git_dir_env(),
+    )
+
+
+def _resolve_direct_ref(
+    binding: _CheckoutBinding,
+    lane_map: dict,
+    main_ref: str | None = None,
+    *,
+    head_only: bool = False,
+) -> tuple[str, str]:
+    """Resolve `main_ref` (or the default main branch, or detached HEAD) against `binding.git_dir` directly.
+    Refuses symbolic refs (even when their target ends with the supplied shorthand or is a full ref) and refuses
+    ambiguous shorthand (even when colliding refs share an object ID)."""
+    _verify_checkout_binding(binding)
+    gd = binding.git_dir
+
+    def _commit_oid(rev: str, label: str) -> str:
+        r = _git_dir_run(gd, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}")
+        if r.returncode != 0 or not r.stdout.strip():
+            raise ReadError(f"{label} could not be read (git exit {r.returncode}: {r.stderr.strip()[-200:]})")
+        return r.stdout.strip()
+
+    def _direct_head(label: str) -> tuple[str, str]:
+        sym = _git_dir_run(gd, "symbolic-ref", "-q", "HEAD")
+        if sym.returncode == 0:
+            target = sym.stdout.strip()
+            raise ReadError(f"{label} is not one direct ref (symbolic -> {target or 'branch'}): name the branch itself")
+        if sym.returncode != 1:
+            raise ReadError(f"{label} could not be read (git exit {sym.returncode}: {sym.stderr.strip()[-200:]})")
+        return _commit_oid("HEAD", label), "HEAD"
+
+    if head_only:
+        return _direct_head("HEAD")
+
+    ref = main_ref or f"refs/heads/{lane_map['lanes'][lanes.MAIN].get('branch', 'main')}"
+    if ref == "HEAD":
+        return _direct_head("HEAD")
+
+    if ref.startswith("refs/"):
+        fe = _git_dir_run(gd, "for-each-ref", "--format=%(refname)%00%(symref)%00%(objectname)", "--", ref)
+        if fe.returncode != 0:
+            raise ReadError(f"{ref} could not be read (git exit {fe.returncode}: {fe.stderr.strip()[-200:]})")
+        matches: list[tuple[str, str, str]] = []
+        for ln in fe.stdout.splitlines():
+            parts = ln.split("\0")
+            if len(parts) == 3 and parts[0] == ref:
+                matches.append((parts[0], parts[1], parts[2]))
+        if not matches:
+            if main_ref is None:
+                # Default local branch absent (e.g. detached HEAD repo): allow detached HEAD only.
+                return _direct_head("HEAD")
+            # Check if `ref` is an unborn symbolic ref so the error names it clearly.
+            sym = _git_dir_run(gd, "symbolic-ref", "-q", ref)
+            if sym.returncode == 0:
+                raise ReadError(f"{ref} is not one direct ref (symbolic -> {sym.stdout.strip()}): name the branch itself")
+            raise ReadError(f"{ref} could not be read")
+        full, symref, oid = matches[0]
+        if symref:
+            raise ReadError(f"{ref} is not one direct ref (symbolic -> {symref}): name the branch itself")
+        return _commit_oid(oid, full), full
+
+    # Shorthand: check exact DWIM candidates and refuse ambiguity even for equal object IDs.
+    candidates = [
+        f"refs/{ref}",
+        f"refs/heads/{ref}",
+        f"refs/remotes/{ref}",
+        f"refs/tags/{ref}",
+        f"refs/remotes/{ref}/HEAD",
+    ]
+    cand_set = set(candidates)
+    fe = _git_dir_run(gd, "for-each-ref", "--format=%(refname)%00%(symref)%00%(objectname)", "--", *candidates)
+    if fe.returncode != 0:
+        raise ReadError(f"{ref} could not be read (git exit {fe.returncode}: {fe.stderr.strip()[-200:]})")
+    matches = []
+    for ln in fe.stdout.splitlines():
+        parts = ln.split("\0")
+        if len(parts) == 3 and parts[0] in cand_set:
+            matches.append((parts[0], parts[1], parts[2]))
+    if len(matches) > 1:
+        names = ", ".join(m[0] for m in matches)
+        raise ReadError(f"{ref} is ambiguous ({names}): name the full ref")
+    if not matches:
+        raise ReadError(f"{ref} could not be read")
+    full, symref, oid = matches[0]
+    if symref:
+        raise ReadError(f"{ref} is not one direct ref ({full} -> {symref}): name the branch itself")
+    return _commit_oid(oid, full), full
+
 
 class _Announced(Exception):
     """A landing already announced by another caller of the same attempt: its receipt, printed once the bus lock
     is released."""
 
 
-def _tip_under_lock(repo_root: Path, lane_map: dict, main_ref: str | None = None) -> tuple[str, str]:
-    """`_main_tip`, read while the bus lock is held: one git process for the usual ref, everything inside
-    LOCKED_TIP_SECS, so a stalled read cannot hold the lock past another lane's wait. A read that does not
-    finish in time is a retryable refusal, never an answer."""
-    ref = main_ref or f"refs/heads/{lane_map['lanes'][lanes.MAIN].get('branch', 'main')}"
+def _tip_under_lock(
+    repo_root: Path | _CheckoutBinding,
+    lane_map: dict,
+    main_ref: str | None = None,
+    *,
+    head_only: bool = False,
+) -> tuple[str, str]:
+    """`_main_tip`, read while the bus lock is held: bound to the checkout's own git_dir, refusing symbolic refs
+    and ambiguous shorthand, everything inside LOCKED_TIP_SECS so a stalled read cannot hold the lock past another
+    lane's wait. A read that does not finish in time is a retryable refusal, never an answer."""
     try:
+        binding = _ensure_binding(repo_root)
         with git_deadline(time.monotonic() + LOCKED_TIP_SECS):
-            res = subprocess.run(["git", "-C", str(repo_root), "rev-parse", "--verify", "--quiet",
-                                  f"{ref}^{{commit}}"], capture_output=True, text=True, timeout=_git_timeout())
-            if res.returncode == 0:
-                if ref.startswith("refs/") and not ref.endswith("/HEAD"):
-                    return res.stdout.strip(), ref
-                # a short or symbolic name: the full ref git read, which must be the name itself, or the hold
-                # would lock a symbolic ref's target while the name could be pointed elsewhere
-                full = subprocess.run(["git", "-C", str(repo_root), "rev-parse", "--symbolic-full-name", ref],
-                                      capture_output=True, text=True, timeout=_git_timeout()).stdout.strip()
-                if not full.startswith("refs/") or not (full == ref or full.endswith("/" + ref)):
-                    raise ReadError(f"{ref} is not one direct ref (it reads {full or 'no ref'}): name the branch "
-                                    "itself")
-                return res.stdout.strip(), full
-            if main_ref or (res.returncode != 1 or res.stderr.strip()):
-                raise ReadError(f"{ref} could not be read (git exit {res.returncode}: {res.stderr.strip()[-200:]})")
-            return _git_output(repo_root, "rev-parse", "--verify", "HEAD^{commit}"), "HEAD"
+            return _resolve_direct_ref(binding, lane_map, main_ref, head_only=head_only)
     except (subprocess.TimeoutExpired, OSError) as exc:
         raise BusRetry(f"main could not be read within {LOCKED_TIP_SECS:g}s under the bus lock; retry") from exc
 
 
 @contextlib.contextmanager
-def _hold_tip(repo_root: Path, ref: str, sha: str):
-    """Hold git's lock on `ref` at `sha` while the block runs: a transaction that verifies the ref and is
-    prepared, never committed, so a fetch or commit cannot move the ref until the block has written its
-    records (git refuses that update and its caller retries). BusError when the ref is no longer at `sha`,
-    BusRetry when git cannot take the lock inside LOCKED_TIP_SECS."""
+def _hold_tip(repo_root: Path | _CheckoutBinding, ref: str, sha: str):
+    """Hold git's lock on `ref` at `sha` while the block runs: a `--no-deref` transaction on the checkout's own
+    `--git-dir` that verifies the ref and is prepared, never committed, so a fetch or commit cannot move the ref
+    until the block has written its records (git refuses that update and its caller retries). Revalidates the
+    checkout binding before and after `prepare`. BusError when the ref is no longer at `sha`, BusRetry when git
+    cannot take the lock inside LOCKED_TIP_SECS."""
+    binding = _ensure_binding(repo_root)
+    _verify_checkout_binding(binding)
     deadline = time.monotonic() + LOCKED_TIP_SECS
     try:
-        proc = subprocess.Popen(["git", "-C", str(repo_root), "update-ref", "--stdin"], stdin=subprocess.PIPE,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        proc = subprocess.Popen(
+            ["git", "--git-dir", str(binding.git_dir), "update-ref", "--no-deref", "--stdin"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=_git_dir_env(),
+        )
     except OSError as exc:
         raise BusRetry(f"git could not be started to hold {ref} ({exc}); retry") from exc
     try:
@@ -5503,6 +5710,7 @@ def _hold_tip(repo_root: Path, ref: str, sha: str):
                     raise BusError(f"{ref} moved from {sha[:12]} before the decision was written ({err[-200:]})")
                 raise BusRetry(f"git could not lock {ref}: {err[-200:]}; retry")
             got += chunk
+        _verify_checkout_binding(binding)
         yield
     finally:
         try:
@@ -5518,15 +5726,15 @@ def _hold_tip(repo_root: Path, ref: str, sha: str):
             proc.wait()
 
 
-def _main_tip(repo_root: Path, lane_map: dict, main_ref: str | None = None) -> tuple[str, str]:
-    """(tip, ref) of main as a verb reads it: the pinned `--main-ref` when given, else the local main branch,
-    else HEAD."""
-    if main_ref:
-        return _git_output(repo_root, "rev-parse", "--verify", f"{main_ref}^{{commit}}"), main_ref
-    branch = lane_map["lanes"][lanes.MAIN].get("branch", "main")
-    ref = f"refs/heads/{branch}"
-    ref = ref if _git_ok(repo_root, "show-ref", "--verify", "--quiet", ref) else "HEAD"
-    return _git_output(repo_root, "rev-parse", "--verify", f"{ref}^{{commit}}"), ref
+def _main_tip(
+    repo_root: Path | _CheckoutBinding,
+    lane_map: dict,
+    main_ref: str | None = None,
+) -> tuple[str, str]:
+    """(tip, canonical_ref) of main as a verb reads it: bound to the checkout's own git_dir, refusing symbolic
+    refs and ambiguous shorthand."""
+    binding = _ensure_binding(repo_root)
+    return _resolve_direct_ref(binding, lane_map, main_ref)
 
 
 def _archive_attempt(handoff: dict, reason: str) -> bool:
@@ -6149,6 +6357,9 @@ def _cmd_integrate_apply_protected_locked(args: argparse.Namespace, repo_root: P
     is_noop = False
     prior_prepared = str(intent_record.get("prepared_commit") or "").strip()
     prior_base = str(intent_record.get("integration_base") or "").strip()
+    primary_binding: _CheckoutBinding | None = None
+    recovered_tip: str | None = None
+    recovered_ref: str = main_ref
     if wt is not None:
         wt_tip = _git_output(wt, "rev-parse", "--verify", "HEAD^{commit}")
         git_paths = [p for p, _, _, _ in validated]
@@ -6203,9 +6414,9 @@ def _cmd_integrate_apply_protected_locked(args: argparse.Namespace, repo_root: P
     else:
         # Direct main integration: if a prior interrupted apply already published prepared_commit onto main_ref,
         # recover that exact commit SHA instead of mistaking a later main commit for the protected commit.
-        base_tip = _git_output(repo_root, "rev-parse", "--verify", f"{main_ref}^{{commit}}")
+        primary_binding = _bind_checkout(repo_root)
+        base_tip, recovered_ref = _resolve_direct_ref(primary_binding, lane_map, main_ref)
         git_paths = [p for p, _, _, _ in validated]
-        recovered_tip: str | None = None
         if (resuming and prior_prepared and _is_ancestor(repo_root, prior_prepared, base_tip)
                 and (not prior_base or _is_ancestor(repo_root, prior_base, prior_prepared))
                 and _targets_match_commit(repo_root, prior_prepared)
@@ -6329,14 +6540,17 @@ def _cmd_integrate_apply_protected_locked(args: argparse.Namespace, repo_root: P
                             f"protected apply did not advance {main_ref} to {commit_sha[:12]} (at {after_tip[:12]})"
                         )
 
-    with lanes.bus_lock():
+    with lanes.bus_lock(), contextlib.ExitStack() as held:
         if wt is None and recovered_tip is not None:
-            cur_main_tip, _mr = _tip_under_lock(repo_root, lane_map, main_ref)
+            if primary_binding is None:
+                raise BusRetry("primary checkout binding unavailable during protected recovery; retry")
+            cur_main_tip, tip_ref = _tip_under_lock(primary_binding, lane_map, recovered_ref)
             if cur_main_tip != recovered_tip:
                 raise BusError(
-                    f"{main_ref} moved during protected recovery "
+                    f"{tip_ref} moved during protected recovery "
                     f"({recovered_tip[:12]} -> {cur_main_tip[:12]}); retry to re-verify"
                 )
+            held.enter_context(_hold_tip(primary_binding, tip_ref, recovered_tip))
         handoffs_data = _load_handoffs()
         handoff = handoffs_data["handoffs"].get(args.handoff_id)
         if not handoff or handoff.get("state") != "integrating":
@@ -8379,12 +8593,15 @@ def cmd_integrate_record(args: argparse.Namespace, repo_root: Path) -> int:
     pre_sha = str(handoff_snapshot.get("pre_integration_main_sha") or "")
     leased = list(handoff_snapshot.get("leased_paths") or [])
     generated = set(lane_map["generated"])
-    if wt is not None:                         # the integrator's candidate: its own HEAD, not main's
+    if wt is not None:                         # the integrator's candidate: its own detached HEAD, not main's
+        target_binding = _bind_checkout(wt)
+        scanned_tip, hold_ref = _resolve_direct_ref(target_binding, lane_map, head_only=True)
         has_main_ref, main_ref = True, f"{wt}'s HEAD"
-        scanned_tip = _git_output(wt, "rev-parse", "--verify", "HEAD^{commit}")
     else:
-        has_main_ref = _git_ok(repo_root, "show-ref", "--verify", "--quiet", main_ref)
-        scanned_tip = _git_output(repo_root, "rev-parse", "--verify", f"{main_ref}^{{commit}}") if has_main_ref else ""
+        target_binding = _bind_checkout(repo_root)
+        scanned_tip, hold_ref = _resolve_direct_ref(target_binding, lane_map)
+        has_main_ref = True
+        main_ref = hold_ref
 
     worker_base = str(handoff_snapshot.get("base_sha") or "")
     worker_head = str(handoff_snapshot.get("head_sha") or "")
@@ -8452,12 +8669,7 @@ def cmd_integrate_record(args: argparse.Namespace, repo_root: Path) -> int:
         if sha not in validated_shas:
             validated_shas.append(sha)
 
-    if has_main_ref:
-        tip_now = (_git_output(wt, "rev-parse", "--verify", "HEAD^{commit}") if wt is not None
-                   else _git_output(repo_root, "rev-parse", "--verify", f"{main_ref}^{{commit}}"))
-        if tip_now != scanned_tip:
-            raise BusError(f"{main_ref} moved during integrate-record ({scanned_tip[:12]} -> {tip_now[:12]})")
-    with lanes.bus_lock():
+    with lanes.bus_lock(), contextlib.ExitStack() as held:
         handoffs_data = _load_handoffs()
         handoff = handoffs_data["handoffs"].get(args.handoff_id)
         if not handoff:
@@ -8473,6 +8685,16 @@ def cmd_integrate_record(args: argparse.Namespace, repo_root: Path) -> int:
                 handoff_snapshot.get("pre_integration_main_sha")):
             raise BusStaleAttempt(f"handoff {args.handoff_id} began another attempt during integrate-record; "
                                   "its picks were not recorded")
+        if has_main_ref:
+            tip_now, locked_ref = _tip_under_lock(
+                target_binding,
+                lane_map,
+                hold_ref if wt is None else None,
+                head_only=(wt is not None),
+            )
+            if tip_now != scanned_tip:
+                raise BusError(f"{main_ref} moved during integrate-record ({scanned_tip[:12]} -> {tip_now[:12]})")
+            held.enter_context(_hold_tip(target_binding, locked_ref, scanned_tip))
         recorded = list(handoff.get("integrated_shas") or [])
         for sha in validated_shas:
             if sha not in recorded:
@@ -9196,13 +9418,13 @@ def cmd_integrate_rollback_begin(args: argparse.Namespace, repo_root: Path) -> i
     discovered_shas: list[str] = []
     uncertain_shas: list[str] = []
     scanned_tip = ""
-    if (repo_root / ".git").exists():
-        with _stale_first(args.handoff_id, getattr(args, "attempt", None), handoff_snapshot):
-            ref_to_check = main_ref if _git_ok(repo_root, "show-ref", "--verify", "--quiet", main_ref) else "HEAD"
-            scanned_tip = _git_output(repo_root, "rev-parse", "--verify", f"{ref_to_check}^{{commit}}")
-            discovered_shas = _matching_handoff_commits_on_tip(
-                repo_root, handoff_snapshot, scanned_tip, lane_map=lane_map, uncertain_out=uncertain_shas,
-            )
+    canonical_ref = main_ref
+    with _stale_first(args.handoff_id, getattr(args, "attempt", None), handoff_snapshot):
+        binding = _bind_checkout(repo_root)
+        scanned_tip, canonical_ref = _resolve_direct_ref(binding, lane_map)
+        discovered_shas = _matching_handoff_commits_on_tip(
+            repo_root, handoff_snapshot, scanned_tip, lane_map=lane_map, uncertain_out=uncertain_shas,
+        )
     with lanes.bus_lock(), contextlib.ExitStack() as held:
         handoffs_data = _load_handoffs()
         handoff = handoffs_data["handoffs"].get(args.handoff_id)
@@ -9223,26 +9445,26 @@ def cmd_integrate_rollback_begin(args: argparse.Namespace, repo_root: Path) -> i
             raise BusError(f"missing claim for handoff {args.handoff_id} ({key})")
         if claim.get("handoff_id") != args.handoff_id:
             raise BusError(f"handoff {args.handoff_id} is superseded by {claim.get('handoff_id')!r}")
-        if scanned_tip:                          # under the lock the rollback is written in, after the cheap checks
-            tip_now, ref_to_check = _tip_under_lock(repo_root, lane_map)
-            if tip_now != scanned_tip:
-                raise BusError(f"{ref_to_check} moved during rollback scan ({scanned_tip[:12]} -> {tip_now[:12]})")
-            held.enter_context(_hold_tip(repo_root, ref_to_check, scanned_tip))   # until the rollback is written
-        if scanned_tip and (repo_root / ".git").exists():
-            prot_on_tip = [c for c in _protected_commits_of(handoff) if _commit_on(repo_root, c, scanned_tip)]
-            merged_shas = list(dict.fromkeys([
-                *(str(s) for s in (handoff.get("integrated_shas") or []) if s),
-                *prot_on_tip,
-                *discovered_shas,
-            ]))
-            if merged_shas:
-                handoff["integrated_shas"] = merged_shas
-            verified_set = set(merged_shas)
-            filtered_uncertain = [u for u in dict.fromkeys(uncertain_shas) if u not in verified_set]
-            if filtered_uncertain:
-                handoff["rollback_uncertain_shas"] = filtered_uncertain
-            elif "rollback_uncertain_shas" in handoff:
-                handoff["rollback_uncertain_shas"] = []
+        tip_now, ref_to_check = _tip_under_lock(binding, lane_map, canonical_ref)
+        if tip_now != scanned_tip:
+            raise BusError(f"{ref_to_check} moved during rollback scan ({scanned_tip[:12]} -> {tip_now[:12]})")
+        held.enter_context(_hold_tip(binding, ref_to_check, scanned_tip))   # until the rollback is written
+        _verify_checkout_binding(binding)
+        prot_on_tip = [c for c in _protected_commits_of(handoff) if _commit_on(repo_root, c, scanned_tip)]
+        _verify_checkout_binding(binding)
+        merged_shas = list(dict.fromkeys([
+            *(str(s) for s in (handoff.get("integrated_shas") or []) if s),
+            *prot_on_tip,
+            *discovered_shas,
+        ]))
+        if merged_shas:
+            handoff["integrated_shas"] = merged_shas
+        verified_set = set(merged_shas)
+        filtered_uncertain = [u for u in dict.fromkeys(uncertain_shas) if u not in verified_set]
+        if filtered_uncertain:
+            handoff["rollback_uncertain_shas"] = filtered_uncertain
+        elif "rollback_uncertain_shas" in handoff:
+            handoff["rollback_uncertain_shas"] = []
         worker = handoff["lane"]
         handoff["state"] = "rolling-back"
         handoff["reject_stage"] = args.stage
@@ -9656,10 +9878,14 @@ def _verify_landing_in_main(
     adapted: bool,
     main_ref: str | None = None,
     landed: list[str] | None = None,
+    binding: _CheckoutBinding | None = None,
+    tip_ref_out: list[str] | None = None,
 ) -> str:
     """The landing mode, after checking the handoff's change reached `main_sha` (the tip of `main_ref`, or of
     the local main) and was not reverted. `landed`, when given, receives the landing's main-side commits."""
-    main_tip, tip_ref = _main_tip(repo_root, lane_map, main_ref)
+    main_tip, tip_ref = _main_tip(binding or repo_root, lane_map, main_ref)
+    if tip_ref_out is not None:
+        tip_ref_out[:] = [tip_ref]
     out = landed if landed is not None else []
     if main_sha != main_tip:
         raise BusError(
@@ -9918,7 +10144,8 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
     main_ref = getattr(args, "main_ref", None)
     landed: list[str] = []
     verify_error: BaseException | None = None
-    verified_in_git = False
+    binding: _CheckoutBinding | None = None
+    canonical_ref: str | None = main_ref
     if retry_notify:
         main_sha = str(handoff_snapshot.get("main_sha") or args.main_sha)
         landing_mode = str(handoff_snapshot.get("landing_mode") or "verified")
@@ -9926,25 +10153,27 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
     else:
         main_sha = args.main_sha
         landing_mode = "verified"
-        verified_in_git = (repo_root / ".git").exists()
-        if verified_in_git:
-            # A failure here is decided at the final lock, not now: the call may be stale, or another caller of
-            # the same attempt may have landed it meanwhile, whose receipt is then announced instead.
-            try:
-                if handoff_snapshot.get("protected_edits") and not handoff_snapshot.get("protected_applied_at"):
-                    raise BusError(
-                        f"handoff {args.handoff_id} carries protected edits that main has not applied yet "
-                        "(run integrate-apply-protected first)"
-                    )
-                main_sha = _git_output(repo_root, "rev-parse", "--verify", f"{args.main_sha}^{{commit}}")
-                landing_mode = _verify_landing_in_main(
-                    repo_root, lane_map, handoff_snapshot, main_sha, adapted=bool(getattr(args, "adapted", False)),
-                    main_ref=main_ref, landed=landed,
+        # A failure here is decided at the final lock, not now: the call may be stale, or another caller of
+        # the same attempt may have landed it meanwhile, whose receipt is then announced instead.
+        try:
+            binding = _bind_checkout(repo_root)
+            if handoff_snapshot.get("protected_edits") and not handoff_snapshot.get("protected_applied_at"):
+                raise BusError(
+                    f"handoff {args.handoff_id} carries protected edits that main has not applied yet "
+                    "(run integrate-apply-protected first)"
                 )
-            except BusStaleAttempt:
-                raise
-            except (BusError, subprocess.TimeoutExpired, OSError) as exc:   # every failure a git read can raise
-                verify_error = exc
+            main_sha = _git_output(repo_root, "rev-parse", "--verify", f"{args.main_sha}^{{commit}}")
+            resolved_ref_box: list[str] = []
+            landing_mode = _verify_landing_in_main(
+                repo_root, lane_map, handoff_snapshot, main_sha, adapted=bool(getattr(args, "adapted", False)),
+                main_ref=main_ref, landed=landed, binding=binding, tip_ref_out=resolved_ref_box,
+            )
+            if resolved_ref_box:
+                canonical_ref = resolved_ref_box[0]
+        except BusStaleAttempt:
+            raise
+        except (BusError, subprocess.TimeoutExpired, OSError) as exc:   # every failure a git read can raise
+            verify_error = exc
 
     try:
         with lanes.bus_lock(), contextlib.ExitStack() as held:
@@ -9976,14 +10205,15 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
             if not retry_notify_now and any(handoff.get(f) != handoff_snapshot.get(f) for f in
                                             ("integrated_shas", "pre_integration_main_sha")):
                 raise BusRetry(f"handoff {args.handoff_id} changed its attempt during verification; retry")
-            if not retry_notify and not retry_notify_now and verified_in_git:   # checked again, whatever .git is now
-                # Under the lock the landing is written in, after the cheap checks: the verification above was for
-                # main_sha only. A landing already on record owes only its notification, whatever main is now.
-                tip_sha, tip_ref = _tip_under_lock(repo_root, lane_map, main_ref)
+            if not retry_notify_now:
+                # Fresh landing: require verified checkout binding and hold the exact canonical ref until written.
+                if binding is None:
+                    raise BusRetry("checkout verification was skipped before landing; retry")
+                tip_sha, tip_ref = _tip_under_lock(binding, lane_map, canonical_ref)
                 if tip_sha != main_sha:
                     raise BusError(f"{tip_ref} moved during landing verification ({main_sha[:12]} -> "
                                    f"{tip_sha[:12]})")
-                held.enter_context(_hold_tip(repo_root, tip_ref, main_sha))   # until the landing is written
+                held.enter_context(_hold_tip(binding, tip_ref, main_sha))   # until the landing is written
             claims_data = _load_claims()
             claims = claims_data["claims"]
             key = f"{handoff['todo_file']} {SEC_SIGN}{handoff['section']}"
@@ -10466,16 +10696,20 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
         claim_snapshot = json.loads(json.dumps(claim)) if claim is not None else None
         claim_owner_snapshot = claim.get("owner") if claim is not None else None
         need_git_check = (
-            (repo_root / ".git").exists()
-            and not interrupted_reject
+            not interrupted_reject
             and handoff.get("state") in ("integrating", "rolling-back")
         )
 
     scanned_tip = ""
+    decision_tip = ""
+    canonical_ref: str | None = pinned
+    binding: _CheckoutBinding | None = None
     with _stale_first(args.handoff_id, getattr(args, "attempt", None), handoff_snapshot):
+        if not interrupted_reject:
+            binding = _bind_checkout(repo_root)
         if need_git_check:
             int_shas = [str(s) for s in (handoff_snapshot.get("integrated_shas") or []) if s]
-            scanned_tip, ref_to_check = _main_tip(repo_root, lane_map, pinned)
+            scanned_tip, canonical_ref = _main_tip(binding, lane_map, pinned)
             reverted_at, batch_base, batch_tip = (
                 _rollback_proof(repo_root, handoff_snapshot, scanned_tip, rolled_back, args.batch_base, args.batch_tip)
                 if rolled_back else (None, "", ""))
@@ -10539,9 +10773,11 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
 
     # A rejection straight from `ready` never ran integrate-begin, so it has no pre_integration_main_sha: record
     # the main it was decided on, which the integrator's shadow record compares its observations against.
-    decision_tip = ""
-    if handoff_snapshot.get("state") == "ready" and not interrupted_reject and (repo_root / ".git").exists():
-        decision_tip = _main_tip(repo_root, lane_map, pinned)[0]
+    if handoff_snapshot.get("state") == "ready" and not interrupted_reject:
+        with _stale_first(args.handoff_id, getattr(args, "attempt", None), handoff_snapshot):
+            if binding is None:
+                binding = _bind_checkout(repo_root)
+            decision_tip, canonical_ref = _main_tip(binding, lane_map, pinned)
     with lanes.bus_lock(), contextlib.ExitStack() as held:
         handoffs_data = _load_handoffs()
         handoff = handoffs_data["handoffs"].get(args.handoff_id)
@@ -10573,13 +10809,15 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
                 "the runner takes or rejects only ready handoffs routed to main (the integrator handover)"
             )
         decided = scanned_tip or decision_tip   # the batch verdict's tip, or the one a ready rejection records
-        if decided:                              # a git read decided it: an unreadable repository now refuses
+        if not interrupted_reject:
+            if not decided or binding is None:
+                raise BusRetry("checkout verification was skipped before rejection; retry")
             # Read under the lock the rejection is written in, after the cheap checks: the decision above was for
             # this tip only, and it is held until the rejection is written.
-            tip_now, ref_to_check = _tip_under_lock(repo_root, lane_map, pinned)
+            tip_now, ref_to_check = _tip_under_lock(binding, lane_map, canonical_ref)
             if tip_now != decided:
                 raise BusError(f"{ref_to_check} moved during reject check ({decided[:12]} -> {tip_now[:12]})")
-            held.enter_context(_hold_tip(repo_root, ref_to_check, decided))   # until the rejection is written
+            held.enter_context(_hold_tip(binding, ref_to_check, decided))   # until the rejection is written
         worker = handoff["lane"]
         _, _, protected_workers = _malformed_claim_info(lane_map, claims, handoffs_data.get("handoffs", {}))
         if worker in protected_workers:

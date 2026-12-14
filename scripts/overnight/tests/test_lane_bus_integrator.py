@@ -238,17 +238,16 @@ def test_a_record_validated_under_one_attempt_writes_nothing_into_the_next(four_
 
     def git_out(root, *args):
         out = real(root, *args)
-        if args == ("rev-parse", "--verify", "HEAD^{commit}") and Path(root) == wt:
+        if args == ("rev-parse", "--verify", f"{picked}^{{commit}}"):
             calls.append(args)
-            if len(calls) == 2:                    # the re-read after validation, outside the bus lock
-                bus_cmd(primary, "integrate-requeue", hid, "--attempt", "a1")
-                bus_cmd(primary, "integrate-begin", hid)        # the runner takes it meanwhile
+            bus_cmd(primary, "integrate-requeue", hid, "--attempt", "a1")
+            bus_cmd(primary, "integrate-begin", hid)        # the runner takes it meanwhile
         return out
     monkeypatch.setattr(bus, "_git_output", git_out)
     monkeypatch.chdir(primary)
     rc = bus.main(["--repo-root", str(primary), "integrate-record", hid, "--shas", picked, "--tree", str(wt),
                    "--attempt", "a1"])
-    assert rc == 67 and len(calls) == 2
+    assert rc == 67 and len(calls) == 1
     hos, _claims = _records(four_repo)
     assert hos[hid]["attempt"].startswith("runner-") and hos[hid]["integrated_shas"] == []
 

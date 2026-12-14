@@ -2060,6 +2060,25 @@ Section 30 (Lane bus: stale calls must not overwrite newer landing receipts) reo
   - Watcher finding 2026-12-14 (lane-14 handoff `e545a571f3`, changes `ddbdfb5ad` and `c55587199`): verify post-`pre_integration_main_sha` coverage and check remaining paths in `merge-base(worker_base, main_sha)..pre_integration_main_sha` while keeping `_landing_stands` enforcement.
 - [ ] `lane_bus.py` accepts `message`, `poll`, `ack`, and `hook-inbox` for the registered mechanics session (`lane-10` / `mechanics`)
   - Watcher finding 2026-12-14: main's bus messages to `lane-10` failed with `unknown lane 'lane-10'`; canonicalize `lane-10` and `mechanics` from `.conclave/registry.toml` so main and the mechanics session can exchange bus messages.
+
+- [ ] Missing metadata still permits an unverified landing
+  - P2, plan pass at `2ea276be5`, `scripts/lane_bus.py:9929-9999`
+  - Recommendation: Require successful Git verification for every fresh terminal decision. Treat missing metadata after caller admission as a retryable failure even when it remains absent. Test persistent disappearance across all three verbs.
+- [ ] The restoration guard conflates recovery with skipped verification
+  - P2, plan pass at `2ea276be5`, `scripts/lane_bus.py:10575-10582`
+  - Recommendation: Distinguish an existing receipt awaiting notification from a fresh decision requiring Git evidence. Exclude retry_notify_now and interrupted_reject from fresh-decision guards and retain the existing recovery tests.
+- [ ] Resolving the Git directory independently does not preserve checkout identity
+  - P2, plan pass at `2ea276be5`, `scripts/lane_bus.py:5451-5487`
+  - Recommendation: Capture the checkout Git directory and common-directory identity at admission, use that binding throughout verification and holding, and revalidate the checkout binding after preparation before publishing. Add an equal-tip gitfile replacement regression.
+- [ ] Rollback can discard its scan after the hold succeeds
+  - P2, plan pass at `2ea276be5`, `scripts/lane_bus.py:9230-9247`
+  - Recommendation: Remove the conditional that silently drops scan results. Require the bound checkout to remain valid, complete protected-commit checks against it, and refuse publication on failure. Test disappearance immediately after transaction preparation.
+- [ ] Sibling receipt writers still publish without holding the verified tip
+  - P2, plan pass at `2ea276be5`, `scripts/lane_bus.py:8455-8482`
+  - Recommendation: Apply the shared bound tip verification and hold through both receipt writes, using the candidate checkout's detached HEAD for integrate-record --tree. Cover enclosing-repository fallback and movement between verification and publication.
+- [ ] Shorthand resolution does not specify ambiguity refusal
+  - P2, plan pass at `2ea276be5`, `scripts/lane_bus.py:5463-5470`
+  - Recommendation: Require exactly one matching full ref for shorthand, reject ambiguity even for equal object IDs, and carry the same canonical ref through the initial scan and final hold. Test colliding local, remote and tag names.
 ## 33. Live candidates: ambiguous handoff records and stamp cost
 
 > **Spawned-by:** section 28 (review)
