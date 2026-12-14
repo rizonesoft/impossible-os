@@ -313,7 +313,7 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
   - Reconciled: `NtCreateProcess` pre-allocates `PROCESS_OBJECT` before task construction, and `ob_process_get_or_create()` installs a single task-owned canonical object under `g_ob_process_lock` if initial allocation ever failed. Covered by `test_sched_process_handle_resolution_and_canonical_obj`.
 - [/] Failed process creation still exposes a reclaimable PID
   - P2, reconciliation pass at `28a0f7888`, `src/kernel/nt/nt_process.c:166-209`
-  - Reconciled: `task_create_nt_process()` completes token, job, quota, stack, unveil inheritance, handle inheritance, filter attach, and canonical `PROCESS_OBJECT` binding privately BEFORE `num_tasks++` publishes the PID.
+  - Historical note: initially completed setup before `num_tasks++`; superseded at HEAD by `task_reserve_slot()` / `task_publish_slot()` + `create_txn` unwinding `ob_thread_mark_dead` and `ob_process_mark_dead` on cancellation.
 - [/] Semaphore overflow still loses distinct permit arrival times
   - P2, reconciliation pass at `28a0f7888`, `src/kernel/sched/semaphore.c:37-64`
   - Historical note: initially replaced with a 32-batch ring + 256-node pool, then superseded at HEAD by per-subscriber `sub->sem_eligible` + `s->ready_since_ns` (zero global pool, exact FIFO).
@@ -362,7 +362,7 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
   - Reconciled: exported shared `nt_resolve_thread_handle()` (`include/kernel/nt/nt_process.h`) and wired `nt_token.c` to it; covered in `test_sched_process_handle_resolution_and_canonical_obj`.
 - [/] New regressions do not exercise their advertised failure paths
   - P3, reconciliation pass at `a570a3262`, `src/kernel/test/test_sched.c:3915-4067`
-  - Reconciled: upgraded all four tests in `src/kernel/test/test_sched.c` to exercise 40-permit mixed-deadline per-sub accounting, real `SSDT_NtWaitForMultipleObjects(WaitAll)` non-consumption, live 9-mutex sibling PI propagation, canonical recovery from NULL `ob_process_obj` + raw thread handle rejection + tagged thread-0 decode, and non-empty handle-table exhaustion rollback.
+  - Reconciled: upgraded tests in `src/kernel/test/test_sched.c` to exercise 40-permit mixed-deadline per-sub accounting, real `SSDT_NtWaitForMultipleObjects(WaitAll)` non-consumption, 9-mutex sibling PI propagation with a distinct non-self subscriber + separate self-owned recursive check, canonical recovery from NULL `ob_process_obj` + raw thread handle rejection + tagged thread-0 decode, and non-empty handle-table exhaustion rollback (runtime execution awaits Orchestrator full suite on `main`).
 - [/] Section 17 still contradicts the reconciliation record
   - P3, reconciliation pass at `a570a3262`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:643-649`
   - Reconciled: updated §17 introduction, compositor entry (reflecting `compositor.c:551-556` `KeSetTimerNs` + `event_wait` and noting only `nt_syscall.c` stdin polling remains), IO table row, and §1 coverage claims against HEAD.
@@ -372,7 +372,7 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
   - Reconciled: `wait_all_try_commit_atomic()` now uses nested `spin_lock_irqsave(locks[i], &lock_flags[i])` forward and `spin_unlock_irqrestore` in reverse so `RFLAGS.IF` remains clear until the last lock is released.
 - [/] PI traversal enumerates dependency paths without bounding repeated work
   - P1, reconciliation pass at `4941cb163`, `src/kernel/sched/mutex.c:917-943`
-  - Reconciled: `mutex_propagate_pi_dfs()` / `mutex_propagate_thread_dfs()` exclude self-owned recursive dependencies, recurse only when `pi_changed != 0`, and memoize `best_depth` per owner in `struct pi_walk_state` (`PI_WALK_MAX_OWNERS = 32`).
+  - Reconciled: `mutex_propagate_pi_dfs()` / `mutex_propagate_thread_dfs()` exclude self-owned recursive dependencies, recurse only when `pi_changed != 0`, and memoize `(best_depth, last_eff_prio)` across full 512-thread indexed `seen[TASK_MAX * THREAD_MAX]` storage (superseding the earlier 32-owner array).
 - [/] Aligned NtCreateThread handles still alias process handles
   - P1, reconciliation pass at `4941cb163`, `src/kernel/nt/nt_process.c:39-52`
   - Reconciled: `create_thread()` (`NtCreateThread` and `NtCreateThreadEx`) now returns disjoint tagged handles `NT_THREAD_HANDLE_TAG | tid` matching `NtOpenThread`, eliminating OB slot collisions at 4, 8, 12.
@@ -409,6 +409,46 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
 - [/] Sections 1 and 17 still describe superseded implementations
   - P3, reconciliation pass at `4941cb163`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:710-713`
   - Reconciled: marked superseded pool/rollback notes as historical and updated §17 PI and publication descriptions to match owner-bounded DFS and `task_publish_slot()` / `task_publish_gen()`.
+
+- [/] Retirement can free a subscription while it remains linked
+  - P1, reconciliation pass at `b1914ec1d`, `src/kernel/sched/sched.c:639-669`
+  - Reconciled (`b260555e7`): `sched_wait_sub_detach_all()` now masks local IRQs across the full unlink loop and clears `entry->obj`/`entry->kind` only after `*_sub_detach` finishes, freeing `heap_subs` after IRQ restore.
+- [/] Reservation and rollback still have uncancellable ownership gaps
+  - P1, reconciliation pass at `b1914ec1d`, `src/kernel/sched/task.c:990-1010`
+  - Reconciled (`b260555e7`): `task_reserve_slot()` binds `cthr->create_txn.active = 1` and `slot = pid` inside `g_task_slot_lock`, and `task_abort_create_txn()` masks local IRQs across rollback and clears `active = 0` last.
+- [/] Constructor cancellation leaves published object wrappers pointing at reusable private slots
+  - P1, reconciliation pass at `b1914ec1d`, `src/kernel/sched/task.c:1309-1322`
+  - Reconciled (`b260555e7`): `task_abort_create_txn()` unwinds `ob_thread_mark_dead(pid, 0)` and `ob_process_mark_dead(pid)` when registered, and `ob_process_mark_dead()` clears `po->task = NULL` for unpublished tasks so cancelled handles never alias a replacement slot.
+- [/] Delayed semaphore attachment credits a post-deadline permit
+  - P2, reconciliation pass at `b1914ec1d`, `src/kernel/sched/semaphore.c:93-101`
+  - Reconciled (`b260555e7`): finite `NtWaitForMultipleObjects` allocates `subs` first, then computes `deadline`, attaches all subscriptions (`nt_multi_wait_attach`), and arms `sched_wait_timer_arm` with `local_irq_save()` masked so initial `sem_eligible` is captured atomically at deadline registration.
+- [/] PI memoization suppresses necessary deboost propagation
+  - P2, reconciliation pass at `b1914ec1d`, `src/kernel/sched/mutex.c:899-916`
+  - Reconciled (`b260555e7`): `pi_walk_state` now memoizes both `best_depth` and `last_eff_prio`, re-visiting an owner whenever its effective priority changes (including converging two-mutant deboosts).
+- [/] The 32-owner limit truncates supported PI dependency graphs
+  - P2, reconciliation pass at `b1914ec1d`, `src/kernel/sched/mutex.c:891-915`
+  - Reconciled (`b260555e7`): replaced the 32-owner array with full 512-thread indexed `seen[TASK_MAX * THREAD_MAX]` storage covering every supported thread without truncation.
+- [/] Strict inheritance delegates to a best-effort second snapshot
+  - P2, reconciliation pass at `b1914ec1d`, `src/kernel/ob/handle_table.c:524-537`
+  - Reconciled (`b260555e7`): rewrote `ob_handle_table_inherit_strict()` as a single self-contained copy pass that fails closed and unwinds via `ob_handle_table_destroy(child)` on any growth failure.
+- [/] Tagged thread creation silently disables the suspended-thread regression
+  - P2, reconciliation pass at `b1914ec1d`, `src/kernel/test/test_sched.c:562-565`
+  - Reconciled (`b260555e7`): `test_sched_created_suspended` now resolves the tagged `NtCreateThreadEx` handle via `nt_resolve_thread_handle(h, &owner)`, asserts `owner` and `tid`, and exercises suspend/resume assertions (runtime execution awaits Orchestrator).
+- [/] Self-owner exclusion invalidates the nine-sibling PI regression
+  - P2, reconciliation pass at `b1914ec1d`, `src/kernel/test/test_sched.c:4053-4074`
+  - Reconciled (`b260555e7`): `test_sched_pi_32bit_counter_and_waitall_chain` now uses a distinct non-self subscriber `id = (thr->id + 1u) % THREAD_MAX`, asserts both donation and deboost restoration back to 20, and separately asserts zero self-donation on a self-owned recursive mutant.
+- [/] SignalAndWait loses its wait-object reference on cancellation
+  - P2, reconciliation pass at `b1914ec1d`, `src/kernel/nt/nt_sync.c:1368-1371`
+  - Reconciled (`b260555e7`): `NtSignalAndWait_handler` now registers `wait_body` via `nt_wait_register_pins(&wait_body, 1u)` and releases it via `nt_wait_release_pins(&wait_body, 1u)` across all exit paths including signal failure and retirement.
+- [ ] NT stdin polling still starves lower-priority ready threads
+  - P2, reconciliation pass at `b1914ec1d`, `src/kernel/nt/nt_syscall.c:811-819`
+  - Blocked on out-of-lease file: `src/kernel/nt/nt_syscall.c` is currently leased by `main` (`TODO-12 §44`), so `expand-lease` refuses it; follow-up once `TODO-12 §44` releases its lease is to replace the `yield()` loop with `event_wait_timeout` matching `src/kernel/sched/syscall.c:171-175`.
+- [/] The upgraded regressions still omit the identified failure interleavings
+  - P3, reconciliation pass at `b1914ec1d`, `src/kernel/test/test_sched.c:3979-4013`
+  - Reconciled (`b260555e7`): fixed `test_sched_created_suspended` handle decoding and `test_sched_pi_32bit_counter_and_waitall_chain` distinct subscriber + self-owned recursive assertions; runtime execution awaits Orchestrator full suite on `main`.
+- [/] The reconciliation record overstates closure and retains obsolete publication claims
+  - P3, reconciliation pass at `b1914ec1d`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:384-411`
+  - Reconciled: marked the old `num_tasks++` note as historical, updated PI and test descriptions in §1 and §17 to match `b260555e7`, and kept `nt_syscall.c` explicitly open `[ ]` as lease-blocked.
 
 ## 2. Dynamic Priority Aging
 
@@ -750,7 +790,7 @@ Section 1 (40-Level Priority Queues + O(1) Bitmap Dequeue) stopped its review ch
   - Status at HEAD: Implemented in `src/kernel/sched/sched.c` (detaches array/overflow mutex waiters and recomputes PI including overflow waiters after releasing rq lock); awaits Orchestrator verification.
 - [/] Inherited priority changes stop at the first mutex
   - P2, round pass at `95682c8a2`, `src/kernel/sched/sched.c:699-709`
-  - Status at HEAD: Owner-bounded 8-hop cycle-aware `mutex_propagate_pi_dfs` / `mutex_propagate_thread_dfs` (covering array, overflow, and all 64 `WaitAll` siblings, excluding self-owned recursive loops) and 8-mutex + 9-sibling PI regressions implemented in `src/kernel/sched/mutex.c` and `src/kernel/test/test_sched.c`; awaits Orchestrator runtime verification.
+  - Status at HEAD: Full 512-thread indexed `(best_depth, last_eff_prio)` memoized 8-hop cycle-aware `mutex_propagate_pi_dfs` / `mutex_propagate_thread_dfs` (covering array, overflow, and all 64 `WaitAll` siblings, excluding self-owned recursive loops) and 8-mutex + 9-sibling PI regressions implemented in `src/kernel/sched/mutex.c` and `src/kernel/test/test_sched.c`; awaits Orchestrator runtime verification.
 - [/] Failed NtCreateProcess calls permanently consume task capacity
   - P2, round pass at `95682c8a2`, `src/kernel/nt/nt_process.c:169-178`
   - Status at HEAD: `NtCreateProcess_handler` pre-allocates `PROCESS_OBJECT` and caller handle before `task_create_nt_process()`, which reserves an exclusive unpublished slot (`task_reserve_slot` + cancellation-safe `create_txn`), completes token, job, quota, stack, handle-table init, unveil, strict handle inheritance, filter attach, and canonical `PROCESS_OBJECT` binding privately, then publishes via `task_publish_slot()` (advancing `published`, high-water `num_tasks`, and `task_publish_gen()`); awaits Orchestrator runtime verification.
