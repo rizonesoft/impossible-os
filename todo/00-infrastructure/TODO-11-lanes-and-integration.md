@@ -42,7 +42,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  20   |   §20   | The scripted integrator's shadow cycle                                                                                                     | §18, §19, TODO-12 §5                      |  [x]   |
 | ⭐  |  21   |   §21   | The runner hands integration to the integrator                                                                                             | §24                                       |  [x]   |
 | ⭐  |  22   |   §22   | Receipt binding and worker handoff: transcript, lock and manifest fixes                                                                    | §18                                       |  [x]   |
-| ⭐  |  23   |   §23   | Integration check scope: path equivalence, stalled checks and guest locks                                                                  | §19                                       |  [ ]   |
+| ⭐  |  23   |   §23   | Integration check scope: path equivalence, stalled checks and guest locks                                                                  | §19                                       |  [x]   |
 | ⭐  |  24   |   §24   | The scripted integrator lands live batches                                                                                                 | §28                                       |  [x]   |
 | ⭐  |  25   |   §25   | The integrator names a red batch's culprit and starts with the lanes                                                                       | §24, TODO-12 §8                           |  [x]   |
 | ⭐  |  26   |   §26   | Shadow cycle: Git config isolation and rollback reporting                                                                                  | §20                                       |  [x]   |
@@ -1154,6 +1154,11 @@ Section 19 (Integration checks follow the paths a batch touches) reached its rev
 
 - [x] Command-line assignments can disable environment-override detection (fail closed unless `__RECEIPT_ENV_PROBE` yields exactly one `file` or `environment override` origin, plus real-repo regressions)
   - P2, reconciliation pass at `c34db27a5`, `scripts/overnight/receipts.py:359-362`
+
+> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_section23_check_scope.py scripts/overnight/tests/test_receipts.py scripts/overnight/tests/test_verify_tier.py`
+> **Verified:** 2026-12-14 | `test_section23_check_scope.py` 28/28 passed; `test_receipts.py` 21/21 passed; `test_verify_tier.py` passed; `build-and-validate.sh` 10/10 passed
+> **Quality reviewed:** 2026-12-14 | Codex manifest rows: plan 1, round 6, performance 5, completion 2, reconciliation 9 (23 total; approved at `0705dcc55` with `HIGHEST: none`, `COMPLETION: complete`; round plateau stop obligation tracked in [§59](#59-review-follow-up-integration-check-scope-path-equivalence-stalled-checks-and-guest-locks))
+> **Notes:** Shipped all 53 section 23 items including shared generated-file classification, single-walk review candidate launch, operation-local receipt context, fail-closed GNU Make identity and controlled `-e`/`--env` override detection across submakes, `--version` assembler probe, nested outer/inner cancellation teardown with post-restore propagation, kept-disk build-to-parity lock handoff with `.claude/state/suite-receipts.json` allowance, streaming serial launcher polling, and historical section 19 reconciliation (`a8f239d56..3484e487e`). Round plateau stop follow-up remains open in [§59](#59-review-follow-up-integration-check-scope-path-equivalence-stalled-checks-and-guest-locks).
 
 ---
 
@@ -2547,8 +2552,8 @@ Lane 14 ran as a standalone Codex session (`scripts/lane14/lane14.sh`, now retir
 > - Every admission (claim-next, claim-section, assign) decides inside its locked attempt from one current view of the primary checkout and lane map: protected rows refused (`_protected_row`, Q147), leases inferred strictly through `todo_fence`, the published branch and worktree the ones verified.
 > - Phase 5 (the SDK import) stays with main until section 46; lane 5's engine and claims are section 45.
 > **Verified:** 2026-12-13 | commit `1ce13639f` | 20/20 items, 2 plan findings moved to section 45 | build N/A (scripts and TODO only; lane 10 runs no OS build) | tests 484 passed on `1ce13639f` (bosun: watcher panes, integrator, lifecycle, four-lane, stop recovery, registry)
-> **Deferred:** [M] Lane 5 keeps the wrong model when only its engine switches (reason: lane 5 is its own section) -> XREF: 00-infrastructure/TODO-11 §45 (item: "A lane may name a model per engine" at line 2717)
-> **Deferred:** [M] Lane 5 cannot claim ready rows after its review debt (reason: lane 5 is its own section) -> XREF: 00-infrastructure/TODO-11 §45 (item: "Lane 5's claims: its pile" at line 2718)
+> **Deferred:** [M] Lane 5 keeps the wrong model when only its engine switches (reason: lane 5 is its own section) -> XREF: 00-infrastructure/TODO-11 §45 (item: "A lane may name a model per engine" at line 2722)
+> **Deferred:** [M] Lane 5 cannot claim ready rows after its review debt (reason: lane 5 is its own section) -> XREF: 00-infrastructure/TODO-11 §45 (item: "Lane 5's claims: its pile" at line 2723)
 > **Quality reviewed:** 2026-12-13 | Codex 22x (1 plan, 12 round, 1 performance, 1 completion, 7 reconciliation, the last 3 closing passes after the cap) | 44 of 46 findings fixed, 2 moved to section 45; the last closing reconciliation clean on `1ce13639f`; the one performance pass read `06b4105ab` (its five findings fixed), and the later admission fixes were read by rounds 8 to 12 and the closing passes, not by a second performance pass (caps spent) | scope: N/A (lane tooling; no kernel, boot or UI surface)
 ## 41. Review follow-up: Temporary lanes 11 to 13 for focus-plan work, with strict pins
 
