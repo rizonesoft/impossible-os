@@ -15,11 +15,11 @@ host converter, the asset validator, the installers) validates against this file
 none of them keeps its own copy of a list or a limit.
 """
 import argparse
-import ast
 import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import struct
 import subprocess
@@ -33,16 +33,15 @@ CONTRACT = "docs/design/brand-contract.json"
 SCHEMA = 1
 UINT32_MAX = 2**32 - 1
 XCUR_ART_MAX_AXIS = 256  # Existing source-art bound, including unselected frames.
-# Behaviour the published rules describe is pinned, data is parsed. Each function here is read
-# as a whole (comments stripped, whitespace collapsed) and compared with the digest it had when
-# the rules below were derived from it; any edit refuses generation until the rules are
-# re-derived and the digest updated with them. Data (name tables, enums, size and file lists,
-# #define values) is read with strict grammars instead, so adding an icon never touches a pin.
+# Behaviour the published rules describe is pinned; constants, enums, layouts, extents and
+# arrays are evaluated by the compiler (section 17). Each function here is read as a whole
+# (line-spliced, comments stripped, whitespace collapsed) and compared with the digest it had
+# when the selection/precedence rules below were derived from it.
 BEHAVIOUR_PINS = {
-    ("src/kernel/drivers/cursor.c", "xcur_parse"): "de1657ac5c7a88f1b305a33da941606f48d007c93330ce8ea67603fb0e1df305",   # frame selection, the per-frame checks (Q65)
+    ("src/kernel/drivers/cursor.c", "xcur_parse"): "c5366a15cf535846cc6bf840dda481f039492f270e8d4925a64abc54c0038bd3",   # frame selection, the per-frame checks (Q65)
     ("src/kernel/drivers/cursor.c", "cursor_init"): "9ca6360ec3071456fb426591291e6b4a01ecc844112dcf9f2673fa17109650c6",  # per-shape target lifetime and fallback
-    ("src/kernel/icon_store.c", "ires_load"): "48e04c975b714e9ba13a47fccd584a690026b57f478626cad0b438c0c73b5e17",        # the archive byte bound and the size-count clamp
-    ("tools/irespack.c", "main"): "d18117748c455d25914f1af253755a573af8d7ddc056914c8b02dcb026d22138",                    # which sizes the packer reads and writes, names, layout
+    ("src/kernel/icon_store.c", "ires_load"): "ed1a8e2f0ea156bbed92bcdf886a6e6a9d61ab56516916d9a0600d96e947e568",        # the archive byte bound and the size-count clamp
+    ("tools/irespack.c", "main"): "503f9cfcc8221abe46e8f39e00f734234169cc2dd2752d710db329fa0037c34e",                    # which sizes the packer reads and writes, names, layout
     ("src/kernel/drivers/cursor.c", "xcur_load"): "fb4de2a8763151d8e653014dd3c1201a26c37f1ee45669702e6a2c96796d595f",    # how many bytes reach the parser (read_prefix_bytes)
     ("tools/irespack.c", "is_known_icon"): "f417d46570fc43a5429f88eed1d1fbe55e06e13f3d2082f3db5d7cfaa94ca6ec",           # packer membership is accepted_icons[] up to its NULL
     ("src/kernel/icon_store.c", "icon_get_by_name"): "91cb599d74b12df328681e5539f2936fe8c96dd77308ec8ec8a83ecdc000d76a",  # lookup precedence (the published `lookup`)
@@ -68,6 +67,10 @@ LITERAL_ROOTS = ("src", "user")
 
 class ContractError(Exception):
     """A source the contract is read from is missing, unparsable or breaks a published limit."""
+
+
+class ToolchainError(ContractError):
+    """A required host compiler or LLVM tool is unavailable."""
 
 
 # ---------------------------------------------------------------- reading the tree
@@ -151,13 +154,12 @@ class Tree:
         return sorted(found)
 
 
-# ---------------------------------------------------------------- C source helpers
+# ---------------------------------------------------------------- C source & compiler extraction
 
 def strip_c_comments(text: str) -> str:
-    """Remove /* */ and // comments, keeping string literals intact. A line continuation is refused:
-    C splices it before comments are removed, which this reader does not model."""
-    if "\\\n" in text:
-        raise ContractError("a backslash line continuation in a C source the contract reads")
+    """Splice backslash line continuations (C phase 2) and remove /* */ and // comments,
+    keeping string literals intact."""
+    text = text.replace("\\\n", "")
     out, i, n = [], 0, len(text)
     while i < n:
         c = text[i]
@@ -180,158 +182,457 @@ def strip_c_comments(text: str) -> str:
     return "".join(out)
 
 
-def c_entries(block: str) -> list:
-    """The comma-separated entries of an initializer, split outside string literals, stripped, empties dropped."""
-    entries, cur, i, n = [], [], 0, len(block)
-    while i < n:
-        c = block[i]
-        if c == '"':
-            j = i + 1
-            while j < n and block[j] != '"':
-                j += 2 if block[j] == "\\" else 1
-            cur.append(block[i:j + 1])
-            i = j + 1
-            continue
-        if c == ",":
-            entries.append("".join(cur).strip())
-            cur = []
-        else:
-            cur.append(c)
-        i += 1
-    entries.append("".join(cur).strip())
-    return [e for e in entries if e]
-
-
 SINGLE_LITERAL = re.compile(r'"(?:[^"\\]|\\.)*"')
-
-
-def literal_entries(block: str, what: str) -> list:
-    """Every entry must be exactly one string literal: two adjacent literals (a missing comma) are
-    concatenated by C, shifting every later entry, so they are refused rather than read."""
-    out = []
-    for entry in c_entries(block):
-        if not SINGLE_LITERAL.fullmatch(entry):
-            raise ContractError(f"{what}: entry {entry[:40]!r} is not exactly one string literal (a missing comma?)")
-        out.append(decode_literal(entry, what))
-    return out
-
-
-
-def initializer(text: str, name: str, rel: str) -> str:
-    """The body of `... name[...] = { ... };`."""
-    m = re.search(r"\b" + re.escape(name) + r"\s*\[[^\]]*\]\s*=\s*\{(.*?)\};", text, re.S)
-    if not m:
-        raise ContractError(f"{rel}: cannot find the initializer of {name}[]")
-    return m.group(1)
-
-
-def array_size(text: str, decl: str, rel: str) -> str:
-    m = re.search(re.escape(decl) + r"\s*\[([^\]]+)\]", text)
-    if not m:
-        raise ContractError(f"{rel}: cannot find {decl}[...]")
-    return m.group(1).strip()
-
-
-_INT_OPS = {ast.Add: lambda a, b: a + b, ast.Mult: lambda a, b: a * b}
-
-
-def int_expr(expr: str, where: str) -> int:
-    """A C integer constant expression of literals and + - * / only (as #defines and array bounds use)."""
-    expr = expr.strip()
-    if re.search(r"\b0[0-9]", expr):
-        raise ContractError(f"{where}: {expr!r} has a leading-zero (octal) literal")
-
-    def ev(node):
-        if isinstance(node, ast.Expression):
-            return ev(node.body)
-        if isinstance(node, ast.Constant) and type(node.value) is int:
-            return node.value
-        if isinstance(node, ast.BinOp) and type(node.op) in _INT_OPS:
-            value = _INT_OPS[type(node.op)](ev(node.left), ev(node.right))
-            if value > 2**31 - 1:
-                raise ValueError("intermediate beyond 2^31-1, where C int widths differ")
-            return value
-        raise ValueError(type(node).__name__)
-    try:
-        return ev(ast.parse(expr, mode="eval"))
-    except (SyntaxError, ValueError):
-        raise ContractError(f"{where}: {expr!r} is not a plain integer expression") from None
-
-
-# Every array the contract reads must be declared exactly like this (whitespace aside): an explicit
-# bound, a different element type or a second declaration would change what C compiles from what
-# the reader parses, so any other form is refused.
-DECLARATIONS = {
-    ("src/kernel/icon_store.c", "icon_names"): "static const char *icon_names[ICON_TOTAL_COUNT] = {",
-    ("include/generated/fluent_codepoints.h", "icon_codepoints"): "static const uint32_t icon_codepoints[ICON_MONO_COUNT] = {",
-    ("tools/irespack.c", "accepted_icons"): "static const char *accepted_icons[] = {",
-    ("tools/irespack.c", "supported_sizes"): "static const uint16_t supported_sizes[] = {",
-    ("src/kernel/drivers/cursor.c", "cursor_filenames"): "static const char *cursor_filenames[CURSOR_COUNT] = {",
-}
-# The IRES wire structs the packer writes and the loader reads: identical on both sides, and as
-# the full-pack budget in generate() was derived from them.
-LAYOUT_FILES = ("tools/irespack.c", "src/kernel/icon_store.c")
-LAYOUT_PINS = {
-    "ires_header_t": "6b11312bf07df9733396fd969330fc1a1d55fdba1c3bb2e92cf575df9e8d8c5d",
-    "ires_size_entry_t": "ef4eb8fdf4b98f6ec1ad131f7f4e527760977a945682c521045081864ed21307",
-    "ires_index_entry_t": "1155e17d3d8dc52204f3c4970dcf73bbcdebc26bd4210e73c3aaefb9ecc0341d",
-}
-# Structs on one side whose array extents bound a published limit (sizes per icon, icons per pack).
-EXTENT_PINS = {
-    ("src/kernel/icon_store.c", "ires_icon_size_t"): "cc3961699ef0c96c3fa3e201d8efe8e7eed309dd33bac5607a990811b7f35382",
-    ("src/kernel/icon_store.c", "ires_icon_t"): "c88e8853f76f61cc937545cfab029aafe83c5cd4ed7d600c98490e798fe65e9e",
-    ("tools/irespack.c", "icon_data_t"): "8cd9fe04574fd702227e5c7cc26832cad35e9332b96b75304e9d8161fbee0831",
-}
-# Loader tables sized by a published limit: exactly this declaration, once.
-EXTENT_LINES = {
-    "src/kernel/icon_store.c": ("static uint16_t ires_sizes[IRES_MAX_SIZES];", "static ires_icon_t ires_icons[IRES_COLOR_COUNT];"),
-}
 # Make variables the contract reads: exactly one plain `:=` assignment each, nothing appended.
 MAKE_VARIABLES = ("CURSOR_SRCS", "CURSOR_GUEST_DIR")
 
 
-def check_declaration(text: str, rel: str, name: str) -> None:
-    want = " ".join(DECLARATIONS[(rel, name)].split())
-    decls = re.findall(r"^[^\n;{}]*\b" + re.escape(name) + r"\s*\[[^\]]*\]\s*=\s*\{", text, re.M)
-    if len(decls) != 1 or " ".join(decls[0].split()) != want:
-        raise ContractError(f"{rel}: {name}[] must be declared exactly once as `{want}` (found {decls})")
-    if in_conditional(text, text.index(decls[0])):
-        raise ContractError(f"{rel}: {name}[] sits inside a conditional block")
+def _find_tool(candidates: tuple, label: str) -> str:
+    for name in candidates:
+        path = shutil.which(name)
+        if path:
+            return path
+    raise ToolchainError(f"toolchain missing: need one of {', '.join(candidates)} ({label})")
 
 
-def struct_text(text: str, name: str, rel: str) -> str:
-    end = re.search(r"\}\s*" + re.escape(name) + r"\s*;", text)
-    start = text.rfind("typedef struct", 0, end.start()) if end else -1
-    if not end or start < 0:
-        raise ContractError(f"{rel}: cannot find the struct {name}")
-    return " ".join(text[start:end.end()].split())
+def _snapshot_for_compile(tree: Tree, work: Path) -> Path:
+    """Return a directory containing the judged snapshot's C sources and headers.
+    For the working tree this is tree.root directly; for --staged it exports only
+    staged index blobs via git checkout-index so unstaged edits cannot leak."""
+    if not tree.staged:
+        return tree.root
+    snap = work / "snap"
+    snap.mkdir(parents=True, exist_ok=True)
+    raw = tree._git("ls-files", "--cached", "-z", "--",
+                    "include", "tools/irespack.c", "tools/stb_image.h", "tools/mkfs-ixfs.c",
+                    "src/kernel/icon_store.c", "src/kernel/drivers/cursor.c", "src/kernel")
+    wanted = []
+    for rel in raw.decode().split("\0"):
+        if not rel:
+            continue
+        if (rel.startswith("include/") or rel in (
+                "tools/irespack.c", "tools/stb_image.h", "tools/mkfs-ixfs.c",
+                "src/kernel/icon_store.c", "src/kernel/drivers/cursor.c")
+                or (rel.startswith("src/kernel/") and rel.endswith(".h"))):
+            wanted.append(rel)
+    if not wanted:
+        raise ContractError("staged snapshot has no kernel or tool sources to compile")
+    proc = subprocess.run(
+        ["git", "-C", str(tree.root), "checkout-index", f"--prefix={snap}/", "-f", "-z", "--stdin"],
+        input=("\0".join(wanted) + "\0").encode(), capture_output=True, timeout=120,
+    )
+    if proc.returncode:
+        raise ContractError(f"git checkout-index: {proc.stderr.decode(errors='replace').strip()}")
+    return snap
 
 
-def check_layouts(tree: "Tree") -> None:
-    texts = {rel: strip_c_comments(tree.read_text(rel)) for rel in LAYOUT_FILES}
-    for name, want in sorted(LAYOUT_PINS.items()):
-        sides = {rel: struct_text(texts[rel], name, rel) for rel in LAYOUT_FILES}
-        if len(set(sides.values())) != 1:
-            raise ContractError(f"{' and '.join(LAYOUT_FILES)} define {name} differently: the loader would misread the archive")
-        have = hashlib.sha256(next(iter(sides.values())).encode()).hexdigest()
-        if have != want:
-            raise ContractError(f"{name} changed; re-derive the full-pack budget in scripts/brand_contract.py "
-                                f"and update its LAYOUT_PINS digest to {have}")
+def _tu_flags(snap: Path, kind: str) -> list:
+    """Deterministic compiler flags derived from the Makefile rules, rebased onto snap."""
+    strict = ["-Werror=integer-overflow", "-Werror=constant-conversion", "-Werror=overflow"]
+    kbase = [
+        "--target=x86_64-elf", "-std=gnu11", "-ffreestanding", "-nostdinc",
+        "-mcmodel=kernel", "-fno-pie", "-mno-red-zone", "-DCONFIG_SMP", "-O0", *strict,
+    ]
+    if kind == "icon":
+        return [
+            *kbase, "-msse2", "-Wno-unused-function", "-Wno-sign-compare",
+            "-isystem", str(snap / "include/freestanding"),
+            f"-I{snap}", f"-I{snap / 'include'}", f"-I{snap / 'src/kernel'}",
+        ]
+    if kind == "cursor":
+        return [
+            *kbase, "-mno-mmx", "-mno-sse", "-mno-sse2",
+            f"-I{snap}", f"-I{snap / 'include'}", f"-I{snap / 'src/kernel'}", f"-I{snap / 'src'}",
+        ]
+    if kind == "packer":
+        return ["-std=gnu11", "-O0", *strict, f"-I{snap}", f"-I{snap / 'tools'}"]
+    if kind == "mkfs":
+        return ["-std=gnu11", "-O0", *strict, f"-I{snap}"]
+    raise ContractError(f"unknown extractor kind {kind!r}")
 
 
-def check_extents(tree: "Tree") -> None:
-    for (rel, name), want in sorted(EXTENT_PINS.items()):
-        have = hashlib.sha256(struct_text(strip_c_comments(tree.read_text(rel)), name, rel).encode()).hexdigest()
-        if have != want:
-            raise ContractError(f"{rel}: {name} changed; re-derive the published limits and update its EXTENT_PINS digest to {have}")
-    for rel, lines in EXTENT_LINES.items():
-        text = strip_c_comments(tree.read_text(rel))
-        normal = [" ".join(line.split()) for line in text.splitlines()]
-        for line in lines:
-            ident = re.search(r"(\w+)\[", line).group(1)
-            declared = [n for n in normal if re.search(r"\b" + ident + r"\s*\[", n) and n.startswith("static")]
-            if declared != [line]:
-                raise ContractError(f"{rel}: {ident} must be declared exactly once as `{line}` (found {declared})")
+def _preprocessed_enum_members(cc: str, flags: list, header: Path, type_name: str, rel: str) -> list:
+    """Run the C preprocessor on `header` and collect the member identifiers of `typedef enum { ... } type_name;`."""
+    proc = subprocess.run([cc, "-E", "-P", *flags, str(header)], capture_output=True, text=True, timeout=60)
+    if proc.returncode:
+        raise ContractError(f"{rel}: preprocess failed: {proc.stderr.strip()}")
+    text = proc.stdout
+    end = re.search(r"\}\s*" + re.escape(type_name) + r"\s*;", text)
+    start = text.rfind("typedef", 0, end.start()) if end else -1
+    brace = text.find("{", start) if start >= 0 else -1
+    if not end or start < 0 or not re.fullmatch(r"typedef\s+enum(?:\s+[A-Za-z_]\w*)?\s*", text[start:brace]):
+        raise ContractError(f"{rel}: cannot find the enum {type_name} after preprocessing")
+    members = []
+    for part in text[brace + 1:end.start()].split(","):
+        part = part.strip()
+        if not part:
+            continue
+        name = part.partition("=")[0].strip()
+        if not re.fullmatch(r"[A-Za-z_]\w*", name):
+            raise ContractError(f"{rel}: {type_name}: cannot read preprocessed member {part!r}")
+        members.append(name)
+    if not members:
+        raise ContractError(f"{rel}: enum {type_name} is empty")
+    return members
+
+
+def _dump_section(objcopy: str, obj_path: Path, section: str, out_path: Path) -> bytes:
+    proc = subprocess.run(
+        [objcopy, "--dump-section", f"{section}={out_path}", str(obj_path)],
+        capture_output=True, text=True, timeout=60,
+    )
+    if proc.returncode:
+        raise ContractError(f"llvm-objcopy {section} from {obj_path.name}: {proc.stderr.strip()}")
+    return out_path.read_bytes()
+
+
+class _Elf64Object:
+    """Minimal ELF64 x86_64 relocatable object reader for resolving pointer tables and data slices."""
+
+    SHT_SYMTAB = 2
+    SHT_RELA = 4
+    R_X86_64_64 = 1
+    R_X86_64_32 = 10
+    R_X86_64_32S = 11
+
+    def __init__(self, data: bytes, label: str):
+        self.data, self.label = data, label
+        if len(data) < 64 or data[:5] != b"\x7fELF\x02" or data[5] != 1:
+            raise ContractError(f"{label}: expected little-endian ELF64 object")
+        e_shoff, = struct.unpack_from("<Q", data, 40)
+        e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", data, 58)
+        self.sections = []
+        for idx in range(e_shnum):
+            off = e_shoff + idx * e_shentsize
+            sh_name, sh_type, _flags, _addr, sh_off, sh_size, sh_link, sh_info, _align, sh_entsize = \
+                struct.unpack_from("<IIQQQQIIQQ", data, off)
+            sec_data = b"" if sh_type == 8 else data[sh_off:sh_off + sh_size]
+            self.sections.append({
+                "idx": idx, "name_off": sh_name, "type": sh_type, "off": sh_off,
+                "size": sh_size, "link": sh_link, "info": sh_info, "entsize": sh_entsize,
+                "data": sec_data,
+            })
+        shstr = self.sections[e_shstrndx]["data"]
+        for s in self.sections:
+            end = shstr.find(b"\0", s["name_off"])
+            s["name"] = shstr[s["name_off"]:end].decode("utf-8", errors="replace")
+        self.by_name = {s["name"]: s for s in self.sections}
+        self.syms = []
+        symsec = next((s for s in self.sections if s["type"] == self.SHT_SYMTAB), None)
+        if not symsec:
+            raise ContractError(f"{label}: ELF object has no symbol table")
+        entsize = symsec["entsize"] or 24
+        for off in range(0, len(symsec["data"]), entsize):
+            _st_name, _st_info, _st_other, st_shndx, st_value, st_size = \
+                struct.unpack_from("<IBBHQQ", symsec["data"], off)
+            self.syms.append((st_shndx, st_value, st_size))
+        self.relas = {}
+        for s in self.sections:
+            if s["type"] == self.SHT_RELA:
+                target = s["info"]
+                table = self.relas.setdefault(target, {})
+                ents = s["entsize"] or 24
+                for off in range(0, len(s["data"]), ents):
+                    r_off, r_info, r_addend = struct.unpack_from("<QQq", s["data"], off)
+                    r_sym = r_info >> 32
+                    r_type = r_info & 0xFFFFFFFF
+                    table[r_off] = (r_sym, r_type, r_addend)
+
+    def _resolve_ptr(self, sec_idx: int, slot_off: int):
+        rel = self.relas.get(sec_idx, {}).get(slot_off)
+        sec_data = self.sections[sec_idx]["data"]
+        if rel is None:
+            if slot_off + 8 > len(sec_data):
+                raise ContractError(f"{self.label}: pointer slot {slot_off} out of bounds")
+            raw, = struct.unpack_from("<Q", sec_data, slot_off)
+            if raw == 0:
+                return None
+            raise ContractError(f"{self.label}: non-zero unrelocated pointer 0x{raw:x} at offset {slot_off}")
+        r_sym, r_type, r_addend = rel
+        if r_type not in (self.R_X86_64_64, self.R_X86_64_32, self.R_X86_64_32S):
+            raise ContractError(f"{self.label}: unsupported relocation type {r_type} at offset {slot_off}")
+        st_shndx, st_value, _st_size = self.syms[r_sym]
+        if st_shndx == 0 or st_shndx >= len(self.sections):
+            raise ContractError(f"{self.label}: relocation targets non-section symbol (shndx={st_shndx})")
+        target_off = st_value + r_addend
+        if target_off < 0 or target_off > len(self.sections[st_shndx]["data"]):
+            raise ContractError(f"{self.label}: relocation target offset {target_off} out of bounds")
+        return st_shndx, target_off
+
+    def read_ptr_table_bytes(self, ptr_index: int, byte_len: int) -> bytes:
+        ptrs = self.by_name.get(".brand_contract_ptrs")
+        if not ptrs:
+            raise ContractError(f"{self.label}: missing .brand_contract_ptrs section")
+        target = self._resolve_ptr(ptrs["idx"], ptr_index * 8)
+        if target is None:
+            raise ContractError(f"{self.label}: NULL table pointer at index {ptr_index}")
+        sec_idx, off = target
+        data = self.sections[sec_idx]["data"]
+        if off + byte_len > len(data):
+            raise ContractError(f"{self.label}: table slice [{off}:{off + byte_len}] out of bounds")
+        return data[off:off + byte_len]
+
+    def read_ptr_table_strings(self, ptr_index: int, count: int) -> list:
+        ptrs = self.by_name.get(".brand_contract_ptrs")
+        if not ptrs:
+            raise ContractError(f"{self.label}: missing .brand_contract_ptrs section")
+        target = self._resolve_ptr(ptrs["idx"], ptr_index * 8)
+        if target is None:
+            raise ContractError(f"{self.label}: NULL string-table pointer at index {ptr_index}")
+        table_sec, table_off = target
+        out = []
+        for i in range(count):
+            entry = self._resolve_ptr(table_sec, table_off + i * 8)
+            if entry is None:
+                out.append(None)
+                continue
+            str_sec, str_off = entry
+            sdata = self.sections[str_sec]["data"]
+            nul = sdata.find(b"\0", str_off)
+            if nul < 0:
+                raise ContractError(f"{self.label}: unterminated string in table index {ptr_index} slot {i}")
+            try:
+                out.append(sdata[str_off:nul].decode("utf-8"))
+            except UnicodeDecodeError as error:
+                raise ContractError(f"{self.label}: non-UTF-8 string at slot {i}: {error.reason}") from None
+        return out
+
+
+_BC_COMMON_PRELUDE = """\
+#define BC_OFFSETOF(T, F) ((uint64_t)__builtin_offsetof(T, F))
+#define BC_FIELD_SIZE(T, F) ((uint64_t)sizeof(((T *)0)->F))
+#define BC_ARRAY_LEN(A) ((uint64_t)(sizeof(A) / sizeof((A)[0])))
+#define BC_CHECK_PAREN(M) \\
+    _Static_assert(((0ULL - M) == (0ULL - (M))) && ((2ULL * M) == (2ULL * (M))) && ((~M) == (~(M))), \\
+                   #M " must be fully parenthesised")
+#define BC_WIRE_LAYOUT_VALUES \\
+    (uint64_t)sizeof(ires_header_t), \\
+    BC_OFFSETOF(ires_header_t, magic), BC_FIELD_SIZE(ires_header_t, magic), \\
+    BC_OFFSETOF(ires_header_t, version), BC_FIELD_SIZE(ires_header_t, version), \\
+    BC_OFFSETOF(ires_header_t, icon_count), BC_FIELD_SIZE(ires_header_t, icon_count), \\
+    BC_OFFSETOF(ires_header_t, size_count), BC_FIELD_SIZE(ires_header_t, size_count), \\
+    BC_OFFSETOF(ires_header_t, reserved), BC_FIELD_SIZE(ires_header_t, reserved), \\
+    BC_OFFSETOF(ires_header_t, file_size), BC_FIELD_SIZE(ires_header_t, file_size), \\
+    (uint64_t)sizeof(ires_size_entry_t), \\
+    BC_OFFSETOF(ires_size_entry_t, data_offset), BC_FIELD_SIZE(ires_size_entry_t, data_offset), \\
+    BC_OFFSETOF(ires_size_entry_t, width), BC_FIELD_SIZE(ires_size_entry_t, width), \\
+    BC_OFFSETOF(ires_size_entry_t, height), BC_FIELD_SIZE(ires_size_entry_t, height), \\
+    (uint64_t)sizeof(ires_index_entry_t), \\
+    BC_OFFSETOF(ires_index_entry_t, icon_id), BC_FIELD_SIZE(ires_index_entry_t, icon_id), \\
+    BC_OFFSETOF(ires_index_entry_t, name_offset), BC_FIELD_SIZE(ires_index_entry_t, name_offset)
+"""
+
+
+def _compile_extractors(tree: Tree) -> dict:
+    """Compile extractor translation units for icon_store, cursor, irespack and mkfs-ixfs,
+    then extract their compiler-evaluated values via llvm-objcopy and ELF64 relocation tables."""
+    cc = _find_tool(("clang-19", "clang"), "C compiler")
+    objcopy = _find_tool(("llvm-objcopy-19", "llvm-objcopy"), "ELF section extractor")
+    with tempfile.TemporaryDirectory(prefix="brand-contract-ext-") as td:
+        work = Path(td)
+        snap = _snapshot_for_compile(tree, work)
+        icon_flags = _tu_flags(snap, "icon")
+        cur_flags = _tu_flags(snap, "cursor")
+        pack_flags = _tu_flags(snap, "packer")
+        mkfs_flags = _tu_flags(snap, "mkfs")
+
+        icon_members = _preprocessed_enum_members(
+            cc, icon_flags, snap / INPUTS["icon_header"], "system_icon_t", INPUTS["icon_header"])
+        cursor_members = _preprocessed_enum_members(
+            cc, cur_flags, snap / INPUTS["cursor_header"], "cursor_shape_t", INPUTS["cursor_header"])
+
+        icon_enum_init = ", ".join(f"(int64_t)({m})" for m in icon_members)
+        cursor_enum_init = ", ".join(f"(int64_t)({m})" for m in cursor_members)
+
+        ext_icon_c = f"""\
+#include "{INPUTS['icon_header']}"
+_Static_assert(ICON_TOTAL_COUNT <= 65536, "system_icon_t: ICON_TOTAL_COUNT exceeds bound");
+#include "{INPUTS['icon_store']}"
+{_BC_COMMON_PRELUDE}
+BC_CHECK_PAREN(IRES_MAGIC);
+BC_CHECK_PAREN(IRES_VERSION);
+BC_CHECK_PAREN(IRES_MAX_SIZES);
+BC_CHECK_PAREN(IRES_COLOR_COUNT);
+BC_CHECK_PAREN(IRES_MAX_FILE_BYTES);
+_Static_assert(sizeof(icon_codepoints[0]) == sizeof(uint32_t), "icon_codepoints element must be uint32_t");
+__attribute__((section(".brand_contract"), used))
+const uint64_t bc_vals[] = {{
+    (uint64_t)ICON_MONO_COUNT,
+    (uint64_t)ICON_COLOR_COUNT,
+    (uint64_t)ICON_TOTAL_COUNT,
+    (uint64_t)IRES_MAGIC,
+    (uint64_t)IRES_VERSION,
+    (uint64_t)IRES_MAX_SIZES,
+    (uint64_t)IRES_COLOR_COUNT,
+    (uint64_t)IRES_MAX_FILE_BYTES,
+    BC_ARRAY_LEN(icon_names),
+    BC_ARRAY_LEN(icon_codepoints),
+    BC_ARRAY_LEN(ires_sizes),
+    BC_ARRAY_LEN(ires_icons),
+    (uint64_t)(sizeof(((ires_icon_t *)0)->sizes) / sizeof(((ires_icon_t *)0)->sizes[0])),
+    BC_WIRE_LAYOUT_VALUES,
+}};
+__attribute__((section(".brand_contract_enum"), used))
+const int64_t bc_enum_vals[] = {{ {icon_enum_init} }};
+__attribute__((section(".brand_contract_ptrs"), used))
+const void *const bc_ptrs[] = {{ icon_names, icon_codepoints }};
+"""
+
+        ext_pack_c = f"""\
+#include "{INPUTS['irespack']}"
+{_BC_COMMON_PRELUDE}
+BC_CHECK_PAREN(IRES_MAGIC);
+BC_CHECK_PAREN(IRES_VERSION);
+BC_CHECK_PAREN(MAX_ICONS);
+BC_CHECK_PAREN(MAX_SIZES);
+BC_CHECK_PAREN(MAX_NAME_LEN);
+BC_CHECK_PAREN(IRES_NAME_TABLE_MAX);
+BC_CHECK_PAREN(SIZE_COUNT);
+_Static_assert(sizeof(supported_sizes[0]) == sizeof(uint16_t), "supported_sizes element must be uint16_t");
+__attribute__((section(".brand_contract"), used))
+const uint64_t bc_vals[] = {{
+    (uint64_t)IRES_MAGIC,
+    (uint64_t)IRES_VERSION,
+    (uint64_t)MAX_ICONS,
+    (uint64_t)MAX_SIZES,
+    (uint64_t)MAX_NAME_LEN,
+    (uint64_t)IRES_NAME_TABLE_MAX,
+    (uint64_t)SIZE_COUNT,
+    BC_ARRAY_LEN(supported_sizes),
+    (uint64_t)sizeof(supported_sizes[0]),
+    BC_ARRAY_LEN(accepted_icons),
+    (uint64_t)(sizeof(((icon_data_t *)0)->sizes) / sizeof(((icon_data_t *)0)->sizes[0])),
+    BC_FIELD_SIZE(icon_data_t, name),
+    BC_WIRE_LAYOUT_VALUES,
+}};
+__attribute__((section(".brand_contract_ptrs"), used))
+const void *const bc_ptrs[] = {{ supported_sizes, accepted_icons }};
+"""
+
+        ext_cur_c = f"""\
+#include "{INPUTS['cursor_header']}"
+_Static_assert(CURSOR_COUNT <= 1024, "cursor_shape_t: CURSOR_COUNT exceeds bound");
+#include "{INPUTS['cursor_driver']}"
+{_BC_COMMON_PRELUDE}
+BC_CHECK_PAREN(CURSOR_MAX_SIZE);
+BC_CHECK_PAREN(XCUR_MAGIC);
+BC_CHECK_PAREN(XCUR_IMAGE_TYPE);
+BC_CHECK_PAREN(XCUR_TARGET_SIZE);
+BC_CHECK_PAREN(XCUR_MAX_FILE);
+__attribute__((section(".brand_contract"), used))
+const uint64_t bc_vals[] = {{
+    (uint64_t)CURSOR_COUNT,
+    (uint64_t)CURSOR_MAX_SIZE,
+    (uint64_t)XCUR_MAGIC,
+    (uint64_t)XCUR_IMAGE_TYPE,
+    (uint64_t)XCUR_TARGET_SIZE,
+    (uint64_t)XCUR_MAX_FILE,
+    BC_ARRAY_LEN(cursor_filenames),
+}};
+__attribute__((section(".brand_contract_enum"), used))
+const int64_t bc_enum_vals[] = {{ {cursor_enum_init} }};
+__attribute__((section(".brand_contract_ptrs"), used))
+const void *const bc_ptrs[] = {{ cursor_filenames }};
+"""
+
+        ext_mkfs_c = f"""\
+#include "{INPUTS['mkfs']}"
+{_BC_COMMON_PRELUDE}
+BC_CHECK_PAREN(IXFS_MAX_NAME);
+__attribute__((section(".brand_contract"), used))
+const uint64_t bc_vals[] = {{
+    (uint64_t)IXFS_MAX_NAME,
+    BC_FIELD_SIZE(struct ixfs_dir_entry, d_name),
+}};
+"""
+
+        specs = [
+            ("icon", INPUTS["icon_store"], ext_icon_c, icon_flags),
+            ("pack", INPUTS["irespack"], ext_pack_c, pack_flags),
+            ("cursor", INPUTS["cursor_driver"], ext_cur_c, cur_flags),
+            ("mkfs", INPUTS["mkfs"], ext_mkfs_c, mkfs_flags),
+        ]
+        procs = []
+        for key, rel, src, flags in specs:
+            cpath = work / f"ext_{key}.c"
+            opath = work / f"ext_{key}.o"
+            cpath.write_text(src, encoding="utf-8")
+            proc = subprocess.Popen(
+                [cc, *flags, "-c", str(cpath), "-o", str(opath)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            procs.append((key, rel, opath, proc))
+
+        objs = {}
+        for key, rel, opath, proc in procs:
+            _, stderr = proc.communicate(timeout=120)
+            if proc.returncode:
+                raise ContractError(f"{rel}: compiler refused extractor TU:\n{stderr.strip()}")
+            objs[key] = opath
+
+        def read_u64s(key: str) -> tuple:
+            raw = _dump_section(objcopy, objs[key], ".brand_contract", work / f"{key}.vals")
+            if len(raw) % 8 != 0:
+                raise ContractError(f"{key}: .brand_contract size {len(raw)} is not a multiple of 8")
+            return struct.unpack(f"<{len(raw) // 8}Q", raw)
+
+        def read_i64s(key: str) -> tuple:
+            raw = _dump_section(objcopy, objs[key], ".brand_contract_enum", work / f"{key}.enum")
+            if len(raw) % 8 != 0:
+                raise ContractError(f"{key}: .brand_contract_enum size {len(raw)} is not a multiple of 8")
+            return struct.unpack(f"<{len(raw) // 8}q", raw)
+
+        iv = read_u64s("icon")
+        pv = read_u64s("pack")
+        cv = read_u64s("cursor")
+        mv = read_u64s("mkfs")
+
+        icon_elf = _Elf64Object(objs["icon"].read_bytes(), INPUTS["icon_store"])
+        pack_elf = _Elf64Object(objs["pack"].read_bytes(), INPUTS["irespack"])
+        cur_elf = _Elf64Object(objs["cursor"].read_bytes(), INPUTS["cursor_driver"])
+
+        icon_names_len, icon_cp_len = iv[8], iv[9]
+        icon_names = icon_elf.read_ptr_table_strings(0, icon_names_len)
+        cp_bytes = icon_elf.read_ptr_table_bytes(1, icon_cp_len * 4)
+        icon_codepoints = list(struct.unpack(f"<{icon_cp_len}I", cp_bytes))
+
+        sup_len, sup_elem_sz, acc_len = pv[7], pv[8], pv[9]
+        sup_bytes = pack_elf.read_ptr_table_bytes(0, sup_len * sup_elem_sz)
+        supported_sizes = list(struct.unpack(f"<{sup_len}H", sup_bytes))
+        accepted_icons = pack_elf.read_ptr_table_strings(1, acc_len)
+
+        cur_names_len = cv[6]
+        cursor_filenames = cur_elf.read_ptr_table_strings(0, cur_names_len)
+
+        return {
+            "icon": {
+                "enum": list(zip(icon_members, read_i64s("icon"))),
+                "mono": iv[0], "color": iv[1], "total": iv[2],
+                "ires_magic": iv[3], "ires_version": iv[4],
+                "ires_max_sizes": iv[5], "ires_color_count": iv[6], "ires_bytes": iv[7],
+                "icon_names": icon_names, "icon_codepoints": icon_codepoints,
+                "ires_sizes_len": iv[10], "ires_icons_len": iv[11], "ires_icon_sizes_len": iv[12],
+                "wire_layout": iv[13:],
+            },
+            "pack": {
+                "ires_magic": pv[0], "ires_version": pv[1],
+                "max_icons": pv[2], "max_sizes": pv[3], "max_name_len": pv[4],
+                "name_table": pv[5], "size_count": pv[6],
+                "supported_sizes": supported_sizes, "size_elem_bytes": pv[8],
+                "accepted_icons": accepted_icons,
+                "icon_data_sizes_len": pv[10], "icon_data_name_len": pv[11],
+                "wire_layout": pv[12:],
+            },
+            "cursor": {
+                "enum": list(zip(cursor_members, read_i64s("cursor"))),
+                "count": cv[0], "max_size": cv[1],
+                "magic": cv[2], "image_type": cv[3], "target_size": cv[4], "max_file": cv[5],
+                "filenames": cursor_filenames,
+            },
+            "mkfs": {
+                "ixfs_max_name": mv[0], "d_name_len": mv[1],
+            },
+        }
 
 
 def check_make_variables(make: str) -> None:
@@ -419,91 +720,39 @@ def first_gap(slots) -> int:
     return len(slots)
 
 
-def define(text: str, name: str, rel: str) -> int:
-    found = list(re.finditer(r"^[ \t]*#[ \t]*define[ \t]+" + re.escape(name) + r"\b(.*)$", text, re.M))
-    if len(found) != 1 or re.search(r"^[ \t]*#[ \t]*undef[ \t]+" + re.escape(name) + r"\b", text, re.M):
-        raise ContractError(f"{rel}: {name} must be #defined exactly once and never #undef'd (found {len(found)})")
-    if in_conditional(text, found[0].start()):
-        raise ContractError(f"{rel}: #define {name} sits inside a conditional block; the contract cannot know its value")
-    return int_expr(macro_value(found[0].group(1), f"{rel}: {name}"), f"{rel}: {name}")
-
-
-def macro_value(text: str, where: str) -> str:
-    value = text.strip()
-    whole = value.startswith("(") and value.endswith(")") and _balanced(value[1:-1])
-    if not (re.fullmatch(r"0[xX][0-9a-fA-F]+|[0-9]+", value) or whole):
-        raise ContractError(f"{where}: {value!r} must be one integer literal or one fully parenthesised expression")
-    return value
-
-
-def _balanced(text: str) -> bool:
-    depth = 0
-    for c in text:
-        depth += {"(": 1, ")": -1}.get(c, 0)
-        if depth < 0:
-            return False
-    return depth == 0
-
-
-def checked_macro_text(text: str, name: str, rel: str) -> str:
-    """The replacement text of a macro defined exactly once, unconditionally, never undefined."""
-    found = list(re.finditer(r"^[ \t]*#[ \t]*define[ \t]+" + re.escape(name) + r"\b(.*)$", text, re.M))
-    if len(found) != 1 or re.search(r"^[ \t]*#[ \t]*undef[ \t]+" + re.escape(name) + r"\b", text, re.M):
-        raise ContractError(f"{rel}: {name} must be #defined exactly once and never #undef'd (found {len(found)})")
-    if in_conditional(text, found[0].start()):
-        raise ContractError(f"{rel}: #define {name} sits inside a conditional block")
-    return found[0].group(1).strip()
-
-
-def parse_enum(text: str, type_name: str, rel: str) -> list:
-    """[(member, value)] of `typedef enum { ... } type_name;`, implicit increments and member aliases resolved."""
-    end = re.search(r"\}\s*" + re.escape(type_name) + r"\s*;", text)
-    if end and in_conditional(text, end.start()):
-        raise ContractError(f"{rel}: the enum {type_name} sits inside a conditional block")
-    start = text.rfind("typedef", 0, end.start()) if end else -1
-    brace = text.find("{", start) if start >= 0 else -1
-    if not end or start < 0 or not re.fullmatch(r"typedef\s+enum\s*", text[start:brace]):
-        raise ContractError(f"{rel}: cannot find the enum {type_name}")
-    members, values, nxt = [], {}, 0
-    for part in text[brace + 1:end.start()].split(","):
-        part = part.strip()
-        if not part:
-            continue
-        name, _, value = (s.strip() for s in part.partition("="))
-        if not re.fullmatch(r"[A-Za-z_]\w*", name):
-            raise ContractError(f"{rel}: {type_name}: cannot read member {part!r}")
-        if value:
-            nxt = values[value] if value in values else int_expr(value, f"{rel}: {name}")
-        values[name] = nxt
-        members.append((name, nxt))
-        nxt += 1
-    return members
-
-
 # ---------------------------------------------------------------- the generator
 
-def _icon_inputs(tree: Tree, bodies: dict) -> dict:
-    header = strip_c_comments(tree.read_text(INPUTS["icon_header"]))
-    store_raw = tree.read_text(INPUTS["icon_store"])
-    store = strip_c_comments(store_raw)
-    enum = dict(parse_enum(header, "system_icon_t", INPUTS["icon_header"]))
+def _icon_inputs(ext: dict) -> dict:
+    enum_pairs = ext["enum"]
+    enum = dict(enum_pairs)
     for key in ("ICON_MONO_COUNT", "ICON_COLOR_COUNT", "ICON_TOTAL_COUNT"):
         if key not in enum:
             raise ContractError(f"{INPUTS['icon_header']}: system_icon_t has no {key}")
-    mono, total = enum["ICON_MONO_COUNT"], enum["ICON_TOTAL_COUNT"]
+    mono, total = ext["mono"], ext["total"]
+    if ext["color"] != total or ext["ires_color_count"] != (ext["color"] - mono):
+        raise ContractError(f"{INPUTS['icon_store']}: IRES_COLOR_COUNT must equal (ICON_COLOR_COUNT - ICON_MONO_COUNT) "
+                            f"and ICON_TOTAL_COUNT must equal ICON_COLOR_COUNT, so every colour slot loads")
+    if ext["ires_sizes_len"] != ext["ires_max_sizes"]:
+        raise ContractError(f"{INPUTS['icon_store']}: ires_sizes[] holds {ext['ires_sizes_len']} slots "
+                            f"but IRES_MAX_SIZES is {ext['ires_max_sizes']}")
+    if ext["ires_icon_sizes_len"] != ext["ires_max_sizes"]:
+        raise ContractError(f"{INPUTS['icon_store']}: ires_icon_t.sizes[] holds {ext['ires_icon_sizes_len']} slots "
+                            f"but IRES_MAX_SIZES is {ext['ires_max_sizes']}")
+    if ext["ires_icons_len"] != ext["ires_color_count"]:
+        raise ContractError(f"{INPUTS['icon_store']}: ires_icons[] holds {ext['ires_icons_len']} slots "
+                            f"but IRES_COLOR_COUNT is {ext['ires_color_count']}")
     slot_member = {}
-    for member, value in parse_enum(header, "system_icon_t", INPUTS["icon_header"]):
+    for member, value in enum_pairs:
         if member.endswith("_COUNT"):
             continue
         if value in slot_member or not 0 <= value < total:
             raise ContractError(f"{INPUTS['icon_header']}: {member} = {value} "
                                 f"{'shares a slot with ' + slot_member[value] if value in slot_member else 'is outside the table'}")
         slot_member[value] = member
-    if len(slot_member) != total:        # unique and in range, so equal length means every slot is named
+    if len(slot_member) != total:
         raise ContractError(f"{INPUTS['icon_header']}: system_icon_t leaves slot(s) "
                             f"[{first_gap(slot_member)}] (and possibly more) without a member")
-    check_declaration(store, INPUTS["icon_store"], "icon_names")
-    names = literal_entries(initializer(store, "icon_names", INPUTS["icon_store"]), f"{INPUTS['icon_store']}: icon_names[]")
+    names = ext["icon_names"]
     for slot in range(total):
         if slot >= len(names) or not names[slot]:
             raise ContractError(f"{INPUTS['icon_store']}: icon_names[] has no name for "
@@ -517,74 +766,60 @@ def _icon_inputs(tree: Tree, bodies: dict) -> dict:
                 raise ContractError(f"{INPUTS['icon_store']}: {names[slot]!r} names both "
                                     f"{slot_member.get(seen[names[slot]])} and {slot_member.get(slot)} in the {half} half")
             seen[names[slot]] = slot
-    cps_text = strip_c_comments(tree.read_text(INPUTS["codepoints"]))
-    check_declaration(cps_text, INPUTS["codepoints"], "icon_codepoints")
-    cps = []
-    for entry in c_entries(initializer(cps_text, "icon_codepoints", INPUTS["codepoints"])):
-        if not re.fullmatch(r"0x[0-9a-fA-F]+", entry) or int(entry, 16) > 0xFFFFFFFF:
-            raise ContractError(f"{INPUTS['codepoints']}: icon_codepoints[] entry {entry!r} is not one hex literal "
-                                f"that fits its uint32_t slot")
-        cps.append(int(entry, 16))
+    cps = ext["icon_codepoints"]
     if len(cps) != mono:
         raise ContractError(f"{INPUTS['codepoints']}: icon_codepoints[] holds {len(cps)} codepoints for {mono} glyph slots")
     for slot in range(mono):
-        if slot >= len(cps) or cps[slot] == 0:
+        if cps[slot] == 0:
             raise ContractError(f"{INPUTS['codepoints']}: icon_codepoints[] has no codepoint for "
                                 f"{slot_member.get(slot, f'slot {slot}')}")
-    # The bound is read from the pinned ires_load() only: `size > <bound>` rejects anything larger.
-    load = bodies[(INPUTS["icon_store"], "ires_load")]
-    found = re.findall(r"\bsize\s*>\s*([A-Za-z_]\w*|[0-9][0-9\s*()]*?)\s*\)", load)
-    if len(found) != 1:
-        raise ContractError(f"{INPUTS['icon_store']}: ires_load() must hold exactly one `size > <bound>` check")
-    bound = found[0].strip()
-    ires_bytes = (define(store, bound, INPUTS["icon_store"]) if re.fullmatch(r"[A-Za-z_]\w*", bound)
-                  else int_expr(bound, f"{INPUTS['icon_store']}: ires_load size bound"))
-    capacity = " ".join(checked_macro_text(store, "IRES_COLOR_COUNT", INPUTS["icon_store"]).split())
-    if capacity != "(ICON_COLOR_COUNT - ICON_MONO_COUNT)" or enum["ICON_COLOR_COUNT"] != total:
-        raise ContractError(f"{INPUTS['icon_store']}: IRES_COLOR_COUNT must be (ICON_COLOR_COUNT - ICON_MONO_COUNT) "
-                            f"and ICON_TOTAL_COUNT must equal ICON_COLOR_COUNT, so every colour slot loads")
-    return {"names": names, "mono": mono, "total": total, "ires_max_sizes": define(store, "IRES_MAX_SIZES", INPUTS["icon_store"]),
-            "ires_bytes": ires_bytes}
+    return {"names": names, "mono": mono, "total": total, "ires_max_sizes": ext["ires_max_sizes"],
+            "ires_bytes": ext["ires_bytes"]}
 
 
-def _packer_inputs(tree: Tree) -> dict:
-    text = strip_c_comments(tree.read_text(INPUTS["irespack"]))
+def _packer_inputs(pack: dict, icon: dict) -> dict:
     rel = INPUTS["irespack"]
-    # The packer walks SIZE_COUNT sizes; the published list is the whole array only while
-    # SIZE_COUNT is exactly that array's length.
-    size_count = [checked_macro_text(text, "SIZE_COUNT", rel)]
-    if not re.fullmatch(r"\(\s*sizeof\s*\(\s*supported_sizes\s*\)\s*/\s*"
-                                                 r"sizeof\s*\(\s*supported_sizes\s*\[\s*0\s*\]\s*\)\s*\)\s*",
-                                                 size_count[0]):
-        raise ContractError(f"{rel}: SIZE_COUNT must be the length of supported_sizes[] "
-                            f"(sizeof(supported_sizes) / sizeof(supported_sizes[0]))")
-    check_declaration(text, rel, "supported_sizes")
-    check_declaration(text, rel, "accepted_icons")
-    sizes = []
-    for entry in c_entries(initializer(text, "supported_sizes", rel)):
-        if not re.fullmatch(r"[1-9][0-9]*", entry):
-            raise ContractError(f"{rel}: supported_sizes[] entry {entry!r} must be a plain decimal literal")
-        sizes.append(int(entry))
-    items = c_entries(initializer(text, "accepted_icons", rel))
-    if not items or items[-1] != "NULL" or items.count("NULL") != 1 or \
-            not all(SINGLE_LITERAL.fullmatch(i) for i in items[:-1]):
+    if pack["wire_layout"] != icon["wire_layout"]:
+        slices = (("ires_header_t", 0, 13), ("ires_size_entry_t", 13, 20), ("ires_index_entry_t", 20, 25))
+        diff = [name for name, lo, hi in slices if pack["wire_layout"][lo:hi] != icon["wire_layout"][lo:hi]]
+        which = ", ".join(diff) or "IRES wire structs"
+        raise ContractError(f"{rel} and {INPUTS['icon_store']} define {which} differently: "
+                            f"the loader would misread the archive")
+    sizes = pack["supported_sizes"]
+    if pack["size_count"] != len(sizes):
+        raise ContractError(f"{rel}: SIZE_COUNT ({pack['size_count']}) must equal the length of supported_sizes[] ({len(sizes)})")
+    if pack["icon_data_sizes_len"] != pack["max_sizes"]:
+        raise ContractError(f"{rel}: icon_data_t.sizes[] holds {pack['icon_data_sizes_len']} slots "
+                            f"but MAX_SIZES is {pack['max_sizes']}")
+    if pack["icon_data_name_len"] != pack["max_name_len"]:
+        raise ContractError(f"{rel}: icon_data_t.name[] is {pack['icon_data_name_len']} bytes "
+                            f"but MAX_NAME_LEN is {pack['max_name_len']}")
+    raw_accepted = pack["accepted_icons"]
+    if not raw_accepted or raw_accepted[-1] is not None or raw_accepted.count(None) != 1:
         raise ContractError(f"{rel}: accepted_icons[] must be string literals ending in exactly one NULL "
                             f"(the packer stops at the first NULL)")
-    accepted = literal_entries(",".join(items[:-1]), f"{rel}: accepted_icons[]")
-    header = re.search(r"typedef\s+struct[^{]*\{(.*?)\}\s*ires_header_t\s*;", text, re.S)
-    field = re.search(r"\b(uint8_t|uint16_t|uint32_t)\s+size_count\b", header.group(1)) if header else None
-    if not field:
-        raise ContractError(f"{rel}: cannot find ires_header_t.size_count")
-    store = strip_c_comments(tree.read_text(INPUTS["icon_store"]))
-    for name, field_max in (("IRES_MAGIC", 2**32 - 1), ("IRES_VERSION", 2**16 - 1)):   # uint32_t magic, uint16_t version
-        if define(text, name, rel) != define(store, name, INPUTS["icon_store"]):
+    accepted = raw_accepted[:-1]
+    layout = pack["wire_layout"]
+    hdr_bytes = layout[0]
+    magic_bytes, version_bytes, size_count_bytes = layout[2], layout[4], layout[8]
+    size_entry_bytes = layout[13]
+    index_entry_bytes = layout[20]
+    for name, pval, ival, field_bytes in (
+            ("IRES_MAGIC", pack["ires_magic"], icon["ires_magic"], magic_bytes),
+            ("IRES_VERSION", pack["ires_version"], icon["ires_version"], version_bytes)):
+        if pval != ival:
             raise ContractError(f"{rel} and {INPUTS['icon_store']} disagree on {name}: the loader would reject every archive")
-        if not 0 <= define(text, name, rel) <= field_max:
+        field_max = (1 << (8 * field_bytes)) - 1
+        if not 0 <= pval <= field_max:
             raise ContractError(f"{rel}: {name} does not fit its ires_header_t field")
-    return {"sizes": sizes, "accepted": accepted, "max_icons": define(text, "MAX_ICONS", rel),
-            "max_sizes": define(text, "MAX_SIZES", rel), "max_name_len": define(text, "MAX_NAME_LEN", rel),
-            "name_table": int_expr(array_size(text, "char name_table", rel), f"{rel}: name_table"),
-            "wire_sizes": {"uint8_t": 255, "uint16_t": 65535, "uint32_t": 2**32 - 1}[field.group(1)]}
+    return {
+        "sizes": sizes, "accepted": accepted,
+        "max_icons": pack["max_icons"], "max_sizes": pack["max_sizes"],
+        "max_name_len": pack["max_name_len"], "name_table": pack["name_table"],
+        "wire_sizes": (1 << (8 * size_count_bytes)) - 1,
+        "hdr_bytes": hdr_bytes, "size_elem_bytes": pack["size_elem_bytes"],
+        "index_entry_bytes": index_entry_bytes, "size_entry_bytes": size_entry_bytes,
+    }
 
 
 def _literal_names(tree: Tree) -> dict:
@@ -678,18 +913,14 @@ def guest_fold(name: str) -> str:
     return "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in name)
 
 
-def _cursor_inputs(tree: Tree, guest_name_bytes: int, bodies: dict) -> dict:
-    header = strip_c_comments(tree.read_text(INPUTS["cursor_header"]))
-    driver = strip_c_comments(tree.read_text(INPUTS["cursor_driver"]))
+def _cursor_inputs(tree: Tree, cur: dict, guest_name_bytes: int, bodies: dict) -> dict:
     make = tree.read_text(INPUTS["makefile"])
     rel = INPUTS["cursor_driver"]
-    # C indexes cursor_filenames[] by value, so shapes are resolved to numeric slots: every slot
-    # below CURSOR_COUNT needs exactly one member and exactly one mapping (no alias, no gap).
-    members = parse_enum(header, "cursor_shape_t", INPUTS["cursor_header"])
+    members = cur["enum"]
     values = dict(members)
     if "CURSOR_COUNT" not in values:
         raise ContractError(f"{INPUTS['cursor_header']}: cursor_shape_t has no CURSOR_COUNT")
-    count = values["CURSOR_COUNT"]
+    count = cur["count"]
     by_slot = {}
     for member, value in members:
         if member == "CURSOR_COUNT":
@@ -702,15 +933,10 @@ def _cursor_inputs(tree: Tree, guest_name_bytes: int, bodies: dict) -> dict:
         raise ContractError(f"{INPUTS['cursor_header']}: cursor_shape_t leaves slot(s) "
                             f"[{first_gap(by_slot)}] (and possibly more) without a shape")
     shapes = [by_slot[s] for s in range(count)]
-    check_declaration(driver, rel, "cursor_filenames")
     check_make_variables(make)
-    table = {}
-    for entry in c_entries(initializer(driver, "cursor_filenames", rel)):
-        m = re.fullmatch(r"\[\s*(CURSOR_\w+)\s*\]\s*=\s*(\"(?:[^\"\\]|\\.)*\")", entry)
-        if not m or m.group(1) not in values or values[m.group(1)] in table:
-            raise ContractError(f"{rel}: cursor_filenames[] entry {entry[:50]!r} is not one [CURSOR_X] = \"literal\" "
-                                f"for a slot not yet mapped")
-        table[values[m.group(1)]] = decode_literal(m.group(2), f"{rel}: cursor_filenames[]")
+    filenames = cur["filenames"]
+    if len(filenames) != count:
+        raise ContractError(f"{rel}: cursor_filenames[] holds {len(filenames)} entries for {count} cursor shapes")
     guest_dir = _makefile_value(make, "CURSOR_GUEST_DIR")
     sources = _makefile_list(make, "CURSOR_SRCS")
     by_name = {}
@@ -727,9 +953,9 @@ def _cursor_inputs(tree: Tree, guest_name_bytes: int, bodies: dict) -> dict:
     prefix = "C:\\" + guest_dir.replace("/", "\\") + "\\"
     out_shapes = []
     for slot, shape in enumerate(shapes):
-        if slot not in table:
+        path = filenames[slot]
+        if not path:
             raise ContractError(f"{rel}: cursor_filenames[] has no file for {shape}")
-        path = table[slot]
         name = path[len(prefix):] if path.startswith(prefix) else None
         if not name or "\\" in name:
             raise ContractError(f"{rel}: {shape} opens {path!r} but CURSOR_GUEST_DIR installs to {prefix}")
@@ -744,11 +970,11 @@ def _cursor_inputs(tree: Tree, guest_name_bytes: int, bodies: dict) -> dict:
     cutoff = re.search(r"\buint32_t\s+best_diff\s*=\s*(0x[0-9a-fA-F]+)u;", parser)
     if not cutoff:
         raise ContractError(f"{rel}: cannot read unsigned frame distance cutoff")
-    target = define(driver, "XCUR_TARGET_SIZE", rel)
-    save = define(header, "CURSOR_MAX_SIZE", INPUTS["cursor_header"])
+    target = cur["target_size"]
+    save = cur["max_size"]
     rules = {
-        "magic": define(driver, "XCUR_MAGIC", rel),
-        "image_type": define(driver, "XCUR_IMAGE_TYPE", rel),
+        "magic": cur["magic"],
+        "image_type": cur["image_type"],
         "target_size": target,
         "selection": "closest_nominal_first",
         "max_nominal": UINT32_MAX,
@@ -756,7 +982,7 @@ def _cursor_inputs(tree: Tree, guest_name_bytes: int, bodies: dict) -> dict:
         "max_axis": save,
         "frame_pixels": save * save,
         "save_under": save,
-        "read_prefix_bytes": define(driver, "XCUR_MAX_FILE", rel),
+        "read_prefix_bytes": cur["max_file"],
         "all_frames_max_axis": XCUR_ART_MAX_AXIS,
         "all_frames_hotspot_inside": True,
     }
@@ -767,11 +993,14 @@ def _cursor_inputs(tree: Tree, guest_name_bytes: int, bodies: dict) -> dict:
 def generate(tree: Tree) -> dict:
     """The contract for the tree, after every source-side check (outputs are never read)."""
     bodies = check_pins(tree)
-    check_layouts(tree)
-    check_extents(tree)
-    icons_in, pack = _icon_inputs(tree, bodies), _packer_inputs(tree)
-    mkfs = strip_c_comments(tree.read_text(INPUTS["mkfs"]))
-    guest_name_bytes = define(mkfs, "IXFS_MAX_NAME", INPUTS["mkfs"]) - 1
+    extracted = _compile_extractors(tree)
+    icons_in = _icon_inputs(extracted["icon"])
+    pack = _packer_inputs(extracted["pack"], extracted["icon"])
+    mkfs = extracted["mkfs"]
+    if mkfs["d_name_len"] != mkfs["ixfs_max_name"]:
+        raise ContractError(f"{INPUTS['mkfs']}: struct ixfs_dir_entry.d_name ({mkfs['d_name_len']}) "
+                            f"disagrees with IXFS_MAX_NAME ({mkfs['ixfs_max_name']})")
+    guest_name_bytes = mkfs["ixfs_max_name"] - 1
     profile = tree.read_json(INPUTS["profile"])
     check_geometry_costs(profile)
     tokens = _tokens(tree)
@@ -797,7 +1026,8 @@ def generate(tree: Tree) -> dict:
     names_bytes = sum(len(n.encode()) + 1 for n in accepted)
     if names_bytes > limits["name_table"]:
         raise ContractError(f"{INPUTS['irespack']}: accepted names need {names_bytes} name-table bytes; {limits['name_table']} fit")
-    header = 16 + 2 * len(sizes) + len(accepted) * (4 + 8 * len(sizes)) + names_bytes
+    header = (pack["hdr_bytes"] + pack["size_elem_bytes"] * len(sizes)
+              + len(accepted) * (pack["index_entry_bytes"] + pack["size_entry_bytes"] * len(sizes)) + names_bytes)
     budget = ((header + 3) & ~3) + len(accepted) * sum(s * s * 4 for s in sizes)
     if budget > limits["ires_bytes"]:
         raise ContractError(f"{INPUTS['irespack']}: a full pack of {len(accepted)} icons at {sizes} is {budget} bytes; "
@@ -828,7 +1058,7 @@ def generate(tree: Tree) -> dict:
         entries.append({"name": name, "provider": "colour", "sources": sorted(srcs), "used_for": the_set.get(name),
                         "lookup": lookup, "required": required, "wired": not missing, "missing": missing})
 
-    cursors = _cursor_inputs(tree, guest_name_bytes, bodies)
+    cursors = _cursor_inputs(tree, extracted["cursor"], guest_name_bytes, bodies)
     contract = {"schema": SCHEMA, "profile": profile, "tokens": tokens, "sizes": sizes, "limits": limits,
                 "icons": entries, "cursors": cursors}
     for rel in tree.files(ICON_SRC, (".svg",)):

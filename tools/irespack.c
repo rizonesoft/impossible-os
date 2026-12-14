@@ -28,6 +28,7 @@
 #define MAX_ICONS       64
 #define MAX_SIZES       16
 #define MAX_NAME_LEN    64
+#define IRES_NAME_TABLE_MAX 4096
 
 /* ---- IRES file header (16 bytes) ---- */
 
@@ -217,7 +218,7 @@ int main(int argc, char **argv)
 
     /* ---- Build name string table ---- */
 
-    char name_table[4096];
+    char name_table[IRES_NAME_TABLE_MAX];
     uint32_t name_table_size = 0;
     uint16_t name_offsets[MAX_ICONS];
 

@@ -7,6 +7,7 @@ naming what is wrong. The validators are exercised with small synthetic files.
 """
 from __future__ import annotations
 
+import atexit
 import importlib.util
 import json
 import os
@@ -17,6 +18,7 @@ import struct
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -27,11 +29,44 @@ _spec.loader.exec_module(bc)
 CURSORS = sorted(p for p in (ROOT / "resources" / "cursors").iterdir() if p.is_file() and p.name != "COPYING")
 
 
+_HEADER_TEMPLATE: Path | None = None
+
+
+def _header_template() -> Path:
+    global _HEADER_TEMPLATE
+    if _HEADER_TEMPLATE is None:
+        tpl = Path(tempfile.mkdtemp(prefix="brand-contract-hdrs-"))
+        atexit.register(shutil.rmtree, tpl, True)
+        shutil.copytree(ROOT / "include", tpl / "include")
+        (tpl / "tools").mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / "tools" / "stb_image.h", tpl / "tools" / "stb_image.h")
+        for hdr in (ROOT / "src" / "kernel").rglob("*.h"):
+            rel = hdr.relative_to(ROOT)
+            (tpl / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(hdr, tpl / rel)
+        _HEADER_TEMPLATE = tpl
+    return _HEADER_TEMPLATE
+
+
+def _copy_or_link(src: Path, dst: Path) -> None:
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copy(src, dst)
+
+
 def make_tree(base: Path) -> Path:
     root = base / "repo"
+    tpl = _header_template()
+    for sub in ("include", "tools", "src"):
+        if (tpl / sub).exists():
+            shutil.copytree(tpl / sub, root / sub, copy_function=_copy_or_link, dirs_exist_ok=True)
     for rel in bc.INPUTS.values():
-        (root / rel).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(ROOT / rel, root / rel)
+        dst = root / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if dst.exists():
+            dst.unlink()
+        shutil.copy(ROOT / rel, dst)
     shutil.copytree(ROOT / "resources" / "icons" / "src", root / "resources" / "icons" / "src")
     cursors = root / "resources" / "cursors"
     cursors.mkdir(parents=True)
@@ -55,6 +90,7 @@ def generate(root: Path) -> dict:
 def refused(test: unittest.TestCase, root: Path, *needles: str) -> str:
     with test.assertRaises(bc.ContractError) as ctx:
         generate(root)
+    test.assertNotIsInstance(ctx.exception, bc.ToolchainError)
     message = str(ctx.exception)
     for needle in needles:
         test.assertIn(needle, message)
@@ -141,7 +177,7 @@ class ContractGeneration(unittest.TestCase):
     def test_a_glyph_without_a_codepoint_is_refused(self):
         edit(self.root, "include/icon_store.h", "    ICON_FULLSCREEN,\n", "    ICON_FULLSCREEN,\n    ICON_RULER,\n")
         edit(self.root, "src/kernel/icon_store.c", '"pin", "clipboard", "fullscreen",', '"pin", "clipboard", "fullscreen", "ruler",')
-        refused(self, self.root, "60 codepoints for 61 glyph slots")
+        refused(self, self.root, "has no codepoint for ICON_RULER")
 
     def test_colour_names_longer_than_the_packer_keeps_are_refused(self):
         self.literal("n" * 63)
@@ -159,6 +195,7 @@ class ContractGeneration(unittest.TestCase):
     def test_the_wire_format_caps_sizes_at_255(self):
         for rel, old in (("tools/irespack.c", "#define MAX_SIZES       16"), ("src/kernel/icon_store.c", "#define IRES_MAX_SIZES      16")):
             edit(self.root, rel, old, old.replace("16", "256"))
+        edit(self.root, "src/kernel/icon_store.c", "static uint8_t      ires_size_count;", "static uint16_t     ires_size_count;")
         edit(self.root, "tools/irespack.c", '"folder_closed", "folder_open",\n    "file_default", "exe_default",\n    "dll_default", "text_file",\n'
              '    "computer", "recycle_bin_empty", "recycle_bin_full",\n    "control_panel",\n', '"folder_closed",\n')
         sizes = ", ".join(str(s) for s in range(1, 256))
@@ -260,25 +297,28 @@ class ContractGeneration(unittest.TestCase):
 
     def test_loader_and_packer_behaviour_is_pinned(self):
         store = (self.root / "src/kernel/icon_store.c").read_text()
-        edit(self.root, "src/kernel/icon_store.c", "size > 32 * 1024 * 1024", "size >= 32 * 1024 * 1024")
+        edit(self.root, "src/kernel/icon_store.c", "size > IRES_MAX_FILE_BYTES", "size >= IRES_MAX_FILE_BYTES")
         refused(self, self.root, "ires_load() changed")
         (self.root / "src/kernel/icon_store.c").write_text(store)
         edit(self.root, "tools/irespack.c", "#define SIZE_COUNT (sizeof(supported_sizes) / sizeof(supported_sizes[0]))",
              "#define SIZE_COUNT 8")
-        refused(self, self.root, "SIZE_COUNT must be the length")
+        refused(self, self.root, "SIZE_COUNT (8) must equal the length")
 
     def test_wire_constants_and_the_size_count_macro(self):
         edit(self.root, "tools/irespack.c", "#define IRES_VERSION    1", "#define IRES_VERSION    2")
         refused(self, self.root, "disagree on IRES_VERSION")
         edit(self.root, "tools/irespack.c", "#define IRES_VERSION    2", "#define IRES_VERSION    1")
         edit(self.root, "tools/irespack.c", "sizeof(supported_sizes[0]))", "sizeof(supported_sizes[0])) - 1")
-        refused(self, self.root, "SIZE_COUNT must be the length")
+        refused(self, self.root, "SIZE_COUNT must be fully parenthesised")
+        edit(self.root, "tools/irespack.c", "(sizeof(supported_sizes) / sizeof(supported_sizes[0])) - 1",
+             "((sizeof(supported_sizes) / sizeof(supported_sizes[0])) - 1)")
+        refused(self, self.root, "SIZE_COUNT (8) must equal the length")
 
     def test_forms_the_reader_does_not_model_are_refused(self):
         cases = [
             ("tools/irespack.c", "    uint32_t magic;         /* 0x53455249 = \"IRES\" */\n",
              "    uint32_t magic;         /* 0x53455249 = \"IRES\" */\n    uint16_t extra;\n", "define ires_header_t differently"),
-            ("tools/irespack.c", "supported_sizes[] = {", "supported_sizes[10] = {", "supported_sizes[] must be declared"),
+            ("tools/irespack.c", "supported_sizes[] = {", "supported_sizes[10] = {", "supported_sizes must be unique, ascending"),
             ("Makefile", "CURSOR_GUEST_DIR := Impossible/System/Cursors\n",
              "CURSOR_GUEST_DIR := Impossible/System/Cursors\nCURSOR_SRCS += resources/cursors/COPYING\n", "CURSOR_SRCS must be assigned"),
         ]
@@ -292,9 +332,9 @@ class ContractGeneration(unittest.TestCase):
     def test_preprocessor_and_make_forms_are_refused(self):
         cases = [
             ("include/cursor.h", "#define CURSOR_MAX_SIZE  48", "#define CURSOR_MAX_SIZE  48\n#undef CURSOR_MAX_SIZE\n#define CURSOR_MAX_SIZE 16",
-             "CURSOR_MAX_SIZE must be #defined exactly once"),
+             "outside 1..16 per axis"),
             ("include/cursor.h", "#define CURSOR_MAX_SIZE  48", "#ifdef SMALL\n#define CURSOR_MAX_SIZE  48\n#endif",
-             "inside a conditional block"),
+             "CURSOR_MAX_SIZE"),
             ("Makefile", "## sysroot-cursors:", "sysroot-cursors: CURSOR_SRCS := resources/cursors/default\n## sysroot-cursors:",
              "CURSOR_SRCS must be assigned"),
             ("src/kernel/icon_store.c", "system_icon_t icon_get_by_name(const char *name)\n{",
@@ -308,12 +348,17 @@ class ContractGeneration(unittest.TestCase):
         generate(self.root)
 
     def test_arithmetic_is_limited_to_forms_c_and_python_agree_on(self):
+        # Parenthesised constant arithmetic in C now evaluates to the exact compiled value.
+        packer = (self.root / "tools/irespack.c").read_text()
+        edit(self.root, "tools/irespack.c", "    16, 24, 32,", "    (16 + 0), 24, 32,")
+        self.assertEqual(generate(self.root)["sizes"][0], 16)
+        (self.root / "tools/irespack.c").write_text(packer)
+
         cases = [
             ("src/kernel/drivers/cursor.c", "#define XCUR_TARGET_SIZE 24", "#define XCUR_TARGET_SIZE 12 + 12",
              "fully parenthesised"),
-            ("tools/irespack.c", "    16, 24, 32,", "    (16 + 0), 24, 32,", "plain decimal literal"),
             ("src/kernel/icon_store.c", "#define IRES_COLOR_COUNT    (ICON_COLOR_COUNT - ICON_MONO_COUNT)",
-             "#define IRES_COLOR_COUNT    (ICON_COLOR_COUNT - ICON_MONO_COUNT - 1)", "IRES_COLOR_COUNT must be"),
+             "#define IRES_COLOR_COUNT    (ICON_COLOR_COUNT - ICON_MONO_COUNT - 1)", "IRES_COLOR_COUNT must equal"),
             ("tools/irespack.c", "#define SIZE_COUNT (sizeof(supported_sizes) / sizeof(supported_sizes[0]))",
              "#if 0\n#define SIZE_COUNT (sizeof(supported_sizes) / sizeof(supported_sizes[0]))\n#endif", "SIZE_COUNT"),
             ("Makefile", "CURSOR_GUEST_DIR := Impossible/System/Cursors",
@@ -325,18 +370,29 @@ class ContractGeneration(unittest.TestCase):
             refused(self, self.root, needle)
             (self.root / rel).write_text(original)
         generate(self.root)
-        with self.assertRaises(bc.ContractError):
-            bc.int_expr("(16 + (-1 / 2))", "test")
+        # Whitelist grammar and layout/extent digest pins have been removed.
+        for removed in ("int_expr", "LAYOUT_PINS", "EXTENT_PINS", "DECLARATIONS"):
+            self.assertFalse(hasattr(bc, removed), removed)
 
     def test_extents_widths_and_spellings_c_reads_differently(self):
+        # Octal literal yields its exact compiled value (016 == 14), never stale 16.
+        packer = (self.root / "tools/irespack.c").read_text()
+        edit(self.root, "tools/irespack.c", "    16, 24, 32,", "    016, 24, 32,")
+        self.assertEqual(generate(self.root)["sizes"][0], 14)
+        (self.root / "tools/irespack.c").write_text(packer)
+
+        # Continued line comment splices out folder_closed and folder_open in C; the contract reflects compiled truth.
+        edit(self.root, "tools/irespack.c", '    "folder_closed", "folder_open",', '    // note \\\n    "folder_closed", "folder_open",')
+        contract = generate(self.root)
+        self.assertIn("irespack", entry(contract, "folder_closed", "colour")["missing"])
+        self.assertIn("irespack", entry(contract, "folder_open", "colour")["missing"])
+        (self.root / "tools/irespack.c").write_text(packer)
+
         cases = [
             ("src/kernel/icon_store.c", "static uint16_t     ires_sizes[IRES_MAX_SIZES];", "static uint16_t     ires_sizes[1];", "ires_sizes"),
-            ("tools/irespack.c", "    } sizes[MAX_SIZES];", "    } sizes[1];", "icon_data_t changed"),
-            ("tools/irespack.c", "    16, 24, 32,", "    016, 24, 32,", "plain decimal literal"),
+            ("tools/irespack.c", "    } sizes[MAX_SIZES];", "    } sizes[1];", "icon_data_t.sizes[] holds 1"),
             ("src/kernel/drivers/cursor.c", "#define XCUR_MAX_FILE    (512 * 1024)",
-             "#define XCUR_MAX_FILE    (0x10000 * 0x10000 + 524288)", "XCUR_MAX_FILE"),
-            ("tools/irespack.c", '    "folder_closed", "folder_open",', '    // note \\\n    "folder_closed", "folder_open",',
-             "line continuation"),
+             "#define XCUR_MAX_FILE    (0x10000 * 0x10000 + 524288)", "integer-overflow"),
         ]
         for rel, old, new, needle in cases:
             original = (self.root / rel).read_text()
@@ -345,7 +401,7 @@ class ContractGeneration(unittest.TestCase):
             (self.root / rel).write_text(original)
         for rel, old in (("tools/irespack.c", "#define IRES_VERSION    1"), ("src/kernel/icon_store.c", "#define IRES_VERSION        1")):
             edit(self.root, rel, old, old.replace("1", "65536"))
-        refused(self, self.root, "IRES_VERSION does not fit")
+        refused(self, self.root, "IRES_VERSION", "constant-conversion")
 
     def test_shipped_sources_codepoints_and_conditional_calls(self):
         source = (self.root / "resources/icons/src/computer.svg").read_text()
@@ -355,11 +411,23 @@ class ContractGeneration(unittest.TestCase):
         (self.root / "resources/icons/src/computer.svg").write_text(source)
         codepoints = (self.root / "include/generated/fluent_codepoints.h").read_text()
         edit(self.root, "include/generated/fluent_codepoints.h", "0xf33a,", "0x100000000,")
-        refused(self, self.root, "fits its uint32_t slot")
+        refused(self, self.root, "constant-conversion")
         (self.root / "include/generated/fluent_codepoints.h").write_text(codepoints)
         (self.root / "src/apps").mkdir(parents=True, exist_ok=True)
         (self.root / "src/apps/disabled.c").write_text('#if 0\nvoid f(void) { icon_get_by_name("printer"); }\n#endif\n')
         refused(self, self.root, "conditional block")
+
+    def test_clean_checkout_stale_compile_db_and_missing_toolchain(self):
+        # Clean checkout (no compile_commands.json) succeeds identically.
+        self.assertFalse((self.root / "compile_commands.json").exists())
+        clean = generate(self.root)
+        # Stale / bogus compile_commands.json cannot poison or break extraction.
+        (self.root / "compile_commands.json").write_text('[{"directory": "/nonexistent", "file": "src/kernel/icon_store.c", "arguments": ["false"]}]')
+        self.assertEqual(generate(self.root), clean)
+        # Missing toolchain raises ToolchainError explicitly (never masked as a refusal).
+        with mock.patch.object(bc.shutil, "which", return_value=None):
+            with self.assertRaises(bc.ToolchainError):
+                generate(self.root)
 
     def test_a_padded_make_value_is_refused(self):
         edit(self.root, "Makefile", "CURSOR_GUEST_DIR := Impossible/System/Cursors\n",
@@ -494,7 +562,7 @@ class ContractGeneration(unittest.TestCase):
 
     def test_a_missing_comma_in_the_name_table_is_refused(self):
         edit(self.root, "src/kernel/icon_store.c", '"pin", "clipboard"', '"pin" "clipboard"')
-        refused(self, self.root, "missing comma")
+        refused(self, self.root, "icon_names[] has no name for ICON_CONTROL_PANEL")
 
     def test_a_required_source_must_be_a_direct_child(self):
         (self.root / "resources/icons/src/archive").mkdir()

@@ -391,7 +391,9 @@ static int xcur_parse(const uint8_t *data, uint32_t file_size,
             continue;
 
         /* Pick the size closest to XCUR_TARGET_SIZE */
-        uint32_t diff = subtype > XCUR_TARGET_SIZE ? subtype - XCUR_TARGET_SIZE : XCUR_TARGET_SIZE - subtype;
+        uint32_t diff = subtype > (XCUR_TARGET_SIZE)
+            ? subtype - (XCUR_TARGET_SIZE)
+            : (XCUR_TARGET_SIZE) - subtype;
         if (diff < best_diff) {
             best_diff = diff;
             best_pos  = position;

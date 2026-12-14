@@ -574,14 +574,28 @@ The one check that needs the operator: the pinned CI image (`ghcr.io/rizonesoft/
 
 §11 reads its inputs out of C and Make text. Eight review rounds (2026-11-25) each found another place where C compiles a construct differently from how a host parser reads it (token substitution, octal and suffixed literals, integer width, line splicing, conditionals, array extents), and §11 closed each by refusing every form its reader does not model and pinning the behaviour it describes. That holds, but every new kernel or packer edit near those constructs now needs a pin refresh. This section replaces the text reader with values the compiler itself evaluated, so the class is closed by construction.
 
-- [ ] An extractor translation unit per side, compiled with the flags `compile_commands.json` records for `src/kernel/icon_store.c`, `src/kernel/drivers/cursor.c` and `tools/irespack.c`
+- [/] An extractor translation unit per side, compiled with deterministic Makefile-derived flags for `src/kernel/icon_store.c`, `src/kernel/drivers/cursor.c`, `tools/irespack.c` and `tools/mkfs-ixfs.c`
   - It places every value the contract publishes (enum values, array extents and contents, struct sizes and offsets, macro values) in a data section
-  - `scripts/brand_contract.py` reads that section from the object with `llvm-objcopy`, never from source text
-- [ ] Remove `BEHAVIOUR_PINS`, `LAYOUT_PINS`, `EXTENT_PINS` and the whitelist grammar where the compiled values make them redundant; keep the pins only for selection rules no constant can express
-- [ ] Unit tests: every §11 mutation case (octal size, unparenthesised macro, wrapped multiplication, continued comment, narrowed extent) yields the compiled value or a refusal, never a stale contract
-- [ ] Commit: `"brand: contract inputs come from the compiler, not from source text"`
+  - `scripts/brand_contract.py` reads `.brand_contract` and `.brand_contract_enum` from each object with `llvm-objcopy-19` (or `llvm-objcopy`), and resolves pointer-table string arrays (`icon_names`, `accepted_icons`, `cursor_filenames`) via ELF64 relocation resolution, never from source text
+- [/] Remove `LAYOUT_PINS`, `EXTENT_PINS`, `EXTENT_LINES`, `DECLARATIONS` and C whitelist parsers; keep `BEHAVIOUR_PINS` only for selection/precedence rules no constant can express
+- [/] Unit tests: every §11 mutation case (octal size, unparenthesised macro, wrapped multiplication, continued comment, narrowed extent) yields the exact compiled value or a compiler/contract refusal, never a stale contract
+- [/] Commit: `"brand: contract inputs come from the compiler, not from source text"`
 
 **Test checkpoint:** `python3 scripts/brand_contract.py --check` exits 0 with the extractor in place, and the §11 mutation suite passes with the whitelist grammar removed. Test on: WSL2 dev host.
+
+- [/] Clean-checkout lint has no compilation database
+  - P1, plan pass at `3af75847a`, `todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md:577-579`
+  - Resolution: `_tu_flags()` derives deterministic kernel and host flags from Makefile rules rebased onto the judged snapshot (`git checkout-index` export under `--staged`), requiring no `compile_commands.json` and ignoring any stale database.
+- [/] Standalone macro evaluation preserves the unparenthesised-macro failure
+  - P2, plan pass at `3af75847a`, `src/kernel/drivers/cursor.c:393-395`
+  - Resolution: Parenthesised `(XCUR_TARGET_SIZE)` at `src/kernel/drivers/cursor.c:394-396` and added compile-time `BC_CHECK_PAREN` `_Static_assert` guards for every extracted macro so unparenthesised compound macros fail compilation.
+- [/] Raw ELF section extraction cannot recover the existing string tables
+  - P2, plan pass at `3af75847a`, `tools/irespack.c:76-84`
+  - Resolution: Added `_Elf64Object` relocation-aware reader resolving `.brand_contract_ptrs` and `R_X86_64_64` string-table relocations (distinguishing `NULL` slots from valid string pointers) alongside `llvm-objcopy-19 --dump-section` for `.brand_contract` and `.brand_contract_enum`.
+
+> **Notes:**
+> - Promoted `IRES_MAX_FILE_BYTES` in `src/kernel/icon_store.c` and `IRES_NAME_TABLE_MAX` in `tools/irespack.c` so both limits are compiler-evaluated directly.
+> - Updated `make_tree()` in `scripts/tests/test_brand_contract.py` to populate read-only headers via a cached hardlink template; added `ToolchainError` distinction and clean-checkout / stale `compile_commands.json` tests.
 
 ## 18. Avoid duplicate display writes during drags
 
