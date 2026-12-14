@@ -188,6 +188,19 @@ Create the canonical semantic tree that turns windows and controls into accessib
   - P3, reconciliation pass at `04cfe359b`, `todo/08-graphics-ui/TODO-07-ui-accessibility-automation-ime.md:157`
   - Resolution: Updated line 157 above to record viewport-absolute `caret_row` with separate `text_row_offset` consistently with line 167.
 
+- [/] Range reads accept a replacement provider for a stale node
+  - P2, reconciliation pass at `defb7fe60`, `src/desktop/ui_access_tree.c:2073-2085`
+  - Resolution: `ui_access_read_text_range()` now checks `p->reg_gen == node.item_gen` and returns `UI_ACCESS_ERR_STALE_HANDLE` on mismatch; covered before dirty flush both with and without `range_fn`.
+- [/] Terminal boundary regression reopens without its test window creator
+  - P2, reconciliation pass at `defb7fe60`, `src/kernel/test/test_ui_access.c:2555-2559`
+  - Resolution: Reinstalled `uia_test_create_term_window` before reopening Terminal in item 9, asserted `s_term_test_wh >= 0`, and restored the creator to `NULL` after `terminal_close()`.
+- [/] Completed range workers retain four kernel thread slots
+  - P2, reconciliation pass at `defb7fe60`, `src/kernel/test/test_ui_access.c:2476-2494`
+  - Resolution: Joined `tid_b`, `t1`, `t2`, and `tu` via `thread_join()` after draining so every worker stack and thread slot is reaped before teardown.
+- [/] Out-of-range row requests report successful empty reads
+  - P2, reconciliation pass at `defb7fe60`, `src/desktop/ui_access_tree.c:2114-2119`
+  - Resolution: Separated `row_count == 0` (`UI_ACCESS_OK`) from `start_row >= total_rows` (`UI_ACCESS_ERR_NOT_FOUND`) in both `ui_access_read_text_range()` fallback and `term_ui_text_range_provider()`, with boundary tests for `total_rows` and `UINT32_MAX`.
+
 ## 2. Provider/Query API, Focus/Hit-Test Lookup, and Accessibility Events
 
 Add the programmatic API that lets screen readers, automation tools, and Win32k consumers query and react to the semantic tree.

@@ -555,12 +555,19 @@ static int term_ui_text_range_provider(int32_t window_handle, uint32_t window_ge
     if (out_total_rows)
         *out_total_rows = (uint32_t)rows;
 
-    if (row_count == 0u || start_row >= (uint32_t)rows) {
+    if (row_count == 0u) {
         out_buf[0] = '\0';
         if (out_len)
             *out_len = 0u;
         spin_unlock_irqrestore(&term_grid_lock, gflags);
         return 0;
+    }
+    if (start_row >= (uint32_t)rows) {
+        out_buf[0] = '\0';
+        if (out_len)
+            *out_len = 0u;
+        spin_unlock_irqrestore(&term_grid_lock, gflags);
+        return UI_ACCESS_ERR_NOT_FOUND;
     }
 
     {
@@ -572,6 +579,8 @@ static int term_ui_text_range_provider(int32_t window_handle, uint32_t window_ge
         for (r = start_row; r < end_row; r++) {
             int end_c = cols - 1;
             int c;
+            uint32_t row_len;
+            uint32_t copy_len;
             if (col_off + end_c >= TERM_MAX_COLS)
                 end_c = TERM_MAX_COLS - col_off - 1;
             while (end_c >= 0 &&
@@ -579,11 +588,15 @@ static int term_ui_text_range_provider(int32_t window_handle, uint32_t window_ge
                     term_cells[r][col_off + end_c] == '\0')) {
                 end_c--;
             }
-            for (c = 0; c <= end_c; c++) {
-                char ch = term_cells[r][col_off + c];
-                if (pos + 1u < out_cap)
+            row_len = (end_c >= 0) ? (uint32_t)(end_c + 1) : 0u;
+            needed += row_len;
+            if (pos + 1u < out_cap && row_len > 0u) {
+                uint32_t rem = out_cap - 1u - pos;
+                copy_len = (row_len < rem) ? row_len : rem;
+                for (c = 0; c < (int)copy_len; c++) {
+                    char ch = term_cells[r][col_off + c];
                     out_buf[pos++] = (ch >= 0x20 && ch < 0x7F) ? ch : ' ';
-                needed++;
+                }
             }
             if (r + 1u < end_row) {
                 if (pos + 1u < out_cap)

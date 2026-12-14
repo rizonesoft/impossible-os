@@ -2069,11 +2069,16 @@ int ui_access_read_text_range(ui_node_id_t node_id,
     wh = s_uia->nodes[slot].window_handle;
     wgen = s_uia->nodes[slot].window_gen;
     {
+        uint32_t node_pgen = s_uia->nodes[slot].item_gen;
         int live_provider_found = 0;
         for (i = 0; i < UI_ACCESS_MAX_TEXT_PROVIDERS; i++) {
             uia_text_provider_t *p = &s_uia->text_providers[i];
             if (p->active && !p->retiring &&
                 p->window_handle == wh && p->window_gen == wgen) {
+                if (p->reg_gen != node_pgen) {
+                    spin_unlock_irqrestore(&s_uia_lock, flags);
+                    return UI_ACCESS_ERR_STALE_HANDLE;
+                }
                 live_provider_found = 1;
                 if (p->range_fn) {
                     p->in_flight++;
@@ -2111,13 +2116,15 @@ int ui_access_read_text_range(ui_node_id_t node_id,
             if (out_caret_col) *out_caret_col = s_uia->nodes[slot].value.caret_col;
             if (out_total_rows) *out_total_rows = effective_rows;
 
-            if (row_count == 0u || start_row >= effective_rows) {
+            if (row_count == 0u) {
                 out_buf[0] = '\0';
                 if (out_len) *out_len = 0u;
                 spin_unlock_irqrestore(&s_uia_lock, flags);
                 return UI_ACCESS_OK;
             }
-            if (start_row < inline_off) {
+            if (start_row >= effective_rows || start_row < inline_off) {
+                out_buf[0] = '\0';
+                if (out_len) *out_len = 0u;
                 spin_unlock_irqrestore(&s_uia_lock, flags);
                 return UI_ACCESS_ERR_NOT_FOUND;
             }

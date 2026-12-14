@@ -2348,6 +2348,7 @@ static void test_uia_production_terminal_and_dirty_sync(void)
                 atomic_set(&s_test_gate_b.release, 1);
                 while (atomic_read(&s_test_gate_b.done) == 0)
                     yield();
+                (void)thread_join((uint32_t)tid_b);
                 ui_access_flush_dirty_quiet();
                 TEST_ASSERT_EQ(ui_access_find_text_surface_node(w_b, g_b), UI_NODE_ID_NONE,
                                "provider B retired and flushed after drain");
@@ -2473,20 +2474,23 @@ static void test_uia_production_terminal_and_dirty_sync(void)
                     }
                 }
             }
-            /* Always release and drain EVERY launched worker before teardown. */
+            /* Always release, drain, and join EVERY launched worker before teardown. */
             atomic_set(&s_test_gate1.release, 1);
             atomic_set(&s_test_gate2.release, 1);
             if (t1 >= 0) {
                 while (atomic_read(&s_test_gate1.done) == 0)
                     yield();
+                (void)thread_join((uint32_t)t1);
             }
             if (t2 >= 0) {
                 while (atomic_read(&s_test_gate2.done) == 0)
                     yield();
+                (void)thread_join((uint32_t)t2);
             }
             if (tu >= 0) {
                 while (atomic_read(&s_test_wsync.unreg_done) == 0)
                     yield();
+                (void)thread_join((uint32_t)tu);
                 TEST_ASSERT_EQ(s_test_wsync.unreg_rc, UI_ACCESS_OK,
                                "wildcard unregister completed with OK after both generations drained");
             } else {
@@ -2543,6 +2547,24 @@ static void test_uia_production_terminal_and_dirty_sync(void)
                                                      &flen, &fcr, &fcc, &ftr),
                            UI_ACCESS_OK, "fallback overflow row_count clamped");
             TEST_ASSERT_EQ(strcmp(fbuf, "L2\nL3"), 0, "fallback overflow clamped content");
+            /* Out-of-range non-empty requests return NOT_FOUND (distinct from row_count==0 OK) */
+            TEST_ASSERT_EQ(ui_access_read_text_range(fb_id, 4u, 1u, fbuf, sizeof(fbuf),
+                                                     &flen, &fcr, &fcc, &ftr),
+                           UI_ACCESS_ERR_NOT_FOUND, "fallback rejects start_row == total_rows");
+            TEST_ASSERT_EQ(ui_access_read_text_range(fb_id, 0xFFFFFFFFu, 1u, fbuf, sizeof(fbuf),
+                                                     &flen, &fcr, &fcc, &ftr),
+                           UI_ACCESS_ERR_NOT_FOUND, "fallback rejects start_row == UINT32_MAX");
+            /* Replacing provider before dirty flush must reject stale node ID (without & with range_fn) */
+            TEST_ASSERT_EQ(ui_access_register_text_provider(w_fb, g_fb, uia_noop_snap_provider, (void *)0),
+                           UI_ACCESS_OK, "replace fallback provider without range_fn before flush");
+            TEST_ASSERT_EQ(ui_access_read_text_range(fb_id, 2u, 1u, fbuf, sizeof(fbuf),
+                                                     &flen, &fcr, &fcc, &ftr),
+                           UI_ACCESS_ERR_STALE_HANDLE, "replaced provider without range_fn rejects stale node");
+            TEST_ASSERT_EQ(ui_access_set_text_range_provider(w_fb, g_fb, uia_self_retire_range_cb),
+                           UI_ACCESS_OK, "attach range_fn to replacement provider before flush");
+            TEST_ASSERT_EQ(ui_access_read_text_range(fb_id, 0u, 1u, fbuf, sizeof(fbuf),
+                                                     &flen, &fcr, &fcc, &ftr),
+                           UI_ACCESS_ERR_STALE_HANDLE, "replaced provider with range_fn rejects stale node");
             /* Retired provider (before dirty flush) must NOT serve stale inline text */
             TEST_ASSERT_EQ(ui_access_retire_text_provider_async(w_fb, g_fb),
                            UI_ACCESS_OK, "retire fallback provider");
@@ -2552,9 +2574,11 @@ static void test_uia_production_terminal_and_dirty_sync(void)
             wm_destroy_window(w_fb);
         }
 
-        /* Terminal range overflow + short buffer + exact fit */
+        /* Terminal range overflow + out-of-range + short buffer + exact fit */
         s_term_test_wh = -1;
+        terminal_test_set_window_creator(uia_test_create_term_window);
         TEST_ASSERT_EQ(terminal_open(), 0, "reopen terminal for range boundary checks");
+        TEST_ASSERT(s_term_test_wh >= 0, "reopened terminal supplied valid test window handle");
         if (s_term_test_wh >= 0) {
             uint32_t tg = wm_get_window_generation(s_term_test_wh);
             ui_node_id_t tid_node;
@@ -2570,13 +2594,23 @@ static void test_uia_production_terminal_and_dirty_sync(void)
                            UI_ACCESS_OK, "terminal range overflow row_count clamped");
             TEST_ASSERT(slen > 0u && strstr(sbuf, "OVERFLOW_ROW2") != (char *)0,
                         "terminal overflow range includes trailing rows");
+            /* Out-of-range non-empty requests return NOT_FOUND */
+            TEST_ASSERT_EQ(ui_access_read_text_range(tid_node, str, 1u, sbuf, sizeof(sbuf),
+                                                     &slen, &scr, &scc, &str),
+                           UI_ACCESS_ERR_NOT_FOUND, "terminal rejects start_row == total_rows");
+            TEST_ASSERT_EQ(ui_access_read_text_range(tid_node, 0xFFFFFFFFu, 1u, sbuf, sizeof(sbuf),
+                                                     &slen, &scr, &scc, &str),
+                           UI_ACCESS_ERR_NOT_FOUND, "terminal rejects start_row == UINT32_MAX");
             /* Short buffer returns NO_SPACE with exact required length */
             {
-                uint32_t req = 0u;
+                uint32_t full_len = 0u, req = 0u;
+                TEST_ASSERT_EQ(ui_access_read_text_range(tid_node, 1u, 0xFFFFFFFFu, sbuf, sizeof(sbuf),
+                                                         &full_len, &scr, &scc, &str),
+                               UI_ACCESS_OK, "terminal full range length baseline");
                 TEST_ASSERT_EQ(ui_access_read_text_range(tid_node, 1u, 0xFFFFFFFFu, sbuf, 8u,
                                                          &req, &scr, &scc, &str),
                                UI_ACCESS_ERR_NO_SPACE, "terminal short buffer returns NO_SPACE");
-                TEST_ASSERT_EQ(req, slen, "terminal short buffer reports exact required length");
+                TEST_ASSERT_EQ(req, full_len, "terminal short buffer reports exact required length");
                 TEST_ASSERT(req + 1u <= sizeof(sbuf), "required length fits in test buffer");
                 TEST_ASSERT_EQ(ui_access_read_text_range(tid_node, 1u, 0xFFFFFFFFu, sbuf, req + 1u,
                                                          &slen, &scr, &scc, &str),
@@ -2585,6 +2619,7 @@ static void test_uia_production_terminal_and_dirty_sync(void)
             }
             terminal_close();
         }
+        terminal_test_set_window_creator((int (*)(void))0);
     }
 
     uia_test_teardown();
