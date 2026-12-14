@@ -1020,6 +1020,9 @@ static void nt_multi_wait_attach(struct thread *thr,
 {
     uint32_t i;
     (void)thr;
+    /* Pass 1: attach O(1) non-mutex objects (events, timers, processes,
+     * semaphores) first so pre-deadline semaphore permits are recorded before
+     * any mutex PI propagation runs. */
     for (i = 0; i < count; i++) {
         const OBJECT_TYPE *t = types[i];
         subs[i].is_wait_any = (wait_type == WaitAny) ? 1u : 0u;
@@ -1032,11 +1035,14 @@ static void nt_multi_wait_attach(struct thread *thr,
             struct task *pt = ((PROCESS_OBJECT *)bodies[i])->task;
             if (pt)
                 event_sub_attach(&pt->exit_event, &subs[i]);
-        } else if (t == ObpMutexType) {
-            mutex_sub_attach(&((MUTEX_OBJECT *)bodies[i])->mutex, &subs[i]);
         } else if (t == ObpSemaphoreType) {
             sem_sub_attach(&((SEMAPHORE_OBJECT *)bodies[i])->semaphore, &subs[i]);
         }
+    }
+    /* Pass 2: attach mutexes (triggers PI donation). */
+    for (i = 0; i < count; i++) {
+        if (types[i] == ObpMutexType)
+            mutex_sub_attach(&((MUTEX_OBJECT *)bodies[i])->mutex, &subs[i]);
     }
 }
 
@@ -1390,7 +1396,7 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
                             __atomic_exchange_n(&subs[i].handed_off, 0u, __ATOMIC_ACQ_REL) != 0u) {
                             MUTEX_OBJECT *mo = (MUTEX_OBJECT *)bodies[i];
                             int abandoned = mo->abandoned;
-                            mo->recursion = 1u;
+                            mo->recursion = 0u; /* first acquisition: depth = 1 + recursion */
                             wait_commit_abandoned(bodies[i], types[i]);
                             nt_multi_wait_cleanup(thr, timer_armed, subs, bodies, types, count);
                             return abandoned

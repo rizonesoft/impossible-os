@@ -94,7 +94,9 @@ void sem_sub_attach(semaphore_t *s, struct sched_wait_sub *sub)
         uint64_t dl = sub->thr
             ? __atomic_load_n(&sub->thr->wait_deadline_ns, __ATOMIC_ACQUIRE)
             : 0ULL;
-        if (s->count > 0 && sub->thr && (dl == 0ULL || now < dl))
+        if (s->count > 0 && sub->thr &&
+            (dl == 0ULL || now < dl ||
+             (s->ready_since_ns != 0ULL && s->ready_since_ns < dl)))
             sub->sem_eligible = (uint32_t)s->count;
         else
             sub->sem_eligible = 0u;
