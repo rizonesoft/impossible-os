@@ -548,7 +548,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D09 T09 §3`  | View Modes                                                                                           | none       |     9 |
 | [ ]  | `D08 T08 §10` | Smoother Than Windows and Linux, Measured                                                            | none       |     6 |
 | [ ]  | `D03 T01 §1`  | `mprotect` / `NtProtectVirtualMemory`                                                                | none       |    65 |
-| [ ]  | `D03 T01 §3`  | Demand Paging -- MEM_RESERVE / MEM_COMMIT                                                            | none       |    14 |
+| [ ]  | `D03 T01 §3`  | Demand Paging -- MEM_RESERVE / MEM_COMMIT                                                            | none       |    15 |
 | [ ]  | `D03 T01 §15` | Commit Charge Tracking + Enforcement                                                                 | none       |     6 |
 | [ ]  | `D03 T01 §14` | NtLockVirtualMemory / mlock -- Pin Pages in RAM                                                      | none       |     6 |
 | [ ]  | `D03 T03 §2`  | Memory Pressure Notifications                                                                        | none       |    74 |
@@ -1626,7 +1626,7 @@ Memory protection, the allocators, paging and reclaim, the scheduler, SMP and th
 | Done | Section       | Deliverable                                                                        | Needs | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------- | ----- | ----: |
 | [ ]  | `D03 T01 §2`  | W^X Enforcement                                                                    | none  |     5 |
-| [ ]  | `D03 T01 §4`  | `NtQueryVirtualMemory`                                                             | none  |     7 |
+| [ ]  | `D03 T01 §4`  | `NtQueryVirtualMemory`                                                             | none  |     8 |
 | [ ]  | `D03 T01 §5`  | `VirtualAlloc` / `VirtualFree` / `VirtualProtect` Win32 Wrappers                   | none  |     7 |
 | [ ]  | `D03 T01 §6`  | kmalloc Size Audit                                                                 | none  |     8 |
 | [ ]  | `D03 T01 §7`  | Build-Time kmalloc Lint                                                            | none  |     4 |
