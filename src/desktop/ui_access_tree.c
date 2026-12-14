@@ -62,6 +62,13 @@ typedef struct uia_drain_waiter {
     struct uia_drain_waiter *next;
 } uia_drain_waiter_t;
 
+typedef struct uia_active_cb {
+    int32_t               slot;
+    uint32_t              cpu;
+    struct thread        *thread;
+    struct uia_active_cb *next;
+} uia_active_cb_t;
+
 typedef struct {
     uint8_t                     active;
     uint8_t                     retiring;
@@ -147,9 +154,7 @@ typedef struct {
     uint32_t            custom_publish_seq;
     uint32_t            next_node_id;
     uint32_t            next_prov_gen;
-    int32_t             active_prov_slot;
-    uint32_t            active_prov_cpu;
-    struct thread      *active_prov_thread;
+    uia_active_cb_t    *active_cbs;
     ui_node_id_t        focused_node_id;
     int32_t             active_foc_wh;
     uint32_t            active_foc_gen;
@@ -1152,6 +1157,76 @@ static void uia_populate_control_node(ui_node_t *node,
 
 /* ---- Snapshot a single window outside s_uia_lock ---- */
 
+static void uia_push_active_cb_locked(uia_active_cb_t *cb, int32_t slot)
+{
+    cb->slot = slot;
+    cb->cpu = smp_cpu_id();
+    cb->thread = thread_current();
+    cb->next = s_uia->active_cbs;
+    s_uia->active_cbs = cb;
+}
+
+static void uia_pop_active_cb_locked(uia_active_cb_t *cb)
+{
+    uia_active_cb_t **pp = &s_uia->active_cbs;
+    while (*pp) {
+        if (*pp == cb) {
+            *pp = cb->next;
+            cb->next = (uia_active_cb_t *)0;
+            return;
+        }
+        pp = &(*pp)->next;
+    }
+}
+
+static uia_drain_waiter_t *uia_finish_provider_cb_locked(int prov_idx, uia_active_cb_t *cb)
+{
+    uia_text_provider_t *p = &s_uia->text_providers[prov_idx];
+    uia_drain_waiter_t *wake_list = (uia_drain_waiter_t *)0;
+
+    uia_pop_active_cb_locked(cb);
+    if (p->in_flight > 0u)
+        p->in_flight--;
+
+    if (p->in_flight == 0u) {
+        if (p->deferred_remove) {
+            p->active = 0u;
+            p->retiring = 0u;
+            p->deferred_remove = 0u;
+            p->pending_replace = 0u;
+            p->fn = (ui_text_surface_provider_fn)0;
+            p->range_fn = (ui_text_surface_range_fn)0;
+            p->ctx = (void *)0;
+            p->reg_gen = 0u;
+        } else if (p->pending_replace) {
+            p->fn = p->pending_fn;
+            p->range_fn = (ui_text_surface_range_fn)0;
+            p->ctx = p->pending_ctx;
+            p->reg_gen = p->pending_reg_gen;
+            p->pending_replace = 0u;
+            p->pending_fn = (ui_text_surface_provider_fn)0;
+            p->pending_ctx = (void *)0;
+            p->retiring = 0u;
+        }
+        wake_list = p->waiters;
+        p->waiters = (uia_drain_waiter_t *)0;
+    }
+    return wake_list;
+}
+
+static void uia_wake_drain_waiters(uia_drain_waiter_t *wake_list)
+{
+    /* Signal every detached stack-allocated waiter node once without touching it afterward. */
+    while (wake_list) {
+        uia_drain_waiter_t *next = wake_list->next;
+        if (wake_list->use_ev)
+            event_set(&wake_list->ev);
+        else
+            atomic_set(&wake_list->done, 1);
+        wake_list = next;
+    }
+}
+
 static int uia_snapshot_one_window(int32_t h, uia_win_stage_t *ws)
 {
     uint32_t wgen = wm_get_window_generation(h);
@@ -1185,6 +1260,7 @@ static int uia_snapshot_one_window(int32_t h, uia_win_stage_t *ws)
     ws->ctrl_focus_claim_rev = ctrl_get_window_focus_claim_rev(h, wgen);
 
     /* Acquire provider in_flight refcount under s_uia_lock, invoke OUTSIDE lock. */
+    uia_active_cb_t active_cb;
     spin_lock_irqsave(&s_uia_lock, &lflags);
     for (i = 0; i < UI_ACCESS_MAX_TEXT_PROVIDERS; i++) {
         uia_text_provider_t *p = &s_uia->text_providers[i];
@@ -1195,9 +1271,7 @@ static int uia_snapshot_one_window(int32_t h, uia_win_stage_t *ws)
             prov_gen = p->reg_gen;
             prov_fn = p->fn;
             prov_ctx = p->ctx;
-            s_uia->active_prov_slot = (int32_t)i;
-            s_uia->active_prov_cpu = smp_cpu_id();
-            s_uia->active_prov_thread = thread_current();
+            uia_push_active_cb_locked(&active_cb, (int32_t)i);
             break;
         }
     }
@@ -1205,40 +1279,12 @@ static int uia_snapshot_one_window(int32_t h, uia_win_stage_t *ws)
 
     if (prov_idx >= 0 && prov_fn) {
         int cb_rc = prov_fn(h, wgen, &ws->text_snap, prov_ctx);
-        uia_drain_waiter_t *wake_list = (uia_drain_waiter_t *)0;
+        uia_drain_waiter_t *wake_list;
 
         spin_lock_irqsave(&s_uia_lock, &lflags);
+        wake_list = uia_finish_provider_cb_locked(prov_idx, &active_cb);
         {
             uia_text_provider_t *p = &s_uia->text_providers[prov_idx];
-            s_uia->active_prov_slot = -1;
-            s_uia->active_prov_thread = (struct thread *)0;
-            if (p->in_flight > 0u)
-                p->in_flight--;
-
-            /* Apply any deferred self-unregister or self-replacement cleanly once drained,
-             * and detach all generation-private waiter nodes to signal outside the lock. */
-            if (p->in_flight == 0u) {
-                if (p->deferred_remove) {
-                    p->active = 0u;
-                    p->retiring = 0u;
-                    p->deferred_remove = 0u;
-                    p->pending_replace = 0u;
-                    p->fn = (ui_text_surface_provider_fn)0;
-                    p->ctx = (void *)0;
-                    p->reg_gen = 0u;
-                } else if (p->pending_replace) {
-                    p->fn = p->pending_fn;
-                    p->ctx = p->pending_ctx;
-                    p->reg_gen = p->pending_reg_gen;
-                    p->pending_replace = 0u;
-                    p->pending_fn = (ui_text_surface_provider_fn)0;
-                    p->pending_ctx = (void *)0;
-                    p->retiring = 0u;
-                }
-                wake_list = p->waiters;
-                p->waiters = (uia_drain_waiter_t *)0;
-            }
-
             /* Only record snapshot if this exact registration is still active and unretired. */
             if (p->active && !p->retiring && p->reg_gen == prov_gen) {
                 ws->text_reg_gen = prov_gen;
@@ -1249,16 +1295,7 @@ static int uia_snapshot_one_window(int32_t h, uia_win_stage_t *ws)
             }
         }
         spin_unlock_irqrestore(&s_uia_lock, lflags);
-
-        /* Signal every detached stack-allocated waiter node once without touching it afterward. */
-        while (wake_list) {
-            uia_drain_waiter_t *next = wake_list->next;
-            if (wake_list->use_ev)
-                event_set(&wake_list->ev);
-            else
-                atomic_set(&wake_list->done, 1);
-            wake_list = next;
-        }
+        uia_wake_drain_waiters(wake_list);
     }
 
     if (wm_get_window_generation(h) != wgen)
@@ -1729,7 +1766,7 @@ void ui_access_init(void)
     memset(st, 0, bytes);
     st->next_node_id = UI_NODE_ID_ROOT + 1u;
     st->next_prov_gen = 0u;
-    st->active_prov_slot = -1;
+    st->active_cbs = (uia_active_cb_t *)0;
     s_uia_phys = phys;
     s_uia_pages = pages;
     s_uia = st;
@@ -1770,7 +1807,7 @@ void ui_access_test_reset(void)
     __atomic_store_n(&s_uia_dirty_bits, 0ULL, __ATOMIC_RELEASE);
     s_uia->next_node_id = UI_NODE_ID_ROOT + 1u;
     s_uia->next_prov_gen = 0u;
-    s_uia->active_prov_slot = -1;
+    s_uia->active_cbs = (uia_active_cb_t *)0;
     uia_id_hash_clear_locked();
     uia_live_index_clear_locked();
     uia_init_root_in(s_uia->nodes, &s_uia->node_count);
@@ -1784,20 +1821,27 @@ void ui_access_test_reset(void)
 
 static int uia_is_self_callback_locked(int slot, KIRQL caller_irql)
 {
+    uint32_t cpu;
     struct thread *cur;
+    uia_active_cb_t *cb;
 
-    if (s_uia->active_prov_slot != slot)
-        return 0;
     /* Nested interrupts (>= DISPATCH_LEVEL at entry, sampled BEFORE spin_lock_irqsave)
-     * or APs never impersonate the callback thread. */
+     * or APs never impersonate a callback thread. */
     if (caller_irql >= DISPATCH_LEVEL)
         return 0;
-    if (smp_cpu_id() != s_uia->active_prov_cpu)
-        return 0;
+    cpu = smp_cpu_id();
     cur = thread_current();
-    if (s_uia->active_prov_thread != (struct thread *)0)
-        return (cur == s_uia->active_prov_thread) ? 1 : 0;
-    return 1;
+    for (cb = s_uia->active_cbs; cb; cb = cb->next) {
+        if (cb->slot == (int32_t)slot && cb->cpu == cpu) {
+            if (cb->thread != (struct thread *)0) {
+                if (cur == cb->thread)
+                    return 1;
+            } else {
+                return 1;
+            }
+        }
+    }
+    return 0;
 }
 
 static int uia_can_block_wait(KIRQL caller_irql)
@@ -1952,6 +1996,9 @@ int ui_access_read_text_range(ui_node_id_t node_id,
     uint32_t i;
     int rc;
 
+    uia_active_cb_t active_cb;
+    uia_drain_waiter_t *wake_list;
+
     if (!ui_access_ready())
         return UI_ACCESS_ERR_NOT_READY;
     if (!out_buf || out_cap == 0u || node_id == UI_NODE_ID_NONE)
@@ -1978,6 +2025,7 @@ int ui_access_read_text_range(ui_node_id_t node_id,
             prov_idx = (int)i;
             rfn = p->range_fn;
             rctx = p->ctx;
+            uia_push_active_cb_locked(&active_cb, (int32_t)i);
             break;
         }
     }
@@ -2003,45 +2051,9 @@ int ui_access_read_text_range(ui_node_id_t node_id,
              out_len, out_caret_row, out_caret_col, out_total_rows, rctx);
 
     spin_lock_irqsave(&s_uia_lock, &flags);
-    {
-        uia_text_provider_t *p = &s_uia->text_providers[prov_idx];
-        if (p->in_flight > 0u)
-            p->in_flight--;
-        if (p->in_flight == 0u) {
-            if (p->pending_replace) {
-                p->fn = p->pending_fn;
-                p->range_fn = (ui_text_surface_range_fn)0;
-                p->ctx = p->pending_ctx;
-                p->reg_gen = p->pending_reg_gen;
-                p->pending_fn = (ui_text_surface_provider_fn)0;
-                p->pending_ctx = (void *)0;
-                p->pending_reg_gen = 0u;
-                p->pending_replace = 0u;
-                p->retiring = 0u;
-                p->deferred_remove = 0u;
-            } else if (p->retiring || p->deferred_remove) {
-                p->active = 0u;
-                p->retiring = 0u;
-                p->deferred_remove = 0u;
-                p->fn = (ui_text_surface_provider_fn)0;
-                p->range_fn = (ui_text_surface_range_fn)0;
-                p->ctx = (void *)0;
-            }
-            if (p->waiters) {
-                uia_drain_waiter_t *w = p->waiters;
-                p->waiters = (uia_drain_waiter_t *)0;
-                while (w) {
-                    uia_drain_waiter_t *next = w->next;
-                    w->next = (uia_drain_waiter_t *)0;
-                    atomic_set(&w->done, 1);
-                    if (w->use_ev)
-                        event_set(&w->ev);
-                    w = next;
-                }
-            }
-        }
-    }
+    wake_list = uia_finish_provider_cb_locked(prov_idx, &active_cb);
     spin_unlock_irqrestore(&s_uia_lock, flags);
+    uia_wake_drain_waiters(wake_list);
     return (rc == 0) ? UI_ACCESS_OK : UI_ACCESS_ERR_NOT_FOUND;
 }
 

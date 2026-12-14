@@ -1887,6 +1887,34 @@ static int uia_busy_close_provider(int32_t window_handle, uint32_t window_gen,
     return 0;
 }
 
+static int uia_self_retire_range_cb(int32_t window_handle, uint32_t window_gen,
+                                    uint32_t start_row, uint32_t row_count,
+                                    char *out_buf, uint32_t out_cap,
+                                    uint32_t *out_len, uint32_t *out_caret_row,
+                                    uint32_t *out_caret_col, uint32_t *out_total_rows,
+                                    void *ctx)
+{
+    int *mode = (int *)ctx;
+    (void)start_row;
+    (void)row_count;
+    if (mode && *mode == 1) {
+        /* Self-unregister from inside range callback must defer without deadlocking. */
+        (void)ui_access_unregister_text_provider(window_handle, window_gen);
+    } else if (mode && *mode == 2) {
+        /* Self-replace from inside range callback must defer without deadlocking. */
+        (void)ui_access_register_text_provider(window_handle, window_gen,
+                                               uia_busy_close_provider, (void *)0);
+    }
+    if (out_buf && out_cap > 2u) {
+        out_buf[0] = 'R'; out_buf[1] = 'G'; out_buf[2] = '\0';
+    }
+    if (out_len) *out_len = 2u;
+    if (out_caret_row) *out_caret_row = 0u;
+    if (out_caret_col) *out_caret_col = 2u;
+    if (out_total_rows) *out_total_rows = 1u;
+    return 0;
+}
+
 static void test_uia_production_terminal_and_dirty_sync(void)
 {
     uint32_t tgen;
@@ -2011,6 +2039,35 @@ static void test_uia_production_terminal_and_dirty_sync(void)
         ui_access_flush_dirty_quiet();
         TEST_ASSERT(ui_access_find_text_surface_node(w_min, g_min) != UI_NODE_ID_NONE,
                     "minimized window text surface published via registration dirty bit");
+        /* Range callback self-replace & self-unregister must defer without deadlocking. */
+        {
+            int sr_mode = 2;
+            char sr_buf[16];
+            uint32_t sr_len = 0u;
+            ui_node_id_t min_ts = ui_access_find_text_surface_node(w_min, g_min);
+            TEST_ASSERT_EQ(ui_access_register_text_provider(w_min, g_min, uia_busy_close_provider, &sr_mode),
+                           UI_ACCESS_OK, "replace provider with self-replace ctx");
+            TEST_ASSERT_EQ(ui_access_set_text_range_provider(w_min, g_min, uia_self_retire_range_cb),
+                           UI_ACCESS_OK, "attach range callback for self-replace");
+            ui_access_flush_dirty_quiet();
+            min_ts = ui_access_find_text_surface_node(w_min, g_min);
+            TEST_ASSERT_EQ(ui_access_read_text_range(min_ts, 0u, 1u, sr_buf, sizeof(sr_buf),
+                                                     &sr_len, (uint32_t *)0, (uint32_t *)0, (uint32_t *)0),
+                           UI_ACCESS_OK, "range self-replace completes without deadlock");
+            sr_mode = 1;
+            TEST_ASSERT_EQ(ui_access_register_text_provider(w_min, g_min, uia_busy_close_provider, &sr_mode),
+                           UI_ACCESS_OK, "re-register provider with self-unregister ctx");
+            TEST_ASSERT_EQ(ui_access_set_text_range_provider(w_min, g_min, uia_self_retire_range_cb),
+                           UI_ACCESS_OK, "attach range callback for self-unregister");
+            ui_access_flush_dirty_quiet();
+            min_ts = ui_access_find_text_surface_node(w_min, g_min);
+            TEST_ASSERT_EQ(ui_access_read_text_range(min_ts, 0u, 1u, sr_buf, sizeof(sr_buf),
+                                                     &sr_len, (uint32_t *)0, (uint32_t *)0, (uint32_t *)0),
+                           UI_ACCESS_OK, "range self-unregister completes without deadlock");
+            ui_access_rebuild_window(w_min);
+            TEST_ASSERT_EQ(ui_access_find_text_surface_node(w_min, g_min), UI_NODE_ID_NONE,
+                           "self-unregistered range provider retired on rebuild");
+        }
         (void)ui_access_unregister_text_provider(w_min, g_min);
     }
 
