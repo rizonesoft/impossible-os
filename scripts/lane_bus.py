@@ -5457,7 +5457,7 @@ class _CheckoutBinding:
     """Identity of one checkout's direct .git directory and common directory, captured at admission and
     revalidated before and after holding a ref so disappearance or gitfile replacement fails closed."""
 
-    __slots__ = ("repo_root", "git_dir", "git_dir_id", "common_dir_id")
+    __slots__ = ("repo_root", "git_dir", "git_dir_id", "common_dir_id", "has_commondir")
 
     def __init__(
         self,
@@ -5465,11 +5465,13 @@ class _CheckoutBinding:
         git_dir: Path,
         git_dir_id: tuple[int, int],
         common_dir_id: tuple[int, int],
+        has_commondir: bool = False,
     ) -> None:
         self.repo_root = repo_root
         self.git_dir = git_dir
         self.git_dir_id = git_dir_id
         self.common_dir_id = common_dir_id
+        self.has_commondir = has_commondir
 
 
 def _git_dir_env() -> dict[str, str]:
@@ -5477,10 +5479,14 @@ def _git_dir_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k not in _GIT_ENV_STRIP}
 
 
-def _checkout_git_dir(repo_root: Path) -> tuple[Path, tuple[int, int], tuple[int, int]]:
+def _checkout_git_dir(
+    repo_root: Path,
+    *,
+    expect_commondir: bool = False,
+) -> tuple[Path, tuple[int, int], tuple[int, int], bool]:
     """Resolve `repo_root / '.git'` directly without walking up parent directories or following a .git symlink.
-    Returns (git_dir, (st_dev, st_ino) of git_dir, (st_dev, st_ino) of common_dir); raises ReadError when missing
-    or malformed."""
+    Returns (git_dir, (st_dev, st_ino) of git_dir, (st_dev, st_ino) of common_dir, has_commondir); raises
+    BusRetry on transient disappearance (ENOENT) and ReadError when malformed."""
     dot_git = repo_root / ".git"
     try:
         st = os.lstat(dot_git)
@@ -5520,25 +5526,34 @@ def _checkout_git_dir(repo_root: Path) -> tuple[Path, tuple[int, int], tuple[int
     if not stat.S_ISDIR(gd_st.st_mode):
         raise ReadError(f"checkout {repo_root} git_dir {git_dir} is not a directory")
     common_dir = git_dir
+    has_commondir = False
     commondir_file = git_dir / "commondir"
     try:
         cm_st = os.lstat(commondir_file)
-    except FileNotFoundError:
+    except FileNotFoundError as exc:
+        if expect_commondir:
+            raise BusRetry(
+                f"checkout {repo_root} commondir disappeared during verification ({exc}); retry"
+            ) from exc
         cm_st = None
     except OSError as exc:
         raise ReadError(f"checkout {repo_root} commondir is unreadable ({exc})") from exc
-    if cm_st is not None and stat.S_ISREG(cm_st.st_mode):
+    if cm_st is not None:
+        if not stat.S_ISREG(cm_st.st_mode):
+            raise ReadError(f"checkout {repo_root} commondir is not a regular file")
+        has_commondir = True
         try:
             rel_cm = commondir_file.read_text(encoding="utf-8").strip()
-            if rel_cm:
-                cm_path = Path(rel_cm)
-                common_dir = (cm_path if cm_path.is_absolute() else (git_dir / cm_path)).resolve()
         except FileNotFoundError as exc:
             raise BusRetry(
                 f"checkout {repo_root} commondir disappeared during verification ({exc}); retry"
             ) from exc
         except OSError as exc:
             raise ReadError(f"checkout {repo_root} commondir is unreadable ({exc})") from exc
+        if not rel_cm:
+            raise ReadError(f"checkout {repo_root} commondir is empty")
+        cm_path = Path(rel_cm)
+        common_dir = (cm_path if cm_path.is_absolute() else (git_dir / cm_path)).resolve()
     try:
         cd_st = os.stat(common_dir)
     except FileNotFoundError as exc:
@@ -5549,22 +5564,18 @@ def _checkout_git_dir(repo_root: Path) -> tuple[Path, tuple[int, int], tuple[int
         raise ReadError(f"checkout {repo_root} common_dir {common_dir} is unreadable ({exc})") from exc
     if not stat.S_ISDIR(cd_st.st_mode):
         raise ReadError(f"checkout {repo_root} common_dir {common_dir} is not a directory")
-    return git_dir, (gd_st.st_dev, gd_st.st_ino), (cd_st.st_dev, cd_st.st_ino)
+    return git_dir, (gd_st.st_dev, gd_st.st_ino), (cd_st.st_dev, cd_st.st_ino), has_commondir
 
 
 def _bind_checkout(repo_root: Path) -> _CheckoutBinding:
     """Capture the direct Git directory and common-directory identity for `repo_root`."""
-    git_dir, gd_id, cd_id = _checkout_git_dir(repo_root)
-    return _CheckoutBinding(repo_root, git_dir, gd_id, cd_id)
+    git_dir, gd_id, cd_id, has_commondir = _checkout_git_dir(repo_root)
+    return _CheckoutBinding(repo_root, git_dir, gd_id, cd_id, has_commondir)
 
 
 def _verify_checkout_binding(binding: _CheckoutBinding) -> None:
     """Fail closed if `binding.repo_root`'s .git metadata disappeared or was replaced by another Git directory."""
-    _gd, gd_id, cd_id = _checkout_git_dir(binding.repo_root)
-    if gd_id == binding.git_dir_id and cd_id == gd_id and binding.common_dir_id != binding.git_dir_id:
-        raise BusRetry(
-            f"checkout {binding.repo_root} commondir disappeared during verification; retry"
-        )
+    _gd, gd_id, cd_id, _has_cm = _checkout_git_dir(binding.repo_root, expect_commondir=binding.has_commondir)
     if gd_id != binding.git_dir_id or cd_id != binding.common_dir_id:
         raise ReadError(
             f"checkout {binding.repo_root} Git metadata changed during verification (refusing to trust new gitdir)"

@@ -413,6 +413,24 @@ def test_checkout_git_dir_disappearance_after_lstat_raises_bus_retry(four_repo, 
     monkeypatch.setattr(os, "lstat", _enoent_on_commondir_lstat)
     with pytest.raises(bus.BusRetry):
         bus._verify_checkout_binding(wt_binding)
+    monkeypatch.setattr(os, "lstat", real_lstat)
+
+    # 4. Malformed or redirected commondir (empty, ".", or non-regular) must raise permanent ReadError, NOT BusRetry.
+    orig_cm = commondir_p.read_text(encoding="utf-8")
+    lane_map = bus._load_map(primary)
+    try:
+        for bad_val in ("", ".\n"):
+            commondir_p.write_text(bad_val, encoding="utf-8")
+            with pytest.raises(bus.ReadError):
+                bus._tip_under_lock(wt_binding, lane_map, head_only=True)
+        commondir_p.unlink()
+        commondir_p.symlink_to(wt_binding.git_dir)
+        with pytest.raises(bus.ReadError):
+            bus._tip_under_lock(wt_binding, lane_map, head_only=True)
+    finally:
+        if commondir_p.is_symlink() or commondir_p.exists():
+            commondir_p.unlink()
+        commondir_p.write_text(orig_cm, encoding="utf-8")
 
 
 @pytest.mark.parametrize("noop", [True, False], ids=["noop", "real-commit"])
