@@ -1695,5 +1695,83 @@ class ProtectedWorkerContract(unittest.TestCase):
                     self.assertEqual(bc._worker_pending_contract(root, base_bytes), new_content.encode("utf-8"))
 
 
+class SubreaperShimReaper(unittest.TestCase):
+    def _load_reap_all(self):
+        # Extract _reap_all directly from _SUBREAPER_SHIM without running the shim's top-level Popen.
+        shim_src = bc._SUBREAPER_SHIM.split("def _cancel(", 1)[0]
+        ns = {}
+        exec(compile(shim_src, "<subreaper_shim>", "exec"), ns)
+        return ns
+
+    def test_reap_all_drains_wnohang_for_exited_and_cancelled_live_children(self):
+        ns = self._load_reap_all()
+        reap_all = ns["_reap_all"]
+
+        # Case 1: 8 initially exited children -> drained via WNOHANG with zero /proc scans.
+        exited = list(range(101, 109))
+        scans = 0
+
+        def fake_descendants_exited(_me):
+            nonlocal scans
+            scans += 1
+            return []
+
+        def fake_waitpid_exited(_pid, flags):
+            if exited:
+                return (exited.pop(0), 0)
+            raise ChildProcessError()
+
+        ns["_descendants"] = fake_descendants_exited
+        orig_waitpid = ns["os"].waitpid
+        orig_kill = ns["os"].kill
+        try:
+            ns["os"].waitpid = fake_waitpid_exited
+            reap_all()
+        finally:
+            ns["os"].waitpid = orig_waitpid
+            ns["os"].kill = orig_kill
+        self.assertEqual(exited, [])
+        self.assertEqual(scans, 0)
+
+        # Case 2: 8 initially live children killed together -> 1 /proc scan, then WNOHANG drains all remaining statuses.
+        live = set(range(201, 209))
+        ready = []
+        killed = []
+        scans = 0
+
+        def fake_descendants_live(_me):
+            nonlocal scans
+            scans += 1
+            return sorted(live)
+
+        def fake_kill_live(pid, sig):
+            killed.append((pid, sig))
+            if pid in live:
+                live.remove(pid)
+                ready.append(pid)
+
+        def fake_waitpid_live(_pid, flags):
+            if ready:
+                return (ready.pop(0), 0)
+            if live:
+                if flags & ns["os"].WNOHANG:
+                    return (0, 0)
+                raise AssertionError("blocking waitpid reached with live children still unkilled")
+            raise ChildProcessError()
+
+        ns["_descendants"] = fake_descendants_live
+        try:
+            ns["os"].waitpid = fake_waitpid_live
+            ns["os"].kill = fake_kill_live
+            reap_all()
+        finally:
+            ns["os"].waitpid = orig_waitpid
+            ns["os"].kill = orig_kill
+        self.assertEqual(live, set())
+        self.assertEqual(ready, [])
+        self.assertEqual(len(killed), 8)
+        self.assertEqual(scans, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
