@@ -77,6 +77,7 @@ struct wm_window {
     /* Mica title bar: cached flat tint color from wallpaper */
     uint32_t  mica_color;           /* 0 = not computed yet */
     uint32_t  generation;           /* monotonic per-instance generation */
+    uint8_t   closing;              /* 1 while teardown is in progress */
 };
 
 /* ---- Lifecycle ---- */
@@ -188,6 +189,10 @@ void wm_frame_stats_on_present(uint64_t vsync_ns, uint64_t present_ns);
  * stay callable from tests to synthesize deterministic frame history
  * without waiting for the real compositor loop. */
 void wm_frame_stats_reset_for_test(void);
+
+/* Test-only: seed pending_close_handle/gen directly to exercise generation
+ * mismatch rejection against a reused window slot. */
+void wm_test_set_pending_close(int handle, uint32_t gen);
 #endif
 
 /* ---- Introspection (test framework -- desktop UI test section 8) ---- */
@@ -220,6 +225,11 @@ int wm_get_window_rect(int handle, int32_t *x, int32_t *y,
  * and the compositor's traversal, so the close request is queued and
  * drained from thread context. */
 void wm_close_focused_window(void);
+
+/* IRQ-safe snapshot of the currently focused window handle and its monotonic
+ * generation (or handle=-1, gen=0 when no active non-closing window has focus).
+ * Captured at key ingestion so deferred dispatch cannot cross a focus change. */
+void wm_snapshot_focused_target(int32_t *out_handle, uint32_t *out_gen);
 
 /* Drain the pending-close queue in thread context and destroy any
  * window whose close was requested since the last drain. Called once

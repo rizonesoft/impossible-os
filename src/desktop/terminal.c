@@ -36,6 +36,7 @@ static spinlock_t term_input_lock = SPINLOCK_INIT;
 /* Window handle */
 static int      term_handle = -1;
 static int      term_dirty;  /* 1 = needs re-render */
+static volatile uint8_t s_term_shell_active = 0;
 
 /* ---- Colors ---- */
 #define TERM_BG   0xFF0C0C0C   /* Win11 Command Prompt black    */
@@ -141,6 +142,16 @@ void terminal_on_window_destroyed(int handle)
         term_handle = -1;
 }
 
+int terminal_has_active_shell(void)
+{
+    return (int)__atomic_load_n(&s_term_shell_active, __ATOMIC_ACQUIRE);
+}
+
+void terminal_set_shell_active(int active)
+{
+    __atomic_store_n(&s_term_shell_active, active ? 1u : 0u, __ATOMIC_RELEASE);
+}
+
 int terminal_is_open(void)
 {
     return (term_handle >= 0) ? 1 : 0;
@@ -234,10 +245,14 @@ char terminal_trygetchar(void)
 {
     char c;
     uint64_t flags;
-    /* Drain any queued keyboard events through input_dispatch() so headless
-     * mode and pre-desktop unit tests receive keystrokes without a running
-     * compositor frame loop. */
-    input_drain_key_events();
+    /* Record that a live shell reader is consuming from a real WM terminal so
+     * reopening after close reattaches instead of spawning a competing shell. */
+    if (term_handle >= 0 && term_handle < WM_MAX_WINDOWS)
+        __atomic_store_n(&s_term_shell_active, 1u, __ATOMIC_RELEASE);
+    /* Drain queued keyboard events on demand ONLY when the live compositor is
+     * not active (headless mode / pre-desktop tests), preserving single-owner
+     * dispatch on the live desktop. */
+    input_drain_key_events_on_demand();
     spin_lock_irqsave(&term_input_lock, &flags);
     if (ring_tail == ring_head) {
         spin_unlock_irqrestore(&term_input_lock, flags);

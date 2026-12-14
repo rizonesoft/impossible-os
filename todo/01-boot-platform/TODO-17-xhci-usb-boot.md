@@ -213,8 +213,8 @@ Replace ad-hoc per-waiter event-ring draining and `retire_pending` state-machine
   - Keep transfer/command DMA buffers and TRB slots owned until the matching completion arrives or endpoint/controller quiescence (`Stop Endpoint` + `Set TR Dequeue`, or verified controller halt/PCI BME isolation) is confirmed; quarantine failed endpoints instead of freeing controller-owned DMA or layering `retire_pending` states.
 - [ ] Safe slot lifecycle and reconnect reclamation
   - Serialize command-ring submission, drain stale HID/transfer completions before slot reuse, reject detached/offline MSC adapter handles via generation-checked pinning, and support both MSI and polling-only controllers without exhausting controller or software slots.
-- [ ] USB HID boot-keyboard modifier publication
-  - Confirm `SET_PROTOCOL(boot)` before publishing, translate all 8 HID modifier bits on every valid report (including modifier-only reports, releases, and rollover preservation) through `keyboard_usb_update_modifiers()`, and release them on endpoint error, `xhci_hid_stop_polling()`, or port disconnect via `keyboard_usb_source_release()`.
+- [ ] USB HID boot-keyboard modifier publication and ordinary key-release diffing
+  - Confirm `SET_PROTOCOL(boot)` before publishing, translate all 8 HID modifier bits on every valid report (including modifier-only reports, releases, and rollover preservation) through `keyboard_usb_update_modifiers()`, diff `hid_prev_report` to emit structured break `key_event`s (`pressed=0`) for released ordinary usages into `input_push_key_event()`, and release held modifiers on endpoint error, `xhci_hid_stop_polling()`, or port disconnect via `keyboard_usb_source_release()`.
 - [ ] Unit tests in `src/kernel/test/test_usb_hid.c`
   - Cover single-consumer TRB correlation, port-event bursts not evicting live completions, failed-abort endpoint quarantine, delayed completion after slot reuse, and multi-keyboard USB HID modifier overlap/disconnect.
 - [ ] Commit: `"drivers/xhci: serialized event consumer, DMA lifetime quarantine, and USB HID modifier wiring"`

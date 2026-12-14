@@ -213,34 +213,53 @@ static const uint8_t hid_usage_to_set1[HID_USAGE_MAX] = {
 /* --- IRQ-safe key event queue --- */
 #define KEY_EVENT_QUEUE_SIZE 64
 
-static struct key_event s_key_evt_ring[KEY_EVENT_QUEUE_SIZE];
-static uint32_t         s_key_evt_head = 0;
-static uint32_t         s_key_evt_tail = 0;
-static uint32_t         s_key_evt_drops = 0;
-static spinlock_t       s_key_evt_lock = SPINLOCK_INIT;
+struct queued_key_event {
+    struct key_event ev;
+    uint8_t          has_target;
+    int32_t          target_window;
+    uint32_t         target_gen;
+};
+
+static struct queued_key_event s_key_evt_ring[KEY_EVENT_QUEUE_SIZE];
+static uint32_t                s_key_evt_head = 0;
+static uint32_t                s_key_evt_tail = 0;
+static uint32_t                s_key_evt_count = 0;
+static uint32_t                s_key_evt_drops = 0;
+static spinlock_t              s_key_evt_lock = SPINLOCK_INIT;
 
 int input_push_key_event(const struct key_event *ev)
 {
     uint64_t flags;
-    uint32_t next;
+    int32_t target_window = -1;
+    uint32_t target_gen = 0;
 
     if (!ev)
         return -1;
 
+    /* Capture focused window handle + generation at ingestion so deferred
+     * dispatch on a live desktop cannot cross a mouse focus transition. */
+    wm_snapshot_focused_target(&target_window, &target_gen);
+
     spin_lock_irqsave(&s_key_evt_lock, &flags);
-    next = (s_key_evt_head + 1u) % KEY_EVENT_QUEUE_SIZE;
-    if (next == s_key_evt_tail) {
+    if (s_key_evt_count >= KEY_EVENT_QUEUE_SIZE) {
         s_key_evt_drops++;
         spin_unlock_irqrestore(&s_key_evt_lock, flags);
         return -1;
     }
-    s_key_evt_ring[s_key_evt_head] = *ev;
-    s_key_evt_head = next;
+    s_key_evt_ring[s_key_evt_head].ev            = *ev;
+    s_key_evt_ring[s_key_evt_head].has_target    = 1u;
+    s_key_evt_ring[s_key_evt_head].target_window = target_window;
+    s_key_evt_ring[s_key_evt_head].target_gen    = target_gen;
+    s_key_evt_head = (s_key_evt_head + 1u) % KEY_EVENT_QUEUE_SIZE;
+    s_key_evt_count++;
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
     return 0;
 }
 
-int input_pop_key_event(struct key_event *out)
+int input_pop_key_event_targeted(struct key_event *out,
+                                 uint8_t *out_has_target,
+                                 int32_t *out_target_window,
+                                 uint32_t *out_target_gen)
 {
     uint64_t flags;
 
@@ -248,14 +267,27 @@ int input_pop_key_event(struct key_event *out)
         return 0;
 
     spin_lock_irqsave(&s_key_evt_lock, &flags);
-    if (s_key_evt_tail == s_key_evt_head) {
+    if (s_key_evt_count == 0) {
         spin_unlock_irqrestore(&s_key_evt_lock, flags);
         return 0;
     }
-    *out = s_key_evt_ring[s_key_evt_tail];
+    *out = s_key_evt_ring[s_key_evt_tail].ev;
+    if (out_has_target)
+        *out_has_target = s_key_evt_ring[s_key_evt_tail].has_target;
+    if (out_target_window)
+        *out_target_window = s_key_evt_ring[s_key_evt_tail].target_window;
+    if (out_target_gen)
+        *out_target_gen = s_key_evt_ring[s_key_evt_tail].target_gen;
     s_key_evt_tail = (s_key_evt_tail + 1u) % KEY_EVENT_QUEUE_SIZE;
+    s_key_evt_count--;
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
     return 1;
+}
+
+int input_pop_key_event(struct key_event *out)
+{
+    return input_pop_key_event_targeted(out, (uint8_t *)0,
+                                        (int32_t *)0, (uint32_t *)0);
 }
 
 uint32_t input_key_queue_pending(void)
@@ -264,8 +296,7 @@ uint32_t input_key_queue_pending(void)
     uint32_t count;
 
     spin_lock_irqsave(&s_key_evt_lock, &flags);
-    count = (s_key_evt_head + KEY_EVENT_QUEUE_SIZE - s_key_evt_tail) %
-            KEY_EVENT_QUEUE_SIZE;
+    count = s_key_evt_count;
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
     return count;
 }
@@ -286,8 +317,9 @@ void input_key_queue_reset(void)
     uint64_t flags;
 
     spin_lock_irqsave(&s_key_evt_lock, &flags);
-    s_key_evt_head = 0;
-    s_key_evt_tail = 0;
+    s_key_evt_head  = 0;
+    s_key_evt_tail  = 0;
+    s_key_evt_count = 0;
     s_key_evt_drops = 0;
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
 }
@@ -470,6 +502,7 @@ static void kb_process_scancode(uint8_t scancode, int allow_bugcheck)
             case 0x50: c = (char)KEY_DOWN;  break;
             case 0x4B: c = (char)KEY_LEFT;  break;
             case 0x4D: c = (char)KEY_RIGHT; break;
+            case 0x53: c = (char)0x7F;      break; /* Delete -> ctrl_handle_key */
             default: break;
             }
         }
@@ -756,9 +789,9 @@ char keyboard_trygetchar(void)
     char c;
     uint64_t flags;
 
-    /* Drain any queued keyboard events through input_dispatch() so early boot,
-     * headless mode, and pre-desktop tests receive keystrokes immediately. */
-    input_drain_key_events();
+    /* Drain queued keyboard events on demand ONLY when the live desktop
+     * compositor is not active (early boot, headless mode, pre-desktop tests). */
+    input_drain_key_events_on_demand();
 
     spin_lock_irqsave(&kb_lock, &flags);
     if (kb_head == kb_tail) {
@@ -843,8 +876,23 @@ void keyboard_inject_hid_key(uint8_t usage, uint8_t hid_modifiers)
         sc = hid_usage_to_set1[usage];
         c  = shift ? hid_shifted[usage] : hid_normal[usage];
     } else {
-        /* USB HID arrow keys (usages 0x4F-0x52) map to extended Set 1 arrows */
+        /* USB HID function keys F7-F12, PrintScreen, navigation/Delete, and
+         * arrow keys mapped to Set 1 scancodes + extended flag for producer
+         * parity with PS/2. */
         switch (usage) {
+        case 0x40: sc = 0x41; ext = 0u; break; /* F7 */
+        case 0x41: sc = 0x42; ext = 0u; break; /* F8 */
+        case 0x42: sc = 0x43; ext = 0u; break; /* F9 */
+        case 0x43: sc = 0x44; ext = 0u; break; /* F10 */
+        case 0x44: sc = 0x57; ext = 0u; break; /* F11 */
+        case 0x45: sc = 0x58; ext = 0u; break; /* F12 */
+        case 0x46: sc = 0x37; ext = 1u; break; /* PrintScreen (E0 37) */
+        case 0x49: sc = 0x52; ext = 1u; break; /* Insert */
+        case 0x4A: sc = 0x47; ext = 1u; break; /* Home */
+        case 0x4B: sc = 0x49; ext = 1u; break; /* PageUp */
+        case 0x4C: sc = 0x53; ext = 1u; c = (char)0x7F; break; /* Delete */
+        case 0x4D: sc = 0x4F; ext = 1u; break; /* End */
+        case 0x4E: sc = 0x51; ext = 1u; break; /* PageDown */
         case 0x4F: sc = 0x4D; ext = 1u; c = (char)KEY_RIGHT; break;
         case 0x50: sc = 0x4B; ext = 1u; c = (char)KEY_LEFT;  break;
         case 0x51: sc = 0x50; ext = 1u; c = (char)KEY_DOWN;  break;

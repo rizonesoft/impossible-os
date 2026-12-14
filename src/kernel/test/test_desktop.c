@@ -2357,21 +2357,63 @@ static void test_input_key_event_queue_and_dispatch(void)
                    "consumed hotkey does not leak to console ring");
     input_set_hotkey_handler((input_hotkey_fn)0);
 
-    /* Queue overflow increments drop counter without corrupting existing entries */
+    /* Exact 64-event capacity, 65th rejected, FIFO preserved, wraparound */
     input_key_queue_reset();
-    ev.scancode = 0x1E;
-    ev.ascii = 'x';
-    ev.modifiers = 0;
-    ev.pressed = 1;
-    ev.extended = 0;
-    for (i = 0; i < 80; i++)
-        (void)input_push_key_event(&ev);
-    TEST_ASSERT(input_key_queue_drops() > 0, "overflow increments key_event drop counter");
+    for (i = 0; i < 64; i++) {
+        ev.scancode  = (uint8_t)(0x10 + (i & 0x3F));
+        ev.ascii     = (char)('0' + (i % 10));
+        ev.modifiers = 0;
+        ev.pressed   = 1;
+        ev.extended  = 0;
+        TEST_ASSERT_EQ((uint64_t)(int64_t)input_push_key_event(&ev), (uint64_t)0,
+                       "first 64 key_events fit in queue");
+    }
+    TEST_ASSERT_EQ((uint64_t)input_key_queue_pending(), (uint64_t)64,
+                   "queue holds exact 64 pending events");
+    TEST_ASSERT_EQ((uint64_t)input_key_queue_drops(), (uint64_t)0,
+                   "no drops at exact capacity 64");
+    /* 65th push rejected */
+    ev.scancode = 0x55;
+    ev.ascii = 'Z';
+    TEST_ASSERT_EQ((uint64_t)(int64_t)input_push_key_event(&ev),
+                   (uint64_t)(int64_t)-1, "65th key_event is rejected");
+    TEST_ASSERT_EQ((uint64_t)input_key_queue_drops(), (uint64_t)1,
+                   "65th push increments drop count to 1");
+    /* Pop 16 and verify FIFO order, then push 16 more to verify wraparound */
+    for (i = 0; i < 16; i++) {
+        TEST_ASSERT_EQ((uint64_t)input_pop_key_event(&ev), (uint64_t)1,
+                       "FIFO pop succeeds");
+        TEST_ASSERT_EQ((uint64_t)ev.scancode, (uint64_t)(uint8_t)(0x10 + (i & 0x3F)),
+                       "FIFO preserves exact event order");
+    }
+    for (i = 0; i < 16; i++) {
+        ev.scancode = (uint8_t)(0x60 + i);
+        ev.ascii = 'w';
+        TEST_ASSERT_EQ((uint64_t)(int64_t)input_push_key_event(&ev), (uint64_t)0,
+                       "wraparound push succeeds after pop");
+    }
+    TEST_ASSERT_EQ((uint64_t)input_key_queue_pending(), (uint64_t)64,
+                   "wrapped queue reaches full capacity 64 again");
+
+    /* USB HID function-key (F7-F12) and PrintScreen parity with PS/2 */
+    input_key_queue_reset();
+    keyboard_inject_hid_key(0x40, 0x00); /* F7 -> 0x41 */
+    keyboard_inject_hid_key(0x45, 0x00); /* F12 -> 0x58 */
+    keyboard_inject_hid_key(0x46, 0x00); /* PrintScreen -> E0 37 */
+    TEST_ASSERT_EQ((uint64_t)input_pop_key_event(&ev), (uint64_t)1, "pop USB F7");
+    TEST_ASSERT_EQ((uint64_t)ev.scancode, (uint64_t)0x41, "USB F7 scancode == 0x41");
+    TEST_ASSERT_EQ((uint64_t)ev.extended, (uint64_t)0, "USB F7 extended == 0");
+    TEST_ASSERT_EQ((uint64_t)input_pop_key_event(&ev), (uint64_t)1, "pop USB F12");
+    TEST_ASSERT_EQ((uint64_t)ev.scancode, (uint64_t)0x58, "USB F12 scancode == 0x58");
+    TEST_ASSERT_EQ((uint64_t)input_pop_key_event(&ev), (uint64_t)1, "pop USB PrintScreen");
+    TEST_ASSERT_EQ((uint64_t)ev.scancode, (uint64_t)0x37, "USB PrintScreen scancode == 0x37");
+    TEST_ASSERT_EQ((uint64_t)ev.extended, (uint64_t)1, "USB PrintScreen extended == 1");
     keyboard_reset_state();
 }
 
 static void test_input_dispatch_focus_isolation_and_hid(void)
 {
+    int h_anchor;
     int h_box;
     int h_second;
     int tb_id;
@@ -2380,27 +2422,59 @@ static void test_input_dispatch_focus_isolation_and_hid(void)
     keyboard_reset_state();
     wm_test_reset();
     terminal_test_force_close();
+    terminal_set_shell_active(0);
+    ctrl_init();
 
-    /* Open background terminal (no WM window) + install focused WM window with textbox */
+    /* 1. Headless boot ordering (live_desktop == 0): Terminal open, Gallery on
+     *    top with focus (no focused textbox). Stdin terminal_trygetchar() must
+     *    drain queued keys on demand into the terminal without a frame tick. */
     terminal_test_force_open();
+    h_anchor = wm_test_install_window(0, 0, 120, 80);
+    TEST_ASSERT(h_anchor >= 0, "installed anchor/gallery window for headless test");
+    wm_test_set_focused(h_anchor);
+    keyboard_inject_scancode(0x1E); /* 'a' make */
+    keyboard_inject_scancode(0x9E); /* 'a' break */
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'a',
+                   "headless boot delivers queued key to terminal despite gallery focus");
+
+    /* 2. Live desktop focus isolation (live_desktop == 1) */
+    input_set_live_desktop(1);
     h_box = wm_test_install_window(10, 10, 200, 100);
     TEST_ASSERT(h_box >= 0, "installed WM window for textbox focus test");
     wm_test_set_focused(h_box);
 
-    ctrl_destroy_all(h_box);
     tb_id = ctrl_create_textbox(h_box, 10, 10, 160, 24);
     TEST_ASSERT(tb_id >= 0, "created textbox control in focused window");
     ctrl_set_focus(h_box, tb_id);
 
-    /* USB HID 'a' routes through key_event queue into focused textbox, NOT terminal */
+    /* USB HID 'a' + 'b' route into focused textbox, NOT background terminal */
     keyboard_inject_hid_key(0x04, 0x00);
-    TEST_ASSERT_EQ((uint64_t)input_drain_key_events(), (uint64_t)1,
-                   "HID 'a' drained through input_dispatch");
+    keyboard_inject_hid_key(0x05, 0x00);
+    TEST_ASSERT_EQ((uint64_t)input_drain_key_events(), (uint64_t)2,
+                   "HID 'a','b' drained through input_dispatch");
     tb_text = ctrl_get_text(h_box, tb_id);
-    TEST_ASSERT(tb_text != (const char *)0 && tb_text[0] == 'a' && tb_text[1] == '\0',
-                "focused textbox received USB HID 'a'");
+    TEST_ASSERT(tb_text != (const char *)0 && tb_text[0] == 'a' &&
+                tb_text[1] == 'b' && tb_text[2] == '\0',
+                "focused textbox received USB HID 'ab'");
     TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
-                   "background terminal did not receive textbox character");
+                   "background terminal did not receive textbox characters");
+
+    /* Physical Delete (PS/2 E0 53 and USB HID 0x4C) both produce 0x7F */
+    {
+        struct key_event dev;
+        keyboard_inject_scancode(0xE0);
+        keyboard_inject_scancode(0x53); /* PS/2 Delete make */
+        TEST_ASSERT_EQ((uint64_t)input_pop_key_event(&dev), (uint64_t)1, "pop PS/2 Delete");
+        TEST_ASSERT_EQ((uint64_t)dev.scancode, (uint64_t)0x53, "PS/2 Delete scancode == 0x53");
+        TEST_ASSERT_EQ((uint64_t)dev.extended, (uint64_t)1, "PS/2 Delete extended == 1");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)dev.ascii, (uint64_t)0x7F, "PS/2 Delete ascii == 0x7F");
+
+        keyboard_inject_hid_key(0x4C, 0x00); /* USB Delete */
+        TEST_ASSERT_EQ((uint64_t)input_pop_key_event(&dev), (uint64_t)1, "pop USB Delete");
+        TEST_ASSERT_EQ((uint64_t)dev.scancode, (uint64_t)0x53, "USB Delete scancode == 0x53");
+        TEST_ASSERT_EQ((uint64_t)dev.extended, (uint64_t)1, "USB Delete extended == 1");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)dev.ascii, (uint64_t)0x7F, "USB Delete ascii == 0x7F");
+    }
 
     /* Unhandled Enter on focused textbox is DROPPED, never submitted to background terminal */
     keyboard_inject_hid_key(0x28, 0x00); /* HID Enter */
@@ -2409,9 +2483,19 @@ static void test_input_dispatch_focus_isolation_and_hid(void)
     TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
                    "unhandled Enter in focused textbox did not leak to background terminal");
 
-    /* USB Alt+F4 snapshots target window before a focus switch to h_second */
+    /* Deferred key crossing a focus transition is DROPPED (target mismatch) */
     h_second = wm_test_install_window(240, 10, 200, 100);
     TEST_ASSERT(h_second >= 0, "installed second WM window");
+    wm_test_set_focused(h_box);
+    keyboard_inject_hid_key(0x06, 0x00); /* 'c' targeted at h_box */
+    wm_test_set_focused(h_second);       /* focus changes before drain */
+    (void)input_drain_key_events();
+    tb_text = ctrl_get_text(h_box, tb_id);
+    TEST_ASSERT(tb_text != (const char *)0 && tb_text[0] == 'a' &&
+                tb_text[1] == 'b' && tb_text[2] == '\0',
+                "key queued before focus switch did not mutate old textbox after focus moved");
+
+    /* USB Alt+F4 snapshots target window before a focus switch to h_second */
     wm_test_set_focused(h_box);
     keyboard_inject_hid_key(0x3D, MOD_LALT); /* HID F4 + LAlt */
     wm_test_set_focused(h_second);           /* focus changes before drain */
@@ -2420,20 +2504,50 @@ static void test_input_dispatch_focus_isolation_and_hid(void)
     TEST_ASSERT_EQ((uint64_t)wm_get_focused_window(), (uint64_t)h_second,
                    "focus switch before drain did not redirect Alt+F4 onto h_second");
 
-    /* Destroyed + reused slot is NOT closed by a stale Alt+F4 (generation check) */
-    wm_test_set_focused(h_second);
-    wm_close_focused_window();
-    wm_destroy_window(h_second);
+    /* Slot reuse after wm_destroy_window does NOT inherit destroyed textbox controls */
     {
-        int h_reused = wm_test_install_window(50, 50, 180, 90);
-        TEST_ASSERT(h_reused >= 0, "reinstalled window into freed slot");
-        TEST_ASSERT_EQ((uint64_t)wm_process_pending_closes(), (uint64_t)0,
-                       "stale Alt+F4 did not close reused window slot");
-        TEST_ASSERT_EQ((uint64_t)wm_get_window_count(), (uint64_t)1,
-                       "reused window survived stale pending close");
+        int h_reused_box = wm_test_install_window(10, 10, 200, 100);
+        TEST_ASSERT_EQ((uint64_t)h_reused_box, (uint64_t)h_box,
+                       "reused exact freed h_box slot");
+        TEST_ASSERT_EQ((uint64_t)ctrl_handle_key(h_reused_box, 'z'), (uint64_t)0,
+                       "reused window slot did not inherit destroyed textbox control");
+
+        /* Genuine generation mismatch on the exact same reused slot */
+        {
+            int32_t cur_h = -1;
+            uint32_t cur_gen = 0;
+            wm_test_set_focused(h_reused_box);
+            wm_snapshot_focused_target(&cur_h, &cur_gen);
+            TEST_ASSERT_EQ((uint64_t)cur_h, (uint64_t)h_reused_box,
+                           "snapshot captured reused slot handle");
+            wm_test_set_pending_close(h_reused_box, cur_gen - 1u);
+            TEST_ASSERT_EQ((uint64_t)wm_process_pending_closes(), (uint64_t)0,
+                           "stale generation pending close rejected on exact same slot");
+            TEST_ASSERT_EQ((uint64_t)wm_get_focused_window(), (uint64_t)h_reused_box,
+                           "reused window survived stale generation close");
+        }
+
+        /* Destroying focused window selects surviving window; destroying all drops input */
+        wm_destroy_window(h_reused_box);
+        TEST_ASSERT(wm_get_focused_window() >= 0,
+                    "destroying focused window promotes a surviving window to focus");
+        wm_destroy_window(h_second);
+        wm_destroy_window(h_anchor);
+        TEST_ASSERT_EQ((uint64_t)(int64_t)wm_get_focused_window(), (uint64_t)(int64_t)-1,
+                       "destroying all windows leaves focus == -1");
+        keyboard_inject_hid_key(0x07, 0x00); /* 'd' with live_desktop=1 and no focus */
+        (void)input_drain_key_events();
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
+                       "unfocused live desktop drops key instead of leaking to background terminal");
     }
 
-    ctrl_destroy_all(h_box);
+    /* Shell ownership persists across window destruction so reopen reattaches */
+    terminal_set_shell_active(1);
+    terminal_on_window_destroyed(0);
+    TEST_ASSERT_EQ((uint64_t)terminal_has_active_shell(), (uint64_t)1,
+                   "active shell ownership persists across terminal window close");
+    terminal_set_shell_active(0);
+
     wm_test_reset();
     terminal_test_force_close();
     keyboard_reset_state();

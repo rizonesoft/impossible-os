@@ -60,6 +60,14 @@ int input_push_key_event(const struct key_event *ev);
  * Returns 1 if an event was popped into *out, 0 if empty or out is NULL. */
 int input_pop_key_event(struct key_event *out);
 
+/* Pop the oldest key event along with the ingestion-time focused window
+ * target snapshot (handle + generation) captured when the key was enqueued.
+ * Returns 1 if popped, 0 if empty or out is NULL. */
+int input_pop_key_event_targeted(struct key_event *out,
+                                 uint8_t *out_has_target,
+                                 int32_t *out_target_window,
+                                 uint32_t *out_target_gen);
+
 /* Return the number of key events currently queued. IRQ-safe. */
 uint32_t input_key_queue_pending(void);
 
@@ -69,14 +77,26 @@ uint32_t input_key_queue_drops(void);
 /* Clear all pending events from the key event queue. IRQ-safe. */
 void input_key_queue_reset(void);
 
+/* Mark whether the live interactive desktop compositor owns input dispatch
+ * (1 = live compositor exclusive owner, 0 = headless/pre-desktop on-demand). */
+void input_set_live_desktop(int live);
+int input_is_live_desktop(void);
+
 /* Route one key event through the unified pipeline:
  *   1. Global hotkeys (registered hook, built-in Alt+F4 and Ctrl+C)
  *   2. WM -> focused window -> focused control -> focused terminal
- *   3. Console fallback when no WM window is focused (boot/headless/tests)
+ *   3. Console/terminal fallback only when NOT on a live desktop (headless,
+ *      early boot, or pre-desktop test harness)
  *   4. Drop if unhandled (returns 0).
- * Returns 1 if a consumer handled the event, 0 if dropped. */
+ * Serialized against concurrent dispatchers. Returns 1 if consumed, 0 if dropped. */
 int input_dispatch(struct key_event ev);
 
-/* Drain all currently queued key events through input_dispatch().
- * Thread-context safe; returns the number of events popped and dispatched. */
+/* Drain all currently queued key events through input_dispatch() using the
+ * ingestion-time focus target snapshot. Serialized; returns count dispatched. */
 int input_drain_key_events(void);
+
+/* On-demand drain for stdin readers (terminal_trygetchar / keyboard_trygetchar):
+ * drains queued events ONLY when the live desktop compositor is not active
+ * (headless mode, early boot, pre-desktop tests), guaranteeing mutual exclusion
+ * with the compositor loop. */
+int input_drain_key_events_on_demand(void);

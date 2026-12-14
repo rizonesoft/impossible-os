@@ -15,15 +15,17 @@ Both PS/2 (`kb_process_scancode()`) and USB HID (`keyboard_inject_hid_key()`) pr
 
 ```mermaid
 flowchart LR
-    PS2[PS/2 IRQ] --> ISR[scan code to ASCII]
-    USB[USB HID] --> ISR
-    ISR -- Alt+F4 --> WM[queued close]
-    ISR -- terminal open --> T[terminal input ring]
-    ISR -- otherwise --> KB[256-byte kb buffer]
-    M[mouse sources] --> MS[shared cursor state] --> C[compositor] --> D[desktop / WM / controls]
+    PS2[PS/2 IRQ] --> Q[IRQ-safe key_event queue]
+    USB[USB HID] --> Q
+    Q --> D[input_dispatch]
+    D -- Hotkeys --> HK[Alt+F4 / Ctrl+C / hook]
+    D -- Focused control --> CTRL[ctrl_handle_key]
+    D -- Focused terminal --> T[terminal input ring]
+    D -- Boot / headless --> KB[256-byte kb buffer]
+    M[mouse sources] --> MS[shared cursor state] --> C[compositor] --> D2[desktop / WM / controls]
 ```
 
-**Focus in controls.** A control gains focus only by being clicked or through `ctrl_set_focus()` in [`controls.c`](../../src/desktop/controls.c). `ctrl_handle_key()` handles Backspace, Delete and printable characters for text boxes, but its only caller, `gallery_handle_key()`, is itself never called.
+**Focus in controls.** A control gains focus when clicked or through `ctrl_set_focus()` in [`controls.c`](../../src/desktop/controls.c). `input_dispatch()` routes printable characters, Backspace and Delete (`0x7F` from both PS/2 `E0 53` and USB HID `0x4C`) to `ctrl_handle_key()` for the focused window before checking the focused terminal, and `wm_destroy_window()` retires all controls via `ctrl_destroy_all()` before freeing the window slot.
 
 ## What are its interfaces?
 
@@ -42,15 +44,14 @@ Type in the Command Prompt after boot. Arrow keys recall shell history and Alt+F
 
 ## What is not implemented yet?
 
-- **Event pipeline**: [Key Event Struct + Dispatch Pipeline](../../todo/06-desktop-foundation/TODO-03-input-system.md#2-key-event-struct--dispatch-pipeline), routing keys to the focused window.
 - **Tab navigation**: [Focus Model and Tab Navigation](../../todo/06-desktop-foundation/TODO-03-input-system.md#3-focus-model-and-tab-navigation), with Enter and Escape for dialogs.
 - **Hotkey table**: [Global Hotkey Dispatch Table](../../todo/06-desktop-foundation/TODO-03-input-system.md#4-global-hotkey-dispatch-table). [Keyboard Shortcuts](../../todo/08-graphics-ui/TODO-08-window-manager.md#5-keyboard-shortcuts--task-switching) in the window manager roadmap plans a second table; reconciling them into one is filed in section 4.
-- **Bare-metal bugs**: [Bare-Metal Input Bugs](../../todo/06-desktop-foundation/TODO-03-input-system.md#5-bare-metal-input-bugs-focus--mouse). One candidate for the keyboard bug is confirmed in code: closing the Command Prompt with its close button or Alt+F4 leaves the terminal's handle set, so keys keep flowing to a window that no longer exists and the Start menu cannot reopen it.
+- **Bare-metal bugs**: [Bare-Metal Input Bugs](../../todo/06-desktop-foundation/TODO-03-input-system.md#5-bare-metal-input-bugs-focus--mouse) (mouse boundary jump and bare-metal keyboard focus verification; `wm_destroy_window()` now clears `term_handle` via `terminal_on_window_destroyed()`).
 - **Input methods**: composition for East Asian languages builds on this pipeline in [UI Accessibility, Automation and IME](../graphics/accessibility-ime.md).
 
 ## How does it compare with Windows 11 and Linux?
 
-Windows 11 tracks left and right modifiers per thread, delivers `WM_KEYDOWN` to the focused window, moves focus with Tab through dialog controls and registers global shortcuts with `RegisterHotKey`. Wayland compositors deliver keys to the focused surface with full modifier state, and X11 programs grab global keys with `XGrabKey`. Impossible OS has all three still to build; today a key goes to the terminal or a buffer, not to the focused window.
+Windows 11 tracks left and right modifiers per thread, delivers `WM_KEYDOWN` to the focused window, moves focus with Tab through dialog controls and registers global shortcuts with `RegisterHotKey`. Wayland compositors deliver keys to the focused surface with full modifier state, and X11 programs grab global keys with `XGrabKey`. Impossible OS now ships unified modifier tracking and focus-aware `struct key_event` / `input_dispatch()` routing; Tab navigation and the general hotkey registration table remain to build in sections 3 and 4.
 
 ## See also
 
