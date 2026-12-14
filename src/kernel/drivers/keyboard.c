@@ -258,9 +258,11 @@ static uint32_t                s_key_evt_drops = 0;
 static uint8_t                 s_term_line_damaged = 0;
 static uint32_t                s_term_damage_gen = 0;
 static uint32_t                s_term_damage_seq = 0;
+static uint32_t                s_term_cleared_seq = 0;
 static uint8_t                 s_console_line_damaged = 0;
 static uint32_t                s_console_damage_gen = 0;
 static uint32_t                s_console_damage_seq = 0;
+static uint32_t                s_console_cleared_seq = 0;
 static spinlock_t              s_key_evt_lock = SPINLOCK_INIT;
 
 int input_push_key_event(const struct key_event *ev)
@@ -473,24 +475,25 @@ int input_deliver_terminal_char_reserved(char c, uint8_t res_flags, uint32_t dam
 {
     uint64_t flags;
     int rc = 0;
+    (void)res_flags;
     spin_lock_irqsave(&s_key_evt_lock, &flags);
-    if (s_term_line_damaged == 1u && damage_seq == s_term_damage_seq) {
-        /* Dependent event admitted behind a rejected cancellation: suppress
-         * non-terminators and convert the next terminator to 0x03 cancel. */
+    if (damage_seq > s_term_cleared_seq) {
+        /* Overflow epoch damage_seq has not yet been confirmed cancelled:
+         * suppress non-terminators and convert the next terminator/Ctrl+C to
+         * 0x03, advancing s_term_cleared_seq only up to damage_seq on success. */
         if (c == '\n' || c == '\r' || c == 3) {
             rc = terminal_key_input((char)3);
-            if (rc)
-                s_term_line_damaged = 0u;
+            if (rc) {
+                s_term_cleared_seq = damage_seq;
+                if (s_term_cleared_seq == s_term_damage_seq)
+                    s_term_line_damaged = 0u;
+            } else if (s_term_line_damaged == 2u &&
+                       damage_seq == s_term_damage_seq) {
+                s_term_line_damaged = 1u;
+            }
         }
     } else {
         rc = terminal_key_input(c);
-        if ((res_flags & SHELL_RES_TERM_CANCEL) &&
-            damage_seq == s_term_damage_seq) {
-            if (rc && s_term_line_damaged == 2u)
-                s_term_line_damaged = 0u;
-            else if (!rc && s_term_line_damaged == 2u)
-                s_term_line_damaged = 1u;
-        }
     }
     if (s_key_evt_shell_chars > 0u)
         s_key_evt_shell_chars--;
@@ -502,22 +505,22 @@ int input_deliver_console_char_reserved(char c, uint8_t res_flags, uint32_t dama
 {
     uint64_t flags;
     int rc = 0;
+    (void)res_flags;
     spin_lock_irqsave(&s_key_evt_lock, &flags);
-    if (s_console_line_damaged == 1u && damage_seq == s_console_damage_seq) {
+    if (damage_seq > s_console_cleared_seq) {
         if (c == '\n' || c == '\r' || c == 3) {
             rc = keyboard_console_push((char)3);
-            if (rc)
-                s_console_line_damaged = 0u;
+            if (rc) {
+                s_console_cleared_seq = damage_seq;
+                if (s_console_cleared_seq == s_console_damage_seq)
+                    s_console_line_damaged = 0u;
+            } else if (s_console_line_damaged == 2u &&
+                       damage_seq == s_console_damage_seq) {
+                s_console_line_damaged = 1u;
+            }
         }
     } else {
         rc = keyboard_console_push(c);
-        if ((res_flags & SHELL_RES_CONSOLE_CANCEL) &&
-            damage_seq == s_console_damage_seq) {
-            if (rc && s_console_line_damaged == 2u)
-                s_console_line_damaged = 0u;
-            else if (!rc && s_console_line_damaged == 2u)
-                s_console_line_damaged = 1u;
-        }
     }
     if (s_key_evt_shell_chars > 0u)
         s_key_evt_shell_chars--;
@@ -557,10 +560,14 @@ void input_reclaim_stale_terminal_events(uint32_t valid_term_session_gen)
         s_key_evt_shell_chars -= dropped_shell_chars;
     else
         s_key_evt_shell_chars = 0u;
-    if (s_term_line_damaged && s_term_damage_gen != valid_term_session_gen)
+    if (s_term_line_damaged && s_term_damage_gen != valid_term_session_gen) {
         s_term_line_damaged = 0u;
-    if (s_console_line_damaged && s_console_damage_gen != valid_term_session_gen)
+        s_term_cleared_seq = s_term_damage_seq;
+    }
+    if (s_console_line_damaged && s_console_damage_gen != valid_term_session_gen) {
         s_console_line_damaged = 0u;
+        s_console_cleared_seq = s_console_damage_seq;
+    }
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
 }
 
@@ -608,9 +615,11 @@ void input_key_queue_reset(void)
     s_term_line_damaged = 0;
     s_term_damage_gen = 0;
     s_term_damage_seq = 0;
+    s_term_cleared_seq = 0;
     s_console_line_damaged = 0;
     s_console_damage_gen = 0;
     s_console_damage_seq = 0;
+    s_console_cleared_seq = 0;
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
 }
 
@@ -1110,6 +1119,7 @@ void keyboard_console_clear(void)
     uint64_t flags;
     spin_lock_irqsave(&s_key_evt_lock, &flags);
     s_console_line_damaged = 0u;
+    s_console_cleared_seq = s_console_damage_seq;
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
     spin_lock_irqsave(&kb_lock, &flags);
     kb_head = 0;

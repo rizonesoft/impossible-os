@@ -3750,32 +3750,50 @@ static void test_input_ctrl_c_overflow_wrap_and_dispatch_rc(void)
         (void)terminal_trygetchar();
     TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)3u,
                    "terminal: reserved HID Ctrl+C delivered into slot 1023");
-    /* Line is now damaged from rejected 'z' (newer dmg_seq than the older HID
-     * Ctrl+C above, so draining that older Ctrl+C did NOT clear damage!):
-     * queue PS/2 Ctrl+C, change focus before drain (same-batch rejection),
-     * then refocus terminal and queue 'e' + Enter in the SAME drain batch
-     * before draining -> PS/2 Ctrl+C is discarded, 'e' is suppressed at
-     * delivery, and Enter converts to 0x03 cancel! */
+    /* Line is now damaged from rejected 'z' (dmg_seq = 1 > cleared_seq = 0):
+     * queue PS/2 Ctrl+C, change focus and return in the SAME batch, queue 'e'
+     * and Enter behind the pending cancel, then trigger a SECOND overflow
+     * (advancing dmg_seq to 2) BEFORE draining! Verify that on drain:
+     * 1) rejected Ctrl+C leaves cleared_seq == 0;
+     * 2) 'e' (dmg_seq 1 > 0) is suppressed;
+     * 3) Enter (dmg_seq 1 > 0) converts to 0x03 (advancing cleared_seq to 1,
+     *    while dmg_seq 2 remains uncancelled);
+     * 4) subsequent Enter (dmg_seq 2 > 1) cancels overflow #2 as 0x03, and
+     *    then "ok\n" delivers completely intact! */
     keyboard_inject_scancode(0x1Du); /* LCtrl make */
-    keyboard_inject_scancode(0x2Eu); /* 'c' -> admitted as CANCEL_IN_FLIGHT */
+    keyboard_inject_scancode(0x2Eu); /* 'c' -> admitted as CANCEL_IN_FLIGHT (seq 1) */
     keyboard_inject_scancode(0xAEu);
     keyboard_inject_scancode(0x9Du);
     wm_test_set_focused(h_g);        /* focus changes before drain */
     wm_test_set_focused(h_t);        /* return to terminal (new focus_rev!) in SAME batch */
-    keyboard_inject_scancode(0x12u); /* 'e' admitted behind CANCEL_IN_FLIGHT at new rev */
-    keyboard_inject_scancode(0x1Cu); /* Enter admitted behind CANCEL_IN_FLIGHT at new rev */
+    keyboard_inject_scancode(0x12u); /* 'e' admitted behind CANCEL_IN_FLIGHT (seq 1) */
+    keyboard_inject_scancode(0x1Cu); /* Enter admitted behind CANCEL_IN_FLIGHT (seq 1) */
+    /* Trigger a 2nd overflow before drain (advances dmg_seq 1 -> 2) */
+    for (k = 0; k < TERM_INPUT_BUF - 4; k++)
+        (void)terminal_key_input('w'); /* leaves 3 free slots, already reserved by Ctrl+C+'e'+Enter */
+    keyboard_inject_scancode(0x2Du); /* excess 'x' -> 2nd overflow, dmg_seq = 2 */
+    /* Free the 'w' filler so drain can deliver the converted 0x03 cancel */
+    for (k = 0; k < TERM_INPUT_BUF - 4; k++)
+        (void)terminal_trygetchar();
+    (void)input_drain_key_events();
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)3u,
+                   "terminal: same-batch Enter behind rejected Ctrl+C + 2nd overflow delivers 0x03");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
+                   "terminal: 'e' suppressed and no extra bytes leaked before 2nd cancel");
+    /* Cancel overflow #2 (dmg_seq 2) and verify next command "ok\n" delivers intact */
+    keyboard_inject_scancode(0x1Cu); /* Enter -> cancels dmg_seq 2 as 0x03 */
     keyboard_inject_scancode(0x18u); /* 'o' */
     keyboard_inject_scancode(0x25u); /* 'k' */
     keyboard_inject_scancode(0x1Cu); /* '\n' */
     (void)input_drain_key_events();
     TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)3u,
-                   "terminal: same-batch Enter behind rejected Ctrl+C delivers 0x03 cancel (not 'e' or Enter)");
+                   "terminal: 2nd overflow still protected until its own 0x03 cancels it");
     TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'o',
-                   "terminal: 'o' delivers intact after confirmed damage clear");
+                   "terminal: 'o' delivers intact after both overflows cancelled");
     TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'k',
-                   "terminal: 'k' delivers intact after confirmed damage clear");
+                   "terminal: 'k' delivers intact after both overflows cancelled");
     TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'\n',
-                   "terminal: Enter delivers intact after confirmed damage clear");
+                   "terminal: Enter delivers intact after both overflows cancelled");
 
     /* 2. Admission overflow refuses damaged command through its next Enter
      *    on the terminal ring, then delivers the next command intact. */
