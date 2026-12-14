@@ -78,6 +78,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  56   |   §56   | Plan tracks are hand-written: no merge, rollback or patch identity treats them as generated                                                | §21                                       |  [ ]   |
 | ⭐  |  57   |   §57   | Activate the integrator culprit judge replay (`anthropic/claude-opus-5-5` with the `integrator` key)                                       | §25                                       |  [ ]   |
 | ⭐  |  58   |   §58   | Review follow-up: Receipt binding and worker handoff: transcript, lock and manifest fixes -- 3 left at the review cap                      | §22                                       |  [ ]   |
+| ⭐  |  59   |   §59   | Review follow-up: Integration check scope: path equivalence, stalled checks and guest locks -- 3 left when its review chain stopped        | §23                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -3077,6 +3078,26 @@ Section 22 (Receipt binding and worker handoff: transcript, lock and manifest fi
 - [ ] [record] The final candidate lacks the required round and performance coverage
   - P2, reconciliation pass at `17daf7462`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:951-953`
   - Recommendation: Keep these obligations open. Record the outstanding candidate-specific reviews in section 58 under the cap procedure and obtain qualifying evidence before declaring them complete.
+
+---
+
+## 59. Review follow-up: Integration check scope: path equivalence, stalled checks and guest locks
+
+> **Spawned-by:** section 23 (review)
+
+> **User impact:** Indirect target-dependent Make flags still collide, and the other findings below, stay in the shipped code until this section lands.
+
+Section 23 (Integration check scope: path equivalence, stalled checks and guest locks) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [ ] Indirect target-dependent Make flags still collide
+  - P2, round pass at `194cc3cfb`, `scripts/overnight/receipts.py:397-407`
+  - Recommendation: Fingerprint the dependencies of externally supplied recursive definitions, or refuse receipt reuse when their target-dependent expansion cannot be established. Add a regression that changes only EXE_OPT and verifies a receipt miss.
+- [ ] Inherited HIST_RECON_END can misattribute ordinary review receipts
+  - P2, round pass at `194cc3cfb`, `scripts/codex-dispatch.sh:1007-1015`
+  - Recommendation: Initialize HIST_RECON_END to an empty string alongside the other internal candidate state before dispatch. Set it exclusively in the validated historical reconciliation branch. Test an ordinary dirty completion with an inherited HIST_RECON_END.
+- [ ] Historical index lookup failure skips completion publication
+  - P2, round pass at `194cc3cfb`, `scripts/codex-dispatch.sh:1009-1010`
+  - Recommendation: Compute and validate the historical index digest before launching the reviewer, or route a failed lookup through the incomplete-pass finalization path without issuing a credited receipt. Assert that a failed lookup cannot leave a completed review without its terminal notification.
 
 ---
 
