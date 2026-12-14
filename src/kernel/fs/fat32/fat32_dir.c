@@ -1747,6 +1747,8 @@ struct fat32_own_fat {
     uint16_t *hslot;
     uint8_t *run[FAT32_OWN_FAT_MAX / FAT32_OWN_FAT_RUN];
     uint8_t scratch[512];                  /* a sector read past the bound */
+    uint32_t scratch_fs;                   /* its sector + 1, 0 = none */
+    uint8_t nomem;                         /* an allocation failed: no more tries */
 };
 
 static uint8_t *fat32_own_fat_slot(struct fat32_own_fat *of, uint32_t i)
@@ -1792,7 +1794,7 @@ static int fat32_own_fat_entry(struct fat32_volume *vol, struct fat32_own_fat *o
     if (!slot) {
         uint32_t k = of->used;
 
-        if (k == FAT32_OWN_FAT_SLOTS && !of->hkey) {
+        if (k == FAT32_OWN_FAT_SLOTS && !of->hkey && !of->nomem) {
             /* The ninth distinct sector: move the eight into a hash. */
             of->hkey = (uint32_t *)pmm_alloc_run(FAT32_OWN_FAT_HPAGES);
             if (of->hkey) {
@@ -1809,6 +1811,8 @@ static int fat32_own_fat_entry(struct fat32_volume *vol, struct fat32_own_fat *o
                 for (h = (fs * 2654435761u) & (FAT32_OWN_FAT_HASH - 1u); of->hkey[h];
                      h = (h + 1u) & (FAT32_OWN_FAT_HASH - 1u))
                     ;
+            } else {
+                of->nomem = 1;
             }
         }
         if (k < FAT32_OWN_FAT_SLOTS) {
@@ -1816,14 +1820,23 @@ static int fat32_own_fat_entry(struct fat32_volume *vol, struct fat32_own_fat *o
         } else if (of->hkey && k < FAT32_OWN_FAT_MAX) {
             uint32_t r = (k - FAT32_OWN_FAT_SLOTS) / FAT32_OWN_FAT_RUN;
 
-            if (!of->run[r])
+            if (!of->run[r] && !of->nomem) {
                 of->run[r] = (uint8_t *)pmm_alloc_run(FAT32_OWN_FAT_RUN / 8u);
+                if (!of->run[r])
+                    of->nomem = 1;         /* fragmented memory stays fragmented for this walk */
+            }
             if (of->run[r])
                 slot = fat32_own_fat_slot(of, k);
         }
         if (!slot) {                       /* past the bound or no memory */
-            if (fat32_read_sector(vol, fs, of->scratch) != 0)
-                return -1;
+            /* One sector is kept in the scratch: a contiguous directory's
+             * clusters share each FAT sector, so a run of them reads it once. */
+            if (of->scratch_fs != fs + 1u) {
+                of->scratch_fs = 0;
+                if (fat32_read_sector(vol, fs, of->scratch) != 0)
+                    return -1;
+                of->scratch_fs = fs + 1u;
+            }
             *out = *(const uint32_t *)&of->scratch[(cluster * 4u) % 512u] & 0x0FFFFFFF;
             return 0;
         }

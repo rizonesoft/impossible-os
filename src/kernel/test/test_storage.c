@@ -1028,10 +1028,36 @@ static void test_ata_channel_serializes(void)
     (void)ata_test_channel(was_present, 0, 5000u);
 }
 
+/* The wait for a busy channel is bounded by elapsed time, not by a count of
+ * 1 ms sleeps that each last a whole timer tick: a 30 ms budget ends within
+ * a few ticks of 30 ms, never at 30 ticks. */
+static void test_ata_channel_wait_is_elapsed_time(void)
+{
+    const struct ata_drive *d = ata_get_drive(0);
+    int was_present = d ? d->present : 0;
+    uint64_t t0, waited_ms;
+
+    if (system_get_freq() == 0) {
+        (void)ata_test_channel(was_present, 0, 5000u);
+        TEST_SKIP("no system timer running");
+        return;
+    }
+    (void)ata_test_channel(1, 1, 30u);
+    t0 = uptime_ns();
+    TEST_ASSERT_EQ((uint64_t)(int64_t)ata_flush(), (uint64_t)(int64_t)-1, "a flush against a held channel times out");
+    waited_ms = (uptime_ns() - t0) / 1000000ull;
+    (void)ata_test_channel(was_present, 0, 5000u);
+    TEST_ASSERT(waited_ms >= 30u, "after the whole budget");
+    TEST_ASSERT(waited_ms < 30u + 4u * (1000u / system_get_freq() + 1u),
+                "and within a few timer ticks of it, not one tick per millisecond");
+}
+
 void test_register_storage(void)
 {
     test_suite_register_cat("Storage: ATA channel serializes transactions",
                             test_ata_channel_serializes, TEST_CAT_STORAGE);
+    test_suite_register_cat("Storage: ATA channel wait is elapsed time",
+                            test_ata_channel_wait_is_elapsed_time, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: an ATA command ending in ERR fails", test_ata_command_result_reads_errors,
                             TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: VirtIO layout is checked", test_virtio_untrusted_layout,

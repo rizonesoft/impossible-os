@@ -95,13 +95,26 @@ static uint32_t s_ata_test_transactions;   /* transactions that took the channel
 
 static int ata_channel_take(void)
 {
-    uint32_t left = s_ata_channel_wait_ms;
+    uint32_t wait_ms = s_ata_channel_wait_ms, sleeps = 0;
+    uint64_t start = uptime_ns();
 
+    /* The budget is elapsed time on the monotonic clock: a sleep_ms(1) lasts
+     * a whole timer tick (10 ms at 100 Hz), so counting sleeps would stretch
+     * a five-second budget to fifty. With no clock running yet (uptime_ns
+     * reads 0) the sleeps are counted instead. */
     while (atomic_cmpxchg(&s_ata_channel_busy, 0, 1) != 0) {
-        if (left == 0)
+        uint64_t now = uptime_ns();
+
+        if (wait_ms == 0)
             return -1;
+        if (start != 0 || now != 0) {
+            if (now - start >= (uint64_t)wait_ms * 1000000ull)
+                return -1;
+        } else if (sleeps >= wait_ms) {
+            return -1;
+        }
         sleep_ms(1);
-        left--;
+        sleeps++;
     }
 #ifdef KERNEL_TESTS
     s_ata_test_transactions++;
