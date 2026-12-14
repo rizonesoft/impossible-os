@@ -915,12 +915,27 @@ def stops_path(manifest):
 
 def stop_records(manifest, todo, section):
     """The ledger records of one section, oldest first. A missing ledger has none, and an unreadable line is
-    skipped (fail-direction: a lost stop leaves the section on the normal stamp rules, which ask more of it)."""
+    skipped (fail-direction: a lost stop leaves the section on the normal stamp rules, which ask more of it).
+    Opens with O_NOFOLLOW|O_NONBLOCK and verifies S_ISREG so a FIFO/symlink never blocks a caller."""
     import json
+    import os
+    import stat
+    p = stops_path(manifest)
     try:
-        text = stops_path(manifest).read_text(encoding="utf-8")
+        fd = os.open(str(p), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
         return []
+    except OSError as exc:
+        raise Refused(f"{p} cannot be opened as a regular file: {exc}") from exc
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise Refused(f"{p} is not a regular file")
+        with os.fdopen(fd, "r", encoding="utf-8", errors="replace") as fh:
+            fd = -1
+            text = fh.read()
+    finally:
+        if fd >= 0:
+            os.close(fd)
     out = []
     for line in text.splitlines():
         try:
@@ -934,15 +949,29 @@ def stop_records(manifest, todo, section):
 
 
 def append_stop_record(manifest, record):
-    """One ledger line, appended in a single write (O_APPEND keeps concurrent lines whole)."""
+    """One ledger line, appended in a single write (O_APPEND keeps concurrent lines whole).
+    Opens with O_NOFOLLOW|O_NONBLOCK and verifies S_ISREG so a FIFO/symlink never blocks the bus."""
     import json
     import os
+    import stat
     import time
+    p = stops_path(manifest)
     line = (json.dumps(dict(record, ts=record.get("ts") or time.strftime("%Y-%m-%dT%H:%M:%S")),
                        sort_keys=True) + "\n").encode()
-    fd = os.open(stops_path(manifest), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
     try:
-        os.write(fd, line)
+        fd = os.open(str(p), os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644)
+    except OSError as exc:
+        raise Refused(f"{p} cannot be opened for append: {exc}") from exc
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise Refused(f"{p} is not a regular file")
+        view = memoryview(line)
+        written = 0
+        while written < len(view):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError(f"short write appending {p}")
+            written += n
     finally:
         os.close(fd)
 

@@ -7440,7 +7440,10 @@ def _import_stops(review_pin, manifest: Path, stop_lines) -> None:
             continue
     for rec in records:
         if json.dumps(rec, sort_keys=True) not in have:
-            review_pin.append_stop_record(manifest, rec)
+            try:
+                review_pin.append_stop_record(manifest, rec)
+            except (review_pin.Refused, OSError) as exc:
+                raise BusError(f"stop ledger {stops_file} could not be updated ({exc})") from None
             have.add(json.dumps(rec, sort_keys=True))
 
 

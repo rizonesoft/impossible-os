@@ -770,3 +770,28 @@ def test_review_prompt_todo_path_is_linear_on_long_trailing_punctuation():
     )
     elapsed = time.monotonic() - t0
     assert r.returncode == 0 and r.stdout == "todo/a.md" and elapsed < 0.5, (r.stdout, elapsed)
+
+
+def test_fifo_stop_ledger_fails_promptly_on_read_and_append(tmp_path: Path):
+    rev = tmp_path / review_pin.REVIEWS_TAIL
+    rev.mkdir(parents=True)
+    manifest = rev / "manifest.jsonl"
+    manifest.write_text("", encoding="utf-8")
+    stops = review_pin.stops_path(manifest)
+    os.mkfifo(stops)
+
+    t0 = time.monotonic()
+    with pytest.raises(review_pin.Refused, match="not a regular file"):
+        review_pin.stop_records(manifest, "todo/a.md", 1)
+    assert time.monotonic() - t0 < 1.0
+
+    t1 = time.monotonic()
+    with pytest.raises(review_pin.Refused, match="not a regular file"):
+        review_pin.append_stop_record(manifest, {"todo": "todo/a.md", "section": 1, "trigger": "plateau"})
+    assert time.monotonic() - t1 < 1.0
+
+    # Simulate replacement between read and append inside _import_stops: fails promptly with BusError.
+    t2 = time.monotonic()
+    with pytest.raises(lane_bus.BusError, match="not a regular file"):
+        lane_bus._import_stops(review_pin, manifest, [{"todo": "todo/a.md", "section": 1, "trigger": "plateau"}])
+    assert time.monotonic() - t2 < 1.0
