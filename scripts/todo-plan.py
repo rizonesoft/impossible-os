@@ -1079,8 +1079,12 @@ def main(argv=None) -> int:
     ap.add_argument("--quiet", action="store_true")
     ap.add_argument("--staged", action="store_true",
                     help="with --check: judge the plan and TODO files in the git index, which is what a commit carries")
+    ap.add_argument("--ignore-freshness", action="store_true",
+                    help="with --check: run all semantic checks without failing on stale derived plan or track files")
     ap.add_argument("--repo-root", type=Path, default=REPO)
     args = ap.parse_args(argv)
+    if args.ignore_freshness and not args.check:
+        ap.error("--ignore-freshness goes with --check")
     # A caller that stops this planner (lane_bus.py claim-next at its deadline) sends TERM to its whole
     # process group: exit through Python so the private graph caches (TemporaryDirectory) are removed.
     signal.signal(signal.SIGTERM, lambda signum, _frame: sys.exit(128 + signum))
@@ -1166,7 +1170,7 @@ def main(argv=None) -> int:
                 for n in notes:
                     say(f"todo-plan: {n}")
                 say(f"todo-plan: {PLAN_REL} {'updated' if new != text else 'already current'}")
-            elif new != text:
+            elif new != text and not args.ignore_freshness:
                 where = " as staged (sync, then git add it)" if args.staged else ""
                 problems.insert(0, f"{PLAN_REL}{where} is stale ({len(notes)} row(s) to place or remove, or a box, a "
                                    "title, a Needs or Items cell or the progress line differs): python3 scripts/todo-plan.py --sync")
@@ -1180,7 +1184,7 @@ def main(argv=None) -> int:
                     if tnew != told:
                         write_atomic(tp, tnew, told)
                     say(f"todo-plan: {rel} {'updated' if tnew != told else 'already current'}")
-                elif tnew != told:
+                elif tnew != told and not args.ignore_freshness:
                     problems.append(f"{rel} is stale (a box, a title, a Needs or Items cell differs from its section): "
                                     "python3 scripts/todo-plan.py --sync")
             for p in problems:

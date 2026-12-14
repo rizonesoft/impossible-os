@@ -731,6 +731,8 @@ def check_output(path: str) -> bool:
     return clean.split("/")[0] in ("build", ".pytest_cache", ".ruff_cache")
 
 
+SHADOW_VERIFIER_REV = 2  # rev 2: unstamped shadow uses todo-plan.py --check --ignore-freshness for todo/ paths
+
 class Cycle:
     """One shadow cycle over the ready handoffs. `runner` runs one check argv (verify_tier._run_group in
     production); `sandbox` is the bwrap prefix, None to run nothing (every check inconclusive), or "auto" to
@@ -763,10 +765,13 @@ class Cycle:
         return list(self._ledger())
 
     def record(self, handoff: dict, verdict: str, reason: str, members: list[dict], **extra) -> None:
+        sup = getattr(self, "_replay_supersedes", None)
+        if sup is not None and "supersedes" not in extra:
+            extra["supersedes"] = sup
         obs = {"at": time.time(), "handoff": handoff["id"], "head_sha": handoff.get("head_sha"),
                "todo": handoff.get("todo_file"), "section": handoff.get("section"), "base": self.base,
                "members": [m["id"] for m in members], "solo": len(members) == 1, "verdict": verdict,
-               "reason": reason, **extra}
+               "reason": reason, "verifier_rev": SHADOW_VERIFIER_REV, **extra}
         records = self._ledger()               # a damaged ledger refuses here: an append would reseal it
         write_ledger(self.state, records + [obs])
         records.append(obs)
@@ -799,11 +804,15 @@ class Cycle:
         checks = verify_tier.checks(verify_tier.classify(paths), paths, self.wt, paths_file=paths_file,
                                     control_plane=lambda ps: verify_tier.manifest_match(ps, text))
         # Shadow cycles assemble unstamped worker handoffs without running todo-plan.py --sync
-        # (which Live._stamp() runs before Live checks its stamped candidate). Worker lanes never
-        # touch the derived plan files (todo/implementation-plan.md, todo/*-plan.md), so running
-        # plan-freshness on an unstamped handoff that edited a TODO file fails every valid handoff.
+        # (which Live._stamp() runs before Live checks its stamped candidate). Keep all semantic
+        # TODO checks (cycles, dead refs, Needs, ordering, pins) via --ignore-freshness while
+        # ignoring derived plan/track freshness diffs that workers cannot edit.
         if not isinstance(self, Live) and any((verify_tier.canonical(p) or "").startswith("todo/") for p in paths):
-            checks = [c for c in checks if c["label"] != "plan"]
+            checks = [
+                {**c, "cmd": [*c["cmd"], "--ignore-freshness"], "argv": [*c["argv"], "--ignore-freshness"]}
+                if c["label"] == "plan" else c
+                for c in checks
+            ]
         return checks
 
     def escalation_labels(self, paths: list[str]) -> set[str]:
@@ -972,15 +981,26 @@ class Cycle:
         reset(self.repo, self.wt, self.base)
         return self.observations()[start:]
 
-    def replay_on_base(self, h: dict, decision_base: str) -> list[dict]:
+    def replay_on_base(
+        self,
+        h: dict,
+        decision_base: str,
+        *,
+        force_reeval: bool = False,
+        supersedes: float | None = None,
+    ) -> list[dict]:
         """Replay one terminal handoff solo on the exact immutable base SHA `main` decided on,
         recovering shadow evidence when `origin/main` moved between shadow observation and `main`'s
-        `integrate-begin`."""
+        `integrate-begin`, or re-evaluating a historical pre-fix `plan` failure under the updated
+        verifier policy (`force_reeval=True`) while preserving the original ledger entry."""
+        start = len(self.observations())
         check_commit = git(self.repo, "rev-parse", "--verify", f"{decision_base}^{{commit}}", check=False)
         if check_commit.returncode != 0:
-            return []
+            self.base = str(decision_base)
+            self.record(h, "inconclusive", "decision base commit not found", [h])
+            return self.observations()[start:]
         base_oid = check_commit.stdout.strip()
-        if any(
+        if not force_reeval and any(
             o.get("handoff") == h["id"]
             and o.get("base") == base_oid
             and o.get("verdict") in CONCLUSIVE
@@ -994,31 +1014,35 @@ class Cycle:
             if self.sandbox is None:
                 log(self.state, "no bwrap: every check is inconclusive")
         self.hooks.mkdir(parents=True, exist_ok=True)
-        start = len(self.observations())
         deadline = time.monotonic() + self.budget
         spent = "the check budget ran out"
+        prev_sup = getattr(self, "_replay_supersedes", None)
+        self._replay_supersedes = supersedes
         try:
-            with candidate_clock(deadline):
-                applied, conflicts = self.assemble([h])
-        except (PickError, subprocess.TimeoutExpired) as exc:
-            self.record(h, "inconclusive", spent if isinstance(exc, subprocess.TimeoutExpired) else str(exc), [h])
+            try:
+                with candidate_clock(deadline):
+                    applied, conflicts = self.assemble([h])
+            except (PickError, subprocess.TimeoutExpired) as exc:
+                self.record(h, "inconclusive", spent if isinstance(exc, subprocess.TimeoutExpired) else str(exc), [h])
+                reset(self.repo, self.wt, self.base)
+                return self.observations()[start:]
+            if conflicts:
+                self.record(h, "reject", "conflict", [h])
+                reset(self.repo, self.wt, self.base)
+                return self.observations()[start:]
+            r = self.check(applied, assembled=True, deadline=deadline)
+            if r["status"] == "green":
+                self.record(h, "land", "checks green", applied, tier=verify_tier.classify(r["paths"]))
+            elif r["status"] == "inconclusive":
+                self.record(h, "inconclusive", r.get("why") or "", applied, label=r.get("label"))
+            else:
+                _suspect, stop = self._first_failing(applied, r)
+                if stop:
+                    self.record(h, "inconclusive", stop, applied)
             reset(self.repo, self.wt, self.base)
             return self.observations()[start:]
-        if conflicts:
-            self.record(h, "reject", "conflict", [h])
-            reset(self.repo, self.wt, self.base)
-            return self.observations()[start:]
-        r = self.check(applied, assembled=True, deadline=deadline)
-        if r["status"] == "green":
-            self.record(h, "land", "checks green", applied, tier=verify_tier.classify(r["paths"]))
-        elif r["status"] == "inconclusive":
-            self.record(h, "inconclusive", r.get("why") or "", applied, label=r.get("label"))
-        else:
-            _suspect, stop = self._first_failing(applied, r)
-            if stop:
-                self.record(h, "inconclusive", stop, applied)
-        reset(self.repo, self.wt, self.base)
-        return self.observations()[start:]
+        finally:
+            self._replay_supersedes = prev_sup
 
     def _culprit_evidence(self, members: list[dict], red: dict) -> list[dict]:
         """Bounded excerpts for the culprit judge: failing check tail plus per-handoff diffstats.
@@ -4016,29 +4040,77 @@ def _step(args, state: Path, repo: Path) -> int:
                 return 0
             # Falling back to shadow clears any previous live lease so the runner can take ordinary handoffs immediately.
             _clear_lease(state)
-            unmatched: list[tuple[dict, str]] = []
-            for row in rec["rows"]:
+            ledger_obs, _unreadable = read_ledger(state)
+            candidates: list[tuple[dict, str, bool, float | None]] = []
+            for row in (rec.get("rows") or []):
+                uh = handoffs.get(row.get("handoff", ""))
+                if not uh:
+                    continue
+                ubase = uh.get("pre_integration_main_sha") or (
+                    uh.get("reject_main_sha") if uh.get("state") == "rejected" else None
+                )
+                if not ubase:
+                    continue
+                ubase_s = str(ubase)
                 if (
                     row.get("result") in ("unresolved", "uncounted")
                     and row.get("why") == "no observation on the base the runner decided on"
                 ):
-                    uh = handoffs.get(row["handoff"])
-                    if uh:
-                        ubase = uh.get("pre_integration_main_sha") or (
-                            uh.get("reject_main_sha") if uh.get("state") == "rejected" else None
-                        )
-                        if ubase:
-                            unmatched.append((uh, str(ubase)))
-            if not ready and not unmatched:
-                print(json.dumps({"mode": "shadow", "observations": []}, sort_keys=True))
+                    candidates.append((uh, ubase_s, False, None))
+                elif row.get("result") == "disagree":
+                    on_base_obs = [
+                        o for o in ledger_obs
+                        if o.get("handoff") == uh["id"]
+                        and o.get("head_sha") == uh.get("head_sha")
+                        and o.get("base") == ubase_s
+                        and o.get("verdict") in CONCLUSIVE
+                    ]
+                    if on_base_obs:
+                        latest = on_base_obs[-1]
+                        if (
+                            latest.get("verdict") == "fail"
+                            and latest.get("label") == "plan"
+                            and int(latest.get("verifier_rev") or 1) < SHADOW_VERIFIER_REV
+                        ):
+                            candidates.append((uh, ubase_s, True, latest.get("at")))
+            now = time.time()
+            eligible: list[tuple[tuple[int, float, str], dict, str, bool, float | None]] = []
+            replay_backoff: dict[str, dict] = {}
+            for uh, ubase_s, force_reeval, sup_at in candidates:
+                inconc = [
+                    o for o in ledger_obs
+                    if o.get("handoff") == uh["id"]
+                    and o.get("head_sha") == uh.get("head_sha")
+                    and o.get("base") == ubase_s
+                    and o.get("verdict") == "inconclusive"
+                ]
+                attempts = len(inconc)
+                last_at = max((float(o.get("at") or 0.0) for o in inconc), default=0.0)
+                cooldown = 0.0 if attempts == 0 else min(3600.0, 60.0 * (2 ** (attempts - 1)))
+                if attempts > 0 and (now - last_at) < cooldown:
+                    replay_backoff[str(uh["id"])] = {
+                        "attempts": attempts,
+                        "retry_after": round(cooldown - (now - last_at), 1),
+                    }
+                    continue
+                eligible.append(((attempts, last_at, str(uh["id"])), uh, ubase_s, force_reeval, sup_at))
+            eligible.sort(key=lambda item: item[0])
+            if not ready and not eligible:
+                payload: dict = {"mode": "shadow", "observations": []}
+                if replay_backoff:
+                    payload["replay_backoff"] = replay_backoff
+                print(json.dumps(payload, sort_keys=True))
                 return 0
             cycle = Cycle(repo, wt, state, "auto")
             made: list[dict] = []
             if ready:
                 made.extend(cycle.run(ready))
-            for uh, ubase in unmatched[:BATCH_MAX]:
-                made.extend(cycle.replay_on_base(uh, ubase))
-            print(json.dumps({"mode": "shadow", "base": cycle.base, "observations": made}, sort_keys=True))
+            for _key, uh, ubase_s, force_reeval, sup_at in eligible[:BATCH_MAX]:
+                made.extend(cycle.replay_on_base(uh, ubase_s, force_reeval=force_reeval, supersedes=sup_at))
+            payload = {"mode": "shadow", "base": cycle.base, "observations": made}
+            if replay_backoff:
+                payload["replay_backoff"] = replay_backoff
+            print(json.dumps(payload, sort_keys=True))
             return 0
     except BlockingIOError:
         print("integrate: another integrator holds the lock", file=sys.stderr)

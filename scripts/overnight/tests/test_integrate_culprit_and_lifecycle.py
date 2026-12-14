@@ -228,7 +228,7 @@ def test_step_shadow_to_live_transition_clears_stale_lease_and_runs_recheck(tmp_
     state = tmp_path / "state"
     state.mkdir()
     events = []
-    rec_state = {"passes": False, "counted": 2, "needed": 10, "disagreements": []}
+    rec_state = {"passes": False, "counted": 2, "needed": 10, "disagreements": [], "rows": []}
 
     monkeypatch.setattr(integrate, "_compare", lambda *a, **kw: dict(rec_state))
     monkeypatch.setattr(integrate, "read_handoffs", lambda repo: {})

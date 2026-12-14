@@ -9110,6 +9110,16 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
             raise BusError(f"handoff {args.handoff_id} head_sha changed during reject check")
         if claim is not None and claim.get("handoff_id") not in (None, args.handoff_id):
             raise BusError(f"handoff {args.handoff_id} is superseded by {claim.get('handoff_id')!r}")
+        if (
+            handoff.get("state") == "ready"
+            and handoff.get("route") != "main"
+            and wt is None
+            and lanes.integrator_live()
+        ):
+            raise BusError(
+                f"handoff {args.handoff_id} is ready for the live integrator; "
+                "the runner takes or rejects only ready handoffs routed to main (the integrator handover)"
+            )
         decided = scanned_tip or decision_tip   # the batch verdict's tip, or the one a ready rejection records
         if decided:                              # a git read decided it: an unreadable repository now refuses
             # Read under the lock the rejection is written in, after the cheap checks: the decision above was for

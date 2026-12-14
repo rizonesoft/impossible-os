@@ -22,6 +22,7 @@ sys.path.insert(0, str(REPO / "scripts" / "overnight"))
 import integrate
 import lane_bus
 import lanes
+import mechanics
 
 
 def _git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -38,7 +39,7 @@ def _init_bus_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str,
     xdg.mkdir()
     monkeypatch.setenv("XDG_STATE_HOME", str(xdg))
     for k in ("IMPOSSIBLE_OS_LANE", "IMPOSSIBLE_OS_LANE_ROLE", "IMPOSSIBLE_OS_LANE_SESSION",
-              "CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID"):
+              "CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "CONCLAVE_JUDGE"):
         monkeypatch.delenv(k, raising=False)
 
     origin = tmp_path / "origin.git"
@@ -320,20 +321,42 @@ def test_staged_red_batch_names_culprit_and_confirms_good_member(
         payload = json.dumps({"exit": rc, "label": "verify-lint", "state": "complete"})
         return subprocess.CompletedProcess(argv, rc, payload + "\n", "")
 
+    # 1) Judge-assisted path: stubbed judge names H-BAD, solo + green base independently confirm it.
+    judge_calls: list[str] = []
+    monkeypatch.setattr(
+        mechanics, "ask",
+        lambda kind, question, evidence, schema, root=None, accept=None: (
+            judge_calls.append(kind) or {"culprit": "H-BAD", "reason": "poison marker"}
+        ),
+    )
+    monkeypatch.setattr(mechanics, "decide", lambda *a, **kw: True)
+
     cyc = integrate.Cycle(primary, wt, state, sandbox=[], runner=_fake_runner)
     cyc.plan = lambda paths, pfile: [{"label": "lint", "argv": ["true"], "heavy": False}]
     made = cyc.run([h_good, h_bad])
     by_id = {o["handoff"]: o for o in made}
-    assert by_id["H-BAD"]["verdict"] == "fail"
+    assert judge_calls == ["culprit"]
+    assert by_id["H-BAD"]["verdict"] == "fail" and by_id["H-BAD"]["solo"] is True
     assert by_id["H-GOOD"]["verdict"] == "land"
 
+    # 2) Unavailable-judge fallback: judge returns None -> binary-search halving isolates H-BAD.
+    state2 = tmp_path / "state-fallback"
+    state2.mkdir()
+    monkeypatch.setattr(mechanics, "ask", lambda *a, **kw: None)
+    cyc2 = integrate.Cycle(primary, wt, state2, sandbox=[], runner=_fake_runner)
+    cyc2.plan = lambda paths, pfile: [{"label": "lint", "argv": ["true"], "heavy": False}]
+    made2 = cyc2.run([h_good, h_bad])
+    by_id2 = {o["handoff"]: o for o in made2}
+    assert by_id2["H-BAD"]["verdict"] == "fail" and by_id2["H-BAD"]["solo"] is True
+    assert by_id2["H-GOOD"]["verdict"] == "land"
 
-def test_shadow_plan_skips_derived_plan_check_for_todo_edits_while_live_keeps_it(
+
+def test_shadow_plan_uses_ignore_freshness_for_todo_edits_while_live_keeps_full_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ):
-    """Unstamped shadow cycles skip the derived `plan` check when a worker handoff edits a TODO
-    file (since workers cannot edit protected plan files), keep `plan` for non-TODO paths, and
-    `Live` (which runs `todo-plan.py --sync` during stamp) always keeps `plan`."""
+    """Unstamped shadow cycles keep the `plan` check with `--ignore-freshness` when a worker
+    handoff edits a TODO file (preserving semantic checks while ignoring stale derived plans),
+    keep plain `--check` for non-TODO paths, and `Live` always keeps full `--check`."""
     env = _init_bus_repo(tmp_path, monkeypatch)
     primary = env["primary"]
     wt = tmp_path / "integrator-wt"
@@ -342,13 +365,233 @@ def test_shadow_plan_skips_derived_plan_check_for_todo_edits_while_live_keeps_it
     integrate.ensure_worktree(primary, wt, _git(primary, "rev-parse", "HEAD").stdout.strip())
 
     cyc = integrate.Cycle(primary, wt, state, sandbox=[])
-    todo_labels = [c["label"] for c in cyc.plan(["todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md"])]
-    assert "plan" not in todo_labels
-    assert "lint" in todo_labels and "site" in todo_labels
+    todo_plan = {c["label"]: c for c in cyc.plan(["todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md"])}
+    assert "plan" in todo_plan
+    assert "--ignore-freshness" in todo_plan["plan"]["cmd"]
+    assert "--ignore-freshness" in todo_plan["plan"]["argv"]
 
-    docs_labels = [c["label"] for c in cyc.plan(["docs/a.md"])]
-    assert "plan" in docs_labels
+    docs_plan = {c["label"]: c for c in cyc.plan(["docs/a.md"])}
+    assert "plan" in docs_plan
+    assert "--ignore-freshness" not in docs_plan["plan"]["cmd"]
 
     live = integrate.Live(primary, wt, state, sandbox=[])
-    live_labels = [c["label"] for c in live.plan(["todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md"])]
-    assert "plan" in live_labels
+    live_plan = {c["label"]: c for c in live.plan(["todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md"])}
+    assert "plan" in live_plan
+    assert "--ignore-freshness" not in live_plan["plan"]["cmd"]
+
+
+def test_todo_plan_ignore_freshness_allows_stale_plan_but_catches_semantic_cycle(tmp_path: Path):
+    """`scripts/todo-plan.py --check --ignore-freshness` passes when derived plan files are stale
+    after a valid TODO edit, and fails when a TODO edit introduces a semantic dependency cycle."""
+    repo = tmp_path / "plan-repo"
+    todo_dir = repo / "todo" / "00-infrastructure"
+    todo_dir.mkdir(parents=True)
+    todo_file = todo_dir / "TODO-01-sample.md"
+    sec = "\u00a7"
+    todo_file.write_text(
+        "---\n"
+        "schema_version: 1\n"
+        "id: sample\n"
+        "domain: 00-infrastructure\n"
+        "status: active\n"
+        'title: "TODO-01 -- Sample"\n'
+        "---\n\n"
+        "# TODO-01: Sample\n\n"
+        "## Implementation Order\n\n"
+        "| # | Section | Status | Depends On |\n"
+        "|---|---------|--------|------------|\n"
+        "| 1 | Alpha | [ ] | - |\n"
+        f"| 2 | Beta | [ ] | {sec}1 |\n\n"
+        "## 1. Alpha\n\n- [ ] Item A1\n- [ ] Item A2\n\n"
+        "## 2. Beta\n\n- [ ] Item B\n",
+        encoding="utf-8",
+    )
+    seed = subprocess.run(
+        [sys.executable, str(REPO / "scripts" / "todo-plan.py"), "--repo-root", str(repo), "--seed"],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert seed.returncode == 0, seed.stderr
+
+    # Valid edit to TODO (adds a new item and marks section in progress) without syncing plan -> stale.
+    todo_file.write_text(
+        todo_file.read_text(encoding="utf-8")
+        .replace("| 1 | Alpha | [ ] | - |", "| 1 | Alpha | [/] | - |")
+        .replace("- [ ] Item A1", "- [x] Item A1"),
+        encoding="utf-8",
+    )
+    plain = subprocess.run(
+        [sys.executable, str(REPO / "scripts" / "todo-plan.py"), "--repo-root", str(repo), "--check"],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert plain.returncode == 1 and "is stale" in plain.stderr
+
+    sem_ok = subprocess.run(
+        [sys.executable, str(REPO / "scripts" / "todo-plan.py"), "--repo-root", str(repo),
+         "--check", "--ignore-freshness"],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert sem_ok.returncode == 0, sem_ok.stderr
+
+    # Semantic error: dependency cycle between Alpha and Beta -> MUST still fail under --ignore-freshness.
+    todo_file.write_text(
+        todo_file.read_text(encoding="utf-8").replace("| 1 | Alpha | [/] | - |", f"| 1 | Alpha | [/] | {sec}2 |"),
+        encoding="utf-8",
+    )
+    sem_bad = subprocess.run(
+        [sys.executable, str(REPO / "scripts" / "todo-plan.py"), "--repo-root", str(repo),
+         "--check", "--ignore-freshness"],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert sem_bad.returncode == 1 and "cycle" in sem_bad.stderr.lower()
+
+
+def test_integrate_reject_rechecks_live_lease_in_final_lock_toctou(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """If the integrator publishes its live lease between the first snapshot lock and the final
+    mutation lock in `cmd_integrate_reject`, direct `main` rejection of an ordinary ready handoff
+    must still be refused."""
+    env = _init_bus_repo(tmp_path, monkeypatch)
+    primary = env["primary"]
+    base_sha = _git(primary, "rev-parse", "HEAD").stdout.strip()
+
+    bus_dir = lanes.bus_dir()
+    bus_dir.mkdir(parents=True, exist_ok=True)
+    (bus_dir / "claims.json").write_text(json.dumps({"claims": {}}), encoding="utf-8")
+    (bus_dir / "handoffs.json").write_text(json.dumps({"handoffs": {
+        "h-race": {
+            "id": "h-race", "state": "ready", "route": None, "lane": "lane-1",
+            "todo_file": "todo/00-infrastructure/TODO-11-lanes-and-integration.md",
+            "section": 99, "base_sha": base_sha, "head_sha": base_sha,
+            "commits": [base_sha], "created_at": 1.0,
+        },
+    }}), encoding="utf-8")
+
+    # Initially NO live lease: first bus_lock check passes. When _main_tip runs outside the lock,
+    # simulate the integrator publishing its live lease right before the second bus_lock!
+    orig_main_tip = lane_bus._main_tip
+    lease_dir = integrate.state_dir()
+    lease_dir.mkdir(parents=True, exist_ok=True)
+
+    def _racing_main_tip(repo_root, lane_map, pinned):
+        integrate.publish_lease(lease_dir)
+        return orig_main_tip(repo_root, lane_map, pinned)
+
+    monkeypatch.setattr(lane_bus, "_main_tip", _racing_main_tip)
+    monkeypatch.chdir(primary)
+
+    args = type("Args", (), {
+        "handoff_id": "h-race", "tree": None, "attempt": None,
+        "stage": "verify", "reason": "main reject", "rolled_back": None,
+        "batch_base": None, "batch_tip": None, "artifact": None,
+        "repo_root": str(primary),
+    })()
+    with pytest.raises(lane_bus.BusError, match="ready for the live integrator"):
+        lane_bus.cmd_integrate_reject(args, primary)
+    # Handoff must remain untouched in ready state.
+    after = json.loads((bus_dir / "handoffs.json").read_text(encoding="utf-8"))
+    assert after["handoffs"]["h-race"]["state"] == "ready"
+
+
+def test_step_replay_fairness_and_historical_plan_reevaluation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
+):
+    """`_step()` fairly schedules unmatched rows across steps so 6 persistently inconclusive rows
+    cannot starve row 7, and re-evaluates historical rev-1 `plan` failure disagreements while
+    preserving the original ledger record."""
+    env = _init_bus_repo(tmp_path, monkeypatch)
+    primary = env["primary"]
+    base_sha = _git(primary, "rev-parse", "HEAD").stdout.strip()
+
+    # Worker branch with a clean docs edit on base_sha.
+    worker = tmp_path / "lane-clean"
+    _git(primary, "worktree", "add", "--detach", "-q", str(worker), base_sha)
+    (worker / "docs" / "a.md").write_text("clean-v2\n", encoding="utf-8")
+    _git(worker, "add", "docs/a.md")
+    _git(worker, "commit", "-qm", "clean docs edit")
+    clean_sha = _git(worker, "rev-parse", "HEAD").stdout.strip()
+
+    state = integrate.state_dir()
+    state.mkdir(parents=True, exist_ok=True)
+    wt = tmp_path / "integrator-wt"
+
+    # Build 7 unmatched landed handoffs: first 6 point at nonexistent bases (persistently inconclusive),
+    # 7th points at real base_sha; plus 1 historical rev-1 `plan` failure on base_sha.
+    handoffs: dict[str, dict] = {}
+    records: list[dict] = []
+    for i in range(1, 7):
+        hid = f"h-bad-{i}"
+        handoffs[hid] = {
+            "id": hid, "state": "landed", "base_sha": base_sha, "head_sha": clean_sha,
+            "commits": [clean_sha], "pre_integration_main_sha": f"{i:040x}",
+            "todo_file": "todo/t.md", "section": i, "created_at": float(i),
+        }
+        records.append({
+            "at": 100.0 + i, "handoff": hid, "head_sha": clean_sha, "base": "a" * 40,
+            "members": [hid], "solo": True, "verdict": "land", "reason": "checks green",
+        })
+    handoffs["h-good-7"] = {
+        "id": "h-good-7", "state": "landed", "base_sha": base_sha, "head_sha": clean_sha,
+        "commits": [clean_sha], "pre_integration_main_sha": base_sha,
+        "todo_file": "todo/t.md", "section": 7, "created_at": 7.0,
+    }
+    records.append({
+        "at": 107.0, "handoff": "h-good-7", "head_sha": clean_sha, "base": "a" * 40,
+        "members": ["h-good-7"], "solo": True, "verdict": "land", "reason": "checks green",
+    })
+    handoffs["h-hist-plan"] = {
+        "id": "h-hist-plan", "state": "landed", "base_sha": base_sha, "head_sha": clean_sha,
+        "commits": [clean_sha], "pre_integration_main_sha": base_sha,
+        "todo_file": "todo/t.md", "section": 8, "created_at": 8.0,
+    }
+    records.append({
+        "at": 108.0, "handoff": "h-hist-plan", "head_sha": clean_sha, "base": base_sha,
+        "members": ["h-hist-plan"], "solo": True, "verdict": "fail", "reason": "check",
+        "label": "plan",
+    })
+    integrate.write_ledger(state, records)
+
+    # Stub bus/recheck/runner so _step runs deterministically with empty ready queue.
+    monkeypatch.setattr(integrate, "read_handoffs", lambda r: handoffs)
+    monkeypatch.setattr(integrate.Lander, "recheck", lambda self: [])
+    monkeypatch.setattr(
+        integrate, "_compare",
+        lambda st, r, locked=True, handoffs=None: integrate.compare(integrate.read_ledger(st)[0], handoffs or {}),
+    )
+    monkeypatch.setattr(integrate, "sandbox_argv", lambda *a, **kw: [])
+    monkeypatch.setattr(
+        verify_tier_mod := integrate.verify_tier, "_run_group",
+        lambda argv, cwd, timeout=60, env=None, pass_fds=(): subprocess.CompletedProcess(
+            argv, 0, json.dumps({"exit": 0, "label": "verify-lint", "state": "complete"}) + "\n", "",
+        ),
+    )
+    monkeypatch.setattr(
+        integrate.Cycle, "plan",
+        lambda self, paths, pfile="<p>": [{"label": "lint", "argv": ["true"], "heavy": False}],
+    )
+
+    ns = type("Args", (), {"worktree": wt})()
+    # Step 1: takes first 6 (h-bad-1..6), all record inconclusive and enter backoff.
+    assert integrate._step(ns, state, primary) == 0
+    out1 = json.loads(capsys.readouterr().out)
+    assert len(out1["observations"]) == 6
+    assert all(o["verdict"] == "inconclusive" for o in out1["observations"])
+
+    # Step 2: h-bad-1..6 are in backoff, so h-good-7 and h-hist-plan MUST run without starvation!
+    assert integrate._step(ns, state, primary) == 0
+    out2 = json.loads(capsys.readouterr().out)
+    assert "replay_backoff" in out2 and len(out2["replay_backoff"]) == 6
+    by_h = {o["handoff"]: o for o in out2["observations"]}
+    assert by_h["h-good-7"]["verdict"] == "land" and by_h["h-good-7"]["base"] == base_sha
+    assert by_h["h-hist-plan"]["verdict"] == "land"
+    assert by_h["h-hist-plan"]["verifier_rev"] == integrate.SHADOW_VERIFIER_REV
+    assert by_h["h-hist-plan"]["supersedes"] == 108.0
+
+    # Original rev-1 plan failure is preserved in the ledger, and compare() now agrees on both!
+    all_obs, _ = integrate.read_ledger(state)
+    hist_entries = [o for o in all_obs if o["handoff"] == "h-hist-plan"]
+    assert len(hist_entries) == 2 and hist_entries[0]["verdict"] == "fail" and hist_entries[1]["verdict"] == "land"
+    final_cmp = integrate.compare(all_obs, handoffs)
+    final_rows = {r["handoff"]: r for r in final_cmp["rows"]}
+    assert final_rows["h-good-7"]["result"] == "agree"
+    assert final_rows["h-hist-plan"]["result"] == "agree"
