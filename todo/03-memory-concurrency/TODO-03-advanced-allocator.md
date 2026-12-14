@@ -259,6 +259,13 @@ Poll PMM free-frame count at 1 Hz; broadcast pressure level to registered callba
   - P3, plan pass at `ede3c4cd5`, `src/kernel/test/test_pressure.c:312-344`
   - Recommendation: Fill the retained prefix with LOW and NORMAL transitions, place the only CRITICAL transition in the overflow tail, then recover to NORMAL. Assert that CRITICAL is delivered before the final NORMAL callback.
 
+- [ ] Sub-tick deadline checks still depend on a tick-granularity clock
+  - P2, plan pass at `91a2f5ec0`, `src/kernel/mm/pressure.c:444-453`
+  - Recommendation: Use a precise deadline source where available and finish conservatively when the remaining budget is below the fallback clock resolution. Test elapsed allocation time across an actual heartbeat slowdown with the tick-only clock selected.
+- [ ] Runnable sub-tick waiters can starve lower-priority reclaim
+  - P2, plan pass at `91a2f5ec0`, `src/kernel/mm/pressure.c:448-453`
+  - Recommendation: Keep the allocator blocked through the final interval using a deadline-capable wake mechanism. Add a regression where a NORMAL-priority helper becomes runnable only during the HIGH-priority allocator's final sub-tick interval and verify allocation succeeds.
+
 
 ---
 

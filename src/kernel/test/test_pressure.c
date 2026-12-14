@@ -521,7 +521,28 @@ static void test_pressure_blocking_alloc_and_psi(void)
     TEST_ASSERT_EQ((int)before.instrumented, 1,
                    "QUOTA_STALL_MEM is declared instrumented by mm_pressure_init");
 
-    /* 4. Multi-waiter broadcast wakeup without signal collapse. */
+    /* 4. Timed wait under persistent miss finishes conservatively within budget
+     *    without overshooting or spinning runnable across sub-tick tails. */
+    {
+        uint64_t t0, t1;
+
+        pmm_alloc_fail_max_injections_set(1000u);
+        pmm_alloc_fail_countdown_set(1u);
+        t0 = uptime_ns();
+        frame = pmm_alloc_frame_wait(40u);
+        t1 = uptime_ns();
+        pmm_alloc_fail_countdown_clear();
+        pmm_alloc_fail_max_injections_clear();
+
+        if (frame)
+            (void)pmm_free_frame(frame);
+        TEST_ASSERT_EQ((uint64_t)frame, 0ULL,
+                       "persistent miss returns 0 on conservative deadline finish");
+        TEST_ASSERT((t1 - t0) <= 60000000ULL,
+                    "40 ms blocked wait finished without multi-tick overshoot");
+    }
+
+    /* 5. Multi-waiter broadcast wakeup without signal collapse. */
     {
         uintptr_t run = pmm_alloc_contiguous(2ULL);
         uint64_t gen0;

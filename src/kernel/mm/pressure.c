@@ -424,9 +424,11 @@ static void mm_pressure_waitq_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)
 }
 
 /* Scheduler-backed timed wait: marks the current thread THREAD_BLOCKED under
- * s_waitq_lock whenever >= MM_PRESSURE_MIN_TICK_NS remains (so lower-priority
- * threads always run without starvation), and handles the final sub-tick tail
- * (< 15.625 ms) with monotonic deadline checks so the wait never overshoots. */
+ * s_waitq_lock whenever >= MM_PRESSURE_MIN_TICK_NS remains (arming against the
+ * 64 Hz floor so ticks/64Hz <= rem_ns). Never enters a runnable yield loop:
+ * once less than one worst-case 64 Hz tick remains (below fallback tick-clock
+ * resolution), finishes conservatively (returns 0) so the caller neither
+ * overshoots its deadline nor starves lower-priority reclaim threads. */
 static int mm_pressure_wait_gen_until(uint64_t observed_gen, uint64_t deadline_ns)
 {
     struct task *cur = task_current();
@@ -446,12 +448,8 @@ static int mm_pressure_wait_gen_until(uint64_t observed_gen, uint64_t deadline_n
             return 0;
 
         rem_ns = deadline_ns - now_ns;
-        if (!cur || !thr || rem_ns < MM_PRESSURE_MIN_TICK_NS) {
-            /* Sub-tick tail (< 15.625 ms): do not arm another whole 64 Hz tick
-             * that would overshoot deadline_ns; yield once and recheck. */
-            yield();
-            continue;
-        }
+        if (!cur || !thr || rem_ns < MM_PRESSURE_MIN_TICK_NS)
+            return 0;
 
         spin_lock_irqsave(&s_waitq_lock, &flags);
         if (__atomic_load_n(&s_free_gen, __ATOMIC_SEQ_CST) != observed_gen) {
@@ -459,14 +457,10 @@ static int mm_pressure_wait_gen_until(uint64_t observed_gen, uint64_t deadline_n
             return 1;
         }
         now_ns = uptime_ns();
-        if (now_ns >= deadline_ns) {
+        if (now_ns >= deadline_ns ||
+            (deadline_ns - now_ns) < MM_PRESSURE_MIN_TICK_NS) {
             spin_unlock_irqrestore(&s_waitq_lock, flags);
             return 0;
-        }
-        if ((deadline_ns - now_ns) < MM_PRESSURE_MIN_TICK_NS) {
-            spin_unlock_irqrestore(&s_waitq_lock, flags);
-            yield();
-            continue;
         }
 
         for (i = 0; i < MM_PRESSURE_MAX_WAITERS; i++) {
@@ -476,27 +470,28 @@ static int mm_pressure_wait_gen_until(uint64_t observed_gen, uint64_t deadline_n
             }
         }
 
-        if (slot < MM_PRESSURE_MAX_WAITERS) {
-            s_waitq[slot].active = 1;
-            s_waitq[slot].pid = cur->pid;
-            s_waitq[slot].tid = thr->id;
-            s_waitq[slot].deadline_ns = deadline_ns;
-            __atomic_store_n(&thr->state, THREAD_BLOCKED, __ATOMIC_RELEASE);
-            mm_pressure_arm_waitq_timer_locked(now_ns);
+        if (slot >= MM_PRESSURE_MAX_WAITERS) {
+            spin_unlock_irqrestore(&s_waitq_lock, flags);
+            return 0;
         }
+
+        s_waitq[slot].active = 1;
+        s_waitq[slot].pid = cur->pid;
+        s_waitq[slot].tid = thr->id;
+        s_waitq[slot].deadline_ns = deadline_ns;
+        __atomic_store_n(&thr->state, THREAD_BLOCKED, __ATOMIC_RELEASE);
+        mm_pressure_arm_waitq_timer_locked(now_ns);
         spin_unlock_irqrestore(&s_waitq_lock, flags);
 
         yield();
 
-        if (slot < MM_PRESSURE_MAX_WAITERS) {
-            spin_lock_irqsave(&s_waitq_lock, &flags);
-            if (s_waitq[slot].active &&
-                s_waitq[slot].pid == cur->pid &&
-                s_waitq[slot].tid == thr->id) {
-                s_waitq[slot].active = 0;
-            }
-            spin_unlock_irqrestore(&s_waitq_lock, flags);
+        spin_lock_irqsave(&s_waitq_lock, &flags);
+        if (s_waitq[slot].active &&
+            s_waitq[slot].pid == cur->pid &&
+            s_waitq[slot].tid == thr->id) {
+            s_waitq[slot].active = 0;
         }
+        spin_unlock_irqrestore(&s_waitq_lock, flags);
     }
 }
 
@@ -789,8 +784,11 @@ uintptr_t pmm_alloc_frame_wait(uint32_t timeout_ms)
         if (phys)
             break;
 
-        if (!mm_pressure_wait_gen_until(gen, deadline_ns))
+        if (!mm_pressure_wait_gen_until(gen, deadline_ns)) {
+            if (uptime_ns() < deadline_ns)
+                phys = pmm_alloc_frame();
             break;
+        }
     }
 
     __atomic_fetch_sub(&s_waiters, 1u, __ATOMIC_SEQ_CST);
