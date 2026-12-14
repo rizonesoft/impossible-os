@@ -30,17 +30,26 @@ review_prompt_first_line() {
 # canonical validation to reject, while non-path prose (e.g. `just some words`) returns empty so
 # the dispatcher refuses with "names its TODO and section on the first line".
 review_prompt_todo_path() {
-    local line="$1" tok="" hdr='^[[:space:]]*\[review-kind:[[:space:]]*[a-zA-Z-]+\][[:space:]]+([^[:space:]]+)'
-    if [[ "$line" =~ $hdr ]]; then
-        tok="${BASH_REMATCH[1]}"
-        while [[ "$tok" == "("* || "$tok" == '`'* || "$tok" == '"'* || "$tok" == "'"* ]]; do
-            tok="${tok:1}"
-        done
-        while [[ "$tok" == *")" || "$tok" == *'`' || "$tok" == *'"' || "$tok" == *"'" || "$tok" == *":" || "$tok" == *"," || "$tok" == *";" ]]; do
-            tok="${tok%?}"
-        done
-        if [[ "$tok" == todo* || "$tok" == *todo/* || "$tok" == *.md || "$tok" == *.md/* ]]; then
-            printf '%s' "$tok"
+    local line="$1" tok="" rest=""
+    local marker='^[[:space:]]*\[review-kind:[[:space:]]*[a-zA-Z-]+\]'
+    if [[ "$line" =~ $marker ]]; then
+        rest="${line:${#BASH_REMATCH[0]}}"
+        if [[ "$rest" =~ ^[[:space:]]+([^[:space:]]+) ]]; then
+            tok="${BASH_REMATCH[1]}"
+            while [[ "$tok" == "("* || "$tok" == '`'* || "$tok" == '"'* || "$tok" == "'"* ]]; do
+                tok="${tok:1}"
+            done
+            while [[ "$tok" == *")" || "$tok" == *'`' || "$tok" == *'"' || "$tok" == *"'" || "$tok" == *":" || "$tok" == *"," || "$tok" == *";" ]]; do
+                tok="${tok%?}"
+            done
+            if [[ "$tok" == todo* || "$tok" == *todo/* || "$tok" == *.md || "$tok" == *.md/* ]]; then
+                printf '%s' "$tok"
+            fi
+        elif [[ "$rest" =~ ^([^[:space:]]+) ]]; then
+            tok="${BASH_REMATCH[1]}"
+            if [[ "$tok" == todo* || "$tok" == *todo/* || "$tok" == *.md || "$tok" == *.md/* ]]; then
+                printf '%s' "]$tok"
+            fi
         fi
         return 0
     fi

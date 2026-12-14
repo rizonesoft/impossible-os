@@ -149,6 +149,8 @@ def test_malformed_first_todo_does_not_skip_to_second_todo(tmp_path: Path):
         ("[review-kind: round] todo/a,b.md section 1 compare todo/other.md section 2", "todo/a,b.md"),
         ("[review-kind: round] todo/a b.md section 1 compare todo/other.md section 2", "todo/a"),
         ("[review-kind: round] todo /a.md section 1 compare todo/other.md section 2", "todo"),
+        ("[review-kind: round]todo /a.md section 1 compare todo/other.md section 2", "]todo"),
+        ("[review-kind: round]todo/x.md section 1", "]todo/x.md"),
     )
     for line, want_tok in cases:
         r = subprocess.run(
@@ -157,13 +159,15 @@ def test_malformed_first_todo_does_not_skip_to_second_todo(tmp_path: Path):
         )
         assert r.stdout.strip() == want_tok
         assert r.returncode != 0
-    # Direct and broker dispatchers must refuse comma-in-path and whitespace-split first TODOs (before or after /).
+    # Direct and broker dispatchers must refuse comma-in-path, whitespace-split, and glued-marker TODOs.
     env_dirs = _init_repo_with_worker(tmp_path)
     primary, worker, state = env_dirs["primary"], env_dirs["worker"], env_dirs["state"]
     for prompt in (
         cases[0][0],
         cases[1][0],
         cases[2][0],
+        cases[3][0],
+        cases[4][0],
         "[review-kind: round] todo/a,b.md section 1",
     ):
         r_direct = subprocess.run(
