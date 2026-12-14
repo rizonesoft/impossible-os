@@ -80,6 +80,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  58   |   §58   | Review follow-up: Receipt binding and worker handoff: transcript, lock and manifest fixes -- 3 left at the review cap                      | §22                                       |  [ ]   |
 | ⭐  |  59   |   §59   | Review follow-up: Integration check scope: path equivalence, stalled checks and guest locks -- 3 left when its review chain stopped        | §23                                       |  [ ]   |
 | ⭐  |  60   |   §60   | Review follow-up: Shadow report: bounded line alignment -- 3 left when its review chain stopped                                            | §31                                       |  [ ]   |
+| ⭐  |  61   |   §61   | Three interchangeable lanes: the lane system without the integrator                                                                        | none                                      |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -3224,4 +3225,22 @@ Section 31 (Shadow report: bounded line alignment) stopped its review chain (the
   - Recommendation: Parse Git output incrementally with bounded reads or chunk scans and deadline checks before materializing more records. Add a regression that expires during parsing.
 
 ---
+
+## 61. Three interchangeable lanes: the lane system without the integrator
+
+> **Spawned-by:** root
+> **User impact:** today the lane machinery (integrator, helper lanes, temporary lanes, the mechanics session) takes more effort than the product work it carries; this section leaves main plus up to three plain worker lanes.
+
+Operator decision 2026-12-14 (`todo/answers.md` Q153). Design: [three interchangeable lanes](../../docs/specs/2026-12-14-three-lane-simplification-design.md). Built by a dedicated Claude session in its own worktree while main keeps landing handoffs.
+
+- [ ] Drain: every pending handoff landed by main; lanes 10 to 14 stopped with nothing unlanded on origin/main
+- [ ] Inventory every file, test, hook, doc, skill, roadmap section and map entry naming the integrator, helpers, lanes 4 to 14 or the mechanics session
+- [ ] Remove the scripted integrator (integrate.py, serve, shadow, culprit judge, integration read) with its tests and docs
+- [ ] Remove the helper-lane machinery (lanes 4 to 8, piles, admission, scripts/lane5) with its tests and docs
+- [ ] Remove the temporary lanes 11 to 14 and the lane 10 mechanics session (launcher, shortcut, brief, lane test plan)
+- [ ] The lane map holds main and lane-1 to lane-3 only, each naming its engine and model; lane.sh refuses a fourth live worker
+- [ ] Roadmap sections for removed machinery are closed Deferred with this section as the reason; CLAUDE.md and skills describe the three-lane system
+- [ ] The manual lanes 17, 18 and 19 become lanes 4 (Claude), 5 (Codex) and 6 (Gemini): map, launchers, shortcuts and the watcher registry together
+- [ ] Clean up: every removed lane's worktree, branch and desktop shortcut is deleted only after its branch has nothing unlanded on origin/main and its worktree no uncommitted work
+- [ ] Restart lane-3 pinned to focus-plan phases 4 to 7 and confirm one handoff lands through main
 
