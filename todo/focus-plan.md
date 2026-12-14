@@ -217,7 +217,7 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 
 | Done | Section       | Deliverable                                                                                   | Needs | Items |
 | :--: | ------------- | --------------------------------------------------------------------------------------------- | ----- | ----: |
-| [ ]  | `D03 T01 §1`  | `mprotect` / `NtProtectVirtualMemory`                                                         | none  |    56 |
+| [x]  | `D03 T01 §1`  | `mprotect` / `NtProtectVirtualMemory`                                                         | none  |    56 |
 | [ ]  | `D03 T01 §17` | Private-Memory Protection Under Concurrent Dispatch                                           | none  |    10 |
 | [ ]  | `D03 T01 §3`  | Demand Paging -- MEM_RESERVE / MEM_COMMIT                                                     | none  |    15 |
 | [ ]  | `D03 T01 §15` | Commit Charge Tracking + Enforcement                                                          | none  |     6 |
@@ -235,4 +235,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                  | none  |    13 |
 
-<!-- track: end sha256=35425c9f8de75e9fc6215f92da29aec44bb26a5b69505edd8661c9c22ac080bb -->
+<!-- track: end sha256=79be01ef17eb2bdfdffe4794f4561642a7d77bf28e364bb71865c414ea0f0afe -->

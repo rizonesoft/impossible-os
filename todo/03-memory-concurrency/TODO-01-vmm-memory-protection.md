@@ -50,7 +50,7 @@ title: "TODO-01 -- VMM Memory Protection & Diagnostics"
 
 | ⭐  | Order | Deliverable                                                         | Depends On                                                     | Status |
 | --- | :---: | ------------------------------------------------------------------- | -------------------------------------------------------------- | :----: |
-| 💎  |   1   | `mprotect` / `NtProtectVirtualMemory` + guard pages                 | 01-boot-platform/TODO-09-cpu-boot-sequencing.md §2, D02 T11 §7 |  [ ]   |
+| 💎  |   1   | `mprotect` / `NtProtectVirtualMemory` + guard pages                 | 01-boot-platform/TODO-09-cpu-boot-sequencing.md §2, D02 T11 §7 |  [x]   |
 | 💎  |   2   | W^X enforcement in VMM                                              | §1                                                             |  [ ]   |
 | 💎  |   3   | Demand paging -- MEM_RESERVE / MEM_COMMIT                           | §1                                                             |  [ ]   |
 | 💎  |   4   | `NtQueryVirtualMemory` -- `MEMORY_BASIC_INFORMATION`                | §1, §2, §3                                                     |  [ ]   |
@@ -92,7 +92,7 @@ Change page permissions on an existing mapping -- essential for W^X policy, JIT 
 - [x] Fixed allocations respect a live PE image: `MAP_FIXED` mmap and `NtAllocateVirtualMemory` at an explicit base refuse any range overlapping a loaded PE image's reservation.
       -> XREF: `10-platform-services/TODO-07-win32-pe-loader.md` section 4 (preferred-base reservation)
 - [x] Wire `mprotect(addr, len, prot)` (SYS_MPROTECT 49) through the owner of the range: `user_vm_protect()` for private memory, `pe_protect_range()` for a PE image
-- [x] Wire `NtProtectVirtualMemory(handle, &base, &size, new_protect, &old_protect)` through the same owners (`nt_vm_protect_pages()`), with OldProtect (→ XREF `02-kernel-core/TODO-12-native-api-ssdt.md`)
+- [x] Wire `NtProtectVirtualMemory(handle, &base, &size, new_protect, &old_protect)` through the owners mprotect uses, after `nt_vm_protect_pages()` checks and rounds the range; OldProtect kept (→ XREF `02-kernel-core/TODO-12-native-api-ssdt.md`)
 - [x] Allocate one PROT_NONE guard page below each thread's initial stack in `thread_create()`; page fault on guard page → deliver `EXCEPTION_STACK_OVERFLOW`
 - [x] Update `pmm_init()`, `vmm_init()`, `heap_init()` to return `boot_result_t` instead of `void` -- moved from TODO-01 §8
 - [x] Bounded quarantine + retry owner for stack runs whose guard teardown was REFUSED, covering all three stack classes (task, thread, AP)
@@ -245,6 +245,8 @@ Change page permissions on an existing mapping -- essential for W^X policy, JIT 
   - P3, completion pass at `394412399`, `todo/03-memory-concurrency/TODO-01-vmm-memory-protection.md:88-95`
   - Recommendation: Update the checked items to distinguish vmm_prot_to_flags, the single-page and range APIs, and the ownership-aware POSIX and NT dispatch paths.
 
+> **Verified:** 2026-12-15 | commit `394412399` | 56/56 items | build OK | SUITE=all 76299 + 17 user-mode passed, smoke matrix 50/50 (at `8167ae180`; later commits tests and TODO only, mm 2651 passed)
+> **Quality reviewed:** 2026-12-15 | Codex 18x (plan x2, round x8, performance x5, completion x3) | 0H+7M+6L fixed on main, open work carried by §3, §4, §12 and §17 | scope: kernel-code-quality
 
 ## 2. W^X Enforcement
 
