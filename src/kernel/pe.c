@@ -290,54 +290,126 @@ typedef struct pe_dz_run {
     uint64_t orig_flags; /* immutable initial section VMM_FLAG_* for AllocationProtect */
 } pe_dz_run_t;
 
+/* 2-level sparse demand-zero protection table: each chunk covers 512 pages
+ * (2 MiB). Uniform 2 MiB chunks store only `uniform_enc` (zero sub-allocation);
+ * only a partially protected 2 MiB chunk allocates a 512-byte page array,
+ * giving O(1) lookup and O(1) single-page protect in any order (ascending or
+ * descending) with zero array shifting or tail copying. */
+#define PE_DZ_CHUNK_SHIFT 9u
+#define PE_DZ_CHUNK_PAGES (1u << PE_DZ_CHUNK_SHIFT)
+#define PE_DZ_CHUNK_SIZE  ((uint64_t)PE_DZ_CHUNK_PAGES * VMM_PAGE_SIZE)
+#define PE_DZ_MAX_CHUNKS  ((uint32_t)((PE_MAX_IMAGE_SIZE + PE_DZ_CHUNK_SIZE - 1ULL) / PE_DZ_CHUNK_SIZE))
+#define PE_DZ_ENC_VALID   0x10u
+
+typedef struct pe_dz_chunk {
+    uint8_t *pages;       /* NULL => uniform_enc applies to all 512 pages; else 512-byte kmalloc */
+    uint8_t  uniform_enc; /* 0 = not DZ; bit 4 = DZ valid; bits 0..3 = P|W|U|NX */
+    uint8_t  pad[7];
+} pe_dz_chunk_t;
+
+static inline uint8_t pe_dz_encode(uint64_t flags)
+{
+    uint8_t e = PE_DZ_ENC_VALID;
+    if (flags & VMM_FLAG_PRESENT)  e |= 0x01u;
+    if (flags & VMM_FLAG_WRITABLE) e |= 0x02u;
+    if (flags & VMM_FLAG_USER)     e |= 0x04u;
+    if (flags & VMM_FLAG_NX)       e |= 0x08u;
+    return e;
+}
+
+static inline uint64_t pe_dz_decode(uint8_t enc)
+{
+    uint64_t f = 0ULL;
+    if (enc & 0x01u) f |= VMM_FLAG_PRESENT;
+    if (enc & 0x02u) f |= VMM_FLAG_WRITABLE;
+    if (enc & 0x04u) f |= VMM_FLAG_USER;
+    if (enc & 0x08u) f |= VMM_FLAG_NX;
+    return f;
+}
+
 /* Demand-zero pages of one image that may be backed at the same time. A
  * fault beyond this waits for a claim to free; page VA 0 is never in an
  * image, so 0 marks a free claim. */
 #define PE_BACKING_SLOTS 8u
 
 typedef struct pe_active_image {
-    uint64_t     base;
-    uint32_t     mapped_size;
-    pe_dz_run_t *dz_runs;
-    uintptr_t    dz_pmm_phys;
-    uint64_t     dz_pmm_pages;
-    uint32_t     dz_count;
-    uint32_t     dz_cap;
-    pe_dz_run_t *orig_runs;  /* immutable initial header + section span protections */
-    uint32_t     orig_count;
-    uintptr_t    root;       /* the address space it is loaded in; 0 = a span only claimed */
-    uint32_t     active_faults;
+    uint64_t       base;
+    uint32_t       mapped_size;
+    pe_dz_chunk_t *dz_chunks;
+    uint32_t       dz_chunk_count;
+    pe_dz_run_t   *orig_runs;  /* immutable initial header + section span protections */
+    uint32_t       orig_count;
+    uintptr_t      root;       /* the address space it is loaded in; 0 = a span only claimed */
+    uint32_t       active_faults;
     /* Pages being backed right now, one claim per installer (0 = free). A
      * fault on a claimed page waits for it; other pages proceed. */
-    uint64_t     backing_pages[PE_BACKING_SLOTS];
-    uint64_t     prot_gen;   /* per-image protection generation, bumped on start & end */
-    uint64_t     cloned_gen; /* parent image's prot_gen captured by pe_root_clone() */
-    uint8_t      in_use;
-    uint8_t      unloading;
-    uint8_t      prot_busy;
+    uint64_t       backing_pages[PE_BACKING_SLOTS];
+    uint64_t       prot_gen;   /* per-image protection generation, bumped on start & end */
+    uint64_t       cloned_gen; /* parent image's prot_gen captured by pe_root_clone() */
+    uint8_t        in_use;
+    uint8_t        unloading;
+    uint8_t        prot_busy;
 } pe_active_image_t;
 
-static pe_dz_run_t *pe_dz_alloc_runs(uint32_t cap, uintptr_t *phys_out,
-                                     uint64_t *pages_out)
+static void pe_dz_free_chunks(pe_dz_chunk_t *chunks, uint32_t count)
 {
-    uint64_t bytes = (uint64_t)cap * sizeof(pe_dz_run_t);
-    *phys_out = 0;
-    *pages_out = 0;
-    if (cap == 0 || bytes / sizeof(pe_dz_run_t) != cap)
-        return (pe_dz_run_t *)0;
-    if (bytes <= 4096ULL)
-        return (pe_dz_run_t *)kmalloc(bytes); /* kmalloc OK: <= 4 KiB; > 4 KiB uses PMM */
-    return (pe_dz_run_t *)pmm_alloc_pages_hhdm(bytes, phys_out, pages_out);
+    uint32_t i;
+    if (!chunks)
+        return;
+    for (i = 0; i < count; i++) {
+        if (chunks[i].pages)
+            kfree(chunks[i].pages);
+    }
+    kfree(chunks);
 }
 
-static void pe_dz_free_runs(pe_dz_run_t *runs, uintptr_t phys, uint64_t pages)
+static pe_dz_chunk_t *pe_dz_build_chunks(uint64_t img_base, uint32_t mapped_size,
+                                         const pe_dz_run_t *runs, uint32_t count,
+                                         uint32_t *out_chunks)
 {
-    if (!runs)
-        return;
-    if (phys != 0 && pages != 0)
-        pmm_free_contiguous(phys, pages);
-    else
-        kfree(runs);
+    uint32_t n, i;
+    pe_dz_chunk_t *chunks;
+
+    *out_chunks = 0;
+    if (!runs || count == 0 || mapped_size == 0)
+        return (pe_dz_chunk_t *)0;
+    n = (uint32_t)(((uint64_t)mapped_size + PE_DZ_CHUNK_SIZE - 1ULL) / PE_DZ_CHUNK_SIZE);
+    if (n == 0 || n > PE_DZ_MAX_CHUNKS)
+        return (pe_dz_chunk_t *)0;
+    chunks = (pe_dz_chunk_t *)kmalloc((uint64_t)n * sizeof(*chunks)); /* kmalloc OK: <= 128*16 = 2 KiB */
+    if (!chunks)
+        return (pe_dz_chunk_t *)0;
+    memset(chunks, 0, (uint64_t)n * sizeof(*chunks));
+
+    for (i = 0; i < count; i++) {
+        uint8_t enc = pe_dz_encode(runs[i].flags);
+        uint64_t p_lo = (runs[i].start - img_base) >> 12;
+        uint64_t p_hi = (runs[i].end - img_base) >> 12;
+        while (p_lo < p_hi) {
+            uint32_t ci = (uint32_t)(p_lo >> PE_DZ_CHUNK_SHIFT);
+            uint32_t off = (uint32_t)(p_lo & (PE_DZ_CHUNK_PAGES - 1u));
+            uint32_t rem = PE_DZ_CHUNK_PAGES - off;
+            uint32_t take = ((p_hi - p_lo) < (uint64_t)rem) ? (uint32_t)(p_hi - p_lo) : rem;
+            if (ci >= n)
+                break;
+            if (off == 0 && take == PE_DZ_CHUNK_PAGES && !chunks[ci].pages) {
+                chunks[ci].uniform_enc = enc;
+            } else {
+                if (!chunks[ci].pages) {
+                    chunks[ci].pages = (uint8_t *)kmalloc(PE_DZ_CHUNK_PAGES); /* kmalloc OK: 512 B */
+                    if (!chunks[ci].pages) {
+                        pe_dz_free_chunks(chunks, n);
+                        return (pe_dz_chunk_t *)0;
+                    }
+                    memset(chunks[ci].pages, chunks[ci].uniform_enc, PE_DZ_CHUNK_PAGES);
+                }
+                memset(chunks[ci].pages + off, enc, take);
+            }
+            p_lo += take;
+        }
+    }
+    *out_chunks = n;
+    return chunks;
 }
 
 static pe_active_image_t s_pe_images[PE_MAX_ACTIVE_IMAGES];
@@ -377,10 +449,9 @@ static void pe_slot_clear(uint32_t i)
 
 void pe_root_gone(uintptr_t root)
 {
-    pe_dz_run_t *runs[PE_MAX_ACTIVE_IMAGES];
-    pe_dz_run_t *orig[PE_MAX_ACTIVE_IMAGES];
-    uintptr_t    phys[PE_MAX_ACTIVE_IMAGES];
-    uint64_t     pages[PE_MAX_ACTIVE_IMAGES];
+    pe_dz_chunk_t *chunks[PE_MAX_ACTIVE_IMAGES];
+    uint32_t       chunk_cnt[PE_MAX_ACTIVE_IMAGES];
+    pe_dz_run_t   *orig[PE_MAX_ACTIVE_IMAGES];
     uint64_t rflags;
     uint32_t i, n = 0;
 
@@ -390,11 +461,10 @@ void pe_root_gone(uintptr_t root)
     spin_lock_irqsave(&s_pe_lock, &rflags);
     for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
         if (s_pe_images[i].in_use && s_pe_images[i].root == root) {
-            if (s_pe_images[i].dz_runs || s_pe_images[i].orig_runs) {
-                runs[n]  = s_pe_images[i].dz_runs;
-                orig[n]  = s_pe_images[i].orig_runs;
-                phys[n]  = s_pe_images[i].dz_pmm_phys;
-                pages[n] = s_pe_images[i].dz_pmm_pages;
+            if (s_pe_images[i].dz_chunks || s_pe_images[i].orig_runs) {
+                chunks[n]    = s_pe_images[i].dz_chunks;
+                chunk_cnt[n] = s_pe_images[i].dz_chunk_count;
+                orig[n]      = s_pe_images[i].orig_runs;
                 n++;
             }
             pe_slot_clear(i);
@@ -402,7 +472,7 @@ void pe_root_gone(uintptr_t root)
     }
     spin_unlock_irqrestore(&s_pe_lock, rflags);
     for (i = 0; i < n; i++) {
-        pe_dz_free_runs(runs[i], phys[i], pages[i]);
+        pe_dz_free_chunks(chunks[i], chunk_cnt[i]);
         if (orig[i])
             kfree(orig[i]);
     }
@@ -419,13 +489,11 @@ int pe_root_clone(uintptr_t src, uintptr_t dst)
      * a sleeping mutex or yield. If any source image has prot_busy set, fail
      * immediately so fork_address_space() unwinds the child root cleanly. */
     for (i = 0; ; i++) {
-        pe_dz_run_t *runs = (pe_dz_run_t *)0;
-        pe_dz_run_t *orig = (pe_dz_run_t *)0;
-        uintptr_t runs_phys = 0;
-        uint64_t runs_pages = 0;
+        pe_dz_chunk_t *chunks = (pe_dz_chunk_t *)0;
+        pe_dz_run_t   *orig = (pe_dz_run_t *)0;
         const pe_active_image_t *img;
         uint64_t rflags, snap_gen;
-        uint32_t count, orig_count;
+        uint32_t chunk_count, split_count = 0, orig_count, k;
         int rc = -1;
 
         spin_lock_irqsave(&s_pe_lock, &rflags);
@@ -440,44 +508,66 @@ int pe_root_clone(uintptr_t src, uintptr_t dst)
             spin_unlock_irqrestore(&s_pe_lock, rflags);
             return -1;
         }
-        count = img->dz_count;
+        snap_gen = img->prot_gen;
+        chunk_count = img->dz_chunks ? img->dz_chunk_count : 0;
+        for (k = 0; k < chunk_count; k++) {
+            if (img->dz_chunks[k].pages)
+                split_count++;
+        }
         orig_count = img->orig_count;
         spin_unlock_irqrestore(&s_pe_lock, rflags);
-        if (count) {
-            runs = pe_dz_alloc_runs(count, &runs_phys, &runs_pages);
-            if (!runs)
+        if (chunk_count) {
+            chunks = (pe_dz_chunk_t *)kmalloc((uint64_t)chunk_count * sizeof(*chunks)); /* kmalloc OK: <= 2 KiB */
+            if (!chunks)
                 return -1;
+            memset(chunks, 0, (uint64_t)chunk_count * sizeof(*chunks));
+            /* Pre-allocate the exact number of 512-byte split pages in slots [0..split_count-1]. */
+            for (k = 0; k < split_count; k++) {
+                chunks[k].pages = (uint8_t *)kmalloc(PE_DZ_CHUNK_PAGES); /* kmalloc OK: 512 B */
+                if (!chunks[k].pages) {
+                    pe_dz_free_chunks(chunks, chunk_count);
+                    return -1;
+                }
+            }
         }
         if (orig_count) {
             uint64_t orig_bytes = (uint64_t)orig_count * sizeof(*orig);
             if (orig_bytes <= 4096ULL)
                 orig = (pe_dz_run_t *)kmalloc(orig_bytes); /* kmalloc OK: <= 97 PE sections <= 4 KiB */
             if (!orig) {
-                pe_dz_free_runs(runs, runs_phys, runs_pages);
+                pe_dz_free_chunks(chunks, chunk_count);
                 return -1;
             }
         }
         spin_lock_irqsave(&s_pe_lock, &rflags);
         for (to = 0; to < PE_MAX_ACTIVE_IMAGES && s_pe_images[to].in_use; to++)
             ;
-        /* An image on its way out, mid-protection, or changed meanwhile is not copied. */
+        /* An image on its way out, mid-protection, or mutated since snap_gen is not copied. */
         if (to < PE_MAX_ACTIVE_IMAGES && img->in_use && img->root == src &&
-            !img->unloading && !img->prot_busy &&
-            img->dz_count == count && img->orig_count == orig_count) {
-            snap_gen = img->prot_gen;
+            !img->unloading && !img->prot_busy && img->prot_gen == snap_gen &&
+            (img->dz_chunks ? img->dz_chunk_count : 0) == chunk_count &&
+            img->orig_count == orig_count) {
+            uint8_t *pool[PE_DZ_MAX_CHUNKS];
+            uint32_t pi = 0;
+            for (k = 0; k < split_count; k++) {
+                pool[k] = chunks[k].pages;
+                chunks[k].pages = (uint8_t *)0;
+            }
             pe_slot_clear(to);
             s_pe_images[to].base = img->base;
             s_pe_images[to].mapped_size = img->mapped_size;
             s_pe_images[to].root = dst;
-            if (count)
-                memcpy(runs, img->dz_runs, (uint64_t)count * sizeof(*runs));
+            for (k = 0; k < chunk_count; k++) {
+                chunks[k].uniform_enc = img->dz_chunks[k].uniform_enc;
+                if (img->dz_chunks[k].pages) {
+                    chunks[k].pages = pool[pi++];
+                    memcpy(chunks[k].pages, img->dz_chunks[k].pages, PE_DZ_CHUNK_PAGES);
+                }
+            }
             if (orig_count)
                 memcpy(orig, img->orig_runs, (uint64_t)orig_count * sizeof(*orig));
-            s_pe_images[to].dz_runs = runs;
-            s_pe_images[to].dz_pmm_phys = runs_phys;
-            s_pe_images[to].dz_pmm_pages = runs_pages;
-            s_pe_images[to].dz_count = count;
-            s_pe_images[to].dz_cap = count;
+            s_pe_images[to].dz_chunks = chunks;
+            s_pe_images[to].dz_chunk_count = chunk_count;
             s_pe_images[to].orig_runs = orig;
             s_pe_images[to].orig_count = orig_count;
             s_pe_images[to].prot_gen = 1ULL;
@@ -487,7 +577,7 @@ int pe_root_clone(uintptr_t src, uintptr_t dst)
         }
         spin_unlock_irqrestore(&s_pe_lock, rflags);
         if (rc != 0) {
-            pe_dz_free_runs(runs, runs_phys, runs_pages);
+            pe_dz_free_chunks(chunks, chunk_count);
             if (orig)
                 kfree(orig);
             return -1;
@@ -528,24 +618,29 @@ int pe_root_clone_consistent(uintptr_t src, uintptr_t dst)
     return ok;
 }
 
-/* Binary search `img->dz_runs` for `page_va`. Caller holds s_pe_lock. */
+/* O(1) demand-zero lookup in `img->dz_chunks`. Caller holds s_pe_lock. */
 static int pe_dz_find_flags_locked(const pe_active_image_t *img, uint64_t page_va,
                                    uint64_t *flags_out)
 {
-    uint32_t lo = 0, hi = img->dz_runs ? img->dz_count : 0;
-    while (lo < hi) {
-        uint32_t j = lo + (hi - lo) / 2u;
-        if (page_va < img->dz_runs[j].start) {
-            hi = j;
-        } else if (page_va >= img->dz_runs[j].end) {
-            lo = j + 1u;
-        } else {
-            if (flags_out)
-                *flags_out = img->dz_runs[j].flags;
-            return 1;
-        }
-    }
-    return 0;
+    uint64_t off;
+    uint32_t ci;
+    uint8_t enc;
+
+    if (!img->dz_chunks || page_va < img->base ||
+        page_va >= img->base + (uint64_t)img->mapped_size)
+        return 0;
+    off = (page_va - img->base) >> 12;
+    ci = (uint32_t)(off >> PE_DZ_CHUNK_SHIFT);
+    if (ci >= img->dz_chunk_count)
+        return 0;
+    enc = img->dz_chunks[ci].pages
+          ? img->dz_chunks[ci].pages[off & (PE_DZ_CHUNK_PAGES - 1u)]
+          : img->dz_chunks[ci].uniform_enc;
+    if (!(enc & PE_DZ_ENC_VALID))
+        return 0;
+    if (flags_out)
+        *flags_out = pe_dz_decode(enc);
+    return 1;
 }
 
 int pe_overlaps_range(uintptr_t root, uintptr_t base, uint64_t size)
@@ -578,147 +673,109 @@ int pe_overlaps_range(uintptr_t root, uintptr_t base, uint64_t size)
     return hit;
 }
 
-/* Return the smallest index i in [0, count] with runs[i].end > base. */
-static uint32_t pe_dz_lower_bound(const pe_dz_run_t *runs, uint32_t count,
-                                  uint64_t base)
+/* Count how many 512-byte split-chunk buffers [base, end) -> new_flags needs
+ * (at most 2: only the first and last boundary chunks can be partial splits of
+ * a currently uniform DZ chunk). O(1). Caller holds s_pe_lock. */
+static uint32_t pe_dz_needed_spares_locked(const pe_active_image_t *img,
+                                           uint64_t base, uint64_t end,
+                                           uint64_t new_flags)
 {
-    uint32_t lo = 0, hi = count;
-    while (lo < hi) {
-        uint32_t mid = lo + (hi - lo) / 2u;
-        if (runs[mid].end <= base)
-            lo = mid + 1u;
-        else
-            hi = mid;
-    }
-    return lo;
-}
+    uint64_t p_lo, p_hi;
+    uint32_t c_lo, c_hi, need = 0;
+    uint8_t new_enc;
 
-/* Compute exact extra dz_run slots required to apply [base, end) -> new_flags
- * before coalescing. Returns 0 when no run splits (e.g. .text or full-run
- * uniform restore). Caller holds s_pe_lock. */
-static uint32_t pe_dz_extra_splits_locked(const pe_active_image_t *img,
-                                          uint64_t base, uint64_t end,
-                                          uint64_t new_flags)
-{
-    uint32_t i, extra = 0;
-    if (!img->dz_runs || img->dz_count == 0)
+    if (!img->dz_chunks || img->dz_chunk_count == 0 || base >= end)
         return 0;
-    i = pe_dz_lower_bound(img->dz_runs, img->dz_count, base);
-    for (; i < img->dz_count; i++) {
-        pe_dz_run_t r = img->dz_runs[i];
-        uint64_t ov_lo, ov_hi;
-        if (r.start >= end)
-            break;
-        if (r.flags == new_flags)
-            continue;
-        ov_lo = (r.start > base) ? r.start : base;
-        ov_hi = (r.end < end) ? r.end : end;
-        if (ov_lo > r.start)
-            extra++;
-        if (ov_hi < r.end)
-            extra++;
+    new_enc = pe_dz_encode(new_flags);
+    p_lo = (base - img->base) >> 12;
+    p_hi = (end - img->base) >> 12;
+    c_lo = (uint32_t)(p_lo >> PE_DZ_CHUNK_SHIFT);
+    c_hi = (uint32_t)((p_hi - 1ULL) >> PE_DZ_CHUNK_SHIFT);
+
+    if (c_lo < img->dz_chunk_count) {
+        uint32_t off = (uint32_t)(p_lo & (PE_DZ_CHUNK_PAGES - 1u));
+        uint32_t rem = PE_DZ_CHUNK_PAGES - off;
+        uint32_t take = ((p_hi - p_lo) < (uint64_t)rem) ? (uint32_t)(p_hi - p_lo) : rem;
+        const pe_dz_chunk_t *ch = &img->dz_chunks[c_lo];
+        if (take < PE_DZ_CHUNK_PAGES && !ch->pages &&
+            (ch->uniform_enc & PE_DZ_ENC_VALID) && ch->uniform_enc != new_enc)
+            need++;
     }
-    return extra;
+    if (c_hi != c_lo && c_hi < img->dz_chunk_count) {
+        uint32_t end_off = (uint32_t)(p_hi & (PE_DZ_CHUNK_PAGES - 1u));
+        const pe_dz_chunk_t *ch = &img->dz_chunks[c_hi];
+        if (end_off != 0 && !ch->pages &&
+            (ch->uniform_enc & PE_DZ_ENC_VALID) && ch->uniform_enc != new_enc)
+            need++;
+    }
+    return need;
 }
 
-/* Split/update sorted disjoint `dz_runs` in `img` for [base, end) -> new_flags,
- * then coalesce adjacent equal-permission runs around the modified window.
- * Caller holds s_pe_lock and guarantees
- * `img->dz_count + pe_dz_extra_splits_locked(...) <= img->dz_cap`. */
+/* Update `img->dz_chunks` for [base, end) -> new_flags with ZERO allocations
+ * and ZERO array shifts. Consumes at most 2 pre-allocated 512-byte buffers
+ * from `spares[0..1]` and records any collapsed full chunks in `to_free` for
+ * deferred kfree() after dropping s_pe_lock. Caller holds s_pe_lock. */
 static void pe_dz_apply_protect_locked(pe_active_image_t *img, uint64_t base,
-                                       uint64_t end, uint64_t new_flags)
+                                       uint64_t end, uint64_t new_flags,
+                                       uint8_t *spares[2],
+                                       uint8_t **to_free, uint32_t *free_count)
 {
-    uint32_t start_i, end_i, i;
-    if (!img->dz_runs || img->dz_count == 0)
+    uint64_t p_lo, p_hi;
+    uint8_t new_enc;
+    uint32_t sp_idx = 0;
+
+    if (!img->dz_chunks || img->dz_chunk_count == 0 || base >= end)
         return;
-    start_i = pe_dz_lower_bound(img->dz_runs, img->dz_count, base);
-    i = start_i;
-    while (i < img->dz_count) {
-        pe_dz_run_t r = img->dz_runs[i];
-        uint64_t ov_lo, ov_hi;
-        if (r.start >= end)
+    new_enc = pe_dz_encode(new_flags);
+    p_lo = (base - img->base) >> 12;
+    p_hi = (end - img->base) >> 12;
+
+    while (p_lo < p_hi) {
+        uint32_t ci = (uint32_t)(p_lo >> PE_DZ_CHUNK_SHIFT);
+        uint32_t off = (uint32_t)(p_lo & (PE_DZ_CHUNK_PAGES - 1u));
+        uint32_t rem = PE_DZ_CHUNK_PAGES - off;
+        uint32_t take = ((p_hi - p_lo) < (uint64_t)rem) ? (uint32_t)(p_hi - p_lo) : rem;
+        pe_dz_chunk_t *ch;
+
+        if (ci >= img->dz_chunk_count)
             break;
-        ov_lo = (r.start > base) ? r.start : base;
-        ov_hi = (r.end < end) ? r.end : end;
-        if (r.flags == new_flags) {
-            i++;
-            continue;
-        }
-        if (ov_lo == r.start && ov_hi == r.end) {
-            img->dz_runs[i].flags = new_flags;
-            i++;
-        } else if (ov_lo == r.start) {
-            /* Split into [r.start, ov_hi) (new) + [ov_hi, r.end) (old). */
-            uint32_t k;
-            for (k = img->dz_count; k > i + 1u; k--)
-                img->dz_runs[k] = img->dz_runs[k - 1u];
-            img->dz_runs[i].end           = ov_hi;
-            img->dz_runs[i].flags         = new_flags;
-            img->dz_runs[i + 1u].start      = ov_hi;
-            img->dz_runs[i + 1u].end        = r.end;
-            img->dz_runs[i + 1u].flags      = r.flags;
-            img->dz_runs[i + 1u].orig_flags = r.orig_flags;
-            img->dz_count++;
-            i += 2u;
-        } else if (ov_hi == r.end) {
-            /* Split into [r.start, ov_lo) (old) + [ov_lo, r.end) (new). */
-            uint32_t k;
-            for (k = img->dz_count; k > i + 1u; k--)
-                img->dz_runs[k] = img->dz_runs[k - 1u];
-            img->dz_runs[i].end           = ov_lo;
-            img->dz_runs[i + 1u].start      = ov_lo;
-            img->dz_runs[i + 1u].end        = r.end;
-            img->dz_runs[i + 1u].flags      = new_flags;
-            img->dz_runs[i + 1u].orig_flags = r.orig_flags;
-            img->dz_count++;
-            i += 2u;
-        } else {
-            /* Split into 3: [r.start, ov_lo) (old) + [ov_lo, ov_hi) (new) + [ov_hi, r.end) (old). */
-            uint32_t k;
-            for (k = img->dz_count + 1u; k > i + 2u; k--)
-                img->dz_runs[k] = img->dz_runs[k - 2u];
-            img->dz_runs[i].end           = ov_lo;
-            img->dz_runs[i + 1u].start      = ov_lo;
-            img->dz_runs[i + 1u].end        = ov_hi;
-            img->dz_runs[i + 1u].flags      = new_flags;
-            img->dz_runs[i + 1u].orig_flags = r.orig_flags;
-            img->dz_runs[i + 2u].start      = ov_hi;
-            img->dz_runs[i + 2u].end        = r.end;
-            img->dz_runs[i + 2u].flags      = r.flags;
-            img->dz_runs[i + 2u].orig_flags = r.orig_flags;
-            img->dz_count += 2u;
-            i += 3u;
-        }
-    }
-    end_i = i;
-    if (end_i == start_i)
-        return;
-    /* Coalesce adjacent equal-permission runs (preserving immutable orig_flags)
-     * across only the affected window [start_i - 1, end_i] so uniform restores
-     * shrink the table back down without rescanning untouched entries. */
-    if (img->dz_count > 1u) {
-        uint32_t coal_lo = (start_i > 0u) ? (start_i - 1u) : 0u;
-        uint32_t coal_hi = (end_i < img->dz_count) ? end_i : (img->dz_count - 1u);
-        if (coal_hi > coal_lo) {
-            uint32_t out = coal_lo + 1u;
-            for (i = coal_lo + 1u; i <= coal_hi; i++) {
-                if (img->dz_runs[out - 1u].end == img->dz_runs[i].start &&
-                    img->dz_runs[out - 1u].flags == img->dz_runs[i].flags &&
-                    img->dz_runs[out - 1u].orig_flags == img->dz_runs[i].orig_flags) {
-                    img->dz_runs[out - 1u].end = img->dz_runs[i].end;
+        ch = &img->dz_chunks[ci];
+        if (!ch->pages) {
+            if ((ch->uniform_enc & PE_DZ_ENC_VALID) && ch->uniform_enc != new_enc) {
+                if (off == 0 && take == PE_DZ_CHUNK_PAGES) {
+                    ch->uniform_enc = new_enc;
                 } else {
-                    img->dz_runs[out++] = img->dz_runs[i];
+                    uint8_t *buf = spares[sp_idx];
+                    spares[sp_idx++] = (uint8_t *)0;
+                    memset(buf, ch->uniform_enc, PE_DZ_CHUNK_PAGES);
+                    memset(buf + off, new_enc, take);
+                    ch->pages = buf;
                 }
             }
-            if (out < coal_hi + 1u) {
-                uint32_t tail = img->dz_count - (coal_hi + 1u);
-                uint32_t removed = (coal_hi + 1u) - out;
-                uint32_t k;
-                for (k = 0; k < tail; k++)
-                    img->dz_runs[out + k] = img->dz_runs[coal_hi + 1u + k];
-                img->dz_count -= removed;
+        } else {
+            uint32_t k;
+            int all_same = 1;
+            uint8_t first_enc;
+            for (k = off; k < off + take; k++) {
+                if (ch->pages[k] & PE_DZ_ENC_VALID)
+                    ch->pages[k] = new_enc;
+            }
+            if (off == 0 && take == PE_DZ_CHUNK_PAGES) {
+                first_enc = ch->pages[0];
+                for (k = 1u; k < PE_DZ_CHUNK_PAGES; k++) {
+                    if (ch->pages[k] != first_enc) {
+                        all_same = 0;
+                        break;
+                    }
+                }
+                if (all_same) {
+                    to_free[(*free_count)++] = ch->pages;
+                    ch->pages = (uint8_t *)0;
+                    ch->uniform_enc = first_enc;
+                }
             }
         }
+        p_lo += take;
     }
 }
 
@@ -789,101 +846,88 @@ int pe_protect_range(uintptr_t root, uintptr_t base, uint64_t pages,
         goto out_unpin;
     }
 
-    /* Grow dz_runs only by the exact split headroom needed for [base, end),
-     * while still at PASSIVE_LEVEL with interrupts enabled. Uses kmalloc <= 4 KiB
-     * and pmm_alloc_pages_hhdm above 4 KiB so large fragmented BSS regions
-     * never hit a fixed 4 KiB ceiling. */
+    /* Pre-allocate at most 2 x 512-byte split-chunk buffers at PASSIVE_LEVEL
+     * before disabling interrupts, so pe_dz_apply_protect_locked() performs
+     * zero allocations and zero array shifts under s_pe_lock. */
     {
-        uint32_t need_cap = 0;
-        pe_dz_run_t *new_runs = (pe_dz_run_t *)0;
-        pe_dz_run_t *old_runs = (pe_dz_run_t *)0;
-        uintptr_t new_phys = 0, old_phys = 0;
-        uint64_t new_pages = 0, old_pages = 0;
+        uint8_t *spares[2] = { (uint8_t *)0, (uint8_t *)0 };
+        uint8_t *to_free[PE_DZ_MAX_CHUNKS];
+        uint32_t need_spares = 0, free_count = 0, si;
+
         spin_lock_irqsave(&s_pe_lock, &rflags);
-        {
-            uint32_t extra = pe_dz_extra_splits_locked(&s_pe_images[slot],
-                                                       base, end, eff_flags);
-            if (extra > 0 && s_pe_images[slot].dz_count + extra > s_pe_images[slot].dz_cap) {
-                uint32_t doubled = s_pe_images[slot].dz_cap ? (s_pe_images[slot].dz_cap * 2u) : 8u;
-                uint32_t required = s_pe_images[slot].dz_count + extra;
-                need_cap = (doubled > required) ? doubled : (required + 4u);
-            }
-        }
+        need_spares = pe_dz_needed_spares_locked(&s_pe_images[slot],
+                                                 base, end, eff_flags);
         spin_unlock_irqrestore(&s_pe_lock, rflags);
-        if (need_cap > 0) {
-            new_runs = pe_dz_alloc_runs(need_cap, &new_phys, &new_pages);
-            if (!new_runs) {
+        for (si = 0; si < need_spares; si++) {
+            spares[si] = (uint8_t *)kmalloc(PE_DZ_CHUNK_PAGES); /* kmalloc OK: 512 B */
+            if (!spares[si]) {
+                while (si > 0)
+                    kfree(spares[--si]);
                 rc = PE_PROT_NOMEM;
                 goto out_unpin;
             }
+        }
+
+        /* Non-preemptible transaction: disable local interrupts before setting
+         * prot_busy so a timer tick can never preempt this CPU while prot_busy=1
+         * and deadlock a same-CPU #PF. Every wait loop below services pending TLB
+         * shootdown requests. */
+        tx_irq = local_irq_save();
+
+        spin_lock_irqsave(&s_pe_lock, &rflags);
+        s_pe_images[slot].prot_busy = 1;
+        s_pe_images[slot].prot_gen++;
+        spin_unlock_irqrestore(&s_pe_lock, rflags);
+
+        /* Wait for any in-flight demand-zero installer on [base, end) to finish
+         * before mutating PTEs or dz_chunks. */
+        for (;;) {
+            int overlap = 0;
+            uint32_t k;
             spin_lock_irqsave(&s_pe_lock, &rflags);
-            old_runs  = s_pe_images[slot].dz_runs;
-            old_phys  = s_pe_images[slot].dz_pmm_phys;
-            old_pages = s_pe_images[slot].dz_pmm_pages;
-            if (old_runs && s_pe_images[slot].dz_count > 0)
-                memcpy(new_runs, old_runs,
-                       (uint64_t)s_pe_images[slot].dz_count * sizeof(pe_dz_run_t));
-            s_pe_images[slot].dz_runs      = new_runs;
-            s_pe_images[slot].dz_pmm_phys  = new_phys;
-            s_pe_images[slot].dz_pmm_pages = new_pages;
-            s_pe_images[slot].dz_cap       = need_cap;
-            spin_unlock_irqrestore(&s_pe_lock, rflags);
-            pe_dz_free_runs(old_runs, old_phys, old_pages);
-        }
-    }
-
-    /* Non-preemptible transaction: disable local interrupts before setting
-     * prot_busy so a timer tick can never preempt this CPU while prot_busy=1
-     * and deadlock a same-CPU #PF. Every wait loop below services pending TLB
-     * shootdown requests. */
-    tx_irq = local_irq_save();
-
-    spin_lock_irqsave(&s_pe_lock, &rflags);
-    s_pe_images[slot].prot_busy = 1;
-    s_pe_images[slot].prot_gen++;
-    spin_unlock_irqrestore(&s_pe_lock, rflags);
-
-    /* Wait for any in-flight demand-zero installer on [base, end) to finish
-     * before mutating PTEs or dz_runs. */
-    for (;;) {
-        int overlap = 0;
-        uint32_t k;
-        spin_lock_irqsave(&s_pe_lock, &rflags);
-        for (k = 0; k < PE_BACKING_SLOTS; k++) {
-            uint64_t bp = s_pe_images[slot].backing_pages[k];
-            if (bp >= base && bp < end) {
-                overlap = 1;
-                break;
+            for (k = 0; k < PE_BACKING_SLOTS; k++) {
+                uint64_t bp = s_pe_images[slot].backing_pages[k];
+                if (bp >= base && bp < end) {
+                    overlap = 1;
+                    break;
+                }
             }
+            spin_unlock_irqrestore(&s_pe_lock, rflags);
+            if (!overlap)
+                break;
+            tlb_shootdown_service();
+            __asm__ volatile("pause");
         }
-        spin_unlock_irqrestore(&s_pe_lock, rflags);
-        if (!overlap)
-            break;
-        tlb_shootdown_service();
-        __asm__ volatile("pause");
-    }
 
-    /* Atomically update all already-backed PTEs in [base, end) with one
-     * batched SMP TLB shootdown and bounded rollback on failure so a failed
-     * shootdown never leaves preceding pages mutated. */
-    if (vmm_protect_present_range((uintptr_t)base, end - base, eff_flags) != 0) {
-        rc = PE_PROT_STALE;
-    } else {
-        /* Commit the new protection to deferred demand-zero runs while
-         * prot_busy still blocks any concurrent first-touch installer. */
+        /* Atomically update all already-backed PTEs in [base, end) with one
+         * batched SMP TLB shootdown and bounded rollback on failure so a failed
+         * shootdown never leaves preceding pages mutated. */
+        if (vmm_protect_present_range((uintptr_t)base, end - base, eff_flags) != 0) {
+            rc = PE_PROT_STALE;
+        } else {
+            /* Commit the new protection to deferred demand-zero chunks while
+             * prot_busy still blocks any concurrent first-touch installer. */
+            spin_lock_irqsave(&s_pe_lock, &rflags);
+            pe_dz_apply_protect_locked(&s_pe_images[slot], base, end, eff_flags,
+                                       spares, to_free, &free_count);
+            spin_unlock_irqrestore(&s_pe_lock, rflags);
+        }
+
         spin_lock_irqsave(&s_pe_lock, &rflags);
-        pe_dz_apply_protect_locked(&s_pe_images[slot], base, end, eff_flags);
+        s_pe_images[slot].prot_busy = 0;
+        s_pe_images[slot].prot_gen++;
+        if (s_pe_images[slot].active_faults > 0)
+            s_pe_images[slot].active_faults--;
         spin_unlock_irqrestore(&s_pe_lock, rflags);
+
+        local_irq_restore(tx_irq);
+        for (si = 0; si < 2u; si++) {
+            if (spares[si])
+                kfree(spares[si]);
+        }
+        for (si = 0; si < free_count; si++)
+            kfree(to_free[si]);
     }
-
-    spin_lock_irqsave(&s_pe_lock, &rflags);
-    s_pe_images[slot].prot_busy = 0;
-    s_pe_images[slot].prot_gen++;
-    if (s_pe_images[slot].active_faults > 0)
-        s_pe_images[slot].active_faults--;
-    spin_unlock_irqrestore(&s_pe_lock, rflags);
-
-    local_irq_restore(tx_irq);
     mutex_unlock(&s_pe_prot_mutex);
     return rc;
 
@@ -956,18 +1000,49 @@ static uint64_t pe_orig_span_locked(const pe_active_image_t *img, uint64_t va,
 static uint64_t pe_dz_span_locked(const pe_active_image_t *img, uint64_t va,
                                   uint64_t limit, uint64_t *dz_prot_out)
 {
-    uint32_t lo = (img->dz_runs && img->dz_count > 0)
-                  ? pe_dz_lower_bound(img->dz_runs, img->dz_count, va)
-                  : 0;
-    if (img->dz_runs && lo < img->dz_count && va >= img->dz_runs[lo].start) {
-        *dz_prot_out = img->dz_runs[lo].flags &
-                       (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE |
-                        VMM_FLAG_USER | VMM_FLAG_NX);
-        return (img->dz_runs[lo].end < limit) ? img->dz_runs[lo].end : limit;
+    uint64_t p_cur, p_lim;
+    uint32_t ci;
+    uint8_t enc0;
+
+    if (!img->dz_chunks || img->dz_chunk_count == 0 || va < img->base || va >= limit) {
+        *dz_prot_out = 0;
+        return limit;
     }
-    *dz_prot_out = 0;
-    if (img->dz_runs && lo < img->dz_count && img->dz_runs[lo].start < limit)
-        return img->dz_runs[lo].start;
+    p_cur = (va - img->base) >> 12;
+    p_lim = (limit - img->base) >> 12;
+    ci = (uint32_t)(p_cur >> PE_DZ_CHUNK_SHIFT);
+    if (ci >= img->dz_chunk_count) {
+        *dz_prot_out = 0;
+        return limit;
+    }
+    enc0 = img->dz_chunks[ci].pages
+           ? img->dz_chunks[ci].pages[p_cur & (PE_DZ_CHUNK_PAGES - 1u)]
+           : img->dz_chunks[ci].uniform_enc;
+    *dz_prot_out = (enc0 & PE_DZ_ENC_VALID) ? pe_dz_decode(enc0) : 0ULL;
+
+    while (p_cur < p_lim) {
+        uint32_t off = (uint32_t)(p_cur & (PE_DZ_CHUNK_PAGES - 1u));
+        uint32_t rem = PE_DZ_CHUNK_PAGES - off;
+        uint32_t take = ((p_lim - p_cur) < (uint64_t)rem) ? (uint32_t)(p_lim - p_cur) : rem;
+        const pe_dz_chunk_t *ch;
+
+        ci = (uint32_t)(p_cur >> PE_DZ_CHUNK_SHIFT);
+        if (ci >= img->dz_chunk_count)
+            break;
+        ch = &img->dz_chunks[ci];
+        if (!ch->pages) {
+            if (ch->uniform_enc != enc0)
+                return img->base + (p_cur << 12);
+            p_cur += take;
+        } else {
+            uint32_t k;
+            for (k = 0; k < take; k++) {
+                if (ch->pages[off + k] != enc0)
+                    return img->base + ((p_cur + k) << 12);
+            }
+            p_cur += take;
+        }
+    }
     return limit;
 }
 
@@ -1151,13 +1226,12 @@ static int pe_dz_lookup(uint64_t page_va, uintptr_t root, uint64_t *flags_out,
 {
     enum pe_va_owner owner = PE_VA_NONE;
     uint64_t rflags;
-    uint32_t i, j;
+    uint32_t i;
     int found = 0;
 
     spin_lock_irqsave(&s_pe_lock, &rflags);
     for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
         const pe_active_image_t *img = &s_pe_images[i];
-        uint32_t lo = 0, hi;
 
         if (!img->in_use || img->root == 0 || page_va < img->base ||
             page_va >= img->base + img->mapped_size)
@@ -1167,20 +1241,7 @@ static int pe_dz_lookup(uint64_t page_va, uintptr_t root, uint64_t *flags_out,
             continue;
         }
         owner = PE_VA_OURS;
-        /* The runs are built in section order, and sections are ascending
-         * and adjacent, so they are sorted and disjoint: binary search. */
-        hi = img->dz_runs ? img->dz_count : 0;
-        while (lo < hi && !found) {
-            j = lo + (hi - lo) / 2u;
-            if (page_va < img->dz_runs[j].start) {
-                hi = j;
-            } else if (page_va >= img->dz_runs[j].end) {
-                lo = j + 1u;
-            } else {
-                *flags_out = img->dz_runs[j].flags;
-                found = 1;
-            }
-        }
+        found = pe_dz_find_flags_locked(img, page_va, flags_out);
         if (pin_slot) {
             s_pe_images[i].active_faults++;
             *pin_slot = (int)i;
@@ -1701,7 +1762,6 @@ void pe_unload(uint64_t image_base)
     uintptr_t root = vmm_active_root();
     uint64_t rflags;
     uint32_t mapped_size = 0;
-    pe_dz_run_t *runs = (pe_dz_run_t *)0;
     int slot = -1;
     uint32_t i;
 
@@ -1760,18 +1820,17 @@ void pe_unload(uint64_t image_base)
     /* Phase 4: release the reservation slot and free its demand-zero and
      * original-protection tables. */
     {
+        pe_dz_chunk_t *chunks;
+        uint32_t chunk_cnt;
         pe_dz_run_t *orig_runs;
-        uintptr_t runs_phys;
-        uint64_t runs_pages;
         spin_lock_irqsave(&s_pe_lock, &rflags);
-        runs       = s_pe_images[slot].dz_runs;
+        chunks     = s_pe_images[slot].dz_chunks;
+        chunk_cnt  = s_pe_images[slot].dz_chunk_count;
         orig_runs  = s_pe_images[slot].orig_runs;
-        runs_phys  = s_pe_images[slot].dz_pmm_phys;
-        runs_pages = s_pe_images[slot].dz_pmm_pages;
         pe_slot_clear((uint32_t)slot);
         spin_unlock_irqrestore(&s_pe_lock, rflags);
 
-        pe_dz_free_runs(runs, runs_phys, runs_pages);
+        pe_dz_free_chunks(chunks, chunk_cnt);
         if (orig_runs)
             kfree(orig_runs);
     }
@@ -2285,17 +2344,30 @@ static int pe_load_core(const uint8_t *data, uint64_t size, uint64_t *entry_va_o
         }
     }
 
-    /* Publish demand-zero runs and original section protections on the active
-     * image slot BEFORE import resolution so recoverable backing and
-     * pe_unload() both own them from here on. */
+    /* Build the 2-level sparse demand-zero chunk table and publish it alongside
+     * original section protections on the active image slot BEFORE import
+     * resolution so recoverable backing and pe_unload() both own them from here on. */
     {
+        pe_dz_chunk_t *dz_chunks = (pe_dz_chunk_t *)0;
+        uint32_t dz_chunk_count = 0;
         uint64_t rflags;
+
+        if (dz_count > 0) {
+            dz_chunks = pe_dz_build_chunks(image_base, lay.mapped_size,
+                                           dz_runs, dz_count, &dz_chunk_count);
+            if (!dz_chunks) {
+                kfree(dz_runs);
+                kfree(orig_runs);
+                pe_unload(image_base);
+                return PE_ERR_ALLOC;
+            }
+        }
+        kfree(dz_runs);
         spin_lock_irqsave(&s_pe_lock, &rflags);
-        s_pe_images[slot].dz_runs    = dz_runs;
-        s_pe_images[slot].dz_count   = dz_count;
-        s_pe_images[slot].dz_cap     = dz_cap;
-        s_pe_images[slot].orig_runs  = orig_runs;
-        s_pe_images[slot].orig_count = orig_count;
+        s_pe_images[slot].dz_chunks      = dz_chunks;
+        s_pe_images[slot].dz_chunk_count = dz_chunk_count;
+        s_pe_images[slot].orig_runs      = orig_runs;
+        s_pe_images[slot].orig_count     = orig_count;
         spin_unlock_irqrestore(&s_pe_lock, rflags);
     }
 

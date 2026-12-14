@@ -1691,15 +1691,30 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
         }
     }
 
-    /* 5) Fragment deferred BSS past the 4 KiB kmalloc run-table threshold
-     * (>170 runs), uniformly restore the full BSS (coalescing back to 1 run),
-     * then protect the unrelated backed .text page cleanly. */
-    for (pg = 2u; pg < bss_pages; pg += 2u) {
-        TEST_ASSERT_EQ(pe_protect_range(vmm_active_root(),
-                                        bss_va + (uint64_t)pg * VMM_PAGE_SIZE,
-                                        1u, ro_flags,
-                                        (int (*)(void *, uint64_t))0, (void *)0),
-                       PE_PROT_OK, "fragmented deferred BSS single-page protect succeeded");
+    /* 5) Fragment deferred BSS in both ascending and descending alternating-page
+     * order, uniformly restore the full BSS, then protect .text cleanly. */
+    {
+        uint32_t asc_fail = ~0u, desc_fail = ~0u;
+        for (pg = 2u; pg < bss_pages; pg += 2u) {
+            if (pe_protect_range(vmm_active_root(),
+                                 bss_va + (uint64_t)pg * VMM_PAGE_SIZE,
+                                 1u, ro_flags,
+                                 (int (*)(void *, uint64_t))0, (void *)0) != PE_PROT_OK) {
+                asc_fail = pg;
+                break;
+            }
+        }
+        TEST_ASSERT_EQ(asc_fail, ~0u, "ascending fragmented deferred BSS protect succeeded");
+        for (pg = bss_pages; pg >= 3u; pg -= 2u) {
+            if (pe_protect_range(vmm_active_root(),
+                                 bss_va + (uint64_t)(pg - 1u) * VMM_PAGE_SIZE,
+                                 1u, 0ULL,
+                                 (int (*)(void *, uint64_t))0, (void *)0) != PE_PROT_OK) {
+                desc_fail = pg - 1u;
+                break;
+            }
+        }
+        TEST_ASSERT_EQ(desc_fail, ~0u, "descending fragmented deferred BSS protect succeeded");
     }
     TEST_ASSERT_EQ(pe_protect_range(vmm_active_root(), bss_va, (uint64_t)bss_pages,
                                     rw_flags, (int (*)(void *, uint64_t))0, (void *)0),
