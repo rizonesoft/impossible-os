@@ -1768,6 +1768,7 @@ static int reg_value_affects_policy(const char *vname)
  * (defaults still populating) the heap keeps its boot cap. Only a changed
  * value is published, so an unrelated policy write never resets the cap. */
 static uint32_t s_heap_policy_mib;
+static int      s_heap_policy_published;   /* a binding has been published */
 static uint64_t s_heap_max_cfg_gen;
 
 static void reg_publish_heap_policy_locked(void)
@@ -1781,10 +1782,11 @@ static void reg_publish_heap_policy_locked(void)
     v = mem ? reg_find_value_in_key(mem, "HeapMaxMiB") : (reg_value_t *)0;
     if (v && v->type == REG_DWORD && v->data_size == sizeof(uint32_t))
         reg_memcpy(&mib, v->data, sizeof(uint32_t));
-    else if (!mem && s_heap_policy_mib == 0U)
+    else if (!mem && !s_heap_policy_published)
         return;   /* no binding yet (defaults still populating): the boot cap stays */
-    if (mib == s_heap_policy_mib)
+    if (s_heap_policy_published && mib == s_heap_policy_mib)
         return;
+    s_heap_policy_published = 1;
     s_heap_policy_mib = mib;
     (void)heap_set_max_mib_gen(mib, ++s_heap_max_cfg_gen);
 }

@@ -760,6 +760,21 @@ static void test_heap_cap_follows_registry_binding(void)
         (void)RegDeleteKey(HKEY_LOCAL_MACHINE, "SYSTEM\\MemoryAlt");
     }
 
+    /* A zero value (clamped to the 1 MiB floor) does not outlive its key. */
+    {
+        uint32_t zero = 0U;
+
+        TEST_ASSERT_EQ(RegSetValueEx(mem, "HeapMaxMiB", 0, REG_DWORD,
+                                     (const uint8_t *)&zero, sizeof(zero)), ERROR_SUCCESS,
+                       "HeapMaxMiB=0");
+        TEST_ASSERT_EQ(heap_get_max(), s_cap_for_mib(1U), "a zero cap clamps to the floor");
+        TEST_ASSERT_EQ(RegRenameKey(HKEY_LOCAL_MACHINE, "SYSTEM\\Memory", "MemorySaved"),
+                       ERROR_SUCCESS, "Memory holding a zero renamed away");
+        TEST_ASSERT_EQ(heap_get_max(), s_default_cap(), "after a zero, no Memory key: the default");
+        TEST_ASSERT_EQ(RegRenameKey(HKEY_LOCAL_MACHINE, "SYSTEM\\MemorySaved", "Memory"),
+                       ERROR_SUCCESS, "Memory restored");
+    }
+
     /* Deleting the value is the default, not the last value seen. */
     TEST_ASSERT_EQ(RegDeleteValue(mem, "HeapMaxMiB"), ERROR_SUCCESS, "HeapMaxMiB deleted");
     TEST_ASSERT_EQ(heap_get_max(), s_default_cap(), "a deleted HeapMaxMiB: the default cap");
