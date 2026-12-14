@@ -4058,11 +4058,13 @@ static void test_input_ctrl_c_overflow_wrap_and_dispatch_rc(void)
         TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)0,
                        "live-degraded state-2: returns 0 cleanly after deferred 0x03");
         /* Case 3: preempted dispatcher holding s_dispatch_busy under IF=0 must
-         * NOT deadlock keyboard_trygetchar() and must NOT emit early 0x03 ahead
-         * of queued prefix; once owner releases, prefix + 0x03 drain in order. */
+         * NOT deadlock keyboard_trygetchar(), must emit 0x03 ONCE before
+         * returning 0 (so serial fallback cannot execute the already-read
+         * prefix), and once the owner releases, remaining queued bytes + final
+         * 0x03 cancel still drain cleanly. */
         {
             uint64_t saved_rflags, after_rflags;
-            char ch_contended;
+            char ch_contended_1, ch_contended_2;
             for (k = 0; k < KB_BUFFER_SIZE - 2; k++)
                 (void)keyboard_console_push('p'); /* 1022 bytes, 1 free */
             keyboard_inject_scancode(0x1Eu); /* 'a' queued (reserved) */
@@ -4071,19 +4073,22 @@ static void test_input_ctrl_c_overflow_wrap_and_dispatch_rc(void)
                 (void)keyboard_trygetchar(); /* drain filler; 'a' still queued */
             input_test_set_dispatch_busy(1);
             __asm__ volatile ("pushfq; popq %0; cli" : "=r"(saved_rflags) :: "memory");
-            ch_contended = keyboard_trygetchar();
+            ch_contended_1 = keyboard_trygetchar();
+            ch_contended_2 = keyboard_trygetchar();
             __asm__ volatile ("pushfq; popq %0" : "=r"(after_rflags) :: "memory");
             if (saved_rflags & (1ULL << 9))
                 __asm__ volatile ("sti" ::: "memory");
             input_test_set_dispatch_busy(0);
-            TEST_ASSERT_EQ((uint64_t)(uint8_t)ch_contended, (uint64_t)0,
-                           "contended IF=0 reader returns 0 non-blockingly without early 0x03");
+            TEST_ASSERT_EQ((uint64_t)(uint8_t)ch_contended_1, (uint64_t)3u,
+                           "contended IF=0 reader cancels already-read prefix with 0x03 before serial fallback");
+            TEST_ASSERT_EQ((uint64_t)(uint8_t)ch_contended_2, (uint64_t)0,
+                           "contended IF=0 reader returns 0 on repeat poll once readline is cancelled");
             TEST_ASSERT_EQ((after_rflags & (1ULL << 9)), (uint64_t)0,
                            "contended reader preserves IF=0 on return");
             TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)(uint8_t)'a',
-                           "after owner releases, queued 'a' delivers before 0x03");
+                           "after owner releases, remaining queued 'a' drains");
             TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)3u,
-                           "after prefix drains, 0x03 cancels damaged line cleanly");
+                           "after remaining prefix drains, final 0x03 clears damage cleanly");
         }
         terminal_test_set_window_creator((int (*)(void))0);
         input_set_live_desktop(0);
