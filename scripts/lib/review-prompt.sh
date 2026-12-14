@@ -22,6 +22,21 @@ review_prompt_first_line() {
     return 0
 }
 
+# Strip outer balanced wrappers and trailing sentence punctuation (:,;) in linear O(n) time
+# (two anchored ERE passes, zero per-character copying).
+_review_prompt_strip_wrappers() {
+    local tok="$1"
+    local lead='^([(`"'\'']*)'
+    local trail='^(([^)`"'\'':,;]*[)`"'\'':,;]+)*[^)`"'\'':,;]+)'
+    [[ "$tok" =~ $lead ]] && tok="${tok:${#BASH_REMATCH[1]}}"
+    if [[ "$tok" =~ $trail ]]; then
+        tok="${BASH_REMATCH[1]}"
+    else
+        tok=""
+    fi
+    printf '%s' "$tok"
+}
+
 # The designated TODO path token on the first line, or nothing.
 # For marked prompts (`[review-kind: <kind>] <tok> ...`), inspects ONLY the designated token
 # immediately following the review-kind header and never searches later prose for a replacement
@@ -35,13 +50,7 @@ review_prompt_todo_path() {
     if [[ "$line" =~ $marker ]]; then
         rest="${line:${#BASH_REMATCH[0]}}"
         if [[ "$rest" =~ ^[[:space:]]+([^[:space:]]+) ]]; then
-            tok="${BASH_REMATCH[1]}"
-            while [[ "$tok" == "("* || "$tok" == '`'* || "$tok" == '"'* || "$tok" == "'"* ]]; do
-                tok="${tok:1}"
-            done
-            while [[ "$tok" == *")" || "$tok" == *'`' || "$tok" == *'"' || "$tok" == *"'" || "$tok" == *":" || "$tok" == *"," || "$tok" == *";" ]]; do
-                tok="${tok%?}"
-            done
+            tok="$(_review_prompt_strip_wrappers "${BASH_REMATCH[1]}")"
             if [[ "$tok" == todo* || "$tok" == *todo/* || "$tok" == *.md || "$tok" == *.md/* ]]; then
                 printf '%s' "$tok"
             fi
@@ -55,13 +64,7 @@ review_prompt_todo_path() {
     fi
     local pat='(^|[[:space:]])([^[:space:]]*todo/[^[:space:]]*)'
     if [[ "$line" =~ $pat ]]; then
-        tok="${BASH_REMATCH[2]}"
-        while [[ "$tok" == "("* || "$tok" == '`'* || "$tok" == '"'* || "$tok" == "'"* ]]; do
-            tok="${tok:1}"
-        done
-        while [[ "$tok" == *")" || "$tok" == *'`' || "$tok" == *'"' || "$tok" == *"'" || "$tok" == *":" || "$tok" == *"," || "$tok" == *";" ]]; do
-            tok="${tok%?}"
-        done
+        tok="$(_review_prompt_strip_wrappers "${BASH_REMATCH[2]}")"
         printf '%s' "$tok"
     fi
     return 0
@@ -86,10 +89,13 @@ review_prompt_todo_is_canonical() {
 # The section number after the designated TODO path: `section N` or the section glyph
 # straight after it, else `sN` straight after it (the form item prompts use;
 # anchored, so `x86 s3 sleep` later in the prompt is not a section), else
-# `section N` anywhere after the path.
+# `section N` anywhere after the path. Optional $2 passes an already-extracted TODO path
+# so callers do not parse the token twice.
 review_prompt_section_of() {
-    local todo_tok rest found="" nocase=0
-    todo_tok="$(review_prompt_todo_path "$1")"
+    local todo_tok="${2-}" rest found="" nocase=0
+    if [[ -z "$todo_tok" ]]; then
+        todo_tok="$(review_prompt_todo_path "$1")"
+    fi
     if [[ -n "$todo_tok" ]]; then
         rest="${1#*"$todo_tok"}"
     else

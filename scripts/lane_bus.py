@@ -4103,7 +4103,8 @@ def _validate_astra_receipts(
             changed = _git_output(git_tree, "diff", "--name-only", "-z", _covering_start() or base_sha, head_sha)
             paths = tuple(p for p in changed.split("\0") if p)
             cap = int(review_pin.section_cap(pin, manifest, todo_file, section, paths))
-            return int(review_pin.spent_passes(manifest, todo_file, section)), cap, int(pin.get("closing_cap") or 0)
+            closing = int(pin.get("closing_cap") or 0)
+            return int(review_pin.spent_passes(manifest, todo_file, section, cap=cap + closing + 1)), cap, closing
         except Exception as exc:  # fail-closed: an indeterminate spend must not make a capped chain importable
             raise BusRetry(
                 f"review spend for {todo_file} section {section} could not be read ({exc}); retry handoff"
@@ -4177,14 +4178,39 @@ def _validate_astra_receipts(
         if not log_path.is_file():
             raise BusError(f"Astra receipt {rid!r} transcript file {log_path} is missing")
         done_path = Path(str(log_path) + ".done")
-        if not done_path.is_file():
-            raise BusError(f"Astra receipt {rid!r} done file {done_path} is missing")
-        if done_path.read_text(encoding="utf-8", errors="replace").strip() != "0":
-            raise BusError(f"Astra receipt {rid!r} done file {done_path} does not report rc 0")
-        log_text = log_path.read_text(encoding="utf-8", errors="replace")
-        if "Turn completed (rc=0)" not in log_text:
+        try:
+            done_status = review_pin.published_status(str(done_path))
+        except review_pin.Refused as exc:
+            raise BusError(f"Astra receipt {rid!r} done file {done_path} could not be read: {exc}") from None
+        if done_status != "0":
+            raise BusError(f"Astra receipt {rid!r} done file {done_path} does not report rc 0 (got {done_status!r})")
+        # Stream the transcript once in bounded memory: check Turn completed (rc=0) and keep only
+        # the bounded last final response (rejecting truncated responses).
+        saw_turn_ok = False
+        kept: list[str] = []
+        size = 0
+        seen_hdr = False
+        truncated = False
+        try:
+            for raw in review_pin._transcript_lines(log_path):
+                if "Turn completed (rc=0)" in raw:
+                    saw_turn_ok = True
+                for line in raw.splitlines() or [""]:
+                    if line.strip() == review_pin.REVIEW_HEADER:
+                        kept, size, seen_hdr, truncated = [], 0, True, False
+                    elif seen_hdr:
+                        if size < review_pin.FINAL_RESPONSE_MAX:
+                            kept.append(line)
+                            size += len(line) + 1
+                        else:
+                            truncated = True
+        except OSError as exc:
+            raise BusError(f"Astra receipt {rid!r} transcript {log_path} could not be read: {exc}") from None
+        if not saw_turn_ok:
             raise BusError(f"Astra receipt {rid!r} transcript lacks 'Turn completed (rc=0)'")
-        final_resp = review_pin.final_response(log_text)
+        if truncated:
+            raise BusError(f"Astra receipt {rid!r} transcript final response exceeded {review_pin.FINAL_RESPONSE_MAX} bytes")
+        final_resp = "\n".join(kept) if seen_hdr else ""
         if not final_resp:
             raise BusError(f"Astra receipt {rid!r} transcript lacks '{review_pin.REVIEW_HEADER}' final response heading")
         parsed_highest = review_pin.highest(final_resp)
@@ -7207,7 +7233,23 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
     refused: set[str] = set()
     key = review_pin.section_key(section)
     with contextlib.ExitStack() as stack:
-        stream = stack.enter_context(open(manifest, encoding="utf-8", errors="replace")) if manifest.is_file() else ()
+        stream: object = ()
+        if os.path.lexists(manifest):
+            try:
+                mfd = os.open(str(manifest), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            except OSError as exc:
+                raise BusError(f"handoff {hid}: {manifest} cannot be opened as a regular file ({exc})") from None
+            try:
+                mst = os.fstat(mfd)
+                if not stat.S_ISREG(mst.st_mode):
+                    os.close(mfd)
+                    raise BusError(f"handoff {hid}: {manifest} is not a regular file")
+                stream = stack.enter_context(os.fdopen(mfd, "r", encoding="utf-8", errors="replace"))
+            except BaseException:
+                if stream == ():
+                    with contextlib.suppress(OSError):
+                        os.close(mfd)
+                raise
         for lineno, raw in enumerate(stream, 1):
             try:
                 obj = json.loads(raw)
@@ -7282,16 +7324,34 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
                 raise BusRetry(f"handoff {hid} changed while it was imported (a new record or a rollback); "
                                "import it again")
             if payload:
-                prefix = ""
-                if manifest.is_file() and manifest.stat().st_size:
-                    with open(manifest, "rb") as f:
-                        f.seek(-1, 2)
-                        if f.read(1) != b"\n":
-                            prefix = "\n"                  # a torn last line stays alone; ours start on their own
-                nonlocal appending
-                with open(manifest, "a", encoding="utf-8") as f:
+                manifest.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    afd = os.open(
+                        str(manifest),
+                        os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK,
+                        0o644,
+                    )
+                except OSError as exc:
+                    raise BusError(f"handoff {hid}: {manifest} cannot be opened for append ({exc})") from None
+                try:
+                    ast = os.fstat(afd)
+                    if not stat.S_ISREG(ast.st_mode):
+                        raise BusError(f"handoff {hid}: {manifest} is not a regular file")
+                    prefix = ""
+                    if ast.st_size > 0 and os.pread(afd, 1, ast.st_size - 1) != b"\n":
+                        prefix = "\n"                  # a torn last line stays alone; ours start on their own
+                    nonlocal appending
                     appending = True                   # from the first write on, a row may name the copies
-                    f.write(prefix + payload)
+                    data = (prefix + payload).encode("utf-8")
+                    view = memoryview(data)
+                    written = 0
+                    while written < len(view):
+                        n = os.write(afd, view[written:])
+                        if n <= 0:
+                            raise OSError("short write appending manifest")
+                        written += n
+                finally:
+                    os.close(afd)
             _import_stops(review_pin, manifest, handoff.get("stop_lines"))
             live = hdata["handoffs"].get(hid) or {}
             if live.get("defer_reason") or live.get("defer_detail"):
@@ -7357,10 +7417,22 @@ def _import_stops(review_pin, manifest: Path, stop_lines) -> None:
     if not records:
         return
     have: set[str] = set()
-    try:
-        text = review_pin.stops_path(manifest).read_text(encoding="utf-8")
-    except FileNotFoundError:
-        text = ""
+    stops_file = review_pin.stops_path(manifest)
+    text = ""
+    if os.path.lexists(stops_file):
+        try:
+            sfd = os.open(str(stops_file), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError as exc:
+            raise BusError(f"stop ledger {stops_file} cannot be opened as a regular file ({exc})") from None
+        try:
+            if not stat.S_ISREG(os.fstat(sfd).st_mode):
+                raise BusError(f"stop ledger {stops_file} is not a regular file")
+            with os.fdopen(sfd, "r", encoding="utf-8", errors="replace") as sf:
+                sfd = -1
+                text = sf.read()
+        finally:
+            if sfd >= 0:
+                os.close(sfd)
     for ln in text.splitlines():
         try:
             have.add(json.dumps(json.loads(ln), sort_keys=True))

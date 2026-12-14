@@ -744,3 +744,29 @@ def test_copied_main_import_repairs_invalid_local_and_retries_unfinished_broker(
         lane_bus.cmd_integrate_import(imp_args, primary)
     assert q_ei.value.code == 75
     assert "queued or running" in str(q_ei.value)
+
+    # 3. Replacing main's manifest with a FIFO must fail promptly with BusError (never hang bus_lock).
+    m_manifest.unlink()
+    os.mkfifo(m_manifest)
+    t0 = time.monotonic()
+    with pytest.raises(lane_bus.BusError) as fifo_ei:
+        lane_bus.cmd_integrate_import(imp_args, primary)
+    assert time.monotonic() - t0 < 2.0
+    assert "regular file" in str(fifo_ei.value)
+    # Another lane can acquire the bus lock immediately.
+    t1 = time.monotonic()
+    with lanes_mod.bus_lock():
+        pass
+    assert time.monotonic() - t1 < 1.0
+
+
+def test_review_prompt_todo_path_is_linear_on_long_trailing_punctuation():
+    lib = SCRIPTS / "lib" / "review-prompt.sh"
+    line = "[review-kind: round] todo/a.md" + ("," * 8000) + " section 1"
+    t0 = time.monotonic()
+    r = subprocess.run(
+        ["bash", "-c", f'. "{lib}"; review_prompt_todo_path "$1"', "_", line],
+        capture_output=True, text=True, timeout=10,
+    )
+    elapsed = time.monotonic() - t0
+    assert r.returncode == 0 and r.stdout == "todo/a.md" and elapsed < 0.5, (r.stdout, elapsed)

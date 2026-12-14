@@ -157,7 +157,7 @@ if [ -n "$TODO_PATH" ] && ! review_prompt_todo_is_canonical "$TODO_PATH"; then
     echo "[$SELF_NAME] BLOCK -- TODO path '$TODO_PATH' is not in canonical repo-relative form (expected todo/<domain>/<file>.md with no ., .., //, or trailing slash)" >&2
     exit 2
 fi
-SECTION="$(review_prompt_section_of "$FIRST_LINE")"
+SECTION="$(review_prompt_section_of "$FIRST_LINE" "$TODO_PATH")"
 # A pass of the reviewer pin (.conclave/reviewers.toml): the pin must hold and
 # Codex must be configured for its model, the pass's lenses are appended with
 # the verdict line each one owes, and below the returned review is checked for

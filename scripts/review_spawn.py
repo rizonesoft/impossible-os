@@ -1212,7 +1212,7 @@ def main(argv=None):
                 return 0
         else:
             findings = gap_findings(a.transcript, a.gaps, a.head)
-        deep = section_deep(a.root, a.manifest, a.todo, a.section) if findings and not a.stop else False
+            deep = section_deep(a.root, a.manifest, a.todo, a.section) if findings else False
         msg = file_findings(a.root, a.todo, a.section, findings,
                             "cap" if a.cap else "stop" if a.stop else "gaps", a.dry_run, deep) \
             if findings else "no open finding to file"
