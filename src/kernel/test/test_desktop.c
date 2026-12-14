@@ -3223,6 +3223,28 @@ static void test_input_terminal_launch_and_reap_lifecycle(void)
                     txt[2] == 'x' && txt[3] == 'i' && txt[4] == 'i',
                     "proportional click selects exact boundary in narrow iiii text");
 
+        /* Odd-width 7px glyph ('a','b'): rel_x=3 (cx=11) -> left boundary 0;
+         * rel_x=4 (cx=12) -> right boundary 1. */
+        ctrl_set_text(h_tb, tb_id, "ab");
+        ctrl_draw_all(h_tb);
+        ctrl_handle_mouse(h_tb, 11, 12, 1); /* rel_x = 3 < 3.5 -> index 0 */
+        ctrl_handle_mouse(h_tb, 11, 12, 0);
+        keyboard_inject_hid_key(0x1B, 0x00); /* 'x' -> "xab" */
+        (void)input_drain_key_events();
+        txt = ctrl_get_text(h_tb, tb_id);
+        TEST_ASSERT(txt && txt[0] == 'x' && txt[1] == 'a' && txt[2] == 'b',
+                    "odd-width 7px glyph rel_x=3 selects left boundary 0");
+
+        ctrl_set_text(h_tb, tb_id, "ab");
+        ctrl_draw_all(h_tb);
+        ctrl_handle_mouse(h_tb, 12, 12, 1); /* rel_x = 4 > 3.5 -> index 1 */
+        ctrl_handle_mouse(h_tb, 12, 12, 0);
+        keyboard_inject_hid_key(0x1B, 0x00); /* 'x' -> "axb" */
+        (void)input_drain_key_events();
+        txt = ctrl_get_text(h_tb, tb_id);
+        TEST_ASSERT(txt && txt[0] == 'a' && txt[1] == 'x' && txt[2] == 'b',
+                    "odd-width 7px glyph rel_x=4 selects right boundary 1");
+
         ctrl_test_set_measure_fn((int (*)(const char *))0);
         input_set_live_desktop(0);
         wm_test_set_client_surface(h_tb, (uint32_t *)0, 0u, 0u, 0u);

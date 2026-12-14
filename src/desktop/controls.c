@@ -243,23 +243,27 @@ static void draw_text_left(int handle, uint32_t rx, uint32_t ry,
     clip_h = (ry + rh < ch) ? (ry + rh) : ch;
     if (rx >= clip_w || ry >= clip_h)
         return;
+    gfx_surface_init(&ws, fb, clip_w, clip_h, cw);
 
     if (!f) {
 #ifdef KERNEL_TESTS
-        if (s_ctrl_test_measure_fn && len > 0) {
+        if (s_ctrl_test_measure_fn && len > 0 && ws.pixels) {
+            /* Rasterize directly through the SAME clipped gfx_surface_t ws
+             * that production ttf_draw_string() receives, extending 2px past
+             * advance so removing clip_w or corrupting ws.stride fails the
+             * guard-sentinel assertions. */
             int mw = s_ctrl_test_measure_fn(buf);
-            uint32_t end_x = rx + (mw > 0 ? (uint32_t)mw : 0u);
+            uint32_t want_end = rx + (mw > 0 ? (uint32_t)mw + 2u : 0u);
             uint32_t px;
-            if (end_x > clip_w)
-                end_x = clip_w;
-            for (px = rx; px < end_x; px++)
-                wm_put_pixel(handle, px, ty, fg);
+            if (ty < ws.height) {
+                for (px = rx; px < want_end && px < ws.width; px++)
+                    ws.pixels[ty * ws.stride + px] = fg;
+            }
         }
 #endif
         return;
     }
 
-    gfx_surface_init(&ws, fb, clip_w, clip_h, cw);
     ttf_draw_string(&ws, f, (int32_t)rx, (int32_t)ty, buf, (gfx_color_t)fg);
 }
 
@@ -969,14 +973,15 @@ int ctrl_handle_mouse(int window_handle, int32_t cx, int32_t cy,
                         while (start + k < c->data.textbox.text_len &&
                                k + 1 < CTRL_TEXT_MAX) {
                             int next_w;
-                            uint32_t mid;
                             tmp[k] = c->data.textbox.text[start + k];
                             tmp[k + 1] = '\0';
                             next_w = ctrl_measure_str(tbf, tmp);
                             if (next_w < (int)prev_w)
                                 next_w = (int)prev_w;
-                            mid = prev_w + ((uint32_t)next_w - prev_w) / 2u;
-                            if ((uint32_t)rel_x < mid) {
+                            /* Compare 2*rel_x against prev_w + next_w so odd-
+                             * width glyphs (e.g. 7px: px 3 -> left, px 4 -> right)
+                             * round to the nearest boundary without truncation. */
+                            if ((uint32_t)rel_x * 2u < prev_w + (uint32_t)next_w) {
                                 char_pos = start + k;
                                 break;
                             }

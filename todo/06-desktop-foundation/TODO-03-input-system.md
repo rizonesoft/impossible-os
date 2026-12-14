@@ -125,6 +125,19 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
   - Recommendation: Run this regression with an initialized proportional font or a deterministic font fixture. Assert that all 24 characters reached the textbox, visible glyph pixels were painted, the caret is inside the interior, and surrounding pixels remain unchanged.
   - Implemented: `ctrl_test_set_measure_fn()` supplies deterministic proportional widths (`'W'=12`, `'i'=4`) before `ttf_mgr_init()`; test asserts all 24 `'W'` stored, visible glyph + caret pixels inside interior, and 0 out-of-bounds pixels.
 
+- [/] [design] Odd-width glyphs select the wrong insertion boundary
+  - P2, plan pass at `be445ca7e`, `src/desktop/controls.c:975-984`
+  - Recommendation: Compare twice the relative click distance against the sum of adjacent prefix advances, or round the midpoint upward. Add click-then-edit assertions at pixels 3 and 4 of a 7-pixel glyph.
+  - Implemented: `ctrl_handle_mouse()` compares `2 * rel_x < prev_w + next_w` and `test_input_terminal_launch_and_reap_lifecycle` asserts `rel_x=3` (-> index 0) and `rel_x=4` (-> index 1) on 7px glyphs.
+- [/] [design] Focused textboxes still omit the specified active appearance and clear action
+  - P2, plan pass at `be445ca7e`, `src/desktop/controls.c:567-608`
+  - Recommendation: Apply the specified focused fill, rounded stroke and underline, reserve space for the focused nonempty clear button in both layout and hit-testing, and cover its appearance and clearing behavior.
+  - Scoped to focus visual indicator work in §3 ("Focused control gets visual indicator") and `08-graphics-ui/TODO-04`.
+- [/] [plan] The guarded rendering test bypasses production glyph clipping
+  - P3, plan pass at `be445ca7e`, `src/desktop/controls.c:247-263`
+  - Recommendation: Exercise the actual clipped surface with an initialized font or a deterministic rasterizer fixture that receives the same gfx_surface_t as production. Include a glyph extending beyond its advance and verify the surrounding guard pixels.
+  - Implemented: test rasterizer now writes directly through the production clipped `gfx_surface_t ws` (`ws.width`/`ws.stride`), extending 2px past advance so removing `clip_w` or corrupting `stride` fails the guard-sentinel assertions.
+
 ## 3. Focus Model and Tab Navigation
 Tab key cycles focus between controls within the focused window.
 
