@@ -1609,7 +1609,9 @@ static int heap_free_validate(void *ptr, uint32_t want_tag, int check_tag,
     r = heap_classify(ptr, &seg, &block, fault);
     if (r == 1)
         return 0;   /* double-free protection (silent, as before) */
-    if (r < 0) {
+    if (r != 0) {
+        /* Only a clean classification (0) names the segment and block;
+         * any other result is corruption. */
         s_heap_poisoned = 1;   /* published under the lock */
         return 0;
     }
