@@ -637,7 +637,8 @@ def test_step_backoff_does_not_overflow_at_1025_inconclusive_attempts(
     ]
     records.extend(
         {"at": now - 5.0, "handoff": "h-spin", "head_sha": ok_sha, "base": bad_base,
-         "members": ["h-spin"], "solo": True, "verdict": "inconclusive", "reason": "missing"}
+         "members": ["h-spin"], "solo": True, "verdict": "inconclusive", "reason": "missing",
+         "verifier_rev": integrate.SHADOW_VERIFIER_REV}
         for _ in range(1025)
     )
     integrate.write_ledger(state, records)
@@ -664,7 +665,7 @@ def test_step_backoff_does_not_overflow_at_1025_inconclusive_attempts(
     assert integrate._step(ns, state, primary) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["replay_backoff"]["h-spin"]["attempts"] == 1025
-    assert 0.0 < out["replay_backoff"]["h-spin"]["retry_after"] <= 3600.0
+    assert out["replay_backoff"]["h-spin"]["status"] == "exhausted"
     assert len(out["observations"]) == 1 and out["observations"][0]["handoff"] == "h-elig"
     assert out["observations"][0]["verdict"] == "land"
 
@@ -921,3 +922,30 @@ def test_check_env_disables_python_bytecode_writes():
     """`check_env()` sets `PYTHONDONTWRITEBYTECODE=1` so Python checks inside the candidate
     worktree never create `__pycache__` directories that fail `tree_dirty()`."""
     assert "PYTHONDONTWRITEBYTECODE=1" in integrate.check_env({})
+
+
+def test_replay_lookup_timeout_records_inconclusive_without_aborting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """If `git rev-parse` for a replay's decision base times out, `replay_on_base()` records an
+    inconclusive observation (advancing backoff) instead of raising and aborting the step."""
+    env = _init_bus_repo(tmp_path, monkeypatch)
+    primary = env["primary"]
+    state = integrate.state_dir()
+    state.mkdir(parents=True, exist_ok=True)
+    wt = tmp_path / "integrator-wt"
+    cyc = integrate.Cycle(primary, wt, state, sandbox=[])
+    h = {
+        "id": "h-to", "state": "landed", "base_sha": "a" * 40, "head_sha": "b" * 40,
+        "commits": ["b" * 40], "pre_integration_main_sha": "c" * 40,
+        "todo_file": "todo/t.md", "section": 1, "created_at": 1.0,
+    }
+
+    def _timeout_git(*a, **kw):
+        raise subprocess.TimeoutExpired(cmd=["git", "rev-parse"], timeout=1.0)
+
+    monkeypatch.setattr(integrate, "git", _timeout_git)
+    obs = cyc.replay_on_base(h, "c" * 40)
+    assert len(obs) == 1
+    assert obs[0]["verdict"] == "inconclusive"
+    assert "timed out" in obs[0]["reason"]

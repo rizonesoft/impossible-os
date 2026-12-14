@@ -737,6 +737,7 @@ def check_output(path: str) -> bool:
 
 
 SHADOW_VERIFIER_REV = 2  # rev 2: unstamped shadow uses todo-plan.py --check --ignore-freshness for todo/ paths
+REPLAY_MAX_ATTEMPTS = 5  # suspend unchanged inconclusive replays after 5 attempts at the current verifier_rev
 
 class Cycle:
     """One shadow cycle over the ready handoffs. `runner` runs one check argv (verify_tier._run_group in
@@ -1002,18 +1003,24 @@ class Cycle:
         recovering shadow evidence when `origin/main` moved between shadow observation and `main`'s
         `integrate-begin`, or re-evaluating a historical pre-fix `plan` failure under the updated
         verifier policy (`force_reeval=True`) while preserving the original ledger entry."""
-        start = len(self.observations())
-        check_commit = git(self.repo, "rev-parse", "--verify", f"{decision_base}^{{commit}}", check=False)
+        records = self._ledger()
+        start = len(records)
+        try:
+            check_commit = git(self.repo, "rev-parse", "--verify", f"{decision_base}^{{commit}}", check=False)
+        except subprocess.TimeoutExpired:
+            self.base = str(decision_base)
+            self.record(h, "inconclusive", "decision base lookup timed out", [h])
+            return [dict(o) for o in self._ledger()[start:]]
         if check_commit.returncode != 0:
             self.base = str(decision_base)
             self.record(h, "inconclusive", "decision base commit not found", [h])
-            return self.observations()[start:]
+            return [dict(o) for o in self._ledger()[start:]]
         base_oid = check_commit.stdout.strip()
         if not force_reeval and any(
             o.get("handoff") == h["id"]
             and o.get("base") == base_oid
             and o.get("verdict") in CONCLUSIVE
-            for o in self.observations()
+            for o in records
         ):
             return []
         self.base = base_oid
@@ -1034,11 +1041,11 @@ class Cycle:
             except (PickError, subprocess.TimeoutExpired) as exc:
                 self.record(h, "inconclusive", spent if isinstance(exc, subprocess.TimeoutExpired) else str(exc), [h])
                 reset(self.repo, self.wt, self.base)
-                return self.observations()[start:]
+                return [dict(o) for o in self._ledger()[start:]]
             if conflicts:
                 self.record(h, "reject", "conflict", [h])
                 reset(self.repo, self.wt, self.base)
-                return self.observations()[start:]
+                return [dict(o) for o in self._ledger()[start:]]
             r = self.check(applied, assembled=True, deadline=deadline)
             if r["status"] == "green":
                 self.record(h, "land", "checks green", applied, tier=verify_tier.classify(r["paths"]))
@@ -1049,7 +1056,7 @@ class Cycle:
                 if stop:
                     self.record(h, "inconclusive", stop, applied)
             reset(self.repo, self.wt, self.base)
-            return self.observations()[start:]
+            return [dict(o) for o in self._ledger()[start:]]
         finally:
             self._replay_supersedes = prev_sup
 
@@ -1580,6 +1587,24 @@ class BusRefused(Exception):
         self.code, self.cls, self.text = code, cls, text
 
 
+_PRIMARY_ROOT_CACHE: dict[Path, Path] = {}
+
+
+def _primary_root(repo: Path) -> Path:
+    """Resolve and cache the primary checkout root using deadline-aware integrate.git() so cold
+    lookups inside candidate_clock() preserve TimeoutExpired semantics."""
+    resolved = repo.resolve()
+    cached = _PRIMARY_ROOT_CACHE.get(resolved)
+    if cached is not None and cached.exists():
+        return cached
+    r = git(resolved, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False)
+    if r.returncode == 0 and r.stdout.strip():
+        primary = Path(r.stdout.strip()).resolve().parent
+        _PRIMARY_ROOT_CACHE[resolved] = primary
+        return primary
+    return resolved
+
+
 def bus(repo: Path, *args: str) -> dict:
     """One lane bus verb, run with `repo`'s `lane_bus.py` against the primary checkout (the bus authorizes
     the orchestrator by its working directory). When `integrate.py` runs from a linked worktree (such as the
@@ -1588,7 +1613,7 @@ def bus(repo: Path, *args: str) -> dict:
     otherwise."""
     # A timeout (the candidate's clock or the verb's own limit) is never a refusal: the verb may have written,
     # so the caller settles the member from its record (Live.assemble, Live._settle), never from the verb.
-    primary = lane_bus._primary_root(repo)
+    primary = _primary_root(repo)
     script = repo / "scripts" / "lane_bus.py"
     if not script.is_file():
         script = primary / "scripts" / "lane_bus.py"
@@ -4049,7 +4074,24 @@ def _step(args, state: Path, repo: Path) -> int:
                 return 0
             # Falling back to shadow clears any previous live lease so the runner can take ordinary handoffs immediately.
             _clear_lease(state)
-            ledger_obs, _unreadable = read_ledger(state)
+            ledger_obs, unreadable = read_ledger(state)
+            # Single O(N) index over the ledger by (handoff, head_sha, base): avoids O(handoffs * obs) scans.
+            latest_conclusive: dict[tuple[str, object, str], dict] = {}
+            inconc_stats: dict[tuple[str, object, str], list] = {}  # [count_at_rev, last_at]
+            for o in ledger_obs:
+                key = (str(o.get("handoff") or ""), o.get("head_sha"), str(o.get("base") or ""))
+                v = o.get("verdict")
+                if v in CONCLUSIVE:
+                    latest_conclusive[key] = o
+                elif v == "inconclusive" and int(o.get("verifier_rev") or 1) >= SHADOW_VERIFIER_REV:
+                    st = inconc_stats.get(key)
+                    oat = float(o.get("at") or 0.0)
+                    if st is None:
+                        inconc_stats[key] = [1, oat]
+                    else:
+                        st[0] += 1
+                        if oat > st[1]:
+                            st[1] = oat
             candidates: list[tuple[dict, str, bool, float | None]] = []
             for row in (rec.get("rows") or []):
                 uh = handoffs.get(row.get("handoff", ""))
@@ -4067,34 +4109,23 @@ def _step(args, state: Path, repo: Path) -> int:
                 ):
                     candidates.append((uh, ubase_s, False, None))
                 elif row.get("result") == "disagree":
-                    on_base_obs = [
-                        o for o in ledger_obs
-                        if o.get("handoff") == uh["id"]
-                        and o.get("head_sha") == uh.get("head_sha")
-                        and o.get("base") == ubase_s
-                        and o.get("verdict") in CONCLUSIVE
-                    ]
-                    if on_base_obs:
-                        latest = on_base_obs[-1]
-                        if (
-                            latest.get("verdict") == "fail"
-                            and latest.get("label") == "plan"
-                            and int(latest.get("verifier_rev") or 1) < SHADOW_VERIFIER_REV
-                        ):
-                            candidates.append((uh, ubase_s, True, latest.get("at")))
+                    latest = latest_conclusive.get((str(uh["id"]), uh.get("head_sha"), ubase_s))
+                    if (
+                        latest is not None
+                        and latest.get("verdict") == "fail"
+                        and latest.get("label") == "plan"
+                        and int(latest.get("verifier_rev") or 1) < SHADOW_VERIFIER_REV
+                    ):
+                        candidates.append((uh, ubase_s, True, latest.get("at")))
             now = time.time()
             eligible: list[tuple[tuple[int, float, str], dict, str, bool, float | None]] = []
             replay_backoff: dict[str, dict] = {}
             for uh, ubase_s, force_reeval, sup_at in candidates:
-                inconc = [
-                    o for o in ledger_obs
-                    if o.get("handoff") == uh["id"]
-                    and o.get("head_sha") == uh.get("head_sha")
-                    and o.get("base") == ubase_s
-                    and o.get("verdict") == "inconclusive"
-                ]
-                attempts = len(inconc)
-                last_at = max((float(o.get("at") or 0.0) for o in inconc), default=0.0)
+                st = inconc_stats.get((str(uh["id"]), uh.get("head_sha"), ubase_s))
+                attempts, last_at = (st[0], st[1]) if st is not None else (0, 0.0)
+                if attempts >= REPLAY_MAX_ATTEMPTS:
+                    replay_backoff[str(uh["id"])] = {"attempts": attempts, "status": "exhausted"}
+                    continue
                 cooldown = 0.0 if attempts == 0 else (3600.0 if attempts >= 7 else 60.0 * (2 ** (attempts - 1)))
                 if attempts > 0 and (now - last_at) < cooldown:
                     replay_backoff[str(uh["id"])] = {
@@ -4111,6 +4142,8 @@ def _step(args, state: Path, repo: Path) -> int:
                 print(json.dumps(payload, sort_keys=True))
                 return 0
             cycle = Cycle(repo, wt, state, "auto")
+            if not unreadable and hasattr(cycle, "_records"):
+                cycle._records = list(ledger_obs)
             made: list[dict] = []
             if ready:
                 made.extend(cycle.run(ready))

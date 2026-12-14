@@ -788,6 +788,8 @@ SA_FILE="src/kernel/crypto/sha1.c"
 # object dir as alternate, so the gate tests work even when .git/objects is mounted
 # read-only (e.g., inside the integrator's bwrap sandbox) and leave zero loose junk.
 SA_OBJ_DIR="$(mktemp -d -t sa-fixture-objs.XXXXXX)"
+# shellcheck disable=SC2064
+trap "rm -rf '$SA_OBJ_DIR'" EXIT INT TERM
 SA_ORIG_OBJ_DIR="${GIT_OBJECT_DIRECTORY:-}"
 SA_ORIG_ALT_DIR="${GIT_ALTERNATE_OBJECT_DIRECTORIES:-}"
 SA_COMMON_OBJS="$(git -C "$REPO_ROOT" rev-parse --path-format=absolute --git-common-dir)/objects"
@@ -12056,6 +12058,10 @@ _abi_setup_fail() { ABI_GATE_OK=0; ABI_GATE_WHY="$1"; }
 if ! ABI_WT_BASE=$(mktemp -d 2>/dev/null) || [ ! -d "$ABI_WT_BASE" ]; then
     _abi_setup_fail "mktemp -d failed, so the worktree fixture never ran"
 else
+    # Arm scoped cleanup immediately after creating ABI_WT_BASE so an interrupt
+    # during clone or checkout never leaks temporary storage.
+    # shellcheck disable=SC2064
+    trap "rm -rf '$ABI_WT_BASE' \"\$CRSW_TMP\"" EXIT INT TERM
     ABI_WT="$ABI_WT_BASE/wt"
     ABI_HEAD="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || true)"
     if [ -z "$ABI_HEAD" ] \
@@ -12066,10 +12072,6 @@ else
         # as a pass is precisely the fail-open shape this fixture guards against.
         _abi_setup_fail "git clone --shared failed, so the stale-contract refusal was never exercised"
     else
-        # Scoped cleanup armed IMMEDIATELY after creation.
-        # shellcheck disable=SC2064
-        trap "rm -rf '$ABI_WT_BASE' \"\$CRSW_TMP\"" EXIT INT TERM
-
         for _abi_cand in Makefile scripts/gen-user-abi.py scripts/abi-stamp-check.sh; do
             if ! cp "$REPO_ROOT/$_abi_cand" "$ABI_WT/$_abi_cand" 2>/dev/null ||
                ! cmp -s "$REPO_ROOT/$_abi_cand" "$ABI_WT/$_abi_cand"; then
