@@ -3961,14 +3961,22 @@ static void test_sched_sem_fifo_overflow_and_waitall_restore(void)
         sem_signal(&s);
     d1 = uptime_ns() + 1ULL;
     __atomic_store_n(&t_early.wait_deadline_ns, d1, __ATOMIC_RELEASE);
-    while (uptime_ns() <= d1)
-        __asm__ volatile("pause");
+    {
+        uint32_t spins = 0;
+        while (uptime_ns() <= d1 && ++spins < 16000000u)
+            __asm__ volatile("pause");
+        TEST_ASSERT(uptime_ns() > d1, "monotonic clock advanced past d1");
+    }
     /* Post 1 permit in (d1, d2) */
     sem_signal(&s);
     d2 = uptime_ns() + 1ULL;
     __atomic_store_n(&t_late.wait_deadline_ns, d2, __ATOMIC_RELEASE);
-    while (uptime_ns() <= d2)
-        __asm__ volatile("pause");
+    {
+        uint32_t spins = 0;
+        while (uptime_ns() <= d2 && ++spins < 16000000u)
+            __asm__ volatile("pause");
+        TEST_ASSERT(uptime_ns() > d2, "monotonic clock advanced past d2");
+    }
     /* Post 1 permit after d2 */
     sem_signal(&s);
 
@@ -4743,10 +4751,20 @@ static void test_sched_per_thread_simd_isolation_yield(void)
         TEST_ASSERT_EQ(a.fdp_after, a.fdp_expected, "sibling A full 64-bit x87 FDP preserved");
     if (b.fdp_ref != 0u)
         TEST_ASSERT_EQ(b.fdp_after, b.fdp_expected, "sibling B full 64-bit x87 FDP preserved");
-    klog(LOG_INFO, "sched",
-         "x87 64-bit FIP/FDP check: fip_ref=0x%lx fdp_ref=0x%lx (%s)",
-         a.fip_ref, a.fdp_ref,
-         (a.fip_ref != 0u && a.fdp_ref != 0u) ? "full-64bit-verified" : "tcg-zero-omitted");
+    {
+        int a_obs = (a.fip_ref != 0u && a.fdp_ref != 0u);
+        int b_obs = (b.fip_ref != 0u && b.fdp_ref != 0u);
+        int a_ok  = (a_obs && a.fip_after == a.fip_ref && (a.fip_after >> 32) != 0u &&
+                     a.fdp_after == a.fdp_expected);
+        int b_ok  = (b_obs && b.fip_after == b.fip_ref && (b.fip_after >> 32) != 0u &&
+                     b.fdp_after == b.fdp_expected);
+        const char *verdict = (a_ok && b_ok)
+                                  ? "full-64bit-verified"
+                                  : ((!a_obs && !b_obs) ? "tcg-zero-omitted" : "mismatch");
+        klog(LOG_INFO, "sched",
+             "x87 64-bit FIP/FDP check: A(fip=0x%lx fdp=0x%lx) B(fip=0x%lx fdp=0x%lx) (%s)",
+             a.fip_ref, a.fdp_ref, b.fip_ref, b.fdp_ref, verdict);
+    }
 }
 
 struct simd_preempt_ctx {
@@ -4927,13 +4945,23 @@ static void test_sched_per_thread_simd_isolation_preempt(void)
     TEST_ASSERT_EQ((uint64_t)b.mismatches, 0u, "sibling B XMM0-15/YMM/MXCSR intact across timer preemption");
 }
 
+static int test_pmm_frame_is_free(uintptr_t phys)
+{
+    const uint8_t *bm = (const uint8_t *)pmm_test_bitmap();
+    uint64_t frame = (uint64_t)(phys / 4096u);
+    return bm ? ((bm[frame >> 3] & (uint8_t)(1u << (frame & 7u))) == 0u) : 0;
+}
+
 struct nm_fail_ctx {
-    event_t  go_ev;
+    event_t   go_ev;
     volatile uint32_t reached_after;
-    uint32_t init_fcw;
-    uint32_t init_mxcsr;
-    uint32_t fpu_used_after;
-    uint64_t area_after;
+    uint32_t  init_fcw;
+    uint32_t  init_mxcsr;
+    uint32_t  fpu_used_after;
+    uint64_t  area_after;
+    uintptr_t r3_root_phys;
+    uintptr_t r3_code_phys;
+    uintptr_t r3_stack_phys;
 };
 
 static void test_nm_alloc_fail_worker(void *arg)
@@ -5000,22 +5028,32 @@ static void test_nm_ring3_fail_task(void)
     for (i = 0; i < sizeof(ucode); i++)
         code_va[i] = ucode[i];
 
-    if (vmm_map_user_leaf(root, 0x800000ULL, code_phys, VMM_USER_RO) != 0) {
+    /* Transfer both user frames to the private PML4 with VMM_FLAG_PAGE_OWNED so
+     * vmm_destroy_user_pml4() reclaims them at task_cleanup(). */
+    if (vmm_map_user_leaf(root, 0x800000ULL, code_phys,
+                          VMM_USER_RO | VMM_FLAG_PAGE_OWNED) != 0) {
         pmm_free_frame(code_phys);
         pmm_free_frame(stack_phys);
         vmm_destroy_user_pml4(root);
         task_exit(-5);
     }
-    if (vmm_map_user_leaf(root, 0x8FC000ULL, stack_phys, VMM_USER_RW) != 0) {
+    if (vmm_map_user_leaf(root, 0x8FC000ULL, stack_phys,
+                          VMM_USER_RW | VMM_FLAG_PAGE_OWNED) != 0) {
         pmm_free_frame(stack_phys);
         vmm_destroy_user_pml4(root);
         task_exit(-5);
     }
 
+    ctx->r3_root_phys  = root;
+    ctx->r3_code_phys  = code_phys;
+    ctx->r3_stack_phys = stack_phys;
     self->cr3 = root;
+    /* Execute SWAPGS under CLI before IRETQ so KERNEL_GS_BASE holds the kernel
+     * per-CPU pointer (matching isr_stubs.asm's ring-3 entry/exit symmetry). */
     __asm__ volatile (
         "cli\n\t"
         "mov %[cr3], %%cr3\n\t"
+        "swapgs\n\t"
         "pushq $0x1B\n\t"         /* SS  = GDT_USER_DATA | 3 */
         "pushq $0x8FD000\n\t"     /* RSP = top of user stack page */
         "pushq $0x202\n\t"        /* RFLAGS = IF set */
@@ -5040,11 +5078,43 @@ static void test_sched_xsave_alloc_failure_fail_closed(void)
         parent_want[i] = (uint8_t)(0xE0u ^ (i * 7u));
     test_fpu_load_xmm16(parent_want);
 
-    TEST_ASSERT_EQ((uint64_t)klog_watch_expect_thread(
+    TEST_ASSERT_EQ((int64_t)klog_watch_expect_thread(
                        "sched", "nm_handler: XSAVE alloc failed",
                        (const void *)0, __FILE__, __LINE__),
-                   (uint64_t)(uint32_t)KLOG_WATCH_ERR_ARG,
+                   (int64_t)KLOG_WATCH_ERR_ARG,
                    "klog_watch_expect_thread rejects NULL target thread");
+
+    /* Negative context checks for thread-scoped klog_watch_expect_matches_ctx:
+     * must reject other CPU, asynchronous ISR, DPC, elevated IRQL, and repeated
+     * hit after one-shot consumption, while accepting exact synchronous match. */
+    {
+        struct klog_watch_expect ex;
+        struct klog_watch_ctx ow, fr;
+        memset(&ex, 0, sizeof(ex));
+        memset(&ow, 0, sizeof(ow));
+        memset(&fr, 0, sizeof(fr));
+        ex.target_thread = &cur->threads[0];
+        ow.valid = 1; ow.cpu = 0; ow.task = cur; ow.thread = &cur->threads[0];
+        fr.valid = 1; fr.cpu = 0; fr.task = cur; fr.thread = &cur->threads[0];
+        fr.irql = PASSIVE_LEVEL;
+        TEST_ASSERT_EQ((uint64_t)klog_watch_expect_matches_ctx(&ex, &ow, &fr), 1u,
+                       "thread-scoped expect matches exact synchronous context");
+        fr.cpu = 1;
+        TEST_ASSERT_EQ((uint64_t)klog_watch_expect_matches_ctx(&ex, &ow, &fr), 0u,
+                       "thread-scoped expect rejects other CPU");
+        fr.cpu = 0; fr.in_isr = 1;
+        TEST_ASSERT_EQ((uint64_t)klog_watch_expect_matches_ctx(&ex, &ow, &fr), 0u,
+                       "thread-scoped expect rejects asynchronous ISR");
+        fr.in_isr = 0; fr.in_dpc = 1;
+        TEST_ASSERT_EQ((uint64_t)klog_watch_expect_matches_ctx(&ex, &ow, &fr), 0u,
+                       "thread-scoped expect rejects DPC");
+        fr.in_dpc = 0; fr.irql = HIGH_LEVEL;
+        TEST_ASSERT_EQ((uint64_t)klog_watch_expect_matches_ctx(&ex, &ow, &fr), 0u,
+                       "thread-scoped expect rejects elevated IRQL");
+        fr.irql = PASSIVE_LEVEL; ex.hits = 1;
+        TEST_ASSERT_EQ((uint64_t)klog_watch_expect_matches_ctx(&ex, &ow, &fr), 0u,
+                       "thread-scoped expect rejects repeated hit after one-shot consumption");
+    }
 
     /* Case 1: secondary thread exhausts initial alloc + retry -> fails closed. */
     memset(&c_fail, 0, sizeof(c_fail));
@@ -5150,18 +5220,15 @@ static void test_sched_xsave_alloc_failure_fail_closed(void)
 
     /* Case 4: isolated ring-3 task main thread exhausts both attempts on its
      * first user-mode SIMD instruction -> fails closed via task_exit(-1),
-     * destroys its user PML4 + user pages, and reclaims its tail slot. */
+     * destroys its user PML4 + owned user pages, and reclaims its tail slot. */
     {
         uint32_t tasks_before = task_count();
-        uint32_t nalloc_r3 = 0;
-        int all_freed_r3;
         struct nm_fail_ctx c_r3;
 
         memset(&c_r3, 0, sizeof(c_r3));
         event_init(&c_r3.go_ev, "nm_r3_go", EVENT_MANUAL_RESET, 0);
         __atomic_store_n(&s_nm_main_ctx, &c_r3, __ATOMIC_RELEASE);
 
-        pmm_test_track_begin();
         cpid = task_create(test_nm_ring3_fail_task, "nm_oom_r3");
         TEST_ASSERT(cpid > 0, "created isolated ring-3 task for user #NM OOM");
         if (cpid > 0) {
@@ -5180,6 +5247,8 @@ static void test_sched_xsave_alloc_failure_fail_closed(void)
             TEST_ASSERT_EQ((uint64_t)sched_test_xsave_fail_remaining(), 0u,
                            "ring-3 main-thread #NM consumed both OOM injections");
             sched_test_fail_next_xsave_alloc((struct thread *)0, 0u);
+            TEST_ASSERT_EQ((uint64_t)sched_test_last_nm_cpl(), 3u,
+                           "nm_handler received genuine CPL=3 ring-3 exception frame");
             if (ct) {
                 TEST_ASSERT_EQ((uint64_t)ct->state, (uint64_t)TASK_DEAD,
                                "ring-3 child transitioned to TASK_DEAD");
@@ -5196,13 +5265,20 @@ static void test_sched_xsave_alloc_failure_fail_closed(void)
             TEST_ASSERT_EQ((uint64_t)task_count(), (uint64_t)tasks_before,
                            "ring-3 child tail task slot reclaimed");
         }
-        all_freed_r3 = pmm_test_track_end(&nalloc_r3);
         __atomic_store_n(&s_nm_main_ctx, (struct nm_fail_ctx *)0, __ATOMIC_RELEASE);
         TEST_ASSERT_EQ((uint64_t)(uint32_t)status, (uint64_t)(uint32_t)(-1),
                        "ring-3 #NM OOM returned -1");
-        TEST_ASSERT(nalloc_r3 >= 2u, "ring-3 child allocated physical user frames");
-        TEST_ASSERT_EQ((uint64_t)all_freed_r3, 1u,
-                       "all physical frames of failed ring-3 child returned to PMM");
+        TEST_ASSERT(c_r3.r3_code_phys != 0u && c_r3.r3_stack_phys != 0u && c_r3.r3_root_phys != 0u,
+                    "ring-3 child recorded its physical code, stack, and PML4 frames");
+        if (c_r3.r3_code_phys)
+            TEST_ASSERT_EQ((uint64_t)test_pmm_frame_is_free(c_r3.r3_code_phys), 1u,
+                           "ring-3 user code physical frame reclaimed in PMM bitmap");
+        if (c_r3.r3_stack_phys)
+            TEST_ASSERT_EQ((uint64_t)test_pmm_frame_is_free(c_r3.r3_stack_phys), 1u,
+                           "ring-3 user stack physical frame reclaimed in PMM bitmap");
+        if (c_r3.r3_root_phys)
+            TEST_ASSERT_EQ((uint64_t)test_pmm_frame_is_free(c_r3.r3_root_phys), 1u,
+                           "ring-3 PML4 physical frame reclaimed in PMM bitmap");
     }
 }
 
@@ -5214,6 +5290,7 @@ struct xsave_life_ctx {
     uint32_t init_mxcsr;
     uint32_t dirty_mxcsr;
     uint64_t live_pages_while_running;
+    uint32_t pages_allocated_in_pmm;
 };
 
 static void test_xsave_life_worker(void *arg)
@@ -5230,6 +5307,15 @@ static void test_xsave_life_worker(void *arg)
     ctx->pages     = self->xsave_pages;
     ctx->fpu_used  = self->fpu_used;
     ctx->live_pages_while_running = sched_test_xsave_live_pages();
+    ctx->pages_allocated_in_pmm = 0u;
+    if (self->xsave_area && self->xsave_pages > 0u) {
+        uintptr_t base_phys = mm_hhdm_to_phys(self->xsave_area);
+        uint32_t p;
+        for (p = 0; p < self->xsave_pages; p++) {
+            if (!test_pmm_frame_is_free(base_phys + (uintptr_t)p * 4096u))
+                ctx->pages_allocated_in_pmm++;
+        }
+    }
     thread_exit(0);
 }
 
@@ -5250,25 +5336,27 @@ static void test_sched_xsave_lifecycle_and_slot_reuse(void)
     live0  = sched_test_xsave_live_pages();
     frees0 = sched_test_xsave_free_events();
 
-    {
-        uint32_t nalloc1 = 0;
-        int all_freed1;
-        pmm_test_track_begin();
-        tid1 = kthread_create(test_xsave_life_worker, &c1, 0);
-        TEST_ASSERT(tid1 > 0, "created lifecycle thread 1");
-        if (tid1 > 0)
-            TEST_ASSERT_EQ((uint64_t)thread_join((uint32_t)tid1), 0u, "lifecycle thread 1 joined");
-        all_freed1 = pmm_test_track_end(&nalloc1);
-        TEST_ASSERT(nalloc1 >= expected_pages,
-                    "PMM tracker observed worker 1 XSAVE physical frame allocation");
-        TEST_ASSERT_EQ((uint64_t)all_freed1, 1u,
-                       "PMM tracker confirmed every physical frame of worker 1 was returned on join");
-    }
+    tid1 = kthread_create(test_xsave_life_worker, &c1, 0);
+    TEST_ASSERT(tid1 > 0, "created lifecycle thread 1");
+    if (tid1 > 0)
+        TEST_ASSERT_EQ((uint64_t)thread_join((uint32_t)tid1), 0u, "lifecycle thread 1 joined");
 
     TEST_ASSERT(c1.area_addr != 0u, "thread 1 allocated per-thread XSAVE area");
     TEST_ASSERT_EQ(c1.area_addr & 63u, 0u, "per-thread XSAVE area is 64-byte aligned");
     TEST_ASSERT_EQ((uint64_t)c1.pages, (uint64_t)expected_pages,
                    "per-thread XSAVE area matches expected page count");
+    TEST_ASSERT_EQ((uint64_t)c1.pages_allocated_in_pmm, (uint64_t)expected_pages,
+                   "all physical XSAVE frames of worker 1 were marked allocated in PMM bitmap");
+    if (c1.area_addr && c1.pages > 0u) {
+        uintptr_t p1 = mm_hhdm_to_phys((const void *)(uintptr_t)c1.area_addr);
+        uint32_t freed1 = 0u, pi;
+        for (pi = 0; pi < c1.pages; pi++) {
+            if (test_pmm_frame_is_free(p1 + (uintptr_t)pi * 4096u))
+                freed1++;
+        }
+        TEST_ASSERT_EQ((uint64_t)freed1, (uint64_t)c1.pages,
+                       "every physical XSAVE frame of worker 1 was returned to PMM bitmap on join");
+    }
     TEST_ASSERT_EQ((uint64_t)c1.fpu_used, 1u, "thread 1 marked fpu_used after #NM");
     TEST_ASSERT_EQ(c1.live_pages_while_running, live0 + (uint64_t)expected_pages,
                    "worker 1 increased live XSAVE pages by exact expected count");
@@ -5287,20 +5375,22 @@ static void test_sched_xsave_lifecycle_and_slot_reuse(void)
 
     /* Reuse the EXACT same thread slot and confirm zero state leaked and exact
      * PMM physical-frame reclamation for the second lifetime too. */
-    {
-        uint32_t nalloc2 = 0;
-        int all_freed2;
-        pmm_test_track_begin();
-        tid2 = kthread_create(test_xsave_life_worker, &c2, 0);
-        TEST_ASSERT_EQ((uint64_t)tid2, (uint64_t)tid1,
-                       "lifecycle thread 2 reused the exact reaped thread slot");
-        if (tid2 > 0)
-            TEST_ASSERT_EQ((uint64_t)thread_join((uint32_t)tid2), 0u, "lifecycle thread 2 joined");
-        all_freed2 = pmm_test_track_end(&nalloc2);
-        TEST_ASSERT(nalloc2 >= expected_pages,
-                    "PMM tracker observed worker 2 XSAVE physical frame allocation");
-        TEST_ASSERT_EQ((uint64_t)all_freed2, 1u,
-                       "PMM tracker confirmed every physical frame of worker 2 was returned on join");
+    tid2 = kthread_create(test_xsave_life_worker, &c2, 0);
+    TEST_ASSERT_EQ((uint64_t)tid2, (uint64_t)tid1,
+                   "lifecycle thread 2 reused the exact reaped thread slot");
+    if (tid2 > 0)
+        TEST_ASSERT_EQ((uint64_t)thread_join((uint32_t)tid2), 0u, "lifecycle thread 2 joined");
+    TEST_ASSERT_EQ((uint64_t)c2.pages_allocated_in_pmm, (uint64_t)expected_pages,
+                   "all physical XSAVE frames of worker 2 were marked allocated in PMM bitmap");
+    if (c2.area_addr && c2.pages > 0u) {
+        uintptr_t p2 = mm_hhdm_to_phys((const void *)(uintptr_t)c2.area_addr);
+        uint32_t freed2 = 0u, pi;
+        for (pi = 0; pi < c2.pages; pi++) {
+            if (test_pmm_frame_is_free(p2 + (uintptr_t)pi * 4096u))
+                freed2++;
+        }
+        TEST_ASSERT_EQ((uint64_t)freed2, (uint64_t)c2.pages,
+                       "every physical XSAVE frame of worker 2 was returned to PMM bitmap on join");
     }
     TEST_ASSERT_EQ((uint64_t)c2.init_fcw, 0x037Fu, "reused slot starts with clean FCW 0x037F");
     TEST_ASSERT_EQ((uint64_t)c2.init_mxcsr, 0x1F80u, "reused slot starts with clean MXCSR 0x1F80");

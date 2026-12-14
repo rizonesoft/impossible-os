@@ -357,6 +357,7 @@ static struct thread * volatile s_test_fail_xsave_target = (struct thread *)0;
 static volatile uint32_t s_test_fail_xsave_alloc = 0;
 static volatile uint64_t s_test_xsave_live_pages = 0;
 static volatile uint64_t s_test_xsave_free_events = 0;
+static volatile uint32_t s_test_last_nm_cpl = 0xFFFFFFFFu;
 
 void sched_test_fail_next_xsave_alloc(struct thread *target, uint32_t count)
 {
@@ -379,6 +380,11 @@ uint64_t sched_test_xsave_live_pages(void)
 uint64_t sched_test_xsave_free_events(void)
 {
     return __atomic_load_n(&s_test_xsave_free_events, __ATOMIC_ACQUIRE);
+}
+
+uint32_t sched_test_last_nm_cpl(void)
+{
+    return __atomic_load_n(&s_test_last_nm_cpl, __ATOMIC_ACQUIRE);
 }
 #endif
 
@@ -623,6 +629,9 @@ static uint64_t nm_handler(struct interrupt_frame *frame)
          * and never return with CR0.TS cleared over another thread's state. */
         if (thread_alloc_xsave(thr) != 0 && thread_alloc_xsave(thr) != 0) {
             fpu_set_cr0_ts();
+#ifdef KERNEL_TESTS
+            __atomic_store_n(&s_test_last_nm_cpl, (uint32_t)(frame->cs & 3u), __ATOMIC_RELEASE);
+#endif
             klog(LOG_ERROR, "sched",
                  "nm_handler: XSAVE alloc failed for PID %u TID %u -- failing closed",
                  (uint64_t)current_task, (uint64_t)current_thread);

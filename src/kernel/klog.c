@@ -389,6 +389,25 @@ static void watch_ctx_here(struct klog_watch_ctx *c)
     c->valid  = (uint8_t)(c->task && c->thread);
 }
 
+int klog_watch_expect_matches_ctx(const struct klog_watch_expect *x,
+                                  const struct klog_watch_ctx *owner,
+                                  const struct klog_watch_ctx *from)
+{
+    if (!x || !owner || !from)
+        return 0;
+    if (x->target_thread) {
+        /* Thread-scoped expectation: preserve CPU and synchronous context
+         * checks (vector 7 #NM is synchronous, in_isr == 0), and consume once
+         * (hits == 0) so slot reuse cannot absorb a later unrelated error. */
+        return (x->hits == 0u && from->valid && owner->valid &&
+                from->cpu == owner->cpu &&
+                !from->in_isr && !from->in_dpc &&
+                from->irql <= DISPATCH_LEVEL &&
+                from->thread == x->target_thread);
+    }
+    return klog_watch_ctx_owns(owner, from);
+}
+
 /* `filtered`: the record is below its tag's threshold (TEST_KLOG_SUPPRESS or a
  * level override), so it would print nothing anyway. */
 static int watch_observe(struct klog_watch_state *st, const klog_entry_t *e,
@@ -401,21 +420,8 @@ static int watch_observe(struct klog_watch_state *st, const klog_entry_t *e,
         int owned = klog_watch_ctx_owns(&st->owner, from);
         for (uint32_t i = 0; i < r->n_expects; i++) {
             struct klog_watch_expect *x = &r->expects[i];
-            int ctx_ok;
-            if (x->target_thread) {
-                /* Thread-scoped expectation: preserve CPU and synchronous
-                 * context checks (vector 7 #NM is synchronous, in_isr == 0),
-                 * and consume once (hits == 0) so slot reuse cannot absorb a
-                 * later unrelated error. */
-                ctx_ok = (x->hits == 0u && from && from->valid &&
-                          st->owner.valid && from->cpu == st->owner.cpu &&
-                          !from->in_isr && !from->in_dpc &&
-                          from->irql <= DISPATCH_LEVEL &&
-                          from->thread == x->target_thread);
-            } else {
-                ctx_ok = owned;
-            }
-            if (ctx_ok && klog_tag_is(tag, x->tag) && watch_contains(e->message, x->text)) {
+            if (klog_watch_expect_matches_ctx(x, &st->owner, from) &&
+                klog_tag_is(tag, x->tag) && watch_contains(e->message, x->text)) {
                 if (x->hits != WATCH_COUNT_MAX)
                     x->hits++;
                 return 1;

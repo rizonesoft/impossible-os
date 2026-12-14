@@ -362,7 +362,7 @@ struct klog_watch_expect {
     int         line;
     uint32_t    hits;
     uint8_t     optional;    /* 1: klog_watch_allow, an unmatched one is not a failure */
-    const void *target_thread; /* NULL = suite owner only; non-NULL = exact target thread (incl. ISR) */
+    const void *target_thread; /* NULL = suite owner; non-NULL = one-shot target thread */
 };
 
 struct klog_watch_report {
@@ -403,11 +403,16 @@ void klog_watch_utest_begin(uint32_t owner_pid);
 void klog_watch_suite_end(struct klog_watch_report *out);
 /* Register an expectation in the open SUITE window. */
 int klog_watch_expect(const char *tag, const char *text, const char *file, int line);
-/* Register an expectation scoped to one specific target thread (including its
- * synchronous exception/ISR context), while still rejecting unrelated contexts. */
+/* Register a one-shot expectation scoped to one specific target thread
+ * (matching same-CPU synchronous execution including vector-7 #NM exceptions,
+ * rejecting asynchronous ISR, DPC, elevated IRQL, other CPUs, and repeated hits). */
 int klog_watch_expect_thread(const char *tag, const char *text,
                              const void *target_thread,
                              const char *file, int line);
+struct klog_watch_ctx;
+int klog_watch_expect_matches_ctx(const struct klog_watch_expect *x,
+                                  const struct klog_watch_ctx *owner,
+                                  const struct klog_watch_ctx *from);
 /* Register an allowance: an error the window's execution may log (it matches
  * like an expectation and reaches no sink) but need not. For a probe whose
  * outcome legitimately varies, such as an allocation sweep. */
