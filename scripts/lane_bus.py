@@ -6454,6 +6454,8 @@ def _myers_middle_snake(
                     _check_align_deadline()
                     if work[0] > ALIGN_MAX_WORK:
                         raise AlignBudgetError(f"alignment exceeded work limit ({ALIGN_MAX_WORK} steps)")
+            if work[0] > ALIGN_MAX_WORK:
+                raise AlignBudgetError(f"alignment exceeded work limit ({ALIGN_MAX_WORK} steps)")
             vf[offset + k] = x
             if odd and (delta - (d - 1)) <= k <= (delta + (d - 1)):
                 rev_k = delta - k
@@ -6481,6 +6483,8 @@ def _myers_middle_snake(
                     _check_align_deadline()
                     if work[0] > ALIGN_MAX_WORK:
                         raise AlignBudgetError(f"alignment exceeded work limit ({ALIGN_MAX_WORK} steps)")
+            if work[0] > ALIGN_MAX_WORK:
+                raise AlignBudgetError(f"alignment exceeded work limit ({ALIGN_MAX_WORK} steps)")
             vb[offset + k] = x
             if not odd and (delta - d) <= k <= (delta + d):
                 fwd_k = delta - k
@@ -6551,29 +6555,103 @@ def _myers_diff(
 
 
 def _coalesce_opcodes(raw: list[tuple[str, int, int, int, int]]) -> list[tuple[str, int, int, int, int]]:
-    """Merge adjacent same-tag ops and adjacent delete+insert / insert+delete pairs into replace."""
-    merged: list[tuple[str, int, int, int, int]] = []
-    for tag, i1, i2, j1, j2 in raw:
-        if i1 == i2 and j1 == j2:
-            continue
-        if merged and merged[-1][0] == tag:
-            pt, pi1, _pi2, pj1, _pj2 = merged[-1]
-            merged[-1] = (pt, pi1, i2, pj1, j2)
-        else:
-            merged.append((tag, i1, i2, j1, j2))
+    """Collapse adjacent equal runs and collapse each maximal uninterrupted non-equal run into one opcode."""
     ops: list[tuple[str, int, int, int, int]] = []
     idx = 0
-    while idx < len(merged):
-        tag, i1, i2, j1, j2 = merged[idx]
-        if tag in ("delete", "insert") and idx + 1 < len(merged):
-            nt, ni1, ni2, nj1, nj2 = merged[idx + 1]
-            if {tag, nt} == {"delete", "insert"}:
-                ops.append(("replace", min(i1, ni1), max(i2, ni2), min(j1, nj1), max(j2, nj2)))
-                idx += 2
-                continue
-        ops.append((tag, i1, i2, j1, j2))
+    n = len(raw)
+    while idx < n:
+        tag, i1, i2, j1, j2 = raw[idx]
+        if i1 == i2 and j1 == j2:
+            idx += 1
+            continue
+        if tag == "equal":
+            if ops and ops[-1][0] == "equal":
+                _, pi1, _pi2, pj1, _pj2 = ops[-1]
+                ops[-1] = ("equal", pi1, i2, pj1, j2)
+            else:
+                ops.append(("equal", i1, i2, j1, j2))
+            idx += 1
+            continue
+        # Maximal uninterrupted non-equal run: combine its complete source and destination spans.
+        r_i1, r_i2, r_j1, r_j2 = i1, i2, j1, j2
         idx += 1
+        while idx < n:
+            nt, ni1, ni2, nj1, nj2 = raw[idx]
+            if ni1 == ni2 and nj1 == nj2:
+                idx += 1
+                continue
+            if nt == "equal":
+                break
+            r_i2 = ni2
+            r_j2 = nj2
+            idx += 1
+        if r_i1 == r_i2:
+            ops.append(("insert", r_i1, r_i2, r_j1, r_j2))
+        elif r_j1 == r_j2:
+            ops.append(("delete", r_i1, r_i2, r_j1, r_j2))
+        else:
+            ops.append(("replace", r_i1, r_i2, r_j1, r_j2))
     return ops
+
+
+def _normalize_equal_runs(
+    a: list[str], b: list[str], ops: list[tuple[str, int, int, int, int]],
+) -> list[tuple[str, int, int, int, int]]:
+    """Shift equal runs of repeated lines toward zero index displacement (i == j) when equally minimal,
+    preserving unchanged positions (e.g. [A,B,B,B] -> [X,B,B,Y] keeps [B,B] at indices 1..3)."""
+    if len(ops) < 2:
+        return ops
+    work = list(ops)
+    changed = False
+    for idx, (tag, ei1, ei2, ej1, ej2) in enumerate(work):
+        if tag != "equal" or ei1 == ej1 or ei2 <= ei1:
+            continue
+        # Only shift uniform-line equal runs in O(len(eq)); check deadline periodically.
+        val = a[ei1]
+        uniform = True
+        for p in range(ei1 + 1, ei2):
+            if (p & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
+                _check_align_deadline()
+            if a[p] != val:
+                uniform = False
+                break
+        if not uniform:
+            continue
+        if ei1 > ej1 and idx > 0 and work[idx - 1][0] != "equal":
+            lt, li1, li2, lj1, lj2 = work[idx - 1]
+            max_shift = min(ei1 - ej1, li2 - li1)
+            shift = 0
+            while shift < max_shift and a[ei1 - 1 - shift] == val:
+                shift += 1
+                if (shift & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
+                    _check_align_deadline()
+            if shift:
+                changed = True
+                work[idx - 1] = (lt, li1, li2 - shift, lj1, lj2)
+                work[idx] = ("equal", ei1 - shift, ei2 - shift, ej1, ej2)
+                if idx + 1 < len(work) and work[idx + 1][0] != "equal":
+                    rt, ri1, ri2, rj1, rj2 = work[idx + 1]
+                    work[idx + 1] = (rt, ri1 - shift, ri2, rj1, rj2)
+                else:
+                    work.insert(idx + 1, ("delete", ei2 - shift, ei2, ej2, ej2))
+        elif ej1 > ei1 and idx > 0 and work[idx - 1][0] != "equal":
+            lt, li1, li2, lj1, lj2 = work[idx - 1]
+            max_shift = min(ej1 - ei1, lj2 - lj1)
+            shift = 0
+            while shift < max_shift and b[ej1 - 1 - shift] == val:
+                shift += 1
+                if (shift & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
+                    _check_align_deadline()
+            if shift:
+                changed = True
+                work[idx - 1] = (lt, li1, li2, lj1, lj2 - shift)
+                work[idx] = ("equal", ei1, ei2, ej1 - shift, ej2 - shift)
+                if idx + 1 < len(work) and work[idx + 1][0] != "equal":
+                    rt, ri1, ri2, rj1, rj2 = work[idx + 1]
+                    work[idx + 1] = (rt, ri1, ri2, rj1 - shift, rj2)
+                else:
+                    work.insert(idx + 1, ("insert", ei2, ei2, ej2 - shift, ej2))
+    return _coalesce_opcodes(work) if changed else ops
 
 
 def _line_opcodes(a: list[str], b: list[str]) -> list[tuple[str, int, int, int, int]]:
@@ -6584,7 +6662,7 @@ def _line_opcodes(a: list[str], b: list[str]) -> list[tuple[str, int, int, int, 
         return [("equal", 0, len(a), 0, len(b))] if a else []
     raw: list[tuple[str, int, int, int, int]] = []
     _myers_diff(a, 0, len(a), b, 0, len(b), ALIGN_MAX_EDITS, [0], raw)
-    return _coalesce_opcodes(raw)
+    return _normalize_equal_runs(a, b, _coalesce_opcodes(raw))
 
 
 def _tree_entries(repo_root: Path, rev: str, paths) -> dict[str, tuple[str, str]]:
@@ -6642,6 +6720,20 @@ def _handoff_worker_commits_and_pids(repo_root: Path, handoff: dict) -> tuple[li
     return worker_commits, pids
 
 
+def _prepare_lines(lines: list[str], *, strip_empty: bool) -> list[str]:
+    """Deadline-aware line preparation avoiding unnecessary copies when strip_empty is False."""
+    _check_align_deadline()
+    if not strip_empty:
+        return lines
+    out: list[str] = []
+    for idx, ln in enumerate(lines):
+        if (idx & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
+            _check_align_deadline()
+        if ln.strip():
+            out.append(ln)
+    return out
+
+
 def _line_delta_profile(
     repo_root: Path, rev_a: str, rev_b: str, path: str, *, strip_empty: bool = True,
 ) -> tuple[str, str, list[str], set[int], list[tuple[int, int, set[str]]], dict[int, set[str]]]:
@@ -6651,12 +6743,12 @@ def _line_delta_profile(
     keepends = not strip_empty
     if oid_a and oid_a == oid_b:
         _, lines_a = _git_blob_lines(repo_root, rev_a, path, keepends=keepends) if rev_a else (False, [])
-        seq_a = [ln for ln in lines_a if ln.strip()] if strip_empty else list(lines_a)
+        seq_a = _prepare_lines(lines_a, strip_empty=strip_empty)
         return mode_a, mode_b, seq_a, set(), [], {}
     _, lines_a = _git_blob_lines(repo_root, rev_a, path, keepends=keepends) if rev_a else (False, [])
     _, lines_b = _git_blob_lines(repo_root, rev_b, path, keepends=keepends) if rev_b else (False, [])
-    seq_a = [ln for ln in lines_a if ln.strip()] if strip_empty else list(lines_a)
-    seq_b = [ln for ln in lines_b if ln.strip()] if strip_empty else list(lines_b)
+    seq_a = _prepare_lines(lines_a, strip_empty=strip_empty)
+    seq_b = _prepare_lines(lines_b, strip_empty=strip_empty)
     del_indices: set[int] = set()
     rep_spans: list[tuple[int, int, set[str]]] = []
     ins_slots: dict[int, set[str]] = {}
@@ -6717,11 +6809,25 @@ def _single_path_overlaps_delta_mode(
     *,
     strip_empty: bool,
 ) -> bool:
-    if path not in worker_profiles:
-        worker_profiles[path] = _line_delta_profile(repo_root, worker_base, worker_head, path, strip_empty=strip_empty)
-    w_m0, w_m1, base_seq, w_del_indices, w_rep_spans, w_ins_slots = worker_profiles[path]
+    # Resolve per-path exact/create/delete/mode transitions before reading blobs or aligning lines so a large
+    # exact addition/deletion never hits AlignBudgetError.
     s_m0, s_oid0 = _git_tree_entry(repo_root, sha_parent, path) if sha_parent else ("", "")
     s_m1, s_oid1 = _git_tree_entry(repo_root, sha, path) if sha else ("", "")
+    if path not in worker_profiles:
+        w_m0, w_oid0 = _git_tree_entry(repo_root, worker_base, path) if worker_base else ("", "")
+        w_m1, w_oid1 = _git_tree_entry(repo_root, worker_head, path) if worker_head else ("", "")
+        if (w_m0, w_oid0) == (s_m0, s_oid0) and (w_m1, w_oid1) == (s_m1, s_oid1) and (w_m0, w_oid0) != (w_m1, w_oid1):
+            return True
+        if w_m0 == "" and w_m1 != "" and s_m0 == "" and s_m1 != "":
+            return True
+        if w_m0 != "" and w_m1 == "" and s_m0 != "" and s_m1 == "":
+            return True
+        if w_m0 != w_m1 and s_m0 != s_m1 and s_m1 == w_m1:
+            return True
+        if s_oid0 == s_oid1 or w_oid0 == w_oid1:
+            return False
+        worker_profiles[path] = _line_delta_profile(repo_root, worker_base, worker_head, path, strip_empty=strip_empty)
+    w_m0, w_m1, base_seq, w_del_indices, w_rep_spans, w_ins_slots = worker_profiles[path]
     if w_m0 == "" and w_m1 != "" and s_m0 == "" and s_m1 != "":
         return True
     if w_m0 != "" and w_m1 == "" and s_m0 != "" and s_m1 == "":
@@ -6735,8 +6841,8 @@ def _single_path_overlaps_delta_mode(
     keepends = not strip_empty
     _, lines_s0 = _git_blob_lines(repo_root, sha_parent, path, keepends=keepends) if sha_parent else (False, [])
     _, lines_s1 = _git_blob_lines(repo_root, sha, path, keepends=keepends) if sha else (False, [])
-    s_base_seq = [ln for ln in lines_s0 if ln.strip()] if strip_empty else list(lines_s0)
-    s_head_seq = [ln for ln in lines_s1 if ln.strip()] if strip_empty else list(lines_s1)
+    s_base_seq = _prepare_lines(lines_s0, strip_empty=strip_empty)
+    s_head_seq = _prepare_lines(lines_s1, strip_empty=strip_empty)
     equal_runs: list[tuple[int, int, int]] = []
     for tag, bi1, bi2, si1, si2 in _line_opcodes(base_seq, s_base_seq):
         if tag == "equal" and si2 > si1:
@@ -6866,15 +6972,21 @@ def _is_commit_pair_aligned(
 ) -> bool:
     if not overlap_paths:
         return True
-    # The candidate moves every path from exactly ref_base's entry to exactly ref_head's: aligned, with no line
-    # read (a one-line revert in a 20000-line file is recognised without diffing the file).
+    # Resolve exact (pre, post) transitions per path so an exact large file addition alongside a drifted small
+    # edit only aligns the unresolved paths instead of defeating the shortcut for the whole path set.
     paths = sorted(overlap_paths)
-    if (_tree_entries(repo_root, f"{cand_sha}^", paths) == _tree_entries(repo_root, ref_base, paths)
-            and _tree_entries(repo_root, cand_sha, paths) == _tree_entries(repo_root, ref_head, paths)):
+    cand_pre = _tree_entries(repo_root, f"{cand_sha}^", paths)
+    cand_post = _tree_entries(repo_root, cand_sha, paths)
+    ref_pre = _tree_entries(repo_root, ref_base, paths)
+    ref_post = _tree_entries(repo_root, ref_head, paths)
+    unresolved = {p for p in paths if not (cand_pre[p] == ref_pre[p] and cand_post[p] == ref_post[p])}
+    if not unresolved:
+        return True
+    if not require_all and len(unresolved) < len(paths):
         return True
     profiles: dict[str, tuple[str, str, list[str], set[int], list[tuple[int, int, set[str]]], dict[int, set[str]]]] = {}
     return _commit_overlaps_worker_delta(
-        repo_root, cand_sha, overlap_paths, profiles, ref_base, ref_head,
+        repo_root, cand_sha, unresolved, profiles, ref_base, ref_head,
         strip_empty=not whitespace_sensitive, require_all=require_all, allow_empty_fallback=True,
     )
 
@@ -6978,15 +7090,17 @@ def _matching_handoff_commits_on_tip(
     *,
     lane_map: dict | None = None,
     since: str | None = None,
-    conservative_on_budget: bool = False,
+    uncertain_out: list[str] | None = None,
 ) -> list[str]:
     """`since`, when given, is a commit on the range whose history is already settled (a proven rollback):
-    only the commits after it are scanned."""
+    only the commits after it are scanned. When `uncertain_out` is provided, commits whose alignment hits
+    AlignBudgetError are recorded there instead of raising or being promoted into verified `matches`."""
     pre_sha = str(handoff.get("pre_integration_main_sha") or "")
     if not pre_sha or not _git_ok(repo_root, "merge-base", "--is-ancestor", pre_sha, main_tip):
         return []
     worker_commits, worker_pids = _handoff_worker_commits_and_pids(repo_root, handoff)
     worker_set = set(worker_commits)
+    known_integrated = {str(s) for s in (handoff.get("integrated_shas") or []) if s}
     leased = list(handoff.get("leased_paths") or [])
     generated = set((lane_map or {}).get("generated") or [])
     worker_base = str(handoff.get("base_sha") or "")
@@ -7003,18 +7117,24 @@ def _matching_handoff_commits_on_tip(
     window_entries: list[tuple[str, str, str]] = []
     path_cache: dict[str, set[str]] = {}
     matches: list[str] = []
+
+    def _mark_uncertain(cand: str) -> None:
+        if uncertain_out is not None and cand not in uncertain_out:
+            uncertain_out.append(cand)
+
     for sha in _git_output(repo_root, "rev-list", "--reverse", f"{since or pre_sha}..{main_tip}").splitlines():
         if not sha:
             continue
         pid = _commit_patch_id(repo_root, sha, reverse=False)
         rpid = _commit_patch_id(repo_root, sha, reverse=True)
-        if sha in worker_set:
+        if sha in worker_set or sha in known_integrated:
             matches.append(sha)
             prior_entries.append((sha, pid, rpid))
             window_entries.append((sha, pid, rpid))
             continue
         rev_candidates = [e for e in (*prior_entries, *window_entries) if e[2] and pid == e[2]]
         is_rev = False
+        rev_uncertain = False
         for orig_sha, orig_fwd, orig_rev in rev_candidates:
             try:
                 if _is_true_revert_commit(
@@ -7023,11 +7143,15 @@ def _matching_handoff_commits_on_tip(
                     is_rev = True
                     break
             except AlignBudgetError:
-                if not conservative_on_budget:
+                if uncertain_out is None:
                     raise
+                rev_uncertain = True
         if is_rev:
             continue
         window_entries.append((sha, pid, rpid))
+        if rev_uncertain:
+            _mark_uncertain(sha)
+            continue
         try:
             hunk_matched = _commit_matches_worker_hunk(
                 repo_root, handoff, lane_map, sha,
@@ -7035,10 +7159,10 @@ def _matching_handoff_commits_on_tip(
                 worker_pids=worker_pids, pid=pid, path_cache=path_cache,
             )
         except AlignBudgetError:
-            if not conservative_on_budget:
+            if uncertain_out is None:
                 raise
-            # Independently verified patch-id match still matches; otherwise fall through to leased-path check.
-            hunk_matched = bool(pid and pid in worker_pids)
+            _mark_uncertain(sha)
+            continue
         if hunk_matched:
             matches.append(sha)
             prior_entries.append((sha, pid, rpid))
@@ -7071,24 +7195,35 @@ def _matching_handoff_commits_on_tip(
                                 (c, _commit_patch_id(repo_root, c, reverse=False), _commit_patch_id(repo_root, c, reverse=True))
                                 for c in hist
                             ]
-                        if any(
-                            h_rev and pid == h_rev and _is_true_revert_commit(
-                                repo_root, h_sha, sha, orig_fwd=h_fwd, orig_rev=h_rev, cand_pid=pid, path_cache=path_cache,
-                            )
-                            for h_sha, h_fwd, h_rev in pre_entries
-                        ):
+                        hist_rev = False
+                        hist_uncertain = False
+                        for h_sha, h_fwd, h_rev in pre_entries:
+                            if not (h_rev and pid == h_rev):
+                                continue
+                            try:
+                                if _is_true_revert_commit(
+                                    repo_root, h_sha, sha, orig_fwd=h_fwd, orig_rev=h_rev, cand_pid=pid, path_cache=path_cache,
+                                ):
+                                    hist_rev = True
+                                    break
+                            except AlignBudgetError:
+                                if uncertain_out is None:
+                                    raise
+                                hist_uncertain = True
+                        if hist_rev:
+                            continue
+                        if hist_uncertain:
+                            _mark_uncertain(sha)
                             continue
                     try:
                         overlaps = _commit_overlaps_worker_delta(
                             repo_root, sha, touched_nongen, worker_profiles, worker_base, worker_head,
                         )
                     except AlignBudgetError:
-                        if not conservative_on_budget:
+                        if uncertain_out is None:
                             raise
-                        # Rollback recovery: commit is already confined to leased worker paths and is not a
-                        # revert of prior history, so treat an over-budget diff conservatively as a match
-                        # rather than blocking rollback and stranding the claim.
-                        overlaps = True
+                        _mark_uncertain(sha)
+                        continue
                     if not overlaps:
                         continue
                     matches.append(sha)
@@ -8041,13 +8176,14 @@ def cmd_integrate_rollback_begin(args: argparse.Namespace, repo_root: Path) -> i
         handoff_snapshot = dict(handoff)
 
     discovered_shas: list[str] = []
+    uncertain_shas: list[str] = []
     scanned_tip = ""
     if (repo_root / ".git").exists():
         with _stale_first(args.handoff_id, getattr(args, "attempt", None), handoff_snapshot):
             ref_to_check = main_ref if _git_ok(repo_root, "show-ref", "--verify", "--quiet", main_ref) else "HEAD"
             scanned_tip = _git_output(repo_root, "rev-parse", "--verify", f"{ref_to_check}^{{commit}}")
             discovered_shas = _matching_handoff_commits_on_tip(
-                repo_root, handoff_snapshot, scanned_tip, lane_map=lane_map, conservative_on_budget=True,
+                repo_root, handoff_snapshot, scanned_tip, lane_map=lane_map, uncertain_out=uncertain_shas,
             )
     with lanes.bus_lock(), contextlib.ExitStack() as held:
         handoffs_data = _load_handoffs()
@@ -8083,6 +8219,10 @@ def cmd_integrate_rollback_begin(args: argparse.Namespace, repo_root: Path) -> i
             ]))
             if merged_shas:
                 handoff["integrated_shas"] = merged_shas
+            if uncertain_shas:
+                handoff["rollback_uncertain_shas"] = list(dict.fromkeys(uncertain_shas))
+            elif "rollback_uncertain_shas" in handoff:
+                handoff["rollback_uncertain_shas"] = []
         worker = handoff["lane"]
         handoff["state"] = "rolling-back"
         handoff["reject_stage"] = args.stage
@@ -9297,8 +9437,11 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
                     f"({scanned_tip[:12]}): a batch path changed after the rollback; run integrate-rollback-begin and "
                     "revert integrated_shas before integrate-reject"
                 )
+            uncertain_shas: list[str] = []
             discovered = [] if exact else _matching_handoff_commits_on_tip(
-                repo_root, handoff_snapshot, scanned_tip, lane_map=lane_map, since=reverted_at if from_base else None)
+                repo_root, handoff_snapshot, scanned_tip, lane_map=lane_map,
+                since=reverted_at if from_base else None, uncertain_out=uncertain_shas,
+            )
             prot_shas = [c for c in _protected_commits_of(handoff_snapshot) if _commit_on(repo_root, c, scanned_tip)]
             tracked_shas = list(dict.fromkeys([*int_shas, *prot_shas, *discovered]))
             if tracked_shas and not (exact and set(prot_shas) <= set(int_shas)):
@@ -9316,6 +9459,22 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
                         f"integrated commit(s) {[s[:12] for s in live_shas]} still remain un-reverted on main "
                         f"({scanned_tip[:12]}); "
                         "run integrate-rollback-begin and revert integrated_shas before integrate-reject"
+                    )
+            if uncertain_shas:
+                # Uncertain (over-budget) commits are allowed to pass rejection once every non-generated path
+                # they touched is back to its pre-integration entry on scanned_tip (bounded exact-object proof).
+                gen_set = set(lane_map.get("generated") or [])
+                unresolved_live: list[str] = []
+                for u_sha in uncertain_shas:
+                    u_paths = sorted(p for p in _touched_paths_for_commit(repo_root, u_sha) if p not in gen_set)
+                    if not u_paths:
+                        continue
+                    if not pre or _tree_entries(repo_root, pre, u_paths) != _tree_entries(repo_root, scanned_tip, u_paths):
+                        unresolved_live.append(u_sha)
+                if unresolved_live:
+                    raise BusError(
+                        f"over-budget candidate commit(s) {[s[:12] for s in unresolved_live]} still differ from "
+                        f"pre-integration main on {scanned_tip[:12]}; revert or verify before integrate-reject"
                     )
 
     # A rejection straight from `ready` never ran integrate-begin, so it has no pre_integration_main_sha: record
