@@ -45,10 +45,10 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [x]  | `D02 T12 §43` | Review follow-up 2: Native signatures of the file services                      | none  |   107 |
 | [x]  | `D05 T04 §17` | FAT32 Volume-Lock Hold Time -- No Blocking Disk I/O Under the `cli` `vol->lock` | none  |    50 |
 | [ ]  | `D05 T04 §24` | FAT32 rename recovery when an entry write does not land                         | none  |     3 |
-| [/]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                      | none  |    23 |
+| [/]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                      | none  |    26 |
 | [ ]  | `D05 T04 §23` | A FAT32 node found by lookup stays that file until the VFS claims it            | none  |     6 |
 | [ ]  | `D02 T12 §45` | FAT32 chain trust: one repair rule and checked successors                       | none  |     4 |
-| [ ]  | `D02 T12 §46` | FAT32 write-path performance: growth, gaps and first clusters                   | none  |    12 |
+| [ ]  | `D02 T12 §46` | FAT32 write-path performance: growth, gaps and first clusters                   | none  |    13 |
 | [ ]  | `D05 T04 §19` | Create options: share access, file attributes and the create race               | none  |     6 |
 | [ ]  | `D05 T04 §20` | Byte-range locks the Windows way                                                | none  |     3 |
 | [ ]  | `D02 T12 §41` | Review follow-up: Native signatures of thread and process creation              | none  |     3 |
@@ -226,4 +226,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                      | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                        | none  |    13 |
 
-<!-- track: end sha256=4a1208aaeaedc2da3fa99f00d28920f4122cd92d0430a971f52c452659e11e92 -->
+<!-- track: end sha256=d97a3871b52caf75bd2c822770d9052314d2514dc83ac785f0dc177c4c43fcf3 -->

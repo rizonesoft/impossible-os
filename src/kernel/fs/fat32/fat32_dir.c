@@ -1731,64 +1731,83 @@ static int fat32_find_own_entry(struct fat32_volume *vol, struct fat32_file *f, 
                                 uint32_t *sector_out, uint32_t *off_out)
 {
     uint32_t dc = (f->dir_cluster >= 2) ? f->dir_cluster : vol->bpb.root_cluster;
+    uint32_t spc = vol->bpb.sectors_per_cluster;
+    uint32_t batch = spc < FAT32_OWN_WALK_SECTORS ? spc : FAT32_OWN_WALK_SECTORS;
     struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
     uint32_t found_sector = 0, found_off = 0, found_dc = 0, found_di = 0;
-    int names = 0, matches = 0;
+    int names = 0, matches = 0, rc = -1;
+    uint8_t *run;
 
     /* Always the whole directory, never the recorded place alone: a replace
      * frees the chain the entry names, so every other claim on the name or
-     * the chain must be seen. */
+     * the chain must be seen. The walk holds the volume lock, so it reads a
+     * cluster in runs of up to FAT32_OWN_WALK_SECTORS sectors, one device
+     * request each, and keeps the owner's sector as it passes. */
+    if (batch == 0)
+        return -1;
+    run = (uint8_t *)kmalloc(batch * 512u);
+    if (!run)
+        return -1;
     while (dc >= 2 && dc < FAT32_EOC) {
         uint32_t sec, si;
 
         if (fat32_chain_visit(vol, dc, &walk) != 0)
-            return -1;
+            goto out;
         sec = cluster_to_sector(vol, dc);
-        for (si = 0; si < vol->bpb.sectors_per_cluster; si++) {
-            uint32_t off;
+        for (si = 0; si < spc; si += batch) {
+            uint32_t n = (spc - si < batch) ? spc - si : batch, k;
 
-            if (fat32_read_sectors_multi(vol, sec + si, 1, buf) != 0)
-                return -1;
-            for (off = 0; off < 512u; off += 32) {
-                const struct fat32_dir_entry *de = (const struct fat32_dir_entry *)&buf[off];
-                uint32_t fc;
-                int k, same = 1;
+            if (fat32_read_sectors_multi(vol, sec + si, n, run) != 0)
+                goto out;
+            for (k = 0; k < n; k++) {
+                const uint8_t *s512 = run + k * 512u;
+                uint32_t off;
 
-                if (buf[off] == 0x00)
-                    goto walked;
-                if (buf[off] == 0xE5 || de->attr == FAT32_ATTR_LFN || (de->attr & FAT32_ATTR_VOLUME_ID))
-                    continue;
-                fc = ((uint32_t)de->first_cluster_hi << 16) | (uint32_t)de->first_cluster_lo;
-                for (k = 0; k < 11; k++)
-                    if (de->name[k] != f->sfn[k])
-                        same = 0;
-                if (!same) {
-                    if (fc >= 2 && fc == f->first_cluster)
-                        return -1;
-                    continue;
-                }
-                if (++names > 1)
-                    return -1;
-                if (fc == f->first_cluster) {
-                    matches = 1;
-                    found_sector = sec + si;
-                    found_off = off;
-                    found_dc = dc;
-                    found_di = si * 512u + off;
+                for (off = 0; off < 512u; off += 32) {
+                    const struct fat32_dir_entry *de = (const struct fat32_dir_entry *)&s512[off];
+                    uint32_t fc;
+                    int c, same = 1;
+
+                    if (s512[off] == 0x00)
+                        goto walked;
+                    if (s512[off] == 0xE5 || de->attr == FAT32_ATTR_LFN || (de->attr & FAT32_ATTR_VOLUME_ID))
+                        continue;
+                    fc = ((uint32_t)de->first_cluster_hi << 16) | (uint32_t)de->first_cluster_lo;
+                    for (c = 0; c < 11; c++)
+                        if (de->name[c] != f->sfn[c])
+                            same = 0;
+                    if (!same) {
+                        if (fc >= 2 && fc == f->first_cluster)
+                            goto out;
+                        continue;
+                    }
+                    if (++names > 1)
+                        goto out;
+                    if (fc == f->first_cluster) {
+                        matches = 1;
+                        found_sector = sec + si + k;
+                        found_off = off;
+                        found_dc = dc;
+                        found_di = (si + k) * 512u + off;
+                        __builtin_memcpy(buf, s512, 512);
+                    }
                 }
             }
         }
         if (fat32_read_fat_entry(vol, dc, &dc) != 0)
-            return -1;
+            goto out;
     }
 walked:
-    if (matches != 1 || fat32_read_sectors_multi(vol, found_sector, 1, buf) != 0)
-        return -1;
+    if (matches != 1)
+        goto out;
     f->dirent_cluster = found_dc;
     f->dirent_offset = found_di;
     *sector_out = found_sector;
     *off_out = found_off;
-    return 0;
+    rc = 0;
+out:
+    kfree(run);
+    return rc;
 }
 
 int fat32_replace_entry(struct fat32_volume *vol, struct fat32_file *f, uint32_t attributes,
@@ -1803,6 +1822,20 @@ int fat32_replace_entry(struct fat32_volume *vol, struct fat32_file *f, uint32_t
         *old_chain = 0;
     if (!buf)
         return -1;
+    /* The open's early check reads the recorded place when the entry there
+     * is still this file's: the replace itself walks the whole directory and
+     * checks the attributes again, so the early check needs no walk. */
+    if (check_only && f->dirent_cluster >= 2 && f->dirent_cluster <= fat32_last_cluster(vol) &&
+        f->dirent_offset < vol->bpb.sectors_per_cluster * 512u && (f->dirent_offset & 31u) == 0) {
+        sector = cluster_to_sector(vol, f->dirent_cluster) + f->dirent_offset / 512u;
+        off = f->dirent_offset % 512u;
+        if (fat32_read_sectors_multi(vol, sector, 1, buf) == 0 && dirent_is_file(buf, off, f)) {
+            de = (struct fat32_dir_entry *)&buf[off];
+            kept = (uint8_t)(de->attr & (FAT32_ATTR_HIDDEN | FAT32_ATTR_SYSTEM));
+            kfree(buf);
+            return (kept & ~attributes) ? -VFS_OPEN_EACCES : 0;
+        }
+    }
     if (fat32_find_own_entry(vol, f, buf, &sector, &off) != 0) {
         kfree(buf);
         return -1;

@@ -114,6 +114,9 @@ struct fat32_chain_walk {
  * the places its last readers stopped. */
 #define FAT32_READ_RUNS 8u
 #define FAT32_READ_ENDS 8u
+/* Sectors a replace's ownership walk of a directory reads in one device
+ * request (4 KiB, one kmalloc page). */
+#define FAT32_OWN_WALK_SECTORS 8u
 
 struct fat32_file {
     struct vfs_node node;

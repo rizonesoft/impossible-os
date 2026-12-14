@@ -7036,6 +7036,51 @@ static void test_fat32_replace_keeps_hidden_and_system(void)
     fx_close(&fx);
 }
 
+/* A native overwrite reads its directory once, in whole runs: the open's
+ * early attribute check reads only the recorded entry, and the replace walks
+ * a cluster in one request of up to eight sectors, not one per sector. */
+static void test_fat32_replace_reads_directory_in_runs(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *n;
+    uint32_t i;
+
+    TEST_ASSERT_EQ(fx_open_sized(&fx, FX_SECTORS, 8u), 0, "fixture volume of 8-sector clusters");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_root_dir(&fx, &root);
+    for (i = 0; i < 40u; i++) {
+        char nm[8] = { 'f', (char)('0' + i / 10u), (char)('0' + i % 10u), '.', 't', 'x', 't', 0 };
+
+        TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, nm), 0, "a file filling the directory");
+    }
+    n = fx_populated(&fx, &root, "h.txt", FAT32_ATTR_HIDDEN);
+    TEST_ASSERT(n != NULL, "a populated hidden file past three sectors of entries");
+    if (n) {
+        uint64_t lo = cluster_to_sector(fx.vol, FX_ROOT_CLUSTER);
+        uint32_t ask = (uint32_t)FAT32_ATTR_HIDDEN << VFS_O_ATTR_SHIFT;
+
+        scache_flush(fx.vol);
+        fx.watch_lo = lo;
+        fx.watch_hi = lo + 8u;
+        fx.watch_calls = 0;
+        TEST_ASSERT_EQ(n->ops->open(n, VFS_O_TRUNC | VFS_O_NTATTRS | ask), 0, "the overwrite opens");
+        TEST_ASSERT(fx.watch_calls <= 1u, "reading only the recorded entry");
+        fx.watch_calls = 0;
+        TEST_ASSERT_EQ(n->ops->open(n, VFS_O_TRUNC | VFS_O_NTATTRS), -VFS_OPEN_EACCES,
+                       "an overwrite without the bit is still refused at the open");
+        TEST_ASSERT(fx.watch_calls <= 1u, "from the same one read");
+        fx.watch_calls = 0;
+        TEST_ASSERT_EQ(n->ops->replace(n, FAT32_ATTR_HIDDEN), 0, "and the replace empties the file");
+        TEST_ASSERT(fx.watch_calls <= 1u, "walking the directory's cluster in one request");
+        fx.watch_hi = 0;
+        fx_cold(&fx);
+        TEST_ASSERT_EQ(fx_attr_of(&fx, "h.txt"), (uint8_t)(FAT32_ATTR_HIDDEN | FAT32_ATTR_ARCHIVE),
+                       "with its attributes on the disk");
+    }
+    fx_close(&fx);
+}
+
 /* A replace whose directory-entry write fails changes nothing: the entry, its
  * attributes and its chain are as they were. */
 static void test_fat32_failed_replace_keeps_file(void)
@@ -8176,6 +8221,8 @@ void test_register_fat32(void)
                             test_fat32_read_only_refuses_changing_opens, TEST_CAT_FS);
     test_suite_register_cat("fat32: a replace keeps hidden and system unless asked",
                             test_fat32_replace_keeps_hidden_and_system, TEST_CAT_FS);
+    test_suite_register_cat("fat32: a native overwrite reads its directory in runs",
+                            test_fat32_replace_reads_directory_in_runs, TEST_CAT_FS);
     test_suite_register_cat("fat32: a failed replace keeps the file",
                             test_fat32_failed_replace_keeps_file, TEST_CAT_FS);
     test_suite_register_cat("fat32: a replace frees the old chain after a device sync",

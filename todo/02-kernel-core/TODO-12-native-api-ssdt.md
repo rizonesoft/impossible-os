@@ -2398,6 +2398,9 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [x] The plan pass after the rebase (`310fc4ab8`) found both round 6 races closed by the volume lock (05-storage-filesystems/TODO-04 section 17)
 - [x] Its P1, a lookup's node slot reused before the VFS claims it, is filed in its owner: 05-storage-filesystems/TODO-04 section 23 (item: "A lookup reserves the slot it returns under the volume lock")
 - [x] Its P3, the restricted DELETE-only pledge through ring-3 dispatch, is filed in section 37: a user-mode test that ends its task needs ended tasks to give back their slots
+- [x] The open's early attribute check reads only the recorded entry when it is still the file's; the commit keeps the whole-directory walk (performance P2; `test_fat32_replace_reads_directory_in_runs`)
+- [x] The ownership walk reads a cluster in runs of up to eight sectors, one device request each, and keeps the owner's sector (`FAT32_OWN_WALK_SECTORS`; performance P2; same test)
+- [x] Its third P2, the old chain freed under one long volume-lock hold, is filed in section 46 (item: "A replace frees a large old chain in bounded batches")
 
 ## 45. FAT32 chain trust: one repair rule and checked successors
 
@@ -2452,6 +2455,9 @@ The performance half of section 44: each item names the redundant FAT lookup or 
   - Close with: same finding as "Writes beyond EOF zero and rewrite the newly allocated destination cluster" in this section.
 - [ ] Small gapped writes perform two read-modify-write cycles per sector
   - Close with: same finding as "Small gapped writes perform two read-modify-write cycles on the same sector" in this section.
+- [ ] A replace frees a large old chain in bounded batches
+  - P2, performance pass at `d90986de9`, `src/kernel/fs/fat32/fat32_ops.c:1458-1467`: `fat32_free_chain` and `scache_flush` run under one volume-lock hold, so replacing a large fragmented file stalls every other user of the volume.
+  - Release the lock between batches; keep successor checks, pending-reclaim accounting and repair marking; test that a competing metadata operation runs during the reclaim.
 
 ---
 
