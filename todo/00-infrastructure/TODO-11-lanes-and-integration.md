@@ -1007,15 +1007,15 @@ Section 19 (Integration checks follow the paths a batch touches) reached its rev
 - [x] The scope reader gets time already spent by the frame reader (fixed in `a8f239d56`, with a red-checked test; the completion pass read it)
   - P2, performance pass at `f02464598`, `scripts/test.sh:4829-4836`
   - Recommendation: Pass the absolute deadline to the scope reader and recalculate the remaining allowance immediately before starting it. Refuse a completion result obtained after expiry.
-- [x] Waiting for the first launcher frame repeatedly reparses the whole serial log (fixed in `b47ac601e` and `56495f49f`)
+- [x] Waiting for the first launcher frame repeatedly reparses the whole serial log (fixed in `6882b9334` and `56495f49f`)
   - P2, performance pass at `f02464598`, `scripts/overnight/receipts.py:416-431`
-- [x] Step 16 starts receipt subprocesses outside the commit gate's deadline controller (fixed in `b47ac601e`)
+- [x] Step 16 starts receipt subprocesses outside the commit gate's deadline controller (fixed in `6882b9334` and `b47ac601e`)
   - P2, performance pass at `f02464598`, `.claude/hooks/section_commit_gate.py:4415-4425`
   - Recommendation: Let the receipt reader use the gate's bounded process runner and remaining deadline. Share one operation-local inventory across the staged-content, build, and smoke evidence checks.
-- [x] The expanded post-commit trigger pays for a clean build on a receipt hit (fixed in `b47ac601e`, `56495f49f`, and `b70608a14`)
+- [x] The expanded post-commit trigger pays for a clean build on a receipt hit (fixed in `6882b9334`, `56495f49f`, and `b70608a14`)
   - P2, performance pass at `f02464598`, `.claude/hooks/post_commit_smoketest_boot.py:148-154`
   - Recommendation: Under the post-commit lock, check the current smoke receipt with the same content binding as step 16. Reuse a match and retain the existing smoke run on a miss or unreadable receipt.
-- [x] Product verification builds the system disk twice before the parity boot (fixed in `b47ac601e`, `56495f49f`, and `4c58042dd`)
+- [x] Product verification builds the system disk twice before the parity boot (fixed in `6882b9334`, `56495f49f`, and `4c58042dd`)
   - P2, performance pass at `f02464598`, `scripts/overnight/verify_tier.py:155-159`
   - Recommendation: Hand the first leg's verified, unbooted disk to the parity leg. Use the existing kept-disk path with a receipt check and preserve the boot configuration lock across the handoff where needed.
 - [x] Even the docs tier builds the TODO graph twice (fixed in `a8f239d56`, with a red-checked test; the completion pass read it)
@@ -1036,39 +1036,39 @@ Section 19 (Integration checks follow the paths a batch touches) reached its rev
 - [x] · record · Q105 says seven open findings were filed, but the candidate has no follow-up section (this section is that follow-up; Q105 links it)
   - P2, completion pass at `a8f239d56`, `todo/answers.md:930`
   - Recommendation: Create the section 19 follow-up with the seven named items and unresolved completion findings, sync the plan, and link Q105 to the actual section.
-- [x] Rollover computes the same build fingerprint four times (fixed in `b47ac601e`)
+- [x] Rollover computes the same build fingerprint four times (fixed in `6882b9334`)
   - P3, performance pass at `f02464598`, `scripts/overnight/receipts.py:544-551`
   - Recommendation: compare the receipts against one operation-local build key and toolchain key, evaluate checks lazily.
-- [x] Suite and fixture boots hash image bytes they discard (fixed in `b47ac601e` and `56495f49f`)
+- [x] Suite and fixture boots hash image bytes they discard (fixed in `6882b9334` and `56495f49f`)
   - P3, performance pass at `f02464598`, `scripts/test.sh:4411-4414`
   - Recommendation: return the validated build key for suite callers; hash the image only for receipt-eligible boots.
-- [x] Commit signature detection rereads the index and uses quadratic membership checks (fixed in `b47ac601e`)
+- [x] Commit signature detection rereads the index and uses quadratic membership checks (fixed in `6882b9334`)
   - P3, performance pass at `f02464598`, `.claude/hooks/section_commit_gate.py:900-907`
   - Recommendation: keep the smoke-relevant names from the existing name/status parse and reuse them at step 16; use sets.
 - [x] A reconciliation pass reads the completion fixes `a8f239d56..3484e487e` and the spawner alignment (executed via historical reconciliation on `596d1aaad..3484e487e`, transcript `20261214-091040-1938873-reconciliation-direct.out`)
   - Owed: the dispatcher refused it because the completion receipt recorded uncommitted files (the next item).
-- [x] A pass that ran beside dirty generated files is still a committed candidate's review (fixed in `b47ac601e` and `b70608a14`, with unit tests)
+- [x] A pass that ran beside dirty generated files is still a committed candidate's review (fixed in `6882b9334`, `b47ac601e`, and `b70608a14`, with unit tests)
   - Every section 19 and 91 receipt lists `README.md` and `docs/test-coverage/coverage.*` (post-commit stat refreshes) as dirty, so `repair_base` and the stamp gate refuse them.
   - Done when those refreshes land with the commit that causes them, or a receipt names them apart from reviewed bytes, with a test.
 - [x] CI's tooling pack: the flavor-stamp checks read the stamp's `extra=` field, and a flags change rewrites it
 - [x] The commit gate refuses a commit when `_tree_modules.py` cannot load, never passes it unjudged (CI caught it)
 
-- [x] KEEP_DISK breaks isolated parity retries and bypasses the integration lock (fixed in `b47ac601e`)
+- [x] KEEP_DISK breaks isolated parity retries and bypasses the integration lock (fixed in `6882b9334` and `b47ac601e`)
   - P2, plan pass at `6ad14b9d9`, `scripts/overnight/integrate.py:825-845`
   - Recommendation: Enable KEEP_DISK only after a successful build under the same uninterrupted lock. Share that execution context with integration and retain the normal rebuilding path for standalone parity retries. Test a failing candidate followed by a clean base replay.
 - [x] The new receipt flag cannot unblock the owed historical reconciliation (fixed in `f692d6451`, `5b7cf9968`, `194cc3cfb`, and `695fe1b40`)
   - P2, plan pass at `6ad14b9d9`, `scripts/review_pin.py:1340-1362`
   - Recommendation: Specify a supported recovery path that establishes the historical candidate and exact repair endpoint, including the existing review cap. Reproduce the old receipt shape in a regression and demonstrate that the intended reconciliation is admitted without treating an unverified historical README change as generated.
-- [x] Worker handoff still rejects generated-only review receipts (fixed in `b47ac601e`)
+- [x] Worker handoff still rejects generated-only review receipts (fixed in `6882b9334` and `b47ac601e`)
   - P2, plan pass at `6ad14b9d9`, `scripts/lane_bus.py:4366-4369`
   - Recommendation: Centralize the committed-candidate predicate and apply it to handoff and import validation as well. Preserve the index-tree check and exercise a generated-only receipt through a real handoff and import.
-- [x] The existing README comparison cannot establish that unstaged edits are generated (fixed in `b47ac601e` and `b70608a14`)
+- [x] The existing README comparison cannot establish that unstaged edits are generated (fixed in `6882b9334`, `b47ac601e`, and `b70608a14`)
   - P2, plan pass at `6ad14b9d9`, `.claude/hooks/section_commit_gate.py:1850-1864`
   - Recommendation: Extract the generated-region comparison into a bytes-based helper. Classify the actual working copy against HEAD during candidate capture, bind the classification and dirty paths to that capture, and reject staged divergence or concurrent changes. Test an unstaged manual edit with an unchanged index.
-- [x] Parent-only lock ownership leaves a running guest unprotected on cancellation (fixed in `b47ac601e`, `56495f49f`, `b70608a14`, and `4c58042dd`)
+- [x] Parent-only lock ownership leaves a running guest unprotected on cancellation (fixed in `6882b9334`, `56495f49f`, `b70608a14`, and `4c58042dd`)
   - P2, plan pass at `6ad14b9d9`, `scripts/overnight/verify_tier.py:294-309`
   - Recommendation: Keep lock ownership valid for the entire child lifetime and terminate and reap the active group on cancellation before releasing it. Add a cancellation regression that verifies a competing lock acquisition cannot succeed while the guest substitute remains active.
-- [x] Post-commit receipt lookup can consume the smoke hook's entire deadline (fixed in `b47ac601e`, `56495f49f`, and `b70608a14`)
+- [x] Post-commit receipt lookup can consume the smoke hook's entire deadline (fixed in `6882b9334`, `b47ac601e`, `56495f49f`, and `b70608a14`)
   - P2, plan pass at `6ad14b9d9`, `.claude/hooks/post_commit_smoketest_boot.py:178-197`
   - Recommendation: Give the post-commit ReceiptContext a bounded lookup allowance derived from the hook deadline, reserve time for the fallback smoke, and reuse its inventory across both checks. Test a stalled receipt lookup followed by a successful fallback within budget.
 
@@ -1101,18 +1101,28 @@ Section 19 (Integration checks follow the paths a batch touches) reached its rev
   - P2, reconciliation pass at `3484e487e`, `scripts/overnight/verify_tier.py:324-343`
   - Recommendation: Resolve both endpoints once to immutable commit IDs, classify their exact diff, and verify that the checkout still represents the tested commit before publishing success. Add a regression that advances HEAD between discovery and validation.
 
-- [ ] Submake-dependent compiler flags still collide
+- [x] Submake-dependent compiler flags still collide (fixed in `7cc5f9a20` and closed across Makefile-only vars)
   - P2, reconciliation pass at `b0acf1be6`, `scripts/overnight/receipts.py:403-406`
   - Recommendation: Reject context-dependent references such as MAKELEVEL and MAKECMDGOALS reachable from external image flags, or fingerprint their actual target and submake expansions. Add this collision as a regression.
-- [ ] A second cancellation can bypass group teardown
+- [x] A second cancellation can bypass group teardown (fixed in `7cc5f9a20` and closed via `in_communicate`-gated unconditional `finally:` teardown)
   - P2, reconciliation pass at `b0acf1be6`, `scripts/overnight/verify_tier.py:437-444`
   - Recommendation: Make cancellation handling idempotent as soon as the first signal is recorded. Defer subsequent signals throughout cleanup and test mixed SIGTERM/SIGINT delivery at teardown entry.
-- [ ] Section 23 still records completed work as outstanding
+- [x] Section 23 still records completed work as outstanding (fixed in `7cc5f9a20` and verified commit citations)
   - P2, reconciliation pass at `b0acf1be6`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:1084-1102`
   - Recommendation: Mark independently verified items complete with their evidence, retain the unresolved findings and section 59 stop obligation, and regenerate the plans.
-- [ ] Moving-HEAD regression passes before advancing HEAD
+- [x] Moving-HEAD regression passes before advancing HEAD (fixed in `7cc5f9a20`)
   - P3, reconciliation pass at `b0acf1be6`, `scripts/overnight/tests/test_section23_check_scope.py:1530-1543`
   - Recommendation: Pass ROOT explicitly through range discovery and checkout validation, assert that the callback advanced HEAD, and require the refusal diagnostic to identify the mismatched tip.
+
+- [ ] Submake-local expansion still produces identical build receipt keys
+  - P2, reconciliation pass at `7cc5f9a20`, `scripts/overnight/receipts.py:374-376`
+  - Recommendation: Fingerprint the effective flags in each image-producing Make context, or reject external references whose expansion cannot be established across those contexts. Add this collision using the real parent and UEFI Makefiles.
+- [ ] Cancellation can still interrupt timeout teardown before cleanup is protected
+  - P2, reconciliation pass at `7cc5f9a20`, `scripts/overnight/verify_tier.py:441-449`
+  - Recommendation: Make group cleanup unconditional for every unsuccessful spawn or wait path, including cancellation during exception entry. Add a regression that injects the first cancellation during timeout teardown and verifies child death before unlock.
+- [ ] Reconciled checklist attributes implementation to the wrong commit
+  - P3, reconciliation pass at `7cc5f9a20`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:1039-1047`
+  - Recommendation: Correct the implementation references to 6882b9334 and verify the other newly added commit annotations against their actual diffs.
 
 ---
 
@@ -2506,8 +2516,8 @@ Lane 14 ran as a standalone Codex session (`scripts/lane14/lane14.sh`, now retir
 > - Every admission (claim-next, claim-section, assign) decides inside its locked attempt from one current view of the primary checkout and lane map: protected rows refused (`_protected_row`, Q147), leases inferred strictly through `todo_fence`, the published branch and worktree the ones verified.
 > - Phase 5 (the SDK import) stays with main until section 46; lane 5's engine and claims are section 45.
 > **Verified:** 2026-12-13 | commit `1ce13639f` | 20/20 items, 2 plan findings moved to section 45 | build N/A (scripts and TODO only; lane 10 runs no OS build) | tests 484 passed on `1ce13639f` (bosun: watcher panes, integrator, lifecycle, four-lane, stop recovery, registry)
-> **Deferred:** [M] Lane 5 keeps the wrong model when only its engine switches (reason: lane 5 is its own section) -> XREF: 00-infrastructure/TODO-11 §45 (item: "A lane may name a model per engine" at line 2663)
-> **Deferred:** [M] Lane 5 cannot claim ready rows after its review debt (reason: lane 5 is its own section) -> XREF: 00-infrastructure/TODO-11 §45 (item: "Lane 5's claims: its pile" at line 2664)
+> **Deferred:** [M] Lane 5 keeps the wrong model when only its engine switches (reason: lane 5 is its own section) -> XREF: 00-infrastructure/TODO-11 §45 (item: "A lane may name a model per engine" at line 2686)
+> **Deferred:** [M] Lane 5 cannot claim ready rows after its review debt (reason: lane 5 is its own section) -> XREF: 00-infrastructure/TODO-11 §45 (item: "Lane 5's claims: its pile" at line 2687)
 > **Quality reviewed:** 2026-12-13 | Codex 22x (1 plan, 12 round, 1 performance, 1 completion, 7 reconciliation, the last 3 closing passes after the cap) | 44 of 46 findings fixed, 2 moved to section 45; the last closing reconciliation clean on `1ce13639f`; the one performance pass read `06b4105ab` (its five findings fixed), and the later admission fixes were read by rounds 8 to 12 and the closing passes, not by a second performance pass (caps spent) | scope: N/A (lane tooling; no kernel, boot or UI surface)
 ## 41. Review follow-up: Temporary lanes 11 to 13 for focus-plan work, with strict pins
 

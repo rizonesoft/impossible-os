@@ -1099,8 +1099,9 @@ def test_target_dependent_make_flag_and_empty_tool_overrides(
     assert receipts.check_build(repo)[0] is False
     monkeypatch.delenv("QUIET", raising=False)
 
-    # Context-dependent Make variables (MAKELEVEL, MAKECMDGOALS, CURDIR) reachable from external
-    # image flags (e.g. EXTRA_CFLAGS=-DBOOT_INFO_VERSION=$(MAKELEVEL)$(QUIET)) must fail closed.
+    # Context-dependent Make variables (MAKELEVEL, MAKECMDGOALS, CURDIR) and Makefile-only
+    # variables (like VERSION_MAJOR, which differs in submakes such as src/boot/uefi/Makefile)
+    # reachable from external image flags must fail closed.
     monkeypatch.setenv("QUIET", "0")
     monkeypatch.setenv("USER_CFLAGS", "-DBOOT_INFO_VERSION=$(MAKELEVEL)$(QUIET)")
     assert receipts.build_input_key(repo) is None
@@ -1109,6 +1110,12 @@ def test_target_dependent_make_flag_and_empty_tool_overrides(
     assert receipts.build_input_key(repo) is None
     assert receipts.check_build(repo)[0] is False
     monkeypatch.delenv("QUIET", raising=False)
+    monkeypatch.setenv("USER_CFLAGS", "-O2")
+    monkeypatch.setenv("EXTRA_CFLAGS", "-DBOOT_INFO_VERSION=$(VERSION_MAJOR)126")
+    assert receipts.build_input_key(REPO) is None
+    monkeypatch.setenv("EXTRA_CFLAGS", "-DBOOT_INFO_VERSION=261$(VERSION_MAJOR)")
+    assert receipts.build_input_key(REPO) is None
+    monkeypatch.delenv("EXTRA_CFLAGS", raising=False)
 
     # Restore USER_CFLAGS and verify explicitly empty CC, AS, LD each fail closed.
     monkeypatch.setenv("USER_CFLAGS", "-O2")
@@ -1440,6 +1447,38 @@ def test_sigterm_at_popen_spawn_boundary_still_reaps_child(tmp_path: Path, monke
     assert len(spawned_mixed) == 1
     with pytest.raises(ProcessLookupError):
         os.kill(spawned_mixed[0], 0)
+
+    # First cancellation (SIGTERM) arriving right after TimeoutExpired (at finally/teardown entry)
+    # must NOT interrupt `_stop_group(proc)`: child must still be killed and reaped before unlock.
+    spawned_to: list[int] = []
+    injected_to = False
+    monkeypatch.setattr(verify_tier.signal, "signal", orig_signal)
+
+    def _popen_timeout_then_term(*args, **kwargs):
+        p = orig_popen(*args, **kwargs)
+        spawned_to.append(p.pid)
+        orig_comm = p.communicate
+        def _comm_timeout(*cargs, **ckwargs):
+            nonlocal injected_to
+            if not injected_to and ckwargs.get("timeout") != 10:
+                injected_to = True
+                os.kill(os.getpid(), signal.SIGTERM)
+                raise subprocess.TimeoutExpired(args[0], 0.1)
+            return orig_comm(*cargs, **ckwargs)
+        p.communicate = _comm_timeout
+        return p
+
+    monkeypatch.setattr(verify_tier.subprocess, "Popen", _popen_timeout_then_term)
+    with pytest.raises((subprocess.TimeoutExpired, SystemExit)):
+        with verify_tier.boot_conf_lock(repo) as lfd:
+            verify_tier._run_group(
+                [sys.executable, "-c", "import time; time.sleep(30)"],
+                cwd=repo, timeout=10.0, pass_fds=(lfd,),
+            )
+    assert injected_to is True
+    assert len(spawned_to) == 1
+    with pytest.raises(ProcessLookupError):
+        os.kill(spawned_to[0], 0)
 
 
 def test_pclock_run_with_group_timeout_counts_startup_against_deadline(

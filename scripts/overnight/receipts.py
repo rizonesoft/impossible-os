@@ -407,9 +407,13 @@ def _resolve_external_make_refs(
                 remainder = _SIMPLE_MAKE_REF_RE.sub(_take, raw_val)
                 if "$" in remainder or (referenced & _MAKE_CONTEXT_VARS):
                     return None
-                # Do NOT subtract _MAKE_NOT_CONFIG here: if an image-producing flag explicitly
-                # references QUIET or another excluded name, traverse it so target-dependent
-                # expressions hidden inside that variable still fail closed.
+                # Every referenced variable in an external `$` expression must itself be externally
+                # supplied (in os.environ or MAKEFLAGS overrides) so its expansion is identical in
+                # the top-level Makefile and every submake (e.g. src/boot/uefi/Makefile). Any
+                # Makefile-only variable (like VERSION_MAJOR) fails closed.
+                for ref in referenced:
+                    if ref not in os.environ and ref not in overrides:
+                        return None
                 names.update(referenced)
 
 

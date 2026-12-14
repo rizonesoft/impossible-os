@@ -401,18 +401,18 @@ def _run_group(argv: list[str], cwd: Path, timeout: float, *,
     prev_term = None
     prev_int = None
     installed_sigs = False
-    in_spawn = False
-    in_teardown = False
+    in_communicate = False
     sig_received: int | None = None
     if threading.current_thread() is threading.main_thread():
         def _on_cancel(signum, _frame):
-            nonlocal sig_received
-            # Idempotent: once a cancellation or teardown has started, ignore subsequent
-            # signals so a second SIGINT/SIGTERM can never bypass `_stop_group(proc)`.
-            if sig_received is not None or in_teardown:
-                return
-            sig_received = signum
-            if not in_spawn:
+            nonlocal sig_received, in_communicate
+            if sig_received is None:
+                sig_received = signum
+            # Only raise while blocked inside primary `proc.communicate(...)`, and clear
+            # `in_communicate` first so NO signal (first or second) can ever interrupt `Popen`,
+            # `finally:` entry, `SIG_IGN` installation, or `_stop_group(proc)` teardown.
+            if in_communicate:
+                in_communicate = False
                 if signum == signal.SIGINT:
                     raise KeyboardInterrupt
                 raise SystemExit(128 + signum)
@@ -420,16 +420,13 @@ def _run_group(argv: list[str], cwd: Path, timeout: float, *,
         prev_int = signal.signal(signal.SIGINT, _on_cancel)
         installed_sigs = True
     proc = None
+    completed_ok = False
     abs_deadline = time.monotonic() + timeout
     try:
-        # Defer both SIGTERM and SIGINT across Popen so a signal arriving after child creation but
-        # before `proc` is assigned cannot escape `_stop_group(proc)` teardown or unlock a live check.
-        in_spawn = True
         # A check in its own group so the budget stops it and its children as one; it is waited on here.
         proc = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                 env=env, pass_fds=pass_fds,
                                 start_new_session=True)  # LIFECYCLE-WAIVER: stopped with its group on expiry
-        in_spawn = False
         if sig_received is not None:
             if sig_received == signal.SIGINT:
                 raise KeyboardInterrupt
@@ -437,23 +434,26 @@ def _run_group(argv: list[str], cwd: Path, timeout: float, *,
         comm_left = abs_deadline - time.monotonic()
         if comm_left <= 0.0:
             raise subprocess.TimeoutExpired(argv, timeout)
+        in_communicate = True
+        if sig_received is not None:
+            in_communicate = False
+            if sig_received == signal.SIGINT:
+                raise KeyboardInterrupt
+            raise SystemExit(128 + sig_received)
         out, err = proc.communicate(timeout=comm_left)
-    except BaseException:
-        in_spawn = False
-        in_teardown = True
-        if proc is not None:
-            # Ignore further SIGTERM/SIGINT during group teardown so cleanup always finishes and reaps.
+        in_communicate = False
+        completed_ok = True
+    finally:
+        in_communicate = False
+        if proc is not None and not completed_ok:
             if installed_sigs:
                 signal.signal(signal.SIGTERM, signal.SIG_IGN)
                 signal.signal(signal.SIGINT, signal.SIG_IGN)
             _stop_group(proc)
             try:
                 proc.communicate(timeout=10)
-            except subprocess.TimeoutExpired:
+            except BaseException:
                 pass  # deadline: the group is killed; a pipe a detached grandchild holds is abandoned
-        raise
-    finally:
-        in_teardown = False
         if installed_sigs:
             signal.signal(signal.SIGTERM, prev_term)
             signal.signal(signal.SIGINT, prev_int)
