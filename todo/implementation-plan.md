@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1084 of 2990 sections complete (36%).** 127 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1084 of 2991 sections complete (36%).** 128 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -578,7 +578,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [x]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes                                 | none       |    16 |
 | [x]  | `D00 T11 §22` | Receipt binding and worker handoff: transcript, lock and manifest fixes                              | none       |    20 |
 | [x]  | `D00 T11 §23` | Integration check scope: path equivalence, stalled checks and guest locks                            | none       |    53 |
-| [ ]  | `D00 T11 §31` | Shadow report: bounded line alignment                                                                | none       |     2 |
+| [/]  | `D00 T11 §31` | Shadow report: bounded line alignment                                                                | none       |     6 |
 | [ ]  | `D00 T11 §32` | Integrator checkout: symbolic targets and Git metadata trust                                         | none       |     3 |
 | [ ]  | `D00 T11 §34` | Scripted integrator: interrupted returns, rollback classing and push target                          | none       |     8 |
 | [ ]  | `D00 T11 §35` | Scripted integrator: rollback and polling performance                                                | none       |    15 |
@@ -606,6 +606,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D00 T11 §57` | Activate the integrator culprit judge replay (`anthropic/claude-opus-5-5` with the `integrator` key) | none       |     1 |
 | [ ]  | `D00 T11 §58` | Review follow-up: Receipt binding and worker handoff: transcript, lock and manifest fixes            | none       |     7 |
 | [ ]  | `D00 T11 §59` | Review follow-up: Integration check scope: path equivalence, stalled checks and guest locks          | none       |     3 |
+| [ ]  | `D00 T11 §60` | Review follow-up: Shadow report: bounded line alignment                                              | none       |     3 |
 | [ ]  | `D00 T12 §4`  | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated                 | none       |     4 |
 | [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                                                 | none       |    11 |
 | [x]  | `D00 T14 §9`  | The integrator reads each batch before it lands                                                      | none       |     5 |

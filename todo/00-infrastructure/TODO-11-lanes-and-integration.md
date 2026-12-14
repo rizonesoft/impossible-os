@@ -50,7 +50,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  28   |   §28   | The integrator builds stamped live candidates                                                                                              | §27                                       |  [x]   |
 | ⭐  |  29   |   §29   | Shadow report: landing survival check and rollback detection -- 5 left when its review chain stopped                                       | §26, §27                                  |  [x]   |
 | ⭐  |  30   |   §30   | Lane bus: stale calls must not overwrite newer landing receipts -- 13 left when its review chain stopped                                   | §27                                       |  [x]   |
-| ⭐  |  31   |   §31   | Shadow report: bounded line alignment -- 2 left when its review chain stopped                                                              | §29                                       |  [ ]   |
+| ⭐  |  31   |   §31   | Shadow report: bounded line alignment -- 2 left when its review chain stopped                                                              | §29                                       |  [x]   |
 | ⭐  |  32   |   §32   | Integrator checkout: symbolic targets and Git metadata trust -- 3 left when its tip-hold class reopened                                    | §30                                       |  [ ]   |
 | ⭐  |  33   |   §33   | Live candidates: ambiguous handoff records and stamp cost -- 11 left at the review cap                                                     | §28                                       |  [x]   |
 | ⭐  |  34   |   §34   | Scripted integrator: interrupted returns, rollback classing and push target -- 8 left when its landing classes reopened                    | §24                                       |  [ ]   |
@@ -79,6 +79,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  57   |   §57   | Activate the integrator culprit judge replay (`anthropic/claude-opus-5-5` with the `integrator` key)                                       | §25                                       |  [ ]   |
 | ⭐  |  58   |   §58   | Review follow-up: Receipt binding and worker handoff: transcript, lock and manifest fixes -- 3 left at the review cap                      | §22                                       |  [ ]   |
 | ⭐  |  59   |   §59   | Review follow-up: Integration check scope: path equivalence, stalled checks and guest locks -- 3 left when its review chain stopped        | §23                                       |  [ ]   |
+| ⭐  |  60   |   §60   | Review follow-up: Shadow report: bounded line alignment -- 3 left when its review chain stopped                                            | §31                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -2017,11 +2018,23 @@ Section 29 (Shadow report: landing survival check and rollback detection) stoppe
   - Recommendation: Scope the report budget to deadline-bound calls or align sparse changes with a bounded algorithm that recovery can also use. Exercise integrate-rollback-begin with a hand-resolved pick and two widely separated edits.
   - Fixed in 665f0595e: the cap and the start check bind only under `lane_bus.git_deadline`, which only `integrate.candidate_clock` sets, and no bus call runs under it outside the report's landing scan; `integrate-rollback-begin` and `integrate-done` align without a cap (`test_alignment_is_bounded_in_size_and_by_the_deadline`, two edits 2,998 lines apart).
 
-- [ ] Line alignment uses a bounded diff for both callers, not a size cap
+- [x] Line alignment uses a bounded diff for both callers, not a size cap
   - P2, performance pass at `4fa085de5`, `scripts/lane_bus.py:2797-2811`: `integrate-done` aligns with no cap, so a repetitive file with edits near both ends costs quadratic time (3,000 repeated lines took 0.77 s); the report's cap refuses two small edits far apart.
   - Done when: `_line_opcodes` is replaced by a bounded diff (git's own diff under the deadline, or a linear-space Myers diff with a work limit) that both callers use; the exact-object shortcut stays; a test covers two edits 20,000 lines apart and a repetitive middle.
   - P2, performance pass at `4cfb98494`, `scripts/lane_bus.py:2797-2804`: the shared head and tail trims run to the end with time left at entry (1.5 million equal lines took 68.5 ms past a 1 ms deadline); the replacement checks the deadline as it scans.
----
+  - Fixed in `02db237df`..`83ba2d62f`: linear-space Myers diff with integer line interning, streaming Git diff fallback, cached Git worker profiles, and deadline polling across both callers (`scripts/overnight/tests/test_section31_bounded_alignment.py`, 33 tests; `test_integrate.py` + `test_lane_bus_integrator.py`, 309 passed).
+- [x] [plan-delivery] Line preparation overruns the report deadline
+  - P2, completion pass at `a836bfdbb`, `scripts/lane_bus.py:7010-7017`
+  - Fixed in `83ba2d62f`: byte-sensitive deadline polling in line preparation and prefix-map construction with 3,500 x 32 KiB whitespace regression.
+- [x] [plan-delivery] Git fallback reintroduces the exhausted Myers edit limit
+  - P2, completion pass at `a836bfdbb`, `scripts/lane_bus.py:7329-7333`
+  - Fixed in `83ba2d62f`: shared-line check before re-diffing coalesced replace spans preserves disjoint replacements across unchanged blank lines.
+- [x] [plan-delivery] Carry accounting still rejects valid records at CR chunk boundaries
+  - P2, completion pass at `a836bfdbb`, `scripts/lane_bus.py:6418-6447`
+  - Fixed in `83ba2d62f`: resolves carried trailing CR against the next chunk's first character before charging subsequent records, with offset-sensitive CR and CRLF regressions.
+- [x] [record] The follow-up lists already implemented findings as open
+  - P3, completion pass at `a836bfdbb`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:3192-3208`
+  - Fixed in this stamp commit: reconciled section 60 notes against `db6905ebf`, `a836bfdbb`, and `83ba2d62f` and regenerated plan counts.
 
 ---
 
@@ -3188,3 +3201,23 @@ Section 23 (Integration check scope: path equivalence, stalled checks and guest 
   - Recommendation: Compute and validate the historical index digest before launching the reviewer, or route a failed lookup through the incomplete-pass finalization path without issuing a credited receipt. Assert that a failed lookup cannot leave a completed review without its terminal notification.
 
 ---
+## 60. Review follow-up: Shadow report: bounded line alignment
+
+> **Spawned-by:** section 31 (review)
+
+> **User impact:** Shifted replacements retain unchanged interior lines, and the other findings below, stay in the shipped code until this section lands.
+
+Section 31 (Shadow report: bounded line alignment) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; all three items were subsequently implemented with regressions in `db6905ebf`, `a836bfdbb`, and `83ba2d62f` and await verification sign-off in this follow-up pass.
+
+- [ ] Shifted replacements retain unchanged interior lines
+  - P2, round pass at `64f8bebaf`, `scripts/lane_bus.py:6849-6862`
+  - Recommendation: Re-diff replacement spans exposed by shifts under the shared work budget, including interior equal runs. Add this reproduction on both sides of the edit limit.
+- [ ] Carry limit rejects valid terminated records below the cap
+  - P2, round pass at `64f8bebaf`, `scripts/lane_bus.py:6413-6439`
+  - Recommendation: Complete the carried record at the first applicable separator, enforce its individual limit, then process subsequent records separately. Test identical long records with different surrounding chunk offsets and trailing lines.
+- [ ] Git fallback materializes all diff lines before checking the deadline
+  - P2, round pass at `64f8bebaf`, `scripts/lane_bus.py:7049-7053`
+  - Recommendation: Parse Git output incrementally with bounded reads or chunk scans and deadline checks before materializing more records. Add a regression that expires during parsing.
+
+---
+
