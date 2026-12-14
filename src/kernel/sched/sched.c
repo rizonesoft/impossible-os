@@ -820,9 +820,11 @@ static void sched_thread_cleanup_wait_state(struct thread *thr)
      * before mutex_release_on_retire() runs. */
     sched_wait_sub_detach_all_ex(thr, 1);
     for (;;) {
+        uint64_t outer_irq = local_irq_save();
         uint64_t sf;
         mutex_t *hm = (mutex_t *)0;
         void *pinned = (void *)0;
+        int stuck = 0;
 
         spin_lock_irqsave(&thr->wait_subs_lock, &sf);
         for (hm = thr->held_mutex_head; hm; hm = hm->held_next) {
@@ -835,17 +837,19 @@ static void sched_thread_cleanup_wait_state(struct thread *thr)
             }
         }
         spin_unlock_irqrestore(&thr->wait_subs_lock, sf);
-        if (!hm)
+        if (!hm) {
+            local_irq_restore(outer_irq);
             break;
+        }
         mutex_release_on_retire(hm, thr);
         if (pinned)
             ObDereferenceObject(pinned);
         spin_lock_irqsave(&thr->wait_subs_lock, &sf);
-        if (thr->held_mutex_head == hm) {
-            spin_unlock_irqrestore(&thr->wait_subs_lock, sf);
-            break;
-        }
+        stuck = (thr->held_mutex_head == hm);
         spin_unlock_irqrestore(&thr->wait_subs_lock, sf);
+        local_irq_restore(outer_irq);
+        if (stuck)
+            break;
     }
     task_abort_create_txn(thr);
 }
