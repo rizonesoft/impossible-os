@@ -568,7 +568,11 @@ retry_ordinary_handoff:
         }
     }
 
-    if (!handed_off && m->num_waiters == 0u) {
+    if (!handed_off && blocked_ord_seq == ~0ULL) {
+        /* All inline slots were dead/expired/stale; clear them before scanning
+         * the overflow FIFO so live overflow waiters participate in handoff
+         * and contribute to blocked_ord_seq. */
+        m->num_waiters = 0u;
         while (m->overflow_head) {
             struct thread *wthr = m->overflow_head;
             struct task *wt;
