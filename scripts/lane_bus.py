@@ -4072,6 +4072,7 @@ def _validate_astra_receipts(
     named_ids = set(receipts)
     section_jobs = _SectionJobs(todo_file, str(section), review_pin)
     with stream:
+        init_st = os.fstat(stream.fileno())
         for ln in stream:
             s = ln.strip()
             if not s:
@@ -4125,14 +4126,18 @@ def _validate_astra_receipts(
             changed = _git_output(git_tree, "diff", "--name-only", "-z", _covering_start() or base_sha, head_sha)
             paths = tuple(p for p in changed.split("\0") if p)
             st_before = os.lstat(manifest)
-            if not stat.S_ISREG(st_before.st_mode):
-                raise OSError(f"{manifest} is not a regular file")
+            if (not stat.S_ISREG(st_before.st_mode)
+                    or (st_before.st_dev, st_before.st_ino) != (init_st.st_dev, init_st.st_ino)
+                    or st_before.st_size < init_st.st_size):
+                raise OSError(f"{manifest} was replaced or truncated before spend lookup")
             cap = int(review_pin.section_cap(pin, manifest, todo_file, section, paths))
             closing = int(pin.get("closing_cap") or 0)
             spent = int(review_pin.spent_passes(manifest, todo_file, section, cap=cap + closing + 1))
             st_after = os.lstat(manifest)
-            if not stat.S_ISREG(st_after.st_mode) or (st_before.st_dev, st_before.st_ino) != (st_after.st_dev, st_after.st_ino):
-                raise OSError(f"{manifest} changed during spend lookup")
+            if (not stat.S_ISREG(st_after.st_mode)
+                    or (st_after.st_dev, st_after.st_ino) != (init_st.st_dev, init_st.st_ino)
+                    or st_after.st_size < init_st.st_size):
+                raise OSError(f"{manifest} was replaced or truncated during spend lookup")
             if spent == 0:
                 raise OSError(f"{manifest} reported 0 spent passes despite verified receipts")
             return spent, cap, closing

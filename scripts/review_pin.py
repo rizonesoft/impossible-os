@@ -951,8 +951,10 @@ def stop_records(manifest, todo, section):
 
 
 def append_stop_record(manifest, record):
-    """One ledger line, appended in a single write (O_APPEND keeps concurrent lines whole).
-    Opens with O_NOFOLLOW|O_NONBLOCK and verifies S_ISREG so a FIFO/symlink never blocks the bus."""
+    """One ledger line, appended under an exclusive descriptor flock with leading-newline recovery
+    if a prior interrupted write left an unterminated line. Opens with O_NOFOLLOW|O_NONBLOCK and
+    verifies S_ISREG so a FIFO/symlink never blocks the bus."""
+    import fcntl
     import json
     import os
     import stat
@@ -967,6 +969,10 @@ def append_stop_record(manifest, record):
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise Refused(f"{p} is not a regular file")
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        st = os.fstat(fd)
+        if st.st_size > 0 and os.pread(fd, 1, st.st_size - 1) != b"\n":
+            line = b"\n" + line
         view = memoryview(line)
         written = 0
         while written < len(view):

@@ -337,6 +337,30 @@ def test_failed_spend_lookup_raises_bus_retry_and_publishes_no_handoff(tmp_path:
         assert json.loads(handoffs_file.read_text(encoding="utf-8")).get("handoffs", {}) == {}
     manifest.write_bytes(manifest_backup)
 
+    # 1c. Replacing manifest with a smaller plan-only manifest before _spend() -> BusRetry (exit 75), no publish.
+    monkeypatch.undo()
+    _bind_env()
+    plan_only = json.dumps(rows[0]) + "\n"
+    orig_load_pin_for_swap = review_pin.load_pin
+    swapped = {"done": False}
+
+    def swap_before_spend(p=fixture_pin_path):
+        if not swapped["done"]:
+            swapped["done"] = True
+            tmp_m = manifest.with_suffix(".swap")
+            tmp_m.write_text(plan_only, encoding="utf-8")
+            os.replace(tmp_m, manifest)
+        return orig_load_pin_for_swap(p)
+
+    monkeypatch.setattr(review_pin, "load_pin", swap_before_spend)
+    with pytest.raises(lane_bus.BusRetry) as ei_swap:
+        lane_bus.cmd_handoff(args, primary)
+    assert ei_swap.value.code == 75
+    assert "review spend" in str(ei_swap.value)
+    if handoffs_file.exists():
+        assert json.loads(handoffs_file.read_text(encoding="utf-8")).get("handoffs", {}) == {}
+    manifest.write_bytes(manifest_backup)
+
     # 2. Capped control: without spend failure, the capped worker hands off plan-only (review_carry=False).
     monkeypatch.undo()
     _bind_env()
@@ -835,3 +859,14 @@ def test_fifo_stop_ledger_fails_promptly_on_read_and_append(tmp_path: Path):
         review_pin.spent_passes(link_m, "todo/a.md", 1)
     with pytest.raises(review_pin.Refused):
         review_pin.newest_receipts(link_m, "todo/a.md", 1, ("round",))
+
+    # Appending to an unterminated stop ledger preserves the existing record (inserts leading newline).
+    unterm_rev = tmp_path / "unterm" / review_pin.REVIEWS_TAIL
+    unterm_rev.mkdir(parents=True)
+    unterm_m = unterm_rev / "manifest.jsonl"
+    unterm_m.write_text("", encoding="utf-8")
+    unterm_stops = review_pin.stops_path(unterm_m)
+    unterm_stops.write_text('{"todo": "todo/a.md", "section": 1, "trigger": "first"}', encoding="utf-8")
+    review_pin.append_stop_record(unterm_m, {"todo": "todo/a.md", "section": 1, "trigger": "second"})
+    recs = review_pin.stop_records(unterm_m, "todo/a.md", 1)
+    assert [r["trigger"] for r in recs] == ["first", "second"]
