@@ -157,7 +157,8 @@ typedef struct {
 
 static atomic_t     s_uia_init_state = ATOMIC_INIT(UIA_INIT_UNINIT);
 static atomic_t     s_uia_rebuild_busy = ATOMIC_INIT(0);
-#define UIA_DIRTY_FULL_BIT  (1ULL << 32)
+#define UIA_DIRTY_FULL_BIT   (1ULL << 32)
+#define UIA_DIRTY_RETIRE_BIT (1ULL << 33)
 static volatile uint64_t s_uia_dirty_bits = 0ULL;
 static uia_state_t *s_uia = (uia_state_t *)0;
 static uintptr_t    s_uia_phys = 0;
@@ -170,6 +171,13 @@ void ui_access_mark_dirty(int32_t window_handle)
                        ? UIA_DIRTY_FULL_BIT
                        : (1ULL << (uint32_t)window_handle);
     (void)__atomic_or_fetch(&s_uia_dirty_bits, bit, __ATOMIC_RELEASE);
+}
+
+void ui_access_mark_retirement_dirty(void)
+{
+    (void)__atomic_or_fetch(&s_uia_dirty_bits,
+                            UIA_DIRTY_FULL_BIT | UIA_DIRTY_RETIRE_BIT,
+                            __ATOMIC_RELEASE);
 }
 
 /* ---- String helpers ---- */
@@ -1967,7 +1975,7 @@ int ui_access_unregister_text_provider(int32_t window_handle, uint32_t window_ge
 
 /* ---- Full & per-window tree rebuild ---- */
 
-static uint32_t uia_rebuild_tree_impl(int quiet)
+static uint32_t uia_rebuild_tree_impl(int quiet, int *out_ok)
 {
     uint64_t lflags;
     int32_t foc_wh = -1;
@@ -1986,13 +1994,17 @@ static uint32_t uia_rebuild_tree_impl(int quiet)
     uint32_t out_rev;
     uint32_t snap_publish_seq = 0u;
 
+    if (out_ok)
+        *out_ok = 0;
     if (atomic_read(&s_uia_init_state) == UIA_INIT_UNINIT)
         ui_access_init();
     if (!ui_access_ready())
         return 0u;
 
     if (atomic_cmpxchg(&s_uia_rebuild_busy, 0, 1) != 0) {
-        ui_access_mark_dirty(-1);
+        /* Do not arm UIA_DIRTY_FULL_BIT on recursive provider calls (preserves
+         * partial-rebuild provider isolation); genuine lifecycle retirements
+         * already armed UIA_DIRTY_RETIRE_BIT before entering. */
         spin_lock_irqsave(&s_uia_lock, &lflags);
         out_nodes = s_uia->node_count;
         spin_unlock_irqrestore(&s_uia_lock, lflags);
@@ -2000,6 +2012,10 @@ static uint32_t uia_rebuild_tree_impl(int quiet)
             klog(LOG_WARN, "UIA", "reentrant tree rebuild skipped");
         return out_nodes;
     }
+
+    /* Consume pending dirty bits now that we own s_uia_rebuild_busy so mutations
+     * arriving during capture re-arm cleanly without clearing an outer owner's bits. */
+    (void)__atomic_exchange_n(&s_uia_dirty_bits, 0ULL, __ATOMIC_ACQ_REL);
 
     /* 1. Capture coherent WM focus + complete window membership + controls + text surfaces
      * OUTSIDE s_uia_lock. Validate focus_rev, ctrl_rev, ALL window slot generations (catching
@@ -2074,6 +2090,17 @@ static uint32_t uia_rebuild_tree_impl(int quiet)
 
     /* 2. Build into stage_nodes under s_uia_lock in O(N), then commit atomically. */
     spin_lock_irqsave(&s_uia_lock, &lflags);
+
+    /* Reject an obsolete capture whose focus revision predates a newer live publication
+     * (e.g. a focused custom child published on another CPU between validation and lock). */
+    if (s_uia->active_foc_rev != 0u &&
+        (int32_t)(foc_rev - s_uia->active_foc_rev) < 0) {
+        out_nodes = s_uia->node_count;
+        spin_unlock_irqrestore(&s_uia_lock, lflags);
+        atomic_set(&s_uia_rebuild_busy, 0);
+        ui_access_mark_dirty(-1);
+        return out_nodes;
+    }
 
     custom_count = uia_collect_custom_preorder_locked(s_uia->nodes, UI_NODE_ID_ROOT,
                                                       0, -1, win_count,
@@ -2154,38 +2181,46 @@ static uint32_t uia_rebuild_tree_impl(int quiet)
     atomic_set(&s_uia_rebuild_busy, 0);
 
     if (build_rc != UI_ACCESS_OK) {
+        /* Preserve pending work so freeing capacity later recovers via dirty flush. */
+        ui_access_mark_dirty(-1);
         if (!quiet) {
             klog(LOG_WARN, "UIA", "tree rebuild aborted (pool exhausted); preserved rev=%u nodes=%u",
                  (uint64_t)out_rev, (uint64_t)out_nodes);
         }
-    } else if (!quiet) {
-        klog(LOG_INFO, "UIA", "tree rebuild nodes=%u rev=%u",
-             (uint64_t)out_nodes, (uint64_t)out_rev);
+    } else {
+        if (out_ok)
+            *out_ok = 1;
+        if (!quiet) {
+            klog(LOG_INFO, "UIA", "tree rebuild nodes=%u rev=%u",
+                 (uint64_t)out_nodes, (uint64_t)out_rev);
+        }
     }
     return out_nodes;
 }
 
 uint32_t ui_access_rebuild_tree(void)
 {
-    uint32_t n;
-    (void)__atomic_exchange_n(&s_uia_dirty_bits, 0ULL, __ATOMIC_ACQ_REL);
-    n = uia_rebuild_tree_impl(0);
-    if (__atomic_load_n(&s_uia_dirty_bits, __ATOMIC_ACQUIRE) != 0ULL)
+    int ok = 0;
+    uint32_t n = uia_rebuild_tree_impl(0, &ok);
+    if (ok && (__atomic_load_n(&s_uia_dirty_bits, __ATOMIC_ACQUIRE) & UIA_DIRTY_RETIRE_BIT) != 0ULL) {
         ui_access_flush_dirty_quiet();
+        n = ui_access_get_node_count();
+    }
     return n;
 }
 
 uint32_t ui_access_rebuild_tree_quiet(void)
 {
-    uint32_t n;
-    (void)__atomic_exchange_n(&s_uia_dirty_bits, 0ULL, __ATOMIC_ACQ_REL);
-    n = uia_rebuild_tree_impl(1);
-    if (__atomic_load_n(&s_uia_dirty_bits, __ATOMIC_ACQUIRE) != 0ULL)
+    int ok = 0;
+    uint32_t n = uia_rebuild_tree_impl(1, &ok);
+    if (ok && (__atomic_load_n(&s_uia_dirty_bits, __ATOMIC_ACQUIRE) & UIA_DIRTY_RETIRE_BIT) != 0ULL) {
         ui_access_flush_dirty_quiet();
+        n = ui_access_get_node_count();
+    }
     return n;
 }
 
-static uint32_t uia_rebuild_window_impl(int32_t window_handle, int quiet)
+static uint32_t uia_rebuild_window_impl(int32_t window_handle, int quiet, int *out_ok)
 {
     uint64_t lflags;
     int32_t foc_wh = -1;
@@ -2203,8 +2238,10 @@ static uint32_t uia_rebuild_window_impl(int32_t window_handle, int quiet)
     uint32_t out_rev;
     uint32_t snap_publish_seq = 0u;
 
+    if (out_ok)
+        *out_ok = 0;
     if (window_handle < 0)
-        return uia_rebuild_tree_impl(quiet);
+        return uia_rebuild_tree_impl(quiet, out_ok);
 
     if (atomic_read(&s_uia_init_state) == UIA_INIT_UNINIT)
         ui_access_init();
@@ -2212,7 +2249,6 @@ static uint32_t uia_rebuild_window_impl(int32_t window_handle, int quiet)
         return 0u;
 
     if (atomic_cmpxchg(&s_uia_rebuild_busy, 0, 1) != 0) {
-        ui_access_mark_dirty(window_handle);
         spin_lock_irqsave(&s_uia_lock, &lflags);
         out_nodes = s_uia->node_count;
         spin_unlock_irqrestore(&s_uia_lock, lflags);
@@ -2221,6 +2257,11 @@ static uint32_t uia_rebuild_window_impl(int32_t window_handle, int quiet)
                  (int64_t)window_handle);
         }
         return out_nodes;
+    }
+
+    if (window_handle >= 0 && window_handle < WM_MAX_WINDOWS) {
+        (void)__atomic_and_fetch(&s_uia_dirty_bits, ~(1ULL << (uint32_t)window_handle),
+                                 __ATOMIC_ACQ_REL);
     }
 
     /* 1. Capture ONLY target window + current WM focus OUTSIDE s_uia_lock with bounded
@@ -2328,6 +2369,15 @@ static uint32_t uia_rebuild_window_impl(int32_t window_handle, int quiet)
          *    reconcile focused destination window B via the shared builder without invoking
          *    B's text provider), then commit atomically. */
         spin_lock_irqsave(&s_uia_lock, &lflags);
+
+        if (s_uia->active_foc_rev != 0u &&
+            (int32_t)(foc_rev - s_uia->active_foc_rev) < 0) {
+            out_nodes = s_uia->node_count;
+            spin_unlock_irqrestore(&s_uia_lock, lflags);
+            atomic_set(&s_uia_rebuild_busy, 0);
+            ui_access_mark_dirty(window_handle);
+            return out_nodes;
+        }
 
         memcpy(s_uia->stage_nodes, s_uia->nodes, sizeof(s_uia->stage_nodes));
         memcpy(s_uia->stage_meta, s_uia->node_meta, sizeof(s_uia->stage_meta));
@@ -2568,23 +2618,26 @@ static uint32_t uia_rebuild_window_impl(int32_t window_handle, int quiet)
     spin_unlock_irqrestore(&s_uia_lock, lflags);
     atomic_set(&s_uia_rebuild_busy, 0);
 
-    if (build_rc != UI_ACCESS_OK && !quiet) {
-        klog(LOG_WARN, "UIA", "window rebuild aborted (wh=%d pool exhausted); preserved rev=%u",
-             (int64_t)window_handle, (uint64_t)out_rev);
+    if (build_rc != UI_ACCESS_OK) {
+        ui_access_mark_dirty(window_handle);
+        if (!quiet) {
+            klog(LOG_WARN, "UIA", "window rebuild aborted (wh=%d pool exhausted); preserved rev=%u",
+                 (int64_t)window_handle, (uint64_t)out_rev);
+        }
+    } else if (out_ok) {
+        *out_ok = 1;
     }
     return out_nodes;
 }
 
 uint32_t ui_access_rebuild_window(int32_t window_handle)
 {
-    uint32_t n;
-    if (window_handle >= 0 && window_handle < WM_MAX_WINDOWS) {
-        (void)__atomic_and_fetch(&s_uia_dirty_bits, ~(1ULL << (uint32_t)window_handle),
-                                 __ATOMIC_ACQ_REL);
-    }
-    n = uia_rebuild_window_impl(window_handle, 0);
-    if ((__atomic_load_n(&s_uia_dirty_bits, __ATOMIC_ACQUIRE) & UIA_DIRTY_FULL_BIT) != 0ULL)
+    int ok = 0;
+    uint32_t n = uia_rebuild_window_impl(window_handle, 0, &ok);
+    if (ok && (__atomic_load_n(&s_uia_dirty_bits, __ATOMIC_ACQUIRE) & UIA_DIRTY_RETIRE_BIT) != 0ULL) {
         ui_access_flush_dirty_quiet();
+        n = ui_access_get_node_count();
+    }
     return n;
 }
 
@@ -2597,22 +2650,28 @@ void ui_access_flush_dirty_quiet(void)
     if (!ui_access_ready())
         return;
     for (iter = 0; iter < 2; iter++) {
-        uint64_t bits = __atomic_exchange_n(&s_uia_dirty_bits, 0ULL, __ATOMIC_ACQ_REL);
+        uint64_t bits = __atomic_load_n(&s_uia_dirty_bits, __ATOMIC_ACQUIRE);
         uint32_t mask;
+        int ok = 0;
         if (bits == 0ULL)
             return;
         mask = (uint32_t)(bits & 0xFFFFFFFFULL);
-        if ((bits & UIA_DIRTY_FULL_BIT) != 0ULL || (mask & (mask - 1u)) != 0u) {
-            (void)uia_rebuild_tree_impl(1);
+        if ((bits & (UIA_DIRTY_FULL_BIT | UIA_DIRTY_RETIRE_BIT)) != 0ULL ||
+            (mask & (mask - 1u)) != 0u) {
+            (void)uia_rebuild_tree_impl(1, &ok);
         } else {
             int32_t wh = 0;
             while (wh < WM_MAX_WINDOWS && ((mask >> (uint32_t)wh) & 1u) == 0u)
                 wh++;
             if (wh < WM_MAX_WINDOWS)
-                (void)uia_rebuild_window_impl(wh, 1);
+                (void)uia_rebuild_window_impl(wh, 1, &ok);
             else
-                (void)uia_rebuild_tree_impl(1);
+                (void)uia_rebuild_tree_impl(1, &ok);
         }
+        /* Stop immediately on busy/aborted rebuild so pending bits stay armed
+         * for the owning rebuild or next capacity-freeing flush. */
+        if (!ok)
+            return;
         if (__atomic_load_n(&s_uia_dirty_bits, __ATOMIC_ACQUIRE) == 0ULL)
             return;
     }

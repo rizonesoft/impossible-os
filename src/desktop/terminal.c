@@ -462,21 +462,48 @@ static int term_ui_text_provider(int32_t window_handle, uint32_t window_gen,
         }
     }
 
-    for (r = 0; r <= last_row && r < rows && pos + 1u < UI_ACCESS_VALUE_MAX; r++) {
-        int end_c = cols - 1;
-        if (col_off + end_c >= TERM_MAX_COLS)
-            end_c = TERM_MAX_COLS - col_off - 1;
-        while (end_c >= 0 &&
-               (term_cells[r][col_off + end_c] == ' ' ||
-                term_cells[r][col_off + end_c] == '\0')) {
-            end_c--;
+    {
+        int first_row = last_row;
+        uint32_t total_bytes = 0u;
+        int row_end[TERM_MAX_ROWS];
+
+        for (r = 0; r <= last_row && r < rows; r++) {
+            int end_c = cols - 1;
+            if (col_off + end_c >= TERM_MAX_COLS)
+                end_c = TERM_MAX_COLS - col_off - 1;
+            while (end_c >= 0 &&
+                   (term_cells[r][col_off + end_c] == ' ' ||
+                    term_cells[r][col_off + end_c] == '\0')) {
+                end_c--;
+            }
+            row_end[r] = end_c;
         }
-        for (c = 0; c <= end_c && pos + 1u < UI_ACCESS_VALUE_MAX; c++) {
-            char ch = term_cells[r][col_off + c];
-            out->text[pos++] = (ch >= 0x20 && ch < 0x7F) ? ch : ' ';
+
+        /* Fit as many trailing rows ending at last_row (including cursor_row) as
+         * possible into UI_ACCESS_VALUE_MAX - 1 bytes so recent output and the
+         * active prompt are never silently dropped, and keep caret_row coherent. */
+        for (r = last_row; r >= 0; r--) {
+            uint32_t rlen = (row_end[r] >= 0) ? (uint32_t)(row_end[r] + 1) : 0u;
+            uint32_t sep = (r < last_row) ? 1u : 0u;
+            if (r < last_row && total_bytes + rlen + sep >= UI_ACCESS_VALUE_MAX)
+                break;
+            total_bytes += rlen + sep;
+            first_row = r;
         }
-        if (r < last_row && pos + 1u < UI_ACCESS_VALUE_MAX)
-            out->text[pos++] = '\n';
+        if (cursor_row >= first_row && cursor_row < rows)
+            out->caret_row = (uint32_t)(cursor_row - first_row);
+        else
+            out->caret_row = 0u;
+
+        for (r = first_row; r <= last_row && r < rows && pos + 1u < UI_ACCESS_VALUE_MAX; r++) {
+            int end_c = row_end[r];
+            for (c = 0; c <= end_c && pos + 1u < UI_ACCESS_VALUE_MAX; c++) {
+                char ch = term_cells[r][col_off + c];
+                out->text[pos++] = (ch >= 0x20 && ch < 0x7F) ? ch : ' ';
+            }
+            if (r < last_row && pos + 1u < UI_ACCESS_VALUE_MAX)
+                out->text[pos++] = '\n';
+        }
     }
     out->text[pos] = '\0';
     spin_unlock_irqrestore(&term_grid_lock, gflags);

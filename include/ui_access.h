@@ -263,6 +263,11 @@ uint32_t ui_access_rebuild_tree_quiet(void);
  * desktop/focus/lifecycle rebuild. Drained quietly by ui_access_flush_dirty_quiet(). */
 void ui_access_mark_dirty(int32_t window_handle);
 
+/* Mark a lifecycle window retirement dirty (distinguished from recursive
+ * provider rebuild requests so partial rebuilds drain genuine retirements
+ * without breaking provider isolation). */
+void ui_access_mark_retirement_dirty(void);
+
 /* Drain any pending dirty semantic mutations quietly (zero work when clean;
  * zero synchronous serial logging). Re-arms pending flags if busy/incoherent. */
 void ui_access_flush_dirty_quiet(void);

@@ -140,6 +140,25 @@ Create the canonical semantic tree that turns windows and controls into accessib
   - P3, reconciliation pass at `1ee0bc094`, `todo/08-graphics-ui/TODO-07-ui-accessibility-automation-ime.md:196-202`
   - Resolution: Updated Section 1 line 100 (removed obsolete retry description), distinguished API-level vs production-lifecycle tests in lines 83/86, and updated Section 7's User impact statement to reflect all 6 items resolved in Section 1.
 
+- [/] Reentrant refresh invokes unrelated providers and breaks an existing regression
+  - P2, reconciliation pass at `9ad1bff99`, `src/desktop/ui_access_tree.c:2585-2588`
+  - Resolution: Separated `UIA_DIRTY_RETIRE_BIT` (`ui_access_mark_retirement_dirty()`) from recursive provider rebuild calls; busy reentrant calls no longer arm `UIA_DIRTY_FULL_BIT`, and `ui_access_rebuild_window()` drains synchronously only for `UIA_DIRTY_RETIRE_BIT`, preserving partial-rebuild provider isolation.
+- [/] An older rebuild can still erase a newer custom focus publication
+  - P2, reconciliation pass at `9ad1bff99`, `src/desktop/ui_access_tree.c:2131-2146`
+  - Resolution: Both `uia_rebuild_tree_impl()` and `uia_rebuild_window_impl()` now check `(int32_t)(foc_rev - s_uia->active_foc_rev) < 0` under `s_uia_lock` before staging/committing, aborting and requeuing dirty work if a newer focus publication already landed.
+- [/] Pool exhaustion consumes dirty work without scheduling recovery
+  - P2, reconciliation pass at `9ad1bff99`, `src/desktop/ui_access_tree.c:2599-2617`
+  - Resolution: `uia_rebuild_tree_impl()` and `uia_rebuild_window_impl()` now re-arm dirty bits on pool exhaustion and return `ok = 0` so `ui_access_flush_dirty_quiet()` stops until capacity is freed; verified via `ui_access_flush_dirty_quiet()` recovery in `test_uia_custom_subtrees_churn_and_rollback`.
+- [/] Rebuild wrappers return the node count from before pending retirement
+  - P2, reconciliation pass at `9ad1bff99`, `src/desktop/ui_access_tree.c:2585-2588`
+  - Resolution: `ui_access_rebuild_tree()`, `ui_access_rebuild_tree_quiet()`, and `ui_access_rebuild_window()` now return `ui_access_get_node_count()` after draining `UIA_DIRTY_RETIRE_BIT`; asserted in `test_uia_production_terminal_and_dirty_sync`.
+- [/] Terminal text silently drops visible output beyond 255 bytes
+  - P2, reconciliation pass at `9ad1bff99`, `src/desktop/terminal.c:465-482`
+  - Resolution: `term_ui_text_provider()` now anchors the exported text window to the trailing visible rows ending at `last_row` (including `cursor_row` and the active prompt) within `UI_ACCESS_VALUE_MAX - 1` bytes and adjusts `caret_row = cursor_row - first_row` coherently; covered by >255-byte multi-row regression in `test_uia_production_terminal_and_dirty_sync`.
+- [/] The narrowed Terminal regression does not verify viewport slicing or exact-width wrap
+  - P3, reconciliation pass at `9ad1bff99`, `src/kernel/test/test_ui_access.c:1930-1940`
+  - Resolution: `test_uia_production_terminal_and_dirty_sync` now writes a 20-char line before shrinking to 80px (10 cols) and asserts `caret_col == 9u` (`cols - 1`), presence of visible `"ABCDEFGHIJ"`, and absence of hidden `"0123456789"`.
+
 ## 2. Provider/Query API, Focus/Hit-Test Lookup, and Accessibility Events
 
 Add the programmatic API that lets screen readers, automation tools, and Win32k consumers query and react to the semantic tree.

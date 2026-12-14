@@ -1760,14 +1760,15 @@ static void test_uia_custom_subtrees_churn_and_rollback(void)
             TEST_ASSERT(0, "get root children after rollback");
         }
 
-        /* Free one filler node -> capture rev_after_remove, then retry distinct-target partial rebuild */
+        /* Free one filler node -> verify production dirty drain recovers w_extra
+         * without requiring an explicit rebuild call. */
         TEST_ASSERT_EQ(ui_access_remove_subtree(first_filler), UI_ACCESS_OK, "free one filler");
         rev_after_remove = ui_access_get_tree_revision();
-        (void)ui_access_rebuild_window(w1);
+        ui_access_flush_dirty_quiet();
         TEST_ASSERT(ui_access_get_tree_revision() > rev_after_remove,
-                    "distinct-target partial retry advanced rev");
+                    "dirty drain recovered after freeing slot");
         TEST_ASSERT(ui_access_find_window_node(w_extra, wm_get_window_generation(w_extra)) != UI_NODE_ID_NONE,
-                    "overflow destination window published after freeing slot");
+                    "overflow destination window published via dirty drain after freeing slot");
     }
 
     uia_test_teardown();
@@ -1927,17 +1928,45 @@ static void test_uia_production_terminal_and_dirty_sync(void)
     TEST_ASSERT_EQ(strcmp(ts_node.value.text, "Hi"), 0, "terminal output reflected via dirty flush");
     TEST_ASSERT_EQ(ts_node.value.caret_col, 2u, "terminal caret col matches output");
 
-    /* 3. Narrowed viewport + exact-width caret clamping: caret_col stays < cols. */
+    /* 3. Populate wide line BEFORE shrinking to 80px (10 cols), then verify exact
+     * horizontal viewport slice (hidden prefix omitted) and exact-width caret clamping. */
+    terminal_putchar('\n');
+    {
+        const char *wide = "0123456789ABCDEFGHIJ";
+        int i;
+        for (i = 0; wide[i]; i++)
+            terminal_putchar(wide[i]);
+    }
     wm_resize_window(s_term_test_wh, 80u, 80u);
     terminal_on_window_resized(s_term_test_wh, tgen, 80u, 80u);
-    {
-        int i;
-        for (i = 0; i < 12; i++)
-            terminal_putchar((char)('a' + i));
-    }
     ui_access_flush_dirty_quiet();
     TEST_ASSERT_EQ(ui_access_get_node(ts_id, &ts_node), UI_ACCESS_OK, "get narrowed terminal node");
-    TEST_ASSERT(ts_node.value.caret_col < (uint32_t)TERM_COLS, "narrowed caret col within viewport");
+    TEST_ASSERT_EQ(ts_node.value.caret_col, 9u, "narrowed exact-width caret clamped to cols-1");
+    TEST_ASSERT(strstr(ts_node.value.text, "ABCDEFGHIJ") != (const char *)0,
+                "narrowed viewport exposes visible rightmost slice");
+    TEST_ASSERT(strstr(ts_node.value.text, "0123456789") == (const char *)0,
+                "narrowed viewport omits hidden left columns");
+
+    /* 3b. Exceed 255 visible bytes across multiple rows: trailing rows and active
+     * prompt must remain present with coherent caret_row. */
+    wm_resize_window(s_term_test_wh, 640u, 384u);
+    terminal_on_window_resized(s_term_test_wh, tgen, 640u, 384u);
+    {
+        int r, c;
+        for (r = 0; r < 6; r++) {
+            terminal_putchar('\n');
+            for (c = 0; c < 50; c++)
+                terminal_putchar((char)('A' + (r % 26)));
+        }
+        terminal_putchar('\n');
+        terminal_putchar('C');
+        terminal_putchar('>');
+    }
+    ui_access_flush_dirty_quiet();
+    TEST_ASSERT_EQ(ui_access_get_node(ts_id, &ts_node), UI_ACCESS_OK, "get >255B terminal node");
+    TEST_ASSERT(strstr(ts_node.value.text, "C>") != (const char *)0,
+                "active prompt preserved when viewport exceeds 255 bytes");
+    TEST_ASSERT(ts_node.value.caret_row < 6u, "caret_row coherent with trailing slice");
 
     /* 4. terminal_close() unregisters provider and retires text surface node. */
     terminal_close();
@@ -1979,7 +2008,11 @@ static void test_uia_production_terminal_and_dirty_sync(void)
     bc.fired = 0;
     TEST_ASSERT_EQ(ui_access_register_text_provider(w_fg, g_fg, uia_busy_close_provider, &bc),
                    UI_ACCESS_OK, "register busy-close provider on fg");
-    (void)ui_access_rebuild_window(w_fg);
+    {
+        uint32_t ret_cnt = ui_access_rebuild_window(w_fg);
+        TEST_ASSERT_EQ(ret_cnt, ui_access_get_node_count(),
+                       "busy-close rebuild returns final post-drain node count");
+    }
     TEST_ASSERT_EQ(bc.fired, 1, "busy-close provider fired during partial rebuild");
     TEST_ASSERT_EQ(ui_access_find_window_node(w_bg, g_bg), UI_NODE_ID_NONE,
                    "bg window retired despite overlapping partial rebuild");
