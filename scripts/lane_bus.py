@@ -6602,12 +6602,23 @@ def _myers_diff(
         out.append(("equal", a1_mid, a1, b1_mid, b1))
 
 
-def _coalesce_opcodes(raw: list[tuple[str, int, int, int, int]]) -> list[tuple[str, int, int, int, int]]:
+def _coalesce_opcodes(
+    raw: list[tuple[str, int, int, int, int]],
+    work_ctr: list[int] | None = None,
+) -> list[tuple[str, int, int, int, int]]:
     """Collapse adjacent equal runs and collapse each maximal uninterrupted non-equal run into one opcode."""
     ops: list[tuple[str, int, int, int, int]] = []
     idx = 0
     n = len(raw)
     while idx < n:
+        if work_ctr is not None:
+            work_ctr[0] += 1
+            if (work_ctr[0] & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
+                _check_align_deadline()
+            if work_ctr[0] > ALIGN_MAX_WORK:
+                raise AlignBudgetError(f"opcode coalescing exceeded work limit ({ALIGN_MAX_WORK} steps)")
+        elif (idx & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
+            _check_align_deadline()
         tag, i1, i2, j1, j2 = raw[idx]
         if i1 == i2 and j1 == j2:
             idx += 1
@@ -6624,6 +6635,14 @@ def _coalesce_opcodes(raw: list[tuple[str, int, int, int, int]]) -> list[tuple[s
         r_i1, r_i2, r_j1, r_j2 = i1, i2, j1, j2
         idx += 1
         while idx < n:
+            if work_ctr is not None:
+                work_ctr[0] += 1
+                if (work_ctr[0] & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
+                    _check_align_deadline()
+                if work_ctr[0] > ALIGN_MAX_WORK:
+                    raise AlignBudgetError(f"opcode coalescing exceeded work limit ({ALIGN_MAX_WORK} steps)")
+            elif (idx & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
+                _check_align_deadline()
             nt, ni1, ni2, nj1, nj2 = raw[idx]
             if ni1 == ni2 and nj1 == nj2:
                 idx += 1
@@ -6660,18 +6679,31 @@ def _seq_equal_bounded(
 
 def _normalize_equal_runs(
     a: list[str], b: list[str], ops: list[tuple[str, int, int, int, int]],
+    work_ctr: list[int] | None = None,
 ) -> list[tuple[str, int, int, int, int]]:
     """Shift equal runs of repeated lines or multi-line blocks toward zero index displacement (i == j)
     in BOTH legal directions until fixpoint (revisiting neighbors once space opens up), preserving unchanged
     positions with zero slice copies and strict work/deadline accounting."""
+    _check_align_deadline()
     if len(ops) < 2:
         return ops
-    work = list(ops)
-    work_ctr = [0]
+    if work_ctr is None:
+        work_ctr = [0]
+    work: list[tuple[str, int, int, int, int]] = []
+    for off in range(0, len(ops), ALIGN_DEADLINE_STRIDE):
+        _check_align_deadline()
+        chunk = ops[off:off + ALIGN_DEADLINE_STRIDE]
+        work_ctr[0] += len(chunk)
+        if work_ctr[0] > ALIGN_MAX_WORK:
+            raise AlignBudgetError(f"equal-run normalization exceeded work limit ({ALIGN_MAX_WORK} steps)")
+        work.extend(chunk)
     while work_ctr[0] <= ALIGN_MAX_WORK:
         pass_changed = False
         idx = 0
         while idx < len(work):
+            work_ctr[0] += 1
+            if (work_ctr[0] & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
+                _check_align_deadline()
             if work_ctr[0] > ALIGN_MAX_WORK:
                 break
             tag, ei1, ei2, ej1, ej2 = work[idx]
@@ -6764,9 +6796,10 @@ def _normalize_equal_runs(
             idx += 1
         if not pass_changed:
             break
-        work = _coalesce_opcodes(work)
+        work = _coalesce_opcodes(work, work_ctr=work_ctr)
     if work_ctr[0] > ALIGN_MAX_WORK:
         raise AlignBudgetError(f"equal-run normalization exceeded work limit ({ALIGN_MAX_WORK} steps)")
+    _check_align_deadline()
     return work
 
 
@@ -7005,26 +7038,85 @@ def _norm_prefix_map(lines: list[str]) -> list[int]:
 
 
 def _translate_ops_to_norm(
-    ops: list[tuple[str, int, int, int, int]], map_a: list[int], map_b: list[int],
+    ops: list[tuple[str, int, int, int, int]],
+    map_a: list[int],
+    map_b: list[int],
+    a_norm: list[str],
+    b_norm: list[str],
+    work_ctr: list[int],
 ) -> list[tuple[str, int, int, int, int]]:
-    """Project raw-line opcodes into blank-stripped normalized coordinates."""
-    proj: list[tuple[str, int, int, int, int]] = []
+    """Project raw-line opcodes into blank-stripped normalized coordinates and refine any projected
+    replace span (trimming common prefix/suffix, and running bounded Myers on spans coalesced across
+    blank lines) so blank-line alignment never manufactures false replacement overlap."""
+    proj: list[tuple[str, int, int, int, int, bool]] = []
     for idx, (tag, i1, i2, j1, j2) in enumerate(ops):
-        if (idx & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
+        work_ctr[0] += 1
+        if (work_ctr[0] & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
             _check_align_deadline()
+        if work_ctr[0] > ALIGN_MAX_WORK:
+            raise AlignBudgetError(f"opcode projection exceeded work limit ({ALIGN_MAX_WORK} steps)")
         ni1, ni2 = map_a[i1], map_a[i2]
         nj1, nj2 = map_b[j1], map_b[j2]
         if ni1 == ni2 and nj1 == nj2:
             continue
         if tag == "equal":
-            proj.append(("equal", ni1, ni2, nj1, nj2))
-        elif ni1 == ni2:
-            proj.append(("insert", ni1, ni2, nj1, nj2))
-        elif nj1 == nj2:
-            proj.append(("delete", ni1, ni2, nj1, nj2))
+            if proj and proj[-1][0] == "equal":
+                _, pi1, _pi2, pj1, _pj2, _ = proj[-1]
+                proj[-1] = ("equal", pi1, ni2, pj1, nj2, False)
+            else:
+                proj.append(("equal", ni1, ni2, nj1, nj2, False))
         else:
-            proj.append(("replace", ni1, ni2, nj1, nj2))
-    return _coalesce_opcodes(proj)
+            if proj and proj[-1][0] != "equal":
+                _, pi1, _pi2, pj1, _pj2, _ = proj[-1]
+                ntag = "insert" if pi1 == ni2 else ("delete" if pj1 == nj2 else "replace")
+                proj[-1] = (ntag, pi1, ni2, pj1, nj2, True)
+            else:
+                ntag = "insert" if ni1 == ni2 else ("delete" if nj1 == nj2 else "replace")
+                proj.append((ntag, ni1, ni2, nj1, nj2, False))
+
+    refined: list[tuple[str, int, int, int, int]] = []
+    for tag, i1, i2, j1, j2, coalesced in proj:
+        work_ctr[0] += 1
+        if (work_ctr[0] & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
+            _check_align_deadline()
+        if work_ctr[0] > ALIGN_MAX_WORK:
+            raise AlignBudgetError(f"opcode refinement exceeded work limit ({ALIGN_MAX_WORK} steps)")
+        if tag != "replace":
+            refined.append((tag, i1, i2, j1, j2))
+            continue
+        # Strip any common normalized prefix/suffix exposed when blank lines were removed.
+        pi1, pi2, pj1, pj2 = i1, i2, j1, j2
+        while pi1 < pi2 and pj1 < pj2 and a_norm[pi1] == b_norm[pj1]:
+            work_ctr[0] += 1
+            if (work_ctr[0] & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
+                _check_align_deadline()
+            if work_ctr[0] > ALIGN_MAX_WORK:
+                raise AlignBudgetError(f"opcode refinement exceeded work limit ({ALIGN_MAX_WORK} steps)")
+            pi1 += 1
+            pj1 += 1
+        if pi1 > i1:
+            refined.append(("equal", i1, pi1, j1, pj1))
+        suf_a, suf_b = pi2, pj2
+        while suf_a > pi1 and suf_b > pj1 and a_norm[suf_a - 1] == b_norm[suf_b - 1]:
+            work_ctr[0] += 1
+            if (work_ctr[0] & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
+                _check_align_deadline()
+            if work_ctr[0] > ALIGN_MAX_WORK:
+                raise AlignBudgetError(f"opcode refinement exceeded work limit ({ALIGN_MAX_WORK} steps)")
+            suf_a -= 1
+            suf_b -= 1
+        if pi1 < suf_a and pj1 < suf_b:
+            if coalesced:
+                _myers_diff(a_norm, pi1, suf_a, b_norm, pj1, suf_b, ALIGN_MAX_EDITS, work_ctr, refined)
+            else:
+                refined.append(("replace", pi1, suf_a, pj1, suf_b))
+        elif pi1 < suf_a:
+            refined.append(("delete", pi1, suf_a, pj1, suf_b))
+        elif pj1 < suf_b:
+            refined.append(("insert", pi1, suf_a, pj1, suf_b))
+        if suf_a < pi2:
+            refined.append(("equal", suf_a, pi2, suf_b, pj2))
+    return _coalesce_opcodes(refined, work_ctr=work_ctr)
 
 
 def _ops_overlap_worker_indexed(
@@ -7038,22 +7130,24 @@ def _ops_overlap_worker_indexed(
     cand_ops: list[tuple[str, int, int, int, int]],
     *,
     norm_set_fn,
+    work_ctr: list[int] | None = None,
 ) -> bool:
     """Indexed O(R log R) overlap check between candidate opcodes and worker delta with shared work budget."""
     run_starts = [r[0] for r in equal_runs]
     rep_sorted = sorted(w_rep, key=lambda r: r[0])
     rep_starts = [r[0] for r in rep_sorted]
     ins_keys = sorted(w_ins.keys())
-    work_ctr = 0
-    next_deadline_at = ALIGN_DEADLINE_STRIDE
+    if work_ctr is None:
+        work_ctr = [0]
+    next_deadline_at = work_ctr[0] + ALIGN_DEADLINE_STRIDE
 
     def _charge(n: int = 1) -> None:
-        nonlocal work_ctr, next_deadline_at
-        work_ctr += n
-        if work_ctr >= next_deadline_at:
+        nonlocal next_deadline_at
+        work_ctr[0] += n
+        if work_ctr[0] >= next_deadline_at:
             _check_align_deadline()
-            next_deadline_at = work_ctr + ALIGN_DEADLINE_STRIDE
-        if work_ctr > ALIGN_MAX_WORK:
+            next_deadline_at = work_ctr[0] + ALIGN_DEADLINE_STRIDE
+        if work_ctr[0] > ALIGN_MAX_WORK:
             raise AlignBudgetError(f"overlap matching exceeded work limit ({ALIGN_MAX_WORK} steps)")
 
     def _bounded_added_set(start: int, end: int) -> set[str]:
@@ -7169,14 +7263,19 @@ def _ops_overlap_worker_indexed(
     return False
 
 
+_NON_LF_LINE_BREAKS = ("\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029")
+
+
 def _assert_git_compatible_line_endings(lines: list[str], path: str) -> None:
-    """Git diff splits records only on LF, while Python splitlines splits on bare CR too.
-    Refuse fallback alignment (raising AlignBudgetError) when a blob contains bare CR record terminators."""
+    """Git diff splits records only on LF, while Python splitlines splits on CR, VT, FF, FS/GS/RS,
+    NEL, and Unicode LS/PS. Refuse fallback alignment (raising AlignBudgetError) whenever any record
+    uses a non-LF Python line separator."""
+    last = len(lines) - 1
     for idx, ln in enumerate(lines):
         if (idx & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
             _check_align_deadline()
-        if ln.endswith("\r"):
-            raise AlignBudgetError(f"bare CR line endings in {path!r} are incompatible with git diff coordinates")
+        if ln.endswith(_NON_LF_LINE_BREAKS) or (idx < last and not ln.endswith("\n")):
+            raise AlignBudgetError(f"non-LF record separator in {path!r} is incompatible with git diff coordinates")
 
 
 def _single_path_overlaps_delta_git(
@@ -7184,8 +7283,8 @@ def _single_path_overlaps_delta_git(
     worker_base: str, worker_head: str, *, strip_empty: bool,
 ) -> bool:
     """Bounded C-level git-diff fallback when pure-Python alignment exceeds ALIGN_MAX_EDITS / ALIGN_MAX_WORK.
-    Validates LF-compatible record boundaries, normalizes equal runs identically to the Python matcher, and
-    enforces a shared work and deadline budget across worker profile construction and indexed candidate matching."""
+    Validates LF-compatible record boundaries, refines and normalizes equal runs identically to the Python
+    matcher, and enforces a single shared work and deadline budget across all fallback phases."""
     _, w_base_lines = _git_blob_lines(repo_root, worker_base, path, keepends=True) if worker_base else (False, [])
     _, w_head_lines = _git_blob_lines(repo_root, worker_head, path, keepends=True) if worker_head else (False, [])
     _, s_base_lines = _git_blob_lines(repo_root, sha_parent, path, keepends=True) if sha_parent else (False, [])
@@ -7203,18 +7302,19 @@ def _single_path_overlaps_delta_git(
         repo_root, sha_parent, sha, path, len(s_base_lines), len(s_head_lines), ignore_cr=strip_empty,
     )
 
+    work_ctr = [0]
     if strip_empty:
         map_wb = _norm_prefix_map(w_base_lines)
         map_wh = _norm_prefix_map(w_head_lines)
         map_sb = _norm_prefix_map(s_base_lines)
         map_sh = _norm_prefix_map(s_head_lines)
-        w_ops = _translate_ops_to_norm(w_ops_raw, map_wb, map_wh)
-        b_ops = _translate_ops_to_norm(b_ops_raw, map_wb, map_sb)
-        c_ops = _translate_ops_to_norm(c_ops_raw, map_sb, map_sh)
         w_base_norm = _prepare_lines(w_base_lines, strip_empty=True, strip_eol=True)
         w_head_norm = _prepare_lines(w_head_lines, strip_empty=True, strip_eol=True)
         s_base_norm = _prepare_lines(s_base_lines, strip_empty=True, strip_eol=True)
         s_head_norm = _prepare_lines(s_head_lines, strip_empty=True, strip_eol=True)
+        w_ops = _translate_ops_to_norm(w_ops_raw, map_wb, map_wh, w_base_norm, w_head_norm, work_ctr)
+        b_ops = _translate_ops_to_norm(b_ops_raw, map_wb, map_sb, w_base_norm, s_base_norm, work_ctr)
+        c_ops = _translate_ops_to_norm(c_ops_raw, map_sb, map_sh, s_base_norm, s_head_norm, work_ctr)
         base_len, s_base_len = map_wb[-1], map_sb[-1]
     else:
         w_ops, b_ops, c_ops = w_ops_raw, b_ops_raw, c_ops_raw
@@ -7222,22 +7322,21 @@ def _single_path_overlaps_delta_git(
         s_base_norm, s_head_norm = s_base_lines, s_head_lines
         base_len, s_base_len = len(w_base_lines), len(s_base_lines)
 
-    # Apply the same bounded fixpoint equal-run normalization as the Python matcher.
-    w_ops = _normalize_equal_runs(w_base_norm, w_head_norm, w_ops)
-    b_ops = _normalize_equal_runs(w_base_norm, s_base_norm, b_ops)
-    c_ops = _normalize_equal_runs(s_base_norm, s_head_norm, c_ops)
+    # Apply the same bounded fixpoint equal-run normalization as the Python matcher under the shared budget.
+    w_ops = _normalize_equal_runs(w_base_norm, w_head_norm, w_ops, work_ctr=work_ctr)
+    b_ops = _normalize_equal_runs(w_base_norm, s_base_norm, b_ops, work_ctr=work_ctr)
+    c_ops = _normalize_equal_runs(s_base_norm, s_head_norm, c_ops, work_ctr=work_ctr)
 
-    # Build worker profile sets and deletion indices incrementally under the shared deadline and work budget.
-    prep_work = 0
-    next_dl = ALIGN_DEADLINE_STRIDE
+    # Build worker profile sets and deletion indices incrementally under the SAME shared deadline and work budget.
+    next_dl = work_ctr[0] + ALIGN_DEADLINE_STRIDE
 
     def _prep_charge(n: int = 1) -> None:
-        nonlocal prep_work, next_dl
-        prep_work += n
-        if prep_work >= next_dl:
+        nonlocal next_dl
+        work_ctr[0] += n
+        if work_ctr[0] >= next_dl:
             _check_align_deadline()
-            next_dl = prep_work + ALIGN_DEADLINE_STRIDE
-        if prep_work > ALIGN_MAX_WORK:
+            next_dl = work_ctr[0] + ALIGN_DEADLINE_STRIDE
+        if work_ctr[0] > ALIGN_MAX_WORK:
             raise AlignBudgetError(f"worker profile preparation exceeded work limit ({ALIGN_MAX_WORK} steps)")
 
     w_del: set[int] = set()
@@ -7264,7 +7363,8 @@ def _single_path_overlaps_delta_git(
         return False
     equal_runs = [(si1, si2, bi1 - si1) for tag, bi1, bi2, si1, si2 in b_ops if tag == "equal" and si2 > si1]
     return _ops_overlap_worker_indexed(
-        w_del, w_rep, w_ins, base_len, s_base_len, s_head_norm, equal_runs, c_ops, norm_set_fn=set,
+        w_del, w_rep, w_ins, base_len, s_base_len, s_head_norm, equal_runs, c_ops,
+        norm_set_fn=set, work_ctr=work_ctr,
     )
 
 

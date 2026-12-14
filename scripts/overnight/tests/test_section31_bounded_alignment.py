@@ -643,22 +643,123 @@ def test_git_fallback_normalizes_repeated_runs_and_refuses_cr_only_and_bounds_wo
     _git(repo, "add", "src/cr.c")
     _git(repo, "commit", "-q", "-m", "cr work")
     cr_w = _git(repo, "rev-parse", "HEAD")
-    with pytest.raises(lane_bus.AlignBudgetError, match="bare CR"):
+    with pytest.raises(lane_bus.AlignBudgetError, match="non-LF"):
         lane_bus._single_path_overlaps_delta_git(repo, cr_w, cr_b, "src/cr.c", cr_b, cr_w, strip_empty=True)
 
-    # 3. Worker-side million-line replacement hunk in Git fallback must abort promptly under 1 ms deadline.
+    # 3. Worker-side million-line replacement hunk in Git fallback must abort inside worker profile prep
+    #    (not earlier during line-ending validation), with an equal base mapping.
     n = 1_000_000
     w_head = [f"w_{i}\n" for i in range(n)]
+    state = {"diff_calls": 0, "expired": False}
+
+    def _fake_diff(r, ra, rb, p, la, lb, ignore_cr=False):
+        state["diff_calls"] += 1
+        if ra == "wb" and rb == "sb":
+            return [("equal", 0, la, 0, lb)]
+        return [("replace", 0, la, 0, lb)]
+
+    real_monotonic = time.monotonic
+
+    def _clock():
+        # Stay before deadline through line-ending validation and all 3 diff calls, then expire once prep starts.
+        if state["diff_calls"] >= 3:
+            state["expired"] = True
+            return 100.0
+        return 10.0
+
     monkeypatch.setattr(
         lane_bus, "_git_blob_lines",
         lambda r, rev, p, keepends=True: (True, w_head if rev == "wh" else ["x\n"]),
     )
-    monkeypatch.setattr(
-        lane_bus, "_git_diff_opcodes_for_revs",
-        lambda r, ra, rb, p, la, lb, ignore_cr=False: [("replace", 0, la, 0, lb)] if ra != rb else [("equal", 0, la, 0, lb)],
-    )
+    monkeypatch.setattr(lane_bus, "_git_diff_opcodes_for_revs", _fake_diff)
+    monkeypatch.setattr(lane_bus.time, "monotonic", _clock)
+    with lane_bus.git_deadline(50.0):
+        with pytest.raises(subprocess.TimeoutExpired):
+            lane_bus._single_path_overlaps_delta_git(Path("."), "sh", "sb", "big.c", "wb", "wh", strip_empty=False)
+    monkeypatch.setattr(lane_bus.time, "monotonic", real_monotonic)
+    assert state["diff_calls"] == 3 and state["expired"] is True
+
+
+def test_git_fallback_refuses_non_cr_record_separators(tmp_path):
+    """Form feed, vertical tab, and Unicode line/paragraph separators must raise AlignBudgetError
+    rather than corrupting Git LF coordinates into false overlap."""
+    for name, sep in (("ff", "\f"), ("vt", "\v"), ("ls", "\u2028")):
+        sub = tmp_path / name
+        sub.mkdir()
+        repo = _init_repo(sub)
+        base = _commit(repo, {"src/s.c": f"a{sep}b\nc\n"}, "base")
+        _git(repo, "checkout", "-q", "-b", f"w-{name}", base)
+        w_sha = _commit(
+            repo,
+            {"src/s.c": f"a{sep}b\ny\n" + "Z\n" * (lane_bus.ALIGN_MAX_EDITS + 5)},
+            "worker",
+        )
+        _git(repo, "checkout", "-q", "main")
+        m_sha = _commit(repo, {"src/s.c": f"a{sep}b\nq\n"}, "unrelated main")
+        with pytest.raises(lane_bus.AlignBudgetError, match="non-LF"):
+            lane_bus._single_path_overlaps_delta_mode(
+                repo, m_sha, base, "src/s.c", {}, base, w_sha, strip_empty=True,
+            )
+
+
+def test_blank_line_projection_refines_coalesced_replace_both_sides_of_limit(tmp_path):
+    """Base A\\n\\n\\nC\\nB\\n, worker \\n\\nA\\nX\\nB\\n, unrelated main X\\n\\n\\nC\\nB\\n must return False
+    both below and above ALIGN_MAX_EDITS (Git fallback must not coalesce [A, C] -> [A, X])."""
+    for over_limit in (False, True):
+        sub = tmp_path / ("over" if over_limit else "under")
+        sub.mkdir()
+        repo = _init_repo(sub)
+        base = _commit(repo, {"src/bl.c": "A\n\n\nC\nB\n"}, "base")
+        _git(repo, "checkout", "-q", "-b", "w", base)
+        extra = "Z\n" * (lane_bus.ALIGN_MAX_EDITS + 5) if over_limit else ""
+        w_sha = _commit(repo, {"src/bl.c": "\n\nA\nX\nB\n" + extra}, "worker")
+        _git(repo, "checkout", "-q", "main")
+        m_sha = _commit(repo, {"src/bl.c": "X\n\n\nC\nB\n"}, "unrelated main")
+        assert lane_bus._single_path_overlaps_delta_mode(
+            repo, m_sha, base, "src/bl.c", {}, base, w_sha, strip_empty=True,
+        ) is False
+
+
+def test_normalize_equal_runs_aborts_on_zero_displacement_deadline():
+    """Fragmented zero-displacement alternating opcodes must still check the deadline and abort promptly."""
+    n = 100_000
+    a = ["a"] * (2 * n)
+    b = ["a"] * (2 * n)
+    ops = []
+    for i in range(0, 2 * n, 2):
+        ops.append(("replace", i, i + 1, i, i + 1))
+        ops.append(("equal", i + 1, i + 2, i + 1, i + 2))
     t0 = time.monotonic()
     with lane_bus.git_deadline(t0 + 0.001):
         with pytest.raises(subprocess.TimeoutExpired):
-            lane_bus._single_path_overlaps_delta_git(Path("."), "sh", "sb", "big.c", "wb", "wh", strip_empty=False)
+            lane_bus._normalize_equal_runs(a, b, ops)
     assert (time.monotonic() - t0) < 0.05
+
+
+def test_git_fallback_shares_work_budget_between_prep_and_matching(monkeypatch):
+    """Two disjoint 1,000,001-line replacements (worker prep + candidate matching) exceed the single
+    2,000,000-step shared budget and must raise AlignBudgetError instead of returning False."""
+    half = (lane_bus.ALIGN_MAX_WORK // 2) + 1
+    w_head = [f"w_{i}\n" for i in range(half)]
+    s_head = [f"s_{i}\n" for i in range(half)]
+    base_lines = ["b\n"] * 4
+
+    def _fake_blob(r, rev, p, keepends=True):
+        if rev == "wh":
+            return (True, w_head)
+        if rev == "sh":
+            return (True, s_head)
+        return (True, base_lines)
+
+    def _fake_diff(r, ra, rb, p, la, lb, ignore_cr=False):
+        if ra == "wb" and rb == "wh":
+            return [("replace", 0, 1, 0, lb), ("equal", 1, la, lb, lb)]
+        if ra == "wb" and rb == "sb":
+            return [("equal", 0, la, 0, lb)]
+        # Candidate replaces a disjoint base line with half new lines.
+        return [("equal", 0, 2, 0, 2), ("replace", 2, 3, 2, lb)]
+
+    monkeypatch.setattr(lane_bus, "_git_blob_lines", _fake_blob)
+    monkeypatch.setattr(lane_bus, "_git_diff_opcodes_for_revs", _fake_diff)
+    with pytest.raises(lane_bus.AlignBudgetError, match="work limit"):
+        lane_bus._single_path_overlaps_delta_git(Path("."), "sh", "sb", "shared.c", "wb", "wh", strip_empty=False)
