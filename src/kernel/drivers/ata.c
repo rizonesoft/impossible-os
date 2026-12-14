@@ -103,64 +103,58 @@ static volatile uint8_t s_ata_test_release; /* the test lets the holder go */
 static uint32_t s_ata_test_hold_ms;         /* the holder's own hold, 0 = until released */
 #endif
 
-/* Whether a wait that started at `start` (uptime_ns) has spent its budget.
- * With no clock running (uptime_ns reads 0) the 1 ms sleeps are counted. */
-static int ata_channel_expired(uint64_t start, uint32_t sleeps, uint32_t wait_ms)
+/* Whether a take that started at `start` (uptime_ns) has spent its budget.
+ * With no clock running nothing was waited for, so nothing is spent. */
+static int ata_channel_expired(uint64_t start, uint32_t wait_ms)
 {
     uint64_t now = uptime_ns();
 
 #ifdef KERNEL_TESTS
     now += s_ata_test_skew_ns;
 #endif
-    if (start != 0 || now != 0)
-        return now - start >= (uint64_t)wait_ms * 1000000ull;
-    return sleeps >= wait_ms;
+    if (start == 0 && now == 0)
+        return 0;
+    return now - start >= (uint64_t)wait_ms * 1000000ull;
 }
 
-/* A caller that can sleep: a thread, at PASSIVE or APC level, with
- * interrupts on, and a clock to bound the sleep. Early boot and a caller at
- * a raised IRQL poll instead. */
+/* A caller that can sleep: a thread at PASSIVE or APC level, with a clock
+ * to bound the sleep. Interrupts may be off, as they are in a system call
+ * entered through INT 0x2E or INT 0x80: the wait blocks the thread and
+ * switches away, and the threads that run meanwhile have them on. */
 static int ata_channel_can_block(uint64_t start)
 {
-    return start != 0 && irqs_enabled() && KeGetCurrentIrql() <= APC_LEVEL && thread_current() != NULL;
+    return start != 0 && KeGetCurrentIrql() <= APC_LEVEL && thread_current() != NULL;
 }
 
 static int ata_channel_take(void)
 {
-    uint32_t wait_ms = s_ata_channel_wait_ms, sleeps = 0;
+    uint32_t wait_ms = s_ata_channel_wait_ms;
     uint64_t start = uptime_ns();
     int got;
 
-    /* The budget is elapsed time on the monotonic clock: a sleep_ms(1) lasts
-     * a whole timer tick (10 ms at 100 Hz), so counting sleeps would stretch
-     * a five-second budget to fifty. A caller that gets the channel past its
-     * budget gives it back even if it just came free: the caller has been
-     * told how long a transaction may wait, and starting one late breaks
-     * that. The budget is judged after the channel is taken, not before: a
-     * caller preempted between a check and taking it would otherwise start
-     * late. A zero budget takes a free channel at once. */
+    /* The budget is elapsed time on the monotonic clock. A caller that gets
+     * the channel past its budget gives it back even if it just came free:
+     * the caller has been told how long a transaction may wait, and starting
+     * one late breaks that. The budget is judged after the channel is taken,
+     * not before: a caller preempted between a check and taking it would
+     * otherwise start late. A caller that cannot sleep (early boot, a raised
+     * IRQL) tries once and fails on contention: polling would hold the CPU
+     * the owner needs, with a clock that may not advance while it polls. */
 #ifdef KERNEL_TESTS
     if (s_ata_test_skew_at == ATA_TEST_SKEW_BEFORE)
         s_ata_test_skew_ns = (uint64_t)wait_ms * 1000000ull;
 #endif
-    if (wait_ms == 0) {
-        got = mutex_trylock(&s_ata_channel);
-    } else if (ata_channel_can_block(start)) {
+    if (wait_ms != 0 && ata_channel_can_block(start))
         got = mutex_lock_deadline(&s_ata_channel, start + (uint64_t)wait_ms * 1000000ull);
-    } else {
-        for (got = 0; !(got = mutex_trylock(&s_ata_channel)); sleeps++) {
-            if (ata_channel_expired(start, sleeps, wait_ms))
-                break;
-            sleep_ms(1);
-        }
-    }
+    else
+        got = mutex_trylock(&s_ata_channel);
     if (!got)
         return -1;
 #ifdef KERNEL_TESTS
     if (s_ata_test_skew_at == ATA_TEST_SKEW_AFTER)
         s_ata_test_skew_ns = (uint64_t)wait_ms * 1000000ull;
 #endif
-    if (wait_ms != 0 && ata_channel_expired(start, sleeps, wait_ms)) {
+    if (wait_ms != 0 && ata_channel_expired(start, wait_ms)) {
         mutex_unlock(&s_ata_channel);
         return -1;
     }
