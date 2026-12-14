@@ -29,6 +29,7 @@ title: "TODO-14 -- Worker Hosts"
 | ⭐  |   7   |   §7    | The lanes move to their hosts, measured before and after            | §4, §5, §6                   |  [ ]   |
 | ⭐  |   8   |   §8    | The integrator trial and its rollout                                | §7, TODO-11 §21, TODO-11 §25 |  [ ]   |
 | ⭐  |   9   |   §9    | The integrator reads each batch before it lands                     | §8                           |  [ ]   |
+| ⭐  |  10   |   §10   | The integration read goes live after its replay                     | §9                           |  [ ]   |
 
 ## 1. bosun-srv: Ubuntu Server install and tailnet join
 
@@ -181,5 +182,18 @@ Operator decision 2026-12-14: the integrator gets the integration read that main
   - It checks conflicts with other sections or main, drift from a cited design spec, scope outside the section, and changed shared contracts (ABI, lane map, plan, orchestrator-only files)
 - [ ] Kernel and boot handoffs (`DEEP_PATHS`) get the deeper read; one judge call per batch
 - [ ] A reject goes back through `integrate-reject` at stage `integration-read`, so the lane gets an ordinary fix request
-- [ ] The read is report-only until a replay on past sent-back handoffs is recorded in `.conclave/mechanics.json`
+- [ ] The read ships report-only: it records what it would have rejected beside each batch, and rejects nothing
 - [ ] Its spend counts against the judge's daily cap; a judge failure lands the batch on the mechanical gates alone
+
+## 10. The integration read goes live after its replay
+
+> **Spawned-by:** root
+> **User impact:** until this lands, the integration read only reports; this section is the switchover, kept separate so it is not forgotten once section 9 ships.
+
+Operator decision 2026-12-14: prove the read before it acts, and make the switchover its own section. The read runs report-only beside section 8's shadow on the same handoffs, and turns on with the integrator's own switchover.
+
+- [ ] Build the replay set: past handoffs main sent back or reverted, from the lane bus history, each with its known answer
+- [ ] Run `integration-read` over the replay set and record the result in `.conclave/mechanics.json`
+- [ ] Compare its report-only verdicts on the shadow handoffs with main's own reads, and record agreement and misses in `todo/answers.md`
+- [ ] Switch the read to acting (rejects become fix requests) once the replay passes, recorded with what reversing it costs
+- [ ] Main stops its own diff read for integrator-landed batches, keeping it only for `route: main` handoffs
