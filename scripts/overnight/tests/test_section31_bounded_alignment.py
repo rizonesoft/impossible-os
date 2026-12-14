@@ -479,8 +479,8 @@ def test_bidirectional_block_normalization_and_bounded_failed_shifts(tmp_path):
         repo, unrel_sha, b_sha, "src/blk.c", {}, b_sha, w_sha, strip_empty=True,
     ) is False
 
-    # Failed normalization shifts must respect the deadline (deleted prefix [Z] + 500*A + 200k*C).
-    suf = ["A\n"] + ["C\n"] * 200_000
+    # Failed normalization shifts must respect the deadline/work budget (500*A + 200k*A + C fails at block end).
+    suf = ["A\n"] * 200_000 + ["C\n"]
     a_seq = ["Z\n"] + ["A\n"] * 500 + suf
     b_seq = ["Q\n"] + suf
     t0 = time.monotonic()
@@ -829,16 +829,76 @@ def test_decode_blob_bounds_unterminated_line_and_finalization_deadline(monkeypa
     monkeypatch.setattr(lane_bus.time, "monotonic", real_monotonic)
 
 
-def test_indexed_matcher_checks_deadline_during_index_construction():
-    """Constructing run_starts / rep_starts / ins_keys for 60,000 intervals must check the deadline
-    incrementally instead of running unchecked before matching begins."""
+def test_indexed_matcher_checks_deadline_during_index_construction(monkeypatch):
+    """Constructing run_starts / rep_starts / ins_keys must check the deadline incrementally and stop
+    partway through traversal instead of consuming all entries before checking."""
     n = 60_000
-    equal_runs = [(i * 2, i * 2 + 1, 0) for i in range(n)]
-    w_rep = [(i * 2, i * 2 + 1, {f"v{i}"}) for i in range(n)]
+    seen = {"runs": 0}
+
+    class _TrackedRuns:
+        def __iter__(self):
+            for i in range(n):
+                seen["runs"] += 1
+                yield (i * 2, i * 2 + 1, 0)
+
+    real_monotonic = time.monotonic
+
+    def _clock():
+        return 100.0 if seen["runs"] >= lane_bus.ALIGN_DEADLINE_STRIDE else 10.0
+
+    monkeypatch.setattr(lane_bus.time, "monotonic", _clock)
+    with lane_bus.git_deadline(50.0):
+        with pytest.raises(subprocess.TimeoutExpired):
+            lane_bus._ops_overlap_worker_indexed(
+                set(), [], {}, n * 2, n * 2, ["x"], _TrackedRuns(), [], norm_set_fn=set,
+            )
+    monkeypatch.setattr(lane_bus.time, "monotonic", real_monotonic)
+    assert lane_bus.ALIGN_DEADLINE_STRIDE <= seen["runs"] < n
+
+
+def test_post_shift_interior_equal_refinement_both_sides_of_limit(tmp_path):
+    """Base [A,B,C,blank,blank,blank,B,C,D,E], worker [A,blank,blank,blank,B,C,X,C,Y,E],
+    main [A,B,C,blank,blank,blank,B,X,D,E] must return False both below and above ALIGN_MAX_EDITS
+    because post-shift Myers refinement recovers the interior unchanged C."""
+    for over_limit in (False, True):
+        sub = tmp_path / ("over" if over_limit else "under")
+        sub.mkdir()
+        repo = _init_repo(sub)
+        base = _commit(repo, {"src/in.c": "A\nB\nC\n\n\n\nB\nC\nD\nE\n"}, "base")
+        _git(repo, "checkout", "-q", "-b", "w", base)
+        extra = "Z\n" * (lane_bus.ALIGN_MAX_EDITS + 5) if over_limit else ""
+        w_sha = _commit(repo, {"src/in.c": "A\n\n\n\nB\nC\nX\nC\nY\nE\n" + extra}, "worker")
+        _git(repo, "checkout", "-q", "main")
+        m_sha = _commit(repo, {"src/in.c": "A\nB\nC\n\n\n\nB\nX\nD\nE\n"}, "unrelated main")
+        assert lane_bus._single_path_overlaps_delta_mode(
+            repo, m_sha, base, "src/in.c", {}, base, w_sha, strip_empty=True,
+        ) is False
+
+
+def test_decode_blob_carry_limit_applies_per_record_not_per_chunk():
+    """A 1,040,000-char record below ALIGN_MAX_CARRY_CHARS must decode identically regardless of
+    leading chunk offset or 20,000 trailing blank lines."""
+    long_rec = b"x" * 1_040_000 + b"\n"
+    for prefix_n, suffix_n in ((0, 0), (10_000, 0), (10_000, 20_000), (65_500, 20_000)):
+        blob = (b"\n" * prefix_n) + long_rec + (b"\n" * suffix_n)
+        lines = lane_bus._decode_blob_lines_bounded(blob, keepends=True)
+        assert len(lines) == prefix_n + 1 + suffix_n
+        assert len(lines[prefix_n]) == len(long_rec)
+
+
+def test_git_diff_parser_aborts_incrementally_under_deadline(monkeypatch):
+    """Parsing a synthetic 1,000,000-line git diff output must scan incrementally and abort promptly
+    under a 1 ms deadline without materializing res.stdout.splitlines() upfront."""
+    huge_diff = b"@@ -0,0 +1,1000000 @@\n" + (b"+line\n" * 1_000_000)
+
+    class _FakeRes:
+        returncode = 0
+        stdout = huge_diff
+        stderr = b""
+
+    monkeypatch.setattr(lane_bus.subprocess, "run", lambda *a, **kw: _FakeRes())
     t0 = time.monotonic()
     with lane_bus.git_deadline(t0 + 0.001):
         with pytest.raises(subprocess.TimeoutExpired):
-            lane_bus._ops_overlap_worker_indexed(
-                set(), w_rep, {}, n * 2, n * 2, ["x"], equal_runs, [], norm_set_fn=set,
-            )
+            lane_bus._git_diff_opcodes_for_revs(Path("."), "a", "b", "big.c", 0, 1_000_000)
     assert (time.monotonic() - t0) < 0.05

@@ -6410,44 +6410,71 @@ def _decode_blob_lines_bounded(data: bytes, *, keepends: bool = False) -> list[s
         end = min(pos + chunk_size, total)
         final = end >= total
         chunk = decoder.decode(data[pos:end], final=final)
-        if final:
-            if chunk:
-                carry_chars += len(chunk)
-                if carry_chars > ALIGN_MAX_CARRY_CHARS:
-                    raise AlignBudgetError(f"unterminated line exceeded size limit ({ALIGN_MAX_CARRY_CHARS} chars)")
-                carry_parts.append(chunk)
-            if carry_parts:
+        if not chunk and not final:
+            continue
+        # If we have an unfinished carried record, finish THAT single record at its first separator first,
+        # so the per-record size cap never charges subsequent lines in the same chunk against it.
+        rest = chunk
+        if carry_parts:
+            if rest:
+                idx_nl = rest.find("\n")
+                idx_cr = rest.find("\r")
+                first_sep = -1
+                if idx_nl != -1 and (idx_cr == -1 or idx_nl < idx_cr):
+                    first_sep = idx_nl + 1
+                elif idx_cr != -1:
+                    if idx_cr + 1 < len(rest):
+                        first_sep = idx_cr + 2 if rest[idx_cr + 1] == "\n" else idx_cr + 1
+                    elif final:
+                        first_sep = idx_cr + 1
+                if first_sep != -1:
+                    first_part = rest[:first_sep]
+                    if carry_chars + len(first_part) > ALIGN_MAX_CARRY_CHARS:
+                        raise AlignBudgetError(
+                            f"unterminated line exceeded size limit ({ALIGN_MAX_CARRY_CHARS} chars)",
+                        )
+                    carry_parts.append(first_part)
+                    out.extend("".join(carry_parts).splitlines(keepends=keepends))
+                    carry_parts.clear()
+                    carry_chars = 0
+                    rest = rest[first_sep:]
+                else:
+                    carry_chars += len(rest)
+                    if carry_chars > ALIGN_MAX_CARRY_CHARS:
+                        raise AlignBudgetError(
+                            f"unterminated line exceeded size limit ({ALIGN_MAX_CARRY_CHARS} chars)",
+                        )
+                    carry_parts.append(rest)
+                    rest = ""
+            if final and carry_parts:
                 _check_align_deadline()
                 out.extend("".join(carry_parts).splitlines(keepends=keepends))
                 carry_parts.clear()
                 carry_chars = 0
-            break
-        if not chunk:
+        if not rest:
+            if final:
+                break
             continue
-        # Scan ONLY the newly decoded 64 KiB chunk for terminators; hold a trailing \r in case next chunk starts with \n.
-        last_nl = chunk.rfind("\n")
-        last_cr = chunk.rfind("\r")
-        if last_cr == len(chunk) - 1:
-            split_at = max(last_nl + 1, chunk.rfind("\r", 0, last_cr) + 1)
+        if final:
+            _check_align_deadline()
+            out.extend(rest.splitlines(keepends=keepends))
+            break
+        # Scan ONLY the remaining newly decoded chunk for its last terminator; hold trailing \r for CRLF.
+        last_nl = rest.rfind("\n")
+        last_cr = rest.rfind("\r")
+        if last_cr == len(rest) - 1:
+            split_at = max(last_nl + 1, rest.rfind("\r", 0, last_cr) + 1)
         else:
             split_at = max(last_nl, last_cr) + 1
         if split_at > 0:
-            head_part = chunk[:split_at]
-            if carry_chars + len(head_part) > ALIGN_MAX_CARRY_CHARS:
-                raise AlignBudgetError(f"unterminated line exceeded size limit ({ALIGN_MAX_CARRY_CHARS} chars)")
-            carry_parts.append(head_part)
-            out.extend("".join(carry_parts).splitlines(keepends=keepends))
-            carry_parts.clear()
-            carry_chars = 0
-            tail = chunk[split_at:]
+            out.extend(rest[:split_at].splitlines(keepends=keepends))
+            tail = rest[split_at:]
             if tail:
                 carry_parts.append(tail)
                 carry_chars = len(tail)
         else:
-            carry_chars += len(chunk)
-            if carry_chars > ALIGN_MAX_CARRY_CHARS:
-                raise AlignBudgetError(f"unterminated line exceeded size limit ({ALIGN_MAX_CARRY_CHARS} chars)")
-            carry_parts.append(chunk)
+            carry_parts.append(rest)
+            carry_chars = len(rest)
     _check_align_deadline()
     return out
 
@@ -6716,6 +6743,7 @@ def _normalize_equal_runs(
             raise AlignBudgetError(f"equal-run normalization exceeded work limit ({ALIGN_MAX_WORK} steps)")
         work.extend(chunk)
     while work_ctr[0] <= ALIGN_MAX_WORK:
+        prev_replaces = {(i1, i2, j1, j2) for t, i1, i2, j1, j2 in work if t == "replace"}
         pass_changed = False
         idx = 0
         while idx < len(work):
@@ -6815,53 +6843,53 @@ def _normalize_equal_runs(
         if not pass_changed:
             break
         work = _coalesce_opcodes(work, work_ctr=work_ctr)
-        # Equal-run shifts can expose common prefix/suffix lines inside a coalesced replace span;
-        # trim them back into equal runs under the same shared work/deadline counter.
-        trimmed: list[tuple[str, int, int, int, int]] = []
-        trimmed_any = False
+        # Equal-run shifts can coalesce neighbors into a replace span that still contains unchanged
+        # edge or interior lines; re-diff any newly created/modified replace span with bounded Myers
+        # under the same shared work/deadline counter.
+        refined: list[tuple[str, int, int, int, int]] = []
+        refined_any = False
         for tag, i1, i2, j1, j2 in work:
             work_ctr[0] += 1
             if (work_ctr[0] & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
                 _check_align_deadline()
             if work_ctr[0] > ALIGN_MAX_WORK:
                 raise AlignBudgetError(f"equal-run normalization exceeded work limit ({ALIGN_MAX_WORK} steps)")
-            if tag != "replace":
-                trimmed.append((tag, i1, i2, j1, j2))
-                continue
-            pi1, pi2, pj1, pj2 = i1, i2, j1, j2
-            while pi1 < pi2 and pj1 < pj2 and a[pi1] == b[pj1]:
-                work_ctr[0] += 1
-                if (work_ctr[0] & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
-                    _check_align_deadline()
-                if work_ctr[0] > ALIGN_MAX_WORK:
-                    raise AlignBudgetError(f"equal-run normalization exceeded work limit ({ALIGN_MAX_WORK} steps)")
-                pi1 += 1
-                pj1 += 1
-            suf_a, suf_b = pi2, pj2
-            while suf_a > pi1 and suf_b > pj1 and a[suf_a - 1] == b[suf_b - 1]:
-                work_ctr[0] += 1
-                if (work_ctr[0] & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
-                    _check_align_deadline()
-                if work_ctr[0] > ALIGN_MAX_WORK:
-                    raise AlignBudgetError(f"equal-run normalization exceeded work limit ({ALIGN_MAX_WORK} steps)")
-                suf_a -= 1
-                suf_b -= 1
-            if pi1 > i1 or suf_a < pi2:
-                trimmed_any = True
-                if pi1 > i1:
-                    trimmed.append(("equal", i1, pi1, j1, pj1))
-                if pi1 < suf_a and pj1 < suf_b:
-                    trimmed.append(("replace", pi1, suf_a, pj1, suf_b))
-                elif pi1 < suf_a:
-                    trimmed.append(("delete", pi1, suf_a, pj1, suf_b))
-                elif pj1 < suf_b:
-                    trimmed.append(("insert", pi1, suf_a, pj1, suf_b))
-                if suf_a < pi2:
-                    trimmed.append(("equal", suf_a, pi2, suf_b, pj2))
+            if tag == "replace" and (i1, i2, j1, j2) not in prev_replaces:
+                # First check if a[i1:i2] and b[j1:j2] share any line at all under the shared work budget;
+                # disjoint spans (e.g., a 3-line vs 2,008-line trailing replace) cannot contain an equal run.
+                a_len, b_len = i2 - i1, j2 - j1
+                small_seq, s0, s1, big_seq, b0, b1 = (
+                    (a, i1, i2, b, j1, j2) if a_len <= b_len else (b, j1, j2, a, i1, i2)
+                )
+                small_set: set[str] = set()
+                for k in range(s0, s1):
+                    work_ctr[0] += 1
+                    if (work_ctr[0] & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
+                        _check_align_deadline()
+                    if work_ctr[0] > ALIGN_MAX_WORK:
+                        raise AlignBudgetError(f"equal-run normalization exceeded work limit ({ALIGN_MAX_WORK} steps)")
+                    small_set.add(small_seq[k])
+                has_common = False
+                for k in range(b0, b1):
+                    work_ctr[0] += 1
+                    if (work_ctr[0] & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
+                        _check_align_deadline()
+                    if work_ctr[0] > ALIGN_MAX_WORK:
+                        raise AlignBudgetError(f"equal-run normalization exceeded work limit ({ALIGN_MAX_WORK} steps)")
+                    if big_seq[k] in small_set:
+                        has_common = True
+                        break
+                if has_common:
+                    before_len = len(refined)
+                    _myers_diff(a, i1, i2, b, j1, j2, ALIGN_MAX_EDITS, work_ctr, refined)
+                    if len(refined) != before_len + 1 or refined[before_len] != (tag, i1, i2, j1, j2):
+                        refined_any = True
+                else:
+                    refined.append((tag, i1, i2, j1, j2))
             else:
-                trimmed.append((tag, i1, i2, j1, j2))
-        if trimmed_any:
-            work = _coalesce_opcodes(trimmed, work_ctr=work_ctr)
+                refined.append((tag, i1, i2, j1, j2))
+        if refined_any:
+            work = _coalesce_opcodes(refined, work_ctr=work_ctr)
     if work_ctr[0] > ALIGN_MAX_WORK:
         raise AlignBudgetError(f"equal-run normalization exceeded work limit ({ALIGN_MAX_WORK} steps)")
     _check_align_deadline()
@@ -7046,43 +7074,56 @@ def _git_diff_opcodes_for_revs(
     pos_a = 0
     pos_b = 0
     saw_hunk = False
+    has_non_ws = False
     work_ctr = 0
-    for raw_ln in res.stdout.splitlines():
+    stdout = res.stdout
+    total_len = len(stdout)
+    pos = 0
+    _check_align_deadline()
+    while pos < total_len:
         work_ctr += 1
         if (work_ctr & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
             _check_align_deadline()
-        if raw_ln.startswith((b"Binary files ", b"GIT binary patch")):
+        nl = stdout.find(b"\n", pos)
+        end = total_len if nl == -1 else nl
+        next_pos = total_len if nl == -1 else nl + 1
+        if stdout.startswith((b"Binary files ", b"GIT binary patch"), pos):
             raise AlignBudgetError(f"binary diff output for {path!r} cannot be aligned by lines")
-        if not raw_ln.startswith(b"@@ "):
-            continue
-        m = _GIT_HUNK_RE.match(raw_ln.decode("ascii", errors="ignore"))
-        if not m:
-            raise AlignBudgetError(f"unparseable git diff hunk header for {path!r}")
-        saw_hunk = True
-        a_start = int(m.group(1))
-        a_cnt = 1 if m.group(2) is None else int(m.group(2))
-        b_start = int(m.group(3))
-        b_cnt = 1 if m.group(4) is None else int(m.group(4))
-        i1 = a_start if a_cnt == 0 else a_start - 1
-        i2 = i1 + a_cnt
-        j1 = b_start if b_cnt == 0 else b_start - 1
-        j2 = j1 + b_cnt
-        if i1 < pos_a or j1 < pos_b or i2 > len_a or j2 > len_b:
-            raise AlignBudgetError(f"git diff hunk coordinates out of bounds for {path!r}")
-        if (i1 - pos_a) != (j1 - pos_b):
-            raise AlignBudgetError(f"git diff equal span mismatch for {path!r}")
-        if i1 > pos_a:
-            ops.append(("equal", pos_a, i1, pos_b, j1))
-        if i1 == i2:
-            ops.append(("insert", i1, i2, j1, j2))
-        elif j1 == j2:
-            ops.append(("delete", i1, i2, j1, j2))
-        else:
-            ops.append(("replace", i1, i2, j1, j2))
-        pos_a, pos_b = i2, j2
+        if stdout.startswith(b"@@ ", pos):
+            raw_ln = stdout[pos:end]
+            m = _GIT_HUNK_RE.match(raw_ln.decode("ascii", errors="ignore"))
+            if not m:
+                raise AlignBudgetError(f"unparseable git diff hunk header for {path!r}")
+            saw_hunk = True
+            a_start = int(m.group(1))
+            a_cnt = 1 if m.group(2) is None else int(m.group(2))
+            b_start = int(m.group(3))
+            b_cnt = 1 if m.group(4) is None else int(m.group(4))
+            i1 = a_start if a_cnt == 0 else a_start - 1
+            i2 = i1 + a_cnt
+            j1 = b_start if b_cnt == 0 else b_start - 1
+            j2 = j1 + b_cnt
+            if i1 < pos_a or j1 < pos_b or i2 > len_a or j2 > len_b:
+                raise AlignBudgetError(f"git diff hunk coordinates out of bounds for {path!r}")
+            if (i1 - pos_a) != (j1 - pos_b):
+                raise AlignBudgetError(f"git diff equal span mismatch for {path!r}")
+            if i1 > pos_a:
+                ops.append(("equal", pos_a, i1, pos_b, j1))
+            if i1 == i2:
+                ops.append(("insert", i1, i2, j1, j2))
+            elif j1 == j2:
+                ops.append(("delete", i1, i2, j1, j2))
+            else:
+                ops.append(("replace", i1, i2, j1, j2))
+            pos_a, pos_b = i2, j2
+        elif not saw_hunk and not has_non_ws:
+            if stdout[pos:end].strip():
+                has_non_ws = True
+        pos = next_pos
+    _check_align_deadline()
     if (len_a - pos_a) != (len_b - pos_b):
         raise AlignBudgetError(f"git diff trailing span mismatch for {path!r} ({len_a - pos_a} != {len_b - pos_b})")
-    if not saw_hunk and res.stdout.strip():
+    if not saw_hunk and has_non_ws:
         raise AlignBudgetError(f"git diff produced non-empty output without usable hunks for {path!r}")
     if pos_a < len_a:
         ops.append(("equal", pos_a, len_a, pos_b, len_b))
