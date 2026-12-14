@@ -85,14 +85,14 @@ Change page permissions on an existing mapping -- essential for W^X policy, JIT 
 > → XREF: `02-kernel-core/TODO-11-peb-teb-user-abi.md §1` -- TEB allocation is where the guard page below the stack is placed; coordinate guard page size and offset there.
 
 - [x] Define `PROT_NONE`, `PROT_READ`, `PROT_WRITE`, `PROT_EXEC` constants in `include/kernel/mm/vmm.h`
-- [x] Implement `vmm_protect(virt, size, prot)` -- walk PTEs for range; map `PROT_WRITE` → R/W=1, `PROT_EXEC` → NX=0, `PROT_NONE` → Present=0 (access fault on touch)
+- [x] `vmm_prot_to_flags()` maps `PROT_*` to leaf flags (`PROT_NONE` -> Present=0); `vmm_protect(virt, flags)` changes one page, `vmm_protect_range(addr, size, flags)` a range, two-phase with rollback
 - [x] `invlpg` on every modified PTE address to invalidate TLB; on SMP, IPI shootdown for other CPUs
 - [x] Protection changes over deferred PE BSS: `vmm_protect()` on a PE image page with no PTE yet records the protection so the first-touch fault maps it with that protection.
       -> XREF: `10-platform-services/TODO-07-win32-pe-loader.md` section 4 (BSS mapped on first touch)
 - [x] Fixed allocations respect a live PE image: `MAP_FIXED` mmap and `NtAllocateVirtualMemory` at an explicit base refuse any range overlapping a loaded PE image's reservation.
       -> XREF: `10-platform-services/TODO-07-win32-pe-loader.md` section 4 (preferred-base reservation)
-- [x] Wire `mprotect(addr, len, prot)` POSIX syscall → `vmm_protect()`
-- [x] Wire `NtProtectVirtualMemory(handle, &base, &size, new_protect, &old_protect)` → `vmm_protect()` (→ XREF `02-kernel-core/TODO-12-native-api-ssdt.md`)
+- [x] Wire `mprotect(addr, len, prot)` (SYS_MPROTECT 49) through the owner of the range: `user_vm_protect()` for private memory, `pe_protect_range()` for a PE image
+- [x] Wire `NtProtectVirtualMemory(handle, &base, &size, new_protect, &old_protect)` through the same owners (`nt_vm_protect_pages()`), with OldProtect (→ XREF `02-kernel-core/TODO-12-native-api-ssdt.md`)
 - [x] Allocate one PROT_NONE guard page below each thread's initial stack in `thread_create()`; page fault on guard page → deliver `EXCEPTION_STACK_OVERFLOW`
 - [x] Update `pmm_init()`, `vmm_init()`, `heap_init()` to return `boot_result_t` instead of `void` -- moved from TODO-01 §8
 - [x] Bounded quarantine + retry owner for stack runs whose guard teardown was REFUSED, covering all three stack classes (task, thread, AP)
@@ -237,6 +237,14 @@ Change page permissions on an existing mapping -- essential for W^X policy, JIT 
   - Recommendation: Describe the full validation scan separately from selective mutation and contiguous-span shootdown. Qualify the 512 MiB claim as an inferred rewrite count or provide measured evidence.
 
 > **Test runner:** `bash scripts/test.sh SUITE=mm` (`test_vmm.c`, `test_user_vm.c`, `test_exec.c`; `run-mm-tests.bat` on Windows) plus `test_syscall.exe` in ring 3; expected all pass.
+
+- [x] [plan-delivery] Actual denied-access verification remains unowned
+  - P3, completion pass at `394412399`, `todo/03-memory-concurrency/TODO-01-vmm-memory-protection.md:550-562`
+  - Recommendation: Add isolated ring-3 tests that exercise the denied accesses and verify the resulting faults, or assign those exact checks to a numbered follow-up section before completing section 1.
+- [x] [record] Checked protection API and dispatch claims describe a different interface
+  - P3, completion pass at `394412399`, `todo/03-memory-concurrency/TODO-01-vmm-memory-protection.md:88-95`
+  - Recommendation: Update the checked items to distinguish vmm_prot_to_flags, the single-page and range APIs, and the ownership-aware POSIX and NT dispatch paths.
+
 
 ## 2. W^X Enforcement
 
@@ -517,6 +525,9 @@ Section 1's private-memory protect briefly installs the new (possibly more restr
 - [ ] The first-touch test asserts IRQL and IF are unchanged after backing (`test_vmm.c`, the claim in its comment)
 - [ ] After a rejected fork the leaf-copy gate frees every frame it copied (pmm count asserted)
 - [ ] After a rolled-back PE protect, a deferred page is faulted in and its original effective permissions asserted
+- [ ] Ring-3 test: touching a `PROT_NONE` page and writing a `PROT_READ` page each raise an access violation in a child that is allowed to die (section 1 completion pass, P3)
+- [ ] A failed protect's rollback walks only the chunks the change touched, not the whole span (performance pass 3, P3)
+- [ ] Sparse changes flush only their pages in one shootdown round below the full-flush threshold, not the span between them (performance pass 3, P3)
 - [ ] Commit: `"mm: private protect is fault-safe across CPUs, two-CPU protect tests"`
 
 ## OS Comparison
