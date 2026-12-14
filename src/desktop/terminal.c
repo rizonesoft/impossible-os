@@ -844,10 +844,10 @@ int terminal_buffer_contains(const char *needle)
     if (nlen == 0)
         return 0;
 
-    /* Walk the active viewport (term_view_rows x term_view_cols) under
-     * term_grid_lock so strings that wrap at the live viewport width (whether
-     * 13 cols in a stub window, 77 cols at 640px, 80 cols default, or 160 cols
-     * maximized) are found seamlessly across row boundaries. */
+    /* Walk the active visible viewport (term_view_rows x term_view_cols
+     * starting at term_view_col_off) under term_grid_lock so strings visible
+     * on screen (including horizontally scrolled narrowed viewports) are found
+     * while off-screen scrolled-out columns are excluded. */
     spin_lock_irqsave(&term_grid_lock, &gflags);
     rows = term_view_rows;
     cols = term_view_cols;
@@ -855,21 +855,26 @@ int terminal_buffer_contains(const char *needle)
     if (rows > TERM_MAX_ROWS) rows = TERM_MAX_ROWS;
     if (cols < 1) cols = 1;
     if (cols > TERM_MAX_COLS) cols = TERM_MAX_COLS;
-    total = rows * cols;
-    if (nlen <= total) {
-        for (i = 0; i + nlen <= total; i++) {
-            int match = 1;
-            for (j = 0; j < nlen; j++) {
-                int row = (i + j) / cols;
-                int col = (i + j) % cols;
-                if (term_cells[row][col] != needle[j]) {
-                    match = 0;
+    {
+        int col_off = term_view_col_off;
+        if (col_off < 0) col_off = 0;
+        if (col_off + cols > TERM_MAX_COLS) col_off = TERM_MAX_COLS - cols;
+        total = rows * cols;
+        if (nlen <= total) {
+            for (i = 0; i + nlen <= total; i++) {
+                int match = 1;
+                for (j = 0; j < nlen; j++) {
+                    int row = (i + j) / cols;
+                    int col = (i + j) % cols;
+                    if (term_cells[row][col_off + col] != needle[j]) {
+                        match = 0;
+                        break;
+                    }
+                }
+                if (match) {
+                    found = 1;
                     break;
                 }
-            }
-            if (match) {
-                found = 1;
-                break;
             }
         }
     }
@@ -1059,17 +1064,23 @@ void terminal_render(void)
         }
     }
 
-    /* Draw cursor (inverted block at current visible position) */
+    /* Draw cursor (inverted block at current visible position; preserves the
+     * underlying glyph in TERM_BG over TERM_FG when pending-wrap clamps onto
+     * column TERM_MAX_COLS - 1). */
     {
         int vis_c = cur_c - col_off;
         if (cur_c >= TERM_MAX_COLS)
             vis_c = (TERM_MAX_COLS - 1) - col_off;
         if (vis_c >= 0 && vis_c < cols && cur_r >= 0 && cur_r < rows) {
+            char cur_ch = term_render_snap[cur_r][col_off + vis_c];
+            const uint8_t *glyph = font_get_glyph(cur_ch);
             uint32_t cx = (uint32_t)vis_c * FONT_WIDTH  + TERM_PAD_X;
             uint32_t cy = (uint32_t)cur_r * FONT_HEIGHT + TERM_PAD_Y;
             for (py = 0; py < FONT_HEIGHT; py++) {
+                uint8_t row = glyph[py];
                 for (px = 0; px < FONT_WIDTH; px++) {
-                    wm_put_pixel(term_handle, cx + px, cy + py, TERM_FG);
+                    uint32_t clr = (row & (0x80 >> px)) ? TERM_BG : TERM_FG;
+                    wm_put_pixel(term_handle, cx + px, cy + py, clr);
                 }
             }
         }

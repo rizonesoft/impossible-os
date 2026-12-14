@@ -306,6 +306,12 @@ static void wm_persist_window_state(const char *title, uint32_t state,
                        KEY_WRITE, (void *)0, &hKey, (uint32_t *)0) != ERROR_SUCCESS)
         return;
 
+    {
+        uint8_t *rp = (uint8_t *)&rec;
+        uint32_t zi;
+        for (zi = 0u; zi < (uint32_t)sizeof(rec); zi++)
+            rp[zi] = 0u;
+    }
     rec.version = WM_REG_PLACEMENT_VERSION;
     rec.state = state;
     rec.pre_min_maximized = pre_min_maximized ? 1u : 0u;
@@ -3206,8 +3212,17 @@ void wm_handle_mouse_at(int32_t mx, int32_t my, uint8_t buttons, uint64_t event_
                     int32_t oh = (int32_t)oh_px;
                     int32_t sw = (int32_t)wm_screen_width();
                     int32_t sh = (int32_t)wm_screen_height();
-                    int32_t max_x = (sw > ow) ? (sw - ow) : 0;
-                    int32_t max_y = (sh > oh) ? (sh - oh) : 0;
+                    uint32_t uw = 0u, uh = 0u;
+                    int32_t bound_w = sw;
+                    int32_t bound_h = sh;
+                    int32_t max_x, max_y;
+
+                    if (wm_compute_usable_outer(&uw, &uh)) {
+                        bound_w = (int32_t)uw;
+                        bound_h = (int32_t)uh;
+                    }
+                    max_x = (bound_w > ow) ? (bound_w - ow) : 0;
+                    max_y = (bound_h > oh) ? (bound_h - oh) : 0;
 
                     if (new_x > max_x)         new_x = max_x;
                     if (new_y > max_y)         new_y = max_y;

@@ -491,6 +491,23 @@ Add `WM_FLAG_MINIMIZED=0x40`, `WM_FLAG_MAXIMIZED=0x80`, `WM_FLAG_SNAPPED=0x100` 
   - Recommendation: Reconcile the three historical open items with their implemented counterparts, retain pending runtime verification explicitly, and preserve the accepted Registry and UART follow-ups.
   - Resolved: reconciled lines 131-142 and 226-229 against the implemented `compositor.c`/`mouse.c` repairs and filed `vbox_mouse.c` in `§13`.
 
+- [/] [plan-delivery] Bottom-edge drag placement changes on recreation
+  - P2, completion pass at `0752ee0f4`, `src/desktop/wm.c:3207-3215`
+  - Recommendation: Use the same work-area geometry for drag bounds and placement replay. Extend the destroy-and-recreate regression to cover a bottom-edge drag.
+  - Resolved: drag clamping in `wm_handle_mouse()` now uses `wm_compute_usable_outer()` (matching `wm_load_persisted_placement()`), and `WMDragPersist` covers a bottom-edge drag + destroy + recreate.
+- [/] [plan-delivery] Cursor obscures the last character at maximum terminal width
+  - P2, completion pass at `0752ee0f4`, `src/desktop/terminal.c:1062-1073`
+  - Recommendation: Represent the pending-wrap cursor without covering the final glyph, for example by inverting its pixels. Add a framebuffer regression for the 160th character before and after narrowing.
+  - Resolved: `terminal_render()` draws a true inverted block cursor (glyph pixels in `TERM_BG` on `TERM_FG`), keeping the 160th glyph legible at full width and after narrowing; added framebuffer regression in `test_desktop.c`.
+- [/] [plan-delivery] Live-viewport substring search ignores horizontal scrolling
+  - P3, completion pass at `0752ee0f4`, `src/desktop/terminal.c:851-865`
+  - Recommendation: Capture term_view_col_off under term_grid_lock and apply it to each searched column. Assert that the narrowed replacement is found before widening and that hidden text is excluded.
+  - Resolved: `terminal_buffer_contains()` applies `term_view_col_off` under `term_grid_lock`; added assertions for visible replacement found and hidden leftmost text excluded before widening.
+- [/] [record] Window chrome roadmap still reports a 6 px implementation
+  - P3, completion pass at `0752ee0f4`, `todo/08-graphics-ui/TODO-08-window-manager.md:516`
+  - Recommendation: Remove the obsolete 6 px statement and distinguish the completed radius correction from the remaining decoration work.
+  - Resolved: updated `§2` item below to note `WM_CORNER_RADIUS == THEME_RADIUS_WINDOW` (8 px) landed in `§1` while the remaining decoration tokens/buttons stay in `§2`.
+
 ## 2. Window Decorations
 
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome)
@@ -513,7 +530,7 @@ Per `docs/design/shell.md#window-chrome`: corner radius `THEME_RADIUS_WINDOW` (8
 - [ ] Click routing: close button → `wm_destroy_window()`; min → `wm_minimize()`; max/restore → `wm_maximize()` or `wm_restore()`
 - [ ] Resize cursor: confirm `wm_get_cursor_context()` handles all 8 directions at `WM_RESIZE_MARGIN` px
 - [ ] Drop shadow from the elevation tokens: `THEME_ELEV_WINDOW_ACTIVE_Y/_BLUR/_ALPHA` (16/32/94) for the focused window, `THEME_ELEV_WINDOW_INACTIVE_*` (8/16/48) for the rest; corner radius `THEME_RADIUS_WINDOW`; none when maximized
-- [ ] Window chrome to `docs/design/shell.md#window-chrome`: radius 8 (today `WM_CORNER_RADIUS` is 6), active/inactive elevation, 46 px caption buttons with 10 px glyphs, close hover `caption_close_hover`
+- [ ] Window chrome to `docs/design/shell.md#window-chrome`: active/inactive elevation, 46 px caption buttons with 10 px glyphs, close hover `caption_close_hover` (`WM_CORNER_RADIUS` already updated to `THEME_RADIUS_WINDOW` (8 px) in §1)
   - Replace the `WM_COLOR_*` literals in `include/desktop/wm.h` with `THEME_*` tokens
 - [ ] Implement the edge and corner resize drag: pressing in the `WM_RESIZE_MARGIN` zone resizes through `wm_resize_window()`; today only the cursor shape changes (`wm.c:1385-1403`) and nothing calls `wm_resize_window()`
   - Owner of the resize work superseded in `06-desktop-foundation/TODO-01` §2, which previously had no implementing item here

@@ -4979,7 +4979,10 @@ static void test_wm_blit_clip_taskbar_overflow_and_term_resize(void)
         gen = wm_get_window_generation(ht);
         terminal_test_bind_window(ht, gen);
 
-        for (k = 0; k < 77; k++)
+        terminal_putchar('H');
+        terminal_putchar('I');
+        terminal_putchar('D');
+        for (k = 3; k < 77; k++)
             terminal_putchar('A');
         terminal_putchar('X');
         terminal_putchar('Y');
@@ -5004,6 +5007,10 @@ static void test_wm_blit_clip_taskbar_overflow_and_term_resize(void)
         terminal_putchar('Z');
         TEST_ASSERT(terminal_get_view_col_offset() > 0,
                     "narrowed terminal shifts horizontal viewport to keep col 79 edit visible");
+        TEST_ASSERT_EQ((uint64_t)terminal_buffer_contains("XYZ"), 1u,
+                       "terminal_buffer_contains finds visible replacement in horizontally scrolled viewport");
+        TEST_ASSERT_EQ((uint64_t)terminal_buffer_contains("HID"), 0u,
+                       "terminal_buffer_contains excludes hidden leftmost columns when scrolled right");
         terminal_render();
         {
             uint32_t *fb_n = wm_get_framebuffer(ht);
@@ -5062,6 +5069,56 @@ static void test_wm_blit_clip_taskbar_overflow_and_term_resize(void)
             TEST_ASSERT_EQ((uint64_t)fb[(uint64_t)480u * 1040u + 1000u], 0xFF0C0C0Cu,
                            "expanded terminal area painted TERM_BG instead of WM_COLOR_CLIENT_BG");
         }
+
+        /* 160-col pending-wrap cursor: writing column 159 leaves cursor_col == 160;
+         * inverted block cursor must keep the 160th glyph legible (both TERM_BG
+         * glyph pixels and TERM_FG cursor background pixels) both at full 160
+         * cols and after narrowing to 157 cols + replacing the 160th char. */
+        terminal_test_bind_window(ht, gen);
+        wm_resize_window(ht, 1296u, 328u); /* 160x20 */
+        for (k = 0; k < 159; k++)
+            terminal_putchar('a');
+        terminal_putchar('W');
+        terminal_render();
+        {
+            uint32_t *fb160 = wm_get_framebuffer(ht);
+            uint32_t fg_px = 0u, bg_px = 0u, px, py;
+            TEST_ASSERT(fb160 != (uint32_t *)0, "160-col terminal framebuffer valid");
+            for (py = 4u; py < 20u; py++) {
+                for (px = 8u + 159u * 8u; px < 8u + 160u * 8u; px++) {
+                    uint32_t clr = fb160[(uint64_t)py * 1296u + px];
+                    if (clr == 0xFFCCCCCCu) fg_px++;
+                    if (clr == 0xFF0C0C0Cu) bg_px++;
+                }
+            }
+            TEST_ASSERT(fg_px > 0u && bg_px > 0u,
+                        "160th character at pending-wrap cursor renders inverted glyph (not solid block)");
+        }
+        wm_resize_window(ht, 1272u, 328u); /* narrow to 157 cols */
+        terminal_putchar('\b');
+        terminal_putchar(' ');
+        terminal_putchar('\b');
+        terminal_putchar('M');
+        terminal_render();
+        {
+            uint32_t *fb157 = wm_get_framebuffer(ht);
+            int col_off157 = terminal_get_view_col_offset();
+            int vis159 = 159 - col_off157;
+            uint32_t fg_px = 0u, bg_px = 0u, px, py;
+            TEST_ASSERT(fb157 != (uint32_t *)0 && vis159 >= 0 && vis159 < 157,
+                        "narrowed 160th column maps inside 157-col viewport");
+            for (py = 4u; py < 20u; py++) {
+                for (px = 8u + (uint32_t)vis159 * 8u; px < 8u + (uint32_t)(vis159 + 1) * 8u; px++) {
+                    uint32_t clr = fb157[(uint64_t)py * 1272u + px];
+                    if (clr == 0xFFCCCCCCu) fg_px++;
+                    if (clr == 0xFF0C0C0Cu) bg_px++;
+                }
+            }
+            TEST_ASSERT(fg_px > 0u && bg_px > 0u,
+                        "narrowed 160th replacement glyph stays legible under pending-wrap cursor");
+        }
+        terminal_test_bind_window(ht, gen);
+        wm_resize_window(ht, 1040u, 488u); /* restore wide surface before vertical shrink test */
 
         /* Vertical shrink with cursor past row 20 anchors recent output into bottom visible row */
         for (k = 0; k < 25; k++)
@@ -5736,7 +5793,32 @@ static void test_wm_blit_clip_taskbar_overflow_and_term_resize(void)
                                        "queried recreated window rect after drag");
                         TEST_ASSERT(dx_end == 120 && dy_end == 80,
                                     "completed titlebar drag persists Placement across destroy and recreate");
-                        wm_destroy_window(hd2);
+                        /* Bottom-edge drag must clamp to work area (excluding taskbar)
+                         * so destroying and recreating replays the exact same y. */
+                        {
+                            int hd3;
+                            int32_t dy_bot = 0, dx_bot = 0;
+                            int32_t expected_bot_y = 600 - (int32_t)TASKBAR_HEIGHT -
+                                                     (120 + (int32_t)WM_TITLEBAR_HEIGHT + (int32_t)WM_BORDER_WIDTH);
+                            int32_t bpx[3] = { 140, 140, 140 };
+                            int32_t bpy[3] = { 92, 580, 580 };
+                            uint8_t bpb[3] = { 1u, 1u, 0u };
+                            compositor_test_reset_mouse_state();
+                            compositor_test_dispatch_mouse_batch(bpx, bpy, bpb, 3);
+                            TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(hd2, &dx_bot, &dy_bot, &dw_end, &dh_end), 0u,
+                                           "queried hd2 after bottom-edge drag");
+                            TEST_ASSERT_EQ((uint64_t)dy_bot, (uint64_t)expected_bot_y,
+                                           "bottom-edge drag clamps to work area excluding taskbar");
+                            wm_destroy_window(hd2);
+                            hd3 = wm_test_create_window_ex("WMDragPersist", 40, 40,
+                                                           180, 120, WM_DEFAULT_FLAGS);
+                            TEST_ASSERT(hd3 >= 0, "recreated window after bottom-edge drag");
+                            TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(hd3, &dx_end, &dy_end, &dw_end, &dh_end), 0u,
+                                           "queried hd3 after bottom-edge drag replay");
+                            TEST_ASSERT(dx_end == dx_bot && dy_end == dy_bot,
+                                        "bottom-edge drag Placement replays identically across destroy and recreate");
+                            wm_destroy_window(hd3);
+                        }
                         wm_test_cleanup_reg_title("WMDragPersist");
                         wm_test_set_screen_size(fb_w, fb_h);
                     }
