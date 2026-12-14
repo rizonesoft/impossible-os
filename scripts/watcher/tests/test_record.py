@@ -248,3 +248,35 @@ class IdleAlerts(unittest.TestCase):
     def test_other_engines_are_not_judged(self):
         self.assertEqual(record.idle_alerts("main", "❯ \n  OS · Opus 5.5 · CTX 82%\n"), [])
 
+
+class JudgeAlertTest(unittest.TestCase):
+    def _ledger(self, d, **fields):
+        p = Path(d) / "mechanics-spend.json"
+        p.write_text(json.dumps(dict({"pending": None, "switch": None}, **fields)))
+        return p
+
+    def test_a_pending_call_older_than_an_hour_alerts(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = self._ledger(d, pending={"at": "2026-12-12T22:06:45Z", "use": "loop-detect", "reason": "APIConnectionError"})
+            alerts = record.judge_alerts(p, 1797250000.0)
+            self.assertEqual(len(alerts), 1)
+            self.assertIn("stuck", alerts[0])
+            self.assertIn("2026-12-12T22:06:45Z", alerts[0])
+
+    def test_a_fresh_pending_call_and_a_clean_ledger_are_silent(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = self._ledger(d, pending={"at": "2026-12-14T17:00:00Z", "use": "u"})
+            self.assertEqual(record.judge_alerts(p, 1797267600.0 + 60), [])
+            self.assertEqual(record.judge_alerts(self._ledger(d), 1797267600.0), [])
+            self.assertEqual(record.judge_alerts(Path(d) / "missing.json", 1797267600.0), [])
+
+    def test_an_active_switch_and_an_unreadable_ledger_alert(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = self._ledger(d, switch={"at": "2026-12-14T00:00:00Z", "reason": "recorded spend reached $180"})
+            self.assertIn("switch active", record.judge_alerts(p, 1797267600.0)[0])
+            p.write_text("{")
+            self.assertIn("unreadable", record.judge_alerts(p, 1797267600.0)[0])
+

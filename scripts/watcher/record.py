@@ -315,6 +315,34 @@ def pin_alerts(pin_path: Path, config_path: Path) -> list[str]:
     return []
 
 
+def judge_alerts(spend_path: Path, now: float) -> list[str]:
+    """ALERT when the mechanics judge cannot answer: a paid call's pending marker older than an hour (the judge then
+    refuses every paid call; 2026-12-12 22:06 to 2026-12-14 19:30 it did, unseen, because a judge failure falls back
+    quietly), an active spend switch, or a ledger that cannot be read. No ledger means no judge and no alert."""
+    import datetime
+    try:
+        data = json.loads(spend_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError):
+        return [f"ALERT mechanics judge ledger {spend_path} unreadable"]
+    out = []
+    pend = data.get("pending") if isinstance(data, dict) else None
+    if isinstance(pend, dict):
+        try:
+            age = now - datetime.datetime.strptime(str(pend.get("at")), "%Y-%m-%dT%H:%M:%SZ").replace(
+                tzinfo=datetime.timezone.utc).timestamp()
+        except ValueError:
+            age = None
+        if age is None or age > 3600:
+            out.append(f"ALERT mechanics judge stuck: pending {pend.get('use')} call since {pend.get('at')} "
+                       f"({pend.get('reason', 'no reason')}); every paid call is refused until judge.py --reset-pending")
+    sw = data.get("switch") if isinstance(data, dict) else None
+    if isinstance(sw, dict):
+        out.append(f"ALERT mechanics judge switch active since {sw.get('at')}: {sw.get('reason')}")
+    return out
+
+
 # A writer that waits for someone else to decide (CLAUDE.md Operating Mandate: decide, record, build). 2026-12-12: lane 14
 # wrote "I'll check main and Helio for a decision on the accent calculation" and waited; the watcher read only its last
 # line ("Waiting for background terminal") and the operator caught it. Steer text is skipped: steers quote these words.
@@ -467,6 +495,8 @@ def main() -> int:
         if line.startswith(("session:", "heartbeat:")) and "alive" not in line:
             print(f"ALERT main run {line.strip()}")
     for a in pin_alerts(ROOT / ".conclave/reviewers.toml", Path.home() / ".codex/config.toml"):
+        print(a)
+    for a in judge_alerts(Path.home() / ".conclave" / "mechanics-spend.json", now):
         print(a)
     for a in stash_alerts(git("stash", "list", "--format=%ct%x09%gs"), now):
         print(a)
