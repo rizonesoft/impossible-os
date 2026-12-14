@@ -547,7 +547,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D09 T09 §2`  | Sidebar                                                                                              | none       |     6 |
 | [ ]  | `D09 T09 §3`  | View Modes                                                                                           | none       |     9 |
 | [ ]  | `D08 T08 §10` | Smoother Than Windows and Linux, Measured                                                            | none       |     6 |
-| [ ]  | `D03 T01 §1`  | `mprotect` / `NtProtectVirtualMemory`                                                                | none       |    11 |
+| [ ]  | `D03 T01 §1`  | `mprotect` / `NtProtectVirtualMemory`                                                                | none       |    63 |
 | [ ]  | `D03 T01 §3`  | Demand Paging -- MEM_RESERVE / MEM_COMMIT                                                            | none       |    14 |
 | [ ]  | `D03 T01 §15` | Commit Charge Tracking + Enforcement                                                                 | none       |     6 |
 | [ ]  | `D03 T01 §14` | NtLockVirtualMemory / mlock -- Pin Pages in RAM                                                      | none       |     6 |
@@ -1423,7 +1423,7 @@ The kernel's own model comes straight after boot because every driver, filesyste
 | [x]  | `D02 T23 §1`  | EXCEPTION_RECORD, CONTEXT, and EXCEPTION_POINTERS Types                                           | none       |     8 |
 | [x]  | `D02 T23 §2`  | #PF Triage -- User vs. Kernel Decode, EXCEPTION_RECORD/CONTEXT Build, Dispatch Routing            | none       |     6 |
 | [x]  | `D02 T23 §4`  | Debugger First-Chance / Second-Chance Notification                                                | none       |     9 |
-| [x]  | `D02 T23 §5`  | KiUserExceptionDispatcher -- Ring-3 Exception Delivery                                            | none       |     9 |
+| [x]  | `D02 T23 §5`  | KiUserExceptionDispatcher -- Ring-3 Exception Delivery                                            | none       |    10 |
 | [ ]  | `D02 T23 §6`  | x64 Table-Based Unwind (`.pdata`, `RtlVirtualUnwind`)                                             | none       |    14 |
 | [x]  | `D02 T23 §7`  | Stack Walking (`RtlCaptureStackBackTrace`, `RtlWalkFrameChain`)                                   | none       |     8 |
 | [x]  | `D02 T23 §8`  | SEH Chain Walk and `__try`/`__except` Frame Dispatch                                              | none       |     5 |

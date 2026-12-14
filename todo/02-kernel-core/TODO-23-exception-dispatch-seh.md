@@ -323,6 +323,9 @@ Add `NtRaiseException(EXCEPTION_RECORD *, CONTEXT *, BOOLEAN)` and `NtContinue(C
 
 > **Deferred:** [H] ring-3 exception delivery + `NtContinue`/`NtRaiseException` blocked on the per-CPU current-thread cursor + per-CPU idle task/frame (trap-frame ownership across CPUs; fault-context termination without a re-fault) -> XREF: 03-memory-concurrency/TODO-07-smp-phase2.md (item: "Per-CPU current-thread cursor" at line 121; item: "Per-CPU idle task" at line 120)
 
+- [ ] A stack-overflow fault is delivered on reserved stack: on a guard hit, move the guard one page down so the handler frame fits (Windows guard re-arm, `SetThreadStackGuarantee`)
+  - From the TODO-01 section 1 plan pass on main (P2): `03-memory-concurrency/TODO-01` installs 1-page `PROT_NONE` guards below main and secondary user stacks and classifies a hit as `EXCEPTION_STACK_OVERFLOW`, but the frame write above needs writable stack the overflow has used up.
+  - Done when an undebugged main thread and a secondary thread each catch a genuine stack exhaustion in a test, and a second overflow after the reserve is used terminates the process.
 - [/] Commit: `"kernel: implement KiUserExceptionDispatcher and NtRaiseException/NtContinue"` Waits on: the items above.
 
 
