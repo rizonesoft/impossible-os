@@ -261,6 +261,7 @@ struct tween_cb_ctx {
     int calls;
     int saw_inactive;
     int32_t saw_value;
+    uint32_t saw_elapsed;
     int restart;
 };
 
@@ -270,6 +271,7 @@ static void tween_on_done(void *ud)
     ctx->calls++;
     ctx->saw_inactive = !gfx_tween_active(ctx->tw);
     ctx->saw_value = gfx_tween_value(ctx->tw);
+    ctx->saw_elapsed = ctx->tw->elapsed_ms;
     if (ctx->restart) {
         ctx->restart = 0;
         gfx_tween_start(ctx->tw, 100, 200, 100, NULL);
@@ -291,7 +293,7 @@ static void test_tween_engine(void)
     TEST_ASSERT_EQ(gfx_tween_value(&tw), 0, "start initializes current to from");
     TEST_ASSERT(tw.on_complete == NULL && tw.userdata == NULL, "start clears callback state");
 
-    struct tween_cb_ctx ctx = { &tw, 0, 0, -1, 0 };
+    struct tween_cb_ctx ctx = { &tw, 0, 0, -1, 0xffffffffu, 0 };
     tw.on_complete = tween_on_done;
     tw.userdata = &ctx;
 
@@ -317,6 +319,7 @@ static void test_tween_engine(void)
     TEST_ASSERT_EQ(ctx.calls, 1, "on_complete called once");
     TEST_ASSERT_EQ(ctx.saw_inactive, 1, "on_complete observes active == 0");
     TEST_ASSERT_EQ(ctx.saw_value, 1000, "on_complete observes final value");
+    TEST_ASSERT_EQ(ctx.saw_elapsed, 200, "on_complete observes finalized elapsed_ms");
 
     gfx_tween_update(&tw, 50);
     TEST_ASSERT_EQ(ctx.calls, 1, "inactive tween update is a no-op");
@@ -348,7 +351,7 @@ static void test_tween_engine(void)
     TEST_ASSERT_EQ(gfx_tween_value(&tw), 100, "undershoot tween snaps to to on overshoot delta");
 
     /* Zero-duration tween completes on first update without divide-by-zero. */
-    ctx = (struct tween_cb_ctx){ &tw, 0, 0, -1, 0 };
+    ctx = (struct tween_cb_ctx){ &tw, 0, 0, -1, 0xffffffffu, 0 };
     gfx_tween_start(&tw, 10, 42, 0, NULL);
     tw.on_complete = tween_on_done;
     tw.userdata = &ctx;
@@ -356,14 +359,16 @@ static void test_tween_engine(void)
     TEST_ASSERT_EQ(gfx_tween_value(&tw), 42, "zero-duration snaps to to");
     TEST_ASSERT_EQ(gfx_tween_active(&tw), 0, "zero-duration clears active");
     TEST_ASSERT_EQ(ctx.calls, 1, "zero-duration fires on_complete once");
+    TEST_ASSERT_EQ(ctx.saw_elapsed, 0, "zero-duration callback observes elapsed_ms == 0");
 
     /* Reentrant gfx_tween_start() inside on_complete is not clobbered. */
-    ctx = (struct tween_cb_ctx){ &tw, 0, 0, -1, 1 };
+    ctx = (struct tween_cb_ctx){ &tw, 0, 0, -1, 0xffffffffu, 1 };
     gfx_tween_start(&tw, 0, 50, 10, NULL);
     tw.on_complete = tween_on_done;
     tw.userdata = &ctx;
     gfx_tween_update(&tw, 10);
     TEST_ASSERT_EQ(ctx.calls, 1, "reentrant callback fires once");
+    TEST_ASSERT_EQ(ctx.saw_elapsed, 10, "reentrant callback observes finalized elapsed_ms");
     TEST_ASSERT_EQ(gfx_tween_active(&tw), 1, "restarted tween remains active");
     TEST_ASSERT_EQ(gfx_tween_value(&tw), 100, "restarted tween starts at new from");
     TEST_ASSERT(tw.on_complete == NULL && tw.userdata == NULL, "restart clears prior callback and userdata");
@@ -374,10 +379,10 @@ static void test_tween_engine(void)
     TEST_ASSERT_EQ(gfx_tween_active(&tw), 0, "restarted tween clears active on completion");
     TEST_ASSERT_EQ(ctx.calls, 1, "cleared callback does not fire on replacement completion");
 
-    /* Large duration (> 65535 ms) and UINT32_MAX delta_ms saturation. */
-    gfx_tween_start(&tw, 0, 1000, 100000, NULL);
-    gfx_tween_update(&tw, 50000);
-    TEST_ASSERT_EQ(gfx_tween_value(&tw), 500, "long duration avoids 32-bit shift overflow");
+    /* Long duration past 65535 ms (elapsed << 16 overflows uint32_t) and UINT32_MAX saturation. */
+    gfx_tween_start(&tw, 0, 1000, 131072, NULL);
+    gfx_tween_update(&tw, 65536);
+    TEST_ASSERT_EQ(gfx_tween_value(&tw), 500, "long duration avoids 32-bit shift overflow at 65536 ms");
     gfx_tween_update(&tw, 0xffffffffu);
     TEST_ASSERT_EQ(gfx_tween_value(&tw), 1000, "UINT32_MAX delta saturates cleanly");
     TEST_ASSERT_EQ(gfx_tween_active(&tw), 0, "saturated tween completes");
