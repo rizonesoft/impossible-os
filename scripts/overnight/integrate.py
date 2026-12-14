@@ -4176,9 +4176,16 @@ def _step(args, state: Path, repo: Path) -> int:
             for stale_b in [b for b in probe_cache if b not in exhausted_missing]:
                 probe_cache.pop(stale_b, None)
                 probe_dirty = True
-            recovered_bases: set[str] = {
-                b for b in exhausted_missing if (probe_cache.get(b) or {}).get("found") is True
-            }
+            recovered_bases: set[str] = set()
+            for b, group in exhausted_missing.items():
+                entry = probe_cache.get(b)
+                if entry and entry.get("found") is True:
+                    newest_fail = max((g[5] for g in group), default=0.0)
+                    if newest_fail > float(entry.get("at") or 0.0):
+                        probe_cache[b] = {"at": newest_fail, "found": False}
+                        probe_dirty = True
+                    else:
+                        recovered_bases.add(b)
             due_bases = sorted(
                 (
                     b for b in exhausted_missing
@@ -4228,7 +4235,18 @@ def _step(args, state: Path, repo: Path) -> int:
             if ready:
                 made.extend(cycle.run(ready))
             for _key, uh, ubase_s, force_reeval, sup_at in eligible[:BATCH_MAX]:
-                made.extend(cycle.replay_on_base(uh, ubase_s, force_reeval=force_reeval, supersedes=sup_at))
+                replayed = cycle.replay_on_base(uh, ubase_s, force_reeval=force_reeval, supersedes=sup_at)
+                made.extend(replayed)
+                if any(
+                    o.get("verdict") == "inconclusive"
+                    and o.get("reason") in ("decision base commit not found", "decision base lookup timed out")
+                    for o in replayed
+                ):
+                    probe_cache[ubase_s] = {"at": time.time(), "found": False}
+                    try:
+                        lanes._atomic_write(probe_cache_path, json.dumps(probe_cache, sort_keys=True))
+                    except OSError as exc:
+                        log(state, f"recovery probe cache write skipped ({exc})")
             payload = {"mode": "shadow", "base": cycle.base, "observations": made}
             if replay_backoff:
                 payload["replay_backoff"] = replay_backoff

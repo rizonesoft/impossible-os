@@ -1240,3 +1240,70 @@ def test_successful_recovery_probes_cached_and_rotate_past_batch_max(
 
     assert len(probed_polls[0]) == integrate.BATCH_MAX
     assert probed_polls[1] == [f"{7:040x}"]
+
+
+def test_stale_successful_probe_invalidated_by_subsequent_replay_lookup_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
+):
+    """If a cached recovery probe succeeded (found=True) and the subsequent replay_on_base fails
+    with a lookup timeout, the cache entry must be invalidated to found=False so the next poll
+    enforces cooldown instead of retrying replay on every poll."""
+    env = _init_bus_repo(tmp_path, monkeypatch)
+    primary = env["primary"]
+    base_sha = _git(primary, "rev-parse", "HEAD").stdout.strip()
+    state = integrate.state_dir()
+    state.mkdir(parents=True, exist_ok=True)
+    wt = tmp_path / "integrator-wt"
+    now = time.time()
+    flaky_base = "d" * 40
+
+    handoffs = {
+        "h-flaky": {
+            "id": "h-flaky", "state": "landed", "base_sha": base_sha, "head_sha": base_sha,
+            "commits": [base_sha], "pre_integration_main_sha": flaky_base,
+            "todo_file": "todo/t.md", "section": 1, "created_at": 1.0,
+        },
+    }
+    records = [
+        {"at": 100.0, "handoff": "h-flaky", "head_sha": base_sha, "base": "a" * 40,
+         "members": ["h-flaky"], "solo": True, "verdict": "land", "reason": "checks green"},
+    ]
+    for _ in range(integrate.REPLAY_MAX_ATTEMPTS):
+        records.append({
+            "at": now - 10.0, "handoff": "h-flaky", "head_sha": base_sha, "base": flaky_base,
+            "members": ["h-flaky"], "solo": True, "verdict": "inconclusive",
+            "reason": "decision base lookup timed out", "verifier_rev": integrate.SHADOW_VERIFIER_REV,
+        })
+    integrate.write_ledger(state, records)
+
+    orig_git = integrate.git
+    replay_timeouts = 0
+
+    def _flaky_git(repo, *args, **kw):
+        nonlocal replay_timeouts
+        if args and args[0] == "cat-file":
+            return subprocess.CompletedProcess(["git", *args], 0, "", "")
+        if args and args[0] == "rev-parse" and flaky_base in " ".join(args):
+            replay_timeouts += 1
+            raise subprocess.TimeoutExpired(cmd=["git", "rev-parse"], timeout=1.0)
+        return orig_git(repo, *args, **kw)
+
+    monkeypatch.setattr(integrate, "git", _flaky_git)
+    monkeypatch.setattr(integrate, "read_handoffs", lambda r: handoffs)
+    monkeypatch.setattr(integrate.Lander, "recheck", lambda self: [])
+    monkeypatch.setattr(
+        integrate, "_compare",
+        lambda st, r, locked=True, handoffs=None: integrate.compare(integrate.read_ledger(st)[0], handoffs or {}),
+    )
+
+    ns = type("Args", (), {"worktree": wt})()
+    # Poll 1: cat-file succeeds -> replay_on_base runs and times out -> cache invalidated to found=False.
+    assert integrate._step(ns, state, primary) == 0
+    capsys.readouterr()
+    assert replay_timeouts == 1
+
+    # Poll 2 (within cooldown): MUST NOT run replay_on_base again!
+    assert integrate._step(ns, state, primary) == 0
+    out2 = json.loads(capsys.readouterr().out)
+    assert replay_timeouts == 1
+    assert out2["replay_backoff"]["h-flaky"]["status"] == "exhausted"
