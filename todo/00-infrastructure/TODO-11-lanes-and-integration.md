@@ -3262,21 +3262,29 @@ Section 31 (Shadow report: bounded line alignment) stopped its review chain (the
 
 Operator decision 2026-12-14 (`todo/answers.md` Q153). Design: [three interchangeable lanes](../../docs/specs/2026-12-14-three-lane-simplification-design.md). Built by a dedicated Claude session in its own worktree while main keeps landing handoffs.
 
-- [ ] `todo/lane-test-plan.md` is removed; its open integrator sections are closed Deferred citing this section
-- [ ] `todo/weekend-plan.md` becomes the worker-hosts plan: TODO-14 sections 2 to 7, lanes 1 to 3 on bosun-srv, no integrator rows
+- [x] `todo/lane-test-plan.md` is removed; its open integrator sections are closed Deferred citing this section
+- [x] `todo/weekend-plan.md` becomes the worker-hosts plan: TODO-14 sections 2 to 7, lanes 1 to 3 on bosun-srv, no integrator rows
   - Starts once the three-lane system has proven itself: 10 handoffs from lanes 1 to 3 landed by main with nothing lost
   - No handoff integrating for more than 4 hours, no lane-machinery fix needed in that stretch, two lanes run side by side
 - [ ] Parked work is kept: no reset, recreate, delete or reuse of `lane/lane-1` to `lane/lane-5`, the `lane5/*` branches, their worktrees, or the primary tree's two stashes
   - Watcher, 2026-12-14: lane-1 55 commits (TODO-27 section 9), lane-2 55 (TODO-07 section 5), lane-3 16, lane-4 23, lane-5 17, none on origin/main
   - A new lane-1 to lane-3 starts from a fresh branch only once the old branch's work is on origin/main, or keeps the old one renamed (`parked/lane-N`)
+  - Also unlanded on 2026-12-15 (`git cherry`): lane-6 2 patches, lane-7 1, lane-13 21, lane-14 28; lane-4's 23 commits are all on main by patch
+  - A lane start refuses a checkout whose branch holds commits not on origin/main by patch, instead of reusing it
 - [ ] Drain: every pending handoff landed by main; lanes 10 to 14 stopped with nothing unlanded on origin/main
 - [ ] Inventory every file, test, hook, doc, skill, roadmap section and map entry naming the integrator, helpers, lanes 4 to 14 or the mechanics session
+- [x] The push lock leaves the integrator first: `scripts/push_lock.py`, same lock file, every caller switched
 - [ ] Remove the scripted integrator (integrate.py, serve, shadow, culprit judge, integration read) with its tests and docs
+  - First no new integrator daemon starts with the runner; the running one is stopped and its attempts reconciled; then the script goes
 - [ ] Remove the helper-lane machinery (lanes 4 to 8, piles, admission, scripts/lane5) with its tests and docs
 - [ ] Remove the temporary lanes 11 to 14 and the lane 10 mechanics session (launcher, shortcut, brief, lane test plan)
 - [ ] The lane map holds main and lane-1 to lane-3 only, each naming its engine and model; lane.sh refuses a fourth live worker
+  - The map shrinks first, while the old parser still accepts it; the helper and temporary parsing goes after, so check-staged never meets a HEAD map it refuses
+  - A pin is optional on lane-1 to lane-3: focus-plan phases, TODO files, or one exact section; overlap refused across lanes
 - [ ] Roadmap sections for removed machinery are closed Deferred with this section as the reason; CLAUDE.md and skills describe the three-lane system
 - [ ] The manual lanes 17, 18 and 19 become lanes 4 (Claude), 5 (Codex) and 6 (Gemini): map, launchers, shortcuts and the watcher registry together
+  - Their claims are released before the switch; their worktrees are `../impossible-os-manual-4` to `-6`, never the parked `../impossible-os-lane-4` to `-6`
+  - The bus takes a manual lane as a message sender
 - [ ] Clean up: every removed lane's worktree, branch and desktop shortcut is deleted only after its branch has nothing unlanded on origin/main and its worktree no uncommitted work
 - [ ] Restart lane-3 pinned to focus-plan phases 4 to 7 and confirm one handoff lands through main
 
