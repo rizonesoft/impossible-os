@@ -1967,6 +1967,93 @@ class SubreaperShimReaper(unittest.TestCase):
             self.assertIn("deadline exceeded", str(ctx2.exception))
             self.assertLessEqual(sim_now2[0], budget2)
 
+            # Staged snapshot teardown reserve: export creates 100 tracked files (0.10s), Make
+            # discovery times out at work_deadline, and removing snap stays within budget; same
+            # when Make succeeds, mirror creates 100 links (0.10s), and downstream times out
+            # leaving both snap and mirror to remove.
+            for stage_fail in ("make", "downstream"):
+                sim_s = [0.0]
+
+                def fake_snap(_tree, work_dir, *, deadline=None):
+                    snap_dir = work_dir / "snap"
+                    snap_dir.mkdir(parents=True, exist_ok=True)
+                    (snap_dir / "Makefile").write_text("GENERATED_HDRS := include/build_info.h\n")
+                    for idx in range(100):
+                        (snap_dir / f"s{idx:04d}.h").write_text("")
+                        sim_s[0] += 0.001
+                    return snap_dir
+
+                def timed_symlink_s(*args, **kwargs):
+                    sim_s[0] += 0.001
+                    return real_symlink(*args, **kwargs)
+
+                def timed_unlink_s(*args, **kwargs):
+                    sim_s[0] += 0.0005
+                    return real_unlink(*args, **kwargs)
+
+                def fake_make_s(_snap, *, deadline=None):
+                    if stage_fail == "make":
+                        if deadline is not None:
+                            sim_s[0] = max(sim_s[0], deadline)
+                        raise bc.ContractError("make deadline exceeded")
+                    return fake_env
+
+                def fake_check_s(*args, **kwargs):
+                    dl = kwargs.get("deadline")
+                    if dl is not None:
+                        sim_s[0] = max(sim_s[0], dl)
+                    raise bc.ContractError("downstream deadline exceeded")
+
+                s_budget = 0.50
+                s_tree = bc.Tree(mid_src, staged=True, deadline=s_budget)
+                with mock.patch.object(bc, "_snapshot_for_compile", side_effect=fake_snap), \
+                     mock.patch.object(bc, "_makefile_build_env", side_effect=fake_make_s), \
+                     mock.patch.object(bc, "_find_tool", return_value="/usr/bin/true"), \
+                     mock.patch.object(bc, "_tu_spec", return_value=(["cc"], [])), \
+                     mock.patch.object(bc, "_check_macro_redefinitions", side_effect=fake_check_s), \
+                     mock.patch.object(bc.time, "monotonic", side_effect=lambda: sim_s[0]), \
+                     mock.patch.object(os, "symlink", side_effect=timed_symlink_s), \
+                     mock.patch.object(os, "unlink", side_effect=timed_unlink_s):
+                    with self.assertRaises(bc.ContractError) as ctx_s:
+                        bc._compile_extractors(s_tree)
+                self.assertIn("deadline exceeded", str(ctx_s.exception))
+                self.assertLessEqual(sim_s[0], s_budget)
+
+            # Stalled supervisor cancellation must stay within the absolute deadline across both
+            # SIGTERM and post-SIGKILL wait phases and never restart waits on repeated cleanup.
+            sim_r = [0.0]
+            killed_sigs = []
+
+            class FakeStalledProc:
+                pid = 424242
+                stdout = None
+                stderr = None
+                returncode = None
+
+                def poll(self):
+                    return None
+
+                def communicate(self, input=None, timeout=None):
+                    if timeout is not None:
+                        sim_r[0] += timeout
+                    raise subprocess.TimeoutExpired(["fake"], timeout or 0)
+
+                def wait(self, timeout=None):
+                    if timeout is not None:
+                        sim_r[0] += timeout
+                    raise subprocess.TimeoutExpired(["fake"], timeout or 0)
+
+            r_budget = 4.0
+            with mock.patch.object(bc, "_spawn_supervised", return_value=FakeStalledProc()), \
+                 mock.patch.object(bc, "_proc_descendants", return_value=[]), \
+                 mock.patch.object(os, "kill", side_effect=lambda p, s: killed_sigs.append((p, s))), \
+                 mock.patch.object(bc.time, "monotonic", side_effect=lambda: sim_r[0]):
+                with self.assertRaises(bc.ContractError) as ctx_r:
+                    bc._run_bounded(["fake"], timeout=60, deadline=r_budget, label="stalled-sup")
+            self.assertIn("timed out", str(ctx_r.exception))
+            self.assertLessEqual(sim_r[0], r_budget + 1e-6)
+            self.assertTrue(any(sig == __import__("signal").SIGKILL for _, sig in killed_sigs))
+
 
 if __name__ == "__main__":
     unittest.main()

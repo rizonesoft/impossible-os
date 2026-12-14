@@ -268,9 +268,16 @@ def _snapshot_for_compile(tree: Tree, work: Path, *, deadline: float | None = No
         return tree.root
     snap = work / "snap"
     snap.mkdir(parents=True, exist_ok=True)
+    snap_deadline = None
+    if deadline is not None:
+        now = time.monotonic()
+        if now >= deadline:
+            raise ContractError("brand_contract: extraction deadline exceeded before staged snapshot export")
+        # Reserve 60% of remaining budget for teardown and downstream work.
+        snap_deadline = now + (deadline - now) * 0.4
     rc_co, _, err_co = _run_bounded(
         ["git", "-C", str(tree.root), "checkout-index", "-a", "-f", f"--prefix={snap}/"],
-        timeout=120, deadline=deadline, label="git checkout-index",
+        timeout=120, deadline=snap_deadline, label="git checkout-index",
     )
     if rc_co:
         raise ContractError(f"git checkout-index: {err_co.strip()}")
@@ -546,17 +553,23 @@ def _proc_descendants(root_pid: int) -> list:
     return out
 
 
-def _reap_process_trees(procs: list, timeout: float = 5.0) -> None:
-    """Signal all live subreaper supervisors together and wait within one shared teardown budget."""
+_REAP_BUDGET_S = 1.0
+
+
+def _reap_process_trees(procs: list, timeout: float = 5.0, *, deadline: float | None = None) -> None:
+    """Signal all live subreaper supervisors together and wait within one shared teardown budget
+    bounded by the absolute deadline (never starting a fresh wait after deadline expiry)."""
     live = [p for p in procs if p.poll() is None]
     for proc in live:
         try:
             os.kill(proc.pid, signal.SIGTERM)
         except (ProcessLookupError, PermissionError, OSError):
             pass
-    end = time.monotonic() + timeout
+    now = time.monotonic()
+    end = min(now + timeout, deadline) if deadline is not None else (now + timeout)
+    phase1_end = now + max(0.0, (end - now) * 0.7)
     for proc in live:
-        rem = max(0.0, end - time.monotonic())
+        rem = max(0.0, phase1_end - time.monotonic())
         try:
             proc.wait(timeout=rem)
         except subprocess.TimeoutExpired:
@@ -576,19 +589,18 @@ def _reap_process_trees(procs: list, timeout: float = 5.0) -> None:
                     stream.close()
                 except OSError:
                     pass
-    end2 = time.monotonic() + min(2.0, timeout)
     for proc in procs:
         if proc.poll() is None:
             try:
-                proc.wait(timeout=max(0.0, end2 - time.monotonic()))
+                proc.wait(timeout=max(0.0, end - time.monotonic()))
             except subprocess.TimeoutExpired:
                 pass
 
 
-def _reap_process_tree(proc: subprocess.Popen) -> None:
+def _reap_process_tree(proc: subprocess.Popen, *, deadline: float | None = None) -> None:
     """Ask the subreaper supervisor to cancel and reap all descendants (even ones forked during
-    cancellation), then fall back to SIGKILL if it does not exit promptly."""
-    _reap_process_trees([proc], timeout=5.0)
+    cancellation), then fall back to SIGKILL within the shared teardown deadline."""
+    _reap_process_trees([proc], timeout=5.0, deadline=deadline)
 
 
 _SUBREAPER_SHIM = (
@@ -671,16 +683,20 @@ def _run_bounded_bytes(cmd: list, *, cwd: str | None = None, stdin_bytes: bytes 
         rem = deadline - time.monotonic()
         if rem <= 0:
             raise ContractError(f"{label or cmd[0]}: deadline exceeded")
-        eff = min(timeout, rem)
+        reap_reserve = min(_REAP_BUDGET_S, rem * 0.25)
+        eff = min(timeout, max(0.0, rem - reap_reserve))
     proc = _spawn_supervised(cmd, cwd=cwd, stdin_pipe=(stdin_bytes is not None), text=False)
+    reaped = False
     try:
         stdout, stderr = proc.communicate(input=stdin_bytes, timeout=eff)
         return proc.returncode, stdout, stderr
     except subprocess.TimeoutExpired:
-        _reap_process_tree(proc)
+        _reap_process_tree(proc, deadline=deadline)
+        reaped = True
         raise ContractError(f"{label or cmd[0]}: timed out after {eff:.1f}s") from None
     finally:
-        _reap_process_tree(proc)
+        if not reaped:
+            _reap_process_tree(proc, deadline=deadline)
 
 
 def _run_bounded(cmd: list, *, cwd: str | None = None, stdin_text: str | None = None,
@@ -690,16 +706,20 @@ def _run_bounded(cmd: list, *, cwd: str | None = None, stdin_text: str | None = 
         rem = deadline - time.monotonic()
         if rem <= 0:
             raise ContractError(f"{label or cmd[0]}: extraction deadline exceeded")
-        eff = min(timeout, rem)
+        reap_reserve = min(_REAP_BUDGET_S, rem * 0.25)
+        eff = min(timeout, max(0.0, rem - reap_reserve))
     proc = _spawn_supervised(cmd, cwd=cwd, stdin_pipe=(stdin_text is not None), text=True)
+    reaped = False
     try:
         stdout, stderr = proc.communicate(input=stdin_text, timeout=eff)
         return proc.returncode, stdout, stderr
     except subprocess.TimeoutExpired:
-        _reap_process_tree(proc)
+        _reap_process_tree(proc, deadline=deadline)
+        reaped = True
         raise ContractError(f"{label or cmd[0]}: timed out after {eff:.1f}s") from None
     finally:
-        _reap_process_tree(proc)
+        if not reaped:
+            _reap_process_tree(proc, deadline=deadline)
 
 
 _FN_PREFIX_RE = re.compile(r"^[ \t]*(?:(?:static|inline|const|unsigned|signed|struct)[ \t]+)*[A-Za-z_]\w*[ \t*]+$")
@@ -1098,17 +1118,23 @@ def _compile_extractors(tree: Tree) -> dict:
     deadline = tree.deadline if tree.deadline is not None else (time.monotonic() + _COMPILE_DEADLINE_S)
     with tempfile.TemporaryDirectory(prefix="brand-contract-ext-") as td:
         work = Path(td)
+        snap_t0 = time.monotonic()
         snap = _snapshot_for_compile(tree, work, deadline=deadline)
-        env = _makefile_build_env(snap, deadline=deadline)
+        snap_elapsed = max(0.0, time.monotonic() - snap_t0) if tree.staged else 0.0
+        # Reserve staged snapshot cleanup time immediately so Make discovery, mirroring,
+        # and downstream steps all stay within the caller's shared deadline.
+        work_deadline = deadline - snap_elapsed
+        if time.monotonic() >= work_deadline:
+            raise ContractError("brand_contract: extraction deadline exceeded after staged snapshot export")
+        env = _makefile_build_env(snap, deadline=work_deadline)
         gen_hdr_rels = [os.path.normpath(p).lstrip("./") for p in shlex.split(env.get("GENERATED_HDRS", "")) if p]
         gen_rels = set(gen_hdr_rels)
         mirror_root = work / "mirror"
         mirror_t0 = time.monotonic()
-        _mirror_tree(snap, mirror_root, gen_rels, prune_dir=work, deadline=deadline)
+        _mirror_tree(snap, mirror_root, gen_rels, prune_dir=work, deadline=work_deadline)
         mirror_elapsed = max(0.0, time.monotonic() - mirror_t0)
-        # Extraction-wide teardown reserve: keep mirror_elapsed free for TemporaryDirectory cleanup
-        # across all downstream preprocessing, canary, compilation, and objcopy steps.
-        work_deadline = deadline - mirror_elapsed
+        # Carry both staged snapshot and mirror teardown reserves through all downstream steps.
+        work_deadline = work_deadline - mirror_elapsed
         if time.monotonic() >= work_deadline:
             raise ContractError("brand_contract: extraction deadline exceeded after mirroring snapshot")
         objcopy = _find_tool((env["OBJCOPY"], "llvm-objcopy-19", "llvm-objcopy"), "ELF section extractor")
@@ -1349,6 +1375,7 @@ const uint64_t bc_vals[] = {{
         objs = {}
         if to_compile:
             procs = []
+            reaped = False
             try:
                 if work_deadline - time.monotonic() <= 0:
                     raise ContractError("brand_contract: extraction deadline exceeded before compiling extractor TUs")
@@ -1365,7 +1392,9 @@ const uint64_t bc_vals[] = {{
 
                 def _wait_one(item):
                     key, rel, opath, proc = item
-                    rem = max(0.1, work_deadline - time.monotonic())
+                    rem_total = max(0.0, work_deadline - time.monotonic())
+                    reap_reserve = min(_REAP_BUDGET_S, rem_total * 0.25)
+                    rem = max(0.0, rem_total - reap_reserve)
                     try:
                         _, stderr = proc.communicate(timeout=rem)
                     except subprocess.TimeoutExpired:
@@ -1383,10 +1412,12 @@ const uint64_t bc_vals[] = {{
                                 raise ContractError(f"{rel}: compiler refused extractor TU:\n{stderr.strip()}")
                             objs[key] = opath
                     except BaseException:
-                        _reap_process_trees([p for _, _, _, p in procs])
+                        _reap_process_trees([p for _, _, _, p in procs], deadline=work_deadline)
+                        reaped = True
                         raise
             finally:
-                _reap_process_trees([p for _, _, _, p in procs])
+                if not reaped:
+                    _reap_process_trees([p for _, _, _, p in procs], deadline=work_deadline)
 
         def unpack_u64s(key: str, raw: bytes) -> tuple:
             if len(raw) % 8 != 0:
