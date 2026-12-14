@@ -360,16 +360,16 @@ static void pe_fpu_worker_win64(pe_fpu_worker_ctx *ctx)
 #define PE_SSDT_NtTerminateThread  0x0039u
 
 /* Win64 ABI entry bridge: uthread_build enters via iret with arg in RDI and
- * RSP 16-byte aligned; Win64 expects arg in RCX with 32-byte home space +
- * 8-byte simulated return address (so RSP % 16 == 8 before CALL). */
+ * RSP 16-byte aligned; reserve 32-byte Win64 home space (0x20) so CALL pushes
+ * the 8-byte return address and pe_fpu_worker_win64 enters with RSP % 16 == 8. */
 __attribute__((naked))
 static void pe_thread_entry_thunk(void)
 {
     __asm__ volatile(
         "movq %%rdi, %%rcx\n\t"
-        "subq $0x28, %%rsp\n\t"
+        "subq $0x20, %%rsp\n\t"
         "call pe_fpu_worker_win64\n\t"
-        "addq $0x28, %%rsp\n\t"
+        "addq $0x20, %%rsp\n\t"
         "movq %[svc], %%rax\n\t"
         "xorq %%r10, %%r10\n\t"
         "xorq %%rdx, %%rdx\n\t"

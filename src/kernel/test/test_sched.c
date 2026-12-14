@@ -45,6 +45,7 @@
 #include "kernel/ob/ob_mutex.h"
 #include "kernel/ob/ob_process.h"
 #include "kernel/cpuid.h"
+#include "kernel/cpu_regs.h"
 #include "kernel/test/klog_suppress.h"   /* TEST_KLOG_EXPECT */
 
 #define DPC_WORKER_BLOCK_WAIT_TICKS 200u
@@ -3946,21 +3947,27 @@ static void test_sched_sem_fifo_overflow_and_waitall_restore(void)
     sub_early.thr = &t_early;
     sub_late.thr  = &t_late;
 
-    d1 = uptime_ns() + 2000000ULL;
-    d2 = d1 + 2000000ULL;
-    t_early.wait_deadline_ns = d1;
-    t_late.wait_deadline_ns  = d2;
+    /* Each deadline is placed only after the permits that must precede it
+     * have been posted: a signal credits a sub from its thread's deadline at
+     * that moment, so a test preempted while posting can no longer push a
+     * permit past a deadline fixed in advance (a 2 ms window did, under load). */
+    t_early.wait_deadline_ns = ~0ULL;
+    t_late.wait_deadline_ns  = ~0ULL;
     sem_sub_attach(&s, &sub_early);
     sem_sub_attach(&s, &sub_late);
 
     /* Post 40 permits before d1 (beyond old 16/32 limits) */
     for (i = 0; i < 40u; i++)
         sem_signal(&s);
-    while (uptime_ns() < d1)
+    d1 = uptime_ns() + 1ULL;
+    __atomic_store_n(&t_early.wait_deadline_ns, d1, __ATOMIC_RELEASE);
+    while (uptime_ns() <= d1)
         __asm__ volatile("pause");
     /* Post 1 permit in (d1, d2) */
     sem_signal(&s);
-    while (uptime_ns() < d2)
+    d2 = uptime_ns() + 1ULL;
+    __atomic_store_n(&t_late.wait_deadline_ns, d2, __ATOMIC_RELEASE);
+    while (uptime_ns() <= d2)
         __asm__ volatile("pause");
     /* Post 1 permit after d2 */
     sem_signal(&s);
@@ -4581,6 +4588,9 @@ struct simd_iso_ctx {
     uint32_t init_mxcsr;
     uint32_t mismatches;
     uint32_t rounds_done;
+    uint64_t fip_after;
+    uint64_t fdp_after;
+    uint64_t fdp_expected;
     volatile uint32_t *turn;
     uint32_t my_turn;
     uint32_t rounds;
@@ -4593,6 +4603,7 @@ static void test_simd_yield_worker(void *arg)
     uint8_t got_xmm[256]  __attribute__((aligned(32)));
     uint8_t want_ymm[512] __attribute__((aligned(32)));
     uint8_t got_ymm[512]  __attribute__((aligned(32)));
+    uint8_t fxbuf[512]    __attribute__((aligned(16)));
     uint32_t i, r;
     int64_t x87_in = ctx->x87_val;
     int64_t x87_out = 0;
@@ -4602,6 +4613,7 @@ static void test_simd_yield_worker(void *arg)
     ctx->init_mxcsr = test_fpu_read_mxcsr();
     ctx->mismatches = 0;
     ctx->rounds_done = 0;
+    ctx->fdp_expected = (uint64_t)(uintptr_t)&x87_in;
 
     for (i = 0; i < 256u; i++)
         want_xmm[i] = (uint8_t)((ctx->tag ^ (i * 13u + 7u)) & 0xFFu);
@@ -4609,7 +4621,9 @@ static void test_simd_yield_worker(void *arg)
         want_ymm[i] = (uint8_t)((ctx->tag ^ (i * 29u + 11u)) & 0xFFu);
 
     test_fpu_write_mxcsr(ctx->target_mxcsr);
-    __asm__ volatile ("fildq %0" : : "m"(x87_in));
+    /* Execute x87 memory load + arithmetic at high canonical kernel address
+     * (> 4 GiB) so fxsave64 verifies 64-bit FIP/FDP survival across switches. */
+    __asm__ volatile ("fildq %0; fadd %%st(0), %%st(0)" : : "m"(x87_in));
     if (ctx->use_avx)
         test_fpu_load_ymm16(want_ymm);
     else
@@ -4651,8 +4665,13 @@ static void test_simd_yield_worker(void *arg)
         yield();
     }
 
+    memset(fxbuf, 0, sizeof(fxbuf));
+    __asm__ volatile ("fxsave64 %0" : "=m"(fxbuf[0]) : : "memory");
+    ctx->fip_after = *(const uint64_t *)(fxbuf + 8);
+    ctx->fdp_after = *(const uint64_t *)(fxbuf + 16);
+
     __asm__ volatile ("fistpq %0" : "=m"(x87_out));
-    if (x87_out != x87_in)
+    if (x87_out != x87_in * 2)
         ctx->mismatches++;
     thread_exit(0);
 }
@@ -4698,15 +4717,25 @@ static void test_sched_per_thread_simd_isolation_yield(void)
     TEST_ASSERT_EQ((uint64_t)b.rounds_done, 12u, "sibling B completed all 12 yield rounds");
     TEST_ASSERT_EQ((uint64_t)a.mismatches, 0u, "sibling A XMM0-15/YMM/MXCSR/x87 intact across yields");
     TEST_ASSERT_EQ((uint64_t)b.mismatches, 0u, "sibling B XMM0-15/YMM/MXCSR/x87 intact across yields");
+    /* Verify 64-bit x87 FIP/FDP upper 32 bits survived REX.W xsave64/fxsave64. */
+    TEST_ASSERT((a.fip_after >> 32) != 0u && (b.fip_after >> 32) != 0u,
+                "64-bit x87 FIP upper half preserved across context switches");
+    TEST_ASSERT_EQ(a.fdp_after, a.fdp_expected,
+                   "sibling A full 64-bit x87 FDP preserved across context switches");
+    TEST_ASSERT_EQ(b.fdp_after, b.fdp_expected,
+                   "sibling B full 64-bit x87 FDP preserved across context switches");
 }
 
 struct simd_preempt_ctx {
     uint8_t  tag;
+    uint32_t id;
     uint32_t target_mxcsr;
     int      use_avx;
     uint32_t mismatches;
     uint32_t ticks_seen;
     volatile uint32_t *both_ready;
+    volatile uint32_t *last_owner;
+    volatile uint32_t *alternations;
 };
 
 static void test_simd_preempt_worker(void *arg)
@@ -4734,11 +4763,21 @@ static void test_simd_preempt_worker(void *arg)
         test_fpu_load_xmm16(want_xmm);
 
     __atomic_fetch_add(ctx->both_ready, 1u, __ATOMIC_ACQ_REL);
+    /* Wait until both siblings are loaded (spinning without yield so only
+     * timer-driven schedule() preemption switches between us). */
+    for (iter = 0; iter < 4000000u &&
+         __atomic_load_n(ctx->both_ready, __ATOMIC_ACQUIRE) < 2u; iter++)
+        __asm__ volatile ("pause");
 
-    /* Spin WITHOUT calling yield() so only timer-driven schedule() switches us. */
+    /* Spin WITHOUT calling yield() across > 2x SCHED_QUANTUM (12 ticks) and
+     * record involuntary alternations between A and B. */
     start_tick = uptime();
-    for (iter = 0; iter < 4000000u; iter++) {
+    for (iter = 0; iter < 8000000u; iter++) {
         uint64_t now = uptime();
+        uint32_t prev = __atomic_exchange_n(ctx->last_owner, ctx->id, __ATOMIC_ACQ_REL);
+        if (prev != 0u && prev != ctx->id)
+            __atomic_fetch_add(ctx->alternations, 1u, __ATOMIC_ACQ_REL);
+
         if (ctx->use_avx) {
             test_fpu_store_ymm16(got_ymm);
             for (i = 0; i < 512u; i++) {
@@ -4758,7 +4797,8 @@ static void test_simd_preempt_worker(void *arg)
         }
         if (test_fpu_read_mxcsr() != ctx->target_mxcsr)
             ctx->mismatches++;
-        if (now - start_tick >= 4u) {
+        if (now - start_tick >= 12u &&
+            __atomic_load_n(ctx->alternations, __ATOMIC_ACQUIRE) >= 2u) {
             ctx->ticks_seen = (uint32_t)(now - start_tick);
             break;
         }
@@ -4773,15 +4813,22 @@ static void test_sched_per_thread_simd_isolation_preempt(void)
 {
     extern struct cpu_features g_cpu;
     volatile uint32_t both_ready = 0;
+    volatile uint32_t last_owner = 0;
+    volatile uint32_t alternations = 0;
     struct simd_preempt_ctx a, b;
     int use_avx = (cpu_has(CPU_FEATURE_AVX) && (g_cpu.xcr0_active & 0x6ULL) == 0x6ULL) ? 1 : 0;
     int tid_a, tid_b;
 
     memset(&a, 0, sizeof(a));
     memset(&b, 0, sizeof(b));
-    a.tag = 0xC3u; a.target_mxcsr = 0x3F80u; a.use_avx = use_avx; a.both_ready = &both_ready;
-    b.tag = 0x3Cu; b.target_mxcsr = 0x5F80u; b.use_avx = use_avx; b.both_ready = &both_ready;
+    a.tag = 0xC3u; a.id = 1u; a.target_mxcsr = 0x3F80u; a.use_avx = use_avx;
+    a.both_ready = &both_ready; a.last_owner = &last_owner; a.alternations = &alternations;
+    b.tag = 0x3Cu; b.id = 2u; b.target_mxcsr = 0x5F80u; b.use_avx = use_avx;
+    b.both_ready = &both_ready; b.last_owner = &last_owner; b.alternations = &alternations;
 
+    /* Kernel tests run with preemption disabled; enable it around this fixture
+     * so timer ticks actually invoke schedule() to preempt spinning siblings. */
+    scheduler_enable();
     tid_a = kthread_create(test_simd_preempt_worker, &a, 0);
     tid_b = kthread_create(test_simd_preempt_worker, &b, 0);
     TEST_ASSERT(tid_a > 0 && tid_b > 0, "created two sibling SIMD preempt threads");
@@ -4790,50 +4837,80 @@ static void test_sched_per_thread_simd_isolation_preempt(void)
         TEST_ASSERT_EQ((uint64_t)thread_join((uint32_t)tid_a), 0u, "preempt sibling A exited cleanly");
     if (tid_b > 0)
         TEST_ASSERT_EQ((uint64_t)thread_join((uint32_t)tid_b), 0u, "preempt sibling B exited cleanly");
+    scheduler_disable();
 
-    TEST_ASSERT(a.ticks_seen >= 1u && b.ticks_seen >= 1u,
-                "both preempt siblings ran across timer ticks without yielding");
+    TEST_ASSERT(a.ticks_seen >= 12u && b.ticks_seen >= 12u,
+                "both preempt siblings ran across >= 12 timer ticks without yielding");
+    TEST_ASSERT(__atomic_load_n(&alternations, __ATOMIC_ACQUIRE) >= 2u,
+                "observed >= 2 involuntary preemptive switches between SIMD siblings");
     TEST_ASSERT_EQ((uint64_t)a.mismatches, 0u, "sibling A XMM0-15/YMM/MXCSR intact across timer preemption");
     TEST_ASSERT_EQ((uint64_t)b.mismatches, 0u, "sibling B XMM0-15/YMM/MXCSR intact across timer preemption");
 }
 
-static volatile uint32_t s_nm_fail_reached_after = 0;
+struct nm_fail_ctx {
+    event_t  go_ev;
+    volatile uint32_t reached_after;
+    uint32_t init_fcw;
+    uint32_t init_mxcsr;
+    uint32_t fpu_used_after;
+    uint64_t area_after;
+};
 
 static void test_nm_alloc_fail_worker(void *arg)
 {
-    (void)arg;
-    /* Trigger #NM while XSAVE allocation is forced to fail (initial + retry).
-     * nm_handler must fail closed via thread_exit(-1) and never reach the store. */
-    (void)test_fpu_read_mxcsr();
-    __atomic_store_n(&s_nm_fail_reached_after, 1u, __ATOMIC_RELEASE);
+    struct nm_fail_ctx *ctx = (struct nm_fail_ctx *)arg;
+    event_wait(&ctx->go_ev);
+    ctx->init_fcw   = (uint32_t)test_fpu_read_fcw();
+    ctx->init_mxcsr = test_fpu_read_mxcsr();
+    ctx->fpu_used_after = thread_current()->fpu_used;
+    ctx->area_after = (uint64_t)(uintptr_t)thread_current()->xsave_area;
+    __atomic_store_n(&ctx->reached_after, 1u, __ATOMIC_RELEASE);
     thread_exit(0);
+}
+
+static struct nm_fail_ctx * volatile s_nm_main_ctx = (struct nm_fail_ctx *)0;
+
+static void test_nm_main_fail_task(void)
+{
+    struct nm_fail_ctx *ctx = __atomic_load_n(&s_nm_main_ctx, __ATOMIC_ACQUIRE);
+    if (ctx) {
+        event_wait(&ctx->go_ev);
+        (void)test_fpu_read_mxcsr();
+        __atomic_store_n(&ctx->reached_after, 1u, __ATOMIC_RELEASE);
+    }
+    task_exit(0);
 }
 
 static void test_sched_xsave_alloc_failure_fail_closed(void)
 {
+    struct task *cur = task_current();
     uint8_t parent_want[256] __attribute__((aligned(32)));
     uint8_t parent_got[256]  __attribute__((aligned(32)));
+    struct nm_fail_ctx c_fail, c_retry, c_main;
     uint32_t i, diff = 0;
-    int tid;
+    int tid, cpid;
     int32_t status = 0;
 
     for (i = 0; i < 256u; i++)
         parent_want[i] = (uint8_t)(0xE0u ^ (i * 7u));
     test_fpu_load_xmm16(parent_want);
 
-    __atomic_store_n(&s_nm_fail_reached_after, 0u, __ATOMIC_RELEASE);
-    /* Fail both the initial allocation and the single retry inside nm_handler. */
-    sched_test_fail_next_xsave_alloc(2u);
-    TEST_KLOG_EXPECT("sched", "nm_handler: XSAVE alloc failed");
-    tid = kthread_create(test_nm_alloc_fail_worker, (void *)0, 0);
+    /* Case 1: secondary thread exhausts initial alloc + retry -> fails closed. */
+    memset(&c_fail, 0, sizeof(c_fail));
+    event_init(&c_fail.go_ev, "nm_fail_go", EVENT_MANUAL_RESET, 0);
+    tid = kthread_create(test_nm_alloc_fail_worker, &c_fail, 0);
     TEST_ASSERT(tid > 0, "created #NM allocation-failure worker");
-    if (tid > 0)
+    if (tid > 0) {
+        sched_test_fail_next_xsave_alloc(&cur->threads[tid], 2u);
+        event_set(&c_fail.go_ev);
         status = thread_join((uint32_t)tid);
-    sched_test_fail_next_xsave_alloc(0u);
-
+        TEST_ASSERT_EQ((uint64_t)sched_test_xsave_fail_remaining(), 0u,
+                       "both #NM XSAVE failure injections were consumed by target worker");
+        sched_test_fail_next_xsave_alloc((struct thread *)0, 0u);
+    }
     TEST_ASSERT_EQ((uint64_t)(uint32_t)status, (uint64_t)(uint32_t)(-1),
                    "nm_handler failed closed with exit status -1 on XSAVE OOM");
-    TEST_ASSERT_EQ((uint64_t)__atomic_load_n(&s_nm_fail_reached_after, __ATOMIC_ACQUIRE), 0u,
+    TEST_ASSERT_EQ((uint64_t)__atomic_load_n(&c_fail.reached_after, __ATOMIC_ACQUIRE), 0u,
                    "faulting thread never resumed on stale FPU registers");
 
     test_fpu_store_xmm16(parent_got);
@@ -4843,6 +4920,51 @@ static void test_sched_xsave_alloc_failure_fail_closed(void)
     }
     TEST_ASSERT_EQ((uint64_t)diff, 0u,
                    "parent XMM0-15 registers uncorrupted after child #NM OOM");
+
+    /* Case 2: single failure succeeds on retry -> clean state & valid ownership. */
+    memset(&c_retry, 0, sizeof(c_retry));
+    event_init(&c_retry.go_ev, "nm_retry_go", EVENT_MANUAL_RESET, 0);
+    tid = kthread_create(test_nm_alloc_fail_worker, &c_retry, 0);
+    TEST_ASSERT(tid > 0, "created #NM single-retry worker");
+    if (tid > 0) {
+        sched_test_fail_next_xsave_alloc(&cur->threads[tid], 1u);
+        event_set(&c_retry.go_ev);
+        status = thread_join((uint32_t)tid);
+        TEST_ASSERT_EQ((uint64_t)sched_test_xsave_fail_remaining(), 0u,
+                       "single #NM failure injection was consumed before retry succeeded");
+        sched_test_fail_next_xsave_alloc((struct thread *)0, 0u);
+    }
+    TEST_ASSERT_EQ((uint64_t)(uint32_t)status, 0u, "single-retry worker exited cleanly");
+    TEST_ASSERT_EQ((uint64_t)__atomic_load_n(&c_retry.reached_after, __ATOMIC_ACQUIRE), 1u,
+                   "single-retry worker resumed after retry succeeded");
+    TEST_ASSERT_EQ((uint64_t)c_retry.init_fcw, 0x037Fu, "retry loaded clean FCW 0x037F");
+    TEST_ASSERT_EQ((uint64_t)c_retry.init_mxcsr, 0x1F80u, "retry loaded clean MXCSR 0x1F80");
+    TEST_ASSERT_EQ((uint64_t)c_retry.fpu_used_after, 1u, "retry marked fpu_used=1");
+    TEST_ASSERT(c_retry.area_after != 0u, "retry allocated valid XSAVE area");
+
+    /* Case 3: isolated child task main thread (tid 0, pid > 0) exhausts both
+     * attempts -> fails closed via task_exit(-1) and cleans up cleanly. */
+    memset(&c_main, 0, sizeof(c_main));
+    event_init(&c_main.go_ev, "nm_main_go", EVENT_MANUAL_RESET, 0);
+    __atomic_store_n(&s_nm_main_ctx, &c_main, __ATOMIC_RELEASE);
+    cpid = task_create(test_nm_main_fail_task, "nm_oom_main");
+    TEST_ASSERT(cpid > 0, "created isolated child task for main-thread #NM OOM");
+    if (cpid > 0) {
+        struct task *ct = task_get_by_pid((uint32_t)cpid);
+        if (ct)
+            sched_test_fail_next_xsave_alloc(&ct->threads[0], 2u);
+        event_set(&c_main.go_ev);
+        status = task_waitpid((uint32_t)cpid);
+        TEST_ASSERT_EQ((uint64_t)sched_test_xsave_fail_remaining(), 0u,
+                       "child main-thread #NM consumed both OOM injections");
+        sched_test_fail_next_xsave_alloc((struct thread *)0, 0u);
+        task_test_reclaim_tail_slot((uint32_t)cpid);
+    }
+    __atomic_store_n(&s_nm_main_ctx, (struct nm_fail_ctx *)0, __ATOMIC_RELEASE);
+    TEST_ASSERT_EQ((uint64_t)(uint32_t)status, (uint64_t)(uint32_t)(-1),
+                   "main-thread #NM OOM failed closed via task_exit(-1)");
+    TEST_ASSERT_EQ((uint64_t)__atomic_load_n(&c_main.reached_after, __ATOMIC_ACQUIRE), 0u,
+                   "child main thread never resumed on stale FPU registers");
 }
 
 struct xsave_life_ctx {
@@ -4872,25 +4994,45 @@ static void test_xsave_life_worker(void *arg)
 
 static void test_sched_xsave_lifecycle_and_slot_reuse(void)
 {
+    extern struct cpu_features g_cpu;
     struct task *cur = task_current();
     struct xsave_life_ctx c1, c2;
-    uint64_t free_before, free_after;
+    uint32_t expected_size = g_cpu.xsave_size_max ? g_cpu.xsave_size_max : 512u;
+    uint32_t expected_pages = (expected_size + 4095u) / 4096u;
     int tid1, tid2;
+
+    /* Exact PMM page allocation + reclamation check on a standalone TCB. */
+    {
+        struct thread dummy;
+        uint64_t f0, f1, f2;
+        memset(&dummy, 0, sizeof(dummy));
+        dummy.pkru = THREAD_PKRU_DEFAULT;
+        f0 = pmm_get_free_frames();
+        TEST_ASSERT_EQ((uint64_t)thread_alloc_xsave(&dummy), 0u,
+                       "thread_alloc_xsave succeeded on standalone TCB");
+        f1 = pmm_get_free_frames();
+        TEST_ASSERT_EQ((uint64_t)dummy.xsave_pages, (uint64_t)expected_pages,
+                       "allocated exact expected XSAVE page count");
+        TEST_ASSERT_EQ(f0 - f1, (uint64_t)expected_pages,
+                       "PMM free frames dropped by exact XSAVE page count");
+        thread_free_xsave(&dummy);
+        f2 = pmm_get_free_frames();
+        TEST_ASSERT_EQ(f2, f0, "thread_free_xsave returned exact XSAVE pages to PMM");
+    }
 
     memset(&c1, 0, sizeof(c1));
     memset(&c2, 0, sizeof(c2));
     c1.dirty_mxcsr = 0x7F80u;
 
-    free_before = pmm_get_free_frames();
     tid1 = kthread_create(test_xsave_life_worker, &c1, 0);
     TEST_ASSERT(tid1 > 0, "created lifecycle thread 1");
     if (tid1 > 0)
         TEST_ASSERT_EQ((uint64_t)thread_join((uint32_t)tid1), 0u, "lifecycle thread 1 joined");
-    free_after = pmm_get_free_frames();
 
     TEST_ASSERT(c1.area_addr != 0u, "thread 1 allocated per-thread XSAVE area");
     TEST_ASSERT_EQ(c1.area_addr & 63u, 0u, "per-thread XSAVE area is 64-byte aligned");
-    TEST_ASSERT(c1.pages >= 1u, "per-thread XSAVE area tracks allocated page count");
+    TEST_ASSERT_EQ((uint64_t)c1.pages, (uint64_t)expected_pages,
+                   "per-thread XSAVE area matches expected page count");
     TEST_ASSERT_EQ((uint64_t)c1.fpu_used, 1u, "thread 1 marked fpu_used after #NM");
     if (tid1 > 0 && (uint32_t)tid1 < THREAD_MAX) {
         TEST_ASSERT(cur->threads[tid1].xsave_area == (void *)0,
@@ -4900,11 +5042,11 @@ static void test_sched_xsave_lifecycle_and_slot_reuse(void)
         TEST_ASSERT_EQ((uint64_t)cur->threads[tid1].fpu_used, 0u,
                        "reaped thread slot cleared fpu_used");
     }
-    TEST_ASSERT(free_after >= free_before, "reaped thread freed its XSAVE PMM pages without leak");
 
-    /* Reuse the same thread slot and confirm zero state leaked from tenant 1. */
+    /* Reuse the EXACT same thread slot and confirm zero state leaked from tenant 1. */
     tid2 = kthread_create(test_xsave_life_worker, &c2, 0);
-    TEST_ASSERT(tid2 > 0, "created lifecycle thread 2 on reused slot");
+    TEST_ASSERT_EQ((uint64_t)tid2, (uint64_t)tid1,
+                   "lifecycle thread 2 reused the exact reaped thread slot");
     if (tid2 > 0)
         TEST_ASSERT_EQ((uint64_t)thread_join((uint32_t)tid2), 0u, "lifecycle thread 2 joined");
     TEST_ASSERT_EQ((uint64_t)c2.init_fcw, 0x037Fu, "reused slot starts with clean FCW 0x037F");
@@ -4920,12 +5062,18 @@ struct pkru_iso_ctx {
     uint32_t my_turn;
 };
 
+static int test_local_cr4_pke_active(void)
+{
+    uint64_t cr4;
+    __asm__ volatile ("mov %%cr4, %0" : "=r"(cr4));
+    return (cr4 & CR4_PKE) != 0u;
+}
+
 static void test_pkru_before_simd_worker(void *arg)
 {
     struct pkru_iso_ctx *ctx = (struct pkru_iso_ctx *)arg;
-    extern int pku_enabled;
 
-    if (!__atomic_load_n(&pku_enabled, __ATOMIC_ACQUIRE)) {
+    if (!test_local_cr4_pke_active()) {
         ctx->initial_pkru = thread_current()->pkru;
         ctx->after_yield_pkru = ctx->initial_pkru;
         ctx->after_nm_pkru = ctx->initial_pkru;
@@ -4946,7 +5094,7 @@ static void test_pkru_before_simd_worker(void *arg)
         __asm__ volatile ("rdpkru" : "=a"(eax), "=d"(edx) : "c"(0u));
         ctx->after_yield_pkru = eax;
 
-        /* Now trigger first #NM SIMD load: PKRU must survive XRSTOR! */
+        /* Now trigger first #NM SIMD load: PKRU must survive XRSTOR64! */
         (void)test_fpu_read_mxcsr();
         __asm__ volatile ("rdpkru" : "=a"(eax), "=d"(edx) : "c"(0u));
         ctx->after_nm_pkru = eax;
@@ -4959,6 +5107,8 @@ static void test_sched_per_thread_pkru_before_simd(void)
     extern int pku_enabled;
     volatile uint32_t turn = 0;
     struct pkru_iso_ctx a, b;
+    int saved_pku = __atomic_load_n(&pku_enabled, __ATOMIC_ACQUIRE);
+    int local_pke = test_local_cr4_pke_active();
     int tid_a, tid_b;
 
     memset(&a, 0, sizeof(a));
@@ -4966,6 +5116,11 @@ static void test_sched_per_thread_pkru_before_simd(void)
     /* Keep key 0 (bits 0..1) full access (00); vary keys 1..2 only. */
     a.target_pkru = 0x55555550u; a.turn = &turn; a.my_turn = 0;
     b.target_pkru = 0x55555544u; b.turn = &turn; b.my_turn = 1;
+
+    /* Simulate AP capability skew (global pku_enabled=0 while local CR4.PKE=1):
+     * BSP context switches must STILL preserve per-thread hardware PKRU. */
+    if (local_pke)
+        __atomic_store_n(&pku_enabled, 0, __ATOMIC_RELEASE);
 
     tid_a = kthread_create(test_pkru_before_simd_worker, &a, 0);
     tid_b = kthread_create(test_pkru_before_simd_worker, &b, 0);
@@ -4975,30 +5130,30 @@ static void test_sched_per_thread_pkru_before_simd(void)
     if (tid_b > 0)
         TEST_ASSERT_EQ((uint64_t)thread_join((uint32_t)tid_b), 0u, "PKRU sibling B joined");
 
+    if (local_pke)
+        __atomic_store_n(&pku_enabled, saved_pku, __ATOMIC_RELEASE);
+
     TEST_ASSERT_EQ((uint64_t)a.initial_pkru, (uint64_t)THREAD_PKRU_DEFAULT,
                    "sibling A started with default PKRU");
     TEST_ASSERT_EQ((uint64_t)b.initial_pkru, (uint64_t)THREAD_PKRU_DEFAULT,
                    "sibling B started with default PKRU");
-    if (__atomic_load_n(&pku_enabled, __ATOMIC_ACQUIRE)) {
+    if (local_pke) {
         TEST_ASSERT_EQ((uint64_t)a.after_yield_pkru, (uint64_t)a.target_pkru,
-                       "sibling A preserved pre-SIMD PKRU across yield");
+                       "sibling A preserved pre-SIMD PKRU across yield (even under skew)");
         TEST_ASSERT_EQ((uint64_t)b.after_yield_pkru, (uint64_t)b.target_pkru,
-                       "sibling B preserved pre-SIMD PKRU across yield");
+                       "sibling B preserved pre-SIMD PKRU across yield (even under skew)");
         TEST_ASSERT_EQ((uint64_t)a.after_nm_pkru, (uint64_t)a.target_pkru,
-                       "sibling A preserved PKRU across first #NM XRSTOR");
+                       "sibling A preserved PKRU across first #NM XRSTOR64");
         TEST_ASSERT_EQ((uint64_t)b.after_nm_pkru, (uint64_t)b.target_pkru,
-                       "sibling B preserved PKRU across first #NM XRSTOR");
+                       "sibling B preserved PKRU across first #NM XRSTOR64");
     }
 }
 
 struct fork_fpu_ctx {
-    int      oom_rc;
     int      child_pid;
     uint64_t caller_area;
     uint64_t child_area;
     uint32_t child_fpu_used;
-    uint32_t child_mxcsr_in_buf;
-    uint8_t  child_xmm0_in_buf[16];
 };
 
 static uint8_t s_fork_fpu_dummy_stack[4096] __attribute__((aligned(16)));
@@ -5043,15 +5198,6 @@ static void test_fork_fpu_secondary_worker(void *arg)
     test_fpu_load_xmm16(want);
     ctx->caller_area = (uint64_t)(uintptr_t)thread_current()->xsave_area;
 
-    /* 1. Verify fork unwinds cleanly on child XSAVE allocation failure. */
-    sched_test_fail_next_xsave_alloc(1u);
-    TEST_KLOG_EXPECT("sched", "task_fork: cannot allocate XSAVE area");
-    ctx->oom_rc = task_fork(&frame);
-    sched_test_fail_next_xsave_alloc(0u);
-
-    /* 2. Re-load live state and perform real fork from this secondary thread. */
-    test_fpu_write_mxcsr(0x5F80u);
-    test_fpu_load_xmm16(want);
     pid = task_fork(&frame);
     ctx->child_pid = pid;
     if (pid > 0 && (uint32_t)pid < TASK_MAX) {
@@ -5070,32 +5216,53 @@ static void test_fork_fpu_secondary_worker(void *arg)
 static void test_sched_secondary_thread_fork_fpu_snapshot(void)
 {
     struct fork_fpu_ctx ctx;
+    struct interrupt_frame oom_frame;
     uint8_t parent_want[256] __attribute__((aligned(32)));
     uint32_t saved_mxcsr = test_fpu_read_mxcsr();
+    uintptr_t root = vmm_create_user_pml4();
     uint32_t i, diff = 0;
-    int tid;
+    int oom_rc = 0, tid;
+
+    TEST_ASSERT(root != 0u, "allocated temporary private user root for fork FPU test");
+    if (!root)
+        return;
+
+    /* Install a valid private root (mirroring test_vmm.c:1049) so
+     * fork_address_space() succeeds and task_fork_held() reaches XSAVE. */
+    task_exec_test_replace_root(root);
 
     memset(&ctx, 0, sizeof(ctx));
+    memset(&oom_frame, 0, sizeof(oom_frame));
     memset(s_fork_child_xmm0, 0, sizeof(s_fork_child_xmm0));
     __atomic_store_n(&s_fork_child_ran, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&s_fork_child_mxcsr, 0u, __ATOMIC_RELEASE);
 
     /* Give thread 0 a distinct live FPU pattern so copying thread 0 by mistake
-     * is immediately caught. */
+     * is immediately caught, AND exercise fork XSAVE OOM unwind on the runner
+     * thread (which owns the klog_watch expectation). */
     for (i = 0; i < 256u; i++)
         parent_want[i] = (uint8_t)(0xAAu ^ i);
     test_fpu_write_mxcsr(0x3F80u);
     test_fpu_load_xmm16(parent_want);
 
+    sched_test_fail_next_xsave_alloc(thread_current(), 1u);
+    TEST_KLOG_EXPECT("sched", "task_fork: cannot allocate XSAVE area");
+    oom_rc = task_fork(&oom_frame);
+    TEST_ASSERT_EQ((uint64_t)sched_test_xsave_fail_remaining(), 0u,
+                   "task_fork OOM test actually reached and consumed child XSAVE injection");
+    sched_test_fail_next_xsave_alloc((struct thread *)0, 0u);
+    TEST_ASSERT_EQ((uint64_t)(uint32_t)oom_rc, (uint64_t)(uint32_t)(-1),
+                   "task_fork failed cleanly when child XSAVE alloc failed");
+
+    /* Now fork from a secondary thread with its own live FPU state. */
     tid = kthread_create(test_fork_fpu_secondary_worker, &ctx, 0);
     TEST_ASSERT(tid > 0, "created secondary-thread fork FPU worker");
     if (tid > 0)
         TEST_ASSERT_EQ((uint64_t)thread_join((uint32_t)tid), 0u, "secondary fork worker joined");
 
+    task_exec_test_replace_root(0);
     test_fpu_write_mxcsr(saved_mxcsr);
 
-    TEST_ASSERT_EQ((uint64_t)(uint32_t)ctx.oom_rc, (uint64_t)(uint32_t)(-1),
-                   "task_fork failed cleanly when child XSAVE alloc failed");
     TEST_ASSERT(ctx.child_pid > 0, "secondary thread fork succeeded");
     TEST_ASSERT(ctx.child_area != 0u && ctx.child_area != ctx.caller_area,
                 "fork child owns an independent XSAVE buffer");

@@ -353,18 +353,31 @@ _Static_assert(XSAVE_ALIGN == 64u, "XSAVE requires 64-byte alignment (x86-64 SDM
 _Static_assert((XSAVE_ALIGN & (XSAVE_ALIGN - 1u)) == 0u, "XSAVE_ALIGN must be power of 2");
 
 #ifdef KERNEL_TESTS
+static struct thread * volatile s_test_fail_xsave_target = (struct thread *)0;
 static volatile uint32_t s_test_fail_xsave_alloc = 0;
 
-void sched_test_fail_next_xsave_alloc(uint32_t count)
+void sched_test_fail_next_xsave_alloc(struct thread *target, uint32_t count)
 {
+    /* Store target before count (RELEASE) so thread_alloc_xsave seeing count>0
+     * always observes the matching target pointer. */
+    __atomic_store_n(&s_test_fail_xsave_target, target, __ATOMIC_RELEASE);
     __atomic_store_n(&s_test_fail_xsave_alloc, count, __ATOMIC_RELEASE);
+}
+
+uint32_t sched_test_xsave_fail_remaining(void)
+{
+    return __atomic_load_n(&s_test_fail_xsave_alloc, __ATOMIC_ACQUIRE);
 }
 #endif
 
+/* Check the executing CPU's live CR4.PKE bit (rather than the all-CPU
+ * pku_enabled policy intersection) so BSP threads still preserve hardware PKRU
+ * even if an AP has narrower capabilities. */
 static inline int fpu_pku_active(void)
 {
-    extern int pku_enabled;
-    return __atomic_load_n(&pku_enabled, __ATOMIC_ACQUIRE) != 0;
+    uint64_t cr4;
+    __asm__ volatile ("mov %%cr4, %0" : "=r"(cr4));
+    return (cr4 & CR4_PKE) != 0u;
 }
 
 static inline uint32_t fpu_read_pkru(void)
@@ -392,12 +405,12 @@ static inline void fpu_load_area(const void *area)
     extern struct cpu_features g_cpu;
     if (cpu_has(CPU_FEATURE_XSAVE)) {
         uint64_t xcr0 = g_cpu.xcr0_active;
-        __asm__ volatile ("xrstor %0" : :
+        __asm__ volatile ("xrstor64 %0" : :
             "m"(*(const uint8_t *)area),
             "a"((uint32_t)xcr0),
             "d"((uint32_t)(xcr0 >> 32)) : "memory");
     } else {
-        __asm__ volatile ("fxrstor %0" : :
+        __asm__ volatile ("fxrstor64 %0" : :
             "m"(*(const uint8_t *)area) : "memory");
     }
 }
@@ -415,20 +428,22 @@ static inline void fpu_save_thread(struct thread *thr)
 
     if (thr->fpu_used && thr->xsave_area) {
         /* CLTS before save: FXSAVE/XSAVE fault #NM when CR0.TS=1
-         * (Intel SDM Vol. 3A Section 2.5: TS affects ALL FPU instructions). */
+         * (Intel SDM Vol. 3A Section 2.5: TS affects ALL FPU instructions).
+         * Use 64-bit REX.W forms so x87 FIP/FDP preserve full 64-bit addresses
+         * (PE images above 4 GiB such as 0x140000000). */
         __asm__ volatile ("clts");
         if (cpu_has(CPU_FEATURE_XSAVE)) {
             uint64_t xcr0 = g_cpu.xcr0_active;
             uint32_t lo = (uint32_t)xcr0;
             uint32_t hi = (uint32_t)(xcr0 >> 32);
             if (cpu_has(CPU_FEATURE_XSAVEOPT))
-                __asm__ volatile ("xsaveopt %0" : "=m"(*(uint8_t *)thr->xsave_area)
+                __asm__ volatile ("xsaveopt64 %0" : "=m"(*(uint8_t *)thr->xsave_area)
                                   : "a"(lo), "d"(hi) : "memory");
             else
-                __asm__ volatile ("xsave %0" : "=m"(*(uint8_t *)thr->xsave_area)
+                __asm__ volatile ("xsave64 %0" : "=m"(*(uint8_t *)thr->xsave_area)
                                   : "a"(lo), "d"(hi) : "memory");
         } else {
-            __asm__ volatile ("fxsave %0" : "=m"(*(uint8_t *)thr->xsave_area) : : "memory");
+            __asm__ volatile ("fxsave64 %0" : "=m"(*(uint8_t *)thr->xsave_area) : : "memory");
         }
     }
 }
@@ -468,12 +483,15 @@ int thread_alloc_xsave(struct thread *thr)
 
 #ifdef KERNEL_TESTS
     {
-        uint32_t armed = __atomic_load_n(&s_test_fail_xsave_alloc, __ATOMIC_ACQUIRE);
-        while (armed > 0u) {
-            if (__atomic_compare_exchange_n(&s_test_fail_xsave_alloc, &armed,
-                                            armed - 1u, 0,
-                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-                return -1;
+        struct thread *tgt = __atomic_load_n(&s_test_fail_xsave_target, __ATOMIC_ACQUIRE);
+        if (tgt && (tgt == thr || tgt == thread_current())) {
+            uint32_t armed = __atomic_load_n(&s_test_fail_xsave_alloc, __ATOMIC_ACQUIRE);
+            while (armed > 0u) {
+                if (__atomic_compare_exchange_n(&s_test_fail_xsave_alloc, &armed,
+                                                armed - 1u, 0,
+                                                __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+                    return -1;
+            }
         }
     }
 #endif
@@ -585,7 +603,7 @@ static uint64_t nm_handler(struct interrupt_frame *frame)
          * and never return with CR0.TS cleared over another thread's state. */
         if (thread_alloc_xsave(thr) != 0 && thread_alloc_xsave(thr) != 0) {
             fpu_set_cr0_ts();
-            klog(LOG_ERROR, "sched",
+            klog(LOG_WARN, "sched",
                  "nm_handler: XSAVE alloc failed for PID %u TID %u -- failing closed",
                  (uint64_t)current_task, (uint64_t)current_thread);
             if (current_thread != SCHED_IDLE_TID) {
@@ -820,6 +838,13 @@ boot_result_t task_init(void)
      * Must be unconditional -- schedule() sets CR0.TS on all platforms,
      * including TCG where XSAVE is absent but SSE2 SIMD is used. */
     idt_register_handler(7, nm_handler);
+
+    /* Establish the initial running thread's (PID 0 TID 0) deferred FPU and
+     * default PKRU state immediately so PID 0 obeys the exact same lazy
+     * ownership invariant as subsequently dispatched threads. */
+    fpu_set_cr0_ts();
+    if (fpu_pku_active())
+        fpu_write_pkru(THREAD_PKRU_DEFAULT);
 
     return BOOT_OK;
 }
@@ -3322,34 +3347,24 @@ static int task_fork_held(struct interrupt_frame *frame, const struct vm_space *
     thread_free_xsave(&tasks[child_pid].threads[0]); /* clean FPU/PKRU before fork inheritance */
 
     /* Snapshot the ACTUAL calling thread's live FPU/SIMD + PKRU state into the
-     * child's main thread (a secondary thread may call SYS_FORK). Unwind before
-     * publication if allocating the child's independent XSAVE buffer fails. */
+     * child's main thread (a secondary thread may call SYS_FORK). Keep IRQs
+     * masked across allocation and ownership publication (matching adjacent
+     * create_txn steps) so cancellation can never strand an unrecorded run. */
     {
         struct thread *caller_thr = &tasks[parent_pid_val].threads[current_thread];
         int caller_used_fpu;
+        int alloc_failed = 0;
         uint64_t fpu_irq = local_irq_save();
 
         if (fpu_pku_active())
             caller_thr->pkru = fpu_read_pkru();
         tasks[child_pid].threads[0].pkru = caller_thr->pkru;
         caller_used_fpu = (caller_thr->fpu_used && caller_thr->xsave_area != (void *)0);
-        if (caller_used_fpu)
-            fpu_save_thread(caller_thr);
-        local_irq_restore(fpu_irq);
-
         if (caller_used_fpu) {
-            if (thread_alloc_xsave(&tasks[child_pid].threads[0]) != 0) {
-                klog(LOG_ERROR, "sched",
-                     "task_fork: cannot allocate XSAVE area for child PID %u",
-                     (uint64_t)child_pid);
-                task_abort_create_txn(thread_current());
-                TASK_UTEST_FORK_DONE(parent_pid_val, fork_registered);
-                return -1;
-            }
-
-            fpu_irq = local_irq_save();
             fpu_save_thread(caller_thr);
-            {
+            if (thread_alloc_xsave(&tasks[child_pid].threads[0]) != 0) {
+                alloc_failed = 1;
+            } else {
                 const uint8_t *src = (const uint8_t *)caller_thr->xsave_area;
                 uint8_t *dst = (uint8_t *)tasks[child_pid].threads[0].xsave_area;
                 uint32_t copy_pages = caller_thr->xsave_pages;
@@ -3360,10 +3375,19 @@ static int task_fork_held(struct interrupt_frame *frame, const struct vm_space *
                 copy_bytes = copy_pages * 4096u;
                 for (bi = 0; bi < copy_bytes; bi++)
                     dst[bi] = src[bi];
+                tasks[child_pid].threads[0].pkru = caller_thr->pkru;
+                tasks[child_pid].threads[0].fpu_used = 1u;
             }
-            tasks[child_pid].threads[0].pkru = caller_thr->pkru;
-            tasks[child_pid].threads[0].fpu_used = 1u;
-            local_irq_restore(fpu_irq);
+        }
+        local_irq_restore(fpu_irq);
+
+        if (alloc_failed) {
+            klog(LOG_ERROR, "sched",
+                 "task_fork: cannot allocate XSAVE area for child PID %u",
+                 (uint64_t)child_pid);
+            task_abort_create_txn(thread_current());
+            TASK_UTEST_FORK_DONE(parent_pid_val, fork_registered);
+            return -1;
         }
     }
 
@@ -4652,9 +4676,9 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
             rq_requeue_priority(&tasks[pid].threads[0], (uint8_t)SCHED_PRIO_USER);
         }
         tasks[pid].exec_pending_tick = uptime();  /* for stuck detection */
-        /* Drop outgoing FPU/SIMD ownership under the same interrupt exclusion
-         * as exec_pending publication so synchronous SYS_EXEC cannot enter the
-         * new image with stale registers or CR0.TS cleared. */
+        /* Drop and reclaim outgoing FPU/SIMD ownership BEFORE publishing
+         * exec_pending and restoring interrupts, so an interrupts-enabled
+         * launcher switched into the new image cannot lose the old run. */
         {
             void *old_xsave = tasks[pid].threads[0].xsave_area;
             uint32_t old_xsave_pages = tasks[pid].threads[0].xsave_pages;
@@ -4663,6 +4687,8 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
             tasks[pid].threads[0].xsave_pages = 0;
             tasks[pid].threads[0].fpu_used = 0;
             tasks[pid].threads[0].pkru = THREAD_PKRU_DEFAULT;
+            if (old_xsave && old_xsave_pages > 0u)
+                pmm_free_run(old_xsave, old_xsave_pages);
             if (pid == current_task) {
                 fpu_set_cr0_ts();
                 if (fpu_pku_active())
@@ -4674,8 +4700,6 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
             __atomic_store_n(&tasks[pid].exec_pending, 1u, __ATOMIC_RELEASE);
 
             local_irq_restore(pub_flags);
-            if (old_xsave && old_xsave_pages > 0u)
-                pmm_free_run(old_xsave, old_xsave_pages);
         }
     }
 

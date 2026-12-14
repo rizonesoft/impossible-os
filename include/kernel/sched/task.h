@@ -1580,8 +1580,10 @@ void thread_free_xsave(struct thread *thr);
 void task_alloc_xsave(struct task *t);
 
 #ifdef KERNEL_TESTS
-/* Arm a countdown of forced XSAVE allocation failures for fail-closed #NM tests. */
-void sched_test_fail_next_xsave_alloc(uint32_t count);
+/* Arm a target-scoped countdown of forced XSAVE allocation failures for
+ * fail-closed #NM and fork tests. Only `target` consumes the countdown. */
+void     sched_test_fail_next_xsave_alloc(struct thread *target, uint32_t count);
+uint32_t sched_test_xsave_fail_remaining(void);
 #endif
 
 /* Voluntarily yield the CPU to the next ready task. */
