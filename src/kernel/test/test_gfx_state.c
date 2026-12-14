@@ -1,5 +1,6 @@
 #ifdef KERNEL_TESTS
 #include "gfx_state.h"
+#include "kernel/gfx/gfx_animate.h"
 #include "kernel/test/test.h"
 #include "libc/string.h"
 
@@ -232,6 +233,151 @@ static void test_state_alpha(void)
     TEST_ASSERT(p[2] == 0xff808080 && p[3] == p[2] && !p[1] && !p[4], "matching fill stays stable");
 }
 
+static int32_t tween_ease_linear_cb(int32_t t)
+{
+    return t;
+}
+
+static int32_t tween_ease_overshoot_cb(int32_t t)
+{
+    (void)t;
+    return GFX_FIXED_ONE + (GFX_FIXED_ONE / 2);
+}
+
+static int32_t tween_ease_undershoot_cb(int32_t t)
+{
+    (void)t;
+    return -(GFX_FIXED_ONE / 2);
+}
+
+static int32_t tween_ease_neg_lsb_cb(int32_t t)
+{
+    (void)t;
+    return -1;
+}
+
+struct tween_cb_ctx {
+    gfx_tween_t *tw;
+    int calls;
+    int saw_inactive;
+    int32_t saw_value;
+    int restart;
+};
+
+static void tween_on_done(void *ud)
+{
+    struct tween_cb_ctx *ctx = (struct tween_cb_ctx *)ud;
+    ctx->calls++;
+    ctx->saw_inactive = !gfx_tween_active(ctx->tw);
+    ctx->saw_value = gfx_tween_value(ctx->tw);
+    if (ctx->restart) {
+        ctx->restart = 0;
+        gfx_tween_start(ctx->tw, 100, 200, 100, NULL);
+    }
+}
+
+static void test_tween_engine(void)
+{
+    /* NULL safety across all public entry points. */
+    gfx_tween_start(NULL, 0, 100, 100, NULL);
+    gfx_tween_update(NULL, 16);
+    TEST_ASSERT_EQ(gfx_tween_value(NULL), 0, "NULL value returns 0");
+    TEST_ASSERT_EQ(gfx_tween_active(NULL), 0, "NULL active returns 0");
+
+    /* Forward linear tween with explicit easing callback and NULL fallback. */
+    gfx_tween_t tw;
+    gfx_tween_start(&tw, 0, 1000, 200, tween_ease_linear_cb);
+    TEST_ASSERT_EQ(gfx_tween_active(&tw), 1, "start marks tween active");
+    TEST_ASSERT_EQ(gfx_tween_value(&tw), 0, "start initializes current to from");
+    TEST_ASSERT(tw.on_complete == NULL && tw.userdata == NULL, "start clears callback state");
+
+    struct tween_cb_ctx ctx = { &tw, 0, 0, -1, 0 };
+    tw.on_complete = tween_on_done;
+    tw.userdata = &ctx;
+
+    gfx_tween_update(&tw, 0);
+    TEST_ASSERT_EQ(gfx_tween_value(&tw), 0, "zero delta preserves start value");
+    TEST_ASSERT_EQ(gfx_tween_active(&tw), 1, "zero delta keeps tween active");
+
+    gfx_tween_update(&tw, 100);
+    TEST_ASSERT_EQ(gfx_tween_value(&tw), 500, "midpoint linear interpolation");
+    TEST_ASSERT_EQ(ctx.calls, 0, "callback not called before completion");
+
+    gfx_tween_update(&tw, 100);
+    TEST_ASSERT_EQ(gfx_tween_value(&tw), 1000, "completion snaps to exact to");
+    TEST_ASSERT_EQ(gfx_tween_active(&tw), 0, "completion clears active");
+    TEST_ASSERT_EQ(ctx.calls, 1, "on_complete called once");
+    TEST_ASSERT_EQ(ctx.saw_inactive, 1, "on_complete observes active == 0");
+    TEST_ASSERT_EQ(ctx.saw_value, 1000, "on_complete observes final value");
+
+    gfx_tween_update(&tw, 50);
+    TEST_ASSERT_EQ(ctx.calls, 1, "inactive tween update is a no-op");
+    TEST_ASSERT_EQ(gfx_tween_value(&tw), 1000, "inactive tween retains final value");
+
+    /* Reverse odd-span midpoint: floor rounding matches arithmetic right shift. */
+    gfx_tween_start(&tw, 3, 0, 2, NULL);
+    gfx_tween_update(&tw, 1);
+    TEST_ASSERT_EQ(gfx_tween_value(&tw), 1, "odd-span reverse midpoint floors to 1");
+    gfx_tween_update(&tw, 1);
+    TEST_ASSERT_EQ(gfx_tween_value(&tw), 0, "reverse tween snaps to 0 at end");
+
+    /* Negative fractional easing product floors down to -1. */
+    gfx_tween_start(&tw, 0, 10, 100, tween_ease_neg_lsb_cb);
+    gfx_tween_update(&tw, 50);
+    TEST_ASSERT_EQ(gfx_tween_value(&tw), -1, "negative fractional product floors to -1");
+
+    /* Overshoot (> 1.0) and undershoot (< 0.0) curves snap to to on completion. */
+    gfx_tween_start(&tw, 0, 100, 100, tween_ease_overshoot_cb);
+    gfx_tween_update(&tw, 50);
+    TEST_ASSERT_EQ(gfx_tween_value(&tw), 150, "overshoot easing exceeds to mid-flight");
+    gfx_tween_update(&tw, 50);
+    TEST_ASSERT_EQ(gfx_tween_value(&tw), 100, "overshoot tween clamps to to at completion");
+
+    gfx_tween_start(&tw, 0, 100, 100, tween_ease_undershoot_cb);
+    gfx_tween_update(&tw, 50);
+    TEST_ASSERT_EQ(gfx_tween_value(&tw), -50, "undershoot easing goes below from mid-flight");
+    gfx_tween_update(&tw, 60);
+    TEST_ASSERT_EQ(gfx_tween_value(&tw), 100, "undershoot tween snaps to to on overshoot delta");
+
+    /* Zero-duration tween completes on first update without divide-by-zero. */
+    ctx = (struct tween_cb_ctx){ &tw, 0, 0, -1, 0 };
+    gfx_tween_start(&tw, 10, 42, 0, NULL);
+    tw.on_complete = tween_on_done;
+    tw.userdata = &ctx;
+    gfx_tween_update(&tw, 0);
+    TEST_ASSERT_EQ(gfx_tween_value(&tw), 42, "zero-duration snaps to to");
+    TEST_ASSERT_EQ(gfx_tween_active(&tw), 0, "zero-duration clears active");
+    TEST_ASSERT_EQ(ctx.calls, 1, "zero-duration fires on_complete once");
+
+    /* Reentrant gfx_tween_start() inside on_complete is not clobbered. */
+    ctx = (struct tween_cb_ctx){ &tw, 0, 0, -1, 1 };
+    gfx_tween_start(&tw, 0, 50, 10, NULL);
+    tw.on_complete = tween_on_done;
+    tw.userdata = &ctx;
+    gfx_tween_update(&tw, 10);
+    TEST_ASSERT_EQ(ctx.calls, 1, "reentrant callback fires once");
+    TEST_ASSERT_EQ(gfx_tween_active(&tw), 1, "restarted tween remains active");
+    TEST_ASSERT_EQ(gfx_tween_value(&tw), 100, "restarted tween starts at new from");
+    gfx_tween_update(&tw, 50);
+    TEST_ASSERT_EQ(gfx_tween_value(&tw), 150, "restarted tween advances normally");
+
+    /* Large duration (> 65535 ms) and UINT32_MAX delta_ms saturation. */
+    gfx_tween_start(&tw, 0, 1000, 100000, NULL);
+    gfx_tween_update(&tw, 50000);
+    TEST_ASSERT_EQ(gfx_tween_value(&tw), 500, "long duration avoids 32-bit shift overflow");
+    gfx_tween_update(&tw, 0xffffffffu);
+    TEST_ASSERT_EQ(gfx_tween_value(&tw), 1000, "UINT32_MAX delta saturates cleanly");
+    TEST_ASSERT_EQ(gfx_tween_active(&tw), 0, "saturated tween completes");
+
+    /* Extreme int32_t span with overshoot clamps to int32_t bounds without UB. */
+    gfx_tween_start(&tw, LOW_COORD, HIGH_COORD, 100, tween_ease_overshoot_cb);
+    gfx_tween_update(&tw, 50);
+    TEST_ASSERT_EQ(gfx_tween_value(&tw), HIGH_COORD, "extreme overshoot clamps to INT32_MAX");
+    gfx_tween_start(&tw, LOW_COORD, HIGH_COORD, 100, tween_ease_undershoot_cb);
+    gfx_tween_update(&tw, 50);
+    TEST_ASSERT_EQ(gfx_tween_value(&tw), LOW_COORD, "extreme undershoot clamps to INT32_MIN");
+}
+
 void test_register_gfx_state(void)
 {
     test_suite_register_cat("Graphics: alpha state", test_state_alpha, TEST_CAT_DESKTOP);
@@ -239,5 +385,6 @@ void test_register_gfx_state(void)
     test_suite_register_cat("Graphics: clipped AA", test_state_round, TEST_CAT_DESKTOP);
     test_suite_register_cat("Graphics: clipped lines", test_state_line, TEST_CAT_DESKTOP);
     test_suite_register_cat("Graphics: mapped blits", test_state_blit, TEST_CAT_DESKTOP);
+    test_suite_register_cat("Graphics: tween engine", test_tween_engine, TEST_CAT_DESKTOP);
 }
 #endif

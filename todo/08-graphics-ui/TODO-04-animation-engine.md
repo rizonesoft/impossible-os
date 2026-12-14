@@ -67,6 +67,24 @@ title: "TODO-04 -- Animation Engine"
 - [ ] `int gfx_tween_active(const gfx_tween_t *tw)` → `tw->active`
 - [ ] Commit: `"gfx/anim: gfx_tween_t -- start/update/value, 16.16 fixed-point, on_complete callback"`
 
+- [ ] Signed division changes reverse interpolation results
+  - P2, plan pass at `6a1376866`, `todo/08-graphics-ui/TODO-04-animation-engine.md:60-65`
+  - Recommendation: Preserve floor rounding using signed division with a correction for negative nonzero remainders. Add an odd-span reverse midpoint regression and a negative fractional easing case.
+- [ ] Planned clamp bounds are unavailable through kernel/types.h
+  - P3, plan pass at `6a1376866`, `include/kernel/types.h:17-27`
+  - Recommendation: Specify freestanding bounds using __INT32_MAX__ and (-__INT32_MAX__ - 1), or an existing kernel-owned equivalent, in both implementation and tests. Verify both translation units with -nostdinc.
+- [ ] Caller-owned state needs an explicit serialization contract
+  - P3, plan pass at `6a1376866`, `todo/08-graphics-ui/TODO-04-animation-engine.md:63-67`
+  - Recommendation: Document exclusive access per tween, including callback installation and cancellation, in the public header. Require the manager to serialize access while preserving callback restart and avoiding locks across callbacks.
+
+**Implementation notes**
+
+> `include/kernel/gfx/gfx_animate.h` and `src/kernel/gfx/gfx_animate.c` implement `gfx_ease_fn`, `gfx_tween_t`, `gfx_tween_start()`, `gfx_tween_update()`, `gfx_tween_value()`, and `gfx_tween_active()` using freestanding integer-only 16.16 fixed-point arithmetic (`GFX_FIXED_SHIFT = 16`, `GFX_FIXED_ONE = 65536`) with no global mutable state, no heap allocation, and no FPU/SSE instructions.
+>
+> `fixed16_floor_mul()` computes exact floor division by `2^16` via unsigned 128-bit magnitude shifts (matching arithmetic right-shift floor semantics for negative fractional products, avoiding implementation-defined signed shifts, and emitting zero 128-bit division libcalls as verified by `nm -u` and `llvm-objdump-19 -d`). Bounds use freestanding `__INT32_MAX__` and `(-__INT32_MAX__ - 1)`. `gfx_tween_update()` handles `duration_ms == 0` and saturating `elapsed_ms` addition without divide-by-zero or 32-bit wrap, defaults `easing == NULL` to linear, and clears `active = 0` plus snapshots `on_complete`/`userdata` before invoking the callback so reentrant `gfx_tween_start()` inside `on_complete` is preserved. The public header documents the per-tween exclusive-access serialization contract and lock-free callback requirement for higher-level managers.
+>
+> `src/kernel/test/test_gfx_state.c` registers `"Graphics: tween engine"` (`test_tween_engine()`, 35 assertions) under `TEST_CAT_DESKTOP`, covering NULL safety, forward/reverse linear interpolation, odd-span reverse midpoint floor rounding (`3 -> 0` at midpoint gives `1`), negative fractional easing (`-1`), overshoot/undershoot clamping, `duration_ms == 0`, reentrant callback restart, long durations (`> 65535 ms`), `UINT32_MAX` delta saturation, and extreme `int32_t` spans. Verified with `clang-19` exact kernel flags (`-nostdinc -mno-sse -mno-sse2 -Wall -Wextra -Werror`) in both `KERNEL_TESTS` and release flavors, and executed on host with ASan+UBSan (35/35 assertions passed).
+
 ## 2. Easing Functions
 
 **Design:** [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
