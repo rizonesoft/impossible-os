@@ -159,6 +159,79 @@ static uint64_t             used_bytes;
 static uint64_t             s_heap_max_bytes = HEAP_DEFAULT_MAX_MIB * HEAP_MIB_BYTES;
 static uint64_t             s_seg_canary_secret;
 
+/* Segregated power-of-two free-list bins (protected by s_heap_lock).
+ * Bin k holds free blocks with size <= (32 << k) for k in 0..14; bin 15 holds
+ * blocks > 512 KiB. While a block is free (is_free == 1, cookie == 0), its
+ * hardening-only fields req_size and redzone_front store free_next/free_prev
+ * so struct block_header stays 48 bytes and freed payloads remain zeroed. */
+#define HEAP_NUM_BINS 16U
+static struct block_header *s_free_bins[HEAP_NUM_BINS];
+static uint32_t             s_free_bin_mask;
+
+static inline struct block_header *heap_free_next(const struct block_header *b)
+{
+    return (struct block_header *)(uintptr_t)b->req_size;
+}
+
+static inline struct block_header *heap_free_prev(const struct block_header *b)
+{
+    return (struct block_header *)(uintptr_t)b->redzone_front;
+}
+
+static inline void heap_set_free_next(struct block_header *b,
+                                      struct block_header *nxt)
+{
+    b->req_size = (uint64_t)(uintptr_t)nxt;
+}
+
+static inline void heap_set_free_prev(struct block_header *b,
+                                      struct block_header *prv)
+{
+    b->redzone_front = (uint64_t)(uintptr_t)prv;
+}
+
+static inline uint32_t heap_size_to_bin(uint64_t size)
+{
+    uint32_t b = 0U;
+    uint64_t cap = 32ULL;
+    while (b < HEAP_NUM_BINS - 1U && size > cap) {
+        cap <<= 1;
+        b++;
+    }
+    return b;
+}
+
+static void heap_freelist_insert(struct block_header *b)
+{
+    uint32_t bin = heap_size_to_bin(b->size);
+    struct block_header *head = s_free_bins[bin];
+
+    heap_set_free_prev(b, (struct block_header *)0);
+    heap_set_free_next(b, head);
+    if (head)
+        heap_set_free_prev(head, b);
+    s_free_bins[bin] = b;
+    s_free_bin_mask |= (1U << bin);
+}
+
+static void heap_freelist_remove(struct block_header *b)
+{
+    uint32_t bin = heap_size_to_bin(b->size);
+    struct block_header *prv = heap_free_prev(b);
+    struct block_header *nxt = heap_free_next(b);
+
+    if (prv)
+        heap_set_free_next(prv, nxt);
+    else
+        s_free_bins[bin] = nxt;
+    if (nxt)
+        heap_set_free_prev(nxt, prv);
+    if (!s_free_bins[bin])
+        s_free_bin_mask &= ~(1U << bin);
+    heap_set_free_prev(b, (struct block_header *)0);
+    heap_set_free_next(b, (struct block_header *)0);
+}
+
 static inline uint64_t heap_bm_index(const struct heap_segment *seg,
                                      const struct block_header *b)
 {
@@ -350,20 +423,15 @@ static inline uint64_t *heap_redzone_back(struct block_header *block)
  * Ordered so that range + alignment + header-bounds are checked with NO
  * dereference of the candidate header, so a wild/non-heap pointer never
  * faults before classification. */
-static int heap_classify(void *ptr, struct heap_segment **out_seg,
-                         struct block_header **out, struct heap_fault *f)
+/* Validate a pointer already resolved to its owning segment `seg` (lock held).
+ * Reused by heap_classify() and post-scrub re-validation in heap_free_scrubbed()
+ * so kfree never walks the segment list twice. */
+static int heap_classify_in_seg(struct heap_segment *seg, void *ptr,
+                                struct block_header **out, struct heap_fault *f)
 {
-    struct heap_segment *seg;
     struct block_header *block;
     uint64_t got_canary;
 
-    /* Not part of any heap segment (e.g. a PMM pointer or a wild value). */
-    seg = heap_find_segment(ptr);
-    if (!seg) {
-        f->cls = HEAP_FAULT_WILD;
-        f->ptr = (uint64_t)(uintptr_t)ptr;
-        return -1;
-    }
     /* Check the owning segment's trailing RDRAND-seeded canary word. */
     got_canary = *(volatile uint64_t *)seg->canary_ptr;
     if (got_canary != seg->canary_val) {
@@ -443,13 +511,31 @@ static int heap_classify(void *ptr, struct heap_segment **out_seg,
     if (block->scrubbing)
         return 1;
 
-    if (out_seg)
-        *out_seg = seg;
     *out = block;
     return 0;
 }
 
-/* --- Internal: split a block if it's large enough --- */
+static int heap_classify(void *ptr, struct heap_segment **out_seg,
+                         struct block_header **out, struct heap_fault *f)
+{
+    struct heap_segment *seg;
+    int r;
+
+    /* Not part of any heap segment (e.g. a PMM pointer or a wild value). */
+    seg = heap_find_segment(ptr);
+    if (!seg) {
+        f->cls = HEAP_FAULT_WILD;
+        f->ptr = (uint64_t)(uintptr_t)ptr;
+        return -1;
+    }
+    r = heap_classify_in_seg(seg, ptr, out, f);
+    if (r == 0 && out_seg)
+        *out_seg = seg;
+    return r;
+}
+
+/* --- Internal: split a block if it's large enough ---
+ * Inserts any newly split trailing free block into the segregated free bins. */
 static void block_split(const struct heap_segment *seg,
                         struct block_header *block, size_t size)
 {
@@ -462,40 +548,94 @@ static void block_split(const struct heap_segment *seg,
         new_block->cookie = 0;   /* free blocks carry cookie == 0 (free marker) */
         new_block->next = block->next;
         heap_bm_set(seg, new_block);   /* a new block header starts here */
+        heap_freelist_insert(new_block);
 
         block->size = size;
         block->next = new_block;
     }
 }
 
-/* --- Internal: coalesce adjacent free blocks within ONE segment (lock held) ---
- * Never crosses segment boundaries because each segment owns its own
- * NULL-terminated first_block chain. Enforces the free-cookie invariant. */
-static void coalesce_free_blocks(struct heap_segment *seg, struct heap_fault *f)
+/* Locate the immediate physical predecessor of `block` within `seg` in O(1)
+ * via backwards 64-bit word scan on `seg->bitmap`. Returns NULL for the first
+ * block in `seg`. */
+static struct block_header *heap_find_prev_block(const struct heap_segment *seg,
+                                                 const struct block_header *block)
 {
-    struct block_header *curr = seg->first_block;
+    uint64_t idx = heap_bm_index(seg, block);
+    uint64_t pos;
+    uint64_t word;
+    uint32_t bit;
+    uint64_t w;
 
-    while (curr && curr->next) {
-        struct block_header *nxt = curr->next;
+    if (idx == 0ULL)
+        return (struct block_header *)0;
 
-        if (nxt->is_free && nxt->cookie != 0) {
+    pos  = idx - 1ULL;
+    word = pos / 64ULL;
+    bit  = (uint32_t)(pos % 64ULL);
+    w    = seg->bitmap[word] & (~0ULL >> (63U - bit));
+
+    while (w == 0ULL) {
+        if (word == 0ULL)
+            return (struct block_header *)0;
+        word--;
+        w = seg->bitmap[word];
+    }
+
+    {
+        uint32_t hi = 63U - (uint32_t)__builtin_clzll(w);
+        uint64_t prev_idx = word * 64ULL + (uint64_t)hi;
+        struct block_header *prv =
+            (struct block_header *)(seg->base + prev_idx * HEAP_BITMAP_GRANULE);
+        return (prv->next == block) ? prv : (struct block_header *)0;
+    }
+}
+
+/* --- Internal: O(1) neighbor-only coalescing within ONE segment (lock held) ---
+ * Checks only the immediate physical successor (`block->next`) and immediate
+ * physical predecessor (from `seg->bitmap`), never scanning the segment.
+ * Enforces the free-cookie invariant on any free neighbor and inserts the
+ * final merged block into the segregated free bins. */
+static void coalesce_block_neighbors(struct heap_segment *seg,
+                                     struct block_header *block,
+                                     struct heap_fault *f)
+{
+    struct block_header *nxt = block->next;
+    struct block_header *prv;
+
+    if (nxt && nxt->is_free) {
+        if (nxt->cookie != 0) {
             f->cls  = HEAP_FAULT_COOKIE;
             f->ptr  = (uint64_t)(uintptr_t)((uint8_t *)nxt + HEADER_SIZE);
             f->got  = nxt->cookie;
             f->want = 0;
             s_heap_poisoned = 1;
-            return;   /* stop walking a known-corrupt list */
+            return;
         }
-
-        if (curr->is_free && curr->cookie == 0 &&
-            nxt->is_free && nxt->cookie == 0) {
-            heap_bm_clear(seg, nxt);   /* absorbed block header disappears */
-            curr->size += HEADER_SIZE + nxt->size;
-            curr->next = nxt->next;
-        } else {
-            curr = curr->next;
-        }
+        heap_freelist_remove(nxt);
+        heap_bm_clear(seg, nxt);
+        block->size += HEADER_SIZE + nxt->size;
+        block->next  = nxt->next;
     }
+
+    prv = heap_find_prev_block(seg, block);
+    if (prv && prv->is_free) {
+        if (prv->cookie != 0) {
+            f->cls  = HEAP_FAULT_COOKIE;
+            f->ptr  = (uint64_t)(uintptr_t)((uint8_t *)prv + HEADER_SIZE);
+            f->got  = prv->cookie;
+            f->want = 0;
+            s_heap_poisoned = 1;
+            return;
+        }
+        heap_freelist_remove(prv);
+        heap_bm_clear(seg, block);
+        prv->size += HEADER_SIZE + block->size;
+        prv->next  = block->next;
+        block      = prv;
+    }
+
+    heap_freelist_insert(block);
 }
 
 /* Initialize a newly allocated contiguous run as a self-contained heap_segment.
@@ -568,6 +708,9 @@ boot_result_t heap_init(void)
     s_seg_count      = 0;
     total_heap_size  = 0;
     used_bytes       = 0;
+    s_free_bin_mask  = 0U;
+    for (i = 0; i < HEAP_NUM_BINS; i++)
+        s_free_bins[i] = (struct block_header *)0;
     {
         const kernel_config_t *kcfg = kernel_config_get();
         uint64_t boot_mib = HEAP_DEFAULT_MAX_MIB;
@@ -629,6 +772,7 @@ boot_result_t heap_init(void)
     s_seg_tail      = seg;
     s_seg_count     = 1U;
     total_heap_size = (uint64_t)i * HEAP_PAGE_SIZE;
+    heap_freelist_insert(seg->first_block);
     __atomic_store_n(&s_seg_head, seg, __ATOMIC_RELEASE);
 
     /* Install guard page immediately after the initial segment. Ownership of
@@ -741,10 +885,39 @@ uint32_t kmalloc_fail_fired_counter(void)
  * redzone, stamps cookie + both redzones, and (when init-on-alloc is on)
  * zeroes the user region. Returns the 16-aligned user pointer, or NULL on
  * OOM / poisoned heap. */
+/* Claim a known fitting free block (already removed from s_free_bins or freshly
+ * initialized on a new segment), split any remainder into s_free_bins, stamp
+ * hardening metadata, and return the 16-aligned user pointer. Caller holds
+ * s_heap_lock. */
+static void *heap_claim_block_locked(const struct heap_segment *seg,
+                                     struct block_header *curr,
+                                     size_t req, size_t need, uint32_t tag)
+{
+    uint8_t *user;
+
+    block_split(seg, curr, need);
+    curr->is_free       = 0;
+    curr->scrubbing     = 0;
+    curr->req_size      = req;
+    curr->tag           = tag;
+    curr->cookie        = heap_cookie_for(curr);
+    curr->redzone_front = HEAP_REDZONE_FRONT;
+    user = (uint8_t *)curr + HEADER_SIZE;
+    *heap_redzone_back(curr) = HEAP_REDZONE_BACK;
+    used_bytes += curr->size;
+    return (void *)user;
+}
+
+/* Core allocator -- assumes s_heap_lock is held. Searches ONLY segregated free
+ * bins (never walking allocated blocks). Any non-empty bin strictly above
+ * `bin` satisfies `size >= need` on its first node in O(1). */
 static void *kmalloc_locked(size_t req, uint32_t tag)
 {
+    struct block_header *curr = (struct block_header *)0;
     struct heap_segment *seg;
     size_t need;
+    uint32_t bin;
+    uint32_t higher_mask;
 
     if (s_heap_poisoned)
         return (void *)0;
@@ -753,31 +926,31 @@ static void *kmalloc_locked(size_t req, uint32_t tag)
      * so the next split block stays 16-aligned. req <= KMALLOC_MAX so this
      * cannot wrap. */
     need = (req + HEAP_REDZONE_BACK_SIZE + 15) & ~((size_t)15);
+    bin  = heap_size_to_bin(need);
 
-    for (seg = s_seg_head; seg; seg = seg->next) {
-        struct block_header *curr = seg->first_block;
-        while (curr) {
-            if (curr->is_free && curr->cookie == 0 && curr->size >= need) {
-                uint8_t *user;
+    /* 1) Check exact size-class bin (for blocks >= need). */
+    for (curr = s_free_bins[bin]; curr; curr = heap_free_next(curr)) {
+        if (curr->is_free && curr->cookie == 0 && curr->size >= need)
+            break;
+    }
 
-                block_split(seg, curr, need);
-                curr->is_free       = 0;
-                curr->scrubbing     = 0;
-                curr->req_size      = req;
-                curr->tag           = tag;
-                curr->cookie        = heap_cookie_for(curr);
-                curr->redzone_front = HEAP_REDZONE_FRONT;
-                user = (uint8_t *)curr + HEADER_SIZE;
-                *heap_redzone_back(curr) = HEAP_REDZONE_BACK;
-                used_bytes += curr->size;
-                return (void *)user;
-            }
-            curr = curr->next;
+    /* 2) Otherwise O(1) lookup in the lowest non-empty strictly larger bin. */
+    if (!curr && bin + 1U < HEAP_NUM_BINS) {
+        higher_mask = s_free_bin_mask >> (bin + 1U);
+        if (higher_mask != 0U) {
+            uint32_t hit_bin = (bin + 1U) + (uint32_t)__builtin_ctz(higher_mask);
+            struct block_header *cand = s_free_bins[hit_bin];
+            if (cand && cand->is_free && cand->cookie == 0 && cand->size >= need)
+                curr = cand;
         }
     }
 
-    /* Out of heap memory in current segments */
-    return (void *)0;
+    if (!curr)
+        return (void *)0;
+
+    heap_freelist_remove(curr);
+    seg = heap_find_segment((uint8_t *)curr + HEADER_SIZE);
+    return heap_claim_block_locked(seg, curr, req, need, tag);
 }
 
 /* Attempt to allocate, growing the heap by a request-sized 256 KiB-aligned
@@ -921,7 +1094,8 @@ static void *kmalloc_with_grow(size_t req, uint32_t tag)
     total_heap_size += grow_bytes;
     logged_total     = total_heap_size;
 
-    result = kmalloc_locked(req, tag);
+    /* Claim directly from new_seg->first_block without re-searching old segments. */
+    result = heap_claim_block_locked(new_seg, new_seg->first_block, req, need, tag);
     spin_unlock_irqrestore(&s_heap_lock, irq_flags);
 
     if (logged_total > 0ULL) {
@@ -1112,9 +1286,9 @@ static void heap_free_publish(struct heap_segment *seg,
     block->cookie  = 0;
     block->is_free = 1;
     used_bytes -= block->size;
-    /* Coalescing stays strictly within `seg` and may detect a corrupt
-     * neighbor; the caller raises the BugCheck after releasing the lock. */
-    coalesce_free_blocks(seg, fault);
+    /* O(1) neighbor-only coalescing strictly within `seg`; inserts merged block
+     * into s_free_bins and flags any corrupt neighbor for post-unlock BugCheck. */
+    coalesce_block_neighbors(seg, block, fault);
 }
 
 #ifdef KERNEL_TESTS
@@ -1149,8 +1323,13 @@ static void heap_free_scrubbed(void *ptr, uint32_t want_tag, int check_tag,
 
     spin_lock_irqsave(&s_heap_lock, &irq_flags);
     block->scrubbing = 0;
-    if (heap_free_validate(ptr, 0, 0, &seg, &block, fault))
-        heap_free_publish(seg, block, fault);
+    if (!s_heap_poisoned) {
+        int r = heap_classify_in_seg(seg, ptr, &block, fault);
+        if (r == 0)
+            heap_free_publish(seg, block, fault);
+        else if (r < 0)
+            s_heap_poisoned = 1;
+    }
     spin_unlock_irqrestore(&s_heap_lock, irq_flags);
 }
 
@@ -1273,6 +1452,7 @@ void *krealloc(void *ptr, size_t new_size)
         uint64_t combined = block->size + HEADER_SIZE + block->next->size;
         if (combined >= need) {
             size_t old_req = block->req_size;
+            heap_freelist_remove(block->next);
             heap_bm_clear(seg, block->next);   /* absorbed block header disappears */
             used_bytes -= block->size;
             block->size = combined;
@@ -1301,9 +1481,6 @@ void *krealloc(void *ptr, size_t new_size)
     if (!new_ptr)
         return (void *)0;   /* old block left intact */
 
-#if HEAP_INIT_ON_ALLOC
-    heap_fast_zero(new_ptr, new_size);   /* zero, then copy over the head */
-#endif
     {
         uint8_t *src = (uint8_t *)ptr;
         uint8_t *dst = (uint8_t *)new_ptr;
@@ -1311,6 +1488,10 @@ void *krealloc(void *ptr, size_t new_size)
         for (i = 0; i < copy_size; i++)
             dst[i] = src[i];
     }
+#if HEAP_INIT_ON_ALLOC
+    if (new_size > copy_size)
+        heap_fast_zero((uint8_t *)new_ptr + copy_size, new_size - copy_size);
+#endif
 
     heap_free_scrubbed(ptr, 0, 0, &fault);
     if (fault.cls != HEAP_FAULT_NONE)
@@ -1372,7 +1553,7 @@ uint64_t heap_get_used(void)
 
 uint64_t heap_get_free(void)
 {
-    struct heap_segment *seg;
+    uint32_t bin;
     uint64_t free_bytes = 0;
     uint64_t irq_flags;
 
@@ -1381,12 +1562,12 @@ uint64_t heap_get_free(void)
         spin_unlock_irqrestore(&s_heap_lock, irq_flags);
         return 0;
     }
-    for (seg = s_seg_head; seg; seg = seg->next) {
-        struct block_header *curr = seg->first_block;
+    for (bin = 0U; bin < HEAP_NUM_BINS; bin++) {
+        struct block_header *curr = s_free_bins[bin];
         while (curr) {
             if (curr->is_free)
                 free_bytes += curr->size;
-            curr = curr->next;
+            curr = heap_free_next(curr);
         }
     }
     spin_unlock_irqrestore(&s_heap_lock, irq_flags);
@@ -1574,18 +1755,20 @@ uint64_t heap_test_growth_bytes_for(size_t payload_sz)
 
 uint64_t heap_test_largest_free_block(void)
 {
-    struct heap_segment *seg;
+    uint32_t bin;
     uint64_t largest = 0ULL;
     uint64_t irq_flags;
 
     spin_lock_irqsave(&s_heap_lock, &irq_flags);
-    for (seg = s_seg_head; seg; seg = seg->next) {
-        struct block_header *curr = seg->first_block;
+    for (bin = HEAP_NUM_BINS; bin > 0U; bin--) {
+        struct block_header *curr = s_free_bins[bin - 1U];
         while (curr) {
             if (curr->is_free && curr->cookie == 0 && curr->size > largest)
                 largest = curr->size;
-            curr = curr->next;
+            curr = heap_free_next(curr);
         }
+        if (largest > 0ULL)
+            break;
     }
     spin_unlock_irqrestore(&s_heap_lock, irq_flags);
     return largest;

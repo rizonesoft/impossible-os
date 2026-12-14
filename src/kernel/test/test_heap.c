@@ -1148,6 +1148,38 @@ static void test_heap_smp_ipi_concurrent_alloc(void)
                    "all segment canaries intact after 2-CPU IPI concurrent alloc/free");
 }
 
+/* Test: reverse-order teardown of 256 small blocks exercises O(1) neighbor-only
+ * coalescing (both backward via bitmap predecessor and forward via block->next)
+ * and segregated free-list bin re-insertion with exact accounting recovery. */
+static void test_heap_reverse_teardown_coalescing(void)
+{
+    static void *ptrs[256];
+    uint64_t used_before = heap_get_used();
+    uint32_t allocated = 0U;
+    uint32_t i;
+
+    for (i = 0U; i < 256U; i++) {
+        ptrs[i] = kmalloc(128U);
+        if (!ptrs[i])
+            break;
+        ((uint8_t *)ptrs[i])[0]   = (uint8_t)(i & 0xFFU);
+        ((uint8_t *)ptrs[i])[127] = (uint8_t)((i ^ 0x5AU) & 0xFFU);
+        allocated++;
+    }
+    TEST_ASSERT_EQ(allocated, 256U, "allocated 256 blocks for reverse teardown");
+
+    /* Free in strict reverse order (worst case for legacy full-segment scan). */
+    for (i = allocated; i > 0U; i--)
+        kfree(ptrs[i - 1U]);
+
+    TEST_ASSERT_EQ(heap_get_used(), used_before,
+                   "heap_get_used() recovered exactly after reverse teardown");
+    TEST_ASSERT(heap_test_largest_free_block() >= 256ULL * 128ULL,
+                "reverse teardown coalesced adjacent free blocks cleanly");
+    TEST_ASSERT_EQ(heap_test_verify_all_canaries(), 1,
+                   "all segment canaries intact after reverse teardown");
+}
+
 /* Registration */
 void test_register_heap(void)
 {
@@ -1176,6 +1208,8 @@ void test_register_heap(void)
                             test_heap_irql_no_grow, TEST_CAT_MM);
     test_suite_register_cat("Heap: 2-CPU IPI concurrent kmalloc/kfree",
                             test_heap_smp_ipi_concurrent_alloc, TEST_CAT_MM);
+    test_suite_register_cat("Heap: reverse-order teardown & O(1) neighbor coalescing",
+                            test_heap_reverse_teardown_coalescing, TEST_CAT_MM);
     test_suite_register_cat("Heap: fault-inject kmalloc_fail_next",
                             test_heap_fault_inject_next, TEST_CAT_MM);
     test_suite_register_cat("Heap: fault-inject countdown(N)",
