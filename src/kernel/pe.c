@@ -868,15 +868,49 @@ out_unpin:
     return rc;
 }
 
+static void pe_page_prot_locked(const pe_active_image_t *img, uintptr_t root,
+                                uint64_t page_va, uint64_t *prot_out,
+                                uint64_t *orig_out)
+{
+    uint64_t dz_f = 0, orig_f = 0;
+    int has_dz = pe_dz_find_flags_locked(img, page_va, &dz_f);
+    uint32_t lo = 0, hi = img->orig_runs ? img->orig_count : 0;
+    uint64_t raw_pte;
+
+    while (lo < hi) {
+        uint32_t j = lo + (hi - lo) / 2u;
+        if (page_va < img->orig_runs[j].start)
+            hi = j;
+        else if (page_va >= img->orig_runs[j].end)
+            lo = j + 1u;
+        else {
+            orig_f = img->orig_runs[j].flags;
+            break;
+        }
+    }
+    raw_pte = vmm_query_pte_raw_in(root, (uintptr_t)page_va);
+    if (raw_pte != 0 && !SWAP_IS_SWAPPED(raw_pte)) {
+        *prot_out = raw_pte & (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE |
+                               VMM_FLAG_USER | VMM_FLAG_NX);
+    } else if (has_dz) {
+        *prot_out = dz_f & (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE |
+                            VMM_FLAG_USER | VMM_FLAG_NX);
+    } else {
+        *prot_out = 0;
+    }
+    *orig_out = orig_f & (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE |
+                          VMM_FLAG_USER | VMM_FLAG_NX);
+}
+
 int pe_query_va(uintptr_t root, uintptr_t va,
-                uintptr_t *alloc_base_out, uint64_t *vmm_prot_out,
-                uint64_t *alloc_prot_out)
+                uintptr_t *alloc_base_out, uint64_t *region_size_out,
+                uint64_t *vmm_prot_out, uint64_t *alloc_prot_out)
 {
     uint64_t page_va = va & ~(uint64_t)(VMM_PAGE_SIZE - 1u);
-    uint64_t rflags, dz_f = 0, dz_orig = 0;
+    uint64_t rflags, base_prot = 0, base_orig = 0, cur_va, img_end = 0;
     uintptr_t img_base = 0;
     uint32_t i;
-    int found = 0, has_dz = 0;
+    int slot = -1;
 
     root &= PTE_ADDR_MASK;
     if (!root)
@@ -885,65 +919,47 @@ int pe_query_va(uintptr_t root, uintptr_t va,
     mutex_lock(&s_pe_prot_mutex);
     spin_lock_irqsave(&s_pe_lock, &rflags);
     for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
-        const pe_active_image_t *img = &s_pe_images[i];
-        uint32_t lo = 0, hi;
+        pe_active_image_t *img = &s_pe_images[i];
         if (!img->in_use || img->unloading || img->root != root)
             continue;
         if (page_va >= img->base && page_va < img->base + (uint64_t)img->mapped_size) {
             img_base = (uintptr_t)img->base;
-            hi = img->dz_runs ? img->dz_count : 0;
-            while (lo < hi) {
-                uint32_t j = lo + (hi - lo) / 2u;
-                if (page_va < img->dz_runs[j].start) {
-                    hi = j;
-                } else if (page_va >= img->dz_runs[j].end) {
-                    lo = j + 1u;
-                } else {
-                    dz_f = img->dz_runs[j].flags;
-                    has_dz = 1;
-                    break;
-                }
-            }
-            lo = 0;
-            hi = img->orig_runs ? img->orig_count : 0;
-            while (lo < hi) {
-                uint32_t j = lo + (hi - lo) / 2u;
-                if (page_va < img->orig_runs[j].start) {
-                    hi = j;
-                } else if (page_va >= img->orig_runs[j].end) {
-                    lo = j + 1u;
-                } else {
-                    dz_orig = img->orig_runs[j].flags;
-                    break;
-                }
-            }
-            found = 1;
+            img_end = img->base + (uint64_t)img->mapped_size;
+            img->active_faults++;
+            slot = (int)i;
             break;
         }
     }
     spin_unlock_irqrestore(&s_pe_lock, rflags);
 
-    if (found) {
-        uint64_t raw_pte = vmm_query_pte_raw_in(root, (uintptr_t)page_va);
-        uint64_t prot = 0;
-        uint64_t orig = dz_orig & (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE |
-                                   VMM_FLAG_USER | VMM_FLAG_NX);
-        if (raw_pte != 0 && !SWAP_IS_SWAPPED(raw_pte)) {
-            prot = raw_pte & (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE |
-                              VMM_FLAG_USER | VMM_FLAG_NX);
-        } else if (has_dz) {
-            prot = dz_f & (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE |
-                           VMM_FLAG_USER | VMM_FLAG_NX);
+    if (slot >= 0) {
+        /* s_pe_prot_mutex excludes concurrent pe_protect_range() and active_faults
+         * excludes pe_unload(), so dz_runs / orig_runs are stable across the walk. */
+        pe_page_prot_locked(&s_pe_images[slot], root, page_va, &base_prot, &base_orig);
+        cur_va = page_va + VMM_PAGE_SIZE;
+        while (cur_va < img_end) {
+            uint64_t p_prot = 0, p_orig = 0;
+            pe_page_prot_locked(&s_pe_images[slot], root, cur_va, &p_prot, &p_orig);
+            if (p_prot != base_prot || p_orig != base_orig)
+                break;
+            cur_va += VMM_PAGE_SIZE;
         }
+        spin_lock_irqsave(&s_pe_lock, &rflags);
+        if (s_pe_images[slot].active_faults > 0)
+            s_pe_images[slot].active_faults--;
+        spin_unlock_irqrestore(&s_pe_lock, rflags);
+
         if (alloc_base_out)
             *alloc_base_out = img_base;
+        if (region_size_out)
+            *region_size_out = cur_va - page_va;
         if (vmm_prot_out)
-            *vmm_prot_out = prot;
+            *vmm_prot_out = base_prot;
         if (alloc_prot_out)
-            *alloc_prot_out = orig;
+            *alloc_prot_out = base_orig;
     }
     mutex_unlock(&s_pe_prot_mutex);
-    return found;
+    return (slot >= 0) ? 1 : 0;
 }
 
 int pe_is_image_va(uintptr_t va)

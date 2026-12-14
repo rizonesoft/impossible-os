@@ -47,8 +47,8 @@ int pe_protect_range(uintptr_t root, uintptr_t base, uint64_t pages,
  * leaf PTE if present or PAGE_NOACCESS, else deferred BSS run flags), and
  * immutable original allocation protection flags; returns 0 otherwise. */
 int pe_query_va(uintptr_t root, uintptr_t va,
-                uintptr_t *alloc_base_out, uint64_t *vmm_prot_out,
-                uint64_t *alloc_prot_out);
+                uintptr_t *alloc_base_out, uint64_t *region_size_out,
+                uint64_t *vmm_prot_out, uint64_t *alloc_prot_out);
 
 /* Returns 1 if every PE image cloned from `src` into `dst` still matches the
  * protection generation observed during pe_root_clone() and no protection

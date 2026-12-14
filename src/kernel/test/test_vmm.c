@@ -1302,7 +1302,7 @@ static void test_vmm_mprotect_ownership_and_pledge(void)
 
     /* Pledge classification: SYS_MPROTECT is own-memory CORE (not denied). */
     {
-        struct task dummy;
+        static struct task dummy;
         memset(&dummy, 0, sizeof(dummy));
         dummy.pledge_mask = PLEDGE_PLEDGED; /* empty pledge allows CORE only */
         TEST_ASSERT_EQ(pledge_check_legacy(&dummy, SYS_MPROTECT), STATUS_SUCCESS,
@@ -1407,12 +1407,14 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
     TEST_ASSERT_EQ(vmm_query_pte_raw(bss_va), 0ULL, "BSS page 0 unbacked before protect");
     {
         uintptr_t qbase = 0;
-        uint64_t qprot = 0, qalloc = 0;
+        uint64_t qsize = 0, qprot = 0, qalloc = 0;
         MEMORY_BASIC_INFORMATION mbi;
         uint64_t ret_len = 0;
-        TEST_ASSERT_EQ(pe_query_va(vmm_active_root(), bss_va, &qbase, &qprot, &qalloc), 1,
+        TEST_ASSERT_EQ(pe_query_va(vmm_active_root(), bss_va, &qbase, &qsize, &qprot, &qalloc), 1,
                        "pe_query_va recognizes untouched deferred BSS page");
         TEST_ASSERT_EQ(qbase, img_base, "pe_query_va reports PE AllocationBase");
+        TEST_ASSERT_EQ(qsize, (uint64_t)bss_pages * VMM_PAGE_SIZE,
+                       "pe_query_va reports full 400-page contiguous BSS RegionSize");
         TEST_ASSERT((qprot & (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE)) ==
                     (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE),
                     "pe_query_va reports deferred RW before protect");
@@ -1426,6 +1428,8 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
                        STATUS_SUCCESS, "NtQueryVirtualMemory succeeded on deferred BSS");
         TEST_ASSERT_EQ(mbi.State, MEM_COMMITTED, "NtQueryVirtualMemory State=MEM_COMMITTED");
         TEST_ASSERT_EQ(mbi.Type, MEM_IMAGE, "NtQueryVirtualMemory Type=MEM_IMAGE");
+        TEST_ASSERT_EQ(mbi.RegionSize, (uint64_t)bss_pages * VMM_PAGE_SIZE,
+                       "NtQueryVirtualMemory reports full 400-page BSS RegionSize");
         TEST_ASSERT_EQ(mbi.Protect, PAGE_READWRITE, "NtQueryVirtualMemory Protect=PAGE_READWRITE");
         TEST_ASSERT_EQ(mbi.AllocationProtect, PAGE_READWRITE,
                        "NtQueryVirtualMemory AllocationProtect=PAGE_READWRITE");
@@ -1450,9 +1454,11 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
                 "deferred BSS old_prot reported original RW flags");
     {
         uintptr_t qbase = 0;
-        uint64_t qprot = 0, qalloc = 0;
-        TEST_ASSERT_EQ(pe_query_va(vmm_active_root(), bss_va, &qbase, &qprot, &qalloc), 1,
+        uint64_t qsize = 0, qprot = 0, qalloc = 0;
+        TEST_ASSERT_EQ(pe_query_va(vmm_active_root(), bss_va, &qbase, &qsize, &qprot, &qalloc), 1,
                        "pe_query_va recognizes deferred RO BSS page");
+        TEST_ASSERT_EQ(qsize, VMM_PAGE_SIZE,
+                       "pe_query_va split RegionSize to 1 page after single-page RO protect");
         TEST_ASSERT((qprot & VMM_FLAG_PRESENT) != 0 && (qprot & VMM_FLAG_WRITABLE) == 0,
                     "pe_query_va reports updated deferred RO protection");
         TEST_ASSERT((qalloc & VMM_FLAG_WRITABLE) != 0,
@@ -1549,10 +1555,11 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
                    "deferred PROT_NONE BSS page 1 allocated no frame");
     {
         uintptr_t qbase = 0;
-        uint64_t qprot = 1, qalloc = 0;
+        uint64_t qsize = 0, qprot = 1, qalloc = 0;
         MEMORY_BASIC_INFORMATION mbi;
         uint64_t ret_len = 0;
-        TEST_ASSERT_EQ(pe_query_va(vmm_active_root(), bss_va + VMM_PAGE_SIZE, &qbase, &qprot, &qalloc), 1,
+        TEST_ASSERT_EQ(pe_query_va(vmm_active_root(), bss_va + VMM_PAGE_SIZE,
+                                   &qbase, &qsize, &qprot, &qalloc), 1,
                        "pe_query_va recognizes deferred PAGE_NOACCESS BSS page");
         TEST_ASSERT_EQ(qprot & VMM_FLAG_PRESENT, 0ULL,
                        "pe_query_va reports PAGE_NOACCESS on deferred PROT_NONE page");
@@ -1574,10 +1581,10 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
                    PE_PROT_OK, "pe_protect_range set backed BSS page 0 to PAGE_NOACCESS");
     {
         uintptr_t qbase = 0;
-        uint64_t qprot = 1, qalloc = 0;
+        uint64_t qsize = 0, qprot = 1, qalloc = 0;
         MEMORY_BASIC_INFORMATION mbi;
         uint64_t ret_len = 0;
-        TEST_ASSERT_EQ(pe_query_va(vmm_active_root(), bss_va, &qbase, &qprot, &qalloc), 1,
+        TEST_ASSERT_EQ(pe_query_va(vmm_active_root(), bss_va, &qbase, &qsize, &qprot, &qalloc), 1,
                        "pe_query_va recognizes backed PAGE_NOACCESS BSS page");
         TEST_ASSERT_EQ(qprot & VMM_FLAG_PRESENT, 0ULL,
                        "pe_query_va reports PAGE_NOACCESS on backed PROT_NONE page");
@@ -1614,8 +1621,8 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
                            0, "vmm_copy_user_pages succeeded on consistent PE snapshot");
             {
                 uintptr_t cbase = 0;
-                uint64_t cprot = 0, calloc_prot = 0;
-                TEST_ASSERT_EQ(pe_query_va(child_ok, data_va, &cbase, &cprot, &calloc_prot), 1,
+                uint64_t csize = 0, cprot = 0, calloc_prot = 0;
+                TEST_ASSERT_EQ(pe_query_va(child_ok, data_va, &cbase, &csize, &cprot, &calloc_prot), 1,
                                "child_ok inherited PE image query metadata");
                 TEST_ASSERT((cprot & VMM_FLAG_PRESENT) != 0 && (cprot & VMM_FLAG_WRITABLE) == 0,
                             "child_ok inherited RO .data protection");
@@ -1664,6 +1671,17 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
     TEST_ASSERT_EQ(pe_protect_range(vmm_active_root(), bss_va, (uint64_t)bss_pages,
                                     rw_flags, (int (*)(void *, uint64_t))0, (void *)0),
                    PE_PROT_OK, "uniform restore over fragmented BSS succeeded");
+    {
+        MEMORY_BASIC_INFORMATION mbi;
+        uint64_t ret_len = 0;
+        memset(&mbi, 0, sizeof(mbi));
+        TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtQueryVirtualMemory, (uint64_t)-1, bss_va,
+                                     MemoryBasicInformation, (uint64_t)(uintptr_t)&mbi,
+                                     sizeof(mbi), (uint64_t)(uintptr_t)&ret_len),
+                       STATUS_SUCCESS, "NtQueryVirtualMemory succeeded after uniform BSS restore");
+        TEST_ASSERT_EQ(mbi.RegionSize, (uint64_t)bss_pages * VMM_PAGE_SIZE,
+                       "uniform BSS restore coalesced RegionSize back to all 400 pages");
+    }
     TEST_ASSERT_EQ(pe_protect_range(vmm_active_root(), text_va, 1u, rx_flags,
                                     (int (*)(void *, uint64_t))0, (void *)0),
                    PE_PROT_OK, "protecting unrelated backed .text page succeeded after fragmentation");

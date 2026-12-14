@@ -350,10 +350,12 @@ static NTSTATUS NtQueryVirtualMemory_handler(uint64_t a1, uint64_t a2, uint64_t 
             mbi.Type = MEM_PRIVATE;
         }
     } else if (root) {
-        uint64_t alloc_prot = 0;
-        if (pe_query_va(root, (uintptr_t)mbi.BaseAddress, &phys, &prot, &alloc_prot)) {
+        uint64_t alloc_prot = 0, region_size = VMM_PAGE_SIZE;
+        if (pe_query_va(root, (uintptr_t)mbi.BaseAddress, &phys, &region_size,
+                        &prot, &alloc_prot)) {
             /* Live PE image page (backed, PAGE_NOACCESS, or untouched deferred BSS). */
             mbi.AllocationBase = phys;
+            mbi.RegionSize = region_size;
             mbi.State = MEM_COMMITTED;
             mbi.Protect = vmm_to_page_protect(prot);
             mbi.AllocationProtect = vmm_to_page_protect(alloc_prot);

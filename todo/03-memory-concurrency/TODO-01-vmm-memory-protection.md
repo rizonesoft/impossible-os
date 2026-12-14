@@ -231,6 +231,19 @@ Change page permissions on an existing mapping -- essential for W^X policy, JIT 
   - P3, plan pass at `31b63faae`, `src/kernel/test/test_vmm.c:1286-1310`
   - Recommendation: Add the user wrapper and a ring-3 regression invoking syscall 49 under a CORE-only pledge, covering owned private memory, deferred PE memory and rejected unowned ranges.
 
+- [ ] PE queries truncate every protection region to one page
+  - P2, plan pass at `b966efb0e`, `src/kernel/nt/nt_memory.c:352-360`
+  - Recommendation: Extend pe_query_va() to return the contiguous region length under protection serialization, accounting for backed and deferred pages. Assert RegionSize before protection, after splitting a run and after uniform restoration.
+- [ ] Private-memory rollback remains invisible to remote fault classification
+  - P3, plan pass at `b966efb0e`, `src/kernel/mm/user_vm.c:675-699`
+  - Recommendation: Add a fault-safe private protection transaction indicator and committed-PTE revalidation before enabling concurrent user dispatch. Cover failed revocation with an overlapping private-page access.
+- [ ] The rollback regression never overlaps a remote fault with protection
+  - P3, plan pass at `b966efb0e`, `src/kernel/test/test_vmm.c:1475-1510`
+  - Recommendation: Add deterministic two-CPU coverage using the existing remote-probe infrastructure. Force first-touch and backed-page classification to overlap protection and rollback, then assert bounded completion, fault disposition and final permissions.
+- [ ] The legacy mprotect regression bypasses syscall 49
+  - P3, plan pass at `b966efb0e`, `src/kernel/test/test_vmm.c:1286-1310`
+  - Recommendation: Add a user-mode wrapper and a ring-3 INT 0x80 regression covering owned private pages, deferred high-address PE pages and rejected unowned ranges under a CORE-only pledge.
+
 ## 2. W^X Enforcement
 
 Disallow write-and-execute simultaneously on any mapping. Enforced in the VMM so no user-mode or kernel path can bypass it -- a hard kernel-level security invariant.
