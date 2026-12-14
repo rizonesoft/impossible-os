@@ -116,11 +116,15 @@ static void process_event(const struct virtio_input_event *ev)
 
     case EV_SYN:
         if (ev->code == SYN_REPORT && has_pending) {
-            /* Commit pending state atomically */
+            /* Commit pending state atomically and forward immediately to the
+             * merged mouse producer at report time (strict lock order:
+             * s_eventq_lock -> mouse_lock) so fast press+release pairs and
+             * held-move excursions never collapse before compositor poll. */
             abs_x     = pending_x;
             abs_y     = pending_y;
             btn_state = pending_btn;
             has_pending = 0;
+            mouse_merge_absolute(abs_x, abs_y, btn_state);
         }
         break;
 
@@ -397,3 +401,17 @@ uint64_t virtio_input_events_requeued(void)
 {
     return __atomic_load_n(&s_events_requeued, __ATOMIC_RELAXED);
 }
+
+#ifdef KERNEL_TESTS
+void virtio_input_test_inject_event(uint16_t type, uint16_t code, uint32_t value)
+{
+    struct virtio_input_event ev;
+    uint64_t flags;
+    ev.type = type;
+    ev.code = code;
+    ev.value = value;
+    spin_lock_irqsave(&s_eventq_lock, &flags);
+    process_event(&ev);
+    spin_unlock_irqrestore(&s_eventq_lock, flags);
+}
+#endif

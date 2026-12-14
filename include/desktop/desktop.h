@@ -64,6 +64,11 @@ void desktop_draw_icons(void);
  * Call AFTER wm_composite() so it overlays windows. */
 void desktop_draw_taskbar(void);
 
+/* Query the on-screen taskbar button rectangle for an active WM window handle
+ * using the shared taskbar layout geometry. Returns 1 if found, 0 otherwise. */
+int desktop_get_taskbar_button_rect(int handle, uint32_t *out_x, uint32_t *out_y,
+                                    uint32_t *out_w, uint32_t *out_h);
+
 /* One cache per shell overlay, owned by the compositor thread. */
 typedef enum { GLASS_TASKBAR, GLASS_START, GLASS_FLYOUT, GLASS_MENU, GLASS_COUNT } desktop_glass_t;
 int desktop_draw_glass(gfx_surface_t *dst, desktop_glass_t kind,

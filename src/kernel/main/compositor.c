@@ -191,6 +191,270 @@ static void compositor_frame_wake_dpc(KDPC *dpc, void *ctx, void *arg1, void *ar
         event_set(ev);
 }
 
+struct comp_mouse_ev {
+    int32_t  x;
+    int32_t  y;
+    uint8_t  b;
+    uint64_t ts_ns;
+};
+
+static uint8_t s_comp_desktop_left_grab = 0u;
+static uint8_t s_comp_last_buttons = 0u;
+/* Buttons held at the moment of an input-ring overflow are suppressed until
+ * their physical release so overflow recovery never manufactures a fresh press
+ * at the current cursor position. */
+static uint8_t s_comp_suppressed_buttons = 0u;
+
+/* Dispatch one mouse sample while preserving left-button desktop gesture
+ * ownership: desktop_handle_click() only consumes fresh left presses (bit 0),
+ * so only bit 0 is grabbed until left release. Non-left buttons are never
+ * grabbed by desktop and every unowned button reaches wm_handle_mouse_at()
+ * cleanly so multi-button chords (e.g. 3->2->3->1) never leak a fresh press. */
+static void compositor_dispatch_mouse_one(int32_t x, int32_t y, uint8_t b, uint64_t ts_ns)
+{
+    /* Clear suppression for any button that has physically been released, then
+     * mask out buttons still suppressed from a prior ring overflow. */
+    s_comp_suppressed_buttons &= b;
+    b = (uint8_t)(b & (uint8_t)(~s_comp_suppressed_buttons));
+
+    uint8_t left_now  = (uint8_t)(b & 1u);
+    uint8_t left_prev = (uint8_t)(s_comp_last_buttons & 1u);
+    uint8_t newly_left = (uint8_t)(left_now & (uint8_t)(~left_prev));
+    uint8_t prev_grab = s_comp_desktop_left_grab;
+
+    if (!left_now)
+        s_comp_desktop_left_grab = 0u;
+
+    if (s_comp_desktop_left_grab) {
+        /* Left button is still owned by desktop; keep desktop updated and
+         * forward unowned non-left bits to WM independently. */
+        (void)desktop_handle_click(x, y, b);
+        wm_handle_mouse_at(x, y, (uint8_t)(b & (uint8_t)(~1u)), ts_ns);
+    } else if (newly_left) {
+        if (desktop_handle_click(x, y, b)) {
+            s_comp_desktop_left_grab = 1u;
+            wm_cancel_dblclick();
+            wm_handle_mouse_at(x, y, (uint8_t)(b & (uint8_t)(~1u)), ts_ns);
+        } else {
+            wm_handle_mouse_at(x, y, b, ts_ns);
+        }
+    } else if (prev_grab && !left_now) {
+        /* Desktop-owned left button just released: notify desktop to reset
+         * prev_left, and forward unowned buttons (masking left=0) to WM. */
+        (void)desktop_handle_click(x, y, b);
+        wm_handle_mouse_at(x, y, (uint8_t)(b & (uint8_t)(~1u)), ts_ns);
+    } else {
+        if (!desktop_handle_click(x, y, b))
+            wm_handle_mouse_at(x, y, b, ts_ns);
+    }
+
+    s_comp_last_buttons = b;
+}
+
+/* Dispatch a batch of raw mouse samples: every button transition AND every
+ * held-button movement sample is dispatched in chronological order (preserving
+ * drag-away-and-back excursions within one batch), while hover-only samples
+ * with b == 0 coalesce to the final position. */
+static uint8_t compositor_dispatch_mouse_samples(const struct comp_mouse_ev *evs,
+                                                 int count,
+                                                 int32_t prev_x, int32_t prev_y,
+                                                 uint8_t prev_b)
+{
+    uint8_t saw_btn_edge = 0u;
+    uint8_t last_b = prev_b;
+    int32_t last_x = prev_x;
+    int32_t last_y = prev_y;
+    int dispatched_last = 0;
+    int i;
+
+    if (!evs || count <= 0)
+        return 0u;
+
+    for (i = 0; i < count; i++) {
+        int btn_edge = (evs[i].b != last_b);
+        int held_move = (evs[i].b != 0u &&
+                         (evs[i].x != last_x || evs[i].y != last_y));
+        if (btn_edge || held_move) {
+            compositor_dispatch_mouse_one(evs[i].x, evs[i].y, evs[i].b, evs[i].ts_ns);
+            if (btn_edge)
+                saw_btn_edge = 1u;
+            last_b = evs[i].b;
+            last_x = evs[i].x;
+            last_y = evs[i].y;
+            dispatched_last = (i == count - 1);
+        }
+    }
+
+    if (!dispatched_last &&
+        (evs[count - 1].x != last_x || evs[count - 1].y != last_y)) {
+        compositor_dispatch_mouse_one(evs[count - 1].x, evs[count - 1].y,
+                                      evs[count - 1].b, evs[count - 1].ts_ns);
+    }
+
+    return saw_btn_edge;
+}
+
+/* Collect one ordered mouse batch step from mouse.c under a single atomic
+ * drain. Appends the final snapshot ONLY when all queued events have been
+ * consumed (more == 0). On ring overflow, clears stale queued events, cancels
+ * active desktop grab and WM double-click, and emits a clean resync sequence. */
+static int compositor_collect_mouse_step(struct comp_mouse_ev *batch_evs,
+                                         int *batch_count, int max_edges,
+                                         int32_t *mx, int32_t *my, uint8_t *mb,
+                                         int *more_out, int *overflow_out)
+{
+    struct mouse_edge_event edges[31];
+    struct mouse_state ms;
+    int ne, k, more = 0, overflow = 0;
+    int cap = max_edges;
+
+    if (cap > 31)
+        cap = 31;
+    if (cap > 31 - *batch_count)
+        cap = 31 - *batch_count;
+    if (cap < 0)
+        cap = 0;
+
+    ne = mouse_drain_edges_and_state(edges, cap, &ms, &more, &overflow);
+
+    if (overflow) {
+        /* mouse_drain_edges_and_state() already discarded the truncated ring
+         * atomically under mouse_lock and returned the coherent live state
+         * in ms. Cancel desktop grab + WM double-click, emit a single release
+         * to end any active drag cleanly, and suppress any currently held
+         * buttons until their physical release (never manufacturing a fresh
+         * press at the current cursor position). */
+        s_comp_desktop_left_grab = 0u;
+        s_comp_suppressed_buttons = ms.buttons;
+        wm_cancel_dblclick();
+        wm_cancel_drag();
+        *batch_count = 0;
+        batch_evs[(*batch_count)++] = (struct comp_mouse_ev){
+            ms.x, ms.y, 0u, 0ULL
+        };
+        *mx = ms.x;
+        *my = ms.y;
+        *mb = ms.buttons;
+        if (more_out) *more_out = 0;
+        if (overflow_out) *overflow_out = 1;
+        return *batch_count;
+    }
+
+    for (k = 0; k < ne; k++) {
+        batch_evs[*batch_count].x = edges[k].x;
+        batch_evs[*batch_count].y = edges[k].y;
+        batch_evs[*batch_count].b = edges[k].buttons;
+        batch_evs[*batch_count].ts_ns = edges[k].ts_ns;
+        (*batch_count)++;
+    }
+
+    if (more) {
+        /* Older queued events remain; do NOT append the newer final snapshot
+         * ahead of them. Keep mx/my/mb aligned with the last drained event. */
+        if (*batch_count > 0) {
+            *mx = batch_evs[*batch_count - 1].x;
+            *my = batch_evs[*batch_count - 1].y;
+            *mb = batch_evs[*batch_count - 1].b;
+        }
+    } else {
+        *mx = ms.x;
+        *my = ms.y;
+        *mb = ms.buttons;
+        if (*batch_count < 32 &&
+            (*batch_count == 0 ||
+             batch_evs[*batch_count - 1].x != *mx ||
+             batch_evs[*batch_count - 1].y != *my ||
+             batch_evs[*batch_count - 1].b != *mb)) {
+            batch_evs[*batch_count].x = *mx;
+            batch_evs[*batch_count].y = *my;
+            batch_evs[*batch_count].b = *mb;
+            batch_evs[*batch_count].ts_ns = 0ULL;
+            (*batch_count)++;
+        }
+    }
+
+    if (more_out) *more_out = more;
+    if (overflow_out) *overflow_out = 0;
+    return ne;
+}
+
+#ifdef KERNEL_TESTS
+static int32_t s_comp_test_last_x = -1;
+static int32_t s_comp_test_last_y = -1;
+static uint8_t s_comp_test_last_raw_b = 0u;
+
+void compositor_test_reset_mouse_state(void)
+{
+    s_comp_desktop_left_grab = 0u;
+    s_comp_last_buttons = 0u;
+    s_comp_suppressed_buttons = 0u;
+    s_comp_test_last_x = -1;
+    s_comp_test_last_y = -1;
+    s_comp_test_last_raw_b = 0u;
+}
+
+int compositor_test_collect_and_dispatch(int max_edges,
+                                         int32_t *out_mx, int32_t *out_my,
+                                         uint8_t *out_mb, int *out_overflow)
+{
+    struct comp_mouse_ev batch_evs[32];
+    int batch_count = 0;
+    int32_t mx = 0, my = 0;
+    uint8_t mb = 0u;
+    int more = 0, overflow = 0;
+    uint8_t prev_b = s_comp_test_last_raw_b;
+
+    (void)compositor_collect_mouse_step(batch_evs, &batch_count, max_edges,
+                                        &mx, &my, &mb, &more, &overflow);
+    if (overflow) {
+        /* Release active WM/desktop drag cleanly without clearing suppression
+         * for buttons still physically held at overflow time. */
+        uint8_t held = s_comp_suppressed_buttons;
+        int i;
+        for (i = 0; i < batch_count; i++) {
+            compositor_dispatch_mouse_one(batch_evs[i].x, batch_evs[i].y,
+                                          batch_evs[i].b, batch_evs[i].ts_ns);
+        }
+        s_comp_suppressed_buttons = held;
+    } else if (batch_count > 0) {
+        (void)compositor_dispatch_mouse_samples(batch_evs, batch_count,
+                                                s_comp_test_last_x,
+                                                s_comp_test_last_y,
+                                                prev_b);
+    }
+    s_comp_test_last_x = mx;
+    s_comp_test_last_y = my;
+    s_comp_test_last_raw_b = mb;
+    if (out_mx) *out_mx = mx;
+    if (out_my) *out_my = my;
+    if (out_mb) *out_mb = mb;
+    if (out_overflow) *out_overflow = overflow;
+    return more;
+}
+
+void compositor_test_dispatch_mouse_batch(const int32_t *xs,
+                                          const int32_t *ys,
+                                          const uint8_t *bs,
+                                          int count)
+{
+    struct comp_mouse_ev evs[16];
+    int i;
+    int n = count;
+
+    if (!xs || !ys || !bs || count <= 0)
+        return;
+    if (n > 16)
+        n = 16;
+    for (i = 0; i < n; i++) {
+        evs[i].x = xs[i];
+        evs[i].y = ys[i];
+        evs[i].b = bs[i];
+        evs[i].ts_ns = 0ULL;
+    }
+    (void)compositor_dispatch_mouse_samples(evs, n, -1, -1, s_comp_last_buttons);
+}
+#endif
+
 void compositor_run(void)
 {
     if (s_compositor_headless) {
@@ -246,40 +510,42 @@ void compositor_run(void)
     uint64_t last_clock_min = (uint64_t)-1;  /* force first draw */
 
     for (;;) {
-        int32_t mx, my;
-        uint8_t mb;
+        int32_t mx = prev_mx, my = prev_my;
+        uint8_t mb = prev_mb;
 
         /* All pointing sources merge into ONE cursor (the shared mouse state)
          * for input source coexistence:
-         *   - VirtIO tablet (QEMU) / VBox VMMDev -- absolute, edge-merged so a
-         *     simultaneous relative USB/PS2 mouse is not shadowed.
-         *   - USB HID + PS/2 mice -- relative deltas already in the shared state.
-         * Feed any active absolute source, then read the merged cursor once. */
+         *   - VirtIO tablet (QEMU): SYN_REPORT forwards directly into mouse.c
+         *     at report time; virtio_input_get_state() drains any missed-IRQ
+         *     descriptors without re-stamping at poll time.
+         *   - VBox VMMDev: position-only absolute merge.
+         *   - USB HID + PS/2 mice: relative deltas already in the shared state. */
         if (virtio_input_available()) {
-            struct virtio_input_state vis = virtio_input_get_state();
-            mouse_merge_absolute(vis.x, vis.y, vis.buttons);
+            (void)virtio_input_get_state();
         } else if (vbox_mouse_available()) {
             struct mouse_state vb = vbox_mouse_get_state();
             mouse_merge_absolute_position(vb.x, vb.y);
         }
-        {
-            struct mouse_state ms = mouse_get_state();
-            mx = ms.x;
-            my = ms.y;
-            mb = ms.buttons;
-        }
-
-        /* Batch mouse events: after reading, briefly yield to let
-         * any additional IRQ deltas arrive, then re-read.
-         * This turns 5x1px moves into 1x5px = 1 composite.
-         * TCG is 10-50x slower -- batch more aggressively to avoid
-         * wasting cycles on per-pixel composites. */
+        /* Drain any ordered hardware transitions AND capture the matching
+         * final cursor state under ONE mouse_lock acquisition. Never append
+         * the final snapshot while older queued events remain (more != 0). */
+        struct comp_mouse_ev batch_evs[32];
+        int batch_count = 0;
+        int more_edges = 0;
+        int ring_overflow = 0;
+        (void)compositor_collect_mouse_step(batch_evs, &batch_count, 31,
+                                            &mx, &my, &mb,
+                                            &more_edges, &ring_overflow);
         {
             int batch;
             int max_batch = platform_is_tcg() ? 12 : 4;
-            for (batch = 0; batch < max_batch; batch++) {
-                int32_t nx, ny;
-                uint8_t nb;
+            for (batch = 0;
+                 batch < max_batch && batch_count < 31 && !more_edges && !ring_overflow;
+                 batch++) {
+                int32_t nx = mx, ny = my;
+                uint8_t nb = mb;
+                int prev_count = batch_count;
+                int ne;
                 /* Allow IRQs to fire. Deliberately NOT pm_idle_c1(): this is
                  * a bounded wait to let input accumulate, not "this CPU has
                  * nothing to do", and it runs up to max_batch times per frame,
@@ -288,19 +554,22 @@ void compositor_run(void)
                 __asm__ volatile ("sti; hlt");
                 /* Re-read the merged cursor (same source-merge as above) */
                 if (virtio_input_available()) {
-                    struct virtio_input_state vis =
-                        virtio_input_get_state();
-                    mouse_merge_absolute(vis.x, vis.y, vis.buttons);
+                    (void)virtio_input_get_state();
                 } else if (vbox_mouse_available()) {
                     struct mouse_state vb = vbox_mouse_get_state();
                     mouse_merge_absolute_position(vb.x, vb.y);
                 }
-                {
-                    struct mouse_state ms = mouse_get_state();
-                    nx = ms.x; ny = ms.y; nb = ms.buttons;
+                ne = compositor_collect_mouse_step(batch_evs, &batch_count,
+                                                   31 - batch_count,
+                                                   &nx, &ny, &nb,
+                                                   &more_edges, &ring_overflow);
+                if (ring_overflow) {
+                    mx = nx; my = ny; mb = nb;
+                    break;
                 }
-                /* If no new movement, stop draining */
-                if (nx == mx && ny == my && nb == mb)
+                /* If no new movement or button transition, stop draining */
+                if (ne == 0 && batch_count == prev_count &&
+                    nx == mx && ny == my && nb == mb)
                     break;
                 mx = nx; my = ny; mb = nb;
             }
@@ -329,12 +598,19 @@ void compositor_run(void)
         /* Check if any window content changed (e.g., terminal output) */
         uint8_t wm_dirty = wm_needs_redraw();
 
-        /* Always dispatch mouse events when cursor moves
-         * (hover tracking needs this even without buttons) */
-        if (cursor_moved || btn_changed) {
-            if (!desktop_handle_click(mx, my, mb)) {
-                wm_handle_mouse(mx, my, mb);
+        /* Dispatch all button transitions in order + coalesced final hover */
+        if (ring_overflow) {
+            uint8_t held = s_comp_suppressed_buttons;
+            int oi;
+            for (oi = 0; oi < batch_count; oi++) {
+                compositor_dispatch_mouse_one(batch_evs[oi].x, batch_evs[oi].y,
+                                              batch_evs[oi].b, batch_evs[oi].ts_ns);
             }
+            s_comp_suppressed_buttons = held;
+            btn_changed = 1u;
+        } else if (compositor_dispatch_mouse_samples(batch_evs, batch_count,
+                                                     prev_mx, prev_my, prev_mb)) {
+            btn_changed = 1u;
         }
 
         /* Check if any window content changed (includes hover) */
@@ -428,10 +704,11 @@ void compositor_run(void)
             {
                 int32_t  drx, dry;
                 uint32_t drw, drh;
-                int partial = wm_get_drag_dirty_rect(&drx, &dry, &drw, &drh);
+                int partial = !first_frame && wm_get_drag_dirty_rect(&drx, &dry, &drw, &drh);
                 desktop_rect_t drag = partial ? (desktop_rect_t){drx, dry, drw, drh}
                                               : (desktop_rect_t){0};
                 desktop_present_drag(drag, clock_tick, fb_swap_rect);
+                wm_clear_drag_dirty_rect();
                 if (partial) {
                     cursor_present_damage(old_cursor, cursor_capture(), fb_swap_rect);
                 } else {

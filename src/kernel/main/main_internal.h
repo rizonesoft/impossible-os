@@ -90,6 +90,16 @@ int  compositor_is_headless(void);
 #ifdef KERNEL_TESTS
 void     compositor_set_test_seed(uint64_t seed);
 uint64_t compositor_get_test_seed(void);
+void     compositor_test_reset_mouse_state(void);
+void     compositor_test_dispatch_mouse_batch(const int32_t *xs,
+                                              const int32_t *ys,
+                                              const uint8_t *bs,
+                                              int count);
+/* Run one production mouse-ring drain + overflow recovery + dispatch step
+ * using max_edges (1..31). Returns 1 if more queued edges remain, 0 otherwise. */
+int      compositor_test_collect_and_dispatch(int max_edges,
+                                              int32_t *out_mx, int32_t *out_my,
+                                              uint8_t *out_mb, int *out_overflow);
 #endif
 
 /* Drive exactly `n` compositor frames: mark dirty, composite, present

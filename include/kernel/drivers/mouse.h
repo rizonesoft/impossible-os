@@ -28,8 +28,32 @@ struct mouse_state {
  * (reset NACK, BAT failure, device-ID timeout, command NACK). */
 int mouse_init(void);
 
+/* Ordered button-transition event with producer monotonic timestamp */
+struct mouse_edge_event {
+    int32_t  x;
+    int32_t  y;
+    uint8_t  buttons;
+    uint64_t ts_ns;
+};
+
 /* Get the current mouse state (position + buttons) */
 struct mouse_state mouse_get_state(void);
+/* Pop the next ordered button-transition event recorded under mouse_lock. */
+int mouse_pop_edge(struct mouse_state *out);
+/* Atomically drain up to max_edges queued button/held-move events (with
+ * producer timestamps) AND capture the matching final cursor state under a
+ * single mouse_lock acquisition so the final snapshot can never be older than
+ * any drained event.
+ *   more_out:     if non-NULL, set to 1 when queued events still remain after
+ *                 draining max_edges (caller must NOT append out_final ahead
+ *                 of the remaining queued events).
+ *   overflow_out: if non-NULL, set to 1 if any event was dropped since the
+ *                 last overflow report, and clears the latched overflow flag.
+ * Returns number of drained events. */
+int mouse_drain_edges_and_state(struct mouse_edge_event *out_edges, int max_edges,
+                                struct mouse_state *out_final,
+                                int *more_out, int *overflow_out);
+void mouse_clear_edges(void);
 uint32_t mouse_get_irq_count(void);
 
 /* 1 if the PS/2 mouse init reached the success path (i8042 present + ACKed),
@@ -62,6 +86,8 @@ void mouse_merge_absolute_position(int32_t x, int32_t y);
 void mouse_test_set_ps2_buttons(uint8_t buttons);
 /* Test-only seam: one USB mouse's slot, unaffected by what other mice hold. */
 uint8_t mouse_test_usb_source_buttons(int usb_source);
+/* Test-only seam: override producer timestamp clock (0 restores mono_ns()). */
+void mouse_test_set_clock_ns(uint64_t now_ns);
 #endif
 
 /* USB mice tracked independently for button state. Must cover every value of

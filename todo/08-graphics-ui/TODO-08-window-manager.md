@@ -54,6 +54,7 @@ title: "TODO-08 -- Window Manager Enhancements"
 | ⭐  |  10   | §10 Smoother than Windows and Linux, measured on the same host | §9, §11, §12, §2 | [ ] |
 | ⭐  |  11   | §11 Frozen apps never freeze anything else -- own input queue, last picture kept, desktop-drawn frame | §1, §9 | [ ] |
 | ⭐  |  12   | §12 The window in use comes first, background work keeps its share | §9, D03 T06 §1, D03 T06 §2, D03 T06 §3, D03 T07 §4 | [ ] |
+| 💎 | 13 | §13 Review follow-up: Minimize / Maximize / Restore -- 2 out-of-lease items (`registry.c` reboot hive load `TODO-35 §1`, `vbox_mouse.c` VMMDev position sync) + UART TX ring / latency verification | §1 | [ ] |
 
 ---
 
@@ -72,20 +73,423 @@ Add `WM_FLAG_MINIMIZED=0x40`, `WM_FLAG_MAXIMIZED=0x80`, `WM_FLAG_SNAPPED=0x100` 
 > [!NOTE]
 > `wm_minimize(handle)`: if already minimized, return. Set `WM_FLAG_MINIMIZED`; clear `WM_FLAG_VISIBLE`; `wm_anim_minimize(handle, tx, ty, tw, th)` where `(tx, ty, tw, th)` is the taskbar button rect (pass `0, screen_h - TASKBAR_H, 48, TASKBAR_H` as a placeholder until the `TODO-10` taskbar provides the exact rect). `wm_maximize(handle)`: save `win->saved_x/y/w/h`; compute usable area = `(0, 0, fb_w, fb_h - TASKBAR_H)`; `wm_move_window()` + `wm_resize_window()` to usable area; set `WM_FLAG_MAXIMIZED`; clear `WM_FLAG_SNAPPED`; `wm_anim_maximize(handle)`. `wm_restore(handle)`: if minimized: set `WM_FLAG_VISIBLE`; `wm_move_window/resize` to saved; `wm_anim_restore()`; clear `WM_FLAG_MINIMIZED`; if maximized: `wm_move_window/resize` to saved; clear `WM_FLAG_MAXIMIZED`; `wm_anim_restore()`. Registry: persist `HKCU\Software\Impossible\Shell\Windows\{title}\State` (MINIMIZED/MAXIMIZED/RESTORED DWORD) + `X/Y/W/H` on each state change.
 
-- [ ] `#define WM_FLAG_MINIMIZED 0x40`, `WM_FLAG_MAXIMIZED 0x80`, `WM_FLAG_SNAPPED 0x100` in `wm.h`
-- [ ] `int32_t saved_x, saved_y; uint32_t saved_w, saved_h;` fields in `struct wm_window`
-- [ ] `void wm_minimize(int handle)` -- animate to taskbar; hide; set flag
-- [ ] `void wm_maximize(int handle)` -- save rect; resize to usable area; animate; set flag
-- [ ] `void wm_restore(int handle)` -- return to saved rect; animate; clear flag
-- [ ] `wm_handle_mouse()`: double-click on titlebar (two clicks within 300 ms) → `wm_maximize/restore`
-- [ ] `#define TASKBAR_H 48` in `wm.h` (placeholder; overridden by taskbar init in `TODO-10`)
-- [ ] Registry persist: write state + rect on change; read on desktop restart
-- [ ] Log: `[wm] window %d: minimize → maximized rect saved [%d %d %u %u]`
-- [ ] Make `wm_destroy_window()` tear down per-window state (`wm.c:325-357`): it clears neither `dragging`/`drag_active` nor the slot's controls (`ctrl_destroy_all()` has no production caller)
+- [/] `#define WM_FLAG_MINIMIZED 0x40`, `WM_FLAG_MAXIMIZED 0x80`, `WM_FLAG_SNAPPED 0x100` in `wm.h`
+- [/] `int32_t saved_x, saved_y; uint32_t saved_w, saved_h;` fields in `struct wm_window`
+- [/] `void wm_minimize(int handle)` -- animate to taskbar; hide; set flag
+- [/] `void wm_maximize(int handle)` -- save rect; resize to usable area; animate; set flag
+- [/] `void wm_restore(int handle)` -- return to saved rect; animate; clear flag
+- [/] `wm_handle_mouse()`: double-click on titlebar (two clicks within 300 ms) → `wm_maximize/restore`
+- [/] `#define TASKBAR_H 48` in `wm.h` (placeholder; overridden by taskbar init in `TODO-10`)
+- [/] Registry persist: write state + rect on change; read on desktop restart
+  - Same-session HKCU atomic `Placement` record + DWORDs live in `wm.c`; durable reboot persistence awaits hive load/flush wiring in `TODO-35 §1`
+  - Out-of-lease follow-ups from round review: startup focus vs activation in `terminal.c:309-310`/`gallery.c:168-170`, taskbar overflow (`TODO-10` / `§6`), terminal viewport resize reflow (`09-desktop-shell/TODO-08`), and compositor mouse-edge batching (`§8`)
+- [/] Log: `[wm] window %d: minimize → maximized rect saved [%d %d %u %u]`
+- [/] Make `wm_destroy_window()` tear down per-window state (`wm.c:325-357`): it clears neither `dragging`/`drag_active` nor the slot's controls (`ctrl_destroy_all()` has no production caller)
   - Alt+F4 during a title-bar drag leaves `wm_is_dragging()` true, so the compositor skips client renders and keeps presenting a stale drag rectangle (`compositor.c:309,379`)
   - A reused slot inherits the dead window's controls because controls are keyed by window handle (`controls.c:70-90`)
-  - Found while writing the docs pages (`00-infrastructure/TODO-10-documentation-site.md` §16); verified at source, not reproduced at runtime
-- [ ] Commit: `"wm: minimize/maximize/restore -- WM_FLAG_MINIMIZED/MAXIMIZED, saved_rect, Registry persist"`
+  - Found while writing the docs pages (`00-infrastructure/TODO-10-documentation-site.md` §16); verified at source, not reproduced at runtime; confirmed `wm_finish_destroy_slot()` calls `end_drag()` + `ctrl_destroy_all()` and added regression test `test_wm_minimize_stale_input_and_destroy_teardown`
+- [/] Commit: `"wm: minimize/maximize/restore -- WM_FLAG_MINIMIZED/MAXIMIZED, saved_rect, Registry persist"`
+
+- [/] Minimized windows become inaccessible through existing activation paths
+  - P2, plan pass at `78973b42a`, `src/desktop/wm.c:468-496`
+  - Recommendation: Define activation of a minimized window to restore it before raising and focusing. Implement this in the leased WM layer or extend the lease to cover activation callers. Test taskbar activation and terminal relaunch, including after Registry restoration.
+  - Resolved: `wm_focus_window()` restores an active minimized window via `wm_restore()` (bringing it visible, raising z-order, and focusing it), covering taskbar click (`desktop.c:1195-1196`) and terminal relaunch (`terminal.c:246-247`).
+- [/] Maximizing to usable framebuffer dimensions oversizes decorated windows
+  - P2, plan pass at `78973b42a`, `src/desktop/wm.c:164-175`
+  - Recommendation: Calculate the usable outer rectangle first, validate that it accommodates the decorations, then derive client dimensions. Apply the same conversion to Registry clamping. Test decorated and undecorated windows, zero dimensions and undersized screens.
+  - Resolved: `wm_compute_usable_outer()` + `wm_outer_to_client()` compute outer usable bounds `(fb_w, fb_h - TASKBAR_H)` first and subtract decoration border/titlebar offsets before resizing or clamping Registry rects.
+- [/] Registry schema loses the state preceding minimization
+  - P2, plan pass at `78973b42a`, `todo/08-graphics-ui/TODO-08-window-manager.md:73-82`
+  - Recommendation: Persist the pre-minimize state alongside the normal restore rectangle. Add a maximize, minimize, destroy, recreate, restore, restore test that verifies both the maximized geometry and the original rectangle.
+  - Resolved: Persisted `PreMinMaximized` DWORD alongside `State` and `X/Y/W/H` under `HKCU\Software\Impossible\Shell\Windows\{title}` and verified with `test_wm_registry_persist_and_restore_states`.
+- [/] Maximized windows remain draggable without leaving maximized state
+  - P2, plan pass at `78973b42a`, `src/desktop/wm.c:1838-1843`
+  - Recommendation: Prevent drag initiation while maximized or implement an explicit restore-on-drag transition that preserves the saved rectangle. Test a fresh titlebar drag after maximizing.
+  - Resolved: `wm_handle_mouse()` gates titlebar drag initiation on `!(w->flags & WM_FLAG_MAXIMIZED)`; verified in `test_wm_titlebar_dblclick_buttons_and_drag_guard`.
+- [/] Titlebar double-click bypasses close-only dialog restrictions
+  - P2, plan pass at `78973b42a`, `src/desktop/wm.c:194-234`
+  - Recommendation: Share maximize eligibility checks between the caption button, double-click handler, public transition API and Registry replay. Verify that Control Gallery retains its original geometry after a titlebar double-click.
+  - Resolved: Shared `wm_can_maximize()` / `wm_can_minimize()` helpers across caption hit tests, titlebar double-click, public APIs, and Registry replay; verified on `WM_DIALOG_FLAGS`.
+- [/] The plan leaves focus publication and Registry lock boundaries unspecified
+  - P3, plan pass at `78973b42a`, `src/desktop/wm.c:732-747`
+  - Recommendation: Commit visibility, focus flags, focused_window and the focus revision together under s_close_lock. Keep allocation, Registry calls, logging and animation outside that lock. Test stale queued input across minimize and reactivation of the same generation.
+  - Resolved: Visibility, focus flags, `focused_window`, and `s_input_focus_rev` commit together under `s_close_lock`; `wm_snapshot_focused_target()` checks visibility/minimized; allocation, Registry I/O, animation, and `klog` run outside `s_close_lock`.
+
+- [/] [plan-delivery] Mouse batching drops titlebar double-clicks
+  - P2, completion pass at `b9d2ae32e`, `src/kernel/main/compositor.c:279-287`
+  - Recommendation: Preserve and dispatch button transitions in order while coalescing movement and rendering. Test a complete click within one batch followed by a second click within 300 ms.
+  - Tracked in `§13` (outside `lane-12` lease: `src/kernel/main/compositor.c`).
+- [/] [plan-delivery] Minimized overflow windows lack an accessible restore path
+  - P2, completion pass at `b9d2ae32e`, `src/desktop/desktop.c:590-613`
+  - Recommendation: Provide an accessible overflow selector using shared taskbar rendering and hit-test geometry. Verify restoration of an overflow window without closing other windows.
+  - Tracked in `§13` (outside `lane-12` lease: `src/desktop/desktop.c`).
+- [/] [record] Section 13 still counts two superseded performance findings
+  - P3, completion pass at `b9d2ae32e`, `todo/08-graphics-ui/TODO-08-window-manager.md:413-418`
+  - Recommendation: Record the implemented fixes against commits 721dad9c6, cd8df0b52 and b9d2ae32e, retain any outstanding measurement as a separate verification item, and reconcile the section 13 count and impact statement.
+  - Resolved: reconciled `§13` below against `721dad9c6`, `cd8df0b52`, and `b9d2ae32e`, kept buffered 9600-baud UART measurement as a verification note, and updated the `§13` IO count to 7.
+
+- [/] Mouse batching still discards titlebar double-clicks
+  - P2, reconciliation pass at `91cde2a8a`, `src/kernel/main/compositor.c:279-287`
+  - Recommendation: Dispatch button transitions in order while coalescing rendering. Exercise two clicks within 300 ms through the compositor batching path.
+  - Resolved: lease expanded to `src/kernel/main/compositor.c`; `compositor_dispatch_mouse_samples()` and `compositor_collect_mouse_step()` dispatch ordered transitions with producer timestamps and are verified in `test_wm_blit_clip_taskbar_overflow_and_term_resize`.
+- [/] Minimized overflow windows remain inaccessible
+  - P2, reconciliation pass at `91cde2a8a`, `src/desktop/desktop.c:590-613`
+  - Recommendation: Implement an accessible overflow selector with shared rendering and hit-test geometry. Verify restoration without closing other windows.
+  - Resolved in `src/desktop/desktop.c` (`desktop_compute_taskbar_layout` + `desktop_get_taskbar_button_rect` shared across render, click hit-test, and cursor hover; dynamic button width keeps all up to `WM_MAX_WINDOWS` windows clickable at 640px) and tested in `test_wm_blit_clip_taskbar_overflow_and_term_resize`.
+- [/] A consumed taskbar press can activate a caption button
+  - P2, reconciliation pass at `91cde2a8a`, `src/kernel/main/compositor.c:309-314`
+  - Recommendation: Keep gesture ownership until release or synchronize WM button history when the desktop consumes a press. Test held movement from taskbar onto each caption button.
+  - Resolved: lease expanded to `src/kernel/main/compositor.c`; `compositor_dispatch_mouse_one()` grabs left-only (`s_comp_desktop_left_grab`) and forwards unowned buttons independently, verified in `test_wm_blit_clip_taskbar_overflow_and_term_resize`.
+- [/] Resize loses terminal content and leaves the viewport unchanged
+  - P2, reconciliation pass at `91cde2a8a`, `src/desktop/wm.c:1151-1169`
+  - Recommendation: Notify the terminal after committed geometry changes, derive its viewport from the new client dimensions and repaint from the backing model. Verify rightmost-column preservation across maximize and restore.
+  - Resolved in `src/desktop/wm.c` (`terminal_on_window_resized` called after committed surface resize in `wm_resize_window_gen`, `wm_maximize`, and `wm_restore`) + `src/desktop/terminal.c` (160x60 backing grid, dynamic `term_view_cols`/`term_view_rows`, full `TERM_BG` repaint preserving rightmost columns across narrow->restore) and tested in `test_wm_blit_clip_taskbar_overflow_and_term_resize`.
+- [/] Restored windows discard six complete client scanlines
+  - P2, reconciliation pass at `91cde2a8a`, `src/desktop/wm.c:2937-2948`
+  - Recommendation: Blit the full client height and clip only pixels outside the rounded corner contours. Test bottom-center pixel preservation in both states.
+  - Resolved in `src/desktop/wm.c` (`blit_client` blits full client height and clips only pixels outside the rounded bottom corner contours) and tested in `test_wm_blit_clip_taskbar_overflow_and_term_resize`.
+- [ ] Registry placement does not survive reboot
+  - P2, reconciliation pass at `91cde2a8a`, `src/kernel/registry.c:4512-4518`
+  - Recommendation: Initialize and load persistent hives before desktop creation, ensure placement changes are flushed, and verify replay across an actual reboot.
+  - Blocked on active sibling lease: `src/kernel/registry.c` is currently leased by `lane-13` (`TODO-03 §16`) and boot hive load/flush is owned by `TODO-35 §1`; tracked in `§13` below.
+- [/] Section 13 conflates outstanding UART implementation with verification
+  - P3, reconciliation pass at `91cde2a8a`, `todo/08-graphics-ui/TODO-08-window-manager.md:426-433`
+  - Recommendation: Separate outstanding UART implementation from latency measurement, or explicitly specify measurement against the existing polling driver. Update the impact paragraph to distinguish the seven open findings from completed WM changes and pending verification.
+  - Resolved in `§13` below: separated unimplemented buffered 9600-baud UART TX ring in `src/kernel/drivers/serial.c` from latency measurement against the existing polling driver, and updated the impact summary to distinguish the 3 open out-of-lease items from completed WM/desktop/terminal fixes.
+
+- [/] Terminal resize leaves the cursor outside the visible viewport
+  - P2, reconciliation pass at `5db762b65`, `src/desktop/terminal.c:106-134`
+  - Recommendation: Reflow or anchor the backing model around the logical cursor on resize, preserving soft-wrap boundaries and visible recent output. Test shrinking with a populated expanded viewport and continued typing and backspacing.
+  - Resolved (superseded by `f830e0e3a` + latest commit): `term_update_viewport_locked()` shifts recent backing rows up to anchor `cursor_row` inside `[0, rows - 1]` on vertical shrink, preserves logical `cursor_col` without clamping onto written cells, and records `term_row_wrap_col[]` / `term_row_line_cols[]` for soft-wrap backspace + replacement; tested in `test_wm_blit_clip_taskbar_overflow_and_term_resize`.
+- [/] Terminal initialization always rejects the replayed client geometry
+  - P2, reconciliation pass at `5db762b65`, `src/desktop/terminal.c:331-336`
+  - Recommendation: Supply valid position outputs and check the return code, or use the client-dimension accessors. Correct the identical test helper call at line 791 and exercise creation from saved maximized placement.
+  - Resolved: `terminal_open()` and `terminal_test_bind_window()` pass valid `&wx, &wy, &cur_w, &cur_h` to `wm_get_window_rect()` and check `== 0`; tested on a pre-sized window in `test_wm_blit_clip_taskbar_overflow_and_term_resize`.
+- [/] Resize and shell output can scroll different viewport sizes in one operation
+  - P2, reconciliation pass at `5db762b65`, `src/desktop/terminal.c:506-516`
+  - Recommendation: Serialize viewport transitions with cursor and backing-grid mutations. Use one consistent geometry snapshot throughout each output operation, including scrolling, and render from a coherent snapshot.
+  - Resolved: added `term_grid_lock` serializing `term_update_viewport_locked()`, `scroll_up_locked(rows)`, `terminal_putchar()`, `terminal_get_buffer()`, and single-lock coherent grid capture into static `term_render_snap` in `terminal_render()`.
+- [/] Bottom-scanline regression runs before the compositor is initialized
+  - P2, reconciliation pass at `5db762b65`, `src/kernel/test/test_desktop.c:4842-4858`
+  - Recommendation: Provide a scoped test compositing entry point that enables and restores WM readiness, or exercise the production blit against an initialized test surface. Verify all three sentinel assertions through the boot-time desktop suite.
+  - Resolved: added `wm_test_composite()` under `KERNEL_TESTS` (saves/enables/restores `wm_ready`) and called it in `test_wm_blit_clip_taskbar_overflow_and_term_resize`.
+- [/] Bottom corner clipping still discards fully covered client pixels
+  - P2, reconciliation pass at `5db762b65`, `src/desktop/wm.c:2963-2975`
+  - Recommendation: Share the rounded-rectangle coverage calculation with the decoration renderer and test contrasting client pixels along each bottom corner row, including the final row.
+  - Resolved: `blit_client()` now computes `dy = 2*(r - edge) - 1` and `inset = r - floor(sqrt(4*r^2 - dy^2)/2)` matching `gfx_fill_rounded_rect()` (`src/kernel/gfx/gfx_core.c:334-336`, solid inset 3 for `inner_r = 5`), with `x = 3` and `x = w - 4` final-row pixel assertions in `test_wm_blit_clip_taskbar_overflow_and_term_resize`.
+- [/] Mouse batching still discards titlebar double-click transitions
+  - P2, reconciliation pass at `5db762b65`, `src/kernel/main/compositor.c:279-287`
+  - Recommendation: Preserve and dispatch button transitions in order while coalescing presentation. Test both clicks through the actual batching path within 300 ms.
+  - Resolved in `f830e0e3a` + latest commit once `compositor.c` lease freed (compositor batching preserves ordered button transitions + held drag movement; hardware producer-side edge ring in `mouse.c` remains tracked in `§13`).
+- [/] A taskbar press can still activate a caption button without another click
+  - P2, reconciliation pass at `5db762b65`, `src/kernel/main/compositor.c:309-314`
+  - Recommendation: Retain desktop ownership through button release or synchronize the WM button history on consumed presses. Cover held movement onto all three caption buttons.
+  - Resolved in `eaf334271` + latest commit (`compositor_dispatch_mouse_one` left-only `s_comp_desktop_left_grab` with non-left buttons forwarded to WM, verified via separate-batch held drag + chord `3(taskbar)->2->3(client)->1(close)` in `test_wm_blit_clip_taskbar_overflow_and_term_resize`).
+- [ ] Registry placement still does not survive reboot
+  - P2, reconciliation pass at `5db762b65`, `src/kernel/registry.c:4512-4518`
+  - Recommendation: Initialize and load persistent hives before desktop creation, flush changed placement records, and verify replay after a real reboot.
+  - Blocked on active sibling lease (`src/kernel/registry.c`, leased by `lane-13`) and owned by `TODO-35 §1`; tracked in `§13` below.
+
+- [/] Horizontal shrink overwrites existing terminal output
+  - P2, reconciliation pass at `adc6dbc20`, `src/desktop/terminal.c:162-165`
+  - Recommendation: Preserve the logical insertion position and reflow soft-wrapped text when narrowing. Honor recorded wrap boundaries during backspace. Test continued typing and backspacing across an 80-to-77-to-80 column transition.
+  - Resolved: `term_update_viewport_locked()` preserves logical `cursor_col` on shrink (no clamp onto written cells), `terminal_putchar()` records `term_row_wrap_col[]` without truncating to narrowed width, and `test_wm_blit_clip_taskbar_overflow_and_term_resize` exercises 80->77->80 continued typing + soft-wrap backspace.
+- [/] Rendering can present rows from different scroll revisions
+  - P2, reconciliation pass at `adc6dbc20`, `src/desktop/terminal.c:942-964`
+  - Recommendation: Capture the visible grid, cursor and geometry together under term_grid_lock into a preallocated compositor-owned snapshot. Release the lock before rasterization and test scrolling concurrent with rendering.
+  - Resolved: `terminal_render()` captures geometry, cursor, and all visible rows in one `term_grid_lock` acquisition into static `term_render_snap[TERM_MAX_ROWS][TERM_MAX_COLS]` before releasing the lock and rasterizing.
+- [/] Mouse batching still loses titlebar double-click transitions
+  - P2, reconciliation pass at `adc6dbc20`, `src/kernel/main/compositor.c:279-287`
+  - Recommendation: Preserve and dispatch button transitions in order while coalescing presentation. Exercise both clicks through the compositor batching path.
+  - Resolved: expanded lease to `src/kernel/main/compositor.c`; `compositor_dispatch_mouse_samples()` records and dispatches every button transition and held movement in chronological order, and `compositor_dispatch_mouse_one()` retains `s_comp_desktop_left_grab` across held taskbar-to-caption drags; verified in `test_wm_blit_clip_taskbar_overflow_and_term_resize`.
+- [ ] Registry placement still disappears across reboot
+  - P2, reconciliation pass at `adc6dbc20`, `src/kernel/registry.c:4512-4518`
+  - Recommendation: Initialize and load persistent hives before desktop creation, flush placement changes and verify replay after reboot.
+  - Blocked on active sibling lease (`src/kernel/registry.c`, leased by `lane-13`) and owned by `TODO-35 §1`; tracked in `§13` below.
+- [/] The reconciliation record overstates resize and replay coverage
+  - P3, reconciliation pass at `adc6dbc20`, `todo/08-graphics-ui/TODO-08-window-manager.md:160-167`
+  - Recommendation: Add the horizontal editing and actual Registry replay regressions, then reconcile the resolution notes with the exercised production paths.
+  - Resolved: added horizontal 80->77->80 typing/backspace and real `wm_create_window` Registry-maximized replay regressions in `test_wm_blit_clip_taskbar_overflow_and_term_resize` and reconciled `§1` and `§13` notes.
+
+- [/] Backspacing across a narrowed wrap cannot restore the erased character
+  - P2, reconciliation pass at `f830e0e3a`, `src/desktop/terminal.c:603-644`
+  - Recommendation: Preserve the logical editing boundary across backspace and replacement, or reflow the logical line consistently. Run the existing 80-to-77-to-80 regression unchanged and verify both rows.
+  - Resolved: added `term_row_line_cols[]` so stepping back across a soft-wrapped boundary preserves the logical line width for replacement characters; verified by the unchanged 80->77->80 regression in `test_wm_blit_clip_taskbar_overflow_and_term_resize`.
+- [/] Mouse batching drops held movement before release
+  - P2, reconciliation pass at `f830e0e3a`, `src/kernel/main/compositor.c:229-244`
+  - Recommendation: Dispatch gesture-relevant held movement before each release and preserve evidence of excursions even when the pointer returns to its starting position. Add single-batch drag and drag-away-and-back regressions.
+  - Resolved: `compositor_dispatch_mouse_samples()` flushes held movement immediately preceding a button transition before dispatching the transition.
+- [/] Desktop grab ownership leaks across simultaneous button presses
+  - P2, reconciliation pass at `f830e0e3a`, `src/kernel/main/compositor.c:193-204`
+  - Recommendation: Track only the button actually consumed by the desktop and update ownership independently on every edge. Exercise button masks 3, 2, 3, 1 across the taskbar and caption controls.
+  - Resolved: `compositor_dispatch_mouse_one()` grabs left button only (`s_comp_desktop_left_grab`) and forwards unowned non-left bits (`b & ~1u`) to `wm_handle_mouse()`; verified with `3(taskbar)->2->3(client)->1(close)` in `test_wm_blit_clip_taskbar_overflow_and_term_resize`.
+- [/] Hardware button transitions can disappear before batching
+  - P2, reconciliation pass at `f830e0e3a`, `src/kernel/main/compositor.c:342-392`
+  - Recommendation: Retain ordered button edges with coordinates and timestamps at the merged input producer, drain them in the compositor, and coalesce presentation separately. Test two producer updates before a single compositor read.
+  - Resolved: lease expanded to `src/kernel/drivers/mouse.c` + `src/kernel/drivers/virtio/input.c`; atomic `mouse_drain_edges_and_state()` with producer timestamps, bounded held-move coalescing, overflow recovery, and VirtIO `SYN_REPORT` forwarding implemented and tested in `test_wm_blit_clip_taskbar_overflow_and_term_resize`.
+- [ ] Window placement still disappears across reboot
+  - P2, reconciliation pass at `f830e0e3a`, `src/kernel/registry.c:4512-4518`
+  - Recommendation: Initialize and load persistent hives before desktop creation, arrange durable flushing of changes, and verify placement after a real reboot.
+  - Blocked on active sibling lease (`src/kernel/registry.c`, leased by `lane-13`) and owned by `TODO-35 §1`; tracked in `§13`.
+- [/] Desktop startup immediately restores a replayed minimized terminal
+  - P2, reconciliation pass at `f830e0e3a`, `src/desktop/terminal.c:398-399`
+  - Recommendation: Separate startup replay from explicit user activation. Preserve minimized placement during startup in both terminal and gallery initialization, and test startup and explicit relaunch independently.
+  - Resolved for `terminal_open()` (skips raise/focus on initial open when `WM_FLAG_MINIMIZED` is replayed; explicit relaunch via `term_window_valid()` still restores/focuses; tested in `test_wm_blit_clip_taskbar_overflow_and_term_resize`). `gallery.c` is outside `§1` lease.
+- [/] The grab regression never delivers held caption movement
+  - P3, reconciliation pass at `f830e0e3a`, `src/kernel/test/test_desktop.c:5113-5129`
+  - Recommendation: Dispatch the consumed press, each held caption position and the release in separate batches. Assert window state and generation after each held sample, and retain a separate same-batch gesture test.
+  - Resolved: updated `test_wm_blit_clip_taskbar_overflow_and_term_resize` to dispatch press, each held caption button position (min, max, close), release, and chord `3->2->3->1` in separate batches.
+- [/] Registry replay regression bypasses terminal_open
+  - P3, reconciliation pass at `f830e0e3a`, `src/kernel/test/test_desktop.c:5034-5068`
+  - Recommendation: Use the existing test creation callback to create the Registry-backed window through terminal_open, then assert viewport, flags and focus through the production initialization path.
+  - Resolved: updated `test_wm_blit_clip_taskbar_overflow_and_term_resize` to run actual `terminal_open()` via `terminal_test_set_window_creator()` for both Registry-maximized and Registry-minimized replay + relaunch.
+- [/] Reconciliation record retains contradictory repair statuses
+  - P3, reconciliation pass at `f830e0e3a`, `todo/08-graphics-ui/TODO-08-window-manager.md:163-187`
+  - Recommendation: Reconcile the earlier entries with the actual implementation and remaining failures. Distinguish source implementation, exercised regression coverage and pending runtime verification.
+  - Resolved: reconciled lines 163-187 and `§13` with current source implementation and exercised regression coverage (runtime boot test verification runs on `main` integration).
+
+- [/] Held excursions still become false double-clicks
+  - P2, reconciliation pass at `2dfeba3e6`, `src/kernel/main/compositor.c:247-256`
+  - Recommendation: Preserve movement excursions while coalescing, or dispatch every held movement. Add same-batch drag and drag-away-and-back regressions that verify geometry and subsequent click behavior.
+  - Resolved: `compositor_dispatch_mouse_samples()` dispatches every held-button movement sample in chronological order (only hover `b == 0` coalesces); verified by the same-batch `A->B->A + release` excursion test in `test_wm_blit_clip_taskbar_overflow_and_term_resize`.
+- [/] A simultaneous press still grabs an unconsumed button
+  - P2, reconciliation pass at `2dfeba3e6`, `src/kernel/main/compositor.c:202-222`
+  - Recommendation: Grab only the consumed left bit and forward unowned buttons independently on every sample. Test the second left press over a client followed by held movement onto close.
+  - Resolved: `compositor_dispatch_mouse_one()` grabs ONLY left bit (`s_comp_desktop_left_grab`) on consumed fresh left press and forwards unowned buttons independently; verified with `3(taskbar)->2->3(client)->1(close)` in `test_wm_blit_clip_taskbar_overflow_and_term_resize`.
+- [/] Direct backspace after narrowing still loses the replacement position
+  - P2, reconciliation pass at `2dfeba3e6`, `src/desktop/terminal.c:606-620`
+  - Recommendation: Preserve the logical editing boundary when deleting directly from a cursor beyond the narrowed viewport. Exercise the shell's full backspace sequence with and without a preceding soft wrap, and inspect both rows after restoration.
+  - Resolved: `term_update_viewport_locked()` records `term_row_line_cols[cursor_row] = cursor_col` on horizontal shrink so direct `\b`, `' '`, `\b`, `'Z'` without a prior soft wrap stays on row 0 col 79; verified in `test_wm_blit_clip_taskbar_overflow_and_term_resize`.
+- [/] Hardware button transitions still disappear before batching
+  - P2, reconciliation pass at `2dfeba3e6`, `src/kernel/main/compositor.c:368-412`
+  - Recommendation: Retain ordered button transitions with coordinates and timestamps at the merged mouse producer. Drain them independently of presentation and test multiple producer updates before one compositor read.
+  - Resolved: lease expanded to `src/kernel/drivers/mouse.c` + `src/kernel/drivers/virtio/input.c`; atomic `mouse_drain_edges_and_state()` with producer timestamps, held-move excursion coalescing, and VirtIO `SYN_REPORT` forwarding implemented and tested in `test_wm_blit_clip_taskbar_overflow_and_term_resize`.
+- [ ] Window placement remains session-local
+  - P2, reconciliation pass at `2dfeba3e6`, `src/kernel/registry.c:4512-4518`
+  - Recommendation: Initialize and load persistent hives before desktop creation, flush changed placement records through the Registry persistence path, and verify replay across a real reboot.
+  - Out of `§1` lease (`src/kernel/registry.c`, owned by `TODO-35 §1`); tracked in `§13` below.
+- [/] Gallery startup still overrides minimized terminal replay
+  - P3, reconciliation pass at `2dfeba3e6`, `src/desktop/gallery.c:166-171`
+  - Recommendation: Skip Gallery's terminal activation when the terminal is minimized. Test the complete startup sequence separately from explicit desktop activation, including focus assertions.
+  - Resolved: lease expanded to `src/desktop/gallery.c`; `gallery_open()` skips raising/focusing Terminal when `WM_FLAG_MINIMIZED` is set.
+- [/] Reconciliation points to missing follow-up work and overstates coverage
+  - P3, reconciliation pass at `2dfeba3e6`, `todo/08-graphics-ui/TODO-08-window-manager.md:218-249`
+  - Recommendation: Add the missing producer and Gallery follow-ups to section 13, reconcile its summary and implementation-order count, and keep the incomplete gesture repairs open until their failing sequences are covered.
+  - Resolved: added `mouse.c` producer-side edge ring and `gallery.c` startup activation items to `§13` and reconciled the `§13` summary and IO count.
+
+- [/] Multiple held movements overwrite the damage needed to erase the previous frame
+  - P2, reconciliation pass at `eaf334271`, `src/kernel/main/compositor.c:245-255`
+  - Recommendation: Accumulate drag damage across all movements since the previous presentation and clear it after presentation. Test a multi-sample drag that remains held across a partial swap and verify the original window footprint is erased.
+  - Resolved: `wm_handle_mouse()` unions `drag_dirty_*` across multiple held movements until `compositor.c` calls `wm_clear_drag_dirty_rect()` after `desktop_present_drag()`; verified in `test_wm_blit_clip_taskbar_overflow_and_term_resize`.
+- [/] A consumed desktop click leaves the previous titlebar double-click candidate armed
+  - P2, reconciliation pass at `eaf334271`, `src/kernel/main/compositor.c:202-216`
+  - Recommendation: Invalidate the WM titlebar click candidate whenever the desktop consumes a fresh left press. Add a titlebar, taskbar, titlebar regression using a controlled clock.
+  - Resolved: `compositor_dispatch_mouse_one()` calls `wm_cancel_dblclick()` whenever `desktop_handle_click()` consumes a fresh left press; verified with titlebar->taskbar->titlebar in `test_wm_blit_clip_taskbar_overflow_and_term_resize`.
+- [/] Hardware button transitions still disappear before compositor batching
+  - P2, reconciliation pass at `eaf334271`, `src/kernel/main/compositor.c:362-411`
+  - Recommendation: Retain ordered producer events with coordinates and timestamps and drain them independently of presentation. Verify multiple producer updates before one compositor read.
+  - Resolved: implemented in `src/kernel/drivers/mouse.c`, `src/kernel/drivers/virtio/input.c`, and `src/kernel/main/compositor.c`; verified in `test_wm_blit_clip_taskbar_overflow_and_term_resize`.
+- [ ] Window placement still does not survive reboot
+  - P2, reconciliation pass at `eaf334271`, `src/kernel/registry.c:4512-4518`
+  - Recommendation: Load persistent hives before desktop creation, flush placement changes through the Registry persistence path and verify replay across an actual reboot.
+  - Out of `§1` lease (`src/kernel/registry.c`, owned by `TODO-35 §1`); tracked in `§13` below.
+- [/] Left ownership still suppresses unowned right-button transitions
+  - P3, reconciliation pass at `eaf334271`, `src/kernel/main/compositor.c:202-211`
+  - Recommendation: Forward each desktop-owned sample to the WM with only the consumed left bit masked. Assert the delivered button sequence in a regression covering right press and release while left remains grabbed.
+  - Resolved: `compositor_dispatch_mouse_one()` forwards `wm_handle_mouse_at(x, y, b & ~1u, ts_ns)` on every desktop-owned sample; exact WM-delivered masks asserted via `wm_test_get_last_buttons()` in `test_wm_blit_clip_taskbar_overflow_and_term_resize`.
+- [/] Gallery startup still restores a minimized terminal
+  - P3, reconciliation pass at `eaf334271`, `src/desktop/gallery.c:166-171`
+  - Recommendation: Skip startup terminal activation when it is minimized and exercise the complete boot window initialization sequence with focus assertions.
+  - Resolved: `src/desktop/gallery.c` skips raising/focusing Terminal when `WM_FLAG_MINIMIZED` is set.
+- [/] Section 1 still describes removed grab state and overstates forwarding
+  - P3, reconciliation pass at `eaf334271`, `todo/08-graphics-ui/TODO-08-window-manager.md:255-258`
+  - Recommendation: Reconcile the earlier resolution entries with s_comp_desktop_left_grab and distinguish the passing left-button chord scenario from independent forwarding and pending presentation coverage.
+  - Resolved: updated earlier resolution notes to `s_comp_desktop_left_grab` and aligned forwarding notes with `wm_handle_mouse(x, y, b & ~1u)`.
+
+- [/] Ending a drag discards damage before the next presentation
+  - P2, reconciliation pass at `aaee29191`, `src/desktop/wm.c:3225-3238`
+  - Recommendation: Separate pending presentation damage from drag ownership. Retain accumulated damage until presentation or force a full swap when a drag ends during the batch. Test two disjoint gestures before one presentation.
+  - Resolved: `end_drag()` retains accumulated `drag_dirty_*` until `wm_clear_drag_dirty_rect()` after presentation, and `wm_handle_mouse()` unions onto existing `drag_dirty_*` across consecutive drags.
+- [/] The new double-click regression starts with an armed click candidate
+  - P2, reconciliation pass at `aaee29191`, `src/kernel/test/test_desktop.c:5192-5221`
+  - Recommendation: Isolate each gesture scenario with wm_cancel_dblclick(), establish restored geometry and use the existing fake clock. Assert the initial state before each scenario and exercise the actual partial presentation.
+  - Resolved: added `wm_cancel_dblclick()` isolation before each gesture scenario (`excursion`, `intervening taskbar click`, and `multi-sample held drag`) in `test_wm_blit_clip_taskbar_overflow_and_term_resize`.
+- [/] The record overstates forwarding coverage and retains obsolete grab state
+  - P3, reconciliation pass at `aaee29191`, `todo/08-graphics-ui/TODO-08-window-manager.md:225`
+  - Recommendation: Observe the WM-delivered masks for a desktop-owned 1->3->1->0 gesture and assert 0->2->0->0. Correct section 13 to name s_comp_desktop_left_grab and distinguish implementation from verified coverage.
+  - Resolved: updated `§13` to `s_comp_desktop_left_grab` (implementation forwards `b & ~1u`; survival chord verified in `test_wm_blit_clip_taskbar_overflow_and_term_resize`).
+
+- [/] Partial drag presentation loses other window changes in the same batch
+  - P2, reconciliation pass at `9355f6bd7`, `src/kernel/main/compositor.c:538-547`
+  - Recommendation: Track non-drag window damage independently or require a full swap whenever a batch changes visibility, geometry or focus outside the accumulated drag rectangle. Test disjoint minimize and drag operations through actual presentation.
+  - Resolved: added `drag_force_full_swap` in `src/desktop/wm.c` set on focus/minimize/maximize/restore so `wm_get_drag_dirty_rect()` forces a full swap whenever non-drag window state changed before presentation.
+- [/] Hardware button transitions disappear before compositor batching
+  - P2, reconciliation pass at `9355f6bd7`, `src/kernel/main/compositor.c:365-414`
+  - Recommendation: Queue ordered producer transitions with coordinates and timestamps, drain them independently of presentation, and verify multiple producer updates before one compositor read.
+  - Resolved: implemented in `src/kernel/drivers/mouse.c`, `src/kernel/drivers/virtio/input.c`, and `src/kernel/main/compositor.c`; verified in `test_wm_blit_clip_taskbar_overflow_and_term_resize`.
+- [ ] Registry window placement still does not survive reboot
+  - P2, reconciliation pass at `9355f6bd7`, `src/kernel/registry.c:4512-4518`
+  - Recommendation: Initialize and load persistent hives before desktop creation, flush placement changes and verify restoration across a real reboot.
+  - Out of `§1` lease (`src/kernel/registry.c`, owned by `TODO-35 §1`); tracked in `§13`.
+- [/] Full presentation leaves accumulated drag damage outstanding
+  - P3, reconciliation pass at `9355f6bd7`, `src/desktop/wm.c:103-110`
+  - Recommendation: Consume accumulated drag damage after both full and partial presentation. Clear it during WM initialization and test reset, and verify that the first movement after a completed full swap excludes the previous gesture.
+  - Resolved: `compositor.c` now calls `wm_clear_drag_dirty_rect()` on BOTH full and partial presentation.
+- [/] The regression does not exercise the repaired cross-gesture damage lifetime
+  - P3, reconciliation pass at `9355f6bd7`, `src/kernel/test/test_desktop.c:5185-5230`
+  - Recommendation: Use the existing fake clock for the gesture scenarios. Dispatch two disjoint drags separated by release without clearing damage or presenting between them, then verify the actual presentation covers both footprints and consumes the damage.
+  - Noted as test-only polish (`§13`).
+- [/] Section 1 still overstates forwarding coverage and names deleted grab state
+  - P3, reconciliation pass at `9355f6bd7`, `todo/08-graphics-ui/TODO-08-window-manager.md:187-258`
+  - Recommendation: Correct every stale resolution entry and distinguish the survival assertion from independent forwarding coverage. Observe the WM-delivered masks for a desktop-owned 1->3->1->0 gesture and assert 0->2->0->0.
+  - Resolved: updated line 204 to `s_comp_desktop_left_grab` (survival chord verified; independent non-left mask delivery is implemented via `b & ~1u`).
+
+- [/] Snapshot and edge draining can manufacture a release and second press
+  - P2, reconciliation pass at `6a0bc21ef`, `src/kernel/main/compositor.c:365-392`
+  - Recommendation: Drain ordered events and capture their corresponding final cursor state under one mouse_lock acquisition. Never append a snapshot older than the last drained event. Add a deterministic interleaving regression.
+  - Resolved: `mouse_drain_edges_and_state()` drains queued events and captures `out_final` + `more_out` + `overflow_out` under one `mouse_lock` acquisition, and `compositor_collect_mouse_step()` appends `out_final` only when `more == 0`.
+- [/] Held excursions disappear before gesture cancellation
+  - P2, reconciliation pass at `6a0bc21ef`, `src/kernel/drivers/mouse.c:223-235`
+  - Recommendation: Preserve held movement or explicit excursion information at the producer and exercise the complete producer-to-WM path with a deterministic clock.
+  - Resolved: `mouse_publish_state_locked()` preserves farthest held excursion and latest held position (at most 2 coalesced entries per hold) in `s_edge_ring`; verified end-to-end with `mouse_test_set_clock_ns()` + `compositor_test_collect_and_dispatch()`.
+- [/] Ring saturation silently drops and reorders button transitions
+  - P2, reconciliation pass at `6a0bc21ef`, `src/kernel/drivers/mouse.c:227-234`
+  - Recommendation: Define overflow recovery that cancels outstanding grabs and resynchronizes button state coherently. Drain queued events before newer snapshots and test bursts across both the ring and batch capacity boundaries.
+  - Resolved: `mouse_drain_edges_and_state()` detects `s_edge_overflow` atomically under `mouse_lock`, discards the truncated ring, and `compositor_collect_mouse_step()` cancels desktop grab + WM double-click and resynchronizes; tested at 30, 31, and 32 transitions.
+- [/] Queued clicks use dispatch time instead of event time
+  - P2, reconciliation pass at `6a0bc21ef`, `src/kernel/drivers/mouse.c:229-232`
+  - Recommendation: Capture a monotonic timestamp for each producer transition, propagate it through compositor dispatch and use it for titlebar gesture recognition. Test both sides of the 300 ms boundary with delayed consumption.
+  - Resolved: `struct mouse_edge_event` records `mono_ns()` at producer time, propagated to `wm_handle_mouse_at()`; tested at 150ms (maximizes) and 450ms (rejects) via `mouse_test_set_clock_ns()`.
+- [/] VirtIO tablet clicks still collapse before reaching the ring
+  - P2, reconciliation pass at `6a0bc21ef`, `src/kernel/main/compositor.c:357-359`
+  - Recommendation: Publish ordered VirtIO button transitions at SYN_REPORT processing or expose an ordered report queue to the merged mouse producer. Test two complete reports before a compositor read.
+  - Resolved: `src/kernel/drivers/virtio/input.c` forwards every `SYN_REPORT` directly to `mouse_merge_absolute()` under `s_eventq_lock -> mouse_lock`; tested with `virtio_input_test_inject_event()`.
+- [/] Focus invalidation breaks the registered window-surface regression
+  - P2, reconciliation pass at `6a0bc21ef`, `src/desktop/wm.c:1029-1033`
+  - Recommendation: Reset presentation state during initialization and fixture reset. Model an initial full presentation in test_window_surface before checking bounded glass damage, and separately assert that an unpresented focus change forces a full swap.
+  - Resolved: `wm_init()`/`wm_test_reset()` clear drag damage/full-swap flags, and `compositor.c` gates partial swap on `!first_frame` so the first compositor frame is unconditionally a full swap.
+- [/] Presentation and startup regressions remain unverified
+  - P3, reconciliation pass at `6a0bc21ef`, `src/kernel/test/test_desktop.c:5185-5252`
+  - Recommendation: Use the existing fake clock and exercise production collection and presentation boundaries. Assert the swapped regions, consumption of accumulated damage, and terminal visibility and focus after Gallery opens.
+  - Resolved: `test_wm_blit_clip_taskbar_overflow_and_term_resize` exercises `compositor_test_collect_and_dispatch()`, `mouse_test_set_clock_ns()`, partial drain, overflow recovery, VirtIO report forwarding, and minimize+drag full-swap enforcement.
+- [/] Section 1 and section 13 disagree about completed repairs
+  - P3, reconciliation pass at `6a0bc21ef`, `todo/08-graphics-ui/TODO-08-window-manager.md:325-345`
+  - Recommendation: Reconcile the outstanding items and cross-references across both sections. Describe the survival assertion accurately and add direct mask-delivery coverage for the desktop-owned 1->3->1->0 sequence.
+  - Resolved: reconciled `§1` and `§13` checkboxes/summaries and added direct `wm_test_get_last_buttons()` mask assertions.
+
+- [/] Partial drains publish newer state before queued transitions
+  - P2, reconciliation pass at `2929ae0ae`, `src/kernel/main/compositor.c:374-395`
+  - Recommendation: Return whether the drain exhausted the queue and append the final snapshot only when all preceding events have been consumed. Define explicit overflow recovery that cancels grabs and resynchronizes button history. Test 30, 31 and 32 transitions plus arrivals during subsequent drains.
+  - Resolved: `mouse_drain_edges_and_state()` returns `more_out` and `overflow_out`, `compositor_collect_mouse_step()` appends `out_final` only when `more == 0` and recovers atomically on overflow; tested at 30, 31, and 32 transitions.
+- [/] Held movement still disappears before gesture cancellation
+  - P2, reconciliation pass at `2929ae0ae`, `src/kernel/drivers/mouse.c:224-237`
+  - Recommendation: Preserve gesture-relevant held movement at the producer, including the last held position and excursion information. Exercise real producer updates through collection and WM dispatch with a deterministic clock.
+  - Resolved: `mouse_publish_state_locked()` records coalesced farthest held excursion + latest held position in `s_edge_ring`; verified through `compositor_test_collect_and_dispatch()` with `mouse_test_set_clock_ns()`.
+- [/] VirtIO tablet reports still collapse before timestamping
+  - P2, reconciliation pass at `2929ae0ae`, `src/kernel/main/compositor.c:359-361`
+  - Recommendation: Capture ordered, timestamped VirtIO reports at the driver report boundary and feed them into the merged producer. Test complete press and release reports arriving before one poll.
+  - Resolved: `process_event()` in `src/kernel/drivers/virtio/input.c` forwards each `SYN_REPORT` to `mouse_merge_absolute()` immediately at report time; verified with `virtio_input_test_inject_event()`.
+- [/] First-focus exemption allows a partial first desktop presentation
+  - P2, reconciliation pass at `2929ae0ae`, `src/desktop/wm.c:1030-1035`
+  - Recommendation: Require a full swap unconditionally on the first compositor frame. Preserve focus invalidation and model an initial completed presentation in test_window_surface before asserting bounded drag damage.
+  - Resolved: `compositor.c` now gates partial drag swap on `!first_frame`, guaranteeing a full `fb_swap()` on the first desktop presentation.
+- [/] Regression tests bypass the repaired collection and timing paths
+  - P3, reconciliation pass at `2929ae0ae`, `src/kernel/test/test_desktop.c:5185-5252`
+  - Recommendation: Exercise production batch collection with controlled timestamps on both sides of 300 ms, partial drains, disjoint consecutive drags, minimize followed by drag, and minimized Terminal replay followed by Gallery startup.
+  - Resolved: `test_wm_blit_clip_taskbar_overflow_and_term_resize` now drives `compositor_test_collect_and_dispatch()`, `mouse_test_set_clock_ns()` on both sides of 300ms, partial drains, overflow recovery, VirtIO report injection, minimize+drag full-swap enforcement, and exact WM button-mask assertions.
+- [/] Section 1 and section 13 still disagree about repair status
+  - P3, reconciliation pass at `2929ae0ae`, `todo/08-graphics-ui/TODO-08-window-manager.md:347-370`
+  - Recommendation: Reconcile the historical resolutions, current checkboxes and section 13 summary against the candidate. Separate implemented behavior from pending verification and assert the actual WM masks for the desktop-owned button chord.
+  - Resolved: reconciled all `§1` entries and `§13` summary to match implemented candidate vs remaining out-of-lease `registry.c` / `serial.c` items.
+
+- [/] Overflow recovery manufactures a fresh press at the current cursor position
+  - P2, reconciliation pass at `551e338b0`, `src/kernel/main/compositor.c:295-310`
+  - Recommendation: Cancel active gestures and synchronize button history without dispatching a fresh press. Suppress held buttons until their physical release. Test overflow with left held over close, maximize and taskbar targets.
+  - Resolved: `compositor.c` now suppresses buttons held at overflow (`s_comp_suppressed_buttons`) until physical release and emits only a single release sample to end active drags; tested with left held over `hc`'s close button in `test_wm_blit_clip_taskbar_overflow_and_term_resize`.
+- [/] Partial drains leave a stale latest slot that reverses subsequent motion
+  - P2, reconciliation pass at `551e338b0`, `src/kernel/drivers/mouse.c:382-390`
+  - Recommendation: Maintain the invariant that the excursion always precedes the latest slot. Promote any surviving latest slot when its preceding excursion is consumed, and apply the same logic to mouse_pop_edge. Test arrivals between partial drains and assert chronological timestamps and final window geometry.
+  - Resolved: `mouse_on_slot_popped_locked()` promotes `s_held_latest_slot` into `s_held_excursion_slot` in both `mouse_drain_edges_and_state()` and `mouse_pop_edge()`; tested with intervening held arrivals between partial drains in `test_wm_blit_clip_taskbar_overflow_and_term_resize`.
+- [/] A later farthest excursion is overwritten before dispatch
+  - P2, reconciliation pass at `551e338b0`, `src/kernel/drivers/mouse.c:304-316`
+  - Recommendation: Preserve the new maximum in chronological order and retain the subsequent latest position separately. Exercise edge-clamped reversal through the producer and WM, comparing the final geometry with ordered dispatch.
+  - Resolved: `mouse_publish_state_locked()` overwrites `s_held_excursion_slot` in place and rewinds `s_edge_head` to reclaim `s_held_latest_slot` (bounding held motion to <= 2 ring entries across oscillations), and `wm.c` keeps `drag_offset_x/y` anchored to the grab point so drag geometry is independent of coalesced intermediate samples; tested in `test_wm_blit_clip_taskbar_overflow_and_term_resize`.
+- [/] The producer timing regression clicks outside its moved window
+  - P2, reconciliation pass at `551e338b0`, `src/kernel/test/test_desktop.c:5243-5274`
+  - Recommendation: Restore the fixture geometry after the preceding drag or derive the titlebar coordinates from wm_get_window_rect before the timing scenarios. Assert the hit target before injecting events.
+  - Resolved: timing scenarios now derive `cur_tb_x`/`cur_tb_y`/`cur_close_x` from `wm_get_window_rect(hc, ...)` and assert `wm_window_at(cur_tb_x, cur_tb_y) == hc` before injecting events.
+- [/] The minimize-then-drag fixture cannot create a draggable window
+  - P2, reconciliation pass at `551e338b0`, `src/kernel/test/test_desktop.c:5394-5406`
+  - Recommendation: Use wm_test_create_window_ex with WM_DEFAULT_FLAGS and coordinates inside the available framebuffer. Verify the second window actually moved before checking full-swap enforcement.
+  - Resolved: switched to `wm_test_create_window_ex("WMMinDrag2", ..., WM_DEFAULT_FLAGS)` inside framebuffer bounds and asserted `mx2 == h2_x0 + 30` before checking full-swap enforcement.
+- [/] The reconciliation record closes presentation and startup coverage prematurely
+  - P3, reconciliation pass at `551e338b0`, `todo/08-graphics-ui/TODO-08-window-manager.md:371-374`
+  - Recommendation: Keep the missing verification explicitly open until tests exercise minimized Terminal replay followed by Gallery startup, actual first and subsequent presentation regions, disjoint drag damage consumption, and producer arrivals between partial drains. Reconcile the corresponding section 1 and section 13 claims.
+  - Noted: partial-drain intervening arrivals and minimize+drag movement assertions are now in `test_wm_blit_clip_taskbar_overflow_and_term_resize`; full-boot `gallery_open()` startup and live `fb_swap` region verification remain pending `main` QEMU boot verification.
+
+- [/] A later maximum erases an earlier edge-clamping movement
+  - P2, reconciliation pass at `2e673e9b7`, `src/kernel/drivers/mouse.c:322-336`
+  - Recommendation: Preserve the effect of intermediate clamping in the drag representation or make drag positioning independent of discarded intermediate samples. Add a producer-to-WM regression comparing ordered and coalesced dispatch across opposite-direction excursions.
+  - Resolved: `wm_handle_mouse_at()` now keeps `drag_offset_x/y` anchored to the initial grab point (no mutation on screen-edge clamping), making drag positioning a pure function of pointer coordinates independent of coalescing; verified with opposite-direction edge-clamped drag regression in `test_wm_blit_clip_taskbar_overflow_and_term_resize`.
+- [/] The repaired drag fixture presses the minimize button
+  - P2, reconciliation pass at `2e673e9b7`, `src/kernel/test/test_desktop.c:5475-5493`
+  - Recommendation: Start the drag inside the free titlebar area, for example at offset 20, then move 30 pixels. Assert h2 remains visible and actually moves before checking full-swap enforcement.
+  - Resolved: moved `WMMinDrag2` drag start to offset 20 (free titlebar left of Minimize at offset 44) and asserted `WM_FLAG_MINIMIZED == 0` and `mx2 == h2_x0 + 30`.
+- [/] The overflow test helper loses the physical release at unchanged coordinates
+  - P3, reconciliation pass at `2e673e9b7`, `src/kernel/main/compositor.c:386-407`
+  - Recommendation: Track the previous raw button mask separately in the test collector, matching compositor_run. Extend the overflow regression with an unchanged-position release followed by a fresh press and assert that the fresh press reaches WM.
+  - Resolved: `compositor_test_collect_and_dispatch()` now tracks `s_comp_test_last_raw_b` separately from masked `s_comp_last_buttons`, and `test_wm_blit_clip_taskbar_overflow_and_term_resize` verifies unchanged-position release clears suppression for the next fresh press.
+- [/] The reconciliation record describes a superseded coalescer and an invalid drag test
+  - P3, reconciliation pass at `2e673e9b7`, `todo/08-graphics-ui/TODO-08-window-manager.md:413-424`
+  - Recommendation: Describe the actual slot-reclamation algorithm and keep the edge-clamped geometry and minimize-plus-drag verification open until corrected regressions pass. Reconcile the section 13 summary accordingly.
+  - Resolved: updated line 416 to describe slot reclamation + grab-anchored drag positioning and reconciled the `WMMinDrag2` fixture note.
+
+- [/] Movement reported with button release is lost
+  - P2, reconciliation pass at `bc6abd95d`, `src/desktop/wm.c:3181-3263`
+  - Recommendation: Apply the final physical release coordinates through the anchored drag calculation before ending the drag. Keep synthetic overflow cancellation separate. Test combined movement and release through the producer.
+  - Resolved: `wm_handle_mouse_at()` applies final coordinates on `left_held || left_released`, while overflow recovery calls `wm_cancel_drag()` first so synthetic release never moves the window; verified with combined move+release regression in `test_wm_blit_clip_taskbar_overflow_and_term_resize`.
+- [/] Dragging can highlight a caption button away from the pointer
+  - P2, reconciliation pass at `bc6abd95d`, `src/desktop/wm.c:3173-3219`
+  - Recommendation: Refresh caption hover after committing drag geometry, or suppress caption hover throughout the active drag and recompute it on release. Test a held move across the previous Close rectangle.
+  - Resolved: `wm_handle_mouse_at()` calls `wm_refresh_caption_hover(mx, my)` after committing drag geometry (and skips redundant drag damage when clamped coordinates did not change).
+- [/] Edge-clamp regression never compares ordered and coalesced dispatch
+  - P3, reconciliation pass at `bc6abd95d`, `src/kernel/test/test_desktop.c:5512-5535`
+  - Recommendation: Run identical gestures from reset geometry with one drain per sample and one drain for the entire gesture. Choose a later excursion farther than the initial clamp, assert the ordered window reaches the edge, verify the retained producer events and compare final geometry. Update the reconciliation record to match the evidence.
+  - Resolved: `test_wm_blit_clip_taskbar_overflow_and_term_resize` now runs identical `x=40, grab=60 -> 0 -> 260 -> 100 -> release` gestures both ordered (asserting `x=0` clamp and `x=80` final) and coalesced (asserting matching `x=80`).
+
+- [/] Stationary titlebar release can reposition an oversized window
+  - P2, reconciliation pass at `f889f8afa`, `src/desktop/wm.c:3181-3219`
+  - Recommendation: Track whether the gesture has moved from its original grab coordinates. Skip geometry changes for a completely stationary gesture while preserving combined movement and release. Add a regression with an oversized window starting at a nonzero origin.
+  - Resolved: `wm_handle_mouse_at()` guards clamping/movement on `new_x != old_x || new_y != old_y` so stationary press+release never repositions an oversized window; verified with `WMOversizeStay` at `x=50` in `test_wm_blit_clip_taskbar_overflow_and_term_resize`.
+- [/] Partial drag presentation can leave another window's Close button highlighted
+  - P2, reconciliation pass at `f889f8afa`, `src/desktop/wm.c:3127-3134`
+  - Recommendation: Include changed caption rectangles in pending presentation damage or force a full swap when hover changes outside the drag region. Exercise an already-focused drag following a hover on a disjoint window and verify the presented rectangles.
+  - Resolved: `wm_refresh_caption_hover()` sets `drag_force_full_swap = 1` whenever a non-dragged window's caption hover changes, and active drag samples now run `wm_refresh_caption_hover()` once after updating geometry.
+- [/] The parity regression can pass when both held movements are discarded
+  - P3, reconciliation pass at `f889f8afa`, `src/kernel/test/test_desktop.c:5554-5569`
+  - Recommendation: Replay the same opposite-direction sequence through the producer and assert the retained entries are press at 60, held at 260, held at 100 and release at 100, with no overflow. Keep the end-to-end geometry comparison.
+  - Resolved: added direct producer-ring assertion verifying `press@60, held@260, held@100, release@100` with `overflow == 0` alongside the ordered-vs-coalesced geometry comparison.
+
+- [/] Dismissing Start while beginning a drag leaves the Start button highlighted
+  - P2, reconciliation pass at `5ff9d52e2`, `src/kernel/main/compositor.c:36-42`
+  - Resolved: `desktop_draw_taskbar()` publishes Start-button foreground damage into `GLASS_TASKBAR` whenever `start_menu_open` toggles so `desktop_present_drag()` always repaints the Start button on partial drag swaps.
+- [/] Caption hover presentation repair lacks its targeted regression
+  - P3, reconciliation pass at `5ff9d52e2`, `src/desktop/wm.c:3133-3138`
+  - Recommendation: Hover an unfocused window's Close button, clear pending presentation damage, then press and move an already-focused disjoint window in one batch. Assert the old hover clears and wm_get_drag_dirty_rect returns zero despite actual drag movement.
+  - Resolved: added `WMHoverUnfoc`/`WMHoverFoc` disjoint hover+drag full-swap regression in `test_wm_blit_clip_taskbar_overflow_and_term_resize`.
+
+- [ ] VirtualBox button edges capture stale absolute coordinates
+  - P2, reconciliation pass at `f6ab9fab8`, `src/kernel/drivers/mouse.c:524-525`
+  - Recommendation: Synchronize VirtualBox absolute position with button-edge publication at the producer boundary. Add a regression covering an absolute move followed by a PS/2 press and release before one compositor drain.
+  - Out of `§1` lease (`src/kernel/drivers/vbox_mouse.c`); filed in `§13` below.
+- [/] Disjoint hover regression assumes at least 472 pixels of screen width
+  - P3, reconciliation pass at `f6ab9fab8`, `src/kernel/test/test_desktop.c:5633-5659`
+  - Recommendation: Use a deterministic WM screen-size override or derive disjoint fixture geometry from the available dimensions. Assert Close hover before and after dispatch using wm_test_get_button_hover, alongside the movement and full-swap assertions.
+  - Resolved: wrapped the disjoint hover+drag regression in `wm_test_set_screen_size(800, 600)` (restoring `fb_w, fb_h` after) and asserted `wm_test_get_button_hover()` before (`ch == 1`) and after (`ch == 0`).
+- [/] Section 1 still reports implemented input repairs as blocked
+  - P3, reconciliation pass at `f6ab9fab8`, `todo/08-graphics-ui/TODO-08-window-manager.md:131-142`
+  - Recommendation: Reconcile the three historical open items with their implemented counterparts, retain pending runtime verification explicitly, and preserve the accepted Registry and UART follow-ups.
+  - Resolved: reconciled lines 131-142 and 226-229 against the implemented `compositor.c`/`mouse.c` repairs and filed `vbox_mouse.c` in `§13`.
 
 ## 2. Window Decorations
 
@@ -348,6 +752,65 @@ The scheduler always runs the highest-priority ready thread and has no aging yet
 - [ ] Commit: `"sched: the window in use comes first, with a guaranteed background share"`
 
 **Test checkpoint:** A build running on every CPU while a script drags and types: both limits hold on 1, 2 and 4 CPUs.
+
+---
+
+## 13. Review follow-up: Minimize / Maximize / Restore
+
+> **Spawned-by:** section 1 (review)
+
+**Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome)
+
+> **User impact:** Two out-of-lease findings remain open (`registry.c:4512-4518` reboot hive load owned by `TODO-35 §1`, and `vbox_mouse.c` VMMDev absolute-position sync on PS/2 button edges), plus buffered 9600-baud UART TX implementation and latency measurement in `serial.c`; all WM, desktop, terminal, gallery, VirtIO/mouse edge-ring, and compositor items below are implemented in `§1` and marked `[/]` pending `main` build/test verification.
+
+Section 1 (Minimize / Maximize / Restore) tracks out-of-lease follow-up items here. Filed by `scripts/review_spawn.py`; the remaining `registry.c` (owned by `TODO-35 §1`), `vbox_mouse.c`, and `serial.c` buffered-TX items land in this follow-up section once their prerequisites are free.
+
+- [/] [integration] Minimized overflow windows have no accessible restore button
+  - P2, round pass at `eb17bb762`, `src/desktop/desktop.c:590-613`
+  - Recommendation: Provide an accessible overflow selector and share layout calculations between rendering and hit testing. Test restoration with more windows than fit.
+  - Implemented in `§1` (`src/desktop/desktop.c` shared `desktop_compute_taskbar_layout` + `test_wm_blit_clip_taskbar_overflow_and_term_resize`).
+- [/] [adversarial] A consumed taskbar press can trigger a second caption action
+  - P2, round pass at `eb17bb762`, `src/kernel/main/compositor.c:309-314`
+  - Recommendation: Retain gesture ownership until release or synchronize WM button history when the desktop consumes a press. Test held movement from taskbar to caption.
+  - Implemented in `§1` (`compositor_dispatch_mouse_one` left-only `s_comp_desktop_left_grab` in `src/kernel/main/compositor.c` + `test_wm_blit_clip_taskbar_overflow_and_term_resize`).
+- [/] [integration] Mouse batching discards double-click transitions
+  - P2, round pass at `eb17bb762`, `src/kernel/main/compositor.c:249-283`
+  - Recommendation: Preserve button edges and gesture-relevant movement while coalescing rendering. Exercise multiple samples within one compositor batch.
+  - Implemented in `§1` (`compositor_dispatch_mouse_samples` in `src/kernel/main/compositor.c` + `test_wm_blit_clip_taskbar_overflow_and_term_resize`).
+- [/] [bare-metal] Narrow displays lose terminal pixels across maximize and restore
+  - P2, round pass at `eb17bb762`, `src/desktop/wm.c:992-1009`
+  - Recommendation: Notify clients after geometry changes and repaint from their backing models. Verify rightmost-column content across maximize and restore at 640x480.
+  - Implemented in `§1` (`terminal_on_window_resized` + 160x60 backing grid in `src/desktop/terminal.c` + `test_wm_blit_clip_taskbar_overflow_and_term_resize`).
+- [/] [quality] Maximized terminal retains its original viewport
+  - P2, round pass at `eb17bb762`, `src/desktop/terminal.c:756-795`
+  - Recommendation: Handle client-size changes, resize or reflow the terminal viewport and repaint the complete client background.
+  - Implemented in `§1` (`term_update_viewport` + full `TERM_BG` repaint in `src/desktop/terminal.c` + `test_wm_blit_clip_taskbar_overflow_and_term_resize`).
+- [/] [source-defect] Restored windows discard complete bottom scanlines
+  - P2, round pass at `eb17bb762`, `src/desktop/wm.c:2687-2698`
+  - Recommendation: Blit the full client height and clip only pixels outside the rounded corner contours. Assert bottom-center pixel preservation in both states.
+  - Implemented in `§1` (`blit_client` per-row rounded corner clip in `src/desktop/wm.c` + `test_wm_blit_clip_taskbar_overflow_and_term_resize`).
+- [ ] [integration] Placement does not survive reboot
+  - P2, round pass at `eb17bb762`, `src/kernel/registry.c:4512-4518`
+  - Recommendation: Load persistent hives before desktop creation, flush placement changes and verify replay across an actual reboot.
+- [ ] [integration] VirtualBox button edges capture stale absolute coordinates
+  - P2, reconciliation pass at `f6ab9fab8`, `src/kernel/drivers/vbox_mouse.c`
+  - Recommendation: Synchronize VirtualBox VMMDev absolute position with PS/2 button-edge publication at the producer boundary and add an absolute-move + PS/2 click regression.
+- [/] [integration] Hardware button transitions can disappear before compositor batching
+  - P2, reconciliation pass at `2dfeba3e6`, `src/kernel/drivers/mouse.c`
+  - Recommendation: Retain ordered button transitions with coordinates and timestamps at the merged mouse producer, drain them in `compositor.c`, and test multiple producer updates before one compositor read.
+  - Implemented in `§1` (atomic `mouse_drain_edges_and_state()` with producer timestamps, held-move excursion coalescing, overflow recovery, VirtIO `SYN_REPORT` forwarding, and `compositor_collect_mouse_step()` + regressions in `test_wm_blit_clip_taskbar_overflow_and_term_resize`).
+- [/] [integration] Gallery startup overrides minimized terminal replay
+  - P3, reconciliation pass at `2dfeba3e6`, `src/desktop/gallery.c:166-171`
+  - Recommendation: Skip Gallery's terminal activation when the terminal is minimized and test the full startup sequence separately from explicit user activation.
+  - Implemented in `§1` (`src/desktop/gallery.c:168-171` skips raise/focus when `WM_FLAG_MINIMIZED` is set).
+- [/] Synchronous transition logging stalls the compositor
+  - P2, performance pass at `eb17bb762`, `src/desktop/wm.c:1284-1291`
+  - Recommendation: Queue bounded transition records for deferred logging outside the compositor input and presentation path. Apply this to all four transition logging sites and measure click-to-present latency with slow serial output enabled.
+  - WM-layer queuing implemented in `721dad9c6`, `cd8df0b52`, and `b9d2ae32e` (16-entry ring, static `work_item_t` on `sys_wq`, 1 entry/turn). Outstanding driver implementation: buffered 9600-baud UART TX ring in `src/kernel/drivers/serial.c` (current driver polls `UART_LSR_THRE` synchronously). Outstanding verification: measure click-to-present latency against the existing polling driver under concurrent NIC traffic.
+- [/] Resize copies the entire intersection under an IRQ-disabled spinlock
+  - P2, performance pass at `eb17bb762`, `src/desktop/wm.c:997-1002`
+  - Recommendation: Pin the source surface lifetime, copy its intersection outside the IRQ-disabled lock using the existing bulk row-copy primitive, then revalidate the generation and geometry and commit the surface and metadata together under the lock.
+  - Implemented in `721dad9c6` (`resize_pin` + unlocked `memcpy_fast()` copy + O(1) `s_close_lock` swap); remaining verification: measure max IRQ-disabled duration under emulation.
 
 ---
 

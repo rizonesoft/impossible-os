@@ -517,6 +517,100 @@ int desktop_draw_glass(gfx_surface_t *dst, desktop_glass_t kind,
     return rc;
 }
 
+struct taskbar_win_layout {
+    uint32_t list_x;
+    uint32_t list_max_x;
+    uint32_t btn_w;
+    uint32_t gap;
+    uint32_t count;
+};
+
+/* Shared taskbar window-list geometry used by rendering, click hit-testing,
+ * cursor hover, and desktop_get_taskbar_button_rect(). Shrinks button width
+ * proportionally when more windows are open so every active window (including
+ * minimized windows) remains visible and clickable within [list_x, list_max_x). */
+static int desktop_compute_taskbar_layout(struct taskbar_win_layout *out)
+{
+    extern struct wm_window windows[];
+    uint32_t sw = fb_get_width();
+    uint32_t list_x = START_BTN_WIDTH + 10u;
+    uint32_t list_max_x = (sw > 120u) ? (sw - 120u) : 0u;
+    uint32_t avail = (list_max_x > list_x) ? (list_max_x - list_x) : 0u;
+    uint32_t count = 0u;
+    uint32_t gap = 4u;
+    uint32_t btn_w = 100u;
+    uint32_t i;
+
+    for (i = 0u; i < WM_MAX_WINDOWS; i++) {
+        if (windows[i].active)
+            count++;
+    }
+    if (count == 0u || avail == 0u) {
+        out->list_x = list_x;
+        out->list_max_x = list_max_x;
+        out->btn_w = 0u;
+        out->gap = gap;
+        out->count = 0u;
+        return 0;
+    }
+
+    if (count > 1u && avail <= (count - 1u) * gap + count * 12u)
+        gap = 1u;
+    {
+        uint32_t total_gaps = (count > 1u) ? (count - 1u) * gap : 0u;
+        if (avail > total_gaps) {
+            btn_w = (avail - total_gaps) / count;
+            if (btn_w > 100u)
+                btn_w = 100u;
+            if (btn_w == 0u)
+                btn_w = 1u;
+        } else {
+            gap = 0u;
+            btn_w = avail / count;
+            if (btn_w == 0u)
+                return 0;
+        }
+    }
+
+    out->list_x = list_x;
+    out->list_max_x = list_max_x;
+    out->btn_w = btn_w;
+    out->gap = gap;
+    out->count = count;
+    return 1;
+}
+
+int desktop_get_taskbar_button_rect(int handle, uint32_t *out_x, uint32_t *out_y,
+                                    uint32_t *out_w, uint32_t *out_h)
+{
+    extern struct wm_window windows[];
+    struct taskbar_win_layout lay;
+    uint32_t sh = fb_get_height();
+    uint32_t ty = (sh >= TASKBAR_HEIGHT) ? (sh - TASKBAR_HEIGHT) : 0u;
+    uint32_t x;
+    uint32_t i;
+
+    if (handle < 0 || handle >= WM_MAX_WINDOWS || !windows[handle].active)
+        return 0;
+    if (!desktop_compute_taskbar_layout(&lay))
+        return 0;
+
+    x = lay.list_x;
+    for (i = 0u; i < WM_MAX_WINDOWS; i++) {
+        if (!windows[i].active)
+            continue;
+        if ((int)i == handle) {
+            if (out_x) *out_x = x;
+            if (out_y) *out_y = ty + 3u;
+            if (out_w) *out_w = lay.btn_w;
+            if (out_h) *out_h = TASKBAR_HEIGHT - 6u;
+            return 1;
+        }
+        x += lay.btn_w + lay.gap;
+    }
+    return 0;
+}
+
 void desktop_draw_taskbar(void)
 {
     uint32_t sw = fb_get_width();
@@ -539,6 +633,16 @@ void desktop_draw_taskbar(void)
         uint32_t btn_h = TASKBAR_HEIGHT - btn_pad * 2;
         uint32_t btn_y = ty + btn_pad;
         uint32_t btn_color = start_menu_open ? START_BTN_HOVER : START_BTN_COLOR;
+        static uint8_t s_prev_start_open = 0u;
+        if (start_menu_open != s_prev_start_open) {
+            /* Publish Start-button foreground damage into GLASS_TASKBAR so
+             * dismissing Start while beginning a partial-swap drag never
+             * leaves START_BTN_HOVER stranded on the front buffer. */
+            damage_glass(GLASS_TASKBAR,
+                         (desktop_rect_t){(int64_t)btn_x, (int64_t)btn_y,
+                                          (int64_t)START_BTN_WIDTH, (int64_t)btn_h});
+            s_prev_start_open = start_menu_open;
+        }
 
         /* Button background */
         fb_fill_rect(btn_x, btn_y, START_BTN_WIDTH, btn_h, btn_color);
@@ -587,30 +691,80 @@ void desktop_draw_taskbar(void)
 
     /* ---- Window list ---- */
     {
-        uint32_t list_x = START_BTN_WIDTH + 10;
-        uint32_t list_max_x = sw - 120;  /* Reserve space for clock */
-        uint32_t btn_w = 100;
+        struct taskbar_win_layout lay;
         extern struct wm_window windows[];  /* Declared in wm.c */
 
-        for (i = 0; i < WM_MAX_WINDOWS && list_x + btn_w <= list_max_x; i++) {
-            if (!windows[i].active)
-                continue;
+        if (desktop_compute_taskbar_layout(&lay)) {
+            uint32_t list_x = lay.list_x;
+            ttf_font_t *tf = ttf_get(FONT_UI, 12);
 
-            /* Window button on taskbar */
-            uint32_t btn_bg = (windows[i].flags & WM_FLAG_FOCUSED)
-                              ? 0xFF3D3D3D : 0xFF2D2D2D;
-            uint32_t btn_fg = (windows[i].flags & WM_FLAG_FOCUSED)
-                              ? WINLIST_ACTIVE : WINLIST_COLOR;
+            for (i = 0; i < WM_MAX_WINDOWS; i++) {
+                if (!windows[i].active)
+                    continue;
 
-            fb_fill_rect(list_x, ty + 3, btn_w, TASKBAR_HEIGHT - 6, btn_bg);
-            fb_draw_rect(list_x, ty + 3, btn_w, TASKBAR_HEIGHT - 6, TASKBAR_BORDER);
+                /* Window button on taskbar (minimized windows stay visible
+                 * with dimmed fill so they can always be clicked to restore). */
+                uint32_t btn_bg = (windows[i].flags & WM_FLAG_FOCUSED)
+                                  ? 0xFF3D3D3D
+                                  : ((windows[i].flags & WM_FLAG_MINIMIZED)
+                                     ? 0xFF242424 : 0xFF2D2D2D);
+                uint32_t btn_fg = (windows[i].flags & WM_FLAG_FOCUSED)
+                                  ? WINLIST_ACTIVE : WINLIST_COLOR;
 
-            /* Draw window title with TrueType */
-            ttf_screen_text((int32_t)(list_x + 4),
-                            (int32_t)(ty + (TASKBAR_HEIGHT - 12) / 2),
-                            windows[i].title, FONT_UI, 12, btn_fg);
+                fb_fill_rect(list_x, ty + 3, lay.btn_w, TASKBAR_HEIGHT - 6, btn_bg);
+                fb_draw_rect(list_x, ty + 3, lay.btn_w, TASKBAR_HEIGHT - 6, TASKBAR_BORDER);
 
-            list_x += btn_w + 4;
+                /* Measure full title once (O(N)); binary-search prefix only if it overflows */
+                if (lay.btn_w > 10u) {
+                    uint32_t max_px = lay.btn_w - 8u;
+                    const char *title = windows[i].title;
+                    uint32_t full_len = 0u;
+
+                    while (title[full_len] != '\0' && full_len + 1u < WM_TITLE_MAX)
+                        full_len++;
+
+                    if (full_len > 0u) {
+                        int fits_all = tf
+                            ? ((uint32_t)ttf_measure_width(tf, title) <= max_px)
+                            : (full_len * 7u <= max_px);
+                        if (fits_all) {
+                            ttf_screen_text((int32_t)(list_x + 4u),
+                                            (int32_t)(ty + (TASKBAR_HEIGHT - 12u) / 2u),
+                                            title, FONT_UI, 12, btn_fg);
+                        } else {
+                            char label[WM_TITLE_MAX];
+                            uint32_t lo = 0u, hi = full_len;
+                            uint32_t best = 0u;
+                            uint32_t k;
+                            while (lo <= hi) {
+                                uint32_t mid = lo + (hi - lo) / 2u;
+                                for (k = 0u; k < mid; k++)
+                                    label[k] = title[k];
+                                label[mid] = '\0';
+                                if ((tf ? (uint32_t)ttf_measure_width(tf, label)
+                                        : mid * 7u) <= max_px) {
+                                    best = mid;
+                                    lo = mid + 1u;
+                                } else {
+                                    if (mid == 0u)
+                                        break;
+                                    hi = mid - 1u;
+                                }
+                            }
+                            if (best > 0u) {
+                                for (k = 0u; k < best; k++)
+                                    label[k] = title[k];
+                                label[best] = '\0';
+                                ttf_screen_text((int32_t)(list_x + 4u),
+                                                (int32_t)(ty + (TASKBAR_HEIGHT - 12u) / 2u),
+                                                label, FONT_UI, 12, btn_fg);
+                            }
+                        }
+                    }
+                }
+
+                list_x += lay.btn_w + lay.gap;
+            }
         }
     }
 
@@ -1182,22 +1336,24 @@ int desktop_handle_click(int32_t mx, int32_t my, uint8_t buttons)
 
     /* Click on window list buttons in taskbar? */
     if (my >= (int32_t)ty) {
-        uint32_t list_x = START_BTN_WIDTH + 10;
-        uint32_t btn_w = 100;
+        struct taskbar_win_layout lay;
         uint32_t i;
         extern struct wm_window windows[];
 
-        for (i = 0; i < WM_MAX_WINDOWS; i++) {
-            if (!windows[i].active)
-                continue;
-            if (mx >= (int32_t)list_x &&
-                mx < (int32_t)(list_x + btn_w)) {
-                wm_raise_window((int)i);
-                wm_focus_window((int)i);
-                wm_mark_dirty();
-                return 1;
+        if (desktop_compute_taskbar_layout(&lay)) {
+            uint32_t list_x = lay.list_x;
+            for (i = 0; i < WM_MAX_WINDOWS; i++) {
+                if (!windows[i].active)
+                    continue;
+                if (mx >= (int32_t)list_x &&
+                    mx < (int32_t)(list_x + lay.btn_w)) {
+                    wm_raise_window((int)i);
+                    wm_focus_window((int)i);
+                    wm_mark_dirty();
+                    return 1;
+                }
+                list_x += lay.btn_w + lay.gap;
             }
-            list_x += btn_w + 4;
         }
         return 1;  /* Consume taskbar click even if no button hit */
     }
@@ -1278,16 +1434,21 @@ cursor_shape_t desktop_get_cursor_context(int32_t mx, int32_t my)
         if (mx >= 2 && mx < (int32_t)(2 + START_BTN_WIDTH))
             return CURSOR_HAND;
 
-        /* Window list buttons → hand */
-        uint32_t list_x = START_BTN_WIDTH + 10;
-        for (uint32_t i = 0; i < WM_MAX_WINDOWS; i++) {
+        /* Window list buttons → hand (uses shared layout including minimized) */
+        {
+            struct taskbar_win_layout lay;
             extern struct wm_window windows[];
-            if (!windows[i].active || !(windows[i].flags & 0x01))
-                continue;
-            uint32_t btn_w = 120;
-            if (mx >= (int32_t)list_x && mx < (int32_t)(list_x + btn_w))
-                return CURSOR_HAND;
-            list_x += btn_w + 4;
+            if (desktop_compute_taskbar_layout(&lay)) {
+                uint32_t list_x = lay.list_x;
+                for (uint32_t i = 0; i < WM_MAX_WINDOWS; i++) {
+                    if (!windows[i].active)
+                        continue;
+                    if (mx >= (int32_t)list_x &&
+                        mx < (int32_t)(list_x + lay.btn_w))
+                        return CURSOR_HAND;
+                    list_x += lay.btn_w + lay.gap;
+                }
+            }
         }
 
         return CURSOR_ARROW;  /* Taskbar but not on a button */

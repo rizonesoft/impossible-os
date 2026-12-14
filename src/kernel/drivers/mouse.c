@@ -23,6 +23,7 @@
 #include "kernel/klog.h"
 #include "kernel/boot_probe.h"
 #include "kernel/boot_timing.h"
+#include "kernel/time/mono_clock.h"
 #include "kernel/sched/spinlock.h"
 
 /* TSC sample helper for per-step profiling. */
@@ -210,11 +211,224 @@ static void mouse_clamp_locked(void)
         mouse_y = (int32_t)fb_get_height() - 1;
 }
 
+/* Ordered button-transition and held-move ring buffer (guarded by mouse_lock).
+ * Preserves fast press+release pairs and held-move excursions with monotonic
+ * producer timestamps that arrive between compositor reads so double-clicks
+ * and drags are measured at event time. */
+#define MOUSE_EDGE_RING_CAP 32u
+static struct mouse_edge_event s_edge_ring[MOUSE_EDGE_RING_CAP];
+static uint32_t s_edge_head = 0u;
+static uint32_t s_edge_tail = 0u;
+static uint8_t  s_edge_overflow = 0u;
+
+/* Held-move coalescing state (guarded by mouse_lock): keeps at most two
+ * held-move entries per button hold -- the farthest excursion from the
+ * press/transition anchor (so A->B->A cancels double-click) and the latest
+ * held position (so a drag completed before release keeps its displacement). */
+static int32_t  s_held_anchor_x = 0;
+static int32_t  s_held_anchor_y = 0;
+static uint64_t s_held_max_dist_sq = 0ULL;
+static int      s_held_excursion_slot = -1;
+static int      s_held_latest_slot = -1;
+
+#ifdef KERNEL_TESTS
+static uint64_t s_mouse_test_clock_ns = 0ULL;
+
+void mouse_test_set_clock_ns(uint64_t now_ns)
+{
+    uint64_t flags;
+    spin_lock_irqsave(&mouse_lock, &flags);
+    s_mouse_test_clock_ns = now_ns;
+    spin_unlock_irqrestore(&mouse_lock, flags);
+}
+#endif
+
+static uint64_t mouse_now_ns_locked(void)
+{
+#ifdef KERNEL_TESTS
+    if (s_mouse_test_clock_ns != 0ULL)
+        return s_mouse_test_clock_ns;
+#endif
+    return mono_ns();
+}
+
+static void mouse_reset_held_coalesce_locked(int32_t ax, int32_t ay)
+{
+    s_held_anchor_x = ax;
+    s_held_anchor_y = ay;
+    s_held_max_dist_sq = 0ULL;
+    s_held_excursion_slot = -1;
+    s_held_latest_slot = -1;
+}
+
+static int mouse_enqueue_event_locked(int32_t x, int32_t y, uint8_t buttons,
+                                      uint64_t ts_ns)
+{
+    uint32_t slot = s_edge_head;
+    uint32_t next_head = (s_edge_head + 1u) % MOUSE_EDGE_RING_CAP;
+    if (next_head == s_edge_tail) {
+        s_edge_overflow = 1u;
+        return -1;
+    }
+    s_edge_ring[slot].x = x;
+    s_edge_ring[slot].y = y;
+    s_edge_ring[slot].buttons = buttons;
+    s_edge_ring[slot].ts_ns = ts_ns;
+    s_edge_head = next_head;
+    return (int)slot;
+}
+
+static void mouse_on_slot_popped_locked(uint32_t popped)
+{
+    if ((int)popped == s_held_excursion_slot) {
+        if (s_held_latest_slot >= 0) {
+            int64_t dx = (int64_t)s_edge_ring[s_held_latest_slot].x - (int64_t)s_held_anchor_x;
+            int64_t dy = (int64_t)s_edge_ring[s_held_latest_slot].y - (int64_t)s_held_anchor_y;
+            s_held_excursion_slot = s_held_latest_slot;
+            s_held_latest_slot = -1;
+            s_held_max_dist_sq = (uint64_t)(dx * dx + dy * dy);
+        } else {
+            s_held_excursion_slot = -1;
+            s_held_max_dist_sq = 0ULL;
+        }
+    } else if ((int)popped == s_held_latest_slot) {
+        s_held_latest_slot = -1;
+    }
+}
+
 /* Publish mouse_buttons as the union of all source button states. Caller MUST
- * hold mouse_lock. */
+ * hold mouse_lock. Records every button transition and coalesced held-move
+ * excursion/latest position in s_edge_ring. */
+static void mouse_publish_state_locked(int moved)
+{
+    uint8_t next = (uint8_t)(s_ps2_buttons | s_usb_buttons | s_abs_buttons);
+    if (next != mouse_buttons) {
+        uint64_t ts_ns = mouse_now_ns_locked();
+        (void)mouse_enqueue_event_locked(mouse_x, mouse_y, next, ts_ns);
+        mouse_buttons = next;
+        mouse_reset_held_coalesce_locked(mouse_x, mouse_y);
+    } else if (next != 0 && moved) {
+        uint64_t ts_ns = mouse_now_ns_locked();
+        int64_t dx = (int64_t)mouse_x - (int64_t)s_held_anchor_x;
+        int64_t dy = (int64_t)mouse_y - (int64_t)s_held_anchor_y;
+        uint64_t d2 = (uint64_t)(dx * dx + dy * dy);
+
+        if (s_held_excursion_slot < 0) {
+            int slot = mouse_enqueue_event_locked(mouse_x, mouse_y, next, ts_ns);
+            if (slot >= 0) {
+                s_held_excursion_slot = slot;
+                s_held_max_dist_sq = d2;
+            }
+        } else if (d2 > s_held_max_dist_sq) {
+            /* New distance maximum: overwrite s_held_excursion_slot in place
+             * and reclaim any trailing s_held_latest_slot (always at head - 1
+             * because any button transition resets coalescing). Strictly bounds
+             * held motion to at most 2 ring entries across arbitrarily many
+             * oscillations while keeping chronological order. */
+            s_edge_ring[s_held_excursion_slot].x = mouse_x;
+            s_edge_ring[s_held_excursion_slot].y = mouse_y;
+            s_edge_ring[s_held_excursion_slot].buttons = next;
+            s_edge_ring[s_held_excursion_slot].ts_ns = ts_ns;
+            s_held_max_dist_sq = d2;
+            if (s_held_latest_slot >= 0) {
+                s_edge_head = (uint32_t)s_held_latest_slot;
+                s_held_latest_slot = -1;
+            }
+        } else if (s_held_latest_slot >= 0) {
+            s_edge_ring[s_held_latest_slot].x = mouse_x;
+            s_edge_ring[s_held_latest_slot].y = mouse_y;
+            s_edge_ring[s_held_latest_slot].buttons = next;
+            s_edge_ring[s_held_latest_slot].ts_ns = ts_ns;
+        } else {
+            int slot = mouse_enqueue_event_locked(mouse_x, mouse_y, next, ts_ns);
+            if (slot >= 0)
+                s_held_latest_slot = slot;
+        }
+    }
+}
+
 static void mouse_publish_buttons_locked(void)
 {
-    mouse_buttons = (uint8_t)(s_ps2_buttons | s_usb_buttons | s_abs_buttons);
+    mouse_publish_state_locked(0);
+}
+
+int mouse_pop_edge(struct mouse_state *out)
+{
+    uint64_t flags;
+    uint32_t popped;
+    if (!out)
+        return 0;
+    spin_lock_irqsave(&mouse_lock, &flags);
+    if (s_edge_tail == s_edge_head) {
+        spin_unlock_irqrestore(&mouse_lock, flags);
+        return 0;
+    }
+    popped = s_edge_tail;
+    out->x = s_edge_ring[popped].x;
+    out->y = s_edge_ring[popped].y;
+    out->buttons = s_edge_ring[popped].buttons;
+    s_edge_tail = (s_edge_tail + 1u) % MOUSE_EDGE_RING_CAP;
+    mouse_on_slot_popped_locked(popped);
+    spin_unlock_irqrestore(&mouse_lock, flags);
+    return 1;
+}
+
+int mouse_drain_edges_and_state(struct mouse_edge_event *out_edges, int max_edges,
+                                struct mouse_state *out_final,
+                                int *more_out, int *overflow_out)
+{
+    uint64_t flags;
+    int n = 0;
+
+    spin_lock_irqsave(&mouse_lock, &flags);
+    if (overflow_out && s_edge_overflow) {
+        /* Atomic overflow recovery under mouse_lock: discard the truncated
+         * ring, reset held-move coalescing, clear the overflow latch, and
+         * return only the coherent live state so the compositor can cancel
+         * active grabs and resynchronize cleanly with zero TOCTOU window. */
+        s_edge_head = 0u;
+        s_edge_tail = 0u;
+        s_edge_overflow = 0u;
+        mouse_reset_held_coalesce_locked(mouse_x, mouse_y);
+        if (more_out)
+            *more_out = 0;
+        *overflow_out = 1;
+        if (out_final) {
+            out_final->x = mouse_x;
+            out_final->y = mouse_y;
+            out_final->buttons = mouse_buttons;
+        }
+        spin_unlock_irqrestore(&mouse_lock, flags);
+        return 0;
+    }
+    while (out_edges && n < max_edges && s_edge_tail != s_edge_head) {
+        uint32_t popped = s_edge_tail;
+        out_edges[n++] = s_edge_ring[popped];
+        s_edge_tail = (s_edge_tail + 1u) % MOUSE_EDGE_RING_CAP;
+        mouse_on_slot_popped_locked(popped);
+    }
+    if (more_out)
+        *more_out = (s_edge_tail != s_edge_head) ? 1 : 0;
+    if (overflow_out)
+        *overflow_out = 0;
+    if (out_final) {
+        out_final->x = mouse_x;
+        out_final->y = mouse_y;
+        out_final->buttons = mouse_buttons;
+    }
+    spin_unlock_irqrestore(&mouse_lock, flags);
+    return n;
+}
+
+void mouse_clear_edges(void)
+{
+    uint64_t flags;
+    spin_lock_irqsave(&mouse_lock, &flags);
+    s_edge_head = 0u;
+    s_edge_tail = 0u;
+    s_edge_overflow = 0u;
+    mouse_reset_held_coalesce_locked(mouse_x, mouse_y);
+    spin_unlock_irqrestore(&mouse_lock, flags);
 }
 
 uint8_t mouse_usb_slot_store(uint8_t *slots, int source, uint8_t buttons, uint8_t merged)
@@ -297,7 +511,10 @@ static void mouse_irq_callback(uint8_t vector, void *ctx)
 
             {
                 uint64_t flags;
+                int32_t old_x, old_y;
                 spin_lock_irqsave(&mouse_lock, &flags);
+                old_x = mouse_x;
+                old_y = mouse_y;
                 if (!overflow) {
                     /* PS/2 Y-axis is inverted */
                     mouse_x += dx;
@@ -305,7 +522,7 @@ static void mouse_irq_callback(uint8_t vector, void *ctx)
                     mouse_clamp_locked();
                 }
                 s_ps2_buttons = mouse_packet[0] & 0x07;
-                mouse_publish_buttons_locked();
+                mouse_publish_state_locked(mouse_x != old_x || mouse_y != old_y);
                 spin_unlock_irqrestore(&mouse_lock, flags);
             }
         }
@@ -565,12 +782,15 @@ void mouse_set_position(int32_t x, int32_t y)
 void mouse_inject_state(int32_t x, int32_t y, uint8_t buttons)
 {
     uint64_t flags;
+    int32_t old_x, old_y;
     spin_lock_irqsave(&mouse_lock, &flags);
+    old_x = mouse_x;
+    old_y = mouse_y;
     mouse_x = x;
     mouse_y = y;
-    s_abs_buttons = buttons;   /* Hyper-V synthetic mouse is an absolute source */
-    mouse_publish_buttons_locked();
     mouse_clamp_locked();
+    s_abs_buttons = buttons;   /* Hyper-V synthetic mouse is an absolute source */
+    mouse_publish_state_locked(mouse_x != old_x || mouse_y != old_y);
     mouse_seeded = 1;   /* published: deferred PS/2 init must not re-center */
     spin_unlock_irqrestore(&mouse_lock, flags);
 }
@@ -578,8 +798,10 @@ void mouse_inject_state(int32_t x, int32_t y, uint8_t buttons)
 /* Edge-triggered absolute position merge. Caller MUST hold mouse_lock. Only an
  * absolute report whose coordinates CHANGED (or the first report) moves the
  * cursor, so between absolute updates a relative mouse's deltas persist. */
-static void mouse_merge_pos_locked(int32_t x, int32_t y)
+static int mouse_merge_pos_locked(int32_t x, int32_t y)
 {
+    int32_t old_x = mouse_x;
+    int32_t old_y = mouse_y;
     if (!s_abs_valid || x != s_last_abs_x || y != s_last_abs_y) {
         mouse_x = x;
         mouse_y = y;
@@ -588,21 +810,24 @@ static void mouse_merge_pos_locked(int32_t x, int32_t y)
         s_last_abs_x = x;
         s_last_abs_y = y;
         s_abs_valid = 1;
+        return (mouse_x != old_x || mouse_y != old_y) ? 1 : 0;
     }
+    return 0;
 }
 
 /* Merge a button-bearing absolute pointing source (VirtIO tablet) into the
  * shared cursor. Position is edge-triggered (see mouse_merge_pos_locked).
  * Absolute buttons are tracked in their own source slot and OR-published, so a
  * button-only or idle absolute report never releases a button held on a
- * relative device. Compositor-thread use. */
+ * relative device. Callable from VirtIO report path or compositor thread. */
 void mouse_merge_absolute(int32_t x, int32_t y, uint8_t buttons)
 {
     uint64_t flags;
+    int moved;
     spin_lock_irqsave(&mouse_lock, &flags);
-    mouse_merge_pos_locked(x, y);
+    moved = mouse_merge_pos_locked(x, y);
     s_abs_buttons = buttons;
-    mouse_publish_buttons_locked();
+    mouse_publish_state_locked(moved);
     spin_unlock_irqrestore(&mouse_lock, flags);
 }
 
@@ -614,8 +839,10 @@ void mouse_merge_absolute(int32_t x, int32_t y, uint8_t buttons)
 void mouse_merge_absolute_position(int32_t x, int32_t y)
 {
     uint64_t flags;
+    int moved;
     spin_lock_irqsave(&mouse_lock, &flags);
-    mouse_merge_pos_locked(x, y);
+    moved = mouse_merge_pos_locked(x, y);
+    mouse_publish_state_locked(moved);
     spin_unlock_irqrestore(&mouse_lock, flags);
 }
 
@@ -623,6 +850,7 @@ int mouse_update_relative(int usb_source, int32_t dx, int32_t dy, uint8_t button
 {
     int32_t cx = (int32_t)(fb_get_width() / 2);
     int32_t cy = (int32_t)(fb_get_height() / 2);
+    int32_t old_x, old_y;
     uint64_t flags;
 
     if (usb_source < 0 || usb_source >= MOUSE_USB_SOURCE_COUNT)
@@ -636,6 +864,8 @@ int mouse_update_relative(int usb_source, int32_t dx, int32_t dy, uint8_t button
         mouse_y = cy;
         mouse_seeded = 1;
     }
+    old_x = mouse_x;
+    old_y = mouse_y;
     /* USB HID boot mouse reports +Y downward (screen-oriented), so apply dy
      * directly -- unlike the PS/2 wire byte which is +Y up (mouse_y -= dy). */
     mouse_x += dx;
@@ -643,7 +873,7 @@ int mouse_update_relative(int usb_source, int32_t dx, int32_t dy, uint8_t button
     mouse_clamp_locked();
     s_usb_buttons = mouse_usb_slot_store(s_usb_source_buttons, usb_source, buttons,
                                          s_usb_buttons);
-    mouse_publish_buttons_locked();
+    mouse_publish_state_locked(mouse_x != old_x || mouse_y != old_y);
     spin_unlock_irqrestore(&mouse_lock, flags);
     return 0;
 }

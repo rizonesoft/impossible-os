@@ -164,8 +164,9 @@ void gallery_open(void)
 
     gallery_created = 1;
     /* Keep Command Prompt both visible (top z-order) and focused after boot
-     * window creation so immediate typing is visible and reaches the shell. */
-    if (terminal_is_open() && terminal_get_handle() >= 0) {
+     * window creation, unless Registry replay restored it minimized. */
+    if (terminal_is_open() && terminal_get_handle() >= 0 &&
+        (wm_get_window_flags(terminal_get_handle()) & WM_FLAG_MINIMIZED) == 0u) {
         wm_raise_window(terminal_get_handle());
         wm_focus_window(terminal_get_handle());
     }

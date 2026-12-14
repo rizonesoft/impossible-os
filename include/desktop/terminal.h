@@ -29,6 +29,17 @@ void terminal_close(void);
  * shell's console session attachment. */
 void terminal_on_window_destroyed(int handle, uint32_t gen);
 
+/* Notify the terminal that WM window (handle, gen) committed a new client
+ * size. Updates the visible viewport (cols/rows) without discarding wider
+ * backing-grid columns and marks the terminal dirty for full repaint. */
+void terminal_on_window_resized(int handle, uint32_t gen,
+                                uint32_t width, uint32_t height);
+
+/* Query the active terminal viewport dimensions in characters. */
+void terminal_get_viewport(int *out_cols, int *out_rows);
+/* Query the active horizontal scroll offset (column index of viewport col 0). */
+int terminal_get_view_col_offset(void);
+
 /* Shared shell-task ownership hooks (used by shell_loader_func and Start >
  * Terminal so only one active shell reads the terminal input ring, and failed
  * loaders retain their PID until reaped by task_cleanup). */

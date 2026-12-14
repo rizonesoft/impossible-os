@@ -60,3 +60,9 @@ uint8_t virtio_input_available(void);
  * since boot. A gap between the two means a buffer was lost to the device. */
 uint64_t virtio_input_events_seen(void);
 uint64_t virtio_input_events_requeued(void);
+
+#ifdef KERNEL_TESTS
+/* Test-only seam: feed a single evdev event through the VirtIO tablet report
+ * boundary under s_eventq_lock so tests verify SYN_REPORT forwarding to mouse.c. */
+void virtio_input_test_inject_event(uint16_t type, uint16_t code, uint32_t value);
+#endif

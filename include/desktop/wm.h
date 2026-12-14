@@ -10,6 +10,7 @@
 
 #include "kernel/types.h"
 #include "gfx.h"
+#include "desktop/theme_tokens.h"
 
 /* ---- Constants ---- */
 
@@ -17,10 +18,14 @@
 #define WM_TITLE_MAX       64
 #define WM_TITLEBAR_HEIGHT 32
 #define WM_BORDER_WIDTH    1
-#define WM_CORNER_RADIUS   6
+#define WM_CORNER_RADIUS   THEME_RADIUS_WINDOW  /* 8 px per docs/design/shell.md#window-chrome */
 #define WM_BTN_WIDTH       46     /* Windows 11 caption button width */
 #define WM_BTN_HEIGHT      32     /* same as title bar */
 #define WM_RESIZE_MARGIN   5      /* grab zone for edge/corner resize */
+#ifndef TASKBAR_H
+#define TASKBAR_H          48     /* placeholder; overridden by taskbar init */
+#endif
+#define WM_DBLCLICK_MS     300u   /* titlebar double-click interval (ms) */
 
 /* Window flags */
 #define WM_FLAG_VISIBLE    0x01
@@ -29,6 +34,14 @@
 #define WM_FLAG_RESIZABLE  0x08
 #define WM_FLAG_FOCUSED    0x10
 #define WM_FLAG_DIALOG     0x20    /* dialog: close-only */
+#define WM_FLAG_MINIMIZED  0x40    /* minimized to taskbar (hidden) */
+#define WM_FLAG_MAXIMIZED  0x80    /* maximized to usable work area */
+#define WM_FLAG_SNAPPED    0x100   /* snapped to a screen layout zone */
+
+/* Registry persisted window state values */
+#define WM_STATE_RESTORED  0u
+#define WM_STATE_MINIMIZED 1u
+#define WM_STATE_MAXIMIZED 2u
 
 #define WM_DEFAULT_FLAGS   (WM_FLAG_VISIBLE | WM_FLAG_DECORATED | \
                             WM_FLAG_MOVABLE | WM_FLAG_RESIZABLE)
@@ -56,6 +69,10 @@
 struct wm_window {
     int32_t  x, y;                  /* position (top-left, outer) */
     uint32_t width, height;         /* client area size (pixels) */
+    int32_t  saved_x, saved_y;      /* saved normal outer position */
+    uint32_t saved_w, saved_h;      /* saved normal client size */
+    uint8_t  saved_valid;           /* 1 if saved_x/y/w/h holds a valid normal rect */
+    uint8_t  pre_min_maximized;     /* 1 if maximized prior to minimize */
     uint32_t flags;
     char     title[WM_TITLE_MAX];
     gfx_surface_t client;
@@ -65,6 +82,7 @@ struct wm_window {
 
     /* Internal drag state */
     uint8_t  dragging;
+    uint8_t  drag_moved;
     int32_t  drag_offset_x;
     int32_t  drag_offset_y;
 
@@ -80,6 +98,8 @@ struct wm_window {
     uint8_t   closing;              /* 1 while teardown is in progress */
     uint8_t   close_requested;      /* 1 when deferred close is queued */
     uint32_t  close_req_gen;        /* generation snapshotted at close request */
+    uint8_t   resize_pin;           /* 1 while an unlocked resize copy pins client */
+    uint8_t   client_deferred_free; /* 1 if teardown deferred client free to resizer */
 };
 
 /* ---- Lifecycle ---- */
@@ -107,8 +127,26 @@ void wm_resize_window(int handle, uint32_t width, uint32_t height);
 /* Bring a window to the front. */
 void wm_raise_window(int handle);
 
-/* Set focus to a window. */
+/* Set focus to a window. If the window is minimized, restores it first. */
 void wm_focus_window(int handle);
+
+/* Minimize a window (hide, hand off focus, save state, animate to taskbar). */
+void wm_minimize(int handle);
+
+/* Maximize a resizable non-dialog window to the usable work area. */
+void wm_maximize(int handle);
+
+/* Restore a minimized, maximized, or snapped window to its prior state. */
+void wm_restore(int handle);
+
+/* Drain any queued transition log entries synchronously (for tests/shutdown). */
+void wm_flush_transition_logs(void);
+
+/* Animation hooks (no-op weak stubs until animation engine lands). */
+void wm_anim_minimize(int handle, int32_t tx, int32_t ty,
+                      uint32_t tw, uint32_t th);
+void wm_anim_maximize(int handle);
+void wm_anim_restore(int handle);
 
 /* ---- Rendering ---- */
 
@@ -215,6 +253,15 @@ int wm_get_focused_window(void);
 int wm_get_window_rect(int handle, int32_t *x, int32_t *y,
                        uint32_t *w, uint32_t *h);
 
+/* Fill `*x`, `*y`, `*w`, `*h` with the saved normal-state rectangle of
+ * `handle`. Returns 0 on success, -1 if handle is invalid/inactive or has
+ * no saved rect, -2 if any out-pointer is NULL. */
+int wm_get_window_saved_rect(int handle, int32_t *x, int32_t *y,
+                             uint32_t *w, uint32_t *h);
+
+/* Return the current flags bitmask of an active window, or 0 if invalid. */
+uint32_t wm_get_window_flags(int handle);
+
 /* Post a deferred close request for whichever window is currently
  * focused. IRQ-safe: records a per-window (close_requested, close_req_gen)
  * entry under s_close_lock so duplicate Alt+F4 presses for the same window
@@ -273,6 +320,13 @@ void wm_test_set_client_surface(int handle, uint32_t *pixels,
 void wm_test_set_dragging(int handle, int dragging);
 void wm_test_clear_dirty(void);
 void wm_test_set_focused(int handle);
+void wm_test_set_screen_size(uint32_t width, uint32_t height);
+void wm_test_set_clock_fn(uint64_t (*fn)(void));
+void wm_test_set_fail_next_resize(int fail);
+void wm_test_get_button_hover(int handle, uint8_t *close_h,
+                              uint8_t *max_h, uint8_t *min_h);
+int wm_test_create_window_ex(const char *title, int32_t x, int32_t y,
+                             uint32_t width, uint32_t height, uint32_t flags);
 #endif
 
 /* Write a pixel to a window's client-area framebuffer. */
@@ -285,8 +339,10 @@ void wm_fill_rect(int handle, uint32_t x, uint32_t y,
 /* ---- Input dispatching ---- */
 
 /* Process mouse input -- handles dragging, focus, button clicks.
- * Call once per frame with current mouse state. */
+ * Call once per frame with current mouse state. `event_ns` carries the
+ * producer monotonic timestamp (0 falls back to wm_now_ns()). */
 void wm_handle_mouse(int32_t mx, int32_t my, uint8_t buttons);
+void wm_handle_mouse_at(int32_t mx, int32_t my, uint8_t buttons, uint64_t event_ns);
 
 /* Find which window is under the given screen coordinate.
  * Returns handle or -1 if none. */
@@ -302,8 +358,25 @@ cursor_shape_t wm_get_cursor_context(int32_t mx, int32_t my);
 /* Returns 1 if a window is currently being dragged. */
 int wm_is_dragging(void);
 
-/* Get the dirty rect (union of old + new window positions) for the current drag.
+/* Invalidate any armed titlebar double-click candidate (called when desktop
+ * shell chrome consumes a fresh left click between two titlebar clicks). */
+void wm_cancel_dblclick(void);
+/* Cancel any active window drag without moving the window (used on input-ring
+ * overflow recovery so synthetic release does not jump the dragged window). */
+void wm_cancel_drag(void);
+
+/* Get the dirty rect (union of all drag movements since last presentation).
  * Returns 1 with the partial rectangle during a drag. The compositor
- * presents overlay damage separately. */
+ * presents overlay damage separately and calls wm_clear_drag_dirty_rect(). */
 int wm_get_drag_dirty_rect(int32_t *out_x, int32_t *out_y,
                             uint32_t *out_w, uint32_t *out_h);
+void wm_clear_drag_dirty_rect(void);
+
+#ifdef KERNEL_TESTS
+/* Scoped boot-test compositing wrapper: enables wm_ready for one wm_composite()
+ * call and restores its previous state so boot-time desktop tests can verify
+ * compositing output before boot_desktop calls wm_init(). */
+void wm_test_composite(void);
+/* Return the last button mask delivered to wm_handle_mouse_at(). */
+uint8_t wm_test_get_last_buttons(void);
+#endif

@@ -22,11 +22,52 @@
 
 /* ---- Internal state ---- */
 
-/* Text buffer */
-static char     term_cells[TERM_ROWS][TERM_COLS];
-static uint8_t  term_row_wrapped[TERM_ROWS];
-static int      cursor_row;
-static int      cursor_col;
+/* Text buffer (backing grid supports expanded viewports up to 160x60 while
+ * preserving rightmost columns when temporarily narrowed on 640px maximize).
+ * term_grid_lock serializes viewport transitions with cursor and grid edits. */
+#define TERM_MAX_COLS 160
+#define TERM_MAX_ROWS 60
+static spinlock_t term_grid_lock = SPINLOCK_INIT;
+static char       term_cells[TERM_MAX_ROWS][TERM_MAX_COLS];
+static char       term_render_snap[TERM_MAX_ROWS][TERM_MAX_COLS];
+static uint8_t    term_row_wrapped[TERM_MAX_ROWS];
+static uint8_t    term_row_wrap_col[TERM_MAX_ROWS];
+static uint8_t    term_row_line_cols[TERM_MAX_ROWS];
+static int        term_view_cols = TERM_COLS;
+static int        term_view_rows = TERM_ROWS;
+static int        term_view_col_off = 0;
+static uint32_t   term_client_w;
+static uint32_t   term_client_h;
+static int        cursor_row;
+static int        cursor_col;
+
+/* Keep cursor_col visible inside [term_view_col_off, term_view_col_off + cols)
+ * so narrowed-viewport edits and the insertion point stay visible before
+ * widening, and snap back to 0 when the viewport widens to fit cursor_col.
+ * Caller MUST hold term_grid_lock. */
+static void term_sync_view_col_off_locked(int cols)
+{
+    int cur = cursor_col;
+    if (cols < 1)
+        cols = 1;
+    if (cols > TERM_MAX_COLS)
+        cols = TERM_MAX_COLS;
+    if (cur >= TERM_MAX_COLS)
+        cur = TERM_MAX_COLS - 1;
+    if (cur < 0)
+        cur = 0;
+    if (cur < cols) {
+        term_view_col_off = 0;
+    } else if (cur < term_view_col_off) {
+        term_view_col_off = cur;
+    } else if (cur >= term_view_col_off + cols) {
+        term_view_col_off = cur - cols + 1;
+    }
+    if (term_view_col_off + cols > TERM_MAX_COLS)
+        term_view_col_off = TERM_MAX_COLS - cols;
+    if (term_view_col_off < 0)
+        term_view_col_off = 0;
+}
 
 /* Input ring buffer (keyboard → sys_read) */
 static char     input_ring[TERM_INPUT_BUF];
@@ -40,7 +81,8 @@ static spinlock_t term_input_lock = SPINLOCK_INIT;
 /* Window handle + generation (prevents reused slots from matching terminal) */
 static int          term_handle = -1;
 static uint32_t     term_window_gen = 0;
-static volatile int term_dirty;  /* 1 = needs re-render */
+static volatile int term_dirty;    /* 1 = needs glyph repaint */
+static volatile int term_bg_dirty; /* 1 = full TERM_BG clear needed (open/resize) */
 
 /* Console session + shell task ownership (separated from WM window lifetime so
  * closing the window clears term_handle/term_window_gen immediately without
@@ -93,16 +135,93 @@ static void term_memcpy(void *dst, const void *src, uint64_t n)
         d[i] = s[i];
 }
 
-/* Scroll the text buffer up by one row */
-static void scroll_up(void)
+/* Scroll `rows` active viewport rows up by one row (caller holds term_grid_lock). */
+static void scroll_up_locked(int rows)
 {
     int r;
-    for (r = 0; r < TERM_ROWS - 1; r++) {
-        term_memcpy(term_cells[r], term_cells[r + 1], TERM_COLS);
+    if (rows < 1) rows = 1;
+    if (rows > TERM_MAX_ROWS) rows = TERM_MAX_ROWS;
+    for (r = 0; r < rows - 1; r++) {
+        term_memcpy(term_cells[r], term_cells[r + 1], TERM_MAX_COLS);
         term_row_wrapped[r] = term_row_wrapped[r + 1];
+        term_row_wrap_col[r] = term_row_wrap_col[r + 1];
+        term_row_line_cols[r] = term_row_line_cols[r + 1];
     }
-    term_memset(term_cells[TERM_ROWS - 1], ' ', TERM_COLS);
-    term_row_wrapped[TERM_ROWS - 1] = 0u;
+    term_memset(term_cells[rows - 1], ' ', TERM_MAX_COLS);
+    term_row_wrapped[rows - 1] = 0u;
+    term_row_wrap_col[rows - 1] = 0u;
+    term_row_line_cols[rows - 1] = 0u;
+}
+
+/* Derive viewport cols/rows from committed client pixel dimensions without
+ * discarding backing-grid columns outside a temporarily narrower viewport.
+ * Anchors the cursor and recent output inside the new viewport on shrink.
+ * Caller holds term_grid_lock. */
+static void term_update_viewport_locked(uint32_t width, uint32_t height)
+{
+    int cols = (width > TERM_PAD_X * 2u)
+               ? (int)((width - TERM_PAD_X * 2u) / FONT_WIDTH) : 1;
+    int rows = (height > TERM_PAD_Y * 2u)
+               ? (int)((height - TERM_PAD_Y * 2u) / FONT_HEIGHT) : 1;
+    if (cols < 1) cols = 1;
+    if (cols > TERM_MAX_COLS) cols = TERM_MAX_COLS;
+    if (rows < 1) rows = 1;
+    if (rows > TERM_MAX_ROWS) rows = TERM_MAX_ROWS;
+
+    /* If shrinking vertically leaves the cursor below the new bottom row,
+     * shift the backing rows up so the cursor and recent output remain visible. */
+    if (cursor_row >= rows) {
+        int shift = cursor_row - (rows - 1);
+        int r;
+        for (r = 0; r < rows; r++) {
+            int src_r = r + shift;
+            if (src_r < TERM_MAX_ROWS) {
+                term_memcpy(term_cells[r], term_cells[src_r], TERM_MAX_COLS);
+                term_row_wrapped[r] = term_row_wrapped[src_r];
+                term_row_wrap_col[r] = term_row_wrap_col[src_r];
+                term_row_line_cols[r] = term_row_line_cols[src_r];
+            } else {
+                term_memset(term_cells[r], ' ', TERM_MAX_COLS);
+                term_row_wrapped[r] = 0u;
+                term_row_wrap_col[r] = 0u;
+                term_row_line_cols[r] = 0u;
+            }
+        }
+        for (r = rows; r < TERM_MAX_ROWS; r++) {
+            term_memset(term_cells[r], ' ', TERM_MAX_COLS);
+            term_row_wrapped[r] = 0u;
+            term_row_wrap_col[r] = 0u;
+            term_row_line_cols[r] = 0u;
+        }
+        cursor_row = rows - 1;
+    }
+    /* Preserve logical cursor_col on horizontal shrink (never clamp it back
+     * onto already-written cells) and record the active row's logical width so
+     * direct backspace + space + replacement stays on the same logical row. */
+    if (cursor_col > TERM_MAX_COLS)
+        cursor_col = TERM_MAX_COLS;
+    if (cursor_col < 0)
+        cursor_col = 0;
+    if (cursor_row >= 0 && cursor_row < TERM_MAX_ROWS && cursor_col > cols &&
+        (int)term_row_line_cols[cursor_row] < cursor_col) {
+        term_row_line_cols[cursor_row] = (uint8_t)cursor_col;
+    }
+
+    term_client_w = width;
+    term_client_h = height;
+    term_view_cols = cols;
+    term_view_rows = rows;
+    term_sync_view_col_off_locked(cols);
+}
+
+int terminal_get_view_col_offset(void)
+{
+    uint64_t gflags;
+    int off;
+    spin_lock_irqsave(&term_grid_lock, &gflags);
+    off = term_view_col_off;
+    spin_unlock_irqrestore(&term_grid_lock, gflags);
+    return off;
 }
 
 /* ---- Lifecycle ---- */
@@ -278,15 +397,20 @@ int terminal_open(void)
         reattach = (term_session_active && term_has_live_shell()) ? 1 : 0;
         __atomic_store_n(&term_open_failed, 0, __ATOMIC_RELEASE);
         if (!reattach) {
+            uint64_t gflags;
             /* Fresh session (or degraded console-to-window handover): clear text
              * buffer and reset input session before publishing term_handle. */
-            for (r = 0; r < TERM_ROWS; r++) {
+            spin_lock_irqsave(&term_grid_lock, &gflags);
+            for (r = 0; r < TERM_MAX_ROWS; r++) {
                 term_row_wrapped[r] = 0u;
-                for (c = 0; c < TERM_COLS; c++)
+                term_row_wrap_col[r] = 0u;
+                term_row_line_cols[r] = 0u;
+                for (c = 0; c < TERM_MAX_COLS; c++)
                     term_cells[r][c] = ' ';
             }
             cursor_row = 0;
             cursor_col = 0;
+            spin_unlock_irqrestore(&term_grid_lock, gflags);
             term_reset_input_session();
             if (degraded_handover) {
                 /* Clear stranded fallback console bytes and inject Ctrl+C so
@@ -299,18 +423,39 @@ int terminal_open(void)
         }
     }
 
+    {
+        int32_t wx = 0, wy = 0;
+        uint32_t cur_w = TERM_PX_WIDTH;
+        uint32_t cur_h = TERM_PX_HEIGHT;
+        uint64_t gflags;
+        if (wm_get_framebuffer(new_handle) == (uint32_t *)0 ||
+            wm_get_window_rect(new_handle, &wx, &wy, &cur_w, &cur_h) != 0 ||
+            cur_w == 0u || cur_h == 0u) {
+            cur_w = TERM_PX_WIDTH;
+            cur_h = TERM_PX_HEIGHT;
+        }
+        spin_lock_irqsave(&term_grid_lock, &gflags);
+        term_update_viewport_locked(cur_w, cur_h);
+        spin_unlock_irqrestore(&term_grid_lock, gflags);
+    }
+
     __atomic_store_n(&term_dirty, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&term_bg_dirty, 1, __ATOMIC_RELEASE);
     term_window_gen = wm_get_window_generation(new_handle);
     term_handle = new_handle;
 
     /* Fill window background */
-    wm_fill_rect(term_handle, 0, 0, TERM_PX_WIDTH, TERM_PX_HEIGHT, TERM_BG);
+    wm_fill_rect(term_handle, 0, 0, term_client_w, term_client_h, TERM_BG);
 
-    wm_raise_window(term_handle);
-    wm_focus_window(term_handle);
+    /* Preserve Registry-replayed minimized state on initial open; explicit
+     * relaunch when already open takes the term_window_valid() path above. */
+    if ((wm_get_window_flags(term_handle) & WM_FLAG_MINIMIZED) == 0u) {
+        wm_raise_window(term_handle);
+        wm_focus_window(term_handle);
+    }
 
     klog(LOG_INFO, "TERM", "Command Prompt window opened (%ux%u chars)",
-           (uint64_t)TERM_COLS, (uint64_t)TERM_ROWS);
+           (uint64_t)term_view_cols, (uint64_t)term_view_rows);
     return 0;
 }
 
@@ -446,15 +591,55 @@ int terminal_get_handle(void)
 
 /* ---- Output ---- */
 
+void terminal_on_window_resized(int handle, uint32_t gen,
+                                uint32_t width, uint32_t height)
+{
+    uint64_t gflags;
+    if (!terminal_matches_window(handle, gen))
+        return;
+    if (width == 0u || height == 0u)
+        return;
+    spin_lock_irqsave(&term_grid_lock, &gflags);
+    term_update_viewport_locked(width, height);
+    spin_unlock_irqrestore(&term_grid_lock, gflags);
+    __atomic_store_n(&term_bg_dirty, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&term_dirty, 1, __ATOMIC_RELEASE);
+    wm_mark_dirty();
+}
+
+void terminal_get_viewport(int *out_cols, int *out_rows)
+{
+    uint64_t gflags;
+    spin_lock_irqsave(&term_grid_lock, &gflags);
+    if (out_cols) *out_cols = term_view_cols;
+    if (out_rows) *out_rows = term_view_rows;
+    spin_unlock_irqrestore(&term_grid_lock, gflags);
+}
+
 void terminal_putchar(char c)
 {
+    uint64_t gflags;
+    int cols;
+    int rows;
+
     if (!terminal_is_open())
         return;
 
+    spin_lock_irqsave(&term_grid_lock, &gflags);
+    cols = term_view_cols;
+    rows = term_view_rows;
+    if (cols < 1) cols = 1;
+    if (cols > TERM_MAX_COLS) cols = TERM_MAX_COLS;
+    if (rows < 1) rows = 1;
+    if (rows > TERM_MAX_ROWS) rows = TERM_MAX_ROWS;
+
     switch (c) {
     case '\n':
-        if (cursor_row >= 0 && cursor_row < TERM_ROWS)
+        if (cursor_row >= 0 && cursor_row < rows) {
             term_row_wrapped[cursor_row] = 0u;
+            term_row_wrap_col[cursor_row] = 0u;
+            term_row_line_cols[cursor_row] = 0u;
+        }
         cursor_col = 0;
         cursor_row++;
         break;
@@ -466,14 +651,20 @@ void terminal_putchar(char c)
     case '\b':
         if (cursor_col > 0) {
             cursor_col--;
-            if (cursor_row >= 0 && cursor_row < TERM_ROWS)
+            if (cursor_row >= 0 && cursor_row < rows && cursor_col < TERM_MAX_COLS)
                 term_cells[cursor_row][cursor_col] = ' ';
         } else if (cursor_row > 0 && term_row_wrapped[cursor_row - 1]) {
-            /* Step back across a soft-wrapped row boundary without crossing
-             * hard newlines (preserving the shell prompt boundary). */
+            /* Step back across a soft-wrapped row boundary using the exact
+             * recorded wrap column (preserved even after a resize) without
+             * truncating to the current narrower width or crossing hard newlines. */
+            int prev_col = (int)term_row_wrap_col[cursor_row - 1];
+            if (prev_col <= 0 || prev_col > TERM_MAX_COLS)
+                prev_col = cols;
             term_row_wrapped[cursor_row - 1] = 0u;
+            term_row_wrap_col[cursor_row - 1] = 0u;
+            term_row_line_cols[cursor_row - 1] = (uint8_t)prev_col;
             cursor_row--;
-            cursor_col = TERM_COLS - 1;
+            cursor_col = prev_col - 1;
             term_cells[cursor_row][cursor_col] = ' ';
         }
         break;
@@ -481,27 +672,41 @@ void terminal_putchar(char c)
     case '\t':
         /* Tab to next 4-char boundary */
         cursor_col = (cursor_col + 4) & ~3;
-        if (cursor_col >= TERM_COLS) {
-            if (cursor_row >= 0 && cursor_row < TERM_ROWS)
-                term_row_wrapped[cursor_row] = 1u;
-            cursor_col = 0;
-            cursor_row++;
+        {
+            int eff_cols = cols;
+            if (cursor_row >= 0 && cursor_row < rows &&
+                (int)term_row_line_cols[cursor_row] > eff_cols)
+                eff_cols = (int)term_row_line_cols[cursor_row];
+            if (cursor_col >= eff_cols) {
+                if (cursor_row >= 0 && cursor_row < rows) {
+                    term_row_wrapped[cursor_row] = 1u;
+                    term_row_wrap_col[cursor_row] = (uint8_t)(cursor_col > TERM_MAX_COLS ? TERM_MAX_COLS : cursor_col);
+                }
+                cursor_col = 0;
+                cursor_row++;
+            }
         }
         break;
 
     default:
         if (c >= 32 && c <= 126) {
-            if (cursor_col >= TERM_COLS) {
-                if (cursor_row >= 0 && cursor_row < TERM_ROWS)
+            int eff_cols = cols;
+            if (cursor_row >= 0 && cursor_row < rows &&
+                (int)term_row_line_cols[cursor_row] > eff_cols)
+                eff_cols = (int)term_row_line_cols[cursor_row];
+            if (cursor_col >= eff_cols) {
+                if (cursor_row >= 0 && cursor_row < rows) {
                     term_row_wrapped[cursor_row] = 1u;
+                    term_row_wrap_col[cursor_row] = (uint8_t)(cursor_col > TERM_MAX_COLS ? TERM_MAX_COLS : cursor_col);
+                }
                 cursor_col = 0;
                 cursor_row++;
             }
             /* Scroll BEFORE writing term_cells so wrapping from the last
-             * column of the bottom row never indexes row TERM_ROWS. */
-            while (cursor_row >= TERM_ROWS) {
-                scroll_up();
-                cursor_row = TERM_ROWS - 1;
+             * column of the bottom row never indexes past rows. */
+            while (cursor_row >= rows) {
+                scroll_up_locked(rows);
+                cursor_row = rows - 1;
             }
             term_cells[cursor_row][cursor_col] = c;
             cursor_col++;
@@ -510,10 +715,12 @@ void terminal_putchar(char c)
     }
 
     /* Scroll if needed (for \n and \t) */
-    while (cursor_row >= TERM_ROWS) {
-        scroll_up();
-        cursor_row = TERM_ROWS - 1;
+    while (cursor_row >= rows) {
+        scroll_up_locked(rows);
+        cursor_row = rows - 1;
     }
+    term_sync_view_col_off_locked(cols);
+    spin_unlock_irqrestore(&term_grid_lock, gflags);
 
     /* Publish terminal damage via term_dirty only: wm_needs_redraw() consumes
      * terminal_is_dirty() when no window drag is active, and end_drag() marks
@@ -609,17 +816,24 @@ int terminal_get_buffer(char *dest, int dest_capacity)
      * mutation, not interrupt context, so a plain copy is safe at test
      * time (tests run in Phase 3 before the desktop compositor thread
      * starts). */
-    for (r = 0; r < TERM_ROWS; r++)
-        term_memcpy(dest + r * TERM_COLS, term_cells[r], TERM_COLS);
+    {
+        uint64_t gflags;
+        spin_lock_irqsave(&term_grid_lock, &gflags);
+        for (r = 0; r < TERM_ROWS; r++)
+            term_memcpy(dest + r * TERM_COLS, term_cells[r], TERM_COLS);
+        spin_unlock_irqrestore(&term_grid_lock, gflags);
+    }
 
     return need;
 }
 
 int terminal_buffer_contains(const char *needle)
 {
-    int need_total = TERM_ROWS * TERM_COLS;
     int nlen = 0;
     int i, j;
+    int rows, cols, total;
+    int found = 0;
+    uint64_t gflags;
 
     if (!needle || !terminal_is_open())
         return 0;
@@ -627,27 +841,40 @@ int terminal_buffer_contains(const char *needle)
     while (needle[nlen] != '\0')
         nlen++;
 
-    if (nlen == 0 || nlen > need_total)
+    if (nlen == 0)
         return 0;
 
-    /* Walk the flat grid looking for a contiguous match. Row boundaries
-     * are invisible to the search -- a needle that straddles them is
-     * still found, matching how the rendered terminal reads to a human
-     * (rows wrap, there are no null-terminators between them). */
-    for (i = 0; i + nlen <= need_total; i++) {
-        int match = 1;
-        for (j = 0; j < nlen; j++) {
-            int row = (i + j) / TERM_COLS;
-            int col = (i + j) % TERM_COLS;
-            if (term_cells[row][col] != needle[j]) {
-                match = 0;
+    /* Walk the active viewport (term_view_rows x term_view_cols) under
+     * term_grid_lock so strings that wrap at the live viewport width (whether
+     * 13 cols in a stub window, 77 cols at 640px, 80 cols default, or 160 cols
+     * maximized) are found seamlessly across row boundaries. */
+    spin_lock_irqsave(&term_grid_lock, &gflags);
+    rows = term_view_rows;
+    cols = term_view_cols;
+    if (rows < 1) rows = 1;
+    if (rows > TERM_MAX_ROWS) rows = TERM_MAX_ROWS;
+    if (cols < 1) cols = 1;
+    if (cols > TERM_MAX_COLS) cols = TERM_MAX_COLS;
+    total = rows * cols;
+    if (nlen <= total) {
+        for (i = 0; i + nlen <= total; i++) {
+            int match = 1;
+            for (j = 0; j < nlen; j++) {
+                int row = (i + j) / cols;
+                int col = (i + j) % cols;
+                if (term_cells[row][col] != needle[j]) {
+                    match = 0;
+                    break;
+                }
+            }
+            if (match) {
+                found = 1;
                 break;
             }
         }
-        if (match)
-            return 1;
     }
-    return 0;
+    spin_unlock_irqrestore(&term_grid_lock, gflags);
+    return found;
 }
 
 #ifdef KERNEL_TESTS
@@ -662,14 +889,21 @@ void terminal_test_force_open(void)
     int r, c;
     uint64_t flags;
 
-    for (r = 0; r < TERM_ROWS; r++) {
-        term_row_wrapped[r] = 0u;
-        for (c = 0; c < TERM_COLS; c++)
-            term_cells[r][c] = ' ';
+    {
+        uint64_t gflags;
+        spin_lock_irqsave(&term_grid_lock, &gflags);
+        for (r = 0; r < TERM_MAX_ROWS; r++) {
+            term_row_wrapped[r] = 0u;
+            term_row_wrap_col[r] = 0u;
+            term_row_line_cols[r] = 0u;
+            for (c = 0; c < TERM_MAX_COLS; c++)
+                term_cells[r][c] = ' ';
+        }
+        cursor_row = 0;
+        cursor_col = 0;
+        term_update_viewport_locked(TERM_PX_WIDTH, TERM_PX_HEIGHT);
+        spin_unlock_irqrestore(&term_grid_lock, gflags);
     }
-
-    cursor_row = 0;
-    cursor_col = 0;
     spin_lock_irqsave(&term_input_lock, &flags);
     ring_head = 0;
     ring_tail = 0;
@@ -701,23 +935,34 @@ void terminal_test_bind_window(int handle, uint32_t gen)
     int r, c;
     uint64_t flags;
 
-    for (r = 0; r < TERM_ROWS; r++) {
-        term_row_wrapped[r] = 0u;
-        for (c = 0; c < TERM_COLS; c++)
-            term_cells[r][c] = ' ';
+    {
+        uint64_t gflags;
+        spin_lock_irqsave(&term_grid_lock, &gflags);
+        for (r = 0; r < TERM_MAX_ROWS; r++) {
+            term_row_wrapped[r] = 0u;
+            term_row_wrap_col[r] = 0u;
+            term_row_line_cols[r] = 0u;
+            for (c = 0; c < TERM_MAX_COLS; c++)
+                term_cells[r][c] = ' ';
+        }
+        cursor_row = 0;
+        cursor_col = 0;
+        term_update_viewport_locked(TERM_PX_WIDTH, TERM_PX_HEIGHT);
+        spin_unlock_irqrestore(&term_grid_lock, gflags);
     }
-
-    cursor_row = 0;
-    cursor_col = 0;
     spin_lock_irqsave(&term_input_lock, &flags);
     ring_head = 0;
     ring_tail = 0;
     spin_unlock_irqrestore(&term_input_lock, flags);
     term_dirty = 0;
+    term_bg_dirty = 1;
     term_session_active = 1;
     __atomic_store_n(&term_shell_failed, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&term_no_shell_notified, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&term_open_failed, 0, __ATOMIC_RELEASE);
+    /* Keep the default 80x20 viewport for synthetic test window stubs (e.g.
+     * wm_test_install_window(30, 30, 120, 80)) so existing buffer/wrap tests
+     * are not shrunk to 13x4; resize tests call terminal_on_window_resized(). */
     term_window_gen = gen;
     term_handle = handle;
 }
@@ -749,24 +994,58 @@ void terminal_test_set_window_creator(int (*create_fn)(void))
 
 int terminal_is_dirty(void)
 {
-    return (term_window_valid() &&
-            __atomic_load_n(&term_dirty, __ATOMIC_ACQUIRE) != 0) ? 1 : 0;
+    if (!term_window_valid())
+        return 0;
+    /* Suppress full desktop redraws while minimized; pending term_dirty stays
+     * latched so restoring the window schedules one repaint immediately. */
+    if ((wm_get_window_flags(term_handle) & WM_FLAG_MINIMIZED) != 0u)
+        return 0;
+    return (__atomic_load_n(&term_dirty, __ATOMIC_ACQUIRE) != 0) ? 1 : 0;
 }
 
 void terminal_render(void)
 {
     int r, c;
+    int rows, cols, col_off, cur_r, cur_c;
     uint32_t px, py;
+    uint32_t cw, ch;
+    uint64_t gflags;
 
     if (!term_window_valid())
+        return;
+    if ((wm_get_window_flags(term_handle) & WM_FLAG_MINIMIZED) != 0u)
         return;
     if (__atomic_exchange_n(&term_dirty, 0, __ATOMIC_ACQ_REL) == 0)
         return;
 
-    for (r = 0; r < TERM_ROWS; r++) {
-        for (c = 0; c < TERM_COLS; c++) {
-            char ch = term_cells[r][c];
-            const uint8_t *glyph = font_get_glyph(ch);
+    /* Capture coherent geometry, cursor, and visible grid in ONE lock acquisition
+     * so concurrent shell scrolls can never tear rows across revisions. */
+    spin_lock_irqsave(&term_grid_lock, &gflags);
+    rows = term_view_rows;
+    cols = term_view_cols;
+    col_off = term_view_col_off;
+    cur_r = cursor_row;
+    cur_c = cursor_col;
+    cw = term_client_w ? term_client_w : TERM_PX_WIDTH;
+    ch = term_client_h ? term_client_h : TERM_PX_HEIGHT;
+    if (rows < 1) rows = 1;
+    if (rows > TERM_MAX_ROWS) rows = TERM_MAX_ROWS;
+    if (cols < 1) cols = 1;
+    if (cols > TERM_MAX_COLS) cols = TERM_MAX_COLS;
+    if (col_off < 0) col_off = 0;
+    if (col_off + cols > TERM_MAX_COLS) col_off = TERM_MAX_COLS - cols;
+    term_memcpy(term_render_snap, term_cells, (uint64_t)rows * TERM_MAX_COLS);
+    spin_unlock_irqrestore(&term_grid_lock, gflags);
+
+    /* Clear full client surface to TERM_BG only on open or viewport resize so
+     * ordinary character output avoids redundant full-surface fills. */
+    if (__atomic_exchange_n(&term_bg_dirty, 0, __ATOMIC_ACQ_REL) != 0)
+        wm_fill_rect(term_handle, 0, 0, cw, ch, TERM_BG);
+
+    for (r = 0; r < rows; r++) {
+        for (c = 0; c < cols; c++) {
+            char ch_cell = term_render_snap[r][col_off + c];
+            const uint8_t *glyph = font_get_glyph(ch_cell);
             uint32_t x0 = (uint32_t)c * FONT_WIDTH  + TERM_PAD_X;
             uint32_t y0 = (uint32_t)r * FONT_HEIGHT + TERM_PAD_Y;
 
@@ -780,13 +1059,18 @@ void terminal_render(void)
         }
     }
 
-    /* Draw cursor (inverted block at current position) */
-    if (cursor_col < TERM_COLS && cursor_row < TERM_ROWS) {
-        uint32_t cx = (uint32_t)cursor_col * FONT_WIDTH  + TERM_PAD_X;
-        uint32_t cy = (uint32_t)cursor_row * FONT_HEIGHT + TERM_PAD_Y;
-        for (py = 0; py < FONT_HEIGHT; py++) {
-            for (px = 0; px < FONT_WIDTH; px++) {
-                wm_put_pixel(term_handle, cx + px, cy + py, TERM_FG);
+    /* Draw cursor (inverted block at current visible position) */
+    {
+        int vis_c = cur_c - col_off;
+        if (cur_c >= TERM_MAX_COLS)
+            vis_c = (TERM_MAX_COLS - 1) - col_off;
+        if (vis_c >= 0 && vis_c < cols && cur_r >= 0 && cur_r < rows) {
+            uint32_t cx = (uint32_t)vis_c * FONT_WIDTH  + TERM_PAD_X;
+            uint32_t cy = (uint32_t)cur_r * FONT_HEIGHT + TERM_PAD_Y;
+            for (py = 0; py < FONT_HEIGHT; py++) {
+                for (px = 0; px < FONT_WIDTH; px++) {
+                    wm_put_pixel(term_handle, cx + px, cy + py, TERM_FG);
+                }
             }
         }
     }

@@ -15,11 +15,14 @@
 #include "kernel/bugcheck.h"
 #include "registry.h"
 #include "kernel/drivers/mouse.h"
+#include "kernel/drivers/virtio/input.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/types.h"
 #include "libc/string.h"
 #include "desktop/terminal.h"
+#include "desktop/gallery.h"
 #include "desktop/wm.h"
+#include "desktop/desktop.h"
 #include "desktop/controls.h"
 #include "kernel/test/input_record.h"
 #include "kernel/test/wcag.h"
@@ -4113,6 +4116,1646 @@ static void test_input_ctrl_c_overflow_wrap_and_dispatch_rc(void)
                                 (void (*)(uint32_t))0);
 }
 
+/* ---- Window Manager: Minimize / Maximize / Restore ---- */
+
+static uint64_t s_wm_test_now_ns = 1000000000ULL;
+
+static uint64_t wm_test_fake_clock(void)
+{
+    return s_wm_test_now_ns;
+}
+
+static void wm_test_cleanup_reg_title(const char *subkey)
+{
+    char path[128];
+    static const char prefix[] = "Software\\Impossible\\Shell\\Windows\\";
+    uint32_t p = 0u, i;
+    for (i = 0u; prefix[i]; i++)
+        path[p++] = prefix[i];
+    for (i = 0u; subkey[i] && p + 1u < sizeof(path); i++)
+        path[p++] = subkey[i];
+    path[p] = '\0';
+    (void)RegDeleteTree(HKEY_CURRENT_USER, path);
+}
+
+static void test_wm_minimize_maximize_restore_lifecycle(void)
+{
+    int w1, w2, w_undec;
+    int32_t x = 0, y = 0, sx = 0, sy = 0;
+    uint32_t w = 0u, h = 0u, sw = 0u, sh = 0u;
+    uint32_t expected_cw = 1280u - 2u * WM_BORDER_WIDTH;
+    uint32_t expected_ch = (720u - TASKBAR_H) - WM_TITLEBAR_HEIGHT - WM_BORDER_WIDTH;
+
+    wm_test_reset();
+    wm_flush_transition_logs();
+    wm_test_cleanup_reg_title("WMTestWin1");
+    wm_test_cleanup_reg_title("WMTestWin2");
+    wm_test_cleanup_reg_title("WMTestUndec");
+    wm_test_set_screen_size(1280u, 720u);
+
+    w1 = wm_test_create_window_ex("WMTestWin1", 80, 60, 400u, 300u, WM_DEFAULT_FLAGS);
+    w2 = wm_test_create_window_ex("WMTestWin2", 120, 90, 360u, 260u, WM_DEFAULT_FLAGS);
+    TEST_ASSERT(w1 >= 0 && w2 >= 0, "create two resizable decorated windows");
+    TEST_ASSERT_EQ((uint64_t)wm_get_focused_window(), (uint64_t)w2,
+                   "second created window is initially focused");
+
+    /* Minimize w2: hidden, flag set, focus moves to w1, hit-test skips w2 */
+    wm_minimize(w2);
+    TEST_ASSERT((wm_get_window_flags(w2) & WM_FLAG_MINIMIZED) != 0u,
+                "wm_minimize sets WM_FLAG_MINIMIZED");
+    TEST_ASSERT((wm_get_window_flags(w2) & WM_FLAG_VISIBLE) == 0u,
+                "wm_minimize clears WM_FLAG_VISIBLE");
+    TEST_ASSERT((wm_get_window_flags(w2) & WM_FLAG_FOCUSED) == 0u,
+                "wm_minimize clears WM_FLAG_FOCUSED");
+    TEST_ASSERT_EQ((uint64_t)wm_get_focused_window(), (uint64_t)w1,
+                   "wm_minimize transfers focus to top surviving visible window");
+    TEST_ASSERT_EQ((uint64_t)wm_window_at(150, 120), (uint64_t)w1,
+                   "wm_window_at skips minimized window");
+
+    /* Taskbar / relaunch activation path: raise + focus restores minimized w2 */
+    wm_raise_window(w2);
+    wm_focus_window(w2);
+    TEST_ASSERT((wm_get_window_flags(w2) & WM_FLAG_MINIMIZED) == 0u,
+                "wm_focus_window on minimized window clears WM_FLAG_MINIMIZED");
+    TEST_ASSERT((wm_get_window_flags(w2) & WM_FLAG_VISIBLE) != 0u,
+                "wm_focus_window on minimized window restores WM_FLAG_VISIBLE");
+    TEST_ASSERT_EQ((uint64_t)wm_get_focused_window(), (uint64_t)w2,
+                   "reactivated window receives focus");
+    TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(w2, &x, &y, &w, &h), 0u,
+                   "wm_get_window_rect succeeds after restore");
+    TEST_ASSERT(x == 120 && y == 90 && w == 360u && h == 260u,
+                "restored minimized window preserves its original rect");
+
+    /* Maximize decorated w1: outer rect fits (1280, 720 - TASKBAR_H) */
+    wm_maximize(w1);
+    TEST_ASSERT((wm_get_window_flags(w1) & WM_FLAG_MAXIMIZED) != 0u,
+                "wm_maximize sets WM_FLAG_MAXIMIZED");
+    TEST_ASSERT((wm_get_window_flags(w1) & WM_FLAG_SNAPPED) == 0u,
+                "wm_maximize clears WM_FLAG_SNAPPED");
+    TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(w1, &x, &y, &w, &h), 0u,
+                   "wm_get_window_rect succeeds when maximized");
+    TEST_ASSERT(x == 0 && y == 0 && w == expected_cw && h == expected_ch,
+                "maximized decorated client rect leaves room for decorations + taskbar");
+    TEST_ASSERT_EQ((uint64_t)wm_get_window_saved_rect(w1, &sx, &sy, &sw, &sh), 0u,
+                   "wm_get_window_saved_rect returns pre-maximize rect");
+    TEST_ASSERT(sx == 80 && sy == 60 && sw == 400u && sh == 300u,
+                "saved_rect matches original w1 bounds");
+
+    /* OOM on restore rolls back cleanly without losing WM_FLAG_MAXIMIZED */
+    wm_test_set_fail_next_resize(1);
+    wm_restore(w1);
+    TEST_ASSERT((wm_get_window_flags(w1) & WM_FLAG_MAXIMIZED) != 0u,
+                "OOM during wm_restore keeps WM_FLAG_MAXIMIZED intact");
+    TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(w1, &x, &y, &w, &h), 0u,
+                   "rect query after OOM restore");
+    TEST_ASSERT(x == 0 && y == 0 && w == expected_cw && h == expected_ch,
+                "OOM during wm_restore preserves maximized geometry");
+
+    /* Real restore returns w1 to saved_rect */
+    wm_restore(w1);
+    TEST_ASSERT((wm_get_window_flags(w1) & WM_FLAG_MAXIMIZED) == 0u,
+                "wm_restore clears WM_FLAG_MAXIMIZED");
+    TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(w1, &x, &y, &w, &h), 0u,
+                   "rect query after restore");
+    TEST_ASSERT(x == 80 && y == 60 && w == 400u && h == 300u,
+                "wm_restore returns exact saved rect");
+
+    /* OOM on maximize rolls back cleanly without mutating flags or position */
+    wm_test_set_fail_next_resize(1);
+    wm_maximize(w1);
+    TEST_ASSERT((wm_get_window_flags(w1) & WM_FLAG_MAXIMIZED) == 0u,
+                "OOM during wm_maximize leaves window unmaximized");
+    TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(w1, &x, &y, &w, &h), 0u,
+                   "rect query after OOM maximize");
+    TEST_ASSERT(x == 80 && y == 60 && w == 400u && h == 300u,
+                "OOM during wm_maximize preserves original rect");
+
+    /* Undecorated resizable window maximizes to full usable outer area */
+    w_undec = wm_test_create_window_ex("WMTestUndec", 20, 20, 200u, 150u,
+                                       WM_FLAG_VISIBLE | WM_FLAG_RESIZABLE);
+    TEST_ASSERT(w_undec >= 0, "create undecorated resizable window");
+    wm_maximize(w_undec);
+    TEST_ASSERT((wm_get_window_flags(w_undec) & WM_FLAG_MAXIMIZED) != 0u,
+                "undecorated resizable window maximizes");
+    TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(w_undec, &x, &y, &w, &h), 0u,
+                   "undecorated rect query");
+    TEST_ASSERT(x == 0 && y == 0 && w == 1280u && h == (720u - TASKBAR_H),
+                "undecorated maximize uses exact usable outer dimensions");
+
+    /* Undersized and zero screens refuse maximize without corrupting state */
+    wm_test_set_screen_size(0u, 0u);
+    wm_maximize(w1);
+    TEST_ASSERT((wm_get_window_flags(w1) & WM_FLAG_MAXIMIZED) == 0u,
+                "zero screen size refuses maximize");
+    wm_test_set_screen_size(100u, TASKBAR_H);
+    wm_maximize(w1);
+    TEST_ASSERT((wm_get_window_flags(w1) & WM_FLAG_MAXIMIZED) == 0u,
+                "screen height == TASKBAR_H refuses maximize");
+    wm_test_set_screen_size(100u, TASKBAR_H + WM_TITLEBAR_HEIGHT);
+    wm_maximize(w1);
+    TEST_ASSERT((wm_get_window_flags(w1) & WM_FLAG_MAXIMIZED) == 0u,
+                "undersized screen leaving <=0 decorated client height refuses maximize");
+
+    /* Restore of pre_min_maximized when work area becomes unavailable must
+     * downgrade to normal geometry instead of publishing MAXIMIZED with normal rect */
+    wm_test_set_screen_size(1280u, 720u);
+    wm_maximize(w1);
+    wm_minimize(w1);
+    wm_test_set_screen_size(0u, 0u);
+    wm_restore(w1);
+    TEST_ASSERT((wm_get_window_flags(w1) & WM_FLAG_VISIBLE) != 0u,
+                "restore under unavailable screen makes window visible");
+    TEST_ASSERT((wm_get_window_flags(w1) & WM_FLAG_MAXIMIZED) == 0u,
+                "restore of pre_min_maximized under unavailable screen clears MAXIMIZED");
+    TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(w1, &x, &y, &w, &h), 0u,
+                   "rect query after downgraded restore");
+    TEST_ASSERT(x == 80 && y == 60 && w == 400u && h == 300u,
+                "downgraded restore returns normal saved rect");
+
+    /* Public creation flag normalization: conflicting VISIBLE|MINIMIZED,
+     * initial MAXIMIZED, and DIALOG|MAXIMIZED */
+    wm_test_set_screen_size(1280u, 720u);
+    {
+        int w_min = wm_test_create_window_ex("WMTestInitMin", 40, 40, 240u, 160u,
+                                             WM_DEFAULT_FLAGS | WM_FLAG_MINIMIZED);
+        int w_max = wm_test_create_window_ex("WMTestInitMax", 40, 40, 240u, 160u,
+                                             WM_DEFAULT_FLAGS | WM_FLAG_MAXIMIZED);
+        int w_dmax = wm_test_create_window_ex("WMTestInitDlgMax", 50, 50, 240u, 160u,
+                                              WM_DIALOG_FLAGS | WM_FLAG_MAXIMIZED);
+        TEST_ASSERT(w_min >= 0 && w_max >= 0 && w_dmax >= 0,
+                    "create windows with initial state flags");
+        TEST_ASSERT((wm_get_window_flags(w_min) & WM_FLAG_MINIMIZED) != 0u &&
+                    (wm_get_window_flags(w_min) & WM_FLAG_VISIBLE) == 0u,
+                    "VISIBLE|MINIMIZED creation clears VISIBLE");
+        TEST_ASSERT((wm_get_window_flags(w_max) & WM_FLAG_MAXIMIZED) != 0u,
+                    "initial MAXIMIZED sets flag");
+        TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(w_max, &x, &y, &w, &h), 0u,
+                       "initial MAXIMIZED rect query");
+        TEST_ASSERT(x == 0 && y == 0 && w == expected_cw && h == expected_ch,
+                    "initial MAXIMIZED computes usable work area");
+        TEST_ASSERT((wm_get_window_flags(w_dmax) & WM_FLAG_MAXIMIZED) == 0u,
+                    "DIALOG|MAXIMIZED strips MAXIMIZED");
+        TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(w_dmax, &x, &y, &w, &h), 0u,
+                       "DIALOG|MAXIMIZED rect query");
+        TEST_ASSERT(x == 50 && y == 50 && w == 240u && h == 160u,
+                    "DIALOG|MAXIMIZED keeps caller geometry");
+        {
+            int w_combo = wm_test_create_window_ex("WMTestInitCombo", 40, 40, 240u, 160u,
+                                                   WM_DEFAULT_FLAGS | WM_FLAG_MINIMIZED |
+                                                   WM_FLAG_MAXIMIZED | WM_FLAG_SNAPPED);
+            TEST_ASSERT(w_combo >= 0, "create window with MINIMIZED|MAXIMIZED|SNAPPED");
+            TEST_ASSERT((wm_get_window_flags(w_combo) & WM_FLAG_SNAPPED) == 0u,
+                        "MINIMIZED|MAXIMIZED|SNAPPED strips SNAPPED on creation");
+            wm_restore(w_combo);
+            TEST_ASSERT((wm_get_window_flags(w_combo) & WM_FLAG_SNAPPED) == 0u &&
+                        (wm_get_window_flags(w_combo) & WM_FLAG_MAXIMIZED) != 0u,
+                        "restoring MINIMIZED|MAXIMIZED|SNAPPED keeps MAXIMIZED and clears SNAPPED");
+        }
+    }
+
+    wm_flush_transition_logs();
+    wm_test_cleanup_reg_title("WMTestWin1");
+    wm_test_cleanup_reg_title("WMTestWin2");
+    wm_test_cleanup_reg_title("WMTestUndec");
+    wm_test_cleanup_reg_title("WMTestInitMin");
+    wm_test_cleanup_reg_title("WMTestInitMax");
+    wm_test_cleanup_reg_title("WMTestInitDlgMax");
+    wm_test_cleanup_reg_title("WMTestInitCombo");
+    wm_test_reset();
+}
+
+static void test_wm_titlebar_dblclick_buttons_and_drag_guard(void)
+{
+    int w_norm, w_dlg;
+    int32_t x = 0, y = 0;
+    uint32_t w = 0u, h = 0u;
+    int32_t tb_x, tb_y, min_x, max_x;
+
+    wm_test_reset();
+    wm_test_cleanup_reg_title("WMTestDbl");
+    wm_test_cleanup_reg_title("WMTestDlg");
+    wm_test_set_screen_size(1024u, 768u);
+    s_wm_test_now_ns = 1000000000ULL;
+    wm_test_set_clock_fn(wm_test_fake_clock);
+
+    w_norm = wm_test_create_window_ex("WMTestDbl", 100, 100, 400u, 300u, WM_DEFAULT_FLAGS);
+    TEST_ASSERT(w_norm >= 0, "create normal window for mouse tests");
+
+    tb_x = 100 + 40;
+    tb_y = 100 + 10;
+
+    /* Click 1 + click 2 after 350 ms (> 300 ms): must NOT maximize */
+    wm_handle_mouse(tb_x, tb_y, MOUSE_BTN_LEFT);
+    wm_handle_mouse(tb_x, tb_y, 0u);
+    s_wm_test_now_ns += 350000000ULL;
+    wm_handle_mouse(tb_x, tb_y, MOUSE_BTN_LEFT);
+    wm_handle_mouse(tb_x, tb_y, 0u);
+    TEST_ASSERT((wm_get_window_flags(w_norm) & WM_FLAG_MAXIMIZED) == 0u,
+                "two titlebar clicks > 300 ms apart do not maximize");
+
+    /* Click 3 within 150 ms of click 2: MUST maximize and NOT start drag */
+    s_wm_test_now_ns += 150000000ULL;
+    wm_handle_mouse(tb_x, tb_y, MOUSE_BTN_LEFT);
+    TEST_ASSERT((wm_get_window_flags(w_norm) & WM_FLAG_MAXIMIZED) != 0u,
+                "titlebar double-click within 300 ms maximizes window");
+    TEST_ASSERT_EQ((uint64_t)wm_is_dragging(), 0u,
+                   "double-click maximize does not start a drag");
+    wm_handle_mouse(tb_x, tb_y, 0u);
+
+    /* Fresh titlebar drag attempt while maximized must not move window, AND
+     * moving away and back while held on a maximized titlebar must cancel the
+     * double-click candidate so a quick follow-up press does NOT restore it. */
+    s_wm_test_now_ns += 500000000ULL;
+    wm_handle_mouse(120, 10, MOUSE_BTN_LEFT);
+    wm_handle_mouse(220, 110, MOUSE_BTN_LEFT);
+    wm_handle_mouse(120, 10, MOUSE_BTN_LEFT);
+    TEST_ASSERT_EQ((uint64_t)wm_is_dragging(), 0u,
+                   "maximized window refuses titlebar drag initiation");
+    TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(w_norm, &x, &y, &w, &h), 0u,
+                   "maximized rect query after drag attempt");
+    TEST_ASSERT(x == 0 && y == 0 && (wm_get_window_flags(w_norm) & WM_FLAG_MAXIMIZED) != 0u,
+                "maximized window stays at (0,0) after drag attempt");
+    wm_handle_mouse(120, 10, 0u);
+    s_wm_test_now_ns += 100000000ULL;
+    wm_handle_mouse(120, 10, MOUSE_BTN_LEFT);
+    wm_handle_mouse(120, 10, 0u);
+    TEST_ASSERT((wm_get_window_flags(w_norm) & WM_FLAG_MAXIMIZED) != 0u,
+                "maximized titlebar move-away-and-back cancels double-click restore");
+
+    /* Double-click on maximized titlebar restores to (100, 100, 400, 300) */
+    s_wm_test_now_ns += 500000000ULL;
+    wm_handle_mouse(120, 10, MOUSE_BTN_LEFT);
+    wm_handle_mouse(120, 10, 0u);
+    s_wm_test_now_ns += 120000000ULL;
+    wm_handle_mouse(120, 10, MOUSE_BTN_LEFT);
+    wm_handle_mouse(120, 10, 0u);
+    TEST_ASSERT((wm_get_window_flags(w_norm) & WM_FLAG_MAXIMIZED) == 0u,
+                "titlebar double-click on maximized window restores it");
+    TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(w_norm, &x, &y, &w, &h), 0u,
+                   "rect query after double-click restore");
+    TEST_ASSERT(x == 100 && y == 100 && w == 400u && h == 300u,
+                "double-click restore returns original bounds");
+
+    /* Caption button clicks: maximize button toggles + clears stale hover;
+     * resize cursor is suppressed while maximized; minimize button hides */
+    {
+        uint8_t ch = 0u, xh = 0u, nh = 0u;
+        max_x = 100 + (int32_t)(400u + 2u * WM_BORDER_WIDTH) - 2 * (int32_t)WM_BTN_WIDTH + 10;
+        min_x = 100 + (int32_t)(400u + 2u * WM_BORDER_WIDTH) - 3 * (int32_t)WM_BTN_WIDTH + 10;
+        TEST_ASSERT_EQ((uint64_t)wm_get_cursor_context(100, 150), (uint64_t)CURSOR_RESIZE_EW,
+                       "restored resizable window shows resize cursor on left edge");
+        wm_handle_mouse(max_x, tb_y, MOUSE_BTN_LEFT);
+        wm_handle_mouse(max_x, tb_y, 0u);
+        TEST_ASSERT((wm_get_window_flags(w_norm) & WM_FLAG_MAXIMIZED) != 0u,
+                    "maximize caption button click maximizes window");
+        wm_test_get_button_hover(w_norm, &ch, &xh, &nh);
+        TEST_ASSERT_EQ((uint64_t)xh, 0u,
+                       "max_hover clears when maximize button moves away from stationary pointer");
+        TEST_ASSERT_EQ((uint64_t)wm_get_cursor_context(0, 150), (uint64_t)CURSOR_ARROW,
+                       "maximized window suppresses edge resize cursor");
+        wm_handle_mouse(1024 - 2 * (int32_t)WM_BTN_WIDTH + 10, 10, MOUSE_BTN_LEFT);
+        wm_handle_mouse(1024 - 2 * (int32_t)WM_BTN_WIDTH + 10, 10, 0u);
+        TEST_ASSERT((wm_get_window_flags(w_norm) & WM_FLAG_MAXIMIZED) == 0u,
+                    "maximize caption button click on maximized window restores it");
+        wm_test_get_button_hover(w_norm, &ch, &xh, &nh);
+        TEST_ASSERT_EQ((uint64_t)xh, 0u,
+                       "max_hover clears when restore button moves away from stationary pointer");
+    }
+
+    /* Drag-away-and-back + immediate second press must NOT trigger double-click */
+    s_wm_test_now_ns += 500000000ULL;
+    wm_handle_mouse(tb_x, tb_y, MOUSE_BTN_LEFT);
+    wm_handle_mouse(tb_x + 30, tb_y + 20, MOUSE_BTN_LEFT);
+    wm_handle_mouse(tb_x, tb_y, MOUSE_BTN_LEFT);
+    wm_handle_mouse(tb_x, tb_y, 0u);
+    s_wm_test_now_ns += 100000000ULL;
+    wm_handle_mouse(tb_x, tb_y, MOUSE_BTN_LEFT);
+    TEST_ASSERT((wm_get_window_flags(w_norm) & WM_FLAG_MAXIMIZED) == 0u,
+                "completed drag-away-and-back is not mistaken for click 1 of double-click");
+    wm_handle_mouse(tb_x, tb_y, 0u);
+
+    /* Movement first observed on release must also cancel double-click */
+    s_wm_test_now_ns += 500000000ULL;
+    wm_handle_mouse(tb_x, tb_y, MOUSE_BTN_LEFT);
+    wm_handle_mouse(tb_x + 4, tb_y, 0u);
+    s_wm_test_now_ns += 100000000ULL;
+    wm_handle_mouse(tb_x, tb_y, MOUSE_BTN_LEFT);
+    wm_handle_mouse(tb_x, tb_y, 0u);
+    TEST_ASSERT((wm_get_window_flags(w_norm) & WM_FLAG_MAXIMIZED) == 0u,
+                "movement first reported on release cancels double-click candidate");
+
+    /* Oversized window dragged on narrow 640x480 framebuffer must not go negative */
+    {
+        int w_wide;
+        wm_test_set_screen_size(640u, 480u);
+        w_wide = wm_test_create_window_ex("WMTestWide", 0, 0, 656u, 320u, WM_DEFAULT_FLAGS);
+        TEST_ASSERT(w_wide >= 0, "create 656px wide window on 640x480 display");
+        wm_handle_mouse(40, 10, MOUSE_BTN_LEFT);
+        wm_handle_mouse(60, 20, MOUSE_BTN_LEFT);
+        wm_handle_mouse(60, 20, 0u);
+        TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(w_wide, &x, &y, &w, &h), 0u,
+                       "wide window rect query after drag");
+        TEST_ASSERT(x >= 0 && y >= 0,
+                    "dragging oversized window on narrow screen clamps origin to >= 0");
+        wm_destroy_window(w_wide);
+        wm_test_cleanup_reg_title("WMTestWide");
+        wm_test_set_screen_size(1024u, 768u);
+    }
+
+    wm_handle_mouse(min_x, tb_y, MOUSE_BTN_LEFT);
+    wm_handle_mouse(min_x, tb_y, 0u);
+    TEST_ASSERT((wm_get_window_flags(w_norm) & WM_FLAG_MINIMIZED) != 0u,
+                "minimize caption button click minimizes window");
+
+    /* Close-only dialog (like Control Gallery) ignores double-click & API min/max,
+     * AND still allows rapid second-press dragging */
+    w_dlg = wm_test_create_window_ex("WMTestDlg", 50, 40, 420u, 360u, WM_DIALOG_FLAGS);
+    TEST_ASSERT(w_dlg >= 0, "create close-only dialog window");
+    s_wm_test_now_ns += 500000000ULL;
+    wm_handle_mouse(90, 50, MOUSE_BTN_LEFT);
+    wm_handle_mouse(90, 50, 0u);
+    s_wm_test_now_ns += 100000000ULL;
+    wm_handle_mouse(90, 50, MOUSE_BTN_LEFT);
+    wm_handle_mouse(110, 70, MOUSE_BTN_LEFT);
+    TEST_ASSERT_EQ((uint64_t)wm_is_dragging(), 1u,
+                   "rapid second press on movable dialog titlebar initiates drag");
+    wm_handle_mouse(110, 70, 0u);
+    wm_maximize(w_dlg);
+    wm_minimize(w_dlg);
+    TEST_ASSERT((wm_get_window_flags(w_dlg) & (WM_FLAG_MAXIMIZED | WM_FLAG_MINIMIZED)) == 0u,
+                "close-only dialog rejects titlebar double-click, maximize, and minimize");
+    TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(w_dlg, &x, &y, &w, &h), 0u,
+                   "dialog rect query");
+    TEST_ASSERT(x == 70 && y == 60 && w == 420u && h == 360u,
+                "close-only dialog dragged cleanly and retained original size");
+
+    wm_test_cleanup_reg_title("WMTestDbl");
+    wm_test_cleanup_reg_title("WMTestDlg");
+    wm_test_reset();
+}
+
+static void test_wm_registry_persist_and_restore_states(void)
+{
+    int h1, h2, h_part;
+    int32_t x = 0, y = 0;
+    uint32_t w = 0u, h = 0u;
+    uint32_t expected_cw = 1280u - 2u * WM_BORDER_WIDTH;
+    uint32_t expected_ch = (720u - TASKBAR_H) - WM_TITLEBAR_HEIGHT - WM_BORDER_WIDTH;
+    HKEY hKey = (HKEY)0;
+
+    wm_test_reset();
+    wm_test_cleanup_reg_title("WMRegRoundTrip");
+    wm_test_cleanup_reg_title("WMRegPartial");
+    wm_test_set_screen_size(1280u, 720u);
+
+    /* Maximize -> Minimize -> Destroy -> Recreate -> Restore -> Restore */
+    h1 = wm_test_create_window_ex("WMRegRoundTrip", 110, 75, 440u, 310u, WM_DEFAULT_FLAGS);
+    TEST_ASSERT(h1 >= 0, "create window for Registry round-trip");
+    wm_maximize(h1);
+    wm_minimize(h1);
+    wm_destroy_window(h1);
+
+    h2 = wm_test_create_window_ex("WMRegRoundTrip", 10, 10, 200u, 150u, WM_DEFAULT_FLAGS);
+    TEST_ASSERT(h2 >= 0, "recreate window from Registry");
+    TEST_ASSERT((wm_get_window_flags(h2) & WM_FLAG_MINIMIZED) != 0u,
+                "recreated window restores MINIMIZED flag from Registry");
+    TEST_ASSERT((wm_get_window_flags(h2) & WM_FLAG_VISIBLE) == 0u,
+                "recreated minimized window starts hidden");
+    TEST_ASSERT(wm_get_focused_window() != h2,
+                "recreated minimized window does not steal focus");
+
+    /* First activation/restore (e.g. taskbar click): returns to MAXIMIZED */
+    wm_raise_window(h2);
+    wm_focus_window(h2);
+    TEST_ASSERT((wm_get_window_flags(h2) & WM_FLAG_VISIBLE) != 0u,
+                "taskbar activation restores Registry-minimized window");
+    TEST_ASSERT((wm_get_window_flags(h2) & WM_FLAG_MINIMIZED) == 0u,
+                "WM_FLAG_MINIMIZED cleared on activation");
+    TEST_ASSERT((wm_get_window_flags(h2) & WM_FLAG_MAXIMIZED) != 0u,
+                "pre-minimize MAXIMIZED state preserved across Registry restart");
+    TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(h2, &x, &y, &w, &h), 0u,
+                   "rect query after first restore");
+    TEST_ASSERT(x == 0 && y == 0 && w == expected_cw && h == expected_ch,
+                "first restore reproduces maximized geometry");
+
+    /* Second restore: un-maximizes to original normal rect (110, 75, 440, 310) */
+    wm_restore(h2);
+    TEST_ASSERT((wm_get_window_flags(h2) & WM_FLAG_MAXIMIZED) == 0u,
+                "second restore clears WM_FLAG_MAXIMIZED");
+    TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(h2, &x, &y, &w, &h), 0u,
+                   "rect query after second restore");
+    TEST_ASSERT(x == 110 && y == 75 && w == 440u && h == 310u,
+                "second restore reproduces original normal rect from Registry");
+
+    /* Direct atomic Placement binary test: verify REG_BINARY exists, beats
+     * conflicting legacy DWORD mirrors, and rejects checksum corruption. */
+    {
+        uint8_t blob[32];
+        uint32_t btype = 0u, bsz = (uint32_t)sizeof(blob);
+        int h_bin, h_corrupt;
+        TEST_ASSERT_EQ((uint64_t)RegOpenKeyEx(HKEY_CURRENT_USER,
+                           "Software\\Impossible\\Shell\\Windows\\WMRegRoundTrip",
+                           0u, KEY_READ | KEY_WRITE, &hKey),
+                       (uint64_t)ERROR_SUCCESS, "open WMRegRoundTrip for Placement check");
+        TEST_ASSERT_EQ((uint64_t)RegQueryValueEx(hKey, "Placement", (uint32_t *)0,
+                                                 &btype, blob, &bsz),
+                       (uint64_t)ERROR_SUCCESS, "Placement binary record exists");
+        TEST_ASSERT_EQ((uint64_t)btype, (uint64_t)REG_BINARY, "Placement is REG_BINARY");
+        TEST_ASSERT_EQ((uint64_t)bsz, 32u, "Placement record is 32 bytes");
+        /* Deliberately conflict legacy DWORD mirrors; atomic Placement must win */
+        TEST_ASSERT_EQ((uint64_t)RegSetDword(hKey, "State", WM_STATE_MAXIMIZED),
+                       (uint64_t)ERROR_SUCCESS, "conflict legacy State");
+        TEST_ASSERT_EQ((uint64_t)RegSetDword(hKey, "W", 999u),
+                       (uint64_t)ERROR_SUCCESS, "conflict legacy W");
+        (void)RegCloseKey(hKey);
+
+        h_bin = wm_test_create_window_ex("WMRegRoundTrip", 10, 10, 200u, 150u, WM_DEFAULT_FLAGS);
+        TEST_ASSERT(h_bin >= 0, "recreate window with conflicting legacy DWORDs");
+        TEST_ASSERT((wm_get_window_flags(h_bin) & WM_FLAG_MAXIMIZED) == 0u,
+                    "atomic Placement overrides conflicting legacy State DWORD");
+        TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(h_bin, &x, &y, &w, &h), 0u,
+                       "rect query after atomic Placement replay");
+        TEST_ASSERT(x == 110 && y == 75 && w == 440u && h == 310u,
+                    "atomic Placement overrides conflicting legacy W DWORD");
+        wm_destroy_window(h_bin);
+
+        /* Corrupt Placement checksum: must reject whole record and use caller defaults */
+        blob[31] ^= 0xFFu;
+        TEST_ASSERT_EQ((uint64_t)RegOpenKeyEx(HKEY_CURRENT_USER,
+                           "Software\\Impossible\\Shell\\Windows\\WMRegRoundTrip",
+                           0u, KEY_READ | KEY_WRITE, &hKey),
+                       (uint64_t)ERROR_SUCCESS, "reopen WMRegRoundTrip for corruption test");
+        TEST_ASSERT_EQ((uint64_t)RegSetValueEx(hKey, "Placement", 0u, REG_BINARY,
+                                               blob, (uint32_t)sizeof(blob)),
+                       (uint64_t)ERROR_SUCCESS, "write corrupted Placement checksum");
+        (void)RegCloseKey(hKey);
+
+        h_corrupt = wm_test_create_window_ex("WMRegRoundTrip", 25, 35, 250u, 175u, WM_DEFAULT_FLAGS);
+        TEST_ASSERT(h_corrupt >= 0, "recreate window with corrupted Placement checksum");
+        TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(h_corrupt, &x, &y, &w, &h), 0u,
+                       "rect query after corrupt Placement rejection");
+        TEST_ASSERT(x == 25 && y == 35 && w == 250u && h == 175u,
+                    "corrupted Placement checksum falls back to caller defaults");
+        wm_destroy_window(h_corrupt);
+
+        /* Checksum-valid unsupported version (99) and invalid state (99) must both be rejected */
+        {
+            uint32_t words[8];
+            uint32_t fi, hsum;
+            const uint8_t *bp = (const uint8_t *)words;
+            int h_bad;
+
+            /* Unsupported version = 99 */
+            words[0] = 99u; words[1] = WM_STATE_MAXIMIZED; words[2] = 0u;
+            words[3] = 50u; words[4] = 50u; words[5] = 400u; words[6] = 300u;
+            hsum = 2166136261u;
+            for (fi = 0u; fi < 28u; fi++) { hsum ^= (uint32_t)bp[fi]; hsum *= 16777619u; }
+            words[7] = hsum;
+            TEST_ASSERT_EQ((uint64_t)RegOpenKeyEx(HKEY_CURRENT_USER,
+                               "Software\\Impossible\\Shell\\Windows\\WMRegRoundTrip",
+                               0u, KEY_READ | KEY_WRITE, &hKey),
+                           (uint64_t)ERROR_SUCCESS, "open key for bad-version Placement");
+            TEST_ASSERT_EQ((uint64_t)RegSetValueEx(hKey, "Placement", 0u, REG_BINARY,
+                                                   bp, (uint32_t)sizeof(words)),
+                           (uint64_t)ERROR_SUCCESS, "write checksum-valid bad-version Placement");
+            (void)RegCloseKey(hKey);
+            h_bad = wm_test_create_window_ex("WMRegRoundTrip", 28, 38, 252u, 178u, WM_DEFAULT_FLAGS);
+            TEST_ASSERT(h_bad >= 0, "recreate window with bad-version Placement");
+            TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(h_bad, &x, &y, &w, &h), 0u,
+                           "rect query after bad-version Placement");
+            TEST_ASSERT(x == 28 && y == 38 && w == 252u && h == 178u &&
+                        (wm_get_window_flags(h_bad) & WM_FLAG_MAXIMIZED) == 0u,
+                        "checksum-valid unsupported Placement version falls back to defaults");
+            wm_destroy_window(h_bad);
+
+            /* Invalid state = 99 */
+            words[0] = 1u; words[1] = 99u; words[2] = 0u;
+            words[3] = 50u; words[4] = 50u; words[5] = 400u; words[6] = 300u;
+            hsum = 2166136261u;
+            for (fi = 0u; fi < 28u; fi++) { hsum ^= (uint32_t)bp[fi]; hsum *= 16777619u; }
+            words[7] = hsum;
+            TEST_ASSERT_EQ((uint64_t)RegOpenKeyEx(HKEY_CURRENT_USER,
+                               "Software\\Impossible\\Shell\\Windows\\WMRegRoundTrip",
+                               0u, KEY_READ | KEY_WRITE, &hKey),
+                           (uint64_t)ERROR_SUCCESS, "open key for invalid-state Placement");
+            TEST_ASSERT_EQ((uint64_t)RegSetValueEx(hKey, "Placement", 0u, REG_BINARY,
+                                                   bp, (uint32_t)sizeof(words)),
+                           (uint64_t)ERROR_SUCCESS, "write checksum-valid invalid-state Placement");
+            (void)RegCloseKey(hKey);
+            h_bad = wm_test_create_window_ex("WMRegRoundTrip", 29, 39, 254u, 179u, WM_DEFAULT_FLAGS);
+            TEST_ASSERT(h_bad >= 0, "recreate window with invalid-state Placement");
+            TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(h_bad, &x, &y, &w, &h), 0u,
+                           "rect query after invalid-state Placement");
+            TEST_ASSERT(x == 29 && y == 39 && w == 254u && h == 179u,
+                        "checksum-valid invalid Placement state falls back to defaults");
+            wm_destroy_window(h_bad);
+        }
+    }
+
+    /* Partial Registry key (missing H) is asserted with KEY_READ|KEY_WRITE and ignored */
+    TEST_ASSERT_EQ((uint64_t)RegCreateKeyEx(HKEY_CURRENT_USER,
+                       "Software\\Impossible\\Shell\\Windows\\WMRegPartial",
+                       0u, (const char *)0, 0u, KEY_READ | KEY_WRITE, (void *)0,
+                       &hKey, (uint32_t *)0),
+                   (uint64_t)ERROR_SUCCESS, "create partial Registry fixture key");
+    TEST_ASSERT_EQ((uint64_t)RegSetDword(hKey, "State", WM_STATE_MAXIMIZED),
+                   (uint64_t)ERROR_SUCCESS, "write partial State");
+    TEST_ASSERT_EQ((uint64_t)RegSetDword(hKey, "X", 50u),
+                   (uint64_t)ERROR_SUCCESS, "write partial X");
+    TEST_ASSERT_EQ((uint64_t)RegSetDword(hKey, "Y", 50u),
+                   (uint64_t)ERROR_SUCCESS, "write partial Y");
+    TEST_ASSERT_EQ((uint64_t)RegSetDword(hKey, "W", 500u),
+                   (uint64_t)ERROR_SUCCESS, "write partial W");
+    {
+        uint32_t probe = 0u;
+        TEST_ASSERT_EQ((uint64_t)RegGetDword(hKey, "W", &probe), (uint64_t)ERROR_SUCCESS,
+                       "verify W is readable on KEY_READ|KEY_WRITE handle");
+        TEST_ASSERT_EQ((uint64_t)probe, 500u, "verify W value");
+        TEST_ASSERT_EQ((uint64_t)RegGetDword(hKey, "H", &probe),
+                       (uint64_t)ERROR_FILE_NOT_FOUND,
+                       "confirm H is specifically ERROR_FILE_NOT_FOUND");
+    }
+    (void)RegCloseKey(hKey);
+
+    h_part = wm_test_create_window_ex("WMRegPartial", 30, 40, 260u, 180u, WM_DEFAULT_FLAGS);
+    TEST_ASSERT(h_part >= 0, "create window with partial Registry entry");
+    TEST_ASSERT((wm_get_window_flags(h_part) & WM_FLAG_MAXIMIZED) == 0u,
+                "partial Registry write does not apply bogus maximized state");
+    TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(h_part, &x, &y, &w, &h), 0u,
+                   "rect query for partial Registry window");
+    TEST_ASSERT(x == 30 && y == 40 && w == 260u && h == 180u,
+                "partial Registry write falls back to caller defaults");
+
+    /* Fixed-size dialog ignores incompatible 64x64 Registry entry */
+    wm_test_cleanup_reg_title("WMRegDialog");
+    TEST_ASSERT_EQ((uint64_t)RegCreateKeyEx(HKEY_CURRENT_USER,
+                       "Software\\Impossible\\Shell\\Windows\\WMRegDialog",
+                       0u, (const char *)0, 0u, KEY_WRITE, (void *)0,
+                       &hKey, (uint32_t *)0),
+                   (uint64_t)ERROR_SUCCESS, "create dialog Registry fixture");
+    TEST_ASSERT_EQ((uint64_t)RegSetDword(hKey, "State", WM_STATE_MAXIMIZED),
+                   (uint64_t)ERROR_SUCCESS, "write dialog State");
+    TEST_ASSERT_EQ((uint64_t)RegSetDword(hKey, "X", 0u), (uint64_t)ERROR_SUCCESS, "write dialog X");
+    TEST_ASSERT_EQ((uint64_t)RegSetDword(hKey, "Y", 0u), (uint64_t)ERROR_SUCCESS, "write dialog Y");
+    TEST_ASSERT_EQ((uint64_t)RegSetDword(hKey, "W", 64u), (uint64_t)ERROR_SUCCESS, "write dialog W");
+    TEST_ASSERT_EQ((uint64_t)RegSetDword(hKey, "H", 64u), (uint64_t)ERROR_SUCCESS, "write dialog H");
+    (void)RegCloseKey(hKey);
+    {
+        int h_dlg = wm_test_create_window_ex("WMRegDialog", 50, 40, 420u, 360u, WM_DIALOG_FLAGS);
+        TEST_ASSERT(h_dlg >= 0, "create dialog with seeded Registry key");
+        TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(h_dlg, &x, &y, &w, &h), 0u,
+                       "dialog rect query");
+        TEST_ASSERT(x == 50 && y == 40 && w == 420u && h == 360u,
+                    "fixed-size dialog preserves caller geometry despite Registry entry");
+    }
+
+    /* Smaller display clamps oversized Registry placement to usable outer bounds */
+    wm_test_cleanup_reg_title("WMRegClamp");
+    TEST_ASSERT_EQ((uint64_t)RegCreateKeyEx(HKEY_CURRENT_USER,
+                       "Software\\Impossible\\Shell\\Windows\\WMRegClamp",
+                       0u, (const char *)0, 0u, KEY_WRITE, (void *)0,
+                       &hKey, (uint32_t *)0),
+                   (uint64_t)ERROR_SUCCESS, "create clamp Registry fixture");
+    TEST_ASSERT_EQ((uint64_t)RegSetDword(hKey, "State", WM_STATE_RESTORED),
+                   (uint64_t)ERROR_SUCCESS, "write clamp State");
+    TEST_ASSERT_EQ((uint64_t)RegSetDword(hKey, "X", 900u), (uint64_t)ERROR_SUCCESS, "write clamp X");
+    TEST_ASSERT_EQ((uint64_t)RegSetDword(hKey, "Y", 600u), (uint64_t)ERROR_SUCCESS, "write clamp Y");
+    TEST_ASSERT_EQ((uint64_t)RegSetDword(hKey, "W", 1200u), (uint64_t)ERROR_SUCCESS, "write clamp W");
+    TEST_ASSERT_EQ((uint64_t)RegSetDword(hKey, "H", 700u), (uint64_t)ERROR_SUCCESS, "write clamp H");
+    (void)RegCloseKey(hKey);
+    wm_test_set_screen_size(800u, 600u);
+    {
+        uint32_t max_cw = 800u - 2u * WM_BORDER_WIDTH;
+        uint32_t max_ch = (600u - TASKBAR_H) - WM_TITLEBAR_HEIGHT - WM_BORDER_WIDTH;
+        int h_clamp = wm_test_create_window_ex("WMRegClamp", 10, 10, 200u, 150u, WM_DEFAULT_FLAGS);
+        TEST_ASSERT(h_clamp >= 0, "create clamped window on smaller 800x600 display");
+        TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(h_clamp, &x, &y, &w, &h), 0u,
+                       "clamped rect query");
+        TEST_ASSERT(x == 0 && y == 0 && w == max_cw && h == max_ch,
+                    "smaller display clamps oversized Registry rect to usable outer bounds");
+    }
+
+    wm_test_cleanup_reg_title("WMRegRoundTrip");
+    wm_test_cleanup_reg_title("WMRegPartial");
+    wm_test_cleanup_reg_title("WMRegDialog");
+    wm_test_cleanup_reg_title("WMRegClamp");
+    wm_test_reset();
+}
+
+static void test_wm_minimize_stale_input_and_destroy_teardown(void)
+{
+    int h, h_reused, tb_id;
+    int32_t snap_h1 = -1, snap_h2 = -1, snap_h3 = -1;
+    uint32_t snap_g1 = 0u, snap_g2 = 0u, snap_g3 = 0u;
+    uint32_t rev1 = 0u, rev2 = 0u, rev3 = 0u;
+
+    wm_test_reset();
+    wm_test_cleanup_reg_title("WMTestLockTeardown");
+    wm_test_set_screen_size(1280u, 720u);
+
+    h = wm_test_create_window_ex("WMTestLockTeardown", 60, 60, 320u, 220u, WM_DEFAULT_FLAGS);
+    TEST_ASSERT(h >= 0, "create window for focus-rev + teardown test");
+
+    /* Snapshot focus + dispatch stale queued live-desktop input across
+     * minimize and same-generation reactivation */
+    ctrl_init();
+    tb_id = ctrl_create_textbox(h, 10u, 10u, 120u, 24u);
+    TEST_ASSERT(tb_id >= 0, "create textbox control on window h");
+    ctrl_set_focus(h, tb_id);
+    TEST_ASSERT_EQ((uint64_t)ctrl_has_focused_control(h), 1u,
+                   "control is focused before minimize");
+
+    keyboard_reset_state();
+    input_set_live_desktop(1);
+    wm_snapshot_focused_target(&snap_h1, &snap_g1, &rev1);
+    TEST_ASSERT(snap_h1 == h && snap_g1 != 0u, "initial focus snapshot matches h");
+
+    /* Queue printable 'a' (scancode 0x1E) before minimize */
+    keyboard_inject_scancode(0x1Eu);
+
+    wm_minimize(h);
+    wm_snapshot_focused_target(&snap_h2, &snap_g2, &rev2);
+    TEST_ASSERT(snap_h2 == -1 && snap_g2 == 0u,
+                "minimized sole window exposes no focused target");
+    TEST_ASSERT(rev2 != rev1,
+                "wm_minimize advances s_input_focus_rev atomically with visibility");
+
+    wm_restore(h);
+    wm_snapshot_focused_target(&snap_h3, &snap_g3, &rev3);
+    TEST_ASSERT(snap_h3 == h && snap_g3 == snap_g1,
+                "restored window preserves same generation");
+    TEST_ASSERT(rev3 != rev1 && rev3 != rev2,
+                "reactivation advances s_input_focus_rev so pre-minimize queued keys are stale");
+
+    /* Drain stale pre-minimize 'a': must be dropped without reaching textbox */
+    (void)input_drain_key_events();
+    {
+        const char *txt = ctrl_get_text(h, tb_id);
+        TEST_ASSERT(txt != (const char *)0 && txt[0] == '\0',
+                    "stale pre-minimize key event is dropped across same-gen reactivation");
+    }
+
+    /* Fresh 'b' (scancode 0x30) after reactivation delivers normally */
+    keyboard_inject_scancode(0x30u);
+    (void)input_drain_key_events();
+    {
+        const char *txt = ctrl_get_text(h, tb_id);
+        TEST_ASSERT(txt != (const char *)0 && txt[0] == 'b' && txt[1] == '\0',
+                    "fresh key event after reactivation delivers to focused textbox");
+    }
+    input_set_live_desktop(0);
+    keyboard_reset_state();
+
+    /* Destroy during active drag clears wm_is_dragging() and slot controls */
+    wm_test_set_dragging(h, 1);
+    TEST_ASSERT_EQ((uint64_t)wm_is_dragging(), 1u, "drag active before destroy");
+    wm_destroy_window(h);
+    TEST_ASSERT_EQ((uint64_t)wm_is_dragging(), 0u,
+                   "wm_destroy_window clears drag_active during active drag");
+    TEST_ASSERT_EQ((uint64_t)ctrl_has_focused_control(h), 0u,
+                   "wm_destroy_window destroys slot controls");
+
+    h_reused = wm_test_create_window_ex("WMTestLockTeardown", 60, 60, 320u, 220u, WM_DEFAULT_FLAGS);
+    TEST_ASSERT_EQ((uint64_t)h_reused, (uint64_t)h, "recreated window reuses freed slot");
+    {
+        const char *rtxt = ctrl_get_text(h_reused, tb_id);
+        TEST_ASSERT(rtxt != (const char *)0 && rtxt[0] == '\0',
+                    "reused slot does not inherit dead window controls");
+    }
+
+    wm_test_cleanup_reg_title("WMTestLockTeardown");
+    wm_test_reset();
+}
+
+static int s_term_replay_create_handle = -1;
+static int test_term_replay_window_creator(void)
+{
+    s_term_replay_create_handle = wm_test_create_window_ex("Command Prompt", 50, 30,
+                                                           656u, 328u, WM_DEFAULT_FLAGS);
+    return s_term_replay_create_handle;
+}
+
+/* Regression suite for:
+ * 1. Bottom-center client scanline preservation in restored vs maximized blit_client.
+ * 2. Taskbar dynamic button layout keeping minimized overflow windows clickable at 640px.
+ * 3. Terminal resize notification preserving rightmost columns across narrow->restore
+ *    and expanding viewport + TERM_BG repaint on larger surfaces. */
+static void test_wm_blit_clip_taskbar_overflow_and_term_resize(void)
+{
+    uint32_t fb_w = fb_get_width();
+    uint32_t fb_h = fb_get_height();
+    uint32_t *bb = fb_get_backbuffer();
+    uint32_t stride = fb_get_stride();
+
+    test_desktop_reset();
+    wm_test_reset();
+
+    /* 1. Bottom-center client scanline preservation in restored & maximized states */
+    if (bb && stride > 0u && fb_w >= 320u && fb_h >= 240u) {
+        int h = wm_test_create_window_ex("WMTestBottomClip", 40, 40, 160u, 120u,
+                                         WM_DEFAULT_FLAGS);
+        int32_t wx = 0, wy = 0;
+        uint32_t ww = 0u, wh = 0u;
+        const uint32_t sentinel = 0xFF11AA55u;
+
+        TEST_ASSERT(h >= 0, "created window for bottom scanline clip test");
+        wm_get_window_rect(h, &wx, &wy, &ww, &wh);
+        /* Paint center AND solid-inset corner pixels on the final client row.
+         * WM_CORNER_RADIUS == THEME_RADIUS_WINDOW (8) -> inner_r = 7 -> solid inset = 5. */
+        TEST_ASSERT_EQ((uint64_t)WM_CORNER_RADIUS, (uint64_t)THEME_RADIUS_WINDOW,
+                       "restored window corner radius matches THEME_RADIUS_WINDOW (8 px)");
+        wm_put_pixel(h, ww / 2u, wh - 1u, sentinel);
+        wm_put_pixel(h, 5u, wh - 1u, sentinel);
+        wm_put_pixel(h, ww - 6u, wh - 1u, sentinel);
+        wm_test_composite();
+        {
+            uint32_t sx = (uint32_t)wx + (uint32_t)WM_BORDER_WIDTH + ww / 2u;
+            uint32_t sl = (uint32_t)wx + (uint32_t)WM_BORDER_WIDTH + 5u;
+            uint32_t sr = (uint32_t)wx + (uint32_t)WM_BORDER_WIDTH + ww - 6u;
+            uint32_t sy = (uint32_t)wy + (uint32_t)WM_TITLEBAR_HEIGHT + wh - 1u;
+            TEST_ASSERT(sx < fb_w && sy < fb_h, "bottom-center pixel is on-screen");
+            TEST_ASSERT_EQ((uint64_t)(bb[(uint64_t)sy * stride + sx] & 0x00FFFFFFu),
+                           (uint64_t)(sentinel & 0x00FFFFFFu),
+                           "restored decorated window preserves bottom-center client scanline");
+            TEST_ASSERT_EQ((uint64_t)(bb[(uint64_t)sy * stride + sl] & 0x00FFFFFFu),
+                           (uint64_t)(sentinel & 0x00FFFFFFu),
+                           "restored decorated window preserves bottom-left solid inset pixel (x=5, r=8)");
+            TEST_ASSERT_EQ((uint64_t)(bb[(uint64_t)sy * stride + sr] & 0x00FFFFFFu),
+                           (uint64_t)(sentinel & 0x00FFFFFFu),
+                           "restored decorated window preserves bottom-right solid inset pixel (x=w-6, r=8)");
+        }
+
+        wm_maximize(h);
+        wm_get_window_rect(h, &wx, &wy, &ww, &wh);
+        wm_put_pixel(h, ww / 2u, wh - 1u, sentinel);
+        wm_put_pixel(h, 0u, wh - 1u, sentinel);
+        wm_test_composite();
+        {
+            uint32_t sx = (uint32_t)wx + (uint32_t)WM_BORDER_WIDTH + ww / 2u;
+            uint32_t s0 = (uint32_t)wx + (uint32_t)WM_BORDER_WIDTH;
+            uint32_t sy = (uint32_t)wy + (uint32_t)WM_TITLEBAR_HEIGHT + wh - 1u;
+            TEST_ASSERT_EQ((uint64_t)(bb[(uint64_t)sy * stride + sx] & 0x00FFFFFFu),
+                           (uint64_t)(sentinel & 0x00FFFFFFu),
+                           "maximized decorated window preserves bottom-center client scanline");
+            TEST_ASSERT_EQ((uint64_t)(bb[(uint64_t)sy * stride + s0] & 0x00FFFFFFu),
+                           (uint64_t)(sentinel & 0x00FFFFFFu),
+                           "maximized decorated window retains square bottom-left corner (x=0)");
+        }
+
+        wm_restore(h);
+        wm_get_window_rect(h, &wx, &wy, &ww, &wh);
+        wm_put_pixel(h, ww / 2u, wh - 1u, sentinel);
+        wm_put_pixel(h, 5u, wh - 1u, sentinel);
+        wm_test_composite();
+        {
+            uint32_t sx = (uint32_t)wx + (uint32_t)WM_BORDER_WIDTH + ww / 2u;
+            uint32_t sl = (uint32_t)wx + (uint32_t)WM_BORDER_WIDTH + 5u;
+            uint32_t sy = (uint32_t)wy + (uint32_t)WM_TITLEBAR_HEIGHT + wh - 1u;
+            TEST_ASSERT_EQ((uint64_t)(bb[(uint64_t)sy * stride + sx] & 0x00FFFFFFu),
+                           (uint64_t)(sentinel & 0x00FFFFFFu),
+                           "re-restored decorated window preserves bottom-center client scanline");
+            TEST_ASSERT_EQ((uint64_t)(bb[(uint64_t)sy * stride + sl] & 0x00FFFFFFu),
+                           (uint64_t)(sentinel & 0x00FFFFFFu),
+                           "re-restored decorated window preserves bottom-left solid inset pixel (x=5, r=8)");
+        }
+
+        wm_destroy_window(h);
+        wm_test_cleanup_reg_title("WMTestBottomClip");
+    }
+
+    /* 2. Taskbar overflow: 6 windows open, 5th & 6th minimized remain reachable & restorable */
+    {
+        int wins[6];
+        int i;
+        uint32_t bx = 0u, by = 0u, bw = 0u, bh = 0u;
+        uint32_t bx5 = 0u, by5 = 0u, bw5 = 0u, bh5 = 0u;
+
+        for (i = 0; i < 6; i++) {
+            wins[i] = wm_test_create_window_ex("WMOverflowWin", 10 + i * 8, 10 + i * 8,
+                                               180u, 120u, WM_DEFAULT_FLAGS);
+            TEST_ASSERT(wins[i] >= 0, "created overflow taskbar window");
+        }
+        wm_minimize(wins[4]);
+        wm_minimize(wins[5]);
+        TEST_ASSERT((wm_get_window_flags(wins[5]) & WM_FLAG_MINIMIZED) != 0u,
+                    "6th window minimized");
+
+        TEST_ASSERT_EQ((uint64_t)desktop_get_taskbar_button_rect(wins[4], &bx, &by, &bw, &bh),
+                       1u, "5th minimized window has on-screen taskbar button rect");
+        TEST_ASSERT_EQ((uint64_t)desktop_get_taskbar_button_rect(wins[5], &bx5, &by5, &bw5, &bh5),
+                       1u, "6th minimized window has on-screen taskbar button rect");
+        TEST_ASSERT(bw5 > 0u && bx5 + bw5 <= fb_w - 120u,
+                    "6th taskbar button fits inside usable taskbar list bounds");
+        TEST_ASSERT_EQ((uint64_t)desktop_get_cursor_context((int32_t)(bx + bw / 2u),
+                                                            (int32_t)(by + bh / 2u)),
+                       (uint64_t)CURSOR_HAND,
+                       "minimized overflow taskbar button reports CURSOR_HAND");
+
+        /* Release edge then press edge on 6th window's taskbar button restores it */
+        (void)desktop_handle_click((int32_t)(bx5 + bw5 / 2u), (int32_t)(by5 + bh5 / 2u), 0);
+        TEST_ASSERT_EQ((uint64_t)desktop_handle_click((int32_t)(bx5 + bw5 / 2u),
+                                                      (int32_t)(by5 + bh5 / 2u), 1),
+                       1u, "clicking 6th minimized taskbar button consumed by desktop");
+        (void)desktop_handle_click((int32_t)(bx5 + bw5 / 2u), (int32_t)(by5 + bh5 / 2u), 0);
+        TEST_ASSERT((wm_get_window_flags(wins[5]) & WM_FLAG_MINIMIZED) == 0u &&
+                    (wm_get_window_flags(wins[5]) & WM_FLAG_VISIBLE) != 0u,
+                    "6th overflow window restored from taskbar without closing earlier windows");
+
+        for (i = 0; i < 6; i++)
+            wm_destroy_window(wins[i]);
+        wm_test_cleanup_reg_title("WMOverflowWin");
+    }
+
+    /* 3. Terminal resize: rightmost columns preserved across narrow->restore + larger viewport */
+    {
+        int ht = wm_test_create_window_ex("Command Prompt", 20, 20,
+                                          656u, 328u, WM_DEFAULT_FLAGS);
+        uint32_t gen;
+        int vc = 0, vr = 0;
+        int k;
+        char buf[TERM_ROWS * TERM_COLS];
+
+        TEST_ASSERT(ht >= 0, "created terminal window for resize test");
+        gen = wm_get_window_generation(ht);
+        terminal_test_bind_window(ht, gen);
+
+        for (k = 0; k < 77; k++)
+            terminal_putchar('A');
+        terminal_putchar('X');
+        terminal_putchar('Y');
+        terminal_putchar('Z');
+        terminal_render();
+
+        /* Narrow to 638x300 (simulating 640px decorated maximize: 77 cols) */
+        wm_resize_window(ht, 638u, 300u);
+        terminal_get_viewport(&vc, &vr);
+        TEST_ASSERT_EQ((uint64_t)vc, 77u, "terminal viewport narrowed to 77 cols at 638px");
+        TEST_ASSERT_EQ((uint64_t)terminal_is_dirty(), 1u,
+                       "wm_resize_window marks terminal dirty for repaint");
+        terminal_render();
+
+        /* Direct backspace sequence ('\b', ' ', '\b') + replacement WITHOUT a
+         * preceding soft wrap must stay on row 0 col 79 AND remain visible in
+         * the narrowed 77-col viewport via horizontal viewport tracking before
+         * widening. */
+        terminal_putchar('\b');
+        terminal_putchar(' ');
+        terminal_putchar('\b');
+        terminal_putchar('Z');
+        TEST_ASSERT(terminal_get_view_col_offset() > 0,
+                    "narrowed terminal shifts horizontal viewport to keep col 79 edit visible");
+        terminal_render();
+        {
+            uint32_t *fb_n = wm_get_framebuffer(ht);
+            int col_off = terminal_get_view_col_offset();
+            int vis_z = 79 - col_off;
+            uint32_t fg_count = 0u, px, py;
+            TEST_ASSERT(fb_n != (uint32_t *)0 && vis_z >= 0 && vis_z < 77,
+                        "replacement col 79 maps inside narrowed 77-col viewport");
+            for (py = 4u; py < 20u; py++) {
+                for (px = 8u + (uint32_t)vis_z * 8u; px < 8u + (uint32_t)(vis_z + 1) * 8u; px++) {
+                    if (fb_n[(uint64_t)py * 638u + px] == 0xFFCCCCCCu)
+                        fg_count++;
+                }
+            }
+            TEST_ASSERT(fg_count > 0u,
+                        "rendered replacement glyph at col 79 is visible before widening");
+        }
+
+        /* Continued typing at col 80 while narrowed to 77 cols wraps cleanly
+         * to row 1 col 0 without overwriting col 76..79; backspacing across
+         * the soft-wrap restores col 79 ('Z') using recorded wrap col 80. */
+        terminal_putchar('Q');
+        terminal_putchar('\b'); /* erase 'Q' at (1, 0) */
+        terminal_putchar('\b'); /* cross soft-wrap back to (0, 79) and erase 'Z' */
+        terminal_putchar('Z');  /* rewrite 'Z' at (0, 79) */
+
+        /* Restore to 656x328 (80x20): rightmost cols 77..79 ('X','Y','Z') must survive */
+        wm_resize_window(ht, 656u, 328u);
+        terminal_get_viewport(&vc, &vr);
+        TEST_ASSERT_EQ((uint64_t)vc, 80u, "terminal viewport restored to 80 cols");
+        TEST_ASSERT_EQ((uint64_t)vr, 20u, "terminal viewport restored to 20 rows");
+        TEST_ASSERT_EQ((uint64_t)terminal_is_dirty(), 1u,
+                       "restoring terminal marks terminal dirty for repaint");
+        terminal_render();
+        TEST_ASSERT_EQ((uint64_t)terminal_get_buffer(buf, (int)sizeof(buf)),
+                       (uint64_t)(TERM_ROWS * TERM_COLS),
+                       "read terminal backing buffer after restore");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)buf[76], (uint64_t)(uint8_t)'A',
+                       "column 76 ('A') not overwritten during 80->77->80 typing");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)buf[77], (uint64_t)(uint8_t)'X',
+                       "column 77 ('X') preserved across narrow->restore");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)buf[78], (uint64_t)(uint8_t)'Y',
+                       "column 78 ('Y') preserved across narrow->restore");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)buf[79], (uint64_t)(uint8_t)'Z',
+                       "column 79 ('Z') preserved across soft-wrap backspace and restore");
+
+        /* Expand to 1040x488 (128x30): viewport grows and newly exposed pixels paint TERM_BG */
+        wm_resize_window(ht, 1040u, 488u);
+        terminal_get_viewport(&vc, &vr);
+        TEST_ASSERT_EQ((uint64_t)vc, 128u, "terminal viewport expands to 128 cols on wide surface");
+        TEST_ASSERT_EQ((uint64_t)vr, 30u, "terminal viewport expands to 30 rows on tall surface");
+        terminal_render();
+        {
+            uint32_t *fb = wm_get_framebuffer(ht);
+            TEST_ASSERT(fb != (uint32_t *)0, "terminal framebuffer valid after expand");
+            TEST_ASSERT_EQ((uint64_t)fb[(uint64_t)480u * 1040u + 1000u], 0xFF0C0C0Cu,
+                           "expanded terminal area painted TERM_BG instead of WM_COLOR_CLIENT_BG");
+        }
+
+        /* Vertical shrink with cursor past row 20 anchors recent output into bottom visible row */
+        for (k = 0; k < 25; k++)
+            terminal_putchar('\n');
+        terminal_putchar('P');
+        terminal_putchar('>');
+        wm_resize_window(ht, 656u, 328u); /* shrink back to 80x20 */
+        terminal_putchar('!');
+        TEST_ASSERT_EQ((uint64_t)terminal_get_buffer(buf, (int)sizeof(buf)),
+                       (uint64_t)(TERM_ROWS * TERM_COLS),
+                       "read terminal buffer after vertical shrink");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)buf[19 * TERM_COLS + 0], (uint64_t)(uint8_t)'P',
+                       "vertical shrink anchored prompt 'P' onto bottom visible row 19");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)buf[19 * TERM_COLS + 1], (uint64_t)(uint8_t)'>',
+                       "vertical shrink anchored prompt '>' onto bottom visible row 19");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)buf[19 * TERM_COLS + 2], (uint64_t)(uint8_t)'!',
+                       "continued typing after vertical shrink appends cleanly at row 19 col 2");
+
+        /* Registry-saved maximized Placement replay through real terminal_open() */
+        {
+            int h_seed = wm_test_create_window_ex("Command Prompt", 20, 20,
+                                                  320u, 200u, WM_DEFAULT_FLAGS);
+            uint32_t max_w = 0u, max_h = 0u;
+            int32_t mx0 = 0, my0 = 0;
+            int expected_cols, expected_rows;
+
+            TEST_ASSERT(h_seed >= 0, "created seed Command Prompt window for Registry replay");
+            wm_maximize(h_seed);
+            wm_get_window_rect(h_seed, &mx0, &my0, &max_w, &max_h);
+            wm_destroy_window(h_seed);
+
+            expected_cols = (max_w > 16u) ? (int)((max_w - 16u) / 8u) : 1;
+            expected_rows = (max_h > 8u)  ? (int)((max_h - 8u) / 16u) : 1;
+            if (expected_cols > 160) expected_cols = 160;
+            if (expected_rows > 60)  expected_rows = 60;
+
+            terminal_test_force_close();
+            s_term_replay_create_handle = -1;
+            terminal_test_set_window_creator(test_term_replay_window_creator);
+            TEST_ASSERT_EQ((uint64_t)(int64_t)terminal_open(), 0u,
+                           "terminal_open() succeeded with Registry-saved maximized Placement");
+            TEST_ASSERT(s_term_replay_create_handle >= 0, "terminal_open created real WM window");
+            TEST_ASSERT((wm_get_window_flags(s_term_replay_create_handle) & WM_FLAG_MAXIMIZED) != 0u,
+                        "terminal_open replayed WM_FLAG_MAXIMIZED from Registry");
+            terminal_get_viewport(&vc, &vr);
+            TEST_ASSERT_EQ((uint64_t)vc, (uint64_t)expected_cols,
+                           "terminal_open viewport cols match Registry-replayed maximized width");
+            TEST_ASSERT_EQ((uint64_t)vr, (uint64_t)expected_rows,
+                           "terminal_open viewport rows match Registry-replayed maximized height");
+
+            /* Minimize and reopen through terminal_open(): startup preserves minimized,
+             * while explicit relaunch (2nd terminal_open) restores and focuses it. */
+            wm_minimize(s_term_replay_create_handle);
+            wm_destroy_window(s_term_replay_create_handle);
+            terminal_test_force_close();
+            s_term_replay_create_handle = -1;
+            TEST_ASSERT_EQ((uint64_t)(int64_t)terminal_open(), 0u,
+                           "terminal_open() succeeded with Registry-saved minimized Placement");
+            TEST_ASSERT((wm_get_window_flags(s_term_replay_create_handle) & WM_FLAG_MINIMIZED) != 0u,
+                        "startup terminal_open() preserves Registry-saved WM_FLAG_MINIMIZED");
+            TEST_ASSERT_EQ((uint64_t)(int64_t)terminal_open(), 0u,
+                           "explicit relaunch terminal_open() restores minimized window");
+            TEST_ASSERT((wm_get_window_flags(s_term_replay_create_handle) & WM_FLAG_MINIMIZED) == 0u,
+                        "explicit relaunch clears WM_FLAG_MINIMIZED");
+
+            terminal_test_set_window_creator((int (*)(void))0);
+            terminal_test_force_close();
+            wm_destroy_window(s_term_replay_create_handle);
+            wm_test_cleanup_reg_title("Command Prompt");
+            /* Rebind ht for minimized test below */
+            terminal_test_bind_window(ht, gen);
+        }
+
+        /* Minimized terminal output suppresses redraws until restored */
+        wm_minimize(ht);
+        terminal_putchar('!');
+        TEST_ASSERT_EQ((uint64_t)terminal_is_dirty(), 0u,
+                       "minimized terminal suppresses dirty redraws while hidden");
+        terminal_render(); /* must leave pending damage latched while minimized */
+        wm_restore(ht);
+        TEST_ASSERT_EQ((uint64_t)terminal_is_dirty(), 1u,
+                       "restoring minimized terminal exposes latched damage for one repaint");
+        terminal_render();
+
+        terminal_test_force_close();
+        wm_destroy_window(ht);
+        wm_test_cleanup_reg_title("Command Prompt");
+    }
+
+    /* 4. Compositor mouse batching preserves fast double-click + taskbar grab ownership */
+    if (fb_w >= 320u && fb_h >= 240u) {
+        int hc = wm_test_create_window_ex("WMCompBatchTest", 40, 40,
+                                          240u, 160u, WM_DEFAULT_FLAGS);
+        int32_t tb_x = 100;
+        int32_t tb_y = 40 + (int32_t)(WM_TITLEBAR_HEIGHT / 2u);
+        int32_t b1_x[2] = { tb_x, tb_x };
+        int32_t b1_y[2] = { tb_y, tb_y };
+        uint8_t b1_b[2] = { 1u, 0u };
+
+        TEST_ASSERT(hc >= 0, "created window for compositor batching test");
+        compositor_test_reset_mouse_state();
+
+        /* First click (press+release) arrives inside ONE batch at unchanged coords,
+         * followed immediately by second click: must maximize the window. */
+        compositor_test_dispatch_mouse_batch(b1_x, b1_y, b1_b, 2);
+        compositor_test_dispatch_mouse_batch(b1_x, b1_y, b1_b, 2);
+        TEST_ASSERT((wm_get_window_flags(hc) & WM_FLAG_MAXIMIZED) != 0u,
+                    "compositor mouse batching preserves press+release double-click to maximize");
+        wm_restore(hc);
+
+        /* Consumed taskbar press + separate-batch held drag onto each caption button
+         * (min, max, close) plus multi-button chord 3->2->3->1 must NEVER trigger
+         * minimize, maximize, or close. */
+        {
+            int32_t ow = 240 + (int32_t)(WM_BORDER_WIDTH * 2u);
+            int32_t close_x = 40 + ow - (int32_t)(WM_BTN_WIDTH / 2u);
+            int32_t max_x   = close_x - (int32_t)WM_BTN_WIDTH;
+            int32_t min_x   = max_x - (int32_t)WM_BTN_WIDTH;
+            int32_t cap_y   = 40 + (int32_t)(WM_BTN_HEIGHT / 2u);
+            int32_t task_y  = (int32_t)fb_h - 10;
+            int32_t sx, sy;
+            uint8_t sb;
+
+            sx = 200; sy = task_y; sb = 1u;
+            compositor_test_dispatch_mouse_batch(&sx, &sy, &sb, 1);
+            sx = min_x; sy = cap_y; sb = 1u;
+            compositor_test_dispatch_mouse_batch(&sx, &sy, &sb, 1);
+            TEST_ASSERT((wm_get_window_flags(hc) & WM_FLAG_MINIMIZED) == 0u,
+                        "separate-batch held drag from taskbar onto minimize does not minimize");
+            sx = max_x; sy = cap_y; sb = 1u;
+            compositor_test_dispatch_mouse_batch(&sx, &sy, &sb, 1);
+            TEST_ASSERT((wm_get_window_flags(hc) & WM_FLAG_MAXIMIZED) == 0u,
+                        "separate-batch held drag from taskbar onto maximize does not maximize");
+            sx = close_x; sy = cap_y; sb = 1u;
+            compositor_test_dispatch_mouse_batch(&sx, &sy, &sb, 1);
+            TEST_ASSERT(wm_get_window_generation(hc) != 0u,
+                        "separate-batch held drag from taskbar onto close does not close");
+            sx = close_x; sy = cap_y; sb = 0u;
+            compositor_test_dispatch_mouse_batch(&sx, &sy, &sb, 1);
+
+            /* Multi-button chord 3(taskbar)->2(release L)->3(press L over client)->1(release R over close) */
+            sx = 200; sy = task_y; sb = 3u;
+            compositor_test_dispatch_mouse_batch(&sx, &sy, &sb, 1);
+            TEST_ASSERT_EQ((uint64_t)wm_test_get_last_buttons(), (uint64_t)MOUSE_BTN_RIGHT,
+                           "desktop-owned left chord forwards only unowned non-left bits to WM");
+            sx = 200; sy = task_y; sb = 2u;
+            compositor_test_dispatch_mouse_batch(&sx, &sy, &sb, 1);
+            TEST_ASSERT_EQ((uint64_t)wm_test_get_last_buttons(), (uint64_t)MOUSE_BTN_RIGHT,
+                           "releasing desktop-owned left preserves right button mask to WM");
+            sx = 100; sy = 100; sb = 3u; /* legitimate left press over client area */
+            compositor_test_dispatch_mouse_batch(&sx, &sy, &sb, 1);
+            TEST_ASSERT_EQ((uint64_t)wm_test_get_last_buttons(), 3u,
+                           "subsequent non-desktop left+right chord reaches WM unmasked");
+            sx = close_x; sy = cap_y; sb = 1u; /* move onto close while left held, release right */
+            compositor_test_dispatch_mouse_batch(&sx, &sy, &sb, 1);
+            TEST_ASSERT_EQ((uint64_t)wm_test_get_last_buttons(), (uint64_t)MOUSE_BTN_LEFT,
+                           "releasing right over close forwards only held left to WM");
+            TEST_ASSERT(wm_get_window_generation(hc) != 0u,
+                        "multi-button chord 3(taskbar)->2->3(client)->1(close) does not close window");
+            sx = close_x; sy = cap_y; sb = 0u;
+            compositor_test_dispatch_mouse_batch(&sx, &sy, &sb, 1);
+
+            /* Same-batch drag-away-and-back excursion (A->B->A + release) must cancel
+             * double-click so a second click within 300ms does NOT maximize. */
+            wm_cancel_dblclick();
+            {
+                int32_t ex_x[4] = { tb_x, tb_x + 20, tb_x, tb_x };
+                int32_t ex_y[4] = { tb_y, tb_y, tb_y, tb_y };
+                uint8_t ex_b[4] = { 1u, 1u, 1u, 0u };
+                compositor_test_dispatch_mouse_batch(ex_x, ex_y, ex_b, 4);
+                compositor_test_dispatch_mouse_batch(b1_x, b1_y, b1_b, 2);
+                TEST_ASSERT((wm_get_window_flags(hc) & WM_FLAG_MAXIMIZED) == 0u,
+                            "same-batch drag-away-and-back excursion cancels double-click maximize");
+            }
+
+            /* Intervening taskbar click between two titlebar clicks within 300ms
+             * cancels the armed double-click candidate. */
+            wm_cancel_dblclick();
+            {
+                int32_t tk_x[2] = { 200, 200 };
+                int32_t tk_y[2] = { task_y, task_y };
+                uint8_t tk_b[2] = { 1u, 0u };
+                compositor_test_dispatch_mouse_batch(b1_x, b1_y, b1_b, 2);
+                compositor_test_dispatch_mouse_batch(tk_x, tk_y, tk_b, 2);
+                compositor_test_dispatch_mouse_batch(b1_x, b1_y, b1_b, 2);
+                TEST_ASSERT((wm_get_window_flags(hc) & WM_FLAG_MAXIMIZED) == 0u,
+                            "intervening taskbar click cancels armed titlebar double-click");
+            }
+
+            /* Multi-sample held drag (A->B->C in one batch, still held) must
+             * union drag_dirty_* to cover BOTH original A and final C. */
+            wm_cancel_dblclick();
+            wm_clear_drag_dirty_rect();
+            {
+                int32_t dr_x[3] = { tb_x, tb_x + 80, tb_x + 160 };
+                int32_t dr_y[3] = { tb_y, tb_y, tb_y };
+                uint8_t dr_b[3] = { 1u, 1u, 1u };
+                int32_t drx = 0, dry = 0;
+                uint32_t drw = 0u, drh = 0u;
+                compositor_test_dispatch_mouse_batch(dr_x, dr_y, dr_b, 3);
+                TEST_ASSERT_EQ((uint64_t)wm_get_drag_dirty_rect(&drx, &dry, &drw, &drh), 1u,
+                               "multi-sample held drag publishes drag dirty rect");
+                TEST_ASSERT(drx <= 40 && drx + (int32_t)drw >= 40 + 160 + 240,
+                            "accumulated drag dirty rect covers both origin A and destination C");
+                wm_clear_drag_dirty_rect();
+                /* Release drag cleanly */
+                sx = tb_x + 160; sy = tb_y; sb = 0u;
+                compositor_test_dispatch_mouse_batch(&sx, &sy, &sb, 1);
+            }
+
+            /* Production collection + producer timestamps on both sides of 300ms:
+             * Derive live titlebar coordinates from hc's post-drag geometry and
+             * assert wm_window_at() hits hc before injecting events.
+             * 1) Two clicks 150ms apart (producer clock) maximize even when collected
+             *    in a single delayed compositor poll.
+             * 2) Two clicks 450ms apart (producer clock) do NOT maximize even when
+             *    collected together in one poll. */
+            {
+                int32_t hx = 0, hy = 0;
+                uint32_t hw = 0u, hh = 0u;
+                int32_t cur_tb_x, cur_tb_y, cur_close_x;
+                int32_t omx = 0, omy = 0;
+                uint8_t omb = 0u;
+                int ovf = 0, more = 0;
+
+                TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(hc, &hx, &hy, &hw, &hh), 0u,
+                               "queried live geometry of hc before timing tests");
+                cur_tb_x = hx + 60;
+                cur_tb_y = hy + 12;
+                cur_close_x = hx + (int32_t)hw + (int32_t)(WM_BORDER_WIDTH * 2u) -
+                              (int32_t)(WM_BTN_WIDTH / 2u);
+                TEST_ASSERT_EQ((uint64_t)wm_window_at(cur_tb_x, cur_tb_y), (uint64_t)hc,
+                               "live titlebar probe hits hc");
+
+                wm_cancel_dblclick();
+                compositor_test_reset_mouse_state();
+                mouse_clear_edges();
+                mouse_test_set_clock_ns(1000000000ULL);
+                mouse_inject_state(cur_tb_x, cur_tb_y, 0u);
+                mouse_clear_edges();
+
+                mouse_test_set_clock_ns(1100000000ULL);
+                mouse_inject_state(cur_tb_x, cur_tb_y, MOUSE_BTN_LEFT);
+                mouse_test_set_clock_ns(1120000000ULL);
+                mouse_inject_state(cur_tb_x, cur_tb_y, 0u);
+                mouse_test_set_clock_ns(1250000000ULL);
+                mouse_inject_state(cur_tb_x, cur_tb_y, MOUSE_BTN_LEFT);
+                mouse_test_set_clock_ns(1270000000ULL);
+                mouse_inject_state(cur_tb_x, cur_tb_y, 0u);
+
+                more = compositor_test_collect_and_dispatch(31, &omx, &omy, &omb, &ovf);
+                TEST_ASSERT_EQ((uint64_t)more, 0u, "4 queued transitions drain cleanly in one step");
+                TEST_ASSERT_EQ((uint64_t)ovf, 0u, "4 queued transitions do not overflow");
+                TEST_ASSERT((wm_get_window_flags(hc) & WM_FLAG_MAXIMIZED) != 0u,
+                            "production collection maximizes on 150ms producer-timestamped double-click");
+                wm_restore(hc);
+
+                wm_cancel_dblclick();
+                mouse_clear_edges();
+                mouse_test_set_clock_ns(2000000000ULL);
+                mouse_inject_state(cur_tb_x, cur_tb_y, MOUSE_BTN_LEFT);
+                mouse_test_set_clock_ns(2020000000ULL);
+                mouse_inject_state(cur_tb_x, cur_tb_y, 0u);
+                mouse_test_set_clock_ns(2450000000ULL);
+                mouse_inject_state(cur_tb_x, cur_tb_y, MOUSE_BTN_LEFT);
+                mouse_test_set_clock_ns(2470000000ULL);
+                mouse_inject_state(cur_tb_x, cur_tb_y, 0u);
+
+                (void)compositor_test_collect_and_dispatch(31, &omx, &omy, &omb, &ovf);
+                TEST_ASSERT((wm_get_window_flags(hc) & WM_FLAG_MAXIMIZED) == 0u,
+                            "production collection rejects 450ms producer-timestamped clicks");
+
+                /* Held-movement excursion A->B->A->release through producer ring
+                 * cancels double-click even before compositor collection. */
+                wm_cancel_dblclick();
+                mouse_clear_edges();
+                mouse_test_set_clock_ns(3000000000ULL);
+                mouse_inject_state(cur_tb_x, cur_tb_y, MOUSE_BTN_LEFT);
+                mouse_test_set_clock_ns(3010000000ULL);
+                mouse_inject_state(cur_tb_x + 24, cur_tb_y, MOUSE_BTN_LEFT);
+                mouse_test_set_clock_ns(3020000000ULL);
+                mouse_inject_state(cur_tb_x, cur_tb_y, MOUSE_BTN_LEFT);
+                mouse_test_set_clock_ns(3030000000ULL);
+                mouse_inject_state(cur_tb_x, cur_tb_y, 0u);
+                mouse_test_set_clock_ns(3120000000ULL);
+                mouse_inject_state(cur_tb_x, cur_tb_y, MOUSE_BTN_LEFT);
+                mouse_test_set_clock_ns(3140000000ULL);
+                mouse_inject_state(cur_tb_x, cur_tb_y, 0u);
+                (void)compositor_test_collect_and_dispatch(31, &omx, &omy, &omb, &ovf);
+                TEST_ASSERT((wm_get_window_flags(hc) & WM_FLAG_MAXIMIZED) == 0u,
+                            "producer held-move excursion A->B->A cancels double-click");
+
+                /* Partial drains (30 and 31 transitions) plus intervening held
+                 * arrivals between partial drains keep chronological timestamps
+                 * and order; overflow with left held over close suppresses the
+                 * held button without destroying hc. */
+                {
+                    struct mouse_edge_event evs[31];
+                    struct mouse_state ms;
+                    int ne1, ne2, m1 = 0, m2 = 0, o1 = 0, o2 = 0;
+                    int t;
+
+                    mouse_clear_edges();
+                    mouse_inject_state(cur_tb_x, cur_tb_y, 0u);
+                    mouse_clear_edges();
+                    for (t = 0; t < 31; t++) {
+                        mouse_test_set_clock_ns(4000000000ULL + (uint64_t)t * 1000000ULL);
+                        mouse_inject_state(cur_tb_x, cur_tb_y, (t & 1) ? 0u : MOUSE_BTN_LEFT);
+                    }
+                    ne1 = mouse_drain_edges_and_state(evs, 30, &ms, &m1, &o1);
+                    TEST_ASSERT_EQ((uint64_t)ne1, 30u, "partial drain of 31 edges returns 30");
+                    TEST_ASSERT_EQ((uint64_t)m1, 1u, "partial drain of 31 edges reports more=1");
+                    TEST_ASSERT_EQ((uint64_t)o1, 0u, "31 transitions fit ring without overflow");
+                    ne2 = mouse_drain_edges_and_state(evs, 30, &ms, &m2, &o2);
+                    TEST_ASSERT_EQ((uint64_t)ne2, 1u, "second drain returns final 31st edge in order");
+                    TEST_ASSERT_EQ((uint64_t)m2, 0u, "second drain exhausts queue");
+                    TEST_ASSERT_EQ((uint64_t)evs[0].buttons, (uint64_t)MOUSE_BTN_LEFT,
+                                   "31st edge preserves final press state");
+
+                    /* Intervening held arrivals between partial drains:
+                     * press@100, move@120, move@110 -> drain 2 (press + 120),
+                     * leaving 110 queued -> arrive 130, 125 -> drain rest must
+                     * yield chronological 130 then 125 (never 125 before 130). */
+                    mouse_clear_edges();
+                    mouse_inject_state(100, cur_tb_y, 0u);
+                    mouse_clear_edges();
+                    mouse_test_set_clock_ns(4500000000ULL);
+                    mouse_inject_state(100, cur_tb_y, MOUSE_BTN_LEFT);
+                    mouse_test_set_clock_ns(4510000000ULL);
+                    mouse_inject_state(120, cur_tb_y, MOUSE_BTN_LEFT);
+                    mouse_test_set_clock_ns(4520000000ULL);
+                    mouse_inject_state(110, cur_tb_y, MOUSE_BTN_LEFT);
+                    ne1 = mouse_drain_edges_and_state(evs, 2, &ms, &m1, &o1);
+                    TEST_ASSERT_EQ((uint64_t)ne1, 2u, "split drain pops press and excursion");
+                    TEST_ASSERT_EQ((uint64_t)m1, 1u, "split drain leaves latest slot queued");
+                    mouse_test_set_clock_ns(4530000000ULL);
+                    mouse_inject_state(130, cur_tb_y, MOUSE_BTN_LEFT);
+                    mouse_test_set_clock_ns(4540000000ULL);
+                    mouse_inject_state(125, cur_tb_y, MOUSE_BTN_LEFT);
+                    ne2 = mouse_drain_edges_and_state(evs, 8, &ms, &m2, &o2);
+                    TEST_ASSERT_EQ((uint64_t)ne2, 2u, "remaining held events drain in order");
+                    TEST_ASSERT(evs[0].x == 130 && evs[1].x == 125 &&
+                                evs[0].ts_ns < evs[1].ts_ns,
+                                "intervening held arrivals keep chronological order after partial drain");
+
+                    /* Repeated outward-and-back oscillations (40 cycles) during
+                     * a single hold must stay strictly bounded to <= 4 ring
+                     * entries (press, farthest excursion, latest, release) with
+                     * zero overflow. */
+                    mouse_clear_edges();
+                    mouse_inject_state(100, cur_tb_y, 0u);
+                    mouse_clear_edges();
+                    mouse_test_set_clock_ns(4600000000ULL);
+                    mouse_inject_state(100, cur_tb_y, MOUSE_BTN_LEFT);
+                    for (t = 1; t <= 40; t++) {
+                        mouse_test_set_clock_ns(4600000000ULL + (uint64_t)(t * 2) * 100000ULL);
+                        mouse_inject_state(100 + t, cur_tb_y, MOUSE_BTN_LEFT);
+                        mouse_test_set_clock_ns(4600000000ULL + (uint64_t)(t * 2 + 1) * 100000ULL);
+                        mouse_inject_state(100, cur_tb_y, MOUSE_BTN_LEFT);
+                    }
+                    mouse_test_set_clock_ns(4700000000ULL);
+                    mouse_inject_state(100, cur_tb_y, 0u);
+                    ne1 = mouse_drain_edges_and_state(evs, 31, &ms, &m1, &o1);
+                    TEST_ASSERT_EQ((uint64_t)o1, 0u,
+                                   "40 outward-and-back oscillations do not overflow mouse ring");
+                    TEST_ASSERT_EQ((uint64_t)ne1, 4u,
+                                   "40 oscillations coalesce to press, farthest, latest, release");
+                    TEST_ASSERT(evs[1].x == 140 && evs[2].x == 100 && evs[3].buttons == 0u,
+                                "coalesced oscillation preserves max excursion 140, return 100, and release");
+
+                    /* Overflow at 33 transitions ending with LEFT held over
+                     * hc's close button must NOT manufacture a fresh click or
+                     * destroy hc. */
+                    mouse_clear_edges();
+                    mouse_inject_state(cur_close_x, cur_tb_y, 0u);
+                    mouse_clear_edges();
+                    for (t = 0; t < 33; t++) {
+                        mouse_test_set_clock_ns(5000000000ULL + (uint64_t)t * 1000000ULL);
+                        mouse_inject_state(cur_close_x, cur_tb_y, (t & 1) ? 0u : MOUSE_BTN_LEFT);
+                    }
+                    (void)compositor_test_collect_and_dispatch(31, &omx, &omy, &omb, &ovf);
+                    TEST_ASSERT_EQ((uint64_t)ovf, 1u,
+                                   "33 transitions report overflow and resync cleanly");
+                    TEST_ASSERT_EQ((uint64_t)omb, (uint64_t)MOUSE_BTN_LEFT,
+                                   "overflow recovery reports live held button state");
+                    TEST_ASSERT(wm_get_window_generation(hc) != 0u,
+                                "overflow with left held over close button does not destroy window");
+                    /* Subsequent held move over close stays suppressed until physical release */
+                    mouse_test_set_clock_ns(5100000000ULL);
+                    mouse_inject_state(cur_close_x - 1, cur_tb_y, MOUSE_BTN_LEFT);
+                    (void)compositor_test_collect_and_dispatch(31, &omx, &omy, &omb, &ovf);
+                    TEST_ASSERT(wm_get_window_generation(hc) != 0u,
+                                "suppressed held button over close never fires fresh press");
+                    /* Unchanged-position physical release clears suppression so
+                     * a subsequent fresh press reaches WM cleanly. */
+                    mouse_test_set_clock_ns(5110000000ULL);
+                    mouse_inject_state(cur_close_x - 1, cur_tb_y, 0u);
+                    (void)compositor_test_collect_and_dispatch(31, &omx, &omy, &omb, &ovf);
+                    mouse_test_set_clock_ns(5120000000ULL);
+                    mouse_inject_state(cur_tb_x, cur_tb_y, MOUSE_BTN_LEFT);
+                    (void)compositor_test_collect_and_dispatch(31, &omx, &omy, &omb, &ovf);
+                    TEST_ASSERT_EQ((uint64_t)wm_test_get_last_buttons(), (uint64_t)MOUSE_BTN_LEFT,
+                                   "physical release at unchanged coords clears overflow suppression");
+                    mouse_test_set_clock_ns(5130000000ULL);
+                    mouse_inject_state(cur_tb_x, cur_tb_y, 0u);
+                    (void)compositor_test_collect_and_dispatch(31, &omx, &omy, &omb, &ovf);
+                }
+
+                /* VirtIO tablet report boundary: press + SYN_REPORT + release +
+                 * SYN_REPORT arriving before one poll preserves both ordered,
+                 * timestamped transitions in mouse_drain_edges_and_state(). */
+                {
+                    struct mouse_edge_event vevs[8];
+                    struct mouse_state vms;
+                    int vn, vm = 0, vo = 0;
+
+                    mouse_clear_edges();
+                    mouse_inject_state(cur_tb_x, cur_tb_y, 0u);
+                    mouse_clear_edges();
+
+                    mouse_test_set_clock_ns(6000000000ULL);
+                    virtio_input_test_inject_event(EV_ABS, ABS_X, 16384u);
+                    virtio_input_test_inject_event(EV_ABS, ABS_Y, 16384u);
+                    virtio_input_test_inject_event(EV_KEY, BTN_LEFT, 1u);
+                    virtio_input_test_inject_event(EV_SYN, SYN_REPORT, 0u);
+
+                    mouse_test_set_clock_ns(6050000000ULL);
+                    virtio_input_test_inject_event(EV_KEY, BTN_LEFT, 0u);
+                    virtio_input_test_inject_event(EV_SYN, SYN_REPORT, 0u);
+
+                    vn = mouse_drain_edges_and_state(vevs, 8, &vms, &vm, &vo);
+                    TEST_ASSERT_EQ((uint64_t)vn, 2u,
+                                   "VirtIO press+release SYN_REPORT pair preserves both transitions");
+                    TEST_ASSERT_EQ((uint64_t)vevs[0].buttons, (uint64_t)MOUSE_BTN_LEFT,
+                                   "first VirtIO transition is press");
+                    TEST_ASSERT_EQ(vevs[0].ts_ns, 6000000000ULL,
+                                   "first VirtIO transition carries report timestamp");
+                    TEST_ASSERT_EQ((uint64_t)vevs[1].buttons, 0u,
+                                   "second VirtIO transition is release");
+                    TEST_ASSERT_EQ(vevs[1].ts_ns, 6050000000ULL,
+                                   "second VirtIO transition carries report timestamp");
+                }
+
+                mouse_test_set_clock_ns(0ULL);
+                mouse_clear_edges();
+            }
+
+            /* Minimize followed by drag on another window must still require a
+             * full swap (drag_force_full_swap not lost by subsequent drag).
+             * Use wm_test_create_window_ex with WM_DEFAULT_FLAGS (boot tests
+             * run before wm_init), start in the free titlebar area (offset 20,
+             * left of the Minimize button at offset 44), and verify h2 stays
+             * visible and actually moved during drag (including opposite-
+             * direction edge-clamped coalesced vs ordered drag parity). */
+            {
+                int32_t h2_x0 = (fb_w >= 472u) ? 260 : 60;
+                int h2 = wm_test_create_window_ex("WMMinDrag2", h2_x0, 40, 180, 120,
+                                                  WM_DEFAULT_FLAGS);
+                int32_t drx = 0, dry = 0, mx2 = 0, my2 = 0;
+                uint32_t drw = 0u, drh = 0u, mw2 = 0u, mh2 = 0u;
+                TEST_ASSERT(h2 >= 0, "created second draggable window for minimize+drag test");
+                wm_clear_drag_dirty_rect();
+                wm_minimize(hc);
+                {
+                    int32_t d2x[2] = { h2_x0 + 20, h2_x0 + 50 };
+                    int32_t d2y[2] = { 40 + 12, 40 + 12 };
+                    uint8_t d2b[2] = { 1u, 1u };
+                    compositor_test_dispatch_mouse_batch(d2x, d2y, d2b, 2);
+                    TEST_ASSERT((wm_get_window_flags(h2) & WM_FLAG_MINIMIZED) == 0u,
+                                "free-titlebar drag press does not hit minimize button");
+                    TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(h2, &mx2, &my2, &mw2, &mh2), 0u,
+                                   "queried h2 geometry after drag");
+                    TEST_ASSERT_EQ((uint64_t)mx2, (uint64_t)(h2_x0 + 30),
+                                   "second window actually moved during minimize+drag test");
+                    TEST_ASSERT_EQ((uint64_t)wm_get_drag_dirty_rect(&drx, &dry, &drw, &drh), 0u,
+                                   "minimize followed by drag forces full swap instead of partial");
+                    sx = h2_x0 + 50; sy = 40 + 12; sb = 0u;
+                    compositor_test_dispatch_mouse_batch(&sx, &sy, &sb, 1);
+                }
+                /* Opposite-direction edge-clamped drag parity (ordered vs
+                 * coalesced) + combined move-with-release:
+                 * Start at x=40, grab at x=60 -> move to x=0 (dist 60, clamps
+                 * window to x=0) -> move to x=260 (dist 200 > 60, replaces
+                 * excursion in ring) -> move to x=100 (final x=80) -> release.
+                 * Both ordered (drain each step) and coalesced (single drain)
+                 * must land at identical final x=80. */
+                {
+                    int32_t omx = 0, omy = 0, gx_ord = 0, gx_coal = 0, gy = 0;
+                    uint32_t gw = 0u, gh = 0u;
+                    uint8_t omb = 0u;
+                    int ovf = 0;
+                    int h3 = wm_test_create_window_ex("WMEdgeParity", 40, 40, 180, 120,
+                                                      WM_DEFAULT_FLAGS);
+                    TEST_ASSERT(h3 >= 0, "created window for ordered-vs-coalesced edge-clamp parity");
+
+                    /* 1) Ordered: drain after every sample and assert edge clamp x=0 */
+                    mouse_clear_edges();
+                    compositor_test_reset_mouse_state();
+                    mouse_inject_state(60, 52, 0u);
+                    mouse_clear_edges();
+                    mouse_inject_state(60, 52, MOUSE_BTN_LEFT);
+                    (void)compositor_test_collect_and_dispatch(31, &omx, &omy, &omb, &ovf);
+                    mouse_inject_state(0, 52, MOUSE_BTN_LEFT);
+                    (void)compositor_test_collect_and_dispatch(31, &omx, &omy, &omb, &ovf);
+                    TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(h3, &gx_ord, &gy, &gw, &gh), 0u,
+                                   "queried h3 at left-edge clamp");
+                    TEST_ASSERT_EQ((uint64_t)gx_ord, 0u, "ordered drag clamps h3 to left edge x=0");
+                    mouse_inject_state(260, 52, MOUSE_BTN_LEFT);
+                    (void)compositor_test_collect_and_dispatch(31, &omx, &omy, &omb, &ovf);
+                    mouse_inject_state(100, 52, MOUSE_BTN_LEFT);
+                    (void)compositor_test_collect_and_dispatch(31, &omx, &omy, &omb, &ovf);
+                    mouse_inject_state(100, 52, 0u);
+                    (void)compositor_test_collect_and_dispatch(31, &omx, &omy, &omb, &ovf);
+                    TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(h3, &gx_ord, &gy, &gw, &gh), 0u,
+                                   "queried h3 after ordered drag");
+                    TEST_ASSERT_EQ((uint64_t)gx_ord, 80u, "ordered drag finishes at x=80");
+                    wm_destroy_window(h3);
+                    wm_test_cleanup_reg_title("WMEdgeParity");
+
+                    /* 2) Verify retained producer entries for the exact
+                     * opposite-direction sequence: press@60, held@260 (farthest
+                     * excursion), held@100 (latest), release@100, no overflow. */
+                    {
+                        struct mouse_edge_event pevs[8];
+                        struct mouse_state pms;
+                        int pn, pm = 0, po = 0;
+                        mouse_clear_edges();
+                        mouse_inject_state(60, 52, 0u);
+                        mouse_clear_edges();
+                        mouse_inject_state(60, 52, MOUSE_BTN_LEFT);
+                        mouse_inject_state(0, 52, MOUSE_BTN_LEFT);
+                        mouse_inject_state(260, 52, MOUSE_BTN_LEFT);
+                        mouse_inject_state(100, 52, MOUSE_BTN_LEFT);
+                        mouse_inject_state(100, 52, 0u);
+                        pn = mouse_drain_edges_and_state(pevs, 8, &pms, &pm, &po);
+                        TEST_ASSERT_EQ((uint64_t)po, 0u, "opposite-direction sequence does not overflow");
+                        TEST_ASSERT_EQ((uint64_t)pn, 4u, "opposite-direction sequence retains 4 entries");
+                        TEST_ASSERT(pevs[0].x == 60 && pevs[0].buttons == MOUSE_BTN_LEFT &&
+                                    pevs[1].x == 260 && pevs[1].buttons == MOUSE_BTN_LEFT &&
+                                    pevs[2].x == 100 && pevs[2].buttons == MOUSE_BTN_LEFT &&
+                                    pevs[3].x == 100 && pevs[3].buttons == 0u,
+                                    "producer retains press@60, farthest@260, latest@100, release@100");
+                    }
+
+                    /* 3) Coalesced: identical gesture from x=40 in one drain */
+                    h3 = wm_test_create_window_ex("WMEdgeParity", 40, 40, 180, 120,
+                                                  WM_DEFAULT_FLAGS);
+                    TEST_ASSERT(h3 >= 0, "recreated window for coalesced parity pass");
+                    mouse_clear_edges();
+                    compositor_test_reset_mouse_state();
+                    mouse_inject_state(60, 52, 0u);
+                    mouse_clear_edges();
+                    mouse_inject_state(60, 52, MOUSE_BTN_LEFT);
+                    mouse_inject_state(0, 52, MOUSE_BTN_LEFT);
+                    mouse_inject_state(260, 52, MOUSE_BTN_LEFT);
+                    mouse_inject_state(100, 52, MOUSE_BTN_LEFT);
+                    mouse_inject_state(100, 52, 0u);
+                    (void)compositor_test_collect_and_dispatch(31, &omx, &omy, &omb, &ovf);
+                    TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(h3, &gx_coal, &gy, &gw, &gh), 0u,
+                                   "queried h3 after coalesced drag");
+                    TEST_ASSERT_EQ((uint64_t)gx_coal, (uint64_t)gx_ord,
+                                   "coalesced and ordered opposite-direction edge-clamped drags match at x=80");
+
+                    /* 4) Combined movement + release in a single packet moves window */
+                    mouse_clear_edges();
+                    mouse_inject_state(100, 52, MOUSE_BTN_LEFT);
+                    mouse_inject_state(140, 52, 0u);
+                    (void)compositor_test_collect_and_dispatch(31, &omx, &omy, &omb, &ovf);
+                    TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(h3, &gx_coal, &gy, &gw, &gh), 0u,
+                                   "queried h3 after combined move+release");
+                    TEST_ASSERT_EQ((uint64_t)gx_coal, 120u,
+                                   "combined movement reported with button release updates drag geometry");
+
+                    wm_destroy_window(h3);
+                    wm_test_cleanup_reg_title("WMEdgeParity");
+
+                    /* 5) Stationary click+release on an oversized window at x=50
+                     * must NOT clamp or reposition the window. */
+                    h3 = wm_test_create_window_ex("WMOversizeStay", 50, 40,
+                                                  fb_w + 32u, 120, WM_DEFAULT_FLAGS);
+                    TEST_ASSERT(h3 >= 0, "created oversized window at x=50");
+                    mouse_clear_edges();
+                    compositor_test_reset_mouse_state();
+                    mouse_inject_state(70, 52, 0u);
+                    mouse_clear_edges();
+                    mouse_inject_state(70, 52, MOUSE_BTN_LEFT);
+                    mouse_inject_state(70, 52, 0u);
+                    (void)compositor_test_collect_and_dispatch(31, &omx, &omy, &omb, &ovf);
+                    TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(h3, &gx_coal, &gy, &gw, &gh), 0u,
+                                   "queried oversized window after stationary click");
+                    TEST_ASSERT_EQ((uint64_t)gx_coal, 50u,
+                                   "stationary titlebar release leaves oversized window at x=50");
+                    wm_destroy_window(h3);
+                    wm_test_cleanup_reg_title("WMOversizeStay");
+
+                    /* 6) Hovering an unfocused window's Close button then
+                     * dragging an already-focused disjoint window in one batch
+                     * must clear the Close hover and force a full swap
+                     * (wm_get_drag_dirty_rect == 0) so the cleared Close hover
+                     * highlight is never stranded. */
+                    {
+                        uint8_t ch = 0u, xh = 0u, nh = 0u;
+                        int h_unfoc, h_foc;
+                        int32_t uclose_x = 20 + 180 + (int32_t)(WM_BORDER_WIDTH * 2u) -
+                                           (int32_t)(WM_BTN_WIDTH / 2u);
+                        int32_t fx = 0, fy = 0, drx2 = 0, dry2 = 0;
+                        uint32_t fw = 0u, fh = 0u, drw2 = 0u, drh2 = 0u;
+
+                        wm_test_set_screen_size(800u, 600u);
+                        h_unfoc = wm_test_create_window_ex("WMHoverUnfoc", 20, 40,
+                                                           180, 120, WM_DEFAULT_FLAGS);
+                        h_foc   = wm_test_create_window_ex("WMHoverFoc", 260, 40,
+                                                           180, 120, WM_DEFAULT_FLAGS);
+                        TEST_ASSERT(h_unfoc >= 0 && h_foc >= 0,
+                                    "created disjoint windows for hover+drag full-swap test");
+                        wm_test_set_focused(h_foc);
+                        /* Hover unfocused Close button, assert hover armed, then clear damage */
+                        wm_handle_mouse_at(uclose_x, 52, 0u, 0ULL);
+                        wm_test_get_button_hover(h_unfoc, &ch, &xh, &nh);
+                        TEST_ASSERT_EQ((uint64_t)ch, 1u,
+                                       "unfocused Close hover armed before disjoint drag");
+                        wm_clear_drag_dirty_rect();
+                        /* Press and move already-focused h_foc in one batch */
+                        {
+                            int32_t hx_b[2] = { 280, 310 };
+                            int32_t hy_b[2] = { 52, 52 };
+                            uint8_t hb_b[2] = { 1u, 1u };
+                            compositor_test_reset_mouse_state();
+                            compositor_test_dispatch_mouse_batch(hx_b, hy_b, hb_b, 2);
+                        }
+                        wm_test_get_button_hover(h_unfoc, &ch, &xh, &nh);
+                        TEST_ASSERT_EQ((uint64_t)ch, 0u,
+                                       "unfocused Close hover cleared by disjoint drag");
+                        TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(h_foc, &fx, &fy, &fw, &fh), 0u,
+                                       "queried h_foc after hover+drag");
+                        TEST_ASSERT_EQ((uint64_t)fx, 290u, "h_foc actually moved during hover+drag");
+                        TEST_ASSERT_EQ((uint64_t)wm_get_drag_dirty_rect(&drx2, &dry2, &drw2, &drh2), 0u,
+                                       "clearing another window caption hover forces full swap during drag");
+                        wm_handle_mouse_at(310, 52, 0u, 0ULL);
+                        wm_clear_drag_dirty_rect();
+                        wm_destroy_window(h_foc);
+                        wm_destroy_window(h_unfoc);
+                        wm_test_cleanup_reg_title("WMHoverFoc");
+                        wm_test_cleanup_reg_title("WMHoverUnfoc");
+                        wm_test_set_screen_size(fb_w, fb_h);
+                    }
+
+                    /* 7) Completed titlebar drag persists normal Placement so
+                     * destroying and recreating the window restores the dragged
+                     * coordinates without any intervening min/max/restore. */
+                    {
+                        int hd, hd2;
+                        int32_t dx_end = 0, dy_end = 0;
+                        uint32_t dw_end = 0u, dh_end = 0u;
+                        wm_test_cleanup_reg_title("WMDragPersist");
+                        wm_test_set_screen_size(800u, 600u);
+                        hd = wm_test_create_window_ex("WMDragPersist", 40, 40,
+                                                      180, 120, WM_DEFAULT_FLAGS);
+                        TEST_ASSERT(hd >= 0, "created window for drag persistence test");
+                        compositor_test_reset_mouse_state();
+                        {
+                            int32_t dpx[3] = { 60, 140, 140 };
+                            int32_t dpy[3] = { 52, 92, 92 };
+                            uint8_t dpb[3] = { 1u, 1u, 0u };
+                            compositor_test_dispatch_mouse_batch(dpx, dpy, dpb, 3);
+                        }
+                        wm_destroy_window(hd);
+                        hd2 = wm_test_create_window_ex("WMDragPersist", 40, 40,
+                                                       180, 120, WM_DEFAULT_FLAGS);
+                        TEST_ASSERT(hd2 >= 0, "recreated window after completed drag");
+                        TEST_ASSERT_EQ((uint64_t)wm_get_window_rect(hd2, &dx_end, &dy_end, &dw_end, &dh_end), 0u,
+                                       "queried recreated window rect after drag");
+                        TEST_ASSERT(dx_end == 120 && dy_end == 80,
+                                    "completed titlebar drag persists Placement across destroy and recreate");
+                        wm_destroy_window(hd2);
+                        wm_test_cleanup_reg_title("WMDragPersist");
+                        wm_test_set_screen_size(fb_w, fb_h);
+                    }
+                }
+                wm_clear_drag_dirty_rect();
+                wm_restore(hc);
+                wm_destroy_window(h2);
+                wm_test_cleanup_reg_title("WMMinDrag2");
+            }
+        }
+
+        wm_destroy_window(hc);
+        wm_test_cleanup_reg_title("WMCompBatchTest");
+    }
+
+    wm_flush_transition_logs();
+    wm_test_reset();
+}
+
 void test_register_desktop(void)
 {
     test_suite_register_cat("Desktop: fb_snapshot_size nonzero",
@@ -4235,6 +5878,16 @@ void test_register_desktop(void)
                             test_input_terminal_launch_and_reap_lifecycle, TEST_CAT_DESKTOP);
     test_suite_register_cat("Desktop: Ctrl+C shell cancel, overflow refusal, wrapped backspace, dispatch rc",
                             test_input_ctrl_c_overflow_wrap_and_dispatch_rc, TEST_CAT_DESKTOP);
+    test_suite_register_cat("Desktop: WM minimize/maximize/restore lifecycle, geometry, OOM rollback",
+                            test_wm_minimize_maximize_restore_lifecycle, TEST_CAT_DESKTOP);
+    test_suite_register_cat("Desktop: WM titlebar double-click, caption buttons, drag guard, dialog",
+                            test_wm_titlebar_dblclick_buttons_and_drag_guard, TEST_CAT_DESKTOP);
+    test_suite_register_cat("Desktop: WM Registry persist/restore (max->min->restart + partial key)",
+                            test_wm_registry_persist_and_restore_states, TEST_CAT_DESKTOP);
+    test_suite_register_cat("Desktop: WM minimize focus_rev isolation + destroy drag/control teardown",
+                            test_wm_minimize_stale_input_and_destroy_teardown, TEST_CAT_DESKTOP);
+    test_suite_register_cat("Desktop: WM bottom clip, taskbar overflow restore, terminal resize reflow",
+                            test_wm_blit_clip_taskbar_overflow_and_term_resize, TEST_CAT_DESKTOP);
 }
 
 #endif /* KERNEL_TESTS */
