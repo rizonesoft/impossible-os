@@ -617,10 +617,10 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
 
 - [/] Successful enqueue frees the worker's request and releases the object twice
   - P1, reconciliation pass at `2a4d479d6`, `src/kernel/ob/handle_table.c:479-501`
-  - Reconciled (`52aa17ec7`): removed `kmalloc`'d `ob_async_close_req`; embedded `close_work`/`close_done`/`close_queued` directly in `FILE_OBJECT` (`include/kernel/ob/ob_file.h`) and switched to `workqueue_enqueue_item()` honoring nonzero success with exclusive handle-ref transfer to `sys_wq`; added `test_sched_async_file_close_pool_exhausted_and_once` in `src/kernel/test/test_sched.c` (awaiting Orchestrator runtime execution).
+  - Reconciled (`52aa17ec7`, replaced by `a76d719ac`): replaced the entire deferred `sys_wq` close machinery with synchronous non-cancellable `ObpFreeHandle()` (`thread_cancel_disable`/`thread_cancel_enable` + `OBJ_SLOT_RESERVED` held until `on_close` and `ObDereferenceObject` finish; zero queue, zero allocation, zero worker); proven by `test_sched_sync_noncancellable_last_close` (observable pipe close with `sys_wq = NULL`, `ob_file_test_close_count` delta == 1, `ref_count == 1`, EOF, and live `NtTerminateThread` deferral during `thread_cancel_disable`), awaiting Orchestrator runtime execution.
 - [/] Workqueue exhaustion waits forever for an unsubmitted close
   - P1, reconciliation pass at `2a4d479d6`, `src/kernel/ob/handle_table.c:477-494`
-  - Reconciled (`52aa17ec7`, test updated in `89867c62b`): embedded caller-owned `work_item_t close_work` in `FILE_OBJECT` and used `workqueue_enqueue_item()`, which never takes a 64-node pool slot; `test_sched_async_file_close_pool_exhausted_and_once` tests 64-node pool exhaustion on a worker-less isolated queue fixture and separately tests real pipe `ObpFreeHandle` on `sys_wq` (awaiting Orchestrator runtime execution).
+  - Reconciled (`52aa17ec7`, replaced by `a76d719ac`): `ObpFreeHandle()` no longer uses `sys_wq` or any workqueue at all (synchronous non-cancellable close in the closing thread); `test_sched_sync_noncancellable_last_close` proves completion with `sys_wq = NULL`, awaiting Orchestrator runtime execution.
 - [/] Allocation failure restores the original cancellable last-close gap
   - P1, reconciliation pass at `2a4d479d6`, `src/kernel/ob/handle_table.c:416-437`
   - Reconciled (`52aa17ec7`): zero `kmalloc` in `ObpFreeHandle()` (storage lives inside `FILE_OBJECT` for its lifetime), eliminating the OOM fallback path entirely.
@@ -719,7 +719,7 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
   - Reconciled (`130293026`): `sched_thread_cleanup_wait_state()` now calls `event_set(&((EVENT_OBJECT *)io_ev)->event)` before `ObDereferenceObject(io_ev)` when claiming `thr->nt_io_comp_event`, guaranteeing the event is signaled exactly once across normal completion or retirement; completion-boundary cancellation runtime test is not yet implemented.
 - [/] The regression still cannot establish exactly-once close execution
   - P3, reconciliation pass at `d682089d6`, `src/kernel/test/test_sched.c:4537-4552`
-  - Reconciled (`130293026`): added `#ifdef KERNEL_TESTS ob_file_test_close_count()` in `src/kernel/ob/ob_file.c` and asserted `delta == 1u` across `ObpFreeHandle()` in `test_sched_async_file_close_pool_exhausted_and_once`; delayed-completion and active-I/O cancellation runtime tests remain unimplemented and full suite execution awaits Orchestrator.
+  - Reconciled (`130293026`, completed by `a76d719ac`): `test_sched_sync_noncancellable_last_close` asserts `ob_file_test_close_count()` delta == 1, `ref_count == 1`, `pipe_read == 0` (EOF) with `sys_wq = NULL`, and live `NtTerminateThread` deferral during `thread_cancel_disable()` until region completion; full suite execution awaits Orchestrator.
 - [/] The reconciliation record still describes superseded behavior and missing tests
   - P3, reconciliation pass at `d682089d6`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:636-682`
   - Reconciled: marked lines 636 and 651 explicitly superseded by `89867c62b`, marked lines 661 and 676 regressions as not yet implemented, updated line 682 to reflect stdout tracking in `130293026`, and kept all unimplemented runtime tests distinct from pending Orchestrator execution.
