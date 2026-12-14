@@ -89,6 +89,7 @@ int sem_trywait(semaphore_t *s);
 /* Decrement the semaphore with a monotonic millisecond timeout.
  * Returns 1 if acquired before deadline, 0 on timeout. */
 int sem_wait_timeout(semaphore_t *s, uint32_t timeout_ms);
+int sem_wait_deadline(semaphore_t *s, uint64_t deadline_ns);
 
 /* Subscribe/unsubscribe a multi-object wait block on this semaphore. */
 void sem_sub_attach(semaphore_t *s, struct sched_wait_sub *sub);

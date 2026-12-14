@@ -848,24 +848,22 @@ void mutex_release_on_retire(mutex_t *m, struct thread *thr)
     spin_unlock_irqrestore(&m->guard, rflags);
 }
 
-int mutex_lock_timeout(mutex_t *m, uint32_t timeout_ms)
+int mutex_lock_deadline(mutex_t *m, uint64_t deadline)
 {
     struct task *cur = task_current();
     struct thread *thr = thread_current();
-    uint64_t deadline;
     int res = 0;
 
     ASSERT_IRQL_PASSIVE_OR_APC();
 
-    if (mutex_trylock(m))
+    if (mutex_trylock_before(m, deadline))
         return 1;
-    if (timeout_ms == 0)
+    if (deadline == 0ULL || uptime_ns() >= deadline)
         return 0;
 
-    deadline = uptime_ns() + (uint64_t)timeout_ms * 1000000ULL;
     if (!cur || !thr) {
         while (uptime_ns() < deadline) {
-            if (mutex_trylock(m))
+            if (mutex_trylock_before(m, deadline))
                 return 1;
             yield();
         }
@@ -988,6 +986,16 @@ int mutex_lock_timeout(mutex_t *m, uint32_t timeout_ms)
     if (res && m->lock_order > current_max_lock_order)
         current_max_lock_order = m->lock_order;
     return res;
+}
+
+int mutex_lock_timeout(mutex_t *m, uint32_t timeout_ms)
+{
+    ASSERT_IRQL_PASSIVE_OR_APC();
+    if (mutex_trylock(m))
+        return 1;
+    if (timeout_ms == 0)
+        return 0;
+    return mutex_lock_deadline(m, uptime_ns() + (uint64_t)timeout_ms * 1000000ULL);
 }
 
 int mutex_trylock(mutex_t *m)

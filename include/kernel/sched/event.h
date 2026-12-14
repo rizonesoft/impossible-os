@@ -130,6 +130,7 @@ void event_reset(event_t *ev);
  * Returns 0 on timeout.
  * MUST be called from thread context only. */
 int event_wait_timeout(event_t *ev, uint32_t timeout_ms);
+int event_wait_deadline(event_t *ev, uint64_t deadline_ns);
 
 /* Detach a retiring thread from this event's array or overflow queue under
  * ev->lock so slot reuse can never corrupt an active overflow chain. */

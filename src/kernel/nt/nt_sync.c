@@ -1069,7 +1069,7 @@ static void nt_multi_wait_cleanup(struct thread *thr, int timer_armed,
 
 /* ---- Blocking single-object wait on a pinned body ----------------------- */
 static NTSTATUS wait_on_body(void *body, const OBJECT_TYPE *type,
-                             uint32_t timeout_ms)
+                             uint32_t timeout_ms, uint64_t deadline_ns)
 {
     int abandoned = 0;
     int limit = 0;
@@ -1089,10 +1089,12 @@ static NTSTATUS wait_on_body(void *body, const OBJECT_TYPE *type,
             event_wait(ev);
             return STATUS_SUCCESS;
         }
-        /* event_wait_timeout registers on ev AND arms thr->wait_timer via
-         * KeSetTimerNs so signals wake immediately before expiry and late
-         * signals arriving after expiry are not consumed. */
-        return event_wait_timeout(ev, timeout_ms)
+        /* event_wait_deadline registers on ev AND arms thr->wait_timer via
+         * KeSetTimerNs using the caller's paired monotonic deadline so
+         * pre-deadline signals survive preemption and late signals arriving
+         * after expiry are never consumed. */
+        return (deadline_ns ? event_wait_deadline(ev, deadline_ns)
+                            : event_wait_timeout(ev, timeout_ms))
                ? STATUS_SUCCESS : STATUS_TIMEOUT;
     }
 
@@ -1106,7 +1108,8 @@ static NTSTATUS wait_on_body(void *body, const OBJECT_TYPE *type,
         }
         if (timeout_ms == 0xFFFFFFFF) {
             mutex_lock(&mo->mutex);
-        } else if (!mutex_lock_timeout(&mo->mutex, timeout_ms)) {
+        } else if (!(deadline_ns ? mutex_lock_deadline(&mo->mutex, deadline_ns)
+                                 : mutex_lock_timeout(&mo->mutex, timeout_ms))) {
             return STATUS_TIMEOUT;
         }
         if (mo->abandoned) {
@@ -1122,7 +1125,8 @@ static NTSTATUS wait_on_body(void *body, const OBJECT_TYPE *type,
             sem_wait(s);
             return STATUS_SUCCESS;
         }
-        return sem_wait_timeout(s, timeout_ms)
+        return (deadline_ns ? sem_wait_deadline(s, deadline_ns)
+                            : sem_wait_timeout(s, timeout_ms))
                ? STATUS_SUCCESS : STATUS_TIMEOUT;
     }
 
@@ -1136,7 +1140,8 @@ static NTSTATUS wait_on_body(void *body, const OBJECT_TYPE *type,
         if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != TASK_DEAD) {
             if (timeout_ms == 0xFFFFFFFF) {
                 event_wait(&t->exit_event);
-            } else if (!event_wait_timeout(&t->exit_event, timeout_ms)) {
+            } else if (!(deadline_ns ? event_wait_deadline(&t->exit_event, deadline_ns)
+                                     : event_wait_timeout(&t->exit_event, timeout_ms))) {
                 return STATUS_TIMEOUT;
             }
         }
@@ -1147,7 +1152,8 @@ static NTSTATUS wait_on_body(void *body, const OBJECT_TYPE *type,
 }
 
 /* ---- Helper: wait on a single sync object by handle --------------------- */
-static NTSTATUS wait_on_handle(HANDLE handle, uint32_t timeout_ms)
+static NTSTATUS wait_on_handle(HANDLE handle, uint32_t timeout_ms,
+                               uint64_t deadline_ns)
 {
     void *body = (void *)0;
     const OBJECT_TYPE *type = (const OBJECT_TYPE *)0;
@@ -1157,7 +1163,7 @@ static NTSTATUS wait_on_handle(HANDLE handle, uint32_t timeout_ms)
     if (!NT_SUCCESS(status))
         return status;
 
-    status = wait_on_body(body, type, timeout_ms);
+    status = wait_on_body(body, type, timeout_ms, deadline_ns);
     nt_wait_release_pins(&body, 1u);
     return status;
 }
@@ -1212,11 +1218,6 @@ static NTSTATUS nt_timeout_to_deadline(uint64_t timeout_ptr, uint32_t *out_ms,
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS nt_timeout_to_ms(uint64_t timeout_ptr, uint32_t *out_ms)
-{
-    return nt_timeout_to_deadline(timeout_ptr, out_ms, (uint64_t *)0);
-}
-
 /* ---- NtWaitForSingleObject (0x0006) -- upgraded -------------------------
  * a1 = HANDLE, a2 = Alertable (bool), a3 = int64_t* Timeout.
  * ----------------------------------------------------------------------- */
@@ -1224,13 +1225,14 @@ static NTSTATUS NtWaitForSingleObject_handler(uint64_t a1, uint64_t a2, uint64_t
 {
     HANDLE handle = (HANDLE)(int32_t)a1;
     uint32_t timeout_ms;
+    uint64_t deadline_ns = 0ULL;
 
     (void)a2;
 
-    NTSTATUS st = nt_timeout_to_ms(a3, &timeout_ms);
+    NTSTATUS st = nt_timeout_to_deadline(a3, &timeout_ms, &deadline_ns);
     if (!NT_SUCCESS(st))
         return st;
-    return wait_on_handle(handle, timeout_ms);
+    return wait_on_handle(handle, timeout_ms, deadline_ns);
 }
 
 /* ---- NtWaitForMultipleObjects (0x0007) ----------------------------------
@@ -1467,8 +1469,9 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
 
             if (timeout_ms == 0 ||
                 (timeout_ms != 0xFFFFFFFF && uptime_ns() >= deadline)) {
-                /* Atomically claim timeout outcome first, then acknowledge any
-                 * timely WaitAny direct mutex handoff that won before expiry. */
+                /* Atomically claim timeout outcome first so no post-deadline
+                 * handoff can start, then reconcile any timely notification or
+                 * WaitAny direct mutex handoff that arrived before expiry. */
                 if (thr && timeout_ms != 0 && timeout_ms != 0xFFFFFFFF) {
                     uint8_t exp = THREAD_WAIT_PENDING;
                     (void)__atomic_compare_exchange_n(&thr->wait_outcome, &exp,
@@ -1487,6 +1490,40 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
                             return abandoned
                                    ? (NTSTATUS)(STATUS_ABANDONED + i)
                                    : (NTSTATUS)(STATUS_WAIT_0 + i);
+                        }
+                    }
+                }
+                if (thr && timeout_ms != 0 && timeout_ms != 0xFFFFFFFF &&
+                    __atomic_exchange_n(&thr->wait_notified, 0u, __ATOMIC_ACQ_REL) != 0u) {
+                    if (wait_type == WaitAny) {
+                        for (i = 0; i < count; i++) {
+                            int abandoned = 0;
+                            struct sched_wait_sub *sub_i = subs ? &subs[i] : (struct sched_wait_sub *)0;
+                            if (wait_try_acquire_before_sub(bodies[i], types[i], sub_i,
+                                                            deadline, &abandoned, &limit_hit)) {
+                                wait_commit_abandoned(bodies[i], types[i]);
+                                nt_multi_wait_cleanup(thr, timer_armed, subs, bodies, types, count);
+                                return abandoned
+                                       ? (NTSTATUS)(STATUS_ABANDONED + i)
+                                       : (NTSTATUS)(STATUS_WAIT_0 + i);
+                            }
+                        }
+                    } else {
+                        int abandoned = 0;
+                        int32_t first_abandoned = -1;
+                        int rc = wait_all_try_commit_atomic(bodies, types, subs, count,
+                                                            deadline, &abandoned,
+                                                            &first_abandoned);
+                        if (rc < 0) {
+                            nt_multi_wait_cleanup(thr, timer_armed, subs, bodies, types, count);
+                            return STATUS_MUTANT_LIMIT_EXCEEDED;
+                        }
+                        if (rc > 0) {
+                            nt_multi_wait_cleanup(thr, timer_armed, subs, bodies, types, count);
+                            return abandoned
+                                   ? (NTSTATUS)(STATUS_ABANDONED +
+                                                (uint32_t)first_abandoned)
+                                   : STATUS_SUCCESS;
                         }
                     }
                 }
@@ -1521,6 +1558,7 @@ static NTSTATUS NtSignalAndWait_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     HANDLE signal_h = (HANDLE)(int32_t)a1;
     HANDLE wait_h = (HANDLE)(int32_t)a2;
     uint32_t timeout_ms;
+    uint64_t deadline_ns = 0ULL;
     const OBJECT_TYPE *wait_type = (const OBJECT_TYPE *)0;
     const OBJECT_TYPE *sig_type  = (const OBJECT_TYPE *)0;
     void *wait_body = (void *)0;
@@ -1530,7 +1568,7 @@ static NTSTATUS NtSignalAndWait_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 
     (void)a3;
 
-    NTSTATUS st = nt_timeout_to_ms(a4, &timeout_ms);
+    NTSTATUS st = nt_timeout_to_deadline(a4, &timeout_ms, &deadline_ns);
     if (!NT_SUCCESS(st))
         return st;
 
@@ -1571,7 +1609,7 @@ static NTSTATUS NtSignalAndWait_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     }
 
     /* Then wait on the second (pinned) object */
-    status = wait_on_body(wait_body, wait_type, timeout_ms);
+    status = wait_on_body(wait_body, wait_type, timeout_ms, deadline_ns);
     nt_wait_release_pins(pins, 2u);
     return status;
 }

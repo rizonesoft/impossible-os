@@ -98,6 +98,7 @@ int mutex_held_by_current(mutex_t *m);
 /* Acquire the mutex with a monotonic millisecond timeout.
  * Returns 1 if acquired before deadline, 0 on timeout. */
 int mutex_lock_timeout(mutex_t *m, uint32_t timeout_ms);
+int mutex_lock_deadline(mutex_t *m, uint64_t deadline_ns);
 
 /* Subscribe/unsubscribe a multi-object wait block on this mutex. */
 void mutex_sub_attach(mutex_t *m, struct sched_wait_sub *sub);

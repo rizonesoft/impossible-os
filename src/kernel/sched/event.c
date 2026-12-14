@@ -536,23 +536,21 @@ static int event_prepare_block_timed(event_t *ev, struct task *cur,
     return res;
 }
 
-int event_wait_timeout(event_t *ev, uint32_t timeout_ms)
+int event_wait_deadline(event_t *ev, uint64_t deadline)
 {
     struct task   *cur = task_current();
     struct thread *thr = thread_current();
-    uint64_t deadline;
     int res;
 
-    if (event_try_consume_before(ev, 0ULL))
+    if (event_try_consume_before(ev, deadline))
         return 1;
 
-    if (timeout_ms == 0)
+    if (deadline == 0ULL || uptime_ns() >= deadline)
         return 0;
 
-    deadline = uptime_ns() + (uint64_t)timeout_ms * 1000000ULL;
     if (!cur || !thr) {
         while (uptime_ns() < deadline) {
-            if (event_try_consume(ev)) {
+            if (event_try_consume_before(ev, deadline)) {
                 event_settle_after_consume(ev);
                 return 1;
             }
@@ -589,6 +587,15 @@ int event_wait_timeout(event_t *ev, uint32_t timeout_ms)
     __atomic_store_n(&thr->wait_outcome, THREAD_WAIT_NONE, __ATOMIC_RELEASE);
     __atomic_store_n(&thr->wait_timed_out, 0u, __ATOMIC_RELEASE);
     return res;
+}
+
+int event_wait_timeout(event_t *ev, uint32_t timeout_ms)
+{
+    if (event_try_consume_before(ev, 0ULL))
+        return 1;
+    if (timeout_ms == 0)
+        return 0;
+    return event_wait_deadline(ev, uptime_ns() + (uint64_t)timeout_ms * 1000000ULL);
 }
 
 /* ---------------------------------------------------------------------------

@@ -444,24 +444,22 @@ int sem_signal_checked(semaphore_t *s, int32_t n, int32_t max_count,
     return 1;
 }
 
-int sem_wait_timeout(semaphore_t *s, uint32_t timeout_ms)
+int sem_wait_deadline(semaphore_t *s, uint64_t deadline)
 {
     struct task *cur = task_current();
     struct thread *thr = thread_current();
-    uint64_t deadline;
     int res = 0;
 
     ASSERT_IRQL_PASSIVE_OR_APC();
 
-    if (sem_trywait(s))
+    if (sem_trywait_before(s, deadline))
         return 1;
-    if (timeout_ms == 0)
+    if (deadline == 0ULL || uptime_ns() >= deadline)
         return 0;
 
-    deadline = uptime_ns() + (uint64_t)timeout_ms * 1000000ULL;
     if (!cur || !thr) {
         while (uptime_ns() < deadline) {
-            if (sem_trywait(s))
+            if (sem_trywait_before(s, deadline))
                 return 1;
             yield();
         }
@@ -551,6 +549,16 @@ int sem_wait_timeout(semaphore_t *s, uint32_t timeout_ms)
     return res;
 }
 
+int sem_wait_timeout(semaphore_t *s, uint32_t timeout_ms)
+{
+    ASSERT_IRQL_PASSIVE_OR_APC();
+    if (sem_trywait(s))
+        return 1;
+    if (timeout_ms == 0)
+        return 0;
+    return sem_wait_deadline(s, uptime_ns() + (uint64_t)timeout_ms * 1000000ULL);
+}
+
 int sem_trywait(semaphore_t *s)
 {
     uint64_t flags;
@@ -576,7 +584,9 @@ int sem_is_ready_before_locked(const semaphore_t *s,
         return 1;
     if (sub)
         return sub->sem_eligible > 0u ? 1 : 0;
-    return uptime_ns() < deadline_ns ? 1 : 0;
+    if (s->batch_len > 0u)
+        return sem_batch_count_before_locked(s, deadline_ns) > 0u ? 1 : 0;
+    return (s->ready_since_ns != 0ULL && s->ready_since_ns < deadline_ns) ? 1 : 0;
 }
 
 void sem_consume_locked(semaphore_t *s)
