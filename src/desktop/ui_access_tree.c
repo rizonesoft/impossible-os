@@ -72,6 +72,7 @@ typedef struct {
     int32_t                     window_handle;
     uint32_t                    window_gen;
     ui_text_surface_provider_fn fn;
+    ui_text_surface_range_fn    range_fn;
     void                       *ctx;
     ui_text_surface_provider_fn pending_fn;
     void                       *pending_ctx;
@@ -1503,6 +1504,7 @@ static int uia_build_window_in_stage_locked(const uia_win_stage_t *ws,
         tn->value.kind = UI_VALUE_TEXT;
         tn->value.caret_row = ts->caret_row;
         tn->value.caret_col = ts->caret_col;
+        tn->value.text_row_offset = ts->row_offset;
         tn->value.int_val = (int32_t)ts->rows;
         tn->value.max_val = (int32_t)ts->cols;
         uia_str_copy(tn->value.text, ts->text, UI_ACCESS_VALUE_MAX);
@@ -1874,12 +1876,14 @@ int ui_access_register_text_provider(int32_t window_handle, uint32_t window_gen,
                 continue;
             }
             p->fn = fn;
+            p->range_fn = (ui_text_surface_range_fn)0;
             p->ctx = ctx;
             p->reg_gen = uia_alloc_prov_gen_locked();
             p->retiring = 0u;
             p->deferred_remove = 0u;
             p->pending_replace = 0u;
             spin_unlock_irqrestore(&s_uia_lock, flags);
+            ui_access_mark_dirty(window_handle);
             return UI_ACCESS_OK;
         }
         if (free_slot < 0) {
@@ -1897,10 +1901,148 @@ int ui_access_register_text_provider(int32_t window_handle, uint32_t window_gen,
         s_uia->text_providers[free_slot].window_handle = window_handle;
         s_uia->text_providers[free_slot].window_gen = window_gen;
         s_uia->text_providers[free_slot].fn = fn;
+        s_uia->text_providers[free_slot].range_fn = (ui_text_surface_range_fn)0;
         s_uia->text_providers[free_slot].ctx = ctx;
+        spin_unlock_irqrestore(&s_uia_lock, flags);
+        ui_access_mark_dirty(window_handle);
+        return UI_ACCESS_OK;
+    }
+}
+
+int ui_access_set_text_range_provider(int32_t window_handle, uint32_t window_gen,
+                                      ui_text_surface_range_fn range_fn)
+{
+    uint64_t flags;
+    uint32_t i;
+
+    if (!ui_access_ready())
+        return UI_ACCESS_ERR_NOT_READY;
+    if (window_handle < 0 || window_gen == 0u)
+        return UI_ACCESS_ERR_INVALID;
+
+    spin_lock_irqsave(&s_uia_lock, &flags);
+    for (i = 0; i < UI_ACCESS_MAX_TEXT_PROVIDERS; i++) {
+        uia_text_provider_t *p = &s_uia->text_providers[i];
+        if (p->active && !p->retiring &&
+            p->window_handle == window_handle && p->window_gen == window_gen) {
+            p->range_fn = range_fn;
+            spin_unlock_irqrestore(&s_uia_lock, flags);
+            return UI_ACCESS_OK;
+        }
+    }
+    spin_unlock_irqrestore(&s_uia_lock, flags);
+    return UI_ACCESS_ERR_NOT_FOUND;
+}
+
+int ui_access_read_text_range(ui_node_id_t node_id,
+                              uint32_t start_row, uint32_t row_count,
+                              char *out_buf, uint32_t out_cap,
+                              uint32_t *out_len,
+                              uint32_t *out_caret_row,
+                              uint32_t *out_caret_col,
+                              uint32_t *out_total_rows)
+{
+    uint64_t flags;
+    int slot;
+    int32_t wh = -1;
+    uint32_t wgen = 0u;
+    int prov_idx = -1;
+    ui_text_surface_range_fn rfn = (ui_text_surface_range_fn)0;
+    void *rctx = (void *)0;
+    uint32_t i;
+    int rc;
+
+    if (!ui_access_ready())
+        return UI_ACCESS_ERR_NOT_READY;
+    if (!out_buf || out_cap == 0u || node_id == UI_NODE_ID_NONE)
+        return UI_ACCESS_ERR_INVALID;
+
+    spin_lock_irqsave(&s_uia_lock, &flags);
+    slot = uia_find_slot_locked(node_id);
+    if (slot < 0) {
+        ui_node_id_t next_id = s_uia->next_node_id;
+        spin_unlock_irqrestore(&s_uia_lock, flags);
+        return (node_id < next_id) ? UI_ACCESS_ERR_STALE_HANDLE : UI_ACCESS_ERR_NOT_FOUND;
+    }
+    if (s_uia->nodes[slot].owner_kind != UI_OWNER_TEXT_SURFACE) {
+        spin_unlock_irqrestore(&s_uia_lock, flags);
+        return UI_ACCESS_ERR_INVALID;
+    }
+    wh = s_uia->nodes[slot].window_handle;
+    wgen = s_uia->nodes[slot].window_gen;
+    for (i = 0; i < UI_ACCESS_MAX_TEXT_PROVIDERS; i++) {
+        uia_text_provider_t *p = &s_uia->text_providers[i];
+        if (p->active && !p->retiring &&
+            p->window_handle == wh && p->window_gen == wgen && p->range_fn) {
+            p->in_flight++;
+            prov_idx = (int)i;
+            rfn = p->range_fn;
+            rctx = p->ctx;
+            break;
+        }
+    }
+    if (prov_idx < 0) {
+        /* Fallback for providers without a range callback: copy inline text summary. */
+        uint32_t len = 0u;
+        const char *src = s_uia->nodes[slot].value.text;
+        while (src[len] && len + 1u < out_cap) {
+            out_buf[len] = src[len];
+            len++;
+        }
+        out_buf[len] = '\0';
+        if (out_len) *out_len = len;
+        if (out_caret_row) *out_caret_row = s_uia->nodes[slot].value.caret_row;
+        if (out_caret_col) *out_caret_col = s_uia->nodes[slot].value.caret_col;
+        if (out_total_rows) *out_total_rows = (uint32_t)s_uia->nodes[slot].value.int_val;
         spin_unlock_irqrestore(&s_uia_lock, flags);
         return UI_ACCESS_OK;
     }
+    spin_unlock_irqrestore(&s_uia_lock, flags);
+
+    rc = rfn(wh, wgen, start_row, row_count, out_buf, out_cap,
+             out_len, out_caret_row, out_caret_col, out_total_rows, rctx);
+
+    spin_lock_irqsave(&s_uia_lock, &flags);
+    {
+        uia_text_provider_t *p = &s_uia->text_providers[prov_idx];
+        if (p->in_flight > 0u)
+            p->in_flight--;
+        if (p->in_flight == 0u) {
+            if (p->pending_replace) {
+                p->fn = p->pending_fn;
+                p->range_fn = (ui_text_surface_range_fn)0;
+                p->ctx = p->pending_ctx;
+                p->reg_gen = p->pending_reg_gen;
+                p->pending_fn = (ui_text_surface_provider_fn)0;
+                p->pending_ctx = (void *)0;
+                p->pending_reg_gen = 0u;
+                p->pending_replace = 0u;
+                p->retiring = 0u;
+                p->deferred_remove = 0u;
+            } else if (p->retiring || p->deferred_remove) {
+                p->active = 0u;
+                p->retiring = 0u;
+                p->deferred_remove = 0u;
+                p->fn = (ui_text_surface_provider_fn)0;
+                p->range_fn = (ui_text_surface_range_fn)0;
+                p->ctx = (void *)0;
+            }
+            if (p->waiters) {
+                uia_drain_waiter_t *w = p->waiters;
+                p->waiters = (uia_drain_waiter_t *)0;
+                while (w) {
+                    uia_drain_waiter_t *next = w->next;
+                    w->next = (uia_drain_waiter_t *)0;
+                    atomic_set(&w->done, 1);
+                    if (w->use_ev)
+                        event_set(&w->ev);
+                    w = next;
+                }
+            }
+        }
+    }
+    spin_unlock_irqrestore(&s_uia_lock, flags);
+    return (rc == 0) ? UI_ACCESS_OK : UI_ACCESS_ERR_NOT_FOUND;
 }
 
 int ui_access_unregister_text_provider(int32_t window_handle, uint32_t window_gen)

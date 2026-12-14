@@ -130,6 +130,7 @@ typedef struct {
     uint32_t        caret_pos;
     uint32_t        caret_row;
     uint32_t        caret_col;
+    uint32_t        text_row_offset;
     char            text[UI_ACCESS_VALUE_MAX];
 } ui_value_t;
 
@@ -224,9 +225,24 @@ typedef struct {
     uint32_t    caret_col;
     uint32_t    rows;
     uint32_t    cols;
+    uint32_t    row_offset;
     uint8_t     readonly;
     char        text[UI_ACCESS_VALUE_MAX];
 } ui_text_surface_snapshot_t;
+
+/* Optional range-based text callback for full-viewport retrieval beyond
+ * UI_ACCESS_VALUE_MAX without silent truncation. Invoked outside s_uia_lock. */
+typedef int (*ui_text_surface_range_fn)(int32_t window_handle,
+                                        uint32_t window_gen,
+                                        uint32_t start_row,
+                                        uint32_t row_count,
+                                        char *out_buf,
+                                        uint32_t out_cap,
+                                        uint32_t *out_len,
+                                        uint32_t *out_caret_row,
+                                        uint32_t *out_caret_col,
+                                        uint32_t *out_total_rows,
+                                        void *ctx);
 
 /* Provider callback invoked WITHOUT holding the UIA tree lock so the provider
  * can acquire its own lock (e.g. term_grid_lock), copy a coherent snapshot,
@@ -300,6 +316,15 @@ int ui_access_remove_subtree(ui_node_id_t node_id);
 
 int  ui_access_register_text_provider(int32_t window_handle, uint32_t window_gen,
                                       ui_text_surface_provider_fn fn, void *ctx);
+int  ui_access_set_text_range_provider(int32_t window_handle, uint32_t window_gen,
+                                       ui_text_surface_range_fn range_fn);
+int  ui_access_read_text_range(ui_node_id_t node_id,
+                               uint32_t start_row, uint32_t row_count,
+                               char *out_buf, uint32_t out_cap,
+                               uint32_t *out_len,
+                               uint32_t *out_caret_row,
+                               uint32_t *out_caret_col,
+                               uint32_t *out_total_rows);
 /* Passive-level synchronous teardown: rejects IRQL >= DISPATCH_LEVEL before modifying
  * registration (UI_ACCESS_ERR_INVALID). Returns UI_ACCESS_OK once all cross-CPU
  * in-flight callbacks have drained (or after scheduling deferred self-retirement if

@@ -1928,8 +1928,8 @@ static void test_uia_production_terminal_and_dirty_sync(void)
     TEST_ASSERT_EQ(strcmp(ts_node.value.text, "Hi"), 0, "terminal output reflected via dirty flush");
     TEST_ASSERT_EQ(ts_node.value.caret_col, 2u, "terminal caret col matches output");
 
-    /* 3. Populate wide line BEFORE shrinking to 80px (10 cols), then verify exact
-     * horizontal viewport slice (hidden prefix omitted) and exact-width caret clamping. */
+    /* 3. Populate wide line BEFORE shrinking to 96px (10 cols: 2*8px pad + 10*8px),
+     * verify exact horizontal viewport slice (hidden prefix omitted) and caret_col == 9. */
     terminal_putchar('\n');
     {
         const char *wide = "0123456789ABCDEFGHIJ";
@@ -1937,18 +1937,33 @@ static void test_uia_production_terminal_and_dirty_sync(void)
         for (i = 0; wide[i]; i++)
             terminal_putchar(wide[i]);
     }
-    wm_resize_window(s_term_test_wh, 80u, 80u);
-    terminal_on_window_resized(s_term_test_wh, tgen, 80u, 80u);
+    wm_resize_window(s_term_test_wh, 96u, 80u);
+    terminal_on_window_resized(s_term_test_wh, tgen, 96u, 80u);
     ui_access_flush_dirty_quiet();
     TEST_ASSERT_EQ(ui_access_get_node(ts_id, &ts_node), UI_ACCESS_OK, "get narrowed terminal node");
-    TEST_ASSERT_EQ(ts_node.value.caret_col, 9u, "narrowed exact-width caret clamped to cols-1");
+    TEST_ASSERT_EQ(ts_node.value.caret_col, 9u, "narrowed caret clamped to cols-1");
     TEST_ASSERT(strstr(ts_node.value.text, "ABCDEFGHIJ") != (const char *)0,
                 "narrowed viewport exposes visible rightmost slice");
     TEST_ASSERT(strstr(ts_node.value.text, "0123456789") == (const char *)0,
                 "narrowed viewport omits hidden left columns");
 
-    /* 3b. Exceed 255 visible bytes across multiple rows: trailing rows and active
-     * prompt must remain present with coherent caret_row. */
+    /* 3a. Exact-width pending-wrap case at 96px (10 cols): writing 10 chars stops
+     * at caret_col == 9 (cols - 1) without losing column 0. */
+    terminal_putchar('\n');
+    {
+        const char *exact10 = "PQRS123456";
+        int i;
+        for (i = 0; exact10[i]; i++)
+            terminal_putchar(exact10[i]);
+    }
+    ui_access_flush_dirty_quiet();
+    TEST_ASSERT_EQ(ui_access_get_node(ts_id, &ts_node), UI_ACCESS_OK, "get exact-width terminal node");
+    TEST_ASSERT_EQ(ts_node.value.caret_col, 9u, "exact-width pending wrap clamps caret_col to cols-1");
+    TEST_ASSERT(strstr(ts_node.value.text, "PQRS123456") != (const char *)0,
+                "exact-width pending wrap keeps all 10 columns visible");
+
+    /* 3b. Exceed 255 visible bytes across multiple rows: range API retrieves BOTH
+     * earliest visible row (row 0) AND latest prompt + exact caret without truncation. */
     wm_resize_window(s_term_test_wh, 640u, 384u);
     terminal_on_window_resized(s_term_test_wh, tgen, 640u, 384u);
     {
@@ -1965,8 +1980,39 @@ static void test_uia_production_terminal_and_dirty_sync(void)
     ui_access_flush_dirty_quiet();
     TEST_ASSERT_EQ(ui_access_get_node(ts_id, &ts_node), UI_ACCESS_OK, "get >255B terminal node");
     TEST_ASSERT(strstr(ts_node.value.text, "C>") != (const char *)0,
-                "active prompt preserved when viewport exceeds 255 bytes");
-    TEST_ASSERT(ts_node.value.caret_row < 6u, "caret_row coherent with trailing slice");
+                "inline summary preserves active prompt when viewport exceeds 255 bytes");
+    TEST_ASSERT(ts_node.value.text_row_offset > 0u,
+                "inline summary reports non-zero starting row_offset when truncated");
+    {
+        char range_buf[128];
+        uint32_t rlen = 0u, rcrow = 0u, rccol = 0u, rtot = 0u;
+        TEST_ASSERT_EQ(ui_access_read_text_range(ts_id, 0u, 1u, range_buf, sizeof(range_buf),
+                                                 &rlen, &rcrow, &rccol, &rtot),
+                       UI_ACCESS_OK, "read earliest visible row 0 via range API");
+        TEST_ASSERT(strstr(range_buf, "Hi") != (const char *)0,
+                    "row 0 output remains accessible via range API beyond 255 bytes");
+        TEST_ASSERT_EQ(rccol, 2u, "range API reports exact caret_col on prompt");
+        TEST_ASSERT(rcrow >= 8u && rcrow < rtot, "range API reports viewport-absolute caret_row");
+        TEST_ASSERT_EQ(ui_access_read_text_range(ts_id, rcrow, 1u, range_buf, sizeof(range_buf),
+                                                 &rlen, &rcrow, &rccol, &rtot),
+                       UI_ACCESS_OK, "read prompt row via range API");
+        TEST_ASSERT_EQ(strcmp(range_buf, "C>"), 0, "range API returns exact active prompt row");
+    }
+
+    /* 3c. Provider registration on a minimized window arms dirty bit at owning API
+     * so ui_access_flush_dirty_quiet() publishes its text surface even without focus. */
+    {
+        int w_min = wm_test_create_window_ex("MinimizedTerm", 40, 40, 200, 120, WM_DEFAULT_FLAGS);
+        uint32_t g_min = wm_get_window_generation(w_min);
+        wm_minimize(w_min);
+        ui_access_flush_dirty_quiet();
+        TEST_ASSERT_EQ(ui_access_register_text_provider(w_min, g_min, uia_busy_close_provider, (void *)0),
+                       UI_ACCESS_OK, "register provider on minimized window");
+        ui_access_flush_dirty_quiet();
+        TEST_ASSERT(ui_access_find_text_surface_node(w_min, g_min) != UI_NODE_ID_NONE,
+                    "minimized window text surface published via registration dirty bit");
+        (void)ui_access_unregister_text_provider(w_min, g_min);
+    }
 
     /* 4. terminal_close() unregisters provider and retires text surface node. */
     terminal_close();

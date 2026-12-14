@@ -490,10 +490,8 @@ static int term_ui_text_provider(int32_t window_handle, uint32_t window_gen,
             total_bytes += rlen + sep;
             first_row = r;
         }
-        if (cursor_row >= first_row && cursor_row < rows)
-            out->caret_row = (uint32_t)(cursor_row - first_row);
-        else
-            out->caret_row = 0u;
+        out->row_offset = (uint32_t)first_row;
+        out->caret_row = (cursor_row >= 0 && cursor_row < rows) ? (uint32_t)cursor_row : 0u;
 
         for (r = first_row; r <= last_row && r < rows && pos + 1u < UI_ACCESS_VALUE_MAX; r++) {
             int end_c = row_end[r];
@@ -506,6 +504,89 @@ static int term_ui_text_provider(int32_t window_handle, uint32_t window_gen,
         }
     }
     out->text[pos] = '\0';
+    spin_unlock_irqrestore(&term_grid_lock, gflags);
+    return 0;
+}
+
+static int term_ui_text_range_provider(int32_t window_handle, uint32_t window_gen,
+                                       uint32_t start_row, uint32_t row_count,
+                                       char *out_buf, uint32_t out_cap,
+                                       uint32_t *out_len,
+                                       uint32_t *out_caret_row,
+                                       uint32_t *out_caret_col,
+                                       uint32_t *out_total_rows,
+                                       void *ctx)
+{
+    uint64_t gflags;
+    int rows, cols, col_off, eff_col, vis_col;
+    uint32_t end_row, r, pos = 0u;
+
+    (void)ctx;
+    if (!out_buf || out_cap == 0u)
+        return -1;
+
+    spin_lock_irqsave(&term_grid_lock, &gflags);
+    if (term_handle != (int)window_handle || term_window_gen == 0u ||
+        term_window_gen != window_gen) {
+        spin_unlock_irqrestore(&term_grid_lock, gflags);
+        return -1;
+    }
+
+    rows = term_view_rows;
+    cols = term_view_cols;
+    if (rows < 0) rows = 0;
+    if (rows > TERM_MAX_ROWS) rows = TERM_MAX_ROWS;
+    if (cols < 0) cols = 0;
+    if (cols > TERM_MAX_COLS) cols = TERM_MAX_COLS;
+
+    term_sync_view_col_off_locked(cols);
+    col_off = term_view_col_off;
+    if (col_off < 0) col_off = 0;
+    if (col_off > TERM_MAX_COLS) col_off = TERM_MAX_COLS;
+    eff_col = term_effective_cursor_col_locked(cols);
+    vis_col = eff_col - col_off;
+    if (vis_col < 0) vis_col = 0;
+    if (cols > 0 && vis_col >= cols) vis_col = cols - 1;
+
+    if (out_caret_row)
+        *out_caret_row = (cursor_row >= 0 && cursor_row < rows) ? (uint32_t)cursor_row : 0u;
+    if (out_caret_col)
+        *out_caret_col = (uint32_t)vis_col;
+    if (out_total_rows)
+        *out_total_rows = (uint32_t)rows;
+
+    if (row_count == 0u || start_row >= (uint32_t)rows) {
+        out_buf[0] = '\0';
+        if (out_len)
+            *out_len = 0u;
+        spin_unlock_irqrestore(&term_grid_lock, gflags);
+        return 0;
+    }
+
+    end_row = start_row + row_count;
+    if (end_row > (uint32_t)rows)
+        end_row = (uint32_t)rows;
+
+    for (r = start_row; r < end_row && pos + 1u < out_cap; r++) {
+        int end_c = cols - 1;
+        int c;
+        if (col_off + end_c >= TERM_MAX_COLS)
+            end_c = TERM_MAX_COLS - col_off - 1;
+        while (end_c >= 0 &&
+               (term_cells[r][col_off + end_c] == ' ' ||
+                term_cells[r][col_off + end_c] == '\0')) {
+            end_c--;
+        }
+        for (c = 0; c <= end_c && pos + 1u < out_cap; c++) {
+            char ch = term_cells[r][col_off + c];
+            out_buf[pos++] = (ch >= 0x20 && ch < 0x7F) ? ch : ' ';
+        }
+        if (r + 1u < end_row && pos + 1u < out_cap)
+            out_buf[pos++] = '\n';
+    }
+    out_buf[pos] = '\0';
+    if (out_len)
+        *out_len = pos;
     spin_unlock_irqrestore(&term_grid_lock, gflags);
     return 0;
 }
@@ -605,8 +686,11 @@ int terminal_open(void)
     wm_set_window_accessible_metadata(new_handle, "Command Prompt terminal window",
                                       "app.terminal.main");
     if (ui_access_ready() && term_window_gen != 0u) {
-        (void)ui_access_register_text_provider((int32_t)new_handle, term_window_gen,
-                                               term_ui_text_provider, (void *)0);
+        if (ui_access_register_text_provider((int32_t)new_handle, term_window_gen,
+                                             term_ui_text_provider, (void *)0) == UI_ACCESS_OK) {
+            (void)ui_access_set_text_range_provider((int32_t)new_handle, term_window_gen,
+                                                    term_ui_text_range_provider);
+        }
     }
 
     /* Fill window background */

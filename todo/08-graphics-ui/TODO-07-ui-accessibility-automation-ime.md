@@ -135,7 +135,7 @@ Create the canonical semantic tree that turns windows and controls into accessib
   - Resolution: Tracked `active_foc_rev` in `uia_state_t`; `ui_access_upsert_node()` and `ui_access_remove_subtree()` now refuse to roll back to a strictly older `foc_rev < active_foc_rev`, preserving the live tree's newer focus target.
 - [/] A busy rebuild can silently lose a window retirement
   - P2, reconciliation pass at `1ee0bc094`, `src/desktop/ui_access_tree.c:1982-1988`
-  - Resolution: Busy/incoherent rebuild exits now set `s_uia_full_dirty` (or window dirty bit), and the owning rebuild drains pending `s_uia_full_dirty` via `ui_access_flush_dirty_quiet()` before returning; covered by `test_uia_production_terminal_and_dirty_sync`.
+  - Resolution: `wm_finish_destroy_slot()` arms `UIA_DIRTY_RETIRE_BIT` via `ui_access_mark_retirement_dirty()` before calling `ui_access_rebuild_tree_quiet()`, and successful rebuild wrappers drain `UIA_DIRTY_RETIRE_BIT` synchronously via `ui_access_flush_dirty_quiet()` before returning the final node count (while provider registration/replacement arms per-window dirty bits at `ui_access_register_text_provider()`); covered by `test_uia_production_terminal_and_dirty_sync`.
 - [/] The reconciliation record still describes obsolete behavior and mock-only coverage
   - P3, reconciliation pass at `1ee0bc094`, `todo/08-graphics-ui/TODO-07-ui-accessibility-automation-ime.md:196-202`
   - Resolution: Updated Section 1 line 100 (removed obsolete retry description), distinguished API-level vs production-lifecycle tests in lines 83/86, and updated Section 7's User impact statement to reflect all 6 items resolved in Section 1.
@@ -157,7 +157,20 @@ Create the canonical semantic tree that turns windows and controls into accessib
   - Resolution: `term_ui_text_provider()` now anchors the exported text window to the trailing visible rows ending at `last_row` (including `cursor_row` and the active prompt) within `UI_ACCESS_VALUE_MAX - 1` bytes and adjusts `caret_row = cursor_row - first_row` coherently; covered by >255-byte multi-row regression in `test_uia_production_terminal_and_dirty_sync`.
 - [/] The narrowed Terminal regression does not verify viewport slicing or exact-width wrap
   - P3, reconciliation pass at `9ad1bff99`, `src/kernel/test/test_ui_access.c:1930-1940`
-  - Resolution: `test_uia_production_terminal_and_dirty_sync` now writes a 20-char line before shrinking to 80px (10 cols) and asserts `caret_col == 9u` (`cols - 1`), presence of visible `"ABCDEFGHIJ"`, and absence of hidden `"0123456789"`.
+  - Resolution: `test_uia_production_terminal_and_dirty_sync` now writes a 20-char line before shrinking to 96px (10 cols with 2*8px padding) and asserts `caret_col == 9u`, visible `"ABCDEFGHIJ"`, and hidden `"0123456789"` omitted, plus a separate 10-char exact-width pending-wrap check.
+
+- [/] The narrowed Terminal regression expects ten columns where only eight fit
+  - P2, reconciliation pass at `a5feb078f`, `src/kernel/test/test_ui_access.c:1931-1948`
+  - Resolution: Resized narrowed test client to 96px (`2*TERM_PAD + 10*FONT_WIDTH`) for exact 10-column viewport and added a separate exact-width 10-char pending-wrap assertion.
+- [/] Trailing-row serialization still silently discards visible Terminal output
+  - P2, reconciliation pass at `a5feb078f`, `src/desktop/terminal.c:482-507`
+  - Resolution: Added `ui_access_set_text_range_provider()` / `ui_access_read_text_range()` and `text_row_offset` (keeping viewport-absolute `caret_row`), wired `term_ui_text_range_provider` in `terminal.c`, and tested retrieving both row 0 and the latest `"C>"` prompt beyond 255 bytes in `test_uia_production_terminal_and_dirty_sync`.
+- [/] Busy partial rebuilds discard independent provider publication requests
+  - P2, reconciliation pass at `a5feb078f`, `src/desktop/ui_access_tree.c:2251-2259`
+  - Resolution: `ui_access_register_text_provider()` now calls `ui_access_mark_dirty(window_handle)` on successful registration/replacement so independent provider publications are never lost on a busy rebuild; verified for a minimized window in `test_uia_production_terminal_and_dirty_sync`.
+- [/] The reconciliation record describes a removed dirty-state mechanism
+  - P3, reconciliation pass at `a5feb078f`, `todo/08-graphics-ui/TODO-07-ui-accessibility-automation-ime.md:136-138`
+  - Resolution: Updated lines 136-138 above to describe `UIA_DIRTY_RETIRE_BIT`, `ui_access_mark_retirement_dirty()`, conditional post-success wrapper drain, and provider-registration dirty marking accurately.
 
 ## 2. Provider/Query API, Focus/Hit-Test Lookup, and Accessibility Events
 
