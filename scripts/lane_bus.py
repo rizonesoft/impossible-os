@@ -4006,7 +4006,7 @@ def cmd_expand_lease(args: argparse.Namespace, repo_root: Path) -> int:
     return 0
 
 
-def _open_regular_read(path: Path, label: str, *, binary: bool = False):
+def _open_regular_read(path: Path, label: str, *, binary: bool = False, buffering: int = -1):
     """Open `path` for reading with O_NOFOLLOW|O_NONBLOCK and S_ISREG validation so a FIFO/symlink
     never hangs a locked handoff or import. Returns None when the path does not exist."""
     try:
@@ -4018,7 +4018,11 @@ def _open_regular_read(path: Path, label: str, *, binary: bool = False):
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise BusError(f"{label} {path} is not a regular file")
-        fh = os.fdopen(fd, "rb") if binary else os.fdopen(fd, "r", encoding="utf-8", errors="replace")
+        fh = (
+            os.fdopen(fd, "rb", buffering=buffering)
+            if binary
+            else os.fdopen(fd, "r", buffering=buffering, encoding="utf-8", errors="replace")
+        )
         fd = -1
         return fh
     finally:
@@ -4059,39 +4063,64 @@ def _validate_astra_receipts(
                        ".claude/overnight/reviews/manifest.jsonl")
     reviews_dir = (git_tree / ".claude" / "overnight" / "reviews").resolve()
     manifest = reviews_dir / "manifest.jsonl"
-    stream = _open_regular_read(manifest, "Astra review manifest", binary=True)
+    stream = _open_regular_read(manifest, "Astra review manifest", binary=True, buffering=0)
     if stream is None:
         raise BusError(f"missing Astra review manifest {manifest}; run the review passes via scripts/codex-dispatch.sh before handoff")
     review_pin = _load_review_pin()
     if review_pin is None:
         stream.close()
         raise BusError(f"missing {HERE / 'review_pin.py'}; cannot verify Astra transcript verdicts")
-    # One decode of the worker's manifest, streamed in raw binary so the prefix SHA-256 hashes exact bytes
-    # without universal-newline translation, while JSON decoding splits on LF as review_pin._newest_first does.
+    # One decode of the worker's manifest, streamed in raw binary over the exact initial byte range so
+    # LF-delimited JSON decoding matches review_pin._newest_first and mid-capture truncation raises BusRetry.
     by_job: dict[str, dict] = {}
     named_ids = set(receipts)
     section_jobs = _SectionJobs(todo_file, str(section), review_pin)
     section_entries: list[dict | None] = []
     manifest_root = review_pin._checkout_of(manifest)
+
+    def _consume_manifest_line(raw_b: bytes) -> None:
+        ln = raw_b.decode("utf-8", errors="replace")
+        s = ln.strip()
+        if not s:
+            return
+        try:
+            obj = json.loads(s)
+        except ValueError:
+            section_jobs.torn_line(ln.rstrip("\n"))
+            if review_pin.unreadable_line_may_be(ln.rstrip("\n"), todo_file):
+                section_entries.append(None)
+            return
+        section_jobs.row(obj)
+        if isinstance(obj, dict) and section_jobs.ours(obj):
+            section_entries.append(obj)
+        jid = str(obj.get("jobId") or "").strip() if isinstance(obj, dict) else ""
+        if jid and (jid in named_ids or section_jobs.ours(obj)):
+            by_job[jid] = obj
+
     with stream:
-        for raw_b in stream:
-            ln = raw_b.decode("utf-8", errors="replace")
-            s = ln.strip()
-            if not s:
-                continue
-            try:
-                obj = json.loads(s)
-            except ValueError:
-                section_jobs.torn_line(ln.rstrip("\n"))
-                if review_pin.unreadable_line_may_be(ln.rstrip("\n"), todo_file):
-                    section_entries.append(None)
-                continue
-            section_jobs.row(obj)
-            if isinstance(obj, dict) and section_jobs.ours(obj):
-                section_entries.append(obj)
-            jid = str(obj.get("jobId") or "").strip() if isinstance(obj, dict) else ""
-            if jid and (jid in named_ids or section_jobs.ours(obj)):
-                by_job[jid] = obj
+        try:
+            initial_size = os.fstat(stream.fileno()).st_size
+        except OSError as exc:
+            raise BusRetry(f"cannot stat Astra review manifest {manifest} ({exc}); retry handoff")
+        bytes_read = 0
+        buf = b""
+        while bytes_read < initial_size:
+            chunk = stream.read(min(65536, initial_size - bytes_read))
+            if not chunk:
+                raise BusRetry(
+                    f"Astra review manifest {manifest} shrank during capture "
+                    f"({bytes_read} < {initial_size} bytes); retry handoff"
+                )
+            bytes_read += len(chunk)
+            buf += chunk
+            while True:
+                nl = buf.find(b"\n")
+                if nl < 0:
+                    break
+                _consume_manifest_line(buf[:nl + 1])
+                buf = buf[nl + 1:]
+        if buf:
+            _consume_manifest_line(buf)
     section_rows = [e for e in section_entries if isinstance(e, dict)]
     start_memo: list[str] = []
 
@@ -4325,7 +4354,9 @@ def _validate_astra_receipts(
     # a section hand off at all (lanes 3 and 6, 2026-12-08: both sat finished and refused). The stop records go
     # with the chain, so main's gate reads the same stop and still requires what it left open to be filed.
     try:
-        stop = review_pin.active_stop(manifest, todo_file, section, review_pin.load_pin())
+        stop = review_pin.active_stop_in(
+            manifest, section_rows, todo_file, section, review_pin.load_pin(), root=manifest_root,
+        )
     except Exception:  # fail-direction: an unread stop keeps the round required
         stop = None
     stops = [r for r in review_pin.stop_records(manifest, todo_file, section)] if stop else []

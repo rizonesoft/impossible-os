@@ -1004,6 +1004,20 @@ def append_stop_record(manifest, record, timeout=1.0):
         os.close(fd)
 
 
+def cleared_redesigns_in(rows, todo, section, pin, root=None):
+    """{trigger: receipt} of the section's complete plan passes in `rows` (oldest first) that opened
+    `Redesign of: <trigger>` and ended below a blocking level."""
+    out = {}
+    want_sec = section_key(str(section))
+    for e in rows:
+        if (not isinstance(e, dict) or e.get("todo") != todo or e.get("kind") != "plan"
+                or section_key(str(e.get("section", ""))) != want_sec or not e.get("redesign_of")):
+            continue
+        if receipt_complete(_located(e, root)) and e.get("highest") and not blocks(pin, e["highest"]):
+            out[e["redesign_of"]] = e
+    return out
+
+
 def cleared_redesigns(manifest, todo, section, pin):
     """{trigger: receipt} of the section's complete plan passes that opened `Redesign of: <trigger>` and ended
     below a blocking level, oldest first. Uses O_NOFOLLOW|O_NONBLOCK + S_ISREG so a FIFO never blocks."""
@@ -1027,17 +1041,26 @@ def cleared_redesigns(manifest, todo, section, pin):
     finally:
         if fd >= 0:
             os.close(fd)
+    rows = []
     for line in lines:
         try:
             e = json.loads(line)
         except ValueError:
             continue
-        if (not isinstance(e, dict) or e.get("todo") != todo or e.get("kind") != "plan"
-                or section_key(str(e.get("section", ""))) != section_key(str(section)) or not e.get("redesign_of")):
-            continue
-        if receipt_complete(_located(e, foreign)) and e.get("highest") and not blocks(pin, e["highest"]):
-            out[e["redesign_of"]] = e
-    return out
+        rows.append(e)
+    return cleared_redesigns_in(rows, todo, section, pin, root=foreign)
+
+
+def active_stop_in(manifest, rows, todo, section, pin, root=None):
+    """Like active_stop(), but evaluates redesign clearance from pre-captured `rows` without reopening `manifest`."""
+    records = [r for r in stop_records(manifest, todo, section) if r.get("type") == "stop"]
+    if not records:
+        return None
+    for r in reversed(records):
+        if r.get("follow_up_only"):
+            return r
+    cleared = cleared_redesigns_in(rows, todo, section, pin, root=root)
+    return next((r for r in reversed(records) if r.get("trigger") not in cleared), None)
 
 
 def active_stop(manifest, todo, section, pin):

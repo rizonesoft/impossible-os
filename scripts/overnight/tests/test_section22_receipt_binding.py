@@ -892,3 +892,176 @@ def test_fifo_stop_ledger_fails_promptly_on_read_and_append(tmp_path: Path):
         assert time.monotonic() - t5 < 2.5
     finally:
         os.close(hold_fd)
+
+
+def test_lifted_spiral_stop_with_transient_manifest_removal_still_requires_round(tmp_path: Path, monkeypatch):
+    """A spiral stop lifted by a cleared redesign plan must not revert to active if the manifest
+    temporarily disappears during stop evaluation, so a newer blocking round is still refused."""
+    env = _init_repo_with_worker(tmp_path)
+    primary, worker = env["primary"], env["worker"]
+    # Raise pass_cap so the section is not capped.
+    (primary / ".conclave" / "reviewers.toml").write_text(
+        'version = 1\npass_cap = 20\nclosing_cap = 3\ndeep_pass_cap = 20\n'
+        '[reviewers.astra]\nmodel = "gpt-6.3-astra"\nschedule = "four-pass"\n',
+        encoding="utf-8",
+    )
+    todo = "todo/02-kernel-core/TODO-01-sched.md"
+    base_sha = _git(worker, "rev-parse", "HEAD").stdout.strip()
+    (worker / "src" / "a.c").write_text("int a(void) { return 42; }\n", encoding="utf-8")
+    _git(worker, "add", "src/a.c")
+    _git(worker, "commit", "-qm", "work")
+    head_sha = _git(worker, "rev-parse", "HEAD").stdout.strip()
+
+    reviews = worker / review_pin.REVIEWS_TAIL
+    plan = _write_receipt(
+        reviews, name="plan.out", todo=todo, section=1, kind="plan",
+        head=base_sha, base=base_sha, body="HIGHEST: none\n", job_id="job-plan",
+    )
+    redesign = _write_receipt(
+        reviews, name="redesign.out", todo=todo, section=1, kind="plan",
+        head=base_sha, base=base_sha, body="HIGHEST: none\n", job_id="job-redesign",
+    )
+    redesign["redesign_of"] = "plateau-1"
+    rnd_bad = _write_receipt(
+        reviews, name="round.out", todo=todo, section=1, kind="round",
+        head=head_sha, base=base_sha, body="HIGHEST: P2\n", job_id="job-round-bad",
+    )
+    perf = _write_receipt(
+        reviews, name="perf.out", todo=todo, section=1, kind="performance",
+        head=head_sha, base=base_sha, body="HIGHEST: none\n", job_id="job-perf",
+    )
+    comp = _write_receipt(
+        reviews, name="comp.out", todo=todo, section=1, kind="completion",
+        head=head_sha, base=base_sha, body="HIGHEST: none\nCOMPLETION: complete\n", job_id="job-comp",
+    )
+    manifest = reviews / "manifest.jsonl"
+    manifest.write_text(
+        "\n".join(json.dumps(r) for r in (plan, redesign, rnd_bad, perf, comp)) + "\n",
+        encoding="utf-8",
+    )
+    # Record a first stop whose trigger is lifted by `redesign`.
+    review_pin.append_stop_record(manifest, {
+        "type": "stop", "todo": todo, "section": 1, "trigger": "plateau-1", "follow_up_only": False,
+    })
+
+    # Transiently remove the manifest right when stop_records runs during active_stop_in.
+    orig_stop_records = review_pin.stop_records
+    saved_bytes = manifest.read_bytes()
+
+    def _transient_unlink(m, t, s):
+        if Path(m) == manifest and manifest.exists():
+            manifest.unlink()
+        return orig_stop_records(m, t, s)
+
+    monkeypatch.setattr(review_pin, "stop_records", _transient_unlink)
+    monkeypatch.setattr(review_pin, "REPO", primary)
+    monkeypatch.setattr(lane_bus, "_load_review_pin", lambda: review_pin)
+    try:
+        with pytest.raises(lane_bus.BusError, match="HIGHEST: P2|blocking|P2"):
+            lane_bus._validate_astra_receipts(
+                worker, todo, 1, base_sha, head_sha, ["job-redesign", "job-perf", "job-comp"],
+            )
+        assert not manifest.exists(), "stop_records hook must have transiently removed the manifest"
+    finally:
+        if not manifest.exists():
+            manifest.write_bytes(saved_bytes)
+
+
+def test_truncated_multi_buffer_manifest_during_capture_raises_bus_retry(tmp_path: Path, monkeypatch):
+    """A manifest truncated at a complete record boundary between read buffers during capture
+    must raise BusRetry rather than silently validating an older clean history."""
+    env = _init_repo_with_worker(tmp_path)
+    primary, worker = env["primary"], env["worker"]
+    (primary / ".conclave" / "reviewers.toml").write_text(
+        'version = 1\npass_cap = 20\nclosing_cap = 3\ndeep_pass_cap = 20\n'
+        '[reviewers.astra]\nmodel = "gpt-6.3-astra"\nschedule = "four-pass"\n',
+        encoding="utf-8",
+    )
+    todo = "todo/02-kernel-core/TODO-01-sched.md"
+    base_sha = _git(worker, "rev-parse", "HEAD").stdout.strip()
+    (worker / "src" / "a.c").write_text("int a(void) { return 99; }\n", encoding="utf-8")
+    _git(worker, "add", "src/a.c")
+    _git(worker, "commit", "-qm", "work")
+    head_sha = _git(worker, "rev-parse", "HEAD").stdout.strip()
+
+    reviews = worker / review_pin.REVIEWS_TAIL
+    plan = _write_receipt(
+        reviews, name="plan.out", todo=todo, section=1, kind="plan",
+        head=base_sha, base=base_sha, body="HIGHEST: none\n", job_id="job-plan",
+    )
+    rnd_ok = _write_receipt(
+        reviews, name="round-ok.out", todo=todo, section=1, kind="round",
+        head=head_sha, base=base_sha, body="HIGHEST: none\n", job_id="job-round-ok",
+    )
+    perf = _write_receipt(
+        reviews, name="perf.out", todo=todo, section=1, kind="performance",
+        head=head_sha, base=base_sha, body="HIGHEST: none\n", job_id="job-perf",
+    )
+    comp = _write_receipt(
+        reviews, name="comp.out", todo=todo, section=1, kind="completion",
+        head=head_sha, base=base_sha, body="HIGHEST: none\nCOMPLETION: complete\n", job_id="job-comp",
+    )
+    rnd_bad = _write_receipt(
+        reviews, name="round-bad.out", todo=todo, section=1, kind="round",
+        head=head_sha, base=base_sha, body="HIGHEST: P2\n", job_id="job-round-bad",
+    )
+
+    # Pad with unrelated rows so the clean chain + padding exceeds 64 KiB, placing rnd_bad in chunk 2.
+    rows = [plan, rnd_ok, perf, comp]
+    pad_row = {"ts": 1700000000, "kind": "round", "todo": "todo/other.md", "section": 9, "pad": "x" * 1024}
+    while sum(len(json.dumps(r)) + 1 for r in rows) < 70_000:
+        rows.append(pad_row)
+    prefix_bytes = ("\n".join(json.dumps(r) for r in rows) + "\n").encode("utf-8")
+    full_bytes = prefix_bytes + (json.dumps(rnd_bad) + "\n").encode("utf-8")
+    manifest = reviews / "manifest.jsonl"
+    manifest.write_bytes(full_bytes)
+
+    orig_open = lane_bus._open_regular_read
+
+    class _TruncatingStream:
+        def __init__(self, inner, path: Path, cut_at: int):
+            self._inner = inner
+            self._path = path
+            self._cut_at = cut_at
+            self._truncated = False
+
+        def fileno(self) -> int:
+            return self._inner.fileno()
+
+        def read(self, n: int = -1) -> bytes:
+            data = self._inner.read(n)
+            if not self._truncated and data:
+                self._truncated = True
+                # Truncate the underlying file at an earlier complete record boundary so the next read hits EOF.
+                os.truncate(self._path, self._cut_at)
+            return data
+
+        def close(self) -> None:
+            self._inner.close()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self._inner.close()
+            return False
+
+    # Cut right after the clean chain (before 65536), so chunk 1 reads 65536 bytes and chunk 2 hits EOF.
+    cut_at = sum(len(json.dumps(r)) + 1 for r in (plan, rnd_ok, perf, comp))
+    hit: list[bool] = []
+
+    def _wrapped_open(path: Path, label: str, *, binary: bool = False, buffering: int = -1):
+        fh = orig_open(path, label, binary=binary, buffering=buffering)
+        if fh is not None and binary and Path(path).resolve() == manifest.resolve():
+            hit.append(True)
+            return _TruncatingStream(fh, manifest, cut_at)
+        return fh
+
+    monkeypatch.setattr(lane_bus, "_open_regular_read", _wrapped_open)
+    monkeypatch.setattr(review_pin, "REPO", primary)
+    monkeypatch.setattr(lane_bus, "_load_review_pin", lambda: review_pin)
+    with pytest.raises(lane_bus.BusRetry, match="shrank during capture"):
+        lane_bus._validate_astra_receipts(
+            worker, todo, 1, base_sha, head_sha, ["job-plan", "job-round-ok", "job-perf", "job-comp"],
+        )
+    assert hit == [True]
