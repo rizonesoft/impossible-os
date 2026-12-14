@@ -121,7 +121,6 @@ Replace the fixed 2 MiB first-fit allocator with a growable, SMP-safe heap. Star
 - [x] Fixed-size segments regress legitimate single allocations (resolved: growth is request-sized in 256 KiB quanta (`heap_pages_for_need`))
 - [x] The proposed registry hook always sees the default on normal boot (resolved: the registry publishes the cap from its own tree (`reg_publish_heap_policy_locked`))
 
-> **Implementation note (lane-13, pending Orchestrator build/test/stamp):** Implemented growable SMP-safe kernel heap in `include/kernel/mm/heap.h`, `src/kernel/mm/heap.c`, `include/kernel/config.h`, `src/kernel/config.c`, `src/kernel/registry.c`, `src/kernel/main/boot_storage.c`, and `src/kernel/test/test_heap.c`: append-only `struct heap_segment` linked list with embedded 4-level (L0-L3) per-segment block-start bitmaps (zero static BSS bitmap), 1024-entry PMM-backed O(1) segment table, 31 exact 16-byte small bins (16..496 B, O(1)) + intrusive iterative O(log N) best-fit randomized Treap (>=512 B) + O(1) `heap_get_free()`, initial 256 KiB segment (`pmm_alloc_contiguous(64 + 1)` keeping the single budgeted initial guard page per `task.c:3144`), on-demand request-sized 256 KiB-aligned growth outside `s_heap_lock` at `PASSIVE_LEVEL` only (direct `new_seg->first_block` claim, concurrent-grower retry + clean `pmm_free_contiguous` rollback, `[HEAP] grew to %u KiB` log), segment-local O(1) neighbor-only coalescing and `krealloc` (tail-only zeroing + alignment-safe `heap_fast_zero`), lock-free acquire/release `heap_owns()`, RDRAND-seeded trailing segment canary checked on every `kfree`/`kfree_tagged`/`krealloc` (`HEAP_FAULT_SEGMENT_CANARY`), persisted `boot.conf` `heap_max_mib` (0..256) in `kernel_config_t` v2 applied in `heap_init()` before IXFS mount, generation-ordered live `HKLM\SYSTEM\Memory\HeapMaxMiB` propagation in `registry.c` + `heap_apply_registry_config()` in `boot_storage.c`, and 8 new unit tests registered in `test_heap.c` (runtime build/QEMU/VBox verification pending Orchestrator integration).
 
 - [x] Boot applies the configured heap cap after IXFS has already mounted (resolved: `heap_init` reads `heap_max_mib` from the kernel config before any growth)
 - [x] Conservative growth estimate incorrectly predicts allocation refusal (resolved: fixtures size growth with the allocator's own `heap_pages_for_need` (`heap_test_growth_bytes_for`))
@@ -148,6 +147,11 @@ Replace the fixed 2 MiB first-fit allocator with a growable, SMP-safe heap. Star
 - [x] [plan-delivery] Segment-index regression bypasses the configured heap cap (fixed: grows only under the configured cap, asserts the total stays within it)
   - P2, completion pass at `019ba6693`, `src/kernel/test/test_heap.c:1153-1159`
   - Recommendation: Check the original cap before forcing growth. When headroom is insufficient, verify the existing index and explicitly skip the growth assertion, or use an isolated fixture. Assert that committed bytes never exceed the original cap after cleanup.
+
+- [x] Growth-count regression silently accepts allocation failure (fixed: fails unless the PMM refused the candidate)
+  - P3, reconciliation pass at `e2a9f9032`, `src/kernel/test/test_heap.c:1160-1169`
+  - Recommendation: Explicitly skip a confirmed PMM refusal and fail an unexpected allocation failure. Retain the cap assertion and existing-index verification on both paths.
+
 
 ---
 
