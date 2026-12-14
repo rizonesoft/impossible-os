@@ -15,10 +15,10 @@
 
 |                       |   Files |      Lines |
 | --------------------- | ------: | ---------: |
-| **C sources** (`.c`)  |     537 |     458947 |
+| **C sources** (`.c`)  |     537 |     458966 |
 | **Headers** (`.h`)    |     388 |      92396 |
 | **Assembly** (`.asm`) |      12 |       1595 |
-| **Subtotal**          | **937** | **552938** |
+| **Subtotal**          | **937** | **552957** |
 
 ## Host Tools
 
@@ -46,23 +46,23 @@
 
 |                             |   Files |      Lines |
 | --------------------------- | ------: | ---------: |
-| **Markdown** (`.md`)        |     731 |     183722 |
+| **Markdown** (`.md`)        |     731 |     183723 |
 | **JSON** (`.json`)          |      95 |      31898 |
 | **YAML** (`.yml`/`.yaml`)   |      18 |       2480 |
 | **HTML** (`.html`)          |      22 |       3545 |
 | **CSS** (`.css`)            |       1 |        491 |
 | **Config** (`.cfg`/`.conf`) |       2 |        113 |
-| **Subtotal**                | **869** | **222249** |
+| **Subtotal**                | **869** | **222250** |
 
 ## Grand Total
 
 |                                                      |    Files |       Lines |
 | ---------------------------------------------------- | -------: | ----------: |
-| **Core code + tooling**                              | **1710** |  **963085** |
-| **Supporting text + metadata**                       |  **869** |  **222249** |
-| **Written here**                                     | **2579** | **1185334** |
+| **Core code + tooling**                              | **1710** |  **963104** |
+| **Supporting text + metadata**                       |  **869** |  **222250** |
+| **Written here**                                     | **2579** | **1185354** |
 | **Vendored ([third-party](src/libs/PROVENANCE.md))** |      615 |      490520 |
-| **All lines in tree**                                | **3194** | **1675854** |
+| **All lines in tree**                                | **3194** | **1675874** |
 
 > Binary assets such as fonts, images, certificates, EFI blobs, and cursor resources are not line-counted.
 
@@ -77,15 +77,15 @@
 
 |                       |         Linux |     Windows |         Impossible OS |
 | --------------------- | ------------: | ----------: | --------------------: |
-| **All lines in tree** |   ~28,000,000 | ~50,000,000 |             1,675,854 |
+| **All lines in tree** |   ~28,000,000 | ~50,000,000 |             1,675,874 |
 | **Developers**        | ~1,000 active | ~5,000 peak |                     1 |
 | **Time span**         |      33 years |    40 years | 9 month(s), 12 day(s) |
 
-> At industry rates (10,000 LOC/developer/year -- COCOMO II), the 963,085 lines
+> At industry rates (10,000 LOC/developer/year -- COCOMO II), the 963,104 lines
 > written here imply **124 developers** working for **9 month(s), 12 day(s)**.
 >
 > *The "impossible" in Impossible OS was supposed to be the name, not the development method.*
 
 ---
 
-*Last updated: 2026-12-14 08:32 · commit `fd5400c56`*
+*Last updated: 2026-12-14 08:32 · commit `aaec585b6`*

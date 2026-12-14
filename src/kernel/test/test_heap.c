@@ -703,11 +703,15 @@ static void test_heap_cap_follows_registry_binding(void)
         uint64_t mib = 1024ULL * 1024ULL;
         size_t sz = (size_t)(heap_test_largest_free_block() + 4096ULL);
         uint64_t grow = heap_test_growth_bytes_for(sz);
-        uint32_t lo = (uint32_t)((heap_get_total() + mib - 1ULL) / mib);
+        /* Rounded down, so the effective low cap is the committed total
+         * (floor) and any growth exceeds it. */
+        uint32_t lo = (uint32_t)(heap_get_total() / mib);
         uint32_t hi = (uint32_t)((heap_get_total() + grow + mib - 1ULL) / mib) + 1U;
         uint32_t segs = heap_get_segment_count();
 
-        if (hi > 256U || !grow) {
+        if (lo == 0U)
+            lo = 1U;
+        if (hi > 256U || !grow || heap_get_total() + grow <= s_cap_for_mib(lo)) {
             TEST_SKIP("cap-lowering fixture: no growth fits under the 256 MiB clamp");
         } else {
             TEST_ASSERT_EQ(RegSetValueEx(mem, "HeapMaxMiB", 0, REG_DWORD,
@@ -1034,6 +1038,14 @@ static void test_heap_concurrent_grow_race_and_rollback(void)
     heap_test_set_grow_hook((void (*)(void *))0, (void *)0);
     (void)heap_test_set_max(prev_max);
 
+    /* The probe is advice: another allocator can take the run before growth
+     * asks for it. Judged at the real attempt: no hook and no run now is a
+     * missing fixture; no hook with the run available is a failure. */
+    if (!s_heap_race_ctx.hook_fired && outer_ptr == NULL &&
+        !heap_pmm_can_supply(heap_test_growth_bytes_for(force_miss_sz), 1U)) {
+        TEST_SKIP("cap-race fixture: the candidate run went to another allocator");
+        return;
+    }
     TEST_ASSERT_EQ(s_heap_race_ctx.hook_fired, 1,
                    "cap-race test actually allocated candidate and invoked hook");
     TEST_ASSERT(outer_ptr == NULL,
@@ -1085,6 +1097,12 @@ static void test_heap_concurrent_grow_race_and_rollback(void)
             outer_ptr = kmalloc(req_sz);
             heap_test_set_grow_hook((void (*)(void *))0, (void *)0);
 
+            if (!s_heap_race_ctx.hook_fired && outer_ptr == NULL &&
+                !heap_pmm_can_supply(heap_test_growth_bytes_for(req_sz), 2U)) {
+                TEST_SKIP("simultaneous-grower fixture: the candidate runs went to another allocator");
+                s_heap_race_ctx.hook_fired = -1;
+            }
+            if (s_heap_race_ctx.hook_fired >= 0) {
             TEST_ASSERT_EQ(s_heap_race_ctx.hook_fired, 1,
                            "concurrent-reuse test allocated candidate and invoked hook");
             TEST_ASSERT_EQ(s_heap_race_ctx.winner_ok, 1,
@@ -1105,6 +1123,7 @@ static void test_heap_concurrent_grow_race_and_rollback(void)
                 TEST_ASSERT_EQ(heap_owns(outer_ptr), 1,
                                "heap_owns() covers reused segment");
                 kfree(outer_ptr);
+            }
             }
         }
 

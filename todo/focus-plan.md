@@ -221,9 +221,9 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T04 §3`  | Background Reclaim + Modified-Page Writer           | none  |     8 |
 | [ ]  | `D03 T04 §4`  | Lazy File-Backed Pager + Soft/Hard Fault Resolution | none  |     8 |
 | [ ]  | `D03 T04 §5`  | Replacement Policy + Refault Tracking               | none  |    10 |
-| [/]  | `D03 T03 §1`  | Growable Kernel Heap + SMP Spinlock                 | none  |    52 |
+| [/]  | `D03 T03 §1`  | Growable Kernel Heap + SMP Spinlock                 | none  |    53 |
 | [ ]  | `D03 T03 §3`  | vmalloc -- Virtual Contiguous Allocator             | none  |     7 |
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                      | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                        | none  |    13 |
 
-<!-- track: end sha256=d10aa6b57f295ea2ba1f8b0e0181587ae08e1c2f7ed67b9fa3a4e26a5cacd730 -->
+<!-- track: end sha256=ad0619134c708a7449f81bcfc293b21f3b691051ebf10fdeb7e981c93ef03103 -->
