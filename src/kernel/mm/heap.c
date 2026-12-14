@@ -1228,6 +1228,8 @@ static void     (*s_test_grow_hook)(void *ctx);
 static void      *s_test_grow_hook_ctx;
 static int        s_test_grow_hook_armed;
 static uint32_t   s_test_candidate_refused;   /* PMM refused a growth candidate */
+static uint64_t   s_test_candidate_taken;     /* pages candidates took from the PMM */
+static uint64_t   s_test_candidate_returned;  /* pages rollback gave back */
 static uint32_t   s_test_grow_hook_pid;
 static uint32_t   s_test_grow_hook_cpu;
 
@@ -1245,6 +1247,15 @@ void heap_test_set_grow_hook(void (*fn)(void *ctx), void *ctx)
     spin_unlock_irqrestore(&s_heap_lock, irq_flags);
 }
 #endif
+
+/* A candidate segment that is not published goes back to the PMM whole. */
+static void heap_candidate_rollback(uintptr_t phys, uint64_t pages)
+{
+    pmm_free_contiguous(phys, pages);
+#ifdef KERNEL_TESTS
+    __atomic_add_fetch(&s_test_candidate_returned, pages, __ATOMIC_RELAXED);
+#endif
+}
 
 static void *kmalloc_with_grow(size_t req, uint32_t tag)
 {
@@ -1288,6 +1299,10 @@ static void *kmalloc_with_grow(size_t req, uint32_t tag)
      * guard table for kernel stacks and ensuring clean PMM rollback on race);
      * each segment carries a trailing RDRAND-seeded canary checked on kfree. */
     new_phys = pmm_alloc_contiguous(grow_pages);
+#ifdef KERNEL_TESTS
+    if (new_phys)
+        __atomic_add_fetch(&s_test_candidate_taken, grow_pages, __ATOMIC_RELAXED);
+#endif
     if (!new_phys) {
 #ifdef KERNEL_TESTS
         __atomic_add_fetch(&s_test_candidate_refused, 1U, __ATOMIC_RELAXED);
@@ -1297,7 +1312,7 @@ static void *kmalloc_with_grow(size_t req, uint32_t tag)
 
     new_seg = heap_init_segment(new_phys, grow_pages);
     if (!new_seg) {
-        pmm_free_contiguous(new_phys, grow_pages);
+        heap_candidate_rollback(new_phys, grow_pages);
         return (void *)0;
     }
 
@@ -1331,7 +1346,7 @@ static void *kmalloc_with_grow(size_t req, uint32_t tag)
     spin_lock_irqsave(&s_heap_lock, &irq_flags);
     if (s_heap_poisoned) {
         spin_unlock_irqrestore(&s_heap_lock, irq_flags);
-        pmm_free_contiguous(new_phys, grow_pages);
+        heap_candidate_rollback(new_phys, grow_pages);
         return (void *)0;
     }
 
@@ -1340,14 +1355,14 @@ static void *kmalloc_with_grow(size_t req, uint32_t tag)
     result = kmalloc_locked(req, tag);
     if (result) {
         spin_unlock_irqrestore(&s_heap_lock, irq_flags);
-        pmm_free_contiguous(new_phys, grow_pages);
+        heap_candidate_rollback(new_phys, grow_pages);
         return result;
     }
 
     if (grow_bytes > s_heap_max_bytes ||
         total_heap_size > s_heap_max_bytes - grow_bytes) {
         spin_unlock_irqrestore(&s_heap_lock, irq_flags);
-        pmm_free_contiguous(new_phys, grow_pages);
+        heap_candidate_rollback(new_phys, grow_pages);
         return (void *)0;
     }
 
@@ -2018,6 +2033,12 @@ uint64_t heap_test_growth_bytes_for(size_t payload_sz)
         return 0ULL;
     need = (payload_sz + HEAP_REDZONE_BACK_SIZE + 15) & ~((size_t)15);
     return heap_pages_for_need(need) * HEAP_PAGE_SIZE;
+}
+
+void heap_test_candidate_pages(uint64_t *taken, uint64_t *returned)
+{
+    *taken    = __atomic_load_n(&s_test_candidate_taken, __ATOMIC_RELAXED);
+    *returned = __atomic_load_n(&s_test_candidate_returned, __ATOMIC_RELAXED);
 }
 
 uint32_t heap_test_candidate_refusals(void)

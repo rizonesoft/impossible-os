@@ -155,4 +155,8 @@ void     heap_test_set_grow_hook(void (*fn)(void *ctx), void *ctx);
 /* How many growth candidates the PMM has refused since boot: a rollback
  * fixture that saw a refusal during its attempt is a missing fixture. */
 uint32_t heap_test_candidate_refusals(void);
+/* Pages growth candidates took from the PMM and pages rollback returned,
+ * since boot: a fixture reconciles its own candidates by these, never by the
+ * system-wide free count other allocators move. */
+void     heap_test_candidate_pages(uint64_t *taken, uint64_t *returned);
 #endif /* KERNEL_TESTS */

@@ -215,6 +215,7 @@ Replace the fixed 2 MiB first-fit allocator with a growable, SMP-safe heap. Star
 - [x] The notify regression lowers the cap and has the watcher attempt growth past it, refused (round 2 P3)
 - [x] A zero HeapMaxMiB does not outlive its key: publication is tracked by its own flag, not the raw value (round 3 P2)
 - [x] The rollback fixtures count PMM refusals of growth candidates (`heap_test_candidate_refusals`) and skip only when one was refused; the cap-lowering fixture rounds its low cap down (rounds 4-5 P2)
+- [x] The rollback fixtures reconcile their own candidates' frames (`heap_test_candidate_pages`), never the system-wide free count other allocators move (round 6 P2)
 - [ ] The Treap regression isolates its extents and asserts the recovered addresses (round P3, `test_heap.c`)
 - [ ] The growth matrix forces a contiguous-run failure through `pmm_alloc_fail_runs_set`, krealloc's moving case included (round P3)
 - [ ] The SMP heap test logs nothing until both barriers release, and its timeout path is bounded (round P3, `test_heap.c`)

@@ -800,7 +800,7 @@ static void test_heap_max_cap_and_registry(void)
 {
     uint64_t cur_total = heap_get_total();
     uint64_t prev_max  = heap_test_set_max(cur_total);
-    uint64_t free_pmm_before = pmm_get_free_frames();
+    uint64_t taken0, ret0, taken1, ret1;
     void *blocked;
     HKEY hkey = (HKEY)0;
     uint32_t orig_len = (uint32_t)sizeof(s_orig_reg_buf);
@@ -811,11 +811,12 @@ static void test_heap_max_cap_and_registry(void)
     uint32_t val;
 
     /* Request strictly larger than total_heap_size cannot fit and must NOT grow. */
+    heap_test_candidate_pages(&taken0, &ret0);
     blocked = kmalloc((size_t)(cur_total + 4096ULL));
+    heap_test_candidate_pages(&taken1, &ret1);
     TEST_ASSERT(blocked == NULL, "allocation exceeding heap max cap returns NULL");
     TEST_ASSERT_EQ(heap_get_total(), cur_total, "heap total unchanged when capped");
-    TEST_ASSERT_EQ(pmm_get_free_frames(), free_pmm_before,
-                   "capped allocation leaked zero PMM frames");
+    TEST_ASSERT_EQ(taken1 - taken0, 0ULL, "a capped allocation takes no candidate frames");
 
     /* Restore cap before touching registry (registry may allocate). */
     (void)heap_test_set_max(prev_max);
@@ -995,7 +996,7 @@ static void heap_race_hook_fn(void *arg)
 
 static void test_heap_concurrent_grow_race_and_rollback(void)
 {
-    uint64_t free_pmm_before;
+    uint64_t taken0, ret0, taken1, ret1;
     uint32_t segs_before;
     uint64_t total_before;
     uint64_t prev_max;
@@ -1014,7 +1015,6 @@ static void test_heap_concurrent_grow_race_and_rollback(void)
      * included), so the temporary cap admits exactly that many bytes. */
     prev_max        = heap_test_set_max(total_before +
                                         heap_test_growth_bytes_for(force_miss_sz));
-    free_pmm_before = pmm_get_free_frames();
     /* The fixture needs a candidate segment the cap admits: a large configured
      * heap with a free block near the 256 MiB clamp cannot provide one. */
     if (heap_get_max() < total_before + heap_test_growth_bytes_for(force_miss_sz)) {
@@ -1029,6 +1029,7 @@ static void test_heap_concurrent_grow_race_and_rollback(void)
     }
 
     refused_before = heap_test_candidate_refusals();
+    heap_test_candidate_pages(&taken0, &ret0);
     s_heap_race_ctx.hook_fired  = 0;
     s_heap_race_ctx.drop_cap    = 1;
     s_heap_race_ctx.winner_size = 0;
@@ -1039,6 +1040,7 @@ static void test_heap_concurrent_grow_race_and_rollback(void)
     outer_ptr = kmalloc(force_miss_sz);
     heap_test_set_grow_hook((void (*)(void *))0, (void *)0);
     (void)heap_test_set_max(prev_max);
+    heap_test_candidate_pages(&taken1, &ret1);
 
     /* The probe is advice: another allocator can take the run before growth
      * asks for it. Judged at the real attempt: a candidate the PMM refused is
@@ -1055,8 +1057,9 @@ static void test_heap_concurrent_grow_race_and_rollback(void)
                 "cap-race losing grower returns NULL after rechecking cap");
     TEST_ASSERT_EQ(heap_get_segment_count(), segs_before,
                    "cap-race losing grower published zero segments");
-    TEST_ASSERT_EQ(pmm_get_free_frames(), free_pmm_before,
-                   "cap-race losing grower returned all candidate PMM frames");
+    TEST_ASSERT(taken1 - taken0 > 0ULL, "cap-race grower took a candidate");
+    TEST_ASSERT_EQ(ret1 - ret0, taken1 - taken0,
+                   "cap-race losing grower returned every candidate frame");
     TEST_ASSERT(heap_get_total() <= prev_max,
                 "heap total remained within original cap after Case A");
 
@@ -1088,9 +1091,9 @@ static void test_heap_concurrent_grow_race_and_rollback(void)
             heap_get_total() + 512ULL * 1024ULL <= prev_max) {
             total_before    = heap_get_total();
             segs_before     = heap_get_segment_count();
-            free_pmm_before = pmm_get_free_frames();
 
             refused_before = heap_test_candidate_refusals();
+            heap_test_candidate_pages(&taken0, &ret0);
             s_heap_race_ctx.hook_fired  = 0;
             s_heap_race_ctx.drop_cap    = 0;
             s_heap_race_ctx.winner_size = req_sz;
@@ -1100,6 +1103,7 @@ static void test_heap_concurrent_grow_race_and_rollback(void)
 
             outer_ptr = kmalloc(req_sz);
             heap_test_set_grow_hook((void (*)(void *))0, (void *)0);
+            heap_test_candidate_pages(&taken1, &ret1);
 
             if (heap_test_candidate_refusals() != refused_before) {
                 TEST_SKIP("simultaneous-grower fixture: the PMM refused a candidate run");
@@ -1122,8 +1126,8 @@ static void test_heap_concurrent_grow_race_and_rollback(void)
             {
                 uint64_t added_bytes = heap_get_total() - total_before;
                 uint64_t added_pages = added_bytes / 4096ULL;
-                TEST_ASSERT_EQ(pmm_get_free_frames(), free_pmm_before - added_pages,
-                               "losing candidate frames returned to PMM with zero leak");
+                TEST_ASSERT_EQ((taken1 - taken0) - (ret1 - ret0), added_pages,
+                               "only the published segment's frames stayed taken");
             }
             if (outer_ptr) {
                 TEST_ASSERT_EQ(heap_owns(outer_ptr), 1,
