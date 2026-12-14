@@ -472,19 +472,56 @@ class ContractGeneration(unittest.TestCase):
         refused(self, self.root, "1 to 255")
         (self.root / "src/kernel/icon_store.c").write_text(store)
 
-        # P3: Equivalent decimal spelling of XCUR_DIST_CUTOFF compiles to the exact same cutoff.
+        # P3: Equivalent decimal and signed (-1) spellings of XCUR_DIST_CUTOFF compile to 0xFFFFFFFF.
         edit(self.root, "src/kernel/drivers/cursor.c", "#define XCUR_DIST_CUTOFF 0xffffffffu",
              "#define XCUR_DIST_CUTOFF 4294967295u")
         self.assertEqual(generate(self.root)["cursors"]["rules"]["distance_cutoff"], 0xFFFFFFFF)
         (self.root / "src/kernel/drivers/cursor.c").write_text(cur_c)
+        edit(self.root, "src/kernel/drivers/cursor.c", "#define XCUR_DIST_CUTOFF 0xffffffffu",
+             "#define XCUR_DIST_CUTOFF (-1)")
+        self.assertEqual(generate(self.root)["cursors"]["rules"]["distance_cutoff"], 0xFFFFFFFF)
+        (self.root / "src/kernel/drivers/cursor.c").write_text(cur_c)
+
+        # P1: Narrowing icon_data_t.sizes[].byte_count to uint16_t is refused (256*256*4 overflows uint16_t).
+        edit(self.root, "tools/irespack.c", "        uint32_t byte_count;", "        uint16_t byte_count;")
+        refused(self, self.root, "byte_count", "cannot hold pixel payloads")
+        (self.root / "tools/irespack.c").write_text(packer)
+
+        # P2: Production __SSP_STRONG__ preprocessing flag is preserved from Makefile.
+        edit(self.root, "src/kernel/drivers/cursor.c", "#define XCUR_TARGET_SIZE 24",
+             "#ifdef __SSP_STRONG__\n#define XCUR_TARGET_SIZE 32\n#else\n#define XCUR_TARGET_SIZE 24\n#endif")
+        self.assertEqual(generate(self.root)["cursors"]["rules"]["target_size"], 32)
+        (self.root / "src/kernel/drivers/cursor.c").write_text(cur_c)
+
+        # P2: Indirect macro redefinition (XCUR_TARGET_SIZE -> PREFERRED redefined after xcur_parse) is refused.
+        edit(self.root, "src/kernel/drivers/cursor.c", "#define XCUR_TARGET_SIZE 24",
+             "#define PREFERRED 32\n#define XCUR_TARGET_SIZE PREFERRED")
+        (self.root / "src/kernel/drivers/cursor.c").write_text(
+            (self.root / "src/kernel/drivers/cursor.c").read_text() + "\n#undef PREFERRED\n#define PREFERRED 24\n")
+        refused(self, self.root, "PREFERRED", "actively #undef'd")
+        (self.root / "src/kernel/drivers/cursor.c").write_text(cur_c)
+
+        # P2: _Bool size_count on packer (or both sides) is refused.
+        edit(self.root, "tools/irespack.c", "    uint8_t  size_count;", "    _Bool    size_count;")
+        refused(self, self.root, "define ires_header_t differently")
+        edit(self.root, "src/kernel/icon_store.c", "    uint8_t  size_count;", "    _Bool    size_count;")
+        refused(self, self.root, "_Bool")
+        (self.root / "tools/irespack.c").write_text(packer)
+        (self.root / "src/kernel/icon_store.c").write_text(store)
 
     def test_parallel_compiler_failure_reaps_sibling_process_groups(self):
-        # P3: If one parallel compiler fails while a sibling sleeps, the sibling's process group is killed and reaped.
-        pidfile = self.tmp / "sleeper.pid"
+        # P3: If one parallel compiler fails while a sibling wrapper exits leaving a sleeping descendant,
+        # the descendant's process group is killed and reaped before _compile_extractors returns.
+        wrapper_pidfile = self.tmp / "wrapper.pid"
+        child_pidfile = self.tmp / "child.pid"
         fake_fail = self.tmp / "fake_fail.sh"
         fake_sleep = self.tmp / "fake_sleep.sh"
-        fake_fail.write_text("#!/bin/sh\nexit 1\n")
-        fake_sleep.write_text(f"#!/bin/sh\necho $$ > {pidfile}\nsleep 30\n")
+        fake_fail.write_text(
+            f"#!/bin/sh\ni=0\nwhile [ ! -f '{child_pidfile}' ] && [ $i -lt 50 ]; do sleep 0.05; i=$((i+1)); done\nexit 1\n"
+        )
+        fake_sleep.write_text(
+            f"#!/bin/sh\necho $$ > '{wrapper_pidfile}'\nsleep 30 &\necho $! > '{child_pidfile}'\nexit 0\n"
+        )
         fake_fail.chmod(0o755)
         fake_sleep.chmod(0o755)
         real_tu_spec = bc._tu_spec
@@ -492,7 +529,7 @@ class ContractGeneration(unittest.TestCase):
             cc, flags = real_tu_spec(snap, env, kind)
             if kind == "icon":
                 return [str(fake_fail)], []
-            if kind == "pack":
+            if kind == "packer":
                 return [str(fake_sleep)], []
             return cc, flags
         with mock.patch.object(bc, "_tu_spec", side_effect=patched_spec), \
@@ -500,8 +537,10 @@ class ContractGeneration(unittest.TestCase):
              mock.patch.object(bc, "_preprocessed_enum_members", return_value=["ICON_MONO_COUNT"]):
             with self.assertRaises(bc.ContractError):
                 bc._compile_extractors(bc.Tree(self.root))
-        if pidfile.exists():
-            pid = int(pidfile.read_text().strip())
+        self.assertTrue(wrapper_pidfile.exists(), "sleeper wrapper was never launched")
+        self.assertTrue(child_pidfile.exists(), "sleeper descendant was never launched")
+        for pf in (wrapper_pidfile, child_pidfile):
+            pid = int(pf.read_text().strip())
             with self.assertRaises(ProcessLookupError):
                 os.kill(pid, 0)
 

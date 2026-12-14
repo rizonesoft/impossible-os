@@ -245,14 +245,14 @@ def _makefile_build_env(snap: Path) -> dict:
         "'$(CC)' '$(HOST_CC)' '$(OBJCOPY)' '$(CFLAGS)' '$(SIMD_CFLAGS)'\n"
     )
     make_bin = _find_tool(("make",), "GNU Make")
-    proc = subprocess.run(
+    rc, stdout, stderr = _run_bounded(
         [make_bin, "--no-print-directory", "-s", "-f", "-", "_bc_probe"],
-        cwd=str(snap), input=probe, capture_output=True, text=True, timeout=60,
+        cwd=str(snap), stdin_text=probe, timeout=60, label=f"{INPUTS['makefile']}: make probe",
     )
-    if proc.returncode:
-        raise ContractError(f"{INPUTS['makefile']}: make probe failed: {proc.stderr.strip()}")
+    if rc:
+        raise ContractError(f"{INPUTS['makefile']}: make probe failed: {stderr.strip()}")
     env = {}
-    for line in proc.stdout.splitlines():
+    for line in stdout.splitlines():
         k, sep, v = line.partition("=")
         if sep:
             env[k.strip()] = v.strip()
@@ -274,8 +274,6 @@ def _clean_compile_flags(raw_flags: list, is_clang: bool) -> list:
             skip_next = True
             continue
         if tok in ("-MMD", "-MP", "-MD", "-g", "-nostdlib", "-Werror"):
-            continue
-        if tok.startswith(("-fstack-protector", "-mstack-protector", "-mretpoline", "-fsanitize")):
             continue
         out.append(tok)
     if is_clang:
@@ -312,24 +310,70 @@ def _tu_spec(snap: Path, env: dict, kind: str) -> tuple:
     raise ContractError(f"unknown extractor kind {kind!r}")
 
 
-def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, macros: tuple) -> None:
-    """Run the compiler's own preprocessor (-dD -E) and refuse any active redefinition or #undef
-    of a contract macro anywhere in the translation unit."""
-    proc = subprocess.run(
-        [*cc_cmd, "-dD", "-E", *flags, str(src)],
-        capture_output=True, text=True, timeout=60,
+def _reap_process_group(proc: subprocess.Popen) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+    for stream in (proc.stdout, proc.stderr):
+        if stream is not None:
+            try:
+                stream.close()
+            except OSError:
+                pass
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _run_bounded(cmd: list, *, cwd: str | None = None, stdin_text: str | None = None,
+                 timeout: int = 60, label: str = "") -> tuple:
+    proc = subprocess.Popen(
+        cmd, cwd=cwd,
+        stdin=subprocess.PIPE if stdin_text is not None else None,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        start_new_session=True,
     )
-    if proc.returncode:
-        raise ContractError(f"{rel}: preprocess (-dD -E) failed: {proc.stderr.strip()}")
-    wanted = set(macros)
+    try:
+        stdout, stderr = proc.communicate(input=stdin_text, timeout=timeout)
+        return proc.returncode, stdout, stderr
+    except subprocess.TimeoutExpired:
+        _reap_process_group(proc)
+        raise ContractError(f"{label or cmd[0]}: timed out after {timeout}s") from None
+    finally:
+        _reap_process_group(proc)
+
+
+def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, snap: Path) -> None:
+    """Run the compiler's own preprocessor (-dD -E) and refuse any active redefinition or #undef
+    of any macro in the judged contract source/header files (catching direct and indirect redefs)."""
+    rc, stdout, stderr = _run_bounded(
+        [*cc_cmd, "-dD", "-E", *flags, str(src)],
+        timeout=60, label=f"{rel}: preprocess (-dD -E)",
+    )
+    if rc:
+        raise ContractError(f"{rel}: preprocess (-dD -E) failed: {stderr.strip()}")
+    watched = {
+        str((snap / INPUTS[k]).resolve())
+        for k in ("icon_header", "icon_store", "codepoints", "irespack", "cursor_header", "cursor_driver", "mkfs")
+    }
+    in_watched = False
     seen = {}
-    for line in proc.stdout.splitlines():
+    for line in stdout.splitlines():
+        lm = re.match(r'^#\s+\d+\s+"([^"]+)"', line)
+        if lm:
+            try:
+                in_watched = str(Path(lm.group(1)).resolve()) in watched
+            except OSError:
+                in_watched = False
+            continue
+        if not in_watched:
+            continue
         m = re.match(r"^[ \t]*#[ \t]*(define|undef)[ \t]+([A-Za-z_]\w*)\b", line)
         if not m:
             continue
         directive, name = m.group(1), m.group(2)
-        if name not in wanted:
-            continue
         if directive == "undef":
             raise ContractError(f"{rel}: contract macro {name} is actively #undef'd in the translation unit")
         seen[name] = seen.get(name, 0) + 1
@@ -339,10 +383,9 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, m
 
 def _preprocessed_enum_members(cc_cmd: list, flags: list, header: Path, type_name: str, rel: str) -> list:
     """Run the C preprocessor on `header` and collect the member identifiers of `typedef enum { ... } type_name;`."""
-    proc = subprocess.run([*cc_cmd, "-E", "-P", *flags, str(header)], capture_output=True, text=True, timeout=60)
-    if proc.returncode:
-        raise ContractError(f"{rel}: preprocess failed: {proc.stderr.strip()}")
-    text = proc.stdout
+    rc, text, stderr = _run_bounded([*cc_cmd, "-E", "-P", *flags, str(header)], timeout=60, label=f"{rel}: preprocess")
+    if rc:
+        raise ContractError(f"{rel}: preprocess failed: {stderr.strip()}")
     end = re.search(r"\}\s*" + re.escape(type_name) + r"\s*;", text)
     start = text.rfind("typedef", 0, end.start()) if end else -1
     brace = text.find("{", start) if start >= 0 else -1
@@ -363,12 +406,12 @@ def _preprocessed_enum_members(cc_cmd: list, flags: list, header: Path, type_nam
 
 
 def _dump_section(objcopy: str, obj_path: Path, section: str, out_path: Path) -> bytes:
-    proc = subprocess.run(
+    rc, _, stderr = _run_bounded(
         [objcopy, "--dump-section", f"{section}={out_path}", str(obj_path)],
-        capture_output=True, text=True, timeout=60,
+        timeout=60, label=f"llvm-objcopy {section}",
     )
-    if proc.returncode:
-        raise ContractError(f"llvm-objcopy {section} from {obj_path.name}: {proc.stderr.strip()}")
+    if rc:
+        raise ContractError(f"llvm-objcopy {section} from {obj_path.name}: {stderr.strip()}")
     return out_path.read_bytes()
 
 
@@ -487,8 +530,12 @@ class _Elf64Object:
 _BC_COMMON_PRELUDE = """\
 #define BC_OFFSETOF(T, F) ((uint64_t)__builtin_offsetof(T, F))
 #define BC_FIELD_SIZE(T, F) ((uint64_t)sizeof(((T *)0)->F))
-#define BC_FIELD_SIGNED(T, F) ((uint64_t)(((__typeof__(((T *)0)->F))-1) < 0 ? 1ULL : 0ULL))
+#define BC_TYPE_IS_BOOL(T) ((uint64_t)(((T)2) == 1 ? 1ULL : 0ULL))
 #define BC_TYPE_SIGNED(T) ((uint64_t)(((T)-1) < 0 ? 1ULL : 0ULL))
+#define BC_TYPE_MAX(T) (BC_TYPE_IS_BOOL(T) ? 1ULL : (BC_TYPE_SIGNED(T) ? ((1ULL << (sizeof(T) * 8 - 1)) - 1ULL) : (uint64_t)((T)-1)))
+#define BC_FIELD_SIGNED(T, F) BC_TYPE_SIGNED(__typeof__(((T *)0)->F))
+#define BC_FIELD_IS_BOOL(T, F) BC_TYPE_IS_BOOL(__typeof__(((T *)0)->F))
+#define BC_FIELD_MAX(T, F) BC_TYPE_MAX(__typeof__(((T *)0)->F))
 #define BC_ARRAY_LEN(A) ((uint64_t)(sizeof(A) / sizeof((A)[0])))
 #define BC_CHECK_PAREN(M) \\
     _Static_assert(((0ULL - M) == (0ULL - (M))) && ((2ULL * M) == (2ULL * (M))) && \\
@@ -496,38 +543,20 @@ _BC_COMMON_PRELUDE = """\
                    #M " must be fully parenthesised")
 #define BC_WIRE_LAYOUT_VALUES \\
     (uint64_t)sizeof(ires_header_t), \\
-    BC_OFFSETOF(ires_header_t, magic), BC_FIELD_SIZE(ires_header_t, magic), BC_FIELD_SIGNED(ires_header_t, magic), \\
-    BC_OFFSETOF(ires_header_t, version), BC_FIELD_SIZE(ires_header_t, version), BC_FIELD_SIGNED(ires_header_t, version), \\
-    BC_OFFSETOF(ires_header_t, icon_count), BC_FIELD_SIZE(ires_header_t, icon_count), BC_FIELD_SIGNED(ires_header_t, icon_count), \\
-    BC_OFFSETOF(ires_header_t, size_count), BC_FIELD_SIZE(ires_header_t, size_count), BC_FIELD_SIGNED(ires_header_t, size_count), \\
+    BC_OFFSETOF(ires_header_t, magic), BC_FIELD_SIZE(ires_header_t, magic), BC_FIELD_SIGNED(ires_header_t, magic), BC_FIELD_IS_BOOL(ires_header_t, magic), \\
+    BC_OFFSETOF(ires_header_t, version), BC_FIELD_SIZE(ires_header_t, version), BC_FIELD_SIGNED(ires_header_t, version), BC_FIELD_IS_BOOL(ires_header_t, version), \\
+    BC_OFFSETOF(ires_header_t, icon_count), BC_FIELD_SIZE(ires_header_t, icon_count), BC_FIELD_SIGNED(ires_header_t, icon_count), BC_FIELD_IS_BOOL(ires_header_t, icon_count), \\
+    BC_OFFSETOF(ires_header_t, size_count), BC_FIELD_SIZE(ires_header_t, size_count), BC_FIELD_SIGNED(ires_header_t, size_count), BC_FIELD_IS_BOOL(ires_header_t, size_count), \\
     BC_OFFSETOF(ires_header_t, reserved), BC_FIELD_SIZE(ires_header_t, reserved), \\
-    BC_OFFSETOF(ires_header_t, file_size), BC_FIELD_SIZE(ires_header_t, file_size), BC_FIELD_SIGNED(ires_header_t, file_size), \\
+    BC_OFFSETOF(ires_header_t, file_size), BC_FIELD_SIZE(ires_header_t, file_size), BC_FIELD_SIGNED(ires_header_t, file_size), BC_FIELD_IS_BOOL(ires_header_t, file_size), \\
     (uint64_t)sizeof(ires_size_entry_t), \\
-    BC_OFFSETOF(ires_size_entry_t, data_offset), BC_FIELD_SIZE(ires_size_entry_t, data_offset), BC_FIELD_SIGNED(ires_size_entry_t, data_offset), \\
-    BC_OFFSETOF(ires_size_entry_t, width), BC_FIELD_SIZE(ires_size_entry_t, width), BC_FIELD_SIGNED(ires_size_entry_t, width), \\
-    BC_OFFSETOF(ires_size_entry_t, height), BC_FIELD_SIZE(ires_size_entry_t, height), BC_FIELD_SIGNED(ires_size_entry_t, height), \\
+    BC_OFFSETOF(ires_size_entry_t, data_offset), BC_FIELD_SIZE(ires_size_entry_t, data_offset), BC_FIELD_SIGNED(ires_size_entry_t, data_offset), BC_FIELD_IS_BOOL(ires_size_entry_t, data_offset), \\
+    BC_OFFSETOF(ires_size_entry_t, width), BC_FIELD_SIZE(ires_size_entry_t, width), BC_FIELD_SIGNED(ires_size_entry_t, width), BC_FIELD_IS_BOOL(ires_size_entry_t, width), \\
+    BC_OFFSETOF(ires_size_entry_t, height), BC_FIELD_SIZE(ires_size_entry_t, height), BC_FIELD_SIGNED(ires_size_entry_t, height), BC_FIELD_IS_BOOL(ires_size_entry_t, height), \\
     (uint64_t)sizeof(ires_index_entry_t), \\
-    BC_OFFSETOF(ires_index_entry_t, icon_id), BC_FIELD_SIZE(ires_index_entry_t, icon_id), BC_FIELD_SIGNED(ires_index_entry_t, icon_id), \\
-    BC_OFFSETOF(ires_index_entry_t, name_offset), BC_FIELD_SIZE(ires_index_entry_t, name_offset), BC_FIELD_SIGNED(ires_index_entry_t, name_offset)
+    BC_OFFSETOF(ires_index_entry_t, icon_id), BC_FIELD_SIZE(ires_index_entry_t, icon_id), BC_FIELD_SIGNED(ires_index_entry_t, icon_id), BC_FIELD_IS_BOOL(ires_index_entry_t, icon_id), \\
+    BC_OFFSETOF(ires_index_entry_t, name_offset), BC_FIELD_SIZE(ires_index_entry_t, name_offset), BC_FIELD_SIGNED(ires_index_entry_t, name_offset), BC_FIELD_IS_BOOL(ires_index_entry_t, name_offset)
 """
-
-
-def _reap_process_group(proc: subprocess.Popen) -> None:
-    if proc.poll() is None:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-    for stream in (proc.stdout, proc.stderr):
-        if stream is not None:
-            try:
-                stream.close()
-            except OSError:
-                pass
-    try:
-        proc.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        pass
 
 
 def _compile_extractors(tree: Tree) -> dict:
@@ -545,22 +574,10 @@ def _compile_extractors(tree: Tree) -> dict:
         pack_cc, pack_flags = _tu_spec(snap, env, "packer")
         mkfs_cc, mkfs_flags = _tu_spec(snap, env, "mkfs")
 
-        _check_macro_redefinitions(
-            icon_cc, icon_flags, snap / INPUTS["icon_store"], INPUTS["icon_store"],
-            ("IRES_MAGIC", "IRES_VERSION", "IRES_MAX_SIZES", "IRES_COLOR_COUNT", "IRES_MAX_FILE_BYTES"),
-        )
-        _check_macro_redefinitions(
-            cur_cc, cur_flags, snap / INPUTS["cursor_driver"], INPUTS["cursor_driver"],
-            ("CURSOR_MAX_SIZE", "XCUR_MAGIC", "XCUR_IMAGE_TYPE", "XCUR_TARGET_SIZE", "XCUR_MAX_FILE", "XCUR_DIST_CUTOFF"),
-        )
-        _check_macro_redefinitions(
-            pack_cc, pack_flags, snap / INPUTS["irespack"], INPUTS["irespack"],
-            ("IRES_MAGIC", "IRES_VERSION", "MAX_ICONS", "MAX_SIZES", "MAX_NAME_LEN", "IRES_NAME_TABLE_MAX", "SIZE_COUNT"),
-        )
-        _check_macro_redefinitions(
-            mkfs_cc, mkfs_flags, snap / INPUTS["mkfs"], INPUTS["mkfs"],
-            ("IXFS_MAX_NAME",),
-        )
+        _check_macro_redefinitions(icon_cc, icon_flags, snap / INPUTS["icon_store"], INPUTS["icon_store"], snap)
+        _check_macro_redefinitions(cur_cc, cur_flags, snap / INPUTS["cursor_driver"], INPUTS["cursor_driver"], snap)
+        _check_macro_redefinitions(pack_cc, pack_flags, snap / INPUTS["irespack"], INPUTS["irespack"], snap)
+        _check_macro_redefinitions(mkfs_cc, mkfs_flags, snap / INPUTS["mkfs"], INPUTS["mkfs"], snap)
 
         icon_members = _preprocessed_enum_members(
             icon_cc, icon_flags, snap / INPUTS["icon_header"], "system_icon_t", INPUTS["icon_header"])
@@ -596,11 +613,11 @@ const uint64_t bc_vals[] = {{
     BC_ARRAY_LEN(ires_sizes),
     BC_ARRAY_LEN(ires_icons),
     (uint64_t)(sizeof(((ires_icon_t *)0)->sizes) / sizeof(((ires_icon_t *)0)->sizes[0])),
-    (uint64_t)sizeof(ires_sizes[0]),
+    BC_TYPE_MAX(__typeof__(ires_sizes[0])),
     BC_TYPE_SIGNED(__typeof__(ires_sizes[0])),
-    BC_FIELD_SIZE(ires_icon_size_t, width),
+    BC_FIELD_MAX(ires_icon_size_t, width),
     BC_FIELD_SIGNED(ires_icon_size_t, width),
-    BC_FIELD_SIZE(ires_icon_size_t, height),
+    BC_FIELD_MAX(ires_icon_size_t, height),
     BC_FIELD_SIGNED(ires_icon_size_t, height),
     BC_WIRE_LAYOUT_VALUES,
 }};
@@ -638,6 +655,11 @@ const uint64_t bc_vals[] = {{
     (uint64_t)(SIZE_COUNT * sizeof(uint16_t)),
     (uint64_t)(SIZE_COUNT * sizeof(ires_size_entry_t)),
     BC_TYPE_SIGNED(__typeof__(supported_sizes[0])),
+    BC_TYPE_MAX(__typeof__(supported_sizes[0])),
+    BC_TYPE_MAX(__typeof__(((icon_data_t *)0)->sizes[0].width)),
+    BC_TYPE_MAX(__typeof__(((icon_data_t *)0)->sizes[0].height)),
+    BC_TYPE_MAX(__typeof__(((icon_data_t *)0)->sizes[0].byte_count)),
+    BC_TYPE_SIGNED(__typeof__(((icon_data_t *)0)->sizes[0].byte_count)),
     BC_WIRE_LAYOUT_VALUES,
 }};
 __attribute__((section(".brand_contract_ptrs"), used))
@@ -665,7 +687,7 @@ const uint64_t bc_vals[] = {{
     (uint64_t)XCUR_MAX_FILE,
     BC_ARRAY_LEN(cursor_filenames),
     BC_ARRAY_LEN(saved_under),
-    (uint64_t)XCUR_DIST_CUTOFF,
+    (uint64_t)(uint32_t)(XCUR_DIST_CUTOFF),
 }};
 __attribute__((section(".brand_contract_enum"), used))
 const int64_t bc_enum_vals[] = {{ {cursor_enum_init} }};
@@ -759,9 +781,9 @@ const uint64_t bc_vals[] = {{
                 "ires_max_sizes": iv[5], "ires_color_count": iv[6], "ires_bytes": iv[7],
                 "icon_names": icon_names, "icon_codepoints": icon_codepoints,
                 "ires_sizes_len": iv[10], "ires_icons_len": iv[11], "ires_icon_sizes_len": iv[12],
-                "ires_sizes_elem_bytes": iv[13], "ires_sizes_elem_signed": iv[14],
-                "icon_size_w_bytes": iv[15], "icon_size_w_signed": iv[16],
-                "icon_size_h_bytes": iv[17], "icon_size_h_signed": iv[18],
+                "ires_sizes_elem_max": iv[13], "ires_sizes_elem_signed": iv[14],
+                "icon_size_w_max": iv[15], "icon_size_w_signed": iv[16],
+                "icon_size_h_max": iv[17], "icon_size_h_signed": iv[18],
                 "wire_layout": iv[19:],
             },
             "pack": {
@@ -772,8 +794,10 @@ const uint64_t bc_vals[] = {{
                 "accepted_icons": accepted_icons,
                 "icon_data_sizes_len": pv[10], "icon_data_name_len": pv[11],
                 "size_table_bytes": pv[12], "per_icon_sizes_bytes": pv[13],
-                "size_elem_signed": pv[14],
-                "wire_layout": pv[15:],
+                "size_elem_signed": pv[14], "size_elem_max": pv[15],
+                "icon_data_w_max": pv[16], "icon_data_h_max": pv[17],
+                "icon_data_bytes_max": pv[18], "icon_data_bytes_signed": pv[19],
+                "wire_layout": pv[20:],
             },
             "cursor": {
                 "enum": list(zip(cursor_members, read_i64s("cursor"))),
@@ -929,11 +953,7 @@ def _icon_inputs(ext: dict) -> dict:
                                 f"{slot_member.get(slot, f'slot {slot}')}")
     if ext["ires_sizes_elem_signed"] or ext["icon_size_w_signed"] or ext["icon_size_h_signed"]:
         raise ContractError(f"{INPUTS['icon_store']}: loader icon size storage must be unsigned")
-    loader_size_max = min(
-        (1 << (8 * ext["ires_sizes_elem_bytes"])) - 1,
-        (1 << (8 * ext["icon_size_w_bytes"])) - 1,
-        (1 << (8 * ext["icon_size_h_bytes"])) - 1,
-    )
+    loader_size_max = min(ext["ires_sizes_elem_max"], ext["icon_size_w_max"], ext["icon_size_h_max"])
     return {"names": names, "mono": mono, "total": total, "ires_max_sizes": ext["ires_max_sizes"],
             "ires_bytes": ext["ires_bytes"], "loader_size_max": loader_size_max}
 
@@ -941,7 +961,7 @@ def _icon_inputs(ext: dict) -> dict:
 def _packer_inputs(pack: dict, icon: dict) -> dict:
     rel = INPUTS["irespack"]
     if pack["wire_layout"] != icon["wire_layout"]:
-        slices = (("ires_header_t", 0, 18), ("ires_size_entry_t", 18, 28), ("ires_index_entry_t", 28, 35))
+        slices = (("ires_header_t", 0, 23), ("ires_size_entry_t", 23, 36), ("ires_index_entry_t", 36, 45))
         diff = [name for name, lo, hi in slices if pack["wire_layout"][lo:hi] != icon["wire_layout"][lo:hi]]
         which = ", ".join(diff) or "IRES wire structs"
         raise ContractError(f"{rel} and {INPUTS['icon_store']} define {which} differently: "
@@ -951,23 +971,28 @@ def _packer_inputs(pack: dict, icon: dict) -> dict:
         raise ContractError(f"{rel}: SIZE_COUNT ({pack['size_count']}) must equal the length of supported_sizes[] ({len(sizes)})")
     if pack["size_elem_signed"]:
         raise ContractError(f"{rel}: supported_sizes[] elements must be unsigned")
+    if pack["icon_data_bytes_signed"]:
+        raise ContractError(f"{rel}: icon_data_t.sizes[].byte_count must be unsigned")
     layout = pack["wire_layout"]
     hdr_bytes = layout[0]
-    magic_bytes, magic_signed = layout[2], layout[3]
-    version_bytes, version_signed = layout[5], layout[6]
-    icon_count_bytes, icon_count_signed = layout[8], layout[9]
-    size_count_bytes, size_count_signed = layout[11], layout[12]
-    file_size_bytes, file_size_signed = layout[16], layout[17]
-    size_entry_bytes = layout[18]
-    data_offset_bytes, data_offset_signed = layout[20], layout[21]
-    width_bytes, width_signed = layout[23], layout[24]
-    height_bytes, height_signed = layout[26], layout[27]
-    index_entry_bytes = layout[28]
-    icon_id_bytes, icon_id_signed = layout[30], layout[31]
-    name_offset_bytes, name_offset_signed = layout[33], layout[34]
+    magic_bytes, magic_signed, magic_bool = layout[2], layout[3], layout[4]
+    version_bytes, version_signed, version_bool = layout[6], layout[7], layout[8]
+    icon_count_bytes, icon_count_signed, icon_count_bool = layout[10], layout[11], layout[12]
+    size_count_bytes, size_count_signed, size_count_bool = layout[14], layout[15], layout[16]
+    file_size_bytes, file_size_signed, file_size_bool = layout[20], layout[21], layout[22]
+    size_entry_bytes = layout[23]
+    data_offset_bytes, data_offset_signed, data_offset_bool = layout[25], layout[26], layout[27]
+    width_bytes, width_signed, width_bool = layout[29], layout[30], layout[31]
+    height_bytes, height_signed, height_bool = layout[33], layout[34], layout[35]
+    index_entry_bytes = layout[36]
+    icon_id_bytes, icon_id_signed, icon_id_bool = layout[38], layout[39], layout[40]
+    name_offset_bytes, name_offset_signed, name_offset_bool = layout[42], layout[43], layout[44]
     if any((magic_signed, version_signed, icon_count_signed, size_count_signed, file_size_signed,
             data_offset_signed, width_signed, height_signed, icon_id_signed, name_offset_signed)):
         raise ContractError(f"{rel}: IRES wire struct fields must be unsigned")
+    if any((magic_bool, version_bool, icon_count_bool, size_count_bool, file_size_bool,
+            data_offset_bool, width_bool, height_bool, icon_id_bool, name_offset_bool)):
+        raise ContractError(f"{rel}: IRES wire struct fields must be fixed-width integers, not _Bool")
     if pack["size_table_bytes"] != pack["size_count"] * pack["size_elem_bytes"]:
         raise ContractError(f"{rel}: SIZE_COUNT * sizeof(uint16_t) ({pack['size_table_bytes']}) disagrees with "
                             f"SIZE_COUNT ({pack['size_count']}) * {pack['size_elem_bytes']}")
@@ -996,7 +1021,9 @@ def _packer_inputs(pack: dict, icon: dict) -> dict:
     wire_dim_max = min(
         (1 << (8 * width_bytes)) - 1,
         (1 << (8 * height_bytes)) - 1,
-        (1 << (8 * pack["size_elem_bytes"])) - 1,
+        pack["size_elem_max"],
+        pack["icon_data_w_max"],
+        pack["icon_data_h_max"],
     )
     return {
         "sizes": sizes, "accepted": accepted,
@@ -1004,6 +1031,7 @@ def _packer_inputs(pack: dict, icon: dict) -> dict:
         "max_name_len": pack["max_name_len"], "name_table": pack["name_table"],
         "wire_sizes": (1 << (8 * size_count_bytes)) - 1,
         "wire_dim_max": wire_dim_max,
+        "icon_data_bytes_max": pack["icon_data_bytes_max"],
         "wire_icon_max": min((1 << (8 * icon_count_bytes)) - 1, (1 << (8 * icon_id_bytes)) - 1),
         "wire_name_offset_max": (1 << (8 * name_offset_bytes)) - 1,
         "wire_file_max": min((1 << (8 * file_size_bytes)) - 1, (1 << (8 * data_offset_bytes)) - 1),
@@ -1211,6 +1239,9 @@ def generate(tree: Tree) -> dict:
         raise ContractError(f"{INPUTS['irespack']}: supported_sizes holds {len(sizes)} sizes; 1 to {limits['ires_sizes']} fit")
     if any(not 1 <= s <= max_dim for s in sizes) or sizes != sorted(set(sizes)):
         raise ContractError(f"{INPUTS['irespack']}: supported_sizes must be unique, ascending and 1 to {max_dim}: {sizes}")
+    if any(s * s * 4 > pack["icon_data_bytes_max"] for s in sizes):
+        raise ContractError(f"{INPUTS['irespack']}: icon_data_t.sizes[].byte_count (max {pack['icon_data_bytes_max']}) "
+                            f"cannot hold pixel payloads for {sizes}")
     accepted = pack["accepted"]
     if len(accepted) > limits["pack_icons"]:
         raise ContractError(f"{INPUTS['irespack']}: {len(accepted)} accepted icons exceed MAX_ICONS ({limits['pack_icons']})")
