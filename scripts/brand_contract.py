@@ -201,7 +201,7 @@ def _find_tool(candidates: tuple, label: str) -> str:
     raise ToolchainError(f"toolchain missing: need one of {', '.join(candidates)} ({label})")
 
 
-def _snapshot_for_compile(tree: Tree, work: Path) -> Path:
+def _snapshot_for_compile(tree: Tree, work: Path, *, deadline: float | None = None) -> Path:
     """Return a directory containing the judged snapshot's C sources and headers.
     For the working tree this is tree.root directly; for --staged it exports only
     staged index blobs via git checkout-index so unstaged edits cannot leak."""
@@ -209,10 +209,15 @@ def _snapshot_for_compile(tree: Tree, work: Path) -> Path:
         return tree.root
     snap = work / "snap"
     snap.mkdir(parents=True, exist_ok=True)
-    raw = tree._git("ls-files", "--cached", "-z", "--",
-                    "Makefile", "include", "src", "tools")
+    rc_ls, out_ls, err_ls = _run_bounded(
+        ["git", "-C", str(tree.root), "ls-files", "--cached", "-z", "--",
+         "Makefile", "include", "src", "tools"],
+        timeout=120, deadline=deadline, label="git ls-files",
+    )
+    if rc_ls:
+        raise ContractError(f"git ls-files: {err_ls.strip()}")
     wanted = []
-    for rel in raw.decode().split("\0"):
+    for rel in out_ls.split("\0"):
         if not rel:
             continue
         if (rel.startswith("include/") or rel in (
@@ -222,12 +227,12 @@ def _snapshot_for_compile(tree: Tree, work: Path) -> Path:
             wanted.append(rel)
     if not wanted:
         raise ContractError("staged snapshot has no kernel or tool sources to compile")
-    proc = subprocess.run(
+    rc_co, _, err_co = _run_bounded(
         ["git", "-C", str(tree.root), "checkout-index", f"--prefix={snap}/", "-f", "-z", "--stdin"],
-        input=("\0".join(wanted) + "\0").encode(), capture_output=True, timeout=120,
+        stdin_text="\0".join(wanted) + "\0", timeout=120, deadline=deadline, label="git checkout-index",
     )
-    if proc.returncode:
-        raise ContractError(f"git checkout-index: {proc.stderr.decode(errors='replace').strip()}")
+    if rc_co:
+        raise ContractError(f"git checkout-index: {err_co.strip()}")
     return snap
 
 
@@ -825,7 +830,7 @@ def _compile_extractors(tree: Tree) -> dict:
     deadline = time.monotonic() + _COMPILE_DEADLINE_S
     with tempfile.TemporaryDirectory(prefix="brand-contract-ext-") as td:
         work = Path(td)
-        snap = _snapshot_for_compile(tree, work)
+        snap = _snapshot_for_compile(tree, work, deadline=deadline)
         env = _makefile_build_env(snap, deadline=deadline)
         _check_no_generated_header_deps(snap, env)
         objcopy = _find_tool((env["OBJCOPY"], "llvm-objcopy-19", "llvm-objcopy"), "ELF section extractor")
@@ -1056,8 +1061,8 @@ const uint64_t bc_vals[] = {{
                     return key, rel, opath, proc.returncode, stderr
 
                 with concurrent.futures.ThreadPoolExecutor(max_workers=len(procs)) as pool:
-                    futs = [pool.submit(_wait_one, item) for item in procs]
                     try:
+                        futs = [pool.submit(_wait_one, item) for item in procs]
                         for fut in concurrent.futures.as_completed(futs):
                             key, rel, opath, rc, stderr = fut.result()
                             if rc is None:

@@ -832,7 +832,7 @@ class ContractGeneration(unittest.TestCase):
         fake_stall2.write_text(f"#!/bin/sh\nsleep 30 &\necho $! > '{bad_utf8_child}'\nwait\n")
         fake_utf8_fail.write_text(
             f"#!/bin/sh\ni=0\nwhile [ ! -f '{bad_utf8_child}' ] && [ $i -lt 50 ]; do sleep 0.05; i=$((i+1)); done\n"
-            f"printf '\\xff\\xfe bad diag\\n' >&2\nexit 1\n"
+            f"printf '\\377\\376 bad diag\\n' >&2\nexit 1\n"
         )
         fake_stall2.chmod(0o755)
         fake_utf8_fail.chmod(0o755)
@@ -850,10 +850,47 @@ class ContractGeneration(unittest.TestCase):
             with self.assertRaises(bc.ContractError) as ctx:
                 bc._compile_extractors(bc.Tree(self.root))
         self.assertLess(time.monotonic() - t0, 5.0)
+        self.assertIn("\ufffd", str(ctx.exception))
         self.assertIn("bad diag", str(ctx.exception))
         self.assertTrue(bad_utf8_child.exists())
         with self.assertRaises(ProcessLookupError):
             os.kill(int(bad_utf8_child.read_text().strip()), 0)
+
+        # P2: Partial executor submission failure (e.g. 2nd thread creation raises RuntimeError)
+        # cancels and reaps the stalled first compiler before ThreadPoolExecutor shuts down.
+        import concurrent.futures as cf
+        sub_child = self.tmp / "sub_stall.pid"
+        fake_sub_stall = self.tmp / "sub_stall.sh"
+        fake_sub_stall.write_text(f"#!/bin/sh\nsleep 30 &\necho $! > '{sub_child}'\nwait\n")
+        fake_sub_stall.chmod(0o755)
+        real_submit = cf.ThreadPoolExecutor.submit
+        calls = [0]
+        def failing_second_submit(pool_self, *a, **kw):
+            calls[0] += 1
+            if calls[0] == 2:
+                raise RuntimeError("simulated thread creation failure")
+            return real_submit(pool_self, *a, **kw)
+        def patched_sub(snap, env, kind, *args):
+            if kind == "icon":
+                return [str(fake_sub_stall)], []
+            return ["/bin/sleep", "30"], []
+        t0 = time.monotonic()
+        with mock.patch.dict(bc._TU_EXTRACT_CACHE, {}, clear=True), \
+             mock.patch.object(bc, "_tu_spec", side_effect=patched_sub), \
+             mock.patch.object(bc, "_check_macro_redefinitions", return_value="mock-pre"), \
+             mock.patch.object(bc, "_preprocessed_enum_members", return_value=["ICON_MONO_COUNT"]), \
+             mock.patch.object(cf.ThreadPoolExecutor, "submit", failing_second_submit):
+            with self.assertRaises(RuntimeError):
+                bc._compile_extractors(bc.Tree(self.root))
+        self.assertLess(time.monotonic() - t0, 5.0)
+        if sub_child.exists():
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(sub_child.read_text().strip()), 0)
+
+        # P2: Staged snapshot preparation honours the shared extraction deadline.
+        with self.assertRaises(bc.ContractError) as ctx_dl:
+            bc._snapshot_for_compile(bc.Tree(self.root, staged=True), self.tmp / "snap_dl", deadline=time.monotonic() - 1.0)
+        self.assertIn("deadline exceeded", str(ctx_dl.exception))
 
         # P2: A failing wrapper that leaves a long-lived sleeping child must report failure immediately
         # and reap its surviving descendant instead of blocking until the sleeper exits.
