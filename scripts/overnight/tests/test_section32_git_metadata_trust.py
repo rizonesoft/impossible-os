@@ -63,21 +63,36 @@ def test_symbolic_target_ending_in_supplied_shorthand_and_full_ref_are_refused(f
     assert claims_after == claims_before
 
 
-def test_ambiguous_shorthand_with_equal_object_ids_is_refused(four_repo, monkeypatch):
-    """Shorthand matching multiple refs (e.g. local branch and remote-tracking ref) must be refused even when
-    both refs point to the exact same commit SHA."""
+@pytest.mark.parametrize(
+    "refs",
+    [
+        ("refs/heads/origin/main", "refs/remotes/origin/main"),
+        ("refs/heads/origin/main", "refs/tags/origin/main"),
+        ("refs/remotes/origin/main", "refs/tags/origin/main"),
+        ("refs/heads/origin/main", "refs/remotes/origin/main", "refs/tags/origin/main"),
+    ],
+    ids=["branch+remote", "branch+tag", "remote+tag", "branch+remote+tag"],
+)
+def test_ambiguous_shorthand_with_equal_object_ids_is_refused(four_repo, monkeypatch, refs):
+    """Shorthand matching multiple refs (local, remote, and/or tag) must be refused even when all colliding refs
+    point to the exact same commit SHA, while each explicit canonical name remains usable."""
     primary = four_repo["primary"]
     hid, _base, head = it._handoff(four_repo)
     bus_cmd(primary, "integrate-begin", hid)
     picked = it._pick(primary, head)
     bus_cmd(primary, "integrate-record", hid, "--shas", picked)
 
-    git(primary, "update-ref", "refs/heads/origin/main", picked)
-    git(primary, "update-ref", "refs/remotes/origin/main", picked)
+    for r in refs:
+        git(primary, "update-ref", r, picked)
     lane_map = bus._load_map(primary)
 
     with pytest.raises(bus.ReadError, match="ambiguous"):
         bus._tip_under_lock(primary, lane_map, "origin/main")
+
+    # Explicit canonical names remain directly usable.
+    for r in refs:
+        sha, canonical = bus._tip_under_lock(primary, lane_map, r)
+        assert sha == picked and canonical == r
 
     hos_before, claims_before = it._records(four_repo)
     monkeypatch.chdir(primary)
@@ -88,6 +103,20 @@ def test_ambiguous_shorthand_with_equal_object_ids_is_refused(four_repo, monkeyp
     hos_after, claims_after = it._records(four_repo)
     assert hos_after == hos_before
     assert claims_after == claims_before
+
+
+def test_annotated_tag_is_rejected_for_full_ref_and_shorthand(four_repo):
+    """Annotated tags store a tag object ID rather than the peeled commit ID and must be rejected explicitly
+    rather than succeeding at resolution and failing during _hold_tip."""
+    primary = four_repo["primary"]
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    git(primary, "tag", "-a", "ann-tag", "-m", "annotated", tip)
+    lane_map = bus._load_map(primary)
+
+    with pytest.raises(bus.ReadError, match="annotated tag"):
+        bus._tip_under_lock(primary, lane_map, "refs/tags/ann-tag")
+    with pytest.raises(bus.ReadError, match="annotated tag"):
+        bus._tip_under_lock(primary, lane_map, "ann-tag")
 
 
 def test_nested_clone_with_equal_main_tips_fails_closed_when_inner_git_disappears(four_repo, monkeypatch):
@@ -168,16 +197,16 @@ def test_missing_or_restored_git_metadata_never_publishes_unverified_landing(fou
         monkeypatch.setattr(bus, "_assert_orchestrator_caller", _vanish_after_admission)
         monkeypatch.setattr(bus.lanes, "bus_lock", _lock_wrapper)
         try:
-            # 1. integrate-done with non-tip SHA `base` must refuse (never publish landing_verified=True).
+            # 1. integrate-done with non-tip SHA `base` must return BusRetry (75) and never publish.
             rc_done = bus.main(["--repo-root", str(primary), "integrate-done", hid, "--main-sha", base])
-            assert rc_done != 0
+            assert rc_done == 75
         finally:
             if backup_box:
                 _restore(backup_box[0], primary / ".git")
         hos_after, claims_after = it._records(four_repo)
         assert hos_after == hos_before and claims_after == claims_before
 
-        # 2. integrate-rollback-begin when .git disappears after admission must refuse.
+        # 2. integrate-rollback-begin when .git disappears after admission must return BusRetry (75).
         backup_box.clear()
         lock_calls[0] = 0
         try:
@@ -185,14 +214,14 @@ def test_missing_or_restored_git_metadata_never_publishes_unverified_landing(fou
                 "--repo-root", str(primary), "integrate-rollback-begin", hid,
                 "--stage", "test", "--reason", "missing git",
             ])
-            assert rc_rb != 0
+            assert rc_rb == 75
         finally:
             if backup_box:
                 _restore(backup_box[0], primary / ".git")
         hos_after, claims_after = it._records(four_repo)
         assert hos_after == hos_before and claims_after == claims_before
 
-        # 3. integrate-reject when .git disappears after admission must refuse.
+        # 3. integrate-reject when .git disappears after admission must return BusRetry (75).
         backup_box.clear()
         lock_calls[0] = 0
         try:
@@ -200,7 +229,7 @@ def test_missing_or_restored_git_metadata_never_publishes_unverified_landing(fou
                 "--repo-root", str(primary), "integrate-reject", hid,
                 "--stage", "test", "--reason", "missing git",
             ])
-            assert rc_rej != 0
+            assert rc_rej == 75
         finally:
             if backup_box:
                 _restore(backup_box[0], primary / ".git")
@@ -300,3 +329,92 @@ def test_integrate_record_holds_bound_candidate_head_and_refuses_movement(four_r
     assert rc != 0 and moved[0]
     hos, _claims = it._records(four_repo)
     assert (hos[hid].get("integrated_shas") or []) == []
+
+
+def test_integrate_record_writes_receipt_while_holding_candidate_head_lock(four_repo, monkeypatch):
+    """During integrate-record --tree's receipt write, a competing git update-ref on candidate HEAD must fail
+    because _hold_tip holds HEAD's ref lock; once integrate-record finishes, the update succeeds."""
+    primary = four_repo["primary"]
+    hid, _base, head = it._handoff(four_repo)
+    wt = it._integrator_tree(four_repo)
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", tip)
+    picked = it._pick(wt, head)
+
+    real_write = bus._atomic_write_json
+    lock_blocked = []
+
+    def _probe_lock_during_write(path, data):
+        if Path(path).name == "handoffs.json" and not lock_blocked:
+            r = git(wt, "update-ref", "--no-deref", "HEAD", tip, check=False)
+            lock_blocked.append(r.returncode)
+        return real_write(path, data)
+
+    monkeypatch.setattr(bus, "_atomic_write_json", _probe_lock_during_write)
+    monkeypatch.chdir(primary)
+    rc = bus.main([
+        "--repo-root", str(primary), "integrate-record", hid, "--shas", picked,
+        "--tree", str(wt), "--attempt", "a1",
+    ])
+    assert rc == 0
+    assert lock_blocked and lock_blocked[0] != 0, "competing update-ref must fail while _hold_tip holds HEAD"
+    # After integrate-record releases the hold, the same update-ref succeeds.
+    r_after = git(wt, "update-ref", "--no-deref", "HEAD", tip, check=False)
+    assert r_after.returncode == 0
+
+
+def test_fresh_protected_apply_refuses_stale_receipt_when_main_moves_between_locks(four_repo, monkeypatch):
+    """For a fresh direct protected application (including a no-op), if main moves between releasing the
+    publication lock and acquiring the final receipt lock, integrate-apply-protected must refuse rather than
+    recording protected_applied_at against an outdated tip."""
+    import hashlib
+    import json
+
+    primary = four_repo["primary"]
+    hid, _base, _head = it._handoff(four_repo)
+    bus_cmd(primary, "integrate-begin", hid)
+
+    # Seed a tracked protected file whose content ALREADY equals the protected edit's target (no-op path).
+    prot_rel = "todo/imports.json"
+    payload = b'{"imports": []}\n'
+    (primary / prot_rel).write_bytes(payload)
+    git(primary, "add", prot_rel)
+    git(primary, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "seed imports.json")
+    h_sha = hashlib.sha256(payload).hexdigest()
+
+    # Seed the protected-edit blob and attach protected_edits to the integrating handoff record.
+    blob_dir = four_repo["state"] / "impossible-os" / "lanes" / "bus" / "protected-blobs"
+    blob_dir.mkdir(parents=True, exist_ok=True)
+    (blob_dir / f"{h_sha}.blob").write_bytes(payload)
+    state_p = four_repo["state"] / "impossible-os" / "lanes" / "bus" / "handoffs.json"
+    hdata = json.loads(state_p.read_text(encoding="utf-8"))
+    hdata["handoffs"][hid]["protected_paths"] = [prot_rel]
+    hdata["handoffs"][hid]["protected_edits"] = [{
+        "path": prot_rel,
+        "base_sha256": h_sha,
+        "target_sha256": h_sha,
+        "reason": "noop test",
+    }]
+    state_p.write_text(json.dumps(hdata), encoding="utf-8")
+
+    # Move main right before the final bus_lock() that writes protected_applied_at.
+    real_lock = bus.lanes.bus_lock
+    lock_n = [0]
+    moved = [False]
+
+    def _move_before_final_lock():
+        lock_n[0] += 1
+        # Lock 1: _assert_repo_bus_owner, Lock 2: initial intent write, Lock 3: publication lock, Lock 4: final receipt.
+        if lock_n[0] == 4 and not moved[0]:
+            moved[0] = True
+            (primary / "intervening.txt").write_text("moved\n")
+            git(primary, "add", "intervening.txt")
+            git(primary, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "intervening main move")
+        return real_lock()
+
+    monkeypatch.setattr(bus.lanes, "bus_lock", _move_before_final_lock)
+    monkeypatch.chdir(primary)
+    rc = bus.main(["--repo-root", str(primary), "integrate-apply-protected", hid])
+    assert rc != 0 and moved[0]
+    hos, _claims = it._records(four_repo)
+    assert not hos[hid].get("protected_applied_at")

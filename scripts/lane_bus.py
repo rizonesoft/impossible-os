@@ -5484,8 +5484,10 @@ def _checkout_git_dir(repo_root: Path) -> tuple[Path, tuple[int, int], tuple[int
     dot_git = repo_root / ".git"
     try:
         st = os.lstat(dot_git)
+    except FileNotFoundError as exc:
+        raise BusRetry(f"checkout {repo_root} has no direct .git metadata ({exc}); retry") from exc
     except OSError as exc:
-        raise ReadError(f"checkout {repo_root} has no direct .git metadata ({exc})") from exc
+        raise ReadError(f"checkout {repo_root} .git metadata is unreadable ({exc})") from exc
     if stat.S_ISDIR(st.st_mode):
         git_dir = dot_git.resolve()
     elif stat.S_ISREG(st.st_mode):
@@ -5621,7 +5623,12 @@ def _resolve_direct_ref(
         full, symref, oid = matches[0]
         if symref:
             raise ReadError(f"{ref} is not one direct ref (symbolic -> {symref}): name the branch itself")
-        return _commit_oid(oid, full), full
+        commit_oid = _commit_oid(oid, full)
+        if commit_oid != oid:
+            raise ReadError(
+                f"{full} is an annotated tag ({oid[:12]} -> {commit_oid[:12]}), not a direct commit ref"
+            )
+        return commit_oid, full
 
     # Shorthand: check exact DWIM candidates and refuse ambiguity even for equal object IDs.
     candidates = [
@@ -5648,7 +5655,12 @@ def _resolve_direct_ref(
     full, symref, oid = matches[0]
     if symref:
         raise ReadError(f"{ref} is not one direct ref ({full} -> {symref}): name the branch itself")
-    return _commit_oid(oid, full), full
+    commit_oid = _commit_oid(oid, full)
+    if commit_oid != oid:
+        raise ReadError(
+            f"{ref} resolves to annotated tag {full} ({oid[:12]} -> {commit_oid[:12]}), not a direct commit ref"
+        )
+    return commit_oid, full
 
 
 class _Announced(Exception):
@@ -6539,15 +6551,18 @@ def _cmd_integrate_apply_protected_locked(args: argparse.Namespace, repo_root: P
                         raise BusError(
                             f"protected apply did not advance {main_ref} to {commit_sha[:12]} (at {after_tip[:12]})"
                         )
+                    recovered_tip = after_tip
+                else:
+                    recovered_tip = tip_now
 
     with lanes.bus_lock(), contextlib.ExitStack() as held:
         if wt is None and recovered_tip is not None:
             if primary_binding is None:
-                raise BusRetry("primary checkout binding unavailable during protected recovery; retry")
+                raise BusRetry("primary checkout binding unavailable during protected apply; retry")
             cur_main_tip, tip_ref = _tip_under_lock(primary_binding, lane_map, recovered_ref)
             if cur_main_tip != recovered_tip:
                 raise BusError(
-                    f"{tip_ref} moved during protected recovery "
+                    f"{tip_ref} moved during protected apply "
                     f"({recovered_tip[:12]} -> {cur_main_tip[:12]}); retry to re-verify"
                 )
             held.enter_context(_hold_tip(primary_binding, tip_ref, recovered_tip))
