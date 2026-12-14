@@ -4006,8 +4006,8 @@ def cmd_expand_lease(args: argparse.Namespace, repo_root: Path) -> int:
     return 0
 
 
-def _open_regular_read(path: Path, label: str):
-    """Open `path` for text reading with O_NOFOLLOW|O_NONBLOCK and S_ISREG validation so a FIFO/symlink
+def _open_regular_read(path: Path, label: str, *, binary: bool = False):
+    """Open `path` for reading with O_NOFOLLOW|O_NONBLOCK and S_ISREG validation so a FIFO/symlink
     never hangs a locked handoff or import. Returns None when the path does not exist."""
     try:
         fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -4018,7 +4018,7 @@ def _open_regular_read(path: Path, label: str):
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise BusError(f"{label} {path} is not a regular file")
-        fh = os.fdopen(fd, "r", encoding="utf-8", errors="replace")
+        fh = os.fdopen(fd, "rb") if binary else os.fdopen(fd, "r", encoding="utf-8", errors="replace")
         fd = -1
         return fh
     finally:
@@ -4059,15 +4059,15 @@ def _validate_astra_receipts(
                        ".claude/overnight/reviews/manifest.jsonl")
     reviews_dir = (git_tree / ".claude" / "overnight" / "reviews").resolve()
     manifest = reviews_dir / "manifest.jsonl"
-    stream = _open_regular_read(manifest, "Astra review manifest")
+    stream = _open_regular_read(manifest, "Astra review manifest", binary=True)
     if stream is None:
         raise BusError(f"missing Astra review manifest {manifest}; run the review passes via scripts/codex-dispatch.sh before handoff")
     review_pin = _load_review_pin()
     if review_pin is None:
         stream.close()
         raise BusError(f"missing {HERE / 'review_pin.py'}; cannot verify Astra transcript verdicts")
-    # One decode of the worker's manifest, streamed: the newest row of each job this handoff can use (the
-    # section's, and the ones it names), and the section's jobs as _section_jobs reads them.
+    # One decode of the worker's manifest, streamed in raw binary so the prefix SHA-256 hashes exact bytes
+    # without universal-newline translation, while JSON decoding splits on LF as review_pin._newest_first does.
     by_job: dict[str, dict] = {}
     named_ids = set(receipts)
     section_jobs = _SectionJobs(todo_file, str(section), review_pin)
@@ -4075,10 +4075,10 @@ def _validate_astra_receipts(
     init_bytes = 0
     with stream:
         init_st = os.fstat(stream.fileno())
-        for ln in stream:
-            raw_b = ln.encode("utf-8", "replace")
+        for raw_b in stream:
             init_hash.update(raw_b)
             init_bytes += len(raw_b)
+            ln = raw_b.decode("utf-8", errors="replace")
             s = ln.strip()
             if not s:
                 continue
@@ -4124,22 +4124,17 @@ def _validate_astra_receipts(
                 or st.st_size < init_st.st_size):
             raise OSError(f"{manifest} was replaced or truncated during handoff validation")
         check_h = hashlib.sha256()
-        fh = _open_regular_read(manifest, "Astra review manifest")
+        fh = _open_regular_read(manifest, "Astra review manifest", binary=True)
         if fh is None:
             raise OSError(f"{manifest} disappeared during handoff validation")
         with fh:
             rem = init_bytes
             while rem > 0:
-                ln = fh.readline()
-                if not ln:
+                chunk = fh.read(min(65536, rem))
+                if not chunk:
                     raise OSError(f"{manifest} shrank during handoff validation")
-                chunk = ln.encode("utf-8", "replace")
-                if len(chunk) > rem:
-                    check_h.update(chunk[:rem])
-                    rem = 0
-                else:
-                    check_h.update(chunk)
-                    rem -= len(chunk)
+                check_h.update(chunk)
+                rem -= len(chunk)
         if check_h.hexdigest() != init_hash.hexdigest():
             raise OSError(f"{manifest} was rewritten in place during handoff validation")
 

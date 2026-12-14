@@ -386,6 +386,30 @@ def test_failed_spend_lookup_raises_bus_retry_and_publishes_no_handoff(tmp_path:
         assert json.loads(handoffs_file.read_text(encoding="utf-8")).get("handoffs", {}) == {}
     manifest.write_bytes(manifest_backup)
 
+    # 1e. Equal-size LF->CR rewrite between selection and spend -> BusRetry (binary SHA-256 catches it).
+    monkeypatch.undo()
+    _bind_env()
+    swapped3 = {"done": False}
+    cr_bytes = manifest_backup.replace(b"\n", b"\r")
+
+    def rewrite_lf_to_cr(p=fixture_pin_path):
+        if not swapped3["done"]:
+            swapped3["done"] = True
+            with open(manifest, "r+b") as fh:
+                fh.seek(0)
+                fh.write(cr_bytes)
+                fh.flush()
+        return orig_load_pin_for_swap(p)
+
+    monkeypatch.setattr(review_pin, "load_pin", rewrite_lf_to_cr)
+    with pytest.raises(lane_bus.BusRetry) as ei_cr:
+        lane_bus.cmd_handoff(args, primary)
+    assert ei_cr.value.code == 75
+    assert "review spend" in str(ei_cr.value)
+    if handoffs_file.exists():
+        assert json.loads(handoffs_file.read_text(encoding="utf-8")).get("handoffs", {}) == {}
+    manifest.write_bytes(manifest_backup)
+
     # 2. Capped control: without spend failure, the capped worker hands off plan-only (review_carry=False).
     monkeypatch.undo()
     _bind_env()
