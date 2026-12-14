@@ -2317,6 +2317,12 @@ static int test_hotkey_spy(const struct key_event *ev)
     return 0;
 }
 
+static uint32_t s_bp_mock_shell_pid = 0u;
+static int bp_mock_shell_is_alive(uint32_t pid)
+{
+    return (pid != 0u && pid == s_bp_mock_shell_pid) ? 1 : 0;
+}
+
 static void test_input_key_event_queue_and_dispatch(void)
 {
     struct key_event ev;
@@ -2585,27 +2591,45 @@ static void test_input_key_event_queue_and_dispatch(void)
             }
         }
 
-        /* Backpressure + intervening Gallery focus change regression: fill
-         * terminal input_ring (255 bytes), queue "dir\n" while terminal is
-         * focused on a live desktop, drain (hits backpressure and stamps
-         * validated_dest on the run), switch focus to Gallery, free ring
-         * space, drain again, and assert "dir\n" still delivers intact. */
+        /* Backpressure + intervening Gallery textbox focus change regression:
+         * register a live mock shell, fill terminal input_ring (255 bytes),
+         * queue "dir\n" while terminal is focused on a live desktop, drain
+         * (hits backpressure and leaves "dir\n" pending), switch focus to a
+         * Gallery textbox and type "hi" BEFORE freeing any shell capacity
+         * (asserting textbox receives "hi" immediately without head-of-line
+         * blocking), then free shell capacity and assert "dir\n" delivers
+         * intact. */
         {
-            int h_t, h_g, k;
+            int h_t, h_g, tb, k;
             uint32_t gen_t;
             uint32_t filler_bad = 0u;
             wm_test_reset();
             keyboard_reset_state();
             terminal_test_force_close();
+            s_bp_mock_shell_pid = 200u;
+            terminal_test_set_shell_ops((int (*)(void))0, bp_mock_shell_is_alive,
+                                        (void (*)(uint32_t))0);
             h_t = wm_test_install_window(10, 10, 320, 200);
             h_g = wm_test_install_window(60, 40, 260, 180);
             TEST_ASSERT(h_t >= 0 && h_g >= 0, "installed terminal and gallery windows for focus-switch backpressure");
+            tb = ctrl_create_textbox(h_g, 10, 10, 160, 24);
+            TEST_ASSERT(tb >= 0, "created Gallery textbox for non-blocking backpressure test");
             gen_t = wm_get_window_generation(h_t);
             terminal_test_bind_window(h_t, gen_t);
+            terminal_register_shell_pid(200u);
             wm_test_set_focused(h_t);
             input_set_live_desktop(1);
-            for (k = 0; k < 255; k++)
-                terminal_key_input('x');
+            {
+                uint32_t fill_fails = 0u;
+                for (k = 0; k < 255; k++) {
+                    if (!terminal_try_key_input('x'))
+                        fill_fails++;
+                }
+                TEST_ASSERT_EQ((uint64_t)fill_fails, (uint64_t)0,
+                               "all 255 filler bytes accepted into live terminal ring");
+            }
+            TEST_ASSERT_EQ((uint64_t)terminal_try_key_input('!'), (uint64_t)0,
+                           "terminal ring is genuinely full at 255 bytes");
             keyboard_inject_scancode(0x20u); /* 'd' */
             keyboard_inject_scancode(0xA0u); /* 'd' break */
             keyboard_inject_scancode(0x17u); /* 'i' */
@@ -2615,8 +2639,18 @@ static void test_input_key_event_queue_and_dispatch(void)
             keyboard_inject_scancode(0x1Cu); /* '\n' */
             keyboard_inject_scancode(0x9Cu); /* '\n' break */
             (void)input_drain_key_events(); /* hits ring-full backpressure */
-            /* Switch focus to Gallery before shell drains ring */
+            TEST_ASSERT(input_key_queue_pending() >= 4u,
+                        "first drain leaves backpressured dir+Enter suffix pending");
+            /* Switch focus to Gallery textbox and type "hi" while shell ring is STILL full */
             wm_test_set_focused(h_g);
+            ctrl_set_focus(h_g, tb);
+            keyboard_inject_scancode(0x23u); /* 'h' */
+            keyboard_inject_scancode(0x17u); /* 'i' */
+            (void)input_drain_key_events();
+            TEST_ASSERT_EQ((uint64_t)(uint8_t)ctrl_get_text(h_g, tb)[0], (uint64_t)(uint8_t)'h',
+                           "Gallery textbox receives 'h' while shell ring is full");
+            TEST_ASSERT_EQ((uint64_t)(uint8_t)ctrl_get_text(h_g, tb)[1], (uint64_t)(uint8_t)'i',
+                           "Gallery textbox receives 'i' while shell ring is full");
             for (k = 0; k < 255; k++) {
                 if (terminal_trygetchar() != 'x')
                     filler_bad++;
@@ -2635,25 +2669,33 @@ static void test_input_key_event_queue_and_dispatch(void)
             wm_destroy_window(h_g);
             wm_destroy_window(h_t);
             input_set_live_desktop(0);
+            s_bp_mock_shell_pid = 0u;
+            terminal_test_set_shell_ops((int (*)(void))0, (int (*)(uint32_t))0,
+                                        (void (*)(uint32_t))0);
         }
 
         /* Atomic non-live -> live boot handover regression: Gallery is focused
          * over Terminal before compositor_run(); a boot command "dir\n" has
          * its prefix delivered in non-live mode, then live ownership begins
          * before its suffix drains. Assert the suffix still reaches Terminal
-         * intact, while a post-takeover key on Gallery is dropped. */
+         * intact with a live shell registered, while a post-takeover key on
+         * Gallery is dropped. */
         {
             int h_t, h_g;
             uint32_t gen_t;
             wm_test_reset();
             keyboard_reset_state();
             terminal_test_force_close();
+            s_bp_mock_shell_pid = 200u;
+            terminal_test_set_shell_ops((int (*)(void))0, bp_mock_shell_is_alive,
+                                        (void (*)(uint32_t))0);
             input_set_live_desktop(0);
             h_t = wm_test_install_window(10, 10, 320, 200);
             h_g = wm_test_install_window(60, 40, 260, 180);
             TEST_ASSERT(h_t >= 0 && h_g >= 0, "installed terminal and gallery for boot handover");
             gen_t = wm_get_window_generation(h_t);
             terminal_test_bind_window(h_t, gen_t);
+            terminal_register_shell_pid(200u);
             wm_test_set_focused(h_g); /* boot_desktop opens Gallery after Terminal */
             keyboard_inject_scancode(0x20u); /* 'd' */
             TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'d',
@@ -2678,6 +2720,9 @@ static void test_input_key_event_queue_and_dispatch(void)
             wm_destroy_window(h_g);
             wm_destroy_window(h_t);
             input_set_live_desktop(0);
+            s_bp_mock_shell_pid = 0u;
+            terminal_test_set_shell_ops((int (*)(void))0, (int (*)(uint32_t))0,
+                                        (void (*)(uint32_t))0);
         }
         terminal_test_force_close();
     }

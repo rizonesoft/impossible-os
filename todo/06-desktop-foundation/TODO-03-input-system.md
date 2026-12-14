@@ -154,6 +154,14 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
   - Recommendation: Define an atomic handover for queued non-live input that preserves its original shell destination and session, including events held by downstream backpressure. Add a regression with Gallery focused, a partially delivered boot command, and live ownership beginning before its suffix drains.
   - Implemented: `input_dispatch_core()` routes queued events using ingestion-time `captured_live` (`event_live = has_target ? captured_live : live`) so pre-takeover boot commands complete delivery to their original shell destination across live compositor takeover while post-takeover Gallery keys stay isolated; tested in `test_input_key_event_queue_and_dispatch()`.
 
+- [/] [plan] Both live-terminal regression fixtures discard the input they expect to verify
+  - P2, plan pass at `06b02bdd6`, `src/kernel/test/test_desktop.c:2599-2617`
+  - Recommendation: Install the existing mock shell operations and register a live mock PID in both fixtures. Assert that the terminal ring actually reaches capacity and that the first drain leaves the expected suffix pending. Run the desktop tests with both fixtures enabled.
+  - Implemented: registered live mock shell `bp_mock_shell_is_alive` (PID 200) in both live-terminal fixtures, asserted `terminal_try_key_input()` reaches 255-byte capacity (`0` on 256th) and `input_key_queue_pending() >= 4` after the first drain.
+- [/] [plan] A full shell ring blocks keyboard delivery to unrelated focused controls
+  - P2, plan pass at `06b02bdd6`, `src/desktop/wm.c:1044-1052`
+  - Implemented: `input_drain_key_events_locked()` tracks per-destination `blocked_dest` via `input_peek_key_event_at()` / `input_consume_key_event_at_if_seq()`, keeping each shell's FIFO order while allowing unrelated focused controls behind a full ring to progress immediately, and retires `validated_dest == 2` events when the degraded-console shell exits (`live && !terminal_needs_console_fallback()`); verified with a Gallery textbox typed into while the shell ring is full.
+
 ## 3. Focus Model and Tab Navigation
 Tab key cycles focus between controls within the focused window.
 

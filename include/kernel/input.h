@@ -77,27 +77,29 @@ int input_pop_key_event_targeted(struct key_event *out,
                                  uint32_t *out_focus_rev,
                                  uint32_t *out_term_session_gen);
 
-/* Peek the head-of-line key event without removing it so dispatch can apply
- * FIFO backpressure when a downstream input ring is full. IRQ-safe. */
-int input_peek_key_event_targeted(struct key_event *out,
-                                  uint8_t *out_has_target,
-                                  uint8_t *out_captured_live,
-                                  uint8_t *out_validated_dest,
-                                  int32_t *out_target_window,
-                                  uint32_t *out_target_gen,
-                                  uint32_t *out_focus_rev,
-                                  uint32_t *out_term_session_gen,
-                                  uint64_t *out_seq);
+/* Peek the queued key event at `offset` from tail without removing it so
+ * dispatch can apply per-destination FIFO backpressure while allowing
+ * unrelated focused controls behind a full shell ring to progress. IRQ-safe. */
+int input_peek_key_event_at(uint32_t offset,
+                            struct key_event *out,
+                            uint8_t *out_has_target,
+                            uint8_t *out_captured_live,
+                            uint8_t *out_validated_dest,
+                            int32_t *out_target_window,
+                            uint32_t *out_target_gen,
+                            uint32_t *out_focus_rev,
+                            uint32_t *out_term_session_gen,
+                            uint64_t *out_seq);
 
 /* Record a validated downstream destination (1 = terminal, 2 = console) on the
- * backpressured head-of-line event (and any contiguous following events in the
+ * backpressured event at `offset` (and any contiguous following events in the
  * same focus-target and session run) so an intervening focus change cannot
  * discard an already-accepted command suffix while waiting for ring space. */
-void input_mark_key_event_dest_if_seq(uint64_t seq, uint8_t dest);
+void input_mark_key_event_dest_at_if_seq(uint32_t offset, uint64_t seq, uint8_t dest);
 
-/* Consume the head-of-line key event only if its monotonic sequence matches
- * `seq` (safe even if a hotkey or session reset mutated the queue). IRQ-safe. */
-void input_consume_key_event_if_seq(uint64_t seq);
+/* Consume the queued key event at `offset` only if its monotonic sequence
+ * matches `seq`, preserving exact FIFO order of skipped events. IRQ-safe. */
+void input_consume_key_event_at_if_seq(uint32_t offset, uint64_t seq);
 
 /* Return the number of key events currently queued. IRQ-safe. */
 uint32_t input_key_queue_pending(void);

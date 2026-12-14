@@ -323,77 +323,96 @@ int input_pop_key_event_targeted(struct key_event *out,
     return 1;
 }
 
-int input_peek_key_event_targeted(struct key_event *out,
-                                  uint8_t *out_has_target,
-                                  uint8_t *out_captured_live,
-                                  uint8_t *out_validated_dest,
-                                  int32_t *out_target_window,
-                                  uint32_t *out_target_gen,
-                                  uint32_t *out_focus_rev,
-                                  uint32_t *out_term_session_gen,
-                                  uint64_t *out_seq)
+int input_peek_key_event_at(uint32_t offset,
+                            struct key_event *out,
+                            uint8_t *out_has_target,
+                            uint8_t *out_captured_live,
+                            uint8_t *out_validated_dest,
+                            int32_t *out_target_window,
+                            uint32_t *out_target_gen,
+                            uint32_t *out_focus_rev,
+                            uint32_t *out_term_session_gen,
+                            uint64_t *out_seq)
 {
     uint64_t flags;
+    uint32_t idx;
     if (!out)
         return 0;
 
     spin_lock_irqsave(&s_key_evt_lock, &flags);
-    if (s_key_evt_count == 0) {
+    if (offset >= s_key_evt_count) {
         spin_unlock_irqrestore(&s_key_evt_lock, flags);
         return 0;
     }
-    *out = s_key_evt_ring[s_key_evt_tail].ev;
+    idx = (s_key_evt_tail + offset) % KEY_EVENT_QUEUE_SIZE;
+    *out = s_key_evt_ring[idx].ev;
     if (out_has_target)
-        *out_has_target = s_key_evt_ring[s_key_evt_tail].has_target;
+        *out_has_target = s_key_evt_ring[idx].has_target;
     if (out_captured_live)
-        *out_captured_live = s_key_evt_ring[s_key_evt_tail].captured_live;
+        *out_captured_live = s_key_evt_ring[idx].captured_live;
     if (out_validated_dest)
-        *out_validated_dest = s_key_evt_ring[s_key_evt_tail].validated_dest;
+        *out_validated_dest = s_key_evt_ring[idx].validated_dest;
     if (out_target_window)
-        *out_target_window = s_key_evt_ring[s_key_evt_tail].target_window;
+        *out_target_window = s_key_evt_ring[idx].target_window;
     if (out_target_gen)
-        *out_target_gen = s_key_evt_ring[s_key_evt_tail].target_gen;
+        *out_target_gen = s_key_evt_ring[idx].target_gen;
     if (out_focus_rev)
-        *out_focus_rev = s_key_evt_ring[s_key_evt_tail].target_focus_rev;
+        *out_focus_rev = s_key_evt_ring[idx].target_focus_rev;
     if (out_term_session_gen)
-        *out_term_session_gen = s_key_evt_ring[s_key_evt_tail].term_session_gen;
+        *out_term_session_gen = s_key_evt_ring[idx].term_session_gen;
     if (out_seq)
-        *out_seq = s_key_evt_ring[s_key_evt_tail].seq;
+        *out_seq = s_key_evt_ring[idx].seq;
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
     return 1;
 }
 
-void input_mark_key_event_dest_if_seq(uint64_t seq, uint8_t dest)
+void input_mark_key_event_dest_at_if_seq(uint32_t offset, uint64_t seq, uint8_t dest)
 {
     uint64_t flags;
     uint32_t i;
     spin_lock_irqsave(&s_key_evt_lock, &flags);
-    if (s_key_evt_count > 0 && s_key_evt_ring[s_key_evt_tail].seq == seq) {
-        struct queued_key_event base = s_key_evt_ring[s_key_evt_tail];
-        for (i = 0; i < s_key_evt_count; i++) {
-            uint32_t idx = (s_key_evt_tail + i) % KEY_EVENT_QUEUE_SIZE;
-            struct queued_key_event *e = &s_key_evt_ring[idx];
-            if (e->has_target != base.has_target ||
-                e->captured_live != base.captured_live ||
-                e->target_window != base.target_window ||
-                e->target_gen != base.target_gen ||
-                e->target_focus_rev != base.target_focus_rev ||
-                e->term_session_gen != base.term_session_gen)
-                break;
-            if (e->ev.pressed && e->ev.ascii != 0)
-                e->validated_dest = dest;
+    if (offset < s_key_evt_count) {
+        uint32_t start = (s_key_evt_tail + offset) % KEY_EVENT_QUEUE_SIZE;
+        if (s_key_evt_ring[start].seq == seq) {
+            struct queued_key_event base = s_key_evt_ring[start];
+            for (i = offset; i < s_key_evt_count; i++) {
+                uint32_t idx = (s_key_evt_tail + i) % KEY_EVENT_QUEUE_SIZE;
+                struct queued_key_event *e = &s_key_evt_ring[idx];
+                if (e->has_target != base.has_target ||
+                    e->captured_live != base.captured_live ||
+                    e->target_window != base.target_window ||
+                    e->target_gen != base.target_gen ||
+                    e->target_focus_rev != base.target_focus_rev ||
+                    e->term_session_gen != base.term_session_gen)
+                    break;
+                if (e->ev.pressed && e->ev.ascii != 0)
+                    e->validated_dest = dest;
+            }
         }
     }
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
 }
 
-void input_consume_key_event_if_seq(uint64_t seq)
+void input_consume_key_event_at_if_seq(uint32_t offset, uint64_t seq)
 {
     uint64_t flags;
     spin_lock_irqsave(&s_key_evt_lock, &flags);
-    if (s_key_evt_count > 0 && s_key_evt_ring[s_key_evt_tail].seq == seq) {
-        s_key_evt_tail = (s_key_evt_tail + 1u) % KEY_EVENT_QUEUE_SIZE;
-        s_key_evt_count--;
+    if (offset < s_key_evt_count) {
+        uint32_t pos = (s_key_evt_tail + offset) % KEY_EVENT_QUEUE_SIZE;
+        if (s_key_evt_ring[pos].seq == seq) {
+            if (offset == 0u) {
+                s_key_evt_tail = (s_key_evt_tail + 1u) % KEY_EVENT_QUEUE_SIZE;
+            } else {
+                uint32_t i;
+                for (i = offset; i > 0u; i--) {
+                    uint32_t dst = (s_key_evt_tail + i) % KEY_EVENT_QUEUE_SIZE;
+                    uint32_t src = (s_key_evt_tail + i - 1u) % KEY_EVENT_QUEUE_SIZE;
+                    s_key_evt_ring[dst] = s_key_evt_ring[src];
+                }
+                s_key_evt_tail = (s_key_evt_tail + 1u) % KEY_EVENT_QUEUE_SIZE;
+            }
+            s_key_evt_count--;
+        }
     }
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
 }
