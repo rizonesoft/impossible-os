@@ -2914,28 +2914,63 @@ static void test_input_terminal_launch_and_reap_lifecycle(void)
         input_set_live_desktop(0);
     }
 
-    /* 8. Backed-surface drawing bounds regression for wm_put_pixel/wm_fill_rect */
+    /* 8. Backed-surface drawing bounds regression for wm_put_pixel/wm_fill_rect:
+     *    logical window (20x16) strictly larger than client surface (12x8)
+     *    inside a guarded 16x12 pixel buffer with sentinel borders on the right
+     *    (cols 12..15) and bottom (rows 8..11). */
     {
-        int h_draw = wm_test_create_window(16, 12);
-        uint32_t *fb;
-        TEST_ASSERT(h_draw >= 0, "created backed WM test window for drawing bounds");
-        fb = wm_get_framebuffer(h_draw);
-        TEST_ASSERT(fb != (uint32_t *)0, "backed WM test window has client pixels");
-        wm_fill_rect(h_draw, 0, 0, 16, 12, 0xFF010203u);
-        wm_put_pixel(h_draw, 15, 11, 0xFFAABBCCu);
-        wm_put_pixel(h_draw, 16, 11, 0xFFDEAD00u); /* out-of-bounds x: ignored */
-        wm_put_pixel(h_draw, 15, 12, 0xFFDEAD00u); /* out-of-bounds y: ignored */
-        TEST_ASSERT_EQ((uint64_t)fb[11 * 16 + 15], (uint64_t)0xFFAABBCCu,
-                       "wm_put_pixel writes last valid pixel");
-        wm_fill_rect(h_draw, 14, 10, 10, 10, 0xFF112233u); /* clipped to (16, 12) */
-        TEST_ASSERT_EQ((uint64_t)fb[10 * 16 + 14], (uint64_t)0xFF112233u,
-                       "wm_fill_rect writes inside clipped rect");
-        TEST_ASSERT_EQ((uint64_t)fb[11 * 16 + 15], (uint64_t)0xFF112233u,
-                       "wm_fill_rect writes bottom-right corner");
-        TEST_ASSERT_EQ((uint64_t)fb[0], (uint64_t)0xFF010203u,
+        static uint32_t guarded_buf[12 * 16];
+        const uint32_t SENTINEL = 0xDEADBEEFu;
+        int h_draw = wm_test_install_window(10, 10, 20, 16);
+        uint32_t r, c;
+
+        TEST_ASSERT(h_draw >= 0, "installed logical 20x16 window for guarded surface test");
+        for (r = 0; r < 12u; r++)
+            for (c = 0; c < 16u; c++)
+                guarded_buf[r * 16u + c] = SENTINEL;
+
+        wm_test_set_client_surface(h_draw, guarded_buf, 12u, 8u, 16u);
+        wm_fill_rect(h_draw, 0, 0, 12, 8, 0xFF010203u);
+
+        /* Last valid pixel (11, 7) succeeds; out-of-client-bounds (12, 7) and
+         * (11, 8) are rejected even though inside logical 20x16 window. */
+        wm_put_pixel(h_draw, 11, 7, 0xFFAABBCCu);
+        wm_put_pixel(h_draw, 12, 7, 0xFFBAD001u);
+        wm_put_pixel(h_draw, 11, 8, 0xFFBAD002u);
+        TEST_ASSERT_EQ((uint64_t)guarded_buf[7 * 16 + 11], (uint64_t)0xFFAABBCCu,
+                       "wm_put_pixel writes last valid client pixel (11,7)");
+        TEST_ASSERT_EQ((uint64_t)guarded_buf[7 * 16 + 12], (uint64_t)SENTINEL,
+                       "wm_put_pixel preserves right-guard sentinel (12,7)");
+        TEST_ASSERT_EQ((uint64_t)guarded_buf[8 * 16 + 11], (uint64_t)SENTINEL,
+                       "wm_put_pixel preserves bottom-guard sentinel (11,8)");
+
+        /* Clipped rect extending past client (12x8) AND logical (20x16) bounds */
+        wm_fill_rect(h_draw, 10, 6, 15, 15, 0xFF112233u);
+        TEST_ASSERT_EQ((uint64_t)guarded_buf[6 * 16 + 10], (uint64_t)0xFF112233u,
+                       "wm_fill_rect writes inside clipped rect (10,6)");
+        TEST_ASSERT_EQ((uint64_t)guarded_buf[7 * 16 + 11], (uint64_t)0xFF112233u,
+                       "wm_fill_rect writes bottom-right client corner (11,7)");
+        TEST_ASSERT_EQ((uint64_t)guarded_buf[0], (uint64_t)0xFF010203u,
                        "wm_fill_rect preserves unaffected top-left pixel");
-        TEST_ASSERT_EQ((uint64_t)fb[10 * 16 + 13], (uint64_t)0xFF010203u,
+        TEST_ASSERT_EQ((uint64_t)guarded_buf[6 * 16 + 9], (uint64_t)0xFF010203u,
                        "wm_fill_rect preserves unaffected pixel left of rect");
+
+        /* Every right-guard (cols 12..15) and bottom-guard (rows 8..11) sentinel
+         * must remain untouched. */
+        {
+            uint32_t sentinel_corrupted = 0u;
+            for (r = 0; r < 12u; r++) {
+                for (c = 0; c < 16u; c++) {
+                    if ((r >= 8u || c >= 12u) &&
+                        guarded_buf[r * 16u + c] != SENTINEL) {
+                        sentinel_corrupted++;
+                    }
+                }
+            }
+            TEST_ASSERT_EQ((uint64_t)sentinel_corrupted, (uint64_t)0,
+                           "all right/bottom guard sentinels outside client surface preserved");
+        }
+        wm_test_set_client_surface(h_draw, (uint32_t *)0, 0u, 0u, 0u);
         wm_destroy_window(h_draw);
     }
 

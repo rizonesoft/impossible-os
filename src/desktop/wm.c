@@ -1063,6 +1063,18 @@ int wm_test_install_window(int32_t x, int32_t y, uint32_t w, uint32_t h)
     return -1;
 }
 
+void wm_test_set_client_surface(int handle, uint32_t *pixels,
+                                uint32_t width, uint32_t height,
+                                uint32_t stride)
+{
+    if (handle < 0 || handle >= WM_MAX_WINDOWS || !windows[handle].active)
+        return;
+    gfx_surface_destroy_ex(&windows[handle].client);
+    if (pixels) {
+        gfx_surface_init(&windows[handle].client, pixels, width, height, stride);
+    }
+}
+
 void wm_test_set_focused(int handle)
 {
     uint32_t i;

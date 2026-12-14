@@ -264,6 +264,12 @@ int wm_test_install_window(int32_t x, int32_t y, uint32_t w, uint32_t h);
  * side-effects (no mark_dirty, no flag toggles on other slots beyond
  * the focus bit). The handle must refer to a slot marked active by
  * wm_test_install_window. */
+/* Test-only: attach a borrowed caller-owned pixel buffer with explicit
+ * (width, height, stride) to a test window slot (distinct from the logical
+ * window width/height) to verify surface-clamp bounds against guard sentinels. */
+void wm_test_set_client_surface(int handle, uint32_t *pixels,
+                                uint32_t width, uint32_t height,
+                                uint32_t stride);
 void wm_test_set_focused(int handle);
 #endif
 
