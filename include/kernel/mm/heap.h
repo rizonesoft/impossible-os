@@ -46,6 +46,9 @@ uint64_t heap_get_free(void);
 uint64_t heap_get_max(void);
 uint32_t heap_get_segment_count(void);
 uint64_t heap_get_grow_events(void);   /* segments added by growth since boot */
+/* Queue a growth report held back because the system worker did not exist
+ * yet; called once sys_wq is created. */
+void     heap_report_pending_growth(void);
 
 /* Apply configurable maximum heap cap from HKLM\SYSTEM\Memory\HeapMaxMiB,
  * clamped to [1, 256] MiB and never below current total_heap_size. Called
@@ -157,8 +160,13 @@ void     heap_test_set_grow_hook(void (*fn)(void *ctx), void *ctx);
  * fixture that saw a refusal during its attempt is a missing fixture. */
 uint32_t heap_test_candidate_refusals(void);
 /* Locked by-base segment lookup agrees with the published list; returns the
- * segment count checked or -1. */
+ * segment count checked, -1 on a mismatch, -2 when no complete index exists. */
 int      heap_test_segment_index_check(void);
+/* The pending growth milestone the system worker will report (0 = none);
+ * post one as growth does, without queueing the worker; put a value back. */
+uint64_t heap_test_growth_report_pending(void);
+void     heap_test_post_growth_report(uint64_t total);
+uint64_t heap_test_growth_report_restore(uint64_t v);
 /* Pages growth candidates took from the PMM and pages rollback returned,
  * since boot: a fixture reconciles its own candidates by these, never by the
  * system-wide free count other allocators move. */

@@ -141,7 +141,9 @@ Replace the fixed 2 MiB first-fit allocator with a growable, SMP-safe heap. Star
 - [x] The rollback fixtures count PMM refusals of growth candidates (`heap_test_candidate_refusals`) and skip only when one was refused; the cap-lowering fixture rounds its low cap down (rounds 4-5 P2)
 - [x] The rollback fixtures reconcile their own candidates' frames (`heap_test_candidate_pages`), never the system-wide free count other allocators move (round 6 P2)
 - [x] Free and realloc resolve a pointer's segment by binary search of a by-base index kept under the heap lock (`heap_find_segment_locked`); lock-free `heap_owns` keeps the list walk (performance P2)
-- [x] Growth reports only when the committed total crosses a new power-of-two size; `heap_get_grow_events` counts every segment (performance P2)
+- [x] Growth reports only at power-of-two size milestones, delivered by the system worker (`ExQueueWorkItem`), never on the allocation path; `heap_get_grow_events` counts every segment (performance P2 x2)
+- [x] Rollback credits the pages the PMM actually released, so a short release fails the reconciliation (round 7 P3)
+- [x] The segment-index check walks the sorted index once under the lock and skips when no complete index exists (performance P3)
 - [x] Open review items moved to the follow-up -> XREF: section 16 (item: "Verify each carried plan-pass item against the shipped heap")
 
 - [x] [plan-delivery] Segment-index regression bypasses the configured heap cap (fixed: grows only under the configured cap, asserts the total stays within it)
@@ -443,6 +445,7 @@ Carries every open item the section 1 reviews found (worker plan passes, main's 
 **Files:** `src/kernel/mm/heap.c`, `src/kernel/mm/pmm.c`, `src/kernel/registry.c`, `src/kernel/test/test_heap.c`
 
 - [ ] Verify each carried plan-pass item against the shipped heap and close the ones it already satisfies, with evidence
+- [ ] Call `heap_report_pending_growth()` where `boot_desktop.c` creates `sys_wq`, so a growth report posted before the worker existed is delivered (file leased by lane-11 on 2026-12-14)
 - [ ] Bound the PMM lock hold on a large contiguous take: the re-check and claim of the whole run run in one IRQ-off hold (`pmm.c`, Q88); claim in bounded pieces or a buddy order so the hold is O(1) in the run length.
   - The search has the same bound: after `PMM_SCAN_RESTARTS` release-churn retries the last search scans the rest of memory in one IRQ-off hold; keep run-availability metadata so an exact failure needs no whole-memory scan.
 - [ ] Close the timed-out-async-worker window: `boot_async_group` proceeds after its 10s timeout while that AP KEEPS RUNNING (`boot_init.c:396-416`), so it can race any later PMM allocation -> XREF: `02-kernel-core/TODO-33 §10`

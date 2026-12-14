@@ -23,6 +23,7 @@
 #include "kernel/bugcheck.h"        /* KeBugCheckEx on heap-corruption detection */
 #include "kernel/sched/spinlock.h"  /* irqsave heap lock for SMP-safe alloc/free */
 #include "kernel/sched/irql.h"      /* KeGetCurrentIrql -- PASSIVE_LEVEL growth gate */
+#include "kernel/ex.h"              /* ExQueueWorkItem -- growth reports off the allocation path */
 #include "registry.h"               /* RegGetValue for HKLM\SYSTEM\Memory\HeapMaxMiB */
 #ifdef KERNEL_TESTS
 #include "kernel/smp.h"             /* smp_this_cpu() for per-CPU countdown */
@@ -1312,10 +1313,53 @@ void heap_test_set_grow_hook(void (*fn)(void *ctx), void *ctx)
 /* A candidate segment that is not published goes back to the PMM whole. */
 static void heap_candidate_rollback(uintptr_t phys, uint64_t pages)
 {
-    pmm_free_contiguous(phys, pages);
+    uint64_t released = pmm_free_contiguous(phys, pages);
 #ifdef KERNEL_TESTS
-    __atomic_add_fetch(&s_test_candidate_returned, pages, __ATOMIC_RELAXED);
+    /* What the PMM actually released, so a short release shows up. */
+    __atomic_add_fetch(&s_test_candidate_returned, released, __ATOMIC_RELAXED);
+#else
+    (void)released;
 #endif
+}
+
+/* Growth reports, delivered at PASSIVE_LEVEL by the system worker. The newest
+ * milestone wins; a report queued before the worker exists (early boot) is
+ * delivered with the next milestone. The grow-event counter is authoritative,
+ * the report is a diagnostic. */
+static uint64_t s_heap_report_total;          /* pending milestone, 0 = none */
+
+static void heap_growth_report_fn(void *ctx)
+{
+    uint64_t t = __atomic_exchange_n(&s_heap_report_total, 0ULL, __ATOMIC_ACQ_REL);
+
+    (void)ctx;
+    if (t)
+        klog(LOG_INFO, "mm", "[HEAP] grew to %u KiB", (uint64_t)(t / 1024ULL));
+}
+
+static EX_WORK_ITEM s_heap_report_wi = { heap_growth_report_fn, (void *)0, EX_WI_IDLE };
+
+/* Post a milestone; the larger pending one wins. */
+static void heap_post_growth_report(uint64_t total)
+{
+    uint64_t cur = __atomic_load_n(&s_heap_report_total, __ATOMIC_RELAXED);
+
+    while (cur < total &&
+           !__atomic_compare_exchange_n(&s_heap_report_total, &cur, total, 0,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+        ;
+}
+
+static void heap_queue_growth_report(uint64_t total)
+{
+    heap_post_growth_report(total);
+    (void)ExQueueWorkItem(&s_heap_report_wi);
+}
+
+void heap_report_pending_growth(void)
+{
+    if (__atomic_load_n(&s_heap_report_total, __ATOMIC_ACQUIRE))
+        (void)ExQueueWorkItem(&s_heap_report_wi);
 }
 
 static void *kmalloc_with_grow(size_t req, uint32_t tag)
@@ -1444,9 +1488,9 @@ static void *kmalloc_with_grow(size_t req, uint32_t tag)
     s_seg_count++;
     total_heap_size += grow_bytes;
     __atomic_add_fetch(&s_heap_grow_events, 1ULL, __ATOMIC_RELAXED);
-    /* Diagnostic delivery is synchronous (serial, disk), so growth reports
-     * only when the committed total crosses a new power-of-two size: a heap
-     * that grows to 256 MiB prints a handful of lines, not one per segment.
+    /* Growth is reported when the committed total crosses a new power-of-two
+     * size, and the report is delivered by the system worker, never on the
+     * allocation path (klog writes serial and disk synchronously).
      * heap_get_grow_events() carries the full count. */
     logged_total = 0ULL;
     if ((total_heap_size ^ (total_heap_size - grow_bytes)) >
@@ -1457,10 +1501,8 @@ static void *kmalloc_with_grow(size_t req, uint32_t tag)
     result = heap_claim_block_locked(new_seg, new_seg->first_block, req, need, tag);
     spin_unlock_irqrestore(&s_heap_lock, irq_flags);
 
-    if (logged_total > 0ULL) {
-        klog(LOG_INFO, "mm", "[HEAP] grew to %u KiB",
-             (uint64_t)(logged_total / 1024ULL));
-    }
+    if (logged_total > 0ULL)
+        heap_queue_growth_report(logged_total);
     return result;
 }
 
@@ -2040,21 +2082,35 @@ int heap_test_segment_index_check(void)
 {
     uint64_t irq_flags;
     struct heap_segment *seg;
+    uint32_t i;
     int n = 0;
 
     spin_lock_irqsave(&s_heap_lock, &irq_flags);
-    for (seg = s_seg_head; seg; seg = seg->next) {
-        struct heap_segment *below = heap_find_segment((const void *)(seg->base - 1U));
-        if (heap_find_segment_locked((const void *)seg->base) != seg ||
-            heap_find_segment_locked((const void *)(seg->base + seg->size - 1U)) != seg ||
-            heap_find_segment_locked((const void *)(seg->base - 1U)) != below) {
-            n = -1;
-            break;
-        }
-        n++;
+    if (!s_seg_by_base || s_seg_by_base_partial || s_seg_by_base_n != s_seg_count) {
+        spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+        return -2;                       /* no complete index on this heap */
     }
-    if (n >= 0 && !s_seg_by_base_partial && (uint32_t)n != s_seg_by_base_n)
-        n = -1;
+    /* One pass over the sorted index: each entry resolves to itself at its
+     * first and last byte, and one byte below its base resolves to the
+     * previous entry only when they touch. */
+    for (i = 0U; i < s_seg_by_base_n && n >= 0; i++) {
+        struct heap_segment *cur = s_seg_by_base[i];
+        struct heap_segment *prev = i ? s_seg_by_base[i - 1U] : (struct heap_segment *)0;
+        struct heap_segment *below = (prev && prev->base + prev->size == cur->base)
+                                     ? prev : (struct heap_segment *)0;
+
+        if ((prev && prev->base + prev->size > cur->base) ||
+            heap_find_segment_locked((const void *)cur->base) != cur ||
+            heap_find_segment_locked((const void *)(cur->base + cur->size - 1U)) != cur ||
+            heap_find_segment_locked((const void *)(cur->base - 1U)) != below)
+            n = -1;
+        else
+            n++;
+    }
+    /* Every published segment is found by the binary lookup. */
+    for (seg = s_seg_head; seg && n >= 0; seg = seg->next)
+        if (heap_find_segment_locked((const void *)seg->base) != seg)
+            n = -1;
     spin_unlock_irqrestore(&s_heap_lock, irq_flags);
     return n;
 }
@@ -2140,6 +2196,21 @@ void heap_test_candidate_pages(uint64_t *taken, uint64_t *returned)
 {
     *taken    = __atomic_load_n(&s_test_candidate_taken, __ATOMIC_RELAXED);
     *returned = __atomic_load_n(&s_test_candidate_returned, __ATOMIC_RELAXED);
+}
+
+uint64_t heap_test_growth_report_pending(void)
+{
+    return __atomic_load_n(&s_heap_report_total, __ATOMIC_ACQUIRE);
+}
+
+void heap_test_post_growth_report(uint64_t total)
+{
+    heap_post_growth_report(total);
+}
+
+uint64_t heap_test_growth_report_restore(uint64_t v)
+{
+    return __atomic_exchange_n(&s_heap_report_total, v, __ATOMIC_ACQ_REL);
 }
 
 uint32_t heap_test_candidate_refusals(void)

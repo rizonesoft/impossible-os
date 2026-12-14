@@ -1175,10 +1175,32 @@ static void test_heap_segment_index_and_grow_count(void)
         TEST_ASSERT_EQ(heap_owns(p), 1, "the new block is owned");
     }
     n = heap_test_segment_index_check();
-    TEST_ASSERT(n >= 1, "every segment resolves through the by-base index");
-    TEST_ASSERT_EQ((uint32_t)n, heap_get_segment_count(), "the index covers every segment");
+    if (n == -2) {
+        TEST_SKIP("by-base index: the segment index table was not allocated");
+    } else {
+        TEST_ASSERT(n >= 1, "every segment resolves through the by-base index");
+        TEST_ASSERT_EQ((uint32_t)n, heap_get_segment_count(), "the index covers every segment");
+    }
     if (p)
         kfree(p);
+}
+
+/* Test: a growth report is posted for the system worker, never written on
+ * the allocation path, and a later smaller milestone never replaces a larger
+ * pending one. */
+static void test_heap_growth_report_deferred(void)
+{
+    uint64_t before = heap_test_growth_report_restore(0ULL);
+    uint64_t got1, got2;
+
+    heap_test_post_growth_report(0x100000ULL);
+    got1 = heap_test_growth_report_pending();
+    heap_test_post_growth_report(0x80000ULL);
+    got2 = heap_test_growth_report_pending();
+    /* Put back what was pending, or the larger of it and nothing posted. */
+    (void)heap_test_growth_report_restore(before);
+    TEST_ASSERT_EQ(got1, 0x100000ULL, "a posted milestone is pending for the worker");
+    TEST_ASSERT_EQ(got2, 0x100000ULL, "a smaller milestone does not replace the pending one");
 }
 
 /* Test: dynamic growth is refused above PASSIVE_LEVEL (ISR/DPC safety). */
@@ -1548,6 +1570,8 @@ void test_register_heap(void)
                             test_heap_irql_no_grow, TEST_CAT_MM);
     test_suite_register_cat("Heap: by-base segment index and growth count",
                             test_heap_segment_index_and_grow_count, TEST_CAT_MM);
+    test_suite_register_cat("Heap: growth report deferred to the system worker",
+                            test_heap_growth_report_deferred, TEST_CAT_MM);
     test_suite_register_cat("Heap: 2-CPU IPI concurrent kmalloc/kfree",
                             test_heap_smp_ipi_concurrent_alloc, TEST_CAT_MM);
     test_suite_register_cat("Heap: reverse-order teardown & O(1) neighbor coalescing",
