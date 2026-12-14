@@ -452,10 +452,12 @@ int sem_wait_deadline(semaphore_t *s, uint64_t deadline)
 
     ASSERT_IRQL_PASSIVE_OR_APC();
 
+    if (deadline == 0ULL)
+        return 0;
+    if (uptime_ns() >= deadline)
+        return sem_trywait_before(s, deadline);
     if (sem_trywait_before(s, deadline))
         return 1;
-    if (deadline == 0ULL || uptime_ns() >= deadline)
-        return 0;
 
     if (!cur || !thr) {
         while (uptime_ns() < deadline) {
@@ -463,7 +465,7 @@ int sem_wait_deadline(semaphore_t *s, uint64_t deadline)
                 return 1;
             yield();
         }
-        return 0;
+        return sem_trywait_before(s, deadline);
     }
 
     thr->wait_deadline_ns = deadline;
@@ -481,7 +483,25 @@ int sem_wait_deadline(semaphore_t *s, uint64_t deadline)
         if (out == THREAD_WAIT_SIGNALED) {
             res = 1;
         } else if (out == THREAD_WAIT_TIMED_OUT) {
-            res = 0;
+            if (sem_is_ready_before_locked(s, (const struct sched_wait_sub *)0, deadline)) {
+                sem_consume_locked(s);
+                res = 1;
+            } else {
+                res = 0;
+            }
+        } else if (sem_is_ready_before_locked(s, (const struct sched_wait_sub *)0, deadline)) {
+            uint8_t exp = THREAD_WAIT_PENDING;
+            if (__atomic_compare_exchange_n(&thr->wait_outcome, &exp,
+                                            THREAD_WAIT_SIGNALED, 0,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                sem_consume_locked(s);
+                res = 1;
+            } else if (exp == THREAD_WAIT_SIGNALED) {
+                res = 1;
+            } else {
+                sem_consume_locked(s);
+                res = 1;
+            }
         } else if (uptime_ns() >= deadline) {
             uint8_t exp = THREAD_WAIT_PENDING;
             if (__atomic_compare_exchange_n(&thr->wait_outcome, &exp,
@@ -489,17 +509,6 @@ int sem_wait_deadline(semaphore_t *s, uint64_t deadline)
                                             __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
                 __atomic_store_n(&thr->wait_timed_out, 1u, __ATOMIC_RELEASE);
                 res = 0;
-            } else {
-                res = (exp == THREAD_WAIT_SIGNALED) ? 1 : 0;
-            }
-        } else if (s->count > 0) {
-            uint8_t exp = THREAD_WAIT_PENDING;
-            if (__atomic_compare_exchange_n(&thr->wait_outcome, &exp,
-                                            THREAD_WAIT_SIGNALED, 0,
-                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-                s->count--;
-                sem_subs_on_consume_locked(s);
-                res = 1;
             } else {
                 res = (exp == THREAD_WAIT_SIGNALED) ? 1 : 0;
             }
@@ -552,10 +561,8 @@ int sem_wait_deadline(semaphore_t *s, uint64_t deadline)
 int sem_wait_timeout(semaphore_t *s, uint32_t timeout_ms)
 {
     ASSERT_IRQL_PASSIVE_OR_APC();
-    if (sem_trywait(s))
-        return 1;
     if (timeout_ms == 0)
-        return 0;
+        return sem_trywait(s);
     return sem_wait_deadline(s, uptime_ns() + (uint64_t)timeout_ms * 1000000ULL);
 }
 

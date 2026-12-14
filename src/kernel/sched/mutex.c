@@ -856,10 +856,12 @@ int mutex_lock_deadline(mutex_t *m, uint64_t deadline)
 
     ASSERT_IRQL_PASSIVE_OR_APC();
 
+    if (deadline == 0ULL)
+        return 0;
+    if (uptime_ns() >= deadline)
+        return mutex_trylock_before(m, deadline);
     if (mutex_trylock_before(m, deadline))
         return 1;
-    if (deadline == 0ULL || uptime_ns() >= deadline)
-        return 0;
 
     if (!cur || !thr) {
         while (uptime_ns() < deadline) {
@@ -867,7 +869,7 @@ int mutex_lock_deadline(mutex_t *m, uint64_t deadline)
                 return 1;
             yield();
         }
-        return 0;
+        return mutex_trylock_before(m, deadline);
     }
 
     thr->wait_deadline_ns = deadline;
@@ -887,7 +889,28 @@ int mutex_lock_deadline(mutex_t *m, uint64_t deadline)
         if (out == THREAD_WAIT_SIGNALED) {
             res = 1;
         } else if (out == THREAD_WAIT_TIMED_OUT) {
+            if (!mutex_owned_by_locked(m, cur->pid, thr->id) &&
+                mutex_is_ready_before_locked(m, deadline)) {
+                mutex_install_owner_locked(m, cur, thr);
+                res = 1;
+            } else {
+                res = 0;
+            }
+        } else if (mutex_owned_by_locked(m, cur->pid, thr->id)) {
             res = 0;
+        } else if (mutex_is_ready_before_locked(m, deadline)) {
+            uint8_t exp = THREAD_WAIT_PENDING;
+            if (__atomic_compare_exchange_n(&thr->wait_outcome, &exp,
+                                            THREAD_WAIT_SIGNALED, 0,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                mutex_install_owner_locked(m, cur, thr);
+                res = 1;
+            } else if (exp == THREAD_WAIT_SIGNALED) {
+                res = 1;
+            } else {
+                mutex_install_owner_locked(m, cur, thr);
+                res = 1;
+            }
         } else if (uptime_ns() >= deadline) {
             uint8_t exp = THREAD_WAIT_PENDING;
             if (__atomic_compare_exchange_n(&thr->wait_outcome, &exp,
@@ -895,18 +918,6 @@ int mutex_lock_deadline(mutex_t *m, uint64_t deadline)
                                             __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
                 __atomic_store_n(&thr->wait_timed_out, 1u, __ATOMIC_RELEASE);
                 res = 0;
-            } else {
-                res = (exp == THREAD_WAIT_SIGNALED) ? 1 : 0;
-            }
-        } else if (mutex_owned_by_locked(m, cur->pid, thr->id)) {
-            res = 0;
-        } else if (!atomic_read(&m->locked)) {
-            uint8_t exp = THREAD_WAIT_PENDING;
-            if (__atomic_compare_exchange_n(&thr->wait_outcome, &exp,
-                                            THREAD_WAIT_SIGNALED, 0,
-                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-                mutex_install_owner_locked(m, cur, thr);
-                res = 1;
             } else {
                 res = (exp == THREAD_WAIT_SIGNALED) ? 1 : 0;
             }
@@ -991,10 +1002,8 @@ int mutex_lock_deadline(mutex_t *m, uint64_t deadline)
 int mutex_lock_timeout(mutex_t *m, uint32_t timeout_ms)
 {
     ASSERT_IRQL_PASSIVE_OR_APC();
-    if (mutex_trylock(m))
-        return 1;
     if (timeout_ms == 0)
-        return 0;
+        return mutex_trylock(m);
     return mutex_lock_deadline(m, uptime_ns() + (uint64_t)timeout_ms * 1000000ULL);
 }
 

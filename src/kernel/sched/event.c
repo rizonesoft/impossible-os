@@ -478,7 +478,27 @@ static int event_prepare_block_timed(event_t *ev, struct task *cur,
     if (out == THREAD_WAIT_SIGNALED) {
         res = 1;
     } else if (out == THREAD_WAIT_TIMED_OUT) {
-        res = 0;
+        if (event_is_ready_before_locked(ev, deadline)) {
+            event_consume_locked(ev);
+            res = 1;
+        } else {
+            res = 0;
+        }
+    } else if (event_is_ready_before_locked(ev, deadline)) {
+        uint8_t exp = THREAD_WAIT_PENDING;
+        if (__atomic_compare_exchange_n(&thr->wait_outcome, &exp,
+                                        THREAD_WAIT_SIGNALED, 0,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            event_consume_locked(ev);
+            res = 1;
+        } else if (exp == THREAD_WAIT_SIGNALED) {
+            res = 1;
+        } else {
+            /* Timer DPC set TIMED_OUT concurrently, but the event was ready
+             * before the deadline: honor the timely readiness. */
+            event_consume_locked(ev);
+            res = 1;
+        }
     } else if (uptime_ns() >= deadline) {
         uint8_t exp = THREAD_WAIT_PENDING;
         if (__atomic_compare_exchange_n(&thr->wait_outcome, &exp,
@@ -486,19 +506,6 @@ static int event_prepare_block_timed(event_t *ev, struct task *cur,
                                         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
             __atomic_store_n(&thr->wait_timed_out, 1u, __ATOMIC_RELEASE);
             res = 0;
-        } else {
-            res = (exp == THREAD_WAIT_SIGNALED) ? 1 : 0;
-        }
-    } else if (atomic_read(&ev->state)) {
-        uint8_t exp = THREAD_WAIT_PENDING;
-        if (__atomic_compare_exchange_n(&thr->wait_outcome, &exp,
-                                        THREAD_WAIT_SIGNALED, 0,
-                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-            if (ev->type == EVENT_AUTO_RESET) {
-                atomic_set(&ev->state, 0);
-                ev->ready_since_ns = 0ULL;
-            }
-            res = 1;
         } else {
             res = (exp == THREAD_WAIT_SIGNALED) ? 1 : 0;
         }
@@ -542,11 +549,12 @@ int event_wait_deadline(event_t *ev, uint64_t deadline)
     struct thread *thr = thread_current();
     int res;
 
+    if (deadline == 0ULL)
+        return 0;
+    if (uptime_ns() >= deadline)
+        return event_try_consume_before(ev, deadline);
     if (event_try_consume_before(ev, deadline))
         return 1;
-
-    if (deadline == 0ULL || uptime_ns() >= deadline)
-        return 0;
 
     if (!cur || !thr) {
         while (uptime_ns() < deadline) {
@@ -556,7 +564,7 @@ int event_wait_deadline(event_t *ev, uint64_t deadline)
             }
             yield();
         }
-        return 0;
+        return event_try_consume_before(ev, deadline);
     }
 
     /* Register on the event AND arm the thread's own monotonic deadline timer.
@@ -591,10 +599,8 @@ int event_wait_deadline(event_t *ev, uint64_t deadline)
 
 int event_wait_timeout(event_t *ev, uint32_t timeout_ms)
 {
-    if (event_try_consume_before(ev, 0ULL))
-        return 1;
     if (timeout_ms == 0)
-        return 0;
+        return event_try_consume_before(ev, 0ULL);
     return event_wait_deadline(ev, uptime_ns() + (uint64_t)timeout_ms * 1000000ULL);
 }
 

@@ -1133,19 +1133,20 @@ static NTSTATUS wait_on_body(void *body, const OBJECT_TYPE *type,
     if (type == ObpProcessType) {
         /* Wait for process termination via t->exit_event for BOTH infinite and
          * finite NT waits so only the calling thread blocks (siblings continue
-         * running) and live non-child handles opened via NtOpenProcess work. */
+         * running) and live non-child handles opened via NtOpenProcess work.
+         * Finite waits always route through event_wait_deadline so a process
+         * exiting AFTER the caller's deadline cannot satisfy the wait. */
         struct task *t = ((PROCESS_OBJECT *)body)->task;
         if (!t)
             return STATUS_INVALID_HANDLE;
-        if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != TASK_DEAD) {
-            if (timeout_ms == 0xFFFFFFFF) {
+        if (timeout_ms == 0xFFFFFFFF) {
+            if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != TASK_DEAD)
                 event_wait(&t->exit_event);
-            } else if (!(deadline_ns ? event_wait_deadline(&t->exit_event, deadline_ns)
-                                     : event_wait_timeout(&t->exit_event, timeout_ms))) {
-                return STATUS_TIMEOUT;
-            }
+            return STATUS_SUCCESS;
         }
-        return STATUS_SUCCESS;
+        return (deadline_ns ? event_wait_deadline(&t->exit_event, deadline_ns)
+                            : event_wait_timeout(&t->exit_event, timeout_ms))
+               ? STATUS_SUCCESS : STATUS_TIMEOUT;
     }
 
     return STATUS_OBJECT_TYPE_MISMATCH;
