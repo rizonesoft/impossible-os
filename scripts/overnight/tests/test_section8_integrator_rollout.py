@@ -915,3 +915,9 @@ def test_clear_lease_succeeds_immediately_under_bus_lock_contention_and_preserve
             raise RuntimeError("original live failure")
     assert not (state / lanes.INTEGRATOR_LEASE).exists()
     assert lanes.integrator_live() is False
+
+
+def test_check_env_disables_python_bytecode_writes():
+    """`check_env()` sets `PYTHONDONTWRITEBYTECODE=1` so Python checks inside the candidate
+    worktree never create `__pycache__` directories that fail `tree_dirty()`."""
+    assert "PYTHONDONTWRITEBYTECODE=1" in integrate.check_env({})

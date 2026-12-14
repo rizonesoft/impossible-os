@@ -662,7 +662,7 @@ def check_env(env=os.environ) -> list[str]:
     """`env -i` and the allowlisted variables, with git told it has no credential helper and no prompt."""
     keep = [f"{k}={v}" for k, v in env.items() if k in CHECK_ENV or k.startswith(CHECK_ENV_PREFIXES)]
     cfg = [("credential.helper", "")]
-    keep += [f"GIT_CONFIG_COUNT={len(cfg)}", "GIT_TERMINAL_PROMPT=0"]
+    keep += [f"GIT_CONFIG_COUNT={len(cfg)}", "GIT_TERMINAL_PROMPT=0", "PYTHONDONTWRITEBYTECODE=1"]
     for i, (k, v) in enumerate(cfg):
         keep += [f"GIT_CONFIG_KEY_{i}={k}", f"GIT_CONFIG_VALUE_{i}={v}"]
     return ["env", "-i", *keep]
