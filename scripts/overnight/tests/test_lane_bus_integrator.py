@@ -4320,3 +4320,113 @@ def test_protected_apply_hardening_concurrency_todo_only_gate_and_branch_switch(
     bus_cmd(primary, "release", "lane-14", "--force")
 
 
+
+
+def test_adapted_integrate_done_accepts_earlier_commit_landed_before_pre_integration_main(four_repo, monkeypatch):
+    """Watcher finding 2026-12-14 (e545a571f3 shape): when a follow-up handoff's worker range carries
+    an earlier commit already landed on main before pre_integration_main_sha (under a prior/superseding
+    handoff) plus a new commit landed after pre_integration_main_sha, integrate-done --adapted succeeds,
+    while a handoff with zero post-pre_sha coverage is still refused."""
+    primary = four_repo["primary"]
+    wt1 = four_repo["lane-1"]
+    base = git(primary, "rev-parse", "main").stdout.strip()
+    bus_cmd(primary, "assign", "lane-1", "--todo", TODO, "--section", "1", "--paths", "src/part_a.c,src/part_b.c")
+    # Worker makes commit A (part_a.c) and commit B (part_b.c).
+    (wt1 / "src").mkdir(exist_ok=True)
+    (wt1 / "src/part_a.c").write_text("int part_a(void) { return 1; }\n")
+    git(wt1, "add", "src/part_a.c")
+    git(wt1, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "worker part A")
+    (wt1 / "src/part_b.c").write_text("int part_b(void) { return 2; }\n")
+    git(wt1, "add", "src/part_b.c")
+    git(wt1, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "worker part B")
+    head = git(wt1, "rev-parse", "HEAD").stdout.strip()
+
+    # Main already landed an adapted version of part A BEFORE integrate-begin (prior/superseding handoff).
+    (primary / "src").mkdir(exist_ok=True)
+    (primary / "src/part_a.c").write_text("int part_a(void) { return 1; } /* adapted */\n")
+    git(primary, "add", "src/part_a.c")
+    git(primary, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "main: prior landing of part A")
+    pre_sha = git(primary, "rev-parse", "main").stdout.strip()
+
+    rec = fl.write_astra_receipts(wt1, TODO, 1, base, head, prefix="sup", absolute_logs=True)
+    r_ho = subprocess.run(
+        [sys.executable, str(primary / "scripts" / "lane_bus.py"), "--repo-root", str(primary),
+         "handoff", "lane-1", "--base", base, "--head", head, "--astra-receipts", rec, "--summary", "part A + part B"],
+        cwd=wt1, check=False, text=True, capture_output=True,
+    )
+    assert r_ho.returncode == 0, r_ho.stdout + r_ho.stderr
+    hid = json.loads(r_ho.stdout)["handoff"]["handoff_id"]
+    bus_cmd(primary, "integrate-begin", hid)
+
+    # Without landing part B after pre_sha, --adapted must STILL refuse (even after an unrelated main commit).
+    (primary / "src/unrelated.c").write_text("int u(void) { return 0; }\n")
+    git(primary, "add", "src/unrelated.c")
+    git(primary, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "main: unrelated")
+    unrel_tip = git(primary, "rev-parse", "main").stdout.strip()
+    monkeypatch.chdir(primary)
+    assert bus.main(["--repo-root", str(primary), "integrate-done", hid, "--main-sha", unrel_tip, "--adapted"]) != 0
+
+    # Now main lands part B after pre_sha -> integrate-done --adapted succeeds and frees lane-1.
+    (primary / "src/part_b.c").write_text("int part_b(void) { return 2; } /* adapted */\n")
+    git(primary, "add", "src/part_b.c")
+    git(primary, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "main: land part B")
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    assert pre_sha != tip
+    r_done = bus_cmd(primary, "integrate-done", hid, "--main-sha", tip, "--adapted", "--note", "superseded part A + part B")
+    res = json.loads(r_done.stdout)
+    assert res["handoff"]["state"] == "landed"
+    assert res["handoff"]["main_sha"] == tip
+
+
+def test_lane_bus_message_and_poll_accept_mechanics_session(four_repo, monkeypatch):
+    """main can send bus messages to lane-10 / mechanics, and lane-10 can poll/ack and reply to main."""
+    primary = four_repo["primary"]
+    mech_repo = primary.parent / "impossible-os-mechanics"
+    git(primary.parent, "clone", "-q", str(primary), str(mech_repo))
+    (primary / ".conclave" / "registry.toml").write_text(
+        '[[entry]]\nnumber = 10\nname = "mechanics"\nkind = "session"\n'
+        'engine = "agy"\nrepository = "../impossible-os-mechanics"\nsession = "impossible-os-mechanics"\n',
+        encoding="utf-8",
+    )
+    # 1. main messages lane-10 and mechanics alias -> both land in lane-10's inbox.
+    r1 = bus_cmd(primary, "message", "main", "--to", "lane-10", "--kind", "note", "--summary", "bug from main")
+    assert json.loads(r1.stdout)["messages"][0]["to"] == "lane-10"
+    r2 = bus_cmd(primary, "message", "main", "--to", "mechanics", "--kind", "note", "--summary", "alias note")
+    assert json.loads(r2.stdout)["messages"][0]["to"] == "lane-10"
+
+    # 2. lane-10 polls and acks from its own checkout.
+    r_poll = subprocess.run(
+        [sys.executable, str(primary / "scripts" / "lane_bus.py"), "--repo-root", str(primary),
+         "poll", "lane-10", "--ack"],
+        cwd=mech_repo, check=False, text=True, capture_output=True,
+    )
+    assert r_poll.returncode == 0, r_poll.stdout + r_poll.stderr
+    polled = json.loads(r_poll.stdout)
+    assert polled["lane"] == "lane-10" and polled["unread_count"] == 2
+    assert [m["payload"]["summary"] for m in polled["messages"]] == ["bug from main", "alias note"]
+
+    r_after = subprocess.run(
+        [sys.executable, str(primary / "scripts" / "lane_bus.py"), "--repo-root", str(primary), "poll", "mechanics"],
+        cwd=mech_repo, check=False, text=True, capture_output=True,
+    )
+    assert r_after.returncode == 0, r_after.stdout + r_after.stderr
+    polled_after = json.loads(r_after.stdout)
+    assert polled_after["lane"] == "lane-10" and polled_after["unread_count"] == 0
+
+    # 3. lane-10 replies to main from its checkout.
+    r_reply = subprocess.run(
+        [sys.executable, str(primary / "scripts" / "lane_bus.py"), "--repo-root", str(primary),
+         "message", "lane-10", "--to", "main", "--kind", "note", "--summary", "fixed on lane-10"],
+        cwd=mech_repo, check=False, text=True, capture_output=True,
+    )
+    assert r_reply.returncode == 0, r_reply.stdout + r_reply.stderr
+    reply = json.loads(r_reply.stdout)
+    assert reply["messages"][0]["from"] == "lane-10" and reply["messages"][0]["to"] == "main"
+
+    # 4. Spoofing lane-10 from an unrelated worker checkout is refused.
+    r_spoof = subprocess.run(
+        [sys.executable, str(primary / "scripts" / "lane_bus.py"), "--repo-root", str(primary),
+         "message", "lane-10", "--to", "main", "--kind", "note", "--summary", "spoof"],
+        cwd=four_repo["lane-1"], check=False, text=True, capture_output=True,
+    )
+    assert r_spoof.returncode != 0

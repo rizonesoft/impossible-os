@@ -2055,6 +2055,10 @@ Section 30 (Lane bus: stale calls must not overwrite newer landing receipts) reo
 - [ ] The final Git read can silently switch to an enclosing checkout
   - P2, reconciliation pass at `3ece4ea5b`, `scripts/lane_bus.py:2720-2724`
   - Recommendation: Bind the final tip read and hold to the intended checkout's Git directory so missing metadata fails closed. Add a nested-clone regression with equal main tips and verify that disappearance leaves both records intact.
+- [ ] `integrate-done --adapted` accepts a landing whose earlier worker commits already landed before `pre_integration_main_sha` under a prior or superseding handoff
+  - Watcher finding 2026-12-14 (lane-14 handoff `e545a571f3`, changes `ddbdfb5ad` and `c55587199`): verify post-`pre_integration_main_sha` coverage and check remaining paths in `merge-base(worker_base, main_sha)..pre_integration_main_sha` while keeping `_landing_stands` enforcement.
+- [ ] `lane_bus.py` accepts `message`, `poll`, `ack`, and `hook-inbox` for the registered mechanics session (`lane-10` / `mechanics`)
+  - Watcher finding 2026-12-14: main's bus messages to `lane-10` failed with `unknown lane 'lane-10'`; canonicalize `lane-10` and `mechanics` from `.conclave/registry.toml` so main and the mechanics session can exchange bus messages.
 ## 33. Live candidates: ambiguous handoff records and stamp cost
 
 > **Spawned-by:** section 28 (review)

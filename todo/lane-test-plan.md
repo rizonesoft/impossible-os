@@ -22,7 +22,7 @@ The rows lanes 1 to 3 need before they are tested properly: the runner hands int
 | [x]  | `D00 T14 §9`  | The integrator reads each batch before it lands                                             | none  |     5 |
 | [ ]  | `D00 T14 §10` | The integration read goes live after its replay                                             | none  |     5 |
 | [/]  | `D00 T11 §31` | Shadow report: bounded line alignment                                                       | none  |     6 |
-| [ ]  | `D00 T11 §32` | Integrator checkout: symbolic targets and Git metadata trust                                | none  |     3 |
+| [ ]  | `D00 T11 §32` | Integrator checkout: symbolic targets and Git metadata trust                                | none  |     5 |
 | [x]  | `D00 T11 §33` | Live candidates: ambiguous handoff records and stamp cost                                   | none  |    18 |
 | [ ]  | `D00 T11 §34` | Scripted integrator: interrupted returns, rollback classing and push target                 | none  |     8 |
 | [ ]  | `D00 T11 §35` | Scripted integrator: rollback and polling performance                                       | none  |    15 |
@@ -33,4 +33,4 @@ The rows lanes 1 to 3 need before they are tested properly: the runner hands int
 | [ ]  | `D00 T11 §55` | A waiting worker blocks on the bus instead of polling with model turns                      | none  |     4 |
 | [ ]  | `D00 T11 §56` | Plan tracks are hand-written: no merge, rollback or patch identity treats them as generated | none  |     5 |
 
-<!-- track: end sha256=adc3ee09510f15d82216709ad6bb8a953d426f4ec9deaaf34b604aa85283e9db -->
+<!-- track: end sha256=bbfed7dcc718c8947ff7a5898be7fc768526545f87cdea391efe04a19759c1ed -->

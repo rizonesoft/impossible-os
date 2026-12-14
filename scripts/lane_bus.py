@@ -800,6 +800,64 @@ def _assert_orchestrator_caller(repo_root: Path, lane_map: dict) -> None:
     _assert_repo_bus_owner(repo_root)
 
 
+_MECHANICS_ALIASES = frozenset({"lane-10", "mechanics"})
+
+
+def _mechanics_registry_entry(repo_root: Path) -> dict | None:
+    """Return the .conclave/registry.toml entry for the mechanics session (number 10), or None."""
+    primary = _primary_root(repo_root)
+    reg_path = primary / ".conclave" / "registry.toml"
+    if not reg_path.is_file():
+        return None
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import lane_registry                              # noqa: PLC0415
+    try:
+        entries = lane_registry.parse_registry(lane_registry._read_registry(primary))
+    except (OSError, UnicodeDecodeError, lane_registry.RegistryError):
+        return None
+    return next(
+        (e for e in entries if e.get("kind") == "session" and (e.get("number") == 10 or e.get("name") == "mechanics")),
+        None,
+    )
+
+
+def _canonical_message_lane(repo_root: Path, lane: str) -> str | None:
+    """Return 'lane-10' when LANE names the registered mechanics session ('lane-10' or 'mechanics'), else None."""
+    if lane not in _MECHANICS_ALIASES:
+        return None
+    if _mechanics_registry_entry(repo_root) is not None or lane == "lane-10":
+        return "lane-10"
+    return None
+
+
+def _assert_mechanics_caller(repo_root: Path, lane_map: dict) -> None:
+    """Verify the caller is either the mechanics session checkout or the orchestrator (main)."""
+    ident = lanes.caller_identity()
+    env_role = str(ident["role"])
+    env_lane = str(ident["lane"])
+    if env_role == "worker" and env_lane not in _MECHANICS_ALIASES:
+        raise BusError(f"mechanics session operation refused for worker lane {env_lane or env_role}")
+    if env_lane and env_lane not in (lanes.MAIN, *_MECHANICS_ALIASES):
+        raise BusError(f"lane {env_lane} cannot act on behalf of the mechanics session (lane-10)")
+    cwd_top = lanes._rev_path(Path.cwd().resolve(), "--show-toplevel").resolve()
+    entry = _mechanics_registry_entry(repo_root)
+    expected_repo = (
+        (_primary_root(repo_root) / str(entry["repository"])).resolve()
+        if isinstance(entry, dict) and entry.get("repository")
+        else None
+    )
+    cwd_lane = _cwd_lane_in_repo(repo_root, lane_map)
+    if cwd_lane == lanes.MAIN or (expected_repo is not None and cwd_top == expected_repo):
+        _assert_repo_bus_owner(repo_root)
+        return
+    raise BusError(
+        f"mechanics session operation must run from its checkout ({expected_repo or 'impossible-os-mechanics'}) "
+        f"or main, not {cwd_top}"
+    )
+
+
 def _manual_registry_entry(repo_root: Path, lane: str) -> dict | None:
     """Return the .conclave/registry.toml entry if LANE is a registered manual lane (lane-17..lane-19), else None."""
     if lane not in lanes.MANUAL_LANE_NAMES:
@@ -9308,6 +9366,8 @@ def _landing_stands(
     worker_commits: list[str],
     landed_at: str | None = None,
     paths: set[str] | None = None,
+    earlier_base: str | None = None,
+    earlier_paths: set[str] | None = None,
 ) -> str:
     """The landing mode when the handoff's change stands on the commit `main_sha` (any commit: no ref is read),
     else BusError naming the first path or commit that says otherwise. A commit of the handoff's is reverted
@@ -9379,15 +9439,20 @@ def _landing_stands(
                 raise BusError(f"integrated commit {sha[:12]} was reverted on main between {compare_base[:12]}..{main_sha[:12]}")
 
     if worker_paths:
+        prior_paths = set(earlier_paths or ()) if earlier_base else set()
         if compare_base:
             net_main_paths = _changed_paths_in_range(repo_root, compare_base, main_sha)
-            uncovered_net = sorted(worker_paths - net_main_paths)
+            net_prior_paths = _changed_paths_in_range(repo_root, earlier_base, main_sha) if prior_paths and earlier_base else set()
+            uncovered_net = sorted(
+                p for p in worker_paths
+                if (p not in net_prior_paths if p in prior_paths else p not in net_main_paths)
+            )
             if uncovered_net:
                 raise BusError(
                     f"worker path(s) {uncovered_net} have no net change between {compare_base[:12]}..{main_sha[:12]} "
                     "(integration may have been reverted on main)"
                 )
-        revs = {r for r in (main_sha, compare_base, worker_head, worker_base, landed_at) if r}
+        revs = {r for r in (main_sha, compare_base, earlier_base, worker_head, worker_base, landed_at) if r}
         entries = {r: _tree_entries(repo_root, r, worker_paths) for r in revs}
 
         def _at(rev: str | None, path: str) -> tuple[str, str]:
@@ -9395,9 +9460,10 @@ def _landing_stands(
         created_edited: list[str] = []
         for p in sorted(worker_paths):
             main_mode, main_blob = _at(main_sha, p)
-            if compare_base and _at(compare_base, p) == (main_mode, main_blob):
+            path_base = earlier_base if (p in prior_paths and earlier_base) else compare_base
+            if path_base and _at(path_base, p) == (main_mode, main_blob):
                 raise BusError(
-                    f"worker path {p!r} has identical content and mode at {compare_base[:12]} and {main_sha[:12]} "
+                    f"worker path {p!r} has identical content and mode at {path_base[:12]} and {main_sha[:12]} "
                     "(integration was reverted on main)"
                 )
             w_head_mode, w_head_blob = _at(worker_head, p)
@@ -9604,9 +9670,16 @@ def _verify_landing_in_main(
     if main_sha == worker_base:
         raise BusError(f"--main-sha {main_sha[:12]} matches unintegrated worker base_sha; integrate commits onto main first")
 
-    def _assert_not_reverted(mode: str, worker_commits: list[str]) -> str:
+    def _assert_not_reverted(
+        mode: str,
+        worker_commits: list[str],
+        *,
+        earlier_base: str | None = None,
+        earlier_paths: set[str] | None = None,
+    ) -> str:
         return _landing_stands(repo_root, handoff, main_sha, adapted=adapted, mode=mode,
-                               worker_commits=worker_commits)
+                               worker_commits=worker_commits,
+                               earlier_base=earlier_base, earlier_paths=earlier_paths)
 
     range_commits = (
         [c for c in _git_output(repo_root, "rev-list", "--reverse", f"{worker_base}..{worker_head}").splitlines() if c]
@@ -9654,10 +9727,35 @@ def _verify_landing_in_main(
             worker_paths = _changed_paths_in_range(repo_root, worker_base, worker_head)
             main_paths = _changed_paths_in_range(repo_root, pre_sha, main_sha)
             uncovered = sorted(worker_paths - main_paths)
+            prior_base: str | None = None
+            prior_covered: set[str] = set()
+            if uncovered and worker_base:
+                # When a follow-up/superseding handoff carries earlier worker commits that already landed
+                # on main before pre_integration_main_sha (e.g. under a prior handoff), confirm that this
+                # integration landed at least one commit/path after pre_sha and that every remaining worker
+                # path landed in merge-base(worker_base, main_sha)..pre_sha.
+                try:
+                    wb_mb = _git_output(repo_root, "merge-base", worker_base, main_sha)
+                except ReadError:
+                    wb_mb = ""
+                if (
+                    wb_mb
+                    and wb_mb != pre_sha
+                    and _is_ancestor(repo_root, wb_mb, pre_sha)
+                    and (out or (worker_paths & main_paths))
+                ):
+                    earlier_paths = _changed_paths_in_range(repo_root, wb_mb, pre_sha)
+                    prior_covered = set(uncovered) & earlier_paths
+                    if prior_covered:
+                        prior_base = wb_mb
+                    uncovered = sorted(worker_paths - (main_paths | earlier_paths))
             if worker_paths and not uncovered:
                 if not out:
                     out[:] = _resolution_commits(repo_root, pre_sha, main_sha, worker_paths)
-                return _assert_not_reverted("adapted", worker_commits)
+                return _assert_not_reverted(
+                    "adapted", worker_commits,
+                    earlier_base=prior_base, earlier_paths=prior_covered,
+                )
             raise BusError(
                 f"--adapted refused: worker path(s) {uncovered} missing in {pre_sha[:12]}..{main_sha[:12]}"
             )
@@ -10560,23 +10658,28 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
 
 def cmd_poll(args: argparse.Namespace, repo_root: Path) -> int:
     lane_map = _load_map(repo_root)
-    _check_lane(lane_map, args.lane)
+    mech = _canonical_message_lane(repo_root, args.lane)
+    target_lane = mech or args.lane
+    if mech is None:
+        _check_lane(lane_map, target_lane)
     if args.ack:
-        if args.lane == lanes.MAIN:
+        if target_lane == lanes.MAIN:
             _assert_orchestrator_caller(repo_root, lane_map)
+        elif mech is not None:
+            _assert_mechanics_caller(repo_root, lane_map)
         else:
-            _assert_worker_caller(repo_root, lane_map, args.lane)
+            _assert_worker_caller(repo_root, lane_map, target_lane)
     with lanes.bus_lock():
-        msgs = _read_messages(args.lane, ack=False)
+        msgs = _read_messages(target_lane, ack=False)
         claims_data = _load_claims()
         handoffs_data = _load_handoffs()
     out = {
-        "lane": args.lane,
+        "lane": target_lane,
         "unread_count": len(msgs),
         "messages": msgs,
         "ready_handoffs": [h for h in handoffs_data["handoffs"].values() if h.get("state") == "ready"]
-        if args.lane == lanes.MAIN else [],
-        "active_claims": [c for c in claims_data["claims"].values() if c.get("owner") == args.lane],
+        if target_lane == lanes.MAIN else [],
+        "active_claims": [c for c in claims_data["claims"].values() if c.get("owner") == target_lane],
     }
     out_text = json.dumps(out) + "\n"
     try:
@@ -10588,34 +10691,41 @@ def cmd_poll(args: argparse.Namespace, repo_root: Path) -> int:
         ids = {str(m["id"]) for m in msgs if m.get("id")}
         if ids:
             with lanes.bus_lock():
-                _ack_message_ids(args.lane, ids)
+                _ack_message_ids(target_lane, ids)
     return 0
 
 
 def cmd_ack(args: argparse.Namespace, repo_root: Path) -> int:
     lane_map = _load_map(repo_root)
-    _check_lane(lane_map, args.lane)
-    if args.lane == lanes.MAIN:
+    mech = _canonical_message_lane(repo_root, args.lane)
+    target_lane = mech or args.lane
+    if mech is None:
+        _check_lane(lane_map, target_lane)
+    if target_lane == lanes.MAIN:
         _assert_orchestrator_caller(repo_root, lane_map)
+    elif mech is not None:
+        _assert_mechanics_caller(repo_root, lane_map)
     else:
-        _assert_worker_caller(repo_root, lane_map, args.lane)
+        _assert_worker_caller(repo_root, lane_map, target_lane)
     ids = {tok.strip() for tok in (args.ids or "").split(",") if tok.strip()}
     if not ids:
         raise BusError("--ids must contain at least one message id")
     with lanes.bus_lock():
-        acked = _ack_message_ids(args.lane, ids)
-    print(json.dumps({"lane": args.lane, "acked": acked}))
+        acked = _ack_message_ids(target_lane, ids)
+    print(json.dumps({"lane": target_lane, "acked": acked}))
     return 0
 
 
 def cmd_hook_inbox(args: argparse.Namespace, repo_root: Path) -> int:
     lane_map = _load_map(repo_root)
-    if args.lane not in lane_map["lanes"]:
+    mech = _canonical_message_lane(repo_root, args.lane)
+    target_lane = mech or args.lane
+    if mech is None and target_lane not in lane_map["lanes"]:
         if getattr(args, "json", False):
             print(json.dumps({"text": "", "msg_ids": [], "handoff_ids": []}))
         return 0
     with lanes.bus_lock():
-        msgs = _read_messages(args.lane, ack=False)
+        msgs = _read_messages(target_lane, ack=False)
         claims_data = _load_claims()
         handoffs_data = _load_handoffs()
         eco_data = _load_ecosystem()
@@ -10796,14 +10906,19 @@ def cmd_ecosystem_resolve(args: argparse.Namespace, repo_root: Path) -> int:
 def cmd_message(args: argparse.Namespace, repo_root: Path) -> int:
     lane_map = _load_map(repo_root)
     src = lanes.MAIN if args.from_lane == "orchestrator" else args.from_lane
+    src_mech = _canonical_message_lane(repo_root, src)
     if src == "operator":
         _assert_orchestrator_caller(repo_root, lane_map)
     elif src == lanes.MAIN:
         _assert_orchestrator_caller(repo_root, lane_map)
+    elif src_mech is not None:
+        src = src_mech
+        _assert_mechanics_caller(repo_root, lane_map)
     else:
         _check_lane(lane_map, src)
         _assert_worker_caller(repo_root, lane_map, src)
     raw_to = lanes.MAIN if args.to == "orchestrator" else args.to
+    dst_mech = _canonical_message_lane(repo_root, raw_to)
     kind = args.kind.strip().lower()
     if kind not in ("note", "heal", "improve", "optimize", "steer"):
         raise BusError(f"unsupported message --kind {args.kind!r}")
@@ -10823,6 +10938,8 @@ def cmd_message(args: argparse.Namespace, repo_root: Path) -> int:
         details = parsed
     if raw_to == "all":
         targets = [ln for ln in sorted(lane_map["lanes"]) if ln != src or src == "operator"]
+    elif dst_mech is not None:
+        targets = [dst_mech]
     else:
         _check_lane(lane_map, raw_to)
         targets = [raw_to]
