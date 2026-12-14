@@ -602,7 +602,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D00 T11 §58` | Review follow-up: Receipt binding and worker handoff: transcript, lock and manifest fixes            | none       |     7 |
 | [ ]  | `D00 T11 §59` | Review follow-up: Integration check scope: path equivalence, stalled checks and guest locks          | none       |     3 |
 | [ ]  | `D00 T12 §4`  | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated                 | none       |     4 |
-| [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                                                 | none       |     7 |
+| [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                                                 | none       |    10 |
 | [x]  | `D02 T12 §35` | Review follow-up: Native signatures of the file services                                             | none       |    51 |
 | [x]  | `D02 T12 §34` | Per-service SSDT argument counts                                                                     | none       |    59 |
 | [x]  | `D02 T33 §27` | Review follow-up 2: Per-Process PML4: Kernel High Shared, User Low Private                           | none       |    18 |

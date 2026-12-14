@@ -154,4 +154,14 @@ The integrator is built ([live batches](TODO-11-lanes-and-integration.md#24-the-
   - P2, plan pass at `f9e5e6c9e`, `scripts/lane_bus.py:8998-9003`
   - Recommendation: Apply the same live ownership rule to direct ready-state rejection under the bus lock, preserving existing attempt recovery and route-main handling. Align the orchestrator prompt before promotion and test both ordinary and deferred handoffs.
 
+- [x] Obsolete plan failures can still authorize live promotion (rev-1 plan failures marked unresolved in comparison until re-evaluated under rev 2)
+  - P2, completion pass at `c7bf601fe`, `scripts/overnight/integrate.py:4127-4135`
+  - Recommendation: Exclude superseded verifier-policy failures from admission until reevaluated, regardless of the runner outcome. Schedule their replay before accepting a passing record and test a rejected historical plan failure as the tenth agreement.
+- [x] Ordinary shadow attempts can exhaust recovery before the first replay (terminal replay observations explicitly tagged and counted separately from ready-batch runs)
+  - P2, completion pass at `c7bf601fe`, `scripts/overnight/integrate.py:4098-4111`
+  - Recommendation: Mark terminal replay observations explicitly and count only those toward REPLAY_MAX_ATTEMPTS. Add a regression with five inconclusive ready-batch observations followed by a terminal decision on that base.
+- [x] Contention during final lease renewal leaves failed ownership active (lease finalizer clears live.json if final renewal raises, preserving the exception)
+  - P2, completion pass at `c7bf601fe`, `scripts/overnight/integrate.py:451-456`
+  - Recommendation: Clear the existing lease if final publication fails, preserving the original exception. Exercise contention specifically during the successful-call final renewal after an initial publication.
+
 ---

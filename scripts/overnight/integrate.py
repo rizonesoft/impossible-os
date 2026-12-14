@@ -451,7 +451,11 @@ def lease(state: Path):
         if ok and held.admits is None and not (state / HOLD).exists():
             pass                                   # kept: no admission was judged, so nothing is renewed
         elif ok and held.admits and not (state / HOLD).exists():
-            publish_lease(state)
+            try:
+                publish_lease(state)
+            except BaseException:
+                clear_lease(state)
+                raise
         else:
             clear_lease(state)
 
@@ -774,6 +778,8 @@ class Cycle:
         sup = getattr(self, "_replay_supersedes", None)
         if sup is not None and "supersedes" not in extra:
             extra["supersedes"] = sup
+        if getattr(self, "_in_replay", False) and "replay" not in extra:
+            extra["replay"] = True
         obs = {"at": time.time(), "handoff": handoff["id"], "head_sha": handoff.get("head_sha"),
                "todo": handoff.get("todo_file"), "section": handoff.get("section"), "base": self.base,
                "members": [m["id"] for m in members], "solo": len(members) == 1, "verdict": verdict,
@@ -1005,36 +1011,38 @@ class Cycle:
         verifier policy (`force_reeval=True`) while preserving the original ledger entry."""
         records = self._ledger()
         start = len(records)
-        try:
-            check_commit = git(self.repo, "rev-parse", "--verify", f"{decision_base}^{{commit}}", check=False)
-        except subprocess.TimeoutExpired:
-            self.base = str(decision_base)
-            self.record(h, "inconclusive", "decision base lookup timed out", [h])
-            return [dict(o) for o in self._ledger()[start:]]
-        if check_commit.returncode != 0:
-            self.base = str(decision_base)
-            self.record(h, "inconclusive", "decision base commit not found", [h])
-            return [dict(o) for o in self._ledger()[start:]]
-        base_oid = check_commit.stdout.strip()
-        if not force_reeval and any(
-            o.get("handoff") == h["id"]
-            and o.get("base") == base_oid
-            and o.get("verdict") in CONCLUSIVE
-            for o in records
-        ):
-            return []
-        self.base = base_oid
-        ensure_worktree(self.repo, self.wt, self.base)
-        if self.sandbox == "auto":
-            self.sandbox = sandbox_argv(self.repo, self.wt, state=self.state)
-            if self.sandbox is None:
-                log(self.state, "no bwrap: every check is inconclusive")
-        self.hooks.mkdir(parents=True, exist_ok=True)
-        deadline = time.monotonic() + self.budget
-        spent = "the check budget ran out"
+        prev_in_replay = getattr(self, "_in_replay", False)
         prev_sup = getattr(self, "_replay_supersedes", None)
+        self._in_replay = True
         self._replay_supersedes = supersedes
         try:
+            try:
+                check_commit = git(self.repo, "rev-parse", "--verify", f"{decision_base}^{{commit}}", check=False)
+            except subprocess.TimeoutExpired:
+                self.base = str(decision_base)
+                self.record(h, "inconclusive", "decision base lookup timed out", [h])
+                return [dict(o) for o in self._ledger()[start:]]
+            if check_commit.returncode != 0:
+                self.base = str(decision_base)
+                self.record(h, "inconclusive", "decision base commit not found", [h])
+                return [dict(o) for o in self._ledger()[start:]]
+            base_oid = check_commit.stdout.strip()
+            if not force_reeval and any(
+                o.get("handoff") == h["id"]
+                and o.get("base") == base_oid
+                and o.get("verdict") in CONCLUSIVE
+                for o in records
+            ):
+                return []
+            self.base = base_oid
+            ensure_worktree(self.repo, self.wt, self.base)
+            if self.sandbox == "auto":
+                self.sandbox = sandbox_argv(self.repo, self.wt, state=self.state)
+                if self.sandbox is None:
+                    log(self.state, "no bwrap: every check is inconclusive")
+            self.hooks.mkdir(parents=True, exist_ok=True)
+            deadline = time.monotonic() + self.budget
+            spent = "the check budget ran out"
             try:
                 with candidate_clock(deadline):
                     applied, conflicts = self.assemble([h])
@@ -1058,6 +1066,7 @@ class Cycle:
             reset(self.repo, self.wt, self.base)
             return [dict(o) for o in self._ledger()[start:]]
         finally:
+            self._in_replay = prev_in_replay
             self._replay_supersedes = prev_sup
 
     def _culprit_evidence(self, members: list[dict], red: dict) -> list[dict]:
@@ -1543,6 +1552,15 @@ def compare(observations: list[dict], handoffs: dict[str, dict], unreadable: int
             continue
         o = on_base[-1]
         row.update(verdict=o["verdict"], reason=o.get("reason"), solo=o.get("solo"))
+        if (
+            o["verdict"] == "fail"
+            and o.get("label") == "plan"
+            and int(o.get("verifier_rev") or 1) < SHADOW_VERIFIER_REV
+        ):
+            row["result"] = "unresolved"
+            row["why"] = "obsolete plan-freshness observation requires re-evaluation"
+            rows.append(row)
+            continue
         if o["verdict"] == "land":
             if undone:
                 row["result"] = "disagree"
@@ -4095,7 +4113,11 @@ def _step(args, state: Path, repo: Path) -> int:
                 v = o.get("verdict")
                 if v in CONCLUSIVE:
                     latest_conclusive[key] = o
-                elif v == "inconclusive" and int(o.get("verifier_rev") or 1) >= SHADOW_VERIFIER_REV:
+                elif (
+                    v == "inconclusive"
+                    and o.get("replay") is True
+                    and int(o.get("verifier_rev") or 1) >= SHADOW_VERIFIER_REV
+                ):
                     oat = float(o.get("at") or 0.0)
                     if retry_after_mtime and oat < retry_after_mtime:
                         continue
@@ -4124,7 +4146,13 @@ def _step(args, state: Path, repo: Path) -> int:
                     and row.get("why") == "no observation on the base the runner decided on"
                 ):
                     candidates.append((uh, ubase_s, False, None))
-                elif row.get("result") == "disagree":
+                elif (
+                    row.get("result") in ("disagree", "unresolved")
+                    and (
+                        row.get("result") == "disagree"
+                        or row.get("why") == "obsolete plan-freshness observation requires re-evaluation"
+                    )
+                ):
                     latest = latest_conclusive.get((str(uh["id"]), uh.get("head_sha"), ubase_s))
                     if (
                         latest is not None

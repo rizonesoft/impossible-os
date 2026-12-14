@@ -638,7 +638,7 @@ def test_step_backoff_does_not_overflow_at_1025_inconclusive_attempts(
     records.extend(
         {"at": now - 5.0, "handoff": "h-spin", "head_sha": ok_sha, "base": bad_base,
          "members": ["h-spin"], "solo": True, "verdict": "inconclusive", "reason": "missing",
-         "verifier_rev": integrate.SHADOW_VERIFIER_REV}
+         "replay": True, "verifier_rev": integrate.SHADOW_VERIFIER_REV}
         for _ in range(1025)
     )
     integrate.write_ledger(state, records)
@@ -993,12 +993,12 @@ def test_exhausted_replay_recovers_on_dependency_return_and_operator_retry_marke
     for _ in range(integrate.REPLAY_MAX_ATTEMPTS):
         records.append({
             "at": now - 10.0, "handoff": "h-commit-back", "head_sha": rec_sha, "base": base_sha,
-            "members": ["h-commit-back"], "solo": True, "verdict": "inconclusive",
+            "members": ["h-commit-back"], "solo": True, "verdict": "inconclusive", "replay": True,
             "reason": "decision base commit not found", "verifier_rev": integrate.SHADOW_VERIFIER_REV,
         })
         records.append({
             "at": now - 10.0, "handoff": "h-budget-ex", "head_sha": rec_sha, "base": base_sha,
-            "members": ["h-budget-ex"], "solo": True, "verdict": "inconclusive",
+            "members": ["h-budget-ex"], "solo": True, "verdict": "inconclusive", "replay": True,
             "reason": "the check budget ran out", "verifier_rev": integrate.SHADOW_VERIFIER_REV,
         })
     integrate.write_ledger(state, records)
@@ -1121,7 +1121,7 @@ def test_exhausted_probes_deduplicate_and_cooldown_across_polls_with_ready_work(
         for _ in range(integrate.REPLAY_MAX_ATTEMPTS):
             records.append({
                 "at": now - 10.0, "handoff": hid, "head_sha": base_sha, "base": missing_base,
-                "members": [hid], "solo": True, "verdict": "inconclusive",
+                "members": [hid], "solo": True, "verdict": "inconclusive", "replay": True,
                 "reason": "decision base lookup timed out", "verifier_rev": integrate.SHADOW_VERIFIER_REV,
             })
     handoffs["h-ready"] = {
@@ -1192,7 +1192,7 @@ def test_successful_recovery_probes_cached_and_rotate_past_batch_max(
         for _ in range(integrate.REPLAY_MAX_ATTEMPTS):
             records.append({
                 "at": now - 10.0, "handoff": hid, "head_sha": base_sha, "base": bsha,
-                "members": [hid], "solo": True, "verdict": "inconclusive",
+                "members": [hid], "solo": True, "verdict": "inconclusive", "replay": True,
                 "reason": "decision base commit not found", "verifier_rev": integrate.SHADOW_VERIFIER_REV,
             })
     for j in range(1, 13):
@@ -1273,7 +1273,7 @@ def test_stale_successful_probe_invalidated_by_subsequent_replay_lookup_failure(
         for _ in range(integrate.REPLAY_MAX_ATTEMPTS):
             records.append({
                 "at": now - 10.0, "handoff": hid, "head_sha": base_sha, "base": flaky_base,
-                "members": [hid], "solo": True, "verdict": "inconclusive",
+                "members": [hid], "solo": True, "verdict": "inconclusive", "replay": True,
                 "reason": "decision base lookup timed out", "verifier_rev": integrate.SHADOW_VERIFIER_REV,
             })
     integrate.write_ledger(state, records)
@@ -1380,3 +1380,176 @@ def test_skipped_failed_base_replays_do_not_consume_batch_capacity(
     by_h = {o["handoff"]: o for o in out["observations"]}
     assert "h-z-healthy" in by_h and by_h["h-z-healthy"]["verdict"] == "land"
     assert len(out["observations"]) == 2  # 1 failed-base lookup + 1 healthy replay
+
+
+def test_obsolete_plan_failure_on_rejected_handoff_cannot_authorize_live_promotion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
+):
+    """9 valid agreements plus 1 rejected handoff whose only on-base observation is a rev-1 `plan`
+    failure must NOT pass admission; compare() marks it unresolved and _step() re-evaluates it."""
+    env = _init_bus_repo(tmp_path, monkeypatch)
+    primary = env["primary"]
+    base_sha = _git(primary, "rev-parse", "HEAD").stdout.strip()
+    worker = tmp_path / "lane-obs"
+    _git(primary, "worktree", "add", "--detach", "-q", str(worker), base_sha)
+    (worker / "docs" / "a.md").write_text("clean-obs\n", encoding="utf-8")
+    _git(worker, "add", "docs/a.md")
+    _git(worker, "commit", "-qm", "clean edit")
+    clean_sha = _git(worker, "rev-parse", "HEAD").stdout.strip()
+
+    state = integrate.state_dir()
+    state.mkdir(parents=True, exist_ok=True)
+    wt = tmp_path / "integrator-wt"
+
+    handoffs: dict[str, dict] = {}
+    records: list[dict] = []
+    for i in range(1, 10):
+        hid = f"h-ok-{i}"
+        handoffs[hid] = {
+            "id": hid, "state": "landed", "base_sha": base_sha, "head_sha": base_sha,
+            "commits": [base_sha], "pre_integration_main_sha": base_sha,
+            "todo_file": "todo/t.md", "section": i, "created_at": float(i),
+        }
+        records.append({
+            "at": 100.0 + i, "handoff": hid, "head_sha": base_sha, "base": base_sha,
+            "members": [hid], "solo": True, "verdict": "land", "reason": "checks green",
+        })
+    handoffs["h-obs-rej"] = {
+        "id": "h-obs-rej", "state": "rejected", "base_sha": base_sha, "head_sha": clean_sha,
+        "commits": [clean_sha], "reject_main_sha": base_sha,
+        "todo_file": "todo/t.md", "section": 10, "created_at": 10.0,
+    }
+    records.append({
+        "at": 110.0, "handoff": "h-obs-rej", "head_sha": clean_sha, "base": base_sha,
+        "members": ["h-obs-rej"], "solo": True, "verdict": "fail", "reason": "check",
+        "label": "plan",
+    })
+    integrate.write_ledger(state, records)
+
+    before = integrate.compare(records, handoffs)
+    assert before["passes"] is False
+    assert any(d["handoff"] == "h-obs-rej" and d["result"] == "unresolved" for d in before["disagreements"])
+
+    monkeypatch.setattr(integrate, "read_handoffs", lambda r: handoffs)
+    monkeypatch.setattr(integrate.Lander, "recheck", lambda self: [])
+    monkeypatch.setattr(
+        integrate, "_compare",
+        lambda st, r, locked=True, handoffs=None: integrate.compare(integrate.read_ledger(st)[0], handoffs or {}),
+    )
+    monkeypatch.setattr(integrate, "sandbox_argv", lambda *a, **kw: [])
+    monkeypatch.setattr(
+        integrate.verify_tier, "_run_group",
+        lambda argv, cwd, timeout=60, env=None, pass_fds=(): subprocess.CompletedProcess(
+            argv, 0, json.dumps({"exit": 0, "label": "verify-lint", "state": "complete"}) + "\n", "",
+        ),
+    )
+    monkeypatch.setattr(
+        integrate.Cycle, "plan",
+        lambda self, paths, pfile="<p>": [{"label": "lint", "argv": ["true"], "heavy": False}],
+    )
+
+    ns = type("Args", (), {"worktree": wt})()
+    assert integrate._step(ns, state, primary) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["mode"] == "shadow"
+    assert len(out["observations"]) == 1
+    assert out["observations"][0]["handoff"] == "h-obs-rej"
+    assert out["observations"][0]["verdict"] == "land"
+    assert out["observations"][0]["supersedes"] == 110.0
+    # Corrected verifier landed while runner rejected -> real disagreement, still blocks live promotion!
+    after = integrate.compare(integrate.read_ledger(state)[0], handoffs)
+    assert after["passes"] is False
+    assert any(d["handoff"] == "h-obs-rej" and d["result"] == "disagree" for d in after["disagreements"])
+
+
+def test_ordinary_shadow_inconclusive_batch_does_not_exhaust_terminal_replay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
+):
+    """5 inconclusive ready-batch observations (without `replay: True`) on base B must not exhaust
+    REPLAY_MAX_ATTEMPTS when the handoff later becomes terminal on base B."""
+    env = _init_bus_repo(tmp_path, monkeypatch)
+    primary = env["primary"]
+    base_sha = _git(primary, "rev-parse", "HEAD").stdout.strip()
+    worker = tmp_path / "lane-ord"
+    _git(primary, "worktree", "add", "--detach", "-q", str(worker), base_sha)
+    (worker / "docs" / "a.md").write_text("ord-clean\n", encoding="utf-8")
+    _git(worker, "add", "docs/a.md")
+    _git(worker, "commit", "-qm", "ord edit")
+    ord_sha = _git(worker, "rev-parse", "HEAD").stdout.strip()
+
+    state = integrate.state_dir()
+    state.mkdir(parents=True, exist_ok=True)
+    wt = tmp_path / "integrator-wt"
+    now = time.time()
+
+    handoffs = {
+        "h-ord": {
+            "id": "h-ord", "state": "rejected", "base_sha": base_sha, "head_sha": ord_sha,
+            "commits": [ord_sha], "reject_main_sha": base_sha,
+            "todo_file": "todo/t.md", "section": 1, "created_at": 1.0,
+        },
+    }
+    records = [
+        {"at": 100.0, "handoff": "h-ord", "head_sha": ord_sha, "base": "a" * 40,
+         "members": ["h-ord"], "solo": True, "verdict": "land", "reason": "checks green"},
+    ]
+    for i in range(integrate.REPLAY_MAX_ATTEMPTS):
+        records.append({
+            "at": now - 5.0 + i * 0.1, "handoff": "h-ord", "head_sha": ord_sha, "base": base_sha,
+            "members": ["h-ord", "h-other"], "solo": False, "verdict": "inconclusive",
+            "reason": "the check budget ran out", "verifier_rev": integrate.SHADOW_VERIFIER_REV,
+        })
+    integrate.write_ledger(state, records)
+
+    monkeypatch.setattr(integrate, "read_handoffs", lambda r: handoffs)
+    monkeypatch.setattr(integrate.Lander, "recheck", lambda self: [])
+    monkeypatch.setattr(
+        integrate, "_compare",
+        lambda st, r, locked=True, handoffs=None: integrate.compare(integrate.read_ledger(st)[0], handoffs or {}),
+    )
+    monkeypatch.setattr(integrate, "sandbox_argv", lambda *a, **kw: [])
+    monkeypatch.setattr(
+        integrate.verify_tier, "_run_group",
+        lambda argv, cwd, timeout=60, env=None, pass_fds=(): subprocess.CompletedProcess(
+            argv, 0, json.dumps({"exit": 0, "label": "verify-lint", "state": "complete"}) + "\n", "",
+        ),
+    )
+    monkeypatch.setattr(
+        integrate.Cycle, "plan",
+        lambda self, paths, pfile="<p>": [{"label": "lint", "argv": ["true"], "heavy": False}],
+    )
+
+    ns = type("Args", (), {"worktree": wt})()
+    assert integrate._step(ns, state, primary) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert "replay_backoff" not in out
+    assert len(out["observations"]) == 1 and out["observations"][0]["handoff"] == "h-ord"
+    assert out["observations"][0]["replay"] is True
+
+
+def test_final_lease_renewal_contention_clears_lease_and_propagates_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """If a live call succeeds after initial lease publication, and the final `publish_lease()`
+    renewal raises `BusContention`, `lease()` must clear `live.json` immediately and propagate
+    `BusContention` rather than leaving ownership active."""
+    _init_bus_repo(tmp_path, monkeypatch)
+    state = integrate.state_dir()
+    state.mkdir(parents=True, exist_ok=True)
+
+    orig_bus_lock = lanes.bus_lock
+    contend_next = False
+
+    def _contend_on_renewal(*a, **kw):
+        if contend_next:
+            raise lanes.BusContention("simulated bus lock timeout on final renewal")
+        return orig_bus_lock(*a, **kw)
+
+    monkeypatch.setattr(lanes, "bus_lock", _contend_on_renewal)
+    with pytest.raises(lanes.BusContention, match="final renewal"):
+        with integrate.lease(state) as held:
+            held.set(True)
+            assert lanes.integrator_live() is True
+            contend_next = True
+    assert not (state / lanes.INTEGRATOR_LEASE).exists()
+    assert lanes.integrator_live() is False
