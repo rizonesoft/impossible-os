@@ -4534,7 +4534,12 @@ static void test_sched_async_file_close_pool_exhausted_and_once(void)
         return;
     }
 
-    rc = ObpFreeHandle(&cur->handle_table, h);
+    {
+        uint32_t before_closes = ob_file_test_close_count();
+        rc = ObpFreeHandle(&cur->handle_table, h);
+        TEST_ASSERT_EQ(ob_file_test_close_count() - before_closes, 1u,
+                       "file_on_close executed literally once via sys_wq");
+    }
 
     TEST_ASSERT_EQ(rc, 0, "ObpFreeHandle(pipe FILE_OBJECT) succeeded via sys_wq");
     TEST_ASSERT(ObpLookupHandle(&cur->handle_table, h) == (HANDLE_TABLE_ENTRY *)0,

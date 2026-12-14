@@ -228,15 +228,11 @@ void nt_io_buf_put_pub(void *b, uint32_t n)
 
 static uint8_t *nt_io_buf_get_tracked(uint64_t want, uint32_t *got)
 {
+    uint64_t pf = local_irq_save();
     uint8_t *kb = nt_io_buf_get(want, got);
-    uint64_t pf;
-    struct thread *cur_thr;
+    struct thread *cur_thr = thread_current();
 
-    if (!kb)
-        return (uint8_t *)0;
-    pf = local_irq_save();
-    cur_thr = thread_current();
-    if (cur_thr) {
+    if (kb && cur_thr) {
         cur_thr->nt_io_buf_len = *got;
         __atomic_store_n(&cur_thr->nt_io_buf, kb, __ATOMIC_RELEASE);
     }
@@ -290,61 +286,18 @@ static NTSTATUS nt_io_vfs_error(const struct vfs_node *node, int writing)
     return STATUS_IO_DEVICE_ERROR;
 }
 
-/* Atomically look up, validate access, pin via ObReferenceObjectSafe, and
- * register FILE_OBJECT in cur_thr->nt_io_pinned_file under local_irq_save so
- * concurrent NtClose cannot free the object while I/O holds pos_lock, and
- * cancellation releases the pin cleanly without leaking. */
+/* Shared cancellation-safe pin/unpin (defined in ob_file.c) so NtReadFile /
+ * NtWriteFile and legacy ob_file_read / ob_file_write enforce the same
+ * active_io + close_pending + nt_io_pinned_file lifetime protocol. */
 static FILE_OBJECT *nt_io_file_pin(HANDLE fd, int want_pipe_end, uint32_t want_vfs_access)
 {
-    uint64_t pf = local_irq_save();
-    struct thread *cur_thr = thread_current();
-    HANDLE_TABLE_ENTRY *entry = ObpLookupHandle(&task_current()->handle_table, fd);
-    void *body = entry ? entry->object : (void *)0;
-    FILE_OBJECT *fo;
-
-    if (!body || OB_HEADER_FROM_BODY(body)->type != ObpFileType) {
-        local_irq_restore(pf);
-        return (FILE_OBJECT *)0;
-    }
-    fo = (FILE_OBJECT *)body;
-    if (fo->pipe_id < 0 && !fo->vfs_node) {
-        local_irq_restore(pf);
-        return (FILE_OBJECT *)0;
-    }
-    if (fo->pipe_id >= 0 ? fo->pipe_end != want_pipe_end
-                         : !ob_file_handle_may(entry, want_vfs_access)) {
-        local_irq_restore(pf);
-        return (FILE_OBJECT *)0;
-    }
-    if (ObReferenceObjectSafe(body) != 0) {
-        local_irq_restore(pf);
-        return (FILE_OBJECT *)0;
-    }
-    __atomic_add_fetch(&fo->active_io, 1u, __ATOMIC_ACQ_REL);
-    if (__atomic_load_n(&fo->close_pending, __ATOMIC_ACQUIRE) != 0u) {
-        ob_file_io_end(fo);
-        ObDereferenceObject(body);
-        local_irq_restore(pf);
-        return (FILE_OBJECT *)0;
-    }
-    if (cur_thr)
-        __atomic_store_n(&cur_thr->nt_io_pinned_file, body, __ATOMIC_RELEASE);
-    local_irq_restore(pf);
-    return fo;
+    return ob_file_io_pin_handle(&task_current()->handle_table, fd,
+                                 want_pipe_end, want_vfs_access);
 }
 
 static void nt_io_file_unpin(FILE_OBJECT *fo)
 {
-    uint64_t pf = local_irq_save();
-    struct thread *cur_thr = thread_current();
-    void *claimed = cur_thr
-        ? __atomic_exchange_n(&cur_thr->nt_io_pinned_file, (void *)0, __ATOMIC_ACQ_REL)
-        : (void *)fo;
-    if (claimed) {
-        ob_file_io_end((FILE_OBJECT *)claimed);
-        ObDereferenceObject(claimed);
-    }
-    local_irq_restore(pf);
+    ob_file_io_unpin_handle(fo);
 }
 
 /* ---- NtCreateFile / NtOpenFile ------------------------------------------
@@ -741,7 +694,7 @@ bad_handle:
      * through EITHER ABI gets the same source-level framing. cap_ctx is a
      * local on this call's own stack; see test_usermode.h for why it is not
      * on struct task. The text ends at its first NUL. */
-    kb = nt_io_buf_get(len, &kn);
+    kb = nt_io_buf_get_tracked(len, &kn);
     if (!kb) {
         nt_iosb(iosb, STATUS_INSUFFICIENT_RESOURCES, 0);
         return STATUS_INSUFFICIENT_RESOURCES;
@@ -774,7 +727,7 @@ bad_handle:
         }
         test_usermode_capture_end(&cap_ctx);
     }
-    nt_io_buf_put(kb, kn);
+    nt_io_buf_put_tracked(kb, kn);
     return nt_io_result(iosb, st, done);
 }
 

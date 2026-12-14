@@ -13,6 +13,7 @@
 #include "kernel/mm/heap.h"    /* kmalloc/kfree overflow past 16-slot sub pool */
 #include "kernel/ob/ob.h"
 #include "kernel/ob/ob_file.h"
+#include "kernel/ob/ob_event.h"
 #include "kernel/acpi.h"       /* MAX_CPUS */
 #include "kernel/klog.h"
 
@@ -821,8 +822,10 @@ static void sched_thread_cleanup_wait_state(struct thread *thr)
     {
         void *io_ev = __atomic_exchange_n(&thr->nt_io_comp_event,
                                           (void *)0, __ATOMIC_ACQ_REL);
-        if (io_ev)
+        if (io_ev) {
+            event_set(&((EVENT_OBJECT *)io_ev)->event);
             ObDereferenceObject(io_ev);
+        }
     }
     {
         void *io_fo = __atomic_exchange_n(&thr->nt_io_pinned_file,

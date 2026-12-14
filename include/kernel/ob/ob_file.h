@@ -61,6 +61,16 @@ typedef struct file_object {
 void ob_file_schedule_deferred_close(FILE_OBJECT *fo);
 void ob_file_io_end(FILE_OBJECT *fo);
 
+/* Shared cancellation-safe file I/O pin/unpin used by BOTH NtReadFile/NtWriteFile
+ * and legacy ob_file_read/ob_file_write (SYS_READHANDLE/SYS_WRITEHANDLE). */
+FILE_OBJECT *ob_file_io_pin_handle(HANDLE_TABLE *ht, HANDLE fd,
+                                   int want_pipe_end, uint32_t want_vfs_access);
+void ob_file_io_unpin_handle(FILE_OBJECT *fo);
+
+#ifdef KERNEL_TESTS
+uint32_t ob_file_test_close_count(void);
+#endif
+
 /* --- API ----------------------------------------------------------------- */
 
 /*

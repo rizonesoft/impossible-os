@@ -4958,12 +4958,11 @@ int32_t task_waitpid(uint32_t child_pid)
         return status;
     }
 
-    /* Block until the requested child exits; check child state and publish
-     * TASK_WAITING atomically under rq->lock so child exit cannot slip into
-     * the check-to-sleep window. */
-    while (sched_task_wait_if_alive(&tasks[current_task], &tasks[child_pid]))
-        yield();
-    tasks[current_task].wait_pid = -1;
+    /* Block ONLY the calling thread on the child's manual-reset exit_event so
+     * runnable sibling threads in the parent process keep running and can
+     * supply data or signals the child needs before exiting. */
+    while (__atomic_load_n(&tasks[child_pid].state, __ATOMIC_ACQUIRE) != TASK_DEAD)
+        event_wait(&tasks[child_pid].exit_event);
 
     /* When we wake up, child has exited */
     {

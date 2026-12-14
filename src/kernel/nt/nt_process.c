@@ -500,8 +500,10 @@ static NTSTATUS NtSuspendThread_handler(uint64_t a1, uint64_t a2)
                     thr->suspended_while_blocked = 1;
                 } else if (thr->state == THREAD_READY || thr->state == THREAD_RUNNING) {
                     thr->suspended_while_blocked = 0;
-                    thr->state = THREAD_BLOCKED;
-                    need_remove = 1;
+                    if (thr->held_mutex_head == (mutex_t *)0) {
+                        thr->state = THREAD_BLOCKED;
+                        need_remove = 1;
+                    }
                 }
             }
         }

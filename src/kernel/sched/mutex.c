@@ -670,6 +670,28 @@ void mutex_unlock(mutex_t *m)
 
     mutex_unlock_core_locked(m, my_task, my_thread, cur_thread);
     spin_unlock_irqrestore(&m->guard, rflags);
+
+    /* Safe-point suspension: if NtSuspendThread deferred parking this thread
+     * while it held a kernel mutex (FAT32/IXFS/VFS/pos_lock), park it now that
+     * its last kernel mutex has been released. */
+    if (cur_thread && cur_thread->held_mutex_head == (mutex_t *)0 &&
+        __atomic_load_n(&cur_thread->suspend_count, __ATOMIC_ACQUIRE) > 0u) {
+        uint64_t af;
+        int park = 0;
+        spin_lock_irqsave(&cur_thread->apc_lock, &af);
+        if (cur_thread->suspend_count > 0u &&
+            cur_thread->held_mutex_head == (mutex_t *)0 &&
+            (cur_thread->state == THREAD_READY || cur_thread->state == THREAD_RUNNING)) {
+            cur_thread->suspended_while_blocked = 0;
+            cur_thread->state = THREAD_BLOCKED;
+            park = 1;
+        }
+        spin_unlock_irqrestore(&cur_thread->apc_lock, af);
+        if (park) {
+            sched_remove_if_not_runnable(cur_thread);
+            yield();
+        }
+    }
 }
 
 void mutex_release_on_retire(mutex_t *m, struct thread *thr)
