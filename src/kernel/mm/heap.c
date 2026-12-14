@@ -988,6 +988,7 @@ static void *heap_claim_block_locked(const struct heap_segment *seg,
 static void *kmalloc_locked(size_t req, uint32_t tag)
 {
     struct block_header *curr = (struct block_header *)0;
+    struct block_header *resume = (struct block_header *)0;
     struct heap_segment *seg;
     size_t need;
     uint32_t bin;
@@ -1009,7 +1010,8 @@ static void *kmalloc_locked(size_t req, uint32_t tag)
         if (curr->is_free && curr->cookie == 0 && curr->size >= need)
             break;
         if (bin < HEAP_NUM_BINS - 1U && ++probed >= HEAP_EXACT_BIN_PROBE) {
-            curr = (struct block_header *)0;
+            resume = heap_free_next(curr);
+            curr   = (struct block_header *)0;
             break;
         }
     }
@@ -1022,6 +1024,15 @@ static void *kmalloc_locked(size_t req, uint32_t tag)
             struct block_header *cand = s_free_bins[hit_bin];
             if (cand && cand->is_free && cand->cookie == 0 && cand->size >= need)
                 curr = cand;
+        }
+    }
+
+    /* 3) Exhaustive exact-bin fallback ONLY when no larger bin has capacity
+     * (prevents false OOM under a cap / ISR or unnecessary segment growth). */
+    if (!curr && resume) {
+        for (curr = resume; curr; curr = heap_free_next(curr)) {
+            if (curr->is_free && curr->cookie == 0 && curr->size >= need)
+                break;
         }
     }
 
