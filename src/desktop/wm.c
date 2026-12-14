@@ -881,6 +881,7 @@ static int input_dispatch_core(struct key_event ev,
                                uint8_t has_target,
                                uint8_t captured_live,
                                uint8_t validated_dest,
+                               uint8_t blocked_dest,
                                int32_t target_window,
                                uint32_t target_gen,
                                uint32_t target_focus_rev,
@@ -931,11 +932,15 @@ static int input_dispatch_core(struct key_event ev,
         if (validated_dest == 1u) {
             if (!terminal_is_open())
                 return 0;
+            if (blocked_dest & 1u)
+                return -1;
             return terminal_try_key_input(ev.ascii) ? 1 : -1;
         }
         if (validated_dest == 2u) {
             if (terminal_is_open() || (live && !terminal_needs_console_fallback()))
                 return 0;
+            if (blocked_dest & 2u)
+                return -2;
             return keyboard_console_try_push(ev.ascii) ? 1 : -2;
         }
     }
@@ -961,6 +966,8 @@ static int input_dispatch_core(struct key_event ev,
                 if (has_target &&
                     target_term_session_gen != terminal_get_input_session_gen())
                     return 0;
+                if (blocked_dest & 2u)
+                    return -2;
                 return keyboard_console_try_push(ev.ascii) ? 1 : -2;
             }
             return 0;
@@ -973,8 +980,11 @@ static int input_dispatch_core(struct key_event ev,
             if (has_target &&
                 target_term_session_gen != terminal_get_input_session_gen())
                 return 0;
-            if (ev.pressed && ev.ascii != 0)
+            if (ev.pressed && ev.ascii != 0) {
+                if (blocked_dest & 1u)
+                    return -1;
                 return terminal_try_key_input(ev.ascii) ? 1 : -1;
+            }
             return 0;
         }
 
@@ -983,6 +993,8 @@ static int input_dispatch_core(struct key_event ev,
             if (has_target &&
                 target_term_session_gen != terminal_get_input_session_gen())
                 return 0;
+            if (blocked_dest & 2u)
+                return -2;
             return keyboard_console_try_push(ev.ascii) ? 1 : -2;
         }
         return 0;
@@ -1000,8 +1012,13 @@ static int input_dispatch_core(struct key_event ev,
         if (has_target &&
             target_term_session_gen != terminal_get_input_session_gen())
             return 0;
-        if (terminal_is_open())
+        if (terminal_is_open()) {
+            if (blocked_dest & 1u)
+                return -1;
             return terminal_try_key_input(ev.ascii) ? 1 : -1;
+        }
+        if (blocked_dest & 2u)
+            return -2;
         return keyboard_console_try_push(ev.ascii) ? 1 : -2;
     }
 
@@ -1013,7 +1030,7 @@ int input_dispatch(struct key_event ev)
     int rc;
 
     input_dispatch_acquire();
-    rc = input_dispatch_core(ev, 0u, 0u, 0u, -1, 0u, 0u, 0u);
+    rc = input_dispatch_core(ev, 0u, 0u, 0u, 0u, -1, 0u, 0u, 0u);
     input_dispatch_release();
     return (rc > 0) ? 1 : 0;
 }
@@ -1050,9 +1067,9 @@ static int input_drain_key_events_locked(void)
             continue;
         }
         int rc = input_dispatch_core(ev, has_target, captured_live,
-                                     validated_dest, target_window,
-                                     target_gen, target_focus_rev,
-                                     target_term_session_gen);
+                                     validated_dest, blocked_dest,
+                                     target_window, target_gen,
+                                     target_focus_rev, target_term_session_gen);
         if (rc < 0) {
             uint8_t dest = (rc == -1) ? 1u : 2u;
             input_mark_key_event_dest_at_if_seq(cursor, seq, dest);

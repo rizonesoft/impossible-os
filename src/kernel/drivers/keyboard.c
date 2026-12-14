@@ -258,15 +258,30 @@ int input_push_key_event(const struct key_event *ev)
     term_session_gen = terminal_get_input_session_gen();
 
     spin_lock_irqsave(&s_key_evt_lock, &flags);
-    if (!input_is_live_desktop()) {
-        int is_char_press = (ev->pressed && ev->ascii != 0);
+    {
         int is_alt_f4 = (ev->pressed && !ev->extended &&
                          (ev->modifiers & MOD_ALT) && ev->scancode == 0x3Eu);
-        if (!is_char_press && !is_alt_f4 &&
-            s_key_evt_count >= (KEY_EVENT_QUEUE_SIZE / 2u)) {
-            s_key_evt_drops++;
-            spin_unlock_irqrestore(&s_key_evt_lock, flags);
-            return -1;
+        if (!captured_live) {
+            int is_char_press = (ev->pressed && ev->ascii != 0);
+            if (!is_char_press && !is_alt_f4 &&
+                s_key_evt_count >= (KEY_EVENT_QUEUE_SIZE / 2u)) {
+                s_key_evt_drops++;
+                spin_unlock_irqrestore(&s_key_evt_lock, flags);
+                return -1;
+            }
+        } else if (!is_alt_f4 && s_key_evt_count >= (KEY_EVENT_QUEUE_SIZE / 2u)) {
+            /* Reserve the upper half of the shared queue (256 slots) for
+             * non-shell interactive windows and hotkeys so a saturated shell
+             * backlog can never starve Gallery or other focused controls. */
+            int targets_shell =
+                terminal_matches_window((int)target_window, target_gen) ||
+                (terminal_needs_console_fallback() &&
+                 (target_window < 0 || !ctrl_has_focused_control((int)target_window)));
+            if (targets_shell) {
+                s_key_evt_drops++;
+                spin_unlock_irqrestore(&s_key_evt_lock, flags);
+                return -1;
+            }
         }
     }
     if (s_key_evt_count >= KEY_EVENT_QUEUE_SIZE) {

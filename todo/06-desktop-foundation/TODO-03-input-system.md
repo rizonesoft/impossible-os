@@ -162,6 +162,15 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
   - P2, plan pass at `06b02bdd6`, `src/desktop/wm.c:1044-1052`
   - Implemented: `input_drain_key_events_locked()` tracks per-destination `blocked_dest` via `input_peek_key_event_at()` / `input_consume_key_event_at_if_seq()`, keeping each shell's FIFO order while allowing unrelated focused controls behind a full ring to progress immediately, and retires `validated_dest == 2` events when the degraded-console shell exits (`live && !terminal_needs_console_fallback()`); verified with a Gallery textbox typed into while the shell ring is full.
 
+- [/] [plan] Newly queued shell input can overtake a blocked command
+  - P2, plan pass at `99a0fe15b`, `src/desktop/wm.c:1047-1059`
+  - Recommendation: Resolve the destination before attempting insertion and enforce blocked_dest for every event targeting that destination, including newly admitted events. Add a deterministic regression that frees one downstream slot and enqueues another character during a blocked drain, then verifies exact FIFO order.
+  - Implemented: passed `blocked_dest` into `input_dispatch_core()` and enforced it before every `terminal_try_key_input()` / `keyboard_console_try_push()` call (including newly admitted `validated_dest == 0` events); verified with a deterministic mid-drain hotkey hook regression in `test_input_key_event_queue_and_dispatch()`.
+- [/] [plan] A saturated shell backlog still prevents all Gallery keyboard input
+  - P2, plan pass at `99a0fe15b`, `src/kernel/drivers/keyboard.c:260-275`
+  - Recommendation: Separate blocked shell storage from interactive event admission, or reserve capacity for unrelated destinations while preserving already accepted shell bytes. Extend the live Gallery regression to saturate both the downstream ring and shared queue before switching focus, and verify textbox delivery before any shell read.
+  - Implemented: in live mode (`captured_live != 0`), `input_push_key_event()` caps shell-targeted admission at `KEY_EVENT_QUEUE_SIZE / 2u` (256 slots, exempting Alt+F4), reserving 256 slots for unrelated interactive windows; verified with a saturated 255+256 live Gallery textbox regression in `test_input_key_event_queue_and_dispatch()`.
+
 ## 3. Focus Model and Tab Navigation
 Tab key cycles focus between controls within the focused window.
 
