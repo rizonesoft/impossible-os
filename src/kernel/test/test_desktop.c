@@ -2439,9 +2439,12 @@ static void test_input_key_event_queue_and_dispatch(void)
         }
         TEST_ASSERT_EQ((uint64_t)pop_mismatches, (uint64_t)0,
                        "FIFO pop preserves exact event order");
+        /* First push after overflow sends a terminator ('\n' -> 0x03 cancel)
+         * to transition the damaged console line into CANCEL_IN_FLIGHT so the
+         * remaining 15 wraparound 'w' pushes are admitted cleanly. */
         for (i = 0; i < 16; i++) {
             ev.scancode = (uint8_t)(0x60 + i);
-            ev.ascii = 'w';
+            ev.ascii = (i == 0) ? '\n' : 'w';
             if (input_push_key_event(&ev) != 0)
                 wrap_failures++;
         }
