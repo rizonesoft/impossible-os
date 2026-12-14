@@ -176,6 +176,10 @@ Replace the fixed 2 MiB first-fit allocator with a growable, SMP-safe heap. Star
   - P3, plan pass at `bfbc24fa8`, `src/kernel/test/test_heap.c:762-775`
   - Recommendation: Add a boot regression with a persisted nondefault cap and a checksummed IXFS volume requiring more than 16 MiB. Verify writable mounting and the same effective cap after registry initialization and reboot.
 
+- [ ] AP free-barrier timeout races BSP pointer inspection
+  - P2, plan pass at `744670ba4`, `src/kernel/test/test_heap.c:1094-1112`
+  - Recommendation: On AP free-barrier expiry, record the timeout but retain the allocations and pointer array until the BSP explicitly releases free_go. Ensure every BSP exit releases that barrier and drains the callback. Add a regression that delays BSP inspection beyond the AP timeout.
+
 ---
 
 ## 2. Memory Pressure Notifications

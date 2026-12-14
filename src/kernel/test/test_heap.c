@@ -979,8 +979,11 @@ static void heap_smp_ipi_dpc_fn(KDPC *dpc, void *ctx, void *arg1, void *arg2)
     while (!__atomic_load_n(&s_heap_smp_go, __ATOMIC_ACQUIRE) &&
            spins++ < 50000000U)
         __asm__ volatile("pause");
-    if (!__atomic_load_n(&s_heap_smp_go, __ATOMIC_ACQUIRE))
+    if (!__atomic_load_n(&s_heap_smp_go, __ATOMIC_ACQUIRE)) {
         __atomic_store_n(&s_heap_smp_go_timed_out, 1U, __ATOMIC_RELEASE);
+        while (!__atomic_load_n(&s_heap_smp_go, __ATOMIC_ACQUIRE))
+            __asm__ volatile("pause");
+    }
 
     for (i = 0U; i < HEAP_SMP_IPI_BATCH; i++) {
         uint8_t *p = (uint8_t *)kmalloc(128U);
@@ -999,8 +1002,11 @@ static void heap_smp_ipi_dpc_fn(KDPC *dpc, void *ctx, void *arg1, void *arg2)
     while (!__atomic_load_n(&s_heap_smp_free_go, __ATOMIC_ACQUIRE) &&
            spins++ < 50000000U)
         __asm__ volatile("pause");
-    if (!__atomic_load_n(&s_heap_smp_free_go, __ATOMIC_ACQUIRE))
+    if (!__atomic_load_n(&s_heap_smp_free_go, __ATOMIC_ACQUIRE)) {
         __atomic_store_n(&s_heap_smp_free_timed_out, 1U, __ATOMIC_RELEASE);
+        while (!__atomic_load_n(&s_heap_smp_free_go, __ATOMIC_ACQUIRE))
+            __asm__ volatile("pause");
+    }
 
     for (i = 0U; i < HEAP_SMP_IPI_BATCH; i++) {
         if (s_heap_smp_ap_ptrs[i]) {
