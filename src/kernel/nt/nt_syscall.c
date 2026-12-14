@@ -19,6 +19,7 @@
 #include "kernel/nt/service_numbers.h"
 #include "kernel/sched/syscall.h"
 #include "kernel/sched/task.h"
+#include "kernel/sched/event.h"
 #include "kernel/test/test_usermode.h"  /* test_usermode_capture_start/_byte/_end -- KERNEL_TESTS
                                           * no-op in release builds */
 #include "kernel/nt/pledge.h"
@@ -815,7 +816,14 @@ bad_handle:
             kb[done++] = (uint8_t)c;
             break;
         }
-        yield();
+        /* Block off the run queue for a short monotonic interval instead of
+         * busy-yielding at level 20 so lower-priority threads (21..39) always
+         * make progress while stdin is idle. */
+        {
+            static event_t s_nt_stdin_dummy_ev =
+                EVENT_INIT("nt_stdin_poll", EVENT_AUTO_RESET, 0);
+            (void)event_wait_timeout(&s_nt_stdin_dummy_ev, 5u);
+        }
     }
     while (done < kn) {
         char c = nt_stdin_trygetchar();
