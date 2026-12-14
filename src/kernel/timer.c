@@ -12,6 +12,7 @@
  * ============================================================================ */
 
 #include "kernel/timer.h"
+#include "kernel/mm/pressure.h"
 #include "kernel/boot_init.h"
 #include "kernel/boot_info.h"
 #include "kernel/drivers/framebuffer.h"
@@ -400,6 +401,8 @@ int timer_set_tick_hz(uint32_t new_hz)
     if (g_system_timer == &lapic_driver)
         rc = lapic_timer_set_hz(new_hz);
     spin_unlock_irqrestore(&s_timer_mode_lock, irqf);
+    if (rc == 0)
+        mm_pressure_on_timer_rate_change();
     return rc;
 }
 

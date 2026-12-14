@@ -136,6 +136,12 @@ void mm_pressure_dispatch_pending(void);
  * atomic load. */
 void mm_pressure_notify_frames_freed(uint64_t freed_count);
 
+/* Notify the pressure wait-queue timer that the system heartbeat frequency
+ * changed (called by timer_set_tick_hz() after reprogramming the LAPIC timer).
+ * Wakes any waiter whose remaining budget is now below one worst-case tick and
+ * re-arms remaining waiters cleanly. Zero-waiter fast path is one atomic load. */
+void mm_pressure_on_timer_rate_change(void);
+
 /* Blocking single-frame allocator for sleepable PASSIVE_LEVEL callers.
  * Captures the absolute deadline at entry (covering the initial allocation
  * attempt, bounded non-blocking reclaim, and retries). On exhaustion at
@@ -180,6 +186,7 @@ uint64_t mm_pressure_test_get_free_gen(void);
 uint64_t mm_pressure_test_get_wakeups(void);
 uint64_t mm_pressure_test_get_async_flushes(void);
 uint64_t mm_pressure_test_get_wait_entries(void);
+uint64_t mm_pressure_test_get_blocked_entries(void);
 uint64_t mm_pressure_test_waitq_ticks_for_ms(uint64_t rem_ms);
 int      mm_pressure_test_wait_gen_once(uint64_t observed_gen, uint32_t timeout_ms);
 void     mm_pressure_test_waiters_add(uint32_t delta);

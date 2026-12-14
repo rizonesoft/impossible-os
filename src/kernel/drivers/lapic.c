@@ -1387,10 +1387,16 @@ int lapic_timer_set_hz(uint32_t new_hz)
             return -1;   /* caller logs after releasing its locks */
     }
 
-    /* Bank tick time at the OLD rate before the frequency changes --
-     * otherwise the mono_clock tick fallback rewinds (lifetime ticks
-     * must never be rescaled by a new frequency) */
-    mono_clock_tick_rebase(new_hz);
+    /* Bank completed ticks AND the elapsed partial-tick fraction of the
+     * current LAPIC countdown before rewriting ICR, so mid-tick heartbeat
+     * reprogramming never drops elapsed monotonic time on MONO_SRC_LAPIC. */
+    {
+        uint32_t old_icr = lapic_read(LAPIC_REG_TIMER_ICR);
+        uint32_t old_ccr = lapic_read(LAPIC_REG_TIMER_CCR);
+        uint32_t elapsed = (old_icr > old_ccr) ? (old_icr - old_ccr) : 0u;
+        uint64_t partial_ns = ((uint64_t)elapsed * 1000000ULL) / (uint64_t)cal_ticks_per_ms;
+        mono_clock_tick_rebase_partial(new_hz, partial_ns);
+    }
 
     {
         uint64_t icr64 = (uint64_t)cal_ticks_per_ms * 1000ULL / new_hz;

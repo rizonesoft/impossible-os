@@ -129,6 +129,7 @@ static void                     *s_test_initial_ctx      = (void *)0;
 static volatile uint64_t         s_test_wakeups          = 0;
 static volatile uint64_t         s_test_async_flushes    = 0;
 static volatile uint64_t         s_test_wait_entries     = 0;
+static volatile uint64_t         s_test_blocked_entries  = 0;
 #endif
 
 /* ---- Helpers ------------------------------------------------------------- */
@@ -394,22 +395,13 @@ static void mm_pressure_arm_waitq_timer_locked(uint64_t now_ns)
     }
 }
 
-static void mm_pressure_waitq_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)
+static void mm_pressure_waitq_sweep_locked(uint64_t now_ns)
 {
-    uint64_t flags;
-    uint64_t now_ns;
     uint32_t i;
 
-    (void)dpc;
-    (void)ctx;
-    (void)arg1;
-    (void)arg2;
-
-    now_ns = uptime_ns();
-    spin_lock_irqsave(&s_waitq_lock, &flags);
     for (i = 0; i < MM_PRESSURE_MAX_WAITERS; i++) {
         /* Wake any waiter that expired OR has less than one worst-case 64 Hz
-         * tick remaining so it finishes its sub-tick tail without overshooting. */
+         * tick remaining so it finishes conservatively without overshooting. */
         if (s_waitq[i].active &&
             (now_ns >= s_waitq[i].deadline_ns ||
              (s_waitq[i].deadline_ns - now_ns) < MM_PRESSURE_MIN_TICK_NS)) {
@@ -420,6 +412,37 @@ static void mm_pressure_waitq_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)
         }
     }
     mm_pressure_arm_waitq_timer_locked(now_ns);
+}
+
+static void mm_pressure_waitq_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)
+{
+    uint64_t flags;
+    uint64_t now_ns;
+
+    (void)dpc;
+    (void)ctx;
+    (void)arg1;
+    (void)arg2;
+
+    now_ns = uptime_ns();
+    spin_lock_irqsave(&s_waitq_lock, &flags);
+    mm_pressure_waitq_sweep_locked(now_ns);
+    spin_unlock_irqrestore(&s_waitq_lock, flags);
+}
+
+void mm_pressure_on_timer_rate_change(void)
+{
+    uint64_t flags;
+    uint64_t now_ns;
+
+    if (!mm_pressure_is_ready())
+        return;
+    if (__atomic_load_n(&s_waiters, __ATOMIC_SEQ_CST) == 0u)
+        return;
+
+    now_ns = uptime_ns();
+    spin_lock_irqsave(&s_waitq_lock, &flags);
+    mm_pressure_waitq_sweep_locked(now_ns);
     spin_unlock_irqrestore(&s_waitq_lock, flags);
 }
 
@@ -480,6 +503,9 @@ static int mm_pressure_wait_gen_until(uint64_t observed_gen, uint64_t deadline_n
         s_waitq[slot].tid = thr->id;
         s_waitq[slot].deadline_ns = deadline_ns;
         __atomic_store_n(&thr->state, THREAD_BLOCKED, __ATOMIC_RELEASE);
+#ifdef KERNEL_TESTS
+        __atomic_fetch_add(&s_test_blocked_entries, 1ULL, __ATOMIC_RELAXED);
+#endif
         mm_pressure_arm_waitq_timer_locked(now_ns);
         spin_unlock_irqrestore(&s_waitq_lock, flags);
 
@@ -960,6 +986,11 @@ uint64_t mm_pressure_test_get_async_flushes(void)
 uint64_t mm_pressure_test_get_wait_entries(void)
 {
     return __atomic_load_n(&s_test_wait_entries, __ATOMIC_RELAXED);
+}
+
+uint64_t mm_pressure_test_get_blocked_entries(void)
+{
+    return __atomic_load_n(&s_test_blocked_entries, __ATOMIC_RELAXED);
 }
 
 uint64_t mm_pressure_test_waitq_ticks_for_ms(uint64_t rem_ms)

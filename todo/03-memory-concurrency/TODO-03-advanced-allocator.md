@@ -266,6 +266,13 @@ Poll PMM free-frame count at 1 Hz; broadcast pressure level to registered callba
   - P2, plan pass at `91a2f5ec0`, `src/kernel/mm/pressure.c:448-453`
   - Recommendation: Keep the allocator blocked through the final interval using a deadline-capable wake mechanism. Add a regression where a NORMAL-priority helper becomes runnable only during the HIGH-priority allocator's final sub-tick interval and verify allocation succeeds.
 
+- [ ] A mid-tick heartbeat change can still overshoot the allocation deadline
+  - P2, plan pass at `8ec8f8839`, `src/kernel/mm/pressure.c:389-394`
+  - Recommendation: Preserve elapsed partial-tick time when reprogramming the heartbeat, or provide a deadline wake mechanism independent of the restarted periodic countdown. Verify the blocked duration across a real mid-tick resolution change using an independent elapsed-time measurement.
+- [ ] The timed-wait regression accepts the original deadline failure
+  - P3, plan pass at `8ec8f8839`, `src/kernel/test/test_pressure.c:524-542`
+  - Recommendation: Assert that the waiter actually enters THREAD_BLOCKED, exercise a real heartbeat slowdown during the wait, and measure elapsed time independently of the fallback clock with a tolerance that detects an extra tick.
+
 
 ---
 

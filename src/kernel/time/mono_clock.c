@@ -397,10 +397,11 @@ static uint32_t  s_tick_epoch_freq;   /* rate for ticks SINCE the epoch;
                                        * never pairs an old epoch with a
                                        * new live frequency */
 
-void mono_clock_tick_rebase(uint32_t new_freq_hz)
+void mono_clock_tick_rebase_partial(uint32_t new_freq_hz, uint64_t partial_ns)
 {
     extern uint64_t system_get_ticks(void);
     uint64_t t;
+    uint64_t max_partial = 0ULL;
 
     seqlock_write_lock(&s_tick_epoch_lock);
     /* Sample INSIDE the critical section: a pre-lock sample from a
@@ -413,9 +414,20 @@ void mono_clock_tick_rebase(uint32_t new_freq_hz)
      * accumulated under it, never under the incoming rate */
     s_tick_epoch_ns   += mono_lapic_ticks_to_ns(t - s_tick_epoch_ticks,
                                                 s_tick_epoch_freq);
+    if (s_tick_epoch_freq > 0u && partial_ns > 0ULL) {
+        max_partial = 1000000000ULL / (uint64_t)s_tick_epoch_freq;
+        if (partial_ns > max_partial)
+            partial_ns = max_partial;
+        s_tick_epoch_ns += partial_ns;
+    }
     s_tick_epoch_ticks = t;
     s_tick_epoch_freq  = new_freq_hz;
     seqlock_write_unlock(&s_tick_epoch_lock);
+}
+
+void mono_clock_tick_rebase(uint32_t new_freq_hz)
+{
+    mono_clock_tick_rebase_partial(new_freq_hz, 0ULL);
 }
 
 /* ---- PMTMR 64-bit epoch (wrap extension) --------------------------------

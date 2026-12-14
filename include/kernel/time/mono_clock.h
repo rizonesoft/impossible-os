@@ -45,6 +45,11 @@ uint64_t mono_lapic_ticks_to_ns(uint64_t ticks, uint32_t freq_hz);
  * The reader consumes only this snapshot (epoch ns/ticks/freq). */
 void mono_clock_tick_rebase(uint32_t new_freq_hz);
 
+/* Like mono_clock_tick_rebase(), plus banks `partial_ns` elapsed inside the
+ * in-flight hardware countdown that is about to be restarted by a heartbeat
+ * frequency change (clamped to one old-rate tick period). */
+void mono_clock_tick_rebase_partial(uint32_t new_freq_hz, uint64_t partial_ns);
+
 /* PMTMR fixed frequency (3.579545 MHz) and 24-bit counter mask. The 24-bit
  * counter wraps every ~4.69 s, so the epoch below MUST be advanced from the
  * timer ISR far faster than half that window. */
