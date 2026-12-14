@@ -822,52 +822,56 @@ def _spawn_supervised(cmd: list, *, cwd: str | None = None, stdin_pipe: bool = F
 
 def _run_bounded_bytes(cmd: list, *, cwd: str | None = None, stdin_bytes: bytes | None = None,
                        timeout: float = 60, deadline: float | None = None, label: str = "") -> tuple:
-    if deadline is not None and time.monotonic() >= deadline:
+    now = time.monotonic()
+    cmd_deadline = now + timeout
+    eff_deadline = min(deadline, cmd_deadline) if deadline is not None else cmd_deadline
+    if now >= eff_deadline:
         raise ContractError(f"{label or cmd[0]}: deadline exceeded")
-    proc = _spawn_supervised(cmd, cwd=cwd, stdin_pipe=(stdin_bytes is not None), text=False, deadline=deadline)
+    proc = _spawn_supervised(cmd, cwd=cwd, stdin_pipe=(stdin_bytes is not None), text=False, deadline=eff_deadline)
     reaped = False
     eff = timeout
     try:
-        if deadline is not None:
-            rem = deadline - time.monotonic()
-            if rem <= 0:
-                raise subprocess.TimeoutExpired(cmd, 0.0)
-            reap_reserve = min(_REAP_BUDGET_S, rem * 0.25)
-            eff = min(timeout, max(0.0, rem - reap_reserve))
+        rem = eff_deadline - time.monotonic()
+        if rem <= 0:
+            raise subprocess.TimeoutExpired(cmd, 0.0)
+        reap_reserve = min(_REAP_BUDGET_S, rem * 0.25)
+        eff = max(0.0, rem - reap_reserve)
         stdout, stderr = proc.communicate(input=stdin_bytes, timeout=eff)
         return proc.returncode, stdout, stderr
     except subprocess.TimeoutExpired:
-        _reap_process_tree(proc, deadline=deadline)
+        _reap_process_tree(proc, deadline=eff_deadline)
         reaped = True
         raise ContractError(f"{label or cmd[0]}: timed out after {eff:.1f}s") from None
     finally:
         if not reaped:
-            _reap_process_tree(proc, deadline=deadline)
+            _reap_process_tree(proc, deadline=eff_deadline)
 
 
 def _run_bounded(cmd: list, *, cwd: str | None = None, stdin_text: str | None = None,
                  timeout: float = 60, deadline: float | None = None, label: str = "") -> tuple:
-    if deadline is not None and time.monotonic() >= deadline:
+    now = time.monotonic()
+    cmd_deadline = now + timeout
+    eff_deadline = min(deadline, cmd_deadline) if deadline is not None else cmd_deadline
+    if now >= eff_deadline:
         raise ContractError(f"{label or cmd[0]}: extraction deadline exceeded")
-    proc = _spawn_supervised(cmd, cwd=cwd, stdin_pipe=(stdin_text is not None), text=True, deadline=deadline)
+    proc = _spawn_supervised(cmd, cwd=cwd, stdin_pipe=(stdin_text is not None), text=True, deadline=eff_deadline)
     reaped = False
     eff = timeout
     try:
-        if deadline is not None:
-            rem = deadline - time.monotonic()
-            if rem <= 0:
-                raise subprocess.TimeoutExpired(cmd, 0.0)
-            reap_reserve = min(_REAP_BUDGET_S, rem * 0.25)
-            eff = min(timeout, max(0.0, rem - reap_reserve))
+        rem = eff_deadline - time.monotonic()
+        if rem <= 0:
+            raise subprocess.TimeoutExpired(cmd, 0.0)
+        reap_reserve = min(_REAP_BUDGET_S, rem * 0.25)
+        eff = max(0.0, rem - reap_reserve)
         stdout, stderr = proc.communicate(input=stdin_text, timeout=eff)
         return proc.returncode, stdout, stderr
     except subprocess.TimeoutExpired:
-        _reap_process_tree(proc, deadline=deadline)
+        _reap_process_tree(proc, deadline=eff_deadline)
         reaped = True
         raise ContractError(f"{label or cmd[0]}: timed out after {eff:.1f}s") from None
     finally:
         if not reaped:
-            _reap_process_tree(proc, deadline=deadline)
+            _reap_process_tree(proc, deadline=eff_deadline)
 
 
 _FN_PREFIX_RE = re.compile(r"^[ \t]*(?:(?:static|inline|const|unsigned|signed|struct)[ \t]+)*[A-Za-z_]\w*[ \t*]+$")

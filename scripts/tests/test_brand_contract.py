@@ -1960,54 +1960,102 @@ class SubreaperShimReaper(unittest.TestCase):
             self.assertIn("deadline exceeded", str(ctx_exp.exception))
             self.assertLess(elapsed_exp, 0.085, f"stalled explicit path stat overran deadline ({elapsed_exp:.3f}s)")
 
-        # Deterministic cancellation immediately before supervisor cache publication leaves
-        # _PIDNS_PREFIX_CACHE unset (atomic under the job lock).
+        # Launch delay exceeding command timeout (150ms) but shorter than outer deadline (450ms)
+        # must time out at the command timeout in BOTH bounded runners.
+        for runner in (bc._run_bounded, bc._run_bounded_bytes):
+            launch_done = threading.Event()
+
+            class DummyProc:
+                pid = 999994
+                stdin = stdout = stderr = None
+                def kill(self): pass
+                def wait(self, timeout=None): return 0
+
+            def slow_launch(*_a, **_kw):
+                try:
+                    time.sleep(0.25)
+                    return DummyProc()
+                finally:
+                    launch_done.set()
+
+            with mock.patch.object(bc.subprocess, "Popen", side_effect=slow_launch):
+                try:
+                    t0 = time.monotonic()
+                    with self.assertRaises(bc.ContractError) as ctx_to:
+                        runner(["true"], timeout=0.15, deadline=t0 + 0.45, label="cmd-timeout")
+                    elapsed_to = time.monotonic() - t0
+                finally:
+                    self.assertTrue(launch_done.wait(timeout=2.0))
+            self.assertIn("timed out", str(ctx_to.exception))
+            self.assertLess(elapsed_to, 0.20, f"startup exceeded command timeout ({elapsed_to:.3f}s)")
+
+        # Deterministic cancellation at the lock boundary leaves _PIDNS_PREFIX_CACHE unset and
+        # waits for actual worker done.set() completion (no sleep heuristic).
+        real_event = threading.Event
+        captured_done = []
+
+        def tracking_event():
+            ev = real_event()
+            captured_done.append(ev)
+            return ev
+
         pause_enter = threading.Event()
         pause_release = threading.Event()
-        worker_finished = threading.Event()
 
         def paused_which(name, **_kw):
             if name == "sh":
                 pause_enter.set()
                 pause_release.wait(timeout=2.0)
-                worker_finished.set()
             return f"/usr/bin/{name}"
 
         saved_cache = bc._PIDNS_PREFIX_CACHE
         bc._PIDNS_PREFIX_CACHE = bc._UNSET
         try:
-            with mock.patch.object(bc, "_which_bounded", side_effect=paused_which), \
+            with mock.patch.object(bc.threading, "Event", side_effect=tracking_event), \
+                 mock.patch.object(bc, "_which_bounded", side_effect=paused_which), \
                  mock.patch.object(bc.subprocess, "Popen", side_effect=AssertionError("must not spawn after cancel")):
                 t0 = time.monotonic()
                 with self.assertRaises(bc.ContractError):
                     bc._run_bounded(["true"], timeout=60, deadline=t0 + 0.06, label="atomic-cache")
                 self.assertTrue(pause_enter.is_set(), "worker did not reach final lookup before cancel")
                 pause_release.set()
-                self.assertTrue(worker_finished.wait(timeout=2.0))
-                time.sleep(0.02)
+                self.assertTrue(captured_done, "no worker completion event captured")
+                self.assertTrue(captured_done[-1].wait(timeout=2.0), "worker did not finish cancellation")
             self.assertIs(bc._PIDNS_PREFIX_CACHE, bc._UNSET, "cancelled worker published supervisor cache")
         finally:
             bc._PIDNS_PREFIX_CACHE = saved_cache
 
         # Subreaper regression: pre-setpriv startup delay (parent exits BEFORE setpriv installs
-        # PDEATHSIG) must NOT execute the workload or leave any surviving descendant.
+        # PDEATHSIG, with Popen return delayed past parent exit so ordinary timeout cleanup cannot
+        # kill the wrapper first) must NOT execute the compilable workload; unguarded control DOES.
         with tempfile.TemporaryDirectory() as td_sr:
             sr_dir = Path(td_sr)
             marker_file = sr_dir / "workload_ran"
+            ctrl_marker = sr_dir / "ctrl_ran"
             delayed_setpriv = sr_dir / "setpriv"
             real_setpriv = bc._which_bounded("setpriv")
             delayed_setpriv.write_text(f"#!/bin/sh\nsleep 0.35\nexec '{real_setpriv}' \"$@\"\n")
             delayed_setpriv.chmod(0o755)
             tok_sr = f"bc_subreaper_{uuid.uuid4().hex}"
+            wl_code = f"open({str(marker_file)!r}, 'w').write('ran'); import time; time.sleep(30)"
+            ctrl_code = f"open({str(ctrl_marker)!r}, 'w').write('ran')"
+            r_ctrl = subprocess.run([sys.executable, "-c", ctrl_code], timeout=5)
+            self.assertEqual(r_ctrl.returncode, 0)
+            self.assertTrue(ctrl_marker.exists(), "control workload did not execute")
             cli_script = sr_dir / "cli.py"
             cli_script.write_text(
-                f"import importlib.util, os, sys, time\n"
+                f"import importlib.util, os, subprocess, sys, time\n"
                 f"os.environ['PATH'] = {str(sr_dir)!r} + ':' + os.environ.get('PATH', '')\n"
                 f"s = importlib.util.spec_from_file_location('bc', {str(ROOT / 'scripts/brand_contract.py')!r})\n"
                 f"m = importlib.util.module_from_spec(s); s.loader.exec_module(m)\n"
-                f"wl = 'open(' + {str(marker_file)!r} + ', \"w\").write(\"ran\"); import time; time.sleep(30)'\n"
+                f"real_popen = subprocess.Popen\n"
+                f"def delayed_return_popen(*a, **kw):\n"
+                f"    p = real_popen(*a, **kw)\n"
+                f"    time.sleep(0.25)\n"
+                f"    return p\n"
+                f"m.subprocess.Popen = delayed_return_popen\n"
                 f"try:\n"
-                f"    m._run_bounded([sys.executable, '-c', wl, {tok_sr!r}], timeout=60, deadline=time.monotonic() + 0.08, label='pre-setpriv')\n"
+                f"    m._run_bounded([sys.executable, '-c', {wl_code!r}, {tok_sr!r}], timeout=60, deadline=time.monotonic() + 0.08, label='pre-setpriv')\n"
                 f"except m.ContractError:\n"
                 f"    pass\n"
             )
@@ -2019,7 +2067,9 @@ class SubreaperShimReaper(unittest.TestCase):
                 f"deadline = time.monotonic() + 2.0\n"
                 f"while time.monotonic() < deadline:\n"
                 f"    try:\n"
-                f"        os.waitpid(-1, 0)\n"
+                f"        pid, _ = os.waitpid(-1, os.WNOHANG)\n"
+                f"        if pid == 0:\n"
+                f"            time.sleep(0.02)\n"
                 f"    except ChildProcessError:\n"
                 f"        break\n"
             )
