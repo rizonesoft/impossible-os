@@ -4289,6 +4289,161 @@ static void test_sched_named_mutant_handle_exhaustion_rollback(void)
         (void)ssdt_dispatch(SSDT_NtClose, (uint64_t)(uint32_t)dummy, 0, 0, 0, 0, 0);
 }
 
+/* Regression: 513-mutex intact cycle across 9 threads (each of 8 edges carries
+ * 64 multi-wait mutexes plus 1 closing edge = 513 mutexes > old 64 & 512 caps).
+ * When an external priority-6 donor attaches to the closing mutex and then
+ * withdraws while the cycle stays intact, intrusive pi_comp_next stripping
+ * must cover ALL 513 mutexes and deboost every thread in the cycle back to 30. */
+static void test_sched_unbounded_cyclic_pi_deboost(void)
+{
+    struct task *cur = task_current();
+    event_t park_ev;
+    int tids[9];
+    mutex_t *m_chunks[65]; /* 64 chunks * 8 mutexes = 512 + 1 closing chunk */
+    struct sched_wait_sub *sub_chunks[9]; /* 8 * 64 + 1 closing */
+    uint32_t i, j, spins;
+    int alloc_ok = 1;
+
+    event_init(&park_ev, "pi513_park", EVENT_MANUAL_RESET, 0);
+    memset(tids, 0, sizeof(tids));
+    memset(m_chunks, 0, sizeof(m_chunks));
+    memset(sub_chunks, 0, sizeof(sub_chunks));
+
+    for (i = 0; i < 65u; i++) {
+        m_chunks[i] = (mutex_t *)kmalloc(8u * sizeof(mutex_t));
+        if (!m_chunks[i]) {
+            alloc_ok = 0;
+            break;
+        }
+        for (j = 0; j < 8u; j++)
+            mutex_init(&m_chunks[i][j], "pi513_m");
+    }
+    for (i = 0; alloc_ok && i < 9u; i++) {
+        uint32_t cnt = (i < 8u) ? 64u : 1u;
+        sub_chunks[i] = (struct sched_wait_sub *)kmalloc(cnt * sizeof(struct sched_wait_sub));
+        if (!sub_chunks[i]) {
+            alloc_ok = 0;
+            break;
+        }
+        memset(sub_chunks[i], 0, cnt * sizeof(struct sched_wait_sub));
+    }
+    if (!alloc_ok) {
+        TEST_ASSERT(0, "513-mutex PI cycle test allocation succeeded");
+        goto out_free;
+    }
+
+    for (i = 0; i < 9u; i++) {
+        tids[i] = kthread_create(cyc_pi_wait_entry, (void *)&park_ev, 0);
+        if (tids[i] <= 0) {
+            TEST_ASSERT(0, "created 9 threads for 513-mutex PI cycle");
+            goto out_join;
+        }
+    }
+
+    for (spins = 0; spins < 1000u; spins++) {
+        int all_parked = 1;
+        for (i = 0; i < 9u; i++) {
+            if (cur->threads[tids[i]].event_blocked_on != &park_ev) {
+                all_parked = 0;
+                break;
+            }
+        }
+        if (all_parked)
+            break;
+        yield();
+    }
+
+    for (i = 0; i < 9u; i++)
+        sched_set_thread_priority(cur->pid, (uint32_t)tids[i], 30u);
+
+    /* Assign ownership: m_chunks[64][0] owned by tids[0];
+     * for edge k=0..7, 64 mutexes m_chunks[k*8 + (j/8)][j%8] owned by tids[k+1]. */
+    {
+        mutex_t *m_back = &m_chunks[64][0];
+        struct thread fake_donor;
+        struct sched_wait_sub donor_sub;
+
+        atomic_set(&m_back->locked, 1);
+        m_back->owner_task = cur->pid;
+        m_back->owner_thread = (uint32_t)tids[0];
+
+        for (i = 0; i < 8u; i++) {
+            struct thread *waiter = &cur->threads[tids[i]];
+            waiter->wait_subs = sub_chunks[i];
+            waiter->wait_sub_count = 64u;
+            for (j = 0; j < 64u; j++) {
+                mutex_t *mj = &m_chunks[i * 8u + (j / 8u)][j % 8u];
+                atomic_set(&mj->locked, 1);
+                mj->owner_task = cur->pid;
+                mj->owner_thread = (uint32_t)tids[i + 1u];
+                sub_chunks[i][j].thr = waiter;
+                mutex_sub_attach(mj, &sub_chunks[i][j]);
+            }
+        }
+
+        /* Close the cycle: tids[8] waits on m_back (owned by tids[0]). */
+        cur->threads[tids[8]].wait_subs = sub_chunks[8];
+        cur->threads[tids[8]].wait_sub_count = 1u;
+        sub_chunks[8][0].thr = &cur->threads[tids[8]];
+        mutex_sub_attach(m_back, &sub_chunks[8][0]);
+
+        /* External donor at priority 6 boosts the entire 513-mutex cycle. */
+        memset(&fake_donor, 0, sizeof(fake_donor));
+        memset(&donor_sub, 0, sizeof(donor_sub));
+        fake_donor.parent_task = 0xFFFFFFFEu;
+        fake_donor.id = 0xFFFFFFFEu;
+        fake_donor.state = THREAD_BLOCKED;
+        fake_donor.sched_prio = 6u;
+        fake_donor.sched_base_prio = 6u;
+        donor_sub.thr = &fake_donor;
+        mutex_sub_attach(m_back, &donor_sub);
+
+        for (i = 0; i < 9u; i++) {
+            TEST_ASSERT_EQ(cur->threads[tids[i]].sched_prio, 6u,
+                           "513-mutex cycle thread inherited external donor priority 6");
+        }
+
+        /* Withdraw external donor while all 513 cycle edges remain intact. */
+        mutex_sub_detach(m_back, &donor_sub);
+
+        for (i = 0; i < 9u; i++) {
+            TEST_ASSERT_EQ(cur->threads[tids[i]].sched_prio, 30u,
+                           "513-mutex intact cycle deboosted cleanly back to base priority 30");
+        }
+
+        /* Teardown subs and fake locks cleanly. */
+        mutex_sub_detach(m_back, &sub_chunks[8][0]);
+        cur->threads[tids[8]].wait_subs = (struct sched_wait_sub *)0;
+        cur->threads[tids[8]].wait_sub_count = 0u;
+        for (i = 0; i < 8u; i++) {
+            for (j = 0; j < 64u; j++) {
+                mutex_t *mj = &m_chunks[i * 8u + (j / 8u)][j % 8u];
+                mutex_sub_detach(mj, &sub_chunks[i][j]);
+                atomic_set(&mj->locked, 0);
+            }
+            cur->threads[tids[i]].wait_subs = (struct sched_wait_sub *)0;
+            cur->threads[tids[i]].wait_sub_count = 0u;
+        }
+        atomic_set(&m_back->locked, 0);
+    }
+
+out_join:
+    event_set(&park_ev);
+    for (i = 0; i < 9u; i++) {
+        if (tids[i] > 0)
+            (void)thread_join((uint32_t)tids[i]);
+    }
+out_free:
+    for (i = 0; i < 9u; i++) {
+        if (sub_chunks[i])
+            kfree(sub_chunks[i]);
+    }
+    for (i = 0; i < 65u; i++) {
+        if (m_chunks[i])
+            kfree(m_chunks[i]);
+    }
+}
+
 void test_register_sched(void)
 {
     test_suite_register_cat("Sched: workqueue caller-owned items",
@@ -4504,6 +4659,9 @@ void test_register_sched(void)
                             TEST_CAT_SCHED);
     test_suite_register_cat("Sched: failed named mutant creation rollback and retry",
                             test_sched_named_mutant_handle_exhaustion_rollback,
+                            TEST_CAT_SCHED);
+    test_suite_register_cat("Sched: 513-mutex intact cycle PI withdrawal deboost",
+                            test_sched_unbounded_cyclic_pi_deboost,
                             TEST_CAT_SCHED);
 }
 

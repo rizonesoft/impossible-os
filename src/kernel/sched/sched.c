@@ -810,10 +810,10 @@ static void sched_thread_cleanup_wait_state(struct thread *thr)
     sched_wait_sub_detach_all(thr);
     task_abort_create_txn(thr);
     {
-        void *pclose = __atomic_exchange_n(&thr->pending_close_body,
+        void *pclose = __atomic_exchange_n(&thr->pending_close_req,
                                            (void *)0, __ATOMIC_ACQ_REL);
         if (pclose)
-            ObDereferenceObject(pclose);
+            obp_release_pending_close_req(pclose);
     }
 }
 
@@ -943,20 +943,24 @@ int sched_set_thread_priority(uint32_t task_pid, uint32_t thread_id, uint32_t pr
     if (!rq)
         rq = sched_rq_dispatch_target();
 
-    spin_lock_irqsave(&rq->lock, &flags);
-    if (sched_thread_live_locked(t, thr)) {
-        uint8_t eff;
-        thr->sched_base_prio = (uint8_t)prio;
-        thr->base_priority   = sched_prio_to_nt((uint8_t)prio);
-        eff = sched_effective_prio_locked(thr);
-        sched_apply_effective_locked(rq, thr, eff);
-        wait_m = thr->mutex_blocked_on;
-        rc = 0;
-    }
-    spin_unlock_irqrestore(&rq->lock, flags);
-    if (rc == 0) {
-        (void)wait_m;
-        mutex_propagate_thread_pi(thr, 8u);
+    {
+        uint64_t outer_flags = local_irq_save();
+        spin_lock_irqsave(&rq->lock, &flags);
+        if (sched_thread_live_locked(t, thr)) {
+            uint8_t eff;
+            thr->sched_base_prio = (uint8_t)prio;
+            thr->base_priority   = sched_prio_to_nt((uint8_t)prio);
+            eff = sched_effective_prio_locked(thr);
+            sched_apply_effective_locked(rq, thr, eff);
+            wait_m = thr->mutex_blocked_on;
+            rc = 0;
+        }
+        spin_unlock_irqrestore(&rq->lock, flags);
+        if (rc == 0) {
+            (void)wait_m;
+            mutex_propagate_thread_pi(thr, 8u);
+        }
+        local_irq_restore(outer_flags);
     }
     return rc;
 }
@@ -983,20 +987,24 @@ int sched_set_thread_nt_priority(uint32_t task_pid, uint32_t thread_id,
     if (!rq)
         rq = sched_rq_dispatch_target();
 
-    spin_lock_irqsave(&rq->lock, &flags);
-    if (sched_thread_live_locked(t, thr)) {
-        uint8_t eff;
-        thr->base_priority   = nt_prio;
-        thr->sched_base_prio = sched_prio_from_nt(nt_prio);
-        eff = sched_effective_prio_locked(thr);
-        sched_apply_effective_locked(rq, thr, eff);
-        wait_m = thr->mutex_blocked_on;
-        rc = 0;
-    }
-    spin_unlock_irqrestore(&rq->lock, flags);
-    if (rc == 0) {
-        (void)wait_m;
-        mutex_propagate_thread_pi(thr, 8u);
+    {
+        uint64_t outer_flags = local_irq_save();
+        spin_lock_irqsave(&rq->lock, &flags);
+        if (sched_thread_live_locked(t, thr)) {
+            uint8_t eff;
+            thr->base_priority   = nt_prio;
+            thr->sched_base_prio = sched_prio_from_nt(nt_prio);
+            eff = sched_effective_prio_locked(thr);
+            sched_apply_effective_locked(rq, thr, eff);
+            wait_m = thr->mutex_blocked_on;
+            rc = 0;
+        }
+        spin_unlock_irqrestore(&rq->lock, flags);
+        if (rc == 0) {
+            (void)wait_m;
+            mutex_propagate_thread_pi(thr, 8u);
+        }
+        local_irq_restore(outer_flags);
     }
     return rc;
 }

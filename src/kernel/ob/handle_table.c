@@ -10,11 +10,14 @@
 #include "kernel/tunables.h"
 #include "kernel/ob/ob.h"
 #include "kernel/ob/ob_callback.h"
+#include "kernel/ob/ob_file.h"
 #include "kernel/ob/ob_trace.h"
 #include "kernel/mm/heap.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/klog.h"
 #include "kernel/sched/task.h"
+#include "kernel/sched/event.h"
+#include "kernel/sched/workqueue.h"
 #include "kernel/sched/spinlock.h"
 #include "kernel/nt/nt_types.h"
 #include "kernel/security/generic_mapping.h"
@@ -317,12 +320,55 @@ HANDLE ObpAllocateHandleNoCreateCb(HANDLE_TABLE *table, void *object,
 
 /* --- ObpFreeHandle ------------------------------------------------------- */
 
+/* Refcounted async file-close request executed on the live, uncancellable
+ * sys_wq kernel worker thread. Keeps potentially blocking IXFS/VFS close
+ * operations out of cancellable user threads and out of TASK_DEAD retirement:
+ *   - Caller holds 1 ref (registered in cur_thr->pending_close_req) and waits
+ *     on req->done so normal uncancelled NtClose remains synchronous.
+ *   - sys_wq holds 1 ref, runs on_close + ObDereferenceObject to completion
+ *     exactly once, signals req->done, and drops its ref.
+ *   - If a sibling terminates the caller mid-wait, sched_thread_cleanup_wait_state
+ *     calls obp_release_pending_close_req (non-blocking ref drop only). */
+struct ob_async_close_req {
+    void    *body;
+    uint8_t  was_last;
+    event_t  done;
+    uint32_t refs;
+};
+
+static void ob_async_close_req_drop(struct ob_async_close_req *req)
+{
+    if (!req)
+        return;
+    if (__atomic_sub_fetch(&req->refs, 1u, __ATOMIC_ACQ_REL) == 0u)
+        kfree(req);
+}
+
+void obp_release_pending_close_req(void *req_ptr)
+{
+    ob_async_close_req_drop((struct ob_async_close_req *)req_ptr);
+}
+
+static void ob_async_close_worker(void *arg)
+{
+    struct ob_async_close_req *req = (struct ob_async_close_req *)arg;
+    void *body = req->body;
+    OBJECT_HEADER *hdr = OB_HEADER_FROM_BODY(body);
+
+    if (req->was_last && hdr->type && hdr->type->on_close)
+        hdr->type->on_close(body, 0);
+    ObDereferenceObject(body);
+    event_set(&req->done);
+    ob_async_close_req_drop(req);
+}
+
 int ObpFreeHandle(HANDLE_TABLE *table, HANDLE handle)
 {
     uint32_t idx;
     HANDLE_TABLE_ENTRY *entry;
     OBJECT_HEADER *hdr;
     void *body;
+    struct ob_async_close_req *prealloc_req = NULL;
 
     if (handle < 0 || !table->entries)
         return -1;
@@ -333,40 +379,74 @@ int ObpFreeHandle(HANDLE_TABLE *table, HANDLE handle)
         return -1;
 
     idx = (uint32_t)handle / 4;
-    {
-        struct thread *cur_thr = thread_current();
+    for (;;) {
         uint64_t pf = local_irq_save();
+        struct task *cur = task_current();
+        struct thread *cur_thr = thread_current();
         int was_last = 0;
+        int is_file;
+        int on_sys_wq;
 
         if (!table->entries || idx >= table->capacity) {
             local_irq_restore(pf);
+            if (prealloc_req)
+                kfree(prealloc_req);
             return -1;
         }
         entry = &table->entries[idx];
         if (!entry->object) {
             local_irq_restore(pf);
+            if (prealloc_req)
+                kfree(prealloc_req);
             return -1;
         }
         if (entry->attributes & OBJ_PROTECT_CLOSE) {
             local_irq_restore(pf);
+            if (prealloc_req)
+                kfree(prealloc_req);
             return -1;
         }
         body = entry->object;
         hdr = OB_HEADER_FROM_BODY(body);
+        is_file = (ObpFileType && hdr->type == ObpFileType);
+        on_sys_wq = (sys_wq && cur && cur->pid == (uint32_t)sys_wq->worker_pid);
+
+        /* Preallocate async close request outside local_irq_save for file
+         * handles closed by cancellable threads (avoids kmalloc with IRQs off). */
+        if (is_file && sys_wq && !on_sys_wq && !prealloc_req) {
+            local_irq_restore(pf);
+            prealloc_req = (struct ob_async_close_req *)kmalloc(sizeof(*prealloc_req));
+            if (prealloc_req)
+                continue;
+            /* OOM fallback: re-enter and close inline (ob_file.c is exact-once). */
+            pf = local_irq_save();
+            cur = task_current();
+            cur_thr = thread_current();
+            if (!table->entries || idx >= table->capacity) {
+                local_irq_restore(pf);
+                return -1;
+            }
+            entry = &table->entries[idx];
+            if (!entry->object || (entry->attributes & OBJ_PROTECT_CLOSE)) {
+                local_irq_restore(pf);
+                return -1;
+            }
+            body = entry->object;
+            hdr = OB_HEADER_FROM_BODY(body);
+            is_file = (ObpFileType && hdr->type == ObpFileType);
+            on_sys_wq = (sys_wq && cur && cur->pid == (uint32_t)sys_wq->worker_pid);
+        }
 
         /* Handle event tracing (S15) */
         if (g_ob_handle_trace) {
-            struct task *cur = task_current();
             klog(LOG_DEBUG, "ob", "HANDLE FREE PID=%u H=0x%x obj=%p type=%s",
                  cur ? (uint64_t)cur->pid : 0,
                  (uint64_t)handle, body,
                  hdr->type && hdr->type->name ? hdr->type->name : "?");
         }
 
-        /* Detach slot, update handle_count and type stats, and hand body
-         * ownership to cur_thr->pending_close_body indivisibly under
-         * local_irq_save so even a blocking on_close (e.g. IXFS delete-on-close
-         * waiting on vol_mutex) cannot leak body on mid-close cancellation. */
+        /* Detach slot and update handle_count / type stats indivisibly under
+         * local_irq_save(). */
         entry->object = NULL;
         entry->granted_access = 0;
         entry->attributes = 0;
@@ -384,43 +464,73 @@ int ObpFreeHandle(HANDLE_TABLE *table, HANDLE handle)
                 atomic_sub_fetch_relaxed(&mtype->total_handles, 1);
         }
 
-        if (cur_thr)
-            __atomic_store_n(&cur_thr->pending_close_body, body, __ATOMIC_RELEASE);
-        local_irq_restore(pf);
-
-        if (was_last && hdr->type && hdr->type->on_close)
-            hdr->type->on_close(body, 0);
-
-        /* Atomically claim pending_close_body, drop the handle reference, and
-         * commit any deferred KILL_ON_JOB_CLOSE process retirement BEFORE
-         * restoring interrupts so a sibling cannot cancel the pending exit. */
-        pf = local_irq_save();
-        {
-            void *drop = cur_thr
-                ? __atomic_exchange_n(&cur_thr->pending_close_body,
-                                      (void *)0, __ATOMIC_ACQ_REL)
-                : body;
-            if (drop)
-                ObDereferenceObject(drop);
-        }
-        {
-            struct task *cur = task_current();
-            if (cur && cur->job_self_exit_pending) {
-                int32_t code = cur->job_self_exit_code;
-                cur->job_self_exit_pending = 0;
-                cur->exit_status = code;
-                sched_task_retire_all(cur);
+        if (is_file) {
+            /* File close may block on IXFS vol_mutex. Transfer ownership to the
+             * live, uncancellable sys_wq worker BEFORE restoring interrupts so
+             * sibling termination can neither discard nor double-run the close
+             * and TASK_DEAD retirement never blocks. */
+            if (sys_wq && !on_sys_wq && prealloc_req) {
+                struct ob_async_close_req *req = prealloc_req;
+                prealloc_req = NULL;
+                req->body = body;
+                req->was_last = (uint8_t)was_last;
+                event_init(&req->done, "ob_close", EVENT_MANUAL_RESET, 0);
+                req->refs = 2u;
+                if (workqueue_enqueue(sys_wq, ob_async_close_worker, req) == 0) {
+                    if (cur_thr)
+                        __atomic_store_n(&cur_thr->pending_close_req, req, __ATOMIC_RELEASE);
+                    local_irq_restore(pf);
+                    event_wait(&req->done);
+                    pf = local_irq_save();
+                    {
+                        void *claimed = cur_thr
+                            ? __atomic_exchange_n(&cur_thr->pending_close_req,
+                                                  (void *)0, __ATOMIC_ACQ_REL)
+                            : (void *)req;
+                        if (claimed)
+                            ob_async_close_req_drop((struct ob_async_close_req *)claimed);
+                    }
+                    local_irq_restore(pf);
+                    return 0;
+                }
+                /* Queue full fallback: free req after restoring IRQs and close inline. */
                 local_irq_restore(pf);
-                if (cur->pid != 0)
-                    task_exit(code);
-                else
-                    task_terminate_remote(cur, code);
+                kfree(req);
+                if (was_last && hdr->type && hdr->type->on_close)
+                    hdr->type->on_close(body, 0);
+                ObDereferenceObject(body);
                 return 0;
             }
+            /* Running on sys_wq itself (uncancellable) or early boot before sys_wq. */
+            local_irq_restore(pf);
+            if (prealloc_req)
+                kfree(prealloc_req);
+            if (was_last && hdr->type && hdr->type->on_close)
+                hdr->type->on_close(body, 0);
+            ObDereferenceObject(body);
+            return 0;
+        }
+
+        /* Non-file objects (jobs, timers, mutexes, events, sections, etc.):
+         * on_close and on_delete are non-blocking, so keep local_irq_save()
+         * held through on_close, ObDereferenceObject, and any deferred
+         * KILL_ON_JOB_CLOSE process exit (single non-yielding transition via
+         * task_exit_from_fault, never publishing TASK_DEAD early). */
+        if (was_last && hdr->type && hdr->type->on_close)
+            hdr->type->on_close(body, 0);
+        ObDereferenceObject(body);
+        if (cur && cur->job_self_exit_pending) {
+            int32_t code = cur->job_self_exit_code;
+            cur->job_self_exit_pending = 0;
+            if (prealloc_req)
+                kfree(prealloc_req);
+            task_exit_from_fault(code); /* non-logging, enters CLI directly, never returns */
         }
         local_irq_restore(pf);
+        if (prealloc_req)
+            kfree(prealloc_req);
+        return 0;
     }
-    return 0;
 }
 
 /* --- ObpLookupHandle ----------------------------------------------------- */

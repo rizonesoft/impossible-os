@@ -19,27 +19,29 @@
  * Closes the underlying VFS node or pipe end.
  */
 /* The file object's open, closed: its own share slot when it reserved one. */
-static void ob_file_close_node(FILE_OBJECT *fo)
+static void ob_file_close_node(FILE_OBJECT *fo, struct vfs_node *node)
 {
     if (fo->vfs_slotted)
-        (void)vfs_close_slot(fo->vfs_node, fo->vfs_slot);
+        (void)vfs_close_slot(node, fo->vfs_slot);
     else
-        (void)vfs_close(fo->vfs_node);
+        (void)vfs_close(node);
 }
 
 static void file_on_close(void *body, uint32_t handle_count)
 {
     FILE_OBJECT *fo = (FILE_OBJECT *)body;
+    int pid;
+    struct vfs_node *node;
 
     (void)handle_count;
 
-    if (fo->pipe_id >= 0) {
-        pipe_close(fo->pipe_id, fo->pipe_end);
-        fo->pipe_id = -1;
-    } else if (fo->vfs_node) {
-        ob_file_close_node(fo);
-        fo->vfs_node = NULL;
-    }
+    pid = __atomic_exchange_n(&fo->pipe_id, -1, __ATOMIC_ACQ_REL);
+    if (pid >= 0)
+        pipe_close(pid, fo->pipe_end);
+
+    node = __atomic_exchange_n(&fo->vfs_node, NULL, __ATOMIC_ACQ_REL);
+    if (node)
+        ob_file_close_node(fo, node);
 }
 
 /*
@@ -49,14 +51,16 @@ static void file_on_close(void *body, uint32_t handle_count)
 static void file_on_delete(void *body)
 {
     FILE_OBJECT *fo = (FILE_OBJECT *)body;
+    int pid;
+    struct vfs_node *node;
 
-    if (fo->pipe_id >= 0) {
-        pipe_close(fo->pipe_id, fo->pipe_end);
-        fo->pipe_id = -1;
-    } else if (fo->vfs_node) {
-        ob_file_close_node(fo);
-        fo->vfs_node = NULL;
-    }
+    pid = __atomic_exchange_n(&fo->pipe_id, -1, __ATOMIC_ACQ_REL);
+    if (pid >= 0)
+        pipe_close(pid, fo->pipe_end);
+
+    node = __atomic_exchange_n(&fo->vfs_node, NULL, __ATOMIC_ACQ_REL);
+    if (node)
+        ob_file_close_node(fo, node);
     if (fo->path) {
         kfree(fo->path);
         fo->path = NULL;

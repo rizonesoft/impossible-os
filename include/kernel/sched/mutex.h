@@ -49,6 +49,9 @@ typedef struct mutex {
     void            (*on_abandon)(void *ob_body); /* NT mutant abandonment hook on retire */
     uint64_t          ready_since_ns;      /* monotonic ns when unlocked (0 if locked) */
     uint64_t          acquired_at_ns;      /* monotonic ns when current owner acquired */
+    struct mutex     *pi_comp_next;        /* intrusive PI component list (s_pi_lock) */
+    uint8_t           pi_in_comp;          /* 1 while linked in active PI component */
+    uint8_t           pi_ob_pinned;        /* 1 if ob_owner_body pinned by PI walk */
     const char       *name;               /* debug name (e.g., "heap_lock") */
 } mutex_t;
 
@@ -60,7 +63,9 @@ typedef struct mutex {
                         .multi_waiters = (struct sched_wait_sub *)0, \
                         .held_next = (struct mutex *)0, .held_prev = (struct mutex *)0, \
                         .ob_owner_body = (void *)0, .on_abandon = (void (*)(void *))0, \
-                        .ready_since_ns = 1ULL, .acquired_at_ns = 0ULL, .name = (n) }
+                        .ready_since_ns = 1ULL, .acquired_at_ns = 0ULL, \
+                        .pi_comp_next = (struct mutex *)0, .pi_in_comp = 0, .pi_ob_pinned = 0, \
+                        .name = (n) }
 
 /* --- API --- */
 

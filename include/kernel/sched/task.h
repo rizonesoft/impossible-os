@@ -364,7 +364,7 @@ struct thread {
     spinlock_t  wait_subs_lock;     /* guards wait_subs/wait_sub_count for cross-thread PI */
     void       *wait_pinned_objs[64]; /* pinned Ob bodies held across an NT wait */
     uint32_t    wait_pinned_count;  /* count of pinned Ob bodies (released on retire) */
-    void       *pending_close_body; /* detached ObpFreeHandle body owned across on_close */
+    void       *pending_close_req;  /* caller ref to sys_wq async file-close req (non-blocking drop on cancel) */
     /* Cancellation-safe private task/fork construction record (unwound exactly
      * once by task_abort_create_txn() if this thread is retired mid-create). */
     struct {

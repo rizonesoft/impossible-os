@@ -143,6 +143,9 @@ void mutex_init(mutex_t *m, const char *name)
     m->on_abandon     = (void (*)(void *))0;
     m->ready_since_ns = 1ULL;
     m->acquired_at_ns = 0ULL;
+    m->pi_comp_next   = (mutex_t *)0;
+    m->pi_in_comp     = 0;
+    m->pi_ob_pinned   = 0;
     m->name           = name;
 }
 
@@ -896,27 +899,27 @@ int mutex_is_locked(mutex_t *m)
     return atomic_read(&m->locked) ? 1 : 0;
 }
 
-/* Two-phase iterative PI propagation over the reachable mutex component,
+/* Two-phase iterative PI propagation over the FULL reachable mutex component,
  * serialized by s_pi_lock (spin_lock_irqsave) across BOTH phases so a sibling
  * can never preempt or cancel mid-strip, zero kernel stack is consumed by the
- * worklist, and up to 512 mutexes / 20480 monotone expansions are supported:
- *   Phase 1 (Discover & Strip): collect all reachable mutexes from the start
- *     set (pinning each ob_owner_body under thr->wait_subs_lock) and strip
- *     their pi_active donations so cyclic boosts never self-sustain.
- *   Phase 2 (Monotone Recompute): recompute every mutex in the component to
- *     fixpoint (priorities only move monotonically downward 39 -> 0). */
+ * worklist, and component membership uses intrusive mutex_t::pi_comp_next
+ * links (ZERO fixed mutex cap -- handles arbitrary multi-wait fanout):
+ *   Phase 1 (Discover & Strip): collect EVERY reachable mutex from the start
+ *     set into wl->comp_head (pinning each ob_owner_body under wait_subs_lock)
+ *     and strip its pi_active donation so cyclic boosts never self-sustain.
+ *   Phase 2 (Monotone Recompute): recompute every mutex in wl->comp_head and
+ *     relax to fixpoint (each of the at most PI_WALK_SLOTS threads can strictly
+ *     improve priority at most SCHED_PRIO_LEVELS times). */
 #define PI_WALK_SLOTS       (TASK_MAX * THREAD_MAX)
 #define PI_WALK_WORDS       ((PI_WALK_SLOTS + 63u) / 64u)
 #define PI_WALK_MAX_ITERS   (PI_WALK_SLOTS * SCHED_PRIO_LEVELS)
-#define PI_COMP_MAX_MUTEXES 512u
 
 struct pi_worklist {
     uint16_t queue[PI_WALK_SLOTS];
     uint8_t  last_prio[PI_WALK_SLOTS];
     uint64_t visited[PI_WALK_WORDS];
     uint64_t in_queue[PI_WALK_WORDS];
-    mutex_t *comp_m[PI_COMP_MAX_MUTEXES];
-    uint32_t comp_count;
+    mutex_t *comp_head;
     uint32_t head;
     uint32_t tail;
 };
@@ -929,7 +932,7 @@ static void pi_wl_init(struct pi_worklist *wl)
     uint32_t i;
     wl->head = 0u;
     wl->tail = 0u;
-    wl->comp_count = 0u;
+    wl->comp_head = (mutex_t *)0;
     for (i = 0; i < PI_WALK_WORDS; i++) {
         wl->visited[i]  = 0ULL;
         wl->in_queue[i] = 0ULL;
@@ -953,14 +956,18 @@ static void pi_wl_reset_visit(struct pi_worklist *wl)
 
 static void pi_wl_release_comp(struct pi_worklist *wl)
 {
-    uint32_t i;
-    for (i = 0; i < wl->comp_count; i++) {
-        mutex_t *m = wl->comp_m[i];
-        if (m && m->ob_owner_body)
-            ObDereferenceObject(m->ob_owner_body);
-        wl->comp_m[i] = (mutex_t *)0;
+    mutex_t *m = wl->comp_head;
+    wl->comp_head = (mutex_t *)0;
+    while (m) {
+        mutex_t *next = m->pi_comp_next;
+        void *pin_body = m->pi_ob_pinned ? m->ob_owner_body : (void *)0;
+        m->pi_comp_next = (mutex_t *)0;
+        m->pi_in_comp   = 0;
+        m->pi_ob_pinned = 0;
+        if (pin_body)
+            ObDereferenceObject(pin_body);
+        m = next;
     }
-    wl->comp_count = 0u;
 }
 
 static void pi_wl_push_slot(struct pi_worklist *wl, uint32_t pid, uint32_t tid,
@@ -987,34 +994,22 @@ static void pi_wl_push_slot(struct pi_worklist *wl, uint32_t pid, uint32_t tid,
     }
 }
 
-/* Record mutex m (already pinned via body if body != NULL) in wl->comp_m[],
- * strip any active PI donation so cycles cannot self-sustain, and enqueue its
- * owner for component discovery. Transfers body's ref to wl if newly added,
- * or drops body's ref if already present / full. */
+/* Record mutex m (already pinned via body if body != NULL) in wl->comp_head
+ * (intrusive list, zero fixed cap), strip any active PI donation so cycles
+ * cannot self-sustain, and enqueue its owner for component discovery.
+ * Transfers body's ref to wl if newly added, or drops body's ref if already
+ * present or unlocked. */
 static void pi_discover_and_strip_mutex(mutex_t *m, void *body,
                                         struct thread *source_thr,
                                         struct pi_worklist *wl)
 {
-    uint32_t i;
     uint64_t rflags;
     uint32_t owner_pid = 0u, owner_tid = 0u;
     struct task *ot;
     struct thread *owner_thr = (struct thread *)0;
     uint8_t owner_eff = (uint8_t)SCHED_PRIO_LEVELS;
 
-    if (!m) {
-        if (body)
-            ObDereferenceObject(body);
-        return;
-    }
-    for (i = 0; i < wl->comp_count; i++) {
-        if (wl->comp_m[i] == m) {
-            if (body)
-                ObDereferenceObject(body);
-            return;
-        }
-    }
-    if (wl->comp_count >= PI_COMP_MAX_MUTEXES) {
+    if (!m || m->pi_in_comp) {
         if (body)
             ObDereferenceObject(body);
         return;
@@ -1049,8 +1044,10 @@ static void pi_discover_and_strip_mutex(mutex_t *m, void *body,
     }
     spin_unlock_irqrestore(&m->guard, rflags);
 
-    wl->comp_m[wl->comp_count] = m;
-    wl->comp_count++;
+    m->pi_in_comp   = 1;
+    m->pi_ob_pinned = body ? 1 : 0;
+    m->pi_comp_next = wl->comp_head;
+    wl->comp_head   = m;
 
     if (owner_thr && owner_thr != source_thr)
         pi_wl_push_slot(wl, owner_pid, owner_tid, owner_eff);
@@ -1215,7 +1212,8 @@ static void pi_recompute_one_mutex(mutex_t *cur, struct thread *source_thr,
 
 static void pi_worklist_recompute_all(struct pi_worklist *wl)
 {
-    uint32_t i, iters = 0u;
+    uint32_t iters = 0u;
+    mutex_t *cm;
 
     /* Phase 1b: finish discovering & stripping all reachable mutexes. */
     while (wl->head != wl->tail && iters < PI_WALK_MAX_ITERS) {
@@ -1240,8 +1238,8 @@ static void pi_worklist_recompute_all(struct pi_worklist *wl)
 
     /* Phase 2: monotone recompute from base + external donations to fixpoint. */
     pi_wl_reset_visit(wl);
-    for (i = 0; i < wl->comp_count; i++)
-        pi_recompute_one_mutex(wl->comp_m[i], (struct thread *)0, wl);
+    for (cm = wl->comp_head; cm; cm = cm->pi_comp_next)
+        pi_recompute_one_mutex(cm, (struct thread *)0, wl);
 
     iters = 0u;
     while (wl->head != wl->tail && iters < PI_WALK_MAX_ITERS) {
