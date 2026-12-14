@@ -2323,6 +2323,19 @@ static int bp_mock_shell_is_alive(uint32_t pid)
     return (pid != 0u && pid == s_bp_mock_shell_pid) ? 1 : 0;
 }
 
+static int s_inflight_inject_rc = 0;
+static int test_inflight_reservation_hook(const struct key_event *ev)
+{
+    if (ev && ev->pressed && ev->ascii == 'a') {
+        /* While 'a' is popped and in flight against the last 1 free terminal
+         * slot, attempt to admit 'b' via input_push_key_event(); it must be
+         * rejected (-1) so the single free slot is never double-booked. */
+        struct key_event extra = { 0x30u, 'b', 0u, 1u, 0u };
+        s_inflight_inject_rc = input_push_key_event(&extra);
+    }
+    return 0; /* let 'a' proceed to terminal delivery */
+}
+
 static void test_input_key_event_queue_and_dispatch(void)
 {
     struct key_event ev;
@@ -2647,18 +2660,29 @@ static void test_input_key_event_queue_and_dispatch(void)
             TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'\n',
                            "terminating Enter survives live F5 + 254-pair PS/2 burst");
 
-            /* Admission capacity reservation regression: fill terminal ring to
-             * exact capacity (1023 bytes), verify further shell presses are
-             * rejected at admission (never accepted and silently dropped), and
-             * verify Gallery textbox still delivers immediately without any
-             * shell read. */
+            /* In-flight reservation race regression: leave exactly 1 free slot
+             * in terminal ring, enqueue 'a', and inject 'b' between pop and
+             * delivery via hotkey hook; 'b' must be rejected (-1) while 'a'
+             * delivers into the last slot. */
             {
-                uint32_t drops_before;
-                for (k = 0; k < TERM_INPUT_BUF - 1; k++)
+                for (k = 0; k < TERM_INPUT_BUF - 2; k++)
                     terminal_key_input('x');
+                TEST_ASSERT_EQ((uint64_t)terminal_input_free_space(), (uint64_t)1,
+                               "terminal ring has exactly 1 free slot");
+                s_inflight_inject_rc = 0;
+                input_set_hotkey_handler(test_inflight_reservation_hook);
+                keyboard_inject_scancode(0x1Eu); /* 'a' reserves the 1 free slot */
+                (void)input_drain_key_events();
+                input_set_hotkey_handler((input_hotkey_fn)0);
+                TEST_ASSERT_EQ((uint64_t)(int64_t)s_inflight_inject_rc, (uint64_t)(int64_t)-1,
+                               "in-flight reservation rejects concurrent admission against last slot");
                 TEST_ASSERT_EQ((uint64_t)terminal_input_free_space(), (uint64_t)0,
-                               "terminal ring is at exact full capacity (0 free)");
-                drops_before = input_key_queue_drops();
+                               "terminal ring filled to exact capacity by 'a'");
+            }
+            /* Full-ring admission rejection + live Gallery textbox Delete under
+             * 256-F5 saturation regression: */
+            {
+                uint32_t drops_before = input_key_queue_drops();
                 keyboard_inject_scancode(0x20u); /* 'd' -> rejected at admission */
                 TEST_ASSERT_EQ((uint64_t)input_key_queue_pending(), (uint64_t)0,
                                "full terminal ring rejects excess shell input at admission");
@@ -2674,6 +2698,20 @@ static void test_input_key_event_queue_and_dispatch(void)
                            "Gallery textbox receives 'h' immediately with full terminal ring");
             TEST_ASSERT_EQ((uint64_t)(uint8_t)ctrl_get_text(h_g, tb)[1], (uint64_t)(uint8_t)'i',
                            "Gallery textbox receives 'i' immediately with full terminal ring");
+            /* Position caret at index 0 via left-edge click, saturate the
+             * non-character half (256 F5 makes), then send extended Delete
+             * (E0 53) and verify forward-delete removes 'h', leaving "i". */
+            (void)ctrl_handle_mouse(h_g, 12, 20, 1);
+            (void)ctrl_handle_mouse(h_g, 12, 20, 0);
+            for (k = 0; k < (int)(KEY_EVENT_QUEUE_SIZE / 2u); k++)
+                keyboard_inject_scancode(0x3Fu); /* 256 F5 makes */
+            keyboard_inject_scancode(0xE0u);
+            keyboard_inject_scancode(0x53u); /* extended Delete -> must be admitted */
+            (void)input_drain_key_events();
+            TEST_ASSERT_EQ((uint64_t)(uint8_t)ctrl_get_text(h_g, tb)[0], (uint64_t)(uint8_t)'i',
+                           "Gallery textbox extended Delete removes 'h' under 256-F5 saturation");
+            TEST_ASSERT_EQ((uint64_t)(uint8_t)ctrl_get_text(h_g, tb)[1], (uint64_t)0,
+                           "Gallery textbox length drops to 1 after saturated extended Delete");
             wm_destroy_window(h_g);
             wm_destroy_window(h_t);
             input_set_live_desktop(0);

@@ -73,10 +73,15 @@ int input_pop_key_event(struct key_event *out);
 int input_pop_key_event_targeted(struct key_event *out,
                                  uint8_t *out_has_target,
                                  uint8_t *out_captured_live,
+                                 uint8_t *out_counts_as_shell_char,
                                  int32_t *out_target_window,
                                  uint32_t *out_target_gen,
                                  uint32_t *out_focus_rev,
                                  uint32_t *out_term_session_gen);
+
+/* Release one in-flight shell-character capacity reservation after
+ * input_dispatch_core() has delivered or dropped the popped event. IRQ-safe. */
+void input_release_shell_char_reservation(void);
 
 /* Return the number of key events currently queued. IRQ-safe. */
 uint32_t input_key_queue_pending(void);

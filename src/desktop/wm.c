@@ -1009,6 +1009,7 @@ static int input_drain_key_events_locked(void)
     struct key_event ev;
     uint8_t has_target = 0;
     uint8_t captured_live = 0;
+    uint8_t counts_as_shell_char = 0;
     int32_t target_window = -1;
     uint32_t target_gen = 0;
     uint32_t target_focus_rev = 0;
@@ -1018,18 +1019,20 @@ static int input_drain_key_events_locked(void)
 
     /* Bound each drain batch to KEY_EVENT_QUEUE_SIZE so a concurrent producer
      * cannot starve the compositor or shell consumer indefinitely. Pop before
-     * dispatching so concurrent session reclamation can never replay an
-     * already-dispatched event; TERM_INPUT_BUF/KB_BUFFER_SIZE (1024) exceed
-     * KEY_EVENT_QUEUE_SIZE (512) so an entire batch drains cleanly without
-     * retaining blocked shell events in the shared queue. */
+     * dispatching (keeping any shell-character capacity reservation charged
+     * until after delivery completes) so concurrent reclamation cannot replay
+     * an event and a concurrent IRQ cannot double-book the last ring slot. */
     while (budget-- > 0u &&
            input_pop_key_event_targeted(&ev, &has_target, &captured_live,
+                                        &counts_as_shell_char,
                                         &target_window, &target_gen,
                                         &target_focus_rev,
                                         &target_term_session_gen)) {
         (void)input_dispatch_core(ev, has_target, captured_live,
                                   target_window, target_gen,
                                   target_focus_rev, target_term_session_gen);
+        if (counts_as_shell_char)
+            input_release_shell_char_reservation();
         count++;
     }
     return count;

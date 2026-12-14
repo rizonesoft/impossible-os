@@ -255,59 +255,70 @@ int input_push_key_event(const struct key_event *ev)
     uint8_t captured_live = (uint8_t)(input_is_live_desktop() != 0);
     uint8_t has_focused_ctrl = 0;
     uint8_t counts_as_shell_char = 0;
-    uint32_t shell_free_space = 0;
+    int targets_term = 0;
+    int targets_console = 0;
 
     if (!ev)
         return -1;
 
-    /* Capture focused window handle, generation, input-focus revision,
-     * focused-control state, and terminal input session generation at
-     * ingestion (outside s_key_evt_lock so reclamation stays O(1) under lock). */
+    /* Capture focused window handle, generation, input-focus revision, and
+     * terminal input session generation at ingestion. Only query the control
+     * registry when routing or non-live reclamation actually needs it, keeping
+     * routine live terminal/release/function-key ISRs scan-free. */
     wm_snapshot_focused_target(&target_window, &target_gen, &target_focus_rev);
     term_session_gen = terminal_get_input_session_gen();
-    if (target_window >= 0 && ctrl_has_focused_control((int)target_window))
-        has_focused_ctrl = 1u;
+    if (target_window >= 0) {
+        int is_live_term = captured_live &&
+                           terminal_matches_window((int)target_window, target_gen);
+        int need_ctrl = !captured_live ||
+                        (!is_live_term && ev->pressed &&
+                         ((ev->extended && ev->scancode == 0x53u) ||
+                          (ev->ascii != 0 && terminal_needs_console_fallback())));
+        if (need_ctrl && ctrl_has_focused_control((int)target_window))
+            has_focused_ctrl = 1u;
+    }
 
-    /* Reserve downstream terminal/console ring capacity at admission so no
-     * accepted shell character press can be silently truncated on drain, while
-     * leaving unrelated focused-control events completely independent. */
     if (ev->pressed && ev->ascii != 0 && ev->ascii != 3) {
-        int targets_term = captured_live
+        targets_term = captured_live
             ? terminal_matches_window((int)target_window, target_gen)
             : (!has_focused_ctrl && terminal_is_open());
-        int targets_console = captured_live
+        targets_console = captured_live
             ? (terminal_needs_console_fallback() &&
                (target_window < 0 || !has_focused_ctrl))
             : (!has_focused_ctrl && !terminal_is_open());
-        if (targets_term) {
+        if (targets_term || targets_console)
             counts_as_shell_char = 1u;
-            shell_free_space = terminal_input_free_space();
-        } else if (targets_console) {
-            counts_as_shell_char = 1u;
-            shell_free_space = kb_buffer_free_space();
-        }
     }
 
     spin_lock_irqsave(&s_key_evt_lock, &flags);
     {
         /* Reserve the upper half of the queue (256 slots) for character-
-         * producing press events and Alt+F4 in BOTH headless and live modes so
-         * disposable releases and unhandled function keys cannot displace
-         * printable input or Enter. */
+         * producing press events, Alt+F4, and actionable focused-control
+         * Delete presses in BOTH headless and live modes so disposable releases
+         * and unhandled function keys cannot displace meaningful input. */
         int is_char_press = (ev->pressed && ev->ascii != 0);
         int is_alt_f4 = (ev->pressed && !ev->extended &&
                          (ev->modifiers & MOD_ALT) && ev->scancode == 0x3Eu);
-        if (!is_char_press && !is_alt_f4 &&
+        int is_ctrl_del = (ev->pressed && ev->extended &&
+                           ev->scancode == 0x53u && has_focused_ctrl);
+        if (!is_char_press && !is_alt_f4 && !is_ctrl_del &&
             s_key_evt_count >= (KEY_EVENT_QUEUE_SIZE / 2u)) {
             s_key_evt_drops++;
             spin_unlock_irqrestore(&s_key_evt_lock, flags);
             return -1;
         }
     }
-    if (counts_as_shell_char && s_key_evt_shell_chars >= shell_free_space) {
-        s_key_evt_drops++;
-        spin_unlock_irqrestore(&s_key_evt_lock, flags);
-        return -1;
+    if (counts_as_shell_char) {
+        /* Synchronize downstream free-space check with s_key_evt_shell_chars
+         * under s_key_evt_lock (lock order: s_key_evt_lock -> ring lock). */
+        uint32_t free_space = targets_term
+            ? terminal_input_free_space()
+            : kb_buffer_free_space();
+        if (s_key_evt_shell_chars >= free_space) {
+            s_key_evt_drops++;
+            spin_unlock_irqrestore(&s_key_evt_lock, flags);
+            return -1;
+        }
     }
     if (s_key_evt_count >= KEY_EVENT_QUEUE_SIZE) {
         s_key_evt_drops++;
@@ -334,12 +345,14 @@ int input_push_key_event(const struct key_event *ev)
 int input_pop_key_event_targeted(struct key_event *out,
                                  uint8_t *out_has_target,
                                  uint8_t *out_captured_live,
+                                 uint8_t *out_counts_as_shell_char,
                                  int32_t *out_target_window,
                                  uint32_t *out_target_gen,
                                  uint32_t *out_focus_rev,
                                  uint32_t *out_term_session_gen)
 {
     uint64_t flags;
+    uint8_t was_shell_char;
 
     if (!out)
         return 0;
@@ -350,10 +363,18 @@ int input_pop_key_event_targeted(struct key_event *out,
         return 0;
     }
     *out = s_key_evt_ring[s_key_evt_tail].ev;
+    was_shell_char = s_key_evt_ring[s_key_evt_tail].counts_as_shell_char;
     if (out_has_target)
         *out_has_target = s_key_evt_ring[s_key_evt_tail].has_target;
     if (out_captured_live)
         *out_captured_live = s_key_evt_ring[s_key_evt_tail].captured_live;
+    if (out_counts_as_shell_char) {
+        /* Caller holds the reservation until delivery completes, then calls
+         * input_release_shell_char_reservation(). */
+        *out_counts_as_shell_char = was_shell_char;
+    } else if (was_shell_char && s_key_evt_shell_chars > 0u) {
+        s_key_evt_shell_chars--;
+    }
     if (out_target_window)
         *out_target_window = s_key_evt_ring[s_key_evt_tail].target_window;
     if (out_target_gen)
@@ -362,13 +383,19 @@ int input_pop_key_event_targeted(struct key_event *out,
         *out_focus_rev = s_key_evt_ring[s_key_evt_tail].target_focus_rev;
     if (out_term_session_gen)
         *out_term_session_gen = s_key_evt_ring[s_key_evt_tail].term_session_gen;
-    if (s_key_evt_ring[s_key_evt_tail].counts_as_shell_char &&
-        s_key_evt_shell_chars > 0u)
-        s_key_evt_shell_chars--;
     s_key_evt_tail = (s_key_evt_tail + 1u) % KEY_EVENT_QUEUE_SIZE;
     s_key_evt_count--;
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
     return 1;
+}
+
+void input_release_shell_char_reservation(void)
+{
+    uint64_t flags;
+    spin_lock_irqsave(&s_key_evt_lock, &flags);
+    if (s_key_evt_shell_chars > 0u)
+        s_key_evt_shell_chars--;
+    spin_unlock_irqrestore(&s_key_evt_lock, flags);
 }
 
 void input_reclaim_stale_terminal_events(uint32_t valid_term_session_gen)
@@ -404,6 +431,7 @@ void input_reclaim_stale_terminal_events(uint32_t valid_term_session_gen)
 int input_pop_key_event(struct key_event *out)
 {
     return input_pop_key_event_targeted(out, (uint8_t *)0, (uint8_t *)0,
+                                        (uint8_t *)0,
                                         (int32_t *)0, (uint32_t *)0,
                                         (uint32_t *)0, (uint32_t *)0);
 }
