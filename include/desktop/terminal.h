@@ -53,6 +53,11 @@ int terminal_matches_window(int handle, uint32_t gen);
 /* Is a terminal window currently open? */
 int terminal_is_open(void);
 
+/* 1 if boot terminal_open() failed while a live shell is registered without an
+ * open terminal session, so the live compositor must preserve console keyboard
+ * fallback for unhandled keys not owned by a focused application control. */
+int terminal_needs_console_fallback(void);
+
 /* ---- Output (called from sys_write) ---- */
 
 /* Write a single character to the terminal (handles \n, \b, \r, scroll). */

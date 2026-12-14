@@ -182,6 +182,9 @@ int ctrl_handle_mouse(int window_handle, int32_t cx, int32_t cy,
  * Returns 1 if a control consumed the key, 0 otherwise. */
 int ctrl_handle_key(int window_handle, char key);
 
+/* Returns 1 if the window currently has a focused control, 0 otherwise. */
+int ctrl_has_focused_control(int window_handle);
+
 /* ---- Accessors ---- */
 
 /* Get/set label text */

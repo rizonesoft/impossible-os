@@ -114,6 +114,15 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
 - [/] Textbox layout, clipping, hit-testing, and scroll pullback -> XREF: `06-desktop-foundation/TODO-04-control-library.md §6`
   - Filed as a `Spawned-by` follow-up section in `TODO-04` §6 so §2 stays strictly scoped to the key-event struct and dispatch pipeline.
 
+- [/] [plan] Live compositor cuts off keyboard fallback after terminal creation fails
+  - P2, plan pass at `dc2465b37`, `src/desktop/wm.c:922-946`
+  - Recommendation: Represent failed boot-window creation explicitly and preserve console keyboard delivery in that degraded mode without forwarding keys from focused application controls. Test actual PS/2 and HID delivery after live compositor ownership begins.
+  - Implemented: `terminal_open()` records explicit `term_open_failed` state exposed via `terminal_needs_console_fallback()`, `input_dispatch_targeted()` preserves `keyboard_console_push()` in live degraded mode unless a focused control owns the window (`ctrl_has_focused_control()`), and `test_input_terminal_launch_and_reap_lifecycle()` verifies live PS/2 + USB HID console delivery and focused-control isolation.
+- [/] [plan] Non-character events can exhaust headless type-ahead capacity
+  - P2, plan pass at `dc2465b37`, `src/kernel/drivers/keyboard.c:250-255`
+  - Recommendation: Preserve character capacity under non-character pressure through a bounded headless consumer or an explicit queue admission policy. Add a regression that injects repeated unhandled function keys followed by printable input and Enter before the first stdin read.
+  - Implemented: `input_push_key_event()` reserves the upper half of the 512-slot ring (256 slots, matching `TERM_INPUT_BUF`) for character-producing press events and Alt+F4 when `!input_is_live_desktop()`, and `test_input_key_event_queue_and_dispatch()` verifies 600 unhandled PS/2 F5 events followed by `dir\n` deliver intact.
+
 ## 3. Focus Model and Tab Navigation
 Tab key cycles focus between controls within the focused window.
 

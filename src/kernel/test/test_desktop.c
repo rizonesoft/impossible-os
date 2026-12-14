@@ -2453,6 +2453,33 @@ static void test_input_key_event_queue_and_dispatch(void)
                        "40 headless PS/2 make/break type-ahead pairs deliver intact");
         TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
                        "terminal ring empty after 40 type-ahead chars");
+
+        /* Non-character flood regression: 600 unhandled PS/2 function-key
+         * make events (F5 = 0x3F) followed by printable input and Enter
+         * before the first stdin read must not exhaust headless type-ahead. */
+        keyboard_reset_state();
+        input_set_live_desktop(0);
+        terminal_test_force_open();
+        for (i = 0; i < 600; i++)
+            keyboard_inject_scancode(0x3Fu); /* F5 (ascii == 0) */
+        keyboard_inject_scancode(0x20u); /* 'd' make */
+        keyboard_inject_scancode(0xA0u); /* 'd' break */
+        keyboard_inject_scancode(0x17u); /* 'i' make */
+        keyboard_inject_scancode(0x97u); /* 'i' break */
+        keyboard_inject_scancode(0x13u); /* 'r' make */
+        keyboard_inject_scancode(0x93u); /* 'r' break */
+        keyboard_inject_scancode(0x1Cu); /* Enter make */
+        keyboard_inject_scancode(0x9Cu); /* Enter break */
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'d',
+                       "headless 'd' survives 600 unhandled function keys");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'i',
+                       "headless 'i' survives 600 unhandled function keys");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'r',
+                       "headless 'r' survives 600 unhandled function keys");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'\n',
+                       "headless Enter survives 600 unhandled function keys");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
+                       "terminal ring empty after headless flood command");
         terminal_test_force_close();
     }
 
@@ -2569,8 +2596,12 @@ static void mock_shell_cleanup(uint32_t pid)
     s_mock_shell_last_reaped = pid;
 }
 
+static int s_mock_term_fail_create = 0;
+
 static int mock_term_create_window(void)
 {
+    if (s_mock_term_fail_create)
+        return -1;
     return wm_test_install_window(50, 30, 320, 200);
 }
 
@@ -2870,11 +2901,60 @@ static void test_input_terminal_launch_and_reap_lifecycle(void)
                                 mock_shell_cleanup);
     terminal_test_set_window_creator(mock_term_create_window);
 
-    /* 1. Failed boot terminal_open() must NOT disable console fallback when
-     *    shell_loader_func registers its PID. */
-    terminal_register_shell_pid(42u);
-    TEST_ASSERT_EQ((uint64_t)terminal_is_open(), (uint64_t)0,
-                   "shell PID registration without a terminal window preserves console fallback");
+    /* 1. Failed boot terminal_open() must preserve console fallback even after
+     *    live compositor ownership begins, for both PS/2 and USB HID input,
+     *    without forwarding keys from focused application controls. */
+    {
+        int h_app, tb;
+        s_mock_term_fail_create = 1;
+        TEST_ASSERT_EQ((uint64_t)(int64_t)terminal_open(), (uint64_t)(int64_t)-1,
+                       "simulated boot terminal_open() failure returns -1");
+        s_mock_term_fail_create = 0;
+        s_mock_shell_alive_pid = 42u;
+        terminal_register_shell_pid(42u);
+        TEST_ASSERT_EQ((uint64_t)terminal_is_open(), (uint64_t)0,
+                       "shell PID registration without a terminal window preserves console fallback");
+        TEST_ASSERT_EQ((uint64_t)terminal_needs_console_fallback(), (uint64_t)1,
+                       "degraded boot mode explicitly enables console keyboard fallback");
+
+        /* Live compositor claims ownership with no focused window */
+        input_set_live_desktop(1);
+        keyboard_inject_scancode(0x1Eu);     /* PS/2 'a' */
+        keyboard_inject_hid_key(0x05u, 0x00u); /* USB HID 'b' */
+        (void)input_drain_key_events();
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)(uint8_t)'a',
+                       "live degraded boot delivers PS/2 key to console ring");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)(uint8_t)'b',
+                       "live degraded boot delivers USB HID key to console ring");
+
+        /* Focused app window with no focused control still falls back to console */
+        h_app = wm_test_install_window(20, 20, 200, 120);
+        TEST_ASSERT(h_app >= 0, "installed app window for degraded boot test");
+        wm_test_set_focused(h_app);
+        keyboard_inject_scancode(0x2Eu); /* PS/2 'c' */
+        (void)input_drain_key_events();
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)(uint8_t)'c',
+                       "unfocused-control app window preserves degraded console fallback");
+
+        /* Focused textbox control captures printable keys AND blocks Enter leak */
+        tb = ctrl_create_textbox(h_app, 10, 10, 160, 24);
+        TEST_ASSERT(tb >= 0, "created textbox in app window");
+        ctrl_set_focus(h_app, tb);
+        keyboard_inject_scancode(0x20u); /* PS/2 'd' -> textbox */
+        keyboard_inject_scancode(0x1Cu); /* PS/2 Enter -> must NOT leak to console */
+        keyboard_inject_hid_key(0x08u, 0x00u); /* USB HID 'e' -> textbox */
+        (void)input_drain_key_events();
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)0,
+                       "focused app control never forwards printable or Enter keys to console");
+        TEST_ASSERT_EQ((uint64_t)ctrl_get_text(h_app, tb)[0], (uint64_t)(uint8_t)'d',
+                       "focused textbox received PS/2 'd' during degraded boot");
+        TEST_ASSERT_EQ((uint64_t)ctrl_get_text(h_app, tb)[1], (uint64_t)(uint8_t)'e',
+                       "focused textbox received USB HID 'e' during degraded boot");
+
+        wm_destroy_window(h_app);
+        input_set_live_desktop(0);
+        s_mock_shell_alive_pid = 0u;
+    }
     terminal_test_force_close();
 
     /* 2. Non-live boot-session reset evicts pre-session queued key events so

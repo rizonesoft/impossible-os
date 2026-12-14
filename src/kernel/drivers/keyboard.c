@@ -248,6 +248,17 @@ int input_push_key_event(const struct key_event *ev)
     term_session_gen = terminal_get_input_session_gen();
 
     spin_lock_irqsave(&s_key_evt_lock, &flags);
+    if (!input_is_live_desktop()) {
+        int is_char_press = (ev->pressed && ev->ascii != 0);
+        int is_alt_f4 = (ev->pressed && !ev->extended &&
+                         (ev->modifiers & MOD_ALT) && ev->scancode == 0x3Eu);
+        if (!is_char_press && !is_alt_f4 &&
+            s_key_evt_count >= (KEY_EVENT_QUEUE_SIZE / 2u)) {
+            s_key_evt_drops++;
+            spin_unlock_irqrestore(&s_key_evt_lock, flags);
+            return -1;
+        }
+    }
     if (s_key_evt_count >= KEY_EVENT_QUEUE_SIZE) {
         s_key_evt_drops++;
         spin_unlock_irqrestore(&s_key_evt_lock, flags);

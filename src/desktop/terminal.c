@@ -50,6 +50,7 @@ static uint32_t     term_shell_pid = 0;
 static uint8_t      term_shell_launching = 0;
 static uint8_t      term_shell_failed = 0;
 static uint8_t      term_no_shell_notified = 0;
+static uint8_t      term_open_failed = 0;
 
 #ifdef KERNEL_TESTS
 static int  (*term_test_spawn_fn)(void) = (int (*)(void))0;
@@ -251,6 +252,8 @@ int terminal_open(void)
                                       TERM_PX_WIDTH, TERM_PX_HEIGHT,
                                       WM_DEFAULT_FLAGS);
     if (new_handle < 0) {
+        if (!term_session_active && term_handle < 0)
+            __atomic_store_n(&term_open_failed, 1, __ATOMIC_RELEASE);
         klog(LOG_ERROR, "TERM", "Failed to create window");
         return -1;
     }
@@ -268,6 +271,7 @@ int terminal_open(void)
         term_session_active = 1;
     }
 
+    __atomic_store_n(&term_open_failed, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&term_dirty, 1, __ATOMIC_RELEASE);
     term_window_gen = wm_get_window_generation(new_handle);
     term_handle = new_handle;
@@ -399,6 +403,13 @@ int terminal_matches_window(int handle, uint32_t gen)
 int terminal_is_open(void)
 {
     return (term_session_active || term_handle >= 0) ? 1 : 0;
+}
+
+int terminal_needs_console_fallback(void)
+{
+    return (__atomic_load_n(&term_open_failed, __ATOMIC_ACQUIRE) != 0 &&
+            !term_session_active && term_handle < 0 &&
+            term_has_live_shell()) ? 1 : 0;
 }
 
 int terminal_get_handle(void)
@@ -649,6 +660,7 @@ void terminal_test_bind_window(int handle, uint32_t gen)
     term_session_active = 1;
     __atomic_store_n(&term_shell_failed, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&term_no_shell_notified, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&term_open_failed, 0, __ATOMIC_RELEASE);
     term_window_gen = gen;
     term_handle = handle;
 }

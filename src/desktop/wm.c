@@ -920,15 +920,29 @@ static int input_dispatch_core(struct key_event ev,
     wm_snapshot_focused_target(&focused, &focused_gen, &cur_focus_rev);
 
     if (live) {
+        int console_fallback = terminal_needs_console_fallback();
+
         /* Live desktop: never let a queued key cross a window focus, control
-         * focus, or textbox caret transition, or leak when no window has focus. */
+         * focus, or textbox caret transition, or leak when no window has focus
+         * (except degraded boot console fallback when boot terminal_open()
+         * failed while a live shell is running). */
         if (has_target) {
-            if (target_window < 0 || focused != target_window ||
+            if (focused != target_window ||
                 focused_gen != target_gen || cur_focus_rev != target_focus_rev)
                 return 0;
+            if (target_window < 0 && !console_fallback)
+                return 0;
         }
-        if (focused < 0)
+        if (focused < 0) {
+            if (console_fallback && ev.pressed && ev.ascii != 0) {
+                if (has_target &&
+                    target_term_session_gen != terminal_get_input_session_gen())
+                    return 0;
+                keyboard_console_push(ev.ascii);
+                return 1;
+            }
             return 0;
+        }
 
         if (ev.pressed && ctrl_char != 0 && ctrl_handle_key(focused, ctrl_char))
             return 1;
@@ -942,6 +956,15 @@ static int input_dispatch_core(struct key_event ev,
                 return 1;
             }
             return 0;
+        }
+
+        if (console_fallback && !ctrl_has_focused_control(focused) &&
+            ev.pressed && ev.ascii != 0) {
+            if (has_target &&
+                target_term_session_gen != terminal_get_input_session_gen())
+                return 0;
+            keyboard_console_push(ev.ascii);
+            return 1;
         }
         return 0;
     }

@@ -1011,6 +1011,14 @@ int ctrl_handle_mouse(int window_handle, int32_t cx, int32_t cy,
     return consumed;
 }
 
+int ctrl_has_focused_control(int window_handle)
+{
+    struct ctrl_window *cw = get_ctrl_window(window_handle);
+    if (!cw || cw->focused_id < 0)
+        return 0;
+    return find_control(cw, cw->focused_id) ? 1 : 0;
+}
+
 int ctrl_handle_key(int window_handle, char key)
 {
     struct ctrl_window *cw = get_ctrl_window(window_handle);
