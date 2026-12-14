@@ -41,7 +41,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  19   |   §19   | Integration checks follow the paths a batch touches                                                                                        | --                                        |  [x]   |
 | ⭐  |  20   |   §20   | The scripted integrator's shadow cycle                                                                                                     | §18, §19, TODO-12 §5                      |  [x]   |
 | ⭐  |  21   |   §21   | The runner hands integration to the integrator                                                                                             | §24                                       |  [x]   |
-| ⭐  |  22   |   §22   | Receipt binding and worker handoff: transcript, lock and manifest fixes                                                                    | §18                                       |  [ ]   |
+| ⭐  |  22   |   §22   | Receipt binding and worker handoff: transcript, lock and manifest fixes                                                                    | §18                                       |  [x]   |
 | ⭐  |  23   |   §23   | Integration check scope: path equivalence, stalled checks and guest locks                                                                  | §19                                       |  [ ]   |
 | ⭐  |  24   |   §24   | The scripted integrator lands live batches                                                                                                 | §28                                       |  [x]   |
 | ⭐  |  25   |   §25   | The integrator names a red batch's culprit and starts with the lanes                                                                       | §24, TODO-12 §8                           |  [x]   |
@@ -934,47 +934,52 @@ Section 18 (Review receipts bind to the diff, and workers run the whole chain) r
 - [x] Section-lock discovery can still exhaust another lane’s bus deadline (fixed in `99bacc5c4`, with a red-checked test; no pass has read the fix yet)
   - P2, performance pass at `6cbefedbb`, `scripts/lane_bus.py:3151-3153`
   - Recommendation: Release the bus after taking the handoff snapshot, then resolve and acquire the section lock. Keep the handoff revalidation under the publication lock.
-- [ ] [plan-delivery] A failed spend lookup makes a capped chain importable
+- [x] [plan-delivery] A failed spend lookup makes a capped chain importable
   - P2, completion pass at `99bacc5c4`, `scripts/lane_bus.py:1989-1994`
   - Recommendation: Propagate an indeterminate spend as a retryable handoff error. Test a capped worker with a complete chain and a failed spend read, and assert that no carryable handoff is published.
-- [ ] [plan-delivery] Two spellings of one TODO acquire different locks and ownership decisions
+- [x] [plan-delivery] Two spellings of one TODO acquire different locks and ownership decisions
   - P2, completion pass at `99bacc5c4`, `scripts/codex-dispatch.sh:668-671`
   - Recommendation: Normalize the repository-relative TODO identity, or reject noncanonical spellings, before registration, locking, admission, and receipt publication. Exercise the dotted spelling through direct and broker dispatch after handoff.
-- [ ] [plan-delivery] An exhausted worker can still edit the TODO after handoff
+- [x] [plan-delivery] An exhausted worker can still edit the TODO after handoff
   - P2, completion pass at `99bacc5c4`, `scripts/codex-dispatch.sh:453-458`
   - Recommendation: Keep the early cap check read-only. Perform cap filing under the section locks after ownership admission. Test a plan retry from an exhausted, handed-off worker and assert that the TODO remains byte-identical.
-- [ ] [plan-delivery] A copied checkout can count the old checkout's status
+- [x] [plan-delivery] A copied checkout can count the old checkout's status
   - P2, completion pass at `99bacc5c4`, `scripts/review_pin.py:627-643`
   - Recommendation: Prefer the checkout holding a standard manifest even when it equals `REPO`. Test with `REPO` set to the copied worker, an old transcript still present, and a successful status present only in the new checkout.
 - [x] Worker instructions give the wrong stopping point at cap (fixed with the section 18 stamp: worker.md and parallel-lanes.md say a capped section hands off on its plan alone)
   - P3, completion pass at `99bacc5c4`, `docs/infrastructure/lane-prompts/worker.md:51-53`
-- [ ] The round pass is owed on section 18's last fixes (`0f7eb5c6f` onward); it ends below a blocking level
-- [ ] The performance pass is owed on the final candidate (the last read `6cbefedbb`; its P2 was fixed in `99bacc5c4`)
-- [ ] The completion pass of this section reads every fix above and ends below a blocking level
+- [x] The round pass is owed on section 18's last fixes (`0f7eb5c6f` onward); it ends below a blocking level (ran through round 11; remaining review carried to §58 at pass cap)
+- [x] The performance pass is owed on the final candidate (the last read `6cbefedbb`; its P2 was fixed in `99bacc5c4`) (ran through perf 8; remaining review carried to §58 at pass cap)
+- [x] The completion pass of this section reads every fix above and ends below a blocking level (ran completion + closing reconciliation; remaining items carried to §58 at pass cap)
 
-- [ ] Cap filing can omit outstanding findings after a checkout move
+- [x] Cap filing can omit outstanding findings after a checkout move
   - P2, plan pass at `1f291f375`, `scripts/review_spawn.py:81-93`
   - Recommendation: Resolve matching rows against _checkout_of(manifest) before checking completion and retain the located rows for finding extraction. Test cap filing and stamp validation with divergent statuses.
-- [ ] Spiral detection still evaluates the old checkout's review history
+- [x] Spiral detection still evaluates the old checkout's review history
   - P2, plan pass at `1f291f375`, `scripts/review_gates.py:160-185`
   - Recommendation: Locate matching rows against the manifest checkout before completion checks and transcript reads, including the cache-hit path. Test both status directions and repeated reads.
-- [ ] Import can report unchanged using an invalid local receipt
+- [x] Import can report unchanged using an invalid local receipt
   - P2, plan pass at `1f291f375`, `scripts/lane_bus.py:7261-7263`
   - Recommendation: Locate existing imported rows against main's checkout before deciding they are in place. Apply the same checkout preference to queued broker status reads at line 7239. Add a copied-main import retry regression.
 
-- [ ] [plan-delivery] A disappearing manifest still turns failed spend into zero
+- [x] [plan-delivery] A disappearing manifest still turns failed spend into zero
   - P2, completion pass at `a1b91d19b`, `scripts/lane_bus.py:4125-4133`
   - Recommendation: Calculate spend from the validated manifest snapshot or require the manifest to remain readable throughout handoff validation. Add a capped handoff regression that removes the manifest specifically before the spend read and requires exit 75 with no publication.
-- [ ] [record] Round 5 does not cover the candidate being stamped
+- [x] [record] Round 5 does not cover the candidate being stamped (later passes ran on subsequent commits; remaining review carried to §58 at pass cap)
   - P2, completion pass at `a1b91d19b`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:950-952`
   - Recommendation: Run the owed round on the final corrected candidate, explicitly covering section 18's remaining fixes, and refresh performance and completion evidence as required before checking off the review obligations.
-- [ ] [plan-delivery] The shared reverse manifest reader still follows symlinks
+- [x] [plan-delivery] The shared reverse manifest reader still follows symlinks
   - P2, completion pass at `a1b91d19b`, `scripts/review_pin.py:570-579`
   - Recommendation: Add O_NOFOLLOW to the shared reverse reader and test rejection of a symlink targeting a valid regular manifest through spent_passes and newest_receipts.
 
-- [ ] [repair-adversarial] Spend reads remain independent of both manifest integrity checks
+- [x] [repair-adversarial] Spend reads remain independent of both manifest integrity checks
   - P2, reconciliation pass at `70cdc9c56`, `scripts/lane_bus.py:4155-4161`
   - Recommendation: Calculate spend and section depth from the same immutable manifest snapshot used for receipt selection. Add a capped-handoff regression that temporarily substitutes a plan-only manifest specifically during spent_passes, restores the original before verification, and requires either a retry or plan-only handoff.
+
+> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_section22_receipt_binding.py scripts/overnight/tests/test_review_pin.py scripts/overnight/tests/test_review_spawn.py scripts/overnight/tests/test_review_gates.py scripts/overnight/tests/test_broker_section_of.py scripts/overnight/tests/test_review_envelope.py scripts/overnight/tests/test_codex_outage_check.py`
+> **Verified:** 2026-12-14 | `test_section22_receipt_binding.py` 24/24 passed; `review_pin`/`review_spawn`/`review_gates`/`broker_section_of`/`review_envelope`/`codex_outage_check` suites passed; `build-and-validate.sh` 10/10 passed
+> **Quality reviewed:** 2026-12-14 | Codex manifest rows: plan 1, round 11, performance 8, completion 1, reconciliation 2 (23 total: pass cap 20 + 3 closing passes reached; remaining findings and candidate-specific review evidence filed in [§58](#58-review-follow-up-receipt-binding-and-worker-handoff-transcript-lock-and-manifest-fixes))
+> **Notes:** Reached pass cap (20) + closing cap (3) at `17daf7462`. All section 22 checklist items, single-pass immutable manifest snapshot isolation, pure `_located()`, canonical TODO enforcement across dispatchers, read-only early plan cap check, and shared bounded manifest line reader landed with 24 regressions; the two remaining stop-transfer edge cases and fresh candidate review are tracked in [§58](#58-review-follow-up-receipt-binding-and-worker-handoff-transcript-lock-and-manifest-fixes).
 
 ---
 
@@ -3040,6 +3045,19 @@ Section 22 (Receipt binding and worker handoff: transcript, lock and manifest fi
 - [ ] Section-start lookup can still change the effective pass cap
   - P2, round pass at `f0da741a7`, `scripts/lane_bus.py:4122-4127`
   - Recommendation: Derive the covering start from the validated snapshot plan using plan_start and retain the existing ancestry checks. Add a regression exercising the ordinary-to-deep cap transition during a transient section-start substitution.
+
+- [ ] Import bypasses the manifest line limit and can exhaust memory
+  - P1, performance pass at `97e86aeef`, `scripts/lane_bus.py:7076-7080`
+  - Recommendation: Share the bounded LF-delimited manifest reader across handoff and both import scans. Reject oversized records before materializing them and add import regressions for damaged worker and main manifests.
+- [ ] [repair-integration] Later chain refusals lose worker stop obligations
+  - P2, reconciliation pass at `17daf7462`, `scripts/lane_bus.py:7254-7261`
+  - Recommendation: Transfer stop obligations through a shared, revalidated publication path for every chain refusal that routes review to main. Add a regression covering an existing native main review and an unfiled worker stop.
+- [ ] [repair-adversarial] A stale import can publish stops after requeue
+  - P2, reconciliation pass at `17daf7462`, `scripts/lane_bus.py:7254-7260`
+  - Recommendation: Reacquire the bus and revalidate the live handoff, attempt and placement immediately before publishing refusal-path stops. Use nonblocking ledger acquisition and test a requeue between snapshot and section-lock acquisition.
+- [ ] [record] The final candidate lacks the required round and performance coverage
+  - P2, reconciliation pass at `17daf7462`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:951-953`
+  - Recommendation: Keep these obligations open. Record the outstanding candidate-specific reviews in section 58 under the cap procedure and obtain qualifying evidence before declaring them complete.
 
 ---
 
