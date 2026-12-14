@@ -137,6 +137,19 @@ Replace the fixed 2 MiB first-fit allocator with a growable, SMP-safe heap. Star
 
 > **Implementation note (lane-13, pending Orchestrator build/test/stamp):** Implemented growable SMP-safe kernel heap in `include/kernel/mm/heap.h`, `src/kernel/mm/heap.c`, `src/kernel/main/boot_storage.c`, and `src/kernel/test/test_heap.c`: append-only `struct heap_segment` linked list with embedded per-segment block-start shadow bitmaps (zero static BSS bitmap), initial 256 KiB segment (`pmm_alloc_contiguous(64 + 1)` keeping the single budgeted initial guard page per `task.c:3144`), on-demand request-sized 256 KiB-aligned growth outside `s_heap_lock` at `PASSIVE_LEVEL` only (no extra guard slots, concurrent-grower retry + clean `pmm_free_contiguous` rollback, `[HEAP] grew to %u KiB` log), per-segment isolated free lists so coalescing and `krealloc` never cross segment boundaries, lock-free acquire/release `heap_owns()`, RDRAND-seeded trailing segment canary checked on every `kfree`/`kfree_tagged`/`krealloc` (`HEAP_FAULT_SEGMENT_CANARY`), `heap_apply_registry_config()` wired after `registry_populate_defaults()` reading `HKLM\SYSTEM\Memory\HeapMaxMiB` (default 16 MiB, clamped `[1, 256]` MiB), and 5 new unit tests in `test_heap.c`.
 
+- [ ] Boot still cannot apply a persisted nondefault heap cap
+  - P2, plan pass at `c9e77e19c`, `src/kernel/main/boot_storage.c:1309-1311`
+  - Recommendation: Provide a boot-time configuration source that restores the saved value before final cap publication. Verify a nondefault cap through an actual reboot.
+- [ ] Forced growth and relocation still assume sufficient cap headroom
+  - P3, plan pass at `c9e77e19c`, `src/kernel/test/test_heap.c:514-548`
+  - Recommendation: Run the growth and relocation cases against controlled heap fixtures with sufficient reserved capacity, and separately verify expected refusal under constrained caps.
+- [ ] Tight-rounding regression can pass without exercising growth
+  - P3, plan pass at `c9e77e19c`, `src/kernel/test/test_heap.c:496-503`
+  - Recommendation: Force an existing-block miss before the allocation and assert exactly one additional 512 KiB segment, with the temporary cap still enforced.
+- [ ] The simulated grower does not exercise the required two-CPU checkpoint
+  - P3, plan pass at `c9e77e19c`, `src/kernel/test/test_heap.c:716-733`
+  - Recommendation: Retain the deterministic rollback hook and add a synchronized two-CPU test using passive-level workers coordinated through an IPI. Verify distinct live allocations, ownership visibility on both CPUs and frame reconciliation.
+
 ---
 
 ## 2. Memory Pressure Notifications

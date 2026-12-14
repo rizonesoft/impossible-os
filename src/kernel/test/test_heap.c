@@ -5,9 +5,12 @@
 #ifdef KERNEL_TESTS
 
 #include "kernel/test/test.h"
+#include "kernel/config.h"
 #include "kernel/mm/heap.h"
 #include "kernel/mm/pmm.h"
+#include "kernel/sched/dpc.h"
 #include "kernel/sched/irql.h"          /* KeRaiseIrql / KeLowerIrql for gate test */
+#include "kernel/smp.h"
 #include "kernel/types.h"
 #include "registry.h"
 
@@ -439,18 +442,40 @@ static void test_heap_redzone_exact_fit(void)
     kfree(p2);
 }
 
+/* Round a payload request up to the 256 KiB segment quantum required for a
+ * fresh growth segment (conservative upper bound including metadata). */
+static uint64_t heap_test_growth_need_bytes(size_t payload_sz)
+{
+    uint64_t min_bytes = (uint64_t)payload_sz + 65536ULL;
+    uint64_t quantum   = 256ULL * 1024ULL;
+    return ((min_bytes + quantum - 1ULL) / quantum) * quantum;
+}
+
 /* Test: on-demand dynamic growth into a new segment regardless of prior
- * free-list layout, heap_owns across segments, and intact trailing canaries. */
+ * free-list layout (and clean refusal when cap headroom is insufficient),
+ * heap_owns across segments, and intact trailing canaries. */
 static void test_heap_dynamic_growth_and_isolation(void)
 {
-    uint32_t segs_before = heap_get_segment_count();
+    uint32_t segs_before  = heap_get_segment_count();
     uint64_t total_before = heap_get_total();
-    uint64_t largest = heap_test_largest_free_block();
+    uint64_t max_cap      = heap_get_max();
+    uint64_t largest      = heap_test_largest_free_block();
     /* Requesting at least `largest` requires align16(req + REDZONE_BYTES) > largest,
      * which mathematically misses every existing free block on the first call. */
     size_t   req_sz = (largest >= 32768ULL) ? (size_t)largest : 32768U;
-    uint8_t *p = (uint8_t *)kmalloc(req_sz);
+    uint64_t need_seg = heap_test_growth_need_bytes(req_sz);
+    uint8_t *p;
 
+    if (total_before + need_seg > max_cap) {
+        /* Under a constrained cap (e.g. 1 MiB), growth must refuse cleanly. */
+        p = (uint8_t *)kmalloc(req_sz);
+        TEST_ASSERT(p == NULL, "growth beyond constrained cap returns NULL");
+        TEST_ASSERT_EQ(heap_get_segment_count(), segs_before,
+                       "segment count unchanged under constrained cap");
+        return;
+    }
+
+    p = (uint8_t *)kmalloc(req_sz);
     TEST_ASSERT(p != NULL, "growth-triggering allocation succeeded");
     if (!p)
         return;
@@ -471,9 +496,9 @@ static void test_heap_dynamic_growth_and_isolation(void)
 }
 
 /* Test: oversized single allocation (>= 256 KiB, e.g. IXFS 8 GiB bitmap),
- * tight 504 KiB-in-512 KiB rounding (strictly within prev_max), forced
- * cross-segment krealloc move with tag preservation and zeroed extension,
- * and intact original on cap failure. */
+ * tight 504 KiB-in-512 KiB rounding (strictly within prev_max and forcing a
+ * fresh segment), forced cross-segment krealloc move with tag preservation and
+ * zeroed extension, and intact original on cap failure. */
 static void test_heap_oversized_alloc_and_krealloc(void)
 {
     const size_t sz_504k = 504U * 1024U;
@@ -481,6 +506,7 @@ static void test_heap_oversized_alloc_and_krealloc(void)
     const uint32_t tag   = 0x48454150U; /* 'HEAP' */
     uint64_t prev_max;
     uint64_t total_before;
+    uint32_t segs_before;
     uint64_t p_seg_sz;
     size_t   sz2;
     uint8_t *p504;
@@ -488,29 +514,59 @@ static void test_heap_oversized_alloc_and_krealloc(void)
     uint8_t *p2;
     uint8_t *fail_grow;
 
-    /* 1) Tight rounding check: 504 KiB must fit in a single 512 KiB segment
-     * when exactly 512 KiB of cap headroom remains, without ever raising the
-     * runtime cap above prev_max. */
-    prev_max     = heap_get_max();
-    total_before = heap_get_total();
-    if (total_before + 512ULL * 1024ULL <= prev_max) {
-        (void)heap_test_set_max(total_before + 512ULL * 1024ULL);
-        p504 = (uint8_t *)kmalloc(sz_504k);
-        (void)heap_test_set_max(prev_max);
-        TEST_ASSERT(p504 != NULL,
-                    "504 KiB allocation fits in 512 KiB growth quantum under tight cap");
-        TEST_ASSERT(heap_get_total() <= prev_max,
-                    "tight-rounding growth remained within original cap");
-        if (p504) {
-            p504[0]           = 0x11;
-            p504[sz_504k - 1] = 0x22;
-            kfree(p504);
+    /* 1) Tight rounding check: pin any existing >= 504 KiB free blocks so
+     * kmalloc(504 KiB) MUST grow, then cap headroom to exactly 512 KiB
+     * (never exceeding prev_max) and assert exactly 1 segment (+512 KiB)
+     * was added. */
+    prev_max = heap_get_max();
+    {
+        void *pin[16];
+        uint32_t npin = 0U;
+        uint32_t i;
+
+        while (npin < 16U && heap_test_largest_free_block() >= sz_504k) {
+            void *f = kmalloc(sz_504k);
+            if (!f)
+                break;
+            pin[npin++] = f;
         }
+
+        total_before = heap_get_total();
+        segs_before  = heap_get_segment_count();
+        if (heap_test_largest_free_block() < sz_504k &&
+            total_before + 512ULL * 1024ULL <= prev_max) {
+            (void)heap_test_set_max(total_before + 512ULL * 1024ULL);
+            p504 = (uint8_t *)kmalloc(sz_504k);
+            (void)heap_test_set_max(prev_max);
+            TEST_ASSERT(p504 != NULL,
+                        "504 KiB allocation fits in 512 KiB growth quantum under tight cap");
+            TEST_ASSERT_EQ(heap_get_segment_count(), segs_before + 1U,
+                           "504 KiB tight-cap allocation added exactly 1 new segment");
+            TEST_ASSERT_EQ(heap_get_total(), total_before + 512ULL * 1024ULL,
+                           "504 KiB tight-cap allocation grew by exactly 512 KiB");
+            TEST_ASSERT(heap_get_total() <= prev_max,
+                        "tight-rounding growth remained within original cap");
+            if (p504) {
+                p504[0]           = 0x11;
+                p504[sz_504k - 1] = 0x22;
+                kfree(p504);
+            }
+        }
+
+        for (i = 0U; i < npin; i++)
+            kfree(pin[i]);
     }
 
     /* 2) Tagged 256 KiB allocation -> forced cross-segment krealloc to sz2 >=
      * owning segment's total raw size so neither in-place merge nor same-segment
      * relocation is mathematically possible regardless of free-list layout. */
+    if (heap_test_largest_free_block() < sz1 &&
+        heap_get_total() + heap_test_growth_need_bytes(sz1) > prev_max) {
+        p = (uint8_t *)kmalloc_tagged(sz1, tag);
+        TEST_ASSERT(p == NULL, "256 KiB allocation refuses cleanly under constrained cap");
+        return;
+    }
+
     p = (uint8_t *)kmalloc_tagged(sz1, tag);
     TEST_ASSERT(p != NULL, "kmalloc_tagged(256 KiB) succeeds");
     if (!p)
@@ -543,7 +599,16 @@ static void test_heap_oversized_alloc_and_krealloc(void)
     TEST_ASSERT(p[0] == 0x5A && p[sz1 - 1] == 0xA5,
                 "failed krealloc left original payload intact");
 
-    /* Uncapped krealloc forces move into a different segment. */
+    /* Uncapped krealloc forces move into a different segment when cap headroom
+     * accommodates sz2 (otherwise verifies clean refusal). */
+    if (heap_test_largest_free_block() < sz2 &&
+        heap_get_total() + heap_test_growth_need_bytes(sz2) > prev_max) {
+        p2 = (uint8_t *)krealloc(p, sz2);
+        TEST_ASSERT(p2 == NULL, "relocation beyond constrained cap returns NULL");
+        kfree_tagged(p, tag);
+        return;
+    }
+
     p2 = (uint8_t *)krealloc(p, sz2);
     TEST_ASSERT(p2 != NULL, "krealloc(256 KiB -> cross-segment) succeeds");
     if (!p2) {
@@ -573,6 +638,7 @@ static void test_heap_segment_canary_detection(void)
 }
 
 static uint8_t s_orig_reg_buf[REG_MAX_VALUE_SIZE];
+static boot_args_t s_heap_boot_args;
 
 /* Test: heap maximum cap blocks growth cleanly and live RegSetValueEx writes
  * to HKLM\SYSTEM\Memory\HeapMaxMiB automatically propagate to heap_get_max()
@@ -687,6 +753,20 @@ static void test_heap_max_cap_and_registry(void)
         TEST_ASSERT_EQ(heap_get_max(), expected_8m,
                        "stale generation (32 MiB) ignored cleanly");
         heap_test_set_applied_gen(saved_gen);
+    }
+
+    /* 7) Boot-time cmdline persistence schema (`heap_max_mib=32` accepted and
+     * out-of-range `heap_max_mib=999` rejected by boot_args_parse_cmdline). */
+    {
+        const boot_arg_value_t *bv;
+        boot_args_status_t st = boot_args_parse_cmdline("heap_max_mib=32", &s_heap_boot_args);
+        TEST_ASSERT_EQ(st, BOOT_ARGS_OK, "boot_args_parse_cmdline accepts heap_max_mib=32");
+        bv = boot_args_get(&s_heap_boot_args, "heap_max_mib");
+        TEST_ASSERT(bv != NULL && bv->ival == 32,
+                    "boot_args_get returns parsed heap_max_mib=32");
+        st = boot_args_parse_cmdline("heap_max_mib=999", &s_heap_boot_args);
+        TEST_ASSERT(st != BOOT_ARGS_OK,
+                    "boot_args_parse_cmdline rejects out-of-range heap_max_mib=999");
     }
 
     /* Restore exact original registry state and runtime cap. */
@@ -857,6 +937,168 @@ static void test_heap_irql_no_grow(void)
                    "segment count unchanged at DISPATCH_LEVEL");
 }
 
+/* Test: simultaneous two-CPU kmalloc/kfree via remote AP wake IPI (DPC),
+ * verifying distinct simultaneous live allocations, cross-CPU heap_owns()
+ * visibility, and intact segment canaries after concurrent frees. */
+#define HEAP_SMP_IPI_BATCH 16U
+static volatile uint32_t s_heap_smp_ap_ready;
+static volatile uint32_t s_heap_smp_go;
+static volatile uint32_t s_heap_smp_ap_alloc_done;
+static volatile uint32_t s_heap_smp_free_go;
+static volatile uint32_t s_heap_smp_ap_done;
+static volatile uint32_t s_heap_smp_ap_cpu;
+static volatile uint32_t s_heap_smp_ap_owns_ok;
+static void             *s_heap_smp_ap_ptrs[HEAP_SMP_IPI_BATCH];
+
+static void heap_smp_ipi_dpc_fn(KDPC *dpc, void *ctx, void *arg1, void *arg2)
+{
+    uint32_t i;
+    uint32_t spins = 0U;
+    uint32_t owns_ok = 1U;
+
+    (void)dpc;
+    (void)ctx;
+    (void)arg1;
+    (void)arg2;
+
+    s_heap_smp_ap_cpu = smp_this_cpu()->cpu_id;
+    __atomic_store_n(&s_heap_smp_ap_ready, 1U, __ATOMIC_RELEASE);
+
+    while (!__atomic_load_n(&s_heap_smp_go, __ATOMIC_ACQUIRE) &&
+           spins++ < 50000000U)
+        __asm__ volatile("pause");
+
+    for (i = 0U; i < HEAP_SMP_IPI_BATCH; i++) {
+        uint8_t *p = (uint8_t *)kmalloc(128U);
+        s_heap_smp_ap_ptrs[i] = p;
+        if (p) {
+            p[0]   = (uint8_t)(0xA0U + i);
+            p[127] = (uint8_t)(0x50U + i);
+            if (!heap_owns(p))
+                owns_ok = 0U;
+        }
+    }
+    s_heap_smp_ap_owns_ok = owns_ok;
+    __atomic_store_n(&s_heap_smp_ap_alloc_done, 1U, __ATOMIC_RELEASE);
+
+    spins = 0U;
+    while (!__atomic_load_n(&s_heap_smp_free_go, __ATOMIC_ACQUIRE) &&
+           spins++ < 50000000U)
+        __asm__ volatile("pause");
+
+    for (i = 0U; i < HEAP_SMP_IPI_BATCH; i++) {
+        if (s_heap_smp_ap_ptrs[i]) {
+            kfree(s_heap_smp_ap_ptrs[i]);
+            s_heap_smp_ap_ptrs[i] = (void *)0;
+        }
+    }
+    __atomic_store_n(&s_heap_smp_ap_done, 1U, __ATOMIC_RELEASE);
+}
+
+static void test_heap_smp_ipi_concurrent_alloc(void)
+{
+    static KDPC dpc;
+    uint32_t me = smp_this_cpu()->cpu_id;
+    uint32_t slot;
+    uint32_t spins = 0U;
+    uint32_t i, j;
+    void *bsp_ptrs[HEAP_SMP_IPI_BATCH];
+    uint32_t bsp_ok = 0U;
+    uint32_t ap_ok = 0U;
+    uint32_t cross_owns_ok = 1U;
+    uint32_t distinct_ok = 1U;
+
+    for (slot = 1U; slot < MAX_CPUS; slot++) {
+        if (slot != me && smp_cpu_is_online(slot))
+            break;
+    }
+    if (slot == MAX_CPUS) {
+        TEST_SKIP("no second online CPU for IPI concurrent kmalloc test");
+        return;
+    }
+
+    s_heap_smp_ap_ready      = 0U;
+    s_heap_smp_go            = 0U;
+    s_heap_smp_ap_alloc_done = 0U;
+    s_heap_smp_free_go       = 0U;
+    s_heap_smp_ap_done       = 0U;
+    s_heap_smp_ap_cpu        = 0xFFFFFFFFU;
+    s_heap_smp_ap_owns_ok    = 0U;
+    for (i = 0U; i < HEAP_SMP_IPI_BATCH; i++) {
+        s_heap_smp_ap_ptrs[i] = (void *)0;
+        bsp_ptrs[i] = (void *)0;
+    }
+
+    KeInitializeDpc(&dpc, heap_smp_ipi_dpc_fn, (void *)0);
+    KeSetTargetProcessorDpc(&dpc, (uint8_t)slot);
+    TEST_ASSERT_EQ((uint64_t)KeInsertQueueDpc(&dpc, (void *)0, (void *)0), 1ULL,
+                   "queued remote AP DPC via wake IPI");
+
+    while (!__atomic_load_n(&s_heap_smp_ap_ready, __ATOMIC_ACQUIRE) &&
+           spins++ < 50000000U)
+        __asm__ volatile("pause");
+    TEST_ASSERT_EQ(__atomic_load_n(&s_heap_smp_ap_ready, __ATOMIC_ACQUIRE), 1U,
+                   "target AP entered IPI DPC callback");
+    if (!__atomic_load_n(&s_heap_smp_ap_ready, __ATOMIC_ACQUIRE)) {
+        KeRemoveQueueDpc(&dpc);
+        return;
+    }
+
+    /* Release AP and allocate concurrently on BSP. */
+    __atomic_store_n(&s_heap_smp_go, 1U, __ATOMIC_RELEASE);
+    for (i = 0U; i < HEAP_SMP_IPI_BATCH; i++) {
+        uint8_t *p = (uint8_t *)kmalloc(128U);
+        bsp_ptrs[i] = p;
+        if (p) {
+            p[0]   = (uint8_t)(0x10U + i);
+            p[127] = (uint8_t)(0x20U + i);
+            bsp_ok++;
+            if (!heap_owns(p))
+                cross_owns_ok = 0U;
+        }
+    }
+
+    spins = 0U;
+    while (!__atomic_load_n(&s_heap_smp_ap_alloc_done, __ATOMIC_ACQUIRE) &&
+           spins++ < 50000000U)
+        __asm__ volatile("pause");
+
+    for (i = 0U; i < HEAP_SMP_IPI_BATCH; i++) {
+        if (s_heap_smp_ap_ptrs[i]) {
+            ap_ok++;
+            if (!heap_owns(s_heap_smp_ap_ptrs[i]))
+                cross_owns_ok = 0U;
+            for (j = 0U; j < HEAP_SMP_IPI_BATCH; j++) {
+                if (bsp_ptrs[j] == s_heap_smp_ap_ptrs[i])
+                    distinct_ok = 0U;
+            }
+        }
+    }
+
+    /* Release AP to free concurrently with BSP. */
+    __atomic_store_n(&s_heap_smp_free_go, 1U, __ATOMIC_RELEASE);
+    for (i = 0U; i < HEAP_SMP_IPI_BATCH; i++) {
+        if (bsp_ptrs[i])
+            kfree(bsp_ptrs[i]);
+    }
+
+    spins = 0U;
+    while (!__atomic_load_n(&s_heap_smp_ap_done, __ATOMIC_ACQUIRE) &&
+           spins++ < 50000000U)
+        __asm__ volatile("pause");
+
+    TEST_ASSERT_EQ(s_heap_smp_ap_cpu, slot, "AP callback ran on target CPU");
+    TEST_ASSERT_EQ(bsp_ok, HEAP_SMP_IPI_BATCH, "BSP allocated all 16 concurrent blocks");
+    TEST_ASSERT_EQ(ap_ok, HEAP_SMP_IPI_BATCH, "AP allocated all 16 concurrent blocks");
+    TEST_ASSERT_EQ(distinct_ok, 1U, "BSP and AP live allocations are pairwise distinct");
+    TEST_ASSERT_EQ(s_heap_smp_ap_owns_ok, 1U, "AP heap_owns() saw all AP allocations");
+    TEST_ASSERT_EQ(cross_owns_ok, 1U, "BSP heap_owns() saw all BSP and AP allocations");
+    TEST_ASSERT_EQ(__atomic_load_n(&s_heap_smp_ap_done, __ATOMIC_ACQUIRE), 1U,
+                   "AP completed concurrent kfree");
+    TEST_ASSERT_EQ(heap_test_verify_all_canaries(), 1,
+                   "all segment canaries intact after 2-CPU IPI concurrent alloc/free");
+}
+
 /* Registration */
 void test_register_heap(void)
 {
@@ -883,6 +1125,8 @@ void test_register_heap(void)
                             test_heap_concurrent_grow_race_and_rollback, TEST_CAT_MM);
     test_suite_register_cat("Heap: DISPATCH_LEVEL growth refusal",
                             test_heap_irql_no_grow, TEST_CAT_MM);
+    test_suite_register_cat("Heap: 2-CPU IPI concurrent kmalloc/kfree",
+                            test_heap_smp_ipi_concurrent_alloc, TEST_CAT_MM);
     test_suite_register_cat("Heap: fault-inject kmalloc_fail_next",
                             test_heap_fault_inject_next, TEST_CAT_MM);
     test_suite_register_cat("Heap: fault-inject countdown(N)",

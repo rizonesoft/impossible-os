@@ -57,6 +57,8 @@ static const boot_arg_desc_t k_arg_table[] = {
       0, 0, 0, (void *)0,            "driver verifier flags (CSV or *)" },
     { "boot.allow_unknown", BOOT_ARG_BOOL,    BOOT_ARG_CLASS_NORMAL,   BOOT_ARG_PHASE0,
       0, 1, 0, (void *)0,            "downgrade unknown kernel.* keys to a warning" },
+    { "heap_max_mib",      BOOT_ARG_INT,      BOOT_ARG_CLASS_NORMAL,   BOOT_ARG_PHASE0,
+      0, 256, 0, (void *)0,          "kernel heap max cap in MiB (0 = registry default)" },
 #ifdef KERNEL_TESTS
     /* Degraded-configuration fault injection (TODO-10 S27). Every automated leg
      * this repo runs boots HEALTHY, where the live CPU count equals the present
@@ -615,6 +617,7 @@ void kernel_config_publish(const struct boot_config *cfg)
         k->verifier[BOOT_ARG_STRVAL_CAP] = 0;
     }
     k->cmdline_override_count = a ? a->overridden_count : 0;
+    k->heap_max_mib           = (uint32_t)resolved_ival(a, "heap_max_mib");
 
     /* Publish: every field is written above; the ready flag is RELEASE-stored
      * last so a concurrent reader (AP / late consumer) that observes ready via

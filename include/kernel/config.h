@@ -268,7 +268,7 @@ const boot_args_t *boot_args_parsed(void);
  * ============================================================================ */
 
 #define KERNEL_CONFIG_MAGIC    0x43464731u   /* "CFG1" -- layout sanity guard */
-#define KERNEL_CONFIG_VERSION  1u            /* logged/layout guard; bump on field change */
+#define KERNEL_CONFIG_VERSION  2u            /* logged/layout guard; bump on field change */
 
 typedef struct {
     /* Header -- T31 bulletproofing sanity (magic/version/size verified at use). */
@@ -314,14 +314,15 @@ typedef struct {
     char     verifier[BOOT_ARG_STRVAL_MAX];   /* verifier= CSV, empty if unset */
     uint8_t  cmdline_override_count;           /* CMDLINE keys that beat a BOOTCFG key */
     uint8_t  _pad[3];
+    uint32_t heap_max_mib;                     /* heap_max_mib= boot cap (0 = registry default) */
 } kernel_config_t;
 
-/* Exact ABI size for version 1. Any field add/remove/reorder/repack changes
- * this -- bump KERNEL_CONFIG_VERSION and KERNEL_CONFIG_SIZE_V1 together (a <=N
+/* Exact ABI size for version 2. Any field add/remove/reorder/repack changes
+ * this -- bump KERNEL_CONFIG_VERSION and KERNEL_CONFIG_SIZE_V2 together (a <=N
  * guard would let layout drift silently while the accessor contract changed). */
-#define KERNEL_CONFIG_SIZE_V1 172u
-_Static_assert(sizeof(kernel_config_t) == KERNEL_CONFIG_SIZE_V1,
-    "kernel_config_t layout changed: bump KERNEL_CONFIG_VERSION + KERNEL_CONFIG_SIZE_V1");
+#define KERNEL_CONFIG_SIZE_V2 176u
+_Static_assert(sizeof(kernel_config_t) == KERNEL_CONFIG_SIZE_V2,
+    "kernel_config_t layout changed: bump KERNEL_CONFIG_VERSION + KERNEL_CONFIG_SIZE_V2");
 /* Load-bearing field offsets -- catch a silent reorder/repack of the contract. */
 _Static_assert(__builtin_offsetof(kernel_config_t, magic) == 0,
     "magic must lead the snapshot for the layout-sanity guard");
