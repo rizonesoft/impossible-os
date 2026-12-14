@@ -943,21 +943,18 @@ static int input_dispatch_core(struct key_event ev,
     wm_snapshot_focused_target(&focused, &focused_gen, &cur_focus_rev);
 
     if (event_live) {
-        int console_fallback = terminal_needs_console_fallback();
-
         /* Live desktop: never let a queued key cross a window focus, control
          * focus, or textbox caret transition, or leak when no window has focus
          * (except degraded boot console fallback when boot terminal_open()
-         * failed while a live shell is running). */
+         * failed while a live shell is running). Reject stale targets before
+         * any fallback or control lookup. */
         if (has_target) {
             if (focused != target_window ||
                 focused_gen != target_gen || cur_focus_rev != target_focus_rev)
                 return 0;
-            if (target_window < 0 && !console_fallback)
-                return 0;
         }
         if (focused < 0) {
-            if (console_fallback && ev.pressed && ev.ascii != 0) {
+            if (ev.pressed && ev.ascii != 0 && terminal_needs_console_fallback()) {
                 if (has_target &&
                     target_term_session_gen != terminal_get_input_session_gen())
                     return 0;
@@ -981,8 +978,8 @@ static int input_dispatch_core(struct key_event ev,
             return 0;
         }
 
-        if (console_fallback && !ctrl_has_focused_control(focused) &&
-            ev.pressed && ev.ascii != 0) {
+        if (ev.pressed && ev.ascii != 0 && terminal_needs_console_fallback() &&
+            !ctrl_has_focused_control(focused)) {
             if (has_target &&
                 target_term_session_gen != terminal_get_input_session_gen())
                 return 0;
@@ -993,10 +990,12 @@ static int input_dispatch_core(struct key_event ev,
     }
 
     /* Non-live-desktop mode (or queued boot events captured before live
-     * compositor takeover): allow a focused control to consume printable/delete
-     * input if present, otherwise deliver to the open terminal (covering
-     * boot_desktop's Gallery-over-Terminal headless layout) or console ring. */
-    if (focused >= 0 && ev.pressed && ctrl_char != 0 &&
+     * compositor takeover): capture-time reserved shell characters route
+     * directly to their validated downstream shell destination without being
+     * intercepted by a control focused after capture; unreserved events allow
+     * a focused control to consume printable/delete input if present. */
+    if (!(inout_reserved && *inout_reserved) &&
+        focused >= 0 && ev.pressed && ctrl_char != 0 &&
         ctrl_handle_key(focused, ctrl_char))
         return 1;
 
