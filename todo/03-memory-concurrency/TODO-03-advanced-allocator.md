@@ -145,6 +145,10 @@ Replace the fixed 2 MiB first-fit allocator with a growable, SMP-safe heap. Star
 - [x] Growth reports only when the committed total crosses a new power-of-two size; `heap_get_grow_events` counts every segment (performance P2)
 - [x] Open review items moved to the follow-up -> XREF: section 16 (item: "Verify each carried plan-pass item against the shipped heap")
 
+- [x] [plan-delivery] Segment-index regression bypasses the configured heap cap (fixed: grows only under the configured cap, asserts the total stays within it)
+  - P2, completion pass at `019ba6693`, `src/kernel/test/test_heap.c:1153-1159`
+  - Recommendation: Check the original cap before forcing growth. When headroom is insufficient, verify the existing index and explicitly skip the growth assertion, or use an isolated fixture. Assert that committed bytes never exceed the original cap after cleanup.
+
 ---
 
 ## 2. Memory Pressure Notifications

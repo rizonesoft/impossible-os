@@ -1151,12 +1151,17 @@ static void test_heap_segment_index_and_grow_count(void)
     uint64_t ev0 = heap_get_grow_events();
     uint32_t segs0 = heap_get_segment_count();
     size_t   sz = (size_t)heap_test_largest_free_block() + 4096U;
-    uint64_t prev_max = heap_test_set_max(heap_get_total() + heap_test_growth_bytes_for(sz));
-    void    *p;
+    uint64_t cap = heap_get_max();
+    void    *p = (void *)0;
     int      n;
 
-    p = kmalloc(sz);
-    (void)heap_test_set_max(prev_max);
+    /* Grow only inside the configured cap: a segment cannot be returned, so
+     * a test that raised the cap would leave the heap above its maximum. */
+    if (heap_get_total() + heap_test_growth_bytes_for(sz) <= cap)
+        p = kmalloc(sz);
+    else
+        TEST_SKIP("by-base index: no headroom under the configured cap to grow");
+    TEST_ASSERT(heap_get_total() <= cap, "committed heap stays within the configured cap");
     if (p) {
         TEST_ASSERT_EQ(heap_get_segment_count(), segs0 + 1U, "the request grew one segment");
         TEST_ASSERT_EQ(heap_get_grow_events(), ev0 + 1ULL, "the growth was counted");
