@@ -1869,32 +1869,54 @@ int ui_access_unregister_text_provider(int32_t window_handle, uint32_t window_ge
         return UI_ACCESS_ERR_INVALID;
     }
 
-    uint32_t cutoff_reg_gen = 0u;
-    int has_cutoff = 0;
+    uint32_t target_gens[UI_ACCESS_MAX_TEXT_PROVIDERS];
+    int can_block = uia_can_block_wait(caller_irql);
+    int pending = 0;
 
-    for (;;) {
+    memset(target_gens, 0, sizeof(target_gens));
+
+    /* Capture exact matching (slot, reg_gen) pairs under the initial lock, retire idle
+     * ones immediately, and mark in-flight ones deferred_remove so callback exit retires
+     * them before waking waiters. Subsequent waits match ONLY exact captured reg_gens. */
+    spin_lock_irqsave(&s_uia_lock, &flags);
+    for (i = 0; i < UI_ACCESS_MAX_TEXT_PROVIDERS; i++) {
+        uia_text_provider_t *p = &s_uia->text_providers[i];
+        if (p->active && p->window_handle == window_handle &&
+            (window_gen == 0u || p->window_gen == window_gen)) {
+            p->retiring = 1u;
+            p->pending_replace = 0u;
+            if (p->in_flight > 0u) {
+                p->deferred_remove = 1u;
+                if (!uia_is_self_callback_locked((int)i, caller_irql)) {
+                    target_gens[i] = p->reg_gen;
+                    pending = 1;
+                }
+            } else {
+                p->active = 0u;
+                p->retiring = 0u;
+                p->deferred_remove = 0u;
+                p->fn = (ui_text_surface_provider_fn)0;
+                p->ctx = (void *)0;
+                p->reg_gen = 0u;
+            }
+        }
+    }
+    spin_unlock_irqrestore(&s_uia_lock, flags);
+
+    while (pending) {
         uia_drain_waiter_t waiter;
         int need_wait = 0;
-        int can_block = uia_can_block_wait(caller_irql);
 
+        pending = 0;
         spin_lock_irqsave(&s_uia_lock, &flags);
-        if (!has_cutoff) {
-            cutoff_reg_gen = s_uia->next_prov_gen;
-            has_cutoff = 1;
-        }
         for (i = 0; i < UI_ACCESS_MAX_TEXT_PROVIDERS; i++) {
-            uia_text_provider_t *p = &s_uia->text_providers[i];
-            if (p->active && p->window_handle == window_handle &&
-                (window_gen == 0u || p->window_gen == window_gen) &&
-                (int32_t)(p->reg_gen - cutoff_reg_gen) <= 0) {
-                p->retiring = 1u;
-                p->pending_replace = 0u;
-                if (p->in_flight > 0u) {
-                    /* Always mark deferred_remove so callback exit completes retirement
-                     * of THIS exact reg_gen before waking waiters; cross-CPU callers wait
-                     * on a private stack-allocated event and never touch newer reg_gens. */
-                    p->deferred_remove = 1u;
-                    if (!uia_is_self_callback_locked((int)i, caller_irql) && !need_wait) {
+            if (target_gens[i] == 0u)
+                continue;
+            {
+                uia_text_provider_t *p = &s_uia->text_providers[i];
+                if (p->active && p->reg_gen == target_gens[i] && p->in_flight > 0u) {
+                    pending = 1;
+                    if (!need_wait) {
                         need_wait = 1;
                         if (can_block) {
                             event_init(&waiter.ev, "uia_unreg_wait", EVENT_MANUAL_RESET, 0);
@@ -1903,24 +1925,20 @@ int ui_access_unregister_text_provider(int32_t window_handle, uint32_t window_ge
                         }
                     }
                 } else {
-                    p->active = 0u;
-                    p->retiring = 0u;
-                    p->deferred_remove = 0u;
-                    p->fn = (ui_text_surface_provider_fn)0;
-                    p->ctx = (void *)0;
-                    p->reg_gen = 0u;
+                    target_gens[i] = 0u;
                 }
             }
         }
         spin_unlock_irqrestore(&s_uia_lock, flags);
 
         if (!need_wait)
-            return UI_ACCESS_OK;
+            break;
         if (can_block)
             event_wait(&waiter.ev);
         else
             __builtin_ia32_pause();
     }
+    return UI_ACCESS_OK;
 }
 
 /* ---- Full & per-window tree rebuild ---- */
@@ -2292,17 +2310,27 @@ uint32_t ui_access_rebuild_window(int32_t window_handle)
                     dest_custom_count = uia_collect_custom_preorder_locked(
                         s_uia->nodes, s_uia->stage_nodes[old_dest_wslot].id, 1, foc_wh, 2u,
                         s_uia->dest_custom_saved, s_uia->dest_custom_saved_meta);
-                    /* Preserve B's cached text surface ONLY if its provider reg_gen is still live. */
-                    for (i = 0; i < UI_ACCESS_MAX_NODES; i++) {
-                        const ui_node_t *tn = &s_uia->nodes[i];
-                        if (tn->active &&
-                            tn->owner_kind == UI_OWNER_TEXT_SURFACE &&
-                            tn->window_handle == foc_wh &&
-                            tn->window_gen == foc_gen &&
-                            uia_provider_still_matches_locked(foc_wh, foc_gen, tn->item_gen)) {
-                            s_uia->dest_saved_text_surf = *tn;
-                            dest_has_saved_text = 1;
-                            break;
+                    /* Preserve B's cached text surface by inspecting B's direct children via O(1)
+                     * slot lookups (never scanning all 1,280 nodes). */
+                    {
+                        ui_node_id_t ch = s_uia->nodes[old_dest_wslot].first_child_id;
+                        uint32_t guard = 0u;
+                        while (ch != UI_NODE_ID_NONE && guard < UI_ACCESS_MAX_NODES) {
+                            int cs = uia_find_slot_locked(ch);
+                            const ui_node_t *tn;
+                            if (cs < 0)
+                                break;
+                            tn = &s_uia->nodes[cs];
+                            if (tn->owner_kind == UI_OWNER_TEXT_SURFACE &&
+                                tn->window_handle == foc_wh &&
+                                tn->window_gen == foc_gen &&
+                                uia_provider_still_matches_locked(foc_wh, foc_gen, tn->item_gen)) {
+                                s_uia->dest_saved_text_surf = *tn;
+                                dest_has_saved_text = 1;
+                                break;
+                            }
+                            ch = tn->next_sibling_id;
+                            guard++;
                         }
                     }
                 }
