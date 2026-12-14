@@ -28,7 +28,6 @@
 #define MAX_ICONS       64
 #define MAX_SIZES       16
 #define MAX_NAME_LEN    64
-#define IRES_NAME_TABLE_MAX 4096
 
 /* ---- IRES file header (16 bytes) ---- */
 
@@ -218,17 +217,13 @@ int main(int argc, char **argv)
 
     /* ---- Build name string table ---- */
 
-    char name_table[IRES_NAME_TABLE_MAX];
+    char name_table[4096];
     uint32_t name_table_size = 0;
     uint16_t name_offsets[MAX_ICONS];
 
     for (int i = 0; i < icon_count; i++) {
         name_offsets[i] = (uint16_t)name_table_size;
         int len = (int)strlen(icons[i].name) + 1;  /* include null terminator */
-        if (name_table_size + (uint32_t)len > sizeof(name_table)) {
-            fprintf(stderr, "Error: name table exceeds %zu bytes\n", sizeof(name_table));
-            return 1;
-        }
         memcpy(name_table + name_table_size, icons[i].name, len);
         name_table_size += len;
     }
@@ -280,7 +275,7 @@ int main(int argc, char **argv)
     hdr.magic      = IRES_MAGIC;
     hdr.version    = IRES_VERSION;
     hdr.icon_count = (uint16_t)icon_count;
-    hdr.size_count = SIZE_COUNT;
+    hdr.size_count = (uint8_t)SIZE_COUNT;
     hdr.file_size  = total_file_size;
     fwrite(&hdr, sizeof(hdr), 1, fp);
 

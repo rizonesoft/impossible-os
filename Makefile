@@ -856,11 +856,6 @@ $(BUILD_DIR)/tools/irespack: tools/irespack.c
 	$(HOST_CC) -O2 -o $@ $< -lm -Itools
 	@echo "[TOOL] $@ built"
 
-$(BUILD_DIR)/tools/mkfs-ixfs: tools/mkfs-ixfs.c
-	@mkdir -p $(BUILD_DIR)/tools
-	$(HOST_CC) -O2 -o $@ $<
-	@echo "[TOOL] $@ built"
-
 $(BUILD_DIR)/tools/firmware-tables-decode: tools/firmware-tables-decode.c
 	@mkdir -p $(BUILD_DIR)/tools
 	$(HOST_CC) -O2 -o $@ $<
@@ -1197,8 +1192,8 @@ sysroot-cursors: $(SYSROOT)/$(CURSOR_GUEST_DIR)/.stamp
 ## sysroot-icons: Pack color icons into IRES archive → sysroot
 $(SYSROOT)/Impossible/Icons/icons.ires: $(ICON_SRCS) host-tools | $(SYSROOT)/.dirs-stamp
 	@if [ -n "$(ICON_SRCS)" ]; then \
-		$(BUILD_DIR)/tools/irespack $(BUILD_DIR)/icons.ires resources/icons/color 2>&1 && \
-		cp $(BUILD_DIR)/icons.ires $@ && \
+		$(BUILD_DIR)/tools/irespack $(BUILD_DIR)/icons.ires resources/icons/color 2>&1; \
+		cp $(BUILD_DIR)/icons.ires $@; \
 		echo "[ASSETS] icons.ires packed and copied"; \
 	else \
 		echo "[ASSETS] No color icons found — skipping icons.ires"; \
@@ -1427,7 +1422,7 @@ EFI_OFFSET  := 1048576
 system-disk: $(SYSTEM_DISK)
 
 $(SYSTEM_DISK): $(KERNEL_BIN) $(UEFI_EFI) $(SIGN_STAMP) \
-                tools/make-system-disk.c $(BUILD_DIR)/tools/mkfs-ixfs scripts/stage-esp-loader.sh scripts/secure-boot/shim-hash-check.sh \
+                tools/make-system-disk.c tools/mkfs-ixfs.c scripts/stage-esp-loader.sh scripts/secure-boot/shim-hash-check.sh \
                 $(SYSROOT)/hello.exe
 	@echo "[DISK] Building system disk..."
 	@# The image is built as $@.new and published by one rename under the image
@@ -1439,6 +1434,7 @@ $(SYSTEM_DISK): $(KERNEL_BIN) $(UEFI_EFI) $(SIGN_STAMP) \
 	@rm -f $@.new $@.new.info
 	@mkdir -p $(BUILD_DIR)/tools
 	$(HOST_CC) -O2 -o $(BUILD_DIR)/tools/make-system-disk tools/make-system-disk.c
+	$(HOST_CC) -O2 -o $(BUILD_DIR)/tools/mkfs-ixfs tools/mkfs-ixfs.c
 	@# Step 1: Create GPT image with partition table (EFI + BlackBox + IXFS)
 	$(BUILD_DIR)/tools/make-system-disk -o $@.new -s $(SYSTEM_DISK_SIZE) --efi-size $(EFI_SIZE) --ab
 	@# Step 2: Format EFI partition as FAT32 and copy boot files

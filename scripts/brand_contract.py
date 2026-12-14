@@ -15,24 +15,16 @@ host converter, the asset validator, the installers) validates against this file
 none of them keeps its own copy of a list or a limit.
 """
 import argparse
-import concurrent.futures
-import copy
-import ctypes
+import ast
 import hashlib
 import json
 import os
-import queue
 import re
-import shlex
-import shutil
-import signal
 import stat
 import struct
 import subprocess
 import sys
 import tempfile
-import threading
-import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -41,15 +33,16 @@ CONTRACT = "docs/design/brand-contract.json"
 SCHEMA = 1
 UINT32_MAX = 2**32 - 1
 XCUR_ART_MAX_AXIS = 256  # Existing source-art bound, including unselected frames.
-# Behaviour the published rules describe is pinned; constants, enums, layouts, extents and
-# arrays are evaluated by the compiler (section 17). Each function here is read as a whole
-# (line-spliced, comments stripped, whitespace collapsed) and compared with the digest it had
-# when the selection/precedence rules below were derived from it.
+# Behaviour the published rules describe is pinned, data is parsed. Each function here is read
+# as a whole (comments stripped, whitespace collapsed) and compared with the digest it had when
+# the rules below were derived from it; any edit refuses generation until the rules are
+# re-derived and the digest updated with them. Data (name tables, enums, size and file lists,
+# #define values) is read with strict grammars instead, so adding an icon never touches a pin.
 BEHAVIOUR_PINS = {
-    ("src/kernel/drivers/cursor.c", "xcur_parse"): "85fe1e6fd3d403106978aa3d0d0b4b97b92e23824a17a286b3e39e9823f5f5ee",   # frame selection, the per-frame checks (Q65)
+    ("src/kernel/drivers/cursor.c", "xcur_parse"): "de1657ac5c7a88f1b305a33da941606f48d007c93330ce8ea67603fb0e1df305",   # frame selection, the per-frame checks (Q65)
     ("src/kernel/drivers/cursor.c", "cursor_init"): "9ca6360ec3071456fb426591291e6b4a01ecc844112dcf9f2673fa17109650c6",  # per-shape target lifetime and fallback
-    ("src/kernel/icon_store.c", "ires_load"): "ed1a8e2f0ea156bbed92bcdf886a6e6a9d61ab56516916d9a0600d96e947e568",        # the archive byte bound and the size-count clamp
-    ("tools/irespack.c", "main"): "01384fb57dfe631744b37e31ab73c482ae80d85dc2cf7e8d0e03ee1a32ec220f",                    # which sizes the packer reads and writes, names, layout
+    ("src/kernel/icon_store.c", "ires_load"): "48e04c975b714e9ba13a47fccd584a690026b57f478626cad0b438c0c73b5e17",        # the archive byte bound and the size-count clamp
+    ("tools/irespack.c", "main"): "d18117748c455d25914f1af253755a573af8d7ddc056914c8b02dcb026d22138",                    # which sizes the packer reads and writes, names, layout
     ("src/kernel/drivers/cursor.c", "xcur_load"): "fb4de2a8763151d8e653014dd3c1201a26c37f1ee45669702e6a2c96796d595f",    # how many bytes reach the parser (read_prefix_bytes)
     ("tools/irespack.c", "is_known_icon"): "f417d46570fc43a5429f88eed1d1fbe55e06e13f3d2082f3db5d7cfaa94ca6ec",           # packer membership is accepted_icons[] up to its NULL
     ("src/kernel/icon_store.c", "icon_get_by_name"): "91cb599d74b12df328681e5539f2936fe8c96dd77308ec8ec8a83ecdc000d76a",  # lookup precedence (the published `lookup`)
@@ -77,90 +70,36 @@ class ContractError(Exception):
     """A source the contract is read from is missing, unparsable or breaks a published limit."""
 
 
-class ToolchainError(ContractError):
-    """A required host compiler or LLVM tool is unavailable."""
-
-
 # ---------------------------------------------------------------- reading the tree
 
 class Tree:
     """The files a contract is generated from: the working tree, or the git index (--staged)."""
 
-    def __init__(self, root: Path, staged: bool = False, deadline: float | None = None):
-        self.root, self.staged, self.deadline = Path(root), staged, deadline
+    def __init__(self, root: Path, staged: bool = False):
+        self.root, self.staged = Path(root), staged
         self._cache = {}
 
-    def _budget(self, label: str, default: float = 120.0) -> float:
-        if self.deadline is None:
-            return default
-        rem = self.deadline - time.monotonic()
-        if rem <= 0:
-            raise ContractError(f"{label}: deadline exceeded")
-        return min(default, rem)
-
     def _git(self, *args: str) -> bytes:
-        label = f"git {' '.join(args[:2])}"
-        rc, stdout, stderr = _run_bounded_bytes(
-            ["git", "-C", str(self.root), *args],
-            timeout=120, deadline=self.deadline, label=label,
-        )
-        if rc:
-            raise ContractError(f"{label}: {stderr.decode(errors='replace').strip()}")
-        return stdout
+        try:
+            return subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True,
+                                  timeout=120).stdout
+        except subprocess.CalledProcessError as error:
+            raise ContractError(f"git {' '.join(args[:2])}: {error.stderr.decode(errors='replace').strip()}") from None
 
     def exists(self, rel: str) -> bool:
         if self.staged:
             return bool(self._git("ls-files", "--cached", "--", rel).strip())
         return (self.root / rel).exists()
 
-    def prefetch(self, rels: list) -> None:
-        """Batch-load staged index blobs in one supervised git cat-file --batch call."""
-        if not self.staged:
-            return
-        missing = [r for r in dict.fromkeys(rels) if r not in self._cache and "\n" not in r and "\r" not in r]
-        if not missing:
-            return
-        rc, stdout, _stderr = _run_bounded_bytes(
-            ["git", "-C", str(self.root), "cat-file", "--batch"],
-            stdin_bytes=("".join(f":{r}\n" for r in missing)).encode("utf-8"),
-            timeout=120, deadline=self.deadline, label="git cat-file --batch",
-        )
-        if rc != 0:
-            return
-        pos, total = 0, len(stdout)
-        for rel in missing:
-            nl = stdout.find(b"\n", pos)
-            if nl < 0:
-                break
-            hdr = stdout[pos:nl].decode("utf-8", errors="replace")
-            pos = nl + 1
-            if hdr.endswith(" missing") or hdr.endswith(" ambiguous"):
-                continue
-            parts = hdr.split()
-            if len(parts) < 3 or not parts[2].isdigit():
-                break
-            obj_type, size = parts[1], int(parts[2])
-            if pos + size > total:
-                break
-            data = stdout[pos:pos + size]
-            pos += size
-            if pos < total and stdout[pos:pos + 1] == b"\n":
-                pos += 1
-            if obj_type == "blob":
-                self._cache[rel] = data
-
     def read_bytes(self, rel: str) -> bytes:
         if rel in self._cache:
             return self._cache[rel]
         if self.staged:
-            rc, stdout, _stderr = _run_bounded_bytes(
-                ["git", "-C", str(self.root), "show", f":{rel}"],
-                timeout=120, deadline=self.deadline, label=f"git show :{rel}",
-            )
-            if rc:
+            proc = subprocess.run(["git", "-C", str(self.root), "show", f":{rel}"], capture_output=True, timeout=120)
+            if proc.returncode:
                 raise ContractError(f"{rel}: missing from the index")
-            self._cache[rel] = stdout
-            return stdout
+            self._cache[rel] = proc.stdout
+            return proc.stdout
         path = self.root / rel
         if not path.is_file():
             raise ContractError(f"{rel}: missing")
@@ -187,17 +126,14 @@ class Tree:
         args = ["grep", "-l", "-F", "-z", "-e", needle]
         args += ["--cached"] if self.staged else ["--untracked"]
         try:
-            rc, stdout, stderr = _run_bounded_bytes(
-                ["git", "-C", str(self.root), *args, "--", *rel_dirs],
-                timeout=120, deadline=self.deadline, label="git grep",
-            )
-        except OSError as error:
+            proc = subprocess.run(["git", "-C", str(self.root), *args, "--", *rel_dirs], capture_output=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as error:
             raise ContractError(f"git grep: {error}") from None
-        if rc in (0, 1) and not stderr:
-            found = [p for p in stdout.decode().split("\0") if p and p.endswith(suffixes)]
+        if proc.returncode in (0, 1) and not proc.stderr:
+            found = [p for p in proc.stdout.decode().split("\0") if p and p.endswith(suffixes)]
             return sorted(found)
         if self.staged:
-            raise ContractError(f"git grep: {stderr.decode(errors='replace').strip()}")
+            raise ContractError(f"git grep: {proc.stderr.decode(errors='replace').strip()}")
         return [rel for d in rel_dirs for rel in self.files(d, suffixes) if needle in self.read_text(rel)]
 
     def files(self, rel_dir: str, suffixes: tuple) -> list:
@@ -215,29 +151,26 @@ class Tree:
         return sorted(found)
 
 
-# ---------------------------------------------------------------- C source & compiler extraction
+# ---------------------------------------------------------------- C source helpers
 
-def strip_c_comments(text: str, *, preserve_newlines: bool = False) -> str:
-    """Linear O(n) C comment stripper preserving string and character literals.
-    When preserve_newlines is True, block comments are replaced with their newline count
-    so 1-based source line numbers match compiler linemarkers."""
-    if not preserve_newlines:
-        text = text.replace("\\\n", "")
+def strip_c_comments(text: str) -> str:
+    """Remove /* */ and // comments, keeping string literals intact. A line continuation is refused:
+    C splices it before comments are removed, which this reader does not model."""
+    if "\\\n" in text:
+        raise ContractError("a backslash line continuation in a C source the contract reads")
     out, i, n = [], 0, len(text)
     while i < n:
         c = text[i]
-        if c in ('"', "'"):
-            quote = c
+        if c == '"':
             j = i + 1
-            while j < n and text[j] != quote:
+            while j < n and text[j] != '"':
                 j += 2 if text[j] == "\\" else 1
             out.append(text[i:j + 1])
             i = j + 1
         elif text.startswith("/*", i):
             j = text.find("*/", i + 2)
-            end = n if j < 0 else j + 2
-            out.append("\n" * text[i:end].count("\n") if preserve_newlines else " ")
-            i = end
+            i = n if j < 0 else j + 2
+            out.append(" ")
         elif text.startswith("//", i):
             j = text.find("\n", i)
             i = n if j < 0 else j
@@ -247,1452 +180,158 @@ def strip_c_comments(text: str, *, preserve_newlines: bool = False) -> str:
     return "".join(out)
 
 
+def c_entries(block: str) -> list:
+    """The comma-separated entries of an initializer, split outside string literals, stripped, empties dropped."""
+    entries, cur, i, n = [], [], 0, len(block)
+    while i < n:
+        c = block[i]
+        if c == '"':
+            j = i + 1
+            while j < n and block[j] != '"':
+                j += 2 if block[j] == "\\" else 1
+            cur.append(block[i:j + 1])
+            i = j + 1
+            continue
+        if c == ",":
+            entries.append("".join(cur).strip())
+            cur = []
+        else:
+            cur.append(c)
+        i += 1
+    entries.append("".join(cur).strip())
+    return [e for e in entries if e]
+
+
 SINGLE_LITERAL = re.compile(r'"(?:[^"\\]|\\.)*"')
+
+
+def literal_entries(block: str, what: str) -> list:
+    """Every entry must be exactly one string literal: two adjacent literals (a missing comma) are
+    concatenated by C, shifting every later entry, so they are refused rather than read."""
+    out = []
+    for entry in c_entries(block):
+        if not SINGLE_LITERAL.fullmatch(entry):
+            raise ContractError(f"{what}: entry {entry[:40]!r} is not exactly one string literal (a missing comma?)")
+        out.append(decode_literal(entry, what))
+    return out
+
+
+
+def initializer(text: str, name: str, rel: str) -> str:
+    """The body of `... name[...] = { ... };`."""
+    m = re.search(r"\b" + re.escape(name) + r"\s*\[[^\]]*\]\s*=\s*\{(.*?)\};", text, re.S)
+    if not m:
+        raise ContractError(f"{rel}: cannot find the initializer of {name}[]")
+    return m.group(1)
+
+
+def array_size(text: str, decl: str, rel: str) -> str:
+    m = re.search(re.escape(decl) + r"\s*\[([^\]]+)\]", text)
+    if not m:
+        raise ContractError(f"{rel}: cannot find {decl}[...]")
+    return m.group(1).strip()
+
+
+_INT_OPS = {ast.Add: lambda a, b: a + b, ast.Mult: lambda a, b: a * b}
+
+
+def int_expr(expr: str, where: str) -> int:
+    """A C integer constant expression of literals and + - * / only (as #defines and array bounds use)."""
+    expr = expr.strip()
+    if re.search(r"\b0[0-9]", expr):
+        raise ContractError(f"{where}: {expr!r} has a leading-zero (octal) literal")
+
+    def ev(node):
+        if isinstance(node, ast.Expression):
+            return ev(node.body)
+        if isinstance(node, ast.Constant) and type(node.value) is int:
+            return node.value
+        if isinstance(node, ast.BinOp) and type(node.op) in _INT_OPS:
+            value = _INT_OPS[type(node.op)](ev(node.left), ev(node.right))
+            if value > 2**31 - 1:
+                raise ValueError("intermediate beyond 2^31-1, where C int widths differ")
+            return value
+        raise ValueError(type(node).__name__)
+    try:
+        return ev(ast.parse(expr, mode="eval"))
+    except (SyntaxError, ValueError):
+        raise ContractError(f"{where}: {expr!r} is not a plain integer expression") from None
+
+
+# Every array the contract reads must be declared exactly like this (whitespace aside): an explicit
+# bound, a different element type or a second declaration would change what C compiles from what
+# the reader parses, so any other form is refused.
+DECLARATIONS = {
+    ("src/kernel/icon_store.c", "icon_names"): "static const char *icon_names[ICON_TOTAL_COUNT] = {",
+    ("include/generated/fluent_codepoints.h", "icon_codepoints"): "static const uint32_t icon_codepoints[ICON_MONO_COUNT] = {",
+    ("tools/irespack.c", "accepted_icons"): "static const char *accepted_icons[] = {",
+    ("tools/irespack.c", "supported_sizes"): "static const uint16_t supported_sizes[] = {",
+    ("src/kernel/drivers/cursor.c", "cursor_filenames"): "static const char *cursor_filenames[CURSOR_COUNT] = {",
+}
+# The IRES wire structs the packer writes and the loader reads: identical on both sides, and as
+# the full-pack budget in generate() was derived from them.
+LAYOUT_FILES = ("tools/irespack.c", "src/kernel/icon_store.c")
+LAYOUT_PINS = {
+    "ires_header_t": "6b11312bf07df9733396fd969330fc1a1d55fdba1c3bb2e92cf575df9e8d8c5d",
+    "ires_size_entry_t": "ef4eb8fdf4b98f6ec1ad131f7f4e527760977a945682c521045081864ed21307",
+    "ires_index_entry_t": "1155e17d3d8dc52204f3c4970dcf73bbcdebc26bd4210e73c3aaefb9ecc0341d",
+}
+# Structs on one side whose array extents bound a published limit (sizes per icon, icons per pack).
+EXTENT_PINS = {
+    ("src/kernel/icon_store.c", "ires_icon_size_t"): "cc3961699ef0c96c3fa3e201d8efe8e7eed309dd33bac5607a990811b7f35382",
+    ("src/kernel/icon_store.c", "ires_icon_t"): "c88e8853f76f61cc937545cfab029aafe83c5cd4ed7d600c98490e798fe65e9e",
+    ("tools/irespack.c", "icon_data_t"): "8cd9fe04574fd702227e5c7cc26832cad35e9332b96b75304e9d8161fbee0831",
+}
+# Loader tables sized by a published limit: exactly this declaration, once.
+EXTENT_LINES = {
+    "src/kernel/icon_store.c": ("static uint16_t ires_sizes[IRES_MAX_SIZES];", "static ires_icon_t ires_icons[IRES_COLOR_COUNT];"),
+}
 # Make variables the contract reads: exactly one plain `:=` assignment each, nothing appended.
 MAKE_VARIABLES = ("CURSOR_SRCS", "CURSOR_GUEST_DIR")
 
 
-_TOOL_CACHE: dict[tuple[str, str], str] = {}
-_WHICH_QUEUE: queue.Queue | None = None
-_WHICH_INIT_LOCK = threading.Lock()
-
-
-def _which_scan(name: str, path_env: str, deadline: float | None, is_cancelled) -> str | None:
-    if os.path.sep in name:
-        if deadline is not None and time.monotonic() >= deadline:
-            raise ContractError(f"{name}: extraction deadline exceeded while resolving executable")
-        return name if (os.path.isfile(name) and os.access(name, os.X_OK)) else None
-    for idx, directory in enumerate(path_env.split(os.pathsep)):
-        if is_cancelled():
-            return None
-        if deadline is not None and (idx & 63) == 0 and time.monotonic() >= deadline:
-            raise ContractError(f"{name}: extraction deadline exceeded while resolving executable")
-        if not directory:
-            directory = "."
-        cand = os.path.join(directory, name)
-        if os.path.isfile(cand) and os.access(cand, os.X_OK):
-            return cand
-    return None
-
-
-def _which_worker(q: queue.Queue) -> None:
-    """Persistent daemon worker for deadline-bounded executable discovery so a single stalled
-    filesystem stat/access call on a slow mount cannot overrun the extraction deadline."""
-    while True:
-        name, path_env, cache_key, deadline, lock, state, done = q.get()
-        try:
-            res = _which_scan(name, path_env, deadline, lambda: state["cancelled"])
-        except BaseException as exc:
-            with lock:
-                state["exc"] = exc
-            done.set()
-            continue
-        with lock:
-            if not state["cancelled"]:
-                if res is not None and cache_key is not None:
-                    _TOOL_CACHE[cache_key] = res
-                state["result"] = res
-        done.set()
-
-
-def _get_which_queue() -> queue.Queue:
-    global _WHICH_QUEUE
-    with _WHICH_INIT_LOCK:
-        if _WHICH_QUEUE is None:
-            q: queue.Queue = queue.Queue()
-            for idx in range(4):
-                threading.Thread(
-                    target=_which_worker, args=(q,),
-                    name=f"bc-which-{idx}", daemon=True,
-                ).start()
-            _WHICH_QUEUE = q
-        return _WHICH_QUEUE
-
-
-def _which_bounded(name: str, *, deadline: float | None = None) -> str | None:
-    """Resolve executable `name` (explicit path or PATH search) within `deadline`. When a
-    deadline is active, uncached filesystem checks run on persistent daemon workers so even a
-    single stalled stat/access call cannot overrun the caller's budget."""
-    if not name:
-        return None
-    if deadline is not None and time.monotonic() >= deadline:
-        raise ContractError(f"{name}: extraction deadline exceeded while resolving executable")
-    explicit = os.path.sep in name
-    if not explicit:
-        path_env = os.environ.get("PATH", os.defpath)
-        cache_key: tuple[str, str] | None = (path_env, name)
-        cached = _TOOL_CACHE.get(cache_key)
-        if cached is not None:
-            return cached
-    else:
-        path_env = ""
-        cache_key = None
-    if deadline is None:
-        res = _which_scan(name, path_env, None, lambda: False)
-        if res is not None and cache_key is not None:
-            _TOOL_CACHE[cache_key] = res
-        return res
-    lock = threading.Lock()
-    state: dict = {"cancelled": False, "result": None}
-    done = threading.Event()
-    _get_which_queue().put((name, path_env, cache_key, deadline, lock, state, done))
-    rem = max(0.0, deadline - time.monotonic())
-    done.wait(timeout=rem)
-    with lock:
-        if not done.is_set():
-            state["cancelled"] = True
-            raise ContractError(f"{name}: extraction deadline exceeded while resolving executable")
-        if "exc" in state:
-            raise state["exc"]
-        return state["result"]
-
-
-def _find_tool(candidates: tuple, label: str, *, deadline: float | None = None) -> str:
-    for name in candidates:
-        path = _which_bounded(name, deadline=deadline)
-        if path:
-            return path
-    raise ToolchainError(f"toolchain missing: need one of {', '.join(candidates)} ({label})")
-
-
-def _snapshot_for_compile(tree: Tree, work: Path, *, deadline: float | None = None) -> Path:
-    """Return a directory containing the judged snapshot's complete tracked tree.
-    For the working tree this is tree.root directly; for --staged it exports the full
-    staged git index via git checkout-index -a so every tracked header anywhere in the
-    repository (include/, src/, tools/, libs/, user/, etc.) is visible while unstaged
-    edits cannot leak."""
-    if not tree.staged:
-        return tree.root
-    snap = work / "snap"
-    snap.mkdir(parents=True, exist_ok=True)
-    snap_deadline = None
-    if deadline is not None:
-        now = time.monotonic()
-        if now >= deadline:
-            raise ContractError("brand_contract: extraction deadline exceeded before staged snapshot export")
-        # Reserve 60% of remaining budget for teardown and downstream work.
-        snap_deadline = now + (deadline - now) * 0.4
-    rc_co, _, err_co = _run_bounded(
-        ["git", "-C", str(tree.root), "checkout-index", "-a", "-f", "--ignore-skip-worktree-bits", f"--prefix={snap}/"],
-        timeout=120, deadline=snap_deadline, label="git checkout-index",
-    )
-    if rc_co:
-        raise ContractError(f"git checkout-index: {err_co.strip()}")
-    if not any(snap.iterdir()):
-        raise ContractError("staged snapshot has no tracked sources to compile")
-    return snap
-
-
-_MAKE_ENV_CACHE = {}
-
-
-def _makefile_build_env(snap: Path, *, deadline: float | None = None) -> dict:
-    """Query the judged snapshot's Makefile for OBJCOPY, HOST_CC, GENERATED_HDRS, BUILD_DIR and
-    the exact per-target dry-run compile commands (including target-specific flag additions)."""
-    mk = snap / INPUTS["makefile"]
-    if not mk.is_file():
-        raise ContractError(f"{INPUTS['makefile']}: missing")
-    key = hashlib.sha256(mk.read_bytes()).hexdigest()
-    if key in _MAKE_ENV_CACHE:
-        return _MAKE_ENV_CACHE[key]
-    probe = (
-        "include Makefile\n.PHONY: _bc_probe\n_bc_probe:\n"
-        "\t@printf 'HOST_CC=%s\\nOBJCOPY=%s\\nGENERATED_HDRS=%s\\nBUILD_DIR=%s\\n' "
-        "'$(HOST_CC)' '$(OBJCOPY)' '$(GENERATED_HDRS)' '$(BUILD_DIR)'\n"
-    )
-    make_bin = _find_tool(("make",), "GNU Make", deadline=deadline)
-    rc, stdout, stderr = _run_bounded(
-        [make_bin, "--no-print-directory", "-s", "-f", "-", "_bc_probe"],
-        cwd=str(snap), stdin_text=probe, timeout=60, deadline=deadline, label=f"{INPUTS['makefile']}: make probe",
-    )
-    if rc:
-        raise ContractError(f"{INPUTS['makefile']}: make probe failed: {stderr.strip()}")
-    env = {}
-    for line in stdout.splitlines():
-        k, sep, v = line.partition("=")
-        if sep:
-            env[k.strip()] = v.strip()
-    for need in ("HOST_CC", "OBJCOPY"):
-        if not env.get(need):
-            raise ContractError(f"{INPUTS['makefile']}: could not read {need}")
-    bdir = env.get("BUILD_DIR", "build").rstrip("/")
-    rc2, dry_out, dry_err = _run_bounded(
-        [
-            make_bin, "--no-print-directory", "-n", "GENERATED_HDRS=",
-            "-W", INPUTS["icon_store"], "-W", INPUTS["cursor_driver"],
-            "-W", INPUTS["irespack"], "-W", INPUTS["mkfs"],
-            f"{bdir}/kernel/icon_store.o", f"{bdir}/kernel/drivers/cursor.o",
-            f"{bdir}/tools/irespack", f"{bdir}/tools/mkfs-ixfs",
-        ],
-        cwd=str(snap), timeout=60, deadline=deadline, label=f"{INPUTS['makefile']}: make -n target commands",
-    )
-    if rc2:
-        raise ContractError(f"{INPUTS['makefile']}: make -n failed: {dry_err.strip()}")
-    targets = (
-        ("icon", INPUTS["icon_store"]), ("cursor", INPUTS["cursor_driver"]),
-        ("packer", INPUTS["irespack"]), ("mkfs", INPUTS["mkfs"]),
-    )
-    cmds = {}
-    for line in dry_out.splitlines():
-        s = line.strip()
-        if not s or s.startswith(("echo ", "mkdir ", "if ", "rm ", "mv ", "fi", "else")):
-            continue
-        if not any(src_rel in s for _, src_rel in targets):
-            continue
-        try:
-            toks = shlex.split(s)
-        except ValueError:
-            continue
-        for kind, src_rel in targets:
-            if src_rel in toks:
-                cmds[kind] = toks
-    for kind in ("icon", "cursor", "packer", "mkfs"):
-        if kind not in cmds:
-            raise ContractError(f"{INPUTS['makefile']}: could not extract production compile command for {kind}")
-    env["cmds"] = cmds
-    _MAKE_ENV_CACHE[key] = env
-    return env
-
-
-def _clean_compile_flags(raw_flags: list, is_clang: bool, snap: Path, drop_src: str = "") -> list:
-    out = []
-    i = 0
-    while i < len(raw_flags):
-        tok = raw_flags[i]
-        if tok in ("-MF", "-MT", "-MQ", "-o"):
-            i += 2
-            continue
-        if tok in ("-MMD", "-MP", "-MD", "-g", "-nostdlib", "-Werror", "-c", "-lm") or tok == drop_src:
-            i += 1
-            continue
-        if tok in ("-I", "-isystem") and i + 1 < len(raw_flags):
-            p = raw_flags[i + 1]
-            out += [tok, p if os.path.isabs(p) else str(snap / p)]
-            i += 2
-            continue
-        if tok.startswith("-I") and len(tok) > 2:
-            p = tok[2:]
-            out.append(tok if os.path.isabs(p) else "-I" + str(snap / p))
-            i += 1
-            continue
-        out.append(tok)
-        i += 1
-    if is_clang:
-        out += ["-Werror=integer-overflow", "-Werror=constant-conversion", "-Werror=overflow"]
-    else:
-        out += ["-Werror=overflow"]
-    return out
-
-
-def _mirror_tree(src_root: Path, dst_root: Path, exclude_rels: set[str],
-                 *, prune_dir: Path | None = None, deadline: float | None = None) -> None:
-    """Mirror src_root into dst_root with real directories and file-level symlinks,
-    excluding exact normalized relative paths in exclude_rels (and skipping .git, build,
-    runtime .claude/overnight, .claude/worktrees, any brand-contract-ext-* extraction
-    workspace, and prune_dir so single or concurrent repo-local TMPDIR never recurses).
-    Uses incremental os.scandir() with bounded-interval deadline checks."""
-    norm_excl = {os.path.normpath(p).lstrip("./") for p in exclude_rels if p}
-    skip_top = {".git", "build"}
-    skip_rel = {".claude/overnight", ".claude/worktrees"}
-    prune_resolved = prune_dir.resolve() if prune_dir is not None else None
-    mirror_deadline = None
-    if deadline is not None:
-        now = time.monotonic()
-        if now >= deadline:
-            raise ContractError("brand_contract: extraction deadline exceeded while mirroring snapshot")
-        # Reserve 60% of remaining budget so synchronous TemporaryDirectory teardown on failure
-        # and downstream extraction steps always finish within the caller's shared deadline.
-        mirror_deadline = now + (deadline - now) * 0.4
-    dst_root.mkdir(parents=True, exist_ok=True)
-    stack = [(src_root, Path("."))]
-    ops = 0
-    while stack:
-        cur_src, rel_dir = stack.pop()
-        if mirror_deadline is not None and time.monotonic() > mirror_deadline:
-            raise ContractError("brand_contract: extraction deadline exceeded while mirroring snapshot")
-        cur_dst = dst_root if rel_dir == Path(".") else (dst_root / rel_dir)
-        cur_dst.mkdir(parents=True, exist_ok=True)
-        with os.scandir(cur_src) as it:
-            for entry in it:
-                ops += 1
-                if mirror_deadline is not None and (ops & 63) == 0 and time.monotonic() > mirror_deadline:
-                    raise ContractError("brand_contract: extraction deadline exceeded while mirroring snapshot")
-                name = entry.name
-                rel_path = name if rel_dir == Path(".") else (rel_dir / name).as_posix()
-                if entry.is_dir(follow_symlinks=False):
-                    if rel_dir == Path(".") and name in skip_top:
-                        continue
-                    if rel_path in skip_rel:
-                        continue
-                    if name.startswith("brand-contract-ext-") and (Path(entry.path) / ".brand_contract_tmp").is_file():
-                        continue
-                    if prune_resolved is not None and Path(entry.path).resolve() == prune_resolved:
-                        continue
-                    stack.append((Path(entry.path), Path(rel_path)))
-                else:
-                    if rel_path in norm_excl:
-                        continue
-                    dst_entry = cur_dst / name
-                    if not dst_entry.exists() and not dst_entry.is_symlink():
-                        if entry.is_symlink():
-                            link_target = os.readlink(entry.path)
-                            if os.path.isabs(link_target):
-                                src_abs = str(src_root.resolve())
-                                if link_target == src_abs:
-                                    link_target = str(dst_root)
-                                elif link_target.startswith(src_abs + os.sep):
-                                    link_target = str(dst_root / link_target[len(src_abs) + 1:])
-                            os.symlink(link_target, dst_entry)
-                        else:
-                            os.symlink(os.path.abspath(entry.path), dst_entry)
-
-
-def _check_gen_header_canary(cc_cmd: list, flags: list, src: Path, rel: str, snap: Path,
-                             mirror_root: Path, gen_rels: set, clean_digest: str,
-                             *, deadline: float | None = None) -> None:
-    """Re-preprocess a TU with #error stubs materialized at every exact GENERATED_HDRS path
-    inside mirror_root and refuse if compilation errors or the normalized stream diverges."""
-    rc2, stdout2, stderr2 = _run_bounded(
-        [*cc_cmd, "-dD", "-E", *flags, str(src)],
-        timeout=60, deadline=deadline, label=f"{rel}: generated-header canary (-dD -E)",
-    )
-    if rc2 != 0:
-        raise ContractError(
-            f"{rel}: depends on build-time generated header (GENERATED_HDRS: {', '.join(sorted(gen_rels))}): "
-            f"{stderr2.strip()}"
-        )
-    snap_resolved = str(snap.resolve())
-    norm2 = (
-        stdout2.replace(str(mirror_root.resolve()), "<SNAP>")
-        .replace(str(mirror_root), "<SNAP>")
-        .replace(snap_resolved, "<SNAP>")
-        .replace(str(snap), "<SNAP>")
-    )
-    if hashlib.sha256(norm2.encode("utf-8")).hexdigest() != clean_digest:
-        raise ContractError(
-            f"{rel}: preprocessing output changes when build-time generated headers "
-            f"({', '.join(sorted(gen_rels))}) are present"
-        )
-
-
-def _rebase_flags_to_snap(flags: list, old_snap: Path, new_snap: Path) -> list:
-    """Rebase every repository -I/-isystem path from old_snap into new_snap."""
-    old_r = str(old_snap.resolve()).rstrip("/")
-    old_s = str(old_snap).rstrip("/")
-    new_s = str(new_snap).rstrip("/")
-
-    def _rebase(p: str) -> str:
-        for prefix in (old_r, old_s):
-            if p == prefix:
-                return new_s
-            if p.startswith(prefix + "/"):
-                return new_s + p[len(prefix):]
-        if os.path.exists(p):
-            pr = str(Path(p).resolve()).rstrip("/")
-            if pr == old_r:
-                return new_s
-            if pr.startswith(old_r + "/"):
-                return new_s + pr[len(old_r):]
-        return p
-
-    out = []
-    i = 0
-    while i < len(flags):
-        tok = flags[i]
-        if tok in ("-I", "-isystem") and i + 1 < len(flags):
-            out += [tok, _rebase(flags[i + 1])]
-            i += 2
-            continue
-        if tok.startswith("-I") and len(tok) > 2:
-            out.append("-I" + _rebase(tok[2:]))
-            i += 1
-            continue
-        out.append(tok)
-        i += 1
-    return out
-
-
-def _tu_spec(snap: Path, env: dict, kind: str, *, deadline: float | None = None) -> tuple:
-    """Return (compiler_argv_prefix, flags) derived from the judged Makefile's per-target command."""
-    if kind in ("icon", "cursor", "packer", "mkfs"):
-        toks = env["cmds"][kind]
-        cc_bin = _find_tool((toks[0], "clang-19", "clang", "gcc"), f"{kind} C compiler", deadline=deadline)
-        is_clang = "clang" in Path(cc_bin).name
-        drop_src = {
-            "icon": INPUTS["icon_store"], "cursor": INPUTS["cursor_driver"],
-            "packer": INPUTS["irespack"], "mkfs": INPUTS["mkfs"],
-        }[kind]
-        return [cc_bin], _clean_compile_flags(toks[1:], is_clang, snap, drop_src=drop_src)
-    raise ContractError(f"unknown extractor kind {kind!r}")
-
-
-_REAP_BUDGET_S = 1.0
-_UNSET = object()
-_PIDNS_PREFIX_CACHE: list | object = _UNSET
-
-
-_PIDNS_PPID_GUARD = 'test "$PPID" = "$1" || exit 125; shift; exec "$@"'
-
-
-def _build_pidns_prefix(tools: tuple[str, str, str]) -> list[str]:
-    setpriv, sh, unshare = tools
-    return [
-        setpriv, "--pdeathsig", "SIGKILL", "--",
-        sh, "-c", _PIDNS_PPID_GUARD, "_", str(os.getpid()),
-        unshare, "--user", "--map-current-user", "--pid", "--fork", "--kill-child=SIGKILL", "--",
-    ]
-
-
-def _resolve_pidns_tools(*, deadline: float | None = None) -> tuple[str, str, str]:
-    unshare = _which_bounded("unshare", deadline=deadline)
-    if not unshare:
-        raise ToolchainError("toolchain missing: unshare is required for atomic PID-namespace supervision")
-    setpriv = _which_bounded("setpriv", deadline=deadline)
-    if not setpriv:
-        raise ToolchainError("toolchain missing: setpriv is required for parent-death supervision")
-    sh = _which_bounded("sh", deadline=deadline)
-    if not sh:
-        raise ToolchainError("toolchain missing: sh is required for parent-death race guard")
-    return (setpriv, sh, unshare)
-
-
-def _pidns_prefix(*, deadline: float | None = None) -> list[str]:
-    """Require unprivileged Linux user+PID namespace supervision (setpriv --pdeathsig SIGKILL
-    + PPID race guard + unshare --user --map-current-user --pid --fork --kill-child=SIGKILL).
-    Uses posix_spawn with zero Python preexec_fn so startup cannot stall in child Python code,
-    closes the fork-to-PDEATHSIG parent-death window via $PPID check before exec, and lets
-    kernel PDEATHSIG + zap_pid_ns_processes atomically SIGKILL every descendant in O(1)."""
-    global _PIDNS_PREFIX_CACHE
-    cached = _PIDNS_PREFIX_CACHE
-    if cached is not _UNSET:
-        return _build_pidns_prefix(cached)
-    tools = _resolve_pidns_tools(deadline=deadline)
-    _PIDNS_PREFIX_CACHE = tools
-    return _build_pidns_prefix(tools)
-
-
-def _reap_process_trees(procs: list, timeout: float = 5.0, *, deadline: float | None = None) -> None:
-    """Signal all live PID-namespace supervisors together and wait within one shared teardown
-    budget bounded by the absolute deadline; escalate via O(1) SIGKILL so the kernel
-    (zap_pid_ns_processes) atomically terminates all threads, setsid-detached workers, and
-    concurrent forks with zero /proc walks."""
-    live = [p for p in procs if p.poll() is None]
-    for proc in live:
-        try:
-            os.kill(proc.pid, signal.SIGTERM)
-        except (ProcessLookupError, PermissionError, OSError):
-            pass
-    now = time.monotonic()
-    end = min(now + timeout, deadline) if deadline is not None else (now + timeout)
-    phase1_end = now + max(0.0, (end - now) * 0.7)
-    stalled = []
-    for proc in live:
-        rem = max(0.0, phase1_end - time.monotonic())
-        try:
-            proc.wait(timeout=rem)
-        except subprocess.TimeoutExpired:
-            stalled.append(proc)
-    for proc in stalled:
-        try:
-            os.kill(proc.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError, OSError):
-            pass
-    for proc in procs:
-        for stream in (proc.stdout, proc.stderr):
-            if stream is not None:
-                try:
-                    stream.close()
-                except OSError:
-                    pass
-    for proc in procs:
-        if proc.poll() is None:
-            try:
-                proc.wait(timeout=max(0.0, end - time.monotonic()))
-            except subprocess.TimeoutExpired:
-                pass
-
-
-def _reap_process_tree(proc: subprocess.Popen, *, deadline: float | None = None) -> None:
-    """Cancel and reap a PID-namespace supervisor within the shared teardown deadline."""
-    _reap_process_trees([proc], timeout=5.0, deadline=deadline)
-
-
-_MIN_LAUNCH_BUDGET_S = 0.05
-
-
-_SPAWN_QUEUE: queue.Queue | None = None
-_SPAWN_INIT_LOCK = threading.Lock()
-
-
-def _spawn_worker(q: queue.Queue) -> None:
-    """Persistent daemon worker: stays alive until process exit so PR_SET_PDEATHSIG never
-    fires prematurely, and never blocks interpreter shutdown (daemon=True)."""
-    global _PIDNS_PREFIX_CACHE
-    while True:
-        job = q.get()
-        cmd, cwd, stdin_pipe, kw, lock, state, done, deadline = job
-        try:
-            cached = _PIDNS_PREFIX_CACHE
-            if cached is _UNSET:
-                tools = _resolve_pidns_tools(deadline=deadline)
-            else:
-                tools = cached
-            with lock:
-                if state["cancelled"]:
-                    done.set()
-                    continue
-                if _PIDNS_PREFIX_CACHE is _UNSET:
-                    _PIDNS_PREFIX_CACHE = tools
-            prefix = _build_pidns_prefix(tools)
-            proc = subprocess.Popen(
-                [*prefix, *cmd],
-                cwd=cwd,
-                stdin=subprocess.PIPE if stdin_pipe else None,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                **kw,
-            )
-        except BaseException as exc:
-            with lock:
-                state["exc"] = exc
-            done.set()
-            continue
-        with lock:
-            if state["cancelled"]:
-                late_kill = True
-            else:
-                state["proc"] = proc
-                late_kill = False
-        done.set()
-        if late_kill:
-            try:
-                proc.kill()
-            except OSError:
-                pass
-            for stream in (proc.stdin, proc.stdout, proc.stderr):
-                if stream is not None:
-                    try:
-                        stream.close()
-                    except OSError:
-                        pass
-            try:
-                proc.wait(timeout=1.0)
-            except subprocess.TimeoutExpired:
-                pass
-
-
-def _get_spawn_queue() -> queue.Queue:
-    global _SPAWN_QUEUE
-    with _SPAWN_INIT_LOCK:
-        if _SPAWN_QUEUE is None:
-            q: queue.Queue = queue.Queue()
-            for idx in range(4):
-                threading.Thread(
-                    target=_spawn_worker, args=(q,),
-                    name=f"bc-spawn-{idx}", daemon=True,
-                ).start()
-            _SPAWN_QUEUE = q
-        return _SPAWN_QUEUE
-
-
-def _spawn_supervised(cmd: list, *, cwd: str | None = None, stdin_pipe: bool = False,
-                      text: bool = True, deadline: float | None = None) -> subprocess.Popen:
-    """Launch cmd in the enclosing gate's process group under an unprivileged PID-namespace
-    supervisor (setpriv --pdeathsig SIGKILL + unshare --user --map-current-user --pid --fork
-    --kill-child=SIGKILL) using posix_spawn (zero Python preexec_fn). Both executable discovery
-    and Popen run on persistent daemon workers so slow lookups/launches never overrun deadlines."""
-    if deadline is not None and (deadline - time.monotonic()) < _MIN_LAUNCH_BUDGET_S:
-        raise ContractError(f"{cmd[0]}: extraction deadline exceeded before launch")
-    kw = {"text": True, "errors": "replace"} if text else {"text": False}
-    if deadline is None:
-        prefix = _pidns_prefix()
-        return subprocess.Popen(
-            [*prefix, *cmd],
-            cwd=cwd,
-            stdin=subprocess.PIPE if stdin_pipe else None,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            **kw,
-        )
-    lock = threading.Lock()
-    state: dict = {"cancelled": False}
-    done = threading.Event()
-    _get_spawn_queue().put((cmd, cwd, stdin_pipe, kw, lock, state, done, deadline))
-    try:
-        rem = max(0.0, deadline - time.monotonic())
-        done.wait(timeout=rem)
-        with lock:
-            if "proc" in state:
-                proc = state["proc"]
-                if time.monotonic() >= deadline:
-                    state["cancelled"] = True
-                    _reap_process_tree(proc, deadline=deadline)
-                    raise ContractError(f"{cmd[0]}: timed out during supervisor launch")
-                return proc
-            if "exc" in state:
-                raise state["exc"]
-            state["cancelled"] = True
-    except ContractError:
-        raise
-    except BaseException:
-        with lock:
-            state["cancelled"] = True
-            proc = state.get("proc")
-        if proc is not None:
-            _reap_process_tree(proc, deadline=deadline)
-        raise
-    raise ContractError(f"{cmd[0]}: timed out during supervisor launch")
-
-
-def _run_bounded_bytes(cmd: list, *, cwd: str | None = None, stdin_bytes: bytes | None = None,
-                       timeout: float = 60, deadline: float | None = None, label: str = "") -> tuple:
-    now = time.monotonic()
-    cmd_deadline = now + timeout
-    eff_deadline = min(deadline, cmd_deadline) if deadline is not None else cmd_deadline
-    if now >= eff_deadline:
-        raise ContractError(f"{label or cmd[0]}: deadline exceeded")
-    proc = _spawn_supervised(cmd, cwd=cwd, stdin_pipe=(stdin_bytes is not None), text=False, deadline=eff_deadline)
-    reaped = False
-    eff = timeout
-    try:
-        rem = eff_deadline - time.monotonic()
-        if rem <= 0:
-            raise subprocess.TimeoutExpired(cmd, 0.0)
-        reap_reserve = min(_REAP_BUDGET_S, rem * 0.25)
-        eff = max(0.0, rem - reap_reserve)
-        stdout, stderr = proc.communicate(input=stdin_bytes, timeout=eff)
-        return proc.returncode, stdout, stderr
-    except subprocess.TimeoutExpired:
-        _reap_process_tree(proc, deadline=eff_deadline)
-        reaped = True
-        raise ContractError(f"{label or cmd[0]}: timed out after {eff:.1f}s") from None
-    finally:
-        if not reaped:
-            _reap_process_tree(proc, deadline=eff_deadline)
-
-
-def _run_bounded(cmd: list, *, cwd: str | None = None, stdin_text: str | None = None,
-                 timeout: float = 60, deadline: float | None = None, label: str = "") -> tuple:
-    now = time.monotonic()
-    cmd_deadline = now + timeout
-    eff_deadline = min(deadline, cmd_deadline) if deadline is not None else cmd_deadline
-    if now >= eff_deadline:
-        raise ContractError(f"{label or cmd[0]}: extraction deadline exceeded")
-    proc = _spawn_supervised(cmd, cwd=cwd, stdin_pipe=(stdin_text is not None), text=True, deadline=eff_deadline)
-    reaped = False
-    eff = timeout
-    try:
-        rem = eff_deadline - time.monotonic()
-        if rem <= 0:
-            raise subprocess.TimeoutExpired(cmd, 0.0)
-        reap_reserve = min(_REAP_BUDGET_S, rem * 0.25)
-        eff = max(0.0, rem - reap_reserve)
-        stdout, stderr = proc.communicate(input=stdin_text, timeout=eff)
-        return proc.returncode, stdout, stderr
-    except subprocess.TimeoutExpired:
-        _reap_process_tree(proc, deadline=eff_deadline)
-        reaped = True
-        raise ContractError(f"{label or cmd[0]}: timed out after {eff:.1f}s") from None
-    finally:
-        if not reaped:
-            _reap_process_tree(proc, deadline=eff_deadline)
-
-
-_FN_PREFIX_RE = re.compile(r"^[ \t]*(?:(?:static|inline|const|unsigned|signed|struct)[ \t]+)*[A-Za-z_]\w*[ \t*]+$")
-_ANY_FN_PREFIX_RE = re.compile(r"^[ \t]*(?:static[ \t]+)?(?:int|void|uint\d+_t)[ \t]+$")
-
-
-def _find_function_defs(text: str, name: str | None = None) -> list:
-    """Linear O(n) finder for C function definitions in comment-stripped text.
-    Tracks line_start and declaration-breaking delimiters (`;`, `{`, `}`) during the forward
-    scan so same-line candidates after an earlier delimiter are rejected in O(1) without slicing."""
-    n = len(text)
-    out = []
-    i = 0
-    line_start = 0
-    last_delim = -1
-    while i < n:
-        c = text[i]
-        if c == "\n":
-            line_start = i + 1
-            i += 1
-            continue
-        if c in ('"', "'"):
-            quote = c
-            i += 1
-            while i < n and text[i] != quote:
-                if text[i] == "\n":
-                    line_start = i + 1
-                i += 2 if text[i] == "\\" else 1
-            i += 1
-            continue
-        if c in (";", "}"):
-            last_delim = i
-            i += 1
-            continue
-        if c == "{":
-            j = i - 1
-            while j >= 0 and text[j] in (" ", "\t", "\r", "\n"):
-                j -= 1
-            if j >= 0 and text[j] == ")":
-                depth = 1
-                j -= 1
-                ok = True
-                while j >= 0 and depth > 0:
-                    ch = text[j]
-                    if ch in (";", "{", "}"):
-                        ok = False
-                        break
-                    if ch == ")":
-                        depth += 1
-                    elif ch == "(":
-                        depth -= 1
-                    j -= 1
-                if ok and depth == 0:
-                    while j >= 0 and text[j] in (" ", "\t", "\r", "\n"):
-                        j -= 1
-                    id_end = j + 1
-                    while j >= 0 and (text[j].isalnum() or text[j] == "_"):
-                        j -= 1
-                    id_start = j + 1
-                    ident = text[id_start:id_end]
-                    if ident and (name is None or ident == name) and last_delim < line_start:
-                        ls = line_start if id_start >= line_start else (text.rfind("\n", 0, id_start) + 1)
-                        if last_delim < ls:
-                            prefix = text[ls:id_start]
-                            pat = _FN_PREFIX_RE if name is not None else _ANY_FN_PREFIX_RE
-                            if pat.match(prefix):
-                                out.append((ls, i))
-            last_delim = i
-        i += 1
-    return out
-
-
-def _first_consumer_line(src: Path, rel: str, funcs: tuple) -> int:
-    """Line number (1-based) of the earliest consumer function definition in src (preserving raw line numbers)."""
-    raw = src.read_text(encoding="utf-8").replace("\r\n", "\n").replace("\r", "\n")
-    # Linear O(n) comment stripping preserving newlines and skipping string/char literals.
-    text = strip_c_comments(raw, preserve_newlines=True)
-    lines = []
-    for fn in funcs:
-        hits = _find_function_defs(text, fn)
-        if hits:
-            lines.append(text[:hits[0][0]].count("\n") + 1)
-    if not lines:
-        hits = _find_function_defs(text, None)
-        return (text[:hits[0][0]].count("\n") + 1) if hits else 1
-    return min(lines)
-
-
-_CONTRACT_MACROS = frozenset({
-    "IRES_MAGIC", "IRES_VERSION", "IRES_MAX_SIZES", "IRES_COLOR_COUNT", "IRES_MAX_FILE_BYTES",
-    "MAX_ICONS", "MAX_SIZES", "MAX_NAME_LEN", "IRES_NAME_TABLE_MAX", "SIZE_COUNT",
-    "CURSOR_MAX_SIZE", "XCUR_MAGIC", "XCUR_IMAGE_TYPE", "XCUR_TARGET_SIZE", "XCUR_MAX_FILE",
-    "XCUR_DIST_CUTOFF", "IXFS_MAX_NAME",
-})
-
-
-def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, snap: Path,
-                               consumer_funcs: tuple, gen_rels: set,
-                               *, deadline: float | None = None,
-                               mirror_root: Path | None = None) -> str:
-    """Run the compiler's own preprocessor (-dD -E) and refuse any active redefinition, #undef,
-    late #define (at or after the earliest consumer function), or direct/transitive location-
-    dependent macro (__LINE__/__COUNTER__/__builtin_*) or token pasting reachable from contract
-    macros. Returns a snapshot-path-normalised SHA-256 digest of the preprocessed stream."""
-    rc, stdout, stderr = _run_bounded(
-        [*cc_cmd, "-dD", "-E", *flags, str(src)],
-        timeout=60, deadline=deadline, label=f"{rel}: preprocess (-dD -E)",
-    )
-    if rc:
-        raise ContractError(f"{rel}: preprocess (-dD -E) failed: {stderr.strip()}")
-    src_resolved = str(src.resolve())
-    snap_resolved = str(snap.resolve())
-    snap_prefix = snap_resolved.rstrip("/") + "/"
-    codepoints_resolved = str((snap / INPUTS["codepoints"]).resolve())
-    cutoff_line = _first_consumer_line(src, rel, consumer_funcs)
-    watched = {
-        str((snap / INPUTS[k]).resolve())
-        for k in ("icon_header", "icon_store", "codepoints", "irespack", "cursor_header", "cursor_driver", "mkfs")
-    }
-    resolved_cache = {}
-    cur_file = ""
-    cur_line = 0
-    past_cutoff = False
-    seen = {}
-    all_defs = {}
-    for line in stdout.splitlines():
-        lm = re.match(r'^#\s+(\d+)\s+"([^"]+)"', line)
-        if lm:
-            cur_line = int(lm.group(1))
-            raw_path = lm.group(2)
-            cur_file = resolved_cache.get(raw_path)
-            if cur_file is None:
-                try:
-                    cur_file = str(Path(raw_path).resolve())
-                except OSError:
-                    cur_file = ""
-                resolved_cache[raw_path] = cur_file
-            if cur_file.startswith(snap_prefix) and cur_file[len(snap_prefix):] in gen_rels:
-                raise ContractError(f"{rel}: depends on build-time generated header {raw_path!r}")
-            if cur_file == src_resolved and cur_line >= cutoff_line:
-                past_cutoff = True
-            continue
-        if cur_file == src_resolved and cur_line >= cutoff_line:
-            past_cutoff = True
-        m = re.match(r"^[ \t]*#[ \t]*(define|undef)[ \t]+([^\s(]+)(?:\([^)]*\))?(.*)$", line)
-        if m:
-            directive, name, body = m.group(1), m.group(2), m.group(3)
-            if directive == "define":
-                all_defs.setdefault(name, []).append(body)
-            allow_codepoints = (cur_file == codepoints_resolved
-                                and directive == "define" and name == "FLUENT_ICON_COUNT")
-            if past_cutoff and not allow_codepoints:
-                raise ContractError(f"{rel}: late #{directive} {name} (from {cur_file or rel}:{cur_line}) appears after consumer code (line {cutoff_line})")
-            if cur_file in watched:
-                if directive == "undef":
-                    raise ContractError(f"{rel}: contract macro {name} is actively #undef'd in the translation unit")
-                if re.search(r"\b(?:__LINE__|__COUNTER__)\b", body):
-                    raise ContractError(f"{rel}: contract macro {name} uses location-dependent __LINE__/__COUNTER__")
-                seen[name] = seen.get(name, 0) + 1
-                if seen[name] > 1:
-                    raise ContractError(f"{rel}: contract macro {name} is actively redefined in the translation unit")
-        cur_line += 1
-
-    # Refuse location-dependent __LINE__/__COUNTER__/__builtin_* and token pasting across ALL
-    # historical #define bodies in the transitive macro closure reachable from any contract macro
-    # (including helpers saved/restored via #pragma push_macro / pop_macro).
-    visited = set()
-    stack = [m for m in _CONTRACT_MACROS if m in all_defs]
-    while stack:
-        cur_m = stack.pop()
-        if cur_m in visited:
-            continue
-        visited.add(cur_m)
-        for body in all_defs.get(cur_m, ()):
-            if (not body.isascii() or "$" in body or "\\u" in body or "\\U" in body):
-                raise ContractError(
-                    f"{rel}: contract macro dependency {cur_m} contains non-ASCII, UCN, or dollar identifier token"
-                )
-            if ("##" in body or "%:%:" in body or "??=??=" in body
-                    or re.search(r"\b(?:__LINE__|__COUNTER__|__builtin_\w+)\b", body)):
-                raise ContractError(
-                    f"{rel}: contract macro dependency {cur_m} uses location-dependent __LINE__/__COUNTER__/__builtin_* or token pasting (##/%:%:)"
-                )
-            for tok in re.findall(r"\b[A-Za-z_]\w*\b", body):
-                if tok in all_defs and tok not in visited:
-                    stack.append(tok)
-
-    norm = stdout
-    if mirror_root is not None:
-        norm = norm.replace(str(mirror_root.resolve()), "<SNAP>").replace(str(mirror_root), "<SNAP>")
-    norm = norm.replace(snap_resolved, "<SNAP>").replace(str(snap), "<SNAP>")
-    return hashlib.sha256(norm.encode("utf-8")).hexdigest()
-
-
-def _preprocessed_enum_members(cc_cmd: list, flags: list, header: Path, type_name: str, rel: str,
-                               *, deadline: float | None = None) -> list:
-    """Run the C preprocessor on `header` and collect the member identifiers of `typedef enum { ... } type_name;`."""
-    rc, text, stderr = _run_bounded(
-        [*cc_cmd, "-E", "-P", *flags, str(header)],
-        timeout=60, deadline=deadline, label=f"{rel}: preprocess",
-    )
-    if rc:
-        raise ContractError(f"{rel}: preprocess failed: {stderr.strip()}")
-    end = re.search(r"\}\s*" + re.escape(type_name) + r"\s*;", text)
-    start = text.rfind("typedef", 0, end.start()) if end else -1
-    brace = text.find("{", start) if start >= 0 else -1
-    if not end or start < 0 or not re.fullmatch(r"typedef\s+enum(?:\s+[A-Za-z_]\w*)?\s*", text[start:brace]):
-        raise ContractError(f"{rel}: cannot find the enum {type_name} after preprocessing")
-    members = []
-    for part in text[brace + 1:end.start()].split(","):
-        part = part.strip()
-        if not part:
-            continue
-        name = part.partition("=")[0].strip()
-        if not re.fullmatch(r"[A-Za-z_]\w*", name):
-            raise ContractError(f"{rel}: {type_name}: cannot read preprocessed member {part!r}")
-        members.append(name)
-    if not members:
-        raise ContractError(f"{rel}: enum {type_name} is empty")
-    return members
-
-
-def _dump_sections(objcopy: str, obj_path: Path, section_outs: dict, discard_out: Path,
-                   *, deadline: float | None = None) -> dict:
-    """Dump all requested ELF sections from obj_path in one llvm-objcopy invocation."""
-    args = [objcopy]
-    for sec, out_path in section_outs.items():
-        args += ["--dump-section", f"{sec}={out_path}"]
-    args += [str(obj_path), str(discard_out)]
-    rc, _, stderr = _run_bounded(args, timeout=60, deadline=deadline, label=f"llvm-objcopy {obj_path.name}")
-    if rc:
-        raise ContractError(f"llvm-objcopy {obj_path.name}: {stderr.strip()}")
-    return {sec: out_path.read_bytes() for sec, out_path in section_outs.items()}
-
-
-class _Elf64Object:
-    """Minimal ELF64 x86_64 relocatable object reader for resolving pointer tables and data slices."""
-
-    SHT_SYMTAB = 2
-    SHT_RELA = 4
-    R_X86_64_64 = 1
-    R_X86_64_32 = 10
-    R_X86_64_32S = 11
-
-    def __init__(self, data: bytes, label: str):
-        self.data, self.label = data, label
-        if len(data) < 64 or data[:5] != b"\x7fELF\x02" or data[5] != 1:
-            raise ContractError(f"{label}: expected little-endian ELF64 object")
-        e_shoff, = struct.unpack_from("<Q", data, 40)
-        e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", data, 58)
-        self.sections = []
-        for idx in range(e_shnum):
-            off = e_shoff + idx * e_shentsize
-            sh_name, sh_type, _flags, _addr, sh_off, sh_size, sh_link, sh_info, _align, sh_entsize = \
-                struct.unpack_from("<IIQQQQIIQQ", data, off)
-            sec_data = b"" if sh_type == 8 else data[sh_off:sh_off + sh_size]
-            self.sections.append({
-                "idx": idx, "name_off": sh_name, "type": sh_type, "off": sh_off,
-                "size": sh_size, "link": sh_link, "info": sh_info, "entsize": sh_entsize,
-                "data": sec_data,
-            })
-        shstr = self.sections[e_shstrndx]["data"]
-        for s in self.sections:
-            end = shstr.find(b"\0", s["name_off"])
-            s["name"] = shstr[s["name_off"]:end].decode("utf-8", errors="replace")
-        self.by_name = {s["name"]: s for s in self.sections}
-        self.syms = []
-        symsec = next((s for s in self.sections if s["type"] == self.SHT_SYMTAB), None)
-        if not symsec:
-            raise ContractError(f"{label}: ELF object has no symbol table")
-        entsize = symsec["entsize"] or 24
-        for off in range(0, len(symsec["data"]), entsize):
-            _st_name, _st_info, _st_other, st_shndx, st_value, st_size = \
-                struct.unpack_from("<IBBHQQ", symsec["data"], off)
-            self.syms.append((st_shndx, st_value, st_size))
-        self.relas = {}
-        for s in self.sections:
-            if s["type"] == self.SHT_RELA:
-                target = s["info"]
-                table = self.relas.setdefault(target, {})
-                ents = s["entsize"] or 24
-                for off in range(0, len(s["data"]), ents):
-                    r_off, r_info, r_addend = struct.unpack_from("<QQq", s["data"], off)
-                    r_sym = r_info >> 32
-                    r_type = r_info & 0xFFFFFFFF
-                    table[r_off] = (r_sym, r_type, r_addend)
-
-    def _resolve_ptr(self, sec_idx: int, slot_off: int):
-        rel = self.relas.get(sec_idx, {}).get(slot_off)
-        sec_data = self.sections[sec_idx]["data"]
-        if rel is None:
-            if slot_off + 8 > len(sec_data):
-                raise ContractError(f"{self.label}: pointer slot {slot_off} out of bounds")
-            raw, = struct.unpack_from("<Q", sec_data, slot_off)
-            if raw == 0:
-                return None
-            raise ContractError(f"{self.label}: non-zero unrelocated pointer 0x{raw:x} at offset {slot_off}")
-        r_sym, r_type, r_addend = rel
-        if r_type not in (self.R_X86_64_64, self.R_X86_64_32, self.R_X86_64_32S):
-            raise ContractError(f"{self.label}: unsupported relocation type {r_type} at offset {slot_off}")
-        st_shndx, st_value, _st_size = self.syms[r_sym]
-        if st_shndx == 0 or st_shndx >= len(self.sections):
-            raise ContractError(f"{self.label}: relocation targets non-section symbol (shndx={st_shndx})")
-        target_off = st_value + r_addend
-        if target_off < 0 or target_off > len(self.sections[st_shndx]["data"]):
-            raise ContractError(f"{self.label}: relocation target offset {target_off} out of bounds")
-        return st_shndx, target_off
-
-    def read_ptr_table_bytes(self, ptr_index: int, byte_len: int) -> bytes:
-        ptrs = self.by_name.get(".brand_contract_ptrs")
-        if not ptrs:
-            raise ContractError(f"{self.label}: missing .brand_contract_ptrs section")
-        target = self._resolve_ptr(ptrs["idx"], ptr_index * 8)
-        if target is None:
-            raise ContractError(f"{self.label}: NULL table pointer at index {ptr_index}")
-        sec_idx, off = target
-        data = self.sections[sec_idx]["data"]
-        if off + byte_len > len(data):
-            raise ContractError(f"{self.label}: table slice [{off}:{off + byte_len}] out of bounds")
-        return data[off:off + byte_len]
-
-    def read_ptr_table_strings(self, ptr_index: int, count: int) -> list:
-        ptrs = self.by_name.get(".brand_contract_ptrs")
-        if not ptrs:
-            raise ContractError(f"{self.label}: missing .brand_contract_ptrs section")
-        target = self._resolve_ptr(ptrs["idx"], ptr_index * 8)
-        if target is None:
-            raise ContractError(f"{self.label}: NULL string-table pointer at index {ptr_index}")
-        table_sec, table_off = target
-        out = []
-        for i in range(count):
-            entry = self._resolve_ptr(table_sec, table_off + i * 8)
-            if entry is None:
-                out.append(None)
-                continue
-            str_sec, str_off = entry
-            sdata = self.sections[str_sec]["data"]
-            nul = sdata.find(b"\0", str_off)
-            if nul < 0:
-                raise ContractError(f"{self.label}: unterminated string in table index {ptr_index} slot {i}")
-            try:
-                out.append(sdata[str_off:nul].decode("utf-8"))
-            except UnicodeDecodeError as error:
-                raise ContractError(f"{self.label}: non-UTF-8 string at slot {i}: {error.reason}") from None
-        return out
-
-
-_BC_COMMON_PRELUDE = """\
-#define BC_OFFSETOF(T, F) ((uint64_t)__builtin_offsetof(T, F))
-#define BC_FIELD_SIZE(T, F) ((uint64_t)sizeof(((T *)0)->F))
-#define BC_TYPE_IS_BOOL(T) ((uint64_t)(((T)2) == 1 ? 1ULL : 0ULL))
-#define BC_TYPE_SIGNED(T) ((uint64_t)(((T)-1) < 0 ? 1ULL : 0ULL))
-#define BC_TYPE_MAX(T) _Generic((T)0, \\
-    unsigned char: 255ULL, unsigned short: 65535ULL, unsigned int: 4294967295ULL, \\
-    unsigned long: 18446744073709551615ULL, unsigned long long: 18446744073709551615ULL, \\
-    signed char: 127ULL, short: 32767ULL, int: 2147483647ULL, \\
-    long: 9223372036854775807ULL, long long: 9223372036854775807ULL)
-#define BC_FIELD_SIGNED(T, F) BC_TYPE_SIGNED(__typeof__(((T *)0)->F))
-#define BC_FIELD_IS_BOOL(T, F) BC_TYPE_IS_BOOL(__typeof__(((T *)0)->F))
-#define BC_FIELD_MAX(T, F) BC_TYPE_MAX(__typeof__(((T *)0)->F))
-#define BC_ARRAY_LEN(A) ((uint64_t)(sizeof(A) / sizeof((A)[0])))
-#define BC_CHECK_PAREN(M) \\
-    _Static_assert(((0ULL - M) == (0ULL - (M))) && ((2ULL * M) == (2ULL * (M))) && \\
-                   ((M * 2ULL) == ((M) * 2ULL)) && ((~M) == (~(M))), \\
-                   #M " must be fully parenthesised")
-#define BC_WIRE_FIELD(T, F) \\
-    BC_OFFSETOF(T, F), BC_FIELD_SIZE(T, F), BC_FIELD_SIGNED(T, F), BC_FIELD_IS_BOOL(T, F), BC_FIELD_MAX(T, F)
-#define BC_WIRE_LAYOUT_VALUES \\
-    (uint64_t)sizeof(ires_header_t), \\
-    BC_WIRE_FIELD(ires_header_t, magic), \\
-    BC_WIRE_FIELD(ires_header_t, version), \\
-    BC_WIRE_FIELD(ires_header_t, icon_count), \\
-    BC_WIRE_FIELD(ires_header_t, size_count), \\
-    BC_OFFSETOF(ires_header_t, reserved), BC_FIELD_SIZE(ires_header_t, reserved), \\
-    BC_WIRE_FIELD(ires_header_t, file_size), \\
-    (uint64_t)sizeof(ires_size_entry_t), \\
-    BC_WIRE_FIELD(ires_size_entry_t, data_offset), \\
-    BC_WIRE_FIELD(ires_size_entry_t, width), \\
-    BC_WIRE_FIELD(ires_size_entry_t, height), \\
-    (uint64_t)sizeof(ires_index_entry_t), \\
-    BC_WIRE_FIELD(ires_index_entry_t, icon_id), \\
-    BC_WIRE_FIELD(ires_index_entry_t, name_offset)
-"""
-
-
-_TU_EXTRACT_CACHE = {}
-_COMPILE_DEADLINE_S = 45.0
-
-
-def _compile_extractors(tree: Tree) -> dict:
-    """Compile extractor translation units for icon_store, cursor, irespack and mkfs-ixfs
-    using Makefile-owned production compilers/flags, then extract their compiler-evaluated
-    values via llvm-objcopy and ELF64 relocation tables. Unchanged TUs are reused in-process
-    by (compiler, flags, preprocessed dependency digest, augmented source digest)."""
-    deadline = tree.deadline if tree.deadline is not None else (time.monotonic() + _COMPILE_DEADLINE_S)
-    with tempfile.TemporaryDirectory(prefix="brand-contract-ext-") as td:
-        work = Path(td)
-        (work / ".brand_contract_tmp").write_text("", encoding="utf-8")
-        snap_t0 = time.monotonic()
-        snap = _snapshot_for_compile(tree, work, deadline=deadline)
-        snap_elapsed = max(0.0, time.monotonic() - snap_t0) if tree.staged else 0.0
-        # Reserve staged snapshot cleanup time immediately so Make discovery, mirroring,
-        # and downstream steps all stay within the caller's shared deadline.
-        work_deadline = deadline - snap_elapsed
-        if time.monotonic() >= work_deadline:
-            raise ContractError("brand_contract: extraction deadline exceeded after staged snapshot export")
-        env = _makefile_build_env(snap, deadline=work_deadline)
-        gen_hdr_rels = [os.path.normpath(p).lstrip("./") for p in shlex.split(env.get("GENERATED_HDRS", "")) if p]
-        gen_rels = set(gen_hdr_rels)
-        mirror_root = work / "mirror"
-        mirror_t0 = time.monotonic()
-        _mirror_tree(snap, mirror_root, gen_rels, prune_dir=work, deadline=work_deadline)
-        mirror_elapsed = max(0.0, time.monotonic() - mirror_t0)
-        # Carry both staged snapshot and mirror teardown reserves through all downstream steps.
-        work_deadline = work_deadline - mirror_elapsed
-        if time.monotonic() >= work_deadline:
-            raise ContractError("brand_contract: extraction deadline exceeded after mirroring snapshot")
-        objcopy = _find_tool((env["OBJCOPY"], "llvm-objcopy-19", "llvm-objcopy"), "ELF section extractor", deadline=work_deadline)
-
-        icon_cc, icon_flags = _tu_spec(snap, env, "icon", deadline=work_deadline)
-        cur_cc, cur_flags = _tu_spec(snap, env, "cursor", deadline=work_deadline)
-        pack_cc, pack_flags = _tu_spec(snap, env, "packer", deadline=work_deadline)
-        mkfs_cc, mkfs_flags = _tu_spec(snap, env, "mkfs", deadline=work_deadline)
-
-        icon_mf = _rebase_flags_to_snap(icon_flags, snap, mirror_root)
-        cur_mf = _rebase_flags_to_snap(cur_flags, snap, mirror_root)
-        pack_mf = _rebase_flags_to_snap(pack_flags, snap, mirror_root)
-        mkfs_mf = _rebase_flags_to_snap(mkfs_flags, snap, mirror_root)
-
-        pre_tus = (
-            ("icon", icon_cc, icon_mf, INPUTS["icon_store"], ("ires_load", "icon_get_by_name")),
-            ("cursor", cur_cc, cur_mf, INPUTS["cursor_driver"], ("xcur_parse", "xcur_load", "cursor_init")),
-            ("pack", pack_cc, pack_mf, INPUTS["irespack"], ("find_size_index", "main")),
-            ("mkfs", mkfs_cc, mkfs_mf, INPUTS["mkfs"], ()),
-        )
-        pre_digests = {
-            key: _check_macro_redefinitions(
-                cc, mf, mirror_root / rel, rel, snap, funcs, gen_rels,
-                deadline=work_deadline, mirror_root=mirror_root,
-            )
-            for key, cc, mf, rel, funcs in pre_tus
-        }
-        if gen_rels:
-            stub = '#error "brand_contract: build-time generated header included"\n'
-            created_stubs = []
-            try:
-                for rel in sorted(gen_rels):
-                    dst = mirror_root / rel
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    if not dst.exists() and not dst.is_symlink():
-                        dst.write_text(stub, encoding="utf-8")
-                        created_stubs.append(dst)
-                for key, cc, mf, rel, _ in pre_tus:
-                    _check_gen_header_canary(
-                        cc, mf, mirror_root / rel, rel, snap, mirror_root,
-                        gen_rels, pre_digests[key], deadline=work_deadline,
-                    )
-            finally:
-                for dst in created_stubs:
-                    try:
-                        dst.unlink()
-                    except OSError:
-                        pass
-
-        icon_members = _preprocessed_enum_members(
-            icon_cc, icon_flags, snap / INPUTS["icon_header"], "system_icon_t", INPUTS["icon_header"], deadline=work_deadline)
-        cursor_members = _preprocessed_enum_members(
-            cur_cc, cur_flags, snap / INPUTS["cursor_header"], "cursor_shape_t", INPUTS["cursor_header"], deadline=work_deadline)
-
-        icon_enum_init = ", ".join(f"(int64_t)({m})" for m in icon_members)
-        cursor_enum_init = ", ".join(f"(int64_t)({m})" for m in cursor_members)
-
-        icon_src = (snap / INPUTS["icon_store"]).read_text(encoding="utf-8")
-        pack_src = (snap / INPUTS["irespack"]).read_text(encoding="utf-8")
-        cur_src = (snap / INPUTS["cursor_driver"]).read_text(encoding="utf-8")
-        mkfs_src = (snap / INPUTS["mkfs"]).read_text(encoding="utf-8")
-
-        wire_specimen = """\
-__attribute__((section(".brand_contract_wire"), used))
-const struct __attribute__((packed)) {
-    ires_header_t hdr;
-    ires_size_entry_t sz;
-    ires_index_entry_t idx;
-} bc_wire_specimen = {
-    .hdr = { .magic = 0x11223344u, .version = 0x5566u, .icon_count = 0x7788u, .size_count = 1u, .reserved = {0xAAu, 0xBBu, 0xCCu}, .file_size = 0x12345678u },
-    .sz  = { .data_offset = 0x87654321u, .width = 0x1357u, .height = 0x2468u },
-    .idx = { .icon_id = 0xCAFEu, .name_offset = 0xBEEFu },
-};
-"""
-
-        def _loc_checks(macros: tuple) -> str:
-            lines = []
-            for m in macros:
-                lines.append(
-                    f"_Static_assert(\n"
-                    f"#line 1\n"
-                    f"    ((uint64_t)({m})) ==\n"
-                    f"#line 100000\n"
-                    f"    ((uint64_t)({m})),\n"
-                    f'    "{m} is location- or counter-dependent");'
-                )
-            return "\n".join(lines)
-
-        ext_icon_c = f"""\
-{icon_src}
-#include "{(snap / INPUTS['icon_header']).resolve()}"
-_Static_assert(ICON_TOTAL_COUNT <= 65536, "system_icon_t: ICON_TOTAL_COUNT exceeds bound");
-{_BC_COMMON_PRELUDE}
-BC_CHECK_PAREN(IRES_MAGIC);
-BC_CHECK_PAREN(IRES_VERSION);
-BC_CHECK_PAREN(IRES_MAX_SIZES);
-BC_CHECK_PAREN(IRES_COLOR_COUNT);
-BC_CHECK_PAREN(IRES_MAX_FILE_BYTES);
-{_loc_checks(("IRES_MAGIC", "IRES_VERSION", "IRES_MAX_SIZES", "IRES_COLOR_COUNT", "IRES_MAX_FILE_BYTES"))}
-_Static_assert(sizeof(icon_codepoints[0]) == sizeof(uint32_t), "icon_codepoints element must be uint32_t");
-{wire_specimen}
-__attribute__((section(".brand_contract"), used))
-const uint64_t bc_vals[] = {{
-    (uint64_t)ICON_MONO_COUNT,
-    (uint64_t)ICON_COLOR_COUNT,
-    (uint64_t)ICON_TOTAL_COUNT,
-    (uint64_t)IRES_MAGIC,
-    (uint64_t)IRES_VERSION,
-    (uint64_t)IRES_MAX_SIZES,
-    (uint64_t)IRES_COLOR_COUNT,
-    (uint64_t)IRES_MAX_FILE_BYTES,
-    BC_ARRAY_LEN(icon_names),
-    BC_ARRAY_LEN(icon_codepoints),
-    BC_ARRAY_LEN(ires_sizes),
-    BC_ARRAY_LEN(ires_icons),
-    (uint64_t)(sizeof(((ires_icon_t *)0)->sizes) / sizeof(((ires_icon_t *)0)->sizes[0])),
-    BC_TYPE_MAX(__typeof__(ires_sizes[0])),
-    BC_TYPE_SIGNED(__typeof__(ires_sizes[0])),
-    BC_FIELD_MAX(ires_icon_size_t, width),
-    BC_FIELD_SIGNED(ires_icon_size_t, width),
-    BC_FIELD_MAX(ires_icon_size_t, height),
-    BC_FIELD_SIGNED(ires_icon_size_t, height),
-    BC_TYPE_MAX(__typeof__(ires_size_count)),
-    BC_TYPE_SIGNED(__typeof__(ires_size_count)),
-    BC_WIRE_LAYOUT_VALUES,
-}};
-__attribute__((section(".brand_contract_enum"), used))
-const int64_t bc_enum_vals[] = {{ {icon_enum_init} }};
-__attribute__((section(".brand_contract_ptrs"), used))
-const void *const bc_ptrs[] = {{ icon_names, icon_codepoints }};
-"""
-
-        ext_pack_c = f"""\
-{pack_src}
-{_BC_COMMON_PRELUDE}
-BC_CHECK_PAREN(IRES_MAGIC);
-BC_CHECK_PAREN(IRES_VERSION);
-BC_CHECK_PAREN(MAX_ICONS);
-BC_CHECK_PAREN(MAX_SIZES);
-BC_CHECK_PAREN(MAX_NAME_LEN);
-BC_CHECK_PAREN(IRES_NAME_TABLE_MAX);
-BC_CHECK_PAREN(SIZE_COUNT);
-{_loc_checks(("IRES_MAGIC", "IRES_VERSION", "MAX_ICONS", "MAX_SIZES", "MAX_NAME_LEN", "IRES_NAME_TABLE_MAX", "SIZE_COUNT"))}
-_Static_assert(sizeof(supported_sizes[0]) == sizeof(uint16_t), "supported_sizes element must be uint16_t");
-{wire_specimen}
-__attribute__((section(".brand_contract"), used))
-const uint64_t bc_vals[] = {{
-    (uint64_t)IRES_MAGIC,
-    (uint64_t)IRES_VERSION,
-    (uint64_t)MAX_ICONS,
-    (uint64_t)MAX_SIZES,
-    (uint64_t)MAX_NAME_LEN,
-    (uint64_t)IRES_NAME_TABLE_MAX,
-    (uint64_t)SIZE_COUNT,
-    BC_ARRAY_LEN(supported_sizes),
-    (uint64_t)sizeof(supported_sizes[0]),
-    BC_ARRAY_LEN(accepted_icons),
-    (uint64_t)(sizeof(((icon_data_t *)0)->sizes) / sizeof(((icon_data_t *)0)->sizes[0])),
-    BC_FIELD_SIZE(icon_data_t, name),
-    (uint64_t)(SIZE_COUNT * sizeof(uint16_t)),
-    (uint64_t)(SIZE_COUNT * sizeof(ires_size_entry_t)),
-    BC_TYPE_SIGNED(__typeof__(supported_sizes[0])),
-    BC_TYPE_MAX(__typeof__(supported_sizes[0])),
-    BC_TYPE_MAX(__typeof__(((icon_data_t *)0)->sizes[0].width)),
-    BC_TYPE_MAX(__typeof__(((icon_data_t *)0)->sizes[0].height)),
-    BC_TYPE_MAX(__typeof__(((icon_data_t *)0)->sizes[0].byte_count)),
-    BC_TYPE_SIGNED(__typeof__(((icon_data_t *)0)->sizes[0].byte_count)),
-    BC_WIRE_LAYOUT_VALUES,
-}};
-__attribute__((section(".brand_contract_ptrs"), used))
-const void *const bc_ptrs[] = {{ supported_sizes, accepted_icons }};
-"""
-
-        ext_cur_c = f"""\
-{cur_src}
-#include "{(snap / INPUTS['cursor_header']).resolve()}"
-_Static_assert(CURSOR_COUNT <= 1024, "cursor_shape_t: CURSOR_COUNT exceeds bound");
-{_BC_COMMON_PRELUDE}
-BC_CHECK_PAREN(CURSOR_MAX_SIZE);
-BC_CHECK_PAREN(XCUR_MAGIC);
-BC_CHECK_PAREN(XCUR_IMAGE_TYPE);
-BC_CHECK_PAREN(XCUR_TARGET_SIZE);
-BC_CHECK_PAREN(XCUR_MAX_FILE);
-BC_CHECK_PAREN(XCUR_DIST_CUTOFF);
-{_loc_checks(("CURSOR_MAX_SIZE", "XCUR_MAGIC", "XCUR_IMAGE_TYPE", "XCUR_TARGET_SIZE", "XCUR_MAX_FILE", "XCUR_DIST_CUTOFF"))}
-__attribute__((section(".brand_contract"), used))
-const uint64_t bc_vals[] = {{
-    (uint64_t)CURSOR_COUNT,
-    (uint64_t)CURSOR_MAX_SIZE,
-    (uint64_t)XCUR_MAGIC,
-    (uint64_t)XCUR_IMAGE_TYPE,
-    (uint64_t)XCUR_TARGET_SIZE,
-    (uint64_t)XCUR_MAX_FILE,
-    BC_ARRAY_LEN(cursor_filenames),
-    BC_ARRAY_LEN(saved_under),
-    (uint64_t)(uint32_t)(XCUR_DIST_CUTOFF),
-}};
-__attribute__((section(".brand_contract_enum"), used))
-const int64_t bc_enum_vals[] = {{ {cursor_enum_init} }};
-__attribute__((section(".brand_contract_ptrs"), used))
-const void *const bc_ptrs[] = {{ cursor_filenames }};
-"""
-
-        ext_mkfs_c = f"""\
-{mkfs_src}
-{_BC_COMMON_PRELUDE}
-BC_CHECK_PAREN(IXFS_MAX_NAME);
-{_loc_checks(("IXFS_MAX_NAME",))}
-__attribute__((section(".brand_contract"), used))
-const uint64_t bc_vals[] = {{
-    (uint64_t)IXFS_MAX_NAME,
-    BC_FIELD_SIZE(struct ixfs_dir_entry, d_name),
-}};
-"""
-
-        specs = [
-            ("icon", INPUTS["icon_store"], ext_icon_c, icon_cc, icon_flags),
-            ("pack", INPUTS["irespack"], ext_pack_c, pack_cc, pack_flags),
-            ("cursor", INPUTS["cursor_driver"], ext_cur_c, cur_cc, cur_flags),
-            ("mkfs", INPUTS["mkfs"], ext_mkfs_c, mkfs_cc, mkfs_flags),
-        ]
-        snap_s = str(snap)
-        snap_r = str(snap.resolve())
-        result = {}
-        cache_keys = {}
-        to_compile = []
-        for key, rel, src, cc_cmd, flags in specs:
-            norm_flags = tuple(f.replace(snap_r, "<SNAP>").replace(snap_s, "<SNAP>") for f in flags)
-            norm_src = src.replace(snap_r, "<SNAP>").replace(snap_s, "<SNAP>")
-            ck = (key, tuple(cc_cmd), norm_flags, pre_digests[key], hashlib.sha256(norm_src.encode("utf-8")).hexdigest())
-            cache_keys[key] = ck
-            cached = _TU_EXTRACT_CACHE.get(ck)
-            if cached is not None:
-                result[key] = copy.deepcopy(cached)
-            else:
-                to_compile.append((key, rel, src, cc_cmd, flags))
-
-        objs = {}
-        if to_compile:
-            procs = []
-            reaped = False
-            try:
-                for key, rel, src, cc_cmd, flags in to_compile:
-                    if work_deadline - time.monotonic() <= 0:
-                        raise ContractError("brand_contract: extraction deadline exceeded before compiling extractor TUs")
-                    cpath = mirror_root / rel
-                    cpath.parent.mkdir(parents=True, exist_ok=True)
-                    if cpath.is_symlink() or cpath.exists():
-                        cpath.unlink()
-                    opath = work / f"ext_{key}.o"
-                    cpath.write_text(src, encoding="utf-8")
-                    tu_flags = _rebase_flags_to_snap(flags, snap, mirror_root)
-                    if work_deadline - time.monotonic() <= 0:
-                        raise ContractError("brand_contract: extraction deadline exceeded before launching extractor TU")
-                    proc = _spawn_supervised(
-                        [*cc_cmd, *tu_flags, "-c", rel, "-o", str(opath)],
-                        cwd=str(mirror_root), deadline=work_deadline,
-                    )
-                    procs.append((key, rel, opath, proc))
-                    if work_deadline - time.monotonic() <= 0:
-                        raise ContractError("brand_contract: extraction deadline exceeded while launching extractor TUs")
-
-                def _wait_one(item):
-                    key, rel, opath, proc = item
-                    rem_total = max(0.0, work_deadline - time.monotonic())
-                    reap_reserve = min(_REAP_BUDGET_S, rem_total * 0.25)
-                    rem = max(0.0, rem_total - reap_reserve)
-                    try:
-                        _, stderr = proc.communicate(timeout=rem)
-                    except subprocess.TimeoutExpired:
-                        return key, rel, opath, None, "timeout"
-                    return key, rel, opath, proc.returncode, stderr
-
-                with concurrent.futures.ThreadPoolExecutor(max_workers=len(procs)) as pool:
-                    try:
-                        futs = [pool.submit(_wait_one, item) for item in procs]
-                        for fut in concurrent.futures.as_completed(futs):
-                            key, rel, opath, rc, stderr = fut.result()
-                            if rc is None:
-                                raise ContractError(f"{rel}: compiler timed out compiling extractor TU")
-                            if rc != 0:
-                                raise ContractError(f"{rel}: compiler refused extractor TU:\n{stderr.strip()}")
-                            objs[key] = opath
-                    except BaseException:
-                        _reap_process_trees([p for _, _, _, p in procs], deadline=work_deadline)
-                        reaped = True
-                        raise
-            finally:
-                if not reaped:
-                    _reap_process_trees([p for _, _, _, p in procs], deadline=work_deadline)
-
-        def unpack_u64s(key: str, raw: bytes) -> tuple:
-            if len(raw) % 8 != 0:
-                raise ContractError(f"{key}: .brand_contract size {len(raw)} is not a multiple of 8")
-            return struct.unpack(f"<{len(raw) // 8}Q", raw)
-
-        def unpack_i64s(key: str, raw: bytes) -> tuple:
-            if len(raw) % 8 != 0:
-                raise ContractError(f"{key}: .brand_contract_enum size {len(raw)} is not a multiple of 8")
-            return struct.unpack(f"<{len(raw) // 8}q", raw)
-
-        if "icon" in objs:
-            secs = _dump_sections(objcopy, objs["icon"], {
-                ".brand_contract": work / "icon.vals",
-                ".brand_contract_enum": work / "icon.enum",
-                ".brand_contract_wire": work / "icon.wire",
-            }, work / "icon.discard.o", deadline=work_deadline)
-            iv = unpack_u64s("icon", secs[".brand_contract"])
-            icon_elf = _Elf64Object(objs["icon"].read_bytes(), INPUTS["icon_store"])
-            icon_names_len, icon_cp_len = iv[8], iv[9]
-            icon_names = icon_elf.read_ptr_table_strings(0, icon_names_len)
-            cp_bytes = icon_elf.read_ptr_table_bytes(1, icon_cp_len * 4)
-            icon_codepoints = list(struct.unpack(f"<{icon_cp_len}I", cp_bytes))
-            result["icon"] = {
-                "enum": list(zip(icon_members, unpack_i64s("icon", secs[".brand_contract_enum"]))),
-                "mono": iv[0], "color": iv[1], "total": iv[2],
-                "ires_magic": iv[3], "ires_version": iv[4],
-                "ires_max_sizes": iv[5], "ires_color_count": iv[6], "ires_bytes": iv[7],
-                "icon_names": icon_names, "icon_codepoints": icon_codepoints,
-                "ires_sizes_len": iv[10], "ires_icons_len": iv[11], "ires_icon_sizes_len": iv[12],
-                "ires_sizes_elem_max": iv[13], "ires_sizes_elem_signed": iv[14],
-                "icon_size_w_max": iv[15], "icon_size_w_signed": iv[16],
-                "icon_size_h_max": iv[17], "icon_size_h_signed": iv[18],
-                "ires_size_count_max": iv[19], "ires_size_count_signed": iv[20],
-                "wire_layout": iv[21:], "wire_specimen": secs[".brand_contract_wire"],
-            }
-            _TU_EXTRACT_CACHE[cache_keys["icon"]] = copy.deepcopy(result["icon"])
-
-        if "pack" in objs:
-            secs = _dump_sections(objcopy, objs["pack"], {
-                ".brand_contract": work / "pack.vals",
-                ".brand_contract_wire": work / "pack.wire",
-            }, work / "pack.discard.o", deadline=work_deadline)
-            pv = unpack_u64s("pack", secs[".brand_contract"])
-            pack_elf = _Elf64Object(objs["pack"].read_bytes(), INPUTS["irespack"])
-            sup_len, sup_elem_sz, acc_len = pv[7], pv[8], pv[9]
-            sup_bytes = pack_elf.read_ptr_table_bytes(0, sup_len * sup_elem_sz)
-            supported_sizes = list(struct.unpack(f"<{sup_len}H", sup_bytes))
-            accepted_icons = pack_elf.read_ptr_table_strings(1, acc_len)
-            result["pack"] = {
-                "ires_magic": pv[0], "ires_version": pv[1],
-                "max_icons": pv[2], "max_sizes": pv[3], "max_name_len": pv[4],
-                "name_table": pv[5], "size_count": pv[6],
-                "supported_sizes": supported_sizes, "size_elem_bytes": pv[8],
-                "accepted_icons": accepted_icons,
-                "icon_data_sizes_len": pv[10], "icon_data_name_len": pv[11],
-                "size_table_bytes": pv[12], "per_icon_sizes_bytes": pv[13],
-                "size_elem_signed": pv[14], "size_elem_max": pv[15],
-                "icon_data_w_max": pv[16], "icon_data_h_max": pv[17],
-                "icon_data_bytes_max": pv[18], "icon_data_bytes_signed": pv[19],
-                "wire_layout": pv[20:], "wire_specimen": secs[".brand_contract_wire"],
-            }
-            _TU_EXTRACT_CACHE[cache_keys["pack"]] = copy.deepcopy(result["pack"])
-
-        if "cursor" in objs:
-            secs = _dump_sections(objcopy, objs["cursor"], {
-                ".brand_contract": work / "cursor.vals",
-                ".brand_contract_enum": work / "cursor.enum",
-            }, work / "cursor.discard.o", deadline=work_deadline)
-            cv = unpack_u64s("cursor", secs[".brand_contract"])
-            cur_elf = _Elf64Object(objs["cursor"].read_bytes(), INPUTS["cursor_driver"])
-            cur_names_len = cv[6]
-            cursor_filenames = cur_elf.read_ptr_table_strings(0, cur_names_len)
-            result["cursor"] = {
-                "enum": list(zip(cursor_members, unpack_i64s("cursor", secs[".brand_contract_enum"]))),
-                "count": cv[0], "max_size": cv[1],
-                "magic": cv[2], "image_type": cv[3], "target_size": cv[4], "max_file": cv[5],
-                "filenames": cursor_filenames,
-                "saved_under_len": cv[7],
-                "dist_cutoff": cv[8],
-            }
-            _TU_EXTRACT_CACHE[cache_keys["cursor"]] = copy.deepcopy(result["cursor"])
-
-        if "mkfs" in objs:
-            secs = _dump_sections(objcopy, objs["mkfs"], {
-                ".brand_contract": work / "mkfs.vals",
-            }, work / "mkfs.discard.o", deadline=work_deadline)
-            mv = unpack_u64s("mkfs", secs[".brand_contract"])
-            result["mkfs"] = {
-                "ixfs_max_name": mv[0], "d_name_len": mv[1],
-            }
-            _TU_EXTRACT_CACHE[cache_keys["mkfs"]] = copy.deepcopy(result["mkfs"])
-
-        return result
+def check_declaration(text: str, rel: str, name: str) -> None:
+    want = " ".join(DECLARATIONS[(rel, name)].split())
+    decls = re.findall(r"^[^\n;{}]*\b" + re.escape(name) + r"\s*\[[^\]]*\]\s*=\s*\{", text, re.M)
+    if len(decls) != 1 or " ".join(decls[0].split()) != want:
+        raise ContractError(f"{rel}: {name}[] must be declared exactly once as `{want}` (found {decls})")
+    if in_conditional(text, text.index(decls[0])):
+        raise ContractError(f"{rel}: {name}[] sits inside a conditional block")
+
+
+def struct_text(text: str, name: str, rel: str) -> str:
+    end = re.search(r"\}\s*" + re.escape(name) + r"\s*;", text)
+    start = text.rfind("typedef struct", 0, end.start()) if end else -1
+    if not end or start < 0:
+        raise ContractError(f"{rel}: cannot find the struct {name}")
+    return " ".join(text[start:end.end()].split())
+
+
+def check_layouts(tree: "Tree") -> None:
+    texts = {rel: strip_c_comments(tree.read_text(rel)) for rel in LAYOUT_FILES}
+    for name, want in sorted(LAYOUT_PINS.items()):
+        sides = {rel: struct_text(texts[rel], name, rel) for rel in LAYOUT_FILES}
+        if len(set(sides.values())) != 1:
+            raise ContractError(f"{' and '.join(LAYOUT_FILES)} define {name} differently: the loader would misread the archive")
+        have = hashlib.sha256(next(iter(sides.values())).encode()).hexdigest()
+        if have != want:
+            raise ContractError(f"{name} changed; re-derive the full-pack budget in scripts/brand_contract.py "
+                                f"and update its LAYOUT_PINS digest to {have}")
+
+
+def check_extents(tree: "Tree") -> None:
+    for (rel, name), want in sorted(EXTENT_PINS.items()):
+        have = hashlib.sha256(struct_text(strip_c_comments(tree.read_text(rel)), name, rel).encode()).hexdigest()
+        if have != want:
+            raise ContractError(f"{rel}: {name} changed; re-derive the published limits and update its EXTENT_PINS digest to {have}")
+    for rel, lines in EXTENT_LINES.items():
+        text = strip_c_comments(tree.read_text(rel))
+        normal = [" ".join(line.split()) for line in text.splitlines()]
+        for line in lines:
+            ident = re.search(r"(\w+)\[", line).group(1)
+            declared = [n for n in normal if re.search(r"\b" + ident + r"\s*\[", n) and n.startswith("static")]
+            if declared != [line]:
+                raise ContractError(f"{rel}: {ident} must be declared exactly once as `{line}` (found {declared})")
 
 
 def check_make_variables(make: str) -> None:
@@ -1712,11 +351,12 @@ def check_make_variables(make: str) -> None:
 def function_body(text: str, name: str, rel: str) -> str:
     """The definition of function `name` (signature through its closing brace) in comment-stripped C."""
     # A definition starts its line with its return type (a call such as `if (name(...) == 0) {` does not).
-    found = _find_function_defs(text, name)
+    found = [m for m in re.finditer(r"^[ \t]*(?:(?:static|inline|const|unsigned|signed|struct)\s+)*[A-Za-z_]\w*[\s*]+"
+                                    + re.escape(name) + r"\s*\([^;{}]*\)\s*\{", text, re.M)]
     if len(found) != 1:
         raise ContractError(f"{rel}: expected one definition of {name}(), found {len(found)}")
-    line_start, i = found[0]
-    depth = 0
+    start, i, depth = found[0].start(), found[0].end() - 1, 0
+    line_start = text.rfind("\n", 0, start) + 1
     while i < len(text):
         c = text[i]
         if c in "\"'":
@@ -1779,39 +419,91 @@ def first_gap(slots) -> int:
     return len(slots)
 
 
+def define(text: str, name: str, rel: str) -> int:
+    found = list(re.finditer(r"^[ \t]*#[ \t]*define[ \t]+" + re.escape(name) + r"\b(.*)$", text, re.M))
+    if len(found) != 1 or re.search(r"^[ \t]*#[ \t]*undef[ \t]+" + re.escape(name) + r"\b", text, re.M):
+        raise ContractError(f"{rel}: {name} must be #defined exactly once and never #undef'd (found {len(found)})")
+    if in_conditional(text, found[0].start()):
+        raise ContractError(f"{rel}: #define {name} sits inside a conditional block; the contract cannot know its value")
+    return int_expr(macro_value(found[0].group(1), f"{rel}: {name}"), f"{rel}: {name}")
+
+
+def macro_value(text: str, where: str) -> str:
+    value = text.strip()
+    whole = value.startswith("(") and value.endswith(")") and _balanced(value[1:-1])
+    if not (re.fullmatch(r"0[xX][0-9a-fA-F]+|[0-9]+", value) or whole):
+        raise ContractError(f"{where}: {value!r} must be one integer literal or one fully parenthesised expression")
+    return value
+
+
+def _balanced(text: str) -> bool:
+    depth = 0
+    for c in text:
+        depth += {"(": 1, ")": -1}.get(c, 0)
+        if depth < 0:
+            return False
+    return depth == 0
+
+
+def checked_macro_text(text: str, name: str, rel: str) -> str:
+    """The replacement text of a macro defined exactly once, unconditionally, never undefined."""
+    found = list(re.finditer(r"^[ \t]*#[ \t]*define[ \t]+" + re.escape(name) + r"\b(.*)$", text, re.M))
+    if len(found) != 1 or re.search(r"^[ \t]*#[ \t]*undef[ \t]+" + re.escape(name) + r"\b", text, re.M):
+        raise ContractError(f"{rel}: {name} must be #defined exactly once and never #undef'd (found {len(found)})")
+    if in_conditional(text, found[0].start()):
+        raise ContractError(f"{rel}: #define {name} sits inside a conditional block")
+    return found[0].group(1).strip()
+
+
+def parse_enum(text: str, type_name: str, rel: str) -> list:
+    """[(member, value)] of `typedef enum { ... } type_name;`, implicit increments and member aliases resolved."""
+    end = re.search(r"\}\s*" + re.escape(type_name) + r"\s*;", text)
+    if end and in_conditional(text, end.start()):
+        raise ContractError(f"{rel}: the enum {type_name} sits inside a conditional block")
+    start = text.rfind("typedef", 0, end.start()) if end else -1
+    brace = text.find("{", start) if start >= 0 else -1
+    if not end or start < 0 or not re.fullmatch(r"typedef\s+enum\s*", text[start:brace]):
+        raise ContractError(f"{rel}: cannot find the enum {type_name}")
+    members, values, nxt = [], {}, 0
+    for part in text[brace + 1:end.start()].split(","):
+        part = part.strip()
+        if not part:
+            continue
+        name, _, value = (s.strip() for s in part.partition("="))
+        if not re.fullmatch(r"[A-Za-z_]\w*", name):
+            raise ContractError(f"{rel}: {type_name}: cannot read member {part!r}")
+        if value:
+            nxt = values[value] if value in values else int_expr(value, f"{rel}: {name}")
+        values[name] = nxt
+        members.append((name, nxt))
+        nxt += 1
+    return members
+
+
 # ---------------------------------------------------------------- the generator
 
-def _icon_inputs(ext: dict) -> dict:
-    enum_pairs = ext["enum"]
-    enum = dict(enum_pairs)
+def _icon_inputs(tree: Tree, bodies: dict) -> dict:
+    header = strip_c_comments(tree.read_text(INPUTS["icon_header"]))
+    store_raw = tree.read_text(INPUTS["icon_store"])
+    store = strip_c_comments(store_raw)
+    enum = dict(parse_enum(header, "system_icon_t", INPUTS["icon_header"]))
     for key in ("ICON_MONO_COUNT", "ICON_COLOR_COUNT", "ICON_TOTAL_COUNT"):
         if key not in enum:
             raise ContractError(f"{INPUTS['icon_header']}: system_icon_t has no {key}")
-    mono, total = ext["mono"], ext["total"]
-    if ext["color"] != total or ext["ires_color_count"] != (ext["color"] - mono):
-        raise ContractError(f"{INPUTS['icon_store']}: IRES_COLOR_COUNT must equal (ICON_COLOR_COUNT - ICON_MONO_COUNT) "
-                            f"and ICON_TOTAL_COUNT must equal ICON_COLOR_COUNT, so every colour slot loads")
-    if ext["ires_sizes_len"] != ext["ires_max_sizes"]:
-        raise ContractError(f"{INPUTS['icon_store']}: ires_sizes[] holds {ext['ires_sizes_len']} slots "
-                            f"but IRES_MAX_SIZES is {ext['ires_max_sizes']}")
-    if ext["ires_icon_sizes_len"] != ext["ires_max_sizes"]:
-        raise ContractError(f"{INPUTS['icon_store']}: ires_icon_t.sizes[] holds {ext['ires_icon_sizes_len']} slots "
-                            f"but IRES_MAX_SIZES is {ext['ires_max_sizes']}")
-    if ext["ires_icons_len"] != ext["ires_color_count"]:
-        raise ContractError(f"{INPUTS['icon_store']}: ires_icons[] holds {ext['ires_icons_len']} slots "
-                            f"but IRES_COLOR_COUNT is {ext['ires_color_count']}")
+    mono, total = enum["ICON_MONO_COUNT"], enum["ICON_TOTAL_COUNT"]
     slot_member = {}
-    for member, value in enum_pairs:
+    for member, value in parse_enum(header, "system_icon_t", INPUTS["icon_header"]):
         if member.endswith("_COUNT"):
             continue
         if value in slot_member or not 0 <= value < total:
             raise ContractError(f"{INPUTS['icon_header']}: {member} = {value} "
                                 f"{'shares a slot with ' + slot_member[value] if value in slot_member else 'is outside the table'}")
         slot_member[value] = member
-    if len(slot_member) != total:
+    if len(slot_member) != total:        # unique and in range, so equal length means every slot is named
         raise ContractError(f"{INPUTS['icon_header']}: system_icon_t leaves slot(s) "
                             f"[{first_gap(slot_member)}] (and possibly more) without a member")
-    names = ext["icon_names"]
+    check_declaration(store, INPUTS["icon_store"], "icon_names")
+    names = literal_entries(initializer(store, "icon_names", INPUTS["icon_store"]), f"{INPUTS['icon_store']}: icon_names[]")
     for slot in range(total):
         if slot >= len(names) or not names[slot]:
             raise ContractError(f"{INPUTS['icon_store']}: icon_names[] has no name for "
@@ -1825,187 +517,100 @@ def _icon_inputs(ext: dict) -> dict:
                 raise ContractError(f"{INPUTS['icon_store']}: {names[slot]!r} names both "
                                     f"{slot_member.get(seen[names[slot]])} and {slot_member.get(slot)} in the {half} half")
             seen[names[slot]] = slot
-    cps = ext["icon_codepoints"]
+    cps_text = strip_c_comments(tree.read_text(INPUTS["codepoints"]))
+    check_declaration(cps_text, INPUTS["codepoints"], "icon_codepoints")
+    cps = []
+    for entry in c_entries(initializer(cps_text, "icon_codepoints", INPUTS["codepoints"])):
+        if not re.fullmatch(r"0x[0-9a-fA-F]+", entry) or int(entry, 16) > 0xFFFFFFFF:
+            raise ContractError(f"{INPUTS['codepoints']}: icon_codepoints[] entry {entry!r} is not one hex literal "
+                                f"that fits its uint32_t slot")
+        cps.append(int(entry, 16))
     if len(cps) != mono:
         raise ContractError(f"{INPUTS['codepoints']}: icon_codepoints[] holds {len(cps)} codepoints for {mono} glyph slots")
     for slot in range(mono):
-        if cps[slot] == 0:
+        if slot >= len(cps) or cps[slot] == 0:
             raise ContractError(f"{INPUTS['codepoints']}: icon_codepoints[] has no codepoint for "
                                 f"{slot_member.get(slot, f'slot {slot}')}")
-    if ext["ires_sizes_elem_signed"] or ext["icon_size_w_signed"] or ext["icon_size_h_signed"] or ext["ires_size_count_signed"]:
-        raise ContractError(f"{INPUTS['icon_store']}: loader icon size storage must be unsigned")
-    loader_size_max = min(ext["ires_sizes_elem_max"], ext["icon_size_w_max"], ext["icon_size_h_max"])
-    return {"names": names, "mono": mono, "total": total, "ires_max_sizes": ext["ires_max_sizes"],
-            "ires_bytes": ext["ires_bytes"], "loader_size_max": loader_size_max,
-            "loader_size_count_max": ext["ires_size_count_max"]}
+    # The bound is read from the pinned ires_load() only: `size > <bound>` rejects anything larger.
+    load = bodies[(INPUTS["icon_store"], "ires_load")]
+    found = re.findall(r"\bsize\s*>\s*([A-Za-z_]\w*|[0-9][0-9\s*()]*?)\s*\)", load)
+    if len(found) != 1:
+        raise ContractError(f"{INPUTS['icon_store']}: ires_load() must hold exactly one `size > <bound>` check")
+    bound = found[0].strip()
+    ires_bytes = (define(store, bound, INPUTS["icon_store"]) if re.fullmatch(r"[A-Za-z_]\w*", bound)
+                  else int_expr(bound, f"{INPUTS['icon_store']}: ires_load size bound"))
+    capacity = " ".join(checked_macro_text(store, "IRES_COLOR_COUNT", INPUTS["icon_store"]).split())
+    if capacity != "(ICON_COLOR_COUNT - ICON_MONO_COUNT)" or enum["ICON_COLOR_COUNT"] != total:
+        raise ContractError(f"{INPUTS['icon_store']}: IRES_COLOR_COUNT must be (ICON_COLOR_COUNT - ICON_MONO_COUNT) "
+                            f"and ICON_TOTAL_COUNT must equal ICON_COLOR_COUNT, so every colour slot loads")
+    return {"names": names, "mono": mono, "total": total, "ires_max_sizes": define(store, "IRES_MAX_SIZES", INPUTS["icon_store"]),
+            "ires_bytes": ires_bytes}
 
 
-def _packer_inputs(pack: dict, icon: dict) -> dict:
+def _packer_inputs(tree: Tree) -> dict:
+    text = strip_c_comments(tree.read_text(INPUTS["irespack"]))
     rel = INPUTS["irespack"]
-    if pack["wire_layout"] != icon["wire_layout"]:
-        slices = (("ires_header_t", 0, 28), ("ires_size_entry_t", 28, 44), ("ires_index_entry_t", 44, 55))
-        diff = [name for name, lo, hi in slices if pack["wire_layout"][lo:hi] != icon["wire_layout"][lo:hi]]
-        which = ", ".join(diff) or "IRES wire structs"
-        raise ContractError(f"{rel} and {INPUTS['icon_store']} define {which} differently: "
-                            f"the loader would misread the archive")
-    if pack["wire_specimen"] != icon["wire_specimen"]:
-        raise ContractError(f"{rel} and {INPUTS['icon_store']} serialize IRES wire structs with incompatible byte order")
-    if not pack["wire_specimen"].startswith(struct.pack("<IH", 0x11223344, 0x5566)):
-        raise ContractError(f"{rel}: IRES wire header must serialize little-endian")
-    sizes = pack["supported_sizes"]
-    if pack["size_count"] != len(sizes):
-        raise ContractError(f"{rel}: SIZE_COUNT ({pack['size_count']}) must equal the length of supported_sizes[] ({len(sizes)})")
-    if pack["size_elem_signed"]:
-        raise ContractError(f"{rel}: supported_sizes[] elements must be unsigned")
-    if pack["icon_data_bytes_signed"]:
-        raise ContractError(f"{rel}: icon_data_t.sizes[].byte_count must be unsigned")
-    layout = pack["wire_layout"]
-    hdr_bytes = layout[0]
-    magic_signed, magic_bool, magic_max = layout[3], layout[4], layout[5]
-    version_signed, version_bool, version_max = layout[8], layout[9], layout[10]
-    icon_count_signed, icon_count_bool, icon_count_max = layout[13], layout[14], layout[15]
-    size_count_signed, size_count_bool, size_count_max = layout[18], layout[19], layout[20]
-    file_size_signed, file_size_bool, file_size_max = layout[25], layout[26], layout[27]
-    size_entry_bytes = layout[28]
-    data_offset_signed, data_offset_bool, data_offset_max = layout[31], layout[32], layout[33]
-    width_signed, width_bool, width_max = layout[36], layout[37], layout[38]
-    height_signed, height_bool, height_max = layout[41], layout[42], layout[43]
-    index_entry_bytes = layout[44]
-    icon_id_signed, icon_id_bool, icon_id_max = layout[47], layout[48], layout[49]
-    name_offset_signed, name_offset_bool, name_offset_max = layout[52], layout[53], layout[54]
-    if any((magic_signed, version_signed, icon_count_signed, size_count_signed, file_size_signed,
-            data_offset_signed, width_signed, height_signed, icon_id_signed, name_offset_signed)):
-        raise ContractError(f"{rel}: IRES wire struct fields must be unsigned")
-    if any((magic_bool, version_bool, icon_count_bool, size_count_bool, file_size_bool,
-            data_offset_bool, width_bool, height_bool, icon_id_bool, name_offset_bool)):
-        raise ContractError(f"{rel}: IRES wire struct fields must be fixed-width integers, not _Bool")
-    if pack["size_table_bytes"] != pack["size_count"] * pack["size_elem_bytes"]:
-        raise ContractError(f"{rel}: SIZE_COUNT * sizeof(uint16_t) ({pack['size_table_bytes']}) disagrees with "
-                            f"SIZE_COUNT ({pack['size_count']}) * {pack['size_elem_bytes']}")
-    if pack["per_icon_sizes_bytes"] != pack["size_count"] * size_entry_bytes:
-        raise ContractError(f"{rel}: SIZE_COUNT * sizeof(ires_size_entry_t) ({pack['per_icon_sizes_bytes']}) disagrees with "
-                            f"SIZE_COUNT ({pack['size_count']}) * {size_entry_bytes}")
-    if pack["icon_data_sizes_len"] != pack["max_sizes"]:
-        raise ContractError(f"{rel}: icon_data_t.sizes[] holds {pack['icon_data_sizes_len']} slots "
-                            f"but MAX_SIZES is {pack['max_sizes']}")
-    if pack["icon_data_name_len"] != pack["max_name_len"]:
-        raise ContractError(f"{rel}: icon_data_t.name[] is {pack['icon_data_name_len']} bytes "
-                            f"but MAX_NAME_LEN is {pack['max_name_len']}")
-    raw_accepted = pack["accepted_icons"]
-    if not raw_accepted or raw_accepted[-1] is not None or raw_accepted.count(None) != 1:
+    # The packer walks SIZE_COUNT sizes; the published list is the whole array only while
+    # SIZE_COUNT is exactly that array's length.
+    size_count = [checked_macro_text(text, "SIZE_COUNT", rel)]
+    if not re.fullmatch(r"\(\s*sizeof\s*\(\s*supported_sizes\s*\)\s*/\s*"
+                                                 r"sizeof\s*\(\s*supported_sizes\s*\[\s*0\s*\]\s*\)\s*\)\s*",
+                                                 size_count[0]):
+        raise ContractError(f"{rel}: SIZE_COUNT must be the length of supported_sizes[] "
+                            f"(sizeof(supported_sizes) / sizeof(supported_sizes[0]))")
+    check_declaration(text, rel, "supported_sizes")
+    check_declaration(text, rel, "accepted_icons")
+    sizes = []
+    for entry in c_entries(initializer(text, "supported_sizes", rel)):
+        if not re.fullmatch(r"[1-9][0-9]*", entry):
+            raise ContractError(f"{rel}: supported_sizes[] entry {entry!r} must be a plain decimal literal")
+        sizes.append(int(entry))
+    items = c_entries(initializer(text, "accepted_icons", rel))
+    if not items or items[-1] != "NULL" or items.count("NULL") != 1 or \
+            not all(SINGLE_LITERAL.fullmatch(i) for i in items[:-1]):
         raise ContractError(f"{rel}: accepted_icons[] must be string literals ending in exactly one NULL "
                             f"(the packer stops at the first NULL)")
-    accepted = raw_accepted[:-1]
-    for name, pval, ival, field_max in (
-            ("IRES_MAGIC", pack["ires_magic"], icon["ires_magic"], magic_max),
-            ("IRES_VERSION", pack["ires_version"], icon["ires_version"], version_max)):
-        if pval != ival:
+    accepted = literal_entries(",".join(items[:-1]), f"{rel}: accepted_icons[]")
+    header = re.search(r"typedef\s+struct[^{]*\{(.*?)\}\s*ires_header_t\s*;", text, re.S)
+    field = re.search(r"\b(uint8_t|uint16_t|uint32_t)\s+size_count\b", header.group(1)) if header else None
+    if not field:
+        raise ContractError(f"{rel}: cannot find ires_header_t.size_count")
+    store = strip_c_comments(tree.read_text(INPUTS["icon_store"]))
+    for name, field_max in (("IRES_MAGIC", 2**32 - 1), ("IRES_VERSION", 2**16 - 1)):   # uint32_t magic, uint16_t version
+        if define(text, name, rel) != define(store, name, INPUTS["icon_store"]):
             raise ContractError(f"{rel} and {INPUTS['icon_store']} disagree on {name}: the loader would reject every archive")
-        if not 0 <= pval <= field_max:
+        if not 0 <= define(text, name, rel) <= field_max:
             raise ContractError(f"{rel}: {name} does not fit its ires_header_t field")
-    wire_dim_max = min(width_max, height_max, pack["size_elem_max"], pack["icon_data_w_max"], pack["icon_data_h_max"])
-    return {
-        "sizes": sizes, "accepted": accepted,
-        "max_icons": pack["max_icons"], "max_sizes": pack["max_sizes"],
-        "max_name_len": pack["max_name_len"], "name_table": pack["name_table"],
-        "wire_sizes": size_count_max,
-        "wire_dim_max": wire_dim_max,
-        "icon_data_bytes_max": pack["icon_data_bytes_max"],
-        "wire_icon_max": min(icon_count_max, icon_id_max),
-        "wire_name_offset_max": name_offset_max,
-        "wire_file_max": min(file_size_max, data_offset_max),
-        "hdr_bytes": hdr_bytes, "size_elem_bytes": pack["size_elem_bytes"],
-        "index_entry_bytes": index_entry_bytes, "size_entry_bytes": size_entry_bytes,
-    }
+    return {"sizes": sizes, "accepted": accepted, "max_icons": define(text, "MAX_ICONS", rel),
+            "max_sizes": define(text, "MAX_SIZES", rel), "max_name_len": define(text, "MAX_NAME_LEN", rel),
+            "name_table": int_expr(array_size(text, "char name_table", rel), f"{rel}: name_table"),
+            "wire_sizes": {"uint8_t": 255, "uint16_t": 65535, "uint32_t": 2**32 - 1}[field.group(1)]}
 
 
 def _literal_names(tree: Tree) -> dict:
-    """Single-pass O(n) extractor for literal icon_get_by_name("...") calls across LITERAL_ROOTS.
-    Tracks conditional depth (#if/#ifdef/#ifndef/#endif), string/char literals, and parenthesis
-    frames in one forward traversal so repeated incomplete or complete calls never scale quadratically."""
     found = {}
     for rel in tree.files_containing("icon_get_by_name", LITERAL_ROOTS, (".c", ".h")):
         text = strip_c_comments(tree.read_text(rel))
-        n = len(text)
-        i = 0
-        at_bol = True
-        cond_depth = 0
-        paren_stack = []
-        active_calls = []
-        while i < n:
-            c = text[i]
-            if c == "\n":
-                at_bol = True
+        for m in re.finditer(r"\bicon_get_by_name\s*\(", text):
+            depth, i = 1, m.end()
+            while i < len(text) and depth:
+                if text[i] == '"':
+                    j = i + 1
+                    while j < len(text) and text[j] != '"':
+                        j += 2 if text[j] == "\\" else 1
+                    i = j + 1
+                    continue
+                depth += {"(": 1, ")": -1}.get(text[i], 0)
                 i += 1
-                continue
-            if c in (" ", "\t", "\r", "\f", "\v"):
-                i += 1
-                continue
-            if c in ('"', "'"):
-                at_bol = False
-                if c == '"' and active_calls:
-                    active_calls[-1][2] = True
-                quote = c
-                i += 1
-                while i < n and text[i] != quote:
-                    i += 2 if text[i] == "\\" else 1
-                i += 1
-                continue
-            if at_bol and c == "#":
-                at_bol = False
-                i += 1
-                while i < n and text[i] in (" ", "\t", "\f", "\v"):
-                    i += 1
-                dstart = i
-                while i < n and (text[i].isalnum() or text[i] == "_"):
-                    i += 1
-                directive = text[dstart:i]
-                if directive in ("if", "ifdef", "ifndef"):
-                    cond_depth += 1
-                elif directive == "endif":
-                    cond_depth = max(0, cond_depth - 1)
-                continue
-            at_bol = False
-            if c.isalpha() or c == "_":
-                istart = i
-                while i < n and (text[i].isalnum() or text[i] == "_"):
-                    i += 1
-                if text[istart:i] == "icon_get_by_name":
-                    j = i
-                    while j < n and text[j] in (" ", "\t", "\r", "\n", "\f", "\v"):
-                        j += 1
-                    if j < n and text[j] == "(":
-                        frame = [cond_depth > 0, j + 1, False]
-                        paren_stack.append(frame)
-                        active_calls.append(frame)
-                        i = j + 1
-                        continue
-                continue
-            if c == "(":
-                paren_stack.append(None)
-                i += 1
-                continue
-            if c == ")":
-                if paren_stack:
-                    frame = paren_stack.pop()
-                    if frame is not None:
-                        active_calls.pop()
-                        in_cond, arg_start, has_quote = frame
-                        if has_quote:
-                            arg = text[arg_start:i].strip()
-                            if in_cond:
-                                raise ContractError(
-                                    f"{rel}: icon_get_by_name({arg[:40]}) sits inside a conditional block; "
-                                    f"the contract cannot know whether a build requests it"
-                                )
-                            if not SINGLE_LITERAL.fullmatch(arg):
-                                raise ContractError(
-                                    f"{rel}: icon_get_by_name({arg[:40]}) must pass exactly one plain string literal"
-                                )
-                            found.setdefault(decode_literal(arg, f"{rel}: icon_get_by_name"), []).append(rel)
-                i += 1
-                continue
-            i += 1
+            arg = text[m.end():i - 1].strip()
+            if '"' not in arg:
+                continue                                   # a runtime value, or the definition itself
+            if in_conditional(text, m.start()):
+                raise ContractError(f"{rel}: icon_get_by_name({arg[:40]}) sits inside a conditional block; "
+                                    f"the contract cannot know whether a build requests it")
+            if not SINGLE_LITERAL.fullmatch(arg):
+                raise ContractError(f"{rel}: icon_get_by_name({arg[:40]}) must pass exactly one plain string literal")
+            found.setdefault(decode_literal(arg, f"{rel}: icon_get_by_name"), []).append(rel)
     return found
 
 
@@ -2073,14 +678,18 @@ def guest_fold(name: str) -> str:
     return "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in name)
 
 
-def _cursor_inputs(tree: Tree, cur: dict, guest_name_bytes: int, bodies: dict) -> dict:
+def _cursor_inputs(tree: Tree, guest_name_bytes: int, bodies: dict) -> dict:
+    header = strip_c_comments(tree.read_text(INPUTS["cursor_header"]))
+    driver = strip_c_comments(tree.read_text(INPUTS["cursor_driver"]))
     make = tree.read_text(INPUTS["makefile"])
     rel = INPUTS["cursor_driver"]
-    members = cur["enum"]
+    # C indexes cursor_filenames[] by value, so shapes are resolved to numeric slots: every slot
+    # below CURSOR_COUNT needs exactly one member and exactly one mapping (no alias, no gap).
+    members = parse_enum(header, "cursor_shape_t", INPUTS["cursor_header"])
     values = dict(members)
     if "CURSOR_COUNT" not in values:
         raise ContractError(f"{INPUTS['cursor_header']}: cursor_shape_t has no CURSOR_COUNT")
-    count = cur["count"]
+    count = values["CURSOR_COUNT"]
     by_slot = {}
     for member, value in members:
         if member == "CURSOR_COUNT":
@@ -2093,10 +702,15 @@ def _cursor_inputs(tree: Tree, cur: dict, guest_name_bytes: int, bodies: dict) -
         raise ContractError(f"{INPUTS['cursor_header']}: cursor_shape_t leaves slot(s) "
                             f"[{first_gap(by_slot)}] (and possibly more) without a shape")
     shapes = [by_slot[s] for s in range(count)]
+    check_declaration(driver, rel, "cursor_filenames")
     check_make_variables(make)
-    filenames = cur["filenames"]
-    if len(filenames) != count:
-        raise ContractError(f"{rel}: cursor_filenames[] holds {len(filenames)} entries for {count} cursor shapes")
+    table = {}
+    for entry in c_entries(initializer(driver, "cursor_filenames", rel)):
+        m = re.fullmatch(r"\[\s*(CURSOR_\w+)\s*\]\s*=\s*(\"(?:[^\"\\]|\\.)*\")", entry)
+        if not m or m.group(1) not in values or values[m.group(1)] in table:
+            raise ContractError(f"{rel}: cursor_filenames[] entry {entry[:50]!r} is not one [CURSOR_X] = \"literal\" "
+                                f"for a slot not yet mapped")
+        table[values[m.group(1)]] = decode_literal(m.group(2), f"{rel}: cursor_filenames[]")
     guest_dir = _makefile_value(make, "CURSOR_GUEST_DIR")
     sources = _makefile_list(make, "CURSOR_SRCS")
     by_name = {}
@@ -2113,9 +727,9 @@ def _cursor_inputs(tree: Tree, cur: dict, guest_name_bytes: int, bodies: dict) -
     prefix = "C:\\" + guest_dir.replace("/", "\\") + "\\"
     out_shapes = []
     for slot, shape in enumerate(shapes):
-        path = filenames[slot]
-        if not path:
+        if slot not in table:
             raise ContractError(f"{rel}: cursor_filenames[] has no file for {shape}")
+        path = table[slot]
         name = path[len(prefix):] if path.startswith(prefix) else None
         if not name or "\\" in name:
             raise ContractError(f"{rel}: {shape} opens {path!r} but CURSOR_GUEST_DIR installs to {prefix}")
@@ -2127,22 +741,22 @@ def _cursor_inputs(tree: Tree, cur: dict, guest_name_bytes: int, bodies: dict) -
     parser = bodies[(rel, "xcur_parse")]
     if not re.search(r"w\s*>\s*CURSOR_MAX_SIZE\s*\|\|\s*h\s*>\s*CURSOR_MAX_SIZE", parser):
         raise ContractError(f"{rel}: selected frame must fit the save-under buffer")
-    target = cur["target_size"]
-    save = cur["max_size"]
-    if cur["saved_under_len"] != save * save:
-        raise ContractError(f"{rel}: saved_under[] holds {cur['saved_under_len']} pixels "
-                            f"but CURSOR_MAX_SIZE^2 is {save * save}")
+    cutoff = re.search(r"\buint32_t\s+best_diff\s*=\s*(0x[0-9a-fA-F]+)u;", parser)
+    if not cutoff:
+        raise ContractError(f"{rel}: cannot read unsigned frame distance cutoff")
+    target = define(driver, "XCUR_TARGET_SIZE", rel)
+    save = define(header, "CURSOR_MAX_SIZE", INPUTS["cursor_header"])
     rules = {
-        "magic": cur["magic"],
-        "image_type": cur["image_type"],
+        "magic": define(driver, "XCUR_MAGIC", rel),
+        "image_type": define(driver, "XCUR_IMAGE_TYPE", rel),
         "target_size": target,
         "selection": "closest_nominal_first",
         "max_nominal": UINT32_MAX,
-        "distance_cutoff": cur["dist_cutoff"],
+        "distance_cutoff": int(cutoff.group(1), 16),
         "max_axis": save,
         "frame_pixels": save * save,
         "save_under": save,
-        "read_prefix_bytes": cur["max_file"],
+        "read_prefix_bytes": define(driver, "XCUR_MAX_FILE", rel),
         "all_frames_max_axis": XCUR_ART_MAX_AXIS,
         "all_frames_hotspot_inside": True,
     }
@@ -2152,17 +766,12 @@ def _cursor_inputs(tree: Tree, cur: dict, guest_name_bytes: int, bodies: dict) -
 
 def generate(tree: Tree) -> dict:
     """The contract for the tree, after every source-side check (outputs are never read)."""
-    if tree.deadline is None:
-        tree.deadline = time.monotonic() + _COMPILE_DEADLINE_S
     bodies = check_pins(tree)
-    extracted = _compile_extractors(tree)
-    icons_in = _icon_inputs(extracted["icon"])
-    pack = _packer_inputs(extracted["pack"], extracted["icon"])
-    mkfs = extracted["mkfs"]
-    if mkfs["d_name_len"] != mkfs["ixfs_max_name"]:
-        raise ContractError(f"{INPUTS['mkfs']}: struct ixfs_dir_entry.d_name ({mkfs['d_name_len']}) "
-                            f"disagrees with IXFS_MAX_NAME ({mkfs['ixfs_max_name']})")
-    guest_name_bytes = mkfs["ixfs_max_name"] - 1
+    check_layouts(tree)
+    check_extents(tree)
+    icons_in, pack = _icon_inputs(tree, bodies), _packer_inputs(tree)
+    mkfs = strip_c_comments(tree.read_text(INPUTS["mkfs"]))
+    guest_name_bytes = define(mkfs, "IXFS_MAX_NAME", INPUTS["mkfs"]) - 1
     profile = tree.read_json(INPUTS["profile"])
     check_geometry_costs(profile)
     tokens = _tokens(tree)
@@ -2170,30 +779,25 @@ def generate(tree: Tree) -> dict:
     literals = _literal_names(tree)
 
     limits = {
-        "ires_sizes": min(pack["max_sizes"], icons_in["ires_max_sizes"], pack["wire_sizes"], icons_in["loader_size_count_max"]),
+        "ires_sizes": min(pack["max_sizes"], icons_in["ires_max_sizes"], pack["wire_sizes"]),
         "name_bytes": pack["max_name_len"] - 1,
-        "pack_icons": min(pack["max_icons"], pack["wire_icon_max"]),
-        "name_table": min(pack["name_table"], pack["wire_name_offset_max"] + 1),
-        "ires_bytes": min(icons_in["ires_bytes"], pack["wire_file_max"]),
+        "pack_icons": pack["max_icons"],
+        "name_table": min(pack["name_table"], 65536),
+        "ires_bytes": icons_in["ires_bytes"],
         "guest_name_bytes": guest_name_bytes,
     }
     sizes = pack["sizes"]
-    max_dim = min(pack["wire_dim_max"], icons_in["loader_size_max"])
     if not 1 <= len(sizes) <= limits["ires_sizes"]:
         raise ContractError(f"{INPUTS['irespack']}: supported_sizes holds {len(sizes)} sizes; 1 to {limits['ires_sizes']} fit")
-    if any(not 1 <= s <= max_dim for s in sizes) or sizes != sorted(set(sizes)):
-        raise ContractError(f"{INPUTS['irespack']}: supported_sizes must be unique, ascending and 1 to {max_dim}: {sizes}")
-    if any(s * s * 4 > pack["icon_data_bytes_max"] for s in sizes):
-        raise ContractError(f"{INPUTS['irespack']}: icon_data_t.sizes[].byte_count (max {pack['icon_data_bytes_max']}) "
-                            f"cannot hold pixel payloads for {sizes}")
+    if any(not 1 <= s <= 65535 for s in sizes) or sizes != sorted(set(sizes)):
+        raise ContractError(f"{INPUTS['irespack']}: supported_sizes must be unique, ascending and 1 to 65535: {sizes}")
     accepted = pack["accepted"]
     if len(accepted) > limits["pack_icons"]:
         raise ContractError(f"{INPUTS['irespack']}: {len(accepted)} accepted icons exceed MAX_ICONS ({limits['pack_icons']})")
     names_bytes = sum(len(n.encode()) + 1 for n in accepted)
     if names_bytes > limits["name_table"]:
         raise ContractError(f"{INPUTS['irespack']}: accepted names need {names_bytes} name-table bytes; {limits['name_table']} fit")
-    header = (pack["hdr_bytes"] + pack["size_elem_bytes"] * len(sizes)
-              + len(accepted) * (pack["index_entry_bytes"] + pack["size_entry_bytes"] * len(sizes)) + names_bytes)
+    header = 16 + 2 * len(sizes) + len(accepted) * (4 + 8 * len(sizes)) + names_bytes
     budget = ((header + 3) & ~3) + len(accepted) * sum(s * s * 4 for s in sizes)
     if budget > limits["ires_bytes"]:
         raise ContractError(f"{INPUTS['irespack']}: a full pack of {len(accepted)} icons at {sizes} is {budget} bytes; "
@@ -2202,8 +806,7 @@ def generate(tree: Tree) -> dict:
     names, mono = icons_in["names"], icons_in["mono"]
     glyph, colour = names[:mono], names[mono:icons_in["total"]]
     # Only direct children count: the converter renders resources/icons/src/*.svg and nothing below it.
-    svg_files = tree.files(ICON_SRC, (".svg",))
-    sources_present = {Path(p).stem for p in svg_files if Path(p).parent.as_posix() == ICON_SRC}
+    sources_present = {Path(p).stem for p in tree.files(ICON_SRC, (".svg",)) if Path(p).parent.as_posix() == ICON_SRC}
     entries = []
     for name in sorted(set(glyph)):
         srcs = ["kernel_table"] + (["literal"] if name in literals else [])
@@ -2225,11 +828,10 @@ def generate(tree: Tree) -> dict:
         entries.append({"name": name, "provider": "colour", "sources": sorted(srcs), "used_for": the_set.get(name),
                         "lookup": lookup, "required": required, "wired": not missing, "missing": missing})
 
-    cursors = _cursor_inputs(tree, extracted["cursor"], guest_name_bytes, bodies)
+    cursors = _cursor_inputs(tree, guest_name_bytes, bodies)
     contract = {"schema": SCHEMA, "profile": profile, "tokens": tokens, "sizes": sizes, "limits": limits,
                 "icons": entries, "cursors": cursors}
-    tree.prefetch([*svg_files, *(f["source"] for f in cursors["files"])])
-    for rel in svg_files:
+    for rel in tree.files(ICON_SRC, (".svg",)):
         try:
             # The OS converter hands these bytes straight to rsvg-convert, so they keep literal colours
             # until it resolves tokens; the published profile still admits tokens for Impossible Brand.
@@ -2737,24 +1339,12 @@ def validate_xcursor(data: bytes, rules: dict) -> dict:
 
 # ---------------------------------------------------------------- command line
 
-def _worker_git_dirs(root: Path, *, deadline: float | None = None) -> tuple[Path, Path] | None:
-    rc, stdout, _stderr = _run_bounded(
-        ["git", "-C", str(root), "rev-parse", "--git-dir", "--git-common-dir"],
-        timeout=15, deadline=deadline, label="git rev-parse",
-    )
-    lines = [ln.strip() for ln in stdout.splitlines() if ln.strip()]
-    if rc != 0 or len(lines) < 2:
+def _worker_git_dir(root: Path) -> Path | None:
+    r = subprocess.run(["git", "-C", str(root), "rev-parse", "--git-dir"], capture_output=True, text=True)
+    if r.returncode != 0 or not r.stdout.strip():
         return None
-    gd, cd = Path(lines[0]), Path(lines[1])
-    gd = (gd if gd.is_absolute() else (root / gd)).resolve()
-    cd = (cd if cd.is_absolute() else (root / cd)).resolve()
-    return gd, cd
-
-
-def _worker_git_dir(root: Path, *, deadline: float | None = None,
-                    git_dirs: object = _UNSET) -> Path | None:
-    dirs = _worker_git_dirs(root, deadline=deadline) if git_dirs is _UNSET else git_dirs
-    return dirs[0] if dirs is not None else None
+    p = Path(r.stdout.strip())
+    return (p if p.is_absolute() else (root / p)).resolve()
 
 
 def _import_lanes():
@@ -2768,43 +1358,42 @@ def _import_lanes():
         return None
 
 
-def _classify_failed_git_discovery(root: Path) -> tuple[str, None]:
-    resolved = root.resolve()
-    in_repo = bool(os.environ.get("GIT_DIR")) or (resolved / ".conclave" / "lanes.toml").exists() or any(
-        (p / ".git").exists() for p in (resolved, *resolved.parents)
-    )
-    return ("unauthorized", None) if in_repo else ("main", None)
-
-
-def _worker_contract_auth(root: Path, *, deadline: float | None = None,
-                          git_dirs: object = _UNSET) -> tuple[str, tuple[str, str, str] | None]:
+def _worker_contract_auth(root: Path) -> tuple[str, tuple[str, str, str] | None]:
     """Return ('main', None), ('authorized', (lane, claim_id, base_sha)), or ('unauthorized', None)."""
-    dirs = _worker_git_dirs(root, deadline=deadline) if git_dirs is _UNSET else git_dirs
-    if dirs is None:
-        return _classify_failed_git_discovery(root)
     lanes = _import_lanes()
     if lanes is None:
-        gd, cd = dirs
+        # Cannot load lanes: require positive primary-checkout confirmation, else fail closed.
+        r = subprocess.run(["git", "-C", str(root), "rev-parse", "--git-dir", "--git-common-dir"],
+                           capture_output=True, text=True)
+        lines = [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
+        if r.returncode != 0 or len(lines) < 2:
+            resolved = root.resolve()
+            in_repo = bool(os.environ.get("GIT_DIR")) or (resolved / ".conclave" / "lanes.toml").exists() or any(
+                (p / ".git").exists() for p in (resolved, *resolved.parents)
+            )
+            return ("unauthorized", None) if in_repo else ("main", None)
+        gd = Path(lines[0])
+        cd = Path(lines[1])
+        gd = gd if gd.is_absolute() else (root / gd).resolve()
+        cd = cd if cd.is_absolute() else (root / cd).resolve()
         if gd != cd or cd.name != ".git" or root.resolve() != cd.parent.resolve():
             return ("unauthorized", None)
         return ("main", None)
-    return lanes.worker_protected_auth(root, CONTRACT, git_dirs=dirs)
+    return lanes.worker_protected_auth(root, CONTRACT)
 
 
-def _worker_lane_authorized_for_contract(root: Path, *, deadline: float | None = None,
-                                         git_dirs: object = _UNSET) -> tuple[str, str, str] | None:
+def _worker_lane_authorized_for_contract(root: Path) -> tuple[str, str, str] | None:
     """Return (lane_name, claim_id, base_sha) when ROOT is an authorized worker worktree; otherwise None."""
-    state, info = _worker_contract_auth(root, deadline=deadline, git_dirs=git_dirs)
+    state, info = _worker_contract_auth(root)
     return info if state == "authorized" else None
 
 
-def _worker_pending_contract(root: Path, staged_bytes: bytes, *, deadline: float | None = None) -> bytes | None:
-    gdirs = _worker_git_dirs(root, deadline=deadline)
-    auth = _worker_lane_authorized_for_contract(root, deadline=deadline, git_dirs=gdirs)
+def _worker_pending_contract(root: Path, staged_bytes: bytes) -> bytes | None:
+    auth = _worker_lane_authorized_for_contract(root)
     if not auth:
         return None
     _lane_name, claim_id, _base_sha = auth
-    gdir = _worker_git_dir(root, deadline=deadline, git_dirs=gdirs)
+    gdir = _worker_git_dir(root)
     if gdir is None:
         return None
     req_path = gdir / "protected-edits.json"
@@ -2861,7 +1450,7 @@ def main(argv=None) -> int:
                     help="write the brand-contract.json update as a protected-edit request JSON instead of modifying docs/design/brand-contract.json")
     ap.add_argument("--root", type=Path, default=ROOT, help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
-    tree = Tree(args.root, staged=args.staged, deadline=time.monotonic() + _COMPILE_DEADLINE_S)
+    tree = Tree(args.root, staged=args.staged)
     try:
         contract = generate(tree)
         if args.sizes:
@@ -2881,7 +1470,7 @@ def main(argv=None) -> int:
             except ContractError as error:
                 print(f"brand-contract: {error}; run: python3 scripts/brand_contract.py", file=sys.stderr)
                 return 1
-            effective = _worker_pending_contract(args.root, raw, deadline=tree.deadline) or raw
+            effective = _worker_pending_contract(args.root, raw) or raw
             if effective == dumps(contract).encode("utf-8"):
                 return 0
             try:
@@ -2893,21 +1482,23 @@ def main(argv=None) -> int:
             return 1
         if args.staged:
             ap.error("--staged needs --check or --sizes")
-        gdirs = _worker_git_dirs(args.root, deadline=tree.deadline)
-        auth_state, auth = _worker_contract_auth(args.root, deadline=tree.deadline, git_dirs=gdirs)
+        auth_state, auth = _worker_contract_auth(args.root)
         if auth_state == "unauthorized":
             raise ContractError(
                 f"worker checkout lacks an active claim authorizing {CONTRACT}; refusing direct write"
             )
         if args.protected_out is not None or auth_state == "authorized":
-            base_rc, base_out, base_err = _run_bounded_bytes(
-                ["git", "-C", str(args.root), "show", f":{CONTRACT}"],
-                timeout=15, deadline=tree.deadline, label=f"git show :{CONTRACT}",
-            )
-            if base_rc == 0:
-                base_bytes = base_out
+            try:
+                base_r = subprocess.run(
+                    ["git", "-C", str(args.root), "show", f":{CONTRACT}"],
+                    capture_output=True, timeout=15,
+                )
+            except subprocess.TimeoutExpired:
+                raise ContractError(f"timed out reading indexed {CONTRACT} from git") from None
+            if base_r.returncode == 0:
+                base_bytes = base_r.stdout
             else:
-                err_txt = base_err.decode("utf-8", errors="replace").lower()
+                err_txt = base_r.stderr.decode("utf-8", errors="replace").lower()
                 if "does not exist" not in err_txt and "exists on disk, but not in" not in err_txt:
                     raise ContractError(f"git show :{CONTRACT} failed: {err_txt.strip()}")
                 wt_contract = args.root / CONTRACT
@@ -2937,7 +1528,7 @@ def main(argv=None) -> int:
             if auth:
                 entry["claim_id"] = auth[1]
                 entry["base_sha"] = auth[2]
-            gdir = _worker_git_dir(args.root, deadline=tree.deadline, git_dirs=gdirs)
+            gdir = _worker_git_dir(args.root)
             try:
                 if gdir is not None:
                     _write_protected_edit_file(gdir / "protected-edits.json", entry)

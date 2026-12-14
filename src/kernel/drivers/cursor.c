@@ -32,7 +32,6 @@ extern void *memcpy(void *dst, const void *src, __SIZE_TYPE__ n);
 #define XCUR_IMAGE_TYPE  0xFFFD0002
 #define XCUR_TARGET_SIZE 24          /* preferred cursor size */
 #define XCUR_MAX_FILE    (512 * 1024) /* max file size: 512 KB */
-#define XCUR_DIST_CUTOFF 0xffffffffu /* unsigned frame-distance cutoff */
 
 /* ---- Read little-endian uint32 from buffer ---- */
 static inline uint32_t read_le32(const uint8_t *p)
@@ -376,7 +375,7 @@ static int xcur_parse(const uint8_t *data, uint32_t file_size,
     /* First pass: find the best-fit image chunk (closest to target size).
      * We only keep ONE size per cursor to avoid heap exhaustion. */
     uint32_t best_pos   = 0;
-    uint32_t best_diff  = XCUR_DIST_CUTOFF;
+    uint32_t best_diff  = 0xffffffffu;
     uint8_t  found_any  = 0;
 
     for (uint32_t i = 0; i < toc_count; i++) {
@@ -392,9 +391,7 @@ static int xcur_parse(const uint8_t *data, uint32_t file_size,
             continue;
 
         /* Pick the size closest to XCUR_TARGET_SIZE */
-        uint32_t diff = subtype > (XCUR_TARGET_SIZE)
-            ? subtype - (XCUR_TARGET_SIZE)
-            : (XCUR_TARGET_SIZE) - subtype;
+        uint32_t diff = subtype > XCUR_TARGET_SIZE ? subtype - XCUR_TARGET_SIZE : XCUR_TARGET_SIZE - subtype;
         if (diff < best_diff) {
             best_diff = diff;
             best_pos  = position;

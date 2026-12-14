@@ -43,29 +43,28 @@ title: "TODO-01 -- Advanced 2D Graphics and Visual Asset Foundation"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable                                                                                            | Depends On   | Status |
-| --- | :---: | ------------------------------------------------------------------------------------------------------ | ------------ | :----: |
-| 💎  |   1   | §1 Render-target allocator, views, and cached layers                                                   | --           |  [x]   |
-| 💎  |   2   | §2 Clip, transform, and state stack                                                                    | §1           |  [x]   |
-| 💎  |   3   | §3 Path, stroke, fill, and SVG-ready vector raster contract                                            | §2           |  [ ]   |
-| 💎  |   4   | §4 Theme-aware icon, cursor, and scalable asset pipeline                                               | §1, §3       |  [ ]   |
-| 💎  |   5   | §5 Thumbnail, preview, and multi-size asset cache                                                      | §4           |  [ ]   |
-| ⭐  |   6   | §6 Recorded scene lists and deterministic re-render for shell and Win32k                               | §2, §3, §5   |  [ ]   |
-| 💎  |   7   | §7 SVG runtime -- vendored plutovg + plutosvg, clipPath, system SVG profile                            | §3, §4       |  [ ]   |
-| 💎  |   8   | §8 Icon engine -- parts, deterministic incremental generation, validation                              | §4, §7, §12  |  [ ]   |
-| ⭐  |   9   | §9 Missing icons -- detect, draft-generate, queue for polish                                           | §8, §11, §12 |  [ ]   |
-| ⭐  |  10   | §10 Automatic icon polish and promotion -- rubric, scoring, review sheet, no manual step               | §9, §12      |  [ ]   |
-| ⭐  |  11   | §11 Icon and cursor contract for Impossible Brand -- generated, drift-checked                          | --           |  [x]   |
-| ⭐  |  12   | §12 Brand import kind -- explicit resource mappings, upgrade keeps other resources                     | --           |  [ ]   |
-| ⭐  |  13   | §13 Switch-over to the brand pack -- reconcile, import, split the icon spec                            | §11, §12     |  [ ]   |
-| ⭐  |  14   | §14 Adopt redesigned defaults from the brand pack -- wallpaper and cursor theme                        | §12, §15     |  [ ]   |
-| 💎  |  15   | §15 Asset loader and packer integrity -- validated, fuzzed, fail-loud build                            | --           |  [ ]   |
-| ⭐  |  16   | §16 Verified icon render and install pipeline on the contract                                          | §11          |  [ ]   |
-| ⭐  |  17   | §17 Compiler-evaluated brand contract inputs                                                           | §11          |  [ ]   |
-| 💎  |  18   | §18 Avoid duplicate display writes during drags                                                        | §1           |  [x]   |
-| 💎  |  19   | §19 Physical acceptance of drawing state                                                               | §2           |  [/]   |
-| 💎  |  20   | §20 Animated cursors -- every frame, its own delay, a timer, cursor-only redraw                        | §14          |  [ ]   |
-| ⭐  |  21   | §21 Review follow-up: Compiler-Evaluated Brand Contract Inputs -- 5 left when its review chain stopped | §17          |  [ ]   |
+| ⭐  | Order | Deliverable                                                                              | Depends On   | Status |
+| --- | :---: | ---------------------------------------------------------------------------------------- | ------------ | :----: |
+| 💎  |   1   | §1 Render-target allocator, views, and cached layers                                     | --           |  [x]   |
+| 💎  |   2   | §2 Clip, transform, and state stack                                                      | §1           |  [x]   |
+| 💎  |   3   | §3 Path, stroke, fill, and SVG-ready vector raster contract                              | §2           |  [ ]   |
+| 💎  |   4   | §4 Theme-aware icon, cursor, and scalable asset pipeline                                 | §1, §3       |  [ ]   |
+| 💎  |   5   | §5 Thumbnail, preview, and multi-size asset cache                                        | §4           |  [ ]   |
+| ⭐  |   6   | §6 Recorded scene lists and deterministic re-render for shell and Win32k                 | §2, §3, §5   |  [ ]   |
+| 💎  |   7   | §7 SVG runtime -- vendored plutovg + plutosvg, clipPath, system SVG profile              | §3, §4       |  [ ]   |
+| 💎  |   8   | §8 Icon engine -- parts, deterministic incremental generation, validation                | §4, §7, §12  |  [ ]   |
+| ⭐  |   9   | §9 Missing icons -- detect, draft-generate, queue for polish                             | §8, §11, §12 |  [ ]   |
+| ⭐  |  10   | §10 Automatic icon polish and promotion -- rubric, scoring, review sheet, no manual step | §9, §12      |  [ ]   |
+| ⭐  |  11   | §11 Icon and cursor contract for Impossible Brand -- generated, drift-checked            | --           |  [x]   |
+| ⭐  |  12   | §12 Brand import kind -- explicit resource mappings, upgrade keeps other resources       | --           |  [ ]   |
+| ⭐  |  13   | §13 Switch-over to the brand pack -- reconcile, import, split the icon spec              | §11, §12     |  [ ]   |
+| ⭐  |  14   | §14 Adopt redesigned defaults from the brand pack -- wallpaper and cursor theme          | §12, §15     |  [ ]   |
+| 💎  |  15   | §15 Asset loader and packer integrity -- validated, fuzzed, fail-loud build              | --           |  [ ]   |
+| ⭐  |  16   | §16 Verified icon render and install pipeline on the contract                            | §11          |  [ ]   |
+| ⭐  |  17   | §17 Compiler-evaluated brand contract inputs                                             | §11          |  [ ]   |
+| 💎  |  18   | §18 Avoid duplicate display writes during drags                                          | §1           |  [x]   |
+| 💎  |  19   | §19 Physical acceptance of drawing state                                                 | §2           |  [/]   |
+| 💎  |  20   | §20 Animated cursors -- every frame, its own delay, a timer, cursor-only redraw          | §14          |  [ ]   |
 
 > 💎 = parity work -- matches the reusable graphics and asset layers that Windows 11 and Linux already have.
 > ⭐ = exclusive work -- Impossible OS goes beyond both with a simpler and more deterministic foundation.
@@ -575,82 +574,14 @@ The one check that needs the operator: the pinned CI image (`ghcr.io/rizonesoft/
 
 §11 reads its inputs out of C and Make text. Eight review rounds (2026-11-25) each found another place where C compiles a construct differently from how a host parser reads it (token substitution, octal and suffixed literals, integer width, line splicing, conditionals, array extents), and §11 closed each by refusing every form its reader does not model and pinning the behaviour it describes. That holds, but every new kernel or packer edit near those constructs now needs a pin refresh. This section replaces the text reader with values the compiler itself evaluated, so the class is closed by construction.
 
-- [/] An extractor translation unit per side, compiled with deterministic Makefile-derived flags for `src/kernel/icon_store.c`, `src/kernel/drivers/cursor.c`, `tools/irespack.c` and `tools/mkfs-ixfs.c`
+- [ ] An extractor translation unit per side, compiled with the flags `compile_commands.json` records for `src/kernel/icon_store.c`, `src/kernel/drivers/cursor.c` and `tools/irespack.c`
   - It places every value the contract publishes (enum values, array extents and contents, struct sizes and offsets, macro values) in a data section
-  - `scripts/brand_contract.py` reads `.brand_contract` and `.brand_contract_enum` from each object with `llvm-objcopy-19` (or `llvm-objcopy`), and resolves pointer-table string arrays (`icon_names`, `accepted_icons`, `cursor_filenames`) via ELF64 relocation resolution, never from source text
-- [/] Remove `LAYOUT_PINS`, `EXTENT_PINS`, `EXTENT_LINES`, `DECLARATIONS` and C whitelist parsers; keep `BEHAVIOUR_PINS` only for selection/precedence rules no constant can express
-- [/] Unit tests: every §11 mutation case (octal size, unparenthesised macro, wrapped multiplication, continued comment, narrowed extent) yields the exact compiled value or a compiler/contract refusal, never a stale contract
-- [/] Commit: `"brand: contract inputs come from the compiler, not from source text"`
+  - `scripts/brand_contract.py` reads that section from the object with `llvm-objcopy`, never from source text
+- [ ] Remove `BEHAVIOUR_PINS`, `LAYOUT_PINS`, `EXTENT_PINS` and the whitelist grammar where the compiled values make them redundant; keep the pins only for selection rules no constant can express
+- [ ] Unit tests: every §11 mutation case (octal size, unparenthesised macro, wrapped multiplication, continued comment, narrowed extent) yields the compiled value or a refusal, never a stale contract
+- [ ] Commit: `"brand: contract inputs come from the compiler, not from source text"`
 
 **Test checkpoint:** `python3 scripts/brand_contract.py --check` exits 0 with the extractor in place, and the §11 mutation suite passes with the whitelist grammar removed. Test on: WSL2 dev host.
-
-- [/] Clean-checkout lint has no compilation database
-  - P1, plan pass at `3af75847a`, `todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md:577-579`
-  - Resolution: `_makefile_build_env()` and `_tu_spec()` derive deterministic kernel and host flags from Makefile rules rebased onto the judged snapshot (`git checkout-index` export under `--staged`), requiring no `compile_commands.json` and ignoring any stale database.
-- [/] Standalone macro evaluation preserves the unparenthesised-macro failure
-  - P2, plan pass at `3af75847a`, `src/kernel/drivers/cursor.c:393-395`
-  - Resolution: Parenthesised `(XCUR_TARGET_SIZE)` at `src/kernel/drivers/cursor.c:394-396` and added compile-time `BC_CHECK_PAREN` `_Static_assert` guards for every extracted macro so unparenthesised compound macros fail compilation.
-- [/] Raw ELF section extraction cannot recover the existing string tables
-  - P2, plan pass at `3af75847a`, `tools/irespack.c:76-84`
-  - Resolution: Added `_Elf64Object` relocation-aware reader resolving `.brand_contract_ptrs` and `R_X86_64_64` string-table relocations (distinguishing `NULL` slots from valid string pointers) alongside `llvm-objcopy-19 --dump-section` for `.brand_contract` and `.brand_contract_enum`.
-
-> **Notes:**
-> - Promoted `IRES_MAX_FILE_BYTES`, `IRES_NAME_TABLE_MAX`, and `XCUR_DIST_CUTOFF` so every published limit and cutoff is compiler-evaluated directly.
-> - Evaluates production `Makefile` flags (`CC`, `HOST_CC`, `OBJCOPY`, `CFLAGS`, `SIMD_CFLAGS`), checks active macro redefinitions via `-dD -E`, validates wire/loader field widths and signedness, and reaps compiler process groups.
-> - Updated `test_brand_contract.py` (93 tests) and `test_lane_bus_integrator.py` staged Brand fixtures with full header trees.
-
-- [/] [plan-delivery] Extractor changes the production header order
-  - P2, completion pass at `7a9172287`, `scripts/brand_contract.py:1027-1030`
-  - Resolution: Moved `#include` and `_Static_assert` after `{icon_src}` and `{cur_src}` in `ext_icon_c` and `ext_cur_c` so the original source sees its exact production header environment; added regression in `test_extractor_preserves_production_header_order_and_blocks_transitive_gen_probes`.
-- [/] [plan-delivery] Transitive generated-header probes can silently select the wrong contract
-  - P2, completion pass at `7a9172287`, `scripts/brand_contract.py:399-407`
-  - Resolution: `_mirror_tree()` builds a single reused `mirror_root` (exact `GENERATED_HDRS` paths excluded) for clean `-dD -E` preprocessing, `_check_gen_header_canary()` temporarily installs `#error` stubs for exact `GENERATED_HDRS` paths in-place for differential `-dD -E` checking (removing them afterwards so compilation reuses the same mirror), and refuses any TU whose preprocessed output changes or errors when `GENERATED_HDRS` are present; covered in clean and `--staged` modes for direct, stringified, aliased, token-pasted, char-literal-preceded, relative `-Isrc/kernel`, and mbedTLS same-basename probes.
-- [/] [record] Section 21 still describes implemented fixes as outstanding
-  - P3, completion pass at `7a9172287`, `todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md:680-698`
-  - Resolution: Reconciled section 21 against the implemented candidate and corrected the section 17 helper reference to `_makefile_build_env()` and `_tu_spec()`.
-
-- [/] Canary mirrors discard unrelated tracked headers with generated basenames
-  - P2, reconciliation pass at `23871acb8`, `scripts/brand_contract.py:405-435`
-  - Resolution: `_mirror_tree()` and `_check_gen_header_canary()` now exclude and stub only exact normalized `GENERATED_HDRS` paths (preserving unrelated same-basename headers like `src/libs/mbedtls/include/mbedtls/build_info.h` and removing synthetic `include/<basename>` aliases); covered in clean and `--staged` regressions.
-- [/] Transitive location-dependent macros still publish the wrong consumer value
-  - P2, reconciliation pass at `23871acb8`, `scripts/brand_contract.py:815-824`
-  - Resolution: `_check_macro_redefinitions()` now builds the transitive macro-dependency closure reachable from `_CONTRACT_MACROS` across all `-dD -E` `#define`s and refuses any reachable `__LINE__` or `__COUNTER__`; covered by indirect helper-header regression.
-- [/] The reconciliation record describes a removed validation mechanism
-  - P3, reconciliation pass at `23871acb8`, `todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md:605-607`
-  - Resolution: Updated section 17 and section 21 descriptions to document the actual single-mirror (`mirror_root`) clean vs canary `#error`-stub differential `-dD -E` comparison (`_check_gen_header_canary()`) and transitive macro-closure check.
-
-- [/] Token pasting bypasses the location-dependent macro closure
-  - P2, reconciliation pass at `80fc2a18e`, `scripts/brand_contract.py:840-856`
-  - Resolution: The transitive macro-closure check in `_check_macro_redefinitions()` refuses token pasting (`##`, `%:%:`, `??=??=`), non-ASCII/UCN/dollar identifier tokens, `__LINE__`/`__COUNTER__`, and `__builtin_*` across the reachable macro closure as the primary guard, supplemented by `#line 1` vs `#line 100000` compiler `_Static_assert` checks (preserving production `__FILE__`); covered by pasted `__LINE__`, `__COUNTER__`, and `__builtin_LINE()` regressions.
-- [/] Staged snapshots omit tracked include inputs and defeat the generated-header comparison
-  - P2, reconciliation pass at `80fc2a18e`, `scripts/brand_contract.py:276-284`
-  - Resolution: `_snapshot_for_compile()` now exports the complete staged git index via `git checkout-index -a` and `_mirror_tree()` mirrors the entire snapshot tree (excluding only exact `GENERATED_HDRS` paths and augmented primary `.c` files) into a single reused `mirror_root` shared across clean preprocessing, `_check_gen_header_canary()`, and parallel compilation; covered by combined `<build_info.h>` + `<boot/uefi/bsod_font_body.inc>` and `<../user/include/abi_numbers.h>` regressions.
-
-- [/] Clang's __builtin_LINE() bypasses both location checks
-  - P2, reconciliation pass at `b33de28e2`, `scripts/brand_contract.py:849-858`
-  - Resolution: Extended the transitive macro-closure check in `_check_macro_redefinitions()` to refuse any `__builtin_*` token reachable from `_CONTRACT_MACROS`; added bounded `__builtin_LINE()` regression excluding both sampled `#line` locations.
-- [/] Staged snapshots still omit compiler-visible tracked headers
-  - P2, reconciliation pass at `b33de28e2`, `scripts/brand_contract.py:269-281`
-  - Resolution: Replaced directory-allowlisted staged exports with full `git checkout-index -a` and unified `_mirror_tree()` into a single reused `mirror_root` (rebasing compile flags onto `mirror_root`); added combined `<build_info.h>` + `<../user/include/abi_numbers.h>` working-tree and `--staged` regression.
-- [/] Literal scanner silently drops valid C whitespace before calls
-  - P2, reconciliation pass at `b33de28e2`, `scripts/brand_contract.py:1737-1742`
-  - Resolution: Updated `_literal_names()` to accept the full C whitespace set (`" \t\r\n\f\v"`) before `(` and after `#`; added `\f` and `\v` call regressions.
-- [/] The reconciliation record attributes token-pasting refusal to the wrong mechanism
-  - P3, reconciliation pass at `b33de28e2`, `todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md:622-624`
-  - Resolution: Corrected sections 17 and 21 to credit the transitive macro-closure refusal (`##`, `%:%:`, `??=??=`, non-ASCII/UCN/`$`, `__LINE__`/`__COUNTER__`, `__builtin_*`) as the primary guard and describe the two `#line` `_Static_assert` checks as supplementary compiler checks.
-
-- [/] Restored helper macros bypass the builtin closure check
-  - P2, reconciliation pass at `7c8eb7b4c`, `scripts/brand_contract.py:1019-1059`
-  - Resolution: `_check_macro_redefinitions()` now accumulates every historical `#define` body per macro name (never dropping earlier definitions on `#undef`) and walks all historical bodies in the transitive closure from `_CONTRACT_MACROS`, closing `#pragma push_macro` / `pop_macro` restoration bypasses; covered by `push_macro`/`pop_macro` `__builtin_LINE()` regression.
-- [/] Symlink aliases bypass the generated-header canary
-  - P2, reconciliation pass at `7c8eb7b4c`, `scripts/brand_contract.py:522-535`
-  - Resolution: `_mirror_tree()` now recreates relative symlinks inside `mirror_root` with their original link text (and rebases repo-internal absolute symlinks into `mirror_root`) so tracked aliases to `GENERATED_HDRS` resolve inside the mirror and trigger `_check_gen_header_canary()`; covered in working-tree and `--staged` regressions.
-- [/] The supposedly complete staged snapshot still drops tracked inputs
-  - P2, reconciliation pass at `7c8eb7b4c`, `scripts/brand_contract.py:522-528`
-  - Resolution: `_snapshot_for_compile()` passes `--ignore-skip-worktree-bits` to `git checkout-index -a -f`, and `_mirror_tree()` only prunes `brand-contract-ext-*` temporary workspaces marked with `.brand_contract_tmp` (preserving tracked directories such as `include/brand-contract-ext-common/`); covered by skip-worktree and tracked-directory regressions.
-- [/] Interrupted launch waits abandon ownership of the supervisor
-  - P2, reconciliation pass at `7c8eb7b4c`, `scripts/brand_contract.py:803-820`
-  - Resolution: `_spawn_supervised()` now catches `BaseException` around `done.wait()`, marks `state["cancelled"] = True` under the shared lock, and reaps any already-published process before re-raising; covered by a deterministic `KeyboardInterrupt` regression with delayed `Popen` and surviving caller.
 
 ## 18. Avoid duplicate display writes during drags
 
@@ -723,34 +654,6 @@ The Xcursor loader in `src/kernel/drivers/cursor.c` (`xcur_parse`) keeps only th
 - [ ] Measure idle CPU with a busy cursor animating against a static cursor, and record both
 
 **Test checkpoint:** `bash scripts/test.sh SUITE=desktop` passes the frame-load, timing and hotspot tests; on QEMU TCG the busy cursor visibly rotates with the mouse still, and serial shows the frame count and period chosen for each animated cursor.
-
-## 21. Review follow-up: Compiler-Evaluated Brand Contract Inputs
-
-> **Spawned-by:** section 17 (review)
-
-**Design:** [`icons.md#how-are-icons-rendered`](../../docs/design/icons.md#how-are-icons-rendered)
-
-> **User impact:** Tracks any residual edge-case hardening left after section 17's spiral-detector stop; items already implemented in section 17 are marked `[/]` with their landing evidence below.
-
-Section 17 (Compiler-Evaluated Brand Contract Inputs) stopped its review chain (the spiral detector) at `f4028acf0` and subsequently landed the remaining fixes below before handoff. Filed by `scripts/review_spawn.py`; reconciled against the section 17 candidate.
-
-- [/] Macro-expanded and transitive generated headers escape the dependency check
-  - P2, round pass at `7e1d53398`, `scripts/brand_contract.py:333-341`
-  - Resolved in section 17: `_mirror_tree()` and `_check_gen_header_canary()` run compiler-evaluated differential `-dD -E` checks on a single reused `mirror_root` (exact `GENERATED_HDRS` paths excluded for clean preprocessing, then temporarily stubbed with `#error` for the canary check); covered in clean and `--staged` modes by `test_extractor_preserves_production_header_order_and_blocks_transitive_gen_probes`.
-- [/] The temporary source tree changes quoted include resolution
-  - P2, round pass at `7e1d53398`, `scripts/brand_contract.py:939-948`
-  - Resolved in section 17: `_mirror_tree()` mirrors the complete snapshot tree (excluding only exact `GENERATED_HDRS` paths and augmented primary `.c` files) into a single reused `mirror_root` so all relative and cross-directory includes resolve identically in clean and `--staged` extraction; covered in `test_brand_contract.py`.
-- [/] The image writer still misses target-specific host flags
-  - P2, round pass at `7e1d53398`, `scripts/brand_contract.py:352-356`
-  - Resolved in section 17 (`f4028acf0`): `Makefile` defines a dedicated `$(BUILD_DIR)/tools/mkfs-ixfs` rule queried by `_makefile_build_env()` via `make -n`; covered by target-specific flag mutation test in `test_brand_contract.py`.
-- [/] Re-evaluating macros after the consumer can still approve the wrong capacity
-  - P2, round pass at `7e1d53398`, `scripts/brand_contract.py:853-873`
-  - Resolved in section 17: `_check_macro_redefinitions()` refuses late `#define`/`#undef` after consumer functions and refuses token pasting (`##`, `%:%:`, `??=??=`), non-ASCII/UCN/dollar tokens, `__LINE__`/`__COUNTER__`, and `__builtin_*` across the transitive macro closure as the primary guard, supplemented by `#line 1` vs `#line 100000` compiler `_Static_assert` checks; covered in `test_brand_contract.py`.
-- [/] The build ignores the new name-table refusal and can publish stale icons
-  - P2, round pass at `7e1d53398`, `Makefile:1194-1197`
-  - Resolved in section 17 (`f4028acf0`): `sysroot-icons` recipe propagates packer failure with `&&` and never copies a stale `icons.ires`; covered by `test_parallel_compiler_failure_reaps_sibling_process_groups`.
-
----
 
 ## OS Comparison
 

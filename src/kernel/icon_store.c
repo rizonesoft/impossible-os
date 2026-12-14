@@ -47,7 +47,6 @@ static int kstrcmp(const char *a, const char *b)
 #define IRES_VERSION        1
 #define IRES_MAX_SIZES      16
 #define IRES_COLOR_COUNT    (ICON_COLOR_COUNT - ICON_MONO_COUNT)
-#define IRES_MAX_FILE_BYTES (32 * 1024 * 1024)
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;
@@ -131,7 +130,7 @@ static int ires_load(const char *path)
     if (!f) return -1;
 
     size = f->size;
-    if (size < sizeof(ires_header_t) || size > IRES_MAX_FILE_BYTES) {
+    if (size < sizeof(ires_header_t) || size > 32 * 1024 * 1024) {
         vfs_close(f);
         return -2;
     }
