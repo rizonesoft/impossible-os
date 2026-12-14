@@ -21,6 +21,7 @@ import ctypes
 import hashlib
 import json
 import os
+import queue
 import re
 import shlex
 import shutil
@@ -598,81 +599,108 @@ def _reap_process_tree(proc: subprocess.Popen, *, deadline: float | None = None)
 _MIN_LAUNCH_BUDGET_S = 0.05
 
 
-_SPAWN_POOL = None
-_SPAWN_POOL_LOCK = threading.Lock()
+_SPAWN_QUEUE: queue.Queue | None = None
+_SPAWN_INIT_LOCK = threading.Lock()
 
 
-def _get_spawn_pool() -> concurrent.futures.ThreadPoolExecutor:
-    """Lazy persistent daemon pool for deadline-bounded Popen launches. Because pool threads
-    stay alive until process exit, PR_SET_PDEATHSIG(SIGKILL) never fires prematurely when a
-    launch completes, while still firing if this process is killed."""
-    global _SPAWN_POOL
-    with _SPAWN_POOL_LOCK:
-        if _SPAWN_POOL is None:
-            _SPAWN_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix="bc-spawn")
-        return _SPAWN_POOL
-
-
-def _spawn_supervised(cmd: list, *, cwd: str | None = None, stdin_pipe: bool = False,
-                      text: bool = True, deadline: float | None = None) -> subprocess.Popen:
-    """Launch cmd in the enclosing gate's process group under an unprivileged PID-namespace
-    supervisor (unshare --user --map-current-user --pid --fork --kill-child=SIGKILL).
-    Checks _MIN_LAUNCH_BUDGET_S both before and after executable discovery, and runs
-    synchronous Popen startup on a persistent daemon pool so slow fork/exec/preexec
-    never overruns a caller deadline."""
-    if deadline is not None and (deadline - time.monotonic()) < _MIN_LAUNCH_BUDGET_S:
-        raise ContractError(f"{cmd[0]}: extraction deadline exceeded before launch")
-    prefix = _pidns_prefix()
-    if deadline is not None and (deadline - time.monotonic()) < _MIN_LAUNCH_BUDGET_S:
-        raise ContractError(f"{cmd[0]}: extraction deadline exceeded before launch")
-    kw = {"text": True, "errors": "replace"} if text else {"text": False}
-    argv = [*prefix, *cmd]
-    if deadline is None:
-        return subprocess.Popen(
-            argv,
-            cwd=cwd,
-            stdin=subprocess.PIPE if stdin_pipe else None,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            preexec_fn=_set_pdeathsig, **kw,
-        )
-    fut = _get_spawn_pool().submit(
-        subprocess.Popen,
-        argv,
-        cwd=cwd,
-        stdin=subprocess.PIPE if stdin_pipe else None,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        preexec_fn=_set_pdeathsig, **kw,
-    )
-    rem = max(0.0, deadline - time.monotonic())
-    try:
-        proc = fut.result(timeout=rem)
-    except concurrent.futures.TimeoutError:
-        def _kill_late(done_fut: concurrent.futures.Future) -> None:
+def _spawn_worker(q: queue.Queue) -> None:
+    """Persistent daemon worker: stays alive until process exit so PR_SET_PDEATHSIG never
+    fires prematurely, and never blocks interpreter shutdown (daemon=True)."""
+    while True:
+        job = q.get()
+        cmd, cwd, stdin_pipe, kw, lock, state, done = job
+        try:
+            prefix = _pidns_prefix()
+            with lock:
+                if state["cancelled"]:
+                    done.set()
+                    continue
+            proc = subprocess.Popen(
+                [*prefix, *cmd],
+                cwd=cwd,
+                stdin=subprocess.PIPE if stdin_pipe else None,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                preexec_fn=_set_pdeathsig, **kw,
+            )
+        except BaseException as exc:
+            with lock:
+                state["exc"] = exc
+            done.set()
+            continue
+        with lock:
+            if state["cancelled"]:
+                late_kill = True
+            else:
+                state["proc"] = proc
+                late_kill = False
+        done.set()
+        if late_kill:
             try:
-                late_proc = done_fut.result()
-            except BaseException:
-                return
-            try:
-                os.kill(late_proc.pid, signal.SIGKILL)
+                os.kill(proc.pid, signal.SIGKILL)
             except OSError:
                 pass
-            for stream in (late_proc.stdin, late_proc.stdout, late_proc.stderr):
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
                 if stream is not None:
                     try:
                         stream.close()
                     except OSError:
                         pass
             try:
-                late_proc.wait(timeout=1.0)
+                proc.wait(timeout=1.0)
             except subprocess.TimeoutExpired:
                 pass
 
-        fut.add_done_callback(_kill_late)
-        raise ContractError(f"{cmd[0]}: timed out during supervisor launch") from None
-    if time.monotonic() >= deadline:
-        _reap_process_tree(proc, deadline=deadline)
-        raise ContractError(f"{cmd[0]}: timed out during supervisor launch")
-    return proc
+
+def _get_spawn_queue() -> queue.Queue:
+    global _SPAWN_QUEUE
+    with _SPAWN_INIT_LOCK:
+        if _SPAWN_QUEUE is None:
+            q: queue.Queue = queue.Queue()
+            for idx in range(4):
+                threading.Thread(
+                    target=_spawn_worker, args=(q,),
+                    name=f"bc-spawn-{idx}", daemon=True,
+                ).start()
+            _SPAWN_QUEUE = q
+        return _SPAWN_QUEUE
+
+
+def _spawn_supervised(cmd: list, *, cwd: str | None = None, stdin_pipe: bool = False,
+                      text: bool = True, deadline: float | None = None) -> subprocess.Popen:
+    """Launch cmd in the enclosing gate's process group under an unprivileged PID-namespace
+    supervisor (unshare --user --map-current-user --pid --fork --kill-child=SIGKILL).
+    Both executable discovery and synchronous Popen startup run on persistent daemon worker
+    threads (never blocking interpreter shutdown or running late cleanup on the caller thread)."""
+    if deadline is not None and (deadline - time.monotonic()) < _MIN_LAUNCH_BUDGET_S:
+        raise ContractError(f"{cmd[0]}: extraction deadline exceeded before launch")
+    kw = {"text": True, "errors": "replace"} if text else {"text": False}
+    if deadline is None:
+        prefix = _pidns_prefix()
+        return subprocess.Popen(
+            [*prefix, *cmd],
+            cwd=cwd,
+            stdin=subprocess.PIPE if stdin_pipe else None,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            preexec_fn=_set_pdeathsig, **kw,
+        )
+    lock = threading.Lock()
+    state: dict = {"cancelled": False}
+    done = threading.Event()
+    _get_spawn_queue().put((cmd, cwd, stdin_pipe, kw, lock, state, done))
+    rem = max(0.0, deadline - time.monotonic())
+    done.wait(timeout=rem)
+    with lock:
+        if "proc" in state:
+            proc = state["proc"]
+            if time.monotonic() >= deadline:
+                state["cancelled"] = True
+                _reap_process_tree(proc, deadline=deadline)
+                raise ContractError(f"{cmd[0]}: timed out during supervisor launch")
+            return proc
+        if "exc" in state:
+            raise state["exc"]
+        state["cancelled"] = True
+    raise ContractError(f"{cmd[0]}: timed out during supervisor launch")
 
 
 def _run_bounded_bytes(cmd: list, *, cwd: str | None = None, stdin_bytes: bytes | None = None,

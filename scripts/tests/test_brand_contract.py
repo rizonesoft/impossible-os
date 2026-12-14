@@ -1868,6 +1868,62 @@ class SubreaperShimReaper(unittest.TestCase):
                 time.sleep(0.02)
             self.assertEqual(_host_pids_with_token(tok_slow), [])
 
+        # Complete CLI process exit under a 350ms stalled preexec_fn with a 55ms deadline must
+        # NOT hang interpreter shutdown waiting for non-daemon executor threads.
+        cli_code = (
+            f"import importlib.util, time\n"
+            f"s = importlib.util.spec_from_file_location('bc', {str(ROOT / 'scripts/brand_contract.py')!r})\n"
+            f"m = importlib.util.module_from_spec(s); s.loader.exec_module(m)\n"
+            f"orig = m._set_pdeathsig\n"
+            f"m._set_pdeathsig = lambda: (time.sleep(0.35), orig())\n"
+            f"try:\n"
+            f"    m._run_bounded(['true'], timeout=60, deadline=time.monotonic() + 0.055, label='cli-stall')\n"
+            f"except m.ContractError:\n"
+            f"    pass\n"
+        )
+        t_cli0 = time.monotonic()
+        r_cli = subprocess.run([sys.executable, "-c", cli_code], timeout=5)
+        cli_elapsed = time.monotonic() - t_cli0
+        self.assertEqual(r_cli.returncode, 0)
+        self.assertLess(cli_elapsed, 0.28, f"interpreter shutdown hung on stalled launch ({cli_elapsed:.3f}s)")
+
+        # Admitted cold shutil.which lookup exceeding 55ms deadline is bounded by the daemon
+        # launch worker in BOTH runners (neither waits for the 100ms lookup).
+        for runner in (bc._run_bounded, bc._run_bounded_bytes):
+            def slow_which(_name):
+                time.sleep(0.10)
+                return "/usr/bin/unshare"
+
+            with mock.patch.object(bc, "_PIDNS_PREFIX_CACHE", bc._UNSET), \
+                 mock.patch.object(bc.shutil, "which", side_effect=slow_which), \
+                 mock.patch.object(bc.subprocess, "Popen", side_effect=AssertionError("must not spawn after cancel")):
+                t0 = time.monotonic()
+                with self.assertRaises(bc.ContractError) as ctx_w:
+                    runner(["true"], timeout=60, deadline=t0 + 0.055, label="slow-which")
+                elapsed = time.monotonic() - t0
+            self.assertIn("timed out", str(ctx_w.exception))
+            self.assertLess(elapsed, 0.075, f"cold shutil.which overran deadline ({elapsed:.3f}s)")
+
+        # Late completion with a slow 300ms proc.wait() keeps blocking cleanup off the caller thread.
+        class LateSlowReapProc:
+            pid = 999993
+            stdin = stdout = stderr = None
+            def wait(self, timeout=None):
+                time.sleep(0.30)
+                return 0
+
+        def late_popen(*_a, **_kw):
+            time.sleep(0.065)
+            return LateSlowReapProc()
+
+        with mock.patch.object(bc.subprocess, "Popen", side_effect=late_popen), \
+             mock.patch.object(os, "kill", lambda _p, _s: None):
+            t0 = time.monotonic()
+            with self.assertRaises(bc.ContractError):
+                bc._run_bounded(["true"], timeout=60, deadline=t0 + 0.055, label="late-reap")
+            elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 0.075, f"caller ran blocking late cleanup ({elapsed:.3f}s)")
+
     def test_mirror_tree_skips_concurrent_workspaces_worktrees_and_enforces_flat_dir_deadline(self):
         from unittest import mock
 
