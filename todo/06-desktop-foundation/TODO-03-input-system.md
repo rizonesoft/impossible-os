@@ -141,6 +141,10 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
   - P2, plan pass at `1ae4d6caf`, `src/desktop/terminal.c:256-261`
   - Implemented: `terminal_open()` resets the input session and clears `kb_buffer` only on initial entry into degraded mode (`term_open_failed` 0->1 and `!term_has_live_shell()`), preserving session generation and pending console/queued suffix on failed retries; tested in `test_input_terminal_launch_and_reap_lifecycle()`.
 
+- [/] [plan] A full dispatch batch silently truncates accepted terminal input
+  - P2, plan pass at `7131fa3d3`, `src/desktop/wm.c:1018-1025`
+  - Implemented: added `terminal_try_key_input()` and `keyboard_console_try_push()` returning 0 on ring-full, plus `input_peek_key_event_targeted()` / `input_consume_key_event_if_seq()` so `input_drain_key_events_locked()` pauses on `-1` backpressure and preserves undelivered events in exact FIFO order; tested byte-for-byte across 269 bytes (10 pre-occupied + 256 queued + `ok\n`) on both terminal and console paths in `test_input_key_event_queue_and_dispatch()`.
+
 ## 3. Focus Model and Tab Navigation
 Tab key cycles focus between controls within the focused window.
 

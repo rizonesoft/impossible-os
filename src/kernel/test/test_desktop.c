@@ -2520,6 +2520,70 @@ static void test_input_key_event_queue_and_dispatch(void)
                            "terminal ring empty after post-reclaim command");
             wm_destroy_window(h_welcome);
         }
+
+        /* Downstream ring-full FIFO backpressure regression (terminal +
+         * degraded console): pre-occupy destination ring with 10 bytes, queue
+         * 64 repetitions of "dir\n" (256 accepted chars > 255 usable slots),
+         * then append "ok\n" after partial reading and assert exact byte-for-
+         * byte FIFO delivery of all 269 bytes on both delivery paths. */
+        {
+            static const char k_pre[] = "0123456789";
+            static const char k_cmd[] = "dir\n";
+            static const char k_tail[] = "ok\n";
+            int pass_idx;
+            for (pass_idx = 0; pass_idx < 2; pass_idx++) {
+                uint32_t bp_mismatches = 0u;
+                int k;
+                wm_test_reset();
+                keyboard_reset_state();
+                input_set_live_desktop(0);
+                if (pass_idx == 0) {
+                    terminal_test_force_open();
+                    for (k = 0; k < 10; k++)
+                        terminal_key_input(k_pre[k]);
+                } else {
+                    terminal_test_force_close();
+                    for (k = 0; k < 10; k++)
+                        keyboard_console_push(k_pre[k]);
+                }
+                for (k = 0; k < 64; k++) {
+                    keyboard_inject_scancode(0x20u); /* 'd' */
+                    keyboard_inject_scancode(0x17u); /* 'i' */
+                    keyboard_inject_scancode(0x13u); /* 'r' */
+                    keyboard_inject_scancode(0x1Cu); /* '\n' */
+                }
+                /* Read first 10 pre-occupied bytes (triggers drain + backpressure) */
+                for (k = 0; k < 10; k++) {
+                    char got = (pass_idx == 0) ? terminal_trygetchar() : keyboard_trygetchar();
+                    if (got != k_pre[k])
+                        bp_mismatches++;
+                }
+                /* Append subsequent command "ok\n" while backpressured events remain */
+                keyboard_inject_scancode(0x18u); /* 'o' */
+                keyboard_inject_scancode(0x25u); /* 'k' */
+                keyboard_inject_scancode(0x1Cu); /* '\n' */
+                for (k = 0; k < 256; k++) {
+                    char got = (pass_idx == 0) ? terminal_trygetchar() : keyboard_trygetchar();
+                    if (got != k_cmd[k & 3])
+                        bp_mismatches++;
+                }
+                for (k = 0; k < 3; k++) {
+                    char got = (pass_idx == 0) ? terminal_trygetchar() : keyboard_trygetchar();
+                    if (got != k_tail[k])
+                        bp_mismatches++;
+                }
+                TEST_ASSERT_EQ((uint64_t)bp_mismatches, (uint64_t)0,
+                               pass_idx == 0
+                                   ? "terminal FIFO backpressure preserves all 269 bytes intact"
+                                   : "console FIFO backpressure preserves all 269 bytes intact");
+                TEST_ASSERT_EQ((uint64_t)(uint8_t)(pass_idx == 0 ? terminal_trygetchar()
+                                                                 : keyboard_trygetchar()),
+                               (uint64_t)0,
+                               pass_idx == 0
+                                   ? "terminal ring empty after exact 269-byte backpressure drain"
+                                   : "console ring empty after exact 269-byte backpressure drain");
+            }
+        }
         terminal_test_force_close();
     }
 

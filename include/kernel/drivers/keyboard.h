@@ -46,6 +46,10 @@ char keyboard_trygetchar(void);
  * input_dispatch() when no WM window or terminal is open). IRQ-safe. */
 void keyboard_console_push(char c);
 
+/* Try to push a character into the console fallback ring buffer.
+ * Returns 1 if inserted (or c == 0), 0 if the ring is full (backpressure). */
+int keyboard_console_try_push(char c);
+
 /* Clear unread bytes from the console fallback ring buffer (used on
  * degraded-console to terminal-window handover so fallback bytes are not
  * stranded across the stdin switch). IRQ-safe. */

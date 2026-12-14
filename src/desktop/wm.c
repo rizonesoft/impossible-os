@@ -938,8 +938,7 @@ static int input_dispatch_core(struct key_event ev,
                 if (has_target &&
                     target_term_session_gen != terminal_get_input_session_gen())
                     return 0;
-                keyboard_console_push(ev.ascii);
-                return 1;
+                return keyboard_console_try_push(ev.ascii) ? 1 : -1;
             }
             return 0;
         }
@@ -951,10 +950,8 @@ static int input_dispatch_core(struct key_event ev,
             if (has_target &&
                 target_term_session_gen != terminal_get_input_session_gen())
                 return 0;
-            if (ev.pressed && ev.ascii != 0) {
-                terminal_key_input(ev.ascii);
-                return 1;
-            }
+            if (ev.pressed && ev.ascii != 0)
+                return terminal_try_key_input(ev.ascii) ? 1 : -1;
             return 0;
         }
 
@@ -963,8 +960,7 @@ static int input_dispatch_core(struct key_event ev,
             if (has_target &&
                 target_term_session_gen != terminal_get_input_session_gen())
                 return 0;
-            keyboard_console_push(ev.ascii);
-            return 1;
+            return keyboard_console_try_push(ev.ascii) ? 1 : -1;
         }
         return 0;
     }
@@ -981,12 +977,9 @@ static int input_dispatch_core(struct key_event ev,
         if (has_target &&
             target_term_session_gen != terminal_get_input_session_gen())
             return 0;
-        if (terminal_is_open()) {
-            terminal_key_input(ev.ascii);
-            return 1;
-        }
-        keyboard_console_push(ev.ascii);
-        return 1;
+        if (terminal_is_open())
+            return terminal_try_key_input(ev.ascii) ? 1 : -1;
+        return keyboard_console_try_push(ev.ascii) ? 1 : -1;
     }
 
     return 0;
@@ -999,7 +992,7 @@ int input_dispatch(struct key_event ev)
     input_dispatch_acquire();
     rc = input_dispatch_core(ev, 0u, -1, 0u, 0u, 0u);
     input_dispatch_release();
-    return rc;
+    return (rc > 0) ? 1 : 0;
 }
 
 static int input_drain_key_events_locked(void)
@@ -1010,18 +1003,24 @@ static int input_drain_key_events_locked(void)
     uint32_t target_gen = 0;
     uint32_t target_focus_rev = 0;
     uint32_t target_term_session_gen = 0;
+    uint64_t seq = 0;
     uint32_t budget = KEY_EVENT_QUEUE_SIZE;
     int count = 0;
 
     /* Bound each drain batch to KEY_EVENT_QUEUE_SIZE so a concurrent producer
-     * cannot starve the compositor or shell consumer indefinitely. */
+     * cannot starve the compositor or shell consumer indefinitely. Peek before
+     * consuming so downstream ring-full backpressure (-1) pauses the drain and
+     * preserves undelivered events in exact FIFO order until space frees. */
     while (budget-- > 0u &&
-           input_pop_key_event_targeted(&ev, &has_target, &target_window,
-                                        &target_gen, &target_focus_rev,
-                                        &target_term_session_gen)) {
-        (void)input_dispatch_core(ev, has_target, target_window,
-                                  target_gen, target_focus_rev,
-                                  target_term_session_gen);
+           input_peek_key_event_targeted(&ev, &has_target, &target_window,
+                                         &target_gen, &target_focus_rev,
+                                         &target_term_session_gen, &seq)) {
+        int rc = input_dispatch_core(ev, has_target, target_window,
+                                     target_gen, target_focus_rev,
+                                     target_term_session_gen);
+        if (rc < 0)
+            break;
+        input_consume_key_event_if_seq(seq);
         count++;
     }
     return count;

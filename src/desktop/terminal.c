@@ -515,12 +515,13 @@ void terminal_puts(const char *s, int len)
 
 /* ---- Input ring buffer (guarded by term_input_lock, declared above) ---- */
 
-void terminal_key_input(char c)
+int terminal_try_key_input(char c)
 {
     uint64_t flags;
     int next;
+    int pushed = 0;
     if (__atomic_load_n(&term_shell_failed, __ATOMIC_ACQUIRE))
-        return; /* Do not accumulate unread input for a failed/missing shell */
+        return 1; /* Do not accumulate unread input for a failed/missing shell */
     if (input_is_live_desktop() && !term_has_live_shell()) {
         /* Guard against a failed boot task_create() (or exited shell) on a
          * live desktop: never accumulate unread input with no reader, and show
@@ -529,15 +530,22 @@ void terminal_key_input(char c)
             terminal_is_open()) {
             term_write_cstr("\n[no active shell -- click Start > Terminal to launch]\n");
         }
-        return;
+        return 1;
     }
     spin_lock_irqsave(&term_input_lock, &flags);
     next = (ring_head + 1) % TERM_INPUT_BUF;
-    if (next != ring_tail) {      /* drop on full */
+    if (next != ring_tail) {
         input_ring[ring_head] = c;
         ring_head = next;
+        pushed = 1;
     }
     spin_unlock_irqrestore(&term_input_lock, flags);
+    return pushed;
+}
+
+void terminal_key_input(char c)
+{
+    (void)terminal_try_key_input(c);
 }
 
 char terminal_trygetchar(void)

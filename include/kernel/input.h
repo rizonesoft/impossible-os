@@ -77,6 +77,20 @@ int input_pop_key_event_targeted(struct key_event *out,
                                  uint32_t *out_focus_rev,
                                  uint32_t *out_term_session_gen);
 
+/* Peek the head-of-line key event without removing it so dispatch can apply
+ * FIFO backpressure when a downstream input ring is full. IRQ-safe. */
+int input_peek_key_event_targeted(struct key_event *out,
+                                  uint8_t *out_has_target,
+                                  int32_t *out_target_window,
+                                  uint32_t *out_target_gen,
+                                  uint32_t *out_focus_rev,
+                                  uint32_t *out_term_session_gen,
+                                  uint64_t *out_seq);
+
+/* Consume the head-of-line key event only if its monotonic sequence matches
+ * `seq` (safe even if a hotkey or session reset mutated the queue). IRQ-safe. */
+void input_consume_key_event_if_seq(uint64_t seq);
+
 /* Return the number of key events currently queued. IRQ-safe. */
 uint32_t input_key_queue_pending(void);
 
