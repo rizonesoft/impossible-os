@@ -838,6 +838,37 @@ static void test_uia_text_surface_provider_and_lifecycle(void)
         ui_access_unregister_text_provider(w1_new, g1_new);
     }
 
+    /* Move w2, focus w2, refresh ONLY w1 -> w2's cached text surface translates without invoking w2 */
+    {
+        ui_node_id_t surf2_id = ui_access_find_text_surface_node(w2, g2);
+        ui_node_t s2_before, s2_after;
+        uint32_t ts2_before_move = ts2.call_count;
+        memset(&s2_before, 0, sizeof(s2_before));
+        memset(&s2_after, 0, sizeof(s2_after));
+        if (ui_access_get_node(surf2_id, &s2_before) == UI_ACCESS_OK) {
+            wm_move_window(w2, 110, 130); /* moved by (+30, +50) from (80, 80) */
+            wm_test_set_focused(w2);
+            ui_access_rebuild_window(w1);
+            TEST_ASSERT_EQ(ts2.call_count, ts2_before_move,
+                           "move + partial refresh did not invoke w2 provider");
+            if (ui_access_get_node(surf2_id, &s2_after) == UI_ACCESS_OK) {
+                TEST_ASSERT_EQ(s2_after.x, s2_before.x + 30, "cached text surface x translated");
+                TEST_ASSERT_EQ(s2_after.y, s2_before.y + 50, "cached text surface y translated");
+            } else {
+                TEST_ASSERT(0, "get moved cached text surface");
+            }
+
+            /* Unregister w2's provider and refresh ONLY w1 -> w2's retired surface becomes stale */
+            ui_access_unregister_text_provider(w2, g2);
+            ui_access_rebuild_window(w1);
+            TEST_ASSERT_EQ(ui_access_find_text_surface_node(w2, g2), UI_NODE_ID_NONE,
+                           "unregistered destination provider retired during w1 refresh");
+            TEST_ASSERT_EQ(ui_access_get_node(surf2_id, &s2_after), UI_ACCESS_ERR_STALE_HANDLE,
+                           "retired destination text surface ID is stale");
+        }
+        wm_test_set_focused(w1);
+    }
+
     ui_access_unregister_text_provider(w2, g2);
     uia_test_teardown();
 }
@@ -1088,10 +1119,16 @@ static void test_uia_custom_subtrees_churn_and_rollback(void)
         w_extra = wm_test_create_window_ex("Overflow", 80, 80, 120, 90, WM_DEFAULT_FLAGS);
         TEST_ASSERT(w_extra >= 0, "create overflow window");
 
-        /* Rebuild must abort cleanly and preserve rev, count, focus, identities, and child links */
+        /* Rebuild (both full and partial) must abort cleanly and preserve rev, count, focus, IDs */
         TEST_ASSERT_EQ(ui_access_rebuild_tree(), cnt_before, "exhausted rebuild kept prior node count");
         TEST_ASSERT_EQ(ui_access_get_tree_revision(), rev_before, "exhausted rebuild kept prior rev");
         TEST_ASSERT_EQ(ui_access_get_focused_node_id(), foc_before, "exhausted rebuild kept prior focus");
+        TEST_ASSERT_EQ(ui_access_rebuild_window(w_extra), cnt_before,
+                       "exhausted partial rebuild kept prior node count");
+        TEST_ASSERT_EQ(ui_access_get_tree_revision(), rev_before,
+                       "exhausted partial rebuild kept prior rev");
+        TEST_ASSERT_EQ(ui_access_get_focused_node_id(), foc_before,
+                       "exhausted partial rebuild kept prior focus");
         TEST_ASSERT_EQ(ui_access_find_window_node(w1, g1), w1_id, "w1 ID preserved on rollback");
         TEST_ASSERT_EQ(ui_access_find_window_node(w2, g2), w2_id, "w2 ID preserved on rollback");
         if (ui_access_get_children_ids(UI_NODE_ID_ROOT, root_kids_after, 4u, &rk_cnt_after) == UI_ACCESS_OK) {

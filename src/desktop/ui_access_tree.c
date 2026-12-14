@@ -1419,14 +1419,15 @@ void ui_access_test_reset(void)
 
 /* ---- Text-surface provider registration (with callback-safe deferred retirement) ---- */
 
-static int uia_is_self_callback_locked(int slot)
+static int uia_is_self_callback_locked(int slot, KIRQL caller_irql)
 {
     struct thread *cur;
 
     if (s_uia->active_prov_slot != slot)
         return 0;
-    /* Nested interrupts (>= DISPATCH_LEVEL) or APs never impersonate the callback thread. */
-    if (KeGetCurrentIrql() >= DISPATCH_LEVEL)
+    /* Nested interrupts (>= DISPATCH_LEVEL at entry, sampled BEFORE spin_lock_irqsave)
+     * or APs never impersonate the callback thread. */
+    if (caller_irql >= DISPATCH_LEVEL)
         return 0;
     if (smp_cpu_id() != s_uia->active_prov_cpu)
         return 0;
@@ -1436,11 +1437,11 @@ static int uia_is_self_callback_locked(int slot)
     return 1;
 }
 
-static void uia_drain_wait_event(event_t *ev)
+static void uia_drain_wait_event(event_t *ev, KIRQL caller_irql)
 {
     /* Only BSP passive-level scheduled threads may block in event_wait(). */
     if (ev && smp_cpu_id() == 0u &&
-        KeGetCurrentIrql() < DISPATCH_LEVEL &&
+        caller_irql < DISPATCH_LEVEL &&
         thread_current() != (struct thread *)0)
         event_wait(ev);
     else
@@ -1450,6 +1451,7 @@ static void uia_drain_wait_event(event_t *ev)
 int ui_access_register_text_provider(int32_t window_handle, uint32_t window_gen,
                                      ui_text_surface_provider_fn fn, void *ctx)
 {
+    KIRQL caller_irql;
     uint64_t flags;
     uint32_t i;
     int free_slot = -1;
@@ -1458,6 +1460,11 @@ int ui_access_register_text_provider(int32_t window_handle, uint32_t window_gen,
     if (!ui_access_ready())
         return UI_ACCESS_ERR_NOT_READY;
     if (window_handle < 0 || window_gen == 0u || !fn)
+        return UI_ACCESS_ERR_INVALID;
+
+    /* Registration / replacement is a passive-level thread API; reject interrupt contexts. */
+    caller_irql = KeGetCurrentIrql();
+    if (caller_irql >= DISPATCH_LEVEL)
         return UI_ACCESS_ERR_INVALID;
 
     for (;;) {
@@ -1479,7 +1486,7 @@ int ui_access_register_text_provider(int32_t window_handle, uint32_t window_gen,
             p->retiring = 1u;
             if (p->in_flight > 0u) {
                 /* Callback-context self-replacement: defer swap ONLY for the executing context. */
-                if (uia_is_self_callback_locked(replace_slot)) {
+                if (uia_is_self_callback_locked(replace_slot, caller_irql)) {
                     p->deferred_remove = 0u;
                     p->pending_replace = 1u;
                     p->pending_fn = fn;
@@ -1491,7 +1498,7 @@ int ui_access_register_text_provider(int32_t window_handle, uint32_t window_gen,
                 {
                     event_t *ev = &p->drain_ev;
                     spin_unlock_irqrestore(&s_uia_lock, flags);
-                    uia_drain_wait_event(ev);
+                    uia_drain_wait_event(ev, caller_irql);
                 }
                 continue;
             }
@@ -1527,11 +1534,15 @@ int ui_access_register_text_provider(int32_t window_handle, uint32_t window_gen,
 
 void ui_access_unregister_text_provider(int32_t window_handle, uint32_t window_gen)
 {
+    KIRQL caller_irql;
     uint64_t flags;
     uint32_t i;
 
     if (!ui_access_ready())
         return;
+
+    /* Sample IRQL BEFORE spin_lock_irqsave so spinlock's DISPATCH_LEVEL raise does not mask it. */
+    caller_irql = KeGetCurrentIrql();
 
     for (;;) {
         event_t *wait_ev = (event_t *)0;
@@ -1544,8 +1555,10 @@ void ui_access_unregister_text_provider(int32_t window_handle, uint32_t window_g
                 p->retiring = 1u;
                 p->pending_replace = 0u;
                 if (p->in_flight > 0u) {
-                    /* Callback-context self-unregister: defer cleanup ONLY for executing context. */
-                    if (uia_is_self_callback_locked((int)i)) {
+                    /* Callback-context self-unregister (or non-blocking interrupt caller):
+                     * defer final cleanup to callback exit without blocking. */
+                    if (uia_is_self_callback_locked((int)i, caller_irql) ||
+                        caller_irql >= DISPATCH_LEVEL) {
                         p->deferred_remove = 1u;
                     } else if (!wait_ev) {
                         wait_ev = &p->drain_ev;
@@ -1564,7 +1577,7 @@ void ui_access_unregister_text_provider(int32_t window_handle, uint32_t window_g
 
         if (!wait_ev)
             return;
-        uia_drain_wait_event(wait_ev);
+        uia_drain_wait_event(wait_ev, caller_irql);
     }
 }
 
@@ -1787,6 +1800,8 @@ uint32_t ui_access_rebuild_window(int32_t window_handle)
         int has_dest_win = 0;
         uint32_t dest_custom_count = 0u;
         int dest_has_saved_text = 0;
+        int32_t old_dest_x = 0, old_dest_y = 0;
+        uint32_t old_dest_w = 0u, old_dest_h = 0u;
         uia_win_stage_t *dest_ws = &s_uia->stage_wins[1];
 
         for (attempt = 0; attempt < 3; attempt++) {
@@ -1895,6 +1910,10 @@ uint32_t ui_access_rebuild_window(int32_t window_handle)
                 }
                 if (old_dest_wslot >= 0 &&
                     s_uia->stage_nodes[old_dest_wslot].window_gen == foc_gen) {
+                    old_dest_x = s_uia->stage_nodes[old_dest_wslot].x;
+                    old_dest_y = s_uia->stage_nodes[old_dest_wslot].y;
+                    old_dest_w = s_uia->stage_nodes[old_dest_wslot].w;
+                    old_dest_h = s_uia->stage_nodes[old_dest_wslot].h;
                     /* Collect B's custom descendants using stage_wins[0..1] (count=2). */
                     uint32_t dcnt = uia_collect_custom_preorder_locked(
                         s_uia->nodes, s_uia->stage_nodes[old_dest_wslot].id, 1, foc_wh, 2u);
@@ -2018,13 +2037,24 @@ uint32_t ui_access_rebuild_window(int32_t window_handle)
                         ui_node_t *tn = &s_uia->stage_nodes[tslot];
                         int dvis = ((dest_ws->flags & WM_FLAG_VISIBLE) &&
                                     !(dest_ws->flags & WM_FLAG_MINIMIZED));
+                        uint32_t new_dw = (dest_ws->flags & WM_FLAG_DECORATED)
+                                              ? (dest_ws->w + 2u * WM_BORDER_WIDTH) : dest_ws->w;
+                        uint32_t new_dh = (dest_ws->flags & WM_FLAG_DECORATED)
+                                              ? (dest_ws->h + WM_TITLEBAR_HEIGHT + WM_BORDER_WIDTH)
+                                              : dest_ws->h;
                         *tn = s_uia->dest_saved_text_surf;
                         tn->first_child_id = UI_NODE_ID_NONE;
                         tn->next_sibling_id = UI_NODE_ID_NONE;
                         tn->prev_sibling_id = UI_NODE_ID_NONE;
                         tn->child_count = 0u;
                         tn->sibling_index = 0u;
-                        if (!(tn->states & UI_STATE_UNAVAILABLE)) {
+                        /* Translate cached screen origin on move; mark unavailable on resize. */
+                        tn->x += (dest_ws->x - old_dest_x);
+                        tn->y += (dest_ws->y - old_dest_y);
+                        if (new_dw != old_dest_w || new_dh != old_dest_h) {
+                            tn->states &= ~(UI_STATE_VISIBLE | UI_STATE_FOCUSED);
+                            tn->states |= UI_STATE_UNAVAILABLE | UI_STATE_OFFSCREEN;
+                        } else if (!(tn->states & UI_STATE_UNAVAILABLE)) {
                             if (dvis) {
                                 tn->states |= UI_STATE_VISIBLE;
                                 tn->states &= ~UI_STATE_OFFSCREEN;
