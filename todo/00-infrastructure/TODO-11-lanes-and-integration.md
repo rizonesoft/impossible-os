@@ -3272,6 +3272,11 @@ Operator decision 2026-12-14 (`todo/answers.md` Q153). Design: [three interchang
   - Also unlanded on 2026-12-15 (`git cherry`): lane-6 2 patches, lane-7 1, lane-13 21, lane-14 28; lane-4's 23 commits are all on main by patch
   - A lane start refuses a checkout whose branch holds commits not on origin/main by patch, instead of reusing it
 - [ ] Drain: every pending handoff landed by main; lanes 10 to 14 stopped with nothing unlanded on origin/main
+- [ ] Before lane 3 starts everything is on main with nothing outstanding, then every old branch and worktree is cleaned up (watcher, operator direction 2026-12-15 00:20)
+  - Each branch and stash is decided with evidence: on main in substance (delete), superseded by a named main commit (delete), or outstanding (a landing request to main)
+  - Main lands outstanding work in the order lane-1, lane-2, lane-3, then the rest; nothing outstanding is deleted until its work is on origin/main
+  - Worktrees kept: OS (main), impossible-os-lane-17, impossible-os-lane-14 until lane 3 takes over; `gh-pages` is never touched
+  - The uncommitted bosun-srv provisioning work (`~/backups/impossible-os-codex-uncommitted-20261215.patch`) is committed with the worker-hosts plan, not dropped
 - [ ] Inventory every file, test, hook, doc, skill, roadmap section and map entry naming the integrator, helpers, lanes 4 to 14 or the mechanics session
 - [x] The push lock leaves the integrator first: `scripts/push_lock.py`, same lock file, every caller switched
 - [ ] Remove the scripted integrator (integrate.py, serve, shadow, culprit judge, integration read) with its tests and docs
@@ -3285,6 +3290,21 @@ Operator decision 2026-12-14 (`todo/answers.md` Q153). Design: [three interchang
 - [ ] The manual lanes 17, 18 and 19 become lanes 4 (Claude), 5 (Codex) and 6 (Gemini): map, launchers, shortcuts and the watcher registry together
   - Their claims are released before the switch; their worktrees are `../impossible-os-manual-4` to `-6`, never the parked `../impossible-os-lane-4` to `-6`
   - The bus takes a manual lane as a message sender
+- [ ] The Windows desktop shortcuts follow the three-lane system, through `scripts/lane-desktop.sh`, never by hand; its installer removes shortcuts it no longer generates
+  - Go: Lane 4 Kernel helper, 5 Review debt helper, 6 Drivers helper, 7 Docs helper, 8 Inventory helper, 10 Mechanics (Neon), 11 to 13 Focus, 14
+  - Renamed: Lane 1 to 3 Gemini campaign become Impossible OS Lane 1 to 3 (engine from the map); Lane 17 to 19 Manual become Lane 4 to 6 Manual (Claude, Codex, Gemini)
+  - Kept: Orchestrator (Claude), Watcher, Watch run, Stop run, GitHub, the three Boot shortcuts, Impossible, every SDK and Brand shortcut
+  - Done last with the manual renumbering; the Lane 14 shortcut goes only once lane 3 has replaced it
 - [ ] Clean up: every removed lane's worktree, branch and desktop shortcut is deleted only after its branch has nothing unlanded on origin/main and its worktree no uncommitted work
 - [ ] Restart lane-3 pinned to focus-plan phases 4 to 7 and confirm one handoff lands through main
+
+- [ ] Drain helper workers before removing their identities
+  - P2, plan pass at `e6630220d`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:3274`
+  - Recommendation: Stop and disarm every removed worker before shrinking the map. Reconcile its claims, outstanding handoffs and lifecycle records under the existing locks, preserving parked branches. Verify no old helper reservation remains before reusing its number.
+- [ ] The unlanded-commit refusal also blocks legitimate recovery
+  - P2, plan pass at `e6630220d`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:3273`
+  - Recommendation: Distinguish fresh checkout admission from verified continuation of an existing claim or fix request. Bind continuation to the recorded repository, worktree, branch and claim, and test a crash after the first local commit alongside rejection of an unrelated parked branch.
+- [ ] The map-first commit breaks the shipped registry contract
+  - P2, plan pass at `e6630220d`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:3281-3282`
+  - Recommendation: Migrate registry number requirements, retired-number handling and shipped-registry tests alongside the map shrink. Preserve valid watcher snapshots through the intermediate topology and update the corresponding requirements again when mechanics and manual identities change.
 
