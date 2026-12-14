@@ -1696,16 +1696,32 @@ class ProtectedWorkerContract(unittest.TestCase):
 
 
 class SubreaperShimReaper(unittest.TestCase):
-    def _load_reap_all(self):
-        # Extract _reap_all directly from _SUBREAPER_SHIM without running the shim's top-level Popen.
-        shim_src = bc._SUBREAPER_SHIM.split("def _cancel(", 1)[0]
-        ns = {}
-        exec(compile(shim_src, "<subreaper_shim>", "exec"), ns)
+    def _load_reap_all(self, fake_os):
+        # Extract only _descendants and _reap_all from _SUBREAPER_SHIM without
+        # executing the supervisor's top-level prctl() or Popen() setup in the test runner.
+        _, tail = bc._SUBREAPER_SHIM.split("def _descendants(", 1)
+        fn_src = "def _descendants(" + tail.split("def _cancel(", 1)[0]
+        ns = {"os": fake_os, "signal": __import__("signal"), "Path": Path}
+        exec(compile(fn_src, "<subreaper_shim>", "exec"), ns)
         return ns
 
     def test_reap_all_drains_wnohang_for_exited_and_cancelled_live_children(self):
-        ns = self._load_reap_all()
-        reap_all = ns["_reap_all"]
+        import ctypes
+        import sys
+        import types
+
+        # Record process-wide prctl state before running so we prove the test
+        # does not alter PR_SET_CHILD_SUBREAPER or PR_SET_PDEATHSIG on the runner.
+        libc = None
+        before_pdeath = before_subreaper = None
+        if sys.platform.startswith("linux"):
+            libc = ctypes.CDLL("libc.so.6")
+            pdeath = ctypes.c_int(0)
+            subreaper = ctypes.c_int(0)
+            libc.prctl(2, ctypes.byref(pdeath), 0, 0, 0)      # PR_GET_PDEATHSIG
+            libc.prctl(37, ctypes.byref(subreaper), 0, 0, 0)  # PR_GET_CHILD_SUBREAPER
+            before_pdeath = pdeath.value
+            before_subreaper = subreaper.value
 
         # Case 1: 8 initially exited children -> drained via WNOHANG with zero /proc scans.
         exited = list(range(101, 109))
@@ -1721,15 +1737,15 @@ class SubreaperShimReaper(unittest.TestCase):
                 return (exited.pop(0), 0)
             raise ChildProcessError()
 
+        fake_os_1 = types.SimpleNamespace(
+            getpid=lambda: 99999,
+            WNOHANG=os.WNOHANG,
+            waitpid=fake_waitpid_exited,
+            kill=lambda _p, _s: None,
+        )
+        ns = self._load_reap_all(fake_os_1)
         ns["_descendants"] = fake_descendants_exited
-        orig_waitpid = ns["os"].waitpid
-        orig_kill = ns["os"].kill
-        try:
-            ns["os"].waitpid = fake_waitpid_exited
-            reap_all()
-        finally:
-            ns["os"].waitpid = orig_waitpid
-            ns["os"].kill = orig_kill
+        ns["_reap_all"]()
         self.assertEqual(exited, [])
         self.assertEqual(scans, 0)
 
@@ -1754,23 +1770,32 @@ class SubreaperShimReaper(unittest.TestCase):
             if ready:
                 return (ready.pop(0), 0)
             if live:
-                if flags & ns["os"].WNOHANG:
+                if flags & os.WNOHANG:
                     return (0, 0)
                 raise AssertionError("blocking waitpid reached with live children still unkilled")
             raise ChildProcessError()
 
-        ns["_descendants"] = fake_descendants_live
-        try:
-            ns["os"].waitpid = fake_waitpid_live
-            ns["os"].kill = fake_kill_live
-            reap_all()
-        finally:
-            ns["os"].waitpid = orig_waitpid
-            ns["os"].kill = orig_kill
+        fake_os_2 = types.SimpleNamespace(
+            getpid=lambda: 99999,
+            WNOHANG=os.WNOHANG,
+            waitpid=fake_waitpid_live,
+            kill=fake_kill_live,
+        )
+        ns2 = self._load_reap_all(fake_os_2)
+        ns2["_descendants"] = fake_descendants_live
+        ns2["_reap_all"]()
         self.assertEqual(live, set())
         self.assertEqual(ready, [])
         self.assertEqual(len(killed), 8)
         self.assertEqual(scans, 1)
+
+        if libc is not None:
+            after_pdeath = ctypes.c_int(0)
+            after_subreaper = ctypes.c_int(0)
+            libc.prctl(2, ctypes.byref(after_pdeath), 0, 0, 0)
+            libc.prctl(37, ctypes.byref(after_subreaper), 0, 0, 0)
+            self.assertEqual(after_pdeath.value, before_pdeath)
+            self.assertEqual(after_subreaper.value, before_subreaper)
 
 
 if __name__ == "__main__":
