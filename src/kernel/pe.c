@@ -17,6 +17,7 @@
 #include "kernel/mm/memmap.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/vmm.h"
+#include "kernel/cpuid.h"
 #include "kernel/mm/swap.h"
 #include "kernel/mm/user_range.h"
 #include "kernel/nt/kusd.h"
@@ -304,6 +305,7 @@ typedef struct pe_active_image {
     uint64_t     backing_pages[PE_BACKING_SLOTS];
     uint8_t      in_use;
     uint8_t      unloading;
+    uint8_t      prot_busy;
 } pe_active_image_t;
 
 static pe_active_image_t s_pe_images[PE_MAX_ACTIVE_IMAGES];
@@ -410,6 +412,279 @@ int pe_root_clone(uintptr_t src, uintptr_t dst)
             return -1;
         }
     }
+}
+
+/* Binary search `img->dz_runs` for `page_va`. Caller holds s_pe_lock. */
+static int pe_dz_find_flags_locked(const pe_active_image_t *img, uint64_t page_va,
+                                   uint64_t *flags_out)
+{
+    uint32_t lo = 0, hi = img->dz_runs ? img->dz_count : 0;
+    while (lo < hi) {
+        uint32_t j = lo + (hi - lo) / 2u;
+        if (page_va < img->dz_runs[j].start) {
+            hi = j;
+        } else if (page_va >= img->dz_runs[j].end) {
+            lo = j + 1u;
+        } else {
+            if (flags_out)
+                *flags_out = img->dz_runs[j].flags;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int pe_overlaps_range(uintptr_t root, uintptr_t base, uint64_t size)
+{
+    uint64_t end, rflags;
+    uint32_t i;
+    int hit = 0;
+
+    if (size == 0)
+        return 0;
+    end = base + size;
+    if (end < base)
+        return 1; /* wrapped range cannot be safely placed */
+
+    spin_lock_irqsave(&s_pe_lock, &rflags);
+    for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
+        const pe_active_image_t *img = &s_pe_images[i];
+        uint64_t img_end;
+        if (!img->in_use || img->unloading)
+            continue;
+        if (img->root != 0 && root != 0 && img->root != root)
+            continue;
+        img_end = img->base + (uint64_t)img->mapped_size;
+        if (base < img_end && end > img->base) {
+            hit = 1;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&s_pe_lock, rflags);
+    return hit;
+}
+
+/* Split/update sorted disjoint `dz_runs` in `img` for [base, end) -> new_flags.
+ * Caller holds s_pe_lock and guarantees `img->dz_count + 2 <= img->dz_cap`
+ * whenever `img->dz_count > 0`. */
+static void pe_dz_apply_protect_locked(pe_active_image_t *img, uint64_t base,
+                                       uint64_t end, uint64_t new_flags)
+{
+    uint32_t i = 0;
+    if (!img->dz_runs || img->dz_count == 0)
+        return;
+    while (i < img->dz_count) {
+        pe_dz_run_t r = img->dz_runs[i];
+        uint64_t ov_lo, ov_hi;
+        if (r.end <= base) {
+            i++;
+            continue;
+        }
+        if (r.start >= end)
+            break;
+        ov_lo = (r.start > base) ? r.start : base;
+        ov_hi = (r.end < end) ? r.end : end;
+        if (r.flags == new_flags) {
+            i++;
+            continue;
+        }
+        if (ov_lo == r.start && ov_hi == r.end) {
+            img->dz_runs[i].flags = new_flags;
+            i++;
+        } else if (ov_lo == r.start) {
+            /* Split into [r.start, ov_hi) (new) + [ov_hi, r.end) (old). */
+            uint32_t k;
+            for (k = img->dz_count; k > i + 1u; k--)
+                img->dz_runs[k] = img->dz_runs[k - 1u];
+            img->dz_runs[i].end       = ov_hi;
+            img->dz_runs[i].flags     = new_flags;
+            img->dz_runs[i + 1u].start = ov_hi;
+            img->dz_runs[i + 1u].end   = r.end;
+            img->dz_runs[i + 1u].flags = r.flags;
+            img->dz_count++;
+            i += 2u;
+        } else if (ov_hi == r.end) {
+            /* Split into [r.start, ov_lo) (old) + [ov_lo, r.end) (new). */
+            uint32_t k;
+            for (k = img->dz_count; k > i + 1u; k--)
+                img->dz_runs[k] = img->dz_runs[k - 1u];
+            img->dz_runs[i].end       = ov_lo;
+            img->dz_runs[i + 1u].start = ov_lo;
+            img->dz_runs[i + 1u].end   = r.end;
+            img->dz_runs[i + 1u].flags = new_flags;
+            img->dz_count++;
+            i += 2u;
+        } else {
+            /* Split into 3: [r.start, ov_lo) (old) + [ov_lo, ov_hi) (new) + [ov_hi, r.end) (old). */
+            uint32_t k;
+            for (k = img->dz_count + 1u; k > i + 2u; k--)
+                img->dz_runs[k] = img->dz_runs[k - 2u];
+            img->dz_runs[i].end       = ov_lo;
+            img->dz_runs[i + 1u].start = ov_lo;
+            img->dz_runs[i + 1u].end   = ov_hi;
+            img->dz_runs[i + 1u].flags = new_flags;
+            img->dz_runs[i + 2u].start = ov_hi;
+            img->dz_runs[i + 2u].end   = r.end;
+            img->dz_runs[i + 2u].flags = r.flags;
+            img->dz_count += 2u;
+            i += 3u;
+        }
+    }
+}
+
+int pe_protect_range(uintptr_t root, uintptr_t base, uint64_t pages,
+                     uint64_t new_vmm_flags,
+                     int (*tell)(void *ctx, uint64_t old_prot), void *ctx)
+{
+    uint64_t end, va, rflags, old_prot = 0;
+    uint64_t eff_flags = new_vmm_flags & (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE |
+                                          VMM_FLAG_USER | VMM_FLAG_NX);
+    int slot = -1;
+    uint32_t i;
+    int rc = PE_PROT_OK;
+
+    if (pages == 0 || (base & (VMM_PAGE_SIZE - 1u)) != 0)
+        return PE_PROT_NOT_OWNED;
+    if (pages > (~0ULL - (uint64_t)base) / VMM_PAGE_SIZE)
+        return PE_PROT_NOT_OWNED;
+    end = base + pages * VMM_PAGE_SIZE;
+    if (eff_flags & VMM_FLAG_PRESENT)
+        eff_flags |= VMM_FLAG_USER;
+    if (!cpu_has(CPU_FEATURE_NX))
+        eff_flags &= ~VMM_FLAG_NX;
+
+    /* Locate the owning live PE image in `root` and serialize against
+     * concurrent protection updates and demand-zero page installers. */
+    for (;;) {
+        int found = -1;
+        int busy = 0;
+        spin_lock_irqsave(&s_pe_lock, &rflags);
+        for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
+            pe_active_image_t *img = &s_pe_images[i];
+            if (!img->in_use || img->unloading || img->root != root)
+                continue;
+            if (base >= img->base && end <= img->base + (uint64_t)img->mapped_size) {
+                found = (int)i;
+                if (img->prot_busy) {
+                    busy = 1;
+                } else {
+                    img->prot_busy = 1;
+                    img->active_faults++;
+                }
+                break;
+            }
+        }
+        spin_unlock_irqrestore(&s_pe_lock, rflags);
+        if (found < 0)
+            return PE_PROT_NOT_OWNED;
+        if (!busy) {
+            slot = found;
+            break;
+        }
+        __asm__ volatile("pause");
+    }
+
+    /* Wait for any in-flight demand-zero installer on [base, end) to finish
+     * before inspecting PTEs or mutating dz_runs. */
+    for (;;) {
+        int overlap = 0;
+        uint32_t k;
+        spin_lock_irqsave(&s_pe_lock, &rflags);
+        for (k = 0; k < PE_BACKING_SLOTS; k++) {
+            uint64_t bp = s_pe_images[slot].backing_pages[k];
+            if (bp >= base && bp < end) {
+                overlap = 1;
+                break;
+            }
+        }
+        spin_unlock_irqrestore(&s_pe_lock, rflags);
+        if (!overlap)
+            break;
+        __asm__ volatile("pause");
+    }
+
+    /* Compute OldProtect for `base` from its live PTE if backed, else from its
+     * deferred demand-zero run. */
+    {
+        uint64_t raw_pte = (root == vmm_active_root()) ? vmm_query_pte_raw(base) : 0;
+        if (raw_pte != 0 && !SWAP_IS_SWAPPED(raw_pte)) {
+            old_prot = raw_pte & (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE |
+                                  VMM_FLAG_USER | VMM_FLAG_NX);
+        } else {
+            uint64_t dz_f = 0;
+            spin_lock_irqsave(&s_pe_lock, &rflags);
+            if (pe_dz_find_flags_locked(&s_pe_images[slot], base, &dz_f))
+                old_prot = dz_f & (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE |
+                                   VMM_FLAG_USER | VMM_FLAG_NX);
+            spin_unlock_irqrestore(&s_pe_lock, rflags);
+        }
+    }
+
+    if (tell && tell(ctx, old_prot) != 0) {
+        rc = PE_PROT_UNTOLD;
+        goto out_release;
+    }
+
+    /* Ensure dz_runs has headroom for up to 2 split segments before mutating. */
+    {
+        uint32_t need_cap = 0;
+        pe_dz_run_t *new_runs = (pe_dz_run_t *)0;
+        pe_dz_run_t *old_runs = (pe_dz_run_t *)0;
+        spin_lock_irqsave(&s_pe_lock, &rflags);
+        if (s_pe_images[slot].dz_count > 0 &&
+            s_pe_images[slot].dz_count + 2u > s_pe_images[slot].dz_cap)
+            need_cap = s_pe_images[slot].dz_cap + 4u;
+        spin_unlock_irqrestore(&s_pe_lock, rflags);
+        if (need_cap > 0) {
+            if ((uint64_t)need_cap * sizeof(pe_dz_run_t) > 4096ULL) {
+                rc = PE_PROT_NOMEM;
+                goto out_release;
+            }
+            new_runs = (pe_dz_run_t *)kmalloc((uint64_t)need_cap * sizeof(pe_dz_run_t));
+            if (!new_runs) {
+                rc = PE_PROT_NOMEM;
+                goto out_release;
+            }
+            spin_lock_irqsave(&s_pe_lock, &rflags);
+            old_runs = s_pe_images[slot].dz_runs;
+            if (old_runs && s_pe_images[slot].dz_count > 0)
+                memcpy(new_runs, old_runs,
+                       (uint64_t)s_pe_images[slot].dz_count * sizeof(pe_dz_run_t));
+            s_pe_images[slot].dz_runs = new_runs;
+            s_pe_images[slot].dz_cap  = need_cap;
+            spin_unlock_irqrestore(&s_pe_lock, rflags);
+            if (old_runs)
+                kfree(old_runs);
+        }
+    }
+
+    /* Update any already-backed PTEs in [base, end) (only when operating on
+     * the active address space). */
+    if (root == vmm_active_root()) {
+        for (va = base; va < end; va += VMM_PAGE_SIZE) {
+            uint64_t raw_pte = vmm_query_pte_raw(va);
+            if (raw_pte != 0 && !SWAP_IS_SWAPPED(raw_pte)) {
+                if (vmm_protect(va, eff_flags) != 0) {
+                    rc = PE_PROT_STALE;
+                    goto out_release;
+                }
+            }
+        }
+    }
+
+    /* Commit the new protection to deferred demand-zero runs while prot_busy
+     * still blocks any concurrent first-touch installer. */
+    spin_lock_irqsave(&s_pe_lock, &rflags);
+    pe_dz_apply_protect_locked(&s_pe_images[slot], base, end, eff_flags);
+    spin_unlock_irqrestore(&s_pe_lock, rflags);
+
+out_release:
+    spin_lock_irqsave(&s_pe_lock, &rflags);
+    s_pe_images[slot].prot_busy = 0;
+    if (s_pe_images[slot].active_faults > 0)
+        s_pe_images[slot].active_faults--;
+    spin_unlock_irqrestore(&s_pe_lock, rflags);
+    return rc;
 }
 
 int pe_is_image_va(uintptr_t va)
@@ -616,7 +891,18 @@ static int pe_ensure_page_backed_pinned(uint64_t page_va, int slot,
             else if (s_pe_images[slot].backing_pages[k] == 0 && free_i < 0)
                 free_i = (int)k;
         }
-        if (!same && free_i >= 0) {
+        if (!s_pe_images[slot].prot_busy && !same && free_i >= 0) {
+            uint64_t cur_flags = dz_flags;
+            if (!pe_dz_find_flags_locked(&s_pe_images[slot], page_va, &cur_flags) ||
+                !(cur_flags & VMM_FLAG_PRESENT)) {
+                if (s_pe_images[slot].active_faults > 0)
+                    s_pe_images[slot].active_faults--;
+                spin_unlock_irqrestore(&s_pe_lock, rflags);
+                if (saved_rflags & 0x200ULL)
+                    __asm__ volatile("sti" ::: "memory");
+                return PE_DZ_FAULT_DENIED;
+            }
+            dz_flags = cur_flags;
             s_pe_images[slot].backing_pages[free_i] = page_va;
             claim = free_i;
             spin_unlock_irqrestore(&s_pe_lock, rflags);

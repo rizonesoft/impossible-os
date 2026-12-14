@@ -362,6 +362,7 @@ static uint64_t pledge_legacy_category(uint64_t sys_nr)
     case SYS_TIME:
     case SYS_UPTIME: case SYS_LOG:   case SYS_SIGNAL:  case SYS_ABI_HANDSHAKE:
     case SYS_CLOSEHANDLE: case SYS_MMAP: case SYS_MUNMAP: case SYS_UNMAPVIEW:
+    case SYS_MPROTECT:
     /* Reporting your own result is survival, on the same footing as
      * SYS_LOG: it writes three counters on the caller's OWN TCB and
      * reaches nothing else. It has to be CORE because UTEST_END sits in

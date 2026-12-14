@@ -36,6 +36,9 @@
 #include "libc/string.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/vmm.h"
+#include "kernel/mm/user_vm.h"
+#include "kernel/mm/user_range.h"
+#include "kernel/pe_loader.h"
 #include "kernel/cpu_security.h"
 #include "kernel/timer.h"
 #include "kernel/net/net.h"
@@ -1349,6 +1352,36 @@ static uint64_t syscall_handler(struct interrupt_frame *frame)
     case SYS_UNMAPVIEW: {
         uintptr_t base = (uintptr_t)arg1;
         ret = (int64_t)ObUnmapViewOfSectionByBase(task_current()->pid, base);
+        break;
+    }
+    case SYS_MPROTECT: {
+        uintptr_t base = (uintptr_t)arg1;
+        uint64_t len   = (uint64_t)arg2;
+        uint32_t prot  = (uint32_t)arg3;
+        uint64_t vmm_flags = 0;
+        uint64_t end, pages;
+        struct task *cur = task_current();
+        ret = -1;
+        if (!cur || !cur->cr3 || len == 0 ||
+            (base & (VMM_PAGE_SIZE - 1u)) != 0 ||
+            base >= MM_USER_PROBE_ADDRESS ||
+            len > MM_USER_PROBE_ADDRESS - base ||
+            vmm_prot_to_flags(prot, &vmm_flags) != 0)
+            break;
+        end = (base + len + VMM_PAGE_SIZE - 1u) & ~(uint64_t)(VMM_PAGE_SIZE - 1u);
+        if (end <= base || end > MM_USER_PROBE_ADDRESS)
+            break;
+        pages = (end - base) / VMM_PAGE_SIZE;
+        {
+            int rc = user_vm_protect(cur->cr3, base, pages, vmm_flags, (uint64_t *)0);
+            if (rc == USER_VM_OK) {
+                ret = 0;
+            } else if (rc == USER_VM_NOT_OWNED || rc == USER_VM_RANGE) {
+                if (pe_protect_range(cur->cr3, base, pages, vmm_flags,
+                                     (int (*)(void *, uint64_t))0, (void *)0) == PE_PROT_OK)
+                    ret = 0;
+            }
+        }
         break;
     }
     case SYS_OPENDIROBJ: {

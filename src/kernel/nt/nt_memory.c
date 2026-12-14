@@ -15,6 +15,7 @@
 #include "kernel/mm/user_vm.h"
 #include "kernel/mm/user_range.h"
 #include "kernel/mm/vmm.h"
+#include "kernel/pe_loader.h"
 #include "kernel/sched/task.h"
 #include "kernel/klog.h"
 #include "libc/string.h"
@@ -241,6 +242,25 @@ static int nt_vm_tell_old(void *ctx, uint64_t old_prot)
     return NT_SUCCESS(nt_put(ctx, &page, sizeof(page))) ? 0 : -1;
 }
 
+/* Like nt_vm_pages(), but allows any canonical user-mode range up to
+ * MM_USER_PROBE_ADDRESS so NtProtectVirtualMemory can reach live PE images
+ * loaded above USER_VM_LIMIT (4 GiB+) as well as private VM allocations. */
+static NTSTATUS nt_vm_protect_pages(uint64_t base, uint64_t size,
+                                    uint64_t *start, uint64_t *pages)
+{
+    uint64_t s, end;
+    if (size == 0 || base >= MM_USER_PROBE_ADDRESS ||
+        size > MM_USER_PROBE_ADDRESS - base)
+        return STATUS_INVALID_PARAMETER;
+    s = base & ~(uint64_t)(VMM_PAGE_SIZE - 1);
+    end = (base + size + VMM_PAGE_SIZE - 1) & ~(uint64_t)(VMM_PAGE_SIZE - 1);
+    if (end <= s || end > MM_USER_PROBE_ADDRESS)
+        return STATUS_INVALID_PARAMETER;
+    *start = s;
+    *pages = (end - s) / VMM_PAGE_SIZE;
+    return STATUS_SUCCESS;
+}
+
 static NTSTATUS NtProtectVirtualMemory_handler(uint64_t a1, uint64_t a2, uint64_t a3,
                                                uint64_t a4, uint64_t a5)
 {
@@ -261,10 +281,22 @@ static NTSTATUS NtProtectVirtualMemory_handler(uint64_t a1, uint64_t a2, uint64_
         return st;
     if (page_protect_to_vmm((uint32_t)a4, &prot) != 0)
         return STATUS_INVALID_PAGE_PROTECTION;
-    st = nt_vm_pages(base, size, VMM_PAGE_SIZE, &start, &pages);
+    st = nt_vm_protect_pages(base, size, &start, &pages);
     if (!NT_SUCCESS(st))
         return st;
     rc = user_vm_protect_tell(root, start, pages, prot, nt_vm_tell_old, (void *)a5);
+    if (rc == USER_VM_NOT_OWNED || rc == USER_VM_RANGE) {
+        int prc = pe_protect_range(root, start, pages, prot, nt_vm_tell_old, (void *)a5);
+        if (prc == PE_PROT_OK) {
+            nt_vm_put_range(a2, a3, start, pages);
+            return STATUS_SUCCESS;
+        }
+        if (prc == PE_PROT_UNTOLD)
+            return STATUS_ACCESS_VIOLATION;
+        if (prc == PE_PROT_NOMEM || prc == PE_PROT_STALE)
+            return STATUS_NO_MEMORY;
+        return STATUS_MEMORY_NOT_ALLOCATED;
+    }
     if (rc != USER_VM_OK)
         return nt_vm_status(rc);
     nt_vm_put_range(a2, a3, start, pages);

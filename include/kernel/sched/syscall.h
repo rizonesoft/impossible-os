@@ -103,6 +103,10 @@ struct task;   /* sched/task.h -- only the test-flavor decls below need it */
                               * syscall with corrupted semantics. Section 17
                               * drift generator guarantees the values match
                               * at build time; this is the runtime gate. */
+#define SYS_MPROTECT      49 /* sys_mprotect(addr, len, prot) -> 0 / -1
+                              * POSIX-compatible protection change over the
+                              * calling process's own user_vm or live PE
+                              * image mappings (ownership + SMP shootdown). */
 
 #ifdef KERNEL_TESTS
 /* Test-flavor only: the SYS_FAULT_INJECT dispatch behind syscall 44, exposed

@@ -20,3 +20,23 @@ int pe_load_ex(const uint8_t *data, uint64_t size, uint64_t *entry_va_out);
 /* Unmap all present pages of an active PE32+ image loaded at image_base, free
  * its demand-zero range table, and release its VA interval reservation. */
 void pe_unload(uint64_t image_base);
+
+/* Return 1 if [base, base + size) overlaps any live PE32+ image reservation in
+ * `root` (or any global root-0 reservation), 0 otherwise. */
+int pe_overlaps_range(uintptr_t root, uintptr_t base, uint64_t size);
+
+/* Result codes for pe_protect_range(). */
+#define PE_PROT_OK        0
+#define PE_PROT_NOT_OWNED (-1)
+#define PE_PROT_UNTOLD    (-2)
+#define PE_PROT_STALE     (-3)
+#define PE_PROT_NOMEM     (-4)
+
+/* Change protection on [base, base + pages * 4096) within a live PE32+ image
+ * owned by `root`, covering both already-mapped pages and deferred demand-zero
+ * (BSS) pages whose PTEs do not exist yet. Serializes with concurrent first-
+ * touch faults so no fault can install stale permissions. If `tell` is
+ * non-NULL, invokes `tell(ctx, old_vmm_prot)` before mutating any state. */
+int pe_protect_range(uintptr_t root, uintptr_t base, uint64_t pages,
+                     uint64_t new_vmm_flags,
+                     int (*tell)(void *ctx, uint64_t old_prot), void *ctx);

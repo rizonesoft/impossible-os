@@ -354,14 +354,28 @@ int vmm_guard_installed(uintptr_t virt);
  * vmm_install_stack_guard() and check its return instead of pre-testing. */
 uint32_t vmm_guard_pages_free(void);
 
+/* POSIX-compatible memory protection flags (token-identical to mmap.h). */
+#ifndef PROT_NONE
+#define PROT_NONE   0x00
+#define PROT_READ   0x01
+#define PROT_WRITE  0x02
+#define PROT_EXEC   0x04
+#endif
+
+/* Translate POSIX PROT_* mask to VMM_FLAG_* bits for user mappings.
+ * Returns 0 on success, -1 if unknown protection bits are set. */
+int vmm_prot_to_flags(uint32_t prot, uint64_t *out_flags);
+
 /* Change protection flags on an already-mapped page.
- * Updates the PTE flags without changing the physical address.
- * Flushes the TLB entry. Returns 0 on success, -1 if page not mapped. */
+ * Updates the PTE flags without changing the physical address, flushes the
+ * local TLB and executes an SMP TLB shootdown (rolling back on failure).
+ * Returns 0 on success, -1 if page not mapped or shootdown failed. */
 int vmm_protect(uintptr_t virt, uint64_t new_flags);
 
 /* Change protection on a range of pages (page-aligned addr, byte count).
- * Calls vmm_protect() for each page in the range.
- * Returns 0 on success, -1 if any page is not mapped. */
+ * Validates every page before mutating any PTE, executes one batched SMP
+ * TLB shootdown, and rolls back all modified PTEs if shootdown fails.
+ * Returns 0 on success, -1 if any page is unmapped/swapped or shootdown failed. */
 int vmm_protect_range(uintptr_t addr, uint64_t size, uint64_t new_flags);
 
 /* W^X primitives (TODO-27 sec3): split-aware read-modify-write that preserves

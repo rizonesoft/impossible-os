@@ -58,7 +58,7 @@
  * disagreement. A kernel-side renumber that slipped through review
  * but skipped this generator surfaces at process start, not at the
  * first syscall with corrupted semantics. */
-#define IMPOSSIBLE_OS_ABI_HASH   0x8B2604C792E527DFULL
+#define IMPOSSIBLE_OS_ABI_HASH   0xF372DC8633225C33ULL
 
 /* ---- Native service argument counts (ARGC_SSDT_*), read from the handlers ---------- */
 #define ARGC_SSDT_NtAddAtom                          3
@@ -494,6 +494,7 @@
 #define SYS_TIME                 55
 #define SYS_TEST_REPORT          48
 #define SYS_ABI_HANDSHAKE        47
+#define SYS_MPROTECT             49
 #define FAULT_KMALLOC_NEXT       1
 #define FAULT_KMALLOC_COUNTDOWN  2
 #define FAULT_PMM_NEXT           3
@@ -541,6 +542,7 @@
 #define ARGC_SYS_GETSID              1
 #define ARGC_SYS_KILL                1
 #define ARGC_SYS_LOG                 3
+#define ARGC_SYS_MPROTECT            3
 #define ARGC_SYS_NETINFO             2
 #define ARGC_SYS_OPENDIROBJ          2
 #define ARGC_SYS_OPENFILE            2

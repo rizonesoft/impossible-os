@@ -17,6 +17,7 @@
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/pressure.h"
 #include "kernel/mm/heap.h"
+#include "kernel/pe_loader.h"
 #include "kernel/fs/vfs.h"
 #include "kernel/klog.h"
 #include "kernel/drivers/framebuffer.h"
@@ -83,10 +84,15 @@ void *mmap(void *addr, uint64_t length, uint32_t prot, uint32_t flags,
 
     /* Page-align the length */
     aligned_len = page_align_up(length);
+    if (aligned_len == 0)
+        return MAP_FAILED;
 
     /* Choose a base address */
     if (addr && (flags & MAP_FIXED)) {
         base = (uintptr_t)addr & ~((uintptr_t)0xFFF);
+        /* Refuse MAP_FIXED over any live PE image reservation. */
+        if (pe_overlaps_range(vmm_active_root(), base, aligned_len))
+            return MAP_FAILED;
     } else {
         base = mmap_next_addr;
         mmap_next_addr += aligned_len;

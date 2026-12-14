@@ -8,9 +8,14 @@
 #include "kernel/mm/pmm.h"
 #include "libc/string.h"
 #include "kernel/mm/vmm.h"
+#include "kernel/mm/mmap.h"
+#include "kernel/mm/user_vm.h"
 #include "kernel/mm/user_range.h"
 #include "kernel/mm/kstack.h"
 #include "kernel/mm/tlb.h"
+#include "kernel/pe_loader.h"
+#include "kernel/nt/pledge.h"
+#include "kernel/sched/syscall.h"
 #include "kernel/sched/task.h"           /* task_fork */
 #include "kernel/idt.h"
 #include "kernel/cpu_security.h"         /* __kread_u8 */
@@ -1183,6 +1188,222 @@ static void test_wx_immutable_alloc_covered(void)
                 ".firmware_capsule_refused is read-only (immutable section between .rodata and .data covered)");
 }
 
+static void test_vmm_prot_flags_and_range_rollback(void)
+{
+    const uintptr_t base = 0xFFFFFFFF70010000ULL;
+    uintptr_t f0, f1;
+    uint64_t fl = 0;
+
+    TEST_ASSERT_EQ(vmm_prot_to_flags(PROT_NONE, &fl), 0, "PROT_NONE translates");
+    TEST_ASSERT_EQ(fl, 0ULL, "PROT_NONE clears PRESENT");
+    TEST_ASSERT_EQ(vmm_prot_to_flags(PROT_READ, &fl), 0, "PROT_READ translates");
+    TEST_ASSERT_EQ(fl, VMM_FLAG_PRESENT | VMM_FLAG_USER | VMM_FLAG_NX,
+                   "PROT_READ sets PRESENT|USER|NX");
+    TEST_ASSERT_EQ(vmm_prot_to_flags(PROT_READ | PROT_WRITE, &fl), 0, "PROT_RW translates");
+    TEST_ASSERT_EQ(fl, VMM_FLAG_PRESENT | VMM_FLAG_USER | VMM_FLAG_WRITABLE | VMM_FLAG_NX,
+                   "PROT_RW sets PRESENT|USER|WRITABLE|NX");
+    TEST_ASSERT_EQ(vmm_prot_to_flags(PROT_READ | PROT_EXEC, &fl), 0, "PROT_RX translates");
+    TEST_ASSERT_EQ(fl, VMM_FLAG_PRESENT | VMM_FLAG_USER,
+                   "PROT_RX clears NX and WRITABLE");
+    TEST_ASSERT_EQ(vmm_prot_to_flags(0x08u, &fl), -1, "unknown PROT bit rejected");
+
+    f0 = pmm_alloc_frame();
+    f1 = pmm_alloc_frame();
+    if (!f0 || !f1) {
+        if (f0) pmm_free_frame(f0);
+        if (f1) pmm_free_frame(f1);
+        TEST_SKIP("pmm_alloc_frame failed");
+        return;
+    }
+
+    TEST_ASSERT_EQ(vmm_map_page(base, f0, VMM_KERNEL_RW), 0, "mapped page 0");
+    /* Partial range (page 1 unmapped) must refuse with ZERO mutation to page 0. */
+    TEST_ASSERT_EQ(vmm_protect_range(base, 2u * VMM_PAGE_SIZE, VMM_KERNEL_RO), -1,
+                   "vmm_protect_range rejects range with unmapped tail page");
+    TEST_ASSERT((vmm_query_flags(base) & VMM_FLAG_WRITABLE) != 0,
+                "rejected partial range left page 0 writable");
+
+    TEST_ASSERT_EQ(vmm_map_page(base + VMM_PAGE_SIZE, f1, VMM_KERNEL_RW), 0, "mapped page 1");
+    /* Successful range transition: RW -> RO -> PROT_NONE (Present=0, phys kept) -> RW. */
+    TEST_ASSERT_EQ(vmm_protect_range(base, 2u * VMM_PAGE_SIZE, VMM_KERNEL_RO), 0,
+                   "vmm_protect_range RW -> RO succeeded");
+    TEST_ASSERT((vmm_query_flags(base) & VMM_FLAG_WRITABLE) == 0 &&
+                (vmm_query_flags(base + VMM_PAGE_SIZE) & VMM_FLAG_WRITABLE) == 0,
+                "both pages read-only");
+    TEST_ASSERT_EQ(vmm_protect_range(base, 2u * VMM_PAGE_SIZE, 0ULL), 0,
+                   "vmm_protect_range RO -> PROT_NONE succeeded");
+    TEST_ASSERT_EQ(vmm_query_flags(base) & VMM_FLAG_PRESENT, 0ULL,
+                   "PROT_NONE cleared PRESENT on page 0");
+    TEST_ASSERT_EQ(vmm_protect_range(base, 2u * VMM_PAGE_SIZE, VMM_KERNEL_RW), 0,
+                   "vmm_protect_range PROT_NONE -> RW restored both pages");
+    TEST_ASSERT_EQ(vmm_get_physical(base), f0, "page 0 physical frame preserved");
+    TEST_ASSERT_EQ(vmm_get_physical(base + VMM_PAGE_SIZE), f1, "page 1 physical frame preserved");
+
+    /* Failed SMP TLB shootdown on vmm_protect_range must roll back every page. */
+    tlb_test_fail_next(1u);
+    TEST_ASSERT_EQ(vmm_protect_range(base, 2u * VMM_PAGE_SIZE, VMM_KERNEL_RO), -1,
+                   "vmm_protect_range fails when TLB shootdown fails");
+    TEST_ASSERT_EQ(tlb_test_fail_none(), 0u, "shootdown fault was consumed");
+    TEST_ASSERT((vmm_query_flags(base) & VMM_FLAG_WRITABLE) != 0 &&
+                (vmm_query_flags(base + VMM_PAGE_SIZE) & VMM_FLAG_WRITABLE) != 0,
+                "shootdown failure rolled back both pages to writable");
+
+    /* Same rollback guarantee on single-page vmm_protect(). */
+    tlb_test_fail_next(1u);
+    TEST_ASSERT_EQ(vmm_protect(base, VMM_KERNEL_RO), -1,
+                   "vmm_protect fails when TLB shootdown fails");
+    TEST_ASSERT_EQ(tlb_test_fail_none(), 0u, "single-page shootdown fault consumed");
+    TEST_ASSERT((vmm_query_flags(base) & VMM_FLAG_WRITABLE) != 0,
+                "single-page shootdown failure rolled back page 0 to writable");
+
+    vmm_unmap_page(base, 1);
+    vmm_unmap_page(base + VMM_PAGE_SIZE, 1);
+}
+
+static void test_vmm_mprotect_ownership_and_pledge(void)
+{
+    uintptr_t root = vmm_create_user_pml4();
+    uintptr_t base = 0;
+    uint64_t old_prot = 0;
+    uint64_t rw_flags = 0, ro_flags = 0, none_flags = 0;
+    struct user_vm_info info;
+
+    TEST_ASSERT(root != 0, "created scratch user PML4 for mprotect ownership test");
+    if (!root)
+        return;
+
+    TEST_ASSERT_EQ(vmm_prot_to_flags(PROT_READ | PROT_WRITE, &rw_flags), 0, "RW flags");
+    TEST_ASSERT_EQ(vmm_prot_to_flags(PROT_READ, &ro_flags), 0, "RO flags");
+    TEST_ASSERT_EQ(vmm_prot_to_flags(PROT_NONE, &none_flags), 0, "NONE flags");
+
+    /* Unowned address must be refused by user_vm_protect(). */
+    TEST_ASSERT_EQ(user_vm_protect(root, USER_VM_BASE, 1u, ro_flags, &old_prot),
+                   USER_VM_NOT_OWNED, "unowned range refused");
+
+    TEST_ASSERT_EQ(user_vm_reserve(root, &base, 2u, 1, rw_flags), USER_VM_OK,
+                   "reserved+committed 2 private pages");
+    TEST_ASSERT_EQ(user_vm_protect(root, base, 1u, ro_flags, &old_prot), USER_VM_OK,
+                   "protected first page RW -> RO");
+    TEST_ASSERT((old_prot & VMM_FLAG_WRITABLE) != 0, "old_prot reported prior WRITABLE");
+    TEST_ASSERT_EQ(user_vm_query(root, base, &info), USER_VM_OK, "queried protected page");
+    TEST_ASSERT_EQ(info.pages, 1u, "query split region at protection boundary");
+    TEST_ASSERT((info.prot & VMM_FLAG_WRITABLE) == 0, "query reflects updated RO protection");
+
+    TEST_ASSERT_EQ(user_vm_protect(root, base, 1u, none_flags, &old_prot), USER_VM_OK,
+                   "protected first page RO -> PROT_NONE");
+    TEST_ASSERT_EQ(user_vm_query(root, base, &info), USER_VM_OK, "queried PROT_NONE page");
+    TEST_ASSERT_EQ(info.prot & VMM_FLAG_PRESENT, 0ULL, "query reflects PROT_NONE");
+
+    /* Pledge classification: SYS_MPROTECT is own-memory CORE (not denied). */
+    {
+        struct task dummy;
+        memset(&dummy, 0, sizeof(dummy));
+        dummy.pledge_mask = PLEDGE_PLEDGED; /* empty pledge allows CORE only */
+        TEST_ASSERT_EQ(pledge_check_legacy(&dummy, SYS_MPROTECT), STATUS_SUCCESS,
+                       "pledged process may call SYS_MPROTECT on own memory");
+    }
+
+    user_vm_root_gone(root);
+    vmm_destroy_user_pml4(root);
+}
+
+static int test_pe_old_prot_cb(void *ctx, uint64_t old_prot)
+{
+    *(uint64_t *)ctx = old_prot;
+    return 0;
+}
+
+static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
+{
+    /* Minimal valid PE32+ image with 1 BSS-only section (2 pages = 8 KiB) at
+     * an unused 4 GiB+ preferred base to verify deferred PE BSS protection
+     * changes before first touch and MAP_FIXED refusal over live PE images. */
+    static uint8_t img[512];
+    const uint64_t img_base = 0x0000000180000000ULL;
+    const uint64_t bss_va   = img_base + 0x1000ULL;
+    uint64_t entry = 0, old_prot = 0;
+    uint64_t ro_flags = 0;
+    int rc;
+
+    memset(img, 0, sizeof(img));
+    /* DOS header: MZ + e_lfanew = 0x40 */
+    img[0] = 'M'; img[1] = 'Z';
+    img[0x3C] = 0x40;
+    /* PE signature */
+    img[0x40] = 'P'; img[0x41] = 'E';
+    /* COFF header at 0x44: Machine=AMD64(0x8664), NumSections=1, OptSize=0xF0, Chars=0x0022 */
+    img[0x44] = 0x64; img[0x45] = 0x86;
+    img[0x46] = 0x01; img[0x47] = 0x00;
+    img[0x54] = 0xF0; img[0x55] = 0x00;
+    img[0x56] = 0x22; img[0x57] = 0x00;
+    /* Optional header at 0x58: Magic=PE32+(0x020B), EntryPoint=0x1000, ImageBase=img_base,
+     * SectionAlignment=0x1000, FileAlignment=0x200, SizeOfImage=0x3000, SizeOfHeaders=0x200 */
+    img[0x58] = 0x0B; img[0x59] = 0x02;
+    img[0x58 + 16] = 0x00; img[0x58 + 17] = 0x10; /* AddressOfEntryPoint = 0x1000 */
+    memcpy(img + 0x58 + 24, &img_base, sizeof(img_base));
+    img[0x58 + 32] = 0x00; img[0x58 + 33] = 0x10; /* SectionAlignment = 0x1000 */
+    img[0x58 + 36] = 0x00; img[0x58 + 37] = 0x02; /* FileAlignment = 0x200 */
+    img[0x58 + 56] = 0x00; img[0x58 + 57] = 0x30; /* SizeOfImage = 0x3000 */
+    img[0x58 + 60] = 0x00; img[0x58 + 61] = 0x02; /* SizeOfHeaders = 0x200 */
+    img[0x58 + 68] = 0x03;                        /* Subsystem = WINDOWS_CUI */
+    /* Section 0 header at 0x148: ".bss", VirtualSize=0x2000, VirtualAddress=0x1000,
+     * SizeOfRawData=0, PointerToRawData=0, Characteristics=RW|UNINIT(0xC0000080) */
+    memcpy(img + 0x148, ".bss", 4);
+    img[0x148 + 8]  = 0x00; img[0x148 + 9]  = 0x20; /* VirtualSize = 0x2000 */
+    img[0x148 + 12] = 0x00; img[0x148 + 13] = 0x10; /* VirtualAddress = 0x1000 */
+    img[0x148 + 36] = 0x80; img[0x148 + 39] = 0xC0; /* 0xC0000080 */
+
+    rc = pe_load_ex(img, sizeof(img), &entry);
+    TEST_ASSERT_EQ(rc, PE_OK, "loaded minimal PE32+ BSS-only image");
+    if (rc != PE_OK)
+        return;
+
+    /* 1) Live PE image reservation overlap refusal for MAP_FIXED. */
+    TEST_ASSERT_EQ(pe_overlaps_range(vmm_active_root(), img_base, VMM_PAGE_SIZE), 1,
+                   "pe_overlaps_range detects live PE image");
+    TEST_ASSERT(mmap((void *)img_base, VMM_PAGE_SIZE, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANON | MAP_FIXED, (struct vfs_node *)0, 0) == MAP_FAILED,
+                "MAP_FIXED refused overlapping live PE image");
+
+    /* 2) Deferred PE BSS protection change BEFORE first touch: tighten page 0
+     * from RW to RO while PTE is still absent, then trigger first-touch fault
+     * and verify the installed leaf is read-only. */
+    TEST_ASSERT_EQ(vmm_query_pte_raw(bss_va), 0ULL, "BSS page 0 unbacked before protect");
+    TEST_ASSERT_EQ(vmm_prot_to_flags(PROT_READ, &ro_flags), 0, "PROT_READ flags");
+    TEST_ASSERT_EQ(pe_protect_range(vmm_active_root(), bss_va, 1u, ro_flags,
+                                    test_pe_old_prot_cb, &old_prot),
+                   PE_PROT_OK, "pe_protect_range updated deferred BSS page 0 to RO");
+    TEST_ASSERT((old_prot & VMM_FLAG_WRITABLE) != 0,
+                "deferred BSS old_prot reported original RW flags");
+    TEST_ASSERT_EQ(vmm_query_pte_raw(bss_va), 0ULL,
+                   "BSS page 0 stayed deferred (no eager frame) after protect");
+    TEST_ASSERT_EQ(pe_handle_demand_zero_fault(bss_va, 0x4ULL), 1,
+                   "first-touch user read fault backed deferred BSS page 0");
+    {
+        uint64_t f = vmm_query_flags(bss_va);
+        TEST_ASSERT((f & VMM_FLAG_PRESENT) != 0 && (f & VMM_FLAG_USER) != 0,
+                    "first-touch backed BSS page 0 as PRESENT|USER");
+        TEST_ASSERT((f & VMM_FLAG_WRITABLE) == 0,
+                    "first-touch honored deferred RO protection (WRITABLE clear)");
+        if (cpu_has(CPU_FEATURE_NX))
+            TEST_ASSERT((f & VMM_FLAG_NX) != 0, "first-touch honored NX on BSS page 0");
+    }
+
+    /* 3) Deferred PROT_NONE on BSS page 1: first-touch fault is DENIED without
+     * backing a physical frame. */
+    TEST_ASSERT_EQ(pe_protect_range(vmm_active_root(), bss_va + VMM_PAGE_SIZE, 1u, 0ULL,
+                                    (int (*)(void *, uint64_t))0, (void *)0),
+                   PE_PROT_OK, "pe_protect_range set deferred BSS page 1 to PROT_NONE");
+    TEST_ASSERT_EQ(pe_handle_demand_zero_fault(bss_va + VMM_PAGE_SIZE, 0x4ULL), -2,
+                   "first-touch fault on deferred PROT_NONE BSS page 1 is DENIED");
+    TEST_ASSERT_EQ(vmm_query_pte_raw(bss_va + VMM_PAGE_SIZE), 0ULL,
+                   "deferred PROT_NONE BSS page 1 allocated no frame");
+
+    pe_unload(img_base);
+    TEST_ASSERT_EQ(pe_overlaps_range(vmm_active_root(), img_base, VMM_PAGE_SIZE), 0,
+                   "pe_overlaps_range clears after pe_unload");
+}
+
 void test_register_vmm(void)
 {
     test_suite_register_cat("VMM: W^X .text RO", test_wx_text_ro, TEST_CAT_MM);
@@ -1229,6 +1450,12 @@ void test_register_vmm(void)
     test_suite_register_cat("kstack: a failed fork gives its stack back", test_fork_failure_frees_stack, TEST_CAT_MM);
     test_suite_register_cat("VMM: stack guard with a failed shootdown is never reported",
                             test_stack_guard_failed_shootdown, TEST_CAT_MM);
+    test_suite_register_cat("VMM: PROT_* translation, range protect, and shootdown rollback",
+                            test_vmm_prot_flags_and_range_rollback, TEST_CAT_MM);
+    test_suite_register_cat("VMM: mprotect ownership, query sync, and pledge CORE",
+                            test_vmm_mprotect_ownership_and_pledge, TEST_CAT_MM);
+    test_suite_register_cat("VMM: deferred PE BSS protect and MAP_FIXED overlap refusal",
+                            test_vmm_pe_bss_deferred_protect_and_fixed_overlap, TEST_CAT_MM);
 }
 
 #endif /* KERNEL_TESTS */

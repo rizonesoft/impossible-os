@@ -16,6 +16,7 @@
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/pressure.h"
 #include "kernel/mm/tlb.h"
+#include "kernel/pe_loader.h"
 #include "kernel/sched/mutex.h"
 #include "kernel/sched/spinlock.h"
 #include "kernel/cpuid.h"
@@ -458,7 +459,9 @@ int user_vm_reserve(uintptr_t root, uintptr_t *base, uint64_t pages, int commit,
     end = at + pages * VMM_PAGE_SIZE;
     if (rc == USER_VM_OK) {
         i = vm_index(s, at);
-        if ((i < s->count && s->r[i].base < end) || vm_foreign(root, at, end))
+        if ((i < s->count && s->r[i].base < end) ||
+            vm_foreign(root, at, end) ||
+            pe_overlaps_range(root, at, end - at))
             rc = USER_VM_CONFLICT;
     }
     if (rc == USER_VM_OK)

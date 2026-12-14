@@ -97,6 +97,44 @@ Change page permissions on an existing mapping -- essential for W^X policy, JIT 
       Done in `src/kernel/mm/kstack.c`: a refused release waits in a list there and the next stack allocation retries it. -> XREF: `02-kernel-core/TODO-33-higher-half-kernel-relocation.md` §25
 - [ ] Commit: `"mm: mprotect / NtProtectVirtualMemory + stack guard pages"`
 
+- [ ] Deferred PE faults can install stale permissions after protection succeeds
+  - P1, plan pass at `43023b831`, `src/kernel/pe.c:619-646`
+  - Recommendation: Serialize protection changes with the existing per-image page claims and unload pins. Revalidate effective protection before publishing the leaf. Test concurrent first touch and permission revocation.
+- [ ] Batched shootdown has no specified failure or rollback protocol
+  - P1, plan pass at `43023b831`, `src/kernel/mm/vmm.c:478-497`
+  - Recommendation: Prevalidate under address-space ownership, retain original permissions, serialize through shootdown completion and implement coherent rollback on every failure. Reuse the recovery contract in user_vm.c:524-542 and cover failed forward and recovery rounds.
+- [ ] The syscall plan lacks mapping ownership enforcement
+  - P1, plan pass at `43023b831`, `src/kernel/mm/vmm.c:453-472`
+  - Recommendation: Introduce an ownership-aware protection entry point that validates the complete range against the active process's mapping owners, preserves immutable PTE attributes and refuses supervisor mappings before mutation.
+- [ ] Adding SYS_MPROTECT without regenerating the ABI contract breaks the build
+  - P1, plan pass at `43023b831`, `Makefile:345-357`
+  - Recommendation: Allocate an unused legacy syscall number, preserve all existing reservations, regenerate abi/generated/abi_contract.h with scripts/gen-user-abi.py, add the user wrapper and run make check-abi in both supported build flavors.
+- [ ] NtProtectVirtualMemory rejects every PE image before reaching protection logic
+  - P2, plan pass at `43023b831`, `src/kernel/nt/nt_memory.c:138-145`
+  - Recommendation: Separate general protection range validation from private allocation limits. Dispatch NT protection by root and mapping owner, preserving OldProtect reporting and mixed-range failure semantics. Keep the private allocation boundary intact and test actual PE addresses.
+- [ ] The proposed guard fault route cannot deliver a catchable user exception
+  - P2, plan pass at `43023b831`, `src/kernel/except.c:288-298`
+  - Recommendation: Classify the guard in the registered VMM page-fault path and implement or explicitly coordinate ring-3 exception delivery with usable exception-stack space. Verify an undebugged process can catch the overflow.
+- [ ] Main-thread guard placement conflicts with the executable layout
+  - P2, plan pass at `43023b831`, `src/kernel/sched/task.c:3969-3973`
+  - Recommendation: Reserve guard space explicitly in the main image and stack layout, coordinate ELF and EIF bounds and TEB reporting, and include the guard in secondary stack allocation, fork and teardown ownership.
+- [ ] Pledged processes will be terminated by the new syscall
+  - P2, plan pass at `43023b831`, `src/kernel/nt/pledge.c:361-391`
+  - Recommendation: Classify SYS_MPROTECT consistently with the existing own-memory policy and test the pledged INT 0x80 path.
+- [ ] The plan overlooks the section's unmet CPU prerequisite
+  - P2, plan pass at `43023b831`, `src/kernel/cpu_security.c:153-160`
+  - Recommendation: Reconcile the prerequisite with the CPU hardening owner and verify effective EFER and CR4 state on supported CPUs before claiming section completion.
+
+> **Notes (lane-13 implementation):**
+> - Exposed POSIX `PROT_NONE`/`PROT_READ`/`PROT_WRITE`/`PROT_EXEC` and `vmm_prot_to_flags()` in `include/kernel/mm/vmm.h` (token-identical to `mmap.h`).
+> - Upgraded `vmm_protect()` and `vmm_protect_range()` in `src/kernel/mm/vmm.c` with two-phase atomic validation, software-PTE stashing (bits 52..55), batched SMP `tlb_shootdown()`, and full rollback on shootdown failure.
+> - Added `pe_overlaps_range()` and `pe_protect_range()` in `include/kernel/pe_loader.h` + `src/kernel/pe.c`, serialized against concurrent demand-zero first-touch installers (`prot_busy` + `backing_pages` drain + re-read of `dz_flags` after page claim), supporting deferred PE BSS protection changes (including `PROT_NONE` denial) before first touch.
+> - Enforced live PE image overlap refusal in `MAP_FIXED` (`src/kernel/mm/mmap.c`) and `user_vm_reserve()` (`src/kernel/mm/user_vm.c`).
+> - Updated `NtProtectVirtualMemory` (`src/kernel/nt/nt_memory.c`) with `nt_vm_protect_pages()` (up to `MM_USER_PROBE_ADDRESS`) dispatching `user_vm_protect_tell()` then `pe_protect_range()` (never falling through to unowned `vmm_protect()`), preserving `OldProtect` and `STATUS_MEMORY_NOT_ALLOCATED`.
+> - Wired `SYS_MPROTECT` (`49`) in `include/kernel/sched/syscall.h`, regenerated `abi/generated/abi_contract.h` (`make check-abi` clean), classified `SYS_MPROTECT` as `PLEDGE_REQ_CORE` in `src/kernel/nt/pledge.c`, and routed `SYS_MPROTECT` in `src/kernel/sched/syscall.c` strictly through `user_vm_protect()` -> `pe_protect_range()`.
+> - Verified `pmm_init()`, `vmm_init()`, `heap_init()` already return `boot_result_t`, and `kstack.c` guard quarantine is already shipped. User-stack guard hole placement in `src/kernel/sched/task.c` (currently leased by `main` for `TODO-06 §16`) and catchable ring-3 `EXCEPTION_STACK_OVERFLOW` delivery coordinate with `§13` (auto-growing user stacks).
+> - Added unit tests in `src/kernel/test/test_vmm.c` (`test_vmm_prot_flags_and_range_rollback`, `test_vmm_mprotect_ownership_and_pledge`, `test_vmm_pe_bss_deferred_protect_and_fixed_overlap`). Full QEMU `scripts/test.sh` awaits `main` integration.
+
 ## 2. W^X Enforcement
 
 Disallow write-and-execute simultaneously on any mapping. Enforced in the VMM so no user-mode or kernel path can bypass it -- a hard kernel-level security invariant.

@@ -445,9 +445,58 @@ void vmm_reclaim_empty_tables(uintptr_t virt)
     spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
 }
 
+/* Software-ignored PTE bits 52..55 used to stash prior permission bits across
+ * an unlocked batched SMP TLB shootdown so vmm_protect_range() can roll back
+ * every modified page atomically without allocating memory. */
+#define VMM_WAS_SHIFT   52u
+#define VMM_WAS_PRESENT (1ULL << (VMM_WAS_SHIFT + 0u))
+#define VMM_WAS_WRITE   (1ULL << (VMM_WAS_SHIFT + 1u))
+#define VMM_WAS_USER    (1ULL << (VMM_WAS_SHIFT + 2u))
+#define VMM_WAS_NX      (1ULL << (VMM_WAS_SHIFT + 3u))
+#define VMM_WAS_MASK    (0xFULL << VMM_WAS_SHIFT)
+#define VMM_PROT_BITS   (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER | VMM_FLAG_NX)
+
+static inline uint64_t vmm_pack_was(uint64_t pte)
+{
+    uint64_t w = 0ULL;
+    if (pte & VMM_FLAG_PRESENT)  w |= VMM_WAS_PRESENT;
+    if (pte & VMM_FLAG_WRITABLE) w |= VMM_WAS_WRITE;
+    if (pte & VMM_FLAG_USER)     w |= VMM_WAS_USER;
+    if (pte & VMM_FLAG_NX)       w |= VMM_WAS_NX;
+    return w;
+}
+
+static inline uint64_t vmm_unpack_was(uint64_t pte)
+{
+    uint64_t f = 0ULL;
+    if (pte & VMM_WAS_PRESENT) f |= VMM_FLAG_PRESENT;
+    if (pte & VMM_WAS_WRITE)   f |= VMM_FLAG_WRITABLE;
+    if (pte & VMM_WAS_USER)    f |= VMM_FLAG_USER;
+    if (pte & VMM_WAS_NX)      f |= VMM_FLAG_NX;
+    return f;
+}
+
+int vmm_prot_to_flags(uint32_t prot, uint64_t *out_flags)
+{
+    uint64_t f = 0ULL;
+    if (!out_flags || (prot & ~(PROT_READ | PROT_WRITE | PROT_EXEC)) != 0u)
+        return -1;
+    if (prot == PROT_NONE) {
+        *out_flags = 0ULL;
+        return 0;
+    }
+    f = VMM_FLAG_PRESENT | VMM_FLAG_USER;
+    if (prot & PROT_WRITE)
+        f |= VMM_FLAG_WRITABLE;
+    if (!(prot & PROT_EXEC))
+        f |= VMM_FLAG_NX;
+    *out_flags = f;
+    return 0;
+}
+
 int vmm_protect(uintptr_t virt, uint64_t new_flags)
 {
-    uint64_t rflags;
+    uint64_t rflags, old_leaf;
     pte_t *root, *leaf;
 
     virt &= ~((uintptr_t)0xFFF);
@@ -465,6 +514,7 @@ int vmm_protect(uintptr_t virt, uint64_t new_flags)
         spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
         return -1;
     }
+    old_leaf = *leaf;
     /* Ring 3 needs the User bit at every level, and tables made for a page
      * that was inaccessible at first lack it. */
     if (new_flags & VMM_FLAG_USER)
@@ -472,28 +522,89 @@ int vmm_protect(uintptr_t virt, uint64_t new_flags)
     *leaf = (*leaf & (PTE_ADDR_MASK | VMM_FLAG_PAGE_OWNED)) | new_flags;
     vmm_flush_tlb(virt);
     spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+
+    if (tlb_shootdown(virt, 1u) != 0) {
+        spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+        leaf = leaf_slot(vmm_root_of(virt), virt, 0, 0);
+        if (leaf && *leaf != 0 && !SWAP_IS_SWAPPED(*leaf)) {
+            *leaf = old_leaf;
+            vmm_flush_tlb(virt);
+        }
+        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+        (void)tlb_shootdown(virt, 1u);
+        return -1;
+    }
     return 0;
 }
 
 int vmm_protect_range(uintptr_t addr, uint64_t size, uint64_t new_flags)
 {
-    uintptr_t end;
-    addr &= ~((uintptr_t)0xFFF);
+    uintptr_t start, end, va;
+    uint64_t pages, rflags;
+    pte_t *root, *leaf;
+
+    if (size == 0)
+        return 0;
+    start = addr & ~((uintptr_t)0xFFF);
     /* Overflow-safe end computation */
-    if (size > 0x7FFFFFFFFFFF || addr + size < addr)
+    if (size > 0x7FFFFFFFFFFFULL || addr + size < addr)
         return -1;  /* reject overflow */
-    end = (addr + size + 0xFFF) & ~((uintptr_t)0xFFF);
-    if (end < addr)
+    end = (addr + size + 0xFFFULL) & ~((uintptr_t)0xFFF);
+    if (end <= start)
         return -1;  /* wrapped */
-    /* NOTE: No SMP TLB shootdown or page-table lock. Currently safe because
-     * vmm_protect_range is only called during single-threaded ELF load.
-     * When called from multi-CPU context, add IPI-based TLB shootdown
-     * and per-address-space locking. */
-    while (addr < end) {
-        if (vmm_protect(addr, new_flags) != 0)
+    if (end > MM_USER_END && (new_flags & VMM_FLAG_USER))
+        return -1;
+    pages = (end - start) / VMM_PAGE_SIZE;
+    if (pages > 0xFFFFFFFFULL)
+        return -1;
+    if (!cpu_has(CPU_FEATURE_NX))
+        new_flags &= ~VMM_FLAG_NX;
+
+    /* Two-phase atomic validation + mutation under s_vmm_pt_lock so a rejected
+     * page never leaves earlier pages partially mutated. */
+    spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+    for (va = start; va < end; va += VMM_PAGE_SIZE) {
+        root = vmm_root_of(va);
+        leaf = leaf_slot(root, va, 0, 0);
+        if (!leaf || *leaf == 0 || SWAP_IS_SWAPPED(*leaf)) {
+            spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
             return -1;
-        addr += VMM_PAGE_SIZE;
+        }
     }
+    for (va = start; va < end; va += VMM_PAGE_SIZE) {
+        uint64_t was;
+        root = vmm_root_of(va);
+        leaf = leaf_slot(root, va, 0, (new_flags & VMM_FLAG_USER) ? new_flags : 0);
+        was = vmm_pack_was(*leaf);
+        *leaf = (*leaf & (PTE_ADDR_MASK | VMM_FLAG_PAGE_OWNED)) | new_flags | was;
+        vmm_flush_tlb(va);
+    }
+    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+
+    if (tlb_shootdown(start, (uint32_t)pages) != 0) {
+        spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+        for (va = start; va < end; va += VMM_PAGE_SIZE) {
+            root = vmm_root_of(va);
+            leaf = leaf_slot(root, va, 0, 0);
+            if (leaf && *leaf != 0 && !SWAP_IS_SWAPPED(*leaf)) {
+                uint64_t old_prot = vmm_unpack_was(*leaf);
+                *leaf = (*leaf & (PTE_ADDR_MASK | VMM_FLAG_PAGE_OWNED)) | old_prot;
+                vmm_flush_tlb(va);
+            }
+        }
+        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+        (void)tlb_shootdown(start, (uint32_t)pages);
+        return -1;
+    }
+
+    spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+    for (va = start; va < end; va += VMM_PAGE_SIZE) {
+        root = vmm_root_of(va);
+        leaf = leaf_slot(root, va, 0, 0);
+        if (leaf && *leaf != 0 && !SWAP_IS_SWAPPED(*leaf))
+            (void)__atomic_fetch_and(leaf, ~VMM_WAS_MASK, __ATOMIC_RELEASE);
+    }
+    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
     return 0;
 }
 
