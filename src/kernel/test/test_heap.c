@@ -376,21 +376,21 @@ static void test_heap_zero_on_free(void)
     }
     kfree(blocker);
 
-    /* A shrink lowers req_size, so a later free would never reach the tail. */
+    /* A shrink lowers req_size, so a later free would never reach the tail.
+     * Verify pre-publication scrubbing via heap_test_scrub_observer (since the
+     * split writes a free-block header into the returned tail past offset 32). */
     p = kmalloc(SCRUB_BYTES);
     TEST_ASSERT(p != 0, "the shrink scrub block allocates");
     if (p) {
         const volatile uint8_t *b = (const volatile uint8_t *)p;
-        uint32_t stale = 0;
-        uint32_t i;
 
         heap_scrub_arm(p, SCRUB_BYTES);
+        s_scrub_watch = (const uint8_t *)p + 24;
         TEST_ASSERT(krealloc(p, 16) == p, "a shrink stays in place");
-        /* 16 kept bytes, then the 8-byte back redzone. */
-        for (i = 24; i < SCRUB_BYTES; i++) {
-            if (b[i] != 0) stale++;
-        }
-        TEST_ASSERT_EQ(stale, 0u, "a shrink scrubs the tail it gives up");
+        TEST_ASSERT_EQ(s_scrub_seen, 1u, "a shrink scrubs the tail before publishing it");
+        TEST_ASSERT_EQ(s_scrub_bytes, (size_t)(SCRUB_BYTES - 24),
+                       "a shrink scrubs every discarded byte");
+        TEST_ASSERT_EQ(s_scrub_nonzero, 0u, "a shrink leaves zero stale bytes in the tail");
         TEST_ASSERT_EQ(b[15], 0xA5, "and keeps the bytes it was asked to keep");
         kfree(p);
     }
@@ -1242,6 +1242,7 @@ static void test_heap_pmm_run_refusal_matrix(void)
         if (wtid >= 0)
             reaped = heap_test_reap_kthread_bounded(cur_t, wtid);
         scheduler_disable();
+        pmm_alloc_fail_runs_clear(); /* defensive clear if helper timed out mid-injection */
         bsp_refused = heap_test_caller_refusal_end();
 
         TEST_ASSERT(wtid >= 0, "spawned unrelated helper thread for refusal isolation");
@@ -1455,6 +1456,7 @@ static void test_heap_smp_ipi_concurrent_alloc(void)
     uint32_t ap_alloc_done = 0U;
     uint32_t ap_done_on_time = 0U;
     uint32_t ap_drained = 0U;
+    uint64_t used_before_ipi;
 
     for (slot = 1U; slot < MAX_CPUS; slot++) {
         if (slot != me && smp_cpu_is_online(slot))
@@ -1464,6 +1466,8 @@ static void test_heap_smp_ipi_concurrent_alloc(void)
         TEST_SKIP("no second online CPU for IPI concurrent kmalloc test");
         return;
     }
+
+    used_before_ipi = heap_get_used();
 
     /* Phase 1: Normal concurrent 2-CPU IPI alloc/free. Log/assert NOTHING
      * until both barriers release and the AP callback has drained. */
@@ -1665,6 +1669,8 @@ static void test_heap_smp_ipi_concurrent_alloc(void)
                        "Phase 2 AP callback completed without abort or leaked blocks");
     }
 
+    TEST_ASSERT_EQ(heap_get_used(), used_before_ipi,
+                   "exact heap usage recovered after 2-CPU IPI concurrent alloc/free");
     TEST_ASSERT_EQ(heap_test_verify_all_canaries(), 1,
                    "all segment canaries intact after 2-CPU IPI concurrent alloc/free");
 }
@@ -1747,14 +1753,21 @@ static void test_heap_reverse_teardown_coalescing(void)
         TEST_ASSERT(a1 && s1 && a2 && s2 && a3 && s3 && b1 && s4,
                     "best-fit Treap fixture allocations succeeded");
         if (a1 && a2 && a3 && b1) {
-            /* Verify a1, a2, a3, b1 are physically non-adjacent. */
-            uintptr_t pa1 = (uintptr_t)a1, pa2 = (uintptr_t)a2;
-            uintptr_t pa3 = (uintptr_t)a3, pb1 = (uintptr_t)b1;
-            isolated = (pa1 + 576U != pa2 && pa2 + 576U != pa1 &&
-                        pa2 + 576U != pa3 && pa3 + 560U != pa2 &&
-                        pa3 + 560U != pb1 && pb1 + 1072U != pa3);
+            /* Verify all 4 target blocks are pairwise non-adjacent (separated by
+             * at least one full header + 528-byte block). */
+            uintptr_t pts[4] = { (uintptr_t)a1, (uintptr_t)a2, (uintptr_t)a3, (uintptr_t)b1 };
+            uint32_t pi, pj;
+            isolated = 1;
+            for (pi = 0U; pi < 4U; pi++) {
+                for (pj = pi + 1U; pj < 4U; pj++) {
+                    uintptr_t lo_p = pts[pi] < pts[pj] ? pts[pi] : pts[pj];
+                    uintptr_t hi_p = pts[pi] < pts[pj] ? pts[pj] : pts[pi];
+                    if (hi_p - lo_p < 1120U)
+                        isolated = 0;
+                }
+            }
             TEST_ASSERT_EQ(isolated, 1,
-                           "Treap fixture extents are physically isolated by separators");
+                           "Treap fixture extents are pairwise isolated by separators");
 
             kfree(a1);
             kfree(a2);
@@ -1851,16 +1864,23 @@ static void test_heap_krealloc_shrink_and_reuse(void)
     size_t i;
     int prefix_ok = 1;
 
-    /* Pin any existing >= 32 KiB free blocks so `succ` (32 KiB) MUST land in
-     * `p`'s freshly shrunk 36 KiB tail and `reused` (80 KiB) MUST come from
-     * the coalesced (63 KiB tail + 32 KiB succ) extent. */
+    /* Pin all existing >= 32 KiB free extents by consuming each largest free
+     * block whole (1 pin per free extent, draining arbitrary heap sizes well
+     * within 64 slots) so `succ` (32 KiB) MUST land in `p`'s freshly shrunk
+     * 36 KiB tail and `reused` (80 KiB) MUST come from the coalesced tail. */
     {
         void *pin[64];
         uint32_t npin = 0U;
         uint32_t pi;
 
-        while (npin < 64U && heap_test_largest_free_block() >= succ_sz) {
-            void *f = kmalloc(succ_sz);
+        while (npin < 64U) {
+            uint64_t lfb = heap_test_largest_free_block();
+            size_t take_sz;
+            void *f;
+            if (lfb < succ_sz)
+                break;
+            take_sz = (lfb > 64ULL) ? (size_t)(lfb - 16ULL) : succ_sz;
+            f = kmalloc(take_sz);
             if (!f)
                 break;
             pin[npin++] = f;

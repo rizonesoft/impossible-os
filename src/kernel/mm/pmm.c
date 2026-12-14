@@ -404,6 +404,8 @@ static void pmm_run_recompute_leaf(struct pmm_space *sp, uint32_t leaf_idx,
             }
             f += 64u;
         } else {
+            if (steps)
+                (*steps)++;
             if ((sp->bitmap[f / 8u] & (uint8_t)(1u << (f % 8u))) == 0u) {
                 cur++;
                 if (in_lead)

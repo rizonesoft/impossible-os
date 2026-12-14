@@ -146,7 +146,9 @@ for boot_n in 1 2; do
         exit 1
     fi
     for req_suite in \
+        "Heap: oversized 256 KiB alloc & krealloc growth" \
         "Heap: max cap enforcement & HeapMaxMiB registry" \
+        "Heap: concurrent growth race & PMM rollback" \
         "Heap: PMM run-refusal matrix & caller isolation" \
         "Heap: krealloc shrink returns tail & capped reuse" \
         "Heap: two PASSIVE_LEVEL competing segment publishers race"; do
@@ -155,7 +157,7 @@ for boot_n in 1 2; do
             exit 1
         fi
     done
-    if grep -qE "SKIP:.*(two-publisher|PMM run-refusal|shrink-and-reuse)" "$LOG"; then
+    if grep -qE "SKIP:.*(tight-rounding|cap-race|simultaneous-grower|two-publisher|PMM run-refusal|shrink-and-reuse)" "$LOG"; then
         echo "[HEAP-CAP] FAIL boot ${boot_n}: mandatory heap checkpoint skipped ($LOG)" >&2
         exit 1
     fi

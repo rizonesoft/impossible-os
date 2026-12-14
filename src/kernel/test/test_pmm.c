@@ -978,6 +978,26 @@ static void test_pmm_coherent_tree_bound_and_churn(void)
                     pmm_test_space_last_hold_steps(&sp) <= 96u,
                     "release churn coherent final pass ran via tree and stayed O(log C) bounded");
     }
+
+    /* 5) Non-64-aligned physical frame count (1000 frames): verify trailing
+     * partial-word recomputation is instrumented and exact. */
+    {
+        static uint8_t bm_odd[128]; /* 1024 bits, space uses first 1000 frames */
+        struct pmm_space sp_odd;
+        for (f = 0; f < sizeof(bm_odd); f++)
+            bm_odd[f] = 0u;
+        bm_odd[0] = 0xFFu; /* keep frame 0..7 used */
+        pmm_test_space_init(&sp_odd, bm_odd, 1000u);
+        got = pmm_test_space_take(&sp_odd, (uintptr_t)960u * PMM_FRAME_SIZE,
+                                  (uintptr_t)1000u * PMM_FRAME_SIZE, 36u);
+        TEST_ASSERT_EQ(got, (uintptr_t)960u * PMM_FRAME_SIZE,
+                       "non-word-aligned space allocated trailing 36-frame run");
+        TEST_ASSERT(pmm_test_space_last_hold_steps(&sp_odd) > 0u &&
+                    pmm_test_space_last_hold_steps(&sp_odd) <= 96u,
+                    "trailing partial-word claim/recompute stayed bounded and instrumented");
+        TEST_ASSERT_EQ(pmm_test_space_free(&sp_odd, got, 36u), 36u,
+                       "released trailing partial-word run cleanly");
+    }
 }
 
 /* Registration */
