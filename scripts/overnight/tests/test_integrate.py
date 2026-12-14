@@ -2333,13 +2333,14 @@ def test_remerge_undecidable_landing_is_excluded_and_earlier_counted_verdict_per
     assert rec_u["counted"] == 0 and rec_u["disagreements"] == []
     assert rec_u["rows"][0]["result"] == "uncounted"
 
-    # 2. _judge(): landing that stood at its own main_sha and was later edited on main (conflict on tip,
-    #    zero paths reverted) still stands.
+    # 2. _judge(): landing whose file is later edited on main (conflict on tip) is undecided in
+    #    landing_outcomes() and excluded as uncounted (0 disagreements) by compare().
     pre = commit(repo, {"src/task.c": "int f(void) {\n    return 1;\n}\n"}, "pre")
     landed = commit(repo, {"src/task.c": "int f(void) {\n    return 2;\n}\n"}, "land h1")
     commit(repo, {"src/task.c": "int f(void) {\n    return 3;\n}\n"}, "later main edit on task.c")
     _publish(repo)
-    assert _outcomes(repo, {"H": _landed(pre, landed, landed)}) == (set(), {})
+    undone_2, undecided_2 = _outcomes(repo, {"H": _landed(pre, landed, landed)})
+    assert not undone_2 and "H" in undecided_2 and "cannot be re-merged onto" in undecided_2["H"]
 
     # 3. _compare(): once counted on an earlier main, a later undecided result does NOT erase the verdict,
     #    while an actual revert in `reverted` still overrides it.

@@ -2546,18 +2546,6 @@ def _judge(repo: Path, h: dict, tip: str) -> str:
         return "undone"
     if undone:
         raise _Undecided("part of its change is undone")
-    if "cannot be re-merged onto" in why and main_sha != tip:
-        # Later commits on main edited the same file so re-merging onto the moved tip conflicts.
-        # If the landing stood cleanly at its own recorded main_sha and none of its paths were reverted,
-        # main moved forward rather than rolling it back.
-        try:
-            lane_bus._landing_stands(
-                repo, h, main_sha, adapted=adapted, mode=mode.split("+")[0],
-                worker_commits=worker, landed_at=main_sha, paths=set(paths),
-            )
-            return "stands"
-        except lane_bus.BusError:
-            pass
     raise _Undecided(f"its change does not stand on the fetched main: {why}")
 
 
