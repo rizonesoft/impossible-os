@@ -6743,8 +6743,9 @@ def _normalize_equal_runs(
             raise AlignBudgetError(f"equal-run normalization exceeded work limit ({ALIGN_MAX_WORK} steps)")
         work.extend(chunk)
     while work_ctr[0] <= ALIGN_MAX_WORK:
-        prev_replaces = {(i1, i2, j1, j2) for t, i1, i2, j1, j2 in work if t == "replace"}
         pass_changed = False
+        touched_a: set[int] = set()
+        touched_b: set[int] = set()
         idx = 0
         while idx < len(work):
             work_ctr[0] += 1
@@ -6770,6 +6771,8 @@ def _normalize_equal_runs(
                             break
                     if best_shift:
                         pass_changed = True
+                        touched_a.update((li1, li2 - best_shift, ei2 - best_shift, ei2))
+                        touched_b.update((lj1, lj2, ej1, ej2))
                         work[idx - 1] = (lt, li1, li2 - best_shift, lj1, lj2)
                         work[idx] = ("equal", ei1 - best_shift, ei2 - best_shift, ej1, ej2)
                         if idx + 1 < len(work) and work[idx + 1][0] != "equal":
@@ -6790,6 +6793,8 @@ def _normalize_equal_runs(
                             break
                     if best_shift:
                         pass_changed = True
+                        touched_a.update((ei1, ei2, ri1, ri2))
+                        touched_b.update((ej1, ej1 + best_shift, ej2 + best_shift, rj2))
                         work[idx + 1] = (rt, ri1, ri2, rj1 + best_shift, rj2)
                         work[idx] = ("equal", ei1, ei2, ej1 + best_shift, ej2 + best_shift)
                         if idx > 0 and work[idx - 1][0] != "equal":
@@ -6811,6 +6816,8 @@ def _normalize_equal_runs(
                             break
                     if best_shift:
                         pass_changed = True
+                        touched_a.update((li1, li2, ei1, ei2))
+                        touched_b.update((lj1, lj2 - best_shift, ej2 - best_shift, ej2))
                         work[idx - 1] = (lt, li1, li2, lj1, lj2 - best_shift)
                         work[idx] = ("equal", ei1, ei2, ej1 - best_shift, ej2 - best_shift)
                         if idx + 1 < len(work) and work[idx + 1][0] != "equal":
@@ -6831,6 +6838,8 @@ def _normalize_equal_runs(
                             break
                     if best_shift:
                         pass_changed = True
+                        touched_a.update((ei1, ei1 + best_shift, ei2 + best_shift, ri2))
+                        touched_b.update((ej1, ej2, rj1, rj2))
                         work[idx + 1] = (rt, ri1 + best_shift, ri2, rj1, rj2)
                         work[idx] = ("equal", ei1 + best_shift, ei2 + best_shift, ej1, ej2)
                         if idx > 0 and work[idx - 1][0] != "equal":
@@ -6854,7 +6863,9 @@ def _normalize_equal_runs(
                 _check_align_deadline()
             if work_ctr[0] > ALIGN_MAX_WORK:
                 raise AlignBudgetError(f"equal-run normalization exceeded work limit ({ALIGN_MAX_WORK} steps)")
-            if tag == "replace" and (i1, i2, j1, j2) not in prev_replaces:
+            if tag == "replace" and (
+                i1 in touched_a or i2 in touched_a or j1 in touched_b or j2 in touched_b
+            ):
                 # First check if a[i1:i2] and b[j1:j2] share any line at all under the shared work budget;
                 # disjoint spans (e.g., a 3-line vs 2,008-line trailing replace) cannot contain an equal run.
                 a_len, b_len = i2 - i1, j2 - j1
@@ -6896,15 +6907,43 @@ def _normalize_equal_runs(
     return work
 
 
+def _intern_line_seqs(a: list[str], b: list[str], work_ctr: list[int]) -> tuple[list[int], list[int]]:
+    """Map distinct lines in `a` and `b` to compact integer IDs under byte-sensitive work and deadline
+    accounting so Myers comparisons and normalization compare ints instead of multi-KiB strings."""
+    ids: dict[str, int] = {}
+    next_id = 0
+    a_ids: list[int] = []
+    b_ids: list[int] = []
+    next_dl = work_ctr[0] + ALIGN_DEADLINE_STRIDE
+    for seq, dst in ((a, a_ids), (b, b_ids)):
+        for ln in seq:
+            work_ctr[0] += (len(ln) >> 6) + 1
+            if work_ctr[0] >= next_dl:
+                _check_align_deadline()
+                next_dl = work_ctr[0] + ALIGN_DEADLINE_STRIDE
+            if work_ctr[0] > ALIGN_MAX_WORK:
+                raise AlignBudgetError(f"line interning exceeded work limit ({ALIGN_MAX_WORK} steps)")
+            lid = ids.get(ln)
+            if lid is None:
+                lid = next_id
+                ids[ln] = lid
+                next_id += 1
+            dst.append(lid)
+    _check_align_deadline()
+    return a_ids, b_ids
+
+
 def _line_opcodes(a: list[str], b: list[str]) -> list[tuple[str, int, int, int, int]]:
     """Bounded linear-space Myers opcodes for two line lists, enforcing ALIGN_MAX_EDITS, ALIGN_MAX_WORK,
-    and periodic `git_deadline` checks across trimming and alignment for every caller."""
+    and periodic `git_deadline` checks across interning, trimming, and alignment for every caller."""
     _check_align_deadline()
     if a is b:
         return [("equal", 0, len(a), 0, len(b))] if a else []
+    work_ctr = [0]
+    a_ids, b_ids = _intern_line_seqs(a, b, work_ctr)
     raw: list[tuple[str, int, int, int, int]] = []
-    _myers_diff(a, 0, len(a), b, 0, len(b), ALIGN_MAX_EDITS, [0], raw)
-    return _normalize_equal_runs(a, b, _coalesce_opcodes(raw))
+    _myers_diff(a_ids, 0, len(a_ids), b_ids, 0, len(b_ids), ALIGN_MAX_EDITS, work_ctr, raw)
+    return _normalize_equal_runs(a_ids, b_ids, _coalesce_opcodes(raw, work_ctr=work_ctr), work_ctr=work_ctr)
 
 
 def _tree_entries(repo_root: Path, rev: str, paths) -> dict[str, tuple[str, str]]:
@@ -7049,10 +7088,11 @@ _GIT_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 def _git_diff_opcodes_for_revs(
     repo_root: Path, rev_a: str, rev_b: str, path: str, len_a: int, len_b: int,
     *, ignore_cr: bool = False,
+    work_ctr: list[int] | None = None,
 ) -> list[tuple[str, int, int, int, int]]:
-    """Bounded C-level `git diff -U0` opcodes for two revisions of `path` under git_deadline.
-    Forces machine-readable output (--no-color, --inter-hunk-context=0, explicit diff settings) and validates
-    hunk coordinates and equal-span lengths; raises AlignBudgetError if changed blobs yield unusable or binary output."""
+    """Bounded streaming C-level `git diff -U0` opcodes for two revisions of `path` under git_deadline.
+    Streams stdout in 64 KiB chunks (retaining only hunk-header state, never buffering the whole patch),
+    charges scanned lines against work_ctr, and kills the process group on timeout/error."""
     ra = rev_a or _GIT_EMPTY_TREE
     rb = rev_b or _GIT_EMPTY_TREE
     cmd = [
@@ -7066,31 +7106,38 @@ def _git_diff_opcodes_for_revs(
     if ignore_cr:
         cmd.append("--ignore-cr-at-eol")
     cmd.extend([ra, rb, "--", path])
-    res = subprocess.run(cmd, capture_output=True, timeout=_git_timeout())
-    if res.returncode != 0:
-        raise ReadError(f"git diff failed for {path!r} ({ra[:12]}..{rb[:12]}): "
-                        f"{res.stderr.decode('utf-8', 'replace').strip()[-200:]}")
+    if work_ctr is None:
+        work_ctr = [0]
     ops: list[tuple[str, int, int, int, int]] = []
     pos_a = 0
     pos_b = 0
     saw_hunk = False
     has_non_ws = False
-    work_ctr = 0
-    stdout = res.stdout
-    total_len = len(stdout)
-    pos = 0
-    _check_align_deadline()
-    while pos < total_len:
-        work_ctr += 1
-        if (work_ctr & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
+    stderr_tail = bytearray()
+
+    def _kill_proc_group(proc: subprocess.Popen) -> None:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            pass
+
+    def _consume_line(raw_ln: bytes) -> None:
+        nonlocal pos_a, pos_b, saw_hunk, has_non_ws
+        work_ctr[0] += 1
+        if (work_ctr[0] & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
             _check_align_deadline()
-        nl = stdout.find(b"\n", pos)
-        end = total_len if nl == -1 else nl
-        next_pos = total_len if nl == -1 else nl + 1
-        if stdout.startswith((b"Binary files ", b"GIT binary patch"), pos):
+        if work_ctr[0] > ALIGN_MAX_WORK:
+            raise AlignBudgetError(f"git diff parsing exceeded work limit ({ALIGN_MAX_WORK} steps)")
+        if raw_ln.startswith((b"Binary files ", b"GIT binary patch")):
             raise AlignBudgetError(f"binary diff output for {path!r} cannot be aligned by lines")
-        if stdout.startswith(b"@@ ", pos):
-            raw_ln = stdout[pos:end]
+        if raw_ln.startswith(b"@@ "):
             m = _GIT_HUNK_RE.match(raw_ln.decode("ascii", errors="ignore"))
             if not m:
                 raise AlignBudgetError(f"unparseable git diff hunk header for {path!r}")
@@ -7116,10 +7163,78 @@ def _git_diff_opcodes_for_revs(
             else:
                 ops.append(("replace", i1, i2, j1, j2))
             pos_a, pos_b = i2, j2
-        elif not saw_hunk and not has_non_ws:
-            if stdout[pos:end].strip():
-                has_non_ws = True
-        pos = next_pos
+        elif not saw_hunk and not has_non_ws and raw_ln.strip():
+            has_non_ws = True
+
+    _check_align_deadline()
+    proc = subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        start_new_session=True,  # LIFECYCLE-WAIVER: process-group isolation for bounded git diff timeout cleanup
+    )
+    assert proc.stdout is not None and proc.stderr is not None
+    out_fd = proc.stdout.fileno()
+    err_fd = proc.stderr.fileno()
+    open_fds = [out_fd, err_fd]
+    # Only keep the prefix of an incomplete line (we only need <= 256 bytes to recognize @@ / Binary headers).
+    line_buf = bytearray()
+    line_truncated = False
+    try:
+        while open_fds:
+            rem = _git_timeout()
+            ready, _, _ = select.select(open_fds, [], [], rem)
+            if not ready:
+                raise subprocess.TimeoutExpired(cmd, rem)
+            for fd in ready:
+                chunk = os.read(fd, 65_536)
+                if not chunk:
+                    open_fds.remove(fd)
+                    continue
+                if fd == err_fd:
+                    stderr_tail.extend(chunk)
+                    if len(stderr_tail) > 1024:
+                        del stderr_tail[:-1024]
+                    continue
+                pos = 0
+                clen = len(chunk)
+                while pos < clen:
+                    nl = chunk.find(b"\n", pos)
+                    if nl == -1:
+                        if not line_truncated:
+                            need = 256 - len(line_buf)
+                            if need > 0:
+                                line_buf.extend(chunk[pos:pos + need])
+                            if len(line_buf) >= 256:
+                                line_truncated = True
+                        break
+                    if not line_buf and not line_truncated:
+                        raw_ln = chunk[pos:nl]
+                    else:
+                        if not line_truncated:
+                            need = 256 - len(line_buf)
+                            if need > 0:
+                                line_buf.extend(chunk[pos:min(nl, pos + need)])
+                        raw_ln = bytes(line_buf)
+                        line_buf.clear()
+                        line_truncated = False
+                    _consume_line(raw_ln)
+                    pos = nl + 1
+                _check_align_deadline()
+        if line_buf:
+            _consume_line(bytes(line_buf))
+            line_buf.clear()
+        rc = proc.wait(timeout=_git_timeout())
+    except BaseException:
+        _kill_proc_group(proc)
+        raise
+    finally:
+        for pipe in (proc.stdout, proc.stderr):
+            try:
+                pipe.close()
+            except OSError:
+                pass
+    if rc != 0:
+        raise ReadError(f"git diff failed for {path!r} ({ra[:12]}..{rb[:12]}): "
+                        f"{stderr_tail.decode('utf-8', 'replace').strip()[-200:]}")
     _check_align_deadline()
     if (len_a - pos_a) != (len_b - pos_b):
         raise AlignBudgetError(f"git diff trailing span mismatch for {path!r} ({len_a - pos_a} != {len_b - pos_b})")
@@ -7127,7 +7242,7 @@ def _git_diff_opcodes_for_revs(
         raise AlignBudgetError(f"git diff produced non-empty output without usable hunks for {path!r}")
     if pos_a < len_a:
         ops.append(("equal", pos_a, len_a, pos_b, len_b))
-    return _coalesce_opcodes(ops)
+    return _coalesce_opcodes(ops, work_ctr=work_ctr)
 
 
 def _norm_prefix_map(lines: list[str]) -> list[int]:
@@ -7316,6 +7431,14 @@ def _ops_overlap_worker_indexed(
             pos += 1
         return out
 
+    def _sets_intersect_bounded(s_added: set[str], w_added: set[str]) -> bool:
+        small, big = (s_added, w_added) if len(s_added) <= len(w_added) else (w_added, s_added)
+        for item in small:
+            _charge(1)
+            if item in big:
+                return True
+        return False
+
     def _intervals_hit_rep(b_intervals: list[tuple[int, int]], s_added: set[str], *, inclusive: bool = False) -> bool:
         if not rep_sorted or not s_added:
             return False
@@ -7329,10 +7452,8 @@ def _ops_overlap_worker_indexed(
                 if (wi1 > b_hi) if inclusive else (wi1 >= b_hi):
                     break
                 overlaps = (wi2 >= b_lo) if inclusive else (wi2 > b_lo)
-                if overlaps:
-                    _charge(min(len(s_added), len(w_added)))
-                    if s_added & w_added:
-                        return True
+                if overlaps and _sets_intersect_bounded(s_added, w_added):
+                    return True
                 pos += 1
         return False
 
@@ -7348,9 +7469,7 @@ def _ops_overlap_worker_indexed(
                 slot = ins_keys[pos]
                 if slot > hi:
                     break
-                w_added = w_ins[slot]
-                _charge(min(len(s_added), len(w_added)))
-                if s_added & w_added:
+                if _sets_intersect_bounded(s_added, w_ins[slot]):
                     return True
                 pos += 1
         return False
@@ -7418,56 +7537,38 @@ def _assert_git_compatible_line_endings(lines: list[str], path: str) -> None:
             raise AlignBudgetError(f"non-LF record separator in {path!r} is incompatible with git diff coordinates")
 
 
-def _single_path_overlaps_delta_git(
-    repo_root: Path, sha: str, sha_parent: str, path: str,
-    worker_base: str, worker_head: str, *, strip_empty: bool,
-) -> bool:
-    """Bounded C-level git-diff fallback when pure-Python alignment exceeds ALIGN_MAX_EDITS / ALIGN_MAX_WORK.
-    Validates LF-compatible record boundaries, refines and normalizes equal runs identically to the Python
-    matcher, and enforces a single shared work and deadline budget across all fallback phases."""
+def _git_worker_delta_profile(
+    repo_root: Path,
+    worker_base: str,
+    worker_head: str,
+    path: str,
+    *,
+    strip_empty: bool,
+    w_m0: str,
+    w_m1: str,
+    work_ctr: list[int],
+) -> tuple[str, str, list[str], set[int], list[tuple[int, int, set[str]]], dict[int, set[str]]]:
+    """Build and return the cached worker line-delta profile via bounded streaming git diff when
+    pure-Python Myers exceeds ALIGN_MAX_EDITS / ALIGN_MAX_WORK."""
     _, w_base_lines = _git_blob_lines(repo_root, worker_base, path, keepends=True) if worker_base else (False, [])
     _, w_head_lines = _git_blob_lines(repo_root, worker_head, path, keepends=True) if worker_head else (False, [])
-    _, s_base_lines = _git_blob_lines(repo_root, sha_parent, path, keepends=True) if sha_parent else (False, [])
-    _, s_head_lines = _git_blob_lines(repo_root, sha, path, keepends=True) if sha else (False, [])
-    for seq in (w_base_lines, w_head_lines, s_base_lines, s_head_lines):
-        _assert_git_compatible_line_endings(seq, path)
-
+    _assert_git_compatible_line_endings(w_base_lines, path)
+    _assert_git_compatible_line_endings(w_head_lines, path)
     w_ops_raw = _git_diff_opcodes_for_revs(
-        repo_root, worker_base, worker_head, path, len(w_base_lines), len(w_head_lines), ignore_cr=strip_empty,
+        repo_root, worker_base, worker_head, path, len(w_base_lines), len(w_head_lines),
+        ignore_cr=strip_empty, work_ctr=work_ctr,
     )
-    b_ops_raw = _git_diff_opcodes_for_revs(
-        repo_root, worker_base, sha_parent, path, len(w_base_lines), len(s_base_lines), ignore_cr=strip_empty,
-    )
-    c_ops_raw = _git_diff_opcodes_for_revs(
-        repo_root, sha_parent, sha, path, len(s_base_lines), len(s_head_lines), ignore_cr=strip_empty,
-    )
-
-    work_ctr = [0]
     if strip_empty:
         map_wb = _norm_prefix_map(w_base_lines)
         map_wh = _norm_prefix_map(w_head_lines)
-        map_sb = _norm_prefix_map(s_base_lines)
-        map_sh = _norm_prefix_map(s_head_lines)
         w_base_norm = _prepare_lines(w_base_lines, strip_empty=True, strip_eol=True)
         w_head_norm = _prepare_lines(w_head_lines, strip_empty=True, strip_eol=True)
-        s_base_norm = _prepare_lines(s_base_lines, strip_empty=True, strip_eol=True)
-        s_head_norm = _prepare_lines(s_head_lines, strip_empty=True, strip_eol=True)
         w_ops = _translate_ops_to_norm(w_ops_raw, map_wb, map_wh, w_base_norm, w_head_norm, work_ctr)
-        b_ops = _translate_ops_to_norm(b_ops_raw, map_wb, map_sb, w_base_norm, s_base_norm, work_ctr)
-        c_ops = _translate_ops_to_norm(c_ops_raw, map_sb, map_sh, s_base_norm, s_head_norm, work_ctr)
-        base_len, s_base_len = map_wb[-1], map_sb[-1]
     else:
-        w_ops, b_ops, c_ops = w_ops_raw, b_ops_raw, c_ops_raw
+        w_ops = w_ops_raw
         w_base_norm, w_head_norm = w_base_lines, w_head_lines
-        s_base_norm, s_head_norm = s_base_lines, s_head_lines
-        base_len, s_base_len = len(w_base_lines), len(s_base_lines)
-
-    # Apply the same bounded fixpoint equal-run normalization as the Python matcher under the shared budget.
     w_ops = _normalize_equal_runs(w_base_norm, w_head_norm, w_ops, work_ctr=work_ctr)
-    b_ops = _normalize_equal_runs(w_base_norm, s_base_norm, b_ops, work_ctr=work_ctr)
-    c_ops = _normalize_equal_runs(s_base_norm, s_head_norm, c_ops, work_ctr=work_ctr)
 
-    # Build worker profile sets and deletion indices incrementally under the SAME shared deadline and work budget.
     next_dl = work_ctr[0] + ALIGN_DEADLINE_STRIDE
 
     def _prep_charge(n: int = 1) -> None:
@@ -7499,6 +7600,111 @@ def _single_path_overlaps_delta_git(
             for idx_j in range(j1, j2):
                 _prep_charge(1)
                 slot_set.add(w_head_norm[idx_j])
+    return (w_m0, w_m1, w_base_norm, w_del, w_rep, w_ins)
+
+
+def _single_path_overlaps_delta_git(
+    repo_root: Path, sha: str, sha_parent: str, path: str,
+    worker_base: str, worker_head: str, *, strip_empty: bool,
+    cached_worker_profile: tuple[str, str, list[str], set[int], list[tuple[int, int, set[str]]], dict[int, set[str]]] | None = None,
+) -> bool:
+    """Bounded streaming C-level git-diff fallback when pure-Python alignment exceeds ALIGN_MAX_EDITS / ALIGN_MAX_WORK.
+    Validates LF-compatible record boundaries, refines and normalizes equal runs identically to the Python
+    matcher, reuses any cached worker profile, and enforces a single shared work and deadline budget."""
+    work_ctr = [0]
+    _, w_base_lines = _git_blob_lines(repo_root, worker_base, path, keepends=True) if worker_base else (False, [])
+    _, s_base_lines = _git_blob_lines(repo_root, sha_parent, path, keepends=True) if sha_parent else (False, [])
+    _, s_head_lines = _git_blob_lines(repo_root, sha, path, keepends=True) if sha else (False, [])
+    _assert_git_compatible_line_endings(w_base_lines, path)
+    _assert_git_compatible_line_endings(s_base_lines, path)
+    _assert_git_compatible_line_endings(s_head_lines, path)
+
+    if cached_worker_profile is None:
+        _, w_head_lines = _git_blob_lines(repo_root, worker_head, path, keepends=True) if worker_head else (False, [])
+        _assert_git_compatible_line_endings(w_head_lines, path)
+        w_ops_raw = _git_diff_opcodes_for_revs(
+            repo_root, worker_base, worker_head, path, len(w_base_lines), len(w_head_lines),
+            ignore_cr=strip_empty, work_ctr=work_ctr,
+        )
+    else:
+        w_head_lines = []
+        w_ops_raw = []
+
+    b_ops_raw = _git_diff_opcodes_for_revs(
+        repo_root, worker_base, sha_parent, path, len(w_base_lines), len(s_base_lines),
+        ignore_cr=strip_empty, work_ctr=work_ctr,
+    )
+    c_ops_raw = _git_diff_opcodes_for_revs(
+        repo_root, sha_parent, sha, path, len(s_base_lines), len(s_head_lines),
+        ignore_cr=strip_empty, work_ctr=work_ctr,
+    )
+
+    if strip_empty:
+        map_wb = _norm_prefix_map(w_base_lines)
+        map_sb = _norm_prefix_map(s_base_lines)
+        map_sh = _norm_prefix_map(s_head_lines)
+        w_base_norm = (
+            cached_worker_profile[2] if cached_worker_profile is not None
+            else _prepare_lines(w_base_lines, strip_empty=True, strip_eol=True)
+        )
+        s_base_norm = _prepare_lines(s_base_lines, strip_empty=True, strip_eol=True)
+        s_head_norm = _prepare_lines(s_head_lines, strip_empty=True, strip_eol=True)
+        if cached_worker_profile is None:
+            map_wh = _norm_prefix_map(w_head_lines)
+            w_head_norm = _prepare_lines(w_head_lines, strip_empty=True, strip_eol=True)
+            w_ops = _translate_ops_to_norm(w_ops_raw, map_wb, map_wh, w_base_norm, w_head_norm, work_ctr)
+        else:
+            w_head_norm = []
+            w_ops = []
+        b_ops = _translate_ops_to_norm(b_ops_raw, map_wb, map_sb, w_base_norm, s_base_norm, work_ctr)
+        c_ops = _translate_ops_to_norm(c_ops_raw, map_sb, map_sh, s_base_norm, s_head_norm, work_ctr)
+        base_len, s_base_len = map_wb[-1], map_sb[-1]
+    else:
+        w_ops, b_ops, c_ops = w_ops_raw, b_ops_raw, c_ops_raw
+        w_base_norm = cached_worker_profile[2] if cached_worker_profile is not None else w_base_lines
+        w_head_norm = w_head_lines
+        s_base_norm, s_head_norm = s_base_lines, s_head_lines
+        base_len, s_base_len = len(w_base_lines), len(s_base_lines)
+
+    if cached_worker_profile is None:
+        w_ops = _normalize_equal_runs(w_base_norm, w_head_norm, w_ops, work_ctr=work_ctr)
+    b_ops = _normalize_equal_runs(w_base_norm, s_base_norm, b_ops, work_ctr=work_ctr)
+    c_ops = _normalize_equal_runs(s_base_norm, s_head_norm, c_ops, work_ctr=work_ctr)
+
+    next_dl = work_ctr[0] + ALIGN_DEADLINE_STRIDE
+
+    def _prep_charge(n: int = 1) -> None:
+        nonlocal next_dl
+        work_ctr[0] += n
+        if work_ctr[0] >= next_dl:
+            _check_align_deadline()
+            next_dl = work_ctr[0] + ALIGN_DEADLINE_STRIDE
+        if work_ctr[0] > ALIGN_MAX_WORK:
+            raise AlignBudgetError(f"worker profile preparation exceeded work limit ({ALIGN_MAX_WORK} steps)")
+
+    if cached_worker_profile is not None:
+        _, _, _, w_del, w_rep, w_ins = cached_worker_profile
+    else:
+        w_del = set()
+        w_rep = []
+        w_ins = {}
+        for tag, i1, i2, j1, j2 in w_ops:
+            _prep_charge(1)
+            if tag == "delete":
+                for idx_d in range(i1, i2):
+                    _prep_charge(1)
+                    w_del.add(idx_d)
+            elif tag == "replace":
+                added: set[str] = set()
+                for idx_j in range(j1, j2):
+                    _prep_charge(1)
+                    added.add(w_head_norm[idx_j])
+                w_rep.append((i1, i2, added))
+            elif tag == "insert":
+                slot_set = w_ins.setdefault(i1, set())
+                for idx_j in range(j1, j2):
+                    _prep_charge(1)
+                    slot_set.add(w_head_norm[idx_j])
     if not (w_del or w_rep or w_ins):
         return False
     equal_runs: list[tuple[int, int, int]] = []
@@ -7543,8 +7749,9 @@ def _single_path_overlaps_delta_mode(
         try:
             worker_profiles[path] = _line_delta_profile(repo_root, worker_base, worker_head, path, strip_empty=strip_empty)
         except AlignBudgetError:
-            return _single_path_overlaps_delta_git(
-                repo_root, sha, sha_parent, path, worker_base, worker_head, strip_empty=strip_empty,
+            worker_profiles[path] = _git_worker_delta_profile(
+                repo_root, worker_base, worker_head, path,
+                strip_empty=strip_empty, w_m0=w_m0, w_m1=w_m1, work_ctr=[0],
             )
     w_m0, w_m1, base_seq, w_del_indices, w_rep_spans, w_ins_slots = worker_profiles[path]
     if w_m0 == "" and w_m1 != "" and s_m0 == "" and s_m1 != "":
@@ -7567,7 +7774,8 @@ def _single_path_overlaps_delta_mode(
         cand_ops = _line_opcodes(s_base_seq, s_head_seq)
     except AlignBudgetError:
         return _single_path_overlaps_delta_git(
-            repo_root, sha, sha_parent, path, worker_base, worker_head, strip_empty=strip_empty,
+            repo_root, sha, sha_parent, path, worker_base, worker_head,
+            strip_empty=strip_empty, cached_worker_profile=worker_profiles[path],
         )
     equal_runs = [(si1, si2, bi1 - si1) for tag, bi1, bi2, si1, si2 in base_ops if tag == "equal" and si2 > si1]
     return _ops_overlap_worker_indexed(

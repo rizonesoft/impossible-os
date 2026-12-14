@@ -668,7 +668,7 @@ def test_git_fallback_normalizes_repeated_runs_and_refuses_cr_only_and_bounds_wo
 
     w_head = _TrackedLines(f"w_{i}\n" for i in range(n))
 
-    def _fake_diff(r, ra, rb, p, la, lb, ignore_cr=False):
+    def _fake_diff(r, ra, rb, p, la, lb, ignore_cr=False, work_ctr=None):
         state["diff_calls"] += 1
         if ra == "wb" and rb == "sb":
             return [("equal", 0, la, 0, lb)]
@@ -772,7 +772,7 @@ def test_git_fallback_shares_work_budget_between_prep_and_matching(monkeypatch):
             return (True, s_head)
         return (True, base_lines)
 
-    def _fake_diff(r, ra, rb, p, la, lb, ignore_cr=False):
+    def _fake_diff(r, ra, rb, p, la, lb, ignore_cr=False, work_ctr=None):
         if ra == "wb" and rb == "wh":
             return [("replace", 0, 1, 0, lb), ("equal", 1, la, lb, lb)]
         if ra == "wb" and rb == "sb":
@@ -886,19 +886,83 @@ def test_decode_blob_carry_limit_applies_per_record_not_per_chunk():
         assert len(lines[prefix_n]) == len(long_rec)
 
 
-def test_git_diff_parser_aborts_incrementally_under_deadline(monkeypatch):
-    """Parsing a synthetic 1,000,000-line git diff output must scan incrementally and abort promptly
-    under a 1 ms deadline without materializing res.stdout.splitlines() upfront."""
-    huge_diff = b"@@ -0,0 +1,1000000 @@\n" + (b"+line\n" * 1_000_000)
-
-    class _FakeRes:
-        returncode = 0
-        stdout = huge_diff
-        stderr = b""
-
-    monkeypatch.setattr(lane_bus.subprocess, "run", lambda *a, **kw: _FakeRes())
+def test_git_diff_parser_aborts_incrementally_under_deadline(tmp_path):
+    """Streaming git diff on a real large patch aborts promptly under a tight deadline and reaps its child."""
+    repo = _init_repo(tmp_path)
+    n = 250_000
+    a_sha = _commit(repo, {"src/huge.c": "a\n" * n}, "a")
+    b_sha = _commit(repo, {"src/huge.c": "b\n" * n}, "b")
     t0 = time.monotonic()
-    with lane_bus.git_deadline(t0 + 0.001):
+    with lane_bus.git_deadline(t0 + 0.002):
+        with pytest.raises((subprocess.TimeoutExpired, lane_bus.AlignBudgetError)):
+            lane_bus._git_diff_opcodes_for_revs(repo, a_sha, b_sha, "src/huge.c", n, n)
+    assert (time.monotonic() - t0) < 0.25
+
+
+def test_long_common_prefix_lines_intern_fast_and_bound_work():
+    """1,001 lines with identical 32 KiB prefixes must intern and align quickly (<< 4.4s)."""
+    prefix = "x" * 32_768
+    a = [f"{prefix}_{i}" for i in range(1_001)]
+    b = [f"{prefix}_{i}" for i in range(1_001)]
+    b[500] = f"{prefix}_DIFF"
+    t0 = time.monotonic()
+    ops = lane_bus._line_opcodes(a, b)
+    elapsed = time.monotonic() - t0
+    assert ("replace", 500, 501, 500, 501) in ops
+    assert elapsed < 0.5
+
+
+def test_short_circuit_set_intersection_and_cached_git_worker_profile(tmp_path, monkeypatch):
+    """1) Large intersecting sets return immediately on first hit; disjoint sets poll deadline.
+    2) Over-budget worker profile is computed and cached ONCE across multiple candidate commits."""
+    n = 200_000
+    shared = "common_line"
+    s_head = [shared] + [f"s_{i}" for i in range(n - 1)]
+    w_rep = [(0, 1, {shared} | {f"w_{i}" for i in range(n - 1)})]
+    cand_ops = [("replace", 0, 1, 0, n)]
+    equal_runs = [(0, 1, 0)]
+    t0 = time.monotonic()
+    assert lane_bus._ops_overlap_worker_indexed(
+        set(), w_rep, {}, 1, 1, s_head, equal_runs, cand_ops, norm_set_fn=set,
+    ) is True
+    assert (time.monotonic() - t0) < 0.5
+
+    # Disjoint large sets must abort promptly on a 1 ms deadline during membership scan.
+    s_head_disj = [f"s_{i}" for i in range(n)]
+    w_rep_disj = [(0, 1, {f"w_{i}" for i in range(n)})]
+    t1 = time.monotonic()
+    with lane_bus.git_deadline(t1 + 0.001):
         with pytest.raises(subprocess.TimeoutExpired):
-            lane_bus._git_diff_opcodes_for_revs(Path("."), "a", "b", "big.c", 0, 1_000_000)
-    assert (time.monotonic() - t0) < 0.05
+            lane_bus._ops_overlap_worker_indexed(
+                set(), w_rep_disj, {}, 1, 1, s_head_disj, equal_runs, cand_ops, norm_set_fn=set,
+            )
+    assert (time.monotonic() - t1) < 0.1
+
+    # Multi-commit scan over an over-budget worker file must run _git_worker_delta_profile ONCE.
+    repo = _init_repo(tmp_path)
+    base = _commit(repo, {"src/big.c": "top\nmid\nbot\n"}, "base")
+    _git(repo, "checkout", "-q", "-b", "w-cache", base)
+    w_sha = _commit(
+        repo,
+        {"src/big.c": "top\nmid\nbot\n" + "".join(f"w_{i}\n" for i in range(lane_bus.ALIGN_MAX_EDITS + 10))},
+        "worker big",
+    )
+    _git(repo, "checkout", "-q", "main")
+    m1 = _commit(repo, {"src/big.c": "top_1\nmid\nbot\n"}, "m1")
+    m2 = _commit(repo, {"src/big.c": "top_2\nmid\nbot\n"}, "m2")
+    m3 = _commit(repo, {"src/big.c": "top_3\nmid\nbot\n"}, "m3")
+
+    calls = {"worker_git": 0}
+    orig_git_worker = lane_bus._git_worker_delta_profile
+
+    def _counting_git_worker(*args, **kwargs):
+        calls["worker_git"] += 1
+        return orig_git_worker(*args, **kwargs)
+
+    monkeypatch.setattr(lane_bus, "_git_worker_delta_profile", _counting_git_worker)
+    profiles: dict = {}
+    for sha, parent in ((m1, base), (m2, m1), (m3, m2)):
+        assert lane_bus._single_path_overlaps_delta_mode(
+            repo, sha, parent, "src/big.c", profiles, base, w_sha, strip_empty=True,
+        ) is False
+    assert calls["worker_git"] == 1 and "src/big.c" in profiles
