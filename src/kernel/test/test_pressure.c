@@ -578,30 +578,29 @@ static void test_pressure_timer_resolution_resilience(void)
 
         /* Delayed ISR delivery (300 us late -> carried=300) followed by rebase
          * 100 us later before next expiration (irr=0, tsc_elapsed_ns=100 us)
-         * yields 100 elapsed counts on top of the 300 carried = 400 us total. */
+         * yields 300 carried + 100 incremental = 400 us total unfired. */
         lapic_test_reconcile_elapsed(2000u, 500u, 100u, 0, 100u, 0, 0,
                                      300ULL, 100000ULL, 1000u,
                                      &extra, &bank_ns, &elapsed);
         TEST_ASSERT_EQ(extra, 0ULL, "pre-expiration rebase after delayed ISR has no pending IRR");
-        TEST_ASSERT_EQ(elapsed, 100ULL,
-                       "pre-expiration rebase after delayed ISR accounts 100 us since ISR entry");
+        TEST_ASSERT_EQ(elapsed, 400ULL,
+                       "pre-expiration rebase after delayed ISR totals 300 carried + 100 us = 400 us");
 
-        /* Unqualified/demoted TSC (tsc_elapsed_ns=0) falls back to hardware CCR. */
-        lapic_test_reconcile_elapsed(2000u, 500u, 320u, 0, 300u, 0, 0,
-                                     0ULL, 0ULL, 1000u,
+        /* Combined delayed ISR (carried=300) + unavailable/demoted TSC
+         * (tsc_elapsed_ns=0, periodic mode, old_icr=500, ccr2=100): CCR
+         * already measures total progress (400), MUST NOT double-count 700. */
+        lapic_test_reconcile_elapsed(2000u, 500u, 120u, 0, 100u, 0, 0,
+                                     300ULL, 0ULL, 1000u,
                                      &extra, &bank_ns, &elapsed);
-        TEST_ASSERT_EQ(extra, 0ULL, "unqualified-TSC fallback has no pending IRR");
-        TEST_ASSERT_EQ(elapsed, 200ULL,
-                       "unqualified-TSC fallback reads 200 counts from old_icr - ccr2");
+        TEST_ASSERT_EQ(extra, 0ULL, "delayed-ISR + no-TSC fallback has no pending IRR");
+        TEST_ASSERT_EQ(elapsed, 400ULL,
+                       "delayed-ISR + no-TSC periodic fallback reports 400 counts (no double-count)");
     }
 
-    /* Exercise worker-creation failure injection flag cleanly. */
-    {
-        mm_pressure_test_fail_worker_create_set(1);
-        TEST_ASSERT_EQ(mm_pressure_test_start_fallback_worker(), 1,
-                       "already-started dedicated worker remains operational even when new spawns fail");
-        mm_pressure_test_fail_worker_create_set(0);
-    }
+    /* Exercise isolated first-start worker failure -> s_ready=0 -> recovery on
+     * a normal successful PASSIVE_LEVEL allocation -> s_ready=1. */
+    TEST_ASSERT_EQ(mm_pressure_test_exercise_init_recovery(), 1,
+                   "transient init failure stays unready and recovers on successful PASSIVE alloc");
 
     /* Missing sys_wq regression (separate from temporary queue saturation):
      * hide sys_wq, start the dedicated fallback kthread, trigger transitions

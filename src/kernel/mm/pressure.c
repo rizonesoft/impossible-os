@@ -300,9 +300,16 @@ static void mm_pressure_worker_fn(void)
 
 static int mm_pressure_start_fallback_worker(void)
 {
+    struct task *cur;
+
     if (__atomic_load_n(&s_worker_started, __ATOMIC_ACQUIRE))
         return 1;
     if (KeGetCurrentIrql() != PASSIVE_LEVEL)
+        return 0;
+    /* Never spawn the permanent system pressure worker from a user process
+     * or job-bound task, since task_create() inherits current_task's job. */
+    cur = task_current();
+    if (cur && (cur->cr3 != 0 || cur->job != (struct job_object *)0))
         return 0;
 #ifdef KERNEL_TESTS
     if (__atomic_load_n(&s_test_fail_worker_create, __ATOMIC_ACQUIRE))
@@ -1129,6 +1136,39 @@ void mm_pressure_test_hide_sys_wq_set(int hide)
 void mm_pressure_test_fail_worker_create_set(int fail)
 {
     __atomic_store_n(&s_test_fail_worker_create, fail ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+int mm_pressure_test_exercise_init_recovery(void)
+{
+    int orig_ready = __atomic_load_n(&s_ready, __ATOMIC_ACQUIRE);
+    int orig_started = __atomic_load_n(&s_worker_started, __ATOMIC_ACQUIRE);
+    int failed_as_expected = 0;
+    int recovered = 0;
+    uintptr_t f;
+
+    __atomic_store_n(&s_ready, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_worker_started, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_test_fail_worker_create, 1, __ATOMIC_RELEASE);
+
+    mm_pressure_init();
+    if (!mm_pressure_is_ready())
+        failed_as_expected = 1;
+
+    /* Restore worker-started state (no duplicate task) and clear injection,
+     * leaving s_ready=0 so a normal successful PASSIVE_LEVEL allocation
+     * drives recovery back to s_ready=1. */
+    __atomic_store_n(&s_worker_started, orig_started, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_test_fail_worker_create, 0, __ATOMIC_RELEASE);
+
+    f = pmm_alloc_frame_wait(0u);
+    if (f)
+        (void)pmm_free_frame(f);
+    if (mm_pressure_is_ready())
+        recovered = 1;
+
+    if (!mm_pressure_is_ready() && orig_ready)
+        __atomic_store_n(&s_ready, orig_ready, __ATOMIC_RELEASE);
+    return (failed_as_expected && recovered) ? 1 : 0;
 }
 
 int mm_pressure_test_start_fallback_worker(void)

@@ -180,6 +180,7 @@ void mm_pressure_test_set_initial_hook(mm_pressure_test_hook_t hook, void *ctx);
 void     mm_pressure_test_fail_enqueue_set(int fail);
 void     mm_pressure_test_hide_sys_wq_set(int hide);
 void     mm_pressure_test_fail_worker_create_set(int fail);
+int      mm_pressure_test_exercise_init_recovery(void);
 int      mm_pressure_test_start_fallback_worker(void);
 int      mm_pressure_test_has_fallback_worker(void);
 int      mm_pressure_test_is_dispatch_queued(void);

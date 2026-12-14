@@ -382,6 +382,15 @@ Poll PMM free-frame count at 1 Hz; broadcast pressure level to registered callba
   - P2, plan pass at `2d3c96a9b`, `src/kernel/mm/pressure.c:968-978`
   - Recommendation: Provide a recovery trigger that survives unavailable kworker startup, or explicitly arrange retry when a usable PASSIVE_LEVEL executor becomes available. Report whether registration actually succeeded. Exercise simultaneous startup failures followed by resource recovery and verify notification delivery without another allocation failure.
 
+- [ ] CCR fallback double-counts delayed ISR progress
+  - P2, plan pass at `4ddb624e8`, `src/kernel/drivers/lapic.c:1559-1560`
+  - Recommendation: For periodic CCR reconciliation without a pending interrupt, use the hardware progress as the complete elapsed count. Preserve additive carry for shortened one-shots and incremental TSC deltas. Test the combined delayed-ISR and unavailable-TSC case through the final deadline calculation.
+- [ ] Recovery creates the permanent pressure worker inside the allocating process's job
+  - P2, plan pass at `4ddb624e8`, `src/kernel/mm/pressure.c:311-315`
+- [ ] Worker failure regression bypasses the injected failure
+  - P3, plan pass at `4ddb624e8`, `src/kernel/test/test_pressure.c:598-604`
+  - Recommendation: Exercise an isolated first-start failure with kworker unavailable, restore creation capacity, perform a successful PASSIVE_LEVEL allocation, and assert readiness and actual callback execution.
+
 
 ---
 
