@@ -5752,49 +5752,85 @@ def _hold_tip(repo_root: Path | _CheckoutBinding, ref: str, sha: str):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env=_git_dir_env(),
+            start_new_session=True,  # LIFECYCLE-WAIVER: isolated process group for bounded update-ref child reaping on timeout
         )
     except OSError as exc:
         raise BusRetry(f"git could not be started to hold {ref} ({exc}); retry") from exc
-    timed_out = False
+
+    def _kill_group() -> None:
+        with contextlib.suppress(ProcessLookupError, OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        with contextlib.suppress(ProcessLookupError, OSError):
+            proc.kill()
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            proc.wait(timeout=1.0)
+
+    prepared = False
     try:
         proc.stdin.write(f"start\nverify {ref} {sha}\nprepare\n".encode())
         proc.stdin.flush()
         got = b""
+        err_tail = b""
+        out_fd = proc.stdout.fileno()
+        err_fd = proc.stderr.fileno()
+        err_open = True
         while got.count(b"\n") < 2:
             rest = deadline - time.monotonic()
-            ready = select.select([proc.stdout], [], [], max(rest, 0))[0] if rest > 0 else []
-            if not ready:
-                timed_out = True
+            if rest <= 0:
                 raise BusRetry(f"git could not lock {ref} within {LOCKED_TIP_SECS:g}s; retry")
-            chunk = os.read(proc.stdout.fileno(), 4096)
-            if not chunk:                       # git refused the transaction and exited
-                err = proc.stderr.read().decode("utf-8", "replace").strip()
-                if "but expected" in err or "unable to resolve" in err:
-                    raise BusError(f"{ref} moved from {sha[:12]} before the decision was written ({err[-200:]})")
-                raise BusRetry(f"git could not lock {ref}: {err[-200:]}; retry")
-            got += chunk
+            watch = [out_fd] + ([err_fd] if err_open else [])
+            ready = select.select(watch, [], [], rest)[0]
+            if not ready:
+                raise BusRetry(f"git could not lock {ref} within {LOCKED_TIP_SECS:g}s; retry")
+            if err_fd in ready:
+                echunk = os.read(err_fd, 4096)
+                if echunk:
+                    err_tail = (err_tail + echunk)[-2048:]
+                else:
+                    err_open = False
+            if out_fd in ready:
+                chunk = os.read(out_fd, 4096)
+                if not chunk:                   # git refused the transaction and closed stdout
+                    # Drain any remaining stderr bytes strictly within the remaining preparation deadline.
+                    while err_open:
+                        erest = deadline - time.monotonic()
+                        if erest <= 0:
+                            break
+                        if not select.select([err_fd], [], [], erest)[0]:
+                            break
+                        echunk = os.read(err_fd, 4096)
+                        if not echunk:
+                            err_open = False
+                            break
+                        err_tail = (err_tail + echunk)[-2048:]
+                    err = err_tail.decode("utf-8", "replace").strip()
+                    if "but expected" in err or "unable to resolve" in err:
+                        raise BusError(f"{ref} moved from {sha[:12]} before the decision was written ({err[-200:]})")
+                    raise BusRetry(f"git could not lock {ref}: {err[-200:]}; retry")
+                got += chunk
+        prepared = True
         _verify_checkout_binding(binding)
         yield
     finally:
-        rem = deadline - time.monotonic()
-        if timed_out or rem <= 0:
-            if proc.poll() is None:
-                proc.kill()
-            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-                proc.wait(timeout=1.0)
-        else:
+        if prepared:
+            # A prepared transaction holds a real ref .lock file: always request abort with a dedicated bounded
+            # cleanup allowance so Git removes the lockfile cleanly even if the receipt body exceeded LOCKED_TIP_SECS.
             try:
                 if proc.poll() is None:
                     proc.stdin.write(b"abort\n")
                     proc.stdin.close()
             except OSError:
-                pass                            # fail-direction: git already ended, its lock went with it
+                pass
             try:
-                proc.wait(timeout=min(0.5, max(0.05, rem)))
+                proc.wait(timeout=1.0)
             except subprocess.TimeoutExpired:
-                proc.kill()
-                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-                    proc.wait(timeout=1.0)
+                _kill_group()
+        else:
+            _kill_group()
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            with contextlib.suppress(OSError):
+                if pipe is not None and not pipe.closed:
+                    pipe.close()
 
 
 def _main_tip(
@@ -6488,6 +6524,16 @@ def _cmd_integrate_apply_protected_locked(args: argparse.Namespace, repo_root: P
                 _git_output(wt, "-c", "core.hooksPath=/dev/null", "commit", "-q", "--no-verify",
                             "-m", commit_msg, "--", *git_paths)
                 commit_sha = _git_output(wt, "rev-parse", "--verify", "HEAD^{commit}")
+                parents = _git_output(wt, "rev-list", "--parents", "-n", "1", commit_sha).split()[1:]
+                touched = {
+                    p for p in _git_output(wt, "diff-tree", "--no-commit-id", "--name-only", "-r", commit_sha).splitlines()
+                    if p
+                }
+                if parents != [wt_tip] or not touched or not (touched <= set(git_paths)) or not _targets_match_commit(wt, commit_sha):
+                    raise BusError(
+                        f"isolated tree HEAD moved concurrently during protected commit ({wt_tip[:12]} -> "
+                        f"{commit_sha[:12]}); restart integration from a clean attempt"
+                    )
                 wt_verified_tip = commit_sha
     else:
         # Direct main integration: if a prior interrupted apply already published prepared_commit onto main_ref,

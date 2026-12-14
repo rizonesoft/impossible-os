@@ -633,3 +633,106 @@ def test_isolated_protected_apply_refuses_stale_receipt_when_candidate_head_move
     assert rc != 0 and moved[0]
     hos, _claims = it._records(four_repo)
     assert not hos[hid].get("protected_applied_at")
+
+
+def test_prepared_hold_tip_aborts_cleanly_even_when_body_exceeds_prepare_deadline(four_repo, monkeypatch):
+    """P2 perf regression: a successfully prepared _hold_tip whose receipt body exceeds LOCKED_TIP_SECS must
+    still send abort and release Git's ref lockfile instead of SIGKILLing and stranding the lock."""
+    import time
+
+    primary = four_repo["primary"]
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    binding = bus._bind_checkout(primary)
+    monkeypatch.setattr(bus, "LOCKED_TIP_SECS", 0.15)
+    with bus._hold_tip(binding, "refs/heads/main", tip):
+        time.sleep(0.25)
+    # Subsequent update-ref must succeed immediately (no stranded refs/heads/main.lock).
+    r = git(primary, "update-ref", "refs/heads/main", tip, check=False)
+    assert r.returncode == 0, r.stderr
+
+
+def test_hold_tip_stdout_eof_with_open_stderr_returns_within_deadline(four_repo, monkeypatch):
+    """P2 perf regression: when the transaction process closes stdout while retaining stderr open, _hold_tip
+    must stay within LOCKED_TIP_SECS and kill the process group rather than blocking on stderr.read()."""
+    import subprocess
+    import time
+
+    primary = four_repo["primary"]
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    binding = bus._bind_checkout(primary)
+    real_popen = subprocess.Popen
+
+    def _eof_stdout_open_stderr(*args, **kwargs):
+        return real_popen(
+            [sys.executable, "-c", "import os, time; os.close(1); time.sleep(30)"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+        )
+
+    monkeypatch.setattr(bus, "LOCKED_TIP_SECS", 0.25)
+    monkeypatch.setattr(bus.subprocess, "Popen", _eof_stdout_open_stderr)
+    t0 = time.monotonic()
+    with pytest.raises(bus.BusRetry, match="could not lock"):
+        with bus._hold_tip(binding, "refs/heads/main", tip):
+            pass
+    elapsed = time.monotonic() - t0
+    assert elapsed < 1.2, f"_hold_tip blocked on open stderr for {elapsed:.2f}s"
+
+
+def test_fresh_isolated_protected_commit_refuses_intervening_head_advance(four_repo, monkeypatch):
+    """P2 perf regression: if another writer advances candidate HEAD immediately after git commit returns
+    during integrate-apply-protected --tree, the command must refuse rather than adopting the unrelated commit."""
+    import hashlib
+    import json
+
+    primary = four_repo["primary"]
+    hid, _base, _head = it._handoff(four_repo)
+    wt = it._integrator_tree(four_repo)
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", tip)
+
+    prot_rel = "todo/imports.json"
+    base_payload = b'{"imports": []}\n'
+    target_payload = b'{"imports": [{"name": "wt-demo"}]}\n'
+    (wt / prot_rel).write_bytes(base_payload)
+    (wt / "scripts" / "imports.py").write_text("import sys; sys.exit(0)\n", encoding="utf-8")
+    git(wt, "add", prot_rel, "scripts/imports.py")
+    git(wt, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "seed wt imports.json")
+    base_sha = hashlib.sha256(base_payload).hexdigest()
+    target_sha = hashlib.sha256(target_payload).hexdigest()
+
+    blob_dir = four_repo["state"] / "impossible-os" / "lanes" / "bus" / "protected-blobs"
+    blob_dir.mkdir(parents=True, exist_ok=True)
+    (blob_dir / f"{target_sha}.blob").write_bytes(target_payload)
+    state_p = four_repo["state"] / "impossible-os" / "lanes" / "bus" / "handoffs.json"
+    hdata = json.loads(state_p.read_text(encoding="utf-8"))
+    hdata["handoffs"][hid]["protected_paths"] = [prot_rel]
+    hdata["handoffs"][hid]["protected_edits"] = [{
+        "path": prot_rel,
+        "base_sha256": base_sha,
+        "target_sha256": target_sha,
+        "reason": "wt real commit test",
+    }]
+    state_p.write_text(json.dumps(hdata), encoding="utf-8")
+
+    # Immediately after git commit succeeds on wt, advance wt HEAD with an unrelated commit.
+    real_git_out = bus._git_output
+    intervened = [False]
+
+    def _advance_after_commit(root, *args):
+        out = real_git_out(root, *args)
+        if not intervened[0] and Path(root) == wt and "commit" in args:
+            intervened[0] = True
+            (wt / "intervening_wt.txt").write_text("hi\n")
+            git(wt, "add", "intervening_wt.txt")
+            git(wt, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "intervening wt commit")
+        return out
+
+    monkeypatch.setattr(bus, "_git_output", _advance_after_commit)
+    monkeypatch.chdir(primary)
+    rc = bus.main([
+        "--repo-root", str(primary), "integrate-apply-protected", hid,
+        "--tree", str(wt), "--attempt", "a1",
+    ])
+    assert rc != 0 and intervened[0]
+    hos, _claims = it._records(four_repo)
+    assert not hos[hid].get("protected_applied_at")
