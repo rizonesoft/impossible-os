@@ -399,21 +399,20 @@ def test_checkout_git_dir_disappearance_after_lstat_raises_bus_retry(four_repo, 
         bus._checkout_git_dir(wt)
     monkeypatch.setattr(os, "open", real_open)
 
-    # 3. Linked checkout revalidation: commondir disappears before os.lstat(commondir) -> BusRetry (exit 75).
+    # 3. Linked checkout revalidation: commondir disappears before os.open(commondir) -> BusRetry (exit 75).
     wt_binding = bus._bind_checkout(wt)
     assert wt_binding.common_dir_id != wt_binding.git_dir_id
     commondir_p = wt_binding.git_dir / "commondir"
-    real_lstat = os.lstat
 
-    def _enoent_on_commondir_lstat(path, *args, **kwargs):
+    def _enoent_on_commondir_open(path, *args, **kwargs):
         if Path(path) == commondir_p:
             raise FileNotFoundError(2, "No such file or directory", str(path))
-        return real_lstat(path, *args, **kwargs)
+        return real_open(path, *args, **kwargs)
 
-    monkeypatch.setattr(os, "lstat", _enoent_on_commondir_lstat)
+    monkeypatch.setattr(os, "open", _enoent_on_commondir_open)
     with pytest.raises(bus.BusRetry):
         bus._verify_checkout_binding(wt_binding)
-    monkeypatch.setattr(os, "lstat", real_lstat)
+    monkeypatch.setattr(os, "open", real_open)
 
     # 4. Malformed or redirected commondir (empty, ".", or non-regular) must raise permanent ReadError, NOT BusRetry.
     orig_cm = commondir_p.read_text(encoding="utf-8")
@@ -496,5 +495,141 @@ def test_fresh_protected_apply_refuses_stale_receipt_when_main_moves_between_loc
     else:
         # Real commit genuinely published onto main before our intervening move happened.
         assert published_tip[0] != tip_before
+    hos, _claims = it._records(four_repo)
+    assert not hos[hid].get("protected_applied_at")
+
+
+def test_commondir_fifo_and_oversized_file_fail_closed_without_blocking(four_repo):
+    """P1 perf regression: replacing commondir with a FIFO or oversized file must fail closed immediately
+    without blocking bus_lock()."""
+    import os
+    import time
+
+    wt = it._integrator_tree(four_repo)
+    binding = bus._bind_checkout(wt)
+    commondir_p = binding.git_dir / "commondir"
+    orig_cm = commondir_p.read_text(encoding="utf-8")
+    try:
+        # 1. FIFO at commondir must fail closed immediately via O_NONBLOCK + fstat.
+        commondir_p.unlink()
+        os.mkfifo(commondir_p)
+        t0 = time.monotonic()
+        with pytest.raises(bus.ReadError, match="not a regular file"):
+            bus._verify_checkout_binding(binding)
+        assert time.monotonic() - t0 < 1.0
+
+        # 2. Oversized commondir (> 8192 bytes) must be rejected.
+        commondir_p.unlink()
+        commondir_p.write_bytes(b"a" * 9000)
+        with pytest.raises(bus.ReadError, match="exceeds 8192"):
+            bus._verify_checkout_binding(binding)
+    finally:
+        if commondir_p.exists() or commondir_p.is_symlink():
+            commondir_p.unlink()
+        commondir_p.write_text(orig_cm, encoding="utf-8")
+
+
+def test_ordinary_branch_resolution_uses_single_git_subprocess(four_repo, monkeypatch):
+    """P3 perf regression: resolving an ordinary direct branch under bus_lock() launches only ONE git subprocess."""
+    import subprocess
+
+    primary = four_repo["primary"]
+    lane_map = bus._load_map(primary)
+    binding = bus._bind_checkout(primary)
+    real_run = subprocess.run
+    calls = []
+
+    def _counting_run(*args, **kwargs):
+        calls.append(args[0])
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(bus.subprocess, "run", _counting_run)
+    sha, ref = bus._tip_under_lock(binding, lane_map)
+    assert sha and ref == "refs/heads/main"
+    assert len(calls) == 1, f"expected 1 git subprocess, got {len(calls)}: {calls}"
+
+
+def test_hold_tip_stalled_prepare_kills_promptly_within_budget(four_repo, monkeypatch):
+    """P3 perf regression: when update-ref stalls past LOCKED_TIP_SECS, cleanup kills promptly instead of
+    waiting an extra 5 seconds."""
+    import subprocess
+    import time
+
+    primary = four_repo["primary"]
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    binding = bus._bind_checkout(primary)
+    real_popen = subprocess.Popen
+
+    def _stalling_popen(*args, **kwargs):
+        return real_popen(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+
+    monkeypatch.setattr(bus, "LOCKED_TIP_SECS", 0.25)
+    monkeypatch.setattr(bus.subprocess, "Popen", _stalling_popen)
+    t0 = time.monotonic()
+    with pytest.raises(bus.BusRetry, match="could not lock"):
+        with bus._hold_tip(binding, "refs/heads/main", tip):
+            pass
+    elapsed = time.monotonic() - t0
+    assert elapsed < 1.2, f"stalled _hold_tip took {elapsed:.2f}s (expected < 1.2s)"
+
+
+def test_isolated_protected_apply_refuses_stale_receipt_when_candidate_head_moves(four_repo, monkeypatch):
+    """P2 perf regression: integrate-apply-protected --tree binds candidate HEAD and refuses to write
+    protected_applied_at if candidate HEAD moves before the final receipt lock."""
+    import hashlib
+    import json
+
+    primary = four_repo["primary"]
+    hid, _base, _head = it._handoff(four_repo)
+    wt = it._integrator_tree(four_repo)
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", tip)
+
+    prot_rel = "todo/imports.json"
+    payload = b'{"imports": []}\n'
+    (wt / prot_rel).write_bytes(payload)
+    git(wt, "add", prot_rel)
+    git(wt, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "seed wt imports.json")
+    h_sha = hashlib.sha256(payload).hexdigest()
+
+    blob_dir = four_repo["state"] / "impossible-os" / "lanes" / "bus" / "protected-blobs"
+    blob_dir.mkdir(parents=True, exist_ok=True)
+    (blob_dir / f"{h_sha}.blob").write_bytes(payload)
+    state_p = four_repo["state"] / "impossible-os" / "lanes" / "bus" / "handoffs.json"
+    hdata = json.loads(state_p.read_text(encoding="utf-8"))
+    hdata["handoffs"][hid]["protected_paths"] = [prot_rel]
+    hdata["handoffs"][hid]["protected_edits"] = [{
+        "path": prot_rel,
+        "base_sha256": h_sha,
+        "target_sha256": h_sha,
+        "reason": "wt noop test",
+    }]
+    state_p.write_text(json.dumps(hdata), encoding="utf-8")
+
+    # Move candidate HEAD right before the final receipt bus_lock() (lock 4 on --tree noop:
+    # 1=owner, 2=snapshot, 3=intent, 4=final receipt).
+    real_lock = bus.lanes.bus_lock
+    lock_n = [0]
+    moved = [False]
+
+    def _move_wt_before_final_lock():
+        lock_n[0] += 1
+        if lock_n[0] == 4 and not moved[0]:
+            moved[0] = True
+            (wt / "intervening.txt").write_text("moved\n")
+            git(wt, "add", "intervening.txt")
+            git(wt, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "intervening wt move")
+        return real_lock()
+
+    monkeypatch.setattr(bus.lanes, "bus_lock", _move_wt_before_final_lock)
+    monkeypatch.chdir(primary)
+    rc = bus.main([
+        "--repo-root", str(primary), "integrate-apply-protected", hid,
+        "--tree", str(wt), "--attempt", "a1",
+    ])
+    assert rc != 0 and moved[0]
     hos, _claims = it._records(four_repo)
     assert not hos[hid].get("protected_applied_at")

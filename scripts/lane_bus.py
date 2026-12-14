@@ -5501,13 +5501,18 @@ def _checkout_git_dir(
         try:
             fd = os.open(str(dot_git), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
             try:
-                raw = os.read(fd, 8192)
+                f_st = os.fstat(fd)
+                if not stat.S_ISREG(f_st.st_mode):
+                    raise ReadError(f"checkout {repo_root} .git is not a regular file")
+                raw = os.read(fd, 8193)
             finally:
                 os.close(fd)
         except FileNotFoundError as exc:
             raise BusRetry(f"checkout {repo_root} .git file disappeared during verification ({exc}); retry") from exc
         except OSError as exc:
             raise ReadError(f"checkout {repo_root} .git file is unreadable ({exc})") from exc
+        if len(raw) > 8192:
+            raise ReadError(f"checkout {repo_root} .git file exceeds 8192 bytes")
         first = raw.decode("utf-8", errors="replace").splitlines()
         if not first or not first[0].startswith("gitdir:"):
             raise ReadError(f"checkout {repo_root} .git file is malformed")
@@ -5535,27 +5540,32 @@ def _checkout_git_dir(
     has_commondir = False
     commondir_file = git_dir / "commondir"
     try:
-        cm_st = os.lstat(commondir_file)
+        cm_fd = os.open(
+            str(commondir_file),
+            os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
+        )
     except FileNotFoundError as exc:
         if expect_commondir:
             raise BusRetry(
                 f"checkout {repo_root} commondir disappeared during verification ({exc}); retry"
             ) from exc
-        cm_st = None
+        cm_fd = None
     except OSError as exc:
         raise ReadError(f"checkout {repo_root} commondir is unreadable ({exc})") from exc
-    if cm_st is not None:
-        if not stat.S_ISREG(cm_st.st_mode):
-            raise ReadError(f"checkout {repo_root} commondir is not a regular file")
-        has_commondir = True
+    if cm_fd is not None:
         try:
-            rel_cm = commondir_file.read_text(encoding="utf-8").strip()
-        except FileNotFoundError as exc:
-            raise BusRetry(
-                f"checkout {repo_root} commondir disappeared during verification ({exc}); retry"
-            ) from exc
+            cm_st = os.fstat(cm_fd)
+            if not stat.S_ISREG(cm_st.st_mode):
+                raise ReadError(f"checkout {repo_root} commondir is not a regular file")
+            cm_raw = os.read(cm_fd, 8193)
         except OSError as exc:
             raise ReadError(f"checkout {repo_root} commondir is unreadable ({exc})") from exc
+        finally:
+            os.close(cm_fd)
+        if len(cm_raw) > 8192:
+            raise ReadError(f"checkout {repo_root} commondir exceeds 8192 bytes")
+        has_commondir = True
+        rel_cm = cm_raw.decode("utf-8", errors="replace").strip()
         if not rel_cm:
             raise ReadError(f"checkout {repo_root} commondir is empty")
         cm_path = Path(rel_cm)
@@ -5642,14 +5652,16 @@ def _resolve_direct_ref(
         return _direct_head("HEAD")
 
     if ref.startswith("refs/"):
-        fe = _git_dir_run(gd, "for-each-ref", "--format=%(refname)%00%(symref)%00%(objectname)", "--", ref)
+        fe = _git_dir_run(
+            gd, "for-each-ref", "--format=%(refname)%00%(symref)%00%(objecttype)%00%(objectname)", "--", ref
+        )
         if fe.returncode != 0:
             raise ReadError(f"{ref} could not be read (git exit {fe.returncode}: {fe.stderr.strip()[-200:]})")
-        matches: list[tuple[str, str, str]] = []
+        matches: list[tuple[str, str, str, str]] = []
         for ln in fe.stdout.splitlines():
             parts = ln.split("\0")
-            if len(parts) == 3 and parts[0] == ref:
-                matches.append((parts[0], parts[1], parts[2]))
+            if len(parts) == 4 and parts[0] == ref:
+                matches.append((parts[0], parts[1], parts[2], parts[3]))
         if not matches:
             if main_ref is None:
                 # Default local branch absent (e.g. detached HEAD repo): allow detached HEAD only.
@@ -5659,15 +5671,13 @@ def _resolve_direct_ref(
             if sym.returncode == 0:
                 raise ReadError(f"{ref} is not one direct ref (symbolic -> {sym.stdout.strip()}): name the branch itself")
             raise ReadError(f"{ref} could not be read")
-        full, symref, oid = matches[0]
+        full, symref, objtype, oid = matches[0]
         if symref:
             raise ReadError(f"{ref} is not one direct ref (symbolic -> {symref}): name the branch itself")
-        commit_oid = _commit_oid(oid, full)
-        if commit_oid != oid:
-            raise ReadError(
-                f"{full} is an annotated tag ({oid[:12]} -> {commit_oid[:12]}), not a direct commit ref"
-            )
-        return commit_oid, full
+        if objtype != "commit":
+            kind = "annotated tag" if objtype == "tag" else objtype
+            raise ReadError(f"{full} is a {kind} ({oid[:12]}), not a direct commit ref")
+        return oid, full
 
     # Shorthand: check exact DWIM candidates and refuse ambiguity even for equal object IDs.
     candidates = [
@@ -5678,28 +5688,28 @@ def _resolve_direct_ref(
         f"refs/remotes/{ref}/HEAD",
     ]
     cand_set = set(candidates)
-    fe = _git_dir_run(gd, "for-each-ref", "--format=%(refname)%00%(symref)%00%(objectname)", "--", *candidates)
+    fe = _git_dir_run(
+        gd, "for-each-ref", "--format=%(refname)%00%(symref)%00%(objecttype)%00%(objectname)", "--", *candidates
+    )
     if fe.returncode != 0:
         raise ReadError(f"{ref} could not be read (git exit {fe.returncode}: {fe.stderr.strip()[-200:]})")
     matches = []
     for ln in fe.stdout.splitlines():
         parts = ln.split("\0")
-        if len(parts) == 3 and parts[0] in cand_set:
-            matches.append((parts[0], parts[1], parts[2]))
+        if len(parts) == 4 and parts[0] in cand_set:
+            matches.append((parts[0], parts[1], parts[2], parts[3]))
     if len(matches) > 1:
         names = ", ".join(m[0] for m in matches)
         raise ReadError(f"{ref} is ambiguous ({names}): name the full ref")
     if not matches:
         raise ReadError(f"{ref} could not be read")
-    full, symref, oid = matches[0]
+    full, symref, objtype, oid = matches[0]
     if symref:
         raise ReadError(f"{ref} is not one direct ref ({full} -> {symref}): name the branch itself")
-    commit_oid = _commit_oid(oid, full)
-    if commit_oid != oid:
-        raise ReadError(
-            f"{ref} resolves to annotated tag {full} ({oid[:12]} -> {commit_oid[:12]}), not a direct commit ref"
-        )
-    return commit_oid, full
+    if objtype != "commit":
+        kind = "annotated tag" if objtype == "tag" else objtype
+        raise ReadError(f"{ref} resolves to {kind} {full} ({oid[:12]}), not a direct commit ref")
+    return oid, full
 
 
 class _Announced(Exception):
@@ -5745,6 +5755,7 @@ def _hold_tip(repo_root: Path | _CheckoutBinding, ref: str, sha: str):
         )
     except OSError as exc:
         raise BusRetry(f"git could not be started to hold {ref} ({exc}); retry") from exc
+    timed_out = False
     try:
         proc.stdin.write(f"start\nverify {ref} {sha}\nprepare\n".encode())
         proc.stdin.flush()
@@ -5753,6 +5764,7 @@ def _hold_tip(repo_root: Path | _CheckoutBinding, ref: str, sha: str):
             rest = deadline - time.monotonic()
             ready = select.select([proc.stdout], [], [], max(rest, 0))[0] if rest > 0 else []
             if not ready:
+                timed_out = True
                 raise BusRetry(f"git could not lock {ref} within {LOCKED_TIP_SECS:g}s; retry")
             chunk = os.read(proc.stdout.fileno(), 4096)
             if not chunk:                       # git refused the transaction and exited
@@ -5764,17 +5776,25 @@ def _hold_tip(repo_root: Path | _CheckoutBinding, ref: str, sha: str):
         _verify_checkout_binding(binding)
         yield
     finally:
-        try:
+        rem = deadline - time.monotonic()
+        if timed_out or rem <= 0:
             if proc.poll() is None:
-                proc.stdin.write(b"abort\n")
-                proc.stdin.close()
-        except OSError:
-            pass                                # fail-direction: git already ended, its lock went with it
-        try:
-            proc.wait(timeout=5)                # deadline: abort releases the lock at once
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+                proc.kill()
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                proc.wait(timeout=1.0)
+        else:
+            try:
+                if proc.poll() is None:
+                    proc.stdin.write(b"abort\n")
+                    proc.stdin.close()
+            except OSError:
+                pass                            # fail-direction: git already ended, its lock went with it
+            try:
+                proc.wait(timeout=min(0.5, max(0.05, rem)))
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                    proc.wait(timeout=1.0)
 
 
 def _main_tip(
@@ -6409,16 +6429,20 @@ def _cmd_integrate_apply_protected_locked(args: argparse.Namespace, repo_root: P
     prior_prepared = str(intent_record.get("prepared_commit") or "").strip()
     prior_base = str(intent_record.get("integration_base") or "").strip()
     primary_binding: _CheckoutBinding | None = None
+    wt_binding: _CheckoutBinding | None = None
+    wt_verified_tip: str | None = None
     recovered_tip: str | None = None
     recovered_ref: str = main_ref
     if wt is not None:
-        wt_tip = _git_output(wt, "rev-parse", "--verify", "HEAD^{commit}")
+        wt_binding = _bind_checkout(wt)
+        wt_tip, _wt_ref = _resolve_direct_ref(wt_binding, lane_map, head_only=True)
         git_paths = [p for p, _, _, _ in validated]
         if (resuming and prior_prepared and _is_ancestor(wt, prior_prepared, wt_tip)
                 and (not prior_base or _is_ancestor(wt, prior_base, prior_prepared))
                 and _targets_match_commit(wt, prior_prepared)
                 and _targets_survive_at(wt, wt_tip, worker_base_rev)):
             commit_sha = prior_prepared
+            wt_verified_tip = wt_tip
         elif (resuming and prior_base and wt_tip != prior_base and _is_ancestor(wt, prior_base, wt_tip)
               and _targets_match_commit(wt, wt_tip)):
             # Recover an isolated-tree commit created right before a crash prior to final bus write:
@@ -6428,6 +6452,7 @@ def _cmd_integrate_apply_protected_locked(args: argparse.Namespace, repo_root: P
             touched = {p for p in _git_output(wt, "diff-tree", "--no-commit-id", "--name-only", "-r", wt_tip).splitlines() if p}
             if parents == [prior_base] and touched and touched <= set(git_paths):
                 commit_sha = wt_tip
+                wt_verified_tip = wt_tip
             else:
                 raise BusError(
                     f"isolated tree advanced from {prior_base[:12]} to {wt_tip[:12]} with ambiguous ancestry or "
@@ -6458,10 +6483,12 @@ def _cmd_integrate_apply_protected_locked(args: argparse.Namespace, repo_root: P
                 # Already satisfied without creating a new commit: never record an unrelated HEAD as protected_commit.
                 commit_sha = None
                 is_noop = True
+                wt_verified_tip = wt_tip
             else:
                 _git_output(wt, "-c", "core.hooksPath=/dev/null", "commit", "-q", "--no-verify",
                             "-m", commit_msg, "--", *git_paths)
                 commit_sha = _git_output(wt, "rev-parse", "--verify", "HEAD^{commit}")
+                wt_verified_tip = commit_sha
     else:
         # Direct main integration: if a prior interrupted apply already published prepared_commit onto main_ref,
         # recover that exact commit SHA instead of mistaking a later main commit for the protected commit.
@@ -6595,7 +6622,17 @@ def _cmd_integrate_apply_protected_locked(args: argparse.Namespace, repo_root: P
                     recovered_tip = tip_now
 
     with lanes.bus_lock(), contextlib.ExitStack() as held:
-        if wt is None and recovered_tip is not None:
+        if wt is not None:
+            if wt_binding is None or wt_verified_tip is None:
+                raise BusRetry("isolated checkout binding unavailable during protected apply; retry")
+            cur_wt_tip, wt_ref = _tip_under_lock(wt_binding, lane_map, head_only=True)
+            if cur_wt_tip != wt_verified_tip:
+                raise BusError(
+                    f"{wt}'s HEAD moved during protected apply "
+                    f"({wt_verified_tip[:12]} -> {cur_wt_tip[:12]}); retry to re-verify"
+                )
+            held.enter_context(_hold_tip(wt_binding, wt_ref, wt_verified_tip))
+        elif recovered_tip is not None:
             if primary_binding is None:
                 raise BusRetry("primary checkout binding unavailable during protected apply; retry")
             cur_main_tip, tip_ref = _tip_under_lock(primary_binding, lane_map, recovered_ref)
@@ -9337,15 +9374,17 @@ def _requeue(args: argparse.Namespace, repo_root: Path, *, route: str | None) ->
     _assert_orchestrator_caller(repo_root, lane_map)
     defer_reason = getattr(args, "kind", None) if route else None
     expect = getattr(args, "expect_tip", None)
+    binding = _bind_checkout(repo_root) if expect else None
     with lanes.bus_lock(), contextlib.ExitStack() as held:
         if expect:
             # The caller classed the member on this tip: main must still be there while the requeue (its intent
             # included) is written, or the caller classes it again (a runner may have revived the change since).
-            tip_now, ref = _tip_under_lock(repo_root, lane_map, getattr(args, "main_ref", None))
+            assert binding is not None
+            tip_now, ref = _tip_under_lock(binding, lane_map, getattr(args, "main_ref", None))
             if tip_now != expect:
                 raise BusError(f"{ref} moved from the classified tip {expect[:12]} to {tip_now[:12]}: class the "
                                "member again")
-            held.enter_context(_hold_tip(repo_root, ref, expect))
+            held.enter_context(_hold_tip(binding, ref, expect))
         handoffs_data = _load_handoffs()
         handoff = handoffs_data["handoffs"].get(args.handoff_id)
         if not handoff:
@@ -9473,12 +9512,15 @@ def cmd_integrate_rollback_begin(args: argparse.Namespace, repo_root: Path) -> i
     uncertain_shas: list[str] = []
     scanned_tip = ""
     canonical_ref = main_ref
+    prot_snapshot = _protected_commits_of(handoff_snapshot)
+    prot_on_tip: list[str] = []
     with _stale_first(args.handoff_id, getattr(args, "attempt", None), handoff_snapshot):
         binding = _bind_checkout(repo_root)
         scanned_tip, canonical_ref = _resolve_direct_ref(binding, lane_map)
         discovered_shas = _matching_handoff_commits_on_tip(
             repo_root, handoff_snapshot, scanned_tip, lane_map=lane_map, uncertain_out=uncertain_shas,
         )
+        prot_on_tip = [c for c in prot_snapshot if _commit_on(repo_root, c, scanned_tip)]
     with lanes.bus_lock(), contextlib.ExitStack() as held:
         handoffs_data = _load_handoffs()
         handoff = handoffs_data["handoffs"].get(args.handoff_id)
@@ -9491,6 +9533,8 @@ def cmd_integrate_rollback_begin(args: argparse.Namespace, repo_root: Path) -> i
             raise BusError(f"handoff {args.handoff_id} changed state during rollback scan")
         if handoff.get("head_sha") != handoff_snapshot.get("head_sha"):
             raise BusError(f"handoff {args.handoff_id} head_sha changed during rollback scan")
+        if _protected_commits_of(handoff) != prot_snapshot:
+            raise BusRetry(f"handoff {args.handoff_id} protected commits changed during rollback scan; retry")
         claims_data = _load_claims()
         claims = claims_data["claims"]
         key = f"{handoff['todo_file']} {SEC_SIGN}{handoff['section']}"
@@ -9503,8 +9547,6 @@ def cmd_integrate_rollback_begin(args: argparse.Namespace, repo_root: Path) -> i
         if tip_now != scanned_tip:
             raise BusError(f"{ref_to_check} moved during rollback scan ({scanned_tip[:12]} -> {tip_now[:12]})")
         held.enter_context(_hold_tip(binding, ref_to_check, scanned_tip))   # until the rollback is written
-        _verify_checkout_binding(binding)
-        prot_on_tip = [c for c in _protected_commits_of(handoff) if _commit_on(repo_root, c, scanned_tip)]
         _verify_checkout_binding(binding)
         merged_shas = list(dict.fromkeys([
             *(str(s) for s in (handoff.get("integrated_shas") or []) if s),
