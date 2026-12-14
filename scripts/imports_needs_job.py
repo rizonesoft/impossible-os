@@ -5,8 +5,8 @@
     python3 scripts/imports_needs_job.py --install-timer # install and enable the systemd user timer
 
 Runs outside the primary working tree: when an unanswered need is detected against the
-fetched remote branch, the job acquires the bus push lock (scripts/overnight/integrate.py
-push-lock), re-fetches both the OS and SDK revisions into private job-owned refs, re-checks
+fetched remote branch, the job acquires the bus push lock (scripts/push_lock.py),
+re-fetches both the OS and SDK revisions into private job-owned refs, re-checks
 for unanswered needs, runs scripts/imports.py --file-needs in a throwaway detached worktree,
 commits, and pushes HEAD:<branch>.
 """
@@ -31,10 +31,10 @@ SERVICE_NAME = "impossible-os-needs.service"
 TIMER_NAME = "impossible-os-needs.timer"
 LOCK_NAME = "imports-needs-job.lock"
 OWNED_WORKTREES_NAME = "imports-needs-job.worktrees.json"
-LOCKED_BUDGET = 3500  # 100s inside integrate.py PUSH_SECS (3600s) so subgroups and worktree unwind before lock release
+LOCKED_BUDGET = 3500  # 100s inside push_lock.py PUSH_SECS (3600s) so subgroups and worktree unwind before lock release
 COMMIT_TIMEOUT = 600
 PUSH_TIMEOUT = 3300
-OUTER_LOCK_TIMEOUT = 7320  # covers integrate.py push-lock wait (3600s) + run (3600s) + grace
+OUTER_LOCK_TIMEOUT = 7320  # covers push_lock.py wait (3600s) + run (3600s) + grace
 GROUP_GRACE = 5.0
 
 
@@ -73,7 +73,7 @@ def _verify_push_lock_held() -> None:
         except BlockingIOError:
             return
         fcntl.flock(probe_fd, fcntl.LOCK_UN)
-        raise SystemExit(f"needs-job: --locked requires {lock_path} to be actively locked by integrate.py push-lock")
+        raise SystemExit(f"needs-job: --locked requires {lock_path} to be actively locked by push_lock.py")
     finally:
         os.close(probe_fd)
 
@@ -174,7 +174,7 @@ def _stop_group(proc: subprocess.Popen) -> None:
 
 
 def _inheritable_extra_fds() -> tuple[int, ...]:
-    """Return open inheritable file descriptors above stderr (such as integrate.py's push.lock fd)."""
+    """Return open inheritable file descriptors above stderr (such as push_lock.py's push.lock fd)."""
     fds: list[int] = []
     proc_fd = Path("/proc/self/fd")
     if proc_fd.is_dir():
@@ -357,7 +357,7 @@ def _run_group(
 ) -> subprocess.CompletedProcess:
     """Run argv in its own process group and stop the entire group on timeout or abort.
 
-    When lock_bound is True, propagate inherited lock descriptors (e.g. integrate.py's push.lock)
+    When lock_bound is True, propagate inherited lock descriptors (e.g. push_lock.py's push.lock)
     through the surviving --supervise helper so parent SIGKILL, timeout, or lingering TERM-resistant
     descendants all receive immediate group-wide SIGKILL before the lock is released.
     """
@@ -794,13 +794,12 @@ def run_once(
         if not fetch:
             raise SystemExit("needs-job: --no-fetch refuses publication because remote state was not verified")
 
-        integrate = root / "scripts" / "overnight" / "integrate.py"
-        if not integrate.is_file():
-            integrate = Path(__file__).resolve().parent / "overnight" / "integrate.py"
+        locker = root / "scripts" / "push_lock.py"
+        if not locker.is_file():
+            locker = Path(__file__).resolve().parent / "push_lock.py"
         cmd = [
             sys.executable,
-            str(integrate),
-            "push-lock",
+            str(locker),
             "--",
             sys.executable,
             str(Path(__file__).resolve()),

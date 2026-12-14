@@ -923,7 +923,7 @@ class Imports(unittest.TestCase):
             orig_run_group = imports_needs_job._run_group
 
             def spy_run_group(argv, **kwargs):
-                if "push-lock" in argv:
+                if any(str(a).endswith("push_lock.py") for a in argv):
                     entered_push_lock.set()
                 return orig_run_group(argv, **kwargs)
 
@@ -1010,7 +1010,7 @@ class Imports(unittest.TestCase):
             pre_push.unlink()
             self.git("config", "core.hooksPath", os.devnull, root=os_local)
 
-            # Oversized IMPORTS_NEEDS_LOCKED_BUDGET override is clamped to LOCKED_BUDGET (< integrate.py PUSH_SECS).
+            # Oversized IMPORTS_NEEDS_LOCKED_BUDGET override is clamped to LOCKED_BUDGET (< push_lock.py PUSH_SECS).
             with mock.patch.dict(os.environ, {"IMPORTS_NEEDS_LOCKED_BUDGET": "9999"}):
                 self.assertEqual(
                     imports_needs_job._timeout_from_env("IMPORTS_NEEDS_LOCKED_BUDGET", imports_needs_job.LOCKED_BUDGET, cap=float(imports_needs_job.LOCKED_BUDGET)),
@@ -1152,7 +1152,7 @@ class Imports(unittest.TestCase):
                     "--remote", "origin", "--branch", "main", "--sdk-remote", "origin", "--sdk-branch", "main",
                 ])
 
-            # 6h. Killing the locked worker (launched via real integrate.py push-lock) with SIGKILL during a delayed
+            # 6h. Killing the locked worker (launched via real push_lock.py) with SIGKILL during a delayed
             #     push terminates the Git/hook group, leaves origin/main unchanged, and the next cycle reclaims the
             #     abandoned worktree while preserving unrelated-wt.
             import signal
@@ -1165,7 +1165,7 @@ class Imports(unittest.TestCase):
             pre_push.write_text(f"#!/bin/sh\ntimeout 30 sh -c \"trap '' TERM; echo \\$\\$ > '{kill_pid_file}'; sleep 30\" &\nwait\n", encoding="utf-8")
             pre_push.chmod(0o755)
             self.git("config", "core.hooksPath", str(hooks_dir), root=os_local)
-            integrate_script = Path(__file__).resolve().parents[1] / "overnight" / "integrate.py"
+            lock_script = Path(__file__).resolve().parents[1] / "push_lock.py"
             job_script = Path(__file__).resolve().parents[1] / "imports_needs_job.py"
             wrapper_code = (
                 "import os, sys\n"
@@ -1175,7 +1175,7 @@ class Imports(unittest.TestCase):
                 "raise SystemExit(imports_needs_job.main(sys.argv[1:]))\n"
             )
             wrapper_proc = subprocess.Popen(
-                [sys.executable, str(integrate_script), "push-lock", "--",
+                [sys.executable, str(lock_script), "--",
                  sys.executable, "-c", wrapper_code, "--locked",
                  "--root", str(os_local), "--repos", str(repos), "--remote", "origin", "--branch", "main",
                  "--sdk-remote", "origin", "--sdk-branch", "main"],
@@ -1259,7 +1259,7 @@ class Imports(unittest.TestCase):
                 "raise SystemExit(imports_needs_job.main(sys.argv[1:]))\n"
             )
             filing_proc = subprocess.Popen(
-                [sys.executable, str(integrate_script), "push-lock", "--",
+                [sys.executable, str(lock_script), "--",
                  sys.executable, "-c", filing_wrapper_code, "--locked",
                  "--root", str(os_local), "--repos", str(repos), "--remote", "origin", "--branch", "main",
                  "--sdk-remote", "origin", "--sdk-branch", "main"],
@@ -1402,7 +1402,7 @@ class Imports(unittest.TestCase):
                 f"imports_needs_job._fetch_commit(Path({str(os_local)!r}), 'origin', 'main', 'killtest')\n"
             )
             fetch_proc = subprocess.Popen(
-                [sys.executable, str(integrate_script), "push-lock", "--", sys.executable, "-c", fetch_wrapper_code],
+                [sys.executable, str(lock_script), "--", sys.executable, "-c", fetch_wrapper_code],
                 env={**os.environ, **isolated_env},
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,

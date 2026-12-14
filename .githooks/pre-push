@@ -77,8 +77,8 @@ if [ "$_checkout_role" = "manual" ]; then
     exit 1
   fi
   if ! python3 "$REPO_ROOT/scripts/lanes.py" check-push-lock; then
-    echo -e "\033[31m[pre-push] BLOCKED: manual lanes push only under integrate.py push-lock.\033[0m" >&2
-    echo "  Run: python3 scripts/overnight/integrate.py push-lock -- git push origin HEAD:main" >&2
+    echo -e "\033[31m[pre-push] BLOCKED: manual lanes push only under the push lock (push-lock).\033[0m" >&2
+    echo "  Run: python3 scripts/push_lock.py -- git push origin HEAD:main" >&2
     exit 1
   fi
 elif [ "$_lane_role" = "worker" ] || { [ -n "$_lane_name" ] && [ "$_lane_name" != "main" ]; } || [ "$_checkout_role" = "worker" ]; then

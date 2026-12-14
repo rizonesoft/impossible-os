@@ -84,7 +84,7 @@ def _make_repo(tmp_path: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path, path
     shutil.copytree(ROOT / ".githooks", primary / ".githooks")
     shutil.copytree(ROOT / "scripts" / "hooks", primary / "scripts" / "hooks")
     (primary / "scripts" / "overnight").mkdir(parents=True, exist_ok=True)
-    for rel in ("scripts/lanes.py", "scripts/lane_registry.py", "scripts/lane_bus.py", "scripts/staged_dash_check.py", "scripts/bounded_run.py", "scripts/test-tooling.sh", "scripts/overnight/integrate.py"):
+    for rel in ("scripts/lanes.py", "scripts/lane_registry.py", "scripts/lane_bus.py", "scripts/staged_dash_check.py", "scripts/bounded_run.py", "scripts/test-tooling.sh", "scripts/push_lock.py"):
         shutil.copy2(ROOT / rel, primary / rel)
     _git(primary, "add", ".")
     _git(primary, "commit", "-m", "init")
@@ -696,11 +696,10 @@ def test_manual_push_requires_live_push_lock(tmp_path):
         os.close(unlocked_fd)
         os.close(holder_fd)
 
-    # Real integrate.py push-lock passes check-push-lock.
+    # Real push_lock.py passes check-push-lock.
     r_locked = subprocess.run(
         [
-            sys.executable, str(ROOT / "scripts" / "overnight" / "integrate.py"),
-            "push-lock", "--", sys.executable, str(primary / "scripts" / "lanes.py"), "check-push-lock",
+            sys.executable, str(ROOT / "scripts" / "push_lock.py"), "--", sys.executable, str(primary / "scripts" / "lanes.py"), "check-push-lock",
         ],
         cwd=str(wt17), env=env, capture_output=True, text=True, timeout=20,
     )
@@ -716,11 +715,10 @@ def test_manual_push_requires_live_push_lock(tmp_path):
     assert r_unlocked.returncode != 0
     assert "push-lock" in (r_unlocked.stderr + r_unlocked.stdout)
 
-    # Locked push through integrate.py push-lock succeeds all the way to origin/main.
+    # Locked push through push_lock.py succeeds all the way to origin/main.
     r_push_ok = subprocess.run(
         [
-            sys.executable, str(ROOT / "scripts" / "overnight" / "integrate.py"),
-            "push-lock", "--", "git", "-C", str(wt17), "push", "origin", "HEAD:main",
+            sys.executable, str(ROOT / "scripts" / "push_lock.py"), "--", "git", "-C", str(wt17), "push", "origin", "HEAD:main",
         ],
         cwd=str(wt17), env=env, capture_output=True, text=True, timeout=30,
     )

@@ -432,7 +432,7 @@ information or judgment; none of this weakens a gate):**
 # scripted integrator pushes under the same lock, so neither pushes into the other's
 # pre-push window, and a rebase is never overtaken by its push. With no integrator the
 # lock is free and this is the plain rebase-then-push.
-python3 scripts/overnight/integrate.py push-lock -- \
+python3 scripts/push_lock.py -- \
   sh -c 'git pull --rebase origin main || { echo "REBASE FAILED -- do not push"; exit 1; }; git push origin main' \
   > /tmp/ship-push.log 2>&1; echo "rc=$?" >> /tmp/ship-push.log
 # This is the section's ONE push: it carries the implementation, the review's
