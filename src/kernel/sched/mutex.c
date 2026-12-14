@@ -124,29 +124,47 @@ void mutex_detach_thread(mutex_t *m, struct thread *thr)
 
 static void thread_held_mutex_add(struct thread *thr, mutex_t *m)
 {
+    uint64_t sf;
     if (!thr || !m)
         return;
-    if (m->held_prev || thr->held_mutex_head == m)
-        return;
-    m->held_prev = (mutex_t *)0;
-    m->held_next = thr->held_mutex_head;
-    if (thr->held_mutex_head)
-        thr->held_mutex_head->held_prev = m;
-    thr->held_mutex_head = m;
+    spin_lock_irqsave(&thr->wait_subs_lock, &sf);
+    if (!m->held_prev && thr->held_mutex_head != m) {
+        m->held_prev = (mutex_t *)0;
+        m->held_next = thr->held_mutex_head;
+        if (thr->held_mutex_head)
+            thr->held_mutex_head->held_prev = m;
+        thr->held_mutex_head = m;
+    }
+    spin_unlock_irqrestore(&thr->wait_subs_lock, sf);
 }
 
 static void thread_held_mutex_remove(struct thread *thr, mutex_t *m)
 {
+    uint64_t sf;
     if (!m)
         return;
-    if (thr && thr->held_mutex_head == m)
-        thr->held_mutex_head = m->held_next;
-    if (m->held_prev)
-        m->held_prev->held_next = m->held_next;
-    if (m->held_next)
-        m->held_next->held_prev = m->held_prev;
-    m->held_next = (mutex_t *)0;
-    m->held_prev = (mutex_t *)0;
+    if (thr) {
+        mutex_t *cur;
+        int found = 0;
+        spin_lock_irqsave(&thr->wait_subs_lock, &sf);
+        for (cur = thr->held_mutex_head; cur; cur = cur->held_next) {
+            if (cur == m) {
+                found = 1;
+                break;
+            }
+        }
+        if (found) {
+            if (thr->held_mutex_head == m)
+                thr->held_mutex_head = m->held_next;
+            if (m->held_prev)
+                m->held_prev->held_next = m->held_next;
+            if (m->held_next)
+                m->held_next->held_prev = m->held_prev;
+            m->held_next = (mutex_t *)0;
+            m->held_prev = (mutex_t *)0;
+        }
+        spin_unlock_irqrestore(&thr->wait_subs_lock, sf);
+    }
 }
 
 void mutex_unlink_owner_on_delete(mutex_t *m)
@@ -844,15 +862,7 @@ void mutex_release_on_retire(mutex_t *m, struct thread *thr)
             m->on_abandon(m->ob_owner_body);
         mutex_unlock_core_locked(m, thr->parent_task, thr->id, thr);
     } else {
-        /* Only unlink m if it is genuinely still on thr's held list; never
-         * touch m->held_prev/held_next if another thread now owns m. */
-        mutex_t *cur_hm;
-        for (cur_hm = thr->held_mutex_head; cur_hm; cur_hm = cur_hm->held_next) {
-            if (cur_hm == m) {
-                thread_held_mutex_remove(thr, m);
-                break;
-            }
-        }
+        thread_held_mutex_remove(thr, m);
     }
     spin_unlock_irqrestore(&m->guard, rflags);
 }

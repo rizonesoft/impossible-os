@@ -620,7 +620,7 @@ struct sched_wait_sub *sched_wait_sub_acquire(struct thread *thr, uint32_t count
     }
 }
 
-void sched_wait_sub_detach_all(struct thread *thr)
+static void sched_wait_sub_detach_all_ex(struct thread *thr, int retiring)
 {
     struct sched_wait_sub *subs = (struct sched_wait_sub *)0;
     uint32_t i;
@@ -657,7 +657,7 @@ void sched_wait_sub_detach_all(struct thread *thr)
         else if (kind == SCHED_WAIT_OBJ_MUTEX) {
             mutex_sub_detach((mutex_t *)obj, entry);
             if (__atomic_exchange_n(&entry->handed_off, 0u, __ATOMIC_ACQ_REL) != 0u) {
-                if (__atomic_load_n(&thr->state, __ATOMIC_ACQUIRE) == THREAD_DEAD)
+                if (retiring || __atomic_load_n(&thr->state, __ATOMIC_ACQUIRE) == THREAD_DEAD)
                     mutex_release_on_retire((mutex_t *)obj, thr);
                 else
                     mutex_unlock((mutex_t *)obj);
@@ -698,6 +698,11 @@ void sched_wait_sub_detach_all(struct thread *thr)
         kfree(subs);
 
     local_irq_restore(outer_irq);
+}
+
+void sched_wait_sub_detach_all(struct thread *thr)
+{
+    sched_wait_sub_detach_all_ex(thr, 0);
 }
 
 void sched_wait_timeout_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)
@@ -806,16 +811,41 @@ static void sched_thread_cleanup_wait_state(struct thread *thr)
     sem = thr->sem_blocked_on;
     if (sem)
         sem_detach_thread(sem, thr);
-    /* Detach multi-object subscriptions FIRST (consuming any unacknowledged
-     * WaitAny mutex handoff exactly once while preventing any further handoff),
-     * then release all remaining mutexes owned by this retiring thread BEFORE
-     * releasing wait_pinned_objs so waiters are never stranded. */
-    sched_wait_sub_detach_all(thr);
-    while (thr->held_mutex_head) {
-        mutex_t *hm = thr->held_mutex_head;
-        mutex_release_on_retire(hm, thr);
-        if (thr->held_mutex_head == hm)
+    /* Detach multi-object subscriptions FIRST with explicit retirement intent
+     * (consuming any unacknowledged WaitAny mutex handoff via
+     * mutex_release_on_retire even when sched_task_retire_all did not set
+     * thr->state == THREAD_DEAD), then release all remaining mutexes owned by
+     * this retiring thread while pinning each OB-backed mutant under
+     * thr->wait_subs_lock so a concurrent last-handle close cannot free it
+     * before mutex_release_on_retire() runs. */
+    sched_wait_sub_detach_all_ex(thr, 1);
+    for (;;) {
+        uint64_t sf;
+        mutex_t *hm = (mutex_t *)0;
+        void *pinned = (void *)0;
+
+        spin_lock_irqsave(&thr->wait_subs_lock, &sf);
+        for (hm = thr->held_mutex_head; hm; hm = hm->held_next) {
+            void *body = hm->ob_owner_body;
+            if (!body)
+                break;
+            if (ObReferenceObjectSafe(body)) {
+                pinned = body;
+                break;
+            }
+        }
+        spin_unlock_irqrestore(&thr->wait_subs_lock, sf);
+        if (!hm)
             break;
+        mutex_release_on_retire(hm, thr);
+        if (pinned)
+            ObDereferenceObject(pinned);
+        spin_lock_irqsave(&thr->wait_subs_lock, &sf);
+        if (thr->held_mutex_head == hm) {
+            spin_unlock_irqrestore(&thr->wait_subs_lock, sf);
+            break;
+        }
+        spin_unlock_irqrestore(&thr->wait_subs_lock, sf);
     }
     task_abort_create_txn(thr);
 }

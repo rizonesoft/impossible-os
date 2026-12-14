@@ -111,7 +111,7 @@ HANDLE NtCreateMutex(HANDLE_TABLE *ht, const char *name, int initial_owner)
     if (!mo)
         return INVALID_HANDLE_VALUE;
 
-    mutex_init(&mo->mutex, name ? name : "ob_mutex");
+    mutex_init(&mo->mutex, "ob_mutex");
     mo->mutex.ob_owner_body = mo;
     mo->mutex.on_abandon = mutex_abandon_cb;
     mo->abandoned = 0;
@@ -157,6 +157,8 @@ HANDLE NtCreateMutex(HANDLE_TABLE *ht, const char *name, int initial_owner)
                 ObDereferenceObject(mo);
                 return INVALID_HANDLE_VALUE;
             }
+            if (OB_HEADER_FROM_BODY(mo)->name[0] != '\0')
+                mo->mutex.name = OB_HEADER_FROM_BODY(mo)->name;
             ObDereferenceObject(bno_dir);
         }
     }
