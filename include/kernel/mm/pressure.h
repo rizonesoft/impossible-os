@@ -56,6 +56,7 @@ _Static_assert(MM_PRESSURE_THRESH_CRIT_FRAMES < MM_PRESSURE_THRESH_HIGH_FRAMES &
 #define MM_PRESSURE_POLL_INTERVAL_MS   1000u         /* 1 Hz periodic poll             */
 #define MM_PRESSURE_POLL_INTERVAL_NS   1000000000ULL /* 1 s in monotonic nanoseconds   */
 #define MM_PRESSURE_MIN_HZ             64u           /* minimum supported LAPIC Hz     */
+#define MM_PRESSURE_MIN_TICK_NS        ((1000000000ULL / MM_PRESSURE_MIN_HZ) + 1ULL)
 #define MM_PRESSURE_MAX_REARM_TICKS    32ULL         /* <= 0.5 s even at 64 Hz floor   */
 #define MM_PRESSURE_ALLOC_WAIT_MS      250u          /* default blocking alloc budget  */
 
@@ -78,6 +79,10 @@ void mm_pressure_init(void);
 
 /* Returns 1 once mm_pressure_init() has completed, 0 before. */
 int mm_pressure_is_ready(void);
+
+/* Re-declare QUOTA_STALL_MEM instrumented when mm_pressure_is_ready() is true.
+ * Used by quota test teardown after quota_stall_test_reset() clears g_domain. */
+void mm_pressure_redeclare_psi(void);
 
 /* Pure classification helper: maps free 4 KiB frame count to raw level. */
 mm_pressure_level_t mm_pressure_classify(uint64_t free_frames);

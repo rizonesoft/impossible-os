@@ -21,6 +21,7 @@
 
 #include "kernel/test/test.h"
 #include "kernel/quota/quota_stall.h"
+#include "kernel/mm/pressure.h"
 #include "kernel/quota/quota_pressure.h"
 #include "kernel/nt/quota_pressure_info.h"
 #include "kernel/nt/ntstatus.h"
@@ -1155,12 +1156,21 @@ static void test_stall_release_clock_and_transport(void)
 {
     quota_stall_test_reset();
     quota_stall_test_set_clock(0);
+    /* Restore live memory-pressure PSI producer declaration cleared by reset. */
+    mm_pressure_redeclare_psi();
     /* Clears the stall hold this file's arbitration test armed, so the live
      * kernel does not resume with a domain suppressed from budget sampling. */
     quota_pressure_test_reset();
     quota_pressure_test_release();
     TEST_ASSERT_EQ((uint32_t)quota_stall_windows_closed(), 0u,
                    "telemetry is returned to its boot state for the live kernel");
+    if (mm_pressure_is_ready()) {
+        quota_stall_snapshot_t mem;
+        TEST_ASSERT_EQ(quota_stall_get(QUOTA_STALL_MEM, &mem), 0,
+                       "QUOTA_STALL_MEM query succeeds after teardown");
+        TEST_ASSERT_EQ((int)mem.instrumented, 1,
+                       "live QUOTA_STALL_MEM producer remains instrumented after teardown");
+    }
 }
 
 /* quota_stall_fold_due is what a DISPATCH_LEVEL caller uses to decide whether

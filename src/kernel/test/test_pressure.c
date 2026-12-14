@@ -27,6 +27,7 @@ static volatile int      s_cb_crit_last;
 static volatile uint32_t s_mock_slab_calls;
 static volatile uint32_t s_order_seq;
 static volatile uint32_t s_high_seq;
+static volatile uint32_t s_crit_seq;
 static volatile uint32_t s_norm_seq;
 static volatile int      s_norm_last;
 
@@ -58,8 +59,11 @@ static void test_cb_high(mm_pressure_level_t level)
 
 static void test_cb_crit(mm_pressure_level_t level)
 {
+    uint32_t seq = __atomic_add_fetch(&s_order_seq, 1u, __ATOMIC_RELAXED);
     __atomic_fetch_add(&s_cb_crit_calls, 1u, __ATOMIC_RELAXED);
     __atomic_store_n(&s_cb_crit_last, (int)level, __ATOMIC_RELAXED);
+    if (level == MM_PRESSURE_CRITICAL)
+        __atomic_store_n(&s_crit_seq, seq, __ATOMIC_RELAXED);
 }
 
 static void test_cb_noop(mm_pressure_level_t level)
@@ -294,33 +298,38 @@ static void test_pressure_callbacks_and_cap(void)
 static void test_pressure_wq_exhaustion_recovery(void)
 {
     mm_pressure_test_state_t saved;
-    int h_norm, h_high;
+    int h_norm, h_crit;
     uint32_t i;
 
     mm_pressure_test_save_and_reset(&saved);
     __atomic_store_n(&s_cb_norm_calls, 0u, __ATOMIC_RELAXED);
-    __atomic_store_n(&s_cb_high_calls, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_cb_crit_calls, 0u, __ATOMIC_RELAXED);
     __atomic_store_n(&s_order_seq, 0u, __ATOMIC_RELAXED);
-    __atomic_store_n(&s_high_seq, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_crit_seq, 0u, __ATOMIC_RELAXED);
     __atomic_store_n(&s_norm_seq, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_norm_last, -1, __ATOMIC_RELAXED);
 
     h_norm = mm_pressure_register(MM_PRESSURE_NORMAL, test_cb_norm);
-    h_high = mm_pressure_register(MM_PRESSURE_HIGH, test_cb_high);
-    TEST_ASSERT(h_norm >= 0 && h_high >= 0,
-                "registered NORMAL and HIGH callbacks for saturation test");
+    h_crit = mm_pressure_register(MM_PRESSURE_CRITICAL, test_cb_crit);
+    TEST_ASSERT(h_norm >= 0 && h_crit >= 0,
+                "registered NORMAL and CRITICAL callbacks for overflow test");
 
-    /* Simulate sustained saturation (> 16 transitions: 9 cycles of LOW/HIGH
-     * = 18 transitions, then a final NORMAL recovery = 19th transition). */
+    /* Fill the entire 16-slot FIFO prefix with LOW and NORMAL transitions ONLY
+     * (8 cycles = 16 transitions, zero CRITICAL in the retained prefix). Then
+     * place the ONLY CRITICAL transition in the overflow tail (17th), followed
+     * by a final NORMAL recovery (18th). */
     mm_pressure_test_fail_enqueue_set(1);
     {
         uint32_t cycle;
-        for (cycle = 0; cycle < 9u; cycle++) {
+        for (cycle = 0; cycle < 8u; cycle++) {
             for (i = 0; i < MM_PRESSURE_HYSTERESIS_TICKS; i++)
                 (void)mm_pressure_sample(MM_PRESSURE_THRESH_LOW_FRAMES - 1ULL);
             for (i = 0; i < MM_PRESSURE_HYSTERESIS_TICKS; i++)
-                (void)mm_pressure_sample(MM_PRESSURE_THRESH_HIGH_FRAMES - 1ULL);
+                (void)mm_pressure_sample(MM_PRESSURE_THRESH_LOW_FRAMES + 100ULL);
         }
     }
+    for (i = 0; i < MM_PRESSURE_HYSTERESIS_TICKS; i++)
+        (void)mm_pressure_sample(MM_PRESSURE_THRESH_CRIT_FRAMES - 1ULL);
     for (i = 0; i < MM_PRESSURE_HYSTERESIS_TICKS; i++)
         (void)mm_pressure_sample(MM_PRESSURE_THRESH_LOW_FRAMES + 100ULL);
 
@@ -329,24 +338,24 @@ static void test_pressure_wq_exhaustion_recovery(void)
     TEST_ASSERT_EQ(mm_pressure_test_pending_count(), (uint32_t)MM_PRESSURE_PENDING_RING,
                    "sustained overflow saturated FIFO ring at capacity");
 
-    /* Restore admission and drain: severe HIGH obligation AND final NORMAL
-     * recovery must both be delivered, finishing at NORMAL. */
+    /* Restore admission and drain: the unique overflow-tail CRITICAL transition
+     * must be preserved in the penultimate slot and delivered BEFORE final NORMAL. */
     mm_pressure_test_fail_enqueue_set(0);
     mm_pressure_dispatch_pending();
 
-    TEST_ASSERT(__atomic_load_n(&s_cb_high_calls, __ATOMIC_RELAXED) >= 1u,
-                "severe HIGH callback preserved across >16-transition overflow");
+    TEST_ASSERT_EQ(__atomic_load_n(&s_cb_crit_calls, __ATOMIC_RELAXED), 1u,
+                   "unique overflow-tail CRITICAL callback preserved and delivered once");
     TEST_ASSERT_EQ(__atomic_load_n(&s_norm_last, __ATOMIC_RELAXED), (int)MM_PRESSURE_NORMAL,
                    "final delivered state after overflow is NORMAL (recovery not dropped)");
-    TEST_ASSERT(__atomic_load_n(&s_high_seq, __ATOMIC_RELAXED) > 0u &&
+    TEST_ASSERT(__atomic_load_n(&s_crit_seq, __ATOMIC_RELAXED) > 0u &&
                 __atomic_load_n(&s_norm_seq, __ATOMIC_RELAXED) >
-                __atomic_load_n(&s_high_seq, __ATOMIC_RELAXED),
-                "HIGH delivered before final NORMAL recovery");
+                __atomic_load_n(&s_crit_seq, __ATOMIC_RELAXED),
+                "unique CRITICAL delivered before final NORMAL recovery");
     TEST_ASSERT_EQ(mm_pressure_test_pending_count(), 0u,
                    "pending ring empty after dispatch");
 
     (void)mm_pressure_unregister(h_norm);
-    (void)mm_pressure_unregister(h_high);
+    (void)mm_pressure_unregister(h_crit);
     mm_pressure_test_restore(&saved);
 }
 
@@ -395,11 +404,14 @@ static void test_pressure_timer_resolution_resilience(void)
                    "64 Hz arm capped at 32 ticks (0.5 s check cadence)");
 
     /* Allocation wait timer policy: 250 ms budget computes against 64 Hz floor
-     * (16 ticks = 250 ms worst-case even on instantaneous 2000 Hz -> 64 Hz drop). */
+     * (16 ticks = 250 ms worst-case), while sub-tick remainders (< 15.625 ms)
+     * return 0 ticks so the final rearm never overshoots the deadline. */
     TEST_ASSERT_EQ(mm_pressure_test_waitq_ticks_for_ms(250ULL), 16ULL,
                    "250 ms wait arms <= 16 ticks (<= 250 ms at 64 Hz floor)");
     TEST_ASSERT_EQ(mm_pressure_test_waitq_ticks_for_ms(30ULL), 1ULL,
-                   "30 ms wait arms 1 tick (<= 16 ms at 64 Hz floor)");
+                   "30 ms wait arms 1 tick (15.625 ms at 64 Hz floor)");
+    TEST_ASSERT_EQ(mm_pressure_test_waitq_ticks_for_ms(14ULL), 0ULL,
+                   "14 ms sub-tick remainder returns 0 ticks (no overshoot rearm)");
 
     mm_pressure_test_restore(&saved);
 }

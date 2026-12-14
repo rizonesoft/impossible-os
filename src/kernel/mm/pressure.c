@@ -154,14 +154,16 @@ static uint64_t mm_pressure_ticks_for_ns(uint64_t delay_ns, uint32_t hz)
 }
 
 /* Deadline-aware tick budget for allocation wait timers: compute against
- * MM_PRESSURE_MIN_HZ (64 Hz) floor so even an immediate 2000 Hz -> 64 Hz
- * heartbeat slowdown can never overshoot the caller's remaining timeout. */
+ * MM_PRESSURE_MIN_HZ (64 Hz) floor. Returns 0 when rem_ns is shorter than
+ * one worst-case 64 Hz tick (MM_PRESSURE_MIN_TICK_NS) so the caller will not
+ * block for another whole tick past its deadline. */
 static uint64_t mm_pressure_waitq_ticks_for_ns(uint64_t rem_ns)
 {
-    uint64_t rem_ms = rem_ns / 1000000ULL;
-    uint64_t ticks = ((uint64_t)MM_PRESSURE_MIN_HZ * rem_ms) / 1000ULL;
-    if (ticks == 0ULL)
-        ticks = 1ULL;
+    uint64_t ticks;
+
+    if (rem_ns < MM_PRESSURE_MIN_TICK_NS)
+        return 0ULL;
+    ticks = (rem_ns * (uint64_t)MM_PRESSURE_MIN_HZ) / 1000000000ULL;
     if (ticks > MM_PRESSURE_MAX_REARM_TICKS)
         ticks = MM_PRESSURE_MAX_REARM_TICKS;
     return ticks;
@@ -386,6 +388,8 @@ static void mm_pressure_arm_waitq_timer_locked(uint64_t now_ns)
 
     if (any) {
         uint64_t ticks = mm_pressure_waitq_ticks_for_ns(min_rem_ns);
+        if (ticks == 0ULL)
+            ticks = 1ULL;
         KeSetTimer(&s_waitq_timer, system_get_ticks() + ticks, &s_waitq_dpc);
     }
 }
@@ -404,7 +408,11 @@ static void mm_pressure_waitq_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)
     now_ns = uptime_ns();
     spin_lock_irqsave(&s_waitq_lock, &flags);
     for (i = 0; i < MM_PRESSURE_MAX_WAITERS; i++) {
-        if (s_waitq[i].active && now_ns >= s_waitq[i].deadline_ns) {
+        /* Wake any waiter that expired OR has less than one worst-case 64 Hz
+         * tick remaining so it finishes its sub-tick tail without overshooting. */
+        if (s_waitq[i].active &&
+            (now_ns >= s_waitq[i].deadline_ns ||
+             (s_waitq[i].deadline_ns - now_ns) < MM_PRESSURE_MIN_TICK_NS)) {
             struct task *t = task_get_by_pid(s_waitq[i].pid);
             if (t && s_waitq[i].tid < t->num_threads)
                 task_wake_thread(t, s_waitq[i].tid);
@@ -416,9 +424,9 @@ static void mm_pressure_waitq_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)
 }
 
 /* Scheduler-backed timed wait: marks the current thread THREAD_BLOCKED under
- * s_waitq_lock after rechecking s_free_gen == observed_gen, so lower-priority
- * threads (freeing tasks, sys_wq) always run without starvation, and broadcast
- * wakes immediately when mm_pressure_notify_frames_freed() fires. */
+ * s_waitq_lock whenever >= MM_PRESSURE_MIN_TICK_NS remains (so lower-priority
+ * threads always run without starvation), and handles the final sub-tick tail
+ * (< 15.625 ms) with monotonic deadline checks so the wait never overshoots. */
 static int mm_pressure_wait_gen_until(uint64_t observed_gen, uint64_t deadline_ns)
 {
     struct task *cur = task_current();
@@ -427,6 +435,7 @@ static int mm_pressure_wait_gen_until(uint64_t observed_gen, uint64_t deadline_n
     for (;;) {
         uint64_t flags;
         uint64_t now_ns;
+        uint64_t rem_ns;
         uint32_t slot = MM_PRESSURE_MAX_WAITERS;
         uint32_t i;
 
@@ -436,7 +445,10 @@ static int mm_pressure_wait_gen_until(uint64_t observed_gen, uint64_t deadline_n
         if (now_ns >= deadline_ns)
             return 0;
 
-        if (!cur || !thr) {
+        rem_ns = deadline_ns - now_ns;
+        if (!cur || !thr || rem_ns < MM_PRESSURE_MIN_TICK_NS) {
+            /* Sub-tick tail (< 15.625 ms): do not arm another whole 64 Hz tick
+             * that would overshoot deadline_ns; yield once and recheck. */
             yield();
             continue;
         }
@@ -450,6 +462,11 @@ static int mm_pressure_wait_gen_until(uint64_t observed_gen, uint64_t deadline_n
         if (now_ns >= deadline_ns) {
             spin_unlock_irqrestore(&s_waitq_lock, flags);
             return 0;
+        }
+        if ((deadline_ns - now_ns) < MM_PRESSURE_MIN_TICK_NS) {
+            spin_unlock_irqrestore(&s_waitq_lock, flags);
+            yield();
+            continue;
         }
 
         for (i = 0; i < MM_PRESSURE_MAX_WAITERS; i++) {
@@ -511,6 +528,12 @@ const char *mm_pressure_level_name(mm_pressure_level_t level)
 int mm_pressure_is_ready(void)
 {
     return __atomic_load_n(&s_ready, __ATOMIC_ACQUIRE) ? 1 : 0;
+}
+
+void mm_pressure_redeclare_psi(void)
+{
+    if (mm_pressure_is_ready())
+        quota_stall_declare_instrumented(QUOTA_STALL_MEM);
 }
 
 int mm_pressure_register(mm_pressure_level_t min_level, mm_pressure_cb_t callback)

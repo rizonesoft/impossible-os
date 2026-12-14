@@ -249,6 +249,16 @@ Poll PMM free-frame count at 1 Hz; broadcast pressure level to registered callba
   - P2, plan pass at `9027b9e16`, `src/kernel/test/test_pressure.c:457-470`
   - Recommendation: Provide a test seam that can force the initial allocation miss at DISPATCH_LEVEL without changing production PMM behavior. Verify that reclaim and waiting are skipped, and release any unexpectedly successful allocation.
 
+- [ ] Final timer rearm still overshoots the allocation deadline
+  - P2, plan pass at `ede3c4cd5`, `src/kernel/mm/pressure.c:159-167`
+  - Recommendation: Use a deadline-capable timer or avoid blocking for another full tick when the remaining budget is shorter than the maximum tick interval. Measure actual blocked allocation duration across the frequency change and final rearm.
+- [ ] Quota test teardown permanently clears memory PSI instrumentation
+  - P2, plan pass at `ede3c4cd5`, `src/kernel/mm/pressure.c:795-798`
+  - Recommendation: Restore live producer declarations during quota fixture teardown and add a post-teardown assertion that a real memory stall becomes valid after aggregation.
+- [ ] Overflow regression does not exercise preservation of a unique severe transition
+  - P3, plan pass at `ede3c4cd5`, `src/kernel/test/test_pressure.c:312-344`
+  - Recommendation: Fill the retained prefix with LOW and NORMAL transitions, place the only CRITICAL transition in the overflow tail, then recover to NORMAL. Assert that CRITICAL is delivered before the final NORMAL callback.
+
 
 ---
 
