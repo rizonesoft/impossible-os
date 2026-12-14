@@ -1828,6 +1828,30 @@ void ui_access_test_reset(void)
     spin_unlock_irqrestore(&s_uia_lock, flags);
     atomic_set(&s_uia_rebuild_busy, 0);
 }
+
+uint32_t ui_access_test_provider_waiter_count(int32_t window_handle)
+{
+    uint64_t flags;
+    uint32_t i;
+    uint32_t count = 0u;
+
+    if (!ui_access_ready())
+        return 0u;
+
+    spin_lock_irqsave(&s_uia_lock, &flags);
+    for (i = 0; i < UI_ACCESS_MAX_TEXT_PROVIDERS; i++) {
+        uia_text_provider_t *p = &s_uia->text_providers[i];
+        if (p->active && p->window_handle == window_handle) {
+            uia_drain_waiter_t *w = p->waiters;
+            while (w) {
+                count++;
+                w = w->next;
+            }
+        }
+    }
+    spin_unlock_irqrestore(&s_uia_lock, flags);
+    return count;
+}
 #endif
 
 /* ---- Text-surface provider registration (with callback-safe deferred retirement) ---- */
@@ -2141,17 +2165,16 @@ int ui_access_unregister_text_provider(int32_t window_handle, uint32_t window_ge
         spin_lock_irqsave(&s_uia_lock, &flags);
         {
             uint32_t cb_mask = uia_caller_active_cb_mask_locked(caller_irql);
-            /* Pre-scan BEFORE mutating any slot: synchronous teardown cannot safely block
-             * waiting on a distinct provider from inside another provider's callback
-             * (A<->B wait cycle) and must not falsely report UI_ACCESS_OK while that
-             * target callback still holds its context. Callers that do not own ctx
-             * synchronously should call ui_access_retire_text_provider_async(). */
+            /* Pre-scan BEFORE mutating any slot: synchronous teardown from inside another
+             * provider's callback must unconditionally reject every matching non-self
+             * registration (idle or in-flight) without mutating target state. Callers that
+             * do not own ctx synchronously should call ui_access_retire_text_provider_async(). */
             if (cb_mask != 0u) {
                 for (i = 0; i < UI_ACCESS_MAX_TEXT_PROVIDERS; i++) {
                     uia_text_provider_t *p = &s_uia->text_providers[i];
                     if (p->active && p->window_handle == window_handle &&
                         (window_gen == 0u || p->window_gen == window_gen) &&
-                        p->in_flight > 0u && (cb_mask & (1u << i)) == 0u) {
+                        (cb_mask & (1u << i)) == 0u) {
                         spin_unlock_irqrestore(&s_uia_lock, flags);
                         return UI_ACCESS_ERR_INVALID;
                     }

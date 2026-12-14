@@ -259,6 +259,7 @@ int  ui_access_ready(void);
 
 #ifdef KERNEL_TESTS
 void ui_access_test_reset(void);
+uint32_t ui_access_test_provider_waiter_count(int32_t window_handle);
 #endif
 
 /* ---- Tree rebuild & synchronization ---- */

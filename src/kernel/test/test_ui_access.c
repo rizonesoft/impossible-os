@@ -1948,6 +1948,7 @@ static void uia_range_gate_worker(void *arg)
 typedef struct {
     int32_t  target_wh;
     uint32_t target_gen;
+    int      do_async;
     int      sync_rc;
     int      async_rc;
 } uia_cross_unreg_ctx_t;
@@ -1965,10 +1966,13 @@ static int uia_cross_unreg_range_cb(int32_t window_handle, uint32_t window_gen,
     (void)start_row;
     (void)row_count;
     if (cu) {
-        /* Synchronous cross-provider teardown must be rejected before mutating target. */
+        /* Synchronous cross-provider teardown must be rejected before mutating target
+         * (both when target is idle and when target is in-flight). */
         cu->sync_rc = ui_access_unregister_text_provider(cu->target_wh, cu->target_gen);
-        /* Explicit non-blocking async retirement must succeed and defer removal. */
-        cu->async_rc = ui_access_retire_text_provider_async(cu->target_wh, cu->target_gen);
+        if (cu->do_async) {
+            /* Explicit non-blocking async retirement must succeed and defer removal. */
+            cu->async_rc = ui_access_retire_text_provider_async(cu->target_wh, cu->target_gen);
+        }
     }
     if (out_buf && out_cap > 2u) {
         out_buf[0] = 'X'; out_buf[1] = 'U'; out_buf[2] = '\0';
@@ -2240,6 +2244,7 @@ static void test_uia_production_terminal_and_dirty_sync(void)
             atomic_set(&gate_b.done, 0);
             cu.target_wh = w_b;
             cu.target_gen = g_b;
+            cu.do_async = 0;
             cu.sync_rc = 0;
             cu.async_rc = -1;
 
@@ -2256,6 +2261,22 @@ static void test_uia_production_terminal_and_dirty_sync(void)
             ts_b = ui_access_find_text_surface_node(w_b, g_b);
             TEST_ASSERT(ts_a != UI_NODE_ID_NONE && ts_b != UI_NODE_ID_NONE,
                         "both cross-provider text surfaces published");
+
+            /* 7a. Idle target B: synchronous cross-provider unregister from A must be
+             * rejected without removing B, leaving B registered and callable. */
+            TEST_ASSERT_EQ(ui_access_read_text_range(ts_a, 0u, 1u, rbuf, sizeof(rbuf),
+                                                     &rlen, &rcr, &rcc, &rtr),
+                           UI_ACCESS_OK, "provider A range callback ran while B idle");
+            TEST_ASSERT_EQ(cu.sync_rc, UI_ACCESS_ERR_INVALID,
+                           "cross-provider synchronous unregister rejected for idle B");
+            ui_access_flush_dirty_quiet();
+            TEST_ASSERT(ui_access_find_text_surface_node(w_b, g_b) != UI_NODE_ID_NONE,
+                        "idle provider B remains registered after rejected cross-unregister");
+
+            /* 7b. In-flight target B: synchronous unregister rejected, async retirement succeeds. */
+            cu.do_async = 1;
+            cu.sync_rc = 0;
+            cu.async_rc = -1;
             gate_b.node_id = ts_b;
             tid_b = kthread_create(uia_range_gate_worker, &gate_b, 0u);
             TEST_ASSERT(tid_b >= 0, "spawn provider B range worker");
@@ -2341,8 +2362,10 @@ static void test_uia_production_terminal_and_dirty_sync(void)
                 atomic_set(&wsync.unreg_done, 0);
                 tu = kthread_create(uia_unreg_worker, &wsync, 0u);
                 TEST_ASSERT(tu >= 0, "spawn wildcard unregister worker");
-                for (spins = 0u; spins < 16u; spins++)
+                for (spins = 0u; spins < 50000u && ui_access_test_provider_waiter_count(w_r1) < 2u; spins++)
                     yield();
+                TEST_ASSERT_EQ(ui_access_test_provider_waiter_count(w_r1), 2u,
+                               "wildcard unregister attached waiters to both generations");
                 TEST_ASSERT_EQ(atomic_read(&wsync.unreg_done), 0,
                                "wildcard unregister blocks while both generations active");
 
