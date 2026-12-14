@@ -80,6 +80,7 @@ typedef struct {
     uint32_t                   flags;
     uint8_t                    has_controls;
     struct ctrl_window         controls;
+    uint32_t                   ctrl_focus_claim_rev;
     uint8_t                    has_text_surface;
     uint8_t                    text_provider_failed;
     uint32_t                   text_reg_gen;
@@ -92,10 +93,10 @@ typedef struct {
     uint32_t owner_w;
     uint32_t owner_h;
     uint32_t ctrl_focus_claim_rev;
+    uint32_t publish_seq;
     uint8_t  has_owner_geom;
     uint8_t  declared_visible;
     uint8_t  declared_unavailable;
-    uint8_t  geom_invalidated;
 } uia_custom_meta_t;
 
 typedef struct {
@@ -123,6 +124,7 @@ typedef struct {
     uint32_t            node_count;
     uint32_t            stage_node_count;
     uint32_t            tree_rev;
+    uint32_t            custom_publish_seq;
     uint32_t            next_node_id;
     uint32_t            next_prov_gen;
     int32_t             active_prov_slot;
@@ -986,6 +988,7 @@ static int uia_snapshot_one_window(int32_t h, uia_win_stage_t *ws)
 
     if (ctrl_snapshot_window(h, wgen, &ws->controls) == 0)
         ws->has_controls = 1;
+    ws->ctrl_focus_claim_rev = ctrl_get_window_focus_claim_rev(h, wgen);
 
     /* Acquire provider in_flight refcount under s_uia_lock, invoke OUTSIDE lock. */
     spin_lock_irqsave(&s_uia_lock, &lflags);
@@ -1346,9 +1349,32 @@ static uint32_t uia_stage_win_focus_claim_rev(const uia_win_stage_t *wins,
 
     for (i = 0; i < win_count; i++) {
         if (wins[i].handle == wh && wins[i].gen == wgen)
-            return wins[i].has_controls ? wins[i].controls.focus_claim_rev : 0u;
+            return wins[i].ctrl_focus_claim_rev;
     }
     return 0u;
+}
+
+static void uia_apply_effective_custom_state(ui_node_t *cn,
+                                             const uia_custom_meta_t *meta,
+                                             const ui_node_t *pn,
+                                             int geom_mismatch)
+{
+    int parent_vis = (pn != (const ui_node_t *)0 &&
+                      (pn->states & UI_STATE_VISIBLE) != 0u &&
+                      (pn->states & (UI_STATE_OFFSCREEN | UI_STATE_UNAVAILABLE | UI_STATE_MINIMIZED)) == 0u);
+    int parent_unavail = (pn != (const ui_node_t *)0 &&
+                          (pn->states & UI_STATE_UNAVAILABLE) != 0u);
+
+    if (geom_mismatch || meta->declared_unavailable || parent_unavail) {
+        cn->states &= ~(UI_STATE_VISIBLE | UI_STATE_FOCUSED);
+        cn->states |= UI_STATE_UNAVAILABLE | UI_STATE_OFFSCREEN;
+    } else if (meta->declared_visible && parent_vis) {
+        cn->states |= UI_STATE_VISIBLE;
+        cn->states &= ~(UI_STATE_OFFSCREEN | UI_STATE_UNAVAILABLE);
+    } else {
+        cn->states &= ~(UI_STATE_VISIBLE | UI_STATE_FOCUSED | UI_STATE_UNAVAILABLE);
+        cn->states |= UI_STATE_OFFSCREEN;
+    }
 }
 
 static int uia_reattach_custom_list_in_stage_locked(const ui_node_t *saved_list,
@@ -1356,6 +1382,7 @@ static int uia_reattach_custom_list_in_stage_locked(const ui_node_t *saved_list,
                                                     uint32_t custom_count,
                                                     const uia_win_stage_t *wins,
                                                     uint32_t win_count,
+                                                    uint32_t snap_publish_seq,
                                                     int32_t foc_wh,
                                                     uint32_t foc_gen,
                                                     ui_node_id_t *io_preferred_focus)
@@ -1369,7 +1396,7 @@ static int uia_reattach_custom_list_in_stage_locked(const ui_node_t *saved_list,
         int cslot;
         ui_node_t *cn;
         const ui_node_t *pn;
-        int parent_vis;
+        int geom_mismatch = 0;
         uint32_t cur_claim_rev;
 
         if (pslot < 0)
@@ -1387,42 +1414,40 @@ static int uia_reattach_custom_list_in_stage_locked(const ui_node_t *saved_list,
         cn->active = 1;
 
         /* Reconcile custom descendant screen geometry against the owning window geometry
-         * captured when the custom node was published (never double-translating post-move upserts). */
+         * captured when the custom node was published. If a concurrent upsert postdates
+         * this rebuild's WM snapshot with different bounds, abort so stale bounds never
+         * overwrite fresh custom geometry. */
         if (cn->window_handle >= 0 && cn->window_gen != 0u) {
             int new_wslot = uia_find_window_slot_in(s_uia->stage_nodes,
                                                     cn->window_handle, cn->window_gen);
             if (new_wslot >= 0) {
                 const ui_node_t *nw = &s_uia->stage_nodes[new_wslot];
                 if (meta.has_owner_geom) {
+                    if (meta.publish_seq > snap_publish_seq &&
+                        (nw->x != meta.owner_x || nw->y != meta.owner_y ||
+                         nw->w != meta.owner_w || nw->h != meta.owner_h)) {
+                        return UI_ACCESS_ERR_STALE_HANDLE;
+                    }
                     cn->x += (nw->x - meta.owner_x);
                     cn->y += (nw->y - meta.owner_y);
+                    meta.owner_x = nw->x;
+                    meta.owner_y = nw->y;
                     if (nw->w != meta.owner_w || nw->h != meta.owner_h)
-                        meta.geom_invalidated = 1u;
+                        geom_mismatch = 1;
+                } else {
+                    meta.owner_x = nw->x;
+                    meta.owner_y = nw->y;
+                    meta.owner_w = nw->w;
+                    meta.owner_h = nw->h;
+                    meta.has_owner_geom = 1u;
                 }
-                meta.owner_x = nw->x;
-                meta.owner_y = nw->y;
-                meta.owner_w = nw->w;
-                meta.owner_h = nw->h;
-                meta.has_owner_geom = 1u;
             }
         }
 
         /* Recompute effective visibility/availability from provider-declared visibility and
          * parent effective visibility (handles minimize/restore and text-surface recovery). */
         pn = &s_uia->stage_nodes[pslot];
-        parent_vis = ((pn->states & UI_STATE_VISIBLE) != 0u &&
-                      (pn->states & (UI_STATE_OFFSCREEN | UI_STATE_UNAVAILABLE | UI_STATE_MINIMIZED)) == 0u);
-        if (meta.geom_invalidated || meta.declared_unavailable ||
-            (pn->states & UI_STATE_UNAVAILABLE) != 0u) {
-            cn->states &= ~(UI_STATE_VISIBLE | UI_STATE_FOCUSED);
-            cn->states |= UI_STATE_UNAVAILABLE | UI_STATE_OFFSCREEN;
-        } else if (meta.declared_visible && parent_vis) {
-            cn->states |= UI_STATE_VISIBLE;
-            cn->states &= ~(UI_STATE_OFFSCREEN | UI_STATE_UNAVAILABLE);
-        } else {
-            cn->states &= ~(UI_STATE_VISIBLE | UI_STATE_FOCUSED | UI_STATE_UNAVAILABLE);
-            cn->states |= UI_STATE_OFFSCREEN;
-        }
+        uia_apply_effective_custom_state(cn, &meta, pn, geom_mismatch);
 
         s_uia->stage_meta[cslot] = meta;
         s_uia->stage_node_count++;
@@ -1714,6 +1739,7 @@ uint32_t ui_access_rebuild_tree(void)
     ui_node_id_t stage_focused_id = UI_NODE_ID_NONE;
     uint32_t out_nodes;
     uint32_t out_rev;
+    uint32_t snap_publish_seq = 0u;
 
     if (atomic_read(&s_uia_init_state) == UIA_INIT_UNINIT)
         ui_access_init();
@@ -1741,6 +1767,8 @@ uint32_t ui_access_rebuild_tree(void)
             uint32_t post_foc_rev = 0u;
             uint32_t pre_ctrl_rev = ctrl_get_revision();
             int capture_failed = 0;
+
+            snap_publish_seq = __atomic_load_n(&s_uia->custom_publish_seq, __ATOMIC_ACQUIRE);
 
             win_count = 0u;
             wm_snapshot_focused_target(&foc_wh, &foc_gen, &foc_rev);
@@ -1844,6 +1872,7 @@ uint32_t ui_access_rebuild_tree(void)
                                                             s_uia->custom_saved_meta,
                                                             custom_count,
                                                             s_uia->stage_wins, win_count,
+                                                            snap_publish_seq,
                                                             foc_wh, foc_gen,
                                                             &preferred_focus);
     }
@@ -1891,6 +1920,7 @@ uint32_t ui_access_rebuild_window(int32_t window_handle)
     ui_node_id_t stage_focused_id = UI_NODE_ID_NONE;
     uint32_t out_nodes;
     uint32_t out_rev;
+    uint32_t snap_publish_seq = 0u;
 
     if (window_handle < 0)
         return ui_access_rebuild_tree();
@@ -1932,6 +1962,8 @@ uint32_t ui_access_rebuild_window(int32_t window_handle)
             uint32_t pre_wgen = wm_get_window_generation(window_handle);
             int capture_failed = 0;
 
+            snap_publish_seq = __atomic_load_n(&s_uia->custom_publish_seq, __ATOMIC_ACQUIRE);
+
             has_live_win = 0;
             has_dest_win = 0;
             memset(dest_ws, 0, sizeof(*dest_ws));
@@ -1954,6 +1986,8 @@ uint32_t ui_access_rebuild_window(int32_t window_handle)
                     dest_ws->flags = wm_get_window_flags(foc_wh);
                     if (ctrl_snapshot_window(foc_wh, foc_gen, &dest_ws->controls) == 0)
                         dest_ws->has_controls = 1;
+                    dest_ws->ctrl_focus_claim_rev =
+                        ctrl_get_window_focus_claim_rev(foc_wh, foc_gen);
                     has_dest_win = 1;
                 } else {
                     capture_failed = 1;
@@ -2203,6 +2237,7 @@ uint32_t ui_access_rebuild_window(int32_t window_handle)
                                                                     s_uia->dest_custom_saved_meta,
                                                                     dest_custom_count,
                                                                     s_uia->stage_wins, 2u,
+                                                                    snap_publish_seq,
                                                                     foc_wh, foc_gen,
                                                                     &preferred_focus);
             }
@@ -2218,6 +2253,7 @@ uint32_t ui_access_rebuild_window(int32_t window_handle)
                                                                 s_uia->custom_saved_meta,
                                                                 custom_count,
                                                                 s_uia->stage_wins, 1u,
+                                                                snap_publish_seq,
                                                                 foc_wh, foc_gen,
                                                                 &preferred_focus);
         }
@@ -2603,20 +2639,60 @@ int ui_access_upsert_node(const ui_node_desc_t *desc, ui_node_id_t *out_id)
     n->bg_color = desc->bg_color;
     n->tab_index = desc->tab_index;
     n->focus_rev = foc_rev;
-    s_uia->node_meta[slot] = cmeta;
     {
-        const ui_node_t *pn = &s_uia->nodes[pslot];
-        int parent_vis = ((pn->states & UI_STATE_VISIBLE) != 0u &&
-                          (pn->states & (UI_STATE_OFFSCREEN | UI_STATE_UNAVAILABLE | UI_STATE_MINIMIZED)) == 0u);
-        if (cmeta.declared_unavailable || (pn->states & UI_STATE_UNAVAILABLE) != 0u) {
-            n->states &= ~(UI_STATE_VISIBLE | UI_STATE_FOCUSED);
-            n->states |= UI_STATE_UNAVAILABLE | UI_STATE_OFFSCREEN;
-        } else if (cmeta.declared_visible && parent_vis) {
-            n->states |= UI_STATE_VISIBLE;
-            n->states &= ~(UI_STATE_OFFSCREEN | UI_STATE_UNAVAILABLE);
-        } else {
-            n->states &= ~(UI_STATE_VISIBLE | UI_STATE_FOCUSED | UI_STATE_UNAVAILABLE);
-            n->states |= UI_STATE_OFFSCREEN;
+        uint32_t pseq = s_uia->custom_publish_seq + 1u;
+        if (pseq == 0u)
+            pseq = 1u;
+        __atomic_store_n(&s_uia->custom_publish_seq, pseq, __ATOMIC_RELEASE);
+        cmeta.publish_seq = pseq;
+    }
+    s_uia->node_meta[slot] = cmeta;
+    uia_apply_effective_custom_state(n, &cmeta, &s_uia->nodes[pslot], 0);
+    /* Propagate effective visibility/availability to all custom descendants in preorder
+     * so hiding, marking unavailable, restoring, or reparenting a parent takes effect
+     * immediately without waiting for a rebuild. */
+    {
+        uint32_t sp = 0u;
+        ui_node_id_t ch = n->first_child_id;
+        uint32_t ch_cnt = 0u;
+        while (ch != UI_NODE_ID_NONE && ch_cnt < UI_ACCESS_MAX_NODES) {
+            int cs = uia_find_slot_locked(ch);
+            if (cs < 0)
+                break;
+            s_uia->child_buf[ch_cnt++] = ch;
+            ch = s_uia->nodes[cs].next_sibling_id;
+        }
+        while (ch_cnt > 0u) {
+            ch_cnt--;
+            if (sp < UI_ACCESS_MAX_NODES)
+                s_uia->trav_stack[sp++] = s_uia->child_buf[ch_cnt];
+        }
+        while (sp > 0u) {
+            ui_node_id_t cur_id = s_uia->trav_stack[--sp];
+            int cslot_i = uia_find_slot_locked(cur_id);
+            int pslot_i;
+            if (cslot_i < 0)
+                continue;
+            pslot_i = uia_find_slot_locked(s_uia->nodes[cslot_i].parent_id);
+            if (pslot_i >= 0 && s_uia->nodes[cslot_i].owner_kind == UI_OWNER_CUSTOM) {
+                uia_apply_effective_custom_state(&s_uia->nodes[cslot_i],
+                                                 &s_uia->node_meta[cslot_i],
+                                                 &s_uia->nodes[pslot_i], 0);
+            }
+            ch = s_uia->nodes[cslot_i].first_child_id;
+            ch_cnt = 0u;
+            while (ch != UI_NODE_ID_NONE && ch_cnt < UI_ACCESS_MAX_NODES) {
+                int cs = uia_find_slot_locked(ch);
+                if (cs < 0)
+                    break;
+                s_uia->child_buf[ch_cnt++] = ch;
+                ch = s_uia->nodes[cs].next_sibling_id;
+            }
+            while (ch_cnt > 0u) {
+                ch_cnt--;
+                if (sp < UI_ACCESS_MAX_NODES)
+                    s_uia->trav_stack[sp++] = s_uia->child_buf[ch_cnt];
+            }
         }
     }
     uia_str_copy(n->name, desc->name, UI_ACCESS_NAME_MAX);

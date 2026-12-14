@@ -8,7 +8,9 @@
 #include "desktop/controls.h"
 #include "desktop/wm.h"
 #include "font_mgr.h"
+#include "kernel/atomic.h"
 #include "kernel/sched/irql.h"
+#include "kernel/sched/task.h"
 #include "libc/string.h"
 #include "kernel/test/test.h"
 
@@ -711,6 +713,53 @@ static void test_uia_textbox_name_stable_across_value_edits(void)
     uia_test_teardown();
 }
 
+/* Concurrent teardown synchronization harness for overlapping callback drain test */
+typedef struct {
+    int32_t  win_handle;
+    uint32_t win_gen;
+    atomic_t entered;
+    atomic_t release;
+    atomic_t unreg_done;
+    int      unreg_rc;
+    uint32_t calls;
+} uia_drain_sync_t;
+
+static int uia_blocking_provider(int32_t window_handle, uint32_t window_gen,
+                                 ui_text_surface_snapshot_t *out, void *ctx)
+{
+    uia_drain_sync_t *s = (uia_drain_sync_t *)ctx;
+    uint32_t spins;
+
+    (void)window_handle;
+    (void)window_gen;
+    if (!s || !out)
+        return -1;
+    s->calls++;
+    atomic_set(&s->entered, 1);
+    for (spins = 0u; spins < 50000u && atomic_read(&s->release) == 0; spins++)
+        yield();
+    memset(out, 0, sizeof(*out));
+    memcpy(out->name, "DrainSurface", 13);
+    out->x = 80;
+    out->y = 80;
+    out->w = 200;
+    out->h = 100;
+    return 0;
+}
+
+static void uia_rebuild_worker(void *arg)
+{
+    uia_drain_sync_t *s = (uia_drain_sync_t *)arg;
+    (void)ui_access_rebuild_window(s->win_handle);
+}
+
+static void uia_unreg_worker(void *arg)
+{
+    uia_drain_sync_t *s = (uia_drain_sync_t *)arg;
+    s->unreg_rc = ui_access_unregister_text_provider(s->win_handle, s->win_gen);
+    atomic_set(&s->unreg_done, 1);
+}
+
 /* 5. Text-surface provider: single-window refresh, transient failure, self-unregister/replace, lifecycle */
 typedef struct {
     const char *text;
@@ -1043,6 +1092,62 @@ static void test_uia_text_surface_provider_and_lifecycle(void)
                        "unregistered destination provider retired during w1 refresh");
         TEST_ASSERT_EQ(ui_access_get_node(surf2_id, &s2_after), UI_ACCESS_ERR_STALE_HANDLE,
                        "retired destination text surface ID is stale");
+
+        /* Concurrent multi-thread teardown: hold callback at bounded barrier, verify
+         * DISPATCH_LEVEL unregister fails while in flight, passive unregister blocks until
+         * callback completes, and subsequent rebuild never invokes retired callback. */
+        {
+            static uia_drain_sync_t dsync;
+            int t_rb, t_un;
+            uint32_t spins;
+            memset(&dsync, 0, sizeof(dsync));
+            dsync.win_handle = w2;
+            dsync.win_gen = g2;
+            atomic_set(&dsync.entered, 0);
+            atomic_set(&dsync.release, 0);
+            atomic_set(&dsync.unreg_done, 0);
+            dsync.unreg_rc = UI_ACCESS_ERR_INVALID;
+
+            TEST_ASSERT_EQ(ui_access_register_text_provider(w2, g2, uia_blocking_provider, &dsync),
+                           UI_ACCESS_OK, "register blocking drain provider");
+            t_rb = kthread_create(uia_rebuild_worker, &dsync, 0u);
+            TEST_ASSERT(t_rb >= 0, "spawn rebuild worker for drain test");
+            if (t_rb >= 0) {
+                for (spins = 0u; spins < 50000u && atomic_read(&dsync.entered) == 0; spins++)
+                    yield();
+                TEST_ASSERT_EQ(atomic_read(&dsync.entered), 1, "provider callback entered on worker");
+
+                /* While callback is actively in flight, DISPATCH_LEVEL unregister must reject */
+                KeRaiseIrql(DISPATCH_LEVEL, &old_irql);
+                TEST_ASSERT_EQ(ui_access_unregister_text_provider(w2, g2), UI_ACCESS_ERR_INVALID,
+                               "cross-thread in-flight DISPATCH_LEVEL unregister rejected");
+                KeLowerIrql(old_irql);
+
+                /* Passive unregister on another thread must block until callback exits */
+                t_un = kthread_create(uia_unreg_worker, &dsync, 0u);
+                TEST_ASSERT(t_un >= 0, "spawn passive unregister worker");
+                if (t_un >= 0) {
+                    for (spins = 0u; spins < 16u; spins++)
+                        yield();
+                    TEST_ASSERT_EQ(atomic_read(&dsync.unreg_done), 0,
+                                   "passive unregister waited while callback still in flight");
+                    atomic_set(&dsync.release, 1);
+                    (void)thread_join(t_rb);
+                    (void)thread_join(t_un);
+                    TEST_ASSERT_EQ(atomic_read(&dsync.unreg_done), 1, "passive unregister completed after drain");
+                    TEST_ASSERT_EQ(dsync.unreg_rc, UI_ACCESS_OK, "passive unregister returned OK");
+                    {
+                        uint32_t calls_after = dsync.calls;
+                        ui_access_rebuild_window(w2);
+                        TEST_ASSERT_EQ(dsync.calls, calls_after,
+                                       "subsequent rebuild did not invoke retired provider");
+                    }
+                } else {
+                    atomic_set(&dsync.release, 1);
+                    (void)thread_join(t_rb);
+                }
+            }
+        }
         wm_test_set_focused(w1);
     }
 
@@ -1284,11 +1389,67 @@ static void test_uia_custom_subtrees_churn_and_rollback(void)
         TEST_ASSERT_EQ(ui_access_upsert_node(&d, &c_foc), UI_ACCESS_OK, "upsert focused custom");
         TEST_ASSERT_EQ(ui_access_get_focused_node_id(), c_foc, "custom item initially focused");
 
-        /* Background window control focus MUST NOT invalidate active window's custom focus */
-        ctrl_set_focus(w2, tb_bg);
+        /* Background window control focus MUST NOT invalidate active window's custom focus
+         * AND must NOT advance WM's input focus revision (preserving active queued keys). */
+        {
+            int32_t fw_bg = -1;
+            uint32_t fg_bg = 0u, rev_bg0 = 0u, rev_bg1 = 0u;
+            wm_snapshot_focused_target(&fw_bg, &fg_bg, &rev_bg0);
+            ctrl_set_focus(w2, tb_bg);
+            wm_snapshot_focused_target(&fw_bg, &fg_bg, &rev_bg1);
+            TEST_ASSERT_EQ(rev_bg1, rev_bg0,
+                           "background ctrl_set_focus preserved active WM input focus_rev");
+        }
         ui_access_rebuild_window(w1);
         TEST_ASSERT_EQ(ui_access_get_focused_node_id(), c_foc,
                        "background window ctrl_set_focus preserved active custom focus");
+
+        /* Control slot reuse across windows MUST NOT leak focus_claim_rev to another window:
+         * destroy w1's controls (freeing its slot), focus custom node in w2 (no controls),
+         * then create an unfocused control in w2 reusing w1's slot -> w2 custom focus persists. */
+        ctrl_destroy_all(w1);
+        ctrl_destroy_all(w2);
+        wm_test_set_focused(w2);
+        ui_access_rebuild_tree();
+        {
+            ui_node_id_t w2_cfoc = 0;
+            int w2_btn;
+            memset(&d, 0, sizeof(d));
+            d.parent_id = w2_id;
+            d.owner_kind = UI_OWNER_CUSTOM;
+            d.window_handle = w2;
+            d.window_gen = g2;
+            d.item_id = 41009;
+            d.item_gen = 1u;
+            d.role = UI_ROLE_MENU_ITEM;
+            d.states = UI_STATE_VISIBLE | UI_STATE_ENABLED | UI_STATE_FOCUSABLE | UI_STATE_FOCUSED;
+            d.name = "W2CustomFocus";
+            TEST_ASSERT_EQ(ui_access_upsert_node(&d, &w2_cfoc), UI_ACCESS_OK,
+                           "upsert focused custom in w2 before control slot reuse");
+            w2_btn = ctrl_create_button(w2, 10, 10, 60, 22, "Unfocused", (ctrl_click_fn)0);
+            TEST_ASSERT(w2_btn >= 0, "create unfocused control reusing freed slot");
+            ui_access_rebuild_window(w2);
+            TEST_ASSERT_EQ(ui_access_get_focused_node_id(), w2_cfoc,
+                           "slot reuse with unfocused control preserved w2 custom focus");
+            TEST_ASSERT_EQ(ui_access_remove_subtree(w2_cfoc), UI_ACCESS_OK, "clean w2 custom focus");
+            ctrl_destroy_all(w2);
+        }
+        wm_test_set_focused(w1);
+        tb_f = ctrl_create_textbox(w1, 10, 10, 100, 24);
+        ctrl_set_focus(w1, tb_f);
+        ui_access_rebuild_tree();
+        tb_fid = ui_access_find_control_node(w1, g1, tb_f, ctrl_get_generation(w1, tb_f));
+        memset(&d, 0, sizeof(d));
+        d.parent_id = w1_id;
+        d.owner_kind = UI_OWNER_CUSTOM;
+        d.window_handle = w1;
+        d.window_gen = g1;
+        d.item_id = 41001;
+        d.item_gen = 1u;
+        d.role = UI_ROLE_MENU_ITEM;
+        d.states = UI_STATE_VISIBLE | UI_STATE_ENABLED | UI_STATE_FOCUSABLE | UI_STATE_FOCUSED;
+        d.name = "FocusedCustom";
+        TEST_ASSERT_EQ(ui_access_upsert_node(&d, &c_foc), UI_ACCESS_OK, "re-upsert focused custom");
 
         /* Same-window explicit ctrl_set_focus (even when tb_f was already focused_id)
          * supersedes custom focus in BOTH partial and full rebuilds */
@@ -1326,6 +1487,55 @@ static void test_uia_custom_subtrees_churn_and_rollback(void)
         d.x = 105; d.y = 140; d.w = 70; d.h = 20;
         d.name = "W2MenuItem";
         TEST_ASSERT_EQ(ui_access_upsert_node(&d, &w2_leaf), UI_ACCESS_OK, "upsert nested w2 item");
+
+        /* Immediate parent->descendant effective state propagation on upsert (no rebuild):
+         * hiding or marking parent unavailable immediately updates child AND grandchild,
+         * and restoring parent immediately restores them. */
+        {
+            ui_node_id_t w2_grand = 0;
+            ui_node_t gn;
+            d.parent_id = w2_leaf;
+            d.item_id = 41013;
+            d.role = UI_ROLE_LIST_ITEM;
+            d.states = UI_STATE_VISIBLE | UI_STATE_ENABLED;
+            d.x = 108; d.y = 144; d.w = 50; d.h = 16;
+            d.name = "W2Grandchild";
+            TEST_ASSERT_EQ(ui_access_upsert_node(&d, &w2_grand), UI_ACCESS_OK, "upsert grandchild");
+
+            /* Hide w2_menu via upsert -> leaf and grandchild IMMEDIATELY become OFFSCREEN */
+            d.parent_id = w2_id;
+            d.item_id = 41010;
+            d.role = UI_ROLE_MENU;
+            d.states = UI_STATE_ENABLED; /* hidden */
+            d.x = 100; d.y = 120; d.w = 80; d.h = 60;
+            d.name = "W2Menu";
+            TEST_ASSERT_EQ(ui_access_upsert_node(&d, (ui_node_id_t *)0), UI_ACCESS_OK, "hide w2_menu");
+            TEST_ASSERT_EQ(ui_access_get_node(w2_leaf, &ln), UI_ACCESS_OK, "get hidden leaf");
+            TEST_ASSERT_EQ(ui_access_get_node(w2_grand, &gn), UI_ACCESS_OK, "get hidden grandchild");
+            TEST_ASSERT((ln.states & UI_STATE_OFFSCREEN) != 0u && (ln.states & UI_STATE_VISIBLE) == 0u,
+                        "hiding parent immediately hid child");
+            TEST_ASSERT((gn.states & UI_STATE_OFFSCREEN) != 0u && (gn.states & UI_STATE_VISIBLE) == 0u,
+                        "hiding parent immediately hid grandchild");
+
+            /* Mark w2_menu UNAVAILABLE -> child and grandchild IMMEDIATELY become UNAVAILABLE */
+            d.states = UI_STATE_ENABLED | UI_STATE_UNAVAILABLE;
+            TEST_ASSERT_EQ(ui_access_upsert_node(&d, (ui_node_id_t *)0), UI_ACCESS_OK, "unavail w2_menu");
+            TEST_ASSERT_EQ(ui_access_get_node(w2_leaf, &ln), UI_ACCESS_OK, "get unavail leaf");
+            TEST_ASSERT_EQ(ui_access_get_node(w2_grand, &gn), UI_ACCESS_OK, "get unavail grandchild");
+            TEST_ASSERT((ln.states & UI_STATE_UNAVAILABLE) != 0u, "unavail parent marked child unavail");
+            TEST_ASSERT((gn.states & UI_STATE_UNAVAILABLE) != 0u, "unavail parent marked grandchild unavail");
+
+            /* Restore w2_menu VISIBLE -> child and grandchild IMMEDIATELY recover VISIBLE */
+            d.states = UI_STATE_VISIBLE | UI_STATE_ENABLED;
+            TEST_ASSERT_EQ(ui_access_upsert_node(&d, (ui_node_id_t *)0), UI_ACCESS_OK, "restore w2_menu");
+            TEST_ASSERT_EQ(ui_access_get_node(w2_leaf, &ln), UI_ACCESS_OK, "get restored leaf");
+            TEST_ASSERT_EQ(ui_access_get_node(w2_grand, &gn), UI_ACCESS_OK, "get restored grandchild");
+            TEST_ASSERT((ln.states & UI_STATE_VISIBLE) != 0u && (ln.states & UI_STATE_UNAVAILABLE) == 0u,
+                        "restoring parent immediately restored child");
+            TEST_ASSERT((gn.states & UI_STATE_VISIBLE) != 0u && (gn.states & UI_STATE_UNAVAILABLE) == 0u,
+                        "restoring parent immediately restored grandchild");
+            TEST_ASSERT_EQ(ui_access_remove_subtree(w2_grand), UI_ACCESS_OK, "clean grandchild");
+        }
 
         /* Destination move path: move w2 (+25, +35), upsert fresh item AFTER move before rebuild */
         wm_move_window(w2, 75, 85);

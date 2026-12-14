@@ -48,6 +48,41 @@
 static atomic_t ctrl_init_state = ATOMIC_INIT(CTRL_INIT_UNINIT);
 
 static struct ctrl_window *ctrl_windows;
+static uint32_t ctrl_win_claim_gen[CTRL_MAX_WINDOWS];
+static uint32_t ctrl_win_claim_rev[CTRL_MAX_WINDOWS];
+
+static uint32_t ctrl_get_claim_rev_locked(int window_handle, uint32_t window_gen)
+{
+    if (window_handle >= 0 && window_handle < CTRL_MAX_WINDOWS && window_gen != 0u &&
+        ctrl_win_claim_gen[window_handle] == window_gen)
+        return ctrl_win_claim_rev[window_handle];
+    return 0u;
+}
+
+static uint32_t ctrl_bump_claim_rev_locked(int window_handle, uint32_t window_gen)
+{
+    if (window_handle < 0 || window_handle >= CTRL_MAX_WINDOWS || window_gen == 0u)
+        return 0u;
+    if (ctrl_win_claim_gen[window_handle] != window_gen) {
+        ctrl_win_claim_gen[window_handle] = window_gen;
+        ctrl_win_claim_rev[window_handle] = 0u;
+    }
+    ctrl_win_claim_rev[window_handle]++;
+    return ctrl_win_claim_rev[window_handle];
+}
+
+static void ctrl_bump_input_focus_if_active_window(int window_handle, uint32_t window_gen)
+{
+    int32_t foc_wh = -1;
+    uint32_t foc_gen = 0u;
+    uint32_t foc_rev = 0u;
+
+    if (window_gen == 0u)
+        return;
+    wm_snapshot_focused_target(&foc_wh, &foc_gen, &foc_rev);
+    if (foc_wh == window_handle && foc_gen == window_gen)
+        wm_bump_input_focus_rev();
+}
 static uintptr_t           ctrl_windows_phys;
 static uint64_t            ctrl_windows_pages;
 static spinlock_t          s_ctrl_lock = SPINLOCK_INIT;
@@ -213,6 +248,17 @@ static struct ctrl_window *get_or_create_ctrl_window_locked(int window_handle,
             cw->window_gen = live_gen;
             cw->count = 0;
             cw->focused_id = -1;
+            /* Bind claim history to (window_handle, live_gen): reset for a new window
+             * generation, preserve across destroy+recreate within the same live window. */
+            if (window_handle >= 0 && window_handle < CTRL_MAX_WINDOWS && live_gen != 0u) {
+                if (ctrl_win_claim_gen[window_handle] != live_gen) {
+                    ctrl_win_claim_gen[window_handle] = live_gen;
+                    ctrl_win_claim_rev[window_handle] = 0u;
+                }
+                cw->focus_claim_rev = ctrl_win_claim_rev[window_handle];
+            } else {
+                cw->focus_claim_rev = 0u;
+            }
             return cw;
         }
     }
@@ -565,7 +611,7 @@ void ctrl_destroy(int window_handle, int ctrl_id)
     spin_unlock_irqrestore(&s_ctrl_lock, flags);
 
     if (focus_cleared)
-        wm_bump_input_focus_rev();
+        ctrl_bump_input_focus_if_active_window(window_handle, live_gen);
 }
 
 void ctrl_destroy_all(int window_handle)
@@ -573,6 +619,7 @@ void ctrl_destroy_all(int window_handle)
     uint64_t flags;
     uint32_t i;
     int had_focus = 0;
+    uint32_t destroyed_gen = 0u;
 
     if (atomic_read(&ctrl_init_state) != CTRL_INIT_READY)
         return;
@@ -582,11 +629,14 @@ void ctrl_destroy_all(int window_handle)
         for (i = 0; i < CTRL_MAX_WINDOWS; i++) {
             if (ctrl_windows[i].active &&
                 ctrl_windows[i].window_handle == window_handle) {
-                if (ctrl_windows[i].focused_id >= 0)
+                if (ctrl_windows[i].focused_id >= 0) {
                     had_focus = 1;
+                    destroyed_gen = ctrl_windows[i].window_gen;
+                }
                 ctrl_windows[i].active = 0;
                 ctrl_windows[i].count = 0;
                 ctrl_windows[i].focused_id = -1;
+                ctrl_windows[i].focus_claim_rev = 0u;
                 ctrl_windows[i].window_gen = 0u;
                 ctrl_bump_rev_locked();
                 break;
@@ -596,7 +646,7 @@ void ctrl_destroy_all(int window_handle)
     spin_unlock_irqrestore(&s_ctrl_lock, flags);
 
     if (had_focus)
-        wm_bump_input_focus_rev();
+        ctrl_bump_input_focus_if_active_window(window_handle, destroyed_gen);
 }
 
 /* ============================================================================
@@ -1100,7 +1150,7 @@ int ctrl_handle_mouse(int window_handle, int32_t cx, int32_t cy,
                 /* Always advance this window's semantic focus claim rev so clicking a live
                  * control supersedes custom-node focus without dropping queued keys on
                  * redundant same-control clicks. */
-                cw->focus_claim_rev++;
+                cw->focus_claim_rev = ctrl_bump_claim_rev_locked(window_handle, live_gen);
                 ctrl_bump_rev_locked();
 
                 for (j = 0; j < cw->count; j++) {
@@ -1255,7 +1305,7 @@ int ctrl_handle_mouse(int window_handle, int32_t cx, int32_t cy,
     }
 
     if (focus_bumped)
-        wm_bump_input_focus_rev();
+        ctrl_bump_input_focus_if_active_window(window_handle, live_gen);
     if (dirty)
         wm_mark_dirty();
 
@@ -1557,7 +1607,7 @@ void ctrl_set_focus(int window_handle, int ctrl_id)
                 /* Always advance this window's semantic focus claim rev so explicit live
                  * control focus supersedes custom-node focus without dropping queued keys
                  * when focused_id did not change. */
-                cw->focus_claim_rev++;
+                cw->focus_claim_rev = ctrl_bump_claim_rev_locked(window_handle, live_gen);
                 ctrl_bump_rev_locked();
                 for (i = 0; i < cw->count; i++) {
                     if (cw->controls[i].id == ctrl_id)
@@ -1572,7 +1622,7 @@ void ctrl_set_focus(int window_handle, int ctrl_id)
     spin_unlock_irqrestore(&s_ctrl_lock, flags);
 
     if (changed)
-        wm_bump_input_focus_rev();
+        ctrl_bump_input_focus_if_active_window(window_handle, live_gen);
     if (dirty)
         wm_mark_dirty();
 }
@@ -1612,7 +1662,7 @@ void ctrl_set_enabled(int window_handle, int ctrl_id, int enabled)
     spin_unlock_irqrestore(&s_ctrl_lock, flags);
 
     if (focus_cleared)
-        wm_bump_input_focus_rev();
+        ctrl_bump_input_focus_if_active_window(window_handle, live_gen);
     if (dirty)
         wm_mark_dirty();
 }
@@ -1876,23 +1926,13 @@ int ctrl_snapshot_window(int window_handle, uint32_t window_gen,
 uint32_t ctrl_get_window_focus_claim_rev(int window_handle, uint32_t window_gen)
 {
     uint64_t flags;
-    uint32_t i;
-    uint32_t rev = 0u;
+    uint32_t rev;
 
     if (window_gen == 0u || atomic_read(&ctrl_init_state) != CTRL_INIT_READY)
         return 0u;
 
     spin_lock_irqsave(&s_ctrl_lock, &flags);
-    if (ctrl_windows) {
-        for (i = 0; i < CTRL_MAX_WINDOWS; i++) {
-            if (ctrl_windows[i].active &&
-                ctrl_windows[i].window_handle == window_handle &&
-                ctrl_windows[i].window_gen == window_gen) {
-                rev = ctrl_windows[i].focus_claim_rev;
-                break;
-            }
-        }
-    }
+    rev = ctrl_get_claim_rev_locked(window_handle, window_gen);
     spin_unlock_irqrestore(&s_ctrl_lock, flags);
     return rev;
 }
