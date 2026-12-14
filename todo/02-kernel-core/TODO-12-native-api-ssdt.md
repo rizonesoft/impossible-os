@@ -2404,6 +2404,7 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [x] An ATA write or cache flush that ends with ERR or DF fails, and the ata0 device registers a real flush, so a failed sync keeps the old chain (`ata_command_result`, `ata_flush`; `test_ata_command_result_reads_errors`; plan P1)
 - [x] A failed entry write whose read-back is neither the old nor the new sector (a torn write) marks the volume for repair and read-only (`test_fat32_replace_torn_entry_write`; plan P1)
 - [x] On one-sector clusters the ownership walk reads consecutive directory clusters in one request of up to eight sectors (`test_fat32_replace_reads_small_clusters_in_runs`; performance P2)
+- [x] The ownership walk reads each FAT sector once through a private snapshot, even with every cache slot dirty (`fat32_fat_entry_snap`; `test_fat32_replace_walk_reads_fat_once_dirty_cache`; performance P2)
 
 ## 45. FAT32 chain trust: one repair rule and checked successors
 

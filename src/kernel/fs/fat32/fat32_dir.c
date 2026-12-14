@@ -1735,7 +1735,9 @@ static int fat32_find_own_entry(struct fat32_volume *vol, struct fat32_file *f, 
     uint32_t per_run = (spc && spc < FAT32_OWN_WALK_SECTORS) ? FAT32_OWN_WALK_SECTORS / spc : 1u;
     struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
     uint32_t found_sector = 0, found_off = 0, found_dc = 0, found_di = 0;
-    int names = 0, matches = 0, rc = -1;
+    int names = 0, matches = 0, rc = -1, have_snap = 0;
+    uint32_t snap_sector = 0;
+    uint8_t snap[512];   /* the FAT sector of the last successor read */
     uint8_t *run;
 
     /* Always the whole directory, never the recorded place alone: a replace
@@ -1744,7 +1746,8 @@ static int fat32_find_own_entry(struct fat32_volume *vol, struct fat32_file *f, 
      * the directory in runs of up to FAT32_OWN_WALK_SECTORS sectors, one
      * device request each: a run is part of a cluster, or physically
      * consecutive clusters of the chain (small volumes use one-sector
-     * clusters). It keeps the owner's sector as it passes. */
+     * clusters). It keeps the owner's sector as it passes, and reads each
+     * FAT sector once, whatever the sector cache holds. */
     if (spc == 0)
         return -1;
     run = (uint8_t *)kmalloc(FAT32_OWN_WALK_SECTORS * 512u);
@@ -1760,7 +1763,7 @@ static int fat32_find_own_entry(struct fat32_volume *vol, struct fat32_file *f, 
          * error past the first fails the walk only if the directory does
          * not end before it. */
         for (;;) {
-            if (fat32_read_fat_entry(vol, dc, &next) != 0) {
+            if (fat32_fat_entry_snap(vol, dc, snap, &snap_sector, &have_snap, &next) != 0) {
                 chain_err = 1;
                 break;
             }
