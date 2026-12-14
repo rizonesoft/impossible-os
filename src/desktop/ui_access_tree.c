@@ -1869,25 +1869,32 @@ int ui_access_unregister_text_provider(int32_t window_handle, uint32_t window_ge
         return UI_ACCESS_ERR_INVALID;
     }
 
+    uint32_t cutoff_reg_gen = 0u;
+    int has_cutoff = 0;
+
     for (;;) {
         uia_drain_waiter_t waiter;
         int need_wait = 0;
         int can_block = uia_can_block_wait(caller_irql);
 
         spin_lock_irqsave(&s_uia_lock, &flags);
+        if (!has_cutoff) {
+            cutoff_reg_gen = s_uia->next_prov_gen;
+            has_cutoff = 1;
+        }
         for (i = 0; i < UI_ACCESS_MAX_TEXT_PROVIDERS; i++) {
             uia_text_provider_t *p = &s_uia->text_providers[i];
             if (p->active && p->window_handle == window_handle &&
-                (window_gen == 0u || p->window_gen == window_gen)) {
+                (window_gen == 0u || p->window_gen == window_gen) &&
+                (int32_t)(p->reg_gen - cutoff_reg_gen) <= 0) {
                 p->retiring = 1u;
                 p->pending_replace = 0u;
                 if (p->in_flight > 0u) {
-                    /* Callback-context self-unregister: defer cleanup to callback exit.
-                     * Cross-CPU callers ALWAYS drain until in_flight == 0 using a private
-                     * stack-allocated waiter event (never reused across generations). */
-                    if (uia_is_self_callback_locked((int)i, caller_irql)) {
-                        p->deferred_remove = 1u;
-                    } else if (!need_wait) {
+                    /* Always mark deferred_remove so callback exit completes retirement
+                     * of THIS exact reg_gen before waking waiters; cross-CPU callers wait
+                     * on a private stack-allocated event and never touch newer reg_gens. */
+                    p->deferred_remove = 1u;
+                    if (!uia_is_self_callback_locked((int)i, caller_irql) && !need_wait) {
                         need_wait = 1;
                         if (can_block) {
                             event_init(&waiter.ev, "uia_unreg_wait", EVENT_MANUAL_RESET, 0);
@@ -2369,16 +2376,7 @@ uint32_t ui_access_rebuild_window(int32_t window_handle)
             build_rc = uia_build_window_in_stage_locked(dest_ws, foc_wh, foc_gen, foc_rev,
                                                         &preferred_focus);
             if (build_rc == UI_ACCESS_OK && dest_has_saved_text) {
-                int dwslot = -1;
-                for (i = 0; i < UI_ACCESS_MAX_NODES; i++) {
-                    if (s_uia->stage_nodes[i].active &&
-                        s_uia->stage_nodes[i].owner_kind == UI_OWNER_WINDOW &&
-                        s_uia->stage_nodes[i].window_handle == foc_wh &&
-                        s_uia->stage_nodes[i].window_gen == foc_gen) {
-                        dwslot = (int)i;
-                        break;
-                    }
-                }
+                int dwslot = uia_find_window_slot_in(s_uia->stage_nodes, foc_wh, foc_gen);
                 if (dwslot >= 0) {
                     int tslot = uia_alloc_slot_in(s_uia->stage_nodes);
                     if (tslot < 0) {
