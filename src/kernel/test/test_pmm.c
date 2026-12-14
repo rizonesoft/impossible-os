@@ -979,24 +979,71 @@ static void test_pmm_coherent_tree_bound_and_churn(void)
                     "release churn coherent final pass ran via tree and stayed O(log C) bounded");
     }
 
-    /* 5) Non-64-aligned physical frame count (1000 frames): verify trailing
-     * partial-word recomputation is instrumented and exact. */
+    /* 5) Non-64-aligned physical frame count (1000 vs 1024 frames): differential
+     * assertion proves all 40 trailing per-frame reads in pmm_run_recompute_leaf
+     * are instrumented (1000-frame leaf 15 has 40 trailing frames vs 1024-frame
+     * leaf 15's 1 full 64-bit word -> exact delta of 39 steps). */
     {
-        static uint8_t bm_odd[128]; /* 1024 bits, space uses first 1000 frames */
+        static uint8_t bm_odd[128];     /* 1024 bits, space uses 1000 frames */
+        static uint8_t bm_aligned[128]; /* 1024 bits, space uses 1024 frames */
         struct pmm_space sp_odd;
-        for (f = 0; f < sizeof(bm_odd); f++)
+        struct pmm_space sp_aligned;
+        uint32_t steps_odd, steps_aligned;
+        for (f = 0; f < sizeof(bm_odd); f++) {
             bm_odd[f] = 0u;
-        bm_odd[0] = 0xFFu; /* keep frame 0..7 used */
+            bm_aligned[f] = 0u;
+        }
+        bm_odd[0] = 0xFFu;
+        bm_aligned[0] = 0xFFu;
         pmm_test_space_init(&sp_odd, bm_odd, 1000u);
+        pmm_test_space_init(&sp_aligned, bm_aligned, 1024u);
+
+        got = pmm_test_space_take(&sp_aligned, (uintptr_t)960u * PMM_FRAME_SIZE,
+                                  (uintptr_t)1000u * PMM_FRAME_SIZE, 36u);
+        steps_aligned = pmm_test_space_last_hold_steps(&sp_aligned);
+        TEST_ASSERT_EQ(got, (uintptr_t)960u * PMM_FRAME_SIZE,
+                       "word-aligned baseline space allocated trailing 36-frame run");
+
         got = pmm_test_space_take(&sp_odd, (uintptr_t)960u * PMM_FRAME_SIZE,
                                   (uintptr_t)1000u * PMM_FRAME_SIZE, 36u);
+        steps_odd = pmm_test_space_last_hold_steps(&sp_odd);
         TEST_ASSERT_EQ(got, (uintptr_t)960u * PMM_FRAME_SIZE,
                        "non-word-aligned space allocated trailing 36-frame run");
-        TEST_ASSERT(pmm_test_space_last_hold_steps(&sp_odd) > 0u &&
-                    pmm_test_space_last_hold_steps(&sp_odd) <= 96u,
-                    "trailing partial-word claim/recompute stayed bounded and instrumented");
+        TEST_ASSERT(steps_odd > steps_aligned &&
+                    (steps_odd - steps_aligned) == 39u,
+                    "trailing partial-word recompute counts all 40 per-frame steps vs 1 word");
         TEST_ASSERT_EQ(pmm_test_space_free(&sp_odd, got, 36u), 36u,
                        "released trailing partial-word run cleanly");
+    }
+
+    /* 6) Maximum-geometry 4096-frame leaf fixture (1048576 frames = 4 GiB):
+     * fragmented partial-left + full-lazy-middle + partial-right claim, clipped
+     * sub-claim rejection inside lazy leaf, and lazy materialization bound. */
+    {
+        static uint8_t bm_max[131072]; /* 1048576 bits = 256 leaves * 4096 frames/leaf */
+        const uint64_t max_frames = 1048576ull;
+        struct pmm_space sp_max;
+        for (f = 0; f < sizeof(bm_max); f++)
+            bm_max[f] = 0xFFu;
+        pmm_test_space_init(&sp_max, bm_max, max_frames);
+        /* Free 5200 contiguous frames spanning leaves 250 (partial), 251 (full), 252 (partial). */
+        (void)pmm_test_space_free(&sp_max, (uintptr_t)1027584ull * PMM_FRAME_SIZE, 5200u);
+        got = pmm_test_space_take(&sp_max, 0u, max_frames * PMM_FRAME_SIZE, 5000u);
+        steps = pmm_test_space_last_hold_steps(&sp_max);
+        TEST_ASSERT_EQ(got, (uintptr_t)1027584ull * PMM_FRAME_SIZE,
+                       "4096-frame leaf fixture allocated 5000-frame cross-leaf run");
+        TEST_ASSERT(steps > 0u && steps <= 256u,
+                    "4096-frame leaf partial+lazy claim stayed O(log C + leaf_words) bounded");
+        TEST_ASSERT_EQ(pmm_test_space_take(&sp_max,
+                                           (uintptr_t)1028096ull * PMM_FRAME_SIZE,
+                                           (uintptr_t)1032192ull * PMM_FRAME_SIZE, 64u),
+                       (uintptr_t)0,
+                       "4096-frame leaf clipped query inside lazy middle leaf returns 0");
+        TEST_ASSERT_EQ(pmm_test_space_frame_is_free(&sp_max,
+                                                    (uintptr_t)1030000ull * PMM_FRAME_SIZE),
+                       0, "4096-frame lazy leaf materializes as used on inspection");
+        TEST_ASSERT_EQ(pmm_test_space_free(&sp_max, got, 5000u), 5000u,
+                       "4096-frame leaf fixture freed all 5000 frames cleanly");
     }
 }
 

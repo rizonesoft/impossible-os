@@ -1112,11 +1112,18 @@ static void test_heap_concurrent_grow_race_and_rollback(void)
 
         for (i = 0U; i < nfill; i++)
             kfree(fillers[i]);
+    } else {
+        TEST_SKIP("simultaneous-grower fixture: insufficient 512 KiB headroom");
     }
 
     TEST_ASSERT_EQ(heap_test_verify_all_canaries(), 1,
                    "all segment canaries intact after concurrent growth race");
 }
+
+/* Set if any async helper kthread or AP DPC fails to drain within its bounded
+ * budget, so subsequent async heap fixtures abort rather than running with a
+ * live background worker or unquiesced callback. */
+static volatile uint32_t s_heap_worker_undrained = 0U;
 
 /* Helper kthread for test_heap_pmm_run_refusal_matrix: triggers a real PMM
  * contiguous-run refusal on a distinct thread while the BSP's caller-scoped
@@ -1124,6 +1131,7 @@ static void test_heap_concurrent_grow_race_and_rollback(void)
  * contaminates the tracked caller. */
 struct heap_refusal_iso_ctx {
     size_t            grow_sz;
+    volatile uint32_t cancel;
     volatile uint32_t done;
     volatile int      got_null;
 };
@@ -1135,7 +1143,16 @@ static void heap_refusal_iso_worker_fn(void *vctx)
     struct heap_refusal_iso_ctx *c = (struct heap_refusal_iso_ctx *)vctx;
     void *p;
 
+    if (__atomic_load_n(&c->cancel, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&c->done, 1U, __ATOMIC_RELEASE);
+        return;
+    }
     pmm_alloc_fail_runs_set(task_current(), 64ULL);
+    if (__atomic_load_n(&c->cancel, __ATOMIC_ACQUIRE)) {
+        pmm_alloc_fail_runs_clear();
+        __atomic_store_n(&c->done, 1U, __ATOMIC_RELEASE);
+        return;
+    }
     p = kmalloc(c->grow_sz);
     pmm_alloc_fail_runs_clear();
     c->got_null = (p == NULL) ? 1 : 0;
@@ -1224,6 +1241,11 @@ static void test_heap_pmm_run_refusal_matrix(void)
     TEST_ASSERT(base_p[0] == 0x77U && base_p[127] == 0x88U,
                 "moving krealloc failure under PMM refusal left original intact");
 
+    if (__atomic_load_n(&s_heap_worker_undrained, __ATOMIC_ACQUIRE)) {
+        TEST_ASSERT(0, "prior async heap worker failed to drain; aborting refusal matrix");
+        return;
+    }
+
     /* 2) Real concurrent/unrelated thread refusal isolation: arm caller-scoped
      * tracking for BSP (cur_pid, cur_tid), run a real kthread that triggers an
      * actual PMM refusal, and assert BSP's refusal count remains 0. */
@@ -1233,14 +1255,20 @@ static void test_heap_pmm_run_refusal_matrix(void)
         uint32_t bsp_refused;
 
         s_ref_iso_ctx.grow_sz  = grow_sz;
+        s_ref_iso_ctx.cancel   = 0U;
         s_ref_iso_ctx.done     = 0U;
         s_ref_iso_ctx.got_null = 0;
 
         heap_test_caller_refusal_begin(cur_pid, cur_tid);
         scheduler_enable();
         wtid = kthread_create(heap_refusal_iso_worker_fn, &s_ref_iso_ctx, 0U);
-        if (wtid >= 0)
+        if (wtid >= 0) {
             reaped = heap_test_reap_kthread_bounded(cur_t, wtid);
+            if (!reaped) {
+                __atomic_store_n(&s_ref_iso_ctx.cancel, 1U, __ATOMIC_RELEASE);
+                __atomic_store_n(&s_heap_worker_undrained, 1U, __ATOMIC_RELEASE);
+            }
+        }
         scheduler_disable();
         pmm_alloc_fail_runs_clear(); /* defensive clear if helper timed out mid-injection */
         bsp_refused = heap_test_caller_refusal_end();
@@ -1458,6 +1486,11 @@ static void test_heap_smp_ipi_concurrent_alloc(void)
     uint32_t ap_drained = 0U;
     uint64_t used_before_ipi;
 
+    if (__atomic_load_n(&s_heap_worker_undrained, __ATOMIC_ACQUIRE)) {
+        TEST_ASSERT(0, "prior async heap worker failed to drain; aborting AP IPI test");
+        return;
+    }
+
     for (slot = 1U; slot < MAX_CPUS; slot++) {
         if (slot != me && smp_cpu_is_online(slot))
             break;
@@ -1499,6 +1532,7 @@ static void test_heap_smp_ipi_concurrent_alloc(void)
     ap_ready = __atomic_load_n(&s_heap_smp_ap_ready, __ATOMIC_ACQUIRE);
 
     if (!ap_ready) {
+        uint32_t early_drained = 1U;
         if (queued_ok == 1U && !KeRemoveQueueDpc(&dpc)) {
             uint32_t drain = 0U;
             __atomic_store_n(&s_heap_smp_go, 1U, __ATOMIC_RELEASE);
@@ -1506,9 +1540,24 @@ static void test_heap_smp_ipi_concurrent_alloc(void)
             while (!__atomic_load_n(&s_heap_smp_ap_done, __ATOMIC_ACQUIRE) &&
                    drain++ < HEAP_SMP_DRAIN_CAP)
                 __asm__ volatile("pause");
+            early_drained = __atomic_load_n(&s_heap_smp_ap_done, __ATOMIC_ACQUIRE);
+            if (early_drained && __atomic_load_n(&s_heap_smp_aborted, __ATOMIC_ACQUIRE)) {
+                for (i = 0U; i < HEAP_SMP_IPI_BATCH; i++) {
+                    if (s_heap_smp_ap_ptrs[i]) {
+                        kfree(s_heap_smp_ap_ptrs[i]);
+                        s_heap_smp_ap_ptrs[i] = (void *)0;
+                    }
+                }
+            }
+            if (!early_drained)
+                __atomic_store_n(&s_heap_worker_undrained, 1U, __ATOMIC_RELEASE);
         }
         TEST_ASSERT_EQ(queued_ok, 1U, "queued remote AP DPC via wake IPI");
         TEST_ASSERT_EQ(ap_ready, 1U, "target AP entered IPI DPC callback");
+        TEST_ASSERT_EQ(early_drained, 1U, "unremovable AP DPC drained cleanly");
+        if (early_drained)
+            TEST_ASSERT_EQ(heap_get_used(), used_before_ipi,
+                           "heap used bytes returned to baseline after early AP DPC cleanup");
         return;
     }
 
@@ -1563,6 +1612,8 @@ static void test_heap_smp_ipi_concurrent_alloc(void)
             __asm__ volatile("pause");
     }
     ap_drained = __atomic_load_n(&s_heap_smp_ap_done, __ATOMIC_ACQUIRE);
+    if (!ap_drained)
+        __atomic_store_n(&s_heap_worker_undrained, 1U, __ATOMIC_RELEASE);
     /* Ownership transfer on AP abort: if AP aborted with live blocks retained,
      * BSP reclaims them after confirming AP finished (ap_drained == 1). */
     if (ap_drained && __atomic_load_n(&s_heap_smp_aborted, __ATOMIC_ACQUIRE)) {
@@ -1733,41 +1784,61 @@ static void test_heap_reverse_teardown_coalescing(void)
     }
 
     /* Best-fit Treap regressions (capped, zero growth):
-     * Use large-block (520 B) separators s1..s4 so separators come from the
-     * large Treap arena rather than small bins, guaranteeing physical
-     * isolation between a1, a2, a3, and b1 (no accidental coalescing). */
+     * Pin all pre-existing free blocks >= 3296 bytes so zero competing Treap
+     * nodes of size 3312/3328/6656 exist, then carve a1..s4 sequentially out
+     * of a single freshly freed 40 KiB contiguous arena so physical ordering
+     * and non-coalescing separation are mathematically guaranteed. */
     {
-        void *a1 = kmalloc(520U);  /* need=528 */
-        void *s1 = kmalloc(520U);  /* Treap separator */
-        void *a2 = kmalloc(520U);  /* need=528 */
-        void *s2 = kmalloc(520U);  /* Treap separator */
-        void *a3 = kmalloc(504U);  /* need=512 */
-        void *s3 = kmalloc(520U);  /* Treap separator */
-        void *b1 = kmalloc(1016U); /* need=1024 */
-        void *s4 = kmalloc(520U);  /* Treap separator */
+        void *pins[64];
+        uint32_t npins = 0U;
+        void *arena = (void *)0;
+        void *a1 = (void *)0, *s1 = (void *)0, *a2 = (void *)0, *s2 = (void *)0;
+        void *a3 = (void *)0, *s3 = (void *)0, *b1 = (void *)0, *s4 = (void *)0;
         void *r1, *r2, *r3;
         uint64_t saved_max;
         uint32_t segs_before;
-        int isolated;
+        uint32_t pi;
+        int isolated = 0;
+
+        while (npins < 64U) {
+            uint64_t lfb = heap_test_largest_free_block();
+            void *p;
+            if (lfb < 3296ULL)
+                break;
+            p = kmalloc((size_t)(lfb > 16ULL ? lfb - 16ULL : 3296ULL));
+            if (!p)
+                break;
+            pins[npins++] = p;
+        }
+        if (heap_test_largest_free_block() < 3296ULL) {
+            arena = kmalloc(40960U); /* fresh contiguous 40 KiB arena */
+            if (arena) {
+                kfree(arena);
+                a1 = kmalloc(3312U); /* need=3328 */
+                s1 = kmalloc(3312U); /* Treap separator */
+                a2 = kmalloc(3312U); /* need=3328 */
+                s2 = kmalloc(3312U); /* Treap separator */
+                a3 = kmalloc(3296U); /* need=3312 */
+                s3 = kmalloc(3312U); /* Treap separator */
+                b1 = kmalloc(6640U); /* need=6656 */
+                s4 = kmalloc(3312U); /* Treap separator */
+            }
+        }
 
         TEST_ASSERT(a1 && s1 && a2 && s2 && a3 && s3 && b1 && s4,
                     "best-fit Treap fixture allocations succeeded");
-        if (a1 && a2 && a3 && b1) {
-            /* Verify all 4 target blocks are pairwise non-adjacent (separated by
-             * at least one full header + 528-byte block). */
-            uintptr_t pts[4] = { (uintptr_t)a1, (uintptr_t)a2, (uintptr_t)a3, (uintptr_t)b1 };
-            uint32_t pi, pj;
-            isolated = 1;
-            for (pi = 0U; pi < 4U; pi++) {
-                for (pj = pi + 1U; pj < 4U; pj++) {
-                    uintptr_t lo_p = pts[pi] < pts[pj] ? pts[pi] : pts[pj];
-                    uintptr_t hi_p = pts[pi] < pts[pj] ? pts[pj] : pts[pi];
-                    if (hi_p - lo_p < 1120U)
-                        isolated = 0;
-                }
-            }
+        if (a1 && s1 && a2 && s2 && a3 && s3 && b1 && s4) {
+            /* Strictly ordered inside the contiguous arena with 3328-byte
+             * live separators physically between every target extent. */
+            isolated = ((uintptr_t)a1 < (uintptr_t)s1 &&
+                        (uintptr_t)s1 < (uintptr_t)a2 &&
+                        (uintptr_t)a2 < (uintptr_t)s2 &&
+                        (uintptr_t)s2 < (uintptr_t)a3 &&
+                        (uintptr_t)a3 < (uintptr_t)s3 &&
+                        (uintptr_t)s3 < (uintptr_t)b1 &&
+                        (uintptr_t)b1 < (uintptr_t)s4) ? 1 : 0;
             TEST_ASSERT_EQ(isolated, 1,
-                           "Treap fixture extents are pairwise isolated by separators");
+                           "Treap fixture extents are strictly ordered and isolated by separators");
 
             kfree(a1);
             kfree(a2);
@@ -1776,21 +1847,17 @@ static void test_heap_reverse_teardown_coalescing(void)
 
             saved_max   = heap_test_set_max(heap_get_total());
             segs_before = heap_get_segment_count();
-            r1 = kmalloc(520U);
-            r2 = kmalloc(520U);
-            r3 = kmalloc(1016U);
+            r1 = kmalloc(3312U);
+            r2 = kmalloc(3312U);
+            r3 = kmalloc(6640U);
             (void)heap_test_set_max(saved_max);
 
             TEST_ASSERT(r1 != NULL && r2 != NULL,
-                        "Treap best-fit found both 528-byte extents across 528/528/512 sequence");
-            if (isolated) {
-                TEST_ASSERT((r1 == a1 && r2 == a2) || (r1 == a2 && r2 == a1),
-                            "Treap best-fit recovered exact isolated 528-byte pair {a1, a2}");
-                TEST_ASSERT(r3 == b1,
-                            "Treap best-fit recovered exact isolated 1024-byte address b1");
-            }
-            TEST_ASSERT(r3 != NULL,
-                        "Treap best-fit preserved 1024-byte extent for subsequent 1016-byte request");
+                        "Treap best-fit found both 3328-byte extents across 3328/3328/3312 sequence");
+            TEST_ASSERT((r1 == a1 && r2 == a2) || (r1 == a2 && r2 == a1),
+                        "Treap best-fit recovered exact isolated 3328-byte pair {a1, a2}");
+            TEST_ASSERT(r3 == b1,
+                        "Treap best-fit recovered exact isolated 6656-byte address b1");
             TEST_ASSERT_EQ(heap_get_segment_count(), segs_before,
                            "best-fit Treap satisfied all 3 requests without growing");
             if (r1) kfree(r1);
@@ -1806,6 +1873,8 @@ static void test_heap_reverse_teardown_coalescing(void)
         if (s2) kfree(s2);
         if (s3) kfree(s3);
         if (s4) kfree(s4);
+        for (pi = 0U; pi < npins; pi++)
+            kfree(pins[pi]);
     }
 
     TEST_ASSERT_EQ(heap_get_used(), used_before,
@@ -2080,6 +2149,7 @@ static void test_heap_deferred_growth_report(void)
 struct heap_two_pub_ctx {
     volatile uint32_t arrived;
     volatile uint32_t release;
+    volatile uint32_t cancel;
     volatile uint32_t rendezvous_timed_out;
     volatile uint32_t worker_irql_ok;
     volatile uint32_t bsp_ptr_ready;
@@ -2113,6 +2183,10 @@ static void heap_two_pub_worker_fn(void *vctx)
     uint32_t spins = 0U;
 
     c->worker_irql_ok = (KeGetCurrentIrql() == PASSIVE_LEVEL) ? 1U : 0U;
+    if (__atomic_load_n(&c->cancel, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&c->worker_done, 1U, __ATOMIC_RELEASE);
+        return;
+    }
     heap_test_set_grow_hook_slot(1U, t ? t->pid : 0U, thr ? thr->id : 0U,
                                  heap_two_pub_rendezvous_hook, c);
     c->worker_ptr = kmalloc(c->req_sz);
@@ -2157,6 +2231,11 @@ static void test_heap_two_passive_publishers_race(void)
     uint32_t bsp_irql_ok = (KeGetCurrentIrql() == PASSIVE_LEVEL) ? 1U : 0U;
     int wtid;
 
+    if (__atomic_load_n(&s_heap_worker_undrained, __ATOMIC_ACQUIRE)) {
+        TEST_ASSERT(0, "prior async heap worker failed to drain; aborting two-publisher race");
+        return;
+    }
+
     TEST_ASSERT(seg_bytes > overhead &&
                 (seg_bytes - overhead) >= 2ULL * ((uint64_t)req_sz + 64ULL),
                 "256 KiB growth quantum mathematically holds two live 96 KiB blocks");
@@ -2182,6 +2261,7 @@ static void test_heap_two_passive_publishers_race(void)
 
     s_two_pub_ctx.arrived              = 0U;
     s_two_pub_ctx.release              = 0U;
+    s_two_pub_ctx.cancel               = 0U;
     s_two_pub_ctx.rendezvous_timed_out = 0U;
     s_two_pub_ctx.worker_irql_ok       = 0U;
     s_two_pub_ctx.bsp_ptr_ready        = 0U;
@@ -2231,6 +2311,10 @@ static void test_heap_two_passive_publishers_race(void)
     __atomic_store_n(&s_two_pub_ctx.release, 1U, __ATOMIC_RELEASE);
     {
         int worker_reaped = heap_test_reap_kthread_bounded(cur_t, wtid);
+        if (!worker_reaped) {
+            __atomic_store_n(&s_two_pub_ctx.cancel, 1U, __ATOMIC_RELEASE);
+            __atomic_store_n(&s_heap_worker_undrained, 1U, __ATOMIC_RELEASE);
+        }
         scheduler_disable();
 
         (void)heap_test_set_max(prev_max);
@@ -2238,8 +2322,13 @@ static void test_heap_two_passive_publishers_race(void)
 
         TEST_ASSERT_EQ(worker_reaped, 1,
                        "competing publisher worker reached THREAD_DEAD and was reaped");
-        if (!worker_reaped)
+        if (!worker_reaped) {
+            /* Free BSP-exclusive fillers (never referenced by worker); leave
+             * bsp_ptr/worker_ptr pinned since worker did not quiesce. */
+            for (i = 0U; i < nfill; i++)
+                kfree(fillers[i]);
             return;
+        }
     }
 
     TEST_ASSERT_EQ(bsp_irql_ok, 1U, "BSP publisher ran at PASSIVE_LEVEL");

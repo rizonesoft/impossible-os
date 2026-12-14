@@ -141,6 +141,10 @@ for boot_n in 1 2; do
         echo "[HEAP-CAP] FAIL boot ${boot_n}: IXFS degraded to read-only or failed mount ($LOG)" >&2
         exit 1
     fi
+    if ! grep -qE "TEST-SCOPE:.*suite=mm" "$LOG"; then
+        echo "[HEAP-CAP] FAIL boot ${boot_n}: missing canonical TEST-SCOPE suite=mm record in $LOG" >&2
+        exit 1
+    fi
     if ! grep -qE "$CLEAN_SUMMARY_RE" "$LOG"; then
         echo "[HEAP-CAP] FAIL boot ${boot_n}: missing clean nonempty test_runner summary in $LOG" >&2
         exit 1
@@ -150,6 +154,7 @@ for boot_n in 1 2; do
         "Heap: max cap enforcement & HeapMaxMiB registry" \
         "Heap: concurrent growth race & PMM rollback" \
         "Heap: PMM run-refusal matrix & caller isolation" \
+        "Heap: 2-CPU IPI concurrent kmalloc/kfree" \
         "Heap: krealloc shrink returns tail & capped reuse" \
         "Heap: two PASSIVE_LEVEL competing segment publishers race"; do
         if ! grep -qF "$req_suite" "$LOG"; then
