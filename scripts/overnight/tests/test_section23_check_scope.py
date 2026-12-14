@@ -1377,11 +1377,17 @@ def test_pclock_run_with_group_timeout_counts_startup_against_deadline(
 
     orig_popen = pclock.subprocess.Popen
     spawned_pids: list[int] = []
+    communicate_called: list[bool] = []
 
     def _slow_popen(*args, **kwargs):
         time.sleep(0.25)
         p = orig_popen(*args, **kwargs)
         spawned_pids.append(p.pid)
+        orig_comm = p.communicate
+        def _spy_comm(*cargs, **ckwargs):
+            communicate_called.append(True)
+            return orig_comm(*cargs, **ckwargs)
+        p.communicate = _spy_comm
         return p
 
     monkeypatch.setattr(pclock.subprocess, "Popen", _slow_popen)
@@ -1389,7 +1395,47 @@ def test_pclock_run_with_group_timeout_counts_startup_against_deadline(
     with pytest.raises(subprocess.TimeoutExpired):
         pclock.run_with_group_timeout([sys.executable, "-c", "import time; time.sleep(30)"], 0.15)
     elapsed = time.monotonic() - t0
+    assert communicate_called == [], "communicate must not be called when startup exhausted the deadline"
     assert elapsed < 2.0, f"delayed startup granted an extra timeout ({elapsed:.2f}s)"
+    assert len(spawned_pids) == 1
+    with pytest.raises(ProcessLookupError):
+        os.kill(spawned_pids[0], 0)
+
+
+def test_verify_tier_run_checks_counts_spawn_time_against_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """Delayed Popen startup in `verify_tier.run_checks` consumes the wall-clock budget:
+    when startup exceeds `budget`, `communicate` is never called, the child is reaped, and
+    `run_checks` returns `(False, [{'exit': 124, ...}])`."""
+    repo = _init_git_repo(tmp_path)
+    orig_popen = verify_tier.subprocess.Popen
+    spawned_pids: list[int] = []
+    communicate_called: list[bool] = []
+
+    def _slow_popen(*args, **kwargs):
+        time.sleep(0.25)
+        p = orig_popen(*args, **kwargs)
+        spawned_pids.append(p.pid)
+        orig_comm = p.communicate
+        def _spy_comm(*cargs, **ckwargs):
+            # Ignore the teardown communicate(timeout=10) inside except BaseException;
+            # only the primary communicate before teardown would have timeout != 10.
+            if ckwargs.get("timeout") != 10:
+                communicate_called.append(True)
+            return orig_comm(*cargs, **ckwargs)
+        p.communicate = _spy_comm
+        return p
+
+    monkeypatch.setattr(verify_tier.subprocess, "Popen", _slow_popen)
+    ok, results = verify_tier.run_checks(
+        [{"label": "lint", "argv": [sys.executable, "-c", "print('{\"exit\":0,\"label\":\"verify-lint\",\"state\":\"complete\"}')"]}],
+        root=repo,
+        budget=0.15,
+    )
+    assert ok is False
+    assert results and results[0]["label"] == "lint" and results[0]["exit"] == 124
+    assert communicate_called == [], "primary communicate must not be called after spawn exhausted budget"
     assert len(spawned_pids) == 1
     with pytest.raises(ProcessLookupError):
         os.kill(spawned_pids[0], 0)

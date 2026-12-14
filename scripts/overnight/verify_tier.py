@@ -397,6 +397,7 @@ def _run_group(argv: list[str], cwd: Path, timeout: float, *,
         prev_term = signal.signal(signal.SIGTERM, _on_term)
         installed_term = True
     proc = None
+    abs_deadline = time.monotonic() + timeout
     try:
         # Defer SIGTERM across Popen so a signal arriving after child creation but before
         # `proc` is assigned cannot escape `_stop_group(proc)` teardown.
@@ -408,7 +409,10 @@ def _run_group(argv: list[str], cwd: Path, timeout: float, *,
         in_spawn = False
         if term_received:
             raise SystemExit(143)
-        out, err = proc.communicate(timeout=timeout)
+        comm_left = abs_deadline - time.monotonic()
+        if comm_left <= 0.0:
+            raise subprocess.TimeoutExpired(argv, timeout)
+        out, err = proc.communicate(timeout=comm_left)
     except BaseException:
         in_spawn = False
         if proc is not None:
