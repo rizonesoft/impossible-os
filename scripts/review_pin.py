@@ -978,14 +978,27 @@ def append_stop_record(manifest, record):
 
 def cleared_redesigns(manifest, todo, section, pin):
     """{trigger: receipt} of the section's complete plan passes that opened `Redesign of: <trigger>` and ended
-    below a blocking level, oldest first."""
+    below a blocking level, oldest first. Uses O_NOFOLLOW|O_NONBLOCK + S_ISREG so a FIFO never blocks."""
     import json
+    import os
+    import stat
     out = {}
     foreign = _foreign_root(manifest)
     try:
-        lines = pathlib.Path(manifest).read_text(encoding="utf-8").splitlines()
+        fd = os.open(str(manifest), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         return out
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return out
+        with os.fdopen(fd, "r", encoding="utf-8", errors="replace") as fh:
+            fd = -1
+            lines = fh.read().splitlines()
+    except OSError:
+        return out
+    finally:
+        if fd >= 0:
+            os.close(fd)
     for line in lines:
         try:
             e = json.loads(line)

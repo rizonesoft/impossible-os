@@ -796,10 +796,13 @@ def test_fifo_stop_ledger_fails_promptly_on_read_and_append(tmp_path: Path):
         lane_bus._import_stops(review_pin, manifest, [{"todo": "todo/a.md", "section": 1, "trigger": "plateau"}])
     assert time.monotonic() - t2 < 1.0
 
-    # Worker manifest replaced by a FIFO fails promptly in both _section_jobs and _validate_astra_receipts.
+    # Worker manifest replaced by a FIFO fails promptly in _section_jobs and cleared_redesigns.
     w_manifest = rev / "worker-manifest.jsonl"
     os.mkfifo(w_manifest)
     t3 = time.monotonic()
     with pytest.raises(lane_bus.BusError, match="not a regular file"):
         lane_bus._section_jobs(w_manifest, "todo/a.md", "1", review_pin)
     assert time.monotonic() - t3 < 1.0
+    t4 = time.monotonic()
+    assert review_pin.cleared_redesigns(w_manifest, "todo/a.md", 1, review_pin.load_pin()) == {}
+    assert time.monotonic() - t4 < 1.0
