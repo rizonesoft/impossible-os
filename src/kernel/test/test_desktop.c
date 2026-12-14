@@ -4011,6 +4011,55 @@ static void test_input_ctrl_c_overflow_wrap_and_dispatch_rc(void)
                    "serial-boundary: subsequent 'k' delivers intact");
     TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)(uint8_t)'\n',
                    "serial-boundary: subsequent Enter delivers intact");
+    /* Live degraded-mode deferred-dispatch serial boundary:
+     * 1) Pending prefix in s_key_evt_ring + state 1 overflow (no compositor
+     *    drain called): keyboard_trygetchar() must drain prefix FIFO BEFORE
+     *    emitting 0x03, never emitting 0x03 ahead of accepted prefix bytes.
+     * 2) Pending state-2 cancellation in s_key_evt_ring (no compositor drain
+     *    called): keyboard_trygetchar() must drain and return 0x03 BEFORE
+     *    returning 0 to serial fallback. */
+    {
+        s_mock_term_fail_create = 1;
+        s_bp_mock_shell_pid = 200u;
+        terminal_test_set_shell_ops((int (*)(void))0, bp_mock_shell_is_alive,
+                                    (void (*)(uint32_t))0);
+        terminal_test_set_window_creator(mock_term_create_window);
+        TEST_KLOG_EXPECT("TERM", "Failed to create window");
+        (void)terminal_open();
+        s_mock_term_fail_create = 0;
+        terminal_register_shell_pid(200u);
+        input_set_live_desktop(1);
+        for (k = 0; k < KB_BUFFER_SIZE - 3; k++)
+            (void)keyboard_console_push('d'); /* 1021 bytes, 2 free */
+        keyboard_inject_scancode(0x1Eu); /* 'a' queued (deferred) */
+        keyboard_inject_scancode(0x30u); /* 'b' queued (deferred) */
+        keyboard_inject_scancode(0x2Eu); /* 'c' rejected -> state 1 */
+        for (k = 0; k < KB_BUFFER_SIZE - 3; k++)
+            (void)keyboard_trygetchar(); /* drain filler; 'a','b' still queued */
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)(uint8_t)'a',
+                       "live-degraded: queued 'a' delivered before 0x03 cancel");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)(uint8_t)'b',
+                       "live-degraded: queued 'b' delivered before 0x03 cancel");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)3u,
+                       "live-degraded: 0x03 emitted after prefix before serial fallback");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)0,
+                       "live-degraded: returns 0 only after 0x03 cancel");
+        /* Case 2: state-2 pending cancellation deferred in s_key_evt_ring */
+        for (k = 0; k < KB_BUFFER_SIZE - 1; k++)
+            (void)keyboard_console_push('e'); /* 1023 bytes, 0 free */
+        keyboard_inject_scancode(0x2Eu); /* 'c' rejected -> state 1 */
+        for (k = 0; k < KB_BUFFER_SIZE - 2; k++)
+            (void)keyboard_trygetchar(); /* 1 'e' left, 1022 free */
+        keyboard_inject_scancode(0x1Cu); /* Enter -> state 2 cancel queued (deferred!) */
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)(uint8_t)'e',
+                       "live-degraded state-2: last 'e' drained first");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)3u,
+                       "live-degraded state-2: deferred 0x03 delivered before returning 0 to serial");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)0,
+                       "live-degraded state-2: returns 0 cleanly after deferred 0x03");
+        terminal_test_set_window_creator((int (*)(void))0);
+        input_set_live_desktop(0);
+    }
     {
         struct key_event ev_q = { 0x10u, 'q', 0u, 1u, 0u };
         for (k = 0; k < KB_BUFFER_SIZE - 1; k++)

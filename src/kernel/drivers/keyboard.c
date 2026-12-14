@@ -1098,30 +1098,55 @@ char keyboard_trygetchar(void)
      * compositor is not active (early boot, headless mode, pre-desktop tests). */
     input_drain_key_events_on_demand();
 
-    /* Lock order: s_key_evt_lock -> kb_lock. If the console ring is now empty
-     * after draining an accepted prefix while an overflow-damaged line remains
-     * uncancelled, emit 0x03 (Ctrl+C) BEFORE returning 0 so shared stdin
-     * callers (syscall.c / nt_syscall.c) never fall through to serial input
-     * with a truncated command still in readline(). */
-    spin_lock_irqsave(&s_key_evt_lock, &flags);
-    spin_lock(&kb_lock);
-    if (kb_head == kb_tail) {
-        spin_unlock(&kb_lock);
-        if (s_console_line_damaged == 1u &&
-            (int64_t)(s_console_damage_seq - s_console_cleared_seq) > 0) {
-            s_console_cleared_seq = s_console_damage_seq;
-            s_console_line_damaged = 0u;
+    /* Lock order: s_key_evt_lock -> kb_lock. If the console ring is empty while
+     * an overflow-damaged console line remains uncancelled:
+     * - If queued shell events (accepted prefix bytes or a pending 0x03 cancel)
+     *   are still waiting in s_key_evt_ring (e.g. live degraded mode before
+     *   the next compositor frame), drain them in FIFO order first so prefix
+     *   bytes are never overtaken by an early 0x03 and a deferred state-2
+     *   cancellation never misses the serial-fallback deadline.
+     * - Once all accepted prefix bytes are drained and no queued cancellation
+     *   remains, emit 0x03 BEFORE returning 0 so syscall.c / nt_syscall.c
+     *   never fall through to serial_trygetchar() with a truncated line. */
+    for (;;) {
+        int need_drain = 0;
+        spin_lock_irqsave(&s_key_evt_lock, &flags);
+        spin_lock(&kb_lock);
+        if (kb_head != kb_tail) {
+            c = kb_buffer[kb_tail];
+            kb_tail = (kb_tail + 1) % KB_BUFFER_SIZE;
+            spin_unlock(&kb_lock);
             spin_unlock_irqrestore(&s_key_evt_lock, flags);
-            return (char)3;
+            return c;
+        }
+        spin_unlock(&kb_lock);
+        if ((int64_t)(s_console_damage_seq - s_console_cleared_seq) > 0) {
+            if (s_key_evt_shell_chars > 0u) {
+                need_drain = 1;
+            } else {
+                s_console_cleared_seq = s_console_damage_seq;
+                s_console_line_damaged = 0u;
+                spin_unlock_irqrestore(&s_key_evt_lock, flags);
+                return (char)3;
+            }
         }
         spin_unlock_irqrestore(&s_key_evt_lock, flags);
-        return 0;
+        if (!need_drain)
+            return 0;
+        if (input_drain_key_events() == 0) {
+            /* No queued events could be drained (e.g. in-flight reservation);
+             * emit 0x03 if still damaged and empty, else return 0. */
+            spin_lock_irqsave(&s_key_evt_lock, &flags);
+            if ((int64_t)(s_console_damage_seq - s_console_cleared_seq) > 0) {
+                s_console_cleared_seq = s_console_damage_seq;
+                s_console_line_damaged = 0u;
+                spin_unlock_irqrestore(&s_key_evt_lock, flags);
+                return (char)3;
+            }
+            spin_unlock_irqrestore(&s_key_evt_lock, flags);
+            return 0;
+        }
     }
-    c = kb_buffer[kb_tail];
-    kb_tail = (kb_tail + 1) % KB_BUFFER_SIZE;
-    spin_unlock(&kb_lock);
-    spin_unlock_irqrestore(&s_key_evt_lock, flags);
-    return c;
 }
 
 int keyboard_console_push(char c)
