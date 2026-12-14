@@ -4952,8 +4952,8 @@ static void test_sched_per_thread_simd_isolation_preempt(void)
 
 struct nm_fail_ctx {
     event_t   go_ev;
-    event_t   mapped_ev;
     event_t   enter_ev;
+    volatile uint32_t mapped_flag;
     volatile uint32_t reached_after;
     uint32_t  init_fcw;
     uint32_t  init_mxcsr;
@@ -5013,17 +5013,14 @@ static void test_nm_ring3_fail_task(void)
     event_wait(&ctx->go_ev);
 
     root = vmm_create_user_pml4();
-    if (!root) {
-        event_set(&ctx->mapped_ev);
+    if (!root)
         task_exit(-3);
-    }
     code_phys = pmm_alloc_frame();
     stack_phys = pmm_alloc_frame();
     if (!code_phys || !stack_phys) {
         if (code_phys) pmm_free_frame(code_phys);
         if (stack_phys) pmm_free_frame(stack_phys);
         vmm_destroy_user_pml4(root);
-        event_set(&ctx->mapped_ev);
         task_exit(-4);
     }
 
@@ -5038,14 +5035,12 @@ static void test_nm_ring3_fail_task(void)
         pmm_free_frame(code_phys);
         pmm_free_frame(stack_phys);
         vmm_destroy_user_pml4(root);
-        event_set(&ctx->mapped_ev);
         task_exit(-5);
     }
     if (vmm_map_user_leaf(root, 0x8FC000ULL, stack_phys,
                           VMM_USER_RW | VMM_FLAG_PAGE_OWNED) != 0) {
         pmm_free_frame(stack_phys);
         vmm_destroy_user_pml4(root);
-        event_set(&ctx->mapped_ev);
         task_exit(-5);
     }
 
@@ -5055,7 +5050,7 @@ static void test_nm_ring3_fail_task(void)
     self->cr3 = root;
     /* Let parent verify live PMM ownership and arm locked PMM release tracking
      * before entering CPL 3 and triggering #NM OOM teardown. */
-    event_set(&ctx->mapped_ev);
+    __atomic_store_n(&ctx->mapped_flag, 1u, __ATOMIC_RELEASE);
     event_wait(&ctx->enter_ev);
     /* Build the complete IRETQ frame under CLI before SWAPGS so SWAPGS sits
      * immediately adjacent to IRETQ (matching isr_stubs.asm return ordering). */
@@ -5290,7 +5285,6 @@ static void test_sched_xsave_alloc_failure_fail_closed(void)
 
         memset(&c_r3, 0, sizeof(c_r3));
         event_init(&c_r3.go_ev, "nm_r3_go", EVENT_MANUAL_RESET, 0);
-        event_init(&c_r3.mapped_ev, "nm_r3_map", EVENT_MANUAL_RESET, 0);
         event_init(&c_r3.enter_ev, "nm_r3_ent", EVENT_MANUAL_RESET, 0);
         __atomic_store_n(&s_nm_main_ctx, &c_r3, __ATOMIC_RELEASE);
 
@@ -5298,9 +5292,16 @@ static void test_sched_xsave_alloc_failure_fail_closed(void)
         TEST_ASSERT(cpid > 0, "created isolated ring-3 task for user #NM OOM");
         if (cpid > 0) {
             struct task *ct = task_get_by_pid((uint32_t)cpid);
+            uint32_t map_yields;
             TEST_ASSERT(ct != (struct task *)0, "resolved ring-3 child task pointer");
             event_set(&c_r3.go_ev);
-            event_wait(&c_r3.mapped_ev);
+            for (map_yields = 0u; map_yields < 100000u; map_yields++) {
+                if (__atomic_load_n(&c_r3.mapped_flag, __ATOMIC_ACQUIRE) != 0u)
+                    break;
+                if (ct && __atomic_load_n(&ct->state, __ATOMIC_ACQUIRE) == TASK_DEAD)
+                    break;
+                yield();
+            }
             TEST_ASSERT(c_r3.r3_code_phys != 0u && c_r3.r3_stack_phys != 0u &&
                         c_r3.r3_root_phys != 0u,
                         "ring-3 child recorded its physical code, stack, and PML4 frames");
@@ -5362,8 +5363,10 @@ static void test_sched_xsave_alloc_failure_fail_closed(void)
 }
 
 struct xsave_life_ctx {
-    event_t  ready_ev;
+    event_t  start_ev;
     event_t  release_ev;
+    uint32_t wait_start;
+    volatile uint32_t ready_flag;
     uint64_t area_addr;
     uint32_t pages;
     uint32_t fpu_used;
@@ -5374,10 +5377,27 @@ struct xsave_life_ctx {
     uint32_t pages_allocated_in_pmm;
 };
 
+static int test_xsave_wait_ready_or_dead(struct xsave_life_ctx *ctx,
+                                         struct thread *thr)
+{
+    uint32_t yields;
+    for (yields = 0u; yields < 100000u; yields++) {
+        if (__atomic_load_n(&ctx->ready_flag, __ATOMIC_ACQUIRE) != 0u)
+            return 1;
+        if (thr && __atomic_load_n(&thr->state, __ATOMIC_ACQUIRE) == THREAD_DEAD)
+            return 0;
+        yield();
+    }
+    return __atomic_load_n(&ctx->ready_flag, __ATOMIC_ACQUIRE) != 0u;
+}
+
 static void test_xsave_life_worker(void *arg)
 {
     struct xsave_life_ctx *ctx = (struct xsave_life_ctx *)arg;
     struct thread *self = thread_current();
+
+    if (ctx->wait_start)
+        event_wait(&ctx->start_ev);
 
     ctx->init_fcw   = (uint32_t)test_fpu_read_fcw();
     ctx->init_mxcsr = test_fpu_read_mxcsr();
@@ -5397,7 +5417,7 @@ static void test_xsave_life_worker(void *arg)
                 ctx->pages_allocated_in_pmm++;
         }
     }
-    event_set(&ctx->ready_ev);
+    __atomic_store_n(&ctx->ready_flag, 1u, __ATOMIC_RELEASE);
     event_wait(&ctx->release_ev);
     thread_exit(0);
 }
@@ -5406,21 +5426,24 @@ static void test_sched_xsave_lifecycle_and_slot_reuse(void)
 {
     extern struct cpu_features g_cpu;
     struct task *cur = task_current();
-    struct xsave_life_ctx c1, c2;
+    struct xsave_life_ctx c1, c2, c3;
     uint32_t expected_size = g_cpu.xsave_size_max ? g_cpu.xsave_size_max : 512u;
     uint32_t expected_pages = (expected_size + 4095u) / 4096u;
     uint64_t live0, frees0;
     uint32_t nalloc1 = 0u, nalloc2 = 0u;
     int released1 = 0, released2 = 0;
-    int tid1, tid2;
+    int ready1 = 0, ready2 = 0, ready3 = 0;
+    int tid1, tid2, tid3;
 
     memset(&c1, 0, sizeof(c1));
     memset(&c2, 0, sizeof(c2));
-    event_init(&c1.ready_ev, "xs_rdy1", EVENT_MANUAL_RESET, 0);
+    memset(&c3, 0, sizeof(c3));
     event_init(&c1.release_ev, "xs_rel1", EVENT_MANUAL_RESET, 0);
-    event_init(&c2.ready_ev, "xs_rdy2", EVENT_MANUAL_RESET, 0);
     event_init(&c2.release_ev, "xs_rel2", EVENT_MANUAL_RESET, 0);
+    event_init(&c3.start_ev,   "xs_str3", EVENT_MANUAL_RESET, 0);
+    event_init(&c3.release_ev, "xs_rel3", EVENT_MANUAL_RESET, 0);
     c1.dirty_mxcsr = 0x7F80u;
+    c3.wait_start  = 1u;
 
     live0  = sched_test_xsave_live_pages();
     frees0 = sched_test_xsave_free_events();
@@ -5428,8 +5451,8 @@ static void test_sched_xsave_lifecycle_and_slot_reuse(void)
     tid1 = kthread_create(test_xsave_life_worker, &c1, 0);
     TEST_ASSERT(tid1 > 0, "created lifecycle thread 1");
     if (tid1 > 0) {
-        event_wait(&c1.ready_ev);
-        if (c1.area_addr && c1.pages > 0u) {
+        ready1 = test_xsave_wait_ready_or_dead(&c1, &cur->threads[tid1]);
+        if (ready1 && c1.area_addr && c1.pages > 0u) {
             uintptr_t p1 = mm_hhdm_to_phys((const void *)(uintptr_t)c1.area_addr);
             uint32_t pi;
             pmm_test_track_begin();
@@ -5438,10 +5461,11 @@ static void test_sched_xsave_lifecycle_and_slot_reuse(void)
         }
         event_set(&c1.release_ev);
         TEST_ASSERT_EQ((uint64_t)thread_join((uint32_t)tid1), 0u, "lifecycle thread 1 joined");
-        if (c1.area_addr && c1.pages > 0u)
+        if (ready1 && c1.area_addr && c1.pages > 0u)
             released1 = pmm_test_track_end(&nalloc1);
     }
 
+    TEST_ASSERT_EQ((uint64_t)ready1, 1u, "lifecycle thread 1 reached ready barrier");
     TEST_ASSERT(c1.area_addr != 0u, "thread 1 allocated per-thread XSAVE area");
     TEST_ASSERT_EQ(c1.area_addr & 63u, 0u, "per-thread XSAVE area is 64-byte aligned");
     TEST_ASSERT_EQ((uint64_t)c1.pages, (uint64_t)expected_pages,
@@ -5474,8 +5498,8 @@ static void test_sched_xsave_lifecycle_and_slot_reuse(void)
     TEST_ASSERT_EQ((uint64_t)tid2, (uint64_t)tid1,
                    "lifecycle thread 2 reused the exact reaped thread slot");
     if (tid2 > 0) {
-        event_wait(&c2.ready_ev);
-        if (c2.area_addr && c2.pages > 0u) {
+        ready2 = test_xsave_wait_ready_or_dead(&c2, &cur->threads[tid2]);
+        if (ready2 && c2.area_addr && c2.pages > 0u) {
             uintptr_t p2 = mm_hhdm_to_phys((const void *)(uintptr_t)c2.area_addr);
             uint32_t pi;
             pmm_test_track_begin();
@@ -5484,9 +5508,10 @@ static void test_sched_xsave_lifecycle_and_slot_reuse(void)
         }
         event_set(&c2.release_ev);
         TEST_ASSERT_EQ((uint64_t)thread_join((uint32_t)tid2), 0u, "lifecycle thread 2 joined");
-        if (c2.area_addr && c2.pages > 0u)
+        if (ready2 && c2.area_addr && c2.pages > 0u)
             released2 = pmm_test_track_end(&nalloc2);
     }
+    TEST_ASSERT_EQ((uint64_t)ready2, 1u, "lifecycle thread 2 reached ready barrier");
     TEST_ASSERT_EQ((uint64_t)c2.pages_allocated_in_pmm, (uint64_t)expected_pages,
                    "all physical XSAVE frames of worker 2 were owned in PMM while running");
     TEST_ASSERT_EQ((uint64_t)nalloc2, (uint64_t)expected_pages,
@@ -5501,6 +5526,39 @@ static void test_sched_xsave_lifecycle_and_slot_reuse(void)
                    "joining worker 2 returned its exact XSAVE pages to PMM");
     TEST_ASSERT_EQ(sched_test_xsave_free_events(), frees0 + 2u,
                    "joining worker 2 executed pmm_free_run for its XSAVE area");
+
+    /* Exercise early-death path: inject scoped XSAVE OOM before the worker
+     * reaches its ready barrier and verify the parent observes THREAD_DEAD
+     * without hanging and completes thread_join cleanup cleanly. */
+    tid3 = kthread_create(test_xsave_life_worker, &c3, 0);
+    TEST_ASSERT(tid3 > 0, "created early-death lifecycle thread 3");
+    if (tid3 > 0) {
+        int32_t st3;
+        TEST_ASSERT_EQ((uint64_t)klog_watch_expect_thread(
+                           "sched", "nm_handler: XSAVE alloc failed",
+                           &cur->threads[tid3], __FILE__, __LINE__),
+                       (uint64_t)KLOG_WATCH_OK,
+                       "registered thread-scoped #NM LOG_ERROR expectation for early-death worker");
+        sched_test_fail_next_xsave_alloc(&cur->threads[tid3], 2u);
+        event_set(&c3.start_ev);
+        ready3 = test_xsave_wait_ready_or_dead(&c3, &cur->threads[tid3]);
+        event_set(&c3.release_ev);
+        st3 = thread_join((uint32_t)tid3);
+        TEST_ASSERT_EQ((uint64_t)sched_test_xsave_fail_remaining(), 0u,
+                       "early-death worker consumed both XSAVE OOM injections");
+        sched_test_fail_next_xsave_alloc((struct thread *)0, 0u);
+        TEST_ASSERT_EQ((uint64_t)ready3, 0u,
+                       "parent observed early worker death before ready barrier without hanging");
+        TEST_ASSERT_EQ((uint64_t)(uint32_t)st3, (uint64_t)(uint32_t)(-1),
+                       "early-death worker exited with -1 on XSAVE OOM");
+        if ((uint32_t)tid3 < THREAD_MAX) {
+            TEST_ASSERT(cur->threads[tid3].xsave_area == (void *)0 &&
+                        cur->threads[tid3].fpu_used == 0u,
+                        "early-death worker slot cleaned up with no leaked XSAVE state");
+        }
+        TEST_ASSERT_EQ(sched_test_xsave_live_pages(), live0,
+                       "early-death worker left live XSAVE page count unchanged");
+    }
 }
 
 struct pkru_iso_ctx {
