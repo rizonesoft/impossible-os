@@ -1589,7 +1589,8 @@ static void test_uia_custom_subtrees_churn_and_rollback(void)
         TEST_ASSERT_EQ(ln.x, 140, "full moved nested leaf x");
         TEST_ASSERT_EQ(ln.y, 195, "full moved nested leaf y");
 
-        /* Resize path: resize w2, target rebuild invalidates nested custom geometry */
+        /* Resize path: resize w2, target rebuild invalidates nested custom geometry;
+         * republishing ONLY the parent menu must NOT make the stale child visible again. */
         wm_resize_window(w2, 260u, 190u);
         ui_access_rebuild_window(w2);
         TEST_ASSERT_EQ(ui_access_get_node(w2_menu, &mn), UI_ACCESS_OK, "get resized menu");
@@ -1598,6 +1599,30 @@ static void test_uia_custom_subtrees_churn_and_rollback(void)
                     (mn.states & UI_STATE_OFFSCREEN) != 0u, "resized menu invalidated");
         TEST_ASSERT((ln.states & UI_STATE_UNAVAILABLE) != 0u &&
                     (ln.states & UI_STATE_OFFSCREEN) != 0u, "resized nested leaf invalidated");
+        {
+            ui_node_desc_t mp;
+            memset(&mp, 0, sizeof(mp));
+            mp.parent_id = w2_id;
+            mp.owner_kind = UI_OWNER_CUSTOM;
+            mp.window_handle = w2;
+            mp.window_gen = g2;
+            mp.item_id = 41010;
+            mp.item_gen = 1u;
+            mp.role = UI_ROLE_MENU;
+            mp.states = UI_STATE_VISIBLE | UI_STATE_ENABLED;
+            mp.x = 135; mp.y = 175; mp.w = 90; mp.h = 65;
+            mp.name = "W2Menu";
+            TEST_ASSERT_EQ(ui_access_upsert_node(&mp, (ui_node_id_t *)0), UI_ACCESS_OK,
+                           "republish resized parent menu only");
+            TEST_ASSERT_EQ(ui_access_get_node(w2_menu, &mn), UI_ACCESS_OK, "get republished menu");
+            TEST_ASSERT_EQ(ui_access_get_node(w2_leaf, &ln), UI_ACCESS_OK, "get stale child after parent republish");
+            TEST_ASSERT((mn.states & UI_STATE_VISIBLE) != 0u &&
+                        (mn.states & UI_STATE_UNAVAILABLE) == 0u, "republished parent menu is visible");
+            TEST_ASSERT((ln.states & UI_STATE_UNAVAILABLE) != 0u &&
+                        (ln.states & UI_STATE_OFFSCREEN) != 0u &&
+                        (ln.states & UI_STATE_VISIBLE) == 0u,
+                        "stale child remained unavailable after parent-only republish");
+        }
 
         TEST_ASSERT_EQ(ui_access_remove_subtree(w2_menu), UI_ACCESS_OK, "clean w2 custom subtree");
         TEST_ASSERT_EQ(ui_access_remove_subtree(post_move_item), UI_ACCESS_OK, "clean post-move item");

@@ -77,13 +77,23 @@ Create the canonical semantic tree that turns windows and controls into accessib
 
 - [/] [plan] Window focus changes can leave a background control semantically focused
   - P2, plan pass at `7af602d64`, `src/desktop/controls.c:835-850`
-  - Resolution: `ui_access_rebuild_tree()` reconciles control focus against `wm_snapshot_focused_target()` visible non-minimized window generation; covered by `test_uia_focus_reconciliation_across_windows`.
+  - Resolution: `ui_access_rebuild_tree()` reconciles control focus against `wm_snapshot_focused_target()` visible non-minimized window generation; covered by cross-window focus assertions in `test_uia_focus_minimize_dialog_and_actions`.
 - [/] [plan] The existing textbox has no accessible name source
   - P2, plan pass at `7af602d64`, `src/desktop/gallery.c:149-152`
   - Resolution: Added `ctrl_set_accessible_name()` and kept `UI_ROLE_TEXTBOX` name independent of live editable value text; covered by `test_uia_textbox_name_stable_across_value_edits` (Gallery call-site wiring pending `gallery.c` lease release from `TODO-08` §1).
 - [/] [plan] Command Prompt remains an opaque window without a text provider
   - P2, plan pass at `7af602d64`, `src/desktop/terminal.c:1047-1064`
   - Resolution: Added `ui_access_register_text_provider()` invoked outside `s_uia_lock` and `UI_ROLE_TEXT_SURFACE` publication; covered by `test_uia_text_surface_provider_and_lifecycle` (Terminal call-site wiring pending `terminal.c` lease release from `TODO-08` §1).
+
+- [/] Updating a resized custom parent makes stale descendants visible again
+  - P2, completion pass at `815bde6a4`, `src/desktop/ui_access_tree.c:2915-2918`
+  - Resolution: `ui_access_upsert_node()` now compares each custom descendant's recorded `owner_w`/`owner_h` against `live_win_slot` during subtree state propagation so stale descendants stay `UI_STATE_UNAVAILABLE | UI_STATE_OFFSCREEN` until republished; covered by parent-only republish regression in `test_uia_custom_subtrees_churn_and_rollback`.
+- [/] Canonical window descriptions and inventory IDs have no publication path
+  - P3, completion pass at `815bde6a4`, `src/desktop/ui_access_tree.c:1344-1397`
+  - Resolution: Explicitly tracked alongside displayed window captions in §7 (`wm.h`/`wm.c` leased by `TODO-08` §1 on `main`).
+- [/] The focus resolution cites a nonexistent regression
+  - P3, completion pass at `815bde6a4`, `todo/08-graphics-ui/TODO-07-ui-accessibility-automation-ime.md:78-80`
+  - Resolution: Updated line 80 to cite `test_uia_focus_minimize_dialog_and_actions`.
 
 ## 2. Provider/Query API, Focus/Hit-Test Lookup, and Accessibility Events
 
@@ -179,9 +189,9 @@ Section 1 (Semantic Node Tree, Roles, States, Values, and Action Descriptors) st
 - [ ] Production desktop never publishes the semantic tree
   - P2, round pass at `4d219d89c`, `todo/08-graphics-ui/TODO-07-ui-accessibility-automation-ime.md:69-84`
   - Recommendation: Wire initialization and refresh into the desktop lifecycle, name Gallery's textbox, and register and retire Terminal's provider against its window generation. Verify the real desktop focus and teardown sequence.
-- [ ] Window nodes still discard displayed captions
-  - P2, round pass at `4d219d89c`, `src/desktop/ui_access_tree.c:1179-1186`
-  - Recommendation: Capture an owned title in the coherent WM snapshot and use the fallback only for empty titles. Assert caption equality through full and partial rebuilds.
+- [ ] Window nodes still discard displayed captions, descriptions, and inventory IDs
+  - P2, round pass at `4d219d89c`, `src/desktop/ui_access_tree.c:1179-1186` (extended at completion `815bde6a4` for `description` and `inventory_id`)
+  - Recommendation: Capture owned title, description, and inventory_id in the coherent WM snapshot (`wm.h`/`wm.c`) and use the fallback only for empty titles. Assert caption, description, and inventory_id preservation through full and partial rebuilds.
 
 ---
 

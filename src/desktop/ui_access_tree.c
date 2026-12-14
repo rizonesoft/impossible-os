@@ -2913,9 +2913,22 @@ int ui_access_upsert_node(const ui_node_desc_t *desc, ui_node_id_t *out_id)
                 continue;
             pslot_i = uia_find_slot_locked(s_uia->nodes[cslot_i].parent_id);
             if (pslot_i >= 0 && s_uia->nodes[cslot_i].owner_kind == UI_OWNER_CUSTOM) {
-                uia_apply_effective_custom_state(&s_uia->nodes[cslot_i],
-                                                 &s_uia->node_meta[cslot_i],
-                                                 &s_uia->nodes[pslot_i], 0);
+                ui_node_t *cn_i = &s_uia->nodes[cslot_i];
+                const uia_custom_meta_t *cm_i = &s_uia->node_meta[cslot_i];
+                int desc_geom_mismatch = 0;
+                if (cm_i->has_owner_geom && cn_i->window_handle >= 0 &&
+                    cn_i->window_handle < WM_MAX_WINDOWS && cn_i->window_gen != 0u) {
+                    int16_t wslot_i = s_uia->live_win_slot[cn_i->window_handle];
+                    if (wslot_i >= 0 && s_uia->nodes[wslot_i].active &&
+                        s_uia->nodes[wslot_i].owner_kind == UI_OWNER_WINDOW &&
+                        s_uia->nodes[wslot_i].window_gen == cn_i->window_gen &&
+                        (s_uia->nodes[wslot_i].w != cm_i->owner_w ||
+                         s_uia->nodes[wslot_i].h != cm_i->owner_h)) {
+                        desc_geom_mismatch = 1;
+                    }
+                }
+                uia_apply_effective_custom_state(cn_i, cm_i,
+                                                 &s_uia->nodes[pslot_i], desc_geom_mismatch);
             }
             ch = s_uia->nodes[cslot_i].first_child_id;
             ch_cnt = 0u;
