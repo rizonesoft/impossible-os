@@ -41,6 +41,7 @@
 #include "kernel/types.h"
 #include "kernel/sched/event.h"
 #include "kernel/ob/ob.h"
+#include "kernel/ob/ob_file.h"
 #include "kernel/ob/ob_ns.h"
 #include "kernel/ob/ob_mutex.h"
 #include "kernel/ob/ob_process.h"
@@ -4444,6 +4445,57 @@ out_free:
     }
 }
 
+/* Regression: cancellation-safe last-handle FILE_OBJECT close via embedded
+ * FILE_OBJECT::close_work (workqueue_enqueue_item) succeeds even when sys_wq's
+ * 64-node shared pool is completely exhausted, completes synchronously, and
+ * never double-dereferences or leaks the handle slot. */
+static void test_sched_async_file_close_pool_exhausted_and_once(void)
+{
+    struct task *cur = task_current();
+    FILE_OBJECT *fo = NULL;
+    HANDLE h;
+    uint64_t wqf;
+    work_item_t *saved_free = NULL;
+    int rc;
+
+    if (!cur || !ObpFileType || !sys_wq) {
+        TEST_ASSERT(0, "async file close test prerequisites ready");
+        return;
+    }
+
+    fo = (FILE_OBJECT *)ob_alloc_object(ObpFileType);
+    TEST_ASSERT(fo != (FILE_OBJECT *)0, "ob_alloc_object(ObpFileType) succeeded");
+    if (!fo)
+        return;
+    fo->pipe_id = -1;
+    fo->vfs_node = NULL;
+
+    h = ObpAllocateHandle(&cur->handle_table, fo, 0x001F01FFu, 0);
+    /* Drop creation ref so the handle slot holds the sole reference. */
+    ObDereferenceObject(fo);
+    TEST_ASSERT(h >= 0, "ObpAllocateHandle for FILE_OBJECT succeeded");
+    if (h < 0)
+        return;
+
+    /* Exhaust sys_wq's 64-node shared pool before closing the file handle. */
+    spin_lock_irqsave((spinlock_t *)&sys_wq->lock_flag, &wqf);
+    saved_free = sys_wq->free_head;
+    sys_wq->free_head = (work_item_t *)0;
+    spin_unlock_irqrestore((spinlock_t *)&sys_wq->lock_flag, wqf);
+
+    rc = ObpFreeHandle(&cur->handle_table, h);
+
+    spin_lock_irqsave((spinlock_t *)&sys_wq->lock_flag, &wqf);
+    sys_wq->free_head = saved_free;
+    spin_unlock_irqrestore((spinlock_t *)&sys_wq->lock_flag, wqf);
+
+    TEST_ASSERT_EQ(rc, 0, "ObpFreeHandle(FILE_OBJECT) succeeded with exhausted sys_wq pool");
+    TEST_ASSERT(ObpLookupHandle(&cur->handle_table, h) == (HANDLE_TABLE_ENTRY *)0,
+                "closed FILE_OBJECT handle slot is cleared");
+    TEST_ASSERT(thread_current()->pending_close_req == (void *)0,
+                "pending_close_req cleared cleanly after synchronous async close");
+}
+
 void test_register_sched(void)
 {
     test_suite_register_cat("Sched: workqueue caller-owned items",
@@ -4662,6 +4714,9 @@ void test_register_sched(void)
                             TEST_CAT_SCHED);
     test_suite_register_cat("Sched: 513-mutex intact cycle PI withdrawal deboost",
                             test_sched_unbounded_cyclic_pi_deboost,
+                            TEST_CAT_SCHED);
+    test_suite_register_cat("Sched: async file close with exhausted sys_wq pool",
+                            test_sched_async_file_close_pool_exhausted_and_once,
                             TEST_CAT_SCHED);
 }
 
