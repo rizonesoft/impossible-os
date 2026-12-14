@@ -2044,15 +2044,16 @@ class SubreaperShimReaper(unittest.TestCase):
                     raise subprocess.TimeoutExpired(["fake"], timeout or 0)
 
             r_budget = 4.0
+            killpg_sigs = []
             with mock.patch.object(bc, "_spawn_supervised", return_value=FakeStalledProc()), \
-                 mock.patch.object(bc, "_proc_descendants", return_value=[]), \
+                 mock.patch.object(os, "killpg", side_effect=lambda p, s: killpg_sigs.append((p, s))), \
                  mock.patch.object(os, "kill", side_effect=lambda p, s: killed_sigs.append((p, s))), \
                  mock.patch.object(bc.time, "monotonic", side_effect=lambda: sim_r[0]):
                 with self.assertRaises(bc.ContractError) as ctx_r:
                     bc._run_bounded(["fake"], timeout=60, deadline=r_budget, label="stalled-sup")
             self.assertIn("timed out", str(ctx_r.exception))
             self.assertLessEqual(sim_r[0], r_budget + 1e-6)
-            self.assertTrue(any(sig == __import__("signal").SIGKILL for _, sig in killed_sigs))
+            self.assertTrue(any(sig == __import__("signal").SIGKILL for _, sig in killpg_sigs))
 
             # Delayed spawn (0.12s with 0.20s budget) in BOTH _run_bounded and _run_bounded_bytes
             # recomputes the communication budget after spawn and stays within the deadline.
@@ -2077,41 +2078,89 @@ class SubreaperShimReaper(unittest.TestCase):
                     return DelayedProc()
 
                 with mock.patch.object(bc, "_spawn_supervised", side_effect=delayed_spawn2), \
-                     mock.patch.object(bc, "_proc_descendants", return_value=[]), \
+                     mock.patch.object(os, "killpg", lambda _p, _s: None), \
                      mock.patch.object(os, "kill", lambda _p, _s: None), \
                      mock.patch.object(bc.time, "monotonic", side_effect=lambda: sim_d[0]):
                     with self.assertRaises(bc.ContractError):
                         runner(["fake"], timeout=60, deadline=0.20, label="delayed-spawn")
                 self.assertLessEqual(sim_d[0], 0.20 + 1e-6)
 
-            # Multiple stalled supervisors trigger ONE shared /proc traversal (not N), bounded by deadline.
-            sim_m = [0.0]
-            scan_calls = []
+            # Real process-group escalation: a live descendant spawned inside _spawn_supervised
+            # is terminated via O(1) os.killpg even when deadline has already expired (zero /proc scans).
+            import time
+            pid_file = root / "grandchild.pid"
+            real_proc = bc._spawn_supervised([
+                "sh", "-c", f"sleep 60 & echo $! > {pid_file}; wait",
+            ])
+            try:
+                t_wait = time.monotonic() + 5.0
+                while not pid_file.exists() or not pid_file.read_text().strip():
+                    if time.monotonic() > t_wait:
+                        break
+                    time.sleep(0.02)
+                gc_pid = int(pid_file.read_text().strip())
+                bc._reap_process_trees([real_proc], timeout=5.0, deadline=time.monotonic())
+                t_dead = time.monotonic() + 2.0
+                alive = True
+                while time.monotonic() < t_dead:
+                    try:
+                        os.kill(gc_pid, 0)
+                        time.sleep(0.02)
+                    except ProcessLookupError:
+                        alive = False
+                        break
+                self.assertFalse(alive, f"grandchild {gc_pid} survived O(1) killpg escalation")
+            finally:
+                try:
+                    os.killpg(real_proc.pid, __import__("signal").SIGKILL)
+                except ProcessLookupError:
+                    pass
 
-            class MultiStalledProc:
+            # Delayed-spawn parallel compiler batch stops launching once work_deadline expires
+            # and reaps already-launched supervisors without starting remaining TUs.
+            batch_src = root / "batch_src"
+            for rel in (bc.INPUTS["icon_store"], bc.INPUTS["irespack"],
+                        bc.INPUTS["cursor_driver"], bc.INPUTS["mkfs"],
+                        bc.INPUTS["icon_header"], bc.INPUTS["cursor_header"]):
+                p = batch_src / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("/* stub */\n")
+            (batch_src / "Makefile").write_text("GENERATED_HDRS :=\n")
+            sim_b = [0.0]
+            launched = []
+            reaped_batches = []
+
+            class BatchProc:
                 def __init__(self, pid):
                     self.pid = pid
                     self.stdout = None
                     self.stderr = None
-                    self.returncode = None
+                    self.returncode = 0
                 def poll(self): return None
-                def wait(self, timeout=None):
-                    if timeout is not None: sim_m[0] += timeout
-                    raise subprocess.TimeoutExpired(["fake"], timeout or 0)
+                def wait(self, timeout=None): return 0
 
-            def timed_descendants(pids, *, deadline=None):
-                scan_calls.append((list(pids) if not isinstance(pids, int) else [pids], deadline))
-                sim_m[0] += 0.005
-                return []
+            def fake_batch_spawn(*_a, **_kw):
+                sim_b[0] += 0.012
+                p = BatchProc(6000 + len(launched))
+                launched.append(p)
+                return p
 
-            stalled_procs = [MultiStalledProc(5000 + i) for i in range(4)]
-            with mock.patch.object(bc, "_proc_descendants", side_effect=timed_descendants), \
-                 mock.patch.object(os, "kill", lambda _p, _s: None), \
-                 mock.patch.object(bc.time, "monotonic", side_effect=lambda: sim_m[0]):
-                bc._reap_process_trees(stalled_procs, timeout=5.0, deadline=0.05)
-            self.assertEqual(len(scan_calls), 1)
-            self.assertEqual(len(scan_calls[0][0]), 4)
-            self.assertLessEqual(sim_m[0], 0.05 + 1e-6)
+            bc._TU_EXTRACT_CACHE.clear()
+            batch_env = {"HOST_CC": "cc", "OBJCOPY": "llvm-objcopy", "GENERATED_HDRS": "", "BUILD_DIR": "build"}
+            batch_tree = bc.Tree(batch_src, deadline=0.020)
+            with mock.patch.object(bc, "_makefile_build_env", return_value=batch_env), \
+                 mock.patch.object(bc, "_find_tool", return_value="/usr/bin/true"), \
+                 mock.patch.object(bc, "_tu_spec", return_value=(["cc"], [])), \
+                 mock.patch.object(bc, "_check_macro_redefinitions", return_value="d"), \
+                 mock.patch.object(bc, "_preprocessed_enum_members", return_value=["A"]), \
+                 mock.patch.object(bc, "_spawn_supervised", side_effect=fake_batch_spawn), \
+                 mock.patch.object(bc, "_reap_process_trees", side_effect=lambda ps, **kw: reaped_batches.append(list(ps))), \
+                 mock.patch.object(bc.time, "monotonic", side_effect=lambda: sim_b[0]):
+                with self.assertRaises(bc.ContractError) as ctx_b:
+                    bc._compile_extractors(batch_tree)
+            self.assertIn("deadline exceeded", str(ctx_b.exception))
+            self.assertEqual(len(launched), 2)
+            self.assertTrue(reaped_batches and len(reaped_batches[0]) == 2)
 
 
 if __name__ == "__main__":
