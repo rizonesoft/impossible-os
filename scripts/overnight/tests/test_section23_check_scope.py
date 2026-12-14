@@ -1339,5 +1339,98 @@ def test_post_commit_receipt_budget_reserves_reap_allowance(monkeypatch: pytest.
     assert 7.0 <= mod._receipt_lookup_budget() <= 8.0
 
 
+def test_sigterm_at_popen_spawn_boundary_still_reaps_child(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Delivering SIGTERM right at the Popen return boundary must be deferred until `proc` is
+    assigned, then unwind through `_stop_group(proc)` so no child survives."""
+    import signal
+
+    repo = _init_git_repo(tmp_path)
+    orig_popen = verify_tier.subprocess.Popen
+    spawned_pids: list[int] = []
+
+    def _popen_then_sigterm(*args, **kwargs):
+        p = orig_popen(*args, **kwargs)
+        spawned_pids.append(p.pid)
+        os.kill(os.getpid(), signal.SIGTERM)
+        return p
+
+    monkeypatch.setattr(verify_tier.subprocess, "Popen", _popen_then_sigterm)
+    with pytest.raises(SystemExit) as excinfo:
+        verify_tier._run_group([sys.executable, "-c", "import time; time.sleep(30)"], cwd=repo, timeout=10.0)
+    assert excinfo.value.code == 143
+    assert len(spawned_pids) == 1
+    with pytest.raises(ProcessLookupError):
+        os.kill(spawned_pids[0], 0)
+
+
+def test_pclock_run_with_group_timeout_counts_startup_against_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """Delayed Popen startup consumes the shared absolute deadline in `run_with_group_timeout`:
+    if startup already exhausts the budget, the worker is immediately killed and reaped without
+    granting another full timeout."""
+    import importlib.util
+    pclock_path = REPO / ".claude" / "hooks" / "_postcommit_lock.py"
+    spec = importlib.util.spec_from_file_location("pclock_s23_startup", pclock_path)
+    pclock = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pclock)
+
+    orig_popen = pclock.subprocess.Popen
+    spawned_pids: list[int] = []
+
+    def _slow_popen(*args, **kwargs):
+        time.sleep(0.25)
+        p = orig_popen(*args, **kwargs)
+        spawned_pids.append(p.pid)
+        return p
+
+    monkeypatch.setattr(pclock.subprocess, "Popen", _slow_popen)
+    t0 = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        pclock.run_with_group_timeout([sys.executable, "-c", "import time; time.sleep(30)"], 0.15)
+    elapsed = time.monotonic() - t0
+    assert elapsed < 2.0, f"delayed startup granted an extra timeout ({elapsed:.2f}s)"
+    assert len(spawned_pids) == 1
+    with pytest.raises(ProcessLookupError):
+        os.kill(spawned_pids[0], 0)
+
+
+def test_generated_only_launch_performs_single_candidate_walk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """`review_candidate.launch(..., meta_out=...)` on a generated-only dirty tree must run `_read()`
+    exactly once (no second full candidate walk)."""
+    repo = _init_git_repo(tmp_path)
+    (repo / "COUNT.md").write_text("1\n", encoding="utf-8")
+    (repo / "README.md").write_text(
+        "intro\n<!-- project:tests -->10 tests<!-- /project -->\nend\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", "COUNT.md", "README.md")
+    _git(repo, "commit", "-qm", "base generated files")
+
+    # Dirty both COUNT.md and the generated block of README.md.
+    (repo / "COUNT.md").write_text("2\n", encoding="utf-8")
+    (repo / "README.md").write_text(
+        "intro\n<!-- project:tests -->11 tests<!-- /project -->\nend\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.chdir(repo)
+    orig_read = review_candidate._read
+    read_calls = 0
+
+    def _counted_read(*args, **kwargs):
+        nonlocal read_calls
+        read_calls += 1
+        return orig_read(*args, **kwargs)
+
+    monkeypatch.setattr(review_candidate, "_read", _counted_read)
+    meta_out = tmp_path / "cand-meta.json"
+    review_candidate.launch(meta_out=str(meta_out))
+    assert read_calls == 1, f"expected single _read() walk, got {read_calls}"
+    meta = json.loads(meta_out.read_text(encoding="utf-8"))
+    assert meta["generated_only_dirty"] is True
+
+
+
 
 

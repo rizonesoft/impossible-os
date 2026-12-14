@@ -320,6 +320,15 @@ def _classify_dirty(top, status, head):
     return dirty_paths, overflow, True
 
 
+def _stat_sig(top, rel: bytes):
+    """Targeted non-following stat signature `(dev, ino, size, mtime_ns, mode)` for one path, or None."""
+    try:
+        st = os.lstat(os.path.join(os.fsencode(top), rel))
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_mode)
+
+
 def launch(exclude="", meta_out=""):
     """(HEAD, index, digest) of one candidate, for a launch row: HEAD and the index are read before and after
     the digest, and a commit or an index change meanwhile refuses, so the three name one candidate. HEAD is
@@ -338,16 +347,19 @@ def launch(exclude="", meta_out=""):
                           f"{err.decode(errors='replace').strip()})")
         return "staged-" + h.hexdigest()
     before = index()
+    readme_before = _stat_sig(top, b"README.md") if meta_out else None
     digest, head, _notes, status_read = _read(top, scope)
     meta = None
     if meta_out:
         dirty_paths, dirty_overflow, gen_only = _classify_dirty(top, status_read, head)
-        # Re-verify digest if we classified a dirty tree as generated-only so concurrent edits to
-        # README.md/other files between _read and _classify_dirty cannot slip past.
+        # Targeted stability check without repeating the full candidate walk: _classify_dirty only
+        # reads README.md beyond status_read, so verify README.md's stat signature matches before
+        # _read and HEAD did not move.
         if gen_only:
-            recheck_digest, recheck_head, _n2, _s2 = _read(top, scope)
-            if recheck_digest != digest or recheck_head != head:
-                raise Refused("the candidate changed while generated-only dirt was classified; run again")
+            if "README.md" in dirty_paths and _stat_sig(top, b"README.md") != readme_before:
+                raise Refused("README.md changed while generated-only dirt was classified; run again")
+            if _head(top) != head:
+                raise Refused("HEAD changed while generated-only dirt was classified; run again")
         meta = {
             "dirty_paths": dirty_paths,
             "dirty_overflow": dirty_overflow,

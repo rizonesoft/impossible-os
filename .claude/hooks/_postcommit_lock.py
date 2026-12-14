@@ -109,6 +109,7 @@ def run_with_group_timeout(argv, timeout_sec, env=None):
         if left <= 0.0:
             raise subprocess.TimeoutExpired(argv, 0)
         effective_timeout = min(effective_timeout, left)
+    abs_deadline = time.monotonic() + effective_timeout
 
     p = None
     pidfd: int | None = None
@@ -191,7 +192,10 @@ def run_with_group_timeout(argv, timeout_sec, env=None):
             in_critical = True
             if pending_sig is not None:
                 raise _TerminatedBySignal(pending_sig)
-            out, _err = p.communicate(timeout=effective_timeout)
+            comm_left = abs_deadline - time.monotonic()
+            if comm_left <= 0.0:
+                raise subprocess.TimeoutExpired(argv, effective_timeout)
+            out, _err = p.communicate(timeout=comm_left)
             completed_clean = True
         finally:
             in_critical = False

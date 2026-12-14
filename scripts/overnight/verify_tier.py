@@ -386,19 +386,31 @@ def _run_group(argv: list[str], cwd: Path, timeout: float, *,
 
     prev_term = None
     installed_term = False
+    in_spawn = False
+    term_received = False
     if threading.current_thread() is threading.main_thread():
         def _on_term(_signum, _frame):
-            raise SystemExit(143)
+            nonlocal term_received
+            term_received = True
+            if not in_spawn:
+                raise SystemExit(143)
         prev_term = signal.signal(signal.SIGTERM, _on_term)
         installed_term = True
     proc = None
     try:
+        # Defer SIGTERM across Popen so a signal arriving after child creation but before
+        # `proc` is assigned cannot escape `_stop_group(proc)` teardown.
+        in_spawn = True
         # A check in its own group so the budget stops it and its children as one; it is waited on here.
         proc = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                 env=env, pass_fds=pass_fds,
                                 start_new_session=True)  # LIFECYCLE-WAIVER: stopped with its group on expiry
+        in_spawn = False
+        if term_received:
+            raise SystemExit(143)
         out, err = proc.communicate(timeout=timeout)
     except BaseException:
+        in_spawn = False
         if proc is not None:
             # Ignore further SIGTERM during group teardown so cleanup always finishes and reaps.
             if installed_term:
