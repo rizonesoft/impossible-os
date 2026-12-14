@@ -1051,16 +1051,21 @@ def cleared_redesigns(manifest, todo, section, pin):
     return cleared_redesigns_in(rows, todo, section, pin, root=foreign)
 
 
-def active_stop_in(manifest, rows, todo, section, pin, root=None):
-    """Like active_stop(), but evaluates redesign clearance from pre-captured `rows` without reopening `manifest`."""
-    records = [r for r in stop_records(manifest, todo, section) if r.get("type") == "stop"]
-    if not records:
+def active_stop_from(records, rows, todo, section, pin, root=None):
+    """Determine the stop in force from pre-read stop `records` and pre-captured manifest `rows`."""
+    stop_recs = [r for r in records if isinstance(r, dict) and r.get("type") == "stop"]
+    if not stop_recs:
         return None
-    for r in reversed(records):
+    for r in reversed(stop_recs):
         if r.get("follow_up_only"):
             return r
     cleared = cleared_redesigns_in(rows, todo, section, pin, root=root)
-    return next((r for r in reversed(records) if r.get("trigger") not in cleared), None)
+    return next((r for r in reversed(stop_recs) if r.get("trigger") not in cleared), None)
+
+
+def active_stop_in(manifest, rows, todo, section, pin, root=None):
+    """Like active_stop(), but evaluates redesign clearance from pre-captured `rows` without reopening `manifest`."""
+    return active_stop_from(stop_records(manifest, todo, section), rows, todo, section, pin, root=root)
 
 
 def active_stop(manifest, todo, section, pin):

@@ -4354,12 +4354,15 @@ def _validate_astra_receipts(
     # a section hand off at all (lanes 3 and 6, 2026-12-08: both sat finished and refused). The stop records go
     # with the chain, so main's gate reads the same stop and still requires what it left open to be filed.
     try:
-        stop = review_pin.active_stop_in(
-            manifest, section_rows, todo_file, section, review_pin.load_pin(), root=manifest_root,
+        stops = list(review_pin.stop_records(manifest, todo_file, section))
+    except review_pin.Refused as exc:
+        raise BusError(f"cannot read spiral-stop ledger for {manifest}: {exc}") from None
+    try:
+        stop = review_pin.active_stop_from(
+            stops, section_rows, todo_file, section, review_pin.load_pin(), root=manifest_root,
         )
-    except Exception:  # fail-direction: an unread stop keeps the round required
+    except Exception:  # fail-direction: an unread pin/clearance keeps the round required
         stop = None
-    stops = [r for r in review_pin.stop_records(manifest, todo_file, section)] if stop else []
     chain = ([] if stop else [("round", found.get("round", (None, 0))[0])]) + [
         ("performance", found.get("performance", (None, 0))[0]),
         (final_kind, final)]

@@ -972,11 +972,7 @@ def test_truncated_multi_buffer_manifest_during_capture_raises_bus_retry(tmp_pat
     must raise BusRetry rather than silently validating an older clean history."""
     env = _init_repo_with_worker(tmp_path)
     primary, worker = env["primary"], env["worker"]
-    (primary / ".conclave" / "reviewers.toml").write_text(
-        'version = 1\npass_cap = 20\nclosing_cap = 3\ndeep_pass_cap = 20\n'
-        '[reviewers.astra]\nmodel = "gpt-6.3-astra"\nschedule = "four-pass"\n',
-        encoding="utf-8",
-    )
+    shutil.copy2(REPO / ".conclave" / "reviewers.toml", primary / ".conclave" / "reviewers.toml")
     todo = "todo/02-kernel-core/TODO-01-sched.md"
     base_sha = _git(worker, "rev-parse", "HEAD").stdout.strip()
     (worker / "src" / "a.c").write_text("int a(void) { return 99; }\n", encoding="utf-8")
@@ -1065,3 +1061,95 @@ def test_truncated_multi_buffer_manifest_during_capture_raises_bus_retry(tmp_pat
             worker, todo, 1, base_sha, head_sha, ["job-plan", "job-round-ok", "job-perf", "job-comp"],
         )
     assert hit == [True]
+
+
+def test_lifted_spiral_stop_carries_filing_obligations_to_main_stamp_gate(tmp_path: Path, monkeypatch):
+    """When a cleared redesign lifts a spiral stop and a subsequent clean round completes the chain,
+    handoff must still carry the stop records to main so the stamp gate refuses until the finding is filed."""
+    env = _init_repo_with_worker(tmp_path)
+    primary, worker = env["primary"], env["worker"]
+    shutil.copy2(REPO / ".conclave" / "reviewers.toml", primary / ".conclave" / "reviewers.toml")
+    todo = "todo/02-kernel-core/TODO-01-sched.md"
+    base_sha = _git(worker, "rev-parse", "HEAD").stdout.strip()
+    (worker / "src" / "a.c").write_text("int a(void) { return 77; }\n", encoding="utf-8")
+    _git(worker, "add", "src/a.c")
+    _git(worker, "commit", "-qm", "work")
+    head_sha = _git(worker, "rev-parse", "HEAD").stdout.strip()
+    idx_tree = lane_bus._clean_index_name(worker, head_sha)
+
+    reviews = worker / review_pin.REVIEWS_TAIL
+    plan = _write_receipt(
+        reviews, name="plan.out", todo=todo, section=1, kind="plan",
+        head=base_sha, base=base_sha, body="HIGHEST: none\n", job_id="job-plan",
+    )
+    redesign = _write_receipt(
+        reviews, name="redesign.out", todo=todo, section=1, kind="plan",
+        head=base_sha, base=base_sha, body="HIGHEST: none\n", job_id="job-redesign",
+    )
+    redesign["redesign_of"] = "plateau-1"
+    rnd_ok = _write_receipt(
+        reviews, name="round.out", todo=todo, section=1, kind="round",
+        head=head_sha, base=base_sha, body="HIGHEST: none\n", job_id="job-round-ok",
+    )
+    perf = _write_receipt(
+        reviews, name="perf.out", todo=todo, section=1, kind="performance",
+        head=head_sha, base=base_sha, body="HIGHEST: none\n", job_id="job-perf",
+    )
+    comp = _write_receipt(
+        reviews, name="comp.out", todo=todo, section=1, kind="completion",
+        head=head_sha, base=base_sha, body="HIGHEST: none\nCOMPLETION: complete\n", job_id="job-comp",
+    )
+    for row in (rnd_ok, perf, comp):
+        row["worktree_sha256"] = lane_bus.CLEAN_WORKTREE
+        row["index_tree"] = idx_tree
+
+    manifest = reviews / "manifest.jsonl"
+    manifest.write_text(
+        "\n".join(json.dumps(r) for r in (plan, redesign, rnd_ok, perf, comp)) + "\n",
+        encoding="utf-8",
+    )
+    unfiled_title = "Unfiled lifted-stop obligation"
+    review_pin.append_stop_record(manifest, {
+        "type": "stop",
+        "todo": todo,
+        "section": 1,
+        "trigger": "plateau-1",
+        "follow_up_only": False,
+        "findings": [{"title": unfiled_title, "level": "P2"}],
+    })
+
+    monkeypatch.setattr(review_pin, "REPO", primary)
+    monkeypatch.setattr(lane_bus, "_load_review_pin", lambda: review_pin)
+    _, _, _, _, stops = lane_bus._validate_astra_receipts(
+        worker, todo, 1, base_sha, head_sha, ["job-redesign", "job-round-ok", "job-perf", "job-comp"],
+    )
+    assert len(stops) == 1 and stops[0]["trigger"] == "plateau-1"
+
+    # Import those stops into main's review manifest and verify section_commit_gate._stop_filing_issue
+    # refuses until the finding is filed in the TODO section.
+    main_reviews = primary / review_pin.REVIEWS_TAIL
+    main_reviews.mkdir(parents=True, exist_ok=True)
+    main_manifest = main_reviews / "manifest.jsonl"
+    main_manifest.write_text("", encoding="utf-8")
+    lane_bus._import_stops(review_pin, main_manifest, stops)
+
+    if str(SCRIPTS / "lib") not in sys.path:
+        sys.path.insert(0, str(SCRIPTS / "lib"))
+    spec = importlib.util.spec_from_file_location(
+        "section_commit_gate_s22", REPO / ".claude" / "hooks" / "section_commit_gate.py",
+    )
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+
+    issues_before = gate._stop_filing_issue(primary, todo, "1")
+    assert any(unfiled_title in msg for msg in issues_before), issues_before
+
+    todo_file = primary / todo
+    todo_file.write_text(
+        todo_file.read_text(encoding="utf-8") + f"- [x] {unfiled_title}\n",
+        encoding="utf-8",
+    )
+    _git(primary, "add", todo)
+    gate._STAGED_CACHE.clear()
+    issues_after = gate._stop_filing_issue(primary, todo, "1")
+    assert issues_after == [], issues_after
