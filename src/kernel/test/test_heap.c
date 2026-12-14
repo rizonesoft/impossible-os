@@ -8,6 +8,7 @@
 #include "kernel/config.h"
 #include "kernel/mm/heap.h"
 #include "kernel/mm/pmm.h"
+#include "kernel/panic.h"
 #include "kernel/sched/dpc.h"
 #include "kernel/sched/irql.h"          /* KeRaiseIrql / KeLowerIrql for gate test */
 #include "kernel/sched/task.h"          /* kthread_create / thread_join / scheduler_enable */
@@ -1182,6 +1183,28 @@ static int heap_test_reap_kthread_bounded(struct task *t, int wtid)
     return 0;
 }
 
+/* Shared cancellation + reaping path for async heap test kthreads: waits for
+ * THREAD_DEAD and joins; on expiry, signals cancellation while scheduling is
+ * still enabled and retries once. If bounded recovery still cannot establish
+ * quiescence, terminates the test run immediately via panic_screen() so no
+ * subsequent suite ever executes with an unreaped stack or thread slot. */
+static int heap_test_cancel_and_reap(struct task *t, int wtid,
+                                     volatile uint32_t *cancel_flag)
+{
+    if (heap_test_reap_kthread_bounded(t, wtid))
+        return 1;
+    if (cancel_flag)
+        __atomic_store_n(cancel_flag, 1U, __ATOMIC_RELEASE);
+    if (heap_test_reap_kthread_bounded(t, wtid))
+        return 1;
+    __atomic_store_n(&s_heap_worker_undrained, 1U, __ATOMIC_RELEASE);
+    scheduler_disable();
+    panic_screen((struct interrupt_frame *)0, 0xDEAD1600ULL,
+                 "heap test: async kthread failed to drain after cancellation",
+                 __FILE__, __LINE__);
+    return 0;
+}
+
 /* Independent deterministic PMM run-refusal matrix: exercises injected PMM
  * contiguous-run failures on BOTH kmalloc() growth and moving krealloc(), plus
  * real cross-thread caller-refusal isolation. */
@@ -1262,13 +1285,8 @@ static void test_heap_pmm_run_refusal_matrix(void)
         heap_test_caller_refusal_begin(cur_pid, cur_tid);
         scheduler_enable();
         wtid = kthread_create(heap_refusal_iso_worker_fn, &s_ref_iso_ctx, 0U);
-        if (wtid >= 0) {
-            reaped = heap_test_reap_kthread_bounded(cur_t, wtid);
-            if (!reaped) {
-                __atomic_store_n(&s_ref_iso_ctx.cancel, 1U, __ATOMIC_RELEASE);
-                __atomic_store_n(&s_heap_worker_undrained, 1U, __ATOMIC_RELEASE);
-            }
-        }
+        if (wtid >= 0)
+            reaped = heap_test_cancel_and_reap(cur_t, wtid, &s_ref_iso_ctx.cancel);
         scheduler_disable();
         pmm_alloc_fail_runs_clear(); /* defensive clear if helper timed out mid-injection */
         bsp_refused = heap_test_caller_refusal_end();
@@ -2343,16 +2361,7 @@ static void test_heap_two_passive_publishers_race(void)
      * quiesce cleanly. */
     __atomic_store_n(&s_two_pub_ctx.release, 1U, __ATOMIC_RELEASE);
     {
-        int worker_reaped = heap_test_reap_kthread_bounded(cur_t, wtid);
-        if (!worker_reaped) {
-            /* Signal cancellation while scheduling is still enabled and run a
-             * bounded post-cancel reap pass so a woken worker exits and its
-             * stack/thread slot are reclaimed via thread_join(). */
-            __atomic_store_n(&s_two_pub_ctx.cancel, 1U, __ATOMIC_RELEASE);
-            worker_reaped = heap_test_reap_kthread_bounded(cur_t, wtid);
-        }
-        if (!worker_reaped)
-            __atomic_store_n(&s_heap_worker_undrained, 1U, __ATOMIC_RELEASE);
+        int worker_reaped = heap_test_cancel_and_reap(cur_t, wtid, &s_two_pub_ctx.cancel);
         scheduler_disable();
 
         (void)heap_test_set_max(prev_max);
@@ -2360,24 +2369,6 @@ static void test_heap_two_passive_publishers_race(void)
 
         TEST_ASSERT_EQ(worker_reaped, 1,
                        "competing publisher worker reached THREAD_DEAD and was reaped");
-        if (!worker_reaped) {
-            /* Atomic ownership handoff: if worker already exited its critical
-             * section (prev == 2U), BSP reclaims both allocations now; else
-             * worker inherits ownership and frees both on exit. */
-            if (__atomic_exchange_n(&s_two_pub_ctx.cleanup_state, 1U, __ATOMIC_ACQ_REL) == 2U) {
-                if (s_two_pub_ctx.worker_ptr) {
-                    kfree(s_two_pub_ctx.worker_ptr);
-                    s_two_pub_ctx.worker_ptr = (void *)0;
-                }
-                if (s_two_pub_ctx.bsp_ptr) {
-                    kfree(s_two_pub_ctx.bsp_ptr);
-                    s_two_pub_ctx.bsp_ptr = (void *)0;
-                }
-            }
-            for (i = 0U; i < nfill; i++)
-                kfree(fillers[i]);
-            return;
-        }
     }
 
     TEST_ASSERT_EQ(bsp_irql_ok, 1U, "BSP publisher ran at PASSIVE_LEVEL");

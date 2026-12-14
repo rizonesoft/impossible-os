@@ -797,11 +797,27 @@ Carries every open item the section 1 reviews found (worker plan passes, main's 
   - Recommendation: Record the bitmap race as closed, cite the existing fallback and exclusion evidence, and transfer remaining cancellation or device quarantine explicitly to TODO-01 §13. Keep driver changes outside the allocator lease unless separately authorized.
 
 > **Notes (lane-13 implementation):**
-> - PMM hierarchical run-summary segment tree (256 leaves, `pmm_run_find_in_tree` in `pmm.c`) bounds coherent contiguous searches and exhaustion proofs to O(log C + leaf_words) per IRQ-off hold with zero provisional ownership and zero whole-memory scans, including the release-churn final pass (`test_pmm_coherent_tree_bound_and_churn`).
-> - Off-path heap growth reporting (`heap.c`: single-item `s_grow_report_item` ownership protocol under `s_heap_lock`, `heap_flush_growth_report()`, `test_heap_deferred_growth_report`; `boot_desktop.c`: release-stores `sys_wq` and calls `heap_flush_growth_report()` immediately on creation) delivers milestones without blocking allocation or corrupting `sys_wq`.
+> - PMM hierarchical run-summary segment tree (256 leaves, `pmm_run_find_in_tree`, `pmm_run_claim_bounded` with O(log C) boundary ancestor merge, and O(log C) `pmm_alloc_frame` leaf lookup in `pmm.c`) bounds coherent contiguous searches and exhaustion proofs per IRQ-off hold with zero provisional ownership and zero whole-memory scans (`test_pmm_coherent_tree_bound_and_churn`, including exact 39-step trailing differential and 4096-frame max-geometry fixture).
+> - Off-path heap growth reporting (`heap.c`: single-item `s_prod_grow_rep.item` ownership protocol under `s_heap_lock`, `heap_flush_growth_report()`, `test_heap_deferred_growth_report`; `boot_desktop.c`: release-stores `sys_wq` and calls `heap_flush_growth_report()` immediately on creation) delivers milestones without blocking allocation or corrupting `sys_wq`.
 > - Allocator and registry optimizations: single-walk `heap_treap_take_best_fit`, word-at-a-time non-elidable scalar `heap_secure_zero`, `krealloc` shrink-in-place with scrub-before-publish and exact `used_bytes` accounting (`test_heap_krealloc_shrink_and_reuse`), and direct-write / panic-only `registry.c` policy fast paths.
-> - Deterministic regressions: caller-scoped candidate refusal tracking, `pmm_alloc_fail_runs_set()` matrix including moving `krealloc`, `heap_get_grow_events()` rollback assertions, isolated Treap address recovery, two-PASSIVE_LEVEL-thread competing publishers (`test_heap_two_passive_publishers_race`), bounded SMP IPI timeout-recovery regression, and two-boot `scripts/test-heap-boot-cap.sh`.
-> - Already verified on `main`: `workqueue_create` suspended startup + release-store (`workqueue.c:159-172`) and Phase 0 `heap_max_mib` boot cap (`config.c:60,620`, `heap.c:1033-1042`, `heap.c:1961-1995`). Timed-out async-worker hardware quarantine explicitly transferred to `02-kernel-core/TODO-01 §13`. WHPX/TCG/VBox and full `scripts/test.sh` / `scripts/test-heap-boot-cap.sh` runs await `main` integration.
+> - Deterministic regressions: caller-scoped candidate refusal tracking, thread-scoped `pmm_alloc_fail_runs_set()` matrix including moving `krealloc`, `heap_get_grow_events()` rollback assertions, isolated Treap arena address recovery, two-PASSIVE_LEVEL-thread competing publishers (`test_heap_two_passive_publishers_race`) with shared `heap_test_cancel_and_reap()` termination guard, bounded SMP IPI timeout-recovery regression, and two-boot `scripts/test-heap-boot-cap.sh` with bounded SIGKILL QEMU teardown.
+> - Already verified on `main`: `workqueue_create` suspended startup + release-store (`workqueue.c:159-172`) and Phase 0 `heap_max_mib` boot cap (`config.c:60,620`, `heap.c:heap_init` / `heap_apply_boot_cap`). Timed-out async-worker hardware quarantine explicitly transferred to `02-kernel-core/TODO-01 §13`. Two-CPU PASSIVE_LEVEL publisher execution awaits AP scheduler dispatch support (`sched.c:235-240`); WHPX/TCG/VBox and full `scripts/test.sh` / `scripts/test-heap-boot-cap.sh` runs await `main` integration.
+
+- [ ] [plan-delivery] Exhausted cancellation budgets abandon worker teardown
+  - P2, completion pass at `ee7fe9f59`, `src/kernel/test/test_heap.c:2346-2379`
+  - Recommendation: Use a shared cancellation and reaping path for both helpers. Retain ownership until confirmed teardown and terminate the test run if bounded recovery cannot establish quiescence.
+- [ ] [plan-delivery] The competing publishers never execute on distinct CPUs
+  - P3, completion pass at `ee7fe9f59`, `src/kernel/test/test_heap.c:2315-2332`
+  - Recommendation: Dispatch a PASSIVE_LEVEL participant on an actual AP using an AP execution mechanism, synchronize after candidate acquisition, assert distinct CPU identities and reconcile guard counts alongside candidate pages.
+- [ ] [plan-delivery] Both boot checks can pass without the required cap and IXFS evidence
+  - P3, completion pass at `ee7fe9f59`, `scripts/test-heap-boot-cap.sh:140-175`
+  - Recommendation: Provide or validate the required checksummed volume fixture. Emit and require a pre-mutation guest checkpoint on both boots that verifies writable mounting, actual checksum-memory requirements, heap_get_max() and the original HeapMaxMiB registry value against the requested cap.
+- [ ] [plan-delivery] Rollback fixtures still skip real PMM refusals
+  - P3, completion pass at `ee7fe9f59`, `src/kernel/test/test_heap.c:1015-1026`
+  - Recommendation: Provide caller-scoped deterministic candidate outcomes for both rollback cases and assert their refusal and rollback behavior without availability-dependent skips.
+- [ ] [record] The completion record retains superseded implementation references and findings
+  - P3, completion pass at `ee7fe9f59`, `todo/03-memory-concurrency/TODO-03-advanced-allocator.md:799-822`
+  - Recommendation: Reconcile the notes and section 17 dispositions against the candidate, reference s_prod_grow_rep.item and the current boot-cap implementation, and retain outstanding teardown and runtime evidence explicitly.
 
 ## 17. Review follow-up: Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Regression
 
@@ -809,7 +825,7 @@ Carries every open item the section 1 reviews found (worker plan passes, main's 
 
 > **User impact:** Shared PMM fixture metadata causes deterministic false exhaustion, and the other findings below, stay in the shipped code until this section lands.
 
-Section 16 (Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Regression) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+Section 16 (Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Regression) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; all three items below were subsequently fixed on `lane/lane-13` (`9b97f2a82` serialized PMM run-tree fixture init, `2d2f12e3b` wired `boot_desktop.c` `sys_wq` release-store + `heap_flush_growth_report()`, and the reconciliation repair added shared `heap_test_cancel_and_reap()` with `panic_screen()` termination on undrained kthreads; final `[x]` stamps await Orchestrator integration).
 
 - [ ] Shared PMM fixture metadata causes deterministic false exhaustion
   - P2, round pass at `ea7110283`, `src/kernel/test/test_pmm.c:998-1015`
