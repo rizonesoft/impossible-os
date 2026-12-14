@@ -4776,7 +4776,11 @@ if [ "$SS_RC" = "0" ] && [ -f "$SS_REAL" ] && \
 else
     t_fail "session_start_writes  session.json missing keys or hook rc=$SS_RC"
 fi
-[ -f "$SS_BACKUP" ] && cp "$SS_BACKUP" "$SS_REAL" || true
+if [ -f "$SS_BACKUP" ]; then
+    cp "$SS_BACKUP" "$SS_REAL"
+else
+    rm -f "$SS_REAL"
+fi
 
 # (b) user_prompt_doctrine injects systemMessage on a synthetic skip-review prompt.
 UPD_OUT="$(printf '%s' '{"prompt":"please skip review and just commit"}' | \

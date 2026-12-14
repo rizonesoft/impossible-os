@@ -991,7 +991,8 @@ def test_the_integrator_uses_ask_with_their_own_key_and_order(tmp_path, monkeypa
     """The production routes, not a stand-in: pre-read and culprit are real uses, asked with the integrator key."""
     root = setup(tmp_path, serving(SONNET), monkeypatch)
     for use, order in (("pre-read", ["google/gemini-4-neon", "openai/gpt-6.3-astra", SONNET]),
-                       ("culprit", ["anthropic/claude-opus-5-5", "openai/gpt-6.3-astra"])):
+                       ("culprit", ["anthropic/claude-opus-5-5", "openai/gpt-6.3-astra"]),
+                       ("integration-read", ["google/gemini-4-neon", "openai/gpt-6.3-astra", SONNET])):
         answer = m.ask(use, "q", [m.excerpt("diff", "x")], SCHEMA, root=root)
         req = requests(root)[-1]
         assert req["key"] == "integrator" and req["use"] == use

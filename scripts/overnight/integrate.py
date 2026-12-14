@@ -41,6 +41,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "overnight"))
 import lane_bus  # noqa: E402
 import lanes  # noqa: E402
 import mechanics  # noqa: E402
+import todo_fence  # noqa: E402
 import verify_tier  # noqa: E402
 
 BATCH_MAX = 6               # handoffs per cycle (design part 3 step 2)
@@ -460,9 +461,30 @@ def lease(state: Path):
             clear_lease(state)
 
 
-def admits_new_batch(state: Path, rec: dict) -> bool:
-    """The one admission rule: the shadow record passes and no journal waits for a person."""
-    return bool(rec.get("passes")) and not (state / HOLD).exists()
+def admits_new_batch(state: Path, rec: dict, repo: Path | None = None) -> bool:
+    """The one admission rule: the shadow record passes, no journal waits for a person, and (when REPO is given
+    for the joint switchover) the record uses the current compare schema, integration-read has an approved replay
+    pair in .conclave/mechanics.json, zero unresolved integration-read disagreements, at least `needed` landed
+    handoffs with fit shadow reads, and (after any corrected disagreement) at least `post_correction_needed`
+    subsequent distinct landed handoffs with fit shadow reads."""
+    if not rec.get("passes") or (state / HOLD).exists():
+        return False
+    if repo is not None:
+        if rec.get("compare_rev") != COMPARE_CACHE_REV:
+            return False
+        if "read_disagreements" not in rec or "landed_with_read" not in rec:
+            return False
+        if not mechanics.may_act("integration-read", repo):
+            return False
+        if rec["read_disagreements"]:
+            return False
+        needed = int(rec.get("needed", PASS_COUNT))
+        if int(rec["landed_with_read"]) < needed:
+            return False
+        post_needed = int(rec.get("post_correction_needed") or 0)
+        if post_needed > 0 and int(rec.get("post_correction_landed_with_read") or 0) < post_needed:
+            return False
+    return True
 
 
 # ---------------------------------------------------------------------------------------------------- worktree
@@ -695,23 +717,84 @@ def escalation_labels(paths: list[str], root: Path) -> set[str]:
     return labels(paths) - labels(known)
 
 
+_GENERATED_CHECK_OUTPUTS = frozenset({
+    "COUNT.md",
+    "docs/test-coverage/coverage.json",
+    "docs/test-coverage/coverage.md",
+})
+
+
+def _restore_generated_check_outputs(wt: Path, head: str) -> None:
+    """Restore pure generated files that passing checks rewrite in-place (e.g. scripts/test.sh invoking
+    scripts/test-coverage.sh --save --quiet -> docs/test-coverage/coverage.{md,json}) ONLY when HEAD is
+    unchanged, the index is clean, and every modified tracked path is in _GENERATED_CHECK_OUTPUTS."""
+    if git(wt, "rev-parse", "HEAD", check=False).stdout.strip() != head:
+        return
+    if git(wt, "diff", "--cached", "--quiet", check=False).returncode != 0:
+        return
+    r = git(wt, "diff", "--name-only", "-z", "HEAD", "--", check=False)
+    if r.returncode != 0 or not r.stdout:
+        return
+    changed = [p for p in r.stdout.split("\x00") if p]
+    if changed and all(p in _GENERATED_CHECK_OUTPUTS for p in changed):
+        git(wt, "checkout", "HEAD", "--", *changed, check=False)
+
+
+def _restore_and_check_dirty(wt: Path, head: str) -> str:
+    """Restore pure generated check outputs when safe, then return tree_dirty_detail without duplicating
+    HEAD/diff inspections on the common clean path."""
+    cur = git(wt, "rev-parse", "HEAD", check=False).stdout.strip()
+    if cur != head:
+        return f"HEAD moved ({cur[:12]} != {head[:12]})"
+    r = git(wt, "diff", "--name-only", "-z", "HEAD", "--", check=False)
+    changed = [p for p in r.stdout.split("\x00") if p] if r.returncode == 0 and r.stdout else []
+    if changed:
+        if (
+            git(wt, "diff", "--cached", "--quiet", check=False).returncode == 0
+            and all(p in _GENERATED_CHECK_OUTPUTS for p in changed)
+        ):
+            git(wt, "checkout", "HEAD", "--", *changed, check=False)
+            return tree_dirty_detail(wt, head)
+        return "modified: " + ", ".join(changed[:8])
+    untracked = [ln for ln in git(wt, "status", "--porcelain", "--untracked-files=all").stdout.splitlines()
+                 if ln and ln != "?? .boot-conf.lock"]
+    if untracked:
+        return "untracked: " + ", ".join(untracked[:8])
+    ignored = git(wt, "status", "--porcelain", "--ignored=matching", "--untracked-files=normal").stdout
+    bad_ign = [ln for ln in ignored.splitlines() if ln.startswith("!! ") and not check_output(ln[3:])]
+    if bad_ign:
+        return "ignored: " + ", ".join(bad_ign[:8])
+    return ""
+
+
+def tree_dirty_detail(wt: Path, head: str) -> str:
+    """Empty string when the candidate tree is clean; otherwise a compact diagnostic naming what changed."""
+    def g(*args, check=True):
+        return git(wt, *args, check=check)
+
+    cur = g("rev-parse", "HEAD", check=False).stdout.strip()
+    if cur != head:
+        return f"HEAD moved ({cur[:12]} != {head[:12]})"
+    if g("diff", "--quiet", "HEAD", "--", check=False).returncode != 0:
+        mod = [p for p in g("diff", "--name-only", "HEAD", "--", check=False).stdout.splitlines() if p]
+        return "modified: " + ", ".join(mod[:8])
+    untracked = [ln for ln in g("status", "--porcelain", "--untracked-files=all").stdout.splitlines()
+                 if ln and ln != "?? .boot-conf.lock"]
+    if untracked:
+        return "untracked: " + ", ".join(untracked[:8])
+    ignored = g("status", "--porcelain", "--ignored=matching", "--untracked-files=normal").stdout
+    bad_ign = [ln for ln in ignored.splitlines() if ln.startswith("!! ") and not check_output(ln[3:])]
+    if bad_ign:
+        return "ignored: " + ", ".join(bad_ign[:8])
+    return ""
+
+
 def tree_dirty(wt: Path, head: str) -> bool:
     """A check left the candidate different from the commit it was given: another HEAD, a tracked change, or
     an untracked file that is not ignored (a build discovers sources with find, so a stray .c file is built).
     `.boot-conf.lock` (created by `Cycle._check` itself for build-to-parity lock handoff) is allowed even in
     worktrees/fixtures whose `.gitignore` does not list it."""
-    def g(*args, check=True):
-        return git(wt, *args, check=check)
-
-    if g("rev-parse", "HEAD", check=False).stdout.strip() != head:
-        return True
-    if g("diff", "--quiet", "HEAD", "--", check=False).returncode != 0:
-        return True
-    untracked = g("status", "--porcelain", "--untracked-files=all").stdout.splitlines()
-    if any(line and line != "?? .boot-conf.lock" for line in untracked):
-        return True
-    ignored = g("status", "--porcelain", "--ignored=matching", "--untracked-files=normal").stdout
-    return any(line.startswith("!! ") and not check_output(line[3:]) for line in ignored.splitlines())
+    return bool(tree_dirty_detail(wt, head))
 
 
 _EXPECTED_EXACT_OUTPUTS = frozenset({
@@ -728,11 +811,14 @@ def check_output(path: str) -> bool:
     """An ignored path a check is expected to leave: the top-level build directory, a tool cache at
     the top, exact build/lock/receipt/generated files (`.boot-conf.lock`, `.build.lock`,
     `.build_number`, `.claude/state/suite-receipts.json`, `include/build_info.h`,
-    `src/boot/uefi/.uefi-cflags.stamp`), or direct UEFI loader compiled outputs (`src/boot/uefi/*.o`,
+    `src/boot/uefi/.uefi-cflags.stamp`), git-ignored harness hook state (`.claude/state/*`,
+    `.claude/overnight/*`), or direct UEFI loader compiled outputs (`src/boot/uefi/*.o`,
     `*.d`, `*.so`), none of which any build searches for sources. Anything else ignored
     (src/kernel/build/x.c, stray .c/.h/.asm files, or __pycache__ under src/) is still rejected."""
     clean = path.strip('"').rstrip("/")
     if clean in _EXPECTED_EXACT_OUTPUTS:
+        return True
+    if clean in (".claude/state", ".claude/overnight") or clean.startswith((".claude/state/", ".claude/overnight/")):
         return True
     if clean.startswith("src/boot/uefi/") and "/" not in clean[len("src/boot/uefi/"):]:
         if clean.endswith((".o", ".d", ".so")):
@@ -741,7 +827,425 @@ def check_output(path: str) -> bool:
 
 
 SHADOW_VERIFIER_REV = 2  # rev 2: unstamped shadow uses todo-plan.py --check --ignore-freshness for todo/ paths
+COMPARE_CACHE_REV = 2    # rev 2: tracks read_disagreements and post-correction 3-landing recovery (Q152)
+CORRECTION_SHADOW_COUNT = 3  # additional distinct shadow landings required after a disagreement is corrected
 REPLAY_MAX_ATTEMPTS = 5  # suspend unchanged inconclusive replays after 5 attempts at the current verifier_rev
+
+# -- integration-read judge helpers (batch fit check before landing)
+INTEGRATION_READ_REASON_MAX = 300       # compact single-line reason passed to integrate-reject --reason
+INTEGRATION_READ_RAW_REASON_MAX = 500   # max raw reason accepted from judge JSON
+INTEGRATION_READ_EVIDENCE_MAX = 4000    # max evidence string accepted from judge JSON
+INTEGRATION_READ_STANDARD_DIFFS = 1     # bounded diff excerpts per ordinary handoff
+INTEGRATION_READ_DEEP_DIFFS = 3         # deeper diff excerpts per DEEP_PATHS handoff
+_SPEC_REF_RE = re.compile(r"\b(?:docs/(?:specs|design)/[A-Za-z0-9._/\-]+\.(?:md|json))\b")
+_SHARED_CONTRACT_EXACT = frozenset({
+    "abi/generated/abi_contract.h",
+    "user/include/abi_numbers.h",
+    "scripts/gen-user-abi.py",
+    "helio.conf",
+    "todo/implementation-plan.md",
+    "todo/imports.json",
+    "docs/design/brand-contract.json",
+    "docs/design/brand-requests.json",
+    "docs/design/tokens.json",
+    "scripts/lane_bus.py",
+    "scripts/lanes.py",
+    "scripts/mechanics.py",
+})
+_SHARED_CONTRACT_PREFIXES = (
+    ".conclave/",
+    "abi/",
+    "include/kernel/",
+    "include/boot/",
+    "include/uapi/",
+    "include/desktop/",
+    "user/include/",
+    "src/boot/boot_info",
+)
+
+INTEGRATION_READ_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "verdicts": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "handoff": {"type": "string"},
+                    "verdict": {"type": "string", "enum": ["fit", "reject"]},
+                    "category": {
+                        "type": "string",
+                        "enum": ["none", "conflict", "spec-drift", "out-of-scope", "shared-contract"],
+                    },
+                    "reason": {"type": "string"},
+                    "evidence": {"type": "string"},
+                },
+                "required": ["handoff", "verdict", "category", "reason", "evidence"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["verdicts"],
+    "additionalProperties": False,
+}
+
+
+def is_shared_contract_path(path: str) -> bool:
+    """True when PATH touches an orchestrator-only file, shared ABI, lane map, or plan track."""
+    clean = path.strip()
+    while clean.startswith("./"):
+        clean = clean[2:]
+    if not clean:
+        return False
+    if lanes.is_orchestrator_only(clean) or clean in _SHARED_CONTRACT_EXACT:
+        return True
+    if clean.startswith("todo/") and clean.endswith("-plan.md"):
+        return True
+    return any(clean.startswith(pref) for pref in _SHARED_CONTRACT_PREFIXES)
+
+
+def _valid_bus_text(value: object, max_len: int) -> bool:
+    """True when VALUE is a bounded UTF-8 string safe for JSON journals and subprocess argv (no NUL/surrogates)."""
+    if not isinstance(value, str) or "\x00" in value or len(value) > max_len:
+        return False
+    try:
+        value.encode("utf-8", "strict")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def compact_integration_reason(category: str, reason: str) -> str:
+    """Bounded single-line reason safe for integrate-reject --reason (full evidence goes to the artifact)."""
+    cleaned = re.sub(r"[\r\n\t\x00-\x1f\x7f]+", " ", reason).strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    prefix = f"[{category}] " if category and category != "none" else ""
+    out = f"{prefix}{cleaned}".strip() or "integration-read rejected handoff"
+    return out[:INTEGRATION_READ_REASON_MAX]
+
+
+def validate_integration_read_answer(obj: dict, member_ids: set[str]) -> bool:
+    """Strict accept() check for the integration-read judge: exact 1:1 coverage of MEMBER_IDS, safe UTF-8 strings,
+    non-empty evidence on BOTH fit and reject, and compatible categories."""
+    if not isinstance(obj, dict):
+        return False
+    verdicts = obj.get("verdicts")
+    if not isinstance(verdicts, list) or len(verdicts) != len(member_ids):
+        return False
+    seen: set[str] = set()
+    for item in verdicts:
+        if not isinstance(item, dict):
+            return False
+        hid = item.get("handoff")
+        verdict = item.get("verdict")
+        category = item.get("category")
+        reason = item.get("reason")
+        evidence = item.get("evidence")
+        if not isinstance(hid, str) or hid not in member_ids or hid in seen:
+            return False
+        seen.add(hid)
+        if verdict not in ("fit", "reject"):
+            return False
+        if category not in ("none", "conflict", "spec-drift", "out-of-scope", "shared-contract"):
+            return False
+        if not _valid_bus_text(reason, INTEGRATION_READ_RAW_REASON_MAX):
+            return False
+        if not _valid_bus_text(evidence, INTEGRATION_READ_EVIDENCE_MAX):
+            return False
+        if not evidence.strip():
+            return False
+        if verdict == "fit":
+            if category != "none":
+                return False
+        else:
+            if category == "none" or not reason.strip():
+                return False
+    return seen == member_ids
+
+
+def _extract_partial_lines(full_text: str, start: int, end: int, limit_chars: int = mechanics.EXCERPT_CHARS) -> str | None:
+    """Return a strict proper subset of FULL_TEXT's lines within LIMIT_CHARS, or None if FULL_TEXT cannot be
+    excerpted without transmitting the whole file."""
+    full_lines = full_text.splitlines()
+    if len(full_lines) < 3:
+        return None
+    s = max(0, start)
+    e = min(len(full_lines), max(s + 1, end))
+    if s == 0 and e >= len(full_lines):
+        e = len(full_lines) - 1
+    chosen = full_lines[s:e]
+    while chosen and (chosen == full_lines or len("\n".join(chosen)) > limit_chars):
+        chosen = chosen[:-1]
+    if not chosen or chosen == full_lines:
+        return None
+    text = "\n".join(chosen)
+    if not text.strip() or text.splitlines() == full_lines:
+        return None
+    return text
+
+
+def _unquote_git_path(raw: str) -> str:
+    """Unquote a C-quoted Git path (e.g. '"dir/my file.c"' or octal escapes) into its repo-relative path."""
+    s = raw.strip()
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        inner = s[1:-1]
+        buf = bytearray()
+        i = 0
+        esc = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+        while i < len(inner):
+            ch = inner[i]
+            if ch == "\\" and i + 1 < len(inner):
+                nxt = inner[i + 1]
+                if nxt in esc:
+                    buf.append(esc[nxt])
+                    i += 2
+                    continue
+                if i + 3 < len(inner) and all("0" <= c <= "7" for c in inner[i + 1:i + 4]):
+                    buf.append(int(inner[i + 1:i + 4], 8))
+                    i += 4
+                    continue
+            buf.extend(ch.encode("utf-8", errors="surrogateescape"))
+            i += 1
+        return buf.decode("utf-8", errors="surrogateescape")
+    return s
+
+
+def _parse_diff_git_path(header_line: str) -> str:
+    """Extract the b/ path from a `diff --git ...` header, handling C-quoted paths with spaces/escapes."""
+    rest = header_line[len("diff --git "):]
+    if rest.startswith('"'):
+        # Quoted a-path followed by space and b-path
+        i = 1
+        while i < len(rest):
+            if rest[i] == "\\" and i + 1 < len(rest):
+                i += 2
+                continue
+            if rest[i] == '"':
+                break
+            i += 1
+        b_raw = rest[i + 1:].strip()
+        b_path = _unquote_git_path(b_raw)
+        return b_path[2:] if b_path.startswith("b/") else b_path
+    parts = rest.split(" b/", 1)
+    if len(parts) == 2:
+        b_path = _unquote_git_path(parts[1])
+        return b_path[2:] if b_path.startswith("b/") else b_path
+    return ""
+
+
+def _slice_has_change(text: str) -> bool:
+    """True when TEXT contains at least one substantive added or removed diff line (not just headers/context)."""
+    return any(
+        (ln.startswith("+") and not ln.startswith("+++"))
+        or (ln.startswith("-") and not ln.startswith("---"))
+        for ln in text.split("\n")
+    )
+
+
+def _split_diff_block_into_slices(header_line: str, body_lines: list[str], limit_chars: int) -> list[str]:
+    """Split a large single-file diff block into bounded hunk slices (<= LIMIT_CHARS each) so deep reads
+    never discard later hunks in a single large kernel/boot file. If long leading context lines would push
+    every changed (+/-) line out of slice 0, prioritize hunk headers and changed lines for slice 0."""
+    full_block = "\n".join([header_line] + body_lines)
+    if len(full_block) <= limit_chars:
+        return [full_block]
+    slices: list[str] = []
+    cur = header_line
+    for ln in body_lines:
+        piece = ln[:max(1, limit_chars - len(header_line) - 2)]
+        if len(cur) + 1 + len(piece) > limit_chars:
+            if cur != header_line:
+                slices.append(cur)
+                cur = f"{header_line}\n{piece}"
+            else:
+                slices.append(f"{header_line}\n{piece}"[:limit_chars])
+                cur = header_line
+        else:
+            cur = f"{cur}\n{piece}"
+    if cur != header_line:
+        slices.append(cur)
+    if slices and not _slice_has_change(slices[0]):
+        compact_lines = [
+            ln for ln in body_lines
+            if ln.startswith("@@ ")
+            or (ln.startswith("+") and not ln.startswith("+++"))
+            or (ln.startswith("-") and not ln.startswith("---"))
+        ]
+        if compact_lines:
+            first = header_line
+            for ln in compact_lines:
+                piece = ln[:max(1, limit_chars - len(header_line) - 2)]
+                if len(first) + 1 + len(piece) > limit_chars:
+                    break
+                first = f"{first}\n{piece}"
+            if _slice_has_change(first):
+                slices = [first] + slices
+    return slices
+
+
+def _lf_lines(text: str) -> list[str]:
+    """Split TEXT strictly on physical LF boundaries (never Python's splitlines(), which splits on \\x0c,
+    \\u2028, \\u2029 and would let control/Unicode line separators evade Git patch whole-file checks)."""
+    if not text:
+        return []
+    if text.endswith("\n"):
+        text = text[:-1]
+    return [ln[:-1] if ln.endswith("\r") else ln for ln in text.split("\n")]
+
+
+def _bounded_diff_excerpts(
+    source_prefix: str,
+    diff_text: str,
+    old_blobs: dict[str, str | None],
+    new_blobs: dict[str, str | None],
+    max_excerpts: int,
+    limit_chars: int = mechanics.EXCERPT_CHARS,
+    omitted_out: list[str] | None = None,
+) -> list[dict]:
+    """Split a unified diff by file, prioritizing DEEP_PATHS and shared-contract paths. Enforces the whole-file
+    restriction against BOTH sides using physical LF line boundaries (including context lines, deletions, quoted
+    paths, form feeds / Unicode separators, and unreadable blobs) and allocates multiple bounded slices across
+    large files when MAX_EXCERPTS allows."""
+    if not diff_text.strip() or max_excerpts <= 0:
+        return []
+    blocks: list[tuple[int, str, str, list[str]]] = []
+    cur_path = ""
+    cur_header = ""
+    cur_body: list[str] = []
+
+    def _flush() -> None:
+        if not cur_header:
+            return
+        old_shown: list[str] = []
+        new_shown: list[str] = []
+        in_hunk = False
+        is_binary = False
+        malformed_hunk = False
+        for ln in cur_body:
+            if ln.startswith("Binary files ") or ln == "GIT binary patch":
+                is_binary = True
+                break
+            if ln.startswith("@@ "):
+                in_hunk = True
+                continue
+            if not in_hunk:
+                continue
+            if ln.startswith("+"):
+                new_shown.append(ln[1:])
+            elif ln.startswith("-"):
+                old_shown.append(ln[1:])
+            elif ln.startswith(" "):
+                old_shown.append(ln[1:])
+                new_shown.append(ln[1:])
+            elif ln.startswith("\\ "):
+                continue
+            else:
+                malformed_hunk = True
+        omit_reason = ""
+        if is_binary:
+            omit_reason = f"(binary file diff omitted for {cur_path})"
+        elif malformed_hunk:
+            omit_reason = f"(omitted malformed hunk body for {cur_path})"
+        elif old_shown or new_shown:
+            old_blob = old_blobs.get(cur_path)
+            new_blob = new_blobs.get(cur_path)
+            # Fail closed: if a shown side's pinned blob is unavailable, or the hunk covers the whole side
+            # (context + removed == old file, or context + added == new file), omit the body!
+            if old_shown:
+                if old_blob is None:
+                    omit_reason = f"(omitted diff for {cur_path}: old blob unavailable for whole-file check)"
+                else:
+                    old_norm = _lf_lines(old_blob)
+                    if not old_norm or len(old_shown) >= len(old_norm) or old_shown == old_norm:
+                        omit_reason = f"(omitted complete-file diff for {cur_path}: {len(old_norm)} old lines)"
+            if not omit_reason and new_shown:
+                if new_blob is None:
+                    omit_reason = f"(omitted diff for {cur_path}: new blob unavailable for whole-file check)"
+                else:
+                    new_norm = _lf_lines(new_blob)
+                    if not new_norm or len(new_shown) >= len(new_norm) or new_shown == new_norm:
+                        omit_reason = f"(omitted complete-file diff for {cur_path}: {len(new_norm)} new lines)"
+        if omit_reason:
+            hunks = [ln for ln in cur_body if ln.startswith("@@ ")]
+            kept_body = hunks + [omit_reason]
+        else:
+            kept_body = list(cur_body)
+        prio = 0 if verify_tier.is_deep(cur_path) else (1 if is_shared_contract_path(cur_path) else 2)
+        blocks.append((prio, cur_path, cur_header, kept_body, bool(omit_reason)))
+
+    for ln in _lf_lines(diff_text):
+        if ln.startswith("diff --git "):
+            _flush()
+            cur_header = ln
+            cur_path = _parse_diff_git_path(ln)
+            cur_body = []
+        elif cur_header:
+            cur_body.append(ln)
+    _flush()
+    blocks.sort(key=lambda item: (item[0], item[1]))
+
+    # Round-robin slice allocation: emit the first slice of EVERY prioritized file before spending remaining
+    # excerpt slots on continuation slices of an earlier large file, so a large header never crowds out a
+    # later shared contract (e.g. include/kernel/smp.h). Track which files received substantive (non-omitted)
+    # first-slice coverage so callers know if any essential contract path lacked substantive evidence.
+    per_file_slices = [
+        (path, was_omitted, _split_diff_block_into_slices(header, body_lines, limit_chars))
+        for _prio, path, header, body_lines, was_omitted in blocks
+    ]
+    ordered_pieces: list[tuple[str, bool, int, str]] = []
+    max_depth = max((len(s) for _, _, s in per_file_slices), default=0)
+    for depth in range(max_depth):
+        for path, was_omitted, slices in per_file_slices:
+            if depth < len(slices):
+                ordered_pieces.append((path, was_omitted, depth, slices[depth]))
+
+    out: list[dict] = []
+    covered_paths: set[str] = set()
+    chunk = ""
+    chunk_paths: set[str] = set()
+    for path, was_omitted, depth, piece in ordered_pieces:
+        has_substantive = (not was_omitted) and _slice_has_change(piece)
+        if chunk and len(chunk) + 1 + len(piece) > limit_chars:
+            out.append(mechanics.excerpt(f"{source_prefix}:{len(out) + 1}", chunk, limit=limit_chars))
+            covered_paths.update(chunk_paths)
+            if len(out) >= max_excerpts:
+                chunk = ""
+                chunk_paths = set()
+                break
+            chunk = piece
+            chunk_paths = {path} if has_substantive else set()
+        else:
+            chunk = f"{chunk}\n{piece}" if chunk else piece
+            if has_substantive:
+                chunk_paths.add(path)
+    if chunk and len(out) < max_excerpts:
+        out.append(mechanics.excerpt(f"{source_prefix}:{len(out) + 1}", chunk, limit=limit_chars))
+        covered_paths.update(chunk_paths)
+    if omitted_out is not None:
+        for _prio, path, _header, _body_lines, was_omitted in blocks:
+            if path and (was_omitted or path not in covered_paths) and path not in omitted_out:
+                omitted_out.append(path)
+    return out
+
+
+def build_integration_read_question(members: list[dict], deep_ids: set[str]) -> str:
+    """Build the single per-batch integration-read prompt (fit vs reject, never a section review)."""
+    ids = ", ".join(sorted(str(h["id"]) for h in members))
+    deep_note = (
+        f" Kernel/boot DEEP_PATHS handoffs requiring deeper ABI, locking, header, and contract inspection: "
+        f"{', '.join(sorted(deep_ids))}."
+        if deep_ids
+        else ""
+    )
+    return (
+        f"Integration read for a batch of {len(members)} handoff(s) ({ids}) that already passed mechanical checks. "
+        "This is an integration fit check, not a code review. For each handoff, return verdict 'fit' or 'reject' "
+        "with concrete evidence checking only: (1) semantic conflicts with other handoffs in this batch or recent "
+        "changes on main, (2) drift from a cited design spec, (3) scope outside the claimed section/lease, and "
+        "(4) unauthorized changes to shared contracts (ABI, lane map, plan tracks, orchestrator-only files)."
+        f"{deep_note} Return one entry per handoff ID."
+    )
+
 
 class Cycle:
     """One shadow cycle over the ready handoffs. `runner` runs one check argv (verify_tier._run_group in
@@ -774,20 +1278,38 @@ class Cycle:
     def observations(self) -> list[dict]:
         return list(self._ledger())
 
-    def record(self, handoff: dict, verdict: str, reason: str, members: list[dict], **extra) -> None:
+    def _build_obs(self, handoff: dict, verdict: str, reason: str, members: list[dict], **extra) -> dict:
         sup = getattr(self, "_replay_supersedes", None)
         if sup is not None and "supersedes" not in extra:
             extra["supersedes"] = sup
         if getattr(self, "_in_replay", False) and "replay" not in extra:
             extra["replay"] = True
-        obs = {"at": time.time(), "handoff": handoff["id"], "head_sha": handoff.get("head_sha"),
-               "todo": handoff.get("todo_file"), "section": handoff.get("section"), "base": self.base,
-               "members": [m["id"] for m in members], "solo": len(members) == 1, "verdict": verdict,
-               "reason": reason, "verifier_rev": SHADOW_VERIFIER_REV, **extra}
+        return {"at": time.time(), "handoff": handoff["id"], "head_sha": handoff.get("head_sha"),
+                "todo": handoff.get("todo_file"), "section": handoff.get("section"), "base": self.base,
+                "members": [m["id"] for m in members],
+                "member_heads": {m["id"]: m.get("head_sha") for m in members},
+                "solo": len(members) == 1, "verdict": verdict,
+                "reason": reason, "verifier_rev": SHADOW_VERIFIER_REV, **extra}
+
+    def record(self, handoff: dict, verdict: str, reason: str, members: list[dict], **extra) -> None:
+        obs = self._build_obs(handoff, verdict, reason, members, **extra)
         records = self._ledger()               # a damaged ledger refuses here: an append would reseal it
         write_ledger(self.state, records + [obs])
         records.append(obs)
         log(self.state, f"{handoff['id']} {verdict} ({reason}) on {self.base[:12]} with {obs['members']}")
+
+    def record_many(self, items: list[tuple[dict, str, str, list[dict], dict]]) -> None:
+        """Persist multiple observations in one atomic write_ledger() call so a multi-member
+        correction batch never lands half-written if interrupted."""
+        if not items:
+            return
+        new_obs = [self._build_obs(h, v, r, m, **ex) for h, v, r, m, ex in items]
+        records = self._ledger()
+        write_ledger(self.state, records + new_obs)
+        records.extend(new_obs)
+        for obs in new_obs:
+            log(self.state, f"{obs['handoff']} {obs['verdict']} ({obs['reason']}) "
+                            f"on {self.base[:12]} with {obs['members']}")
 
     # -- assembling and checking a candidate
     def assemble(self, members: list[dict]) -> tuple[list[dict], list[dict]]:
@@ -907,7 +1429,10 @@ class Cycle:
                     )
                 res = results[-1] if results else {}
                 if tree_dirty(self.wt, head):
-                    return {"status": "inconclusive", "label": label, "why": "the check changed the candidate"}
+                    dirty_why = _restore_and_check_dirty(self.wt, head)
+                    if dirty_why:
+                        log(self.state, f"check {label} changed the candidate: {dirty_why}")
+                        return {"status": "inconclusive", "label": label, "why": "the check changed the candidate"}
                 if time.monotonic() > deadline:
                     return dict(expired, label=label)
                 if not ok:
@@ -978,20 +1503,33 @@ class Cycle:
                 self.record(h, "interaction", "conflicts only with an earlier pick", batch)
         remaining, fresh = applied, not conflicts       # no conflict probe replaced the assembled batch
         while remaining:
-            r = self.check(remaining, assembled=fresh, deadline=deadline if fresh else None)
+            cand_deadline = deadline if fresh else time.monotonic() + self.budget
+            r = self.check(remaining, assembled=fresh, deadline=cand_deadline)
             fresh = False
             if r["status"] == "green":
+                read_verdicts: dict[str, dict] = {}
+                self._integration_read(
+                    remaining,
+                    deadline=cand_deadline,
+                    report_only=True,
+                    verdicts_out=read_verdicts,
+                )
+                tier = verify_tier.classify(r["paths"])
+                batch_items: list[tuple[dict, str, str, list[dict], dict]] = []
                 for h in remaining:
-                    self.record(h, "land", "checks green", remaining, tier=verify_tier.classify(r["paths"]))
+                    extra: dict = {"tier": tier}
+                    if h["id"] in read_verdicts:
+                        extra["integration_read"] = read_verdicts[h["id"]]
+                    batch_items.append((h, "land", "checks green", remaining, extra))
+                self.record_many(batch_items)
                 break
             if r["status"] == "inconclusive":
-                for h in remaining:
-                    self.record(h, "inconclusive", r.get("why") or "", remaining, label=r.get("label"))
+                self.record_many([(h, "inconclusive", r.get("why") or "", remaining, {"label": r.get("label")})
+                                  for h in remaining])
                 break
             suspect, stop = self._first_failing(remaining, r)
             if stop:
-                for h in remaining:
-                    self.record(h, "inconclusive", stop, remaining)
+                self.record_many([(h, "inconclusive", stop, remaining, {}) for h in remaining])
                 break
             remaining = [h for h in remaining if h["id"] != suspect["id"]]
         reset(self.repo, self.wt, self.base)
@@ -1004,10 +1542,13 @@ class Cycle:
         *,
         force_reeval: bool = False,
         supersedes: float | None = None,
+        require_read: bool = False,
+        batch_members: list[dict] | None = None,
     ) -> list[dict]:
-        """Replay one terminal handoff solo on the exact immutable base SHA `main` decided on,
-        recovering shadow evidence when `origin/main` moved between shadow observation and `main`'s
-        `integrate-begin`, or re-evaluating a historical pre-fix `plan` failure under the updated
+        """Replay one terminal handoff (or its original ordered batch when `batch_members` is given)
+        on the exact immutable base SHA `main` decided on, recovering shadow evidence when
+        `origin/main` moved between shadow observation and `main`'s `integrate-begin`, or
+        re-evaluating a historical pre-fix `plan` or `integration-read` failure under the updated
         verifier policy (`force_reeval=True`) while preserving the original ledger entry."""
         records = self._ledger()
         start = len(records)
@@ -1016,15 +1557,18 @@ class Cycle:
         self._in_replay = True
         self._replay_supersedes = supersedes
         try:
+            target_members = list(batch_members) if batch_members else [h]
+            if not any(m.get("id") == h["id"] for m in target_members):
+                target_members = [h]
             try:
                 check_commit = git(self.repo, "rev-parse", "--verify", f"{decision_base}^{{commit}}", check=False)
             except subprocess.TimeoutExpired:
                 self.base = str(decision_base)
-                self.record(h, "inconclusive", "decision base lookup timed out", [h])
+                self.record(h, "inconclusive", "decision base lookup timed out", target_members)
                 return [dict(o) for o in self._ledger()[start:]]
             if check_commit.returncode != 0:
                 self.base = str(decision_base)
-                self.record(h, "inconclusive", "decision base commit not found", [h])
+                self.record(h, "inconclusive", "decision base commit not found", target_members)
                 return [dict(o) for o in self._ledger()[start:]]
             base_oid = check_commit.stdout.strip()
             if not force_reeval and any(
@@ -1045,24 +1589,53 @@ class Cycle:
             spent = "the check budget ran out"
             try:
                 with candidate_clock(deadline):
-                    applied, conflicts = self.assemble([h])
+                    applied, conflicts = self.assemble(target_members)
             except (PickError, subprocess.TimeoutExpired) as exc:
-                self.record(h, "inconclusive", spent if isinstance(exc, subprocess.TimeoutExpired) else str(exc), [h])
+                self.record(h, "inconclusive", spent if isinstance(exc, subprocess.TimeoutExpired) else str(exc),
+                            target_members)
                 reset(self.repo, self.wt, self.base)
                 return [dict(o) for o in self._ledger()[start:]]
-            if conflicts:
-                self.record(h, "reject", "conflict", [h])
+            if any(c.get("id") == h["id"] for c in conflicts):
+                self.record(h, "reject", "conflict", target_members)
+                reset(self.repo, self.wt, self.base)
+                return [dict(o) for o in self._ledger()[start:]]
+            if conflicts or len(applied) != len(target_members):
+                self.record(h, "inconclusive", "original batch sibling conflicted during replay", target_members)
                 reset(self.repo, self.wt, self.base)
                 return [dict(o) for o in self._ledger()[start:]]
             r = self.check(applied, assembled=True, deadline=deadline)
             if r["status"] == "green":
-                self.record(h, "land", "checks green", applied, tier=verify_tier.classify(r["paths"]))
+                read_verdicts: dict[str, dict] = {}
+                self._integration_read(applied, deadline=deadline, report_only=True, verdicts_out=read_verdicts)
+                if require_read and any(m["id"] not in read_verdicts for m in applied):
+                    self.record(h, "inconclusive", "correction integration-read unavailable", applied,
+                                label="integration-read")
+                else:
+                    tier = verify_tier.classify(r["paths"])
+                    # Persist every member's verdict from a reconstructed batch together in ONE atomic
+                    # write_ledger() call so an interruption cannot leave hA=fit without hB=reject.
+                    to_record = applied if len(applied) > 1 else [h]
+                    batch_items: list[tuple[dict, str, str, list[dict], dict]] = []
+                    for m in to_record:
+                        extra: dict = {"tier": tier}
+                        if m["id"] in read_verdicts:
+                            extra["integration_read"] = read_verdicts[m["id"]]
+                        batch_items.append((m, "land", "checks green", applied, extra))
+                    self.record_many(batch_items)
             elif r["status"] == "inconclusive":
                 self.record(h, "inconclusive", r.get("why") or "", applied, label=r.get("label"))
             else:
                 _suspect, stop = self._first_failing(applied, r)
                 if stop:
                     self.record(h, "inconclusive", stop, applied)
+                elif require_read:
+                    self.record(
+                        h,
+                        "inconclusive",
+                        "correction batch failed mechanical verification before integration-read",
+                        applied,
+                        label=r.get("label"),
+                    )
             reset(self.repo, self.wt, self.base)
             return [dict(o) for o in self._ledger()[start:]]
         finally:
@@ -1168,6 +1741,520 @@ class Cycle:
         if not acted or not named or str(named) not in by_id:
             return None
         return by_id[str(named)]
+
+    def _rem_timeout(self, deadline: float | None, cap: float = 30.0) -> float:
+        """Remaining seconds before DEADLINE (capped at CAP); raises TimeoutExpired if already spent."""
+        if deadline is None:
+            return cap
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise subprocess.TimeoutExpired(["integration-read"], 0)
+        return min(cap, left)
+
+    def _git_show_text(self, rev: str, path: str, deadline: float | None, max_bytes: int = 512 * 1024) -> str | None:
+        """Read a bounded textual blob at pinned REV:PATH within DEADLINE using byte-oriented reads; returns
+        None for absent, binary (NUL byte or non-UTF-8), or oversized blobs without disabling the batch read."""
+        t = self._rem_timeout(deadline, 15.0)
+        res = subprocess.run(
+            ["git", "-C", str(self.wt), "cat-file", "-s", f"{rev}:{path}"],
+            capture_output=True, timeout=t,
+        )
+        if res.returncode != 0:
+            return None
+        try:
+            size = int(res.stdout.strip())
+        except ValueError:
+            return None
+        if size <= 0 or size > max_bytes:
+            return None
+        t = self._rem_timeout(deadline, 15.0)
+        res = subprocess.run(
+            ["git", "-C", str(self.wt), "show", f"{rev}:{path}"],
+            capture_output=True, timeout=t,
+        )
+        if res.returncode != 0 or not res.stdout:
+            return None
+        raw = res.stdout
+        if b"\x00" in raw[:8192]:
+            return None
+        try:
+            return raw.decode("utf-8", errors="strict")
+        except UnicodeDecodeError:
+            return None
+
+    def _git_read_required(self, *args: str, deadline: float | None, cap: float = 20.0) -> str:
+        """Run a required read-only git command in self.wt within DEADLINE; raise ReadError on non-zero exit."""
+        t = self._rem_timeout(deadline, cap)
+        res = subprocess.run(["git", "-C", str(self.wt), *args], capture_output=True, timeout=t)
+        if res.returncode != 0:
+            err = res.stderr.decode("utf-8", errors="replace").strip()[-200:]
+            raise lane_bus.ReadError(f"git {args[0]} failed (rc={res.returncode}): {err}")
+        return res.stdout.decode("utf-8", errors="replace")
+
+    def _git_read_bounded_diff(
+        self, *args: str, deadline: float | None, cap: float = 20.0, max_bytes: int = 2 * 1024 * 1024,
+    ) -> str | None:
+        """Stream a git diff up to MAX_BYTES within DEADLINE using non-blocking selectors draining both stdout
+        and stderr concurrently (preventing pipe-full deadlock and stalled-child hangs). Kills and reaps the
+        process group immediately on timeout or byte overflow."""
+        import selectors
+
+        t = self._rem_timeout(deadline, cap)
+        end = time.monotonic() + t
+        proc = subprocess.Popen(
+            ["git", "-C", str(self.wt), *args],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            start_new_session=True,  # LIFECYCLE-WAIVER: one git diff call, killed whole-group on cap/timeout
+        )
+        chunks: list[bytes] = []
+        err_tail = bytearray()
+        total = 0
+        sel = selectors.DefaultSelector()
+        try:
+            assert proc.stdout is not None and proc.stderr is not None
+            os.set_blocking(proc.stdout.fileno(), False)
+            os.set_blocking(proc.stderr.fileno(), False)
+            sel.register(proc.stdout, selectors.EVENT_READ, "out")
+            sel.register(proc.stderr, selectors.EVENT_READ, "err")
+            while sel.get_map():
+                rem = end - time.monotonic()
+                if rem <= 0.0:
+                    raise subprocess.TimeoutExpired(["git", *args], t)
+                events = sel.select(timeout=min(0.25, rem))
+                if not events and time.monotonic() >= end:
+                    raise subprocess.TimeoutExpired(["git", *args], t)
+                for key, _mask in events:
+                    try:
+                        data = os.read(key.fd, 65536)
+                    except BlockingIOError:
+                        continue
+                    if not data:
+                        sel.unregister(key.fileobj)
+                        continue
+                    if key.data == "out":
+                        total += len(data)
+                        if total > max_bytes:
+                            with contextlib.suppress(ProcessLookupError):
+                                os.killpg(proc.pid, signal.SIGKILL)
+                            proc.wait(timeout=2.0)
+                            return None
+                        chunks.append(data)
+                    else:
+                        if len(err_tail) < 16384:
+                            err_tail.extend(data[:16384 - len(err_tail)])
+            rem = max(0.05, end - time.monotonic())
+            proc.wait(timeout=rem)
+        except BaseException:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            with contextlib.suppress(subprocess.SubprocessError, OSError):
+                proc.wait(timeout=2.0)
+            raise
+        finally:
+            sel.close()
+            if proc.stdout is not None:
+                proc.stdout.close()
+            if proc.stderr is not None:
+                proc.stderr.close()
+        if proc.returncode != 0:
+            err_s = err_tail.decode("utf-8", errors="replace").strip()[-200:]
+            raise lane_bus.ReadError(f"git {args[0]} failed (rc={proc.returncode}): {err_s}")
+        return b"".join(chunks).decode("utf-8", errors="replace")
+
+    def _section_partial_excerpt(self, todo_path: str, section: int | None, rev: str,
+                                 deadline: float | None) -> tuple[dict | None, list[str]]:
+        """Extract a strictly partial excerpt of section N from TODO_PATH at REV using todo_fence.section_blocks
+        on the full roadmap file (up to 2 MiB), plus any cited spec paths."""
+        if not todo_path or section is None:
+            return None, []
+        full = self._git_show_text(rev, todo_path, deadline, max_bytes=2 * 1024 * 1024)
+        if not full:
+            return None, []
+        sec_lines: list[str] | None = None
+        for n, _title, block_lines in todo_fence.section_blocks(full):
+            if n == int(section):
+                sec_lines = block_lines
+                break
+        if not sec_lines:
+            return None, []
+        sec_text = "\n".join(sec_lines)
+        specs = list(dict.fromkeys(_SPEC_REF_RE.findall(sec_text)))
+        full_lines = full.splitlines()
+        if len(full_lines) < 3:
+            return None, specs
+        chosen = list(sec_lines[:60])
+        while chosen and (chosen == full_lines or len("\n".join(chosen)) > mechanics.EXCERPT_CHARS):
+            chosen = chosen[:-1]
+        if not chosen or chosen == full_lines:
+            return None, specs
+        partial = "\n".join(chosen)
+        if not partial.strip() or partial.splitlines() == full_lines:
+            return None, specs
+        return mechanics.excerpt(todo_path, partial), specs
+
+    def _integration_read_evidence(
+        self,
+        members: list[dict],
+        deadline: float | None = None,
+        *,
+        candidate_rev: str | None = None,
+        omitted_essential_out: list[str] | None = None,
+    ) -> tuple[list[dict], set[str]]:
+        """Build bounded excerpts for the single per-batch integration-read judge call, within DEADLINE.
+        Includes recent main changes since each handoff's base_sha (grouped by base across all members, intersected
+        with actual main changes and prioritized so shared contracts/deep paths are never truncated away),
+        assembled candidate diffs (at explicit CANDIDATE_REV when replaying history, else HEAD), fence-aware
+        partial section/spec excerpts, and deeper diff coverage for DEEP_PATHS handoffs. Fails closed on required
+        git errors."""
+        ev: list[dict] = []
+        changed_by_id: dict[str, list[str]] = {}
+        deep_ids: set[str] = set()
+        contract_by_id: dict[str, list[str]] = {}
+        path_owners: dict[str, list[str]] = {}
+        cited_specs: list[str] = []
+        cand_head = (
+            candidate_rev.strip()
+            if isinstance(candidate_rev, str) and candidate_rev.strip()
+            else self._git_read_required("rev-parse", "HEAD", deadline=deadline, cap=10.0).strip()
+        )
+
+        # 1. Per-handoff changed paths, DEEP_PATHS classification, and shared-contract flags
+        for h in members:
+            hid = str(h.get("id") or "")
+            bsha, hsha = str(h.get("base_sha") or ""), str(h.get("head_sha") or "")
+            paths: list[str] = []
+            if bsha and hsha:
+                out = self._git_read_required("diff", "--name-only", "--no-renames", "-z", bsha, hsha,
+                                              deadline=deadline, cap=20.0)
+                paths = [p for p in out.split("\x00") if p]
+            elif h.get("paths"):
+                paths = [str(p) for p in (h.get("paths") or []) if str(p).strip()]
+            changed_by_id[hid] = paths
+            if any(verify_tier.is_deep(p) for p in paths):
+                deep_ids.add(hid)
+            contract_by_id[hid] = [p for p in paths if is_shared_contract_path(p)]
+            for p in paths:
+                path_owners.setdefault(p, []).append(hid)
+
+        # 2. Batch summary excerpt
+        overlaps = {p: owners for p, owners in sorted(path_owners.items()) if len(owners) > 1}
+        summary_lines = [
+            f"base: {self.base[:12] if self.base else 'unknown'}  candidate: {cand_head[:12] if cand_head else 'none'}",
+            f"members ({len(members)}): " + ", ".join(
+                f"{h['id']}({h.get('lane', '?')}:{h.get('todo_file', '?')} s{h.get('section', '?')}"
+                f"{' DEEP' if h['id'] in deep_ids else ''})" for h in members
+            ),
+        ]
+        if overlaps:
+            summary_lines.append("cross-handoff path overlaps: " + "; ".join(
+                f"{p} -> {','.join(owners)}" for p, owners in list(overlaps.items())[:20]
+            ))
+        contract_hits = [(hid, ps) for hid, ps in contract_by_id.items() if ps]
+        if contract_hits:
+            summary_lines.append("shared-contract paths touched: " + "; ".join(
+                f"{hid}: {', '.join(ps[:10])}" for hid, ps in contract_hits
+            ))
+        ev.append(mechanics.excerpt("batch:summary", "\n".join(summary_lines)))
+
+        # 3. Recent changes on main since handoff base_sha: grouped by base across ALL members, processed
+        #    incrementally (one range in memory at a time) with O(1) omitted-path set and pinned blob cache.
+        omitted_essential: list[str] = []
+        omitted_essential_set: set[str] = set()
+        blob_cache: dict[tuple[str, str], str | None] = {}
+
+        def _cached_blob(rev: str, path: str) -> str | None:
+            key = (rev, path)
+            if key not in blob_cache:
+                blob_cache[key] = self._git_show_text(rev, path, deadline)
+            return blob_cache[key]
+
+        def _note_omitted(paths_iter) -> None:
+            for i, p in enumerate(paths_iter):
+                if (i & 255) == 0 and deadline is not None and time.monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(["integration-read"], 0.0)
+                if p not in omitted_essential_set and (is_shared_contract_path(p) or verify_tier.is_deep(p)):
+                    omitted_essential_set.add(p)
+                    omitted_essential.append(p)
+
+        if self.base:
+            by_base: dict[str, list[dict]] = {}
+            for h in members:
+                bsha = str(h.get("base_sha") or "")
+                if bsha and bsha != self.base:
+                    by_base.setdefault(bsha, []).append(h)
+            main_notes: list[str] = []
+            # Reserve 1 slot for main:since-branch (if any) + 1 slot per member for metadata.
+            member_reserve = min(len(members), max(0, mechanics.MAX_EXCERPTS - len(ev)))
+            main_diff_idx = 0
+            for bsha, grp in by_base.items():
+                log_out = self._git_read_required("log", "--oneline", "-n", "20", f"{bsha}..{self.base}",
+                                                  deadline=deadline, cap=15.0).strip()
+                if log_out:
+                    main_notes.append(f"main commits since {bsha[:12]}:\n{log_out}")
+                main_names_out = self._git_read_required("diff", "--name-only", "--no-renames", "-z", bsha, self.base,
+                                                         deadline=deadline, cap=20.0)
+                main_changed_set = {p for p in main_names_out.split("\x00") if p}
+                main_contracts = {p for p in main_changed_set if is_shared_contract_path(p)}
+                grp_paths = {p for h in grp for p in changed_by_id.get(str(h["id"]), [])}
+                overlap_main = grp_paths & main_changed_set
+                watch_paths = sorted(
+                    overlap_main | main_contracts,
+                    key=lambda p: (0 if is_shared_contract_path(p) else (1 if verify_tier.is_deep(p) else 2), p),
+                )
+                if len(watch_paths) > 60:
+                    _note_omitted(watch_paths[60:])
+                if not watch_paths:
+                    continue
+                watch_slice = watch_paths[:60]
+                avail = max(0, mechanics.MAX_EXCERPTS - len(ev) - member_reserve - (1 if main_notes else 0))
+                if avail <= 0:
+                    _note_omitted(watch_slice)
+                    continue
+                md_out = self._git_read_bounded_diff(
+                    "diff", "-U2", "--no-renames", bsha, self.base, "--", *watch_slice,
+                    deadline=deadline, cap=20.0,
+                )
+                if md_out is None:
+                    _note_omitted(watch_slice)
+                    continue
+                if md_out.strip():
+                    main_diff_idx += 1
+                    essential_count = sum(
+                        1 for p in watch_slice
+                        if is_shared_contract_path(p) or verify_tier.is_deep(p)
+                    )
+                    old_blobs = {p: _cached_blob(bsha, p) for p in watch_slice}
+                    new_blobs = {p: _cached_blob(self.base, p) for p in watch_slice}
+                    omitted_here: list[str] = []
+                    ev.extend(_bounded_diff_excerpts(
+                        f"main:diff:{main_diff_idx}" if len(by_base) > 1 else "main:diff",
+                        md_out, old_blobs, new_blobs,
+                        max_excerpts=min(max(2, essential_count), avail),
+                        omitted_out=omitted_here,
+                    ))
+                    _note_omitted(omitted_here)
+            if main_notes and len(ev) < mechanics.MAX_EXCERPTS:
+                ev.insert(1, mechanics.excerpt("main:since-branch", "\n\n".join(main_notes)))
+
+        # 4. Batch-wide fair allocation across ALL members:
+        #    Pass A: metadata for every member (never let an earlier member starve a later member of metadata).
+        #    Pass B: bounded diff hunks fairly budgeted across every member (recording any omitted essential paths
+        #            for ALL members even if MAX_EXCERPTS is reached).
+        #    Pass C: partial section excerpts and cited specs with remaining slots.
+        member_specs: list[tuple[dict, str, bool, list[str], str, str]] = []
+        for h in members:
+            hid = str(h.get("id") or "")
+            is_deep = hid in deep_ids
+            todo = str(h.get("todo_file") or "")
+            sec = h.get("section")
+            leased = [str(p) for p in (h.get("leased_paths") or []) if str(p).strip()]
+            paths = changed_by_id.get(hid, [])
+            bsha, hsha = str(h.get("base_sha") or ""), str(h.get("head_sha") or "")
+            sorted_paths = sorted(
+                paths,
+                key=lambda p: (0 if verify_tier.is_deep(p) else (1 if is_shared_contract_path(p) else 2), p),
+            )
+            if len(sorted_paths) > 40:
+                _note_omitted(sorted_paths[40:])
+            prio_paths = sorted_paths[:40]
+            member_specs.append((h, hid, is_deep, prio_paths, bsha, hsha))
+            if len(ev) < mechanics.MAX_EXCERPTS:
+                stat_text = ""
+                if bsha and hsha:
+                    stat_text = self._git_read_required("diff", "--stat", "--no-renames", bsha, hsha,
+                                                        deadline=deadline, cap=15.0).strip()
+                meta = [
+                    f"handoff {hid} lane={h.get('lane', '?')} tier={'deep' if is_deep else 'standard'}",
+                    f"section: {todo} section {sec}",
+                    f"summary: {str(h.get('summary') or '')[:300]}",
+                    f"leased_paths: {', '.join(leased[:25]) if leased else '(none recorded)'}",
+                    f"changed_paths ({len(paths)}): {', '.join(paths[:30])}",
+                ]
+                if contract_by_id.get(hid):
+                    meta.append(f"shared_contracts: {', '.join(contract_by_id[hid][:15])}")
+                if stat_text:
+                    meta.append(stat_text)
+                ev.append(mechanics.excerpt(f"handoff:{hid}:meta", "\n".join(meta)))
+            else:
+                _note_omitted(prio_paths)
+                if f"member:{hid}" not in omitted_essential:
+                    omitted_essential.append(f"member:{hid}")
+
+        # Pass B: distribute remaining diff budget fairly across all members so member 0 cannot starve member 1.
+        for idx_m, (h, hid, is_deep, prio_paths, bsha, hsha) in enumerate(member_specs):
+            remaining_members = len(member_specs) - idx_m
+            remaining_slots = max(0, mechanics.MAX_EXCERPTS - len(ev))
+            # Reserve at least 1 slot for each subsequent member that has changes to inspect.
+            later_with_changes = sum(1 for _, _, _, pp, b, hs in member_specs[idx_m + 1:] if pp or (b and hs))
+            avail_for_this = max(0, remaining_slots - later_with_changes)
+            if avail_for_this == 0 and remaining_slots > 0 and remaining_members == 1:
+                avail_for_this = remaining_slots
+            essential_member = sum(
+                1 for p in prio_paths if is_shared_contract_path(p) or verify_tier.is_deep(p)
+            )
+            base_budget = INTEGRATION_READ_DEEP_DIFFS if is_deep else INTEGRATION_READ_STANDARD_DIFFS
+            diff_budget = min(max(base_budget, essential_member), avail_for_this)
+            if diff_budget > 0:
+                diff_text: str | None = ""
+                old_rev, new_rev = "", ""
+                if self.base and cand_head and cand_head != self.base and prio_paths:
+                    diff_text = self._git_read_bounded_diff(
+                        "diff", "-U2", "--no-renames", self.base, cand_head, "--", *prio_paths,
+                        deadline=deadline, cap=20.0,
+                    )
+                    old_rev, new_rev = self.base, cand_head
+                elif bsha and hsha:
+                    diff_text = self._git_read_bounded_diff(
+                        "diff", "-U2", "--no-renames", bsha, hsha, "--", *prio_paths,
+                        deadline=deadline, cap=20.0,
+                    ) if prio_paths else self._git_read_bounded_diff(
+                        "diff", "-U2", "--no-renames", bsha, hsha,
+                        deadline=deadline, cap=20.0,
+                    )
+                    old_rev, new_rev = bsha, hsha
+                if diff_text is None:
+                    _note_omitted(prio_paths)
+                elif diff_text.strip():
+                    old_blobs = {p: _cached_blob(old_rev, p) for p in prio_paths} if old_rev else {}
+                    new_blobs = {p: _cached_blob(new_rev, p) for p in prio_paths} if new_rev else {}
+                    omitted_here = []
+                    ev.extend(_bounded_diff_excerpts(
+                        f"handoff:{hid}:diff", diff_text, old_blobs, new_blobs,
+                        max_excerpts=diff_budget, omitted_out=omitted_here,
+                    ))
+                    _note_omitted(omitted_here)
+            elif prio_paths:
+                _note_omitted(prio_paths)
+                if is_deep and f"member:{hid}" not in omitted_essential:
+                    omitted_essential.append(f"member:{hid}")
+
+        # Pass C: partial section excerpts (preserves real source path; strictly partial; fence-aware)
+        for h, hid, _is_deep, _prio_paths, _bsha, hsha in member_specs:
+            if len(ev) >= mechanics.MAX_EXCERPTS:
+                break
+            todo = str(h.get("todo_file") or "")
+            sec = h.get("section")
+            if todo and sec is not None:
+                ref_for_todo = self.base or hsha or cand_head
+                if ref_for_todo:
+                    sec_ev, specs = self._section_partial_excerpt(todo, sec, ref_for_todo, deadline)
+                    if sec_ev is not None:
+                        ev.append(sec_ev)
+                    for sp in specs:
+                        if sp not in cited_specs:
+                            cited_specs.append(sp)
+
+        # 5. Cited design-spec partial excerpts at pinned self.base (strictly partial; short files omitted)
+        if self.base and cited_specs:
+            for sp in cited_specs[:4]:
+                if len(ev) >= mechanics.MAX_EXCERPTS:
+                    break
+                full_spec = self._git_show_text(self.base, sp, deadline)
+                if not full_spec:
+                    continue
+                partial_spec = _extract_partial_lines(full_spec, 0, 80, limit_chars=mechanics.EXCERPT_CHARS)
+                if partial_spec:
+                    ev.append(mechanics.excerpt(sp, partial_spec))
+
+        if omitted_essential_out is not None:
+            omitted_essential_out.extend(omitted_essential)
+        return ev[:mechanics.MAX_EXCERPTS], deep_ids
+
+    def _integration_read(
+        self,
+        members: list[dict],
+        deadline: float | None = None,
+        *,
+        report_only: bool = False,
+        verdicts_out: dict[str, dict] | None = None,
+    ) -> dict[str, dict]:
+        """Run ONE per-batch integration-read judge call on MEMBERS (after mechanical checks pass).
+        Returns {handoff_id: {reason, evidence, category, served_by}} for handoffs the judge rejected AND
+        mechanics.decide() approved acting on; returns {} on fit, report-only, or any judge/evidence failure
+        so the batch lands on mechanical gates alone. When REPORT_ONLY is True (shadow mode), logs via
+        mechanics.report_only (acted=false even when a pair is approved) and populates VERDICTS_OUT."""
+        if not members:
+            return {}
+        by_id = {str(h["id"]): h for h in members}
+        member_ids = set(by_id)
+        try:
+            ctx = candidate_clock(deadline) if deadline is not None else contextlib.nullcontext()
+            with ctx:
+                omitted_essential: list[str] = []
+                evidence, deep_ids = self._integration_read_evidence(
+                    members, deadline=deadline, omitted_essential_out=omitted_essential,
+                )
+                if omitted_essential:
+                    log(
+                        self.state,
+                        "integration-read omitted essential contract coverage "
+                        f"({', '.join(omitted_essential[:6])}); failing open to mechanical gates",
+                    )
+                    return {}
+                if not evidence:
+                    return {}
+                question = build_integration_read_question(members, deep_ids)
+                answer = mechanics.ask(
+                    "integration-read",
+                    question,
+                    evidence,
+                    INTEGRATION_READ_SCHEMA,
+                    root=self.repo,
+                    accept=lambda obj: validate_integration_read_answer(obj, member_ids),
+                    deadline=deadline,
+                )
+        except (subprocess.SubprocessError, OSError, lane_bus.BusError, ValueError) as exc:
+            log(self.state, f"integration-read failed-open to mechanical gates: {exc}")
+            return {}
+        if answer is None:
+            return {}
+        verdicts = {str(v["handoff"]): v for v in answer.get("verdicts") or []}
+        served_by = getattr(answer, "served", "") or ""
+        if verdicts_out is not None:
+            for hid in sorted(by_id):
+                v = verdicts[hid]
+                cat = str(v.get("category") or "none")
+                raw_reason = str(v.get("reason") or "")
+                verdicts_out[hid] = {
+                    "verdict": str(v.get("verdict") or "fit"),
+                    "category": cat,
+                    "reason": compact_integration_reason(cat, raw_reason) if v.get("verdict") == "reject" else raw_reason[:INTEGRATION_READ_REASON_MAX],
+                    "evidence": str(v.get("evidence") or "")[:500],
+                    "served_by": served_by,
+                    "deep": hid in deep_ids,
+                }
+        rejected_ids = sorted(hid for hid, v in verdicts.items() if v.get("verdict") == "reject")
+        action = f"reject:{','.join(rejected_ids)}" if rejected_ids else "fit"
+        depth = "deep" if deep_ids else "standard"
+        detail_str = f"batch={len(members)} depth={depth} deep={len(deep_ids)} rejected={len(rejected_ids)}"
+        if report_only:
+            detail_obj: dict = {"detail": f"{detail_str} shadow=1"}
+            if served_by:
+                detail_obj["served_by"] = served_by
+            mechanics.report_only("integration-read", action, detail=detail_obj, root=self.repo)
+            return {}
+        acted = mechanics.decide(
+            "integration-read",
+            action,
+            detail=detail_str,
+            root=self.repo,
+            answer=answer,
+        )
+        if not acted or not rejected_ids:
+            return {}
+        out: dict[str, dict] = {}
+        for hid in rejected_ids:
+            v = verdicts[hid]
+            cat = str(v.get("category") or "conflict")
+            raw_reason = str(v.get("reason") or "")
+            out[hid] = {
+                "category": cat,
+                "reason": compact_integration_reason(cat, raw_reason),
+                "raw_reason": raw_reason,
+                "evidence": str(v.get("evidence") or ""),
+                "served_by": served_by,
+            }
+        return out
 
     def _first_failing(self, members: list[dict], red: dict) -> tuple[dict | None, str | None]:
         """Isolate a failing member from a red batch: first ask the culprit judge and confirm its suspect with a
@@ -1509,15 +2596,46 @@ def landing_outcomes(repo: Path, handoffs: dict[str, dict], ids, tip: str | None
     return undone, undecided
 
 
+def _obs_mechanical_result(o: dict, undone: bool, adapted: bool) -> str:
+    if o["verdict"] == "land":
+        if undone:
+            return "disagree"
+        return "agree" if (o.get("solo") or not adapted) else "uncounted"
+    if undone:
+        return "agree"
+    if o["verdict"] == "reject" and o.get("reason") == "conflict" and adapted:
+        return "stricter"
+    if o["verdict"] == "fail" and o.get("reason") == "unknown-path":
+        return "stricter"
+    return "disagree"
+
+
 def compare(observations: list[dict], handoffs: dict[str, dict], unreadable: int = 0,
             reverted: set[str] | frozenset = frozenset(), undecided: dict[str, str] | None = None) -> dict:
     """The shadow record against the runner's outcomes. A handoff counts once, through its observation on the
-    base the runner decided on; see the rules in the design's Quality bar and todo/answers.md Q109."""
+    base the runner decided on; see the rules in the design's Quality bar and todo/answers.md Q109 & Q152."""
     rows = []
-    by_handoff: dict[str, list[dict]] = {}
-    for o in observations:                     # one pass, ledger order kept within each handoff
+    by_handoff: dict[str, list[tuple[int, dict]]] = {}
+    for idx, o in enumerate(observations):     # one pass, ledger order and index kept within each handoff
         if o.get("verdict") in CONCLUSIVE:
-            by_handoff.setdefault(o["handoff"], []).append(o)
+            by_handoff.setdefault(o["handoff"], []).append((idx, o))
+    def _same_batch_context(prev_o: dict, next_o: dict, hid: str) -> bool:
+        prev_m = tuple(str(x) for x in (prev_o.get("members") or [hid]))
+        next_m = tuple(str(x) for x in (next_o.get("members") or [hid]))
+        if prev_m != next_m:
+            return False
+        prev_heads = prev_o.get("member_heads")
+        if isinstance(prev_heads, dict) and prev_heads:
+            next_heads = next_o.get("member_heads")
+            if not isinstance(next_heads, dict) or next_heads != prev_heads:
+                return False
+        return True
+
+    row_latest_idx: dict[str, int] = {}
+    row_latest_obs: dict[str, dict] = {}
+    had_prior_disagreement: set[str] = set()
+    corrected_boundary_idx = -1
+    corrected_boundary_at = 0.0
     for hid, h in handoffs.items():
         state = h.get("state")
         if state not in ("landed", "rejected"):
@@ -1526,7 +2644,7 @@ def compare(observations: list[dict], handoffs: dict[str, dict], unreadable: int
             state = "reverted"
         undone = state in ("rejected", "reverted")
         mine = by_handoff.get(hid, [])
-        seen = [o for o in mine if o.get("head_sha") == h.get("head_sha")]
+        seen = [(idx, o) for idx, o in mine if o.get("head_sha") == h.get("head_sha")]
         if len(seen) != len(mine):             # a resubmission gets a new id, so another head is damaged evidence
             rows.append({"handoff": hid, "outcome": state, "result": "unresolved",
                          "why": "the recorded head differs from the bus head"})
@@ -1542,16 +2660,61 @@ def compare(observations: list[dict], handoffs: dict[str, dict], unreadable: int
         # (lane_bus._verify_landing_in_main): every one is an adapted landing.
         adapted = mode == "adapted" or mode.endswith("+adapted")
         base = h.get("pre_integration_main_sha") or (h.get("reject_main_sha") if state == "rejected" else None)
-        on_base = [o for o in seen if base and o.get("base") == base]
+        on_base = [(idx, o) for idx, o in seen if base and o.get("base") == base]
         row = {"handoff": hid, "outcome": state, "landing_mode": mode if state == "landed" else None}
         if not on_base:
-            land = any(o["verdict"] == "land" for o in seen)
+            land = any(o["verdict"] == "land" for _, o in seen)
             row["result"] = "unresolved" if (undone and land) else "uncounted"
             row["why"] = "no observation on the base the runner decided on"
             rows.append(row)
             continue
-        o = on_base[-1]
+        latest_idx, o = on_base[-1]
+        row_latest_idx[hid] = latest_idx
+        row_latest_obs[hid] = o
         row.update(verdict=o["verdict"], reason=o.get("reason"), solo=o.get("solo"))
+        # Walk explicit integration_read observations chronologically, tracking unresolved rejections
+        # per distinct batch context so neither a solo fit nor a solo reject->fit can mask or replace
+        # an unresolved multi-member batch rejection.
+        unresolved_read_rejects: list[tuple[dict, dict]] = []
+        latest_fit_ir: dict | None = None
+        read_corrected_at_idx = -1
+        read_corrected_at_ts = 0.0
+        for r_idx, r_o in on_base:
+            r_ir = r_o.get("integration_read")
+            if not isinstance(r_ir, dict):
+                continue
+            if r_ir.get("verdict") == "reject":
+                # Replace any prior reject for the exact same batch context; keep other batch rejects intact.
+                unresolved_read_rejects = [
+                    (uo, uir) for uo, uir in unresolved_read_rejects if not _same_batch_context(uo, r_o, hid)
+                ]
+                unresolved_read_rejects.append((r_o, r_ir))
+            elif r_ir.get("verdict") == "fit":
+                remaining: list[tuple[dict, dict]] = []
+                cleared_any = False
+                for uo, uir in unresolved_read_rejects:
+                    if _same_batch_context(uo, r_o, hid):
+                        cleared_any = True
+                    else:
+                        remaining.append((uo, uir))
+                unresolved_read_rejects = remaining
+                if cleared_any:
+                    read_corrected_at_idx = max(read_corrected_at_idx, r_idx)
+                    read_corrected_at_ts = max(read_corrected_at_ts, float(r_o.get("at") or 0.0))
+                latest_fit_ir = r_ir
+        eff_read: dict | None = None
+        if unresolved_read_rejects:
+            orig_obs, orig_ir = unresolved_read_rejects[0]
+            eff_read = orig_ir
+            row["integration_read"] = orig_ir
+            row["read_reject_origin"] = {
+                "at": orig_obs.get("at"),
+                "members": orig_obs.get("members"),
+                "member_heads": orig_obs.get("member_heads"),
+            }
+        elif latest_fit_ir is not None:
+            eff_read = latest_fit_ir
+            row["integration_read"] = latest_fit_ir
         if (
             o["verdict"] == "fail"
             and o.get("label") == "plan"
@@ -1561,26 +2724,113 @@ def compare(observations: list[dict], handoffs: dict[str, dict], unreadable: int
             row["why"] = "obsolete plan-freshness observation requires re-evaluation"
             rows.append(row)
             continue
-        if o["verdict"] == "land":
-            if undone:
-                row["result"] = "disagree"
-            elif o.get("solo") or not adapted:
-                row["result"] = "agree"
-            else:
-                row["result"], row["why"] = "uncounted", "a batch land against an adapted landing"
-        elif undone:
-            row["result"] = "agree"
-        elif o["verdict"] == "reject" and o.get("reason") == "conflict" and adapted:
-            row["result"] = "stricter"
-        elif o["verdict"] == "fail" and o.get("reason") == "unknown-path":
-            row["result"] = "stricter"
-        else:
-            row["result"] = "disagree"
+        mech_res = _obs_mechanical_result(o, undone, adapted)
+        row["mechanical_result"] = mech_res
+        res = mech_res
+        if (
+            undone
+            and o["verdict"] == "land"
+            and eff_read is not None
+            and eff_read.get("verdict") == "reject"
+        ):
+            # Mechanical checks passed, but integration-read rejected and main also rejected:
+            # the combined integration decision matches main while keeping mechanical_result visible.
+            res = "agree"
+            row["why"] = "integration-read matched main rejection"
+        row["result"] = res
+        if res == "uncounted":
+            row["why"] = "a batch land against an adapted landing"
+        # Q152: if an earlier observation on this decision base disagreed (mechanically or on integration-read)
+        # and a later observation explicitly corrected it, record the correction boundary so 3 subsequent
+        # distinct non-replay shadow landings are required before admission.
+        for prev_idx, prev_o in on_base[:-1]:
+            prev_res = _obs_mechanical_result(prev_o, undone, adapted)
+            prev_ir = prev_o.get("integration_read")
+            if (
+                undone
+                and prev_o["verdict"] == "land"
+                and isinstance(prev_ir, dict)
+                and prev_ir.get("verdict") == "reject"
+            ):
+                prev_res = "agree"
+            if prev_res == "disagree":
+                had_prior_disagreement.add(hid)
+                corrected_boundary_idx = max(corrected_boundary_idx, latest_idx)
+                corrected_boundary_at = max(corrected_boundary_at, float(o.get("at") or 0.0))
+                break
+        if state == "landed" and read_corrected_at_idx >= 0 and eff_read is not None and eff_read.get("verdict") == "fit":
+            had_prior_disagreement.add(hid)
+            corrected_boundary_idx = max(corrected_boundary_idx, read_corrected_at_idx)
+            corrected_boundary_at = max(corrected_boundary_at, read_corrected_at_ts)
         rows.append(row)
     counted = [r for r in rows if r["result"] in ("agree", "stricter")]
     bad = [r for r in rows if r["result"] in ("disagree", "unresolved")]
-    return {"counted": len(counted), "needed": PASS_COUNT, "disagreements": bad, "rows": rows,
-            "unreadable": unreadable, "passes": len(counted) >= PASS_COUNT and not bad and not unreadable}
+    landed_with_read = sum(
+        1 for r in counted
+        if r.get("outcome") == "landed"
+        and isinstance(r.get("integration_read"), dict)
+        and r["integration_read"].get("verdict") == "fit"
+    )
+    read_disagreements = [
+        r for r in rows
+        if r.get("outcome") == "landed"
+        and isinstance(r.get("integration_read"), dict)
+        and r["integration_read"].get("verdict") == "reject"
+    ]
+    post_correction_needed = CORRECTION_SHADOW_COUNT if corrected_boundary_idx >= 0 else 0
+    post_correction_counted = 0
+    post_correction_landed_with_read = 0
+    if corrected_boundary_idx >= 0:
+        for r in counted:
+            hid = r["handoff"]
+            if hid in had_prior_disagreement:
+                continue
+            obs = row_latest_obs.get(hid) or {}
+            # Historical replays (replay=True) NEVER count as new post-correction landings.
+            if obs.get("replay") is True:
+                continue
+            if row_latest_idx.get(hid, -1) <= corrected_boundary_idx:
+                continue
+            if corrected_boundary_at > 0:
+                h_rec = handoffs.get(hid) or {}
+                h_ts = h_rec.get("updated_at") or h_rec.get("created_at")
+                if isinstance(h_ts, (int, float)) and not isinstance(h_ts, bool) and float(h_ts) <= corrected_boundary_at:
+                    continue
+            post_correction_counted += 1
+            if (
+                r.get("outcome") == "landed"
+                and isinstance(r.get("integration_read"), dict)
+                and r["integration_read"].get("verdict") == "fit"
+            ):
+                post_correction_landed_with_read += 1
+    passes = (
+        len(counted) >= PASS_COUNT
+        and landed_with_read >= PASS_COUNT
+        and not bad
+        and not read_disagreements
+        and not unreadable
+        and (
+            post_correction_needed == 0
+            or (
+                post_correction_counted >= post_correction_needed
+                and post_correction_landed_with_read >= post_correction_needed
+            )
+        )
+    )
+    return {
+        "counted": len(counted),
+        "needed": PASS_COUNT,
+        "disagreements": bad,
+        "rows": rows,
+        "landed_with_read": landed_with_read,
+        "read_disagreements": read_disagreements,
+        "post_correction_needed": post_correction_needed,
+        "post_correction_counted": post_correction_counted,
+        "post_correction_landed_with_read": post_correction_landed_with_read,
+        "compare_rev": COMPARE_CACHE_REV,
+        "unreadable": unreadable,
+        "passes": passes,
+    }
 
 
 # --------------------------------------------------------------------------------------------------------- main
@@ -1973,6 +3223,39 @@ def _stamp_text(text: str, section: str, verified: str, quality: str) -> str:
     return "".join(lines)
 
 
+def _write_artifact_atomic(path: Path, text: str) -> None:
+    """Write an artifact via temp-file + write-all loop + os.replace so a short os.write or interruption never
+    publishes a truncated file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    tmp = Path(tmp_name)
+    try:
+        try:
+            view = memoryview(text.encode("utf-8"))
+            while view:
+                written = os.write(fd, view)
+                if written <= 0:
+                    raise OSError(f"short write while materializing artifact {path.name}")
+                view = view[written:]
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+    except Exception:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        raise
+
+
+def _ensure_artifact_intact(path: Path, expected_text: str) -> None:
+    """Materialize PATH atomically if missing OR if its contents are truncated/incomplete compared to EXPECTED_TEXT."""
+    try:
+        if path.is_file() and path.read_text(encoding="utf-8", errors="replace") == expected_text:
+            return
+    except OSError:
+        pass
+    _write_artifact_atomic(path, expected_text)
+
+
 class Live(Cycle):
     """The live build (section 28 of the lanes roadmap): one stamped candidate from the ready handoffs, built in
     the integrator's own worktree through the bus verbs. It never pushes; the journal marked `built` hands the
@@ -2037,6 +3320,26 @@ class Live(Cycle):
                 m.pop("dispose", None)
             else:
                 m["dispose"] = entry
+        write_journal(self.state, j)
+
+    def _pend_all(self, entries: dict[str, dict]) -> None:
+        """Atomically persist multiple member dispositions in the batch journal before invoking any bus verb,
+        so a crash between two acted rejections still replays every remaining rejection on recovery."""
+        if not entries:
+            return
+        for mid, entry in entries.items():
+            self.pending[mid] = entry
+        j = read_journal(self.state)
+        if not j or j.get("attempt") != self.attempt:
+            return
+        by_id = {m.get("id"): m for m in j["members"] if isinstance(m, dict) and m.get("id")}
+        for mid, entry in entries.items():
+            row = by_id.get(mid)
+            if row is None:
+                row = {"id": mid}
+                j["members"].append(row)
+                by_id[mid] = row
+            row["dispose"] = entry
         write_journal(self.state, j)
 
     def _unwritten(self, rec: dict | None, args: list[str]) -> bool:
@@ -2149,6 +3452,10 @@ class Live(Cycle):
                     and args[0] in DISPOSE_VERBS and args[1] == mid):
                 return f"{mid}: its recorded disposition is damaged"
             if pend.get("head_sha") == h.get("head_sha") and self._unwritten(h, args):
+                art_path_s = pend.get("artifact_path")
+                art_text = pend.get("artifact_text")
+                if isinstance(art_path_s, str) and art_path_s and isinstance(art_text, str):
+                    _ensure_artifact_intact(Path(art_path_s), art_text)
                 try:                               # the disposition never wrote: send it, never a requeue
                     bus(self.repo, *args)
                 except BusRefused as exc:
@@ -2862,9 +4169,59 @@ class Live(Cycle):
                                                 "solo": bool(h.get("solo"))} for h in applied]})
         deadline = time.monotonic() + self.budget   # one clock per candidate: its assembly and its check
         remaining = self._assemble_by(applied, deadline) or []
+        integration_read_done = False               # at most one integration-read judge call per candidate build
         while remaining:
             r = self.check(remaining, assembled=True, deadline=deadline)
             if r["status"] == "green":
+                if not integration_read_done:
+                    integration_read_done = True
+                    rejected = self._integration_read(remaining, deadline=deadline)
+                    if rejected:
+                        # Persist ALL acted rejection dispositions (including deterministic artifact paths and
+                        # recoverable artifact text) into the journal BEFORE writing any artifact file or
+                        # invoking the bus, so a crash during artifact I/O or between rejections still replays
+                        # every rejection cleanly on recovery.
+                        art_dir = self.state / "artifacts"
+                        pend_map: dict[str, dict] = {}
+                        reject_plan: list[tuple[dict, str, Path, str]] = []
+                        for h in remaining:
+                            hid = h["id"]
+                            if hid not in rejected:
+                                continue
+                            info = rejected[hid]
+                            art_text = (
+                                f"stage: integration-read\n"
+                                f"handoff: {hid}\n"
+                                f"base: {self.base}\n"
+                                f"served_by: {info.get('served_by') or 'unknown'}\n"
+                                f"category: {info.get('category') or 'conflict'}\n"
+                                f"reason: {info.get('raw_reason') or info.get('reason')}\n\n"
+                                f"evidence:\n{info.get('evidence') or ''}\n"
+                            )
+                            art_path = art_dir / f"{hid}-integration-read-{self.attempt}.log"
+                            reason = info["reason"]
+                            args = ["integrate-reject", hid, "--stage", "integration-read",
+                                    "--reason", reason, "--artifact", str(art_path),
+                                    "--attempt", self.attempt, "--tree", str(self.wt)]
+                            pend_map[hid] = {
+                                "args": args,
+                                "head_sha": h.get("head_sha"),
+                                "artifact_path": str(art_path),
+                                "artifact_text": art_text,
+                            }
+                            reject_plan.append((h, reason, art_path, art_text))
+                        self._pend_all(pend_map)
+                        for h, reason, art_path, art_text in reject_plan:
+                            _write_artifact_atomic(art_path, art_text)
+                            self.record(h, "reject", reason, remaining, label="integration-read", artifact=str(art_path))
+                            self._reject(h, "integration-read", reason, str(art_path))
+                        remaining = [h for h in remaining if h["id"] not in rejected]
+                        if remaining:
+                            # Fresh candidate budget for the kept subset, matching failure isolation below.
+                            deadline = time.monotonic() + self.budget
+                            remaining = self._assemble_by(remaining, deadline) or []
+                            continue
+                        break
                 for h in remaining:
                     self.record(h, "land", "checks green", remaining)
                 break
@@ -2894,6 +4251,10 @@ class Live(Cycle):
             o = verdicts.get(h["id"]) or {}
             if o.get("verdict") == "fail":
                 self._reject(h, "verify", f"fails {o.get('label')} on {self.base[:12]}", o.get("artifact"))
+            elif o.get("verdict") == "reject":
+                stage = str(o.get("label") or "integration-read")
+                reason = str(o.get("reason") or f"rejected by {stage} on {self.base[:12]}")
+                self._reject(h, stage, reason, o.get("artifact"))
             else:
                 self._requeue(h, f"left out of the candidate: {o.get('reason') or 'not built'}")
         if not remaining:
@@ -3943,12 +5304,22 @@ def _main(args, state: Path, repo: Path) -> int:
             print(json.dumps(rec, indent=1, sort_keys=True))
         else:
             print(f"shadow record: {rec['counted']}/{rec['needed']} counted, "
-                  f"{len(rec['disagreements'])} disagreement(s): {'passes' if rec['passes'] else 'does not pass'}")
+                  f"{rec.get('landed_with_read', 0)}/{rec['needed']} landed with fit read, "
+                  f"{len(rec['disagreements'])} disagreement(s), "
+                  f"{len(rec.get('read_disagreements') or [])} read disagreement(s): "
+                  f"{'passes' if rec['passes'] else 'does not pass'}")
+            if rec.get("post_correction_needed"):
+                print(f"  post-correction landings with fit read: "
+                      f"{rec.get('post_correction_landed_with_read', 0)}/{rec['post_correction_needed']}")
             if rec["unreadable"]:
                 print(f"  {rec['unreadable']} damaged ledger line(s): the record cannot pass")
             for r in rec["disagreements"]:
                 why = f": {r['why']}" if r.get("why") else ""
                 print(f"  {r['handoff']}: {r['result']} ({r.get('verdict')} against {r['outcome']}){why}")
+            for r in (rec.get("read_disagreements") or []):
+                ir = r.get("integration_read") or {}
+                why = f": {ir.get('reason')}" if ir.get("reason") else ""
+                print(f"  {r['handoff']}: read-disagree ({ir.get('verdict')} against {r['outcome']}){why}")
         return 0 if rec["passes"] else 1
     if args.live:
         print(f"integrate: live mode is refused until the shadow record passes "
@@ -3976,10 +5347,11 @@ def _build(args, state: Path, repo: Path) -> int:
             live.reconcile()                       # an earlier attempt is settled whatever the record says
             handoffs = read_handoffs(repo)         # after recovery: the record and the selection read it
             rec = _compare(state, repo, locked=True, handoffs=handoffs)
-            admits = admits_new_batch(state, rec)      # one answer for the lease and for the build
+            admits = admits_new_batch(state, rec, repo)      # one answer for the lease and for the build
             held.set(admits)
             if not admits:
-                why = ("while a held journal waits for a person" if rec["passes"] else
+                why = ("while a held journal waits for a person" if rec["passes"] and (state / HOLD).exists() else
+                       "until integration-read replay is approved in .conclave/mechanics.json" if rec["passes"] else
                        f"until the shadow record passes ({rec['counted']}/{rec['needed']} counted, "
                        f"{len(rec['disagreements'])} disagreement(s))")
                 print(f"integrate: a new build is refused {why}", file=sys.stderr)
@@ -4020,18 +5392,22 @@ def _land_locked(
             cached_rec[0] = None
         else:
             rec = _compare(state, repo, locked=True)
-        held.set(admits_new_batch(state, rec))
+        held.set(admits_new_batch(state, rec, repo))
         return rec
 
     def ready() -> list[dict]:
         rec = admission()
-        if not rec["passes"]:
-            raise Refused(f"a new batch is refused until the shadow record passes ({rec['counted']}/"
-                          f"{rec['needed']} counted, {len(rec['disagreements'])} disagreement(s))")
+        if not admits_new_batch(state, rec, repo):
+            if not rec["passes"]:
+                raise Refused(f"a new batch is refused until the shadow record passes ({rec['counted']}/"
+                              f"{rec['needed']} counted, {len(rec['disagreements'])} disagreement(s))")
+            if (state / HOLD).exists():
+                raise Refused("a new batch is refused while a held journal waits for a person")
+            raise Refused("a new batch is refused until integration-read replay is approved in .conclave/mechanics.json")
         return [h for h in read_handoffs(repo).values() if h.get("state") == "ready"]
 
     lander = Lander(repo, wt, state, "auto")
-    lander.admit = lambda: admits_new_batch(state, admission())   # a reselection always judges afresh
+    lander.admit = lambda: admits_new_batch(state, admission(), repo)   # a reselection always judges afresh
     return lander.land(ready) if rechecked is None else lander.land(ready, rechecked=rechecked)
 
 
@@ -4089,7 +5465,7 @@ def _step(args, state: Path, repo: Path) -> int:
             except Exception:
                 _clear_lease(state)
                 raise
-            if rec["passes"]:
+            if admits_new_batch(state, rec, repo):
                 with lease(state) as held:
                     out = _land_locked(state, repo, wt, held, j=None, pre_rec=rec, rechecked=rechecked)
                 print(json.dumps({"mode": "live", "result": out}, sort_keys=True, default=str))
@@ -4130,7 +5506,37 @@ def _step(args, state: Path, repo: Path) -> int:
                         if oat >= st[1]:
                             st[1] = oat
                             st[2] = reason
-            candidates: list[tuple[dict, str, bool, float | None]] = []
+            candidates: list[tuple[dict, str, bool, float | None, bool, list[dict] | None]] = []
+            seen_read_retry_batches: set[tuple[str, tuple[str, ...], tuple[tuple[str, str], ...]]] = set()
+
+            def _queue_read_retry(uh: dict, ubase_s: str, origin: dict | None) -> None:
+                if origin is None or not retry_after_mtime or retry_after_mtime <= float(origin.get("at") or 0.0):
+                    return
+                orig_mids = [str(x) for x in (origin.get("members") or [uh["id"]])]
+                orig_heads = origin.get("member_heads") if isinstance(origin.get("member_heads"), dict) else {}
+                batch_ok = True
+                resolved_batch: list[dict] = []
+                for mid in orig_mids:
+                    mh = uh if mid == str(uh["id"]) else handoffs.get(mid)
+                    if not isinstance(mh, dict):
+                        batch_ok = False
+                        break
+                    if mid in orig_heads and orig_heads[mid] and mh.get("head_sha") != orig_heads[mid]:
+                        batch_ok = False
+                        break
+                    resolved_batch.append(mh)
+                if batch_ok and resolved_batch:
+                    bkey = (
+                        ubase_s,
+                        tuple(orig_mids),
+                        tuple((str(m["id"]), str(m.get("head_sha") or "")) for m in resolved_batch),
+                    )
+                    if bkey not in seen_read_retry_batches:
+                        seen_read_retry_batches.add(bkey)
+                        candidates.append((uh, ubase_s, True, origin.get("at"), True, resolved_batch))
+                else:
+                    log(state, f"skipping correction replay for {uh['id']}: original batch {orig_mids} unavailable")
+
             for row in (rec.get("rows") or []):
                 uh = handoffs.get(row.get("handoff", ""))
                 if not uh:
@@ -4145,7 +5551,7 @@ def _step(args, state: Path, repo: Path) -> int:
                     row.get("result") in ("unresolved", "uncounted")
                     and row.get("why") == "no observation on the base the runner decided on"
                 ):
-                    candidates.append((uh, ubase_s, False, None))
+                    candidates.append((uh, ubase_s, False, None, False, None))
                 elif (
                     row.get("result") in ("disagree", "unresolved")
                     and (
@@ -4160,7 +5566,22 @@ def _step(args, state: Path, repo: Path) -> int:
                         and latest.get("label") == "plan"
                         and int(latest.get("verifier_rev") or 1) < SHADOW_VERIFIER_REV
                     ):
-                        candidates.append((uh, ubase_s, True, latest.get("at")))
+                        candidates.append((uh, ubase_s, True, latest.get("at"), False, None))
+                    elif (
+                        row.get("result") == "disagree"
+                        and row.get("outcome") in ("rejected", "reverted")
+                        and row.get("verdict") == "land"
+                    ):
+                        _queue_read_retry(uh, ubase_s, latest)
+                elif (
+                    row.get("outcome") == "landed"
+                    and isinstance(row.get("integration_read"), dict)
+                    and row["integration_read"].get("verdict") == "reject"
+                ):
+                    origin = row.get("read_reject_origin")
+                    if not isinstance(origin, dict):
+                        origin = latest_conclusive.get((str(uh["id"]), uh.get("head_sha"), ubase_s))
+                    _queue_read_retry(uh, ubase_s, origin)
             now = time.time()
             probe_cache_path = state / "replay-probe-cache.json"
             probe_cache: dict[str, dict] = {}
@@ -4175,16 +5596,20 @@ def _step(args, state: Path, repo: Path) -> int:
             except (OSError, ValueError):
                 probe_cache = {}
             probe_cooldown = 300.0
-            exhausted_missing: dict[str, list[tuple[dict, str, bool, float | None, int, float]]] = {}
-            eligible: list[tuple[tuple[int, float, str], dict, str, bool, float | None]] = []
+            exhausted_missing: dict[
+                str, list[tuple[dict, str, bool, float | None, bool, list[dict] | None, int, float]]
+            ] = {}
+            eligible: list[
+                tuple[tuple[int, float, str], dict, str, bool, float | None, bool, list[dict] | None]
+            ] = []
             replay_backoff: dict[str, dict] = {}
-            for uh, ubase_s, force_reeval, sup_at in candidates:
+            for uh, ubase_s, force_reeval, sup_at, req_read, batch_members in candidates:
                 st = inconc_stats.get((str(uh["id"]), uh.get("head_sha"), ubase_s))
                 attempts, last_at, last_reason = (st[0], st[1], st[2]) if st is not None else (0, 0.0, "")
                 if attempts >= REPLAY_MAX_ATTEMPTS:
                     if last_reason in ("decision base commit not found", "decision base lookup timed out"):
                         exhausted_missing.setdefault(ubase_s, []).append(
-                            (uh, ubase_s, force_reeval, sup_at, attempts, last_at)
+                            (uh, ubase_s, force_reeval, sup_at, req_read, batch_members, attempts, last_at)
                         )
                     else:
                         replay_backoff[str(uh["id"])] = {"attempts": attempts, "status": "exhausted"}
@@ -4196,7 +5621,9 @@ def _step(args, state: Path, repo: Path) -> int:
                         "retry_after": round(cooldown - (now - last_at), 1),
                     }
                     continue
-                eligible.append(((attempts, last_at, str(uh["id"])), uh, ubase_s, force_reeval, sup_at))
+                eligible.append(
+                    ((attempts, last_at, str(uh["id"])), uh, ubase_s, force_reeval, sup_at, req_read, batch_members)
+                )
             # Deduplicated, cooldown-gated, budget-bounded recovery probes for exhausted missing/timed-out bases.
             # Successful probes are cached with found=True so they never re-probe or monopolize rotation while
             # waiting for replay capacity.
@@ -4208,7 +5635,7 @@ def _step(args, state: Path, repo: Path) -> int:
             for b, group in exhausted_missing.items():
                 entry = probe_cache.get(b)
                 if entry and entry.get("found") is True:
-                    newest_fail = max((g[5] for g in group), default=0.0)
+                    newest_fail = max((g[7] for g in group), default=0.0)
                     if newest_fail > float(entry.get("at") or 0.0):
                         probe_cache[b] = {"at": newest_fail, "found": False}
                         probe_dirty = True
@@ -4244,10 +5671,12 @@ def _step(args, state: Path, repo: Path) -> int:
                     log(state, f"recovery probe cache write skipped ({exc})")
             for ubase_s, group in exhausted_missing.items():
                 if ubase_s in recovered_bases:
-                    for uh, _b, force_reeval, sup_at, attempts, last_at in group:
-                        eligible.append(((attempts, last_at, str(uh["id"])), uh, ubase_s, force_reeval, sup_at))
+                    for uh, _b, force_reeval, sup_at, req_read, batch_members, attempts, last_at in group:
+                        eligible.append(
+                            ((attempts, last_at, str(uh["id"])), uh, ubase_s, force_reeval, sup_at, req_read, batch_members)
+                        )
                 else:
-                    for uh, _b, _fr, _sa, attempts, _la in group:
+                    for uh, _b, _fr, _sa, _rr, _bm, attempts, _la in group:
                         replay_backoff[str(uh["id"])] = {"attempts": attempts, "status": "exhausted"}
             eligible.sort(key=lambda item: item[0])
             if not ready and not eligible:
@@ -4264,13 +5693,19 @@ def _step(args, state: Path, repo: Path) -> int:
                 made.extend(cycle.run(ready))
             failed_bases: set[str] = set()
             replayed_count = 0
-            for _key, uh, ubase_s, force_reeval, sup_at in eligible:
+            for _key, uh, ubase_s, force_reeval, sup_at, req_read, batch_members in eligible:
                 if ubase_s in failed_bases:
                     continue
                 if replayed_count >= BATCH_MAX:
                     break
                 replayed_count += 1
-                replayed = cycle.replay_on_base(uh, ubase_s, force_reeval=force_reeval, supersedes=sup_at)
+                if req_read:
+                    replayed = cycle.replay_on_base(
+                        uh, ubase_s, force_reeval=force_reeval, supersedes=sup_at,
+                        require_read=True, batch_members=batch_members,
+                    )
+                else:
+                    replayed = cycle.replay_on_base(uh, ubase_s, force_reeval=force_reeval, supersedes=sup_at)
                 made.extend(replayed)
                 if any(
                     o.get("verdict") == "inconclusive"
@@ -4456,12 +5891,17 @@ def _compare(state: Path, repo: Path, locked: bool = False, handoffs: dict | Non
     if tip != TIP_TIMED_OUT:
         cache_key = hashlib.sha256(
             json.dumps({"obs": conclusive_obs, "bad": bad, "handoffs": handoffs, "tip": tip,
-                        "verifier_rev": SHADOW_VERIFIER_REV},
+                        "verifier_rev": SHADOW_VERIFIER_REV, "compare_rev": COMPARE_CACHE_REV},
                        sort_keys=True, default=str).encode("utf-8")
         ).hexdigest()
         try:
             cached = json.loads(read_nofollow(state, "compare-cache.json", limit=512 * 1024).decode("utf-8"))
-            if isinstance(cached, dict) and cached.get("key") == cache_key and isinstance(cached.get("rec"), dict):
+            if (
+                isinstance(cached, dict)
+                and cached.get("key") == cache_key
+                and isinstance(cached.get("rec"), dict)
+                and cached["rec"].get("compare_rev") == COMPARE_CACHE_REV
+            ):
                 return cached["rec"]
         except (OSError, ValueError):
             pass

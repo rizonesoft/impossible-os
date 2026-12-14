@@ -82,6 +82,13 @@ def _enable_culprit_pair(repo: Path, pair: str = "anthropic/claude-opus-5-5") ->
     mechanics.settle_replay("culprit", True, ev_path, '{"use":"culprit","replay":"passed"}\n', "2026-12-13", root=repo, pair=pair)
 
 
+def _enable_integration_read_pair(repo: Path, pair: str = "anthropic/claude-sonnet-5-5") -> None:
+    """Activate integration-read in .conclave/mechanics.json for live admission tests."""
+    ev_path = repo / "scripts" / "overnight" / "replay" / "mechanics" / f"integration-read@{pair.replace('/', '-')}.json"
+    ev_path.parent.mkdir(parents=True, exist_ok=True)
+    mechanics.settle_replay("integration-read", True, ev_path, '{"use":"integration-read","replay":"passed"}\n', "2026-12-14", root=repo, pair=pair)
+
+
 def test_culprit_judge_isolates_red_batch_of_three_in_one_verify_run(tmp_path, monkeypatch):
     """Fixture judge naming the failing handoff isolates a red batch of three in ONE solo verify run."""
     cycle, calls, recorded, art, repo = _make_cycle(tmp_path, "h2")
@@ -262,8 +269,12 @@ def test_step_shadow_to_live_transition_clears_stale_lease_and_runs_recheck(tmp_
     assert integrate._step(ns, state, tmp_path) == 0
     assert events == ["recheck", "shadow", "recheck"]
 
-    # Record passes -> transitions automatically to live with no operator step.
+    # Record passes + landed_with_read >= 10 + integration-read approved -> transitions automatically to live.
+    _enable_integration_read_pair(tmp_path)
     rec_state["passes"] = True
+    rec_state["landed_with_read"] = 10
+    rec_state["read_disagreements"] = []
+    rec_state["compare_rev"] = integrate.COMPARE_CACHE_REV
     assert integrate._step(ns, state, tmp_path) == 0
     assert events == ["recheck", "shadow", "recheck", "recheck", "live"]
 
@@ -367,7 +378,11 @@ def test_land_locked_rechecks_admission_on_moved_main_rebuild(tmp_path, monkeypa
     passes = [True]
     admit_results = []
 
-    monkeypatch.setattr(integrate, "_compare", lambda *a, **kw: {"passes": passes[0], "counted": 10 if passes[0] else 2, "needed": 10, "disagreements": []})
+    monkeypatch.setattr(integrate, "_compare", lambda *a, **kw: {
+        "passes": passes[0], "counted": 10 if passes[0] else 2, "needed": 10,
+        "landed_with_read": 10 if passes[0] else 0, "read_disagreements": [],
+        "compare_rev": integrate.COMPARE_CACHE_REV, "disagreements": [],
+    })
     monkeypatch.setattr(integrate, "read_handoffs", lambda repo: {})
 
     class FakeLander:
@@ -384,6 +399,7 @@ def test_land_locked_rechecks_admission_on_moved_main_rebuild(tmp_path, monkeypa
         def keep(self): pass
         def set(self, v): pass
 
+    _enable_integration_read_pair(tmp_path)
     monkeypatch.setattr(integrate, "Lander", FakeLander)
     out = integrate._land_locked(state, tmp_path, tmp_path / "wt", FakeHeld(), j=None)
     assert out["admit_after_red"] is False and admit_results == [False]

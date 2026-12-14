@@ -325,8 +325,9 @@ def test_staged_red_batch_names_culprit_and_confirms_good_member(
     judge_calls: list[str] = []
     monkeypatch.setattr(
         mechanics, "ask",
-        lambda kind, question, evidence, schema, root=None, accept=None: (
-            judge_calls.append(kind) or {"culprit": "H-BAD", "reason": "poison marker"}
+        lambda kind, question, evidence, schema, root=None, accept=None, **kw: (
+            (judge_calls.append(kind) or {"culprit": "H-BAD", "reason": "poison marker"})
+            if kind == "culprit" else None
         ),
     )
     monkeypatch.setattr(mechanics, "decide", lambda *a, **kw: True)
@@ -554,6 +555,13 @@ def test_step_replay_fairness_and_historical_plan_reevaluation(
     # Stub bus/recheck/runner so _step runs deterministically with empty ready queue.
     monkeypatch.setattr(integrate, "read_handoffs", lambda r: handoffs)
     monkeypatch.setattr(integrate.Lander, "recheck", lambda self: [])
+    # Joint switchover requires integration-read replay approval in .conclave/mechanics.json.
+    ev_ir = primary / "scripts" / "overnight" / "replay" / "mechanics" / "integration-read@anthropic-claude-sonnet-5-5.json"
+    ev_ir.parent.mkdir(parents=True, exist_ok=True)
+    mechanics.settle_replay(
+        "integration-read", True, ev_ir, '{"use":"integration-read","replay":"passed"}\n',
+        "2026-12-14", root=primary, pair="anthropic/claude-sonnet-5-5",
+    )
     monkeypatch.setattr(
         integrate, "_compare",
         lambda st, r, locked=True, handoffs=None: integrate.compare(integrate.read_ledger(st)[0], handoffs or {}),
@@ -645,6 +653,13 @@ def test_step_backoff_does_not_overflow_at_1025_inconclusive_attempts(
 
     monkeypatch.setattr(integrate, "read_handoffs", lambda r: handoffs)
     monkeypatch.setattr(integrate.Lander, "recheck", lambda self: [])
+    # Joint switchover requires integration-read replay approval in .conclave/mechanics.json.
+    ev_ir = primary / "scripts" / "overnight" / "replay" / "mechanics" / "integration-read@anthropic-claude-sonnet-5-5.json"
+    ev_ir.parent.mkdir(parents=True, exist_ok=True)
+    mechanics.settle_replay(
+        "integration-read", True, ev_ir, '{"use":"integration-read","replay":"passed"}\n',
+        "2026-12-14", root=primary, pair="anthropic/claude-sonnet-5-5",
+    )
     monkeypatch.setattr(
         integrate, "_compare",
         lambda st, r, locked=True, handoffs=None: integrate.compare(integrate.read_ledger(st)[0], handoffs or {}),
@@ -833,6 +848,7 @@ def test_step_rejected_handoff_red_replay_admits_live_and_contradiction_blocks(
         records.append({
             "at": 100.0 + i, "handoff": hid, "head_sha": base_sha, "base": base_sha,
             "members": [hid], "solo": True, "verdict": "land", "reason": "checks green",
+            "integration_read": {"verdict": "fit", "category": "none", "reason": "", "evidence": "ok"},
         })
     handoffs["h-rej-10"] = {
         "id": "h-rej-10", "state": "rejected", "base_sha": base_sha, "head_sha": red_sha,
@@ -842,6 +858,17 @@ def test_step_rejected_handoff_red_replay_admits_live_and_contradiction_blocks(
     records.append({
         "at": 110.0, "handoff": "h-rej-10", "head_sha": red_sha, "base": "a" * 40,
         "members": ["h-rej-10"], "solo": True, "verdict": "land", "reason": "checks green",
+    })
+    # Add a 10th landed observation with integration_read so joint switchover sample (10 landed reads) is met.
+    handoffs["h-ok-10"] = {
+        "id": "h-ok-10", "state": "landed", "base_sha": base_sha, "head_sha": base_sha,
+        "commits": [base_sha], "pre_integration_main_sha": base_sha,
+        "todo_file": "todo/t.md", "section": 11, "created_at": 11.0,
+    }
+    records.append({
+        "at": 111.0, "handoff": "h-ok-10", "head_sha": base_sha, "base": base_sha,
+        "members": ["h-ok-10"], "solo": True, "verdict": "land", "reason": "checks green",
+        "integration_read": {"verdict": "fit", "category": "none", "reason": "", "evidence": "ok"},
     })
     integrate.write_ledger(state, records)
 
@@ -853,6 +880,13 @@ def test_step_rejected_handoff_red_replay_admits_live_and_contradiction_blocks(
 
     monkeypatch.setattr(integrate, "read_handoffs", lambda r: handoffs)
     monkeypatch.setattr(integrate.Lander, "recheck", lambda self: [])
+    # Joint switchover requires integration-read replay approval in .conclave/mechanics.json.
+    ev_ir = primary / "scripts" / "overnight" / "replay" / "mechanics" / "integration-read@anthropic-claude-sonnet-5-5.json"
+    ev_ir.parent.mkdir(parents=True, exist_ok=True)
+    mechanics.settle_replay(
+        "integration-read", True, ev_ir, '{"use":"integration-read","replay":"passed"}\n',
+        "2026-12-14", root=primary, pair="anthropic/claude-sonnet-5-5",
+    )
     monkeypatch.setattr(
         integrate, "_compare",
         lambda st, r, locked=True, handoffs=None: integrate.compare(integrate.read_ledger(st)[0], handoffs or {}),
@@ -1005,6 +1039,13 @@ def test_exhausted_replay_recovers_on_dependency_return_and_operator_retry_marke
 
     monkeypatch.setattr(integrate, "read_handoffs", lambda r: handoffs)
     monkeypatch.setattr(integrate.Lander, "recheck", lambda self: [])
+    # Joint switchover requires integration-read replay approval in .conclave/mechanics.json.
+    ev_ir = primary / "scripts" / "overnight" / "replay" / "mechanics" / "integration-read@anthropic-claude-sonnet-5-5.json"
+    ev_ir.parent.mkdir(parents=True, exist_ok=True)
+    mechanics.settle_replay(
+        "integration-read", True, ev_ir, '{"use":"integration-read","replay":"passed"}\n',
+        "2026-12-14", root=primary, pair="anthropic/claude-sonnet-5-5",
+    )
     monkeypatch.setattr(
         integrate, "_compare",
         lambda st, r, locked=True, handoffs=None: integrate.compare(integrate.read_ledger(st)[0], handoffs or {}),
@@ -1144,6 +1185,13 @@ def test_exhausted_probes_deduplicate_and_cooldown_across_polls_with_ready_work(
     monkeypatch.setattr(integrate, "git", _counting_git)
     monkeypatch.setattr(integrate, "read_handoffs", lambda r: handoffs)
     monkeypatch.setattr(integrate.Lander, "recheck", lambda self: [])
+    # Joint switchover requires integration-read replay approval in .conclave/mechanics.json.
+    ev_ir = primary / "scripts" / "overnight" / "replay" / "mechanics" / "integration-read@anthropic-claude-sonnet-5-5.json"
+    ev_ir.parent.mkdir(parents=True, exist_ok=True)
+    mechanics.settle_replay(
+        "integration-read", True, ev_ir, '{"use":"integration-read","replay":"passed"}\n',
+        "2026-12-14", root=primary, pair="anthropic/claude-sonnet-5-5",
+    )
     monkeypatch.setattr(
         integrate, "_compare",
         lambda st, r, locked=True, handoffs=None: integrate.compare(integrate.read_ledger(st)[0], handoffs or {}),
@@ -1221,6 +1269,13 @@ def test_successful_recovery_probes_cached_and_rotate_past_batch_max(
     monkeypatch.setattr(integrate, "git", _recording_git)
     monkeypatch.setattr(integrate, "read_handoffs", lambda r: handoffs)
     monkeypatch.setattr(integrate.Lander, "recheck", lambda self: [])
+    # Joint switchover requires integration-read replay approval in .conclave/mechanics.json.
+    ev_ir = primary / "scripts" / "overnight" / "replay" / "mechanics" / "integration-read@anthropic-claude-sonnet-5-5.json"
+    ev_ir.parent.mkdir(parents=True, exist_ok=True)
+    mechanics.settle_replay(
+        "integration-read", True, ev_ir, '{"use":"integration-read","replay":"passed"}\n',
+        "2026-12-14", root=primary, pair="anthropic/claude-sonnet-5-5",
+    )
     monkeypatch.setattr(
         integrate, "_compare",
         lambda st, r, locked=True, handoffs=None: integrate.compare(integrate.read_ledger(st)[0], handoffs or {}),
@@ -1293,6 +1348,13 @@ def test_stale_successful_probe_invalidated_by_subsequent_replay_lookup_failure(
     monkeypatch.setattr(integrate, "git", _flaky_git)
     monkeypatch.setattr(integrate, "read_handoffs", lambda r: handoffs)
     monkeypatch.setattr(integrate.Lander, "recheck", lambda self: [])
+    # Joint switchover requires integration-read replay approval in .conclave/mechanics.json.
+    ev_ir = primary / "scripts" / "overnight" / "replay" / "mechanics" / "integration-read@anthropic-claude-sonnet-5-5.json"
+    ev_ir.parent.mkdir(parents=True, exist_ok=True)
+    mechanics.settle_replay(
+        "integration-read", True, ev_ir, '{"use":"integration-read","replay":"passed"}\n',
+        "2026-12-14", root=primary, pair="anthropic/claude-sonnet-5-5",
+    )
     monkeypatch.setattr(
         integrate, "_compare",
         lambda st, r, locked=True, handoffs=None: integrate.compare(integrate.read_ledger(st)[0], handoffs or {}),
@@ -1358,6 +1420,13 @@ def test_skipped_failed_base_replays_do_not_consume_batch_capacity(
 
     monkeypatch.setattr(integrate, "read_handoffs", lambda r: handoffs)
     monkeypatch.setattr(integrate.Lander, "recheck", lambda self: [])
+    # Joint switchover requires integration-read replay approval in .conclave/mechanics.json.
+    ev_ir = primary / "scripts" / "overnight" / "replay" / "mechanics" / "integration-read@anthropic-claude-sonnet-5-5.json"
+    ev_ir.parent.mkdir(parents=True, exist_ok=True)
+    mechanics.settle_replay(
+        "integration-read", True, ev_ir, '{"use":"integration-read","replay":"passed"}\n',
+        "2026-12-14", root=primary, pair="anthropic/claude-sonnet-5-5",
+    )
     monkeypatch.setattr(
         integrate, "_compare",
         lambda st, r, locked=True, handoffs=None: integrate.compare(integrate.read_ledger(st)[0], handoffs or {}),
@@ -1432,6 +1501,13 @@ def test_obsolete_plan_failure_on_rejected_handoff_cannot_authorize_live_promoti
 
     monkeypatch.setattr(integrate, "read_handoffs", lambda r: handoffs)
     monkeypatch.setattr(integrate.Lander, "recheck", lambda self: [])
+    # Joint switchover requires integration-read replay approval in .conclave/mechanics.json.
+    ev_ir = primary / "scripts" / "overnight" / "replay" / "mechanics" / "integration-read@anthropic-claude-sonnet-5-5.json"
+    ev_ir.parent.mkdir(parents=True, exist_ok=True)
+    mechanics.settle_replay(
+        "integration-read", True, ev_ir, '{"use":"integration-read","replay":"passed"}\n',
+        "2026-12-14", root=primary, pair="anthropic/claude-sonnet-5-5",
+    )
     monkeypatch.setattr(
         integrate, "_compare",
         lambda st, r, locked=True, handoffs=None: integrate.compare(integrate.read_ledger(st)[0], handoffs or {}),
@@ -1503,6 +1579,13 @@ def test_ordinary_shadow_inconclusive_batch_does_not_exhaust_terminal_replay(
 
     monkeypatch.setattr(integrate, "read_handoffs", lambda r: handoffs)
     monkeypatch.setattr(integrate.Lander, "recheck", lambda self: [])
+    # Joint switchover requires integration-read replay approval in .conclave/mechanics.json.
+    ev_ir = primary / "scripts" / "overnight" / "replay" / "mechanics" / "integration-read@anthropic-claude-sonnet-5-5.json"
+    ev_ir.parent.mkdir(parents=True, exist_ok=True)
+    mechanics.settle_replay(
+        "integration-read", True, ev_ir, '{"use":"integration-read","replay":"passed"}\n',
+        "2026-12-14", root=primary, pair="anthropic/claude-sonnet-5-5",
+    )
     monkeypatch.setattr(
         integrate, "_compare",
         lambda st, r, locked=True, handoffs=None: integrate.compare(integrate.read_ledger(st)[0], handoffs or {}),
@@ -1615,6 +1698,13 @@ def test_pre_repair_compare_cache_invalidated_by_verifier_rev_in_key(
 
     monkeypatch.setattr(integrate, "read_handoffs", lambda r: handoffs)
     monkeypatch.setattr(integrate.Lander, "recheck", lambda self: [])
+    # Joint switchover requires integration-read replay approval in .conclave/mechanics.json.
+    ev_ir = primary / "scripts" / "overnight" / "replay" / "mechanics" / "integration-read@anthropic-claude-sonnet-5-5.json"
+    ev_ir.parent.mkdir(parents=True, exist_ok=True)
+    mechanics.settle_replay(
+        "integration-read", True, ev_ir, '{"use":"integration-read","replay":"passed"}\n',
+        "2026-12-14", root=primary, pair="anthropic/claude-sonnet-5-5",
+    )
     monkeypatch.setattr(integrate, "published_tip", lambda r: base_sha)
     monkeypatch.setattr(integrate, "landing_outcomes", lambda *a, **kw: (set(), {}))
     monkeypatch.setattr(integrate, "sandbox_argv", lambda *a, **kw: [])
@@ -1638,3 +1728,52 @@ def test_pre_repair_compare_cache_invalidated_by_verifier_rev_in_key(
     assert len(out["observations"]) == 1
     assert out["observations"][0]["handoff"] == "h-obs-rej"
     assert out["observations"][0]["supersedes"] == 110.0
+
+
+def test_restore_generated_check_outputs_cleans_coverage_and_reports_real_dirt(tmp_path: Path):
+    """Passing checks (e.g. scripts/test.sh -> test-coverage.sh) rewrite docs/test-coverage/coverage.{md,json};
+    _restore_generated_check_outputs restores those pure generated files cleanly while non-generated edits and
+    unexpected ignored files still fail tree_dirty with exact path diagnostics."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test")
+    (repo / ".gitignore").write_text(".claude/state/*\n.claude/overnight/\nsrc/stray.c\n", encoding="utf-8")
+    (repo / "docs" / "test-coverage").mkdir(parents=True)
+    (repo / "docs" / "test-coverage" / "coverage.json").write_text('{"n": 1}\n', encoding="utf-8")
+    (repo / "docs" / "test-coverage" / "coverage.md").write_text("# cov 1\n", encoding="utf-8")
+    (repo / "src").mkdir()
+    (repo / "src" / "a.c").write_text("int a = 1;\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "init")
+    head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+    # 1) Pure generated coverage files rewritten during a check -> restored cleanly.
+    (repo / "docs" / "test-coverage" / "coverage.json").write_text('{"n": 2}\n', encoding="utf-8")
+    (repo / "docs" / "test-coverage" / "coverage.md").write_text("# cov 2\n", encoding="utf-8")
+    assert integrate.tree_dirty(repo, head) is True
+    integrate._restore_generated_check_outputs(repo, head)
+    assert integrate.tree_dirty_detail(repo, head) == ""
+    assert (repo / "docs" / "test-coverage" / "coverage.json").read_text(encoding="utf-8") == '{"n": 1}\n'
+
+    # 2) Non-generated tracked change is NOT restored and reports the exact modified path.
+    (repo / "src" / "a.c").write_text("int a = 2;\n", encoding="utf-8")
+    integrate._restore_generated_check_outputs(repo, head)
+    detail = integrate.tree_dirty_detail(repo, head)
+    assert "src/a.c" in detail
+    _git(repo, "checkout", "HEAD", "--", "src/a.c")
+
+    # 3) Git-ignored harness hook state under .claude/state/ and .claude/overnight/ is allowed.
+    (repo / ".claude" / "state").mkdir(parents=True)
+    (repo / ".claude" / "overnight").mkdir(parents=True)
+    (repo / ".claude" / "state" / "session.json").write_text("{}\n", encoding="utf-8")
+    (repo / ".claude" / "state" / "advisory-budget.json").write_text("{}\n", encoding="utf-8")
+    (repo / ".claude" / "state" / "offload-events.jsonl").write_text("{}\n", encoding="utf-8")
+    (repo / ".claude" / "overnight" / "trace.log").write_text("ok\n", encoding="utf-8")
+    assert integrate.tree_dirty_detail(repo, head) == ""
+
+    # 4) Unexpected ignored source file under src/ still triggers tree_dirty with its exact path.
+    (repo / "src" / "stray.c").write_text("int stray = 1;\n", encoding="utf-8")
+    ign_detail = integrate.tree_dirty_detail(repo, head)
+    assert "src/stray.c" in ign_detail

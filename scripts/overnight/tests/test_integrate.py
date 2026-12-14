@@ -303,8 +303,11 @@ def H(name: str) -> str:
 
 
 def _obs(hid, verdict, base="B", solo=True, reason="checks green"):
-    return ({"handoff": hid, "head_sha": H(f"h-{hid}"), "base": H(base), "verdict": verdict, "solo": solo,
-                  "reason": reason, "members": [hid]})
+    rec = {"handoff": hid, "head_sha": H(f"h-{hid}"), "base": H(base), "verdict": verdict, "solo": solo,
+           "reason": reason, "members": [hid]}
+    if verdict == "land":
+        rec["integration_read"] = {"verdict": "fit"}
+    return rec
 
 
 def _ho(hid, state, base="B", mode="verified", **extra):
