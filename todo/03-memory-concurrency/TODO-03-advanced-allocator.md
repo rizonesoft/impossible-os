@@ -141,10 +141,10 @@ Replace the fixed 2 MiB first-fit allocator with a growable, SMP-safe heap. Star
 - [x] The rollback fixtures count PMM refusals of growth candidates (`heap_test_candidate_refusals`) and skip only when one was refused; the cap-lowering fixture rounds its low cap down (rounds 4-5 P2)
 - [x] The rollback fixtures reconcile their own candidates' frames (`heap_test_candidate_pages`), never the system-wide free count other allocators move (round 6 P2)
 - [x] Free and realloc resolve a pointer's segment by binary search of a by-base index kept under the heap lock (`heap_find_segment_locked`); lock-free `heap_owns` keeps the list walk (performance P2)
-- [x] Growth reports only at power-of-two size milestones, delivered by the system worker (`ExQueueWorkItem`), never on the allocation path; `heap_get_grow_events` counts every segment (performance P2 x2)
+- [x] Growth reports only at power-of-two size milestones, delivered by the system worker, never on the allocation path; `heap_get_grow_events` counts every segment (performance P2 x2)
 - [x] Rollback credits the pages the PMM actually released, so a short release fails the reconciliation (round 7 P3)
 - [x] The segment-index check walks the sorted index once under the lock; it skips only when no index exists and fails on a count mismatch (performance P3, round 8 P3)
-- [x] A milestone posted while a report run is busy queues the second report item, so a run that starts after the post reports it (round 8 P2)
+- [x] The report is a high-water mark stored under the heap lock and logged once by a caller-owned `sys_wq` item with a clear-before-read schedule flag: no lost, pool-starved or backwards report (rounds 8-9 P2, redesign)
 - [x] Open review items moved to the follow-up -> XREF: section 16 (item: "Verify each carried plan-pass item against the shipped heap")
 
 - [x] [plan-delivery] Segment-index regression bypasses the configured heap cap (fixed: grows only under the configured cap, asserts the total stays within it)

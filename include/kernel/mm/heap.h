@@ -162,11 +162,8 @@ uint32_t heap_test_candidate_refusals(void);
 /* Locked by-base segment lookup agrees with the published list; returns the
  * segment count checked, -1 on a mismatch, -2 when no complete index exists. */
 int      heap_test_segment_index_check(void);
-/* The pending growth milestone the system worker will report (0 = none);
- * post one as growth does, without queueing the worker; put a value back. */
-uint64_t heap_test_growth_report_pending(void);
-void     heap_test_post_growth_report(uint64_t total);
-uint64_t heap_test_growth_report_restore(uint64_t v);
+/* The newest growth milestone total the system worker reports (0 = none). */
+uint64_t heap_test_growth_report_hw(void);
 /* Pages growth candidates took from the PMM and pages rollback returned,
  * since boot: a fixture reconciles its own candidates by these, never by the
  * system-wide free count other allocators move. */

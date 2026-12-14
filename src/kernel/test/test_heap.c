@@ -1185,22 +1185,23 @@ static void test_heap_segment_index_and_grow_count(void)
         kfree(p);
 }
 
-/* Test: a growth report is posted for the system worker, never written on
- * the allocation path, and a later smaller milestone never replaces a larger
- * pending one. */
+/* Test: the growth report's high-water mark is the committed total at the
+ * last power-of-two crossing: at least the largest power of two not above
+ * the total, never above the total. */
 static void test_heap_growth_report_deferred(void)
 {
-    uint64_t before = heap_test_growth_report_restore(0ULL);
-    uint64_t got1, got2;
+    uint64_t total = heap_get_total();
+    uint64_t hw = heap_test_growth_report_hw();
+    uint64_t p2 = 1ULL;
 
-    heap_test_post_growth_report(0x100000ULL);
-    got1 = heap_test_growth_report_pending();
-    heap_test_post_growth_report(0x80000ULL);
-    got2 = heap_test_growth_report_pending();
-    /* Put back what was pending, or the larger of it and nothing posted. */
-    (void)heap_test_growth_report_restore(before);
-    TEST_ASSERT_EQ(got1, 0x100000ULL, "a posted milestone is pending for the worker");
-    TEST_ASSERT_EQ(got2, 0x100000ULL, "a smaller milestone does not replace the pending one");
+    if (total <= 0x40000ULL) {
+        TEST_SKIP("growth report: the heap has not grown past its initial segment");
+        return;
+    }
+    while (p2 <= total / 2ULL)
+        p2 <<= 1;
+    TEST_ASSERT(hw >= p2, "the report mark reached the last power-of-two crossing");
+    TEST_ASSERT(hw <= total, "the report mark never exceeds the committed total");
 }
 
 /* Test: dynamic growth is refused above PASSIVE_LEVEL (ISR/DPC safety). */
