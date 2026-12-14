@@ -38,14 +38,15 @@ title: "TODO-07 -- UI Accessibility, Automation, and IME Foundation"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable                                                               | Depends On        | Status |
-| --- | :---: | ------------------------------------------------------------------------- | ----------------- | :----: |
-| 💎  |   1   | §1 Semantic node tree, roles, states, values, and action descriptors      | --                |  [ ]   |
-| 💎  |   2   | §2 Provider/query API, focus/hit-test lookup, and accessibility events    | §1                |  [ ]   |
-| 💎  |   3   | §3 Inspect bridge, screen-reader hooks, and automation subscription model | §1, §2            |  [ ]   |
-| 💎  |   4   | §4 IME and text-composition framework                                     | §2, D06 T03 §2,§3 |  [ ]   |
-| 💎  |   5   | §5 Win32 and platform-service wiring                                      | §1-§4             |  [ ]   |
-| ⭐  |   6   | §6 Deterministic automation transport for testing and assistive tooling   | §2-§5             |  [ ]   |
+| ⭐  | Order | Deliverable                                                                                                                    | Depends On        | Status |
+| --- | :---: | ------------------------------------------------------------------------------------------------------------------------------ | ----------------- | :----: |
+| 💎  |   1   | §1 Semantic node tree, roles, states, values, and action descriptors                                                           | --                |  [ ]   |
+| 💎  |   2   | §2 Provider/query API, focus/hit-test lookup, and accessibility events                                                         | §1                |  [ ]   |
+| 💎  |   3   | §3 Inspect bridge, screen-reader hooks, and automation subscription model                                                      | §1, §2            |  [ ]   |
+| 💎  |   4   | §4 IME and text-composition framework                                                                                          | §2, D06 T03 §2,§3 |  [ ]   |
+| 💎  |   5   | §5 Win32 and platform-service wiring                                                                                           | §1-§4             |  [ ]   |
+| ⭐  |   6   | §6 Deterministic automation transport for testing and assistive tooling                                                        | §2-§5             |  [ ]   |
+| 💎  |   7   | §7 Review follow-up: Semantic Node Tree, Roles, States, Values, and Action Descriptors -- 6 left when its review chain stopped | §1                |  [ ]   |
 
 > 💎 = parity work -- matches the accessibility and input-method layers that Windows 11 and Linux desktops already provide.
 > ⭐ = exclusive work -- Impossible OS gets a cleaner automation contract for both assistive tools and tests.
@@ -152,6 +153,35 @@ Add a first-class automation transport that lets Impossible OS do better than pi
 - [ ] Commit: `"uia: automation transport -- deterministic semantic invoke/ack/event replay"`
 
 **Test checkpoint:** An automation client invokes a button and waits for the semantic acknowledgement without synthetic clicks; the same flow emits a replayable event trace; serial shows `"UIA: automation action="` and `"ack="`. Test on: QEMU WHPX + TCG; bare metal.
+
+---
+
+## 7. Review follow-up: Semantic Node Tree, Roles, States, Values, and Action Descriptors
+
+> **Spawned-by:** section 1 (review)
+
+> **User impact:** Background control focus changes still discard active-window keystrokes, and the other findings below, stay in the shipped code until this section lands.
+
+Section 1 (Semantic Node Tree, Roles, States, Values, and Action Descriptors) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [ ] Background control focus changes still discard active-window keystrokes
+  - P2, round pass at `4d219d89c`, `src/desktop/controls.c:1553-1575`
+  - Recommendation: Make WM invalidate queued input conditionally against the affected window handle and generation under its focus lock. Apply this to focus, destruction, disable and caret transitions. Add a queued-character regression covering background focus changes.
+- [ ] Reusing a control slot can invalidate unrelated custom focus
+  - P2, round pass at `4d219d89c`, `src/desktop/controls.c:207-216`
+  - Recommendation: Initialize the claim revision when binding a slot to a new window generation. Preserve claim history independently of reusable slots when controls are destroyed and recreated within the same live window. Test both transitions.
+- [ ] Updating a custom parent leaves its descendants visibly available
+  - P2, round pass at `4d219d89c`, `src/desktop/ui_access_tree.c:2606-2645`
+  - Recommendation: Recompute effective states for the affected custom subtree in parent-first order during upsert, using the same helper as rebuild. Assert immediate child and grandchild states after hiding, disabling availability, restoring and reparenting.
+- [ ] An overlapping rebuild can permanently invalidate fresh custom geometry
+  - P2, round pass at `4d219d89c`, `src/desktop/ui_access_tree.c:1396-1406`
+  - Recommendation: Bind custom publication and staged WM geometry to comparable revisions. Retry or abort a rebuild when a collected custom publication postdates its validated snapshot. Add a controlled resize and upsert between validation and stage collection.
+- [ ] Production desktop never publishes the semantic tree
+  - P2, round pass at `4d219d89c`, `todo/08-graphics-ui/TODO-07-ui-accessibility-automation-ime.md:69-84`
+  - Recommendation: Wire initialization and refresh into the desktop lifecycle, name Gallery's textbox, and register and retire Terminal's provider against its window generation. Verify the real desktop focus and teardown sequence.
+- [ ] Window nodes still discard displayed captions
+  - P2, round pass at `4d219d89c`, `src/desktop/ui_access_tree.c:1179-1186`
+  - Recommendation: Capture an owned title in the coherent WM snapshot and use the fallback only for empty titles. Assert caption equality through full and partial rebuilds.
 
 ---
 
