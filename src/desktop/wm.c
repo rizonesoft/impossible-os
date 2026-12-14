@@ -879,7 +879,7 @@ void input_set_hotkey_handler(input_hotkey_fn fn)
 }
 
 static int wm_deliver_terminal_char(char c, uint8_t *inout_reserved,
-                                    uint32_t damage_seq)
+                                    uint64_t damage_seq)
 {
     if (inout_reserved && *inout_reserved) {
         uint8_t res = *inout_reserved;
@@ -891,7 +891,7 @@ static int wm_deliver_terminal_char(char c, uint8_t *inout_reserved,
 }
 
 static int wm_deliver_console_char(char c, uint8_t *inout_reserved,
-                                   uint32_t damage_seq)
+                                   uint64_t damage_seq)
 {
     if (inout_reserved && *inout_reserved) {
         uint8_t res = *inout_reserved;
@@ -910,7 +910,7 @@ static int input_dispatch_core(struct key_event ev,
                                uint32_t target_gen,
                                uint32_t target_focus_rev,
                                uint32_t target_term_session_gen,
-                               uint32_t damage_seq)
+                               uint64_t damage_seq)
 {
     input_hotkey_fn hk;
     int32_t focused = -1;
@@ -1040,7 +1040,7 @@ static int input_drain_key_events_locked(void)
     uint32_t target_gen = 0;
     uint32_t target_focus_rev = 0;
     uint32_t target_term_session_gen = 0;
-    uint32_t damage_seq = 0;
+    uint64_t damage_seq = 0;
     uint32_t budget = KEY_EVENT_QUEUE_SIZE;
     int count = 0;
 

@@ -237,7 +237,7 @@ struct queued_key_event {
     uint32_t         target_gen;
     uint32_t         target_focus_rev;
     uint32_t         term_session_gen;
-    uint32_t         damage_seq;
+    uint64_t         damage_seq;
 };
 
 static struct queued_key_event s_key_evt_ring[KEY_EVENT_QUEUE_SIZE];
@@ -257,12 +257,12 @@ static uint32_t                s_key_evt_drops = 0;
 #define SHELL_RES_CONSOLE_CANCEL 0x04u
 static uint8_t                 s_term_line_damaged = 0;
 static uint32_t                s_term_damage_gen = 0;
-static uint32_t                s_term_damage_seq = 0;
-static uint32_t                s_term_cleared_seq = 0;
+static uint64_t                s_term_damage_seq = 0;
+static uint64_t                s_term_cleared_seq = 0;
 static uint8_t                 s_console_line_damaged = 0;
 static uint32_t                s_console_damage_gen = 0;
-static uint32_t                s_console_damage_seq = 0;
-static uint32_t                s_console_cleared_seq = 0;
+static uint64_t                s_console_damage_seq = 0;
+static uint64_t                s_console_cleared_seq = 0;
 static spinlock_t              s_key_evt_lock = SPINLOCK_INIT;
 
 int input_push_key_event(const struct key_event *ev)
@@ -337,7 +337,7 @@ int input_push_key_event(const struct key_event *ev)
         struct key_event queued_ev = *ev;
         uint8_t *line_damaged = targets_term ? &s_term_line_damaged : &s_console_line_damaged;
         uint32_t *damage_gen  = targets_term ? &s_term_damage_gen   : &s_console_damage_gen;
-        uint32_t *damage_seq  = targets_term ? &s_term_damage_seq   : &s_console_damage_seq;
+        uint64_t *damage_seq  = targets_term ? &s_term_damage_seq   : &s_console_damage_seq;
         int clear_damage_on_admit = 0;
 
         if (counts_as_shell_char && *line_damaged == 1u &&
@@ -363,9 +363,10 @@ int input_push_key_event(const struct key_event *ev)
                 ? terminal_input_free_space()
                 : kb_buffer_free_space();
             if (s_key_evt_shell_chars >= free_space) {
+                if (*line_damaged != 1u || *damage_gen != term_session_gen)
+                    (*damage_seq)++;
                 *line_damaged = 1u;
                 *damage_gen   = term_session_gen;
-                (*damage_seq)++;
                 s_key_evt_drops++;
                 spin_unlock_irqrestore(&s_key_evt_lock, flags);
                 return -1;
@@ -373,9 +374,10 @@ int input_push_key_event(const struct key_event *ev)
         }
         if (s_key_evt_count >= KEY_EVENT_QUEUE_SIZE) {
             if (counts_as_shell_char) {
+                if (*line_damaged != 1u || *damage_gen != term_session_gen)
+                    (*damage_seq)++;
                 *line_damaged = 1u;
                 *damage_gen   = term_session_gen;
-                (*damage_seq)++;
             }
             s_key_evt_drops++;
             spin_unlock_irqrestore(&s_key_evt_lock, flags);
@@ -414,7 +416,7 @@ int input_pop_key_event_targeted(struct key_event *out,
                                  uint32_t *out_target_gen,
                                  uint32_t *out_focus_rev,
                                  uint32_t *out_term_session_gen,
-                                 uint32_t *out_damage_seq)
+                                 uint64_t *out_damage_seq)
 {
     uint64_t flags;
     uint8_t was_shell_char;
@@ -456,7 +458,7 @@ int input_pop_key_event_targeted(struct key_event *out,
     return 1;
 }
 
-void input_release_shell_char_reservation(uint8_t res_flags, uint32_t damage_seq)
+void input_release_shell_char_reservation(uint8_t res_flags, uint64_t damage_seq)
 {
     uint64_t flags;
     spin_lock_irqsave(&s_key_evt_lock, &flags);
@@ -471,13 +473,13 @@ void input_release_shell_char_reservation(uint8_t res_flags, uint32_t damage_seq
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
 }
 
-int input_deliver_terminal_char_reserved(char c, uint8_t res_flags, uint32_t damage_seq)
+int input_deliver_terminal_char_reserved(char c, uint8_t res_flags, uint64_t damage_seq)
 {
     uint64_t flags;
     int rc = 0;
     (void)res_flags;
     spin_lock_irqsave(&s_key_evt_lock, &flags);
-    if (damage_seq > s_term_cleared_seq) {
+    if ((int64_t)(damage_seq - s_term_cleared_seq) > 0) {
         /* Overflow epoch damage_seq has not yet been confirmed cancelled:
          * suppress non-terminators and convert the next terminator/Ctrl+C to
          * 0x03, advancing s_term_cleared_seq only up to damage_seq on success. */
@@ -501,13 +503,13 @@ int input_deliver_terminal_char_reserved(char c, uint8_t res_flags, uint32_t dam
     return rc;
 }
 
-int input_deliver_console_char_reserved(char c, uint8_t res_flags, uint32_t damage_seq)
+int input_deliver_console_char_reserved(char c, uint8_t res_flags, uint64_t damage_seq)
 {
     uint64_t flags;
     int rc = 0;
     (void)res_flags;
     spin_lock_irqsave(&s_key_evt_lock, &flags);
-    if (damage_seq > s_console_cleared_seq) {
+    if ((int64_t)(damage_seq - s_console_cleared_seq) > 0) {
         if (c == '\n' || c == '\r' || c == 3) {
             rc = keyboard_console_push((char)3);
             if (rc) {
@@ -577,7 +579,7 @@ int input_pop_key_event(struct key_event *out)
                                         (uint8_t *)0,
                                         (int32_t *)0, (uint32_t *)0,
                                         (uint32_t *)0, (uint32_t *)0,
-                                        (uint32_t *)0);
+                                        (uint64_t *)0);
 }
 
 uint32_t input_key_queue_pending(void)

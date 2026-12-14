@@ -3854,7 +3854,8 @@ static void test_input_ctrl_c_overflow_wrap_and_dispatch_rc(void)
         struct key_event ev_x = { 0x2Du, 'x', 0u, 1u, 0u };
         struct key_event popped;
         uint8_t popped_res = 0u;
-        uint32_t cur_gen, popped_dmg_seq = 0u;
+        uint32_t cur_gen;
+        uint64_t popped_dmg_seq = 0u;
 
         for (k = 0; k < TERM_INPUT_BUF - 3; k++)
             (void)terminal_key_input('r'); /* 1021 bytes, 2 free */

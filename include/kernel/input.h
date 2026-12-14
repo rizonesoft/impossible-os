@@ -84,14 +84,14 @@ int input_pop_key_event_targeted(struct key_event *out,
                                  uint32_t *out_target_gen,
                                  uint32_t *out_focus_rev,
                                  uint32_t *out_term_session_gen,
-                                 uint32_t *out_damage_seq);
+                                 uint64_t *out_damage_seq);
 
 /* Release one in-flight shell-character capacity reservation after
  * input_dispatch_core() has dropped an event without delivering it. If
  * res_flags carries a pending damage-cancellation bit matching damage_seq,
  * damage protection is restored so the uncancelled prefix cannot execute on a
  * later Enter. IRQ-safe. */
-void input_release_shell_char_reservation(uint8_t res_flags, uint32_t damage_seq);
+void input_release_shell_char_reservation(uint8_t res_flags, uint64_t damage_seq);
 
 /* Atomically insert a character into the terminal/console ring AND retire its
  * in-flight capacity reservation under s_key_evt_lock (preserving the
@@ -100,8 +100,8 @@ void input_release_shell_char_reservation(uint8_t res_flags, uint32_t damage_seq
  * Ctrl+C cannot clear a newer overflow and events behind a rejected cancel
  * cannot execute an uncancelled prefix. IRQ-safe.
  * Returns 1 if inserted, 0 if dropped (failed/missing shell or full ring). */
-int input_deliver_terminal_char_reserved(char c, uint8_t res_flags, uint32_t damage_seq);
-int input_deliver_console_char_reserved(char c, uint8_t res_flags, uint32_t damage_seq);
+int input_deliver_terminal_char_reserved(char c, uint8_t res_flags, uint64_t damage_seq);
+int input_deliver_console_char_reserved(char c, uint8_t res_flags, uint64_t damage_seq);
 
 /* Return the number of key events currently queued. IRQ-safe. */
 uint32_t input_key_queue_pending(void);
