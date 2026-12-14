@@ -23,7 +23,7 @@ title: "TODO-12 -- Smart Mechanics"
 | ⭐  |   1   |   §1    | A repeated finding dispatches a redesign pass                                                                | TODO-08 §70     |  [ ]   |
 | ⭐  |   2   |   §2    | Smart mechanics: dispatcher gates and the judge uses                                                         | §1, TODO-11 §14 |  [/]   |
 | ⭐  |   3   |   §3    | The stateless spiral detector and section 2's missing passes                                                 | §2, TODO-08 §77 |  [/]   |
-| ⭐  |   4   |   §4    | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated                         | TODO-11 §16     |  [ ]   |
+| ⭐  |   4   |   §4    | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated                         | TODO-11 §16     |  [/]   |
 | ⭐  |   5   |   §5    | The spiral detector's threshold                                                                              | §3              |  [x]   |
 | ⭐  |   6   |   §6    | Spiral detector: closing review passes                                                                       | §3              |  [/]   |
 | ⭐  |   7   |   §7    | Spiral detector: heartbeat round and plan passes still owed                                                  | §6              |  [ ]   |
@@ -117,13 +117,15 @@ Part 2 of the operator's handover `2026-11-28-smart-mechanics.md`. The Conclave 
 
 The judge (`scripts/mechanics.py`, [§2](#2-smart-mechanics-dispatcher-gates-and-the-judge-uses)) advises and a script decides; it never reviews and writes no receipt. While the scripted integrator is live the pre-read runs in its pick step ([TODO-11 §20](TODO-11-lanes-and-integration.md#20-the-scripted-integrator-lands-ready-handoffs-in-batches)), on Sonnet 5.5 at medium effort (operator, 2026-12-02). The pre-read runs in [TODO-11 §16](TODO-11-lanes-and-integration.md#16-the-claude-orchestrator-switch-the-runner-on-main-three-agy-worker-lanes)'s merge step and is report-only until its replay passes.
 
-- [ ] The merge step asks the judge one narrow question over a diff excerpt (never a whole file): outside the lease, a weakened test, or a fixed class repeated
-- [ ] A `hold` keeps the handoff `ready` with the reason on `lane_bus`; a judge failure integrates as today; every decision is logged with `acted`
-- [ ] Replay on TODO-11 §14's and TODO-11 §15's recorded handoffs (`replay/mechanics/worker-preread.json`), recorded in `.conclave/mechanics.json` only on a pass
+- [/] The merge step asks the judge one narrow question over a diff excerpt (never a whole file): outside the lease, a weakened test, or a fixed class repeated
+- [/] A `hold` keeps the handoff `ready` with the reason on `lane_bus`; a judge failure integrates as today; every decision is logged with `acted`
+- [/] Replay on TODO-11 §14's and TODO-11 §15's recorded handoffs (`replay/mechanics/worker-preread.json`), recorded in `.conclave/mechanics.json` only on a pass
   - Registered in `replay.py` as the `pre-read` replay and run once per pair of its route with `--provider`, so each provider acts only on its own pass ([§8](#8-each-judge-use-names-its-key-and-its-providers))
-- [ ] `docs/infrastructure/smart-mechanics.md` gains the use 4b row
+- [/] `docs/infrastructure/smart-mechanics.md` gains the use 4b row
 
 **Test checkpoint:** with a fake judge a hold keeps the handoff ready, a failure integrates, and no request carries a whole file.
+
+> **Deferred:** Removed by the three-lane system (operator 2026-12-14, Q153): the scripted integrator is gone and main lands every handoff by hand; revivable from git history -> XREF: 00-infrastructure/TODO-11-lanes-and-integration.md §61 (item: "Remove the scripted integrator (integrate.py, serve, shadow, culprit judge, integration read) with its tests and docs")
 
 ## 5. The spiral detector's threshold
 

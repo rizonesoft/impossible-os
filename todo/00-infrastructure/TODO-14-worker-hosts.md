@@ -8,7 +8,7 @@ title: "TODO-14 -- Worker Hosts"
 
 # TODO-14 -- Worker Hosts
 
-> **Goal:** Lane work runs on two more Ubuntu machines so the main host keeps its CPU for main's builds, tests and boot matrix: `bosun-srv` (the Bosun-PC laptop, 12 GB) takes lanes 1 to 4, `conclave-srv` (7 GB) takes helper lanes 5 to 7, and lane 8 (the Windows 11 parity inventory) runs on Azure beside the Windows 11 reference VM. Design and measurements: [the worker-host plan](../../docs/specs/2026-12-08-bosun-pc-offload-design.md). The weekend order across this file, the integrator and smart mechanics is [the weekend plan](../weekend-plan.md).
+> **Goal:** Lane work runs on two more Ubuntu machines so the main host keeps its CPU for main's builds, tests and boot matrix: `bosun-srv` (the Bosun-PC laptop, 12 GB) takes worker lanes 1 to 3, `conclave-srv` (7 GB) keeps Conclave and takes suites, and the Windows 11 parity inventory runs on Azure beside the Windows 11 reference VM. Design and measurements: [the worker-host plan](../../docs/specs/2026-12-08-bosun-pc-offload-design.md). The order across this file is [the worker-hosts plan](../weekend-plan.md); since the three-lane system (2026-12-14, `todo/answers.md` Q153) there is no integrator and no helper lane.
 
 ## Inputs
 
@@ -25,11 +25,11 @@ title: "TODO-14 -- Worker Hosts"
 | ⭐  |   3   |   §3    | conclave-srv: zram, toolchain and a memory fence around Conclave                               | none                         |  [ ]   |
 | ⭐  |   4   |   §4    | Suites run on a worker host through a remote runner                                            | §2                           |  [ ]   |
 | ⭐  |   5   |   §5    | Lanes run on a worker host, with the lane bus kept on the main host                            | §2, §3                       |  [ ]   |
-| ⭐  |   6   |   §6    | The Azure Windows 11 reference VM and lane 8's Linux home                                      | none                         |  [ ]   |
+| ⭐  |   6   |   §6    | The Azure Windows 11 reference VM and the inventory capture's Linux home                       | none                         |  [ ]   |
 | ⭐  |   7   |   §7    | The lanes move to their hosts, measured before and after                                       | §4, §5, §6                   |  [ ]   |
-| ⭐  |   8   |   §8    | The integrator trial and its rollout                                                           | §7, TODO-11 §21, TODO-11 §25 |  [ ]   |
+| ⭐  |   8   |   §8    | The integrator trial and its rollout                                                           | §7, TODO-11 §21, TODO-11 §25 |  [/]   |
 | ⭐  |   9   |   §9    | The integrator reads each batch before it lands                                                | §7                           |  [x]   |
-| ⭐  |  10   |   §10   | The integration read goes live after its replay                                                | §9                           |  [ ]   |
+| ⭐  |  10   |   §10   | The integration read goes live after its replay                                                | §9                           |  [/]   |
 | ⭐  |  11   |   §11   | Review follow-up: The integrator reads each batch before it lands -- 31 left at the review cap | §9                           |  [ ]   |
 
 ## 1. bosun-srv: Ubuntu Server install and tailnet join
@@ -111,7 +111,7 @@ Phase 3 of the plan.
 - [ ] `lane.sh start|stop lane-N` acts on the lane's host over ssh, and the watcher's `check.sh` reads remote panes
 - [ ] The lane suites run with a fake remote host (an `ssh` shim under a separate `HOME`) through claim, expand-lease, handoff and the landed reset
 
-## 6. The Azure Windows 11 reference VM and lane 8's Linux home
+## 6. The Azure Windows 11 reference VM and the inventory capture's Linux home
 
 > **Spawned-by:** root
 
@@ -122,8 +122,8 @@ Phase 3 of the plan.
 The VM bills while it runs and needs eligible Windows 11 licensing, so the operator creates it and stops it between capture sessions.
 
 - [ ] The operator creates the Windows 11 VM on a nested-virtualization size (Dv3 or Ev3 and later); its image version is recorded in the inventory
-- [ ] Lane 8's Linux home is chosen and recorded: a small Azure Linux VM beside it, or WSL2 inside it
-- [ ] The inventory capture scripts reach the VM from lane 8's home, and one capture runs end to end
+- [ ] The inventory capture's Linux home is chosen and recorded: a small Azure Linux VM beside it, or WSL2 inside it
+- [ ] The inventory capture scripts reach the VM from that home, and one capture runs end to end
 
 ## 7. The lanes move to their hosts, measured before and after
 
@@ -131,7 +131,7 @@ The VM bills while it runs and needs eligible Windows 11 licensing, so the opera
 > **User impact:** the move is the point of this file: main's host gets its CPU back and lanes stop timing out under load.
 
 - [ ] The main host is measured first (per-cgroup CPU over 20 s, load, swap, as on 2026-12-08)
-- [ ] Lanes 1 to 4 run on bosun-srv, 5 to 7 on conclave-srv, 8 on Azure; `host` keys set in `.conclave/lanes.toml`
+- [ ] Worker lanes 1 to 3 run on bosun-srv; `host` keys set in `.conclave/lanes.toml`
 - [ ] Each moved lane claims, hands off and lands one section through main
 - [ ] The main host is measured again; the before and after go in the plan and in `todo/answers.md` with the final lane counts
 
@@ -142,10 +142,10 @@ The VM bills while it runs and needs eligible Windows 11 licensing, so the opera
 
 The integrator is built ([live batches](TODO-11-lanes-and-integration.md#24-the-scripted-integrator-lands-live-batches)) but has never run: its shadow record reads 0 of 10. This section runs the trial and the switch, once the runner hands it integration ([§21](TODO-11-lanes-and-integration.md#21-the-runner-hands-integration-to-the-integrator)) and it starts with the lanes ([§25](TODO-11-lanes-and-integration.md#25-the-integrator-names-a-red-batchs-culprit-and-starts-with-the-lanes)).
 
-- [ ] Shadow 10 handoffs landed through main with zero disagreement (fix + 3 more on any disagreement), logging report-only `integration-read` verdicts beside each landing
-- [ ] Switchover turns on live landing and `integration-read` together, landing 3 handoffs with main not integrating them; each is checked against what main would have landed
+- [/] Shadow 10 handoffs landed through main with zero disagreement (fix + 3 more on any disagreement), logging report-only `integration-read` verdicts beside each landing
+- [/] Switchover turns on live landing and `integration-read` together, landing 3 handoffs with main not integrating them; each is checked against what main would have landed
 - [x] A red batch is caught and its culprit named once, on a real or a staged handoff (verified on a staged 2-member batch in `test_section8_integrator_rollout.py`)
-- [ ] The rollout outcome is recorded in `todo/answers.md` (plan in Q152), and main's own integration step is left only for `route: main` handoffs
+- [/] The rollout outcome is recorded in `todo/answers.md` (plan in Q152), and main's own integration step is left only for `route: main` handoffs
 
 - [x] Mechanics can observe shadow work but cannot land live batches (resolve primary checkout in `integrate.py` bus helper with linked-worktree regression)
   - P2, plan pass at `f9e5e6c9e`, `scripts/overnight/integrate.py:1495-1503`
@@ -172,6 +172,8 @@ The integrator is built ([live batches](TODO-11-lanes-and-integration.md#24-the-
 
 ---
 
+> **Deferred:** Removed by the three-lane system (operator 2026-12-14, Q153): the scripted integrator is gone and main lands every handoff by hand; revivable from git history -> XREF: 00-infrastructure/TODO-11-lanes-and-integration.md §61 (item: "Remove the scripted integrator (integrate.py, serve, shadow, culprit judge, integration read) with its tests and docs")
+
 ## 9. The integrator reads each batch before it lands
 
 > **Spawned-by:** root
@@ -197,11 +199,14 @@ Operator decision 2026-12-14: the integrator gets the integration read that main
 
 Operator decision 2026-12-14: prove the read before it acts, and make the switchover its own section. The read runs report-only beside section 8's shadow on the same handoffs, and turns on with the integrator's own switchover.
 
-- [ ] Build the replay set: past handoffs main sent back or reverted, from the lane bus history, each with its known answer
-- [ ] Run `integration-read` over the replay set and record the result in `.conclave/mechanics.json`
-- [ ] Compare its report-only verdicts on the shadow handoffs with main's own reads, and record agreement and misses in `todo/answers.md`
-- [ ] Switch the read to acting (rejects become fix requests) once the replay passes, recorded with what reversing it costs
-- [ ] Main stops its own diff read for integrator-landed batches, keeping it only for `route: main` handoffs
+- [/] Build the replay set: past handoffs main sent back or reverted, from the lane bus history, each with its known answer
+- [/] Run `integration-read` over the replay set and record the result in `.conclave/mechanics.json`
+- [/] Compare its report-only verdicts on the shadow handoffs with main's own reads, and record agreement and misses in `todo/answers.md`
+- [/] Switch the read to acting (rejects become fix requests) once the replay passes, recorded with what reversing it costs
+- [/] Main stops its own diff read for integrator-landed batches, keeping it only for `route: main` handoffs
+
+> **Deferred:** Removed by the three-lane system (operator 2026-12-14, Q153): the scripted integrator is gone and main lands every handoff by hand; revivable from git history -> XREF: 00-infrastructure/TODO-11-lanes-and-integration.md §61 (item: "Remove the scripted integrator (integrate.py, serve, shadow, culprit judge, integration read) with its tests and docs")
+
 ## 11. Review follow-up: The integrator reads each batch before it lands
 
 > **Spawned-by:** section 9 (review)

@@ -12,7 +12,7 @@ For this session that means: decide instead of asking, repair what you meet at i
 
 ## Your work
 
-Build the open rows of [the lane test plan](../../../todo/lane-test-plan.md), in its order, each with `/implement-todo-section` and the full review chain (`plan`, `round`, `performance`, `completion`, through Astra), exactly as the run builds a section. Take only those rows and their `Spawned-by` follow-ups; product rows are the run's. When the track has no open row, check `python3 scripts/todo-plan.py --resolve '<row>'` for anything the reviews filed, then stop and say so.
+Build the open rows of the lane test plan (removed 2026-12-14 by the three-lane system, Q153), in its order, each with `/implement-todo-section` and the full review chain (`plan`, `round`, `performance`, `completion`, through Astra), exactly as the run builds a section. Take only those rows and their `Spawned-by` follow-ups; product rows are the run's. When the track has no open row, check `python3 scripts/todo-plan.py --resolve '<row>'` for anything the reviews filed, then stop and say so.
 
 ## Taking turns with the run
 

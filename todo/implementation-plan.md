@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1084 of 2993 sections complete (36%).** 128 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1092 of 2993 sections complete (36%).** 127 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -422,7 +422,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [ ]  | `D00 T14 §3`  | conclave-srv: zram, toolchain and a memory fence around Conclave                                                      | operator    |     4 |
 | [ ]  | `D00 T14 §4`  | Suites run on a worker host through a remote runner                                                                   | none        |     5 |
 | [ ]  | `D00 T14 §5`  | Lanes run on a worker host, with the lane bus kept on the main host                                                   | none        |     5 |
-| [ ]  | `D00 T14 §6`  | The Azure Windows 11 reference VM and lane 8's Linux home                                                             | operator    |     3 |
+| [ ]  | `D00 T14 §6`  | The Azure Windows 11 reference VM and the inventory capture's Linux home                                              | operator    |     3 |
 | [ ]  | `D00 T14 §7`  | The lanes move to their hosts, measured before and after                                                              | none        |     4 |
 
 ### Phase 1 -- Boot platform: firmware handoff, loader, measured boot and recovery
@@ -579,11 +579,11 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [x]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes                                 | none       |    16 |
 | [x]  | `D00 T11 §22` | Receipt binding and worker handoff: transcript, lock and manifest fixes                              | none       |    20 |
 | [x]  | `D00 T11 §23` | Integration check scope: path equivalence, stalled checks and guest locks                            | none       |    53 |
-| [/]  | `D00 T11 §31` | Shadow report: bounded line alignment                                                                | none       |     6 |
-| [ ]  | `D00 T11 §32` | Integrator checkout: symbolic targets and Git metadata trust                                         | none       |    11 |
-| [ ]  | `D00 T11 §34` | Scripted integrator: interrupted returns, rollback classing and push target                          | none       |     8 |
-| [ ]  | `D00 T11 §35` | Scripted integrator: rollback and polling performance                                                | none       |    15 |
-| [ ]  | `D00 T11 §36` | Live candidates: Git read failures and deadline misclassification                                    | none       |     2 |
+| [x]  | `D00 T11 §31` | Shadow report: bounded line alignment                                                                | none       |     6 |
+| [x]  | `D00 T11 §32` | Integrator checkout: symbolic targets and Git metadata trust                                         | none       |    11 |
+| [x]  | `D00 T11 §34` | Scripted integrator: interrupted returns, rollback classing and push target                          | none       |     8 |
+| [x]  | `D00 T11 §35` | Scripted integrator: rollback and polling performance                                                | none       |    15 |
+| [x]  | `D00 T11 §36` | Live candidates: Git read failures and deadline misclassification                                    | none       |     2 |
 | [ ]  | `D00 T11 §37` | A handoff that changes an item count still carries its review chain                                  | none       |     5 |
 | [x]  | `D00 T11 §38` | Temporary lanes 11 to 13 for focus-plan work, with strict pins                                       | none       |    34 |
 | [x]  | `D00 T11 §39` | Every lane, 1 to 16, is known to the integrator and the watcher                                      | none       |    25 |
@@ -608,11 +608,11 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D00 T11 §58` | Review follow-up: Receipt binding and worker handoff: transcript, lock and manifest fixes            | none       |     7 |
 | [ ]  | `D00 T11 §59` | Review follow-up: Integration check scope: path equivalence, stalled checks and guest locks          | none       |     3 |
 | [ ]  | `D00 T11 §60` | Review follow-up: Shadow report: bounded line alignment                                              | none       |     3 |
-| [ ]  | `D00 T11 §61` | Three interchangeable lanes: the lane system without the integrator                                  | none       |    10 |
-| [ ]  | `D00 T12 §4`  | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated                 | none       |     4 |
-| [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                                                 | none       |    11 |
+| [ ]  | `D00 T11 §61` | Three interchangeable lanes: the lane system without the integrator                                  | none       |    13 |
+| [x]  | `D00 T12 §4`  | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated                 | none       |     4 |
+| [x]  | `D00 T14 §8`  | The integrator trial and its rollout                                                                 | none       |    11 |
 | [x]  | `D00 T14 §9`  | The integrator reads each batch before it lands                                                      | none       |     5 |
-| [ ]  | `D00 T14 §10` | The integration read goes live after its replay                                                      | none       |     5 |
+| [x]  | `D00 T14 §10` | The integration read goes live after its replay                                                      | none       |     5 |
 | [ ]  | `D00 T14 §11` | Review follow-up: The integrator reads each batch before it lands                                    | none       |    33 |
 | [x]  | `D02 T12 §35` | Review follow-up: Native signatures of the file services                                             | none       |    51 |
 | [x]  | `D02 T12 §34` | Per-service SSDT argument counts                                                                     | none       |    59 |

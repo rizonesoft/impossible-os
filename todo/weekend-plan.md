@@ -1,63 +1,27 @@
-# Weekend Plan: hosts, integrator and mechanics (2026-12-12)
+# Worker-Hosts Plan: lanes 1 to 3 move to bosun-srv (2026-12-14)
 
-The operator's working order for the weekend of 2026-12-12 (direction of 2026-12-08): set up the two worker hosts, move the lanes to them, finish the integrator and run its trial and rollout, then finish smart mechanics. Every row is a section of the main [implementation plan](implementation-plan.md) and lives in its own TODO file; this file only orders them. The boxes, titles, Needs and Items are written by `python3 scripts/todo-plan.py --sync` from the sections themselves, exactly as the main plan's are, and `--check` (lint Check 37) refuses a track that has drifted, so the two never disagree. Edit the order and the text between tables by hand; never tick a box here.
+The operator's order for moving lane work off the main host (direction of 2026-12-08, reshaped by the three-lane system of 2026-12-14, `todo/answers.md` Q153): provision the worker hosts, run suites and lanes on them, then move worker lanes 1 to 3 to `bosun-srv` and measure. The scripted integrator and the helper lanes are gone ([the three-lane design](../docs/specs/2026-12-14-three-lane-simplification-design.md)), so main lands every handoff by hand and this plan carries no integrator rows. Every row is a section of the main [implementation plan](implementation-plan.md) and lives in its own TODO file; this file only orders them. The boxes, titles, Needs and Items are written by `python3 scripts/todo-plan.py --sync` from the sections themselves, exactly as the main plan's are, and `--check` (lint Check 37) refuses a track that has drifted, so the two never disagree. Edit the order and the text between tables by hand; never tick a box here.
+
+**Starts when** the three-lane system has proven itself: 10 handoffs from lanes 1 to 3 landed by main with nothing lost, no handoff integrating for more than 4 hours, no lane-machinery bug needing a fix in that stretch, and two lanes having run side by side. Until then no row here is worked.
 
 ## 1. The worker hosts
 
-Install and provision `bosun-srv` and `conclave-srv`, with zram on both ([the plan](../docs/specs/2026-12-08-bosun-pc-offload-design.md)).
+Provision `bosun-srv` and `conclave-srv`, with zram on both ([the plan](../docs/specs/2026-12-08-bosun-pc-offload-design.md)).
 
 | Done | Section      | Deliverable                                                      | Needs    | Items |
 | :--: | ------------ | ---------------------------------------------------------------- | -------- | ----: |
-| [x]  | `D00 T14 §1` | bosun-srv: Ubuntu Server install and tailnet join                | none     |     5 |
 | [ ]  | `D00 T14 §2` | bosun-srv: provisioning, zram and the toolchain                  | none     |     7 |
 | [ ]  | `D00 T14 §3` | conclave-srv: zram, toolchain and a memory fence around Conclave | operator |     4 |
 
-## 2. The lanes move to their homes
+## 2. Lanes 1 to 3 move to bosun-srv
 
-The remote runner and remote lanes, the Azure reference VM for lane 8, then the move itself, measured before and after.
+The remote runner and remote lanes, the Azure reference VM for the Windows 11 parity inventory, then the move itself, measured before and after.
 
-| Done | Section      | Deliverable                                                         | Needs    | Items |
-| :--: | ------------ | ------------------------------------------------------------------- | -------- | ----: |
-| [ ]  | `D00 T14 §4` | Suites run on a worker host through a remote runner                 | none     |     5 |
-| [ ]  | `D00 T14 §5` | Lanes run on a worker host, with the lane bus kept on the main host | none     |     5 |
-| [ ]  | `D00 T14 §6` | The Azure Windows 11 reference VM and lane 8's Linux home           | operator |     3 |
-| [ ]  | `D00 T14 §7` | The lanes move to their hosts, measured before and after            | none     |     4 |
+| Done | Section      | Deliverable                                                              | Needs    | Items |
+| :--: | ------------ | ------------------------------------------------------------------------ | -------- | ----: |
+| [ ]  | `D00 T14 §4` | Suites run on a worker host through a remote runner                      | none     |     5 |
+| [ ]  | `D00 T14 §5` | Lanes run on a worker host, with the lane bus kept on the main host      | none     |     5 |
+| [ ]  | `D00 T14 §6` | The Azure Windows 11 reference VM and the inventory capture's Linux home | operator |     3 |
+| [ ]  | `D00 T14 §7` | The lanes move to their hosts, measured before and after                 | none     |     4 |
 
-## 3. The integrator: completion, trial and rollout
-
-Lane 10 builds this part (the [lane test plan](lane-test-plan.md) is its order): first the temporary lanes 11 to 14 and the registry of every lane, then the runner hands integration over and the integrator starts with the lanes, its open review follow-ups are closed, then it runs its shadow trial and goes live.
-
-| Done | Section       | Deliverable                                                                              | Needs | Items |
-| :--: | ------------- | ---------------------------------------------------------------------------------------- | ----- | ----: |
-| [x]  | `D00 T11 §38` | Temporary lanes 11 to 13 for focus-plan work, with strict pins                           | none  |    34 |
-| [x]  | `D00 T11 §39` | Every lane, 1 to 16, is known to the integrator and the watcher                          | none  |    25 |
-| [x]  | `D00 T11 §40` | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look | none  |    20 |
-| [x]  | `D00 T11 §21` | The runner hands integration to the integrator                                           | none  |    66 |
-| [x]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes                     | none  |    16 |
-| [x]  | `D00 T11 §22` | Receipt binding and worker handoff: transcript, lock and manifest fixes                  | none  |    20 |
-| [x]  | `D00 T11 §23` | Integration check scope: path equivalence, stalled checks and guest locks                | none  |    53 |
-| [/]  | `D00 T11 §31` | Shadow report: bounded line alignment                                                    | none  |     6 |
-| [ ]  | `D00 T11 §32` | Integrator checkout: symbolic targets and Git metadata trust                             | none  |    11 |
-| [x]  | `D00 T11 §33` | Live candidates: ambiguous handoff records and stamp cost                                | none  |    18 |
-| [ ]  | `D00 T11 §34` | Scripted integrator: interrupted returns, rollback classing and push target              | none  |     8 |
-| [ ]  | `D00 T11 §35` | Scripted integrator: rollback and polling performance                                    | none  |    15 |
-| [ ]  | `D00 T11 §36` | Live candidates: Git read failures and deadline misclassification                        | none  |     2 |
-| [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                                     | none  |    11 |
-
-## 4. Smart mechanics
-
-The judge uses and their open follow-ups ([TODO-12](00-infrastructure/TODO-12-smart-mechanics.md)).
-
-| Done | Section       | Deliverable                                                                          | Needs    | Items |
-| :--: | ------------- | ------------------------------------------------------------------------------------ | -------- | ----: |
-| [ ]  | `D00 T12 §1`  | A repeated finding dispatches a redesign pass                                        | none     |     2 |
-| [x]  | `D00 T12 §2`  | Smart mechanics: dispatcher gates and the judge uses                                 | operator |    15 |
-| [x]  | `D00 T12 §3`  | The stateless spiral detector and section 2's missing passes                         | none     |     7 |
-| [ ]  | `D00 T12 §4`  | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated | none     |     4 |
-| [x]  | `D00 T12 §6`  | Spiral detector: closing review passes                                               | none     |     3 |
-| [ ]  | `D00 T12 §7`  | Spiral detector: heartbeat round and plan passes still owed                          | attended |    13 |
-| [x]  | `D00 T12 §8`  | Each judge use names its key and its providers                                       | none     |    16 |
-| [ ]  | `D00 T12 §9`  | The smart exit sorts nit-picking well enough to act                                  | none     |    40 |
-| [ ]  | `D00 T12 §10` | Spiral detector threshold: rebase, redesign and legacy stop handling                 | none     |     9 |
-
-<!-- track: end sha256=52c1f4821875e24b5fe9e3b85212fe89120456814ab87760c796d58b194944c1 -->
+<!-- track: end sha256=2deb06e932228ba7be79cdca20a51a413371f6cae6a6e1dad839417c05146313 -->

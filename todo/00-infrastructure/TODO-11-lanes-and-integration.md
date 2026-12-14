@@ -50,12 +50,12 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  28   |   §28   | The integrator builds stamped live candidates                                                                                              | §27                                       |  [x]   |
 | ⭐  |  29   |   §29   | Shadow report: landing survival check and rollback detection -- 5 left when its review chain stopped                                       | §26, §27                                  |  [x]   |
 | ⭐  |  30   |   §30   | Lane bus: stale calls must not overwrite newer landing receipts -- 13 left when its review chain stopped                                   | §27                                       |  [x]   |
-| ⭐  |  31   |   §31   | Shadow report: bounded line alignment -- 2 left when its review chain stopped                                                              | §29                                       |  [x]   |
-| ⭐  |  32   |   §32   | Integrator checkout: symbolic targets and Git metadata trust -- 3 left when its tip-hold class reopened                                    | §30                                       |  [ ]   |
+| ⭐  |  31   |   §31   | Shadow report: bounded line alignment -- 2 left when its review chain stopped                                                              | §29                                       |  [/]   |
+| ⭐  |  32   |   §32   | Integrator checkout: symbolic targets and Git metadata trust -- 3 left when its tip-hold class reopened                                    | §30                                       |  [/]   |
 | ⭐  |  33   |   §33   | Live candidates: ambiguous handoff records and stamp cost -- 11 left at the review cap                                                     | §28                                       |  [x]   |
-| ⭐  |  34   |   §34   | Scripted integrator: interrupted returns, rollback classing and push target -- 8 left when its landing classes reopened                    | §24                                       |  [ ]   |
-| ⭐  |  35   |   §35   | Scripted integrator: rollback and polling performance -- 8 left at the review cap                                                          | §24                                       |  [ ]   |
-| ⭐  |  36   |   §36   | Live candidates: Git read failures and deadline misclassification -- 2 left when its review chain stopped                                  | §33                                       |  [ ]   |
+| ⭐  |  34   |   §34   | Scripted integrator: interrupted returns, rollback classing and push target -- 8 left when its landing classes reopened                    | §24                                       |  [/]   |
+| ⭐  |  35   |   §35   | Scripted integrator: rollback and polling performance -- 8 left at the review cap                                                          | §24                                       |  [/]   |
+| ⭐  |  36   |   §36   | Live candidates: Git read failures and deadline misclassification -- 2 left when its review chain stopped                                  | §33                                       |  [/]   |
 | ⭐  |  37   |   §37   | A handoff that changes an item count still carries its review chain                                                                        | §21, §33                                  |  [ ]   |
 | ⭐  |  38   |   §38   | Temporary lanes 11 to 13 for focus-plan work, with strict pins                                                                             | §16                                       |  [x]   |
 | ⭐  |  39   |   §39   | Every lane, 1 to 16, is known to the integrator and the watcher                                                                            | §38                                       |  [x]   |
@@ -2039,6 +2039,8 @@ Section 29 (Shadow report: landing survival check and rollback detection) stoppe
 
 ---
 
+> **Deferred:** Removed by the three-lane system (operator 2026-12-14, Q153): the scripted integrator is gone and main lands every handoff by hand; revivable from git history -> XREF: 00-infrastructure/TODO-11-lanes-and-integration.md §61 (item: "Remove the scripted integrator (integrate.py, serve, shadow, culprit judge, integration read) with its tests and docs")
+
 ## 32. Integrator checkout: symbolic targets and Git metadata trust
 
 > **Spawned-by:** section 30 (review)
@@ -2047,38 +2049,41 @@ Section 29 (Shadow report: landing survival check and rollback detection) stoppe
 
 Section 30 (Lane bus: stale calls must not overwrite newer landing receipts) reopened its tip-hold class a third time in its last reconciliation pass at `3ece4ea5b`; under the watcher's steer the findings are filed here rather than given another redesign pass. Fix them as one change: bind every final tip read and hold to the checkout's own git directory and to the exact ref the caller named, not case by case.
 
-- [ ] A symbolic target can pass the suffix check
+- [/] A symbolic target can pass the suffix check
   - P2, reconciliation pass at `3ece4ea5b`, `scripts/lane_bus.py:2727-2732`
   - Recommendation: Resolve the exact named ref and check its symbolic binding directly. Add a regression with a target ending in the supplied shorthand and assert refusal before either record changes.
-- [ ] Restoring Git metadata can now publish an unverified landing
+- [/] Restoring Git metadata can now publish an unverified landing
   - P2, reconciliation pass at `3ece4ea5b`, `scripts/lane_bus.py:4755-4759`
   - Recommendation: When initial verification was skipped and the checkout is present at the final lock, refuse and retry full verification. Cover restoration with a non-tip SHA and assert that the handoff and claim remain intact.
-- [ ] The final Git read can silently switch to an enclosing checkout
+- [/] The final Git read can silently switch to an enclosing checkout
   - P2, reconciliation pass at `3ece4ea5b`, `scripts/lane_bus.py:2720-2724`
   - Recommendation: Bind the final tip read and hold to the intended checkout's Git directory so missing metadata fails closed. Add a nested-clone regression with equal main tips and verify that disappearance leaves both records intact.
-- [ ] `integrate-done --adapted` accepts a landing whose earlier worker commits already landed before `pre_integration_main_sha` under a prior or superseding handoff
+- [/] `integrate-done --adapted` accepts a landing whose earlier worker commits already landed before `pre_integration_main_sha` under a prior or superseding handoff
   - Watcher finding 2026-12-14 (lane-14 handoff `e545a571f3`, changes `ddbdfb5ad` and `c55587199`): verify post-`pre_integration_main_sha` coverage and check remaining paths in `merge-base(worker_base, main_sha)..pre_integration_main_sha` while keeping `_landing_stands` enforcement.
-- [ ] `lane_bus.py` accepts `message`, `poll`, `ack`, and `hook-inbox` for the registered mechanics session (`lane-10` / `mechanics`)
+- [/] `lane_bus.py` accepts `message`, `poll`, `ack`, and `hook-inbox` for the registered mechanics session (`lane-10` / `mechanics`)
   - Watcher finding 2026-12-14: main's bus messages to `lane-10` failed with `unknown lane 'lane-10'`; canonicalize `lane-10` and `mechanics` from `.conclave/registry.toml` so main and the mechanics session can exchange bus messages.
 
-- [ ] Missing metadata still permits an unverified landing
+- [/] Missing metadata still permits an unverified landing
   - P2, plan pass at `2ea276be5`, `scripts/lane_bus.py:9929-9999`
   - Recommendation: Require successful Git verification for every fresh terminal decision. Treat missing metadata after caller admission as a retryable failure even when it remains absent. Test persistent disappearance across all three verbs.
-- [ ] The restoration guard conflates recovery with skipped verification
+- [/] The restoration guard conflates recovery with skipped verification
   - P2, plan pass at `2ea276be5`, `scripts/lane_bus.py:10575-10582`
   - Recommendation: Distinguish an existing receipt awaiting notification from a fresh decision requiring Git evidence. Exclude retry_notify_now and interrupted_reject from fresh-decision guards and retain the existing recovery tests.
-- [ ] Resolving the Git directory independently does not preserve checkout identity
+- [/] Resolving the Git directory independently does not preserve checkout identity
   - P2, plan pass at `2ea276be5`, `scripts/lane_bus.py:5451-5487`
   - Recommendation: Capture the checkout Git directory and common-directory identity at admission, use that binding throughout verification and holding, and revalidate the checkout binding after preparation before publishing. Add an equal-tip gitfile replacement regression.
-- [ ] Rollback can discard its scan after the hold succeeds
+- [/] Rollback can discard its scan after the hold succeeds
   - P2, plan pass at `2ea276be5`, `scripts/lane_bus.py:9230-9247`
   - Recommendation: Remove the conditional that silently drops scan results. Require the bound checkout to remain valid, complete protected-commit checks against it, and refuse publication on failure. Test disappearance immediately after transaction preparation.
-- [ ] Sibling receipt writers still publish without holding the verified tip
+- [/] Sibling receipt writers still publish without holding the verified tip
   - P2, plan pass at `2ea276be5`, `scripts/lane_bus.py:8455-8482`
   - Recommendation: Apply the shared bound tip verification and hold through both receipt writes, using the candidate checkout's detached HEAD for integrate-record --tree. Cover enclosing-repository fallback and movement between verification and publication.
-- [ ] Shorthand resolution does not specify ambiguity refusal
+- [/] Shorthand resolution does not specify ambiguity refusal
   - P2, plan pass at `2ea276be5`, `scripts/lane_bus.py:5463-5470`
   - Recommendation: Require exactly one matching full ref for shorthand, reject ambiguity even for equal object IDs, and carry the same canonical ref through the initial scan and final hold. Test colliding local, remote and tag names.
+
+> **Deferred:** Removed by the three-lane system (operator 2026-12-14, Q153): the scripted integrator is gone and main lands every handoff by hand; revivable from git history -> XREF: 00-infrastructure/TODO-11-lanes-and-integration.md §61 (item: "Remove the scripted integrator (integrate.py, serve, shadow, culprit judge, integration read) with its tests and docs")
+
 ## 33. Live candidates: ambiguous handoff records and stamp cost
 
 > **Spawned-by:** section 28 (review)
@@ -2180,31 +2185,32 @@ Section 28 (The integrator builds stamped live candidates) stopped its review ch
 
 Section 24 (The scripted integrator lands live batches) ran its second round pass at `79f7ae9b4` over the fixes for the first round's 19 findings. That pass reopened the landing-classification and return classes, so under the watcher's steer (a reopened class is filed, never re-reviewed) its open P2 and P3 findings are filed here. The P1 and the cheap P2s of that pass were fixed in section 24 itself.
 
-- [ ] A return that stopped between two bus writes is retired as finished
+- [/] A return that stopped between two bus writes is retired as finished
   - P2, round pass at `79f7ae9b4`, `scripts/overnight/integrate.py` `_gate_refused`, `_rebuild`, `_return`
   - Fix: judge each member with `journal_step` (archived intent, pending announcement, finished disposition) and retire the journal only once every bus write and notification is done.
-- [ ] A whole-member inverse beside an unrelated edit in the same file classes as mixed
+- [/] A whole-member inverse beside an unrelated edit in the same file classes as mixed
   - P2, round pass at `79f7ae9b4`, `scripts/overnight/integrate.py` `_member_undone`
   - Fix: apply the composed member change in reverse to the tip in a private index and compare, as the bus rollback proof does; test A to B to C back to A with a runner edit elsewhere in the file.
-- [ ] A green member reverted by one combined commit is refused by the bus
+- [/] A green member reverted by one combined commit is refused by the bus
   - P2, round pass at `79f7ae9b4`, `scripts/overnight/integrate.py` `_reject_reverted`, `lane_bus.py` `integrate-reject`
   - Fix: the bus verifies the composed member inverse and the missing stamp for a reverted rejection; test one combined revert with a second member waiting to complete.
-- [ ] A reverted or post-rollback rejection is not bound to the tip it was classed on
+- [/] A reverted or post-rollback rejection is not bound to the tip it was classed on
   - P2, round pass at `79f7ae9b4`, `_reject_reverted`, `_owed`
   - Fix: pass `--expect-tip` on both rejection paths, verify it under the bus ref hold, and class again when main moved; test a stamp-only revival between classing and rejecting.
-- [ ] A resumed land restores the candidate in the default worktree, not the attempt's
+- [/] A resumed land restores the candidate in the default worktree, not the attempt's
   - P2, round pass at `79f7ae9b4`, `scripts/overnight/integrate.py` `push`, `Lander.__init__`
   - Fix: record the attempt's worktree in the journal and use it for the reset, the gates and the terminal bus calls; test a build with `--worktree A` then a plain `land`.
-- [ ] An accepted re-run whose attempt cannot be read is requested again
+- [/] An accepted re-run whose attempt cannot be read is requested again
   - P2, round pass at `e97d5ec89`, `scripts/overnight/integrate.py` `_rerun`, `_send_reruns`
   - Fix: keep an ambiguous request pending until the run ID, its attempt and a completed cancellation agree; test an accepted request, a stale listing and an unreadable attempt: one send, no hold.
-- [ ] Retargeting origin between the fetch and the push publishes a judged candidate elsewhere
+- [/] Retargeting origin between the fetch and the push publishes a judged candidate elsewhere
   - P1, round pass at `7c182325f`, `scripts/overnight/integrate.py` `push`, `rollback`, `_push`
   - Fix: resolve origin's effective URL once per transaction under the push lock and fetch and push that exact destination; test retargeting origin to a second mirror between the two.
-- [ ] No end-to-end test interrupts a post-rollback requeue and resumes it
+- [/] No end-to-end test interrupts a post-rollback requeue and resumes it
   - P3, round pass at `79f7ae9b4`, `scripts/overnight/tests/test_integrate_land.py`
   - Fix: stop the real requeue after its intent and claim writes, resume with unchanged, revived-pick and revived-stamp tips, and assert the handoff, claim, lease and held record.
 
+> **Deferred:** Removed by the three-lane system (operator 2026-12-14, Q153): the scripted integrator is gone and main lands every handoff by hand; revivable from git history -> XREF: 00-infrastructure/TODO-11-lanes-and-integration.md §61 (item: "Remove the scripted integrator (integrate.py, serve, shadow, culprit judge, integration read) with its tests and docs")
 
 ## 35. Scripted integrator: rollback and polling performance
 
@@ -2214,61 +2220,63 @@ Section 24 (The scripted integrator lands live batches) ran its second round pas
 
 Section 24 (The scripted integrator lands live batches) ran its performance pass at `79b68b26c` after its review cap was spent. Its P1 (a gate that never settles crash-replayed every cycle) and its three P3s were fixed in section 24; the P2s are filed here, one item each.
 
-- [ ] A green edit spends seven git processes per path to prove what the object IDs already show
+- [/] A green edit spends seven git processes per path to prove what the object IDs already show
   - `scripts/overnight/integrate.py` `_path_undone`, `class_picks`, `_member_undone`
   - Fix: classify an exact after-entry match directly; build each pick's parent and path map once for both classification passes; merge blobs only for divergent entries.
-- [ ] An idle cycle runs the full shadow comparison before finding no ready work
+- [/] An idle cycle runs the full shadow comparison before finding no ready work
   - `scripts/overnight/integrate.py` `ready`, `_compare`
   - Fix: select eligible handoffs from the snapshot first and return the empty result before the scan.
-- [ ] An unchanged held member is classed again on every poll
+- [/] An unchanged held member is classed again on every poll
   - `scripts/overnight/integrate.py` `land`, `_recheck_held`
   - Fix: track rollback intents directly, fetch once per cycle, reuse a mixed classification keyed by tip and member evidence, and rewrite the held record only when it changes.
-- [ ] Resuming an unpublished rollback rebuilds the commit it already pinned
+- [/] Resuming an unpublished rollback rebuilds the commit it already pinned
   - `scripts/overnight/integrate.py` `rollback`
   - Fix: when the journaled rollback's parent is the fetched tip, push that commit again instead of rebuilding.
-- [ ] The rollback and its proof hold the whole binary patch in memory
+- [/] The rollback and its proof hold the whole binary patch in memory
   - `scripts/overnight/integrate.py` `_inverse`, `scripts/lane_bus.py` `_inverse_applies_as`
   - Fix: stream the diff through a bounded temporary file in both, check both exit statuses, share one deadline.
-- [ ] A rollback requeue rewrites every handoff twice per member under both locks
+- [/] A rollback requeue rewrites every handoff twice per member under both locks
   - `scripts/lane_bus.py` `_requeue`
   - Fix: make the intent and completion writes proportional to the affected records, or batch same-tip members into shared durable phases.
-- [ ] A transport retry runs the whole passed pre-push gate again
+- [/] A transport retry runs the whole passed pre-push gate again
   - `scripts/overnight/integrate.py` `push`, `_pre_push`
   - Fix: keep the passed gate's content-bound evidence with the pushing phase and reuse it for the same base and candidate.
-- [ ] A solo rollback proof runs two ancestry checks per recorded pick
+- [/] A solo rollback proof runs two ancestry checks per recorded pick
   - `scripts/lane_bus.py` `_rollback_proof`
   - Fix: read the pinned range once with one revision walk and check the recorded IDs against it.
 
-- [ ] Restarting during the third rebuild resets its budget
+- [/] Restarting during the third rebuild resets its budget
   - P2, reconciliation pass at `87dab27e1`, `scripts/overnight/integrate.py:1999-2004`
   - Recommendation: Preserve the rebuild count and member identities across recovery of an interrupted `building` attempt. Interrupt the third rebuild before `built`, resume through `land`, advance main again, and assert that no fourth rebuild starts.
   - Fixed in `c46637855` (the per-handoff rebuild record, Q117), regression `test_a_stop_before_a_rebuilds_first_journal_keeps_its_count`; open until a review pass reads the fix
-- [ ] A transient Git timeout permanently holds rollback
+- [/] A transient Git timeout permanently holds rollback
   - P2, reconciliation pass at `87dab27e1`, `scripts/overnight/integrate.py:2697-2703`
   - Recommendation: Translate timeout and unsettled errors into a tool-specific hold at the sandboxed plan-sync and count-refresh calls. Preserve retryable rollback state for a host Git timeout. Test one Git timeout followed by a successful rollback on the next cycle.
   - Fixed in `f6be74169`, regression `test_a_host_git_timeout_in_the_rollback_is_retried_not_held`; open until a review pass reads the fix
-- [ ] A fresh mixed verdict never updates the held record
+- [/] A fresh mixed verdict never updates the held record
   - P2, reconciliation pass at `87dab27e1`, `scripts/overnight/integrate.py:2273-2275`
   - Recommendation: When a successful recheck leaves a member held, atomically update its record if the classified tip or outcomes changed. Test an initially unreadable pick followed by a mixed result and inspect the persisted file after the cycle exits.
   - Fixed in `f6be74169`, regression `test_a_held_record_follows_a_recheck_on_a_new_tip`; open until a review pass reads the fix
-- [ ] A FIFO at rebuilds.json hangs live integration
+- [/] A FIFO at rebuilds.json hangs live integration
   - P1, round pass at `aaf2b9dc7`, `scripts/overnight/integrate.py:1564-1571`
   - Recommendation: Use the nonblocking regular-file reader already used by read_journal, with an appropriate ledger size bound. Test that a FIFO produces Refused promptly and a subsequent cycle can acquire the lock.
   - Fixed in `ff88baa1f`, regression `test_a_fifo_at_the_rebuild_record_is_refused_without_waiting`; open until a review pass reads the fix
-- [ ] An excluded handoff can exhaust the surviving candidate’s retries
+- [/] An excluded handoff can exhaust the surviving candidate’s retries
   - P2, round pass at `aaf2b9dc7`, `scripts/overnight/integrate.py:2585-2591`
   - Recommendation: Derive the built candidate’s retry count from the surviving landing IDs after assembly. Cover A and B selected together, A excluded, and main advancing before B pushes. Assert that B rebuilds and A retains its count.
   - Fixed in `ff88baa1f`, regression `test_a_member_left_out_of_the_candidate_takes_its_spent_rebuilds_with_it`; open until a review pass reads the fix
-- [ ] A launcher timeout bypasses the gate start marker
+- [/] A launcher timeout bypasses the gate start marker
   - P2, round pass at `aaf2b9dc7`, `scripts/overnight/integrate.py:2447-2458`
   - Recommendation: Preserve whether run_capped observed the complete first-line marker on exceptional exits. Leave the journal built on a pre-marker timeout or flood. Test both sides of the marker with a solo handoff.
   - Fixed in `ff88baa1f` and `b787dd0c5` (start deadline, output closed unstarted), regressions `test_a_gate_launcher_that_stalls_before_the_hook_leaves_the_batch_built` and `test_a_gate_launcher_that_closes_its_output_unstarted_is_stopped_at_once`; open until a review pass reads the fix
-- [ ] Malformed ledger values are silently converted into retry decisions
+- [/] Malformed ledger values are silently converted into retry decisions
   - P2, round pass at `aaf2b9dc7`, `scripts/overnight/integrate.py:1566-1567`
   - Recommendation: Validate the complete mapping before using it. Require integer counts in the writer’s valid range, exclude booleans, and preserve the original file on refusal. Add a valid-JSON, invalid-count regression.
   - Fixed in `ff88baa1f`, regression `test_a_rebuild_count_the_writer_never_emits_is_refused`; open until a review pass reads the fix
 
 ---
+
+> **Deferred:** Removed by the three-lane system (operator 2026-12-14, Q153): the scripted integrator is gone and main lands every handoff by hand; revivable from git history -> XREF: 00-infrastructure/TODO-11-lanes-and-integration.md §61 (item: "Remove the scripted integrator (integrate.py, serve, shadow, culprit judge, integration read) with its tests and docs")
 
 ## 36. Live candidates: Git read failures and deadline misclassification
 
@@ -2278,16 +2286,18 @@ Section 24 (The scripted integrator lands live batches) ran its performance pass
 
 Section 33 (Live candidates: ambiguous handoff records and stamp cost) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 
-- [ ] A failed Git read can reject a valid cherry-picked handoff
+- [/] A failed Git read can reject a valid cherry-picked handoff
   - P2, round pass at `0d27b9371`, `scripts/overnight/integrate.py:2037-2045`
   - Recommendation: Propagate a distinct read-failure outcome from the transition reader through the judge. Add a relocated-receipt regression that fails only diff-tree and asserts requeue with zero fix requests. Retain rejection for two successfully read transitions that differ.
   - Fixed in `2fadac9c0` (`_tracked_transition` and `_tracked_sub_run` in `_judge_receipts`, regression `test_host_receipt_judge_diff_tree_failure_requeues_while_mismatch_rejects`); its review is owed.
-- [ ] The deadline wrapper can misclassify both skipped and completed comparisons
+- [/] The deadline wrapper can misclassify both skipped and completed comparisons
   - P2, round pass at `0d27b9371`, `scripts/overnight/integrate.py:2045-2057`
   - Recommendation: Record exhaustion inside the actual budget-skip branches of _commit_diff and _git_is_ancestor. Add deterministic assertions for crossing the deadline on an uncached comparison and for equal SHAs after expiry.
   - Fixed in `2fadac9c0` (`_proc_calls` skip detection in `_tracked_is_anc` and `_tracked_commit_diff`, regression `test_host_receipt_judge_deadline_skip_and_equal_sha_after_expiry`); its review is owed.
 
 ---
+
+> **Deferred:** Removed by the three-lane system (operator 2026-12-14, Q153): the scripted integrator is gone and main lands every handoff by hand; revivable from git history -> XREF: 00-infrastructure/TODO-11-lanes-and-integration.md §61 (item: "Remove the scripted integrator (integrate.py, serve, shadow, culprit judge, integration read) with its tests and docs")
 
 ## 37. A handoff that changes an item count still carries its review chain
 
@@ -3252,6 +3262,13 @@ Section 31 (Shadow report: bounded line alignment) stopped its review chain (the
 
 Operator decision 2026-12-14 (`todo/answers.md` Q153). Design: [three interchangeable lanes](../../docs/specs/2026-12-14-three-lane-simplification-design.md). Built by a dedicated Claude session in its own worktree while main keeps landing handoffs.
 
+- [ ] `todo/lane-test-plan.md` is removed; its open integrator sections are closed Deferred citing this section
+- [ ] `todo/weekend-plan.md` becomes the worker-hosts plan: TODO-14 sections 2 to 7, lanes 1 to 3 on bosun-srv, no integrator rows
+  - Starts once the three-lane system has proven itself: 10 handoffs from lanes 1 to 3 landed by main with nothing lost
+  - No handoff integrating for more than 4 hours, no lane-machinery fix needed in that stretch, two lanes run side by side
+- [ ] Parked work is kept: no reset, recreate, delete or reuse of `lane/lane-1` to `lane/lane-5`, the `lane5/*` branches, their worktrees, or the primary tree's two stashes
+  - Watcher, 2026-12-14: lane-1 55 commits (TODO-27 section 9), lane-2 55 (TODO-07 section 5), lane-3 16, lane-4 23, lane-5 17, none on origin/main
+  - A new lane-1 to lane-3 starts from a fresh branch only once the old branch's work is on origin/main, or keeps the old one renamed (`parked/lane-N`)
 - [ ] Drain: every pending handoff landed by main; lanes 10 to 14 stopped with nothing unlanded on origin/main
 - [ ] Inventory every file, test, hook, doc, skill, roadmap section and map entry naming the integrator, helpers, lanes 4 to 14 or the mechanics session
 - [ ] Remove the scripted integrator (integrate.py, serve, shadow, culprit judge, integration read) with its tests and docs
