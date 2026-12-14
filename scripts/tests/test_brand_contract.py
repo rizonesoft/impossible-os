@@ -1960,6 +1960,74 @@ class SubreaperShimReaper(unittest.TestCase):
             self.assertIn("deadline exceeded", str(ctx_exp.exception))
             self.assertLess(elapsed_exp, 0.085, f"stalled explicit path stat overran deadline ({elapsed_exp:.3f}s)")
 
+        # Deterministic cancellation immediately before supervisor cache publication leaves
+        # _PIDNS_PREFIX_CACHE unset (atomic under the job lock).
+        pause_enter = threading.Event()
+        pause_release = threading.Event()
+        worker_finished = threading.Event()
+
+        def paused_which(name, **_kw):
+            if name == "sh":
+                pause_enter.set()
+                pause_release.wait(timeout=2.0)
+                worker_finished.set()
+            return f"/usr/bin/{name}"
+
+        saved_cache = bc._PIDNS_PREFIX_CACHE
+        bc._PIDNS_PREFIX_CACHE = bc._UNSET
+        try:
+            with mock.patch.object(bc, "_which_bounded", side_effect=paused_which), \
+                 mock.patch.object(bc.subprocess, "Popen", side_effect=AssertionError("must not spawn after cancel")):
+                t0 = time.monotonic()
+                with self.assertRaises(bc.ContractError):
+                    bc._run_bounded(["true"], timeout=60, deadline=t0 + 0.06, label="atomic-cache")
+                self.assertTrue(pause_enter.is_set(), "worker did not reach final lookup before cancel")
+                pause_release.set()
+                self.assertTrue(worker_finished.wait(timeout=2.0))
+                time.sleep(0.02)
+            self.assertIs(bc._PIDNS_PREFIX_CACHE, bc._UNSET, "cancelled worker published supervisor cache")
+        finally:
+            bc._PIDNS_PREFIX_CACHE = saved_cache
+
+        # Subreaper regression: pre-setpriv startup delay (parent exits BEFORE setpriv installs
+        # PDEATHSIG) must NOT execute the workload or leave any surviving descendant.
+        with tempfile.TemporaryDirectory() as td_sr:
+            sr_dir = Path(td_sr)
+            marker_file = sr_dir / "workload_ran"
+            delayed_setpriv = sr_dir / "setpriv"
+            real_setpriv = bc._which_bounded("setpriv")
+            delayed_setpriv.write_text(f"#!/bin/sh\nsleep 0.35\nexec '{real_setpriv}' \"$@\"\n")
+            delayed_setpriv.chmod(0o755)
+            tok_sr = f"bc_subreaper_{uuid.uuid4().hex}"
+            cli_script = sr_dir / "cli.py"
+            cli_script.write_text(
+                f"import importlib.util, os, sys, time\n"
+                f"os.environ['PATH'] = {str(sr_dir)!r} + ':' + os.environ.get('PATH', '')\n"
+                f"s = importlib.util.spec_from_file_location('bc', {str(ROOT / 'scripts/brand_contract.py')!r})\n"
+                f"m = importlib.util.module_from_spec(s); s.loader.exec_module(m)\n"
+                f"wl = 'open(' + {str(marker_file)!r} + ', \"w\").write(\"ran\"); import time; time.sleep(30)'\n"
+                f"try:\n"
+                f"    m._run_bounded([sys.executable, '-c', wl, {tok_sr!r}], timeout=60, deadline=time.monotonic() + 0.08, label='pre-setpriv')\n"
+                f"except m.ContractError:\n"
+                f"    pass\n"
+            )
+            sr_code = (
+                f"import ctypes, os, subprocess, sys, time\n"
+                f"assert ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0\n"
+                f"p = subprocess.Popen([sys.executable, {str(cli_script)!r}])\n"
+                f"p.wait(timeout=5)\n"
+                f"deadline = time.monotonic() + 2.0\n"
+                f"while time.monotonic() < deadline:\n"
+                f"    try:\n"
+                f"        os.waitpid(-1, 0)\n"
+                f"    except ChildProcessError:\n"
+                f"        break\n"
+            )
+            r_sr = subprocess.run([sys.executable, "-c", sr_code], timeout=10)
+            self.assertEqual(r_sr.returncode, 0)
+            self.assertFalse(marker_file.exists(), "workload ran despite parent dying before setpriv")
+            self.assertEqual(_host_pids_with_token(tok_sr), [])
+
         # Complete CLI process exit under a timed-out supervised worker (including delayed Popen
         # return before CLI shutdown) leaves zero surviving children.
         tok_cli = f"bc_cli_exit_{uuid.uuid4().hex}"

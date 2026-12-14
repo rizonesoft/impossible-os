@@ -619,27 +619,44 @@ _UNSET = object()
 _PIDNS_PREFIX_CACHE: list | object = _UNSET
 
 
-def _pidns_prefix(*, deadline: float | None = None, is_cancelled=None) -> list:
-    """Require unprivileged Linux user+PID namespace supervision (setpriv --pdeathsig SIGKILL
-    + unshare --user --map-current-user --pid --fork --kill-child=SIGKILL). Uses posix_spawn
-    with zero Python preexec_fn so startup cannot stall in child Python code, while kernel
-    PDEATHSIG + zap_pid_ns_processes atomically SIGKILL every descendant in O(1)."""
-    global _PIDNS_PREFIX_CACHE
-    if _PIDNS_PREFIX_CACHE is not _UNSET:
-        return _PIDNS_PREFIX_CACHE
+_PIDNS_PPID_GUARD = 'test "$PPID" = "$1" || exit 125; shift; exec "$@"'
+
+
+def _build_pidns_prefix(tools: tuple[str, str, str]) -> list[str]:
+    setpriv, sh, unshare = tools
+    return [
+        setpriv, "--pdeathsig", "SIGKILL", "--",
+        sh, "-c", _PIDNS_PPID_GUARD, "_", str(os.getpid()),
+        unshare, "--user", "--map-current-user", "--pid", "--fork", "--kill-child=SIGKILL", "--",
+    ]
+
+
+def _resolve_pidns_tools(*, deadline: float | None = None) -> tuple[str, str, str]:
     unshare = _which_bounded("unshare", deadline=deadline)
     if not unshare:
         raise ToolchainError("toolchain missing: unshare is required for atomic PID-namespace supervision")
-    if is_cancelled is not None and is_cancelled():
-        raise ContractError("supervisor discovery cancelled")
     setpriv = _which_bounded("setpriv", deadline=deadline)
     if not setpriv:
         raise ToolchainError("toolchain missing: setpriv is required for parent-death supervision")
-    prefix = [setpriv, "--pdeathsig", "SIGKILL", "--", unshare, "--user", "--map-current-user", "--pid", "--fork", "--kill-child=SIGKILL", "--"]
-    if is_cancelled is not None and is_cancelled():
-        raise ContractError("supervisor discovery cancelled")
-    _PIDNS_PREFIX_CACHE = prefix
-    return prefix
+    sh = _which_bounded("sh", deadline=deadline)
+    if not sh:
+        raise ToolchainError("toolchain missing: sh is required for parent-death race guard")
+    return (setpriv, sh, unshare)
+
+
+def _pidns_prefix(*, deadline: float | None = None) -> list[str]:
+    """Require unprivileged Linux user+PID namespace supervision (setpriv --pdeathsig SIGKILL
+    + PPID race guard + unshare --user --map-current-user --pid --fork --kill-child=SIGKILL).
+    Uses posix_spawn with zero Python preexec_fn so startup cannot stall in child Python code,
+    closes the fork-to-PDEATHSIG parent-death window via $PPID check before exec, and lets
+    kernel PDEATHSIG + zap_pid_ns_processes atomically SIGKILL every descendant in O(1)."""
+    global _PIDNS_PREFIX_CACHE
+    cached = _PIDNS_PREFIX_CACHE
+    if cached is not _UNSET:
+        return _build_pidns_prefix(cached)
+    tools = _resolve_pidns_tools(deadline=deadline)
+    _PIDNS_PREFIX_CACHE = tools
+    return _build_pidns_prefix(tools)
 
 
 def _reap_process_trees(procs: list, timeout: float = 5.0, *, deadline: float | None = None) -> None:
@@ -698,18 +715,23 @@ _SPAWN_INIT_LOCK = threading.Lock()
 def _spawn_worker(q: queue.Queue) -> None:
     """Persistent daemon worker: stays alive until process exit so PR_SET_PDEATHSIG never
     fires prematurely, and never blocks interpreter shutdown (daemon=True)."""
+    global _PIDNS_PREFIX_CACHE
     while True:
         job = q.get()
         cmd, cwd, stdin_pipe, kw, lock, state, done, deadline = job
-        def _is_cancelled() -> bool:
-            with lock:
-                return state["cancelled"]
-
         try:
-            prefix = _pidns_prefix(deadline=deadline, is_cancelled=_is_cancelled)
-            if _is_cancelled():
-                done.set()
-                continue
+            cached = _PIDNS_PREFIX_CACHE
+            if cached is _UNSET:
+                tools = _resolve_pidns_tools(deadline=deadline)
+            else:
+                tools = cached
+            with lock:
+                if state["cancelled"]:
+                    done.set()
+                    continue
+                if _PIDNS_PREFIX_CACHE is _UNSET:
+                    _PIDNS_PREFIX_CACHE = tools
+            prefix = _build_pidns_prefix(tools)
             proc = subprocess.Popen(
                 [*prefix, *cmd],
                 cwd=cwd,
