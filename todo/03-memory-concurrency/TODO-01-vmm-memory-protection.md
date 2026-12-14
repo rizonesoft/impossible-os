@@ -222,6 +222,15 @@ Change page permissions on an existing mapping -- essential for W^X policy, JIT 
   - P3, plan pass at `f1b10c1ff`, `src/kernel/test/test_vmm.c:1475-1487`
   - Recommendation: Use a target protection different from the deferred page's original protection. After rollback, query that page, verify it remains unbacked, fault it in and assert its original effective permissions.
 
+- [ ] Private-memory protection can terminate a sibling during a failed transaction
+  - P1, plan pass at `31b63faae`, `src/kernel/mm/user_vm.c:675-686`
+- [ ] Rollback regression never exercises an overlapping fault
+  - P3, plan pass at `31b63faae`, `src/kernel/test/test_vmm.c:1475-1510`
+  - Recommendation: Add a deterministic overlapping fault and protection regression using the existing remote CPU test infrastructure. Verify acknowledgement, bounded completion, restored access and unchanged deferred permissions.
+- [ ] The legacy syscall regression bypasses the syscall
+  - P3, plan pass at `31b63faae`, `src/kernel/test/test_vmm.c:1286-1310`
+  - Recommendation: Add the user wrapper and a ring-3 regression invoking syscall 49 under a CORE-only pledge, covering owned private memory, deferred PE memory and rejected unowned ranges.
+
 ## 2. W^X Enforcement
 
 Disallow write-and-execute simultaneously on any mapping. Enforced in the VMM so no user-mode or kernel path can bypass it -- a hard kernel-level security invariant.

@@ -673,6 +673,10 @@ int user_vm_protect_tell(uintptr_t root, uintptr_t base, uint64_t pages, uint64_
     if (rc == USER_VM_OK && tell && tell(ctx, vm_read(root, base) & USER_VM_PROT_MASK) != 0)
         rc = USER_VM_UNTOLD;
     if (rc == USER_VM_OK && changed) {
+        /* Keep local interrupts disabled across leaf mutation, SMP shootdown,
+         * and bounded rollback so a timer tick cannot preempt this CPU and
+         * expose uncommitted restrictive PTEs to a sibling thread on this CPU. */
+        uint64_t tx_irq = local_irq_save();
         for (va = base; va < end;) {
             uintptr_t stop = vm_chunk_end(va, end);
             pte_t *l = vm_leaf(root, va);
@@ -692,6 +696,7 @@ int user_vm_protect_tell(uintptr_t root, uintptr_t base, uint64_t pages, uint64_
             for (; va < stop; va += VMM_PAGE_SIZE, l++)
                 (void)__atomic_fetch_and(l, ~VM_WAS_MASK, __ATOMIC_RELEASE);
         }
+        local_irq_restore(tx_irq);
     }
     mutex_unlock(&s->lock);
     return rc;
