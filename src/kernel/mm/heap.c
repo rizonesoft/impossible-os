@@ -146,17 +146,21 @@ struct heap_segment {
     uint64_t            *bitmap;      /* L0 per-segment block-start bitmap (1 bit / 16 B) */
     uint64_t            *bm_l1;       /* L1 summary bitmap (1 bit / 64 L0 bits = 1 KiB) */
     uint64_t            *bm_l2;       /* L2 summary bitmap (1 bit / 64 L1 bits = 64 KiB) */
+    uint64_t             bm_l3;       /* L3 summary word (1 bit / L2 word = 4 MiB, covers 256 MiB) */
     uint64_t             bitmap_bits; /* usable_size / HEAP_BITMAP_GRANULE */
     uint64_t            *canary_ptr;  /* trailing 8-byte segment canary address */
     uint64_t             canary_val;  /* RDRAND-seeded expected canary value */
     struct block_header *first_block; /* head of this segment's block list */
     struct heap_segment *next;        /* append-only next segment pointer */
-    uint32_t             seg_idx;     /* O(1) index into s_seg_table when < HEAP_SEG_TABLE_MAX */
+    uint32_t             seg_idx;     /* O(1) index into s_seg_table */
     uint32_t             _pad;
 };
 
-#define HEAP_SEG_TABLE_MAX 256U
-static struct heap_segment *s_seg_table[HEAP_SEG_TABLE_MAX];
+/* O(1) segment index table sized for the full supported 256 MiB / 256 KiB =
+ * 1024 minimum-sized segments, allocated from PMM in heap_init() (zero BSS). */
+#define HEAP_SEG_TABLE_MAX ((uint32_t)((HEAP_MAX_MAX_MIB * HEAP_MIB_BYTES) / \
+                                       (HEAP_SEG_DEFAULT_PAGES * HEAP_PAGE_SIZE)))
+static struct heap_segment **s_seg_table;
 static struct heap_segment *s_seg_head;
 static struct heap_segment *s_seg_tail;
 static uint32_t             s_seg_count;
@@ -165,16 +169,19 @@ static uint64_t             used_bytes;
 static uint64_t             s_heap_max_bytes = HEAP_DEFAULT_MAX_MIB * HEAP_MIB_BYTES;
 static uint64_t             s_seg_canary_secret;
 
-/* Segregated 32-bin free lists (protected by s_heap_lock).
- * Bins 0..7 are exact 16-byte classes (16..128 bytes); bins 8..30 split each
- * power of two into two half-step sub-bins; bin 31 holds blocks >= 384 KiB.
- * While a block is free (is_free == 1, cookie == 0), its hardening-only fields
- * req_size, redzone_front, and tag store free_next, free_prev, and seg_idx so
+/* Two-Level Segregated Fit (TLSF) O(1) free lists (protected by s_heap_lock).
+ * 24 first-level classes x 8 second-level subdivisions = 192 bins (1,536 bytes
+ * BSS), covering 16 B .. 1 GiB. Bins in fl=0 (16..112 B) and fl=1 (128..240 B)
+ * are exact 16-byte classes. Allocation is loop-free O(1): rounding up to the
+ * next bin boundary guarantees node 1 fits. While a block is free (is_free==1,
+ * cookie==0), req_size/redzone_front/tag hold free_next/free_prev/seg_idx so
  * struct block_header stays 48 bytes and freed payloads remain zeroed. */
-#define HEAP_NUM_BINS        32U
-#define HEAP_EXACT_BIN_PROBE 4U
-static struct block_header *s_free_bins[HEAP_NUM_BINS];
-static uint32_t             s_free_bin_mask;
+#define TLSF_SL_BITS   3U
+#define TLSF_SL_COUNT  (1U << TLSF_SL_BITS)
+#define TLSF_FL_COUNT  24U
+static struct block_header *s_tlsf_bins[TLSF_FL_COUNT][TLSF_SL_COUNT];
+static uint32_t             s_tlsf_fl_mask;
+static uint8_t              s_tlsf_sl_mask[TLSF_FL_COUNT];
 
 static inline struct block_header *heap_free_next(const struct block_header *b)
 {
@@ -198,50 +205,73 @@ static inline void heap_set_free_prev(struct block_header *b,
     b->redzone_front = (uint64_t)(uintptr_t)prv;
 }
 
-static inline uint32_t heap_size_to_bin(uint64_t size)
+static inline void tlsf_mapping_insert(uint64_t size,
+                                       uint32_t *out_fl, uint32_t *out_sl)
 {
-    if (size <= 128ULL) {
-        if (size <= 16ULL)
-            return 0U;
-        return (uint32_t)((size - 1ULL) >> 4);
+    if (size < 128ULL) {
+        *out_fl = 0U;
+        *out_sl = (uint32_t)(size >> 4);
+    } else {
+        uint32_t msb = 63U - (uint32_t)__builtin_clzll(size);
+        uint32_t fl  = msb - 6U;
+        uint32_t sl  = (uint32_t)((size >> (msb - TLSF_SL_BITS)) & (TLSF_SL_COUNT - 1U));
+        if (fl >= TLSF_FL_COUNT) {
+            fl = TLSF_FL_COUNT - 1U;
+            sl = TLSF_SL_COUNT - 1U;
+        }
+        *out_fl = fl;
+        *out_sl = sl;
     }
-    {
+}
+
+static inline void tlsf_mapping_search(uint64_t size,
+                                       uint32_t *out_fl, uint32_t *out_sl)
+{
+    if (size >= 256ULL) {
         uint32_t msb  = 63U - (uint32_t)__builtin_clzll(size);
-        uint32_t half = (uint32_t)((size >> (msb - 1U)) & 1ULL);
-        uint32_t b    = 8U + (msb - 7U) * 2U + half;
-        return (b < HEAP_NUM_BINS) ? b : (HEAP_NUM_BINS - 1U);
+        uint64_t step = 1ULL << (msb - TLSF_SL_BITS);
+        size = (size + step - 1ULL) & ~(step - 1ULL);
     }
+    tlsf_mapping_insert(size, out_fl, out_sl);
 }
 
 static void heap_freelist_insert(const struct heap_segment *seg,
                                  struct block_header *b)
 {
-    uint32_t bin = heap_size_to_bin(b->size);
-    struct block_header *head = s_free_bins[bin];
+    uint32_t fl, sl;
+    struct block_header *head;
+
+    tlsf_mapping_insert(b->size, &fl, &sl);
+    head = s_tlsf_bins[fl][sl];
 
     b->tag = seg->seg_idx;
     heap_set_free_prev(b, (struct block_header *)0);
     heap_set_free_next(b, head);
     if (head)
         heap_set_free_prev(head, b);
-    s_free_bins[bin] = b;
-    s_free_bin_mask |= (1U << bin);
+    s_tlsf_bins[fl][sl] = b;
+    s_tlsf_sl_mask[fl] |= (uint8_t)(1U << sl);
+    s_tlsf_fl_mask     |= (1U << fl);
 }
 
 static void heap_freelist_remove(struct block_header *b)
 {
-    uint32_t bin = heap_size_to_bin(b->size);
+    uint32_t fl, sl;
     struct block_header *prv = heap_free_prev(b);
     struct block_header *nxt = heap_free_next(b);
 
+    tlsf_mapping_insert(b->size, &fl, &sl);
     if (prv)
         heap_set_free_next(prv, nxt);
     else
-        s_free_bins[bin] = nxt;
+        s_tlsf_bins[fl][sl] = nxt;
     if (nxt)
         heap_set_free_prev(nxt, prv);
-    if (!s_free_bins[bin])
-        s_free_bin_mask &= ~(1U << bin);
+    if (!s_tlsf_bins[fl][sl]) {
+        s_tlsf_sl_mask[fl] &= (uint8_t)~(1U << sl);
+        if (s_tlsf_sl_mask[fl] == 0U)
+            s_tlsf_fl_mask &= ~(1U << fl);
+    }
     heap_set_free_prev(b, (struct block_header *)0);
     heap_set_free_next(b, (struct block_header *)0);
 }
@@ -251,19 +281,22 @@ static inline uint64_t heap_bm_index(const struct heap_segment *seg,
 {
     return ((uintptr_t)b - seg->base) / HEAP_BITMAP_GRANULE;
 }
-static inline void heap_bm_set(const struct heap_segment *seg,
+static inline void heap_bm_set(struct heap_segment *seg,
                                const struct block_header *b)
 {
     uint64_t i = heap_bm_index(seg, b);
     if (i < seg->bitmap_bits) {
         uint64_t w0 = i >> 6;
         uint64_t w1 = w0 >> 6;
-        seg->bitmap[w0]      |= (1ULL << (i & 63ULL));
-        seg->bm_l1[w1]       |= (1ULL << (w0 & 63ULL));
-        seg->bm_l2[w1 >> 6]  |= (1ULL << (w1 & 63ULL));
+        uint64_t w2 = w1 >> 6;
+        seg->bitmap[w0] |= (1ULL << (i & 63ULL));
+        seg->bm_l1[w1]  |= (1ULL << (w0 & 63ULL));
+        seg->bm_l2[w2]  |= (1ULL << (w1 & 63ULL));
+        if (w2 < 64ULL)
+            seg->bm_l3  |= (1ULL << w2);
     }
 }
-static inline void heap_bm_clear(const struct heap_segment *seg,
+static inline void heap_bm_clear(struct heap_segment *seg,
                                  const struct block_header *b)
 {
     uint64_t i = heap_bm_index(seg, b);
@@ -273,8 +306,12 @@ static inline void heap_bm_clear(const struct heap_segment *seg,
         if (seg->bitmap[w0] == 0ULL) {
             uint64_t w1 = w0 >> 6;
             seg->bm_l1[w1] &= ~(1ULL << (w0 & 63ULL));
-            if (seg->bm_l1[w1] == 0ULL)
-                seg->bm_l2[w1 >> 6] &= ~(1ULL << (w1 & 63ULL));
+            if (seg->bm_l1[w1] == 0ULL) {
+                uint64_t w2 = w1 >> 6;
+                seg->bm_l2[w2] &= ~(1ULL << (w1 & 63ULL));
+                if (seg->bm_l2[w2] == 0ULL && w2 < 64ULL)
+                    seg->bm_l3 &= ~(1ULL << w2);
+            }
         }
     }
 }
@@ -568,7 +605,7 @@ static int heap_classify(void *ptr, struct heap_segment **out_seg,
 
 /* --- Internal: split a block if it's large enough ---
  * Inserts any newly split trailing free block into the segregated free bins. */
-static void block_split(const struct heap_segment *seg,
+static void block_split(struct heap_segment *seg,
                         struct block_header *block, size_t size)
 {
     if (block->size >= size + HEADER_SIZE + MIN_BLOCK_SIZE) {
@@ -627,11 +664,18 @@ static struct block_header *heap_find_prev_block(const struct heap_segment *seg,
             w2_idx = pos2 >> 6;
             b2     = (uint32_t)(pos2 & 63ULL);
             w2     = seg->bm_l2[w2_idx] & (~0ULL >> (63U - b2));
-            while (w2 == 0ULL) {
+            if (w2 == 0ULL) {
+                uint64_t w3;
                 if (w2_idx == 0ULL)
                     return (struct block_header *)0;
-                w2_idx--;
-                w2 = seg->bm_l2[w2_idx];
+                /* L3 summary word covers all 64 L2 words (256 MiB) in O(1). */
+                w3 = seg->bm_l3 & (~0ULL >> (63U - (uint32_t)((w2_idx - 1ULL) & 63ULL)));
+                if (w3 == 0ULL)
+                    return (struct block_header *)0;
+                w2_idx = (uint64_t)(63U - (uint32_t)__builtin_clzll(w3));
+                w2     = seg->bm_l2[w2_idx];
+                if (w2 == 0ULL)
+                    return (struct block_header *)0;
             }
             w1_idx = (w2_idx << 6) | (uint64_t)(63U - (uint32_t)__builtin_clzll(w2));
             w1     = seg->bm_l1[w1_idx];
@@ -776,11 +820,25 @@ boot_result_t heap_init(void)
     s_seg_count      = 0;
     total_heap_size  = 0;
     used_bytes       = 0;
-    s_free_bin_mask  = 0U;
-    for (i = 0; i < HEAP_NUM_BINS; i++)
-        s_free_bins[i] = (struct block_header *)0;
-    for (i = 0; i < HEAP_SEG_TABLE_MAX; i++)
-        s_seg_table[i] = (struct heap_segment *)0;
+    s_tlsf_fl_mask   = 0U;
+    for (i = 0; i < TLSF_FL_COUNT; i++) {
+        uint32_t j;
+        s_tlsf_sl_mask[i] = 0U;
+        for (j = 0; j < TLSF_SL_COUNT; j++)
+            s_tlsf_bins[i][j] = (struct block_header *)0;
+    }
+    {
+        uint64_t tbl_bytes = (uint64_t)HEAP_SEG_TABLE_MAX * sizeof(struct heap_segment *);
+        uint64_t tbl_pages = (tbl_bytes + HEAP_PAGE_SIZE - 1ULL) / HEAP_PAGE_SIZE;
+        uintptr_t tbl_phys = pmm_alloc_contiguous(tbl_pages);
+        if (tbl_phys) {
+            s_seg_table = (struct heap_segment **)mm_phys_to_hhdm(tbl_phys);
+            if (s_seg_table)
+                heap_fast_zero(s_seg_table, tbl_pages * HEAP_PAGE_SIZE);
+        } else {
+            s_seg_table = (struct heap_segment **)0;
+        }
+    }
     {
         const kernel_config_t *kcfg = kernel_config_get();
         uint64_t boot_mib = HEAP_DEFAULT_MAX_MIB;
@@ -841,7 +899,8 @@ boot_result_t heap_init(void)
 
     s_seg_tail      = seg;
     seg->seg_idx    = 0U;
-    s_seg_table[0]  = seg;
+    if (s_seg_table)
+        s_seg_table[0] = seg;
     s_seg_count     = 1U;
     total_heap_size = (uint64_t)i * HEAP_PAGE_SIZE;
     heap_freelist_insert(seg, seg->first_block);
@@ -961,7 +1020,7 @@ uint32_t kmalloc_fail_fired_counter(void)
  * initialized on a new segment), split any remainder into s_free_bins, stamp
  * hardening metadata, and return the 16-aligned user pointer. Caller holds
  * s_heap_lock. */
-static void *heap_claim_block_locked(const struct heap_segment *seg,
+static void *heap_claim_block_locked(struct heap_segment *seg,
                                      struct block_header *curr,
                                      size_t req, size_t need, uint32_t tag)
 {
@@ -980,20 +1039,17 @@ static void *heap_claim_block_locked(const struct heap_segment *seg,
     return (void *)user;
 }
 
-/* Core allocator -- assumes s_heap_lock is held. Searches ONLY segregated free
- * bins with a bounded exact-bin probe (at most HEAP_EXACT_BIN_PROBE nodes)
- * before jumping in O(1) to the lowest non-empty strictly larger bin (where
- * node 1 is guaranteed to fit). Owning segment is resolved in O(1) via
- * s_seg_table[curr->tag] without walking the segment list. */
+/* Core allocator -- assumes s_heap_lock is held. Strict loop-free O(1) TLSF
+ * lookup: rounds `need` up to the next sub-bin boundary so node 1 is
+ * mathematically guaranteed to fit; checks only the head of the floor bin
+ * as a 1-node O(1) fallback when no higher bin is occupied. */
 static void *kmalloc_locked(size_t req, uint32_t tag)
 {
     struct block_header *curr = (struct block_header *)0;
-    struct block_header *resume = (struct block_header *)0;
     struct heap_segment *seg;
     size_t need;
-    uint32_t bin;
-    uint32_t higher_mask;
-    uint32_t probed = 0U;
+    uint32_t fl, sl;
+    uint32_t sl_map;
 
     if (s_heap_poisoned)
         return (void *)0;
@@ -1002,47 +1058,41 @@ static void *kmalloc_locked(size_t req, uint32_t tag)
      * so the next split block stays 16-aligned. req <= KMALLOC_MAX so this
      * cannot wrap. */
     need = (req + HEAP_REDZONE_BACK_SIZE + 15) & ~((size_t)15);
-    bin  = heap_size_to_bin(need);
+    tlsf_mapping_search(need, &fl, &sl);
 
-    /* 1) Bounded probe in exact size-class bin (bins 0..7 are exact 16-byte
-     * multiples so node 1 always fits; bin 31 is >= 384 KiB). */
-    for (curr = s_free_bins[bin]; curr; curr = heap_free_next(curr)) {
-        if (curr->is_free && curr->cookie == 0 && curr->size >= need)
-            break;
-        if (bin < HEAP_NUM_BINS - 1U && ++probed >= HEAP_EXACT_BIN_PROBE) {
-            resume = heap_free_next(curr);
-            curr   = (struct block_header *)0;
-            break;
+    /* 1) Check same first-level class at or above `sl`. */
+    sl_map = (uint32_t)s_tlsf_sl_mask[fl] & (~0U << sl);
+    if (sl_map != 0U) {
+        sl   = (uint32_t)__builtin_ctz(sl_map);
+        curr = s_tlsf_bins[fl][sl];
+    } else if (fl + 1U < TLSF_FL_COUNT) {
+        /* 2) Jump in O(1) to lowest non-empty higher first-level class. */
+        uint32_t fl_map = s_tlsf_fl_mask & (~0U << (fl + 1U));
+        if (fl_map != 0U) {
+            fl   = (uint32_t)__builtin_ctz(fl_map);
+            sl   = (uint32_t)__builtin_ctz((uint32_t)s_tlsf_sl_mask[fl]);
+            curr = s_tlsf_bins[fl][sl];
         }
     }
 
-    /* 2) Otherwise O(1) lookup in the lowest non-empty strictly larger bin. */
-    if (!curr && bin + 1U < HEAP_NUM_BINS) {
-        higher_mask = s_free_bin_mask >> (bin + 1U);
-        if (higher_mask != 0U) {
-            uint32_t hit_bin = (bin + 1U) + (uint32_t)__builtin_ctz(higher_mask);
-            struct block_header *cand = s_free_bins[hit_bin];
-            if (cand && cand->is_free && cand->cookie == 0 && cand->size >= need)
-                curr = cand;
-        }
+    /* 3) O(1) single-node check of the floor bin head when no higher bin is
+     * occupied (reuses exact-sized blocks like a freed 507 KiB segment). */
+    if (!curr) {
+        uint32_t f_fl, f_sl;
+        struct block_header *cand;
+        tlsf_mapping_insert(need, &f_fl, &f_sl);
+        cand = s_tlsf_bins[f_fl][f_sl];
+        if (cand && cand->is_free && cand->cookie == 0 && cand->size >= need)
+            curr = cand;
     }
 
-    /* 3) Exhaustive exact-bin fallback ONLY when no larger bin has capacity
-     * (prevents false OOM under a cap / ISR or unnecessary segment growth). */
-    if (!curr && resume) {
-        for (curr = resume; curr; curr = heap_free_next(curr)) {
-            if (curr->is_free && curr->cookie == 0 && curr->size >= need)
-                break;
-        }
-    }
-
-    if (!curr)
+    if (!curr || !curr->is_free || curr->cookie != 0 || curr->size < need)
         return (void *)0;
 
     {
         uint32_t sidx = curr->tag;
         heap_freelist_remove(curr);
-        seg = (sidx < HEAP_SEG_TABLE_MAX)
+        seg = (s_seg_table && sidx < HEAP_SEG_TABLE_MAX)
                   ? s_seg_table[sidx]
                   : heap_find_segment((uint8_t *)curr + HEADER_SIZE);
     }
@@ -1183,7 +1233,7 @@ static void *kmalloc_with_grow(size_t req, uint32_t tag)
         return (void *)0;
     }
 
-    if (s_seg_count < HEAP_SEG_TABLE_MAX) {
+    if (s_seg_table && s_seg_count < HEAP_SEG_TABLE_MAX) {
         new_seg->seg_idx         = s_seg_count;
         s_seg_table[s_seg_count] = new_seg;
     } else {
@@ -1659,7 +1709,7 @@ uint64_t heap_get_used(void)
 
 uint64_t heap_get_free(void)
 {
-    uint32_t bin;
+    uint32_t fl, sl;
     uint64_t free_bytes = 0;
     uint64_t irq_flags;
 
@@ -1668,12 +1718,16 @@ uint64_t heap_get_free(void)
         spin_unlock_irqrestore(&s_heap_lock, irq_flags);
         return 0;
     }
-    for (bin = 0U; bin < HEAP_NUM_BINS; bin++) {
-        struct block_header *curr = s_free_bins[bin];
-        while (curr) {
-            if (curr->is_free)
-                free_bytes += curr->size;
-            curr = heap_free_next(curr);
+    for (fl = 0U; fl < TLSF_FL_COUNT; fl++) {
+        if (!s_tlsf_sl_mask[fl])
+            continue;
+        for (sl = 0U; sl < TLSF_SL_COUNT; sl++) {
+            struct block_header *curr = s_tlsf_bins[fl][sl];
+            while (curr) {
+                if (curr->is_free)
+                    free_bytes += curr->size;
+                curr = heap_free_next(curr);
+            }
         }
     }
     spin_unlock_irqrestore(&s_heap_lock, irq_flags);
@@ -1861,20 +1915,19 @@ uint64_t heap_test_growth_bytes_for(size_t payload_sz)
 
 uint64_t heap_test_largest_free_block(void)
 {
-    uint32_t bin;
     uint64_t largest = 0ULL;
     uint64_t irq_flags;
 
     spin_lock_irqsave(&s_heap_lock, &irq_flags);
-    for (bin = HEAP_NUM_BINS; bin > 0U; bin--) {
-        struct block_header *curr = s_free_bins[bin - 1U];
+    if (s_tlsf_fl_mask != 0U) {
+        uint32_t fl = 31U - (uint32_t)__builtin_clz(s_tlsf_fl_mask);
+        uint32_t sl = 31U - (uint32_t)__builtin_clz((uint32_t)s_tlsf_sl_mask[fl]);
+        struct block_header *curr = s_tlsf_bins[fl][sl];
         while (curr) {
             if (curr->is_free && curr->cookie == 0 && curr->size > largest)
                 largest = curr->size;
             curr = heap_free_next(curr);
         }
-        if (largest > 0ULL)
-            break;
     }
     spin_unlock_irqrestore(&s_heap_lock, irq_flags);
     return largest;
