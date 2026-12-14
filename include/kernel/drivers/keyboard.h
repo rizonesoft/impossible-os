@@ -42,6 +42,10 @@ char keyboard_getchar(void);
 /* Non-blocking read: returns character or 0 if buffer empty */
 char keyboard_trygetchar(void);
 
+/* Push a character into the console fallback ring buffer (used by
+ * input_dispatch() when no WM window or terminal is open). IRQ-safe. */
+void keyboard_console_push(char c);
+
 /* Inject a PS/2-style scan code (used by Hyper-V synthetic keyboard).
  * Processes modifiers, lookup tables, and pushes into the ring buffer
  * exactly as if the scan code came from the PS/2 IRQ handler. */

@@ -71,15 +71,41 @@ Track press/release state of Shift, Ctrl, Alt, Win keys.
 ## 2. Key Event Struct + Dispatch Pipeline
 Route keyboard events through a unified pipeline: global hotkeys → focused window → focused control.
 
-**Files:** `include/kernel/input.h` (new), `src/desktop/wm.c`
+**Files:** `include/kernel/input.h`, `include/kernel/drivers/keyboard.h`, `include/desktop/wm.h`, `include/desktop/terminal.h`, `src/kernel/drivers/keyboard.c`, `src/desktop/wm.c`, `src/desktop/terminal.c`, `src/kernel/test/test_desktop.c`, `docs/desktop/input-system.md`
 
-- [ ] `struct key_event { uint8_t scancode; char ascii; uint16_t modifiers; uint8_t pressed; }`
-- [ ] Keyboard ISR builds `key_event` and pushes to event queue
-- [ ] `input_dispatch(key_event)`: global hotkeys → WM → focused window → focused control → terminal
-- [ ] If no consumer handles the event, drop it
-- [ ] Commit
+- [/] `struct key_event { uint8_t scancode; char ascii; uint16_t modifiers; uint8_t pressed; }`
+  - Defined in `include/kernel/input.h` with `extended` flag to distinguish `0xE0`-prefixed keys (arrows, PrintScreen) from base Set 1 scancodes.
+- [/] Keyboard ISR builds `key_event` and pushes to event queue
+  - Both PS/2 `kb_process_scancode()` (make + break + `0xE0` arrows) and USB HID `keyboard_inject_hid_key()` (via `hid_usage_to_set1[]` + arrows) push `struct key_event` into the IRQ-safe 64-entry ring buffer (`input_push_key_event()`); HID break events remain scoped to `01-boot-platform/TODO-17 §7`.
+- [/] `input_dispatch(key_event)`: global hotkeys → WM → focused window → focused control → terminal
+  - Implemented in `src/desktop/wm.c` with `input_set_hotkey_handler()` hook for §4, focused-control dispatch (`ctrl_handle_key()`), focused-terminal routing (with `terminal_on_window_destroyed()` clearing stale `term_handle`), and no-WM console/headless fallback (`keyboard_console_push()`).
+  - Drained via `input_drain_key_events()` from `wm_needs_redraw()` / `wm_process_pending_closes()` (before `wm_handle_mouse()`) and on demand from `terminal_trygetchar()` / `keyboard_trygetchar()` in headless and pre-desktop modes.
+- [/] If no consumer handles the event, drop it
+  - Key releases (`pressed == 0`), non-character keys, and unhandled keys on a non-terminal focused window (e.g. Enter in a gallery textbox) return 0 and never leak to a background terminal or console ring.
+- [/] Commit
 
-**Test checkpoint:** Keyboard input reaches terminal via dispatch pipeline (same behavior as before, but through new path).
+**Test checkpoint:** Keyboard input reaches terminal via dispatch pipeline (same behavior as before, but through new path). Automated kernel tests in `test_desktop.c` (`test_input_key_event_queue_and_dispatch`, `test_input_dispatch_focus_isolation_and_hid`) verify queue/overflow, `extended` flag, release dropping, global hotkey hook interception, USB HID routing into a focused textbox without leaking Enter to a background terminal, and generation-checked Alt+F4 target preservation.
+
+- [/] Headless mode permanently stops queued keyboard delivery
+  - P2, plan pass at `6a1376866`, `todo/06-desktop-foundation/TODO-03-input-system.md:77-82`
+  - Recommendation: Define a non-rendering dispatch path for headless operation and an explicit handover when the compositor starts. Test real IRQ-style enqueue and consumption without advancing a frame.
+  - Implemented: `terminal_trygetchar()` and `keyboard_trygetchar()` (and `keyboard_getchar()`) call `input_drain_key_events()` before reading their ring buffers, so headless `sys_read(STDIN_FD)` and pre-desktop callers drain queued IRQ/HID events without needing a running compositor frame loop.
+- [/] USB keyboards can bypass the entire dispatch pipeline
+  - P2, plan pass at `6a1376866`, `todo/06-desktop-foundation/TODO-03-input-system.md:76-78`
+  - Recommendation: Specify a common event producer for PS/2 and HID, define how HID usages map to key identities, and explicitly scope release support against the deferred xHCI work. Test HID delivery to a focused textbox and hotkey consumption.
+  - Implemented: `keyboard_inject_hid_key()` maps HID usages via `hid_usage_to_set1[]` (plus arrow usages `0x4F-0x52` with `extended=1`) and pushes `struct key_event` through `input_push_key_event()`; HID key-release diffing stays scoped to `01-boot-platform/TODO-17 §7`; tested in `test_input_dispatch_focus_isolation_and_hid`.
+- [/] Deferred Alt+F4 can close a different window
+  - P2, plan pass at `6a1376866`, `todo/06-desktop-foundation/TODO-03-input-system.md:76-78`
+  - Recommendation: Preserve the existing close-target semantics using a lifetime-safe target snapshot or ordered focus and keyboard delivery. Test Alt+F4 followed by a focus change before the drain, including destroyed and reused window slots.
+  - Implemented: `struct wm_window.generation` + `s_close_lock` snapshot `(handle, generation)` at ingestion in `wm_close_focused_window()` and verify both in `wm_process_pending_closes()`; `wm_needs_redraw()` also drains queued keys before `wm_handle_mouse()`; tested across focus-change and slot-reuse in `test_input_dispatch_focus_isolation_and_hid`.
+- [/] Terminal fallback can submit input from another window
+  - P2, plan pass at `6a1376866`, `todo/06-desktop-foundation/TODO-03-input-system.md:78-79`
+  - Recommendation: Define terminal eligibility using live window ownership and focus. Preserve the no-WM test harness explicitly. Test that Enter and other unhandled control keys cannot reach a background terminal.
+  - Implemented: when a WM window is focused (`focused >= 0`), `input_dispatch()` delivers to `terminal_key_input()` only when `terminal_is_open() && terminal_get_handle() == focused` (with `terminal_on_window_destroyed()` clearing `term_handle` on close) and drops unhandled keys on other focused windows; no-WM fallback (`focused < 0`) preserves `terminal_test_force_open()` and early console.
+- [/] Deferring Ctrl+C changes which process group receives SIGINT
+  - P2, plan pass at `6a1376866`, `todo/06-desktop-foundation/TODO-03-input-system.md:77-78`
+  - Recommendation: Keep the existing IRQ-safe Ctrl+C handling at ingestion, or preserve the original foreground target with appropriate lifetime protection. Cover foreground changes between enqueue and dispatch for both keyboard sources.
+  - Implemented: both PS/2 `kb_process_scancode()` and USB `keyboard_inject_hid_key()` retain immediate IRQ-safe `signal_ctrl_c()` at ingestion (and `input_dispatch()` handles synthetic `ascii == 3` events when invoked directly).
 
 ## 3. Focus Model and Tab Navigation
 Tab key cycles focus between controls within the focused window.

@@ -76,6 +76,7 @@ struct wm_window {
     uint8_t   acrylic_dirty;        /* refresh the Mica sample on movement */
     /* Mica title bar: cached flat tint color from wallpaper */
     uint32_t  mica_color;           /* 0 = not computed yet */
+    uint32_t  generation;           /* monotonic per-instance generation */
 };
 
 /* ---- Lifecycle ---- */

@@ -22,7 +22,11 @@
 
 #include "desktop/wm.h"
 #include "desktop/controls.h"
+#include "desktop/terminal.h"
 #include "kernel/drivers/framebuffer.h"
+#include "kernel/drivers/keyboard.h"
+#include "kernel/input.h"
+#include "kernel/ipc/signal.h"
 #include "desktop/font.h"
 #include "font_mgr.h"
 #include "gfx.h"
@@ -30,6 +34,7 @@
 #include "kernel/etw.h"
 #include "kernel/ob/ob_info_file.h"
 #include "kernel/sched/seqlock.h"
+#include "kernel/sched/spinlock.h"
 #include "desktop/desktop.h"
 
 /* ---- Internal state ---- */
@@ -43,6 +48,13 @@ static uint8_t prev_buttons = 0;
 
 /* Dirty flag -- when set, the compositor will redraw on next call */
 static volatile uint8_t needs_redraw = 1;
+
+/* Deferred close request (generation-checked) + global hotkey hook */
+static volatile int pending_close_handle = -1;
+static uint32_t pending_close_gen = 0;
+static uint32_t s_next_window_gen = 0;
+static spinlock_t s_close_lock = SPINLOCK_INIT;
+static input_hotkey_fn s_hotkey_handler = (input_hotkey_fn)0;
 
 /* ---- Drag dirty-rect tracking ---- */
 /* During a drag, we track the union of old + new window rects so that
@@ -116,6 +128,12 @@ static inline void mark_dirty(void) { wm_mark_dirty(); }
 
 int wm_needs_redraw(void)
 {
+    /* Drain queued keyboard events before compositor mouse/frame handling so
+     * keys pressed before a mouse click route to the pre-click focused window
+     * and any dirty control or queued Alt+F4 wakes compositing immediately. */
+    input_drain_key_events();
+    if (__atomic_load_n(&pending_close_handle, __ATOMIC_ACQUIRE) >= 0)
+        return 1;
     return (int)__atomic_load_n(&needs_redraw, __ATOMIC_SEQ_CST);
 }
 
@@ -267,7 +285,16 @@ int wm_create_window(const char *title, int32_t x, int32_t y,
     w->height = height;
     w->flags = flags;
     w->dragging = 0;
-    w->active = 1;
+    {
+        uint64_t cflags;
+        spin_lock_irqsave(&s_close_lock, &cflags);
+        s_next_window_gen++;
+        if (s_next_window_gen == 0)
+            s_next_window_gen = 1;
+        w->generation = s_next_window_gen;
+        w->active = 1;
+        spin_unlock_irqrestore(&s_close_lock, cflags);
+    }
 
     str_copy(w->title, title ? title : "Window", WM_TITLE_MAX);
 
@@ -293,21 +320,30 @@ int wm_create_window(const char *title, int32_t x, int32_t y,
 void wm_destroy_window(int handle)
 {
     struct wm_window *w;
+    uint64_t cflags;
 
     if (handle < 0 || handle >= WM_MAX_WINDOWS)
         return;
 
     w = &windows[handle];
-    if (!w->active)
+    spin_lock_irqsave(&s_close_lock, &cflags);
+    if (!w->active) {
+        spin_unlock_irqrestore(&s_close_lock, cflags);
         return;
+    }
+    w->active = 0;
+    if (focused_window == handle)
+        focused_window = -1;
+    if (pending_close_handle == handle) {
+        pending_close_handle = -1;
+        pending_close_gen = 0;
+    }
+    spin_unlock_irqrestore(&s_close_lock, cflags);
 
     end_drag(w);
     gfx_surface_destroy_ex(&w->client);
     gfx_surface_destroy_ex(&w->shadow.mask);
-    w->active = 0;
-
-    if (focused_window == handle)
-        focused_window = -1;
+    terminal_on_window_destroyed(handle);
 
     mark_dirty();
 }
@@ -475,7 +511,7 @@ int wm_get_window_rect(int handle, int32_t *x, int32_t *y,
  * -- both outcomes are indistinguishable from the user's perspective.
  * When the queue widens to multiple pending handles, replace with an
  * atomic ring buffer and update the concurrency contract in wm.h. */
-static volatile int pending_close_handle = -1;
+/* pending_close_handle / pending_close_gen / s_close_lock declared above. */
 
 /* ---- Frame timing + drop oracle (desktop UI test section 10) -------- */
 
@@ -598,26 +634,126 @@ void wm_frame_stats_reset_for_test(void)
 
 void wm_close_focused_window(void)
 {
-    /* IRQ-safe enqueue. Read focused_window directly (not via
-     * wm_get_window_rect guards) so the stale-handle check happens in
-     * wm_process_pending_closes(); a NULL window here just means the
-     * drain will see -1 and no-op. */
-    int h = focused_window;
-    if (h < 0 || h >= WM_MAX_WINDOWS)
-        return;
-    pending_close_handle = h;
+    /* IRQ-safe enqueue: snapshot both the focused handle and its monotonic
+     * generation under s_close_lock so a window destroyed and reused before
+     * wm_process_pending_closes() is never closed by a stale Alt+F4. */
+    uint64_t cflags;
+    int h;
+
+    spin_lock_irqsave(&s_close_lock, &cflags);
+    h = focused_window;
+    if (h >= 0 && h < WM_MAX_WINDOWS && windows[h].active) {
+        pending_close_handle = h;
+        pending_close_gen = windows[h].generation;
+    }
+    spin_unlock_irqrestore(&s_close_lock, cflags);
 }
 
 int wm_process_pending_closes(void)
 {
-    int h = pending_close_handle;
-    if (h < 0)
-        return 0;
-    pending_close_handle = -1;
-    if (h >= WM_MAX_WINDOWS || !windows[h].active)
+    uint64_t cflags;
+    int h;
+    uint32_t gen;
+    int valid = 0;
+
+    /* Drain any queued key events first (covers headless compositor_step_frames
+     * as well as the live compositor loop). */
+    input_drain_key_events();
+
+    spin_lock_irqsave(&s_close_lock, &cflags);
+    h = pending_close_handle;
+    gen = pending_close_gen;
+    if (h >= 0) {
+        pending_close_handle = -1;
+        pending_close_gen = 0;
+        if (h < WM_MAX_WINDOWS && windows[h].active &&
+            windows[h].generation == gen) {
+            valid = 1;
+        }
+    }
+    spin_unlock_irqrestore(&s_close_lock, cflags);
+
+    if (!valid)
         return 0;
     wm_destroy_window(h);
     return 1;
+}
+
+/* ---- Unified key event dispatch pipeline ---- */
+
+void input_set_hotkey_handler(input_hotkey_fn fn)
+{
+    __atomic_store_n(&s_hotkey_handler, fn, __ATOMIC_RELEASE);
+}
+
+int input_dispatch(struct key_event ev)
+{
+    input_hotkey_fn hk;
+    int focused;
+
+    /* Stage 1: Global hotkeys (extensible hook for section 4 + built-in
+     * Alt+F4 and Ctrl+C for direct/synthetic callers). */
+    hk = __atomic_load_n(&s_hotkey_handler, __ATOMIC_ACQUIRE);
+    if (hk && hk(&ev))
+        return 1;
+
+    if (ev.pressed && !ev.extended && (ev.modifiers & MOD_ALT) &&
+        ev.scancode == 0x3Eu) {
+        wm_close_focused_window();
+        return 1;
+    }
+
+    if (ev.pressed && ev.ascii == 3) {
+        signal_ctrl_c();
+        return 1;
+    }
+
+    /* Stage 2: WM -> focused window -> focused control -> focused terminal.
+     * Unhandled keys on a non-terminal focused window (e.g. Enter in a
+     * gallery textbox) are dropped here rather than leaking to a background
+     * terminal. */
+    focused = wm_get_focused_window();
+    if (focused >= 0) {
+        if (ev.pressed && ev.ascii != 0 && ctrl_handle_key(focused, ev.ascii))
+            return 1;
+
+        if (terminal_is_open() && terminal_get_handle() == focused) {
+            if (ev.pressed && ev.ascii != 0) {
+                terminal_key_input(ev.ascii);
+                return 1;
+            }
+            return 0;
+        }
+
+        return 0;
+    }
+
+    /* Stage 3: No WM window focused (early boot console, headless mode, or
+     * pre-desktop terminal_test_force_open() harness). */
+    if (ev.pressed && ev.ascii != 0) {
+        if (terminal_is_open()) {
+            terminal_key_input(ev.ascii);
+            return 1;
+        }
+        keyboard_console_push(ev.ascii);
+        return 1;
+    }
+
+    /* Stage 4: No consumer handled the event (e.g. key release or non-char):
+     * drop it. */
+    return 0;
+}
+
+int input_drain_key_events(void)
+{
+    struct key_event ev;
+    int count = 0;
+
+    while (input_pop_key_event(&ev)) {
+        (void)input_dispatch(ev);
+        count++;
+    }
+    return count;
 }
 
 #ifdef KERNEL_TESTS
@@ -653,6 +789,8 @@ void wm_test_reset(void)
      * synthetic window installed in slot 0 cannot be destroyed by a
      * stale enqueue. Codex [M] quality review of section 8. */
     pending_close_handle = -1;
+    pending_close_gen = 0;
+    __atomic_store_n(&s_hotkey_handler, (input_hotkey_fn)0, __ATOMIC_RELEASE);
 }
 
 int wm_test_install_window(int32_t x, int32_t y, uint32_t w, uint32_t h)
@@ -660,7 +798,7 @@ int wm_test_install_window(int32_t x, int32_t y, uint32_t w, uint32_t h)
     uint32_t i;
     for (i = 0; i < WM_MAX_WINDOWS; i++) {
         if (!windows[i].active) {
-            windows[i].active = 1;
+            uint64_t cflags;
             windows[i].x = x;
             windows[i].y = y;
             windows[i].width = w;
@@ -670,6 +808,13 @@ int wm_test_install_window(int32_t x, int32_t y, uint32_t w, uint32_t h)
             windows[i].flags = WM_FLAG_VISIBLE | WM_FLAG_DECORATED;
             windows[i].z_order = (int32_t)i;
             windows[i].dragging = 0;
+            spin_lock_irqsave(&s_close_lock, &cflags);
+            s_next_window_gen++;
+            if (s_next_window_gen == 0)
+                s_next_window_gen = 1;
+            windows[i].generation = s_next_window_gen;
+            windows[i].active = 1;
+            spin_unlock_irqrestore(&s_close_lock, cflags);
             return (int)i;
         }
     }

@@ -30,3 +30,53 @@
 /* Return the current combined modifier bitmap (PS/2 OR all active USB HID
  * keyboards). Lock-free atomic read; safe in both IRQ and thread context. */
 uint16_t input_get_modifiers(void);
+
+/* ---- Unified key event and dispatch pipeline ---- */
+
+/* Canonical keyboard event produced by PS/2 IRQ1 and USB HID injection and
+ * routed through input_dispatch(): global hotkeys -> WM -> focused window ->
+ * focused control -> terminal (or console ring when no WM window is focused). */
+struct key_event {
+    uint8_t  scancode;   /* Set 1 make scancode (bit 7 clear; 0 if unmapped) */
+    char     ascii;      /* Translated character (0 for non-character keys) */
+    uint16_t modifiers;  /* Snapshot of MOD_* bitmap at event time */
+    uint8_t  pressed;    /* 1 = key down (make), 0 = key up (break) */
+    uint8_t  extended;   /* 1 if 0xE0-prefixed extended key (arrows, PrintScreen) */
+};
+
+/* Global hotkey callback registered by the global hotkey table.
+ * Returns 1 if the hotkey consumed the event, 0 otherwise. */
+typedef int (*input_hotkey_fn)(const struct key_event *ev);
+
+/* Register (or clear with NULL) the global hotkey stage callback checked
+ * first by input_dispatch(). */
+void input_set_hotkey_handler(input_hotkey_fn fn);
+
+/* Push a key event into the IRQ-safe key event queue.
+ * Returns 0 on success, -1 if ev is NULL or the queue is full (event dropped). */
+int input_push_key_event(const struct key_event *ev);
+
+/* Pop the oldest key event from the IRQ-safe key event queue.
+ * Returns 1 if an event was popped into *out, 0 if empty or out is NULL. */
+int input_pop_key_event(struct key_event *out);
+
+/* Return the number of key events currently queued. IRQ-safe. */
+uint32_t input_key_queue_pending(void);
+
+/* Return the cumulative number of key events dropped due to queue overflow. */
+uint32_t input_key_queue_drops(void);
+
+/* Clear all pending events from the key event queue. IRQ-safe. */
+void input_key_queue_reset(void);
+
+/* Route one key event through the unified pipeline:
+ *   1. Global hotkeys (registered hook, built-in Alt+F4 and Ctrl+C)
+ *   2. WM -> focused window -> focused control -> focused terminal
+ *   3. Console fallback when no WM window is focused (boot/headless/tests)
+ *   4. Drop if unhandled (returns 0).
+ * Returns 1 if a consumer handled the event, 0 if dropped. */
+int input_dispatch(struct key_event ev);
+
+/* Drain all currently queued key events through input_dispatch().
+ * Thread-context safe; returns the number of events popped and dispatched. */
+int input_drain_key_events(void);

@@ -13,6 +13,7 @@
 #include "desktop/terminal.h"
 #include "desktop/wm.h"
 #include "desktop/font.h"
+#include "kernel/input.h"
 #include "kernel/klog.h"
 #include "kernel/sched/spinlock.h"
 
@@ -128,9 +129,16 @@ int terminal_open(void)
 void terminal_close(void)
 {
     if (term_handle >= 0) {
-        wm_destroy_window(term_handle);
+        int h = term_handle;
         term_handle = -1;
+        wm_destroy_window(h);
     }
+}
+
+void terminal_on_window_destroyed(int handle)
+{
+    if (handle >= 0 && term_handle == handle)
+        term_handle = -1;
 }
 
 int terminal_is_open(void)
@@ -226,6 +234,10 @@ char terminal_trygetchar(void)
 {
     char c;
     uint64_t flags;
+    /* Drain any queued keyboard events through input_dispatch() so headless
+     * mode and pre-desktop unit tests receive keystrokes without a running
+     * compositor frame loop. */
+    input_drain_key_events();
     spin_lock_irqsave(&term_input_lock, &flags);
     if (ring_tail == ring_head) {
         spin_unlock_irqrestore(&term_input_lock, flags);

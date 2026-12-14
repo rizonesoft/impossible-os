@@ -195,6 +195,103 @@ static const char hid_shifted[HID_USAGE_MAX] = {
     '?', 0, 0, 0, 0, 0, 0, 0,
 };
 
+/* USB HID boot-protocol usage (0x00-0x3F) -> Set 1 make scancode.
+ * Covers alphanumerics, Enter/Esc/Backspace/Tab/Space, punctuation, and
+ * F1-F6 (including 0x3D -> 0x3E F4 for Alt+F4). Arrows (0x4F-0x52) are
+ * handled explicitly with extended=1 in keyboard_inject_hid_key(). */
+static const uint8_t hid_usage_to_set1[HID_USAGE_MAX] = {
+    0x00, 0x00, 0x00, 0x00, 0x1E, 0x30, 0x2E, 0x20, /* 00-07: _,_,_,_,a,b,c,d */
+    0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, /* 08-0F: e,f,g,h,i,j,k,l */
+    0x32, 0x31, 0x18, 0x19, 0x10, 0x13, 0x1F, 0x14, /* 10-17: m,n,o,p,q,r,s,t */
+    0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C, 0x02, 0x03, /* 18-1F: u,v,w,x,y,z,1,2 */
+    0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, /* 20-27: 3,4,5,6,7,8,9,0 */
+    0x1C, 0x01, 0x0E, 0x0F, 0x39, 0x0C, 0x0D, 0x1A, /* 28-2F: Ret,Esc,BS,Tab,Sp,-,=,[ */
+    0x1B, 0x2B, 0x00, 0x27, 0x28, 0x29, 0x33, 0x34, /* 30-37: ],\,_,;,',`,,., */
+    0x35, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, /* 38-3F: /,Caps,F1..F6 */
+};
+
+/* --- IRQ-safe key event queue --- */
+#define KEY_EVENT_QUEUE_SIZE 64
+
+static struct key_event s_key_evt_ring[KEY_EVENT_QUEUE_SIZE];
+static uint32_t         s_key_evt_head = 0;
+static uint32_t         s_key_evt_tail = 0;
+static uint32_t         s_key_evt_drops = 0;
+static spinlock_t       s_key_evt_lock = SPINLOCK_INIT;
+
+int input_push_key_event(const struct key_event *ev)
+{
+    uint64_t flags;
+    uint32_t next;
+
+    if (!ev)
+        return -1;
+
+    spin_lock_irqsave(&s_key_evt_lock, &flags);
+    next = (s_key_evt_head + 1u) % KEY_EVENT_QUEUE_SIZE;
+    if (next == s_key_evt_tail) {
+        s_key_evt_drops++;
+        spin_unlock_irqrestore(&s_key_evt_lock, flags);
+        return -1;
+    }
+    s_key_evt_ring[s_key_evt_head] = *ev;
+    s_key_evt_head = next;
+    spin_unlock_irqrestore(&s_key_evt_lock, flags);
+    return 0;
+}
+
+int input_pop_key_event(struct key_event *out)
+{
+    uint64_t flags;
+
+    if (!out)
+        return 0;
+
+    spin_lock_irqsave(&s_key_evt_lock, &flags);
+    if (s_key_evt_tail == s_key_evt_head) {
+        spin_unlock_irqrestore(&s_key_evt_lock, flags);
+        return 0;
+    }
+    *out = s_key_evt_ring[s_key_evt_tail];
+    s_key_evt_tail = (s_key_evt_tail + 1u) % KEY_EVENT_QUEUE_SIZE;
+    spin_unlock_irqrestore(&s_key_evt_lock, flags);
+    return 1;
+}
+
+uint32_t input_key_queue_pending(void)
+{
+    uint64_t flags;
+    uint32_t count;
+
+    spin_lock_irqsave(&s_key_evt_lock, &flags);
+    count = (s_key_evt_head + KEY_EVENT_QUEUE_SIZE - s_key_evt_tail) %
+            KEY_EVENT_QUEUE_SIZE;
+    spin_unlock_irqrestore(&s_key_evt_lock, flags);
+    return count;
+}
+
+uint32_t input_key_queue_drops(void)
+{
+    uint64_t flags;
+    uint32_t drops;
+
+    spin_lock_irqsave(&s_key_evt_lock, &flags);
+    drops = s_key_evt_drops;
+    spin_unlock_irqrestore(&s_key_evt_lock, flags);
+    return drops;
+}
+
+void input_key_queue_reset(void)
+{
+    uint64_t flags;
+
+    spin_lock_irqsave(&s_key_evt_lock, &flags);
+    s_key_evt_head = 0;
+    s_key_evt_tail = 0;
+    s_key_evt_drops = 0;
+    spin_unlock_irqrestore(&s_key_evt_lock, flags);
+}
+
 /* HID boot-protocol modifier byte bits (must match input.h MOD_* 1:1) */
 #define HID_MOD_LCTRL   0x01
 #define HID_MOD_LSHIFT  0x02
@@ -376,13 +473,21 @@ static void kb_process_scancode(uint8_t scancode, int allow_bugcheck)
             default: break;
             }
         }
+        mods = g_modifiers;
         spin_unlock_irqrestore(&kb_lock, flags);
 
-        if (c != 0) {
-            if (terminal_is_open())
-                terminal_key_input(c);
-            else
-                kb_buffer_push(c);
+        /* Push extended key event (make or break) onto the key event queue.
+         * Fake extended shifts (E0 2A/AA, E0 36/B6) and Ctrl+Break (E0 46/C6)
+         * still carry extended=1 and ascii=0 so they never false-trigger
+         * non-extended handlers or leak characters. */
+        {
+            struct key_event ev;
+            ev.scancode  = (uint8_t)(scancode & 0x7Fu);
+            ev.ascii     = c;
+            ev.modifiers = mods;
+            ev.pressed   = (scancode & I8042_BREAK_CODE) ? 0u : 1u;
+            ev.extended  = 1u;
+            (void)input_push_key_event(&ev);
         }
         return;
     }
@@ -468,21 +573,28 @@ static void kb_process_scancode(uint8_t scancode, int allow_bugcheck)
     caps = capslock_on;
     spin_unlock_irqrestore(&kb_lock, flags);
 
-    /* Alt+F4: close the focused window. Trap before the release/range
-     * filter so a one-shot Alt+F4 press fires exactly once (the press
-     * goes through; the matching 0xBE release falls through and is
-     * swallowed by the release check below). F4's scancode_normal[]
-     * entry is 0, so allowing it past the filter would produce no char;
-     * handling it here keeps the key out of the terminal input ring
-     * too. */
+    /* Alt+F4: close the focused window. Snapshot the target window handle and
+     * generation at ingestion (IRQ-safe) so a mouse click before the event
+     * queue drains cannot redirect Alt+F4 onto a different window. */
     if ((mods & MOD_ALT) && scancode == SC_F4) {
         wm_close_focused_window();
         return;
     }
 
-    /* Ignore key releases (bit 7 set) */
-    if (scancode & I8042_BREAK_CODE)
+    /* Key releases (bit 7 set): emit a break key_event (ascii=0, pressed=0) */
+    if (scancode & I8042_BREAK_CODE) {
+        uint8_t make_sc = (uint8_t)(scancode & 0x7Fu);
+        if (make_sc < 0x59u) {
+            struct key_event ev;
+            ev.scancode  = make_sc;
+            ev.ascii     = 0;
+            ev.modifiers = mods;
+            ev.pressed   = 0u;
+            ev.extended  = 0u;
+            (void)input_push_key_event(&ev);
+        }
         return;
+    }
 
     /* Ignore out-of-range scan codes */
     if (scancode >= 0x59)
@@ -506,18 +618,23 @@ static void kb_process_scancode(uint8_t scancode, int allow_bugcheck)
     else if ((mods & MOD_CTRL) && c >= 'A' && c <= 'Z')
         c = (char)(c - 'A' + 1);
 
-    /* Ctrl+C (char code 3): dispatch SIGINT to foreground task */
+    /* Ctrl+C (char code 3): dispatch SIGINT immediately at ingestion so a
+     * foreground process-group change before queue drain cannot misroute it. */
     if (c == 3) {
         signal_ctrl_c();
         return;
     }
 
-    /* Push printable/control characters into the appropriate buffer */
-    if (c != 0) {
-        if (terminal_is_open())
-            terminal_key_input(c);
-        else
-            kb_buffer_push(c);
+    /* Push structured key_event into the IRQ-safe event queue for unified
+     * dispatch via input_dispatch(). */
+    {
+        struct key_event ev;
+        ev.scancode  = scancode;
+        ev.ascii     = c;
+        ev.modifiers = mods;
+        ev.pressed   = 1u;
+        ev.extended  = 0u;
+        (void)input_push_key_event(&ev);
     }
 }
 
@@ -624,25 +741,24 @@ int keyboard_probe_result(void)
 char keyboard_getchar(void)
 {
     char c;
-    uint64_t flags;
 
     /* Block until a character is available */
     for (;;) {
-        spin_lock_irqsave(&kb_lock, &flags);
-        if (kb_head != kb_tail) break;
-        spin_unlock_irqrestore(&kb_lock, flags);
+        c = keyboard_trygetchar();
+        if (c != 0)
+            return c;
         __asm__ volatile("hlt");   /* sleep until next interrupt */
     }
-    c = kb_buffer[kb_tail];
-    kb_tail = (kb_tail + 1) % KB_BUFFER_SIZE;
-    spin_unlock_irqrestore(&kb_lock, flags);
-    return c;
 }
 
 char keyboard_trygetchar(void)
 {
     char c;
     uint64_t flags;
+
+    /* Drain any queued keyboard events through input_dispatch() so early boot,
+     * headless mode, and pre-desktop tests receive keystrokes immediately. */
+    input_drain_key_events();
 
     spin_lock_irqsave(&kb_lock, &flags);
     if (kb_head == kb_tail) {
@@ -653,6 +769,12 @@ char keyboard_trygetchar(void)
     kb_tail = (kb_tail + 1) % KB_BUFFER_SIZE;
     spin_unlock_irqrestore(&kb_lock, flags);
     return c;
+}
+
+void keyboard_console_push(char c)
+{
+    if (c != 0)
+        kb_buffer_push(c);
 }
 
 char keyboard_scancode_ascii(uint8_t scancode)
@@ -691,7 +813,9 @@ void keyboard_test_inject_irq_scancode(uint8_t scancode)
  * kb_buffer path as the PS/2 driver. ISR-context-safe. */
 void keyboard_inject_hid_key(uint8_t usage, uint8_t hid_modifiers)
 {
-    char c;
+    char c = 0;
+    uint8_t sc = 0;
+    uint8_t ext = 0;
     uint64_t flags;
     uint16_t effective_mods;
     uint8_t caps;
@@ -706,9 +830,6 @@ void keyboard_inject_hid_key(uint8_t usage, uint8_t hid_modifiers)
         return;
     }
 
-    if (usage >= HID_USAGE_MAX)
-        return;
-
     /* Snapshot combined modifiers and CapsLock together under kb_lock. */
     spin_lock_irqsave(&kb_lock, &flags);
     effective_mods = ((uint16_t)hid_modifiers | g_modifiers) & MOD_MASK;
@@ -718,8 +839,27 @@ void keyboard_inject_hid_key(uint8_t usage, uint8_t hid_modifiers)
     shift = (effective_mods & MOD_SHIFT) ? 1 : 0;
     ctrl  = (effective_mods & MOD_CTRL) ? 1 : 0;
 
-    c = shift ? hid_shifted[usage] : hid_normal[usage];
-    if (c == 0)
+    if (usage < HID_USAGE_MAX) {
+        sc = hid_usage_to_set1[usage];
+        c  = shift ? hid_shifted[usage] : hid_normal[usage];
+    } else {
+        /* USB HID arrow keys (usages 0x4F-0x52) map to extended Set 1 arrows */
+        switch (usage) {
+        case 0x4F: sc = 0x4D; ext = 1u; c = (char)KEY_RIGHT; break;
+        case 0x50: sc = 0x4B; ext = 1u; c = (char)KEY_LEFT;  break;
+        case 0x51: sc = 0x50; ext = 1u; c = (char)KEY_DOWN;  break;
+        case 0x52: sc = 0x48; ext = 1u; c = (char)KEY_UP;    break;
+        default: return;
+        }
+    }
+
+    /* USB Alt+F4: snapshot target window handle + generation at ingestion */
+    if ((effective_mods & MOD_ALT) && !ext && sc == SC_F4) {
+        wm_close_focused_window();
+        return;
+    }
+
+    if (c == 0 && sc == 0)
         return;
 
     if (caps && c >= 'a' && c <= 'z') c = (char)(c - 32);
@@ -728,12 +868,21 @@ void keyboard_inject_hid_key(uint8_t usage, uint8_t hid_modifiers)
     if (ctrl && c >= 'a' && c <= 'z') c = (char)(c - 'a' + 1);
     else if (ctrl && c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 1);
 
-    if (c == 3) { signal_ctrl_c(); return; }
+    /* Immediate IRQ-safe SIGINT on Ctrl+C (matches PS/2 path) */
+    if (c == 3) {
+        signal_ctrl_c();
+        return;
+    }
 
-    if (terminal_is_open())
-        terminal_key_input(c);
-    else
-        kb_buffer_push(c);
+    {
+        struct key_event ev;
+        ev.scancode  = sc;
+        ev.ascii     = c;
+        ev.modifiers = effective_mods;
+        ev.pressed   = 1u;
+        ev.extended  = ext;
+        (void)input_push_key_event(&ev);
+    }
 }
 
 void keyboard_reset_state(void)
@@ -755,4 +904,5 @@ void keyboard_reset_state(void)
     e0_prefix       = 0;
     e1_state        = E1_IDLE;
     spin_unlock_irqrestore(&kb_lock, flags);
+    input_key_queue_reset();
 }

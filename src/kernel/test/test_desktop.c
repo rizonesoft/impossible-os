@@ -2279,6 +2279,166 @@ static void test_registry_panic_policy_cache_sync(void)
     }
 }
 
+static int s_test_hotkey_hits = 0;
+static struct key_event s_test_hotkey_last;
+
+static int test_hotkey_spy(const struct key_event *ev)
+{
+    if (ev && ev->pressed && (ev->modifiers & MOD_LWIN) && ev->scancode == 0x20u) {
+        s_test_hotkey_hits++;
+        s_test_hotkey_last = *ev;
+        return 1;
+    }
+    return 0;
+}
+
+static void test_input_key_event_queue_and_dispatch(void)
+{
+    struct key_event ev;
+    int i;
+
+    keyboard_reset_state();
+    wm_test_reset();
+    terminal_test_force_close();
+    s_test_hotkey_hits = 0;
+
+    /* NULL guards */
+    TEST_ASSERT_EQ((uint64_t)(int64_t)input_push_key_event((const struct key_event *)0),
+                   (uint64_t)(int64_t)-1, "input_push_key_event rejects NULL");
+    TEST_ASSERT_EQ((uint64_t)input_pop_key_event((struct key_event *)0),
+                   (uint64_t)0, "input_pop_key_event rejects NULL");
+
+    /* PS/2 make + break produce structured key_event entries */
+    keyboard_inject_scancode(0x1E); /* 'a' make */
+    keyboard_inject_scancode(0x9E); /* 'a' break */
+    TEST_ASSERT_EQ((uint64_t)input_key_queue_pending(), (uint64_t)2,
+                   "make + break enqueue 2 key_events");
+
+    TEST_ASSERT_EQ((uint64_t)input_pop_key_event(&ev), (uint64_t)1,
+                   "pop make key_event succeeds");
+    TEST_ASSERT_EQ((uint64_t)ev.scancode, (uint64_t)0x1E, "make scancode == 0x1E");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)ev.ascii, (uint64_t)(uint8_t)'a', "make ascii == 'a'");
+    TEST_ASSERT_EQ((uint64_t)ev.pressed, (uint64_t)1, "make pressed == 1");
+    TEST_ASSERT_EQ((uint64_t)ev.extended, (uint64_t)0, "make extended == 0");
+
+    TEST_ASSERT_EQ((uint64_t)input_pop_key_event(&ev), (uint64_t)1,
+                   "pop break key_event succeeds");
+    TEST_ASSERT_EQ((uint64_t)ev.scancode, (uint64_t)0x1E, "break scancode == 0x1E");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)ev.ascii, (uint64_t)0, "break ascii == 0");
+    TEST_ASSERT_EQ((uint64_t)ev.pressed, (uint64_t)0, "break pressed == 0");
+    /* Release event is dropped by input_dispatch and never lands in kb_buffer */
+    TEST_ASSERT_EQ((uint64_t)input_dispatch(ev), (uint64_t)0,
+                   "release event is dropped by input_dispatch");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)0,
+                   "release event does not enter console ring");
+
+    /* E0 extended key (Up arrow) sets extended=1, distinct from keypad 8 */
+    keyboard_inject_scancode(0xE0);
+    keyboard_inject_scancode(0x48);
+    TEST_ASSERT_EQ((uint64_t)input_pop_key_event(&ev), (uint64_t)1,
+                   "pop E0 Up arrow key_event succeeds");
+    TEST_ASSERT_EQ((uint64_t)ev.scancode, (uint64_t)0x48, "E0 Up scancode == 0x48");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)ev.ascii, (uint64_t)(uint8_t)KEY_UP,
+                   "E0 Up ascii == KEY_UP");
+    TEST_ASSERT_EQ((uint64_t)ev.extended, (uint64_t)1, "E0 Up extended == 1");
+
+    /* Global hotkey hook intercepts Win+D before terminal/console */
+    input_set_hotkey_handler(test_hotkey_spy);
+    keyboard_inject_scancode(0xE0);
+    keyboard_inject_scancode(0x5B); /* LWin make */
+    keyboard_inject_scancode(0x20); /* 'd' make */
+    keyboard_inject_scancode(0xA0); /* 'd' break */
+    keyboard_inject_scancode(0xE0);
+    keyboard_inject_scancode(0xDB); /* LWin break */
+    (void)input_drain_key_events();
+    TEST_ASSERT_EQ((uint64_t)s_test_hotkey_hits, (uint64_t)1,
+                   "global hotkey hook intercepted Win+D");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)0,
+                   "consumed hotkey does not leak to console ring");
+    input_set_hotkey_handler((input_hotkey_fn)0);
+
+    /* Queue overflow increments drop counter without corrupting existing entries */
+    input_key_queue_reset();
+    ev.scancode = 0x1E;
+    ev.ascii = 'x';
+    ev.modifiers = 0;
+    ev.pressed = 1;
+    ev.extended = 0;
+    for (i = 0; i < 80; i++)
+        (void)input_push_key_event(&ev);
+    TEST_ASSERT(input_key_queue_drops() > 0, "overflow increments key_event drop counter");
+    keyboard_reset_state();
+}
+
+static void test_input_dispatch_focus_isolation_and_hid(void)
+{
+    int h_box;
+    int h_second;
+    int tb_id;
+    const char *tb_text;
+
+    keyboard_reset_state();
+    wm_test_reset();
+    terminal_test_force_close();
+
+    /* Open background terminal (no WM window) + install focused WM window with textbox */
+    terminal_test_force_open();
+    h_box = wm_test_install_window(10, 10, 200, 100);
+    TEST_ASSERT(h_box >= 0, "installed WM window for textbox focus test");
+    wm_test_set_focused(h_box);
+
+    ctrl_destroy_all(h_box);
+    tb_id = ctrl_create_textbox(h_box, 10, 10, 160, 24);
+    TEST_ASSERT(tb_id >= 0, "created textbox control in focused window");
+    ctrl_set_focus(h_box, tb_id);
+
+    /* USB HID 'a' routes through key_event queue into focused textbox, NOT terminal */
+    keyboard_inject_hid_key(0x04, 0x00);
+    TEST_ASSERT_EQ((uint64_t)input_drain_key_events(), (uint64_t)1,
+                   "HID 'a' drained through input_dispatch");
+    tb_text = ctrl_get_text(h_box, tb_id);
+    TEST_ASSERT(tb_text != (const char *)0 && tb_text[0] == 'a' && tb_text[1] == '\0',
+                "focused textbox received USB HID 'a'");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
+                   "background terminal did not receive textbox character");
+
+    /* Unhandled Enter on focused textbox is DROPPED, never submitted to background terminal */
+    keyboard_inject_hid_key(0x28, 0x00); /* HID Enter */
+    TEST_ASSERT_EQ((uint64_t)input_drain_key_events(), (uint64_t)1,
+                   "HID Enter drained through input_dispatch");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
+                   "unhandled Enter in focused textbox did not leak to background terminal");
+
+    /* USB Alt+F4 snapshots target window before a focus switch to h_second */
+    h_second = wm_test_install_window(240, 10, 200, 100);
+    TEST_ASSERT(h_second >= 0, "installed second WM window");
+    wm_test_set_focused(h_box);
+    keyboard_inject_hid_key(0x3D, MOD_LALT); /* HID F4 + LAlt */
+    wm_test_set_focused(h_second);           /* focus changes before drain */
+    TEST_ASSERT_EQ((uint64_t)wm_process_pending_closes(), (uint64_t)1,
+                   "pending close destroyed original Alt+F4 target");
+    TEST_ASSERT_EQ((uint64_t)wm_get_focused_window(), (uint64_t)h_second,
+                   "focus switch before drain did not redirect Alt+F4 onto h_second");
+
+    /* Destroyed + reused slot is NOT closed by a stale Alt+F4 (generation check) */
+    wm_test_set_focused(h_second);
+    wm_close_focused_window();
+    wm_destroy_window(h_second);
+    {
+        int h_reused = wm_test_install_window(50, 50, 180, 90);
+        TEST_ASSERT(h_reused >= 0, "reinstalled window into freed slot");
+        TEST_ASSERT_EQ((uint64_t)wm_process_pending_closes(), (uint64_t)0,
+                       "stale Alt+F4 did not close reused window slot");
+        TEST_ASSERT_EQ((uint64_t)wm_get_window_count(), (uint64_t)1,
+                       "reused window survived stale pending close");
+    }
+
+    ctrl_destroy_all(h_box);
+    wm_test_reset();
+    terminal_test_force_close();
+    keyboard_reset_state();
+}
+
 /* ---- Registration ----------------------------------------------------- */
 
 void test_register_desktop(void)
@@ -2395,6 +2555,10 @@ void test_register_desktop(void)
                             test_input_usb_modifier_slots, TEST_CAT_DESKTOP);
     test_suite_register_cat("Desktop: Registry CrashOnCtrlScroll/AutoRestart atomic cache sync",
                             test_registry_panic_policy_cache_sync, TEST_CAT_DESKTOP);
+    test_suite_register_cat("Desktop: key_event queue, extended flags, release drop, hotkey hook",
+                            test_input_key_event_queue_and_dispatch, TEST_CAT_DESKTOP);
+    test_suite_register_cat("Desktop: input_dispatch focus isolation, HID routing, Alt+F4 gen",
+                            test_input_dispatch_focus_isolation_and_hid, TEST_CAT_DESKTOP);
 }
 
 #endif /* KERNEL_TESTS */

@@ -24,6 +24,10 @@ int terminal_open(void);
 /* Close the terminal window and free resources. */
 void terminal_close(void);
 
+/* Notify the terminal that WM window `handle` was destroyed (e.g. via caption
+ * close button or Alt+F4) so `term_handle` is never left stale. */
+void terminal_on_window_destroyed(int handle);
+
 /* Is a terminal window currently open? */
 int terminal_is_open(void);
 
