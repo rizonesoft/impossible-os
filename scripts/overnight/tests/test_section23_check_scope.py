@@ -1147,6 +1147,20 @@ def test_target_dependent_make_flag_and_empty_tool_overrides(
     assert env_override_repo_cfg != default_repo_cfg
     monkeypatch.setenv("MAKEFLAGS", "-- OBJCOPY=llvm-objcopy-19")
     assert receipts.build_config(REPO) != default_repo_cfg
+    # Submake-only assigned variable (`CFLAGS_STAMP` in `src/boot/uefi/Makefile`): exported
+    # `CFLAGS_STAMP=Makefile/flags.stamp` must produce a different key with `-e` / `--env` than without.
+    monkeypatch.delenv("MAKEFLAGS", raising=False)
+    monkeypatch.setenv("CFLAGS_STAMP", "Makefile/flags.stamp")
+    no_e_stamp_key = receipts.build_input_key(REPO)
+    monkeypatch.setenv("MAKEFLAGS", "-e")
+    with_e_stamp_key = receipts.build_input_key(REPO)
+    assert no_e_stamp_key is not None and with_e_stamp_key is not None
+    assert with_e_stamp_key != no_e_stamp_key
+    monkeypatch.setenv("MAKEFLAGS", "--env")
+    with_abbrev_cfg = receipts.build_config(REPO)
+    monkeypatch.delenv("MAKEFLAGS", raising=False)
+    assert with_abbrev_cfg != receipts.build_config(REPO)
+    monkeypatch.delenv("CFLAGS_STAMP", raising=False)
     monkeypatch.setenv("MAKEFLAGS", "-e")
 
     # Restore USER_CFLAGS and verify explicitly empty CC, AS, LD each fail closed.

@@ -319,10 +319,14 @@ def _effective_make_vars(
     # Place $(info ...) inside the target recipe so it runs AFTER Makefile is fully parsed,
     # expanding every variable (including recursive MAKEFLAGS, tab-separated assignments, and
     # -e/--env/--environment-overrides) without shell quoting or Python flag-parsing.
-    # Also query $(origin ...) for every requested variable and collect all `command line`
-    # overrides from GNU Make's $(.VARIABLES) so submake-differing defaults (e.g. OBJCOPY)
-    # cannot collide with the default configuration.
-    eval_lines = ["__receipt_print_vars:\n"]
+    # A controlled probe variable (`__RECEIPT_ENV_PROBE`) detects GNU Make's effective `-e`
+    # environment-override mode regardless of flag spelling so submake-only assigned variables
+    # (like `CFLAGS_STAMP` in `src/boot/uefi/Makefile`) are fingerprinted whenever `-e` is active.
+    eval_lines = [
+        "__RECEIPT_ENV_PROBE := sentinel\n",
+        "__receipt_print_vars:\n",
+        "\t$(info __RENVMODE__=$(origin __RECEIPT_ENV_PROBE))\n",
+    ]
     for n in valid_names:
         eval_lines.append(f"\t$(info __RVAR__{n}=$({n}))\n")
         eval_lines.append(f"\t$(info __RORIG__{n}=$(origin {n}))\n")
@@ -332,7 +336,10 @@ def _effective_make_vars(
     )
     eval_lines.append("\t@:\n")
     eval_arg = "".join(eval_lines)
-    cmd = ["make", "-s", "-C", str(project), "-f", "Makefile", "--eval", eval_arg, "__receipt_print_vars"]
+    cmd = [
+        "env", "__RECEIPT_ENV_PROBE=from_env",
+        "make", "-s", "-C", str(project), "-f", "Makefile", "--eval", eval_arg, "__receipt_print_vars",
+    ]
     if ctx is not None:
         r = ctx.run_cmd(cmd, timeout=15)
         if r is None or r.returncode != 0:
@@ -349,8 +356,11 @@ def _effective_make_vars(
     found: dict[str, str] = {}
     origins: dict[str, str] = {}
     cmd_overrides: dict[str, str] = {}
+    env_override_mode = False
     for line in out.splitlines():
-        if line.startswith("__RVAR__"):
+        if line.startswith("__RENVMODE__="):
+            env_override_mode = line.partition("=")[2].strip() == "environment override"
+        elif line.startswith("__RVAR__"):
             k, sep, v = line[8:].partition("=")
             if sep and k in valid_names:
                 found[k] = v.strip()
@@ -364,6 +374,8 @@ def _effective_make_vars(
             orig, sep2, val = after.partition("|")
             if sep1 and sep2 and orig.strip() == "command line" and vname not in _MAKE_NOT_CONFIG:
                 cmd_overrides[vname] = val.strip()
+    if env_override_mode:
+        found["__env_override_mode__"] = "1"
     for n in valid_names:
         if n in tool_defaults and not found.get(n):
             # Only apply default when Make reports the tool is undefined; an explicitly empty
@@ -374,8 +386,8 @@ def _effective_make_vars(
                 found[n] = ""
         else:
             found.setdefault(n, "")
-        if origins.get(n) == "environment override":
-            found[f"__env_override__{n}"] = found[n]
+        if origins.get(n) == "environment override" or (env_override_mode and n in os.environ):
+            found[f"__env_override__{n}"] = os.environ.get(n, found[n])
     for vname, val in cmd_overrides.items():
         found[f"__cmd_override__{vname}"] = val
     return found
@@ -441,7 +453,7 @@ def build_config(project: Path, *, ctx: ReceiptContext | None = None) -> str | N
     # whose value matches the parent Makefile's default still differs when a submake defaults
     # differently (e.g. `src/boot/uefi/Makefile`'s `OBJCOPY := objcopy`).
     for key in sorted(expanded):
-        if key.startswith(("__cmd_override__", "__env_override__")):
+        if key.startswith(("__cmd_override__", "__env_override__", "__env_override_mode__")):
             parts.append(f"{key}={expanded[key]}")
     parts.append(
         f"effective_CC={expanded.get('CC', 'clang-19')} "
