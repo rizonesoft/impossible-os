@@ -43,11 +43,12 @@ int pe_protect_range(uintptr_t root, uintptr_t base, uint64_t pages,
 
 /* Query whether `va` belongs to a live PE image in `root` (synchronized with
  * protection transactions). Returns 1 if owned by a live PE image and writes
- * the image's AllocationBase and current effective VMM protection flags
- * (backed leaf PTE if present or PAGE_NOACCESS, else deferred BSS run flags);
- * returns 0 otherwise. */
+ * the image's AllocationBase, current effective VMM protection flags (backed
+ * leaf PTE if present or PAGE_NOACCESS, else deferred BSS run flags), and
+ * immutable original allocation protection flags; returns 0 otherwise. */
 int pe_query_va(uintptr_t root, uintptr_t va,
-                uintptr_t *alloc_base_out, uint64_t *vmm_prot_out);
+                uintptr_t *alloc_base_out, uint64_t *vmm_prot_out,
+                uint64_t *alloc_prot_out);
 
 /* Returns 1 if every PE image cloned from `src` into `dst` still matches the
  * protection generation observed during pe_root_clone() and no protection

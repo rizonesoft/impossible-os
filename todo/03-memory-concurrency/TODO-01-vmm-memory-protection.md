@@ -165,6 +165,16 @@ Change page permissions on an existing mapping -- essential for W^X policy, JIT 
   - P2, plan pass at `0e83cf97f`, `src/kernel/nt/nt_memory.c:287-292`
   - Recommendation: Add a root-aware PE protection query that reads backed and deferred permissions under transaction synchronization. Use it in NtQueryVirtualMemory and verify the returned state and protection before first touch, after PAGE_NOACCESS and after restoration.
 
+- [ ] Contended PE cloning can leak the unpublished child address space
+  - P2, plan pass at `8c7c46ca1`, `src/kernel/pe.c:403-410`
+  - Recommendation: Acquire snapshot serialization before entering the non-yielding fork transaction, or use a nonblocking acquisition that unwinds the allocated root on contention. Test retirement during a contended fork.
+- [ ] Unrelated processes can invalidate a valid PE fork
+  - P2, plan pass at `8c7c46ca1`, `src/kernel/pe.c:478-490`
+  - Recommendation: Track protection generations per source root or image and validate only the corresponding cloned records. Add a two-root regression proving unrelated protection changes leave the snapshot valid.
+- [ ] PE queries overwrite allocation protection with current protection
+  - P2, plan pass at `8c7c46ca1`, `src/kernel/nt/nt_memory.c:349-355`
+  - Recommendation: Retain the original image allocation protection independently of mutable PTE and deferred-run permissions. Verify AllocationProtect remains stable through protection changes using the actual NT query handler.
+
 ## 2. W^X Enforcement
 
 Disallow write-and-execute simultaneously on any mapping. Enforced in the VMM so no user-mode or kernel path can bypass it -- a hard kernel-level security invariant.

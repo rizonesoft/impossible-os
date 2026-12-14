@@ -14,6 +14,9 @@
 #include "kernel/mm/kstack.h"
 #include "kernel/mm/tlb.h"
 #include "kernel/pe_loader.h"
+#include "kernel/nt/nt_memory.h"
+#include "kernel/nt/ssdt.h"
+#include "kernel/nt/service_numbers.h"
 #include "kernel/nt/pledge.h"
 #include "kernel/sched/syscall.h"
 #include "kernel/sched/task.h"           /* task_fork */
@@ -1390,13 +1393,28 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
     TEST_ASSERT_EQ(vmm_query_pte_raw(bss_va), 0ULL, "BSS page 0 unbacked before protect");
     {
         uintptr_t qbase = 0;
-        uint64_t qprot = 0;
-        TEST_ASSERT_EQ(pe_query_va(vmm_active_root(), bss_va, &qbase, &qprot), 1,
+        uint64_t qprot = 0, qalloc = 0;
+        MEMORY_BASIC_INFORMATION mbi;
+        uint64_t ret_len = 0;
+        TEST_ASSERT_EQ(pe_query_va(vmm_active_root(), bss_va, &qbase, &qprot, &qalloc), 1,
                        "pe_query_va recognizes untouched deferred BSS page");
         TEST_ASSERT_EQ(qbase, img_base, "pe_query_va reports PE AllocationBase");
         TEST_ASSERT((qprot & (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE)) ==
                     (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE),
                     "pe_query_va reports deferred RW before protect");
+        TEST_ASSERT((qalloc & (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE)) ==
+                    (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE),
+                    "pe_query_va reports original RW AllocationProtect");
+        memset(&mbi, 0, sizeof(mbi));
+        TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtQueryVirtualMemory, (uint64_t)-1, bss_va,
+                                     MemoryBasicInformation, (uint64_t)(uintptr_t)&mbi,
+                                     sizeof(mbi), (uint64_t)(uintptr_t)&ret_len),
+                       STATUS_SUCCESS, "NtQueryVirtualMemory succeeded on deferred BSS");
+        TEST_ASSERT_EQ(mbi.State, MEM_COMMITTED, "NtQueryVirtualMemory State=MEM_COMMITTED");
+        TEST_ASSERT_EQ(mbi.Type, MEM_IMAGE, "NtQueryVirtualMemory Type=MEM_IMAGE");
+        TEST_ASSERT_EQ(mbi.Protect, PAGE_READWRITE, "NtQueryVirtualMemory Protect=PAGE_READWRITE");
+        TEST_ASSERT_EQ(mbi.AllocationProtect, PAGE_READWRITE,
+                       "NtQueryVirtualMemory AllocationProtect=PAGE_READWRITE");
     }
     TEST_ASSERT_EQ(vmm_prot_to_flags(PROT_READ, &ro_flags), 0, "PROT_READ flags");
     TEST_ASSERT_EQ(vmm_prot_to_flags(PROT_READ | PROT_WRITE, &rw_flags), 0, "PROT_RW flags");
@@ -1408,11 +1426,13 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
                 "deferred BSS old_prot reported original RW flags");
     {
         uintptr_t qbase = 0;
-        uint64_t qprot = 0;
-        TEST_ASSERT_EQ(pe_query_va(vmm_active_root(), bss_va, &qbase, &qprot), 1,
+        uint64_t qprot = 0, qalloc = 0;
+        TEST_ASSERT_EQ(pe_query_va(vmm_active_root(), bss_va, &qbase, &qprot, &qalloc), 1,
                        "pe_query_va recognizes deferred RO BSS page");
         TEST_ASSERT((qprot & VMM_FLAG_PRESENT) != 0 && (qprot & VMM_FLAG_WRITABLE) == 0,
                     "pe_query_va reports updated deferred RO protection");
+        TEST_ASSERT((qalloc & VMM_FLAG_WRITABLE) != 0,
+                    "pe_query_va kept original RW AllocationProtect after RO protect");
     }
     TEST_ASSERT_EQ(vmm_query_pte_raw(bss_va), 0ULL,
                    "BSS page 0 stayed deferred (no eager frame) after protect");
@@ -1454,45 +1474,83 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
                    "deferred PROT_NONE BSS page 1 allocated no frame");
     {
         uintptr_t qbase = 0;
-        uint64_t qprot = 1;
-        TEST_ASSERT_EQ(pe_query_va(vmm_active_root(), bss_va + VMM_PAGE_SIZE, &qbase, &qprot), 1,
+        uint64_t qprot = 1, qalloc = 0;
+        MEMORY_BASIC_INFORMATION mbi;
+        uint64_t ret_len = 0;
+        TEST_ASSERT_EQ(pe_query_va(vmm_active_root(), bss_va + VMM_PAGE_SIZE, &qbase, &qprot, &qalloc), 1,
                        "pe_query_va recognizes deferred PAGE_NOACCESS BSS page");
         TEST_ASSERT_EQ(qprot & VMM_FLAG_PRESENT, 0ULL,
                        "pe_query_va reports PAGE_NOACCESS on deferred PROT_NONE page");
+        TEST_ASSERT((qalloc & VMM_FLAG_WRITABLE) != 0,
+                    "deferred PAGE_NOACCESS kept original RW AllocationProtect");
+        memset(&mbi, 0, sizeof(mbi));
+        TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtQueryVirtualMemory, (uint64_t)-1,
+                                     bss_va + VMM_PAGE_SIZE, MemoryBasicInformation,
+                                     (uint64_t)(uintptr_t)&mbi, sizeof(mbi),
+                                     (uint64_t)(uintptr_t)&ret_len),
+                       STATUS_SUCCESS, "NtQueryVirtualMemory succeeded on deferred PAGE_NOACCESS");
+        TEST_ASSERT_EQ(mbi.State, MEM_COMMITTED, "deferred PAGE_NOACCESS State=MEM_COMMITTED");
+        TEST_ASSERT_EQ(mbi.Protect, PAGE_NOACCESS, "deferred PAGE_NOACCESS Protect=PAGE_NOACCESS");
+        TEST_ASSERT_EQ(mbi.AllocationProtect, PAGE_READWRITE,
+                       "deferred PAGE_NOACCESS AllocationProtect remained PAGE_READWRITE");
     }
     TEST_ASSERT_EQ(pe_protect_range(vmm_active_root(), bss_va, 1u, 0ULL,
                                     (int (*)(void *, uint64_t))0, (void *)0),
                    PE_PROT_OK, "pe_protect_range set backed BSS page 0 to PAGE_NOACCESS");
     {
         uintptr_t qbase = 0;
-        uint64_t qprot = 1;
-        TEST_ASSERT_EQ(pe_query_va(vmm_active_root(), bss_va, &qbase, &qprot), 1,
+        uint64_t qprot = 1, qalloc = 0;
+        MEMORY_BASIC_INFORMATION mbi;
+        uint64_t ret_len = 0;
+        TEST_ASSERT_EQ(pe_query_va(vmm_active_root(), bss_va, &qbase, &qprot, &qalloc), 1,
                        "pe_query_va recognizes backed PAGE_NOACCESS BSS page");
         TEST_ASSERT_EQ(qprot & VMM_FLAG_PRESENT, 0ULL,
                        "pe_query_va reports PAGE_NOACCESS on backed PROT_NONE page");
+        memset(&mbi, 0, sizeof(mbi));
+        TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtQueryVirtualMemory, (uint64_t)-1,
+                                     bss_va, MemoryBasicInformation,
+                                     (uint64_t)(uintptr_t)&mbi, sizeof(mbi),
+                                     (uint64_t)(uintptr_t)&ret_len),
+                       STATUS_SUCCESS, "NtQueryVirtualMemory succeeded on backed PAGE_NOACCESS");
+        TEST_ASSERT_EQ(mbi.State, MEM_COMMITTED, "backed PAGE_NOACCESS State=MEM_COMMITTED");
+        TEST_ASSERT_EQ(mbi.Protect, PAGE_NOACCESS, "backed PAGE_NOACCESS Protect=PAGE_NOACCESS");
+        TEST_ASSERT_EQ(mbi.AllocationProtect, PAGE_READWRITE,
+                       "backed PAGE_NOACCESS AllocationProtect remained PAGE_READWRITE");
     }
     TEST_ASSERT_EQ(pe_protect_range(vmm_active_root(), bss_va, 1u, ro_flags,
                                     (int (*)(void *, uint64_t))0, (void *)0),
                    PE_PROT_OK, "restored backed BSS page 0 from PAGE_NOACCESS to RO");
 
-    /* 5) Fork snapshot generation check: pe_root_clone() + consistent check
-     * succeeds when no parent protection runs, and detects invalidation when a
-     * parent protection or rolled-back shootdown occurs before copy finishes. */
+    /* 5) Fork snapshot generation check: per-image generation invalidates only
+     * the affected root's clone on parent protection/rollback while leaving an
+     * unrelated root's clone valid. */
     {
         uintptr_t child_root = vmm_create_user_pml4();
-        TEST_ASSERT(child_root != 0, "created scratch child PML4 for PE fork snapshot test");
-        if (child_root) {
+        uintptr_t other_child = vmm_create_user_pml4();
+        TEST_ASSERT(child_root != 0 && other_child != 0,
+                    "created scratch child PML4s for PE fork snapshot test");
+        if (child_root && other_child) {
             TEST_ASSERT_EQ(pe_root_clone(vmm_active_root(), child_root), 0,
                            "pe_root_clone copied PE image metadata");
+            TEST_ASSERT_EQ(pe_root_clone(child_root, other_child), 0,
+                           "pe_root_clone created independent second-root snapshot");
             TEST_ASSERT_EQ(pe_root_clone_consistent(vmm_active_root(), child_root), 1,
                            "clone snapshot consistent before parent protection");
             tlb_test_fail_next(1u);
             TEST_ASSERT_EQ(pe_protect_range(vmm_active_root(), text_va, 1u, rw_flags,
                                             (int (*)(void *, uint64_t))0, (void *)0),
-                           PE_PROT_STALE, "rolled-back parent PE protect bumps generation");
+                           PE_PROT_STALE, "rolled-back parent PE protect bumps image generation");
             TEST_ASSERT_EQ(tlb_test_fail_none(), 0u, "rollback fault consumed");
             TEST_ASSERT_EQ(pe_root_clone_consistent(vmm_active_root(), child_root), 0,
                            "clone snapshot invalidated by concurrent parent protection/rollback");
+            TEST_ASSERT_EQ(pe_root_clone_consistent(child_root, other_child), 1,
+                           "unrelated root clone stayed valid across another root's protection");
+        }
+        if (other_child) {
+            pe_root_gone(other_child);
+            vmm_destroy_user_pml4(other_child);
+        }
+        if (child_root) {
             pe_root_gone(child_root);
             vmm_destroy_user_pml4(child_root);
         }
