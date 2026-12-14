@@ -140,6 +140,16 @@ int input_dispatch(struct key_event ev);
  * ingestion-time focus target snapshot. Serialized; returns count dispatched. */
 int input_drain_key_events(void);
 
+/* Drain queued key events non-blockingly using input_dispatch_tryacquire().
+ * Returns the number of events drained (>= 0), or -1 if another consumer
+ * currently owns dispatch (never spins and never alters incoming IF). */
+int input_try_drain_key_events(void);
+
+#ifdef KERNEL_TESTS
+/* Test-only: simulate a preempted dispatcher holding s_dispatch_busy. */
+void input_test_set_dispatch_busy(int busy);
+#endif
+
 /* On-demand drain for stdin readers (terminal_trygetchar / keyboard_trygetchar):
  * drains queued events ONLY when the live desktop compositor is not active
  * (headless mode, early boot, pre-desktop tests), guaranteeing mutual exclusion

@@ -1102,49 +1102,42 @@ char keyboard_trygetchar(void)
      * an overflow-damaged console line remains uncancelled:
      * - If queued shell events (accepted prefix bytes or a pending 0x03 cancel)
      *   are still waiting in s_key_evt_ring (e.g. live degraded mode before
-     *   the next compositor frame), drain them in FIFO order first so prefix
-     *   bytes are never overtaken by an early 0x03 and a deferred state-2
-     *   cancellation never misses the serial-fallback deadline.
-     * - Once all accepted prefix bytes are drained and no queued cancellation
-     *   remains, emit 0x03 BEFORE returning 0 so syscall.c / nt_syscall.c
-     *   never fall through to serial_trygetchar() with a truncated line. */
-    for (;;) {
-        int need_drain = 0;
-        spin_lock_irqsave(&s_key_evt_lock, &flags);
-        spin_lock(&kb_lock);
-        if (kb_head != kb_tail) {
-            c = kb_buffer[kb_tail];
-            kb_tail = (kb_tail + 1) % KB_BUFFER_SIZE;
-            spin_unlock(&kb_lock);
-            spin_unlock_irqrestore(&s_key_evt_lock, flags);
-            return c;
-        }
-        spin_unlock(&kb_lock);
-        if ((int64_t)(s_console_damage_seq - s_console_cleared_seq) > 0) {
-            if (s_key_evt_shell_chars > 0u) {
-                need_drain = 1;
-            } else {
-                s_console_cleared_seq = s_console_damage_seq;
-                s_console_line_damaged = 0u;
-                spin_unlock_irqrestore(&s_key_evt_lock, flags);
-                return (char)3;
-            }
-        }
-        spin_unlock_irqrestore(&s_key_evt_lock, flags);
-        if (!need_drain)
-            return 0;
-        if (input_drain_key_events() == 0) {
-            /* No queued events could be drained (e.g. in-flight reservation);
-             * emit 0x03 if still damaged and empty, else return 0. */
+     *   the next compositor frame), attempt a non-blocking drain in FIFO order
+     *   (input_try_drain_key_events() never spins and never alters IF, so an
+     *   IF=0 syscall reader can never deadlock on a preempted dispatcher).
+     * - After ANY drain outcome (including 0 or -1 when a competing dispatcher
+     *   already ran), re-check kb_buffer FIRST so pushed prefix/cancel bytes
+     *   are always returned in FIFO order; emit synthetic 0x03 ONLY when
+     *   kb_buffer is empty AND s_key_evt_shell_chars == 0. */
+    {
+        int tried_drain = 0;
+        for (;;) {
+            int need_drain = 0;
             spin_lock_irqsave(&s_key_evt_lock, &flags);
-            if ((int64_t)(s_console_damage_seq - s_console_cleared_seq) > 0) {
-                s_console_cleared_seq = s_console_damage_seq;
-                s_console_line_damaged = 0u;
+            spin_lock(&kb_lock);
+            if (kb_head != kb_tail) {
+                c = kb_buffer[kb_tail];
+                kb_tail = (kb_tail + 1) % KB_BUFFER_SIZE;
+                spin_unlock(&kb_lock);
                 spin_unlock_irqrestore(&s_key_evt_lock, flags);
-                return (char)3;
+                return c;
+            }
+            spin_unlock(&kb_lock);
+            if ((int64_t)(s_console_damage_seq - s_console_cleared_seq) > 0) {
+                if (s_key_evt_shell_chars == 0u) {
+                    s_console_cleared_seq = s_console_damage_seq;
+                    s_console_line_damaged = 0u;
+                    spin_unlock_irqrestore(&s_key_evt_lock, flags);
+                    return (char)3;
+                }
+                if (!tried_drain)
+                    need_drain = 1;
             }
             spin_unlock_irqrestore(&s_key_evt_lock, flags);
-            return 0;
+            if (!need_drain)
+                return 0;
+            tried_drain = 1;
+            (void)input_try_drain_key_events();
         }
     }
 }

@@ -1079,6 +1079,24 @@ int input_drain_key_events(void)
     return count;
 }
 
+int input_try_drain_key_events(void)
+{
+    int count;
+
+    if (!input_dispatch_tryacquire())
+        return -1;
+    count = input_drain_key_events_locked();
+    input_dispatch_release();
+    return count;
+}
+
+#ifdef KERNEL_TESTS
+void input_test_set_dispatch_busy(int busy)
+{
+    __atomic_store_n(&s_dispatch_busy, busy ? 1 : 0, __ATOMIC_RELEASE);
+}
+#endif
+
 int input_drain_key_events_on_demand(void)
 {
     int count = 0;
