@@ -1096,7 +1096,7 @@ static void wm_finish_destroy_slot(int handle, int sync_uia)
     gfx_surface_destroy_ex(&old_shadow);
 
     if (sync_uia && ui_access_ready())
-        ui_access_rebuild_tree();
+        (void)ui_access_rebuild_tree_quiet();
     else
         ui_access_mark_dirty(-1);
 

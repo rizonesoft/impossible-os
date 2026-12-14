@@ -157,8 +157,8 @@ typedef struct {
 
 static atomic_t     s_uia_init_state = ATOMIC_INIT(UIA_INIT_UNINIT);
 static atomic_t     s_uia_rebuild_busy = ATOMIC_INIT(0);
-static volatile uint32_t s_uia_dirty_mask = 0u;
-static volatile uint32_t s_uia_full_dirty = 0u;
+#define UIA_DIRTY_FULL_BIT  (1ULL << 32)
+static volatile uint64_t s_uia_dirty_bits = 0ULL;
 static uia_state_t *s_uia = (uia_state_t *)0;
 static uintptr_t    s_uia_phys = 0;
 static uint64_t     s_uia_pages = 0;
@@ -166,12 +166,10 @@ static spinlock_t   s_uia_lock = SPINLOCK_INIT;
 
 void ui_access_mark_dirty(int32_t window_handle)
 {
-    if (window_handle < 0 || window_handle >= WM_MAX_WINDOWS) {
-        __atomic_store_n(&s_uia_full_dirty, 1u, __ATOMIC_RELEASE);
-    } else {
-        (void)__atomic_or_fetch(&s_uia_dirty_mask, (1u << (uint32_t)window_handle),
-                                __ATOMIC_RELEASE);
-    }
+    uint64_t bit = (window_handle < 0 || window_handle >= WM_MAX_WINDOWS)
+                       ? UIA_DIRTY_FULL_BIT
+                       : (1ULL << (uint32_t)window_handle);
+    (void)__atomic_or_fetch(&s_uia_dirty_bits, bit, __ATOMIC_RELEASE);
 }
 
 /* ---- String helpers ---- */
@@ -1759,8 +1757,7 @@ void ui_access_test_reset(void)
 
     spin_lock_irqsave(&s_uia_lock, &flags);
     memset(s_uia, 0, sizeof(*s_uia));
-    __atomic_store_n(&s_uia_dirty_mask, 0u, __ATOMIC_RELEASE);
-    __atomic_store_n(&s_uia_full_dirty, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_uia_dirty_bits, 0ULL, __ATOMIC_RELEASE);
     s_uia->next_node_id = UI_NODE_ID_ROOT + 1u;
     s_uia->next_prov_gen = 0u;
     s_uia->active_prov_slot = -1;
@@ -2170,16 +2167,20 @@ static uint32_t uia_rebuild_tree_impl(int quiet)
 
 uint32_t ui_access_rebuild_tree(void)
 {
-    uint32_t n = uia_rebuild_tree_impl(0);
-    if (__atomic_load_n(&s_uia_full_dirty, __ATOMIC_ACQUIRE) != 0u)
+    uint32_t n;
+    (void)__atomic_exchange_n(&s_uia_dirty_bits, 0ULL, __ATOMIC_ACQ_REL);
+    n = uia_rebuild_tree_impl(0);
+    if (__atomic_load_n(&s_uia_dirty_bits, __ATOMIC_ACQUIRE) != 0ULL)
         ui_access_flush_dirty_quiet();
     return n;
 }
 
 uint32_t ui_access_rebuild_tree_quiet(void)
 {
-    uint32_t n = uia_rebuild_tree_impl(1);
-    if (__atomic_load_n(&s_uia_full_dirty, __ATOMIC_ACQUIRE) != 0u)
+    uint32_t n;
+    (void)__atomic_exchange_n(&s_uia_dirty_bits, 0ULL, __ATOMIC_ACQ_REL);
+    n = uia_rebuild_tree_impl(1);
+    if (__atomic_load_n(&s_uia_dirty_bits, __ATOMIC_ACQUIRE) != 0ULL)
         ui_access_flush_dirty_quiet();
     return n;
 }
@@ -2576,8 +2577,13 @@ static uint32_t uia_rebuild_window_impl(int32_t window_handle, int quiet)
 
 uint32_t ui_access_rebuild_window(int32_t window_handle)
 {
-    uint32_t n = uia_rebuild_window_impl(window_handle, 0);
-    if (__atomic_load_n(&s_uia_full_dirty, __ATOMIC_ACQUIRE) != 0u)
+    uint32_t n;
+    if (window_handle >= 0 && window_handle < WM_MAX_WINDOWS) {
+        (void)__atomic_and_fetch(&s_uia_dirty_bits, ~(1ULL << (uint32_t)window_handle),
+                                 __ATOMIC_ACQ_REL);
+    }
+    n = uia_rebuild_window_impl(window_handle, 0);
+    if ((__atomic_load_n(&s_uia_dirty_bits, __ATOMIC_ACQUIRE) & UIA_DIRTY_FULL_BIT) != 0ULL)
         ui_access_flush_dirty_quiet();
     return n;
 }
@@ -2585,14 +2591,18 @@ uint32_t ui_access_rebuild_window(int32_t window_handle)
 void ui_access_flush_dirty_quiet(void)
 {
     int iter;
+    /* Single acquire load fast path: zero atomic RMW or lock traffic on clean frames. */
+    if (__atomic_load_n(&s_uia_dirty_bits, __ATOMIC_ACQUIRE) == 0ULL)
+        return;
     if (!ui_access_ready())
         return;
     for (iter = 0; iter < 2; iter++) {
-        uint32_t full = __atomic_exchange_n(&s_uia_full_dirty, 0u, __ATOMIC_ACQ_REL);
-        uint32_t mask = __atomic_exchange_n(&s_uia_dirty_mask, 0u, __ATOMIC_ACQ_REL);
-        if (!full && mask == 0u)
+        uint64_t bits = __atomic_exchange_n(&s_uia_dirty_bits, 0ULL, __ATOMIC_ACQ_REL);
+        uint32_t mask;
+        if (bits == 0ULL)
             return;
-        if (full || (mask & (mask - 1u)) != 0u) {
+        mask = (uint32_t)(bits & 0xFFFFFFFFULL);
+        if ((bits & UIA_DIRTY_FULL_BIT) != 0ULL || (mask & (mask - 1u)) != 0u) {
             (void)uia_rebuild_tree_impl(1);
         } else {
             int32_t wh = 0;
@@ -2603,6 +2613,8 @@ void ui_access_flush_dirty_quiet(void)
             else
                 (void)uia_rebuild_tree_impl(1);
         }
+        if (__atomic_load_n(&s_uia_dirty_bits, __ATOMIC_ACQUIRE) == 0ULL)
+            return;
     }
 }
 
