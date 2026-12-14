@@ -997,27 +997,36 @@ static NTSTATUS NtTestAlert_handler(void)
 static NTSTATUS NtDelayExecution_handler(uint64_t a1, uint64_t a2)
 {
     int64_t *interval = (int64_t *)a2;
+    uint64_t rel_100ns;
     uint64_t delay_ms;
-    uint64_t start;
+    event_t delay_ev;
 
     (void)a1;
 
     if (!interval)
         return STATUS_INVALID_PARAMETER;
 
-    /* Convert 100-ns interval to milliseconds.
-     * Negative = relative delay; positive = absolute (not supported yet). */
-    if (*interval >= 0)
-        return STATUS_NOT_SUPPORTED;  /* absolute time not implemented */
+    /* Negative = relative delay (100-ns units); 0 = immediate return;
+     * positive = absolute time (not supported yet). */
+    if (*interval > 0)
+        return STATUS_NOT_SUPPORTED;
+    if (*interval == 0)
+        return STATUS_SUCCESS;
 
-    delay_ms = (uint64_t)(-*interval) / 10000;  /* 100ns -> ms */
-    if (delay_ms == 0)
-        delay_ms = 1;
+    /* INT64_MIN-safe negation and ceiling to milliseconds. */
+    rel_100ns = (uint64_t)(-(*interval + 1)) + 1ULL;
+    delay_ms = (rel_100ns + 9999ULL) / 10000ULL;
+    if (delay_ms == 0ULL)
+        delay_ms = 1ULL;
 
-    /* Yield-loop sleep using uptime tick counter */
-    start = uptime();
-    while ((uptime() - start) * 1000 < delay_ms)
-        yield();
+    /* Block off the run queue on an unsignaled local event so lower-priority
+     * runnable threads execute throughout the delay (zero busy-yield). */
+    event_init(&delay_ev, "nt_delay", EVENT_MANUAL_RESET, 0);
+    while (delay_ms > 0ULL) {
+        uint32_t chunk = (delay_ms > 0x7FFFFFFFULL) ? 0x7FFFFFFFu : (uint32_t)delay_ms;
+        (void)event_wait_timeout(&delay_ev, chunk);
+        delay_ms -= (uint64_t)chunk;
+    }
 
     return STATUS_SUCCESS;
 }

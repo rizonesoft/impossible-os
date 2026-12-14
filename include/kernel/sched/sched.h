@@ -209,6 +209,8 @@ struct sched_wait_sub {
     struct thread         *thr;
     void                  *obj;
     uint8_t                kind;
+    uint8_t                is_wait_any;  /* 1 = WaitAny subscriber eligible for direct mutex handoff */
+    volatile uint8_t       handed_off;   /* 1 = mutex ownership handed directly to thr */
     uint32_t               sem_eligible; /* per-subscriber pre-deadline permit count */
     uint64_t               wait_seq;
 };

@@ -353,6 +353,7 @@ struct thread {
     volatile uint8_t wait_timed_out;/* set by wait_dpc when deadline fires */
     volatile uint8_t wait_outcome;  /* THREAD_WAIT_* atomic signal-vs-timeout outcome */
     volatile uint8_t wait_notified; /* set by subscribed object signal in multi-wait */
+    volatile uint8_t wait_any_claimed; /* atomic 0->1 gate: at most one direct WaitAny mutex handoff */
     volatile uint8_t mutex_handed_off; /* set by mutex_unlock direct handoff for untimed waiters */
     uint8_t     wait_subs_heap;     /* 1 if wait_subs was kmalloc'd (overflow past 16-slot pool) */
     uint32_t    wait_gen;           /* monotonic per-thread wait generation */

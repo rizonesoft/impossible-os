@@ -1015,12 +1015,15 @@ static void nt_multi_wait_attach(struct thread *thr,
                                  struct sched_wait_sub *subs,
                                  void *const *bodies,
                                  const OBJECT_TYPE *const *types,
-                                 uint32_t count)
+                                 uint32_t count,
+                                 uint32_t wait_type)
 {
     uint32_t i;
     (void)thr;
     for (i = 0; i < count; i++) {
         const OBJECT_TYPE *t = types[i];
+        subs[i].is_wait_any = (wait_type == WaitAny) ? 1u : 0u;
+        subs[i].handed_off  = 0u;
         if (t == ObpEventType || t == ObpTimerType || t == ObpAlpcPortType) {
             event_t *ev = wait_body_event(bodies[i], t);
             if (ev)
@@ -1038,8 +1041,13 @@ static void nt_multi_wait_attach(struct thread *thr,
 }
 
 static void nt_multi_wait_cleanup(struct thread *thr, int timer_armed,
-                                  void *const *bodies, uint32_t count)
+                                  struct sched_wait_sub *subs,
+                                  void *const *bodies,
+                                  const OBJECT_TYPE *const *types,
+                                  uint32_t count)
 {
+    (void)subs;
+    (void)types;
     if (thr) {
         if (timer_armed)
             sched_wait_timer_disarm(thr);
@@ -1048,6 +1056,7 @@ static void nt_multi_wait_cleanup(struct thread *thr, int timer_armed,
         __atomic_store_n(&thr->wait_outcome, THREAD_WAIT_NONE, __ATOMIC_RELEASE);
         __atomic_store_n(&thr->wait_timed_out, 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&thr->wait_notified, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&thr->wait_any_claimed, 0u, __ATOMIC_RELEASE);
     }
     nt_wait_release_pins(bodies, count);
 }
@@ -1227,6 +1236,11 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
     NTSTATUS st = nt_timeout_to_ms(a5, &timeout_ms);
     if (!NT_SUCCESS(st))
         return st;
+    /* Capture the monotonic deadline immediately at timeout conversion so
+     * handle resolution and multi-mutex PI setup never extend a finite or
+     * absolute deadline. */
+    if (timeout_ms != 0 && timeout_ms != 0xFFFFFFFF)
+        deadline = uptime_ns() + (uint64_t)timeout_ms * 1000000ULL;
 
     /* Phase A: resolve, validate, and pin the ENTIRE handle array inside ONE
      * single local_irq_save() interval so a sibling cannot replace a repeated
@@ -1330,26 +1344,31 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
                 nt_wait_release_pins(bodies, count);
                 return STATUS_MUTANT_LIMIT_EXCEEDED;
             }
+            if (timeout_ms == 0) {
+                nt_wait_release_pins(bodies, count);
+                return STATUS_TIMEOUT;
+            }
         }
 
         if (timeout_ms != 0 && cur && thr) {
             uint64_t attach_irq;
             subs = sched_wait_sub_acquire(thr, count);
             if (!subs) {
-                nt_multi_wait_cleanup(thr, 0, bodies, count);
+                nt_multi_wait_cleanup(thr, 0, (struct sched_wait_sub *)0, bodies, types, count);
                 return STATUS_INSUFFICIENT_RESOURCES;
             }
             attach_irq = local_irq_save();
-            __atomic_store_n(&thr->wait_deadline_ns, 0ULL, __ATOMIC_RELEASE);
+            __atomic_store_n(&thr->wait_deadline_ns,
+                             (timeout_ms != 0xFFFFFFFF) ? deadline : 0ULL,
+                             __ATOMIC_RELEASE);
             __atomic_store_n(&thr->wait_notified, 0u, __ATOMIC_RELEASE);
             __atomic_store_n(&thr->wait_timed_out, 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&thr->wait_any_claimed, 0u, __ATOMIC_RELEASE);
             __atomic_store_n(&thr->wait_outcome,
                              (timeout_ms != 0xFFFFFFFF) ? THREAD_WAIT_PENDING : THREAD_WAIT_NONE,
                              __ATOMIC_RELEASE);
-            nt_multi_wait_attach(thr, subs, bodies, types, count);
+            nt_multi_wait_attach(thr, subs, bodies, types, count, wait_type);
             if (timeout_ms != 0xFFFFFFFF) {
-                deadline = uptime_ns() + (uint64_t)timeout_ms * 1000000ULL;
-                __atomic_store_n(&thr->wait_deadline_ns, deadline, __ATOMIC_RELEASE);
                 sched_wait_timer_arm(thr, deadline);
                 timer_armed = 1;
             }
@@ -1364,21 +1383,49 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
                 __atomic_store_n(&thr->wait_notified, 0u, __ATOMIC_SEQ_CST);
 
             if (wait_type == WaitAny) {
+                /* First check for a direct mutex handoff from mutex_unlock(). */
+                if (subs) {
+                    for (i = 0; i < count; i++) {
+                        if (types[i] == ObpMutexType &&
+                            __atomic_exchange_n(&subs[i].handed_off, 0u, __ATOMIC_ACQ_REL) != 0u) {
+                            MUTEX_OBJECT *mo = (MUTEX_OBJECT *)bodies[i];
+                            int abandoned = mo->abandoned;
+                            mo->recursion = 1u;
+                            wait_commit_abandoned(bodies[i], types[i]);
+                            nt_multi_wait_cleanup(thr, timer_armed, subs, bodies, types, count);
+                            return abandoned
+                                   ? (NTSTATUS)(STATUS_ABANDONED + i)
+                                   : (NTSTATUS)(STATUS_WAIT_0 + i);
+                        }
+                    }
+                }
                 for (i = 0; i < count; i++) {
                     int abandoned = 0;
                     struct sched_wait_sub *sub_i = subs ? &subs[i] : (struct sched_wait_sub *)0;
+                    if (thr && subs) {
+                        uint8_t zero = 0u;
+                        if (!__atomic_compare_exchange_n(&thr->wait_any_claimed, &zero, 1u, 0,
+                                                         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                            /* A concurrent direct mutex handoff just arrived; handle it on retry. */
+                            break;
+                        }
+                    }
                     if (wait_try_acquire_before_sub(bodies[i], types[i], sub_i,
                                                     eff_deadline,
                                                     &abandoned, &limit_hit)) {
                         wait_commit_abandoned(bodies[i], types[i]);
-                        nt_multi_wait_cleanup(thr, timer_armed, bodies, count);
+                        nt_multi_wait_cleanup(thr, timer_armed, subs, bodies, types, count);
                         return abandoned
                                ? (NTSTATUS)(STATUS_ABANDONED + i)
                                : (NTSTATUS)(STATUS_WAIT_0 + i);
                     }
+                    if (thr && subs)
+                        __atomic_store_n(&thr->wait_any_claimed, 0u, __ATOMIC_RELEASE);
                 }
+                if (thr && subs && __atomic_load_n(&thr->wait_any_claimed, __ATOMIC_ACQUIRE) != 0u)
+                    continue;
                 if (limit_hit) {
-                    nt_multi_wait_cleanup(thr, timer_armed, bodies, count);
+                    nt_multi_wait_cleanup(thr, timer_armed, subs, bodies, types, count);
                     return STATUS_MUTANT_LIMIT_EXCEEDED;
                 }
             } else {
@@ -1388,11 +1435,11 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
                                                     eff_deadline, &abandoned,
                                                     &first_abandoned);
                 if (rc < 0) {
-                    nt_multi_wait_cleanup(thr, timer_armed, bodies, count);
+                    nt_multi_wait_cleanup(thr, timer_armed, subs, bodies, types, count);
                     return STATUS_MUTANT_LIMIT_EXCEEDED;
                 }
                 if (rc > 0) {
-                    nt_multi_wait_cleanup(thr, timer_armed, bodies, count);
+                    nt_multi_wait_cleanup(thr, timer_armed, subs, bodies, types, count);
                     return abandoned
                            ? (NTSTATUS)(STATUS_ABANDONED +
                                         (uint32_t)first_abandoned)
@@ -1402,7 +1449,7 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
 
             if (timeout_ms == 0 ||
                 (timeout_ms != 0xFFFFFFFF && uptime_ns() >= deadline)) {
-                nt_multi_wait_cleanup(thr, timer_armed, bodies, count);
+                nt_multi_wait_cleanup(thr, timer_armed, subs, bodies, types, count);
                 return limit_hit ? STATUS_MUTANT_LIMIT_EXCEEDED : STATUS_TIMEOUT;
             }
 

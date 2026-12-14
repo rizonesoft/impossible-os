@@ -415,13 +415,22 @@ static void mutex_unlock_core_locked(mutex_t *m, uint32_t owner_task,
         thread_unboost_sched_priority_local(owner_task, owner_tid, donated);
     }
 
+    struct sched_wait_sub *best_sub = (struct sched_wait_sub *)0;
+
     for (sub = m->multi_waiters; sub; sub = sub->next) {
         struct thread *sthr = sub->thr;
+        struct task *st;
         if (!sthr)
             continue;
+        st = task_get_by_pid(sthr->parent_task);
+        if (!st || st->state == TASK_DEAD || sthr->id >= st->num_threads ||
+            __atomic_load_n(&sthr->state, __ATOMIC_ACQUIRE) == THREAD_DEAD)
+            continue;
         if (sthr->wait_deadline_ns == 0ULL || now < sthr->wait_deadline_ns) {
-            if (sub->wait_seq < oldest_sub_seq)
+            if (sub->wait_seq < oldest_sub_seq) {
                 oldest_sub_seq = sub->wait_seq;
+                best_sub = sub;
+            }
         }
     }
 
@@ -548,6 +557,44 @@ static void mutex_unlock_core_locked(mutex_t *m, uint32_t owner_task,
             handoff_idx       = MUTEX_MAX_WAITERS;
             task_wake_thread(wt, wthr->id);
             break;
+        }
+    }
+
+    if (!handed_off && best_sub && best_sub->is_wait_any) {
+        struct thread *sthr = best_sub->thr;
+        struct task *st = sthr ? task_get_by_pid(sthr->parent_task) : (struct task *)0;
+        if (st && st->state != TASK_DEAD && sthr->id < st->num_threads &&
+            __atomic_load_n(&sthr->state, __ATOMIC_ACQUIRE) != THREAD_DEAD) {
+            uint8_t out = __atomic_load_n(&sthr->wait_outcome, __ATOMIC_ACQUIRE);
+            uint8_t zero = 0u;
+            if (out != THREAD_WAIT_TIMED_OUT &&
+                __atomic_compare_exchange_n(&sthr->wait_any_claimed, &zero, 1u, 0,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                int outcome_ok = 1;
+                if (out == THREAD_WAIT_PENDING) {
+                    uint8_t exp = THREAD_WAIT_PENDING;
+                    if (!__atomic_compare_exchange_n(&sthr->wait_outcome, &exp,
+                                                     THREAD_WAIT_SIGNALED, 0,
+                                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                        __atomic_store_n(&sthr->wait_any_claimed, 0u, __ATOMIC_RELEASE);
+                        outcome_ok = 0;
+                    }
+                }
+                if (outcome_ok) {
+                    thread_held_mutex_add(sthr, m);
+                    m->owner_task     = st->pid;
+                    m->owner_thread   = sthr->id;
+                    m->acquired_at_ns = now ? now : 1ULL;
+                    new_owner_task    = st->pid;
+                    new_owner_tid     = sthr->id;
+                    handed_off        = 1;
+                    handoff_idx       = MUTEX_MAX_WAITERS;
+                    __atomic_store_n(&best_sub->handed_off, 1u, __ATOMIC_RELEASE);
+                    __atomic_store_n(&sthr->wait_notified, 1u, __ATOMIC_RELEASE);
+                    if (__atomic_load_n(&sthr->state, __ATOMIC_ACQUIRE) == THREAD_BLOCKED)
+                        task_wake_thread(st, sthr->id);
+                }
+            }
         }
     }
 
