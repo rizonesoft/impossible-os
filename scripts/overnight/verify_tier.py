@@ -141,16 +141,30 @@ def classify(paths) -> str:
     return TIERS[max(ranks)] if ranks else "docs"
 
 
-def touches_control_plane(paths, root: Path = ROOT) -> bool:
+def _budget_timeout(deadline: float | None, cap: float = 60.0) -> float:
+    if deadline is None:
+        return cap
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise subprocess.TimeoutExpired(["verify_tier"], 0)
+    return min(cap, left)
+
+
+def touches_control_plane(paths, root: Path = ROOT, deadline: float | None = None) -> bool:
     """Whether a path is in the runner control-plane manifest, by the matcher the git hooks use. A matcher
     that cannot answer counts as a match: the suite runs rather than being skipped."""
     names = [p for p in paths if p and p.strip()]
     if not names:
         return False
+    timeout = _budget_timeout(deadline, 60.0)
     try:
         r = subprocess.run(["bash", str(root / _CONTROL_PLANE_MATCH), *names], cwd=root,
-                           capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired):
+                           capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if deadline is not None:
+            raise
+        return True
+    except OSError:
         return True
     return r.returncode != 1
 
@@ -170,7 +184,7 @@ def manifest_match(paths, manifest: str | None) -> bool:
 
 
 def checks(tier: str, paths, root: Path = ROOT, paths_file: str = "<changed-paths file>",
-           control_plane=None) -> list[dict]:
+           control_plane=None, deadline: float | None = None) -> list[dict]:
     """The checks for `tier`, cumulative: every check of a lower tier comes first. `paths_file` is the file
     of changed paths the tooling pack scopes itself by (TEST_TOOLING_CHANGED_PATHS). `control_plane`, when
     given, answers whether the paths touch the runner control plane instead of running root's matcher."""
@@ -186,7 +200,7 @@ def checks(tier: str, paths, root: Path = ROOT, paths_file: str = "<changed-path
     ]
     # The control-plane manifest names paths of any tier (a README beside the runner code included), and
     # its suite is owed whatever the extension makes the tier.
-    if (control_plane(paths) if control_plane else touches_control_plane(paths, root)):
+    if (control_plane(paths) if control_plane else touches_control_plane(paths, root, deadline=deadline)):
         out.append({"label": "runner-suite", "cmd": ["bash", "scripts/overnight/tests/run-all.sh"],
                     "heavy": True})
     if rank >= TIERS.index("tooling"):
@@ -206,8 +220,9 @@ def checks(tier: str, paths, root: Path = ROOT, paths_file: str = "<changed-path
     return out
 
 
-def _git(root: Path, *args: str) -> str:
-    r = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, timeout=60)
+def _git(root: Path, *args: str, deadline: float | None = None) -> str:
+    timeout = _budget_timeout(deadline, 60.0)
+    r = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, timeout=timeout)
     if r.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed: {r.stderr.strip()}")
     return r.stdout
@@ -217,25 +232,27 @@ def _nul_paths(out: str) -> list[str]:
     return [p for p in out.split("\x00") if p]
 
 
-def range_paths(spec: str, root: Path = ROOT) -> list[str]:
+def range_paths(spec: str, root: Path = ROOT, deadline: float | None = None) -> list[str]:
     """Every path a BASE..HEAD range adds, changes or removes (a rename counts as both of its names), read
     NUL-delimited so a name Git would quote keeps its spelling."""
     base, sep, head = spec.partition("..")
     if not sep or not base or not head:
         raise ValueError(f"--range wants BASE..HEAD, got {spec!r}")
-    return _nul_paths(_git(root, "diff", "--no-renames", "--name-only", "-z", base, head))
+    return _nul_paths(_git(root, "diff", "--no-renames", "--name-only", "-z", base, head, deadline=deadline))
 
 
-def checkout_problem(spec: str, root: Path = ROOT) -> tuple[str, str | None]:
+def checkout_problem(spec: str, root: Path = ROOT, deadline: float | None = None) -> tuple[str, str | None]:
     """(the commit a range ends at, why the checkout at `root` cannot stand for it, or None). The checks run
     against the working files, and every tier's checks read docs too (the plan and site checks), so they
     prove the range only in a clean checkout of its tip: HEAD is the tip, no tracked file differs from it
     and no untracked file is present (the integrator's own worktree, reset each cycle)."""
-    tip = _git(root, "rev-parse", "--verify", spec.partition("..")[2] + "^{commit}").strip()
-    head = _git(root, "rev-parse", "--verify", "HEAD^{commit}").strip()
+    tip = _git(root, "rev-parse", "--verify", spec.partition("..")[2] + "^{commit}", deadline=deadline).strip()
+    head = _git(root, "rev-parse", "--verify", "HEAD^{commit}", deadline=deadline).strip()
     if head != tip:
         return tip, f"HEAD is {head[:12]}, not the range's tip {tip[:12]}: check out the tip to verify it"
-    status = _nul_paths(_git(root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"))
+    status = _nul_paths(
+        _git(root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", deadline=deadline),
+    )
     dirty = sorted(entry[3:] for entry in status if len(entry) > 3)
     if dirty:
         return tip, f"the checkout differs from the tip in {len(dirty)} file(s): {dirty[:5]}; use a clean checkout"
@@ -406,6 +423,7 @@ def run_checks(plan: list[dict], root: Path = ROOT, runner=_run_group,
             argv = c["argv"]
             if handoff and label == "build" and active_lock_fd is None and remaining > 0:
                 active_lock_fd = stack.enter_context(boot_conf_lock(root, timeout=min(30.0, remaining)))
+                remaining = deadline - time.monotonic()
             if label == "ci-parity" and built_under_lock and active_lock_fd is not None:
                 argv = with_kept_disk(argv)
             kwargs: dict[str, object] = {}
@@ -449,6 +467,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="seconds the whole --run may take; a check still running then is stopped")
     started = time.monotonic()  # --budget counts from here: discovery and planning spend it too
     args = ap.parse_args(argv)
+    deadline = (started + args.budget) if args.run else None
     paths = []
     for raw in args.paths:
         p = canonical(raw)
@@ -458,7 +477,7 @@ def main(argv: list[str] | None = None) -> int:
         paths.append(p)
     if args.range_spec:
         try:
-            paths += range_paths(args.range_spec)
+            paths += range_paths(args.range_spec, deadline=deadline)
         except (ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:  # fail-direction: exit 2
             print(f"verify_tier: {exc}", file=sys.stderr)
             return 2
@@ -467,7 +486,7 @@ def main(argv: list[str] | None = None) -> int:
     tested = None
     if args.run and args.range_spec:
         try:
-            tested, problem = checkout_problem(args.range_spec)
+            tested, problem = checkout_problem(args.range_spec, deadline=deadline)
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
             print(f"verify_tier: {exc}", file=sys.stderr)
             return 2
@@ -475,7 +494,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"verify_tier: {problem}", file=sys.stderr)
             return 2
     listing = ROOT / "build" / "verify-tier" / f"changed-paths-{os.getpid()}.txt"
-    plan = checks(tier, paths, ROOT, str(listing) if args.run else paths_file)
+    try:
+        plan = checks(tier, paths, ROOT, str(listing) if args.run else paths_file, deadline=deadline)
+    except subprocess.TimeoutExpired as exc:
+        print(f"verify_tier: {exc}", file=sys.stderr)
+        return 2
     if args.run and any(c["label"] == "tooling" for c in plan):
         # Only the tooling leg reads the changed-path listing; it is removed once the run ends.
         listing.parent.mkdir(parents=True, exist_ok=True)

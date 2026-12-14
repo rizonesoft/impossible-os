@@ -831,17 +831,23 @@ class Cycle:
                     lock_fd = lock_stack.enter_context(
                         verify_tier.boot_conf_lock(self.wt, timeout=min(30.0, left)),
                     )
+                    # Recalculate remaining time after waiting for the lock so a contended lock
+                    # never grants spent time again to the build leg.
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        return dict(expired, label=label)
                 base_argv = c["argv"]
                 if label == "ci-parity" and built_under_lock and lock_fd is not None:
                     base_argv = verify_tier.with_kept_disk(base_argv)
-                wrapped = dict(c, argv=prefix + base_argv)
-                # Pass lock_fd and BOOT_CONF_LOCK_HELD=1 across build -> ci-parity only;
-                # isolated parity retries (e.g. base_run) have handoff=False and rebuild normally.
+                # Inject BOOT_CONF_LOCK_HELD=1 inside the sanitized command (after check_env()'s `env -i`)
+                # for the two lock-owning legs only, so `env -i` never strips the marker.
                 if lock_fd is not None and label in ("build", "ci-parity"):
+                    wrapped = dict(c, argv=prefix + ["env", "BOOT_CONF_LOCK_HELD=1"] + base_argv)
                     ok, results = verify_tier.run_checks(
                         [wrapped], root=self.wt, runner=self.runner, budget=left, lock_fd=lock_fd,
                     )
                 else:
+                    wrapped = dict(c, argv=prefix + base_argv)
                     ok, results = verify_tier.run_checks(
                         [wrapped], root=self.wt, runner=self.runner, budget=left,
                     )

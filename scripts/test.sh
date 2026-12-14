@@ -4838,12 +4838,17 @@ while [ "$(mono_now)" -lt "$POLL_DEADLINE" ]; do
             # whether a launcher frame is present, so this iteration must
             # NOT fall through to the kernel-summary-alone completion path
             # below (that is exactly the false-green this deadline rework
-            # exists to refuse). Poll again; the outer loop's own deadline
-            # check is what ends the run if the budget is truly exhausted.
+            # exists to refuse). If the guest has already exited, stop now
+            # instead of holding guest locks until the full timeout.
             FOUND=0
+            [ "$GUEST_ALIVE" -eq 1 ] || break
             continue
             ;;
         esac
+        if [ "$(( POLL_DEADLINE - $(mono_now) ))" -le 0 ]; then
+            FOUND=0
+            break
+        fi
         POLL_UF=$(utest_frame_field "$POLL_SCAN" prefix)
         if [ "$UMODE_NEEDED" -eq 0 ] && [ -n "$POLL_UF" ]; then
             UMODE_NEEDED=1
@@ -4884,6 +4889,10 @@ while [ "$(mono_now)" -lt "$POLL_DEADLINE" ]; do
             # reconcile against, so only the launcher can produce it and only
             # a complete run carries it.
             if [ -n "$(utest_frame_field "$POLL_SCAN" last_complete.run)" ]; then
+                if [ "$(( POLL_DEADLINE - $(mono_now) ))" -le 0 ]; then
+                    FOUND=0
+                    break
+                fi
                 sleep 1
                 break
             fi
@@ -4892,6 +4901,10 @@ while [ "$(mono_now)" -lt "$POLL_DEADLINE" ]; do
             FOUND=0
             [ "$GUEST_ALIVE" -eq 1 ] || break
             continue
+        fi
+        if [ "$(( POLL_DEADLINE - $(mono_now) ))" -le 0 ]; then
+            FOUND=0
+            break
         fi
         sleep 1
         break

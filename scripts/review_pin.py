@@ -562,28 +562,13 @@ CLEAN_WORKTREE = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b8
 
 
 def worktree_is_clean(receipt) -> bool:
-    """Whether `receipt` reviewed a clean committed candidate: either `worktree_sha256 == CLEAN_WORKTREE`,
-    or every dirty entry recorded at launch was strictly a regenerated statistics file (verified at
-    candidate-capture time by `review_candidate.py` when `README.md` is present; pre-flag receipts are
-    accepted only when every dirty path is a pure generated file like `COUNT.md` or `docs/test-coverage/*`,
-    never an unverified historical `README.md`)."""
-    if not isinstance(receipt, dict):
-        return False
-    if str(receipt.get("worktree_sha256") or "").strip() == CLEAN_WORKTREE:
-        return True
-    if receipt.get("dirty_overflow") is not False:
-        return False
-    dirty = receipt.get("dirty_paths")
-    if not isinstance(dirty, list) or not dirty or not all(isinstance(p, str) and p for p in dirty):
-        return False
+    """Whether `receipt` reviewed a clean committed candidate (delegates to shared `generated_files`)."""
     import os
     lib_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")
     if lib_dir not in sys.path:
         sys.path.insert(0, lib_dir)
     import generated_files
-    if receipt.get("generated_only_dirty") is True:
-        return all(generated_files.is_generated_candidate_path(p) for p in dirty)
-    return all(generated_files.is_pure_generated_path(p) for p in dirty)
+    return generated_files.worktree_is_clean(receipt, CLEAN_WORKTREE)
 
 
 def _newest_first(manifest, block=1 << 16):

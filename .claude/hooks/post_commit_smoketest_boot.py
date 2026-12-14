@@ -167,7 +167,8 @@ _SMOKE_FALLBACK_RESERVE_SECS = 35.0
 
 def _receipt_lookup_budget() -> float:
     """Bounded wall-clock budget for the post-commit smoke-receipt lookup so a stalled git or
-    toolchain probe never starves the fallback `test-smoke.sh` run."""
+    toolchain probe never starves the fallback `test-smoke.sh` run. When the remaining shared
+    deadline is at or below the fallback reserve, returns 0.0 to skip lookup immediately."""
     raw_deadline = os.environ.get("IMPOSSIBLE_POSTCOMMIT_DEADLINE", "").strip()
     if not raw_deadline:
         return _RECEIPT_LOOKUP_CAP_SECS
@@ -175,34 +176,35 @@ def _receipt_lookup_budget() -> float:
         left = float(raw_deadline) - time.time()
     except ValueError:
         return _RECEIPT_LOOKUP_CAP_SECS
-    if left <= 0.0:
+    if left <= _SMOKE_FALLBACK_RESERVE_SECS:
         return 0.0
-    if left > _SMOKE_FALLBACK_RESERVE_SECS:
-        return min(_RECEIPT_LOOKUP_CAP_SECS, left - _SMOKE_FALLBACK_RESERVE_SECS)
-    return min(2.0, left * 0.2)
+    return min(_RECEIPT_LOOKUP_CAP_SECS, left - _SMOKE_FALLBACK_RESERVE_SECS)
 
 
 def _try_smoke_receipt(root: Path) -> str | None:
     """Under the post-commit lock, check whether the current smoke receipt already covers this
     tree with the same content binding as step 16 (no unstaged smoke inputs + valid smoke receipt).
-    Returns the receipt reason on hit, or None on miss, timeout, or error."""
+    Starts the deadline before module loading and bounds every subprocess; returns the receipt
+    reason on hit, or None on miss, timeout, or error."""
     budget = _receipt_lookup_budget()
     if budget <= 0.0:
-        return None
-    receipts = scg._tree_module(root, "receipts")
-    if receipts is None:
         return None
     deadline = time.monotonic() + budget
 
     def _remaining(cap: float) -> float:
         return max(0.0, min(float(cap), deadline - time.monotonic()))
 
+    receipts = scg._tree_module(root, "receipts")
+    if receipts is None or _remaining(1.0) <= 0.0:
+        return None
     ctx = receipts.ReceiptContext(root, remaining=_remaining) if hasattr(receipts, "ReceiptContext") else None
     try:
         unstaged = scg._unstaged_smoke_inputs(root, receipts, ctx=ctx)
-        if unstaged is None or unstaged:
+        if unstaged is None or unstaged or _remaining(1.0) <= 0.0:
             return None
         ok, why = receipts.check_smoke(root, ctx=ctx) if ctx is not None else receipts.check_smoke(root)
+        if _remaining(1.0) <= 0.0:
+            return None
         return why if ok else None
     except Exception:
         return None

@@ -288,7 +288,8 @@ def build_config(project: Path) -> str | None:
         resolved[name] = got
         return got
 
-    parts = [f"{name}={value(name)}" for name in sorted(knobs)]
+    all_names = sorted(set(knobs) | (set(overrides) - _MAKE_NOT_CONFIG))
+    parts = [f"{name}={value(name)}" for name in all_names]
     key = project / value("MOK_KEY") if "MOK_KEY" in knobs else project / "keys/MOK.key"
     crt = project / value("MOK_CRT") if "MOK_CRT" in knobs else project / "keys/MOK.cer"
     try:
@@ -321,12 +322,22 @@ def build_input_key(project: Path, *, ctx: ReceiptContext | None = None) -> str 
     return h.hexdigest()
 
 
+def _toolchain_cmds() -> list[list[str]]:
+    """Resolve the active compiler, assembler, and linker executables, honoring MAKEFLAGS overrides
+    (e.g. `MAKEFLAGS='-- CC=clang-18'`) so alternate compilers bind to their own version banner."""
+    overrides = _makeflags_vars()
+    cc = overrides.get("CC") or os.environ.get("CC") or "clang-19"
+    nasm = overrides.get("NASM") or os.environ.get("NASM") or "nasm"
+    ld = overrides.get("LD") or os.environ.get("LD") or "ld.lld-19"
+    return [[cc, "--version"], [nasm, "-v"], [ld, "--version"]]
+
+
 def toolchain_key(*, ctx: ReceiptContext | None = None) -> str | None:
     """Fingerprint of the toolchain version banners. A missing tool hashes as
     its absence -- receipt comparisons still work, they just bind to 'absent'.
     When `ctx` is bounded by a deadline and times out, returns None (indeterminate)."""
     h = hashlib.sha256()
-    for cmd in TOOLCHAIN_CMDS:
+    for cmd in _toolchain_cmds():
         if ctx is not None:
             r = ctx.run_cmd(cmd, timeout=15)
             if ctx.timed_out:

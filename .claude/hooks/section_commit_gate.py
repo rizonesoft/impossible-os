@@ -2286,18 +2286,12 @@ def _candidate_head(root: Path, kind: str, receipt: dict, current_head: str) -> 
 
 
 def _worktree_is_clean(receipt: dict) -> bool:
-    """Whether `receipt` reviewed a clean committed candidate (clean worktree or verified generated-only dirt)."""
-    if str(receipt.get("worktree_sha256") or "").strip() == _CLEAN_WORKTREE:
-        return True
-    if receipt.get("dirty_overflow") is not False:
-        return False
-    dirty = receipt.get("dirty_paths")
-    if not isinstance(dirty, list) or not dirty or not all(isinstance(p, str) and p for p in dirty):
-        return False
-    pure = lambda p: p in _FINAL_PASS_GENERATED_FILES or any(p.startswith(d) for d in _FINAL_PASS_GENERATED_DIRS)
-    if receipt.get("generated_only_dirty") is True:
-        return all(pure(p) or p == "README.md" for p in dirty)
-    return all(pure(p) for p in dirty)
+    """Whether `receipt` reviewed a clean committed candidate (delegates to shared `generated_files`)."""
+    lib_dir = str(Path(__file__).resolve().parents[2] / "scripts" / "lib")
+    if lib_dir not in sys.path:
+        sys.path.insert(0, lib_dir)
+    import generated_files
+    return generated_files.worktree_is_clean(receipt, _CLEAN_WORKTREE)
 
 
 def _capped_round_covers(root: Path, receipt: dict, current_head: str) -> tuple[bool, str]:

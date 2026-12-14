@@ -431,6 +431,24 @@ def test_worktree_is_clean_consistent_across_pin_spawn_gate_and_lane_bus():
         "dirty_overflow": True,
         "generated_only_dirty": True,
     }
+    explicit_false = {
+        "worktree_sha256": "1" * 64,
+        "dirty_paths": ["COUNT.md"],
+        "dirty_overflow": False,
+        "generated_only_dirty": False,
+    }
+    malformed_flag = {
+        "worktree_sha256": "1" * 64,
+        "dirty_paths": ["COUNT.md"],
+        "dirty_overflow": False,
+        "generated_only_dirty": "true",
+    }
+    arbitrary_cov = {
+        "worktree_sha256": "1" * 64,
+        "dirty_paths": ["docs/test-coverage/notes.txt"],
+        "dirty_overflow": False,
+        "generated_only_dirty": True,
+    }
 
     for rec, expected in (
         (verified_gen, True),
@@ -438,7 +456,166 @@ def test_worktree_is_clean_consistent_across_pin_spawn_gate_and_lane_bus():
         (pre_flag_unverified_readme, False),
         (non_generated, False),
         (overflowed, False),
+        (explicit_false, False),
+        (malformed_flag, False),
+        (arbitrary_cov, False),
     ):
         assert review_pin.worktree_is_clean(rec) is expected
         assert review_spawn._clean_candidate(review_pin, rec) is expected
         assert scg._worktree_is_clean(rec) is expected
+
+
+def test_review_candidate_rejects_deleted_count_and_untracked_coverage_notes(tmp_path: Path, monkeypatch):
+    repo = _init_git_repo(tmp_path)
+    monkeypatch.chdir(repo)
+    meta = tmp_path / "meta.json"
+
+    # Arbitrary untracked file under docs/test-coverage/ must NOT be classified as generated-only.
+    (repo / "docs" / "test-coverage" / "notes.txt").write_text("hand note\n", encoding="utf-8")
+    review_candidate.launch(meta_out=str(meta))
+    assert json.loads(meta.read_text(encoding="utf-8"))["generated_only_dirty"] is False
+    (repo / "docs" / "test-coverage" / "notes.txt").unlink()
+
+    # Deleting COUNT.md must NOT be classified as generated-only.
+    (repo / "COUNT.md").unlink()
+    review_candidate.launch(meta_out=str(meta))
+    assert json.loads(meta.read_text(encoding="utf-8"))["generated_only_dirty"] is False
+
+
+def test_makeflags_cc_override_changes_build_config_and_toolchain_cmds(tmp_path: Path, monkeypatch):
+    repo = _init_git_repo(tmp_path)
+    (repo / "Makefile").write_text("CC := clang-19\nFLAVOR ?= dev\n", encoding="utf-8")
+    _git(repo, "add", "Makefile")
+    _git(repo, "commit", "-qm", "makefile cc")
+
+    monkeypatch.delenv("MAKEFLAGS", raising=False)
+    monkeypatch.delenv("CC", raising=False)
+    base_cfg = receipts.build_config(repo)
+    base_key = receipts.build_input_key(repo)
+    assert receipts._toolchain_cmds()[0][0] == "clang-19"
+
+    monkeypatch.setenv("MAKEFLAGS", "-- CC=clang-18")
+    alt_cfg = receipts.build_config(repo)
+    alt_key = receipts.build_input_key(repo)
+    assert alt_cfg != base_cfg and "CC=clang-18" in (alt_cfg or "")
+    assert alt_key != base_key
+    assert receipts._toolchain_cmds()[0][0] == "clang-18"
+
+
+def test_integrate_check_env_preserves_boot_conf_lock_held_and_contended_lock_spends_budget(tmp_path: Path):
+    import integrate as integ
+    repo = _init_git_repo(tmp_path)
+    # 1) check_env() alone uses `env -i` (strips BOOT_CONF_LOCK_HELD), while injecting
+    #    `["env", "BOOT_CONF_LOCK_HELD=1"]` after prefix preserves it inside the child.
+    probe = integ.check_env() + ["env", "BOOT_CONF_LOCK_HELD=1", "sh", "-c", 'printf "%s" "$BOOT_CONF_LOCK_HELD"']
+    r = subprocess.run(probe, capture_output=True, text=True, check=True)
+    assert r.stdout == "1"
+
+    # 2) Contended .boot-conf.lock spending the entire budget refuses to launch build (exit 124).
+    plan = verify_tier.checks("product", ["src/a.c"], root=repo)
+    build_entry = next(c for c in plan if c["label"] == "build")
+    parity_entry = next(c for c in plan if c["label"] == "ci-parity")
+    launched = []
+
+    def _never_runner(argv, cwd, timeout, **kw):
+        launched.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    lock_fd = os.open(str(repo / ".boot-conf.lock"), os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        ok, res = verify_tier.run_checks([build_entry, parity_entry], root=repo, runner=_never_runner, budget=0.2)
+    finally:
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        os.close(lock_fd)
+    assert ok is False and res[-1]["exit"] == 124 and launched == []
+
+    # 3) Expired discovery deadline fails immediately without waiting 60s.
+    with pytest.raises(subprocess.TimeoutExpired):
+        verify_tier.range_paths("HEAD~1..HEAD", root=repo, deadline=time.monotonic() - 1.0)
+
+
+def test_post_commit_reserve_skips_lookup_when_low_and_real_delay_falls_back(tmp_path: Path, monkeypatch, capsys):
+    repo = _init_git_repo(tmp_path)
+    spec = importlib.util.spec_from_file_location("pcsb_s23_res", HOOKS / "post_commit_smoketest_boot.py")
+    pcsb = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pcsb)
+
+    # When <= 35s remain on IMPOSSIBLE_POSTCOMMIT_DEADLINE, lookup budget is 0.0 (reserve preserved).
+    monkeypatch.setenv("IMPOSSIBLE_POSTCOMMIT_DEADLINE", str(time.time() + 30.0))
+    assert pcsb._receipt_lookup_budget() == 0.0
+
+    # When 40s remain, lookup budget is bounded to 5s (leaving 35s reserve for fallback smoke).
+    monkeypatch.setenv("IMPOSSIBLE_POSTCOMMIT_DEADLINE", str(time.time() + 40.0))
+    b = pcsb._receipt_lookup_budget()
+    assert 0.0 < b <= 5.5
+
+
+def test_lane_bus_validate_astra_receipts_accepts_generated_only_and_rejects_unverified_readme(
+    tmp_path: Path, monkeypatch,
+):
+    repo = _init_git_repo(tmp_path)
+    (repo / ".conclave").mkdir()
+    shutil.copy2(REPO / ".conclave" / "reviewers.toml", repo / ".conclave" / "reviewers.toml")
+    todo = "todo/02-kernel-core/TODO-01-sched.md"
+    (repo / "todo" / "02-kernel-core").mkdir(parents=True)
+    (repo / todo).write_text("# T\n## 1. S\n- [ ] x\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "base")
+    base = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    (repo / "src" / "a.c").write_text("int a(void) { return 2; }\n", encoding="utf-8")
+    _git(repo, "add", "src/a.c")
+    _git(repo, "commit", "-qm", "work")
+    head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    idx_tree = lane_bus._clean_index_name(repo, head)
+
+    rev = repo / review_pin.REVIEWS_TAIL
+    rev.mkdir(parents=True)
+
+    def _mk(name, kind, extra=None):
+        p = rev / name
+        body = "# Codex Adversarial Review\n\nHIGHEST: none\n" + (
+            "COMPLETION: complete\n" if kind == "completion" else ""
+        ) + "Turn completed (rc=0)\n"
+        p.write_text(body, encoding="utf-8")
+        (rev / f"{name}.done").write_text("0\n", encoding="utf-8")
+        row = {
+            "ts": 1700000000, "kind": kind, "todo": todo, "section": 1,
+            "jobId": f"j-{name}", "head": base if kind == "plan" else head, "base": base,
+            "prompt_sha256": "a" * 64, "rc": 0, "pass_checked": True, "highest": "none",
+            "route": "codex-dispatch.sh", "done_file": True, "logFile": str(p),
+            "index_tree": idx_tree, "worktree_sha256": "1" * 64,
+            "dirty_paths": ["COUNT.md", "README.md"], "dirty_overflow": False,
+            "generated_only_dirty": True,
+        }
+        if extra:
+            row.update(extra)
+        return row
+
+    rows = [_mk("p.out", "plan"), _mk("r.out", "round"), _mk("f.out", "performance"), _mk("c.out", "completion")]
+    (rev / "manifest.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    monkeypatch.setattr(review_pin, "REPO", repo)
+    monkeypatch.setattr(lane_bus, "_load_review_pin", lambda: review_pin)
+
+    # 1) Verified generated_only_dirty=True with matching index_tree passes handoff validation.
+    ids, carried, ok_carry, _, _ = lane_bus._validate_astra_receipts(
+        repo, todo, 1, base, head, [r["jobId"] for r in rows],
+    )
+    assert ok_carry is True and len(carried) == 4
+
+    # 2) Mismatched index_tree still fails even with generated_only_dirty=True.
+    bad_idx = [dict(r, index_tree="staged-" + ("0" * 64)) if r["kind"] == "round" else r for r in rows]
+    (rev / "manifest.jsonl").write_text("\n".join(json.dumps(r) for r in bad_idx) + "\n", encoding="utf-8")
+    with pytest.raises(lane_bus.BusError, match="index_tree"):
+        lane_bus._validate_astra_receipts(repo, todo, 1, base, head, [r["jobId"] for r in rows])
+
+    # 3) Pre-flag historical receipt naming unverified README.md (no generated_only_dirty key) is refused.
+    unverified = []
+    for r in rows:
+        nr = dict(r)
+        nr.pop("generated_only_dirty", None)
+        unverified.append(nr)
+    (rev / "manifest.jsonl").write_text("\n".join(json.dumps(r) for r in unverified) + "\n", encoding="utf-8")
+    with pytest.raises(lane_bus.BusError, match="uncommitted changes"):
+        lane_bus._validate_astra_receipts(repo, todo, 1, base, head, [r["jobId"] for r in rows])
+

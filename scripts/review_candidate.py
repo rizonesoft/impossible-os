@@ -289,23 +289,20 @@ def _classify_dirty(top, status, head):
     all_paths = sorted({os.fsdecode(rec[3:]) for rec in records if len(rec) > 3})
     overflow = len(all_paths) > DIRTY_CAP
     dirty_paths = all_paths[:DIRTY_CAP]
-    if not records or overflow or head == EMPTY_TREE:
+    if not records or overflow or head == EMPTY_TREE or untracked:
         return dirty_paths, overflow, False
-    # Untracked files are allowed only if every one is a pure generated file (never README.md or arbitrary files).
-    for rel in untracked:
-        if not generated_files.is_pure_generated_path(os.fsdecode(rel)):
-            return dirty_paths, overflow, False
     need_readme = False
     for rec in records:
-        if len(rec) <= 3 or rec[:3] == b"?? ":
-            continue
-        # Any staged divergence from HEAD (rec[0] != ' ') disqualifies generated-only classification.
-        if rec[:1] != b" ":
+        if len(rec) <= 3:
+            return dirty_paths, overflow, False
+        # Only unstaged regular modifications (` M`) are eligible: reject staged divergence,
+        # deletions (` D`), type changes (` T`), renames, or unmerged states.
+        if rec[:3] != b" M ":
             return dirty_paths, overflow, False
         path = os.fsdecode(rec[3:])
         if generated_files.is_pure_generated_path(path):
             continue
-        if path == "README.md" and rec[1:2] == b"M":
+        if path == "README.md":
             need_readme = True
             continue
         return dirty_paths, overflow, False
