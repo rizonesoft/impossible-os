@@ -218,6 +218,7 @@ struct queued_key_event {
     uint8_t          has_target;
     int32_t          target_window;
     uint32_t         target_gen;
+    uint32_t         target_focus_rev;
 };
 
 static struct queued_key_event s_key_evt_ring[KEY_EVENT_QUEUE_SIZE];
@@ -232,13 +233,15 @@ int input_push_key_event(const struct key_event *ev)
     uint64_t flags;
     int32_t target_window = -1;
     uint32_t target_gen = 0;
+    uint32_t target_focus_rev = 0;
 
     if (!ev)
         return -1;
 
-    /* Capture focused window handle + generation at ingestion so deferred
-     * dispatch on a live desktop cannot cross a mouse focus transition. */
-    wm_snapshot_focused_target(&target_window, &target_gen);
+    /* Capture focused window handle, generation, and input-focus revision at
+     * ingestion so deferred dispatch on a live desktop cannot cross any window,
+     * control focus, or textbox caret transition. */
+    wm_snapshot_focused_target(&target_window, &target_gen, &target_focus_rev);
 
     spin_lock_irqsave(&s_key_evt_lock, &flags);
     if (s_key_evt_count >= KEY_EVENT_QUEUE_SIZE) {
@@ -246,10 +249,11 @@ int input_push_key_event(const struct key_event *ev)
         spin_unlock_irqrestore(&s_key_evt_lock, flags);
         return -1;
     }
-    s_key_evt_ring[s_key_evt_head].ev            = *ev;
-    s_key_evt_ring[s_key_evt_head].has_target    = 1u;
-    s_key_evt_ring[s_key_evt_head].target_window = target_window;
-    s_key_evt_ring[s_key_evt_head].target_gen    = target_gen;
+    s_key_evt_ring[s_key_evt_head].ev               = *ev;
+    s_key_evt_ring[s_key_evt_head].has_target       = 1u;
+    s_key_evt_ring[s_key_evt_head].target_window    = target_window;
+    s_key_evt_ring[s_key_evt_head].target_gen       = target_gen;
+    s_key_evt_ring[s_key_evt_head].target_focus_rev = target_focus_rev;
     s_key_evt_head = (s_key_evt_head + 1u) % KEY_EVENT_QUEUE_SIZE;
     s_key_evt_count++;
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
@@ -259,7 +263,8 @@ int input_push_key_event(const struct key_event *ev)
 int input_pop_key_event_targeted(struct key_event *out,
                                  uint8_t *out_has_target,
                                  int32_t *out_target_window,
-                                 uint32_t *out_target_gen)
+                                 uint32_t *out_target_gen,
+                                 uint32_t *out_focus_rev)
 {
     uint64_t flags;
 
@@ -278,6 +283,8 @@ int input_pop_key_event_targeted(struct key_event *out,
         *out_target_window = s_key_evt_ring[s_key_evt_tail].target_window;
     if (out_target_gen)
         *out_target_gen = s_key_evt_ring[s_key_evt_tail].target_gen;
+    if (out_focus_rev)
+        *out_focus_rev = s_key_evt_ring[s_key_evt_tail].target_focus_rev;
     s_key_evt_tail = (s_key_evt_tail + 1u) % KEY_EVENT_QUEUE_SIZE;
     s_key_evt_count--;
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
@@ -287,7 +294,8 @@ int input_pop_key_event_targeted(struct key_event *out,
 int input_pop_key_event(struct key_event *out)
 {
     return input_pop_key_event_targeted(out, (uint8_t *)0,
-                                        (int32_t *)0, (uint32_t *)0);
+                                        (int32_t *)0, (uint32_t *)0,
+                                        (uint32_t *)0);
 }
 
 uint32_t input_key_queue_pending(void)
@@ -502,7 +510,6 @@ static void kb_process_scancode(uint8_t scancode, int allow_bugcheck)
             case 0x50: c = (char)KEY_DOWN;  break;
             case 0x4B: c = (char)KEY_LEFT;  break;
             case 0x4D: c = (char)KEY_RIGHT; break;
-            case 0x53: c = (char)0x7F;      break; /* Delete -> ctrl_handle_key */
             default: break;
             }
         }
@@ -890,7 +897,7 @@ void keyboard_inject_hid_key(uint8_t usage, uint8_t hid_modifiers)
         case 0x49: sc = 0x52; ext = 1u; break; /* Insert */
         case 0x4A: sc = 0x47; ext = 1u; break; /* Home */
         case 0x4B: sc = 0x49; ext = 1u; break; /* PageUp */
-        case 0x4C: sc = 0x53; ext = 1u; c = (char)0x7F; break; /* Delete */
+        case 0x4C: sc = 0x53; ext = 1u; break; /* Delete (translated for controls only) */
         case 0x4D: sc = 0x4F; ext = 1u; break; /* End */
         case 0x4E: sc = 0x51; ext = 1u; break; /* PageDown */
         case 0x4F: sc = 0x4D; ext = 1u; c = (char)KEY_RIGHT; break;

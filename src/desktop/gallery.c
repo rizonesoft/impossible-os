@@ -12,6 +12,7 @@
 
 #include "desktop/gallery.h"
 #include "desktop/controls.h"
+#include "desktop/terminal.h"
 #include "desktop/wm.h"
 #include "font_mgr.h"
 #include "gfx.h"
@@ -162,6 +163,10 @@ void gallery_open(void)
                                    0xFF9B9B9B);
 
     gallery_created = 1;
+    /* Preserve initial keyboard focus on an already-open Command Prompt so
+     * post-boot typing reaches the shell immediately without an extra click. */
+    if (terminal_is_open() && terminal_get_handle() >= 0)
+        wm_focus_window(terminal_get_handle());
     wm_mark_dirty();
 
     klog(LOG_INFO, "GALLERY", "Control Gallery opened");
@@ -220,6 +225,14 @@ int gallery_handle_key(char key)
         return 0;
 
     return ctrl_handle_key(gallery_handle, key);
+}
+
+void gallery_on_window_destroyed(int handle)
+{
+    if (handle >= 0 && gallery_handle == handle) {
+        gallery_handle = -1;
+        gallery_created = 0;
+    }
 }
 
 int gallery_is_open(void)

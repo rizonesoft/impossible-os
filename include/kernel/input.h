@@ -61,12 +61,13 @@ int input_push_key_event(const struct key_event *ev);
 int input_pop_key_event(struct key_event *out);
 
 /* Pop the oldest key event along with the ingestion-time focused window
- * target snapshot (handle + generation) captured when the key was enqueued.
- * Returns 1 if popped, 0 if empty or out is NULL. */
+ * target snapshot (handle, generation, and input-focus revision) captured
+ * when the key was enqueued. Returns 1 if popped, 0 if empty or out is NULL. */
 int input_pop_key_event_targeted(struct key_event *out,
                                  uint8_t *out_has_target,
                                  int32_t *out_target_window,
-                                 uint32_t *out_target_gen);
+                                 uint32_t *out_target_gen,
+                                 uint32_t *out_focus_rev);
 
 /* Return the number of key events currently queued. IRQ-safe. */
 uint32_t input_key_queue_pending(void);

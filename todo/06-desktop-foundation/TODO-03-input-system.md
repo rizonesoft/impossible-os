@@ -78,8 +78,8 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
 - [/] Keyboard ISR builds `key_event` and pushes to event queue
   - Both PS/2 `kb_process_scancode()` (make + break + `0xE0` arrows) and USB HID `keyboard_inject_hid_key()` (via `hid_usage_to_set1[]` + arrows) push `struct key_event` into the IRQ-safe 64-entry ring buffer (`input_push_key_event()`); HID break events remain scoped to `01-boot-platform/TODO-17 §7`.
 - [/] `input_dispatch(key_event)`: global hotkeys → WM → focused window → focused control → terminal
-  - Implemented in `src/desktop/wm.c` with `input_set_hotkey_handler()` hook for §4, focused-control dispatch (`ctrl_handle_key()`), focused-terminal routing (with `terminal_on_window_destroyed()` clearing stale `term_handle`), and no-WM console/headless fallback (`keyboard_console_push()`).
-  - Drained via `input_drain_key_events()` from `wm_needs_redraw()` / `wm_process_pending_closes()` (before `wm_handle_mouse()`) and on demand from `terminal_trygetchar()` / `keyboard_trygetchar()` in headless and pre-desktop modes.
+  - Implemented in `src/desktop/wm.c` under `s_dispatch_lock` with `input_set_hotkey_handler()` hook for §4, focused-control dispatch (`ctrl_handle_key()`, with extended Delete translated to `0x7F` for controls only), focused-terminal routing (`terminal_on_window_destroyed()` + `gallery_on_window_destroyed()` + `ctrl_destroy_all()` during `closing` teardown), and explicit non-live-desktop fallback (`keyboard_console_push()` / headless terminal).
+  - Drained exclusively from pre-render `wm_needs_redraw()` on a live desktop (with ingestion-time `(window, generation, focus_rev)` validation), and on demand via `input_drain_key_events_on_demand()` from `terminal_trygetchar()` / `keyboard_trygetchar()` in non-live headless/boot/test modes.
 - [/] If no consumer handles the event, drop it
   - Key releases (`pressed == 0`), non-character keys, and unhandled keys on a non-terminal focused window (e.g. Enter in a gallery textbox) return 0 and never leak to a background terminal or console ring.
 - [/] Commit
@@ -101,7 +101,7 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
 - [/] Terminal fallback can submit input from another window
   - P2, plan pass at `6a1376866`, `todo/06-desktop-foundation/TODO-03-input-system.md:78-79`
   - Recommendation: Define terminal eligibility using live window ownership and focus. Preserve the no-WM test harness explicitly. Test that Enter and other unhandled control keys cannot reach a background terminal.
-  - Implemented: when a WM window is focused (`focused >= 0`), `input_dispatch()` delivers to `terminal_key_input()` only when `terminal_is_open() && terminal_get_handle() == focused` (with `terminal_on_window_destroyed()` clearing `term_handle` on close) and drops unhandled keys on other focused windows; no-WM fallback (`focused < 0`) preserves `terminal_test_force_open()` and early console.
+  - Implemented: on a live desktop (`s_live_desktop == 1`), `input_dispatch()` delivers to `terminal_key_input()` only when `terminal_is_open() && terminal_get_handle() == focused` and drops unhandled or unfocused keys (with `wm_destroy_window()` promoting the top surviving window and retiring controls/terminal/gallery handles); non-live headless/boot/test modes explicitly fall back to `terminal_key_input()` or `keyboard_console_push()`.
 - [/] Deferring Ctrl+C changes which process group receives SIGINT
   - P2, plan pass at `6a1376866`, `todo/06-desktop-foundation/TODO-03-input-system.md:77-78`
   - Recommendation: Keep the existing IRQ-safe Ctrl+C handling at ingestion, or preserve the original foreground target with appropriate lifetime protection. Cover foreground changes between enqueue and dispatch for both keyboard sources.

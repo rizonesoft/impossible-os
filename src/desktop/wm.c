@@ -22,6 +22,7 @@
 
 #include "desktop/wm.h"
 #include "desktop/controls.h"
+#include "desktop/gallery.h"
 #include "desktop/terminal.h"
 #include "kernel/drivers/framebuffer.h"
 #include "kernel/drivers/keyboard.h"
@@ -53,6 +54,7 @@ static volatile uint8_t needs_redraw = 1;
 static volatile int pending_close_handle = -1;
 static uint32_t pending_close_gen = 0;
 static uint32_t s_next_window_gen = 0;
+static uint32_t s_input_focus_rev = 0;
 static spinlock_t s_close_lock = SPINLOCK_INIT;
 static spinlock_t s_dispatch_lock = SPINLOCK_INIT;
 static volatile uint8_t s_live_desktop = 0;
@@ -130,11 +132,16 @@ static inline void mark_dirty(void) { wm_mark_dirty(); }
 
 int wm_needs_redraw(void)
 {
+    uint64_t dflags;
+
     /* Live compositor_run() is the sole caller of wm_needs_redraw(). Claim
-     * exclusive desktop input ownership here and drain queued keyboard events
-     * BEFORE wm_handle_mouse() and gallery_render() so textbox edits render
-     * on the same frame and stdin readers cannot race control mutation. */
+     * exclusive desktop input ownership under s_dispatch_lock so an in-flight
+     * on-demand stdin drain cannot overlap the transition, then drain queued
+     * keyboard events BEFORE wm_handle_mouse() and gallery_render(). */
+    spin_lock_irqsave(&s_dispatch_lock, &dflags);
     __atomic_store_n(&s_live_desktop, 1u, __ATOMIC_RELEASE);
+    spin_unlock_irqrestore(&s_dispatch_lock, dflags);
+
     input_drain_key_events();
     if (__atomic_load_n(&pending_close_handle, __ATOMIC_ACQUIRE) >= 0)
         return 1;
@@ -339,6 +346,7 @@ static void wm_finish_destroy_slot(int handle)
     gfx_surface_destroy_ex(&w->client);
     gfx_surface_destroy_ex(&w->shadow.mask);
     terminal_on_window_destroyed(handle);
+    gallery_on_window_destroyed(handle);
 
     spin_lock_irqsave(&s_close_lock, &cflags);
     w->flags &= ~WM_FLAG_FOCUSED;
@@ -357,6 +365,7 @@ static void wm_finish_destroy_slot(int handle)
         if (best >= 0)
             windows[best].flags |= WM_FLAG_FOCUSED;
         focused_window = best;
+        s_input_focus_rev++;
     }
     spin_unlock_irqrestore(&s_close_lock, cflags);
 
@@ -473,8 +482,10 @@ void wm_focus_window(int handle)
         windows[handle].active && !windows[handle].closing) {
         windows[handle].flags |= WM_FLAG_FOCUSED;
         focused_window = handle;
+        s_input_focus_rev++;
     } else if (handle < 0) {
         focused_window = -1;
+        s_input_focus_rev++;
     }
     spin_unlock_irqrestore(&s_close_lock, cflags);
 
@@ -677,11 +688,22 @@ void wm_frame_stats_reset_for_test(void)
 }
 #endif
 
-void wm_snapshot_focused_target(int32_t *out_handle, uint32_t *out_gen)
+void wm_bump_input_focus_rev(void)
+{
+    uint64_t cflags;
+
+    spin_lock_irqsave(&s_close_lock, &cflags);
+    s_input_focus_rev++;
+    spin_unlock_irqrestore(&s_close_lock, cflags);
+}
+
+void wm_snapshot_focused_target(int32_t *out_handle, uint32_t *out_gen,
+                                uint32_t *out_focus_rev)
 {
     uint64_t cflags;
     int32_t h = -1;
     uint32_t gen = 0;
+    uint32_t rev;
 
     spin_lock_irqsave(&s_close_lock, &cflags);
     if (focused_window >= 0 && focused_window < WM_MAX_WINDOWS &&
@@ -689,10 +711,12 @@ void wm_snapshot_focused_target(int32_t *out_handle, uint32_t *out_gen)
         h = (int32_t)focused_window;
         gen = windows[focused_window].generation;
     }
+    rev = s_input_focus_rev;
     spin_unlock_irqrestore(&s_close_lock, cflags);
 
     if (out_handle) *out_handle = h;
     if (out_gen) *out_gen = gen;
+    if (out_focus_rev) *out_focus_rev = rev;
 }
 
 void wm_close_focused_window(void)
@@ -747,7 +771,11 @@ int wm_process_pending_closes(void)
 
 void input_set_live_desktop(int live)
 {
+    uint64_t dflags;
+
+    spin_lock_irqsave(&s_dispatch_lock, &dflags);
     __atomic_store_n(&s_live_desktop, live ? 1u : 0u, __ATOMIC_RELEASE);
+    spin_unlock_irqrestore(&s_dispatch_lock, dflags);
 }
 
 int input_is_live_desktop(void)
@@ -763,12 +791,21 @@ void input_set_hotkey_handler(input_hotkey_fn fn)
 static int input_dispatch_core(struct key_event ev,
                                uint8_t has_target,
                                int32_t target_window,
-                               uint32_t target_gen)
+                               uint32_t target_gen,
+                               uint32_t target_focus_rev)
 {
     input_hotkey_fn hk;
     int32_t focused = -1;
     uint32_t focused_gen = 0;
+    uint32_t cur_focus_rev = 0;
     uint8_t live = __atomic_load_n(&s_live_desktop, __ATOMIC_ACQUIRE);
+    char ctrl_char = ev.ascii;
+
+    /* Preserve extended Delete (PS/2 E0 53 / USB 0x4C) as ascii=0 so Command
+     * Prompt never mistakes Delete for Backspace (0x7F); translate it to 0x7F
+     * ONLY for ctrl_handle_key() textbox mid-string deletion. */
+    if (ev.pressed && ev.extended && ev.scancode == 0x53u && ctrl_char == 0)
+        ctrl_char = (char)0x7F;
 
     /* Stage 1: Global hotkeys (extensible hook for section 4 + built-in
      * Alt+F4 and Ctrl+C for direct/synthetic callers). */
@@ -787,20 +824,20 @@ static int input_dispatch_core(struct key_event ev,
         return 1;
     }
 
-    wm_snapshot_focused_target(&focused, &focused_gen);
+    wm_snapshot_focused_target(&focused, &focused_gen, &cur_focus_rev);
 
     if (live) {
-        /* Live desktop: never let a queued key cross a mouse focus transition
-         * or leak into a background terminal when no window has focus. */
+        /* Live desktop: never let a queued key cross a window focus, control
+         * focus, or textbox caret transition, or leak when no window has focus. */
         if (has_target) {
             if (target_window < 0 || focused != target_window ||
-                focused_gen != target_gen)
+                focused_gen != target_gen || cur_focus_rev != target_focus_rev)
                 return 0;
         }
         if (focused < 0)
             return 0;
 
-        if (ev.pressed && ev.ascii != 0 && ctrl_handle_key(focused, ev.ascii))
+        if (ev.pressed && ctrl_char != 0 && ctrl_handle_key(focused, ctrl_char))
             return 1;
 
         if (terminal_is_open() && terminal_get_handle() == focused) {
@@ -817,8 +854,8 @@ static int input_dispatch_core(struct key_event ev,
      * pre-desktop tests): allow a focused control to consume printable/delete
      * input if present, otherwise deliver to the open terminal (covering
      * boot_desktop's Gallery-over-Terminal headless layout) or console ring. */
-    if (focused >= 0 && ev.pressed && ev.ascii != 0 &&
-        ctrl_handle_key(focused, ev.ascii))
+    if (focused >= 0 && ev.pressed && ctrl_char != 0 &&
+        ctrl_handle_key(focused, ctrl_char))
         return 1;
 
     if (ev.pressed && ev.ascii != 0) {
@@ -839,38 +876,55 @@ int input_dispatch(struct key_event ev)
     int rc;
 
     spin_lock_irqsave(&s_dispatch_lock, &dflags);
-    rc = input_dispatch_core(ev, 0u, -1, 0u);
+    rc = input_dispatch_core(ev, 0u, -1, 0u, 0u);
     spin_unlock_irqrestore(&s_dispatch_lock, dflags);
     return rc;
 }
 
-int input_drain_key_events(void)
+static int input_drain_key_events_locked(void)
 {
     struct key_event ev;
     uint8_t has_target = 0;
     int32_t target_window = -1;
     uint32_t target_gen = 0;
-    uint64_t dflags;
+    uint32_t target_focus_rev = 0;
     int count = 0;
+
+    while (input_pop_key_event_targeted(&ev, &has_target, &target_window,
+                                        &target_gen, &target_focus_rev)) {
+        (void)input_dispatch_core(ev, has_target, target_window,
+                                  target_gen, target_focus_rev);
+        count++;
+    }
+    return count;
+}
+
+int input_drain_key_events(void)
+{
+    uint64_t dflags;
+    int count;
 
     /* Serialize pop + dispatch under s_dispatch_lock so preemption or SMP
      * callers can never interleave ctrl_handle_key() mutations or reverse
      * FIFO delivery order. */
     spin_lock_irqsave(&s_dispatch_lock, &dflags);
-    while (input_pop_key_event_targeted(&ev, &has_target,
-                                        &target_window, &target_gen)) {
-        (void)input_dispatch_core(ev, has_target, target_window, target_gen);
-        count++;
-    }
+    count = input_drain_key_events_locked();
     spin_unlock_irqrestore(&s_dispatch_lock, dflags);
     return count;
 }
 
 int input_drain_key_events_on_demand(void)
 {
-    if (__atomic_load_n(&s_live_desktop, __ATOMIC_ACQUIRE))
-        return 0;
-    return input_drain_key_events();
+    uint64_t dflags;
+    int count = 0;
+
+    /* Validate non-live eligibility under s_dispatch_lock so a concurrent
+     * compositor takeover cannot overlap an unrestricted on-demand drain. */
+    spin_lock_irqsave(&s_dispatch_lock, &dflags);
+    if (!__atomic_load_n(&s_live_desktop, __ATOMIC_ACQUIRE))
+        count = input_drain_key_events_locked();
+    spin_unlock_irqrestore(&s_dispatch_lock, dflags);
+    return count;
 }
 
 #ifdef KERNEL_TESTS
@@ -956,6 +1010,7 @@ void wm_test_set_focused(int handle)
         windows[i].flags &= ~WM_FLAG_FOCUSED;
     windows[handle].flags |= WM_FLAG_FOCUSED;
     focused_window = handle;
+    s_input_focus_rev++;
     spin_unlock_irqrestore(&s_close_lock, cflags);
 }
 

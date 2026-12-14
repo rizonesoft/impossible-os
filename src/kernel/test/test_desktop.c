@@ -2422,7 +2422,7 @@ static void test_input_dispatch_focus_isolation_and_hid(void)
     keyboard_reset_state();
     wm_test_reset();
     terminal_test_force_close();
-    terminal_set_shell_active(0);
+    terminal_clear_shell_pid(0);
     ctrl_init();
 
     /* 1. Headless boot ordering (live_desktop == 0): Terminal open, Gallery on
@@ -2459,7 +2459,10 @@ static void test_input_dispatch_focus_isolation_and_hid(void)
     TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
                    "background terminal did not receive textbox characters");
 
-    /* Physical Delete (PS/2 E0 53 and USB HID 0x4C) both produce 0x7F */
+    /* Physical Delete (PS/2 E0 53 and USB HID 0x4C) both preserve extended
+     * scancode 0x53 with ascii=0 (so Command Prompt never mistakes Delete for
+     * Backspace), while input_dispatch translates it to 0x7F for focused
+     * textboxes only. */
     {
         struct key_event dev;
         keyboard_inject_scancode(0xE0);
@@ -2467,13 +2470,40 @@ static void test_input_dispatch_focus_isolation_and_hid(void)
         TEST_ASSERT_EQ((uint64_t)input_pop_key_event(&dev), (uint64_t)1, "pop PS/2 Delete");
         TEST_ASSERT_EQ((uint64_t)dev.scancode, (uint64_t)0x53, "PS/2 Delete scancode == 0x53");
         TEST_ASSERT_EQ((uint64_t)dev.extended, (uint64_t)1, "PS/2 Delete extended == 1");
-        TEST_ASSERT_EQ((uint64_t)(uint8_t)dev.ascii, (uint64_t)0x7F, "PS/2 Delete ascii == 0x7F");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)dev.ascii, (uint64_t)0, "PS/2 Delete ascii == 0");
 
         keyboard_inject_hid_key(0x4C, 0x00); /* USB Delete */
         TEST_ASSERT_EQ((uint64_t)input_pop_key_event(&dev), (uint64_t)1, "pop USB Delete");
         TEST_ASSERT_EQ((uint64_t)dev.scancode, (uint64_t)0x53, "USB Delete scancode == 0x53");
         TEST_ASSERT_EQ((uint64_t)dev.extended, (uint64_t)1, "USB Delete extended == 1");
-        TEST_ASSERT_EQ((uint64_t)(uint8_t)dev.ascii, (uint64_t)0x7F, "USB Delete ascii == 0x7F");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)dev.ascii, (uint64_t)0, "USB Delete ascii == 0");
+
+        /* Mid-string textbox deletion via USB Delete: set text "ab", click
+         * left edge to move cursor to 0, send USB Delete -> "b" */
+        ctrl_set_text(h_box, tb_id, "ab");
+        ctrl_handle_mouse(h_box, 12, 18, 1); /* press at left edge -> cursor_pos 0 */
+        ctrl_handle_mouse(h_box, 12, 18, 0); /* release */
+        keyboard_inject_hid_key(0x4C, 0x00);
+        (void)input_drain_key_events();
+        tb_text = ctrl_get_text(h_box, tb_id);
+        TEST_ASSERT(tb_text != (const char *)0 && tb_text[0] == 'b' && tb_text[1] == '\0',
+                    "USB Delete removed character under cursor in focused textbox");
+        /* Restore "ab" for subsequent assertions */
+        ctrl_set_text(h_box, tb_id, "ab");
+    }
+
+    /* Key queued before a control focus change is DROPPED (focus_rev mismatch) */
+    {
+        int tb_id2 = ctrl_create_textbox(h_box, 10, 44, 160, 24);
+        TEST_ASSERT(tb_id2 >= 0, "created second textbox in same window");
+        ctrl_set_focus(h_box, tb_id);
+        keyboard_inject_hid_key(0x06, 0x00); /* 'c' queued while tb_id focused */
+        ctrl_set_focus(h_box, tb_id2);       /* control focus changes in same window */
+        (void)input_drain_key_events();
+        tb_text = ctrl_get_text(h_box, tb_id2);
+        TEST_ASSERT(tb_text != (const char *)0 && tb_text[0] == '\0',
+                    "key queued before control focus switch did not land in new textbox");
+        ctrl_set_focus(h_box, tb_id);
     }
 
     /* Unhandled Enter on focused textbox is DROPPED, never submitted to background terminal */
@@ -2516,8 +2546,9 @@ static void test_input_dispatch_focus_isolation_and_hid(void)
         {
             int32_t cur_h = -1;
             uint32_t cur_gen = 0;
+            uint32_t cur_rev = 0;
             wm_test_set_focused(h_reused_box);
-            wm_snapshot_focused_target(&cur_h, &cur_gen);
+            wm_snapshot_focused_target(&cur_h, &cur_gen, &cur_rev);
             TEST_ASSERT_EQ((uint64_t)cur_h, (uint64_t)h_reused_box,
                            "snapshot captured reused slot handle");
             wm_test_set_pending_close(h_reused_box, cur_gen - 1u);
@@ -2541,12 +2572,32 @@ static void test_input_dispatch_focus_isolation_and_hid(void)
                        "unfocused live desktop drops key instead of leaking to background terminal");
     }
 
-    /* Shell ownership persists across window destruction so reopen reattaches */
-    terminal_set_shell_active(1);
-    terminal_on_window_destroyed(0);
-    TEST_ASSERT_EQ((uint64_t)terminal_has_active_shell(), (uint64_t)1,
-                   "active shell ownership persists across terminal window close");
-    terminal_set_shell_active(0);
+    /* Shell launch claim/release and exit recovery */
+    terminal_clear_shell_pid(0);
+    TEST_ASSERT_EQ((uint64_t)terminal_has_active_shell(), (uint64_t)0,
+                   "no active shell initially");
+    TEST_ASSERT_EQ((uint64_t)terminal_try_claim_shell_launch(), (uint64_t)1,
+                   "first shell launch claim succeeds");
+    TEST_ASSERT_EQ((uint64_t)terminal_try_claim_shell_launch(), (uint64_t)0,
+                   "second concurrent shell launch claim is rejected");
+    terminal_release_shell_launch();
+    TEST_ASSERT_EQ((uint64_t)terminal_has_active_shell(), (uint64_t)0,
+                   "failed launch release allows relaunch");
+
+    /* Delete on focused terminal is NOT delivered as Backspace (0x7F) */
+    {
+        struct key_event del_ev;
+        del_ev.scancode = 0x53;
+        del_ev.ascii = 0;
+        del_ev.modifiers = 0;
+        del_ev.pressed = 1;
+        del_ev.extended = 1;
+        input_set_live_desktop(0);
+        TEST_ASSERT_EQ((uint64_t)input_dispatch(del_ev), (uint64_t)0,
+                       "extended Delete is not delivered as Backspace to terminal");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
+                       "terminal ring stays empty after Delete");
+    }
 
     wm_test_reset();
     terminal_test_force_close();

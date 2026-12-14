@@ -226,10 +226,16 @@ int wm_get_window_rect(int handle, int32_t *x, int32_t *y,
  * drained from thread context. */
 void wm_close_focused_window(void);
 
-/* IRQ-safe snapshot of the currently focused window handle and its monotonic
- * generation (or handle=-1, gen=0 when no active non-closing window has focus).
- * Captured at key ingestion so deferred dispatch cannot cross a focus change. */
-void wm_snapshot_focused_target(int32_t *out_handle, uint32_t *out_gen);
+/* IRQ-safe snapshot of the currently focused window handle, its monotonic
+ * generation, and the global input-focus revision (bumped on window focus,
+ * control focus, and textbox caret transitions). Captured at key ingestion
+ * so deferred dispatch cannot cross any window, control, or caret transition. */
+void wm_snapshot_focused_target(int32_t *out_handle, uint32_t *out_gen,
+                                uint32_t *out_focus_rev);
+
+/* Bump the global input-focus revision (called on control focus or caret
+ * changes so in-flight queued keys from before the click are invalidated). */
+void wm_bump_input_focus_rev(void);
 
 /* Drain the pending-close queue in thread context and destroy any
  * window whose close was requested since the last drain. Called once

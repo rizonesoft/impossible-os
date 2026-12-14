@@ -12,6 +12,7 @@
 #include "kernel/types.h"
 #include "kernel/klog.h"
 #include "kernel/main/shell_loader.h"
+#include "desktop/terminal.h"
 #include "kernel/sched/task.h"
 #include "kernel/mm/heap.h"
 #include "kernel/exec.h"       /* EXEC_KMALLOC_STAGE_MAX -- heap staging cap */
@@ -23,15 +24,22 @@ void shell_loader_func(void)
     uint8_t *buf;
     uint64_t fsize;
     int nread;
+    struct task *cur = task_current();
+    uint32_t my_pid = cur ? cur->pid : 0u;
+
+    if (my_pid != 0u)
+        terminal_set_shell_pid(my_pid);
 
     if (!vfs_is_mounted('C')) {
         klog(LOG_WARN, "cmd", "C:\\ not mounted");
+        terminal_clear_shell_pid(my_pid);
         return;
     }
 
     file = vfs_open("C:\\cmd.exe", VFS_O_READ);
     if (!file) {
         klog(LOG_WARN, "cmd", "cmd.exe not found on C:\\");
+        terminal_clear_shell_pid(my_pid);
         return;
     }
 
@@ -60,6 +68,7 @@ void shell_loader_func(void)
         klog(LOG_WARN, "cmd", "cmd.exe size %u out of range (1..%u)",
              fsize, (uint64_t)EXEC_KMALLOC_STAGE_MAX);
         vfs_close(file);
+        terminal_clear_shell_pid(my_pid);
         return;
     }
 
@@ -67,6 +76,7 @@ void shell_loader_func(void)
     if (!buf) {
         klog(LOG_ERROR, "cmd", "cannot allocate buffer");
         vfs_close(file);
+        terminal_clear_shell_pid(my_pid);
         return;
     }
 
@@ -76,6 +86,7 @@ void shell_loader_func(void)
         klog(LOG_ERROR, "cmd", "short read (%d of %u bytes)",
              (int64_t)nread, fsize);
         kfree(buf);
+        terminal_clear_shell_pid(my_pid);
         return;
     }
 
@@ -94,6 +105,7 @@ void shell_loader_func(void)
         task_exec_staging_release(&st);   /* no-op when task_exec released */
         if (erc < 0) {
             klog(LOG_ERROR, "cmd", "exec failed");
+            terminal_clear_shell_pid(my_pid);
             /* Past task_exec's commit point the shell image is gone; this task
              * must not continue as if it still had one. */
             if (erc == TASK_EXEC_IMAGE_DESTROYED)

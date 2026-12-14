@@ -28,10 +28,14 @@ void terminal_close(void);
  * close button or Alt+F4) so `term_handle` is never left stale. */
 void terminal_on_window_destroyed(int handle);
 
-/* Track whether a live shell session is already attached to the terminal ring
- * so reopening the window reattaches instead of spawning a competing reader. */
+/* Track the live shell task owning the terminal input ring so reopening
+ * reattaches the existing shell (preserving its screen/session), while
+ * process exit or launch failure cleanly allows a fresh shell launch. */
 int terminal_has_active_shell(void);
-void terminal_set_shell_active(int active);
+void terminal_set_shell_pid(uint32_t pid);
+void terminal_clear_shell_pid(uint32_t pid);
+int terminal_try_claim_shell_launch(void);
+void terminal_release_shell_launch(void);
 
 /* Is a terminal window currently open? */
 int terminal_is_open(void);

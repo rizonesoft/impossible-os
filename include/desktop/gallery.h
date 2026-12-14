@@ -28,3 +28,7 @@ int gallery_handle_key(char key);
 
 /* Check if the gallery window is currently open */
 int gallery_is_open(void);
+
+/* Notify the gallery that WM window `handle` was destroyed so a reused
+ * window slot is never overwritten by gallery_render(). */
+void gallery_on_window_destroyed(int handle);

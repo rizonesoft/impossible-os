@@ -834,6 +834,7 @@ int ctrl_handle_mouse(int window_handle, int32_t cx, int32_t cy,
 
                 /* Set focus */
                 cw->focused_id = c->id;
+                wm_bump_input_focus_rev();
 
                 /* Update focus state for all controls */
                 {
@@ -880,6 +881,7 @@ int ctrl_handle_mouse(int window_handle, int32_t cx, int32_t cy,
                     if (char_pos > c->data.textbox.text_len)
                         char_pos = c->data.textbox.text_len;
                     c->data.textbox.cursor_pos = char_pos;
+                    wm_bump_input_focus_rev();
                     wm_mark_dirty();
                     break;
                 }
@@ -1165,6 +1167,7 @@ void ctrl_set_focus(int window_handle, int ctrl_id)
         return;
 
     cw->focused_id = ctrl_id;
+    wm_bump_input_focus_rev();
 
     for (i = 0; i < cw->count; i++) {
         if (cw->controls[i].id == ctrl_id)
