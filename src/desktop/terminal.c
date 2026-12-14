@@ -24,6 +24,7 @@
 
 /* Text buffer */
 static char     term_cells[TERM_ROWS][TERM_COLS];
+static uint8_t  term_row_wrapped[TERM_ROWS];
 static int      cursor_row;
 static int      cursor_col;
 
@@ -96,9 +97,12 @@ static void term_memcpy(void *dst, const void *src, uint64_t n)
 static void scroll_up(void)
 {
     int r;
-    for (r = 0; r < TERM_ROWS - 1; r++)
+    for (r = 0; r < TERM_ROWS - 1; r++) {
         term_memcpy(term_cells[r], term_cells[r + 1], TERM_COLS);
+        term_row_wrapped[r] = term_row_wrapped[r + 1];
+    }
     term_memset(term_cells[TERM_ROWS - 1], ' ', TERM_COLS);
+    term_row_wrapped[TERM_ROWS - 1] = 0u;
 }
 
 /* ---- Lifecycle ---- */
@@ -276,9 +280,11 @@ int terminal_open(void)
         if (!reattach) {
             /* Fresh session (or degraded console-to-window handover): clear text
              * buffer and reset input session before publishing term_handle. */
-            for (r = 0; r < TERM_ROWS; r++)
+            for (r = 0; r < TERM_ROWS; r++) {
+                term_row_wrapped[r] = 0u;
                 for (c = 0; c < TERM_COLS; c++)
                     term_cells[r][c] = ' ';
+            }
             cursor_row = 0;
             cursor_col = 0;
             term_reset_input_session();
@@ -447,6 +453,8 @@ void terminal_putchar(char c)
 
     switch (c) {
     case '\n':
+        if (cursor_row >= 0 && cursor_row < TERM_ROWS)
+            term_row_wrapped[cursor_row] = 0u;
         cursor_col = 0;
         cursor_row++;
         break;
@@ -460,6 +468,13 @@ void terminal_putchar(char c)
             cursor_col--;
             if (cursor_row >= 0 && cursor_row < TERM_ROWS)
                 term_cells[cursor_row][cursor_col] = ' ';
+        } else if (cursor_row > 0 && term_row_wrapped[cursor_row - 1]) {
+            /* Step back across a soft-wrapped row boundary without crossing
+             * hard newlines (preserving the shell prompt boundary). */
+            term_row_wrapped[cursor_row - 1] = 0u;
+            cursor_row--;
+            cursor_col = TERM_COLS - 1;
+            term_cells[cursor_row][cursor_col] = ' ';
         }
         break;
 
@@ -467,6 +482,8 @@ void terminal_putchar(char c)
         /* Tab to next 4-char boundary */
         cursor_col = (cursor_col + 4) & ~3;
         if (cursor_col >= TERM_COLS) {
+            if (cursor_row >= 0 && cursor_row < TERM_ROWS)
+                term_row_wrapped[cursor_row] = 1u;
             cursor_col = 0;
             cursor_row++;
         }
@@ -475,6 +492,8 @@ void terminal_putchar(char c)
     default:
         if (c >= 32 && c <= 126) {
             if (cursor_col >= TERM_COLS) {
+                if (cursor_row >= 0 && cursor_row < TERM_ROWS)
+                    term_row_wrapped[cursor_row] = 1u;
                 cursor_col = 0;
                 cursor_row++;
             }
@@ -515,12 +534,13 @@ void terminal_puts(const char *s, int len)
 
 /* ---- Input ring buffer (guarded by term_input_lock, declared above) ---- */
 
-void terminal_key_input(char c)
+int terminal_key_input(char c)
 {
     uint64_t flags;
     int next;
+    int inserted = 0;
     if (__atomic_load_n(&term_shell_failed, __ATOMIC_ACQUIRE))
-        return; /* Do not accumulate unread input for a failed/missing shell */
+        return 0; /* Do not accumulate unread input for a failed/missing shell */
     if (input_is_live_desktop() && !term_has_live_shell()) {
         /* Guard against a failed boot task_create() (or exited shell) on a
          * live desktop: never accumulate unread input with no reader, and show
@@ -529,15 +549,17 @@ void terminal_key_input(char c)
             terminal_is_open()) {
             term_write_cstr("\n[no active shell -- click Start > Terminal to launch]\n");
         }
-        return;
+        return 0;
     }
     spin_lock_irqsave(&term_input_lock, &flags);
     next = (ring_head + 1) % TERM_INPUT_BUF;
     if (next != ring_tail) {      /* drop on full */
         input_ring[ring_head] = c;
         ring_head = next;
+        inserted = 1;
     }
     spin_unlock_irqrestore(&term_input_lock, flags);
+    return inserted;
 }
 
 uint32_t terminal_input_free_space(void)
@@ -640,9 +662,11 @@ void terminal_test_force_open(void)
     int r, c;
     uint64_t flags;
 
-    for (r = 0; r < TERM_ROWS; r++)
+    for (r = 0; r < TERM_ROWS; r++) {
+        term_row_wrapped[r] = 0u;
         for (c = 0; c < TERM_COLS; c++)
             term_cells[r][c] = ' ';
+    }
 
     cursor_row = 0;
     cursor_col = 0;
@@ -677,9 +701,11 @@ void terminal_test_bind_window(int handle, uint32_t gen)
     int r, c;
     uint64_t flags;
 
-    for (r = 0; r < TERM_ROWS; r++)
+    for (r = 0; r < TERM_ROWS; r++) {
+        term_row_wrapped[r] = 0u;
         for (c = 0; c < TERM_COLS; c++)
             term_cells[r][c] = ' ';
+    }
 
     cursor_row = 0;
     cursor_col = 0;

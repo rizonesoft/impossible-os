@@ -27,6 +27,7 @@
 #include "kernel/drivers/framebuffer.h"
 #include "kernel/drivers/keyboard.h"
 #include "kernel/input.h"
+#include "kernel/ipc/pgroup.h"
 #include "kernel/ipc/signal.h"
 #include "desktop/font.h"
 #include "font_mgr.h"
@@ -877,24 +878,24 @@ void input_set_hotkey_handler(input_hotkey_fn fn)
     __atomic_store_n(&s_hotkey_handler, fn, __ATOMIC_RELEASE);
 }
 
-static void wm_deliver_terminal_char(char c, uint8_t *inout_reserved)
+static int wm_deliver_terminal_char(char c, uint8_t *inout_reserved)
 {
     if (inout_reserved && *inout_reserved) {
-        input_deliver_terminal_char_reserved(c);
+        int rc = input_deliver_terminal_char_reserved(c);
         *inout_reserved = 0u;
-    } else {
-        terminal_key_input(c);
+        return rc;
     }
+    return terminal_key_input(c);
 }
 
-static void wm_deliver_console_char(char c, uint8_t *inout_reserved)
+static int wm_deliver_console_char(char c, uint8_t *inout_reserved)
 {
     if (inout_reserved && *inout_reserved) {
-        input_deliver_console_char_reserved(c);
+        int rc = input_deliver_console_char_reserved(c);
         *inout_reserved = 0u;
-    } else {
-        keyboard_console_push(c);
+        return rc;
     }
+    return keyboard_console_push(c);
 }
 
 static int input_dispatch_core(struct key_event ev,
@@ -936,8 +937,15 @@ static int input_dispatch_core(struct key_event ev,
     }
 
     if (ev.pressed && ev.ascii == 3) {
-        signal_ctrl_c();
-        return 1;
+        uint32_t fg_pgid = 0u;
+        if (!has_target && pgroup_foreground_snapshot(&fg_pgid)) {
+            signal_ctrl_c();
+            return 1;
+        }
+        /* No foreground process group (or queued cancellation event from PS/2
+         * or HID): fall through to normal focused-terminal / console routing
+         * so cmd.exe's readline() receives 0x03 in FIFO order without leaking
+         * to unrelated focused application controls. */
     }
 
     wm_snapshot_focused_target(&focused, &focused_gen, &cur_focus_rev);
@@ -958,8 +966,7 @@ static int input_dispatch_core(struct key_event ev,
                 if (has_target &&
                     target_term_session_gen != terminal_get_input_session_gen())
                     return 0;
-                wm_deliver_console_char(ev.ascii, inout_reserved);
-                return 1;
+                return wm_deliver_console_char(ev.ascii, inout_reserved);
             }
             return 0;
         }
@@ -971,10 +978,8 @@ static int input_dispatch_core(struct key_event ev,
             if (has_target &&
                 target_term_session_gen != terminal_get_input_session_gen())
                 return 0;
-            if (ev.pressed && ev.ascii != 0) {
-                wm_deliver_terminal_char(ev.ascii, inout_reserved);
-                return 1;
-            }
+            if (ev.pressed && ev.ascii != 0)
+                return wm_deliver_terminal_char(ev.ascii, inout_reserved);
             return 0;
         }
 
@@ -983,8 +988,7 @@ static int input_dispatch_core(struct key_event ev,
             if (has_target &&
                 target_term_session_gen != terminal_get_input_session_gen())
                 return 0;
-            wm_deliver_console_char(ev.ascii, inout_reserved);
-            return 1;
+            return wm_deliver_console_char(ev.ascii, inout_reserved);
         }
         return 0;
     }
@@ -1003,12 +1007,9 @@ static int input_dispatch_core(struct key_event ev,
         if (has_target &&
             target_term_session_gen != terminal_get_input_session_gen())
             return 0;
-        if (terminal_is_open()) {
-            wm_deliver_terminal_char(ev.ascii, inout_reserved);
-            return 1;
-        }
-        wm_deliver_console_char(ev.ascii, inout_reserved);
-        return 1;
+        if (terminal_is_open())
+            return wm_deliver_terminal_char(ev.ascii, inout_reserved);
+        return wm_deliver_console_char(ev.ascii, inout_reserved);
     }
 
     return 0;

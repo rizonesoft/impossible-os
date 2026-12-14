@@ -68,14 +68,22 @@ static int readline(char *buf, int max)
 {
     int pos = 0;
     int hist_pos = history_count;  /* start past the end = "new line" */
+    int overlong = 0;              /* a character arrived with the line full */
     char c;
 
-    while (pos < max - 1) {
+    /* The line ends only at Enter, Ctrl+C or EOF: a full buffer never runs
+     * a command early, and a line that overflowed is refused whole at Enter
+     * (cmd.exe's "The input line is too long."), never run truncated. */
+    for (;;) {
         if (sys_read(STDIN_FD, &c, 1) <= 0)
             continue;
 
         if (c == '\n' || c == '\r') {
             putchar('\n');
+            if (overlong) {
+                printf("The input line is too long.\n");
+                pos = 0;
+            }
             break;
         }
 
@@ -90,6 +98,7 @@ static int readline(char *buf, int max)
         if (c == 3) {   /* Ctrl+C */
             printf("^C\n");
             pos = 0;
+            overlong = 0;
             break;
         }
 
@@ -127,6 +136,10 @@ static int readline(char *buf, int max)
         }
 
         if (isprint(c)) {
+            if (pos >= max - 1) {
+                overlong = 1;      /* dropped, not echoed */
+                continue;
+            }
             buf[pos++] = c;
             putchar(c);
         }

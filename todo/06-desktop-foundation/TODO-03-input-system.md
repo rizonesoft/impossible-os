@@ -118,7 +118,7 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
 - [/] [plan] Live compositor cuts off keyboard fallback after terminal creation fails
   - P2, plan pass at `dc2465b37`, `src/desktop/wm.c:922-946`
   - Recommendation: Represent failed boot-window creation explicitly and preserve console keyboard delivery in that degraded mode without forwarding keys from focused application controls. Test actual PS/2 and HID delivery after live compositor ownership begins.
-  - Implemented: `terminal_open()` records explicit `term_open_failed` state exposed via `terminal_needs_console_fallback()`, `input_dispatch_targeted()` preserves `keyboard_console_push()` in live degraded mode unless a focused control owns the window (`ctrl_has_focused_control()`), and `test_input_terminal_launch_and_reap_lifecycle()` verifies live PS/2 + USB HID console delivery and focused-control isolation.
+  - Implemented: `terminal_open()` records explicit `term_open_failed` state exposed via `terminal_needs_console_fallback()`, `input_dispatch_core()` preserves `keyboard_console_push()` in live degraded mode unless a focused control owns the window (`ctrl_has_focused_control()`), and `test_input_terminal_launch_and_reap_lifecycle()` verifies live PS/2 + USB HID console delivery and focused-control isolation.
 - [/] [plan] Non-character events can exhaust headless type-ahead capacity
   - P2, plan pass at `dc2465b37`, `src/kernel/drivers/keyboard.c:250-255`
   - Recommendation: Preserve character capacity under non-character pressure through a bounded headless consumer or an explicit queue admission policy. Add a regression that injects repeated unhandled function keys followed by printable input and Enter before the first stdin read.
@@ -133,7 +133,7 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
 
 - [/] [plan] Failed terminal creation bypasses pre-session input isolation
   - P2, plan pass at `4109d0c70`, `src/desktop/terminal.c:256-260`
-  - Implemented: failed boot `terminal_open()` calls `term_reset_input_session()` and `keyboard_console_clear()`, and non-live console delivery in `input_dispatch_targeted()` enforces `target_term_session_gen`; tested in `test_input_terminal_launch_and_reap_lifecycle()`.
+  - Implemented: failed boot `terminal_open()` calls `term_reset_input_session()` and `keyboard_console_clear()`, and non-live console delivery in `input_dispatch_core()` enforces `target_term_session_gen`; tested in `test_input_terminal_launch_and_reap_lifecycle()`.
 - [/] [plan] Reclamation preserves stale Welcome-window events that headless dispatch cannot use
   - P2, plan pass at `4109d0c70`, `src/kernel/drivers/keyboard.c:322-326`
   - Implemented: `struct queued_key_event` records `captured_live`, and `input_reclaim_stale_terminal_events()` preserves stale non-terminal events only when `captured_live || ctrl_has_focused_control(target_window)`, reclaiming incidental Welcome-focused boot events; tested in `test_input_key_event_queue_and_dispatch()`.
@@ -218,11 +218,11 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
 - [/] Physical USB modifier-only reports still bypass combined modifier tracking
   - P2, reconciliation pass at `47bb8b716`, `src/kernel/drivers/xhci_dev.c:1396-1415`
   - Recommendation: Publish validated per-device modifier updates before processing new usages, release the source on teardown and exercise mixed-device input through the physical parser.
-  - Tracked in §6 (`TODO-03` line 292) and owned by `01-boot-platform/TODO-17-xhci-usb-boot.md §7` (outside §2 lease; `keyboard_usb_update_modifiers()` / `keyboard_usb_source_release()` are already shipped).
+  - Tracked in §6 ("Physical USB modifier-only reports bypass combined modifier tracking") and owned by `01-boot-platform/TODO-17-xhci-usb-boot.md §7` (outside §2 lease; `keyboard_usb_update_modifiers()` / `keyboard_usb_source_release()` are already shipped).
 - [/] Repeated shell replacement permanently consumes scheduler slots
   - P2, reconciliation pass at `47bb8b716`, `src/kernel/sched/task.c:832-837`
   - Recommendation: Implement scheduler-owned slot reuse with stable task identity and verify more than TASK_MAX replacement cycles followed by unrelated task creation.
-  - Tracked in §6 (`TODO-03` line 295) and owned by `03-memory-concurrency/TODO-06-scheduler-enhancement.md §13` (outside §2 lease; `terminal.c` already calls `task_cleanup()` on exited/failed shells).
+  - Tracked in §6 ("Repeated shell replacement exhausts scheduler task slots") and owned by `03-memory-concurrency/TODO-06-scheduler-enhancement.md §13` (outside §2 lease; `terminal.c` already calls `task_cleanup()` on exited/failed shells).
 - [/] Takeover regression leaves shared-queue saturation untested
   - P3, reconciliation pass at `47bb8b716`, `src/kernel/test/test_desktop.c:2781-2803`
   - Recommendation: Add a takeover case with 511 occupied downstream bytes and 512 queued shell characters. Verify the promised interactive admission behavior and exact shell readback, or explicitly reconcile the plan with the enforced compositor ordering.
@@ -235,15 +235,33 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
 - [/] Physical USB modifier-only reports still bypass combined tracking
   - P2, reconciliation pass at `c55c07224`, `src/kernel/drivers/xhci_dev.c:1396-1415`
   - Recommendation: Complete the existing TODO-17 section 7 work to publish per-device modifier changes and release sources on teardown.
-  - Tracked in §6 (`TODO-03` line 292) and owned by `01-boot-platform/TODO-17-xhci-usb-boot.md §7` (outside §2 lease).
+  - Tracked in §6 ("Physical USB modifier-only reports bypass combined modifier tracking") and owned by `01-boot-platform/TODO-17-xhci-usb-boot.md §7` (outside §2 lease).
 - [/] Repeated shell replacement still exhausts task slots
   - P2, reconciliation pass at `c55c07224`, `src/kernel/sched/task.c:832-837`
   - Recommendation: Complete scheduler-owned slot recycling with stable process identity under the existing TODO-06 section 13 obligation.
-  - Tracked in §6 (`TODO-03` line 295) and owned by `03-memory-concurrency/TODO-06-scheduler-enhancement.md §13` (outside §2 lease).
+  - Tracked in §6 ("Repeated shell replacement exhausts scheduler task slots") and owned by `03-memory-concurrency/TODO-06-scheduler-enhancement.md §13` (outside §2 lease).
 - [/] Takeover reconciliation overstates the bounded drain guarantee
   - P3, reconciliation pass at `c55c07224`, `todo/06-desktop-foundation/TODO-03-input-system.md:179-182`
   - Recommendation: Document the actual bounded-drain guarantee and explicitly supersede the independent-admission requirement. Exercise takeover with 511 occupied downstream bytes and 512 queued shell presses through the compositor ordering, then verify Gallery delivery and exact shell readback.
   - Implemented: documented the 512-event bounded-drain guarantee and superseded the independent-admission requirement at line 182, and updated the takeover regression in `src/kernel/test/test_desktop.c` to pre-fill 511 downstream bytes + queue 512 shell presses through the compositor drain ordering before verifying independent Gallery `"go"` delivery and exact 1023-byte FIFO readback.
+
+- [/] [plan-delivery] Takeover regression bypasses the production dispatch entry point
+  - P3, completion pass at `9cfacd64c`, `src/kernel/test/test_desktop.c:2798-2802`
+  - Recommendation: Replace the manual ownership switch and drain with wm_needs_redraw(), assert live ownership and an empty shared queue, then retain the independent Gallery delivery and exact 1023-byte readback assertions.
+  - Implemented: updated the 511+512 takeover saturation regression in `src/kernel/test/test_desktop.c` to invoke `wm_needs_redraw()` directly and assert `input_is_live_desktop() == 1`, `input_key_queue_pending() == 0`, and `terminal_input_free_space() == 0`.
+- [/] [record] Section 2 cites removed dispatch code and incorrect follow-up locations
+  - P3, completion pass at `9cfacd64c`, `todo/06-desktop-foundation/TODO-03-input-system.md:221-242`
+  - Recommendation: Update the implementation references to input_dispatch_core() and replace the stale numeric follow-up pointers with section 6 and the corresponding item titles.
+  - Implemented: updated references to `input_dispatch_core()` and replaced stale numeric follow-up pointers with §6 item titles.
+- [/] [record] Section 5 still lists section 2's delivered routing and teardown work as missing
+  - P3, completion pass at `9cfacd64c`, `todo/06-desktop-foundation/TODO-03-input-system.md:294-302`
+  - Recommendation: Credit section 2 for the delivered routing and window teardown, remove the obsolete present-tense diagnoses, and retain the unresolved bare-metal verification and boot task-creation failure work.
+  - Implemented: updated §5 Bug B to credit §2 for queued dispatch routing and `terminal_on_window_destroyed()` window teardown while keeping bare-metal verification and the `boot_desktop.c` task-creation check open.
+- [/] A 255-character input executes without Enter (carried from main `1049d0798`: `readline` in `user/cmd.c` ends only at Enter, Ctrl+C or EOF; an overflowed line is refused whole with "The input line is too long.")
+  - P2, plan pass on main at `51e9bcd71`, `user/cmd.c:67-75`
+- [/] Main round findings (physical Ctrl+C shell cancel, admission overflow command refusal, wrapped-line backspace, dispatch return status, and in-flight reclamation reservation preservation)
+  - P2/P3, round pass on main at `1049d0798` (`20261214-092241-2321800-round.out`)
+  - Implemented: PS/2 and USB HID Ctrl+C enqueue `0x03` in FIFO order when no foreground process group exists (`pgroup_foreground_snapshot()`), per-destination admission-overflow damage state converts the next terminator to `0x03` on both terminal and console rings, `terminal.c` tracks `term_row_wrapped[]` for multi-row backspace preserving hard-newline prompt boundaries, `terminal_key_input()`/`keyboard_console_push()`/`input_deliver_*_char_reserved()`/`input_dispatch_core()` propagate insertion status, `input_reclaim_stale_terminal_events()` subtracts only discarded queued reservations, and `test_input_ctrl_c_overflow_wrap_and_dispatch_rc` covers all paths (`boot_desktop.c:1018-1021` stays filed in §5/§6 while leased by `lane-11`).
 
 ## 3. Focus Model and Tab Navigation
 Tab key cycles focus between controls within the focused window.
@@ -291,15 +309,14 @@ The cursor visibly jumps or moves irregularly when it moves over a window. Likel
 ### Bug B: Keyboard input delayed or requires click on Command Prompt
 When the terminal window is visually focused, typing either appears after a 1-2 second delay, or doesn't appear until the user clicks on the terminal. Likely cause: keyboard events are not being routed to the terminal because the WM focus state doesn't match the visual state, or the terminal's key handler isn't being called on every key event.
 
-- [ ] Audit keyboard event routing: today the ISR sends every key to `terminal_key_input()` whenever `terminal_is_open()` (`keyboard.c`), with no WM focus check; route through the §2 pipeline
+- [/] Audit keyboard event routing on bare metal (§2 delivered queued `struct key_event` / `input_dispatch()` routing with WM focus checks; verify live bare-metal delivery)
 - [ ] Check if `wm_get_focused_window()` returns the terminal after it's created (may lose focus to gallery)
 - [ ] Check if terminal has a key event handler registered with the WM
 - [ ] Verify no event queue overflow or stale event coalescing drops keystrokes
 - [ ] Test: type immediately after boot without clicking -- text appears instantly
 
-- [ ] Clear the terminal's handle when its window is destroyed by the caption close button or Alt+F4: only `terminal_close()` resets `term_handle` (`terminal.c:128-133`)
-  - Afterwards `terminal_is_open()` stays 1, keys still route to the dead terminal (`keyboard.c:286-292`), and Start > Terminal cannot reopen it (`terminal.c:88-89`); a candidate cause of Bug B
-  - Found while writing the docs pages (`00-infrastructure/TODO-10-documentation-site.md` §16); verified at source, not reproduced at runtime
+- [/] Clear the terminal's handle when its window is destroyed by the caption close button or Alt+F4 (verify on bare metal)
+  - §2 delivered `terminal_on_window_destroyed()` called from `wm_finish_destroy_slot()`, clearing `term_handle`/`term_window_gen` while keeping live shell ownership separate.
 - [ ] Check `task_create(shell_loader_func, "cmd.exe")` failure in `src/kernel/main/boot_desktop.c:1019` and route to `terminal_report_shell_failure(0, ...)` (filed during §2 review while `boot_desktop.c` was leased by another lane)
 - [ ] Commit: `"desktop: fix bare-metal input bugs -- mouse jump + keyboard focus"`
 
@@ -317,6 +334,8 @@ When the terminal window is visually focused, typing either appears after a 1-2 
 
 Section 2 (Key Event Struct + Dispatch Pipeline) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 
+- [ ] Drive a 255-character and a longer burst through the real `cmd.exe` and assert one command runs at Enter, and an overflowed line is refused (plan pass on main, 2026-12-14)
+- [ ] Check `task_create(shell_loader_func, "cmd.exe")` failure in `src/kernel/main/boot_desktop.c:1018-1021` and route to `terminal_report_shell_failure(0, ...)` (round pass on main, 2026-12-14; `boot_desktop.c` leased by `lane-11`)
 - [/] Dispatch unlock changes the caller's interrupt state
   - P2, round pass at `3052bfe1a`, `src/desktop/wm.c:982-1000`
   - Recommendation: Use consumer serialization that preserves incoming IF and permits interrupts during dispatch when originally enabled. Ensure preemption cannot strand the owner. Apply the same correction to input_dispatch() and input_set_live_desktop().

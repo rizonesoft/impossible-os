@@ -92,9 +92,10 @@ void input_release_shell_char_reservation(void);
 /* Atomically insert a character into the terminal/console ring AND retire its
  * in-flight capacity reservation under s_key_evt_lock (preserving the
  * s_key_evt_lock -> ring lock order) so concurrent IRQs never observe
- * double-booking or double-counting. IRQ-safe. */
-void input_deliver_terminal_char_reserved(char c);
-void input_deliver_console_char_reserved(char c);
+ * double-booking or double-counting. IRQ-safe.
+ * Returns 1 if inserted, 0 if dropped (failed/missing shell or full ring). */
+int input_deliver_terminal_char_reserved(char c);
+int input_deliver_console_char_reserved(char c);
 
 /* Return the number of key events currently queued. IRQ-safe. */
 uint32_t input_key_queue_pending(void);

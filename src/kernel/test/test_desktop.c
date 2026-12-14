@@ -523,12 +523,14 @@ static void test_wm_focused_window_tracks_focus(void)
     TEST_ASSERT_EQ((uint64_t)wm_get_focused_window(), (uint64_t)gallery_h,
                    "focus tracks the most recent set_focused call");
 
-    /* Destroying the focused window must clear focused_window back to -1;
-     * wm_destroy_window already handles this. Verify the guard inside
-     * wm_get_focused_window catches a stale handle. */
+    /* Destroying the focused window activates the top surviving window,
+     * as Windows activates the next window in Z-order on close. */
     wm_destroy_window(gallery_h);
+    TEST_ASSERT_EQ((uint64_t)wm_get_focused_window(), (uint64_t)terminal_h,
+                   "destroying the focused window focuses the top surviving window");
+    wm_destroy_window(terminal_h);
     TEST_ASSERT_EQ((uint64_t)wm_get_focused_window(), (uint64_t)-1,
-                   "destroying the focused window clears focus");
+                   "destroying the last window clears focus");
 }
 
 /* wm_get_window_rect fills the out-params with the installed rect,
@@ -622,10 +624,10 @@ static void test_wm_alt_f4_closes_focused_window(void)
 
     TEST_ASSERT_EQ((uint64_t)wm_get_window_count(), (uint64_t)1,
                    "post-drain: count == 1");
-    TEST_ASSERT_EQ((uint64_t)wm_get_focused_window(), (uint64_t)-1,
-                   "post-drain: focus cleared by wm_destroy_window");
+    TEST_ASSERT_EQ((uint64_t)wm_get_focused_window(), (uint64_t)gallery_h,
+                   "post-drain: focus moves to the surviving gallery window");
 
-    /* Gallery is still around, just no longer focused. */
+    /* Gallery is still around and now holds focus. */
     {
         int32_t gx = -1, gy = -1;
         uint32_t gw = 0, gh = 0;
@@ -2795,11 +2797,14 @@ static void test_input_key_event_queue_and_dispatch(void)
             keyboard_inject_scancode(0x2Du); /* excess 'x' -> rejected at admission */
             TEST_ASSERT(input_key_queue_drops() > drops_before,
                         "excess pre-takeover shell input rejected at capacity");
-            /* Live compositor claims ownership and drains initial backlog
-             * before mouse focus can move to the Gallery textbox (matching
-             * wm_needs_redraw() -> wm_handle_mouse() ordering). */
-            input_set_live_desktop(1);
-            (void)input_drain_key_events();
+            /* Live compositor claims ownership and drains initial backlog via
+             * the production wm_needs_redraw() entry point before mouse focus
+             * can move to the Gallery textbox. */
+            (void)wm_needs_redraw();
+            TEST_ASSERT_EQ((uint64_t)input_is_live_desktop(), (uint64_t)1,
+                           "wm_needs_redraw() claims live desktop ownership on takeover");
+            TEST_ASSERT_EQ((uint64_t)input_key_queue_pending(), (uint64_t)0,
+                           "wm_needs_redraw() drains all 512 pre-takeover shell characters");
             TEST_ASSERT_EQ((uint64_t)terminal_input_free_space(), (uint64_t)0,
                            "terminal ring filled to exact 1023-byte capacity by takeover drain");
             ctrl_set_focus(h_g, tb);
@@ -3291,6 +3296,10 @@ static void test_input_terminal_launch_and_reap_lifecycle(void)
                                 mock_shell_cleanup);
     terminal_test_set_window_creator(mock_term_create_window);
 
+    /* The injected window-creation and shell-spawn failures below log these. */
+    TEST_KLOG_EXPECT("TERM", "Failed to create window");
+    TEST_KLOG_EXPECT("TERM", "Failed to launch shell task");
+
     /* 1. Failed boot terminal_open() must isolate pre-session commands before
      *    compositor takeover AND preserve console fallback after live
      *    compositor ownership begins, for both PS/2 and USB HID input,
@@ -3665,6 +3674,236 @@ static void test_input_terminal_launch_and_reap_lifecycle(void)
 
 /* ---- Registration ----------------------------------------------------- */
 
+/* Regression for physical PS/2 + HID Ctrl+C shell cancellation, admission
+ * overflow command refusal on both terminal and console rings, wrapped-line
+ * backspace across soft-wrapped rows, direct input_dispatch() return status,
+ * and in-flight popped reservation preservation across session reclamation. */
+static void test_input_ctrl_c_overflow_wrap_and_dispatch_rc(void)
+{
+    int h_t, h_g, tb, k;
+    uint32_t gen_t;
+
+    /* 1. Physical PS/2 + USB HID Ctrl+C with no foreground process group
+     *    reaches the focused terminal as 0x03 in FIFO order and never leaks
+     *    to an unrelated focused Gallery textbox. */
+    wm_test_reset();
+    keyboard_reset_state();
+    terminal_test_force_close();
+    s_bp_mock_shell_pid = 200u;
+    terminal_test_set_shell_ops((int (*)(void))0, bp_mock_shell_is_alive,
+                                (void (*)(uint32_t))0);
+    h_t = wm_test_install_window(10, 10, 320, 200);
+    h_g = wm_test_install_window(60, 40, 260, 180);
+    TEST_ASSERT(h_t >= 0 && h_g >= 0, "installed terminal and gallery for Ctrl+C test");
+    tb = ctrl_create_textbox(h_g, 8, 8, 120, 24);
+    TEST_ASSERT(tb >= 0, "created Gallery textbox for Ctrl+C isolation");
+    gen_t = wm_get_window_generation(h_t);
+    terminal_test_bind_window(h_t, gen_t);
+    terminal_register_shell_pid(200u);
+    wm_test_set_focused(h_t);
+    input_set_live_desktop(1);
+
+    /* PS/2: type 'a', press Ctrl+C, release Ctrl+C, press Enter */
+    keyboard_inject_scancode(0x1Eu); /* 'a' */
+    keyboard_inject_scancode(0x1Du); /* LCtrl make */
+    keyboard_inject_scancode(0x2Eu); /* 'c' make -> Ctrl+C (0x03) */
+    keyboard_inject_scancode(0xAEu); /* 'c' break */
+    keyboard_inject_scancode(0x9Du); /* LCtrl break */
+    keyboard_inject_scancode(0x1Cu); /* Enter */
+    /* USB HID: type 'b', press HID Ctrl+C */
+    keyboard_inject_hid_key(0x05u, 0u);          /* 'b' */
+    keyboard_inject_hid_key(0x06u, MOD_LCTRL);   /* HID Ctrl+C (0x03) */
+    (void)input_drain_key_events();
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'a',
+                   "PS/2 prefix 'a' arrives before Ctrl+C");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)3u,
+                   "PS/2 Ctrl+C delivers ordered 0x03 cancellation to focused terminal");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'\n',
+                   "Enter arrives after PS/2 Ctrl+C");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'b',
+                   "HID prefix 'b' arrives before HID Ctrl+C");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)3u,
+                   "USB HID Ctrl+C delivers ordered 0x03 cancellation to focused terminal");
+
+    /* Focus Gallery textbox: Ctrl+C must NOT leak into background terminal */
+    wm_test_set_focused(h_g);
+    ctrl_set_focus(h_g, tb);
+    keyboard_inject_hid_key(0x06u, MOD_LCTRL);
+    (void)input_drain_key_events();
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
+                   "Ctrl+C on focused Gallery textbox never leaks to background terminal");
+
+    /* 2. Admission overflow refuses damaged command through its next Enter
+     *    on the terminal ring, then delivers the next command intact. */
+    wm_test_set_focused(h_t);
+    for (k = 0; k < TERM_INPUT_BUF - 3; k++)
+        (void)terminal_key_input('x'); /* 1021 bytes, 2 free */
+    keyboard_inject_scancode(0x1Eu); /* 'a' -> slot 1022 */
+    keyboard_inject_scancode(0x30u); /* 'b' -> slot 1023 */
+    keyboard_inject_scancode(0x2Eu); /* 'c' -> rejected, marks line damaged */
+    (void)input_drain_key_events();
+    /* Free space by draining the 1021 'x' prefix */
+    for (k = 0; k < TERM_INPUT_BUF - 3; k++)
+        (void)terminal_trygetchar();
+    /* Subsequent non-terminator 'd' is dropped; Enter becomes 0x03 cancel */
+    keyboard_inject_scancode(0x20u); /* 'd' -> dropped while damaged */
+    keyboard_inject_scancode(0x1Cu); /* Enter -> rewritten to 0x03, clears damage */
+    keyboard_inject_scancode(0x18u); /* 'o' -> clean next command */
+    keyboard_inject_scancode(0x25u); /* 'k' */
+    keyboard_inject_scancode(0x1Cu); /* '\n' */
+    (void)input_drain_key_events();
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'a',
+                   "terminal overflow: accepted 'a' read back before cancellation");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'b',
+                   "terminal overflow: accepted 'b' read back before cancellation");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)3u,
+                   "terminal overflow: Enter after dropped char delivers 0x03 cancel, not Enter");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'o',
+                   "terminal overflow: next command 'o' delivers intact after cancel");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'k',
+                   "terminal overflow: next command 'k' delivers intact after cancel");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'\n',
+                   "terminal overflow: next command Enter delivers intact after cancel");
+
+    /* 3. Direct input_dispatch() returns 0 on full terminal ring, failed shell,
+     *    and missing live shell, and 1 when inserted. */
+    {
+        struct key_event ev_q = { 0x10u, 'q', 0u, 1u, 0u };
+        TEST_ASSERT_EQ((uint64_t)input_dispatch(ev_q), (uint64_t)1,
+                       "direct input_dispatch() returns 1 when terminal ring accepts byte");
+        (void)terminal_trygetchar();
+        for (k = 0; k < TERM_INPUT_BUF - 1; k++)
+            (void)terminal_key_input('f');
+        TEST_ASSERT_EQ((uint64_t)input_dispatch(ev_q), (uint64_t)0,
+                       "direct input_dispatch() returns 0 when terminal ring is full");
+        for (k = 0; k < TERM_INPUT_BUF - 1; k++)
+            (void)terminal_trygetchar();
+        s_bp_mock_shell_pid = 0u; /* live shell gone */
+        TEST_ASSERT_EQ((uint64_t)input_dispatch(ev_q), (uint64_t)0,
+                       "direct input_dispatch() returns 0 when live terminal has no shell");
+        s_bp_mock_shell_pid = 200u;
+    }
+
+    /* 4. In-flight popped reservation survives input_reclaim_stale_terminal_events(). */
+    {
+        struct key_event ev_p = { 0x19u, 'p', 0u, 1u, 0u };
+        struct key_event ev_s = { 0x1Fu, 's', 0u, 1u, 0u };
+        struct key_event ev_n = { 0x31u, 'n', 0u, 1u, 0u };
+        struct key_event ev_x = { 0x2Du, 'x', 0u, 1u, 0u };
+        struct key_event popped;
+        uint8_t popped_res = 0u;
+        uint32_t cur_gen;
+
+        for (k = 0; k < TERM_INPUT_BUF - 3; k++)
+            (void)terminal_key_input('r'); /* 1021 bytes, 2 free */
+        TEST_ASSERT_EQ((uint64_t)(int64_t)input_push_key_event(&ev_p), (uint64_t)0,
+                       "pushed 'p' into slot 1022");
+        TEST_ASSERT_EQ((uint64_t)(int64_t)input_push_key_event(&ev_s), (uint64_t)0,
+                       "pushed 's' into slot 1023");
+        TEST_ASSERT_EQ((uint64_t)input_pop_key_event_targeted(&popped, (uint8_t *)0,
+                                                              (uint8_t *)0, &popped_res,
+                                                              (int32_t *)0, (uint32_t *)0,
+                                                              (uint32_t *)0, &cur_gen),
+                       (uint64_t)1, "popped 'p' holding in-flight reservation");
+        TEST_ASSERT_EQ((uint64_t)popped_res, (uint64_t)1, "popped 'p' holds reservation");
+        /* Reclaim stale 's' (different gen): must free 1 slot, keeping 'p' reserved */
+        input_reclaim_stale_terminal_events(cur_gen + 1u);
+        TEST_ASSERT_EQ((uint64_t)(int64_t)input_push_key_event(&ev_n), (uint64_t)0,
+                       "reclaim freed 's' slot while preserving 'p' in-flight reservation");
+        TEST_ASSERT_EQ((uint64_t)(int64_t)input_push_key_event(&ev_x), (uint64_t)(int64_t)-1,
+                       "2nd admission rejected because 'p' in-flight reservation still counts");
+        TEST_ASSERT_EQ((uint64_t)input_deliver_terminal_char_reserved(popped.ascii), (uint64_t)1,
+                       "retiring 'p' delivers into slot 1022 cleanly");
+        input_key_queue_reset();
+        for (k = 0; k < TERM_INPUT_BUF - 1; k++)
+            (void)terminal_trygetchar();
+    }
+
+    /* 5. Wrapped-line backspace crosses soft-wrapped rows cleanly while
+     *    stopping at hard newlines (preserving the prompt boundary). */
+    {
+        char buf[TERM_ROWS * TERM_COLS];
+        int r1_nonblank = 0;
+        const char *prompt = "C:\\> ";
+        terminal_test_bind_window(h_t, gen_t);
+        for (k = 0; prompt[k]; k++)
+            terminal_putchar(prompt[k]);
+        for (k = 0; k < 85; k++)
+            terminal_putchar('a'); /* 5 + 85 = 90 chars -> wraps to row 1 col 10 */
+        for (k = 0; k < 15; k++) {
+            terminal_putchar('\b');
+            terminal_putchar(' ');
+            terminal_putchar('\b');
+        }
+        TEST_ASSERT(terminal_get_buffer(buf, (int)sizeof(buf)) == TERM_ROWS * TERM_COLS,
+                    "read terminal cell buffer after wrapped backspace");
+        for (k = 0; k < TERM_COLS; k++) {
+            if (buf[TERM_COLS + k] != ' ')
+                r1_nonblank++;
+        }
+        TEST_ASSERT_EQ((uint64_t)r1_nonblank, (uint64_t)0,
+                       "soft-wrapped row 1 completely erased after crossing row boundary");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)buf[74], (uint64_t)(uint8_t)'a',
+                       "row 0 col 74 retains surviving 'a' after 15 backspaces");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)buf[75], (uint64_t)(uint8_t)' ',
+                       "row 0 col 75 erased after crossing back from row 1");
+        /* Hard newline boundary: backspace at col 0 must NOT cross into row 0 */
+        terminal_putchar('\n');
+        terminal_putchar('P');
+        for (k = 0; k < 4; k++) {
+            terminal_putchar('\b');
+            terminal_putchar(' ');
+            terminal_putchar('\b');
+        }
+        (void)terminal_get_buffer(buf, (int)sizeof(buf));
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)buf[74], (uint64_t)(uint8_t)'a',
+                       "backspace after hard newline never erases previous row");
+    }
+
+    /* 6. Console ring overflow refusal + direct input_dispatch() full-ring rc. */
+    wm_destroy_window(h_g);
+    wm_destroy_window(h_t);
+    terminal_test_force_close();
+    keyboard_reset_state();
+    input_set_live_desktop(0);
+    for (k = 0; k < KB_BUFFER_SIZE - 3; k++)
+        (void)keyboard_console_push('z'); /* 1021 bytes, 2 free */
+    keyboard_inject_scancode(0x1Eu); /* 'a' -> slot 1022 */
+    keyboard_inject_scancode(0x30u); /* 'b' -> slot 1023 */
+    keyboard_inject_scancode(0x2Eu); /* 'c' -> rejected, marks console damaged */
+    for (k = 0; k < KB_BUFFER_SIZE - 3; k++)
+        (void)keyboard_trygetchar();
+    keyboard_inject_scancode(0x20u); /* 'd' -> dropped while damaged */
+    keyboard_inject_scancode(0x1Cu); /* Enter -> rewritten to 0x03 cancel */
+    keyboard_inject_scancode(0x18u); /* 'o' */
+    keyboard_inject_scancode(0x25u); /* 'k' */
+    keyboard_inject_scancode(0x1Cu); /* '\n' */
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)(uint8_t)'a',
+                   "console overflow: accepted 'a' read back before cancellation");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)(uint8_t)'b',
+                   "console overflow: accepted 'b' read back before cancellation");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)3u,
+                   "console overflow: Enter after dropped char delivers 0x03 cancel");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)(uint8_t)'o',
+                   "console overflow: next command 'o' delivers intact");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)(uint8_t)'k',
+                   "console overflow: next command 'k' delivers intact");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)(uint8_t)'\n',
+                   "console overflow: next command Enter delivers intact");
+    {
+        struct key_event ev_q = { 0x10u, 'q', 0u, 1u, 0u };
+        for (k = 0; k < KB_BUFFER_SIZE - 1; k++)
+            (void)keyboard_console_push('f');
+        TEST_ASSERT_EQ((uint64_t)input_dispatch(ev_q), (uint64_t)0,
+                       "direct input_dispatch() returns 0 when console ring is full");
+    }
+
+    keyboard_reset_state();
+    s_bp_mock_shell_pid = 0u;
+    terminal_test_set_shell_ops((int (*)(void))0, (int (*)(uint32_t))0,
+                                (void (*)(uint32_t))0);
+}
+
 void test_register_desktop(void)
 {
     test_suite_register_cat("Desktop: fb_snapshot_size nonzero",
@@ -3785,6 +4024,8 @@ void test_register_desktop(void)
                             test_input_dispatch_focus_isolation_and_hid, TEST_CAT_DESKTOP);
     test_suite_register_cat("Desktop: terminal launch/reap lifecycle, boot flush, synth Alt+F4",
                             test_input_terminal_launch_and_reap_lifecycle, TEST_CAT_DESKTOP);
+    test_suite_register_cat("Desktop: Ctrl+C shell cancel, overflow refusal, wrapped backspace, dispatch rc",
+                            test_input_ctrl_c_overflow_wrap_and_dispatch_rc, TEST_CAT_DESKTOP);
 }
 
 #endif /* KERNEL_TESTS */

@@ -18,6 +18,7 @@
 #include "kernel/acpi.h"
 #include "kernel/boot_init.h"
 #include "kernel/klog.h"
+#include "kernel/ipc/pgroup.h"
 #include "kernel/ipc/signal.h"
 #include "kernel/sched/spinlock.h"
 #include "desktop/controls.h"
@@ -63,18 +64,21 @@ static uint32_t kb_buffer_free_space(void)
     return (uint32_t)(KB_BUFFER_SIZE - 1u) - used;
 }
 
-static void kb_buffer_push(char c)
+static int kb_buffer_push(char c)
 {
     /* Called from IRQ context -- use irqsave (IRQs are already off here,
      * so irqrestore will NOT blindly re-enable them). */
     uint64_t flags;
+    int inserted = 0;
     spin_lock_irqsave(&kb_lock, &flags);
     uint32_t next = (kb_head + 1) % KB_BUFFER_SIZE;
     if (next != kb_tail) {
         kb_buffer[kb_head] = c;
         kb_head = next;
+        inserted = 1;
     }
     spin_unlock_irqrestore(&kb_lock, flags);
+    return inserted;
 }
 
 /* --- Modifier key state ---
@@ -241,6 +245,14 @@ static uint32_t                s_key_evt_tail = 0;
 static uint32_t                s_key_evt_count = 0;
 static uint32_t                s_key_evt_shell_chars = 0;
 static uint32_t                s_key_evt_drops = 0;
+/* Per-destination command-line damage state: when shell-bound admission drops
+ * a character on overflow, subsequent bytes of that damaged line are refused
+ * and the next terminator/cancellation (\n, \r, or 0x03) is delivered as 0x03
+ * (Ctrl+C) once capacity allows, so readline() never executes an altered line. */
+static uint8_t                 s_term_line_damaged = 0;
+static uint32_t                s_term_damage_gen = 0;
+static uint8_t                 s_console_line_damaged = 0;
+static uint32_t                s_console_damage_gen = 0;
 static spinlock_t              s_key_evt_lock = SPINLOCK_INIT;
 
 int input_push_key_event(const struct key_event *ev)
@@ -311,36 +323,66 @@ int input_push_key_event(const struct key_event *ev)
             return -1;
         }
     }
-    if (counts_as_shell_char) {
-        /* Synchronize downstream free-space check with s_key_evt_shell_chars
-         * under s_key_evt_lock (lock order: s_key_evt_lock -> ring lock). */
-        uint32_t free_space = targets_term
-            ? terminal_input_free_space()
-            : kb_buffer_free_space();
-        if (s_key_evt_shell_chars >= free_space) {
+    {
+        struct key_event queued_ev = *ev;
+        uint8_t *line_damaged = targets_term ? &s_term_line_damaged : &s_console_line_damaged;
+        uint32_t *damage_gen  = targets_term ? &s_term_damage_gen   : &s_console_damage_gen;
+        int clear_damage_on_admit = 0;
+
+        if (counts_as_shell_char && *line_damaged && *damage_gen == term_session_gen) {
+            if (queued_ev.ascii != '\n' && queued_ev.ascii != '\r' &&
+                queued_ev.ascii != 3) {
+                /* Drop further bytes of an already-damaged command line until
+                 * its terminator or Ctrl+C arrives. */
+                s_key_evt_drops++;
+                spin_unlock_irqrestore(&s_key_evt_lock, flags);
+                return -1;
+            }
+            /* Convert terminator/cancellation of a damaged line to Ctrl+C
+             * (0x03) so readline() cancels the truncated prefix instead of
+             * executing an altered command. */
+            queued_ev.ascii = 3;
+            clear_damage_on_admit = 1;
+        }
+        if (counts_as_shell_char) {
+            /* Synchronize downstream free-space check with s_key_evt_shell_chars
+             * under s_key_evt_lock (lock order: s_key_evt_lock -> ring lock). */
+            uint32_t free_space = targets_term
+                ? terminal_input_free_space()
+                : kb_buffer_free_space();
+            if (s_key_evt_shell_chars >= free_space) {
+                *line_damaged = 1u;
+                *damage_gen   = term_session_gen;
+                s_key_evt_drops++;
+                spin_unlock_irqrestore(&s_key_evt_lock, flags);
+                return -1;
+            }
+        }
+        if (s_key_evt_count >= KEY_EVENT_QUEUE_SIZE) {
+            if (counts_as_shell_char) {
+                *line_damaged = 1u;
+                *damage_gen   = term_session_gen;
+            }
             s_key_evt_drops++;
             spin_unlock_irqrestore(&s_key_evt_lock, flags);
             return -1;
         }
+        if (clear_damage_on_admit)
+            *line_damaged = 0u;
+        s_key_evt_ring[s_key_evt_head].ev                   = queued_ev;
+        s_key_evt_ring[s_key_evt_head].has_target           = 1u;
+        s_key_evt_ring[s_key_evt_head].captured_live        = captured_live;
+        s_key_evt_ring[s_key_evt_head].has_focused_ctrl     = has_focused_ctrl;
+        s_key_evt_ring[s_key_evt_head].counts_as_shell_char = counts_as_shell_char;
+        s_key_evt_ring[s_key_evt_head].target_window        = target_window;
+        s_key_evt_ring[s_key_evt_head].target_gen           = target_gen;
+        s_key_evt_ring[s_key_evt_head].target_focus_rev     = target_focus_rev;
+        s_key_evt_ring[s_key_evt_head].term_session_gen     = term_session_gen;
+        s_key_evt_head = (s_key_evt_head + 1u) % KEY_EVENT_QUEUE_SIZE;
+        s_key_evt_count++;
+        if (counts_as_shell_char)
+            s_key_evt_shell_chars++;
     }
-    if (s_key_evt_count >= KEY_EVENT_QUEUE_SIZE) {
-        s_key_evt_drops++;
-        spin_unlock_irqrestore(&s_key_evt_lock, flags);
-        return -1;
-    }
-    s_key_evt_ring[s_key_evt_head].ev                   = *ev;
-    s_key_evt_ring[s_key_evt_head].has_target           = 1u;
-    s_key_evt_ring[s_key_evt_head].captured_live        = captured_live;
-    s_key_evt_ring[s_key_evt_head].has_focused_ctrl     = has_focused_ctrl;
-    s_key_evt_ring[s_key_evt_head].counts_as_shell_char = counts_as_shell_char;
-    s_key_evt_ring[s_key_evt_head].target_window        = target_window;
-    s_key_evt_ring[s_key_evt_head].target_gen           = target_gen;
-    s_key_evt_ring[s_key_evt_head].target_focus_rev     = target_focus_rev;
-    s_key_evt_ring[s_key_evt_head].term_session_gen     = term_session_gen;
-    s_key_evt_head = (s_key_evt_head + 1u) % KEY_EVENT_QUEUE_SIZE;
-    s_key_evt_count++;
-    if (counts_as_shell_char)
-        s_key_evt_shell_chars++;
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
     return 0;
 }
@@ -401,30 +443,34 @@ void input_release_shell_char_reservation(void)
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
 }
 
-void input_deliver_terminal_char_reserved(char c)
+int input_deliver_terminal_char_reserved(char c)
 {
     uint64_t flags;
+    int rc;
     spin_lock_irqsave(&s_key_evt_lock, &flags);
-    terminal_key_input(c);
+    rc = terminal_key_input(c);
     if (s_key_evt_shell_chars > 0u)
         s_key_evt_shell_chars--;
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
+    return rc;
 }
 
-void input_deliver_console_char_reserved(char c)
+int input_deliver_console_char_reserved(char c)
 {
     uint64_t flags;
+    int rc;
     spin_lock_irqsave(&s_key_evt_lock, &flags);
-    keyboard_console_push(c);
+    rc = keyboard_console_push(c);
     if (s_key_evt_shell_chars > 0u)
         s_key_evt_shell_chars--;
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
+    return rc;
 }
 
 void input_reclaim_stale_terminal_events(uint32_t valid_term_session_gen)
 {
     uint64_t flags;
-    uint32_t i, kept = 0, kept_shell_chars = 0;
+    uint32_t i, kept = 0, dropped_shell_chars = 0;
 
     spin_lock_irqsave(&s_key_evt_lock, &flags);
     for (i = 0; i < s_key_evt_count; i++) {
@@ -441,13 +487,22 @@ void input_reclaim_stale_terminal_events(uint32_t valid_term_session_gen)
             if (dst != src)
                 s_key_evt_ring[dst] = e;
             kept++;
-            if (e.counts_as_shell_char)
-                kept_shell_chars++;
+        } else if (e.counts_as_shell_char) {
+            dropped_shell_chars++;
         }
     }
     s_key_evt_head = (s_key_evt_tail + kept) % KEY_EVENT_QUEUE_SIZE;
     s_key_evt_count = kept;
-    s_key_evt_shell_chars = kept_shell_chars;
+    /* Subtract only reservations belonging to discarded queued entries so
+     * in-flight popped reservations held by an active drain are preserved. */
+    if (s_key_evt_shell_chars >= dropped_shell_chars)
+        s_key_evt_shell_chars -= dropped_shell_chars;
+    else
+        s_key_evt_shell_chars = 0u;
+    if (s_term_line_damaged && s_term_damage_gen != valid_term_session_gen)
+        s_term_line_damaged = 0u;
+    if (s_console_line_damaged && s_console_damage_gen != valid_term_session_gen)
+        s_console_line_damaged = 0u;
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
 }
 
@@ -491,6 +546,10 @@ void input_key_queue_reset(void)
     s_key_evt_count = 0;
     s_key_evt_shell_chars = 0;
     s_key_evt_drops = 0;
+    s_term_line_damaged = 0;
+    s_term_damage_gen = 0;
+    s_console_line_damaged = 0;
+    s_console_damage_gen = 0;
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
 }
 
@@ -820,11 +879,16 @@ static void kb_process_scancode(uint8_t scancode, int allow_bugcheck)
     else if ((mods & MOD_CTRL) && c >= 'A' && c <= 'Z')
         c = (char)(c - 'A' + 1);
 
-    /* Ctrl+C (char code 3): dispatch SIGINT immediately at ingestion so a
-     * foreground process-group change before queue drain cannot misroute it. */
+    /* Ctrl+C (char code 3): if a foreground process group owns the console,
+     * dispatch SIGINT immediately at ingestion so a foreground-group change
+     * before queue drain cannot misroute it. Otherwise (e.g. cmd.exe readline),
+     * enqueue ascii=3 in FIFO order so the focused shell cancels its line. */
     if (c == 3) {
-        signal_ctrl_c();
-        return;
+        uint32_t fg_pgid = 0u;
+        if (pgroup_foreground_snapshot(&fg_pgid)) {
+            signal_ctrl_c();
+            return;
+        }
     }
 
     /* Push structured key_event into the IRQ-safe event queue for unified
@@ -973,15 +1037,19 @@ char keyboard_trygetchar(void)
     return c;
 }
 
-void keyboard_console_push(char c)
+int keyboard_console_push(char c)
 {
     if (c != 0)
-        kb_buffer_push(c);
+        return kb_buffer_push(c);
+    return 0;
 }
 
 void keyboard_console_clear(void)
 {
     uint64_t flags;
+    spin_lock_irqsave(&s_key_evt_lock, &flags);
+    s_console_line_damaged = 0u;
+    spin_unlock_irqrestore(&s_key_evt_lock, flags);
     spin_lock_irqsave(&kb_lock, &flags);
     kb_head = 0;
     kb_tail = 0;
@@ -1094,10 +1162,15 @@ void keyboard_inject_hid_key(uint8_t usage, uint8_t hid_modifiers)
     if (ctrl && c >= 'a' && c <= 'z') c = (char)(c - 'a' + 1);
     else if (ctrl && c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 1);
 
-    /* Immediate IRQ-safe SIGINT on Ctrl+C (matches PS/2 path) */
+    /* Immediate IRQ-safe SIGINT on Ctrl+C when a foreground process group is
+     * active; otherwise enqueue ascii=3 in FIFO order for focused shell
+     * cancellation (matches PS/2 path). */
     if (c == 3) {
-        signal_ctrl_c();
-        return;
+        uint32_t fg_pgid = 0u;
+        if (pgroup_foreground_snapshot(&fg_pgid)) {
+            signal_ctrl_c();
+            return;
+        }
     }
 
     {
