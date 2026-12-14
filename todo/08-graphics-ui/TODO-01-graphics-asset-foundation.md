@@ -597,7 +597,7 @@ The one check that needs the operator: the pinned CI image (`ghcr.io/rizonesoft/
 > **Notes:**
 > - Promoted `IRES_MAX_FILE_BYTES`, `IRES_NAME_TABLE_MAX`, and `XCUR_DIST_CUTOFF` so every published limit and cutoff is compiler-evaluated directly.
 > - Evaluates production `Makefile` flags (`CC`, `HOST_CC`, `OBJCOPY`, `CFLAGS`, `SIMD_CFLAGS`), checks active macro redefinitions via `-dD -E`, validates wire/loader field widths and signedness, and reaps compiler process groups.
-> - Updated `test_brand_contract.py` (88 tests) and `test_lane_bus_integrator.py` staged Brand fixtures with full header trees.
+> - Updated `test_brand_contract.py` (90 tests) and `test_lane_bus_integrator.py` staged Brand fixtures with full header trees.
 
 ## 18. Avoid duplicate display writes during drags
 

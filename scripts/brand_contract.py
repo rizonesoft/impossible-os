@@ -15,6 +15,8 @@ host converter, the asset validator, the installers) validates against this file
 none of them keeps its own copy of a list or a limit.
 """
 import argparse
+import concurrent.futures
+import copy
 import ctypes
 import hashlib
 import json
@@ -28,6 +30,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -531,10 +534,11 @@ def _first_consumer_line(src: Path, rel: str, funcs: tuple) -> int:
 
 
 def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, snap: Path,
-                               consumer_funcs: tuple, gen_names: set) -> None:
+                               consumer_funcs: tuple, gen_names: set) -> str:
     """Run the compiler's own preprocessor (-dD -E) and refuse any active redefinition, #undef,
     late #define (at or after the earliest consumer function), location-dependent macro (__LINE__/
-    __COUNTER__), or transitive/macro-expanded build-time generated header dependency."""
+    __COUNTER__), or transitive/macro-expanded build-time generated header dependency.
+    Returns a snapshot-path-normalised SHA-256 digest of the preprocessed stream for TU caching."""
     rc, stdout, stderr = _run_bounded(
         [*cc_cmd, "-dD", "-E", *flags, str(src)],
         timeout=60, label=f"{rel}: preprocess (-dD -E)",
@@ -586,6 +590,8 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
                 if seen[name] > 1:
                     raise ContractError(f"{rel}: contract macro {name} is actively redefined in the translation unit")
         cur_line += 1
+    norm = stdout.replace(str(snap.resolve()), "<SNAP>").replace(str(snap), "<SNAP>")
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()
 
 
 def _preprocessed_enum_members(cc_cmd: list, flags: list, header: Path, type_name: str, rel: str) -> list:
@@ -612,14 +618,16 @@ def _preprocessed_enum_members(cc_cmd: list, flags: list, header: Path, type_nam
     return members
 
 
-def _dump_section(objcopy: str, obj_path: Path, section: str, out_path: Path) -> bytes:
-    rc, _, stderr = _run_bounded(
-        [objcopy, "--dump-section", f"{section}={out_path}", str(obj_path)],
-        timeout=60, label=f"llvm-objcopy {section}",
-    )
+def _dump_sections(objcopy: str, obj_path: Path, section_outs: dict, discard_out: Path) -> dict:
+    """Dump all requested ELF sections from obj_path in one llvm-objcopy invocation."""
+    args = [objcopy]
+    for sec, out_path in section_outs.items():
+        args += ["--dump-section", f"{sec}={out_path}"]
+    args += [str(obj_path), str(discard_out)]
+    rc, _, stderr = _run_bounded(args, timeout=60, label=f"llvm-objcopy {obj_path.name}")
     if rc:
-        raise ContractError(f"llvm-objcopy {section} from {obj_path.name}: {stderr.strip()}")
-    return out_path.read_bytes()
+        raise ContractError(f"llvm-objcopy {obj_path.name}: {stderr.strip()}")
+    return {sec: out_path.read_bytes() for sec, out_path in section_outs.items()}
 
 
 class _Elf64Object:
@@ -772,10 +780,15 @@ _BC_COMMON_PRELUDE = """\
 """
 
 
+_TU_EXTRACT_CACHE = {}
+_COMPILE_DEADLINE_S = 45.0
+
+
 def _compile_extractors(tree: Tree) -> dict:
     """Compile extractor translation units for icon_store, cursor, irespack and mkfs-ixfs
     using Makefile-owned production compilers/flags, then extract their compiler-evaluated
-    values via llvm-objcopy and ELF64 relocation tables."""
+    values via llvm-objcopy and ELF64 relocation tables. Unchanged TUs are reused in-process
+    by (compiler, flags, preprocessed dependency digest, augmented source digest)."""
     with tempfile.TemporaryDirectory(prefix="brand-contract-ext-") as td:
         work = Path(td)
         snap = _snapshot_for_compile(tree, work)
@@ -789,10 +802,12 @@ def _compile_extractors(tree: Tree) -> dict:
         mkfs_cc, mkfs_flags = _tu_spec(snap, env, "mkfs")
 
         gen_names = {Path(p).name for p in shlex.split(env.get("GENERATED_HDRS", "")) if p}
-        _check_macro_redefinitions(icon_cc, icon_flags, snap / INPUTS["icon_store"], INPUTS["icon_store"], snap, ("ires_load", "icon_get_by_name"), gen_names)
-        _check_macro_redefinitions(cur_cc, cur_flags, snap / INPUTS["cursor_driver"], INPUTS["cursor_driver"], snap, ("xcur_parse", "xcur_load", "cursor_init"), gen_names)
-        _check_macro_redefinitions(pack_cc, pack_flags, snap / INPUTS["irespack"], INPUTS["irespack"], snap, ("find_size_index", "main"), gen_names)
-        _check_macro_redefinitions(mkfs_cc, mkfs_flags, snap / INPUTS["mkfs"], INPUTS["mkfs"], snap, (), gen_names)
+        pre_digests = {
+            "icon": _check_macro_redefinitions(icon_cc, icon_flags, snap / INPUTS["icon_store"], INPUTS["icon_store"], snap, ("ires_load", "icon_get_by_name"), gen_names),
+            "cursor": _check_macro_redefinitions(cur_cc, cur_flags, snap / INPUTS["cursor_driver"], INPUTS["cursor_driver"], snap, ("xcur_parse", "xcur_load", "cursor_init"), gen_names),
+            "pack": _check_macro_redefinitions(pack_cc, pack_flags, snap / INPUTS["irespack"], INPUTS["irespack"], snap, ("find_size_index", "main"), gen_names),
+            "mkfs": _check_macro_redefinitions(mkfs_cc, mkfs_flags, snap / INPUTS["mkfs"], INPUTS["mkfs"], snap, (), gen_names),
+        }
 
         icon_members = _preprocessed_enum_members(
             icon_cc, icon_flags, snap / INPUTS["icon_header"], "system_icon_t", INPUTS["icon_header"])
@@ -949,87 +964,103 @@ const uint64_t bc_vals[] = {{
             ("cursor", INPUTS["cursor_driver"], ext_cur_c, cur_cc, cur_flags),
             ("mkfs", INPUTS["mkfs"], ext_mkfs_c, mkfs_cc, mkfs_flags),
         ]
-        tu_root = work / "tu"
-        tu_root.mkdir(parents=True, exist_ok=True)
-        # Mirror surrounding headers via symlinks so quoted relative includes (e.g. "../../libs/lz4/lz4.h")
-        # resolve identically to the production source tree while keeping the 4 augmented .c files isolated.
-        for sub in ("include", "src", "tools"):
-            src_sub = snap / sub
-            if not src_sub.is_dir():
-                continue
-            for dirpath, _dirnames, filenames in os.walk(src_sub):
-                rel_dir = Path(dirpath).relative_to(snap)
-                dst_dir = tu_root / rel_dir
-                dst_dir.mkdir(parents=True, exist_ok=True)
-                for fn in filenames:
-                    if not fn.endswith(".h"):
-                        continue
-                    dst_f = dst_dir / fn
-                    if not dst_f.exists():
-                        os.symlink((Path(dirpath) / fn).resolve(), dst_f)
-        procs = []
+        snap_s = str(snap)
+        snap_r = str(snap.resolve())
+        result = {}
+        cache_keys = {}
+        to_compile = []
+        for key, rel, src, cc_cmd, flags in specs:
+            norm_flags = tuple(f.replace(snap_r, "<SNAP>").replace(snap_s, "<SNAP>") for f in flags)
+            norm_src = src.replace(snap_r, "<SNAP>").replace(snap_s, "<SNAP>")
+            ck = (key, tuple(cc_cmd), norm_flags, pre_digests[key], hashlib.sha256(norm_src.encode("utf-8")).hexdigest())
+            cache_keys[key] = ck
+            cached = _TU_EXTRACT_CACHE.get(ck)
+            if cached is not None:
+                result[key] = copy.deepcopy(cached)
+            else:
+                to_compile.append((key, rel, src, cc_cmd, flags))
+
         objs = {}
-        try:
-            for key, rel, src, cc_cmd, flags in specs:
-                cpath = tu_root / rel
-                cpath.parent.mkdir(parents=True, exist_ok=True)
-                opath = work / f"ext_{key}.o"
-                cpath.write_text(src, encoding="utf-8")
-                proc = _spawn_supervised([*cc_cmd, *flags, "-c", rel, "-o", str(opath)], cwd=str(tu_root))
-                procs.append((key, rel, opath, proc))
+        if to_compile:
+            tu_root = work / "tu"
+            tu_root.mkdir(parents=True, exist_ok=True)
+            # Mirror surrounding headers via symlinks so quoted relative includes (e.g. "../../libs/lz4/lz4.h")
+            # resolve identically to the production source tree while keeping the augmented .c files isolated.
+            for sub in ("include", "src", "tools"):
+                src_sub = snap / sub
+                if not src_sub.is_dir():
+                    continue
+                for dirpath, _dirnames, filenames in os.walk(src_sub):
+                    rel_dir = Path(dirpath).relative_to(snap)
+                    dst_dir = tu_root / rel_dir
+                    dst_dir.mkdir(parents=True, exist_ok=True)
+                    for fn in filenames:
+                        if not fn.endswith(".h"):
+                            continue
+                        dst_f = dst_dir / fn
+                        if not dst_f.exists():
+                            os.symlink((Path(dirpath) / fn).resolve(), dst_f)
+            procs = []
+            deadline = time.monotonic() + _COMPILE_DEADLINE_S
+            try:
+                for key, rel, src, cc_cmd, flags in to_compile:
+                    cpath = tu_root / rel
+                    cpath.parent.mkdir(parents=True, exist_ok=True)
+                    opath = work / f"ext_{key}.o"
+                    cpath.write_text(src, encoding="utf-8")
+                    proc = _spawn_supervised([*cc_cmd, *flags, "-c", rel, "-o", str(opath)], cwd=str(tu_root))
+                    procs.append((key, rel, opath, proc))
 
-            for key, rel, opath, proc in procs:
-                try:
-                    _, stderr = proc.communicate(timeout=120)
-                except subprocess.TimeoutExpired:
+                def _wait_one(item):
+                    key, rel, opath, proc = item
+                    rem = max(0.1, deadline - time.monotonic())
+                    try:
+                        _, stderr = proc.communicate(timeout=rem)
+                    except subprocess.TimeoutExpired:
+                        return key, rel, opath, None, "timeout"
+                    return key, rel, opath, proc.returncode, stderr
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=len(procs)) as pool:
+                    futs = [pool.submit(_wait_one, item) for item in procs]
+                    for fut in concurrent.futures.as_completed(futs):
+                        key, rel, opath, rc, stderr = fut.result()
+                        if rc is None:
+                            for _, _, _, p in procs:
+                                _reap_process_tree(p)
+                            raise ContractError(f"{rel}: compiler timed out compiling extractor TU")
+                        if rc != 0:
+                            for _, _, _, p in procs:
+                                _reap_process_tree(p)
+                            raise ContractError(f"{rel}: compiler refused extractor TU:\n{stderr.strip()}")
+                        objs[key] = opath
+            finally:
+                for _, _, _, proc in procs:
                     _reap_process_tree(proc)
-                    raise ContractError(f"{rel}: compiler timed out compiling extractor TU") from None
-                if proc.returncode:
-                    raise ContractError(f"{rel}: compiler refused extractor TU:\n{stderr.strip()}")
-                objs[key] = opath
-        finally:
-            for _, _, _, proc in procs:
-                _reap_process_tree(proc)
 
-        def read_u64s(key: str) -> tuple:
-            raw = _dump_section(objcopy, objs[key], ".brand_contract", work / f"{key}.vals")
+        def unpack_u64s(key: str, raw: bytes) -> tuple:
             if len(raw) % 8 != 0:
                 raise ContractError(f"{key}: .brand_contract size {len(raw)} is not a multiple of 8")
             return struct.unpack(f"<{len(raw) // 8}Q", raw)
 
-        def read_i64s(key: str) -> tuple:
-            raw = _dump_section(objcopy, objs[key], ".brand_contract_enum", work / f"{key}.enum")
+        def unpack_i64s(key: str, raw: bytes) -> tuple:
             if len(raw) % 8 != 0:
                 raise ContractError(f"{key}: .brand_contract_enum size {len(raw)} is not a multiple of 8")
             return struct.unpack(f"<{len(raw) // 8}q", raw)
 
-        iv = read_u64s("icon")
-        pv = read_u64s("pack")
-        cv = read_u64s("cursor")
-        mv = read_u64s("mkfs")
-        icon_wire = _dump_section(objcopy, objs["icon"], ".brand_contract_wire", work / "icon.wire")
-        pack_wire = _dump_section(objcopy, objs["pack"], ".brand_contract_wire", work / "pack.wire")
-
-        icon_elf = _Elf64Object(objs["icon"].read_bytes(), INPUTS["icon_store"])
-        pack_elf = _Elf64Object(objs["pack"].read_bytes(), INPUTS["irespack"])
-        cur_elf = _Elf64Object(objs["cursor"].read_bytes(), INPUTS["cursor_driver"])
-
-        icon_names_len, icon_cp_len = iv[8], iv[9]
-        icon_names = icon_elf.read_ptr_table_strings(0, icon_names_len)
-        cp_bytes = icon_elf.read_ptr_table_bytes(1, icon_cp_len * 4)
-        icon_codepoints = list(struct.unpack(f"<{icon_cp_len}I", cp_bytes))
-
-        sup_len, sup_elem_sz, acc_len = pv[7], pv[8], pv[9]
-        sup_bytes = pack_elf.read_ptr_table_bytes(0, sup_len * sup_elem_sz)
-        supported_sizes = list(struct.unpack(f"<{sup_len}H", sup_bytes))
-        accepted_icons = pack_elf.read_ptr_table_strings(1, acc_len)
-
-        cur_names_len = cv[6]
-        cursor_filenames = cur_elf.read_ptr_table_strings(0, cur_names_len)
-
-        return {
-            "icon": {
-                "enum": list(zip(icon_members, read_i64s("icon"))),
+        if "icon" in objs:
+            secs = _dump_sections(objcopy, objs["icon"], {
+                ".brand_contract": work / "icon.vals",
+                ".brand_contract_enum": work / "icon.enum",
+                ".brand_contract_wire": work / "icon.wire",
+            }, work / "icon.discard.o")
+            iv = unpack_u64s("icon", secs[".brand_contract"])
+            icon_elf = _Elf64Object(objs["icon"].read_bytes(), INPUTS["icon_store"])
+            icon_names_len, icon_cp_len = iv[8], iv[9]
+            icon_names = icon_elf.read_ptr_table_strings(0, icon_names_len)
+            cp_bytes = icon_elf.read_ptr_table_bytes(1, icon_cp_len * 4)
+            icon_codepoints = list(struct.unpack(f"<{icon_cp_len}I", cp_bytes))
+            result["icon"] = {
+                "enum": list(zip(icon_members, unpack_i64s("icon", secs[".brand_contract_enum"]))),
                 "mono": iv[0], "color": iv[1], "total": iv[2],
                 "ires_magic": iv[3], "ires_version": iv[4],
                 "ires_max_sizes": iv[5], "ires_color_count": iv[6], "ires_bytes": iv[7],
@@ -1039,9 +1070,22 @@ const uint64_t bc_vals[] = {{
                 "icon_size_w_max": iv[15], "icon_size_w_signed": iv[16],
                 "icon_size_h_max": iv[17], "icon_size_h_signed": iv[18],
                 "ires_size_count_max": iv[19], "ires_size_count_signed": iv[20],
-                "wire_layout": iv[21:], "wire_specimen": icon_wire,
-            },
-            "pack": {
+                "wire_layout": iv[21:], "wire_specimen": secs[".brand_contract_wire"],
+            }
+            _TU_EXTRACT_CACHE[cache_keys["icon"]] = copy.deepcopy(result["icon"])
+
+        if "pack" in objs:
+            secs = _dump_sections(objcopy, objs["pack"], {
+                ".brand_contract": work / "pack.vals",
+                ".brand_contract_wire": work / "pack.wire",
+            }, work / "pack.discard.o")
+            pv = unpack_u64s("pack", secs[".brand_contract"])
+            pack_elf = _Elf64Object(objs["pack"].read_bytes(), INPUTS["irespack"])
+            sup_len, sup_elem_sz, acc_len = pv[7], pv[8], pv[9]
+            sup_bytes = pack_elf.read_ptr_table_bytes(0, sup_len * sup_elem_sz)
+            supported_sizes = list(struct.unpack(f"<{sup_len}H", sup_bytes))
+            accepted_icons = pack_elf.read_ptr_table_strings(1, acc_len)
+            result["pack"] = {
                 "ires_magic": pv[0], "ires_version": pv[1],
                 "max_icons": pv[2], "max_sizes": pv[3], "max_name_len": pv[4],
                 "name_table": pv[5], "size_count": pv[6],
@@ -1052,20 +1096,40 @@ const uint64_t bc_vals[] = {{
                 "size_elem_signed": pv[14], "size_elem_max": pv[15],
                 "icon_data_w_max": pv[16], "icon_data_h_max": pv[17],
                 "icon_data_bytes_max": pv[18], "icon_data_bytes_signed": pv[19],
-                "wire_layout": pv[20:], "wire_specimen": pack_wire,
-            },
-            "cursor": {
-                "enum": list(zip(cursor_members, read_i64s("cursor"))),
+                "wire_layout": pv[20:], "wire_specimen": secs[".brand_contract_wire"],
+            }
+            _TU_EXTRACT_CACHE[cache_keys["pack"]] = copy.deepcopy(result["pack"])
+
+        if "cursor" in objs:
+            secs = _dump_sections(objcopy, objs["cursor"], {
+                ".brand_contract": work / "cursor.vals",
+                ".brand_contract_enum": work / "cursor.enum",
+            }, work / "cursor.discard.o")
+            cv = unpack_u64s("cursor", secs[".brand_contract"])
+            cur_elf = _Elf64Object(objs["cursor"].read_bytes(), INPUTS["cursor_driver"])
+            cur_names_len = cv[6]
+            cursor_filenames = cur_elf.read_ptr_table_strings(0, cur_names_len)
+            result["cursor"] = {
+                "enum": list(zip(cursor_members, unpack_i64s("cursor", secs[".brand_contract_enum"]))),
                 "count": cv[0], "max_size": cv[1],
                 "magic": cv[2], "image_type": cv[3], "target_size": cv[4], "max_file": cv[5],
                 "filenames": cursor_filenames,
                 "saved_under_len": cv[7],
                 "dist_cutoff": cv[8],
-            },
-            "mkfs": {
+            }
+            _TU_EXTRACT_CACHE[cache_keys["cursor"]] = copy.deepcopy(result["cursor"])
+
+        if "mkfs" in objs:
+            secs = _dump_sections(objcopy, objs["mkfs"], {
+                ".brand_contract": work / "mkfs.vals",
+            }, work / "mkfs.discard.o")
+            mv = unpack_u64s("mkfs", secs[".brand_contract"])
+            result["mkfs"] = {
                 "ixfs_max_name": mv[0], "d_name_len": mv[1],
-            },
-        }
+            }
+            _TU_EXTRACT_CACHE[cache_keys["mkfs"]] = copy.deepcopy(result["mkfs"])
+
+        return result
 
 
 def check_make_variables(make: str) -> None:

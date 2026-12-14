@@ -682,8 +682,9 @@ class ContractGeneration(unittest.TestCase):
             if kind == "packer":
                 return [str(fake_sleep)], []
             return cc, flags
-        with mock.patch.object(bc, "_tu_spec", side_effect=patched_spec), \
-             mock.patch.object(bc, "_check_macro_redefinitions"), \
+        with mock.patch.dict(bc._TU_EXTRACT_CACHE, {}, clear=True), \
+             mock.patch.object(bc, "_tu_spec", side_effect=patched_spec), \
+             mock.patch.object(bc, "_check_macro_redefinitions", return_value="mock-pre"), \
              mock.patch.object(bc, "_preprocessed_enum_members", return_value=["ICON_MONO_COUNT"]):
             with self.assertRaises(bc.ContractError):
                 bc._compile_extractors(bc.Tree(self.root))
@@ -705,16 +706,24 @@ class ContractGeneration(unittest.TestCase):
              f"m=importlib.util.module_from_spec(s); s.loader.exec_module(m); m._run_bounded(['{enc_script}'], timeout=30)"],
             start_new_session=True,
         )
-        deadline = time.monotonic() + 5
-        while not enc_child.exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        self.assertTrue(enc_child.exists(), "enclosing descendant never started")
-        desc_pid = int(enc_child.read_text().strip())
-        os.killpg(runner.pid, signal.SIGKILL)
-        runner.wait(timeout=5)
-        time.sleep(0.1)
-        with self.assertRaises(ProcessLookupError):
-            os.kill(desc_pid, 0)
+        try:
+            deadline = time.monotonic() + 5
+            while not enc_child.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(enc_child.exists(), "enclosing descendant never started")
+            desc_pid = int(enc_child.read_text().strip())
+            os.killpg(runner.pid, signal.SIGKILL)
+            runner.wait(timeout=5)
+            time.sleep(0.1)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(desc_pid, 0)
+        finally:
+            if runner.poll() is None:
+                try:
+                    os.killpg(runner.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                runner.wait(timeout=5)
 
         # P3: Non-UTF-8 child process name is still discovered and killed by the byte-safe /proc scanner.
         bad_pid = self.tmp / "nonutf8.pid"
@@ -725,29 +734,34 @@ class ContractGeneration(unittest.TestCase):
             f"time.sleep(30)\n"
         )
         sup = bc._spawn_supervised(["python3", "-c", nonutf8_py])
-        deadline = time.monotonic() + 5
-        while not bad_pid.exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        self.assertTrue(bad_pid.exists(), "non-UTF-8 child never started")
-        npid = int(bad_pid.read_text().strip())
-        bc._reap_process_tree(sup)
+        try:
+            deadline = time.monotonic() + 5
+            while not bad_pid.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(bad_pid.exists(), "non-UTF-8 child never started")
+            npid = int(bad_pid.read_text().strip())
+        finally:
+            bc._reap_process_tree(sup)
         with self.assertRaises(ProcessLookupError):
             os.kill(npid, 0)
 
-        # P3: Fork-during-cancellation: wrapper continuously forks short-lived sleepers while alive;
-        # supervisor loops kill+wait until ECHILD so no late-forked child survives.
+        # P3: Fork-during-cancellation: wrapper continuously forks short-lived sleepers while alive
+        # (bounded to 50 iterations so a test fault never forks forever); supervisor loops kill+wait
+        # until ECHILD so no late-forked child survives.
         fork_log = self.tmp / "forked.pids"
         fork_sh = self.tmp / "fork_loop.sh"
         fork_sh.write_text(
-            f"#!/bin/sh\nwhile true; do sleep 30 & echo $! >> '{fork_log}'; sleep 0.02; done\n"
+            f"#!/bin/sh\ni=0\nwhile [ $i -lt 50 ]; do sleep 30 & echo $! >> '{fork_log}'; sleep 0.02; i=$((i+1)); done\n"
         )
         fork_sh.chmod(0o755)
         sup2 = bc._spawn_supervised([str(fork_sh)])
-        deadline = time.monotonic() + 5
-        while (not fork_log.exists() or len(fork_log.read_text().splitlines()) < 3) and time.monotonic() < deadline:
-            time.sleep(0.02)
-        self.assertTrue(fork_log.exists(), "fork loop never spawned children")
-        bc._reap_process_tree(sup2)
+        try:
+            deadline = time.monotonic() + 5
+            while (not fork_log.exists() or len(fork_log.read_text().splitlines()) < 3) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(fork_log.exists(), "fork loop never spawned children")
+        finally:
+            bc._reap_process_tree(sup2)
         for line in fork_log.read_text().splitlines():
             if line.strip().isdigit():
                 with self.assertRaises(ProcessLookupError):
@@ -769,6 +783,67 @@ class ContractGeneration(unittest.TestCase):
         )
         self.assertNotEqual(r.returncode, 0, "sysroot-icons must fail when irespack exits non-zero")
         self.assertFalse((mk_build / "sysroot/Impossible/Icons/icons.ires").exists(), "stale icons.ires was copied")
+
+    def test_reversed_order_parallel_compiler_failure_cancels_stalled_first_sibling(self):
+        # P2: When the first launched compiler stalls and a later compiler fails immediately,
+        # concurrent draining cancels and reaps the stalled first compiler without waiting for the deadline.
+        import time
+        child_pidfile = self.tmp / "rev_child.pid"
+        fake_stall = self.tmp / "rev_stall.sh"
+        fake_fail = self.tmp / "rev_fail.sh"
+        fake_stall.write_text(
+            f"#!/bin/sh\nsleep 30 &\necho $! > '{child_pidfile}'\nwait\n"
+        )
+        fake_fail.write_text(
+            f"#!/bin/sh\ni=0\nwhile [ ! -f '{child_pidfile}' ] && [ $i -lt 50 ]; do sleep 0.05; i=$((i+1)); done\nexit 1\n"
+        )
+        fake_stall.chmod(0o755)
+        fake_fail.chmod(0o755)
+        real_tu_spec = bc._tu_spec
+        def patched_spec(snap, env, kind, *args):
+            cc, flags = real_tu_spec(snap, env, kind, *args)
+            if kind == "icon":
+                return [str(fake_stall)], []
+            if kind == "packer":
+                return [str(fake_fail)], []
+            return cc, flags
+        t0 = time.monotonic()
+        with mock.patch.dict(bc._TU_EXTRACT_CACHE, {}, clear=True), \
+             mock.patch.object(bc, "_tu_spec", side_effect=patched_spec), \
+             mock.patch.object(bc, "_check_macro_redefinitions", return_value="mock-pre"), \
+             mock.patch.object(bc, "_preprocessed_enum_members", return_value=["ICON_MONO_COUNT"]):
+            with self.assertRaises(bc.ContractError):
+                bc._compile_extractors(bc.Tree(self.root))
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 5.0, f"later compiler failure was masked by stalled first compiler ({elapsed:.2f}s)")
+        self.assertTrue(child_pidfile.exists(), "stalled first compiler descendant never started")
+        pid = int(child_pidfile.read_text().strip())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+
+    def test_tu_cache_reuses_unchanged_tus_and_invalidates_on_edit(self):
+        # P2: Unchanged TUs are reused from _TU_EXTRACT_CACHE (0 compiler spawns on repeat),
+        # while editing a header invalidates only the affected TU(s).
+        spawned = []
+        real_spawn = bc._spawn_supervised
+        def tracking_spawn(cmd, *args, **kwargs):
+            if "-c" in cmd:
+                spawned.append(cmd)
+            return real_spawn(cmd, *args, **kwargs)
+        with mock.patch.dict(bc._TU_EXTRACT_CACHE, {}, clear=True):
+            with mock.patch.object(bc, "_spawn_supervised", side_effect=tracking_spawn):
+                first = generate(self.root)
+            self.assertEqual(len(spawned), 4, "cold cache must compile all 4 TUs")
+            spawned.clear()
+            with mock.patch.object(bc, "_spawn_supervised", side_effect=tracking_spawn):
+                second = generate(self.root)
+            self.assertEqual(len(spawned), 0, "warm cache must compile 0 unchanged TUs")
+            self.assertEqual(first, second)
+            edit(self.root, "include/cursor.h", "#define CURSOR_MAX_SIZE  48", "#define CURSOR_MAX_SIZE  64")
+            with mock.patch.object(bc, "_spawn_supervised", side_effect=tracking_spawn):
+                third = generate(self.root)
+            self.assertEqual(len(spawned), 1, "editing include/cursor.h must recompile only the cursor TU")
+            self.assertEqual(third["cursors"]["rules"]["max_axis"], 64)
 
     def test_a_padded_make_value_is_refused(self):
         edit(self.root, "Makefile", "CURSOR_GUEST_DIR := Impossible/System/Cursors\n",
