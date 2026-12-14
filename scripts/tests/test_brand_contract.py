@@ -1045,6 +1045,8 @@ class ContractGeneration(unittest.TestCase):
             ("char-literal-comment",
              "enum { BC_QUOTE = '\"' }; // don't forget\n"
              "#if __has_include(\"build_info.h\")\n#define BC_HELPER_TARGET 32\n#else\n#define BC_HELPER_TARGET 24\n#endif\n"),
+            ("relative-via-src-kernel",
+             "#if __has_include(\"../../include/build_info.h\")\n#define BC_HELPER_TARGET 32\n#else\n#define BC_HELPER_TARGET 24\n#endif\n"),
         )
         for _label, body in probe_variants:
             helper.write_text(body)
@@ -1054,9 +1056,9 @@ class ContractGeneration(unittest.TestCase):
                 bc.generate(bc.Tree(self.root, staged=True))
             self.assertIn("build_info.h", str(ctx_v.exception))
 
-        # P2: Linear comment stripper in _first_consumer_line handles 16,000 repeated unmatched
-        # /*x prefixes inside a valid C string literal in O(n) time, and spaced/tabbed/commented
-        # literal includes are accepted.
+        # P2: Linear comment stripper and function-definition scanner handle 16,000 repeated
+        # unmatched /*x prefixes AND 8,000 repeated incomplete declarations in O(n) time across
+        # both _first_consumer_line and function_body.
         import time
         helper.write_text(
             '#include  \t /* ok */ "cursor.h"\n'
@@ -1065,11 +1067,17 @@ class ContractGeneration(unittest.TestCase):
             '#endif\n'
         )
         big_c = self.tmp / "big_comment_str.c"
-        big_c.write_text('static const char *s = "' + ("/*x" * 16000) + '";\nvoid xcur_load(void) {}\n')
+        big_c.write_text(
+            'static const char *s = "' + ("/*x" * 16000) + '";\n'
+            '#if 0\n' + ("static int xcur_parse(\n" * 8000) + ';\n#endif\n'
+            'static int xcur_parse(int x) { return x; }\n'
+        )
         t0 = time.monotonic()
-        line_no = bc._first_consumer_line(big_c, "big_comment_str.c", ("xcur_load",))
-        self.assertEqual(line_no, 2)
-        self.assertLess(time.monotonic() - t0, 0.5, "_first_consumer_line must stay linear on unmatched /* in strings")
+        line_no = bc._first_consumer_line(big_c, "big_comment_str.c", ("xcur_parse",))
+        body = bc.function_body(bc.strip_c_comments(big_c.read_text()), "xcur_parse", "big_comment_str.c")
+        self.assertEqual(line_no, 8005)
+        self.assertEqual(body, "static int xcur_parse(int x) { return x; }")
+        self.assertLess(time.monotonic() - t0, 0.5, "function signature matching must stay O(n)")
         self.assertEqual(generate(self.root)["cursors"]["rules"]["target_size"], 24)
 
     def test_tu_cache_reuses_unchanged_tus_and_invalidates_on_edit(self):

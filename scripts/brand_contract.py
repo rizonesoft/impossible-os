@@ -395,77 +395,81 @@ def _clean_compile_flags(raw_flags: list, is_clang: bool, snap: Path, drop_src: 
 
 
 def _build_gen_header_mirrors(snap: Path, work: Path, gen_hdr_rels: list) -> tuple[Path, Path]:
-    """Create two include-tree mirrors for compiler-evaluated GENERATED_HDRS differential checking:
-    - clean_inc: symlinks of snap/include excluding all GENERATED_HDRS files,
-    - canary_inc: symlinks of clean_inc plus #error canary stubs for every GENERATED_HDRS path.
-    Comparing compiler -dD -E output across clean_inc vs canary_inc proves by construction that no
-    #include, __has_include, alias, stringification, or token-pasted probe depends on GENERATED_HDRS."""
+    """Create two complete symlink-mirrored snapshot roots preserving the production directory
+    layout (include/, src/, tools/, libs/) for compiler-evaluated GENERATED_HDRS checking:
+    - clean_snap: excludes all GENERATED_HDRS files,
+    - canary_snap: identical to clean_snap plus #error canary stubs at every GENERATED_HDRS path.
+    Rebasing every -I flag and primary source into each root catches relative probes such as
+    __has_include("../../include/build_info.h") through -Isrc/kernel as well as direct/aliased/
+    token-pasted probes."""
     gen_names = {Path(p).name for p in gen_hdr_rels}
-    clean_inc = work / "clean_inc"
-    canary_inc = work / "canary_inc"
-    clean_inc.mkdir(parents=True, exist_ok=True)
-    canary_inc.mkdir(parents=True, exist_ok=True)
-    src_inc = snap / "include"
-    if src_inc.is_dir():
-        for dirpath, _dirnames, filenames in os.walk(src_inc):
-            rel_dir = Path(dirpath).relative_to(src_inc)
-            (clean_inc / rel_dir).mkdir(parents=True, exist_ok=True)
-            (canary_inc / rel_dir).mkdir(parents=True, exist_ok=True)
+    gen_rels = {p.lstrip("./") for p in gen_hdr_rels}
+    clean_snap = work / "clean_snap"
+    canary_snap = work / "canary_snap"
+    clean_snap.mkdir(parents=True, exist_ok=True)
+    canary_snap.mkdir(parents=True, exist_ok=True)
+    for sub in ("include", "src", "tools", "libs"):
+        src_sub = snap / sub
+        if not src_sub.is_dir():
+            continue
+        for dirpath, _dirnames, filenames in os.walk(src_sub):
+            rel_dir = Path(dirpath).relative_to(snap)
+            (clean_snap / rel_dir).mkdir(parents=True, exist_ok=True)
+            (canary_snap / rel_dir).mkdir(parents=True, exist_ok=True)
             for fn in filenames:
-                if fn in gen_names:
+                rel_posix = (rel_dir / fn).as_posix()
+                if fn in gen_names or rel_posix in gen_rels:
                     continue
                 target = (Path(dirpath) / fn).resolve()
-                for dst_root in (clean_inc, canary_inc):
+                for dst_root in (clean_snap, canary_snap):
                     dst = dst_root / rel_dir / fn
                     if not dst.exists():
                         os.symlink(target, dst)
     stub = '#error "brand_contract: build-time generated header included"\n'
     for rel in gen_hdr_rels:
-        candidates = [Path(rel).name]
-        if rel.startswith("include/"):
-            candidates.append(rel[len("include/"):])
-        else:
-            candidates.append(rel)
+        candidates = [rel.lstrip("./"), f"include/{Path(rel).name}"]
         for cand in candidates:
-            dst = canary_inc / cand
+            dst = canary_snap / cand
             dst.parent.mkdir(parents=True, exist_ok=True)
             if not dst.exists():
                 dst.write_text(stub, encoding="utf-8")
-    return clean_inc, canary_inc
+    return clean_snap, canary_snap
 
 
-def _rewrite_include_dir(flags: list, snap: Path, replacement_inc: Path) -> list:
-    """Replace -I <snap/include> entries with replacement_inc so the compiler sees the mirror."""
-    old_inc = str((snap / "include").resolve())
-    old_inc_raw = str(snap / "include")
-    rep = str(replacement_inc)
+def _rebase_flags_to_snap(flags: list, old_snap: Path, new_snap: Path) -> list:
+    """Rebase every repository -I/-isystem path from old_snap into new_snap."""
+    old_r = str(old_snap.resolve()).rstrip("/")
+    old_s = str(old_snap).rstrip("/")
+    new_s = str(new_snap).rstrip("/")
+
+    def _rebase(p: str) -> str:
+        for prefix in (old_r, old_s):
+            if p == prefix:
+                return new_s
+            if p.startswith(prefix + "/"):
+                return new_s + p[len(prefix):]
+        if os.path.exists(p):
+            pr = str(Path(p).resolve()).rstrip("/")
+            if pr == old_r:
+                return new_s
+            if pr.startswith(old_r + "/"):
+                return new_s + pr[len(old_r):]
+        return p
+
     out = []
-    replaced = False
     i = 0
     while i < len(flags):
         tok = flags[i]
         if tok in ("-I", "-isystem") and i + 1 < len(flags):
-            p = flags[i + 1]
-            if p in (old_inc, old_inc_raw) or (os.path.exists(p) and str(Path(p).resolve()) == old_inc):
-                out += [tok, rep]
-                replaced = True
-            else:
-                out += [tok, p]
+            out += [tok, _rebase(flags[i + 1])]
             i += 2
             continue
         if tok.startswith("-I") and len(tok) > 2:
-            p = tok[2:]
-            if p in (old_inc, old_inc_raw) or (os.path.exists(p) and str(Path(p).resolve()) == old_inc):
-                out.append("-I" + rep)
-                replaced = True
-            else:
-                out.append(tok)
+            out.append("-I" + _rebase(tok[2:]))
             i += 1
             continue
         out.append(tok)
         i += 1
-    if not replaced:
-        out = ["-I", rep, *out]
     return out
 
 
@@ -668,6 +672,62 @@ def _run_bounded(cmd: list, *, cwd: str | None = None, stdin_text: str | None = 
         _reap_process_tree(proc)
 
 
+_FN_PREFIX_RE = re.compile(r"^[ \t]*(?:(?:static|inline|const|unsigned|signed|struct)[ \t]+)*[A-Za-z_]\w*[ \t*]+$")
+_ANY_FN_PREFIX_RE = re.compile(r"^[ \t]*(?:static[ \t]+)?(?:int|void|uint\d+_t)[ \t]+$")
+
+
+def _find_function_defs(text: str, name: str | None = None) -> list:
+    """Linear O(n) finder for C function definitions in comment-stripped text.
+    Scans forward skipping string/char literals and inspects each `{` backward to its matching
+    `)` -> `(` -> function name -> return-type prefix without crossing `;`, `{`, or `}`."""
+    n = len(text)
+    out = []
+    i = 0
+    while i < n:
+        c = text[i]
+        if c in ('"', "'"):
+            quote = c
+            i += 1
+            while i < n and text[i] != quote:
+                i += 2 if text[i] == "\\" else 1
+            i += 1
+            continue
+        if c == "{":
+            j = i - 1
+            while j >= 0 and text[j] in (" ", "\t", "\r", "\n"):
+                j -= 1
+            if j >= 0 and text[j] == ")":
+                depth = 1
+                j -= 1
+                ok = True
+                while j >= 0 and depth > 0:
+                    ch = text[j]
+                    if ch in (";", "{", "}"):
+                        ok = False
+                        break
+                    if ch == ")":
+                        depth += 1
+                    elif ch == "(":
+                        depth -= 1
+                    j -= 1
+                if ok and depth == 0:
+                    while j >= 0 and text[j] in (" ", "\t", "\r", "\n"):
+                        j -= 1
+                    id_end = j + 1
+                    while j >= 0 and (text[j].isalnum() or text[j] == "_"):
+                        j -= 1
+                    id_start = j + 1
+                    ident = text[id_start:id_end]
+                    if ident and (name is None or ident == name):
+                        line_start = text.rfind("\n", 0, id_start) + 1
+                        prefix = text[line_start:id_start]
+                        pat = _FN_PREFIX_RE if name is not None else _ANY_FN_PREFIX_RE
+                        if pat.match(prefix):
+                            out.append((line_start, i))
+        i += 1
+    return out
+
+
 def _first_consumer_line(src: Path, rel: str, funcs: tuple) -> int:
     """Line number (1-based) of the earliest consumer function definition in src (preserving raw line numbers)."""
     raw = src.read_text(encoding="utf-8").replace("\r\n", "\n").replace("\r", "\n")
@@ -675,16 +735,12 @@ def _first_consumer_line(src: Path, rel: str, funcs: tuple) -> int:
     text = strip_c_comments(raw, preserve_newlines=True)
     lines = []
     for fn in funcs:
-        m = re.search(
-            r"^[ \t]*(?:(?:static|inline|const|unsigned|signed|struct)[ \t]+)*[A-Za-z_]\w*[ \t*]+"
-            + re.escape(fn) + r"[ \t]*\([^;{}]*\)\s*\{",
-            text, re.M,
-        )
-        if m:
-            lines.append(text[:m.start()].count("\n") + 1)
+        hits = _find_function_defs(text, fn)
+        if hits:
+            lines.append(text[:hits[0][0]].count("\n") + 1)
     if not lines:
-        m = re.search(r"^[ \t]*(?:static[ \t]+)?(?:int|void|uint\d+_t)[ \t]+[A-Za-z_]\w*[ \t]*\([^;{}]*\)\s*\{", text, re.M)
-        return (text[:m.start()].count("\n") + 1) if m else 1
+        hits = _find_function_defs(text, None)
+        return (text[:hits[0][0]].count("\n") + 1) if hits else 1
     return min(lines)
 
 
@@ -692,12 +748,13 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
                                consumer_funcs: tuple, gen_names: set,
                                *, deadline: float | None = None,
                                canary_flags: list | None = None,
-                               clean_inc: Path | None = None,
-                               canary_inc: Path | None = None) -> str:
+                               canary_src: Path | None = None,
+                               clean_snap: Path | None = None,
+                               canary_snap: Path | None = None) -> str:
     """Run the compiler's own preprocessor (-dD -E) and refuse any active redefinition, #undef,
     late #define (at or after the earliest consumer function), location-dependent macro (__LINE__/
     __COUNTER__), or any compiler-observable dependency on build-time GENERATED_HDRS (proven by
-    comparing clean_inc vs canary_inc preprocessed streams).
+    comparing clean_snap vs canary_snap preprocessed streams).
     Returns a snapshot-path-normalised SHA-256 digest of the preprocessed stream for TU caching."""
     rc, stdout, stderr = _run_bounded(
         [*cc_cmd, "-dD", "-E", *flags, str(src)],
@@ -754,16 +811,16 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
                     raise ContractError(f"{rel}: contract macro {name} is actively redefined in the translation unit")
         cur_line += 1
 
-    def _norm_pre(text: str, inc_dir: Path | None) -> str:
+    def _norm_pre(text: str, root_dir: Path | None) -> str:
         s = text
-        if inc_dir is not None:
-            s = s.replace(str(inc_dir.resolve()), "<INC>").replace(str(inc_dir), "<INC>")
+        if root_dir is not None:
+            s = s.replace(str(root_dir.resolve()), "<SNAP>").replace(str(root_dir), "<SNAP>")
         return s.replace(snap_resolved, "<SNAP>").replace(str(snap), "<SNAP>")
 
-    norm = _norm_pre(stdout, clean_inc)
-    if gen_names and canary_flags is not None:
+    norm = _norm_pre(stdout, clean_snap)
+    if gen_names and canary_flags is not None and canary_src is not None:
         rc2, stdout2, stderr2 = _run_bounded(
-            [*cc_cmd, "-dD", "-E", *canary_flags, str(src)],
+            [*cc_cmd, "-dD", "-E", *canary_flags, str(canary_src)],
             timeout=60, deadline=deadline, label=f"{rel}: generated-header canary (-dD -E)",
         )
         if rc2 != 0:
@@ -771,7 +828,7 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
                 f"{rel}: depends on build-time generated header (GENERATED_HDRS: {', '.join(sorted(gen_names))}): "
                 f"{stderr2.strip()}"
             )
-        if _norm_pre(stdout2, canary_inc) != norm:
+        if _norm_pre(stdout2, canary_snap) != norm:
             raise ContractError(
                 f"{rel}: preprocessing output changes when build-time generated headers "
                 f"({', '.join(sorted(gen_names))}) are present"
@@ -986,7 +1043,7 @@ def _compile_extractors(tree: Tree) -> dict:
         env = _makefile_build_env(snap, deadline=deadline)
         gen_hdr_rels = [p for p in shlex.split(env.get("GENERATED_HDRS", "")) if p]
         gen_names = {Path(p).name for p in gen_hdr_rels}
-        clean_inc, canary_inc = _build_gen_header_mirrors(snap, work, gen_hdr_rels) if gen_hdr_rels else (None, None)
+        clean_snap, canary_snap = _build_gen_header_mirrors(snap, work, gen_hdr_rels) if gen_hdr_rels else (None, None)
         objcopy = _find_tool((env["OBJCOPY"], "llvm-objcopy-19", "llvm-objcopy"), "ELF section extractor")
 
         icon_cc, icon_flags = _tu_spec(snap, env, "icon")
@@ -994,21 +1051,22 @@ def _compile_extractors(tree: Tree) -> dict:
         pack_cc, pack_flags = _tu_spec(snap, env, "packer")
         mkfs_cc, mkfs_flags = _tu_spec(snap, env, "mkfs")
 
-        def _pre_flags(fl: list) -> tuple[list, list | None]:
-            if clean_inc is None:
-                return fl, None
-            return _rewrite_include_dir(fl, snap, clean_inc), _rewrite_include_dir(fl, snap, canary_inc)
+        def _pre_spec(fl: list, rel: str) -> tuple[list, Path, list | None, Path | None]:
+            if clean_snap is None:
+                return fl, snap / rel, None, None
+            return (_rebase_flags_to_snap(fl, snap, clean_snap), clean_snap / rel,
+                    _rebase_flags_to_snap(fl, snap, canary_snap), canary_snap / rel)
 
-        icon_pf, icon_cf = _pre_flags(icon_flags)
-        cur_pf, cur_cf = _pre_flags(cur_flags)
-        pack_pf, pack_cf = _pre_flags(pack_flags)
-        mkfs_pf, mkfs_cf = _pre_flags(mkfs_flags)
+        icon_pf, icon_ps, icon_cf, icon_cs = _pre_spec(icon_flags, INPUTS["icon_store"])
+        cur_pf, cur_ps, cur_cf, cur_cs = _pre_spec(cur_flags, INPUTS["cursor_driver"])
+        pack_pf, pack_ps, pack_cf, pack_cs = _pre_spec(pack_flags, INPUTS["irespack"])
+        mkfs_pf, mkfs_ps, mkfs_cf, mkfs_cs = _pre_spec(mkfs_flags, INPUTS["mkfs"])
 
         pre_digests = {
-            "icon": _check_macro_redefinitions(icon_cc, icon_pf, snap / INPUTS["icon_store"], INPUTS["icon_store"], snap, ("ires_load", "icon_get_by_name"), gen_names, deadline=deadline, canary_flags=icon_cf, clean_inc=clean_inc, canary_inc=canary_inc),
-            "cursor": _check_macro_redefinitions(cur_cc, cur_pf, snap / INPUTS["cursor_driver"], INPUTS["cursor_driver"], snap, ("xcur_parse", "xcur_load", "cursor_init"), gen_names, deadline=deadline, canary_flags=cur_cf, clean_inc=clean_inc, canary_inc=canary_inc),
-            "pack": _check_macro_redefinitions(pack_cc, pack_pf, snap / INPUTS["irespack"], INPUTS["irespack"], snap, ("find_size_index", "main"), gen_names, deadline=deadline, canary_flags=pack_cf, clean_inc=clean_inc, canary_inc=canary_inc),
-            "mkfs": _check_macro_redefinitions(mkfs_cc, mkfs_pf, snap / INPUTS["mkfs"], INPUTS["mkfs"], snap, (), gen_names, deadline=deadline, canary_flags=mkfs_cf, clean_inc=clean_inc, canary_inc=canary_inc),
+            "icon": _check_macro_redefinitions(icon_cc, icon_pf, icon_ps, INPUTS["icon_store"], snap, ("ires_load", "icon_get_by_name"), gen_names, deadline=deadline, canary_flags=icon_cf, canary_src=icon_cs, clean_snap=clean_snap, canary_snap=canary_snap),
+            "cursor": _check_macro_redefinitions(cur_cc, cur_pf, cur_ps, INPUTS["cursor_driver"], snap, ("xcur_parse", "xcur_load", "cursor_init"), gen_names, deadline=deadline, canary_flags=cur_cf, canary_src=cur_cs, clean_snap=clean_snap, canary_snap=canary_snap),
+            "pack": _check_macro_redefinitions(pack_cc, pack_pf, pack_ps, INPUTS["irespack"], snap, ("find_size_index", "main"), gen_names, deadline=deadline, canary_flags=pack_cf, canary_src=pack_cs, clean_snap=clean_snap, canary_snap=canary_snap),
+            "mkfs": _check_macro_redefinitions(mkfs_cc, mkfs_pf, mkfs_ps, INPUTS["mkfs"], snap, (), gen_names, deadline=deadline, canary_flags=mkfs_cf, canary_src=mkfs_cs, clean_snap=clean_snap, canary_snap=canary_snap),
         }
 
         icon_members = _preprocessed_enum_members(
@@ -1351,12 +1409,11 @@ def check_make_variables(make: str) -> None:
 def function_body(text: str, name: str, rel: str) -> str:
     """The definition of function `name` (signature through its closing brace) in comment-stripped C."""
     # A definition starts its line with its return type (a call such as `if (name(...) == 0) {` does not).
-    found = [m for m in re.finditer(r"^[ \t]*(?:(?:static|inline|const|unsigned|signed|struct)\s+)*[A-Za-z_]\w*[\s*]+"
-                                    + re.escape(name) + r"\s*\([^;{}]*\)\s*\{", text, re.M)]
+    found = _find_function_defs(text, name)
     if len(found) != 1:
         raise ContractError(f"{rel}: expected one definition of {name}(), found {len(found)}")
-    start, i, depth = found[0].start(), found[0].end() - 1, 0
-    line_start = text.rfind("\n", 0, start) + 1
+    line_start, i = found[0]
+    depth = 0
     while i < len(text):
         c = text[i]
         if c in "\"'":
