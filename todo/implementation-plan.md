@@ -547,7 +547,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D03 T01 §3`  | Demand Paging -- MEM_RESERVE / MEM_COMMIT                                                            | none       |    14 |
 | [ ]  | `D03 T01 §15` | Commit Charge Tracking + Enforcement                                                                 | none       |     6 |
 | [ ]  | `D03 T01 §14` | NtLockVirtualMemory / mlock -- Pin Pages in RAM                                                      | none       |     6 |
-| [ ]  | `D03 T03 §2`  | Memory Pressure Notifications                                                                        | none       |     7 |
+| [ ]  | `D03 T03 §2`  | Memory Pressure Notifications                                                                        | none       |    74 |
 | [ ]  | `D03 T04 §1`  | Pagefile Manager + Swap Metadata Foundation                                                          | none       |    12 |
 | [ ]  | `D03 T04 §2`  | Working-Set Tracking + Lock-Aware Residency Rules                                                    | none       |     8 |
 | [ ]  | `D03 T04 §3`  | Background Reclaim + Modified-Page Writer                                                            | none       |     8 |

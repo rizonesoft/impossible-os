@@ -217,7 +217,7 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T01 §3`  | Demand Paging -- MEM_RESERVE / MEM_COMMIT                                   | none  |    14 |
 | [ ]  | `D03 T01 §15` | Commit Charge Tracking + Enforcement                                        | none  |     6 |
 | [ ]  | `D03 T01 §14` | NtLockVirtualMemory / mlock -- Pin Pages in RAM                             | none  |     6 |
-| [ ]  | `D03 T03 §2`  | Memory Pressure Notifications                                               | none  |     7 |
+| [ ]  | `D03 T03 §2`  | Memory Pressure Notifications                                               | none  |    74 |
 | [ ]  | `D03 T04 §1`  | Pagefile Manager + Swap Metadata Foundation                                 | none  |    12 |
 | [ ]  | `D03 T04 §2`  | Working-Set Tracking + Lock-Aware Residency Rules                           | none  |     8 |
 | [ ]  | `D03 T04 §3`  | Background Reclaim + Modified-Page Writer                                   | none  |     8 |
@@ -229,4 +229,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                              | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                | none  |    13 |
 
-<!-- track: end sha256=a1682922fa0b2e8629d8f4ab1f046a879c61e81bc79d6052a56aeec6bf5b2ee3 -->
+<!-- track: end sha256=99e109f2606926d89834feb6eeee792e71a50a7077801634a5d8c04c08db8836 -->
