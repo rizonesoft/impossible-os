@@ -64,24 +64,25 @@ title: "TODO-03 -- Advanced Kernel Allocator"
 
 ## Implementation Order
 
-| Star | Order | Deliverable                                        | Depends On        | Status |
-| ---- | :---: | -------------------------------------------------- | ----------------- | :----: |
-| 💎   |   1   | §1 Growable kernel heap + SMP spinlock             | PMM, VMM          |  [x]   |
-| 💎   |   2   | §2 Memory pressure notifications                   | PMM stats         |  [ ]   |
-| 💎   |   3   | §3 vmalloc                                         | §1, TODO-01 §3    |  [ ]   |
-| 💎   |   4   | §4 SLAB allocator + lock-free per-CPU fast path    | §1                |  [ ]   |
-| 💎   |   5   | §5 SLAB shrinker                                   | §4, §2            |  [ ]   |
-| 💎   |   6   | §6 Tagged allocation API                           | §1                |  [ ]   |
-| 💎   |   7   | §7 NonPagedPool / PagedPool                        | §4, §3            |  [ ]   |
-| ⭐   |   8   | §8 Out-of-band metadata                            | §4                |  [ ]   |
-| ⭐   |   9   | §9 Type-isolated pools (kalloc_type model)         | §4, §8            |  [ ]   |
-| ⭐   |  10   | §10 Per-page header encoding keys                  | §8                |  [ ]   |
-| ⭐   |  11   | §11 Probabilistic guard pages (KFENCE model)       | §4                |  [ ]   |
-| ⭐   |  12   | §12 Production quarantine (delayed reuse)          | §4, §11           |  [ ]   |
-| ⭐   |  13   | §13 Zero-on-free                                   | §1                |  [ ]   |
-| ⭐   |  14   | §14 Bulk alloc/free API                            | §4                |  [ ]   |
-| 💎   |  15   | §15 `/sys/slab` + `/sys/pooltags` + shell commands | §4, §6, VFS ready |  [ ]   |
-| 💎   |  16   | §16 Growable heap follow-up                        | §1                |  [ ]   |
+| Star | Order | Deliverable                                                                                                                               | Depends On        | Status |
+| ---- | :---: | ----------------------------------------------------------------------------------------------------------------------------------------- | ----------------- | :----: |
+| 💎   |   1   | §1 Growable kernel heap + SMP spinlock                                                                                                    | PMM, VMM          |  [x]   |
+| 💎   |   2   | §2 Memory pressure notifications                                                                                                          | PMM stats         |  [ ]   |
+| 💎   |   3   | §3 vmalloc                                                                                                                                | §1, TODO-01 §3    |  [ ]   |
+| 💎   |   4   | §4 SLAB allocator + lock-free per-CPU fast path                                                                                           | §1                |  [ ]   |
+| 💎   |   5   | §5 SLAB shrinker                                                                                                                          | §4, §2            |  [ ]   |
+| 💎   |   6   | §6 Tagged allocation API                                                                                                                  | §1                |  [ ]   |
+| 💎   |   7   | §7 NonPagedPool / PagedPool                                                                                                               | §4, §3            |  [ ]   |
+| ⭐   |   8   | §8 Out-of-band metadata                                                                                                                   | §4                |  [ ]   |
+| ⭐   |   9   | §9 Type-isolated pools (kalloc_type model)                                                                                                | §4, §8            |  [ ]   |
+| ⭐   |  10   | §10 Per-page header encoding keys                                                                                                         | §8                |  [ ]   |
+| ⭐   |  11   | §11 Probabilistic guard pages (KFENCE model)                                                                                              | §4                |  [ ]   |
+| ⭐   |  12   | §12 Production quarantine (delayed reuse)                                                                                                 | §4, §11           |  [ ]   |
+| ⭐   |  13   | §13 Zero-on-free                                                                                                                          | §1                |  [ ]   |
+| ⭐   |  14   | §14 Bulk alloc/free API                                                                                                                   | §4                |  [ ]   |
+| 💎   |  15   | §15 `/sys/slab` + `/sys/pooltags` + shell commands                                                                                        | §4, §6, VFS ready |  [ ]   |
+| 💎   |  16   | §16 Growable heap follow-up                                                                                                               | §1                |  [ ]   |
+| 💎   |  17   | §17 Review follow-up: Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Regression -- 3 left when its review chain stopped | §16               |  [ ]   |
 
 > 💎 = parity (Windows + Linux both have equivalent). ⭐ = exclusive (neither OS does this in production, or Impossible OS does it better).
 
@@ -797,10 +798,30 @@ Carries every open item the section 1 reviews found (worker plan passes, main's 
 
 > **Notes (lane-13 implementation):**
 > - PMM hierarchical run-summary segment tree (256 leaves, `pmm_run_find_in_tree` in `pmm.c`) bounds coherent contiguous searches and exhaustion proofs to O(log C + leaf_words) per IRQ-off hold with zero provisional ownership and zero whole-memory scans, including the release-churn final pass (`test_pmm_coherent_tree_bound_and_churn`).
-> - Off-path heap growth reporting (`heap.c`: single-item `s_grow_report_item` ownership protocol under `s_heap_lock`, `heap_flush_growth_report()`, `test_heap_deferred_growth_report`) delivers milestones without blocking allocation or corrupting `sys_wq`; 1-line `heap_flush_growth_report()` call in `boot_desktop.c` awaits `main` releasing `boot_desktop.c` lease (`TODO-06 §1`).
+> - Off-path heap growth reporting (`heap.c`: single-item `s_grow_report_item` ownership protocol under `s_heap_lock`, `heap_flush_growth_report()`, `test_heap_deferred_growth_report`; `boot_desktop.c`: release-stores `sys_wq` and calls `heap_flush_growth_report()` immediately on creation) delivers milestones without blocking allocation or corrupting `sys_wq`.
 > - Allocator and registry optimizations: single-walk `heap_treap_take_best_fit`, word-at-a-time non-elidable scalar `heap_secure_zero`, `krealloc` shrink-in-place with scrub-before-publish and exact `used_bytes` accounting (`test_heap_krealloc_shrink_and_reuse`), and direct-write / panic-only `registry.c` policy fast paths.
 > - Deterministic regressions: caller-scoped candidate refusal tracking, `pmm_alloc_fail_runs_set()` matrix including moving `krealloc`, `heap_get_grow_events()` rollback assertions, isolated Treap address recovery, two-PASSIVE_LEVEL-thread competing publishers (`test_heap_two_passive_publishers_race`), bounded SMP IPI timeout-recovery regression, and two-boot `scripts/test-heap-boot-cap.sh`.
 > - Already verified on `main`: `workqueue_create` suspended startup + release-store (`workqueue.c:159-172`) and Phase 0 `heap_max_mib` boot cap (`config.c:60,620`, `heap.c:1033-1042`, `heap.c:1961-1995`). Timed-out async-worker hardware quarantine explicitly transferred to `02-kernel-core/TODO-01 §13`. WHPX/TCG/VBox and full `scripts/test.sh` / `scripts/test-heap-boot-cap.sh` runs await `main` integration.
+
+## 17. Review follow-up: Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Regression
+
+> **Spawned-by:** section 16 (review)
+
+> **User impact:** Shared PMM fixture metadata causes deterministic false exhaustion, and the other findings below, stay in the shipped code until this section lands.
+
+Section 16 (Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Regression) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [ ] Shared PMM fixture metadata causes deterministic false exhaustion
+  - P2, round pass at `ea7110283`, `src/kernel/test/test_pmm.c:998-1015`
+  - Recommendation: Give each simultaneously live fixture independent run-tree storage, or complete the aligned measurement before initializing sp_odd. Retain the exact 39-step differential assertion.
+- [ ] Publisher timeout transfers allocations but abandons thread teardown
+  - P2, round pass at `ea7110283`, `src/kernel/test/test_heap.c:2346-2374`
+  - Recommendation: Retain the worker identifier through cancellation and confirmed reaping. If bounded cancellation cannot establish quiescence, terminate the test run before permitting subsequent suites to execute.
+- [ ] Early production growth reports remain pending after queue creation
+  - P2, round pass at `ea7110283`, `src/kernel/main/boot_desktop.c:170-177`
+  - Recommendation: Have the owning main lane publish sys_wq with release semantics and flush the production reporter immediately after successful creation. Verify delivery without additional growth.
+
+---
 
 ## OS Comparison
 
