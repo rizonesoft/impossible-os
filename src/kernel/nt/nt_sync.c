@@ -1228,29 +1228,76 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
     if (!NT_SUCCESS(st))
         return st;
 
-    /* Phase A: resolve, validate, and pin every handle atomically once under
-     * local_irq_save via nt_wait_lookup_and_pin_handle (never rereading
-     * handle_table entries). WaitAll additionally rejects duplicate objects. */
-    for (i = 0; i < count; i++) {
-        void *body = (void *)0;
-        const OBJECT_TYPE *type = (const OBJECT_TYPE *)0;
-        NTSTATUS fail = nt_wait_lookup_and_pin_handle(handles[i], &body, &type);
+    /* Phase A: resolve, validate, and pin the ENTIRE handle array inside ONE
+     * single local_irq_save() interval so a sibling cannot replace a repeated
+     * handle slot between iterations and mix two handle generations. */
+    {
+        struct task *cur_t = task_current();
+        struct thread *cur_thr = thread_current();
+        uint64_t pf = local_irq_save();
+        NTSTATUS fail = STATUS_SUCCESS;
+        uint32_t pinned = 0u;
 
-        if (NT_SUCCESS(fail) && wait_type == WaitAll) {
-            uint32_t j;
-            for (j = 0; j < i; j++) {
-                if (bodies[j] == body) {
-                    fail = STATUS_INVALID_PARAMETER;
+        if (!cur_t) {
+            fail = STATUS_INVALID_HANDLE;
+        } else {
+            for (i = 0; i < count; i++) {
+                HANDLE_TABLE_ENTRY *entry = ObpLookupHandle(&cur_t->handle_table, handles[i]);
+                void *body;
+                const OBJECT_TYPE *type;
+
+                if (!entry || !entry->object) {
+                    fail = STATUS_INVALID_HANDLE;
                     break;
                 }
+                body = entry->object;
+                type = OB_HEADER_FROM_BODY(body)->type;
+                if (!wait_body_waitable(body, type)) {
+                    fail = STATUS_OBJECT_TYPE_MISMATCH;
+                    break;
+                }
+                if (type == ObpProcessType) {
+                    struct task *pt = ((PROCESS_OBJECT *)body)->task;
+                    if (!pt || !__atomic_load_n(&pt->published, __ATOMIC_ACQUIRE)) {
+                        fail = STATUS_INVALID_HANDLE;
+                        break;
+                    }
+                }
+                if (wait_type == WaitAll) {
+                    uint32_t j;
+                    for (j = 0; j < i; j++) {
+                        if (handles[j] == handles[i] || bodies[j] == body) {
+                            fail = STATUS_INVALID_PARAMETER;
+                            break;
+                        }
+                    }
+                    if (!NT_SUCCESS(fail))
+                        break;
+                }
+                if (ObReferenceObjectSafe(body) != 0) {
+                    fail = STATUS_INVALID_HANDLE;
+                    break;
+                }
+                bodies[i] = body;
+                types[i] = type;
+                pinned++;
             }
         }
+
         if (!NT_SUCCESS(fail)) {
-            nt_wait_release_pins(bodies, i);
+            uint32_t k;
+            for (k = 0; k < pinned; k++)
+                ObDereferenceObject(bodies[k]);
+            local_irq_restore(pf);
             return fail;
         }
-        bodies[i] = body;
-        types[i] = type;
+        if (cur_thr) {
+            uint32_t k;
+            for (k = 0; k < count; k++)
+                cur_thr->wait_pinned_objs[k] = bodies[k];
+            __atomic_store_n(&cur_thr->wait_pinned_count, count, __ATOMIC_RELEASE);
+        }
+        local_irq_restore(pf);
     }
 
     /* Phase B: subscribe to all selected objects once so signals wake this

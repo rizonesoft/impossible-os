@@ -334,7 +334,10 @@ int ObpFreeHandle(HANDLE_TABLE *table, HANDLE handle)
 
     idx = (uint32_t)handle / 4;
     {
+        struct thread *cur_thr = thread_current();
         uint64_t pf = local_irq_save();
+        int was_last = 0;
+
         if (!table->entries || idx >= table->capacity) {
             local_irq_restore(pf);
             return -1;
@@ -360,10 +363,10 @@ int ObpFreeHandle(HANDLE_TABLE *table, HANDLE handle)
                  hdr->type && hdr->type->name ? hdr->type->name : "?");
         }
 
-        /* Clear the slot, decrement handle_count, invoke on_close, update
-         * stats, and drop the handle's object reference indivisibly under
-         * local_irq_save so mid-close cancellation can never strand last-close
-         * callbacks (e.g. KILL_ON_JOB_CLOSE or pipe EOF). */
+        /* Detach slot, update handle_count and type stats, and hand body
+         * ownership to cur_thr->pending_close_body indivisibly under
+         * local_irq_save so even a blocking on_close (e.g. IXFS delete-on-close
+         * waiting on vol_mutex) cannot leak body on mid-close cancellation. */
         entry->object = NULL;
         entry->granted_access = 0;
         entry->attributes = 0;
@@ -373,8 +376,7 @@ int ObpFreeHandle(HANDLE_TABLE *table, HANDLE handle)
 
         if (hdr->handle_count > 0)
             hdr->handle_count--;
-        if (hdr->handle_count == 0 && hdr->type->on_close)
-            hdr->type->on_close(body, 0);
+        was_last = (hdr->handle_count == 0);
 
         {
             OBJECT_TYPE *mtype = ob_type_stats_slot(hdr->type);
@@ -382,23 +384,41 @@ int ObpFreeHandle(HANDLE_TABLE *table, HANDLE handle)
                 atomic_sub_fetch_relaxed(&mtype->total_handles, 1);
         }
 
-        ObDereferenceObject(body);
+        if (cur_thr)
+            __atomic_store_n(&cur_thr->pending_close_body, body, __ATOMIC_RELEASE);
         local_irq_restore(pf);
-    }
 
-    /* If an on_close callback (e.g. KILL_ON_JOB_CLOSE) scheduled a deferred
-     * self-exit, execute it now that handle stats and ObDereferenceObject
-     * have completed cleanly. */
-    {
-        struct task *cur = task_current();
-        if (cur && cur->job_self_exit_pending) {
-            int32_t code = cur->job_self_exit_code;
-            cur->job_self_exit_pending = 0;
-            if (cur->pid != 0)
-                task_exit(code);
-            else
-                task_terminate_remote(cur, code);
+        if (was_last && hdr->type && hdr->type->on_close)
+            hdr->type->on_close(body, 0);
+
+        /* Atomically claim pending_close_body, drop the handle reference, and
+         * commit any deferred KILL_ON_JOB_CLOSE process retirement BEFORE
+         * restoring interrupts so a sibling cannot cancel the pending exit. */
+        pf = local_irq_save();
+        {
+            void *drop = cur_thr
+                ? __atomic_exchange_n(&cur_thr->pending_close_body,
+                                      (void *)0, __ATOMIC_ACQ_REL)
+                : body;
+            if (drop)
+                ObDereferenceObject(drop);
         }
+        {
+            struct task *cur = task_current();
+            if (cur && cur->job_self_exit_pending) {
+                int32_t code = cur->job_self_exit_code;
+                cur->job_self_exit_pending = 0;
+                cur->exit_status = code;
+                sched_task_retire_all(cur);
+                local_irq_restore(pf);
+                if (cur->pid != 0)
+                    task_exit(code);
+                else
+                    task_terminate_remote(cur, code);
+                return 0;
+            }
+        }
+        local_irq_restore(pf);
     }
     return 0;
 }

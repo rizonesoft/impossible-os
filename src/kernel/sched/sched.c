@@ -809,6 +809,12 @@ static void sched_thread_cleanup_wait_state(struct thread *thr)
     }
     sched_wait_sub_detach_all(thr);
     task_abort_create_txn(thr);
+    {
+        void *pclose = __atomic_exchange_n(&thr->pending_close_body,
+                                           (void *)0, __ATOMIC_ACQ_REL);
+        if (pclose)
+            ObDereferenceObject(pclose);
+    }
 }
 
 void sched_task_retire_all(struct task *t)

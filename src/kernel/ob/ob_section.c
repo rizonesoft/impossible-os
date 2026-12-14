@@ -846,14 +846,17 @@ static int section_copy_backing_path(HANDLE_TABLE *ht, uint32_t pid,
 
     table_cap = __atomic_load_n(&ht->capacity, __ATOMIC_ACQUIRE);
     for (slot = 0; slot < table_cap; slot++) {
+        uint64_t slot_irq = local_irq_save();
         SECTION_OBJECT *so = (SECTION_OBJECT *)ObpPinEntryBySlot(ht, slot, ObpSectionType);
         uint32_t vi;
         uint64_t irqf;
         int found = 0;
         int unbacked = 0;
 
-        if (!so)
+        if (!so) {
+            local_irq_restore(slot_irq);
             continue;
+        }
 
         spin_lock_irqsave(&so->lk, &irqf);
         for (vi = 0; vi < SECTION_MAX_VIEWS; vi++) {
@@ -875,6 +878,7 @@ static int section_copy_backing_path(HANDLE_TABLE *ht, uint32_t pid,
         }
         spin_unlock_irqrestore(&so->lk, irqf);
         ObDereferenceObject(so);
+        local_irq_restore(slot_irq);
         if (unbacked)
             return 0;
         if (found)
