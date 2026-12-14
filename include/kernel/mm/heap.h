@@ -165,7 +165,9 @@ void     heap_test_set_grow_hook_slot(uint32_t slot, uint32_t pid, uint32_t tid,
  * refusal cannot mask a tested allocation's failure. */
 void     heap_test_caller_refusal_begin(uint32_t pid, uint32_t tid);
 uint32_t heap_test_caller_refusal_end(void);
-/* Controlled-worker test hooks for off-path heap growth reporting. */
+/* Controlled-worker test hooks for off-path heap growth reporting (uses an
+ * isolated test reporter instance + work_item_t so live sys_wq reporting and
+ * production growth counters are never perturbed). */
 struct workqueue;
 typedef void (*heap_test_grow_report_sink_t)(uint64_t events, uint64_t total_bytes,
                                              uint32_t segs, void *ctx);
@@ -176,6 +178,7 @@ void     heap_test_growth_report_detach(void);
 void     heap_test_growth_report_post_synthetic(uint64_t delta_events,
                                                 uint64_t total_bytes,
                                                 uint32_t segs);
+void     heap_test_growth_report_flush(void);
 int      heap_test_growth_report_is_armed(void);
 /* How many growth candidates the PMM has refused since boot: a rollback
  * fixture that saw a refusal during its attempt is a missing fixture. */

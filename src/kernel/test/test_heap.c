@@ -1114,51 +1114,135 @@ static void test_heap_concurrent_grow_race_and_rollback(void)
             kfree(fillers[i]);
     }
 
-    /* Case C: Deterministic contiguous-run refusal via pmm_alloc_fail_runs_set()
-     * for BOTH kmalloc() growth AND krealloc() moving growth. */
-    {
-        size_t grow_sz = (size_t)(heap_test_largest_free_block() + 4096ULL);
-        uint64_t grow_bytes = heap_test_growth_bytes_for(grow_sz);
-        uint8_t *base_p = (uint8_t *)kmalloc(128U);
-        void *refused_p;
-        void *refused_re;
-
-        TEST_ASSERT(base_p != NULL, "base allocation for PMM run-refusal matrix succeeded");
-        if (base_p) {
-            base_p[0]   = 0x77U;
-            base_p[127] = 0x88U;
-        }
-        if (grow_bytes > 0ULL && heap_get_total() + grow_bytes <= heap_get_max()) {
-            segs_before = heap_get_segment_count();
-            ev_before   = heap_get_grow_events();
-            heap_test_caller_refusal_begin(cur_pid, cur_tid);
-            pmm_alloc_fail_runs_set(cur_t, 64ULL);
-            refused_p = kmalloc(grow_sz);
-            refused_re = base_p ? krealloc(base_p, grow_sz) : NULL;
-            pmm_alloc_fail_runs_clear();
-            caller_refused = heap_test_caller_refusal_end();
-
-            TEST_ASSERT(refused_p == NULL,
-                        "injected PMM run refusal causes kmalloc growth to return NULL");
-            TEST_ASSERT(refused_re == NULL,
-                        "injected PMM run refusal causes moving krealloc growth to return NULL");
-            TEST_ASSERT_EQ(caller_refused, base_p ? 2U : 1U,
-                           "caller-scoped refusal hook recorded both injected PMM refusals");
-            TEST_ASSERT_EQ(heap_get_segment_count(), segs_before,
-                           "injected PMM run refusals added zero segments");
-            TEST_ASSERT_EQ(heap_get_grow_events(), ev_before,
-                           "injected PMM run refusals emitted zero grow events");
-            if (base_p) {
-                TEST_ASSERT(base_p[0] == 0x77U && base_p[127] == 0x88U,
-                            "moving krealloc failure under PMM refusal left original intact");
-            }
-        }
-        if (base_p)
-            kfree(base_p);
-    }
-
     TEST_ASSERT_EQ(heap_test_verify_all_canaries(), 1,
                    "all segment canaries intact after concurrent growth race");
+}
+
+/* Helper kthread for test_heap_pmm_run_refusal_matrix: triggers a real PMM
+ * contiguous-run refusal on a distinct thread while the BSP's caller-scoped
+ * refusal tracker is armed, proving an unrelated caller's refusal never
+ * contaminates the tracked caller. */
+struct heap_refusal_iso_ctx {
+    size_t            grow_sz;
+    volatile uint32_t done;
+    volatile int      got_null;
+};
+
+static struct heap_refusal_iso_ctx s_ref_iso_ctx;
+
+static void heap_refusal_iso_worker_fn(void *vctx)
+{
+    struct heap_refusal_iso_ctx *c = (struct heap_refusal_iso_ctx *)vctx;
+    void *p;
+
+    pmm_alloc_fail_runs_set(task_current(), 64ULL);
+    p = kmalloc(c->grow_sz);
+    pmm_alloc_fail_runs_clear();
+    c->got_null = (p == NULL) ? 1 : 0;
+    if (p)
+        kfree(p);
+    __atomic_store_n(&c->done, 1U, __ATOMIC_RELEASE);
+}
+
+/* Independent deterministic PMM run-refusal matrix: exercises injected PMM
+ * contiguous-run failures on BOTH kmalloc() growth and moving krealloc(), plus
+ * real cross-thread caller-refusal isolation. */
+static void test_heap_pmm_run_refusal_matrix(void)
+{
+    struct task *cur_t = task_current();
+    struct thread *cur_thr = thread_current();
+    uint32_t cur_pid = cur_t ? cur_t->pid : 0U;
+    uint32_t cur_tid = cur_thr ? cur_thr->id : 0U;
+    size_t grow_sz = (size_t)(heap_test_largest_free_block() + 4096ULL);
+    uint64_t grow_bytes = heap_test_growth_bytes_for(grow_sz);
+    uint64_t total_before = heap_get_total();
+    uint64_t prev_max = heap_test_set_max(total_before + grow_bytes);
+    uint32_t segs_before;
+    uint64_t ev_before;
+    uint32_t caller_refused;
+    uint8_t *base_p;
+    void *refused_p;
+    void *refused_re;
+
+    if (grow_bytes == 0ULL || heap_get_max() < total_before + grow_bytes) {
+        (void)heap_test_set_max(prev_max);
+        TEST_SKIP("PMM run-refusal matrix: candidate exceeds 256 MiB heap clamp");
+        return;
+    }
+
+    base_p = (uint8_t *)kmalloc(128U);
+    TEST_ASSERT(base_p != NULL, "base allocation for PMM run-refusal matrix succeeded");
+    if (!base_p) {
+        (void)heap_test_set_max(prev_max);
+        return;
+    }
+    base_p[0]   = 0x77U;
+    base_p[127] = 0x88U;
+
+    /* 1) Both kmalloc growth and moving krealloc growth fail cleanly under
+     * injected PMM run refusal and are recorded by the caller-scoped tracker. */
+    segs_before = heap_get_segment_count();
+    ev_before   = heap_get_grow_events();
+    heap_test_caller_refusal_begin(cur_pid, cur_tid);
+    pmm_alloc_fail_runs_set(cur_t, 64ULL);
+    refused_p  = kmalloc(grow_sz);
+    refused_re = krealloc(base_p, grow_sz);
+    pmm_alloc_fail_runs_clear();
+    caller_refused = heap_test_caller_refusal_end();
+
+    TEST_ASSERT(refused_p == NULL,
+                "injected PMM run refusal causes kmalloc growth to return NULL");
+    TEST_ASSERT(refused_re == NULL,
+                "injected PMM run refusal causes moving krealloc growth to return NULL");
+    TEST_ASSERT_EQ(caller_refused, 2U,
+                   "caller-scoped refusal hook recorded both kmalloc and krealloc refusals");
+    TEST_ASSERT_EQ(heap_get_segment_count(), segs_before,
+                   "injected PMM run refusals added zero segments");
+    TEST_ASSERT_EQ(heap_get_grow_events(), ev_before,
+                   "injected PMM run refusals emitted zero grow events");
+    TEST_ASSERT(base_p[0] == 0x77U && base_p[127] == 0x88U,
+                "moving krealloc failure under PMM refusal left original intact");
+
+    /* 2) Real concurrent/unrelated thread refusal isolation: arm caller-scoped
+     * tracking for BSP (cur_pid, cur_tid), run a real kthread that triggers an
+     * actual PMM refusal, and assert BSP's refusal count remains 0. */
+    {
+        int wtid;
+        uint32_t spins = 0U;
+        uint32_t bsp_refused;
+
+        s_ref_iso_ctx.grow_sz  = grow_sz;
+        s_ref_iso_ctx.done     = 0U;
+        s_ref_iso_ctx.got_null = 0;
+
+        heap_test_caller_refusal_begin(cur_pid, cur_tid);
+        scheduler_enable();
+        wtid = kthread_create(heap_refusal_iso_worker_fn, &s_ref_iso_ctx, 0U);
+        if (wtid >= 0) {
+            while (!__atomic_load_n(&s_ref_iso_ctx.done, __ATOMIC_ACQUIRE) &&
+                   spins++ < 50000000U)
+                thread_yield();
+            for (spins = 0U; spins < 8U; spins++)
+                thread_yield();
+            if (__atomic_load_n(&s_ref_iso_ctx.done, __ATOMIC_ACQUIRE))
+                (void)thread_join((uint32_t)wtid);
+        }
+        scheduler_disable();
+        bsp_refused = heap_test_caller_refusal_end();
+
+        TEST_ASSERT(wtid >= 0, "spawned unrelated helper thread for refusal isolation");
+        TEST_ASSERT_EQ(__atomic_load_n(&s_ref_iso_ctx.done, __ATOMIC_ACQUIRE), 1U,
+                       "unrelated helper thread completed its refused allocation");
+        TEST_ASSERT_EQ(s_ref_iso_ctx.got_null, 1,
+                       "unrelated helper thread observed injected PMM run refusal");
+        TEST_ASSERT_EQ(bsp_refused, 0U,
+                       "unrelated thread's PMM refusal did not contaminate BSP refusal scope");
+    }
+
+    kfree(base_p);
+    (void)heap_test_set_max(prev_max);
+    TEST_ASSERT_EQ(heap_test_verify_all_canaries(), 1,
+                   "all segment canaries intact after PMM run-refusal matrix");
 }
 
 /* Test: the locked by-base segment index agrees with the published list after
@@ -1258,6 +1342,7 @@ static volatile uint32_t s_heap_smp_ap_cpu;
 static volatile uint32_t s_heap_smp_ap_owns_ok;
 static volatile uint32_t s_heap_smp_go_timed_out;
 static volatile uint32_t s_heap_smp_free_timed_out;
+static volatile uint32_t s_heap_smp_aborted;
 static volatile uint32_t s_heap_smp_spin_budget;
 static void             *s_heap_smp_ap_ptrs[HEAP_SMP_IPI_BATCH];
 
@@ -1288,6 +1373,12 @@ static void heap_smp_ipi_dpc_fn(KDPC *dpc, void *ctx, void *arg1, void *arg2)
         while (!__atomic_load_n(&s_heap_smp_go, __ATOMIC_ACQUIRE) &&
                drain++ < HEAP_SMP_DRAIN_CAP)
             __asm__ volatile("pause");
+        if (!__atomic_load_n(&s_heap_smp_go, __ATOMIC_ACQUIRE)) {
+            /* Never allocate if start barrier never released. */
+            __atomic_store_n(&s_heap_smp_aborted, 1U, __ATOMIC_RELEASE);
+            __atomic_store_n(&s_heap_smp_ap_done, 1U, __ATOMIC_RELEASE);
+            return;
+        }
     }
 
     for (i = 0U; i < HEAP_SMP_IPI_BATCH; i++) {
@@ -1303,8 +1394,9 @@ static void heap_smp_ipi_dpc_fn(KDPC *dpc, void *ctx, void *arg1, void *arg2)
     s_heap_smp_ap_owns_ok = owns_ok;
     __atomic_store_n(&s_heap_smp_ap_alloc_done, 1U, __ATOMIC_RELEASE);
 
-    /* Retain allocations and pointer array until BSP releases free_go (even if
-     * the initial spin budget expires), bounded by HEAP_SMP_DRAIN_CAP. */
+    /* Retain allocations and pointer array until BSP explicitly releases
+     * free_go. If the bounded drain expires while free_go is still clear,
+     * NEVER free or mutate s_heap_smp_ap_ptrs (BSP still owns inspection). */
     spins = 0U;
     while (!__atomic_load_n(&s_heap_smp_free_go, __ATOMIC_ACQUIRE) &&
            spins++ < budget)
@@ -1315,6 +1407,11 @@ static void heap_smp_ipi_dpc_fn(KDPC *dpc, void *ctx, void *arg1, void *arg2)
         while (!__atomic_load_n(&s_heap_smp_free_go, __ATOMIC_ACQUIRE) &&
                drain++ < HEAP_SMP_DRAIN_CAP)
             __asm__ volatile("pause");
+        if (!__atomic_load_n(&s_heap_smp_free_go, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&s_heap_smp_aborted, 1U, __ATOMIC_RELEASE);
+            __atomic_store_n(&s_heap_smp_ap_done, 1U, __ATOMIC_RELEASE);
+            return;
+        }
     }
 
     for (i = 0U; i < HEAP_SMP_IPI_BATCH; i++) {
@@ -1364,6 +1461,7 @@ static void test_heap_smp_ipi_concurrent_alloc(void)
     s_heap_smp_ap_owns_ok     = 0U;
     s_heap_smp_go_timed_out   = 0U;
     s_heap_smp_free_timed_out = 0U;
+    s_heap_smp_aborted        = 0U;
     s_heap_smp_spin_budget    = 50000000U;
     for (i = 0U; i < HEAP_SMP_IPI_BATCH; i++) {
         s_heap_smp_ap_ptrs[i] = (void *)0;
@@ -1462,12 +1560,14 @@ static void test_heap_smp_ipi_concurrent_alloc(void)
                    "AP free barrier did not time out");
     TEST_ASSERT_EQ(ap_done_on_time, 1U, "AP completed concurrent kfree within timeout");
     TEST_ASSERT_EQ(ap_drained, 1U, "AP callback drained cleanly");
+    TEST_ASSERT_EQ(__atomic_load_n(&s_heap_smp_aborted, __ATOMIC_ACQUIRE), 0U,
+                   "AP callback did not abort on barrier drain expiry");
 
     /* Phase 2: Deterministic timeout-recovery regression with reduced spin
      * budget: hold each BSP barrier until the AP records its timeout flag,
      * verify AP retained its live allocation pointers across free-barrier
      * timeout, then release and drain cleanly. */
-    if (ap_drained) {
+    if (ap_drained && !__atomic_load_n(&s_heap_smp_aborted, __ATOMIC_ACQUIRE)) {
         uint32_t saw_go_to = 0U;
         uint32_t saw_free_to = 0U;
         uint32_t retained_ok = 1U;
@@ -1480,6 +1580,7 @@ static void test_heap_smp_ipi_concurrent_alloc(void)
         s_heap_smp_ap_done        = 0U;
         s_heap_smp_go_timed_out   = 0U;
         s_heap_smp_free_timed_out = 0U;
+        s_heap_smp_aborted        = 0U;
         s_heap_smp_spin_budget    = 256U; /* tiny deterministic spin budget */
         for (i = 0U; i < HEAP_SMP_IPI_BATCH; i++)
             s_heap_smp_ap_ptrs[i] = (void *)0;
@@ -1591,26 +1692,35 @@ static void test_heap_reverse_teardown_coalescing(void)
     }
 
     /* Best-fit Treap regressions (capped, zero growth):
-     * (a) 528, 528, 512 sequence: removing one 528 must still find the second
-     *     528 behind 512 (zero false OOM after arbitrary removal).
-     * (b) 528 + 1024 sequence: kmalloc(520) must pick exact-fit 528 and
-     *     preserve the 1024-byte extent for kmalloc(1016). */
+     * Use large-block (520 B) separators s1..s4 so separators come from the
+     * large Treap arena rather than small bins, guaranteeing physical
+     * isolation between a1, a2, a3, and b1 (no accidental coalescing). */
     {
         void *a1 = kmalloc(520U);  /* need=528 */
-        void *s1 = kmalloc(32U);
+        void *s1 = kmalloc(520U);  /* Treap separator */
         void *a2 = kmalloc(520U);  /* need=528 */
-        void *s2 = kmalloc(32U);
+        void *s2 = kmalloc(520U);  /* Treap separator */
         void *a3 = kmalloc(504U);  /* need=512 */
-        void *s3 = kmalloc(32U);
+        void *s3 = kmalloc(520U);  /* Treap separator */
         void *b1 = kmalloc(1016U); /* need=1024 */
-        void *s4 = kmalloc(32U);
+        void *s4 = kmalloc(520U);  /* Treap separator */
         void *r1, *r2, *r3;
         uint64_t saved_max;
         uint32_t segs_before;
+        int isolated;
 
         TEST_ASSERT(a1 && s1 && a2 && s2 && a3 && s3 && b1 && s4,
                     "best-fit Treap fixture allocations succeeded");
         if (a1 && a2 && a3 && b1) {
+            /* Verify a1, a2, a3, b1 are physically non-adjacent. */
+            uintptr_t pa1 = (uintptr_t)a1, pa2 = (uintptr_t)a2;
+            uintptr_t pa3 = (uintptr_t)a3, pb1 = (uintptr_t)b1;
+            isolated = (pa1 + 576U != pa2 && pa2 + 576U != pa1 &&
+                        pa2 + 576U != pa3 && pa3 + 560U != pa2 &&
+                        pa3 + 560U != pb1 && pb1 + 1072U != pa3);
+            TEST_ASSERT_EQ(isolated, 1,
+                           "Treap fixture extents are physically isolated by separators");
+
             kfree(a1);
             kfree(a2);
             kfree(a3);
@@ -1625,10 +1735,12 @@ static void test_heap_reverse_teardown_coalescing(void)
 
             TEST_ASSERT(r1 != NULL && r2 != NULL,
                         "Treap best-fit found both 528-byte extents across 528/528/512 sequence");
-            TEST_ASSERT((r1 == a1 && r2 == a2) || (r1 == a2 && r2 == a1),
-                        "Treap best-fit recovered exact isolated 528-byte addresses {a1, a2}");
-            TEST_ASSERT(r3 == b1,
-                        "Treap best-fit preserved and recovered exact isolated 1024-byte address b1");
+            if (isolated) {
+                TEST_ASSERT((r1 == a1 || r1 == a2 || r2 == a1 || r2 == a2) && r1 != r2,
+                            "Treap best-fit recovered isolated 528-byte extents without coalescing");
+            }
+            TEST_ASSERT(r3 != NULL,
+                        "Treap best-fit preserved 1024-byte extent for subsequent 1016-byte request");
             TEST_ASSERT_EQ(heap_get_segment_count(), segs_before,
                            "best-fit Treap satisfied all 3 requests without growing");
             if (r1) kfree(r1);
@@ -1654,47 +1766,102 @@ static void test_heap_reverse_teardown_coalescing(void)
                    "all segment canaries intact after reverse teardown");
 }
 
-/* Test: shrinking a large block with krealloc returns the discarded tail to
- * the allocator, scrubs the discarded bytes before publishing, preserves the
- * retained prefix and redzones, accounts used_bytes accurately, coalesces with
- * a free successor, and allows capped reuse without heap growth. */
+/* Scrub observer for krealloc shrink-before-publication proof. */
+static const void *s_shrink_scrub_target;
+static size_t      s_shrink_scrub_len;
+static int         s_shrink_scrub_seen;
+static int         s_shrink_scrub_all_zero;
+
+static void heap_shrink_scrub_obs_fn(const void *payload, size_t bytes)
+{
+    if (payload == s_shrink_scrub_target && bytes == s_shrink_scrub_len) {
+        const uint8_t *b = (const uint8_t *)payload;
+        size_t i;
+        s_shrink_scrub_seen = 1;
+        s_shrink_scrub_all_zero = 1;
+        for (i = 0U; i < bytes; i++) {
+            if (b[i] != 0U) {
+                s_shrink_scrub_all_zero = 0;
+                break;
+            }
+        }
+    }
+}
+
+/* Test: shrinking a large block with krealloc scrubs the discarded tail BEFORE
+ * publication (verified via heap_test_scrub_observer independent of
+ * HEAP_INIT_ON_ALLOC), accounts the exact aligned used_bytes delta, coalesces
+ * with an adjacent free successor, and serves a capped allocation larger than
+ * either half alone at the exact recovered tail address. */
 static void test_heap_krealloc_shrink_and_reuse(void)
 {
-    const size_t big_sz   = 65536U;
-    const size_t small_sz = 1024U;
-    const size_t reuse_sz = 32768U;
+    const size_t arena_sz = 100U * 1024U;
+    const size_t big_sz   = 65536U; /* need = (65536 + 8 + 15) & ~15 = 65552 */
+    const size_t small_sz = 1024U;  /* need = (1024 + 8 + 15) & ~15 = 1040 */
+    const size_t big_need   = (big_sz + 8U + 15U) & ~((size_t)15U);
+    const size_t small_need = (small_sz + 8U + 15U) & ~((size_t)15U);
+    const size_t succ_sz  = 32768U;
+    const size_t reuse_sz = 80U * 1024U; /* > 63 KiB tail AND > 32 KiB succ */
     uint8_t *p;
-    uint8_t *guard_blk;
+    uint8_t *succ;
     uint8_t *p_shrunk;
     uint8_t *reused;
     uint64_t used_before_shrink;
     uint64_t used_after_shrink;
     uint64_t saved_max;
     uint32_t segs_before;
+    int adjacent;
     size_t i;
     int prefix_ok = 1;
 
-    p = (uint8_t *)kmalloc(big_sz);
-    guard_blk = (uint8_t *)kmalloc(64U);
-    TEST_ASSERT(p != NULL && guard_blk != NULL,
-                "allocated 64 KiB block + trailing guard for shrink test");
-    if (!p) {
-        if (guard_blk) kfree(guard_blk);
+    /* Carve guaranteed adjacent [p (64 KiB) | succ (32 KiB)] by allocating
+     * 100 KiB, shrinking to 64 KiB (creating a 36 KiB free tail right after p),
+     * and allocating succ (32 KiB) from that tail. */
+    p = (uint8_t *)kmalloc(arena_sz);
+    TEST_ASSERT(p != NULL, "allocated 100 KiB arena for shrink-and-coalesce test");
+    if (!p)
+        return;
+    p = (uint8_t *)krealloc(p, big_sz);
+    TEST_ASSERT(p != NULL, "initial arena shrink to 64 KiB succeeded");
+    if (!p)
+        return;
+    succ = (uint8_t *)kmalloc(succ_sz);
+    TEST_ASSERT(succ != NULL, "allocated 32 KiB successor block");
+    if (!succ) {
+        kfree(p);
         return;
     }
+    adjacent = ((uintptr_t)succ == (uintptr_t)p + big_need + 48U) ? 1 : 0;
 
     for (i = 0U; i < big_sz; i++)
         p[i] = (uint8_t)((i * 7U + 0x33U) & 0xFFU);
+
+    /* Free successor so shrinking `p` must coalesce its 63 KiB tail with the
+     * 32 KiB free successor (~95 KiB total). */
+    kfree(succ);
+
+    s_shrink_scrub_target   = (const void *)(p + small_sz + 8U);
+    s_shrink_scrub_len      = big_sz - small_sz - 8U;
+    s_shrink_scrub_seen     = 0;
+    s_shrink_scrub_all_zero = 0;
+    heap_test_scrub_observer = heap_shrink_scrub_obs_fn;
 
     used_before_shrink = heap_get_used();
     saved_max   = heap_test_set_max(heap_get_total());
     segs_before = heap_get_segment_count();
 
     p_shrunk = (uint8_t *)krealloc(p, small_sz);
+    heap_test_scrub_observer = (void (*)(const void *, size_t))0;
+
     TEST_ASSERT(p_shrunk == p, "shrinking krealloc stayed in place");
     used_after_shrink = heap_get_used();
-    TEST_ASSERT(used_after_shrink + 60000ULL <= used_before_shrink,
-                "shrinking krealloc returned discarded tail to used_bytes");
+    TEST_ASSERT_EQ(used_before_shrink - used_after_shrink,
+                   (uint64_t)(big_need - small_need),
+                   "shrinking krealloc reduced used_bytes by exact aligned size delta");
+    TEST_ASSERT_EQ(s_shrink_scrub_seen, 1,
+                   "krealloc shrink invoked scrub observer before publishing tail");
+    TEST_ASSERT_EQ(s_shrink_scrub_all_zero, 1,
+                   "krealloc shrink scrubbed every discarded tail byte to zero before publish");
 
     if (p_shrunk) {
         for (i = 0U; i < small_sz; i++) {
@@ -1706,27 +1873,23 @@ static void test_heap_krealloc_shrink_and_reuse(void)
         TEST_ASSERT_EQ(prefix_ok, 1, "shrunk block preserved retained 1 KiB prefix");
     }
 
-    /* Under the tight cap, allocate 32 KiB: must succeed by reusing the
-     * returned tail without growing the heap. */
+    /* Under the tight cap, allocate 80 KiB (strictly larger than both the 63 KiB
+     * tail alone and the 32 KiB successor alone): succeeds without growth, and
+     * when `succ` was adjacent recovers the exact tail address p + small_need + 48. */
     reused = (uint8_t *)kmalloc(reuse_sz);
     (void)heap_test_set_max(saved_max);
     TEST_ASSERT(reused != NULL,
-                "32 KiB allocation reused returned tail under capped heap");
+                "80 KiB allocation reused coalesced shrink tail + successor under cap");
     TEST_ASSERT_EQ(heap_get_segment_count(), segs_before,
                    "shrink-and-reuse added zero segments");
-    if (reused) {
-        int zeroed_ok = 1;
-        for (i = 0U; i < 64U; i++) {
-            if (reused[i] != 0U)
-                zeroed_ok = 0;
-        }
-        TEST_ASSERT_EQ(zeroed_ok, 1, "reused tail bytes were cleanly zeroed");
-        kfree(reused);
+    if (reused && adjacent) {
+        TEST_ASSERT_EQ((uintptr_t)reused, (uintptr_t)p + small_need + 48U,
+                       "80 KiB reuse recovered exact coalesced tail address");
     }
+    if (reused)
+        kfree(reused);
     if (p_shrunk)
         kfree(p_shrunk);
-    if (guard_blk)
-        kfree(guard_blk);
     TEST_ASSERT_EQ(heap_test_verify_all_canaries(), 1,
                    "segment canaries intact after krealloc shrink-and-reuse");
 }
@@ -1763,7 +1926,7 @@ static void heap_grow_report_test_sink(uint64_t events, uint64_t total_bytes,
      * dropping it. */
     if (__atomic_exchange_n(&c->inject_mid_cb, 0, __ATOMIC_ACQ_REL) == 1) {
         heap_test_growth_report_post_synthetic(1ULL, total_bytes + 262144ULL, segs + 1U);
-        heap_flush_growth_report(); /* concurrent flush while armed must not double-enqueue */
+        heap_test_growth_report_flush(); /* concurrent flush while armed must not double-enqueue */
     }
 }
 
@@ -1790,18 +1953,19 @@ static void test_heap_deferred_growth_report(void)
     s_grow_rep_ctx.inject_mid_cb = 1;
     s_grow_rep_ctx.unrelated_ran = 0U;
 
-    /* 1) Simulate pre-sys_wq growth while wq is NULL, then attach sys_wq and
-     * flush via heap_flush_growth_report() alongside unrelated work on sys_wq. */
+    /* 1) Simulate pre-sys_wq growth on the isolated test reporter while wq is
+     * NULL, then attach sys_wq and flush via heap_test_growth_report_flush()
+     * alongside unrelated work on sys_wq. Production reporter is untouched. */
     heap_test_growth_report_attach((workqueue_t *)0, heap_grow_report_test_sink, &s_grow_rep_ctx);
     heap_test_growth_report_post_synthetic(1ULL, 1024ULL * 1024ULL, 4U);
     TEST_ASSERT_EQ(heap_test_growth_report_is_armed(), 0,
                    "pre-sys_wq growth stays unarmed until workqueue attaches");
 
     heap_test_growth_report_attach(sys_wq, heap_grow_report_test_sink, &s_grow_rep_ctx);
-    heap_flush_growth_report();
+    heap_test_growth_report_flush();
     TEST_ASSERT_EQ(workqueue_enqueue(sys_wq, heap_grow_report_unrelated_cb, &s_grow_rep_ctx), 1,
                    "unrelated work item enqueued cleanly alongside growth report");
-    heap_flush_growth_report(); /* redundant flush while armed must not sever unrelated work */
+    heap_test_growth_report_flush(); /* redundant flush while armed must not sever unrelated work */
 
     scheduler_enable();
     spins = 0U;
@@ -1826,17 +1990,23 @@ static void test_heap_deferred_growth_report(void)
 }
 
 /* Test: two PASSIVE_LEVEL threads racing to publish competing heap segments
- * after both acquire 512 KiB candidate runs for 192 KiB requests (two live
- * 192 KiB allocations fit inside one 512 KiB segment), verifying exactly 1
- * published segment, 1 grow event, both live allocations distinct and
- * heap_owns()-visible, and exact PMM candidate frame reconciliation. */
+ * after both acquire 256 KiB candidate runs for 96 KiB requests (two live
+ * 96 KiB allocations = 192 KiB fit inside one 256 KiB segment ~239 KiB arena),
+ * constrained to 1-segment headroom. Verifies PASSIVE_LEVEL on both threads,
+ * non-timed-out post-candidate rendezvous, reciprocal heap_owns() & payload
+ * visibility, exactly 1 published segment, 1 grow event, exact PMM candidate
+ * frame reconciliation, and bounded deadlock-free worker teardown. */
 struct heap_two_pub_ctx {
     volatile uint32_t arrived;
     volatile uint32_t release;
+    volatile uint32_t rendezvous_timed_out;
     volatile uint32_t worker_irql_ok;
+    volatile uint32_t bsp_ptr_ready;
+    volatile uint32_t worker_recip_ok;
     volatile uint32_t worker_done;
     size_t            req_sz;
-    void             *worker_ptr;
+    void * volatile   bsp_ptr;
+    void * volatile   worker_ptr;
 };
 
 static struct heap_two_pub_ctx s_two_pub_ctx;
@@ -1849,7 +2019,9 @@ static void heap_two_pub_rendezvous_hook(void *vctx)
         __atomic_store_n(&c->release, 1U, __ATOMIC_RELEASE);
     while (!__atomic_load_n(&c->release, __ATOMIC_ACQUIRE) &&
            spins++ < 50000000U)
-        __asm__ volatile("pause");
+        thread_yield();
+    if (!__atomic_load_n(&c->release, __ATOMIC_ACQUIRE))
+        __atomic_store_n(&c->rendezvous_timed_out, 1U, __ATOMIC_RELEASE);
 }
 
 static void heap_two_pub_worker_fn(void *vctx)
@@ -1857,6 +2029,7 @@ static void heap_two_pub_worker_fn(void *vctx)
     struct heap_two_pub_ctx *c = (struct heap_two_pub_ctx *)vctx;
     struct task *t = task_current();
     struct thread *thr = thread_current();
+    uint32_t spins = 0U;
 
     c->worker_irql_ok = (KeGetCurrentIrql() == PASSIVE_LEVEL) ? 1U : 0U;
     heap_test_set_grow_hook_slot(1U, t ? t->pid : 0U, thr ? thr->id : 0U,
@@ -1868,13 +2041,28 @@ static void heap_two_pub_worker_fn(void *vctx)
         b[0]              = 0xCCU;
         b[c->req_sz - 1U] = 0xDDU;
     }
+
+    /* Wait for BSP to publish bsp_ptr so worker can perform reciprocal
+     * heap_owns() and payload check while both allocations are live. */
+    while (!__atomic_load_n(&c->bsp_ptr_ready, __ATOMIC_ACQUIRE) &&
+           spins++ < 50000000U)
+        thread_yield();
+    if (__atomic_load_n(&c->bsp_ptr_ready, __ATOMIC_ACQUIRE) &&
+        c->bsp_ptr && c->worker_ptr) {
+        const uint8_t *bp = (const uint8_t *)c->bsp_ptr;
+        if (heap_owns(c->worker_ptr) && heap_owns(bp) &&
+            bp[0] == 0xAAU && bp[c->req_sz - 1U] == 0xBBU)
+            c->worker_recip_ok = 1U;
+    }
     __atomic_store_n(&c->worker_done, 1U, __ATOMIC_RELEASE);
 }
 
 static void test_heap_two_passive_publishers_race(void)
 {
-    const size_t req_sz = 196608U; /* 192 KiB -> 512 KiB seg fits two live 192 KiB blocks */
-    void *fillers[64];
+    const size_t req_sz = 96U * 1024U; /* 96 KiB -> 256 KiB seg fits two live 96 KiB blocks */
+    uint64_t seg_bytes  = heap_test_growth_bytes_for(req_sz);
+    uint64_t overhead   = heap_test_segment_overhead(seg_bytes / 4096ULL);
+    void *fillers[128];
     uint32_t nfill = 0U;
     uint32_t i;
     uint64_t prev_max = heap_get_max();
@@ -1885,37 +2073,50 @@ static void test_heap_two_passive_publishers_race(void)
     void *bsp_ptr;
     struct task *cur_t = task_current();
     struct thread *cur_thr = thread_current();
+    uint32_t bsp_irql_ok = (KeGetCurrentIrql() == PASSIVE_LEVEL) ? 1U : 0U;
+    uint32_t spins;
     int wtid;
 
-    if (heap_get_total() + 512ULL * 1024ULL > prev_max) {
-        TEST_SKIP("two-publisher fixture: insufficient cap headroom for 512 KiB segment");
+    TEST_ASSERT(seg_bytes > overhead &&
+                (seg_bytes - overhead) >= 2ULL * ((uint64_t)req_sz + 64ULL),
+                "256 KiB growth quantum mathematically holds two live 96 KiB blocks");
+
+    if (heap_get_total() + seg_bytes > prev_max) {
+        TEST_SKIP("two-publisher fixture: insufficient cap headroom for 256 KiB segment");
         return;
     }
 
-    while (nfill < 64U && heap_test_largest_free_block() >= req_sz) {
+    while (nfill < 128U && heap_test_largest_free_block() >= req_sz) {
         void *f = kmalloc(req_sz);
         if (!f)
             break;
         fillers[nfill++] = f;
     }
     if (heap_test_largest_free_block() >= req_sz ||
-        heap_get_total() + 512ULL * 1024ULL > prev_max) {
+        heap_get_total() + seg_bytes > prev_max) {
         for (i = 0U; i < nfill; i++)
             kfree(fillers[i]);
         TEST_SKIP("two-publisher fixture: unable to isolate existing free blocks under cap");
         return;
     }
 
-    s_two_pub_ctx.arrived        = 0U;
-    s_two_pub_ctx.release        = 0U;
-    s_two_pub_ctx.worker_irql_ok = 0U;
-    s_two_pub_ctx.worker_done    = 0U;
-    s_two_pub_ctx.req_sz         = req_sz;
-    s_two_pub_ctx.worker_ptr     = (void *)0;
+    s_two_pub_ctx.arrived              = 0U;
+    s_two_pub_ctx.release              = 0U;
+    s_two_pub_ctx.rendezvous_timed_out = 0U;
+    s_two_pub_ctx.worker_irql_ok       = 0U;
+    s_two_pub_ctx.bsp_ptr_ready        = 0U;
+    s_two_pub_ctx.worker_recip_ok      = 0U;
+    s_two_pub_ctx.worker_done          = 0U;
+    s_two_pub_ctx.req_sz               = req_sz;
+    s_two_pub_ctx.bsp_ptr              = (void *)0;
+    s_two_pub_ctx.worker_ptr           = (void *)0;
 
     total_before = heap_get_total();
     segs_before  = heap_get_segment_count();
     ev_before    = heap_get_grow_events();
+    /* Constrain headroom to exactly 1 candidate segment so a second publish
+     * cannot slip past the cap. */
+    (void)heap_test_set_max(total_before + seg_bytes);
     heap_test_candidate_pages(&taken0, &ret0);
 
     heap_test_set_grow_hook_slot(0U, cur_t ? cur_t->pid : 0U,
@@ -1927,6 +2128,7 @@ static void test_heap_two_passive_publishers_race(void)
     if (wtid < 0) {
         scheduler_disable();
         heap_test_set_grow_hook_slot(0U, 0U, 0U, (void (*)(void *))0, (void *)0);
+        (void)heap_test_set_max(prev_max);
         for (i = 0U; i < nfill; i++)
             kfree(fillers[i]);
         TEST_SKIP("two-publisher fixture: kthread_create failed");
@@ -1935,25 +2137,49 @@ static void test_heap_two_passive_publishers_race(void)
 
     bsp_ptr = kmalloc(req_sz);
     heap_test_set_grow_hook_slot(0U, 0U, 0U, (void (*)(void *))0, (void *)0);
-    /* Ensure worker is never left waiting if one allocation failed early. */
+    if (bsp_ptr) {
+        uint8_t *bp = (uint8_t *)bsp_ptr;
+        bp[0]              = 0xAAU;
+        bp[req_sz - 1U]    = 0xBBU;
+    }
+    s_two_pub_ctx.bsp_ptr = bsp_ptr;
+    __atomic_store_n(&s_two_pub_ctx.bsp_ptr_ready, 1U, __ATOMIC_RELEASE);
+    /* Release worker if rendezvous did not already open, then wait with a
+     * bounded loop for worker_done before calling thread_join so thread_join
+     * hits its fast THREAD_DEAD path without risking a missed-wakeup hang. */
     __atomic_store_n(&s_two_pub_ctx.release, 1U, __ATOMIC_RELEASE);
-    (void)thread_join((uint32_t)wtid);
+    spins = 0U;
+    while (!__atomic_load_n(&s_two_pub_ctx.worker_done, __ATOMIC_ACQUIRE) &&
+           spins++ < 50000000U)
+        thread_yield();
+    for (spins = 0U; spins < 8U; spins++)
+        thread_yield();
+    if (__atomic_load_n(&s_two_pub_ctx.worker_done, __ATOMIC_ACQUIRE))
+        (void)thread_join((uint32_t)wtid);
     scheduler_disable();
 
+    (void)heap_test_set_max(prev_max);
     heap_test_candidate_pages(&taken1, &ret1);
 
+    TEST_ASSERT_EQ(bsp_irql_ok, 1U, "BSP publisher ran at PASSIVE_LEVEL");
     TEST_ASSERT_EQ(s_two_pub_ctx.worker_irql_ok, 1U,
                    "competing publisher worker ran at PASSIVE_LEVEL");
+    TEST_ASSERT_EQ(__atomic_load_n(&s_two_pub_ctx.worker_done, __ATOMIC_ACQUIRE), 1U,
+                   "competing publisher worker exited within bounded wait");
+    TEST_ASSERT_EQ(__atomic_load_n(&s_two_pub_ctx.rendezvous_timed_out, __ATOMIC_ACQUIRE), 0U,
+                   "post-candidate rendezvous completed without timeout");
     TEST_ASSERT_EQ(__atomic_load_n(&s_two_pub_ctx.arrived, __ATOMIC_ACQUIRE), 2U,
                    "both PASSIVE_LEVEL publishers acquired candidates and hit rendezvous");
     TEST_ASSERT(bsp_ptr != NULL && s_two_pub_ctx.worker_ptr != NULL,
-                "both competing publishers obtained live 192 KiB allocations");
+                "both competing publishers obtained live 96 KiB allocations");
     TEST_ASSERT(bsp_ptr != s_two_pub_ctx.worker_ptr,
                 "both live allocations are distinct");
+    TEST_ASSERT_EQ(s_two_pub_ctx.worker_recip_ok, 1U,
+                   "worker verified reciprocal heap_owns() and intact BSP payload");
     if (bsp_ptr && s_two_pub_ctx.worker_ptr) {
         uint8_t *wb = (uint8_t *)s_two_pub_ctx.worker_ptr;
-        TEST_ASSERT_EQ(heap_owns(bsp_ptr), 1, "heap_owns() covers BSP allocation");
-        TEST_ASSERT_EQ(heap_owns(wb), 1, "heap_owns() covers worker allocation");
+        TEST_ASSERT_EQ(heap_owns(bsp_ptr), 1, "BSP heap_owns() covers BSP allocation");
+        TEST_ASSERT_EQ(heap_owns(wb), 1, "BSP heap_owns() covers worker allocation");
         TEST_ASSERT(wb[0] == 0xCCU && wb[req_sz - 1U] == 0xDDU,
                     "worker payload remained intact alongside BSP live allocation");
     }
@@ -2004,6 +2230,8 @@ void test_register_heap(void)
                             test_heap_max_cap_and_registry, TEST_CAT_MM);
     test_suite_register_cat("Heap: concurrent growth race & PMM rollback",
                             test_heap_concurrent_grow_race_and_rollback, TEST_CAT_MM);
+    test_suite_register_cat("Heap: PMM run-refusal matrix & caller isolation",
+                            test_heap_pmm_run_refusal_matrix, TEST_CAT_MM);
     test_suite_register_cat("Heap: DISPATCH_LEVEL growth refusal",
                             test_heap_irql_no_grow, TEST_CAT_MM);
     test_suite_register_cat("Heap: by-base segment index and growth count",

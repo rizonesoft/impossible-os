@@ -1344,110 +1344,114 @@ static void *kmalloc_locked(size_t req, uint32_t tag)
  * after re-acquiring s_heap_lock, we retry kmalloc_locked() first so if
  * another CPU already grew the heap, the losing candidate is freed back to
  * PMM with zero leaked frames and no VMM guard teardown hazard. */
-/* Off-path heap growth reporting: single-item ownership protocol under
- * s_heap_lock so growth never calls synchronous klog on the allocation path
- * and s_grow_report_item is never double-enqueued onto sys_wq.
+/* Off-path heap growth reporting: single-item ownership protocol encapsulated
+ * in struct heap_growth_reporter so production reporting and controlled-worker
+ * unit tests each own their own work_item_t and milestone counters without
+ * ever interfering or double-enqueuing an in-flight node.
  *
- * Ownership invariant:
- *   s_grow_report_armed == 0 => heap owns s_grow_report_item; a publisher or
- *                               heap_flush_growth_report() may transition it
- *                               0 -> 1 under s_heap_lock and enqueue AFTER
- *                               unlocking.
- *   s_grow_report_armed == 1 => workqueue/callback owns s_grow_report_item;
- *                               publishers only advance pending high-water
- *                               fields under s_heap_lock and NEVER enqueue.
- *                               The callback loops under s_heap_lock until
- *                               pending == delivered before clearing armed=0. */
-static work_item_t  s_grow_report_item;
-static workqueue_t *s_grow_report_wq;
-static int          s_grow_report_armed;
-static uint64_t     s_grow_report_pending_events;
-static uint64_t     s_grow_report_pending_bytes;
-static uint32_t     s_grow_report_pending_segs;
-static uint64_t     s_grow_report_delivered_events;
+ * Ownership invariant (protected by s_heap_lock):
+ *   rep->armed == 0 => heap owns rep->item; publisher/flush may transition
+ *                      0 -> 1 under s_heap_lock and enqueue AFTER unlocking.
+ *   rep->armed == 1 => workqueue/callback owns rep->item; publishers only
+ *                      advance pending high-water fields under s_heap_lock
+ *                      and NEVER enqueue. Callback loops until
+ *                      pending_events == delivered_events before clearing armed. */
+typedef void (*heap_grow_report_sink_t)(uint64_t events, uint64_t total_bytes,
+                                        uint32_t segs, void *ctx);
+
+struct heap_growth_reporter {
+    work_item_t             item;
+    workqueue_t            *wq;
+    int                     armed;
+    uint64_t                pending_events;
+    uint64_t                pending_bytes;
+    uint32_t                pending_segs;
+    uint64_t                delivered_events;
+    heap_grow_report_sink_t sink;
+    void                   *sink_ctx;
+};
+
+static struct heap_growth_reporter s_prod_grow_rep;
 #ifdef KERNEL_TESTS
-static int                          s_test_grow_report_override_wq;
-static heap_test_grow_report_sink_t s_test_grow_report_sink;
-static void                        *s_test_grow_report_sink_ctx;
+static struct heap_growth_reporter s_test_grow_rep;
 #endif
 
-static void heap_growth_report_wq_fn(void *arg)
+static void heap_growth_reporter_wq_fn(void *arg)
 {
-    (void)arg;
+    struct heap_growth_reporter *rep = (struct heap_growth_reporter *)arg;
+    if (!rep)
+        return;
+
     for (;;) {
         uint64_t irq_flags;
         uint64_t ev;
         uint64_t bytes;
         uint32_t segs;
-#ifdef KERNEL_TESTS
-        heap_test_grow_report_sink_t sink;
+        heap_grow_report_sink_t sink;
         void *sink_ctx;
-#endif
 
         spin_lock_irqsave(&s_heap_lock, &irq_flags);
-        if (s_grow_report_pending_events <= s_grow_report_delivered_events) {
-            s_grow_report_armed = 0;
+        if (rep->pending_events <= rep->delivered_events) {
+            rep->armed = 0;
             spin_unlock_irqrestore(&s_heap_lock, irq_flags);
             return;
         }
-        ev    = s_grow_report_pending_events;
-        bytes = s_grow_report_pending_bytes;
-        segs  = s_grow_report_pending_segs;
-        s_grow_report_delivered_events = ev;
-#ifdef KERNEL_TESTS
-        sink     = s_test_grow_report_sink;
-        sink_ctx = s_test_grow_report_sink_ctx;
-#endif
+        ev       = rep->pending_events;
+        bytes    = rep->pending_bytes;
+        segs     = rep->pending_segs;
+        rep->delivered_events = ev;
+        sink     = rep->sink;
+        sink_ctx = rep->sink_ctx;
         spin_unlock_irqrestore(&s_heap_lock, irq_flags);
 
-#ifdef KERNEL_TESTS
         if (sink) {
             sink(ev, bytes, segs, sink_ctx);
             continue;
         }
-#endif
         klog(LOG_INFO, "mm",
              "Kernel heap: grew to %u KiB (%u segments, %u growth events)",
              (uint64_t)(bytes / 1024ULL), (uint64_t)segs, ev);
     }
 }
 
-static void heap_growth_report_submit_unlocked(workqueue_t *wq)
+static void heap_growth_reporter_submit_unlocked(struct heap_growth_reporter *rep,
+                                                 workqueue_t *wq)
 {
-    if (!wq)
+    if (!rep || !wq)
         return;
-    if (!workqueue_enqueue_item(wq, &s_grow_report_item,
-                                heap_growth_report_wq_fn, (void *)0)) {
+    if (!workqueue_enqueue_item(wq, &rep->item,
+                                heap_growth_reporter_wq_fn, rep)) {
         uint64_t irq_flags;
         spin_lock_irqsave(&s_heap_lock, &irq_flags);
-        s_grow_report_armed = 0;
+        rep->armed = 0;
         spin_unlock_irqrestore(&s_heap_lock, irq_flags);
     }
 }
 
-void heap_flush_growth_report(void)
+static void heap_growth_reporter_flush(struct heap_growth_reporter *rep,
+                                       int bind_sys_wq)
 {
     uint64_t irq_flags;
     workqueue_t *wq = (workqueue_t *)0;
-    workqueue_t *live_sys_wq = __atomic_load_n(&sys_wq, __ATOMIC_ACQUIRE);
+    workqueue_t *live_sys_wq = bind_sys_wq
+                               ? __atomic_load_n(&sys_wq, __ATOMIC_ACQUIRE)
+                               : (workqueue_t *)0;
 
     spin_lock_irqsave(&s_heap_lock, &irq_flags);
-#ifdef KERNEL_TESTS
-    if (!s_test_grow_report_override_wq && !s_grow_report_wq && live_sys_wq)
-        s_grow_report_wq = live_sys_wq;
-#else
-    if (!s_grow_report_wq && live_sys_wq)
-        s_grow_report_wq = live_sys_wq;
-#endif
-    if (s_grow_report_wq &&
-        !s_grow_report_armed &&
-        s_grow_report_pending_events > s_grow_report_delivered_events) {
-        s_grow_report_armed = 1;
-        wq = s_grow_report_wq;
+    if (bind_sys_wq && !rep->wq && live_sys_wq)
+        rep->wq = live_sys_wq;
+    if (rep->wq && !rep->armed && rep->pending_events > rep->delivered_events) {
+        rep->armed = 1;
+        wq = rep->wq;
     }
     spin_unlock_irqrestore(&s_heap_lock, irq_flags);
 
-    heap_growth_report_submit_unlocked(wq);
+    heap_growth_reporter_submit_unlocked(rep, wq);
+}
+
+void heap_flush_growth_report(void)
+{
+    heap_growth_reporter_flush(&s_prod_grow_rep, 1);
 }
 
 #ifdef KERNEL_TESTS
@@ -1529,27 +1533,31 @@ void heap_test_growth_report_attach(struct workqueue *wq,
 {
     uint64_t irq_flags;
     spin_lock_irqsave(&s_heap_lock, &irq_flags);
-    s_test_grow_report_override_wq = 1;
-    s_grow_report_wq               = wq;
-    s_test_grow_report_sink        = sink;
-    s_test_grow_report_sink_ctx    = ctx;
-    if (!wq)
-        s_grow_report_delivered_events = s_grow_report_pending_events;
-    s_grow_report_armed            = 0;
+    if (!s_test_grow_rep.armed) {
+        s_test_grow_rep.wq       = wq;
+        s_test_grow_rep.sink     = sink;
+        s_test_grow_rep.sink_ctx = ctx;
+        if (!wq) {
+            s_test_grow_rep.pending_events   = 0ULL;
+            s_test_grow_rep.delivered_events = 0ULL;
+            s_test_grow_rep.pending_bytes    = 0ULL;
+            s_test_grow_rep.pending_segs     = 0U;
+        }
+    }
     spin_unlock_irqrestore(&s_heap_lock, irq_flags);
 }
 
 void heap_test_growth_report_detach(void)
 {
     uint64_t irq_flags;
-    workqueue_t *live_sys_wq = __atomic_load_n(&sys_wq, __ATOMIC_ACQUIRE);
     spin_lock_irqsave(&s_heap_lock, &irq_flags);
-    s_test_grow_report_override_wq = 0;
-    s_grow_report_wq               = live_sys_wq;
-    s_test_grow_report_sink        = (heap_test_grow_report_sink_t)0;
-    s_test_grow_report_sink_ctx    = (void *)0;
-    s_grow_report_delivered_events = s_grow_report_pending_events;
-    s_grow_report_armed            = 0;
+    if (!s_test_grow_rep.armed) {
+        s_test_grow_rep.wq               = (workqueue_t *)0;
+        s_test_grow_rep.sink             = (heap_grow_report_sink_t)0;
+        s_test_grow_rep.sink_ctx         = (void *)0;
+        s_test_grow_rep.pending_events   = 0ULL;
+        s_test_grow_rep.delivered_events = 0ULL;
+    }
     spin_unlock_irqrestore(&s_heap_lock, irq_flags);
 }
 
@@ -1561,17 +1569,22 @@ void heap_test_growth_report_post_synthetic(uint64_t delta_events,
     workqueue_t *wq = (workqueue_t *)0;
 
     spin_lock_irqsave(&s_heap_lock, &irq_flags);
-    s_grow_report_pending_events += delta_events;
-    s_grow_report_pending_bytes   = total_bytes;
-    s_grow_report_pending_segs    = segs;
-    if (s_grow_report_wq && !s_grow_report_armed &&
-        s_grow_report_pending_events > s_grow_report_delivered_events) {
-        s_grow_report_armed = 1;
-        wq = s_grow_report_wq;
+    s_test_grow_rep.pending_events += delta_events;
+    s_test_grow_rep.pending_bytes   = total_bytes;
+    s_test_grow_rep.pending_segs    = segs;
+    if (s_test_grow_rep.wq && !s_test_grow_rep.armed &&
+        s_test_grow_rep.pending_events > s_test_grow_rep.delivered_events) {
+        s_test_grow_rep.armed = 1;
+        wq = s_test_grow_rep.wq;
     }
     spin_unlock_irqrestore(&s_heap_lock, irq_flags);
 
-    heap_growth_report_submit_unlocked(wq);
+    heap_growth_reporter_submit_unlocked(&s_test_grow_rep, wq);
+}
+
+void heap_test_growth_report_flush(void)
+{
+    heap_growth_reporter_flush(&s_test_grow_rep, 0);
 }
 
 int heap_test_growth_report_is_armed(void)
@@ -1579,7 +1592,7 @@ int heap_test_growth_report_is_armed(void)
     uint64_t irq_flags;
     int armed;
     spin_lock_irqsave(&s_heap_lock, &irq_flags);
-    armed = s_grow_report_armed;
+    armed = s_test_grow_rep.armed;
     spin_unlock_irqrestore(&s_heap_lock, irq_flags);
     return armed;
 }
@@ -1744,28 +1757,23 @@ static void *kmalloc_with_grow(size_t req, uint32_t tag)
         workqueue_t *report_wq = (workqueue_t *)0;
         workqueue_t *live_sys_wq = __atomic_load_n(&sys_wq, __ATOMIC_ACQUIRE);
 
-        /* Record growth high-water mark under s_heap_lock and arm the single
-         * caller-owned sys_wq item if idle; actual enqueue happens after unlock. */
-        s_grow_report_pending_events = ev;
-        s_grow_report_pending_bytes  = total_heap_size;
-        s_grow_report_pending_segs   = s_seg_count;
-#ifdef KERNEL_TESTS
-        if (!s_test_grow_report_override_wq && !s_grow_report_wq && live_sys_wq)
-            s_grow_report_wq = live_sys_wq;
-#else
-        if (!s_grow_report_wq && live_sys_wq)
-            s_grow_report_wq = live_sys_wq;
-#endif
-        if (s_grow_report_wq && !s_grow_report_armed) {
-            s_grow_report_armed = 1;
-            report_wq = s_grow_report_wq;
+        /* Record growth high-water mark under s_heap_lock on the dedicated
+         * production reporter and arm its caller-owned sys_wq item if idle. */
+        s_prod_grow_rep.pending_events = ev;
+        s_prod_grow_rep.pending_bytes  = total_heap_size;
+        s_prod_grow_rep.pending_segs   = s_seg_count;
+        if (!s_prod_grow_rep.wq && live_sys_wq)
+            s_prod_grow_rep.wq = live_sys_wq;
+        if (s_prod_grow_rep.wq && !s_prod_grow_rep.armed) {
+            s_prod_grow_rep.armed = 1;
+            report_wq = s_prod_grow_rep.wq;
         }
 
         /* Claim directly from new_seg->first_block without re-searching old segments. */
         result = heap_claim_block_locked(new_seg, new_seg->first_block, req, need, tag);
         spin_unlock_irqrestore(&s_heap_lock, irq_flags);
 
-        heap_growth_report_submit_unlocked(report_wq);
+        heap_growth_reporter_submit_unlocked(&s_prod_grow_rep, report_wq);
     }
 
     return result;
@@ -2097,9 +2105,15 @@ void *krealloc(void *ptr, size_t new_size)
             /* Keep the original extent exclusively owned across unlocked scrub. */
             spin_unlock_irqrestore(&s_heap_lock, irq_flags);
 #if HEAP_ZERO_ON_FREE
-            if (old_req > new_size + HEAP_REDZONE_BACK_SIZE)
-                heap_secure_zero((uint8_t *)ptr + new_size + HEAP_REDZONE_BACK_SIZE,
-                                 old_req - new_size - HEAP_REDZONE_BACK_SIZE);
+            if (old_req > new_size + HEAP_REDZONE_BACK_SIZE) {
+                uint8_t *scrub_ptr = (uint8_t *)ptr + new_size + HEAP_REDZONE_BACK_SIZE;
+                size_t   scrub_len = old_req - new_size - HEAP_REDZONE_BACK_SIZE;
+                heap_secure_zero(scrub_ptr, scrub_len);
+#ifdef KERNEL_TESTS
+                if (heap_test_scrub_observer)
+                    heap_test_scrub_observer(scrub_ptr, scrub_len);
+#endif
+            }
 #endif
 #if HEAP_INIT_ON_ALLOC
             if (new_size > old_req)

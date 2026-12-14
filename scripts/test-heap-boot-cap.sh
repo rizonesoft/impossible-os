@@ -2,12 +2,14 @@
 # =============================================================================
 # test-heap-boot-cap.sh -- Two-boot persisted nondefault heap_max_mib regression
 #
-# Patches heap_max_mib=<cap_mib> (default 32) + test=1 + test_suite=mm into the
-# system disk's boot.conf, boots build/system-disk.img TWICE headless under
-# QEMU (-smp 2), and verifies on BOTH boots:
+# Patches cmdline=heap_max_mib=<cap_mib> (default 32) + test=1 + test_suite=mm
+# into the system disk's EFI boot.conf (matching bootx64.c's cmdline forwarding
+# contract), verifies the patched boot.conf on disk, boots build/system-disk.img
+# TWICE headless under QEMU (-smp 2), and requires positive evidence on BOTH boots:
 #   - Early Phase 0 cap: 'Kernel heap: ... max <cap_mib> MiB'
-#   - Writable IXFS mount (no read-only fallback)
-#   - SUITE=mm completes with zero failures and zero panics
+#   - Positive IXFS mount (and no read-only fallback)
+#   - Canonical test_runner summary: '=== N tests passed, 0 failed, ..., 0 leaked, 0 quota-leaked'
+#   - Zero panics / BUGCHECK / STOP 0x
 # Restores boot.conf and reaps QEMU cleanly on exit/signal.
 #
 # Usage: bash scripts/test-heap-boot-cap.sh [cap_mib]
@@ -15,6 +17,14 @@
 set -euo pipefail
 
 CAP_MIB="${1:-32}"
+case "$CAP_MIB" in
+    ''|*[!0-9]*) echo "test-heap-boot-cap: cap_mib must be an integer 1..256" >&2; exit 2 ;;
+esac
+if [ "$CAP_MIB" -lt 1 ] || [ "$CAP_MIB" -gt 256 ]; then
+    echo "test-heap-boot-cap: cap_mib must be in 1..256 (got $CAP_MIB)" >&2
+    exit 2
+fi
+
 TIMEOUT="${TIMEOUT:-60}"
 QEMU_BIN="${QEMU_BIN:-qemu-system-x86_64}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -24,6 +34,8 @@ OVMF_CODE="${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}"
 OVMF_VARS="${OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}"
 OVMF_VARS_CP="$PROJECT/build/heap-boot-cap-ovmf-vars.fd"
 QEMU_PID=""
+SUMMARY_RE='=== [0-9]+ tests? passed, [0-9]+ (failed|FAILED)'
+CLEAN_SUMMARY_RE='=== [0-9]+ tests? passed, 0 failed, [0-9]+ skipped, [0-9]+ pending, 0 leaked, 0 quota-leaked'
 
 cd "$PROJECT"
 
@@ -37,15 +49,26 @@ if [ ! -s "$DISK" ]; then
     exit 1
 fi
 
+EFI_OFFSET="$(grep -E '^EFI_OFFSET=[0-9]+$' "$DISK.info" 2>/dev/null | cut -d= -f2 || true)"
+if [ -z "$EFI_OFFSET" ]; then
+    echo "test-heap-boot-cap: missing EFI_OFFSET in $DISK.info" >&2
+    exit 1
+fi
+
 . "$SCRIPT_DIR/lib/boot-conf-lock.sh"
 boot_conf_lock_hold "$PROJECT" 9 || exit 1
 
-cleanup() {
-    local ec=$?
+reap_qemu() {
     if [ -n "${QEMU_PID:-}" ] && kill -0 "$QEMU_PID" 2>/dev/null; then
         kill "$QEMU_PID" 2>/dev/null || true
         wait "$QEMU_PID" 2>/dev/null || true
     fi
+    QEMU_PID=""
+}
+
+cleanup() {
+    local ec=$?
+    reap_qemu
     rm -f "$OVMF_VARS_CP"
     boot_conf_restore "$PROJECT" || { [ "$ec" -eq 0 ] && ec=1; }
     exit "$ec"
@@ -59,13 +82,20 @@ if [ -c /dev/kvm ] && [ -w /dev/kvm ] && [ -z "${FORCE_TCG:-}" ]; then
     ACCEL_ARGS="-accel kvm -cpu host"
 fi
 
-bash "$SCRIPT_DIR/patch-boot-conf.sh" heap_max_mib "$CAP_MIB" test 1 test_suite mm
+# Patch heap_max_mib through cmdline= (bootx64.c forwards extension args via cmdline).
+bash "$SCRIPT_DIR/patch-boot-conf.sh" cmdline "heap_max_mib=${CAP_MIB}" test 1 test_suite mm
+
+# Verify the patched boot.conf on disk before launching QEMU.
+if ! mtype -i "${DISK}@@${EFI_OFFSET}" ::/EFI/ImpossibleOS/boot.conf | grep -q "^cmdline=heap_max_mib=${CAP_MIB}$"; then
+    echo "test-heap-boot-cap: patched boot.conf missing cmdline=heap_max_mib=${CAP_MIB}" >&2
+    exit 1
+fi
 
 for boot_n in 1 2; do
     LOG="$PROJECT/build/heap-boot-cap-${boot_n}.log"
     rm -f "$LOG"
     cp "$OVMF_VARS" "$OVMF_VARS_CP"
-    echo "[HEAP-CAP] Boot ${boot_n}/2 with persisted heap_max_mib=${CAP_MIB}..."
+    echo "[HEAP-CAP] Boot ${boot_n}/2 with persisted cmdline=heap_max_mib=${CAP_MIB}..."
 
     "$QEMU_BIN" \
         $ACCEL_ARGS \
@@ -87,7 +117,7 @@ for boot_n in 1 2; do
 
     elapsed=0
     while [ "$elapsed" -lt "$TIMEOUT" ]; do
-        if [ -f "$LOG" ] && grep -q "TEST SUITE COMPLETE" "$LOG"; then
+        if [ -f "$LOG" ] && grep -qE "$SUMMARY_RE" "$LOG"; then
             break
         fi
         if ! kill -0 "$QEMU_PID" 2>/dev/null; then
@@ -97,29 +127,29 @@ for boot_n in 1 2; do
         elapsed=$((elapsed + 1))
     done
 
-    if kill -0 "$QEMU_PID" 2>/dev/null; then
-        kill "$QEMU_PID" 2>/dev/null || true
-        wait "$QEMU_PID" 2>/dev/null || true
-    fi
-    QEMU_PID=""
+    reap_qemu
 
     if [ ! -f "$LOG" ] || ! grep -q "Kernel heap:.*max ${CAP_MIB} MiB" "$LOG"; then
         echo "[HEAP-CAP] FAIL boot ${boot_n}: expected 'max ${CAP_MIB} MiB' in $LOG" >&2
         exit 1
     fi
-    if ! grep -q "TEST SUITE COMPLETE" "$LOG"; then
-        echo "[HEAP-CAP] FAIL boot ${boot_n}: SUITE=mm did not complete within ${TIMEOUT}s ($LOG)" >&2
+    if ! grep -qiE "IXFS.*mount|mounted.*IXFS" "$LOG"; then
+        echo "[HEAP-CAP] FAIL boot ${boot_n}: missing positive IXFS mount log in $LOG" >&2
         exit 1
     fi
-    if grep -qE "IXFS.*read-only|mount.*failed" "$LOG"; then
-        echo "[HEAP-CAP] FAIL boot ${boot_n}: IXFS did not mount writable ($LOG)" >&2
+    if grep -qiE "IXFS.*read-only|IXFS.*mount.*failed" "$LOG"; then
+        echo "[HEAP-CAP] FAIL boot ${boot_n}: IXFS degraded to read-only or failed mount ($LOG)" >&2
         exit 1
     fi
-    if grep -qE "FAIL:|FAILED|BUGCHECK|STOP 0x" "$LOG"; then
-        echo "[HEAP-CAP] FAIL boot ${boot_n}: test failure or panic in $LOG" >&2
+    if ! grep -qE "$CLEAN_SUMMARY_RE" "$LOG"; then
+        echo "[HEAP-CAP] FAIL boot ${boot_n}: missing clean canonical test_runner summary in $LOG" >&2
         exit 1
     fi
-    echo "[HEAP-CAP] Boot ${boot_n}/2 OK (max ${CAP_MIB} MiB persisted, writable IXFS, SUITE=mm passed)"
+    if grep -qE "BUGCHECK|STOP 0x" "$LOG"; then
+        echo "[HEAP-CAP] FAIL boot ${boot_n}: kernel panic detected in $LOG" >&2
+        exit 1
+    fi
+    echo "[HEAP-CAP] Boot ${boot_n}/2 OK (cmdline heap_max_mib=${CAP_MIB} persisted, IXFS mounted, SUITE=mm clean)"
 done
 
-echo "PASS: persisted heap_max_mib=${CAP_MIB} verified across two boots"
+echo "PASS: persisted cmdline heap_max_mib=${CAP_MIB} verified across two boots"

@@ -55,10 +55,12 @@ uintptr_t pmm_alloc_firmware_free(const struct boot_mmap_entry *map, uint32_t en
  * and exhaustion proofs in a single bounded IRQ-off hold, with zero provisional
  * ownership and zero whole-memory scans. */
 struct pmm_run_node {
-    uint32_t lead;     /* contiguous free frames starting at node left edge */
-    uint32_t max_run;  /* longest contiguous free run anywhere inside node */
-    uint32_t trail;    /* contiguous free frames ending at node right edge */
-    uint32_t len;      /* frames covered by this node (0 for unused tail leaves) */
+    uint32_t lead;      /* contiguous free frames starting at node left edge */
+    uint32_t max_run;   /* longest contiguous free run anywhere inside node */
+    uint32_t trail;     /* contiguous free frames ending at node right edge */
+    uint32_t len;       /* frames covered by this node (0 for unused tail leaves) */
+    uint8_t  lazy_used; /* 1 = every frame in subtree is atomically claimed (bitmap deferred) */
+    uint8_t  _pad[3];
 };
 
 /* The allocator's state. Production has one; a test builds its own over a

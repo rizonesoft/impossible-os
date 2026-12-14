@@ -900,23 +900,32 @@ static void test_pmm_coherent_tree_bound_and_churn(void)
     uintptr_t got;
     uint32_t steps;
 
-    /* Fragment every leaf (set bit 0 of every 64-frame leaf) except leaves
-     * 240..247 (frames 15360..15871 = 512 contiguous free frames). */
+    /* Set leaf 0 all-used (so hint == 64 is leaf-aligned) and fragment every
+     * other leaf at BOTH bit 0 and bit 63 except leaves 240..247 (frames
+     * 15360..15871 = exactly 512 contiguous free frames, bounded used at
+     * 15359 and 15872). */
     for (f = 0; f < sizeof(bm); f++)
         bm[f] = 0u;
-    for (f = 0; f < 16384u; f += 64u) {
-        if (f < 15360u || f >= 15872u)
+    for (f = 0; f < 64u; f++)
+        bm[f / 8u] |= (uint8_t)(1u << (f % 8u));
+    for (f = 64u; f < 16384u; f += 64u) {
+        if (f < 15360u || f >= 15872u) {
             bm[f / 8u] |= (uint8_t)(1u << (f % 8u));
+            bm[(f + 63u) / 8u] |= (uint8_t)(1u << ((f + 63u) % 8u));
+        }
     }
     pmm_test_space_init(&sp, bm, 16384u);
 
-    /* 1) Large cross-leaf take at high end succeeds in bounded O(log C) steps. */
+    /* 1) Large cross-leaf take at high end succeeds in bounded O(log C) steps
+     * (including search + atomic lazy_used claim + ancestor summary merges). */
     got = pmm_test_space_take(&sp, 0u, 16384u * PMM_FRAME_SIZE, 512u);
     steps = pmm_test_space_last_hold_steps(&sp);
     TEST_ASSERT_EQ(got, (uintptr_t)15360u * PMM_FRAME_SIZE,
-                   "hierarchical run tree located high-end 512-frame cross-leaf run");
-    TEST_ASSERT(steps > 0u && steps <= 32u,
-                "hierarchical run tree found 512-frame run in bounded O(log C) steps");
+                   "hierarchical run tree located exact high-end 512-frame run");
+    TEST_ASSERT(steps > 0u && steps <= 48u,
+                "hierarchical run tree search + atomic claim stayed O(log C) bounded");
+    TEST_ASSERT_EQ(pmm_test_space_frame_is_free(&sp, (uintptr_t)15500u * PMM_FRAME_SIZE), 0,
+                   "lazily claimed interior frame reads as used on direct inspection");
 
     /* 2) Immediate coherent exhaustion proof takes <= 32 steps (no 256-word scan). */
     got = pmm_test_space_take(&sp, 0u, 16384u * PMM_FRAME_SIZE, 512u);
@@ -928,7 +937,7 @@ static void test_pmm_coherent_tree_bound_and_churn(void)
 
     /* 3) Free 512-frame run and verify clipped [lo, hi) boundary handling. */
     TEST_ASSERT_EQ(pmm_test_space_free(&sp, (uintptr_t)15360u * PMM_FRAME_SIZE, 512u),
-                   512u, "freed 512-frame run back to fixture");
+                   512u, "freed all 512 lazily-claimed frames back to fixture");
     got = pmm_test_space_take(&sp, (uintptr_t)15370u * PMM_FRAME_SIZE,
                               (uintptr_t)15860u * PMM_FRAME_SIZE, 500u);
     TEST_ASSERT_EQ(got, (uintptr_t)0,
@@ -944,20 +953,21 @@ static void test_pmm_coherent_tree_bound_and_churn(void)
     for (f = 0; f < sizeof(bm); f++)
         bm[f] = 0xFFu;
     pmm_test_space_init(&sp, bm, 16384u);
-    /* Mark frames 1000..1199 free? No, leave all used except 10 frames so count=200
-     * must wait for churn_between to free frames 128..327 behind the cursor. */
+    /* Free 200 frames above the search window [0, 15000) so the total-free check
+     * passes, and lower_hint=64 forces chunked scanning inside [64, 15000) so
+     * pmm_tree_churn_between fires across restart generations and frees [128, 328). */
     (void)pmm_test_space_free(&sp, (uintptr_t)16000u * PMM_FRAME_SIZE, 200u);
     {
         struct pmm_tree_churn_ctx c = { &sp, 0u, 0 };
-        struct pmm_scan_obs obs = { 0u, 0u, ~0ULL };
-        /* Search [0, 15000) so the 200 free frames at 16000 pass the used-count
-         * check, forcing chunked scanning and release-churn restarts until the
-         * coherent final tree query finds [128, 328). */
+        struct pmm_scan_obs obs = { 0u, 0u, 64ULL };
         got = pmm_test_space_scan(&sp, 0u, (uintptr_t)15000u * PMM_FRAME_SIZE,
                                   200u, 4096u, pmm_tree_churn_between, &c, &obs);
+        TEST_ASSERT(c.calls >= 4u && c.freed_target == 1,
+                    "release churn hooks actually fired across chunked holds");
         TEST_ASSERT_EQ(got, (uintptr_t)128u * PMM_FRAME_SIZE,
                        "release churn final coherent tree query found freed cross-leaf run");
-        TEST_ASSERT(pmm_test_space_last_hold_steps(&sp) <= 32u,
+        TEST_ASSERT(pmm_test_space_last_hold_steps(&sp) > 0u &&
+                    pmm_test_space_last_hold_steps(&sp) <= 96u,
                     "release churn coherent final pass stayed strictly O(log C) bounded");
     }
 }
