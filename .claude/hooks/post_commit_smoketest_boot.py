@@ -163,12 +163,16 @@ def _changed_paths(root: str, parent: str | None = None) -> list[str] | None:
 
 _RECEIPT_LOOKUP_CAP_SECS = 8.0
 _SMOKE_FALLBACK_RESERVE_SECS = 35.0
+# `pclock.run_with_group_timeout` can spend up to 10s in `_kill_and_reap` after the lookup timeout
+# expires; reserve that teardown allowance up front so a stalled lookup + reaping can never eat
+# into `_SMOKE_FALLBACK_RESERVE_SECS`.
+_RECEIPT_REAP_ALLOWANCE_SECS = 10.0
 
 
 def _receipt_lookup_budget() -> float:
     """Bounded wall-clock budget for the post-commit smoke-receipt lookup so a stalled git or
-    toolchain probe never starves the fallback `test-smoke.sh` run. When the remaining shared
-    deadline is at or below the fallback reserve, returns 0.0 to skip lookup immediately."""
+    toolchain probe (plus group reaping) never starves the fallback `test-smoke.sh` run. When the
+    remaining shared deadline is at or below reserve + reap allowance, returns 0.0 to skip lookup."""
     raw_deadline = os.environ.get("IMPOSSIBLE_POSTCOMMIT_DEADLINE", "").strip()
     if not raw_deadline:
         return _RECEIPT_LOOKUP_CAP_SECS
@@ -176,9 +180,10 @@ def _receipt_lookup_budget() -> float:
         left = float(raw_deadline) - time.time()
     except ValueError:
         return _RECEIPT_LOOKUP_CAP_SECS
-    if left <= _SMOKE_FALLBACK_RESERVE_SECS:
+    usable = left - _SMOKE_FALLBACK_RESERVE_SECS - _RECEIPT_REAP_ALLOWANCE_SECS
+    if usable <= 0.0:
         return 0.0
-    return min(_RECEIPT_LOOKUP_CAP_SECS, left - _SMOKE_FALLBACK_RESERVE_SECS)
+    return min(_RECEIPT_LOOKUP_CAP_SECS, usable)
 
 
 def _run_smoke_receipt_check_sync(root: Path) -> str | None:

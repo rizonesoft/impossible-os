@@ -756,12 +756,12 @@ def test_post_commit_reserve_skips_lookup_when_low_and_real_delay_falls_back(tmp
     pcsb = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(pcsb)
 
-    # When <= 35s remain on IMPOSSIBLE_POSTCOMMIT_DEADLINE, lookup budget is 0.0 (reserve preserved).
-    monkeypatch.setenv("IMPOSSIBLE_POSTCOMMIT_DEADLINE", str(time.time() + 30.0))
+    # When <= 45s remain (35s fallback reserve + 10s reap allowance), lookup budget is 0.0.
+    monkeypatch.setenv("IMPOSSIBLE_POSTCOMMIT_DEADLINE", str(time.time() + 40.0))
     assert pcsb._receipt_lookup_budget() == 0.0
 
-    # When 40s remain, lookup budget is bounded to 5s (leaving 35s reserve for fallback smoke).
-    monkeypatch.setenv("IMPOSSIBLE_POSTCOMMIT_DEADLINE", str(time.time() + 40.0))
+    # When 50s remain, lookup budget is bounded to 5s (leaving 35s reserve + 10s reap allowance).
+    monkeypatch.setenv("IMPOSSIBLE_POSTCOMMIT_DEADLINE", str(time.time() + 50.0))
     b = pcsb._receipt_lookup_budget()
     assert 0.0 < b <= 5.5
 
@@ -1183,6 +1183,161 @@ def test_integrate_cycle_check_cancellation_keeps_lock_until_descendant_reaped(t
     assert acquired_at[0] >= desc_exited, (
         f"Cycle._check released lock at {acquired_at[0]:.6f} BEFORE descendant exited at {desc_exited:.6f}"
     )
+
+
+def test_integrate_cycle_check_allows_lock_files_across_build_to_parity(tmp_path: Path):
+    """Real-Git `Cycle._check` handoff: creating `.boot-conf.lock` and `.build.lock` (ignored by
+    `.gitignore`) during `build` must NOT trigger `tree_dirty`, so `Cycle._check` reaches `ci-parity`
+    with `KEEP_DISK=1` and returns `green`."""
+    import integrate
+
+    repo = _init_git_repo(tmp_path)
+    (repo / ".gitignore").write_text(".boot-conf.lock\n.build.lock\n.build_number\nbuild/\n", encoding="utf-8")
+    _git(repo, "add", ".gitignore")
+    _git(repo, "commit", "-qm", "add gitignore")
+
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    parity_seen_file = tmp_path / "parity-seen.txt"
+
+    build_code = (
+        "import json, os, pathlib\n"
+        "assert os.environ.get('BOOT_CONF_LOCK_HELD') == '1'\n"
+        "pathlib.Path('.build.lock').write_text('1')\n"
+        "pathlib.Path('.build_number').write_text('42')\n"
+        "print(json.dumps({'exit': 0, 'label': 'verify-build', 'state': 'complete'}))\n"
+    )
+    parity_code = (
+        "import json, os, pathlib, sys\n"
+        "assert os.environ.get('BOOT_CONF_LOCK_HELD') == '1'\n"
+        f"pathlib.Path({str(parity_seen_file)!r}).write_text(os.environ.get('KEEP_DISK', '') + ':' + ' '.join(sys.argv[1:]))\n"
+        "print(json.dumps({'exit': 0, 'label': 'verify-ci-parity', 'state': 'complete'}))\n"
+    )
+
+    cycle = integrate.Cycle.__new__(integrate.Cycle)
+    cycle.wt = repo
+    cycle.state = state_dir
+    cycle.sandbox = []
+    cycle.runner = verify_tier._run_group
+
+    res = cycle._check(
+        [],
+        plan_paths=[],
+        plan=[
+            {"label": "build", "argv": [sys.executable, "-c", build_code]},
+            {"label": "ci-parity", "argv": [sys.executable, "-c", parity_code, "bash", "scripts/test-ci-parity.sh"]},
+        ],
+        assembled=True,
+        deadline=time.monotonic() + 30.0,
+    )
+    assert res["status"] == "green", f"expected green handoff, got {res}"
+    assert parity_seen_file.exists()
+    assert "KEEP_DISK=1" in parity_seen_file.read_text()
+    assert integrate.check_output(".boot-conf.lock") is True
+    assert integrate.check_output(".build.lock") is True
+    assert integrate.check_output("src/.boot-conf.lock") is False
+
+
+def test_standalone_sigterm_stops_check_group_and_holds_lock_until_reaped(tmp_path: Path):
+    """Sending real SIGTERM to a standalone process running `verify_tier.run_checks` must unwind
+    through `_run_group`'s group teardown, killing and reaping the delayed descendant before
+    `.boot-conf.lock` is released."""
+    import signal
+    import threading
+
+    repo = _init_git_repo(tmp_path)
+    ready_file = tmp_path / "sigterm-desc-ready"
+    desc_exit_file = tmp_path / "sigterm-desc-exit"
+    desc_code = (
+        "import pathlib, signal, time\n"
+        "def _on_term(_sig, _frm):\n"
+        "    time.sleep(0.35)\n"
+        f"    pathlib.Path({str(desc_exit_file)!r}).write_text(f'{{time.monotonic():.6f}}')\n"
+        "    raise SystemExit(0)\n"
+        "signal.signal(signal.SIGTERM, _on_term)\n"
+        f"pathlib.Path({str(ready_file)!r}).write_text('ready')\n"
+        "while True:\n"
+        "    time.sleep(0.05)\n"
+    )
+    supervisor_code = (
+        "import os, subprocess, sys\n"
+        "assert os.environ.get('BOOT_CONF_LOCK_HELD') == '1'\n"
+        f"p = subprocess.Popen([sys.executable, '-c', {desc_code!r}])\n"
+        "p.wait()\n"
+    )
+    driver_code = (
+        "import pathlib, sys\n"
+        f"sys.path.insert(0, {str(REPO / 'scripts' / 'overnight')!r})\n"
+        "import verify_tier\n"
+        "verify_tier.run_checks([\n"
+        f"    {{'label': 'build', 'argv': [sys.executable, '-c', {supervisor_code!r}]}},\n"
+        "    {'label': 'ci-parity', 'argv': [sys.executable, '-c', 'pass']},\n"
+        f"], root=pathlib.Path({str(repo)!r}), budget=30.0)\n"
+    )
+
+    acquired_at: list[float] = []
+    blocked_seen: list[bool] = []
+    stop_probe = threading.Event()
+
+    def _probe_loop():
+        t0 = time.monotonic()
+        while not ready_file.exists() and time.monotonic() - t0 < 5.0 and not stop_probe.is_set():
+            time.sleep(0.005)
+        pfd = os.open(str(repo / ".boot-conf.lock"), os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            while not stop_probe.is_set():
+                try:
+                    fcntl.flock(pfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    blocked_seen.append(True)
+                    time.sleep(0.005)
+                else:
+                    acquired_at.append(time.monotonic())
+                    fcntl.flock(pfd, fcntl.LOCK_UN)
+                    return
+        finally:
+            os.close(pfd)
+
+    proc = subprocess.Popen([sys.executable, "-c", driver_code], cwd=repo)
+    t = threading.Thread(target=_probe_loop, daemon=True)
+    t.start()
+    try:
+        t0 = time.monotonic()
+        while not ready_file.exists() and time.monotonic() - t0 < 5.0:
+            time.sleep(0.01)
+        assert ready_file.exists(), "descendant never started"
+        time.sleep(0.05)
+        proc.send_signal(signal.SIGTERM)
+        proc.wait(timeout=10.0)
+    finally:
+        t.join(timeout=5.0)
+        stop_probe.set()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5.0)
+
+    assert blocked_seen, "competing probe never observed .boot-conf.lock contention"
+    assert desc_exit_file.exists(), "descendant did not receive SIGTERM teardown from standalone verifier"
+    assert acquired_at, "competing probe never acquired lock after SIGTERM teardown"
+    desc_exited = float(desc_exit_file.read_text().strip())
+    assert acquired_at[0] >= desc_exited
+
+
+def test_post_commit_receipt_budget_reserves_reap_allowance(monkeypatch: pytest.MonkeyPatch):
+    """`_receipt_lookup_budget` must subtract both `_SMOKE_FALLBACK_RESERVE_SECS` (35s) and
+    `_RECEIPT_REAP_ALLOWANCE_SECS` (10s) so a near-reserve deadline (e.g. 40s left) skips lookup."""
+    import importlib.util
+    hook_path = REPO / ".claude" / "hooks" / "post_commit_smoketest_boot.py"
+    spec = importlib.util.spec_from_file_location("post_commit_smoketest_boot_test", hook_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    monkeypatch.setenv("IMPOSSIBLE_POSTCOMMIT_DEADLINE", f"{time.time() + 40.0:.3f}")
+    assert mod._receipt_lookup_budget() == 0.0
+
+    monkeypatch.setenv("IMPOSSIBLE_POSTCOMMIT_DEADLINE", f"{time.time() + 60.0:.3f}")
+    assert 7.0 <= mod._receipt_lookup_budget() <= 8.0
+
 
 
 

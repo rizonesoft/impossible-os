@@ -378,22 +378,40 @@ def _runner_accepts(runner, name: str) -> bool:
 def _run_group(argv: list[str], cwd: Path, timeout: float, *,
                env: dict[str, str] | None = None,
                pass_fds: tuple[int, ...] = ()) -> subprocess.CompletedProcess:
-    """Run one check in its own process group; past `timeout` seconds or on cancellation the whole
-    group is stopped and reaped before returning/raising, so a hung or cancelled check leaves no
-    process behind. Inherited `pass_fds` keep any held lock open for the entire child lifetime."""
-    # A check in its own group so the budget stops it and its children as one; it is waited on here.
-    proc = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                            env=env, pass_fds=pass_fds,
-                            start_new_session=True)  # LIFECYCLE-WAIVER: stopped with its group on expiry
+    """Run one check in its own process group; past `timeout` seconds or on cancellation (including
+    SIGTERM delivered to a standalone verifier) the whole group is stopped and reaped before
+    returning/raising, so a hung or cancelled check leaves no process behind. Inherited `pass_fds`
+    keep any held lock open for the entire child lifetime."""
+    import threading
+
+    prev_term = None
+    installed_term = False
+    if threading.current_thread() is threading.main_thread():
+        def _on_term(_signum, _frame):
+            raise SystemExit(143)
+        prev_term = signal.signal(signal.SIGTERM, _on_term)
+        installed_term = True
+    proc = None
     try:
+        # A check in its own group so the budget stops it and its children as one; it is waited on here.
+        proc = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                env=env, pass_fds=pass_fds,
+                                start_new_session=True)  # LIFECYCLE-WAIVER: stopped with its group on expiry
         out, err = proc.communicate(timeout=timeout)
     except BaseException:
-        _stop_group(proc)
-        try:
-            proc.communicate(timeout=10)
-        except subprocess.TimeoutExpired:
-            pass  # deadline: the group is killed; a pipe a detached grandchild holds is abandoned
+        if proc is not None:
+            # Ignore further SIGTERM during group teardown so cleanup always finishes and reaps.
+            if installed_term:
+                signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            _stop_group(proc)
+            try:
+                proc.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass  # deadline: the group is killed; a pipe a detached grandchild holds is abandoned
         raise
+    finally:
+        if installed_term:
+            signal.signal(signal.SIGTERM, prev_term)
     return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
 

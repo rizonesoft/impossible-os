@@ -556,11 +556,12 @@ def receipt_path(project: Path) -> Path:
     return project / "build" / "build-receipt.json"
 
 
-def record_build(project: Path, expect: str | None = None) -> int:
+def record_build(project: Path, expect: str | None = None, *, ctx: ReceiptContext | None = None) -> int:
     """Record a green build. `expect` is the key `receipts.py key` printed before the build read its inputs
     (build.sh passes it): an input saved while the build ran means the image holds other bytes than the
     tree, so nothing is recorded."""
-    key = build_input_key(project)
+    local_ctx = ctx if ctx is not None else ReceiptContext(project)
+    key = local_ctx.build_input_key()
     if key is None:
         print("receipts: git unavailable, build receipt not recorded",
               file=sys.stderr)
@@ -569,11 +570,16 @@ def record_build(project: Path, expect: str | None = None) -> int:
         print("receipts: an image input changed while the build ran; build receipt not recorded",
               file=sys.stderr)
         return 1
+    tc = local_ctx.toolchain_key()
+    if tc is None:
+        print("receipts: toolchain probe failed, build receipt not recorded",
+              file=sys.stderr)
+        return 1
     rp = receipt_path(project)
     rp.parent.mkdir(parents=True, exist_ok=True)
     rp.write_text(json.dumps({
         "build_input_key": key,
-        "toolchain_key": toolchain_key(project),
+        "toolchain_key": tc,
         "epoch": int(time.time()),
     }))
     print(f"build receipt recorded ({key[:12]})")
@@ -588,12 +594,13 @@ def check_build(project: Path, *, ctx: ReceiptContext | None = None) -> tuple[bo
         rec = json.loads(rp.read_text())
     except (OSError, ValueError):
         return False, "no build receipt (build/build-receipt.json missing or unreadable)"
-    key = ctx.build_input_key() if ctx is not None else build_input_key(project)
+    local_ctx = ctx if ctx is not None else ReceiptContext(project)
+    key = local_ctx.build_input_key()
     if key is None:
         return False, "git unavailable for fingerprinting"
     if rec.get("build_input_key") != key:
         return False, "build inputs changed since the receipted build"
-    tc = ctx.toolchain_key() if ctx is not None else toolchain_key(project)
+    tc = local_ctx.toolchain_key()
     if tc is None:
         return False, "toolchain probe timed out"
     if rec.get("toolchain_key") != tc:

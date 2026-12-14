@@ -702,11 +702,19 @@ def tree_dirty(wt: Path, head: str) -> bool:
     return any(line.startswith("!! ") and not check_output(line[3:]) for line in ignored.splitlines())
 
 
+_EXPECTED_TOP_LOCK_FILES = frozenset({".boot-conf.lock", ".build.lock", ".build_number"})
+
+
 def check_output(path: str) -> bool:
-    """An ignored path a check is expected to leave: the top-level build directory or a tool cache at the top,
-    which no build searches for sources. Anything else ignored (src/kernel/build/x.c by the build/ rule, a
-    file in a __pycache__ under src/, which the sandbox stops Python writing) could feed the build."""
-    return path.strip('"').rstrip("/").split("/")[0] in ("build", ".pytest_cache", ".ruff_cache")
+    """An ignored path a check is expected to leave: the top-level build directory, a tool cache at
+    the top, or an exact top-level build/guest lock file (`.boot-conf.lock`, `.build.lock`,
+    `.build_number`), which no build searches for sources. Anything else ignored (src/kernel/build/x.c
+    by the build/ rule, a file in a __pycache__ under src/, which the sandbox stops Python writing)
+    could feed the build."""
+    clean = path.strip('"').rstrip("/")
+    if "/" not in clean and clean in _EXPECTED_TOP_LOCK_FILES:
+        return True
+    return clean.split("/")[0] in ("build", ".pytest_cache", ".ruff_cache")
 
 
 class Cycle:

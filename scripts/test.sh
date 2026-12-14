@@ -4391,8 +4391,10 @@ rm -f "$TEST_LOG"
 # in between cannot boot a stale kernel. scripts/test-identity-path.sh uses it
 # to prove a fixture stays correct on later boots of one image.
 if [ "$KEEP_DISK" = "1" ]; then
-    if ! receipt_reason=$(python3 "$PROJECT/scripts/overnight/receipts.py" check-build "$PROJECT" 2>&1); then
-        echo -e "${RED}${BOLD}[FAIL]${RESET} KEEP_DISK=1 needs the build the previous boot used, and it is not current: ${receipt_reason}"
+    # Single key-only snapshot validates build-input + toolchain receipts and returns SUITE_BOOTED
+    # in one invocation (instead of running check-build followed by snapshot --key-only).
+    if ! SUITE_BOOTED=$(python3 "$PROJECT/scripts/overnight/receipts.py" snapshot "$PROJECT" --key-only 2>&1); then
+        echo -e "${RED}${BOLD}[FAIL]${RESET} KEEP_DISK=1 needs the build the previous boot used, and it is not current: ${SUITE_BOOTED}"
         exit 1
     fi
     if [ ! -s "$DISK" ]; then
@@ -4407,11 +4409,11 @@ else
         exit 1
     fi
     echo -e "${GREEN}[TEST]${RESET} Build OK"
+    # The build key of the image this run boots, taken now: the suite receipt names what booted, so a source saved
+    # while the guest runs leaves a receipt for the old key, which check-suite then refuses. Only the validated
+    # build key is consumed here (`--key-only` skips hashing kernel.exe and BOOTX64.EFI).
+    SUITE_BOOTED=$(python3 "$PROJECT/scripts/overnight/receipts.py" snapshot "$PROJECT" --key-only 2>/dev/null || true)
 fi
-# The build key of the image this run boots, taken now: the suite receipt names what booted, so a source saved
-# while the guest runs leaves a receipt for the old key, which check-suite then refuses. Only the validated
-# build key is consumed here (`--key-only` skips hashing kernel.exe and BOOTX64.EFI).
-SUITE_BOOTED=$(python3 "$PROJECT/scripts/overnight/receipts.py" snapshot "$PROJECT" --key-only 2>/dev/null || true)
 SUITE_SCOPE=""
 
 # --- Step 2: Patch boot.conf for test mode ---
@@ -4802,7 +4804,29 @@ while [ "$(mono_now)" -lt "$POLL_DEADLINE" ]; do
     # a single slow parse can no longer run past the deadline either.
     REMAIN=$(( POLL_DEADLINE - $(mono_now) ))
     [ "$REMAIN" -le 0 ] && break
-    if [ -f "$TEST_LOG" ] && timeout "$REMAIN" grep -q '=== .* tests\? passed' "$TEST_LOG" 2>/dev/null; then
+    # Latch kernel-summary observation for the current log inode/size so a delayed launcher
+    # does not rescan a multi-megabyte serial prefix from byte zero every second.
+    if [ "${KERNEL_SUMMARY_SEEN:-0}" -eq 1 ]; then
+        CUR_LOG_META=$(stat -c '%i:%s' "$TEST_LOG" 2>/dev/null || true)
+        CUR_LOG_INO="${CUR_LOG_META%%:*}"
+        CUR_LOG_SIZE="${CUR_LOG_META#*:}"
+        if [ -z "$CUR_LOG_META" ] || [ "$CUR_LOG_INO" != "${KERNEL_SUMMARY_INO:-}" ] \
+                || [ "${CUR_LOG_SIZE:-0}" -lt "${KERNEL_SUMMARY_SIZE:-0}" ]; then
+            KERNEL_SUMMARY_SEEN=0
+            KERNEL_SUMMARY_INO=""
+            KERNEL_SUMMARY_SIZE=0
+            SCOPE_ANNOUNCED=0
+        fi
+    fi
+    if [ "${KERNEL_SUMMARY_SEEN:-0}" -eq 1 ] || { [ -f "$TEST_LOG" ] && timeout "$REMAIN" grep -q '=== .* tests\? passed' "$TEST_LOG" 2>/dev/null; }; then
+        if [ "${KERNEL_SUMMARY_SEEN:-0}" -eq 0 ]; then
+            CUR_LOG_META=$(stat -c '%i:%s' "$TEST_LOG" 2>/dev/null || true)
+            if [ -n "$CUR_LOG_META" ]; then
+                KERNEL_SUMMARY_SEEN=1
+                KERNEL_SUMMARY_INO="${CUR_LOG_META%%:*}"
+                KERNEL_SUMMARY_SIZE="${CUR_LOG_META#*:}"
+            fi
+        fi
         FOUND=1
         UMODE_NEEDED=0
         [ "$XML_MODE" -eq 1 ] && UMODE_NEEDED=1
