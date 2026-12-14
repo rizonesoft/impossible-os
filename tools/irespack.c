@@ -225,6 +225,10 @@ int main(int argc, char **argv)
     for (int i = 0; i < icon_count; i++) {
         name_offsets[i] = (uint16_t)name_table_size;
         int len = (int)strlen(icons[i].name) + 1;  /* include null terminator */
+        if (name_table_size + (uint32_t)len > sizeof(name_table)) {
+            fprintf(stderr, "Error: name table exceeds %zu bytes\n", sizeof(name_table));
+            return 1;
+        }
         memcpy(name_table + name_table_size, icons[i].name, len);
         name_table_size += len;
     }

@@ -44,7 +44,7 @@ BEHAVIOUR_PINS = {
     ("src/kernel/drivers/cursor.c", "xcur_parse"): "85fe1e6fd3d403106978aa3d0d0b4b97b92e23824a17a286b3e39e9823f5f5ee",   # frame selection, the per-frame checks (Q65)
     ("src/kernel/drivers/cursor.c", "cursor_init"): "9ca6360ec3071456fb426591291e6b4a01ecc844112dcf9f2673fa17109650c6",  # per-shape target lifetime and fallback
     ("src/kernel/icon_store.c", "ires_load"): "ed1a8e2f0ea156bbed92bcdf886a6e6a9d61ab56516916d9a0600d96e947e568",        # the archive byte bound and the size-count clamp
-    ("tools/irespack.c", "main"): "c10b8ab7a92b13cbc3c1dbe478635bb19465617f6655e375d57984b547e68bf1",                    # which sizes the packer reads and writes, names, layout
+    ("tools/irespack.c", "main"): "01384fb57dfe631744b37e31ab73c482ae80d85dc2cf7e8d0e03ee1a32ec220f",                    # which sizes the packer reads and writes, names, layout
     ("src/kernel/drivers/cursor.c", "xcur_load"): "fb4de2a8763151d8e653014dd3c1201a26c37f1ee45669702e6a2c96796d595f",    # how many bytes reach the parser (read_prefix_bytes)
     ("tools/irespack.c", "is_known_icon"): "f417d46570fc43a5429f88eed1d1fbe55e06e13f3d2082f3db5d7cfaa94ca6ec",           # packer membership is accepted_icons[] up to its NULL
     ("src/kernel/icon_store.c", "icon_get_by_name"): "91cb599d74b12df328681e5539f2936fe8c96dd77308ec8ec8a83ecdc000d76a",  # lookup precedence (the published `lookup`)
@@ -232,7 +232,8 @@ _MAKE_ENV_CACHE = {}
 
 
 def _makefile_build_env(snap: Path) -> dict:
-    """Evaluate CC, HOST_CC, OBJCOPY, CFLAGS and SIMD_CFLAGS from the judged snapshot's Makefile."""
+    """Query the judged snapshot's Makefile for OBJCOPY, HOST_CC, GENERATED_HDRS, BUILD_DIR and
+    the exact per-target dry-run compile commands (including target-specific flag additions)."""
     mk = snap / INPUTS["makefile"]
     if not mk.is_file():
         raise ContractError(f"{INPUTS['makefile']}: missing")
@@ -241,8 +242,8 @@ def _makefile_build_env(snap: Path) -> dict:
         return _MAKE_ENV_CACHE[key]
     probe = (
         "include Makefile\n.PHONY: _bc_probe\n_bc_probe:\n"
-        "\t@printf 'CC=%s\\nHOST_CC=%s\\nOBJCOPY=%s\\nCFLAGS=%s\\nSIMD_CFLAGS=%s\\nKERNEL_TU_FLAGS=%s\\nGENERATED_HDRS=%s\\nBUILD_DIR=%s\\n' "
-        "'$(CC)' '$(HOST_CC)' '$(OBJCOPY)' '$(CFLAGS)' '$(SIMD_CFLAGS)' '$(KERNEL_TU_FLAGS)' '$(GENERATED_HDRS)' '$(BUILD_DIR)'\n"
+        "\t@printf 'HOST_CC=%s\\nOBJCOPY=%s\\nGENERATED_HDRS=%s\\nBUILD_DIR=%s\\n' "
+        "'$(HOST_CC)' '$(OBJCOPY)' '$(GENERATED_HDRS)' '$(BUILD_DIR)'\n"
     )
     make_bin = _find_tool(("make",), "GNU Make")
     rc, stdout, stderr = _run_bounded(
@@ -256,15 +257,44 @@ def _makefile_build_env(snap: Path) -> dict:
         k, sep, v = line.partition("=")
         if sep:
             env[k.strip()] = v.strip()
-    for need in ("CC", "HOST_CC", "OBJCOPY", "CFLAGS", "SIMD_CFLAGS", "KERNEL_TU_FLAGS"):
+    for need in ("HOST_CC", "OBJCOPY"):
         if not env.get(need):
             raise ContractError(f"{INPUTS['makefile']}: could not read {need}")
+    bdir = env.get("BUILD_DIR", "build").rstrip("/")
+    rc2, dry_out, dry_err = _run_bounded(
+        [
+            make_bin, "--no-print-directory", "-n", "GENERATED_HDRS=",
+            "-W", INPUTS["icon_store"], "-W", INPUTS["cursor_driver"], "-W", INPUTS["irespack"],
+            f"{bdir}/kernel/icon_store.o", f"{bdir}/kernel/drivers/cursor.o", f"{bdir}/tools/irespack",
+        ],
+        cwd=str(snap), timeout=60, label=f"{INPUTS['makefile']}: make -n target commands",
+    )
+    if rc2:
+        raise ContractError(f"{INPUTS['makefile']}: make -n failed: {dry_err.strip()}")
+    targets = (("icon", INPUTS["icon_store"]), ("cursor", INPUTS["cursor_driver"]), ("packer", INPUTS["irespack"]))
+    cmds = {}
+    for line in dry_out.splitlines():
+        s = line.strip()
+        if not s or s.startswith(("echo ", "mkdir ", "if ", "rm ", "mv ", "fi", "else")):
+            continue
+        if not any(src_rel in s for _, src_rel in targets):
+            continue
+        try:
+            toks = shlex.split(s)
+        except ValueError:
+            continue
+        for kind, src_rel in targets:
+            if src_rel in toks:
+                cmds[kind] = toks
+    for kind in ("icon", "cursor", "packer"):
+        if kind not in cmds:
+            raise ContractError(f"{INPUTS['makefile']}: could not extract production compile command for {kind}")
+    env["cmds"] = cmds
     _MAKE_ENV_CACHE[key] = env
     return env
 
 
-def _clean_compile_flags(raw_flags: list, is_clang: bool, snap: Path, build_overlay: Path | None = None,
-                         build_dir_name: str = "build") -> list:
+def _clean_compile_flags(raw_flags: list, is_clang: bool, snap: Path, drop_src: str = "") -> list:
     out = []
     i = 0
     while i < len(raw_flags):
@@ -272,31 +302,17 @@ def _clean_compile_flags(raw_flags: list, is_clang: bool, snap: Path, build_over
         if tok in ("-MF", "-MT", "-MQ", "-o"):
             i += 2
             continue
-        if tok in ("-MMD", "-MP", "-MD", "-g", "-nostdlib", "-Werror"):
+        if tok in ("-MMD", "-MP", "-MD", "-g", "-nostdlib", "-Werror", "-c", "-lm") or tok == drop_src:
             i += 1
             continue
         if tok in ("-I", "-isystem") and i + 1 < len(raw_flags):
             p = raw_flags[i + 1]
-            if not os.path.isabs(p):
-                if build_overlay is not None and (p == build_dir_name or p.startswith(build_dir_name + "/")):
-                    sub = p[len(build_dir_name):].lstrip("/")
-                    out += [tok, str(build_overlay / sub if sub else build_overlay)]
-                else:
-                    out += [tok, str(snap / p)]
-            else:
-                out += [tok, p]
+            out += [tok, p if os.path.isabs(p) else str(snap / p)]
             i += 2
             continue
         if tok.startswith("-I") and len(tok) > 2:
             p = tok[2:]
-            if not os.path.isabs(p):
-                if build_overlay is not None and (p == build_dir_name or p.startswith(build_dir_name + "/")):
-                    sub = p[len(build_dir_name):].lstrip("/")
-                    out.append("-I" + str(build_overlay / sub if sub else build_overlay))
-                else:
-                    out.append("-I" + str(snap / p))
-            else:
-                out.append(tok)
+            out.append(tok if os.path.isabs(p) else "-I" + str(snap / p))
             i += 1
             continue
         out.append(tok)
@@ -308,51 +324,36 @@ def _clean_compile_flags(raw_flags: list, is_clang: bool, snap: Path, build_over
     return out
 
 
-def _prepare_generated_headers(snap: Path, env: dict, work: Path) -> Path:
-    """Materialize $(BUILD_DIR)-rooted GENERATED_HDRS into work/gen_build so production
-    __has_include(<boot_proto_sha.h>) etc. match identically in clean and --staged snapshots."""
-    bdir = env.get("BUILD_DIR", "build").rstrip("/")
-    overlay = work / "gen_build"
-    (overlay / "generated").mkdir(parents=True, exist_ok=True)
-    for rel in shlex.split(env.get("GENERATED_HDRS", "")):
-        if rel.startswith(bdir + "/"):
-            sub = rel[len(bdir) + 1:]
-            dst = overlay / sub
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            src = snap / rel
-            if src.is_file():
-                shutil.copy2(src, dst)
-            elif not dst.exists():
-                dst.write_text("/* generated header placeholder for contract extraction */\n", encoding="utf-8")
-    return overlay
+def _check_no_generated_header_deps(snap: Path, env: dict) -> None:
+    """Refuse any contract C source or header that depends on build-time GENERATED_HDRS
+    whose contents cannot be reproduced deterministically from the judged snapshot."""
+    gen_names = {Path(p).name for p in shlex.split(env.get("GENERATED_HDRS", "")) if p}
+    if not gen_names:
+        return
+    pat = re.compile(r"(?:#\s*include|__has_include\s*\()\s*[<\"]([^>\"]+)[>\"]")
+    for key in ("icon_header", "icon_store", "cursor_header", "cursor_driver", "irespack", "mkfs"):
+        rel = INPUTS[key]
+        text = strip_c_comments((snap / rel).read_text(encoding="utf-8"))
+        for m in pat.finditer(text):
+            inc = m.group(1)
+            if Path(inc).name in gen_names:
+                raise ContractError(f"{rel}: depends on build-time generated header {inc!r}, "
+                                    f"which is not reproducible in clean or --staged contract extraction")
 
 
-def _tu_spec(snap: Path, env: dict, kind: str, build_overlay: Path | None = None) -> tuple:
-    """Return (compiler_argv_prefix, flags) derived from the judged Makefile, rebased onto snap."""
-    bdir = env.get("BUILD_DIR", "build").rstrip("/")
-    if kind == "icon":
-        cc_parts = shlex.split(env["CC"])
-        cc_bin = _find_tool((cc_parts[0], "clang-19", "clang"), "kernel C compiler")
+def _tu_spec(snap: Path, env: dict, kind: str) -> tuple:
+    """Return (compiler_argv_prefix, flags) derived from the judged Makefile's per-target command."""
+    if kind in ("icon", "cursor", "packer"):
+        toks = env["cmds"][kind]
+        cc_bin = _find_tool((toks[0], "clang-19", "clang", "gcc"), f"{kind} C compiler")
         is_clang = "clang" in Path(cc_bin).name
-        raw = [
-            *shlex.split(env["SIMD_CFLAGS"]),
-            "-Wno-unused-function", "-Wno-sign-compare",
-            "-isystem", "include/freestanding",
-            "-Iinclude", "-Isrc/kernel", f"-I{bdir}/generated",
-        ]
-        return [cc_bin, *cc_parts[1:]], _clean_compile_flags(raw, is_clang, snap, build_overlay, bdir)
-    if kind == "cursor":
-        cc_parts = shlex.split(env["CC"])
-        cc_bin = _find_tool((cc_parts[0], "clang-19", "clang"), "kernel C compiler")
-        is_clang = "clang" in Path(cc_bin).name
-        raw = shlex.split(env["KERNEL_TU_FLAGS"])
-        return [cc_bin, *cc_parts[1:]], _clean_compile_flags(raw, is_clang, snap, build_overlay, bdir)
-    host_parts = shlex.split(env["HOST_CC"])
-    host_bin = _find_tool((host_parts[0], "gcc", "clang-19", "clang"), "host C compiler")
-    is_clang = "clang" in Path(host_bin).name
-    raw = ["-O2", "-Itools"] if kind == "packer" else ["-O2"]
-    if kind in ("packer", "mkfs"):
-        return [host_bin, *host_parts[1:]], _clean_compile_flags(raw, is_clang, snap, build_overlay, bdir)
+        drop_src = {"icon": INPUTS["icon_store"], "cursor": INPUTS["cursor_driver"], "packer": INPUTS["irespack"]}[kind]
+        return [cc_bin], _clean_compile_flags(toks[1:], is_clang, snap, drop_src=drop_src)
+    if kind == "mkfs":
+        host_parts = shlex.split(env["HOST_CC"])
+        host_bin = _find_tool((host_parts[0], "gcc", "clang-19", "clang"), "host C compiler")
+        is_clang = "clang" in Path(host_bin).name
+        return [host_bin, *host_parts[1:]], _clean_compile_flags(["-O2"], is_clang, snap)
     raise ContractError(f"unknown extractor kind {kind!r}")
 
 
@@ -366,18 +367,18 @@ def _set_pdeathsig() -> None:
 
 
 def _proc_descendants(root_pid: int) -> list:
-    """Return all descendant PIDs of root_pid (children, grandchildren, ...) via /proc."""
+    """Return all descendant PIDs of root_pid (children, grandchildren, ...) via /proc (raw bytes)."""
     children = {}
     try:
         for name in os.listdir("/proc"):
             if not name.isdigit():
                 continue
             try:
-                stat_txt = Path(f"/proc/{name}/stat").read_text()
-                rparen = stat_txt.rfind(")")
+                stat_b = Path(f"/proc/{name}/stat").read_bytes()
+                rparen = stat_b.rfind(b")")
                 if rparen < 0:
                     continue
-                ppid = int(stat_txt[rparen + 2:].split()[1])
+                ppid = int(stat_b[rparen + 2:].split()[1])
                 children.setdefault(ppid, []).append(int(name))
             except (OSError, ValueError, IndexError):
                 continue
@@ -439,8 +440,8 @@ _SUBREAPER_SHIM = (
     "        for n in os.listdir('/proc'):\n"
     "            if not n.isdigit(): continue\n"
     "            try:\n"
-    "                s = Path(f'/proc/{n}/stat').read_text()\n"
-    "                r = s.rfind(')')\n"
+    "                s = Path(f'/proc/{n}/stat').read_bytes()\n"
+    "                r = s.rfind(b')')\n"
     "                if r >= 0:\n"
     "                    ch.setdefault(int(s[r+2:].split()[1]), []).append(int(n))\n"
     "            except Exception:\n"
@@ -767,13 +768,13 @@ def _compile_extractors(tree: Tree) -> dict:
         work = Path(td)
         snap = _snapshot_for_compile(tree, work)
         env = _makefile_build_env(snap)
-        build_overlay = _prepare_generated_headers(snap, env, work)
+        _check_no_generated_header_deps(snap, env)
         objcopy = _find_tool((env["OBJCOPY"], "llvm-objcopy-19", "llvm-objcopy"), "ELF section extractor")
 
-        icon_cc, icon_flags = _tu_spec(snap, env, "icon", build_overlay)
-        cur_cc, cur_flags = _tu_spec(snap, env, "cursor", build_overlay)
-        pack_cc, pack_flags = _tu_spec(snap, env, "packer", build_overlay)
-        mkfs_cc, mkfs_flags = _tu_spec(snap, env, "mkfs", build_overlay)
+        icon_cc, icon_flags = _tu_spec(snap, env, "icon")
+        cur_cc, cur_flags = _tu_spec(snap, env, "cursor")
+        pack_cc, pack_flags = _tu_spec(snap, env, "packer")
+        mkfs_cc, mkfs_flags = _tu_spec(snap, env, "mkfs")
 
         _check_macro_redefinitions(icon_cc, icon_flags, snap / INPUTS["icon_store"], INPUTS["icon_store"], snap, ("ires_load", "icon_get_by_name"))
         _check_macro_redefinitions(cur_cc, cur_flags, snap / INPUTS["cursor_driver"], INPUTS["cursor_driver"], snap, ("xcur_parse", "xcur_load", "cursor_init"))
@@ -935,14 +936,16 @@ const uint64_t bc_vals[] = {{
             ("cursor", INPUTS["cursor_driver"], ext_cur_c, cur_cc, cur_flags),
             ("mkfs", INPUTS["mkfs"], ext_mkfs_c, mkfs_cc, mkfs_flags),
         ]
+        tu_root = work / "tu"
         procs = []
         objs = {}
         try:
             for key, rel, src, cc_cmd, flags in specs:
-                cpath = work / f"ext_{key}.c"
+                cpath = tu_root / rel
+                cpath.parent.mkdir(parents=True, exist_ok=True)
                 opath = work / f"ext_{key}.o"
                 cpath.write_text(src, encoding="utf-8")
-                proc = _spawn_supervised([*cc_cmd, *flags, "-c", str(cpath), "-o", str(opath)])
+                proc = _spawn_supervised([*cc_cmd, *flags, "-c", rel, "-o", str(opath)], cwd=str(tu_root))
                 procs.append((key, rel, opath, proc))
 
             for key, rel, opath, proc in procs:

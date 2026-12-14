@@ -202,7 +202,22 @@ class ContractGeneration(unittest.TestCase):
         edit(self.root, "tools/irespack.c", "16, 24, 32, 48, 64, 72, 96, 128, 256", sizes)
         self.assertEqual(generate(self.root)["limits"]["ires_sizes"], 255)
         edit(self.root, "tools/irespack.c", sizes, sizes + ", 256")
-        refused(self, self.root, "1 to 255 fit")
+        refused(self, self.root, "overflow")
+        # Independently verify wire_sizes (255) bounds limits["ires_sizes"] when all other limits >= 256.
+        base_ext = bc._compile_extractors(bc.Tree(ROOT))
+        base_ext["pack"]["max_sizes"] = 256
+        base_ext["pack"]["icon_data_sizes_len"] = 256
+        base_ext["pack"]["size_count"] = 256
+        base_ext["pack"]["supported_sizes"] = list(range(1, 257))
+        base_ext["pack"]["accepted_icons"] = ["folder_closed", None]
+        base_ext["pack"]["size_table_bytes"] = 256 * base_ext["pack"]["size_elem_bytes"]
+        base_ext["pack"]["per_icon_sizes_bytes"] = 256 * base_ext["pack"]["wire_layout"][28]
+        base_ext["icon"]["ires_max_sizes"] = 256
+        base_ext["icon"]["ires_sizes_len"] = 256
+        base_ext["icon"]["ires_icon_sizes_len"] = 256
+        base_ext["icon"]["ires_size_count_max"] = 65535
+        with mock.patch.object(bc, "_compile_extractors", return_value=base_ext):
+            refused(self, self.root, "1 to 255 fit")
 
     def test_zero_and_unsorted_sizes_are_refused(self):
         edit(self.root, "tools/irespack.c", "16, 24, 32,", "0, 24, 32,")
@@ -550,24 +565,33 @@ class ContractGeneration(unittest.TestCase):
         (self.root / "tools/irespack.c").write_text(packer)
 
         # P2: Extractor include search path matches production in BOTH working tree and --staged
-        # (<include/cursor.h> is absent; tracked <libs/lz4/lz4.h> and generated <boot_proto_sha.h> are present).
+        # (<include/cursor.h> is absent; tracked <libs/lz4/lz4.h> is present; build-time generated headers are refused).
         edit(self.root, "src/kernel/drivers/cursor.c", "#define XCUR_TARGET_SIZE 24",
              "#if __has_include(<include/cursor.h>)\n#define XCUR_TARGET_SIZE 32\n#else\n#define XCUR_TARGET_SIZE 24\n#endif")
         self.assertEqual(generate(self.root)["cursors"]["rules"]["target_size"], 24)
         (self.root / "src/kernel/drivers/cursor.c").write_text(cur_c)
 
         edit(self.root, "src/kernel/drivers/cursor.c", "#define XCUR_TARGET_SIZE 24",
-             "#if __has_include(<libs/lz4/lz4.h>) && __has_include(<boot_proto_sha.h>)\n"
-             "#define XCUR_TARGET_SIZE 32\n#else\n#define XCUR_TARGET_SIZE 24\n#endif")
+             "#if __has_include(<boot_proto_sha.h>)\n#define XCUR_TARGET_SIZE 32\n#else\n#define XCUR_TARGET_SIZE 24\n#endif")
+        refused(self, self.root, "build-time generated header", "boot_proto_sha.h")
+        (self.root / "src/kernel/drivers/cursor.c").write_text(cur_c)
+
+        edit(self.root, "src/kernel/drivers/cursor.c", "#define XCUR_TARGET_SIZE 24",
+             "#if __has_include(<libs/lz4/lz4.h>)\n#define XCUR_TARGET_SIZE 32\n#else\n#define XCUR_TARGET_SIZE 24\n#endif")
         self.assertEqual(generate(self.root)["cursors"]["rules"]["target_size"], 32)
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True)
         self.assertEqual(bc.generate(bc.Tree(self.root, staged=True))["cursors"]["rules"]["target_size"], 32)
         (self.root / "src/kernel/drivers/cursor.c").write_text(cur_c)
 
-        # P1: __INCLUDE_LEVEL__ is 0 (primary TU, not #include'd), so a level-gated 64-byte table is caught.
+        # P1: __INCLUDE_LEVEL__ == 0 AND __FILE__ == "tools/irespack.c" match production directly.
         edit(self.root, "tools/irespack.c", "#define IRES_NAME_TABLE_MAX 4096",
              "#if __INCLUDE_LEVEL__ > 0\n#define IRES_NAME_TABLE_MAX 4096\n#else\n#define IRES_NAME_TABLE_MAX 64\n#endif")
+        refused(self, self.root, "64 fit")
+        (self.root / "tools/irespack.c").write_text(packer)
+
+        edit(self.root, "tools/irespack.c", "#define IRES_NAME_TABLE_MAX 4096",
+             '#define IRES_NAME_TABLE_MAX (sizeof(__FILE__) == sizeof("tools/irespack.c") ? 64 : 4096)')
         refused(self, self.root, "64 fit")
         (self.root / "tools/irespack.c").write_text(packer)
 
@@ -577,9 +601,10 @@ class ContractGeneration(unittest.TestCase):
         refused(self, self.root, "incompatible byte order")
         (self.root / "tools/irespack.c").write_text(packer)
 
-        # P2: KERNEL_TU_FLAGS defines from Makefile reach cursor extraction directly.
+        # P2: Target-specific KERNEL_TU_FLAGS additions on $(BUILD_DIR)/kernel/drivers/cursor.o reach extraction.
         mk_orig = (self.root / "Makefile").read_text()
-        edit(self.root, "Makefile", "KERNEL_TU_FLAGS = $(CFLAGS)", "KERNEL_TU_FLAGS = $(CFLAGS) -DTEST_TU_TARGET=32")
+        edit(self.root, "Makefile", "KERNEL_TU_FLAGS = $(CFLAGS)",
+             "$(BUILD_DIR)/kernel/drivers/cursor.o: KERNEL_TU_FLAGS += -DTEST_TU_TARGET=32\nKERNEL_TU_FLAGS = $(CFLAGS)")
         edit(self.root, "src/kernel/drivers/cursor.c", "#define XCUR_TARGET_SIZE 24",
              "#ifdef TEST_TU_TARGET\n#define XCUR_TARGET_SIZE 32\n#else\n#define XCUR_TARGET_SIZE 24\n#endif")
         self.assertEqual(generate(self.root)["cursors"]["rules"]["target_size"], 32)
@@ -667,6 +692,24 @@ class ContractGeneration(unittest.TestCase):
         time.sleep(0.1)
         with self.assertRaises(ProcessLookupError):
             os.kill(desc_pid, 0)
+
+        # P3: Non-UTF-8 child process name is still discovered and killed by the byte-safe /proc scanner.
+        bad_pid = self.tmp / "nonutf8.pid"
+        nonutf8_py = (
+            f"import ctypes, os, time\n"
+            f"ctypes.CDLL('libc.so.6').prctl(15, b'bc\\xffchild\\x00', 0, 0, 0)\n"
+            f"open('{bad_pid}', 'w').write(str(os.getpid()))\n"
+            f"time.sleep(30)\n"
+        )
+        sup = bc._spawn_supervised(["python3", "-c", nonutf8_py])
+        deadline = time.monotonic() + 5
+        while not bad_pid.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(bad_pid.exists(), "non-UTF-8 child never started")
+        npid = int(bad_pid.read_text().strip())
+        bc._reap_process_tree(sup)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(npid, 0)
 
     def test_a_padded_make_value_is_refused(self):
         edit(self.root, "Makefile", "CURSOR_GUEST_DIR := Impossible/System/Cursors\n",
