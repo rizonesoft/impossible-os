@@ -4754,13 +4754,18 @@ static void test_sched_per_thread_simd_isolation_yield(void)
     {
         int a_obs = (a.fip_ref != 0u && a.fdp_ref != 0u);
         int b_obs = (b.fip_ref != 0u && b.fdp_ref != 0u);
-        int a_ok  = (a_obs && a.fip_after == a.fip_ref && (a.fip_after >> 32) != 0u &&
-                     a.fdp_after == a.fdp_expected);
-        int b_ok  = (b_obs && b.fip_after == b.fip_ref && (b.fip_after >> 32) != 0u &&
-                     b.fdp_after == b.fdp_expected);
-        const char *verdict = (a_ok && b_ok)
+        int a_any = (a.fip_ref != 0u || a.fdp_ref != 0u);
+        int b_any = (b.fip_ref != 0u || b.fdp_ref != 0u);
+        int a_ref_ok = (a.fip_after == a.fip_ref && a.fdp_after == a.fdp_ref &&
+                        (a.fip_ref == 0u || (a.fip_after >> 32) != 0u) &&
+                        (a.fdp_ref == 0u || a.fdp_after == a.fdp_expected));
+        int b_ref_ok = (b.fip_after == b.fip_ref && b.fdp_after == b.fdp_ref &&
+                        (b.fip_ref == 0u || (b.fip_after >> 32) != 0u) &&
+                        (b.fdp_ref == 0u || b.fdp_after == b.fdp_expected));
+        const char *verdict = (a_obs && b_obs && a_ref_ok && b_ref_ok)
                                   ? "full-64bit-verified"
-                                  : ((!a_obs && !b_obs) ? "tcg-zero-omitted" : "mismatch");
+                                  : ((!a_ref_ok || !b_ref_ok) ? "mismatch"
+                                     : ((!a_any && !b_any) ? "tcg-zero-omitted" : "partial-observability"));
         klog(LOG_INFO, "sched",
              "x87 64-bit FIP/FDP check: A(fip=0x%lx fdp=0x%lx) B(fip=0x%lx fdp=0x%lx) (%s)",
              a.fip_ref, a.fdp_ref, b.fip_ref, b.fdp_ref, verdict);
@@ -4945,15 +4950,10 @@ static void test_sched_per_thread_simd_isolation_preempt(void)
     TEST_ASSERT_EQ((uint64_t)b.mismatches, 0u, "sibling B XMM0-15/YMM/MXCSR intact across timer preemption");
 }
 
-static int test_pmm_frame_is_free(uintptr_t phys)
-{
-    const uint8_t *bm = (const uint8_t *)pmm_test_bitmap();
-    uint64_t frame = (uint64_t)(phys / 4096u);
-    return bm ? ((bm[frame >> 3] & (uint8_t)(1u << (frame & 7u))) == 0u) : 0;
-}
-
 struct nm_fail_ctx {
     event_t   go_ev;
+    event_t   mapped_ev;
+    event_t   enter_ev;
     volatile uint32_t reached_after;
     uint32_t  init_fcw;
     uint32_t  init_mxcsr;
@@ -5013,14 +5013,17 @@ static void test_nm_ring3_fail_task(void)
     event_wait(&ctx->go_ev);
 
     root = vmm_create_user_pml4();
-    if (!root)
+    if (!root) {
+        event_set(&ctx->mapped_ev);
         task_exit(-3);
+    }
     code_phys = pmm_alloc_frame();
     stack_phys = pmm_alloc_frame();
     if (!code_phys || !stack_phys) {
         if (code_phys) pmm_free_frame(code_phys);
         if (stack_phys) pmm_free_frame(stack_phys);
         vmm_destroy_user_pml4(root);
+        event_set(&ctx->mapped_ev);
         task_exit(-4);
     }
 
@@ -5035,12 +5038,14 @@ static void test_nm_ring3_fail_task(void)
         pmm_free_frame(code_phys);
         pmm_free_frame(stack_phys);
         vmm_destroy_user_pml4(root);
+        event_set(&ctx->mapped_ev);
         task_exit(-5);
     }
     if (vmm_map_user_leaf(root, 0x8FC000ULL, stack_phys,
                           VMM_USER_RW | VMM_FLAG_PAGE_OWNED) != 0) {
         pmm_free_frame(stack_phys);
         vmm_destroy_user_pml4(root);
+        event_set(&ctx->mapped_ev);
         task_exit(-5);
     }
 
@@ -5048,17 +5053,21 @@ static void test_nm_ring3_fail_task(void)
     ctx->r3_code_phys  = code_phys;
     ctx->r3_stack_phys = stack_phys;
     self->cr3 = root;
-    /* Execute SWAPGS under CLI before IRETQ so KERNEL_GS_BASE holds the kernel
-     * per-CPU pointer (matching isr_stubs.asm's ring-3 entry/exit symmetry). */
+    /* Let parent verify live PMM ownership and arm locked PMM release tracking
+     * before entering CPL 3 and triggering #NM OOM teardown. */
+    event_set(&ctx->mapped_ev);
+    event_wait(&ctx->enter_ev);
+    /* Build the complete IRETQ frame under CLI before SWAPGS so SWAPGS sits
+     * immediately adjacent to IRETQ (matching isr_stubs.asm return ordering). */
     __asm__ volatile (
         "cli\n\t"
         "mov %[cr3], %%cr3\n\t"
-        "swapgs\n\t"
         "pushq $0x1B\n\t"         /* SS  = GDT_USER_DATA | 3 */
         "pushq $0x8FD000\n\t"     /* RSP = top of user stack page */
         "pushq $0x202\n\t"        /* RFLAGS = IF set */
         "pushq $0x23\n\t"         /* CS  = GDT_USER_CODE | 3 */
         "pushq $0x800000\n\t"     /* RIP = user stub */
+        "swapgs\n\t"
         "iretq\n\t"
         : : [cr3] "r"(root) : "memory");
     __builtin_unreachable();
@@ -5084,36 +5093,88 @@ static void test_sched_xsave_alloc_failure_fail_closed(void)
                    (int64_t)KLOG_WATCH_ERR_ARG,
                    "klog_watch_expect_thread rejects NULL target thread");
 
-    /* Negative context checks for thread-scoped klog_watch_expect_matches_ctx:
-     * must reject other CPU, asynchronous ISR, DPC, elevated IRQL, and repeated
-     * hit after one-shot consumption, while accepting exact synchronous match. */
+    /* Negative context and hit-accounting checks for thread-scoped klog_watch
+     * using distinct owner (&threads[0]), target (&threads[1]), and unrelated
+     * sibling (&threads[2]) threads via klog_watch_fx_probe_from(). */
     {
-        struct klog_watch_expect ex;
-        struct klog_watch_ctx ow, fr;
-        memset(&ex, 0, sizeof(ex));
-        memset(&ow, 0, sizeof(ow));
-        memset(&fr, 0, sizeof(fr));
-        ex.target_thread = &cur->threads[0];
-        ow.valid = 1; ow.cpu = 0; ow.task = cur; ow.thread = &cur->threads[0];
-        fr.valid = 1; fr.cpu = 0; fr.task = cur; fr.thread = &cur->threads[0];
-        fr.irql = PASSIVE_LEVEL;
-        TEST_ASSERT_EQ((uint64_t)klog_watch_expect_matches_ctx(&ex, &ow, &fr), 1u,
-                       "thread-scoped expect matches exact synchronous context");
-        fr.cpu = 1;
-        TEST_ASSERT_EQ((uint64_t)klog_watch_expect_matches_ctx(&ex, &ow, &fr), 0u,
-                       "thread-scoped expect rejects other CPU");
-        fr.cpu = 0; fr.in_isr = 1;
-        TEST_ASSERT_EQ((uint64_t)klog_watch_expect_matches_ctx(&ex, &ow, &fr), 0u,
-                       "thread-scoped expect rejects asynchronous ISR");
-        fr.in_isr = 0; fr.in_dpc = 1;
-        TEST_ASSERT_EQ((uint64_t)klog_watch_expect_matches_ctx(&ex, &ow, &fr), 0u,
-                       "thread-scoped expect rejects DPC");
-        fr.in_dpc = 0; fr.irql = HIGH_LEVEL;
-        TEST_ASSERT_EQ((uint64_t)klog_watch_expect_matches_ctx(&ex, &ow, &fr), 0u,
-                       "thread-scoped expect rejects elevated IRQL");
-        fr.irql = PASSIVE_LEVEL; ex.hits = 1;
-        TEST_ASSERT_EQ((uint64_t)klog_watch_expect_matches_ctx(&ex, &ow, &fr), 0u,
-                       "thread-scoped expect rejects repeated hit after one-shot consumption");
+        struct klog_watch_state *fx =
+            (struct klog_watch_state *)kmalloc(sizeof(struct klog_watch_state));
+        TEST_ASSERT(fx != (struct klog_watch_state *)0,
+                    "allocated klog_watch_state fixture for thread-scoped tests");
+        if (fx) {
+            struct klog_watch_ctx fr;
+            klog_watch_fx_init(fx);
+            klog_watch_fx_run_begin(fx);
+            klog_watch_fx_suite_begin(fx);
+            fx->owner.valid  = 1;
+            fx->owner.cpu    = 0;
+            fx->owner.task   = cur;
+            fx->owner.thread = &cur->threads[0];
+            TEST_ASSERT_EQ((int64_t)klog_watch_fx_expect(
+                               fx, "sched", "nm_handler: XSAVE alloc failed",
+                               __FILE__, __LINE__),
+                           (int64_t)KLOG_WATCH_OK,
+                           "registered fixture expectation for thread-scoped probe");
+            fx->report.expects[0].target_thread = &cur->threads[1];
+
+            memset(&fr, 0, sizeof(fr));
+            fr.valid  = 1;
+            fr.cpu    = 0;
+            fr.task   = cur;
+            fr.irql   = PASSIVE_LEVEL;
+
+            /* Unrelated sibling on same CPU must be rejected. */
+            fr.thread = &cur->threads[2];
+            TEST_ASSERT_EQ((int64_t)klog_watch_fx_probe_from(
+                               fx, &fr, 0, LOG_ERROR, "sched",
+                               "nm_handler: XSAVE alloc failed"),
+                           0, "thread-scoped expect rejects unrelated sibling on same CPU");
+            /* Suite owner itself must be rejected when target_thread is distinct. */
+            fr.thread = &cur->threads[0];
+            TEST_ASSERT_EQ((int64_t)klog_watch_fx_probe_from(
+                               fx, &fr, 0, LOG_ERROR, "sched",
+                               "nm_handler: XSAVE alloc failed"),
+                           0, "thread-scoped expect rejects owner thread when target differs");
+            /* Target thread on another CPU must be rejected. */
+            fr.thread = &cur->threads[1];
+            fr.cpu = 1;
+            TEST_ASSERT_EQ((int64_t)klog_watch_fx_probe_from(
+                               fx, &fr, 0, LOG_ERROR, "sched",
+                               "nm_handler: XSAVE alloc failed"),
+                           0, "thread-scoped expect rejects other CPU");
+            /* Target thread in asynchronous ISR, DPC, or elevated IRQL must be rejected. */
+            fr.cpu = 0; fr.in_isr = 1;
+            TEST_ASSERT_EQ((int64_t)klog_watch_fx_probe_from(
+                               fx, &fr, 0, LOG_ERROR, "sched",
+                               "nm_handler: XSAVE alloc failed"),
+                           0, "thread-scoped expect rejects asynchronous ISR");
+            fr.in_isr = 0; fr.in_dpc = 1;
+            TEST_ASSERT_EQ((int64_t)klog_watch_fx_probe_from(
+                               fx, &fr, 0, LOG_ERROR, "sched",
+                               "nm_handler: XSAVE alloc failed"),
+                           0, "thread-scoped expect rejects DPC");
+            fr.in_dpc = 0; fr.irql = HIGH_LEVEL;
+            TEST_ASSERT_EQ((int64_t)klog_watch_fx_probe_from(
+                               fx, &fr, 0, LOG_ERROR, "sched",
+                               "nm_handler: XSAVE alloc failed"),
+                           0, "thread-scoped expect rejects elevated IRQL");
+            /* First exact synchronous emission from target thread matches and increments hits. */
+            fr.irql = PASSIVE_LEVEL;
+            TEST_ASSERT_EQ((int64_t)klog_watch_fx_probe_from(
+                               fx, &fr, 0, LOG_ERROR, "sched",
+                               "nm_handler: XSAVE alloc failed"),
+                           1, "thread-scoped expect matches exact target thread synchronously");
+            TEST_ASSERT_EQ((uint64_t)fx->report.expects[0].hits, 1u,
+                           "thread-scoped expect recorded single hit on first match");
+            /* Second identical emission from target thread must be rejected (one-shot). */
+            TEST_ASSERT_EQ((int64_t)klog_watch_fx_probe_from(
+                               fx, &fr, 0, LOG_ERROR, "sched",
+                               "nm_handler: XSAVE alloc failed"),
+                           0, "thread-scoped expect rejects repeated emission after one-shot hit");
+            TEST_ASSERT_EQ((uint64_t)fx->report.expects[0].hits, 1u,
+                           "thread-scoped expect hits stayed 1 after repeated emission");
+            kfree(fx);
+        }
     }
 
     /* Case 1: secondary thread exhausts initial alloc + retry -> fails closed. */
@@ -5224,9 +5285,13 @@ static void test_sched_xsave_alloc_failure_fail_closed(void)
     {
         uint32_t tasks_before = task_count();
         struct nm_fail_ctx c_r3;
+        uint32_t r3_nalloc = 0u;
+        int r3_released = 0;
 
         memset(&c_r3, 0, sizeof(c_r3));
         event_init(&c_r3.go_ev, "nm_r3_go", EVENT_MANUAL_RESET, 0);
+        event_init(&c_r3.mapped_ev, "nm_r3_map", EVENT_MANUAL_RESET, 0);
+        event_init(&c_r3.enter_ev, "nm_r3_ent", EVENT_MANUAL_RESET, 0);
         __atomic_store_n(&s_nm_main_ctx, &c_r3, __ATOMIC_RELEASE);
 
         cpid = task_create(test_nm_ring3_fail_task, "nm_oom_r3");
@@ -5234,6 +5299,25 @@ static void test_sched_xsave_alloc_failure_fail_closed(void)
         if (cpid > 0) {
             struct task *ct = task_get_by_pid((uint32_t)cpid);
             TEST_ASSERT(ct != (struct task *)0, "resolved ring-3 child task pointer");
+            event_set(&c_r3.go_ev);
+            event_wait(&c_r3.mapped_ev);
+            TEST_ASSERT(c_r3.r3_code_phys != 0u && c_r3.r3_stack_phys != 0u &&
+                        c_r3.r3_root_phys != 0u,
+                        "ring-3 child recorded its physical code, stack, and PML4 frames");
+            if (c_r3.r3_code_phys && c_r3.r3_stack_phys && c_r3.r3_root_phys) {
+                TEST_ASSERT_EQ((uint64_t)pmm_frame_is_free(c_r3.r3_code_phys), 0u,
+                               "ring-3 code frame is owned in PMM before teardown");
+                TEST_ASSERT_EQ((uint64_t)pmm_frame_is_free(c_r3.r3_stack_phys), 0u,
+                               "ring-3 stack frame is owned in PMM before teardown");
+                TEST_ASSERT_EQ((uint64_t)pmm_frame_is_free(c_r3.r3_root_phys), 0u,
+                               "ring-3 PML4 frame is owned in PMM before teardown");
+                /* Record the 3 designated frames under the PMM lock before teardown
+                 * so concurrent reuse after free cannot cause false failures. */
+                pmm_test_track_begin();
+                pmm_test_track_feed(0, (uint64_t)(c_r3.r3_code_phys / 4096u));
+                pmm_test_track_feed(0, (uint64_t)(c_r3.r3_stack_phys / 4096u));
+                pmm_test_track_feed(0, (uint64_t)(c_r3.r3_root_phys / 4096u));
+            }
             if (ct) {
                 TEST_ASSERT_EQ((uint64_t)klog_watch_expect_thread(
                                    "sched", "nm_handler: XSAVE alloc failed",
@@ -5242,8 +5326,10 @@ static void test_sched_xsave_alloc_failure_fail_closed(void)
                                "registered thread-scoped #NM LOG_ERROR expectation for ring-3 child");
                 sched_test_fail_next_xsave_alloc(&ct->threads[0], 2u);
             }
-            event_set(&c_r3.go_ev);
+            event_set(&c_r3.enter_ev);
             status = task_waitpid((uint32_t)cpid);
+            if (c_r3.r3_code_phys && c_r3.r3_stack_phys && c_r3.r3_root_phys)
+                r3_released = pmm_test_track_end(&r3_nalloc);
             TEST_ASSERT_EQ((uint64_t)sched_test_xsave_fail_remaining(), 0u,
                            "ring-3 main-thread #NM consumed both OOM injections");
             sched_test_fail_next_xsave_alloc((struct thread *)0, 0u);
@@ -5268,21 +5354,16 @@ static void test_sched_xsave_alloc_failure_fail_closed(void)
         __atomic_store_n(&s_nm_main_ctx, (struct nm_fail_ctx *)0, __ATOMIC_RELEASE);
         TEST_ASSERT_EQ((uint64_t)(uint32_t)status, (uint64_t)(uint32_t)(-1),
                        "ring-3 #NM OOM returned -1");
-        TEST_ASSERT(c_r3.r3_code_phys != 0u && c_r3.r3_stack_phys != 0u && c_r3.r3_root_phys != 0u,
-                    "ring-3 child recorded its physical code, stack, and PML4 frames");
-        if (c_r3.r3_code_phys)
-            TEST_ASSERT_EQ((uint64_t)test_pmm_frame_is_free(c_r3.r3_code_phys), 1u,
-                           "ring-3 user code physical frame reclaimed in PMM bitmap");
-        if (c_r3.r3_stack_phys)
-            TEST_ASSERT_EQ((uint64_t)test_pmm_frame_is_free(c_r3.r3_stack_phys), 1u,
-                           "ring-3 user stack physical frame reclaimed in PMM bitmap");
-        if (c_r3.r3_root_phys)
-            TEST_ASSERT_EQ((uint64_t)test_pmm_frame_is_free(c_r3.r3_root_phys), 1u,
-                           "ring-3 PML4 physical frame reclaimed in PMM bitmap");
+        TEST_ASSERT_EQ((uint64_t)r3_nalloc, 3u,
+                       "tracked exactly the 3 designated ring-3 physical frames");
+        TEST_ASSERT_EQ((uint64_t)r3_released, 1u,
+                       "ring-3 code, stack, and PML4 frames were all released under PMM lock at cleanup");
     }
 }
 
 struct xsave_life_ctx {
+    event_t  ready_ev;
+    event_t  release_ev;
     uint64_t area_addr;
     uint32_t pages;
     uint32_t fpu_used;
@@ -5312,10 +5393,12 @@ static void test_xsave_life_worker(void *arg)
         uintptr_t base_phys = mm_hhdm_to_phys(self->xsave_area);
         uint32_t p;
         for (p = 0; p < self->xsave_pages; p++) {
-            if (!test_pmm_frame_is_free(base_phys + (uintptr_t)p * 4096u))
+            if (!pmm_frame_is_free(base_phys + (uintptr_t)p * 4096u))
                 ctx->pages_allocated_in_pmm++;
         }
     }
+    event_set(&ctx->ready_ev);
+    event_wait(&ctx->release_ev);
     thread_exit(0);
 }
 
@@ -5327,10 +5410,16 @@ static void test_sched_xsave_lifecycle_and_slot_reuse(void)
     uint32_t expected_size = g_cpu.xsave_size_max ? g_cpu.xsave_size_max : 512u;
     uint32_t expected_pages = (expected_size + 4095u) / 4096u;
     uint64_t live0, frees0;
+    uint32_t nalloc1 = 0u, nalloc2 = 0u;
+    int released1 = 0, released2 = 0;
     int tid1, tid2;
 
     memset(&c1, 0, sizeof(c1));
     memset(&c2, 0, sizeof(c2));
+    event_init(&c1.ready_ev, "xs_rdy1", EVENT_MANUAL_RESET, 0);
+    event_init(&c1.release_ev, "xs_rel1", EVENT_MANUAL_RESET, 0);
+    event_init(&c2.ready_ev, "xs_rdy2", EVENT_MANUAL_RESET, 0);
+    event_init(&c2.release_ev, "xs_rel2", EVENT_MANUAL_RESET, 0);
     c1.dirty_mxcsr = 0x7F80u;
 
     live0  = sched_test_xsave_live_pages();
@@ -5338,25 +5427,31 @@ static void test_sched_xsave_lifecycle_and_slot_reuse(void)
 
     tid1 = kthread_create(test_xsave_life_worker, &c1, 0);
     TEST_ASSERT(tid1 > 0, "created lifecycle thread 1");
-    if (tid1 > 0)
+    if (tid1 > 0) {
+        event_wait(&c1.ready_ev);
+        if (c1.area_addr && c1.pages > 0u) {
+            uintptr_t p1 = mm_hhdm_to_phys((const void *)(uintptr_t)c1.area_addr);
+            uint32_t pi;
+            pmm_test_track_begin();
+            for (pi = 0; pi < c1.pages; pi++)
+                pmm_test_track_feed(0, (uint64_t)(p1 / 4096u) + (uint64_t)pi);
+        }
+        event_set(&c1.release_ev);
         TEST_ASSERT_EQ((uint64_t)thread_join((uint32_t)tid1), 0u, "lifecycle thread 1 joined");
+        if (c1.area_addr && c1.pages > 0u)
+            released1 = pmm_test_track_end(&nalloc1);
+    }
 
     TEST_ASSERT(c1.area_addr != 0u, "thread 1 allocated per-thread XSAVE area");
     TEST_ASSERT_EQ(c1.area_addr & 63u, 0u, "per-thread XSAVE area is 64-byte aligned");
     TEST_ASSERT_EQ((uint64_t)c1.pages, (uint64_t)expected_pages,
                    "per-thread XSAVE area matches expected page count");
     TEST_ASSERT_EQ((uint64_t)c1.pages_allocated_in_pmm, (uint64_t)expected_pages,
-                   "all physical XSAVE frames of worker 1 were marked allocated in PMM bitmap");
-    if (c1.area_addr && c1.pages > 0u) {
-        uintptr_t p1 = mm_hhdm_to_phys((const void *)(uintptr_t)c1.area_addr);
-        uint32_t freed1 = 0u, pi;
-        for (pi = 0; pi < c1.pages; pi++) {
-            if (test_pmm_frame_is_free(p1 + (uintptr_t)pi * 4096u))
-                freed1++;
-        }
-        TEST_ASSERT_EQ((uint64_t)freed1, (uint64_t)c1.pages,
-                       "every physical XSAVE frame of worker 1 was returned to PMM bitmap on join");
-    }
+                   "all physical XSAVE frames of worker 1 were owned in PMM while running");
+    TEST_ASSERT_EQ((uint64_t)nalloc1, (uint64_t)expected_pages,
+                   "tracked exact XSAVE frame count for worker 1");
+    TEST_ASSERT_EQ((uint64_t)released1, 1u,
+                   "every physical XSAVE frame of worker 1 was released under PMM lock on join");
     TEST_ASSERT_EQ((uint64_t)c1.fpu_used, 1u, "thread 1 marked fpu_used after #NM");
     TEST_ASSERT_EQ(c1.live_pages_while_running, live0 + (uint64_t)expected_pages,
                    "worker 1 increased live XSAVE pages by exact expected count");
@@ -5374,24 +5469,30 @@ static void test_sched_xsave_lifecycle_and_slot_reuse(void)
     }
 
     /* Reuse the EXACT same thread slot and confirm zero state leaked and exact
-     * PMM physical-frame reclamation for the second lifetime too. */
+     * PMM physical-frame release under lock for the second lifetime too. */
     tid2 = kthread_create(test_xsave_life_worker, &c2, 0);
     TEST_ASSERT_EQ((uint64_t)tid2, (uint64_t)tid1,
                    "lifecycle thread 2 reused the exact reaped thread slot");
-    if (tid2 > 0)
-        TEST_ASSERT_EQ((uint64_t)thread_join((uint32_t)tid2), 0u, "lifecycle thread 2 joined");
-    TEST_ASSERT_EQ((uint64_t)c2.pages_allocated_in_pmm, (uint64_t)expected_pages,
-                   "all physical XSAVE frames of worker 2 were marked allocated in PMM bitmap");
-    if (c2.area_addr && c2.pages > 0u) {
-        uintptr_t p2 = mm_hhdm_to_phys((const void *)(uintptr_t)c2.area_addr);
-        uint32_t freed2 = 0u, pi;
-        for (pi = 0; pi < c2.pages; pi++) {
-            if (test_pmm_frame_is_free(p2 + (uintptr_t)pi * 4096u))
-                freed2++;
+    if (tid2 > 0) {
+        event_wait(&c2.ready_ev);
+        if (c2.area_addr && c2.pages > 0u) {
+            uintptr_t p2 = mm_hhdm_to_phys((const void *)(uintptr_t)c2.area_addr);
+            uint32_t pi;
+            pmm_test_track_begin();
+            for (pi = 0; pi < c2.pages; pi++)
+                pmm_test_track_feed(0, (uint64_t)(p2 / 4096u) + (uint64_t)pi);
         }
-        TEST_ASSERT_EQ((uint64_t)freed2, (uint64_t)c2.pages,
-                       "every physical XSAVE frame of worker 2 was returned to PMM bitmap on join");
+        event_set(&c2.release_ev);
+        TEST_ASSERT_EQ((uint64_t)thread_join((uint32_t)tid2), 0u, "lifecycle thread 2 joined");
+        if (c2.area_addr && c2.pages > 0u)
+            released2 = pmm_test_track_end(&nalloc2);
     }
+    TEST_ASSERT_EQ((uint64_t)c2.pages_allocated_in_pmm, (uint64_t)expected_pages,
+                   "all physical XSAVE frames of worker 2 were owned in PMM while running");
+    TEST_ASSERT_EQ((uint64_t)nalloc2, (uint64_t)expected_pages,
+                   "tracked exact XSAVE frame count for worker 2");
+    TEST_ASSERT_EQ((uint64_t)released2, 1u,
+                   "every physical XSAVE frame of worker 2 was released under PMM lock on join");
     TEST_ASSERT_EQ((uint64_t)c2.init_fcw, 0x037Fu, "reused slot starts with clean FCW 0x037F");
     TEST_ASSERT_EQ((uint64_t)c2.init_mxcsr, 0x1F80u, "reused slot starts with clean MXCSR 0x1F80");
     TEST_ASSERT_EQ(c2.live_pages_while_running, live0 + (uint64_t)expected_pages,
