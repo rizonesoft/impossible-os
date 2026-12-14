@@ -345,7 +345,7 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
   - Reconciled: `wait_all_try_commit_atomic()` holds all object locks simultaneously and never provisionally consumes or calls `sem_restore_permit` / `event_restore_signal` (removed); covered by real `SSDT_NtWaitForMultipleObjects(WaitAll)` test in `test_sched_sem_fifo_overflow_and_waitall_restore`.
 - [/] Timestamp pool exhaustion backdates late semaphore permits
   - P2, reconciliation pass at `a570a3262`, `src/kernel/sched/semaphore.c:101-145`
-  - Reconciled: replaced the global timestamp pool with exact per-subscriber `sub->sem_eligible` accounting (`sem_subs_on_signal_locked` / `sem_subs_on_consume_locked` / `sem_trywait_before_sub`); zero pool, zero allocation, exact FIFO across arbitrary permit counts and mixed deadlines; covered by 40-permit mixed-deadline test in `test_sched_sem_fifo_overflow_and_waitall_restore`.
+  - Reconciled: replaced the global timestamp pool with per-subscriber `sub->sem_eligible` accounting for attached waiters plus an 8-entry batch timestamp ring (`sem_batch_push_locked`) for delayed attachment/single-object deadline probes; >8 distinct-timestamp delayed-attachment overflow is tracked in §18.
 - [/] Semaphore destruction leaks shared timestamp nodes
   - P2, reconciliation pass at `a570a3262`, `src/kernel/ob/ob_semaphore.c:17-24`
   - Reconciled: eliminated the shared timestamp node pool entirely via per-subscriber `sub->sem_eligible`, so semaphore destruction and `sem_init` reuse leak nothing.
@@ -854,6 +854,67 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
   - P2, reconciliation pass at `2915e2d57`, `src/kernel/fs/vfs.c:739-756`
   - Deferred to §18 (`[settled]`; `src/kernel/fs/vfs.c` is outside §1 lease).
 
+- [/] Retiring a WaitAny recipient corrupts the successor's held-mutex list
+  - P1, reconciliation pass at `0a2b35dcc`, `src/kernel/sched/sched.c:657-664`
+  - Reconciled: `sched_thread_cleanup_wait_state()` now detaches `sched_wait_sub_detach_all(thr)` before releasing `held_mutex_head`, and `mutex_release_on_retire()` verifies `m` is on `thr->held_mutex_head` before unlinking (never touching another owner's intrusive links).
+- [/] Cancellation can discard a detached last close
+  - P1, reconciliation pass at `0a2b35dcc`, `src/kernel/ob/handle_table.c:365-390`
+  - Deferred to §18 (`[settled]`; Watcher directive reverted deferred/synchronous close prototype).
+- [/] Cancellation can permanently abandon process cleanup
+  - P1, reconciliation pass at `0a2b35dcc`, `src/kernel/sched/task.c:4983-4986`
+  - Deferred to §18 (`[settled]`; durable cleanup owner + blocking completion events).
+- [/] Terminating sys_wq strands storage recovery and process reaping
+  - P1, reconciliation pass at `0a2b35dcc`, `src/kernel/sched/task.c:4782-4799`
+  - Deferred to §18 (`[settled]`; essential kernel worker protection).
+- [/] Remote termination can lose or duplicate auto-reap submission
+  - P1, reconciliation pass at `0a2b35dcc`, `src/kernel/sched/task.c:4786-4807`
+  - Deferred to §18 (`[settled]`; atomic death publication + reap submission).
+- [/] Suspension can strand a filesystem mutex owner
+  - P1, reconciliation pass at `0a2b35dcc`, `src/kernel/nt/nt_process.c:489-502`
+  - Deferred to §18 (`[settled]`; kernel-only suspension exclusion separate from user NT mutants).
+- [/] Blocking file operations retain unpinned objects
+  - P1, reconciliation pass at `0a2b35dcc`, `src/kernel/nt/nt_syscall.c:256-265`
+  - Deferred to §18 (`[settled]`; atomic `FILE_OBJECT` + pipe/VFS resource pinning).
+- [/] Completion-event lookup races final close
+  - P1, reconciliation pass at `0a2b35dcc`, `src/kernel/nt/nt_sync.c:194-204`
+  - Deferred to §18 (`[settled]`; atomic handle lookup + event pin in `nt_io_completion_begin`).
+- [/] Cancellation abandons pending I/O completion
+  - P1, reconciliation pass at `0a2b35dcc`, `src/kernel/nt/nt_syscall.c:908-912`
+  - Deferred to §18 (`[settled]`; thread-registered active I/O completion + bounce-buffer ownership).
+- [/] Pipe shutdown leaves additional waiters asleep
+  - P1, reconciliation pass at `0a2b35dcc`, `src/kernel/ipc/pipe.c:396-404`
+  - Deferred to §18 (`[settled]`; persistent pipe shutdown + atomic waiter registration + broadcast wake).
+- [/] Competing readers can underflow the pipe count at EOF
+  - P1, reconciliation pass at `0a2b35dcc`, `src/kernel/ipc/pipe.c:363-372`
+  - Deferred to §18 (`[settled]`; post-wake pipe lock recheck of count and endpoint state).
+- [/] Thread join can miss the only exit notification
+  - P1, reconciliation pass at `0a2b35dcc`, `src/kernel/sched/task.c:6108-6140`
+  - Owned by §15 (`thread_join`/`thread_exit` wait/wake transaction locking).
+- [/] Semaphore history overflow erases timely permits
+  - P2, reconciliation pass at `0a2b35dcc`, `src/kernel/sched/semaphore.c:60-66`
+  - Deferred to §18 (8-entry batch ring covers common delayed-attachment bursts; unbounded distinct-timestamp history tracked in §18).
+- [/] A provisional WaitAny probe forfeits FIFO handoff
+  - P2, reconciliation pass at `0a2b35dcc`, `src/kernel/nt/nt_sync.c:1423-1444`
+  - Reconciled: local IRQs are masked across the non-blocking provisional `wait_any_claimed` CAS, `wait_try_acquire_before_sub` probe, and clear-on-failure in `NtWaitForMultipleObjects_handler`.
+- [/] Ready WaitAll loses FIFO ownership to younger contenders
+  - P2, reconciliation pass at `0a2b35dcc`, `src/kernel/sched/mutex.c:756-795`
+  - Deferred to §18 (`WaitAll` FIFO reservation with PI accounting and cancellation-safe release).
+- [/] Duplicate WaitAny mutex handles return the wrong index
+  - P2, reconciliation pass at `0a2b35dcc`, `src/kernel/sched/mutex.c:646-663`
+  - Reconciled: `mutex_unlock_core_locked()` breaks equal `wait_seq` ties among `WaitAny` subscribers by lowest subscriber pointer (`sub < cand`, matching lowest handle index).
+- [/] Shutdown permits a write into a full pipe
+  - P2, reconciliation pass at `0a2b35dcc`, `src/kernel/ipc/pipe.c:303-317`
+  - Deferred to §18 (`[settled]`; post-wake capacity + reader-open recheck under pipe lock).
+- [/] Concurrent final closes can skip delete-on-close
+  - P2, reconciliation pass at `0a2b35dcc`, `src/kernel/fs/vfs.c:739-756`
+  - Deferred to §18 (`[settled]`; `src/kernel/fs/vfs.c` is outside §1 lease).
+- [/] The reconciliation record still promises exact semaphore accounting
+  - P3, reconciliation pass at `0a2b35dcc`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:346-348`
+  - Reconciled: updated §1 semaphore record above to document 8-batch ring scope and §18 tracking for >8-batch overflow.
+- [/] Section 18 still lists the implemented single-object deadline repair as outstanding
+  - P3, reconciliation pass at `0a2b35dcc`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:1223`
+  - Reconciled: split §18 into completed `[/]` paired-clock single-object deadline propagation (`da3972c04`, `0a2b35dcc`) vs open `[ ]` `WaitAll` reservation and `KeSetTimerNs` one-shot hardware timer items.
+
 ## 2. Dynamic Priority Aging
 
 Guarantee every thread eventually runs by boosting the effective priority of READY threads that have been waiting too long -- an exponential moving average (`sleep_avg`) raises the effective priority toward 0 while the thread starves, and resets when it runs.
@@ -1220,7 +1281,10 @@ Deferred-close (`sys_wq`) and synchronous `cancel_disable` prototypes attempted 
 - [ ] Register active I/O operations and bounce buffers (including stdin/stdout) on the thread so cancellation publishes terminal status, signals completion, and frees buffers/pins exactly once
 - [ ] Serialize VFS `vfs_release` last-open and delete-on-close transitions at the node layer (`src/kernel/fs/vfs.c`) against concurrent opens and closes
 - [ ] Make pipe shutdown persistent with atomic predicate/waiter registration, broadcast wake, and post-wake reader/writer count and endpoint recheck under the pipe lock (preventing EOF underflow and full-pipe overwrite)
-- [ ] Add `WaitAll` FIFO reservation with PI accounting, paired-clock single-object deadlines, and one-shot `KeSetTimerNs` hardware deadlines (after `§8` / `02-kernel-core/TODO-08 §23`)
+- [/] Propagate paired-clock monotonic deadlines across `NtWaitForSingleObject`, `NtSignalAndWait`, and finite process waits
+  - Landed in `da3972c04` and `0a2b35dcc` (`event_wait_deadline`, `mutex_lock_deadline`, `sem_wait_deadline`, `wait_on_body`); awaits Orchestrator runtime verification and precise `mono_ns()` PMTMR upgrade.
+- [ ] Add `WaitAll` FIFO reservation with PI accounting and cancellation-safe release, plus unbounded semaphore permit-batch history (>8 distinct timestamps)
+- [ ] Program earliest pending `KeSetTimerNs` hardware deadline for sub-tick short waits (after `§8` / `02-kernel-core/TODO-08 §23`)
 - [ ] Add runtime regressions: paused real last-close + sibling termination, self-owned kill-on-close reap, high-priority reaper, per-thread waitpid, suspended NT mutant, concurrent delete-on-close
 
 ---
