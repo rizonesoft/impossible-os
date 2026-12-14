@@ -145,6 +145,15 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
   - P2, plan pass at `7131fa3d3`, `src/desktop/wm.c:1018-1025`
   - Implemented: added `terminal_try_key_input()` and `keyboard_console_try_push()` returning 0 on ring-full, plus `input_peek_key_event_targeted()` / `input_consume_key_event_if_seq()` so `input_drain_key_events_locked()` pauses on `-1` backpressure and preserves undelivered events in exact FIFO order; tested byte-for-byte across 269 bytes (10 pre-occupied + 256 queued + `ok\n`) on both terminal and console paths in `test_input_key_event_queue_and_dispatch()`.
 
+- [/] [plan] Focus changes discard an accepted backpressured command suffix
+  - P2, plan pass at `acddb8cad`, `src/desktop/wm.c:929-934`
+  - Recommendation: Separate initial focus validation from retries of input already accepted for a terminal session. Preserve the validated destination across backpressure until its session expires, or explicitly cancel the partial line on invalidation. Test a full ring with an intervening Gallery focus change and return.
+  - Implemented: `struct queued_key_event.validated_dest` (`1` terminal, `2` console) is stamped on the backpressured head-of-line run via `input_mark_key_event_dest_if_seq()`, and `input_dispatch_core()` retries already-validated events against session generation only; tested across a full-ring Gallery focus change in `test_input_key_event_queue_and_dispatch()`.
+- [/] [plan] First live compositor drain drops pending boot-shell input
+  - P2, plan pass at `acddb8cad`, `src/desktop/wm.c:143-151`
+  - Recommendation: Define an atomic handover for queued non-live input that preserves its original shell destination and session, including events held by downstream backpressure. Add a regression with Gallery focused, a partially delivered boot command, and live ownership beginning before its suffix drains.
+  - Implemented: `input_dispatch_core()` routes queued events using ingestion-time `captured_live` (`event_live = has_target ? captured_live : live`) so pre-takeover boot commands complete delivery to their original shell destination across live compositor takeover while post-takeover Gallery keys stay isolated; tested in `test_input_key_event_queue_and_dispatch()`.
+
 ## 3. Focus Model and Tab Navigation
 Tab key cycles focus between controls within the focused window.
 

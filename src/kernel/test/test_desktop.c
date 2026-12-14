@@ -2584,6 +2584,101 @@ static void test_input_key_event_queue_and_dispatch(void)
                                    : "console ring empty after exact 269-byte backpressure drain");
             }
         }
+
+        /* Backpressure + intervening Gallery focus change regression: fill
+         * terminal input_ring (255 bytes), queue "dir\n" while terminal is
+         * focused on a live desktop, drain (hits backpressure and stamps
+         * validated_dest on the run), switch focus to Gallery, free ring
+         * space, drain again, and assert "dir\n" still delivers intact. */
+        {
+            int h_t, h_g, k;
+            uint32_t gen_t;
+            uint32_t filler_bad = 0u;
+            wm_test_reset();
+            keyboard_reset_state();
+            terminal_test_force_close();
+            h_t = wm_test_install_window(10, 10, 320, 200);
+            h_g = wm_test_install_window(60, 40, 260, 180);
+            TEST_ASSERT(h_t >= 0 && h_g >= 0, "installed terminal and gallery windows for focus-switch backpressure");
+            gen_t = wm_get_window_generation(h_t);
+            terminal_test_bind_window(h_t, gen_t);
+            wm_test_set_focused(h_t);
+            input_set_live_desktop(1);
+            for (k = 0; k < 255; k++)
+                terminal_key_input('x');
+            keyboard_inject_scancode(0x20u); /* 'd' */
+            keyboard_inject_scancode(0xA0u); /* 'd' break */
+            keyboard_inject_scancode(0x17u); /* 'i' */
+            keyboard_inject_scancode(0x97u); /* 'i' break */
+            keyboard_inject_scancode(0x13u); /* 'r' */
+            keyboard_inject_scancode(0x93u); /* 'r' break */
+            keyboard_inject_scancode(0x1Cu); /* '\n' */
+            keyboard_inject_scancode(0x9Cu); /* '\n' break */
+            (void)input_drain_key_events(); /* hits ring-full backpressure */
+            /* Switch focus to Gallery before shell drains ring */
+            wm_test_set_focused(h_g);
+            for (k = 0; k < 255; k++) {
+                if (terminal_trygetchar() != 'x')
+                    filler_bad++;
+            }
+            TEST_ASSERT_EQ((uint64_t)filler_bad, (uint64_t)0,
+                           "255 pre-filled terminal bytes drained cleanly");
+            (void)input_drain_key_events();
+            TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'d',
+                           "backpressured 'd' survives intervening Gallery focus change");
+            TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'i',
+                           "backpressured 'i' survives intervening Gallery focus change");
+            TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'r',
+                           "backpressured 'r' survives intervening Gallery focus change");
+            TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'\n',
+                           "backpressured Enter survives intervening Gallery focus change");
+            wm_destroy_window(h_g);
+            wm_destroy_window(h_t);
+            input_set_live_desktop(0);
+        }
+
+        /* Atomic non-live -> live boot handover regression: Gallery is focused
+         * over Terminal before compositor_run(); a boot command "dir\n" has
+         * its prefix delivered in non-live mode, then live ownership begins
+         * before its suffix drains. Assert the suffix still reaches Terminal
+         * intact, while a post-takeover key on Gallery is dropped. */
+        {
+            int h_t, h_g;
+            uint32_t gen_t;
+            wm_test_reset();
+            keyboard_reset_state();
+            terminal_test_force_close();
+            input_set_live_desktop(0);
+            h_t = wm_test_install_window(10, 10, 320, 200);
+            h_g = wm_test_install_window(60, 40, 260, 180);
+            TEST_ASSERT(h_t >= 0 && h_g >= 0, "installed terminal and gallery for boot handover");
+            gen_t = wm_get_window_generation(h_t);
+            terminal_test_bind_window(h_t, gen_t);
+            wm_test_set_focused(h_g); /* boot_desktop opens Gallery after Terminal */
+            keyboard_inject_scancode(0x20u); /* 'd' */
+            TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'d',
+                           "non-live boot prefix 'd' reaches terminal with Gallery focused");
+            /* Suffix queued before live takeover */
+            keyboard_inject_scancode(0x17u); /* 'i' */
+            keyboard_inject_scancode(0x13u); /* 'r' */
+            keyboard_inject_scancode(0x1Cu); /* '\n' */
+            /* Live compositor claims ownership before suffix drains */
+            input_set_live_desktop(1);
+            /* Post-takeover key on Gallery must NOT reach Terminal */
+            keyboard_inject_scancode(0x2Cu); /* 'z' on live Gallery */
+            (void)input_drain_key_events();
+            TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'i',
+                           "pre-takeover suffix 'i' reaches terminal after live handover");
+            TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'r',
+                           "pre-takeover suffix 'r' reaches terminal after live handover");
+            TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'\n',
+                           "pre-takeover Enter reaches terminal after live handover");
+            TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
+                           "post-takeover Gallery 'z' dropped cleanly");
+            wm_destroy_window(h_g);
+            wm_destroy_window(h_t);
+            input_set_live_desktop(0);
+        }
         terminal_test_force_close();
     }
 

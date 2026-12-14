@@ -879,6 +879,8 @@ void input_set_hotkey_handler(input_hotkey_fn fn)
 
 static int input_dispatch_core(struct key_event ev,
                                uint8_t has_target,
+                               uint8_t captured_live,
+                               uint8_t validated_dest,
                                int32_t target_window,
                                uint32_t target_gen,
                                uint32_t target_focus_rev,
@@ -889,6 +891,7 @@ static int input_dispatch_core(struct key_event ev,
     uint32_t focused_gen = 0;
     uint32_t cur_focus_rev = 0;
     uint8_t live = __atomic_load_n(&s_live_desktop, __ATOMIC_ACQUIRE);
+    uint8_t event_live = has_target ? captured_live : live;
     char ctrl_char = ev.ascii;
 
     /* Preserve extended Delete (PS/2 E0 53 / USB 0x4C) as ascii=0 so Command
@@ -917,9 +920,29 @@ static int input_dispatch_core(struct key_event ev,
         return 1;
     }
 
+    /* Already-validated backpressured shell input: its focus/target was
+     * verified when the run first hit ring-full backpressure, so an
+     * intervening focus change cannot discard the accepted suffix while
+     * waiting for the shell to free space (expires on session reset). */
+    if (validated_dest != 0u && ev.pressed && ev.ascii != 0) {
+        if (has_target &&
+            target_term_session_gen != terminal_get_input_session_gen())
+            return 0;
+        if (validated_dest == 1u) {
+            if (!terminal_is_open())
+                return 0;
+            return terminal_try_key_input(ev.ascii) ? 1 : -1;
+        }
+        if (validated_dest == 2u) {
+            if (terminal_is_open())
+                return 0;
+            return keyboard_console_try_push(ev.ascii) ? 1 : -2;
+        }
+    }
+
     wm_snapshot_focused_target(&focused, &focused_gen, &cur_focus_rev);
 
-    if (live) {
+    if (event_live) {
         int console_fallback = terminal_needs_console_fallback();
 
         /* Live desktop: never let a queued key cross a window focus, control
@@ -938,7 +961,7 @@ static int input_dispatch_core(struct key_event ev,
                 if (has_target &&
                     target_term_session_gen != terminal_get_input_session_gen())
                     return 0;
-                return keyboard_console_try_push(ev.ascii) ? 1 : -1;
+                return keyboard_console_try_push(ev.ascii) ? 1 : -2;
             }
             return 0;
         }
@@ -960,13 +983,13 @@ static int input_dispatch_core(struct key_event ev,
             if (has_target &&
                 target_term_session_gen != terminal_get_input_session_gen())
                 return 0;
-            return keyboard_console_try_push(ev.ascii) ? 1 : -1;
+            return keyboard_console_try_push(ev.ascii) ? 1 : -2;
         }
         return 0;
     }
 
-    /* Non-live-desktop mode (headless compositor, early boot console, or
-     * pre-desktop tests): allow a focused control to consume printable/delete
+    /* Non-live-desktop mode (or queued boot events captured before live
+     * compositor takeover): allow a focused control to consume printable/delete
      * input if present, otherwise deliver to the open terminal (covering
      * boot_desktop's Gallery-over-Terminal headless layout) or console ring. */
     if (focused >= 0 && ev.pressed && ctrl_char != 0 &&
@@ -979,7 +1002,7 @@ static int input_dispatch_core(struct key_event ev,
             return 0;
         if (terminal_is_open())
             return terminal_try_key_input(ev.ascii) ? 1 : -1;
-        return keyboard_console_try_push(ev.ascii) ? 1 : -1;
+        return keyboard_console_try_push(ev.ascii) ? 1 : -2;
     }
 
     return 0;
@@ -990,7 +1013,7 @@ int input_dispatch(struct key_event ev)
     int rc;
 
     input_dispatch_acquire();
-    rc = input_dispatch_core(ev, 0u, -1, 0u, 0u, 0u);
+    rc = input_dispatch_core(ev, 0u, 0u, 0u, -1, 0u, 0u, 0u);
     input_dispatch_release();
     return (rc > 0) ? 1 : 0;
 }
@@ -999,6 +1022,8 @@ static int input_drain_key_events_locked(void)
 {
     struct key_event ev;
     uint8_t has_target = 0;
+    uint8_t captured_live = 0;
+    uint8_t validated_dest = 0;
     int32_t target_window = -1;
     uint32_t target_gen = 0;
     uint32_t target_focus_rev = 0;
@@ -1009,17 +1034,21 @@ static int input_drain_key_events_locked(void)
 
     /* Bound each drain batch to KEY_EVENT_QUEUE_SIZE so a concurrent producer
      * cannot starve the compositor or shell consumer indefinitely. Peek before
-     * consuming so downstream ring-full backpressure (-1) pauses the drain and
-     * preserves undelivered events in exact FIFO order until space frees. */
+     * consuming so downstream ring-full backpressure (-1 terminal, -2 console)
+     * stamps validated_dest on the run and pauses in exact FIFO order. */
     while (budget-- > 0u &&
-           input_peek_key_event_targeted(&ev, &has_target, &target_window,
+           input_peek_key_event_targeted(&ev, &has_target, &captured_live,
+                                         &validated_dest, &target_window,
                                          &target_gen, &target_focus_rev,
                                          &target_term_session_gen, &seq)) {
-        int rc = input_dispatch_core(ev, has_target, target_window,
+        int rc = input_dispatch_core(ev, has_target, captured_live,
+                                     validated_dest, target_window,
                                      target_gen, target_focus_rev,
                                      target_term_session_gen);
-        if (rc < 0)
+        if (rc < 0) {
+            input_mark_key_event_dest_if_seq(seq, (rc == -1) ? 1u : 2u);
             break;
+        }
         input_consume_key_event_if_seq(seq);
         count++;
     }

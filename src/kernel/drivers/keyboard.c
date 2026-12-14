@@ -221,6 +221,7 @@ struct queued_key_event {
     struct key_event ev;
     uint8_t          has_target;
     uint8_t          captured_live;
+    uint8_t          validated_dest;   /* 0=unvalidated, 1=terminal, 2=console */
     int32_t          target_window;
     uint32_t         target_gen;
     uint32_t         target_focus_rev;
@@ -276,6 +277,7 @@ int input_push_key_event(const struct key_event *ev)
     s_key_evt_ring[s_key_evt_head].ev               = *ev;
     s_key_evt_ring[s_key_evt_head].has_target       = 1u;
     s_key_evt_ring[s_key_evt_head].captured_live    = captured_live;
+    s_key_evt_ring[s_key_evt_head].validated_dest   = 0u;
     s_key_evt_ring[s_key_evt_head].target_window    = target_window;
     s_key_evt_ring[s_key_evt_head].target_gen       = target_gen;
     s_key_evt_ring[s_key_evt_head].target_focus_rev = target_focus_rev;
@@ -323,6 +325,8 @@ int input_pop_key_event_targeted(struct key_event *out,
 
 int input_peek_key_event_targeted(struct key_event *out,
                                   uint8_t *out_has_target,
+                                  uint8_t *out_captured_live,
+                                  uint8_t *out_validated_dest,
                                   int32_t *out_target_window,
                                   uint32_t *out_target_gen,
                                   uint32_t *out_focus_rev,
@@ -341,6 +345,10 @@ int input_peek_key_event_targeted(struct key_event *out,
     *out = s_key_evt_ring[s_key_evt_tail].ev;
     if (out_has_target)
         *out_has_target = s_key_evt_ring[s_key_evt_tail].has_target;
+    if (out_captured_live)
+        *out_captured_live = s_key_evt_ring[s_key_evt_tail].captured_live;
+    if (out_validated_dest)
+        *out_validated_dest = s_key_evt_ring[s_key_evt_tail].validated_dest;
     if (out_target_window)
         *out_target_window = s_key_evt_ring[s_key_evt_tail].target_window;
     if (out_target_gen)
@@ -353,6 +361,30 @@ int input_peek_key_event_targeted(struct key_event *out,
         *out_seq = s_key_evt_ring[s_key_evt_tail].seq;
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
     return 1;
+}
+
+void input_mark_key_event_dest_if_seq(uint64_t seq, uint8_t dest)
+{
+    uint64_t flags;
+    uint32_t i;
+    spin_lock_irqsave(&s_key_evt_lock, &flags);
+    if (s_key_evt_count > 0 && s_key_evt_ring[s_key_evt_tail].seq == seq) {
+        struct queued_key_event base = s_key_evt_ring[s_key_evt_tail];
+        for (i = 0; i < s_key_evt_count; i++) {
+            uint32_t idx = (s_key_evt_tail + i) % KEY_EVENT_QUEUE_SIZE;
+            struct queued_key_event *e = &s_key_evt_ring[idx];
+            if (e->has_target != base.has_target ||
+                e->captured_live != base.captured_live ||
+                e->target_window != base.target_window ||
+                e->target_gen != base.target_gen ||
+                e->target_focus_rev != base.target_focus_rev ||
+                e->term_session_gen != base.term_session_gen)
+                break;
+            if (e->ev.pressed && e->ev.ascii != 0)
+                e->validated_dest = dest;
+        }
+    }
+    spin_unlock_irqrestore(&s_key_evt_lock, flags);
 }
 
 void input_consume_key_event_if_seq(uint64_t seq)
