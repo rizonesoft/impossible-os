@@ -40,7 +40,7 @@ def _header_template() -> Path:
         shutil.copytree(ROOT / "include", tpl / "include")
         (tpl / "tools").mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / "tools" / "stb_image.h", tpl / "tools" / "stb_image.h")
-        for hdr in (ROOT / "src" / "kernel").rglob("*.h"):
+        for hdr in (ROOT / "src").rglob("*.h"):
             rel = hdr.relative_to(ROOT)
             (tpl / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(hdr, tpl / rel)
@@ -453,7 +453,7 @@ class ContractGeneration(unittest.TestCase):
         edit(self.root, "src/kernel/drivers/cursor.c", "#define XCUR_TARGET_SIZE 24", "#define XCUR_TARGET_SIZE 32")
         (self.root / "src/kernel/drivers/cursor.c").write_text(
             (self.root / "src/kernel/drivers/cursor.c").read_text() + "\n#undef XCUR_TARGET_SIZE\n#define XCUR_TARGET_SIZE 24\n")
-        refused(self, self.root, "XCUR_TARGET_SIZE", "actively #undef'd")
+        refused(self, self.root, "XCUR_TARGET_SIZE", "late #undef")
         (self.root / "src/kernel/drivers/cursor.c").write_text(cur_c)
 
         # P2: Narrowing ires_size_entry_t.width to uint8_t on BOTH sides is refused (256 overflows uint8_t).
@@ -498,18 +498,15 @@ class ContractGeneration(unittest.TestCase):
              "#define PREFERRED 32\n#define XCUR_TARGET_SIZE PREFERRED")
         (self.root / "src/kernel/drivers/cursor.c").write_text(
             (self.root / "src/kernel/drivers/cursor.c").read_text() + "\n#undef PREFERRED\n#define PREFERRED 24\n")
-        refused(self, self.root, "PREFERRED", "actively #undef'd")
+        refused(self, self.root, "PREFERRED", "late #undef")
         (self.root / "src/kernel/drivers/cursor.c").write_text(cur_c)
 
-        # P2: _Bool size_count on packer (or both sides) is refused.
+        # P2: _Bool size_count on packer (or both sides) is refused at compile time by _Generic.
         edit(self.root, "tools/irespack.c", "    uint8_t  size_count;", "    _Bool    size_count;")
-        refused(self, self.root, "define ires_header_t differently")
-        edit(self.root, "src/kernel/icon_store.c", "    uint8_t  size_count;", "    _Bool    size_count;")
-        refused(self, self.root, "_Bool")
+        refused(self, self.root, "compiler refused extractor TU")
         (self.root / "tools/irespack.c").write_text(packer)
-        (self.root / "src/kernel/icon_store.c").write_text(store)
 
-        # P1: Late macro definition shadowing an enum constant after consumer code is refused.
+        # P1: Late macro definition (direct or via late #include <sys/param.h>) after consumer code is refused.
         edit(self.root, "tools/irespack.c", "#define IRES_NAME_TABLE_MAX 4096",
              "enum { TABLE_BYTES = 64 };\n#define IRES_NAME_TABLE_MAX TABLE_BYTES")
         (self.root / "tools/irespack.c").write_text(
@@ -517,7 +514,15 @@ class ContractGeneration(unittest.TestCase):
         refused(self, self.root, "late #define TABLE_BYTES")
         (self.root / "tools/irespack.c").write_text(packer)
 
-        # P1: Widened uint16_t size_count header still respects loader uint8_t ires_size_count (255 cap).
+        edit(self.root, "tools/irespack.c", "#define IRES_NAME_TABLE_MAX 4096",
+             "enum { MAXPATHLEN = 64 };\n#define IRES_NAME_TABLE_MAX MAXPATHLEN")
+        (self.root / "tools/irespack.c").write_text(
+            (self.root / "tools/irespack.c").read_text() + "\n#include <sys/param.h>\n")
+        refused(self, self.root, "late #define")
+        (self.root / "tools/irespack.c").write_text(packer)
+
+        # P1: Widened uint16_t size_count header still refuses 256 sizes while loader ires_size_count is uint8_t,
+        # and accepts 256 once loader storage is also widened to uint16_t.
         for rel, old in (("tools/irespack.c", "#define MAX_SIZES       16"), ("src/kernel/icon_store.c", "#define IRES_MAX_SIZES      16")):
             edit(self.root, rel, old, old.replace("16", "256"))
         for rel in ("tools/irespack.c", "src/kernel/icon_store.c"):
@@ -526,25 +531,44 @@ class ContractGeneration(unittest.TestCase):
              '    "computer", "recycle_bin_empty", "recycle_bin_full",\n    "control_panel",\n', '"folder_closed",\n')
         sizes256 = ", ".join(str(s) for s in range(1, 257))
         edit(self.root, "tools/irespack.c", "16, 24, 32, 48, 64, 72, 96, 128, 256", sizes256)
+        # First with narrow uint8_t loader storage (using a clean uint8_t cap clamp so icon_store compiles):
+        edit(self.root, "src/kernel/icon_store.c", "#define IRES_MAX_SIZES      256", "#define IRES_MAX_SIZES      255")
+        refused(self, self.root, "1 to 255 fit")
+        edit(self.root, "src/kernel/icon_store.c", "#define IRES_MAX_SIZES      255", "#define IRES_MAX_SIZES      256")
         edit(self.root, "src/kernel/icon_store.c", "static uint8_t      ires_size_count;", "static uint16_t     ires_size_count;")
         self.assertEqual(generate(self.root)["limits"]["ires_sizes"], 256)
         (self.root / "tools/irespack.c").write_text(packer)
         (self.root / "src/kernel/icon_store.c").write_text(store)
 
-        # P2: Same-size reduced-precision wire field (unsigned _BitInt(17) data_offset) is refused.
+        # P1 & P2: Same-size reduced-precision wire/packer fields (unsigned _BitInt(17), signed _BitInt(9)) are refused.
         edit(self.root, "src/kernel/icon_store.c", "    uint32_t data_offset;", "    unsigned _BitInt(17) data_offset;")
-        refused(self, self.root, "define ires_size_entry_t differently")
+        refused(self, self.root, "compiler refused extractor TU")
         (self.root / "src/kernel/icon_store.c").write_text(store)
 
-        # P2: Extractor include search path matches production (repo root is not on -I, so <include/cursor.h> is absent).
+        edit(self.root, "tools/irespack.c", "        int      width;", "        signed _BitInt(9) width;")
+        refused(self, self.root, "compiler refused extractor TU")
+        (self.root / "tools/irespack.c").write_text(packer)
+
+        # P2: Extractor include search path matches production in BOTH working tree and --staged
+        # (<include/cursor.h> is absent; tracked <libs/lz4/lz4.h> under src/ is present).
         edit(self.root, "src/kernel/drivers/cursor.c", "#define XCUR_TARGET_SIZE 24",
              "#if __has_include(<include/cursor.h>)\n#define XCUR_TARGET_SIZE 32\n#else\n#define XCUR_TARGET_SIZE 24\n#endif")
         self.assertEqual(generate(self.root)["cursors"]["rules"]["target_size"], 24)
         (self.root / "src/kernel/drivers/cursor.c").write_text(cur_c)
 
+        edit(self.root, "src/kernel/drivers/cursor.c", "#define XCUR_TARGET_SIZE 24",
+             "#if __has_include(<libs/lz4/lz4.h>)\n#define XCUR_TARGET_SIZE 32\n#else\n#define XCUR_TARGET_SIZE 24\n#endif")
+        work_target = generate(self.root)["cursors"]["rules"]["target_size"]
+        self.assertEqual(work_target, 32)
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True)
+        staged_target = bc.generate(bc.Tree(self.root, staged=True))["cursors"]["rules"]["target_size"]
+        self.assertEqual(staged_target, 32)
+        (self.root / "src/kernel/drivers/cursor.c").write_text(cur_c)
+
     def test_parallel_compiler_failure_reaps_sibling_process_groups(self):
-        # P3: Both sibling failure (tree reap) and enclosing process-group SIGKILL (lane_bus timeout)
-        # terminate sleeping compiler wrappers and their descendants cleanly.
+        # P3: Both sibling failure (with an exited wrapper leaving a sleeping grandchild reparented
+        # to the subreaper supervisor) and enclosing process-group SIGKILL terminate all descendants.
         import signal
         import time
         wrapper_pidfile = self.tmp / "wrapper.pid"
@@ -552,10 +576,10 @@ class ContractGeneration(unittest.TestCase):
         fake_fail = self.tmp / "fake_fail.sh"
         fake_sleep = self.tmp / "fake_sleep.sh"
         fake_fail.write_text(
-            f"#!/bin/sh\ni=0\nwhile [ ! -f '{child_pidfile}' ] && [ $i -lt 50 ]; do sleep 0.05; i=$((i+1)); done\nexit 1\n"
+            f"#!/bin/sh\ni=0\nwhile [ ! -f '{child_pidfile}' ] && [ $i -lt 50 ]; do sleep 0.05; i=$((i+1)); done\nsleep 0.1\nexit 1\n"
         )
         fake_sleep.write_text(
-            f"#!/bin/sh\necho $$ > '{wrapper_pidfile}'\nsleep 30 &\necho $! > '{child_pidfile}'\nwait\n"
+            f"#!/bin/sh\necho $$ > '{wrapper_pidfile}'\nsleep 30 &\necho $! > '{child_pidfile}'\nexit 0\n"
         )
         fake_fail.chmod(0o755)
         fake_sleep.chmod(0o755)

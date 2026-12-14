@@ -207,16 +207,15 @@ def _snapshot_for_compile(tree: Tree, work: Path) -> Path:
     snap = work / "snap"
     snap.mkdir(parents=True, exist_ok=True)
     raw = tree._git("ls-files", "--cached", "-z", "--",
-                    "Makefile", "include", "tools/irespack.c", "tools/stb_image.h", "tools/mkfs-ixfs.c",
-                    "src/kernel/icon_store.c", "src/kernel/drivers/cursor.c", "src/kernel")
+                    "Makefile", "include", "src", "tools")
     wanted = []
     for rel in raw.decode().split("\0"):
         if not rel:
             continue
         if (rel.startswith("include/") or rel in (
-                "Makefile", "tools/irespack.c", "tools/stb_image.h", "tools/mkfs-ixfs.c",
+                "Makefile", "tools/irespack.c", "tools/mkfs-ixfs.c",
                 "src/kernel/icon_store.c", "src/kernel/drivers/cursor.c")
-                or (rel.startswith("src/kernel/") and rel.endswith(".h"))):
+                or (rel.startswith(("src/", "tools/")) and rel.endswith(".h"))):
             wanted.append(rel)
     if not wanted:
         raise ContractError("staged snapshot has no kernel or tool sources to compile")
@@ -374,14 +373,40 @@ def _reap_process_tree(proc: subprocess.Popen) -> None:
         pass
 
 
-def _run_bounded(cmd: list, *, cwd: str | None = None, stdin_text: str | None = None,
-                 timeout: int = 60, label: str = "") -> tuple:
-    proc = subprocess.Popen(
-        cmd, cwd=cwd,
-        stdin=subprocess.PIPE if stdin_text is not None else None,
+_SUBREAPER_SHIM = (
+    "import ctypes, os, signal, subprocess, sys\n"
+    "try:\n"
+    "    libc = ctypes.CDLL('libc.so.6')\n"
+    "    libc.prctl(1, int(signal.SIGKILL))\n"
+    "    libc.prctl(36, 1)\n"
+    "except Exception:\n"
+    "    pass\n"
+    "p = subprocess.Popen(sys.argv[1:])\n"
+    "rc = p.wait()\n"
+    "while True:\n"
+    "    try:\n"
+    "        os.waitpid(-1, 0)\n"
+    "    except ChildProcessError:\n"
+    "        break\n"
+    "sys.exit(rc)\n"
+)
+
+
+def _spawn_supervised(cmd: list, *, cwd: str | None = None, stdin_pipe: bool = False) -> subprocess.Popen:
+    """Launch cmd under a same-pgroup subreaper supervisor so BOTH enclosing process-group SIGKILL
+    and internal /proc descendant reaping cover wrappers that exit leaving sleeping grandchildren."""
+    return subprocess.Popen(
+        [sys.executable, "-c", _SUBREAPER_SHIM, *cmd],
+        cwd=cwd,
+        stdin=subprocess.PIPE if stdin_pipe else None,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         preexec_fn=_set_pdeathsig,
     )
+
+
+def _run_bounded(cmd: list, *, cwd: str | None = None, stdin_text: str | None = None,
+                 timeout: int = 60, label: str = "") -> tuple:
+    proc = _spawn_supervised(cmd, cwd=cwd, stdin_pipe=(stdin_text is not None))
     try:
         stdout, stderr = proc.communicate(input=stdin_text, timeout=timeout)
         return proc.returncode, stdout, stderr
@@ -431,6 +456,7 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
     }
     cur_file = ""
     cur_line = 0
+    past_cutoff = False
     seen = {}
     for line in stdout.splitlines():
         lm = re.match(r'^#\s+(\d+)\s+"([^"]+)"', line)
@@ -440,15 +466,21 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
                 cur_file = str(Path(lm.group(2)).resolve())
             except OSError:
                 cur_file = ""
+            if cur_file == src_resolved and cur_line >= cutoff_line:
+                past_cutoff = True
             continue
-        if cur_file in watched:
-            m = re.match(r"^[ \t]*#[ \t]*(define|undef)[ \t]+([A-Za-z_]\w*)\b", line)
-            if m:
-                directive, name = m.group(1), m.group(2)
+        if cur_file == src_resolved and cur_line >= cutoff_line:
+            past_cutoff = True
+        m = re.match(r"^[ \t]*#[ \t]*(define|undef)[ \t]+([A-Za-z_]\w*)\b", line)
+        if m:
+            directive, name = m.group(1), m.group(2)
+            allow_codepoints = (cur_file == str((snap / INPUTS["codepoints"]).resolve())
+                                and directive == "define" and name == "FLUENT_ICON_COUNT")
+            if past_cutoff and not allow_codepoints:
+                raise ContractError(f"{rel}: late #{directive} {name} (from {cur_file or rel}:{cur_line}) appears after consumer code (line {cutoff_line})")
+            if cur_file in watched:
                 if directive == "undef":
                     raise ContractError(f"{rel}: contract macro {name} is actively #undef'd in the translation unit")
-                if cur_file == src_resolved and cur_line >= cutoff_line:
-                    raise ContractError(f"{rel}: late #define {name} at line {cur_line} appears after consumer code (line {cutoff_line})")
                 seen[name] = seen.get(name, 0) + 1
                 if seen[name] > 1:
                     raise ContractError(f"{rel}: contract macro {name} is actively redefined in the translation unit")
@@ -606,7 +638,11 @@ _BC_COMMON_PRELUDE = """\
 #define BC_FIELD_SIZE(T, F) ((uint64_t)sizeof(((T *)0)->F))
 #define BC_TYPE_IS_BOOL(T) ((uint64_t)(((T)2) == 1 ? 1ULL : 0ULL))
 #define BC_TYPE_SIGNED(T) ((uint64_t)(((T)-1) < 0 ? 1ULL : 0ULL))
-#define BC_TYPE_MAX(T) (BC_TYPE_IS_BOOL(T) ? 1ULL : (BC_TYPE_SIGNED(T) ? ((1ULL << (sizeof(T) * 8 - 1)) - 1ULL) : (uint64_t)((T)-1)))
+#define BC_TYPE_MAX(T) _Generic((T)0, \\
+    unsigned char: 255ULL, unsigned short: 65535ULL, unsigned int: 4294967295ULL, \\
+    unsigned long: 18446744073709551615ULL, unsigned long long: 18446744073709551615ULL, \\
+    signed char: 127ULL, short: 32767ULL, int: 2147483647ULL, \\
+    long: 9223372036854775807ULL, long long: 9223372036854775807ULL)
 #define BC_FIELD_SIGNED(T, F) BC_TYPE_SIGNED(__typeof__(((T *)0)->F))
 #define BC_FIELD_IS_BOOL(T, F) BC_TYPE_IS_BOOL(__typeof__(((T *)0)->F))
 #define BC_FIELD_MAX(T, F) BC_TYPE_MAX(__typeof__(((T *)0)->F))
@@ -797,11 +833,7 @@ const uint64_t bc_vals[] = {{
                 cpath = work / f"ext_{key}.c"
                 opath = work / f"ext_{key}.o"
                 cpath.write_text(src, encoding="utf-8")
-                proc = subprocess.Popen(
-                    [*cc_cmd, *flags, "-c", str(cpath), "-o", str(opath)],
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                    preexec_fn=_set_pdeathsig,
-                )
+                proc = _spawn_supervised([*cc_cmd, *flags, "-c", str(cpath), "-o", str(opath)])
                 procs.append((key, rel, opath, proc))
 
             for key, rel, opath, proc in procs:
