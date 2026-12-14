@@ -626,14 +626,14 @@ def resolve_log(path, root=None, prefer=False):
     text = str(path or "")
     if not text or REVIEWS_TAIL not in text:
         return text
-    if prefer and root:
-        prefix = str(pathlib.Path(root) / REVIEWS_TAIL)
-        if text == prefix or text.startswith(prefix + "/"):
-            return text
-    elif os.path.lexists(text):
-        return text
     tail = text.split(REVIEWS_TAIL, 1)[1]
     if not tail or tail.startswith("/") or ".." in tail.split("/"):
+        return text
+    if prefer and root:
+        # Standard manifest-bound reads always bind review-relative paths to the owning checkout,
+        # even when the local transcript is absent (never fall back to an accessible old checkout copy).
+        return str(pathlib.Path(root) / REVIEWS_TAIL / tail)
+    if os.path.lexists(text):
         return text
     moved = pathlib.Path(root or REPO) / REVIEWS_TAIL / tail
     return str(moved) if os.path.lexists(moved) else text

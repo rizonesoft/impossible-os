@@ -326,6 +326,7 @@ def main(argv) -> int:
            "missing": [], "crashed": [], "incomplete": [], "blocking": [],
            "unreadable": [], "needs_redispatch": []}
     levels = blocking_levels(project)
+    manifest_root = pin._checkout_of(manifest)
     for k in kinds:
         if k in unknown:
             # Its newest row may be the torn line: unknown, read again, not dispatched again.
@@ -338,7 +339,7 @@ def main(argv) -> int:
             env["all_clean"] = False
             env["needs_redispatch"].append(k)
             continue
-        leg = leg_summary(latest[k])
+        leg = leg_summary(pin._located(dict(latest[k]), manifest_root))
         env["kinds"][k] = leg
         if leg.get("unreadable"):
             env["unreadable"].append(k)

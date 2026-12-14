@@ -34,6 +34,11 @@ import sys
 import time
 from pathlib import Path
 
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent.parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+import review_pin
+
 OUTAGE_RE = re.compile(
     r"Codex error: (unexpected status \d{3}|stream disconnected before completion|Selected model is at capacity)")
 
@@ -98,6 +103,7 @@ def check(manifest: Path, window: int, threshold: int, now: float):
     # reviews overlap, so the one that finished last says how the backend is
     # now, whichever was launched first.
     attempts = []
+    manifest_root = review_pin._checkout_of(manifest)
     for line in reversed(lines[-200:]):
         try:
             rec = json.loads(line)
@@ -112,7 +118,7 @@ def check(manifest: Path, window: int, threshold: int, now: float):
         # attempt as the broker's row: count each attempt once.
         if rec.get("parent"):
             continue
-        log = Path(rec.get("logFile", ""))
+        log = Path(review_pin.resolve_log(rec.get("logFile", ""), manifest_root, prefer=True))
         state, sig = leg_state(log)
         if state == "running":
             continue

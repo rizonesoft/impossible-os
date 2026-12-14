@@ -4,11 +4,13 @@ read-only early plan cap check, failed spend lookup, and copied-checkout manifes
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -127,6 +129,8 @@ def _write_receipt(reviews: Path, *, name: str, todo: str, section: int, kind: s
     ("todo/02-kernel-core//TODO-01-sched.md", False),
     ("todo/02-kernel-core/../02-kernel-core/TODO-01-sched.md", False),
     ("todo/02-kernel-core/TODO-01-sched.md/", False),
+    ("todo/a,b.md", False),
+    ("todo/a:b.md", False),
 ])
 def test_review_prompt_todo_canonical_validation(spelling: str, ok: bool):
     lib = SCRIPTS / "lib" / "review-prompt.sh"
@@ -137,6 +141,37 @@ def test_review_prompt_todo_canonical_validation(spelling: str, ok: bool):
     )
     assert r.stdout.strip() == spelling
     assert (r.returncode == 0) is ok
+
+
+def test_malformed_first_todo_does_not_skip_to_second_todo(tmp_path: Path):
+    lib = SCRIPTS / "lib" / "review-prompt.sh"
+    line = "[review-kind: round] todo/a,b.md section 1 compare todo/other.md section 2"
+    r = subprocess.run(
+        ["bash", "-c", f'. "{lib}"; p="$(review_prompt_todo_path "$1")"; printf "%s\\n" "$p"; review_prompt_todo_is_canonical "$p"', "_", line],
+        capture_output=True, text=True,
+    )
+    assert r.stdout.strip() == "todo/a,b.md"
+    assert r.returncode != 0
+    # Broker must refuse both the comma-in-path header and a header with a second valid path.
+    env_dirs = _init_repo_with_worker(tmp_path)
+    primary, worker, state = env_dirs["primary"], env_dirs["worker"], env_dirs["state"]
+    for prompt in (line, "[review-kind: round] todo/a,b.md section 1"):
+        r_fd, w_fd = os.pipe()
+        try:
+            env = _bus_env(state, primary)
+            env["REVIEW_BROKER_HANDOFF_FD"] = str(w_fd)
+            env["BROKER_STAMP"] = "20261214-000001"
+            env["BROKER_ID"] = "998"
+            env["CODEX_OUTAGE_OVERRIDE"] = "1"
+            r_broker = subprocess.run(
+                ["bash", str(SCRIPTS / "overnight" / "review-broker-codex-dispatch.sh"), prompt],
+                cwd=worker, env=env, pass_fds=(w_fd,), capture_output=True, text=True, timeout=30,
+            )
+        finally:
+            os.close(r_fd)
+            os.close(w_fd)
+        assert r_broker.returncode == 2 and "canonical" in r_broker.stderr
+    assert not (worker / ".claude" / "overnight" / "reviews" / "manifest.jsonl").exists()
 
 
 def test_noncanonical_todo_rejected_by_review_admit_and_dispatchers(tmp_path: Path):
@@ -179,6 +214,11 @@ def test_noncanonical_todo_rejected_by_review_admit_and_dispatchers(tmp_path: Pa
 # ---------------------------------------------------------------------------- 2. Failed spend lookup on handoff
 
 def test_failed_spend_lookup_raises_bus_retry_and_publishes_no_handoff(tmp_path: Path, monkeypatch):
+    """Build a genuinely carryable chain, run real lane_bus.cmd_handoff with a failed spend read,
+    assert BusRetry (exit 75), unchanged claim ownership, and no published handoff, plus a passing control."""
+    import argparse
+    import lanes as lanes_mod
+
     env_dirs = _init_repo_with_worker(tmp_path)
     primary, worker, state = env_dirs["primary"], env_dirs["worker"], env_dirs["state"]
     todo = "todo/02-kernel-core/TODO-01-sched.md"
@@ -189,35 +229,73 @@ def test_failed_spend_lookup_raises_bus_retry_and_publishes_no_handoff(tmp_path:
     _git(worker, "add", "src/a.c")
     _git(worker, "commit", "-qm", "worker change")
     head = _git(worker, "rev-parse", "HEAD").stdout.strip()
+    head_tree = lane_bus._clean_index_name(worker, head)
+    clean_work = review_pin.CLEAN_WORKTREE
 
     reviews = worker / ".claude" / "overnight" / "reviews"
     manifest = reviews / "manifest.jsonl"
     rows = [
         _write_receipt(reviews, name="1-plan.out", todo=todo, section=1, kind="plan",
                        head=base, base=base, body="LENS plan: clean\nHIGHEST: none\n"),
-        _write_receipt(reviews, name="2-round.out", todo=todo, section=1, kind="round",
-                       head=head, base=base, body="LENS round: clean\nHIGHEST: none\n"),
-        _write_receipt(reviews, name="3-perf.out", todo=todo, section=1, kind="performance",
-                       head=head, base=base, body="LENS performance: clean\nHIGHEST: none\n"),
-        _write_receipt(reviews, name="4-comp.out", todo=todo, section=1, kind="completion",
-                       head=head, base=base, body="LENS completion: clean\nHIGHEST: none\n"),
+        {**_write_receipt(reviews, name="2-round.out", todo=todo, section=1, kind="round",
+                          head=head, base=base, body="LENS round: clean\nHIGHEST: none\n"),
+         "index_tree": head_tree, "worktree_sha256": clean_work},
+        {**_write_receipt(reviews, name="3-perf.out", todo=todo, section=1, kind="performance",
+                          head=head, base=base, body="LENS performance: clean\nHIGHEST: none\n"),
+         "index_tree": head_tree, "worktree_sha256": clean_work},
+        {**_write_receipt(reviews, name="4-comp.out", todo=todo, section=1, kind="completion",
+                          head=head, base=base, body="LENS completion: clean\nHIGHEST: none\n"),
+         "index_tree": head_tree, "worktree_sha256": clean_work},
     ]
     manifest.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+    monkeypatch.chdir(worker)
+    for k in list(os.environ):
+        if k.startswith(("IMPOSSIBLE_OS_", "OVERNIGHT_")):
+            monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    monkeypatch.setenv("IMPOSSIBLE_OS_PRIMARY_ROOT", str(primary))
+    monkeypatch.setattr(lanes_mod, "LIFE_ROOT", primary)
+    monkeypatch.setattr(lane_bus, "_load_review_pin", lambda: review_pin)
+
+    args = lane_bus.build_parser().parse_args([
+        "handoff", "lane-1", "--base", base, "--head", head,
+        "--astra-receipts", ",".join(r["jobId"] for r in rows),
+        "--summary", "carryable chain",
+    ])
 
     def boom(*_a, **_kw):
         raise review_pin.Refused("simulated spend read failure")
 
-    monkeypatch.setattr(lane_bus, "_load_review_pin", lambda: review_pin)
+    # 1. With spend lookup failing -> BusRetry (exit 75), claim stays active, no handoff published.
     monkeypatch.setattr(review_pin, "spent_passes", boom)
     with pytest.raises(lane_bus.BusRetry) as ei:
-        lane_bus._validate_astra_receipts(
-            worker, todo, 1, base, head, [r["jobId"] for r in rows], claim_base=base,
-        )
+        lane_bus.cmd_handoff(args, primary)
     assert ei.value.code == 75
     assert "review spend" in str(ei.value)
+    claims_file = state / "impossible-os" / "lanes" / "bus" / "claims.json"
+    ckey = f"{todo} \u00a71"
+    cinfo = json.loads(claims_file.read_text(encoding="utf-8"))["claims"][ckey]
+    assert cinfo["owner"] == "lane-1" and cinfo["state"] == "claimed"
     handoffs_file = state / "impossible-os" / "lanes" / "bus" / "handoffs.json"
     if handoffs_file.exists():
         assert json.loads(handoffs_file.read_text(encoding="utf-8")).get("handoffs", {}) == {}
+
+    # 2. Control: without spend failure, the exact same chain publishes a carryable handoff cleanly.
+    monkeypatch.undo()
+    monkeypatch.chdir(worker)
+    for k in list(os.environ):
+        if k.startswith(("IMPOSSIBLE_OS_", "OVERNIGHT_")):
+            monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    monkeypatch.setenv("IMPOSSIBLE_OS_PRIMARY_ROOT", str(primary))
+    monkeypatch.setattr(lanes_mod, "LIFE_ROOT", primary)
+    monkeypatch.setattr(lane_bus, "_load_review_pin", lambda: review_pin)
+    assert lane_bus.cmd_handoff(args, primary) == 0
+    ho_all = json.loads(handoffs_file.read_text(encoding="utf-8"))["handoffs"]
+    assert len(ho_all) == 1
+    ho = next(iter(ho_all.values()))
+    assert ho["review_carry"] is True and ho["state"] == "ready"
 
 
 # ---------------------------------------------------------------------------- 3. Exhausted worker plan retry after handoff
@@ -373,44 +451,222 @@ def test_copied_checkout_prefers_own_status_across_all_readers(tmp_path: Path, m
     assert len(gb2) == 1 and gb2[0]["_complete"] is False and str(new_b) in gb2[0]["logFile"]
 
 
-# ---------------------------------------------------------------------------- 5. Copied main import retry
+# ---------------------------------------------------------------------------- 5. Missing local transcript, envelope, outage, legacy gate, and copied main import
 
-def test_copied_main_import_does_not_trust_old_checkout_status(tmp_path: Path, monkeypatch):
-    """If main was copied and an already-imported row (or queued broker row) still names old main's path,
-    lane_bus._import_locked must consult copied main's status, never old main's."""
-    old_main = tmp_path / "old-main"
-    new_main = tmp_path / "new-main"
-    old_reviews = old_main / review_pin.REVIEWS_TAIL
-    new_reviews = new_main / review_pin.REVIEWS_TAIL
-    old_reviews.mkdir(parents=True)
-    new_reviews.mkdir(parents=True)
-
-    fname = "20261214-020202-1-round-direct.out"
-    (old_reviews / fname).write_text("LENS round: clean\nHIGHEST: NONE\n", encoding="utf-8")
-    (old_reviews / f"{fname}.done").write_text("0\n", encoding="utf-8")
-    (new_reviews / fname).write_text("LENS round: clean\nHIGHEST: NONE\n", encoding="utf-8")
-    (new_reviews / f"{fname}.done").write_text("1\n", encoding="utf-8")  # locally invalid!
-
-    monkeypatch.setattr(review_pin, "REPO", new_main)
-    main_manifest = new_reviews / "manifest.jsonl"
-    main_root = review_pin._checkout_of(main_manifest)
-    assert main_root == str(new_main)
-    cur = {
-        "route": "codex-dispatch.sh",
-        "pass_checked": True,
-        "rc": 0,
-        "head": "a" * 40,
-        "done_file": True,
-        "logFile": str(old_reviews / fname),
+def test_missing_local_transcript_never_falls_back_to_old_checkout(tmp_path: Path, monkeypatch):
+    old_root = tmp_path / "old"
+    new_root = tmp_path / "new"
+    old_rev = old_root / review_pin.REVIEWS_TAIL
+    new_rev = new_root / review_pin.REVIEWS_TAIL
+    old_rev.mkdir(parents=True)
+    new_rev.mkdir(parents=True)
+    fname = "20261214-040404-1-round-direct.out"
+    (old_rev / fname).write_text("# Codex Adversarial Review\nHIGHEST: none\nTurn completed (rc=0)\n", encoding="utf-8")
+    (old_rev / f"{fname}.done").write_text("0\n", encoding="utf-8")
+    # Local transcript is absent in new_rev!
+    monkeypatch.setattr(review_pin, "REPO", new_root)
+    manifest = new_rev / "manifest.jsonl"
+    row = {
+        "ts": 1700000100, "kind": "round", "todo": "todo/a.md", "section": 1,
+        "jobId": "job-missing-local", "head": "a" * 40, "rc": 0, "pass_checked": True,
+        "highest": "none", "route": "codex-dispatch.sh", "done_file": True,
+        "logFile": str(old_rev / fname),
     }
-    located = review_pin._located(dict(cur), main_root)
-    assert located["logFile"] == str(new_reviews / fname)
-    assert review_pin.receipt_complete(located) is False
-    # And a queued broker row whose old .done is 0 but copied main has no .done yet resolves to copied main (None).
-    qname = "20261214-030303-2-round.out"
-    (old_reviews / qname).write_text("running\n", encoding="utf-8")
-    (old_reviews / f"{qname}.done").write_text("0\n", encoding="utf-8")
-    (new_reviews / qname).write_text("running\n", encoding="utf-8")
-    qlog = review_pin.resolve_log(str(old_reviews / qname), main_root, prefer=True)
-    assert qlog == str(new_reviews / qname)
-    assert review_pin.published_status(qlog + ".done") is None
+    manifest.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    assert review_pin.resolve_log(str(old_rev / fname), str(new_root), prefer=True) == str(new_rev / fname)
+    assert review_pin.spent_passes(manifest, "todo/a.md", 1) == 0
+
+
+def test_review_envelope_and_outage_check_and_legacy_gate_prefer_copied_checkout(tmp_path: Path, monkeypatch):
+    # 1. review-envelope.py: old succeeded (0), copied failed (1) -> all_clean is False.
+    old_root = tmp_path / "env-old"
+    new_root = tmp_path / "env-new"
+    old_rev = old_root / review_pin.REVIEWS_TAIL
+    new_rev = new_root / review_pin.REVIEWS_TAIL
+    old_rev.mkdir(parents=True)
+    new_rev.mkdir(parents=True)
+    fname = "20261214-050505-1-round-direct.out"
+    body_ok = "# Codex Adversarial Review\nLENS round: clean\nHIGHEST: none\nTurn completed (rc=0)\n"
+    (old_rev / fname).write_text(body_ok, encoding="utf-8")
+    (old_rev / f"{fname}.done").write_text("0\n", encoding="utf-8")
+    (new_rev / fname).write_text("crashed\nTurn completed (rc=1)\n", encoding="utf-8")
+    (new_rev / f"{fname}.done").write_text("1\n", encoding="utf-8")
+
+    manifest = new_rev / "manifest.jsonl"
+    now = int(time.time())
+    row = {
+        "ts": now, "kind": "round", "todo": "todo/a.md", "section": 1,
+        "jobId": "job-env-1", "head": "a" * 40, "rc": 0, "pass_checked": True,
+        "highest": "none", "route": "codex-dispatch.sh", "done_file": True,
+        "logFile": str(old_rev / fname),
+    }
+    manifest.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    r_env = subprocess.run(
+        [sys.executable, str(SCRIPTS / "overnight" / "review-envelope.py"),
+         "--manifest", str(manifest), "--todo", "todo/a.md", "--section", "1",
+         "--kinds", "round", "--project", str(new_root)],
+        capture_output=True, text=True, timeout=30,
+    )
+    data = json.loads(r_env.stdout)
+    assert data["all_clean"] is False and "round" in data["needs_redispatch"], data
+
+    # 2. codex-outage-check.py: old has 2 backend outages, copied has 2 clean runs -> allowed (exit 0).
+    out_lines = []
+    for idx in (1, 2):
+        oname = f"20261214-06060{idx}-{idx}-round.out"
+        (old_rev / oname).write_text("Codex error: stream disconnected before completion\n", encoding="utf-8")
+        (old_rev / f"{oname}.done").write_text("1\n", encoding="utf-8")
+        (new_rev / oname).write_text("ok\nTurn completed (rc=0)\n", encoding="utf-8")
+        (new_rev / f"{oname}.done").write_text("0\n", encoding="utf-8")
+        out_lines.append(json.dumps({"ts": now - 10 + idx, "kind": "round", "logFile": str(old_rev / oname)}))
+    out_manifest = new_rev / "manifest.jsonl"
+    out_manifest.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+    r_ok = subprocess.run(
+        [sys.executable, str(SCRIPTS / "overnight" / "codex-outage-check.py"),
+         "--manifest", str(out_manifest), "--now", str(now)],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert r_ok.returncode == 0
+    # Inverse: old has 2 clean runs, copied has 2 backend outages -> blocked (exit 75).
+    for idx in (1, 2):
+        oname = f"20261214-06060{idx}-{idx}-round.out"
+        (old_rev / oname).write_text("ok\nTurn completed (rc=0)\n", encoding="utf-8")
+        (old_rev / f"{oname}.done").write_text("0\n", encoding="utf-8")
+        (new_rev / oname).write_text("Codex error: stream disconnected before completion\n", encoding="utf-8")
+        (new_rev / f"{oname}.done").write_text("1\n", encoding="utf-8")
+    r_blk = subprocess.run(
+        [sys.executable, str(SCRIPTS / "overnight" / "codex-outage-check.py"),
+         "--manifest", str(out_manifest), "--now", str(now)],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert r_blk.returncode == 75
+
+    # 3. section_commit_gate._legacy_broker_crashes: old succeeded (0), copied crashed (1) -> flagged!
+    (new_root / "scripts" / "overnight").mkdir(parents=True, exist_ok=True)
+    shutil.copy(SCRIPTS / "overnight" / "review-envelope.py", new_root / "scripts" / "overnight" / "review-envelope.py")
+    shutil.copy(SCRIPTS / "review_pin.py", new_root / "scripts" / "review_pin.py")
+    shutil.copy(SCRIPTS / "overnight" / "review_result.py", new_root / "scripts" / "overnight" / "review_result.py")
+    shutil.copy(SCRIPTS / "overnight" / "verify_tier.py", new_root / "scripts" / "overnight" / "verify_tier.py")
+    lname = "20261214-070707-1-adversarial.out"
+    (old_rev / lname).write_text("# Codex Adversarial Review\nHIGHEST: none\nTurn completed (rc=0)\n", encoding="utf-8")
+    (old_rev / f"{lname}.done").write_text("0\n", encoding="utf-8")
+    (new_rev / lname).write_text("crashed\nTurn completed (rc=1)\n", encoding="utf-8")
+    (new_rev / f"{lname}.done").write_text("1\n", encoding="utf-8")
+    (new_rev / "manifest.jsonl").write_text(json.dumps({
+        "ts": now, "kind": "adversarial", "todo": "todo/a.md",
+        "done_file": True, "logFile": str(old_rev / lname),
+    }) + "\n", encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("_scg_test", REPO / ".claude" / "hooks" / "section_commit_gate.py")
+    scg = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(scg)
+    bad = scg._crashed_broker_legs(new_root, "todo/a.md", {"adversarial": now * 1_000_000_000})
+    assert any("adversarial" in b and "crashed" in b for b in bad), bad
+
+
+def test_copied_main_import_repairs_invalid_local_and_retries_unfinished_broker(tmp_path: Path, monkeypatch):
+    """Exercise real lane_bus.cmd_integrate_import on copied main:
+    1. Already-imported row whose old .done is 0 but local transcript is missing/invalid is repaired (not unchanged).
+    2. Queued broker registration whose old .done is 0 but local .done is absent raises BusRetry (exit 75)."""
+    import argparse
+    import lanes as lanes_mod
+
+    env_dirs = _init_repo_with_worker(tmp_path)
+    primary, worker, state = env_dirs["primary"], env_dirs["worker"], env_dirs["state"]
+    todo = "todo/02-kernel-core/TODO-01-sched.md"
+
+    assert _bus(primary, state, "claim-section", "lane-1", "--todo", todo, "--section", "1", "--paths", "src/a.c").returncode == 0
+    base = _git(worker, "rev-parse", "HEAD").stdout.strip()
+    (worker / "src" / "a.c").write_text("int a(void) { return 4; }\n", encoding="utf-8")
+    _git(worker, "add", "src/a.c")
+    _git(worker, "commit", "-qm", "worker change")
+    head = _git(worker, "rev-parse", "HEAD").stdout.strip()
+    head_tree = lane_bus._clean_index_name(worker, head)
+    clean_work = review_pin.CLEAN_WORKTREE
+
+    w_rev = worker / review_pin.REVIEWS_TAIL
+    w_rows = [
+        _write_receipt(w_rev, name="1-plan.out", todo=todo, section=1, kind="plan",
+                       head=base, base=base, body="LENS plan: clean\nHIGHEST: none\n"),
+        {**_write_receipt(w_rev, name="2-round.out", todo=todo, section=1, kind="round",
+                          head=head, base=base, body="LENS round: clean\nHIGHEST: none\n"),
+         "index_tree": head_tree, "worktree_sha256": clean_work},
+        {**_write_receipt(w_rev, name="3-perf.out", todo=todo, section=1, kind="performance",
+                          head=head, base=base, body="LENS performance: clean\nHIGHEST: none\n"),
+         "index_tree": head_tree, "worktree_sha256": clean_work},
+        {**_write_receipt(w_rev, name="4-comp.out", todo=todo, section=1, kind="completion",
+                          head=head, base=base, body="LENS completion: clean\nHIGHEST: none\n"),
+         "index_tree": head_tree, "worktree_sha256": clean_work},
+    ]
+    (w_rev / "manifest.jsonl").write_text("\n".join(json.dumps(r) for r in w_rows) + "\n", encoding="utf-8")
+
+    monkeypatch.chdir(worker)
+    for k in list(os.environ):
+        if k.startswith(("IMPOSSIBLE_OS_", "OVERNIGHT_")):
+            monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    monkeypatch.setenv("IMPOSSIBLE_OS_PRIMARY_ROOT", str(primary))
+    monkeypatch.setattr(lanes_mod, "LIFE_ROOT", primary)
+    monkeypatch.setattr(lane_bus, "_load_review_pin", lambda: review_pin)
+    monkeypatch.setattr(review_pin, "REPO", primary)
+
+    ho_args = lane_bus.build_parser().parse_args([
+        "handoff", "lane-1", "--base", base, "--head", head,
+        "--astra-receipts", ",".join(r["jobId"] for r in w_rows),
+        "--summary", "import test",
+    ])
+    assert lane_bus.cmd_handoff(ho_args, primary) == 0
+    monkeypatch.chdir(primary)
+    handoffs_file = state / "impossible-os" / "lanes" / "bus" / "handoffs.json"
+    hid = next(iter(json.loads(handoffs_file.read_text(encoding="utf-8"))["handoffs"]))
+
+    # Begin integration, cherry-pick onto primary, and record integrated_shas.
+    assert _bus(primary, state, "integrate-begin", hid).returncode == 0
+    _git(primary, "cherry-pick", head)
+    picked = _git(primary, "rev-parse", "HEAD").stdout.strip()
+    assert _bus(primary, state, "integrate-record", hid, "--shas", picked).returncode == 0
+
+    # First import succeeds and writes main's manifest + copied transcripts.
+    imp_args = lane_bus.build_parser().parse_args(["integrate-import", hid])
+    assert lane_bus.cmd_integrate_import(imp_args, primary) == 0
+    m_rev = primary / review_pin.REVIEWS_TAIL
+    m_manifest = m_rev / "manifest.jsonl"
+    m_rows = [json.loads(ln) for ln in m_manifest.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(m_rows) == 4
+
+    # Simulate copied main: rewrite one imported row's logFile to an accessible old-main copy with .done=0,
+    # while primary's local copy has .done=1 (corrupted/failed).
+    old_main_rev = tmp_path / "old-main" / review_pin.REVIEWS_TAIL
+    old_main_rev.mkdir(parents=True)
+    target = m_rows[1]
+    rel_tail = target["logFile"].split(review_pin.REVIEWS_TAIL, 1)[1]
+    old_copy = old_main_rev / rel_tail
+    old_copy.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(target["logFile"], old_copy)
+    shutil.copy(target["logFile"] + ".done", str(old_copy) + ".done")
+    # Break primary's local .done!
+    Path(target["logFile"] + ".done").write_text("1\n", encoding="utf-8")
+    target["logFile"] = str(old_copy)
+    m_manifest.write_text("\n".join(json.dumps(r) for r in m_rows) + "\n", encoding="utf-8")
+
+    # Re-running integrate-import MUST NOT treat it as unchanged; it must repair primary's local transcript/.done!
+    assert lane_bus.cmd_integrate_import(imp_args, primary) == 0
+    repaired_rows = [json.loads(ln) for ln in m_manifest.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(repaired_rows) > len(m_rows), "import falsely treated locally invalid receipt as unchanged"
+    newest_target = [r for r in repaired_rows if r["jobId"] == target["jobId"]][-1]
+    assert Path(newest_target["logFile"] + ".done").read_text(encoding="utf-8").strip() == "0"
+
+    # Now add a queued broker row pointing at old-main where old .done=0 but primary has NO .done yet -> BusRetry!
+    qname = "20261214-080808-9-round.out"
+    (old_main_rev / qname).write_text("ok\n", encoding="utf-8")
+    (old_main_rev / f"{qname}.done").write_text("0\n", encoding="utf-8")
+    (m_rev / qname).write_text("running\n", encoding="utf-8")
+    with open(m_manifest, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({
+            "ts": int(time.time()), "kind": "round", "todo": todo, "section": 1,
+            "jobId": "detached:codex-rev-round-queued", "head": picked,
+            "done_file": True, "logFile": str(old_main_rev / qname),
+        }) + "\n")
+    with pytest.raises(lane_bus.BusRetry) as q_ei:
+        lane_bus.cmd_integrate_import(imp_args, primary)
+    assert q_ei.value.code == 75
+    assert "queued or running" in str(q_ei.value)

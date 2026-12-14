@@ -7266,7 +7266,8 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
         if not cur or cur.get("moved_to") != rec.get("moved_to"):
             return False
         located = review_pin._located(dict(cur), main_root)
-        return review_pin.receipt_complete(located)
+        log = str(located.get("logFile") or "")
+        return bool(log) and Path(log).is_file() and review_pin.receipt_complete(located)
 
     def _publish(payload: str) -> None:
         """Under the bus lock: publish only for the handoff as it was read (a rollback, a new record or a new

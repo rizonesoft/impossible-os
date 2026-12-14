@@ -171,8 +171,8 @@ if [[ "${CODEX_OUTAGE_OVERRIDE:-}" != "1" ]]; then
     fi
 fi
 TODO_PATH="$(review_prompt_todo_path "$FIRST_LINE")"
-if [[ -n "$TODO_PATH" ]] && ! review_prompt_todo_is_canonical "$TODO_PATH"; then
-    echo "[$SELF_NAME] BLOCK -- TODO path '$TODO_PATH' is not in canonical repo-relative form (expected todo/<domain>/<file>.md with no ., .., //, or trailing slash)" >&2
+if [[ -z "$TODO_PATH" ]] || ! review_prompt_todo_is_canonical "$TODO_PATH"; then
+    echo "[$SELF_NAME] BLOCK -- TODO path '$TODO_PATH' is missing or not in canonical repo-relative form (expected todo/<domain>/<file>.md with no ., .., //, or trailing slash)" >&2
     exit 2
 fi
 # Section attribution (v14 close-out, 2026-08-16): the envelope was FILE-scoped

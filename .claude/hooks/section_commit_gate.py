@@ -1448,6 +1448,8 @@ def _crashed_broker_legs(root: Path, todo: str, entry: dict) -> list[str]:
                     k not in newest or (e.get("ts") or 0) >= (newest[k].get("ts") or 0)):
                 newest[k] = e
         bad: list[str] = []
+        rpin = rev._review_pin()
+        manifest_root = rpin._checkout_of(mf)
         for kind in _DISPATCH_KINDS:
             ts = entry.get(kind)
             if not isinstance(ts, int) or ts <= 0:
@@ -1455,6 +1457,7 @@ def _crashed_broker_legs(root: Path, todo: str, entry: dict) -> list[str]:
             e = newest.get(kind)
             if not e:
                 continue          # foreground dispatch: nothing to prove here
+            e = rpin._located(dict(e), manifest_root)
             # Only judge a manifest entry from THIS dispatch onward; an older
             # brokered leg for a prior round must not condemn a fresh one. A
             # row's ts is its LAUNCH; a foreground stamp is written when the

@@ -22,12 +22,21 @@ review_prompt_first_line() {
     return 0
 }
 
-# The first todo/...md path token on the line (preserving noncanonical prefix/suffix
-# such as `./todo/...md` or `todo/...md/` so callers can reject it), or nothing.
+# The first whitespace-delimited token on the line containing todo/ and .md
+# (preserving noncanonical prefix/suffix/internal punctuation such as `./todo/...md`,
+# `todo/...md/`, or `todo/a,b.md` so callers reject it instead of skipping to a later path),
+# or nothing.
 review_prompt_todo_path() {
-    local pat='(^|[[:space:](`"'\''])([^[:space:](`"'\'']*todo/[^[:space:])`"'\'',;:]*\.md[^[:space:])`"'\'',;:]*)'
+    local pat='(^|[[:space:]])([^[:space:]]*todo/[^[:space:]]*\.md[^[:space:]]*)' tok
     if [[ "$1" =~ $pat ]]; then
-        printf '%s' "${BASH_REMATCH[2]}"
+        tok="${BASH_REMATCH[2]}"
+        while [[ "$tok" == "("* || "$tok" == '`'* || "$tok" == '"'* || "$tok" == "'"* ]]; do
+            tok="${tok:1}"
+        done
+        while [[ "$tok" == *")" || "$tok" == *'`' || "$tok" == *'"' || "$tok" == *"'" || "$tok" == *":" || "$tok" == *"," || "$tok" == *";" ]]; do
+            tok="${tok%?}"
+        done
+        printf '%s' "$tok"
     fi
     return 0
 }

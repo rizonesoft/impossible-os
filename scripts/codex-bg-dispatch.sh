@@ -42,8 +42,8 @@ if ! [[ "$FIRST_LINE" =~ ^\[review-kind:[[:space:]]+(design|adversarial-impl|adv
     exit 2
 fi
 TODO_PATH="$(review_prompt_todo_path "$FIRST_LINE")"
-if [[ -n "$TODO_PATH" ]] && ! review_prompt_todo_is_canonical "$TODO_PATH"; then
-    echo "[codex-bg-dispatch] BLOCK -- TODO path '$TODO_PATH' is not in canonical repo-relative form (expected todo/<domain>/<file>.md with no ., .., //, or trailing slash)" >&2
+if [[ -z "$TODO_PATH" ]] || ! review_prompt_todo_is_canonical "$TODO_PATH"; then
+    echo "[codex-bg-dispatch] BLOCK -- TODO path '$TODO_PATH' is missing or not in canonical repo-relative form (expected todo/<domain>/<file>.md with no ., .., //, or trailing slash)" >&2
     exit 2
 fi
 
