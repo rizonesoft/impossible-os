@@ -386,11 +386,11 @@ def test_failed_spend_lookup_raises_bus_retry_and_publishes_no_handoff(tmp_path:
         assert json.loads(handoffs_file.read_text(encoding="utf-8")).get("handoffs", {}) == {}
     manifest.write_bytes(manifest_backup)
 
-    # 1e. Equal-size LF->CR rewrite between selection and spend -> BusRetry (binary SHA-256 catches it).
+    # 1e. Equal-size single LF->CR rewrite (leaving positive spend < cap!) -> BusRetry identifying in-place rewrite.
     monkeypatch.undo()
     _bind_env()
     swapped3 = {"done": False}
-    cr_bytes = manifest_backup.replace(b"\n", b"\r")
+    cr_bytes = manifest_backup.replace(b"\n", b"\r", 1)
 
     def rewrite_lf_to_cr(p=fixture_pin_path):
         if not swapped3["done"]:
@@ -405,7 +405,7 @@ def test_failed_spend_lookup_raises_bus_retry_and_publishes_no_handoff(tmp_path:
     with pytest.raises(lane_bus.BusRetry) as ei_cr:
         lane_bus.cmd_handoff(args, primary)
     assert ei_cr.value.code == 75
-    assert "review spend" in str(ei_cr.value)
+    assert "rewritten in place" in str(ei_cr.value)
     if handoffs_file.exists():
         assert json.loads(handoffs_file.read_text(encoding="utf-8")).get("handoffs", {}) == {}
     manifest.write_bytes(manifest_backup)
@@ -919,6 +919,17 @@ def test_fifo_stop_ledger_fails_promptly_on_read_and_append(tmp_path: Path):
     review_pin.append_stop_record(unterm_m, {"todo": "todo/a.md", "section": 1, "trigger": "second"})
     recs = review_pin.stop_records(unterm_m, "todo/a.md", 1)
     assert [r["trigger"] for r in recs] == ["first", "second"]
+
+    # _section_jobs uses LF-delimited binary splitting (matching _validate_astra_receipts), so a CR-separated
+    # historical pair is counted as one torn line, not two separate jobs.
+    cr_manifest = unterm_rev / "cr-manifest.jsonl"
+    cr_manifest.write_bytes(
+        b'{"todo": "todo/a.md", "section": 1, "kind": "round", "jobId": "old-1", "route": "codex-dispatch.sh"}\r'
+        b'{"todo": "todo/a.md", "section": 1, "kind": "round", "jobId": "old-2", "route": "codex-dispatch.sh"}\n'
+        b'{"todo": "todo/a.md", "section": 1, "kind": "round", "jobId": "good-1", "route": "codex-dispatch.sh"}\n'
+    )
+    jobs_cr, torn_cr = lane_bus._section_jobs(cr_manifest, "todo/a.md", "1", review_pin)
+    assert jobs_cr == ["good-1"] and torn_cr == 1
 
     # Contended stop-ledger flock fails promptly with BusRetry instead of hanging bus_lock.
     import fcntl

@@ -7029,11 +7029,11 @@ def _section_jobs(manifest: Path, todo: str, section: str, review_pin) -> tuple[
     its pass, less the attempts it refused before their review read anything; the count of unreadable lines
     that may be such a pass). A broker's registration is not a result: its dispatcher has yet to take the
     section lock, and once a handoff is made the dispatcher refuses a worker's pass there (review-admit)."""
-    fh = _open_regular_read(manifest, "review manifest")
+    fh = _open_regular_read(manifest, "review manifest", binary=True)
     if fh is None:
         return [], 0
     with fh:
-        return _section_jobs_in(fh, todo, section, review_pin)
+        return _section_jobs_in((raw_b.decode("utf-8", errors="replace") for raw_b in fh), todo, section, review_pin)
 
 
 def _section_jobs_in(lines, todo: str, section: str, review_pin) -> tuple[list[str], int]:
