@@ -317,33 +317,14 @@ HANDLE ObpAllocateHandleNoCreateCb(HANDLE_TABLE *table, void *object,
 
 /* --- ObpFreeHandle ------------------------------------------------------- */
 
-/* Invariant: a last close always completes synchronously and exactly once in
- * the closing thread inside a non-cancellable region (thread_cancel_disable /
- * thread_cancel_enable) BEFORE the handle slot becomes reusable. No workqueue,
- * no allocation, and no background worker are involved:
- *   1. Enter thread_cancel_disable() before detaching the handle.
- *   2. Under local_irq_save(), clear entry->object (so no reader or second
- *      close can observe it) while holding OBJ_SLOT_RESERVED (so no allocator
- *      can reuse the slot until on_close and ObDereferenceObject finish), and
- *      update handle_count / type stats.
- *   3. Restore IRQs and run on_close + ObDereferenceObject synchronously in
- *      this thread (safe to block on IXFS/FAT32 locks because cancel_disable
- *      defers remote termination and suspension until exit).
- *   4. Under local_irq_save(), release OBJ_SLOT_RESERVED (making the slot
- *      reusable) and commit any deferred KILL_ON_JOB_CLOSE exit via
- *      task_exit_from_fault().
- *   5. Call thread_cancel_enable() to retire immediately if termination arrived
- *      during the close. */
 int ObpFreeHandle(HANDLE_TABLE *table, HANDLE handle)
 {
     uint32_t idx;
     HANDLE_TABLE_ENTRY *entry;
     OBJECT_HEADER *hdr;
     void *body;
-    int was_last = 0;
-    uint64_t pf;
 
-    if (!table || handle < 0 || !table->entries)
+    if (handle < 0 || !table->entries)
         return -1;
 
     /* Reject non-canonical handles: low 2 bits are reserved and must be zero,
@@ -352,83 +333,75 @@ int ObpFreeHandle(HANDLE_TABLE *table, HANDLE handle)
         return -1;
 
     idx = (uint32_t)handle / 4;
-
-    thread_cancel_disable();
-
-    pf = local_irq_save();
-    if (!table->entries || idx >= table->capacity) {
-        local_irq_restore(pf);
-        thread_cancel_enable();
-        return -1;
-    }
-    entry = &table->entries[idx];
-    if (!entry->object) {
-        local_irq_restore(pf);
-        thread_cancel_enable();
-        return -1;
-    }
-    if (entry->attributes & OBJ_PROTECT_CLOSE) {
-        local_irq_restore(pf);
-        thread_cancel_enable();
-        return -1;
-    }
-    body = entry->object;
-    hdr = OB_HEADER_FROM_BODY(body);
-
-    /* Handle event tracing (S15) */
-    if (g_ob_handle_trace) {
-        struct task *cur = task_current();
-        klog(LOG_DEBUG, "ob", "HANDLE FREE PID=%u H=0x%x obj=%p type=%s",
-             cur ? (uint64_t)cur->pid : 0,
-             (uint64_t)handle, body,
-             hdr->type && hdr->type->name ? hdr->type->name : "?");
-    }
-
-    /* Detach entry->object while holding OBJ_SLOT_RESERVED so the handle slot
-     * cannot be reused until the synchronous last close has completed. */
-    entry->object = NULL;
-    entry->granted_access = 0;
-    entry->attributes = OBJ_SLOT_RESERVED;
-
-    if (hdr->handle_count > 0)
-        hdr->handle_count--;
-    was_last = (hdr->handle_count == 0);
-
     {
-        OBJECT_TYPE *mtype = ob_type_stats_slot(hdr->type);
-        if (mtype)
-            atomic_sub_fetch_relaxed(&mtype->total_handles, 1);
-    }
-    local_irq_restore(pf);
+        uint64_t pf = local_irq_save();
+        if (!table->entries || idx >= table->capacity) {
+            local_irq_restore(pf);
+            return -1;
+        }
+        entry = &table->entries[idx];
+        if (!entry->object) {
+            local_irq_restore(pf);
+            return -1;
+        }
+        if (entry->attributes & OBJ_PROTECT_CLOSE) {
+            local_irq_restore(pf);
+            return -1;
+        }
+        body = entry->object;
+        hdr = OB_HEADER_FROM_BODY(body);
 
-    /* Execute last-close callback and drop handle reference synchronously in
-     * the closing thread (non-cancellable and non-suspendable). */
-    if (was_last && hdr->type && hdr->type->on_close)
-        hdr->type->on_close(body, 0);
-    ObDereferenceObject(body);
+        /* Handle event tracing (S15) */
+        if (g_ob_handle_trace) {
+            struct task *cur = task_current();
+            klog(LOG_DEBUG, "ob", "HANDLE FREE PID=%u H=0x%x obj=%p type=%s",
+                 cur ? (uint64_t)cur->pid : 0,
+                 (uint64_t)handle, body,
+                 hdr->type && hdr->type->name ? hdr->type->name : "?");
+        }
 
-    /* Release the slot for reuse ONLY AFTER the close has completed, and
-     * commit any deferred KILL_ON_JOB_CLOSE exit in one non-yielding step. */
-    pf = local_irq_save();
-    if (table->entries && idx < table->capacity &&
-        (table->entries[idx].attributes & OBJ_SLOT_RESERVED)) {
-        table->entries[idx].attributes = 0;
-        if (table->count > 0)
-            table->count--;
+        int was_last = 0;
+
+        /* Detach the handle slot and update handle_count/stats atomically
+         * under local_irq_save, then restore IRQs before invoking on_close
+         * and ObDereferenceObject (which may sleep on VFS/filesystem locks). */
+        entry->object = NULL;
+        entry->granted_access = 0;
+        entry->attributes = 0;
+        table->count--;
         if (table->count < table->handle_limit)
             table->quota_warned = 0;
+
+        if (hdr->handle_count > 0)
+            hdr->handle_count--;
+        was_last = (hdr->handle_count == 0);
+
+        {
+            OBJECT_TYPE *mtype = ob_type_stats_slot(hdr->type);
+            if (mtype)
+                atomic_sub_fetch_relaxed(&mtype->total_handles, 1);
+        }
+
+        local_irq_restore(pf);
+
+        if (was_last && hdr->type && hdr->type->on_close)
+            hdr->type->on_close(body, 0);
+
+        ObDereferenceObject(body);
     }
+
+    /* If an on_close callback (e.g. KILL_ON_JOB_CLOSE) scheduled a deferred
+     * self-exit, commit it in one non-yielding step under local_irq_save. */
     {
+        uint64_t ef = local_irq_save();
         struct task *cur = task_current();
         if (cur && cur->job_self_exit_pending) {
             int32_t code = cur->job_self_exit_code;
             cur->job_self_exit_pending = 0;
             task_exit_from_fault(code); /* non-logging, enters CLI directly, never returns */
         }
+        local_irq_restore(ef);
     }
-    local_irq_restore(pf);
-
-    thread_cancel_enable();
     return 0;
 }
 

@@ -4768,34 +4768,15 @@ static void task_reap_work_fn(void *arg)
         return;
     }
     task_cleanup(t->pid);
-    if (t->reap_done_inited)
-        event_set(&t->reap_done);
-}
-
-static void task_enqueue_reap_work(struct task *t)
-{
-    uint64_t pf;
-    if (!t || t->pid == 0 || !sys_wq)
-        return;
-    if (__atomic_load_n(&t->cleaned_up, __ATOMIC_ACQUIRE) != 0u)
-        return;
-    pf = local_irq_save();
-    if (!t->reap_done_inited) {
-        event_init(&t->reap_done, "task_reap", EVENT_MANUAL_RESET, 0);
-        t->reap_done_inited = 1;
-    }
-    if (__atomic_exchange_n(&t->reap_enqueued, 1u, __ATOMIC_ACQ_REL) == 0u) {
-        if (workqueue_enqueue_item(sys_wq, &t->reap_work, task_reap_work_fn, t) == 0)
-            __atomic_store_n(&t->reap_enqueued, 0u, __ATOMIC_RELEASE);
-    }
-    local_irq_restore(pf);
 }
 
 static void task_schedule_auto_reap(struct task *t)
 {
     if (!t || !t->nt_auto_reap || t->pid == 0 || !sys_wq)
         return;
-    task_enqueue_reap_work(t);
+    if (__atomic_load_n(&t->cleaned_up, __ATOMIC_ACQUIRE) != 0u)
+        return;
+    workqueue_enqueue_item(sys_wq, &t->reap_work, task_reap_work_fn, t);
 }
 
 void task_terminate_remote(struct task *t, int32_t exit_code)
@@ -4804,25 +4785,26 @@ void task_terminate_remote(struct task *t, int32_t exit_code)
 
     if (!t || t->state == TASK_DEAD)
         return;
-    /* Essential system workqueue worker is never remotely terminable
-     * (protects direct kills, job termination, and kill-on-job-close). */
-    if (sys_wq && t->pid == (uint32_t)sys_wq->worker_pid)
-        return;
 #ifdef KERNEL_TESTS
     /* BEFORE the DEAD publish: the reap fence must be read while this
      * thread's death is still the current event. */
     task_utest_cap_note_task_death(t);
 #endif
     /* Keep interrupts masked across retirement, status publication, teardown,
-     * parent wakeup, and NT auto-reap submission so self-termination or
-     * caller cancellation cannot strand an NT child without a queued reap. */
+     * and parent wakeup so self-termination (e.g. via ob_job_terminate)
+     * cannot be preempted mid-teardown after TASK_DEAD is visible. */
     irq_flags = local_irq_save();
     sched_task_retire_all(t);
     t->exit_status = exit_code;
     task_death_teardown(t);
     task_wake_waiting_parent(t->pid);
-    task_schedule_auto_reap(t);
     local_irq_restore(irq_flags);
+
+    /* Schedule off-CPU resource reaping for NT processes (nt_auto_reap == 1)
+     * AFTER death publication and parent wakeup have completed. Runs in
+     * sys_wq worker context so KILL_ON_JOB_CLOSE handles in the victim's table
+     * cannot kill the caller and self-handles break their own ref cycle. */
+    task_schedule_auto_reap(t);
 }
 
 static void task_exit_impl(int32_t status, int log_exit)
@@ -4958,11 +4940,12 @@ int32_t task_waitpid(uint32_t child_pid)
         return status;
     }
 
-    /* Block ONLY the calling thread on the child's manual-reset exit_event so
-     * runnable sibling threads in the parent process keep running and can
-     * supply data or signals the child needs before exiting. */
-    while (__atomic_load_n(&tasks[child_pid].state, __ATOMIC_ACQUIRE) != TASK_DEAD)
-        event_wait(&tasks[child_pid].exit_event);
+    /* Block until the requested child exits; check child state and publish
+     * TASK_WAITING atomically under rq->lock so child exit cannot slip into
+     * the check-to-sleep window. */
+    while (sched_task_wait_if_alive(&tasks[current_task], &tasks[child_pid]))
+        yield();
+    tasks[current_task].wait_pid = -1;
 
     /* When we wake up, child has exited */
     {
@@ -4992,44 +4975,16 @@ void task_reclaim_unpublished_slot(uint32_t pid)
 
 void task_cleanup(uint32_t pid)
 {
-    uint32_t ti, n;
-
     if (pid >= num_tasks || pid == 0)
         return;
 
     if (tasks[pid].state != TASK_DEAD)
         return;
 
-    /* Run process reap inside a non-cancellable region so sibling termination
-     * mid-waitpid cannot abandon the child's handle sweep or stack reclaim. */
-    thread_cancel_disable();
-
-    /* Wait for any sibling of the dead child still finishing a non-cancellable
-     * last close before reclaiming its handle table, stacks, and CR3. */
-    for (;;) {
-        int any_busy = 0;
-        n = __atomic_load_n(&tasks[pid].num_threads, __ATOMIC_ACQUIRE);
-        if (n > THREAD_MAX)
-            n = THREAD_MAX;
-        for (ti = 0; ti < n; ti++) {
-            if (__atomic_load_n(&tasks[pid].threads[ti].cancel_disable,
-                                __ATOMIC_ACQUIRE) > 0u) {
-                any_busy = 1;
-                break;
-            }
-        }
-        if (!any_busy)
-            break;
-        yield();
-    }
-
-    /* Exactly-once claim guard: concurrent callers wait until reap_finished. */
-    if (__atomic_exchange_n(&tasks[pid].cleaned_up, 1u, __ATOMIC_ACQ_REL) != 0u) {
-        while (__atomic_load_n(&tasks[pid].reap_finished, __ATOMIC_ACQUIRE) == 0u)
-            yield();
-        thread_cancel_enable();
+    /* Exactly-once guard: concurrent or repeated callers (waitpid + kworker
+     * reaper) never double-free stacks, handle tables, or address spaces. */
+    if (__atomic_exchange_n(&tasks[pid].cleaned_up, 1u, __ATOMIC_ACQ_REL) != 0u)
         return;
-    }
 
     /* Free the syscall filter + its whole retire chain. Safe here: the task is
      * DEAD, so no thread of it can be mid-dispatch reading a retired snapshot. */
@@ -5272,8 +5227,6 @@ void task_cleanup(uint32_t pid)
 
     tasks[pid].kernel_rsp = 0;
     tasks[pid].rsp = 0;
-    __atomic_store_n(&tasks[pid].reap_finished, 1u, __ATOMIC_RELEASE);
-    thread_cancel_enable();
 }
 
 /* ============================================================================

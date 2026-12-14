@@ -1138,12 +1138,7 @@ static uint64_t syscall_handler(struct interrupt_frame *frame)
     case SYS_KILL:
         if (arg1 > 0 && arg1 < task_count()) {
             struct task *t = task_get_by_pid((uint32_t)arg1);
-            struct task *self = task_current();
-            int protected_kernel = (t && ((sys_wq && t->pid == (uint32_t)sys_wq->worker_pid) ||
-                                          (self && self->cr3 != 0 && t->cr3 == 0)));
-            if (protected_kernel) {
-                ret = -1;
-            } else if (t == self) {
+            if (t == task_current()) {
                 /* Self-kill is an exit: route through the NON-RETURNING
                  * task_exit so the caller never resumes in ring 3. A returning
                  * self-kill (marking the current task DEAD but returning) leaves

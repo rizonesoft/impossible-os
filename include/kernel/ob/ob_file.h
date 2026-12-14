@@ -47,22 +47,7 @@ typedef struct file_object {
                                    * first query (kmalloc'd, upper case, "*" for
                                    * all); set once by compare-and-swap from NULL,
                                    * freed in file_on_delete. */
-    uint32_t         active_io;   /* count of in-flight NtReadFile/NtWriteFile/ob_file ops */
-    uint8_t          close_pending;/* 1 once last handle closed; closes synchronously when active_io==0 */
 } FILE_OBJECT;
-
-/* Drain active_io and close synchronously if close_pending was set. */
-void ob_file_io_end(FILE_OBJECT *fo);
-
-/* Shared cancellation-safe file I/O pin/unpin used by BOTH NtReadFile/NtWriteFile
- * and legacy ob_file_read/ob_file_write (SYS_READHANDLE/SYS_WRITEHANDLE). */
-FILE_OBJECT *ob_file_io_pin_handle(HANDLE_TABLE *ht, HANDLE fd,
-                                   int want_pipe_end, uint32_t want_vfs_access);
-void ob_file_io_unpin_handle(FILE_OBJECT *fo);
-
-#ifdef KERNEL_TESTS
-uint32_t ob_file_test_close_count(void);
-#endif
 
 /* --- API ----------------------------------------------------------------- */
 

@@ -395,15 +395,11 @@ void pipe_close(int pipe_id, int end)
 
     if (end == PIPE_READ) {
         p->read_open = 0;
-        /* Wake EVERY blocked writer so multiple writers all observe EPIPE. */
-        while (p->writable.num_waiters > 0 || p->writable.overflow_head)
-            sem_signal(&p->writable);
+        /* Wake any blocked writers */
         sem_signal(&p->writable);
     } else if (end == PIPE_WRITE) {
         p->write_open = 0;
-        /* Wake EVERY blocked reader so multiple readers all observe EOF. */
-        while (p->readable.num_waiters > 0 || p->readable.overflow_head)
-            sem_signal(&p->readable);
+        /* Wake any blocked readers so they see EOF */
         sem_signal(&p->readable);
     }
 

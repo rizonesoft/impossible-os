@@ -364,13 +364,6 @@ struct thread {
     spinlock_t  wait_subs_lock;     /* guards wait_subs/wait_sub_count for cross-thread PI */
     void       *wait_pinned_objs[64]; /* pinned Ob bodies held across an NT wait */
     uint32_t    wait_pinned_count;  /* count of pinned Ob bodies (released on retire) */
-    uint32_t    cancel_disable;     /* > 0: non-cancellable kernel region (e.g. ObpFreeHandle) */
-    uint8_t     cancel_pending;     /* 1: remote termination deferred until cancel_disable == 0 */
-    int32_t     cancel_exit_code;   /* saved exit code for deferred remote termination */
-    void       *nt_io_pinned_file;  /* pinned FILE_OBJECT* held across active NtReadFile/NtWriteFile */
-    void       *nt_io_comp_event;   /* pinned EVENT_OBJECT* held across nt_io_completion_begin..end */
-    void       *nt_io_buf;          /* cancellation-tracked NtReadFile/NtWriteFile bounce buffer */
-    uint32_t    nt_io_buf_len;      /* allocation size for nt_io_buf (heap vs PMM discrimination) */
     /* Cancellation-safe private task/fork construction record (unwound exactly
      * once by task_abort_create_txn() if this thread is retired mid-create). */
     struct {
@@ -790,13 +783,9 @@ struct task {
     event_t  exit_event;            /* manual-reset event signalled at TASK_DEAD transition */
     void    *ob_process_obj;        /* canonical PROCESS_OBJECT* for this task (ob_process.c) */
     uint8_t  nt_auto_reap;          /* 1 for NtCreateProcess children: defer off-CPU reap to sys_wq */
-    uint8_t  cleaned_up;            /* atomic exactly-once claim guard for task_cleanup() */
-    uint8_t  reap_finished;         /* 1 once task_cleanup() has finished freeing all child resources */
+    uint8_t  cleaned_up;            /* atomic exactly-once guard for task_cleanup() */
     uint8_t  published;             /* 1 once slot construction finished and PID is visible */
-    uint8_t  reap_enqueued;         /* atomic 0->1 guard so reap_work is never double-enqueued */
-    uint8_t  reap_done_inited;      /* 1 once reap_done event is initialized */
-    work_item_t reap_work;          /* caller-owned work item for off-CPU process reaping */
-    event_t  reap_done;             /* signaled by sys_wq once task_cleanup finishes */
+    work_item_t reap_work;          /* caller-owned work item for off-CPU NT process reaping */
     /* What joining `job` folded from this task's usage into the job's quota
      * block (kernel/quota/quota.h). Published with the membership and consumed
      * by the detach, both under job_lock, so exactly one detacher withdraws it.

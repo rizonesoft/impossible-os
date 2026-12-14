@@ -41,8 +41,6 @@
 #include "kernel/types.h"
 #include "kernel/sched/event.h"
 #include "kernel/ob/ob.h"
-#include "kernel/ob/ob_file.h"
-#include "kernel/ipc/pipe.h"
 #include "kernel/ob/ob_ns.h"
 #include "kernel/ob/ob_mutex.h"
 #include "kernel/ob/ob_process.h"
@@ -4446,148 +4444,6 @@ out_free:
     }
 }
 
-/* Regression: synchronous non-cancellable last-handle close invariant in
- * ObpFreeHandle (no workqueue, no allocation, no background worker):
- *   1. Closing the last handle to an observable pipe FILE_OBJECT runs
- *      file_on_close literally once (ob_file_test_close_count delta == 1),
- *      clears fo->pipe_id to -1, releases exactly the handle ref (leaving test
- *      ref_count == 1), makes pipe_read observe EOF, and clears the handle slot
- *      only after completion.
- *   2. Non-cancellable region (thread_cancel_disable/enable) works cleanly even
- *      when sys_wq is NULL (proving zero workqueue/worker dependency), and
- *      preserves cancel_disable balance across ObpFreeHandle. */
-struct test_cancel_region_ctx {
-    event_t           in_region_ev;
-    event_t           release_ev;
-    volatile uint32_t completed;
-};
-
-static void test_cancel_region_worker(void *arg)
-{
-    struct test_cancel_region_ctx *ctx = (struct test_cancel_region_ctx *)arg;
-    thread_cancel_disable();
-    event_set(&ctx->in_region_ev);
-    event_wait(&ctx->release_ev);
-    __atomic_store_n(&ctx->completed, 1u, __ATOMIC_RELEASE);
-    thread_cancel_enable(); /* deferred cancel retires here */
-}
-
-static void test_sched_sync_noncancellable_last_close(void)
-{
-    struct task *cur = task_current();
-    struct thread *thr = thread_current();
-    FILE_OBJECT *fo = NULL;
-    HANDLE h;
-    int pipe_id;
-    int rc;
-    uint32_t before_closes;
-    workqueue_t *saved_wq;
-
-    if (!cur || !thr || !ObpFileType) {
-        TEST_ASSERT(0, "sync last-close test prerequisites ready");
-        return;
-    }
-
-    {
-        int pfds[2] = { -1, -1 };
-        rc = pipe_create(pfds);
-        pipe_id = (rc == 0) ? pfds[0] : -1;
-    }
-    TEST_ASSERT(pipe_id >= 0, "pipe_create succeeded for synchronous last-close test");
-    if (pipe_id < 0)
-        return;
-
-    fo = (FILE_OBJECT *)ob_alloc_object(ObpFileType);
-    TEST_ASSERT(fo != (FILE_OBJECT *)0, "ob_alloc_object(ObpFileType) succeeded");
-    if (!fo) {
-        pipe_close(pipe_id, PIPE_READ);
-        pipe_close(pipe_id, PIPE_WRITE);
-        return;
-    }
-    fo->pipe_id  = pipe_id;
-    fo->pipe_end = PIPE_WRITE;
-    fo->vfs_node = NULL;
-
-    /* Creation ref stays as test pin (ref_count = 1); handle adds ref (ref_count = 2). */
-    h = ObpAllocateHandle(&cur->handle_table, fo, 0x001F01FFu, 0);
-    TEST_ASSERT(h >= 0, "ObpAllocateHandle for pipe FILE_OBJECT succeeded");
-    if (h < 0) {
-        ObDereferenceObject(fo);
-        pipe_close(pipe_id, PIPE_READ);
-        return;
-    }
-
-    /* Prove zero sys_wq dependency: ObpFreeHandle completes synchronously even
-     * with sys_wq temporarily NULL, running file_on_close literally once. */
-    saved_wq = sys_wq;
-    sys_wq = (workqueue_t *)0;
-    before_closes = ob_file_test_close_count();
-    rc = ObpFreeHandle(&cur->handle_table, h);
-    sys_wq = saved_wq;
-
-    TEST_ASSERT_EQ(rc, 0, "ObpFreeHandle(pipe FILE_OBJECT) succeeded synchronously without sys_wq");
-    TEST_ASSERT_EQ(ob_file_test_close_count() - before_closes, 1u,
-                   "file_on_close executed literally once synchronously");
-    TEST_ASSERT_EQ(thr->cancel_disable, 0u,
-                   "cancel_disable restored cleanly to 0 after ObpFreeHandle");
-    TEST_ASSERT(ObpLookupHandle(&cur->handle_table, h) == (HANDLE_TABLE_ENTRY *)0,
-                "closed FILE_OBJECT handle slot is cleared and reusable after close");
-    TEST_ASSERT_EQ(__atomic_load_n(&fo->pipe_id, __ATOMIC_ACQUIRE), -1,
-                   "file_on_close cleared fo->pipe_id to -1");
-    TEST_ASSERT_EQ(atomic_read(&OB_HEADER_FROM_BODY(fo)->ref_count), 1,
-                   "ObpFreeHandle released handle ref leaving exactly test ref=1");
-    {
-        uint8_t eof_byte = 0;
-        TEST_ASSERT_EQ(pipe_read(pipe_id, &eof_byte, 1u), 0,
-                       "pipe_read observed EOF after synchronous file_on_close on write end");
-    }
-
-    ObDereferenceObject(fo);
-    pipe_close(pipe_id, PIPE_READ);
-
-    /* Part 2: prove remote NtTerminateThread during thread_cancel_disable()
-     * sets cancel_pending=1, lets the non-cancellable region finish completely,
-     * and retires the thread immediately upon thread_cancel_enable(). */
-    {
-        struct test_cancel_region_ctx ctx;
-        int sid;
-        HANDLE h_sib = INVALID_HANDLE_VALUE;
-        CLIENT_ID cid;
-        NTSTATUS st;
-
-        event_init(&ctx.in_region_ev, "tc_in", EVENT_MANUAL_RESET, 0);
-        event_init(&ctx.release_ev, "tc_rel", EVENT_MANUAL_RESET, 0);
-        ctx.completed = 0u;
-
-        sid = kthread_create(test_cancel_region_worker, (void *)&ctx, 0);
-        TEST_ASSERT(sid > 0, "created sibling thread for non-cancellable region test");
-        if (sid > 0) {
-            event_wait(&ctx.in_region_ev);
-            cid.UniqueProcess = cur->pid;
-            cid.UniqueThread  = (uint32_t)sid;
-            st = ssdt_dispatch(SSDT_NtOpenThread, (uint64_t)(uintptr_t)&h_sib,
-                               0, 0, (uint64_t)(uintptr_t)&cid, 0, 0);
-            TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_SUCCESS,
-                           "NtOpenThread opened sibling for cancel_disable test");
-            if (st == STATUS_SUCCESS) {
-                st = ssdt_dispatch(SSDT_NtTerminateThread, (uint64_t)(uint32_t)h_sib,
-                                   0x1234u, 0, 0, 0, 0);
-                TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_SUCCESS,
-                               "NtTerminateThread accepted deferred cancel during cancel_disable");
-                TEST_ASSERT_EQ(__atomic_load_n(&cur->threads[sid].cancel_pending, __ATOMIC_ACQUIRE),
-                               1u, "cancel_pending recorded instead of mid-close retirement");
-                TEST_ASSERT(__atomic_load_n(&cur->threads[sid].state, __ATOMIC_ACQUIRE) != THREAD_DEAD,
-                            "sibling stays alive inside non-cancellable region");
-                (void)ssdt_dispatch(SSDT_NtClose, (uint64_t)(uint32_t)h_sib, 0, 0, 0, 0, 0);
-            }
-            event_set(&ctx.release_ev);
-            (void)thread_join((uint32_t)sid);
-            TEST_ASSERT_EQ(__atomic_load_n(&ctx.completed, __ATOMIC_ACQUIRE), 1u,
-                           "non-cancellable region ran to completion before deferred retirement");
-        }
-    }
-}
-
 void test_register_sched(void)
 {
     test_suite_register_cat("Sched: workqueue caller-owned items",
@@ -4806,9 +4662,6 @@ void test_register_sched(void)
                             TEST_CAT_SCHED);
     test_suite_register_cat("Sched: 513-mutex intact cycle PI withdrawal deboost",
                             test_sched_unbounded_cyclic_pi_deboost,
-                            TEST_CAT_SCHED);
-    test_suite_register_cat("Sched: synchronous non-cancellable last-handle close",
-                            test_sched_sync_noncancellable_last_close,
                             TEST_CAT_SCHED);
 }
 

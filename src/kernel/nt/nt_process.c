@@ -354,8 +354,6 @@ static NTSTATUS NtTerminateProcess_handler(uint64_t a1, uint64_t a2)
     t = task_from_handle(handle);
     if (!t)
         return STATUS_INVALID_HANDLE;
-    if (sys_wq && t->pid == (uint32_t)sys_wq->worker_pid)
-        return STATUS_ACCESS_DENIED;
 
     /* pledge: self-termination is survival-core, but terminating ANOTHER process
      * requires the `proc` category (matching the legacy SYS_KILL gate). The
@@ -410,8 +408,6 @@ static NTSTATUS NtTerminateThread_handler(uint64_t a1, uint64_t a2)
     thr = thread_from_handle(handle, &owner);
     if (!thr)
         return STATUS_INVALID_HANDLE;
-    if (owner && sys_wq && owner->pid == (uint32_t)sys_wq->worker_pid)
-        return STATUS_ACCESS_DENIED;
 
     /* pledge: terminating a thread in ANOTHER process requires `proc`, like
      * NtTerminateProcess and SYS_KILL. Own-thread termination is core. Snapshot
@@ -448,19 +444,6 @@ static NTSTATUS NtTerminateThread_handler(uint64_t a1, uint64_t a2)
     }
 
     thread_change_begin();
-    /* Respect non-cancellable kernel regions (e.g. synchronous ObpFreeHandle):
-     * defer retirement until thr calls thread_cancel_enable(). */
-    {
-        uint64_t cf = local_irq_save();
-        if (__atomic_load_n(&thr->cancel_disable, __ATOMIC_ACQUIRE) > 0u) {
-            thr->cancel_exit_code = (int32_t)exit_code;
-            __atomic_store_n(&thr->cancel_pending, 1u, __ATOMIC_RELEASE);
-            local_irq_restore(cf);
-            thread_change_end();
-            return STATUS_SUCCESS;
-        }
-        local_irq_restore(cf);
-    }
 #ifdef KERNEL_TESTS
     /* This path publishes THREAD_DEAD directly rather than routing through
      * thread_exit or task_terminate_remote, so it is its own death transition
@@ -496,8 +479,6 @@ static NTSTATUS NtSuspendThread_handler(uint64_t a1, uint64_t a2)
     thr = thread_from_handle(handle, &owner);
     if (!thr)
         return STATUS_INVALID_HANDLE;
-    if (owner && sys_wq && owner->pid == (uint32_t)sys_wq->worker_pid)
-        return STATUS_ACCESS_DENIED;
 
     other = thr != thread_current();
     if (other)
@@ -513,11 +494,8 @@ static NTSTATUS NtSuspendThread_handler(uint64_t a1, uint64_t a2)
                     thr->suspended_while_blocked = 1;
                 } else if (thr->state == THREAD_READY || thr->state == THREAD_RUNNING) {
                     thr->suspended_while_blocked = 0;
-                    if (thr->held_mutex_head == (mutex_t *)0 &&
-                        __atomic_load_n(&thr->cancel_disable, __ATOMIC_ACQUIRE) == 0u) {
-                        thr->state = THREAD_BLOCKED;
-                        need_remove = 1;
-                    }
+                    thr->state = THREAD_BLOCKED;
+                    need_remove = 1;
                 }
             }
         }
@@ -549,8 +527,6 @@ static NTSTATUS NtResumeThread_handler(uint64_t a1, uint64_t a2)
     thr = thread_from_handle(handle, &owner);
     if (!thr)
         return STATUS_INVALID_HANDLE;
-    if (owner && sys_wq && owner->pid == (uint32_t)sys_wq->worker_pid)
-        return STATUS_ACCESS_DENIED;
 
     {
         int need_enqueue = 0;
@@ -656,9 +632,6 @@ static NTSTATUS NtSetInformationThread_handler(uint64_t a1, uint64_t a2, uint64_
         uint32_t prio;
         if (length < sizeof(uint32_t))
             return STATUS_BUFFER_TOO_SMALL;
-        if (owner && ((sys_wq && owner->pid == (uint32_t)sys_wq->worker_pid) ||
-                      (ssdt_previous_mode() != 0 && owner->cr3 == 0)))
-            return STATUS_ACCESS_DENIED;
         prio = *(uint32_t *)buffer;
         if (prio > THREAD_PRIO_REALTIME)
             return STATUS_INVALID_PARAMETER;
@@ -896,9 +869,6 @@ static NTSTATUS NtSetInformationProcess_handler(uint64_t a1, uint64_t a2, uint64
         uint32_t prio;
         if (length < sizeof(uint32_t))
             return STATUS_BUFFER_TOO_SMALL;
-        if ((sys_wq && t->pid == (uint32_t)sys_wq->worker_pid) ||
-            (ssdt_previous_mode() != 0 && t->cr3 == 0))
-            return STATUS_ACCESS_DENIED;
         prio = *(uint32_t *)buffer;
         if (prio > THREAD_PRIO_REALTIME)
             return STATUS_INVALID_PARAMETER;

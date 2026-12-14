@@ -179,8 +179,6 @@ NTSTATUS nt_io_completion_begin(uint64_t event_handle, uint64_t apc_routine,
 {
     HANDLE_TABLE_ENTRY *entry;
     void *body;
-    uint64_t pf;
-    struct thread *cur_thr;
 
     c->event = (void *)0;
     if (apc_routine)
@@ -188,56 +186,32 @@ NTSTATUS nt_io_completion_begin(uint64_t event_handle, uint64_t apc_routine,
     if (!event_handle)
         return STATUS_SUCCESS;
 
-    /* Acquire the completion event reference and register it in
-     * cur_thr->nt_io_comp_event atomically under local_irq_save so terminating
-     * a blocked caller (e.g. NtReadFile on stdin) releases the reference once. */
-    pf = local_irq_save();
-    cur_thr = thread_current();
+    /* Events carry no granted access yet (ObpAllocateHandle(.., 0, 0) in
+     * ob_event.c), so the type is the whole check, as in NtSetEvent. The
+     * slot's object is read once: the type check, the reference and the
+     * event kept are of the same body, even if the slot is reused between
+     * them. */
     entry = ObpLookupHandle(&task_current()->handle_table, (HANDLE)(int32_t)event_handle);
-    body = entry ? entry->object : (void *)0;
-    if (!body) {
-        local_irq_restore(pf);
+    body = entry ? __atomic_load_n(&entry->object, __ATOMIC_ACQUIRE) : (void *)0;
+    if (!body)
         return STATUS_INVALID_HANDLE;
-    }
-    if (OB_HEADER_FROM_BODY(body)->type != ObpEventType) {
-        local_irq_restore(pf);
+    if (OB_HEADER_FROM_BODY(body)->type != ObpEventType)
         return STATUS_OBJECT_TYPE_MISMATCH;
-    }
-    if (ObReferenceObjectSafe(body) != 0) {
-        local_irq_restore(pf);
+    if (ObReferenceObjectSafe(body) != 0)
         return STATUS_INVALID_HANDLE;
-    }
 
     c->event = body;
-    if (cur_thr)
-        __atomic_store_n(&cur_thr->nt_io_comp_event, body, __ATOMIC_RELEASE);
-    event_reset(&((EVENT_OBJECT *)body)->event);
-    local_irq_restore(pf);
+    event_reset(&((EVENT_OBJECT *)c->event)->event);
     return STATUS_SUCCESS;
 }
 
 void nt_io_completion_end(NT_IO_COMPLETION *c)
 {
-    uint64_t pf;
-    struct thread *cur_thr;
-    void *ev;
-
     if (!c->event)
         return;
-    /* Keep interrupts masked across claim, event_set, and ObDereferenceObject
-     * (all non-blocking) so cancellation can never abandon a claimed event pin
-     * or leave the completion event unsignaled after I/O finishes. */
-    pf = local_irq_save();
-    cur_thr = thread_current();
-    ev = cur_thr
-        ? __atomic_exchange_n(&cur_thr->nt_io_comp_event, (void *)0, __ATOMIC_ACQ_REL)
-        : c->event;
+    event_set(&((EVENT_OBJECT *)c->event)->event);
+    ObDereferenceObject(c->event);
     c->event = (void *)0;
-    if (ev) {
-        event_set(&((EVENT_OBJECT *)ev)->event);
-        ObDereferenceObject(ev);
-    }
-    local_irq_restore(pf);
 }
 
 /* ---- NtSetEvent (0x0072) ------------------------------------------------
