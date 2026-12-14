@@ -100,7 +100,8 @@ static volatile int              s_init_retry_token = -1;
 static volatile uint64_t         s_last_init_retry_ns = 0ULL;
 static volatile int              s_dispatch_queued = 0;
 static volatile int              s_disk_flush_queued = 0;
-static volatile int              s_glyph_evicted = 0;
+static volatile uint64_t         s_glyph_evict_gen = 0ULL;
+static volatile uint64_t         s_glyph_restored_gen = 0ULL;
 static volatile int              s_glyph_restore_queued = 0;
 static uint8_t                   s_glyph_restore_streak = 0;
 
@@ -219,15 +220,35 @@ static void mm_pressure_pending_push_locked(mm_pressure_level_t level, uint64_t 
 
 /* ---- Built-in shrinkers -------------------------------------------------- */
 
+static void mm_pressure_try_glyph_restore(void)
+{
+    uint64_t ev_gen;
+
+    if (mm_pressure_get_level() != MM_PRESSURE_NORMAL)
+        return;
+    if (pmm_get_free_frames() < MM_PRESSURE_THRESH_LOW_FRAMES)
+        return;
+
+    ev_gen = __atomic_load_n(&s_glyph_evict_gen, __ATOMIC_ACQUIRE);
+    if (ev_gen == __atomic_load_n(&s_glyph_restored_gen, __ATOMIC_ACQUIRE))
+        return;
+
+    if (ttf_glyph_cache_restore() > 0u) {
+        /* Only mark this exact eviction generation restored; a concurrent
+         * direct-reclaim eviction increments s_glyph_evict_gen past ev_gen
+         * so it will still be restored after the next healthy streak. */
+        __atomic_store_n(&s_glyph_restored_gen, ev_gen, __ATOMIC_RELEASE);
+    }
+}
+
 static void mm_pressure_builtin_glyph_evict(mm_pressure_level_t level)
 {
     if (level == MM_PRESSURE_NORMAL) {
-        if (ttf_glyph_cache_restore() > 0u)
-            __atomic_store_n(&s_glyph_evicted, 0, __ATOMIC_RELEASE);
+        mm_pressure_try_glyph_restore();
         return;
     }
     if (ttf_glyph_cache_evict() > 0u)
-        __atomic_store_n(&s_glyph_evicted, 1, __ATOMIC_RELEASE);
+        __atomic_fetch_add(&s_glyph_evict_gen, 1ULL, __ATOMIC_ACQ_REL);
 }
 
 static void mm_pressure_flush_all_disks(void)
@@ -291,12 +312,8 @@ static void mm_pressure_worker_fn(void)
         __atomic_store_n(&s_worker_kick, 0, __ATOMIC_RELEASE);
         __atomic_store_n(&s_dispatch_queued, 0, __ATOMIC_RELEASE);
         mm_pressure_dispatch_pending();
-        if (__atomic_exchange_n(&s_disk_flush_queued, 0, __ATOMIC_ACQ_REL))
-            mm_pressure_flush_all_disks();
-        if (__atomic_exchange_n(&s_glyph_restore_queued, 0, __ATOMIC_ACQ_REL)) {
-            if (ttf_glyph_cache_restore() > 0u)
-                __atomic_store_n(&s_glyph_evicted, 0, __ATOMIC_RELEASE);
-        }
+        if (__atomic_exchange_n(&s_glyph_restore_queued, 0, __ATOMIC_ACQ_REL))
+            mm_pressure_try_glyph_restore();
 
         spin_lock_irqsave(&s_worker_lock, &flags);
         if (!__atomic_load_n(&s_worker_kick, __ATOMIC_ACQUIRE)) {
@@ -391,7 +408,7 @@ static uint64_t mm_pressure_direct_reclaim_bounded(void)
 
     glyph_pages = ttf_glyph_cache_evict();
     if (glyph_pages > 0u) {
-        __atomic_store_n(&s_glyph_evicted, 1, __ATOMIC_RELEASE);
+        __atomic_fetch_add(&s_glyph_evict_gen, 1ULL, __ATOMIC_ACQ_REL);
         reclaimed += (uint64_t)glyph_pages;
     }
     reaper = __atomic_load_n(&s_slab_reaper, __ATOMIC_ACQUIRE);
@@ -786,7 +803,8 @@ mm_pressure_level_t mm_pressure_sample(uint64_t free_frames)
     }
 
     if (next == MM_PRESSURE_NORMAL && free_frames >= MM_PRESSURE_THRESH_LOW_FRAMES &&
-        __atomic_load_n(&s_glyph_evicted, __ATOMIC_ACQUIRE)) {
+        __atomic_load_n(&s_glyph_evict_gen, __ATOMIC_ACQUIRE) !=
+        __atomic_load_n(&s_glyph_restored_gen, __ATOMIC_ACQUIRE)) {
         if (++s_glyph_restore_streak >= MM_PRESSURE_HYSTERESIS_TICKS) {
             s_glyph_restore_streak = 0;
             __atomic_store_n(&s_glyph_restore_queued, 1, __ATOMIC_RELEASE);
@@ -794,6 +812,7 @@ mm_pressure_level_t mm_pressure_sample(uint64_t free_frames)
         }
     } else {
         s_glyph_restore_streak = 0;
+        __atomic_store_n(&s_glyph_restore_queued, 0, __ATOMIC_RELEASE);
     }
 
     if (s_pending_count > 0u)
@@ -857,6 +876,11 @@ void mm_pressure_dispatch_pending(void)
             log_count++;
         }
     }
+
+    /* Service any queued direct-reclaim disk flush BEFORE synchronous serial
+     * klog() output so slow UART transmission never delays disk reclamation. */
+    if (__atomic_exchange_n(&s_disk_flush_queued, 0, __ATOMIC_ACQ_REL))
+        mm_pressure_flush_all_disks();
 
     for (k = 0; k < log_count; k++) {
         uint32_t free_mib = (uint32_t)(logs[k].free_frames / (1024ULL * 1024ULL / PMM_FRAME_SIZE));
@@ -966,12 +990,10 @@ uintptr_t pmm_alloc_frame_wait_budget(uint32_t timeout_ms, uint64_t *io_deadline
     if (mono_ns() >= deadline_ns)
         return 0;
 
-    if (!mm_pressure_is_ready()) {
-        if (__atomic_load_n(&s_init_attempted, __ATOMIC_ACQUIRE))
-            mm_pressure_init();
-        if (!mm_pressure_is_ready() || mono_ns() >= deadline_ns)
-            return 0;
-    }
+    /* Never invoke task_create()/klog() recovery on a timed allocation miss;
+     * honor the scheduled kworker retry or rate-limited fast-path recovery. */
+    if (!mm_pressure_is_ready())
+        return 0;
 
 #ifdef KERNEL_TESTS
     __atomic_fetch_add(&s_test_wait_entries, 1ULL, __ATOMIC_RELAXED);
