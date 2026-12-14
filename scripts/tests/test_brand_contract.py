@@ -960,6 +960,39 @@ class ContractGeneration(unittest.TestCase):
             with self.assertRaises(ProcessLookupError):
                 os.kill(int(stall_pidfile.read_text().strip()), 0)
 
+        # P2: Failed or malformed git rev-parse discovery runs git ONCE and never falls back to
+        # lanes.worker_protected_auth (which would run an unsupervised subprocess.run).
+        for label, resp in (("nonzero", (128, "", "not a git repo")), ("malformed", (0, "only-one-line\n", ""))):
+            calls = []
+            def fake_run(cmd, *a, **kw):
+                calls.append(cmd)
+                return resp
+            lanes_mod = bc._import_lanes()
+            with mock.patch.object(bc, "_run_bounded", side_effect=fake_run), \
+                 mock.patch.object(lanes_mod, "worker_protected_auth", side_effect=AssertionError("must not call lanes on failed discovery")):
+                self.assertIsNone(bc._worker_pending_contract(self.root, b"{}", deadline=time.monotonic() + 5.0))
+            self.assertEqual(len(calls), 1, f"{label}: expected exactly 1 git rev-parse call, got {len(calls)}")
+
+        # P2: Tree.prefetch loads staged blobs in ONE git cat-file --batch call and preserves
+        # missing-blob failures without issuing per-file git show calls for cached blobs.
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        subprocess.run(["git", "-C", str(self.root), "add", "Makefile", "resources/cursors/default"], check=True)
+        st_tree = bc.Tree(self.root, staged=True, deadline=time.monotonic() + 10.0)
+        batch_calls = []
+        real_rbb = bc._run_bounded_bytes
+        def spy_rbb(cmd, *a, **kw):
+            batch_calls.append(cmd)
+            return real_rbb(cmd, *a, **kw)
+        with mock.patch.object(bc, "_run_bounded_bytes", side_effect=spy_rbb):
+            st_tree.prefetch(["Makefile", "resources/cursors/default", "no/such/blob"])
+            self.assertEqual(len(batch_calls), 1, "prefetch must use one git cat-file --batch call")
+            self.assertEqual(st_tree.read_bytes("Makefile"), (self.root / "Makefile").read_bytes())
+            self.assertEqual(st_tree.read_bytes("resources/cursors/default"), (self.root / "resources/cursors/default").read_bytes())
+            self.assertEqual(len(batch_calls), 1, "prefetched blobs must hit Tree._cache with 0 extra git calls")
+            with self.assertRaises(bc.ContractError) as ctx_miss:
+                st_tree.read_bytes("no/such/blob")
+            self.assertIn("missing from the index", str(ctx_miss.exception))
+
     def test_tu_cache_reuses_unchanged_tus_and_invalidates_on_edit(self):
         # P2: Unchanged TUs are reused from _TU_EXTRACT_CACHE (0 compiler spawns on repeat),
         # while editing a header invalidates only the affected TU(s).

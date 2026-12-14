@@ -111,6 +111,42 @@ class Tree:
             return bool(self._git("ls-files", "--cached", "--", rel).strip())
         return (self.root / rel).exists()
 
+    def prefetch(self, rels: list) -> None:
+        """Batch-load staged index blobs in one supervised git cat-file --batch call."""
+        if not self.staged:
+            return
+        missing = [r for r in dict.fromkeys(rels) if r not in self._cache and "\n" not in r and "\r" not in r]
+        if not missing:
+            return
+        rc, stdout, _stderr = _run_bounded_bytes(
+            ["git", "-C", str(self.root), "cat-file", "--batch"],
+            stdin_bytes=("".join(f":{r}\n" for r in missing)).encode("utf-8"),
+            timeout=120, deadline=self.deadline, label="git cat-file --batch",
+        )
+        if rc != 0:
+            return
+        pos, total = 0, len(stdout)
+        for rel in missing:
+            nl = stdout.find(b"\n", pos)
+            if nl < 0:
+                break
+            hdr = stdout[pos:nl].decode("utf-8", errors="replace")
+            pos = nl + 1
+            if hdr.endswith(" missing") or hdr.endswith(" ambiguous"):
+                continue
+            parts = hdr.split()
+            if len(parts) < 3 or not parts[2].isdigit():
+                break
+            obj_type, size = parts[1], int(parts[2])
+            if pos + size > total:
+                break
+            data = stdout[pos:pos + size]
+            pos += size
+            if pos < total and stdout[pos:pos + 1] == b"\n":
+                pos += 1
+            if obj_type == "blob":
+                self._cache[rel] = data
+
     def read_bytes(self, rel: str) -> bytes:
         if rel in self._cache:
             return self._cache[rel]
@@ -1647,7 +1683,8 @@ def generate(tree: Tree) -> dict:
     names, mono = icons_in["names"], icons_in["mono"]
     glyph, colour = names[:mono], names[mono:icons_in["total"]]
     # Only direct children count: the converter renders resources/icons/src/*.svg and nothing below it.
-    sources_present = {Path(p).stem for p in tree.files(ICON_SRC, (".svg",)) if Path(p).parent.as_posix() == ICON_SRC}
+    svg_files = tree.files(ICON_SRC, (".svg",))
+    sources_present = {Path(p).stem for p in svg_files if Path(p).parent.as_posix() == ICON_SRC}
     entries = []
     for name in sorted(set(glyph)):
         srcs = ["kernel_table"] + (["literal"] if name in literals else [])
@@ -1672,7 +1709,8 @@ def generate(tree: Tree) -> dict:
     cursors = _cursor_inputs(tree, extracted["cursor"], guest_name_bytes, bodies)
     contract = {"schema": SCHEMA, "profile": profile, "tokens": tokens, "sizes": sizes, "limits": limits,
                 "icons": entries, "cursors": cursors}
-    for rel in tree.files(ICON_SRC, (".svg",)):
+    tree.prefetch([*svg_files, *(f["source"] for f in cursors["files"])])
+    for rel in svg_files:
         try:
             # The OS converter hands these bytes straight to rsvg-convert, so they keep literal colours
             # until it resolves tokens; the published profile still admits tokens for Impossible Brand.
@@ -2194,9 +2232,12 @@ def _worker_git_dirs(root: Path, *, deadline: float | None = None) -> tuple[Path
     return gd, cd
 
 
+_UNSET = object()
+
+
 def _worker_git_dir(root: Path, *, deadline: float | None = None,
-                    git_dirs: tuple[Path, Path] | None = None) -> Path | None:
-    dirs = git_dirs if git_dirs is not None else _worker_git_dirs(root, deadline=deadline)
+                    git_dirs: object = _UNSET) -> Path | None:
+    dirs = _worker_git_dirs(root, deadline=deadline) if git_dirs is _UNSET else git_dirs
     return dirs[0] if dirs is not None else None
 
 
@@ -2211,19 +2252,22 @@ def _import_lanes():
         return None
 
 
+def _classify_failed_git_discovery(root: Path) -> tuple[str, None]:
+    resolved = root.resolve()
+    in_repo = bool(os.environ.get("GIT_DIR")) or (resolved / ".conclave" / "lanes.toml").exists() or any(
+        (p / ".git").exists() for p in (resolved, *resolved.parents)
+    )
+    return ("unauthorized", None) if in_repo else ("main", None)
+
+
 def _worker_contract_auth(root: Path, *, deadline: float | None = None,
-                          git_dirs: tuple[Path, Path] | None = None) -> tuple[str, tuple[str, str, str] | None]:
+                          git_dirs: object = _UNSET) -> tuple[str, tuple[str, str, str] | None]:
     """Return ('main', None), ('authorized', (lane, claim_id, base_sha)), or ('unauthorized', None)."""
-    dirs = git_dirs if git_dirs is not None else _worker_git_dirs(root, deadline=deadline)
+    dirs = _worker_git_dirs(root, deadline=deadline) if git_dirs is _UNSET else git_dirs
+    if dirs is None:
+        return _classify_failed_git_discovery(root)
     lanes = _import_lanes()
     if lanes is None:
-        # Cannot load lanes: require positive primary-checkout confirmation, else fail closed.
-        if dirs is None:
-            resolved = root.resolve()
-            in_repo = bool(os.environ.get("GIT_DIR")) or (resolved / ".conclave" / "lanes.toml").exists() or any(
-                (p / ".git").exists() for p in (resolved, *resolved.parents)
-            )
-            return ("unauthorized", None) if in_repo else ("main", None)
         gd, cd = dirs
         if gd != cd or cd.name != ".git" or root.resolve() != cd.parent.resolve():
             return ("unauthorized", None)
@@ -2232,7 +2276,7 @@ def _worker_contract_auth(root: Path, *, deadline: float | None = None,
 
 
 def _worker_lane_authorized_for_contract(root: Path, *, deadline: float | None = None,
-                                         git_dirs: tuple[Path, Path] | None = None) -> tuple[str, str, str] | None:
+                                         git_dirs: object = _UNSET) -> tuple[str, str, str] | None:
     """Return (lane_name, claim_id, base_sha) when ROOT is an authorized worker worktree; otherwise None."""
     state, info = _worker_contract_auth(root, deadline=deadline, git_dirs=git_dirs)
     return info if state == "authorized" else None
