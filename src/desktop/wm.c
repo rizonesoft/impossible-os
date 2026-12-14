@@ -939,7 +939,7 @@ static int input_dispatch_core(struct key_event ev,
     if (ev.pressed && ev.ascii == 3) {
         uint32_t fg_pgid = 0u;
         if (!has_target && pgroup_foreground_snapshot(&fg_pgid)) {
-            signal_ctrl_c();
+            signal_send_group(fg_pgid, SIGINT);
             return 1;
         }
         /* No foreground process group (or queued cancellation event from PS/2

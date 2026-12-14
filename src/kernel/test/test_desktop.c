@@ -3733,6 +3733,41 @@ static void test_input_ctrl_c_overflow_wrap_and_dispatch_rc(void)
     TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
                    "Ctrl+C on focused Gallery textbox never leaks to background terminal");
 
+    /* 1b. Ctrl+C reserves downstream capacity (1 free slot) and clears a
+     *     damaged line via both PS/2 and HID cancellation. */
+    wm_test_set_focused(h_t);
+    for (k = 0; k < TERM_INPUT_BUF - 2; k++)
+        (void)terminal_key_input('m'); /* 1022 bytes, 1 free */
+    keyboard_inject_hid_key(0x06u, MOD_LCTRL); /* HID Ctrl+C reserves last slot */
+    {
+        uint32_t drops_before = input_key_queue_drops();
+        keyboard_inject_scancode(0x2Cu); /* 'z' must be rejected (Ctrl+C took slot 1023) */
+        TEST_ASSERT(input_key_queue_drops() > drops_before,
+                    "terminal: printable char after Ctrl+C on 1-free-slot ring is rejected");
+    }
+    (void)input_drain_key_events();
+    for (k = 0; k < TERM_INPUT_BUF - 2; k++)
+        (void)terminal_trygetchar();
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)3u,
+                   "terminal: reserved HID Ctrl+C delivered into slot 1023");
+    /* Line is now damaged from rejected 'z': physical PS/2 Ctrl+C clears damage */
+    keyboard_inject_scancode(0x1Du); /* LCtrl make */
+    keyboard_inject_scancode(0x2Eu); /* 'c' -> PS/2 Ctrl+C clears damaged state */
+    keyboard_inject_scancode(0xAEu);
+    keyboard_inject_scancode(0x9Du);
+    keyboard_inject_scancode(0x18u); /* 'o' */
+    keyboard_inject_scancode(0x25u); /* 'k' */
+    keyboard_inject_scancode(0x1Cu); /* '\n' */
+    (void)input_drain_key_events();
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)3u,
+                   "terminal: PS/2 Ctrl+C clears damaged line with 0x03");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'o',
+                   "terminal: 'o' delivers intact after PS/2 Ctrl+C damage clear");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'k',
+                   "terminal: 'k' delivers intact after PS/2 Ctrl+C damage clear");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'\n',
+                   "terminal: Enter delivers intact after PS/2 Ctrl+C damage clear");
+
     /* 2. Admission overflow refuses damaged command through its next Enter
      *    on the terminal ring, then delivers the next command intact. */
     wm_test_set_focused(h_t);
@@ -3890,6 +3925,32 @@ static void test_input_ctrl_c_overflow_wrap_and_dispatch_rc(void)
                    "console overflow: next command 'k' delivers intact");
     TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)(uint8_t)'\n',
                    "console overflow: next command Enter delivers intact");
+    /* Console 1-free-slot Ctrl+C reservation + HID Ctrl+C damage clear */
+    for (k = 0; k < KB_BUFFER_SIZE - 2; k++)
+        (void)keyboard_console_push('m'); /* 1022 bytes, 1 free */
+    keyboard_inject_scancode(0x1Du); /* LCtrl make */
+    keyboard_inject_scancode(0x2Eu); /* PS/2 Ctrl+C reserves slot 1023 */
+    keyboard_inject_scancode(0xAEu);
+    keyboard_inject_scancode(0x9Du);
+    {
+        uint32_t drops_before = input_key_queue_drops();
+        keyboard_inject_scancode(0x2Cu); /* 'z' rejected -> marks console damaged */
+        TEST_ASSERT(input_key_queue_drops() > drops_before,
+                    "console: printable char after Ctrl+C on 1-free-slot ring is rejected");
+    }
+    for (k = 0; k < KB_BUFFER_SIZE - 2; k++)
+        (void)keyboard_trygetchar();
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)3u,
+                   "console: reserved PS/2 Ctrl+C delivered into slot 1023");
+    keyboard_inject_hid_key(0x06u, MOD_LCTRL); /* HID Ctrl+C clears console damage */
+    keyboard_inject_scancode(0x18u); /* 'o' */
+    keyboard_inject_scancode(0x1Cu); /* '\n' */
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)3u,
+                   "console: HID Ctrl+C clears damaged line with 0x03");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)(uint8_t)'o',
+                   "console: 'o' delivers intact after HID Ctrl+C damage clear");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)(uint8_t)'\n',
+                   "console: Enter delivers intact after HID Ctrl+C damage clear");
     {
         struct key_event ev_q = { 0x10u, 'q', 0u, 1u, 0u };
         for (k = 0; k < KB_BUFFER_SIZE - 1; k++)

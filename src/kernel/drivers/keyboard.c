@@ -283,7 +283,7 @@ int input_push_key_event(const struct key_event *ev)
     if (captured_live) {
         if (target_window >= 0)
             is_live_term = terminal_matches_window((int)target_window, target_gen);
-        if (!is_live_term && ev->pressed && ev->ascii != 0 && ev->ascii != 3)
+        if (!is_live_term && ev->pressed && ev->ascii != 0)
             live_fallback = terminal_needs_console_fallback();
     }
     if (target_window >= 0) {
@@ -294,7 +294,7 @@ int input_push_key_event(const struct key_event *ev)
             has_focused_ctrl = 1u;
     }
 
-    if (ev->pressed && ev->ascii != 0 && ev->ascii != 3) {
+    if (ev->pressed && ev->ascii != 0) {
         targets_term = captured_live
             ? is_live_term
             : (!has_focused_ctrl && terminal_is_open());
@@ -886,7 +886,7 @@ static void kb_process_scancode(uint8_t scancode, int allow_bugcheck)
     if (c == 3) {
         uint32_t fg_pgid = 0u;
         if (pgroup_foreground_snapshot(&fg_pgid)) {
-            signal_ctrl_c();
+            signal_send_group(fg_pgid, SIGINT);
             return;
         }
     }
@@ -1168,7 +1168,7 @@ void keyboard_inject_hid_key(uint8_t usage, uint8_t hid_modifiers)
     if (c == 3) {
         uint32_t fg_pgid = 0u;
         if (pgroup_foreground_snapshot(&fg_pgid)) {
-            signal_ctrl_c();
+            signal_send_group(fg_pgid, SIGINT);
             return;
         }
     }
