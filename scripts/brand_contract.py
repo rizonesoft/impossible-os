@@ -215,23 +215,27 @@ class Tree:
 
 # ---------------------------------------------------------------- C source & compiler extraction
 
-def strip_c_comments(text: str) -> str:
-    """Splice backslash line continuations (C phase 2) and remove /* */ and // comments,
-    keeping string literals intact."""
-    text = text.replace("\\\n", "")
+def strip_c_comments(text: str, *, preserve_newlines: bool = False) -> str:
+    """Linear O(n) C comment stripper preserving string and character literals.
+    When preserve_newlines is True, block comments are replaced with their newline count
+    so 1-based source line numbers match compiler linemarkers."""
+    if not preserve_newlines:
+        text = text.replace("\\\n", "")
     out, i, n = [], 0, len(text)
     while i < n:
         c = text[i]
-        if c == '"':
+        if c in ('"', "'"):
+            quote = c
             j = i + 1
-            while j < n and text[j] != '"':
+            while j < n and text[j] != quote:
                 j += 2 if text[j] == "\\" else 1
             out.append(text[i:j + 1])
             i = j + 1
         elif text.startswith("/*", i):
             j = text.find("*/", i + 2)
-            i = n if j < 0 else j + 2
-            out.append(" ")
+            end = n if j < 0 else j + 2
+            out.append("\n" * text[i:end].count("\n") if preserve_newlines else " ")
+            i = end
         elif text.startswith("//", i):
             j = text.find("\n", i)
             i = n if j < 0 else j
@@ -390,120 +394,79 @@ def _clean_compile_flags(raw_flags: list, is_clang: bool, snap: Path, drop_src: 
     return out
 
 
-def _scan_file_for_gen_hdrs(path: Path, rel_label: str, gen_names: set, scanned: set) -> None:
-    """Linear O(n) token scan of one snapshot file (at most once per extraction) refusing:
-    - any #include / #include_next / __has_include / __has_include_next of a GENERATED_HDRS file,
-    - any computed (non-literal) #include or __has_include(...) operand, and
-    - any bare/aliased reference to __has_include / __has_include_next (e.g. #define H __has_include).
-    Skips C string and character literals and consumes whitespace without backtracking."""
-    resolved = str(path.resolve())
-    if resolved in scanned or not path.is_file():
-        return
-    text = strip_c_comments(path.read_text(encoding="utf-8", errors="replace"))
-    n = len(text)
+def _build_gen_header_mirrors(snap: Path, work: Path, gen_hdr_rels: list) -> tuple[Path, Path]:
+    """Create two include-tree mirrors for compiler-evaluated GENERATED_HDRS differential checking:
+    - clean_inc: symlinks of snap/include excluding all GENERATED_HDRS files,
+    - canary_inc: symlinks of clean_inc plus #error canary stubs for every GENERATED_HDRS path.
+    Comparing compiler -dD -E output across clean_inc vs canary_inc proves by construction that no
+    #include, __has_include, alias, stringification, or token-pasted probe depends on GENERATED_HDRS."""
+    gen_names = {Path(p).name for p in gen_hdr_rels}
+    clean_inc = work / "clean_inc"
+    canary_inc = work / "canary_inc"
+    clean_inc.mkdir(parents=True, exist_ok=True)
+    canary_inc.mkdir(parents=True, exist_ok=True)
+    src_inc = snap / "include"
+    if src_inc.is_dir():
+        for dirpath, _dirnames, filenames in os.walk(src_inc):
+            rel_dir = Path(dirpath).relative_to(src_inc)
+            (clean_inc / rel_dir).mkdir(parents=True, exist_ok=True)
+            (canary_inc / rel_dir).mkdir(parents=True, exist_ok=True)
+            for fn in filenames:
+                if fn in gen_names:
+                    continue
+                target = (Path(dirpath) / fn).resolve()
+                for dst_root in (clean_inc, canary_inc):
+                    dst = dst_root / rel_dir / fn
+                    if not dst.exists():
+                        os.symlink(target, dst)
+    stub = '#error "brand_contract: build-time generated header included"\n'
+    for rel in gen_hdr_rels:
+        candidates = [Path(rel).name]
+        if rel.startswith("include/"):
+            candidates.append(rel[len("include/"):])
+        else:
+            candidates.append(rel)
+        for cand in candidates:
+            dst = canary_inc / cand
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if not dst.exists():
+                dst.write_text(stub, encoding="utf-8")
+    return clean_inc, canary_inc
+
+
+def _rewrite_include_dir(flags: list, snap: Path, replacement_inc: Path) -> list:
+    """Replace -I <snap/include> entries with replacement_inc so the compiler sees the mirror."""
+    old_inc = str((snap / "include").resolve())
+    old_inc_raw = str(snap / "include")
+    rep = str(replacement_inc)
+    out = []
+    replaced = False
     i = 0
-    at_bol = True
-    while i < n:
-        c = text[i]
-        if c == "\n":
-            at_bol = True
+    while i < len(flags):
+        tok = flags[i]
+        if tok in ("-I", "-isystem") and i + 1 < len(flags):
+            p = flags[i + 1]
+            if p in (old_inc, old_inc_raw) or (os.path.exists(p) and str(Path(p).resolve()) == old_inc):
+                out += [tok, rep]
+                replaced = True
+            else:
+                out += [tok, p]
+            i += 2
+            continue
+        if tok.startswith("-I") and len(tok) > 2:
+            p = tok[2:]
+            if p in (old_inc, old_inc_raw) or (os.path.exists(p) and str(Path(p).resolve()) == old_inc):
+                out.append("-I" + rep)
+                replaced = True
+            else:
+                out.append(tok)
             i += 1
             continue
-        if c in (" ", "\t", "\r", "\f", "\v"):
-            i += 1
-            continue
-        if c in ('"', "'"):
-            at_bol = False
-            quote = c
-            i += 1
-            while i < n and text[i] != quote:
-                i += 2 if text[i] == "\\" else 1
-            i += 1
-            continue
-        if at_bol and c == "#":
-            at_bol = False
-            i += 1
-            while i < n and text[i] in (" ", "\t"):
-                i += 1
-            dstart = i
-            while i < n and (text[i].isalnum() or text[i] == "_"):
-                i += 1
-            directive = text[dstart:i]
-            if directive in ("include", "include_next"):
-                while i < n and text[i] in (" ", "\t"):
-                    i += 1
-                if i < n and text[i] in ('"', "<"):
-                    closer = '"' if text[i] == '"' else ">"
-                    i += 1
-                    hstart = i
-                    while i < n and text[i] not in (closer, "\n"):
-                        i += 1
-                    hdr = text[hstart:i]
-                    if Path(hdr).name in gen_names:
-                        raise ContractError(
-                            f"{rel_label}: references build-time generated header {hdr!r} (in {resolved}), "
-                            f"which is not reproducible in clean or --staged contract extraction"
-                        )
-                    if i < n and text[i] == closer:
-                        i += 1
-                else:
-                    eol = text.find("\n", i)
-                    rest = (text[i:eol] if eol >= 0 else text[i:]).strip()
-                    raise ContractError(
-                        f"{rel_label}: computed #{directive} {rest} (in {resolved}) "
-                        f"is refused because it can include build-time generated headers"
-                    )
-            continue
-        at_bol = False
-        if c.isalpha() or c == "_":
-            istart = i
-            while i < n and (text[i].isalnum() or text[i] == "_"):
-                i += 1
-            ident = text[istart:i]
-            if ident in ("__has_include", "__has_include_next"):
-                while i < n and text[i] in (" ", "\t", "\r", "\n"):
-                    i += 1
-                if i >= n or text[i] != "(":
-                    raise ContractError(
-                        f"{rel_label}: aliased or bare {ident} (in {resolved}) "
-                        f"is refused because it can probe build-time generated headers"
-                    )
-                i += 1  # consume '('
-                while i < n and text[i] in (" ", "\t", "\r", "\n"):
-                    i += 1
-                if i < n and text[i] in ('"', "<"):
-                    closer = '"' if text[i] == '"' else ">"
-                    i += 1
-                    hstart = i
-                    while i < n and text[i] not in (closer, "\n"):
-                        i += 1
-                    hdr = text[hstart:i]
-                    if Path(hdr).name in gen_names:
-                        raise ContractError(
-                            f"{rel_label}: references build-time generated header {hdr!r} (in {resolved}), "
-                            f"which is not reproducible in clean or --staged contract extraction"
-                        )
-                    if i < n and text[i] == closer:
-                        i += 1
-                else:
-                    raise ContractError(
-                        f"{rel_label}: computed {ident}(...) (in {resolved}) "
-                        f"is refused because it can probe build-time generated headers"
-                    )
-            continue
+        out.append(tok)
         i += 1
-    scanned.add(resolved)
-
-
-def _check_no_generated_header_deps(snap: Path, env: dict, scanned: set) -> None:
-    """Refuse any contract C source or header that depends on build-time GENERATED_HDRS
-    whose contents cannot be reproduced deterministically from the judged snapshot."""
-    gen_names = {Path(p).name for p in shlex.split(env.get("GENERATED_HDRS", "")) if p}
-    if not gen_names:
-        return
-    for key in ("icon_header", "icon_store", "cursor_header", "cursor_driver", "irespack", "mkfs"):
-        rel = INPUTS[key]
-        _scan_file_for_gen_hdrs(snap / rel, rel, gen_names, scanned)
+    if not replaced:
+        out = ["-I", rep, *out]
+    return out
 
 
 def _tu_spec(snap: Path, env: dict, kind: str) -> tuple:
@@ -708,9 +671,8 @@ def _run_bounded(cmd: list, *, cwd: str | None = None, stdin_text: str | None = 
 def _first_consumer_line(src: Path, rel: str, funcs: tuple) -> int:
     """Line number (1-based) of the earliest consumer function definition in src (preserving raw line numbers)."""
     raw = src.read_text(encoding="utf-8").replace("\r\n", "\n").replace("\r", "\n")
-    # Blank out comments while keeping newlines intact so line numbers match compiler linemarkers.
-    text = re.sub(r"/\*.*?\*/", lambda m: "\n" * m.group(0).count("\n"), raw, flags=re.S)
-    text = re.sub(r"//[^\n]*", "", text)
+    # Linear O(n) comment stripping preserving newlines and skipping string/char literals.
+    text = strip_c_comments(raw, preserve_newlines=True)
     lines = []
     for fn in funcs:
         m = re.search(
@@ -729,10 +691,13 @@ def _first_consumer_line(src: Path, rel: str, funcs: tuple) -> int:
 def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, snap: Path,
                                consumer_funcs: tuple, gen_names: set,
                                *, deadline: float | None = None,
-                               scanned_gen_files: set | None = None) -> str:
+                               canary_flags: list | None = None,
+                               clean_inc: Path | None = None,
+                               canary_inc: Path | None = None) -> str:
     """Run the compiler's own preprocessor (-dD -E) and refuse any active redefinition, #undef,
     late #define (at or after the earliest consumer function), location-dependent macro (__LINE__/
-    __COUNTER__), or transitive/macro-expanded build-time generated header dependency.
+    __COUNTER__), or any compiler-observable dependency on build-time GENERATED_HDRS (proven by
+    comparing clean_inc vs canary_inc preprocessed streams).
     Returns a snapshot-path-normalised SHA-256 digest of the preprocessed stream for TU caching."""
     rc, stdout, stderr = _run_bounded(
         [*cc_cmd, "-dD", "-E", *flags, str(src)],
@@ -742,7 +707,6 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
         raise ContractError(f"{rel}: preprocess (-dD -E) failed: {stderr.strip()}")
     src_resolved = str(src.resolve())
     snap_resolved = str(snap.resolve())
-    snap_prefix = snap_resolved.rstrip("/") + "/"
     codepoints_resolved = str((snap / INPUTS["codepoints"]).resolve())
     cutoff_line = _first_consumer_line(src, rel, consumer_funcs)
     watched = {
@@ -750,7 +714,6 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
         for k in ("icon_header", "icon_store", "codepoints", "irespack", "cursor_header", "cursor_driver", "mkfs")
     }
     resolved_cache = {}
-    included_in_snap = {src_resolved}
     cur_file = ""
     cur_line = 0
     past_cutoff = False
@@ -769,8 +732,6 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
                 except OSError:
                     cur_file = ""
                 resolved_cache[raw_path] = cur_file
-            if cur_file and (cur_file == snap_resolved or cur_file.startswith(snap_prefix)):
-                included_in_snap.add(cur_file)
             if cur_file == src_resolved and cur_line >= cutoff_line:
                 past_cutoff = True
             continue
@@ -783,11 +744,6 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
                                 and directive == "define" and name == "FLUENT_ICON_COUNT")
             if past_cutoff and not allow_codepoints:
                 raise ContractError(f"{rel}: late #{directive} {name} (from {cur_file or rel}:{cur_line}) appears after consumer code (line {cutoff_line})")
-            in_snap = bool(cur_file) and (cur_file == snap_resolved or cur_file.startswith(snap_prefix))
-            if in_snap and directive == "define":
-                for gname in gen_names:
-                    if gname in body:
-                        raise ContractError(f"{rel}: macro {name} (in {cur_file}) references build-time generated header {gname!r}")
             if cur_file in watched:
                 if directive == "undef":
                     raise ContractError(f"{rel}: contract macro {name} is actively #undef'd in the translation unit")
@@ -797,11 +753,29 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
                 if seen[name] > 1:
                     raise ContractError(f"{rel}: contract macro {name} is actively redefined in the translation unit")
         cur_line += 1
-    if gen_names:
-        scanned = scanned_gen_files if scanned_gen_files is not None else set()
-        for inc_file in sorted(included_in_snap):
-            _scan_file_for_gen_hdrs(Path(inc_file), rel, gen_names, scanned)
-    norm = stdout.replace(snap_resolved, "<SNAP>").replace(str(snap), "<SNAP>")
+
+    def _norm_pre(text: str, inc_dir: Path | None) -> str:
+        s = text
+        if inc_dir is not None:
+            s = s.replace(str(inc_dir.resolve()), "<INC>").replace(str(inc_dir), "<INC>")
+        return s.replace(snap_resolved, "<SNAP>").replace(str(snap), "<SNAP>")
+
+    norm = _norm_pre(stdout, clean_inc)
+    if gen_names and canary_flags is not None:
+        rc2, stdout2, stderr2 = _run_bounded(
+            [*cc_cmd, "-dD", "-E", *canary_flags, str(src)],
+            timeout=60, deadline=deadline, label=f"{rel}: generated-header canary (-dD -E)",
+        )
+        if rc2 != 0:
+            raise ContractError(
+                f"{rel}: depends on build-time generated header (GENERATED_HDRS: {', '.join(sorted(gen_names))}): "
+                f"{stderr2.strip()}"
+            )
+        if _norm_pre(stdout2, canary_inc) != norm:
+            raise ContractError(
+                f"{rel}: preprocessing output changes when build-time generated headers "
+                f"({', '.join(sorted(gen_names))}) are present"
+            )
     return hashlib.sha256(norm.encode("utf-8")).hexdigest()
 
 
@@ -1010,8 +984,9 @@ def _compile_extractors(tree: Tree) -> dict:
         work = Path(td)
         snap = _snapshot_for_compile(tree, work, deadline=deadline)
         env = _makefile_build_env(snap, deadline=deadline)
-        scanned_gen_files = set()
-        _check_no_generated_header_deps(snap, env, scanned_gen_files)
+        gen_hdr_rels = [p for p in shlex.split(env.get("GENERATED_HDRS", "")) if p]
+        gen_names = {Path(p).name for p in gen_hdr_rels}
+        clean_inc, canary_inc = _build_gen_header_mirrors(snap, work, gen_hdr_rels) if gen_hdr_rels else (None, None)
         objcopy = _find_tool((env["OBJCOPY"], "llvm-objcopy-19", "llvm-objcopy"), "ELF section extractor")
 
         icon_cc, icon_flags = _tu_spec(snap, env, "icon")
@@ -1019,12 +994,21 @@ def _compile_extractors(tree: Tree) -> dict:
         pack_cc, pack_flags = _tu_spec(snap, env, "packer")
         mkfs_cc, mkfs_flags = _tu_spec(snap, env, "mkfs")
 
-        gen_names = {Path(p).name for p in shlex.split(env.get("GENERATED_HDRS", "")) if p}
+        def _pre_flags(fl: list) -> tuple[list, list | None]:
+            if clean_inc is None:
+                return fl, None
+            return _rewrite_include_dir(fl, snap, clean_inc), _rewrite_include_dir(fl, snap, canary_inc)
+
+        icon_pf, icon_cf = _pre_flags(icon_flags)
+        cur_pf, cur_cf = _pre_flags(cur_flags)
+        pack_pf, pack_cf = _pre_flags(pack_flags)
+        mkfs_pf, mkfs_cf = _pre_flags(mkfs_flags)
+
         pre_digests = {
-            "icon": _check_macro_redefinitions(icon_cc, icon_flags, snap / INPUTS["icon_store"], INPUTS["icon_store"], snap, ("ires_load", "icon_get_by_name"), gen_names, deadline=deadline, scanned_gen_files=scanned_gen_files),
-            "cursor": _check_macro_redefinitions(cur_cc, cur_flags, snap / INPUTS["cursor_driver"], INPUTS["cursor_driver"], snap, ("xcur_parse", "xcur_load", "cursor_init"), gen_names, deadline=deadline, scanned_gen_files=scanned_gen_files),
-            "pack": _check_macro_redefinitions(pack_cc, pack_flags, snap / INPUTS["irespack"], INPUTS["irespack"], snap, ("find_size_index", "main"), gen_names, deadline=deadline, scanned_gen_files=scanned_gen_files),
-            "mkfs": _check_macro_redefinitions(mkfs_cc, mkfs_flags, snap / INPUTS["mkfs"], INPUTS["mkfs"], snap, (), gen_names, deadline=deadline, scanned_gen_files=scanned_gen_files),
+            "icon": _check_macro_redefinitions(icon_cc, icon_pf, snap / INPUTS["icon_store"], INPUTS["icon_store"], snap, ("ires_load", "icon_get_by_name"), gen_names, deadline=deadline, canary_flags=icon_cf, clean_inc=clean_inc, canary_inc=canary_inc),
+            "cursor": _check_macro_redefinitions(cur_cc, cur_pf, snap / INPUTS["cursor_driver"], INPUTS["cursor_driver"], snap, ("xcur_parse", "xcur_load", "cursor_init"), gen_names, deadline=deadline, canary_flags=cur_cf, clean_inc=clean_inc, canary_inc=canary_inc),
+            "pack": _check_macro_redefinitions(pack_cc, pack_pf, snap / INPUTS["irespack"], INPUTS["irespack"], snap, ("find_size_index", "main"), gen_names, deadline=deadline, canary_flags=pack_cf, clean_inc=clean_inc, canary_inc=canary_inc),
+            "mkfs": _check_macro_redefinitions(mkfs_cc, mkfs_pf, snap / INPUTS["mkfs"], INPUTS["mkfs"], snap, (), gen_names, deadline=deadline, canary_flags=mkfs_cf, clean_inc=clean_inc, canary_inc=canary_inc),
         }
 
         icon_members = _preprocessed_enum_members(

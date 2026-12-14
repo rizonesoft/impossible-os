@@ -1026,43 +1026,50 @@ class ContractGeneration(unittest.TestCase):
             bc.generate(bc.Tree(self.root, staged=True))
         self.assertIn("build_info.h", str(ctx_st.exception))
 
-        # P2: Stringifying macro argument in __has_include(BC_STR(build_info.h)) must also be
-        # refused in BOTH clean and --staged modes.
-        helper.write_text(
-            "#define BC_STR(x) #x\n"
-            "#if __has_include(BC_STR(build_info.h))\n#define BC_HELPER_TARGET 32\n#else\n#define BC_HELPER_TARGET 24\n#endif\n"
+        # P2: Stringifying macro argument in __has_include(BC_STR(build_info.h)), aliased
+        # __has_include, token-pasted JOIN(__has_,include), and char-literal+comment-preceded
+        # probes must ALL be refused in BOTH clean and --staged modes by the compiler canary check.
+        probe_variants = (
+            ("stringified",
+             "#define BC_STR(x) #x\n"
+             "#if __has_include(BC_STR(build_info.h))\n#define BC_HELPER_TARGET 32\n#else\n#define BC_HELPER_TARGET 24\n#endif\n"),
+            ("aliased",
+             "#define BC_HAS __has_include\n"
+             "#define BC_STR(x) #x\n"
+             "#if BC_HAS(BC_STR(build_info.h))\n#define BC_HELPER_TARGET 32\n#else\n#define BC_HELPER_TARGET 24\n#endif\n"),
+            ("token-pasted",
+             "#define BC_JOIN(a, b) a##b\n"
+             "#define BC_HAS BC_JOIN(__has_, include)\n"
+             "#define BC_STR(x) #x\n"
+             "#if BC_HAS(BC_STR(build_info.h))\n#define BC_HELPER_TARGET 32\n#else\n#define BC_HELPER_TARGET 24\n#endif\n"),
+            ("char-literal-comment",
+             "enum { BC_QUOTE = '\"' }; // don't forget\n"
+             "#if __has_include(\"build_info.h\")\n#define BC_HELPER_TARGET 32\n#else\n#define BC_HELPER_TARGET 24\n#endif\n"),
         )
-        refused(self, self.root, "computed __has_include")
-        subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True)
-        with self.assertRaises(bc.ContractError) as ctx_st2:
-            bc.generate(bc.Tree(self.root, staged=True))
-        self.assertIn("computed __has_include", str(ctx_st2.exception))
+        for _label, body in probe_variants:
+            helper.write_text(body)
+            refused(self, self.root, "build_info.h")
+            subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True)
+            with self.assertRaises(bc.ContractError) as ctx_v:
+                bc.generate(bc.Tree(self.root, staged=True))
+            self.assertIn("build_info.h", str(ctx_v.exception))
 
-        # P2: Aliased __has_include (#define BC_HAS __has_include) must be refused in BOTH clean and --staged modes.
-        helper.write_text(
-            "#define BC_HAS __has_include\n"
-            "#define BC_STR(x) #x\n"
-            "#if BC_HAS(BC_STR(build_info.h))\n#define BC_HELPER_TARGET 32\n#else\n#define BC_HELPER_TARGET 24\n#endif\n"
-        )
-        refused(self, self.root, "aliased or bare __has_include")
-        subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True)
-        with self.assertRaises(bc.ContractError) as ctx_st3:
-            bc.generate(bc.Tree(self.root, staged=True))
-        self.assertIn("aliased or bare __has_include", str(ctx_st3.exception))
-
-        # P2: Linear token scanner skips string literals (no quadratic backtracking on 32,000 spaces)
-        # and accepts legal multi-space, tab, and comment-separated literal includes/probes.
+        # P2: Linear comment stripper in _first_consumer_line handles 16,000 repeated unmatched
+        # /*x prefixes inside a valid C string literal in O(n) time, and spaced/tabbed/commented
+        # literal includes are accepted.
         import time
         helper.write_text(
             '#include  \t /* ok */ "cursor.h"\n'
             '#if __has_include( \t /* ok */ "cursor.h" )\n'
             '#define BC_HELPER_TARGET 24\n'
             '#endif\n'
-            'static const char *bc_big_str = "__has_include(' + (" " * 32000) + '";\n'
         )
+        big_c = self.tmp / "big_comment_str.c"
+        big_c.write_text('static const char *s = "' + ("/*x" * 16000) + '";\nvoid xcur_load(void) {}\n')
         t0 = time.monotonic()
-        bc._scan_file_for_gen_hdrs(helper, "helper.h", {"build_info.h"}, set())
-        self.assertLess(time.monotonic() - t0, 0.5, "linear header scanner must not backtrack on long strings")
+        line_no = bc._first_consumer_line(big_c, "big_comment_str.c", ("xcur_load",))
+        self.assertEqual(line_no, 2)
+        self.assertLess(time.monotonic() - t0, 0.5, "_first_consumer_line must stay linear on unmatched /* in strings")
         self.assertEqual(generate(self.root)["cursors"]["rules"]["target_size"], 24)
 
     def test_tu_cache_reuses_unchanged_tus_and_invalidates_on_edit(self):
