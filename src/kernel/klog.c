@@ -401,9 +401,20 @@ static int watch_observe(struct klog_watch_state *st, const klog_entry_t *e,
         int owned = klog_watch_ctx_owns(&st->owner, from);
         for (uint32_t i = 0; i < r->n_expects; i++) {
             struct klog_watch_expect *x = &r->expects[i];
-            int ctx_ok = x->target_thread
-                             ? (from && from->valid && from->thread == x->target_thread)
-                             : owned;
+            int ctx_ok;
+            if (x->target_thread) {
+                /* Thread-scoped expectation: preserve CPU and synchronous
+                 * context checks (vector 7 #NM is synchronous, in_isr == 0),
+                 * and consume once (hits == 0) so slot reuse cannot absorb a
+                 * later unrelated error. */
+                ctx_ok = (x->hits == 0u && from && from->valid &&
+                          st->owner.valid && from->cpu == st->owner.cpu &&
+                          !from->in_isr && !from->in_dpc &&
+                          from->irql <= DISPATCH_LEVEL &&
+                          from->thread == x->target_thread);
+            } else {
+                ctx_ok = owned;
+            }
             if (ctx_ok && klog_tag_is(tag, x->tag) && watch_contains(e->message, x->text)) {
                 if (x->hits != WATCH_COUNT_MAX)
                     x->hits++;
