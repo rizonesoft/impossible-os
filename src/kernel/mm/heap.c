@@ -143,14 +143,20 @@ struct heap_segment {
     uint64_t             size;        /* usable block arena bytes (16-aligned) */
     uintptr_t            raw_phys;    /* physical base from pmm_alloc_contiguous */
     uint64_t             raw_pages;   /* physical pages owned (excluding initial guard) */
-    uint64_t            *bitmap;      /* per-segment block-start shadow bitmap */
+    uint64_t            *bitmap;      /* L0 per-segment block-start bitmap (1 bit / 16 B) */
+    uint64_t            *bm_l1;       /* L1 summary bitmap (1 bit / 64 L0 bits = 1 KiB) */
+    uint64_t            *bm_l2;       /* L2 summary bitmap (1 bit / 64 L1 bits = 64 KiB) */
     uint64_t             bitmap_bits; /* usable_size / HEAP_BITMAP_GRANULE */
     uint64_t            *canary_ptr;  /* trailing 8-byte segment canary address */
     uint64_t             canary_val;  /* RDRAND-seeded expected canary value */
     struct block_header *first_block; /* head of this segment's block list */
     struct heap_segment *next;        /* append-only next segment pointer */
+    uint32_t             seg_idx;     /* O(1) index into s_seg_table when < HEAP_SEG_TABLE_MAX */
+    uint32_t             _pad;
 };
 
+#define HEAP_SEG_TABLE_MAX 256U
+static struct heap_segment *s_seg_table[HEAP_SEG_TABLE_MAX];
 static struct heap_segment *s_seg_head;
 static struct heap_segment *s_seg_tail;
 static uint32_t             s_seg_count;
@@ -159,12 +165,14 @@ static uint64_t             used_bytes;
 static uint64_t             s_heap_max_bytes = HEAP_DEFAULT_MAX_MIB * HEAP_MIB_BYTES;
 static uint64_t             s_seg_canary_secret;
 
-/* Segregated power-of-two free-list bins (protected by s_heap_lock).
- * Bin k holds free blocks with size <= (32 << k) for k in 0..14; bin 15 holds
- * blocks > 512 KiB. While a block is free (is_free == 1, cookie == 0), its
- * hardening-only fields req_size and redzone_front store free_next/free_prev
- * so struct block_header stays 48 bytes and freed payloads remain zeroed. */
-#define HEAP_NUM_BINS 16U
+/* Segregated 32-bin free lists (protected by s_heap_lock).
+ * Bins 0..7 are exact 16-byte classes (16..128 bytes); bins 8..30 split each
+ * power of two into two half-step sub-bins; bin 31 holds blocks >= 384 KiB.
+ * While a block is free (is_free == 1, cookie == 0), its hardening-only fields
+ * req_size, redzone_front, and tag store free_next, free_prev, and seg_idx so
+ * struct block_header stays 48 bytes and freed payloads remain zeroed. */
+#define HEAP_NUM_BINS        32U
+#define HEAP_EXACT_BIN_PROBE 4U
 static struct block_header *s_free_bins[HEAP_NUM_BINS];
 static uint32_t             s_free_bin_mask;
 
@@ -192,20 +200,26 @@ static inline void heap_set_free_prev(struct block_header *b,
 
 static inline uint32_t heap_size_to_bin(uint64_t size)
 {
-    uint32_t b = 0U;
-    uint64_t cap = 32ULL;
-    while (b < HEAP_NUM_BINS - 1U && size > cap) {
-        cap <<= 1;
-        b++;
+    if (size <= 128ULL) {
+        if (size <= 16ULL)
+            return 0U;
+        return (uint32_t)((size - 1ULL) >> 4);
     }
-    return b;
+    {
+        uint32_t msb  = 63U - (uint32_t)__builtin_clzll(size);
+        uint32_t half = (uint32_t)((size >> (msb - 1U)) & 1ULL);
+        uint32_t b    = 8U + (msb - 7U) * 2U + half;
+        return (b < HEAP_NUM_BINS) ? b : (HEAP_NUM_BINS - 1U);
+    }
 }
 
-static void heap_freelist_insert(struct block_header *b)
+static void heap_freelist_insert(const struct heap_segment *seg,
+                                 struct block_header *b)
 {
     uint32_t bin = heap_size_to_bin(b->size);
     struct block_header *head = s_free_bins[bin];
 
+    b->tag = seg->seg_idx;
     heap_set_free_prev(b, (struct block_header *)0);
     heap_set_free_next(b, head);
     if (head)
@@ -241,15 +255,28 @@ static inline void heap_bm_set(const struct heap_segment *seg,
                                const struct block_header *b)
 {
     uint64_t i = heap_bm_index(seg, b);
-    if (i < seg->bitmap_bits)
-        seg->bitmap[i >> 6] |= (1ULL << (i & 63));
+    if (i < seg->bitmap_bits) {
+        uint64_t w0 = i >> 6;
+        uint64_t w1 = w0 >> 6;
+        seg->bitmap[w0]      |= (1ULL << (i & 63ULL));
+        seg->bm_l1[w1]       |= (1ULL << (w0 & 63ULL));
+        seg->bm_l2[w1 >> 6]  |= (1ULL << (w1 & 63ULL));
+    }
 }
 static inline void heap_bm_clear(const struct heap_segment *seg,
                                  const struct block_header *b)
 {
     uint64_t i = heap_bm_index(seg, b);
-    if (i < seg->bitmap_bits)
-        seg->bitmap[i >> 6] &= ~(1ULL << (i & 63));
+    if (i < seg->bitmap_bits) {
+        uint64_t w0 = i >> 6;
+        seg->bitmap[w0] &= ~(1ULL << (i & 63ULL));
+        if (seg->bitmap[w0] == 0ULL) {
+            uint64_t w1 = w0 >> 6;
+            seg->bm_l1[w1] &= ~(1ULL << (w0 & 63ULL));
+            if (seg->bm_l1[w1] == 0ULL)
+                seg->bm_l2[w1 >> 6] &= ~(1ULL << (w1 & 63ULL));
+        }
+    }
 }
 static inline int heap_bm_test(const struct heap_segment *seg,
                                const struct block_header *b)
@@ -312,16 +339,20 @@ static uint64_t heap_seed_canary_secret(uintptr_t entropy)
     return val;
 }
 
-/* Compute overhead bytes (segment header + bitmap + trailing canary slot) for
- * a segment of `raw_pages` 4 KiB pages. */
+/* Compute overhead bytes (segment header + 3-level bitmap + trailing canary
+ * slot) for a segment of `raw_pages` 4 KiB pages. */
 static uint64_t heap_segment_overhead_bytes(uint64_t raw_pages)
 {
     uint64_t raw_bytes   = raw_pages * HEAP_PAGE_SIZE;
     uint64_t hdr_aligned = (sizeof(struct heap_segment) + 15ULL) & ~15ULL;
     uint64_t bm_bits_max = raw_bytes / HEAP_BITMAP_GRANULE;
     uint64_t bm_words    = (bm_bits_max + 63ULL) / 64ULL;
+    uint64_t bm_l1_words = (bm_words + 63ULL) / 64ULL;
+    uint64_t bm_l2_words = (bm_l1_words + 63ULL) / 64ULL;
     uint64_t bm_bytes    = ((bm_words * sizeof(uint64_t)) + 15ULL) & ~15ULL;
-    return hdr_aligned + bm_bytes + HEAP_SEG_CANARY_RESERVE;
+    uint64_t bm_l1_bytes = ((bm_l1_words * sizeof(uint64_t)) + 15ULL) & ~15ULL;
+    uint64_t bm_l2_bytes = ((bm_l2_words * sizeof(uint64_t)) + 15ULL) & ~15ULL;
+    return hdr_aligned + bm_bytes + bm_l1_bytes + bm_l2_bytes + HEAP_SEG_CANARY_RESERVE;
 }
 
 /* Compute raw page count (rounded up to 256 KiB = 64-page increments) needed
@@ -398,6 +429,7 @@ static void __attribute__((unused)) heap_secure_zero(void *p, uint64_t n)
 static void heap_fast_zero(void *p, uint64_t n)
 {
     uint8_t *b = (uint8_t *)p;
+    while (n > 0 && ((uintptr_t)b & 7u) != 0) { *b++ = 0; n--; }
     while (n >= 8) { *(uint64_t *)b = 0; b += 8; n -= 8; }
     while (n--) *b++ = 0;
 }
@@ -548,43 +580,72 @@ static void block_split(const struct heap_segment *seg,
         new_block->cookie = 0;   /* free blocks carry cookie == 0 (free marker) */
         new_block->next = block->next;
         heap_bm_set(seg, new_block);   /* a new block header starts here */
-        heap_freelist_insert(new_block);
+        heap_freelist_insert(seg, new_block);
 
         block->size = size;
         block->next = new_block;
     }
 }
 
-/* Locate the immediate physical predecessor of `block` within `seg` in O(1)
- * via backwards 64-bit word scan on `seg->bitmap`. Returns NULL for the first
- * block in `seg`. */
+/* Locate the immediate physical predecessor of `block` within `seg` in bounded
+ * O(1) via the 3-level hierarchical bitmap (L0 -> L1 -> L2), independent of
+ * the preceding allocation's size. Returns NULL for the first block in `seg`. */
 static struct block_header *heap_find_prev_block(const struct heap_segment *seg,
                                                  const struct block_header *block)
 {
     uint64_t idx = heap_bm_index(seg, block);
     uint64_t pos;
-    uint64_t word;
-    uint32_t bit;
-    uint64_t w;
+    uint64_t w0_idx;
+    uint32_t b0;
+    uint64_t w0;
+    uint64_t prev_idx;
 
     if (idx == 0ULL)
         return (struct block_header *)0;
 
-    pos  = idx - 1ULL;
-    word = pos / 64ULL;
-    bit  = (uint32_t)(pos % 64ULL);
-    w    = seg->bitmap[word] & (~0ULL >> (63U - bit));
+    pos    = idx - 1ULL;
+    w0_idx = pos >> 6;
+    b0     = (uint32_t)(pos & 63ULL);
+    w0     = seg->bitmap[w0_idx] & (~0ULL >> (63U - b0));
 
-    while (w == 0ULL) {
-        if (word == 0ULL)
+    if (w0 == 0ULL) {
+        uint64_t pos1, w1_idx, w1;
+        uint32_t b1;
+        if (w0_idx == 0ULL)
             return (struct block_header *)0;
-        word--;
-        w = seg->bitmap[word];
+        pos1   = w0_idx - 1ULL;
+        w1_idx = pos1 >> 6;
+        b1     = (uint32_t)(pos1 & 63ULL);
+        w1     = seg->bm_l1[w1_idx] & (~0ULL >> (63U - b1));
+
+        if (w1 == 0ULL) {
+            uint64_t pos2, w2_idx, w2;
+            uint32_t b2;
+            if (w1_idx == 0ULL)
+                return (struct block_header *)0;
+            pos2   = w1_idx - 1ULL;
+            w2_idx = pos2 >> 6;
+            b2     = (uint32_t)(pos2 & 63ULL);
+            w2     = seg->bm_l2[w2_idx] & (~0ULL >> (63U - b2));
+            while (w2 == 0ULL) {
+                if (w2_idx == 0ULL)
+                    return (struct block_header *)0;
+                w2_idx--;
+                w2 = seg->bm_l2[w2_idx];
+            }
+            w1_idx = (w2_idx << 6) | (uint64_t)(63U - (uint32_t)__builtin_clzll(w2));
+            w1     = seg->bm_l1[w1_idx];
+            if (w1 == 0ULL)
+                return (struct block_header *)0;
+        }
+        w0_idx = (w1_idx << 6) | (uint64_t)(63U - (uint32_t)__builtin_clzll(w1));
+        w0     = seg->bitmap[w0_idx];
+        if (w0 == 0ULL)
+            return (struct block_header *)0;
     }
 
+    prev_idx = (w0_idx << 6) | (uint64_t)(63U - (uint32_t)__builtin_clzll(w0));
     {
-        uint32_t hi = 63U - (uint32_t)__builtin_clzll(w);
-        uint64_t prev_idx = word * 64ULL + (uint64_t)hi;
         struct block_header *prv =
             (struct block_header *)(seg->base + prev_idx * HEAP_BITMAP_GRANULE);
         return (prv->next == block) ? prv : (struct block_header *)0;
@@ -593,7 +654,7 @@ static struct block_header *heap_find_prev_block(const struct heap_segment *seg,
 
 /* --- Internal: O(1) neighbor-only coalescing within ONE segment (lock held) ---
  * Checks only the immediate physical successor (`block->next`) and immediate
- * physical predecessor (from `seg->bitmap`), never scanning the segment.
+ * physical predecessor (from the 3-level bitmap), never scanning the segment.
  * Enforces the free-cookie invariant on any free neighbor and inserts the
  * final merged block into the segregated free bins. */
 static void coalesce_block_neighbors(struct heap_segment *seg,
@@ -635,21 +696,25 @@ static void coalesce_block_neighbors(struct heap_segment *seg,
         block      = prv;
     }
 
-    heap_freelist_insert(block);
+    heap_freelist_insert(seg, block);
 }
 
 /* Initialize a newly allocated contiguous run as a self-contained heap_segment.
- * Runs OUTSIDE s_heap_lock: zeroes only metadata + bitmap + initial header
- * (kmalloc zeroes caller payload outside s_heap_lock). Returns NULL if the
- * physical range cannot be mapped in HHDM or is too small. */
+ * Runs OUTSIDE s_heap_lock: zeroes only metadata + 3-level bitmap + initial
+ * header (kmalloc zeroes caller payload outside s_heap_lock). Returns NULL if
+ * the physical range cannot be mapped in HHDM or is too small. */
 static struct heap_segment *heap_init_segment(uintptr_t raw_phys, uint64_t raw_pages)
 {
     uint64_t raw_bytes   = raw_pages * HEAP_PAGE_SIZE;
     uint64_t hdr_aligned = (sizeof(struct heap_segment) + 15ULL) & ~15ULL;
     uint64_t bm_bits_max = raw_bytes / HEAP_BITMAP_GRANULE;
     uint64_t bm_words    = (bm_bits_max + 63ULL) / 64ULL;
+    uint64_t bm_l1_words = (bm_words + 63ULL) / 64ULL;
+    uint64_t bm_l2_words = (bm_l1_words + 63ULL) / 64ULL;
     uint64_t bm_bytes    = ((bm_words * sizeof(uint64_t)) + 15ULL) & ~15ULL;
-    uint64_t arena_off   = hdr_aligned + bm_bytes;
+    uint64_t bm_l1_bytes = ((bm_l1_words * sizeof(uint64_t)) + 15ULL) & ~15ULL;
+    uint64_t bm_l2_bytes = ((bm_l2_words * sizeof(uint64_t)) + 15ULL) & ~15ULL;
+    uint64_t arena_off   = hdr_aligned + bm_bytes + bm_l1_bytes + bm_l2_bytes;
     uint64_t canary_off;
     uint64_t usable_size;
     uint8_t *virt;
@@ -668,7 +733,7 @@ static struct heap_segment *heap_init_segment(uintptr_t raw_phys, uint64_t raw_p
     canary_off  = raw_bytes - HEAP_SEG_CANARY_RESERVE;
     usable_size = (canary_off - arena_off) & ~15ULL;
 
-    /* Zero segment header + per-segment bitmap + initial block header. */
+    /* Zero segment header + 3-level per-segment bitmap + initial block header. */
     heap_fast_zero(virt, arena_off + HEADER_SIZE);
 
     seg              = (struct heap_segment *)virt;
@@ -677,10 +742,13 @@ static struct heap_segment *heap_init_segment(uintptr_t raw_phys, uint64_t raw_p
     seg->raw_phys    = raw_phys;
     seg->raw_pages   = raw_pages;
     seg->bitmap      = (uint64_t *)(virt + hdr_aligned);
+    seg->bm_l1       = (uint64_t *)(virt + hdr_aligned + bm_bytes);
+    seg->bm_l2       = (uint64_t *)(virt + hdr_aligned + bm_bytes + bm_l1_bytes);
     seg->bitmap_bits = usable_size / HEAP_BITMAP_GRANULE;
     seg->canary_ptr  = (uint64_t *)(virt + canary_off);
     seg->canary_val  = s_seg_canary_secret ^ (uint64_t)seg->base;
     seg->next        = (struct heap_segment *)0;
+    seg->seg_idx     = HEAP_SEG_TABLE_MAX;
 
     first            = (struct block_header *)seg->base;
     first->size      = usable_size - HEADER_SIZE;
@@ -711,6 +779,8 @@ boot_result_t heap_init(void)
     s_free_bin_mask  = 0U;
     for (i = 0; i < HEAP_NUM_BINS; i++)
         s_free_bins[i] = (struct block_header *)0;
+    for (i = 0; i < HEAP_SEG_TABLE_MAX; i++)
+        s_seg_table[i] = (struct heap_segment *)0;
     {
         const kernel_config_t *kcfg = kernel_config_get();
         uint64_t boot_mib = HEAP_DEFAULT_MAX_MIB;
@@ -770,9 +840,11 @@ boot_result_t heap_init(void)
     }
 
     s_seg_tail      = seg;
+    seg->seg_idx    = 0U;
+    s_seg_table[0]  = seg;
     s_seg_count     = 1U;
     total_heap_size = (uint64_t)i * HEAP_PAGE_SIZE;
-    heap_freelist_insert(seg->first_block);
+    heap_freelist_insert(seg, seg->first_block);
     __atomic_store_n(&s_seg_head, seg, __ATOMIC_RELEASE);
 
     /* Install guard page immediately after the initial segment. Ownership of
@@ -909,8 +981,10 @@ static void *heap_claim_block_locked(const struct heap_segment *seg,
 }
 
 /* Core allocator -- assumes s_heap_lock is held. Searches ONLY segregated free
- * bins (never walking allocated blocks). Any non-empty bin strictly above
- * `bin` satisfies `size >= need` on its first node in O(1). */
+ * bins with a bounded exact-bin probe (at most HEAP_EXACT_BIN_PROBE nodes)
+ * before jumping in O(1) to the lowest non-empty strictly larger bin (where
+ * node 1 is guaranteed to fit). Owning segment is resolved in O(1) via
+ * s_seg_table[curr->tag] without walking the segment list. */
 static void *kmalloc_locked(size_t req, uint32_t tag)
 {
     struct block_header *curr = (struct block_header *)0;
@@ -918,6 +992,7 @@ static void *kmalloc_locked(size_t req, uint32_t tag)
     size_t need;
     uint32_t bin;
     uint32_t higher_mask;
+    uint32_t probed = 0U;
 
     if (s_heap_poisoned)
         return (void *)0;
@@ -928,10 +1003,15 @@ static void *kmalloc_locked(size_t req, uint32_t tag)
     need = (req + HEAP_REDZONE_BACK_SIZE + 15) & ~((size_t)15);
     bin  = heap_size_to_bin(need);
 
-    /* 1) Check exact size-class bin (for blocks >= need). */
+    /* 1) Bounded probe in exact size-class bin (bins 0..7 are exact 16-byte
+     * multiples so node 1 always fits; bin 31 is >= 384 KiB). */
     for (curr = s_free_bins[bin]; curr; curr = heap_free_next(curr)) {
         if (curr->is_free && curr->cookie == 0 && curr->size >= need)
             break;
+        if (bin < HEAP_NUM_BINS - 1U && ++probed >= HEAP_EXACT_BIN_PROBE) {
+            curr = (struct block_header *)0;
+            break;
+        }
     }
 
     /* 2) Otherwise O(1) lookup in the lowest non-empty strictly larger bin. */
@@ -948,8 +1028,17 @@ static void *kmalloc_locked(size_t req, uint32_t tag)
     if (!curr)
         return (void *)0;
 
-    heap_freelist_remove(curr);
-    seg = heap_find_segment((uint8_t *)curr + HEADER_SIZE);
+    {
+        uint32_t sidx = curr->tag;
+        heap_freelist_remove(curr);
+        seg = (sidx < HEAP_SEG_TABLE_MAX)
+                  ? s_seg_table[sidx]
+                  : heap_find_segment((uint8_t *)curr + HEADER_SIZE);
+    }
+    if (!seg) {
+        s_heap_poisoned = 1;
+        return (void *)0;
+    }
     return heap_claim_block_locked(seg, curr, req, need, tag);
 }
 
@@ -1083,6 +1172,12 @@ static void *kmalloc_with_grow(size_t req, uint32_t tag)
         return (void *)0;
     }
 
+    if (s_seg_count < HEAP_SEG_TABLE_MAX) {
+        new_seg->seg_idx         = s_seg_count;
+        s_seg_table[s_seg_count] = new_seg;
+    } else {
+        new_seg->seg_idx         = HEAP_SEG_TABLE_MAX;
+    }
     if (s_seg_tail) {
         __atomic_store_n(&s_seg_tail->next, new_seg, __ATOMIC_RELEASE);
         s_seg_tail = new_seg;

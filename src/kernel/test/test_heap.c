@@ -1148,9 +1148,9 @@ static void test_heap_smp_ipi_concurrent_alloc(void)
                    "all segment canaries intact after 2-CPU IPI concurrent alloc/free");
 }
 
-/* Test: reverse-order teardown of 256 small blocks exercises O(1) neighbor-only
- * coalescing (both backward via bitmap predecessor and forward via block->next)
- * and segregated free-list bin re-insertion with exact accounting recovery. */
+/* Test: reverse-order teardown, two-sided neighbor coalescing (forward +
+ * backward via 3-level bitmap), odd-sized krealloc tail zeroing, and
+ * fragmented same-bin allocation under segregated free lists. */
 static void test_heap_reverse_teardown_coalescing(void)
 {
     static void *ptrs[256];
@@ -1168,14 +1168,47 @@ static void test_heap_reverse_teardown_coalescing(void)
     }
     TEST_ASSERT_EQ(allocated, 256U, "allocated 256 blocks for reverse teardown");
 
-    /* Free in strict reverse order (worst case for legacy full-segment scan). */
-    for (i = allocated; i > 0U; i--)
-        kfree(ptrs[i - 1U]);
+    /* Free even indices first, then odd indices so every odd free exercises
+     * two-sided (predecessor + successor) coalescing across the 3-level bitmap. */
+    for (i = 0U; i < allocated; i += 2U)
+        kfree(ptrs[i]);
+    for (i = allocated; i > 0U; i--) {
+        if (((i - 1U) & 1U) != 0U)
+            kfree(ptrs[i - 1U]);
+    }
+
+    /* Odd-sized krealloc (17 -> 64 bytes) verifies unaligned tail zeroing. */
+    {
+        uint8_t *odd = (uint8_t *)kmalloc(17U);
+        uint8_t *grown;
+        uint32_t ok = 1U;
+        TEST_ASSERT(odd != NULL, "kmalloc(17) succeeded");
+        if (odd) {
+            for (i = 0U; i < 17U; i++)
+                odd[i] = (uint8_t)(0xC0U + i);
+            grown = (uint8_t *)krealloc(odd, 64U);
+            TEST_ASSERT(grown != NULL, "krealloc(17 -> 64) succeeded");
+            if (grown) {
+                for (i = 0U; i < 17U; i++) {
+                    if (grown[i] != (uint8_t)(0xC0U + i))
+                        ok = 0U;
+                }
+                for (i = 17U; i < 64U; i++) {
+                    if (grown[i] != 0U)
+                        ok = 0U;
+                }
+                TEST_ASSERT_EQ(ok, 1U, "odd-sized krealloc preserved head and zeroed tail");
+                kfree(grown);
+            } else {
+                kfree(odd);
+            }
+        }
+    }
 
     TEST_ASSERT_EQ(heap_get_used(), used_before,
-                   "heap_get_used() recovered exactly after reverse teardown");
+                   "heap_get_used() recovered exactly after two-sided teardown");
     TEST_ASSERT(heap_test_largest_free_block() >= 256ULL * 128ULL,
-                "reverse teardown coalesced adjacent free blocks cleanly");
+                "two-sided teardown coalesced adjacent free blocks cleanly");
     TEST_ASSERT_EQ(heap_test_verify_all_canaries(), 1,
                    "all segment canaries intact after reverse teardown");
 }
