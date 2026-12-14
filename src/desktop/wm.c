@@ -846,7 +846,8 @@ static int input_dispatch_core(struct key_event ev,
                                uint8_t has_target,
                                int32_t target_window,
                                uint32_t target_gen,
-                               uint32_t target_focus_rev)
+                               uint32_t target_focus_rev,
+                               uint32_t target_term_session_gen)
 {
     input_hotkey_fn hk;
     int32_t focused = -1;
@@ -898,6 +899,9 @@ static int input_dispatch_core(struct key_event ev,
             return 1;
 
         if (terminal_matches_window(focused, focused_gen)) {
+            if (has_target &&
+                target_term_session_gen != terminal_get_input_session_gen())
+                return 0;
             if (ev.pressed && ev.ascii != 0) {
                 terminal_key_input(ev.ascii);
                 return 1;
@@ -917,6 +921,9 @@ static int input_dispatch_core(struct key_event ev,
 
     if (ev.pressed && ev.ascii != 0) {
         if (terminal_is_open()) {
+            if (has_target &&
+                target_term_session_gen != terminal_get_input_session_gen())
+                return 0;
             terminal_key_input(ev.ascii);
             return 1;
         }
@@ -933,22 +940,9 @@ int input_dispatch(struct key_event ev)
     int rc;
 
     spin_lock_irqsave(&s_dispatch_lock, &dflags);
-    rc = input_dispatch_core(ev, 0u, -1, 0u, 0u);
+    rc = input_dispatch_core(ev, 0u, -1, 0u, 0u, 0u);
     spin_unlock_irqrestore(&s_dispatch_lock, dflags);
     return rc;
-}
-
-void input_flush_key_queue(void)
-{
-    uint64_t dflags;
-
-    /* Acquire s_dispatch_lock -> s_close_lock / s_key_evt_lock (same order as
-     * input_drain_key_events_locked) to atomically advance focus_rev and evict
-     * all queued events for both live and non-live dispatch paths. */
-    spin_lock_irqsave(&s_dispatch_lock, &dflags);
-    wm_bump_input_focus_rev();
-    input_key_queue_reset();
-    spin_unlock_irqrestore(&s_dispatch_lock, dflags);
 }
 
 static int input_drain_key_events_locked(void)
@@ -958,12 +952,15 @@ static int input_drain_key_events_locked(void)
     int32_t target_window = -1;
     uint32_t target_gen = 0;
     uint32_t target_focus_rev = 0;
+    uint32_t target_term_session_gen = 0;
     int count = 0;
 
     while (input_pop_key_event_targeted(&ev, &has_target, &target_window,
-                                        &target_gen, &target_focus_rev)) {
+                                        &target_gen, &target_focus_rev,
+                                        &target_term_session_gen)) {
         (void)input_dispatch_core(ev, has_target, target_window,
-                                  target_gen, target_focus_rev);
+                                  target_gen, target_focus_rev,
+                                  target_term_session_gen);
         count++;
     }
     return count;

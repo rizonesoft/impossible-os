@@ -63,13 +63,15 @@ int input_push_key_event(const struct key_event *ev);
 int input_pop_key_event(struct key_event *out);
 
 /* Pop the oldest key event along with the ingestion-time focused window
- * target snapshot (handle, generation, and input-focus revision) captured
- * when the key was enqueued. Returns 1 if popped, 0 if empty or out is NULL. */
+ * target snapshot (handle, generation, input-focus revision, and terminal
+ * session generation) captured when the key was enqueued. Returns 1 if popped,
+ * 0 if empty or out is NULL. */
 int input_pop_key_event_targeted(struct key_event *out,
                                  uint8_t *out_has_target,
                                  int32_t *out_target_window,
                                  uint32_t *out_target_gen,
-                                 uint32_t *out_focus_rev);
+                                 uint32_t *out_focus_rev,
+                                 uint32_t *out_term_session_gen);
 
 /* Return the number of key events currently queued. IRQ-safe. */
 uint32_t input_key_queue_pending(void);
@@ -79,11 +81,6 @@ uint32_t input_key_queue_drops(void);
 
 /* Clear all pending events from the key event queue. IRQ-safe. */
 void input_key_queue_reset(void);
-
-/* Atomically advance the focus revision and flush all queued key events under
- * the dispatch lock so pre-session keys cannot drain in either live or
- * non-live (boot/headless) mode. */
-void input_flush_key_queue(void);
 
 /* Mark whether the live interactive desktop compositor owns input dispatch
  * (1 = live compositor exclusive owner, 0 = headless/pre-desktop on-demand). */

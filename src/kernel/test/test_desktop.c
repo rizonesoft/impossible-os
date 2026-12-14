@@ -2709,6 +2709,11 @@ static void mock_shell_cleanup(uint32_t pid)
     s_mock_shell_last_reaped = pid;
 }
 
+static int mock_term_create_window(void)
+{
+    return wm_test_install_window(50, 30, 320, 200);
+}
+
 static void test_input_terminal_launch_and_reap_lifecycle(void)
 {
     int h_term;
@@ -2727,6 +2732,7 @@ static void test_input_terminal_launch_and_reap_lifecycle(void)
     s_mock_shell_last_reaped = 0u;
     terminal_test_set_shell_ops(mock_shell_spawn, mock_shell_is_alive,
                                 mock_shell_cleanup);
+    terminal_test_set_window_creator(mock_term_create_window);
 
     /* 1. Failed boot terminal_open() must NOT disable console fallback when
      *    shell_loader_func registers its PID. */
@@ -2757,9 +2763,68 @@ static void test_input_terminal_launch_and_reap_lifecycle(void)
     TEST_ASSERT_EQ((uint64_t)s_mock_shell_cleanup_calls, (uint64_t)0,
                    "focus-only reopen never reaps a live shell");
 
+    /* 3b. Detached live-shell reattachment: destroy the window while mock PID
+     *     100 is alive, write detached output and unread input, then reopen
+     *     via terminal_launch_from_desktop() and assert preserved content,
+     *     preserved unread input, fresh generation, and zero spawns/cleanups. */
+    {
+        int new_h;
+        uint32_t new_gen;
+        wm_destroy_window(h_term);
+        TEST_ASSERT_EQ((uint64_t)(int64_t)terminal_get_handle(), (uint64_t)(int64_t)-1,
+                       "window destruction clears handle while live shell stays attached");
+        TEST_ASSERT_EQ((uint64_t)terminal_is_open(), (uint64_t)1,
+                       "live shell session remains open after window destruction");
+        terminal_puts("detached-ok", 11);
+        terminal_key_input('k');
+        TEST_ASSERT_EQ((uint64_t)terminal_launch_from_desktop(), (uint64_t)0,
+                       "detached live-shell reopen succeeds via terminal_launch_from_desktop");
+        new_h = terminal_get_handle();
+        TEST_ASSERT(new_h >= 0, "reopened terminal has valid WM handle");
+        new_gen = wm_get_window_generation(new_h);
+        TEST_ASSERT(new_gen != 0u && new_gen != gen_term,
+                    "reopened terminal has a fresh WM window generation");
+        TEST_ASSERT_EQ((uint64_t)terminal_buffer_contains("detached-ok"), (uint64_t)1,
+                       "reopened terminal preserves detached shell output");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)'k',
+                       "reopened terminal preserves unread input for live shell");
+        TEST_ASSERT_EQ((uint64_t)s_mock_shell_spawn_calls, (uint64_t)0,
+                       "detached live-shell reattachment spawns zero extra shells");
+        TEST_ASSERT_EQ((uint64_t)s_mock_shell_cleanup_calls, (uint64_t)0,
+                       "detached live-shell reattachment reaps zero live shells");
+        h_term = new_h;
+        gen_term = new_gen;
+    }
+
     /* 4. Loader failure retains PID until dead, blocks unread input, displays
-     *    visible diagnostic, and reaps the failed PID on retry. */
-    terminal_report_shell_failure(100u, "cmd.exe not found");
+     *    visible diagnostic, preserves queued input for OTHER windows (Gallery
+     *    textbox), and reaps the failed PID on retry. */
+    {
+        int h_gal = wm_test_install_window(120, 60, 240, 140);
+        int tb_id = -1;
+        TEST_ASSERT(h_gal >= 0, "installed Gallery window for cross-window isolation test");
+        if (ctrl_ready()) {
+            tb_id = ctrl_create_textbox(h_gal, 10, 10, 160, 24);
+            TEST_ASSERT(tb_id >= 0, "created Gallery textbox");
+            ctrl_set_focus(h_gal, tb_id);
+        }
+        wm_test_set_focused(h_gal);
+        input_set_live_desktop(1);
+        keyboard_inject_hid_key(0x0A, 0x00); /* 'g' queued for Gallery textbox */
+
+        terminal_report_shell_failure(100u, "cmd.exe not found");
+
+        /* Drain live desktop: Gallery textbox must still receive 'g'! */
+        (void)input_drain_key_events();
+        if (tb_id >= 0) {
+            const char *txt = ctrl_get_text(h_gal, tb_id);
+            TEST_ASSERT(txt && txt[0] == 'g' && txt[1] == '\0',
+                        "async shell failure preserves queued Gallery textbox input");
+        }
+        wm_destroy_window(h_gal);
+        wm_test_set_focused(h_term);
+        input_set_live_desktop(0);
+    }
     TEST_ASSERT_EQ((uint64_t)terminal_buffer_contains("cmd.exe not found"), (uint64_t)1,
                    "loader failure writes visible diagnostic to terminal");
     terminal_key_input('a');
@@ -2818,6 +2883,7 @@ static void test_input_terminal_launch_and_reap_lifecycle(void)
                     "synthetic queued Alt+F4 left newly focused window B alive");
     }
 
+    terminal_test_set_window_creator((int (*)(void))0);
     terminal_test_set_shell_ops((int (*)(void))0,
                                 (int (*)(uint32_t))0,
                                 (void (*)(uint32_t))0);

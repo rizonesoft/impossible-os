@@ -40,6 +40,11 @@ void terminal_report_shell_failure(uint32_t pid, const char *reason);
  * shell and resets the input session before launching a replacement). */
 int terminal_launch_from_desktop(void);
 
+/* Lock-free terminal input session generation (incremented on fresh/replacement
+ * shell sessions so queued pre-session terminal events are dropped without
+ * discarding queued keystrokes belonging to other windows). IRQ-safe. */
+uint32_t terminal_get_input_session_gen(void);
+
 /* 1 if (handle, gen) matches the live terminal WM window instance, 0
  * otherwise. Generation-checked so a destroyed-and-reused window slot can
  * never receive terminal input. */
@@ -125,4 +130,7 @@ void terminal_test_reset_input_session(void);
 void terminal_test_set_shell_ops(int (*spawn_fn)(void),
                                  int (*is_alive_fn)(uint32_t pid),
                                  void (*cleanup_fn)(uint32_t pid));
+/* Test-only: inject a WM window creator (e.g. wm_test_install_window wrapper)
+ * so terminal_open() reattachment can run in Phase 3 tests before wm_init(). */
+void terminal_test_set_window_creator(int (*create_fn)(void));
 #endif

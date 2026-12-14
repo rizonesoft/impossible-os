@@ -44,6 +44,7 @@ static volatile int term_dirty;  /* 1 = needs re-render */
  * closing the window clears term_handle/term_window_gen immediately without
  * detaching a live shell's console I/O or spawning competing shell readers). */
 static int          term_session_active = 0;
+static uint32_t     term_input_session_gen = 1u;
 static spinlock_t   term_shell_lock = SPINLOCK_INIT;
 static uint32_t     term_shell_pid = 0;
 static uint8_t      term_shell_launching = 0;
@@ -53,6 +54,7 @@ static uint8_t      term_shell_failed = 0;
 static int  (*term_test_spawn_fn)(void) = (int (*)(void))0;
 static int  (*term_test_is_alive_fn)(uint32_t pid) = (int (*)(uint32_t))0;
 static void (*term_test_cleanup_fn)(uint32_t pid) = (void (*)(uint32_t))0;
+static int  (*term_test_create_window_fn)(void) = (int (*)(void))0;
 #endif
 
 /* ---- Colors ---- */
@@ -167,13 +169,19 @@ static int term_has_live_shell(void)
     return alive;
 }
 
-/* Establish a fresh input session: atomically advance focus_rev and flush all
- * queued key events under the dispatch lock (covering both live and non-live
- * boot/headless paths), then clear unread bytes in input_ring. */
+uint32_t terminal_get_input_session_gen(void)
+{
+    return __atomic_load_n(&term_input_session_gen, __ATOMIC_ACQUIRE);
+}
+
+/* Establish a fresh terminal input session: advance the terminal-specific
+ * session generation (so queued pre-session events are dropped on both live
+ * and non-live terminal dispatch WITHOUT discarding queued input belonging to
+ * other windows), then clear unread bytes in input_ring. */
 static void term_reset_input_session(void)
 {
     uint64_t flags;
-    input_flush_key_queue();
+    (void)__atomic_add_fetch(&term_input_session_gen, 1u, __ATOMIC_ACQ_REL);
     spin_lock_irqsave(&term_input_lock, &flags);
     ring_head = 0;
     ring_tail = 0;
@@ -231,10 +239,15 @@ int terminal_open(void)
         return 0;
     }
 
-    new_handle = wm_create_window("Command Prompt",
-                                  50, 30,
-                                  TERM_PX_WIDTH, TERM_PX_HEIGHT,
-                                  WM_DEFAULT_FLAGS);
+#ifdef KERNEL_TESTS
+    if (term_test_create_window_fn)
+        new_handle = term_test_create_window_fn();
+    else
+#endif
+        new_handle = wm_create_window("Command Prompt",
+                                      50, 30,
+                                      TERM_PX_WIDTH, TERM_PX_HEIGHT,
+                                      WM_DEFAULT_FLAGS);
     if (new_handle < 0) {
         klog(LOG_ERROR, "TERM", "Failed to create window");
         return -1;
@@ -637,6 +650,11 @@ void terminal_test_set_shell_ops(int (*spawn_fn)(void),
     term_test_is_alive_fn = is_alive_fn;
     term_test_cleanup_fn = cleanup_fn;
     spin_unlock_irqrestore(&term_shell_lock, flags);
+}
+
+void terminal_test_set_window_creator(int (*create_fn)(void))
+{
+    term_test_create_window_fn = create_fn;
 }
 #endif
 

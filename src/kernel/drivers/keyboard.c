@@ -219,6 +219,7 @@ struct queued_key_event {
     int32_t          target_window;
     uint32_t         target_gen;
     uint32_t         target_focus_rev;
+    uint32_t         term_session_gen;
 };
 
 static struct queued_key_event s_key_evt_ring[KEY_EVENT_QUEUE_SIZE];
@@ -234,14 +235,17 @@ int input_push_key_event(const struct key_event *ev)
     int32_t target_window = -1;
     uint32_t target_gen = 0;
     uint32_t target_focus_rev = 0;
+    uint32_t term_session_gen = 0;
 
     if (!ev)
         return -1;
 
-    /* Capture focused window handle, generation, and input-focus revision at
-     * ingestion so deferred dispatch on a live desktop cannot cross any window,
-     * control focus, or textbox caret transition. */
+    /* Capture focused window handle, generation, input-focus revision, and
+     * terminal input session generation at ingestion so deferred dispatch
+     * cannot cross window/control transitions or stale terminal sessions
+     * without affecting unrelated windows. */
     wm_snapshot_focused_target(&target_window, &target_gen, &target_focus_rev);
+    term_session_gen = terminal_get_input_session_gen();
 
     spin_lock_irqsave(&s_key_evt_lock, &flags);
     if (s_key_evt_count >= KEY_EVENT_QUEUE_SIZE) {
@@ -254,6 +258,7 @@ int input_push_key_event(const struct key_event *ev)
     s_key_evt_ring[s_key_evt_head].target_window    = target_window;
     s_key_evt_ring[s_key_evt_head].target_gen       = target_gen;
     s_key_evt_ring[s_key_evt_head].target_focus_rev = target_focus_rev;
+    s_key_evt_ring[s_key_evt_head].term_session_gen = term_session_gen;
     s_key_evt_head = (s_key_evt_head + 1u) % KEY_EVENT_QUEUE_SIZE;
     s_key_evt_count++;
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
@@ -264,7 +269,8 @@ int input_pop_key_event_targeted(struct key_event *out,
                                  uint8_t *out_has_target,
                                  int32_t *out_target_window,
                                  uint32_t *out_target_gen,
-                                 uint32_t *out_focus_rev)
+                                 uint32_t *out_focus_rev,
+                                 uint32_t *out_term_session_gen)
 {
     uint64_t flags;
 
@@ -285,6 +291,8 @@ int input_pop_key_event_targeted(struct key_event *out,
         *out_target_gen = s_key_evt_ring[s_key_evt_tail].target_gen;
     if (out_focus_rev)
         *out_focus_rev = s_key_evt_ring[s_key_evt_tail].target_focus_rev;
+    if (out_term_session_gen)
+        *out_term_session_gen = s_key_evt_ring[s_key_evt_tail].term_session_gen;
     s_key_evt_tail = (s_key_evt_tail + 1u) % KEY_EVENT_QUEUE_SIZE;
     s_key_evt_count--;
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
@@ -295,7 +303,7 @@ int input_pop_key_event(struct key_event *out)
 {
     return input_pop_key_event_targeted(out, (uint8_t *)0,
                                         (int32_t *)0, (uint32_t *)0,
-                                        (uint32_t *)0);
+                                        (uint32_t *)0, (uint32_t *)0);
 }
 
 uint32_t input_key_queue_pending(void)
