@@ -59,8 +59,16 @@ fi
 boot_conf_lock_hold "$PROJECT" 9 || exit 1
 
 reap_qemu() {
+    local grace=0
     if [ -n "${QEMU_PID:-}" ] && kill -0 "$QEMU_PID" 2>/dev/null; then
-        kill "$QEMU_PID" 2>/dev/null || true
+        kill -TERM "$QEMU_PID" 2>/dev/null || true
+        while kill -0 "$QEMU_PID" 2>/dev/null && [ "$grace" -lt 20 ]; do
+            sleep 0.1
+            grace=$((grace + 1))
+        done
+        if kill -0 "$QEMU_PID" 2>/dev/null; then
+            kill -KILL "$QEMU_PID" 2>/dev/null || true
+        fi
         wait "$QEMU_PID" 2>/dev/null || true
     fi
     QEMU_PID=""

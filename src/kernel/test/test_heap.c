@@ -1170,7 +1170,7 @@ static int heap_test_reap_kthread_bounded(struct task *t, int wtid)
     uint32_t spins = 0U;
     if (!t || wtid < 0 || (uint32_t)wtid >= THREAD_MAX)
         return 0;
-    while (spins++ < 50000000U) {
+    while (spins++ < 500000U) {
         uint8_t st = __atomic_load_n(&t->threads[wtid].state, __ATOMIC_ACQUIRE);
         if (st == THREAD_DEAD || st == THREAD_FREE) {
             if (st == THREAD_DEAD)
@@ -2188,7 +2188,7 @@ static void heap_two_pub_rendezvous_hook(void *vctx)
     if (__atomic_add_fetch(&c->arrived, 1U, __ATOMIC_ACQ_REL) >= 2U)
         __atomic_store_n(&c->release, 1U, __ATOMIC_RELEASE);
     while (!__atomic_load_n(&c->release, __ATOMIC_ACQUIRE) &&
-           spins++ < 50000000U)
+           spins++ < 500000U)
         thread_yield();
     if (!__atomic_load_n(&c->release, __ATOMIC_ACQUIRE))
         __atomic_store_n(&c->rendezvous_timed_out, 1U, __ATOMIC_RELEASE);
@@ -2217,7 +2217,7 @@ static void heap_two_pub_worker_fn(void *vctx)
          * heap_owns() and payload check while both allocations are live. */
         while (!__atomic_load_n(&c->bsp_ptr_ready, __ATOMIC_ACQUIRE) &&
                !__atomic_load_n(&c->cancel, __ATOMIC_ACQUIRE) &&
-               spins++ < 50000000U)
+               spins++ < 500000U)
             thread_yield();
         if (!__atomic_load_n(&c->cancel, __ATOMIC_ACQUIRE) &&
             __atomic_load_n(&c->bsp_ptr_ready, __ATOMIC_ACQUIRE) &&

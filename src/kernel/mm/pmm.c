@@ -565,14 +565,12 @@ static void pmm_run_claim_bounded(struct pmm_space *sp, uint64_t start,
     }
 
     /* Full interior leaves [first_leaf, last_leaf]: push ancestors at both
-     * range boundaries first, then mark <= 16 canonical nodes lazy_used in
-     * O(log C) and bubble up only their ancestors. */
+     * range boundaries first, mark <= 16 canonical nodes lazy_used in O(log C),
+     * and rebuild the two boundary ancestor paths bottom-up once (<= 16 merges). */
     if (first_leaf <= last_leaf) {
         uint32_t li = N + first_leaf;
         uint32_t ri = N + last_leaf;
-        uint32_t touched[32];
-        uint32_t nt = 0u;
-        uint32_t i;
+        uint32_t pl, pr;
 
         pmm_run_push_ancestors(sp, first_leaf, steps);
         pmm_run_push_ancestors(sp, last_leaf, steps);
@@ -580,14 +578,12 @@ static void pmm_run_claim_bounded(struct pmm_space *sp, uint64_t start,
         while (li <= ri) {
             if (li & 1u) {
                 pmm_run_mark_node_lazy_used(&sp->run_tree[li]);
-                touched[nt++] = li;
                 li++;
                 if (steps)
                     (*steps)++;
             }
             if ((ri & 1u) == 0u) {
                 pmm_run_mark_node_lazy_used(&sp->run_tree[ri]);
-                touched[nt++] = ri;
                 ri--;
                 if (steps)
                     (*steps)++;
@@ -595,15 +591,23 @@ static void pmm_run_claim_bounded(struct pmm_space *sp, uint64_t start,
             li >>= 1;
             ri >>= 1;
         }
-        for (i = 0u; i < nt; i++) {
-            uint32_t p = touched[i] >> 1;
-            while (p >= 1u) {
-                sp->run_tree[p] = pmm_run_merge(sp->run_tree[p * 2u],
-                                                sp->run_tree[p * 2u + 1u]);
+        pl = (N + first_leaf) >> 1;
+        pr = (N + last_leaf) >> 1;
+        while (pl >= 1u) {
+            if (!sp->run_tree[pl].lazy_used) {
+                sp->run_tree[pl] = pmm_run_merge(sp->run_tree[pl * 2u],
+                                                 sp->run_tree[pl * 2u + 1u]);
                 if (steps)
                     (*steps)++;
-                p >>= 1;
             }
+            if (pr != pl && !sp->run_tree[pr].lazy_used) {
+                sp->run_tree[pr] = pmm_run_merge(sp->run_tree[pr * 2u],
+                                                 sp->run_tree[pr * 2u + 1u]);
+                if (steps)
+                    (*steps)++;
+            }
+            pl >>= 1;
+            pr >>= 1;
         }
     }
 
@@ -1695,23 +1699,33 @@ uintptr_t pmm_alloc_frame(void)
      * released, and the search resumes from the hint, which a free made
      * meanwhile may have lowered. */
     flags = pmm_lock(sp);
-    for (;;) {
-        uint64_t from = sp->hint;
-        uint64_t limit = sp->total - from > PMM_SCAN_CHUNK_FRAMES
-                       ? from + PMM_SCAN_CHUNK_FRAMES : sp->total;
-
-        pmm_run_materialize_range(sp, from, limit);
-        f = find_free_from(sp, from, limit);
-        if (f < limit)
-            break;
-        if (sp->hint == from)
-            sp->hint = limit;
-        if (limit >= sp->total) {
+    if (sp->run_tree) {
+        /* O(log C) jump directly to the first leaf with a free frame without
+         * materializing unrelated lazy_used leaves. */
+        f = pmm_run_find_in_tree(sp, sp->hint, sp->total, 1ull);
+        if (f >= sp->total) {
+            sp->hint = sp->total;
             pmm_unlock(sp, flags);
             return 0;   /* out of memory */
         }
-        pmm_unlock(sp, flags);
-        flags = pmm_lock(sp);
+    } else {
+        for (;;) {
+            uint64_t from = sp->hint;
+            uint64_t limit = sp->total - from > PMM_SCAN_CHUNK_FRAMES
+                           ? from + PMM_SCAN_CHUNK_FRAMES : sp->total;
+
+            f = find_free_from(sp, from, limit);
+            if (f < limit)
+                break;
+            if (sp->hint == from)
+                sp->hint = limit;
+            if (limit >= sp->total) {
+                pmm_unlock(sp, flags);
+                return 0;   /* out of memory */
+            }
+            pmm_unlock(sp, flags);
+            flags = pmm_lock(sp);
+        }
     }
     bitmap_set(sp, f);
     used_add(sp, 1);
