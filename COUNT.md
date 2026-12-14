@@ -15,10 +15,10 @@
 
 |                       |   Files |      Lines |
 | --------------------- | ------: | ---------: |
-| **C sources** (`.c`)  |     540 |     473263 |
-| **Headers** (`.h`)    |     390 |      93462 |
+| **C sources** (`.c`)  |     540 |     475723 |
+| **Headers** (`.h`)    |     390 |      93507 |
 | **Assembly** (`.asm`) |      12 |       1595 |
-| **Subtotal**          | **942** | **568320** |
+| **Subtotal**          | **942** | **570825** |
 
 ## Host Tools
 
@@ -32,37 +32,37 @@
 
 |                                   |   Files |      Lines |
 | --------------------------------- | ------: | ---------: |
-| **Shell scripts** (`.sh`)         |     151 |     115508 |
+| **Shell scripts** (`.sh`)         |     152 |     115692 |
 | **Batch scripts** (`.bat`)        |      74 |       1054 |
 | **PowerShell** (`.ps1`)           |      29 |       7494 |
 | **Python** (`.py`)                |     473 |     283498 |
-| **JavaScript** (`.js`)            |       5 |       2114 |
+| **JavaScript** (`.js`)            |       5 |       2132 |
 | **Include fragments** (`.inc`)    |       7 |       3259 |
 | **Makefile**                      |       3 |       2453 |
 | **Linker scripts** (`.ld`/`.lds`) |       3 |        219 |
-| **Subtotal**                      | **745** | **415599** |
+| **Subtotal**                      | **746** | **415801** |
 
 ## Documentation & Project Metadata
 
 |                             |   Files |      Lines |
 | --------------------------- | ------: | ---------: |
-| **Markdown** (`.md`)        |     731 |     185751 |
+| **Markdown** (`.md`)        |     731 |     185842 |
 | **JSON** (`.json`)          |      95 |      31898 |
 | **YAML** (`.yml`/`.yaml`)   |      18 |       2480 |
 | **HTML** (`.html`)          |      22 |       3545 |
 | **CSS** (`.css`)            |       1 |        491 |
 | **Config** (`.cfg`/`.conf`) |       2 |        113 |
-| **Subtotal**                | **869** | **224278** |
+| **Subtotal**                | **869** | **224369** |
 
 ## Grand Total
 
 |                                                      |    Files |       Lines |
 | ---------------------------------------------------- | -------: | ----------: |
-| **Core code + tooling**                              | **1719** |  **991022** |
-| **Supporting text + metadata**                       |  **869** |  **224278** |
-| **Written here**                                     | **2588** | **1215300** |
+| **Core code + tooling**                              | **1720** |  **993729** |
+| **Supporting text + metadata**                       |  **869** |  **224369** |
+| **Written here**                                     | **2589** | **1218098** |
 | **Vendored ([third-party](src/libs/PROVENANCE.md))** |      615 |      490520 |
-| **All lines in tree**                                | **3203** | **1705820** |
+| **All lines in tree**                                | **3204** | **1708618** |
 
 > Binary assets such as fonts, images, certificates, EFI blobs, and cursor resources are not line-counted.
 
@@ -77,15 +77,15 @@
 
 |                       |         Linux |     Windows |         Impossible OS |
 | --------------------- | ------------: | ----------: | --------------------: |
-| **All lines in tree** |   ~28,000,000 | ~50,000,000 |             1,705,820 |
+| **All lines in tree** |   ~28,000,000 | ~50,000,000 |             1,708,618 |
 | **Developers**        | ~1,000 active | ~5,000 peak |                     1 |
 | **Time span**         |      33 years |    40 years | 9 month(s), 13 day(s) |
 
-> At industry rates (10,000 LOC/developer/year -- COCOMO II), the 991,022 lines
-> written here imply **127 developers** working for **9 month(s), 13 day(s)**.
+> At industry rates (10,000 LOC/developer/year -- COCOMO II), the 993,729 lines
+> written here imply **128 developers** working for **9 month(s), 13 day(s)**.
 >
 > *The "impossible" in Impossible OS was supposed to be the name, not the development method.*
 
 ---
 
-*Last updated: 2026-12-14 17:39 · commit `0b3110d5c`*
+*Last updated: 2026-12-14 18:44 · commit `bd35bede2`*

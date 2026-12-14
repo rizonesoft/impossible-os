@@ -111,7 +111,7 @@ function fetchStub(url, opts) {
   if (opts && opts.method === 'HEAD') {
     const found = (input.heads || []).includes(url);
     const fail = (input.head_fail || []).includes(url);
-    return new Promise((resolve, reject) => setTimeout(() => (fail ? reject(new Error('network'))
+    return new Promise((resolve, reject) => later(() => (fail ? reject(new Error('network'))
       : resolve({ ok: found, status: found ? 200 : 404 })), (input.head_delay || {})[url] || 1));
   }
   const name = url.replace(/^.*\//, '');
@@ -143,11 +143,22 @@ function fetchStub(url, opts) {
 // A long timer (a stalled fetch, the page's shard deadline) never keeps the
 // harness alive; "deadline_ms" shortens the page's own long timers so a test can
 // reach the deadline without waiting 15 s.
+// Timers of at most FLUSH_MS (the page's refresh coalescing, a stub fetch's answer)
+// are what a "flush" step waits for; it waits for them to run, and for what they
+// queue, rather than for a fixed time, so a slow host cannot snap a page midway.
+const FLUSH_MS = 60;
+const shortTimers = new Set();
 function later(f, ms) {
-  const t = setTimeout(f, ms);
-  if (ms >= 10000) t.unref();
+  if ((ms || 0) > FLUSH_MS) {
+    const t = setTimeout(f, ms);
+    if (ms >= 10000) t.unref();
+    return t;
+  }
+  const t = setTimeout(() => { shortTimers.delete(t); f(); }, ms);
+  shortTimers.add(t);
   return t;
 }
+function clearLater(t) { shortTimers.delete(t); clearTimeout(t); }
 let zeroTimers = 0;
 function pageTimeout(f, ms) {
   if (!ms) zeroTimers++;
@@ -158,7 +169,7 @@ const pageDate = input.clock_step_ms ? { now: () => (clock += input.clock_step_m
 
 const ctx = vm.createContext({
   document: doc, location: loc, history: hist, fetch: fetchStub, RegExp, localStorage: { setItem() {} },
-  matchMedia: () => ({ matches: false }), Date: pageDate, setTimeout: pageTimeout, clearTimeout, Promise, AbortController, Array, Object, JSON, Math, Error,
+  matchMedia: () => ({ matches: false }), Date: pageDate, setTimeout: pageTimeout, clearTimeout: clearLater, Promise, AbortController, Array, Object, JSON, Math, Error,
 });
 vm.runInContext(input.script, ctx);
 
@@ -166,7 +177,14 @@ function key(k) {
   const e = { key: k, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
   els.q.fire('keydown', e);
 }
-function flush() { return new Promise((r) => setTimeout(r, 60)); }   // past the 16 ms refresh coalescing
+// Past the 16 ms refresh coalescing, then until no short timer is left: each one
+// that runs may queue another, and a fetch's answer resolves in a microtask.
+async function flush() {
+  const tick = (ms) => new Promise((r) => setTimeout(r, ms));
+  await tick(FLUSH_MS);
+  for (let spins = 0; shortTimers.size && spins < 2000; spins++) await tick(5);
+  await tick(1);
+}
 function snap() {
   const list = els.results;
   return {
