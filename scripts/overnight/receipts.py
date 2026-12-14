@@ -229,16 +229,15 @@ _MAKE_NOT_CONFIG = frozenset({"CURDIR", "MAKE", "MAKECMDGOALS", "MAKEFLAGS", "MA
                               "SOURCE_DATE_EPOCH", "QEMU_TIMEOUT", "TODO_GRAPH_MD"})
 
 
-def _make_knobs(project: Path) -> dict[str, str | None] | None:
-    """{name: default} for every variable the environment can set for the build: each `NAME ?= value`
-    (the default is the literal value, `$(OTHER)` references to other knobs resolved; None when the
-    Makefile assigns it in more than one branch, its default then decided by the other knobs, which are in
-    the key themselves), and each name the Makefile reads but never assigns, such as KERNEL_EXTRA_CFLAGS
-    (default empty), less _MAKE_NOT_CONFIG. None when the Makefile exists but cannot be read."""
+def _make_var_inventory(project: Path) -> tuple[dict[str, str | None], set[str]] | None:
+    """Return `(knobs, assigned)` for `project/Makefile` and its sub-Makefiles.
+    `knobs` maps every `?=` and unassigned referenced variable to its default;
+    `assigned` is the set of every variable assigned in those Makefiles (with `?=`, `:=`, `=`, `+=`).
+    Returns None when a Makefile exists but cannot be read."""
     try:
         text = (project / "Makefile").read_text(errors="replace")
     except FileNotFoundError:
-        return {}  # fail-direction: no Makefile has no knobs, and nothing builds without one
+        return {}, set()  # fail-direction: no Makefile has no knobs, and nothing builds without one
     except OSError:
         return None
     # The sub-makes it runs (`$(MAKE) -C dir`) read the same environment: the loader's EXTRA_CFLAGS.
@@ -257,7 +256,27 @@ def _make_knobs(project: Path) -> dict[str, str | None] | None:
     assigned = set(_MAKE_ASSIGN_RE.findall(text))
     for name in set(_MAKE_ANY_REF_RE.findall(text)) - assigned - _MAKE_NOT_CONFIG:
         knobs.setdefault(name, "")
-    return knobs
+    return knobs, assigned - _MAKE_NOT_CONFIG
+
+
+def _make_knobs(project: Path) -> dict[str, str | None] | None:
+    """{name: default} for every variable the environment can set for the build: each `NAME ?= value`
+    (the default is the literal value, `$(OTHER)` references to other knobs resolved; None when the
+    Makefile assigns it in more than one branch, its default then decided by the other knobs, which are in
+    the key themselves), and each name the Makefile reads but never assigns, such as KERNEL_EXTRA_CFLAGS
+    (default empty), less _MAKE_NOT_CONFIG. None when the Makefile exists but cannot be read."""
+    inv = _make_var_inventory(project)
+    return None if inv is None else inv[0]
+
+
+# Effective image-producing compiler, assembler, linker, and flavor flag variables always
+# queried from GNU Make so overrides under `MAKEFLAGS=-e` (including `:=` variables such as
+# KERNEL_UBSAN_CHECKS) change the build configuration key even when not declared with `?=`.
+_MAKE_EFFECTIVE_FLAG_VARS = frozenset({
+    "CC", "AS", "LD", "OBJCOPY", "AR",
+    "CFLAGS", "ASFLAGS", "LDFLAGS",
+    "KERNEL_TU_FLAGS", "KERNEL_UBSAN_CHECKS", "KERNEL_FLAVOR_LINE",
+})
 
 
 # parser-allow: a word of MAKEFLAGS that assigns a variable (`NAME=value`, `NAME:=value`)
@@ -334,14 +353,22 @@ def _effective_make_tools(project: Path | None, *, ctx: ReceiptContext | None = 
 
 def build_config(project: Path, *, ctx: ReceiptContext | None = None) -> str | None:
     """The build configuration the file inventory cannot see. Queries GNU Make in one shot for the
-    expanded values of every Makefile knob, MAKEFLAGS override, and toolchain variable (CC/AS/LD)
-    under the actual invocation environment, plus signing key presence and certificate hash.
+    expanded values of every Makefile knob, MAKEFLAGS override, environment-overridden assigned
+    variable (for `MAKEFLAGS=-e`), and effective compiler/assembler/linker/flag variables under
+    the actual invocation environment, plus signing key presence and certificate hash.
     None when the Makefile cannot be read or Make cannot evaluate it."""
-    knobs = _make_knobs(project)
-    if knobs is None:
+    inv = _make_var_inventory(project)
+    if inv is None:
         return None
+    knobs, assigned = inv
     overrides = _makeflags_vars()
-    all_names = tuple(sorted(set(knobs) | {"CC", "AS", "LD"} | (set(overrides) - _MAKE_NOT_CONFIG)))
+    env_assigned = assigned & set(os.environ)
+    all_names = tuple(sorted(
+        set(knobs)
+        | _MAKE_EFFECTIVE_FLAG_VARS
+        | (set(overrides) - _MAKE_NOT_CONFIG)
+        | env_assigned
+    ))
     expanded = ctx.make_vars(all_names) if ctx is not None else _effective_make_vars(project, all_names)
     if expanded is None:
         return None

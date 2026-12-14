@@ -548,56 +548,83 @@ def test_makeflags_cc_override_changes_build_config_and_toolchain_cmds(tmp_path:
 
 
 def test_cancellation_with_descendant_keeps_lock_until_reaped(tmp_path: Path):
-    """While a check's descendant is alive, a competing flock must fail; after cancellation
-    (_stop_group on KeyboardInterrupt), the descendant is reaped and the lock becomes free."""
+    """Production `verify_tier.run_checks` cancellation path: when a `build` check times out and
+    cancels a supervisor whose descendant delays exit on SIGTERM, a background thread probing
+    `.boot-conf.lock` must NOT acquire the lock until strictly after the descendant exits."""
+    import threading
+
     repo = _init_git_repo(tmp_path)
     ready_file = tmp_path / "desc-ready"
-    # Spawn a supervisor that spawns a child sleeping 30s and waits; both inherit lock_fd via pass_fds.
-    script = (
-        "import pathlib, subprocess, sys, time\n"
-        f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
-        f"pathlib.Path({str(ready_file)!r}).write_text(str(p.pid))\n"
+    desc_exit_file = tmp_path / "desc-exit"
+    desc_code = (
+        "import pathlib, signal, time\n"
+        "def _on_term(_sig, _frm):\n"
+        "    time.sleep(0.35)\n"
+        f"    pathlib.Path({str(desc_exit_file)!r}).write_text(f'{{time.monotonic():.6f}}')\n"
+        "    raise SystemExit(0)\n"
+        "signal.signal(signal.SIGTERM, _on_term)\n"
+        f"pathlib.Path({str(ready_file)!r}).write_text('ready')\n"
+        "while True:\n"
+        "    time.sleep(0.05)\n"
+    )
+    supervisor_code = (
+        "import os, subprocess, sys\n"
+        "assert os.environ.get('BOOT_CONF_LOCK_HELD') == '1'\n"
+        f"p = subprocess.Popen([sys.executable, '-c', {desc_code!r}])\n"
         "p.wait()\n"
     )
-    import threading
-    competing_blocked: list[bool] = []
-    with verify_tier.boot_conf_lock(repo) as lock_fd:
-        assert lock_fd is not None
-        proc = subprocess.Popen(
-            [sys.executable, "-c", script],
-            cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            pass_fds=(lock_fd,), start_new_session=True,
-        )
-        # Wait for descendant to start.
-        deadline = time.monotonic() + 5.0
-        while not ready_file.exists() and time.monotonic() < deadline:
-            time.sleep(0.02)
-        assert ready_file.exists()
-        desc_pid = int(ready_file.read_text().strip())
-        # Probe competing lock while descendant is alive -> MUST block.
-        pfd = os.open(str(repo / ".boot-conf.lock"), os.O_RDWR)
+
+    acquired_at: list[float] = []
+    blocked_seen: list[bool] = []
+    stop_probe = threading.Event()
+
+    def _probe_loop():
+        # Wait until descendant is up (so run_checks definitely holds the lock).
+        t0 = time.monotonic()
+        while not ready_file.exists() and time.monotonic() - t0 < 5.0 and not stop_probe.is_set():
+            time.sleep(0.005)
+        pfd = os.open(str(repo / ".boot-conf.lock"), os.O_RDWR | os.O_CREAT, 0o644)
         try:
-            try:
-                fcntl.flock(pfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                competing_blocked.append(False)
-                fcntl.flock(pfd, fcntl.LOCK_UN)
-            except BlockingIOError:
-                competing_blocked.append(True)
+            while not stop_probe.is_set():
+                try:
+                    fcntl.flock(pfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    blocked_seen.append(True)
+                    time.sleep(0.005)
+                else:
+                    acquired_at.append(time.monotonic())
+                    fcntl.flock(pfd, fcntl.LOCK_UN)
+                    return
         finally:
             os.close(pfd)
-        # Stop the whole group before releasing lock_fd.
-        verify_tier._stop_group(proc)
-        # Verify descendant is actually dead before lock release.
-        with pytest.raises(ProcessLookupError):
-            os.kill(desc_pid, 0)
-    assert competing_blocked == [True]
-    # Now lock is free.
-    cfd = os.open(str(repo / ".boot-conf.lock"), os.O_RDWR)
+
+    t = threading.Thread(target=_probe_loop, daemon=True)
+    t.start()
     try:
-        fcntl.flock(cfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        fcntl.flock(cfd, fcntl.LOCK_UN)
+        # Cancel via budget expiry inside production verify_tier.run_checks (with a build+ci-parity
+        # plan so handoff=True owns boot_conf_lock, passes BOOT_CONF_LOCK_HELD=1 + lock_fd into
+        # _run_group, and calls _stop_group on TimeoutExpired before releasing the lock).
+        ok, results = verify_tier.run_checks(
+            [
+                {"label": "build", "argv": [sys.executable, "-c", supervisor_code]},
+                {"label": "ci-parity", "argv": [sys.executable, "-c", "pass"]},
+            ],
+            repo,
+            budget=0.45,
+        )
     finally:
-        os.close(cfd)
+        t.join(timeout=5.0)
+        stop_probe.set()
+
+    assert ok is False
+    assert results and results[0]["label"] == "build" and results[0]["exit"] == 124
+    assert blocked_seen, "competing probe never observed .boot-conf.lock contention"
+    assert desc_exit_file.exists(), "delayed descendant never reached its SIGTERM exit marker"
+    assert acquired_at, "competing probe never acquired .boot-conf.lock after teardown"
+    desc_exited = float(desc_exit_file.read_text().strip())
+    assert acquired_at[0] >= desc_exited, (
+        f"lock acquired at {acquired_at[0]:.6f} BEFORE descendant exited at {desc_exited:.6f}"
+    )
 
 
 def test_generated_only_receipt_survives_full_worker_handoff_and_import(tmp_path: Path):
@@ -805,4 +832,162 @@ def test_lane_bus_validate_astra_receipts_accepts_generated_only_and_rejects_unv
     (rev / "manifest.jsonl").write_text("\n".join(json.dumps(r) for r in unverified) + "\n", encoding="utf-8")
     with pytest.raises(lane_bus.BusError, match="uncommitted changes"):
         lane_bus._validate_astra_receipts(repo, todo, 1, base, head, [r["jobId"] for r in rows])
+
+
+def test_makeflags_dash_e_env_override_changes_build_input_key_and_misses_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """Under `MAKEFLAGS=-e`, overriding a `:=`-assigned Makefile variable (like `KERNEL_UBSAN_CHECKS`)
+    via the environment changes effective `CFLAGS` and `build_input_key`, so a receipt recorded for
+    one sanitizer configuration misses for the other."""
+    repo = _init_git_repo(tmp_path)
+    (repo / "Makefile").write_text(
+        "CC := clang-19\n"
+        "AS := nasm\n"
+        "LD := ld.lld-19\n"
+        "KERNEL_UBSAN ?= on\n"
+        "KERNEL_UBSAN_CHECKS := shift\n"
+        "CFLAGS := -O2\n"
+        "override CFLAGS += -fsanitize=$(KERNEL_UBSAN_CHECKS)\n"
+        "all:\n\t@:\n",
+        encoding="utf-8",
+    )
+    (repo / "build").mkdir()
+    (repo / "build" / "os.img").write_bytes(b"img")
+    _git(repo, "add", "Makefile")
+    _git(repo, "commit", "-qm", "makefile with := ubsan checks")
+
+    monkeypatch.setenv("MAKEFLAGS", "-e")
+    monkeypatch.setenv("KERNEL_UBSAN_CHECKS", "shift")
+    k_shift = receipts.build_input_key(repo)
+    assert k_shift is not None
+    assert receipts.record_build(repo) == 0
+    assert receipts.check_build(repo)[0] is True
+
+    monkeypatch.setenv("KERNEL_UBSAN_CHECKS", "bounds")
+    k_bounds = receipts.build_input_key(repo)
+    assert k_bounds is not None
+    assert k_bounds != k_shift
+    assert receipts.check_build(repo)[0] is False
+
+
+def test_historical_reconciliation_requires_base_and_scopes_to_historical_endpoint(tmp_path: Path):
+    """`REVIEW_HISTORICAL_RECONCILE=C..R` refuses to guess `C^1` when no base is supplied or recorded,
+    and when `REVIEW_BASE=B` is supplied it scopes covered paths and prompt to `B..R` (excluding
+    later commits after `R` up to `HEAD`)."""
+    repo = _init_git_repo(tmp_path)
+    todo_rel = "todo/00-infrastructure/TODO-11-lanes-and-integration.md"
+    (repo / "todo" / "00-infrastructure").mkdir(parents=True)
+    (repo / todo_rel).write_text("# TODO\n## 19. Test\n- [ ] item\n", encoding="utf-8")
+    (repo / "README.md").write_text("intro\n", encoding="utf-8")
+    (repo / "a.txt").write_text("base\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "section base")
+    base_oid = _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+    (repo / "a.txt").write_text("completion\n", encoding="utf-8")
+    _git(repo, "commit", "-qam", "completion commit")
+    comp_oid = _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+    (repo / "a.txt").write_text("repaired\n", encoding="utf-8")
+    _git(repo, "commit", "-qam", "repair commit")
+    repair_oid = _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+    # Later unrelated commit after the historical endpoint (touches src/kernel/ to verify path scoping).
+    (repo / "src" / "kernel").mkdir(parents=True)
+    (repo / "src" / "kernel" / "unrelated.c").write_text("int x;\n", encoding="utf-8")
+    _git(repo, "add", "src/kernel/unrelated.c")
+    _git(repo, "commit", "-qm", "later unrelated kernel commit")
+    head_oid = _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+    # Copy minimal scripts/ + .conclave/ needed by codex-dispatch.sh into the temp repo.
+    shutil.copytree(REPO / "scripts" / "lib", repo / "scripts" / "lib")
+    for rel in (
+        "scripts/codex-dispatch.sh",
+        "scripts/bounded_run.py",
+        "scripts/mechanics.py",
+        "scripts/todo_fence.py",
+        "scripts/review_pin.py",
+        "scripts/review_candidate.py",
+        "scripts/review_scope.py",
+        "scripts/review_gates.py",
+        "scripts/review_spawn.py",
+        "scripts/overnight/verify_tier.py",
+        "scripts/overnight/review_result.py",
+        "scripts/overnight/manifest-line.py",
+        "scripts/overnight/review_runtime_limit.py",
+        "scripts/overnight/review_warden.py",
+        ".conclave/reviewers.toml",
+    ):
+        dst = repo / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO / rel, dst)
+
+    # Legacy completion receipt with unverified README.md (no generated_only_dirty key).
+    rev = repo / ".claude" / "overnight" / "reviews"
+    rev.mkdir(parents=True)
+    legacy_log = rev / "legacy-comp.out"
+    legacy_log.write_text("# Codex Adversarial Review\n\nHIGHEST: none\nCOMPLETION: gaps\n", encoding="utf-8")
+    (rev / "legacy-comp.out.done").write_text("0\n", encoding="utf-8")
+    (rev / "manifest.jsonl").write_text(json.dumps({
+        "ts": 1700000000, "kind": "completion", "todo": todo_rel, "section": 19,
+        "jobId": "legacy-1", "head": comp_oid, "base": base_oid,
+        "prompt_sha256": "a" * 64, "rc": 0, "pass_checked": True, "highest": "none",
+        "route": "codex-dispatch.sh", "done_file": True, "logFile": str(legacy_log),
+        "index_tree": lane_bus._clean_index_name(repo, comp_oid),
+        "worktree_sha256": "1" * 64,
+        "dirty_paths": ["README.md"], "dirty_overflow": False,
+    }) + "\n", encoding="utf-8")
+
+    # Stub companion (.mjs) at the vendored path that captures the assembled prompt and emits a clean review.
+    captured_prompt = tmp_path / "captured-prompt.txt"
+    stub = repo / "tools" / "vendor" / "codex-companion" / "scripts" / "codex-companion.mjs"
+    stub.parent.mkdir(parents=True, exist_ok=True)
+    stub.write_text(
+        "import fs from 'node:fs';\n"
+        f"fs.writeFileSync({str(captured_prompt)!r}, process.argv.slice(2).join('\\n'));\n"
+        "process.stdout.write('# Codex Adversarial Review\\n\\n"
+        "LENS plan-delivery: clean\\n"
+        "LENS record: clean\\n"
+        "LENS repair-adversarial: clean\\n"
+        "LENS repair-integration: clean\\n"
+        "HIGHEST: none\\nCOMPLETION: complete\\n');\n",
+        encoding="utf-8",
+    )
+
+    prompt = f"[review-kind: reconciliation] {todo_rel} section 19\n\nReconcile historical repair."
+    # Ignore Python bytecode in the temp repo (as the real repo's .gitignore does) so
+    # running scripts/ inside the temp repo does not dirty its working tree.
+    (repo / ".gitignore").write_text("__pycache__/\n*.pyc\n", encoding="utf-8")
+    env_base = os.environ.copy()
+    env_base.pop("REVIEW_BASE", None)
+    env_base["PYTHONDONTWRITEBYTECODE"] = "1"
+    env_base["REVIEW_HISTORICAL_RECONCILE"] = f"{comp_oid}..{repair_oid}"
+
+    # 1) Without REVIEW_BASE (and no plan receipt), must BLOCK rather than guessing comp_oid^1.
+    r_no_base = subprocess.run(
+        ["bash", str(repo / "scripts/codex-dispatch.sh"), prompt],
+        cwd=repo, env=env_base, capture_output=True, text=True, timeout=30,
+    )
+    assert r_no_base.returncode == 2
+    assert "requires REVIEW_BASE" in r_no_base.stderr
+
+    # 2) With explicit REVIEW_BASE=base_oid, admits and scopes to base_oid..repair_oid.
+    env_ok = dict(env_base, REVIEW_BASE=base_oid)
+    r_ok = subprocess.run(
+        ["bash", str(repo / "scripts/codex-dispatch.sh"), prompt],
+        cwd=repo, env=env_ok, capture_output=True, text=True, timeout=30,
+    )
+    assert r_ok.returncode == 0, f"stderr={r_ok.stderr}\nstdout={r_ok.stdout}"
+    body = captured_prompt.read_text(encoding="utf-8")
+    assert f"git diff {base_oid} {repair_oid}" in body
+    assert f"git diff {comp_oid} {repair_oid}" in body
+    assert f"git diff {base_oid} HEAD" not in body
+    assert f"git diff --cached {repair_oid}" not in body
+    # Confirm later unrelated src/kernel/ commit did NOT promote section_deep to true.
+    manifest_rows = [json.loads(line) for line in (rev / "manifest.jsonl").read_text().splitlines() if line.strip()]
+    recon_rows = [r for r in manifest_rows if r.get("kind") == "reconciliation"]
+    assert recon_rows and recon_rows[-1].get("deep") is False
+    assert head_oid != repair_oid
+
 

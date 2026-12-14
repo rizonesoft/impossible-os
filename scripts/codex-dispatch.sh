@@ -412,13 +412,25 @@ if [ "$PIN_KIND" = "1" ]; then
         git merge-base --is-ancestor "$REPAIR_FROM" "$HIST_RECON_END" 2>/dev/null \
             && git merge-base --is-ancestor "$HIST_RECON_END" "$CUR_HEAD_OID" 2>/dev/null || {
             echo "[$SELF_NAME] BLOCK -- historical reconciliation range ${HIST_BASE:0:10}..${HIST_END:0:10} is not on this history" >&2; exit 2; }
+        SECTION_START="$(python3 "$PIN_TOOL" --section-start "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl")" || {
+            echo "[$SELF_NAME] BLOCK -- where this section started could not be read (reason above)" >&2; exit 2; }
+        if [ -n "$SECTION_START" ] && ! git merge-base --is-ancestor "$SECTION_START" "$REPAIR_FROM" 2>/dev/null; then
+            SECTION_START=""
+        fi
         if [ -n "${REVIEW_BASE:-}" ]; then
             BASE_OID="$(git rev-parse --quiet --verify "${REVIEW_BASE}^{commit}" 2>/dev/null)" || {
                 echo "[$SELF_NAME] BLOCK -- REVIEW_BASE is not a commit here: $REVIEW_BASE" >&2; exit 2; }
             git merge-base --is-ancestor "$BASE_OID" "$REPAIR_FROM" 2>/dev/null || {
                 echo "[$SELF_NAME] BLOCK -- REVIEW_BASE ${BASE_OID:0:10} is not an ancestor of historical base ${REPAIR_FROM:0:10}" >&2; exit 2; }
+            if [ -n "$SECTION_START" ] && [ "$BASE_OID" != "$EMPTY_TREE_OID" ] \
+                    && ! git merge-base --is-ancestor "$BASE_OID" "$SECTION_START" 2>/dev/null; then
+                echo "[$SELF_NAME] BLOCK -- REVIEW_BASE ${BASE_OID:0:10} is past where this section started (${SECTION_START:0:10}), so its first commits would go unreviewed" >&2; exit 2
+            fi
+        elif [ -n "$SECTION_START" ]; then
+            BASE_OID="$(git rev-parse --quiet --verify "${SECTION_START}^{commit}" 2>/dev/null)" || {
+                echo "[$SELF_NAME] BLOCK -- the section's recorded start ${SECTION_START:0:10} is not a commit here" >&2; exit 2; }
         else
-            BASE_OID="$(git rev-parse --quiet --verify "${REPAIR_FROM}^1^{commit}" 2>/dev/null || printf '%s' "$REPAIR_FROM")"
+            echo "[$SELF_NAME] BLOCK -- historical reconciliation requires REVIEW_BASE=<the commit before the section's code> when no checked plan pass records the section's start" >&2; exit 2
         fi
     elif [ "$KIND" = "reconciliation" ]; then
         # A reconciliation reviews the same whole section the completion before it did: its base is that
@@ -512,9 +524,15 @@ if [ "$PIN_KIND" = "1" ]; then
     fi
     if [ "$EARLY_PLAN_CAP" != "1" ]; then
     UNTRACKED_FILE="$PATHS_FILE.untracked"
-    CAND_WORK="$(timeout -k 5 "$CANDIDATE_READ_SECS" python3 "$CAND_TOOL" prepare --base "$BASE_OID" --head "$CAND_HEAD" --exclude "$REVIEWS_DIR" \
-            --out "$PATHS_FILE" --untracked-out "$UNTRACKED_FILE")" || {
-        echo "[$SELF_NAME] BLOCK -- the working tree or the changed files of this pass could not be read (reason above)" >&2; exit 2; }
+    if [ -n "${HIST_RECON_END:-}" ]; then
+        CAND_WORK="$(timeout -k 5 "$CANDIDATE_READ_SECS" python3 "$CAND_TOOL" prepare --base "$BASE_OID" --head "$HIST_RECON_END" --exclude "$REVIEWS_DIR" \
+                --committed-only --out "$PATHS_FILE" --untracked-out "$UNTRACKED_FILE")" || {
+            echo "[$SELF_NAME] BLOCK -- the historical range or working tree of this pass could not be read (reason above)" >&2; exit 2; }
+    else
+        CAND_WORK="$(timeout -k 5 "$CANDIDATE_READ_SECS" python3 "$CAND_TOOL" prepare --base "$BASE_OID" --head "$CAND_HEAD" --exclude "$REVIEWS_DIR" \
+                --out "$PATHS_FILE" --untracked-out "$UNTRACKED_FILE")" || {
+            echo "[$SELF_NAME] BLOCK -- the working tree or the changed files of this pass could not be read (reason above)" >&2; exit 2; }
+    fi
     PIN_LENSES="$(python3 "$PIN_TOOL" --lenses "$KIND" --paths-file0 "$PATHS_FILE")" || {
         echo "[$SELF_NAME] BLOCK -- the lenses of a '$KIND' pass could not be read" >&2; exit 2; }
     # The caps bind here (after the changed paths: a kernel or boot section is on deep_pass_cap, every other on
@@ -680,9 +698,15 @@ The newest repair runs from the last reviewed candidate, $REPAIR_OID, to the rep
 $SCOPE_MARK"
         else
             FIX_FROM=""
-            PROMPT="$PROMPT
+            if [ -n "${HIST_RECON_END:-}" ]; then
+                PROMPT="$PROMPT
+
+This historical reconciliation reviews the committed section range git diff $BASE_OID $HIST_RECON_END (historical endpoint $HIST_RECON_END; every finding counts). The historical repair under review is git diff $REPAIR_OID $HIST_RECON_END, where the gaps of the completion before it were addressed. Later commits after $HIST_RECON_END up to current checkout HEAD $CAND_HEAD (plus any current index or working-tree changes) are outside this historical range and must not be reviewed as part of it."
+            else
+                PROMPT="$PROMPT
 
 This reconciliation reviews the whole section and every finding counts: git diff $BASE_OID HEAD, the index (git diff --cached $REPAIR_HEAD) and the working files against it (git diff). The newest repair, git diff $REPAIR_OID $REPAIR_HEAD, is where the gaps of the completion before it were addressed."
+            fi
             if [ -n "${RECHECK_LOG:-}" ]; then
                 PROMPT="$PROMPT
 

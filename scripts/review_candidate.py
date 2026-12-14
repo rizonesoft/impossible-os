@@ -361,13 +361,19 @@ def launch(exclude="", meta_out=""):
     return ("unknown" if head == EMPTY_TREE else head), before, digest
 
 
-def prepare(base, head, exclude=""):
+def prepare(base, head, exclude="", committed_only=False):
     """(digest, sorted covered paths, [(untracked path, note)]) from one status walk. The working tree's own
     changes are listed against `head` (the candidate); when that is HEAD and the status is clean there are
-    none to list."""
+    none to list. With `committed_only=True` (used for historical reconciliation against an earlier commit),
+    only paths changed in `base..head` are returned and untracked/current-tree edits are excluded from the
+    covered path set."""
     top = _top()
     scope = _scope(top, exclude)
     digest, current, notes, status = _read(top, scope)
+    if committed_only:
+        found = {p for p in _git(top, "diff", "--name-only", "-z", "--no-renames", base, head, *scope).split(b"\0")
+                 if p}
+        return digest, sorted(found), []
     found = {rel for rel, _note in notes}
     found.update(p for p in _git(top, "diff", "--name-only", "-z", "--no-renames", base, head, *scope).split(b"\0")
                  if p)
@@ -401,6 +407,7 @@ def main(argv=None):
     p.add_argument("--exclude", default="")
     p.add_argument("--out", required=True)
     p.add_argument("--untracked-out", required=True)
+    p.add_argument("--committed-only", action="store_true", default=False)
     args = parser.parse_args(argv)
     try:
         if args.cmd == "snapshot":
@@ -409,7 +416,9 @@ def main(argv=None):
         if args.cmd == "launch":
             print(*launch(args.exclude, args.meta_out))
             return 0
-        digest, covered, notes = prepare(args.base, args.head, args.exclude)
+        digest, covered, notes = prepare(
+            args.base, args.head, args.exclude, committed_only=args.committed_only,
+        )
         with open(args.out, "wb") as f:
             f.write(b"".join(c + b"\0" for c in covered))
         with open(args.untracked_out, "w", encoding="utf-8") as f:
