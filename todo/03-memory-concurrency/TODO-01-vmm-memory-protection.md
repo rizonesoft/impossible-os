@@ -148,6 +148,13 @@ Change page permissions on an existing mapping -- essential for W^X policy, JIT 
   - P3, plan pass at `d42b8b21c`, `src/kernel/test/test_vmm.c:1351-1359`
   - Recommendation: Construct a valid image with a separate executable entry section and deferred RW BSS section, update the layout offsets and run the registered MM test through all assertions.
 
+- [ ] First-touch claim release enables interrupts and leaks DISPATCH_LEVEL
+  - P1, plan pass at `abef8dd89`, `src/kernel/pe.c:894-898`
+  - Recommendation: Release the lock with spin_unlock_irqrestore using the saved flags with IF cleared, preserving the original flags separately for local_irq_restore after releasing the claim. Verify IRQL and IF preservation on success and allocation failure, and exercise same-CPU contention.
+- [ ] Deferred run fragmentation permanently prevents subsequent PE protection changes
+  - P2, plan pass at `abef8dd89`, `src/kernel/pe.c:637-645`
+  - Recommendation: Compute the actual split requirement for the requested interval, coalesce adjacent equal-permission runs, and support larger fragmented images with appropriately sized storage. Add a regression that fragments a large BSS, restores it uniformly and then protects an unrelated backed page.
+
 ## 2. W^X Enforcement
 
 Disallow write-and-execute simultaneously on any mapping. Enforced in the VMM so no user-mode or kernel path can bypass it -- a hard kernel-level security invariant.

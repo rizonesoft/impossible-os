@@ -1319,16 +1319,19 @@ static int test_pe_old_prot_cb(void *ctx, uint64_t old_prot)
 static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
 {
     /* Minimal valid PE32+ image with executable .text (RVA 0x1000, 1 page) and
-     * deferred RW .bss (RVA 0x2000, 2 pages = 8 KiB) at an unused 4 GiB+
+     * deferred RW .bss (RVA 0x2000, 400 pages = 0x190000) at an unused 4 GiB+
      * preferred base to verify deferred PE BSS protection changes before first
-     * touch, atomic multi-page PE rollback on shootdown failure, and MAP_FIXED
-     * refusal over live PE images. */
+     * touch, IRQL preservation on first-touch backing, atomic multi-page PE
+     * rollback on shootdown failure, >170-run BSS fragmentation + uniform
+     * coalescing + unrelated .text protect, and MAP_FIXED overlap refusal. */
     static uint8_t img[1024];
     const uint64_t img_base = 0x0000000180000000ULL;
     const uint64_t text_va  = img_base + 0x1000ULL;
     const uint64_t bss_va   = img_base + 0x2000ULL;
+    const uint32_t bss_pages = 400u;
     uint64_t entry = 0, old_prot = 0;
-    uint64_t ro_flags = 0, rw_flags = 0;
+    uint64_t ro_flags = 0, rw_flags = 0, rx_flags = 0;
+    uint32_t pg;
     int rc;
 
     memset(img, 0, sizeof(img));
@@ -1349,7 +1352,7 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
     memcpy(img + 0x58 + 24, &img_base, sizeof(img_base));
     img[0x58 + 32] = 0x00; img[0x58 + 33] = 0x10; /* SectionAlignment = 0x1000 */
     img[0x58 + 36] = 0x00; img[0x58 + 37] = 0x02; /* FileAlignment = 0x200 */
-    img[0x58 + 56] = 0x00; img[0x58 + 57] = 0x40; /* SizeOfImage = 0x4000 */
+    img[0x58 + 56] = 0x00; img[0x58 + 57] = 0x20; img[0x58 + 58] = 0x19; /* SizeOfImage = 0x192000 */
     img[0x58 + 60] = 0x00; img[0x58 + 61] = 0x02; /* SizeOfHeaders = 0x200 */
     img[0x58 + 68] = 0x03;                        /* Subsystem = WINDOWS_CUI */
     /* Section 0 header at 0x148: ".text", VirtualSize=0x1000, VirtualAddress=0x1000,
@@ -1361,10 +1364,10 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
     img[0x148 + 20] = 0x00; img[0x148 + 21] = 0x02; /* PointerToRawData = 0x200 */
     img[0x148 + 36] = 0x20; img[0x148 + 39] = 0x60; /* 0x60000020 */
     img[0x200] = 0xC3; /* ret */
-    /* Section 1 header at 0x170: ".bss", VirtualSize=0x2000, VirtualAddress=0x2000,
+    /* Section 1 header at 0x170: ".bss", VirtualSize=0x190000 (400 pages), VirtualAddress=0x2000,
      * SizeOfRawData=0, PointerToRawData=0, Characteristics=RW|UNINIT(0xC0000080) */
     memcpy(img + 0x170, ".bss", 4);
-    img[0x170 + 8]  = 0x00; img[0x170 + 9]  = 0x20; /* VirtualSize = 0x2000 */
+    img[0x170 + 8]  = 0x00; img[0x170 + 9]  = 0x00; img[0x170 + 10] = 0x19; /* VirtualSize = 0x190000 */
     img[0x170 + 12] = 0x00; img[0x170 + 13] = 0x20; /* VirtualAddress = 0x2000 */
     img[0x170 + 36] = 0x80; img[0x170 + 39] = 0xC0; /* 0xC0000080 */
 
@@ -1386,6 +1389,7 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
     TEST_ASSERT_EQ(vmm_query_pte_raw(bss_va), 0ULL, "BSS page 0 unbacked before protect");
     TEST_ASSERT_EQ(vmm_prot_to_flags(PROT_READ, &ro_flags), 0, "PROT_READ flags");
     TEST_ASSERT_EQ(vmm_prot_to_flags(PROT_READ | PROT_WRITE, &rw_flags), 0, "PROT_RW flags");
+    TEST_ASSERT_EQ(vmm_prot_to_flags(PROT_READ | PROT_EXEC, &rx_flags), 0, "PROT_RX flags");
     TEST_ASSERT_EQ(pe_protect_range(vmm_active_root(), bss_va, 1u, ro_flags,
                                     test_pe_old_prot_cb, &old_prot),
                    PE_PROT_OK, "pe_protect_range updated deferred BSS page 0 to RO");
@@ -1428,6 +1432,23 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
                    "first-touch fault on deferred PROT_NONE BSS page 1 is DENIED");
     TEST_ASSERT_EQ(vmm_query_pte_raw(bss_va + VMM_PAGE_SIZE), 0ULL,
                    "deferred PROT_NONE BSS page 1 allocated no frame");
+
+    /* 5) Fragment deferred BSS past the 4 KiB kmalloc run-table threshold
+     * (>170 runs), uniformly restore the full BSS (coalescing back to 1 run),
+     * then protect the unrelated backed .text page cleanly. */
+    for (pg = 2u; pg < bss_pages; pg += 2u) {
+        TEST_ASSERT_EQ(pe_protect_range(vmm_active_root(),
+                                        bss_va + (uint64_t)pg * VMM_PAGE_SIZE,
+                                        1u, ro_flags,
+                                        (int (*)(void *, uint64_t))0, (void *)0),
+                       PE_PROT_OK, "fragmented deferred BSS single-page protect succeeded");
+    }
+    TEST_ASSERT_EQ(pe_protect_range(vmm_active_root(), bss_va, (uint64_t)bss_pages,
+                                    rw_flags, (int (*)(void *, uint64_t))0, (void *)0),
+                   PE_PROT_OK, "uniform restore over fragmented BSS succeeded");
+    TEST_ASSERT_EQ(pe_protect_range(vmm_active_root(), text_va, 1u, rx_flags,
+                                    (int (*)(void *, uint64_t))0, (void *)0),
+                   PE_PROT_OK, "protecting unrelated backed .text page succeeded after fragmentation");
 
     pe_unload(img_base);
     TEST_ASSERT_EQ(pe_overlaps_range(vmm_active_root(), img_base, VMM_PAGE_SIZE), 0,

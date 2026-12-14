@@ -297,6 +297,8 @@ typedef struct pe_active_image {
     uint64_t     base;
     uint32_t     mapped_size;
     pe_dz_run_t *dz_runs;
+    uintptr_t    dz_pmm_phys;
+    uint64_t     dz_pmm_pages;
     uint32_t     dz_count;
     uint32_t     dz_cap;
     uintptr_t    root;       /* the address space it is loaded in; 0 = a span only claimed */
@@ -308,6 +310,29 @@ typedef struct pe_active_image {
     uint8_t      unloading;
     uint8_t      prot_busy;
 } pe_active_image_t;
+
+static pe_dz_run_t *pe_dz_alloc_runs(uint32_t cap, uintptr_t *phys_out,
+                                     uint64_t *pages_out)
+{
+    uint64_t bytes = (uint64_t)cap * sizeof(pe_dz_run_t);
+    *phys_out = 0;
+    *pages_out = 0;
+    if (cap == 0 || bytes / sizeof(pe_dz_run_t) != cap)
+        return (pe_dz_run_t *)0;
+    if (bytes <= 4096ULL)
+        return (pe_dz_run_t *)kmalloc(bytes); /* kmalloc OK: <= 4 KiB; > 4 KiB uses PMM */
+    return (pe_dz_run_t *)pmm_alloc_pages_hhdm(bytes, phys_out, pages_out);
+}
+
+static void pe_dz_free_runs(pe_dz_run_t *runs, uintptr_t phys, uint64_t pages)
+{
+    if (!runs)
+        return;
+    if (phys != 0 && pages != 0)
+        pmm_free_contiguous(phys, pages);
+    else
+        kfree(runs);
+}
 
 static pe_active_image_t s_pe_images[PE_MAX_ACTIVE_IMAGES];
 static spinlock_t        s_pe_lock = SPINLOCK_INIT;
@@ -341,6 +366,8 @@ static void pe_slot_clear(uint32_t i)
 void pe_root_gone(uintptr_t root)
 {
     pe_dz_run_t *runs[PE_MAX_ACTIVE_IMAGES];
+    uintptr_t    phys[PE_MAX_ACTIVE_IMAGES];
+    uint64_t     pages[PE_MAX_ACTIVE_IMAGES];
     uint64_t rflags;
     uint32_t i, n = 0;
 
@@ -350,14 +377,18 @@ void pe_root_gone(uintptr_t root)
     spin_lock_irqsave(&s_pe_lock, &rflags);
     for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
         if (s_pe_images[i].in_use && s_pe_images[i].root == root) {
-            if (s_pe_images[i].dz_runs)
-                runs[n++] = s_pe_images[i].dz_runs;
+            if (s_pe_images[i].dz_runs) {
+                runs[n]  = s_pe_images[i].dz_runs;
+                phys[n]  = s_pe_images[i].dz_pmm_phys;
+                pages[n] = s_pe_images[i].dz_pmm_pages;
+                n++;
+            }
             pe_slot_clear(i);
         }
     }
     spin_unlock_irqrestore(&s_pe_lock, rflags);
     for (i = 0; i < n; i++)
-        kfree(runs[i]);
+        pe_dz_free_runs(runs[i], phys[i], pages[i]);
 }
 
 int pe_root_clone(uintptr_t src, uintptr_t dst)
@@ -368,6 +399,8 @@ int pe_root_clone(uintptr_t src, uintptr_t dst)
     dst &= PTE_ADDR_MASK;
     for (i = 0; ; i++) {
         pe_dz_run_t *runs = (pe_dz_run_t *)0;
+        uintptr_t runs_phys = 0;
+        uint64_t runs_pages = 0;
         const pe_active_image_t *img;
         uint64_t rflags;
         uint32_t count;
@@ -384,7 +417,7 @@ int pe_root_clone(uintptr_t src, uintptr_t dst)
         count = img->dz_count;
         spin_unlock_irqrestore(&s_pe_lock, rflags);
         if (count) {
-            runs = (pe_dz_run_t *)kmalloc((uint64_t)count * sizeof(*runs));
+            runs = pe_dz_alloc_runs(count, &runs_phys, &runs_pages);
             if (!runs)
                 return -1;
         }
@@ -401,6 +434,8 @@ int pe_root_clone(uintptr_t src, uintptr_t dst)
             if (count)
                 memcpy(runs, img->dz_runs, (uint64_t)count * sizeof(*runs));
             s_pe_images[to].dz_runs = runs;
+            s_pe_images[to].dz_pmm_phys = runs_phys;
+            s_pe_images[to].dz_pmm_pages = runs_pages;
             s_pe_images[to].dz_count = count;
             s_pe_images[to].dz_cap = count;
             s_pe_images[to].in_use = 1;
@@ -408,8 +443,7 @@ int pe_root_clone(uintptr_t src, uintptr_t dst)
         }
         spin_unlock_irqrestore(&s_pe_lock, rflags);
         if (rc != 0) {
-            if (runs)
-                kfree(runs);
+            pe_dz_free_runs(runs, runs_phys, runs_pages);
             return -1;
         }
     }
@@ -465,9 +499,38 @@ int pe_overlaps_range(uintptr_t root, uintptr_t base, uint64_t size)
     return hit;
 }
 
-/* Split/update sorted disjoint `dz_runs` in `img` for [base, end) -> new_flags.
- * Caller holds s_pe_lock and guarantees `img->dz_count + 2 <= img->dz_cap`
- * whenever `img->dz_count > 0`. */
+/* Compute exact extra dz_run slots required to apply [base, end) -> new_flags
+ * before coalescing. Returns 0 when no run splits (e.g. .text or full-run
+ * uniform restore). Caller holds s_pe_lock. */
+static uint32_t pe_dz_extra_splits_locked(const pe_active_image_t *img,
+                                          uint64_t base, uint64_t end,
+                                          uint64_t new_flags)
+{
+    uint32_t i, extra = 0;
+    if (!img->dz_runs || img->dz_count == 0)
+        return 0;
+    for (i = 0; i < img->dz_count; i++) {
+        pe_dz_run_t r = img->dz_runs[i];
+        uint64_t ov_lo, ov_hi;
+        if (r.end <= base)
+            continue;
+        if (r.start >= end)
+            break;
+        if (r.flags == new_flags)
+            continue;
+        ov_lo = (r.start > base) ? r.start : base;
+        ov_hi = (r.end < end) ? r.end : end;
+        if (ov_lo > r.start)
+            extra++;
+        if (ov_hi < r.end)
+            extra++;
+    }
+    return extra;
+}
+
+/* Split/update sorted disjoint `dz_runs` in `img` for [base, end) -> new_flags,
+ * then coalesce adjacent equal-permission runs. Caller holds s_pe_lock and
+ * guarantees `img->dz_count + pe_dz_extra_splits_locked(...) <= img->dz_cap`. */
 static void pe_dz_apply_protect_locked(pe_active_image_t *img, uint64_t base,
                                        uint64_t end, uint64_t new_flags)
 {
@@ -530,6 +593,20 @@ static void pe_dz_apply_protect_locked(pe_active_image_t *img, uint64_t base,
             img->dz_count += 2u;
             i += 3u;
         }
+    }
+    /* Coalesce adjacent equal-permission runs so uniform restores shrink the
+     * table back down instead of accumulating permanent fragmentation. */
+    if (img->dz_count > 1u) {
+        uint32_t out = 1u;
+        for (i = 1u; i < img->dz_count; i++) {
+            if (img->dz_runs[out - 1u].end == img->dz_runs[i].start &&
+                img->dz_runs[out - 1u].flags == img->dz_runs[i].flags) {
+                img->dz_runs[out - 1u].end = img->dz_runs[i].end;
+            } else {
+                img->dz_runs[out++] = img->dz_runs[i];
+            }
+        }
+        img->dz_count = out;
     }
 }
 
@@ -628,36 +705,45 @@ int pe_protect_range(uintptr_t root, uintptr_t base, uint64_t pages,
         goto out_release;
     }
 
-    /* Ensure dz_runs has headroom for up to 2 split segments before mutating. */
+    /* Grow dz_runs only by the exact split headroom needed for [base, end).
+     * Uses kmalloc <= 4 KiB and pmm_alloc_pages_hhdm above 4 KiB so large
+     * fragmented BSS regions never hit a fixed 4 KiB ceiling. */
     {
         uint32_t need_cap = 0;
         pe_dz_run_t *new_runs = (pe_dz_run_t *)0;
         pe_dz_run_t *old_runs = (pe_dz_run_t *)0;
+        uintptr_t new_phys = 0, old_phys = 0;
+        uint64_t new_pages = 0, old_pages = 0;
         spin_lock_irqsave(&s_pe_lock, &rflags);
-        if (s_pe_images[slot].dz_count > 0 &&
-            s_pe_images[slot].dz_count + 2u > s_pe_images[slot].dz_cap)
-            need_cap = s_pe_images[slot].dz_cap + 4u;
+        {
+            uint32_t extra = pe_dz_extra_splits_locked(&s_pe_images[slot],
+                                                       base, end, eff_flags);
+            if (extra > 0 && s_pe_images[slot].dz_count + extra > s_pe_images[slot].dz_cap) {
+                uint32_t doubled = s_pe_images[slot].dz_cap ? (s_pe_images[slot].dz_cap * 2u) : 8u;
+                uint32_t required = s_pe_images[slot].dz_count + extra;
+                need_cap = (doubled > required) ? doubled : (required + 4u);
+            }
+        }
         spin_unlock_irqrestore(&s_pe_lock, rflags);
         if (need_cap > 0) {
-            if ((uint64_t)need_cap * sizeof(pe_dz_run_t) > 4096ULL) {
-                rc = PE_PROT_NOMEM;
-                goto out_release;
-            }
-            new_runs = (pe_dz_run_t *)kmalloc((uint64_t)need_cap * sizeof(pe_dz_run_t));
+            new_runs = pe_dz_alloc_runs(need_cap, &new_phys, &new_pages);
             if (!new_runs) {
                 rc = PE_PROT_NOMEM;
                 goto out_release;
             }
             spin_lock_irqsave(&s_pe_lock, &rflags);
-            old_runs = s_pe_images[slot].dz_runs;
+            old_runs  = s_pe_images[slot].dz_runs;
+            old_phys  = s_pe_images[slot].dz_pmm_phys;
+            old_pages = s_pe_images[slot].dz_pmm_pages;
             if (old_runs && s_pe_images[slot].dz_count > 0)
                 memcpy(new_runs, old_runs,
                        (uint64_t)s_pe_images[slot].dz_count * sizeof(pe_dz_run_t));
-            s_pe_images[slot].dz_runs = new_runs;
-            s_pe_images[slot].dz_cap  = need_cap;
+            s_pe_images[slot].dz_runs      = new_runs;
+            s_pe_images[slot].dz_pmm_phys  = new_phys;
+            s_pe_images[slot].dz_pmm_pages = new_pages;
+            s_pe_images[slot].dz_cap       = need_cap;
             spin_unlock_irqrestore(&s_pe_lock, rflags);
-            if (old_runs)
-                kfree(old_runs);
+            pe_dz_free_runs(old_runs, old_phys, old_pages);
         }
     }
 
@@ -894,7 +980,9 @@ static int pe_ensure_page_backed_pinned(uint64_t page_va, int slot,
             s_pe_images[slot].backing_pages[free_i] = page_va;
             claim = free_i;
             saved_rflags = rflags;
-            spin_unlock(&s_pe_lock);
+            /* Restore saved IRQL (e.g. PASSIVE_LEVEL) while keeping IF=0 so
+             * this CPU cannot be preempted while holding backing_pages[claim]. */
+            spin_unlock_irqrestore(&s_pe_lock, rflags & ~0x200ULL);
             break;
         }
         spin_unlock_irqrestore(&s_pe_lock, rflags);
@@ -1352,13 +1440,18 @@ void pe_unload(uint64_t image_base)
     }
 
     /* Phase 4: release the reservation slot and free its demand-zero table. */
-    spin_lock_irqsave(&s_pe_lock, &rflags);
-    runs = s_pe_images[slot].dz_runs;
-    pe_slot_clear((uint32_t)slot);
-    spin_unlock_irqrestore(&s_pe_lock, rflags);
+    {
+        uintptr_t runs_phys;
+        uint64_t runs_pages;
+        spin_lock_irqsave(&s_pe_lock, &rflags);
+        runs       = s_pe_images[slot].dz_runs;
+        runs_phys  = s_pe_images[slot].dz_pmm_phys;
+        runs_pages = s_pe_images[slot].dz_pmm_pages;
+        pe_slot_clear((uint32_t)slot);
+        spin_unlock_irqrestore(&s_pe_lock, rflags);
 
-    if (runs)
-        kfree(runs);
+        pe_dz_free_runs(runs, runs_phys, runs_pages);
+    }
 }
 
 /* ---- Section loader ------------------------------------------------
