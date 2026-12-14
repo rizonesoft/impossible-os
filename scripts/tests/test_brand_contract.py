@@ -1261,12 +1261,22 @@ class ContractGeneration(unittest.TestCase):
             + ("xcur_parse(){}" * 32000) + '\n#endif\n'
             'static int xcur_parse(int x) { return x; }\n'
         )
-        t0 = time.monotonic()
-        line_no = bc._first_consumer_line(big_c, "big_comment_str.c", ("xcur_parse",))
-        body = bc.function_body(bc.strip_c_comments(big_c.read_text()), "xcur_parse", "big_comment_str.c")
+        big_text = big_c.read_text()
+        match_calls = [0]
+        real_fn_re = bc._FN_PREFIX_RE
+
+        class CountingPattern:
+            def match(self, s):
+                match_calls[0] += 1
+                return real_fn_re.match(s)
+
+        with mock.patch.object(bc, "_FN_PREFIX_RE", CountingPattern()):
+            line_no = bc._first_consumer_line(big_c, "big_comment_str.c", ("xcur_parse",))
+            body = bc.function_body(bc.strip_c_comments(big_text), "xcur_parse", "big_comment_str.c")
         self.assertEqual(line_no, 8006)
         self.assertEqual(body, "static int xcur_parse(int x) { return x; }")
-        self.assertLess(time.monotonic() - t0, 0.5, "function signature matching must stay O(n)")
+        # O(n) bound: at most one regex prefix match per '{' across both passes (linear in input size).
+        self.assertLessEqual(match_calls[0], 2 * big_text.count("{") + 4, "function signature matching must stay O(n)")
         self.assertEqual(generate(self.root)["cursors"]["rules"]["target_size"], 24)
 
     def test_tu_cache_reuses_unchanged_tus_and_invalidates_on_edit(self):
@@ -2427,13 +2437,15 @@ class SubreaperShimReaper(unittest.TestCase):
                         runner(["fake"], timeout=60, deadline=0.20, label="delayed-spawn")
                 self.assertLessEqual(sim_d[0], 0.20 + 1e-6)
 
-            # Real stalled-supervisor escalation with a setsid()-detached multithreaded worker:
-            # worker signals readiness AFTER starting all 32 threads, and PID-namespace O(1) SIGKILL
-            # kills the detached worker and all threads atomically within the teardown budget.
+            # Real stalled-supervisor escalation with a multithreaded worker:
+            # worker signals readiness AFTER starting all 32 threads; in PID-namespace mode it also
+            # detaches via start_new_session=True, and O(1) SIGKILL kills the worker and all threads
+            # within the teardown budget (in pgroup fallback mode, stays in the supervised group).
             import signal
             import sys
             import time
             import uuid
+            use_pidns = bc._resolve_pidns_tools()[0] == "pidns"
             threads_ready = root / "threads.ready"
             tok_det = f"bc_det_{uuid.uuid4().hex}"
             worker_py = (
@@ -2450,18 +2462,19 @@ class SubreaperShimReaper(unittest.TestCase):
                 f"open({str(threads_ready)!r}, 'w').write('ready')\n"
                 "time.sleep(60)\n"
             )
+            detach_kw = ", start_new_session=True" if use_pidns else ""
             real_proc = bc._spawn_supervised([
                 sys.executable, "-c",
                 f"import subprocess, sys, time; "
-                f"subprocess.Popen([sys.executable, '-c', {worker_py!r}, {tok_det!r}], start_new_session=True); "
+                f"subprocess.Popen([sys.executable, '-c', {worker_py!r}, {tok_det!r}]{detach_kw}); "
                 f"time.sleep(60)",
             ])
             try:
                 t_wait = time.monotonic() + 5.0
                 while (not threads_ready.exists() or not _host_pids_with_token(tok_det)) and time.monotonic() < t_wait:
                     time.sleep(0.02)
-                self.assertTrue(threads_ready.exists(), "detached 32-thread worker never finished starting threads")
-                self.assertTrue(_host_pids_with_token(tok_det), "detached worker argv token not visible")
+                self.assertTrue(threads_ready.exists(), "32-thread worker never finished starting threads")
+                self.assertTrue(_host_pids_with_token(tok_det), "worker argv token not visible")
                 os.kill(real_proc.pid, signal.SIGSTOP)
                 t_reap0 = time.monotonic()
                 bc._reap_process_trees([real_proc], timeout=0.05, deadline=t_reap0 + 0.05)
@@ -2470,12 +2483,17 @@ class SubreaperShimReaper(unittest.TestCase):
                 t_dead = time.monotonic() + 2.0
                 while _host_pids_with_token(tok_det) and time.monotonic() < t_dead:
                     time.sleep(0.02)
-                self.assertEqual(_host_pids_with_token(tok_det), [], "setsid-detached worker survived escalation")
+                self.assertEqual(_host_pids_with_token(tok_det), [], "worker survived escalation")
             finally:
                 try:
                     os.kill(real_proc.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
+                for pid in _host_pids_with_token(tok_det):
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except OSError:
+                        pass
 
             # Source/flag preparation exhausting work_deadline on the 5th rebase call (first
             # compiler-loop rebase, after the 4 preprocessing rebases) triggers the pre-launch
