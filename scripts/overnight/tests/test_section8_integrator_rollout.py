@@ -1257,23 +1257,25 @@ def test_stale_successful_probe_invalidated_by_subsequent_replay_lookup_failure(
     now = time.time()
     flaky_base = "d" * 40
 
-    handoffs = {
-        "h-flaky": {
-            "id": "h-flaky", "state": "landed", "base_sha": base_sha, "head_sha": base_sha,
+    handoffs = {}
+    records = []
+    for i in range(1, 7):
+        hid = f"h-flaky-{i}"
+        handoffs[hid] = {
+            "id": hid, "state": "landed", "base_sha": base_sha, "head_sha": base_sha,
             "commits": [base_sha], "pre_integration_main_sha": flaky_base,
-            "todo_file": "todo/t.md", "section": 1, "created_at": 1.0,
-        },
-    }
-    records = [
-        {"at": 100.0, "handoff": "h-flaky", "head_sha": base_sha, "base": "a" * 40,
-         "members": ["h-flaky"], "solo": True, "verdict": "land", "reason": "checks green"},
-    ]
-    for _ in range(integrate.REPLAY_MAX_ATTEMPTS):
+            "todo_file": "todo/t.md", "section": i, "created_at": float(i),
+        }
         records.append({
-            "at": now - 10.0, "handoff": "h-flaky", "head_sha": base_sha, "base": flaky_base,
-            "members": ["h-flaky"], "solo": True, "verdict": "inconclusive",
-            "reason": "decision base lookup timed out", "verifier_rev": integrate.SHADOW_VERIFIER_REV,
+            "at": 100.0 + i, "handoff": hid, "head_sha": base_sha, "base": "a" * 40,
+            "members": [hid], "solo": True, "verdict": "land", "reason": "checks green",
         })
+        for _ in range(integrate.REPLAY_MAX_ATTEMPTS):
+            records.append({
+                "at": now - 10.0, "handoff": hid, "head_sha": base_sha, "base": flaky_base,
+                "members": [hid], "solo": True, "verdict": "inconclusive",
+                "reason": "decision base lookup timed out", "verifier_rev": integrate.SHADOW_VERIFIER_REV,
+            })
     integrate.write_ledger(state, records)
 
     orig_git = integrate.git
@@ -1306,4 +1308,4 @@ def test_stale_successful_probe_invalidated_by_subsequent_replay_lookup_failure(
     assert integrate._step(ns, state, primary) == 0
     out2 = json.loads(capsys.readouterr().out)
     assert replay_timeouts == 1
-    assert out2["replay_backoff"]["h-flaky"]["status"] == "exhausted"
+    assert out2["replay_backoff"]["h-flaky-1"]["status"] == "exhausted"

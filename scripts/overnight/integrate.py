@@ -4234,7 +4234,10 @@ def _step(args, state: Path, repo: Path) -> int:
             made: list[dict] = []
             if ready:
                 made.extend(cycle.run(ready))
+            failed_bases: set[str] = set()
             for _key, uh, ubase_s, force_reeval, sup_at in eligible[:BATCH_MAX]:
+                if ubase_s in failed_bases:
+                    continue
                 replayed = cycle.replay_on_base(uh, ubase_s, force_reeval=force_reeval, supersedes=sup_at)
                 made.extend(replayed)
                 if any(
@@ -4242,6 +4245,7 @@ def _step(args, state: Path, repo: Path) -> int:
                     and o.get("reason") in ("decision base commit not found", "decision base lookup timed out")
                     for o in replayed
                 ):
+                    failed_bases.add(ubase_s)
                     probe_cache[ubase_s] = {"at": time.time(), "found": False}
                     try:
                         lanes._atomic_write(probe_cache_path, json.dumps(probe_cache, sort_keys=True))
