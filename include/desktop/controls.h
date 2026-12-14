@@ -251,6 +251,10 @@ int ctrl_is_focusable(const struct control *c);
  * every create, destroy, focus, enable, text, scroll, or metadata change. */
 uint32_t ctrl_get_revision(void);
 
+/* Generation-bound per-window control mutation revision (validates single-window
+ * UIA refreshes without unrelated third-window activity invalidating them). */
+uint32_t ctrl_get_window_revision(int window_handle, uint32_t window_gen);
+
 /* Read-only per-window focus claim revision (incremented on every explicit focus
  * assignment or focusable control click in that window, without disturbing WM's
  * queued-input focus revision when focused_id is unchanged). */

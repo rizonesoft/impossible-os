@@ -40,6 +40,8 @@
 #define UIA_INIT_READY        2
 
 #define UIA_ID_MAP_CAP        4096u /* > 2 * UI_ACCESS_MAX_NODES: simultaneous full replacement fits */
+#define UIA_ID_HASH_CAP       8192u /* power of two = 2 * UIA_ID_MAP_CAP for O(1) identity lookup */
+#define UIA_ID_HASH_MASK      (UIA_ID_HASH_CAP - 1u)
 #define UIA_STAGE_HASH_CAP    2048u /* power of two > UI_ACCESS_MAX_NODES (1280) */
 #define UIA_STAGE_HASH_MASK   (UIA_STAGE_HASH_CAP - 1u)
 
@@ -59,6 +61,7 @@ typedef struct {
     uint8_t                     deferred_remove;
     uint8_t                     pending_replace;
     uint32_t                    in_flight;
+    uint32_t                    drain_waiters;
     uint32_t                    reg_gen;
     int32_t                     window_handle;
     uint32_t                    window_gen;
@@ -104,13 +107,19 @@ typedef struct {
     ui_node_t           stage_nodes[UI_ACCESS_MAX_NODES];
     uia_custom_meta_t   node_meta[UI_ACCESS_MAX_NODES];
     uia_custom_meta_t   stage_meta[UI_ACCESS_MAX_NODES];
+    int16_t             live_last_child[UI_ACCESS_MAX_NODES];
     int16_t             stage_last_child[UI_ACCESS_MAX_NODES];
+    ui_node_id_t        live_hash_id[UIA_STAGE_HASH_CAP];
+    int16_t             live_hash_slot[UIA_STAGE_HASH_CAP];
     ui_node_id_t        stage_hash_id[UIA_STAGE_HASH_CAP];
     int16_t             stage_hash_slot[UIA_STAGE_HASH_CAP];
-    ui_node_id_t        live_hash_id[UIA_STAGE_HASH_CAP];
-    uint8_t             live_hash_used[UIA_STAGE_HASH_CAP];
+    int16_t             stage_win_slot[WM_MAX_WINDOWS];
+    uint32_t            live_alloc_cursor;
+    uint32_t            stage_alloc_cursor;
     uia_id_entry_t      id_map[UIA_ID_MAP_CAP];
+    int16_t             id_hash_slot[UIA_ID_HASH_CAP];
     uint8_t             id_map_pinned[UIA_ID_MAP_CAP];
+    uint32_t            id_map_free_cursor;
     uint32_t            id_map_scan_cursor;
     uia_text_provider_t text_providers[UI_ACCESS_MAX_TEXT_PROVIDERS];
     uia_win_stage_t     stage_wins[WM_MAX_WINDOWS];
@@ -187,7 +196,117 @@ static void uia_format_window_fallback_name(int32_t handle, char *out, uint32_t 
     out[p] = '\0';
 }
 
-/* ---- Stage O(1) index helpers (caller holds s_uia_lock) ---- */
+static void uia_id_hash_clear_locked(void)
+{
+    uint32_t i;
+
+    for (i = 0; i < UIA_ID_HASH_CAP; i++)
+        s_uia->id_hash_slot[i] = -1;
+    s_uia->id_map_free_cursor = 0u;
+    s_uia->id_map_scan_cursor = 0u;
+}
+
+static uint32_t uia_id_key_hash(ui_owner_kind_t kind, int32_t wh, uint32_t wgen,
+                                int32_t item_id, uint32_t item_gen)
+{
+    uint32_t h = ((uint32_t)kind * 2654435761u) ^
+                 ((uint32_t)wh * 2246822519u) ^
+                 (wgen * 3266489917u) ^
+                 ((uint32_t)item_id * 668265263u) ^
+                 (item_gen * 374761393u);
+    h ^= h >> 16;
+    h *= 0x7FEB352Du;
+    h ^= h >> 15;
+    return h & UIA_ID_HASH_MASK;
+}
+
+static int uia_id_hash_find_locked(ui_owner_kind_t kind, int32_t wh, uint32_t wgen,
+                                   int32_t item_id, uint32_t item_gen)
+{
+    uint32_t idx = uia_id_key_hash(kind, wh, wgen, item_id, item_gen);
+    uint32_t step;
+
+    for (step = 0; step < UIA_ID_HASH_CAP; step++) {
+        uint32_t pos = (idx + step) & UIA_ID_HASH_MASK;
+        int16_t slot = s_uia->id_hash_slot[pos];
+        const uia_id_entry_t *e;
+        if (slot < 0)
+            return -1;
+        e = &s_uia->id_map[slot];
+        if (e->in_use &&
+            e->owner_kind == kind &&
+            e->window_handle == wh &&
+            e->window_gen == wgen &&
+            e->item_id == item_id &&
+            e->item_gen == item_gen) {
+            return (int)slot;
+        }
+    }
+    return -1;
+}
+
+static void uia_id_hash_insert_locked(int map_slot)
+{
+    const uia_id_entry_t *e = &s_uia->id_map[map_slot];
+    uint32_t idx = uia_id_key_hash(e->owner_kind, e->window_handle, e->window_gen,
+                                   e->item_id, e->item_gen);
+    uint32_t step;
+
+    for (step = 0; step < UIA_ID_HASH_CAP; step++) {
+        uint32_t pos = (idx + step) & UIA_ID_HASH_MASK;
+        if (s_uia->id_hash_slot[pos] < 0 || s_uia->id_hash_slot[pos] == (int16_t)map_slot) {
+            s_uia->id_hash_slot[pos] = (int16_t)map_slot;
+            return;
+        }
+    }
+}
+
+/* Shift-delete open-addressing removal so zero tombstones ever accumulate. */
+static void uia_id_hash_remove_locked(int map_slot)
+{
+    const uia_id_entry_t *e = &s_uia->id_map[map_slot];
+    uint32_t idx = uia_id_key_hash(e->owner_kind, e->window_handle, e->window_gen,
+                                   e->item_id, e->item_gen);
+    uint32_t step;
+    uint32_t hole = UIA_ID_HASH_CAP;
+
+    for (step = 0; step < UIA_ID_HASH_CAP; step++) {
+        uint32_t pos = (idx + step) & UIA_ID_HASH_MASK;
+        int16_t s = s_uia->id_hash_slot[pos];
+        if (s < 0)
+            return;
+        if (s == (int16_t)map_slot) {
+            hole = pos;
+            break;
+        }
+    }
+    if (hole >= UIA_ID_HASH_CAP)
+        return;
+
+    for (;;) {
+        uint32_t scan = (hole + 1u) & UIA_ID_HASH_MASK;
+        uint32_t moved = 0u;
+        while (s_uia->id_hash_slot[scan] >= 0) {
+            int16_t ss = s_uia->id_hash_slot[scan];
+            const uia_id_entry_t *se = &s_uia->id_map[ss];
+            uint32_t shome = uia_id_key_hash(se->owner_kind, se->window_handle, se->window_gen,
+                                             se->item_id, se->item_gen);
+            if (((hole - shome) & UIA_ID_HASH_MASK) < ((scan - shome) & UIA_ID_HASH_MASK)) {
+                s_uia->id_hash_slot[hole] = ss;
+                hole = scan;
+                moved = 1u;
+                break;
+            }
+            scan = (scan + 1u) & UIA_ID_HASH_MASK;
+        }
+        if (!moved) {
+            s_uia->id_hash_slot[hole] = -1;
+            return;
+        }
+    }
+}
+
+/* ---- Live & Stage O(1) ID->slot hash + tail helpers (caller holds s_uia_lock) ---- */
 
 static uint32_t uia_hash_id(ui_node_id_t id)
 {
@@ -196,6 +315,102 @@ static uint32_t uia_hash_id(ui_node_id_t id)
     x *= 0x7FEB352Du;
     x ^= x >> 15;
     return x & UIA_STAGE_HASH_MASK;
+}
+
+static void uia_live_index_clear_locked(void)
+{
+    uint32_t i;
+
+    memset(s_uia->live_hash_id, 0, sizeof(s_uia->live_hash_id));
+    for (i = 0; i < UIA_STAGE_HASH_CAP; i++)
+        s_uia->live_hash_slot[i] = -1;
+    for (i = 0; i < UI_ACCESS_MAX_NODES; i++)
+        s_uia->live_last_child[i] = -1;
+    s_uia->live_alloc_cursor = 0u;
+}
+
+static void uia_hash_insert_into(ui_node_id_t *h_id, int16_t *h_slot, ui_node_id_t id, int slot)
+{
+    uint32_t idx;
+    uint32_t step;
+
+    if (id == UI_NODE_ID_NONE || slot < 0)
+        return;
+    idx = uia_hash_id(id);
+    for (step = 0; step < UIA_STAGE_HASH_CAP; step++) {
+        uint32_t pos = (idx + step) & UIA_STAGE_HASH_MASK;
+        if (h_slot[pos] < 0 || h_id[pos] == id) {
+            h_id[pos] = id;
+            h_slot[pos] = (int16_t)slot;
+            return;
+        }
+    }
+}
+
+static void uia_hash_remove_from(ui_node_id_t *h_id, int16_t *h_slot, ui_node_id_t id)
+{
+    uint32_t idx;
+    uint32_t step;
+    uint32_t hole = UIA_STAGE_HASH_CAP;
+
+    if (id == UI_NODE_ID_NONE)
+        return;
+    idx = uia_hash_id(id);
+    for (step = 0; step < UIA_STAGE_HASH_CAP; step++) {
+        uint32_t pos = (idx + step) & UIA_STAGE_HASH_MASK;
+        if (h_slot[pos] < 0)
+            return;
+        if (h_id[pos] == id) {
+            hole = pos;
+            break;
+        }
+    }
+    if (hole >= UIA_STAGE_HASH_CAP)
+        return;
+
+    for (;;) {
+        uint32_t scan = (hole + 1u) & UIA_STAGE_HASH_MASK;
+        uint32_t moved = 0u;
+        while (h_slot[scan] >= 0) {
+            uint32_t shome = uia_hash_id(h_id[scan]);
+            if (((hole - shome) & UIA_STAGE_HASH_MASK) < ((scan - shome) & UIA_STAGE_HASH_MASK)) {
+                h_id[hole] = h_id[scan];
+                h_slot[hole] = h_slot[scan];
+                hole = scan;
+                moved = 1u;
+                break;
+            }
+            scan = (scan + 1u) & UIA_STAGE_HASH_MASK;
+        }
+        if (!moved) {
+            h_id[hole] = UI_NODE_ID_NONE;
+            h_slot[hole] = -1;
+            return;
+        }
+    }
+}
+
+static int uia_hash_find_in(const ui_node_t *pool, const ui_node_id_t *h_id,
+                            const int16_t *h_slot, ui_node_id_t id)
+{
+    uint32_t idx;
+    uint32_t step;
+
+    if (id == UI_NODE_ID_NONE)
+        return -1;
+    idx = uia_hash_id(id);
+    for (step = 0; step < UIA_STAGE_HASH_CAP; step++) {
+        uint32_t pos = (idx + step) & UIA_STAGE_HASH_MASK;
+        int16_t s = h_slot[pos];
+        if (s < 0)
+            return -1;
+        if (h_id[pos] == id) {
+            if (pool[s].active && pool[s].id == id)
+                return (int)s;
+            return -1;
+        }
+    }
+    return -1;
 }
 
 static void uia_stage_index_clear_locked(void)
@@ -207,90 +422,39 @@ static void uia_stage_index_clear_locked(void)
         s_uia->stage_hash_slot[i] = -1;
     for (i = 0; i < UI_ACCESS_MAX_NODES; i++)
         s_uia->stage_last_child[i] = -1;
+    for (i = 0; i < WM_MAX_WINDOWS; i++)
+        s_uia->stage_win_slot[i] = -1;
+    s_uia->stage_alloc_cursor = 0u;
 }
 
 static void uia_stage_index_insert_locked(ui_node_id_t id, int slot)
 {
-    uint32_t idx;
-    uint32_t step;
-
-    if (id == UI_NODE_ID_NONE || slot < 0)
-        return;
-    idx = uia_hash_id(id);
-    for (step = 0; step < UIA_STAGE_HASH_CAP; step++) {
-        uint32_t pos = (idx + step) & UIA_STAGE_HASH_MASK;
-        if (s_uia->stage_hash_slot[pos] < 0 || s_uia->stage_hash_id[pos] == id) {
-            s_uia->stage_hash_id[pos] = id;
-            s_uia->stage_hash_slot[pos] = (int16_t)slot;
-            return;
-        }
+    uia_hash_insert_into(s_uia->stage_hash_id, s_uia->stage_hash_slot, id, slot);
+    if (slot >= 0 && s_uia->stage_nodes[slot].owner_kind == UI_OWNER_WINDOW) {
+        int32_t wh = s_uia->stage_nodes[slot].window_handle;
+        if (wh >= 0 && wh < WM_MAX_WINDOWS)
+            s_uia->stage_win_slot[wh] = (int16_t)slot;
     }
 }
 
 static int uia_stage_find_slot_locked(ui_node_id_t id)
 {
-    uint32_t idx;
-    uint32_t step;
-
-    if (id == UI_NODE_ID_NONE)
-        return -1;
-    idx = uia_hash_id(id);
-    for (step = 0; step < UIA_STAGE_HASH_CAP; step++) {
-        uint32_t pos = (idx + step) & UIA_STAGE_HASH_MASK;
-        int16_t s = s_uia->stage_hash_slot[pos];
-        if (s < 0)
-            return -1;
-        if (s_uia->stage_hash_id[pos] == id) {
-            if (s_uia->stage_nodes[s].active && s_uia->stage_nodes[s].id == id)
-                return (int)s;
-            return -1;
-        }
-    }
-    return -1;
+    return uia_hash_find_in(s_uia->stage_nodes, s_uia->stage_hash_id,
+                            s_uia->stage_hash_slot, id);
 }
 
-static void uia_live_hash_build_locked(void)
+static int uia_live_find_slot_locked(ui_node_id_t id)
 {
-    uint32_t i;
-
-    memset(s_uia->live_hash_used, 0, sizeof(s_uia->live_hash_used));
-    for (i = 0; i < UI_ACCESS_MAX_NODES; i++) {
-        if (s_uia->nodes[i].active) {
-            ui_node_id_t id = s_uia->nodes[i].id;
-            uint32_t idx = uia_hash_id(id);
-            uint32_t step;
-            for (step = 0; step < UIA_STAGE_HASH_CAP; step++) {
-                uint32_t pos = (idx + step) & UIA_STAGE_HASH_MASK;
-                if (!s_uia->live_hash_used[pos] || s_uia->live_hash_id[pos] == id) {
-                    s_uia->live_hash_used[pos] = 1u;
-                    s_uia->live_hash_id[pos] = id;
-                    break;
-                }
-            }
-        }
-    }
-    s_uia->id_map_scan_cursor = 0u;
+    return uia_hash_find_in(s_uia->nodes, s_uia->live_hash_id,
+                            s_uia->live_hash_slot, id);
 }
 
 static int uia_live_hash_contains_locked(ui_node_id_t id)
 {
-    uint32_t idx;
-    uint32_t step;
-
-    if (id == UI_NODE_ID_NONE)
-        return 0;
-    idx = uia_hash_id(id);
-    for (step = 0; step < UIA_STAGE_HASH_CAP; step++) {
-        uint32_t pos = (idx + step) & UIA_STAGE_HASH_MASK;
-        if (!s_uia->live_hash_used[pos])
-            return 0;
-        if (s_uia->live_hash_id[pos] == id)
-            return 1;
-    }
-    return 0;
+    return (uia_live_find_slot_locked(id) >= 0) ? 1 : 0;
 }
 
-/* Rebuild stage_hash + stage_last_child from stage_nodes in O(N). */
+/* Rebuild stage_hash + stage_last_child + stage_win_slot from stage_nodes in O(N). */
 static void uia_stage_index_rebuild_locked(void)
 {
     uint32_t i;
@@ -335,7 +499,7 @@ static void uia_stage_attach_child_locked(int parent_slot, int child_slot)
     uia_stage_index_insert_locked(child->id, child_slot);
 }
 
-/* ---- Pool-parameterized tree helpers (caller holds s_uia_lock) ---- */
+/* ---- Pool-parameterized O(1) tree helpers (caller holds s_uia_lock) ---- */
 
 static int uia_find_slot_in(const ui_node_t *pool, ui_node_id_t id)
 {
@@ -343,6 +507,10 @@ static int uia_find_slot_in(const ui_node_t *pool, ui_node_id_t id)
 
     if (id == UI_NODE_ID_NONE)
         return -1;
+    if (pool == s_uia->nodes)
+        return uia_live_find_slot_locked(id);
+    if (pool == s_uia->stage_nodes)
+        return uia_stage_find_slot_locked(id);
     for (i = 0; i < UI_ACCESS_MAX_NODES; i++) {
         if (pool[i].active && pool[i].id == id)
             return (int)i;
@@ -352,11 +520,18 @@ static int uia_find_slot_in(const ui_node_t *pool, ui_node_id_t id)
 
 static int uia_alloc_slot_in(const ui_node_t *pool)
 {
-    uint32_t i;
+    uint32_t *cursor = (pool == s_uia->stage_nodes)
+                           ? &s_uia->stage_alloc_cursor
+                           : &s_uia->live_alloc_cursor;
+    uint32_t start = (*cursor) % UI_ACCESS_MAX_NODES;
+    uint32_t step;
 
-    for (i = 0; i < UI_ACCESS_MAX_NODES; i++) {
-        if (!pool[i].active)
-            return (int)i;
+    for (step = 0; step < UI_ACCESS_MAX_NODES; step++) {
+        uint32_t idx = (start + step) % UI_ACCESS_MAX_NODES;
+        if (!pool[idx].active) {
+            *cursor = (idx + 1u) % UI_ACCESS_MAX_NODES;
+            return (int)idx;
+        }
     }
     return -1;
 }
@@ -395,27 +570,18 @@ static void uia_pin_identity_locked(ui_owner_kind_t kind,
                                     int32_t item_id,
                                     uint32_t item_gen)
 {
-    uint32_t i;
+    int slot;
 
     if (kind == UI_OWNER_ROOT)
         return;
-    for (i = 0; i < UIA_ID_MAP_CAP; i++) {
-        const uia_id_entry_t *e = &s_uia->id_map[i];
-        if (e->in_use &&
-            e->owner_kind == kind &&
-            e->window_handle == window_handle &&
-            e->window_gen == window_gen &&
-            e->item_id == item_id &&
-            e->item_gen == item_gen) {
-            s_uia->id_map_pinned[i] = 1u;
-            return;
-        }
-    }
+    slot = uia_id_hash_find_locked(kind, window_handle, window_gen, item_id, item_gen);
+    if (slot >= 0)
+        s_uia->id_map_pinned[slot] = 1u;
 }
 
-/* Resolve or allocate a stable ID. If `use_pins` is non-zero (during a rebuild
- * transaction), pinned entries are protected from reclamation. Never returns
- * an unmapped ID: returns UI_NODE_ID_NONE if all 2048 slots are genuinely live. */
+/* Resolve or allocate a stable ID in O(1) via id_hash_slot. Preserves id_map_scan_cursor
+ * across rebuilds and uses live_hash for O(1) reclamation membership checks on both
+ * rebuild and non-rebuild paths. */
 static ui_node_id_t uia_resolve_stable_id_locked(ui_owner_kind_t kind,
                                                  int32_t window_handle,
                                                  uint32_t window_gen,
@@ -424,46 +590,46 @@ static ui_node_id_t uia_resolve_stable_id_locked(ui_owner_kind_t kind,
                                                  int use_pins,
                                                  const ui_node_t *extra_pool)
 {
-    uint32_t i;
+    int existing;
     int free_slot = -1;
+    uint32_t step;
 
     if (kind == UI_OWNER_ROOT)
         return UI_NODE_ID_ROOT;
 
-    for (i = 0; i < UIA_ID_MAP_CAP; i++) {
-        uia_id_entry_t *e = &s_uia->id_map[i];
-        if (e->in_use) {
-            if (e->owner_kind == kind &&
-                e->window_handle == window_handle &&
-                e->window_gen == window_gen &&
-                e->item_id == item_id &&
-                e->item_gen == item_gen) {
-                if (use_pins)
-                    s_uia->id_map_pinned[i] = 1u;
-                return e->node_id;
-            }
-        } else if (free_slot < 0) {
-            free_slot = (int)i;
+    existing = uia_id_hash_find_locked(kind, window_handle, window_gen, item_id, item_gen);
+    if (existing >= 0) {
+        if (use_pins)
+            s_uia->id_map_pinned[existing] = 1u;
+        return s_uia->id_map[existing].node_id;
+    }
+
+    if (s_uia->id_map_free_cursor < UIA_ID_MAP_CAP) {
+        uint32_t idx = s_uia->id_map_free_cursor;
+        if (!s_uia->id_map[idx].in_use) {
+            free_slot = (int)idx;
+            s_uia->id_map_free_cursor = idx + 1u;
         }
     }
 
     if (free_slot < 0) {
         uint32_t start = s_uia->id_map_scan_cursor % UIA_ID_MAP_CAP;
-        uint32_t step;
         for (step = 0; step < UIA_ID_MAP_CAP; step++) {
             uint32_t idx = (start + step) % UIA_ID_MAP_CAP;
-            ui_node_id_t mapped_id = s_uia->id_map[idx].node_id;
+            uia_id_entry_t *cand = &s_uia->id_map[idx];
+            if (!cand->in_use) {
+                free_slot = (int)idx;
+                s_uia->id_map_scan_cursor = (idx + 1u) % UIA_ID_MAP_CAP;
+                break;
+            }
             if (use_pins && s_uia->id_map_pinned[idx])
                 continue;
-            if (use_pins) {
-                if (uia_live_hash_contains_locked(mapped_id))
-                    continue;
-            } else {
-                if (uia_find_slot_in(s_uia->nodes, mapped_id) >= 0)
-                    continue;
-            }
-            if (extra_pool && uia_stage_find_slot_locked(mapped_id) >= 0)
+            if (uia_live_hash_contains_locked(cand->node_id))
                 continue;
+            if (extra_pool && uia_stage_find_slot_locked(cand->node_id) >= 0)
+                continue;
+            uia_id_hash_remove_locked((int)idx);
+            cand->in_use = 0;
             free_slot = (int)idx;
             s_uia->id_map_scan_cursor = (idx + 1u) % UIA_ID_MAP_CAP;
             break;
@@ -483,6 +649,7 @@ static ui_node_id_t uia_resolve_stable_id_locked(ui_owner_kind_t kind,
         e->item_id = item_id;
         e->item_gen = item_gen;
         e->node_id = new_id;
+        uia_id_hash_insert_locked(free_slot);
         if (use_pins)
             s_uia->id_map_pinned[free_slot] = 1u;
         return new_id;
@@ -513,21 +680,25 @@ static int uia_would_cycle_in(const ui_node_t *pool, ui_node_id_t node_id,
 static void uia_detach_from_parent_in(ui_node_t *pool, int child_slot)
 {
     ui_node_t *child = &pool[child_slot];
+    int16_t *last_arr = (pool == s_uia->stage_nodes)
+                            ? s_uia->stage_last_child
+                            : s_uia->live_last_child;
     int parent_slot;
     ui_node_t *parent;
     ui_node_id_t cur;
-    uint32_t idx = 0;
+    uint32_t idx;
 
     if (child->parent_id == UI_NODE_ID_NONE)
         return;
 
     parent_slot = uia_find_slot_in(pool, child->parent_id);
     if (parent_slot >= 0) {
+        int prev_slot = -1;
         parent = &pool[parent_slot];
         if (child->prev_sibling_id != UI_NODE_ID_NONE) {
-            int ps = uia_find_slot_in(pool, child->prev_sibling_id);
-            if (ps >= 0)
-                pool[ps].next_sibling_id = child->next_sibling_id;
+            prev_slot = uia_find_slot_in(pool, child->prev_sibling_id);
+            if (prev_slot >= 0)
+                pool[prev_slot].next_sibling_id = child->next_sibling_id;
         } else if (parent->first_child_id == child->id) {
             parent->first_child_id = child->next_sibling_id;
         }
@@ -535,12 +706,15 @@ static void uia_detach_from_parent_in(ui_node_t *pool, int child_slot)
             int ns = uia_find_slot_in(pool, child->next_sibling_id);
             if (ns >= 0)
                 pool[ns].prev_sibling_id = child->prev_sibling_id;
+        } else if (last_arr[parent_slot] == (int16_t)child_slot) {
+            last_arr[parent_slot] = (int16_t)prev_slot;
         }
         if (parent->child_count > 0u)
             parent->child_count--;
 
-        /* Recompute sibling_index for remaining children under parent */
-        cur = parent->first_child_id;
+        /* Update sibling_index ONLY for siblings following the detached child. */
+        cur = child->next_sibling_id;
+        idx = child->sibling_index;
         while (cur != UI_NODE_ID_NONE && idx < UI_ACCESS_MAX_NODES) {
             int cs = uia_find_slot_in(pool, cur);
             if (cs < 0)
@@ -560,36 +734,24 @@ static void uia_attach_child_in(ui_node_t *pool, int parent_slot, int child_slot
 {
     ui_node_t *parent = &pool[parent_slot];
     ui_node_t *child = &pool[child_slot];
+    int16_t *last_arr = (pool == s_uia->stage_nodes)
+                            ? s_uia->stage_last_child
+                            : s_uia->live_last_child;
+    int16_t tail_slot = last_arr[parent_slot];
 
     child->parent_id = parent->id;
     child->next_sibling_id = UI_NODE_ID_NONE;
     child->prev_sibling_id = UI_NODE_ID_NONE;
 
-    if (parent->first_child_id == UI_NODE_ID_NONE) {
+    if (parent->first_child_id == UI_NODE_ID_NONE || tail_slot < 0) {
         parent->first_child_id = child->id;
         child->sibling_index = 0u;
     } else {
-        ui_node_id_t cur = parent->first_child_id;
-        int tail_slot = -1;
-        uint32_t guard = 0;
-
-        while (cur != UI_NODE_ID_NONE && guard < UI_ACCESS_MAX_NODES) {
-            int s = uia_find_slot_in(pool, cur);
-            if (s < 0)
-                break;
-            tail_slot = s;
-            cur = pool[s].next_sibling_id;
-            guard++;
-        }
-        if (tail_slot >= 0) {
-            pool[tail_slot].next_sibling_id = child->id;
-            child->prev_sibling_id = pool[tail_slot].id;
-            child->sibling_index = pool[tail_slot].sibling_index + 1u;
-        } else {
-            parent->first_child_id = child->id;
-            child->sibling_index = 0u;
-        }
+        pool[tail_slot].next_sibling_id = child->id;
+        child->prev_sibling_id = pool[tail_slot].id;
+        child->sibling_index = pool[tail_slot].sibling_index + 1u;
     }
+    last_arr[parent_slot] = (int16_t)child_slot;
     parent->child_count++;
 }
 
@@ -621,6 +783,8 @@ static void uia_deactivate_subtree_in(ui_node_t *pool, uint32_t *count,
                                       ui_node_id_t root_id)
 {
     uint32_t sp = 0;
+    int is_live = (pool == s_uia->nodes);
+    int16_t *last_arr = is_live ? s_uia->live_last_child : s_uia->stage_last_child;
 
     s_uia->trav_stack[sp++] = root_id;
     while (sp > 0u) {
@@ -641,6 +805,11 @@ static void uia_deactivate_subtree_in(ui_node_t *pool, uint32_t *count,
             ch = pool[cs].next_sibling_id;
             guard++;
         }
+        if (is_live)
+            uia_hash_remove_from(s_uia->live_hash_id, s_uia->live_hash_slot, cur);
+        else
+            uia_hash_remove_from(s_uia->stage_hash_id, s_uia->stage_hash_slot, cur);
+        last_arr[slot] = -1;
         pool[slot].active = 0;
         if (*count > 0u)
             (*count)--;
@@ -648,12 +817,14 @@ static void uia_deactivate_subtree_in(ui_node_t *pool, uint32_t *count,
 }
 
 /* Collect custom nodes from `pool` starting at `start_id` in exact parent-before-child
- * preorder while preserving sibling order. */
+ * preorder directly into caller-provided `out_nodes`/`out_meta` using O(1) slot lookup. */
 static uint32_t uia_collect_custom_preorder_locked(const ui_node_t *pool,
                                                    ui_node_id_t start_id,
                                                    int filter_window,
                                                    int32_t target_wh,
-                                                   uint32_t win_count)
+                                                   uint32_t win_count,
+                                                   ui_node_t *out_nodes,
+                                                   uia_custom_meta_t *out_meta)
 {
     uint32_t sp = 0u;
     uint32_t saved_count = 0u;
@@ -691,8 +862,8 @@ static uint32_t uia_collect_custom_preorder_locked(const ui_node_t *pool,
                     keep = 0;
             }
             if (keep && saved_count < UI_ACCESS_MAX_NODES) {
-                s_uia->custom_saved[saved_count] = *n;
-                s_uia->custom_saved_meta[saved_count] = s_uia->node_meta[slot];
+                out_nodes[saved_count] = *n;
+                out_meta[saved_count] = s_uia->node_meta[slot];
                 saved_count++;
             }
         }
@@ -994,7 +1165,7 @@ static int uia_snapshot_one_window(int32_t h, uia_win_stage_t *ws)
     spin_lock_irqsave(&s_uia_lock, &lflags);
     for (i = 0; i < UI_ACCESS_MAX_TEXT_PROVIDERS; i++) {
         uia_text_provider_t *p = &s_uia->text_providers[i];
-        if (p->active && !p->retiring &&
+        if (p->active && !p->retiring && p->drain_waiters == 0u &&
             p->window_handle == h && p->window_gen == wgen && p->fn) {
             if (p->in_flight == 0u)
                 event_reset(&p->drain_ev);
@@ -1329,6 +1500,13 @@ static int uia_find_window_slot_in(const ui_node_t *pool,
 
     if (window_handle < 0 || window_gen == 0u)
         return -1;
+    if (pool == s_uia->stage_nodes && window_handle < WM_MAX_WINDOWS) {
+        int16_t s = s_uia->stage_win_slot[window_handle];
+        if (s >= 0 && pool[s].active && pool[s].owner_kind == UI_OWNER_WINDOW &&
+            pool[s].window_handle == window_handle && pool[s].window_gen == window_gen) {
+            return (int)s;
+        }
+    }
     for (i = 0; i < UI_ACCESS_MAX_NODES; i++) {
         if (pool[i].active &&
             pool[i].owner_kind == UI_OWNER_WINDOW &&
@@ -1509,7 +1687,10 @@ void ui_access_init(void)
     {
         uint64_t flags;
         spin_lock_irqsave(&s_uia_lock, &flags);
+        uia_id_hash_clear_locked();
+        uia_live_index_clear_locked();
         uia_init_root_in(s_uia->nodes, &s_uia->node_count);
+        uia_hash_insert_into(s_uia->live_hash_id, s_uia->live_hash_slot, UI_NODE_ID_ROOT, 0);
         spin_unlock_irqrestore(&s_uia_lock, flags);
     }
 
@@ -1544,7 +1725,10 @@ void ui_access_test_reset(void)
         for (pi = 0; pi < UI_ACCESS_MAX_TEXT_PROVIDERS; pi++)
             event_init(&s_uia->text_providers[pi].drain_ev, "uia_prov_drain", EVENT_MANUAL_RESET, 1);
     }
+    uia_id_hash_clear_locked();
+    uia_live_index_clear_locked();
     uia_init_root_in(s_uia->nodes, &s_uia->node_count);
+    uia_hash_insert_into(s_uia->live_hash_id, s_uia->live_hash_slot, UI_NODE_ID_ROOT, 0);
     spin_unlock_irqrestore(&s_uia_lock, flags);
     atomic_set(&s_uia_rebuild_busy, 0);
 }
@@ -1611,7 +1795,8 @@ int ui_access_register_text_provider(int32_t window_handle, uint32_t window_gen,
                 replace_slot = (int)i;
                 break;
             }
-            if (!p->active && !p->retiring && p->in_flight == 0u && free_slot < 0)
+            if (!p->active && !p->retiring && p->in_flight == 0u &&
+                p->drain_waiters == 0u && free_slot < 0)
                 free_slot = (int)i;
         }
         if (replace_slot >= 0) {
@@ -1630,9 +1815,20 @@ int ui_access_register_text_provider(int32_t window_handle, uint32_t window_gen,
                 }
                 {
                     event_t *ev = &p->drain_ev;
+                    p->drain_waiters++;
                     spin_unlock_irqrestore(&s_uia_lock, flags);
                     uia_drain_wait_event(ev, caller_irql);
+                    spin_lock_irqsave(&s_uia_lock, &flags);
+                    if (p->drain_waiters > 0u)
+                        p->drain_waiters--;
+                    spin_unlock_irqrestore(&s_uia_lock, flags);
                 }
+                continue;
+            }
+            if (p->drain_waiters > 0u) {
+                /* Keep drain_ev signaled and prevent reuse until all waiters acknowledge. */
+                spin_unlock_irqrestore(&s_uia_lock, flags);
+                __builtin_ia32_pause();
                 continue;
             }
             p->fn = fn;
@@ -1686,6 +1882,7 @@ int ui_access_unregister_text_provider(int32_t window_handle, uint32_t window_ge
 
     for (;;) {
         event_t *wait_ev = (event_t *)0;
+        int wait_slot = -1;
 
         spin_lock_irqsave(&s_uia_lock, &flags);
         for (i = 0; i < UI_ACCESS_MAX_TEXT_PROVIDERS; i++) {
@@ -1701,6 +1898,8 @@ int ui_access_unregister_text_provider(int32_t window_handle, uint32_t window_ge
                         p->deferred_remove = 1u;
                     } else if (!wait_ev) {
                         wait_ev = &p->drain_ev;
+                        wait_slot = (int)i;
+                        p->drain_waiters++;
                     }
                 } else {
                     p->active = 0u;
@@ -1717,6 +1916,12 @@ int ui_access_unregister_text_provider(int32_t window_handle, uint32_t window_ge
         if (!wait_ev)
             return UI_ACCESS_OK;
         uia_drain_wait_event(wait_ev, caller_irql);
+        if (wait_slot >= 0) {
+            spin_lock_irqsave(&s_uia_lock, &flags);
+            if (s_uia->text_providers[wait_slot].drain_waiters > 0u)
+                s_uia->text_providers[wait_slot].drain_waiters--;
+            spin_unlock_irqrestore(&s_uia_lock, flags);
+        }
     }
 }
 
@@ -1825,9 +2030,10 @@ uint32_t ui_access_rebuild_tree(void)
     /* 2. Build into stage_nodes under s_uia_lock in O(N), then commit atomically. */
     spin_lock_irqsave(&s_uia_lock, &lflags);
 
-    uia_live_hash_build_locked();
     custom_count = uia_collect_custom_preorder_locked(s_uia->nodes, UI_NODE_ID_ROOT,
-                                                      0, -1, win_count);
+                                                      0, -1, win_count,
+                                                      s_uia->custom_saved,
+                                                      s_uia->custom_saved_meta);
 
     memset(s_uia->id_map_pinned, 0, sizeof(s_uia->id_map_pinned));
     for (i = 0; i < win_count; i++) {
@@ -1882,6 +2088,10 @@ uint32_t ui_access_rebuild_tree(void)
                                       preferred_focus, &stage_focused_id);
         memcpy(s_uia->nodes, s_uia->stage_nodes, sizeof(s_uia->nodes));
         memcpy(s_uia->node_meta, s_uia->stage_meta, sizeof(s_uia->node_meta));
+        memcpy(s_uia->live_hash_id, s_uia->stage_hash_id, sizeof(s_uia->live_hash_id));
+        memcpy(s_uia->live_hash_slot, s_uia->stage_hash_slot, sizeof(s_uia->live_hash_slot));
+        memcpy(s_uia->live_last_child, s_uia->stage_last_child, sizeof(s_uia->live_last_child));
+        s_uia->live_alloc_cursor = s_uia->stage_alloc_cursor;
         s_uia->node_count = s_uia->stage_node_count;
         s_uia->focused_node_id = stage_focused_id;
         s_uia->tree_rev++;
@@ -1958,8 +2168,9 @@ uint32_t ui_access_rebuild_window(int32_t window_handle)
             int32_t post_foc_wh = -1;
             uint32_t post_foc_gen = 0u;
             uint32_t post_foc_rev = 0u;
-            uint32_t pre_ctrl_rev = ctrl_get_revision();
             uint32_t pre_wgen = wm_get_window_generation(window_handle);
+            uint32_t pre_win_ctrl_rev = ctrl_get_window_revision(window_handle, pre_wgen);
+            uint32_t pre_dest_ctrl_rev = 0u;
             int capture_failed = 0;
 
             snap_publish_seq = __atomic_load_n(&s_uia->custom_publish_seq, __ATOMIC_ACQUIRE);
@@ -1978,6 +2189,7 @@ uint32_t ui_access_rebuild_window(int32_t window_handle)
             }
 
             if (!capture_failed && foc_wh >= 0 && foc_wh != window_handle && foc_gen != 0u) {
+                pre_dest_ctrl_rev = ctrl_get_window_revision(foc_wh, foc_gen);
                 if (wm_get_window_generation(foc_wh) == foc_gen &&
                     wm_get_window_rect(foc_wh, &dest_ws->x, &dest_ws->y,
                                        &dest_ws->w, &dest_ws->h) == 0) {
@@ -1998,7 +2210,9 @@ uint32_t ui_access_rebuild_window(int32_t window_handle)
             coherent = (!capture_failed &&
                         post_foc_wh == foc_wh && post_foc_gen == foc_gen &&
                         post_foc_rev == foc_rev &&
-                        ctrl_get_revision() == pre_ctrl_rev);
+                        ctrl_get_window_revision(window_handle, pre_wgen) == pre_win_ctrl_rev &&
+                        (!has_dest_win ||
+                         ctrl_get_window_revision(foc_wh, foc_gen) == pre_dest_ctrl_rev));
             if (coherent && has_live_win) {
                 if (uia_revalidate_window_snapshot(&s_uia->stage_wins[0]) != 0)
                     coherent = 0;
@@ -2030,9 +2244,12 @@ uint32_t ui_access_rebuild_window(int32_t window_handle)
          *    B's text provider), then commit atomically. */
         spin_lock_irqsave(&s_uia_lock, &lflags);
 
-        uia_live_hash_build_locked();
         memcpy(s_uia->stage_nodes, s_uia->nodes, sizeof(s_uia->stage_nodes));
         memcpy(s_uia->stage_meta, s_uia->node_meta, sizeof(s_uia->stage_meta));
+        memcpy(s_uia->stage_hash_id, s_uia->live_hash_id, sizeof(s_uia->stage_hash_id));
+        memcpy(s_uia->stage_hash_slot, s_uia->live_hash_slot, sizeof(s_uia->stage_hash_slot));
+        memcpy(s_uia->stage_last_child, s_uia->live_last_child, sizeof(s_uia->stage_last_child));
+        s_uia->stage_alloc_cursor = s_uia->live_alloc_cursor;
         s_uia->stage_node_count = s_uia->node_count;
         preferred_focus = s_uia->focused_node_id;
 
@@ -2047,11 +2264,13 @@ uint32_t ui_access_rebuild_window(int32_t window_handle)
 
         if (has_live_win && old_wslot >= 0) {
             custom_count = uia_collect_custom_preorder_locked(
-                s_uia->nodes, s_uia->stage_nodes[old_wslot].id, 1, window_handle, 1u);
+                s_uia->nodes, s_uia->stage_nodes[old_wslot].id, 1, window_handle, 1u,
+                s_uia->custom_saved, s_uia->custom_saved_meta);
         }
 
         /* Find any existing window slot for destination B, save its validated cached text
-         * surface (retiring unregistered/replaced providers) and its custom descendants. */
+         * surface (retiring unregistered/replaced providers) and its custom descendants
+         * directly into dest_custom_saved in one single traversal. */
         {
             int old_dest_wslot = -1;
             if (has_dest_win) {
@@ -2069,21 +2288,9 @@ uint32_t ui_access_rebuild_window(int32_t window_handle)
                     old_dest_y = s_uia->stage_nodes[old_dest_wslot].y;
                     old_dest_w = s_uia->stage_nodes[old_dest_wslot].w;
                     old_dest_h = s_uia->stage_nodes[old_dest_wslot].h;
-                    /* Collect B's custom descendants using stage_wins[0..1] (count=2). */
-                    uint32_t dcnt = uia_collect_custom_preorder_locked(
-                        s_uia->nodes, s_uia->stage_nodes[old_dest_wslot].id, 1, foc_wh, 2u);
-                    if (dcnt > 0u) {
-                        memcpy(s_uia->dest_custom_saved, s_uia->custom_saved,
-                               dcnt * sizeof(ui_node_t));
-                        memcpy(s_uia->dest_custom_saved_meta, s_uia->custom_saved_meta,
-                               dcnt * sizeof(uia_custom_meta_t));
-                        dest_custom_count = dcnt;
-                    }
-                    /* Re-collect A's custom descendants if overwritten above. */
-                    if (has_live_win && old_wslot >= 0) {
-                        custom_count = uia_collect_custom_preorder_locked(
-                            s_uia->nodes, s_uia->stage_nodes[old_wslot].id, 1, window_handle, 1u);
-                    }
+                    dest_custom_count = uia_collect_custom_preorder_locked(
+                        s_uia->nodes, s_uia->stage_nodes[old_dest_wslot].id, 1, foc_wh, 2u,
+                        s_uia->dest_custom_saved, s_uia->dest_custom_saved_meta);
                     /* Preserve B's cached text surface ONLY if its provider reg_gen is still live. */
                     for (i = 0; i < UI_ACCESS_MAX_NODES; i++) {
                         const ui_node_t *tn = &s_uia->nodes[i];
@@ -2100,16 +2307,9 @@ uint32_t ui_access_rebuild_window(int32_t window_handle)
                 }
             }
 
-            /* Pin all surviving identities across untouched windows, A, and B. */
+            /* Pin A and B surviving identities in O(1); untouched windows are already
+             * protected from reclamation by live_hash. */
             memset(s_uia->id_map_pinned, 0, sizeof(s_uia->id_map_pinned));
-            for (i = 0; i < UI_ACCESS_MAX_NODES; i++) {
-                const ui_node_t *n = &s_uia->nodes[i];
-                if (n->active && n->window_handle != window_handle &&
-                    (!has_dest_win || n->window_handle != foc_wh)) {
-                    uia_pin_identity_locked(n->owner_kind, n->window_handle, n->window_gen,
-                                            n->item_id, n->item_gen);
-                }
-            }
             if (has_live_win) {
                 const uia_win_stage_t *ws = &s_uia->stage_wins[0];
                 uia_pin_identity_locked(UI_OWNER_WINDOW, ws->handle, ws->gen, -1, 0u);
@@ -2264,6 +2464,10 @@ uint32_t ui_access_rebuild_window(int32_t window_handle)
                                       preferred_focus, &stage_focused_id);
         memcpy(s_uia->nodes, s_uia->stage_nodes, sizeof(s_uia->nodes));
         memcpy(s_uia->node_meta, s_uia->stage_meta, sizeof(s_uia->node_meta));
+        memcpy(s_uia->live_hash_id, s_uia->stage_hash_id, sizeof(s_uia->live_hash_id));
+        memcpy(s_uia->live_hash_slot, s_uia->stage_hash_slot, sizeof(s_uia->live_hash_slot));
+        memcpy(s_uia->live_last_child, s_uia->stage_last_child, sizeof(s_uia->live_last_child));
+        s_uia->live_alloc_cursor = s_uia->stage_alloc_cursor;
         s_uia->node_count = s_uia->stage_node_count;
         s_uia->focused_node_id = stage_focused_id;
         s_uia->tree_rev++;
@@ -2620,6 +2824,7 @@ int ui_access_upsert_node(const ui_node_desc_t *desc, ui_node_id_t *out_id)
         n->prev_sibling_id = UI_NODE_ID_NONE;
         n->active = 1;
         s_uia->node_count++;
+        uia_hash_insert_into(s_uia->live_hash_id, s_uia->live_hash_slot, id, slot);
         uia_attach_child_in(s_uia->nodes, pslot, slot);
     }
 
