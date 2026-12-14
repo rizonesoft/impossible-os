@@ -5497,6 +5497,8 @@ def _checkout_git_dir(repo_root: Path) -> tuple[Path, tuple[int, int], tuple[int
                 raw = os.read(fd, 8192)
             finally:
                 os.close(fd)
+        except FileNotFoundError as exc:
+            raise BusRetry(f"checkout {repo_root} .git file disappeared during verification ({exc}); retry") from exc
         except OSError as exc:
             raise ReadError(f"checkout {repo_root} .git file is unreadable ({exc})") from exc
         first = raw.decode("utf-8", errors="replace").splitlines()
@@ -5511,6 +5513,8 @@ def _checkout_git_dir(repo_root: Path) -> tuple[Path, tuple[int, int], tuple[int
         raise ReadError(f"checkout {repo_root} .git is neither a directory nor a regular gitfile")
     try:
         gd_st = os.stat(git_dir)
+    except FileNotFoundError as exc:
+        raise BusRetry(f"checkout {repo_root} git_dir {git_dir} disappeared during verification ({exc}); retry") from exc
     except OSError as exc:
         raise ReadError(f"checkout {repo_root} git_dir {git_dir} is unreadable ({exc})") from exc
     if not stat.S_ISDIR(gd_st.st_mode):
@@ -5527,10 +5531,18 @@ def _checkout_git_dir(repo_root: Path) -> tuple[Path, tuple[int, int], tuple[int
             if rel_cm:
                 cm_path = Path(rel_cm)
                 common_dir = (cm_path if cm_path.is_absolute() else (git_dir / cm_path)).resolve()
+        except FileNotFoundError as exc:
+            raise BusRetry(
+                f"checkout {repo_root} commondir disappeared during verification ({exc}); retry"
+            ) from exc
         except OSError as exc:
             raise ReadError(f"checkout {repo_root} commondir is unreadable ({exc})") from exc
     try:
         cd_st = os.stat(common_dir)
+    except FileNotFoundError as exc:
+        raise BusRetry(
+            f"checkout {repo_root} common_dir {common_dir} disappeared during verification ({exc}); retry"
+        ) from exc
     except OSError as exc:
         raise ReadError(f"checkout {repo_root} common_dir {common_dir} is unreadable ({exc})") from exc
     if not stat.S_ISDIR(cd_st.st_mode):

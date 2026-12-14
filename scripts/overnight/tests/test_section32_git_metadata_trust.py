@@ -363,10 +363,48 @@ def test_integrate_record_writes_receipt_while_holding_candidate_head_lock(four_
     assert r_after.returncode == 0
 
 
-def test_fresh_protected_apply_refuses_stale_receipt_when_main_moves_between_locks(four_repo, monkeypatch):
-    """For a fresh direct protected application (including a no-op), if main moves between releasing the
-    publication lock and acquiring the final receipt lock, integrate-apply-protected must refuse rather than
-    recording protected_applied_at against an outdated tip."""
+def test_checkout_git_dir_disappearance_after_lstat_raises_bus_retry(four_repo, monkeypatch):
+    """If .git disappears AFTER lstat (before os.open on a linked gitfile checkout, or before os.stat on a
+    directory checkout), _checkout_git_dir must still raise BusRetry (exit 75), not permanent ReadError."""
+    import os
+
+    primary = four_repo["primary"]
+    wt = it._integrator_tree(four_repo)
+
+    # 1. Directory checkout: vanishes right after lstat, before os.stat(git_dir).
+    real_stat = os.stat
+    primary_git = (primary / ".git").resolve()
+
+    def _enoent_on_primary_stat(path, *args, **kwargs):
+        if Path(path) == primary_git:
+            raise FileNotFoundError(2, "No such file or directory", str(path))
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", _enoent_on_primary_stat)
+    with pytest.raises(bus.BusRetry):
+        bus._checkout_git_dir(primary)
+    monkeypatch.setattr(os, "stat", real_stat)
+
+    # 2. Linked gitfile checkout: vanishes right after lstat, before os.open(dot_git).
+    real_open = os.open
+    wt_git = str(wt / ".git")
+
+    def _enoent_on_wt_open(path, *args, **kwargs):
+        if str(path) == wt_git:
+            raise FileNotFoundError(2, "No such file or directory", str(path))
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", _enoent_on_wt_open)
+    with pytest.raises(bus.BusRetry):
+        bus._checkout_git_dir(wt)
+
+
+@pytest.mark.parametrize("noop", [True, False], ids=["noop", "real-commit"])
+def test_fresh_protected_apply_refuses_stale_receipt_when_main_moves_between_locks(four_repo, monkeypatch, noop):
+    """For a fresh direct protected application (both no-op and real commit), if main moves immediately after
+    the publication lock exits and before the final receipt lock, integrate-apply-protected must refuse rather
+    than recording protected_applied_at against an outdated tip."""
+    import contextlib
     import hashlib
     import json
 
@@ -374,47 +412,55 @@ def test_fresh_protected_apply_refuses_stale_receipt_when_main_moves_between_loc
     hid, _base, _head = it._handoff(four_repo)
     bus_cmd(primary, "integrate-begin", hid)
 
-    # Seed a tracked protected file whose content ALREADY equals the protected edit's target (no-op path).
     prot_rel = "todo/imports.json"
-    payload = b'{"imports": []}\n'
-    (primary / prot_rel).write_bytes(payload)
-    git(primary, "add", prot_rel)
+    base_payload = b'{"imports": []}\n'
+    target_payload = base_payload if noop else b'{"imports": [{"name": "demo"}]}\n'
+    (primary / prot_rel).write_bytes(base_payload)
+    (primary / "scripts" / "imports.py").write_text("import sys; sys.exit(0)\n", encoding="utf-8")
+    git(primary, "add", prot_rel, "scripts/imports.py")
     git(primary, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "seed imports.json")
-    h_sha = hashlib.sha256(payload).hexdigest()
+    tip_before = git(primary, "rev-parse", "main").stdout.strip()
+    base_sha = hashlib.sha256(base_payload).hexdigest()
+    target_sha = hashlib.sha256(target_payload).hexdigest()
 
     # Seed the protected-edit blob and attach protected_edits to the integrating handoff record.
     blob_dir = four_repo["state"] / "impossible-os" / "lanes" / "bus" / "protected-blobs"
     blob_dir.mkdir(parents=True, exist_ok=True)
-    (blob_dir / f"{h_sha}.blob").write_bytes(payload)
+    (blob_dir / f"{target_sha}.blob").write_bytes(target_payload)
     state_p = four_repo["state"] / "impossible-os" / "lanes" / "bus" / "handoffs.json"
     hdata = json.loads(state_p.read_text(encoding="utf-8"))
     hdata["handoffs"][hid]["protected_paths"] = [prot_rel]
     hdata["handoffs"][hid]["protected_edits"] = [{
         "path": prot_rel,
-        "base_sha256": h_sha,
-        "target_sha256": h_sha,
-        "reason": "noop test",
+        "base_sha256": base_sha,
+        "target_sha256": target_sha,
+        "reason": "noop test" if noop else "real commit test",
     }]
     state_p.write_text(json.dumps(hdata), encoding="utf-8")
 
-    # Move main right before the final bus_lock() that writes protected_applied_at.
-    real_lock = bus.lanes.bus_lock
-    lock_n = [0]
-    moved = [False]
+    # Inject main movement IMMEDIATELY AFTER _primary_ledger_tx_lock exits (i.e. publication completed,
+    # right before the final bus_lock() writes protected_applied_at).
+    real_tx_lock = bus._primary_ledger_tx_lock
+    published_tip: list[str] = []
 
-    def _move_before_final_lock():
-        lock_n[0] += 1
-        # Lock 1: _assert_repo_bus_owner, Lock 2: initial intent write, Lock 3: publication lock, Lock 4: final receipt.
-        if lock_n[0] == 4 and not moved[0]:
-            moved[0] = True
-            (primary / "intervening.txt").write_text("moved\n")
-            git(primary, "add", "intervening.txt")
-            git(primary, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "intervening main move")
-        return real_lock()
+    @contextlib.contextmanager
+    def _move_after_publication_lock(repo_root, git_paths):
+        with real_tx_lock(repo_root, git_paths):
+            yield
+        published_tip.append(git(primary, "rev-parse", "main").stdout.strip())
+        (primary / "intervening.txt").write_text("moved\n")
+        git(primary, "add", "intervening.txt")
+        git(primary, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "intervening main move")
 
-    monkeypatch.setattr(bus.lanes, "bus_lock", _move_before_final_lock)
+    monkeypatch.setattr(bus, "_primary_ledger_tx_lock", _move_after_publication_lock)
     monkeypatch.chdir(primary)
     rc = bus.main(["--repo-root", str(primary), "integrate-apply-protected", hid])
-    assert rc != 0 and moved[0]
+    assert rc != 0
+    assert len(published_tip) == 1
+    if noop:
+        assert published_tip[0] == tip_before
+    else:
+        # Real commit genuinely published onto main before our intervening move happened.
+        assert published_tip[0] != tip_before
     hos, _claims = it._records(four_repo)
     assert not hos[hid].get("protected_applied_at")
