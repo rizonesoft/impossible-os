@@ -97,6 +97,7 @@ static volatile int              s_subsys_wired = 0;
 static volatile int              s_init_attempted = 0;
 static volatile int              s_init_busy = 0;
 static volatile int              s_init_retry_token = -1;
+static volatile uint64_t         s_last_init_retry_ns = 0ULL;
 static volatile int              s_dispatch_queued = 0;
 static volatile int              s_disk_flush_queued = 0;
 
@@ -217,7 +218,10 @@ static void mm_pressure_pending_push_locked(mm_pressure_level_t level, uint64_t 
 
 static void mm_pressure_builtin_glyph_evict(mm_pressure_level_t level)
 {
-    (void)level;
+    if (level == MM_PRESSURE_NORMAL) {
+        (void)ttf_glyph_cache_restore();
+        return;
+    }
     (void)ttf_glyph_cache_evict();
 }
 
@@ -810,15 +814,17 @@ void mm_pressure_dispatch_pending(void)
         if (!have_work)
             break;
 
+        /* Run shrinker callbacks BEFORE klog() so slow or contended serial
+         * UART output can never delay critical memory reclamation. */
+        for (i = 0; i < count; i++)
+            snapshot[i](level);
+
         {
             uint32_t free_mib = (uint32_t)(free_frames / (1024ULL * 1024ULL / PMM_FRAME_SIZE));
             log_level_t log_lvl = (level == MM_PRESSURE_NORMAL) ? LOG_INFO : LOG_WARN;
             klog(log_lvl, "MM", "PRESSURE %s -- %u MiB free",
                  mm_pressure_level_name(level), (uint64_t)free_mib);
         }
-
-        for (i = 0; i < count; i++)
-            snapshot[i](level);
     }
 }
 
@@ -854,17 +860,11 @@ void mm_pressure_notify_frames_freed(uint64_t freed_count)
 #endif
 }
 
-uintptr_t pmm_alloc_frame_wait(uint32_t timeout_ms)
+uintptr_t pmm_alloc_frame_wait_budget(uint32_t timeout_ms, uint64_t *io_deadline_ns)
 {
     uintptr_t phys;
     uint64_t deadline_ns;
     quota_stall_token_t stall_tok;
-
-    /* Capture the absolute deadline at entry so the timeout covers the initial
-     * allocation attempt, bounded direct reclaim, and all retries. */
-    deadline_ns = (timeout_ms > 0u)
-        ? (mono_ns() + (uint64_t)timeout_ms * 1000000ULL)
-        : 0ULL;
 
 #ifdef KERNEL_TESTS
     {
@@ -875,7 +875,8 @@ uintptr_t pmm_alloc_frame_wait(uint32_t timeout_ms)
     }
 #endif
 
-    /* Fast path: no contention, no stall accounting, no reclaim overhead. */
+    /* Uncontended fast path: zero mono_ns() / PMTMR port reads, zero stall
+     * accounting, and zero reclaim overhead. */
 #ifdef KERNEL_TESTS
     if (__atomic_load_n(&s_test_force_miss, __ATOMIC_ACQUIRE) > 0 &&
         __atomic_sub_fetch(&s_test_force_miss, 1, __ATOMIC_ACQ_REL) >= 0) {
@@ -887,25 +888,41 @@ uintptr_t pmm_alloc_frame_wait(uint32_t timeout_ms)
     phys = pmm_alloc_frame();
 #endif
     if (phys) {
-        /* If boot-time mm_pressure_init() failed transiently (and kworker
-         * also failed to start), recover here on a normal PASSIVE_LEVEL
-         * allocation while frames ARE available rather than waiting for OOM. */
+        /* If boot-time mm_pressure_init() failed AND no kworker retry is
+         * scheduled, perform at most one rate-limited (1 Hz) recovery attempt
+         * on a normal PASSIVE_LEVEL allocation while frames are available. */
         if (__builtin_expect(!mm_pressure_is_ready(), 0) &&
             __atomic_load_n(&s_init_attempted, __ATOMIC_ACQUIRE) &&
+            __atomic_load_n(&s_init_retry_token, __ATOMIC_ACQUIRE) < 0 &&
             KeGetCurrentIrql() == PASSIVE_LEVEL) {
-            mm_pressure_init();
+            uint64_t now_coarse = mono_ns_coarse();
+            uint64_t prev = __atomic_load_n(&s_last_init_retry_ns, __ATOMIC_RELAXED);
+            if (prev == 0ULL || (now_coarse >= prev &&
+                                 (now_coarse - prev) >= MM_PRESSURE_POLL_INTERVAL_NS)) {
+                __atomic_store_n(&s_last_init_retry_ns, now_coarse, __ATOMIC_RELAXED);
+                mm_pressure_init();
+            }
         }
         return phys;
     }
 
-    /* Non-sleepable contexts, zero budget, or expired entry deadline fail fast.
-     * If boot-time mm_pressure_init() failed transiently (s_init_attempted &&
-     * !s_ready), perform one bounded PASSIVE_LEVEL recovery retry here. */
-    if (timeout_ms == 0u ||
-        KeGetCurrentIrql() != PASSIVE_LEVEL ||
-        mono_ns() >= deadline_ns) {
+    /* Slow path: non-sleepable contexts or zero budget fail fast without
+     * touching the precise clock. */
+    if (timeout_ms == 0u || KeGetCurrentIrql() != PASSIVE_LEVEL)
         return 0;
+
+    /* Lazily capture one shared absolute deadline on the first miss so bulk
+     * multi-page allocations share a single bounded reclaim budget. */
+    if (io_deadline_ns && *io_deadline_ns != 0ULL) {
+        deadline_ns = *io_deadline_ns;
+    } else {
+        deadline_ns = mono_ns() + (uint64_t)timeout_ms * 1000000ULL;
+        if (io_deadline_ns)
+            *io_deadline_ns = deadline_ns;
     }
+    if (mono_ns() >= deadline_ns)
+        return 0;
+
     if (!mm_pressure_is_ready()) {
         if (__atomic_load_n(&s_init_attempted, __ATOMIC_ACQUIRE))
             mm_pressure_init();
@@ -960,6 +977,12 @@ uintptr_t pmm_alloc_frame_wait(uint32_t timeout_ms)
     return phys;
 }
 
+uintptr_t pmm_alloc_frame_wait(uint32_t timeout_ms)
+{
+    uint64_t deadline_ns = 0ULL;
+    return pmm_alloc_frame_wait_budget(timeout_ms, &deadline_ns);
+}
+
 static void mm_pressure_init_retry_cb(void *ctx)
 {
     (void)ctx;
@@ -1012,7 +1035,9 @@ void mm_pressure_init(void)
      * call KeInitializeTimer() on an already-linked live timer. */
     first_ticks = mm_pressure_ticks_for_ns(MM_PRESSURE_POLL_INTERVAL_NS, system_get_freq());
     if (__atomic_exchange_n(&s_subsys_wired, 1, __ATOMIC_ACQ_REL) == 0) {
-        if (mm_pressure_register(MM_PRESSURE_LOW, mm_pressure_builtin_glyph_evict) < 0)
+        /* Register at NORMAL so glyph cache evicts on LOW+ and restores after
+         * sustained NORMAL recovery (5 ticks >= 64 MiB). */
+        if (mm_pressure_register(MM_PRESSURE_NORMAL, mm_pressure_builtin_glyph_evict) < 0)
             klog(LOG_WARN, "MM", "pressure: failed to register glyph cache shrinker");
         if (mm_pressure_register(MM_PRESSURE_HIGH, mm_pressure_builtin_disk_flush) < 0)
             klog(LOG_WARN, "MM", "pressure: failed to register disk buffer flusher");
@@ -1166,6 +1191,7 @@ int mm_pressure_test_exercise_init_recovery(void)
      * drives recovery back to s_ready=1. */
     __atomic_store_n(&s_worker_started, orig_started, __ATOMIC_RELEASE);
     __atomic_store_n(&s_test_fail_worker_create, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_last_init_retry_ns, 0ULL, __ATOMIC_RELEASE);
 
     f = pmm_alloc_frame_wait(0u);
     if (f)

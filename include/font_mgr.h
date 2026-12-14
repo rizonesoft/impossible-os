@@ -115,6 +115,11 @@ int ttf_line_height(ttf_font_t *f);
  * physical frames to the PMM. Returns the number of 4 KiB frames freed. */
 uint32_t ttf_glyph_cache_evict(void);
 
+/* Restore the PMM-backed non-ASCII glyph LRU cache after sustained NORMAL
+ * memory pressure. Allocates outside s_lru_lock and publishes conditionally;
+ * returns the number of pages allocated (0 if already present or OOM). */
+uint32_t ttf_glyph_cache_restore(void);
+
 #ifdef KERNEL_TESTS
 /* Isolated PMM-backed LRU fixture helpers for memory-pressure unit tests
  * (boot_tests_run executes before ttf_mgr_init). */

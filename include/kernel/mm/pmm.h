@@ -133,6 +133,10 @@ uintptr_t pmm_alloc_frame(void);
 /* Blocking single-frame allocator for sleepable PASSIVE_LEVEL callers.
  * Defined in src/kernel/mm/pressure.c; fails fast above PASSIVE_LEVEL. */
 uintptr_t pmm_alloc_frame_wait(uint32_t timeout_ms);
+/* Shared-budget variant for bulk multi-page allocations: skips mono_ns() on
+ * uncontended fast-path hits and captures *io_deadline_ns lazily on the first
+ * miss so all pages share one bounded reclaim budget. */
+uintptr_t pmm_alloc_frame_wait_budget(uint32_t timeout_ms, uint64_t *io_deadline_ns);
 
 /* Allocate N contiguous 4 KiB frames. Returns base physical address, or 0 on failure */
 uintptr_t pmm_alloc_contiguous(uint64_t count);

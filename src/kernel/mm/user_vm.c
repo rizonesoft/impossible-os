@@ -326,22 +326,29 @@ void user_vm_test_fail_after(uint32_t frames)
 }
 #endif
 
-static uintptr_t vm_frame_alloc(void)
+static uintptr_t vm_frame_alloc_budget(uint64_t *io_deadline_ns)
 {
 #ifdef KERNEL_TESTS
     if (__atomic_load_n(&s_vm_fail_after, __ATOMIC_RELAXED) != 0 &&
         __atomic_sub_fetch(&s_vm_fail_after, 1u, __ATOMIC_RELAXED) == 0)
         return 0;
 #endif
-    return pmm_alloc_frame_wait(MM_PRESSURE_ALLOC_WAIT_MS);
+    return pmm_alloc_frame_wait_budget(MM_PRESSURE_ALLOC_WAIT_MS, io_deadline_ns);
+}
+
+static uintptr_t vm_frame_alloc(void)
+{
+    uint64_t dl = 0ULL;
+    return vm_frame_alloc_budget(&dl);
 }
 
 static int vm_chain_alloc(uint64_t count, uintptr_t *out)
 {
     uintptr_t chain = 0;
+    uint64_t bulk_deadline = 0ULL;
 
     while (count--) {
-        uintptr_t frame = vm_frame_alloc();
+        uintptr_t frame = vm_frame_alloc_budget(&bulk_deadline);
 
         if (!frame) {
             vm_chain_free(chain);

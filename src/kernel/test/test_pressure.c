@@ -696,6 +696,19 @@ static void test_pressure_glyph_evict_fixture(void)
                    "second ttf_glyph_cache_evict is idempotent and returns 0");
     TEST_ASSERT_EQ(ttf_test_lru_lookup_sample(0x00E9, 0, 16, &adv), 0,
                    "lookup after eviction safely returns miss");
+
+    /* Verify glyph LRU cache restores cleanly after NORMAL recovery and
+     * resumes serving non-ASCII glyph cache hits. */
+    TEST_ASSERT_EQ(ttf_glyph_cache_restore(), pages,
+                   "ttf_glyph_cache_restore reallocates exact LRU page count");
+    TEST_ASSERT_EQ(ttf_test_lru_insert_sample(0x00E9, 0, 16, 11), 1,
+                   "insert succeeds after glyph cache restore");
+    adv = 0;
+    TEST_ASSERT_EQ(ttf_test_lru_lookup_sample(0x00E9, 0, 16, &adv), 1,
+                   "lookup hits resume after glyph cache restore");
+    TEST_ASSERT_EQ(adv, 11, "restored glyph cache returned matching advance");
+    TEST_ASSERT_EQ(ttf_glyph_cache_evict(), pages,
+                   "cleanup evicts restored test LRU fixture");
 }
 
 /* ---- Test 8: Concurrent NORMAL-priority free wakes HIGH-priority waiter -- */

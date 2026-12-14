@@ -173,6 +173,40 @@ uint32_t ttf_glyph_cache_evict(void)
     return 0;
 }
 
+uint32_t ttf_glyph_cache_restore(void)
+{
+    uint32_t lru_bytes = LRU_SIZE * sizeof(lru_glyph_t);
+    uint32_t lru_pages = (lru_bytes + 4095u) / 4096u;
+    uintptr_t phys;
+    uint64_t flags;
+
+    /* Fast path: already allocated. */
+    spin_lock_irqsave(&s_lru_lock, &flags);
+    if (lru_cache) {
+        spin_unlock_irqrestore(&s_lru_lock, flags);
+        return 0;
+    }
+    spin_unlock_irqrestore(&s_lru_lock, flags);
+
+    phys = pmm_alloc_contiguous((uint64_t)lru_pages);
+    if (!phys)
+        return 0;
+    memset(mm_phys_to_hhdm(phys), 0, lru_bytes);
+
+    spin_lock_irqsave(&s_lru_lock, &flags);
+    if (lru_cache) {
+        spin_unlock_irqrestore(&s_lru_lock, flags);
+        (void)pmm_free_contiguous(phys, (uint64_t)lru_pages);
+        return 0;
+    }
+    lru_cache = (lru_glyph_t *)mm_phys_to_hhdm(phys);
+    s_lru_phys = phys;
+    s_lru_pages = lru_pages;
+    lru_next = 0;
+    spin_unlock_irqrestore(&s_lru_lock, flags);
+    return lru_pages;
+}
+
 #ifdef KERNEL_TESTS
 uint32_t ttf_test_lru_alloc_fixture(void)
 {

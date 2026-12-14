@@ -120,8 +120,10 @@ void *mmap(void *addr, uint64_t length, uint32_t prot, uint32_t flags,
      * VFS/AHCI I/O requires interrupts, which are unavailable inside ISR 14. */
     {
         uintptr_t va;
+        uint64_t bulk_deadline = 0ULL;
         for (va = base; va < base + aligned_len; va += VMM_PAGE_SIZE) {
-            uintptr_t frame_addr = pmm_alloc_frame_wait(MM_PRESSURE_ALLOC_WAIT_MS);
+            uintptr_t frame_addr = pmm_alloc_frame_wait_budget(MM_PRESSURE_ALLOC_WAIT_MS,
+                                                               &bulk_deadline);
             uint64_t vmm_flags;
 
             if (!frame_addr) {
