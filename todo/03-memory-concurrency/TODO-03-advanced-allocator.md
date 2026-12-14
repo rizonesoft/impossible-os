@@ -273,6 +273,16 @@ Poll PMM free-frame count at 1 Hz; broadcast pressure level to registered callba
   - P3, plan pass at `8ec8f8839`, `src/kernel/test/test_pressure.c:524-542`
   - Recommendation: Assert that the waiter actually enters THREAD_BLOCKED, exercise a real heartbeat slowdown during the wait, and measure elapsed time independently of the fallback clock with a tolerance that detects an extra tick.
 
+- [ ] Pending LAPIC interrupt is charged at the new frequency
+  - P2, plan pass at `7c2951725`, `src/kernel/drivers/lapic.c:1394-1407`
+  - Recommendation: Make the reprogramming protocol account for an outstanding old-period interrupt exactly once at the old rate. Add a regression that forces expiration while interrupts are disabled across the rebase and measures elapsed time independently.
+- [ ] PMTMR rate-change sweep still uses stale elapsed time
+  - P2, plan pass at `7c2951725`, `src/kernel/mm/pressure.c:443-445`
+  - Recommendation: Use a precise monotonic sample for allocation deadlines and rate-change sweeps whenever the selected source supports it. Exercise a near-period-end 64 Hz to 65 Hz change with PMTMR selected.
+- [ ] Regression neither verifies the slowdown nor independently measures elapsed time
+  - P3, plan pass at `7c2951725`, `src/kernel/test/test_pressure.c:552-589`
+  - Recommendation: Require successful helper creation and observed 2000 Hz and 64 Hz rates, synchronize the helper with the specific blocked waiter, explicitly exercise the LAPIC fallback, and measure the interval using an independent calibrated counter. Report unsupported configurations explicitly.
+
 
 ---
 

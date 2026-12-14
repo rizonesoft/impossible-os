@@ -12,6 +12,7 @@
 #include "kernel/quota/quota_stall.h"
 #include "kernel/sched/irql.h"
 #include "kernel/sched/task.h"
+#include "kernel/time/mono_clock.h"
 #include "kernel/time/timer_resolution.h"
 #include "kernel/timer.h"
 #include "font_mgr.h"
@@ -473,13 +474,17 @@ static void test_freer_thread(void *arg)
     __atomic_store_n(&ctx->done, 1, __ATOMIC_RELEASE);
 }
 
-/* Helper kthread that drops heartbeat resolution 2000 Hz -> 64 Hz mid-wait. */
-static volatile int s_res_ready;
-static volatile int s_res_go;
+/* Helper kthread that drops heartbeat resolution 2000 Hz -> 64 Hz ONLY AFTER
+ * the allocator has actually entered THREAD_BLOCKED. */
+static volatile int      s_res_ready;
+static volatile int      s_res_go;
+static volatile uint64_t s_res_blocked_target;
+static volatile uint32_t s_res_after_release;
+static volatile int      s_res_fired;
 
 static void test_res_slowdown_thread(void *arg)
 {
-    uint64_t stop;
+    uint64_t deadline;
     uint32_t actual = 0;
 
     (void)arg;
@@ -487,11 +492,17 @@ static void test_res_slowdown_thread(void *arg)
     while (!__atomic_load_n(&s_res_go, __ATOMIC_ACQUIRE))
         yield();
 
-    stop = uptime_ns() + 10000000ULL; /* 10 ms into the 40 ms blocked wait */
-    while (uptime_ns() < stop)
+    /* Wait until the allocator has actually entered THREAD_BLOCKED (bounded). */
+    deadline = mono_ns() + 100000000ULL;
+    while (mm_pressure_test_get_blocked_entries() <=
+               __atomic_load_n(&s_res_blocked_target, __ATOMIC_ACQUIRE) &&
+           mono_ns() < deadline) {
         yield();
+    }
 
     (void)KeSetTimerResolution(TIMER_RES_MINIMUM, 0, &actual);
+    __atomic_store_n(&s_res_after_release, actual, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_res_fired, 1, __ATOMIC_RELEASE);
 }
 
 static void test_pressure_blocking_alloc_and_psi(void)
@@ -544,20 +555,25 @@ static void test_pressure_blocking_alloc_and_psi(void)
                    "QUOTA_STALL_MEM is declared instrumented by mm_pressure_init");
 
     /* 4. Timed wait under persistent miss across a REAL mid-wait
-     *    KeSetTimerResolution slowdown (2000 Hz -> 64 Hz): proves the waiter
-     *    actually enters THREAD_BLOCKED and finishes conservatively within
-     *    budget without a full-tick overshoot. */
+     *    KeSetTimerResolution slowdown (2000 Hz -> 64 Hz): synchronizes the
+     *    helper on actual THREAD_BLOCKED entry, checks observed rates, and
+     *    measures elapsed time with precise mono_ns(). */
     {
         uint64_t t0, t1;
         uint64_t blocked_before = mm_pressure_test_get_blocked_entries();
         uint32_t actual_res = 0;
-        int raised_res = (KeSetTimerResolution(TIMER_RES_MINIMUM, 1, &actual_res) == STATUS_SUCCESS);
+        int raised_res = (KeSetTimerResolution(TIMER_RES_MINIMUM, 1, &actual_res) == STATUS_SUCCESS &&
+                          actual_res == TIMER_RES_MINIMUM);
         int rtid = -1;
 
         if (raised_res) {
             __atomic_store_n(&s_res_ready, 0, __ATOMIC_RELEASE);
             __atomic_store_n(&s_res_go, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&s_res_after_release, 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&s_res_fired, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&s_res_blocked_target, blocked_before, __ATOMIC_RELEASE);
             rtid = kthread_create(test_res_slowdown_thread, (void *)0, 16384u);
+            TEST_ASSERT(rtid >= 0, "spawned mid-wait timer-resolution slowdown helper");
             if (rtid >= 0) {
                 while (!__atomic_load_n(&s_res_ready, __ATOMIC_ACQUIRE))
                     yield();
@@ -568,9 +584,9 @@ static void test_pressure_blocking_alloc_and_psi(void)
         pmm_alloc_fail_countdown_set(1u);
         if (rtid >= 0)
             __atomic_store_n(&s_res_go, 1, __ATOMIC_RELEASE);
-        t0 = uptime_ns();
+        t0 = mono_ns();
         frame = pmm_alloc_frame_wait(40u);
-        t1 = uptime_ns();
+        t1 = mono_ns();
         pmm_alloc_fail_countdown_clear();
         pmm_alloc_fail_max_injections_clear();
 
@@ -585,6 +601,13 @@ static void test_pressure_blocking_alloc_and_psi(void)
                        "persistent miss returns 0 on conservative deadline finish");
         TEST_ASSERT(mm_pressure_test_get_blocked_entries() > blocked_before,
                     "timed wait actually entered THREAD_BLOCKED");
+        if (raised_res && rtid >= 0) {
+            TEST_ASSERT_EQ(__atomic_load_n(&s_res_fired, __ATOMIC_ACQUIRE), 1,
+                           "mid-wait resolution slowdown helper ran while blocked");
+            TEST_ASSERT(__atomic_load_n(&s_res_after_release, __ATOMIC_ACQUIRE) >
+                        (uint32_t)TIMER_RES_MINIMUM,
+                        "heartbeat actually slowed down after release");
+        }
         TEST_ASSERT((t1 - t0) <= 48000000ULL,
                     "40 ms blocked wait across 2000->64 Hz slowdown finished within tight bound");
     }

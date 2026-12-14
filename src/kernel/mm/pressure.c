@@ -27,6 +27,7 @@
 #include "kernel/sched/workqueue.h"
 #include "kernel/sched/task.h"
 #include "kernel/fs/vfs.h"
+#include "kernel/time/mono_clock.h"
 #include "kernel/timer.h"
 #include "kernel/klog.h"
 #include "font_mgr.h"
@@ -363,7 +364,7 @@ static void mm_pressure_timer_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)
     }
 #endif
 
-    (void)mm_pressure_timer_step(uptime_ns(), hz, pmm_get_free_frames(), &next_ticks);
+    (void)mm_pressure_timer_step(mono_ns(), hz, pmm_get_free_frames(), &next_ticks);
     KeSetTimer(&s_poll_timer, system_get_ticks() + next_ticks, &s_poll_dpc);
 }
 
@@ -424,7 +425,7 @@ static void mm_pressure_waitq_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)
     (void)arg1;
     (void)arg2;
 
-    now_ns = uptime_ns();
+    now_ns = mono_ns();
     spin_lock_irqsave(&s_waitq_lock, &flags);
     mm_pressure_waitq_sweep_locked(now_ns);
     spin_unlock_irqrestore(&s_waitq_lock, flags);
@@ -440,7 +441,7 @@ void mm_pressure_on_timer_rate_change(void)
     if (__atomic_load_n(&s_waiters, __ATOMIC_SEQ_CST) == 0u)
         return;
 
-    now_ns = uptime_ns();
+    now_ns = mono_ns();
     spin_lock_irqsave(&s_waitq_lock, &flags);
     mm_pressure_waitq_sweep_locked(now_ns);
     spin_unlock_irqrestore(&s_waitq_lock, flags);
@@ -466,7 +467,7 @@ static int mm_pressure_wait_gen_until(uint64_t observed_gen, uint64_t deadline_n
 
         if (__atomic_load_n(&s_free_gen, __ATOMIC_SEQ_CST) != observed_gen)
             return 1;
-        now_ns = uptime_ns();
+        now_ns = mono_ns();
         if (now_ns >= deadline_ns)
             return 0;
 
@@ -479,7 +480,7 @@ static int mm_pressure_wait_gen_until(uint64_t observed_gen, uint64_t deadline_n
             spin_unlock_irqrestore(&s_waitq_lock, flags);
             return 1;
         }
-        now_ns = uptime_ns();
+        now_ns = mono_ns();
         if (now_ns >= deadline_ns ||
             (deadline_ns - now_ns) < MM_PRESSURE_MIN_TICK_NS) {
             spin_unlock_irqrestore(&s_waitq_lock, flags);
@@ -741,7 +742,7 @@ uintptr_t pmm_alloc_frame_wait(uint32_t timeout_ms)
     /* Capture the absolute deadline at entry so the timeout covers the initial
      * allocation attempt, bounded direct reclaim, and all retries. */
     deadline_ns = (timeout_ms > 0u)
-        ? (uptime_ns() + (uint64_t)timeout_ms * 1000000ULL)
+        ? (mono_ns() + (uint64_t)timeout_ms * 1000000ULL)
         : 0ULL;
 
 #ifdef KERNEL_TESTS
@@ -771,7 +772,7 @@ uintptr_t pmm_alloc_frame_wait(uint32_t timeout_ms)
     if (timeout_ms == 0u ||
         KeGetCurrentIrql() != PASSIVE_LEVEL ||
         !mm_pressure_is_ready() ||
-        uptime_ns() >= deadline_ns) {
+        mono_ns() >= deadline_ns) {
         return 0;
     }
 
@@ -802,7 +803,7 @@ uintptr_t pmm_alloc_frame_wait(uint32_t timeout_ms)
     for (;;) {
         uint64_t gen;
 
-        if (uptime_ns() >= deadline_ns)
+        if (mono_ns() >= deadline_ns)
             break;
 
         gen = __atomic_load_n(&s_free_gen, __ATOMIC_SEQ_CST);
@@ -811,7 +812,7 @@ uintptr_t pmm_alloc_frame_wait(uint32_t timeout_ms)
             break;
 
         if (!mm_pressure_wait_gen_until(gen, deadline_ns)) {
-            if (uptime_ns() < deadline_ns)
+            if (mono_ns() < deadline_ns)
                 phys = pmm_alloc_frame();
             break;
         }
@@ -848,8 +849,8 @@ void mm_pressure_init(void)
     KeInitializeDpc(&s_waitq_dpc, mm_pressure_waitq_dpc, (void *)0);
     KeInitializeTimer(&s_waitq_timer);
 
-    /* Arm the 1 Hz single-shot timer + DPC gated on monotonic uptime_ns(). */
-    s_last_poll_ns = uptime_ns();
+    /* Arm the 1 Hz single-shot timer + DPC gated on monotonic mono_ns(). */
+    s_last_poll_ns = mono_ns();
     first_ticks = mm_pressure_ticks_for_ns(MM_PRESSURE_POLL_INTERVAL_NS, system_get_freq());
 
     KeInitializeDpc(&s_poll_dpc, mm_pressure_timer_dpc, (void *)0);
@@ -1000,7 +1001,7 @@ uint64_t mm_pressure_test_waitq_ticks_for_ms(uint64_t rem_ms)
 
 int mm_pressure_test_wait_gen_once(uint64_t observed_gen, uint32_t timeout_ms)
 {
-    uint64_t deadline = uptime_ns() + (uint64_t)timeout_ms * 1000000ULL;
+    uint64_t deadline = mono_ns() + (uint64_t)timeout_ms * 1000000ULL;
     return mm_pressure_wait_gen_until(observed_gen, deadline);
 }
 

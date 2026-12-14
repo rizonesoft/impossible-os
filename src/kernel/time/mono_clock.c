@@ -397,7 +397,8 @@ static uint32_t  s_tick_epoch_freq;   /* rate for ticks SINCE the epoch;
                                        * never pairs an old epoch with a
                                        * new live frequency */
 
-void mono_clock_tick_rebase_partial(uint32_t new_freq_hz, uint64_t partial_ns)
+void mono_clock_tick_rebase_partial(uint32_t new_freq_hz, uint64_t partial_ns,
+                                    uint64_t extra_ticks)
 {
     extern uint64_t system_get_ticks(void);
     uint64_t t;
@@ -407,11 +408,12 @@ void mono_clock_tick_rebase_partial(uint32_t new_freq_hz, uint64_t partial_ns)
     /* Sample INSIDE the critical section: a pre-lock sample from a
      * concurrent rebase could be older than the published epoch and
      * underflow the delta. Clamp as a second layer. */
-    t = system_get_ticks();
+    t = system_get_ticks() + extra_ticks;
     if (t < s_tick_epoch_ticks)
         t = s_tick_epoch_ticks;
-    /* Bank at the OLD stored rate -- the ticks being banked were
-     * accumulated under it, never under the incoming rate */
+    /* Bank at the OLD stored rate -- completed ticks AND any pending old-rate
+     * IRR interrupt (`extra_ticks`) belong to the outgoing frequency, never
+     * the incoming one. */
     s_tick_epoch_ns   += mono_lapic_ticks_to_ns(t - s_tick_epoch_ticks,
                                                 s_tick_epoch_freq);
     if (s_tick_epoch_freq > 0u && partial_ns > 0ULL) {
@@ -427,7 +429,7 @@ void mono_clock_tick_rebase_partial(uint32_t new_freq_hz, uint64_t partial_ns)
 
 void mono_clock_tick_rebase(uint32_t new_freq_hz)
 {
-    mono_clock_tick_rebase_partial(new_freq_hz, 0ULL);
+    mono_clock_tick_rebase_partial(new_freq_hz, 0ULL, 0ULL);
 }
 
 /* ---- PMTMR 64-bit epoch (wrap extension) --------------------------------
