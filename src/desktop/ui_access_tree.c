@@ -1856,26 +1856,32 @@ uint32_t ui_access_test_provider_waiter_count(int32_t window_handle)
 
 /* ---- Text-surface provider registration (with callback-safe deferred retirement) ---- */
 
-static uint32_t uia_caller_active_cb_mask_locked(KIRQL caller_irql)
+static int uia_caller_cb_context_locked(KIRQL caller_irql, int32_t *out_innermost_slot)
 {
     uint32_t cpu;
     struct thread *cur;
     uia_active_cb_t *cb;
-    uint32_t mask = 0u;
 
+    if (out_innermost_slot)
+        *out_innermost_slot = -1;
     /* Nested interrupts (>= DISPATCH_LEVEL at entry, sampled BEFORE spin_lock_irqsave)
      * or APs never impersonate a callback thread. */
     if (caller_irql >= DISPATCH_LEVEL)
-        return 0u;
+        return 0;
     cpu = smp_cpu_id();
     cur = thread_current();
+    /* active_cbs is pushed LIFO at head, so the first match for (cpu, cur) is the
+     * innermost executing callback; any deeper match is an outer ancestor callback. */
     for (cb = s_uia->active_cbs; cb; cb = cb->next) {
         if (cb->cpu == cpu && cb->slot >= 0 && cb->slot < (int32_t)UI_ACCESS_MAX_TEXT_PROVIDERS) {
-            if (cb->thread == (struct thread *)0 || cur == cb->thread)
-                mask |= (1u << (uint32_t)cb->slot);
+            if (cb->thread == (struct thread *)0 || cur == cb->thread) {
+                if (out_innermost_slot)
+                    *out_innermost_slot = cb->slot;
+                return 1;
+            }
         }
     }
-    return mask;
+    return 0;
 }
 
 static int uia_can_block_wait(KIRQL caller_irql)
@@ -1921,9 +1927,11 @@ int ui_access_register_text_provider(int32_t window_handle, uint32_t window_gen,
         if (replace_slot >= 0) {
             uia_text_provider_t *p = &s_uia->text_providers[replace_slot];
             if (p->in_flight > 0u) {
-                uint32_t cb_mask = uia_caller_active_cb_mask_locked(caller_irql);
-                /* Callback-context self-replacement: defer swap ONLY for the executing context. */
-                if ((cb_mask & (1u << (uint32_t)replace_slot)) != 0u) {
+                int32_t innermost_slot = -1;
+                int in_cb = uia_caller_cb_context_locked(caller_irql, &innermost_slot);
+                /* Callback-context self-replacement: defer swap ONLY for the innermost
+                 * executing callback; never mutate an outer ancestor or sibling provider. */
+                if (in_cb && innermost_slot == replace_slot) {
                     p->retiring = 1u;
                     p->deferred_remove = 0u;
                     p->pending_replace = 1u;
@@ -1933,9 +1941,9 @@ int ui_access_register_text_provider(int32_t window_handle, uint32_t window_gen,
                     spin_unlock_irqrestore(&s_uia_lock, flags);
                     return UI_ACCESS_OK;
                 }
-                /* Reject cross-provider blocking replacement from inside another active
-                 * callback before mutating target state (prevents A<->B wait cycles). */
-                if (cb_mask != 0u) {
+                /* Reject cross-provider / outer-provider blocking replacement from inside
+                 * an active callback before mutating target state. */
+                if (in_cb) {
                     spin_unlock_irqrestore(&s_uia_lock, flags);
                     return UI_ACCESS_ERR_INVALID;
                 }
@@ -2060,33 +2068,100 @@ int ui_access_read_text_range(ui_node_id_t node_id,
     }
     wh = s_uia->nodes[slot].window_handle;
     wgen = s_uia->nodes[slot].window_gen;
-    for (i = 0; i < UI_ACCESS_MAX_TEXT_PROVIDERS; i++) {
-        uia_text_provider_t *p = &s_uia->text_providers[i];
-        if (p->active && !p->retiring &&
-            p->window_handle == wh && p->window_gen == wgen && p->range_fn) {
-            p->in_flight++;
-            prov_idx = (int)i;
-            rfn = p->range_fn;
-            rctx = p->ctx;
-            uia_push_active_cb_locked(&active_cb, (int32_t)i);
-            break;
+    {
+        int live_provider_found = 0;
+        for (i = 0; i < UI_ACCESS_MAX_TEXT_PROVIDERS; i++) {
+            uia_text_provider_t *p = &s_uia->text_providers[i];
+            if (p->active && !p->retiring &&
+                p->window_handle == wh && p->window_gen == wgen) {
+                live_provider_found = 1;
+                if (p->range_fn) {
+                    p->in_flight++;
+                    prov_idx = (int)i;
+                    rfn = p->range_fn;
+                    rctx = p->ctx;
+                    uia_push_active_cb_locked(&active_cb, (int32_t)i);
+                }
+                break;
+            }
         }
-    }
-    if (prov_idx < 0) {
-        /* Fallback for providers without a range callback: copy inline text summary. */
-        uint32_t len = 0u;
-        const char *src = s_uia->nodes[slot].value.text;
-        while (src[len] && len + 1u < out_cap) {
-            out_buf[len] = src[len];
-            len++;
+        if (prov_idx < 0) {
+            uint32_t total_rows;
+            uint32_t effective_rows;
+            uint32_t inline_off;
+            uint32_t avail_rows;
+            uint32_t take_rows;
+            uint32_t rel_start;
+            uint32_t cur_line = 0u;
+            uint32_t pos = 0u;
+            uint32_t needed = 0u;
+            uint32_t r;
+            const char *src;
+
+            /* Never serve cached inline text after the provider has retired or been removed. */
+            if (!live_provider_found) {
+                spin_unlock_irqrestore(&s_uia_lock, flags);
+                return UI_ACCESS_ERR_NOT_FOUND;
+            }
+            src = s_uia->nodes[slot].value.text;
+            total_rows = (uint32_t)s_uia->nodes[slot].value.int_val;
+            effective_rows = (total_rows > 0u) ? total_rows : (src[0] ? 1u : 0u);
+            inline_off = s_uia->nodes[slot].value.text_row_offset;
+            if (out_caret_row) *out_caret_row = s_uia->nodes[slot].value.caret_row;
+            if (out_caret_col) *out_caret_col = s_uia->nodes[slot].value.caret_col;
+            if (out_total_rows) *out_total_rows = effective_rows;
+
+            if (row_count == 0u || start_row >= effective_rows) {
+                out_buf[0] = '\0';
+                if (out_len) *out_len = 0u;
+                spin_unlock_irqrestore(&s_uia_lock, flags);
+                return UI_ACCESS_OK;
+            }
+            if (start_row < inline_off) {
+                spin_unlock_irqrestore(&s_uia_lock, flags);
+                return UI_ACCESS_ERR_NOT_FOUND;
+            }
+            avail_rows = effective_rows - start_row;
+            take_rows = (row_count < avail_rows) ? row_count : avail_rows;
+            rel_start = start_row - inline_off;
+
+            while (cur_line < rel_start) {
+                if (*src == '\0') {
+                    spin_unlock_irqrestore(&s_uia_lock, flags);
+                    return UI_ACCESS_ERR_NOT_FOUND;
+                }
+                if (*src == '\n')
+                    cur_line++;
+                src++;
+            }
+            for (r = 0u; r < take_rows; r++) {
+                while (*src != '\0' && *src != '\n') {
+                    if (pos + 1u < out_cap)
+                        out_buf[pos++] = *src;
+                    needed++;
+                    src++;
+                }
+                if (r + 1u < take_rows) {
+                    if (*src != '\n') {
+                        spin_unlock_irqrestore(&s_uia_lock, flags);
+                        return UI_ACCESS_ERR_NOT_FOUND;
+                    }
+                    src++;
+                    if (pos + 1u < out_cap)
+                        out_buf[pos++] = '\n';
+                    needed++;
+                }
+            }
+            out_buf[pos] = '\0';
+            if (needed > pos) {
+                if (out_len) *out_len = needed;
+                spin_unlock_irqrestore(&s_uia_lock, flags);
+                return UI_ACCESS_ERR_NO_SPACE;
+            }
+            if (out_len) *out_len = pos;
+            spin_unlock_irqrestore(&s_uia_lock, flags);
+            return UI_ACCESS_OK;
         }
-        out_buf[len] = '\0';
-        if (out_len) *out_len = len;
-        if (out_caret_row) *out_caret_row = s_uia->nodes[slot].value.caret_row;
-        if (out_caret_col) *out_caret_col = s_uia->nodes[slot].value.caret_col;
-        if (out_total_rows) *out_total_rows = (uint32_t)s_uia->nodes[slot].value.int_val;
-        spin_unlock_irqrestore(&s_uia_lock, flags);
-        return UI_ACCESS_OK;
     }
     spin_unlock_irqrestore(&s_uia_lock, flags);
 
@@ -2097,7 +2172,11 @@ int ui_access_read_text_range(ui_node_id_t node_id,
     wake_list = uia_finish_provider_cb_locked(prov_idx, &active_cb);
     spin_unlock_irqrestore(&s_uia_lock, flags);
     uia_wake_drain_waiters(wake_list);
-    return (rc == 0) ? UI_ACCESS_OK : UI_ACCESS_ERR_NOT_FOUND;
+    if (rc == 0)
+        return UI_ACCESS_OK;
+    if (rc == UI_ACCESS_ERR_NO_SPACE)
+        return UI_ACCESS_ERR_NO_SPACE;
+    return UI_ACCESS_ERR_NOT_FOUND;
 }
 
 int ui_access_retire_text_provider_async(int32_t window_handle, uint32_t window_gen)
@@ -2164,17 +2243,18 @@ int ui_access_unregister_text_provider(int32_t window_handle, uint32_t window_ge
 
         spin_lock_irqsave(&s_uia_lock, &flags);
         {
-            uint32_t cb_mask = uia_caller_active_cb_mask_locked(caller_irql);
-            /* Pre-scan BEFORE mutating any slot: synchronous teardown from inside another
-             * provider's callback must unconditionally reject every matching non-self
-             * registration (idle or in-flight) without mutating target state. Callers that
-             * do not own ctx synchronously should call ui_access_retire_text_provider_async(). */
-            if (cb_mask != 0u) {
+            int32_t innermost_slot = -1;
+            int in_cb = uia_caller_cb_context_locked(caller_irql, &innermost_slot);
+            /* Pre-scan BEFORE mutating any slot: synchronous teardown from inside an
+             * active callback permits deferred self-retirement ONLY for the innermost
+             * executing callback; every other matching registration (idle, in-flight on
+             * another CPU, or an outer ancestor callback) is rejected unconditionally. */
+            if (in_cb) {
                 for (i = 0; i < UI_ACCESS_MAX_TEXT_PROVIDERS; i++) {
                     uia_text_provider_t *p = &s_uia->text_providers[i];
                     if (p->active && p->window_handle == window_handle &&
                         (window_gen == 0u || p->window_gen == window_gen) &&
-                        (cb_mask & (1u << i)) == 0u) {
+                        (int32_t)i != innermost_slot) {
                         spin_unlock_irqrestore(&s_uia_lock, flags);
                         return UI_ACCESS_ERR_INVALID;
                     }
@@ -2188,7 +2268,7 @@ int ui_access_unregister_text_provider(int32_t window_handle, uint32_t window_ge
                     p->pending_replace = 0u;
                     if (p->in_flight > 0u) {
                         p->deferred_remove = 1u;
-                        if ((cb_mask & (1u << i)) == 0u) {
+                        if (!in_cb || (int32_t)i != innermost_slot) {
                             links[wait_count].group = &group;
                             links[wait_count].next = p->waiters;
                             p->waiters = &links[wait_count];

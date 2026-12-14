@@ -563,30 +563,44 @@ static int term_ui_text_range_provider(int32_t window_handle, uint32_t window_ge
         return 0;
     }
 
-    end_row = start_row + row_count;
-    if (end_row > (uint32_t)rows)
-        end_row = (uint32_t)rows;
+    {
+        uint32_t avail_rows = (uint32_t)rows - start_row;
+        uint32_t take_rows = (row_count < avail_rows) ? row_count : avail_rows;
+        uint32_t needed = 0u;
 
-    for (r = start_row; r < end_row && pos + 1u < out_cap; r++) {
-        int end_c = cols - 1;
-        int c;
-        if (col_off + end_c >= TERM_MAX_COLS)
-            end_c = TERM_MAX_COLS - col_off - 1;
-        while (end_c >= 0 &&
-               (term_cells[r][col_off + end_c] == ' ' ||
-                term_cells[r][col_off + end_c] == '\0')) {
-            end_c--;
+        end_row = start_row + take_rows;
+        for (r = start_row; r < end_row; r++) {
+            int end_c = cols - 1;
+            int c;
+            if (col_off + end_c >= TERM_MAX_COLS)
+                end_c = TERM_MAX_COLS - col_off - 1;
+            while (end_c >= 0 &&
+                   (term_cells[r][col_off + end_c] == ' ' ||
+                    term_cells[r][col_off + end_c] == '\0')) {
+                end_c--;
+            }
+            for (c = 0; c <= end_c; c++) {
+                char ch = term_cells[r][col_off + c];
+                if (pos + 1u < out_cap)
+                    out_buf[pos++] = (ch >= 0x20 && ch < 0x7F) ? ch : ' ';
+                needed++;
+            }
+            if (r + 1u < end_row) {
+                if (pos + 1u < out_cap)
+                    out_buf[pos++] = '\n';
+                needed++;
+            }
         }
-        for (c = 0; c <= end_c && pos + 1u < out_cap; c++) {
-            char ch = term_cells[r][col_off + c];
-            out_buf[pos++] = (ch >= 0x20 && ch < 0x7F) ? ch : ' ';
+        out_buf[pos] = '\0';
+        if (needed > pos) {
+            if (out_len)
+                *out_len = needed;
+            spin_unlock_irqrestore(&term_grid_lock, gflags);
+            return UI_ACCESS_ERR_NO_SPACE;
         }
-        if (r + 1u < end_row && pos + 1u < out_cap)
-            out_buf[pos++] = '\n';
+        if (out_len)
+            *out_len = pos;
     }
-    out_buf[pos] = '\0';
-    if (out_len)
-        *out_len = pos;
     spin_unlock_irqrestore(&term_grid_lock, gflags);
     return 0;
 }

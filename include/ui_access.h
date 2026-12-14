@@ -231,7 +231,10 @@ typedef struct {
 } ui_text_surface_snapshot_t;
 
 /* Optional range-based text callback for full-viewport retrieval beyond
- * UI_ACCESS_VALUE_MAX without silent truncation. Invoked outside s_uia_lock. */
+ * UI_ACCESS_VALUE_MAX without silent truncation. Invoked outside s_uia_lock.
+ * Return 0 on complete copy, UI_ACCESS_ERR_NO_SPACE when out_cap is too small
+ * (with *out_len set to the exact required byte length excluding NUL), or a
+ * negative error code when the requested range is unavailable. */
 typedef int (*ui_text_surface_range_fn)(int32_t window_handle,
                                         uint32_t window_gen,
                                         uint32_t start_row,
@@ -319,6 +322,10 @@ int  ui_access_register_text_provider(int32_t window_handle, uint32_t window_gen
                                       ui_text_surface_provider_fn fn, void *ctx);
 int  ui_access_set_text_range_provider(int32_t window_handle, uint32_t window_gen,
                                        ui_text_surface_range_fn range_fn);
+/* Read text rows [start_row, start_row + row_count) from a live text-surface node.
+ * Returns UI_ACCESS_OK on complete copy, UI_ACCESS_ERR_NO_SPACE if out_cap is too
+ * small (setting *out_len to the exact required byte length excluding NUL), or
+ * UI_ACCESS_ERR_NOT_FOUND / UI_ACCESS_ERR_STALE_HANDLE if retired or out of range. */
 int  ui_access_read_text_range(ui_node_id_t node_id,
                                uint32_t start_row, uint32_t row_count,
                                char *out_buf, uint32_t out_cap,

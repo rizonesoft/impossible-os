@@ -154,7 +154,7 @@ Create the canonical semantic tree that turns windows and controls into accessib
   - Resolution: `ui_access_rebuild_tree()`, `ui_access_rebuild_tree_quiet()`, and `ui_access_rebuild_window()` now return `ui_access_get_node_count()` after draining `UIA_DIRTY_RETIRE_BIT`; asserted in `test_uia_production_terminal_and_dirty_sync`.
 - [/] Terminal text silently drops visible output beyond 255 bytes
   - P2, reconciliation pass at `9ad1bff99`, `src/desktop/terminal.c:465-482`
-  - Resolution: `term_ui_text_provider()` now anchors the exported text window to the trailing visible rows ending at `last_row` (including `cursor_row` and the active prompt) within `UI_ACCESS_VALUE_MAX - 1` bytes and adjusts `caret_row = cursor_row - first_row` coherently; covered by >255-byte multi-row regression in `test_uia_production_terminal_and_dirty_sync`.
+  - Resolution: `term_ui_text_provider()` anchors the inline summary to trailing visible rows with `text_row_offset = first_row` while keeping viewport-absolute `caret_row` (superseded by full-viewport `ui_access_read_text_range()` below).
 - [/] The narrowed Terminal regression does not verify viewport slicing or exact-width wrap
   - P3, reconciliation pass at `9ad1bff99`, `src/kernel/test/test_ui_access.c:1930-1940`
   - Resolution: `test_uia_production_terminal_and_dirty_sync` now writes a 20-char line before shrinking to 96px (10 cols with 2*8px padding) and asserts `caret_col == 9u`, visible `"ABCDEFGHIJ"`, and hidden `"0123456789"` omitted, plus a separate 10-char exact-width pending-wrap check.
@@ -171,6 +171,22 @@ Create the canonical semantic tree that turns windows and controls into accessib
 - [/] The reconciliation record describes a removed dirty-state mechanism
   - P3, reconciliation pass at `a5feb078f`, `todo/08-graphics-ui/TODO-07-ui-accessibility-automation-ime.md:136-138`
   - Resolution: Updated lines 136-138 above to describe `UIA_DIRTY_RETIRE_BIT`, `ui_access_mark_retirement_dirty()`, conditional post-success wrapper drain, and provider-registration dirty marking accurately.
+
+- [/] Worker timeouts permit access to expired test stack storage
+  - P1, reconciliation pass at `04cfe359b`, `src/kernel/test/test_ui_access.c:2373-2402`
+  - Resolution: Moved worker gate/sync contexts to file-scope `static` storage and unconditionally release and drain every launched worker before `uia_test_teardown()`.
+- [/] Nested callbacks bypass strict cross-provider unregister rejection
+  - P2, reconciliation pass at `04cfe359b`, `src/desktop/ui_access_tree.c:1872-1877`
+  - Resolution: Replaced bitmask check with LIFO innermost-slot lookup `uia_caller_cb_context_locked()`, allowing self-retire/self-replace only for the innermost callback; covered by nested A->B regression.
+- [/] Range fallback ignores the requested rows and returns retired content
+  - P2, reconciliation pass at `04cfe359b`, `src/desktop/ui_access_tree.c:2075-2089`
+  - Resolution: `ui_access_read_text_range()` now rejects retired/absent providers with `UI_ACCESS_ERR_NOT_FOUND` and slices live non-range providers by `start_row`, `row_count`, and `text_row_offset` (reporting `UI_ACCESS_ERR_NO_SPACE` on short buffers).
+- [/] Terminal range reads silently succeed on overflow and short buffers
+  - P2, reconciliation pass at `04cfe359b`, `src/desktop/terminal.c:566-591`
+  - Resolution: Clamped `row_count` before addition in `term_ui_text_range_provider()`, returned `UI_ACCESS_ERR_NO_SPACE` with exact required `*out_len` on short buffers, propagated it through `ui_access_read_text_range()`, and added overflow/short/exact-fit tests.
+- [/] Section 1 records conflicting caret coordinate conventions
+  - P3, reconciliation pass at `04cfe359b`, `todo/08-graphics-ui/TODO-07-ui-accessibility-automation-ime.md:157`
+  - Resolution: Updated line 157 above to record viewport-absolute `caret_row` with separate `text_row_offset` consistently with line 167.
 
 ## 2. Provider/Query API, Focus/Hit-Test Lookup, and Accessibility Events
 
