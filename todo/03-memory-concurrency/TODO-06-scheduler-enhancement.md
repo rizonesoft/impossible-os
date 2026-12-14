@@ -64,6 +64,7 @@ title: "TODO-06 -- Scheduler Enhancement"
 | 💎  |  16   |   §16   | Move XSAVE/FPU ownership to `struct thread`                                                                                            | (none)                                                                      |  [ ]   |
 | 💎  |  17   |   §17   | Review follow-up: 40-Level Priority Queues + O(1) Bitmap Dequeue -- all 9 implemented in §1 awaiting Orchestrator runtime verification | §1                                                                          |  [/]   |
 | 💎  |  18   |   §18   | Review follow-up: Cancellation-safe last-handle close and process termination lifecycle                                                | §1                                                                          |  [ ]   |
+| 💎  |  19   |   §19   | Review follow-up: Move XSAVE / FPU State Ownership from `struct task` to `struct thread` -- 1 left when its review chain stopped       | §16                                                                         |  [ ]   |
 
 > 💎 = parity -- Windows and Linux both implement priority queues, aging, CFS-equivalent, RT classes, affinity, tick calibration, and cpufreq; Impossible OS must match.
 > ⭐ = exclusive -- `SCHED_DEADLINE` with GRUB bandwidth reclaim and the unified `/sys/sched` all-threads snapshot are differentiators over the base Windows NT scheduler.
@@ -1555,6 +1556,20 @@ Deferred-close (`sys_wq`) and synchronous `cancel_disable` prototypes attempted 
 - [ ] Program earliest pending `KeSetTimerNs` hardware deadline for sub-tick short waits (after `§8` / `02-kernel-core/TODO-08 §23`)
 - [ ] Add runtime regressions: paused real last-close + sibling termination, self-owned kill-on-close reap, high-priority reaper, per-thread waitpid, suspended NT mutant, concurrent delete-on-close
 - [ ] Add runtime regressions: blocked WaitAny duplicate-mutant normal/abandoned handoff, remote retirement before ack, successor held-list, failed-probe preemption, live/mixed/dying mutant retirement refs
+
+---
+
+## 19. Review follow-up: Move XSAVE / FPU State Ownership from `struct task` to `struct thread`
+
+> **Spawned-by:** section 16 (review)
+
+> **User impact:** XSAVE lifecycle worker can die before signaling readiness, and the other findings below, stay in the shipped code until this section lands.
+
+Section 16 (Move XSAVE / FPU State Ownership from `struct task` to `struct thread`) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [ ] XSAVE lifecycle worker can die before signaling readiness
+  - P1, round pass at `59092ce57`, `src/kernel/test/test_sched.c:5428-5440`
+  - Recommendation: Make both readiness waits observe worker termination as well as readiness, with a bounded fallback. Always release and reap any surviving worker before returning. Exercise the early-death path using the existing scoped XSAVE allocation-failure injection and assert that the parent completes cleanup.
 
 ---
 
