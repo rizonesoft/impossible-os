@@ -4134,32 +4134,70 @@ def _step(args, state: Path, repo: Path) -> int:
                     ):
                         candidates.append((uh, ubase_s, True, latest.get("at")))
             now = time.time()
+            probe_cache_path = state / "replay-probe-cache.json"
+            probe_cache: dict[str, float] = {}
+            try:
+                raw_pc = json.loads(read_nofollow(state, "replay-probe-cache.json", limit=128 * 1024).decode("utf-8"))
+                if isinstance(raw_pc, dict):
+                    probe_cache = {str(k): float(v) for k, v in raw_pc.items() if isinstance(v, (int, float))}
+            except (OSError, ValueError):
+                probe_cache = {}
+            probe_cooldown = 300.0
+            exhausted_missing: dict[str, list[tuple[dict, str, bool, float | None, int, float]]] = {}
             eligible: list[tuple[tuple[int, float, str], dict, str, bool, float | None]] = []
             replay_backoff: dict[str, dict] = {}
             for uh, ubase_s, force_reeval, sup_at in candidates:
                 st = inconc_stats.get((str(uh["id"]), uh.get("head_sha"), ubase_s))
                 attempts, last_at, last_reason = (st[0], st[1], st[2]) if st is not None else (0, 0.0, "")
                 if attempts >= REPLAY_MAX_ATTEMPTS:
-                    # Recover automatically when a previously missing decision base commit becomes available.
-                    recovered = False
                     if last_reason in ("decision base commit not found", "decision base lookup timed out"):
-                        try:
-                            chk = git(repo, "cat-file", "-e", f"{ubase_s}^{{commit}}", check=False, timeout=5.0)
-                            recovered = chk.returncode == 0
-                        except subprocess.TimeoutExpired:
-                            recovered = False
-                    if not recovered:
+                        exhausted_missing.setdefault(ubase_s, []).append(
+                            (uh, ubase_s, force_reeval, sup_at, attempts, last_at)
+                        )
+                    else:
                         replay_backoff[str(uh["id"])] = {"attempts": attempts, "status": "exhausted"}
-                        continue
-                else:
-                    cooldown = 0.0 if attempts == 0 else (3600.0 if attempts >= 7 else 60.0 * (2 ** (attempts - 1)))
-                    if attempts > 0 and (now - last_at) < cooldown:
-                        replay_backoff[str(uh["id"])] = {
-                            "attempts": attempts,
-                            "retry_after": round(cooldown - (now - last_at), 1),
-                        }
-                        continue
+                    continue
+                cooldown = 0.0 if attempts == 0 else (3600.0 if attempts >= 7 else 60.0 * (2 ** (attempts - 1)))
+                if attempts > 0 and (now - last_at) < cooldown:
+                    replay_backoff[str(uh["id"])] = {
+                        "attempts": attempts,
+                        "retry_after": round(cooldown - (now - last_at), 1),
+                    }
+                    continue
                 eligible.append(((attempts, last_at, str(uh["id"])), uh, ubase_s, force_reeval, sup_at))
+            # Deduplicated, cooldown-gated, budget-bounded recovery probes for exhausted missing/timed-out bases.
+            probe_dirty = False
+            due_bases = sorted(
+                (b for b in exhausted_missing if (now - probe_cache.get(b, 0.0)) >= probe_cooldown),
+                key=lambda b: (probe_cache.get(b, 0.0), b),
+            )
+            probe_deadline = time.monotonic() + 5.0
+            recovered_bases: set[str] = set()
+            for ubase_s in due_bases[:BATCH_MAX]:
+                left = probe_deadline - time.monotonic()
+                if left <= 0.05:
+                    break
+                probe_cache[ubase_s] = now
+                probe_dirty = True
+                try:
+                    chk = git(repo, "cat-file", "-e", f"{ubase_s}^{{commit}}", check=False, timeout=left)
+                    if chk.returncode == 0:
+                        recovered_bases.add(ubase_s)
+                        probe_cache.pop(ubase_s, None)
+                except subprocess.TimeoutExpired:
+                    log(state, f"recovery probe timed out for base {ubase_s[:12]}")
+            if probe_dirty:
+                try:
+                    lanes._atomic_write(probe_cache_path, json.dumps(probe_cache, sort_keys=True))
+                except OSError as exc:
+                    log(state, f"recovery probe cache write skipped ({exc})")
+            for ubase_s, group in exhausted_missing.items():
+                if ubase_s in recovered_bases:
+                    for uh, _b, force_reeval, sup_at, attempts, last_at in group:
+                        eligible.append(((attempts, last_at, str(uh["id"])), uh, ubase_s, force_reeval, sup_at))
+                else:
+                    for uh, _b, _fr, _sa, attempts, _la in group:
+                        replay_backoff[str(uh["id"])] = {"attempts": attempts, "status": "exhausted"}
             eligible.sort(key=lambda item: item[0])
             if not ready and not eligible:
                 payload: dict = {"mode": "shadow", "observations": []}

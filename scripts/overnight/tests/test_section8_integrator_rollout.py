@@ -1089,3 +1089,73 @@ def test_inconclusive_append_reuses_compare_cache_while_conclusive_invalidates(
     }])
     integrate._compare(state, primary, locked=True, handoffs=handoffs)
     assert scan_calls == 2
+
+
+def test_exhausted_probes_deduplicate_and_cooldown_across_polls_with_ready_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
+):
+    """12 exhausted handoffs sharing one missing base must trigger at most 1 probe on poll 1 and
+    0 probes on poll 2 within cooldown, while still running ready work."""
+    env = _init_bus_repo(tmp_path, monkeypatch)
+    primary = env["primary"]
+    base_sha = _git(primary, "rev-parse", "HEAD").stdout.strip()
+    state = integrate.state_dir()
+    state.mkdir(parents=True, exist_ok=True)
+    wt = tmp_path / "integrator-wt"
+    now = time.time()
+    missing_base = "e" * 40
+
+    handoffs: dict[str, dict] = {}
+    records: list[dict] = []
+    for i in range(1, 13):
+        hid = f"h-ex-{i}"
+        handoffs[hid] = {
+            "id": hid, "state": "landed", "base_sha": base_sha, "head_sha": base_sha,
+            "commits": [base_sha], "pre_integration_main_sha": missing_base,
+            "todo_file": "todo/t.md", "section": i, "created_at": float(i),
+        }
+        records.append({
+            "at": 100.0 + i, "handoff": hid, "head_sha": base_sha, "base": "a" * 40,
+            "members": [hid], "solo": True, "verdict": "land", "reason": "checks green",
+        })
+        for _ in range(integrate.REPLAY_MAX_ATTEMPTS):
+            records.append({
+                "at": now - 10.0, "handoff": hid, "head_sha": base_sha, "base": missing_base,
+                "members": [hid], "solo": True, "verdict": "inconclusive",
+                "reason": "decision base lookup timed out", "verifier_rev": integrate.SHADOW_VERIFIER_REV,
+            })
+    handoffs["h-ready"] = {
+        "id": "h-ready", "state": "ready", "base_sha": base_sha, "head_sha": base_sha,
+        "commits": [base_sha], "todo_file": "todo/t.md", "section": 99, "created_at": 99.0,
+    }
+    integrate.write_ledger(state, records)
+
+    probe_calls = 0
+    orig_git = integrate.git
+
+    def _counting_git(repo, *args, **kw):
+        nonlocal probe_calls
+        if args and args[0] == "cat-file":
+            probe_calls += 1
+            raise subprocess.TimeoutExpired(cmd=["git", "cat-file"], timeout=1.0)
+        return orig_git(repo, *args, **kw)
+
+    ready_runs: list[int] = []
+    monkeypatch.setattr(integrate, "git", _counting_git)
+    monkeypatch.setattr(integrate, "read_handoffs", lambda r: handoffs)
+    monkeypatch.setattr(integrate.Lander, "recheck", lambda self: [])
+    monkeypatch.setattr(
+        integrate, "_compare",
+        lambda st, r, locked=True, handoffs=None: integrate.compare(integrate.read_ledger(st)[0], handoffs or {}),
+    )
+    monkeypatch.setattr(integrate.Cycle, "run", lambda self, rdy: ready_runs.append(len(rdy)) or [])
+
+    ns = type("Args", (), {"worktree": wt})()
+    assert integrate._step(ns, state, primary) == 0
+    capsys.readouterr()
+    assert probe_calls == 1 and ready_runs == [1]
+
+    # Second poll within cooldown: 0 probes, ready work still runs immediately!
+    assert integrate._step(ns, state, primary) == 0
+    capsys.readouterr()
+    assert probe_calls == 1 and ready_runs == [1, 1]
