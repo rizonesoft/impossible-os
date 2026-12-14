@@ -1983,7 +1983,8 @@ static uint32_t uia_rebuild_tree_impl(int quiet)
         spin_lock_irqsave(&s_uia_lock, &lflags);
         out_nodes = s_uia->node_count;
         spin_unlock_irqrestore(&s_uia_lock, lflags);
-        klog(LOG_WARN, "UIA", "reentrant tree rebuild skipped");
+        if (!quiet)
+            klog(LOG_WARN, "UIA", "reentrant tree rebuild skipped");
         return out_nodes;
     }
 
@@ -2048,9 +2049,11 @@ static uint32_t uia_rebuild_tree_impl(int quiet)
             out_rev = s_uia->tree_rev;
             spin_unlock_irqrestore(&s_uia_lock, lflags);
             atomic_set(&s_uia_rebuild_busy, 0);
-            klog(LOG_WARN, "UIA",
-                 "tree rebuild aborted (incoherent snapshot after retries); preserved rev=%u",
-                 (uint64_t)out_rev);
+            if (!quiet) {
+                klog(LOG_WARN, "UIA",
+                     "tree rebuild aborted (incoherent snapshot after retries); preserved rev=%u",
+                     (uint64_t)out_rev);
+            }
             return out_nodes;
         }
     }
