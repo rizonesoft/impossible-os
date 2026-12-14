@@ -2411,6 +2411,40 @@ static void test_input_key_event_queue_and_dispatch(void)
     keyboard_reset_state();
 }
 
+/* Controlled shell-task fixture for testing production terminal_launch_from_desktop()
+ * without consuming real monotonic scheduler slots. */
+static uint32_t s_mock_shell_next_pid = 100u;
+static uint32_t s_mock_shell_alive_pid = 0u;
+static int      s_mock_shell_fail_spawn = 0;
+static int      s_mock_shell_spawn_calls = 0;
+static int      s_mock_shell_cleanup_calls = 0;
+static uint32_t s_mock_shell_last_reaped = 0u;
+
+static int mock_shell_spawn(void)
+{
+    s_mock_shell_spawn_calls++;
+    if (s_mock_shell_fail_spawn)
+        return -1;
+    s_mock_shell_alive_pid = s_mock_shell_next_pid++;
+    return (int)s_mock_shell_alive_pid;
+}
+
+static int mock_shell_is_alive(uint32_t pid)
+{
+    return (pid != 0u && pid == s_mock_shell_alive_pid) ? 1 : 0;
+}
+
+static void mock_shell_cleanup(uint32_t pid)
+{
+    s_mock_shell_cleanup_calls++;
+    s_mock_shell_last_reaped = pid;
+}
+
+static int mock_term_create_window(void)
+{
+    return wm_test_install_window(50, 30, 320, 200);
+}
+
 static void test_input_dispatch_focus_isolation_and_hid(void)
 {
     int h_anchor;
@@ -2613,6 +2647,10 @@ static void test_input_dispatch_focus_isolation_and_hid(void)
         gen_term = wm_get_window_generation(h_term);
         TEST_ASSERT(gen_term != 0u, "terminal WM slot has nonzero generation");
         terminal_test_bind_window(h_term, gen_term);
+        s_mock_shell_alive_pid = 100u;
+        terminal_test_set_shell_ops(mock_shell_spawn, mock_shell_is_alive,
+                                    mock_shell_cleanup);
+        terminal_register_shell_pid(100u);
         wm_test_set_focused(h_term);
         input_set_live_desktop(1);
 
@@ -2673,45 +2711,14 @@ static void test_input_dispatch_focus_isolation_and_hid(void)
         (void)input_drain_key_events();
         TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
                        "reused window slot cannot deliver live keys to terminal");
+        terminal_test_set_shell_ops((int (*)(void))0,
+                                    (int (*)(uint32_t))0,
+                                    (void (*)(uint32_t))0);
     }
 
     wm_test_reset();
     terminal_test_force_close();
     keyboard_reset_state();
-}
-
-/* Controlled shell-task fixture for testing production terminal_launch_from_desktop()
- * without consuming real monotonic scheduler slots. */
-static uint32_t s_mock_shell_next_pid = 100u;
-static uint32_t s_mock_shell_alive_pid = 0u;
-static int      s_mock_shell_fail_spawn = 0;
-static int      s_mock_shell_spawn_calls = 0;
-static int      s_mock_shell_cleanup_calls = 0;
-static uint32_t s_mock_shell_last_reaped = 0u;
-
-static int mock_shell_spawn(void)
-{
-    s_mock_shell_spawn_calls++;
-    if (s_mock_shell_fail_spawn)
-        return -1;
-    s_mock_shell_alive_pid = s_mock_shell_next_pid++;
-    return (int)s_mock_shell_alive_pid;
-}
-
-static int mock_shell_is_alive(uint32_t pid)
-{
-    return (pid != 0u && pid == s_mock_shell_alive_pid) ? 1 : 0;
-}
-
-static void mock_shell_cleanup(uint32_t pid)
-{
-    s_mock_shell_cleanup_calls++;
-    s_mock_shell_last_reaped = pid;
-}
-
-static int mock_term_create_window(void)
-{
-    return wm_test_install_window(50, 30, 320, 200);
 }
 
 static void test_input_terminal_launch_and_reap_lifecycle(void)
@@ -2881,6 +2888,55 @@ static void test_input_terminal_launch_and_reap_lifecycle(void)
                        "synthetic queued Alt+F4 closed captured window A");
         TEST_ASSERT(wm_get_window_generation(h_b) != 0u,
                     "synthetic queued Alt+F4 left newly focused window B alive");
+    }
+
+    /* 7. Live desktop with no active shell (e.g. failed boot task_create):
+     *    typing does not accumulate unread input and shows one-time retry
+     *    diagnostic, then terminal_launch_from_desktop() recovers cleanly. */
+    {
+        int h_boot = wm_test_install_window(20, 20, 320, 200);
+        uint32_t gen_boot;
+        TEST_ASSERT(h_boot >= 0, "installed WM slot for failed-boot-shell test");
+        gen_boot = wm_get_window_generation(h_boot);
+        s_mock_shell_alive_pid = 0u;
+        terminal_test_force_close();
+        terminal_test_bind_window(h_boot, gen_boot);
+        wm_test_set_focused(h_boot);
+        input_set_live_desktop(1);
+        keyboard_inject_hid_key(0x04, 0x00); /* 'a' with no active shell */
+        (void)input_drain_key_events();
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
+                       "live terminal with no active shell drops keystrokes");
+        TEST_ASSERT_EQ((uint64_t)terminal_buffer_contains("no active shell"), (uint64_t)1,
+                       "live terminal with no active shell displays retry prompt");
+        TEST_ASSERT_EQ((uint64_t)terminal_launch_from_desktop(), (uint64_t)0,
+                       "Start > Terminal recovers cleanly after failed boot spawn");
+        input_set_live_desktop(0);
+    }
+
+    /* 8. Backed-surface drawing bounds regression for wm_put_pixel/wm_fill_rect */
+    {
+        int h_draw = wm_test_create_window(16, 12);
+        uint32_t *fb;
+        TEST_ASSERT(h_draw >= 0, "created backed WM test window for drawing bounds");
+        fb = wm_get_framebuffer(h_draw);
+        TEST_ASSERT(fb != (uint32_t *)0, "backed WM test window has client pixels");
+        wm_fill_rect(h_draw, 0, 0, 16, 12, 0xFF010203u);
+        wm_put_pixel(h_draw, 15, 11, 0xFFAABBCCu);
+        wm_put_pixel(h_draw, 16, 11, 0xFFDEAD00u); /* out-of-bounds x: ignored */
+        wm_put_pixel(h_draw, 15, 12, 0xFFDEAD00u); /* out-of-bounds y: ignored */
+        TEST_ASSERT_EQ((uint64_t)fb[11 * 16 + 15], (uint64_t)0xFFAABBCCu,
+                       "wm_put_pixel writes last valid pixel");
+        wm_fill_rect(h_draw, 14, 10, 10, 10, 0xFF112233u); /* clipped to (16, 12) */
+        TEST_ASSERT_EQ((uint64_t)fb[10 * 16 + 14], (uint64_t)0xFF112233u,
+                       "wm_fill_rect writes inside clipped rect");
+        TEST_ASSERT_EQ((uint64_t)fb[11 * 16 + 15], (uint64_t)0xFF112233u,
+                       "wm_fill_rect writes bottom-right corner");
+        TEST_ASSERT_EQ((uint64_t)fb[0], (uint64_t)0xFF010203u,
+                       "wm_fill_rect preserves unaffected top-left pixel");
+        TEST_ASSERT_EQ((uint64_t)fb[10 * 16 + 13], (uint64_t)0xFF010203u,
+                       "wm_fill_rect preserves unaffected pixel left of rect");
+        wm_destroy_window(h_draw);
     }
 
     terminal_test_set_window_creator((int (*)(void))0);

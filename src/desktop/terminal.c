@@ -49,6 +49,7 @@ static spinlock_t   term_shell_lock = SPINLOCK_INIT;
 static uint32_t     term_shell_pid = 0;
 static uint8_t      term_shell_launching = 0;
 static uint8_t      term_shell_failed = 0;
+static uint8_t      term_no_shell_notified = 0;
 
 #ifdef KERNEL_TESTS
 static int  (*term_test_spawn_fn)(void) = (int (*)(void))0;
@@ -200,6 +201,7 @@ void terminal_register_shell_pid(uint32_t pid)
     term_shell_pid = pid;
     term_shell_launching = 0;
     __atomic_store_n(&term_shell_failed, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&term_no_shell_notified, 0, __ATOMIC_RELEASE);
     spin_unlock_irqrestore(&term_shell_lock, flags);
 }
 
@@ -345,6 +347,7 @@ int terminal_launch_from_desktop(void)
         if (term_shell_launching) {
             term_shell_pid = (uint32_t)new_pid;
             term_shell_launching = 0;
+            __atomic_store_n(&term_no_shell_notified, 0, __ATOMIC_RELEASE);
         }
         spin_unlock_irqrestore(&term_shell_lock, flags);
     }
@@ -377,6 +380,7 @@ void terminal_close(void)
     term_shell_pid = 0;
     term_shell_launching = 0;
     __atomic_store_n(&term_shell_failed, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&term_no_shell_notified, 0, __ATOMIC_RELEASE);
     spin_unlock_irqrestore(&term_shell_lock, flags);
 
     if (h >= 0 && h < WM_MAX_WINDOWS && gen != 0u &&
@@ -483,6 +487,16 @@ void terminal_key_input(char c)
     int next;
     if (__atomic_load_n(&term_shell_failed, __ATOMIC_ACQUIRE))
         return; /* Do not accumulate unread input for a failed/missing shell */
+    if (input_is_live_desktop() && !term_has_live_shell()) {
+        /* Guard against a failed boot task_create() (or exited shell) on a
+         * live desktop: never accumulate unread input with no reader, and show
+         * a one-time retry prompt until Start > Terminal launches a shell. */
+        if (__atomic_exchange_n(&term_no_shell_notified, 1, __ATOMIC_ACQ_REL) == 0 &&
+            terminal_is_open()) {
+            term_write_cstr("\n[no active shell -- click Start > Terminal to launch]\n");
+        }
+        return;
+    }
     spin_lock_irqsave(&term_input_lock, &flags);
     next = (ring_head + 1) % TERM_INPUT_BUF;
     if (next != ring_tail) {      /* drop on full */
@@ -610,6 +624,7 @@ void terminal_test_force_close(void)
     term_shell_pid = 0;
     term_shell_launching = 0;
     __atomic_store_n(&term_shell_failed, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&term_no_shell_notified, 0, __ATOMIC_RELEASE);
     spin_unlock_irqrestore(&term_shell_lock, flags);
 }
 
@@ -631,6 +646,7 @@ void terminal_test_bind_window(int handle, uint32_t gen)
     term_dirty = 0;
     term_session_active = 1;
     __atomic_store_n(&term_shell_failed, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&term_no_shell_notified, 0, __ATOMIC_RELEASE);
     term_window_gen = gen;
     term_handle = handle;
 }
