@@ -1870,6 +1870,47 @@ class SubreaperShimReaper(unittest.TestCase):
             self.assertEqual(after_pdeath.value, before_pdeath)
             self.assertEqual(after_subreaper.value, before_subreaper)
 
+    def test_mirror_tree_skips_concurrent_workspaces_worktrees_and_enforces_flat_dir_deadline(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # Tracked .claude agent file MUST be mirrored; embedded .claude/worktrees MUST be skipped.
+            (root / ".claude/agents").mkdir(parents=True)
+            (root / ".claude/agents/checks-runner.md").write_text("# ok\n")
+            (root / ".claude/worktrees/w1/build").mkdir(parents=True)
+            (root / ".claude/worktrees/w1/build/big.o").write_text("artifact")
+            # Simulated concurrent extraction workspaces under repo-local TMPDIR.
+            (root / "tmp/brand-contract-ext-worker1/clean_snap").mkdir(parents=True)
+            (root / "tmp/brand-contract-ext-worker1/clean_snap/marker").write_text("w1")
+            work2 = root / "tmp/brand-contract-ext-worker2"
+            work2.mkdir(parents=True)
+            dst = work2 / "clean_snap"
+
+            bc._mirror_tree(root, dst, set(), prune_dir=work2)
+            self.assertTrue((dst / ".claude/agents/checks-runner.md").is_symlink())
+            self.assertFalse((dst / ".claude/worktrees").exists())
+            self.assertFalse((dst / "tmp/brand-contract-ext-worker1").exists())
+            self.assertFalse((dst / "tmp/brand-contract-ext-worker2").exists())
+
+            # Large flat directory: deadline check inside os.scandir loop aborts well before finishing.
+            flat_src = root / "flat_src"
+            flat_src.mkdir()
+            for i in range(400):
+                (flat_src / f"f{i:04d}.h").write_text("")
+            flat_dst = root / "flat_dst"
+            ticks = [0.0]
+
+            def fake_monotonic():
+                ticks[0] += 0.2
+                return ticks[0]
+
+            with mock.patch.object(bc.time, "monotonic", side_effect=fake_monotonic):
+                with self.assertRaises(bc.ContractError) as ctx:
+                    bc._mirror_tree(flat_src, flat_dst, set(), deadline=0.5)
+            self.assertIn("deadline exceeded", str(ctx.exception))
+            self.assertLess(len(list(flat_dst.iterdir())), 200)
+
 
 if __name__ == "__main__":
     unittest.main()

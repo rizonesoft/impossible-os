@@ -384,38 +384,43 @@ def _mirror_tree(src_root: Path, dst_root: Path, exclude_rels: set[str],
                  *, prune_dir: Path | None = None, deadline: float | None = None) -> None:
     """Mirror src_root into dst_root with real directories and file-level symlinks,
     excluding exact normalized relative paths in exclude_rels (and skipping .git, build,
-    runtime .claude/overnight, and prune_dir so repo-local TMPDIR never recurses).
-    Real directory ancestry ensures relative traversal such as
-    __has_include("../include/build_info.h") from tools/ stays inside dst_root."""
+    runtime .claude/overnight, .claude/worktrees, any brand-contract-ext-* extraction
+    workspace, and prune_dir so single or concurrent repo-local TMPDIR never recurses).
+    Uses incremental os.scandir() with bounded-interval deadline checks."""
     norm_excl = {os.path.normpath(p).lstrip("./") for p in exclude_rels if p}
     skip_top = {".git", "build"}
-    skip_rel = {".claude/overnight"}
+    skip_rel = {".claude/overnight", ".claude/worktrees"}
     prune_resolved = prune_dir.resolve() if prune_dir is not None else None
     dst_root.mkdir(parents=True, exist_ok=True)
-    for dirpath, dirnames, filenames in os.walk(src_root):
+    stack = [(src_root, Path("."))]
+    ops = 0
+    while stack:
+        cur_src, rel_dir = stack.pop()
         if deadline is not None and time.monotonic() > deadline:
             raise ContractError("brand_contract: extraction deadline exceeded while mirroring snapshot")
-        rel_dir = Path(dirpath).relative_to(src_root)
-        kept = []
-        for d in dirnames:
-            if rel_dir == Path(".") and d in skip_top:
-                continue
-            d_rel = d if rel_dir == Path(".") else (rel_dir / d).as_posix()
-            if d_rel in skip_rel:
-                continue
-            if prune_resolved is not None and (Path(dirpath) / d).resolve() == prune_resolved:
-                continue
-            kept.append(d)
-        dirnames[:] = kept
         cur_dst = dst_root if rel_dir == Path(".") else (dst_root / rel_dir)
         cur_dst.mkdir(parents=True, exist_ok=True)
-        for fn in filenames:
-            rel_path = fn if rel_dir == Path(".") else (rel_dir / fn).as_posix()
-            if rel_path in norm_excl:
-                continue
-            dst_entry = cur_dst / fn
-            if not dst_entry.exists() and not dst_entry.is_symlink():
-                os.symlink(os.path.abspath(os.path.join(dirpath, fn)), dst_entry)
+        with os.scandir(cur_src) as it:
+            for entry in it:
+                ops += 1
+                if deadline is not None and (ops & 63) == 0 and time.monotonic() > deadline:
+                    raise ContractError("brand_contract: extraction deadline exceeded while mirroring snapshot")
+                name = entry.name
+                rel_path = name if rel_dir == Path(".") else (rel_dir / name).as_posix()
+                if entry.is_dir(follow_symlinks=False):
+                    if rel_dir == Path(".") and name in skip_top:
+                        continue
+                    if rel_path in skip_rel or name.startswith("brand-contract-ext-"):
+                        continue
+                    if prune_resolved is not None and Path(entry.path).resolve() == prune_resolved:
+                        continue
+                    stack.append((Path(entry.path), Path(rel_path)))
+                else:
+                    if rel_path in norm_excl:
+                        continue
+                    dst_entry = cur_dst / name
+                    if not dst_entry.exists() and not dst_entry.is_symlink():
+                        os.symlink(os.path.abspath(entry.path), dst_entry)
 
 
 def _build_gen_header_mirrors(snap: Path, work: Path, gen_hdr_rels: list,
