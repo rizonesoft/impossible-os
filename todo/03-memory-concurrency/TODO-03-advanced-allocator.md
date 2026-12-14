@@ -372,6 +372,16 @@ Poll PMM free-frame count at 1 Hz; broadcast pressure level to registered callba
   - P2, plan pass at `b49c3c783`, `src/kernel/mm/pressure.c:886-889`
   - Recommendation: Create the worker through a persistent kernel task or dispatch recovery to a kernel-owned executor. Test successful recovery from a user allocation followed by termination of that process and subsequent pressure dispatch.
 
+- [ ] Delayed interrupt delivery loses elapsed time before the next rebase
+  - P2, plan pass at `2d3c96a9b`, `src/kernel/drivers/lapic.c:1213-1217`
+  - Recommendation: Preserve the hardware expiration phase across delayed ISR delivery. Reconcile the ISR timestamp with periodic countdown progress and missed periods. Add a regression covering delayed delivery followed by a rebase before the next expiration.
+- [ ] Reconciliation trusts an unqualified or demoted TSC
+  - P2, plan pass at `2d3c96a9b`, `src/kernel/drivers/lapic.c:1515-1536`
+  - Recommendation: Use an independently qualified elapsed-time source that respects clock-source rejection and demotion. Fall back to the hardware countdown reconciliation when TSC qualification is absent. Test a nonzero boot frequency with an unqualified or demoted TSC.
+- [ ] Failed kworker startup leaves pressure recovery dependent on another allocation failure
+  - P2, plan pass at `2d3c96a9b`, `src/kernel/mm/pressure.c:968-978`
+  - Recommendation: Provide a recovery trigger that survives unavailable kworker startup, or explicitly arrange retry when a usable PASSIVE_LEVEL executor becomes available. Report whether registration actually succeeded. Exercise simultaneous startup failures followed by resource recovery and verify notification delivery without another allocation failure.
+
 
 ---
 

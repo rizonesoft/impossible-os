@@ -873,8 +873,17 @@ uintptr_t pmm_alloc_frame_wait(uint32_t timeout_ms)
 #else
     phys = pmm_alloc_frame();
 #endif
-    if (phys)
+    if (phys) {
+        /* If boot-time mm_pressure_init() failed transiently (and kworker
+         * also failed to start), recover here on a normal PASSIVE_LEVEL
+         * allocation while frames ARE available rather than waiting for OOM. */
+        if (__builtin_expect(!mm_pressure_is_ready(), 0) &&
+            __atomic_load_n(&s_init_attempted, __ATOMIC_ACQUIRE) &&
+            KeGetCurrentIrql() == PASSIVE_LEVEL) {
+            mm_pressure_init();
+        }
         return phys;
+    }
 
     /* Non-sleepable contexts, zero budget, or expired entry deadline fail fast.
      * If boot-time mm_pressure_init() failed transiently (s_init_attempted &&
@@ -966,14 +975,21 @@ void mm_pressure_init(void)
      * schedule a 1 s PASSIVE_LEVEL recovery callback on kworker so recovery
      * runs while frames are available (never waiting for another OOM). */
     if (!mm_pressure_start_fallback_worker()) {
+        int scheduled_kworker = 0;
         if (__atomic_load_n(&s_init_retry_token, __ATOMIC_ACQUIRE) < 0 &&
             kworker_is_started()) {
             int tok = kworker_register(mm_pressure_init_retry_cb, (void *)0, 1000u);
-            if (tok >= 0)
+            if (tok >= 0) {
                 __atomic_store_n(&s_init_retry_token, tok, __ATOMIC_RELEASE);
+                scheduled_kworker = 1;
+            }
+        } else if (__atomic_load_n(&s_init_retry_token, __ATOMIC_ACQUIRE) >= 0) {
+            scheduled_kworker = 1;
         }
         klog(LOG_WARN, "MM",
-             "pressure: dedicated worker task failed -- remaining unready (scheduled kworker retry)");
+             scheduled_kworker
+                 ? "pressure: dedicated worker task failed -- remaining unready (kworker retry scheduled)"
+                 : "pressure: dedicated worker task failed -- remaining unready (will retry on next PASSIVE alloc)");
         __atomic_store_n(&s_init_busy, 0, __ATOMIC_RELEASE);
         return;
     }

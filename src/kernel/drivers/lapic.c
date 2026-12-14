@@ -1212,7 +1212,17 @@ static uint64_t s_lapic_last_tsc = 0ULL;
 
 static uint64_t lapic_timer_handler(struct interrupt_frame *frame)
 {
-    __atomic_store_n(&s_lapic_unfired_counts, 0ULL, __ATOMIC_RELEASE);
+    /* Preserve hardware expiration phase across delayed ISR delivery: in
+     * periodic mode the counter already reloaded at expiration, so any
+     * progress below ICR belongs to the new period. */
+    if (!__atomic_load_n(&s_oneshot_armed, __ATOMIC_ACQUIRE)) {
+        uint32_t isr_icr = lapic_read(LAPIC_REG_TIMER_ICR);
+        uint32_t isr_ccr = lapic_read(LAPIC_REG_TIMER_CCR);
+        uint64_t late_counts = (isr_icr > isr_ccr) ? (uint64_t)(isr_icr - isr_ccr) : 0ULL;
+        __atomic_store_n(&s_lapic_unfired_counts, late_counts, __ATOMIC_RELEASE);
+    } else {
+        __atomic_store_n(&s_lapic_unfired_counts, 0ULL, __ATOMIC_RELEASE);
+    }
     __atomic_store_n(&s_lapic_last_tsc, lapic_rdtsc(), __ATOMIC_RELEASE);
     lapic_tick_count++;
     timer_tick_callback_fire();
@@ -1501,7 +1511,6 @@ int lapic_timer_set_hz(uint32_t new_hz)
      * anchor (s_lapic_last_tsc) when available so multi-period SMIs and
      * post-reload progress are accounted exactly without CCR ambiguity. */
     {
-        extern uint64_t boot_timing_tsc_freq(void);
         uint32_t irr_reg = 0x200u + (((uint32_t)LAPIC_TIMER_VECTOR >> 5) * 0x10u);
         uint32_t irr_bit = 1u << ((uint32_t)LAPIC_TIMER_VECTOR & 31u);
         uint32_t cur_lvt = lapic_read(LAPIC_REG_LVT_TIMER);
@@ -1513,7 +1522,9 @@ int lapic_timer_set_hz(uint32_t new_hz)
         int irr1 = (lapic_read(irr_reg) & irr_bit) ? 1 : 0;
         uint32_t ccr2 = lapic_read(LAPIC_REG_TIMER_CCR);
         uint64_t tsc_prev = __atomic_load_n(&s_lapic_last_tsc, __ATOMIC_ACQUIRE);
-        uint64_t tsc_freq = boot_timing_tsc_freq();
+        /* Use mono_tsc_hz() (returns 0 if TSC lacks CPU_FEATURE_TSC_INV,
+         * failed qualification, or was demoted by the drift watchdog). */
+        uint64_t tsc_freq = mono_tsc_hz();
         uint64_t tsc_now;
         uint64_t tsc_elapsed_ns = 0ULL;
         int irr2;

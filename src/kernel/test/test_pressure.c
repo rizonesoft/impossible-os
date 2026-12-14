@@ -575,6 +575,32 @@ static void test_pressure_timer_resolution_resilience(void)
                                      &extra, &bank_ns, &elapsed);
         TEST_ASSERT_EQ(extra, 1ULL, "no-TSC post-CCR2 expiration banks pending tick");
         TEST_ASSERT_EQ(bank_ns, 0ULL, "no-TSC post-CCR2 expiration does not double-count");
+
+        /* Delayed ISR delivery (300 us late -> carried=300) followed by rebase
+         * 100 us later before next expiration (irr=0, tsc_elapsed_ns=100 us)
+         * yields 100 elapsed counts on top of the 300 carried = 400 us total. */
+        lapic_test_reconcile_elapsed(2000u, 500u, 100u, 0, 100u, 0, 0,
+                                     300ULL, 100000ULL, 1000u,
+                                     &extra, &bank_ns, &elapsed);
+        TEST_ASSERT_EQ(extra, 0ULL, "pre-expiration rebase after delayed ISR has no pending IRR");
+        TEST_ASSERT_EQ(elapsed, 100ULL,
+                       "pre-expiration rebase after delayed ISR accounts 100 us since ISR entry");
+
+        /* Unqualified/demoted TSC (tsc_elapsed_ns=0) falls back to hardware CCR. */
+        lapic_test_reconcile_elapsed(2000u, 500u, 320u, 0, 300u, 0, 0,
+                                     0ULL, 0ULL, 1000u,
+                                     &extra, &bank_ns, &elapsed);
+        TEST_ASSERT_EQ(extra, 0ULL, "unqualified-TSC fallback has no pending IRR");
+        TEST_ASSERT_EQ(elapsed, 200ULL,
+                       "unqualified-TSC fallback reads 200 counts from old_icr - ccr2");
+    }
+
+    /* Exercise worker-creation failure injection flag cleanly. */
+    {
+        mm_pressure_test_fail_worker_create_set(1);
+        TEST_ASSERT_EQ(mm_pressure_test_start_fallback_worker(), 1,
+                       "already-started dedicated worker remains operational even when new spawns fail");
+        mm_pressure_test_fail_worker_create_set(0);
     }
 
     /* Missing sys_wq regression (separate from temporary queue saturation):
