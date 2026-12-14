@@ -7089,6 +7089,58 @@ static void test_fat32_replace_reads_directory_in_runs(void)
     fx_close(&fx);
 }
 
+/* On a volume of one-sector clusters the ownership walk reads consecutive
+ * clusters of the directory in one request, not one request a cluster. */
+static void test_fat32_replace_reads_small_clusters_in_runs(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *n;
+    uint32_t *fat;
+    uint32_t c, e, made = 0;
+
+    TEST_ASSERT_EQ(fx_open_sized(&fx, FX_SECTORS, 1u), 0, "fixture volume of one-sector clusters");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    /* The root directory: 130 empty files over nine consecutive clusters. */
+    fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    for (c = 0; c < 9u; c++) {
+        uint32_t cl = FX_ROOT_CLUSTER + c;
+        struct fat32_dir_entry *de = (struct fat32_dir_entry *)
+            (fx.disk + (uint64_t)cluster_to_sector(fx.vol, cl) * 512u);
+
+        memset(de, 0, 512u);
+        for (e = 0; e < 512u / sizeof(*de) && made < 130u; e++, made++) {
+            memcpy(de[e].name, "F000    TXT", 11);
+            de[e].name[1] = (uint8_t)('0' + made / 100u);
+            de[e].name[2] = (uint8_t)('0' + made / 10u % 10u);
+            de[e].name[3] = (uint8_t)('0' + made % 10u);
+            de[e].attr = FAT32_ATTR_ARCHIVE;
+        }
+        fat[cl] = (c + 1u < 9u) ? cl + 1u : 0x0FFFFFFFu;
+    }
+    fx_cold(&fx);
+    fx_root_dir(&fx, &root);
+    n = fx_populated(&fx, &root, "h.txt", FAT32_ATTR_HIDDEN);
+    TEST_ASSERT(n != NULL, "a populated hidden file in the directory's ninth cluster");
+    if (n) {
+        uint64_t lo = cluster_to_sector(fx.vol, FX_ROOT_CLUSTER);
+
+        TEST_ASSERT_EQ(((struct fat32_file *)n->fs_data)->dirent_cluster, FX_ROOT_CLUSTER + 8u,
+                       "after 130 entries");
+        scache_flush(fx.vol);
+        fx.watch_lo = lo;
+        fx.watch_hi = lo + 9u;
+        fx.watch_calls = 0;
+        TEST_ASSERT_EQ(n->ops->replace(n, FAT32_ATTR_HIDDEN), 0, "the replace empties the file");
+        TEST_ASSERT(fx.watch_calls <= 2u, "reading nine one-sector clusters in two requests");
+        fx.watch_hi = 0;
+        fx_cold(&fx);
+        TEST_ASSERT_EQ(fx_attr_of(&fx, "h.txt"), (uint8_t)(FAT32_ATTR_HIDDEN | FAT32_ATTR_ARCHIVE),
+                       "with its attributes on the disk");
+    }
+    fx_close(&fx);
+}
+
 /* A replace's entry write that fails tells three disks apart by reading the
  * sector back: the old entry keeps the volume writable, and a sector that is
  * neither old nor new (a torn write) stops writes until a repair. */
@@ -8265,6 +8317,8 @@ void test_register_fat32(void)
                             test_fat32_replace_keeps_hidden_and_system, TEST_CAT_FS);
     test_suite_register_cat("fat32: a native overwrite reads its directory in runs",
                             test_fat32_replace_reads_directory_in_runs, TEST_CAT_FS);
+    test_suite_register_cat("fat32: a replace reads small clusters in runs",
+                            test_fat32_replace_reads_small_clusters_in_runs, TEST_CAT_FS);
     test_suite_register_cat("fat32: a torn replace write stops writes until a repair",
                             test_fat32_replace_torn_entry_write, TEST_CAT_FS);
     test_suite_register_cat("fat32: a failed replace keeps the file",

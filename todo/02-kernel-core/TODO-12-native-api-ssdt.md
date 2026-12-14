@@ -2403,6 +2403,7 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [x] Its third P2, the old chain freed under one long volume-lock hold, is filed in section 46 (item: "A replace frees a large old chain in bounded batches")
 - [x] An ATA write or cache flush that ends with ERR or DF fails, and the ata0 device registers a real flush, so a failed sync keeps the old chain (`ata_command_result`, `ata_flush`; `test_ata_command_result_reads_errors`; plan P1)
 - [x] A failed entry write whose read-back is neither the old nor the new sector (a torn write) marks the volume for repair and read-only (`test_fat32_replace_torn_entry_write`; plan P1)
+- [x] On one-sector clusters the ownership walk reads consecutive directory clusters in one request of up to eight sectors (`test_fat32_replace_reads_small_clusters_in_runs`; performance P2)
 
 ## 45. FAT32 chain trust: one repair rule and checked successors
 

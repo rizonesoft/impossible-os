@@ -1732,7 +1732,7 @@ static int fat32_find_own_entry(struct fat32_volume *vol, struct fat32_file *f, 
 {
     uint32_t dc = (f->dir_cluster >= 2) ? f->dir_cluster : vol->bpb.root_cluster;
     uint32_t spc = vol->bpb.sectors_per_cluster;
-    uint32_t batch = spc < FAT32_OWN_WALK_SECTORS ? spc : FAT32_OWN_WALK_SECTORS;
+    uint32_t per_run = (spc && spc < FAT32_OWN_WALK_SECTORS) ? FAT32_OWN_WALK_SECTORS / spc : 1u;
     struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
     uint32_t found_sector = 0, found_off = 0, found_dc = 0, found_di = 0;
     int names = 0, matches = 0, rc = -1;
@@ -1740,22 +1740,43 @@ static int fat32_find_own_entry(struct fat32_volume *vol, struct fat32_file *f, 
 
     /* Always the whole directory, never the recorded place alone: a replace
      * frees the chain the entry names, so every other claim on the name or
-     * the chain must be seen. The walk holds the volume lock, so it reads a
-     * cluster in runs of up to FAT32_OWN_WALK_SECTORS sectors, one device
-     * request each, and keeps the owner's sector as it passes. */
-    if (batch == 0)
+     * the chain must be seen. The walk holds the volume lock, so it reads
+     * the directory in runs of up to FAT32_OWN_WALK_SECTORS sectors, one
+     * device request each: a run is part of a cluster, or physically
+     * consecutive clusters of the chain (small volumes use one-sector
+     * clusters). It keeps the owner's sector as it passes. */
+    if (spc == 0)
         return -1;
-    run = (uint8_t *)kmalloc(batch * 512u);
+    run = (uint8_t *)kmalloc(FAT32_OWN_WALK_SECTORS * 512u);
     if (!run)
         return -1;
-    while (dc >= 2 && dc < FAT32_EOC) {
-        uint32_t sec, si;
+    if (dc < 2 || dc >= FAT32_EOC || fat32_chain_visit(vol, dc, &walk) != 0)
+        goto out;
+    for (;;) {
+        uint32_t first = dc, nclus = 1, next = 0, total, sec, si;
+        int chain_err = 0;
 
-        if (fat32_chain_visit(vol, dc, &walk) != 0)
-            goto out;
-        sec = cluster_to_sector(vol, dc);
-        for (si = 0; si < spc; si += batch) {
-            uint32_t n = (spc - si < batch) ? spc - si : batch, k;
+        /* Gather the run. Every cluster is visited once, when it joins; an
+         * error past the first fails the walk only if the directory does
+         * not end before it. */
+        for (;;) {
+            if (fat32_read_fat_entry(vol, dc, &next) != 0) {
+                chain_err = 1;
+                break;
+            }
+            if (nclus >= per_run || next != dc + 1u)
+                break;
+            if (fat32_chain_visit(vol, next, &walk) != 0) {
+                chain_err = 1;
+                break;
+            }
+            dc = next;
+            nclus++;
+        }
+        sec = cluster_to_sector(vol, first);
+        total = nclus * spc;
+        for (si = 0; si < total; si += FAT32_OWN_WALK_SECTORS) {
+            uint32_t n = (total - si < FAT32_OWN_WALK_SECTORS) ? total - si : FAT32_OWN_WALK_SECTORS, k;
 
             if (fat32_read_sectors_multi(vol, sec + si, n, run) != 0)
                 goto out;
@@ -1787,15 +1808,20 @@ static int fat32_find_own_entry(struct fat32_volume *vol, struct fat32_file *f, 
                         matches = 1;
                         found_sector = sec + si + k;
                         found_off = off;
-                        found_dc = dc;
-                        found_di = (si + k) * 512u + off;
+                        found_dc = first + (si + k) / spc;
+                        found_di = ((si + k) % spc) * 512u + off;
                         __builtin_memcpy(buf, s512, 512);
                     }
                 }
             }
         }
-        if (fat32_read_fat_entry(vol, dc, &dc) != 0)
+        if (chain_err)
             goto out;
+        if (next < 2 || next >= FAT32_EOC)
+            break;
+        if (fat32_chain_visit(vol, next, &walk) != 0)
+            goto out;
+        dc = next;
     }
 walked:
     if (matches != 1)
