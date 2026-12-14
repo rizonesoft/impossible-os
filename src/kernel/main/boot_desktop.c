@@ -165,16 +165,20 @@ void boot_phase3(void)
         hw_profile_init();
     }
 
-    /* Create the system work queue (needed by NIC driver) */
+    /* Create the system work queue (needed by NIC driver and deferred heap growth reports) */
     {
         extern workqueue_t *sys_wq;
+        workqueue_t *wq;
         scheduler_enable();
-        sys_wq = workqueue_create("sys_wq");
+        wq = workqueue_create("sys_wq");
+        __atomic_store_n(&sys_wq, wq, __ATOMIC_RELEASE);
         scheduler_disable();
-        if (sys_wq)
+        if (wq) {
             klog(LOG_DEBUG, "wq", "sys_wq created");
-        else
+            heap_flush_growth_report();
+        } else {
             klog(LOG_ERROR, "wq", "sys_wq creation FAILED");
+        }
     }
 
     /* Register the runtime tunable registry's core knobs now that the work
