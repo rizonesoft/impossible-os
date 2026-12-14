@@ -47,6 +47,13 @@ static int          term_session_active = 0;
 static spinlock_t   term_shell_lock = SPINLOCK_INIT;
 static uint32_t     term_shell_pid = 0;
 static uint8_t      term_shell_launching = 0;
+static uint8_t      term_shell_failed = 0;
+
+#ifdef KERNEL_TESTS
+static int  (*term_test_spawn_fn)(void) = (int (*)(void))0;
+static int  (*term_test_is_alive_fn)(uint32_t pid) = (int (*)(uint32_t))0;
+static void (*term_test_cleanup_fn)(uint32_t pid) = (void (*)(uint32_t))0;
+#endif
 
 /* ---- Colors ---- */
 #define TERM_BG   0xFF0C0C0C   /* Win11 Command Prompt black    */
@@ -98,16 +105,56 @@ static int term_window_valid(void)
             wm_get_window_generation(term_handle) == term_window_gen) ? 1 : 0;
 }
 
+static int term_pid_is_alive(uint32_t pid)
+{
+    struct task *t;
+    if (pid == 0)
+        return 0;
+#ifdef KERNEL_TESTS
+    if (term_test_is_alive_fn)
+        return term_test_is_alive_fn(pid);
+#endif
+    t = task_get_by_pid(pid);
+    return (t && __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != TASK_DEAD) ? 1 : 0;
+}
+
+static void term_reap_pid(uint32_t pid)
+{
+    if (pid == 0)
+        return;
+#ifdef KERNEL_TESTS
+    if (term_test_cleanup_fn) {
+        term_test_cleanup_fn(pid);
+        return;
+    }
+#endif
+    task_cleanup(pid);
+}
+
+static int term_spawn_shell_task(void)
+{
+#ifdef KERNEL_TESTS
+    if (term_test_spawn_fn)
+        return term_test_spawn_fn();
+#endif
+    return task_create(shell_loader_func, "ShellLoader");
+}
+
+static void term_write_cstr(const char *s)
+{
+    if (!s)
+        return;
+    while (*s)
+        terminal_putchar(*s++);
+}
+
 static int term_has_live_shell_locked(void)
 {
     if (term_shell_launching)
         return 1;
-    if (term_shell_pid != 0) {
-        struct task *t = task_get_by_pid(term_shell_pid);
-        if (t && __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != TASK_DEAD)
-            return 1;
-    }
-    return 0;
+    if (term_shell_failed)
+        return 0;
+    return term_pid_is_alive(term_shell_pid);
 }
 
 static int term_has_live_shell(void)
@@ -120,12 +167,13 @@ static int term_has_live_shell(void)
     return alive;
 }
 
-/* Establish a fresh input session: invalidate any queued key events from the
- * previous session via focus-rev bump, then clear unread bytes in input_ring. */
+/* Establish a fresh input session: atomically advance focus_rev and flush all
+ * queued key events under the dispatch lock (covering both live and non-live
+ * boot/headless paths), then clear unread bytes in input_ring. */
 static void term_reset_input_session(void)
 {
     uint64_t flags;
-    wm_bump_input_focus_rev();
+    input_flush_key_queue();
     spin_lock_irqsave(&term_input_lock, &flags);
     ring_head = 0;
     ring_tail = 0;
@@ -137,24 +185,36 @@ void terminal_register_shell_pid(uint32_t pid)
     uint64_t flags;
     if (pid == 0)
         return;
+    /* Track shell task ownership WITHOUT mutating term_session_active: if
+     * boot terminal_open() failed, terminal_is_open() stays 0 so console and
+     * serial fallback remain available to the shell. */
     spin_lock_irqsave(&term_shell_lock, &flags);
     term_shell_pid = pid;
     term_shell_launching = 0;
-    term_session_active = 1;
+    __atomic_store_n(&term_shell_failed, 0, __ATOMIC_RELEASE);
     spin_unlock_irqrestore(&term_shell_lock, flags);
 }
 
-void terminal_unregister_shell_pid(uint32_t pid)
+void terminal_report_shell_failure(uint32_t pid, const char *reason)
 {
     uint64_t flags;
-    if (pid == 0)
-        return;
+    /* Retain term_shell_pid until the loader actually reaches TASK_DEAD and
+     * terminal_launch_from_desktop() reaps it via task_cleanup(), while
+     * immediately flagging failure so unread input stops accumulating and
+     * the terminal displays a visible retry diagnostic. */
     spin_lock_irqsave(&term_shell_lock, &flags);
-    if (term_shell_pid == pid) {
-        term_shell_pid = 0;
-        term_shell_launching = 0;
-    }
+    if (pid != 0 && (term_shell_pid == 0 || term_shell_pid == pid))
+        term_shell_pid = pid;
+    term_shell_launching = 0;
+    __atomic_store_n(&term_shell_failed, 1, __ATOMIC_RELEASE);
     spin_unlock_irqrestore(&term_shell_lock, flags);
+
+    term_reset_input_session();
+    if (terminal_is_open()) {
+        term_write_cstr("\n[shell launch failed: ");
+        term_write_cstr(reason ? reason : "unknown error");
+        term_write_cstr(" -- click Start > Terminal to retry]\n");
+    }
 }
 
 int terminal_open(void)
@@ -221,16 +281,24 @@ int terminal_launch_from_desktop(void)
     if (term_shell_launching) {
         need_shell = 0;
     } else if (term_shell_pid != 0) {
-        struct task *t = task_get_by_pid(term_shell_pid);
-        if (t && __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != TASK_DEAD) {
+        if (term_pid_is_alive(term_shell_pid)) {
+            if (term_shell_failed) {
+                /* Failed loader is still unwinding to TASK_DEAD; refuse a
+                 * concurrent launch so its PID is retained and reaped once
+                 * dead on the next retry. */
+                spin_unlock_irqrestore(&term_shell_lock, flags);
+                return -1;
+            }
             need_shell = 0;
         } else {
             dead_pid = term_shell_pid;
             term_shell_pid = 0;
+            __atomic_store_n(&term_shell_failed, 0, __ATOMIC_RELEASE);
             term_shell_launching = 1;
             need_shell = 1;
         }
     } else {
+        __atomic_store_n(&term_shell_failed, 0, __ATOMIC_RELEASE);
         term_shell_launching = 1;
         need_shell = 1;
     }
@@ -239,25 +307,28 @@ int terminal_launch_from_desktop(void)
     if (!need_shell)
         return 0;
 
-    /* Reap dead shell resources before launching its replacement, and
-     * establish a fresh input session so unread or queued commands from
-     * the exited session cannot run in the new shell. */
+    /* Reap dead shell resources (handles, stacks, CR3) before launching its
+     * replacement; full PID slot recycling belongs to the scheduler's
+     * stable-PID / slot-reuse layer. Flush pre-session input so unread or
+     * queued commands from the exited session cannot run in the new shell. */
     if (dead_pid != 0)
-        task_cleanup(dead_pid);
+        term_reap_pid(dead_pid);
 
     term_reset_input_session();
 
     {
-        int new_pid = task_create(shell_loader_func, "ShellLoader");
+        int new_pid = term_spawn_shell_task();
         spin_lock_irqsave(&term_shell_lock, &flags);
         if (new_pid < 0) {
             term_shell_launching = 0;
+            __atomic_store_n(&term_shell_failed, 1, __ATOMIC_RELEASE);
             spin_unlock_irqrestore(&term_shell_lock, flags);
             klog(LOG_ERROR, "TERM", "Failed to launch shell task");
+            term_write_cstr("\n[shell launch failed: task limit or OOM -- click Start > Terminal to retry]\n");
             return -1;
         }
         /* Only record new_pid if shell_loader_func has not already registered
-         * (and possibly exited/unregistered) before we reacquired the lock. */
+         * (or reported failure) before we reacquired the lock. */
         if (term_shell_launching) {
             term_shell_pid = (uint32_t)new_pid;
             term_shell_launching = 0;
@@ -292,6 +363,7 @@ void terminal_close(void)
     spin_lock_irqsave(&term_shell_lock, &flags);
     term_shell_pid = 0;
     term_shell_launching = 0;
+    __atomic_store_n(&term_shell_failed, 0, __ATOMIC_RELEASE);
     spin_unlock_irqrestore(&term_shell_lock, flags);
 
     if (h >= 0 && h < WM_MAX_WINDOWS && gen != 0u &&
@@ -396,6 +468,8 @@ void terminal_key_input(char c)
 {
     uint64_t flags;
     int next;
+    if (__atomic_load_n(&term_shell_failed, __ATOMIC_ACQUIRE))
+        return; /* Do not accumulate unread input for a failed/missing shell */
     spin_lock_irqsave(&term_input_lock, &flags);
     next = (ring_head + 1) % TERM_INPUT_BUF;
     if (next != ring_tail) {      /* drop on full */
@@ -522,6 +596,7 @@ void terminal_test_force_close(void)
     spin_lock_irqsave(&term_shell_lock, &flags);
     term_shell_pid = 0;
     term_shell_launching = 0;
+    __atomic_store_n(&term_shell_failed, 0, __ATOMIC_RELEASE);
     spin_unlock_irqrestore(&term_shell_lock, flags);
 }
 
@@ -542,6 +617,7 @@ void terminal_test_bind_window(int handle, uint32_t gen)
     spin_unlock_irqrestore(&term_input_lock, flags);
     term_dirty = 0;
     term_session_active = 1;
+    __atomic_store_n(&term_shell_failed, 0, __ATOMIC_RELEASE);
     term_window_gen = gen;
     term_handle = handle;
 }
@@ -549,6 +625,18 @@ void terminal_test_bind_window(int handle, uint32_t gen)
 void terminal_test_reset_input_session(void)
 {
     term_reset_input_session();
+}
+
+void terminal_test_set_shell_ops(int (*spawn_fn)(void),
+                                 int (*is_alive_fn)(uint32_t pid),
+                                 void (*cleanup_fn)(uint32_t pid))
+{
+    uint64_t flags;
+    spin_lock_irqsave(&term_shell_lock, &flags);
+    term_test_spawn_fn = spawn_fn;
+    term_test_is_alive_fn = is_alive_fn;
+    term_test_cleanup_fn = cleanup_fn;
+    spin_unlock_irqrestore(&term_shell_lock, flags);
 }
 #endif
 

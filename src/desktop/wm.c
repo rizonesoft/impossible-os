@@ -747,6 +747,25 @@ void wm_snapshot_focused_target(int32_t *out_handle, uint32_t *out_gen,
     if (out_focus_rev) *out_focus_rev = rev;
 }
 
+static void wm_close_window_if_gen(int handle, uint32_t gen)
+{
+    uint64_t cflags;
+
+    if (handle < 0 || handle >= WM_MAX_WINDOWS || gen == 0u)
+        return;
+
+    spin_lock_irqsave(&s_close_lock, &cflags);
+    if (windows[handle].active && !windows[handle].closing &&
+        windows[handle].generation == gen) {
+        if (!windows[handle].close_requested) {
+            windows[handle].close_requested = 1;
+            s_pending_close_count++;
+        }
+        windows[handle].close_req_gen = gen;
+    }
+    spin_unlock_irqrestore(&s_close_lock, cflags);
+}
+
 void wm_close_focused_window(void)
 {
     /* IRQ-safe enqueue: record per-window (close_requested, close_req_gen)
@@ -850,7 +869,10 @@ static int input_dispatch_core(struct key_event ev,
 
     if (ev.pressed && !ev.extended && (ev.modifiers & MOD_ALT) &&
         ev.scancode == 0x3Eu) {
-        wm_close_focused_window();
+        if (has_target)
+            wm_close_window_if_gen((int)target_window, target_gen);
+        else
+            wm_close_focused_window();
         return 1;
     }
 
@@ -914,6 +936,19 @@ int input_dispatch(struct key_event ev)
     rc = input_dispatch_core(ev, 0u, -1, 0u, 0u);
     spin_unlock_irqrestore(&s_dispatch_lock, dflags);
     return rc;
+}
+
+void input_flush_key_queue(void)
+{
+    uint64_t dflags;
+
+    /* Acquire s_dispatch_lock -> s_close_lock / s_key_evt_lock (same order as
+     * input_drain_key_events_locked) to atomically advance focus_rev and evict
+     * all queued events for both live and non-live dispatch paths. */
+    spin_lock_irqsave(&s_dispatch_lock, &dflags);
+    wm_bump_input_focus_rev();
+    input_key_queue_reset();
+    spin_unlock_irqrestore(&s_dispatch_lock, dflags);
 }
 
 static int input_drain_key_events_locked(void)

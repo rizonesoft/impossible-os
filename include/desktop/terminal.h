@@ -30,9 +30,10 @@ void terminal_close(void);
 void terminal_on_window_destroyed(int handle, uint32_t gen);
 
 /* Shared shell-task ownership hooks (used by shell_loader_func and Start >
- * Terminal so only one active shell reads the terminal input ring). */
+ * Terminal so only one active shell reads the terminal input ring, and failed
+ * loaders retain their PID until reaped by task_cleanup). */
 void terminal_register_shell_pid(uint32_t pid);
-void terminal_unregister_shell_pid(uint32_t pid);
+void terminal_report_shell_failure(uint32_t pid, const char *reason);
 
 /* Open/focus the terminal from Start > Terminal and launch a shell only if no
  * active shell task is already running (focus-only when active; reaps a dead
@@ -115,7 +116,13 @@ void terminal_test_force_close(void);
 /* Test-only: bind the terminal to a real WM test slot and generation so live
  * desktop dispatch and destruction/reuse paths can be exercised end to end. */
 void terminal_test_bind_window(int handle, uint32_t gen);
-/* Test-only: invoke the coordinated new-session input reset (focus-rev bump +
- * terminal ring clear) used when launching a replacement shell. */
+/* Test-only: invoke the coordinated new-session input reset (dispatch-locked
+ * queue flush + focus-rev bump + terminal ring clear). */
 void terminal_test_reset_input_session(void);
+/* Test-only: inject controlled task spawn / liveness / cleanup hooks so unit
+ * tests can exercise terminal_launch_from_desktop() without consuming real
+ * scheduler slots. Pass NULLs to restore production task_* functions. */
+void terminal_test_set_shell_ops(int (*spawn_fn)(void),
+                                 int (*is_alive_fn)(uint32_t pid),
+                                 void (*cleanup_fn)(uint32_t pid));
 #endif

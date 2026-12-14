@@ -2680,6 +2680,152 @@ static void test_input_dispatch_focus_isolation_and_hid(void)
     keyboard_reset_state();
 }
 
+/* Controlled shell-task fixture for testing production terminal_launch_from_desktop()
+ * without consuming real monotonic scheduler slots. */
+static uint32_t s_mock_shell_next_pid = 100u;
+static uint32_t s_mock_shell_alive_pid = 0u;
+static int      s_mock_shell_fail_spawn = 0;
+static int      s_mock_shell_spawn_calls = 0;
+static int      s_mock_shell_cleanup_calls = 0;
+static uint32_t s_mock_shell_last_reaped = 0u;
+
+static int mock_shell_spawn(void)
+{
+    s_mock_shell_spawn_calls++;
+    if (s_mock_shell_fail_spawn)
+        return -1;
+    s_mock_shell_alive_pid = s_mock_shell_next_pid++;
+    return (int)s_mock_shell_alive_pid;
+}
+
+static int mock_shell_is_alive(uint32_t pid)
+{
+    return (pid != 0u && pid == s_mock_shell_alive_pid) ? 1 : 0;
+}
+
+static void mock_shell_cleanup(uint32_t pid)
+{
+    s_mock_shell_cleanup_calls++;
+    s_mock_shell_last_reaped = pid;
+}
+
+static void test_input_terminal_launch_and_reap_lifecycle(void)
+{
+    int h_term;
+    uint32_t gen_term;
+
+    wm_test_reset();
+    terminal_test_force_close();
+    keyboard_reset_state();
+    input_set_live_desktop(0);
+
+    s_mock_shell_next_pid = 100u;
+    s_mock_shell_alive_pid = 0u;
+    s_mock_shell_fail_spawn = 0;
+    s_mock_shell_spawn_calls = 0;
+    s_mock_shell_cleanup_calls = 0;
+    s_mock_shell_last_reaped = 0u;
+    terminal_test_set_shell_ops(mock_shell_spawn, mock_shell_is_alive,
+                                mock_shell_cleanup);
+
+    /* 1. Failed boot terminal_open() must NOT disable console fallback when
+     *    shell_loader_func registers its PID. */
+    terminal_register_shell_pid(42u);
+    TEST_ASSERT_EQ((uint64_t)terminal_is_open(), (uint64_t)0,
+                   "shell PID registration without a terminal window preserves console fallback");
+    terminal_test_force_close();
+
+    /* 2. Non-live boot-session reset evicts pre-session queued key events so
+     *    terminal_trygetchar() on-demand drain never sees them. */
+    keyboard_inject_hid_key(0x1B, 0x00); /* 'x' queued before terminal session */
+    keyboard_inject_hid_key(0x28, 0x00); /* Enter queued before terminal session */
+    h_term = wm_test_install_window(20, 20, 320, 200);
+    TEST_ASSERT(h_term >= 0, "installed WM slot for terminal lifecycle test");
+    gen_term = wm_get_window_generation(h_term);
+    terminal_test_bind_window(h_term, gen_term);
+    terminal_test_reset_input_session();
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
+                   "non-live on-demand drain sees zero pre-session queued keys");
+
+    /* 3. Focus-only reopen when shell is alive: no spawn, no cleanup. */
+    s_mock_shell_alive_pid = 100u;
+    terminal_register_shell_pid(100u);
+    TEST_ASSERT_EQ((uint64_t)terminal_launch_from_desktop(), (uint64_t)0,
+                   "terminal_launch_from_desktop succeeds when shell is alive");
+    TEST_ASSERT_EQ((uint64_t)s_mock_shell_spawn_calls, (uint64_t)0,
+                   "focus-only reopen never spawns a competing shell");
+    TEST_ASSERT_EQ((uint64_t)s_mock_shell_cleanup_calls, (uint64_t)0,
+                   "focus-only reopen never reaps a live shell");
+
+    /* 4. Loader failure retains PID until dead, blocks unread input, displays
+     *    visible diagnostic, and reaps the failed PID on retry. */
+    terminal_report_shell_failure(100u, "cmd.exe not found");
+    TEST_ASSERT_EQ((uint64_t)terminal_buffer_contains("cmd.exe not found"), (uint64_t)1,
+                   "loader failure writes visible diagnostic to terminal");
+    terminal_key_input('a');
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
+                   "failed shell drops keystrokes instead of accumulating unread input");
+    /* Loader still unwinding -> retry refuses concurrent launch */
+    TEST_ASSERT_EQ((uint64_t)(int64_t)terminal_launch_from_desktop(), (uint64_t)(int64_t)-1,
+                   "retry while failed loader is still unwinding refuses double-launch");
+    /* Loader exits -> retry reaps PID 100 and spawns replacement PID 100 -> next */
+    s_mock_shell_alive_pid = 0u;
+    TEST_ASSERT_EQ((uint64_t)terminal_launch_from_desktop(), (uint64_t)0,
+                   "retry after failed loader dies succeeds");
+    TEST_ASSERT_EQ((uint64_t)s_mock_shell_cleanup_calls, (uint64_t)1,
+                   "retry reaps dead failed loader via cleanup");
+    TEST_ASSERT_EQ((uint64_t)s_mock_shell_last_reaped, (uint64_t)100u,
+                   "retry reaped exact failed loader PID 100");
+    TEST_ASSERT_EQ((uint64_t)s_mock_shell_spawn_calls, (uint64_t)1,
+                   "retry spawned one replacement shell");
+
+    /* 5. Synchronous spawn failure displays diagnostic, blocks input, and
+     *    allows clean retry once spawn succeeds again. */
+    s_mock_shell_alive_pid = 0u;
+    s_mock_shell_fail_spawn = 1;
+    TEST_ASSERT_EQ((uint64_t)(int64_t)terminal_launch_from_desktop(), (uint64_t)(int64_t)-1,
+                   "spawn failure returns -1");
+    TEST_ASSERT_EQ((uint64_t)terminal_buffer_contains("task limit or OOM"), (uint64_t)1,
+                   "spawn failure writes visible diagnostic to terminal");
+    terminal_key_input('b');
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
+                   "spawn failure drops keystrokes");
+    s_mock_shell_fail_spawn = 0;
+    TEST_ASSERT_EQ((uint64_t)terminal_launch_from_desktop(), (uint64_t)0,
+                   "clean retry succeeds after transient spawn failure");
+
+    /* 6. Synthetic queued Alt+F4 respects captured (window, gen) across focus switch. */
+    {
+        int h_a = wm_test_install_window(30, 30, 120, 80);
+        int h_b = wm_test_install_window(180, 30, 120, 80);
+        struct key_event alt_f4;
+        TEST_ASSERT(h_a >= 0 && h_b >= 0, "installed A and B for synthetic Alt+F4 test");
+        wm_test_set_focused(h_a);
+        alt_f4.scancode = 0x3Eu;
+        alt_f4.ascii = 0;
+        alt_f4.modifiers = MOD_LALT;
+        alt_f4.pressed = 1;
+        alt_f4.extended = 0;
+        TEST_ASSERT_EQ((uint64_t)input_push_key_event(&alt_f4), (uint64_t)0,
+                       "queued synthetic Alt+F4 while window A focused");
+        wm_test_set_focused(h_b);
+        (void)input_drain_key_events();
+        TEST_ASSERT_EQ((uint64_t)wm_process_pending_closes(), (uint64_t)1,
+                       "synthetic Alt+F4 closes one window");
+        TEST_ASSERT_EQ((uint64_t)wm_get_window_generation(h_a), (uint64_t)0,
+                       "synthetic queued Alt+F4 closed captured window A");
+        TEST_ASSERT(wm_get_window_generation(h_b) != 0u,
+                    "synthetic queued Alt+F4 left newly focused window B alive");
+    }
+
+    terminal_test_set_shell_ops((int (*)(void))0,
+                                (int (*)(uint32_t))0,
+                                (void (*)(uint32_t))0);
+    wm_test_reset();
+    terminal_test_force_close();
+    keyboard_reset_state();
+}
+
 /* ---- Registration ----------------------------------------------------- */
 
 void test_register_desktop(void)
@@ -2800,6 +2946,8 @@ void test_register_desktop(void)
                             test_input_key_event_queue_and_dispatch, TEST_CAT_DESKTOP);
     test_suite_register_cat("Desktop: input_dispatch focus isolation, HID routing, Alt+F4 gen",
                             test_input_dispatch_focus_isolation_and_hid, TEST_CAT_DESKTOP);
+    test_suite_register_cat("Desktop: terminal launch/reap lifecycle, boot flush, synth Alt+F4",
+                            test_input_terminal_launch_and_reap_lifecycle, TEST_CAT_DESKTOP);
 }
 
 #endif /* KERNEL_TESTS */

@@ -34,14 +34,14 @@ void shell_loader_func(void)
 
     if (!vfs_is_mounted('C')) {
         klog(LOG_WARN, "cmd", "C:\\ not mounted");
-        terminal_unregister_shell_pid(my_pid);
+        terminal_report_shell_failure(my_pid, "C:\\ not mounted");
         return;
     }
 
     file = vfs_open("C:\\cmd.exe", VFS_O_READ);
     if (!file) {
         klog(LOG_WARN, "cmd", "cmd.exe not found on C:\\");
-        terminal_unregister_shell_pid(my_pid);
+        terminal_report_shell_failure(my_pid, "cmd.exe not found");
         return;
     }
 
@@ -70,7 +70,7 @@ void shell_loader_func(void)
         klog(LOG_WARN, "cmd", "cmd.exe size %u out of range (1..%u)",
              fsize, (uint64_t)EXEC_KMALLOC_STAGE_MAX);
         vfs_close(file);
-        terminal_unregister_shell_pid(my_pid);
+        terminal_report_shell_failure(my_pid, "cmd.exe size out of range");
         return;
     }
 
@@ -78,7 +78,7 @@ void shell_loader_func(void)
     if (!buf) {
         klog(LOG_ERROR, "cmd", "cannot allocate buffer");
         vfs_close(file);
-        terminal_unregister_shell_pid(my_pid);
+        terminal_report_shell_failure(my_pid, "out of memory");
         return;
     }
 
@@ -88,7 +88,7 @@ void shell_loader_func(void)
         klog(LOG_ERROR, "cmd", "short read (%d of %u bytes)",
              (int64_t)nread, fsize);
         kfree(buf);
-        terminal_unregister_shell_pid(my_pid);
+        terminal_report_shell_failure(my_pid, "short read on cmd.exe");
         return;
     }
 
@@ -107,7 +107,7 @@ void shell_loader_func(void)
         task_exec_staging_release(&st);   /* no-op when task_exec released */
         if (erc < 0) {
             klog(LOG_ERROR, "cmd", "exec failed");
-            terminal_unregister_shell_pid(my_pid);
+            terminal_report_shell_failure(my_pid, "exec failed");
             /* Past task_exec's commit point the shell image is gone; this task
              * must not continue as if it still had one. */
             if (erc == TASK_EXEC_IMAGE_DESTROYED)

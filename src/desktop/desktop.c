@@ -1100,7 +1100,8 @@ int desktop_handle_click(int32_t mx, int32_t my, uint8_t buttons)
 
                     /* Dispatch by label name */
                     if (item->label[0] == 'T') { /* Terminal */
-                        terminal_launch_from_desktop();
+                        if (terminal_launch_from_desktop() != 0)
+                            klog(LOG_WARN, "DESKTOP", "Terminal shell launch failed");
                     } else if (item->label[0] == 'A' && item->label[1] == 'b') { /* About */
                         int h = wm_create_window("About Impossible OS",
                                                  200, 150, 350, 180,

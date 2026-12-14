@@ -80,6 +80,11 @@ uint32_t input_key_queue_drops(void);
 /* Clear all pending events from the key event queue. IRQ-safe. */
 void input_key_queue_reset(void);
 
+/* Atomically advance the focus revision and flush all queued key events under
+ * the dispatch lock so pre-session keys cannot drain in either live or
+ * non-live (boot/headless) mode. */
+void input_flush_key_queue(void);
+
 /* Mark whether the live interactive desktop compositor owns input dispatch
  * (1 = live compositor exclusive owner, 0 = headless/pre-desktop on-demand). */
 void input_set_live_desktop(int live);
