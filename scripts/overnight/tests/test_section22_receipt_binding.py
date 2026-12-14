@@ -145,17 +145,30 @@ def test_review_prompt_todo_canonical_validation(spelling: str, ok: bool):
 
 def test_malformed_first_todo_does_not_skip_to_second_todo(tmp_path: Path):
     lib = SCRIPTS / "lib" / "review-prompt.sh"
-    line = "[review-kind: round] todo/a,b.md section 1 compare todo/other.md section 2"
-    r = subprocess.run(
-        ["bash", "-c", f'. "{lib}"; p="$(review_prompt_todo_path "$1")"; printf "%s\\n" "$p"; review_prompt_todo_is_canonical "$p"', "_", line],
-        capture_output=True, text=True,
+    cases = (
+        ("[review-kind: round] todo/a,b.md section 1 compare todo/other.md section 2", "todo/a,b.md"),
+        ("[review-kind: round] todo/a b.md section 1 compare todo/other.md section 2", "todo/a"),
     )
-    assert r.stdout.strip() == "todo/a,b.md"
-    assert r.returncode != 0
-    # Broker must refuse both the comma-in-path header and a header with a second valid path.
+    for line, want_tok in cases:
+        r = subprocess.run(
+            ["bash", "-c", f'. "{lib}"; p="$(review_prompt_todo_path "$1")"; printf "%s\\n" "$p"; review_prompt_todo_is_canonical "$p"', "_", line],
+            capture_output=True, text=True,
+        )
+        assert r.stdout.strip() == want_tok
+        assert r.returncode != 0
+    # Direct and broker dispatchers must refuse both comma-in-path and whitespace-split first TODOs.
     env_dirs = _init_repo_with_worker(tmp_path)
     primary, worker, state = env_dirs["primary"], env_dirs["worker"], env_dirs["state"]
-    for prompt in (line, "[review-kind: round] todo/a,b.md section 1"):
+    for prompt in (
+        cases[0][0],
+        cases[1][0],
+        "[review-kind: round] todo/a,b.md section 1",
+    ):
+        r_direct = subprocess.run(
+            ["bash", str(SCRIPTS / "codex-dispatch.sh"), prompt],
+            cwd=worker, env=_bus_env(state, primary), capture_output=True, text=True, timeout=30,
+        )
+        assert r_direct.returncode == 2 and "canonical" in r_direct.stderr
         r_fd, w_fd = os.pipe()
         try:
             env = _bus_env(state, primary)
@@ -214,9 +227,9 @@ def test_noncanonical_todo_rejected_by_review_admit_and_dispatchers(tmp_path: Pa
 # ---------------------------------------------------------------------------- 2. Failed spend lookup on handoff
 
 def test_failed_spend_lookup_raises_bus_retry_and_publishes_no_handoff(tmp_path: Path, monkeypatch):
-    """Build a genuinely carryable chain, run real lane_bus.cmd_handoff with a failed spend read,
-    assert BusRetry (exit 75), unchanged claim ownership, and no published handoff, plus a passing control."""
-    import argparse
+    """Build a genuinely capped worker with a complete chain (bound to fixture pass_cap=2, closing_cap=1),
+    inject a spend read failure through real lane_bus.cmd_handoff, assert BusRetry (exit 75), unchanged claim
+    ownership, and no published handoff, then verify the capped control hands off plan-only (review_carry=False)."""
     import lanes as lanes_mod
 
     env_dirs = _init_repo_with_worker(tmp_path)
@@ -234,6 +247,7 @@ def test_failed_spend_lookup_raises_bus_retry_and_publishes_no_handoff(tmp_path:
 
     reviews = worker / ".claude" / "overnight" / "reviews"
     manifest = reviews / "manifest.jsonl"
+    # 4 completed passes >= fixture pass_cap (2) + closing_cap (1), so the worker is genuinely capped!
     rows = [
         _write_receipt(reviews, name="1-plan.out", todo=todo, section=1, kind="plan",
                        head=base, base=base, body="LENS plan: clean\nHIGHEST: none\n"),
@@ -249,25 +263,40 @@ def test_failed_spend_lookup_raises_bus_retry_and_publishes_no_handoff(tmp_path:
     ]
     manifest.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
 
-    monkeypatch.chdir(worker)
-    for k in list(os.environ):
-        if k.startswith(("IMPOSSIBLE_OS_", "OVERNIGHT_")):
-            monkeypatch.delenv(k, raising=False)
-    monkeypatch.setenv("XDG_STATE_HOME", str(state))
-    monkeypatch.setenv("IMPOSSIBLE_OS_PRIMARY_ROOT", str(primary))
-    monkeypatch.setattr(lanes_mod, "LIFE_ROOT", primary)
-    monkeypatch.setattr(lane_bus, "_load_review_pin", lambda: review_pin)
+    # Bind review_pin.load_pin to a valid fixture reviewers.toml with pass_cap=2, closing_cap=1.
+    real_pin_text = (REPO / ".conclave" / "reviewers.toml").read_text(encoding="utf-8")
+    fixture_pin_path = primary / ".conclave" / "reviewers.toml"
+    fixture_pin_path.write_text(
+        real_pin_text.replace("pass_cap = 20", "pass_cap = 4").replace("closing_cap = 3", "closing_cap = 1"),
+        encoding="utf-8",
+    )
+    orig_load_pin = review_pin.load_pin
+
+    def _bind_env() -> None:
+        monkeypatch.chdir(worker)
+        for k in list(os.environ):
+            if k.startswith(("IMPOSSIBLE_OS_", "OVERNIGHT_")):
+                monkeypatch.delenv(k, raising=False)
+        monkeypatch.setenv("XDG_STATE_HOME", str(state))
+        monkeypatch.setenv("IMPOSSIBLE_OS_PRIMARY_ROOT", str(primary))
+        monkeypatch.setattr(lanes_mod, "LIFE_ROOT", primary)
+        monkeypatch.setattr(lane_bus, "_load_review_pin", lambda: review_pin)
+        monkeypatch.setattr(review_pin, "load_pin", lambda p=fixture_pin_path: orig_load_pin(p))
+
+    _bind_env()
+    # Confirm real spend reaches the fixture cap before injecting the spend failure.
+    assert review_pin.spent_passes(manifest, todo, 1) >= review_pin.load_pin()["pass_cap"]
 
     args = lane_bus.build_parser().parse_args([
         "handoff", "lane-1", "--base", base, "--head", head,
         "--astra-receipts", ",".join(r["jobId"] for r in rows),
-        "--summary", "carryable chain",
+        "--summary", "capped chain",
     ])
 
     def boom(*_a, **_kw):
         raise review_pin.Refused("simulated spend read failure")
 
-    # 1. With spend lookup failing -> BusRetry (exit 75), claim stays active, no handoff published.
+    # 1. With spend lookup failing -> BusRetry (exit 75), claim stays claimed, no handoff published.
     monkeypatch.setattr(review_pin, "spent_passes", boom)
     with pytest.raises(lane_bus.BusRetry) as ei:
         lane_bus.cmd_handoff(args, primary)
@@ -281,21 +310,14 @@ def test_failed_spend_lookup_raises_bus_retry_and_publishes_no_handoff(tmp_path:
     if handoffs_file.exists():
         assert json.loads(handoffs_file.read_text(encoding="utf-8")).get("handoffs", {}) == {}
 
-    # 2. Control: without spend failure, the exact same chain publishes a carryable handoff cleanly.
+    # 2. Capped control: without spend failure, the capped worker hands off plan-only (review_carry=False).
     monkeypatch.undo()
-    monkeypatch.chdir(worker)
-    for k in list(os.environ):
-        if k.startswith(("IMPOSSIBLE_OS_", "OVERNIGHT_")):
-            monkeypatch.delenv(k, raising=False)
-    monkeypatch.setenv("XDG_STATE_HOME", str(state))
-    monkeypatch.setenv("IMPOSSIBLE_OS_PRIMARY_ROOT", str(primary))
-    monkeypatch.setattr(lanes_mod, "LIFE_ROOT", primary)
-    monkeypatch.setattr(lane_bus, "_load_review_pin", lambda: review_pin)
+    _bind_env()
     assert lane_bus.cmd_handoff(args, primary) == 0
     ho_all = json.loads(handoffs_file.read_text(encoding="utf-8"))["handoffs"]
     assert len(ho_all) == 1
     ho = next(iter(ho_all.values()))
-    assert ho["review_carry"] is True and ho["state"] == "ready"
+    assert ho["review_carry"] is False and ho["state"] == "ready"
 
 
 # ---------------------------------------------------------------------------- 3. Exhausted worker plan retry after handoff
@@ -453,19 +475,26 @@ def test_copied_checkout_prefers_own_status_across_all_readers(tmp_path: Path, m
 
 # ---------------------------------------------------------------------------- 5. Missing local transcript, envelope, outage, legacy gate, and copied main import
 
-def test_missing_local_transcript_never_falls_back_to_old_checkout(tmp_path: Path, monkeypatch):
+def test_missing_local_transcript_never_falls_back_to_old_or_reader_checkout(tmp_path: Path, monkeypatch):
     old_root = tmp_path / "old"
-    new_root = tmp_path / "new"
+    worker_root = tmp_path / "worker"
+    reader_root = tmp_path / "reader"
     old_rev = old_root / review_pin.REVIEWS_TAIL
-    new_rev = new_root / review_pin.REVIEWS_TAIL
+    worker_rev = worker_root / review_pin.REVIEWS_TAIL
+    reader_rev = reader_root / review_pin.REVIEWS_TAIL
     old_rev.mkdir(parents=True)
-    new_rev.mkdir(parents=True)
+    worker_rev.mkdir(parents=True)
+    reader_rev.mkdir(parents=True)
     fname = "20261214-040404-1-round-direct.out"
-    (old_rev / fname).write_text("# Codex Adversarial Review\nHIGHEST: none\nTurn completed (rc=0)\n", encoding="utf-8")
-    (old_rev / f"{fname}.done").write_text("0\n", encoding="utf-8")
-    # Local transcript is absent in new_rev!
-    monkeypatch.setattr(review_pin, "REPO", new_root)
-    manifest = new_rev / "manifest.jsonl"
+    ok_body = "# Codex Adversarial Review\nHIGHEST: none\nTurn completed (rc=0)\n"
+    # Both old checkout AND reader REPO have a successful copy, while worker's transcript is absent
+    # (and worker's local .done is 1).
+    for rev in (old_rev, reader_rev):
+        (rev / fname).write_text(ok_body, encoding="utf-8")
+        (rev / f"{fname}.done").write_text("0\n", encoding="utf-8")
+    (worker_rev / f"{fname}.done").write_text("1\n", encoding="utf-8")
+    monkeypatch.setattr(review_pin, "REPO", reader_root)
+    manifest = worker_rev / "manifest.jsonl"
     row = {
         "ts": 1700000100, "kind": "round", "todo": "todo/a.md", "section": 1,
         "jobId": "job-missing-local", "head": "a" * 40, "rc": 0, "pass_checked": True,
@@ -473,18 +502,21 @@ def test_missing_local_transcript_never_falls_back_to_old_checkout(tmp_path: Pat
         "logFile": str(old_rev / fname),
     }
     manifest.write_text(json.dumps(row) + "\n", encoding="utf-8")
-    assert review_pin.resolve_log(str(old_rev / fname), str(new_root), prefer=True) == str(new_rev / fname)
+    assert review_pin.resolve_log(str(old_rev / fname), str(worker_root), prefer=True) == str(worker_rev / fname)
     assert review_pin.spent_passes(manifest, "todo/a.md", 1) == 0
 
 
 def test_review_envelope_and_outage_check_and_legacy_gate_prefer_copied_checkout(tmp_path: Path, monkeypatch):
-    # 1. review-envelope.py: old succeeded (0), copied failed (1) -> all_clean is False.
+    # 1. review-envelope.py: pass str(new_root) as positional project arg!
+    #    Case A: old succeeded (0), copied failed (1) -> all_clean=False, round crashed with copied logFile.
     old_root = tmp_path / "env-old"
     new_root = tmp_path / "env-new"
     old_rev = old_root / review_pin.REVIEWS_TAIL
     new_rev = new_root / review_pin.REVIEWS_TAIL
     old_rev.mkdir(parents=True)
     new_rev.mkdir(parents=True)
+    (new_root / ".conclave").mkdir(parents=True, exist_ok=True)
+    shutil.copy(REPO / ".conclave" / "reviewers.toml", new_root / ".conclave" / "reviewers.toml")
     fname = "20261214-050505-1-round-direct.out"
     body_ok = "# Codex Adversarial Review\nLENS round: clean\nHIGHEST: none\nTurn completed (rc=0)\n"
     (old_rev / fname).write_text(body_ok, encoding="utf-8")
@@ -503,12 +535,25 @@ def test_review_envelope_and_outage_check_and_legacy_gate_prefer_copied_checkout
     manifest.write_text(json.dumps(row) + "\n", encoding="utf-8")
     r_env = subprocess.run(
         [sys.executable, str(SCRIPTS / "overnight" / "review-envelope.py"),
-         "--manifest", str(manifest), "--todo", "todo/a.md", "--section", "1",
-         "--kinds", "round", "--project", str(new_root)],
+         str(new_root), "--todo", "todo/a.md", "--section", "1", "--kinds", "round"],
         capture_output=True, text=True, timeout=30,
     )
     data = json.loads(r_env.stdout)
-    assert data["all_clean"] is False and "round" in data["needs_redispatch"], data
+    assert data["all_clean"] is False and "round" in data["crashed"], data
+    assert data["kinds"]["round"]["jobId"] == "job-env-1"
+    assert str(new_rev / fname) in str(data["kinds"]["round"].get("log", data["kinds"]["round"]))
+    #    Case B (inverse): old failed (1), copied succeeded (0) -> all_clean=True!
+    (old_rev / fname).write_text("crashed\nTurn completed (rc=1)\n", encoding="utf-8")
+    (old_rev / f"{fname}.done").write_text("1\n", encoding="utf-8")
+    (new_rev / fname).write_text(body_ok, encoding="utf-8")
+    (new_rev / f"{fname}.done").write_text("0\n", encoding="utf-8")
+    r_env_ok = subprocess.run(
+        [sys.executable, str(SCRIPTS / "overnight" / "review-envelope.py"),
+         str(new_root), "--todo", "todo/a.md", "--section", "1", "--kinds", "round"],
+        capture_output=True, text=True, timeout=30,
+    )
+    data_ok = json.loads(r_env_ok.stdout)
+    assert data_ok["all_clean"] is True and data_ok["kinds"]["round"]["jobId"] == "job-env-1", data_ok
 
     # 2. codex-outage-check.py: old has 2 backend outages, copied has 2 clean runs -> allowed (exit 0).
     out_lines = []

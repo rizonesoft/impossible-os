@@ -118,7 +118,8 @@ def _scan(path: Path):
 def leg_summary(entry: dict) -> dict:
     # The receipt's recorded path, resolved as the commit gate resolves it (receipts written before the checkout
     # moved name the old one), so the wave reader and the gate read the same transcript.
-    path = Path(_review_pin().resolve_log(entry.get("logFile")))
+    mroot = entry.get("_manifest_root")
+    path = Path(_review_pin().resolve_log(entry.get("logFile"), mroot, prefer=bool(mroot)))
     out = {"kind": entry.get("kind"), "jobId": entry.get("jobId"),
            "artifact": str(path), "complete": False, "crashed": False,
            "rc": None, "findings": [], "sha256": None, "bytes": 0, "tail": []}

@@ -22,12 +22,14 @@ review_prompt_first_line() {
     return 0
 }
 
-# The first whitespace-delimited token on the line containing todo/ and .md
-# (preserving noncanonical prefix/suffix/internal punctuation such as `./todo/...md`,
-# `todo/...md/`, or `todo/a,b.md` so callers reject it instead of skipping to a later path),
-# or nothing.
+# The designated TODO path token on the first line, or nothing.
+# Anchors on the first whitespace-delimited token containing `todo/` (whether or not it ends
+# with `.md`), so a malformed or whitespace-split first path (e.g. `todo/a b.md ... todo/other.md`
+# or `todo/a,b.md ... todo/other.md`) is returned as-is for canonical validation to reject instead
+# of skipping ahead to a later TODO reference. Only outer balanced wrappers and trailing sentence
+# punctuation (:,;) are stripped.
 review_prompt_todo_path() {
-    local pat='(^|[[:space:]])([^[:space:]]*todo/[^[:space:]]*\.md[^[:space:]]*)' tok
+    local pat='(^|[[:space:]])([^[:space:]]*todo/[^[:space:]]*)' tok
     if [[ "$1" =~ $pat ]]; then
         tok="${BASH_REMATCH[2]}"
         while [[ "$tok" == "("* || "$tok" == '`'* || "$tok" == '"'* || "$tok" == "'"* ]]; do
@@ -57,12 +59,18 @@ review_prompt_todo_is_canonical() {
     return 0
 }
 
-# The section number after the TODO path: `section N` or the section glyph
+# The section number after the designated TODO path: `section N` or the section glyph
 # straight after it, else `sN` straight after it (the form item prompts use;
 # anchored, so `x86 s3 sleep` later in the prompt is not a section), else
 # `section N` anywhere after the path.
 review_prompt_section_of() {
-    local rest="${1#*.md}" found="" nocase=0
+    local todo_tok rest found="" nocase=0
+    todo_tok="$(review_prompt_todo_path "$1")"
+    if [[ -n "$todo_tok" ]]; then
+        rest="${1#*"$todo_tok"}"
+    else
+        rest="${1#*.md}"
+    fi
     local sect='(section[[:space:]_:-]*|§[[:space:]]*)([0-9]+)'
     shopt -q nocasematch && nocase=1
     shopt -s nocasematch

@@ -661,6 +661,7 @@ def _located(e, root):
     to rows a reader keeps or checks, after its filters; this checkout's own rows (root None) are left as
     they are, since resolve_log already reads them here."""
     if root:
+        e["_manifest_root"] = str(root)
         for key in ("logFile", "parent_log"):
             if isinstance(e.get(key), str) and e[key]:
                 e[key] = resolve_log(e[key], root, prefer=True)
@@ -675,7 +676,8 @@ def receipt_complete(receipt) -> bool:
     if not (receipt.get("route") == "codex-dispatch.sh" and receipt.get("pass_checked") is True
             and receipt.get("rc") == 0 and isinstance(receipt.get("head"), str) and len(receipt["head"]) >= 7):
         return False
-    log = resolve_log(receipt.get("logFile"))
+    root = receipt.get("_manifest_root")
+    log = resolve_log(receipt.get("logFile"), root, prefer=bool(root))
     # The dispatcher writes done_file=true on every receipt and publishes the status after it. A receipt
     # with no such field is from the dispatcher before 2026-11-21, which published nothing after its
     # receipt: that row was its last word. Any other value is not a receipt this dispatcher wrote.
@@ -685,7 +687,7 @@ def receipt_complete(receipt) -> bool:
     # A pass the review broker launched is the broker's attempt: its own status can be 0 while the broker
     # recorded the attempt as ended by its limit (124). The broker's published status decides.
     if receipt.get("parent"):
-        broker = broker_log(receipt)
+        broker = broker_log(receipt, root, prefer=bool(root))
         if broker is None or published_status(broker + ".done") != "0":
             return False
     return True
@@ -792,10 +794,12 @@ def broker_log(receipt, root=None, prefer=False):
     checkout whose reviews directory a moved path resolves in (resolve_log, with `prefer` as it takes it), this
     one by default."""
     import os
+    bound_root = root or receipt.get("_manifest_root")
+    bound_prefer = prefer or bool(receipt.get("_manifest_root"))
     if isinstance(receipt.get("parent_log"), str) and receipt["parent_log"]:
-        return resolve_log(receipt["parent_log"], root, prefer)
+        return resolve_log(receipt["parent_log"], bound_root, bound_prefer)
     m = re.fullmatch(r"detached:codex-rev-([a-z-]+)-([0-9]{8}-[0-9]{6}-[0-9]+)", str(receipt.get("parent")))
-    log = resolve_log(receipt.get("logFile"), root, prefer)
+    log = resolve_log(receipt.get("logFile"), bound_root, bound_prefer)
     if m is None or not log:
         return None
     return os.path.join(os.path.dirname(log), f"{m.group(2)}-{m.group(1)}.out")
