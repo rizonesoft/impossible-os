@@ -77,7 +77,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-ACCEL_ARGS="-accel tcg"
+ACCEL_ARGS="-accel tcg -cpu Haswell"
 if [ -c /dev/kvm ] && [ -w /dev/kvm ] && [ -z "${FORCE_TCG:-}" ]; then
     ACCEL_ARGS="-accel kvm -cpu host"
 fi

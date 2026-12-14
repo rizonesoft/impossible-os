@@ -251,21 +251,21 @@ static void pmm_run_fill_leaf_used_bitmap(struct pmm_space *sp, uint32_t leaf_id
     }
 }
 
-/* Materialize any deferred lazy_used mark on `leaf_idx` into sp->bitmap in
- * bounded O(log C + leaf_words) time before a direct bitmap read/write.
- * Caller holds sp->lock. */
-static void pmm_run_materialize_leaf(struct pmm_space *sp, uint32_t leaf_idx)
+/* Push down any deferred lazy_used flags along the ancestor path from root
+ * down to leaf `leaf_idx` (stopping at the leaf itself without touching
+ * sp->bitmap). Guarantees no descendant of a lazy_used ancestor can be read
+ * with stale child summaries during a clipped range query or sub-claim. */
+static void pmm_run_push_ancestors(struct pmm_space *sp, uint32_t leaf_idx)
 {
     uint32_t N;
     uint32_t path[16];
     uint32_t depth = 0u;
     uint32_t u;
-    int pushed = 0;
 
     if (!sp->run_tree || leaf_idx >= sp->run_leaves)
         return;
     N = sp->run_leaves;
-    u = N + leaf_idx;
+    u = (N + leaf_idx) >> 1;
     while (u >= 1u) {
         path[depth++] = u;
         u >>= 1;
@@ -274,16 +274,24 @@ static void pmm_run_materialize_leaf(struct pmm_space *sp, uint32_t leaf_idx)
         uint32_t cur = path[--depth];
         if (sp->run_tree[cur].lazy_used) {
             sp->run_tree[cur].lazy_used = 0u;
-            if (cur < N) {
-                pmm_run_mark_node_lazy_used(&sp->run_tree[cur * 2u]);
-                pmm_run_mark_node_lazy_used(&sp->run_tree[cur * 2u + 1u]);
-            } else {
-                pushed = 1;
-            }
+            pmm_run_mark_node_lazy_used(&sp->run_tree[cur * 2u]);
+            pmm_run_mark_node_lazy_used(&sp->run_tree[cur * 2u + 1u]);
         }
     }
-    if (pushed)
+}
+
+/* Materialize any deferred lazy_used mark on `leaf_idx` into sp->bitmap in
+ * bounded O(log C + leaf_words) time before a direct bitmap read/write.
+ * Caller holds sp->lock. */
+static void pmm_run_materialize_leaf(struct pmm_space *sp, uint32_t leaf_idx)
+{
+    if (!sp->run_tree || leaf_idx >= sp->run_leaves)
+        return;
+    pmm_run_push_ancestors(sp, leaf_idx);
+    if (sp->run_tree[sp->run_leaves + leaf_idx].lazy_used) {
+        sp->run_tree[sp->run_leaves + leaf_idx].lazy_used = 0u;
         pmm_run_fill_leaf_used_bitmap(sp, leaf_idx);
+    }
 }
 
 static void pmm_run_materialize_range(struct pmm_space *sp, uint64_t start,
@@ -546,14 +554,18 @@ static void pmm_run_claim_bounded(struct pmm_space *sp, uint64_t start,
         }
     }
 
-    /* Full interior leaves [first_leaf, last_leaf]: mark <= 16 canonical nodes
-     * lazy_used in O(log C) and bubble up only their ancestors! */
+    /* Full interior leaves [first_leaf, last_leaf]: push ancestors at both
+     * range boundaries first, then mark <= 16 canonical nodes lazy_used in
+     * O(log C) and bubble up only their ancestors. */
     if (first_leaf <= last_leaf) {
         uint32_t li = N + first_leaf;
         uint32_t ri = N + last_leaf;
         uint32_t touched[32];
         uint32_t nt = 0u;
         uint32_t i;
+
+        pmm_run_push_ancestors(sp, first_leaf);
+        pmm_run_push_ancestors(sp, last_leaf);
 
         while (li <= ri) {
             if (li & 1u) {
@@ -638,9 +650,10 @@ static inline uint64_t pmm_run_node_start(const struct pmm_space *sp, uint32_t u
 }
 
 /* Scan a single partial or target leaf [lo, hi) with incoming free suffix
- * `carry` (consecutive free frames immediately preceding `lo`). Returns the
- * lowest starting frame of a run of length >= count, or `end_sent` if none,
- * updating *io_carry to the trailing free count at `hi`. */
+ * `carry` (consecutive free frames immediately preceding `lo`), always
+ * stepping a 64-bit word at a time (1 step per word even for unaligned
+ * boundaries). Returns the lowest starting frame of a run >= count, or
+ * `end_sent` if none, updating *io_carry to the trailing free count at `hi`. */
 static uint64_t pmm_run_scan_leaf_range(struct pmm_space *sp, uint64_t lo,
                                         uint64_t hi, uint64_t count,
                                         uint64_t *io_carry, uint64_t end_sent,
@@ -650,9 +663,13 @@ static uint64_t pmm_run_scan_leaf_range(struct pmm_space *sp, uint64_t lo,
     uint64_t carry = *io_carry;
 
     while (f < hi) {
-        if ((f & 63u) == 0u && hi - f >= 64u) {
-            uint64_t w = pmm_run_word_raw(sp, f >> 6);
-            (*steps)++;
+        uint64_t w_idx = f >> 6;
+        uint32_t bit   = (uint32_t)(f & 63u);
+        uint32_t end_b = (hi - (w_idx << 6) < 64ull) ? (uint32_t)(hi - (w_idx << 6)) : 64u;
+        uint64_t w     = pmm_run_word_raw(sp, w_idx);
+        (*steps)++;
+
+        if (bit == 0u && end_b == 64u) {
             if (w == 0ull) {
                 if (carry + 64ull >= count)
                     return f - carry;
@@ -665,42 +682,29 @@ static uint64_t pmm_run_scan_leaf_range(struct pmm_space *sp, uint64_t lo,
                 f += 64ull;
                 continue;
             }
-            {
-                uint32_t bit = 0u;
-                while (bit < 64u) {
-                    uint64_t rem = w >> bit;
-                    if ((rem & 1ull) == 0ull) {
-                        uint32_t run = rem ? (uint32_t)__builtin_ctzll(rem)
-                                           : (64u - bit);
-                        if (run > 64u - bit)
-                            run = 64u - bit;
-                        if (carry + (uint64_t)run >= count)
-                            return (f + (uint64_t)bit) - carry;
-                        carry += (uint64_t)run;
-                        bit += run;
-                    } else {
-                        uint64_t inv = ~rem;
-                        uint32_t run = inv ? (uint32_t)__builtin_ctzll(inv)
-                                           : (64u - bit);
-                        if (run > 64u - bit)
-                            run = 64u - bit;
-                        carry = 0ull;
-                        bit += run;
-                    }
-                }
-            }
-            f += 64ull;
-        } else {
-            (*steps)++;
-            if ((sp->bitmap[f / 8u] & (uint8_t)(1u << (f % 8u))) == 0u) {
-                if (carry + 1ull >= count)
-                    return f - carry;
-                carry++;
-            } else {
-                carry = 0ull;
-            }
-            f++;
         }
+
+        while (bit < end_b) {
+            uint64_t rem = w >> bit;
+            uint32_t avail = end_b - bit;
+            if ((rem & 1ull) == 0ull) {
+                uint32_t run = rem ? (uint32_t)__builtin_ctzll(rem) : avail;
+                if (run > avail)
+                    run = avail;
+                if (carry + (uint64_t)run >= count)
+                    return ((w_idx << 6) + (uint64_t)bit) - carry;
+                carry += (uint64_t)run;
+                bit += run;
+            } else {
+                uint64_t inv = ~rem;
+                uint32_t run = inv ? (uint32_t)__builtin_ctzll(inv) : avail;
+                if (run > avail)
+                    run = avail;
+                carry = 0ull;
+                bit += run;
+            }
+        }
+        f = (w_idx << 6) + (uint64_t)end_b;
     }
     *io_carry = carry;
     return end_sent;
@@ -753,7 +757,9 @@ static uint64_t pmm_run_find_in_tree(struct pmm_space *sp, uint64_t run_start,
         last_leaf--;
     }
 
-    /* 3) Full interior leaves [first_leaf, last_leaf] via <= 16 canonical nodes. */
+    /* 3) Full interior leaves [first_leaf, last_leaf] via <= 16 canonical nodes.
+     * Push down any lazy_used flags along both boundary ancestor paths first so
+     * no canonical descendant can ever read a stale child summary. */
     if (first_leaf <= last_leaf) {
         uint16_t lnodes[16];
         uint16_t rnodes[16];
@@ -761,6 +767,9 @@ static uint64_t pmm_run_find_in_tree(struct pmm_space *sp, uint64_t run_start,
         uint32_t li = N + first_leaf;
         uint32_t ri = N + last_leaf;
         uint32_t idx;
+
+        pmm_run_push_ancestors(sp, first_leaf);
+        pmm_run_push_ancestors(sp, last_leaf);
 
         while (li <= ri) {
             if (li & 1u)
@@ -1746,6 +1755,7 @@ static uintptr_t contiguous_scan(struct pmm_space *sp, uint64_t lo, uint64_t hi,
      * the lock was released is never handed out twice, and a request that
      * fails has never held a frame some other allocation needed. */
     flags = pmm_lock(sp);
+    sp->last_hold_steps = 0u;
     SCAN_OBS_ON(obs);
     /* A test can lower the hint in this same hold: it stays a valid lower
      * bound on the free frames, and no other allocator can move it between
