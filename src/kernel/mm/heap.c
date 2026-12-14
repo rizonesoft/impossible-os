@@ -32,7 +32,7 @@
 /* Heap size and segment constants */
 #define HEAP_PAGE_SIZE         4096ULL
 #define HEAP_SEG_DEFAULT_PAGES 64ULL                   /* 256 KiB initial + growth quantum */
-#define HEAP_DEFAULT_MAX_MIB   16ULL                   /* default 16 MiB cap */
+#define HEAP_DEFAULT_MAX_MIB   ((uint64_t)HEAP_DEFAULT_MAX_MIB_VALUE) /* default cap, heap.h */
 #define HEAP_MIN_MAX_MIB       1ULL                    /* minimum configurable cap */
 #define HEAP_MAX_MAX_MIB       256ULL                  /* maximum configurable cap */
 #define HEAP_MIB_BYTES         (1024ULL * 1024ULL)
@@ -594,12 +594,27 @@ static inline uint64_t heap_cookie_for(const struct block_header *h)
     return HEAP_COOKIE_SECRET ^ (uint64_t)(uintptr_t)h;
 }
 
-/* Address of the 8-byte back redzone for an allocated block: immediately
- * after the caller-requested region. */
-static inline uint64_t *heap_redzone_back(struct block_header *block)
+/* The back redzone sits at user + req_size, which is 8-aligned only when the
+ * request is; every access goes through a byte copy so an odd request size is
+ * defined behaviour, not an unaligned uint64_t dereference. */
+static inline uint8_t *heap_redzone_back_at(struct block_header *block)
 {
-    uint8_t *user = (uint8_t *)block + HEADER_SIZE;
-    return (uint64_t *)(user + block->req_size);
+    return (uint8_t *)block + HEADER_SIZE + block->req_size;
+}
+
+static inline uint64_t heap_redzone_back_get(struct block_header *block)
+{
+    uint64_t v;
+
+    __builtin_memcpy(&v, heap_redzone_back_at(block), sizeof(v));
+    return v;
+}
+
+static inline void heap_redzone_back_set(struct block_header *block)
+{
+    uint64_t v = HEAP_REDZONE_BACK;
+
+    __builtin_memcpy(heap_redzone_back_at(block), &v, sizeof(v));
 }
 
 /* Classify a user pointer handed back to kfree/krealloc (lock held).
@@ -686,10 +701,10 @@ static int heap_classify_in_seg(struct heap_segment *seg, void *ptr,
         f->want = HEAP_REDZONE_FRONT;
         return -1;
     }
-    if (*heap_redzone_back(block) != HEAP_REDZONE_BACK) {
+    if (heap_redzone_back_get(block) != HEAP_REDZONE_BACK) {
         f->cls = HEAP_FAULT_REDZONE_BACK;
         f->ptr = (uint64_t)(uintptr_t)ptr;
-        f->got = *heap_redzone_back(block);
+        f->got = heap_redzone_back_get(block);
         f->want = HEAP_REDZONE_BACK;
         return -1;
     }
@@ -1149,7 +1164,7 @@ static void *heap_claim_block_locked(struct heap_segment *seg,
     curr->cookie        = heap_cookie_for(curr);
     curr->redzone_front = HEAP_REDZONE_FRONT;
     user = (uint8_t *)curr + HEADER_SIZE;
-    *heap_redzone_back(curr) = HEAP_REDZONE_BACK;
+    heap_redzone_back_set(curr);
     used_bytes += curr->size;
     return (void *)user;
 }
@@ -1677,7 +1692,7 @@ void *krealloc(void *ptr, size_t new_size)
     if (block->size >= need) {
         size_t old_req = block->req_size;
         block->req_size = new_size;
-        *heap_redzone_back(block) = HEAP_REDZONE_BACK;
+        heap_redzone_back_set(block);
         spin_unlock_irqrestore(&s_heap_lock, irq_flags);
 #if HEAP_ZERO_ON_FREE
         if (old_req > new_size + HEAP_REDZONE_BACK_SIZE)
@@ -1714,7 +1729,7 @@ void *krealloc(void *ptr, size_t new_size)
             block_split(seg, block, need);
             used_bytes += block->size;
             block->req_size = new_size;
-            *heap_redzone_back(block) = HEAP_REDZONE_BACK;
+            heap_redzone_back_set(block);
             spin_unlock_irqrestore(&s_heap_lock, irq_flags);
 #if HEAP_INIT_ON_ALLOC
             if (new_size > old_req)
@@ -1819,7 +1834,7 @@ uint64_t heap_get_free(void)
 
 static uint64_t s_heap_max_applied_gen = 0ULL;
 
-void heap_apply_max_mib_gen(uint32_t mib, uint64_t gen)
+uint64_t heap_set_max_mib_gen(uint32_t mib, uint64_t gen)
 {
     uint64_t desired_bytes;
     uint64_t irq_flags;
@@ -1842,11 +1857,16 @@ void heap_apply_max_mib_gen(uint32_t mib, uint64_t gen)
         applied = 1;
     }
     spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+    return applied ? desired_bytes : 0ULL;
+}
 
-    if (applied) {
+void heap_apply_max_mib_gen(uint32_t mib, uint64_t gen)
+{
+    uint64_t bytes = heap_set_max_mib_gen(mib, gen);
+
+    if (bytes)
         klog(LOG_INFO, "mm", "Kernel heap: max cap set to %u MiB",
-             (uint64_t)(desired_bytes / HEAP_MIB_BYTES));
-    }
+             (uint64_t)(bytes / HEAP_MIB_BYTES));
 }
 
 void heap_apply_registry_config(void)

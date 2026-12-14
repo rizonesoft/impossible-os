@@ -57,6 +57,14 @@ void heap_apply_registry_config(void);
  * writers can never leave an obsolete cap installed. */
 void heap_apply_max_mib_gen(uint32_t mib, uint64_t gen);
 
+/* The same update without logging, safe under a spinlock (the registry
+ * publishes the cap under its own lock; lock order is registry then heap).
+ * Returns the cap installed in bytes, or 0 when the generation was stale. */
+uint64_t heap_set_max_mib_gen(uint32_t mib, uint64_t gen);
+
+/* Default cap in MiB when HKLM\SYSTEM\Memory\HeapMaxMiB is absent. */
+#define HEAP_DEFAULT_MAX_MIB_VALUE 16u
+
 /* Returns 1 if `ptr` is inside the kmalloc heap range, 0 if it is
  * elsewhere (likely a PMM pointer or NULL). Cheap 2-comparison check.
  * Use when a pointer could come from either kmalloc or PMM and you

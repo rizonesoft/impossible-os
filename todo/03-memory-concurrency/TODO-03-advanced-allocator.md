@@ -206,6 +206,13 @@ Replace the fixed 2 MiB first-fit allocator with a growable, SMP-safe heap. Star
 - [x] Growth rollback tests falsely reject supported large heaps (each case skips with its reason when the heap cannot provide its fixture; main, integration)
   - P2, plan pass at `e6a55e30c`, `src/kernel/test/test_heap.c:840-886`
   - Recommendation: Use a controlled heap fixture with guaranteed candidate capacity and a known free-block layout. Verify fixture preconditions separately from rollback assertions and exercise both large and constrained heap configurations.
+- [x] The rollback fixture sizes its candidate as a whole segment (`heap_test_growth_bytes_for`), not the payload (round P2, main)
+- [x] The registry publishes the heap cap from the HeapMaxMiB its tree holds under its own lock, on value set, delete and key rename, default when absent (`reg_publish_heap_policy_locked`; round P2, main)
+- [x] A watcher hears of a cap change only after the heap enforces it (`test_heap_cap_follows_registry_binding`; round P2, main)
+- [x] Back-redzone loads and stores are byte copies, defined at any request size (`heap_redzone_back_get`; round P3, main)
+- [ ] The Treap regression isolates its extents and asserts the recovered addresses (round P3, `test_heap.c`)
+- [ ] The growth matrix forces a contiguous-run failure through `pmm_alloc_fail_runs_set`, krealloc's moving case included (round P3)
+- [ ] The SMP heap test logs nothing until both barriers release, and its timeout path is bounded (round P3, `test_heap.c`)
 - [ ] The SMP checkpoint never races two segment publishers
   - P3, plan pass at `e6a55e30c`, `src/kernel/test/test_heap.c:965-1018`
   - Recommendation: Coordinate two PASSIVE_LEVEL workers after both obtain candidate runs. Keep both allocations live, verify cross-CPU ownership and distinct payloads, and reconcile published segments and returned PMM frames.

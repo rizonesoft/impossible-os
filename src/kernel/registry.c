@@ -1744,9 +1744,46 @@ static int reg_key_affects_panic_policy_locked(const reg_key_t *key)
     if (key->parent && key->parent->parent == reg_root_hklm &&
         reg_stricmp(key->parent->name, "SYSTEM") == 0 &&
         (reg_stricmp(key->name, "CrashControl") == 0 ||
-         reg_stricmp(key->name, "Recovery") == 0))
+         reg_stricmp(key->name, "Recovery") == 0 ||
+         reg_stricmp(key->name, "Memory") == 0))
         return 1;
     return 0;
+}
+
+/* A value whose change can move a published policy: the two panic values
+ * and HKLM\SYSTEM\Memory\HeapMaxMiB. */
+static int reg_value_affects_policy(const char *vname)
+{
+    return reg_stricmp(vname, "CrashOnCtrlScroll") == 0 ||
+           reg_stricmp(vname, "AutoRestart") == 0 ||
+           reg_stricmp(vname, "HeapMaxMiB") == 0;
+}
+
+/* The heap cap follows HKLM\SYSTEM\Memory\HeapMaxMiB as the tree holds it,
+ * whatever mutation moved it (a value set or delete, a rename or delete of
+ * Memory or an ancestor). Published under s_crash_ctrl_sync_lock, so it is
+ * serialized with every mutation and enforced before any watcher is
+ * notified; lock order is registry then heap. A missing or malformed value
+ * means the default. Only a changed value is published, so an unrelated
+ * policy write never resets the cap. */
+static uint32_t s_heap_policy_mib;
+static uint64_t s_heap_max_cfg_gen;
+
+static void reg_publish_heap_policy_locked(void)
+{
+    reg_key_t *sys, *mem;
+    reg_value_t *v;
+    uint32_t mib = HEAP_DEFAULT_MAX_MIB_VALUE;
+
+    sys = reg_root_hklm ? reg_find_child(reg_root_hklm, "SYSTEM") : (reg_key_t *)0;
+    mem = sys ? reg_find_child(sys, "Memory") : (reg_key_t *)0;
+    v = mem ? reg_find_value_in_key(mem, "HeapMaxMiB") : (reg_value_t *)0;
+    if (v && v->type == REG_DWORD && v->data_size == sizeof(uint32_t))
+        reg_memcpy(&mib, v->data, sizeof(uint32_t));
+    if (mib == s_heap_policy_mib)
+        return;
+    s_heap_policy_mib = mib;
+    (void)heap_set_max_mib_gen(mib, ++s_heap_max_cfg_gen);
 }
 
 static void reg_publish_panic_policy_locked(void)
@@ -1755,6 +1792,7 @@ static void reg_publish_panic_policy_locked(void)
     reg_value_t *v;
     uint32_t val = 0;
 
+    reg_publish_heap_policy_locked();
     if (!reg_root_hklm) {
         bugcheck_set_crash_on_ctrl_scroll(0);
         bugcheck_set_auto_restart_secs(BUGCHECK_DEFAULT_RESTART_SECS);
@@ -2309,20 +2347,12 @@ static reg_value_t *reg_find_value_in_key(reg_key_t *key, const char *name)
  * no HKEY resolution or access check.  The hive restore path holds the real key
  * pointer, not a handle -- casting reg_key_t* to HKEY would misread the key's
  * name bytes as a reg_handle_t and (post-access-enforcement) fail the check. */
-/* Monotonic generation counter for HKLM\SYSTEM\Memory\HeapMaxMiB live updates,
- * incremented under s_crash_ctrl_sync_lock so concurrent writers publish in
- * exact serialization order into heap.c. */
-static uint64_t s_heap_max_cfg_gen = 0ULL;
-
 static long reg_set_value_direct(reg_key_t *key, const char *lpValueName,
                                  uint32_t dwType, const uint8_t *lpData,
                                  uint32_t cbData)
 {
     reg_value_t *v;
     const char *vname;
-    int heap_max_changed = 0;
-    uint32_t heap_max_mib_val = 0U;
-    uint64_t heap_max_gen = 0ULL;
 
     if (!key)
         return ERROR_INVALID_HANDLE;
@@ -2360,19 +2390,8 @@ static long reg_set_value_direct(reg_key_t *key, const char *lpValueName,
             reg_memcpy(v->data, lpData, cbData);
 
         if (reg_key_affects_panic_policy_locked(key) &&
-            (reg_stricmp(vname, "CrashOnCtrlScroll") == 0 ||
-             reg_stricmp(vname, "AutoRestart") == 0))
+            reg_value_affects_policy(vname))
             reg_publish_panic_policy_locked();
-
-        if (reg_root_hklm && key->parent && key->parent->parent == reg_root_hklm &&
-            reg_stricmp(key->parent->name, "SYSTEM") == 0 &&
-            reg_stricmp(key->name, "Memory") == 0 &&
-            reg_stricmp(vname, "HeapMaxMiB") == 0 &&
-            dwType == REG_DWORD && cbData == sizeof(uint32_t) && lpData) {
-            reg_memcpy(&heap_max_mib_val, lpData, sizeof(uint32_t));
-            heap_max_gen = ++s_heap_max_cfg_gen;
-            heap_max_changed = 1;
-        }
         spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
     }
 
@@ -2381,10 +2400,6 @@ static long reg_set_value_direct(reg_key_t *key, const char *lpValueName,
     /* Value set/modified -- notify LAST_SET watchers (covers RegSetValueEx and
      * RegCopyTree, which both funnel value writes through this chokepoint). */
     reg_dispatch_notify(key, REG_NOTIFY_CHANGE_LAST_SET, lpValueName);
-    /* Propagate live HKLM\SYSTEM\Memory\HeapMaxMiB updates to the kernel heap
-     * cap in exact lock-serialized generation order (outside s_crash_ctrl_sync_lock). */
-    if (heap_max_changed)
-        heap_apply_max_mib_gen(heap_max_mib_val, heap_max_gen);
     return ERROR_SUCCESS;
 }
 
@@ -2899,8 +2914,7 @@ long RegDeleteValue(HKEY hKey, const char *lpValueName)
                 doomed->next = (reg_value_t *)0;
                 key->value_count--;
                 if (reg_key_affects_panic_policy_locked(key) &&
-                    (reg_stricmp(vname, "CrashOnCtrlScroll") == 0 ||
-                     reg_stricmp(vname, "AutoRestart") == 0))
+                    reg_value_affects_policy(vname))
                     reg_publish_panic_policy_locked();
                 found = 1;
                 break;
@@ -4015,8 +4029,7 @@ static int hive_apply_value(void *ctx, void *keyp, const char *vname,
             key->value_count++;
         }
         if (reg_key_affects_panic_policy_locked(key) &&
-            (reg_stricmp(vname, "CrashOnCtrlScroll") == 0 ||
-             reg_stricmp(vname, "AutoRestart") == 0))
+            reg_value_affects_policy(vname))
             reg_publish_panic_policy_locked();
         spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
     }

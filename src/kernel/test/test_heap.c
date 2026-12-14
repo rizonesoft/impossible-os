@@ -642,6 +642,99 @@ static void test_heap_segment_canary_detection(void)
 }
 
 static uint8_t s_orig_reg_buf[REG_MAX_VALUE_SIZE];
+
+/* The cap an absent or malformed HeapMaxMiB installs: the default, never
+ * below what the heap already holds. */
+static uint64_t s_default_cap(void)
+{
+    uint64_t cap = (uint64_t)HEAP_DEFAULT_MAX_MIB_VALUE * 1024ULL * 1024ULL;
+
+    return heap_get_total() > cap ? heap_get_total() : cap;
+}
+
+static uint64_t s_cap_for_mib(uint32_t mib)
+{
+    uint64_t cap = (uint64_t)mib * 1024ULL * 1024ULL;
+
+    return heap_get_total() > cap ? heap_get_total() : cap;
+}
+
+/* A LAST_SET watcher on SYSTEM\Memory records the cap it sees. */
+static uint64_t s_cap_seen_by_watcher;
+static void heap_cap_watch_cb(const char *key_path, uint32_t change_type,
+                              const char *value_name, void *ctx)
+{
+    (void)key_path; (void)change_type; (void)value_name; (void)ctx;
+    s_cap_seen_by_watcher = heap_get_max();
+}
+
+/* The cap follows the HeapMaxMiB the tree holds, whichever mutation moved it,
+ * and is enforced before a watcher hears of the change. */
+static void test_heap_cap_follows_registry_binding(void)
+{
+    HKEY mem = (HKEY)0, alt = (HKEY)0;
+    uint64_t id, prev_max = heap_get_max();
+    uint32_t v24 = 24U, v20 = 20U;
+
+    if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\Memory", 0, (void *)0, 0,
+                       KEY_ALL_ACCESS, (void *)0, &mem, (void *)0) != ERROR_SUCCESS) {
+        TEST_SKIP("no HKLM\\SYSTEM\\Memory key");
+        return;
+    }
+    TEST_ASSERT_EQ(RegSetValueEx(mem, "HeapMaxMiB", 0, REG_DWORD,
+                                 (const uint8_t *)&v20, sizeof(v20)), ERROR_SUCCESS,
+                   "Memory holds HeapMaxMiB=20");
+    TEST_ASSERT_EQ(heap_get_max(), s_cap_for_mib(20U), "the cap is 20 MiB");
+
+    /* A watcher hears of a lowered cap only once the heap enforces it. */
+    id = reg_notify_register(mem, REG_NOTIFY_CHANGE_LAST_SET, 0, heap_cap_watch_cb,
+                             (void *)0, 0);
+    TEST_ASSERT(id != 0, "a LAST_SET watcher on Memory");
+    s_cap_seen_by_watcher = 0;
+    TEST_ASSERT_EQ(RegSetValueEx(mem, "HeapMaxMiB", 0, REG_DWORD,
+                                 (const uint8_t *)&v24, sizeof(v24)), ERROR_SUCCESS,
+                   "HeapMaxMiB=24");
+    TEST_ASSERT_EQ(s_cap_seen_by_watcher, s_cap_for_mib(24U),
+                   "the watcher saw the new cap already enforced");
+    if (id)
+        RegUnregisterNotify(id);
+
+    /* A sibling holding another cap renamed into place is the cap. */
+    TEST_ASSERT_EQ(RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\MemoryAlt", 0, (void *)0, 0,
+                                  KEY_ALL_ACCESS, (void *)0, &alt, (void *)0), ERROR_SUCCESS,
+                   "a sibling key");
+    if (alt) {
+        TEST_ASSERT_EQ(RegSetValueEx(alt, "HeapMaxMiB", 0, REG_DWORD,
+                                     (const uint8_t *)&v20, sizeof(v20)), ERROR_SUCCESS,
+                       "the sibling holds HeapMaxMiB=20");
+        TEST_ASSERT_EQ(heap_get_max(), s_cap_for_mib(24U), "a sibling's value is not the cap");
+        TEST_ASSERT_EQ(RegRenameKey(HKEY_LOCAL_MACHINE, "SYSTEM\\Memory", "MemorySaved"),
+                       ERROR_SUCCESS, "Memory renamed away");
+        TEST_ASSERT_EQ(heap_get_max(), s_default_cap(), "no Memory key: the default cap");
+        TEST_ASSERT_EQ(RegRenameKey(HKEY_LOCAL_MACHINE, "SYSTEM\\MemoryAlt", "Memory"),
+                       ERROR_SUCCESS, "the sibling renamed into Memory");
+        TEST_ASSERT_EQ(heap_get_max(), s_cap_for_mib(20U), "the renamed-in value is the cap");
+        TEST_ASSERT_EQ(RegRenameKey(HKEY_LOCAL_MACHINE, "SYSTEM\\Memory", "MemoryAlt"),
+                       ERROR_SUCCESS, "the sibling renamed back");
+        TEST_ASSERT_EQ(RegRenameKey(HKEY_LOCAL_MACHINE, "SYSTEM\\MemorySaved", "Memory"),
+                       ERROR_SUCCESS, "Memory restored");
+        TEST_ASSERT_EQ(heap_get_max(), s_cap_for_mib(24U), "the restored value is the cap");
+        RegCloseKey(alt);
+        (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\MemoryAlt");
+        (void)RegDeleteKey(HKEY_LOCAL_MACHINE, "SYSTEM\\MemoryAlt");
+    }
+
+    /* Deleting the value is the default, not the last value seen. */
+    TEST_ASSERT_EQ(RegDeleteValue(mem, "HeapMaxMiB"), ERROR_SUCCESS, "HeapMaxMiB deleted");
+    TEST_ASSERT_EQ(heap_get_max(), s_default_cap(), "a deleted HeapMaxMiB: the default cap");
+    {
+        uint32_t back = (uint32_t)(prev_max / (1024ULL * 1024ULL));
+        (void)RegSetValueEx(mem, "HeapMaxMiB", 0, REG_DWORD, (const uint8_t *)&back,
+                            sizeof(back));
+    }
+    RegCloseKey(mem);
+    (void)heap_test_set_max(prev_max);
+}
 static boot_args_t s_heap_boot_args;
 
 /* Test: heap maximum cap blocks growth cleanly and live RegSetValueEx writes
@@ -713,8 +806,8 @@ static void test_heap_max_cap_and_registry(void)
             TEST_ASSERT_EQ(RegSetValueEx(hkey, "HeapMaxMiB", 0, REG_SZ,
                                          (const uint8_t *)bad_str, (uint32_t)sizeof(bad_str)),
                            ERROR_SUCCESS, "RegSetValueEx(REG_SZ) succeeds");
-            TEST_ASSERT_EQ(heap_get_max(), expected_32m,
-                           "REG_SZ HeapMaxMiB ignored cleanly");
+            TEST_ASSERT_EQ(heap_get_max(), s_default_cap(),
+                           "a REG_SZ HeapMaxMiB reads as absent: the default cap");
         }
 
         /* 3) Malformed size (2-byte REG_DWORD): ignored cleanly, keeping cap */
@@ -723,8 +816,8 @@ static void test_heap_max_cap_and_registry(void)
             TEST_ASSERT_EQ(RegSetValueEx(hkey, "HeapMaxMiB", 0, REG_DWORD,
                                          (const uint8_t *)&bad_sz, sizeof(bad_sz)),
                            ERROR_SUCCESS, "RegSetValueEx(2-byte REG_DWORD) succeeds");
-            TEST_ASSERT_EQ(heap_get_max(), expected_32m,
-                           "malformed-size HeapMaxMiB ignored cleanly");
+            TEST_ASSERT_EQ(heap_get_max(), s_default_cap(),
+                           "a malformed-size HeapMaxMiB reads as absent: the default cap");
         }
     }
 
@@ -838,12 +931,14 @@ static void test_heap_concurrent_grow_race_and_rollback(void)
     total_before    = heap_get_total();
     segs_before     = heap_get_segment_count();
     force_miss_sz   = (size_t)(heap_test_largest_free_block() + 4096ULL);
-    prev_max        = heap_test_set_max(total_before + (uint64_t)force_miss_sz +
-                                        1024ULL * 1024ULL);
+    /* The candidate is a whole segment (metadata and quantum rounding
+     * included), so the temporary cap admits exactly that many bytes. */
+    prev_max        = heap_test_set_max(total_before +
+                                        heap_test_growth_bytes_for(force_miss_sz));
     free_pmm_before = pmm_get_free_frames();
     /* The fixture needs a candidate segment the cap admits: a large configured
      * heap with a free block near the 256 MiB clamp cannot provide one. */
-    if (heap_get_max() < total_before + (uint64_t)force_miss_sz) {
+    if (heap_get_max() < total_before + heap_test_growth_bytes_for(force_miss_sz)) {
         (void)heap_test_set_max(prev_max);
         TEST_SKIP("cap-race fixture: no candidate fits under the 256 MiB clamp on this heap");
         return;
@@ -1296,6 +1391,8 @@ void test_register_heap(void)
                             test_heap_oversized_alloc_and_krealloc, TEST_CAT_MM);
     test_suite_register_cat("Heap: RDRAND segment canary detection",
                             test_heap_segment_canary_detection, TEST_CAT_MM);
+    test_suite_register_cat("Heap: the cap follows the registry binding",
+                            test_heap_cap_follows_registry_binding, TEST_CAT_MM);
     test_suite_register_cat("Heap: max cap enforcement & HeapMaxMiB registry",
                             test_heap_max_cap_and_registry, TEST_CAT_MM);
     test_suite_register_cat("Heap: concurrent growth race & PMM rollback",
