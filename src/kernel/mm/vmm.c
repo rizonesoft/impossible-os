@@ -1378,6 +1378,7 @@ uint64_t vmm_dma_span(uintptr_t virt, uint64_t len, int dev_writes)
 #ifdef KERNEL_TESTS
 /* The panic-time walk with the page-table lock held by someone else: it must
  * refuse at once, never spin. Returns that walk's answer. */
+
 uint64_t vmm_test_dma_span_lock_held(uintptr_t virt, uint64_t len)
 {
     uint64_t rflags, got;
@@ -1613,6 +1614,16 @@ void pf_build_access_violation(EXCEPTION_RECORD *rec, CONTEXT *ctx,
     rec->ExceptionInformation[EXCEPTION_INFO_FAULT_ADDR] = (uint64_t)fault_addr;
 }
 
+int pf_hits_user_stack_guard(uintptr_t thread_stack, uintptr_t task_stack, uintptr_t fault_addr)
+{
+    /* A secondary thread's own stack, else the process's main stack: its guard
+     * is the one page right below it. */
+    uintptr_t stack = thread_stack >= VMM_PAGE_SIZE ? thread_stack : task_stack;
+    uintptr_t guard = stack >= VMM_PAGE_SIZE ? stack - VMM_PAGE_SIZE : 0;
+
+    return guard != 0 && fault_addr >= guard && fault_addr < stack;
+}
+
 static uint64_t page_fault_handler(struct interrupt_frame *frame)
 {
     uintptr_t fault_addr = read_cr2();
@@ -1791,18 +1802,10 @@ static uint64_t page_fault_handler(struct interrupt_frame *frame)
     if ((err_code & PF_EC_USER) != 0) {
         struct task *cur = task_current();
         struct thread *th = thread_current();
-        if (cur) {
-            uintptr_t guard_lo = 0;
-            if (th && th->user_stack_va >= VMM_PAGE_SIZE) {
-                guard_lo = th->user_stack_va - VMM_PAGE_SIZE;
-            } else if ((uintptr_t)cur->user_stack_base >= VMM_PAGE_SIZE) {
-                guard_lo = (uintptr_t)cur->user_stack_base - VMM_PAGE_SIZE;
-            }
-            if (guard_lo != 0 &&
-                fault_addr >= guard_lo && fault_addr < guard_lo + VMM_PAGE_SIZE) {
-                s->rec.ExceptionCode = EXCEPTION_STACK_OVERFLOW;
-                s->rec.NumberParameters = 0;
-            }
+        if (cur && pf_hits_user_stack_guard(th ? th->user_stack_va : 0,
+                                            (uintptr_t)cur->user_stack_base, fault_addr)) {
+            s->rec.ExceptionCode = EXCEPTION_STACK_OVERFLOW;
+            s->rec.NumberParameters = 0;
         }
     }
 

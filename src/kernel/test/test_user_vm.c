@@ -741,6 +741,22 @@ out:
         vmm_destroy_user_pml4(r);
 }
 
+/* A user fault is a stack overflow exactly in the page below the faulting
+ * thread's stack: a secondary thread's own, else the main stack's. */
+static void test_uvm_stack_guard_classified(void)
+{
+    const uintptr_t main_stack = 0x8FC000ULL, own = 0x30000000ULL;
+
+    TEST_ASSERT(pf_hits_user_stack_guard(0, main_stack, main_stack - 1), "main: last byte of the guard");
+    TEST_ASSERT(pf_hits_user_stack_guard(0, main_stack, main_stack - VMM_PAGE_SIZE), "main: first byte");
+    TEST_ASSERT(!pf_hits_user_stack_guard(0, main_stack, main_stack), "main: the stack itself is not");
+    TEST_ASSERT(!pf_hits_user_stack_guard(0, main_stack, main_stack - VMM_PAGE_SIZE - 1), "main: below the guard");
+    TEST_ASSERT(pf_hits_user_stack_guard(own, main_stack, own - 8), "secondary: its own guard");
+    TEST_ASSERT(!pf_hits_user_stack_guard(own, main_stack, main_stack - 8), "secondary: not the main guard");
+    TEST_ASSERT(!pf_hits_user_stack_guard(own, main_stack, own), "secondary: its stack is not");
+    TEST_ASSERT(!pf_hits_user_stack_guard(0, 0, 0x10), "no stack: nothing is a guard");
+}
+
 /* A free extent outside the private window is reported whole: up to the next
  * used leaf, past empty tables, and never across the window or the user end. */
 static void test_uvm_free_extent_whole(void)
@@ -834,6 +850,7 @@ void test_register_user_vm(void)
     test_suite_register_cat("UserVm: protect touches only what differs", test_uvm_protect_touches_only_what_differs,
                             TEST_CAT_MM);
     test_suite_register_cat("UserVm: a free extent is reported whole", test_uvm_free_extent_whole, TEST_CAT_MM);
+    test_suite_register_cat("UserVm: a stack guard fault is classified", test_uvm_stack_guard_classified, TEST_CAT_MM);
     test_suite_register_cat("UserVm: the old protection is told", test_uvm_protect_tells, TEST_CAT_MM);
     test_suite_register_cat("UserVm: roots are private", test_uvm_roots_are_private, TEST_CAT_MM);
     test_suite_register_cat("UserVm: reserve, commit, protect, free", test_uvm_lifecycle, TEST_CAT_MM);

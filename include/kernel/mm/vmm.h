@@ -418,6 +418,12 @@ uintptr_t vmm_scan_prot_match_in(uintptr_t pml4_phys, uintptr_t start,
  * is found in time proportional to the tables that exist. */
 uintptr_t vmm_next_used_in(uintptr_t pml4_phys, uintptr_t start, uintptr_t end);
 
+/* Whether a user fault at fault_addr is in the guard page of the faulting
+ * thread's stack: the page below its own stack (thread_stack, 0 for the main
+ * thread), else below the process's main stack (task_stack). The page fault
+ * handler raises EXCEPTION_STACK_OVERFLOW for it. */
+int pf_hits_user_stack_guard(uintptr_t thread_stack, uintptr_t task_stack, uintptr_t fault_addr);
+
 /* How many page-table levels are missing to hold a 4 KiB leaf
  * at virt: 3 when no PDPT is there, 2 when no PD, 1 when no PT, 0 when the
  * PT exists. Read-only, under the VMM page-table lock. */

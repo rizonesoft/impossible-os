@@ -279,10 +279,18 @@ Change page permissions on an existing mapping -- essential for W^X policy, JIT 
   - Recommendation: Reference the actual hardening owner and distinguish the effective NX prerequisite from separately deferred SMEP and SMAP enablement.
 - [x] A private allocation keeps the PAGE_* value it was made with (`vm_region.alloc_protect`, through splits and fork): AllocationProtect, PAGE_NOACCESS and PAGE_EXECUTE included; the list holds 8192 regions (round on main, P2)
 - [x] User code can call mprotect: `sys_mprotect()` and `PROT_*` in `user/include/syscall.h`, driven from ring 3 by `test_syscall.exe` with a query of the result (round on main, P2)
-- [x] A protection change rewrites and flushes only the span of leaves whose protection differs, and only those leaves in it (`VM_WAS_VALID`); a 512 MiB range with one page to change touches one (performance pass, P2)
+- [x] A protection change still validates every leaf asked for, then rewrites only the leaves whose protection differs (`VM_WAS_VALID`) and flushes only their span (performance pass, P2)
 - [x] NtQueryVirtualMemory reports a free extent outside the private window whole, to the next used leaf or image (`vmm_next_used_in`, `pe_next_image_base`), not 4 KiB at a time (performance pass, P2)
 - [x] A region record is 12 bytes (32-bit bounds, the window is below 4 GiB), so keeping AllocationProtect costs no capacity and no copying (performance pass, P2)
-- [x] A protection change walks only the page-table chunks holding a leaf it changes, and the list's frames are counted in bytes (8192 regions in 24 frames) (performance pass 2, P3)
+- [x] The rewrite and cleanup skip page-table chunks with no leaf to change (validation still reads every leaf); the list's frames are counted in bytes, 8192 regions in 24 frames (performance pass 2, P3)
+- [x] The stack-guard classification of a user fault is `pf_hits_user_stack_guard()`, tested at both edges for the main and a secondary stack (completion pass, P3)
+
+- [ ] [plan-delivery] User stack guard classification lacks regression coverage
+  - P3, completion pass at `32fdbacc3`, `src/kernel/test/test_exec.c:303-312`
+  - Recommendation: Add a secondary-thread guard installation regression and exercise the production fault classification for main and secondary stacks, including adjacent addresses.
+- [ ] [record] Completed performance items overstate the work eliminated
+  - P3, completion pass at `32fdbacc3`, `todo/03-memory-concurrency/TODO-01-vmm-memory-protection.md:282-285`
+  - Recommendation: Describe the full validation scan separately from selective mutation and contiguous-span shootdown. Qualify the 512 MiB claim as an inferred rewrite count or provide measured evidence.
 
 ## 2. W^X Enforcement
 
