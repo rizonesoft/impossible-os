@@ -1572,38 +1572,58 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
                                     (int (*)(void *, uint64_t))0, (void *)0),
                    PE_PROT_OK, "restored backed BSS page 0 from PAGE_NOACCESS to RO");
 
-    /* 5) Fork snapshot generation check: per-image generation invalidates only
-     * the affected root's clone on parent protection/rollback while leaving an
-     * unrelated root's clone valid. */
+    /* 5) Fork snapshot generation check: exercise vmm_copy_user_pages() on
+     * both an unchanged generation (succeeds, child inherits PE permissions)
+     * and an invalidated generation (fails after parent protection/rollback),
+     * while verifying an unrelated root's clone remains valid. */
     {
-        uintptr_t child_root = vmm_create_user_pml4();
+        uintptr_t child_ok = vmm_create_user_pml4();
+        uintptr_t child_stale = vmm_create_user_pml4();
         uintptr_t other_child = vmm_create_user_pml4();
-        TEST_ASSERT(child_root != 0 && other_child != 0,
+        TEST_ASSERT(child_ok != 0 && child_stale != 0 && other_child != 0,
                     "created scratch child PML4s for PE fork snapshot test");
-        if (child_root && other_child) {
-            TEST_ASSERT_EQ(pe_root_clone(vmm_active_root(), child_root), 0,
-                           "pe_root_clone copied PE image metadata");
-            TEST_ASSERT_EQ(pe_root_clone(child_root, other_child), 0,
+        if (child_ok && child_stale && other_child) {
+            TEST_ASSERT_EQ(pe_root_clone(vmm_active_root(), child_ok), 0,
+                           "pe_root_clone copied PE image metadata into child_ok");
+            TEST_ASSERT_EQ(vmm_copy_user_pages(vmm_active_root(), child_ok,
+                                               SECTION_VIEW_BASE, USER_VM_LIMIT),
+                           0, "vmm_copy_user_pages succeeded on consistent PE snapshot");
+            {
+                uintptr_t cbase = 0;
+                uint64_t cprot = 0, calloc_prot = 0;
+                TEST_ASSERT_EQ(pe_query_va(child_ok, data_va, &cbase, &cprot, &calloc_prot), 1,
+                               "child_ok inherited PE image query metadata");
+                TEST_ASSERT((cprot & VMM_FLAG_PRESENT) != 0 && (cprot & VMM_FLAG_WRITABLE) == 0,
+                            "child_ok inherited RO .data protection");
+                TEST_ASSERT((calloc_prot & VMM_FLAG_WRITABLE) != 0,
+                            "child_ok inherited original RW AllocationProtect");
+            }
+            TEST_ASSERT_EQ(pe_root_clone(vmm_active_root(), child_stale), 0,
+                           "pe_root_clone copied PE image metadata into child_stale");
+            TEST_ASSERT_EQ(pe_root_clone(child_ok, other_child), 0,
                            "pe_root_clone created independent second-root snapshot");
-            TEST_ASSERT_EQ(pe_root_clone_consistent(vmm_active_root(), child_root), 1,
-                           "clone snapshot consistent before parent protection");
             tlb_test_fail_next(1u);
             TEST_ASSERT_EQ(pe_protect_range(vmm_active_root(), text_va, 1u, rw_flags,
                                             (int (*)(void *, uint64_t))0, (void *)0),
                            PE_PROT_STALE, "rolled-back parent PE protect bumps image generation");
             TEST_ASSERT_EQ(tlb_test_fail_none(), 0u, "rollback fault consumed");
-            TEST_ASSERT_EQ(pe_root_clone_consistent(vmm_active_root(), child_root), 0,
-                           "clone snapshot invalidated by concurrent parent protection/rollback");
-            TEST_ASSERT_EQ(pe_root_clone_consistent(child_root, other_child), 1,
+            TEST_ASSERT_EQ(vmm_copy_user_pages(vmm_active_root(), child_stale,
+                                               SECTION_VIEW_BASE, USER_VM_LIMIT),
+                           -1, "vmm_copy_user_pages rejected stale PE snapshot after parent rollback");
+            TEST_ASSERT_EQ(pe_root_clone_consistent(child_ok, other_child), 1,
                            "unrelated root clone stayed valid across another root's protection");
         }
         if (other_child) {
             pe_root_gone(other_child);
             vmm_destroy_user_pml4(other_child);
         }
-        if (child_root) {
-            pe_root_gone(child_root);
-            vmm_destroy_user_pml4(child_root);
+        if (child_stale) {
+            pe_root_gone(child_stale);
+            vmm_destroy_user_pml4(child_stale);
+        }
+        if (child_ok) {
+            pe_root_gone(child_ok);
+            vmm_destroy_user_pml4(child_ok);
         }
     }
 
@@ -1642,8 +1662,10 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
         img[0x58 + 120] = 0x00; img[0x58 + 121] = 0x20; /* Import RVA = 0x2000 */
         img[0x58 + 124] = 0x14;                         /* Import Size = 20 */
         img[0x170 + 36] = 0x40; img[0x170 + 39] = 0x00; /* CNT_INITIALIZED_DATA only (NOACCESS) */
+        TEST_KLOG_EXPECT("pe", "import resolution failed (while resolving imports)");
         rc = pe_load_ex(img, sizeof(img), &entry);
-        TEST_ASSERT(rc != PE_OK, "import descriptor in eager PAGE_NOACCESS section rejected");
+        TEST_ASSERT_EQ(rc, PE_ERR_IMPORTS,
+                       "import descriptor in eager PAGE_NOACCESS section rejected with PE_ERR_IMPORTS");
         TEST_ASSERT_EQ(pe_overlaps_range(vmm_active_root(), img_base, VMM_PAGE_SIZE), 0,
                        "failed PAGE_NOACCESS import load rolled back and released reservation");
     }

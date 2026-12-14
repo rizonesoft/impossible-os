@@ -202,6 +202,16 @@ Change page permissions on an existing mapping -- essential for W^X policy, JIT 
   - P3, plan pass at `bc2d9a0b6`, `src/kernel/test/test_vmm.c:1446-1489`
   - Recommendation: Add a deterministic two-CPU regression using the existing TLB remote-probe infrastructure to overlap first touch and backed-fault classification with protection and rollback. Assert completion and final leaf permissions.
 
+- [ ] The import rollback regression fails the kernel error watch
+  - P2, plan pass at `044ac1cd8`, `src/kernel/test/test_vmm.c:1642-1647`
+  - Recommendation: Declare TEST_KLOG_EXPECT("pe", "import resolution failed (while resolving imports)") before pe_load_ex and assert PE_ERR_IMPORTS specifically. Run the registered MM suite with the error watch enabled.
+- [ ] Private-memory rollback lacks the fault synchronization added for PE images
+  - P3, plan pass at `044ac1cd8`, `src/kernel/sched/syscall.c:1375-1381`
+  - Recommendation: Extend the protection transaction and fault-revalidation design to private mappings before enabling concurrent user dispatch. Add a deterministic failed-revocation regression covering a private-page writer.
+- [ ] The fork regression never exercises the leaf-copy consistency gate
+  - P3, plan pass at `044ac1cd8`, `src/kernel/test/test_vmm.c:1584-1605`
+  - Recommendation: Exercise vmm_copy_user_pages() with both unchanged and invalidated source generations, verify copied permissions on success, and verify child-root cleanup and frame reclamation after rejection.
+
 ## 2. W^X Enforcement
 
 Disallow write-and-execute simultaneously on any mapping. Enforced in the VMM so no user-mode or kernel path can bypass it -- a hard kernel-level security invariant.
