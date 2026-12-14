@@ -1819,46 +1819,13 @@ class SubreaperShimReaper(unittest.TestCase):
             with self.assertRaises(bc.ToolchainError):
                 bc._pidns_prefix()
 
-        # Failing unshare probe must fail explicitly with ToolchainError.
-        class FailingProbe:
-            pid = 999991
-            def wait(self, timeout=None): return 1
-
+        # Cold _pidns_prefix() resolves unshare via shutil.which with ZERO probe subprocesses,
+        # so cold calls add zero startup latency to tight caller deadlines.
         with mock.patch.object(bc, "_PIDNS_PREFIX_CACHE", bc._UNSET), \
              mock.patch.object(bc.shutil, "which", return_value="/usr/bin/unshare"), \
-             mock.patch.object(bc.subprocess, "Popen", return_value=FailingProbe()):
-            with self.assertRaises(bc.ToolchainError):
-                bc._pidns_prefix()
-
-        # Cold-cache delayed probe exceeding caller deadline raises ContractError without
-        # launching the requested command and keeps elapsed time within the deadline.
-        sim_c = [0.0]
-        popen_cmds = []
-
-        class SlowProbe:
-            pid = 999992
-            def wait(self, timeout=None):
-                if timeout is not None:
-                    sim_c[0] += timeout
-                raise subprocess.TimeoutExpired(["unshare"], timeout or 0)
-
-        def fake_popen(cmd, *a, **kw):
-            sim_c[0] += 0.002  # simulate 2ms process startup time before wait()
-            popen_cmds.append(cmd)
-            return SlowProbe()
-
-        with mock.patch.object(bc, "_PIDNS_PREFIX_CACHE", bc._UNSET), \
-             mock.patch.object(bc.shutil, "which", return_value="/usr/bin/unshare"), \
-             mock.patch.object(bc.subprocess, "Popen", side_effect=fake_popen), \
-             mock.patch.object(os, "kill", lambda _p, _s: None), \
-             mock.patch.object(bc.time, "monotonic", side_effect=lambda: sim_c[0]):
-            with self.assertRaises(bc.ContractError) as ctx_p:
-                bc._run_bounded(["echo", "never"], timeout=60, deadline=0.003, label="cold-probe")
-        self.assertIn("timed out", str(ctx_p.exception))
-        self.assertEqual(len(popen_cmds), 1)
-        self.assertEqual(popen_cmds[0][-1], "true")
-        # Probe wait + bounded SIGKILL reap wait stay strictly within the 3ms caller deadline.
-        self.assertLessEqual(sim_c[0], 0.003 + 1e-6)
+             mock.patch.object(bc.subprocess, "Popen", side_effect=AssertionError("must not spawn probe")):
+            prefix = bc._pidns_prefix()
+        self.assertEqual(prefix[:4], ["/usr/bin/unshare", "--user", "--map-current-user", "--pid"])
 
     def test_mirror_tree_skips_concurrent_workspaces_worktrees_and_enforces_flat_dir_deadline(self):
         from unittest import mock

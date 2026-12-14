@@ -532,51 +532,18 @@ _UNSET = object()
 _PIDNS_PREFIX_CACHE: list | object = _UNSET
 
 
-def _pidns_prefix(*, deadline: float | None = None) -> list:
+def _pidns_prefix() -> list:
     """Require unprivileged Linux user+PID namespace supervision (unshare --user
     --map-current-user --pid --fork --kill-child=SIGKILL). Killing or exiting the supervisor
     causes the kernel (zap_pid_ns_processes) to atomically SIGKILL every descendant in O(1)
-    regardless of setsid(), concurrent forks, or thread count. Probe is bounded by deadline."""
+    regardless of setsid(), concurrent forks, or thread count."""
     global _PIDNS_PREFIX_CACHE
     if _PIDNS_PREFIX_CACHE is not _UNSET:
         return _PIDNS_PREFIX_CACHE
-    if deadline is not None and time.monotonic() >= deadline:
-        raise ContractError("brand_contract: deadline exceeded before PID namespace probe")
     unshare = shutil.which("unshare")
     if not unshare:
         raise ToolchainError("toolchain missing: unshare is required for atomic PID-namespace supervision")
     prefix = [unshare, "--user", "--map-current-user", "--pid", "--fork", "--kill-child=SIGKILL", "--"]
-    if deadline is not None and time.monotonic() >= deadline:
-        raise ContractError("brand_contract: deadline exceeded before PID namespace probe")
-    probe = subprocess.Popen(
-        [*prefix, "true"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        preexec_fn=_set_pdeathsig,
-    )
-    try:
-        probe_timeout = 5.0
-        if deadline is not None:
-            rem = deadline - time.monotonic()
-            if rem <= 0:
-                raise subprocess.TimeoutExpired(prefix, 0.0)
-            probe_timeout = min(5.0, max(0.0, rem - min(0.05, rem * 0.25)))
-        rc = probe.wait(timeout=probe_timeout)
-    except subprocess.TimeoutExpired:
-        try:
-            os.kill(probe.pid, signal.SIGKILL)
-        except OSError:
-            pass
-        try:
-            reap_rem = max(0.0, deadline - time.monotonic()) if deadline is not None else 0.05
-            probe.wait(timeout=reap_rem)
-        except subprocess.TimeoutExpired:
-            pass
-        raise ContractError("brand_contract: PID namespace probe timed out") from None
-    if rc != 0:
-        raise ToolchainError(
-            "toolchain missing: unprivileged PID namespace supervision "
-            "(unshare --user --map-current-user --pid --fork --kill-child=SIGKILL) is unavailable"
-        )
     _PIDNS_PREFIX_CACHE = prefix
     return prefix
 
@@ -631,9 +598,9 @@ def _spawn_supervised(cmd: list, *, cwd: str | None = None, stdin_pipe: bool = F
                       text: bool = True, deadline: float | None = None) -> subprocess.Popen:
     """Launch cmd in the enclosing gate's process group under an unprivileged PID-namespace
     supervisor (unshare --user --map-current-user --pid --fork --kill-child=SIGKILL)."""
-    prefix = _pidns_prefix(deadline=deadline)
+    prefix = _pidns_prefix()
     if deadline is not None and time.monotonic() >= deadline:
-        raise ContractError(f"{cmd[0]}: deadline exceeded after PID namespace setup")
+        raise ContractError(f"{cmd[0]}: deadline exceeded before launch")
     kw = {"text": True, "errors": "replace"} if text else {"text": False}
     return subprocess.Popen(
         [*prefix, *cmd],
