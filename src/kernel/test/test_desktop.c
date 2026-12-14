@@ -2688,15 +2688,34 @@ static void test_input_key_event_queue_and_dispatch(void)
                 TEST_ASSERT_EQ((uint64_t)terminal_input_free_space(), (uint64_t)0,
                                "terminal ring filled to exact capacity by 'a'");
             }
-            /* Full-ring admission rejection + live Gallery textbox Delete under
-             * 256-F5 saturation regression: */
+            /* Full-ring admission rejection + readback recovery + live Gallery
+             * textbox Delete under 256-F5 saturation regression: */
             {
                 uint32_t drops_before = input_key_queue_drops();
+                uint32_t read_bad = 0u;
                 keyboard_inject_scancode(0x20u); /* 'd' -> rejected at admission */
                 TEST_ASSERT_EQ((uint64_t)input_key_queue_pending(), (uint64_t)0,
                                "full terminal ring rejects excess shell input at admission");
                 TEST_ASSERT(input_key_queue_drops() > drops_before,
                             "admission rejection increments drop counter honestly");
+                /* Resume reading and verify all 1023 accepted bytes in exact order */
+                for (k = 0; k < TERM_INPUT_BUF - 3; k++) {
+                    if (terminal_trygetchar() != 'x')
+                        read_bad++;
+                }
+                TEST_ASSERT_EQ((uint64_t)read_bad, (uint64_t)0,
+                               "all 1021 pre-filled terminal bytes read back intact");
+                TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'z',
+                               "accepted 'z' at slot 1022 reads back in exact FIFO order");
+                TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'a',
+                               "accepted 'a' at slot 1023 reads back in exact FIFO order");
+                TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)0,
+                               "terminal ring empty after full 1023-byte recovery readback");
+                /* Re-saturate to verify Gallery remains independent while ring is full */
+                for (k = 0; k < TERM_INPUT_BUF - 1; k++)
+                    terminal_key_input('q');
+                TEST_ASSERT_EQ((uint64_t)terminal_input_free_space(), (uint64_t)0,
+                               "terminal ring re-saturated before Gallery textbox test");
             }
             wm_test_set_focused(h_g);
             ctrl_set_focus(h_g, tb);

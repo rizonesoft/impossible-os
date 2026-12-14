@@ -144,12 +144,12 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
 
 - [/] [plan] A full dispatch batch silently truncates accepted terminal input
   - P2, plan pass at `7131fa3d3`, `src/desktop/wm.c:1018-1025`
-  - Implemented: added `terminal_try_key_input()` and `keyboard_console_try_push()` returning 0 on ring-full, plus `input_peek_key_event_targeted()` / `input_consume_key_event_if_seq()` so `input_drain_key_events_locked()` pauses on `-1` backpressure and preserves undelivered events in exact FIFO order; tested byte-for-byte across 269 bytes (10 pre-occupied + 256 queued + `ok\n`) on both terminal and console paths in `test_input_key_event_queue_and_dispatch()`.
+  - Implemented (superseded backpressure prototype): `TERM_INPUT_BUF` and `KB_BUFFER_SIZE` expanded to 1024 bytes (1023 usable > 512 `KEY_EVENT_QUEUE_SIZE`) with atomic admission capacity reservation (`s_key_evt_shell_chars` + `input_deliver_*_char_reserved()`), so every accepted shell character fits without truncation; verified across 269-byte and 1023-byte boundary readbacks in `test_input_key_event_queue_and_dispatch()`.
 
 - [/] [plan] Focus changes discard an accepted backpressured command suffix
   - P2, plan pass at `acddb8cad`, `src/desktop/wm.c:929-934`
   - Recommendation: Separate initial focus validation from retries of input already accepted for a terminal session. Preserve the validated destination across backpressure until its session expires, or explicitly cancel the partial line on invalidation. Test a full ring with an intervening Gallery focus change and return.
-  - Implemented: `struct queued_key_event.validated_dest` (`1` terminal, `2` console) is stamped on the backpressured head-of-line run via `input_mark_key_event_dest_if_seq()`, and `input_dispatch_core()` retries already-validated events against session generation only; tested across a full-ring Gallery focus change in `test_input_key_event_queue_and_dispatch()`.
+  - Implemented (superseded shared-queue backpressure): replaced with 1024-byte downstream rings and admission capacity reservation so each drain empties the shared queue cleanly without retaining backpressured shell suffixes across focus switches.
 - [/] [plan] First live compositor drain drops pending boot-shell input
   - P2, plan pass at `acddb8cad`, `src/desktop/wm.c:143-151`
   - Recommendation: Define an atomic handover for queued non-live input that preserves its original shell destination and session, including events held by downstream backpressure. Add a regression with Gallery focused, a partially delivered boot command, and live ownership beginning before its suffix drains.
@@ -158,38 +158,53 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
 - [/] [plan] Both live-terminal regression fixtures discard the input they expect to verify
   - P2, plan pass at `06b02bdd6`, `src/kernel/test/test_desktop.c:2599-2617`
   - Recommendation: Install the existing mock shell operations and register a live mock PID in both fixtures. Assert that the terminal ring actually reaches capacity and that the first drain leaves the expected suffix pending. Run the desktop tests with both fixtures enabled.
-  - Implemented: registered live mock shell `bp_mock_shell_is_alive` (PID 200) in both live-terminal fixtures, asserted `terminal_try_key_input()` reaches 255-byte capacity (`0` on 256th) and `input_key_queue_pending() >= 4` after the first drain.
+  - Implemented: registered live mock shell `bp_mock_shell_is_alive` (PID 200) in both live-terminal fixtures and verified full 1023-byte ring capacity, admission rejection, and byte-exact recovery readback.
 - [/] [plan] A full shell ring blocks keyboard delivery to unrelated focused controls
   - P2, plan pass at `06b02bdd6`, `src/desktop/wm.c:1044-1052`
-  - Implemented: `input_drain_key_events_locked()` tracks per-destination `blocked_dest` via `input_peek_key_event_at()` / `input_consume_key_event_at_if_seq()`, keeping each shell's FIFO order while allowing unrelated focused controls behind a full ring to progress immediately, and retires `validated_dest == 2` events when the degraded-console shell exits (`live && !terminal_needs_console_fallback()`); verified with a Gallery textbox typed into while the shell ring is full.
+  - Implemented (superseded per-destination skip): replaced with admission capacity reservation + pop-before-dispatch so a full shell ring rejects excess shell presses at admission and never leaves blocked events in the shared queue; verified with immediate Gallery textbox delivery while the 1023-byte terminal ring is full.
 
 - [/] [plan] Newly queued shell input can overtake a blocked command
   - P2, plan pass at `99a0fe15b`, `src/desktop/wm.c:1047-1059`
   - Recommendation: Resolve the destination before attempting insertion and enforce blocked_dest for every event targeting that destination, including newly admitted events. Add a deterministic regression that frees one downstream slot and enqueues another character during a blocked drain, then verifies exact FIFO order.
-  - Implemented: passed `blocked_dest` into `input_dispatch_core()` and enforced it before every `terminal_try_key_input()` / `keyboard_console_try_push()` call (including newly admitted `validated_dest == 0` events); verified with a deterministic mid-drain hotkey hook regression in `test_input_key_event_queue_and_dispatch()`.
+  - Implemented (superseded blocked_dest skip): replaced with atomic pop-before-dispatch + admission capacity reservation (`s_key_evt_shell_chars` held through atomic delivery) so events always drain in strict FIFO order without overtaking.
 - [/] [plan] A saturated shell backlog still prevents all Gallery keyboard input
   - P2, plan pass at `99a0fe15b`, `src/kernel/drivers/keyboard.c:260-275`
   - Recommendation: Separate blocked shell storage from interactive event admission, or reserve capacity for unrelated destinations while preserving already accepted shell bytes. Extend the live Gallery regression to saturate both the downstream ring and shared queue before switching focus, and verify textbox delivery before any shell read.
-  - Implemented: in live mode (`captured_live != 0`), `input_push_key_event()` caps shell-targeted admission at `KEY_EVENT_QUEUE_SIZE / 2u` (256 slots, exempting Alt+F4), reserving 256 slots for unrelated interactive windows; verified with a saturated 255+256 live Gallery textbox regression in `test_input_key_event_queue_and_dispatch()`.
+  - Implemented (superseded live 256-slot shell cap): admission capacity reservation rejects excess shell presses when the 1023-byte downstream ring is full, keeping the shared queue free for Gallery textbox input without any shell read.
 
 - [/] [plan] PS/2 releases halve live terminal type-ahead capacity
   - P2, plan pass at `456744d6c`, `src/kernel/drivers/keyboard.c:272-284`
   - Recommendation: Account for character-producing presses separately from disposable releases and non-character events while retaining interactive capacity. Test 255 complete PS/2 make/break pairs before one live drain and verify exact character delivery.
-  - Implemented: replaced shared-queue backpressure with `TERM_INPUT_BUF = 1024` / `KB_BUFFER_SIZE = 1024` (1023 usable slots > 512 `KEY_EVENT_QUEUE_SIZE`) and pop-before-dispatch, removing the live 256-slot admission cap so 255 complete PS/2 make/break pairs (510 events) fit and deliver intact in one live drain; tested in `test_input_key_event_queue_and_dispatch()`.
+  - Implemented: `TERM_INPUT_BUF = 1024` / `KB_BUFFER_SIZE = 1024` + unified non-character admission cap past slot 256 (exempting character presses, Alt+F4, and focused-control Delete) preserves full printable type-ahead under mixed F5 + PS/2 make/break bursts; tested in `test_input_key_event_queue_and_dispatch()`.
 - [/] [plan] Boot backlog bypasses the live interactive reservation
   - P2, plan pass at `456744d6c`, `src/kernel/drivers/keyboard.c:264-290`
   - Recommendation: Provide independent interactive admission capacity across mode transitions, preserving previously accepted shell bytes. Add a takeover regression with a full downstream ring and 512 pending non-live character presses, then require immediate Gallery delivery before a shell read.
-  - Implemented: removing shared-queue backpressure ensures every drain empties `s_key_evt_ring` cleanly into the 1024-byte downstream rings without retaining blocked shell events, so a saturated shell ring never starves Gallery across boot takeover or live mode; tested in `test_input_key_event_queue_and_dispatch()`.
+  - Implemented: removing shared-queue backpressure and enforcing admission capacity reservation ensures every drain empties `s_key_evt_ring` cleanly into the 1024-byte downstream rings without starving Gallery across boot takeover or live mode.
 - [/] [plan] Asynchronous reclamation can replay an already applied textbox edit
   - P2, plan pass at `456744d6c`, `src/desktop/wm.c:1059-1081`
   - Implemented: `input_drain_key_events_locked()` pops each event atomically via `input_pop_key_event_targeted()` BEFORE dispatching, eliminating peek-then-consume offset drift and replay under concurrent `input_reclaim_stale_terminal_events()`.
 
-- [ ] [plan] Pop-before-dispatch silently discards accepted command suffixes
+- [/] [plan] Pop-before-dispatch silently discards accepted command suffixes
   - P2, plan pass at `9abd867ae`, `src/desktop/wm.c:1019-1033`
   - Recommendation: Reserve downstream capacity when accepting shell input or retain undelivered bytes in a separate session-bound FIFO. Keep Gallery dispatch independent. Extend the saturation regression to verify every accepted shell byte in order after the reader resumes, including across boot takeover.
-- [ ] [plan] Live non-character traffic can still displace printable input
+  - Implemented: `input_push_key_event()` reserves downstream ring capacity under `s_key_evt_lock` (`s_key_evt_shell_chars` vs `terminal_input_free_space()` / `kb_buffer_free_space()`), `input_deliver_terminal_char_reserved()` / `input_deliver_console_char_reserved()` atomically insert and retire the reservation, and `test_input_key_event_queue_and_dispatch()` verifies full 1023-byte recovery readback, in-flight reservation rejection, and independent Gallery delivery.
+- [/] [plan] Live non-character traffic can still displace printable input
   - P2, plan pass at `9abd867ae`, `src/kernel/drivers/keyboard.c:255-269`
   - Recommendation: Account for disposable releases and unhandled non-character traffic separately from character admission in live mode. Add a mixed PS/2 regression that verifies the printable sequence and terminating Enter survive while retaining the existing 255-pair behavior.
+  - Implemented: unified the non-character admission cap past slot 256 across both headless and live modes (exempting character presses, Alt+F4, and focused-control extended Delete), verified by the live 2-F5 + 254-pair + Enter burst and 256-F5 focused-textbox Delete regressions in `test_input_key_event_queue_and_dispatch()`.
+
+- [/] [plan-delivery] Saturation regression never verifies accepted bytes after recovery
+  - P3, completion pass at `c4ffc7a60`, `src/kernel/test/test_desktop.c:2663-2729`
+  - Recommendation: Fill each downstream ring to a known remaining capacity, enqueue distinguishable accepted bytes, reject excess input, resume reading and compare every byte in order. Repeat across compositor takeover while verifying independent Gallery delivery.
+  - Implemented: extended the live saturation regression in `test_input_key_event_queue_and_dispatch()` to read back and verify all 1023 bytes (`1021` `'x'` + `'z'` + `'a'`) in exact FIFO order after rejecting excess admission, then re-saturating before verifying independent Gallery textbox delivery.
+- [/] [record] Section 2 describes removed backpressure machinery as implemented
+  - P3, completion pass at `c4ffc7a60`, `todo/06-desktop-foundation/TODO-03-input-system.md:145-192`
+  - Recommendation: Mark superseded mechanisms explicitly, document the final reservation and delivery contract, and reconcile the outstanding items with the actual regression evidence before stamping.
+  - Implemented: marked all superseded backpressure notes explicitly and reconciled every §2 plan/completion entry with the final 1024-byte ring + atomic admission reservation + pop-before-dispatch contract.
+- [/] [record] Follow-up counts an already corrected interrupt-state defect as open
+  - P3, completion pass at `c4ffc7a60`, `todo/06-desktop-foundation/TODO-03-input-system.md:258-268`
+  - Recommendation: Reconcile the interrupt-state entry against the final implementation and regression, update the section 6 impact statement and implementation-order count, and retain the genuinely outstanding USB and scheduler obligations.
+  - Implemented: marked the already-fixed interrupt-state item `[/]` in §6 with its `wm.c` + `test_desktop.c` evidence and updated §6's user-impact line to reflect the two genuinely remaining cross-subsystem obligations (USB HID modifier publication and scheduler `TASK_MAX` slot recycling).
 
 ## 3. Focus Model and Tab Navigation
 Tab key cycles focus between controls within the focused window.
@@ -259,13 +274,14 @@ When the terminal window is visually focused, typing either appears after a 1-2 
 
 > **Spawned-by:** section 2 (review)
 
-> **User impact:** Dispatch unlock changes the caller's interrupt state, and the other findings below, stay in the shipped code until this section lands.
+> **User impact:** Physical USB modifier-only reports (`xhci_dev.c`) and repeated shell replacement exhausting scheduler `TASK_MAX` slots (`task.c`) remain open cross-subsystem follow-ups until this section (or their owning roadmaps `TODO-17 §7` / `TODO-06 §13`) lands; the dispatch interrupt-state defect is already fixed in §2.
 
 Section 2 (Key Event Struct + Dispatch Pipeline) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 
-- [ ] Dispatch unlock changes the caller's interrupt state
+- [/] Dispatch unlock changes the caller's interrupt state
   - P2, round pass at `3052bfe1a`, `src/desktop/wm.c:982-1000`
   - Recommendation: Use consumer serialization that preserves incoming IF and permits interrupts during dispatch when originally enabled. Ensure preemption cannot strand the owner. Apply the same correction to input_dispatch() and input_set_live_desktop().
+  - Already fixed in §2 (`s_dispatch_busy` atomic serialization + IF-aware `input_drain_key_events_on_demand()` in `src/desktop/wm.c`, verified by explicit IF=1/IF=0 assertions in `test_input_key_event_queue_and_dispatch()`).
 - [ ] Physical USB modifier-only reports bypass combined modifier tracking
   - P2, round pass at `3052bfe1a`, `src/kernel/drivers/xhci_dev.c:1396-1415`
   - Recommendation: Publish valid per-device modifier reports through keyboard_usb_update_modifiers(), release each source on teardown and test overlapping reports through the physical parser.
