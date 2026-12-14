@@ -6386,12 +6386,35 @@ def _commit_patch_id_uncached(repo_root: Path, sha: str, *, reverse: bool, deadl
     return parts[0] if parts else ""
 
 
+def _decode_blob_lines_bounded(data: bytes, *, keepends: bool = False) -> list[str]:
+    """Decode and split blob bytes into lines in 64 KiB chunks, checking git_deadline on every chunk."""
+    _check_align_deadline()
+    if not data:
+        return []
+    if _GIT_DEADLINE[0] is None and len(data) <= 262_144:
+        return data.decode("utf-8", errors="replace").splitlines(keepends=keepends)
+    out: list[str] = []
+    pos = 0
+    total = len(data)
+    chunk_size = 65_536
+    while pos < total:
+        _check_align_deadline()
+        end = min(pos + chunk_size, total)
+        if end < total:
+            nl = data.find(b"\n", end)
+            end = (nl + 1) if nl != -1 else total
+        chunk = data[pos:end].decode("utf-8", errors="replace")
+        out.extend(chunk.splitlines(keepends=keepends))
+        pos = end
+    return out
+
+
 def _git_blob_lines(repo_root: Path, rev: str, path: str, *, keepends: bool = False) -> tuple[bool, list[str]]:
     """(present, lines) of `path` at `rev`; an absent path is (False, []), an unreadable one raises BusError."""
     data = _git_blob(repo_root, rev, path)
     if data is None:
         return False, []
-    return True, data.decode("utf-8", errors="replace").splitlines(keepends=keepends)
+    return True, _decode_blob_lines_bounded(data, keepends=keepends)
 
 
 # Bounded linear-space Myers diff (Myers 1986 divide-and-conquer) used by both callers (shadow report and bus verification).
@@ -6597,60 +6620,74 @@ def _coalesce_opcodes(raw: list[tuple[str, int, int, int, int]]) -> list[tuple[s
 def _normalize_equal_runs(
     a: list[str], b: list[str], ops: list[tuple[str, int, int, int, int]],
 ) -> list[tuple[str, int, int, int, int]]:
-    """Shift equal runs of repeated lines toward zero index displacement (i == j) when equally minimal,
-    preserving unchanged positions (e.g. [A,B,B,B] -> [X,B,B,Y] keeps [B,B] at indices 1..3)."""
+    """Shift equal runs of repeated lines or multi-line blocks toward zero index displacement (i == j)
+    when equally minimal, preserving unchanged positions (e.g. [A,B,B,B]->[X,B,B,Y] and [A,A,B,A,B]->[X,A,B,Y,Y])."""
     if len(ops) < 2:
         return ops
     work = list(ops)
     changed = False
+    norm_checks = 0
     for idx, (tag, ei1, ei2, ej1, ej2) in enumerate(work):
         if tag != "equal" or ei1 == ej1 or ei2 <= ei1:
             continue
-        # Only shift uniform-line equal runs in O(len(eq)); check deadline periodically.
-        val = a[ei1]
-        uniform = True
-        for p in range(ei1 + 1, ei2):
-            if (p & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
-                _check_align_deadline()
-            if a[p] != val:
-                uniform = False
-                break
-        if not uniform:
-            continue
+        eq_len = ei2 - ei1
         if ei1 > ej1 and idx > 0 and work[idx - 1][0] != "equal":
             lt, li1, li2, lj1, lj2 = work[idx - 1]
             max_shift = min(ei1 - ej1, li2 - li1)
-            shift = 0
-            while shift < max_shift and a[ei1 - 1 - shift] == val:
-                shift += 1
-                if (shift & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
+            best_shift = 0
+            # Try largest shift (closest to ei1 == ej1) first; guard with O(1) first-element check and work bound.
+            for shift in range(max_shift, 0, -1):
+                norm_checks += 1
+                if (norm_checks & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
                     _check_align_deadline()
-            if shift:
+                if norm_checks > ALIGN_MAX_WORK:
+                    break
+                if a[ei1 - shift] != b[ej1]:
+                    continue
+                if eq_len <= 1 or (
+                    norm_checks + eq_len <= ALIGN_MAX_WORK
+                    and a[ei1 - shift : ei2 - shift] == b[ej1:ej2]
+                ):
+                    norm_checks += eq_len
+                    best_shift = shift
+                    break
+            if best_shift:
                 changed = True
-                work[idx - 1] = (lt, li1, li2 - shift, lj1, lj2)
-                work[idx] = ("equal", ei1 - shift, ei2 - shift, ej1, ej2)
+                work[idx - 1] = (lt, li1, li2 - best_shift, lj1, lj2)
+                work[idx] = ("equal", ei1 - best_shift, ei2 - best_shift, ej1, ej2)
                 if idx + 1 < len(work) and work[idx + 1][0] != "equal":
                     rt, ri1, ri2, rj1, rj2 = work[idx + 1]
-                    work[idx + 1] = (rt, ri1 - shift, ri2, rj1, rj2)
+                    work[idx + 1] = (rt, ri1 - best_shift, ri2, rj1, rj2)
                 else:
-                    work.insert(idx + 1, ("delete", ei2 - shift, ei2, ej2, ej2))
+                    work.insert(idx + 1, ("delete", ei2 - best_shift, ei2, ej2, ej2))
         elif ej1 > ei1 and idx > 0 and work[idx - 1][0] != "equal":
             lt, li1, li2, lj1, lj2 = work[idx - 1]
             max_shift = min(ej1 - ei1, lj2 - lj1)
-            shift = 0
-            while shift < max_shift and b[ej1 - 1 - shift] == val:
-                shift += 1
-                if (shift & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
+            best_shift = 0
+            for shift in range(max_shift, 0, -1):
+                norm_checks += 1
+                if (norm_checks & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
                     _check_align_deadline()
-            if shift:
+                if norm_checks > ALIGN_MAX_WORK:
+                    break
+                if b[ej1 - shift] != a[ei1]:
+                    continue
+                if eq_len <= 1 or (
+                    norm_checks + eq_len <= ALIGN_MAX_WORK
+                    and b[ej1 - shift : ej2 - shift] == a[ei1:ei2]
+                ):
+                    norm_checks += eq_len
+                    best_shift = shift
+                    break
+            if best_shift:
                 changed = True
-                work[idx - 1] = (lt, li1, li2, lj1, lj2 - shift)
-                work[idx] = ("equal", ei1, ei2, ej1 - shift, ej2 - shift)
+                work[idx - 1] = (lt, li1, li2, lj1, lj2 - best_shift)
+                work[idx] = ("equal", ei1, ei2, ej1 - best_shift, ej2 - best_shift)
                 if idx + 1 < len(work) and work[idx + 1][0] != "equal":
                     rt, ri1, ri2, rj1, rj2 = work[idx + 1]
-                    work[idx + 1] = (rt, ri1, ri2, rj1 - shift, rj2)
+                    work[idx + 1] = (rt, ri1, ri2, rj1 - best_shift, rj2)
                 else:
-                    work.insert(idx + 1, ("insert", ei2, ei2, ej2 - shift, ej2))
+                    work.insert(idx + 1, ("insert", ei2, ei2, ej2 - best_shift, ej2))
     return _coalesce_opcodes(work) if changed else ops
 
 
@@ -6798,6 +6835,132 @@ def _map_s_range(equal_runs: list[tuple[int, int, int]], starts: list[int], si1:
     return out
 
 
+_GIT_EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+_GIT_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def _git_diff_opcodes_for_revs(
+    repo_root: Path, rev_a: str, rev_b: str, path: str, len_a: int, len_b: int,
+) -> list[tuple[str, int, int, int, int]]:
+    """Bounded C-level `git diff -U0` opcodes for two revisions of `path` under git_deadline."""
+    ra = rev_a or _GIT_EMPTY_TREE
+    rb = rev_b or _GIT_EMPTY_TREE
+    res = subprocess.run(
+        ["git", "-C", str(repo_root), "--literal-pathspecs", "diff", "-U0", "--no-renames",
+         "--no-textconv", "--no-ext-diff", ra, rb, "--", path],
+        capture_output=True, timeout=_git_timeout(),
+    )
+    if res.returncode != 0:
+        raise ReadError(f"git diff failed for {path!r} ({ra[:12]}..{rb[:12]}): "
+                        f"{res.stderr.decode('utf-8', 'replace').strip()[-200:]}")
+    ops: list[tuple[str, int, int, int, int]] = []
+    pos_a = 0
+    pos_b = 0
+    for raw_ln in res.stdout.splitlines():
+        if not raw_ln.startswith(b"@@ "):
+            continue
+        m = _GIT_HUNK_RE.match(raw_ln.decode("ascii", errors="ignore"))
+        if not m:
+            continue
+        a_start = int(m.group(1))
+        a_cnt = 1 if m.group(2) is None else int(m.group(2))
+        b_start = int(m.group(3))
+        b_cnt = 1 if m.group(4) is None else int(m.group(4))
+        i1 = a_start if a_cnt == 0 else a_start - 1
+        i2 = i1 + a_cnt
+        j1 = b_start if b_cnt == 0 else b_start - 1
+        j2 = j1 + b_cnt
+        if i1 > pos_a or j1 > pos_b:
+            ops.append(("equal", pos_a, i1, pos_b, j1))
+        if i1 == i2:
+            ops.append(("insert", i1, i2, j1, j2))
+        elif j1 == j2:
+            ops.append(("delete", i1, i2, j1, j2))
+        else:
+            ops.append(("replace", i1, i2, j1, j2))
+        pos_a, pos_b = i2, j2
+    if pos_a < len_a or pos_b < len_b:
+        ops.append(("equal", pos_a, len_a, pos_b, len_b))
+    return _coalesce_opcodes(ops)
+
+
+def _single_path_overlaps_delta_git(
+    repo_root: Path, sha: str, sha_parent: str, path: str,
+    worker_base: str, worker_head: str, *, strip_empty: bool,
+) -> bool:
+    """Bounded C-level git-diff fallback when pure-Python alignment exceeds ALIGN_MAX_EDITS / ALIGN_MAX_WORK."""
+    _, w_base_lines = _git_blob_lines(repo_root, worker_base, path, keepends=True) if worker_base else (False, [])
+    _, w_head_lines = _git_blob_lines(repo_root, worker_head, path, keepends=True) if worker_head else (False, [])
+    _, s_base_lines = _git_blob_lines(repo_root, sha_parent, path, keepends=True) if sha_parent else (False, [])
+    _, s_head_lines = _git_blob_lines(repo_root, sha, path, keepends=True) if sha else (False, [])
+
+    def _norm_set(lines: list[str]) -> set[str]:
+        if strip_empty:
+            return {ln.rstrip("\r\n") for ln in lines if ln.strip()}
+        return set(lines)
+
+    w_del: set[int] = set()
+    w_rep: list[tuple[int, int, set[str]]] = []
+    w_ins: dict[int, set[str]] = {}
+    for tag, i1, i2, j1, j2 in _git_diff_opcodes_for_revs(
+        repo_root, worker_base, worker_head, path, len(w_base_lines), len(w_head_lines),
+    ):
+        if tag == "delete":
+            w_del.update(range(i1, i2))
+        elif tag == "replace":
+            added = _norm_set(w_head_lines[j1:j2])
+            if added or not strip_empty:
+                w_rep.append((i1, i2, added))
+        elif tag == "insert":
+            added = _norm_set(w_head_lines[j1:j2])
+            if added or not strip_empty:
+                w_ins.setdefault(i1, set()).update(added)
+    if not (w_del or w_rep or w_ins):
+        return False
+    equal_runs: list[tuple[int, int, int]] = []
+    for tag, bi1, bi2, si1, si2 in _git_diff_opcodes_for_revs(
+        repo_root, worker_base, sha_parent, path, len(w_base_lines), len(s_base_lines),
+    ):
+        if tag == "equal" and si2 > si1:
+            equal_runs.append((si1, si2, bi1 - si1))
+    run_starts = [r[0] for r in equal_runs]
+    for tag, si1, si2, sj1, sj2 in _git_diff_opcodes_for_revs(
+        repo_root, sha_parent, sha, path, len(s_base_lines), len(s_head_lines),
+    ):
+        _check_align_deadline()
+        if tag == "delete":
+            if _map_s_range(equal_runs, run_starts, si1, si2) & w_del:
+                return True
+        elif tag == "replace":
+            b_idxs = _map_s_range(equal_runs, run_starts, si1, si2)
+            s_added = _norm_set(s_head_lines[sj1:sj2])
+            if any((b_idxs & set(range(wi1, wi2))) and (s_added & w_added) for wi1, wi2, w_added in w_rep):
+                return True
+            if any((slot in b_idxs or (slot - 1 in b_idxs)) and (s_added & w_added) for slot, w_added in w_ins.items()):
+                return True
+        elif tag == "insert":
+            b_hi = _map_s_index(equal_runs, run_starts, si1)
+            if b_hi is None and si1 == len(s_base_lines):
+                b_hi = len(w_base_lines)
+            b_prev = _map_s_index(equal_runs, run_starts, si1 - 1)
+            b_lo = (b_prev + 1) if b_prev is not None else (0 if si1 == 0 else None)
+            if b_lo is None and b_hi is None:
+                slot_lo = slot_hi = None
+            elif b_lo is None:
+                slot_lo = slot_hi = b_hi
+            elif b_hi is None:
+                slot_lo = slot_hi = b_lo
+            else:
+                slot_lo, slot_hi = min(b_lo, b_hi), max(b_lo, b_hi)
+            s_added = _norm_set(s_head_lines[sj1:sj2])
+            if slot_lo is not None and slot_hi is not None:
+                if any(slot_lo <= w_slot <= slot_hi and (s_added & w_added) for w_slot, w_added in w_ins.items()):
+                    return True
+                if any(wi1 <= slot_hi and slot_lo <= wi2 and (s_added & w_added) for wi1, wi2, w_added in w_rep):
+                    return True
+    return False
+
+
 def _single_path_overlaps_delta_mode(
     repo_root: Path,
     sha: str,
@@ -6826,7 +6989,12 @@ def _single_path_overlaps_delta_mode(
             return True
         if s_oid0 == s_oid1 or w_oid0 == w_oid1:
             return False
-        worker_profiles[path] = _line_delta_profile(repo_root, worker_base, worker_head, path, strip_empty=strip_empty)
+        try:
+            worker_profiles[path] = _line_delta_profile(repo_root, worker_base, worker_head, path, strip_empty=strip_empty)
+        except AlignBudgetError:
+            return _single_path_overlaps_delta_git(
+                repo_root, sha, sha_parent, path, worker_base, worker_head, strip_empty=strip_empty,
+            )
     w_m0, w_m1, base_seq, w_del_indices, w_rep_spans, w_ins_slots = worker_profiles[path]
     if w_m0 == "" and w_m1 != "" and s_m0 == "" and s_m1 != "":
         return True
@@ -6843,12 +7011,19 @@ def _single_path_overlaps_delta_mode(
     _, lines_s1 = _git_blob_lines(repo_root, sha, path, keepends=keepends) if sha else (False, [])
     s_base_seq = _prepare_lines(lines_s0, strip_empty=strip_empty)
     s_head_seq = _prepare_lines(lines_s1, strip_empty=strip_empty)
+    try:
+        base_ops = _line_opcodes(base_seq, s_base_seq)
+        cand_ops = _line_opcodes(s_base_seq, s_head_seq)
+    except AlignBudgetError:
+        return _single_path_overlaps_delta_git(
+            repo_root, sha, sha_parent, path, worker_base, worker_head, strip_empty=strip_empty,
+        )
     equal_runs: list[tuple[int, int, int]] = []
-    for tag, bi1, bi2, si1, si2 in _line_opcodes(base_seq, s_base_seq):
+    for tag, bi1, bi2, si1, si2 in base_ops:
         if tag == "equal" and si2 > si1:
             equal_runs.append((si1, si2, bi1 - si1))
     run_starts = [r[0] for r in equal_runs]
-    for tag, si1, si2, sj1, sj2 in _line_opcodes(s_base_seq, s_head_seq):
+    for tag, si1, si2, sj1, sj2 in cand_ops:
         _check_align_deadline()
         if tag == "delete":
             if _map_s_range(equal_runs, run_starts, si1, si2) & w_del_indices:
@@ -6903,7 +7078,9 @@ def _single_path_overlaps_delta(
         repo_root, sha, sha_parent, path, worker_profiles, worker_base, worker_head, strip_empty=True,
     ):
         return True
-    p = worker_profiles[path]
+    p = worker_profiles.get(path)
+    if p is None:
+        return False
     if p[0] == p[1] and not (p[3] or p[4] or p[5]):
         raw_profiles: dict[str, tuple[str, str, list[str], set[int], list[tuple[int, int, set[str]]], dict[int, set[str]]]] = {}
         if _single_path_overlaps_delta_mode(
@@ -6911,7 +7088,9 @@ def _single_path_overlaps_delta(
         ):
             return True
         if allow_empty_fallback:
-            rp = raw_profiles[path]
+            rp = raw_profiles.get(path)
+            if rp is None:
+                return False
             cand_raw = _line_delta_profile(repo_root, sha_parent, sha, path, strip_empty=False)
             return (
                 not (rp[3] or rp[4] or rp[5]) and rp[0] == rp[1]
@@ -7150,7 +7329,9 @@ def _matching_handoff_commits_on_tip(
             continue
         window_entries.append((sha, pid, rpid))
         if rev_uncertain:
-            _mark_uncertain(sha)
+            # Only retain reverse-patch uncertainty when the commit actually touches this handoff's paths.
+            if worker_paths_nongen and (_commit_paths(repo_root, sha, path_cache) & worker_paths_nongen):
+                _mark_uncertain(sha)
             continue
         try:
             hunk_matched = _commit_matches_worker_hunk(
@@ -8219,8 +8400,10 @@ def cmd_integrate_rollback_begin(args: argparse.Namespace, repo_root: Path) -> i
             ]))
             if merged_shas:
                 handoff["integrated_shas"] = merged_shas
-            if uncertain_shas:
-                handoff["rollback_uncertain_shas"] = list(dict.fromkeys(uncertain_shas))
+            verified_set = set(merged_shas)
+            filtered_uncertain = [u for u in dict.fromkeys(uncertain_shas) if u not in verified_set]
+            if filtered_uncertain:
+                handoff["rollback_uncertain_shas"] = filtered_uncertain
             elif "rollback_uncertain_shas" in handoff:
                 handoff["rollback_uncertain_shas"] = []
         worker = handoff["lane"]
