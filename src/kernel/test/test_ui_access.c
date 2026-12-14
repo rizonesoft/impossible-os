@@ -311,19 +311,35 @@ static void test_uia_focus_minimize_dialog_and_actions(void)
         TEST_ASSERT(0, "get undecorated window");
     }
 
-    /* Switch WM focus to w2, then refresh ONLY former foreground window w1 -> w2 MUST own focus */
-    wm_test_set_focused(w2);
-    ui_access_rebuild_window(w1);
-    TEST_ASSERT_EQ(ui_access_get_focused_node_id(), w2_id,
-                   "refreshing former foreground w1 reconciles focus onto w2");
-    if (ui_access_get_node(w2_id, &node) == UI_ACCESS_OK) {
-        TEST_ASSERT((node.states & (UI_STATE_ACTIVE | UI_STATE_FOCUSED)) ==
-                    (UI_STATE_ACTIVE | UI_STATE_FOCUSED), "w2 active and focused");
-    } else {
-        TEST_ASSERT(0, "get w2 after w1 refresh");
-    }
-    if (ui_access_get_node(tb1_id, &node) == UI_ACCESS_OK) {
-        TEST_ASSERT((node.states & UI_STATE_FOCUSED) == 0u, "tb1 lost focus");
+    /* Switch WM focus to w2 (which has a focused textbox), then refresh ONLY former
+     * foreground window w1 -> w2's focused textbox MUST win over w2 itself. */
+    {
+        int tb2 = ctrl_create_textbox(w2, 10, 10, 140, 24);
+        uint32_t tb2_gen;
+        ui_node_id_t tb2_id;
+        TEST_ASSERT(tb2 >= 0, "create textbox in w2");
+        if (tb2 >= 0) {
+            tb2_gen = ctrl_get_generation(w2, tb2);
+            ctrl_set_accessible_name(w2, tb2, "Cmd Input");
+            ctrl_set_focus(w2, tb2);
+            ui_access_rebuild_window(w2);
+            tb2_id = ui_access_find_control_node(w2, g2, tb2, tb2_gen);
+
+            wm_test_set_focused(w2);
+            ui_access_rebuild_window(w1);
+            TEST_ASSERT_EQ(ui_access_get_focused_node_id(), tb2_id,
+                           "refreshing former foreground w1 reconciles focus onto w2's textbox");
+            if (ui_access_get_node(w2_id, &node) == UI_ACCESS_OK) {
+                TEST_ASSERT((node.states & UI_STATE_ACTIVE) != 0u, "w2 active");
+                TEST_ASSERT((node.states & UI_STATE_FOCUSED) == 0u, "w2 not also focused");
+            }
+            if (ui_access_get_node(tb2_id, &node) == UI_ACCESS_OK) {
+                TEST_ASSERT((node.states & UI_STATE_FOCUSED) != 0u, "tb2 focused");
+            }
+            if (ui_access_get_node(tb1_id, &node) == UI_ACCESS_OK) {
+                TEST_ASSERT((node.states & UI_STATE_FOCUSED) == 0u, "tb1 lost focus");
+            }
+        }
     }
 
     /* Minimize w1 -> offscreen + restore action; restore -> visible again */
@@ -342,6 +358,23 @@ static void test_uia_focus_minimize_dialog_and_actions(void)
     }
 
     uia_test_teardown();
+}
+
+static int s_overlap_low_hits;
+static int s_overlap_top_hits;
+
+static void on_overlap_low_click(int ctrl_id, int window_handle)
+{
+    (void)ctrl_id;
+    (void)window_handle;
+    s_overlap_low_hits++;
+}
+
+static void on_overlap_top_click(int ctrl_id, int window_handle)
+{
+    (void)ctrl_id;
+    (void)window_handle;
+    s_overlap_top_hits++;
 }
 
 /* 4. TextBox accessible name stays stable while value and caret change */
@@ -390,6 +423,50 @@ static void test_uia_textbox_name_stable_across_value_edits(void)
         TEST_ASSERT(0, "get edited textbox");
     }
 
+    /* Safe copy API + disabled textbox rejects keyboard input and clears focus */
+    {
+        char copy_buf[32];
+        memset(copy_buf, 0, sizeof(copy_buf));
+        TEST_ASSERT_EQ(ctrl_copy_text(wh, tb, copy_buf, sizeof(copy_buf)), 3, "ctrl_copy_text len");
+        TEST_ASSERT_EQ(strcmp(copy_buf, "abc"), 0, "ctrl_copy_text content");
+
+        ctrl_set_enabled(wh, tb, 0);
+        TEST_ASSERT_EQ(ctrl_has_focused_control(wh), 0, "disabling textbox cleared focus");
+        TEST_ASSERT_EQ(ctrl_handle_key(wh, 'z'), 0, "disabled textbox rejects key input");
+        memset(copy_buf, 0, sizeof(copy_buf));
+        TEST_ASSERT_EQ(ctrl_copy_text(wh, tb, copy_buf, sizeof(copy_buf)), 3, "text len unchanged");
+        TEST_ASSERT_EQ(strcmp(copy_buf, "abc"), 0, "disabled textbox text unchanged");
+    }
+
+    /* Overlapping buttons: click dispatches only top-most button, leaves none stuck pressed */
+    {
+        int b_low, b_top;
+        uint32_t blow_gen, btop_gen;
+        ui_node_id_t blow_id, btop_id;
+        s_overlap_low_hits = 0;
+        s_overlap_top_hits = 0;
+        b_low = ctrl_create_button(wh, 10, 60, 80, 24, "Low", on_overlap_low_click);
+        b_top = ctrl_create_button(wh, 10, 60, 80, 24, "Top", on_overlap_top_click);
+        TEST_ASSERT(b_low >= 0 && b_top >= 0, "create overlapping buttons");
+        if (b_low >= 0 && b_top >= 0) {
+            blow_gen = ctrl_get_generation(wh, b_low);
+            btop_gen = ctrl_get_generation(wh, b_top);
+            (void)ctrl_handle_mouse(wh, 20, 70, 0x01);
+            (void)ctrl_handle_mouse(wh, 20, 70, 0x00);
+            TEST_ASSERT_EQ(s_overlap_top_hits, 1, "top overlapping button dispatched");
+            TEST_ASSERT_EQ(s_overlap_low_hits, 0, "lower overlapping button not dispatched");
+            ui_access_rebuild_window(wh);
+            blow_id = ui_access_find_control_node(wh, wgen, b_low, blow_gen);
+            btop_id = ui_access_find_control_node(wh, wgen, b_top, btop_gen);
+            if (ui_access_get_node(blow_id, &node) == UI_ACCESS_OK) {
+                TEST_ASSERT((node.states & UI_STATE_PRESSED) == 0u, "lower overlapping btn not stuck pressed");
+            }
+            if (ui_access_get_node(btop_id, &node) == UI_ACCESS_OK) {
+                TEST_ASSERT((node.states & UI_STATE_PRESSED) == 0u, "top overlapping btn not stuck pressed");
+            }
+        }
+    }
+
     uia_test_teardown();
 }
 
@@ -402,6 +479,7 @@ typedef struct {
     int         attempt_reenter;
     int         self_unregister;
     int         self_replace;
+    int         mutate_geometry;
     void       *replace_ctx;
     uint32_t    call_count;
 } mock_term_state_t;
@@ -417,6 +495,10 @@ static int mock_term_provider(int32_t window_handle, uint32_t window_gen,
     st->call_count++;
     if (st->attempt_reenter)
         (void)ui_access_rebuild_tree();
+    if (st->mutate_geometry) {
+        /* Mutate window bounds on every capture to trigger coherence retry abort */
+        wm_resize_window(window_handle, 400u + (st->call_count % 7u) * 10u, 300u);
+    }
     if (st->self_unregister) {
         st->self_unregister = 0;
         ui_access_unregister_text_provider(window_handle, window_gen);
@@ -456,9 +538,9 @@ static void test_uia_text_surface_provider_and_lifecycle(void)
 {
     int w1, w2;
     uint32_t g1, g2;
-    mock_term_state_t ts1 = { "C:\\> dir", 0u, 8u, 0, 0, 0, 0, (void *)0, 0u };
-    mock_term_state_t ts1_new = { "Replaced", 0u, 8u, 0, 0, 0, 0, (void *)0, 0u };
-    mock_term_state_t ts2 = { "Other", 0u, 5u, 0, 0, 0, 0, (void *)0, 0u };
+    mock_term_state_t ts1 = { "C:\\> dir", 0u, 8u, 0, 0, 0, 0, 0, (void *)0, 0u };
+    mock_term_state_t ts1_new = { "Replaced", 0u, 8u, 0, 0, 0, 0, 0, (void *)0, 0u };
+    mock_term_state_t ts2 = { "Other", 0u, 5u, 0, 0, 0, 0, 0, (void *)0, 0u };
     ui_node_id_t surf1, surf_rep, surf_reopen;
     ui_node_t node;
     uint32_t ts2_calls_before;
@@ -547,7 +629,38 @@ static void test_uia_text_surface_provider_and_lifecycle(void)
     TEST_ASSERT(surf_reopen != UI_NODE_ID_NONE && surf_reopen != surf1 && surf_reopen != surf_rep,
                 "re-registered surface has fresh ID (no resurrection)");
 
+    /* Geometry mutation on every capture aborts rebuild cleanly preserving previous rev */
+    {
+        uint32_t rev_before = ui_access_get_tree_revision();
+        ts1.mutate_geometry = 1;
+        (void)ui_access_rebuild_window(w1);
+        ts1.mutate_geometry = 0;
+        TEST_ASSERT_EQ(ui_access_get_tree_revision(), rev_before,
+                       "incoherent geometry retry exhausted preserved prior rev");
+    }
+
+    /* External unregister + rebuild retires surface cleanly; close + reopen gets fresh ID */
     ui_access_unregister_text_provider(w1, g1);
+    ui_access_rebuild_window(w1);
+    TEST_ASSERT_EQ(ui_access_find_text_surface_node(w1, g1), UI_NODE_ID_NONE,
+                   "external unregister + rebuild retired surface");
+    TEST_ASSERT_EQ(ui_access_get_node(surf_reopen, &node), UI_ACCESS_ERR_STALE_HANDLE,
+                   "externally retired surface is stale");
+
+    wm_destroy_window(w1);
+    {
+        int w1_new = wm_test_create_window_ex("Command Prompt", 50, 50, 640, 400, WM_DEFAULT_FLAGS);
+        uint32_t g1_new = wm_get_window_generation(w1_new);
+        ui_node_id_t surf_new;
+        TEST_ASSERT_EQ(ui_access_register_text_provider(w1_new, g1_new, mock_term_provider, &ts1),
+                       UI_ACCESS_OK, "register reopened window provider");
+        ui_access_rebuild_tree();
+        surf_new = ui_access_find_text_surface_node(w1_new, g1_new);
+        TEST_ASSERT(surf_new != UI_NODE_ID_NONE && surf_new != surf_reopen,
+                    "reopened window got fresh text surface ID");
+        ui_access_unregister_text_provider(w1_new, g1_new);
+    }
+
     ui_access_unregister_text_provider(w2, g2);
     uia_test_teardown();
 }
@@ -718,14 +831,21 @@ static void test_uia_custom_subtrees_churn_and_rollback(void)
         TEST_ASSERT_EQ(ui_access_remove_subtree(id_first), UI_ACCESS_OK, "cleanup post-churn node");
     }
 
-    /* Pool-exhaustion rollback: fill pool to UI_ACCESS_MAX_NODES, add another window,
-     * verify rebuild aborts cleanly preserving rev/focus/count, then free 1 node and retry. */
+    /* Pool-exhaustion rollback: fill pool to UI_ACCESS_MAX_NODES, capture representative
+     * IDs and root child order, add another window, verify rebuild aborts cleanly preserving
+     * rev/focus/count/identities/children, then free 1 node and verify retry advances rev. */
     {
         ui_node_id_t first_filler = 0;
-        uint32_t rev_before;
+        ui_node_id_t root_kids_before[4];
+        ui_node_id_t root_kids_after[4];
+        uint32_t rk_cnt_before = 0u, rk_cnt_after = 0u;
+        uint32_t rev_before, rev_after_remove;
         uint32_t cnt_before;
         ui_node_id_t foc_before;
         int w_extra;
+
+        memset(root_kids_before, 0, sizeof(root_kids_before));
+        memset(root_kids_after, 0, sizeof(root_kids_after));
 
         for (i = 0; ui_access_get_node_count() < UI_ACCESS_MAX_NODES && i < UI_ACCESS_MAX_NODES; i++) {
             ui_node_id_t fid = 0;
@@ -746,18 +866,31 @@ static void test_uia_custom_subtrees_churn_and_rollback(void)
         rev_before = ui_access_get_tree_revision();
         cnt_before = ui_access_get_node_count();
         foc_before = ui_access_get_focused_node_id();
+        TEST_ASSERT_EQ(ui_access_get_children_ids(UI_NODE_ID_ROOT, root_kids_before, 4u, &rk_cnt_before),
+                       UI_ACCESS_OK, "capture root children before exhaustion");
         w_extra = wm_test_create_window_ex("Overflow", 80, 80, 120, 90, WM_DEFAULT_FLAGS);
         TEST_ASSERT(w_extra >= 0, "create overflow window");
 
-        /* Rebuild must abort cleanly and preserve rev, count, and focus */
+        /* Rebuild must abort cleanly and preserve rev, count, focus, identities, and child links */
         TEST_ASSERT_EQ(ui_access_rebuild_tree(), cnt_before, "exhausted rebuild kept prior node count");
         TEST_ASSERT_EQ(ui_access_get_tree_revision(), rev_before, "exhausted rebuild kept prior rev");
         TEST_ASSERT_EQ(ui_access_get_focused_node_id(), foc_before, "exhausted rebuild kept prior focus");
+        TEST_ASSERT_EQ(ui_access_find_window_node(w1, g1), w1_id, "w1 ID preserved on rollback");
+        TEST_ASSERT_EQ(ui_access_find_window_node(w2, g2), w2_id, "w2 ID preserved on rollback");
+        if (ui_access_get_children_ids(UI_NODE_ID_ROOT, root_kids_after, 4u, &rk_cnt_after) == UI_ACCESS_OK) {
+            TEST_ASSERT_EQ(rk_cnt_after, rk_cnt_before, "root child count preserved on rollback");
+            TEST_ASSERT_EQ(root_kids_after[0], root_kids_before[0], "root child 0 preserved");
+            TEST_ASSERT_EQ(root_kids_after[1], root_kids_before[1], "root child 1 preserved");
+        } else {
+            TEST_ASSERT(0, "get root children after rollback");
+        }
 
-        /* Free one filler node -> subsequent rebuild succeeds and publishes w_extra */
+        /* Free one filler node -> capture rev_after_remove, then retry rebuild must advance it */
         TEST_ASSERT_EQ(ui_access_remove_subtree(first_filler), UI_ACCESS_OK, "free one filler");
+        rev_after_remove = ui_access_get_tree_revision();
         (void)ui_access_rebuild_tree();
-        TEST_ASSERT(ui_access_get_tree_revision() > rev_before, "retry rebuild succeeded");
+        TEST_ASSERT(ui_access_get_tree_revision() > rev_after_remove,
+                    "retry rebuild itself advanced rev");
         TEST_ASSERT(ui_access_find_window_node(w_extra, wm_get_window_generation(w_extra)) != UI_NODE_ID_NONE,
                     "overflow window published after freeing slot");
     }

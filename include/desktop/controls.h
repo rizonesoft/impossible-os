@@ -202,6 +202,11 @@ const char *ctrl_get_text(int window_handle, int ctrl_id);
 void ctrl_set_scroll_pos(int window_handle, int ctrl_id, uint32_t pos);
 uint32_t ctrl_get_scroll_pos(int window_handle, int ctrl_id);
 
+/* Copy a control's text safely under s_ctrl_lock into caller buffer.
+ * Returns length written, or -1 if control not found or invalid buffer. */
+int ctrl_copy_text(int window_handle, int ctrl_id,
+                   char *out_buf, uint32_t buf_size);
+
 /* Set focus to a specific control */
 void ctrl_set_focus(int window_handle, int ctrl_id);
 
