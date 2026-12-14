@@ -91,7 +91,10 @@ static atomic_t s_ata_channel_busy;
 static uint32_t s_ata_channel_wait_ms = ATA_CHANNEL_WAIT_MS;
 #ifdef KERNEL_TESTS
 static uint32_t s_ata_test_transactions;   /* transactions that took the channel */
-static uint8_t s_ata_test_release_late;    /* the holder lets go once the budget is spent */
+static uint8_t s_ata_test_release_late;    /* 2: the holder lets go once the budget is spent;
+                                            * 3: it lets go in time, then the waiter is
+                                            * preempted past the budget before its CAS */
+static uint64_t s_ata_test_skew_ns;         /* time the test says passed while preempted */
 #endif
 
 /* Whether a wait that started at `start` (uptime_ns) has spent its budget.
@@ -100,6 +103,9 @@ static int ata_channel_expired(uint64_t start, uint32_t sleeps, uint32_t wait_ms
 {
     uint64_t now = uptime_ns();
 
+#ifdef KERNEL_TESTS
+    now += s_ata_test_skew_ns;
+#endif
     if (start != 0 || now != 0)
         return now - start >= (uint64_t)wait_ms * 1000000ull;
     return sleeps >= wait_ms;
@@ -114,7 +120,9 @@ static int ata_channel_take(void)
      * a whole timer tick (10 ms at 100 Hz), so counting sleeps would stretch
      * a five-second budget to fifty. A waiter that wakes past the budget
      * gives up even if the channel just came free: the caller has been told
-     * how long a transaction may wait, and starting one late breaks that. */
+     * how long a transaction may wait, and starting one late breaks that.
+     * The budget is judged after a won CAS, not before it: a waiter preempted
+     * between a check and its CAS would otherwise take the channel late. */
     if (atomic_cmpxchg(&s_ata_channel_busy, 0, 1) != 0) {
         for (;;) {
             if (wait_ms == 0 || ata_channel_expired(start, sleeps, wait_ms))
@@ -122,13 +130,20 @@ static int ata_channel_take(void)
             sleep_ms(1);
             sleeps++;
 #ifdef KERNEL_TESTS
-            if (s_ata_test_release_late && ata_channel_expired(start, sleeps, wait_ms))
+            if (s_ata_test_release_late == 2 && ata_channel_expired(start, sleeps, wait_ms))
                 atomic_set(&s_ata_channel_busy, 0);
+            if (s_ata_test_release_late == 3) {
+                atomic_set(&s_ata_channel_busy, 0);
+                s_ata_test_skew_ns = (uint64_t)wait_ms * 1000000ull;
+            }
 #endif
-            if (ata_channel_expired(start, sleeps, wait_ms))
-                return -1;
-            if (atomic_cmpxchg(&s_ata_channel_busy, 0, 1) == 0)
+            if (atomic_cmpxchg(&s_ata_channel_busy, 0, 1) == 0) {
+                if (ata_channel_expired(start, sleeps, wait_ms)) {
+                    atomic_set(&s_ata_channel_busy, 0);
+                    return -1;
+                }
                 break;
+            }
         }
     }
 #ifdef KERNEL_TESTS
@@ -557,7 +572,8 @@ uint32_t ata_test_channel(int fake_present, int hold, uint32_t wait_ms)
     drives[0].present = (uint8_t)(fake_present != 0);
     atomic_set(&s_ata_channel_busy, hold ? 1 : 0);
     s_ata_channel_wait_ms = wait_ms;
-    s_ata_test_release_late = (uint8_t)(hold == 2);
+    s_ata_test_release_late = (uint8_t)((hold == 2 || hold == 3) ? hold : 0);
+    s_ata_test_skew_ns = 0;
     return s_ata_test_transactions;
 }
 #endif

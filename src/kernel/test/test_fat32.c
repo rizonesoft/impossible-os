@@ -7240,8 +7240,13 @@ static void test_fat32_replace_walk_reads_fat_once_dirty_cache(void)
 /* A fragmented directory whose chain cycles three times through `nsec` FAT
  * sectors: with every cache slot dirty the ownership walk still reads each
  * FAT sector once, however many it cycles through. With physical memory too
- * fragmented for any run of two frames, the store still grows a frame at a
- * time, so the walk asks for no run and reads each sector once. */
+ * fragmented for any run of two frames (`fragmented` 1), the store still
+ * grows a frame at a time, so the walk asks for no run and reads each sector
+ * once. With every frame from the thirteenth on refused (`fragmented` 2), the
+ * store's metadata grows with what it keeps, so the twelve frames there are
+ * keep every sector (performance pass 3 P2: the index used to need thirteen
+ * frames before it could keep a ninth sector, and fell back to one scratch
+ * sector with the twelve it got still pinned). */
 static void fx_alternating_fat_walk(uint32_t nsec, int fragmented)
 {
     struct fx_volume fx;
@@ -7288,7 +7293,15 @@ static void fx_alternating_fat_walk(uint32_t nsec, int fragmented)
         fx.watch_lo = fx.vol->bpb.first_fat_sector;
         fx.watch_hi = fx.watch_lo + nsec;
         fx.watch_calls = 0;
-        if (fragmented) {
+        if (fragmented == 2) {
+            pmm_alloc_fail_task_filter_set(task_current()->pid);
+            pmm_alloc_fail_max_injections_set(0xFFFFFFFFu);
+            pmm_alloc_fail_countdown_set(13u);
+            TEST_ASSERT_EQ(n->ops->replace(n, FAT32_ATTR_HIDDEN), 0, "the replace empties the file");
+            pmm_alloc_fail_countdown_clear();
+            pmm_alloc_fail_max_injections_clear();
+            pmm_alloc_fail_task_filter_clear();
+        } else if (fragmented) {
             uint64_t inj = pmm_alloc_fail_injections_triggered();
 
             pmm_alloc_fail_runs_set(task_current(), 2u);
@@ -7316,6 +7329,11 @@ static void test_fat32_replace_walk_alternating_fat_sectors(void)
 static void test_fat32_replace_walk_fragmented_memory(void)
 {
     fx_alternating_fat_walk(24u, 1);
+}
+
+static void test_fat32_replace_walk_scarce_frames(void)
+{
+    fx_alternating_fat_walk(24u, 2);
 }
 
 /* A replace's entry write that fails tells three disks apart by reading the
@@ -8504,6 +8522,8 @@ void test_register_fat32(void)
                             test_fat32_replace_walk_alternating_fat_sectors, TEST_CAT_FS);
     test_suite_register_cat("fat32: a replace walk on fragmented memory keeps 24 FAT sectors",
                             test_fat32_replace_walk_fragmented_memory, TEST_CAT_FS);
+    test_suite_register_cat("fat32: an ownership walk with twelve free frames keeps every FAT sector",
+                            test_fat32_replace_walk_scarce_frames, TEST_CAT_FS);
     test_suite_register_cat("fat32: a torn replace write stops writes until a repair",
                             test_fat32_replace_torn_entry_write, TEST_CAT_FS);
     test_suite_register_cat("fat32: a failed replace keeps the file",
