@@ -1185,25 +1185,6 @@ static void test_heap_segment_index_and_grow_count(void)
         kfree(p);
 }
 
-/* Test: the growth report's high-water mark is the committed total at the
- * last power-of-two crossing: at least the largest power of two not above
- * the total, never above the total. */
-static void test_heap_growth_report_deferred(void)
-{
-    uint64_t total = heap_get_total();
-    uint64_t hw = heap_test_growth_report_hw();
-    uint64_t p2 = 1ULL;
-
-    if (total <= 0x40000ULL) {
-        TEST_SKIP("growth report: the heap has not grown past its initial segment");
-        return;
-    }
-    while (p2 <= total / 2ULL)
-        p2 <<= 1;
-    TEST_ASSERT(hw >= p2, "the report mark reached the last power-of-two crossing");
-    TEST_ASSERT(hw <= total, "the report mark never exceeds the committed total");
-}
-
 /* Test: dynamic growth is refused above PASSIVE_LEVEL (ISR/DPC safety). */
 static void test_heap_irql_no_grow(void)
 {
@@ -1571,8 +1552,6 @@ void test_register_heap(void)
                             test_heap_irql_no_grow, TEST_CAT_MM);
     test_suite_register_cat("Heap: by-base segment index and growth count",
                             test_heap_segment_index_and_grow_count, TEST_CAT_MM);
-    test_suite_register_cat("Heap: growth report deferred to the system worker",
-                            test_heap_growth_report_deferred, TEST_CAT_MM);
     test_suite_register_cat("Heap: 2-CPU IPI concurrent kmalloc/kfree",
                             test_heap_smp_ipi_concurrent_alloc, TEST_CAT_MM);
     test_suite_register_cat("Heap: reverse-order teardown & O(1) neighbor coalescing",

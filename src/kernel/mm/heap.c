@@ -23,7 +23,6 @@
 #include "kernel/bugcheck.h"        /* KeBugCheckEx on heap-corruption detection */
 #include "kernel/sched/spinlock.h"  /* irqsave heap lock for SMP-safe alloc/free */
 #include "kernel/sched/irql.h"      /* KeGetCurrentIrql -- PASSIVE_LEVEL growth gate */
-#include "kernel/sched/workqueue.h" /* growth reports run on sys_wq, off the allocation path */
 #include "registry.h"               /* RegGetValue for HKLM\SYSTEM\Memory\HeapMaxMiB */
 #ifdef KERNEL_TESTS
 #include "kernel/smp.h"             /* smp_this_cpu() for per-CPU countdown */
@@ -1322,50 +1321,6 @@ static void heap_candidate_rollback(uintptr_t phys, uint64_t pages)
 #endif
 }
 
-/* Growth reports, delivered by the system worker, never on the allocation
- * path (klog writes serial and disk synchronously).
- *
- * s_heap_report_hw is the newest milestone total, stored under s_heap_lock so
- * it only grows in commit order; the worker logs it once when it is above
- * what it last logged, so reports never go backwards. The work item is
- * caller-owned (no pool node to run out of). s_heap_report_sched is 1 while
- * the item is queued and not yet started: the worker clears it BEFORE it reads
- * the high-water mark, so a post the worker cannot see always finds the flag
- * clear and queues another run. Before sys_wq exists a post leaves the flag
- * clear and the next post (or heap_report_pending_growth) queues it. */
-static uint64_t    s_heap_report_hw;       /* written under s_heap_lock */
-static uint64_t    s_heap_reported;        /* worker only */
-static uint32_t    s_heap_report_sched;
-static work_item_t s_heap_report_item;
-
-static void heap_growth_report_fn(void *ctx)
-{
-    uint64_t hw;
-
-    (void)ctx;
-    __atomic_store_n(&s_heap_report_sched, 0U, __ATOMIC_SEQ_CST);
-    hw = __atomic_load_n(&s_heap_report_hw, __ATOMIC_SEQ_CST);
-    if (hw > s_heap_reported) {
-        s_heap_reported = hw;
-        klog(LOG_INFO, "mm", "[HEAP] grew to %u KiB", (uint64_t)(hw / 1024ULL));
-    }
-}
-
-static void heap_queue_growth_report(void)
-{
-    if (__atomic_exchange_n(&s_heap_report_sched, 1U, __ATOMIC_SEQ_CST) != 0U)
-        return;                               /* a queued run will read it */
-    if (!sys_wq || !workqueue_enqueue_item(sys_wq, &s_heap_report_item,
-                                           heap_growth_report_fn, (void *)0))
-        __atomic_store_n(&s_heap_report_sched, 0U, __ATOMIC_SEQ_CST);
-}
-
-void heap_report_pending_growth(void)
-{
-    if (__atomic_load_n(&s_heap_report_hw, __ATOMIC_SEQ_CST) != 0ULL)
-        heap_queue_growth_report();
-}
-
 static void *kmalloc_with_grow(size_t req, uint32_t tag)
 {
     void *result;
@@ -1376,7 +1331,6 @@ static void *kmalloc_with_grow(size_t req, uint32_t tag)
     uint64_t grow_bytes;
     uintptr_t new_phys;
     struct heap_segment *new_seg;
-    uint64_t logged_total = 0ULL;
 
     /* Capture caller IRQL BEFORE spin_lock_irqsave() raises it to DISPATCH_LEVEL. */
     entry_irql = KeGetCurrentIrql();
@@ -1492,23 +1446,13 @@ static void *kmalloc_with_grow(size_t req, uint32_t tag)
     s_seg_count++;
     total_heap_size += grow_bytes;
     __atomic_add_fetch(&s_heap_grow_events, 1ULL, __ATOMIC_RELAXED);
-    /* Growth is reported when the committed total crosses a new power-of-two
-     * size, and the report is delivered by the system worker, never on the
-     * allocation path (klog writes serial and disk synchronously).
-     * heap_get_grow_events() carries the full count. */
-    logged_total = 0ULL;
-    if ((total_heap_size ^ (total_heap_size - grow_bytes)) >
-        (total_heap_size - grow_bytes)) {
-        logged_total = total_heap_size;
-        __atomic_store_n(&s_heap_report_hw, total_heap_size, __ATOMIC_SEQ_CST);
-    }
+    /* No log line here: klog delivers serial and disk synchronously, which
+     * would stall the allocation. heap_get_grow_events() counts growth. */
 
     /* Claim directly from new_seg->first_block without re-searching old segments. */
     result = heap_claim_block_locked(new_seg, new_seg->first_block, req, need, tag);
     spin_unlock_irqrestore(&s_heap_lock, irq_flags);
 
-    if (logged_total > 0ULL)
-        heap_queue_growth_report();
     return result;
 }
 
@@ -2206,11 +2150,6 @@ void heap_test_candidate_pages(uint64_t *taken, uint64_t *returned)
 {
     *taken    = __atomic_load_n(&s_test_candidate_taken, __ATOMIC_RELAXED);
     *returned = __atomic_load_n(&s_test_candidate_returned, __ATOMIC_RELAXED);
-}
-
-uint64_t heap_test_growth_report_hw(void)
-{
-    return __atomic_load_n(&s_heap_report_hw, __ATOMIC_SEQ_CST);
 }
 
 uint32_t heap_test_candidate_refusals(void)

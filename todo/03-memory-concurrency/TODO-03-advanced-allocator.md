@@ -112,7 +112,7 @@ Replace the fixed 2 MiB first-fit allocator with a growable, SMP-safe heap. Star
 - [x] `_Static_assert` on `sizeof(struct block_header)` to catch layout changes -- shipped in `D02 T10 §11` (pins size==48, %16==0, and the size/next/redzone_front offsets)
 - [x] Commit: `"mm: growable SMP-safe kernel heap -- spinlock + dynamic 256 KB segments"`
 
-**Test checkpoint:** Allocate objects until 256 KB exhausted -> serial shows `[HEAP] grew to 512 KiB`. Run `kmalloc` from two CPUs simultaneously via IPI -> no corruption. QEMU WHPX/TCG/VBox.
+**Test checkpoint:** Allocate objects until 256 KB exhausted -> `heap_get_grow_events()` rises and `heap_get_total()` passes 512 KiB. Run `kmalloc` from two CPUs simultaneously via IPI -> no corruption. QEMU WHPX/TCG/VBox.
 
 **Regression risk:** Touches every kmalloc caller. If spinlock deadlocks in interrupt context -> triple fault. Use `irqsave` variant. Rollback: revert to fixed 2 MiB + no lock (known working).
 
@@ -141,10 +141,9 @@ Replace the fixed 2 MiB first-fit allocator with a growable, SMP-safe heap. Star
 - [x] The rollback fixtures count PMM refusals of growth candidates (`heap_test_candidate_refusals`) and skip only when one was refused; the cap-lowering fixture rounds its low cap down (rounds 4-5 P2)
 - [x] The rollback fixtures reconcile their own candidates' frames (`heap_test_candidate_pages`), never the system-wide free count other allocators move (round 6 P2)
 - [x] Free and realloc resolve a pointer's segment by binary search of a by-base index kept under the heap lock (`heap_find_segment_locked`); lock-free `heap_owns` keeps the list walk (performance P2)
-- [x] Growth reports only at power-of-two size milestones, delivered by the system worker, never on the allocation path; `heap_get_grow_events` counts every segment (performance P2 x2)
+- [x] Growth writes no log line on the allocation path (klog is synchronous); `heap_get_grow_events` counts every segment (performance P2; the deferred report moved to section 16)
 - [x] Rollback credits the pages the PMM actually released, so a short release fails the reconciliation (round 7 P3)
 - [x] The segment-index check walks the sorted index once under the lock; it skips only when no index exists and fails on a count mismatch (performance P3, round 8 P3)
-- [x] The report is a high-water mark stored under the heap lock and logged once by a caller-owned `sys_wq` item with a clear-before-read schedule flag: no lost, pool-starved or backwards report (rounds 8-9 P2, redesign)
 - [x] Open review items moved to the follow-up -> XREF: section 16 (item: "Verify each carried plan-pass item against the shipped heap")
 
 - [x] [plan-delivery] Segment-index regression bypasses the configured heap cap (fixed: grows only under the configured cap, asserts the total stays within it)
@@ -446,8 +445,9 @@ Carries every open item the section 1 reviews found (worker plan passes, main's 
 **Files:** `src/kernel/mm/heap.c`, `src/kernel/mm/pmm.c`, `src/kernel/registry.c`, `src/kernel/test/test_heap.c`
 
 - [ ] Verify each carried plan-pass item against the shipped heap and close the ones it already satisfies, with evidence
-- [ ] Test the growth report end to end: queue through the production path with a controlled worker, a post during delivery, and eventual clearance (round 8 P3)
-- [ ] Call `heap_report_pending_growth()` where `boot_desktop.c` creates `sys_wq`, so a growth report posted before the worker existed is delivered (file leased by lane-11 on 2026-12-14)
+- [ ] Report heap growth off the allocation path: a high-water mark under the heap lock, logged by a caller-owned `sys_wq` item that never loses, starves or reorders a milestone; test it with a controlled worker (rounds 8-10)
+- [ ] Deliver a growth report posted before `sys_wq` exists once `boot_desktop.c` creates it
+- [ ] Bind a work queue to its worker before the worker can run: `workqueue_create` publishes `worker_pid` after `task_create`, so an early-scheduled worker exits (`workqueue.c`, round 10 P2)
 - [ ] Bound the PMM lock hold on a large contiguous take: the re-check and claim of the whole run run in one IRQ-off hold (`pmm.c`, Q88); claim in bounded pieces or a buddy order so the hold is O(1) in the run length.
   - The search has the same bound: after `PMM_SCAN_RESTARTS` release-churn retries the last search scans the rest of memory in one IRQ-off hold; keep run-availability metadata so an exact failure needs no whole-memory scan.
 - [ ] Close the timed-out-async-worker window: `boot_async_group` proceeds after its 10s timeout while that AP KEEPS RUNNING (`boot_init.c:396-416`), so it can race any later PMM allocation -> XREF: `02-kernel-core/TODO-33 §10`
@@ -575,7 +575,7 @@ Carries every open item the section 1 reviews found (worker plan passes, main's 
 ## Verification
 
 - [ ] `bash scripts/build.sh clean` -> `=== BUILD OK ===`
-- [ ] Heap growth: serial shows `[HEAP] grew to 512 KiB` under load
+- [ ] Heap growth: `heap_get_grow_events()` rises and the total passes 512 KiB under load
 - [ ] SLAB 10,000 alloc/free: no PMM call after warm-up (per-CPU hot path)
 - [ ] vmalloc 8 MiB: write + readback + vfree -> PMM frames returned
 - [ ] Tag mismatch: `kfree_tag(ptr, wrong)` -> panic
