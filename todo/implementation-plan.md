@@ -571,7 +571,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [x]  | `D00 T11 §21` | The runner hands integration to the integrator                                                       | none       |    66 |
 | [x]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes                                 | none       |    16 |
 | [x]  | `D00 T11 §22` | Receipt binding and worker handoff: transcript, lock and manifest fixes                              | none       |    20 |
-| [ ]  | `D00 T11 §23` | Integration check scope: path equivalence, stalled checks and guest locks                            | none       |    28 |
+| [ ]  | `D00 T11 §23` | Integration check scope: path equivalence, stalled checks and guest locks                            | none       |    37 |
 | [ ]  | `D00 T11 §31` | Shadow report: bounded line alignment                                                                | none       |     2 |
 | [ ]  | `D00 T11 §32` | Integrator checkout: symbolic targets and Git metadata trust                                         | none       |     3 |
 | [ ]  | `D00 T11 §34` | Scripted integrator: interrupted returns, rollback classing and push target                          | none       |     8 |

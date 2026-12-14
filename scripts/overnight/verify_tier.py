@@ -238,6 +238,17 @@ def _nul_paths(out: str) -> list[str]:
     return [p for p in out.split("\x00") if p]
 
 
+def _resolve_range(spec: str, root: Path = ROOT, deadline: float | None = None) -> tuple[str, str]:
+    """Resolve a `BASE..HEAD` range once to immutable commit OIDs so a moving ref (like `HEAD`)
+    cannot advance between path discovery and checkout verification."""
+    base, sep, head = spec.partition("..")
+    if not sep or not base or not head:
+        raise ValueError(f"--range wants BASE..HEAD, got {spec!r}")
+    base_oid = _git(root, "rev-parse", "--verify", f"{base}^{{commit}}", deadline=deadline).strip()
+    head_oid = _git(root, "rev-parse", "--verify", f"{head}^{{commit}}", deadline=deadline).strip()
+    return base_oid, head_oid
+
+
 def range_paths(spec: str, root: Path = ROOT, deadline: float | None = None) -> list[str]:
     """Every path a BASE..HEAD range adds, changes or removes (a rename counts as both of its names), read
     NUL-delimited so a name Git would quote keeps its spelling."""
@@ -245,6 +256,9 @@ def range_paths(spec: str, root: Path = ROOT, deadline: float | None = None) -> 
     if not sep or not base or not head:
         raise ValueError(f"--range wants BASE..HEAD, got {spec!r}")
     return _nul_paths(_git(root, "diff", "--no-renames", "--name-only", "-z", base, head, deadline=deadline))
+
+
+_ORIG_RANGE_PATHS = range_paths
 
 
 def checkout_problem(spec: str, root: Path = ROOT, deadline: float | None = None) -> tuple[str, str | None]:
@@ -524,24 +538,28 @@ def main(argv: list[str] | None = None) -> int:
             print(f"verify_tier: {raw!r} is not a path inside the repository", file=sys.stderr)
             return 2
         paths.append(p)
+    effective_range = args.range_spec
     if args.range_spec:
         try:
+            if args.run and range_paths is _ORIG_RANGE_PATHS:
+                b_oid, h_oid = _resolve_range(args.range_spec, ROOT, deadline=deadline)
+                effective_range = f"{b_oid}..{h_oid}"
             if deadline is not None and _runner_accepts(range_paths, "deadline"):
-                paths += range_paths(args.range_spec, deadline=deadline)
+                paths += range_paths(effective_range, deadline=deadline)
             else:
-                paths += range_paths(args.range_spec)
+                paths += range_paths(effective_range)
         except (ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:  # fail-direction: exit 2
             print(f"verify_tier: {exc}", file=sys.stderr)
             return 2
     tier = classify(paths)
     paths_file = "<changed-paths file>"
     tested = None
-    if args.run and args.range_spec:
+    if args.run and effective_range:
         try:
             if deadline is not None and _runner_accepts(checkout_problem, "deadline"):
-                tested, problem = checkout_problem(args.range_spec, deadline=deadline)
+                tested, problem = checkout_problem(effective_range, deadline=deadline)
             else:
-                tested, problem = checkout_problem(args.range_spec)
+                tested, problem = checkout_problem(effective_range)
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
             print(f"verify_tier: {exc}", file=sys.stderr)
             return 2
@@ -573,6 +591,18 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     try:
         ok, results = run_checks(plan, budget=args.budget - (time.monotonic() - started))
+        if ok and effective_range:
+            try:
+                if deadline is not None and _runner_accepts(checkout_problem, "deadline"):
+                    _, post_problem = checkout_problem(effective_range, deadline=deadline)
+                else:
+                    _, post_problem = checkout_problem(effective_range)
+            except (RuntimeError, subprocess.TimeoutExpired) as exc:
+                print(f"verify_tier: {exc}", file=sys.stderr)
+                return 2
+            if post_problem:
+                print(f"verify_tier: {post_problem}", file=sys.stderr)
+                return 2
     finally:
         if listing is not None:
             listing.unlink(missing_ok=True)

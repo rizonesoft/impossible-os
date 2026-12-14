@@ -1511,6 +1511,39 @@ def test_generated_only_launch_performs_single_candidate_walk(tmp_path: Path, mo
     assert meta["generated_only_dirty"] is True
 
 
+def test_verify_tier_main_refuses_when_head_advances_between_discovery_and_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """Resolving `BASE..HEAD` once to immutable OIDs in `verify_tier.main --run`: if `HEAD`
+    advances from a docs-only commit to a kernel commit between discovery and `checkout_problem`,
+    `main` must refuse with exit 2 instead of certifying the new kernel commit with docs checks."""
+    repo = _init_git_repo(tmp_path)
+    (repo / "docs").mkdir(exist_ok=True)
+    (repo / "docs" / "a.md").write_text("v1\n", encoding="utf-8")
+    _git(repo, "add", "docs/a.md")
+    _git(repo, "commit", "-qm", "base")
+    base_oid = _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+    (repo / "docs" / "a.md").write_text("v2\n", encoding="utf-8")
+    _git(repo, "commit", "-qam", "docs change")
+
+    monkeypatch.setattr(verify_tier, "ROOT", repo)
+    orig_checkout = verify_tier.checkout_problem
+
+    def _advance_head_then_check(spec, root=repo, deadline=None):
+        # Advance HEAD to a new kernel commit right before checkout validation.
+        (repo / "src" / "kernel").mkdir(parents=True, exist_ok=True)
+        (repo / "src" / "kernel" / "new.c").write_text("int k = 1;\n", encoding="utf-8")
+        _git(repo, "add", "src/kernel/new.c")
+        _git(repo, "commit", "-qm", "late kernel commit")
+        return orig_checkout(spec, root=repo, deadline=deadline)
+
+    monkeypatch.setattr(verify_tier, "checkout_problem", _advance_head_then_check)
+    rc = verify_tier.main(["--range", f"{base_oid}..HEAD", "--run"])
+    assert rc == 2
+
+
+
 
 
 

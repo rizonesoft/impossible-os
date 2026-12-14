@@ -1072,6 +1072,35 @@ Section 19 (Integration checks follow the paths a batch touches) reached its rev
   - P2, plan pass at `6ad14b9d9`, `.claude/hooks/post_commit_smoketest_boot.py:178-197`
   - Recommendation: Give the post-commit ReceiptContext a bounded lookup allowance derived from the hook deadline, reserve time for the fallback smoke, and reuse its inventory across both checks. Test a stalled receipt lookup followed by a successful fallback within budget.
 
+- [ ] · plan-delivery · Real build outputs prevent the parity handoff
+  - P2, completion pass at `7d4e4cbf6`, `scripts/overnight/integrate.py:705-717`
+  - Recommendation: Move generated build outputs under build/ or classify the exact legitimate outputs while preserving rejection of unexpected sources. Exercise the handoff with the actual build output inventory.
+- [ ] · plan-delivery · Excluded Make variables can hide target-dependent compiler flags
+  - P2, completion pass at `7d4e4cbf6`, `scripts/overnight/receipts.py:389-403`
+  - Recommendation: Apply the exclusion list only to initial inventory selection. Traverse every dependency reachable from an image-producing variable and refuse target-dependent expressions. Add the demonstrated collision as a regression.
+- [ ] · plan-delivery · SIGINT can release the guest lock during child startup
+  - P2, completion pass at `7d4e4cbf6`, `scripts/overnight/verify_tier.py:391-427`
+  - Recommendation: Defer both SIGINT and SIGTERM across child creation and protect teardown against both signals. Extend the spawn-boundary regression with SIGINT and verify that a competing lock acquisition remains blocked until the child exits.
+- [ ] · plan-delivery · The required historical reconciliation has no completed evidence
+  - P2, completion pass at `7d4e4cbf6`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:1048-1052`
+  - Recommendation: Run the historical reconciliation through the supported dispatcher with the recorded section base and exact repair endpoints. Verify the checked receipt and transcript cover the owed changes before marking this item complete.
+- [ ] · record · The roadmap still schedules findings already addressed by this candidate
+  - P2, completion pass at `7d4e4cbf6`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:3084-3099`
+  - Recommendation: Reconcile both sections against verified fixes, retain the genuinely unresolved items, correct the remaining counts and regenerate the dependent plans.
+
+- [ ] · Make overrides can still reuse receipts for a different kernel
+  - P2, reconciliation pass at `3484e487e`, `scripts/overnight/receipts.py:171-191`
+  - Recommendation: Obtain effective image configuration from Make under the actual invocation environment. Add regressions for overrides of assigned variables and recursively expanded flavor values, then correct the completion record.
+- [ ] · Discovery can exceed the entire verification deadline
+  - P2, reconciliation pass at `3484e487e`, `scripts/overnight/verify_tier.py:315-359`
+  - Recommendation: Create one absolute deadline at entry and propagate the remaining allowance to every discovery and planning subprocess. Stop immediately on exhaustion and retain the original budget for diagnostics.
+- [ ] · Cancelling verification leaves its active check running
+  - P2, reconciliation pass at `3484e487e`, `scripts/overnight/verify_tier.py:264-275`
+  - Recommendation: Handle SIGINT and SIGTERM through a cancellation path that stops and reaps the active group, preserves supervisor cleanup grace, removes temporary listings and returns the cancellation status. Test cancellation during an active check.
+- [ ] · A moving range endpoint can receive checks selected for another commit
+  - P2, reconciliation pass at `3484e487e`, `scripts/overnight/verify_tier.py:324-343`
+  - Recommendation: Resolve both endpoints once to immutable commit IDs, classify their exact diff, and verify that the checkout still represents the tested commit before publishing success. Add a regression that advances HEAD between discovery and validation.
+
 ---
 
 ## 24. The scripted integrator lands live batches
@@ -2464,8 +2493,8 @@ Lane 14 ran as a standalone Codex session (`scripts/lane14/lane14.sh`, now retir
 > - Every admission (claim-next, claim-section, assign) decides inside its locked attempt from one current view of the primary checkout and lane map: protected rows refused (`_protected_row`, Q147), leases inferred strictly through `todo_fence`, the published branch and worktree the ones verified.
 > - Phase 5 (the SDK import) stays with main until section 46; lane 5's engine and claims are section 45.
 > **Verified:** 2026-12-13 | commit `1ce13639f` | 20/20 items, 2 plan findings moved to section 45 | build N/A (scripts and TODO only; lane 10 runs no OS build) | tests 484 passed on `1ce13639f` (bosun: watcher panes, integrator, lifecycle, four-lane, stop recovery, registry)
-> **Deferred:** [M] Lane 5 keeps the wrong model when only its engine switches (reason: lane 5 is its own section) -> XREF: 00-infrastructure/TODO-11 §45 (item: "A lane may name a model per engine" at line 2471)
-> **Deferred:** [M] Lane 5 cannot claim ready rows after its review debt (reason: lane 5 is its own section) -> XREF: 00-infrastructure/TODO-11 §45 (item: "Lane 5's claims: its pile" at line 2472)
+> **Deferred:** [M] Lane 5 keeps the wrong model when only its engine switches (reason: lane 5 is its own section) -> XREF: 00-infrastructure/TODO-11 §45 (item: "A lane may name a model per engine" at line 2663)
+> **Deferred:** [M] Lane 5 cannot claim ready rows after its review debt (reason: lane 5 is its own section) -> XREF: 00-infrastructure/TODO-11 §45 (item: "Lane 5's claims: its pile" at line 2664)
 > **Quality reviewed:** 2026-12-13 | Codex 22x (1 plan, 12 round, 1 performance, 1 completion, 7 reconciliation, the last 3 closing passes after the cap) | 44 of 46 findings fixed, 2 moved to section 45; the last closing reconciliation clean on `1ce13639f`; the one performance pass read `06b4105ab` (its five findings fixed), and the later admission fixes were read by rounds 8 to 12 and the closing passes, not by a second performance pass (caps spent) | scope: N/A (lane tooling; no kernel, boot or UI surface)
 ## 41. Review follow-up: Temporary lanes 11 to 13 for focus-plan work, with strict pins
 
@@ -3087,7 +3116,7 @@ Section 22 (Receipt binding and worker handoff: transcript, lock and manifest fi
 
 > **User impact:** Indirect target-dependent Make flags still collide, and the other findings below, stay in the shipped code until this section lands.
 
-Section 23 (Integration check scope: path equivalence, stalled checks and guest locks) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+Section 23 (Integration check scope: path equivalence, stalled checks and guest locks) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case. Note: the underlying fixes landed in section 23 (`695fe1b40` and `4c58042dd`), and this section remains open as section 23's spiral-detector stop obligation (`section_commit_gate.py`) for independent follow-up verification and closure.
 
 - [ ] Indirect target-dependent Make flags still collide
   - P2, round pass at `194cc3cfb`, `scripts/overnight/receipts.py:397-407`
@@ -3100,4 +3129,3 @@ Section 23 (Integration check scope: path equivalence, stalled checks and guest 
   - Recommendation: Compute and validate the historical index digest before launching the reviewer, or route a failed lookup through the incomplete-pass finalization path without issuing a credited receipt. Assert that a failed lookup cannot leave a completed review without its terminal notification.
 
 ---
-
