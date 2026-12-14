@@ -860,9 +860,33 @@ uint64_t task_publish_gen(void)
     return __atomic_load_n(&g_task_pub_gen, __ATOMIC_ACQUIRE);
 }
 
+void task_create_txn_arm_nt(int32_t caller_handle, void *caller_po, void *inherited_filter)
+{
+    struct thread *cthr = thread_current();
+    if (!cthr)
+        return;
+    cthr->create_txn.slot               = 0u;
+    cthr->create_txn.caller_handle      = caller_handle;
+    cthr->create_txn.caller_po          = caller_po;
+    cthr->create_txn.kstack             = (uint8_t *)0;
+    cthr->create_txn.token              = (void *)0;
+    cthr->create_txn.filter             = inherited_filter;
+    cthr->create_txn.cr3                = 0;
+    cthr->create_txn.job_joined         = 0u;
+    cthr->create_txn.quota_inited       = 0u;
+    cthr->create_txn.unveil_inited      = 0u;
+    cthr->create_txn.ht_inited          = 0u;
+    cthr->create_txn.ob_proc_registered = 0u;
+    cthr->create_txn.ob_thr_registered  = 0u;
+    cthr->create_txn.filter_attached    = 0u;
+    __atomic_store_n(&cthr->create_txn.active, 1u, __ATOMIC_RELEASE);
+}
+
 /* Exclusively reserve an unpublished task slot across all task/fork
  * constructors AND bind thr->create_txn.active = 1 under g_task_slot_lock so
- * no preemption window exists between reserving a slot and owning its txn. */
+ * no preemption window exists between reserving a slot and owning its txn.
+ * Preserves pre-armed NT caller handle/po/filter when active was set by
+ * task_create_txn_arm_nt(). */
 static int task_reserve_slot(void *init_token, void *init_filter)
 {
     struct thread *cthr = thread_current();
@@ -875,10 +899,17 @@ static int task_reserve_slot(void *init_token, void *init_filter)
             !__atomic_load_n(&tasks[pid].published, __ATOMIC_ACQUIRE)) {
             s_task_slot_reserved[pid] = 1u;
             if (cthr) {
+                uint8_t pre_armed = __atomic_load_n(&cthr->create_txn.active, __ATOMIC_ACQUIRE);
+                if (!pre_armed) {
+                    cthr->create_txn.caller_handle = INVALID_HANDLE_VALUE;
+                    cthr->create_txn.caller_po     = (void *)0;
+                    cthr->create_txn.filter        = init_filter;
+                } else if (init_filter) {
+                    cthr->create_txn.filter        = init_filter;
+                }
                 cthr->create_txn.slot               = pid;
                 cthr->create_txn.kstack             = (uint8_t *)0;
                 cthr->create_txn.token              = init_token;
-                cthr->create_txn.filter             = init_filter;
                 cthr->create_txn.cr3                = 0;
                 cthr->create_txn.job_joined         = 0u;
                 cthr->create_txn.quota_inited       = 0u;
@@ -886,6 +917,7 @@ static int task_reserve_slot(void *init_token, void *init_filter)
                 cthr->create_txn.ht_inited          = 0u;
                 cthr->create_txn.ob_proc_registered = 0u;
                 cthr->create_txn.ob_thr_registered  = 0u;
+                cthr->create_txn.filter_attached    = 0u;
                 __atomic_store_n(&cthr->create_txn.active, 1u, __ATOMIC_RELEASE);
             }
             spin_unlock_irqrestore(&g_task_slot_lock, rflags);
@@ -910,11 +942,13 @@ void task_abort_create_txn(struct thread *thr)
 {
     uint64_t abort_irq;
     uint32_t pid;
+    int32_t caller_handle;
+    void *caller_po;
     uint8_t *kstack;
     void *tok, *flt;
     uintptr_t cr3;
     uint8_t job_joined, quota_inited, unveil_inited, ht_inited;
-    uint8_t ob_proc_reg, ob_thr_reg;
+    uint8_t ob_proc_reg, ob_thr_reg, flt_attached;
 
     if (!thr)
         return;
@@ -929,6 +963,8 @@ void task_abort_create_txn(struct thread *thr)
     }
 
     pid           = thr->create_txn.slot;
+    caller_handle = thr->create_txn.caller_handle;
+    caller_po     = thr->create_txn.caller_po;
     kstack        = thr->create_txn.kstack;
     tok           = thr->create_txn.token;
     flt           = thr->create_txn.filter;
@@ -939,7 +975,11 @@ void task_abort_create_txn(struct thread *thr)
     ht_inited     = thr->create_txn.ht_inited;
     ob_proc_reg   = thr->create_txn.ob_proc_registered;
     ob_thr_reg    = thr->create_txn.ob_thr_registered;
+    flt_attached  = thr->create_txn.filter_attached;
 
+    thr->create_txn.slot               = 0u;
+    thr->create_txn.caller_handle      = INVALID_HANDLE_VALUE;
+    thr->create_txn.caller_po          = (void *)0;
     thr->create_txn.kstack             = (uint8_t *)0;
     thr->create_txn.token              = (void *)0;
     thr->create_txn.filter             = (void *)0;
@@ -950,12 +990,17 @@ void task_abort_create_txn(struct thread *thr)
     thr->create_txn.ht_inited          = 0u;
     thr->create_txn.ob_proc_registered = 0u;
     thr->create_txn.ob_thr_registered  = 0u;
+    thr->create_txn.filter_attached    = 0u;
 
     if (pid != 0u && pid < TASK_MAX) {
         if (ob_thr_reg)
             ob_thread_mark_dead(pid, 0u);
         if (ob_proc_reg)
-            ob_process_mark_dead(pid);
+            ob_process_abort_unpublished(&tasks[pid]);
+        if (flt_attached) {
+            syscall_filter_task_teardown(&tasks[pid]);
+            flt = (void *)0;
+        }
         if (cr3) {
             vmm_destroy_user_pml4(cr3);
             tasks[pid].cr3 = 0;
@@ -972,10 +1017,15 @@ void task_abort_create_txn(struct thread *thr)
             ob_job_detach_task(&tasks[pid]);
         if (tok)
             PsDereferencePrimaryToken((ACCESS_TOKEN *)tok);
-        if (flt)
-            kfree(flt);
         task_release_reserved_slot(pid);
     }
+
+    if (flt)
+        kfree(flt);
+    if (caller_handle != INVALID_HANDLE_VALUE && thr->parent_task < TASK_MAX)
+        ObpFreeHandle(&tasks[thr->parent_task].handle_table, caller_handle);
+    if (caller_po)
+        ObDereferenceObject(caller_po);
 
     __atomic_store_n(&thr->create_txn.active, 0u, __ATOMIC_RELEASE);
     local_irq_restore(abort_irq);
@@ -984,10 +1034,16 @@ void task_abort_create_txn(struct thread *thr)
 static void task_publish_slot(uint32_t pid, uint32_t parent_pid_for_pgid)
 {
     struct thread *cur_thr = thread_current();
+    void *drop_po = (void *)0;
     uint64_t sf, jf;
     spin_lock_irqsave(&g_task_slot_lock, &sf);
-    if (cur_thr)
+    if (cur_thr) {
+        drop_po = cur_thr->create_txn.caller_po;
+        cur_thr->create_txn.caller_po = (void *)0;
+        cur_thr->create_txn.caller_handle = INVALID_HANDLE_VALUE;
+        cur_thr->create_txn.filter = (void *)0;
         __atomic_store_n(&cur_thr->create_txn.active, 0u, __ATOMIC_RELEASE);
+    }
     jf = pgroup_jobctl_lock();
     tasks[pid].pgid = tasks[parent_pid_for_pgid].pgid;
     tasks[pid].sid  = tasks[parent_pid_for_pgid].sid;
@@ -999,6 +1055,8 @@ static void task_publish_slot(uint32_t pid, uint32_t parent_pid_for_pgid)
     __atomic_fetch_add(&g_task_pub_gen, 1ULL, __ATOMIC_RELEASE);
     pgroup_jobctl_unlock(jf);
     spin_unlock_irqrestore(&g_task_slot_lock, sf);
+    if (drop_po)
+        ObDereferenceObject(drop_po);
 }
 
 static int task_create_internal(task_entry_t entry, const char *name,
@@ -1018,14 +1076,17 @@ static int task_create_internal(task_entry_t entry, const char *name,
     if (task_inherit_primary_token(current_task, &inherited_token) < 0) {
         klog(LOG_ERROR, "sched",
              "task_create: primary-token inheritance failed; failing closed");
+        task_abort_create_txn(thread_current());
         return -1;
     }
 
-    slot = task_reserve_slot(inherited_token, (void *)0);
+    slot = task_reserve_slot(inherited_token,
+                             nt_opts ? (void *)nt_opts->inherited_filter : (void *)0);
     if (slot < 0) {
         klog(LOG_ERROR, "sched", "task_create: max tasks reached");
         if (inherited_token)
             PsDereferencePrimaryToken(inherited_token);
+        task_abort_create_txn(thread_current());
         return -1;
     }
     pid = (uint32_t)slot;
@@ -1071,34 +1132,48 @@ static int task_create_internal(task_entry_t entry, const char *name,
      * new process from the system defaults). Reset rather than copy, so a
      * recycled slot cannot present the dead tenant's working-set caps. */
     quota_policy_reset(&tasks[pid]);
-    if (ob_job_fork_inherit(&tasks[pid], &tasks[current_task]) != 0) {
-        klog(LOG_ERROR, "sched",
-             "task_create: job inheritance rejected (terminated/at-limit); failing closed");
-        task_abort_create_txn(thread_current());
-        return -1;
+    {
+        uint64_t step_irq = local_irq_save();
+        int jrc = ob_job_fork_inherit(&tasks[pid], &tasks[current_task]);
+        if (jrc == 0 && thread_current())
+            thread_current()->create_txn.job_joined = 1u;
+        local_irq_restore(step_irq);
+        if (jrc != 0) {
+            klog(LOG_ERROR, "sched",
+                 "task_create: job inheritance rejected (terminated/at-limit); failing closed");
+            task_abort_create_txn(thread_current());
+            return -1;
+        }
     }
-    if (thread_current())
-        thread_current()->create_txn.job_joined = 1u;
     /* Fail closed -- an unaccounted process is an unenforced limit. */
-    if (quota_task_init(&tasks[pid], inherited_token) != STATUS_SUCCESS) {
-        klog(LOG_ERROR, "sched", "task_create: quota block allocation failed");
-        task_abort_create_txn(thread_current());
-        return -1;
+    {
+        uint64_t step_irq = local_irq_save();
+        NTSTATUS qst = quota_task_init(&tasks[pid], inherited_token);
+        if (qst == STATUS_SUCCESS && thread_current())
+            thread_current()->create_txn.quota_inited = 1u;
+        local_irq_restore(step_irq);
+        if (qst != STATUS_SUCCESS) {
+            klog(LOG_ERROR, "sched", "task_create: quota block allocation failed");
+            task_abort_create_txn(thread_current());
+            return -1;
+        }
     }
-    if (thread_current())
-        thread_current()->create_txn.quota_inited = 1u;
 
     /* Guarded kernel stack at its direct-map address (kstack.h). Refuse
      * rather than run a task on an unguarded stack: a silent overflow corrupts
      * whatever sits below it, while a refused task_create is visible. */
-    stack = task_kstack_alloc();
-    if (!stack) {
-        klog(LOG_ERROR, "sched", "task_create: cannot allocate a guarded kernel stack");
-        task_abort_create_txn(thread_current());
-        return -1;
+    {
+        uint64_t step_irq = local_irq_save();
+        stack = task_kstack_alloc();
+        if (stack && thread_current())
+            thread_current()->create_txn.kstack = stack;
+        local_irq_restore(step_irq);
+        if (!stack) {
+            klog(LOG_ERROR, "sched", "task_create: cannot allocate a guarded kernel stack");
+            task_abort_create_txn(thread_current());
+            return -1;
+        }
     }
-    if (thread_current())
-        thread_current()->create_txn.kstack = stack;
 
     /* Set up initial stack as a full interrupt frame so the ISR stub can
      * iretq into task_wrapper on the first preemptive switch.
@@ -1249,12 +1324,17 @@ static int task_create_internal(task_entry_t entry, const char *name,
      * dup's reference (NULL only pre-SRM-init, tolerated for KernelMode). */
     tasks[pid].token = inherited_token;
     signal_init_task(&tasks[pid].signals);
-    if (ob_handle_table_init(&tasks[pid].handle_table) != 0) {
-        task_abort_create_txn(thread_current());
-        return -1;
+    {
+        uint64_t step_irq = local_irq_save();
+        int htrc = ob_handle_table_init(&tasks[pid].handle_table);
+        if (htrc == 0 && thread_current())
+            thread_current()->create_txn.ht_inited = 1u;
+        local_irq_restore(step_irq);
+        if (htrc != 0) {
+            task_abort_create_txn(thread_current());
+            return -1;
+        }
     }
-    if (thread_current())
-        thread_current()->create_txn.ht_inited = 1u;
     /* Every constructor resets the capture fields, matching
      * TASK_UTEST_REPORT_RESET's pattern, then arms them for THIS task
      * (owner=self) when requested -- both BEFORE num_tasks++ publishes
@@ -1313,36 +1393,56 @@ static int task_create_internal(task_entry_t entry, const char *name,
      * task_publish_slot() makes the PID visible, so a failure never exposes or
      * leaks a task slot and never redirects an interleaved open. */
     if (nt_opts) {
-        if (pledge_unveil_inherit(&tasks[pid], &tasks[current_task]) != 0) {
-            task_abort_create_txn(thread_current());
-            return -1;
+        {
+            uint64_t step_irq = local_irq_save();
+            int urc = pledge_unveil_inherit(&tasks[pid], &tasks[current_task]);
+            if (urc == 0 && thread_current())
+                thread_current()->create_txn.unveil_inited = 1u;
+            local_irq_restore(step_irq);
+            if (urc != 0) {
+                task_abort_create_txn(thread_current());
+                return -1;
+            }
         }
-        if (thread_current())
-            thread_current()->create_txn.unveil_inited = 1u;
         if (nt_opts->inherit_handles &&
             ob_handle_table_inherit_strict(&tasks[current_task].handle_table,
                                            &tasks[pid].handle_table) < 0) {
             task_abort_create_txn(thread_current());
             return -1;
         }
-        if (nt_opts->inherited_filter)
+        if (nt_opts->inherited_filter) {
+            uint64_t step_irq = local_irq_save();
             syscall_filter_attach(&tasks[pid], nt_opts->inherited_filter);
+            if (thread_current()) {
+                thread_current()->create_txn.filter_attached = 1u;
+                thread_current()->create_txn.filter = (void *)0;
+            }
+            local_irq_restore(step_irq);
+        }
         tasks[pid].nt_auto_reap = 1;
         if (nt_opts->prealloc_po) {
+            uint64_t step_irq = local_irq_save();
             ob_process_attach(&tasks[pid], nt_opts->prealloc_po);
             if (thread_current())
                 thread_current()->create_txn.ob_proc_registered = 1u;
+            local_irq_restore(step_irq);
         }
     } else {
         /* Bind canonical PROCESS_OBJECT BEFORE publication so an intervening
          * NtOpenProcess can never install a competing fallback object. */
+        uint64_t step_irq = local_irq_save();
         ob_process_create(&tasks[pid]);
         if (thread_current())
             thread_current()->create_txn.ob_proc_registered = 1u;
+        local_irq_restore(step_irq);
     }
-    ob_thread_create(&tasks[pid].threads[0], pid);
-    if (thread_current())
-        thread_current()->create_txn.ob_thr_registered = 1u;
+    {
+        uint64_t step_irq = local_irq_save();
+        ob_thread_create(&tasks[pid].threads[0], pid);
+        if (thread_current())
+            thread_current()->create_txn.ob_thr_registered = 1u;
+        local_irq_restore(step_irq);
+    }
 
     /* Publish the completed slot atomically under slot + job-control locks. */
     task_publish_slot(pid, current_task);
@@ -2789,15 +2889,20 @@ static int task_fork_held(struct interrupt_frame *frame, const struct vm_space *
      * token/filter to release (like the stack-alloc paths below) -- a fork child
      * must never escape the parent's restrictions by starting unrestricted.
      * Runs before task_publish_slot() publishes the child. */
-    if (pledge_unveil_inherit(&tasks[child_pid], &tasks[parent_pid_val]) != 0) {
-        klog(LOG_ERROR, "sched",
-             "task_fork: pledge/unveil inheritance OOM; failing fork closed");
-        task_abort_create_txn(thread_current());
-        TASK_UTEST_FORK_DONE(parent_pid_val, fork_registered);
-        return -1;
+    {
+        uint64_t step_irq = local_irq_save();
+        int urc = pledge_unveil_inherit(&tasks[child_pid], &tasks[parent_pid_val]);
+        if (urc == 0 && thread_current())
+            thread_current()->create_txn.unveil_inited = 1u;
+        local_irq_restore(step_irq);
+        if (urc != 0) {
+            klog(LOG_ERROR, "sched",
+                 "task_fork: pledge/unveil inheritance OOM; failing fork closed");
+            task_abort_create_txn(thread_current());
+            TASK_UTEST_FORK_DONE(parent_pid_val, fork_registered);
+            return -1;
+        }
     }
-    if (thread_current())
-        thread_current()->create_txn.unveil_inited = 1u;
 
     /* The child's PID must be set BEFORE job inheritance: ob_job_assign records
      * child->pid into the job's member array, and a fresh/reused slot still
@@ -2856,55 +2961,75 @@ static int task_fork_held(struct interrupt_frame *frame, const struct vm_space *
      * limit or job-wide termination. Fails the fork CLOSED if the parent's job
      * is terminated or at capacity. Rolled back (ob_job_detach_task) on every
      * later fork-failure path, symmetric with pledge/unveil. */
-    if (ob_job_fork_inherit(&tasks[child_pid], &tasks[parent_pid_val]) != 0) {
-        klog(LOG_ERROR, "sched",
-             "task_fork: job inheritance rejected (terminated/at-limit); "
-             "failing fork closed");
-        task_abort_create_txn(thread_current());
-        TASK_UTEST_FORK_DONE(parent_pid_val, fork_registered);
-        return -1;
+    {
+        uint64_t step_irq = local_irq_save();
+        int jrc = ob_job_fork_inherit(&tasks[child_pid], &tasks[parent_pid_val]);
+        if (jrc == 0 && thread_current())
+            thread_current()->create_txn.job_joined = 1u;
+        local_irq_restore(step_irq);
+        if (jrc != 0) {
+            klog(LOG_ERROR, "sched",
+                 "task_fork: job inheritance rejected (terminated/at-limit); "
+                 "failing fork closed");
+            task_abort_create_txn(thread_current());
+            TASK_UTEST_FORK_DONE(parent_pid_val, fork_registered);
+            return -1;
+        }
     }
-    if (thread_current())
-        thread_current()->create_txn.job_joined = 1u;
 
     /* The child gets its OWN process block but SHARES its parent's user block,
      * so forking cannot multiply a user's budget. Rolled back on every later
      * fork-failure path. */
-    if (quota_task_init(&tasks[child_pid], inherited_token) != STATUS_SUCCESS) {
-        klog(LOG_ERROR, "sched", "task_fork: quota block allocation failed");
-        task_abort_create_txn(thread_current());
-        TASK_UTEST_FORK_DONE(parent_pid_val, fork_registered);
-        return -1;
+    {
+        uint64_t step_irq = local_irq_save();
+        NTSTATUS qst = quota_task_init(&tasks[child_pid], inherited_token);
+        if (qst == STATUS_SUCCESS && thread_current())
+            thread_current()->create_txn.quota_inited = 1u;
+        local_irq_restore(step_irq);
+        if (qst != STATUS_SUCCESS) {
+            klog(LOG_ERROR, "sched", "task_fork: quota block allocation failed");
+            task_abort_create_txn(thread_current());
+            TASK_UTEST_FORK_DONE(parent_pid_val, fork_registered);
+            return -1;
+        }
     }
-    if (thread_current())
-        thread_current()->create_txn.quota_inited = 1u;
 
     /* Allocate kernel stack for child */
-    kstack = task_kstack_alloc();
-    if (!kstack) {
-        klog(LOG_ERROR, "sched", "task_fork: cannot allocate kernel stack");
-        task_abort_create_txn(thread_current());
-        TASK_UTEST_FORK_DONE(parent_pid_val, fork_registered);
-        return -1;
+    {
+        uint64_t step_irq = local_irq_save();
+        kstack = task_kstack_alloc();
+        if (kstack && thread_current())
+            thread_current()->create_txn.kstack = kstack;
+        local_irq_restore(step_irq);
+        if (!kstack) {
+            klog(LOG_ERROR, "sched", "task_fork: cannot allocate kernel stack");
+            task_abort_create_txn(thread_current());
+            TASK_UTEST_FORK_DONE(parent_pid_val, fork_registered);
+            return -1;
+        }
     }
-    if (thread_current())
-        thread_current()->create_txn.kstack = kstack;
 
     /* The child's address space: a copy of every page the parent owns, at the
      * same addresses, so the child's RIP, RSP and every pointer in the copy
      * stay valid. Built before task_publish_slot() publishes the child, which
      * cannot be rolled back. */
-    root = fork_address_space(tasks[parent_pid_val].cr3, memory);
-    if (!root) {
-        klog(LOG_ERROR, "sched", "task_fork: cannot copy PID %u's address space",
-             (uint64_t)parent_pid_val);
-        task_abort_create_txn(thread_current());
-        TASK_UTEST_FORK_DONE(parent_pid_val, fork_registered);
-        return -1;
+    {
+        uint64_t step_irq = local_irq_save();
+        root = fork_address_space(tasks[parent_pid_val].cr3, memory);
+        if (root) {
+            tasks[child_pid].cr3 = root;
+            if (thread_current())
+                thread_current()->create_txn.cr3 = root;
+        }
+        local_irq_restore(step_irq);
+        if (!root) {
+            klog(LOG_ERROR, "sched", "task_fork: cannot copy PID %u's address space",
+                 (uint64_t)parent_pid_val);
+            task_abort_create_txn(thread_current());
+            TASK_UTEST_FORK_DONE(parent_pid_val, fork_registered);
+            return -1;
+        }
     }
-    tasks[child_pid].cr3 = root;
-    if (thread_current())
-        thread_current()->create_txn.cr3 = root;
 
     /* NOTE: fork does NOT copy the parent environment into the child here. A
      * naive env_copy in this window blocks on the parent's environ_lock (a
@@ -3027,14 +3152,19 @@ static int task_fork_held(struct interrupt_frame *frame, const struct vm_space *
      * the parent will reclaim it. A child that copied the pointer would free a
      * stack its parent is still scheduled on. */
     tasks[child_pid].stack_pending_free = (uint8_t *)0;
-    if (ob_handle_table_init(&tasks[child_pid].handle_table) != 0) {
-        klog(LOG_ERROR, "sched", "task_fork: handle table init failed");
-        task_abort_create_txn(thread_current());
-        TASK_UTEST_FORK_DONE(parent_pid_val, fork_registered);
-        return -1;
+    {
+        uint64_t step_irq = local_irq_save();
+        int htrc = ob_handle_table_init(&tasks[child_pid].handle_table);
+        if (htrc == 0 && thread_current())
+            thread_current()->create_txn.ht_inited = 1u;
+        local_irq_restore(step_irq);
+        if (htrc != 0) {
+            klog(LOG_ERROR, "sched", "task_fork: handle table init failed");
+            task_abort_create_txn(thread_current());
+            TASK_UTEST_FORK_DONE(parent_pid_val, fork_registered);
+            return -1;
+        }
     }
-    if (thread_current())
-        thread_current()->create_txn.ht_inited = 1u;
     /* PEB, TEBs and TLS are pages of the copy, at the parent's addresses; the
      * section views are not copied. */
     tasks[child_pid].next_section_view_va = 0;
@@ -3065,8 +3195,15 @@ static int task_fork_held(struct interrupt_frame *frame, const struct vm_space *
      * schedulable. */
     tasks[child_pid].syscall_filter = (struct syscall_filter *)0;
     tasks[child_pid].syscall_filter_counted = 0;
-    if (inherited_filter)
+    if (inherited_filter) {
+        uint64_t step_irq = local_irq_save();
         syscall_filter_attach(&tasks[child_pid], inherited_filter);
+        if (thread_current()) {
+            thread_current()->create_txn.filter_attached = 1u;
+            thread_current()->create_txn.filter = (void *)0;
+        }
+        local_irq_restore(step_irq);
+    }
 
     /* Primary token slot: explicit assignment doubles as the stale-slot reset
      * (a prior tenant's token pointer must never survive into a reused slot).
@@ -3096,12 +3233,20 @@ static int task_fork_held(struct interrupt_frame *frame, const struct vm_space *
 
     /* Register forked process and main thread with Object Manager BEFORE
      * task_publish_slot() makes the PID visible to NtOpenProcess. */
-    ob_process_create(&tasks[child_pid]);
-    if (thread_current())
-        thread_current()->create_txn.ob_proc_registered = 1u;
-    ob_thread_create(&tasks[child_pid].threads[0], child_pid);
-    if (thread_current())
-        thread_current()->create_txn.ob_thr_registered = 1u;
+    {
+        uint64_t step_irq = local_irq_save();
+        ob_process_create(&tasks[child_pid]);
+        if (thread_current())
+            thread_current()->create_txn.ob_proc_registered = 1u;
+        local_irq_restore(step_irq);
+    }
+    {
+        uint64_t step_irq = local_irq_save();
+        ob_thread_create(&tasks[child_pid].threads[0], child_pid);
+        if (thread_current())
+            thread_current()->create_txn.ob_thr_registered = 1u;
+        local_irq_restore(step_irq);
+    }
 
     /* Publish the completed fork slot atomically under slot + job-control locks. */
     task_publish_slot(child_pid, parent_pid_val);

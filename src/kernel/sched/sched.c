@@ -680,10 +680,10 @@ void sched_wait_sub_detach_all(struct thread *thr)
         }
     }
 
-    local_irq_restore(outer_irq);
-
     if (subs && is_heap)
         kfree(subs);
+
+    local_irq_restore(outer_irq);
 }
 
 void sched_wait_timeout_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)

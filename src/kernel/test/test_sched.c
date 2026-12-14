@@ -3995,6 +3995,33 @@ static void test_sched_sem_fifo_overflow_and_waitall_restore(void)
         TEST_ASSERT_EQ(sem_value(&cs), 1, "semaphore count stayed at MaximumCount=1");
     }
 
+    /* Verify pre-existing permit captured when attached before deadline is set,
+     * and post-deadline permit is rejected once deadline passes. */
+    {
+        semaphore_t pre_s;
+        struct thread pre_thr;
+        struct sched_wait_sub pre_sub;
+        uint64_t past_dl;
+        memset(&pre_thr, 0, sizeof(pre_thr));
+        memset(&pre_sub, 0, sizeof(pre_sub));
+        sem_init(&pre_s, "pre_ready_sem", 1);
+        pre_thr.wait_deadline_ns = 0ULL; /* attach before deadline published */
+        pre_sub.thr = &pre_thr;
+        sem_sub_attach(&pre_s, &pre_sub);
+        TEST_ASSERT_EQ(pre_sub.sem_eligible, 1u,
+                       "pre-existing semaphore permit captured at attach before deadline");
+        past_dl = uptime_ns() - 1ULL;
+        __atomic_store_n(&pre_thr.wait_deadline_ns, past_dl, __ATOMIC_RELEASE);
+        sem_signal(&pre_s); /* post-deadline release must not add eligibility */
+        TEST_ASSERT_EQ(pre_sub.sem_eligible, 1u,
+                       "post-deadline semaphore release did not inflate sem_eligible");
+        TEST_ASSERT_EQ(sem_trywait_before_sub(&pre_s, &pre_sub, past_dl), 1,
+                       "pre-existing permit still consumable after deadline");
+        TEST_ASSERT_EQ(sem_trywait_before_sub(&pre_s, &pre_sub, past_dl), 0,
+                       "post-deadline permit rejected");
+        sem_sub_detach(&pre_s, &pre_sub);
+    }
+
     /* Real NtWaitForMultipleObjects(WaitAll) with ready auto-reset event +
      * unready semaphore: must return STATUS_TIMEOUT and leave the auto-reset
      * event STILL signalled (zero provisional consumption). */
@@ -4181,6 +4208,29 @@ static void test_sched_process_handle_resolution_and_canonical_obj(void)
                     "NtOpenThreadTokenEx accepted tagged thread-0 handle (not STATUS_INVALID_HANDLE)");
         if (st == STATUS_SUCCESS && h_tok != INVALID_HANDLE_VALUE)
             (void)ssdt_dispatch(SSDT_NtClose, (uint64_t)(uint32_t)h_tok, 0, 0, 0, 0, 0);
+    }
+
+    /* Verify ob_process_abort_unpublished invalidates po->task on an
+     * unpublished task slot so surviving caller handles never alias reuse. */
+    {
+        static struct task fake_unpub;
+        PROCESS_OBJECT *po_unpub;
+        memset(&fake_unpub, 0, sizeof(fake_unpub));
+        fake_unpub.pid = TASK_MAX - 1u;
+        fake_unpub.published = 0u;
+        po_unpub = ob_process_get_or_create(&fake_unpub);
+        TEST_ASSERT(po_unpub != (PROCESS_OBJECT *)0,
+                    "created canonical PROCESS_OBJECT for unpublished test slot");
+        if (po_unpub) {
+            TEST_ASSERT(fake_unpub.ob_process_obj == po_unpub,
+                        "unpublished task bound canonical PROCESS_OBJECT");
+            ob_process_abort_unpublished(&fake_unpub);
+            TEST_ASSERT(fake_unpub.ob_process_obj == (void *)0,
+                        "abort_unpublished cleared task->ob_process_obj");
+            TEST_ASSERT(po_unpub->task == (struct task *)0,
+                        "abort_unpublished invalidated po->task against slot reuse");
+            ObDereferenceObject(po_unpub); /* drop test reference */
+        }
     }
 
     /* Non-process OB handle and closed OB handle both rejected */

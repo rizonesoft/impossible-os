@@ -797,29 +797,30 @@ static void wait_commit_abandoned(void *body, const OBJECT_TYPE *type)
         ((MUTEX_OBJECT *)body)->abandoned = 0;
 }
 
-/* Drop the Phase-A pins on the first n bodies */
-static void wait_unpin(void **bodies, uint32_t n)
-{
-    uint32_t i;
-    for (i = 0; i < n; i++)
-        ObDereferenceObject(bodies[i]);
-}
-
 /* Per-thread monotonic deadline wait helper: uses thr->wait_timer and
  * thr->wait_dpc owned by struct thread (cancelled by sched_thread_retire /
  * sched_task_retire_all on termination). Zero stack timers, zero fixed-size
  * pool exhaustion, zero KeFlushQueuedDpcs() global barrier. */
-static void nt_wait_register_pins(void *const *bodies, uint32_t count)
+/* Atomically pin one object body and record it in thr->wait_pinned_objs with
+ * local IRQs masked so cancellation cannot observe an acquired reference that
+ * retirement cannot discover. */
+static int nt_wait_pin_one(void *body)
 {
     struct thread *thr = thread_current();
-    uint32_t i;
-    if (!thr)
-        return;
-    if (count > 64u)
-        count = 64u;
-    for (i = 0; i < count; i++)
-        thr->wait_pinned_objs[i] = bodies[i];
-    __atomic_store_n(&thr->wait_pinned_count, count, __ATOMIC_RELEASE);
+    uint64_t pf = local_irq_save();
+    if (ObReferenceObjectSafe(body) != 0) {
+        local_irq_restore(pf);
+        return -1;
+    }
+    if (thr) {
+        uint32_t n = __atomic_load_n(&thr->wait_pinned_count, __ATOMIC_ACQUIRE);
+        if (n < 64u) {
+            thr->wait_pinned_objs[n] = body;
+            __atomic_store_n(&thr->wait_pinned_count, n + 1u, __ATOMIC_RELEASE);
+        }
+    }
+    local_irq_restore(pf);
+    return 0;
 }
 
 static void nt_wait_release_pins(void *const *fallback_bodies, uint32_t fallback_count)
@@ -827,15 +828,19 @@ static void nt_wait_release_pins(void *const *fallback_bodies, uint32_t fallback
     struct thread *thr = thread_current();
     uint32_t i;
     if (thr) {
-        uint32_t npins = __atomic_exchange_n(&thr->wait_pinned_count, 0u, __ATOMIC_ACQ_REL);
+        uint64_t pf = local_irq_save();
+        uint32_t npins = __atomic_load_n(&thr->wait_pinned_count, __ATOMIC_ACQUIRE);
         if (npins > 64u)
             npins = 64u;
-        for (i = 0; i < npins; i++) {
-            void *obj = thr->wait_pinned_objs[i];
-            thr->wait_pinned_objs[i] = (void *)0;
+        while (npins > 0u) {
+            void *obj = thr->wait_pinned_objs[npins - 1u];
+            thr->wait_pinned_objs[npins - 1u] = (void *)0;
+            __atomic_store_n(&thr->wait_pinned_count, npins - 1u, __ATOMIC_RELEASE);
             if (obj)
                 ObDereferenceObject(obj);
+            npins--;
         }
+        local_irq_restore(pf);
         return;
     }
     for (i = 0; i < fallback_count; i++)
@@ -1043,10 +1048,9 @@ static NTSTATUS wait_on_handle(HANDLE handle, uint32_t timeout_ms)
      * (ObReferenceObjectSafe returns 0 on success, -1 if the object is
      * already dying). Track the pin in struct thread so remote termination
      * mid-wait releases it cleanly in sched_thread_retire. */
-    if (ObReferenceObjectSafe(body) != 0)
+    if (nt_wait_pin_one(body) != 0)
         return STATUS_INVALID_HANDLE;
 
-    nt_wait_register_pins(&body, 1u);
     status = wait_on_body(body, hdr->type, timeout_ms);
     nt_wait_release_pins(&body, 1u);
     return status;
@@ -1161,23 +1165,22 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
                 }
             }
         }
-        if (!fail && ObReferenceObjectSafe(entry->object) != 0)
+        if (!fail && nt_wait_pin_one(entry->object) != 0)
             fail = STATUS_INVALID_HANDLE;
         if (fail) {
-            wait_unpin(bodies, i);
+            nt_wait_release_pins(bodies, i);
             return fail;
         }
         bodies[i] = entry->object;
         types[i] = OB_HEADER_FROM_BODY(entry->object)->type;
     }
 
-    nt_wait_register_pins(bodies, count);
-
     /* Phase B: subscribe to all selected objects once so signals wake this
      * thread immediately (sub-tick) with zero periodic polling. For finite
-     * waits, compute deadline and attach all subscriptions with local IRQs
-     * masked so every object's initial eligibility is captured atomically at
-     * the deadline-registration boundary (never after delayed preemption). */
+     * waits, attach all subscriptions FIRST while thr->wait_deadline_ns == 0
+     * (capturing every pre-existing semaphore permit regardless of earlier
+     * mutex PI walks), then compute and publish the deadline and arm the
+     * timeout timer with local IRQs masked. */
     {
         struct task *cur = task_current();
         struct thread *thr = thread_current();
@@ -1212,9 +1215,7 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
                 return STATUS_INSUFFICIENT_RESOURCES;
             }
             attach_irq = local_irq_save();
-            if (timeout_ms != 0xFFFFFFFF)
-                deadline = uptime_ns() + (uint64_t)timeout_ms * 1000000ULL;
-            thr->wait_deadline_ns = (timeout_ms != 0xFFFFFFFF) ? deadline : 0ULL;
+            __atomic_store_n(&thr->wait_deadline_ns, 0ULL, __ATOMIC_RELEASE);
             __atomic_store_n(&thr->wait_notified, 0u, __ATOMIC_RELEASE);
             __atomic_store_n(&thr->wait_timed_out, 0u, __ATOMIC_RELEASE);
             __atomic_store_n(&thr->wait_outcome,
@@ -1222,6 +1223,8 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
                              __ATOMIC_RELEASE);
             nt_multi_wait_attach(thr, subs, bodies, types, count);
             if (timeout_ms != 0xFFFFFFFF) {
+                deadline = uptime_ns() + (uint64_t)timeout_ms * 1000000ULL;
+                __atomic_store_n(&thr->wait_deadline_ns, deadline, __ATOMIC_RELEASE);
                 sched_wait_timer_arm(thr, deadline);
                 timer_armed = 1;
             }
@@ -1328,14 +1331,11 @@ static NTSTATUS NtSignalAndWait_handler(uint64_t a1, uint64_t a2, uint64_t a3,
         return STATUS_OBJECT_TYPE_MISMATCH;
     if (wait_type == ObpProcessType && !((PROCESS_OBJECT *)wait_body)->task)
         return STATUS_INVALID_HANDLE;
-    if (ObReferenceObjectSafe(wait_body) != 0)
+    if (nt_wait_pin_one(wait_body) != 0)
         return STATUS_INVALID_HANDLE;
 
     /* Signal the first object */
     sig_entry = ObpLookupHandle(&task_current()->handle_table, signal_h);
-    /* Pin wait_body in thread retirement state so cancelling a blocked
-     * NtSignalAndWait never leaks the wait object's reference. */
-    nt_wait_register_pins(&wait_body, 1u);
 
     if (!sig_entry || !sig_entry->object) {
         nt_wait_release_pins(&wait_body, 1u);

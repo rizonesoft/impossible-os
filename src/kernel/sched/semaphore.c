@@ -90,11 +90,15 @@ void sem_sub_attach(semaphore_t *s, struct sched_wait_sub *sub)
     now = uptime_ns();
     sub->obj  = s;
     sub->kind = SCHED_WAIT_OBJ_SEM;
-    if (s->count > 0 && sub->thr &&
-        (sub->thr->wait_deadline_ns == 0ULL || now < sub->thr->wait_deadline_ns))
-        sub->sem_eligible = (uint32_t)s->count;
-    else
-        sub->sem_eligible = 0u;
+    {
+        uint64_t dl = sub->thr
+            ? __atomic_load_n(&sub->thr->wait_deadline_ns, __ATOMIC_ACQUIRE)
+            : 0ULL;
+        if (s->count > 0 && sub->thr && (dl == 0ULL || now < dl))
+            sub->sem_eligible = (uint32_t)s->count;
+        else
+            sub->sem_eligible = 0u;
+    }
     sub->prev = (struct sched_wait_sub *)0;
     sub->next = s->multi_waiters;
     if (s->multi_waiters)

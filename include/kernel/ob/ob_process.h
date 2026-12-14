@@ -50,3 +50,11 @@ PROCESS_OBJECT *ob_process_get_or_create(struct task *t);
  * freed when all references are released.  Called from task_exit().
  */
 void ob_process_mark_dead(uint32_t pid);
+
+/*
+ * ob_process_abort_unpublished -- unwind an unpublished task's PROCESS_OBJECT
+ * during constructor rollback: unlinks \KernelObjects\Process<PID>, clears
+ * po->task so surviving caller handles never alias a replacement task, and
+ * drops the task's canonical reference.
+ */
+void ob_process_abort_unpublished(struct task *t);

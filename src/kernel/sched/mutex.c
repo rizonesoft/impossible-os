@@ -919,6 +919,8 @@ static int pi_walk_claim_owner(struct pi_walk_state *st, struct thread *thr,
         uint8_t prev_depth = (uint8_t)((cur >> 8u) & 0x7Fu);
         if (prev_prio == prio && depth >= (uint32_t)prev_depth)
             return 0;
+        st->seen[idx] = (uint16_t)(0x8000u | ((depth & 0x7Fu) << 8u) | (prio & 0xFFu));
+        return (depth < (uint32_t)prev_depth) ? 2 : 1;
     }
     st->seen[idx] = (uint16_t)(0x8000u | ((depth & 0x7Fu) << 8u) | (prio & 0xFFu));
     return 1;
@@ -926,12 +928,15 @@ static int pi_walk_claim_owner(struct pi_walk_state *st, struct thread *thr,
 
 static void mutex_propagate_pi_dfs(mutex_t *cur, struct thread *source_thr,
                                    struct pi_walk_state *st, mutex_t **path,
-                                   uint32_t depth, uint32_t max_depth);
+                                   uint32_t depth, uint32_t max_depth,
+                                   int force_deeper);
 
 /* Traverse every live mutex wait of thr (single-mutex blocked_on plus ALL up
  * to 64 WaitAll subscriptions), bounded by reachable owners (st) and effective
  * priority changes so converging DAGs and recursive self-owned WaitAll sets
- * never cause combinatorial expansion. */
+ * never cause combinatorial expansion. When revisited at a strictly shallower
+ * depth (claim == 2), force_deeper lets propagation continue past already-
+ * updated immediate mutexes into the newly unlocked downstream budget. */
 static void mutex_propagate_thread_dfs(struct thread *thr,
                                        struct pi_walk_state *st,
                                        mutex_t **path,
@@ -939,17 +944,21 @@ static void mutex_propagate_thread_dfs(struct thread *thr,
 {
     mutex_t *bm;
     uint32_t idx;
+    int claim;
+    int force_deeper;
 
     if (!thr || depth >= max_depth)
         return;
-    if (!pi_walk_claim_owner(st, thr, depth))
+    claim = pi_walk_claim_owner(st, thr, depth);
+    if (!claim)
         return;
+    force_deeper = (claim == 2);
 
     bm = thr->mutex_blocked_on;
     if (bm) {
         void *body = bm->ob_owner_body;
         if (!body || ObReferenceObjectSafe(body) == 0) {
-            mutex_propagate_pi_dfs(bm, thr, st, path, depth, max_depth);
+            mutex_propagate_pi_dfs(bm, thr, st, path, depth, max_depth, force_deeper);
             if (body)
                 ObDereferenceObject(body);
         }
@@ -978,7 +987,7 @@ static void mutex_propagate_thread_dfs(struct thread *thr,
         if (done)
             break;
         if (sm) {
-            mutex_propagate_pi_dfs(sm, thr, st, path, depth, max_depth);
+            mutex_propagate_pi_dfs(sm, thr, st, path, depth, max_depth, force_deeper);
             if (body)
                 ObDereferenceObject(body);
         }
@@ -987,7 +996,8 @@ static void mutex_propagate_thread_dfs(struct thread *thr,
 
 static void mutex_propagate_pi_dfs(mutex_t *cur, struct thread *source_thr,
                                    struct pi_walk_state *st, mutex_t **path,
-                                   uint32_t depth, uint32_t max_depth)
+                                   uint32_t depth, uint32_t max_depth,
+                                   int force_deeper)
 {
     uint64_t rflags;
     uint32_t i, write_idx = 0;
@@ -1091,7 +1101,7 @@ static void mutex_propagate_pi_dfs(mutex_t *cur, struct thread *source_thr,
 
     spin_unlock_irqrestore(&cur->guard, rflags);
 
-    if (pi_changed && depth + 1u < max_depth) {
+    if ((pi_changed || force_deeper) && depth + 1u < max_depth) {
         struct task *ot = task_get_by_pid(owner_pid);
         if (ot && ot->state != TASK_DEAD && owner_tid < ot->num_threads) {
             struct thread *owner_thr = &ot->threads[owner_tid];
@@ -1113,7 +1123,7 @@ static void mutex_propagate_pi(mutex_t *start, mutex_t *origin, uint32_t max_hop
         max_hops = 8u;
     if (origin && max_hops > 0u)
         path[depth++] = origin;
-    mutex_propagate_pi_dfs(start, (struct thread *)0, &st, path, depth, max_hops);
+    mutex_propagate_pi_dfs(start, (struct thread *)0, &st, path, depth, max_hops, 0);
 }
 
 void mutex_propagate_thread_pi(struct thread *thr, uint32_t max_depth)

@@ -209,13 +209,41 @@ void ob_process_mark_dead(uint32_t pid)
         spin_lock_irqsave(&g_ob_process_lock, &rflags);
         canon = t->ob_process_obj;
         t->ob_process_obj = NULL;
-        /* If the task was never published (aborted private construction), clear
-         * po->task immediately so any surviving caller handle cannot target a
-         * later replacement task reusing this slot. */
-        if (canon && !__atomic_load_n(&t->published, __ATOMIC_ACQUIRE))
-            ((PROCESS_OBJECT *)canon)->task = NULL;
         spin_unlock_irqrestore(&g_ob_process_lock, rflags);
         if (canon)
             ObDereferenceObject(canon);
     }
+}
+
+void ob_process_abort_unpublished(struct task *t)
+{
+    void *body = NULL;
+    void *ko_dir = NULL;
+    void *canon = NULL;
+    char path[64];
+    uint64_t rflags;
+
+    if (!t)
+        return;
+
+    snprintf(path, sizeof(path), "\\KernelObjects\\Process%u", t->pid);
+    if (ObLookupObjectByName(path, ObpProcessType, 0, &body) == 0 && body) {
+        ObMakeTemporaryObject(body);
+        if (ObLookupObjectByName("\\KernelObjects", ObpDirectoryType, 0,
+                                 &ko_dir) == 0 && ko_dir) {
+            ObpRemoveFromDirectory(ko_dir, body);
+            ObDereferenceObject(ko_dir);
+        }
+        ObDereferenceObject(body);
+    }
+
+    spin_lock_irqsave(&g_ob_process_lock, &rflags);
+    canon = t->ob_process_obj;
+    t->ob_process_obj = NULL;
+    if (canon)
+        ((PROCESS_OBJECT *)canon)->task = NULL;
+    spin_unlock_irqrestore(&g_ob_process_lock, rflags);
+
+    if (canon)
+        ObDereferenceObject(canon);
 }

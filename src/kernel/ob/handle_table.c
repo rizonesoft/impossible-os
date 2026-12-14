@@ -15,6 +15,7 @@
 #include "kernel/mm/pmm.h"
 #include "kernel/klog.h"
 #include "kernel/sched/task.h"
+#include "kernel/sched/spinlock.h"
 #include "kernel/nt/nt_types.h"
 #include "kernel/security/generic_mapping.h"
 
@@ -413,6 +414,27 @@ HANDLE_TABLE_ENTRY *ObpLookupHandle(HANDLE_TABLE *table, HANDLE handle)
 
 /* --- ob_handle_table_inherit --------------------------------------------- */
 
+/* Shared accounting + HANDLE INHERIT trace for both best-effort and strict
+ * handle-table inheritance (mirrors ObpAllocateHandle so every later
+ * HANDLE FREE has a matching create-side trace and balanced type counts). */
+static void handle_table_record_inherited(uint32_t idx, void *obj,
+                                          OBJECT_HEADER *hdr)
+{
+    OBJECT_TYPE *mtype;
+
+    hdr->handle_count++;
+    mtype = ob_type_stats_slot(hdr->type);
+    if (mtype) {
+        int32_t cur = atomic_add_fetch_relaxed(&mtype->total_handles, 1);
+        ob_stat_lift_peak(&mtype->peak_handles, cur);
+    }
+    if (g_ob_handle_trace) {
+        klog(LOG_DEBUG, "ob", "HANDLE INHERIT H=0x%x obj=%p type=%s",
+             ((uint64_t)idx * 4), obj,
+             hdr->type && hdr->type->name ? hdr->type->name : "?");
+    }
+}
+
 int ob_handle_table_inherit(HANDLE_TABLE *parent, HANDLE_TABLE *child)
 {
     uint32_t i, count = 0, max_inherit_idx = 0;
@@ -469,32 +491,7 @@ int ob_handle_table_inherit(HANDLE_TABLE *parent, HANDLE_TABLE *child)
         /* Child holds its own reference */
         ObReferenceObject(obj);
         hdr = OB_HEADER_FROM_BODY(obj);
-        hdr->handle_count++;
-
-        /* Mirror ObpAllocateHandle's per-type handle statistics. ObpFreeHandle
-         * decrements type->total_handles for EVERY closed handle, inherited
-         * ones included, so without this bump the signed counter is driven
-         * negative on close and NtQueryObject(ObjectTypesInformation) reports a
-         * bogus huge open-handle count. */
-        {
-            OBJECT_TYPE *mtype = ob_type_stats_slot(hdr->type);
-            if (mtype) {
-                int32_t cur = atomic_add_fetch_relaxed(&mtype->total_handles, 1);
-                ob_stat_lift_peak(&mtype->peak_handles, cur);
-            }
-        }
-
-        /* Handle event tracing (S15): inheritance is a third handle-creation
-         * path (alongside ObpAllocateHandle) -- emit a create-side INHERIT event
-         * so every later HANDLE FREE has a matching create-side trace. No PID:
-         * the child table has no owning-task back-pointer yet (handle-table
-         * owning-task pointer follow-up) and task_current() here is the creator,
-         * not the child owner. */
-        if (g_ob_handle_trace) {
-            klog(LOG_DEBUG, "ob", "HANDLE INHERIT H=0x%x obj=%p type=%s",
-                 ((uint64_t)i * 4), obj,
-                 hdr->type && hdr->type->name ? hdr->type->name : "?");
-        }
+        handle_table_record_inherited(i, obj, hdr);
 
         count++;
     }
@@ -511,9 +508,9 @@ int ob_handle_table_inherit(HANDLE_TABLE *parent, HANDLE_TABLE *child)
 }
 
 /* Strict all-or-fail handle inheritance for private NT process construction:
- * performs a single self-contained copy pass (never delegating to best-effort
- * ob_handle_table_inherit), growing child on demand and unwinding every copied
- * reference on any growth failure. */
+ * pins each parent object via ObReferenceObjectSafe under local_irq_save BEFORE
+ * growing or installing into child, commits accounting + HANDLE INHERIT trace
+ * + entry install indivisibly, and unwinds every copied reference on OOM. */
 int ob_handle_table_inherit_strict(HANDLE_TABLE *parent, HANDLE_TABLE *child)
 {
     uint32_t i, cap;
@@ -524,43 +521,44 @@ int ob_handle_table_inherit_strict(HANDLE_TABLE *parent, HANDLE_TABLE *child)
 
     cap = parent->capacity;
     for (i = 1; i < cap; i++) {
-        void *obj;
-        uint32_t access, attrs;
+        void *obj = (void *)0;
+        uint32_t access = 0, attrs = 0;
         OBJECT_HEADER *hdr;
+        uint64_t pf;
 
-        if (!parent->entries || i >= parent->capacity)
+        pf = local_irq_save();
+        if (!parent->entries || i >= parent->capacity) {
+            local_irq_restore(pf);
             break;
+        }
         obj = parent->entries[i].object;
-        if (!obj)
-            continue;
         attrs = parent->entries[i].attributes;
-        if (!(attrs & OBJ_INHERIT))
-            continue;
         access = parent->entries[i].granted_access;
+        if (!obj || !(attrs & OBJ_INHERIT) || ObReferenceObjectSafe(obj) != 0) {
+            local_irq_restore(pf);
+            continue;
+        }
+        local_irq_restore(pf);
 
         while (child->capacity <= i) {
             if (handle_table_grow(child) < 0) {
+                ObDereferenceObject(obj);
                 ob_handle_table_destroy(child);
                 return -1;
             }
         }
 
+        /* Commit handle accounting, trace, and entry publication indivisibly
+         * with local IRQs masked so cancellation never sees an entry without
+         * its acquired reference and handle_count/total_handles accounting. */
+        pf = local_irq_save();
+        hdr = OB_HEADER_FROM_BODY(obj);
+        handle_table_record_inherited(i, obj, hdr);
         child->entries[i].object         = obj;
         child->entries[i].granted_access = access;
         child->entries[i].attributes     = attrs;
         child->count++;
-
-        ObReferenceObject(obj);
-        hdr = OB_HEADER_FROM_BODY(obj);
-        hdr->handle_count++;
-
-        {
-            OBJECT_TYPE *mtype = ob_type_stats_slot(hdr->type);
-            if (mtype) {
-                int32_t cur = atomic_add_fetch_relaxed(&mtype->total_handles, 1);
-                ob_stat_lift_peak(&mtype->peak_handles, cur);
-            }
-        }
+        local_irq_restore(pf);
         count++;
     }
 

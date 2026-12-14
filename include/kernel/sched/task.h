@@ -374,7 +374,10 @@ struct thread {
         uint8_t  ht_inited;
         uint8_t  ob_proc_registered;
         uint8_t  ob_thr_registered;
+        uint8_t  filter_attached;
         uint32_t slot;
+        int32_t  caller_handle;
+        void    *caller_po;
         uint8_t *kstack;
         void    *token;
         void    *filter;
@@ -2124,6 +2127,7 @@ uint64_t task_publish_gen(void);
 /* Exactly-once unwind of an in-flight private task/fork construction if the
  * constructing thread is terminated before publication. */
 void task_abort_create_txn(struct thread *thr);
+void task_create_txn_arm_nt(int32_t caller_handle, void *caller_po, void *inherited_filter);
 
 void task_reclaim_unpublished_slot(uint32_t pid);
 

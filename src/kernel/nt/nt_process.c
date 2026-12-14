@@ -152,8 +152,14 @@ static NTSTATUS NtCreateProcess_handler(uint64_t a1, uint64_t a2, uint64_t a3,
         po->task = (struct task *)0;
         po->pid  = 0;
 
-        h = ObpAllocateHandle(&task_current()->handle_table,
-                              po, GENERIC_ALL, 0);
+        {
+            uint64_t pf = local_irq_save();
+            h = ObpAllocateHandle(&task_current()->handle_table,
+                                  po, GENERIC_ALL, 0);
+            if (h != INVALID_HANDLE_VALUE)
+                task_create_txn_arm_nt(h, po, inherited_filter);
+            local_irq_restore(pf);
+        }
         if (h == INVALID_HANDLE_VALUE) {
             ObDereferenceObject(po);
             if (inherited_filter)
@@ -161,18 +167,14 @@ static NTSTATUS NtCreateProcess_handler(uint64_t a1, uint64_t a2, uint64_t a3,
             return STATUS_NO_MEMORY;
         }
 
+        /* Ownership of h, po (creation ref), and inherited_filter now lives in
+         * thread_current()->create_txn: task_abort_create_txn() unwinds all
+         * three on any failure or mid-create cancellation, and task_publish_slot()
+         * drops the creation ref on success while leaving h open for the caller. */
         pid = task_create_nt_process("NtProcess", inherit, po, inherited_filter);
-        if (pid < 0) {
-            ObpFreeHandle(&task_current()->handle_table, h);
-            ObDereferenceObject(po);
-            if (inherited_filter)
-                kfree(inherited_filter);
+        if (pid < 0)
             return STATUS_INSUFFICIENT_RESOURCES;
-        }
 
-        /* Drop creation ref; handle table + task->ob_process_obj + namespace
-         * hold their own references. */
-        ObDereferenceObject(po);
         *out_handle = h;
     }
 
