@@ -508,6 +508,19 @@ Add `WM_FLAG_MINIMIZED=0x40`, `WM_FLAG_MAXIMIZED=0x80`, `WM_FLAG_SNAPPED=0x100` 
   - Recommendation: Remove the obsolete 6 px statement and distinguish the completed radius correction from the remaining decoration work.
   - Resolved: updated `§2` item below to note `WM_CORNER_RADIUS == THEME_RADIUS_WINDOW` (8 px) landed in `§1` while the remaining decoration tokens/buttons stay in `§2`.
 
+- [/] Filling an ordinary terminal row hides the first column of every row
+  - P2, reconciliation pass at `42aa2768c`, `src/desktop/terminal.c:55-65`
+  - Recommendation: Distinguish pending wrap at the logical line boundary from a cursor genuinely beyond a narrowed viewport. Keep the viewport anchored and invert the last occupied cell at ordinary widths too. Test exact-width output at 77 and 80 columns, including visibility of the first column on preceding rows.
+  - Resolved: added `term_effective_cursor_col_locked()` clamping pending-wrap `cursor_col >= eff_cols` to `eff_cols - 1` for both horizontal viewport anchoring and single-pass inverted cursor rendering; added 77-col and 80-col exact-fill regressions in `test_desktop.c`.
+- [/] Tab wrapping records a column beyond the logical row boundary
+  - P2, reconciliation pass at `42aa2768c`, `src/desktop/terminal.c:672-686`
+  - Recommendation: Record the effective logical row width when a tab crosses its boundary, rather than the rounded-up tab destination. Add tab, backspace and replacement regressions at aligned and unaligned viewport widths.
+  - Resolved: `terminal_putchar()` `\t` wrap records `eff_cols` (not rounded-up `cursor_col`); added 80-col aligned and 77-col unaligned tab+backspace+replace regressions in `test_desktop.c`.
+- [/] Framebuffer regression cannot distinguish an inverted cursor from an absent cursor
+  - P3, reconciliation pass at `42aa2768c`, `src/kernel/test/test_desktop.c:5084-5118`
+  - Recommendation: Compare sampled pixels against the expected inverted font bitmap for W and M, or assert known glyph and background pixels have exchanged colors in both viewports.
+  - Resolved: asserted cell top-left background pixel `(0, 0)` equals `TERM_FG` (`0xFFCCCCCCu`) alongside `bg_px > 0` (`TERM_BG`) and `fg_px > 0` in both 160-col and 157-col viewports.
+
 ## 2. Window Decorations
 
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome)

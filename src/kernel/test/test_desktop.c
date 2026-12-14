@@ -4987,6 +4987,10 @@ static void test_wm_blit_clip_taskbar_overflow_and_term_resize(void)
         terminal_putchar('X');
         terminal_putchar('Y');
         terminal_putchar('Z');
+        TEST_ASSERT_EQ((uint64_t)terminal_get_view_col_offset(), 0u,
+                       "exact 80-col row leaves horizontal viewport anchored at col 0");
+        TEST_ASSERT_EQ((uint64_t)terminal_buffer_contains("HID"), 1u,
+                       "exact 80-col row keeps col 0 prefix visible");
         terminal_render();
 
         /* Narrow to 638x300 (simulating 640px decorated maximize: 77 cols) */
@@ -5083,7 +5087,9 @@ static void test_wm_blit_clip_taskbar_overflow_and_term_resize(void)
         {
             uint32_t *fb160 = wm_get_framebuffer(ht);
             uint32_t fg_px = 0u, bg_px = 0u, px, py;
+            uint32_t corner_px;
             TEST_ASSERT(fb160 != (uint32_t *)0, "160-col terminal framebuffer valid");
+            corner_px = fb160[(uint64_t)4u * 1296u + (8u + 159u * 8u)];
             for (py = 4u; py < 20u; py++) {
                 for (px = 8u + 159u * 8u; px < 8u + 160u * 8u; px++) {
                     uint32_t clr = fb160[(uint64_t)py * 1296u + px];
@@ -5091,8 +5097,8 @@ static void test_wm_blit_clip_taskbar_overflow_and_term_resize(void)
                     if (clr == 0xFF0C0C0Cu) bg_px++;
                 }
             }
-            TEST_ASSERT(fg_px > 0u && bg_px > 0u,
-                        "160th character at pending-wrap cursor renders inverted glyph (not solid block)");
+            TEST_ASSERT(corner_px == 0xFFCCCCCCu && fg_px > 0u && bg_px > 0u,
+                        "160th char at pending-wrap cursor renders inverted (bg=TERM_FG, glyph=TERM_BG)");
         }
         wm_resize_window(ht, 1272u, 328u); /* narrow to 157 cols */
         terminal_putchar('\b');
@@ -5105,8 +5111,10 @@ static void test_wm_blit_clip_taskbar_overflow_and_term_resize(void)
             int col_off157 = terminal_get_view_col_offset();
             int vis159 = 159 - col_off157;
             uint32_t fg_px = 0u, bg_px = 0u, px, py;
+            uint32_t corner_px;
             TEST_ASSERT(fb157 != (uint32_t *)0 && vis159 >= 0 && vis159 < 157,
                         "narrowed 160th column maps inside 157-col viewport");
+            corner_px = fb157[(uint64_t)4u * 1272u + (8u + (uint32_t)vis159 * 8u)];
             for (py = 4u; py < 20u; py++) {
                 for (px = 8u + (uint32_t)vis159 * 8u; px < 8u + (uint32_t)(vis159 + 1) * 8u; px++) {
                     uint32_t clr = fb157[(uint64_t)py * 1272u + px];
@@ -5114,9 +5122,52 @@ static void test_wm_blit_clip_taskbar_overflow_and_term_resize(void)
                     if (clr == 0xFF0C0C0Cu) bg_px++;
                 }
             }
-            TEST_ASSERT(fg_px > 0u && bg_px > 0u,
-                        "narrowed 160th replacement glyph stays legible under pending-wrap cursor");
+            TEST_ASSERT(corner_px == 0xFFCCCCCCu && fg_px > 0u && bg_px > 0u,
+                        "narrowed 160th replacement renders inverted (bg=TERM_FG, glyph=TERM_BG)");
         }
+
+        /* Exact 77-col row + tab-wrap backspace at both 80-col (aligned) and
+         * 77-col (unaligned) viewports: col 0 stays visible on preceding rows,
+         * and tab wrap records logical row width (80 / 77), never rounded-up 84 / 80. */
+        terminal_test_bind_window(ht, gen);
+        wm_resize_window(ht, 656u, 328u); /* 80x20 */
+        terminal_putchar('R');
+        terminal_putchar('\n');
+        for (k = 0; k < 80; k++)
+            terminal_putchar('b');
+        TEST_ASSERT_EQ((uint64_t)terminal_get_view_col_offset(), 0u,
+                       "80-col full row keeps col 0 anchored");
+        TEST_ASSERT_EQ((uint64_t)terminal_buffer_contains("R"), 1u,
+                       "preceding row col 0 remains visible when current row fills 80 cols");
+        terminal_putchar('\t'); /* wraps to row 2 col 0 with wrap_col == 80 */
+        terminal_putchar('\b'); /* returns to row 1 col 79 */
+        terminal_putchar('E');  /* replaces row 1 col 79 */
+        TEST_ASSERT_EQ((uint64_t)terminal_get_buffer(buf, (int)sizeof(buf)),
+                       (uint64_t)(TERM_ROWS * TERM_COLS),
+                       "read buffer after 80-col tab+backspace+replace");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)buf[1 * TERM_COLS + 79], (uint64_t)(uint8_t)'E',
+                       "80-col tab wrap + backspace replaces col 79 (not col 83)");
+
+        terminal_test_bind_window(ht, gen);
+        wm_resize_window(ht, 638u, 300u); /* 77-col unaligned */
+        terminal_putchar('U');
+        terminal_putchar('\n');
+        for (k = 0; k < 76; k++)
+            terminal_putchar('c');
+        TEST_ASSERT_EQ((uint64_t)terminal_get_view_col_offset(), 0u,
+                       "77-col viewport stays anchored at col 0 before tab");
+        terminal_putchar('\t'); /* from col 76 -> 80 >= 77; wraps with wrap_col == 77 */
+        terminal_putchar('\b'); /* returns to row 1 col 76 */
+        terminal_putchar('F');  /* replaces row 1 col 76 */
+        TEST_ASSERT_EQ((uint64_t)terminal_get_view_col_offset(), 0u,
+                       "77-col exact fill keeps col 0 anchored");
+        TEST_ASSERT_EQ((uint64_t)terminal_buffer_contains("U"), 1u,
+                       "preceding row col 0 stays visible at 77-col exact fill");
+        TEST_ASSERT_EQ((uint64_t)terminal_get_buffer(buf, (int)sizeof(buf)),
+                       (uint64_t)(TERM_ROWS * TERM_COLS),
+                       "read buffer after 77-col tab+backspace+replace");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)buf[1 * TERM_COLS + 76], (uint64_t)(uint8_t)'F',
+                       "77-col tab wrap + backspace replaces col 76 (not col 79)");
         terminal_test_bind_window(ht, gen);
         wm_resize_window(ht, 1040u, 488u); /* restore wide surface before vertical shrink test */
 

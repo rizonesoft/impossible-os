@@ -41,21 +41,42 @@ static uint32_t   term_client_h;
 static int        cursor_row;
 static int        cursor_col;
 
-/* Keep cursor_col visible inside [term_view_col_off, term_view_col_off + cols)
- * so narrowed-viewport edits and the insertion point stay visible before
- * widening, and snap back to 0 when the viewport widens to fit cursor_col.
+/* Return the visible backing column the cursor occupies: when pending wrap at
+ * the logical row boundary (cursor_col >= eff_cols), the cursor sits on the
+ * last occupied column (eff_cols - 1) rather than scrolling an un-narrowed
+ * viewport right by 1 and hiding column 0. Caller MUST hold term_grid_lock. */
+static int term_effective_cursor_col_locked(int cols)
+{
+    int eff_cols = cols;
+    int cur = cursor_col;
+    if (eff_cols < 1)
+        eff_cols = 1;
+    if (eff_cols > TERM_MAX_COLS)
+        eff_cols = TERM_MAX_COLS;
+    if (cursor_row >= 0 && cursor_row < TERM_MAX_ROWS &&
+        (int)term_row_line_cols[cursor_row] > eff_cols)
+        eff_cols = (int)term_row_line_cols[cursor_row];
+    if (eff_cols > TERM_MAX_COLS)
+        eff_cols = TERM_MAX_COLS;
+    if (cur >= eff_cols && cur > 0)
+        cur = eff_cols - 1;
+    if (cur < 0)
+        cur = 0;
+    return cur;
+}
+
+/* Keep the effective cursor column visible inside
+ * [term_view_col_off, term_view_col_off + cols) so narrowed-viewport edits
+ * stay visible before widening while exact-width rows keep col 0 anchored.
  * Caller MUST hold term_grid_lock. */
 static void term_sync_view_col_off_locked(int cols)
 {
-    int cur = cursor_col;
+    int cur;
     if (cols < 1)
         cols = 1;
     if (cols > TERM_MAX_COLS)
         cols = TERM_MAX_COLS;
-    if (cur >= TERM_MAX_COLS)
-        cur = TERM_MAX_COLS - 1;
-    if (cur < 0)
-        cur = 0;
+    cur = term_effective_cursor_col_locked(cols);
     if (cur < cols) {
         term_view_col_off = 0;
     } else if (cur < term_view_col_off) {
@@ -680,7 +701,7 @@ void terminal_putchar(char c)
             if (cursor_col >= eff_cols) {
                 if (cursor_row >= 0 && cursor_row < rows) {
                     term_row_wrapped[cursor_row] = 1u;
-                    term_row_wrap_col[cursor_row] = (uint8_t)(cursor_col > TERM_MAX_COLS ? TERM_MAX_COLS : cursor_col);
+                    term_row_wrap_col[cursor_row] = (uint8_t)(eff_cols > TERM_MAX_COLS ? TERM_MAX_COLS : eff_cols);
                 }
                 cursor_col = 0;
                 cursor_row++;
@@ -697,7 +718,7 @@ void terminal_putchar(char c)
             if (cursor_col >= eff_cols) {
                 if (cursor_row >= 0 && cursor_row < rows) {
                     term_row_wrapped[cursor_row] = 1u;
-                    term_row_wrap_col[cursor_row] = (uint8_t)(cursor_col > TERM_MAX_COLS ? TERM_MAX_COLS : cursor_col);
+                    term_row_wrap_col[cursor_row] = (uint8_t)(eff_cols > TERM_MAX_COLS ? TERM_MAX_COLS : eff_cols);
                 }
                 cursor_col = 0;
                 cursor_row++;
@@ -1030,13 +1051,13 @@ void terminal_render(void)
     cols = term_view_cols;
     col_off = term_view_col_off;
     cur_r = cursor_row;
-    cur_c = cursor_col;
     cw = term_client_w ? term_client_w : TERM_PX_WIDTH;
     ch = term_client_h ? term_client_h : TERM_PX_HEIGHT;
     if (rows < 1) rows = 1;
     if (rows > TERM_MAX_ROWS) rows = TERM_MAX_ROWS;
     if (cols < 1) cols = 1;
     if (cols > TERM_MAX_COLS) cols = TERM_MAX_COLS;
+    cur_c = term_effective_cursor_col_locked(cols);
     if (col_off < 0) col_off = 0;
     if (col_off + cols > TERM_MAX_COLS) col_off = TERM_MAX_COLS - cols;
     term_memcpy(term_render_snap, term_cells, (uint64_t)rows * TERM_MAX_COLS);
@@ -1047,40 +1068,24 @@ void terminal_render(void)
     if (__atomic_exchange_n(&term_bg_dirty, 0, __ATOMIC_ACQ_REL) != 0)
         wm_fill_rect(term_handle, 0, 0, cw, ch, TERM_BG);
 
-    for (r = 0; r < rows; r++) {
-        for (c = 0; c < cols; c++) {
-            char ch_cell = term_render_snap[r][col_off + c];
-            const uint8_t *glyph = font_get_glyph(ch_cell);
-            uint32_t x0 = (uint32_t)c * FONT_WIDTH  + TERM_PAD_X;
-            uint32_t y0 = (uint32_t)r * FONT_HEIGHT + TERM_PAD_Y;
-
-            for (py = 0; py < FONT_HEIGHT; py++) {
-                uint8_t row = glyph[py];
-                for (px = 0; px < FONT_WIDTH; px++) {
-                    uint32_t clr = (row & (0x80 >> px)) ? TERM_FG : TERM_BG;
-                    wm_put_pixel(term_handle, x0 + px, y0 + py, clr);
-                }
-            }
-        }
-    }
-
-    /* Draw cursor (inverted block at current visible position; preserves the
-     * underlying glyph in TERM_BG over TERM_FG when pending-wrap clamps onto
-     * column TERM_MAX_COLS - 1). */
     {
-        int vis_c = cur_c - col_off;
-        if (cur_c >= TERM_MAX_COLS)
-            vis_c = (TERM_MAX_COLS - 1) - col_off;
-        if (vis_c >= 0 && vis_c < cols && cur_r >= 0 && cur_r < rows) {
-            char cur_ch = term_render_snap[cur_r][col_off + vis_c];
-            const uint8_t *glyph = font_get_glyph(cur_ch);
-            uint32_t cx = (uint32_t)vis_c * FONT_WIDTH  + TERM_PAD_X;
-            uint32_t cy = (uint32_t)cur_r * FONT_HEIGHT + TERM_PAD_Y;
-            for (py = 0; py < FONT_HEIGHT; py++) {
-                uint8_t row = glyph[py];
-                for (px = 0; px < FONT_WIDTH; px++) {
-                    uint32_t clr = (row & (0x80 >> px)) ? TERM_BG : TERM_FG;
-                    wm_put_pixel(term_handle, cx + px, cy + py, clr);
+        int vis_cur_c = cur_c - col_off;
+        for (r = 0; r < rows; r++) {
+            for (c = 0; c < cols; c++) {
+                char ch_cell = term_render_snap[r][col_off + c];
+                const uint8_t *glyph = font_get_glyph(ch_cell);
+                uint32_t x0 = (uint32_t)c * FONT_WIDTH  + TERM_PAD_X;
+                uint32_t y0 = (uint32_t)r * FONT_HEIGHT + TERM_PAD_Y;
+                int is_cursor = (r == cur_r && c == vis_cur_c);
+                uint32_t fg = is_cursor ? TERM_BG : TERM_FG;
+                uint32_t bg = is_cursor ? TERM_FG : TERM_BG;
+
+                for (py = 0; py < FONT_HEIGHT; py++) {
+                    uint8_t row = glyph[py];
+                    for (px = 0; px < FONT_WIDTH; px++) {
+                        uint32_t clr = (row & (0x80 >> px)) ? fg : bg;
+                        wm_put_pixel(term_handle, x0 + px, y0 + py, clr);
+                    }
                 }
             }
         }
