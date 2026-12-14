@@ -801,7 +801,7 @@ Carries every open item the section 1 reviews found (worker plan passes, main's 
 > - Off-path heap growth reporting (`heap.c`: single-item `s_prod_grow_rep.item` ownership protocol under `s_heap_lock`, `heap_flush_growth_report()`, `test_heap_deferred_growth_report`; `boot_desktop.c`: release-stores `sys_wq` and calls `heap_flush_growth_report()` immediately on creation) delivers milestones without blocking allocation or corrupting `sys_wq`.
 > - Allocator and registry optimizations: single-walk `heap_treap_take_best_fit`, word-at-a-time non-elidable scalar `heap_secure_zero`, `krealloc` shrink-in-place with scrub-before-publish and exact `used_bytes` accounting (`test_heap_krealloc_shrink_and_reuse`), and direct-write / panic-only `registry.c` policy fast paths.
 > - Deterministic regressions: caller-scoped candidate refusal tracking, thread-scoped `pmm_alloc_fail_runs_set()` matrix including moving `krealloc`, `heap_get_grow_events()` rollback assertions, isolated Treap arena address recovery, two-PASSIVE_LEVEL-thread competing publishers (`test_heap_two_passive_publishers_race`) with shared `heap_test_cancel_and_reap()` termination guard, bounded SMP IPI timeout-recovery regression, and two-boot `scripts/test-heap-boot-cap.sh` with bounded SIGKILL QEMU teardown.
-> - Already verified on `main`: `workqueue_create` suspended startup + release-store (`workqueue.c:159-172`) and Phase 0 `heap_max_mib` boot cap (`config.c:60,620`, `heap.c:heap_init` / `heap_apply_boot_cap`). Timed-out async-worker hardware quarantine explicitly transferred to `02-kernel-core/TODO-01 §13`. Two-CPU PASSIVE_LEVEL publisher execution awaits AP scheduler dispatch support (`sched.c:235-240`); WHPX/TCG/VBox and full `scripts/test.sh` / `scripts/test-heap-boot-cap.sh` runs await `main` integration.
+> - Already verified on `main`: `workqueue_create` suspended startup + release-store (`workqueue.c:159-172`) and Phase 0 `heap_max_mib` boot cap (`config.c:60,620`, `heap.c:heap_init()` early configuration and `heap.c:heap_apply_registry_config()` post-registry application called from `boot_storage.c:1311`). Timed-out async-worker hardware quarantine explicitly transferred to `02-kernel-core/TODO-01 §13`. Two-CPU PASSIVE_LEVEL publisher execution awaits AP scheduler dispatch support (`sched.c:235-240`); WHPX/TCG/VBox and full `scripts/test.sh` / `scripts/test-heap-boot-cap.sh` runs await `main` integration.
 
 - [ ] [plan-delivery] Exhausted cancellation budgets abandon worker teardown
   - P2, completion pass at `ee7fe9f59`, `src/kernel/test/test_heap.c:2346-2379`
@@ -818,6 +818,22 @@ Carries every open item the section 1 reviews found (worker plan passes, main's 
 - [ ] [record] The completion record retains superseded implementation references and findings
   - P3, completion pass at `ee7fe9f59`, `todo/03-memory-concurrency/TODO-03-advanced-allocator.md:799-822`
   - Recommendation: Reconcile the notes and section 17 dispositions against the candidate, reference s_prod_grow_rep.item and the current boot-cap implementation, and retain outstanding teardown and runtime evidence explicitly.
+
+- [ ] Exhausted AP drain budgets allow subsequent suites to run with outstanding heap work
+  - P2, reconciliation pass at `9e0718cc8`, `src/kernel/test/test_heap.c:1632-1644`
+  - Recommendation: Apply terminal failure handling to all three unsuccessful AP drainage paths after bounded cancellation. Permit subsequent suites only after confirmed callback completion or successful queue removal.
+- [ ] Competing publishers still execute exclusively on CPU 0
+  - P3, reconciliation pass at `9e0718cc8`, `src/kernel/test/test_heap.c:2333-2349`
+  - Recommendation: Provide PASSIVE_LEVEL execution on a distinct AP, assert both CPU identities at the candidate rendezvous and reconcile guard counts alongside candidate pages.
+- [ ] Both boot iterations can pass without proving the persisted cap or required IXFS geometry
+  - P3, reconciliation pass at `9e0718cc8`, `scripts/test-heap-boot-cap.sh:140-175`
+  - Recommendation: Validate a checksummed volume requiring more than 16 MiB and require a pre-mutation guest checkpoint reporting writable mount status, checksum memory demand, registry value and effective heap maximum on each boot.
+- [ ] Both rollback cases still depend on ambient PMM availability
+  - P3, reconciliation pass at `9e0718cc8`, `src/kernel/test/test_heap.c:1016-1026`
+  - Recommendation: Inject deterministic caller-scoped candidate outcomes into both rollback fixtures and verify rollback, accounting and refusal behavior without availability-dependent skips.
+- [ ] Revised boot-cap implementation reference names a nonexistent function
+  - P3, reconciliation pass at `9e0718cc8`, `todo/03-memory-concurrency/TODO-03-advanced-allocator.md:804`
+  - Recommendation: Reference heap_init() and heap_apply_registry_config(), including the boot_storage.c call site, and distinguish early configuration from post-registry application.
 
 ## 17. Review follow-up: Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Regression
 

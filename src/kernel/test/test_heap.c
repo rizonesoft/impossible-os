@@ -1567,8 +1567,12 @@ static void test_heap_smp_ipi_concurrent_alloc(void)
                     }
                 }
             }
-            if (!early_drained)
+            if (!early_drained) {
                 __atomic_store_n(&s_heap_worker_undrained, 1U, __ATOMIC_RELEASE);
+                panic_screen((struct interrupt_frame *)0, 0xDEAD1601ULL,
+                             "heap test: unremovable AP DPC failed to drain",
+                             __FILE__, __LINE__);
+            }
         }
         TEST_ASSERT_EQ(queued_ok, 1U, "queued remote AP DPC via wake IPI");
         TEST_ASSERT_EQ(ap_ready, 1U, "target AP entered IPI DPC callback");
@@ -1630,8 +1634,12 @@ static void test_heap_smp_ipi_concurrent_alloc(void)
             __asm__ volatile("pause");
     }
     ap_drained = __atomic_load_n(&s_heap_smp_ap_done, __ATOMIC_ACQUIRE);
-    if (!ap_drained)
+    if (!ap_drained) {
         __atomic_store_n(&s_heap_worker_undrained, 1U, __ATOMIC_RELEASE);
+        panic_screen((struct interrupt_frame *)0, 0xDEAD1602ULL,
+                     "heap test: AP Phase 1 DPC failed to drain",
+                     __FILE__, __LINE__);
+    }
     /* Ownership transfer on AP abort: if AP aborted with live blocks retained,
      * BSP reclaims them after confirming AP finished (ap_drained == 1). */
     if (ap_drained && __atomic_load_n(&s_heap_smp_aborted, __ATOMIC_ACQUIRE)) {
@@ -1716,8 +1724,12 @@ static void test_heap_smp_ipi_concurrent_alloc(void)
                    spins++ < HEAP_SMP_DRAIN_CAP)
                 __asm__ volatile("pause");
             drained2 = __atomic_load_n(&s_heap_smp_ap_done, __ATOMIC_ACQUIRE);
-            if (!drained2)
+            if (!drained2) {
                 __atomic_store_n(&s_heap_worker_undrained, 1U, __ATOMIC_RELEASE);
+                panic_screen((struct interrupt_frame *)0, 0xDEAD1603ULL,
+                             "heap test: AP Phase 2 timeout-recovery DPC failed to drain",
+                             __FILE__, __LINE__);
+            }
             if (drained2 && __atomic_load_n(&s_heap_smp_aborted, __ATOMIC_ACQUIRE)) {
                 for (i = 0U; i < HEAP_SMP_IPI_BATCH; i++) {
                     if (s_heap_smp_ap_ptrs[i]) {
