@@ -18,11 +18,12 @@
 
 /* ---- Limits ---- */
 
-#define UI_ACCESS_MAX_NODES          256u
+#define UI_ACCESS_MAX_NODES          1280u
 #define UI_ACCESS_MAX_TEXT_PROVIDERS 32u
 #define UI_ACCESS_NAME_MAX           128u
 #define UI_ACCESS_DESC_MAX           128u
 #define UI_ACCESS_VALUE_MAX          256u
+#define UI_ACCESS_INVENTORY_MAX      64u
 
 /* ---- Stable node IDs (width matches wcag_finding_t.node_id) ---- */
 
@@ -87,8 +88,10 @@ typedef uint32_t ui_state_t;
 #define UI_STATE_MINIMIZED  (1u << 11)
 #define UI_STATE_MAXIMIZED  (1u << 12)
 #define UI_STATE_OFFSCREEN  (1u << 13)
-#define UI_STATE_MODAL      (1u << 14)
-#define UI_STATE_MULTI_LINE (1u << 15)
+#define UI_STATE_MODAL       (1u << 14)
+#define UI_STATE_MULTI_LINE  (1u << 15)
+#define UI_STATE_ACTIVE      (1u << 16)
+#define UI_STATE_UNAVAILABLE (1u << 17)
 
 /* ---- Action descriptor bitmask ---- */
 
@@ -167,7 +170,7 @@ typedef struct {
 
     char            name[UI_ACCESS_NAME_MAX];
     char            description[UI_ACCESS_DESC_MAX];
-    const char     *inventory_id;  /* optional Win11 inventory record; NULL if none */
+    char            inventory_id[UI_ACCESS_INVENTORY_MAX]; /* owned copy; empty if none */
     ui_value_t      value;
 
     /* Owner identity and coherence metadata */
@@ -210,7 +213,7 @@ typedef struct {
 typedef struct {
     char        name[UI_ACCESS_NAME_MAX];
     char        description[UI_ACCESS_DESC_MAX];
-    const char *inventory_id;
+    char        inventory_id[UI_ACCESS_INVENTORY_MAX];
     int32_t     x;
     int32_t     y;
     uint32_t    w;

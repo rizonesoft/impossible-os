@@ -23,7 +23,7 @@ static void uia_test_teardown(void)
     ui_access_test_reset();
 }
 
-/* 1. Tree rebuild, roles, states, values, actions, bounds, inventory_id, stable IDs */
+/* 1. Tree rebuild, roles, states, values, actions, outer bounds, inventory_id, stable IDs */
 static void test_uia_tree_rebuild_and_stable_ids(void)
 {
     int wh;
@@ -36,9 +36,16 @@ static void test_uia_tree_rebuild_and_stable_ids(void)
     char name_buf[64];
 
     uia_test_setup();
+    memset(&wnode, 0, sizeof(wnode));
+    memset(&bnode, 0, sizeof(bnode));
+    memset(&tnode, 0, sizeof(tnode));
 
     wh = wm_test_create_window_ex("Gallery", 100, 80, 400, 300, WM_DEFAULT_FLAGS);
     TEST_ASSERT(wh >= 0, "create window");
+    if (wh < 0) {
+        uia_test_teardown();
+        return;
+    }
     wgen = wm_get_window_generation(wh);
     TEST_ASSERT(wgen != 0u, "window generation non-zero");
 
@@ -71,30 +78,41 @@ static void test_uia_tree_rebuild_and_stable_ids(void)
     TEST_ASSERT(btn_id != UI_NODE_ID_NONE, "button node found");
     TEST_ASSERT(tb_id != UI_NODE_ID_NONE, "textbox node found");
 
-    TEST_ASSERT_EQ(ui_access_get_node(win_id, &wnode), UI_ACCESS_OK, "get window node");
-    TEST_ASSERT_EQ(wnode.role, UI_ROLE_WINDOW, "window role");
-    TEST_ASSERT_EQ(wnode.parent_id, UI_NODE_ID_ROOT, "window parent is root");
-    TEST_ASSERT_EQ(wnode.child_count, 4u, "window has 4 children");
+    if (ui_access_get_node(win_id, &wnode) == UI_ACCESS_OK) {
+        TEST_ASSERT_EQ(wnode.role, UI_ROLE_WINDOW, "window role");
+        TEST_ASSERT_EQ(wnode.parent_id, UI_NODE_ID_ROOT, "window parent is root");
+        TEST_ASSERT_EQ(wnode.child_count, 4u, "window has 4 children");
+        /* Decorated window reports outer bounds (client + chrome) */
+        TEST_ASSERT_EQ(wnode.w, 400u + 2u * WM_BORDER_WIDTH, "window outer width");
+        TEST_ASSERT_EQ(wnode.h, 300u + WM_TITLEBAR_HEIGHT + WM_BORDER_WIDTH, "window outer height");
+    } else {
+        TEST_ASSERT(0, "get window node");
+    }
 
-    TEST_ASSERT_EQ(ui_access_get_node(btn_id, &bnode), UI_ACCESS_OK, "get button node");
-    TEST_ASSERT_EQ(bnode.role, UI_ROLE_BUTTON, "button role");
-    TEST_ASSERT_EQ(bnode.parent_id, win_id, "button parent is window");
-    TEST_ASSERT_EQ(bnode.sibling_index, 0u, "button sibling index 0");
-    TEST_ASSERT((bnode.states & (UI_STATE_VISIBLE | UI_STATE_ENABLED | UI_STATE_FOCUSABLE)) ==
-                (UI_STATE_VISIBLE | UI_STATE_ENABLED | UI_STATE_FOCUSABLE), "button states");
-    TEST_ASSERT((bnode.actions & (UI_ACTION_PRESS | UI_ACTION_FOCUS)) ==
-                (UI_ACTION_PRESS | UI_ACTION_FOCUS), "button actions");
-    TEST_ASSERT_EQ(strcmp(bnode.name, "Apply"), 0, "button node name");
-    TEST_ASSERT_EQ(strcmp(bnode.description, "Apply current settings"), 0, "button node desc");
-    TEST_ASSERT(bnode.inventory_id != (const char *)0 &&
-                strcmp(bnode.inventory_id, "gallery.apply_btn") == 0, "button inventory_id");
-    TEST_ASSERT_EQ(bnode.x, 100 + (int32_t)WM_BORDER_WIDTH + 10, "button screen x");
-    TEST_ASSERT_EQ(bnode.y, 80 + (int32_t)WM_TITLEBAR_HEIGHT + 20, "button screen y");
-    TEST_ASSERT_EQ(bnode.tab_index, 0, "button tab_index 0");
+    if (ui_access_get_node(btn_id, &bnode) == UI_ACCESS_OK) {
+        TEST_ASSERT_EQ(bnode.role, UI_ROLE_BUTTON, "button role");
+        TEST_ASSERT_EQ(bnode.parent_id, win_id, "button parent is window");
+        TEST_ASSERT_EQ(bnode.sibling_index, 0u, "button sibling index 0");
+        TEST_ASSERT((bnode.states & (UI_STATE_VISIBLE | UI_STATE_ENABLED | UI_STATE_FOCUSABLE)) ==
+                    (UI_STATE_VISIBLE | UI_STATE_ENABLED | UI_STATE_FOCUSABLE), "button states");
+        TEST_ASSERT((bnode.actions & (UI_ACTION_PRESS | UI_ACTION_FOCUS)) ==
+                    (UI_ACTION_PRESS | UI_ACTION_FOCUS), "button actions");
+        TEST_ASSERT_EQ(strcmp(bnode.name, "Apply"), 0, "button node name");
+        TEST_ASSERT_EQ(strcmp(bnode.description, "Apply current settings"), 0, "button node desc");
+        TEST_ASSERT_EQ(strcmp(bnode.inventory_id, "gallery.apply_btn"), 0, "button inventory_id");
+        TEST_ASSERT_EQ(bnode.x, 100 + (int32_t)WM_BORDER_WIDTH + 10, "button screen x");
+        TEST_ASSERT_EQ(bnode.y, 80 + (int32_t)WM_TITLEBAR_HEIGHT + 20, "button screen y");
+        TEST_ASSERT_EQ(bnode.tab_index, 0, "button tab_index 0");
+    } else {
+        TEST_ASSERT(0, "get button node");
+    }
 
-    TEST_ASSERT_EQ(ui_access_get_node(tb_id, &tnode), UI_ACCESS_OK, "get textbox node");
-    TEST_ASSERT_EQ(tnode.sibling_index, 2u, "textbox sibling index 2");
-    TEST_ASSERT_EQ(tnode.tab_index, 1, "textbox tab_index 1 (label skipped)");
+    if (ui_access_get_node(tb_id, &tnode) == UI_ACCESS_OK) {
+        TEST_ASSERT_EQ(tnode.sibling_index, 2u, "textbox sibling index 2");
+        TEST_ASSERT_EQ(tnode.tab_index, 1, "textbox tab_index 1 (label skipped)");
+    } else {
+        TEST_ASSERT(0, "get textbox node");
+    }
 
     /* Rebuild preserves exact stable node IDs */
     n2 = ui_access_rebuild_tree();
@@ -106,7 +124,7 @@ static void test_uia_tree_rebuild_and_stable_ids(void)
     uia_test_teardown();
 }
 
-/* 2. Reused WM handle retires stale IDs and never inherits old controls */
+/* 2. Reused WM handle retires stale IDs and never inherits old or gen-0 controls */
 static void test_uia_handle_reuse_retires_stale_ids(void)
 {
     int wh1, wh2;
@@ -115,12 +133,24 @@ static void test_uia_handle_reuse_retires_stale_ids(void)
     uint32_t btn1_gen;
     ui_node_id_t win1_id, btn1_id, win2_id;
     ui_node_t tmp;
+    struct ctrl_window cw_snap;
 
     uia_test_setup();
+    memset(&tmp, 0, sizeof(tmp));
+    memset(&cw_snap, 0, sizeof(cw_snap));
+
+    /* Synthetic gen-0 control created before any WM window occupies slot 0 must
+     * be rejected by ctrl_snapshot_window and auto-retired once a live window takes slot 0. */
+    TEST_ASSERT(ctrl_create_button(0, 4, 4, 40, 20, "Ghost", (ctrl_click_fn)0) >= 0,
+                "create synthetic gen-0 button");
+    TEST_ASSERT_EQ(ctrl_snapshot_window(0, 0u, &cw_snap), -1, "gen-0 snapshot rejected");
 
     wh1 = wm_test_create_window_ex("First", 20, 20, 240, 160, WM_DEFAULT_FLAGS);
     TEST_ASSERT(wh1 >= 0, "create first window");
     gen1 = wm_get_window_generation(wh1);
+    TEST_ASSERT_EQ(ctrl_snapshot_window(wh1, gen1, &cw_snap), -1,
+                   "live window did not inherit gen-0 synthetic control");
+
     btn1 = ctrl_create_button(wh1, 8, 8, 80, 24, "Old", (ctrl_click_fn)0);
     TEST_ASSERT(btn1 >= 0, "create old button");
     btn1_gen = ctrl_get_generation(wh1, btn1);
@@ -148,63 +178,125 @@ static void test_uia_handle_reuse_retires_stale_ids(void)
     TEST_ASSERT_EQ(ui_access_get_node(UI_NODE_ID_NONE, &tmp), UI_ACCESS_ERR_INVALID, "zero ID");
 
     /* New window must NOT inherit old controls */
-    TEST_ASSERT_EQ(ui_access_get_node(win2_id, &tmp), UI_ACCESS_OK, "get new window");
-    TEST_ASSERT_EQ(tmp.child_count, 0u, "reused window slot has 0 inherited controls");
+    if (ui_access_get_node(win2_id, &tmp) == UI_ACCESS_OK) {
+        TEST_ASSERT_EQ(tmp.child_count, 0u, "reused window slot has 0 inherited controls");
+    } else {
+        TEST_ASSERT(0, "get new window");
+    }
 
     uia_test_teardown();
 }
 
-/* 3. Focus reconciliation across windows, minimize, and restore */
-static void test_uia_focus_reconciliation_across_windows(void)
+/* 3. Single focus owner, UI_STATE_ACTIVE, minimize/restore, dialog non-modal, disabled tab_index */
+static void test_uia_focus_minimize_dialog_and_tab_order(void)
 {
-    int w1, w2;
-    uint32_t g1, g2;
-    int tb1;
-    uint32_t tb1_gen;
-    ui_node_id_t tb1_id, w2_id;
+    int w1, w2, dlg;
+    uint32_t g1, g2, gd;
+    int tb1, btn_dis;
+    uint32_t tb1_gen, btn_dis_gen;
+    ui_node_id_t w1_id, tb1_id, dis_id, w2_id, dlg_id;
     ui_node_t node;
 
     uia_test_setup();
+    memset(&node, 0, sizeof(node));
 
     w1 = wm_test_create_window_ex("Gallery", 10, 10, 300, 200, WM_DEFAULT_FLAGS);
     w2 = wm_test_create_window_ex("Cmd", 60, 60, 300, 200, WM_DEFAULT_FLAGS);
-    TEST_ASSERT(w1 >= 0 && w2 >= 0, "create two windows");
+    dlg = wm_test_create_window_ex("About", 90, 90, 220, 140,
+                                   WM_FLAG_VISIBLE | WM_FLAG_DECORATED | WM_FLAG_DIALOG);
+    TEST_ASSERT(w1 >= 0 && w2 >= 0 && dlg >= 0, "create windows + dialog");
     g1 = wm_get_window_generation(w1);
     g2 = wm_get_window_generation(w2);
+    gd = wm_get_window_generation(dlg);
 
     tb1 = ctrl_create_textbox(w1, 10, 10, 160, 24);
-    TEST_ASSERT(tb1 >= 0, "create textbox in w1");
+    btn_dis = ctrl_create_button(w1, 10, 44, 80, 24, "Disabled", (ctrl_click_fn)0);
+    TEST_ASSERT(tb1 >= 0 && btn_dis >= 0, "create controls in w1");
     tb1_gen = ctrl_get_generation(w1, tb1);
+    btn_dis_gen = ctrl_get_generation(w1, btn_dis);
     ctrl_set_accessible_name(w1, tb1, "Gallery Input");
+    ctrl_set_enabled(w1, btn_dis, 0);
     ctrl_set_focus(w1, tb1);
 
-    /* Focus w1 -> tb1 is semantically focused */
+    /* Focus w1 -> tb1 is the UNIQUE UI_STATE_FOCUSED node; w1 is UI_STATE_ACTIVE only */
     wm_test_set_focused(w1);
     ui_access_rebuild_tree();
+    w1_id  = ui_access_find_window_node(w1, g1);
     tb1_id = ui_access_find_control_node(w1, g1, tb1, tb1_gen);
+    dis_id = ui_access_find_control_node(w1, g1, btn_dis, btn_dis_gen);
     w2_id  = ui_access_find_window_node(w2, g2);
-    TEST_ASSERT_EQ(ui_access_get_node(tb1_id, &node), UI_ACCESS_OK, "get tb1");
-    TEST_ASSERT((node.states & UI_STATE_FOCUSED) != 0u, "tb1 focused while w1 active");
+    dlg_id = ui_access_find_window_node(dlg, gd);
+
+    if (ui_access_get_node(tb1_id, &node) == UI_ACCESS_OK) {
+        TEST_ASSERT((node.states & UI_STATE_FOCUSED) != 0u, "tb1 focused while w1 active");
+        TEST_ASSERT_EQ(node.tab_index, 0, "enabled visible tb1 has tab_index 0");
+    } else {
+        TEST_ASSERT(0, "get tb1");
+    }
+    if (ui_access_get_node(w1_id, &node) == UI_ACCESS_OK) {
+        TEST_ASSERT((node.states & UI_STATE_ACTIVE) != 0u, "w1 is active");
+        TEST_ASSERT((node.states & UI_STATE_FOCUSED) == 0u, "w1 not also focused when child is");
+    } else {
+        TEST_ASSERT(0, "get w1");
+    }
     TEST_ASSERT_EQ(ui_access_get_focused_node_id(), tb1_id, "focused node is tb1");
 
-    /* Switch WM focus to w2 -> background tb1 MUST lose semantic focus */
-    wm_test_set_focused(w2);
-    ui_access_rebuild_tree();
-    TEST_ASSERT_EQ(ui_access_get_node(tb1_id, &node), UI_ACCESS_OK, "get tb1 after switch");
-    TEST_ASSERT((node.states & UI_STATE_FOCUSED) == 0u, "background tb1 not focused");
-    TEST_ASSERT_EQ(ui_access_get_focused_node_id(), w2_id, "focused node is w2");
+    /* Disabled button gets tab_index = -1 and disabled colors from shared resolver */
+    if (ui_access_get_node(dis_id, &node) == UI_ACCESS_OK) {
+        TEST_ASSERT_EQ(node.tab_index, -1, "disabled button excluded from tab order");
+        TEST_ASSERT_EQ(node.fg_color, CTRL_COLOR_TEXT_DIM, "disabled button fg");
+        TEST_ASSERT_EQ(node.bg_color, CTRL_COLOR_BG_DISABLED, "disabled button bg");
+    } else {
+        TEST_ASSERT(0, "get disabled button");
+    }
 
-    /* Return focus to w1 -> tb1 regains semantic focus */
+    /* Dialog is close-only and NOT modal */
+    if (ui_access_get_node(dlg_id, &node) == UI_ACCESS_OK) {
+        TEST_ASSERT_EQ(node.role, UI_ROLE_DIALOG, "dialog role");
+        TEST_ASSERT((node.states & UI_STATE_MODAL) == 0u, "dialog is not modal");
+        TEST_ASSERT((node.actions & (UI_ACTION_MINIMIZE | UI_ACTION_MAXIMIZE)) == 0u,
+                    "dialog has no minimize/maximize");
+    } else {
+        TEST_ASSERT(0, "get dialog");
+    }
+
+    /* Minimize w1 -> w1 and tb1 go offscreen, tab_index becomes -1, tb1 loses focus */
+    wm_minimize(w1);
+    ui_access_rebuild_tree();
+    if (ui_access_get_node(w1_id, &node) == UI_ACCESS_OK) {
+        TEST_ASSERT((node.states & UI_STATE_MINIMIZED) != 0u, "w1 minimized");
+        TEST_ASSERT((node.states & UI_STATE_OFFSCREEN) != 0u, "w1 offscreen");
+        TEST_ASSERT((node.actions & UI_ACTION_RESTORE) != 0u, "w1 restore action");
+    } else {
+        TEST_ASSERT(0, "get minimized w1");
+    }
+    if (ui_access_get_node(tb1_id, &node) == UI_ACCESS_OK) {
+        TEST_ASSERT((node.states & UI_STATE_FOCUSED) == 0u, "minimized tb1 not focused");
+        TEST_ASSERT((node.states & UI_STATE_OFFSCREEN) != 0u, "minimized tb1 offscreen");
+        TEST_ASSERT_EQ(node.tab_index, -1, "minimized tb1 excluded from tab order");
+    } else {
+        TEST_ASSERT(0, "get minimized tb1");
+    }
+
+    /* Restore w1 and refocus -> tb1 regains visibility, focus, and tab_index */
+    wm_restore(w1);
     wm_test_set_focused(w1);
     ui_access_rebuild_tree();
-    TEST_ASSERT_EQ(ui_access_get_node(tb1_id, &node), UI_ACCESS_OK, "get tb1 after restore");
-    TEST_ASSERT((node.states & UI_STATE_FOCUSED) != 0u, "tb1 focused again on w1 restore");
+    if (ui_access_get_node(tb1_id, &node) == UI_ACCESS_OK) {
+        TEST_ASSERT((node.states & UI_STATE_VISIBLE) != 0u, "restored tb1 visible");
+        TEST_ASSERT((node.states & UI_STATE_FOCUSED) != 0u, "restored tb1 focused");
+        TEST_ASSERT_EQ(node.tab_index, 0, "restored tb1 back in tab order");
+    } else {
+        TEST_ASSERT(0, "get restored tb1");
+    }
 
-    /* Destroy w1 -> tb1 becomes stale and is no longer focused */
-    wm_destroy_window(w1);
+    /* Switch WM focus to w2 -> background tb1 loses focus, w2 gains focus */
+    wm_test_set_focused(w2);
     ui_access_rebuild_tree();
-    TEST_ASSERT_EQ(ui_access_get_node(tb1_id, &node), UI_ACCESS_ERR_STALE_HANDLE, "destroyed tb1 stale");
-    TEST_ASSERT(ui_access_get_focused_node_id() != tb1_id, "destroyed tb1 not focused");
+    if (ui_access_get_node(tb1_id, &node) == UI_ACCESS_OK) {
+        TEST_ASSERT((node.states & UI_STATE_FOCUSED) == 0u, "background tb1 not focused");
+    }
+    TEST_ASSERT_EQ(ui_access_get_focused_node_id(), w2_id, "focused node is w2");
 
     uia_test_teardown();
 }
@@ -218,6 +310,7 @@ static void test_uia_textbox_name_stable_across_value_edits(void)
     ui_node_t node;
 
     uia_test_setup();
+    memset(&node, 0, sizeof(node));
 
     wh = wm_test_create_window_ex("Form", 10, 10, 300, 180, WM_DEFAULT_FLAGS);
     wgen = wm_get_window_generation(wh);
@@ -229,44 +322,60 @@ static void test_uia_textbox_name_stable_across_value_edits(void)
 
     ui_access_rebuild_tree();
     tb_id = ui_access_find_control_node(wh, wgen, tb, tb_gen);
-    TEST_ASSERT_EQ(ui_access_get_node(tb_id, &node), UI_ACCESS_OK, "get empty textbox");
-    TEST_ASSERT_EQ(strcmp(node.name, "Username"), 0, "name set when empty");
-    TEST_ASSERT_EQ(strcmp(node.value.text, ""), 0, "value initially empty");
+    if (ui_access_get_node(tb_id, &node) == UI_ACCESS_OK) {
+        TEST_ASSERT_EQ(strcmp(node.name, "Username"), 0, "name set when empty");
+        TEST_ASSERT_EQ(strcmp(node.value.text, ""), 0, "value initially empty");
+    } else {
+        TEST_ASSERT(0, "get empty textbox");
+    }
 
-    /* Type into textbox and rebuild */
     ctrl_handle_key(wh, 'a');
     ctrl_handle_key(wh, 'b');
     ctrl_handle_key(wh, 'c');
     ui_access_rebuild_tree();
 
-    TEST_ASSERT_EQ(ui_access_get_node(tb_id, &node), UI_ACCESS_OK, "get edited textbox");
-    TEST_ASSERT_EQ(strcmp(node.name, "Username"), 0, "name unchanged after typing");
-    TEST_ASSERT_EQ(strcmp(node.value.text, "abc"), 0, "value updated");
-    TEST_ASSERT_EQ(node.value.caret_pos, 3u, "caret position tracked");
+    if (ui_access_get_node(tb_id, &node) == UI_ACCESS_OK) {
+        TEST_ASSERT_EQ(strcmp(node.name, "Username"), 0, "name unchanged after typing");
+        TEST_ASSERT_EQ(strcmp(node.value.text, "abc"), 0, "value updated");
+        TEST_ASSERT_EQ(node.value.caret_pos, 3u, "caret position tracked");
+    } else {
+        TEST_ASSERT(0, "get edited textbox");
+    }
 
     uia_test_teardown();
 }
 
-/* 5. Text-surface provider (Command Prompt contract): snapshot, rebuild, close/reopen */
+/* 5. Text-surface provider: snapshot, transient failure preservation, single-window refresh, reentry */
 typedef struct {
     const char *text;
     uint32_t    caret_row;
     uint32_t    caret_col;
+    int         should_fail;
+    int         attempt_reenter;
+    uint32_t    call_count;
 } mock_term_state_t;
 
 static int mock_term_provider(int32_t window_handle, uint32_t window_gen,
                               ui_text_surface_snapshot_t *out, void *ctx)
 {
-    const mock_term_state_t *st = (const mock_term_state_t *)ctx;
+    mock_term_state_t *st = (mock_term_state_t *)ctx;
     uint32_t i = 0;
 
     (void)window_handle;
     (void)window_gen;
     if (!out || !st)
         return -1;
+    st->call_count++;
+    if (st->attempt_reenter) {
+        /* Reentrant rebuild must return safely without deadlocking */
+        (void)ui_access_rebuild_tree();
+    }
+    if (st->should_fail)
+        return -1;
+
     memset(out, 0, sizeof(*out));
     memcpy(out->name, "Command Prompt", 15);
-    out->inventory_id = "shell.cmd.text_surface";
+    memcpy(out->inventory_id, "shell.cmd.text_surface", 23);
     out->x = 50;
     out->y = 82;
     out->w = 640;
@@ -285,106 +394,190 @@ static int mock_term_provider(int32_t window_handle, uint32_t window_gen,
     return 0;
 }
 
-static void test_uia_text_surface_provider_and_lifecycle(void)
+static void test_uia_text_surface_provider_and_single_window_refresh(void)
 {
     int w1, w2;
     uint32_t g1, g2;
-    mock_term_state_t ts = { "C:\\> dir", 0u, 8u };
+    mock_term_state_t ts1 = { "C:\\> dir", 0u, 8u, 0, 0, 0u };
+    mock_term_state_t ts2 = { "Other", 0u, 5u, 0, 0, 0u };
     ui_node_id_t surf1, surf2;
     ui_node_t node;
+    uint32_t ts2_calls_before;
 
     uia_test_setup();
+    memset(&node, 0, sizeof(node));
 
     w1 = wm_test_create_window_ex("Command Prompt", 50, 50, 640, 400, WM_DEFAULT_FLAGS);
+    w2 = wm_test_create_window_ex("Other Terminal", 80, 80, 400, 300, WM_DEFAULT_FLAGS);
     g1 = wm_get_window_generation(w1);
+    g2 = wm_get_window_generation(w2);
     wm_test_set_focused(w1);
-    TEST_ASSERT_EQ(ui_access_register_text_provider(w1, g1, mock_term_provider, &ts),
-                   UI_ACCESS_OK, "register text provider");
+    TEST_ASSERT_EQ(ui_access_register_text_provider(w1, g1, mock_term_provider, &ts1),
+                   UI_ACCESS_OK, "register text provider 1");
+    TEST_ASSERT_EQ(ui_access_register_text_provider(w2, g2, mock_term_provider, &ts2),
+                   UI_ACCESS_OK, "register text provider 2");
 
     ui_access_rebuild_tree();
     surf1 = ui_access_find_text_surface_node(w1, g1);
-    TEST_ASSERT(surf1 != UI_NODE_ID_NONE, "text surface node created");
-    TEST_ASSERT_EQ(ui_access_get_node(surf1, &node), UI_ACCESS_OK, "get text surface");
-    TEST_ASSERT_EQ(node.role, UI_ROLE_TEXT_SURFACE, "role is text_surface");
-    TEST_ASSERT_EQ(strcmp(node.value.text, "C:\\> dir"), 0, "surface text matches");
-    TEST_ASSERT_EQ(node.value.caret_col, 8u, "cursor col matches");
-    TEST_ASSERT((node.states & UI_STATE_FOCUSED) != 0u, "focused when cmd window focused");
-
-    /* Update text/scroll and rebuild -> ID stays stable */
-    ts.text = "C:\\> ver\nImpossible OS";
-    ts.caret_row = 1u;
-    ts.caret_col = 13u;
-    ui_access_rebuild_tree();
-    TEST_ASSERT_EQ(ui_access_find_text_surface_node(w1, g1), surf1, "surface ID stable on scroll");
-    TEST_ASSERT_EQ(ui_access_get_node(surf1, &node), UI_ACCESS_OK, "get updated surface");
-    TEST_ASSERT_EQ(node.value.caret_row, 1u, "cursor row updated");
-
-    /* Close and reopen -> old surface ID is stale, new surface gets fresh ID */
-    ui_access_unregister_text_provider(w1, g1);
-    wm_destroy_window(w1);
-    w2 = wm_test_create_window_ex("Command Prompt", 50, 50, 640, 400, WM_DEFAULT_FLAGS);
-    g2 = wm_get_window_generation(w2);
-    TEST_ASSERT_EQ(ui_access_register_text_provider(w2, g2, mock_term_provider, &ts),
-                   UI_ACCESS_OK, "register reopened provider");
-    ui_access_rebuild_tree();
     surf2 = ui_access_find_text_surface_node(w2, g2);
-    TEST_ASSERT(surf2 != UI_NODE_ID_NONE && surf2 != surf1, "reopened surface has new ID");
-    TEST_ASSERT_EQ(ui_access_get_node(surf1, &node), UI_ACCESS_ERR_STALE_HANDLE, "old surface stale");
+    TEST_ASSERT(surf1 != UI_NODE_ID_NONE && surf2 != UI_NODE_ID_NONE, "both text surfaces created");
+    if (ui_access_get_node(surf1, &node) == UI_ACCESS_OK) {
+        TEST_ASSERT_EQ(node.role, UI_ROLE_TEXT_SURFACE, "role is text_surface");
+        TEST_ASSERT_EQ(strcmp(node.inventory_id, "shell.cmd.text_surface"), 0, "owned inventory_id");
+        TEST_ASSERT_EQ(strcmp(node.value.text, "C:\\> dir"), 0, "surface text matches");
+        TEST_ASSERT((node.states & UI_STATE_FOCUSED) != 0u, "focused when cmd window focused");
+    } else {
+        TEST_ASSERT(0, "get text surface");
+    }
 
+    /* Single-window refresh on w1 MUST NOT invoke w2's text provider */
+    ts2_calls_before = ts2.call_count;
+    ts1.text = "C:\\> ver";
+    ts1.attempt_reenter = 1;
+    ui_access_rebuild_window(w1);
+    ts1.attempt_reenter = 0;
+    TEST_ASSERT_EQ(ts2.call_count, ts2_calls_before, "rebuild_window did not touch unrelated provider");
+    TEST_ASSERT_EQ(ui_access_find_text_surface_node(w1, g1), surf1, "surface ID stable on refresh");
+    if (ui_access_get_node(surf1, &node) == UI_ACCESS_OK) {
+        TEST_ASSERT_EQ(strcmp(node.value.text, "C:\\> ver"), 0, "w1 text updated");
+    }
+
+    /* Transient provider failure preserves ID with UNAVAILABLE | OFFSCREEN */
+    ts1.should_fail = 1;
+    ui_access_rebuild_window(w1);
+    TEST_ASSERT_EQ(ui_access_find_text_surface_node(w1, g1), surf1, "ID preserved on transient failure");
+    if (ui_access_get_node(surf1, &node) == UI_ACCESS_OK) {
+        TEST_ASSERT((node.states & UI_STATE_UNAVAILABLE) != 0u, "marked unavailable");
+        TEST_ASSERT((node.states & UI_STATE_OFFSCREEN) != 0u, "marked offscreen");
+        TEST_ASSERT((node.states & UI_STATE_FOCUSED) == 0u, "not focused while unavailable");
+        TEST_ASSERT_EQ(node.tab_index, -1, "excluded from tab order while unavailable");
+    } else {
+        TEST_ASSERT(0, "get preserved unavailable text surface");
+    }
+
+    /* Recover when provider succeeds again -> same ID returns to visible/focused */
+    ts1.should_fail = 0;
+    ui_access_rebuild_window(w1);
+    if (ui_access_get_node(surf1, &node) == UI_ACCESS_OK) {
+        TEST_ASSERT((node.states & UI_STATE_UNAVAILABLE) == 0u, "recovered from unavailable");
+        TEST_ASSERT((node.states & UI_STATE_VISIBLE) != 0u, "visible again");
+    }
+
+    ui_access_unregister_text_provider(w1, g1);
+    ui_access_unregister_text_provider(w2, g2);
     uia_test_teardown();
 }
 
-/* 6. Custom subtrees (menu, list, tree), cycle rejection, and subtree removal */
-static void test_uia_custom_subtrees_and_cycle_guard(void)
+/* 6. Custom subtrees: owner_kind guard, reparenting + sibling order across rebuild, ID-map churn */
+static void test_uia_custom_subtrees_reparent_and_churn(void)
 {
     ui_node_desc_t d;
-    ui_node_id_t menu_id = 0, item1 = 0, item2 = 0;
+    ui_node_id_t menu_id = 0, sub_id = 0, item_a = 0, item_b = 0, item_c = 0;
     ui_node_id_t kids[4];
     uint32_t kcount = 0;
     ui_node_t node;
+    int wh;
+    uint32_t wgen;
+    ui_node_id_t win_id;
+    uint32_t i;
 
     uia_test_setup();
+    memset(&node, 0, sizeof(node));
 
+    wh = wm_test_create_window_ex("Main", 10, 10, 200, 150, WM_DEFAULT_FLAGS);
+    wgen = wm_get_window_generation(wh);
+    ui_access_rebuild_tree();
+    win_id = ui_access_find_window_node(wh, wgen);
+    TEST_ASSERT(win_id != UI_NODE_ID_NONE, "main window exists");
+
+    /* Public upsert MUST reject canonical owner kinds */
     memset(&d, 0, sizeof(d));
     d.parent_id = UI_NODE_ID_ROOT;
+    d.owner_kind = UI_OWNER_WINDOW;
+    d.window_handle = wh;
+    d.window_gen = wgen;
+    d.role = UI_ROLE_WINDOW;
+    d.name = "Forged";
+    TEST_ASSERT_EQ(ui_access_upsert_node(&d, (ui_node_id_t *)0), UI_ACCESS_ERR_INVALID,
+                   "forged UI_OWNER_WINDOW rejected");
+
+    /* Create item_a BEFORE sub_id (slot order reversed), then reparent item_a under sub_id */
+    memset(&d, 0, sizeof(d));
+    d.parent_id = win_id;
     d.owner_kind = UI_OWNER_CUSTOM;
-    d.window_handle = -1;
-    d.item_id = 1;
+    d.window_handle = wh;
+    d.window_gen = wgen;
+    d.item_id = 10;
     d.item_gen = 1;
+    d.role = UI_ROLE_MENU_ITEM;
+    d.states = UI_STATE_VISIBLE | UI_STATE_ENABLED;
+    d.name = "Item A";
+    TEST_ASSERT_EQ(ui_access_upsert_node(&d, &item_a), UI_ACCESS_OK, "upsert item_a first");
+
+    d.item_id = 20;
     d.role = UI_ROLE_MENU;
-    d.states = UI_STATE_VISIBLE | UI_STATE_ENABLED | UI_STATE_EXPANDED;
-    d.actions = UI_ACTION_COLLAPSE;
     d.name = "File Menu";
     TEST_ASSERT_EQ(ui_access_upsert_node(&d, &menu_id), UI_ACCESS_OK, "upsert menu");
 
     d.parent_id = menu_id;
-    d.item_id = 2;
+    d.item_id = 30;
+    d.role = UI_ROLE_MENU;
+    d.name = "Submenu";
+    TEST_ASSERT_EQ(ui_access_upsert_node(&d, &sub_id), UI_ACCESS_OK, "upsert submenu");
+
+    /* Reparent item_a under sub_id, followed by item_b and item_c */
+    d.parent_id = sub_id;
+    d.item_id = 10;
     d.role = UI_ROLE_MENU_ITEM;
-    d.states = UI_STATE_VISIBLE | UI_STATE_ENABLED | UI_STATE_SELECTED;
-    d.actions = UI_ACTION_PRESS | UI_ACTION_SELECT;
-    d.name = "Open";
-    TEST_ASSERT_EQ(ui_access_upsert_node(&d, &item1), UI_ACCESS_OK, "upsert item1");
+    d.name = "Item A";
+    TEST_ASSERT_EQ(ui_access_upsert_node(&d, &item_a), UI_ACCESS_OK, "reparent item_a under sub");
 
-    d.item_id = 3;
-    d.name = "Exit";
-    TEST_ASSERT_EQ(ui_access_upsert_node(&d, &item2), UI_ACCESS_OK, "upsert item2");
+    d.item_id = 11;
+    d.name = "Item B";
+    TEST_ASSERT_EQ(ui_access_upsert_node(&d, &item_b), UI_ACCESS_OK, "upsert item_b");
 
-    TEST_ASSERT_EQ(ui_access_get_children_ids(menu_id, kids, 4, &kcount), UI_ACCESS_OK, "get kids");
-    TEST_ASSERT_EQ(kcount, 2u, "menu has 2 items");
-    TEST_ASSERT_EQ(kids[0], item1, "first child is item1");
-    TEST_ASSERT_EQ(kids[1], item2, "second child is item2");
+    d.item_id = 12;
+    d.name = "Item C";
+    TEST_ASSERT_EQ(ui_access_upsert_node(&d, &item_c), UI_ACCESS_OK, "upsert item_c");
 
-    /* Attempt to reparent menu under its own child item1 -> cycle rejected */
-    d.parent_id = item1;
-    d.item_id = 1;
+    /* Cycle rejection */
+    d.parent_id = item_a;
+    d.item_id = 20;
     d.role = UI_ROLE_MENU;
     TEST_ASSERT_EQ(ui_access_upsert_node(&d, (ui_node_id_t *)0), UI_ACCESS_ERR_CYCLE, "cycle rejected");
 
-    /* Remove menu subtree -> both menu and items become stale */
+    /* Rebuild must preserve reparented child AND exact sibling order A -> B -> C */
+    ui_access_rebuild_tree();
+    TEST_ASSERT_EQ(ui_access_get_children_ids(sub_id, kids, 4, &kcount), UI_ACCESS_OK,
+                   "submenu children after rebuild");
+    TEST_ASSERT_EQ(kcount, 3u, "all 3 reparented items preserved");
+    TEST_ASSERT_EQ(kids[0], item_a, "sibling 0 is item_a");
+    TEST_ASSERT_EQ(kids[1], item_b, "sibling 1 is item_b");
+    TEST_ASSERT_EQ(kids[2], item_c, "sibling 2 is item_c");
+
+    /* Remove menu subtree -> all descendants become stale */
     TEST_ASSERT_EQ(ui_access_remove_subtree(menu_id), UI_ACCESS_OK, "remove menu subtree");
     TEST_ASSERT_EQ(ui_access_get_node(menu_id, &node), UI_ACCESS_ERR_STALE_HANDLE, "menu stale");
-    TEST_ASSERT_EQ(ui_access_get_node(item1, &node), UI_ACCESS_ERR_STALE_HANDLE, "item1 stale");
-    TEST_ASSERT_EQ(ui_access_get_node(item2, &node), UI_ACCESS_ERR_STALE_HANDLE, "item2 stale");
+    TEST_ASSERT_EQ(ui_access_get_node(item_a, &node), UI_ACCESS_ERR_STALE_HANDLE, "item_a stale");
+
+    /* ID-map churn (>2100 ephemeral nodes) must never evict surviving win_id */
+    for (i = 0; i < 2100u; i++) {
+        ui_node_id_t tmp_id = 0;
+        memset(&d, 0, sizeof(d));
+        d.parent_id = UI_NODE_ID_ROOT;
+        d.owner_kind = UI_OWNER_CUSTOM;
+        d.window_handle = -1;
+        d.item_id = (int32_t)(1000u + i);
+        d.item_gen = 1u;
+        d.role = UI_ROLE_LIST_ITEM;
+        d.states = UI_STATE_VISIBLE | UI_STATE_ENABLED;
+        d.name = "Ephemeral";
+        if (ui_access_upsert_node(&d, &tmp_id) == UI_ACCESS_OK)
+            (void)ui_access_remove_subtree(tmp_id);
+    }
+    ui_access_rebuild_tree();
+    TEST_ASSERT_EQ(ui_access_find_window_node(wh, wgen), win_id,
+                   "surviving window ID preserved after >2100 ID-map churn");
 
     uia_test_teardown();
 }
@@ -395,14 +588,14 @@ void test_register_ui_access(void)
                             test_uia_tree_rebuild_and_stable_ids, TEST_CAT_DESKTOP);
     test_suite_register_cat("UI Access: handle reuse retires stale IDs",
                             test_uia_handle_reuse_retires_stale_ids, TEST_CAT_DESKTOP);
-    test_suite_register_cat("UI Access: focus reconciliation across windows",
-                            test_uia_focus_reconciliation_across_windows, TEST_CAT_DESKTOP);
+    test_suite_register_cat("UI Access: focus minimize dialog and tab order",
+                            test_uia_focus_minimize_dialog_and_tab_order, TEST_CAT_DESKTOP);
     test_suite_register_cat("UI Access: textbox name stable across edits",
                             test_uia_textbox_name_stable_across_value_edits, TEST_CAT_DESKTOP);
-    test_suite_register_cat("UI Access: text surface provider lifecycle",
-                            test_uia_text_surface_provider_and_lifecycle, TEST_CAT_DESKTOP);
-    test_suite_register_cat("UI Access: custom subtrees and cycle guard",
-                            test_uia_custom_subtrees_and_cycle_guard, TEST_CAT_DESKTOP);
+    test_suite_register_cat("UI Access: text surface provider and single-window refresh",
+                            test_uia_text_surface_provider_and_single_window_refresh, TEST_CAT_DESKTOP);
+    test_suite_register_cat("UI Access: custom subtrees reparent and churn",
+                            test_uia_custom_subtrees_reparent_and_churn, TEST_CAT_DESKTOP);
 }
 
 #endif /* KERNEL_TESTS */

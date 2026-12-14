@@ -233,6 +233,11 @@ int ctrl_get_accessible_name(int window_handle, int ctrl_id,
 int ctrl_get_accessible_role(int window_handle, int ctrl_id);
 
 /* Copy an active window's controls into `out` (returns 0 on success, -1 if
- * no active controls for (window_handle, window_gen)). */
+ * no active controls for (window_handle, window_gen)). Requires window_gen != 0. */
 int ctrl_snapshot_window(int window_handle, uint32_t window_gen,
                          struct ctrl_window *out);
+
+/* Shared canonical metadata/color resolvers used by both ctrl_get_accessible_name,
+ * control renderers, and ui_access_tree.c so helpers, pixels, and UIA nodes agree. */
+int  ctrl_resolve_accessible_name(const struct control *c, char *out_buf, uint32_t buf_size);
+void ctrl_resolve_colors(const struct control *c, uint32_t *out_fg, uint32_t *out_bg);

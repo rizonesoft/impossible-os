@@ -19,6 +19,7 @@
 #include "kernel/klog.h"
 #include "libc/string.h"        /* memset -- zero the frame-backed window pool */
 #include "kernel/atomic.h"      /* atomic_t -- concurrency-safe ctrl_init() */
+#include "kernel/sched/spinlock.h" /* s_ctrl_lock -- tear-free snapshots & mutations */
 
 /* ---- Per-window control storage ----
  *
@@ -49,6 +50,7 @@ static atomic_t ctrl_init_state = ATOMIC_INIT(CTRL_INIT_UNINIT);
 static struct ctrl_window *ctrl_windows;
 static uintptr_t           ctrl_windows_phys;
 static uint64_t            ctrl_windows_pages;
+static spinlock_t          s_ctrl_lock = SPINLOCK_INIT;
 
 /* ---- Helpers ---- */
 
@@ -77,24 +79,23 @@ static uint32_t next_ctrl_generation(void)
     return g;
 }
 
-/* Find a ctrl_window for a WM handle, auto-retiring stale slots whose WM
- * window generation no longer matches (prevents handle reuse inheritance). */
-static struct ctrl_window *get_ctrl_window(int window_handle)
+/* Find a ctrl_window for a WM handle (caller must hold s_ctrl_lock),
+ * auto-retiring stale slots whose WM window generation no longer matches
+ * or synthetic gen-0 slots once a live WM window occupies the handle. */
+static struct ctrl_window *get_ctrl_window_locked(int window_handle, uint32_t live_gen)
 {
     uint32_t i;
-    uint32_t live_gen;
 
-    if (atomic_read(&ctrl_init_state) != CTRL_INIT_READY)
+    if (atomic_read(&ctrl_init_state) != CTRL_INIT_READY || !ctrl_windows)
         return (struct ctrl_window *)0;
-
-    live_gen = wm_get_window_generation(window_handle);
 
     /* Look for existing slot */
     for (i = 0; i < CTRL_MAX_WINDOWS; i++) {
         if (ctrl_windows[i].active &&
             ctrl_windows[i].window_handle == window_handle) {
-            if (ctrl_windows[i].window_gen != 0u &&
-                live_gen != ctrl_windows[i].window_gen) {
+            if ((ctrl_windows[i].window_gen != 0u &&
+                 live_gen != ctrl_windows[i].window_gen) ||
+                (ctrl_windows[i].window_gen == 0u && live_gen != 0u)) {
                 ctrl_windows[i].active = 0;
                 ctrl_windows[i].count = 0;
                 ctrl_windows[i].focused_id = -1;
@@ -108,16 +109,28 @@ static struct ctrl_window *get_ctrl_window(int window_handle)
     return (struct ctrl_window *)0;
 }
 
-static struct ctrl_window *get_or_create_ctrl_window(int window_handle)
+static struct ctrl_window *get_ctrl_window(int window_handle)
+{
+    uint32_t live_gen;
+
+    if (atomic_read(&ctrl_init_state) != CTRL_INIT_READY)
+        return (struct ctrl_window *)0;
+
+    live_gen = wm_get_window_generation(window_handle);
+    return get_ctrl_window_locked(window_handle, live_gen);
+}
+
+static struct ctrl_window *get_or_create_ctrl_window_locked(int window_handle,
+                                                            uint32_t live_gen)
 {
     uint32_t i;
     struct ctrl_window *cw;
 
-    cw = get_ctrl_window(window_handle);
+    cw = get_ctrl_window_locked(window_handle, live_gen);
     if (cw)
         return cw;
 
-    if (atomic_read(&ctrl_init_state) != CTRL_INIT_READY)
+    if (atomic_read(&ctrl_init_state) != CTRL_INIT_READY || !ctrl_windows)
         return (struct ctrl_window *)0;
 
     /* Allocate a new slot */
@@ -126,7 +139,7 @@ static struct ctrl_window *get_or_create_ctrl_window(int window_handle)
             cw = &ctrl_windows[i];
             cw->active = 1;
             cw->window_handle = window_handle;
-            cw->window_gen = wm_get_window_generation(window_handle);
+            cw->window_gen = live_gen;
             cw->count = 0;
             cw->focused_id = -1;
             return cw;
@@ -302,14 +315,21 @@ int ctrl_ready(void)
  * READY while the frames underneath it are being freed. */
 void ctrl_test_reset_for_fault_injection(void)
 {
-    uintptr_t phys = ctrl_windows_phys;
-    uint64_t  pages = ctrl_windows_pages;
-    int       had_pool = (ctrl_windows != (struct ctrl_window *)0);
+    uint64_t flags;
+    uintptr_t phys;
+    uint64_t  pages;
+    int       had_pool;
+
+    spin_lock_irqsave(&s_ctrl_lock, &flags);
+    phys = ctrl_windows_phys;
+    pages = ctrl_windows_pages;
+    had_pool = (ctrl_windows != (struct ctrl_window *)0);
 
     ctrl_windows       = (struct ctrl_window *)0;
     ctrl_windows_phys  = 0;
     ctrl_windows_pages = 0;
     atomic_set(&ctrl_init_state, CTRL_INIT_UNINIT);
+    spin_unlock_irqrestore(&s_ctrl_lock, flags);
 
     if (had_pool)
         pmm_free_contiguous(phys, pages);
@@ -324,105 +344,121 @@ int ctrl_create_button(int window_handle, uint32_t x, uint32_t y,
                        uint32_t w, uint32_t h, const char *text,
                        ctrl_click_fn on_click)
 {
-    struct ctrl_window *cw = get_or_create_ctrl_window(window_handle);
+    uint32_t live_gen = wm_get_window_generation(window_handle);
+    uint64_t flags;
+    struct ctrl_window *cw;
     struct control *c;
+    int id = -1;
 
-    if (!cw)
-        return -1;
-
-    c = alloc_control(cw, window_handle);
-    if (!c)
-        return -1;
-
-    c->type = CTRL_BUTTON;
-    c->x = x;
-    c->y = y;
-    c->w = w;
-    c->h = h;
-    ctrl_strcpy(c->data.button.text, text ? text : "Button", CTRL_TEXT_MAX);
-    c->data.button.on_click = on_click;
-
-    return c->id;
+    spin_lock_irqsave(&s_ctrl_lock, &flags);
+    cw = get_or_create_ctrl_window_locked(window_handle, live_gen);
+    if (cw) {
+        c = alloc_control(cw, window_handle);
+        if (c) {
+            c->type = CTRL_BUTTON;
+            c->x = x;
+            c->y = y;
+            c->w = w;
+            c->h = h;
+            ctrl_strcpy(c->data.button.text, text ? text : "Button", CTRL_TEXT_MAX);
+            c->data.button.on_click = on_click;
+            id = c->id;
+        }
+    }
+    spin_unlock_irqrestore(&s_ctrl_lock, flags);
+    return id;
 }
 
 int ctrl_create_label(int window_handle, uint32_t x, uint32_t y,
                       uint32_t w, uint32_t h, const char *text,
                       uint32_t fg_color)
 {
-    struct ctrl_window *cw = get_or_create_ctrl_window(window_handle);
+    uint32_t live_gen = wm_get_window_generation(window_handle);
+    uint64_t flags;
+    struct ctrl_window *cw;
     struct control *c;
+    int id = -1;
 
-    if (!cw)
-        return -1;
-
-    c = alloc_control(cw, window_handle);
-    if (!c)
-        return -1;
-
-    c->type = CTRL_LABEL;
-    c->x = x;
-    c->y = y;
-    c->w = w;
-    c->h = h;
-    ctrl_strcpy(c->data.label.text, text ? text : "", CTRL_TEXT_MAX);
-    c->data.label.fg_color = fg_color;
-
-    return c->id;
+    spin_lock_irqsave(&s_ctrl_lock, &flags);
+    cw = get_or_create_ctrl_window_locked(window_handle, live_gen);
+    if (cw) {
+        c = alloc_control(cw, window_handle);
+        if (c) {
+            c->type = CTRL_LABEL;
+            c->x = x;
+            c->y = y;
+            c->w = w;
+            c->h = h;
+            ctrl_strcpy(c->data.label.text, text ? text : "", CTRL_TEXT_MAX);
+            c->data.label.fg_color = fg_color;
+            id = c->id;
+        }
+    }
+    spin_unlock_irqrestore(&s_ctrl_lock, flags);
+    return id;
 }
 
 int ctrl_create_textbox(int window_handle, uint32_t x, uint32_t y,
                         uint32_t w, uint32_t h)
 {
-    struct ctrl_window *cw = get_or_create_ctrl_window(window_handle);
+    uint32_t live_gen = wm_get_window_generation(window_handle);
+    uint64_t flags;
+    struct ctrl_window *cw;
     struct control *c;
+    int id = -1;
 
-    if (!cw)
-        return -1;
-
-    c = alloc_control(cw, window_handle);
-    if (!c)
-        return -1;
-
-    c->type = CTRL_TEXTBOX;
-    c->x = x;
-    c->y = y;
-    c->w = w;
-    c->h = h;
-    c->data.textbox.text[0] = '\0';
-    c->data.textbox.cursor_pos = 0;
-    c->data.textbox.text_len = 0;
-    c->data.textbox.scroll_offset = 0;
-
-    return c->id;
+    spin_lock_irqsave(&s_ctrl_lock, &flags);
+    cw = get_or_create_ctrl_window_locked(window_handle, live_gen);
+    if (cw) {
+        c = alloc_control(cw, window_handle);
+        if (c) {
+            c->type = CTRL_TEXTBOX;
+            c->x = x;
+            c->y = y;
+            c->w = w;
+            c->h = h;
+            c->data.textbox.text[0] = '\0';
+            c->data.textbox.cursor_pos = 0;
+            c->data.textbox.text_len = 0;
+            c->data.textbox.scroll_offset = 0;
+            id = c->id;
+        }
+    }
+    spin_unlock_irqrestore(&s_ctrl_lock, flags);
+    return id;
 }
 
 int ctrl_create_scrollbar(int window_handle, uint32_t x, uint32_t y,
                           uint32_t w, uint32_t h, uint8_t orientation,
                           uint32_t max_value, uint32_t page_size)
 {
-    struct ctrl_window *cw = get_or_create_ctrl_window(window_handle);
+    uint32_t live_gen = wm_get_window_generation(window_handle);
+    uint64_t flags;
+    struct ctrl_window *cw;
     struct control *c;
+    int id = -1;
 
-    if (!cw)
-        return -1;
-
-    c = alloc_control(cw, window_handle);
-    if (!c)
-        return -1;
-
-    c->type = CTRL_SCROLLBAR;
-    c->x = x;
-    c->y = y;
-    c->w = w;
-    c->h = h;
-    c->data.scrollbar.orientation = orientation;
-    c->data.scrollbar.position = 0;
-    c->data.scrollbar.max_value = max_value;
-    c->data.scrollbar.page_size = page_size;
-    c->data.scrollbar.dragging = 0;
-    c->data.scrollbar.drag_offset = 0;
-
-    return c->id;
+    spin_lock_irqsave(&s_ctrl_lock, &flags);
+    cw = get_or_create_ctrl_window_locked(window_handle, live_gen);
+    if (cw) {
+        c = alloc_control(cw, window_handle);
+        if (c) {
+            c->type = CTRL_SCROLLBAR;
+            c->x = x;
+            c->y = y;
+            c->w = w;
+            c->h = h;
+            c->data.scrollbar.orientation = orientation;
+            c->data.scrollbar.position = 0;
+            c->data.scrollbar.max_value = max_value;
+            c->data.scrollbar.page_size = page_size;
+            c->data.scrollbar.dragging = 0;
+            c->data.scrollbar.drag_offset = 0;
+            id = c->id;
+        }
+    }
+    spin_unlock_irqrestore(&s_ctrl_lock, flags);
+    return id;
 }
 
 /* ============================================================================
@@ -431,34 +467,43 @@ int ctrl_create_scrollbar(int window_handle, uint32_t x, uint32_t y,
 
 void ctrl_destroy(int window_handle, int ctrl_id)
 {
-    struct ctrl_window *cw = get_ctrl_window(window_handle);
+    uint32_t live_gen = wm_get_window_generation(window_handle);
+    uint64_t flags;
+    struct ctrl_window *cw;
     struct control *c;
 
-    if (!cw)
-        return;
-
-    c = find_control(cw, ctrl_id);
-    if (c)
-        c->type = CTRL_NONE;
+    spin_lock_irqsave(&s_ctrl_lock, &flags);
+    cw = get_ctrl_window_locked(window_handle, live_gen);
+    if (cw) {
+        c = find_control(cw, ctrl_id);
+        if (c)
+            c->type = CTRL_NONE;
+    }
+    spin_unlock_irqrestore(&s_ctrl_lock, flags);
 }
 
 void ctrl_destroy_all(int window_handle)
 {
+    uint64_t flags;
     uint32_t i;
 
     if (atomic_read(&ctrl_init_state) != CTRL_INIT_READY)
         return;
 
-    for (i = 0; i < CTRL_MAX_WINDOWS; i++) {
-        if (ctrl_windows[i].active &&
-            ctrl_windows[i].window_handle == window_handle) {
-            ctrl_windows[i].active = 0;
-            ctrl_windows[i].count = 0;
-            ctrl_windows[i].focused_id = -1;
-            ctrl_windows[i].window_gen = 0u;
-            return;
+    spin_lock_irqsave(&s_ctrl_lock, &flags);
+    if (ctrl_windows) {
+        for (i = 0; i < CTRL_MAX_WINDOWS; i++) {
+            if (ctrl_windows[i].active &&
+                ctrl_windows[i].window_handle == window_handle) {
+                ctrl_windows[i].active = 0;
+                ctrl_windows[i].count = 0;
+                ctrl_windows[i].focused_id = -1;
+                ctrl_windows[i].window_gen = 0u;
+                break;
+            }
         }
     }
+    spin_unlock_irqrestore(&s_ctrl_lock, flags);
 }
 
 /* ============================================================================
@@ -467,19 +512,12 @@ void ctrl_destroy_all(int window_handle)
 
 static void draw_button(struct control *c)
 {
-    uint32_t bg;
+    uint32_t bg = 0u;
+    uint32_t fg = 0u;
     int handle = c->window_handle;
 
-    /* Choose background based on state */
-    if (!(c->state & CTRL_STATE_ENABLED)) {
-        bg = CTRL_COLOR_BG_DISABLED;
-    } else if (c->state & CTRL_STATE_PRESSED) {
-        bg = CTRL_COLOR_BG_PRESSED;
-    } else if (c->state & CTRL_STATE_HOVERED) {
-        bg = CTRL_COLOR_BG_HOVER;
-    } else {
-        bg = CTRL_COLOR_BG;
-    }
+    /* Choose rendered foreground and background from the shared color resolver. */
+    ctrl_resolve_colors(c, &fg, &bg);
 
     /* Background fill */
     wm_fill_rect(handle, c->x, c->y, c->w, c->h, bg);
@@ -510,12 +548,8 @@ static void draw_button(struct control *c)
     }
 
     /* Centered text */
-    {
-        uint32_t fg = (c->state & CTRL_STATE_ENABLED) ? CTRL_COLOR_TEXT
-                                                       : CTRL_COLOR_TEXT_DIM;
-        draw_text_centered(handle, c->x, c->y, c->w, c->h,
-                           c->data.button.text, fg, bg);
-    }
+    draw_text_centered(handle, c->x, c->y, c->w, c->h,
+                       c->data.button.text, fg, bg);
 }
 
 static void draw_label(struct control *c)
@@ -658,8 +692,11 @@ static void draw_scrollbar(struct control *c)
     if (c->data.scrollbar.max_value == 0)
         return;
 
-    thumb_color = (c->state & CTRL_STATE_HOVERED) || c->data.scrollbar.dragging
-                  ? CTRL_COLOR_SCROLL_HOVER : CTRL_COLOR_SCROLL_THUMB;
+    {
+        uint32_t track_bg = 0u;
+        ctrl_resolve_colors(c, &thumb_color, &track_bg);
+        (void)track_bg;
+    }
 
     if (c->data.scrollbar.orientation == CTRL_SCROLLBAR_VERT) {
         /* Vertical scrollbar */
@@ -1055,65 +1092,67 @@ int ctrl_has_focused_control(int window_handle)
 
 int ctrl_handle_key(int window_handle, char key)
 {
-    struct ctrl_window *cw = get_ctrl_window(window_handle);
+    uint32_t live_gen = wm_get_window_generation(window_handle);
+    uint64_t flags;
+    struct ctrl_window *cw;
     struct control *c;
     uint32_t i;
+    int handled = 0;
+    int dirty = 0;
 
-    if (!cw || cw->focused_id < 0)
-        return 0;
-
-    c = find_control(cw, cw->focused_id);
-    if (!c)
-        return 0;
-
-    /* Only textboxes consume keyboard input */
-    if (c->type != CTRL_TEXTBOX)
-        return 0;
-
-    switch (key) {
-    case '\b':  /* Backspace */
-        if (c->data.textbox.cursor_pos > 0) {
-            /* Shift characters left */
-            for (i = c->data.textbox.cursor_pos; i <= c->data.textbox.text_len; i++) {
-                c->data.textbox.text[i - 1] = c->data.textbox.text[i];
-            }
-            c->data.textbox.cursor_pos--;
-            c->data.textbox.text_len--;
-            wm_mark_dirty();
-        }
-        return 1;
-
-    case 0x7F:  /* Delete */
-        if (c->data.textbox.cursor_pos < c->data.textbox.text_len) {
-            for (i = c->data.textbox.cursor_pos; i < c->data.textbox.text_len; i++) {
-                c->data.textbox.text[i] = c->data.textbox.text[i + 1];
-            }
-            c->data.textbox.text_len--;
-            wm_mark_dirty();
-        }
-        return 1;
-
-    default:
-        /* Insert printable characters */
-        if (key >= 32 && key <= 126) {
-            if (c->data.textbox.text_len < CTRL_TEXT_MAX - 1) {
-                /* Shift characters right to make room */
-                for (i = c->data.textbox.text_len + 1;
-                     i > c->data.textbox.cursor_pos; i--) {
-                    c->data.textbox.text[i] = c->data.textbox.text[i - 1];
+    spin_lock_irqsave(&s_ctrl_lock, &flags);
+    cw = get_ctrl_window_locked(window_handle, live_gen);
+    if (cw && cw->focused_id >= 0) {
+        c = find_control(cw, cw->focused_id);
+        if (c && c->type == CTRL_TEXTBOX) {
+            switch (key) {
+            case '\b':  /* Backspace */
+                if (c->data.textbox.cursor_pos > 0) {
+                    for (i = c->data.textbox.cursor_pos; i <= c->data.textbox.text_len; i++) {
+                        c->data.textbox.text[i - 1] = c->data.textbox.text[i];
+                    }
+                    c->data.textbox.cursor_pos--;
+                    c->data.textbox.text_len--;
+                    dirty = 1;
                 }
-                c->data.textbox.text[c->data.textbox.cursor_pos] = key;
-                c->data.textbox.cursor_pos++;
-                c->data.textbox.text_len++;
-                c->data.textbox.text[c->data.textbox.text_len] = '\0';
-                wm_mark_dirty();
-            }
-            return 1;
-        }
-        break;
-    }
+                handled = 1;
+                break;
 
-    return 0;
+            case 0x7F:  /* Delete */
+                if (c->data.textbox.cursor_pos < c->data.textbox.text_len) {
+                    for (i = c->data.textbox.cursor_pos; i < c->data.textbox.text_len; i++) {
+                        c->data.textbox.text[i] = c->data.textbox.text[i + 1];
+                    }
+                    c->data.textbox.text_len--;
+                    dirty = 1;
+                }
+                handled = 1;
+                break;
+
+            default:
+                if (key >= 32 && key <= 126) {
+                    if (c->data.textbox.text_len < CTRL_TEXT_MAX - 1) {
+                        for (i = c->data.textbox.text_len + 1;
+                             i > c->data.textbox.cursor_pos; i--) {
+                            c->data.textbox.text[i] = c->data.textbox.text[i - 1];
+                        }
+                        c->data.textbox.text[c->data.textbox.cursor_pos] = key;
+                        c->data.textbox.cursor_pos++;
+                        c->data.textbox.text_len++;
+                        c->data.textbox.text[c->data.textbox.text_len] = '\0';
+                        dirty = 1;
+                    }
+                    handled = 1;
+                }
+                break;
+            }
+        }
+    }
+    spin_unlock_irqrestore(&s_ctrl_lock, flags);
+
+    if (dirty)
+        wm_mark_dirty();
+    return handled;
 }
 
 /* ============================================================================
@@ -1122,33 +1161,44 @@ int ctrl_handle_key(int window_handle, char key)
 
 void ctrl_set_text(int window_handle, int ctrl_id, const char *text)
 {
-    struct ctrl_window *cw = get_ctrl_window(window_handle);
+    uint32_t live_gen = wm_get_window_generation(window_handle);
+    uint64_t flags;
+    struct ctrl_window *cw;
     struct control *c;
+    int dirty = 0;
 
-    if (!cw)
-        return;
+    if (!text)
+        text = "";
 
-    c = find_control(cw, ctrl_id);
-    if (!c)
-        return;
-
-    switch (c->type) {
-    case CTRL_BUTTON:
-        ctrl_strcpy(c->data.button.text, text, CTRL_TEXT_MAX);
-        break;
-    case CTRL_LABEL:
-        ctrl_strcpy(c->data.label.text, text, CTRL_TEXT_MAX);
-        break;
-    case CTRL_TEXTBOX:
-        ctrl_strcpy(c->data.textbox.text, text, CTRL_TEXT_MAX);
-        c->data.textbox.text_len = ctrl_strlen(c->data.textbox.text);
-        c->data.textbox.cursor_pos = c->data.textbox.text_len;
-        break;
-    default:
-        break;
+    spin_lock_irqsave(&s_ctrl_lock, &flags);
+    cw = get_ctrl_window_locked(window_handle, live_gen);
+    if (cw) {
+        c = find_control(cw, ctrl_id);
+        if (c) {
+            switch (c->type) {
+            case CTRL_BUTTON:
+                ctrl_strcpy(c->data.button.text, text, CTRL_TEXT_MAX);
+                dirty = 1;
+                break;
+            case CTRL_LABEL:
+                ctrl_strcpy(c->data.label.text, text, CTRL_TEXT_MAX);
+                dirty = 1;
+                break;
+            case CTRL_TEXTBOX:
+                ctrl_strcpy(c->data.textbox.text, text, CTRL_TEXT_MAX);
+                c->data.textbox.text_len = ctrl_strlen(c->data.textbox.text);
+                c->data.textbox.cursor_pos = c->data.textbox.text_len;
+                dirty = 1;
+                break;
+            default:
+                break;
+            }
+        }
     }
+    spin_unlock_irqrestore(&s_ctrl_lock, flags);
 
-    wm_mark_dirty();
+    if (dirty)
+        wm_mark_dirty();
 }
 
 const char *ctrl_get_text(int window_handle, int ctrl_id)
@@ -1173,180 +1223,119 @@ const char *ctrl_get_text(int window_handle, int ctrl_id)
 
 void ctrl_set_scroll_pos(int window_handle, int ctrl_id, uint32_t pos)
 {
-    struct ctrl_window *cw = get_ctrl_window(window_handle);
+    uint32_t live_gen = wm_get_window_generation(window_handle);
+    uint64_t flags;
+    struct ctrl_window *cw;
     struct control *c;
+    int dirty = 0;
 
-    if (!cw)
-        return;
+    spin_lock_irqsave(&s_ctrl_lock, &flags);
+    cw = get_ctrl_window_locked(window_handle, live_gen);
+    if (cw) {
+        c = find_control(cw, ctrl_id);
+        if (c && c->type == CTRL_SCROLLBAR) {
+            if (pos > c->data.scrollbar.max_value)
+                pos = c->data.scrollbar.max_value;
+            c->data.scrollbar.position = pos;
+            dirty = 1;
+        }
+    }
+    spin_unlock_irqrestore(&s_ctrl_lock, flags);
 
-    c = find_control(cw, ctrl_id);
-    if (!c || c->type != CTRL_SCROLLBAR)
-        return;
-
-    if (pos > c->data.scrollbar.max_value)
-        pos = c->data.scrollbar.max_value;
-    c->data.scrollbar.position = pos;
-    wm_mark_dirty();
+    if (dirty)
+        wm_mark_dirty();
 }
 
 uint32_t ctrl_get_scroll_pos(int window_handle, int ctrl_id)
 {
-    struct ctrl_window *cw = get_ctrl_window(window_handle);
+    uint32_t live_gen = wm_get_window_generation(window_handle);
+    uint64_t flags;
+    struct ctrl_window *cw;
     struct control *c;
+    uint32_t pos = 0u;
 
-    if (!cw)
-        return 0;
-
-    c = find_control(cw, ctrl_id);
-    if (!c || c->type != CTRL_SCROLLBAR)
-        return 0;
-
-    return c->data.scrollbar.position;
+    spin_lock_irqsave(&s_ctrl_lock, &flags);
+    cw = get_ctrl_window_locked(window_handle, live_gen);
+    if (cw) {
+        c = find_control(cw, ctrl_id);
+        if (c && c->type == CTRL_SCROLLBAR)
+            pos = c->data.scrollbar.position;
+    }
+    spin_unlock_irqrestore(&s_ctrl_lock, flags);
+    return pos;
 }
 
 void ctrl_set_focus(int window_handle, int ctrl_id)
 {
-    struct ctrl_window *cw = get_ctrl_window(window_handle);
+    uint32_t live_gen = wm_get_window_generation(window_handle);
+    uint64_t flags;
+    struct ctrl_window *cw;
     int i;
+    int changed = 0;
+    int dirty = 0;
 
-    if (!cw)
-        return;
+    spin_lock_irqsave(&s_ctrl_lock, &flags);
+    cw = get_ctrl_window_locked(window_handle, live_gen);
+    if (cw) {
+        if (cw->focused_id != ctrl_id) {
+            cw->focused_id = ctrl_id;
+            changed = 1;
+        }
+        for (i = 0; i < cw->count; i++) {
+            if (cw->controls[i].id == ctrl_id)
+                cw->controls[i].state |= CTRL_STATE_FOCUSED;
+            else
+                cw->controls[i].state &= ~CTRL_STATE_FOCUSED;
+        }
+        dirty = 1;
+    }
+    spin_unlock_irqrestore(&s_ctrl_lock, flags);
 
-    if (cw->focused_id != ctrl_id) {
-        cw->focused_id = ctrl_id;
+    if (changed)
         wm_bump_input_focus_rev();
-    }
-
-    for (i = 0; i < cw->count; i++) {
-        if (cw->controls[i].id == ctrl_id)
-            cw->controls[i].state |= CTRL_STATE_FOCUSED;
-        else
-            cw->controls[i].state &= ~CTRL_STATE_FOCUSED;
-    }
-
-    wm_mark_dirty();
+    if (dirty)
+        wm_mark_dirty();
 }
 
 void ctrl_set_enabled(int window_handle, int ctrl_id, int enabled)
 {
-    struct ctrl_window *cw = get_ctrl_window(window_handle);
+    uint32_t live_gen = wm_get_window_generation(window_handle);
+    uint64_t flags;
+    struct ctrl_window *cw;
     int i;
+    int dirty = 0;
 
-    if (!cw)
-        return;
-
-    for (i = 0; i < cw->count; i++) {
-        if (cw->controls[i].id == ctrl_id) {
-            if (enabled)
-                cw->controls[i].state |= CTRL_STATE_ENABLED;
-            else
-                cw->controls[i].state &= ~CTRL_STATE_ENABLED;
-            wm_mark_dirty();
-            return;
+    spin_lock_irqsave(&s_ctrl_lock, &flags);
+    cw = get_ctrl_window_locked(window_handle, live_gen);
+    if (cw) {
+        for (i = 0; i < cw->count; i++) {
+            if (cw->controls[i].id == ctrl_id) {
+                if (enabled)
+                    cw->controls[i].state |= CTRL_STATE_ENABLED;
+                else
+                    cw->controls[i].state &= ~CTRL_STATE_ENABLED;
+                dirty = 1;
+                break;
+            }
         }
     }
+    spin_unlock_irqrestore(&s_ctrl_lock, flags);
+
+    if (dirty)
+        wm_mark_dirty();
 }
 
 /* ============================================================================
  * Accessibility & semantic metadata
  * ============================================================================ */
 
-int ctrl_set_accessible_name(int window_handle, int ctrl_id, const char *name)
+int ctrl_resolve_accessible_name(const struct control *c,
+                                 char *out_buf, uint32_t buf_size)
 {
-    struct ctrl_window *cw = get_ctrl_window(window_handle);
-    struct control *c;
-
-    if (!cw)
-        return -1;
-    c = find_control(cw, ctrl_id);
-    if (!c)
-        return -1;
-
-    if (name)
-        ctrl_strcpy(c->accessible_name, name, CTRL_ACCESS_NAME_MAX);
-    else
-        c->accessible_name[0] = '\0';
-    return 0;
-}
-
-int ctrl_set_description(int window_handle, int ctrl_id, const char *desc)
-{
-    struct ctrl_window *cw = get_ctrl_window(window_handle);
-    struct control *c;
-
-    if (!cw)
-        return -1;
-    c = find_control(cw, ctrl_id);
-    if (!c)
-        return -1;
-
-    if (desc)
-        ctrl_strcpy(c->description, desc, CTRL_ACCESS_DESC_MAX);
-    else
-        c->description[0] = '\0';
-    return 0;
-}
-
-int ctrl_set_inventory_id(int window_handle, int ctrl_id, const char *inventory_id)
-{
-    struct ctrl_window *cw = get_ctrl_window(window_handle);
-    struct control *c;
-
-    if (!cw)
-        return -1;
-    c = find_control(cw, ctrl_id);
-    if (!c)
-        return -1;
-
-    c->inventory_id = inventory_id;
-    return 0;
-}
-
-uint32_t ctrl_get_generation(int window_handle, int ctrl_id)
-{
-    struct ctrl_window *cw = get_ctrl_window(window_handle);
-    struct control *c;
-
-    if (!cw)
-        return 0u;
-    c = find_control(cw, ctrl_id);
-    if (!c)
-        return 0u;
-    return c->generation;
-}
-
-int ctrl_get_accessible_role(int window_handle, int ctrl_id)
-{
-    struct ctrl_window *cw = get_ctrl_window(window_handle);
-    struct control *c;
-
-    if (!cw)
-        return (int)UI_ROLE_NONE;
-    c = find_control(cw, ctrl_id);
-    if (!c)
-        return (int)UI_ROLE_NONE;
-
-    switch (c->type) {
-    case CTRL_BUTTON:    return (int)UI_ROLE_BUTTON;
-    case CTRL_LABEL:     return (int)UI_ROLE_LABEL;
-    case CTRL_TEXTBOX:   return (int)UI_ROLE_TEXTBOX;
-    case CTRL_SCROLLBAR: return (int)UI_ROLE_SCROLLBAR;
-    default:             return (int)UI_ROLE_NONE;
-    }
-}
-
-int ctrl_get_accessible_name(int window_handle, int ctrl_id,
-                             char *out_buf, uint32_t buf_size)
-{
-    struct ctrl_window *cw = get_ctrl_window(window_handle);
-    struct control *c;
-    const char *src = (const char *)0;
+    const char *src;
     uint32_t len = 0;
 
-    if (!out_buf || buf_size == 0u || !cw)
-        return -1;
-    c = find_control(cw, ctrl_id);
-    if (!c)
+    if (!c || !out_buf || buf_size == 0u)
         return -1;
 
     /* Prefer explicit accessible_name (stable across textbox value edits);
@@ -1369,19 +1358,212 @@ int ctrl_get_accessible_name(int window_handle, int ctrl_id,
     return (int)len;
 }
 
+void ctrl_resolve_colors(const struct control *c,
+                         uint32_t *out_fg, uint32_t *out_bg)
+{
+    uint32_t fg = CTRL_COLOR_TEXT;
+    uint32_t bg = CTRL_COLOR_BG;
+
+    if (!c) {
+        if (out_fg) *out_fg = 0u;
+        if (out_bg) *out_bg = 0u;
+        return;
+    }
+
+    switch (c->type) {
+    case CTRL_BUTTON:
+        if (!(c->state & CTRL_STATE_ENABLED)) {
+            bg = CTRL_COLOR_BG_DISABLED;
+            fg = CTRL_COLOR_TEXT_DIM;
+        } else {
+            fg = CTRL_COLOR_TEXT;
+            if (c->state & CTRL_STATE_PRESSED)
+                bg = CTRL_COLOR_BG_PRESSED;
+            else if (c->state & CTRL_STATE_HOVERED)
+                bg = CTRL_COLOR_BG_HOVER;
+            else
+                bg = CTRL_COLOR_BG;
+        }
+        break;
+    case CTRL_LABEL:
+        fg = c->data.label.fg_color;
+        bg = 0x001E1E2Eu;
+        break;
+    case CTRL_TEXTBOX:
+        fg = CTRL_COLOR_TEXT;
+        bg = CTRL_COLOR_TEXTBOX_BG;
+        break;
+    case CTRL_SCROLLBAR:
+        fg = ((c->state & CTRL_STATE_HOVERED) || c->data.scrollbar.dragging)
+             ? CTRL_COLOR_SCROLL_HOVER : CTRL_COLOR_SCROLL_THUMB;
+        bg = CTRL_COLOR_SCROLL_BG;
+        break;
+    default:
+        break;
+    }
+
+    if (out_fg) *out_fg = fg;
+    if (out_bg) *out_bg = bg;
+}
+
+int ctrl_set_accessible_name(int window_handle, int ctrl_id, const char *name)
+{
+    uint32_t live_gen = wm_get_window_generation(window_handle);
+    uint64_t flags;
+    struct ctrl_window *cw;
+    struct control *c;
+    int rc = -1;
+
+    spin_lock_irqsave(&s_ctrl_lock, &flags);
+    cw = get_ctrl_window_locked(window_handle, live_gen);
+    if (cw) {
+        c = find_control(cw, ctrl_id);
+        if (c) {
+            if (name)
+                ctrl_strcpy(c->accessible_name, name, CTRL_ACCESS_NAME_MAX);
+            else
+                c->accessible_name[0] = '\0';
+            rc = 0;
+        }
+    }
+    spin_unlock_irqrestore(&s_ctrl_lock, flags);
+    return rc;
+}
+
+int ctrl_set_description(int window_handle, int ctrl_id, const char *desc)
+{
+    uint32_t live_gen = wm_get_window_generation(window_handle);
+    uint64_t flags;
+    struct ctrl_window *cw;
+    struct control *c;
+    int rc = -1;
+
+    spin_lock_irqsave(&s_ctrl_lock, &flags);
+    cw = get_ctrl_window_locked(window_handle, live_gen);
+    if (cw) {
+        c = find_control(cw, ctrl_id);
+        if (c) {
+            if (desc)
+                ctrl_strcpy(c->description, desc, CTRL_ACCESS_DESC_MAX);
+            else
+                c->description[0] = '\0';
+            rc = 0;
+        }
+    }
+    spin_unlock_irqrestore(&s_ctrl_lock, flags);
+    return rc;
+}
+
+int ctrl_set_inventory_id(int window_handle, int ctrl_id, const char *inventory_id)
+{
+    uint32_t live_gen = wm_get_window_generation(window_handle);
+    uint64_t flags;
+    struct ctrl_window *cw;
+    struct control *c;
+    int rc = -1;
+
+    spin_lock_irqsave(&s_ctrl_lock, &flags);
+    cw = get_ctrl_window_locked(window_handle, live_gen);
+    if (cw) {
+        c = find_control(cw, ctrl_id);
+        if (c) {
+            c->inventory_id = inventory_id;
+            rc = 0;
+        }
+    }
+    spin_unlock_irqrestore(&s_ctrl_lock, flags);
+    return rc;
+}
+
+uint32_t ctrl_get_generation(int window_handle, int ctrl_id)
+{
+    uint32_t live_gen = wm_get_window_generation(window_handle);
+    uint64_t flags;
+    struct ctrl_window *cw;
+    struct control *c;
+    uint32_t gen = 0u;
+
+    spin_lock_irqsave(&s_ctrl_lock, &flags);
+    cw = get_ctrl_window_locked(window_handle, live_gen);
+    if (cw) {
+        c = find_control(cw, ctrl_id);
+        if (c)
+            gen = c->generation;
+    }
+    spin_unlock_irqrestore(&s_ctrl_lock, flags);
+    return gen;
+}
+
+int ctrl_get_accessible_role(int window_handle, int ctrl_id)
+{
+    uint32_t live_gen = wm_get_window_generation(window_handle);
+    uint64_t flags;
+    struct ctrl_window *cw;
+    struct control *c;
+    int role = (int)UI_ROLE_NONE;
+
+    spin_lock_irqsave(&s_ctrl_lock, &flags);
+    cw = get_ctrl_window_locked(window_handle, live_gen);
+    if (cw) {
+        c = find_control(cw, ctrl_id);
+        if (c) {
+            switch (c->type) {
+            case CTRL_BUTTON:    role = (int)UI_ROLE_BUTTON;    break;
+            case CTRL_LABEL:     role = (int)UI_ROLE_LABEL;     break;
+            case CTRL_TEXTBOX:   role = (int)UI_ROLE_TEXTBOX;   break;
+            case CTRL_SCROLLBAR: role = (int)UI_ROLE_SCROLLBAR; break;
+            default:             role = (int)UI_ROLE_NONE;      break;
+            }
+        }
+    }
+    spin_unlock_irqrestore(&s_ctrl_lock, flags);
+    return role;
+}
+
+int ctrl_get_accessible_name(int window_handle, int ctrl_id,
+                             char *out_buf, uint32_t buf_size)
+{
+    uint32_t live_gen = wm_get_window_generation(window_handle);
+    uint64_t flags;
+    struct ctrl_window *cw;
+    struct control *c;
+    int rc = -1;
+
+    if (!out_buf || buf_size == 0u)
+        return -1;
+
+    spin_lock_irqsave(&s_ctrl_lock, &flags);
+    cw = get_ctrl_window_locked(window_handle, live_gen);
+    if (cw) {
+        c = find_control(cw, ctrl_id);
+        if (c)
+            rc = ctrl_resolve_accessible_name(c, out_buf, buf_size);
+    }
+    spin_unlock_irqrestore(&s_ctrl_lock, flags);
+    return rc;
+}
+
 int ctrl_snapshot_window(int window_handle, uint32_t window_gen,
                          struct ctrl_window *out)
 {
+    uint32_t live_gen;
+    uint64_t flags;
     struct ctrl_window *cw;
+    int rc = -1;
 
-    if (!out)
-        return -1;
-    cw = get_ctrl_window(window_handle);
-    if (!cw || !cw->active)
-        return -1;
-    if (window_gen != 0u && cw->window_gen != 0u && cw->window_gen != window_gen)
+    if (!out || window_gen == 0u)
         return -1;
 
-    memcpy(out, cw, sizeof(*out));
-    return 0;
+    live_gen = wm_get_window_generation(window_handle);
+    if (live_gen != window_gen)
+        return -1;
+
+    spin_lock_irqsave(&s_ctrl_lock, &flags);
+    cw = get_ctrl_window_locked(window_handle, live_gen);
+    if (cw && cw->active && cw->window_gen == window_gen) {
+        memcpy(out, cw, sizeof(*out));
+        rc = 0;
+    }
+    spin_unlock_irqrestore(&s_ctrl_lock, flags);
+    return rc;
 }
