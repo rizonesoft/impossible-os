@@ -28,13 +28,14 @@ title: "TODO-03 -- Input System"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable                           | Depends On | Status |
-| --- | :---: | ------------------------------------- | ---------- | :----: |
-| 💎  |   1   | Modifier key tracking                 | --         |  [x]   |
-| 💎  |   2   | Key event struct + dispatch pipeline  | §1         |  [ ]   |
-| 💎  |   3   | Focus model and Tab navigation        | §2         |  [ ]   |
-| 💎  |   4   | Global hotkey dispatch table          | §2         |  [ ]   |
-| 💎  |   5   | Bare-metal input bugs (focus + mouse) | §2, §3     |  [ ]   |
+| ⭐  | Order | Deliverable                                                                                    | Depends On | Status |
+| --- | :---: | ---------------------------------------------------------------------------------------------- | ---------- | :----: |
+| 💎  |   1   | Modifier key tracking                                                                          | --         |  [x]   |
+| 💎  |   2   | Key event struct + dispatch pipeline                                                           | §1         |  [ ]   |
+| 💎  |   3   | Focus model and Tab navigation                                                                 | §2         |  [ ]   |
+| 💎  |   4   | Global hotkey dispatch table                                                                   | §2         |  [ ]   |
+| 💎  |   5   | Bare-metal input bugs (focus + mouse)                                                          | §2, §3     |  [ ]   |
+| 💎  |   6   | Review follow-up: Key Event Struct + Dispatch Pipeline -- 3 left when its review chain stopped | §2         |  [ ]   |
 
 ---
 
@@ -183,6 +184,13 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
   - P2, plan pass at `456744d6c`, `src/desktop/wm.c:1059-1081`
   - Implemented: `input_drain_key_events_locked()` pops each event atomically via `input_pop_key_event_targeted()` BEFORE dispatching, eliminating peek-then-consume offset drift and replay under concurrent `input_reclaim_stale_terminal_events()`.
 
+- [ ] [plan] Pop-before-dispatch silently discards accepted command suffixes
+  - P2, plan pass at `9abd867ae`, `src/desktop/wm.c:1019-1033`
+  - Recommendation: Reserve downstream capacity when accepting shell input or retain undelivered bytes in a separate session-bound FIFO. Keep Gallery dispatch independent. Extend the saturation regression to verify every accepted shell byte in order after the reader resumes, including across boot takeover.
+- [ ] [plan] Live non-character traffic can still displace printable input
+  - P2, plan pass at `9abd867ae`, `src/kernel/drivers/keyboard.c:255-269`
+  - Recommendation: Account for disposable releases and unhandled non-character traffic separately from character admission in live mode. Add a mixed PS/2 regression that verifies the printable sequence and terminating Enter survive while retaining the existing 255-pair behavior.
+
 ## 3. Focus Model and Tab Navigation
 Tab key cycles focus between controls within the focused window.
 
@@ -244,6 +252,26 @@ When the terminal window is visually focused, typing either appears after a 1-2 
 **Test checkpoint:** Mouse moves smoothly across window edges on bare metal. Typing in terminal works immediately without clicking. Test on: bare metal i5-4210U, QEMU.
 
 **Regression risk:** LOW -- input routing changes. If focus breaks, windows stop receiving events. Rollback: revert to current ad-hoc routing.
+
+---
+
+## 6. Review follow-up: Key Event Struct + Dispatch Pipeline
+
+> **Spawned-by:** section 2 (review)
+
+> **User impact:** Dispatch unlock changes the caller's interrupt state, and the other findings below, stay in the shipped code until this section lands.
+
+Section 2 (Key Event Struct + Dispatch Pipeline) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [ ] Dispatch unlock changes the caller's interrupt state
+  - P2, round pass at `3052bfe1a`, `src/desktop/wm.c:982-1000`
+  - Recommendation: Use consumer serialization that preserves incoming IF and permits interrupts during dispatch when originally enabled. Ensure preemption cannot strand the owner. Apply the same correction to input_dispatch() and input_set_live_desktop().
+- [ ] Physical USB modifier-only reports bypass combined modifier tracking
+  - P2, round pass at `3052bfe1a`, `src/kernel/drivers/xhci_dev.c:1396-1415`
+  - Recommendation: Publish valid per-device modifier reports through keyboard_usb_update_modifiers(), release each source on teardown and test overlapping reports through the physical parser.
+- [ ] Repeated shell replacement exhausts scheduler task slots
+  - P2, round pass at `3052bfe1a`, `src/kernel/sched/task.c:832-837`
+  - Recommendation: Implement scheduler-owned slot recycling with safe task identity handling. Verify more than TASK_MAX shell replacements followed by successful unrelated task creation.
 
 ---
 
