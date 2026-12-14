@@ -1296,6 +1296,10 @@ void boot_phase2(void)
     POST16(POST16_REGISTRY_OK);
     boot_splash_status("Populating registry defaults...");
     registry_populate_defaults();
+    /* Overlay persisted registry hives from C: (no-op if C: is unmounted or
+     * no hive files exist yet) so admin overrides like HeapMaxMiB,
+     * PowerIdleEnable, and log levels take effect on normal boot. */
+    registry_load_hives();
     /* Cache the PowerIdleEnable policy value now that the registry is up and
      * populated. pm_idle_c1() must never read the registry itself: it runs at
      * timer rate on an idle machine, and the registry has no SMP lock yet.

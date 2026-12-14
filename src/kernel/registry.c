@@ -3412,6 +3412,7 @@ void registry_populate_defaults(void)
                        (const char *)0, 0, KEY_ALL_ACCESS, (void *)0,
                        &hKey, &disp) == ERROR_SUCCESS) {
         RegSetDword(hKey, "SwapSlots", 64);
+        RegSetDword(hKey, "HeapMaxMiB", 16);
         RegCloseKey(hKey);
         count += 1;
     }

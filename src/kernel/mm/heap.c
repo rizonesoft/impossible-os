@@ -256,20 +256,16 @@ static uint64_t heap_segment_overhead_bytes(uint64_t raw_pages)
 static uint64_t heap_pages_for_need(size_t need)
 {
     uint64_t min_usable = (uint64_t)need + HEADER_SIZE;
-    uint64_t pages = HEAP_SEG_DEFAULT_PAGES;
+    uint64_t raw_pages = (min_usable + HEAP_PAGE_SIZE - 1ULL) / HEAP_PAGE_SIZE;
+    uint64_t pages = ((raw_pages + HEAP_SEG_DEFAULT_PAGES - 1ULL) /
+                      HEAP_SEG_DEFAULT_PAGES) * HEAP_SEG_DEFAULT_PAGES;
 
-    if (min_usable > (HEAP_SEG_DEFAULT_PAGES * HEAP_PAGE_SIZE) -
-                     heap_segment_overhead_bytes(HEAP_SEG_DEFAULT_PAGES)) {
-        /* Estimate pages including ~1% bitmap + header overhead, then round up
-         * to 64-page (256 KiB) increments and verify exact fit. */
-        uint64_t est = (min_usable + (min_usable / 64ULL) + 4096ULL +
-                        HEAP_PAGE_SIZE - 1ULL) / HEAP_PAGE_SIZE;
-        pages = ((est + HEAP_SEG_DEFAULT_PAGES - 1ULL) / HEAP_SEG_DEFAULT_PAGES) *
-                HEAP_SEG_DEFAULT_PAGES;
-        while (pages * HEAP_PAGE_SIZE <= heap_segment_overhead_bytes(pages) ||
-               pages * HEAP_PAGE_SIZE - heap_segment_overhead_bytes(pages) < min_usable) {
-            pages += HEAP_SEG_DEFAULT_PAGES;
-        }
+    if (pages < HEAP_SEG_DEFAULT_PAGES)
+        pages = HEAP_SEG_DEFAULT_PAGES;
+
+    while (pages * HEAP_PAGE_SIZE <= heap_segment_overhead_bytes(pages) ||
+           pages * HEAP_PAGE_SIZE - heap_segment_overhead_bytes(pages) < min_usable) {
+        pages += HEAP_SEG_DEFAULT_PAGES;
     }
     return pages;
 }
@@ -779,16 +775,34 @@ static void *kmalloc_locked(size_t req, uint32_t tag)
  * after re-acquiring s_heap_lock, we retry kmalloc_locked() first so if
  * another CPU already grew the heap, the losing candidate is freed back to
  * PMM with zero leaked frames and no VMM guard teardown hazard. */
+#ifdef KERNEL_TESTS
+static void (*s_test_grow_hook)(void *ctx);
+static void  *s_test_grow_hook_ctx;
+
+void heap_test_set_grow_hook(void (*fn)(void *ctx), void *ctx)
+{
+    uint64_t irq_flags;
+    spin_lock_irqsave(&s_heap_lock, &irq_flags);
+    s_test_grow_hook     = fn;
+    s_test_grow_hook_ctx = ctx;
+    spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+}
+#endif
+
 static void *kmalloc_with_grow(size_t req, uint32_t tag)
 {
     void *result;
     uint64_t irq_flags;
+    KIRQL entry_irql;
     size_t need = (req + HEAP_REDZONE_BACK_SIZE + 15) & ~((size_t)15);
     uint64_t grow_pages;
     uint64_t grow_bytes;
     uintptr_t new_phys;
     struct heap_segment *new_seg;
     uint64_t logged_total = 0ULL;
+
+    /* Capture caller IRQL BEFORE spin_lock_irqsave() raises it to DISPATCH_LEVEL. */
+    entry_irql = KeGetCurrentIrql();
 
     spin_lock_irqsave(&s_heap_lock, &irq_flags);
     result = kmalloc_locked(req, tag);
@@ -798,7 +812,7 @@ static void *kmalloc_with_grow(size_t req, uint32_t tag)
     }
 
     /* Refuse dynamic growth above PASSIVE_LEVEL (e.g. RTL8139 RX ISR). */
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
+    if (entry_irql != PASSIVE_LEVEL) {
         spin_unlock_irqrestore(&s_heap_lock, irq_flags);
         return (void *)0;
     }
@@ -825,6 +839,21 @@ static void *kmalloc_with_grow(size_t req, uint32_t tag)
         pmm_free_contiguous(new_phys, grow_pages);
         return (void *)0;
     }
+
+#ifdef KERNEL_TESTS
+    {
+        void (*hook)(void *ctx);
+        void *hook_ctx;
+        spin_lock_irqsave(&s_heap_lock, &irq_flags);
+        hook                 = s_test_grow_hook;
+        hook_ctx             = s_test_grow_hook_ctx;
+        s_test_grow_hook     = (void (*)(void *))0;
+        s_test_grow_hook_ctx = (void *)0;
+        spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+        if (hook)
+            hook(hook_ctx);
+    }
+#endif
 
     spin_lock_irqsave(&s_heap_lock, &irq_flags);
     if (s_heap_poisoned) {
