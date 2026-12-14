@@ -535,7 +535,7 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
   - Reconciled (`a59d36704`): `ObpReserveHandleSlot()` now runs `ObpMapGenericAccess`, `ob_invoke_pre_callbacks(OB_OPERATION_HANDLE_CREATE, ...)`, and `on_open` before reserving; `ObpCommitReservedHandle()` shares `handle_table_publish_entry_locked()` (incrementing `total_handles_created`, type stats, `HANDLE CREATE` trace) and invokes `ob_invoke_post_callbacks()`.
 - [/] A second PI traversal can extend an existing donation beyond its cleanup budget
   - P2, reconciliation pass at `d01bac555`, `src/kernel/sched/mutex.c:1094-1105`
-  - Reconciled (`a59d36704`): replaced the 8-hop recursive DFS with an iterative full-graph PI worklist (`pi_worklist_drain`, 512-thread bitset + `last_prio` fixpoint, 2048-iteration ceiling, zero recursion, zero arbitrary hop cutoff) so registration, overlapping recomputations, and cleanup always reach the full connected component.
+  - Reconciled (`a59d36704`, superseded by `9013d129f`): replaced the 8-hop recursive DFS with a two-phase strip-and-recompute iterative PI worklist (`s_pi_wl` guarded by `s_pi_lock` under `spin_lock_irqsave`, 512-thread bitset, 512-mutex component cap, 20480-expansion ceiling, zero recursion, zero arbitrary hop cutoff).
 - [ ] NT stdin polling continues to starve lower-priority work
   - P2, reconciliation pass at `d01bac555`, `src/kernel/nt/nt_syscall.c:811-819`
   - Blocked on out-of-lease file: `src/kernel/nt/nt_syscall.c` remains leased by `main` (`TODO-12 §44`), so `expand-lease` refuses it; follow-up once `TODO-12 §44` releases its lease.
@@ -567,6 +567,28 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
 - [/] The reconciliation record claims stronger atomicity and PI closure than the implementation provides
   - P3, reconciliation pass at `2d333f608`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:530-544`
   - Reconciled: updated §1 and §17 to reflect single-interval `SignalAndWait` dual pin, two-phase 64-mutex / 2048-expansion PI worklist bounds, and pending Orchestrator runtime verification / handler-level cancellation regressions.
+
+- [/] Cancellation during PI stripping can permanently strand a mutex owner
+  - P1, reconciliation pass at `14d03ad24`, `src/kernel/sched/mutex.c:1038-1053`
+  - Reconciled (`9013d129f`): moved `s_pi_wl` to static BSS guarded by `s_pi_lock` (`spin_lock_irqsave(&s_pi_lock, &pi_irq)`) across the full Phase 1 strip, Phase 2 monotone recompute, and pin release; live cancellation-during-stripping runtime test is not yet implemented.
+- [/] Deferred job self-exit can still be cancelled after last close
+  - P1, reconciliation pass at `14d03ad24`, `src/kernel/ob/handle_table.c:385-400`
+  - Reconciled (`9013d129f`): `ObpFreeHandle()` clears `job_self_exit_pending`, sets `exit_status`, and runs `sched_task_retire_all(cur)` before restoring IRQs, then exits; last-close vs sibling-termination runtime test is not yet implemented.
+- [/] The 64-mutex discovery limit still permits cyclic self-sustainment
+  - P2, reconciliation pass at `14d03ad24`, `src/kernel/sched/mutex.c:1016-1020`
+  - Reconciled (`9013d129f`): raised `PI_COMP_MAX_MUTEXES` to 512 and `PI_WALK_MAX_ITERS` to 20480 (`PI_WALK_SLOTS * SCHED_PRIO_LEVELS`), covering the 512-thread table's reachable mutex component; 65-mutex cycle deboost runtime test is not yet implemented.
+- [/] IRQ masking does not protect a blocking last-close callback from cancellation
+  - P2, reconciliation pass at `14d03ad24`, `src/kernel/ob/handle_table.c:363-386`
+  - Reconciled (`9013d129f`): added `thr->pending_close_body` on `struct thread`; `ObpFreeHandle()` detaches the slot and records `pending_close_body` under `local_irq_save()`, restores IRQs for potentially blocking `on_close(body, 0)`, then re-masks IRQs to atomically claim and `ObDereferenceObject(drop)`, while `sched_thread_cleanup_wait_state()` drains `pending_close_body` on cancellation; contended IXFS delete-on-close runtime test is not yet implemented.
+- [/] Section enumeration leaks its temporary reference on thread termination
+  - P2, reconciliation pass at `14d03ad24`, `src/kernel/ob/ob_section.c:849-877`
+  - Reconciled (`9013d129f`): `section_copy_backing_path()` now wraps each slot's `ObpPinEntryBySlot()`, `spin_lock_irqsave(&so->lk)`, copy, unlock, and `ObDereferenceObject(so)` in one `local_irq_save()`/`local_irq_restore()` interval; termination-during-enumeration runtime test is not yet implemented.
+- [/] Multiple-object lookup can still mix generations of a repeated handle
+  - P2, reconciliation pass at `14d03ad24`, `src/kernel/nt/nt_sync.c:1231-1253`
+  - Reconciled (`9013d129f`): `NtWaitForMultipleObjects_handler` now resolves, validates (including duplicate handle/body checks for `WaitAll`), pins, and registers the entire `handles[0..count-1]` set inside one `local_irq_save()` interval with full pin rollback on failure; repeated-handle slot-replacement runtime test is not yet implemented.
+- [/] Reconciliation still overstates PI closure and lacks the requested regressions
+  - P3, reconciliation pass at `14d03ad24`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:561-569`
+  - Reconciled: corrected line 538 and §17 PI bounds to 512 mutexes / 20480 expansions under `s_pi_lock`, and explicitly distinguished unimplemented runtime cancellation/handle-replacement/cyclic-deboost regressions from pending Orchestrator execution.
 
 ## 2. Dynamic Priority Aging
 
@@ -908,7 +930,7 @@ Section 1 (40-Level Priority Queues + O(1) Bitmap Dequeue) stopped its review ch
   - Status at HEAD: Implemented in `src/kernel/sched/sched.c` (detaches array/overflow mutex waiters and recomputes PI including overflow waiters after releasing rq lock); awaits Orchestrator verification.
 - [/] Inherited priority changes stop at the first mutex
   - P2, round pass at `95682c8a2`, `src/kernel/sched/sched.c:699-709`
-  - Status at HEAD: Two-phase strip-and-recompute iterative PI worklist (`pi_worklist_recompute_all`, up to 64 reachable mutexes and 2048 expansions, 512-thread bitset, zero recursion, zero arbitrary 8-hop cutoff, stripping cyclic boosts before monotone recompute) implemented in `src/kernel/sched/mutex.c` (`d6f3cec34`); awaits Orchestrator runtime verification.
+  - Status at HEAD: Two-phase strip-and-recompute iterative PI worklist (`s_pi_wl` guarded by `s_pi_lock` under `spin_lock_irqsave`, up to 512 reachable mutexes and 20480 expansions, 512-thread bitset, zero recursion, zero arbitrary 8-hop cutoff, stripping cyclic boosts before monotone recompute) implemented in `src/kernel/sched/mutex.c` (`9013d129f`); live cancellation/cyclic-deboost runtime regressions are not yet implemented and full suite execution awaits Orchestrator.
 - [/] Failed NtCreateProcess calls permanently consume task capacity
   - P2, round pass at `95682c8a2`, `src/kernel/nt/nt_process.c:169-178`
   - Status at HEAD: `NtCreateProcess_handler` pre-allocates `PROCESS_OBJECT` and caller handle before `task_create_nt_process()`, which reserves an exclusive unpublished slot (`task_reserve_slot` + cancellation-safe `create_txn`), completes token, job, quota, stack, handle-table init, unveil, strict handle inheritance, filter attach, and canonical `PROCESS_OBJECT` binding privately, then publishes via `task_publish_slot()` (advancing `published`, high-water `num_tasks`, and `task_publish_gen()`); awaits Orchestrator runtime verification.
