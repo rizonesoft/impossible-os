@@ -52,6 +52,7 @@ Repeat continuously until stopped by the operator:
 2. **Claim next section when idle:**
    - If you have no active claim, ensure you have no unmerged local commits and rebase/reset cleanly onto `main`, then run `python3 scripts/lane_bus.py claim-next "$IMPOSSIBLE_OS_LANE" --repo-root "$IMPOSSIBLE_OS_PRIMARY_ROOT"` (`--repo-root` works either before or after the subcommand).
    - If it exits `3` (`waiting-for-orchestrator` or `waiting-for-worker-reset`), handle any pending landed reset or wait cleanly and re-poll later rather than stacking unmerged branches.
+   - Wait without model turns (operator, 2026-12-14: each timer wakeup is a paid turn): never schedule a timer to re-poll while a handoff or assignment is pending. Wait inside one command, `timeout 900 bash -c 'until python3 scripts/lane_bus.py poll "$IMPOSSIBLE_OS_LANE" --repo-root "$IMPOSSIBLE_OS_PRIMARY_ROOT" | grep -qE "landed|fix_request|steer|assign|heal|ecosystem_resolved"; do sleep 45; done'`, then `poll --ack` and handle what arrived; on exit 124 run it again. Section 55 of the lanes TODO replaces this with `lane_bus.py wait`.
 
 3. **Implement, commit, review with Astra, and hand off:**
    - Save your base SHA (`BASE_SHA="$(git rev-parse HEAD)"`) and run Astra `plan` BEFORE writing code (`bash scripts/codex-dispatch.sh '[review-kind: plan] <todo-path> section <N> ...'`).
