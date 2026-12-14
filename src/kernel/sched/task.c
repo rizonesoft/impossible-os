@@ -3967,10 +3967,12 @@ static uintptr_t exec_address_space(int is_pe)
 {
     uint32_t saved = fault_site_enter(FAULT_SITE_EXEC_PRIVATE_FRAMES);
     uintptr_t root = vmm_create_user_pml4();
-    uintptr_t stack = is_pe ? USER_ELF_BASE : USER_IMAGE_END;
+    uintptr_t stack_guard = is_pe ? USER_ELF_BASE : USER_IMAGE_END;
+    uintptr_t stack_usable = stack_guard + VMM_PAGE_SIZE;
     int failed = !root || kusd_map(root) != 0 ||
-                 vmm_fill_user_pages(root, USER_ELF_BASE, stack, VMM_USER_RW, NULL, NULL) != 0 ||
-                 vmm_fill_user_pages(root, stack, USER_ELF_END, VMM_USER_RW | VMM_FLAG_NX, NULL, NULL) != 0;
+                 vmm_fill_user_pages(root, USER_ELF_BASE, stack_guard, VMM_USER_RW, NULL, NULL) != 0 ||
+                 vmm_fill_user_pages(root, stack_guard, stack_usable, 0ULL, NULL, NULL) != 0 ||
+                 vmm_fill_user_pages(root, stack_usable, USER_ELF_END, VMM_USER_RW | VMM_FLAG_NX, NULL, NULL) != 0;
 
     fault_site_restore(saved);
     if (failed) {
@@ -4345,9 +4347,9 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
         }
     }
 
-    /* The main stack is the top of the image window; all of it for a PE, whose
-     * image is elsewhere. */
-    tasks[pid].user_stack_base = (uint8_t *)(is_pe ? USER_ELF_BASE : USER_IMAGE_END);
+    /* The main stack is the top of the image window above its 1-page PROT_NONE
+     * guard page; all of the window (above the guard) for a PE. */
+    tasks[pid].user_stack_base = (uint8_t *)((is_pe ? USER_ELF_BASE : USER_IMAGE_END) + VMM_PAGE_SIZE);
 
     /* ---- Build Linux x86-64 initial user stack frame ----
      *
@@ -5998,12 +6000,26 @@ static int uthread_build(thread_entry_t entry, void *arg, uint32_t user_stack_si
         pmm_free_pages(ustack_phys, ustack_pages);
         return -1;
     }
-    /* The highest free range below USER_THREAD_STACK_BASE: a forked child
-     * keeps the stack of the thread it was forked from, so a thread id does
-     * not name a free address. */
-    ustack_va = vmm_user_free_below(t->cr3, USER_VM_LIMIT, USER_THREAD_STACK_BASE, user_stack_size);
-    if (!ustack_va) {
+    /* The highest free range below USER_THREAD_STACK_BASE, including one
+     * PROT_NONE guard page below the usable stack: a forked child keeps the
+     * stack of the thread it was forked from, so a thread id does not name a
+     * free address. */
+    uintptr_t guard_va = vmm_user_free_below(t->cr3, USER_VM_LIMIT, USER_THREAD_STACK_BASE,
+                                             user_stack_size + VMM_PAGE_SIZE);
+    if (!guard_va) {
         klog(LOG_ERROR, "sched", "uthread_create: no room for a user stack");
+        uthread_free_kernel_stack(kstack_lo, kstack_pages);
+        pmm_free_pages(ustack_phys, ustack_pages);
+        return -1;
+    }
+    ustack_va = guard_va + VMM_PAGE_SIZE;
+
+    /* Install the 1-page PROT_NONE guard page (Present=0, PAGE_OWNED) below
+     * the usable stack so vmm_user_free_below() keeps it reserved, fork clones
+     * it, teardown reclaims it, and stack overflow faults into
+     * EXCEPTION_STACK_OVERFLOW. */
+    if (vmm_fill_user_pages(t->cr3, guard_va, ustack_va, 0ULL, NULL, NULL) != 0) {
+        klog(LOG_ERROR, "sched", "uthread_create: cannot install stack guard at 0x%lx", (uint64_t)guard_va);
         uthread_free_kernel_stack(kstack_lo, kstack_pages);
         pmm_free_pages(ustack_phys, ustack_pages);
         return -1;
@@ -6014,6 +6030,7 @@ static int uthread_build(thread_entry_t entry, void *arg, uint32_t user_stack_si
     if (vmm_map_user_range(t->cr3, ustack_va, ustack_phys, ustack_pages,
                            VMM_USER_RW | VMM_FLAG_NX | VMM_FLAG_PAGE_OWNED) != 0) {
         klog(LOG_ERROR, "sched", "uthread_create: cannot map a user stack at 0x%lx", (uint64_t)ustack_va);
+        vmm_unmap_user_range(t->cr3, guard_va, 1u);
         uthread_free_kernel_stack(kstack_lo, kstack_pages);
         pmm_free_pages(ustack_phys, ustack_pages);
         return -1;
@@ -6028,7 +6045,7 @@ static int uthread_build(thread_entry_t entry, void *arg, uint32_t user_stack_si
             klog(LOG_ERROR, "sched",
                  "uthread_create: TEB alloc failed for PID %u TID %u",
                  (uint64_t)t->pid, (uint64_t)tid);
-            vmm_unmap_user_range(t->cr3, ustack_va, ustack_pages);
+            vmm_unmap_user_range(t->cr3, guard_va, ustack_pages + 1u);
             uthread_free_kernel_stack(kstack_lo, kstack_pages);
             return -1;
         }

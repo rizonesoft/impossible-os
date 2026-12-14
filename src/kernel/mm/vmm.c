@@ -1665,6 +1665,23 @@ static uint64_t page_fault_handler(struct interrupt_frame *frame)
     s = &pf_exc_scratch[cpu];
     s->in_use = 1;
     pf_build_access_violation(&s->rec, &s->ctx, frame, fault_addr, err_code);
+    if ((err_code & PF_EC_USER) != 0) {
+        struct task *cur = task_current();
+        struct thread *th = thread_current();
+        if (cur) {
+            uintptr_t guard_lo = 0;
+            if (th && th->user_stack_va >= VMM_PAGE_SIZE) {
+                guard_lo = th->user_stack_va - VMM_PAGE_SIZE;
+            } else if ((uintptr_t)cur->user_stack_base >= VMM_PAGE_SIZE) {
+                guard_lo = (uintptr_t)cur->user_stack_base - VMM_PAGE_SIZE;
+            }
+            if (guard_lo != 0 &&
+                fault_addr >= guard_lo && fault_addr < guard_lo + VMM_PAGE_SIZE) {
+                s->rec.ExceptionCode = EXCEPTION_STACK_OVERFLOW;
+                s->rec.NumberParameters = 0;
+            }
+        }
+    }
 
     {
         KPROCESSOR_MODE mode = (err_code & PF_EC_USER) ? UserMode : KernelMode;
