@@ -255,6 +255,8 @@ int input_push_key_event(const struct key_event *ev)
     uint8_t captured_live = (uint8_t)(input_is_live_desktop() != 0);
     uint8_t has_focused_ctrl = 0;
     uint8_t counts_as_shell_char = 0;
+    int is_live_term = 0;
+    int live_fallback = 0;
     int targets_term = 0;
     int targets_console = 0;
 
@@ -262,29 +264,31 @@ int input_push_key_event(const struct key_event *ev)
         return -1;
 
     /* Capture focused window handle, generation, input-focus revision, and
-     * terminal input session generation at ingestion. Only query the control
-     * registry when routing or non-live reclamation actually needs it, keeping
-     * routine live terminal/release/function-key ISRs scan-free. */
+     * terminal input session generation at ingestion. Compute live terminal
+     * match and degraded fallback once per event, and only query the control
+     * registry when routing or non-live reclamation actually needs it. */
     wm_snapshot_focused_target(&target_window, &target_gen, &target_focus_rev);
     term_session_gen = terminal_get_input_session_gen();
+    if (captured_live) {
+        if (target_window >= 0)
+            is_live_term = terminal_matches_window((int)target_window, target_gen);
+        if (!is_live_term && ev->pressed && ev->ascii != 0 && ev->ascii != 3)
+            live_fallback = terminal_needs_console_fallback();
+    }
     if (target_window >= 0) {
-        int is_live_term = captured_live &&
-                           terminal_matches_window((int)target_window, target_gen);
         int need_ctrl = !captured_live ||
                         (!is_live_term && ev->pressed &&
-                         ((ev->extended && ev->scancode == 0x53u) ||
-                          (ev->ascii != 0 && terminal_needs_console_fallback())));
+                         ((ev->extended && ev->scancode == 0x53u) || live_fallback));
         if (need_ctrl && ctrl_has_focused_control((int)target_window))
             has_focused_ctrl = 1u;
     }
 
     if (ev->pressed && ev->ascii != 0 && ev->ascii != 3) {
         targets_term = captured_live
-            ? terminal_matches_window((int)target_window, target_gen)
+            ? is_live_term
             : (!has_focused_ctrl && terminal_is_open());
         targets_console = captured_live
-            ? (terminal_needs_console_fallback() &&
-               (target_window < 0 || !has_focused_ctrl))
+            ? (live_fallback && (target_window < 0 || !has_focused_ctrl))
             : (!has_focused_ctrl && !terminal_is_open());
         if (targets_term || targets_console)
             counts_as_shell_char = 1u;
@@ -393,6 +397,26 @@ void input_release_shell_char_reservation(void)
 {
     uint64_t flags;
     spin_lock_irqsave(&s_key_evt_lock, &flags);
+    if (s_key_evt_shell_chars > 0u)
+        s_key_evt_shell_chars--;
+    spin_unlock_irqrestore(&s_key_evt_lock, flags);
+}
+
+void input_deliver_terminal_char_reserved(char c)
+{
+    uint64_t flags;
+    spin_lock_irqsave(&s_key_evt_lock, &flags);
+    terminal_key_input(c);
+    if (s_key_evt_shell_chars > 0u)
+        s_key_evt_shell_chars--;
+    spin_unlock_irqrestore(&s_key_evt_lock, flags);
+}
+
+void input_deliver_console_char_reserved(char c)
+{
+    uint64_t flags;
+    spin_lock_irqsave(&s_key_evt_lock, &flags);
+    keyboard_console_push(c);
     if (s_key_evt_shell_chars > 0u)
         s_key_evt_shell_chars--;
     spin_unlock_irqrestore(&s_key_evt_lock, flags);

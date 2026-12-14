@@ -877,9 +877,30 @@ void input_set_hotkey_handler(input_hotkey_fn fn)
     __atomic_store_n(&s_hotkey_handler, fn, __ATOMIC_RELEASE);
 }
 
+static void wm_deliver_terminal_char(char c, uint8_t *inout_reserved)
+{
+    if (inout_reserved && *inout_reserved) {
+        input_deliver_terminal_char_reserved(c);
+        *inout_reserved = 0u;
+    } else {
+        terminal_key_input(c);
+    }
+}
+
+static void wm_deliver_console_char(char c, uint8_t *inout_reserved)
+{
+    if (inout_reserved && *inout_reserved) {
+        input_deliver_console_char_reserved(c);
+        *inout_reserved = 0u;
+    } else {
+        keyboard_console_push(c);
+    }
+}
+
 static int input_dispatch_core(struct key_event ev,
                                uint8_t has_target,
                                uint8_t captured_live,
+                               uint8_t *inout_reserved,
                                int32_t target_window,
                                uint32_t target_gen,
                                uint32_t target_focus_rev,
@@ -940,7 +961,7 @@ static int input_dispatch_core(struct key_event ev,
                 if (has_target &&
                     target_term_session_gen != terminal_get_input_session_gen())
                     return 0;
-                keyboard_console_push(ev.ascii);
+                wm_deliver_console_char(ev.ascii, inout_reserved);
                 return 1;
             }
             return 0;
@@ -954,7 +975,7 @@ static int input_dispatch_core(struct key_event ev,
                 target_term_session_gen != terminal_get_input_session_gen())
                 return 0;
             if (ev.pressed && ev.ascii != 0) {
-                terminal_key_input(ev.ascii);
+                wm_deliver_terminal_char(ev.ascii, inout_reserved);
                 return 1;
             }
             return 0;
@@ -965,7 +986,7 @@ static int input_dispatch_core(struct key_event ev,
             if (has_target &&
                 target_term_session_gen != terminal_get_input_session_gen())
                 return 0;
-            keyboard_console_push(ev.ascii);
+            wm_deliver_console_char(ev.ascii, inout_reserved);
             return 1;
         }
         return 0;
@@ -984,10 +1005,10 @@ static int input_dispatch_core(struct key_event ev,
             target_term_session_gen != terminal_get_input_session_gen())
             return 0;
         if (terminal_is_open()) {
-            terminal_key_input(ev.ascii);
+            wm_deliver_terminal_char(ev.ascii, inout_reserved);
             return 1;
         }
-        keyboard_console_push(ev.ascii);
+        wm_deliver_console_char(ev.ascii, inout_reserved);
         return 1;
     }
 
@@ -999,7 +1020,7 @@ int input_dispatch(struct key_event ev)
     int rc;
 
     input_dispatch_acquire();
-    rc = input_dispatch_core(ev, 0u, 0u, -1, 0u, 0u, 0u);
+    rc = input_dispatch_core(ev, 0u, 0u, (uint8_t *)0, -1, 0u, 0u, 0u);
     input_dispatch_release();
     return rc;
 }
@@ -1019,9 +1040,8 @@ static int input_drain_key_events_locked(void)
 
     /* Bound each drain batch to KEY_EVENT_QUEUE_SIZE so a concurrent producer
      * cannot starve the compositor or shell consumer indefinitely. Pop before
-     * dispatching (keeping any shell-character capacity reservation charged
-     * until after delivery completes) so concurrent reclamation cannot replay
-     * an event and a concurrent IRQ cannot double-book the last ring slot. */
+     * dispatching, and retire shell capacity reservations atomically with
+     * downstream ring insertion (or here if dropped without delivery). */
     while (budget-- > 0u &&
            input_pop_key_event_targeted(&ev, &has_target, &captured_live,
                                         &counts_as_shell_char,
@@ -1029,6 +1049,7 @@ static int input_drain_key_events_locked(void)
                                         &target_focus_rev,
                                         &target_term_session_gen)) {
         (void)input_dispatch_core(ev, has_target, captured_live,
+                                  &counts_as_shell_char,
                                   target_window, target_gen,
                                   target_focus_rev, target_term_session_gen);
         if (counts_as_shell_char)

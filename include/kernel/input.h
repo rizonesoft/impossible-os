@@ -80,8 +80,15 @@ int input_pop_key_event_targeted(struct key_event *out,
                                  uint32_t *out_term_session_gen);
 
 /* Release one in-flight shell-character capacity reservation after
- * input_dispatch_core() has delivered or dropped the popped event. IRQ-safe. */
+ * input_dispatch_core() has dropped an event without delivering it. IRQ-safe. */
 void input_release_shell_char_reservation(void);
+
+/* Atomically insert a character into the terminal/console ring AND retire its
+ * in-flight capacity reservation under s_key_evt_lock (preserving the
+ * s_key_evt_lock -> ring lock order) so concurrent IRQs never observe
+ * double-booking or double-counting. IRQ-safe. */
+void input_deliver_terminal_char_reserved(char c);
+void input_deliver_console_char_reserved(char c);
 
 /* Return the number of key events currently queued. IRQ-safe. */
 uint32_t input_key_queue_pending(void);

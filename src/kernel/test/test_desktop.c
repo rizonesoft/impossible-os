@@ -2660,18 +2660,27 @@ static void test_input_key_event_queue_and_dispatch(void)
             TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'\n',
                            "terminating Enter survives live F5 + 254-pair PS/2 burst");
 
-            /* In-flight reservation race regression: leave exactly 1 free slot
-             * in terminal ring, enqueue 'a', and inject 'b' between pop and
-             * delivery via hotkey hook; 'b' must be rejected (-1) while 'a'
-             * delivers into the last slot. */
+            /* Two-free-slot atomic retirement + one-free-slot in-flight race:
+             * 1) With 2 free slots and 1 reserved 'z', deliver 'z' atomically
+             *    and immediately admit 'a' into the 1 remaining slot (must
+             *    succeed, proving zero post-delivery double-counting).
+             * 2) With 'a' now reserving that last 1 free slot, inject 'b'
+             *    between pop and delivery via hotkey hook ('b' must be
+             *    rejected -1, proving zero pre-delivery double-booking). */
             {
-                for (k = 0; k < TERM_INPUT_BUF - 2; k++)
+                struct key_event ev_a = { 0x1Eu, 'a', 0u, 1u, 0u };
+                for (k = 0; k < TERM_INPUT_BUF - 3; k++)
                     terminal_key_input('x');
+                TEST_ASSERT_EQ((uint64_t)terminal_input_free_space(), (uint64_t)2,
+                               "terminal ring has exactly 2 free slots");
+                keyboard_inject_scancode(0x2Cu); /* 'z' reserves 1 of 2 free slots */
+                (void)input_drain_key_events();  /* atomically delivers 'z' + retires reservation */
                 TEST_ASSERT_EQ((uint64_t)terminal_input_free_space(), (uint64_t)1,
-                               "terminal ring has exactly 1 free slot");
+                               "terminal ring has exactly 1 free slot after 'z' delivery");
+                TEST_ASSERT_EQ((uint64_t)(int64_t)input_push_key_event(&ev_a), (uint64_t)0,
+                               "immediate admission after atomic retirement succeeds into 2nd slot");
                 s_inflight_inject_rc = 0;
                 input_set_hotkey_handler(test_inflight_reservation_hook);
-                keyboard_inject_scancode(0x1Eu); /* 'a' reserves the 1 free slot */
                 (void)input_drain_key_events();
                 input_set_hotkey_handler((input_hotkey_fn)0);
                 TEST_ASSERT_EQ((uint64_t)(int64_t)s_inflight_inject_rc, (uint64_t)(int64_t)-1,
