@@ -6387,10 +6387,13 @@ def _commit_patch_id_uncached(repo_root: Path, sha: str, *, reverse: bool, deadl
     return parts[0] if parts else ""
 
 
+ALIGN_MAX_CARRY_CHARS = 1_048_576
+
+
 def _decode_blob_lines_bounded(data: bytes, *, keepends: bool = False) -> list[str]:
     """Decode and split blob bytes into lines in strictly bounded 64 KiB chunks using an incremental UTF-8
-    decoder, storing incomplete-line fragments in a list (O(N) even on huge unterminated lines) and
-    checking git_deadline on every chunk."""
+    decoder, storing incomplete-line fragments in a list (O(N) with a 1 MiB unfinished-record cap) and
+    checking git_deadline on every chunk and before returning."""
     _check_align_deadline()
     if not data:
         return []
@@ -6399,6 +6402,7 @@ def _decode_blob_lines_bounded(data: bytes, *, keepends: bool = False) -> list[s
     decoder = codecs.getincrementaldecoder("utf-8")("replace")
     out: list[str] = []
     carry_parts: list[str] = []
+    carry_chars = 0
     total = len(data)
     chunk_size = 65_536
     for pos in range(0, total, chunk_size):
@@ -6408,10 +6412,15 @@ def _decode_blob_lines_bounded(data: bytes, *, keepends: bool = False) -> list[s
         chunk = decoder.decode(data[pos:end], final=final)
         if final:
             if chunk:
+                carry_chars += len(chunk)
+                if carry_chars > ALIGN_MAX_CARRY_CHARS:
+                    raise AlignBudgetError(f"unterminated line exceeded size limit ({ALIGN_MAX_CARRY_CHARS} chars)")
                 carry_parts.append(chunk)
             if carry_parts:
+                _check_align_deadline()
                 out.extend("".join(carry_parts).splitlines(keepends=keepends))
                 carry_parts.clear()
+                carry_chars = 0
             break
         if not chunk:
             continue
@@ -6423,14 +6432,23 @@ def _decode_blob_lines_bounded(data: bytes, *, keepends: bool = False) -> list[s
         else:
             split_at = max(last_nl, last_cr) + 1
         if split_at > 0:
-            carry_parts.append(chunk[:split_at])
+            head_part = chunk[:split_at]
+            if carry_chars + len(head_part) > ALIGN_MAX_CARRY_CHARS:
+                raise AlignBudgetError(f"unterminated line exceeded size limit ({ALIGN_MAX_CARRY_CHARS} chars)")
+            carry_parts.append(head_part)
             out.extend("".join(carry_parts).splitlines(keepends=keepends))
             carry_parts.clear()
+            carry_chars = 0
             tail = chunk[split_at:]
             if tail:
                 carry_parts.append(tail)
+                carry_chars = len(tail)
         else:
+            carry_chars += len(chunk)
+            if carry_chars > ALIGN_MAX_CARRY_CHARS:
+                raise AlignBudgetError(f"unterminated line exceeded size limit ({ALIGN_MAX_CARRY_CHARS} chars)")
             carry_parts.append(chunk)
+    _check_align_deadline()
     return out
 
 
@@ -6797,6 +6815,53 @@ def _normalize_equal_runs(
         if not pass_changed:
             break
         work = _coalesce_opcodes(work, work_ctr=work_ctr)
+        # Equal-run shifts can expose common prefix/suffix lines inside a coalesced replace span;
+        # trim them back into equal runs under the same shared work/deadline counter.
+        trimmed: list[tuple[str, int, int, int, int]] = []
+        trimmed_any = False
+        for tag, i1, i2, j1, j2 in work:
+            work_ctr[0] += 1
+            if (work_ctr[0] & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
+                _check_align_deadline()
+            if work_ctr[0] > ALIGN_MAX_WORK:
+                raise AlignBudgetError(f"equal-run normalization exceeded work limit ({ALIGN_MAX_WORK} steps)")
+            if tag != "replace":
+                trimmed.append((tag, i1, i2, j1, j2))
+                continue
+            pi1, pi2, pj1, pj2 = i1, i2, j1, j2
+            while pi1 < pi2 and pj1 < pj2 and a[pi1] == b[pj1]:
+                work_ctr[0] += 1
+                if (work_ctr[0] & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
+                    _check_align_deadline()
+                if work_ctr[0] > ALIGN_MAX_WORK:
+                    raise AlignBudgetError(f"equal-run normalization exceeded work limit ({ALIGN_MAX_WORK} steps)")
+                pi1 += 1
+                pj1 += 1
+            suf_a, suf_b = pi2, pj2
+            while suf_a > pi1 and suf_b > pj1 and a[suf_a - 1] == b[suf_b - 1]:
+                work_ctr[0] += 1
+                if (work_ctr[0] & (ALIGN_DEADLINE_STRIDE - 1)) == 0:
+                    _check_align_deadline()
+                if work_ctr[0] > ALIGN_MAX_WORK:
+                    raise AlignBudgetError(f"equal-run normalization exceeded work limit ({ALIGN_MAX_WORK} steps)")
+                suf_a -= 1
+                suf_b -= 1
+            if pi1 > i1 or suf_a < pi2:
+                trimmed_any = True
+                if pi1 > i1:
+                    trimmed.append(("equal", i1, pi1, j1, pj1))
+                if pi1 < suf_a and pj1 < suf_b:
+                    trimmed.append(("replace", pi1, suf_a, pj1, suf_b))
+                elif pi1 < suf_a:
+                    trimmed.append(("delete", pi1, suf_a, pj1, suf_b))
+                elif pj1 < suf_b:
+                    trimmed.append(("insert", pi1, suf_a, pj1, suf_b))
+                if suf_a < pi2:
+                    trimmed.append(("equal", suf_a, pi2, suf_b, pj2))
+            else:
+                trimmed.append((tag, i1, i2, j1, j2))
+        if trimmed_any:
+            work = _coalesce_opcodes(trimmed, work_ctr=work_ctr)
     if work_ctr[0] > ALIGN_MAX_WORK:
         raise AlignBudgetError(f"equal-run normalization exceeded work limit ({ALIGN_MAX_WORK} steps)")
     _check_align_deadline()
@@ -7133,10 +7198,6 @@ def _ops_overlap_worker_indexed(
     work_ctr: list[int] | None = None,
 ) -> bool:
     """Indexed O(R log R) overlap check between candidate opcodes and worker delta with shared work budget."""
-    run_starts = [r[0] for r in equal_runs]
-    rep_sorted = sorted(w_rep, key=lambda r: r[0])
-    rep_starts = [r[0] for r in rep_sorted]
-    ins_keys = sorted(w_ins.keys())
     if work_ctr is None:
         work_ctr = [0]
     next_deadline_at = work_ctr[0] + ALIGN_DEADLINE_STRIDE
@@ -7149,6 +7210,44 @@ def _ops_overlap_worker_indexed(
             next_deadline_at = work_ctr[0] + ALIGN_DEADLINE_STRIDE
         if work_ctr[0] > ALIGN_MAX_WORK:
             raise AlignBudgetError(f"overlap matching exceeded work limit ({ALIGN_MAX_WORK} steps)")
+
+    _check_align_deadline()
+    run_starts: list[int] = []
+    for r in equal_runs:
+        _charge(1)
+        run_starts.append(r[0])
+
+    rep_ordered = True
+    prev_rep = -1
+    rep_starts: list[int] = []
+    for r in w_rep:
+        _charge(1)
+        if r[0] < prev_rep:
+            rep_ordered = False
+        prev_rep = r[0]
+        rep_starts.append(r[0])
+    if rep_ordered:
+        rep_sorted = w_rep
+    else:
+        _charge(len(w_rep))
+        rep_sorted = sorted(w_rep, key=lambda r: r[0])
+        rep_starts = []
+        for r in rep_sorted:
+            _charge(1)
+            rep_starts.append(r[0])
+
+    ins_ordered = True
+    prev_ins = -1
+    ins_keys: list[int] = []
+    for k in w_ins:
+        _charge(1)
+        if k < prev_ins:
+            ins_ordered = False
+        prev_ins = k
+        ins_keys.append(k)
+    if not ins_ordered:
+        _charge(len(ins_keys))
+        ins_keys.sort()
 
     def _bounded_added_set(start: int, end: int) -> set[str]:
         out: set[str] = set()
@@ -7361,7 +7460,11 @@ def _single_path_overlaps_delta_git(
                 slot_set.add(w_head_norm[idx_j])
     if not (w_del or w_rep or w_ins):
         return False
-    equal_runs = [(si1, si2, bi1 - si1) for tag, bi1, bi2, si1, si2 in b_ops if tag == "equal" and si2 > si1]
+    equal_runs: list[tuple[int, int, int]] = []
+    for tag, bi1, bi2, si1, si2 in b_ops:
+        _prep_charge(1)
+        if tag == "equal" and si2 > si1:
+            equal_runs.append((si1, si2, bi1 - si1))
     return _ops_overlap_worker_indexed(
         w_del, w_rep, w_ins, base_len, s_base_len, s_head_norm, equal_runs, c_ops,
         norm_set_fn=set, work_ctr=work_ctr,

@@ -491,13 +491,16 @@ def test_bidirectional_block_normalization_and_bounded_failed_shifts(tmp_path):
 
 
 def test_cr_only_and_unterminated_blobs_respect_deadline(monkeypatch):
-    # CR-only 1.5M lines and a 15 MB single unterminated line must both abort promptly under 1 ms deadline.
-    for raw_blob in (b"x\r" * 1_500_000, b"a" * 15_000_000):
+    # CR-only 1.5M lines aborts on deadline; 15 MB single unterminated line aborts on size cap or deadline.
+    for raw_blob, exc_types in (
+        (b"x\r" * 1_500_000, subprocess.TimeoutExpired),
+        (b"a" * 15_000_000, (subprocess.TimeoutExpired, lane_bus.AlignBudgetError)),
+    ):
         monkeypatch.setattr(lane_bus, "_git_tree_entry", lambda r, rev, p: ("100644", f"oid-{rev}"))
         monkeypatch.setattr(lane_bus, "_git_blob", lambda r, rev, p, b=raw_blob: b)
         t0 = time.monotonic()
         with lane_bus.git_deadline(t0 + 0.001):
-            with pytest.raises(subprocess.TimeoutExpired):
+            with pytest.raises(exc_types):
                 lane_bus._line_delta_profile(Path("."), "revA", "revB", "big.c", strip_empty=True)
         assert (time.monotonic() - t0) < 0.05
 
@@ -594,12 +597,19 @@ def test_git_fallback_crlf_conversion_and_interhunk_context_override(tmp_path):
 
 
 def test_unterminated_16mib_decode_is_linear_and_large_indexed_hunk_respects_deadline():
-    # 16 MiB single unterminated line without a deadline must decode in linear time (< 0.5s).
-    big = b"a" * (16 * 1024 * 1024)
+    # A 1 MiB single unterminated line decodes in linear time (< 0.2s), while 16 MiB fails closed
+    # with AlignBudgetError promptly instead of materializing an unbounded line past a deadline.
+    at_cap = b"a" * lane_bus.ALIGN_MAX_CARRY_CHARS
     t0 = time.monotonic()
-    lines = lane_bus._decode_blob_lines_bounded(big, keepends=False)
-    assert len(lines) == 1 and len(lines[0]) == len(big)
-    assert (time.monotonic() - t0) < 0.5
+    lines = lane_bus._decode_blob_lines_bounded(at_cap, keepends=False)
+    assert len(lines) == 1 and len(lines[0]) == len(at_cap)
+    assert (time.monotonic() - t0) < 0.2
+
+    big = b"a" * (16 * 1024 * 1024)
+    t_big = time.monotonic()
+    with pytest.raises(lane_bus.AlignBudgetError, match="unterminated line"):
+        lane_bus._decode_blob_lines_bounded(big, keepends=False)
+    assert (time.monotonic() - t_big) < 0.05
 
     # One 1,000,000-line candidate replacement hunk must abort promptly under a 1 ms deadline.
     n = 1_000_000
@@ -646,11 +656,17 @@ def test_git_fallback_normalizes_repeated_runs_and_refuses_cr_only_and_bounds_wo
     with pytest.raises(lane_bus.AlignBudgetError, match="non-LF"):
         lane_bus._single_path_overlaps_delta_git(repo, cr_w, cr_b, "src/cr.c", cr_b, cr_w, strip_empty=True)
 
-    # 3. Worker-side million-line replacement hunk in Git fallback must abort inside worker profile prep
-    #    (not earlier during line-ending validation), with an equal base mapping.
+    # 3. Worker-side million-line replacement hunk in Git fallback must abort INSIDE worker profile prep
+    #    (after all 3 diff calls and all 3 normalizations, before _ops_overlap_worker_indexed is entered).
     n = 1_000_000
-    w_head = [f"w_{i}\n" for i in range(n)]
-    state = {"diff_calls": 0, "expired": False}
+    state = {"diff_calls": 0, "prep_accesses": 0, "matcher_called": False}
+
+    class _TrackedLines(list):
+        def __getitem__(self, idx):
+            state["prep_accesses"] += 1
+            return super().__getitem__(idx)
+
+    w_head = _TrackedLines(f"w_{i}\n" for i in range(n))
 
     def _fake_diff(r, ra, rb, p, la, lb, ignore_cr=False):
         state["diff_calls"] += 1
@@ -661,23 +677,28 @@ def test_git_fallback_normalizes_repeated_runs_and_refuses_cr_only_and_bounds_wo
     real_monotonic = time.monotonic
 
     def _clock():
-        # Stay before deadline through line-ending validation and all 3 diff calls, then expire once prep starts.
-        if state["diff_calls"] >= 3:
-            state["expired"] = True
+        # Stay before deadline through line-ending validation, all 3 diffs, and all 3 normalizations;
+        # expire only once worker-head lines are actually read during worker profile prep.
+        if state["prep_accesses"] > 0:
             return 100.0
         return 10.0
+
+    def _forbid_matcher(*args, **kwargs):
+        state["matcher_called"] = True
+        raise AssertionError("matcher should never be reached when worker prep expires")
 
     monkeypatch.setattr(
         lane_bus, "_git_blob_lines",
         lambda r, rev, p, keepends=True: (True, w_head if rev == "wh" else ["x\n"]),
     )
     monkeypatch.setattr(lane_bus, "_git_diff_opcodes_for_revs", _fake_diff)
+    monkeypatch.setattr(lane_bus, "_ops_overlap_worker_indexed", _forbid_matcher)
     monkeypatch.setattr(lane_bus.time, "monotonic", _clock)
     with lane_bus.git_deadline(50.0):
         with pytest.raises(subprocess.TimeoutExpired):
             lane_bus._single_path_overlaps_delta_git(Path("."), "sh", "sb", "big.c", "wb", "wh", strip_empty=False)
     monkeypatch.setattr(lane_bus.time, "monotonic", real_monotonic)
-    assert state["diff_calls"] == 3 and state["expired"] is True
+    assert state["diff_calls"] == 3 and state["prep_accesses"] > 0 and state["matcher_called"] is False
 
 
 def test_git_fallback_refuses_non_cr_record_separators(tmp_path):
@@ -763,3 +784,61 @@ def test_git_fallback_shares_work_budget_between_prep_and_matching(monkeypatch):
     monkeypatch.setattr(lane_bus, "_git_diff_opcodes_for_revs", _fake_diff)
     with pytest.raises(lane_bus.AlignBudgetError, match="work limit"):
         lane_bus._single_path_overlaps_delta_git(Path("."), "sh", "sb", "shared.c", "wb", "wh", strip_empty=False)
+
+
+def test_post_normalization_replace_refinement_both_sides_of_limit(tmp_path):
+    """Base [A,B,blank,blank,B,C,D], worker [A,blank,blank,B,B,X,D], main [A,B,blank,blank,X,C,D]
+    must return False both below and above ALIGN_MAX_EDITS even after equal-run normalization shifts B."""
+    for over_limit in (False, True):
+        sub = tmp_path / ("over" if over_limit else "under")
+        sub.mkdir()
+        repo = _init_repo(sub)
+        base = _commit(repo, {"src/nr.c": "A\nB\n\n\nB\nC\nD\n"}, "base")
+        _git(repo, "checkout", "-q", "-b", "w", base)
+        extra = "Z\n" * (lane_bus.ALIGN_MAX_EDITS + 5) if over_limit else ""
+        w_sha = _commit(repo, {"src/nr.c": "A\n\n\nB\nB\nX\nD\n" + extra}, "worker")
+        _git(repo, "checkout", "-q", "main")
+        m_sha = _commit(repo, {"src/nr.c": "A\nB\n\n\nX\nC\nD\n"}, "unrelated main")
+        assert lane_bus._single_path_overlaps_delta_mode(
+            repo, m_sha, base, "src/nr.c", {}, base, w_sha, strip_empty=True,
+        ) is False
+
+
+def test_decode_blob_bounds_unterminated_line_and_finalization_deadline(monkeypatch):
+    """A huge unterminated blob (> ALIGN_MAX_CARRY_CHARS) fails closed with AlignBudgetError promptly,
+    and a deadline expiring during finalization raises TimeoutExpired instead of returning."""
+    huge = b"a" * (lane_bus.ALIGN_MAX_CARRY_CHARS + 100_000)
+    t0 = time.monotonic()
+    with pytest.raises(lane_bus.AlignBudgetError, match="unterminated line"):
+        lane_bus._decode_blob_lines_bounded(huge, keepends=True)
+    assert (time.monotonic() - t0) < 0.05
+
+    # Under a deadline that expires right as finalization completes, _decode_blob_lines_bounded must raise.
+    ticks = {"n": 0}
+    real_monotonic = time.monotonic
+
+    def _clock():
+        ticks["n"] += 1
+        # Allow entry + 1 chunk check, expire at finalization check.
+        return 10.0 if ticks["n"] <= 2 else 100.0
+
+    monkeypatch.setattr(lane_bus.time, "monotonic", _clock)
+    with lane_bus.git_deadline(50.0):
+        with pytest.raises(subprocess.TimeoutExpired):
+            lane_bus._decode_blob_lines_bounded(b"hello world", keepends=True)
+    monkeypatch.setattr(lane_bus.time, "monotonic", real_monotonic)
+
+
+def test_indexed_matcher_checks_deadline_during_index_construction():
+    """Constructing run_starts / rep_starts / ins_keys for 60,000 intervals must check the deadline
+    incrementally instead of running unchecked before matching begins."""
+    n = 60_000
+    equal_runs = [(i * 2, i * 2 + 1, 0) for i in range(n)]
+    w_rep = [(i * 2, i * 2 + 1, {f"v{i}"}) for i in range(n)]
+    t0 = time.monotonic()
+    with lane_bus.git_deadline(t0 + 0.001):
+        with pytest.raises(subprocess.TimeoutExpired):
+            lane_bus._ops_overlap_worker_indexed(
+                set(), w_rep, {}, n * 2, n * 2, ["x"], equal_runs, [], norm_set_fn=set,
+            )
+    assert (time.monotonic() - t0) < 0.05
