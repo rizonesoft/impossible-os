@@ -2315,3 +2315,71 @@ def test_fail_verdict_matches_landing_that_needed_main_side_fixes(fx):
     assert by_id["B"]["why"] == "main landed with main-side fixes"
     assert rec["counted"] == 1
     assert [r["handoff"] for r in rec["disagreements"]] == ["A"]
+
+
+def test_remerge_undecidable_landing_is_excluded_and_earlier_counted_verdict_persists(fx, monkeypatch):
+    """(a) An undecidable re-merge landing is excluded as uncounted (not a disagreement), and an
+    earlier counted verdict is preserved in counted-verdicts.json when main later moves on."""
+    repo = fx["repo"]
+    state = fx["state"]
+    state.mkdir(parents=True, exist_ok=True)
+    # 1. Direct compare(): re-merge conflict reason -> uncounted (0 disagreements), NOT unresolved.
+    records = [_obs("h1", "land")]
+    hos = _ho("h1", "landed")
+    rec_u = integrate.compare(
+        records, hos,
+        undecided={"h1": "its change does not stand on the fetched main: worker changes to 'src/x.c' cannot be re-merged onto deadbeef"},
+    )
+    assert rec_u["counted"] == 0 and rec_u["disagreements"] == []
+    assert rec_u["rows"][0]["result"] == "uncounted"
+
+    # 2. _judge(): landing that stood at its own main_sha and was later edited on main (conflict on tip,
+    #    zero paths reverted) still stands.
+    pre = commit(repo, {"src/task.c": "int f(void) {\n    return 1;\n}\n"}, "pre")
+    landed = commit(repo, {"src/task.c": "int f(void) {\n    return 2;\n}\n"}, "land h1")
+    commit(repo, {"src/task.c": "int f(void) {\n    return 3;\n}\n"}, "later main edit on task.c")
+    _publish(repo)
+    assert _outcomes(repo, {"H": _landed(pre, landed, landed)}) == (set(), {})
+
+    # 3. _compare(): once counted on an earlier main, a later undecided result does NOT erase the verdict,
+    #    while an actual revert in `reverted` still overrides it.
+    h_meta = _landed(pre, landed, landed)
+    obs = [{**_obs("H", "land"), "base": pre, "head_sha": h_meta["head_sha"]}]
+    integrate.write_ledger(state, obs)
+    monkeypatch.setattr(integrate, "read_handoffs", lambda r: {"H": h_meta})
+    monkeypatch.setattr(integrate, "landing_outcomes", lambda *a, **kw: (set(), {}))
+    rec1 = integrate._compare(state, repo)
+    assert rec1["counted"] == 1 and rec1["disagreements"] == []
+
+    # Main moves on and landing_outcomes reports H as undecided -> earlier counted verdict is preserved.
+    monkeypatch.setattr(integrate, "published_tip", lambda r: "f" * 40)
+    monkeypatch.setattr(
+        integrate, "landing_outcomes",
+        lambda *a, **kw: (set(), {"H": "its change does not stand on the fetched main: cannot be re-merged onto ffff"}),
+    )
+    rec2 = integrate._compare(state, repo)
+    assert rec2["counted"] == 1 and rec2["disagreements"] == []
+
+    # If main actually reverts H, reverted wins over the sticky cache.
+    monkeypatch.setattr(integrate, "published_tip", lambda r: "e" * 40)
+    monkeypatch.setattr(integrate, "landing_outcomes", lambda *a, **kw: ({"H"}, {}))
+    rec3 = integrate._compare(state, repo)
+    assert rec3["counted"] == 0 and [r["handoff"] for r in rec3["disagreements"]] == ["H"]
+
+
+def test_tree_dirty_ignores_gitignored_check_outputs_like_compile_commands(fx):
+    """(b) Git-ignored files written by checks (e.g. compile_commands.json, hook state) do not make
+    _clean_check_tree() or tree_dirty_detail() report the candidate dirty; untracked non-ignored files do."""
+    repo = fx["repo"]
+    head = commit(repo, {".gitignore": "compile_commands.json\n.claude/\n"}, "gitignore")
+    (repo / "compile_commands.json").write_text("[]\n")
+    (repo / ".claude" / "state").mkdir(parents=True, exist_ok=True)
+    (repo / ".claude" / "state" / "session.json").write_text("{}\n")
+    assert integrate._restore_and_check_dirty(repo, head) == ""
+    assert integrate.tree_dirty_detail(repo, head) == ""
+    assert integrate.tree_dirty(repo, head) is False
+
+    # Untracked non-ignored file still marks the tree dirty.
+    (repo / "stray.c").write_text("int x;\n")
+    assert integrate.tree_dirty_detail(repo, head).startswith("untracked:")
+    assert integrate.tree_dirty(repo, head) is True

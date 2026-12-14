@@ -760,15 +760,13 @@ def _restore_and_check_dirty(wt: Path, head: str) -> str:
                  if ln and ln != "?? .boot-conf.lock"]
     if untracked:
         return "untracked: " + ", ".join(untracked[:8])
-    ignored = git(wt, "status", "--porcelain", "--ignored=matching", "--untracked-files=normal").stdout
-    bad_ign = [ln for ln in ignored.splitlines() if ln.startswith("!! ") and not check_output(ln[3:])]
-    if bad_ign:
-        return "ignored: " + ", ".join(bad_ign[:8])
     return ""
 
 
 def tree_dirty_detail(wt: Path, head: str) -> str:
-    """Empty string when the candidate tree is clean; otherwise a compact diagnostic naming what changed."""
+    """Empty string when the candidate tree is clean; otherwise a compact diagnostic naming what changed.
+    Compares tracked and untracked-not-ignored paths only (git-ignored files such as compile_commands.json
+    or hook state are never part of any commit)."""
     def g(*args, check=True):
         return git(wt, *args, check=check)
 
@@ -782,10 +780,6 @@ def tree_dirty_detail(wt: Path, head: str) -> str:
                  if ln and ln != "?? .boot-conf.lock"]
     if untracked:
         return "untracked: " + ", ".join(untracked[:8])
-    ignored = g("status", "--porcelain", "--ignored=matching", "--untracked-files=normal").stdout
-    bad_ign = [ln for ln in ignored.splitlines() if ln.startswith("!! ") and not check_output(ln[3:])]
-    if bad_ign:
-        return "ignored: " + ", ".join(bad_ign[:8])
     return ""
 
 
@@ -827,7 +821,7 @@ def check_output(path: str) -> bool:
 
 
 SHADOW_VERIFIER_REV = 2  # rev 2: unstamped shadow uses todo-plan.py --check --ignore-freshness for todo/ paths
-COMPARE_CACHE_REV = 3    # rev 3: treats fail against a landing needing main-side fix commits as agreement
+COMPARE_CACHE_REV = 4    # rev 4: preserves counted verdicts when main moves on and excludes re-merge-undecidable landings
 CORRECTION_SHADOW_COUNT = 3  # additional distinct shadow landings required after a disagreement is corrected
 REPLAY_MAX_ATTEMPTS = 5  # suspend unchanged inconclusive replays after 5 attempts at the current verifier_rev
 
@@ -2541,6 +2535,18 @@ def _judge(repo: Path, h: dict, tip: str) -> str:
         return "undone"
     if undone:
         raise _Undecided("part of its change is undone")
+    if "cannot be re-merged onto" in why and main_sha != tip:
+        # Later commits on main edited the same file so re-merging onto the moved tip conflicts.
+        # If the landing stood cleanly at its own recorded main_sha and none of its paths were reverted,
+        # main moved forward rather than rolling it back.
+        try:
+            lane_bus._landing_stands(
+                repo, h, main_sha, adapted=adapted, mode=mode.split("+")[0],
+                worker_commits=worker, landed_at=main_sha, paths=set(paths),
+            )
+            return "stands"
+        except lane_bus.BusError:
+            pass
     raise _Undecided(f"its change does not stand on the fetched main: {why}")
 
 
@@ -2721,8 +2727,10 @@ def compare(observations: list[dict], handoffs: dict[str, dict], unreadable: int
         if not seen:
             continue
         if undecided and hid in undecided:     # the runner's last word on it cannot be read from main
-            rows.append({"handoff": hid, "outcome": state, "result": "unresolved",
-                         "why": f"its landing on main cannot be decided: {undecided[hid]}"})
+            reason_u = str(undecided[hid])
+            res_u = "uncounted" if "cannot be re-merged onto" in reason_u else "unresolved"
+            rows.append({"handoff": hid, "outcome": state, "result": res_u,
+                         "why": f"its landing on main cannot be decided: {reason_u}"})
             continue
         mode = h.get("landing_mode") or "verified"
         # The bus writes `adapted`, or `<how>+adapted` when a hand resolution rode on another mode
@@ -5975,9 +5983,76 @@ def _compare(state: Path, repo: Path, locked: bool = False, handoffs: dict | Non
                 return cached["rec"]
         except (OSError, ValueError):
             pass
+    sticky_path = state / "counted-verdicts.json"
+    sticky: dict[str, dict] = {}
+    try:
+        raw_sticky = json.loads(read_nofollow(state, "counted-verdicts.json", limit=512 * 1024).decode("utf-8"))
+        if isinstance(raw_sticky, dict):
+            sticky = raw_sticky
+    except (OSError, ValueError):
+        sticky = {}
+
     reverted, undecided = landing_outcomes(repo, handoffs, observed, tip=tip, deadline=deadline)
+    # Preserve earlier counted verdicts when main later moves on and makes a standing landing undecidable
+    # (never override an actual rollback in `reverted`).
+    if undecided and sticky:
+        for hid in list(undecided):
+            if hid in reverted:
+                continue
+            prev = sticky.get(hid)
+            h = handoffs.get(hid) or {}
+            if not (isinstance(prev, dict) and h.get("state") == "landed"):
+                continue
+            if (
+                prev.get("compare_rev") == COMPARE_CACHE_REV
+                and prev.get("head_sha") == h.get("head_sha")
+                and prev.get("base") == (h.get("pre_integration_main_sha") or "")
+            ):
+                undecided.pop(hid, None)
+
     main_fixed = main_fixed_landings(repo, handoffs, observed, deadline=deadline)
     rec = compare(obs, handoffs, unreadable=bad, reverted=reverted, undecided=undecided, main_fixed=main_fixed)
+
+    # Persist counted landed verdicts so future main moves cannot erase them; drop any reverted handoff.
+    sticky_changed = False
+    for hid in reverted:
+        if hid in sticky:
+            sticky.pop(hid, None)
+            sticky_changed = True
+    for row in rec.get("rows") or []:
+        hid = row.get("handoff")
+        if not hid or row.get("outcome") != "landed" or row.get("result") not in ("agree", "stricter"):
+            continue
+        h = handoffs.get(hid) or {}
+        entry = {
+            "compare_rev": COMPARE_CACHE_REV,
+            "head_sha": h.get("head_sha"),
+            "base": h.get("pre_integration_main_sha") or "",
+            "verdict": row.get("verdict"),
+            "result": row.get("result"),
+        }
+        if sticky.get(hid) != entry:
+            sticky[hid] = entry
+            sticky_changed = True
+    if sticky_changed:
+        try:
+            fd, tmp_name = tempfile.mkstemp(prefix=".counted-verdicts.", dir=state)
+            tmp = Path(tmp_name)
+            try:
+                payload = json.dumps(sticky, sort_keys=True, default=str).encode("utf-8")
+                try:
+                    view = memoryview(payload)
+                    while view:
+                        n = os.write(fd, view)
+                        view = view[n:]
+                finally:
+                    os.close(fd)
+                os.replace(tmp, sticky_path)
+            except Exception:
+                with contextlib.suppress(OSError):
+                    tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
     if cache_key is not None and not undecided:
         try:
             fd, tmp_name = tempfile.mkstemp(prefix=".compare-cache.", dir=state)
