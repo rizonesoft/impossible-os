@@ -372,6 +372,8 @@ struct thread {
         uint8_t  quota_inited;
         uint8_t  unveil_inited;
         uint8_t  ht_inited;
+        uint8_t  ob_proc_registered;
+        uint8_t  ob_thr_registered;
         uint32_t slot;
         uint8_t *kstack;
         void    *token;

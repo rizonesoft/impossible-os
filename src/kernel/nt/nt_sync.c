@@ -1172,28 +1172,24 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
     }
 
     nt_wait_register_pins(bodies, count);
-    if (timeout_ms != 0 && timeout_ms != 0xFFFFFFFF)
-        deadline = uptime_ns() + (uint64_t)timeout_ms * 1000000ULL;
 
     /* Phase B: subscribe to all selected objects once so signals wake this
-     * thread immediately (sub-tick) with zero periodic polling, while tracking
-     * per-object pre-deadline readiness across delayed dispatch. */
+     * thread immediately (sub-tick) with zero periodic polling. For finite
+     * waits, compute deadline and attach all subscriptions with local IRQs
+     * masked so every object's initial eligibility is captured atomically at
+     * the deadline-registration boundary (never after delayed preemption). */
     {
         struct task *cur = task_current();
         struct thread *thr = thread_current();
         struct sched_wait_sub *subs = (struct sched_wait_sub *)0;
         int timer_armed = 0;
 
-        /* Fast initial non-blocking pass before subscribing so readiness that
-         * already exists before entry succeeds immediately without arming.
-         * Uses deadline-aware acquire for finite waits so preemption past
-         * expiry before the first inspection never consumes a late signal. */
-        if (wait_type == WaitAny) {
+        /* Fast initial non-blocking pass for poll (0) and infinite waits. */
+        if (wait_type == WaitAny && (timeout_ms == 0 || timeout_ms == 0xFFFFFFFF)) {
             int init_limit = 0;
-            uint64_t init_deadline = (timeout_ms != 0 && timeout_ms != 0xFFFFFFFF) ? deadline : 0ULL;
             for (i = 0; i < count; i++) {
                 int abandoned = 0;
-                if (wait_try_acquire_before(bodies[i], types[i], init_deadline,
+                if (wait_try_acquire_before(bodies[i], types[i], 0ULL,
                                             &abandoned, &init_limit)) {
                     wait_commit_abandoned(bodies[i], types[i]);
                     nt_wait_release_pins(bodies, count);
@@ -1209,22 +1205,27 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
         }
 
         if (timeout_ms != 0 && cur && thr) {
+            uint64_t attach_irq;
+            subs = sched_wait_sub_acquire(thr, count);
+            if (!subs) {
+                nt_multi_wait_cleanup(thr, 0, bodies, count);
+                return STATUS_INSUFFICIENT_RESOURCES;
+            }
+            attach_irq = local_irq_save();
+            if (timeout_ms != 0xFFFFFFFF)
+                deadline = uptime_ns() + (uint64_t)timeout_ms * 1000000ULL;
             thr->wait_deadline_ns = (timeout_ms != 0xFFFFFFFF) ? deadline : 0ULL;
             __atomic_store_n(&thr->wait_notified, 0u, __ATOMIC_RELEASE);
             __atomic_store_n(&thr->wait_timed_out, 0u, __ATOMIC_RELEASE);
             __atomic_store_n(&thr->wait_outcome,
                              (timeout_ms != 0xFFFFFFFF) ? THREAD_WAIT_PENDING : THREAD_WAIT_NONE,
                              __ATOMIC_RELEASE);
-            subs = sched_wait_sub_acquire(thr, count);
-            if (!subs) {
-                nt_multi_wait_cleanup(thr, 0, bodies, count);
-                return STATUS_INSUFFICIENT_RESOURCES;
-            }
             nt_multi_wait_attach(thr, subs, bodies, types, count);
             if (timeout_ms != 0xFFFFFFFF) {
                 sched_wait_timer_arm(thr, deadline);
                 timer_armed = 1;
             }
+            local_irq_restore(attach_irq);
         }
 
         for (;;) {
@@ -1332,8 +1333,12 @@ static NTSTATUS NtSignalAndWait_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 
     /* Signal the first object */
     sig_entry = ObpLookupHandle(&task_current()->handle_table, signal_h);
+    /* Pin wait_body in thread retirement state so cancelling a blocked
+     * NtSignalAndWait never leaks the wait object's reference. */
+    nt_wait_register_pins(&wait_body, 1u);
+
     if (!sig_entry || !sig_entry->object) {
-        ObDereferenceObject(wait_body);
+        nt_wait_release_pins(&wait_body, 1u);
         return STATUS_INVALID_HANDLE;
     }
 
@@ -1345,7 +1350,7 @@ static NTSTATUS NtSignalAndWait_handler(uint64_t a1, uint64_t a2, uint64_t a3,
         /* Releasing a mutant requires ownership, same as NtReleaseMutant */
         MUTEX_OBJECT *mo = (MUTEX_OBJECT *)sig_entry->object;
         if (!mutant_owned_by_current(mo)) {
-            ObDereferenceObject(wait_body);
+            nt_wait_release_pins(&wait_body, 1u);
             return STATUS_MUTANT_NOT_OWNED;
         }
         if (mo->recursion > 0)
@@ -1357,17 +1362,17 @@ static NTSTATUS NtSignalAndWait_handler(uint64_t a1, uint64_t a2, uint64_t a3,
         status = sem_release_checked(
             (SEMAPHORE_OBJECT *)sig_entry->object, 1, (int32_t *)0);
         if (!NT_SUCCESS(status)) {
-            ObDereferenceObject(wait_body);
+            nt_wait_release_pins(&wait_body, 1u);
             return status;
         }
     } else {
-        ObDereferenceObject(wait_body);
+        nt_wait_release_pins(&wait_body, 1u);
         return STATUS_OBJECT_TYPE_MISMATCH;
     }
 
     /* Then wait on the second (pinned) object */
     status = wait_on_body(wait_body, wait_type, timeout_ms);
-    ObDereferenceObject(wait_body);
+    nt_wait_release_pins(&wait_body, 1u);
     return status;
 }
 

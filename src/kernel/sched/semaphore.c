@@ -90,17 +90,11 @@ void sem_sub_attach(semaphore_t *s, struct sched_wait_sub *sub)
     now = uptime_ns();
     sub->obj  = s;
     sub->kind = SCHED_WAIT_OBJ_SEM;
-    if (s->count > 0 && sub->thr) {
-        uint64_t dl = sub->thr->wait_deadline_ns;
-        if (dl == 0ULL || now < dl)
-            sub->sem_eligible = (uint32_t)s->count;
-        else if (s->ready_since_ns != 0ULL && s->ready_since_ns < dl)
-            sub->sem_eligible = 1u; /* pre-existing timely permit survived delayed attach */
-        else
-            sub->sem_eligible = 0u;
-    } else {
+    if (s->count > 0 && sub->thr &&
+        (sub->thr->wait_deadline_ns == 0ULL || now < sub->thr->wait_deadline_ns))
+        sub->sem_eligible = (uint32_t)s->count;
+    else
         sub->sem_eligible = 0u;
-    }
     sub->prev = (struct sched_wait_sub *)0;
     sub->next = s->multi_waiters;
     if (s->multi_waiters)
@@ -503,7 +497,7 @@ int sem_is_ready_before_locked(const semaphore_t *s,
         return 1;
     if (sub)
         return sub->sem_eligible > 0u ? 1 : 0;
-    return (s->ready_since_ns != 0ULL && s->ready_since_ns < deadline_ns) ? 1 : 0;
+    return uptime_ns() < deadline_ns ? 1 : 0;
 }
 
 void sem_consume_locked(semaphore_t *s)

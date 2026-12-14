@@ -888,31 +888,39 @@ int mutex_is_locked(mutex_t *m)
     return atomic_read(&m->locked) ? 1 : 0;
 }
 
-#define PI_WALK_MAX_OWNERS 32u
+/* Indexed per-thread visitation state covering the entire supported thread
+ * population (TASK_MAX * THREAD_MAX = 512). Each uint16_t packs:
+ *   bit 15     : visited flag
+ *   bits 8..14 : shallowest depth expanded at this priority
+ *   bits 0..7  : effective sched_prio at last expansion
+ * Revisiting an owner is allowed whenever its effective sched_prio changed
+ * (e.g. converging two-mutant deboost) or we arrive at a strictly shallower
+ * depth, eliminating both 32-owner truncation and deboost suppression. */
+#define PI_WALK_SLOTS (TASK_MAX * THREAD_MAX)
 
 struct pi_walk_state {
-    struct thread *owners[PI_WALK_MAX_OWNERS];
-    uint8_t        best_depth[PI_WALK_MAX_OWNERS];
-    uint32_t       n_owners;
+    uint16_t seen[PI_WALK_SLOTS];
 };
 
 static int pi_walk_claim_owner(struct pi_walk_state *st, struct thread *thr,
                                uint32_t depth)
 {
-    uint32_t i;
-    for (i = 0; i < st->n_owners; i++) {
-        if (st->owners[i] == thr) {
-            if (depth >= (uint32_t)st->best_depth[i])
-                return 0; /* already expanded at same or shallower depth */
-            st->best_depth[i] = (uint8_t)depth;
-            return 1;
-        }
-    }
-    if (st->n_owners >= PI_WALK_MAX_OWNERS)
+    uint32_t idx;
+    uint16_t cur;
+    uint8_t prio;
+
+    if (!thr || thr->parent_task >= TASK_MAX || thr->id >= THREAD_MAX)
         return 0;
-    st->owners[st->n_owners]     = thr;
-    st->best_depth[st->n_owners] = (uint8_t)depth;
-    st->n_owners++;
+    idx  = thr->parent_task * THREAD_MAX + thr->id;
+    prio = thr->sched_prio;
+    cur  = st->seen[idx];
+    if (cur & 0x8000u) {
+        uint8_t prev_prio  = (uint8_t)(cur & 0xFFu);
+        uint8_t prev_depth = (uint8_t)((cur >> 8u) & 0x7Fu);
+        if (prev_prio == prio && depth >= (uint32_t)prev_depth)
+            return 0;
+    }
+    st->seen[idx] = (uint16_t)(0x8000u | ((depth & 0x7Fu) << 8u) | (prio & 0xFFu));
     return 1;
 }
 
@@ -1098,8 +1106,9 @@ static void mutex_propagate_pi(mutex_t *start, mutex_t *origin, uint32_t max_hop
 {
     struct pi_walk_state st;
     mutex_t *path[8];
-    uint32_t depth = 0u;
-    st.n_owners = 0u;
+    uint32_t depth = 0u, i;
+    for (i = 0; i < PI_WALK_SLOTS; i++)
+        st.seen[i] = 0u;
     if (max_hops > 8u)
         max_hops = 8u;
     if (origin && max_hops > 0u)
@@ -1111,9 +1120,11 @@ void mutex_propagate_thread_pi(struct thread *thr, uint32_t max_depth)
 {
     struct pi_walk_state st;
     mutex_t *path[8];
+    uint32_t i;
     if (!thr || max_depth == 0u)
         return;
-    st.n_owners = 0u;
+    for (i = 0; i < PI_WALK_SLOTS; i++)
+        st.seen[i] = 0u;
     if (max_depth > 8u)
         max_depth = 8u;
     mutex_propagate_thread_dfs(thr, &st, path, 0u, max_depth);

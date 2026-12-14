@@ -511,30 +511,60 @@ int ob_handle_table_inherit(HANDLE_TABLE *parent, HANDLE_TABLE *child)
 }
 
 /* Strict all-or-fail handle inheritance for private NT process construction:
- * grows child table to cover the highest inheritable slot BEFORE copying any
- * entry, returning -1 with zero handles copied if growth fails. */
+ * performs a single self-contained copy pass (never delegating to best-effort
+ * ob_handle_table_inherit), growing child on demand and unwinding every copied
+ * reference on any growth failure. */
 int ob_handle_table_inherit_strict(HANDLE_TABLE *parent, HANDLE_TABLE *child)
 {
-    uint32_t i;
-    uint32_t max_inherit_idx = 0;
+    uint32_t i, cap;
+    uint32_t count = 0;
 
     if (!parent || !child || !parent->entries || !child->entries)
         return -1;
 
-    for (i = 1; i < parent->capacity; i++) {
-        if (parent->entries[i].object &&
-            (parent->entries[i].attributes & OBJ_INHERIT))
-            max_inherit_idx = i;
-    }
-    if (max_inherit_idx == 0)
-        return 0;
+    cap = parent->capacity;
+    for (i = 1; i < cap; i++) {
+        void *obj;
+        uint32_t access, attrs;
+        OBJECT_HEADER *hdr;
 
-    while (child->capacity <= max_inherit_idx) {
-        if (handle_table_grow(child) < 0)
-            return -1;
+        if (!parent->entries || i >= parent->capacity)
+            break;
+        obj = parent->entries[i].object;
+        if (!obj)
+            continue;
+        attrs = parent->entries[i].attributes;
+        if (!(attrs & OBJ_INHERIT))
+            continue;
+        access = parent->entries[i].granted_access;
+
+        while (child->capacity <= i) {
+            if (handle_table_grow(child) < 0) {
+                ob_handle_table_destroy(child);
+                return -1;
+            }
+        }
+
+        child->entries[i].object         = obj;
+        child->entries[i].granted_access = access;
+        child->entries[i].attributes     = attrs;
+        child->count++;
+
+        ObReferenceObject(obj);
+        hdr = OB_HEADER_FROM_BODY(obj);
+        hdr->handle_count++;
+
+        {
+            OBJECT_TYPE *mtype = ob_type_stats_slot(hdr->type);
+            if (mtype) {
+                int32_t cur = atomic_add_fetch_relaxed(&mtype->total_handles, 1);
+                ob_stat_lift_peak(&mtype->peak_handles, cur);
+            }
+        }
+        count++;
     }
 
-    return ob_handle_table_inherit(parent, child);
+    return (int)count;
 }
 
 /* --- ob_handle_table_set_limit (S14) ------------------------------------- */

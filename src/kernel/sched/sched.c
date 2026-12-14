@@ -618,14 +618,16 @@ void sched_wait_sub_detach_all(struct thread *thr)
     struct sched_wait_sub *subs = (struct sched_wait_sub *)0;
     uint32_t i;
     uint8_t is_heap = 0u;
-    uint64_t sf;
+    uint64_t outer_irq, sf;
 
     if (!thr)
         return;
 
-    /* Keep thr->wait_subs discoverable until EVERY object entry is unlinked so
-     * concurrent thread retirement can finish any remaining detaches and never
-     * drop wait_pinned_objs while an object still points at a subscription. */
+    /* Mask local interrupts across the entire unlink + slot-claim protocol so
+     * a timer tick cannot preempt mid-detach and let retirement free backing
+     * storage or drop wait_pinned_objs while an object still holds a sub. */
+    outer_irq = local_irq_save();
+
     for (i = 0; i < SCHED_WAIT_SUB_MAX_OBJS; i++) {
         void *obj = (void *)0;
         uint8_t kind = SCHED_WAIT_OBJ_NONE;
@@ -639,8 +641,6 @@ void sched_wait_sub_detach_all(struct thread *thr)
         entry = &thr->wait_subs[i];
         obj   = entry->obj;
         kind  = entry->kind;
-        entry->obj  = (void *)0;
-        entry->kind = SCHED_WAIT_OBJ_NONE;
         spin_unlock_irqrestore(&thr->wait_subs_lock, sf);
 
         if (!obj || kind == SCHED_WAIT_OBJ_NONE)
@@ -651,6 +651,13 @@ void sched_wait_sub_detach_all(struct thread *thr)
             mutex_sub_detach((mutex_t *)obj, entry);
         else if (kind == SCHED_WAIT_OBJ_SEM)
             sem_sub_detach((semaphore_t *)obj, entry);
+
+        spin_lock_irqsave(&thr->wait_subs_lock, &sf);
+        if (thr->wait_subs && i < thr->wait_sub_count && &thr->wait_subs[i] == entry) {
+            entry->obj  = (void *)0;
+            entry->kind = SCHED_WAIT_OBJ_NONE;
+        }
+        spin_unlock_irqrestore(&thr->wait_subs_lock, sf);
     }
 
     /* All entries unlinked: atomically claim and release the backing slot. */
@@ -662,21 +669,21 @@ void sched_wait_sub_detach_all(struct thread *thr)
     thr->wait_subs_heap = 0u;
     spin_unlock_irqrestore(&thr->wait_subs_lock, sf);
 
-    if (!subs)
-        return;
-    if (is_heap) {
-        kfree(subs);
-        return;
-    }
-
-    for (i = 0; i < SCHED_WAIT_SUB_POOL_SLOTS; i++) {
-        if (s_wait_sub_pool[i].subs == subs) {
-            s_wait_sub_pool[i].owner = (struct thread *)0;
-            s_wait_sub_pool[i].count = 0u;
-            __atomic_store_n(&s_wait_sub_pool[i].in_use, 0u, __ATOMIC_RELEASE);
-            break;
+    if (subs && !is_heap) {
+        for (i = 0; i < SCHED_WAIT_SUB_POOL_SLOTS; i++) {
+            if (s_wait_sub_pool[i].subs == subs) {
+                s_wait_sub_pool[i].owner = (struct thread *)0;
+                s_wait_sub_pool[i].count = 0u;
+                __atomic_store_n(&s_wait_sub_pool[i].in_use, 0u, __ATOMIC_RELEASE);
+                break;
+            }
         }
     }
+
+    local_irq_restore(outer_irq);
+
+    if (subs && is_heap)
+        kfree(subs);
 }
 
 void sched_wait_timeout_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)

@@ -560,9 +560,15 @@ static void test_sched_created_suspended(void)
     TEST_ASSERT_EQ(st, STATUS_ACCESS_VIOLATION, "nowhere for the handle");
     TEST_ASSERT_EQ(task_current()->num_threads, threads, "so no thread is made");
     TEST_ASSERT_EQ(ssdt_dispatch_words(SSDT_NtCreateThreadEx, words), STATUS_SUCCESS, "created suspended");
-    tid = (uint32_t)h;
-    if (tid == 0 || tid >= THREAD_MAX)
-        return;
+    {
+        struct task *owner = (struct task *)0;
+        struct thread *cthr = nt_resolve_thread_handle(h, &owner);
+        TEST_ASSERT(cthr != (struct thread *)0 && owner == task_current(),
+                    "NtCreateThreadEx returned valid tagged handle");
+        if (!cthr || cthr->id == 0 || cthr->id >= THREAD_MAX)
+            return;
+        tid = cthr->id;
+    }
     for (i = 0; i < 20; i++)
         yield();
     TEST_ASSERT_EQ(g_thread_ran, 0, "it has not run");
@@ -4051,6 +4057,8 @@ static void test_sched_pi_32bit_counter_and_waitall_chain(void)
         struct sched_wait_sub subs[9];
 
         memset(&fake_sub_thr, 0, sizeof(fake_sub_thr));
+        fake_sub_thr.parent_task = cur->pid;
+        fake_sub_thr.id = (thr->id + 1u) % THREAD_MAX; /* distinct from owner thr->id */
         fake_sub_thr.state = THREAD_BLOCKED;
         fake_sub_thr.sched_prio = 20u;
         fake_sub_thr.sched_base_prio = 20u;
@@ -4073,6 +4081,12 @@ static void test_sched_pi_32bit_counter_and_waitall_chain(void)
         TEST_ASSERT_EQ(thr->sched_prio, 6u,
                        "9th WaitAll sibling owner inherited priority 6 past 8 unlocked siblings");
 
+        /* Subscriber's priority drops back to 20 -> deboost propagates cleanly */
+        fake_sub_thr.sched_prio = 20u;
+        mutex_propagate_thread_pi(&fake_sub_thr, 8u);
+        TEST_ASSERT_EQ(thr->sched_prio, 20u,
+                       "9th WaitAll sibling owner deboosted to 20 when subscriber priority dropped");
+
         for (i = 0; i < 9u; i++)
             mutex_sub_detach(&ms[i], &subs[i]);
         fake_sub_thr.wait_subs = (struct sched_wait_sub *)0;
@@ -4080,6 +4094,21 @@ static void test_sched_pi_32bit_counter_and_waitall_chain(void)
         mutex_unlock(&ms[8]);
         TEST_ASSERT_EQ(thr->sched_prio, 25u,
                        "9th sibling owner priority restored after detach and unlock");
+
+        /* Self-owned recursive subscriber produces ZERO self-donation */
+        fake_sub_thr.id = thr->id;
+        fake_sub_thr.sched_prio = 4u;
+        fake_sub_thr.wait_subs = &subs[0];
+        fake_sub_thr.wait_sub_count = 1u;
+        mutex_lock(&ms[0]);
+        mutex_sub_attach(&ms[0], &subs[0]);
+        mutex_propagate_thread_pi(&fake_sub_thr, 8u);
+        TEST_ASSERT_EQ(thr->sched_prio, 25u,
+                       "self-owned recursive WaitAll subscriber produces zero self-donation");
+        mutex_sub_detach(&ms[0], &subs[0]);
+        fake_sub_thr.wait_subs = (struct sched_wait_sub *)0;
+        fake_sub_thr.wait_sub_count = 0u;
+        mutex_unlock(&ms[0]);
     }
 
     sched_set_thread_priority(cur->pid, thr->id, saved_base);

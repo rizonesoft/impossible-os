@@ -861,10 +861,11 @@ uint64_t task_publish_gen(void)
 }
 
 /* Exclusively reserve an unpublished task slot across all task/fork
- * constructors so concurrent creators can never overwrite the same tasks[pid]
- * or unwind another creator's resources. Returns -1 when TASK_MAX is full. */
-static int task_reserve_slot(void)
+ * constructors AND bind thr->create_txn.active = 1 under g_task_slot_lock so
+ * no preemption window exists between reserving a slot and owning its txn. */
+static int task_reserve_slot(void *init_token, void *init_filter)
 {
+    struct thread *cthr = thread_current();
     uint64_t rflags;
     uint32_t pid;
 
@@ -873,6 +874,20 @@ static int task_reserve_slot(void)
         if (!s_task_slot_reserved[pid] &&
             !__atomic_load_n(&tasks[pid].published, __ATOMIC_ACQUIRE)) {
             s_task_slot_reserved[pid] = 1u;
+            if (cthr) {
+                cthr->create_txn.slot               = pid;
+                cthr->create_txn.kstack             = (uint8_t *)0;
+                cthr->create_txn.token              = init_token;
+                cthr->create_txn.filter             = init_filter;
+                cthr->create_txn.cr3                = 0;
+                cthr->create_txn.job_joined         = 0u;
+                cthr->create_txn.quota_inited       = 0u;
+                cthr->create_txn.unveil_inited      = 0u;
+                cthr->create_txn.ht_inited          = 0u;
+                cthr->create_txn.ob_proc_registered = 0u;
+                cthr->create_txn.ob_thr_registered  = 0u;
+                __atomic_store_n(&cthr->create_txn.active, 1u, __ATOMIC_RELEASE);
+            }
             spin_unlock_irqrestore(&g_task_slot_lock, rflags);
             return (int)pid;
         }
@@ -893,16 +908,25 @@ static void task_release_reserved_slot(uint32_t pid)
 
 void task_abort_create_txn(struct thread *thr)
 {
+    uint64_t abort_irq;
     uint32_t pid;
     uint8_t *kstack;
     void *tok, *flt;
     uintptr_t cr3;
     uint8_t job_joined, quota_inited, unveil_inited, ht_inited;
+    uint8_t ob_proc_reg, ob_thr_reg;
 
     if (!thr)
         return;
-    if (__atomic_exchange_n(&thr->create_txn.active, 0u, __ATOMIC_ACQ_REL) == 0u)
+
+    /* Mask local interrupts across the entire unwind so a timer preemption
+     * cannot abandon a half-unwound reservation; active stays set until every
+     * acquired resource and the reserved slot bit are released. */
+    abort_irq = local_irq_save();
+    if (__atomic_load_n(&thr->create_txn.active, __ATOMIC_ACQUIRE) == 0u) {
+        local_irq_restore(abort_irq);
         return;
+    }
 
     pid           = thr->create_txn.slot;
     kstack        = thr->create_txn.kstack;
@@ -913,38 +937,48 @@ void task_abort_create_txn(struct thread *thr)
     quota_inited  = thr->create_txn.quota_inited;
     unveil_inited = thr->create_txn.unveil_inited;
     ht_inited     = thr->create_txn.ht_inited;
+    ob_proc_reg   = thr->create_txn.ob_proc_registered;
+    ob_thr_reg    = thr->create_txn.ob_thr_registered;
 
-    thr->create_txn.kstack        = (uint8_t *)0;
-    thr->create_txn.token         = (void *)0;
-    thr->create_txn.filter        = (void *)0;
-    thr->create_txn.cr3           = 0;
-    thr->create_txn.job_joined    = 0u;
-    thr->create_txn.quota_inited  = 0u;
-    thr->create_txn.unveil_inited = 0u;
-    thr->create_txn.ht_inited     = 0u;
+    thr->create_txn.kstack             = (uint8_t *)0;
+    thr->create_txn.token              = (void *)0;
+    thr->create_txn.filter             = (void *)0;
+    thr->create_txn.cr3                = 0;
+    thr->create_txn.job_joined         = 0u;
+    thr->create_txn.quota_inited       = 0u;
+    thr->create_txn.unveil_inited      = 0u;
+    thr->create_txn.ht_inited          = 0u;
+    thr->create_txn.ob_proc_registered = 0u;
+    thr->create_txn.ob_thr_registered  = 0u;
 
-    if (pid == 0u || pid >= TASK_MAX)
-        return;
-
-    if (cr3) {
-        vmm_destroy_user_pml4(cr3);
-        tasks[pid].cr3 = 0;
+    if (pid != 0u && pid < TASK_MAX) {
+        if (ob_thr_reg)
+            ob_thread_mark_dead(pid, 0u);
+        if (ob_proc_reg)
+            ob_process_mark_dead(pid);
+        if (cr3) {
+            vmm_destroy_user_pml4(cr3);
+            tasks[pid].cr3 = 0;
+        }
+        if (ht_inited)
+            ob_handle_table_destroy(&tasks[pid].handle_table);
+        if (unveil_inited)
+            pledge_unveil_teardown(&tasks[pid]);
+        if (kstack)
+            task_free_kernel_stack(kstack);
+        if (quota_inited)
+            quota_task_teardown(&tasks[pid]);
+        if (job_joined)
+            ob_job_detach_task(&tasks[pid]);
+        if (tok)
+            PsDereferencePrimaryToken((ACCESS_TOKEN *)tok);
+        if (flt)
+            kfree(flt);
+        task_release_reserved_slot(pid);
     }
-    if (ht_inited)
-        ob_handle_table_destroy(&tasks[pid].handle_table);
-    if (unveil_inited)
-        pledge_unveil_teardown(&tasks[pid]);
-    if (kstack)
-        task_free_kernel_stack(kstack);
-    if (quota_inited)
-        quota_task_teardown(&tasks[pid]);
-    if (job_joined)
-        ob_job_detach_task(&tasks[pid]);
-    if (tok)
-        PsDereferencePrimaryToken((ACCESS_TOKEN *)tok);
-    if (flt)
-        kfree(flt);
-    task_release_reserved_slot(pid);
+
+    __atomic_store_n(&thr->create_txn.active, 0u, __ATOMIC_RELEASE);
+    local_irq_restore(abort_irq);
 }
 
 static void task_publish_slot(uint32_t pid, uint32_t parent_pid_for_pgid)
@@ -987,7 +1021,7 @@ static int task_create_internal(task_entry_t entry, const char *name,
         return -1;
     }
 
-    slot = task_reserve_slot();
+    slot = task_reserve_slot(inherited_token, (void *)0);
     if (slot < 0) {
         klog(LOG_ERROR, "sched", "task_create: max tasks reached");
         if (inherited_token)
@@ -995,21 +1029,6 @@ static int task_create_internal(task_entry_t entry, const char *name,
         return -1;
     }
     pid = (uint32_t)slot;
-    {
-        struct thread *cthr = thread_current();
-        if (cthr) {
-            cthr->create_txn.slot          = pid;
-            cthr->create_txn.kstack        = (uint8_t *)0;
-            cthr->create_txn.token         = inherited_token;
-            cthr->create_txn.filter        = (void *)0;
-            cthr->create_txn.cr3           = 0;
-            cthr->create_txn.job_joined    = 0u;
-            cthr->create_txn.quota_inited  = 0u;
-            cthr->create_txn.unveil_inited = 0u;
-            cthr->create_txn.ht_inited     = 0u;
-            __atomic_store_n(&cthr->create_txn.active, 1u, __ATOMIC_RELEASE);
-        }
-    }
 
     /* Job Object inheritance BEFORE any further allocation, so a creator whose
      * job is terminated or at its active-process limit fails process creation
@@ -1309,14 +1328,21 @@ static int task_create_internal(task_entry_t entry, const char *name,
         if (nt_opts->inherited_filter)
             syscall_filter_attach(&tasks[pid], nt_opts->inherited_filter);
         tasks[pid].nt_auto_reap = 1;
-        if (nt_opts->prealloc_po)
+        if (nt_opts->prealloc_po) {
             ob_process_attach(&tasks[pid], nt_opts->prealloc_po);
+            if (thread_current())
+                thread_current()->create_txn.ob_proc_registered = 1u;
+        }
     } else {
         /* Bind canonical PROCESS_OBJECT BEFORE publication so an intervening
          * NtOpenProcess can never install a competing fallback object. */
         ob_process_create(&tasks[pid]);
+        if (thread_current())
+            thread_current()->create_txn.ob_proc_registered = 1u;
     }
     ob_thread_create(&tasks[pid].threads[0], pid);
+    if (thread_current())
+        thread_current()->create_txn.ob_thr_registered = 1u;
 
     /* Publish the completed slot atomically under slot + job-control locks. */
     task_publish_slot(pid, current_task);
@@ -2745,7 +2771,7 @@ static int task_fork_held(struct interrupt_frame *frame, const struct vm_space *
     /* Reserve exclusive ownership of an unpublished task slot across all
      * task/fork constructors BEFORE touching tasks[child_pid]. */
     {
-        int slot = task_reserve_slot();
+        int slot = task_reserve_slot(inherited_token, inherited_filter);
         if (slot < 0) {
             klog(LOG_ERROR, "sched", "task_fork: max tasks reached");
             if (inherited_token)
@@ -2756,21 +2782,6 @@ static int task_fork_held(struct interrupt_frame *frame, const struct vm_space *
             return -1;
         }
         child_pid = (uint32_t)slot;
-        {
-            struct thread *cthr = thread_current();
-            if (cthr) {
-                cthr->create_txn.slot          = child_pid;
-                cthr->create_txn.kstack        = (uint8_t *)0;
-                cthr->create_txn.token         = inherited_token;
-                cthr->create_txn.filter        = inherited_filter;
-                cthr->create_txn.cr3           = 0;
-                cthr->create_txn.job_joined    = 0u;
-                cthr->create_txn.quota_inited  = 0u;
-                cthr->create_txn.unveil_inited = 0u;
-                cthr->create_txn.ht_inited     = 0u;
-                __atomic_store_n(&cthr->create_txn.active, 1u, __ATOMIC_RELEASE);
-            }
-        }
     }
 
     /* Inherit pledge_mask + a deep copy of the unveil set into the child BEFORE
@@ -3086,7 +3097,11 @@ static int task_fork_held(struct interrupt_frame *frame, const struct vm_space *
     /* Register forked process and main thread with Object Manager BEFORE
      * task_publish_slot() makes the PID visible to NtOpenProcess. */
     ob_process_create(&tasks[child_pid]);
+    if (thread_current())
+        thread_current()->create_txn.ob_proc_registered = 1u;
     ob_thread_create(&tasks[child_pid].threads[0], child_pid);
+    if (thread_current())
+        thread_current()->create_txn.ob_thr_registered = 1u;
 
     /* Publish the completed fork slot atomically under slot + job-control locks. */
     task_publish_slot(child_pid, parent_pid_val);
