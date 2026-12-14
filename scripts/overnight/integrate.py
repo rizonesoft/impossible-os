@@ -402,17 +402,21 @@ def single_instance(state: Path):
 
 
 def publish_lease(state: Path) -> None:
-    """The lease the runner reads (lanes.integrator_live): this process, its start time and now."""
+    """The lease the runner reads (lanes.integrator_live): this process, its start time and now.
+    Serialized under lanes.bus_lock() so live ownership transitions have a strict ordering against
+    lane_bus.py's final mutation critical section."""
     _, start = lanes.proc_identity(os.getpid())
     boot, up = lanes.boot_clock()
-    lanes._atomic_write(state / lanes.INTEGRATOR_LEASE,
-                        json.dumps({"pid": os.getpid(), "start": start, "at": time.time(), "boot": boot, "up": up},
-                                   sort_keys=True))
+    with lanes.bus_lock():
+        lanes._atomic_write(state / lanes.INTEGRATOR_LEASE,
+                            json.dumps({"pid": os.getpid(), "start": start, "at": time.time(), "boot": boot, "up": up},
+                                       sort_keys=True))
 
 
 def clear_lease(state: Path) -> None:
-    with contextlib.suppress(FileNotFoundError):
-        (state / lanes.INTEGRATOR_LEASE).unlink()
+    with lanes.bus_lock():
+        with contextlib.suppress(FileNotFoundError):
+            (state / lanes.INTEGRATOR_LEASE).unlink()
 
 
 class Lease:
@@ -567,8 +571,8 @@ def sandbox_argv(repo: Path, wt: Path, home: Path | None = None, state: Path | N
     cfg.write_text(candidate_config(["--file", str(common / "config")]), encoding="utf-8")
     # Mount order decides what wins: read-only binds of paths that are not under HOME first (one of them may
     # contain HOME), then HOME and the config home emptied, then what is under HOME added back on top.
-    ro = [p for p in dict.fromkeys(Path(x).resolve() for x in [lanes.state_dir(), primary.parent, primary, *trees,
-                                                                *local_remotes(repo)]) if p.exists()]
+    ro = [p for p in dict.fromkeys(Path(x).resolve() for x in [lanes.state_dir(), primary.parent, primary, repo,
+                                                                *trees, *local_remotes(repo)]) if p.exists()]
     inside = [p for p in ro if p != home and p.is_relative_to(home)]   # HOME itself stays masked below
     argv = [bwrap, "--dev-bind", "/", "/"]
     for p in ro:
@@ -804,12 +808,16 @@ class Cycle:
         checks = verify_tier.checks(verify_tier.classify(paths), paths, self.wt, paths_file=paths_file,
                                     control_plane=lambda ps: verify_tier.manifest_match(ps, text))
         # Shadow cycles assemble unstamped worker handoffs without running todo-plan.py --sync
-        # (which Live._stamp() runs before Live checks its stamped candidate). Keep all semantic
-        # TODO checks (cycles, dead refs, Needs, ordering, pins) via --ignore-freshness while
-        # ignoring derived plan/track freshness diffs that workers cannot edit.
+        # (which Live._stamp() runs before Live checks its stamped candidate). Run the host's
+        # semantic planner against the candidate root (`--repo-root . --check --ignore-freshness`)
+        # so historical pre-fix bases also get full semantic validation without freshness false fails.
         if not isinstance(self, Live) and any((verify_tier.canonical(p) or "").startswith("todo/") for p in paths):
+            host_planner = (self.repo / "scripts" / "todo-plan.py").resolve()
+            planner_path = str(host_planner) if host_planner.exists() else "scripts/todo-plan.py"
+            plan_cmd = ["python3", planner_path, "--repo-root", ".", "--check", "--ignore-freshness"]
             checks = [
-                {**c, "cmd": [*c["cmd"], "--ignore-freshness"], "argv": [*c["argv"], "--ignore-freshness"]}
+                {**c, "cmd": plan_cmd,
+                 "argv": ["bash", "scripts/overnight/run-artifact.sh", "verify-plan", "--", *plan_cmd]}
                 if c["label"] == "plan" else c
                 for c in checks
             ]
@@ -4086,7 +4094,7 @@ def _step(args, state: Path, repo: Path) -> int:
                 ]
                 attempts = len(inconc)
                 last_at = max((float(o.get("at") or 0.0) for o in inconc), default=0.0)
-                cooldown = 0.0 if attempts == 0 else min(3600.0, 60.0 * (2 ** (attempts - 1)))
+                cooldown = 0.0 if attempts == 0 else (3600.0 if attempts >= 7 else 60.0 * (2 ** (attempts - 1)))
                 if attempts > 0 and (now - last_at) < cooldown:
                     replay_backoff[str(uh["id"])] = {
                         "attempts": attempts,
