@@ -19,8 +19,10 @@
 #include "kernel/drivers/ata.h"
 #include "kernel/klog.h"
 #include "kernel/boot_probe.h"
-#include "kernel/atomic.h"
 #include "kernel/timer.h"
+#include "kernel/sched/mutex.h"
+#include "kernel/sched/irql.h"
+#include "kernel/sched/task.h"
 /* Primary ATA bus ports */
 #define ATA_DATA       0x1F0
 #define ATA_ERROR      0x1F1
@@ -83,20 +85,22 @@ static struct ata_drive drives[2];  /* [0] = master, [1] = slave */
  * and a data or completion phase, and another CPU's command landing inside
  * that sequence rewrites the drive/head register (LBA bits 24-27) under it,
  * so a write lands on the wrong sector. One transaction at a time holds the
- * channel, from its first register write to its completion. A CAS gate, as
- * NVMe's queue gate: a spinlock would hold IRQs off across a PIO transfer,
- * and nothing is held across the 1 ms waits for a busy channel. */
+ * channel, from its first register write to its completion. The channel is a
+ * mutex: a waiter that can sleep blocks on it until its budget ends, and the
+ * mutex lends the waiter's priority to the owner, so a higher-priority waiter
+ * never keeps a preempted owner from finishing its transaction (a polling
+ * waiter stays runnable and, on one CPU, starved the owner until the budget
+ * ran out). A spinlock would hold IRQs off across a PIO transfer. */
 #define ATA_CHANNEL_WAIT_MS 5000u
-static atomic_t s_ata_channel_busy;
+static mutex_t s_ata_channel = MUTEX_INIT("ata_channel");
 static uint32_t s_ata_channel_wait_ms = ATA_CHANNEL_WAIT_MS;
 #ifdef KERNEL_TESTS
 static uint32_t s_ata_test_transactions;   /* transactions that took the channel */
-static uint8_t s_ata_test_release_late;    /* 2: the holder lets go once the budget is spent;
-                                            * 3: it lets go in time, then the waiter is
-                                            * preempted past the budget before its CAS;
-                                            * 4: the channel is free and the caller is
-                                            * preempted past the budget before its first CAS */
+static uint8_t s_ata_test_skew_at;          /* ATA_TEST_SKEW_*: where the caller is preempted */
 static uint64_t s_ata_test_skew_ns;         /* time the test says passed while preempted */
+static volatile uint8_t s_ata_test_holding; /* the holder thread owns the channel */
+static volatile uint8_t s_ata_test_release; /* the test lets the holder go */
+static uint32_t s_ata_test_hold_ms;         /* the holder's own hold, 0 = until released */
 #endif
 
 /* Whether a wait that started at `start` (uptime_ns) has spent its budget.
@@ -113,46 +117,52 @@ static int ata_channel_expired(uint64_t start, uint32_t sleeps, uint32_t wait_ms
     return sleeps >= wait_ms;
 }
 
+/* A caller that can sleep: a thread, at PASSIVE or APC level, with
+ * interrupts on, and a clock to bound the sleep. Early boot and a caller at
+ * a raised IRQL poll instead. */
+static int ata_channel_can_block(uint64_t start)
+{
+    return start != 0 && irqs_enabled() && KeGetCurrentIrql() <= APC_LEVEL && thread_current() != NULL;
+}
+
 static int ata_channel_take(void)
 {
     uint32_t wait_ms = s_ata_channel_wait_ms, sleeps = 0;
     uint64_t start = uptime_ns();
+    int got;
 
     /* The budget is elapsed time on the monotonic clock: a sleep_ms(1) lasts
      * a whole timer tick (10 ms at 100 Hz), so counting sleeps would stretch
-     * a five-second budget to fifty. A waiter that wakes past the budget
-     * gives up even if the channel just came free: the caller has been told
-     * how long a transaction may wait, and starting one late breaks that.
-     * The budget is judged after every won CAS, the first one included, not
-     * before it: a caller preempted between sampling `start` and its CAS, or
-     * a waiter preempted between a check and its CAS, would otherwise take
-     * the channel late. A zero budget takes a free channel at once. */
-    for (;;) {
+     * a five-second budget to fifty. A caller that gets the channel past its
+     * budget gives it back even if it just came free: the caller has been
+     * told how long a transaction may wait, and starting one late breaks
+     * that. The budget is judged after the channel is taken, not before: a
+     * caller preempted between a check and taking it would otherwise start
+     * late. A zero budget takes a free channel at once. */
 #ifdef KERNEL_TESTS
-        if (s_ata_test_release_late == 4) {   /* preempted before the first CAS */
-            s_ata_test_release_late = 0;
-            s_ata_test_skew_ns = (uint64_t)wait_ms * 1000000ull;
-        }
+    if (s_ata_test_skew_at == ATA_TEST_SKEW_BEFORE)
+        s_ata_test_skew_ns = (uint64_t)wait_ms * 1000000ull;
 #endif
-        if (atomic_cmpxchg(&s_ata_channel_busy, 0, 1) == 0) {
-            if (wait_ms != 0 && ata_channel_expired(start, sleeps, wait_ms)) {
-                atomic_set(&s_ata_channel_busy, 0);
-                return -1;
-            }
-            break;
+    if (wait_ms == 0) {
+        got = mutex_trylock(&s_ata_channel);
+    } else if (ata_channel_can_block(start)) {
+        got = mutex_lock_deadline(&s_ata_channel, start + (uint64_t)wait_ms * 1000000ull);
+    } else {
+        for (got = 0; !(got = mutex_trylock(&s_ata_channel)); sleeps++) {
+            if (ata_channel_expired(start, sleeps, wait_ms))
+                break;
+            sleep_ms(1);
         }
-        if (wait_ms == 0 || ata_channel_expired(start, sleeps, wait_ms))
-            return -1;
-        sleep_ms(1);
-        sleeps++;
+    }
+    if (!got)
+        return -1;
 #ifdef KERNEL_TESTS
-        if (s_ata_test_release_late == 2 && ata_channel_expired(start, sleeps, wait_ms))
-            atomic_set(&s_ata_channel_busy, 0);
-        if (s_ata_test_release_late == 3) {
-            atomic_set(&s_ata_channel_busy, 0);
-            s_ata_test_skew_ns = (uint64_t)wait_ms * 1000000ull;
-        }
+    if (s_ata_test_skew_at == ATA_TEST_SKEW_AFTER)
+        s_ata_test_skew_ns = (uint64_t)wait_ms * 1000000ull;
 #endif
+    if (wait_ms != 0 && ata_channel_expired(start, sleeps, wait_ms)) {
+        mutex_unlock(&s_ata_channel);
+        return -1;
     }
 #ifdef KERNEL_TESTS
     s_ata_test_transactions++;
@@ -162,7 +172,7 @@ static int ata_channel_take(void)
 
 static void ata_channel_give(void)
 {
-    atomic_set(&s_ata_channel_busy, 0);
+    mutex_unlock(&s_ata_channel);
 }
 
 /* --- 400ns delay by reading alternate status 4 times --- */
@@ -572,17 +582,63 @@ int ata_flush(void)
 }
 
 #ifdef KERNEL_TESTS
-/* Present a drive without hardware, hold or release the channel as another
- * CPU's transaction would, and bound the wait for it; returns the count of
- * transactions that took the channel. */
-uint32_t ata_test_channel(int fake_present, int hold, uint32_t wait_ms)
+/* Present a drive without hardware, bound the wait for the channel, and say
+ * where the caller is preempted past its budget (ATA_TEST_SKEW_*); returns
+ * the count of transactions that took the channel. */
+uint32_t ata_test_channel(int fake_present, int skew_at, uint32_t wait_ms)
 {
     drives[0].present = (uint8_t)(fake_present != 0);
-    atomic_set(&s_ata_channel_busy, (hold >= 1 && hold <= 3) ? 1 : 0);
     s_ata_channel_wait_ms = wait_ms;
-    s_ata_test_release_late = (uint8_t)((hold >= 2 && hold <= 4) ? hold : 0);
+    s_ata_test_skew_at = (uint8_t)skew_at;
     s_ata_test_skew_ns = 0;
     return s_ata_test_transactions;
+}
+
+/* Take the channel and give it back, with no register touched. */
+int ata_test_channel_cycle(void)
+{
+    if (ata_channel_take() != 0)
+        return -1;
+    ata_channel_give();
+    return 0;
+}
+
+/* Another transaction: takes the channel and holds it, runnable all the
+ * while as a PIO transfer is, for hold_ms or until the test lets it go. It
+ * yields each millisecond, so a waiter the scheduler prefers runs, as a
+ * timer preemption would let it. */
+static void ata_test_holder(void *arg)
+{
+    uint64_t until;
+
+    (void)arg;
+    mutex_lock(&s_ata_channel);
+    until = uptime_ns() + (uint64_t)s_ata_test_hold_ms * 1000000ull;
+    s_ata_test_holding = 1;
+    while (s_ata_test_hold_ms ? uptime_ns() < until : !s_ata_test_release) {
+        sleep_ms(1);
+        yield();                           /* runnable, and preemptible with or without a tick */
+    }
+    s_ata_test_holding = 0;
+    mutex_unlock(&s_ata_channel);
+}
+
+int ata_test_holder_start(uint32_t hold_ms)
+{
+    s_ata_test_hold_ms = hold_ms;
+    s_ata_test_release = 0;
+    s_ata_test_holding = 0;
+    return kthread_create(ata_test_holder, (void *)0, 0);
+}
+
+int ata_test_holder_holding(void)
+{
+    return s_ata_test_holding;
+}
+
+void ata_test_holder_release(void)
+{
+    s_ata_test_release = 1;
 }
 #endif
 

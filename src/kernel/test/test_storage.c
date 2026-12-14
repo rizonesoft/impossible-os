@@ -22,6 +22,8 @@
 #include "kernel/grow_table.h"
 #include "kernel/drivers/blkdev.h"
 #include "kernel/drivers/ata.h"
+#include "kernel/sched/sched.h"
+#include "kernel/sched/task.h"
 #include "kernel/fs/partition.h"
 
 /* ---- AHCI sector 0 read ---- */
@@ -1005,27 +1007,52 @@ static void test_ata_command_result_reads_errors(void)
         TEST_ASSERT(ata->flush != NULL, "the ata0 block device flushes the drive's cache");
 }
 
+/* Start a holder thread and wait for it to own the channel; its tid, or -1. */
+static int ata_hold_channel(uint32_t hold_ms)
+{
+    int tid = ata_test_holder_start(hold_ms);
+    uint32_t spin;
+
+    TEST_ASSERT(tid >= 0, "a holder thread starts");
+    if (tid < 0)
+        return -1;
+    for (spin = 0; spin < 100000u && !ata_test_holder_holding(); spin++)
+        yield();
+    TEST_ASSERT(ata_test_holder_holding(), "and owns the channel");
+    return tid;
+}
+
+static void ata_unhold_channel(int tid)
+{
+    if (tid < 0)
+        return;
+    ata_test_holder_release();
+    thread_join((uint32_t)tid);
+}
+
 /* A read, write or flush programs the shared task file only while it holds
- * the channel: with another CPU's transaction holding it, a flush waits and,
- * past its bound, fails without reaching a register. */
+ * the channel: with another transaction holding it, a flush waits and, past
+ * its bound, fails without reaching a register. */
 static void test_ata_channel_serializes(void)
 {
     const struct ata_drive *d = ata_get_drive(0);
     int was_present = d ? d->present : 0;
     uint32_t before, after;
     uint8_t buf[512];
+    int tid = ata_hold_channel(0);
 
-    before = ata_test_channel(1, 1, 0);
+    before = ata_test_channel(1, ATA_TEST_SKEW_NONE, 0);
     TEST_ASSERT_EQ((uint64_t)(int64_t)ata_flush(), (uint64_t)(int64_t)-1,
                    "a flush against a held channel fails");
     TEST_ASSERT_EQ((uint64_t)(int64_t)ata_write_sectors(0x1000000u, 1, buf), (uint64_t)(int64_t)-1,
                    "a write against a held channel fails");
     TEST_ASSERT_EQ((uint64_t)(int64_t)ata_read_sectors(0x1000000u, 1, buf), (uint64_t)(int64_t)-1,
                    "a read against a held channel fails");
-    after = ata_test_channel(1, 1, 0);
+    after = ata_test_channel(1, ATA_TEST_SKEW_NONE, 0);
     TEST_ASSERT_EQ((uint64_t)after, (uint64_t)before,
                    "no transaction reached the task file while another held the channel");
-    (void)ata_test_channel(was_present, 0, 5000u);
+    (void)ata_test_channel(was_present, ATA_TEST_SKEW_NONE, 5000u);
+    ata_unhold_channel(tid);
 }
 
 /* The wait for a busy channel is bounded by elapsed time, not by a count of
@@ -1036,66 +1063,73 @@ static void test_ata_channel_wait_is_elapsed_time(void)
     const struct ata_drive *d = ata_get_drive(0);
     int was_present = d ? d->present : 0;
     uint64_t t0, waited_ms;
+    int tid;
 
     if (system_get_freq() == 0) {
-        (void)ata_test_channel(was_present, 0, 5000u);
         TEST_SKIP("no system timer running");
         return;
     }
-    (void)ata_test_channel(1, 1, 30u);
+    tid = ata_hold_channel(0);
+    (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 30u);
     t0 = uptime_ns();
     TEST_ASSERT_EQ((uint64_t)(int64_t)ata_flush(), (uint64_t)(int64_t)-1, "a flush against a held channel times out");
     waited_ms = (uptime_ns() - t0) / 1000000ull;
-    (void)ata_test_channel(was_present, 0, 5000u);
+    (void)ata_test_channel(was_present, ATA_TEST_SKEW_NONE, 5000u);
+    ata_unhold_channel(tid);
     TEST_ASSERT(waited_ms >= 30u, "after the whole budget");
     TEST_ASSERT(waited_ms < 30u + 4u * (1000u / system_get_freq() + 1u),
                 "and within a few timer ticks of it, not one tick per millisecond");
 }
 
-/* A holder that lets go while the waiter sleeps past its budget: the waiter
- * wakes to a free channel and still gives up, so no transaction starts after
- * the time its caller was promised. */
+/* A holder that lets go only after the waiter's budget is spent: the waiter
+ * gives up at its budget, and no transaction starts after the time its
+ * caller was promised. */
 static void test_ata_channel_late_release_times_out(void)
 {
     const struct ata_drive *d = ata_get_drive(0);
     int was_present = d ? d->present : 0;
     uint32_t before, after;
+    int tid;
 
     if (system_get_freq() == 0) {
-        (void)ata_test_channel(was_present, 0, 5000u);
         TEST_SKIP("no system timer running");
         return;
     }
-    before = ata_test_channel(1, 2, 20u);
+    tid = ata_hold_channel(60u);
+    before = ata_test_channel(1, ATA_TEST_SKEW_NONE, 20u);
     TEST_ASSERT_EQ((uint64_t)(int64_t)ata_flush(), (uint64_t)(int64_t)-1,
-                   "a flush whose budget ran out while it slept fails");
-    after = ata_test_channel(was_present, 0, 5000u);
+                   "a flush whose budget ran out while it waited fails");
+    after = ata_test_channel(was_present, ATA_TEST_SKEW_NONE, 5000u);
+    ata_unhold_channel(tid);
     TEST_ASSERT_EQ((uint64_t)after, (uint64_t)before, "and never reached the task file");
 }
 
-/* A waiter preempted between its budget check and its CAS takes the channel
- * after the budget: the budget is judged after the CAS, so it gives the
- * channel back and the transaction never starts (performance pass 3 P2). */
+/* A holder that lets go in time, and a waiter preempted past its budget
+ * after it took the channel: the budget is judged after the take, so it
+ * gives the channel back and the transaction never starts. */
 static void test_ata_channel_preempted_past_budget(void)
 {
     const struct ata_drive *d = ata_get_drive(0);
     int was_present = d ? d->present : 0;
     uint32_t before, after;
+    int tid;
 
     if (system_get_freq() == 0) {
-        (void)ata_test_channel(was_present, 0, 5000u);
         TEST_SKIP("no system timer running");
         return;
     }
-    before = ata_test_channel(1, 3, 20u);
+    tid = ata_hold_channel(5u);
+    before = ata_test_channel(1, ATA_TEST_SKEW_AFTER, 200u);
     TEST_ASSERT_EQ((uint64_t)(int64_t)ata_flush(), (uint64_t)(int64_t)-1,
-                   "a flush that won the channel past its budget fails");
-    after = ata_test_channel(was_present, 0, 5000u);
+                   "a flush that took the channel past its budget fails");
+    after = ata_test_channel(was_present, ATA_TEST_SKEW_NONE, 5000u);
+    ata_unhold_channel(tid);
     TEST_ASSERT_EQ((uint64_t)after, (uint64_t)before, "and never reached the task file");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)ata_test_channel_cycle(), 0ull, "and gave the channel back");
 }
 
-/* A caller preempted between sampling its start and its first CAS finds the
- * channel free past its budget: it gives the channel back and fails. */
+/* A caller preempted between sampling its start and taking the channel
+ * finds it free past its budget: it gives the channel back and fails. */
 static void test_ata_channel_first_cas_past_budget(void)
 {
     const struct ata_drive *d = ata_get_drive(0);
@@ -1103,15 +1137,46 @@ static void test_ata_channel_first_cas_past_budget(void)
     uint32_t before, after;
 
     if (system_get_freq() == 0) {
-        (void)ata_test_channel(was_present, 0, 5000u);
         TEST_SKIP("no system timer running");
         return;
     }
-    before = ata_test_channel(1, 4, 20u);
+    before = ata_test_channel(1, ATA_TEST_SKEW_BEFORE, 20u);
     TEST_ASSERT_EQ((uint64_t)(int64_t)ata_flush(), (uint64_t)(int64_t)-1,
-                   "a flush preempted past its budget before its first CAS fails");
-    after = ata_test_channel(was_present, 0, 5000u);
+                   "a flush preempted past its budget before taking the channel fails");
+    after = ata_test_channel(was_present, ATA_TEST_SKEW_NONE, 5000u);
     TEST_ASSERT_EQ((uint64_t)after, (uint64_t)before, "and never reached the task file");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)ata_test_channel_cycle(), 0ull, "and gave the channel back");
+}
+
+/* A waiter above the owner's priority does not starve it: the owner, still
+ * runnable mid-transfer, gets the waiter's priority, finishes and lets go, so
+ * the waiter takes the channel long before its budget (performance pass 5 P2:
+ * a polling waiter stayed runnable and held the one dispatching CPU). */
+static void test_ata_channel_owner_not_starved(void)
+{
+    const struct ata_drive *d = ata_get_drive(0);
+    int was_present = d ? d->present : 0;
+    uint64_t t0, waited_ms;
+    int tid, rc;
+
+    if (system_get_freq() == 0) {
+        TEST_SKIP("no system timer running");
+        return;
+    }
+    tid = ata_hold_channel(30u);
+    if (tid < 0)
+        return;
+    TEST_ASSERT_EQ((uint64_t)(int64_t)sched_set_thread_priority(task_current()->pid, (uint32_t)tid,
+                                                                SCHED_PRIO_LOWEST - 1u), 0ull,
+                   "the owner drops below the waiter");
+    (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 2000u);
+    t0 = uptime_ns();
+    rc = ata_test_channel_cycle();
+    waited_ms = (uptime_ns() - t0) / 1000000ull;
+    (void)ata_test_channel(was_present, ATA_TEST_SKEW_NONE, 5000u);
+    ata_unhold_channel(tid);
+    TEST_ASSERT_EQ((uint64_t)(int64_t)rc, 0ull, "the waiter takes the channel");
+    TEST_ASSERT(waited_ms < 500u, "once the owner finishes, not at its budget");
 }
 
 void test_register_storage(void)
@@ -1126,6 +1191,8 @@ void test_register_storage(void)
                             test_ata_channel_preempted_past_budget, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: ATA channel free past the budget at the first CAS is given back",
                             test_ata_channel_first_cas_past_budget, TEST_CAT_STORAGE);
+    test_suite_register_cat("Storage: ATA channel owner is not starved by a higher-priority waiter",
+                            test_ata_channel_owner_not_starved, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: an ATA command ending in ERR fails", test_ata_command_result_reads_errors,
                             TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: VirtIO layout is checked", test_virtio_untrusted_layout,

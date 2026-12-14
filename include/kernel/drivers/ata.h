@@ -63,10 +63,18 @@ int ata_channel_idle(uint8_t (*read_status)(void));
 const struct ata_drive *ata_get_drive(uint8_t drive_num);
 
 #ifdef KERNEL_TESTS
-/* hold: 0 the channel is free, 1 another holds it, 2 another holds it and
- * lets go only once a waiter's budget is spent, 3 another lets go in time and
- * the waiter is preempted past its budget before its CAS, 4 the channel is
- * free and the caller is preempted past its budget before its first CAS.
- * Returns the count of transactions that took the channel. */
-uint32_t ata_test_channel(int fake_present, int hold, uint32_t wait_ms);
+/* Where ata_test_channel() preempts the caller past its budget. */
+#define ATA_TEST_SKEW_NONE   0
+#define ATA_TEST_SKEW_BEFORE 1   /* before it takes the channel */
+#define ATA_TEST_SKEW_AFTER  2   /* after it took the channel */
+/* Present a drive without hardware, bound the wait for the channel and set
+ * the preemption; returns the count of transactions that took the channel. */
+uint32_t ata_test_channel(int fake_present, int skew_at, uint32_t wait_ms);
+/* Take and give the channel, touching no register; 0, or -1 past the budget. */
+int ata_test_channel_cycle(void);
+/* A kernel thread that holds the channel for hold_ms (0 = until released),
+ * staying runnable; returns its thread id or -1. */
+int ata_test_holder_start(uint32_t hold_ms);
+int ata_test_holder_holding(void);
+void ata_test_holder_release(void);
 #endif
