@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1082 of 2979 sections complete (36%).** 125 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1083 of 2980 sections complete (36%).** 125 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -599,6 +599,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D00 T11 §56` | Plan tracks are hand-written: no merge, rollback or patch identity treats them as generated          | none       |     5 |
 | [ ]  | `D00 T11 §57` | Activate the integrator culprit judge replay (`anthropic/claude-opus-5-5` with the `integrator` key) | none       |     1 |
 | [ ]  | `D00 T11 §58` | Review follow-up: Receipt binding and worker handoff: transcript, lock and manifest fixes            | none       |     7 |
+| [ ]  | `D00 T11 §59` | Review follow-up: Integration check scope: path equivalence, stalled checks and guest locks          | none       |     3 |
 | [ ]  | `D00 T12 §4`  | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated                 | none       |     4 |
 | [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                                                 | none       |     4 |
 | [x]  | `D02 T12 §35` | Review follow-up: Native signatures of the file services                                             | none       |    51 |
