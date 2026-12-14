@@ -77,4 +77,13 @@ int ata_test_channel_cycle(void);
 int ata_test_holder_start(uint32_t hold_ms);
 int ata_test_holder_holding(void);
 void ata_test_holder_release(void);
+/* A fake channel for the byte ports (NULL restores the hardware). */
+struct ata_test_io {
+    uint8_t (*in)(uint16_t port);
+    void (*out)(uint16_t port, uint8_t val);
+};
+void ata_test_set_io(const struct ata_test_io *io);
+/* How the last channel reset was logged: 1 with the channel still held,
+ * 0 after it was given back, -1 none since ata_test_set_io(). */
+int ata_test_reset_logged_held(void);
 #endif

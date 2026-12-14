@@ -1207,6 +1207,45 @@ static void test_ata_channel_irqs_off_waiter_blocks(void)
                    "a waiter with interrupts off takes the channel once its owner lets go");
 }
 
+/* A channel that is busy until reset and ready after it. */
+static int s_ata_fake_was_reset;
+static uint8_t ata_fake_port_in(uint16_t port)
+{
+    (void)port;
+    return s_ata_fake_was_reset ? 0x40u : 0x80u;   /* DRDY after the reset, BSY before it */
+}
+
+static void ata_fake_port_out(uint16_t port, uint8_t val)
+{
+    (void)port;
+    if (val == 0x04u)                               /* SRST in the device control register */
+        s_ata_fake_was_reset = 1;
+}
+
+/* A flush that finds the channel busy resets it, completes, and logs the
+ * reset only once the channel is given back: with live disk logging klog
+ * takes a volume lock, and that lock's holder may be waiting for the channel
+ * (performance pass 7 P2). */
+static void test_ata_reset_logged_after_channel_given(void)
+{
+    static const struct ata_test_io io = { ata_fake_port_in, ata_fake_port_out };
+    const struct ata_drive *d = ata_get_drive(0);
+    int was_present = d ? d->present : 0;
+    int rc;
+
+    TEST_KLOG_SUPPRESS("ata");
+    s_ata_fake_was_reset = 0;
+    (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 5000u);
+    ata_test_set_io(&io);
+    rc = ata_flush();
+    (void)ata_test_channel(was_present, ATA_TEST_SKEW_NONE, 5000u);
+    TEST_ASSERT_EQ((uint64_t)(int64_t)rc, 0ull, "a flush on a channel left busy completes");
+    TEST_ASSERT(s_ata_fake_was_reset, "after resetting the channel");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)ata_test_reset_logged_held(), 0ull,
+                   "and logs the reset with the channel given back");
+    ata_test_set_io((const struct ata_test_io *)0);
+}
+
 void test_register_storage(void)
 {
     test_suite_register_cat("Storage: ATA channel serializes transactions",
@@ -1223,6 +1262,8 @@ void test_register_storage(void)
                             test_ata_channel_owner_not_starved, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: ATA channel waiter with interrupts off blocks, not polls",
                             test_ata_channel_irqs_off_waiter_blocks, TEST_CAT_STORAGE);
+    test_suite_register_cat("Storage: an ATA channel reset is logged after the channel is given back",
+                            test_ata_reset_logged_after_channel_given, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: an ATA command ending in ERR fails", test_ata_command_result_reads_errors,
                             TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: VirtIO layout is checked", test_virtio_untrusted_layout,

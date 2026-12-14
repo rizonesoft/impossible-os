@@ -2435,6 +2435,7 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [x] A failed hash doubling keeps the walk storing to three-quarters load, not reading from scratch (`FAT32_OWN_FAT_FULL`; `test_fat32_own_store_failed_growth_keeps_storing`; performance P2)
 - [x] The ATA channel is a priority-inheriting mutex, so a higher-priority waiter no longer starves its owner (`ata_channel_take`; `test_ata_channel_owner_not_starved`; performance P2)
 - [x] An ATA waiter with interrupts off (a syscall) blocks; one that cannot sleep tries once (`ata_channel_can_block`; `test_ata_channel_irqs_off_waiter_blocks`; performance P1)
+- [x] An ATA channel reset is logged after the channel is given back, not under it (`ata_report_reset`; `test_ata_reset_logged_after_channel_given`; performance P2)
 
 ## 45. FAT32 chain trust: one repair rule and checked successors
 

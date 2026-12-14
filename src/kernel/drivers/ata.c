@@ -52,15 +52,30 @@
 #define ATA_SR_IDX   0x02   /* Index */
 #define ATA_SR_ERR   0x01   /* Error */
 
+#ifdef KERNEL_TESTS
+/* A fake channel: while set, the byte ports go to it, not the hardware. */
+static const struct ata_test_io *s_ata_test_io;
+#endif
+
 /* Inline port I/O */
 static inline void outb(uint16_t port, uint8_t val)
 {
+#ifdef KERNEL_TESTS
+    if (s_ata_test_io) {
+        s_ata_test_io->out(port, val);
+        return;
+    }
+#endif
     __asm__ volatile ("outb %0, %1" : : "a"(val), "Nd"(port));
 }
 
 static inline uint8_t inb(uint16_t port)
 {
     uint8_t ret;
+#ifdef KERNEL_TESTS
+    if (s_ata_test_io)
+        return s_ata_test_io->in(port);
+#endif
     __asm__ volatile ("inb %1, %0" : "=a"(ret) : "Nd"(port));
     return ret;
 }
@@ -101,6 +116,7 @@ static uint64_t s_ata_test_skew_ns;         /* time the test says passed while p
 static volatile uint8_t s_ata_test_holding; /* the holder thread owns the channel */
 static volatile uint8_t s_ata_test_release; /* the test lets the holder go */
 static uint32_t s_ata_test_hold_ms;         /* the holder's own hold, 0 = until released */
+static int s_ata_test_reset_held = -1;      /* the last reset log: 1 channel held, 0 given back */
 #endif
 
 /* Whether a take that started at `start` (uptime_ns) has spent its budget.
@@ -233,18 +249,32 @@ int ata_channel_idle(uint8_t (*read_status)(void))
 
 /* Wait until the channel can take a command. A channel left mid-transfer by
  * a timed-out transaction is reset once (SRST), which abandons that transfer
- * cleanly; if it is still not idle the command is refused, never issued. */
-static int ata_ready_for_command(void)
+ * cleanly; if it is still not idle the command is refused, never issued. The
+ * status it found is left in *reset for ata_report_reset() to log once the
+ * channel is given back: klog can write the live disk log, which takes a
+ * volume lock whose holder may be waiting for this channel. */
+#define ATA_NO_RESET (-1)
+static int ata_ready_for_command(int *reset)
 {
     if (ata_channel_idle(ata_read_status) == 0)
         return 0;
-    klog(LOG_WARN, "ata", "channel not idle (status 0x%x); resetting it",
-         (uint64_t)inb(ATA_STATUS));
+    *reset = inb(ATA_STATUS);
     outb(ATA_DEV_CTRL, 0x04);
     ata_delay();
     outb(ATA_DEV_CTRL, 0x00);
     ata_delay();
     return ata_channel_idle(ata_read_status);
+}
+
+/* Called with the channel given back. */
+static void ata_report_reset(int reset)
+{
+    if (reset == ATA_NO_RESET)
+        return;
+#ifdef KERNEL_TESTS
+    s_ata_test_reset_held = mutex_held_by_current(&s_ata_channel);
+#endif
+    klog(LOG_WARN, "ata", "channel was not idle (status 0x%x); reset it", (uint64_t)(uint32_t)reset);
 }
 
 /* --- Wait for DRQ to set --- */
@@ -431,7 +461,7 @@ int ata_init(void)
     return s_ata_attempted ? BOOT_PROBE_FAILED : BOOT_PROBE_ABSENT;
 }
 
-static int ata_read_sectors_locked(uint32_t lba, uint8_t count, void *buffer)
+static int ata_read_sectors_locked(uint32_t lba, uint8_t count, void *buffer, int *reset)
 {
     uint16_t *buf = (uint16_t *)buffer;
     uint8_t sc = count;
@@ -444,7 +474,7 @@ static int ata_read_sectors_locked(uint32_t lba, uint8_t count, void *buffer)
         return -1;
 
     /* Wait for drive to be ready */
-    if (ata_ready_for_command() < 0)
+    if (ata_ready_for_command(reset) < 0)
         return -1;
 
     /* Select drive + LBA mode + top 4 bits of LBA */
@@ -474,7 +504,7 @@ static int ata_read_sectors_locked(uint32_t lba, uint8_t count, void *buffer)
     return 0;
 }
 
-static int ata_write_sectors_locked(uint32_t lba, uint8_t count, const void *buffer)
+static int ata_write_sectors_locked(uint32_t lba, uint8_t count, const void *buffer, int *reset)
 {
     const uint16_t *buf = (const uint16_t *)buffer;
     uint8_t sc = count;
@@ -486,7 +516,7 @@ static int ata_write_sectors_locked(uint32_t lba, uint8_t count, const void *buf
     if (count == 0)
         return -1;
 
-    if (ata_ready_for_command() < 0)
+    if (ata_ready_for_command(reset) < 0)
         return -1;
 
     /* Select drive + LBA mode + top 4 bits */
@@ -523,11 +553,11 @@ static int ata_write_sectors_locked(uint32_t lba, uint8_t count, const void *buf
     return ata_command_result(ata_read_status);
 }
 
-static int ata_flush_locked(void)
+static int ata_flush_locked(int *reset)
 {
     if (!drives[0].present)
         return -1;
-    if (ata_ready_for_command() < 0)
+    if (ata_ready_for_command(reset) < 0)
         return -1;
     outb(ATA_DRIVE_HEAD, 0xE0);  /* master, LBA mode */
     ata_delay();
@@ -538,40 +568,43 @@ static int ata_flush_locked(void)
 
 int ata_read_sectors(uint32_t lba, uint8_t count, void *buffer)
 {
-    int rc;
+    int rc, reset = ATA_NO_RESET;
 
     if (!drives[0].present || count == 0)
         return -1;
     if (ata_channel_take() != 0)
         return -1;
-    rc = ata_read_sectors_locked(lba, count, buffer);
+    rc = ata_read_sectors_locked(lba, count, buffer, &reset);
     ata_channel_give();
+    ata_report_reset(reset);
     return rc;
 }
 
 int ata_write_sectors(uint32_t lba, uint8_t count, const void *buffer)
 {
-    int rc;
+    int rc, reset = ATA_NO_RESET;
 
     if (!drives[0].present || count == 0)
         return -1;
     if (ata_channel_take() != 0)
         return -1;
-    rc = ata_write_sectors_locked(lba, count, buffer);
+    rc = ata_write_sectors_locked(lba, count, buffer, &reset);
     ata_channel_give();
+    ata_report_reset(reset);
     return rc;
 }
 
 int ata_flush(void)
 {
-    int rc;
+    int rc, reset = ATA_NO_RESET;
 
     if (!drives[0].present)
         return -1;
     if (ata_channel_take() != 0)
         return -1;
-    rc = ata_flush_locked();
+    rc = ata_flush_locked(&reset);
     ata_channel_give();
+    ata_report_reset(reset);
     return rc;
 }
 
@@ -623,6 +656,17 @@ int ata_test_holder_start(uint32_t hold_ms)
     s_ata_test_release = 0;
     s_ata_test_holding = 0;
     return kthread_create(ata_test_holder, (void *)0, 0);
+}
+
+void ata_test_set_io(const struct ata_test_io *io)
+{
+    s_ata_test_io = io;
+    s_ata_test_reset_held = -1;
+}
+
+int ata_test_reset_logged_held(void)
+{
+    return s_ata_test_reset_held;
 }
 
 int ata_test_holder_holding(void)
