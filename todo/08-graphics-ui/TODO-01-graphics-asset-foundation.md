@@ -43,28 +43,29 @@ title: "TODO-01 -- Advanced 2D Graphics and Visual Asset Foundation"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable                                                                              | Depends On   | Status |
-| --- | :---: | ---------------------------------------------------------------------------------------- | ------------ | :----: |
-| 💎  |   1   | §1 Render-target allocator, views, and cached layers                                     | --           |  [x]   |
-| 💎  |   2   | §2 Clip, transform, and state stack                                                      | §1           |  [x]   |
-| 💎  |   3   | §3 Path, stroke, fill, and SVG-ready vector raster contract                              | §2           |  [ ]   |
-| 💎  |   4   | §4 Theme-aware icon, cursor, and scalable asset pipeline                                 | §1, §3       |  [ ]   |
-| 💎  |   5   | §5 Thumbnail, preview, and multi-size asset cache                                        | §4           |  [ ]   |
-| ⭐  |   6   | §6 Recorded scene lists and deterministic re-render for shell and Win32k                 | §2, §3, §5   |  [ ]   |
-| 💎  |   7   | §7 SVG runtime -- vendored plutovg + plutosvg, clipPath, system SVG profile              | §3, §4       |  [ ]   |
-| 💎  |   8   | §8 Icon engine -- parts, deterministic incremental generation, validation                | §4, §7, §12  |  [ ]   |
-| ⭐  |   9   | §9 Missing icons -- detect, draft-generate, queue for polish                             | §8, §11, §12 |  [ ]   |
-| ⭐  |  10   | §10 Automatic icon polish and promotion -- rubric, scoring, review sheet, no manual step | §9, §12      |  [ ]   |
-| ⭐  |  11   | §11 Icon and cursor contract for Impossible Brand -- generated, drift-checked            | --           |  [x]   |
-| ⭐  |  12   | §12 Brand import kind -- explicit resource mappings, upgrade keeps other resources       | --           |  [ ]   |
-| ⭐  |  13   | §13 Switch-over to the brand pack -- reconcile, import, split the icon spec              | §11, §12     |  [ ]   |
-| ⭐  |  14   | §14 Adopt redesigned defaults from the brand pack -- wallpaper and cursor theme          | §12, §15     |  [ ]   |
-| 💎  |  15   | §15 Asset loader and packer integrity -- validated, fuzzed, fail-loud build              | --           |  [ ]   |
-| ⭐  |  16   | §16 Verified icon render and install pipeline on the contract                            | §11          |  [ ]   |
-| ⭐  |  17   | §17 Compiler-evaluated brand contract inputs                                             | §11          |  [ ]   |
-| 💎  |  18   | §18 Avoid duplicate display writes during drags                                          | §1           |  [x]   |
-| 💎  |  19   | §19 Physical acceptance of drawing state                                                 | §2           |  [/]   |
-| 💎  |  20   | §20 Animated cursors -- every frame, its own delay, a timer, cursor-only redraw          | §14          |  [ ]   |
+| ⭐  | Order | Deliverable                                                                                            | Depends On   | Status |
+| --- | :---: | ------------------------------------------------------------------------------------------------------ | ------------ | :----: |
+| 💎  |   1   | §1 Render-target allocator, views, and cached layers                                                   | --           |  [x]   |
+| 💎  |   2   | §2 Clip, transform, and state stack                                                                    | §1           |  [x]   |
+| 💎  |   3   | §3 Path, stroke, fill, and SVG-ready vector raster contract                                            | §2           |  [ ]   |
+| 💎  |   4   | §4 Theme-aware icon, cursor, and scalable asset pipeline                                               | §1, §3       |  [ ]   |
+| 💎  |   5   | §5 Thumbnail, preview, and multi-size asset cache                                                      | §4           |  [ ]   |
+| ⭐  |   6   | §6 Recorded scene lists and deterministic re-render for shell and Win32k                               | §2, §3, §5   |  [ ]   |
+| 💎  |   7   | §7 SVG runtime -- vendored plutovg + plutosvg, clipPath, system SVG profile                            | §3, §4       |  [ ]   |
+| 💎  |   8   | §8 Icon engine -- parts, deterministic incremental generation, validation                              | §4, §7, §12  |  [ ]   |
+| ⭐  |   9   | §9 Missing icons -- detect, draft-generate, queue for polish                                           | §8, §11, §12 |  [ ]   |
+| ⭐  |  10   | §10 Automatic icon polish and promotion -- rubric, scoring, review sheet, no manual step               | §9, §12      |  [ ]   |
+| ⭐  |  11   | §11 Icon and cursor contract for Impossible Brand -- generated, drift-checked                          | --           |  [x]   |
+| ⭐  |  12   | §12 Brand import kind -- explicit resource mappings, upgrade keeps other resources                     | --           |  [ ]   |
+| ⭐  |  13   | §13 Switch-over to the brand pack -- reconcile, import, split the icon spec                            | §11, §12     |  [ ]   |
+| ⭐  |  14   | §14 Adopt redesigned defaults from the brand pack -- wallpaper and cursor theme                        | §12, §15     |  [ ]   |
+| 💎  |  15   | §15 Asset loader and packer integrity -- validated, fuzzed, fail-loud build                            | --           |  [ ]   |
+| ⭐  |  16   | §16 Verified icon render and install pipeline on the contract                                          | §11          |  [ ]   |
+| ⭐  |  17   | §17 Compiler-evaluated brand contract inputs                                                           | §11          |  [ ]   |
+| 💎  |  18   | §18 Avoid duplicate display writes during drags                                                        | §1           |  [x]   |
+| 💎  |  19   | §19 Physical acceptance of drawing state                                                               | §2           |  [/]   |
+| 💎  |  20   | §20 Animated cursors -- every frame, its own delay, a timer, cursor-only redraw                        | §14          |  [ ]   |
+| ⭐  |  21   | §21 Review follow-up: Compiler-Evaluated Brand Contract Inputs -- 5 left when its review chain stopped | §17          |  [ ]   |
 
 > 💎 = parity work -- matches the reusable graphics and asset layers that Windows 11 and Linux already have.
 > ⭐ = exclusive work -- Impossible OS goes beyond both with a simpler and more deterministic foundation.
@@ -669,6 +670,34 @@ The Xcursor loader in `src/kernel/drivers/cursor.c` (`xcur_parse`) keeps only th
 - [ ] Measure idle CPU with a busy cursor animating against a static cursor, and record both
 
 **Test checkpoint:** `bash scripts/test.sh SUITE=desktop` passes the frame-load, timing and hotspot tests; on QEMU TCG the busy cursor visibly rotates with the mouse still, and serial shows the frame count and period chosen for each animated cursor.
+
+## 21. Review follow-up: Compiler-Evaluated Brand Contract Inputs
+
+> **Spawned-by:** section 17 (review)
+
+**Design:** [`icons.md#how-are-icons-rendered`](../../docs/design/icons.md#how-are-icons-rendered)
+
+> **User impact:** Macro-expanded and transitive generated headers escape the dependency check, and the other findings below, stay in the shipped code until this section lands.
+
+Section 17 (Compiler-Evaluated Brand Contract Inputs) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [ ] Macro-expanded and transitive generated headers escape the dependency check
+  - P2, round pass at `7e1d53398`, `scripts/brand_contract.py:333-341`
+  - Recommendation: Use compiler-aware dependency and include-probe validation across the complete translation unit. Refuse unresolved generated-header dependencies and test macro-expanded and transitive references in clean and staged snapshots.
+- [ ] The temporary source tree changes quoted include resolution
+  - P2, round pass at `7e1d53398`, `scripts/brand_contract.py:939-948`
+  - Recommendation: Compile the augmented sources inside a complete isolated snapshot preserving source-relative header lookup. Add a regression using the existing relative LZ4 header path in both extraction modes.
+- [ ] The image writer still misses target-specific host flags
+  - P2, round pass at `7e1d53398`, `scripts/brand_contract.py:352-356`
+  - Recommendation: Obtain the mkfs-ixfs command in the system-disk target's context or give the tool its own shared production compile rule. Test a target-specific host definition that changes IXFS_MAX_NAME.
+- [ ] Re-evaluating macros after the consumer can still approve the wrong capacity
+  - P2, round pass at `7e1d53398`, `scripts/brand_contract.py:853-873`
+  - Recommendation: Bind published capacities to the actual consumer declarations or shared compiler-evaluated constants. Refuse location-dependent macro expansions that cannot be represented faithfully and add a regression for this case.
+- [ ] The build ignores the new name-table refusal and can publish stale icons
+  - P2, round pass at `7e1d53398`, `Makefile:1194-1197`
+  - Recommendation: Propagate packer and copy failures immediately. Test the sysroot recipe with a failing packer and a pre-existing archive, asserting a failed target and no stale publication.
+
+---
 
 ## OS Comparison
 
