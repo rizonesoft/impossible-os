@@ -995,29 +995,47 @@ print("true" if d.get("generated_only_dirty") else "false")
     fi
     echo "Turn completed (rc=$rc)" >&"$LOGFD"
     PROMPT_SHA="$CALLER_PROMPT_SHA"
+    # Bind historical reconciliation receipts to the reviewed historical endpoint (HIST_RECON_END),
+    # never to a later unreviewed checkout HEAD. Live TREE_HEAD/TREE_INDEX/TREE_WORK remain for
+    # checkout drift detection only.
+    REC_HEAD="$TREE_HEAD"
+    REC_INDEX="$TREE_INDEX"
+    REC_WORK="$TREE_WORK"
+    REC_DIRTY_JSON="$DIRTY_JSON"
+    REC_DIRTY_OVERFLOW="$DIRTY_OVERFLOW"
+    REC_GEN_ONLY="${GENERATED_ONLY_DIRTY:-false}"
+    if [ -n "${HIST_RECON_END:-}" ]; then
+        REC_HEAD="$HIST_RECON_END"
+        REC_INDEX="$(python3 "$CAND_TOOL" commit-index "$HIST_RECON_END" 2>/dev/null)" || {
+            say "[$SELF_NAME] BLOCK -- historical endpoint ${HIST_RECON_END:0:10} index digest could not be computed"; exit 2; }
+        REC_WORK="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        REC_DIRTY_JSON="[]"
+        REC_DIRTY_OVERFLOW="false"
+        REC_GEN_ONLY="false"
+    fi
     # The exact change this pass read (review_pin.diff_id: old and new blob of every path), so a reviewed range
     # cherry-picked or rebased unchanged can be matched to its receipt. Unread, it is left off: a receipt with no
     # diff_id covers only its own commit, as before.
     DIFF_ID=""
-    if [ -n "${BASE_OID:-}" ] && [ -n "$TREE_HEAD" ]; then
+    if [ -n "${BASE_OID:-}" ] && [ -n "$REC_HEAD" ]; then
         ID_TOOL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/review_pin.py"
-        DIFF_ID="$(timeout -k 5 90 python3 "$ID_TOOL" --diff-id "$BASE_OID" "$TREE_HEAD" 2>/dev/null)" || DIFF_ID=""
+        DIFF_ID="$(timeout -k 5 90 python3 "$ID_TOOL" --diff-id "$BASE_OID" "$REC_HEAD" 2>/dev/null)" || DIFF_ID=""
     fi
     # Written by a JSON serializer: a path or TODO name holding a quote, a
     # backslash or a newline must not produce a line no reader can parse.
     RECEIPT_WRITTEN=1
     python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/overnight/manifest-line.py" --append "$REVIEWS_DIR/manifest.jsonl" \
         "int:ts=$LAUNCH_TS" "kind=$KIND" "todo=$TODO_PATH" "opt:int:section=$SECTION" "jobId=direct:$STAMP-$$" \
-        "logFile=$LOG_FILE" "prompt_sha256=$PROMPT_SHA" "head=$TREE_HEAD" "index_tree=$TREE_INDEX" \
-        "worktree_sha256=$TREE_WORK" "route=codex-dispatch.sh" "int:rc=$rc" "bool:pass_checked=$PASS_CHECKED" \
+        "logFile=$LOG_FILE" "prompt_sha256=$PROMPT_SHA" "head=$REC_HEAD" "index_tree=$REC_INDEX" \
+        "worktree_sha256=$REC_WORK" "route=codex-dispatch.sh" "int:rc=$rc" "bool:pass_checked=$PASS_CHECKED" \
         "highest=$PASS_HIGHEST" "opt:declared_highest=$DECLARED_HIGHEST" "opt:fix_from=$([ "$SCOPED" = "1" ] && printf '%s' "$FIX_FROM")" \
         "opt:bool:deep=$([ "$KIND" != "plan" ] && { [ "$SECTION_DEEP" = "1" ] && echo true || echo false; })" \
         "opt:base=${BASE_OID:-}" "opt:diff_id=$DIFF_ID" "bool:done_file=true" \
         "opt:effort=$EFFORT" "opt:tier=$TIER" "opt:schedule=$SCHEDULE" \
         "opt:design_sha256=$DESIGN_SHA" "opt:redesign_of=$REDESIGN_OF" "opt:inherit_base=$INHERIT_BASE" \
-        "opt:json:dirty_paths=$([ "$PIN_KIND" = "1" ] && printf '%s' "$DIRTY_JSON")" \
-        "opt:bool:dirty_overflow=$([ "$PIN_KIND" = "1" ] && printf '%s' "$DIRTY_OVERFLOW")" \
-        "opt:bool:generated_only_dirty=$([ "$PIN_KIND" = "1" ] && printf '%s' "${GENERATED_ONLY_DIRTY:-false}")" \
+        "opt:json:dirty_paths=$([ "$PIN_KIND" = "1" ] && printf '%s' "$REC_DIRTY_JSON")" \
+        "opt:bool:dirty_overflow=$([ "$PIN_KIND" = "1" ] && printf '%s' "$REC_DIRTY_OVERFLOW")" \
+        "opt:bool:generated_only_dirty=$([ "$PIN_KIND" = "1" ] && printf '%s' "$REC_GEN_ONLY")" \
         "opt:parent=${CODEX_BROKER_JOB:-}" "opt:parent_log=${CODEX_BROKER_LOG:-}" \
         || { say "[$SELF_NAME] the receipt could not be written to $REVIEWS_DIR/manifest.jsonl; a pass kind will not be credited"
              # A review with no receipt cannot be credited or found: report it
@@ -1031,7 +1049,7 @@ print("true" if d.get("generated_only_dirty") else "false")
         # complete until the .done file below is published.
         case "$KIND:${DECLARED_HIGHEST:-$PASS_HIGHEST}" in
             plan:P[123]|completion:P[123]|reconciliation:P[123])
-                file_findings --gaps "$KIND" --transcript "$LOG_FILE" --head "$TREE_HEAD" ;;
+                file_findings --gaps "$KIND" --transcript "$LOG_FILE" --head "$REC_HEAD" ;;
         esac
     fi
     # Published LAST, after the receipt: the waiter ends on this file, never on

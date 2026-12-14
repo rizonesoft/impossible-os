@@ -552,6 +552,7 @@ def test_cancellation_with_descendant_keeps_lock_until_reaped(tmp_path: Path):
     cancels a supervisor whose descendant delays exit on SIGTERM, a background thread probing
     `.boot-conf.lock` must NOT acquire the lock until strictly after the descendant exits."""
     import threading
+    import integrate
 
     repo = _init_git_repo(tmp_path)
     ready_file = tmp_path / "desc-ready"
@@ -984,10 +985,151 @@ def test_historical_reconciliation_requires_base_and_scopes_to_historical_endpoi
     assert f"git diff {comp_oid} {repair_oid}" in body
     assert f"git diff {base_oid} HEAD" not in body
     assert f"git diff --cached {repair_oid}" not in body
-    # Confirm later unrelated src/kernel/ commit did NOT promote section_deep to true.
+    # Confirm later unrelated src/kernel/ commit did NOT promote section_deep to true
+    # AND the receipt + repair_base bind strictly to repair_oid (never the later head_oid).
     manifest_rows = [json.loads(line) for line in (rev / "manifest.jsonl").read_text().splitlines() if line.strip()]
     recon_rows = [r for r in manifest_rows if r.get("kind") == "reconciliation"]
-    assert recon_rows and recon_rows[-1].get("deep") is False
-    assert head_oid != repair_oid
+    assert recon_rows
+    rec = recon_rows[-1]
+    assert rec.get("deep") is False
+    assert rec.get("head") == repair_oid
+    assert rec.get("head") != head_oid
+    assert rec.get("index_tree") == lane_bus._clean_index_name(repo, repair_oid)
+    assert rec.get("worktree_sha256") == review_pin.CLEAN_WORKTREE
+    assert review_pin.repair_base(str(rev / "manifest.jsonl"), todo_rel, 19) == repair_oid
+
+
+def test_target_dependent_make_flag_and_empty_tool_overrides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """(1) Target-dependent automatic-variable expressions in external flags (e.g. `USER_CFLAGS`
+    with `$(if $(filter %.exe,$@),-O0)` under `MAKEFLAGS=-e`) must change `build_input_key` and
+    miss an earlier receipt.
+    (2) Explicitly empty `CC=""`, `AS=""`, or `LD=""` under `MAKEFLAGS=-e` must fail closed
+    (`build_input_key` and `toolchain_key` return None; `check_build` misses)."""
+    repo = _init_git_repo(tmp_path)
+    (repo / "Makefile").write_text(
+        "CC := clang-19\n"
+        "AS := nasm\n"
+        "LD := ld.lld-19\n"
+        "USER_CFLAGS := -O2\n"
+        "build/hello.exe:\n\t@echo $(CC) $(USER_CFLAGS) $@\n",
+        encoding="utf-8",
+    )
+    (repo / "build").mkdir()
+    (repo / "build" / "os.img").write_bytes(b"img")
+    _git(repo, "add", "Makefile")
+    _git(repo, "commit", "-qm", "makefile with USER_CFLAGS and tools")
+
+    monkeypatch.setenv("MAKEFLAGS", "-e")
+    monkeypatch.setenv("USER_CFLAGS", "-O2")
+    k_plain = receipts.build_input_key(repo)
+    assert k_plain is not None
+    assert receipts.record_build(repo) == 0
+    assert receipts.check_build(repo)[0] is True
+
+    monkeypatch.setenv("USER_CFLAGS", "-O2 $(if $(filter %.exe,$@),-O0)")
+    k_target = receipts.build_input_key(repo)
+    assert k_target is not None
+    assert k_target != k_plain
+    assert receipts.check_build(repo)[0] is False
+
+    # Restore USER_CFLAGS and verify explicitly empty CC, AS, LD each fail closed.
+    monkeypatch.setenv("USER_CFLAGS", "-O2")
+    for tool in ("CC", "AS", "LD"):
+        with monkeypatch.context() as mp:
+            mp.setenv(tool, "")
+            assert receipts.build_input_key(repo) is None, f"{tool}='' did not fail closed in build_input_key"
+            assert receipts.toolchain_key(repo) is None, f"{tool}='' did not fail closed in toolchain_key"
+            assert receipts.check_build(repo)[0] is False, f"{tool}='' did not miss check_build"
+
+
+def test_integrate_cycle_check_cancellation_keeps_lock_until_descendant_reaped(tmp_path: Path):
+    """Production `integrate.Cycle._check` cancellation path: Cycle._check owns `lock_stack` /
+    `boot_conf_lock` and invokes `verify_tier.run_checks(..., lock_fd=lock_fd)` one leg at a time.
+    Expiring its deadline during an active `build` leg with a delayed descendant must keep
+    `.boot-conf.lock` unavailable strictly until after the descendant exits."""
+    import threading
+    import integrate
+
+    repo = _init_git_repo(tmp_path)
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    ready_file = tmp_path / "int-desc-ready"
+    desc_exit_file = tmp_path / "int-desc-exit"
+    desc_code = (
+        "import pathlib, signal, time\n"
+        "def _on_term(_sig, _frm):\n"
+        "    time.sleep(0.35)\n"
+        f"    pathlib.Path({str(desc_exit_file)!r}).write_text(f'{{time.monotonic():.6f}}')\n"
+        "    raise SystemExit(0)\n"
+        "signal.signal(signal.SIGTERM, _on_term)\n"
+        f"pathlib.Path({str(ready_file)!r}).write_text('ready')\n"
+        "while True:\n"
+        "    time.sleep(0.05)\n"
+    )
+    supervisor_code = (
+        "import os, subprocess, sys\n"
+        "assert os.environ.get('BOOT_CONF_LOCK_HELD') == '1'\n"
+        f"p = subprocess.Popen([sys.executable, '-c', {desc_code!r}])\n"
+        "p.wait()\n"
+    )
+
+    acquired_at: list[float] = []
+    blocked_seen: list[bool] = []
+    stop_probe = threading.Event()
+
+    def _probe_loop():
+        t0 = time.monotonic()
+        while not ready_file.exists() and time.monotonic() - t0 < 5.0 and not stop_probe.is_set():
+            time.sleep(0.005)
+        pfd = os.open(str(repo / ".boot-conf.lock"), os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            while not stop_probe.is_set():
+                try:
+                    fcntl.flock(pfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    blocked_seen.append(True)
+                    time.sleep(0.005)
+                else:
+                    acquired_at.append(time.monotonic())
+                    fcntl.flock(pfd, fcntl.LOCK_UN)
+                    return
+        finally:
+            os.close(pfd)
+
+    cycle = integrate.Cycle.__new__(integrate.Cycle)
+    cycle.wt = repo
+    cycle.state = state_dir
+    cycle.sandbox = []
+    cycle.runner = verify_tier._run_group
+
+    t = threading.Thread(target=_probe_loop, daemon=True)
+    t.start()
+    try:
+        res = cycle._check(
+            [],
+            plan_paths=[],
+            plan=[
+                {"label": "build", "argv": [sys.executable, "-c", supervisor_code]},
+                {"label": "ci-parity", "argv": [sys.executable, "-c", "pass"]},
+            ],
+            assembled=True,
+            deadline=time.monotonic() + 0.45,
+        )
+    finally:
+        t.join(timeout=5.0)
+        stop_probe.set()
+
+    assert res["status"] == "inconclusive"
+    assert res["label"] == "build"
+    assert blocked_seen, "competing probe never observed Cycle._check .boot-conf.lock contention"
+    assert desc_exit_file.exists(), "delayed descendant under Cycle._check never reached SIGTERM exit"
+    assert acquired_at, "competing probe never acquired .boot-conf.lock after Cycle._check teardown"
+    desc_exited = float(desc_exit_file.read_text().strip())
+    assert acquired_at[0] >= desc_exited, (
+        f"Cycle._check released lock at {acquired_at[0]:.6f} BEFORE descendant exited at {desc_exited:.6f}"
+    )
+
 
 

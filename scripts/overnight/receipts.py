@@ -316,9 +316,15 @@ def _effective_make_vars(
         return {}
     # Place $(info ...) inside the target recipe so it runs AFTER Makefile is fully parsed,
     # expanding every variable (including recursive MAKEFLAGS and -e) without shell quoting.
-    eval_arg = "__receipt_print_vars:\n" + "".join(
-        f"\t$(info __RVAR__{n}=$({n}))\n" for n in valid_names
-    ) + "\t@:\n"
+    # Also query $(origin ...) for required tools so an explicitly empty override (CC="", AS="",
+    # LD="") is distinguished from an undefined tool in a minimal Makefile.
+    eval_lines = ["__receipt_print_vars:\n"]
+    for n in valid_names:
+        eval_lines.append(f"\t$(info __RVAR__{n}=$({n}))\n")
+        if n in tool_defaults:
+            eval_lines.append(f"\t$(info __RORIG__{n}=$(origin {n}))\n")
+    eval_lines.append("\t@:\n")
+    eval_arg = "".join(eval_lines)
     cmd = ["make", "-s", "-C", str(project), "-f", "Makefile", "--eval", eval_arg, "__receipt_print_vars"]
     if ctx is not None:
         r = ctx.run_cmd(cmd, timeout=15)
@@ -334,14 +340,24 @@ def _effective_make_vars(
             return None
         out = r.stdout or ""
     found: dict[str, str] = {}
+    origins: dict[str, str] = {}
     for line in out.splitlines():
         if line.startswith("__RVAR__"):
             k, sep, v = line[8:].partition("=")
             if sep and k in valid_names:
                 found[k] = v.strip()
+        elif line.startswith("__RORIG__"):
+            k, sep, v = line[9:].partition("=")
+            if sep and k in tool_defaults:
+                origins[k] = v.strip()
     for n in valid_names:
         if n in tool_defaults and not found.get(n):
-            found[n] = tool_defaults[n]
+            # Only apply default when Make reports the tool is undefined; an explicitly empty
+            # override (environment, command line, file, override) stays "" so callers fail closed.
+            if origins.get(n) == "undefined":
+                found[n] = tool_defaults[n]
+            else:
+                found[n] = ""
         else:
             found.setdefault(n, "")
     return found
@@ -372,8 +388,23 @@ def build_config(project: Path, *, ctx: ReceiptContext | None = None) -> str | N
     expanded = ctx.make_vars(all_names) if ctx is not None else _effective_make_vars(project, all_names)
     if expanded is None:
         return None
+    # Fail closed if any required tool (CC, AS, LD) evaluated to empty on an existing Makefile.
+    if (project / "Makefile").is_file():
+        for req_tool in ("CC", "AS", "LD"):
+            if not expanded.get(req_tool):
+                return None
 
     parts = [f"{name}={expanded.get(name, '')}" for name in all_names]
+    # Include raw unexpanded external definitions (env + MAKEFLAGS) whenever they contain `$`
+    # so target-dependent expressions like `$(if $(filter %.exe,$@),-O0)` cannot collide when
+    # expanded in a synthetic target, while keeping plain default-matching values invariant.
+    for name in all_names:
+        raw_val = os.environ.get(name)
+        if raw_val is not None and "$" in raw_val:
+            parts.append(f"raw_env_{name}={raw_val}")
+    for name in sorted(overrides):
+        if name not in _MAKE_NOT_CONFIG and "$" in overrides[name]:
+            parts.append(f"raw_makeflags_{name}={overrides[name]}")
     parts.append(
         f"effective_CC={expanded.get('CC', 'clang-19')} "
         f"effective_AS={expanded.get('AS', 'nasm')} "
@@ -413,21 +444,35 @@ def build_input_key(project: Path, *, ctx: ReceiptContext | None = None) -> str 
     return h.hexdigest()
 
 
-def _toolchain_cmds(project: Path | None = None, *, ctx: ReceiptContext | None = None) -> list[list[str]]:
+def _toolchain_cmds(project: Path | None = None, *, ctx: ReceiptContext | None = None) -> list[list[str]] | None:
     """Resolve the active compiler, assembler, and linker executables from Make under the current
-    invocation environment so alternate compilers/assemblers bind to their own version banners."""
-    tools = (ctx.make_tools() if ctx is not None else _effective_make_tools(project)) or {
-        "CC": "clang-19", "AS": "nasm", "LD": "ld.lld-19",
-    }
-    return [[tools["CC"], "--version"], [tools["AS"], "-v"], [tools["LD"], "--version"]]
+    invocation environment so alternate compilers/assemblers bind to their own version banners.
+    Returns None (fail closed) when Make fails or a required tool is explicitly empty on an existing Makefile."""
+    has_makefile = project is not None and (project / "Makefile").is_file()
+    tools = ctx.make_tools() if ctx is not None else _effective_make_tools(project)
+    if tools is None:
+        if has_makefile:
+            return None
+        tools = {"CC": "clang-19", "AS": "nasm", "LD": "ld.lld-19"}
+    if has_makefile and any(not tools.get(t) for t in ("CC", "AS", "LD")):
+        return None
+    return [
+        [tools.get("CC") or "clang-19", "--version"],
+        [tools.get("AS") or "nasm", "-v"],
+        [tools.get("LD") or "ld.lld-19", "--version"],
+    ]
 
 
 def toolchain_key(project: Path | None = None, *, ctx: ReceiptContext | None = None) -> str | None:
     """Fingerprint of the toolchain version banners. A missing tool hashes as
     its absence -- receipt comparisons still work, they just bind to 'absent'.
-    When `ctx` is bounded by a deadline and times out, returns None (indeterminate)."""
+    When `ctx` is bounded by a deadline and times out, or required tools are empty on an
+    existing Makefile, returns None (indeterminate / fail closed)."""
+    cmds = _toolchain_cmds(project, ctx=ctx)
+    if cmds is None:
+        return None
     h = hashlib.sha256()
-    for cmd in _toolchain_cmds(project, ctx=ctx):
+    for cmd in cmds:
         if ctx is not None:
             r = ctx.run_cmd(cmd, timeout=15)
             if ctx.timed_out:

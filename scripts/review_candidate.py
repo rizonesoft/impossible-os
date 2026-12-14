@@ -387,6 +387,24 @@ def prepare(base, head, exclude="", committed_only=False):
     return digest, sorted(found), sorted(notes)
 
 
+def commit_index(commit: str) -> str:
+    """Compute the exact `staged-<sha256>` index identity that `launch()` produces for a clean index
+    at `commit` (matching `lane_bus._clean_index_name`)."""
+    top = _top()
+    raw = _git(top, "ls-tree", "-r", "-z", "--full-tree", commit)
+    entries = []
+    for entry in raw.split(b"\0"):
+        if entry:
+            meta, path = entry.split(b"\t", 1)
+            mode, _kind, obj = meta.split(b" ")
+            entries.append((path, mode, obj))
+    entries.sort(key=lambda e: e[0])
+    h = hashlib.sha256()
+    for path, mode, obj in entries:
+        h.update(mode + b" " + obj + b" 0\t" + path + b"\0")
+    return "staged-" + h.hexdigest()
+
+
 def shown(path: bytes) -> str:
     """A path for a person to read: as it is when plain, JSON-quoted when it holds a byte a line would hide."""
     text = path.decode("utf-8", "surrogateescape")
@@ -401,6 +419,8 @@ def main(argv=None):
     s = sub.add_parser("launch")
     s.add_argument("--exclude", default="")
     s.add_argument("--meta-out", default="")
+    ci = sub.add_parser("commit-index")
+    ci.add_argument("commit")
     p = sub.add_parser("prepare")
     p.add_argument("--base", required=True)
     p.add_argument("--head", required=True)
@@ -415,6 +435,9 @@ def main(argv=None):
             return 0
         if args.cmd == "launch":
             print(*launch(args.exclude, args.meta_out))
+            return 0
+        if args.cmd == "commit-index":
+            print(commit_index(args.commit))
             return 0
         digest, covered, notes = prepare(
             args.base, args.head, args.exclude, committed_only=args.committed_only,
