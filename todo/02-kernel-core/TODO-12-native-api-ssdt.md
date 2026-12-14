@@ -2401,6 +2401,8 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [x] The open's early attribute check reads only the recorded entry when it is still the file's; the commit keeps the whole-directory walk (performance P2; `test_fat32_replace_reads_directory_in_runs`)
 - [x] The ownership walk reads a cluster in runs of up to eight sectors, one device request each, and keeps the owner's sector (`FAT32_OWN_WALK_SECTORS`; performance P2; same test)
 - [x] Its third P2, the old chain freed under one long volume-lock hold, is filed in section 46 (item: "A replace frees a large old chain in bounded batches")
+- [x] An ATA write or cache flush that ends with ERR or DF fails, and the ata0 device registers a real flush, so a failed sync keeps the old chain (`ata_command_result`, `ata_flush`; `test_ata_command_result_reads_errors`; plan P1)
+- [x] A failed entry write whose read-back is neither the old nor the new sector (a torn write) marks the volume for repair and read-only (`test_fat32_replace_torn_entry_write`; plan P1)
 
 ## 45. FAT32 chain trust: one repair rule and checked successors
 

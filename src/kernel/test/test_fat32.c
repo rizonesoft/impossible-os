@@ -50,6 +50,8 @@ struct fx_volume {
     int                  fail_read_once;    /* the failing read disarms the fault */
     uint64_t             fail_write_lba;    /* FX_NO_FAULT when disarmed */
     uint64_t             landed_fail_lba;   /* written, then reported failed; FX_NO_FAULT when disarmed */
+    uint64_t             torn_fail_lba;     /* its first torn_bytes written, then reported failed */
+    uint32_t             torn_bytes;
     uint32_t             writes;            /* device writes that landed */
     uint32_t             reads;             /* device reads served */
     uint32_t             data_reads;        /* of them, reads of the data area */
@@ -125,6 +127,11 @@ static int fx_write(uint64_t lba, uint32_t count, const void *buf, void *data)
         return -1;
     if (fx->fail_write_lba >= lba && fx->fail_write_lba < lba + count)
         return -1;
+    if (fx->torn_fail_lba >= lba && fx->torn_fail_lba < lba + count) {
+        memcpy(fx->disk + fx->torn_fail_lba * 512u,
+               (const uint8_t *)buf + (fx->torn_fail_lba - lba) * 512u, fx->torn_bytes);
+        return -1;
+    }
     if (fx->landed_fail_lba >= lba && fx->landed_fail_lba < lba + count) {
         memcpy(fx->disk + lba * 512u, buf, (size_t)count * 512u);
         return -1;
@@ -168,6 +175,7 @@ static int fx_open_sized(struct fx_volume *fx, uint32_t sectors, uint32_t spc)
 
     fx->fail_read_lba = FX_NO_FAULT;
     fx->fail_write_lba = FX_NO_FAULT;
+    fx->torn_fail_lba = FX_NO_FAULT;
     fx->landed_fail_lba = FX_NO_FAULT;
     fx->crash_after = FX_NO_CRASH;
     fx->dev.sector_size = 512u;
@@ -7081,6 +7089,40 @@ static void test_fat32_replace_reads_directory_in_runs(void)
     fx_close(&fx);
 }
 
+/* A replace's entry write that fails tells three disks apart by reading the
+ * sector back: the old entry keeps the volume writable, and a sector that is
+ * neither old nor new (a torn write) stops writes until a repair. */
+static void test_fat32_replace_torn_entry_write(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *n;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_root_dir(&fx, &root);
+    n = fx_populated(&fx, &root, "h.txt", FAT32_ATTR_HIDDEN);
+    TEST_ASSERT(n != NULL, "a populated hidden file");
+    if (n) {
+        uint32_t sector = cluster_to_sector(fx.vol, FX_ROOT_CLUSTER);
+
+        scache_flush(fx.vol);
+        fx.fail_write_lba = sector;
+        TEST_ASSERT_EQ(n->ops->replace(n, FAT32_ATTR_HIDDEN), -1, "a write that never landed fails the replace");
+        fx.fail_write_lba = FX_NO_FAULT;
+        TEST_ASSERT(!fx.vol->read_only && !fx.vol->needs_repair, "and leaves the volume writable");
+        /* Torn inside the entry: the new attributes land, the old first
+         * cluster and size stay, so the sector is neither old nor new. */
+        fx.torn_bytes = ((struct fat32_file *)n->fs_data)->dirent_offset % 512u + 12u;
+        fx.torn_fail_lba = sector;
+        TEST_KLOG_EXPECT("fat32", "unverifiable, volume read-only until repair");
+        TEST_ASSERT_EQ(n->ops->replace(n, FAT32_ATTR_HIDDEN), -1, "a torn write fails the replace");
+        fx.torn_fail_lba = FX_NO_FAULT;
+        TEST_ASSERT(fx.vol->read_only && fx.vol->needs_repair, "and stops writes until a repair");
+    }
+    fx_close(&fx);
+}
+
 /* A replace whose directory-entry write fails changes nothing: the entry, its
  * attributes and its chain are as they were. */
 static void test_fat32_failed_replace_keeps_file(void)
@@ -8223,6 +8265,8 @@ void test_register_fat32(void)
                             test_fat32_replace_keeps_hidden_and_system, TEST_CAT_FS);
     test_suite_register_cat("fat32: a native overwrite reads its directory in runs",
                             test_fat32_replace_reads_directory_in_runs, TEST_CAT_FS);
+    test_suite_register_cat("fat32: a torn replace write stops writes until a repair",
+                            test_fat32_replace_torn_entry_write, TEST_CAT_FS);
     test_suite_register_cat("fat32: a failed replace keeps the file",
                             test_fat32_failed_replace_keeps_file, TEST_CAT_FS);
     test_suite_register_cat("fat32: a replace frees the old chain after a device sync",

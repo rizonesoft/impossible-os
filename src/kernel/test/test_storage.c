@@ -21,6 +21,7 @@
 #include "kernel/mm/memmap.h"
 #include "kernel/grow_table.h"
 #include "kernel/drivers/blkdev.h"
+#include "kernel/drivers/ata.h"
 #include "kernel/fs/partition.h"
 
 /* ---- AHCI sector 0 read ---- */
@@ -945,8 +946,53 @@ static void test_virtio_untrusted_layout(void)
     }
 }
 
+/* A status sequence the ATA completion check reads, one byte a call; the last
+ * byte repeats. */
+static const uint8_t *ata_fake_seq;
+static uint32_t ata_fake_len, ata_fake_pos;
+
+static uint8_t ata_fake_status(void)
+{
+    uint8_t st = ata_fake_seq[ata_fake_pos < ata_fake_len ? ata_fake_pos : ata_fake_len - 1u];
+
+    ata_fake_pos++;
+    return st;
+}
+
+static int ata_fake_result(const uint8_t *seq, uint32_t len)
+{
+    ata_fake_seq = seq;
+    ata_fake_len = len;
+    ata_fake_pos = 0;
+    return ata_command_result(ata_fake_status);
+}
+
+/* A cache flush or write that ends with ERR or DF set is a failure, not a
+ * success because BSY cleared; and the ATA disk's block device carries a
+ * flush, so a sync reaches the drive instead of reporting success unasked. */
+static void test_ata_command_result_reads_errors(void)
+{
+    static const uint8_t ok[] = { 0x80, 0x80, 0x50 };       /* BSY, BSY, DRDY|DSC */
+    static const uint8_t err[] = { 0x80, 0x51 };            /* BSY, DRDY|DSC|ERR */
+    static const uint8_t fault[] = { 0x70 };                /* DRDY|DF|DSC */
+    static const uint8_t stuck[] = { 0x80 };                /* BSY forever */
+    const struct blkdev *ata = blkdev_get("ata0");
+
+    TEST_ASSERT_EQ(ata_fake_result(ok, 3), 0, "a command that ends clean succeeds");
+    TEST_ASSERT_EQ(ata_fake_pos, 3u, "once BSY clears");
+    TEST_ASSERT_EQ(ata_fake_result(err, 2), -1, "a command that ends with ERR fails");
+    TEST_ASSERT_EQ(ata_fake_result(fault, 1), -1, "a drive fault fails");
+    TEST_ASSERT_EQ(ata_fake_result(stuck, 1), -1, "a drive that stays busy times out");
+    if (!ata)
+        TEST_SKIP("no ata0 disk on this machine");
+    else
+        TEST_ASSERT(ata->flush != NULL, "the ata0 block device flushes the drive's cache");
+}
+
 void test_register_storage(void)
 {
+    test_suite_register_cat("Storage: an ATA command ending in ERR fails", test_ata_command_result_reads_errors,
+                            TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: VirtIO layout is checked", test_virtio_untrusted_layout,
                             TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: AHCI PRDs split at 4 MiB",

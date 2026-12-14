@@ -1813,7 +1813,9 @@ out:
 int fat32_replace_entry(struct fat32_volume *vol, struct fat32_file *f, uint32_t attributes,
                         int check_only, uint32_t *old_chain)
 {
-    uint8_t *buf = (uint8_t *)kmalloc(1024);
+    /* buf: the sector as written; buf + 512: its read-back after a failed
+     * write; buf + 1024: the sector as it was. */
+    uint8_t *buf = (uint8_t *)kmalloc(1536);
     struct fat32_dir_entry *de;
     uint32_t sector, off, fc;
     uint8_t kept;
@@ -1854,6 +1856,7 @@ int fat32_replace_entry(struct fat32_volume *vol, struct fat32_file *f, uint32_t
      * old chain is handed back to the caller, which frees it only once the
      * device has made this sector durable. */
     fc = ((uint32_t)de->first_cluster_hi << 16) | (uint32_t)de->first_cluster_lo;
+    __builtin_memcpy(buf + 1024, buf, 512);
     de->attr = (uint8_t)((de->attr & (FAT32_ATTR_DIRECTORY | FAT32_ATTR_VOLUME_ID)) |
                          (attributes & (FAT32_ATTR_READ_ONLY | FAT32_ATTR_HIDDEN | FAT32_ATTR_SYSTEM)) |
                          FAT32_ATTR_ARCHIVE);
@@ -1863,19 +1866,18 @@ int fat32_replace_entry(struct fat32_volume *vol, struct fat32_file *f, uint32_t
     fat32_stamp_modify(de);
     if (fat32_write_sectors_multi(vol, sector, 1, buf) != 0) {
         /* An error is not proof the write did not land (a device can apply it
-         * and time out): read the device back. The new entry there is a
-         * publication; the old one leaves the file as it was. No answer means
-         * the disk may hold either: the volume stops taking writes (nothing
-         * more is built on an entry nobody can read) and keeps no clean
+         * and time out, or apply part of it): read the device back. The new
+         * sector there is a publication; the old one leaves the file as it
+         * was. Anything else (no answer, or a sector that is neither, such as
+         * a torn write) means the disk may hold an entry nothing here
+         * describes: the volume stops taking writes and keeps no clean
          * marker, so the next mount repairs it; the chain stays allocated. */
-        uint32_t i = 0;
         int rd = vol->read_only ? -1 : blkdev_read(vol->dev, sector, 1, buf + 512);
+        int is_new = rd == 0 && __builtin_memcmp(buf + 512, buf, 512) == 0;
+        int is_old = rd == 0 && __builtin_memcmp(buf + 512, buf + 1024, 512) == 0;
 
-        if (rd == 0)
-            while (i < 512 && buf[512 + i] == buf[i])
-                i++;
-        if (i != 512) {
-            if (rd != 0) {
+        if (!is_new) {
+            if (!is_old) {
                 vol->needs_repair = 1;
                 vol->read_only = 1;
                 klog(LOG_ERROR, "fat32",

@@ -113,6 +113,12 @@ static int blkdev_ata_write(uint64_t lba, uint32_t count,
     return ata_write_sectors((uint32_t)lba, (uint8_t)count, buf);
 }
 
+static int blkdev_ata_flush(void *driver_data)
+{
+    (void)driver_data;
+    return ata_flush();
+}
+
 /* ---- USB MSC adapter ---- */
 
 /* driver_data packs controller index (high 16) + device index (low 16) */
@@ -336,6 +342,7 @@ void blkdev_register_all(uint32_t unsafe_mask)
         bd.sector_count = (uint64_t)drv->sectors;
         bd.read  = blkdev_ata_read;
         bd.write = blkdev_ata_write;
+        bd.flush = blkdev_ata_flush;   /* a cache flush checked for ERR/DF */
         bd.driver_data  = (void *)0;
         blkdev_register(&bd);
     }

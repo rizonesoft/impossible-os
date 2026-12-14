@@ -47,5 +47,13 @@ int ata_read_sectors(uint32_t lba, uint8_t count, void *buffer);
  * Returns 0 on success, -1 on error. */
 int ata_write_sectors(uint32_t lba, uint8_t count, const void *buffer);
 
+/* Flush the master drive's write cache: 0 once the drive reports the flush
+ * finished without error, -1 on an error, a drive fault or a timeout. */
+int ata_flush(void);
+
+/* How the command in flight ended, read through `read_status`: 0 when BSY
+ * cleared with neither ERR nor DF set, -1 otherwise (and on a timeout). */
+int ata_command_result(uint8_t (*read_status)(void));
+
 /* Get info about detected drives */
 const struct ata_drive *ata_get_drive(uint8_t drive_num);
