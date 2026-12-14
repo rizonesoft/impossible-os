@@ -796,8 +796,15 @@ class Cycle:
 
     def plan(self, paths: list[str], paths_file: str = "<changed-paths file>") -> list[dict]:
         text = self.manifest()
-        return verify_tier.checks(verify_tier.classify(paths), paths, self.wt, paths_file=paths_file,
-                                  control_plane=lambda ps: verify_tier.manifest_match(ps, text))
+        checks = verify_tier.checks(verify_tier.classify(paths), paths, self.wt, paths_file=paths_file,
+                                    control_plane=lambda ps: verify_tier.manifest_match(ps, text))
+        # Shadow cycles assemble unstamped worker handoffs without running todo-plan.py --sync
+        # (which Live._stamp() runs before Live checks its stamped candidate). Worker lanes never
+        # touch the derived plan files (todo/implementation-plan.md, todo/*-plan.md), so running
+        # plan-freshness on an unstamped handoff that edited a TODO file fails every valid handoff.
+        if not isinstance(self, Live) and any((verify_tier.canonical(p) or "").startswith("todo/") for p in paths):
+            checks = [c for c in checks if c["label"] != "plan"]
+        return checks
 
     def escalation_labels(self, paths: list[str]) -> set[str]:
         """The check labels only the unknown-path escalation added on this candidate (its manifest, as data)."""

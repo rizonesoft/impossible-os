@@ -326,3 +326,29 @@ def test_staged_red_batch_names_culprit_and_confirms_good_member(
     by_id = {o["handoff"]: o for o in made}
     assert by_id["H-BAD"]["verdict"] == "fail"
     assert by_id["H-GOOD"]["verdict"] == "land"
+
+
+def test_shadow_plan_skips_derived_plan_check_for_todo_edits_while_live_keeps_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """Unstamped shadow cycles skip the derived `plan` check when a worker handoff edits a TODO
+    file (since workers cannot edit protected plan files), keep `plan` for non-TODO paths, and
+    `Live` (which runs `todo-plan.py --sync` during stamp) always keeps `plan`."""
+    env = _init_bus_repo(tmp_path, monkeypatch)
+    primary = env["primary"]
+    wt = tmp_path / "integrator-wt"
+    state = integrate.state_dir()
+    state.mkdir(parents=True, exist_ok=True)
+    integrate.ensure_worktree(primary, wt, _git(primary, "rev-parse", "HEAD").stdout.strip())
+
+    cyc = integrate.Cycle(primary, wt, state, sandbox=[])
+    todo_labels = [c["label"] for c in cyc.plan(["todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md"])]
+    assert "plan" not in todo_labels
+    assert "lint" in todo_labels and "site" in todo_labels
+
+    docs_labels = [c["label"] for c in cyc.plan(["docs/a.md"])]
+    assert "plan" in docs_labels
+
+    live = integrate.Live(primary, wt, state, sandbox=[])
+    live_labels = [c["label"] for c in live.plan(["todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md"])]
+    assert "plan" in live_labels
