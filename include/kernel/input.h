@@ -63,9 +63,14 @@ void input_set_hotkey_handler(input_hotkey_fn fn);
 
 /* Push a key event into the IRQ-safe key event queue.
  * Returns 0 on success, -1 if ev is NULL, the queue is full (512 events),
- * disposable non-character traffic hits the 256-event threshold, or a
- * shell-bound character press cannot reserve a free slot in its 1023-byte
- * downstream ring (TERM_INPUT_BUF or KB_BUFFER_SIZE) (event dropped). */
+ * disposable non-character traffic hits the 256-event threshold, a shell-bound
+ * character press cannot reserve a free slot in its 1023-byte downstream ring
+ * (TERM_INPUT_BUF or KB_BUFFER_SIZE) (marking that destination's line damaged),
+ * or a non-terminator shell press arrives while that line is damaged (even
+ * after capacity frees up). While damaged, the next terminator (\n, \r, or
+ * 0x03) is converted to 0x03 (Ctrl+C) and clears damage only upon confirmed
+ * downstream delivery (or at the empty-buffer console boundary before serial
+ * fallback). */
 int input_push_key_event(const struct key_event *ev);
 
 /* Pop the oldest key event from the IRQ-safe key event queue.

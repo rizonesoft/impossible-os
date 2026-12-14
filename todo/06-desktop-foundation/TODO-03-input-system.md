@@ -230,7 +230,7 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
 - [/] Public input contract still describes obsolete capacity and admission rules
   - P3, reconciliation pass at `47bb8b716`, `include/kernel/input.h:41-63`
   - Recommendation: Document the 512-event queue, 256-event disposable traffic threshold, 1023 usable downstream bytes and every admission rejection condition.
-  - Implemented: updated `KEY_EVENT_QUEUE_SIZE` and `input_push_key_event()` contract comments in `include/kernel/input.h:41-66` to document the 512-event queue, 256-event disposable traffic threshold, 1023 usable downstream bytes (`TERM_INPUT_BUF` / `KB_BUFFER_SIZE`), and all admission rejection conditions.
+  - Implemented: updated `KEY_EVENT_QUEUE_SIZE` and `input_push_key_event()` contract comments in `include/kernel/input.h` to document the 512-event queue, 256-event disposable traffic threshold, 1023 usable downstream bytes (`TERM_INPUT_BUF` / `KB_BUFFER_SIZE`), damaged-line rejection, terminator conversion to `0x03`, confirmed delivery clearing, and empty-buffer console cancellation before serial fallback.
 
 - [/] Physical USB modifier-only reports still bypass combined tracking
   - P2, reconciliation pass at `c55c07224`, `src/kernel/drivers/xhci_dev.c:1396-1415`
@@ -262,6 +262,15 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
 - [/] Main round findings (physical Ctrl+C shell cancel, admission overflow command refusal, wrapped-line backspace, dispatch return status, and in-flight reclamation reservation preservation)
   - P2/P3, round pass on main at `1049d0798` (`20261214-092241-2321800-round.out`)
   - Implemented: PS/2 and USB HID Ctrl+C enqueue `0x03` in FIFO order when no foreground process group exists (`pgroup_foreground_snapshot()`), per-destination admission-overflow damage state converts the next terminator to `0x03` on both terminal and console rings, `terminal.c` tracks `term_row_wrapped[]` for multi-row backspace preserving hard-newline prompt boundaries, `terminal_key_input()`/`keyboard_console_push()`/`input_deliver_*_char_reserved()`/`input_dispatch_core()` propagate insertion status, `input_reclaim_stale_terminal_events()` subtracts only discarded queued reservations, and `test_input_ctrl_c_overflow_wrap_and_dispatch_rc` covers all paths (`boot_desktop.c:1018-1021` stays filed in §5/§6 while leased by `lane-11`).
+
+- [/] [plan-delivery] Serial Enter bypasses console overflow cancellation
+  - P2, completion pass at `2489b3bd0`, `src/kernel/drivers/keyboard.c:506-526`
+  - Recommendation: Enforce damaged-line cancellation at the shared console input boundary for both keyboard and serial consumers. Add a regression that overflows keyboard admission, drains the accepted prefix, supplies serial Enter and verifies cancellation followed by intact recovery.
+  - Implemented: `keyboard_trygetchar()` emits `0x03` (Ctrl+C) and clears `s_console_line_damaged` at the empty-buffer boundary before returning `0` so `syscall.c` / `nt_syscall.c` never fall through to `serial_trygetchar()` with an uncancelled truncated prefix; verified in `test_input_ctrl_c_overflow_wrap_and_dispatch_rc`.
+- [/] [record] Published admission contract omits damaged-line rejection
+  - P3, completion pass at `2489b3bd0`, `todo/06-desktop-foundation/TODO-03-input-system.md:230-233`
+  - Recommendation: Document damaged-line rejection, terminator conversion and confirmed cancellation in input.h, then reconcile the section 2 implementation note with that contract.
+  - Implemented: documented damaged-line rejection, terminator conversion to `0x03`, confirmed cancellation, and empty-buffer console boundary cancellation in `include/kernel/input.h` and reconciled the §2 note above.
 
 ## 3. Focus Model and Tab Navigation
 Tab key cycles focus between controls within the focused window.

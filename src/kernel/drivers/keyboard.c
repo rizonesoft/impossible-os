@@ -1098,14 +1098,29 @@ char keyboard_trygetchar(void)
      * compositor is not active (early boot, headless mode, pre-desktop tests). */
     input_drain_key_events_on_demand();
 
-    spin_lock_irqsave(&kb_lock, &flags);
+    /* Lock order: s_key_evt_lock -> kb_lock. If the console ring is now empty
+     * after draining an accepted prefix while an overflow-damaged line remains
+     * uncancelled, emit 0x03 (Ctrl+C) BEFORE returning 0 so shared stdin
+     * callers (syscall.c / nt_syscall.c) never fall through to serial input
+     * with a truncated command still in readline(). */
+    spin_lock_irqsave(&s_key_evt_lock, &flags);
+    spin_lock(&kb_lock);
     if (kb_head == kb_tail) {
-        spin_unlock_irqrestore(&kb_lock, flags);
+        spin_unlock(&kb_lock);
+        if (s_console_line_damaged == 1u &&
+            (int64_t)(s_console_damage_seq - s_console_cleared_seq) > 0) {
+            s_console_cleared_seq = s_console_damage_seq;
+            s_console_line_damaged = 0u;
+            spin_unlock_irqrestore(&s_key_evt_lock, flags);
+            return (char)3;
+        }
+        spin_unlock_irqrestore(&s_key_evt_lock, flags);
         return 0;
     }
     c = kb_buffer[kb_tail];
     kb_tail = (kb_tail + 1) % KB_BUFFER_SIZE;
-    spin_unlock_irqrestore(&kb_lock, flags);
+    spin_unlock(&kb_lock);
+    spin_unlock_irqrestore(&s_key_evt_lock, flags);
     return c;
 }
 

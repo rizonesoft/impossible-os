@@ -2872,8 +2872,10 @@ static void test_input_key_event_queue_and_dispatch(void)
                            "console boundary suffix 'k' reads back in exact FIFO order");
             TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)(uint8_t)'\n',
                            "console boundary suffix Enter reads back in exact FIFO order");
+            TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)3u,
+                           "console emits 0x03 cancel after draining prefix so serial cannot execute truncated line");
             TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)0,
-                           "console ring empty after 1023-byte recovery readback");
+                           "console ring empty after 1023-byte recovery readback and overflow cancel");
         }
         terminal_test_force_close();
     }
@@ -3981,6 +3983,34 @@ static void test_input_ctrl_c_overflow_wrap_and_dispatch_rc(void)
                    "console: 'o' delivers intact after HID Ctrl+C damage clear");
     TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)(uint8_t)'\n',
                    "console: Enter delivers intact after HID Ctrl+C damage clear");
+    /* Console overflow followed by draining the entire accepted prefix BEFORE
+     * any keyboard terminator arrives (simulating syscall.c / nt_syscall.c
+     * falling through to serial Enter): keyboard_trygetchar() must emit 0x03
+     * before returning 0, then recover cleanly for subsequent commands. */
+    for (k = 0; k < KB_BUFFER_SIZE - 3; k++)
+        (void)keyboard_console_push('s'); /* 1021 bytes, 2 free */
+    keyboard_inject_scancode(0x1Eu); /* 'a' -> slot 1022 */
+    keyboard_inject_scancode(0x30u); /* 'b' -> slot 1023 */
+    keyboard_inject_scancode(0x2Eu); /* 'c' -> rejected, marks console damaged */
+    for (k = 0; k < KB_BUFFER_SIZE - 3; k++)
+        (void)keyboard_trygetchar();
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)(uint8_t)'a',
+                   "serial-boundary: accepted 'a' read back before cancel");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)(uint8_t)'b',
+                   "serial-boundary: accepted 'b' read back before cancel");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)3u,
+                   "serial-boundary: empty console emits 0x03 BEFORE returning 0 to serial fallback");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)0,
+                   "serial-boundary: console returns 0 only after 0x03 cancellation");
+    keyboard_inject_scancode(0x18u); /* 'o' */
+    keyboard_inject_scancode(0x25u); /* 'k' */
+    keyboard_inject_scancode(0x1Cu); /* '\n' */
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)(uint8_t)'o',
+                   "serial-boundary: subsequent 'o' delivers intact");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)(uint8_t)'k',
+                   "serial-boundary: subsequent 'k' delivers intact");
+    TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)(uint8_t)'\n',
+                   "serial-boundary: subsequent Enter delivers intact");
     {
         struct key_event ev_q = { 0x10u, 'q', 0u, 1u, 0u };
         for (k = 0; k < KB_BUFFER_SIZE - 1; k++)
