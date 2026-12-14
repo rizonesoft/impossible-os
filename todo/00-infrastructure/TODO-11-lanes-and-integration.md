@@ -1145,6 +1145,10 @@ Section 19 (Integration checks follow the paths a batch touches) reached its rev
   - P2, completion pass at `a3802bb58`, `scripts/overnight/receipts.py:403-426`
   - Recommendation: Fingerprint effective settings in each image-producing Make context, or include external override presence and values wherever submake defaults differ. Add the reproduced OBJCOPY collision as a receipt-miss regression.
 
+- [x] GNU Make overrides still collide with default UEFI receipt keys (query GNU Make's `origin` and `.VARIABLES` directly for command-line and environment overrides, plus `--env` and tab regressions)
+  - P2, reconciliation pass at `19d7a6c6b`, `scripts/overnight/receipts.py:445-450`
+  - Recommendation: Obtain effective override origins and values from GNU Make in each image-producing context, or fail closed on inherited flag forms the parser cannot establish. Add both reproduced cases as real-repository receipt-key regressions and reopen the checklist item.
+
 ---
 
 ## 24. The scripted integrator lands live batches
@@ -2537,8 +2541,8 @@ Lane 14 ran as a standalone Codex session (`scripts/lane14/lane14.sh`, now retir
 > - Every admission (claim-next, claim-section, assign) decides inside its locked attempt from one current view of the primary checkout and lane map: protected rows refused (`_protected_row`, Q147), leases inferred strictly through `todo_fence`, the published branch and worktree the ones verified.
 > - Phase 5 (the SDK import) stays with main until section 46; lane 5's engine and claims are section 45.
 > **Verified:** 2026-12-13 | commit `1ce13639f` | 20/20 items, 2 plan findings moved to section 45 | build N/A (scripts and TODO only; lane 10 runs no OS build) | tests 484 passed on `1ce13639f` (bosun: watcher panes, integrator, lifecycle, four-lane, stop recovery, registry)
-> **Deferred:** [M] Lane 5 keeps the wrong model when only its engine switches (reason: lane 5 is its own section) -> XREF: 00-infrastructure/TODO-11 §45 (item: "A lane may name a model per engine" at line 2700)
-> **Deferred:** [M] Lane 5 cannot claim ready rows after its review debt (reason: lane 5 is its own section) -> XREF: 00-infrastructure/TODO-11 §45 (item: "Lane 5's claims: its pile" at line 2701)
+> **Deferred:** [M] Lane 5 keeps the wrong model when only its engine switches (reason: lane 5 is its own section) -> XREF: 00-infrastructure/TODO-11 §45 (item: "A lane may name a model per engine" at line 2711)
+> **Deferred:** [M] Lane 5 cannot claim ready rows after its review debt (reason: lane 5 is its own section) -> XREF: 00-infrastructure/TODO-11 §45 (item: "Lane 5's claims: its pile" at line 2712)
 > **Quality reviewed:** 2026-12-13 | Codex 22x (1 plan, 12 round, 1 performance, 1 completion, 7 reconciliation, the last 3 closing passes after the cap) | 44 of 46 findings fixed, 2 moved to section 45; the last closing reconciliation clean on `1ce13639f`; the one performance pass read `06b4105ab` (its five findings fixed), and the later admission fixes were read by rounds 8 to 12 and the closing passes, not by a second performance pass (caps spent) | scope: N/A (lane tooling; no kernel, boot or UI surface)
 ## 41. Review follow-up: Temporary lanes 11 to 13 for focus-plan work, with strict pins
 

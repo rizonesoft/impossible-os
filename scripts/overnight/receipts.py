@@ -290,7 +290,7 @@ def _makeflags_vars() -> dict[str, str]:
     `--jobserver-auth=3,4`) is not one."""
     out: dict[str, str] = {}
     for env_key in ("GNUMAKEFLAGS", "MAKEFLAGS"):
-        for word in re.split(r"(?<!\\) +", os.environ.get(env_key, "")):  # parser-allow: make's escaping
+        for word in re.split(r"(?<!\\)\s+", os.environ.get(env_key, "")):  # parser-allow: make's escaping
             m = _MAKEFLAGS_VAR_RE.match(word.replace("\\ ", " "))
             if m:
                 out[m.group(1)] = m.group(2)
@@ -317,14 +317,19 @@ def _effective_make_vars(
     if not valid_names:
         return {}
     # Place $(info ...) inside the target recipe so it runs AFTER Makefile is fully parsed,
-    # expanding every variable (including recursive MAKEFLAGS and -e) without shell quoting.
-    # Also query $(origin ...) for required tools so an explicitly empty override (CC="", AS="",
-    # LD="") is distinguished from an undefined tool in a minimal Makefile.
+    # expanding every variable (including recursive MAKEFLAGS, tab-separated assignments, and
+    # -e/--env/--environment-overrides) without shell quoting or Python flag-parsing.
+    # Also query $(origin ...) for every requested variable and collect all `command line`
+    # overrides from GNU Make's $(.VARIABLES) so submake-differing defaults (e.g. OBJCOPY)
+    # cannot collide with the default configuration.
     eval_lines = ["__receipt_print_vars:\n"]
     for n in valid_names:
         eval_lines.append(f"\t$(info __RVAR__{n}=$({n}))\n")
-        if n in tool_defaults:
-            eval_lines.append(f"\t$(info __RORIG__{n}=$(origin {n}))\n")
+        eval_lines.append(f"\t$(info __RORIG__{n}=$(origin {n}))\n")
+    eval_lines.append(
+        "\t$(foreach v,$(.VARIABLES),$(if $(filter 2,$(words $(origin $(v)))),"
+        "$(info __REXT__$(v)|$(origin $(v))|$($(v))),))\n"
+    )
     eval_lines.append("\t@:\n")
     eval_arg = "".join(eval_lines)
     cmd = ["make", "-s", "-C", str(project), "-f", "Makefile", "--eval", eval_arg, "__receipt_print_vars"]
@@ -343,6 +348,7 @@ def _effective_make_vars(
         out = r.stdout or ""
     found: dict[str, str] = {}
     origins: dict[str, str] = {}
+    cmd_overrides: dict[str, str] = {}
     for line in out.splitlines():
         if line.startswith("__RVAR__"):
             k, sep, v = line[8:].partition("=")
@@ -350,8 +356,14 @@ def _effective_make_vars(
                 found[k] = v.strip()
         elif line.startswith("__RORIG__"):
             k, sep, v = line[9:].partition("=")
-            if sep and k in tool_defaults:
+            if sep and k in valid_names:
                 origins[k] = v.strip()
+        elif line.startswith("__REXT__"):
+            rest = line[8:]
+            vname, sep1, after = rest.partition("|")
+            orig, sep2, val = after.partition("|")
+            if sep1 and sep2 and orig.strip() == "command line" and vname not in _MAKE_NOT_CONFIG:
+                cmd_overrides[vname] = val.strip()
     for n in valid_names:
         if n in tool_defaults and not found.get(n):
             # Only apply default when Make reports the tool is undefined; an explicitly empty
@@ -362,30 +374,15 @@ def _effective_make_vars(
                 found[n] = ""
         else:
             found.setdefault(n, "")
+        if origins.get(n) == "environment override":
+            found[f"__env_override__{n}"] = found[n]
+    for vname, val in cmd_overrides.items():
+        found[f"__cmd_override__{vname}"] = val
     return found
 
 
 def _effective_make_tools(project: Path | None, *, ctx: ReceiptContext | None = None) -> dict[str, str] | None:
     return _effective_make_vars(project, ("CC", "AS", "LD"), ctx=ctx)
-
-
-def _makeflags_env_overrides() -> bool:
-    """Return True if inherited MAKEFLAGS/GNUMAKEFLAGS enables `-e` / `--environment-overrides`."""
-    for env_key in ("GNUMAKEFLAGS", "MAKEFLAGS"):
-        for word in re.split(r"(?<!\\) +", os.environ.get(env_key, "")):  # parser-allow: make's escaping
-            if not word:
-                continue
-            if word == "--":
-                break
-            if word == "--environment-overrides":
-                return True
-            if word.startswith("-") and not word.startswith("--") and "e" in word[1:]:
-                return True
-            # GNU Make encodes leading single-letter flags in MAKEFLAGS without a leading `-`
-            # (e.g. `MAKEFLAGS="re -- FOO=bar"`).
-            if "=" not in word and not word.startswith("-") and word.isalpha() and "e" in word:
-                return True
-    return False
 
 
 def _has_external_make_ref(
@@ -439,15 +436,13 @@ def build_config(project: Path, *, ctx: ReceiptContext | None = None) -> str | N
                 return None
 
     parts = [f"{name}={expanded.get(name, '')}" for name in all_names]
-    # Include external override presence and values explicitly: a MAKEFLAGS or `-e` override
-    # whose value happens to match the parent Makefile's default (e.g. `OBJCOPY=llvm-objcopy-19`)
-    # still overrides submakes with a different default (e.g. `src/boot/uefi/Makefile`'s `objcopy`).
-    for name in sorted(set(overrides) - _MAKE_NOT_CONFIG):
-        parts.append(f"makeflags_override_{name}={overrides[name]}")
-    if _makeflags_env_overrides():
-        for name in all_names:
-            if name in os.environ:
-                parts.append(f"env_override_{name}={os.environ[name]}")
+    # Include GNU Make's own `command line` and `environment override` origins so any external
+    # override (space- or tab-separated MAKEFLAGS, `-e`, `--env`, `--environment-overrides`)
+    # whose value matches the parent Makefile's default still differs when a submake defaults
+    # differently (e.g. `src/boot/uefi/Makefile`'s `OBJCOPY := objcopy`).
+    for key in sorted(expanded):
+        if key.startswith(("__cmd_override__", "__env_override__")):
+            parts.append(f"{key}={expanded[key]}")
     parts.append(
         f"effective_CC={expanded.get('CC', 'clang-19')} "
         f"effective_AS={expanded.get('AS', 'nasm')} "

@@ -1125,19 +1125,28 @@ def test_target_dependent_make_flag_and_empty_tool_overrides(
         monkeypatch.setenv("MAKEFLAGS", mf_val)
         assert receipts.build_config(REPO) is None, f"MAKEFLAGS={mf_val!r} did not fail closed"
     # Literal OBJCOPY override matching parent Makefile's default (`llvm-objcopy-19`) still
-    # overrides `src/boot/uefi/Makefile` (`OBJCOPY := objcopy`), so it must change the key.
+    # overrides `src/boot/uefi/Makefile` (`OBJCOPY := objcopy`), across space-separated MAKEFLAGS,
+    # tab-separated MAKEFLAGS (`--\tOBJCOPY=...`), `-e`, and abbreviated `--env`.
+    monkeypatch.delenv("MAKEFLAGS", raising=False)
+    monkeypatch.delenv("OBJCOPY", raising=False)
+    default_repo_key = receipts.build_input_key(REPO)
+    assert default_repo_key is not None
+    monkeypatch.setenv("MAKEFLAGS", "--\tOBJCOPY=llvm-objcopy-19")
+    tab_repo_key = receipts.build_input_key(REPO)
+    assert tab_repo_key is not None and tab_repo_key != default_repo_key
+    monkeypatch.setenv("MAKEFLAGS", "--env")
+    monkeypatch.setenv("OBJCOPY", "llvm-objcopy-19")
+    abbrev_env_key = receipts.build_input_key(REPO)
+    assert abbrev_env_key is not None and abbrev_env_key != default_repo_key
+    monkeypatch.setenv("MAKEFLAGS", "-e")
+    env_override_repo_cfg = receipts.build_config(REPO)
+    assert env_override_repo_cfg is not None
     monkeypatch.delenv("MAKEFLAGS", raising=False)
     monkeypatch.delenv("OBJCOPY", raising=False)
     default_repo_cfg = receipts.build_config(REPO)
-    assert default_repo_cfg is not None
+    assert env_override_repo_cfg != default_repo_cfg
     monkeypatch.setenv("MAKEFLAGS", "-- OBJCOPY=llvm-objcopy-19")
-    override_repo_cfg = receipts.build_config(REPO)
-    assert override_repo_cfg is not None and override_repo_cfg != default_repo_cfg
-    monkeypatch.setenv("MAKEFLAGS", "-e")
-    monkeypatch.setenv("OBJCOPY", "llvm-objcopy-19")
-    env_override_repo_cfg = receipts.build_config(REPO)
-    assert env_override_repo_cfg is not None and env_override_repo_cfg != default_repo_cfg
-    monkeypatch.delenv("OBJCOPY", raising=False)
+    assert receipts.build_config(REPO) != default_repo_cfg
     monkeypatch.setenv("MAKEFLAGS", "-e")
 
     # Restore USER_CFLAGS and verify explicitly empty CC, AS, LD each fail closed.
