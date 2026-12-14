@@ -391,19 +391,27 @@ def _mirror_tree(src_root: Path, dst_root: Path, exclude_rels: set[str],
     skip_top = {".git", "build"}
     skip_rel = {".claude/overnight", ".claude/worktrees"}
     prune_resolved = prune_dir.resolve() if prune_dir is not None else None
+    mirror_deadline = None
+    if deadline is not None:
+        now = time.monotonic()
+        if now >= deadline:
+            raise ContractError("brand_contract: extraction deadline exceeded while mirroring snapshot")
+        # Reserve 60% of remaining budget so synchronous TemporaryDirectory teardown on failure
+        # and downstream extraction steps always finish within the caller's shared deadline.
+        mirror_deadline = now + (deadline - now) * 0.4
     dst_root.mkdir(parents=True, exist_ok=True)
     stack = [(src_root, Path("."))]
     ops = 0
     while stack:
         cur_src, rel_dir = stack.pop()
-        if deadline is not None and time.monotonic() > deadline:
+        if mirror_deadline is not None and time.monotonic() > mirror_deadline:
             raise ContractError("brand_contract: extraction deadline exceeded while mirroring snapshot")
         cur_dst = dst_root if rel_dir == Path(".") else (dst_root / rel_dir)
         cur_dst.mkdir(parents=True, exist_ok=True)
         with os.scandir(cur_src) as it:
             for entry in it:
                 ops += 1
-                if deadline is not None and (ops & 63) == 0 and time.monotonic() > deadline:
+                if mirror_deadline is not None and (ops & 63) == 0 and time.monotonic() > mirror_deadline:
                     raise ContractError("brand_contract: extraction deadline exceeded while mirroring snapshot")
                 name = entry.name
                 rel_path = name if rel_dir == Path(".") else (rel_dir / name).as_posix()

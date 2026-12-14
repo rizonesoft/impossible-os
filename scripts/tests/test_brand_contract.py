@@ -1893,23 +1893,40 @@ class SubreaperShimReaper(unittest.TestCase):
             self.assertFalse((dst / "tmp/brand-contract-ext-worker1").exists())
             self.assertFalse((dst / "tmp/brand-contract-ext-worker2").exists())
 
-            # Large flat directory: deadline check inside os.scandir loop aborts well before finishing.
+            # Extraction-level deadline check: charge simulated time for BOTH symlink creation
+            # and TemporaryDirectory teardown (unlink) inside _compile_extractors, proving the
+            # caller receives ContractError within the shared deadline.
             flat_src = root / "flat_src"
             flat_src.mkdir()
-            for i in range(400):
+            (flat_src / "Makefile").write_text("GENERATED_HDRS := include/build_info.h\n")
+            for i in range(600):
                 (flat_src / f"f{i:04d}.h").write_text("")
-            flat_dst = root / "flat_dst"
-            ticks = [0.0]
+            sim_now = [0.0]
+            real_symlink = os.symlink
+            real_unlink = os.unlink
 
-            def fake_monotonic():
-                ticks[0] += 0.2
-                return ticks[0]
+            def timed_symlink(*args, **kwargs):
+                sim_now[0] += 0.001
+                return real_symlink(*args, **kwargs)
 
-            with mock.patch.object(bc.time, "monotonic", side_effect=fake_monotonic):
+            def timed_unlink(*args, **kwargs):
+                sim_now[0] += 0.0005
+                return real_unlink(*args, **kwargs)
+
+            fake_env = {
+                "HOST_CC": "cc", "OBJCOPY": "llvm-objcopy",
+                "GENERATED_HDRS": "include/build_info.h", "BUILD_DIR": "build",
+            }
+            budget = 0.25
+            tree = bc.Tree(flat_src, deadline=budget)
+            with mock.patch.object(bc, "_makefile_build_env", return_value=fake_env), \
+                 mock.patch.object(bc.time, "monotonic", side_effect=lambda: sim_now[0]), \
+                 mock.patch.object(os, "symlink", side_effect=timed_symlink), \
+                 mock.patch.object(os, "unlink", side_effect=timed_unlink):
                 with self.assertRaises(bc.ContractError) as ctx:
-                    bc._mirror_tree(flat_src, flat_dst, set(), deadline=0.5)
+                    bc._compile_extractors(tree)
             self.assertIn("deadline exceeded", str(ctx.exception))
-            self.assertLess(len(list(flat_dst.iterdir())), 200)
+            self.assertLessEqual(sim_now[0], budget)
 
 
 if __name__ == "__main__":
