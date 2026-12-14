@@ -212,7 +212,7 @@ def parse_findings(text):
 
 def findings_of(receipt):
     try:
-        return parse_findings(review_pin.read_final_response(review_pin.resolve_log(receipt.get("logFile"))))
+        return parse_findings(review_pin.read_final_response(review_pin.receipt_log(receipt)))
     except (OSError, review_pin.Refused):
         return []
 
@@ -221,7 +221,7 @@ def findings_strict(receipt):
     """The receipt's findings from a final response read to its end that declares its HIGHEST level; an
     unreadable, absent or cut response raises Indeterminate (no evidence is not a clean verdict)."""
     try:
-        text, cut = review_pin.read_final_response_complete(review_pin.resolve_log(receipt.get("logFile")))
+        text, cut = review_pin.read_final_response_complete(review_pin.receipt_log(receipt))
     except (OSError, review_pin.Refused) as exc:
         raise Indeterminate("the transcript of %s cannot be read: %s" % (receipt.get("jobId"), exc)) from exc
     if cut or not text.strip() or not review_pin.highest(text):
@@ -1360,7 +1360,7 @@ def rejected_lines(rows, todo, root, section=None):
         # Only the prompt, before the first heading, can hold the writer's `rejected:` lines: the transcript is
         # streamed and left at that heading, never read whole.
         try:
-            for line in review_pin._transcript_lines(review_pin.resolve_log(r.get("logFile"))):
+            for line in review_pin._transcript_lines(review_pin.receipt_log(r)):
                 if line.startswith("# ") or (_GATE_DEADLINE is not None and time.monotonic() >= _GATE_DEADLINE):
                     break
                 if REJECTED_RE.match(line):

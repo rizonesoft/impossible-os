@@ -23,14 +23,29 @@ review_prompt_first_line() {
 }
 
 # The designated TODO path token on the first line, or nothing.
-# Anchors on the first whitespace-delimited token containing `todo/` (whether or not it ends
-# with `.md`), so a malformed or whitespace-split first path (e.g. `todo/a b.md ... todo/other.md`
-# or `todo/a,b.md ... todo/other.md`) is returned as-is for canonical validation to reject instead
-# of skipping ahead to a later TODO reference. Only outer balanced wrappers and trailing sentence
-# punctuation (:,;) are stripped.
+# For marked prompts (`[review-kind: <kind>] <tok> ...`), inspects ONLY the designated token
+# immediately following the review-kind header and never searches later prose for a replacement
+# path: a malformed or whitespace-split first path (e.g. `todo /a.md ... todo/other.md`,
+# `todo/a b.md ... todo/other.md`, `todo/a,b.md ... todo/other.md`) is returned as-is for
+# canonical validation to reject, while non-path prose (e.g. `just some words`) returns empty so
+# the dispatcher refuses with "names its TODO and section on the first line".
 review_prompt_todo_path() {
-    local pat='(^|[[:space:]])([^[:space:]]*todo/[^[:space:]]*)' tok
-    if [[ "$1" =~ $pat ]]; then
+    local line="$1" tok="" hdr='^[[:space:]]*\[review-kind:[[:space:]]*[a-zA-Z-]+\][[:space:]]+([^[:space:]]+)'
+    if [[ "$line" =~ $hdr ]]; then
+        tok="${BASH_REMATCH[1]}"
+        while [[ "$tok" == "("* || "$tok" == '`'* || "$tok" == '"'* || "$tok" == "'"* ]]; do
+            tok="${tok:1}"
+        done
+        while [[ "$tok" == *")" || "$tok" == *'`' || "$tok" == *'"' || "$tok" == *"'" || "$tok" == *":" || "$tok" == *"," || "$tok" == *";" ]]; do
+            tok="${tok%?}"
+        done
+        if [[ "$tok" == todo* || "$tok" == *todo/* || "$tok" == *.md || "$tok" == *.md/* ]]; then
+            printf '%s' "$tok"
+        fi
+        return 0
+    fi
+    local pat='(^|[[:space:]])([^[:space:]]*todo/[^[:space:]]*)'
+    if [[ "$line" =~ $pat ]]; then
         tok="${BASH_REMATCH[2]}"
         while [[ "$tok" == "("* || "$tok" == '`'* || "$tok" == '"'* || "$tok" == "'"* ]]; do
             tok="${tok:1}"

@@ -668,6 +668,14 @@ def _located(e, root):
     return e
 
 
+def receipt_log(receipt, root=None, prefer=False):
+    """The transcript path of `receipt`, preserving its owning checkout (`_manifest_root`) when located."""
+    bound_root = root or (receipt.get("_manifest_root") if isinstance(receipt, dict) else None)
+    bound_prefer = prefer or bool(bound_root)
+    raw = receipt.get("logFile") if isinstance(receipt, dict) else receipt
+    return resolve_log(raw, bound_root, bound_prefer)
+
+
 def receipt_complete(receipt) -> bool:
     """Whether a manifest receipt is a checked, successful pass the commit gate credits: written by the
     dispatcher, checked, exit 0, naming its candidate, and, when the dispatcher publishes <log>.done after
@@ -677,7 +685,7 @@ def receipt_complete(receipt) -> bool:
             and receipt.get("rc") == 0 and isinstance(receipt.get("head"), str) and len(receipt["head"]) >= 7):
         return False
     root = receipt.get("_manifest_root")
-    log = resolve_log(receipt.get("logFile"), root, prefer=bool(root))
+    log = receipt_log(receipt)
     # The dispatcher writes done_file=true on every receipt and publishes the status after it. A receipt
     # with no such field is from the dispatcher before 2026-11-21, which published nothing after its
     # receipt: that row was its last word. Any other value is not a receipt this dispatcher wrote.
@@ -1028,7 +1036,7 @@ def _pending_success(receipt) -> bool:
     # wrapper's published result is younger than PENDING_RESERVE_SECS, so a broker that died before
     # publishing frees the slot within minutes, never hours (performance pass of section 77).
     try:
-        age = time.time() - os.path.getmtime(resolve_log(receipt.get("logFile")) + ".done")
+        age = time.time() - os.path.getmtime(receipt_log(receipt) + ".done")
     except (OSError, TypeError):
         return False
     if age > PENDING_RESERVE_SECS:
@@ -1127,7 +1135,7 @@ def fix_base(manifest, todo, section, kind, base=""):
     found = _newest(manifest, todo, section, _baseline_kinds(kind), "the fix range")
     if not found or not found.get("logFile"):
         return "", ""
-    log = resolve_log(found.get("logFile"))
+    log = receipt_log(found)
     if not log or not pathlib.Path(log).is_file():
         return "", ""
     try:

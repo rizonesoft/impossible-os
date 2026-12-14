@@ -148,6 +148,7 @@ def test_malformed_first_todo_does_not_skip_to_second_todo(tmp_path: Path):
     cases = (
         ("[review-kind: round] todo/a,b.md section 1 compare todo/other.md section 2", "todo/a,b.md"),
         ("[review-kind: round] todo/a b.md section 1 compare todo/other.md section 2", "todo/a"),
+        ("[review-kind: round] todo /a.md section 1 compare todo/other.md section 2", "todo"),
     )
     for line, want_tok in cases:
         r = subprocess.run(
@@ -156,12 +157,13 @@ def test_malformed_first_todo_does_not_skip_to_second_todo(tmp_path: Path):
         )
         assert r.stdout.strip() == want_tok
         assert r.returncode != 0
-    # Direct and broker dispatchers must refuse both comma-in-path and whitespace-split first TODOs.
+    # Direct and broker dispatchers must refuse comma-in-path and whitespace-split first TODOs (before or after /).
     env_dirs = _init_repo_with_worker(tmp_path)
     primary, worker, state = env_dirs["primary"], env_dirs["worker"], env_dirs["state"]
     for prompt in (
         cases[0][0],
         cases[1][0],
+        cases[2][0],
         "[review-kind: round] todo/a,b.md section 1",
     ):
         r_direct = subprocess.run(
@@ -183,7 +185,9 @@ def test_malformed_first_todo_does_not_skip_to_second_todo(tmp_path: Path):
         finally:
             os.close(r_fd)
             os.close(w_fd)
-        assert r_broker.returncode == 2 and "canonical" in r_broker.stderr
+        assert r_broker.returncode == 2 and (
+            "canonical" in r_broker.stderr or "first nonblank prompt line" in r_broker.stderr
+        ), r_broker.stderr
     assert not (worker / ".claude" / "overnight" / "reviews" / "manifest.jsonl").exists()
 
 
@@ -504,6 +508,27 @@ def test_missing_local_transcript_never_falls_back_to_old_or_reader_checkout(tmp
     manifest.write_text(json.dumps(row) + "\n", encoding="utf-8")
     assert review_pin.resolve_log(str(old_rev / fname), str(worker_root), prefer=True) == str(worker_rev / fname)
     assert review_pin.spent_passes(manifest, "todo/a.md", 1) == 0
+
+    # Creditable legacy receipt (no done_file) with missing worker transcript and matching reader transcript:
+    # findings_strict / cap_findings / fix_base must NEVER read the reader checkout's transcript.
+    legacy_fname = "20261214-040405-2-round-direct.out"
+    (reader_rev / legacy_fname).write_text(
+        "# Codex Adversarial Review\n\n- [high] P2: Reader finding (src/r.c:9)\n"
+        "  Recommendation: Wrong checkout.\nHIGHEST: P2\nTurn completed (rc=0)\n",
+        encoding="utf-8",
+    )
+    legacy_row = {
+        "ts": 1700000200, "kind": "round", "todo": "todo/a.md", "section": 2,
+        "jobId": "job-legacy-missing", "head": "b" * 40, "rc": 0, "pass_checked": True,
+        "highest": "P2", "route": "codex-dispatch.sh",
+        "logFile": str(old_rev / legacy_fname),
+    }
+    legacy_manifest = worker_rev / "manifest.jsonl"
+    legacy_manifest.write_text(json.dumps(legacy_row) + "\n", encoding="utf-8")
+    with pytest.raises(review_gates.Indeterminate):
+        review_spawn.cap_findings(legacy_manifest, "todo/a.md", 2)
+    base_head, base_log = review_pin.fix_base(legacy_manifest, "todo/a.md", 2, "round")
+    assert base_log != str(reader_rev / legacy_fname)
 
 
 def test_review_envelope_and_outage_check_and_legacy_gate_prefer_copied_checkout(tmp_path: Path, monkeypatch):
