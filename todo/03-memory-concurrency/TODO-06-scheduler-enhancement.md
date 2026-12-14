@@ -971,7 +971,68 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
   - Reconciled: updated line 318-320 above to match the 8-entry timestamp ring and §18 overflow tracking.
 - [/] The repaired WaitAny paths lack targeted regressions
   - P3, reconciliation pass at `2933ac113`, `src/kernel/test/test_sched.c:3840-3896`
-  - Runtime WaitAny duplicate-mutant, retirement-before-ack, and probe-preemption regressions await Orchestrator kernel-suite execution (tracked in §18).
+  - Deferred to §18 (unimplemented WaitAny duplicate-mutant, retirement-before-ack, successor-held-list, and probe-preemption regressions explicitly tracked in §18).
+
+- [/] Retirement reverses the safe-reference result and strands live mutants
+  - P1, reconciliation pass at `aab0d4e85`, `src/kernel/sched/sched.c:827-842`
+  - Reconciled: fixed `ObReferenceObjectSafe(body) == 0` in `sched_thread_cleanup_wait_state()` (`src/kernel/sched/sched.c:832`) so live OB-backed mutants are pinned and abandoned while dying objects are skipped without dereferencing; runtime regressions tracked in §18.
+- [/] Forced retirement releases filesystem locks during incomplete metadata updates
+  - P1, reconciliation pass at `aab0d4e85`, `src/kernel/sched/sched.c:828-840`
+  - Deferred to §18 (`[settled]`; safe-point termination deferral + separation of kernel critical regions from user mutants, also linked to §15).
+- [/] Mutant release uses an unpinned object across final close
+  - P1, reconciliation pass at `aab0d4e85`, `src/kernel/nt/nt_sync.c:368-383`
+  - Deferred to §18 (`[settled]`; atomic typed handle lookup + pin across `sync_lookup` consumers).
+- [/] Cancellation can discard a detached last close
+  - P1, reconciliation pass at `aab0d4e85`, `src/kernel/ob/handle_table.c:365-390`
+  - Deferred to §18 (`[settled]`; Watcher directive reverted deferred/synchronous close prototype).
+- [/] Interrupted process cleanup cannot resume
+  - P1, reconciliation pass at `aab0d4e85`, `src/kernel/sched/task.c:4983-5008`
+  - Deferred to §18 (`[settled]`; durable cleanup owner + blocking completion events).
+- [/] Essential workqueue termination strands storage recovery
+  - P1, reconciliation pass at `aab0d4e85`, `src/kernel/sched/syscall.c:1138-1156`
+  - Deferred to §18 (`[settled]`; essential kernel worker protection).
+- [/] Remote termination can lose or duplicate reap submission
+  - P1, reconciliation pass at `aab0d4e85`, `src/kernel/sched/task.c:4786-4807`
+  - Deferred to §18 (`[settled]`; atomic death publication + reap submission).
+- [/] Suspension can strand a filesystem mutex owner
+  - P1, reconciliation pass at `aab0d4e85`, `src/kernel/nt/nt_process.c:489-504`
+  - Deferred to §18 (`[settled]`; kernel-only suspension exclusion separate from user NT mutants).
+- [/] Blocking file operations retain unpinned objects
+  - P1, reconciliation pass at `aab0d4e85`, `src/kernel/nt/nt_syscall.c:256-265`
+  - Deferred to §18 (`[settled]`; atomic `FILE_OBJECT` + pipe/VFS resource pinning).
+- [/] Completion-event lookup races final close
+  - P1, reconciliation pass at `aab0d4e85`, `src/kernel/nt/nt_sync.c:194-204`
+  - Deferred to §18 (`[settled]`; atomic handle lookup + event pin in `nt_io_completion_begin`).
+- [/] Cancellation abandons pending I/O completion
+  - P1, reconciliation pass at `aab0d4e85`, `src/kernel/nt/nt_syscall.c:908-936`
+  - Deferred to §18 (`[settled]`; thread-registered active I/O completion + bounce-buffer ownership).
+- [/] Pipe shutdown leaves additional waiters asleep
+  - P1, reconciliation pass at `aab0d4e85`, `src/kernel/ipc/pipe.c:396-404`
+  - Deferred to §18 (`[settled]`; persistent pipe shutdown + atomic waiter registration + broadcast wake).
+- [/] Competing readers can underflow the pipe count at EOF
+  - P1, reconciliation pass at `aab0d4e85`, `src/kernel/ipc/pipe.c:363-372`
+  - Deferred to §18 (`[settled]`; post-wake pipe lock recheck of count and endpoint state).
+- [/] Thread join can miss its only exit notification
+  - P1, reconciliation pass at `aab0d4e85`, `src/kernel/sched/task.c:6108-6140`
+  - Owned by §15 (`thread_join`/`thread_exit` wait/wake transaction locking).
+- [/] Semaphore history overflow erases timely permits
+  - P2, reconciliation pass at `aab0d4e85`, `src/kernel/sched/semaphore.c:60-66`
+  - Deferred to §18 (`[settled]`; unbounded distinct-timestamp batch history).
+- [/] Ready WaitAll loses FIFO ownership to younger contenders
+  - P2, reconciliation pass at `aab0d4e85`, `src/kernel/sched/mutex.c:775-813`
+  - Deferred to §18 (`[settled]`; `WaitAll` FIFO reservation with PI accounting and cancellation-safe release).
+- [/] Shutdown permits a write into a full pipe
+  - P2, reconciliation pass at `aab0d4e85`, `src/kernel/ipc/pipe.c:303-317`
+  - Deferred to §18 (`[settled]`; post-wake capacity + reader-open recheck under pipe lock).
+- [/] Concurrent final closes can skip delete-on-close
+  - P2, reconciliation pass at `aab0d4e85`, `src/kernel/fs/vfs.c:739-756`
+  - Deferred to §18 (`[settled]`; `src/kernel/fs/vfs.c` is outside §1 lease).
+- [/] The reconciliation record claims successful held-mutant pinning
+  - P3, reconciliation pass at `aab0d4e85`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:921-923`
+  - Reconciled: fixed `ObReferenceObjectSafe(body) == 0` in `src/kernel/sched/sched.c:832`; runtime verification tracked in §18.
+- [/] Missing WaitAny regressions are recorded as awaiting execution
+  - P3, reconciliation pass at `aab0d4e85`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:972-974`
+  - Reconciled: updated line 972-974 above and added explicit unimplemented WaitAny + held-mutant retirement regression checklist item in §18.
 
 ## 2. Dynamic Priority Aging
 
@@ -1344,6 +1405,7 @@ Deferred-close (`sys_wq`) and synchronous `cancel_disable` prototypes attempted 
 - [ ] Add `WaitAll` FIFO reservation with PI accounting and cancellation-safe release, plus unbounded semaphore permit-batch history (>8 distinct timestamps)
 - [ ] Program earliest pending `KeSetTimerNs` hardware deadline for sub-tick short waits (after `§8` / `02-kernel-core/TODO-08 §23`)
 - [ ] Add runtime regressions: paused real last-close + sibling termination, self-owned kill-on-close reap, high-priority reaper, per-thread waitpid, suspended NT mutant, concurrent delete-on-close
+- [ ] Add runtime regressions: blocked WaitAny duplicate-mutant normal/abandoned handoff, remote retirement before ack, successor held-list, failed-probe preemption, live/mixed/dying mutant retirement refs
 
 ---
 
