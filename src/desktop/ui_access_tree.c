@@ -1192,6 +1192,7 @@ static uia_drain_waiter_t *uia_finish_provider_cb_locked(int prov_idx, uia_activ
         p->in_flight--;
 
     if (p->in_flight == 0u) {
+        int32_t wh = p->window_handle;
         if (p->deferred_remove) {
             p->active = 0u;
             p->retiring = 0u;
@@ -1201,6 +1202,7 @@ static uia_drain_waiter_t *uia_finish_provider_cb_locked(int prov_idx, uia_activ
             p->range_fn = (ui_text_surface_range_fn)0;
             p->ctx = (void *)0;
             p->reg_gen = 0u;
+            ui_access_mark_dirty(wh);
         } else if (p->pending_replace) {
             p->fn = p->pending_fn;
             p->range_fn = (ui_text_surface_range_fn)0;
@@ -1210,6 +1212,7 @@ static uia_drain_waiter_t *uia_finish_provider_cb_locked(int prov_idx, uia_activ
             p->pending_fn = (ui_text_surface_provider_fn)0;
             p->pending_ctx = (void *)0;
             p->retiring = 0u;
+            ui_access_mark_dirty(wh);
         }
         wake_list = p->waiters;
         p->waiters = (uia_drain_waiter_t *)0;
@@ -1822,52 +1825,26 @@ void ui_access_test_reset(void)
 
 /* ---- Text-surface provider registration (with callback-safe deferred retirement) ---- */
 
-static int uia_is_any_callback_locked(KIRQL caller_irql)
+static uint32_t uia_caller_active_cb_mask_locked(KIRQL caller_irql)
 {
     uint32_t cpu;
     struct thread *cur;
     uia_active_cb_t *cb;
-
-    if (caller_irql >= DISPATCH_LEVEL)
-        return 0;
-    cpu = smp_cpu_id();
-    cur = thread_current();
-    for (cb = s_uia->active_cbs; cb; cb = cb->next) {
-        if (cb->cpu == cpu) {
-            if (cb->thread != (struct thread *)0) {
-                if (cur == cb->thread)
-                    return 1;
-            } else {
-                return 1;
-            }
-        }
-    }
-    return 0;
-}
-
-static int uia_is_self_callback_locked(int slot, KIRQL caller_irql)
-{
-    uint32_t cpu;
-    struct thread *cur;
-    uia_active_cb_t *cb;
+    uint32_t mask = 0u;
 
     /* Nested interrupts (>= DISPATCH_LEVEL at entry, sampled BEFORE spin_lock_irqsave)
      * or APs never impersonate a callback thread. */
     if (caller_irql >= DISPATCH_LEVEL)
-        return 0;
+        return 0u;
     cpu = smp_cpu_id();
     cur = thread_current();
     for (cb = s_uia->active_cbs; cb; cb = cb->next) {
-        if (cb->slot == (int32_t)slot && cb->cpu == cpu) {
-            if (cb->thread != (struct thread *)0) {
-                if (cur == cb->thread)
-                    return 1;
-            } else {
-                return 1;
-            }
+        if (cb->cpu == cpu && cb->slot >= 0 && cb->slot < (int32_t)UI_ACCESS_MAX_TEXT_PROVIDERS) {
+            if (cb->thread == (struct thread *)0 || cur == cb->thread)
+                mask |= (1u << (uint32_t)cb->slot);
         }
     }
-    return 0;
+    return mask;
 }
 
 static int uia_can_block_wait(KIRQL caller_irql)
@@ -1913,8 +1890,9 @@ int ui_access_register_text_provider(int32_t window_handle, uint32_t window_gen,
         if (replace_slot >= 0) {
             uia_text_provider_t *p = &s_uia->text_providers[replace_slot];
             if (p->in_flight > 0u) {
+                uint32_t cb_mask = uia_caller_active_cb_mask_locked(caller_irql);
                 /* Callback-context self-replacement: defer swap ONLY for the executing context. */
-                if (uia_is_self_callback_locked(replace_slot, caller_irql)) {
+                if ((cb_mask & (1u << (uint32_t)replace_slot)) != 0u) {
                     p->retiring = 1u;
                     p->deferred_remove = 0u;
                     p->pending_replace = 1u;
@@ -1922,12 +1900,11 @@ int ui_access_register_text_provider(int32_t window_handle, uint32_t window_gen,
                     p->pending_ctx = ctx;
                     p->pending_reg_gen = uia_alloc_prov_gen_locked();
                     spin_unlock_irqrestore(&s_uia_lock, flags);
-                    ui_access_mark_dirty(window_handle);
                     return UI_ACCESS_OK;
                 }
                 /* Reject cross-provider blocking replacement from inside another active
                  * callback before mutating target state (prevents A<->B wait cycles). */
-                if (uia_is_any_callback_locked(caller_irql)) {
+                if (cb_mask != 0u) {
                     spin_unlock_irqrestore(&s_uia_lock, flags);
                     return UI_ACCESS_ERR_INVALID;
                 }
@@ -2120,44 +2097,38 @@ int ui_access_unregister_text_provider(int32_t window_handle, uint32_t window_ge
         int need_wait = 0;
 
         spin_lock_irqsave(&s_uia_lock, &flags);
-        /* Pre-check before mutating any slot: reject cross-provider blocking teardown
-         * from inside another active callback to prevent mutual A<->B deadlock cycles. */
-        if (uia_is_any_callback_locked(caller_irql)) {
+        {
+            uint32_t cb_mask = uia_caller_active_cb_mask_locked(caller_irql);
             for (i = 0; i < UI_ACCESS_MAX_TEXT_PROVIDERS; i++) {
                 uia_text_provider_t *p = &s_uia->text_providers[i];
                 if (p->active && p->window_handle == window_handle &&
-                    (window_gen == 0u || p->window_gen == window_gen) &&
-                    p->in_flight > 0u &&
-                    !uia_is_self_callback_locked((int)i, caller_irql)) {
-                    spin_unlock_irqrestore(&s_uia_lock, flags);
-                    return UI_ACCESS_ERR_INVALID;
-                }
-            }
-        }
-        for (i = 0; i < UI_ACCESS_MAX_TEXT_PROVIDERS; i++) {
-            uia_text_provider_t *p = &s_uia->text_providers[i];
-            if (p->active && p->window_handle == window_handle &&
-                (window_gen == 0u || p->window_gen == window_gen)) {
-                p->retiring = 1u;
-                p->pending_replace = 0u;
-                if (p->in_flight > 0u) {
-                    p->deferred_remove = 1u;
-                    if (!uia_is_self_callback_locked((int)i, caller_irql) && !need_wait) {
-                        need_wait = 1;
-                        atomic_set(&waiter.done, 0);
-                        waiter.use_ev = can_block ? 1u : 0u;
-                        if (can_block)
-                            event_init(&waiter.ev, "uia_unreg_wait", EVENT_MANUAL_RESET, 0);
-                        waiter.next = p->waiters;
-                        p->waiters = &waiter;
+                    (window_gen == 0u || p->window_gen == window_gen)) {
+                    p->retiring = 1u;
+                    p->pending_replace = 0u;
+                    if (p->in_flight > 0u) {
+                        p->deferred_remove = 1u;
+                        /* Never block from inside ANY active provider callback (neither self
+                         * nor cross-provider, preventing A<->B mutual teardown deadlocks):
+                         * deferred_remove retires and frees the slot cleanly when in_flight hits 0. */
+                        if (cb_mask == 0u && !need_wait) {
+                            need_wait = 1;
+                            atomic_set(&waiter.done, 0);
+                            waiter.use_ev = can_block ? 1u : 0u;
+                            if (can_block)
+                                event_init(&waiter.ev, "uia_unreg_wait", EVENT_MANUAL_RESET, 0);
+                            waiter.next = p->waiters;
+                            p->waiters = &waiter;
+                        }
+                    } else {
+                        p->active = 0u;
+                        p->retiring = 0u;
+                        p->deferred_remove = 0u;
+                        p->fn = (ui_text_surface_provider_fn)0;
+                        p->range_fn = (ui_text_surface_range_fn)0;
+                        p->ctx = (void *)0;
+                        p->reg_gen = 0u;
+                        ui_access_mark_dirty(window_handle);
                     }
-                } else {
-                    p->active = 0u;
-                    p->retiring = 0u;
-                    p->deferred_remove = 0u;
-                    p->fn = (ui_text_surface_provider_fn)0;
-                    p->ctx = (void *)0;
-                    p->reg_gen = 0u;
                 }
             }
         }
