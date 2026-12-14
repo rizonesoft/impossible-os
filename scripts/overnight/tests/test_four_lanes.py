@@ -2458,6 +2458,7 @@ def test_switching_between_claude_campaign_and_four_gemini_lanes(four_repo, tmp_
         "scripts/run.sh", "scripts/lane.sh", "scripts/lane_bus.py", "scripts/lanes.py",
         "scripts/review_pin.py", "scripts/agy-hook-bridge.py", "scripts/overnight/run-common.sh",
         "scripts/overnight/heartbeat.sh", "scripts/overnight/lane-heartbeat.sh",
+        "scripts/overnight/integrate.py", "scripts/mechanics.py", "scripts/overnight/verify_tier.py",
     ):
         shutil.copy(REPO / rel, primary / rel)
         (primary / rel).chmod(0o755)
