@@ -255,9 +255,12 @@ int terminal_open(void)
                                       WM_DEFAULT_FLAGS);
     if (new_handle < 0) {
         if (!term_session_active && term_handle < 0) {
-            __atomic_store_n(&term_open_failed, 1, __ATOMIC_RELEASE);
-            term_reset_input_session();
-            keyboard_console_clear();
+            int entering_degraded =
+                (__atomic_exchange_n(&term_open_failed, 1, __ATOMIC_ACQ_REL) == 0);
+            if (entering_degraded && !term_has_live_shell()) {
+                term_reset_input_session();
+                keyboard_console_clear();
+            }
         }
         klog(LOG_ERROR, "TERM", "Failed to create window");
         return -1;

@@ -3002,6 +3002,31 @@ static void test_input_terminal_launch_and_reap_lifecycle(void)
 
         wm_destroy_window(h_app);
 
+        /* Failed retry while fallback shell is alive: consume a prefix ('d'),
+         * leave a suffix pending in kb_buf ('i') and queued ('r' + Enter),
+         * force another creation failure, and verify the complete suffix
+         * remains intact with the same session generation. */
+        keyboard_inject_scancode(0x20u); /* 'd' */
+        keyboard_inject_scancode(0x17u); /* 'i' */
+        (void)input_drain_key_events();
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)(uint8_t)'d',
+                       "fallback shell consumes 'd' prefix before failed retry");
+        keyboard_inject_scancode(0x13u); /* 'r' still queued */
+        keyboard_inject_scancode(0x1Cu); /* Enter still queued */
+        s_mock_term_fail_create = 1;
+        TEST_ASSERT_EQ((uint64_t)(int64_t)terminal_launch_from_desktop(), (uint64_t)(int64_t)-1,
+                       "repeated terminal_open() failure returns -1");
+        s_mock_term_fail_create = 0;
+        (void)input_drain_key_events();
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)(uint8_t)'i',
+                       "failed retry preserves unread kb_buf suffix 'i'");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)(uint8_t)'r',
+                       "failed retry preserves queued suffix 'r'");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)(uint8_t)'\n',
+                       "failed retry preserves queued Enter");
+        TEST_ASSERT_EQ((uint64_t)(uint8_t)keyboard_trygetchar(), (uint64_t)0,
+                       "console ring empty after complete original line");
+
         /* Degraded-to-window handover: leave an unread fallback byte in kb_buf
          * (while cmd.exe also holds a partially consumed line), then recover
          * via terminal_launch_from_desktop(). Verify kb_buf is cleared (no

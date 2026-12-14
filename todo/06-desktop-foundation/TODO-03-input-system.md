@@ -137,6 +137,10 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
   - P2, plan pass at `4109d0c70`, `src/kernel/drivers/keyboard.c:322-326`
   - Implemented: `struct queued_key_event` records `captured_live`, and `input_reclaim_stale_terminal_events()` preserves stale non-terminal events only when `captured_live || ctrl_has_focused_control(target_window)`, reclaiming incidental Welcome-focused boot events; tested in `test_input_key_event_queue_and_dispatch()`.
 
+- [/] [plan] Failed terminal retries desynchronize an existing fallback shell
+  - P2, plan pass at `1ae4d6caf`, `src/desktop/terminal.c:256-261`
+  - Implemented: `terminal_open()` resets the input session and clears `kb_buffer` only on initial entry into degraded mode (`term_open_failed` 0->1 and `!term_has_live_shell()`), preserving session generation and pending console/queued suffix on failed retries; tested in `test_input_terminal_launch_and_reap_lifecycle()`.
+
 ## 3. Focus Model and Tab Navigation
 Tab key cycles focus between controls within the focused window.
 
