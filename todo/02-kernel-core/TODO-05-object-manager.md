@@ -178,6 +178,8 @@ The handle table maps opaque `HANDLE` integer values to (object pointer + grante
 
 - [ ] **Give `HANDLE_TABLE` an owning-task back-pointer** so `ObpAllocateHandle` charges `total_handles_created` to the table owner, not `task_current()` (cross-process `NtDuplicateObject` mis-attributes; §14). Lands with the item-17 lock pass.
 - [ ] **Push `RLIMIT_NOFILE` into `handle_table.handle_limit` under the table lock** (encodings invert; `quota_policy_effective_handle_limit()` reconciles READ-only); item-17 lock pass. -> XREF: `TODO-25-kernel-resource-accounting-quotas.md §8`
+- [ ] A failed NtCreateFile closes the handle it delivered under the table lock, by slot and object together, so a sibling's close-and-reuse of the number is never closed; item-17 lock pass
+  - `src/kernel/nt/nt_syscall.c` frees the number unchecked (02-kernel-core/TODO-12 section 44, round P2); an object check is not enough without the lock. `nt_syscall.c` was leased by lane-11 when this was found.
 
 > [!WARNING]
 > **Handle-table lock contract (from the 2026-06-21 Codex design review -- implement `ObpReferenceObjectByHandle` to THIS spec, a naive "lock everything" deadlocks):**

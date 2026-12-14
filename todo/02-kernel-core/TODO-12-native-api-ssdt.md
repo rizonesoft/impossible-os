@@ -2415,6 +2415,16 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [x] Fragmented directory walks repeatedly read the same FAT sectors (fixed: eight walk-local FAT sector slots, `fat32_own_fat_entry`; `test_fat32_replace_walk_alternating_fat_sectors`)
   - P2, plan pass at `3c567700f`, `src/kernel/fs/fat32/fat32_dir.c:1737-1748`
   - Recommendation: Retain previously visited FAT sectors across nonconsecutive references for the duration of the ownership walk. Add an alternating-sector fragmented directory fixture with a fully dirty cache and assert the device-read count against distinct FAT sectors.
+- [x] An ATA write or flush completes only with BSY and DRQ both clear, after the 400 ns settle; ERR or DF still fails at once (`ata_command_result`; stale-DRQ cases in `test_ata_command_result_reads_errors`; round P1)
+- [x] The round P1 on a lookup's node slot reused before the VFS claims it stays with its owner: 05-storage-filesystems/TODO-04 section 23 (item: "A lookup reserves the slot it returns under the volume lock")
+- [x] A recovery that leaves a chain unpublished keeps the volume marked for repair, so no clean marker covers it (`needs_repair`; `test_fat32_fsck_unrecovered_chain_stays_marked`; round P2)
+- [x] The scanned free count is installed before the recovery, whose allocations keep it exact (`test_fat32_fsck_recovers_lost_chains`; round P2)
+- [x] A recovered file covers its whole chain up to 4 GiB - 1 bytes (`fsck_recovered_size`; `test_fat32_fsck_recovered_size_caps_at_max`; round P2)
+- [x] The ownership walk keeps every distinct FAT sector it read, up to the 4096 a legal directory reaches (`fat32_own_fat_entry`; nine-sector cycle in `test_fat32_replace_walk_alternating_fat_sectors`; round P2)
+- [x] The round P2 on a failed create closing a reused handle number is filed in its owner: 02-kernel-core/TODO-05 section 3 (item: "A failed NtCreateFile closes the handle it delivered under the table lock")
+- [x] The round's other findings are filed with their owners
+  - Concurrent final close (P2): 05-storage-filesystems/TODO-04 section 22 (item: "One final closer").
+  - ATA interleave test (P3): 04-drivers-hardware/TODO-13 section 3 (item: "An ATA transaction test runs through a fake register backend").
 
 ## 45. FAT32 chain trust: one repair rule and checked successors
 

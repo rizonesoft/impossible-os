@@ -1727,33 +1727,116 @@ out:
  * another entry naming the file's first cluster (a cross-link, whose chain a
  * replace must not free). 0 found (*sector_out, *off_out set), -1 not found,
  * unreadable or ambiguous. */
-/* The FAT sectors an ownership walk has read, kept for the walk: a fragmented
- * directory alternates between a few FAT sectors, and with every cache slot
- * dirty each read would go to the device again. Round-robin replacement. */
-#define FAT32_OWN_FAT_SLOTS 8u
+/* The FAT sectors an ownership walk has read, kept for the whole walk: a
+ * fragmented directory can cycle through any number of FAT sectors, and with
+ * every cache slot dirty each re-read would go to the device. The first
+ * eight live in one kmalloc'd block; past them a hash over sector numbers and
+ * runs of 64 sectors are taken from the PMM. A directory holds at most 65536
+ * entries (2 MiB), so a legal walk reads at most 4096 distinct FAT sectors;
+ * past that bound, or without memory, a sector is simply read again. */
+#define FAT32_OWN_FAT_SLOTS   8u
+#define FAT32_OWN_FAT_MAX     4096u
+#define FAT32_OWN_FAT_RUN     64u                       /* sectors per run: 8 pages */
+#define FAT32_OWN_FAT_HASH    8192u                     /* power of two, twice the bound */
+#define FAT32_OWN_FAT_HPAGES  ((FAT32_OWN_FAT_HASH * 6u + 4095u) / 4096u)
 struct fat32_own_fat {
     uint8_t *buf;                          /* FAT32_OWN_FAT_SLOTS * 512 bytes */
     uint32_t sector[FAT32_OWN_FAT_SLOTS];
-    uint32_t used, victim;
+    uint32_t used;                         /* sectors kept, all stores */
+    uint32_t *hkey;                        /* sector + 1, 0 = empty; then uint16 slots */
+    uint16_t *hslot;
+    uint8_t *run[FAT32_OWN_FAT_MAX / FAT32_OWN_FAT_RUN];
+    uint8_t scratch[512];                  /* a sector read past the bound */
 };
+
+static uint8_t *fat32_own_fat_slot(struct fat32_own_fat *of, uint32_t i)
+{
+    if (i < FAT32_OWN_FAT_SLOTS)
+        return of->buf + i * 512u;
+    i -= FAT32_OWN_FAT_SLOTS;
+    return of->run[i / FAT32_OWN_FAT_RUN] + (i % FAT32_OWN_FAT_RUN) * 512u;
+}
+
+static void fat32_own_fat_free(struct fat32_own_fat *of)
+{
+    uint32_t r;
+
+    for (r = 0; r < FAT32_OWN_FAT_MAX / FAT32_OWN_FAT_RUN; r++)
+        if (of->run[r])
+            pmm_free_run(of->run[r], FAT32_OWN_FAT_RUN / 8u);
+    if (of->hkey)
+        pmm_free_run(of->hkey, FAT32_OWN_FAT_HPAGES);
+    kfree(of->buf);
+}
 
 static int fat32_own_fat_entry(struct fat32_volume *vol, struct fat32_own_fat *of,
                                uint32_t cluster, uint32_t *out)
 {
-    uint32_t fs = vol->bpb.first_fat_sector + (cluster * 4u) / 512u, i;
-    uint8_t *slot;
+    uint32_t fs = vol->bpb.first_fat_sector + (cluster * 4u) / 512u, i, h = 0;
+    uint8_t *slot = 0;
 
-    for (i = 0; i < of->used; i++)
-        if (of->sector[i] == fs)
-            break;
-    if (i == of->used) {
-        i = (of->used < FAT32_OWN_FAT_SLOTS) ? of->used++ : of->victim++ % FAT32_OWN_FAT_SLOTS;
-        of->sector[i] = 0;   /* no FAT sector is sector 0: a failed read matches nothing */
-        if (fat32_read_sector(vol, fs, of->buf + i * 512u) != 0)
-            return -1;
-        of->sector[i] = fs;
+    if (of->hkey) {
+        for (h = (fs * 2654435761u) & (FAT32_OWN_FAT_HASH - 1u); of->hkey[h];
+             h = (h + 1u) & (FAT32_OWN_FAT_HASH - 1u))
+            if (of->hkey[h] == fs + 1u) {
+                slot = fat32_own_fat_slot(of, of->hslot[h]);
+                break;
+            }
+    } else {
+        for (i = 0; i < of->used; i++)
+            if (of->sector[i] == fs) {
+                slot = fat32_own_fat_slot(of, i);
+                break;
+            }
     }
-    slot = of->buf + i * 512u;
+    if (!slot) {
+        uint32_t k = of->used;
+
+        if (k == FAT32_OWN_FAT_SLOTS && !of->hkey) {
+            /* The ninth distinct sector: move the eight into a hash. */
+            of->hkey = (uint32_t *)pmm_alloc_run(FAT32_OWN_FAT_HPAGES);
+            if (of->hkey) {
+                __builtin_memset(of->hkey, 0, FAT32_OWN_FAT_HPAGES * 4096u);
+                of->hslot = (uint16_t *)(of->hkey + FAT32_OWN_FAT_HASH);
+                for (i = 0; i < FAT32_OWN_FAT_SLOTS; i++) {
+                    uint32_t q = (of->sector[i] * 2654435761u) & (FAT32_OWN_FAT_HASH - 1u);
+
+                    while (of->hkey[q])
+                        q = (q + 1u) & (FAT32_OWN_FAT_HASH - 1u);
+                    of->hkey[q] = of->sector[i] + 1u;
+                    of->hslot[q] = (uint16_t)i;
+                }
+                for (h = (fs * 2654435761u) & (FAT32_OWN_FAT_HASH - 1u); of->hkey[h];
+                     h = (h + 1u) & (FAT32_OWN_FAT_HASH - 1u))
+                    ;
+            }
+        }
+        if (k < FAT32_OWN_FAT_SLOTS) {
+            slot = fat32_own_fat_slot(of, k);
+        } else if (of->hkey && k < FAT32_OWN_FAT_MAX) {
+            uint32_t r = (k - FAT32_OWN_FAT_SLOTS) / FAT32_OWN_FAT_RUN;
+
+            if (!of->run[r])
+                of->run[r] = (uint8_t *)pmm_alloc_run(FAT32_OWN_FAT_RUN / 8u);
+            if (of->run[r])
+                slot = fat32_own_fat_slot(of, k);
+        }
+        if (!slot) {                       /* past the bound or no memory */
+            if (fat32_read_sector(vol, fs, of->scratch) != 0)
+                return -1;
+            *out = *(const uint32_t *)&of->scratch[(cluster * 4u) % 512u] & 0x0FFFFFFF;
+            return 0;
+        }
+        if (fat32_read_sector(vol, fs, slot) != 0)
+            return -1;                     /* not kept: a failed read matches nothing */
+        if (k < FAT32_OWN_FAT_SLOTS)
+            of->sector[k] = fs;
+        if (of->hkey) {
+            of->hkey[h] = fs + 1u;
+            of->hslot[h] = (uint16_t)k;
+        }
+        of->used = k + 1u;
+    }
     *out = *(const uint32_t *)&slot[(cluster * 4u) % 512u] & 0x0FFFFFFF;
     return 0;
 }
@@ -1767,7 +1850,7 @@ static int fat32_find_own_entry(struct fat32_volume *vol, struct fat32_file *f, 
     struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
     uint32_t found_sector = 0, found_off = 0, found_dc = 0, found_di = 0;
     int names = 0, matches = 0, rc = -1;
-    struct fat32_own_fat of = { 0 };
+    struct fat32_own_fat *of;
     uint8_t *run;
 
     /* Always the whole directory, never the recorded place alone: a replace
@@ -1783,8 +1866,15 @@ static int fat32_find_own_entry(struct fat32_volume *vol, struct fat32_file *f, 
     run = (uint8_t *)kmalloc(FAT32_OWN_WALK_SECTORS * 512u);
     if (!run)
         return -1;
-    of.buf = (uint8_t *)kmalloc(FAT32_OWN_FAT_SLOTS * 512u);
-    if (!of.buf) {
+    of = (struct fat32_own_fat *)kmalloc(sizeof(*of));
+    if (!of) {
+        kfree(run);
+        return -1;
+    }
+    __builtin_memset(of, 0, sizeof(*of));
+    of->buf = (uint8_t *)kmalloc(FAT32_OWN_FAT_SLOTS * 512u);
+    if (!of->buf) {
+        kfree(of);
         kfree(run);
         return -1;
     }
@@ -1798,7 +1888,7 @@ static int fat32_find_own_entry(struct fat32_volume *vol, struct fat32_file *f, 
          * error past the first fails the walk only if the directory does
          * not end before it. */
         for (;;) {
-            if (fat32_own_fat_entry(vol, &of, dc, &next) != 0) {
+            if (fat32_own_fat_entry(vol, of, dc, &next) != 0) {
                 chain_err = 1;
                 break;
             }
@@ -1870,7 +1960,8 @@ walked:
     *off_out = found_off;
     rc = 0;
 out:
-    kfree(of.buf);
+    fat32_own_fat_free(of);
+    kfree(of);
     kfree(run);
     return rc;
 }

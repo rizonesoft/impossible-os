@@ -6368,8 +6368,59 @@ static void test_fat32_fsck_recovers_lost_chains(void)
     TEST_ASSERT_EQ(fx_first_cluster(&loc), 700u, "starts where it was entered");
     TEST_ASSERT_EQ(fat32_get_fat_entry(fx.vol, 501u), 0x0FFFFFFFu, "a lost cluster is not freed");
     TEST_ASSERT_EQ(fat32_get_fat_entry(fx.vol, 701u) >= FAT32_EOC, 1, "the cycle ends where it closed");
+    TEST_ASSERT_EQ(fx.vol->fsinfo_count_exact, 1, "the free count stays exact");
+    TEST_ASSERT_EQ(fx.vol->fsinfo_free_count, fat32_count_free_clusters(fx.vol),
+                   "and counts the clusters the recovery directory took");
+    TEST_ASSERT_EQ(fx.vol->needs_repair, 0, "a complete recovery leaves nothing for the next repair");
     TEST_ASSERT_EQ(fat32_fsck(fx.vol, 0), 0, "and the volume reads clean");
     fx_close(&fx);
+}
+
+/* A lost chain the repair cannot publish (here a full volume: the root's one
+ * cluster is full and every other cluster is lost or bad, so FOUND.000 has
+ * nowhere to go) stays allocated, and the volume stays marked for repair, so
+ * no clean marker is written over it and the next mount tries again. */
+static void test_fat32_fsck_unrecovered_chain_stays_marked(void)
+{
+    struct fx_volume fx;
+    struct fat32_dir_entry *de;
+    uint32_t *fat1, *fat2, c, e, max;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on disk");
+    scache_invalidate(fx.vol);
+    de = (struct fat32_dir_entry *)(fx.disk + (uint64_t)cluster_to_sector(fx.vol, FX_ROOT_CLUSTER) * 512u);
+    for (e = 0; e < 512u / sizeof(*de); e++) {
+        memset(&de[e], 0, sizeof(de[e]));
+        memcpy(de[e].name, "R00     TXT", 11);
+        de[e].name[1] = (uint8_t)('0' + e / 10u);
+        de[e].name[2] = (uint8_t)('0' + e % 10u);
+        de[e].attr = FAT32_ATTR_ARCHIVE;
+    }
+    fat1 = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    fat2 = fat1 + FX_FAT_SECTORS * 128u;
+    max = (fx.vol->bpb.total_sectors - fx.vol->bpb.first_data_sector) / fx.vol->bpb.sectors_per_cluster + 2u;
+    for (c = 3; c < max; c++)
+        if (fat1[c] == 0u) {
+            fat1[c] = (c == 500u) ? 0x0FFFFFFFu : FAT32_BAD;
+            fat2[c] = fat1[c];
+        }
+    fx_cold(&fx);
+    TEST_ASSERT_EQ(fat32_fsck(fx.vol, 1), 0, "the volume still mounts");
+    TEST_ASSERT_EQ(fx.vol->needs_repair, 1, "an unrecovered chain leaves the volume marked for repair");
+    TEST_ASSERT_EQ(fat32_get_fat_entry(fx.vol, 500u), 0x0FFFFFFFu, "and the chain allocated");
+    fx_close(&fx);
+}
+
+/* The recovered file covers the whole chain up to the largest FAT32 size:
+ * a 4 GiB chain of 512-byte clusters keeps all 4,294,967,295 bytes. */
+static void test_fat32_fsck_recovered_size_caps_at_max(void)
+{
+    TEST_ASSERT_EQ(fsck_recovered_size(3u, 512u), 1536u, "a short chain is its clusters");
+    TEST_ASSERT_EQ(fsck_recovered_size(8388608u, 512u), 0xFFFFFFFFu,
+                   "a 4 GiB chain keeps the largest file size, not one cluster less");
+    TEST_ASSERT_EQ(fsck_recovered_size(0xFFFFFFFFu, 65536u), 0xFFFFFFFFu, "and never wraps");
 }
 
 /* A torn replacement write that leaves an entry naming a free cluster: the
@@ -7246,39 +7297,41 @@ static void test_fat32_replace_walk_reads_fat_once_dirty_cache(void)
     fx_close(&fx);
 }
 
-/* A fragmented directory whose chain alternates between two FAT sectors: with
- * every cache slot dirty the ownership walk still reads each of them once. */
+/* A fragmented directory whose chain cycles three times through nine FAT
+ * sectors: with every cache slot dirty the ownership walk still reads each
+ * FAT sector once, however many it cycles through. */
 static void test_fat32_replace_walk_alternating_fat_sectors(void)
 {
-    static const uint32_t chain[9] = { 2u, 130u, 3u, 131u, 4u, 132u, 5u, 133u, 6u };
     struct fx_volume fx;
     struct fat32_file root;
     struct vfs_node *n;
     uint32_t *fat;
-    uint32_t c, e, made = 0;
+    uint32_t c, e, made = 0, chain[27];
 
     TEST_ASSERT_EQ(fx_open_sized(&fx, FX_SECTORS, 1u), 0, "fixture volume of one-sector clusters");
     if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    for (c = 0; c < 27u; c++)                     /* FAT sector c % 9, in turn */
+        chain[c] = 2u + (c % 9u) * 128u + c / 9u;
     fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
-    for (c = 0; c < 9u; c++) {
+    for (c = 0; c < 27u; c++) {
         uint32_t cl = chain[c];
         struct fat32_dir_entry *de = (struct fat32_dir_entry *)
             (fx.disk + (uint64_t)cluster_to_sector(fx.vol, cl) * 512u);
 
         memset(de, 0, 512u);
-        for (e = 0; e < 512u / sizeof(*de) && made < 130u; e++, made++) {
+        for (e = 0; e < 512u / sizeof(*de) && made < 431u; e++, made++) {
             memcpy(de[e].name, "F000    TXT", 11);
             de[e].name[1] = (uint8_t)('0' + made / 100u);
             de[e].name[2] = (uint8_t)('0' + made / 10u % 10u);
             de[e].name[3] = (uint8_t)('0' + made % 10u);
             de[e].attr = FAT32_ATTR_ARCHIVE;
         }
-        fat[cl] = (c + 1u < 9u) ? chain[c + 1u] : 0x0FFFFFFFu;
+        fat[cl] = (c + 1u < 27u) ? chain[c + 1u] : 0x0FFFFFFFu;
     }
     fx_cold(&fx);
     fx_root_dir(&fx, &root);
     n = fx_populated(&fx, &root, "h.txt", FAT32_ATTR_HIDDEN);
-    TEST_ASSERT(n != NULL, "a populated hidden file after nine fragmented directory clusters");
+    TEST_ASSERT(n != NULL, "a populated hidden file after 27 fragmented directory clusters");
     if (n) {
         static uint8_t junk[512];
         uint32_t i;
@@ -7286,13 +7339,13 @@ static void test_fat32_replace_walk_alternating_fat_sectors(void)
         scache_flush(fx.vol);
         scache_invalidate(fx.vol);
         for (i = 0; i < SCACHE_SLOTS; i++)
-            TEST_ASSERT_EQ(fat32_write_sector(fx.vol, cluster_to_sector(fx.vol, 1000u + i), junk), 0,
+            TEST_ASSERT_EQ(fat32_write_sector(fx.vol, cluster_to_sector(fx.vol, 3000u + i), junk), 0,
                            "a cache slot waits dirty");
         fx.watch_lo = fx.vol->bpb.first_fat_sector;
-        fx.watch_hi = fx.watch_lo + 2u;
+        fx.watch_hi = fx.watch_lo + 9u;
         fx.watch_calls = 0;
         TEST_ASSERT_EQ(n->ops->replace(n, FAT32_ATTR_HIDDEN), 0, "the replace empties the file");
-        TEST_ASSERT(fx.watch_calls <= 4u, "reading each of the two FAT sectors once in the walk");
+        TEST_ASSERT(fx.watch_calls <= 11u, "reading each of the nine FAT sectors once in the walk");
         fx.watch_hi = 0;
         fx_cold(&fx);
         TEST_ASSERT_EQ(fx_attr_of(&fx, "h.txt"), (uint8_t)(FAT32_ATTR_HIDDEN | FAT32_ATTR_ARCHIVE),
@@ -8417,6 +8470,10 @@ void test_register_fat32(void)
                             test_fat32_fsck_recovers_lost_chains, TEST_CAT_FS);
     test_suite_register_cat("FAT32: fsck keeps a torn entry's original chain",
                             test_fat32_fsck_torn_first_cluster_keeps_data, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: fsck keeps an unrecovered chain marked for repair",
+                            test_fat32_fsck_unrecovered_chain_stays_marked, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: fsck recovered size caps at 4 GiB - 1",
+                            test_fat32_fsck_recovered_size_caps_at_max, TEST_CAT_FS);
     test_suite_register_cat("FAT32: fsck compare stops on an unreadable sector",
                             test_fat32_fsck_compare_stops_on_unreadable, TEST_CAT_FS);
     test_suite_register_cat("FAT32: alias tails come from one walk of the directory",

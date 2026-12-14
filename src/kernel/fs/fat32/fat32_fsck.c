@@ -674,34 +674,47 @@ static uint32_t fsck_salvage_chain(struct fat32_volume *vol, uint8_t *visited, c
     }
 }
 
+/* A recovered chain's file size: the whole chain, capped at the largest
+ * size a FAT32 entry holds, so a 4 GiB chain keeps every byte a file could. */
+uint32_t fsck_recovered_size(uint32_t clusters, uint32_t cluster_bytes)
+{
+    uint64_t b = (uint64_t)clusters * cluster_bytes;
+
+    return b > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)b;
+}
+
 /* chkdsk's recovery of lost clusters: each lost chain becomes a file
  * FOUND.NNN\FILENNNN.CHK instead of free space, so data a torn directory
  * write orphaned (a replaced entry whose old chain no entry names any more)
  * can still be read back. The lost set is taken before anything is created,
  * so the clusters the recovery directory itself takes are never mistaken for
  * lost ones. A chain that cannot be published stays allocated: space is lost
- * until the next repair, never data. Returns -1 only when a FAT write failed. */
+ * until the next repair, never data. Returns 0 when every lost chain was
+ * recovered, 1 when some stay allocated unrecovered (no memory, an
+ * unreadable FAT sector, no room for the entry), -1 when a FAT write failed. */
 static int fsck_salvage_lost(struct fat32_volume *vol, uint8_t *visited, uint32_t max_cluster,
                              uint32_t bitset_pages)
 {
     uint32_t bpc = vol->bpb.sectors_per_cluster * 512u;
     uint32_t c, v, n, files = 0, kept = 0, found_dir = 0;
     uint8_t *lost, *pointed;
-    int fat_failed = 0, no_dir = 0, pass;
+    int fat_failed = 0, no_dir = 0, unread = 0, pass;
     char name[16];
 
     lost = (uint8_t *)pmm_alloc_run(2u * bitset_pages);
     if (!lost) {
         klog(LOG_WARN, "fsck", "no memory to recover lost chains; they stay allocated");
-        return 0;
+        return 1;
     }
     pointed = lost + (size_t)bitset_pages * 4096u;
     __builtin_memset(lost, 0, (size_t)bitset_pages * 2u * 4096u);
     for (c = 2; c < max_cluster; c++) {
         if (bitset_test(visited, c))
             continue;
-        if (fat32_read_fat_entry(vol, c, &v) != 0)
+        if (fat32_read_fat_entry(vol, c, &v) != 0) {
+            unread = 1;
             goto out;   /* unreadable: recover nothing, free nothing */
+        }
         if (v == FAT32_FREE || (v >= FAT32_RESERVED_LO && v <= FAT32_BAD))
             continue;
         bitset_set(lost, c);
@@ -742,8 +755,7 @@ static int fsck_salvage_lost(struct fat32_volume *vol, uint8_t *visited, uint32_
             snprintf(name, sizeof(name), "FILE%04u.CHK", (unsigned)files);
             if (no_dir || files > 9999u ||
                 fat32_create_file_chain_vol(vol, found_dir, name, c,
-                                            n > 0xFFFFFFFFu / bpc ? (0xFFFFFFFFu / bpc) * bpc
-                                                                  : n * bpc) != 0) {
+                                            fsck_recovered_size(n, bpc)) != 0) {
                 kept++;
                 continue;
             }
@@ -757,7 +769,9 @@ static int fsck_salvage_lost(struct fat32_volume *vol, uint8_t *visited, uint32_
         fat_failed = 1;
 out:
     pmm_free_run((void *)lost, 2u * bitset_pages);
-    return fat_failed ? -1 : 0;
+    if (fat_failed)
+        return -1;
+    return (kept || unread) ? 1 : 0;
 }
 
 int fat32_fsck(struct fat32_volume *vol, int fix)
@@ -886,19 +900,29 @@ int fat32_fsck(struct fat32_volume *vol, int fix)
     /* A lost chain may be the only copy of a file's data (a torn entry write
      * leaves the old chain named by nothing): repair recovers it to a file,
      * as chkdsk does, and frees nothing. A failed FAT write fails the mount. */
-    if (fix && !traversal_failed && lost_clusters &&
-        fsck_salvage_lost(vol, visited, max_cluster, bitset_pages) != 0) {
-        repair_failed = 1;
-        count_exact = 0;
-    }
-
     /* This pass read every FAT entry: its count is the volume's free count,
      * so the mount (and the next query) need not scan the FAT again. A read
-     * or a free that failed leaves the count unknown. */
+     * that failed leaves the count unknown. It is installed before the
+     * recovery below, whose allocations then keep it exact. */
     vol->fsinfo_free_count = count_exact ? free_counted : FSINFO_UNKNOWN;
     vol->fsinfo_count_exact = count_exact;
     if (vol->fsinfo_valid)
         vol->fsinfo_dirty = 1;
+
+    if (fix && !traversal_failed && lost_clusters) {
+        int sr = fsck_salvage_lost(vol, visited, max_cluster, bitset_pages);
+
+        if (sr < 0) {
+            repair_failed = 1;
+            vol->fsinfo_free_count = FSINFO_UNKNOWN;
+            vol->fsinfo_count_exact = 0;
+        } else if (sr > 0) {
+            /* The volume mounts, but stays marked for repair: no clean
+             * marker is written over a chain no file names yet, so the
+             * next mount's repair tries again. */
+            vol->needs_repair = 1;
+        }
+    }
 
     /* Free the bitset */
     {

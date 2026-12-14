@@ -434,7 +434,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | Done | Section       | Deliverable                                                                                          | Needs      | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ---------- | ----: |
 | [ ]  | `D05 T04 §24` | FAT32 rename recovery when an entry write does not land                                              | none       |     3 |
-| [/]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                                           | none       |    33 |
+| [/]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                                           | none       |    41 |
 | [ ]  | `D05 T04 §23` | A FAT32 node found by lookup stays that file until the VFS claims it                                 | none       |     6 |
 | [ ]  | `D02 T12 §45` | FAT32 chain trust: one repair rule and checked successors                                            | none       |     4 |
 | [ ]  | `D02 T12 §46` | FAT32 write-path performance: growth, gaps and first clusters                                        | none       |    13 |
@@ -450,7 +450,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D02 T12 §3`  | INT 0x2E Compatibility Path                                                                          | none       |     7 |
 | [ ]  | `D02 T12 §6`  | NtCreateFile / NtOpenFile / NtClose / NtReadFile / NtWriteFile                                       | none       |    16 |
 | [ ]  | `D02 T05 §1`  | OBJECT_HEADER and OBJECT_TYPE Infrastructure                                                         | none       |     8 |
-| [ ]  | `D02 T05 §3`  | Per-Process Handle Table                                                                             | none       |    15 |
+| [ ]  | `D02 T05 §3`  | Per-Process Handle Table                                                                             | none       |    16 |
 | [ ]  | `D02 T15 §4`  | ACCESS_TOKEN Object                                                                                  | none       |    18 |
 | [ ]  | `D02 T05 §9`  | NtClose / NtDuplicateObject / NtQueryObject                                                          | none       |     8 |
 | [ ]  | `D02 T12 §14` | Registry Syscalls (Core CRUD)                                                                        | none       |    13 |
@@ -1803,7 +1803,7 @@ With the kernel model and its memory and locking rules in place, the hardware co
 | [ ]  | `D04 T12 §9`  | Touchpad Control Panel (`mouse.cpl` Touchpad Tab)              | none  |     6 |
 | [ ]  | `D04 T13 §1`  | Storage Driver Capability Matrix                               | none  |     3 |
 | [ ]  | `D04 T13 §2`  | AHCI/SATA Parity Completion                                    | none  |     3 |
-| [ ]  | `D04 T13 §3`  | ATA/ATAPI and Optical Media                                    | none  |     4 |
+| [ ]  | `D04 T13 §3`  | ATA/ATAPI and Optical Media                                    | none  |     5 |
 | [ ]  | `D04 T14 §1`  | License Tracking                                               | none  |     8 |
 | [ ]  | `D04 T14 §2`  | Intel e1000 Module                                             | none  |    12 |
 | [ ]  | `D04 T14 §3`  | VirtIO-net Module                                              | none  |     9 |

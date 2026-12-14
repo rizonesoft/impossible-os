@@ -135,10 +135,17 @@ int ata_command_result(uint8_t (*read_status)(void))
     uint32_t timeout = 100000;
     uint8_t status;
 
+    /* Done is BSY and DRQ both clear: a device still asking for data (DRQ)
+     * has not finished the command, whatever its error bits say yet. An
+     * error or fault with BSY clear ends it at once. */
     do {
         status = read_status();
-        if (!(status & ATA_SR_BSY))
-            return (status & (ATA_SR_ERR | ATA_SR_DF)) ? -1 : 0;
+        if (!(status & ATA_SR_BSY)) {
+            if (status & (ATA_SR_ERR | ATA_SR_DF))
+                return -1;
+            if (!(status & ATA_SR_DRQ))
+                return 0;
+        }
     } while (--timeout);
     return -1;  /* timed out */
 }
@@ -416,10 +423,14 @@ static int ata_write_sectors_locked(uint32_t lba, uint8_t count, const void *buf
     }
 
     /* The write must have ended without error before its flush is asked
-     * for, and the flush must too: BSY clearing alone is not success. */
+     * for, and the flush must too: BSY clearing alone is not success. The
+     * 400 ns settle after the last data word and after each command issue
+     * lets the device raise BSY before its status is read as final. */
+    ata_delay();
     if (ata_command_result(ata_read_status) != 0)
         return -1;
     outb(ATA_COMMAND, ATA_CMD_CACHE_FLUSH);
+    ata_delay();
     return ata_command_result(ata_read_status);
 }
 
@@ -432,6 +443,7 @@ static int ata_flush_locked(void)
     outb(ATA_DRIVE_HEAD, 0xE0);  /* master, LBA mode */
     ata_delay();
     outb(ATA_COMMAND, ATA_CMD_CACHE_FLUSH);
+    ata_delay();
     return ata_command_result(ata_read_status);
 }
 

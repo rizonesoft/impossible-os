@@ -976,6 +976,8 @@ static void test_ata_command_result_reads_errors(void)
     static const uint8_t err[] = { 0x80, 0x51 };            /* BSY, DRDY|DSC|ERR */
     static const uint8_t fault[] = { 0x70 };                /* DRDY|DF|DSC */
     static const uint8_t stuck[] = { 0x80 };                /* BSY forever */
+    static const uint8_t drq[] = { 0x58, 0x58, 0x50 };      /* DRDY|DSC|DRQ twice, then done */
+    static const uint8_t drq_err[] = { 0x58, 0x51 };        /* still in the data phase, then ERR */
     const struct blkdev *ata = blkdev_get("ata0");
 
     TEST_ASSERT_EQ(ata_fake_result(ok, 3), 0, "a command that ends clean succeeds");
@@ -983,6 +985,9 @@ static void test_ata_command_result_reads_errors(void)
     TEST_ASSERT_EQ(ata_fake_result(err, 2), -1, "a command that ends with ERR fails");
     TEST_ASSERT_EQ(ata_fake_result(fault, 1), -1, "a drive fault fails");
     TEST_ASSERT_EQ(ata_fake_result(stuck, 1), -1, "a drive that stays busy times out");
+    TEST_ASSERT_EQ(ata_fake_result(drq, 3), 0, "a drive still asking for data has not finished");
+    TEST_ASSERT_EQ(ata_fake_pos, 3u, "the command ends once DRQ clears");
+    TEST_ASSERT_EQ(ata_fake_result(drq_err, 2), -1, "an error after the data phase fails the command");
     if (!ata)
         TEST_SKIP("no ata0 disk on this machine");
     else
