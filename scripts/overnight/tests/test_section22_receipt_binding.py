@@ -1251,16 +1251,18 @@ def test_capped_handoff_transfers_spiral_stop_obligations_to_main_stamp_gate(tmp
 
 
 def test_oversized_newline_free_manifest_refused_in_linear_time(tmp_path: Path, monkeypatch):
-    """A multi-megabyte newline-free damaged manifest line must be refused promptly with BusError
-    in bounded memory rather than quadratic buffer concatenation."""
+    """A multi-megabyte newline-free damaged manifest line must be refused promptly with bounded
+    memory across handoff validation, worker _section_jobs, and main's import scan."""
     env = _init_repo_with_worker(tmp_path)
-    primary, worker = env["primary"], env["worker"]
+    primary, worker, state = env["primary"], env["worker"], env["state"]
+    shutil.copy2(REPO / ".conclave" / "reviewers.toml", primary / ".conclave" / "reviewers.toml")
     todo = "todo/02-kernel-core/TODO-01-sched.md"
     base_sha = _git(worker, "rev-parse", "HEAD").stdout.strip()
     reviews = worker / review_pin.REVIEWS_TAIL
     reviews.mkdir(parents=True, exist_ok=True)
     manifest = reviews / "manifest.jsonl"
-    manifest.write_bytes(b"{" + (b"a" * (8 * 1024 * 1024)))
+    oversized = b"{" + (b"a" * (8 * 1024 * 1024))
+    manifest.write_bytes(oversized)
 
     monkeypatch.setattr(review_pin, "REPO", primary)
     monkeypatch.setattr(lane_bus, "_load_review_pin", lambda: review_pin)
@@ -1268,3 +1270,50 @@ def test_oversized_newline_free_manifest_refused_in_linear_time(tmp_path: Path, 
     with pytest.raises(lane_bus.BusError, match="oversized line"):
         lane_bus._validate_astra_receipts(worker, todo, 1, base_sha, base_sha, ["job-x"])
     assert time.monotonic() - t0 < 0.5
+
+    # Worker manifest scan during import (_section_jobs) also refuses promptly.
+    t1 = time.monotonic()
+    with pytest.raises(lane_bus.BusError, match="oversized line"):
+        lane_bus._section_jobs(manifest, todo, "1", review_pin)
+    assert time.monotonic() - t1 < 0.5
+
+    # Main manifest scan during integrate-import refuses promptly with BusManifestDamage (exit 65).
+    assert _bus(primary, state, "claim-section", "lane-1", "--todo", todo, "--section", "1", "--paths", "src/a.c").returncode == 0
+    (worker / "src" / "a.c").write_text("int a(void) { return 55; }\n", encoding="utf-8")
+    _git(worker, "add", "src/a.c")
+    _git(worker, "commit", "-qm", "oversized main test")
+    head = _git(worker, "rev-parse", "HEAD").stdout.strip()
+    idx_tree = lane_bus._clean_index_name(worker, head)
+    clean_rows = [
+        _write_receipt(reviews, name="p.out", todo=todo, section=1, kind="plan",
+                       head=base_sha, base=base_sha, body="HIGHEST: none\n", job_id="job-om-p"),
+        {**_write_receipt(reviews, name="r.out", todo=todo, section=1, kind="round",
+                          head=head, base=base_sha, body="HIGHEST: none\n", job_id="job-om-r"),
+         "index_tree": idx_tree, "worktree_sha256": review_pin.CLEAN_WORKTREE},
+        {**_write_receipt(reviews, name="f.out", todo=todo, section=1, kind="performance",
+                          head=head, base=base_sha, body="HIGHEST: none\n", job_id="job-om-f"),
+         "index_tree": idx_tree, "worktree_sha256": review_pin.CLEAN_WORKTREE},
+        {**_write_receipt(reviews, name="c.out", todo=todo, section=1, kind="completion",
+                          head=head, base=base_sha, body="HIGHEST: none\nCOMPLETION: complete\n", job_id="job-om-c"),
+         "index_tree": idx_tree, "worktree_sha256": review_pin.CLEAN_WORKTREE},
+    ]
+    manifest.write_text("\n".join(json.dumps(r) for r in clean_rows) + "\n", encoding="utf-8")
+    ho = _bus(
+        primary, state, "handoff", "lane-1", "--base", base_sha, "--head", head,
+        "--astra-receipts", ",".join(r["jobId"] for r in clean_rows), "--summary", "om test",
+        cwd=worker,
+    )
+    assert ho.returncode == 0, ho.stderr + ho.stdout
+    handoffs_file = state / "impossible-os" / "lanes" / "bus" / "handoffs.json"
+    hid = next(iter(json.loads(handoffs_file.read_text(encoding="utf-8"))["handoffs"]))
+    assert _bus(primary, state, "integrate-begin", hid).returncode == 0
+    _git(primary, "cherry-pick", head)
+    picked = _git(primary, "rev-parse", "HEAD").stdout.strip()
+    assert _bus(primary, state, "integrate-record", hid, "--shas", picked).returncode == 0
+    main_rev = primary / review_pin.REVIEWS_TAIL
+    main_rev.mkdir(parents=True, exist_ok=True)
+    (main_rev / "manifest.jsonl").write_bytes(oversized)
+    t2 = time.monotonic()
+    imp = _bus(primary, state, "integrate-import", hid)
+    assert imp.returncode == 65 and "oversized line" in (imp.stderr + imp.stdout), imp.stderr + imp.stdout
+    assert time.monotonic() - t2 < 2.0

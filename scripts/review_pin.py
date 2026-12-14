@@ -1219,8 +1219,6 @@ def section_is_deep(pin, manifest, todo, section, changed_paths=()):
     receipt of it records `deep` (the dispatcher writes it on every pass) or that effort tier (a later pass may
     change only non-deep files, and the commit gate, which has no changed paths, reads the receipts)."""
     import json
-    if pin.get("effort") is not None and changed_paths and tier_for(pin, changed_paths) == DEEP_TIER:
-        return True
 
     def _decoded():
         for line in _newest_first(manifest):

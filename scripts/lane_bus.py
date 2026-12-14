@@ -4007,6 +4007,85 @@ def cmd_expand_lease(args: argparse.Namespace, repo_root: Path) -> int:
     return 0
 
 
+MAX_MANIFEST_LINE = 1 << 20
+
+
+def _iter_bounded_manifest_lines(
+    stream,
+    manifest: Path,
+    *,
+    max_line: int = MAX_MANIFEST_LINE,
+    require_full_size: bool = False,
+    oversized_cls=BusError,
+):
+    """Yield raw LF-delimited byte lines from an unbuffered binary regular-file stream in O(n) time
+    and O(max_line) memory. Rejects any single record exceeding `max_line` before materializing it.
+    When `require_full_size` is True, reads exactly the initial `fstat` byte range and raises BusRetry
+    if EOF arrives early."""
+    if require_full_size:
+        try:
+            initial_size = os.fstat(stream.fileno()).st_size
+        except OSError as exc:
+            raise BusRetry(f"cannot stat Astra review manifest {manifest} ({exc}); retry handoff")
+    else:
+        initial_size = None
+    bytes_read = 0
+    parts: list[bytes] = []
+    parts_len = 0
+    while True:
+        if initial_size is not None:
+            if bytes_read >= initial_size:
+                break
+            to_read = min(65536, initial_size - bytes_read)
+        else:
+            to_read = 65536
+        chunk = stream.read(to_read)
+        if not chunk:
+            if initial_size is not None and bytes_read < initial_size:
+                raise BusRetry(
+                    f"Astra review manifest {manifest} shrank during capture "
+                    f"({bytes_read} < {initial_size} bytes); retry handoff"
+                )
+            break
+        bytes_read += len(chunk)
+        pos = 0
+        n = len(chunk)
+        while pos < n:
+            nl = chunk.find(b"\n", pos)
+            if nl < 0:
+                frag = chunk[pos:]
+                parts_len += len(frag)
+                if parts_len > max_line:
+                    raise oversized_cls(
+                        f"Astra review manifest {manifest} has an oversized line "
+                        f"(>{max_line} bytes); repair or truncate the damaged line"
+                    )
+                parts.append(frag)
+                break
+            seg = chunk[pos:nl + 1]
+            if parts:
+                if parts_len + len(seg) > max_line:
+                    raise oversized_cls(
+                        f"Astra review manifest {manifest} has an oversized line "
+                        f"(>{max_line} bytes); repair or truncate the damaged line"
+                    )
+                parts.append(seg)
+                raw_line = b"".join(parts)
+                parts.clear()
+                parts_len = 0
+            else:
+                if len(seg) > max_line:
+                    raise oversized_cls(
+                        f"Astra review manifest {manifest} has an oversized line "
+                        f"(>{max_line} bytes); repair or truncate the damaged line"
+                    )
+                raw_line = seg
+            yield raw_line
+            pos = nl + 1
+    if parts:
+        yield b"".join(parts)
+
+
 def _open_regular_read(path: Path, label: str, *, binary: bool = False, buffering: int = -1):
     """Open `path` for reading with O_NOFOLLOW|O_NONBLOCK and S_ISREG validation so a FIFO/symlink
     never hangs a locked handoff or import. Returns None when the path does not exist."""
@@ -4098,59 +4177,11 @@ def _validate_astra_receipts(
         if jid and (jid in named_ids or section_jobs.ours(obj)):
             by_job[jid] = obj
 
-    MAX_MANIFEST_LINE = 1 << 20
     with stream:
-        try:
-            initial_size = os.fstat(stream.fileno()).st_size
-        except OSError as exc:
-            raise BusRetry(f"cannot stat Astra review manifest {manifest} ({exc}); retry handoff")
-        bytes_read = 0
-        parts: list[bytes] = []
-        parts_len = 0
-        while bytes_read < initial_size:
-            chunk = stream.read(min(65536, initial_size - bytes_read))
-            if not chunk:
-                raise BusRetry(
-                    f"Astra review manifest {manifest} shrank during capture "
-                    f"({bytes_read} < {initial_size} bytes); retry handoff"
-                )
-            bytes_read += len(chunk)
-            pos = 0
-            n = len(chunk)
-            while pos < n:
-                nl = chunk.find(b"\n", pos)
-                if nl < 0:
-                    frag = chunk[pos:]
-                    parts_len += len(frag)
-                    if parts_len > MAX_MANIFEST_LINE:
-                        raise BusError(
-                            f"Astra review manifest {manifest} has an oversized line "
-                            f"(>{MAX_MANIFEST_LINE} bytes); repair or truncate the damaged line"
-                        )
-                    parts.append(frag)
-                    break
-                seg = chunk[pos:nl + 1]
-                if parts:
-                    if parts_len + len(seg) > MAX_MANIFEST_LINE:
-                        raise BusError(
-                            f"Astra review manifest {manifest} has an oversized line "
-                            f"(>{MAX_MANIFEST_LINE} bytes); repair or truncate the damaged line"
-                        )
-                    parts.append(seg)
-                    raw_line = b"".join(parts)
-                    parts.clear()
-                    parts_len = 0
-                else:
-                    if len(seg) > MAX_MANIFEST_LINE:
-                        raise BusError(
-                            f"Astra review manifest {manifest} has an oversized line "
-                            f"(>{MAX_MANIFEST_LINE} bytes); repair or truncate the damaged line"
-                        )
-                    raw_line = seg
-                _consume_manifest_line(raw_line)
-                pos = nl + 1
-        if parts:
-            _consume_manifest_line(b"".join(parts))
+        for raw_line in _iter_bounded_manifest_lines(
+            stream, manifest, require_full_size=True, oversized_cls=BusError,
+        ):
+            _consume_manifest_line(raw_line)
     section_rows = [e for e in section_entries if isinstance(e, dict)]
     start_memo: list[str] = []
 
@@ -7073,11 +7104,15 @@ def _section_jobs(manifest: Path, todo: str, section: str, review_pin) -> tuple[
     its pass, less the attempts it refused before their review read anything; the count of unreadable lines
     that may be such a pass). A broker's registration is not a result: its dispatcher has yet to take the
     section lock, and once a handoff is made the dispatcher refuses a worker's pass there (review-admit)."""
-    fh = _open_regular_read(manifest, "review manifest", binary=True)
+    fh = _open_regular_read(manifest, "review manifest", binary=True, buffering=0)
     if fh is None:
         return [], 0
     with fh:
-        return _section_jobs_in((raw_b.decode("utf-8", errors="replace") for raw_b in fh), todo, section, review_pin)
+        lines = (
+            raw_b.decode("utf-8", errors="replace")
+            for raw_b in _iter_bounded_manifest_lines(fh, manifest, oversized_cls=BusError)
+        )
+        return _section_jobs_in(lines, todo, section, review_pin)
 
 
 def _section_jobs_in(lines, todo: str, section: str, review_pin) -> tuple[list[str], int]:
@@ -7349,8 +7384,17 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
     refused: set[str] = set()
     key = review_pin.section_key(section)
     with contextlib.ExitStack() as stack:
-        fh = _open_regular_read(manifest, f"handoff {hid}:")
-        stream = stack.enter_context(fh) if fh is not None else ()
+        fh = _open_regular_read(manifest, f"handoff {hid}:", binary=True, buffering=0)
+        stream = (
+            (
+                raw_b.decode("utf-8", errors="replace")
+                for raw_b in _iter_bounded_manifest_lines(
+                    stack.enter_context(fh), manifest, oversized_cls=BusManifestDamage,
+                )
+            )
+            if fh is not None
+            else ()
+        )
         for lineno, raw in enumerate(stream, 1):
             try:
                 obj = json.loads(raw)
@@ -7453,7 +7497,7 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
                         written += n
                 finally:
                     os.close(afd)
-            _import_stops(review_pin, manifest, handoff.get("stop_lines"))
+            _import_stops(review_pin, manifest, handoff.get("stop_lines"), timeout=0.0)
             live = hdata["handoffs"].get(hid) or {}
             if live.get("defer_reason") or live.get("defer_detail"):
                 live.pop("defer_reason", None)
@@ -7510,7 +7554,7 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
     return 0
 
 
-def _import_stops(review_pin, manifest: Path, stop_lines) -> None:
+def _import_stops(review_pin, manifest: Path, stop_lines, *, timeout: float = 1.0) -> None:
     """Append the spiral stops a handoff carried to main's stop ledger, each once: main's stamp gate reads its
     own ledger, so without them it would ask a stopped chain for the round the worker could no longer run, and
     would not ask for the findings the stop left open to be filed. A record already there (a retried import, or
@@ -7543,7 +7587,7 @@ def _import_stops(review_pin, manifest: Path, stop_lines) -> None:
     for rec in records:
         if json.dumps(rec, sort_keys=True) not in have:
             try:
-                review_pin.append_stop_record(manifest, rec)
+                review_pin.append_stop_record(manifest, rec, timeout=timeout)
             except BlockingIOError as exc:
                 raise BusRetry(f"stop ledger {stops_file} is locked ({exc}); retry import") from None
             except (review_pin.Refused, OSError) as exc:
