@@ -688,7 +688,9 @@ def escalation_labels(paths: list[str], root: Path) -> set[str]:
 
 def tree_dirty(wt: Path, head: str) -> bool:
     """A check left the candidate different from the commit it was given: another HEAD, a tracked change, or
-    an untracked file that is not ignored (a build discovers sources with find, so a stray .c file is built)."""
+    an untracked file that is not ignored (a build discovers sources with find, so a stray .c file is built).
+    `.boot-conf.lock` (created by `Cycle._check` itself for build-to-parity lock handoff) is allowed even in
+    worktrees/fixtures whose `.gitignore` does not list it."""
     def g(*args, check=True):
         return git(wt, *args, check=check)
 
@@ -696,7 +698,8 @@ def tree_dirty(wt: Path, head: str) -> bool:
         return True
     if g("diff", "--quiet", "HEAD", "--", check=False).returncode != 0:
         return True
-    if g("status", "--porcelain", "--untracked-files=all").stdout.strip():
+    untracked = g("status", "--porcelain", "--untracked-files=all").stdout.splitlines()
+    if any(line and line != "?? .boot-conf.lock" for line in untracked):
         return True
     ignored = g("status", "--porcelain", "--ignored=matching", "--untracked-files=normal").stdout
     return any(line.startswith("!! ") and not check_output(line[3:]) for line in ignored.splitlines())

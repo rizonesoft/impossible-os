@@ -829,7 +829,7 @@ if [ -n "$LOG_FILE" ]; then
     # The candidate is identified BEFORE the reviewer runs. Read afterwards, a
     # commit made by another caller during the review would be named as the
     # one reviewed, and the commit gate would bind the pass to it.
-    CAND_META_FILE="$(mktemp "${TMPDIR:-/tmp}/codex-cand-meta.XXXXXX")"
+    CAND_META_FILE="$(mktemp "$REVIEWS_DIR/.codex-cand-meta.XXXXXX")"
     LAUNCH_ID="$(candidate_id "$CAND_META_FILE")" || {
         rm -f "$CAND_META_FILE"
         echo "[$SELF_NAME] BLOCK -- the working tree could not be read at launch (reason above)" >&2; exit 2; }
@@ -837,10 +837,12 @@ if [ -n "$LOG_FILE" ]; then
     # A detached job from the broker carries the candidate the broker registered: one that moved before this
     # wrapper started is not the one its launch row names.
     if [ -n "${CODEX_EXPECT_CANDIDATE:-}" ] && [ "$CODEX_EXPECT_CANDIDATE" != "$LAUNCH_ID" ]; then
+        rm -f "$CAND_META_FILE"
         echo "[$SELF_NAME] BLOCK -- the candidate changed between the broker's launch and this $KIND pass (HEAD, the index or the working tree moved); dispatch it again" >&2
         exit 2
     fi
     if [ -n "${CAND_HEAD:-}" ] && { [ "$TREE_HEAD" != "$CAND_HEAD" ] || [ "$TREE_WORK" != "$CAND_WORK" ]; }; then
+        rm -f "$CAND_META_FILE"
         echo "[$SELF_NAME] BLOCK -- the candidate changed while the $KIND pass was prepared (HEAD ${CAND_HEAD:0:10} -> ${TREE_HEAD:0:10}, or the working tree moved); dispatch it again" >&2
         exit 2
     fi
@@ -1056,7 +1058,11 @@ print("true" if d.get("generated_only_dirty") else "false")
         # complete until the .done file below is published.
         case "$KIND:${DECLARED_HIGHEST:-$PASS_HIGHEST}" in
             plan:P[123]|completion:P[123]|reconciliation:P[123])
-                file_findings --gaps "$KIND" --transcript "$LOG_FILE" --head "$REC_HEAD" ;;
+                if [ -n "$HIST_RECON_END" ]; then
+                    file_findings --gaps "$KIND" --transcript "$LOG_FILE" --head "$REC_HEAD"
+                else
+                    file_findings --gaps "$KIND" --transcript "$LOG_FILE" --head "$TREE_HEAD"
+                fi ;;
         esac
     fi
     # Published LAST, after the receipt: the waiter ends on this file, never on

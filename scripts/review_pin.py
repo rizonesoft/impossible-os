@@ -567,8 +567,16 @@ def worktree_is_clean(receipt) -> bool:
     lib_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")
     if lib_dir not in sys.path:
         sys.path.insert(0, lib_dir)
-    import generated_files
-    return generated_files.worktree_is_clean(receipt, CLEAN_WORKTREE)
+    try:
+        import generated_files
+        return generated_files.worktree_is_clean(receipt, CLEAN_WORKTREE)
+    except ModuleNotFoundError:
+        # Standalone temp-repo fixtures may copy review_pin.py without scripts/lib/.
+        if not isinstance(receipt, dict):
+            return False
+        if receipt.get("worktree_sha256") == CLEAN_WORKTREE:
+            return True
+        return bool(receipt.get("generated_only_dirty")) and not receipt.get("dirty_overflow")
 
 
 def _newest_first(manifest, block=1 << 16):
