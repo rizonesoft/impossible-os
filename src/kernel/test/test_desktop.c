@@ -2619,33 +2619,52 @@ static void test_input_key_event_queue_and_dispatch(void)
             wm_test_set_focused(h_t);
             input_set_live_desktop(1);
 
-            for (k = 0; k < 255; k++) {
+            /* Mixed live PS/2 burst regression: 2 F5 make/break pairs + 254
+             * printable make/break pairs + Enter make/break before one live
+             * drain. Non-character cap past slot 256 preserves all 254 chars +
+             * terminating Enter in exact order. */
+            keyboard_inject_scancode(0x3Fu); /* F5 make */
+            keyboard_inject_scancode(0xBFu); /* F5 break */
+            keyboard_inject_scancode(0x3Fu); /* F5 make */
+            keyboard_inject_scancode(0xBFu); /* F5 break */
+            for (k = 0; k < 254; k++) {
                 uint8_t sc = (k & 1) ? 0x30u : 0x1Eu; /* 'b' / 'a' */
                 keyboard_inject_scancode(sc);
                 keyboard_inject_scancode((uint8_t)(sc | 0x80u));
             }
-            TEST_ASSERT_EQ((uint64_t)input_key_queue_pending(), (uint64_t)510,
-                           "255 live PS/2 make/break pairs fit in 512-slot queue");
+            keyboard_inject_scancode(0x1Cu); /* Enter make */
+            keyboard_inject_scancode(0x9Cu); /* Enter break */
             (void)input_drain_key_events();
             TEST_ASSERT_EQ((uint64_t)input_key_queue_pending(), (uint64_t)0,
                            "live drain empties shared queue completely");
-            for (k = 0; k < 255; k++) {
+            for (k = 0; k < 254; k++) {
                 char expected = (k & 1) ? 'b' : 'a';
                 if (terminal_trygetchar() != expected)
                     pair_bad++;
             }
             TEST_ASSERT_EQ((uint64_t)pair_bad, (uint64_t)0,
-                           "all 255 live PS/2 make/break characters deliver intact");
+                           "all 254 live mixed PS/2 characters survive F5 traffic intact");
+            TEST_ASSERT_EQ((uint64_t)(uint8_t)terminal_trygetchar(), (uint64_t)(uint8_t)'\n',
+                           "terminating Enter survives live F5 + 254-pair PS/2 burst");
 
-            /* Saturate terminal ring (1023 bytes) + inject 512 more terminal
-             * events; drain clears shared queue so Gallery never starves. */
-            for (k = 0; k < TERM_INPUT_BUF; k++)
-                terminal_key_input('x');
-            for (k = 0; k < (int)KEY_EVENT_QUEUE_SIZE; k++)
-                keyboard_inject_scancode(0x20u);
-            (void)input_drain_key_events();
-            TEST_ASSERT_EQ((uint64_t)input_key_queue_pending(), (uint64_t)0,
-                           "saturated terminal ring never leaves blocked events in shared queue");
+            /* Admission capacity reservation regression: fill terminal ring to
+             * exact capacity (1023 bytes), verify further shell presses are
+             * rejected at admission (never accepted and silently dropped), and
+             * verify Gallery textbox still delivers immediately without any
+             * shell read. */
+            {
+                uint32_t drops_before;
+                for (k = 0; k < TERM_INPUT_BUF - 1; k++)
+                    terminal_key_input('x');
+                TEST_ASSERT_EQ((uint64_t)terminal_input_free_space(), (uint64_t)0,
+                               "terminal ring is at exact full capacity (0 free)");
+                drops_before = input_key_queue_drops();
+                keyboard_inject_scancode(0x20u); /* 'd' -> rejected at admission */
+                TEST_ASSERT_EQ((uint64_t)input_key_queue_pending(), (uint64_t)0,
+                               "full terminal ring rejects excess shell input at admission");
+                TEST_ASSERT(input_key_queue_drops() > drops_before,
+                            "admission rejection increments drop counter honestly");
+            }
             wm_test_set_focused(h_g);
             ctrl_set_focus(h_g, tb);
             keyboard_inject_scancode(0x23u); /* 'h' */

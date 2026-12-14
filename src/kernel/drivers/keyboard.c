@@ -54,6 +54,16 @@ static volatile uint8_t s_kbd_present;
  * Written once by the initialising CPU before the record is taken. */
 static int s_kbd_probe_rc = BOOT_PROBE_ABSENT;
 
+static uint32_t kb_buffer_free_space(void)
+{
+    uint64_t flags;
+    uint32_t used;
+    spin_lock_irqsave(&kb_lock, &flags);
+    used = (kb_head - kb_tail + KB_BUFFER_SIZE) % KB_BUFFER_SIZE;
+    spin_unlock_irqrestore(&kb_lock, flags);
+    return (uint32_t)(KB_BUFFER_SIZE - 1u) - used;
+}
+
 static void kb_buffer_push(char c)
 {
     /* Called from IRQ context -- use irqsave (IRQs are already off here,
@@ -218,6 +228,8 @@ struct queued_key_event {
     struct key_event ev;
     uint8_t          has_target;
     uint8_t          captured_live;
+    uint8_t          has_focused_ctrl;
+    uint8_t          counts_as_shell_char;
     int32_t          target_window;
     uint32_t         target_gen;
     uint32_t         target_focus_rev;
@@ -228,6 +240,7 @@ static struct queued_key_event s_key_evt_ring[KEY_EVENT_QUEUE_SIZE];
 static uint32_t                s_key_evt_head = 0;
 static uint32_t                s_key_evt_tail = 0;
 static uint32_t                s_key_evt_count = 0;
+static uint32_t                s_key_evt_shell_chars = 0;
 static uint32_t                s_key_evt_drops = 0;
 static spinlock_t              s_key_evt_lock = SPINLOCK_INIT;
 
@@ -240,19 +253,47 @@ int input_push_key_event(const struct key_event *ev)
     uint32_t term_session_gen = 0;
 
     uint8_t captured_live = (uint8_t)(input_is_live_desktop() != 0);
+    uint8_t has_focused_ctrl = 0;
+    uint8_t counts_as_shell_char = 0;
+    uint32_t shell_free_space = 0;
 
     if (!ev)
         return -1;
 
-    /* Capture focused window handle, generation, input-focus revision, and
-     * terminal input session generation at ingestion so deferred dispatch
-     * cannot cross window/control transitions or stale terminal sessions
-     * without affecting unrelated windows. */
+    /* Capture focused window handle, generation, input-focus revision,
+     * focused-control state, and terminal input session generation at
+     * ingestion (outside s_key_evt_lock so reclamation stays O(1) under lock). */
     wm_snapshot_focused_target(&target_window, &target_gen, &target_focus_rev);
     term_session_gen = terminal_get_input_session_gen();
+    if (target_window >= 0 && ctrl_has_focused_control((int)target_window))
+        has_focused_ctrl = 1u;
+
+    /* Reserve downstream terminal/console ring capacity at admission so no
+     * accepted shell character press can be silently truncated on drain, while
+     * leaving unrelated focused-control events completely independent. */
+    if (ev->pressed && ev->ascii != 0 && ev->ascii != 3) {
+        int targets_term = captured_live
+            ? terminal_matches_window((int)target_window, target_gen)
+            : (!has_focused_ctrl && terminal_is_open());
+        int targets_console = captured_live
+            ? (terminal_needs_console_fallback() &&
+               (target_window < 0 || !has_focused_ctrl))
+            : (!has_focused_ctrl && !terminal_is_open());
+        if (targets_term) {
+            counts_as_shell_char = 1u;
+            shell_free_space = terminal_input_free_space();
+        } else if (targets_console) {
+            counts_as_shell_char = 1u;
+            shell_free_space = kb_buffer_free_space();
+        }
+    }
 
     spin_lock_irqsave(&s_key_evt_lock, &flags);
-    if (!captured_live) {
+    {
+        /* Reserve the upper half of the queue (256 slots) for character-
+         * producing press events and Alt+F4 in BOTH headless and live modes so
+         * disposable releases and unhandled function keys cannot displace
+         * printable input or Enter. */
         int is_char_press = (ev->pressed && ev->ascii != 0);
         int is_alt_f4 = (ev->pressed && !ev->extended &&
                          (ev->modifiers & MOD_ALT) && ev->scancode == 0x3Eu);
@@ -263,20 +304,29 @@ int input_push_key_event(const struct key_event *ev)
             return -1;
         }
     }
+    if (counts_as_shell_char && s_key_evt_shell_chars >= shell_free_space) {
+        s_key_evt_drops++;
+        spin_unlock_irqrestore(&s_key_evt_lock, flags);
+        return -1;
+    }
     if (s_key_evt_count >= KEY_EVENT_QUEUE_SIZE) {
         s_key_evt_drops++;
         spin_unlock_irqrestore(&s_key_evt_lock, flags);
         return -1;
     }
-    s_key_evt_ring[s_key_evt_head].ev               = *ev;
-    s_key_evt_ring[s_key_evt_head].has_target       = 1u;
-    s_key_evt_ring[s_key_evt_head].captured_live    = captured_live;
-    s_key_evt_ring[s_key_evt_head].target_window    = target_window;
-    s_key_evt_ring[s_key_evt_head].target_gen       = target_gen;
-    s_key_evt_ring[s_key_evt_head].target_focus_rev = target_focus_rev;
-    s_key_evt_ring[s_key_evt_head].term_session_gen = term_session_gen;
+    s_key_evt_ring[s_key_evt_head].ev                   = *ev;
+    s_key_evt_ring[s_key_evt_head].has_target           = 1u;
+    s_key_evt_ring[s_key_evt_head].captured_live        = captured_live;
+    s_key_evt_ring[s_key_evt_head].has_focused_ctrl     = has_focused_ctrl;
+    s_key_evt_ring[s_key_evt_head].counts_as_shell_char = counts_as_shell_char;
+    s_key_evt_ring[s_key_evt_head].target_window        = target_window;
+    s_key_evt_ring[s_key_evt_head].target_gen           = target_gen;
+    s_key_evt_ring[s_key_evt_head].target_focus_rev     = target_focus_rev;
+    s_key_evt_ring[s_key_evt_head].term_session_gen     = term_session_gen;
     s_key_evt_head = (s_key_evt_head + 1u) % KEY_EVENT_QUEUE_SIZE;
     s_key_evt_count++;
+    if (counts_as_shell_char)
+        s_key_evt_shell_chars++;
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
     return 0;
 }
@@ -312,6 +362,9 @@ int input_pop_key_event_targeted(struct key_event *out,
         *out_focus_rev = s_key_evt_ring[s_key_evt_tail].target_focus_rev;
     if (out_term_session_gen)
         *out_term_session_gen = s_key_evt_ring[s_key_evt_tail].term_session_gen;
+    if (s_key_evt_ring[s_key_evt_tail].counts_as_shell_char &&
+        s_key_evt_shell_chars > 0u)
+        s_key_evt_shell_chars--;
     s_key_evt_tail = (s_key_evt_tail + 1u) % KEY_EVENT_QUEUE_SIZE;
     s_key_evt_count--;
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
@@ -321,7 +374,7 @@ int input_pop_key_event_targeted(struct key_event *out,
 void input_reclaim_stale_terminal_events(uint32_t valid_term_session_gen)
 {
     uint64_t flags;
-    uint32_t i, kept = 0;
+    uint32_t i, kept = 0, kept_shell_chars = 0;
 
     spin_lock_irqsave(&s_key_evt_lock, &flags);
     for (i = 0; i < s_key_evt_count; i++) {
@@ -330,7 +383,7 @@ void input_reclaim_stale_terminal_events(uint32_t valid_term_session_gen)
         int keep = (e.term_session_gen == valid_term_session_gen);
         if (!keep && e.has_target && e.target_window >= 0 &&
             !terminal_matches_window((int)e.target_window, e.target_gen) &&
-            (e.captured_live || ctrl_has_focused_control((int)e.target_window))) {
+            (e.captured_live || e.has_focused_ctrl)) {
             keep = 1;
         }
         if (keep) {
@@ -338,10 +391,13 @@ void input_reclaim_stale_terminal_events(uint32_t valid_term_session_gen)
             if (dst != src)
                 s_key_evt_ring[dst] = e;
             kept++;
+            if (e.counts_as_shell_char)
+                kept_shell_chars++;
         }
     }
     s_key_evt_head = (s_key_evt_tail + kept) % KEY_EVENT_QUEUE_SIZE;
     s_key_evt_count = kept;
+    s_key_evt_shell_chars = kept_shell_chars;
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
 }
 
@@ -382,6 +438,7 @@ void input_key_queue_reset(void)
     s_key_evt_head  = 0;
     s_key_evt_tail  = 0;
     s_key_evt_count = 0;
+    s_key_evt_shell_chars = 0;
     s_key_evt_drops = 0;
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
 }

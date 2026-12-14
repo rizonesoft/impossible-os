@@ -71,6 +71,9 @@ void terminal_puts(const char *s, int len);
 /* Feed a keyboard character into the terminal's input ring buffer. */
 void terminal_key_input(char c);
 
+/* Remaining free byte capacity in the terminal input ring buffer. IRQ-safe. */
+uint32_t terminal_input_free_space(void);
+
 /* Try to consume one character from the input ring buffer.
  * Returns the character, or 0 if the buffer is empty. */
 char terminal_trygetchar(void);

@@ -540,6 +540,16 @@ void terminal_key_input(char c)
     spin_unlock_irqrestore(&term_input_lock, flags);
 }
 
+uint32_t terminal_input_free_space(void)
+{
+    uint64_t flags;
+    uint32_t used;
+    spin_lock_irqsave(&term_input_lock, &flags);
+    used = (uint32_t)((ring_head - ring_tail + TERM_INPUT_BUF) % TERM_INPUT_BUF);
+    spin_unlock_irqrestore(&term_input_lock, flags);
+    return (uint32_t)(TERM_INPUT_BUF - 1) - used;
+}
+
 char terminal_trygetchar(void)
 {
     char c;
