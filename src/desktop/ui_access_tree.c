@@ -1,0 +1,1279 @@
+/* ============================================================================
+ * ui_access_tree.c -- Canonical UI Accessibility Semantic Node Tree
+ *
+ * Maintains an SMP-safe, generation-bound semantic tree of desktop windows,
+ * common controls, registered text surfaces (e.g. Command Prompt), and custom
+ * subtrees (menus, list rows, tree items, child windows).
+ *
+ * Lock discipline:
+ *   - All external snapshots (WM window geometry/flags/focus, control pools,
+ *     and text-surface provider callbacks) run OUTSIDE s_uia_lock into a
+ *     caller/staging buffer, then publish into the tree in one short
+ *     s_uia_lock critical section. Never nests s_uia_lock with wm or
+ *     term_grid_lock.
+ * ============================================================================ */
+
+#include "ui_access.h"
+#include "desktop/controls.h"
+#include "desktop/wm.h"
+#include "kernel/atomic.h"
+#include "kernel/klog.h"
+#include "kernel/mm/pmm.h"
+#include "kernel/sched/spinlock.h"
+#include "libc/string.h"
+
+/* ---- Internal state layout (frame-backed via pmm_alloc_pages_hhdm) ---- */
+
+#define UIA_INIT_UNINIT       0
+#define UIA_INIT_INITIALIZING 1
+#define UIA_INIT_READY        2
+
+#define UIA_ID_MAP_CAP        512u
+
+typedef struct {
+    uint8_t         in_use;
+    ui_owner_kind_t owner_kind;
+    int32_t         window_handle;
+    uint32_t        window_gen;
+    int32_t         item_id;
+    uint32_t        item_gen;
+    ui_node_id_t    node_id;
+} uia_id_entry_t;
+
+typedef struct {
+    uint8_t                     active;
+    int32_t                     window_handle;
+    uint32_t                    window_gen;
+    ui_text_surface_provider_fn fn;
+    void                       *ctx;
+} uia_text_provider_t;
+
+typedef struct {
+    int32_t                    handle;
+    uint32_t                   gen;
+    int32_t                    x;
+    int32_t                    y;
+    uint32_t                   w;
+    uint32_t                   h;
+    uint32_t                   flags;
+    uint8_t                    has_controls;
+    struct ctrl_window         controls;
+    uint8_t                    has_text_surface;
+    ui_text_surface_snapshot_t text_snap;
+} uia_win_stage_t;
+
+typedef struct {
+    ui_node_t           nodes[UI_ACCESS_MAX_NODES];
+    uia_id_entry_t      id_map[UIA_ID_MAP_CAP];
+    uia_text_provider_t text_providers[UI_ACCESS_MAX_TEXT_PROVIDERS];
+    uia_win_stage_t     stage_wins[WM_MAX_WINDOWS];
+    ui_node_t           custom_saved[UI_ACCESS_MAX_NODES];
+    uint32_t            node_count;
+    uint32_t            tree_rev;
+    uint32_t            next_node_id;
+    ui_node_id_t        focused_node_id;
+} uia_state_t;
+
+static atomic_t         s_uia_init_state = ATOMIC_INIT(UIA_INIT_UNINIT);
+static uia_state_t     *s_uia = (uia_state_t *)0;
+static uintptr_t        s_uia_phys = 0;
+static uint64_t         s_uia_pages = 0;
+static spinlock_t       s_uia_lock = SPINLOCK_INIT;
+static spinlock_t       s_uia_rebuild_lock = SPINLOCK_INIT;
+
+/* ---- String helpers ---- */
+
+static void uia_str_copy(char *dst, const char *src, uint32_t max_len)
+{
+    uint32_t i = 0;
+
+    if (!dst || max_len == 0u)
+        return;
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
+    while (i + 1u < max_len && src[i] != '\0') {
+        dst[i] = src[i];
+        i++;
+    }
+    dst[i] = '\0';
+}
+
+static void uia_format_window_fallback_name(int32_t handle, char *out, uint32_t max_len)
+{
+    static const char prefix[] = "Window ";
+    char digits[16];
+    uint32_t p = 0;
+    uint32_t d = 0;
+    uint32_t val = (handle >= 0) ? (uint32_t)handle : 0u;
+
+    if (!out || max_len == 0u)
+        return;
+    while (prefix[p] != '\0' && p + 1u < max_len) {
+        out[p] = prefix[p];
+        p++;
+    }
+    if (val == 0u) {
+        digits[d++] = '0';
+    } else {
+        while (val > 0u && d < sizeof(digits)) {
+            digits[d++] = (char)('0' + (val % 10u));
+            val /= 10u;
+        }
+    }
+    while (d > 0u && p + 1u < max_len) {
+        out[p++] = digits[--d];
+    }
+    out[p] = '\0';
+}
+
+/* ---- Internal tree helpers (caller holds s_uia_lock) ---- */
+
+static int uia_find_slot_locked(ui_node_id_t id)
+{
+    uint32_t i;
+
+    if (id == UI_NODE_ID_NONE)
+        return -1;
+    for (i = 0; i < UI_ACCESS_MAX_NODES; i++) {
+        if (s_uia->nodes[i].active && s_uia->nodes[i].id == id)
+            return (int)i;
+    }
+    return -1;
+}
+
+static int uia_alloc_slot_locked(void)
+{
+    uint32_t i;
+
+    for (i = 0; i < UI_ACCESS_MAX_NODES; i++) {
+        if (!s_uia->nodes[i].active)
+            return (int)i;
+    }
+    return -1;
+}
+
+static ui_node_id_t uia_alloc_id_locked(void)
+{
+    ui_node_id_t id = s_uia->next_node_id++;
+    if (id == UI_NODE_ID_NONE || id == UI_NODE_ID_ROOT) {
+        s_uia->next_node_id = UI_NODE_ID_ROOT + 1u;
+        id = s_uia->next_node_id++;
+    }
+    return id;
+}
+
+static ui_node_id_t uia_resolve_stable_id_locked(ui_owner_kind_t kind,
+                                                 int32_t window_handle,
+                                                 uint32_t window_gen,
+                                                 int32_t item_id,
+                                                 uint32_t item_gen)
+{
+    uint32_t i;
+    int free_slot = -1;
+
+    if (kind == UI_OWNER_ROOT)
+        return UI_NODE_ID_ROOT;
+
+    for (i = 0; i < UIA_ID_MAP_CAP; i++) {
+        uia_id_entry_t *e = &s_uia->id_map[i];
+        if (e->in_use) {
+            if (e->owner_kind == kind &&
+                e->window_handle == window_handle &&
+                e->window_gen == window_gen &&
+                e->item_id == item_id &&
+                e->item_gen == item_gen) {
+                return e->node_id;
+            }
+        } else if (free_slot < 0) {
+            free_slot = (int)i;
+        }
+    }
+
+    /* Reclaim an inactive mapping if id_map is full so active identities stay mapped. */
+    if (free_slot < 0) {
+        for (i = 0; i < UIA_ID_MAP_CAP; i++) {
+            if (uia_find_slot_locked(s_uia->id_map[i].node_id) < 0) {
+                free_slot = (int)i;
+                break;
+            }
+        }
+    }
+
+    ui_node_id_t new_id = uia_alloc_id_locked();
+    if (free_slot >= 0) {
+        uia_id_entry_t *e = &s_uia->id_map[free_slot];
+        e->in_use = 1;
+        e->owner_kind = kind;
+        e->window_handle = window_handle;
+        e->window_gen = window_gen;
+        e->item_id = item_id;
+        e->item_gen = item_gen;
+        e->node_id = new_id;
+    }
+    return new_id;
+}
+
+static int uia_would_cycle_locked(ui_node_id_t node_id, ui_node_id_t new_parent_id)
+{
+    ui_node_id_t cur = new_parent_id;
+    uint32_t guard = 0;
+
+    if (node_id == UI_NODE_ID_NONE)
+        return 0;
+    while (cur != UI_NODE_ID_NONE && guard < UI_ACCESS_MAX_NODES) {
+        int slot;
+        if (cur == node_id)
+            return 1;
+        slot = uia_find_slot_locked(cur);
+        if (slot < 0)
+            break;
+        cur = s_uia->nodes[slot].parent_id;
+        guard++;
+    }
+    return 0;
+}
+
+static void uia_detach_from_parent_locked(int child_slot)
+{
+    ui_node_t *child = &s_uia->nodes[child_slot];
+    int parent_slot;
+    ui_node_t *parent;
+    ui_node_id_t cur;
+    uint32_t idx = 0;
+
+    if (child->parent_id == UI_NODE_ID_NONE)
+        return;
+
+    parent_slot = uia_find_slot_locked(child->parent_id);
+    if (parent_slot >= 0) {
+        parent = &s_uia->nodes[parent_slot];
+        if (child->prev_sibling_id != UI_NODE_ID_NONE) {
+            int ps = uia_find_slot_locked(child->prev_sibling_id);
+            if (ps >= 0)
+                s_uia->nodes[ps].next_sibling_id = child->next_sibling_id;
+        } else if (parent->first_child_id == child->id) {
+            parent->first_child_id = child->next_sibling_id;
+        }
+        if (child->next_sibling_id != UI_NODE_ID_NONE) {
+            int ns = uia_find_slot_locked(child->next_sibling_id);
+            if (ns >= 0)
+                s_uia->nodes[ns].prev_sibling_id = child->prev_sibling_id;
+        }
+        if (parent->child_count > 0u)
+            parent->child_count--;
+
+        /* Recompute sibling_index for remaining children under parent */
+        cur = parent->first_child_id;
+        while (cur != UI_NODE_ID_NONE && idx < UI_ACCESS_MAX_NODES) {
+            int cs = uia_find_slot_locked(cur);
+            if (cs < 0)
+                break;
+            s_uia->nodes[cs].sibling_index = idx++;
+            cur = s_uia->nodes[cs].next_sibling_id;
+        }
+    }
+
+    child->parent_id = UI_NODE_ID_NONE;
+    child->prev_sibling_id = UI_NODE_ID_NONE;
+    child->next_sibling_id = UI_NODE_ID_NONE;
+    child->sibling_index = 0u;
+}
+
+static void uia_attach_child_locked(int parent_slot, int child_slot)
+{
+    ui_node_t *parent = &s_uia->nodes[parent_slot];
+    ui_node_t *child = &s_uia->nodes[child_slot];
+
+    child->parent_id = parent->id;
+    child->next_sibling_id = UI_NODE_ID_NONE;
+    child->prev_sibling_id = UI_NODE_ID_NONE;
+
+    if (parent->first_child_id == UI_NODE_ID_NONE) {
+        parent->first_child_id = child->id;
+        child->sibling_index = 0u;
+    } else {
+        ui_node_id_t cur = parent->first_child_id;
+        int tail_slot = -1;
+        uint32_t guard = 0;
+
+        while (cur != UI_NODE_ID_NONE && guard < UI_ACCESS_MAX_NODES) {
+            int s = uia_find_slot_locked(cur);
+            if (s < 0)
+                break;
+            tail_slot = s;
+            cur = s_uia->nodes[s].next_sibling_id;
+            guard++;
+        }
+        if (tail_slot >= 0) {
+            s_uia->nodes[tail_slot].next_sibling_id = child->id;
+            child->prev_sibling_id = s_uia->nodes[tail_slot].id;
+            child->sibling_index = s_uia->nodes[tail_slot].sibling_index + 1u;
+        } else {
+            parent->first_child_id = child->id;
+            child->sibling_index = 0u;
+        }
+    }
+    parent->child_count++;
+}
+
+static void uia_init_root_locked(void)
+{
+    ui_node_t *root = &s_uia->nodes[0];
+
+    memset(root, 0, sizeof(*root));
+    root->id = UI_NODE_ID_ROOT;
+    root->parent_id = UI_NODE_ID_NONE;
+    root->first_child_id = UI_NODE_ID_NONE;
+    root->next_sibling_id = UI_NODE_ID_NONE;
+    root->prev_sibling_id = UI_NODE_ID_NONE;
+    root->role = UI_ROLE_DESKTOP;
+    root->states = UI_STATE_VISIBLE | UI_STATE_ENABLED;
+    root->actions = UI_ACTION_NONE;
+    root->tab_index = -1;
+    uia_str_copy(root->name, "Desktop", UI_ACCESS_NAME_MAX);
+    uia_str_copy(root->description, "Impossible OS Desktop", UI_ACCESS_DESC_MAX);
+    root->inventory_id = (const char *)0;
+    root->owner_kind = UI_OWNER_ROOT;
+    root->window_handle = -1;
+    root->item_id = -1;
+    root->active = 1;
+    s_uia->node_count = 1u;
+}
+
+static void uia_deactivate_subtree_locked(ui_node_id_t root_id)
+{
+    ui_node_id_t stack[UI_ACCESS_MAX_NODES];
+    uint32_t sp = 0;
+
+    stack[sp++] = root_id;
+    while (sp > 0u) {
+        ui_node_id_t cur = stack[--sp];
+        int slot = uia_find_slot_locked(cur);
+        ui_node_id_t ch;
+        uint32_t guard = 0;
+
+        if (slot < 0)
+            continue;
+        ch = s_uia->nodes[slot].first_child_id;
+        while (ch != UI_NODE_ID_NONE && guard < UI_ACCESS_MAX_NODES) {
+            int cs = uia_find_slot_locked(ch);
+            if (cs < 0)
+                break;
+            if (sp < UI_ACCESS_MAX_NODES)
+                stack[sp++] = ch;
+            ch = s_uia->nodes[cs].next_sibling_id;
+            guard++;
+        }
+        s_uia->nodes[slot].active = 0;
+        if (s_uia->node_count > 0u)
+            s_uia->node_count--;
+    }
+}
+
+/* ---- Control -> semantic node mapping ---- */
+
+static ui_role_t uia_role_for_control(enum ctrl_type type)
+{
+    switch (type) {
+    case CTRL_BUTTON:    return UI_ROLE_BUTTON;
+    case CTRL_LABEL:     return UI_ROLE_LABEL;
+    case CTRL_TEXTBOX:   return UI_ROLE_TEXTBOX;
+    case CTRL_SCROLLBAR: return UI_ROLE_SCROLLBAR;
+    default:             return UI_ROLE_NONE;
+    }
+}
+
+static void uia_populate_control_node(ui_node_t *node,
+                                      const uia_win_stage_t *ws,
+                                      const struct control *c,
+                                      int win_is_focused,
+                                      int focused_ctrl_id,
+                                      uint32_t focus_rev,
+                                      int32_t tab_index)
+{
+    int32_t client_x = ws->x;
+    int32_t client_y = ws->y;
+    ui_state_t st = UI_STATE_NONE;
+    ui_action_t act = UI_ACTION_NONE;
+
+    if (ws->flags & WM_FLAG_DECORATED) {
+        client_x += (int32_t)WM_BORDER_WIDTH;
+        client_y += (int32_t)WM_TITLEBAR_HEIGHT;
+    }
+
+    node->role = uia_role_for_control(c->type);
+    node->x = client_x + (int32_t)c->x;
+    node->y = client_y + (int32_t)c->y;
+    node->w = c->w;
+    node->h = c->h;
+    node->fg_color = CTRL_COLOR_TEXT;
+    node->bg_color = CTRL_COLOR_BG;
+    node->tab_index = -1;
+    node->inventory_id = c->inventory_id;
+    node->focus_rev = focus_rev;
+    uia_str_copy(node->description, c->description, UI_ACCESS_DESC_MAX);
+
+    if ((c->state & CTRL_STATE_VISIBLE) &&
+        (ws->flags & WM_FLAG_VISIBLE) &&
+        !(ws->flags & WM_FLAG_MINIMIZED)) {
+        st |= UI_STATE_VISIBLE;
+    } else {
+        st |= UI_STATE_OFFSCREEN;
+    }
+    if (c->state & CTRL_STATE_ENABLED)
+        st |= UI_STATE_ENABLED;
+    if (c->state & CTRL_STATE_HOVERED)
+        st |= UI_STATE_HOVERED;
+    if (c->state & CTRL_STATE_PRESSED)
+        st |= UI_STATE_PRESSED;
+
+    switch (c->type) {
+    case CTRL_BUTTON:
+        st |= UI_STATE_FOCUSABLE;
+        act |= UI_ACTION_PRESS | UI_ACTION_FOCUS;
+        node->tab_index = tab_index;
+        node->fg_color = (c->state & CTRL_STATE_ENABLED)
+                             ? CTRL_COLOR_TEXT : CTRL_COLOR_TEXT_DIM;
+        node->bg_color = (c->state & CTRL_STATE_ENABLED)
+                             ? CTRL_COLOR_BG : CTRL_COLOR_BG_DISABLED;
+        if (c->accessible_name[0] != '\0')
+            uia_str_copy(node->name, c->accessible_name, UI_ACCESS_NAME_MAX);
+        else
+            uia_str_copy(node->name, c->data.button.text, UI_ACCESS_NAME_MAX);
+        node->value.kind = UI_VALUE_NONE;
+        break;
+
+    case CTRL_LABEL:
+        node->fg_color = c->data.label.fg_color ? c->data.label.fg_color : CTRL_COLOR_TEXT;
+        node->bg_color = WM_COLOR_CLIENT_BG;
+        if (c->accessible_name[0] != '\0')
+            uia_str_copy(node->name, c->accessible_name, UI_ACCESS_NAME_MAX);
+        else
+            uia_str_copy(node->name, c->data.label.text, UI_ACCESS_NAME_MAX);
+        node->value.kind = UI_VALUE_TEXT;
+        uia_str_copy(node->value.text, c->data.label.text, UI_ACCESS_VALUE_MAX);
+        break;
+
+    case CTRL_TEXTBOX:
+        st |= UI_STATE_FOCUSABLE;
+        act |= UI_ACTION_FOCUS | UI_ACTION_SET_VALUE;
+        node->tab_index = tab_index;
+        node->fg_color = CTRL_COLOR_TEXT;
+        node->bg_color = CTRL_COLOR_TEXTBOX_BG;
+        /* Keep identity name independent of live editable value text */
+        uia_str_copy(node->name, c->accessible_name, UI_ACCESS_NAME_MAX);
+        node->value.kind = UI_VALUE_TEXT;
+        node->value.caret_pos = c->data.textbox.cursor_pos;
+        uia_str_copy(node->value.text, c->data.textbox.text, UI_ACCESS_VALUE_MAX);
+        break;
+
+    case CTRL_SCROLLBAR:
+        st |= UI_STATE_FOCUSABLE;
+        act |= UI_ACTION_FOCUS | UI_ACTION_SCROLL | UI_ACTION_SET_VALUE;
+        node->tab_index = tab_index;
+        node->fg_color = CTRL_COLOR_SCROLL_THUMB;
+        node->bg_color = CTRL_COLOR_SCROLL_BG;
+        if (c->accessible_name[0] != '\0')
+            uia_str_copy(node->name, c->accessible_name, UI_ACCESS_NAME_MAX);
+        else
+            uia_str_copy(node->name,
+                         (c->data.scrollbar.orientation == CTRL_SCROLLBAR_HORIZ)
+                             ? "Horizontal ScrollBar" : "Vertical ScrollBar",
+                         UI_ACCESS_NAME_MAX);
+        node->value.kind = UI_VALUE_RANGE;
+        node->value.int_val = (int32_t)c->data.scrollbar.position;
+        node->value.min_val = 0;
+        node->value.max_val = (int32_t)c->data.scrollbar.max_value;
+        node->value.page_size = (int32_t)c->data.scrollbar.page_size;
+        break;
+
+    default:
+        break;
+    }
+
+    /* Reconcile semantic focus against the active visible WM window so a
+     * background or minimized window's control is never reported focused. */
+    if (win_is_focused &&
+        (st & UI_STATE_VISIBLE) &&
+        (st & UI_STATE_ENABLED) &&
+        (st & UI_STATE_FOCUSABLE) &&
+        c->id == focused_ctrl_id &&
+        (c->state & CTRL_STATE_FOCUSED)) {
+        st |= UI_STATE_FOCUSED;
+    }
+
+    node->states = st;
+    node->actions = act;
+}
+
+/* ---- Public lifecycle ---- */
+
+void ui_access_init(void)
+{
+    const uint32_t bytes = (uint32_t)sizeof(uia_state_t);
+    uintptr_t phys = 0;
+    uint64_t pages = 0;
+    uia_state_t *st;
+
+    if (atomic_cmpxchg(&s_uia_init_state, UIA_INIT_UNINIT,
+                       UIA_INIT_INITIALIZING) != UIA_INIT_UNINIT)
+        return;
+
+    st = (uia_state_t *)pmm_alloc_pages_hhdm(bytes, &phys, &pages);
+    if (!st) {
+        klog(LOG_ERROR, "UIA", "failed to allocate semantic tree pool (%u bytes)",
+             (uint64_t)bytes);
+        atomic_set(&s_uia_init_state, UIA_INIT_UNINIT);
+        return;
+    }
+
+    memset(st, 0, bytes);
+    st->next_node_id = UI_NODE_ID_ROOT + 1u;
+    s_uia_phys = phys;
+    s_uia_pages = pages;
+    s_uia = st;
+
+    {
+        uint64_t flags;
+        spin_lock_irqsave(&s_uia_lock, &flags);
+        uia_init_root_locked();
+        spin_unlock_irqrestore(&s_uia_lock, flags);
+    }
+
+    atomic_set(&s_uia_init_state, UIA_INIT_READY);
+    klog(LOG_INFO, "UIA", "semantic tree initialized (max_nodes=%u)",
+         (uint64_t)UI_ACCESS_MAX_NODES);
+}
+
+int ui_access_ready(void)
+{
+    return atomic_read(&s_uia_init_state) == UIA_INIT_READY;
+}
+
+#ifdef KERNEL_TESTS
+void ui_access_test_reset(void)
+{
+    uint64_t flags;
+
+    if (!ui_access_ready()) {
+        ui_access_init();
+        if (!ui_access_ready())
+            return;
+    }
+
+    spin_lock_irqsave(&s_uia_lock, &flags);
+    memset(s_uia, 0, sizeof(*s_uia));
+    s_uia->next_node_id = UI_NODE_ID_ROOT + 1u;
+    uia_init_root_locked();
+    spin_unlock_irqrestore(&s_uia_lock, flags);
+}
+#endif
+
+/* ---- Text-surface provider registration ---- */
+
+int ui_access_register_text_provider(int32_t window_handle, uint32_t window_gen,
+                                     ui_text_surface_provider_fn fn, void *ctx)
+{
+    uint64_t flags;
+    uint32_t i;
+    int free_slot = -1;
+
+    if (!ui_access_ready())
+        return UI_ACCESS_ERR_NOT_READY;
+    if (window_handle < 0 || window_gen == 0u || !fn)
+        return UI_ACCESS_ERR_INVALID;
+
+    spin_lock_irqsave(&s_uia_lock, &flags);
+    for (i = 0; i < UI_ACCESS_MAX_TEXT_PROVIDERS; i++) {
+        uia_text_provider_t *p = &s_uia->text_providers[i];
+        if (p->active && p->window_handle == window_handle &&
+            p->window_gen == window_gen) {
+            p->fn = fn;
+            p->ctx = ctx;
+            spin_unlock_irqrestore(&s_uia_lock, flags);
+            return UI_ACCESS_OK;
+        }
+        if (!p->active && free_slot < 0)
+            free_slot = (int)i;
+    }
+    if (free_slot < 0) {
+        spin_unlock_irqrestore(&s_uia_lock, flags);
+        klog(LOG_WARN, "UIA", "text provider table full (wh=%d gen=%u)",
+             (int64_t)window_handle, (uint64_t)window_gen);
+        return UI_ACCESS_ERR_NO_SPACE;
+    }
+    s_uia->text_providers[free_slot].active = 1;
+    s_uia->text_providers[free_slot].window_handle = window_handle;
+    s_uia->text_providers[free_slot].window_gen = window_gen;
+    s_uia->text_providers[free_slot].fn = fn;
+    s_uia->text_providers[free_slot].ctx = ctx;
+    spin_unlock_irqrestore(&s_uia_lock, flags);
+    return UI_ACCESS_OK;
+}
+
+void ui_access_unregister_text_provider(int32_t window_handle, uint32_t window_gen)
+{
+    uint64_t flags;
+    uint32_t i;
+
+    if (!ui_access_ready())
+        return;
+
+    spin_lock_irqsave(&s_uia_lock, &flags);
+    for (i = 0; i < UI_ACCESS_MAX_TEXT_PROVIDERS; i++) {
+        uia_text_provider_t *p = &s_uia->text_providers[i];
+        if (p->active && p->window_handle == window_handle &&
+            (window_gen == 0u || p->window_gen == window_gen)) {
+            p->active = 0;
+            p->fn = (ui_text_surface_provider_fn)0;
+            p->ctx = (void *)0;
+        }
+    }
+    spin_unlock_irqrestore(&s_uia_lock, flags);
+}
+
+/* ---- Full & per-window tree rebuild ---- */
+
+uint32_t ui_access_rebuild_tree(void)
+{
+    uint64_t rflags;
+    uint64_t lflags;
+    int32_t foc_wh = -1;
+    uint32_t foc_gen = 0u;
+    uint32_t foc_rev = 0u;
+    uint32_t win_count = 0u;
+    uia_text_provider_t prov_copy[UI_ACCESS_MAX_TEXT_PROVIDERS];
+    uint32_t prov_count = 0u;
+    uint32_t custom_count = 0u;
+    int h;
+    uint32_t i, j;
+    uint32_t out_nodes;
+    uint32_t out_rev;
+
+    if (atomic_read(&s_uia_init_state) == UIA_INIT_UNINIT)
+        ui_access_init();
+    if (!ui_access_ready())
+        return 0u;
+
+    /* Serialize rebuilds so staging arrays inside s_uia are never raced,
+     * while keeping s_uia_lock free during external WM/control/provider reads. */
+    spin_lock_irqsave(&s_uia_rebuild_lock, &rflags);
+
+    /* 1. Snapshot registered text providers under s_uia_lock, then release. */
+    spin_lock_irqsave(&s_uia_lock, &lflags);
+    for (i = 0; i < UI_ACCESS_MAX_TEXT_PROVIDERS; i++) {
+        if (s_uia->text_providers[i].active)
+            prov_copy[prov_count++] = s_uia->text_providers[i];
+    }
+    spin_unlock_irqrestore(&s_uia_lock, lflags);
+
+    /* 2. Collect coherent WM focus + window/control/text-surface snapshots OUTSIDE s_uia_lock. */
+    wm_snapshot_focused_target(&foc_wh, &foc_gen, &foc_rev);
+
+    for (h = 0; h < WM_MAX_WINDOWS; h++) {
+        uint32_t wgen = wm_get_window_generation(h);
+        int32_t wx = 0, wy = 0;
+        uint32_t ww = 0, wh = 0;
+        uia_win_stage_t *ws;
+
+        if (wgen == 0u)
+            continue;
+        if (wm_get_window_rect(h, &wx, &wy, &ww, &wh) != 0)
+            continue;
+
+        ws = &s_uia->stage_wins[win_count++];
+        memset(ws, 0, sizeof(*ws));
+        ws->handle = h;
+        ws->gen = wgen;
+        ws->x = wx;
+        ws->y = wy;
+        ws->w = ww;
+        ws->h = wh;
+        ws->flags = wm_get_window_flags(h);
+
+        if (ctrl_snapshot_window(h, wgen, &ws->controls) == 0)
+            ws->has_controls = 1;
+
+        for (j = 0; j < prov_count; j++) {
+            if (prov_copy[j].window_handle == h &&
+                prov_copy[j].window_gen == wgen &&
+                prov_copy[j].fn) {
+                if (prov_copy[j].fn(h, wgen, &ws->text_snap, prov_copy[j].ctx) == 0)
+                    ws->has_text_surface = 1;
+                break;
+            }
+        }
+    }
+
+    /* 3. Publish the rebuilt tree atomically under s_uia_lock. */
+    spin_lock_irqsave(&s_uia_lock, &lflags);
+
+    /* Preserve live custom nodes (menus, lists, trees, child windows) whose
+     * bound window generation still exists (or root-owned custom nodes). */
+    for (i = 0; i < UI_ACCESS_MAX_NODES; i++) {
+        const ui_node_t *n = &s_uia->nodes[i];
+        if (!n->active || n->owner_kind != UI_OWNER_CUSTOM)
+            continue;
+        if (n->window_handle >= 0) {
+            int alive = 0;
+            for (j = 0; j < win_count; j++) {
+                if (s_uia->stage_wins[j].handle == n->window_handle &&
+                    s_uia->stage_wins[j].gen == n->window_gen) {
+                    alive = 1;
+                    break;
+                }
+            }
+            if (!alive)
+                continue;
+        }
+        s_uia->custom_saved[custom_count++] = *n;
+    }
+
+    memset(s_uia->nodes, 0, sizeof(s_uia->nodes));
+    s_uia->focused_node_id = UI_NODE_ID_NONE;
+    uia_init_root_locked();
+
+    for (i = 0; i < win_count; i++) {
+        const uia_win_stage_t *ws = &s_uia->stage_wins[i];
+        int wslot = uia_alloc_slot_locked();
+        ui_node_t *wn;
+        ui_state_t wst = UI_STATE_ENABLED;
+        ui_action_t wact = UI_ACTION_FOCUS | UI_ACTION_CLOSE;
+        int win_is_focused = (ws->handle == foc_wh &&
+                              ws->gen == foc_gen &&
+                              (ws->flags & WM_FLAG_VISIBLE) &&
+                              !(ws->flags & WM_FLAG_MINIMIZED));
+        int32_t tab_idx = 0;
+        ui_node_id_t ctrl_focused_id = UI_NODE_ID_NONE;
+
+        if (wslot < 0) {
+            klog(LOG_WARN, "UIA", "node pool exhausted during rebuild (wh=%d)",
+                 (int64_t)ws->handle);
+            break;
+        }
+
+        wn = &s_uia->nodes[wslot];
+        memset(wn, 0, sizeof(*wn));
+        wn->id = uia_resolve_stable_id_locked(UI_OWNER_WINDOW,
+                                              ws->handle, ws->gen, -1, 0u);
+        wn->role = (ws->flags & WM_FLAG_DIALOG) ? UI_ROLE_DIALOG : UI_ROLE_WINDOW;
+        if ((ws->flags & WM_FLAG_VISIBLE) && !(ws->flags & WM_FLAG_MINIMIZED))
+            wst |= UI_STATE_VISIBLE | UI_STATE_FOCUSABLE;
+        else
+            wst |= UI_STATE_OFFSCREEN;
+        if (ws->flags & WM_FLAG_MINIMIZED)
+            wst |= UI_STATE_MINIMIZED;
+        if (ws->flags & WM_FLAG_MAXIMIZED)
+            wst |= UI_STATE_MAXIMIZED;
+        if (ws->flags & WM_FLAG_DIALOG)
+            wst |= UI_STATE_MODAL;
+        if (win_is_focused)
+            wst |= UI_STATE_FOCUSED;
+
+        if (ws->flags & WM_FLAG_RESIZABLE)
+            wact |= UI_ACTION_MINIMIZE | UI_ACTION_MAXIMIZE | UI_ACTION_RESTORE;
+        else if (ws->flags & WM_FLAG_MINIMIZED)
+            wact |= UI_ACTION_RESTORE;
+
+        wn->states = wst;
+        wn->actions = wact;
+        wn->x = ws->x;
+        wn->y = ws->y;
+        wn->w = ws->w;
+        wn->h = ws->h;
+        wn->fg_color = win_is_focused ? WM_COLOR_TITLE_TEXT : WM_COLOR_TITLE_INACTIVE;
+        wn->bg_color = win_is_focused ? WM_COLOR_TITLEBAR_ACTIVE : WM_COLOR_TITLEBAR_INACTIVE;
+        wn->tab_index = -1;
+        uia_format_window_fallback_name(ws->handle, wn->name, UI_ACCESS_NAME_MAX);
+        wn->owner_kind = UI_OWNER_WINDOW;
+        wn->window_handle = ws->handle;
+        wn->window_gen = ws->gen;
+        wn->item_id = -1;
+        wn->item_gen = 0u;
+        wn->focus_rev = foc_rev;
+        wn->active = 1;
+        s_uia->node_count++;
+        uia_attach_child_locked(0, wslot);
+
+        /* Publish controls under this window */
+        if (ws->has_controls) {
+            int cidx;
+            for (cidx = 0; cidx < ws->controls.count && cidx < CTRL_MAX_PER_WINDOW; cidx++) {
+                const struct control *c = &ws->controls.controls[cidx];
+                int cslot;
+                ui_node_t *cn;
+                int32_t use_tab = -1;
+
+                if (c->type == CTRL_NONE)
+                    continue;
+                cslot = uia_alloc_slot_locked();
+                if (cslot < 0) {
+                    klog(LOG_WARN, "UIA", "node pool exhausted on control (wh=%d id=%d)",
+                         (int64_t)ws->handle, (int64_t)c->id);
+                    break;
+                }
+                if (c->type == CTRL_BUTTON || c->type == CTRL_TEXTBOX ||
+                    c->type == CTRL_SCROLLBAR) {
+                    use_tab = tab_idx++;
+                }
+                cn = &s_uia->nodes[cslot];
+                memset(cn, 0, sizeof(*cn));
+                cn->id = uia_resolve_stable_id_locked(UI_OWNER_CONTROL,
+                                                      ws->handle, ws->gen,
+                                                      c->id, c->generation);
+                cn->owner_kind = UI_OWNER_CONTROL;
+                cn->window_handle = ws->handle;
+                cn->window_gen = ws->gen;
+                cn->item_id = c->id;
+                cn->item_gen = c->generation;
+                cn->active = 1;
+                uia_populate_control_node(cn, ws, c, win_is_focused,
+                                          ws->controls.focused_id, foc_rev, use_tab);
+                s_uia->node_count++;
+                uia_attach_child_locked(wslot, cslot);
+                if (cn->states & UI_STATE_FOCUSED)
+                    ctrl_focused_id = cn->id;
+            }
+        }
+
+        /* Publish registered text surface (e.g. Command Prompt) under this window */
+        if (ws->has_text_surface) {
+            int tslot = uia_alloc_slot_locked();
+            if (tslot >= 0) {
+                ui_node_t *tn = &s_uia->nodes[tslot];
+                const ui_text_surface_snapshot_t *ts = &ws->text_snap;
+                ui_state_t tst = UI_STATE_ENABLED | UI_STATE_FOCUSABLE | UI_STATE_MULTI_LINE;
+
+                memset(tn, 0, sizeof(*tn));
+                tn->id = uia_resolve_stable_id_locked(UI_OWNER_TEXT_SURFACE,
+                                                      ws->handle, ws->gen, 0, ws->gen);
+                tn->role = UI_ROLE_TEXT_SURFACE;
+                if ((ws->flags & WM_FLAG_VISIBLE) && !(ws->flags & WM_FLAG_MINIMIZED))
+                    tst |= UI_STATE_VISIBLE;
+                else
+                    tst |= UI_STATE_OFFSCREEN;
+                if (ts->readonly)
+                    tst |= UI_STATE_READONLY;
+                if (win_is_focused && ctrl_focused_id == UI_NODE_ID_NONE &&
+                    (tst & UI_STATE_VISIBLE)) {
+                    tst |= UI_STATE_FOCUSED;
+                    ctrl_focused_id = tn->id;
+                }
+                tn->states = tst;
+                tn->actions = UI_ACTION_FOCUS | (ts->readonly ? 0u : UI_ACTION_SET_VALUE);
+                tn->x = ts->x;
+                tn->y = ts->y;
+                tn->w = ts->w;
+                tn->h = ts->h;
+                tn->fg_color = ts->fg_color;
+                tn->bg_color = ts->bg_color;
+                tn->tab_index = tab_idx++;
+                uia_str_copy(tn->name, ts->name[0] ? ts->name : "Text Surface",
+                             UI_ACCESS_NAME_MAX);
+                uia_str_copy(tn->description, ts->description, UI_ACCESS_DESC_MAX);
+                tn->inventory_id = ts->inventory_id;
+                tn->value.kind = UI_VALUE_TEXT;
+                tn->value.caret_row = ts->caret_row;
+                tn->value.caret_col = ts->caret_col;
+                tn->value.int_val = (int32_t)ts->rows;
+                tn->value.max_val = (int32_t)ts->cols;
+                uia_str_copy(tn->value.text, ts->text, UI_ACCESS_VALUE_MAX);
+                tn->owner_kind = UI_OWNER_TEXT_SURFACE;
+                tn->window_handle = ws->handle;
+                tn->window_gen = ws->gen;
+                tn->item_id = 0;
+                tn->item_gen = ws->gen;
+                tn->focus_rev = foc_rev;
+                tn->active = 1;
+                s_uia->node_count++;
+                uia_attach_child_locked(wslot, tslot);
+            }
+        }
+
+        if (win_is_focused) {
+            s_uia->focused_node_id =
+                (ctrl_focused_id != UI_NODE_ID_NONE) ? ctrl_focused_id : wn->id;
+        }
+    }
+
+    /* Re-attach preserved custom subtree nodes whose parents exist */
+    for (i = 0; i < custom_count; i++) {
+        const ui_node_t *saved = &s_uia->custom_saved[i];
+        int pslot = uia_find_slot_locked(saved->parent_id);
+        int cslot;
+        ui_node_t *cn;
+
+        if (pslot < 0)
+            continue;
+        cslot = uia_alloc_slot_locked();
+        if (cslot < 0)
+            break;
+        cn = &s_uia->nodes[cslot];
+        *cn = *saved;
+        cn->first_child_id = UI_NODE_ID_NONE;
+        cn->next_sibling_id = UI_NODE_ID_NONE;
+        cn->prev_sibling_id = UI_NODE_ID_NONE;
+        cn->child_count = 0u;
+        cn->sibling_index = 0u;
+        cn->active = 1;
+        s_uia->node_count++;
+        uia_attach_child_locked(pslot, cslot);
+    }
+
+    s_uia->tree_rev++;
+    out_nodes = s_uia->node_count;
+    out_rev = s_uia->tree_rev;
+    spin_unlock_irqrestore(&s_uia_lock, lflags);
+    spin_unlock_irqrestore(&s_uia_rebuild_lock, rflags);
+
+    klog(LOG_INFO, "UIA", "tree rebuild nodes=%u rev=%u",
+         (uint64_t)out_nodes, (uint64_t)out_rev);
+    return out_nodes;
+}
+
+uint32_t ui_access_rebuild_window(int32_t window_handle)
+{
+    (void)window_handle;
+    return ui_access_rebuild_tree();
+}
+
+/* ---- Node lookup & traversal ---- */
+
+int ui_access_get_node(ui_node_id_t id, ui_node_t *out)
+{
+    uint64_t flags;
+    int slot;
+    ui_node_id_t next_id;
+
+    if (!ui_access_ready())
+        return UI_ACCESS_ERR_NOT_READY;
+    if (!out || id == UI_NODE_ID_NONE) {
+        klog(LOG_WARN, "UIA", "invalid node lookup id=%u", (uint64_t)id);
+        return UI_ACCESS_ERR_INVALID;
+    }
+
+    spin_lock_irqsave(&s_uia_lock, &flags);
+    slot = uia_find_slot_locked(id);
+    if (slot >= 0) {
+        *out = s_uia->nodes[slot];
+        spin_unlock_irqrestore(&s_uia_lock, flags);
+        return UI_ACCESS_OK;
+    }
+    next_id = s_uia->next_node_id;
+    spin_unlock_irqrestore(&s_uia_lock, flags);
+
+    if (id < next_id) {
+        klog(LOG_WARN, "UIA", "stale node reference id=%u", (uint64_t)id);
+        return UI_ACCESS_ERR_STALE_HANDLE;
+    }
+    klog(LOG_WARN, "UIA", "unknown node reference id=%u", (uint64_t)id);
+    return UI_ACCESS_ERR_NOT_FOUND;
+}
+
+ui_node_id_t ui_access_get_root_id(void)
+{
+    return ui_access_ready() ? UI_NODE_ID_ROOT : UI_NODE_ID_NONE;
+}
+
+ui_node_id_t ui_access_find_window_node(int32_t window_handle, uint32_t window_gen)
+{
+    uint64_t flags;
+    uint32_t i;
+    ui_node_id_t found = UI_NODE_ID_NONE;
+
+    if (!ui_access_ready() || window_handle < 0 || window_gen == 0u)
+        return UI_NODE_ID_NONE;
+
+    spin_lock_irqsave(&s_uia_lock, &flags);
+    for (i = 0; i < UI_ACCESS_MAX_NODES; i++) {
+        const ui_node_t *n = &s_uia->nodes[i];
+        if (n->active && n->owner_kind == UI_OWNER_WINDOW &&
+            n->window_handle == window_handle && n->window_gen == window_gen) {
+            found = n->id;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&s_uia_lock, flags);
+    return found;
+}
+
+ui_node_id_t ui_access_find_control_node(int32_t window_handle, uint32_t window_gen,
+                                         int32_t ctrl_id, uint32_t ctrl_gen)
+{
+    uint64_t flags;
+    uint32_t i;
+    ui_node_id_t found = UI_NODE_ID_NONE;
+
+    if (!ui_access_ready() || window_handle < 0 || window_gen == 0u ||
+        ctrl_id < 0 || ctrl_gen == 0u)
+        return UI_NODE_ID_NONE;
+
+    spin_lock_irqsave(&s_uia_lock, &flags);
+    for (i = 0; i < UI_ACCESS_MAX_NODES; i++) {
+        const ui_node_t *n = &s_uia->nodes[i];
+        if (n->active && n->owner_kind == UI_OWNER_CONTROL &&
+            n->window_handle == window_handle && n->window_gen == window_gen &&
+            n->item_id == ctrl_id && n->item_gen == ctrl_gen) {
+            found = n->id;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&s_uia_lock, flags);
+    return found;
+}
+
+ui_node_id_t ui_access_find_text_surface_node(int32_t window_handle, uint32_t window_gen)
+{
+    uint64_t flags;
+    uint32_t i;
+    ui_node_id_t found = UI_NODE_ID_NONE;
+
+    if (!ui_access_ready() || window_handle < 0 || window_gen == 0u)
+        return UI_NODE_ID_NONE;
+
+    spin_lock_irqsave(&s_uia_lock, &flags);
+    for (i = 0; i < UI_ACCESS_MAX_NODES; i++) {
+        const ui_node_t *n = &s_uia->nodes[i];
+        if (n->active && n->owner_kind == UI_OWNER_TEXT_SURFACE &&
+            n->window_handle == window_handle && n->window_gen == window_gen) {
+            found = n->id;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&s_uia_lock, flags);
+    return found;
+}
+
+ui_node_id_t ui_access_get_focused_node_id(void)
+{
+    uint64_t flags;
+    ui_node_id_t id;
+
+    if (!ui_access_ready())
+        return UI_NODE_ID_NONE;
+
+    spin_lock_irqsave(&s_uia_lock, &flags);
+    id = s_uia->focused_node_id;
+    spin_unlock_irqrestore(&s_uia_lock, flags);
+    return id;
+}
+
+uint32_t ui_access_get_node_count(void)
+{
+    uint64_t flags;
+    uint32_t count;
+
+    if (!ui_access_ready())
+        return 0u;
+
+    spin_lock_irqsave(&s_uia_lock, &flags);
+    count = s_uia->node_count;
+    spin_unlock_irqrestore(&s_uia_lock, flags);
+    return count;
+}
+
+uint32_t ui_access_get_tree_revision(void)
+{
+    uint64_t flags;
+    uint32_t rev;
+
+    if (!ui_access_ready())
+        return 0u;
+
+    spin_lock_irqsave(&s_uia_lock, &flags);
+    rev = s_uia->tree_rev;
+    spin_unlock_irqrestore(&s_uia_lock, flags);
+    return rev;
+}
+
+int ui_access_get_children_ids(ui_node_id_t parent_id,
+                               ui_node_id_t *out_ids,
+                               uint32_t max_ids,
+                               uint32_t *out_count)
+{
+    uint64_t flags;
+    int pslot;
+    ui_node_id_t cur;
+    uint32_t total = 0;
+    ui_node_id_t next_id;
+
+    if (!ui_access_ready())
+        return UI_ACCESS_ERR_NOT_READY;
+    if (parent_id == UI_NODE_ID_NONE || !out_count)
+        return UI_ACCESS_ERR_INVALID;
+
+    spin_lock_irqsave(&s_uia_lock, &flags);
+    pslot = uia_find_slot_locked(parent_id);
+    if (pslot < 0) {
+        next_id = s_uia->next_node_id;
+        spin_unlock_irqrestore(&s_uia_lock, flags);
+        return (parent_id < next_id) ? UI_ACCESS_ERR_STALE_HANDLE : UI_ACCESS_ERR_NOT_FOUND;
+    }
+
+    cur = s_uia->nodes[pslot].first_child_id;
+    while (cur != UI_NODE_ID_NONE && total < UI_ACCESS_MAX_NODES) {
+        int cs = uia_find_slot_locked(cur);
+        if (cs < 0)
+            break;
+        if (out_ids && total < max_ids)
+            out_ids[total] = cur;
+        total++;
+        cur = s_uia->nodes[cs].next_sibling_id;
+    }
+    *out_count = total;
+    spin_unlock_irqrestore(&s_uia_lock, flags);
+    return UI_ACCESS_OK;
+}
+
+/* ---- Custom / subtree node management ---- */
+
+int ui_access_upsert_node(const ui_node_desc_t *desc, ui_node_id_t *out_id)
+{
+    uint64_t flags;
+    int pslot;
+    ui_node_id_t id;
+    int slot;
+    ui_node_t *n;
+    ui_owner_kind_t okind;
+
+    if (!ui_access_ready())
+        return UI_ACCESS_ERR_NOT_READY;
+    if (!desc || desc->parent_id == UI_NODE_ID_NONE ||
+        desc->role <= UI_ROLE_NONE || desc->role >= UI_ROLE_COUNT) {
+        klog(LOG_WARN, "UIA", "upsert rejected: invalid descriptor");
+        return UI_ACCESS_ERR_INVALID;
+    }
+
+    okind = (desc->owner_kind == UI_OWNER_NONE) ? UI_OWNER_CUSTOM : desc->owner_kind;
+
+    spin_lock_irqsave(&s_uia_lock, &flags);
+    pslot = uia_find_slot_locked(desc->parent_id);
+    if (pslot < 0) {
+        ui_node_id_t next_id = s_uia->next_node_id;
+        spin_unlock_irqrestore(&s_uia_lock, flags);
+        klog(LOG_WARN, "UIA", "upsert rejected: invalid parent=%u",
+             (uint64_t)desc->parent_id);
+        return (desc->parent_id < next_id)
+                   ? UI_ACCESS_ERR_STALE_HANDLE : UI_ACCESS_ERR_NOT_FOUND;
+    }
+
+    id = uia_resolve_stable_id_locked(okind, desc->window_handle,
+                                      desc->window_gen, desc->item_id, desc->item_gen);
+    slot = uia_find_slot_locked(id);
+    if (slot >= 0) {
+        if (uia_would_cycle_locked(id, desc->parent_id)) {
+            spin_unlock_irqrestore(&s_uia_lock, flags);
+            klog(LOG_WARN, "UIA", "upsert rejected: cycle node=%u parent=%u",
+                 (uint64_t)id, (uint64_t)desc->parent_id);
+            return UI_ACCESS_ERR_CYCLE;
+        }
+        n = &s_uia->nodes[slot];
+        if (n->parent_id != desc->parent_id) {
+            uia_detach_from_parent_locked(slot);
+            uia_attach_child_locked(pslot, slot);
+        }
+    } else {
+        slot = uia_alloc_slot_locked();
+        if (slot < 0) {
+            spin_unlock_irqrestore(&s_uia_lock, flags);
+            klog(LOG_WARN, "UIA", "upsert rejected: node pool full");
+            return UI_ACCESS_ERR_NO_SPACE;
+        }
+        n = &s_uia->nodes[slot];
+        memset(n, 0, sizeof(*n));
+        n->id = id;
+        n->first_child_id = UI_NODE_ID_NONE;
+        n->next_sibling_id = UI_NODE_ID_NONE;
+        n->prev_sibling_id = UI_NODE_ID_NONE;
+        n->active = 1;
+        s_uia->node_count++;
+        uia_attach_child_locked(pslot, slot);
+    }
+
+    n->owner_kind = okind;
+    n->window_handle = desc->window_handle;
+    n->window_gen = desc->window_gen;
+    n->item_id = desc->item_id;
+    n->item_gen = desc->item_gen;
+    n->role = desc->role;
+    n->states = desc->states;
+    n->actions = desc->actions;
+    n->x = desc->x;
+    n->y = desc->y;
+    n->w = desc->w;
+    n->h = desc->h;
+    n->fg_color = desc->fg_color;
+    n->bg_color = desc->bg_color;
+    n->tab_index = desc->tab_index;
+    uia_str_copy(n->name, desc->name, UI_ACCESS_NAME_MAX);
+    uia_str_copy(n->description, desc->description, UI_ACCESS_DESC_MAX);
+    n->inventory_id = desc->inventory_id;
+    if (desc->value)
+        n->value = *desc->value;
+    else
+        memset(&n->value, 0, sizeof(n->value));
+
+    s_uia->tree_rev++;
+    if (out_id)
+        *out_id = id;
+    spin_unlock_irqrestore(&s_uia_lock, flags);
+    return UI_ACCESS_OK;
+}
+
+int ui_access_remove_subtree(ui_node_id_t node_id)
+{
+    uint64_t flags;
+    int slot;
+
+    if (!ui_access_ready())
+        return UI_ACCESS_ERR_NOT_READY;
+    if (node_id == UI_NODE_ID_NONE || node_id == UI_NODE_ID_ROOT) {
+        klog(LOG_WARN, "UIA", "remove_subtree rejected for node=%u", (uint64_t)node_id);
+        return UI_ACCESS_ERR_INVALID;
+    }
+
+    spin_lock_irqsave(&s_uia_lock, &flags);
+    slot = uia_find_slot_locked(node_id);
+    if (slot < 0) {
+        ui_node_id_t next_id = s_uia->next_node_id;
+        spin_unlock_irqrestore(&s_uia_lock, flags);
+        return (node_id < next_id) ? UI_ACCESS_ERR_STALE_HANDLE : UI_ACCESS_ERR_NOT_FOUND;
+    }
+    uia_detach_from_parent_locked(slot);
+    uia_deactivate_subtree_locked(node_id);
+    if (s_uia->focused_node_id != UI_NODE_ID_NONE &&
+        uia_find_slot_locked(s_uia->focused_node_id) < 0) {
+        s_uia->focused_node_id = UI_NODE_ID_NONE;
+    }
+    s_uia->tree_rev++;
+    spin_unlock_irqrestore(&s_uia_lock, flags);
+    return UI_ACCESS_OK;
+}
+
+/* ---- Role helper ---- */
+
+const char *ui_role_name(ui_role_t role)
+{
+    switch (role) {
+    case UI_ROLE_DESKTOP:      return "desktop";
+    case UI_ROLE_WINDOW:       return "window";
+    case UI_ROLE_DIALOG:       return "dialog";
+    case UI_ROLE_CHILD_WINDOW: return "child_window";
+    case UI_ROLE_PANE:         return "pane";
+    case UI_ROLE_BUTTON:       return "button";
+    case UI_ROLE_LABEL:        return "label";
+    case UI_ROLE_TEXTBOX:      return "textbox";
+    case UI_ROLE_SCROLLBAR:    return "scrollbar";
+    case UI_ROLE_CHECKBOX:     return "checkbox";
+    case UI_ROLE_MENU:         return "menu";
+    case UI_ROLE_MENU_ITEM:    return "menu_item";
+    case UI_ROLE_LIST:         return "list";
+    case UI_ROLE_LIST_ITEM:    return "list_item";
+    case UI_ROLE_TREE:         return "tree";
+    case UI_ROLE_TREE_ITEM:    return "tree_item";
+    case UI_ROLE_TEXT_SURFACE: return "text_surface";
+    default:                   return "none";
+    }
+}

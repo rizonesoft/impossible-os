@@ -68,6 +68,22 @@ Create the canonical semantic tree that turns windows and controls into accessib
 
 **Test checkpoint:** Focusing a window or control yields a stable semantic node with expected role/name/state fields; rebuilding a window tree preserves stable IDs where intended; serial shows `"UIA: tree rebuild nodes=N"`. Test on: QEMU WHPX + TCG; bare metal.
 
+> **Notes:**
+> - Added canonical semantic tree (`include/ui_access.h`, `src/desktop/ui_access_tree.c`) with generation-bound stable `ui_node_id_t` (`uint32_t`, matching `wcag.h`), roles, states, values, actions, screen bounds, and `inventory_id`.
+> - Extended `controls.h`/`controls.c` with per-control generations, `window_gen` stale-slot auto-retirement, `ctrl_set_accessible_name`/`description`/`inventory_id`, and provider-backed `ctrl_get_accessible_name`/`role`.
+> - Added `ui_access_register_text_provider()` for lock-order-safe text-surface snapshots and reconciled semantic focus against `wm_snapshot_focused_target()` so background/minimized controls are never focused.
+> - Registered 6 `TEST_CAT_DESKTOP` suites in `src/kernel/test/test_ui_access.c` via `test_register_ui_access()` in `src/kernel/test/test_runner.c`.
+
+- [/] [plan] Window focus changes can leave a background control semantically focused
+  - P2, plan pass at `7af602d64`, `src/desktop/controls.c:835-850`
+  - Resolution: `ui_access_rebuild_tree()` reconciles control focus against `wm_snapshot_focused_target()` visible non-minimized window generation; covered by `test_uia_focus_reconciliation_across_windows`.
+- [/] [plan] The existing textbox has no accessible name source
+  - P2, plan pass at `7af602d64`, `src/desktop/gallery.c:149-152`
+  - Resolution: Added `ctrl_set_accessible_name()` and kept `UI_ROLE_TEXTBOX` name independent of live editable value text; covered by `test_uia_textbox_name_stable_across_value_edits` (Gallery call-site wiring pending `gallery.c` lease release from `TODO-08` §1).
+- [/] [plan] Command Prompt remains an opaque window without a text provider
+  - P2, plan pass at `7af602d64`, `src/desktop/terminal.c:1047-1064`
+  - Resolution: Added `ui_access_register_text_provider()` invoked outside `s_uia_lock` and `UI_ROLE_TEXT_SURFACE` publication; covered by `test_uia_text_surface_provider_and_lifecycle` (Terminal call-site wiring pending `terminal.c` lease release from `TODO-08` §1).
+
 ## 2. Provider/Query API, Focus/Hit-Test Lookup, and Accessibility Events
 
 Add the programmatic API that lets screen readers, automation tools, and Win32k consumers query and react to the semantic tree.

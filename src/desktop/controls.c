@@ -11,6 +11,7 @@
 
 #include "desktop/controls.h"
 #include "desktop/wm.h"
+#include "ui_access.h"
 #include "desktop/font.h"       /* bitmap font -- kept as fallback */
 #include "font_mgr.h"            /* TrueType fonts -- primary rendering */
 #include "kernel/drivers/framebuffer.h"
@@ -66,19 +67,42 @@ static void ctrl_strcpy(char *dst, const char *src, uint32_t max)
     dst[i] = '\0';
 }
 
-/* Find or create a ctrl_window for a WM handle */
+static uint32_t s_next_ctrl_gen = 1u;
+
+static uint32_t next_ctrl_generation(void)
+{
+    uint32_t g = __atomic_fetch_add(&s_next_ctrl_gen, 1u, __ATOMIC_RELAXED);
+    if (g == 0u)
+        g = __atomic_fetch_add(&s_next_ctrl_gen, 1u, __ATOMIC_RELAXED);
+    return g;
+}
+
+/* Find a ctrl_window for a WM handle, auto-retiring stale slots whose WM
+ * window generation no longer matches (prevents handle reuse inheritance). */
 static struct ctrl_window *get_ctrl_window(int window_handle)
 {
     uint32_t i;
+    uint32_t live_gen;
 
     if (atomic_read(&ctrl_init_state) != CTRL_INIT_READY)
         return (struct ctrl_window *)0;
 
+    live_gen = wm_get_window_generation(window_handle);
+
     /* Look for existing slot */
     for (i = 0; i < CTRL_MAX_WINDOWS; i++) {
         if (ctrl_windows[i].active &&
-            ctrl_windows[i].window_handle == window_handle)
+            ctrl_windows[i].window_handle == window_handle) {
+            if (ctrl_windows[i].window_gen != 0u &&
+                live_gen != ctrl_windows[i].window_gen) {
+                ctrl_windows[i].active = 0;
+                ctrl_windows[i].count = 0;
+                ctrl_windows[i].focused_id = -1;
+                ctrl_windows[i].window_gen = 0u;
+                return (struct ctrl_window *)0;
+            }
             return &ctrl_windows[i];
+        }
     }
 
     return (struct ctrl_window *)0;
@@ -102,6 +126,7 @@ static struct ctrl_window *get_or_create_ctrl_window(int window_handle)
             cw = &ctrl_windows[i];
             cw->active = 1;
             cw->window_handle = window_handle;
+            cw->window_gen = wm_get_window_generation(window_handle);
             cw->count = 0;
             cw->focused_id = -1;
             return cw;
@@ -134,7 +159,9 @@ static struct control *alloc_control(struct ctrl_window *cw, int window_handle)
         return (struct control *)0;
 
     c = &cw->controls[cw->count];
+    memset(c, 0, sizeof(*c));
     c->id = cw->count;
+    c->generation = next_ctrl_generation();
     c->window_handle = window_handle;
     c->state = CTRL_STATE_VISIBLE | CTRL_STATE_ENABLED;
     cw->count++;
@@ -417,14 +444,21 @@ void ctrl_destroy(int window_handle, int ctrl_id)
 
 void ctrl_destroy_all(int window_handle)
 {
-    struct ctrl_window *cw = get_ctrl_window(window_handle);
+    uint32_t i;
 
-    if (!cw)
+    if (atomic_read(&ctrl_init_state) != CTRL_INIT_READY)
         return;
 
-    cw->active = 0;
-    cw->count = 0;
-    cw->focused_id = -1;
+    for (i = 0; i < CTRL_MAX_WINDOWS; i++) {
+        if (ctrl_windows[i].active &&
+            ctrl_windows[i].window_handle == window_handle) {
+            ctrl_windows[i].active = 0;
+            ctrl_windows[i].count = 0;
+            ctrl_windows[i].focused_id = -1;
+            ctrl_windows[i].window_gen = 0u;
+            return;
+        }
+    }
 }
 
 /* ============================================================================
@@ -1211,4 +1245,143 @@ void ctrl_set_enabled(int window_handle, int ctrl_id, int enabled)
             return;
         }
     }
+}
+
+/* ============================================================================
+ * Accessibility & semantic metadata
+ * ============================================================================ */
+
+int ctrl_set_accessible_name(int window_handle, int ctrl_id, const char *name)
+{
+    struct ctrl_window *cw = get_ctrl_window(window_handle);
+    struct control *c;
+
+    if (!cw)
+        return -1;
+    c = find_control(cw, ctrl_id);
+    if (!c)
+        return -1;
+
+    if (name)
+        ctrl_strcpy(c->accessible_name, name, CTRL_ACCESS_NAME_MAX);
+    else
+        c->accessible_name[0] = '\0';
+    return 0;
+}
+
+int ctrl_set_description(int window_handle, int ctrl_id, const char *desc)
+{
+    struct ctrl_window *cw = get_ctrl_window(window_handle);
+    struct control *c;
+
+    if (!cw)
+        return -1;
+    c = find_control(cw, ctrl_id);
+    if (!c)
+        return -1;
+
+    if (desc)
+        ctrl_strcpy(c->description, desc, CTRL_ACCESS_DESC_MAX);
+    else
+        c->description[0] = '\0';
+    return 0;
+}
+
+int ctrl_set_inventory_id(int window_handle, int ctrl_id, const char *inventory_id)
+{
+    struct ctrl_window *cw = get_ctrl_window(window_handle);
+    struct control *c;
+
+    if (!cw)
+        return -1;
+    c = find_control(cw, ctrl_id);
+    if (!c)
+        return -1;
+
+    c->inventory_id = inventory_id;
+    return 0;
+}
+
+uint32_t ctrl_get_generation(int window_handle, int ctrl_id)
+{
+    struct ctrl_window *cw = get_ctrl_window(window_handle);
+    struct control *c;
+
+    if (!cw)
+        return 0u;
+    c = find_control(cw, ctrl_id);
+    if (!c)
+        return 0u;
+    return c->generation;
+}
+
+int ctrl_get_accessible_role(int window_handle, int ctrl_id)
+{
+    struct ctrl_window *cw = get_ctrl_window(window_handle);
+    struct control *c;
+
+    if (!cw)
+        return (int)UI_ROLE_NONE;
+    c = find_control(cw, ctrl_id);
+    if (!c)
+        return (int)UI_ROLE_NONE;
+
+    switch (c->type) {
+    case CTRL_BUTTON:    return (int)UI_ROLE_BUTTON;
+    case CTRL_LABEL:     return (int)UI_ROLE_LABEL;
+    case CTRL_TEXTBOX:   return (int)UI_ROLE_TEXTBOX;
+    case CTRL_SCROLLBAR: return (int)UI_ROLE_SCROLLBAR;
+    default:             return (int)UI_ROLE_NONE;
+    }
+}
+
+int ctrl_get_accessible_name(int window_handle, int ctrl_id,
+                             char *out_buf, uint32_t buf_size)
+{
+    struct ctrl_window *cw = get_ctrl_window(window_handle);
+    struct control *c;
+    const char *src = (const char *)0;
+    uint32_t len = 0;
+
+    if (!out_buf || buf_size == 0u || !cw)
+        return -1;
+    c = find_control(cw, ctrl_id);
+    if (!c)
+        return -1;
+
+    /* Prefer explicit accessible_name (stable across textbox value edits);
+     * fall back to static display text for buttons and labels, never textbox value. */
+    if (c->accessible_name[0] != '\0') {
+        src = c->accessible_name;
+    } else if (c->type == CTRL_BUTTON && c->data.button.text[0] != '\0') {
+        src = c->data.button.text;
+    } else if (c->type == CTRL_LABEL && c->data.label.text[0] != '\0') {
+        src = c->data.label.text;
+    } else {
+        src = "";
+    }
+
+    while (len + 1u < buf_size && src[len] != '\0') {
+        out_buf[len] = src[len];
+        len++;
+    }
+    out_buf[len] = '\0';
+    return (int)len;
+}
+
+int ctrl_snapshot_window(int window_handle, uint32_t window_gen,
+                         struct ctrl_window *out)
+{
+    struct ctrl_window *cw;
+
+    if (!out)
+        return -1;
+    cw = get_ctrl_window(window_handle);
+    if (!cw || !cw->active)
+        return -1;
+    if (window_gen != 0u && cw->window_gen != 0u && cw->window_gen != window_gen)
+        return -1;
+
+    memcpy(out, cw, sizeof(*out));
+    return 0;
 }

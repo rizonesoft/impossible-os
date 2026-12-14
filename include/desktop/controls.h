@@ -21,6 +21,8 @@
 
 #define CTRL_MAX_PER_WINDOW  32
 #define CTRL_TEXT_MAX        128
+#define CTRL_ACCESS_NAME_MAX 64
+#define CTRL_ACCESS_DESC_MAX 64
 #define CTRL_MAX_WINDOWS     32  /* matches WM_MAX_WINDOWS */
 
 /* ---- Control types ---- */
@@ -71,9 +73,13 @@ typedef void (*ctrl_click_fn)(int ctrl_id, int window_handle);
 struct control {
     enum ctrl_type type;
     int            id;              /* unique ID within the window */
+    uint32_t       generation;      /* monotonic per-control generation */
     int            window_handle;   /* owning WM window handle */
     uint32_t       x, y, w, h;     /* position/size in client area */
     uint32_t       state;           /* CTRL_STATE_* flags */
+    char           accessible_name[CTRL_ACCESS_NAME_MAX];
+    char           description[CTRL_ACCESS_DESC_MAX];
+    const char    *inventory_id;    /* optional Win11 inventory record; NULL if none */
 
     /* Type-specific data */
     union {
@@ -117,6 +123,7 @@ struct ctrl_window {
     int            focused_id;      /* ID of focused control (-1 = none) */
     uint8_t        active;          /* 1 if this slot is in use */
     int            window_handle;   /* matching WM window handle */
+    uint32_t       window_gen;      /* bound WM window generation */
 };
 
 /* ---- Lifecycle ---- */
@@ -200,3 +207,32 @@ void ctrl_set_focus(int window_handle, int ctrl_id);
 
 /* Enable or disable a control (0 = disabled, 1 = enabled) */
 void ctrl_set_enabled(int window_handle, int ctrl_id, int enabled);
+
+/* ---- Accessibility & semantic metadata (provider-backed via ui_access) ---- */
+
+/* Set explicit accessible name (e.g. for TextBox/ScrollBar whose value changes
+ * independently of its identity). Returns 0 on success, -1 if not found. */
+int ctrl_set_accessible_name(int window_handle, int ctrl_id, const char *name);
+
+/* Set optional accessible description. Returns 0 on success, -1 if not found. */
+int ctrl_set_description(int window_handle, int ctrl_id, const char *desc);
+
+/* Set optional Win11 parity inventory record ID (must be static-lifetime ASCII
+ * string, or NULL to clear). Returns 0 on success, -1 if not found. */
+int ctrl_set_inventory_id(int window_handle, int ctrl_id, const char *inventory_id);
+
+/* Return the monotonic generation of a control, or 0 if invalid/destroyed. */
+uint32_t ctrl_get_generation(int window_handle, int ctrl_id);
+
+/* Provider-backed accessible name and role helpers (upgrade of TODO-05 s8).
+ * Name resolves explicit accessible_name first, else button/label text, else
+ * role default; returns length written or -1 on error. Role returns ui_role_t
+ * (0 / UI_ROLE_NONE if not found). */
+int ctrl_get_accessible_name(int window_handle, int ctrl_id,
+                             char *out_buf, uint32_t buf_size);
+int ctrl_get_accessible_role(int window_handle, int ctrl_id);
+
+/* Copy an active window's controls into `out` (returns 0 on success, -1 if
+ * no active controls for (window_handle, window_gen)). */
+int ctrl_snapshot_window(int window_handle, uint32_t window_gen,
+                         struct ctrl_window *out);
