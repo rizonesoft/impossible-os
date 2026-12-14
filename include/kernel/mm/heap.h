@@ -47,6 +47,10 @@ uint64_t heap_get_max(void);
 uint32_t heap_get_segment_count(void);
 uint64_t heap_get_grow_events(void);   /* segments added by growth since boot */
 
+/* Deliver any heap growth milestone recorded before sys_wq existed, and bind
+ * sys_wq for subsequent off-path growth reports. Safe to call repeatedly. */
+void     heap_flush_growth_report(void);
+
 /* Apply configurable maximum heap cap from HKLM\SYSTEM\Memory\HeapMaxMiB,
  * clamped to [1, 256] MiB and never below current total_heap_size. Called
  * after registry_populate_defaults() during boot. */
@@ -153,6 +157,26 @@ uint64_t heap_test_largest_free_block(void);
 uint64_t heap_test_get_applied_gen(void);
 void     heap_test_set_applied_gen(uint64_t gen);
 void     heap_test_set_grow_hook(void (*fn)(void *ctx), void *ctx);
+/* Multi-slot thread-bound post-candidate grow hook (for 2-publisher SMP races
+ * where two PASSIVE_LEVEL threads synchronize after both acquire candidates). */
+void     heap_test_set_grow_hook_slot(uint32_t slot, uint32_t pid, uint32_t tid,
+                                      void (*fn)(void *ctx), void *ctx);
+/* Caller-scoped PMM candidate refusal tracking so an unrelated task's PMM
+ * refusal cannot mask a tested allocation's failure. */
+void     heap_test_caller_refusal_begin(uint32_t pid, uint32_t tid);
+uint32_t heap_test_caller_refusal_end(void);
+/* Controlled-worker test hooks for off-path heap growth reporting. */
+struct workqueue;
+typedef void (*heap_test_grow_report_sink_t)(uint64_t events, uint64_t total_bytes,
+                                             uint32_t segs, void *ctx);
+void     heap_test_growth_report_attach(struct workqueue *wq,
+                                        heap_test_grow_report_sink_t sink,
+                                        void *ctx);
+void     heap_test_growth_report_detach(void);
+void     heap_test_growth_report_post_synthetic(uint64_t delta_events,
+                                                uint64_t total_bytes,
+                                                uint32_t segs);
+int      heap_test_growth_report_is_armed(void);
 /* How many growth candidates the PMM has refused since boot: a rollback
  * fixture that saw a refusal during its attempt is a missing fixture. */
 uint32_t heap_test_candidate_refusals(void);

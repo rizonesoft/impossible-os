@@ -40,6 +40,11 @@ static uint64_t bitmap_size;     /* bytes in the bitmap */
  * the lowest-free hint, the release generation and the lock. Production has
  * one (s_pmm); a test builds its own over a fixture bitmap, so the production
  * scanner runs on frames no other CPU can touch (pmm_test_space_*). */
+#define PMM_RUN_TREE_LEAVES 256u
+static struct pmm_run_node s_pmm_run_tree[2u * PMM_RUN_TREE_LEAVES];
+#ifdef KERNEL_TESTS
+static struct pmm_run_node s_pmm_test_run_tree[2u * PMM_RUN_TREE_LEAVES];
+#endif
 static struct pmm_space s_pmm;
 
 static uint64_t pmm_lock(struct pmm_space *sp)
@@ -186,6 +191,401 @@ static uint64_t find_used_last(struct pmm_space *sp, uint64_t from, uint64_t lim
     return limit;
 }
 
+/* --- Coherent hierarchical run-availability segment tree ---
+ * 256 leaves cover [0, sp->total) in 64-frame-aligned chunks (at most 4096
+ * frames = 64 uint64_t words per leaf up to 4 GiB). Every mutation updates
+ * affected leaves and bubbles up in O(log C) under sp->lock. A coherent query
+ * over any [run_start, end) visits at most 16 canonical nodes + <= 3 leaves
+ * (<= 192 words total), proving exact availability or exhaustion in one
+ * bounded IRQ-off hold with zero provisional ownership and zero whole-memory
+ * scans. */
+static inline struct pmm_run_node pmm_run_merge(struct pmm_run_node a,
+                                                struct pmm_run_node b)
+{
+    struct pmm_run_node out;
+    uint32_t cross;
+    uint32_t m;
+
+    out.len = a.len + b.len;
+    out.lead = (a.lead == a.len) ? (a.len + b.lead) : a.lead;
+    out.trail = (b.trail == b.len) ? (b.len + a.trail) : b.trail;
+    cross = a.trail + b.lead;
+    m = a.max_run > b.max_run ? a.max_run : b.max_run;
+    out.max_run = cross > m ? cross : m;
+    return out;
+}
+
+static inline uint64_t pmm_run_word_raw(const struct pmm_space *sp, uint64_t w)
+{
+    uint64_t v;
+    __builtin_memcpy(&v, sp->bitmap + w * 8u, sizeof(v));
+    return v;
+}
+
+static void pmm_run_recompute_leaf(struct pmm_space *sp, uint32_t leaf_idx)
+{
+    uint64_t L = sp->run_leaf_frames;
+    uint64_t lo = (uint64_t)leaf_idx * L;
+    uint64_t hi;
+    uint64_t f;
+    uint32_t len;
+    uint32_t lead = 0u, max_run = 0u, cur = 0u;
+    int in_lead = 1;
+    struct pmm_run_node *dst = &sp->run_tree[sp->run_leaves + leaf_idx];
+
+    if (lo >= sp->total) {
+        dst->lead = 0u;
+        dst->max_run = 0u;
+        dst->trail = 0u;
+        dst->len = 0u;
+        return;
+    }
+    hi = (lo + L < sp->total) ? (lo + L) : sp->total;
+    len = (uint32_t)(hi - lo);
+
+    f = lo;
+    while (f < hi) {
+        if ((f & 63u) == 0u && hi - f >= 64u) {
+            uint64_t w = pmm_run_word_raw(sp, f >> 6);
+            if (w == 0ull) {
+                cur += 64u;
+                if (in_lead)
+                    lead += 64u;
+                f += 64u;
+                continue;
+            }
+            if (w == ~0ull) {
+                if (cur > max_run)
+                    max_run = cur;
+                cur = 0u;
+                in_lead = 0;
+                f += 64u;
+                continue;
+            }
+            /* Mixed 64-bit word: jump across free/used bit runs via ctzll. */
+            {
+                uint32_t bit = 0u;
+                while (bit < 64u) {
+                    uint64_t rem = w >> bit;
+                    if ((rem & 1ull) == 0ull) {
+                        uint32_t run = rem ? (uint32_t)__builtin_ctzll(rem)
+                                           : (64u - bit);
+                        if (run > 64u - bit)
+                            run = 64u - bit;
+                        cur += run;
+                        if (in_lead)
+                            lead += run;
+                        bit += run;
+                    } else {
+                        uint64_t inv = ~rem;
+                        uint32_t run = inv ? (uint32_t)__builtin_ctzll(inv)
+                                           : (64u - bit);
+                        if (run > 64u - bit)
+                            run = 64u - bit;
+                        if (cur > max_run)
+                            max_run = cur;
+                        cur = 0u;
+                        in_lead = 0;
+                        bit += run;
+                    }
+                }
+            }
+            f += 64u;
+        } else {
+            if ((sp->bitmap[f / 8u] & (uint8_t)(1u << (f % 8u))) == 0u) {
+                cur++;
+                if (in_lead)
+                    lead++;
+            } else {
+                if (cur > max_run)
+                    max_run = cur;
+                cur = 0u;
+                in_lead = 0;
+            }
+            f++;
+        }
+    }
+    if (cur > max_run)
+        max_run = cur;
+
+    dst->lead = lead;
+    dst->max_run = max_run;
+    dst->trail = cur;
+    dst->len = len;
+}
+
+static void pmm_run_tree_init(struct pmm_space *sp, struct pmm_run_node *buf,
+                              uint32_t leaves)
+{
+    uint64_t lf;
+    uint32_t i;
+
+    if (!buf || leaves == 0u || (leaves & (leaves - 1u)) != 0u || sp->total == 0u) {
+        sp->run_tree = (struct pmm_run_node *)0;
+        sp->run_leaves = 0u;
+        sp->run_leaf_frames = 0u;
+        return;
+    }
+
+    lf = (sp->total + (uint64_t)leaves - 1ull) / (uint64_t)leaves;
+    lf = (lf + 63ull) & ~63ull;
+    if (lf < 64ull)
+        lf = 64ull;
+
+    sp->run_tree = buf;
+    sp->run_leaves = leaves;
+    sp->run_leaf_frames = lf;
+    sp->last_hold_steps = 0u;
+
+    for (i = 0u; i < leaves; i++)
+        pmm_run_recompute_leaf(sp, i);
+    for (i = leaves - 1u; i >= 1u; i--)
+        sp->run_tree[i] = pmm_run_merge(sp->run_tree[i * 2u],
+                                        sp->run_tree[i * 2u + 1u]);
+    sp->run_tree[0].lead = 0u;
+    sp->run_tree[0].max_run = 0u;
+    sp->run_tree[0].trail = 0u;
+    sp->run_tree[0].len = 0u;
+}
+
+static void pmm_run_update_range(struct pmm_space *sp, uint64_t start,
+                                 uint64_t end, int all_used_hint)
+{
+    uint64_t L;
+    uint32_t first_leaf, last_leaf, k, p_lo, p_hi;
+
+    if (!sp->run_tree || start >= end || start >= sp->total)
+        return;
+    if (end > sp->total)
+        end = sp->total;
+
+    L = sp->run_leaf_frames;
+    first_leaf = (uint32_t)(start / L);
+    last_leaf = (uint32_t)((end - 1ull) / L);
+    if (last_leaf >= sp->run_leaves)
+        last_leaf = sp->run_leaves - 1u;
+
+    for (k = first_leaf; k <= last_leaf; k++) {
+        uint64_t klo = (uint64_t)k * L;
+        uint64_t khi = (klo + L < sp->total) ? (klo + L) : sp->total;
+        if (all_used_hint && start <= klo && end >= khi) {
+            struct pmm_run_node *n = &sp->run_tree[sp->run_leaves + k];
+            n->lead = 0u;
+            n->max_run = 0u;
+            n->trail = 0u;
+            n->len = (uint32_t)(khi - klo);
+        } else {
+            pmm_run_recompute_leaf(sp, k);
+        }
+    }
+
+    p_lo = (sp->run_leaves + first_leaf) >> 1;
+    p_hi = (sp->run_leaves + last_leaf) >> 1;
+    while (p_lo >= 1u) {
+        for (k = p_lo; k <= p_hi; k++)
+            sp->run_tree[k] = pmm_run_merge(sp->run_tree[k * 2u],
+                                            sp->run_tree[k * 2u + 1u]);
+        p_lo >>= 1;
+        p_hi >>= 1;
+    }
+}
+
+static inline uint64_t pmm_run_node_start(const struct pmm_space *sp, uint32_t u)
+{
+    uint32_t shift = (uint32_t)__builtin_clz(u) - (uint32_t)__builtin_clz(sp->run_leaves);
+    uint32_t leaf = (u << shift) - sp->run_leaves;
+    return (uint64_t)leaf * sp->run_leaf_frames;
+}
+
+/* Scan a single partial or target leaf [lo, hi) with incoming free suffix
+ * `carry` (consecutive free frames immediately preceding `lo`). Returns the
+ * lowest starting frame of a run of length >= count, or `end_sent` if none,
+ * updating *io_carry to the trailing free count at `hi`. */
+static uint64_t pmm_run_scan_leaf_range(struct pmm_space *sp, uint64_t lo,
+                                        uint64_t hi, uint64_t count,
+                                        uint64_t *io_carry, uint64_t end_sent,
+                                        uint32_t *steps)
+{
+    uint64_t f = lo;
+    uint64_t carry = *io_carry;
+
+    while (f < hi) {
+        if ((f & 63u) == 0u && hi - f >= 64u) {
+            uint64_t w = pmm_run_word_raw(sp, f >> 6);
+            (*steps)++;
+            if (w == 0ull) {
+                if (carry + 64ull >= count)
+                    return f - carry;
+                carry += 64ull;
+                f += 64ull;
+                continue;
+            }
+            if (w == ~0ull) {
+                carry = 0ull;
+                f += 64ull;
+                continue;
+            }
+            {
+                uint32_t bit = 0u;
+                while (bit < 64u) {
+                    uint64_t rem = w >> bit;
+                    if ((rem & 1ull) == 0ull) {
+                        uint32_t run = rem ? (uint32_t)__builtin_ctzll(rem)
+                                           : (64u - bit);
+                        if (run > 64u - bit)
+                            run = 64u - bit;
+                        if (carry + (uint64_t)run >= count)
+                            return (f + (uint64_t)bit) - carry;
+                        carry += (uint64_t)run;
+                        bit += run;
+                    } else {
+                        uint64_t inv = ~rem;
+                        uint32_t run = inv ? (uint32_t)__builtin_ctzll(inv)
+                                           : (64u - bit);
+                        if (run > 64u - bit)
+                            run = 64u - bit;
+                        carry = 0ull;
+                        bit += run;
+                    }
+                }
+            }
+            f += 64ull;
+        } else {
+            (*steps)++;
+            if ((sp->bitmap[f / 8u] & (uint8_t)(1u << (f % 8u))) == 0u) {
+                if (carry + 1ull >= count)
+                    return f - carry;
+                carry++;
+            } else {
+                carry = 0ull;
+            }
+            f++;
+        }
+    }
+    *io_carry = carry;
+    return end_sent;
+}
+
+/* Coherent O(log C + leaf_words) exact search for the lowest run of `count`
+ * free frames inside [run_start, end). Caller holds sp->lock. Returns the
+ * starting frame, or `end` if no such run exists anywhere in [run_start, end). */
+static uint64_t pmm_run_find_in_tree(struct pmm_space *sp, uint64_t run_start,
+                                     uint64_t end, uint64_t count)
+{
+    uint64_t L = sp->run_leaf_frames;
+    uint32_t N = sp->run_leaves;
+    uint32_t first_leaf, last_leaf;
+    uint64_t carry = 0ull;
+    uint32_t steps = 0u;
+    int has_right_partial = 0;
+    uint32_t right_leaf = 0u;
+    uint64_t ans;
+
+    if (run_start >= end || count == 0ull || count > end - run_start)
+        return end;
+
+    first_leaf = (uint32_t)(run_start / L);
+    last_leaf = (uint32_t)((end - 1ull) / L);
+
+    if (first_leaf == last_leaf) {
+        ans = pmm_run_scan_leaf_range(sp, run_start, end, count, &carry, end, &steps);
+        sp->last_hold_steps = steps;
+        return ans;
+    }
+
+    /* 1) Optional left partial leaf. */
+    if (run_start % L != 0ull) {
+        uint64_t next_edge = ((uint64_t)first_leaf + 1ull) * L;
+        ans = pmm_run_scan_leaf_range(sp, run_start, next_edge, count, &carry, end, &steps);
+        if (ans < end) {
+            sp->last_hold_steps = steps;
+            return ans;
+        }
+        first_leaf++;
+    }
+
+    /* 2) Defer optional right partial leaf (clipped below leaf end). */
+    if (end < ((uint64_t)last_leaf + 1ull) * L && end < sp->total) {
+        has_right_partial = 1;
+        right_leaf = last_leaf;
+        last_leaf--;
+    }
+
+    /* 3) Full interior leaves [first_leaf, last_leaf] via <= 16 canonical nodes. */
+    if (first_leaf <= last_leaf) {
+        uint16_t lnodes[16];
+        uint16_t rnodes[16];
+        uint32_t nl = 0u, nr = 0u;
+        uint32_t li = N + first_leaf;
+        uint32_t ri = N + last_leaf;
+        uint32_t idx;
+
+        while (li <= ri) {
+            if (li & 1u)
+                lnodes[nl++] = (uint16_t)li++;
+            if ((ri & 1u) == 0u)
+                rnodes[nr++] = (uint16_t)ri--;
+            li >>= 1;
+            ri >>= 1;
+        }
+
+        for (idx = 0u; idx < nl + nr; idx++) {
+            uint32_t u = (idx < nl) ? (uint32_t)lnodes[idx]
+                                    : (uint32_t)rnodes[nr - 1u - (idx - nl)];
+            const struct pmm_run_node *nd = &sp->run_tree[u];
+            steps++;
+
+            /* Cross-boundary run starting in `carry` before node `u`. */
+            if (carry + (uint64_t)nd->lead >= count) {
+                sp->last_hold_steps = steps;
+                return pmm_run_node_start(sp, u) - carry;
+            }
+
+            /* Internal run wholly inside node `u`: descend to leftmost match. */
+            if ((uint64_t)nd->max_run >= count) {
+                while (u < N) {
+                    uint32_t lc = u * 2u;
+                    uint32_t rc = u * 2u + 1u;
+                    steps++;
+                    if ((uint64_t)sp->run_tree[lc].max_run >= count) {
+                        u = lc;
+                    } else if ((uint64_t)sp->run_tree[lc].trail +
+                               (uint64_t)sp->run_tree[rc].lead >= count) {
+                        sp->last_hold_steps = steps;
+                        return pmm_run_node_start(sp, rc) -
+                               (uint64_t)sp->run_tree[lc].trail;
+                    } else {
+                        u = rc;
+                    }
+                }
+                {
+                    uint64_t leaf_lo = pmm_run_node_start(sp, u);
+                    uint64_t leaf_hi = leaf_lo + (uint64_t)sp->run_tree[u].len;
+                    uint64_t zcarry = 0ull;
+                    ans = pmm_run_scan_leaf_range(sp, leaf_lo, leaf_hi, count,
+                                                  &zcarry, end, &steps);
+                    sp->last_hold_steps = steps;
+                    return ans;
+                }
+            }
+
+            carry = (nd->trail == nd->len) ? (carry + (uint64_t)nd->len)
+                                           : (uint64_t)nd->trail;
+        }
+    }
+
+    /* 4) Optional right partial leaf. */
+    if (has_right_partial) {
+        uint64_t rlo = (uint64_t)right_leaf * L;
+        ans = pmm_run_scan_leaf_range(sp, rlo, end, count, &carry, end, &steps);
+        sp->last_hold_steps = steps;
+        return ans;
+    }
+
+    sp->last_hold_steps = steps;
+    return end;
+}
+
 /* Mark [start, start + count) used; every frame in it is free. */
 static void set_run(struct pmm_space *sp, uint64_t start, uint64_t count)
 {
@@ -206,6 +606,7 @@ static void set_run(struct pmm_space *sp, uint64_t start, uint64_t count)
         }
     }
     used_add(sp, count);
+    pmm_run_update_range(sp, start, end, 1);
 }
 
 /* The answer pmm_frame_is_free() gives, for a caller holding the lock. */
@@ -243,6 +644,7 @@ void pmm_mark_region_used(uintptr_t base, uint64_t length)
             used_add(sp, 1);
         }
     }
+    pmm_run_update_range(sp, frame_start, frame_end, 1);
     pmm_unlock(sp, flags);
 }
 
@@ -268,6 +670,7 @@ static void pmm_mark_region_free(uintptr_t base, uint64_t length)
     }
     if (frame_start < sp->hint)
         sp->hint = frame_start;
+    pmm_run_update_range(sp, frame_start, frame_end, 0);
     pmm_unlock(sp, flags);
 }
 
@@ -766,6 +1169,11 @@ boot_result_t pmm_init(void)
         }
     }
 
+    /* Build coherent hierarchical run-availability tree once all boot
+     * reservations are applied so contiguous allocations never scan all of
+     * memory in one IRQ-off hold. */
+    pmm_run_tree_init(sp, s_pmm_run_tree, PMM_RUN_TREE_LEAVES);
+
     /* Log UEFI memory map summary */
     klog(LOG_INFO, "UEFI", "Memory map: %u MB RAM, %u descriptors",
            (uint64_t)(sp->total * PMM_FRAME_SIZE / (1024 * 1024)),
@@ -1035,6 +1443,7 @@ uintptr_t pmm_alloc_frame(void)
     bitmap_set(sp, f);
     used_add(sp, 1);
     sp->hint = f + 1u;
+    pmm_run_update_range(sp, f, f + 1u, 1);
     TRACK_NOTE(0, f);
     pmm_unlock(sp, flags);
     return f * PMM_FRAME_SIZE;
@@ -1115,6 +1524,26 @@ static uintptr_t contiguous_scan(struct pmm_space *sp, uint64_t lo, uint64_t hi,
     }
     gen = sp->gen;
     f = run_start > sp->hint ? run_start : sp->hint;
+
+    /* Fast coherent hierarchical query when no chunked-scan test hooks are
+     * active: finds an exact run or proves coherent exhaustion in O(log C +
+     * leaf_words) within one bounded IRQ-off hold, with zero provisional
+     * ownership and zero whole-memory scans. */
+    if (sp->run_tree && !between && !obs) {
+        cand = pmm_run_find_in_tree(sp, f, end, count);
+        if (cand < end) {
+            set_run(sp, cand, count);
+            if (sp->hint >= cand && sp->hint < cand + count)
+                sp->hint = cand + count;
+            SCAN_OBS_OFF();
+            pmm_unlock(sp, flags);
+            return cand * PMM_FRAME_SIZE;
+        }
+        SCAN_OBS_OFF();
+        pmm_unlock(sp, flags);
+        return 0;
+    }
+
     hold_from = f;
     cand = end;   /* no candidate run yet */
 rescan:
@@ -1199,8 +1628,26 @@ rescan:
         f = run_start > sp->hint ? run_start : sp->hint;
         hold_from = f;
         cand = end;
-        if (restarts > PMM_SCAN_RESTARTS)
-            chunk = end;   /* the coherent final pass: never drops the lock */
+        if (restarts > PMM_SCAN_RESTARTS) {
+            /* Coherent final check via hierarchical run tree: proves exact
+             * availability or exhaustion in O(log C + leaf_words) without
+             * ever scanning all of memory in one IRQ-off hold. */
+            if (sp->run_tree) {
+                cand = pmm_run_find_in_tree(sp, f, end, count);
+                if (cand < end) {
+                    set_run(sp, cand, count);
+                    if (sp->hint >= cand && sp->hint < cand + count)
+                        sp->hint = cand + count;
+                    SCAN_OBS_OFF();
+                    pmm_unlock(sp, flags);
+                    return cand * PMM_FRAME_SIZE;
+                }
+                SCAN_OBS_OFF();
+                pmm_unlock(sp, flags);
+                return 0;
+            }
+            chunk = end;   /* fallback only if run_tree is absent */
+        }
         goto rescan;
     }
     SCAN_OBS_OFF();
@@ -1266,6 +1713,7 @@ static uint64_t free_run(struct pmm_space *sp, uintptr_t base, uint64_t count)
             used_sub(sp, n);
             if (lowest < sp->hint)
                 sp->hint = lowest;
+            pmm_run_update_range(sp, lowest, lim, 0);
         }
         pmm_unlock(sp, flags);
         released += n;
@@ -1296,6 +1744,10 @@ void pmm_test_space_init(struct pmm_space *sp, uint8_t *bm, uint64_t nframes)
     sp->hint = nframes;
     sp->gen = 0;
     sp->lock = 0;
+    sp->run_tree = (struct pmm_run_node *)0;
+    sp->run_leaves = 0u;
+    sp->run_leaf_frames = 0u;
+    sp->last_hold_steps = 0u;
     sp->read_obs = (uint64_t *)0;
     for (f = 0; f < nframes; f++) {
         if (bm[f / 8] & (uint8_t)(1 << (f % 8)))
@@ -1303,6 +1755,12 @@ void pmm_test_space_init(struct pmm_space *sp, uint8_t *bm, uint64_t nframes)
         else if (sp->hint == nframes)
             sp->hint = f;
     }
+    pmm_run_tree_init(sp, s_pmm_test_run_tree, PMM_RUN_TREE_LEAVES);
+}
+
+uint32_t pmm_test_space_last_hold_steps(const struct pmm_space *sp)
+{
+    return sp ? sp->last_hold_steps : 0u;
 }
 
 uintptr_t pmm_test_space_scan(struct pmm_space *sp, uint64_t lo, uint64_t hi, uint64_t count,
@@ -1430,6 +1888,7 @@ int pmm_free_frame(uintptr_t addr)
         released = 1;
         if (frame < sp->hint)
             sp->hint = frame;
+        pmm_run_update_range(sp, frame, frame + 1u, 0);
         TRACK_NOTE(1, frame);
     }
     pmm_unlock(sp, flags);

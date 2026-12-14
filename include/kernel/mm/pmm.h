@@ -50,6 +50,17 @@ uint64_t pmm_bitmap_place(const struct boot_mmap_entry *map, uint32_t count,
  * tried first, a quarter of the way in, clear of both ends, where firmware allocates. */
 uintptr_t pmm_alloc_firmware_free(const struct boot_mmap_entry *map, uint32_t entries, uint64_t count);
 
+/* Hierarchical run-availability summary node (256-leaf binary segment tree
+ * over the frame bitmap). Enables coherent O(log C + leaf_words) exact search
+ * and exhaustion proofs in a single bounded IRQ-off hold, with zero provisional
+ * ownership and zero whole-memory scans. */
+struct pmm_run_node {
+    uint32_t lead;     /* contiguous free frames starting at node left edge */
+    uint32_t max_run;  /* longest contiguous free run anywhere inside node */
+    uint32_t trail;    /* contiguous free frames ending at node right edge */
+    uint32_t len;      /* frames covered by this node (0 for unused tail leaves) */
+};
+
 /* The allocator's state. Production has one; a test builds its own over a
  * fixture bitmap (pmm_test_space_init) so the production scanner runs on
  * frames no other CPU can touch. Every field is written under `lock`. */
@@ -63,6 +74,10 @@ struct pmm_space {
     uint32_t lock;      /* raw flag with IRQs off, not spin_lock_irqsave: the PMM
                          * serves Phase 0 before GS_BASE is set; held only across
                          * a bounded scan and bit updates, never a call out */
+    uint32_t run_leaves;       /* power-of-two leaf count of run_tree (0 = disabled) */
+    uint64_t run_leaf_frames;  /* 64-aligned frame span per leaf */
+    struct pmm_run_node *run_tree; /* 2 * run_leaves nodes; coherent under `lock` */
+    uint32_t last_hold_steps;  /* bounded tree + bitmap-word steps in last coherent query */
     uint64_t *read_obs; /* tests: highest frame bound a scan of this space read,
                          * set and cleared by that scan under `lock` */
 };
@@ -106,6 +121,7 @@ uintptr_t pmm_test_space_scan(struct pmm_space *sp, uint64_t lo, uint64_t hi, ui
 uintptr_t pmm_test_space_take(struct pmm_space *sp, uint64_t lo, uint64_t hi, uint64_t count);
 uint64_t  pmm_test_space_free(struct pmm_space *sp, uintptr_t base, uint64_t count);
 int       pmm_test_space_frame_is_free(struct pmm_space *sp, uintptr_t addr);
+uint32_t  pmm_test_space_last_hold_steps(const struct pmm_space *sp);
 /* pmm_alloc_pages_hhdm's view-or-release step over a run taken from `sp`,
  * with the extent check supplied: a refusal gives the whole run back. */
 void     *pmm_test_space_hhdm_view(struct pmm_space *sp, uintptr_t phys, uint64_t pages,

@@ -23,6 +23,7 @@
 #include "kernel/bugcheck.h"        /* KeBugCheckEx on heap-corruption detection */
 #include "kernel/sched/spinlock.h"  /* irqsave heap lock for SMP-safe alloc/free */
 #include "kernel/sched/irql.h"      /* KeGetCurrentIrql -- PASSIVE_LEVEL growth gate */
+#include "kernel/sched/workqueue.h" /* caller-owned sys_wq item for deferred growth log */
 #include "registry.h"               /* RegGetValue for HKLM\SYSTEM\Memory\HeapMaxMiB */
 #ifdef KERNEL_TESTS
 #include "kernel/smp.h"             /* smp_this_cpu() for per-CPU countdown */
@@ -340,20 +341,59 @@ static void heap_treap_remove(struct block_header *node)
     heap_set_free_prev(node, (struct block_header *)0);
 }
 
-/* Exact best-fit search in the large Treap (zero recursion, O(log N)). */
-static struct block_header *heap_treap_best_fit(size_t need)
+/* Exact best-fit search AND removal in the large Treap in a single walk
+ * (zero recursion, O(log N)). Keeps the parent link during descent so no
+ * second root-to-node walk is needed to unlink `best`. */
+static struct block_header *heap_treap_take_best_fit(size_t need)
 {
     struct block_header *cur = s_large_root;
+    struct block_header *parent = (struct block_header *)0;
+    int is_right = 0;
     struct block_header *best = (struct block_header *)0;
+    struct block_header *best_parent = (struct block_header *)0;
+    int best_is_right = 0;
+    struct block_header *L;
+    struct block_header *R;
 
     while (cur) {
         if (cur->size >= need) {
-            best = cur;
-            cur  = heap_free_next(cur);
+            best          = cur;
+            best_parent   = parent;
+            best_is_right = is_right;
+            parent        = cur;
+            is_right      = 0;
+            cur           = heap_free_next(cur);
         } else {
-            cur  = heap_free_prev(cur);
+            parent        = cur;
+            is_right      = 1;
+            cur           = heap_free_prev(cur);
         }
     }
+    if (!best)
+        return (struct block_header *)0;
+
+    if (!best->is_free || best->cookie != 0 || best->size < need)
+        return (struct block_header *)0;
+
+    L = heap_free_next(best);
+    R = heap_free_prev(best);
+    while (L && R) {
+        if (heap_treap_prio(L) >= heap_treap_prio(R)) {
+            heap_treap_set_child(best_parent, best_is_right, L);
+            best_parent   = L;
+            best_is_right = 1;
+            L             = heap_free_prev(L);
+        } else {
+            heap_treap_set_child(best_parent, best_is_right, R);
+            best_parent   = R;
+            best_is_right = 0;
+            R             = heap_free_next(R);
+        }
+    }
+    heap_treap_set_child(best_parent, best_is_right, L ? L : R);
+    heap_set_free_next(best, (struct block_header *)0);
+    heap_set_free_prev(best, (struct block_header *)0);
+    s_free_bytes_total -= best->size;
     return best;
 }
 
@@ -617,16 +657,28 @@ struct heap_fault {
     uint64_t want;  /* expected sentinel/cookie */
 };
 
-/* Non-elidable zeroizer for the FREE-scrub path: the compiler must NOT
- * drop these stores even though the freed memory is never read again
- * (secret hygiene). Byte-at-a-time volatile is the portable barrier form.
- * Marked unused only so a build with HEAP_ZERO_ON_FREE=0 stays warning-free. */
+/* Non-elidable scalar zeroizer for the FREE-scrub path: stores one 64-bit word
+ * at a time with volatile byte edges so the compiler cannot elide secret wipes
+ * and never emits SIMD/XMM instructions (safe from any context). */
 static void __attribute__((unused)) heap_secure_zero(void *p, uint64_t n)
 {
     volatile uint8_t *b = (volatile uint8_t *)p;
-    uint64_t i;
-    for (i = 0; i < n; i++)
-        b[i] = 0;
+    while (n > 0ULL && ((uintptr_t)b & 7ULL) != 0ULL) {
+        *b++ = 0U;
+        n--;
+    }
+    {
+        volatile uint64_t *w = (volatile uint64_t *)b;
+        while (n >= 8ULL) {
+            *w++ = 0ULL;
+            n -= 8ULL;
+        }
+        b = (volatile uint8_t *)w;
+    }
+    while (n > 0ULL) {
+        *b++ = 0U;
+        n--;
+    }
 }
 
 /* Word-wide scalar zeroizer for init-on-alloc / kmalloc_zeroed. The zero is
@@ -1248,27 +1300,35 @@ static void *kmalloc_locked(size_t req, uint32_t tag)
      * cannot wrap. */
     need = (req + HEAP_REDZONE_BACK_SIZE + 15) & ~((size_t)15);
 
-    if (need <= HEAP_SMALL_MAX_SIZE) {
-        uint32_t min_bin = (need <= 16U) ? 0U : (uint32_t)((need - 1U) >> 4);
-        uint32_t avail   = s_small_mask & (~0U << min_bin);
-        if (avail != 0U) {
-            uint32_t hit = (uint32_t)__builtin_ctz(avail);
-            curr = s_small_bins[hit];
-        }
-    }
-
-    if (!curr)
-        curr = heap_treap_best_fit(need);
-
-    if (!curr || !curr->is_free || curr->cookie != 0 || curr->size < need)
-        return (void *)0;
-
     {
-        uint32_t sidx = curr->tag;
-        heap_freelist_remove(curr);
-        seg = (s_seg_table && sidx < HEAP_SEG_TABLE_MAX)
-                  ? s_seg_table[sidx]
-                  : heap_find_segment_locked((uint8_t *)curr + HEADER_SIZE);
+        int from_treap = 0;
+
+        if (need <= HEAP_SMALL_MAX_SIZE) {
+            uint32_t min_bin = (need <= 16U) ? 0U : (uint32_t)((need - 1U) >> 4);
+            uint32_t avail   = s_small_mask & (~0U << min_bin);
+            if (avail != 0U) {
+                uint32_t hit = (uint32_t)__builtin_ctz(avail);
+                curr = s_small_bins[hit];
+            }
+        }
+
+        if (!curr) {
+            curr = heap_treap_take_best_fit(need);
+            if (curr)
+                from_treap = 1;
+        }
+
+        if (!curr || !curr->is_free || curr->cookie != 0 || curr->size < need)
+            return (void *)0;
+
+        {
+            uint32_t sidx = curr->tag;
+            if (!from_treap)
+                heap_freelist_remove(curr);
+            seg = (s_seg_table && sidx < HEAP_SEG_TABLE_MAX)
+                      ? s_seg_table[sidx]
+                      : heap_find_segment_locked((uint8_t *)curr + HEADER_SIZE);
+        }
     }
     if (!seg) {
         s_heap_poisoned = 1;
@@ -1284,28 +1344,244 @@ static void *kmalloc_locked(size_t req, uint32_t tag)
  * after re-acquiring s_heap_lock, we retry kmalloc_locked() first so if
  * another CPU already grew the heap, the losing candidate is freed back to
  * PMM with zero leaked frames and no VMM guard teardown hazard. */
+/* Off-path heap growth reporting: single-item ownership protocol under
+ * s_heap_lock so growth never calls synchronous klog on the allocation path
+ * and s_grow_report_item is never double-enqueued onto sys_wq.
+ *
+ * Ownership invariant:
+ *   s_grow_report_armed == 0 => heap owns s_grow_report_item; a publisher or
+ *                               heap_flush_growth_report() may transition it
+ *                               0 -> 1 under s_heap_lock and enqueue AFTER
+ *                               unlocking.
+ *   s_grow_report_armed == 1 => workqueue/callback owns s_grow_report_item;
+ *                               publishers only advance pending high-water
+ *                               fields under s_heap_lock and NEVER enqueue.
+ *                               The callback loops under s_heap_lock until
+ *                               pending == delivered before clearing armed=0. */
+static work_item_t  s_grow_report_item;
+static workqueue_t *s_grow_report_wq;
+static int          s_grow_report_armed;
+static uint64_t     s_grow_report_pending_events;
+static uint64_t     s_grow_report_pending_bytes;
+static uint32_t     s_grow_report_pending_segs;
+static uint64_t     s_grow_report_delivered_events;
 #ifdef KERNEL_TESTS
-static void     (*s_test_grow_hook)(void *ctx);
-static void      *s_test_grow_hook_ctx;
-static int        s_test_grow_hook_armed;
+static int                          s_test_grow_report_override_wq;
+static heap_test_grow_report_sink_t s_test_grow_report_sink;
+static void                        *s_test_grow_report_sink_ctx;
+#endif
+
+static void heap_growth_report_wq_fn(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        uint64_t irq_flags;
+        uint64_t ev;
+        uint64_t bytes;
+        uint32_t segs;
+#ifdef KERNEL_TESTS
+        heap_test_grow_report_sink_t sink;
+        void *sink_ctx;
+#endif
+
+        spin_lock_irqsave(&s_heap_lock, &irq_flags);
+        if (s_grow_report_pending_events <= s_grow_report_delivered_events) {
+            s_grow_report_armed = 0;
+            spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+            return;
+        }
+        ev    = s_grow_report_pending_events;
+        bytes = s_grow_report_pending_bytes;
+        segs  = s_grow_report_pending_segs;
+        s_grow_report_delivered_events = ev;
+#ifdef KERNEL_TESTS
+        sink     = s_test_grow_report_sink;
+        sink_ctx = s_test_grow_report_sink_ctx;
+#endif
+        spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+
+#ifdef KERNEL_TESTS
+        if (sink) {
+            sink(ev, bytes, segs, sink_ctx);
+            continue;
+        }
+#endif
+        klog(LOG_INFO, "mm",
+             "Kernel heap: grew to %u KiB (%u segments, %u growth events)",
+             (uint64_t)(bytes / 1024ULL), (uint64_t)segs, ev);
+    }
+}
+
+static void heap_growth_report_submit_unlocked(workqueue_t *wq)
+{
+    if (!wq)
+        return;
+    if (!workqueue_enqueue_item(wq, &s_grow_report_item,
+                                heap_growth_report_wq_fn, (void *)0)) {
+        uint64_t irq_flags;
+        spin_lock_irqsave(&s_heap_lock, &irq_flags);
+        s_grow_report_armed = 0;
+        spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+    }
+}
+
+void heap_flush_growth_report(void)
+{
+    uint64_t irq_flags;
+    workqueue_t *wq = (workqueue_t *)0;
+    workqueue_t *live_sys_wq = __atomic_load_n(&sys_wq, __ATOMIC_ACQUIRE);
+
+    spin_lock_irqsave(&s_heap_lock, &irq_flags);
+#ifdef KERNEL_TESTS
+    if (!s_test_grow_report_override_wq && !s_grow_report_wq && live_sys_wq)
+        s_grow_report_wq = live_sys_wq;
+#else
+    if (!s_grow_report_wq && live_sys_wq)
+        s_grow_report_wq = live_sys_wq;
+#endif
+    if (s_grow_report_wq &&
+        !s_grow_report_armed &&
+        s_grow_report_pending_events > s_grow_report_delivered_events) {
+        s_grow_report_armed = 1;
+        wq = s_grow_report_wq;
+    }
+    spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+
+    heap_growth_report_submit_unlocked(wq);
+}
+
+#ifdef KERNEL_TESTS
+#define HEAP_TEST_GROW_HOOK_SLOTS 2U
+struct heap_test_grow_hook_slot {
+    void     (*fn)(void *ctx);
+    void      *ctx;
+    int        armed;
+    uint32_t   pid;
+    uint32_t   tid;
+    int        match_tid;
+};
+static struct heap_test_grow_hook_slot s_test_grow_hooks[HEAP_TEST_GROW_HOOK_SLOTS];
 static uint32_t   s_test_candidate_refused;   /* PMM refused a growth candidate */
 static uint64_t   s_test_candidate_taken;     /* pages candidates took from the PMM */
 static uint64_t   s_test_candidate_returned;  /* pages rollback gave back */
-static uint32_t   s_test_grow_hook_pid;
-static uint32_t   s_test_grow_hook_cpu;
+static int        s_test_caller_ref_active;
+static uint32_t   s_test_caller_ref_pid;
+static uint32_t   s_test_caller_ref_tid;
+static uint32_t   s_test_caller_ref_count;
 
 void heap_test_set_grow_hook(void (*fn)(void *ctx), void *ctx)
 {
     uint64_t irq_flags;
     struct task *t = task_current();
-    struct per_cpu_data *pc = smp_this_cpu();
+    struct thread *thr = thread_current();
     spin_lock_irqsave(&s_heap_lock, &irq_flags);
-    s_test_grow_hook       = fn;
-    s_test_grow_hook_ctx   = ctx;
-    s_test_grow_hook_armed = fn ? 1 : 0;
-    s_test_grow_hook_pid   = t ? t->pid : 0U;
-    s_test_grow_hook_cpu   = pc ? pc->cpu_id : 0U;
+    s_test_grow_hooks[0].fn        = fn;
+    s_test_grow_hooks[0].ctx       = ctx;
+    s_test_grow_hooks[0].armed     = fn ? 1 : 0;
+    s_test_grow_hooks[0].pid       = t ? t->pid : 0U;
+    s_test_grow_hooks[0].tid       = thr ? thr->id : 0U;
+    s_test_grow_hooks[0].match_tid = 1;
     spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+}
+
+void heap_test_set_grow_hook_slot(uint32_t slot, uint32_t pid, uint32_t tid,
+                                  void (*fn)(void *ctx), void *ctx)
+{
+    uint64_t irq_flags;
+    if (slot >= HEAP_TEST_GROW_HOOK_SLOTS)
+        return;
+    spin_lock_irqsave(&s_heap_lock, &irq_flags);
+    s_test_grow_hooks[slot].fn        = fn;
+    s_test_grow_hooks[slot].ctx       = ctx;
+    s_test_grow_hooks[slot].armed     = fn ? 1 : 0;
+    s_test_grow_hooks[slot].pid       = pid;
+    s_test_grow_hooks[slot].tid       = tid;
+    s_test_grow_hooks[slot].match_tid = 1;
+    spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+}
+
+void heap_test_caller_refusal_begin(uint32_t pid, uint32_t tid)
+{
+    uint64_t irq_flags;
+    spin_lock_irqsave(&s_heap_lock, &irq_flags);
+    s_test_caller_ref_pid    = pid;
+    s_test_caller_ref_tid    = tid;
+    s_test_caller_ref_count  = 0U;
+    s_test_caller_ref_active = 1;
+    spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+}
+
+uint32_t heap_test_caller_refusal_end(void)
+{
+    uint64_t irq_flags;
+    uint32_t count;
+    spin_lock_irqsave(&s_heap_lock, &irq_flags);
+    count = s_test_caller_ref_count;
+    s_test_caller_ref_active = 0;
+    s_test_caller_ref_count  = 0U;
+    spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+    return count;
+}
+
+void heap_test_growth_report_attach(struct workqueue *wq,
+                                    heap_test_grow_report_sink_t sink,
+                                    void *ctx)
+{
+    uint64_t irq_flags;
+    spin_lock_irqsave(&s_heap_lock, &irq_flags);
+    s_test_grow_report_override_wq = 1;
+    s_grow_report_wq               = wq;
+    s_test_grow_report_sink        = sink;
+    s_test_grow_report_sink_ctx    = ctx;
+    if (!wq)
+        s_grow_report_delivered_events = s_grow_report_pending_events;
+    s_grow_report_armed            = 0;
+    spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+}
+
+void heap_test_growth_report_detach(void)
+{
+    uint64_t irq_flags;
+    workqueue_t *live_sys_wq = __atomic_load_n(&sys_wq, __ATOMIC_ACQUIRE);
+    spin_lock_irqsave(&s_heap_lock, &irq_flags);
+    s_test_grow_report_override_wq = 0;
+    s_grow_report_wq               = live_sys_wq;
+    s_test_grow_report_sink        = (heap_test_grow_report_sink_t)0;
+    s_test_grow_report_sink_ctx    = (void *)0;
+    s_grow_report_delivered_events = s_grow_report_pending_events;
+    s_grow_report_armed            = 0;
+    spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+}
+
+void heap_test_growth_report_post_synthetic(uint64_t delta_events,
+                                            uint64_t total_bytes,
+                                            uint32_t segs)
+{
+    uint64_t irq_flags;
+    workqueue_t *wq = (workqueue_t *)0;
+
+    spin_lock_irqsave(&s_heap_lock, &irq_flags);
+    s_grow_report_pending_events += delta_events;
+    s_grow_report_pending_bytes   = total_bytes;
+    s_grow_report_pending_segs    = segs;
+    if (s_grow_report_wq && !s_grow_report_armed &&
+        s_grow_report_pending_events > s_grow_report_delivered_events) {
+        s_grow_report_armed = 1;
+        wq = s_grow_report_wq;
+    }
+    spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+
+    heap_growth_report_submit_unlocked(wq);
+}
+
+int heap_test_growth_report_is_armed(void)
+{
+    uint64_t irq_flags;
+    int armed;
+    spin_lock_irqsave(&s_heap_lock, &irq_flags);
+    armed = s_grow_report_armed;
+    spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+    return armed;
 }
 #endif
 
@@ -1369,6 +1645,19 @@ static void *kmalloc_with_grow(size_t req, uint32_t tag)
     if (!new_phys) {
 #ifdef KERNEL_TESTS
         __atomic_add_fetch(&s_test_candidate_refused, 1U, __ATOMIC_RELAXED);
+        {
+            struct task *t = task_current();
+            struct thread *thr = thread_current();
+            uint32_t cur_pid = t ? t->pid : 0U;
+            uint32_t cur_tid = thr ? thr->id : 0U;
+            spin_lock_irqsave(&s_heap_lock, &irq_flags);
+            if (s_test_caller_ref_active &&
+                s_test_caller_ref_pid == cur_pid &&
+                s_test_caller_ref_tid == cur_tid) {
+                s_test_caller_ref_count++;
+            }
+            spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+        }
 #endif
         return (void *)0;
     }
@@ -1384,21 +1673,26 @@ static void *kmalloc_with_grow(size_t req, uint32_t tag)
         void (*hook)(void *ctx) = (void (*)(void *))0;
         void *hook_ctx = (void *)0;
         struct task *t = task_current();
-        struct per_cpu_data *pc = smp_this_cpu();
+        struct thread *thr = thread_current();
         uint32_t cur_pid = t ? t->pid : 0U;
-        uint32_t cur_cpu = pc ? pc->cpu_id : 0U;
+        uint32_t cur_tid = thr ? thr->id : 0U;
+        uint32_t s;
 
         spin_lock_irqsave(&s_heap_lock, &irq_flags);
-        if (s_test_grow_hook_armed && s_test_grow_hook &&
-            s_test_grow_hook_cpu == cur_cpu &&
-            s_test_grow_hook_pid == cur_pid) {
-            hook                   = s_test_grow_hook;
-            hook_ctx               = s_test_grow_hook_ctx;
-            s_test_grow_hook       = (void (*)(void *))0;
-            s_test_grow_hook_ctx   = (void *)0;
-            s_test_grow_hook_armed = 0;
-            s_test_grow_hook_pid   = 0U;
-            s_test_grow_hook_cpu   = 0U;
+        for (s = 0U; s < HEAP_TEST_GROW_HOOK_SLOTS; s++) {
+            if (s_test_grow_hooks[s].armed && s_test_grow_hooks[s].fn &&
+                s_test_grow_hooks[s].pid == cur_pid &&
+                (!s_test_grow_hooks[s].match_tid ||
+                 s_test_grow_hooks[s].tid == cur_tid)) {
+                hook                        = s_test_grow_hooks[s].fn;
+                hook_ctx                    = s_test_grow_hooks[s].ctx;
+                s_test_grow_hooks[s].fn     = (void (*)(void *))0;
+                s_test_grow_hooks[s].ctx    = (void *)0;
+                s_test_grow_hooks[s].armed  = 0;
+                s_test_grow_hooks[s].pid    = 0U;
+                s_test_grow_hooks[s].tid    = 0U;
+                break;
+            }
         }
         spin_unlock_irqrestore(&s_heap_lock, irq_flags);
         if (hook)
@@ -1445,13 +1739,34 @@ static void *kmalloc_with_grow(size_t req, uint32_t tag)
     heap_seg_index_insert_locked(new_seg);
     s_seg_count++;
     total_heap_size += grow_bytes;
-    __atomic_add_fetch(&s_heap_grow_events, 1ULL, __ATOMIC_RELAXED);
-    /* No log line here: klog delivers serial and disk synchronously, which
-     * would stall the allocation. heap_get_grow_events() counts growth. */
+    {
+        uint64_t ev = __atomic_add_fetch(&s_heap_grow_events, 1ULL, __ATOMIC_RELAXED);
+        workqueue_t *report_wq = (workqueue_t *)0;
+        workqueue_t *live_sys_wq = __atomic_load_n(&sys_wq, __ATOMIC_ACQUIRE);
 
-    /* Claim directly from new_seg->first_block without re-searching old segments. */
-    result = heap_claim_block_locked(new_seg, new_seg->first_block, req, need, tag);
-    spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+        /* Record growth high-water mark under s_heap_lock and arm the single
+         * caller-owned sys_wq item if idle; actual enqueue happens after unlock. */
+        s_grow_report_pending_events = ev;
+        s_grow_report_pending_bytes  = total_heap_size;
+        s_grow_report_pending_segs   = s_seg_count;
+#ifdef KERNEL_TESTS
+        if (!s_test_grow_report_override_wq && !s_grow_report_wq && live_sys_wq)
+            s_grow_report_wq = live_sys_wq;
+#else
+        if (!s_grow_report_wq && live_sys_wq)
+            s_grow_report_wq = live_sys_wq;
+#endif
+        if (s_grow_report_wq && !s_grow_report_armed) {
+            s_grow_report_armed = 1;
+            report_wq = s_grow_report_wq;
+        }
+
+        /* Claim directly from new_seg->first_block without re-searching old segments. */
+        result = heap_claim_block_locked(new_seg, new_seg->first_block, req, need, tag);
+        spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+
+        heap_growth_report_submit_unlocked(report_wq);
+    }
 
     return result;
 }
@@ -1771,10 +2086,88 @@ void *krealloc(void *ptr, size_t new_size)
         return (void *)0;                   /* unreachable */
     }
 
-    /* Already large enough: keep the block, move the back redzone to the
-     * new user-data end and record the new request size. */
+    /* Already large enough: shrink-and-split when the discarded tail can form
+     * a real free block, scrubbing the tail while exclusively owned BEFORE
+     * publishing it into the free index (exact used_bytes accounting and
+     * single insertion after successor coalescing). */
     if (block->size >= need) {
         size_t old_req = block->req_size;
+
+        if (block->size >= need + HEADER_SIZE + MIN_BLOCK_SIZE) {
+            /* Keep the original extent exclusively owned across unlocked scrub. */
+            spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+#if HEAP_ZERO_ON_FREE
+            if (old_req > new_size + HEAP_REDZONE_BACK_SIZE)
+                heap_secure_zero((uint8_t *)ptr + new_size + HEAP_REDZONE_BACK_SIZE,
+                                 old_req - new_size - HEAP_REDZONE_BACK_SIZE);
+#endif
+#if HEAP_INIT_ON_ALLOC
+            if (new_size > old_req)
+                heap_fast_zero((uint8_t *)ptr + old_req, new_size - old_req);
+#endif
+            spin_lock_irqsave(&s_heap_lock, &irq_flags);
+            if (s_heap_poisoned) {
+                spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+                return ptr;
+            }
+            r = heap_classify_in_seg(seg, ptr, &block, &fault);
+            if (r != 0) {
+                if (r == 1) {
+                    fault.cls = HEAP_FAULT_COOKIE;
+                    fault.ptr = (uint64_t)(uintptr_t)ptr;
+                }
+                s_heap_poisoned = 1;
+                spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+                heap_corruption_panic(&fault);
+                return (void *)0;
+            }
+            block->req_size = new_size;
+            heap_redzone_back_set(block);
+            if (old_req >= new_size + HEAP_REDZONE_BACK_SIZE) {
+                uint64_t zero = 0ULL;
+                __builtin_memcpy((uint8_t *)ptr + old_req, &zero, sizeof(zero));
+            }
+            if (block->size >= need + HEADER_SIZE + MIN_BLOCK_SIZE) {
+                uint64_t old_size = block->size;
+                struct block_header *tail =
+                    (struct block_header *)((uint8_t *)block + HEADER_SIZE + need);
+                struct block_header *nxt = block->next;
+
+                tail->size      = old_size - need - HEADER_SIZE;
+                tail->is_free   = 1;
+                tail->scrubbing = 0;
+                tail->cookie    = 0;
+                tail->next      = nxt;
+
+                block->size = need;
+                block->next = tail;
+                used_bytes -= (old_size - need);
+                heap_bm_set(seg, tail);
+
+                /* Coalesce unpublished tail with free successor if present,
+                 * then insert into the free index exactly once. */
+                if (nxt && nxt->is_free) {
+                    if (nxt->cookie != 0) {
+                        fault.cls  = HEAP_FAULT_COOKIE;
+                        fault.ptr  = (uint64_t)(uintptr_t)((uint8_t *)nxt + HEADER_SIZE);
+                        fault.got  = nxt->cookie;
+                        fault.want = 0;
+                        s_heap_poisoned = 1;
+                        spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+                        heap_corruption_panic(&fault);
+                        return (void *)0;
+                    }
+                    heap_freelist_remove(nxt);
+                    heap_bm_clear(seg, nxt);
+                    tail->size += HEADER_SIZE + nxt->size;
+                    tail->next  = nxt->next;
+                }
+                heap_freelist_insert(seg, tail);
+            }
+            spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+            return ptr;
+        }
+
         block->req_size = new_size;
         heap_redzone_back_set(block);
         spin_unlock_irqrestore(&s_heap_lock, irq_flags);

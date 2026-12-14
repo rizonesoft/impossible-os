@@ -861,6 +861,107 @@ static void test_pmm_fault_inject_max_cap(void)
     pmm_alloc_fail_max_injections_clear();
 }
 
+/* Coherent hierarchical run-tree regression:
+ * 1) Across 16,384 frames (256 leaves x 64 frames) with every leaf fragmented
+ *    except one 512-frame cross-leaf run at the high end, finding the run AND
+ *    proving subsequent exhaustion each take strictly bounded O(log C) tree
+ *    steps (never scanning all 256 words under one IRQ-off hold).
+ * 2) Clipped [lo, hi) interval queries respect partial leaf boundaries.
+ * 3) Under release churn past PMM_SCAN_RESTARTS, the coherent final check
+ *    uses the run tree with bounded steps and finds a run freed behind the
+ *    cursor without a whole-memory scan or false OOM. */
+struct pmm_tree_churn_ctx {
+    struct pmm_space *sp;
+    uint32_t          calls;
+    int               freed_target;
+};
+
+static void pmm_tree_churn_between(void *vctx, uint64_t cand_phys, uint64_t seen)
+{
+    struct pmm_tree_churn_ctx *c = (struct pmm_tree_churn_ctx *)vctx;
+    (void)cand_phys;
+    (void)seen;
+    c->calls++;
+    /* Free one stray frame on early holds to bump sp->gen and force restarts,
+     * then free a 200-frame cross-leaf run at frame 128 on the 4th hold. */
+    if (c->calls <= 3u) {
+        (void)pmm_test_space_free(c->sp, (uintptr_t)(64u * c->calls) * PMM_FRAME_SIZE, 1u);
+    } else if (!c->freed_target) {
+        c->freed_target = 1;
+        (void)pmm_test_space_free(c->sp, (uintptr_t)128u * PMM_FRAME_SIZE, 200u);
+    }
+}
+
+static void test_pmm_coherent_tree_bound_and_churn(void)
+{
+    static uint8_t bm[2048]; /* 16,384 frames = 256 leaves * 64 frames/leaf */
+    struct pmm_space sp;
+    uint64_t f;
+    uintptr_t got;
+    uint32_t steps;
+
+    /* Fragment every leaf (set bit 0 of every 64-frame leaf) except leaves
+     * 240..247 (frames 15360..15871 = 512 contiguous free frames). */
+    for (f = 0; f < sizeof(bm); f++)
+        bm[f] = 0u;
+    for (f = 0; f < 16384u; f += 64u) {
+        if (f < 15360u || f >= 15872u)
+            bm[f / 8u] |= (uint8_t)(1u << (f % 8u));
+    }
+    pmm_test_space_init(&sp, bm, 16384u);
+
+    /* 1) Large cross-leaf take at high end succeeds in bounded O(log C) steps. */
+    got = pmm_test_space_take(&sp, 0u, 16384u * PMM_FRAME_SIZE, 512u);
+    steps = pmm_test_space_last_hold_steps(&sp);
+    TEST_ASSERT_EQ(got, (uintptr_t)15360u * PMM_FRAME_SIZE,
+                   "hierarchical run tree located high-end 512-frame cross-leaf run");
+    TEST_ASSERT(steps > 0u && steps <= 32u,
+                "hierarchical run tree found 512-frame run in bounded O(log C) steps");
+
+    /* 2) Immediate coherent exhaustion proof takes <= 32 steps (no 256-word scan). */
+    got = pmm_test_space_take(&sp, 0u, 16384u * PMM_FRAME_SIZE, 512u);
+    steps = pmm_test_space_last_hold_steps(&sp);
+    TEST_ASSERT_EQ(got, (uintptr_t)0,
+                   "exhaustion proof returns 0 once 512-frame run is taken");
+    TEST_ASSERT(steps > 0u && steps <= 32u,
+                "coherent exhaustion proof finished in bounded O(log C) steps");
+
+    /* 3) Free 512-frame run and verify clipped [lo, hi) boundary handling. */
+    TEST_ASSERT_EQ(pmm_test_space_free(&sp, (uintptr_t)15360u * PMM_FRAME_SIZE, 512u),
+                   512u, "freed 512-frame run back to fixture");
+    got = pmm_test_space_take(&sp, (uintptr_t)15370u * PMM_FRAME_SIZE,
+                              (uintptr_t)15860u * PMM_FRAME_SIZE, 500u);
+    TEST_ASSERT_EQ(got, (uintptr_t)0,
+                   "clipped [lo, hi) rejects run exceeding clipped window (490 < 500)");
+    got = pmm_test_space_take(&sp, (uintptr_t)15370u * PMM_FRAME_SIZE,
+                              (uintptr_t)15860u * PMM_FRAME_SIZE, 480u);
+    TEST_ASSERT_EQ(got, (uintptr_t)15370u * PMM_FRAME_SIZE,
+                   "clipped [lo, hi) allocates exact run starting at partial left leaf");
+    TEST_ASSERT_EQ(pmm_test_space_free(&sp, got, 480u), 480u,
+                   "released clipped run cleanly");
+
+    /* 4) Release churn past PMM_SCAN_RESTARTS resolves coherently via run tree. */
+    for (f = 0; f < sizeof(bm); f++)
+        bm[f] = 0xFFu;
+    pmm_test_space_init(&sp, bm, 16384u);
+    /* Mark frames 1000..1199 free? No, leave all used except 10 frames so count=200
+     * must wait for churn_between to free frames 128..327 behind the cursor. */
+    (void)pmm_test_space_free(&sp, (uintptr_t)16000u * PMM_FRAME_SIZE, 200u);
+    {
+        struct pmm_tree_churn_ctx c = { &sp, 0u, 0 };
+        struct pmm_scan_obs obs = { 0u, 0u, ~0ULL };
+        /* Search [0, 15000) so the 200 free frames at 16000 pass the used-count
+         * check, forcing chunked scanning and release-churn restarts until the
+         * coherent final tree query finds [128, 328). */
+        got = pmm_test_space_scan(&sp, 0u, (uintptr_t)15000u * PMM_FRAME_SIZE,
+                                  200u, 4096u, pmm_tree_churn_between, &c, &obs);
+        TEST_ASSERT_EQ(got, (uintptr_t)128u * PMM_FRAME_SIZE,
+                       "release churn final coherent tree query found freed cross-leaf run");
+        TEST_ASSERT(pmm_test_space_last_hold_steps(&sp) <= 32u,
+                    "release churn coherent final pass stayed strictly O(log C) bounded");
+    }
+}
+
 /* Registration */
 void test_register_pmm(void)
 {
@@ -904,6 +1005,8 @@ void test_register_pmm(void)
                             test_pmm_contiguous_free_behind, TEST_CAT_MM);
     test_suite_register_cat("PMM: release churn ends in one coherent search",
                             test_pmm_contiguous_churn, TEST_CAT_MM);
+    test_suite_register_cat("PMM: coherent hierarchical run tree & bounded hold",
+                            test_pmm_coherent_tree_bound_and_churn, TEST_CAT_MM);
     test_suite_register_cat("PMM: a released frame retires one outstanding allocation",
                             test_pmm_track_reuse, TEST_CAT_MM);
     test_suite_register_cat("PMM: fault-inject IRQL gate (IRQ context bypass)",

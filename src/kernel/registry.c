@@ -1730,8 +1730,25 @@ static void reg_remove_child(reg_key_t *parent, reg_key_t *child)
 static void reg_memcpy(void *dst, const void *src, uint32_t n);
 static reg_value_t *reg_find_value_in_key(reg_key_t *key, const char *name);
 
-/* True when `key` is HKLM\SYSTEM, HKLM\SYSTEM\CrashControl, or
- * HKLM\SYSTEM\Recovery. Caller MUST hold s_crash_ctrl_sync_lock. */
+/* True when `key` is exactly HKLM\SYSTEM\Memory. Caller holds s_crash_ctrl_sync_lock. */
+static int reg_key_is_memory_locked(const reg_key_t *key)
+{
+    return key && key->parent && key->parent->parent == reg_root_hklm &&
+           reg_stricmp(key->parent->name, "SYSTEM") == 0 &&
+           reg_stricmp(key->name, "Memory") == 0;
+}
+
+/* True when `key` is HKLM\SYSTEM\CrashControl or HKLM\SYSTEM\Recovery. */
+static int reg_key_is_panic_leaf_locked(const reg_key_t *key)
+{
+    return key && key->parent && key->parent->parent == reg_root_hklm &&
+           reg_stricmp(key->parent->name, "SYSTEM") == 0 &&
+           (reg_stricmp(key->name, "CrashControl") == 0 ||
+            reg_stricmp(key->name, "Recovery") == 0);
+}
+
+/* True when `key` is HKLM, HKLM\SYSTEM, HKLM\SYSTEM\CrashControl,
+ * HKLM\SYSTEM\Recovery, or HKLM\SYSTEM\Memory. Caller MUST hold s_crash_ctrl_sync_lock. */
 static int reg_key_affects_panic_policy_locked(const reg_key_t *key)
 {
     if (!key || !reg_root_hklm)
@@ -1741,13 +1758,7 @@ static int reg_key_affects_panic_policy_locked(const reg_key_t *key)
     if (key->parent == reg_root_hklm &&
         reg_stricmp(key->name, "SYSTEM") == 0)
         return 1;
-    if (key->parent && key->parent->parent == reg_root_hklm &&
-        reg_stricmp(key->parent->name, "SYSTEM") == 0 &&
-        (reg_stricmp(key->name, "CrashControl") == 0 ||
-         reg_stricmp(key->name, "Recovery") == 0 ||
-         reg_stricmp(key->name, "Memory") == 0))
-        return 1;
-    return 0;
+    return reg_key_is_panic_leaf_locked(key) || reg_key_is_memory_locked(key);
 }
 
 /* A value whose change can move a published policy: the two panic values
@@ -1771,18 +1782,16 @@ static uint32_t s_heap_policy_mib;
 static int      s_heap_policy_published;   /* a binding has been published */
 static uint64_t s_heap_max_cfg_gen;
 
-static void reg_publish_heap_policy_locked(void)
+/* Publish heap policy from an already-resolved HeapMaxMiB value (NULL when
+ * deleted/absent). Avoids re-walking HKLM\SYSTEM\Memory on direct writes. */
+static void reg_publish_heap_policy_value_locked(const reg_value_t *v,
+                                                 int mem_exists)
 {
-    reg_key_t *sys, *mem;
-    reg_value_t *v;
     uint32_t mib = HEAP_DEFAULT_MAX_MIB_VALUE;
 
-    sys = reg_root_hklm ? reg_find_child(reg_root_hklm, "SYSTEM") : (reg_key_t *)0;
-    mem = sys ? reg_find_child(sys, "Memory") : (reg_key_t *)0;
-    v = mem ? reg_find_value_in_key(mem, "HeapMaxMiB") : (reg_value_t *)0;
     if (v && v->type == REG_DWORD && v->data_size == sizeof(uint32_t))
         reg_memcpy(&mib, v->data, sizeof(uint32_t));
-    else if (!mem && !s_heap_policy_published)
+    else if (!mem_exists && !s_heap_policy_published)
         return;   /* no binding yet (defaults still populating): the boot cap stays */
     if (s_heap_policy_published && mib == s_heap_policy_mib)
         return;
@@ -1791,13 +1800,25 @@ static void reg_publish_heap_policy_locked(void)
     (void)heap_set_max_mib_gen(mib, ++s_heap_max_cfg_gen);
 }
 
-static void reg_publish_panic_policy_locked(void)
+static void reg_publish_heap_policy_locked(void)
+{
+    reg_key_t *sys, *mem;
+    reg_value_t *v;
+
+    sys = reg_root_hklm ? reg_find_child(reg_root_hklm, "SYSTEM") : (reg_key_t *)0;
+    mem = sys ? reg_find_child(sys, "Memory") : (reg_key_t *)0;
+    v = mem ? reg_find_value_in_key(mem, "HeapMaxMiB") : (reg_value_t *)0;
+    reg_publish_heap_policy_value_locked(v, mem != (reg_key_t *)0);
+}
+
+/* Publish only the panic policy (CrashOnCtrlScroll + AutoRestart), skipping
+ * the HKLM\SYSTEM\Memory scan for panic-only writes. */
+static void reg_publish_panic_only_policy_locked(void)
 {
     reg_key_t *sys, *cc, *rec;
     reg_value_t *v;
     uint32_t val = 0;
 
-    reg_publish_heap_policy_locked();
     if (!reg_root_hklm) {
         bugcheck_set_crash_on_ctrl_scroll(0);
         bugcheck_set_auto_restart_secs(BUGCHECK_DEFAULT_RESTART_SECS);
@@ -1821,6 +1842,12 @@ static void reg_publish_panic_policy_locked(void)
     } else {
         bugcheck_set_auto_restart_secs(BUGCHECK_DEFAULT_RESTART_SECS);
     }
+}
+
+static void reg_publish_panic_policy_locked(void)
+{
+    reg_publish_heap_policy_locked();
+    reg_publish_panic_only_policy_locked();
 }
 
 static void reg_free_values_locked(reg_key_t *key)
@@ -2394,9 +2421,13 @@ static long reg_set_value_direct(reg_key_t *key, const char *lpValueName,
         if (lpData && cbData > 0)
             reg_memcpy(v->data, lpData, cbData);
 
-        if (reg_key_affects_panic_policy_locked(key) &&
-            reg_value_affects_policy(vname))
-            reg_publish_panic_policy_locked();
+        if (reg_stricmp(vname, "HeapMaxMiB") == 0) {
+            if (reg_key_is_memory_locked(key))
+                reg_publish_heap_policy_value_locked(v, 1);
+        } else if (reg_key_is_panic_leaf_locked(key) &&
+                   reg_value_affects_policy(vname)) {
+            reg_publish_panic_only_policy_locked();
+        }
         spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
     }
 
@@ -2918,9 +2949,13 @@ long RegDeleteValue(HKEY hKey, const char *lpValueName)
                 doomed->name[0] = '\0';
                 doomed->next = (reg_value_t *)0;
                 key->value_count--;
-                if (reg_key_affects_panic_policy_locked(key) &&
-                    reg_value_affects_policy(vname))
-                    reg_publish_panic_policy_locked();
+                if (reg_stricmp(vname, "HeapMaxMiB") == 0) {
+                    if (reg_key_is_memory_locked(key))
+                        reg_publish_heap_policy_value_locked((const reg_value_t *)0, 1);
+                } else if (reg_key_is_panic_leaf_locked(key) &&
+                           reg_value_affects_policy(vname)) {
+                    reg_publish_panic_only_policy_locked();
+                }
                 found = 1;
                 break;
             }
@@ -4033,9 +4068,13 @@ static int hive_apply_value(void *ctx, void *keyp, const char *vname,
             key->values = v;
             key->value_count++;
         }
-        if (reg_key_affects_panic_policy_locked(key) &&
-            reg_value_affects_policy(vname))
-            reg_publish_panic_policy_locked();
+        if (reg_stricmp(vname, "HeapMaxMiB") == 0) {
+            if (reg_key_is_memory_locked(key))
+                reg_publish_heap_policy_value_locked(v, 1);
+        } else if (reg_key_is_panic_leaf_locked(key) &&
+                   reg_value_affects_policy(vname)) {
+            reg_publish_panic_only_policy_locked();
+        }
         spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
     }
     key->last_write_time = reg_get_uptime_ns();

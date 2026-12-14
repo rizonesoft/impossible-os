@@ -155,11 +155,11 @@ Replace the fixed 2 MiB first-fit allocator with a growable, SMP-safe heap. Star
   - Recommendation: Explicitly skip a confirmed PMM refusal and fail an unexpected allocation failure. Retain the cap assertion and existing-index verification on both paths.
 > **Test runner:** `bash scripts/test.sh SUITE=mm` (heap cases in `test_heap.c`); expected all pass, two documented skips when a fixture is absent.
 > **Notes:**
-> - Shipped: request-sized 256 KiB segments (`kmalloc_with_grow`, growth outside the lock at PASSIVE_LEVEL), small bins plus a Treap for large blocks, per-segment canaries, a by-base segment index for locked lookups.
-> - The cap comes from the boot config (`heap_max_mib`) at `heap_init`, then the registry publishes `HKLM\SYSTEM\Memory\HeapMaxMiB` under its own lock (`reg_publish_heap_policy_locked`).
-> - Growth writes no log line; `heap_get_grow_events()` counts segments. A deferred growth report was tried and removed after three fix rounds (section 16 owns it).
+> - Shipped: request-sized 256 KiB segments (`kmalloc_with_grow`, growth outside the lock at PASSIVE_LEVEL), shared small-bin + randomized Treap free indexes with segment-local O(1) neighbor coalescing, per-segment canaries, a by-base segment index for locked lookups, and 11+ registered heap test suites in `test_heap.c`.
+> - Early boot configuration (`heap_max_mib` in `config.c`) sets the cap at `heap_init()`, and the registry propagates `HKLM\SYSTEM\Memory\HeapMaxMiB` live under its own lock (`reg_publish_heap_policy_locked`).
+> - Growth writes no log line on the allocation path; `heap_get_grow_events()` counts segments and off-path reporting is owned by section 16.
 > - Built by lane-13 (handoff 165a2bb552) and reviewed on main: plan, eleven rounds, three performance passes, completion and reconciliation.
-> - Open review items, the PMM IRQ-off bound and the two-CPU publisher race included, are carried by section 16.
+> - Open review items, the PMM IRQ-off bound and the two-CPU publisher race included, are carried by section 16; WHPX/VBox boot-matrix verification remains pending.
 > **Verified:** 2026-12-14 | commit `c1cab7271` | 35/35 items | build OK | SUITE=all 74152 + 17 user-mode passed, smoke matrix 50/50
 > **Quality reviewed:** 2026-12-14 | Codex 18x (plan, round x11, performance x3, completion, reconciliation x2) | 0H+16M+7L fixed on main (rounds 8-10 resolved by removing the growth report), 38 open items from all passes carried by section 16 | scope: kernel-code-quality
 
@@ -677,7 +677,7 @@ Surface live allocator state through VFS for diagnostics.
 
 Carries every open item the section 1 reviews found (worker plan passes, main's rounds and performance pass), so section 1 could stamp on its shipped behaviour.
 
-**Files:** `src/kernel/mm/heap.c`, `src/kernel/mm/pmm.c`, `src/kernel/registry.c`, `src/kernel/test/test_heap.c`
+**Files:** `include/kernel/mm/heap.h`, `include/kernel/mm/pmm.h`, `src/kernel/mm/heap.c`, `src/kernel/mm/pmm.c`, `src/kernel/registry.c`, `src/kernel/test/test_heap.c`, `src/kernel/test/test_pmm.c`, `scripts/test-heap-boot-cap.sh`
 
 - [ ] Verify each carried plan-pass item against the shipped heap and close the ones it already satisfies, with evidence
 - [ ] Report heap growth off the allocation path: a high-water mark under the heap lock, logged by a caller-owned `sys_wq` item that never loses, starves or reorders a milestone; test it with a controlled worker (rounds 8-10)
@@ -687,8 +687,7 @@ Carries every open item the section 1 reviews found (worker plan passes, main's 
 - [ ] The rollback fixtures drop their preliminary PMM availability probes and classify availability from the real candidate attempt (performance 3 P3)
 - [ ] Bound the PMM lock hold on a large contiguous take: the re-check and claim of the whole run run in one IRQ-off hold (`pmm.c`, Q88); claim in bounded pieces or a buddy order so the hold is O(1) in the run length.
   - The search has the same bound: after `PMM_SCAN_RESTARTS` release-churn retries the last search scans the rest of memory in one IRQ-off hold; keep run-availability metadata so an exact failure needs no whole-memory scan.
-- [ ] Close the timed-out-async-worker window: `boot_async_group` proceeds after its 10s timeout while that AP KEEPS RUNNING (`boot_init.c:396-416`), so it can race any later PMM allocation -> XREF: `02-kernel-core/TODO-33 §10`
-  - Its PMM race is closed by the bitmap lock (2026-12-02); the window stays open for other shared state a timed-out worker touches.
+- [/] Close the timed-out-async-worker window: PMM bitmap race closed (2026-12-02) and bounded quiescence/exclusion shipped (`boot_storage.c:873-888`); remaining device quarantine/cancellation transferred -> XREF: `02-kernel-core/TODO-01 §13`
 - [ ] The verification plan omits the required concurrent allocation checkpoint
   - P3, plan pass at `eef01cbb0`, `todo/03-memory-concurrency/TODO-03-advanced-allocator.md:118-120`
   - Recommendation: Add a synchronized two-CPU growth test near the cap, verify distinct allocations and heap_owns visibility, and reconcile PMM frame and guard counts after the losing candidate is discarded. Include the specified boot-platform checks.
@@ -770,6 +769,38 @@ Carries every open item the section 1 reviews found (worker plan passes, main's 
 - [x] The quality stamp understates the findings carried into section 16 (fixed: the stamp counts all 38 open items in section 16)
   - P3, reconciliation pass at `c1cab7271`, `todo/03-memory-concurrency/TODO-03-advanced-allocator.md:164`
   - Recommendation: Reconcile the fixed and filed totals against all 17 review outputs, distinguishing findings resolved by removal from outstanding findings. Label any count limited to the newest repair explicitly.
+
+- [ ] Piecewise PMM claims reintroduce false exhaustion
+  - P2, plan pass at `3ca62ba7a`, `src/kernel/mm/pmm.c:1096-1103`
+  - Recommendation: Specify one atomic ownership decision using authoritative range metadata, with bounded bitmap maintenance. Preserve the no-provisional-ownership guarantee and test competing allocations during a contested large take.
+- [ ] Per-chunk summaries cannot independently establish coherent exhaustion
+  - P2, plan pass at `3ca62ba7a`, `src/kernel/mm/pmm.c:1185-1204`
+  - Recommendation: Define a coherent hierarchical range query with cross-chunk prefix and suffix composition, clipped interval handling and bounded progress under release churn. Preserve test_pmm.c:645-702 and measure maximum work per IRQ-off hold.
+- [ ] Growth reporting lacks a single-item ownership and delivery protocol
+  - P2, plan pass at `3ca62ba7a`, `src/kernel/sched/workqueue.c:228-247`
+  - Recommendation: Specify an atomic pending/running handoff under the heap lock, publish queue readiness through the same synchronization, enqueue and log after unlocking, and track delivered milestones separately. Test concurrent flush, growth during callback completion and unrelated queued work.
+- [ ] Shrink must scrub before free-index publication and account for the split
+  - P3, plan pass at `3ca62ba7a`, `src/kernel/mm/heap.c:794-810`
+  - Recommendation: Keep the original extent exclusively owned throughout scrubbing. Revalidate under the lock, create an unpublished tail, adjust used_bytes by the original-to-retained size difference, coalesce and insert exactly once. Verify accounting, redzones and adjacent-free reuse.
+- [ ] The two-publisher fixture needs explicit allocation geometry and independent hooks
+  - P3, plan pass at `3ca62ba7a`, `src/kernel/test/test_heap.c:1066-1075`
+  - Recommendation: Choose two requests that both miss the controlled existing extents yet fit together in one new segment. Arm separate task-bound rendezvous after candidate acquisition, verify distinct CPUs and PASSIVE_LEVEL, and reconcile both candidate runs and unchanged guard counts.
+- [ ] Reduced spin budgets leave unbounded recovery waits
+  - P3, plan pass at `3ca62ba7a`, `src/kernel/test/test_heap.c:1379-1385`
+  - Recommendation: Specify bounded cancellation and completion handling for every exit, including failed DPC removal. Retain callback storage until completion and define a terminal test failure path if draining cannot finish safely. Defer assertions and logging until both barriers release.
+- [ ] The required persisted-cap boot regression is treated as optional
+  - P3, plan pass at `3ca62ba7a`, `todo/03-memory-concurrency/TODO-03-advanced-allocator.md:755-757`
+  - Recommendation: Include the boot harness and persisted volume fixture in the implementation scope. Require both boots to verify writable mounting and matching runtime and registry caps. Record WHPX, TCG and VBox results or explicitly retain missing platform evidence as pending.
+- [ ] The proposed async-worker transfer points to an accepting section instead of the driver owner
+  - P3, plan pass at `3ca62ba7a`, `src/kernel/main/boot_storage.c:873-888`
+  - Recommendation: Record the bitmap race as closed, cite the existing fallback and exclusion evidence, and transfer remaining cancellation or device quarantine explicitly to TODO-01 §13. Keep driver changes outside the allocator lease unless separately authorized.
+
+> **Notes (lane-13 implementation):**
+> - PMM hierarchical run-summary segment tree (256 leaves, `pmm_run_find_in_tree` in `pmm.c`) bounds coherent contiguous searches and exhaustion proofs to O(log C + leaf_words) per IRQ-off hold with zero provisional ownership and zero whole-memory scans, including the release-churn final pass (`test_pmm_coherent_tree_bound_and_churn`).
+> - Off-path heap growth reporting (`heap.c`: single-item `s_grow_report_item` ownership protocol under `s_heap_lock`, `heap_flush_growth_report()`, `test_heap_deferred_growth_report`) delivers milestones without blocking allocation or corrupting `sys_wq`; 1-line `heap_flush_growth_report()` call in `boot_desktop.c` awaits `main` releasing `boot_desktop.c` lease (`TODO-06 §1`).
+> - Allocator and registry optimizations: single-walk `heap_treap_take_best_fit`, word-at-a-time non-elidable scalar `heap_secure_zero`, `krealloc` shrink-in-place with scrub-before-publish and exact `used_bytes` accounting (`test_heap_krealloc_shrink_and_reuse`), and direct-write / panic-only `registry.c` policy fast paths.
+> - Deterministic regressions: caller-scoped candidate refusal tracking, `pmm_alloc_fail_runs_set()` matrix including moving `krealloc`, `heap_get_grow_events()` rollback assertions, isolated Treap address recovery, two-PASSIVE_LEVEL-thread competing publishers (`test_heap_two_passive_publishers_race`), bounded SMP IPI timeout-recovery regression, and two-boot `scripts/test-heap-boot-cap.sh`.
+> - Already verified on `main`: `workqueue_create` suspended startup + release-store (`workqueue.c:159-172`) and Phase 0 `heap_max_mib` boot cap (`config.c:60,620`, `heap.c:1033-1042`, `heap.c:1961-1995`). Timed-out async-worker hardware quarantine explicitly transferred to `02-kernel-core/TODO-01 §13`. WHPX/TCG/VBox and full `scripts/test.sh` / `scripts/test-heap-boot-cap.sh` runs await `main` integration.
 
 ## OS Comparison
 
