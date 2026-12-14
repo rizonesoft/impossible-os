@@ -1092,14 +1092,29 @@ class ContractGeneration(unittest.TestCase):
         refused(self, self.root, "__LINE__")
         helper.write_text(
             "#define BC_JOIN2(a, b) a##b\n"
-            "#define BC_HELPER_TARGET ((BC_JOIN2(__LI, NE__) < 600) ? 32 : 24)\n"
+            "#define BC_HELPER_TARGET ((BC_JOIN2(__LI, NE__) >= 300 && BC_JOIN2(__LI, NE__) <= 499) ? 32 : 24)\n"
         )
-        refused(self, self.root, "location- or counter-dependent")
+        refused(self, self.root, "token pasting")
         helper.write_text(
             "#define BC_JOIN2(a, b) a##b\n"
             "#define BC_HELPER_TARGET (24 + BC_JOIN2(__COU, NTER__))\n"
         )
-        refused(self, self.root, "location- or counter-dependent")
+        refused(self, self.root, "token pasting")
+
+        # P2: _literal_names stays strictly O(n) on both repeated incomplete calls in inactive C
+        # and repeated complete literal calls.
+        import time
+        (self.root / "src/apps").mkdir(parents=True, exist_ok=True)
+        scale_c = self.root / "src/apps/bc_literal_scale.c"
+        scale_c.write_text(
+            "#if 0\n" + ("icon_get_by_name(\n" * 2000) + "#endif\n"
+            "void f(void) {\n" + ('    (void)icon_get_by_name("computer");\n' * 2000) + "}\n"
+        )
+        t0 = time.monotonic()
+        lits = bc._literal_names(bc.Tree(self.root))
+        self.assertIn("computer", lits)
+        self.assertLess(time.monotonic() - t0, 0.5, "_literal_names must stay O(n)")
+        scale_c.unlink()
 
         # P2: Linear comment stripper and function-definition scanner handle 16,000 repeated
         # unmatched /*x prefixes AND 8,000 repeated incomplete declarations in O(n) time across

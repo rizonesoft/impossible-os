@@ -839,9 +839,9 @@ def _check_macro_redefinitions(cc_cmd: list, flags: list, src: Path, rel: str, s
             continue
         visited.add(cur_m)
         body = all_defs.get(cur_m, "")
-        if re.search(r"\b(?:__LINE__|__COUNTER__)\b", body):
+        if "##" in body or re.search(r"\b(?:__LINE__|__COUNTER__)\b", body):
             raise ContractError(
-                f"{rel}: contract macro dependency {cur_m} uses location-dependent __LINE__/__COUNTER__"
+                f"{rel}: contract macro dependency {cur_m} uses location-dependent __LINE__/__COUNTER__ or token pasting (##)"
             )
         for tok in re.findall(r"\b[A-Za-z_]\w*\b", body):
             if tok in all_defs and tok not in visited:
@@ -1672,29 +1672,92 @@ def _packer_inputs(pack: dict, icon: dict) -> dict:
 
 
 def _literal_names(tree: Tree) -> dict:
+    """Single-pass O(n) extractor for literal icon_get_by_name("...") calls across LITERAL_ROOTS.
+    Tracks conditional depth (#if/#ifdef/#ifndef/#endif), string/char literals, and parenthesis
+    frames in one forward traversal so repeated incomplete or complete calls never scale quadratically."""
     found = {}
     for rel in tree.files_containing("icon_get_by_name", LITERAL_ROOTS, (".c", ".h")):
         text = strip_c_comments(tree.read_text(rel))
-        for m in re.finditer(r"\bicon_get_by_name\s*\(", text):
-            depth, i = 1, m.end()
-            while i < len(text) and depth:
-                if text[i] == '"':
-                    j = i + 1
-                    while j < len(text) and text[j] != '"':
-                        j += 2 if text[j] == "\\" else 1
-                    i = j + 1
-                    continue
-                depth += {"(": 1, ")": -1}.get(text[i], 0)
+        n = len(text)
+        i = 0
+        at_bol = True
+        cond_depth = 0
+        paren_stack = []
+        active_calls = []
+        while i < n:
+            c = text[i]
+            if c == "\n":
+                at_bol = True
                 i += 1
-            arg = text[m.end():i - 1].strip()
-            if '"' not in arg:
-                continue                                   # a runtime value, or the definition itself
-            if in_conditional(text, m.start()):
-                raise ContractError(f"{rel}: icon_get_by_name({arg[:40]}) sits inside a conditional block; "
-                                    f"the contract cannot know whether a build requests it")
-            if not SINGLE_LITERAL.fullmatch(arg):
-                raise ContractError(f"{rel}: icon_get_by_name({arg[:40]}) must pass exactly one plain string literal")
-            found.setdefault(decode_literal(arg, f"{rel}: icon_get_by_name"), []).append(rel)
+                continue
+            if c in (" ", "\t", "\r", "\f", "\v"):
+                i += 1
+                continue
+            if c in ('"', "'"):
+                at_bol = False
+                if c == '"' and active_calls:
+                    active_calls[-1][2] = True
+                quote = c
+                i += 1
+                while i < n and text[i] != quote:
+                    i += 2 if text[i] == "\\" else 1
+                i += 1
+                continue
+            if at_bol and c == "#":
+                at_bol = False
+                i += 1
+                while i < n and text[i] in (" ", "\t"):
+                    i += 1
+                dstart = i
+                while i < n and (text[i].isalnum() or text[i] == "_"):
+                    i += 1
+                directive = text[dstart:i]
+                if directive in ("if", "ifdef", "ifndef"):
+                    cond_depth += 1
+                elif directive == "endif":
+                    cond_depth = max(0, cond_depth - 1)
+                continue
+            at_bol = False
+            if c.isalpha() or c == "_":
+                istart = i
+                while i < n and (text[i].isalnum() or text[i] == "_"):
+                    i += 1
+                if text[istart:i] == "icon_get_by_name":
+                    j = i
+                    while j < n and text[j] in (" ", "\t", "\r", "\n"):
+                        j += 1
+                    if j < n and text[j] == "(":
+                        frame = [cond_depth > 0, j + 1, False]
+                        paren_stack.append(frame)
+                        active_calls.append(frame)
+                        i = j + 1
+                        continue
+                continue
+            if c == "(":
+                paren_stack.append(None)
+                i += 1
+                continue
+            if c == ")":
+                if paren_stack:
+                    frame = paren_stack.pop()
+                    if frame is not None:
+                        active_calls.pop()
+                        in_cond, arg_start, has_quote = frame
+                        if has_quote:
+                            arg = text[arg_start:i].strip()
+                            if in_cond:
+                                raise ContractError(
+                                    f"{rel}: icon_get_by_name({arg[:40]}) sits inside a conditional block; "
+                                    f"the contract cannot know whether a build requests it"
+                                )
+                            if not SINGLE_LITERAL.fullmatch(arg):
+                                raise ContractError(
+                                    f"{rel}: icon_get_by_name({arg[:40]}) must pass exactly one plain string literal"
+                                )
+                            found.setdefault(decode_literal(arg, f"{rel}: icon_get_by_name"), []).append(rel)
+                i += 1
+                continue
+            i += 1
     return found
 
 
