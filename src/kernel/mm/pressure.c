@@ -115,6 +115,10 @@ static volatile int              s_worker_ready = 0;
 static volatile uint32_t         s_worker_pid = 0;
 static volatile uint32_t         s_worker_tid = 0;
 static volatile int              s_worker_kick = 0;
+#ifdef KERNEL_TESTS
+static volatile int              s_worker_stop = 0;
+static int                       s_test_worker_tid = -1;
+#endif
 
 /* Optional SLAB reaper hook (atomic pointer). */
 static mm_slab_reaper_fn_t       s_slab_reaper = (mm_slab_reaper_fn_t)0;
@@ -287,13 +291,31 @@ static void mm_pressure_builtin_slab_reap(mm_pressure_level_t level)
         (void)fn();
 }
 
-/* Dedicated PASSIVE_LEVEL pressure worker task (spawned via task_create as a
- * standalone persistent kernel task at mm_pressure_init, never attached to a
- * user process and independent of sys_wq). */
-static void mm_pressure_worker_fn(void)
+static workqueue_t *mm_pressure_active_wq(void)
+{
+#ifdef KERNEL_TESTS
+    if (__atomic_load_n(&s_test_hide_sys_wq, __ATOMIC_ACQUIRE))
+        return (workqueue_t *)0;
+#endif
+    return __atomic_load_n(&sys_wq, __ATOMIC_ACQUIRE);
+}
+
+static void mm_pressure_dispatch_wq(void *arg)
+{
+    (void)arg;
+    __atomic_store_n(&s_dispatch_queued, 0, __ATOMIC_RELEASE);
+    mm_pressure_dispatch_pending();
+    if (__atomic_exchange_n(&s_glyph_restore_queued, 0, __ATOMIC_ACQ_REL))
+        mm_pressure_try_glyph_restore();
+}
+
+/* Dedicated PASSIVE_LEVEL fallback worker (used only when sys_wq is absent
+ * at boot, or during missing-sys_wq unit tests). */
+static void mm_pressure_worker_fn(void *arg)
 {
     struct task *cur = task_current();
     struct thread *thr = thread_current();
+    (void)arg;
 
     if (!cur || !thr)
         return;
@@ -321,6 +343,16 @@ static void mm_pressure_worker_fn(void)
         if (__atomic_exchange_n(&s_glyph_restore_queued, 0, __ATOMIC_ACQ_REL))
             mm_pressure_try_glyph_restore();
 
+#ifdef KERNEL_TESTS
+        if (__atomic_load_n(&s_worker_stop, __ATOMIC_ACQUIRE)) {
+            spin_lock_irqsave(&s_worker_lock, &flags);
+            __atomic_store_n(&s_worker_ready, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&s_worker_started, 0, __ATOMIC_RELEASE);
+            spin_unlock_irqrestore(&s_worker_lock, flags);
+            return;
+        }
+#endif
+
         spin_lock_irqsave(&s_worker_lock, &flags);
         if (!__atomic_load_n(&s_worker_kick, __ATOMIC_ACQUIRE)) {
             uint64_t pflags;
@@ -342,6 +374,11 @@ static void mm_pressure_worker_fn(void)
     }
 }
 
+static void mm_pressure_worker_task_entry(void)
+{
+    mm_pressure_worker_fn((void *)0);
+}
+
 static int mm_pressure_start_fallback_worker(void)
 {
     if (__atomic_load_n(&s_worker_started, __ATOMIC_ACQUIRE))
@@ -353,7 +390,7 @@ static int mm_pressure_start_fallback_worker(void)
         return 0;
 #endif
     if (__atomic_exchange_n(&s_worker_started, 1, __ATOMIC_ACQ_REL) == 0) {
-        int pid = task_create(mm_pressure_worker_fn, "mm_pressure");
+        int pid = task_create(mm_pressure_worker_task_entry, "mm_pressure");
         if (pid < 0) {
             __atomic_store_n(&s_worker_started, 0, __ATOMIC_RELEASE);
             return 0;
@@ -391,10 +428,24 @@ static int mm_pressure_wake_fallback_worker(void)
     return started;
 }
 
+static int mm_pressure_dispatch_submit(void)
+{
+    workqueue_t *wq;
+
+#ifdef KERNEL_TESTS
+    if (__atomic_load_n(&s_test_fail_enqueue, __ATOMIC_ACQUIRE))
+        return 0;
+#endif
+    wq = mm_pressure_active_wq();
+    if (wq)
+        return workqueue_enqueue(wq, mm_pressure_dispatch_wq, (void *)0);
+    return mm_pressure_wake_fallback_worker();
+}
+
 static void mm_pressure_queue_async_disk_flush(void)
 {
     if (__atomic_exchange_n(&s_disk_flush_queued, 1, __ATOMIC_ACQ_REL) == 0) {
-        if (mm_pressure_wake_fallback_worker() == 0) {
+        if (mm_pressure_dispatch_submit() == 0) {
             __atomic_store_n(&s_disk_flush_queued, 0, __ATOMIC_RELEASE);
         } else {
 #ifdef KERNEL_TESTS
@@ -435,7 +486,7 @@ static void mm_pressure_schedule_dispatch(void)
     }
 #endif
     if (__atomic_exchange_n(&s_dispatch_queued, 1, __ATOMIC_ACQ_REL) == 0) {
-        if (mm_pressure_wake_fallback_worker())
+        if (mm_pressure_dispatch_submit())
             return;
         /* Dispatch unavailable: release queued flag so the next sample/tick
          * retries the preserved FIFO transitions. */
@@ -1082,11 +1133,10 @@ void mm_pressure_init(void)
         return;
     }
 
-    /* Spawn our dedicated persistent kernel task (task_create) before
-     * publishing readiness. If creation fails transiently under boot OOM,
-     * schedule a 1 s PASSIVE_LEVEL recovery callback on kworker so recovery
-     * runs while frames are available (never waiting for another OOM). */
-    if (!mm_pressure_start_fallback_worker()) {
+    /* Prefer sys_wq (already running at boot with zero extra TASK_MAX slots or
+     * PID-0 threads). Only spawn our dedicated fallback task if boot-time
+     * sys_wq creation failed. */
+    if (!mm_pressure_active_wq() && !mm_pressure_start_fallback_worker()) {
         int scheduled_kworker = 0;
         if (__atomic_load_n(&s_init_retry_token, __ATOMIC_ACQUIRE) < 0 &&
             kworker_is_started()) {
@@ -1256,6 +1306,7 @@ int mm_pressure_test_exercise_init_recovery(void)
 
     __atomic_store_n(&s_ready, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&s_worker_started, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_test_hide_sys_wq, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&s_test_fail_worker_create, 1, __ATOMIC_RELEASE);
 
     mm_pressure_init();
@@ -1271,10 +1322,11 @@ int mm_pressure_test_exercise_init_recovery(void)
             (void)kworker_unregister(tok);
     }
 
-    /* Restore worker-started state (no duplicate task) and clear injection,
-     * leaving s_ready=0 so a normal successful PASSIVE_LEVEL allocation
-     * drives recovery back to s_ready=1. */
+    /* Restore sys_wq visibility and clear failure injection, leaving s_ready=0
+     * so a normal successful PASSIVE_LEVEL allocation drives recovery back to
+     * s_ready=1 without consuming a TASK_MAX slot. */
     __atomic_store_n(&s_worker_started, orig_started, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_test_hide_sys_wq, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&s_test_fail_worker_create, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&s_last_init_retry_ns, 0ULL, __ATOMIC_RELEASE);
 
@@ -1291,7 +1343,30 @@ int mm_pressure_test_exercise_init_recovery(void)
 
 int mm_pressure_test_start_fallback_worker(void)
 {
-    return mm_pressure_start_fallback_worker();
+    if (__atomic_load_n(&s_worker_started, __ATOMIC_ACQUIRE))
+        return 1;
+    __atomic_store_n(&s_worker_stop, 0, __ATOMIC_RELEASE);
+    if (__atomic_exchange_n(&s_worker_started, 1, __ATOMIC_ACQ_REL) == 0) {
+        int tid = kthread_create(mm_pressure_worker_fn, (void *)0, 16384u);
+        if (tid < 0) {
+            __atomic_store_n(&s_worker_started, 0, __ATOMIC_RELEASE);
+            return 0;
+        }
+        s_test_worker_tid = tid;
+    }
+    return 1;
+}
+
+void mm_pressure_test_stop_fallback_worker(void)
+{
+    if (s_test_worker_tid >= 0) {
+        int tid = s_test_worker_tid;
+        s_test_worker_tid = -1;
+        __atomic_store_n(&s_worker_stop, 1, __ATOMIC_RELEASE);
+        (void)mm_pressure_wake_fallback_worker();
+        (void)thread_join((uint32_t)tid);
+        __atomic_store_n(&s_worker_stop, 0, __ATOMIC_RELEASE);
+    }
 }
 
 int mm_pressure_test_has_fallback_worker(void)

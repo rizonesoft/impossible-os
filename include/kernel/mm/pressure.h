@@ -182,6 +182,7 @@ void     mm_pressure_test_hide_sys_wq_set(int hide);
 void     mm_pressure_test_fail_worker_create_set(int fail);
 int      mm_pressure_test_exercise_init_recovery(void);
 int      mm_pressure_test_start_fallback_worker(void);
+void     mm_pressure_test_stop_fallback_worker(void);
 int      mm_pressure_test_has_fallback_worker(void);
 int      mm_pressure_test_is_dispatch_queued(void);
 uint32_t mm_pressure_test_pending_count(void);

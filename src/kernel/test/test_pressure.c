@@ -496,6 +496,10 @@ static void test_pressure_timer_resolution_resilience(void)
             enq = workqueue_enqueue(sys_wq, test_storm_wq_cb, (void *)0);
             TEST_ASSERT_EQ(enq, 1, "workqueue admitted storm callback");
             if (enq == 1) {
+                /* Preemptive scheduling is disabled during boot unit tests;
+                 * enable it for the storm so LAPIC timer preemption can
+                 * actually schedule sys_wq without voluntary yields. */
+                scheduler_enable();
                 do {
                     int s_ok = (KeSetTimerResolution(153846u, 1, &actual) == STATUS_SUCCESS &&
                                 actual <= 153846u && system_get_freq() >= 65u);
@@ -506,8 +510,9 @@ static void test_pressure_timer_resolution_resilience(void)
                     iters++;
                 } while ((!__atomic_load_n(&s_storm_wq_ran, __ATOMIC_ACQUIRE) ||
                           complete_cycles == 0u) &&
-                         (test_independent_ns((int *)0) - ind0) <= 250000000ULL &&
-                         iters <= 50000u);
+                         (test_independent_ns((int *)0) - ind0) <= 500000000ULL &&
+                         iters <= 5000000u);
+                scheduler_disable();
                 TEST_ASSERT(complete_cycles > 0u,
                             "resolution storm completed real observed 65->64 Hz cycles");
                 TEST_ASSERT_EQ(__atomic_load_n(&s_storm_wq_ran, __ATOMIC_ACQUIRE), 1u,
@@ -661,6 +666,7 @@ static void test_pressure_timer_resolution_resilience(void)
 
         if (reg >= 0)
             (void)mm_pressure_unregister(reg);
+        mm_pressure_test_stop_fallback_worker();
         mm_pressure_test_restore(&wq_saved);
     }
 

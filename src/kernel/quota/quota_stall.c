@@ -1284,16 +1284,16 @@ void quota_stall_dump(void)
         const quota_stall_snapshot_t s = summary.domain[d];
 
         klog(LOG_INFO, "quota",
-             "  %-3s %-8s some %u/%u/%u full %u/%u/%u total %llu/%llu ns%s\n",
+             "  %s %s some %u/%u/%u full %u/%u/%u total %llu/%llu ns%s",
              quota_stall_domain_name((quota_stall_domain_t)d),
              s.valid ? quota_pressure_level_name((quota_pressure_level_t)s.level)
                      : "unknown",
-             (unsigned)s.some_avg[QUOTA_STALL_AVG10],
-             (unsigned)s.some_avg[QUOTA_STALL_AVG60],
-             (unsigned)s.some_avg[QUOTA_STALL_AVG300],
-             (unsigned)s.full_avg[QUOTA_STALL_AVG10],
-             (unsigned)s.full_avg[QUOTA_STALL_AVG60],
-             (unsigned)s.full_avg[QUOTA_STALL_AVG300],
+             (uint64_t)s.some_avg[QUOTA_STALL_AVG10],
+             (uint64_t)s.some_avg[QUOTA_STALL_AVG60],
+             (uint64_t)s.some_avg[QUOTA_STALL_AVG300],
+             (uint64_t)s.full_avg[QUOTA_STALL_AVG10],
+             (uint64_t)s.full_avg[QUOTA_STALL_AVG60],
+             (uint64_t)s.full_avg[QUOTA_STALL_AVG300],
              (unsigned long long)s.some_total_ns,
              (unsigned long long)s.full_total_ns,
              s.full_undefined ? " (full undefined)" : "");

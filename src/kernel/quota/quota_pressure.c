@@ -1904,8 +1904,11 @@ void quota_pressure_test_reset(void)
     uint64_t flags;
 
     /* Hold publication first: the live drain must not consume the records the
-     * caller is about to produce and inspect. */
+     * caller is about to produce and inspect. Reset the stall lane too so both
+     * lanes start genuinely unmeasured even after mm_pressure_init() declared
+     * QUOTA_STALL_MEM instrumented at boot. */
     __atomic_store_n(&g_test_hold, 1u, __ATOMIC_RELEASE);
+    quota_stall_test_reset();
 
     for (uint32_t i = 0; i < QUOTA_PRESSURE_DOMAIN_COUNT; i++) {
         pressure_domain_t *d = &g_domain[i];
@@ -1983,6 +1986,7 @@ void quota_pressure_test_refill_tokens(void)
 
 void quota_pressure_test_release(void)
 {
+    mm_pressure_redeclare_psi();
     __atomic_store_n(&g_test_hold, 0u, __ATOMIC_RELEASE);
     /* Anything the suite left behind belongs to the real publisher again. */
     drain_arm();
