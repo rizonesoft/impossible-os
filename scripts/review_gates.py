@@ -179,8 +179,8 @@ _SECTION_ROWS = {}
 
 
 def _refresh_complete(rows, strict, root=None):
-    for e in rows:
-        review_pin._located(e, root)
+    for idx, e in enumerate(rows):
+        e = review_pin._located(e, root)
         e.pop("_complete", None)
         try:
             e["_complete"] = review_pin.receipt_complete(e)
@@ -188,6 +188,7 @@ def _refresh_complete(rows, strict, root=None):
             if strict:
                 raise Indeterminate(str(exc)) from exc
             e["_complete"] = False
+        rows[idx] = e
 
 
 def candidate_of(receipt):

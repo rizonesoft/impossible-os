@@ -1120,10 +1120,14 @@ def test_lifted_spiral_stop_carries_filing_obligations_to_main_stamp_gate(tmp_pa
 
     monkeypatch.setattr(review_pin, "REPO", primary)
     monkeypatch.setattr(lane_bus, "_load_review_pin", lambda: review_pin)
-    _, _, _, _, stops = lane_bus._validate_astra_receipts(
+    _, receipt_lines, carry, _, stops = lane_bus._validate_astra_receipts(
         worker, todo, 1, base_sha, head_sha, ["job-redesign", "job-round-ok", "job-perf", "job-comp"],
     )
+    assert carry is True
     assert len(stops) == 1 and stops[0]["trigger"] == "plateau-1"
+    # Transient _manifest_root must never leak into carried receipt_lines (including the redesign plan).
+    assert receipt_lines and all("_manifest_root" not in ln for ln in receipt_lines), receipt_lines
+    assert any(ln.get("jobId") == "job-redesign" for ln in receipt_lines)
 
     # Import those stops into main's review manifest and verify section_commit_gate._stop_filing_issue
     # refuses until the finding is filed in the TODO section.
@@ -1132,6 +1136,17 @@ def test_lifted_spiral_stop_carries_filing_obligations_to_main_stamp_gate(tmp_pa
     main_manifest = main_reviews / "manifest.jsonl"
     main_manifest.write_text("", encoding="utf-8")
     lane_bus._import_stops(review_pin, main_manifest, stops)
+
+    # Also verify a copied redesign receipt in main passes receipt_complete (never resolves back to worker).
+    copied_redesign = dict(next(ln for ln in receipt_lines if ln.get("jobId") == "job-redesign"))
+    dst_dir = main_reviews / "imported" / "h-lifted"
+    dst_dir.mkdir(parents=True)
+    src_log = Path(copied_redesign["logFile"])
+    dst_log = dst_dir / src_log.name
+    shutil.copyfile(src_log, dst_log)
+    shutil.copyfile(Path(str(src_log) + ".done"), Path(str(dst_log) + ".done"))
+    copied_redesign["logFile"] = str(dst_log)
+    assert review_pin.receipt_complete(copied_redesign)
 
     if str(SCRIPTS / "lib") not in sys.path:
         sys.path.insert(0, str(SCRIPTS / "lib"))
@@ -1153,3 +1168,103 @@ def test_lifted_spiral_stop_carries_filing_obligations_to_main_stamp_gate(tmp_pa
     gate._STAGED_CACHE.clear()
     issues_after = gate._stop_filing_issue(primary, todo, "1")
     assert issues_after == [], issues_after
+
+
+def test_capped_handoff_transfers_spiral_stop_obligations_to_main_stamp_gate(tmp_path: Path, monkeypatch):
+    """A capped handoff (review_carry=False) must still carry and transfer its spiral-stop
+    obligations to main's stop ledger during integrate-import so main refuses to stamp until filed."""
+    env = _init_repo_with_worker(tmp_path)
+    primary, worker, state = env["primary"], env["worker"], env["state"]
+    # Copy the real reviewers.toml schema and write enough round passes to hit pass_cap (20).
+    shutil.copy2(REPO / ".conclave" / "reviewers.toml", primary / ".conclave" / "reviewers.toml")
+    todo = "todo/02-kernel-core/TODO-01-sched.md"
+    assert _bus(primary, state, "claim-section", "lane-1", "--todo", todo, "--section", "1", "--paths", "src/a.c").returncode == 0
+    base = _git(worker, "rev-parse", "HEAD").stdout.strip()
+    (worker / "src" / "a.c").write_text("int a(void) { return 88; }\n", encoding="utf-8")
+    _git(worker, "add", "src/a.c")
+    _git(worker, "commit", "-qm", "capped work")
+    head = _git(worker, "rev-parse", "HEAD").stdout.strip()
+
+    reviews = worker / review_pin.REVIEWS_TAIL
+    plan = _write_receipt(
+        reviews, name="1-plan.out", todo=todo, section=1, kind="plan",
+        head=base, base=base, body="HIGHEST: none\n", job_id="job-cap-plan",
+    )
+    cap_rows = [plan] + [
+        _write_receipt(
+            reviews, name=f"r-{i}.out", todo=todo, section=1, kind="round",
+            head=head, base=base, body="HIGHEST: P2\n", job_id=f"job-cap-r{i}",
+        )
+        for i in range(1, 21)
+    ]
+    manifest = reviews / "manifest.jsonl"
+    manifest.write_text("\n".join(json.dumps(r) for r in cap_rows) + "\n", encoding="utf-8")
+    unfiled_title = "Capped worker spiral-stop obligation"
+    review_pin.append_stop_record(manifest, {
+        "type": "stop",
+        "todo": todo,
+        "section": 1,
+        "trigger": "plateau-capped",
+        "follow_up_only": False,
+        "findings": [{"title": unfiled_title, "level": "P2"}],
+    })
+
+    ho = _bus(
+        primary, state, "handoff", "lane-1",
+        "--base", base, "--head", head,
+        "--astra-receipts", "job-cap-plan", "--summary", "capped with stop",
+        cwd=worker,
+    )
+    assert ho.returncode == 0, ho.stderr + ho.stdout
+    handoffs_file = state / "impossible-os" / "lanes" / "bus" / "handoffs.json"
+    hid = next(iter(json.loads(handoffs_file.read_text(encoding="utf-8"))["handoffs"]))
+
+    assert _bus(primary, state, "integrate-begin", hid).returncode == 0
+    _git(primary, "cherry-pick", head)
+    picked = _git(primary, "rev-parse", "HEAD").stdout.strip()
+    assert _bus(primary, state, "integrate-record", hid, "--shas", picked).returncode == 0
+
+    imp = _bus(primary, state, "integrate-import", hid)
+    # Chain is still refused (exit 66) because capped handoffs do not carry receipts,
+    # but the stop obligations MUST already be transferred to main's stop ledger.
+    assert imp.returncode == 66, imp.stderr + imp.stdout
+
+    if str(SCRIPTS / "lib") not in sys.path:
+        sys.path.insert(0, str(SCRIPTS / "lib"))
+    spec = importlib.util.spec_from_file_location(
+        "section_commit_gate_s22_cap", REPO / ".claude" / "hooks" / "section_commit_gate.py",
+    )
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+
+    issues_before = gate._stop_filing_issue(primary, todo, "1")
+    assert any(unfiled_title in msg for msg in issues_before), issues_before
+
+    todo_file = primary / todo
+    todo_file.write_text(
+        todo_file.read_text(encoding="utf-8") + f"- [x] {unfiled_title}\n",
+        encoding="utf-8",
+    )
+    _git(primary, "add", todo)
+    gate._STAGED_CACHE.clear()
+    assert gate._stop_filing_issue(primary, todo, "1") == []
+
+
+def test_oversized_newline_free_manifest_refused_in_linear_time(tmp_path: Path, monkeypatch):
+    """A multi-megabyte newline-free damaged manifest line must be refused promptly with BusError
+    in bounded memory rather than quadratic buffer concatenation."""
+    env = _init_repo_with_worker(tmp_path)
+    primary, worker = env["primary"], env["worker"]
+    todo = "todo/02-kernel-core/TODO-01-sched.md"
+    base_sha = _git(worker, "rev-parse", "HEAD").stdout.strip()
+    reviews = worker / review_pin.REVIEWS_TAIL
+    reviews.mkdir(parents=True, exist_ok=True)
+    manifest = reviews / "manifest.jsonl"
+    manifest.write_bytes(b"{" + (b"a" * (8 * 1024 * 1024)))
+
+    monkeypatch.setattr(review_pin, "REPO", primary)
+    monkeypatch.setattr(lane_bus, "_load_review_pin", lambda: review_pin)
+    t0 = time.monotonic()
+    with pytest.raises(lane_bus.BusError, match="oversized line"):
+        lane_bus._validate_astra_receipts(worker, todo, 1, base_sha, base_sha, ["job-x"])
+    assert time.monotonic() - t0 < 0.5

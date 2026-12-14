@@ -663,6 +663,7 @@ def _located(e, root):
     to rows a reader keeps or checks, after its filters; this checkout's own rows (root None) are left as
     they are, since resolve_log already reads them here."""
     if root:
+        e = dict(e)
         e["_manifest_root"] = str(root)
         for key in ("logFile", "parent_log"):
             if isinstance(e.get(key), str) and e[key]:

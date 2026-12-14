@@ -694,6 +694,7 @@ def _worker_path(raw: str, git_tree: Path, review_pin) -> str:
 def _worker_paths(receipt: dict, git_tree: Path, review_pin) -> dict:
     """A copy of a worker's receipt whose transcript and broker log name where they are now."""
     line = dict(receipt)
+    line.pop("_manifest_root", None)
     for key in ("logFile", "parent_log"):
         raw = str(line.get(key) or "").strip()
         if raw:
@@ -4097,13 +4098,15 @@ def _validate_astra_receipts(
         if jid and (jid in named_ids or section_jobs.ours(obj)):
             by_job[jid] = obj
 
+    MAX_MANIFEST_LINE = 1 << 20
     with stream:
         try:
             initial_size = os.fstat(stream.fileno()).st_size
         except OSError as exc:
             raise BusRetry(f"cannot stat Astra review manifest {manifest} ({exc}); retry handoff")
         bytes_read = 0
-        buf = b""
+        parts: list[bytes] = []
+        parts_len = 0
         while bytes_read < initial_size:
             chunk = stream.read(min(65536, initial_size - bytes_read))
             if not chunk:
@@ -4112,15 +4115,42 @@ def _validate_astra_receipts(
                     f"({bytes_read} < {initial_size} bytes); retry handoff"
                 )
             bytes_read += len(chunk)
-            buf += chunk
-            while True:
-                nl = buf.find(b"\n")
+            pos = 0
+            n = len(chunk)
+            while pos < n:
+                nl = chunk.find(b"\n", pos)
                 if nl < 0:
+                    frag = chunk[pos:]
+                    parts_len += len(frag)
+                    if parts_len > MAX_MANIFEST_LINE:
+                        raise BusError(
+                            f"Astra review manifest {manifest} has an oversized line "
+                            f"(>{MAX_MANIFEST_LINE} bytes); repair or truncate the damaged line"
+                        )
+                    parts.append(frag)
                     break
-                _consume_manifest_line(buf[:nl + 1])
-                buf = buf[nl + 1:]
-        if buf:
-            _consume_manifest_line(buf)
+                seg = chunk[pos:nl + 1]
+                if parts:
+                    if parts_len + len(seg) > MAX_MANIFEST_LINE:
+                        raise BusError(
+                            f"Astra review manifest {manifest} has an oversized line "
+                            f"(>{MAX_MANIFEST_LINE} bytes); repair or truncate the damaged line"
+                        )
+                    parts.append(seg)
+                    raw_line = b"".join(parts)
+                    parts.clear()
+                    parts_len = 0
+                else:
+                    if len(seg) > MAX_MANIFEST_LINE:
+                        raise BusError(
+                            f"Astra review manifest {manifest} has an oversized line "
+                            f"(>{MAX_MANIFEST_LINE} bytes); repair or truncate the damaged line"
+                        )
+                    raw_line = seg
+                _consume_manifest_line(raw_line)
+                pos = nl + 1
+        if parts:
+            _consume_manifest_line(b"".join(parts))
     section_rows = [e for e in section_entries if isinstance(e, dict)]
     start_memo: list[str] = []
 
@@ -4344,19 +4374,20 @@ def _validate_astra_receipts(
     final_kind, final = (("reconciliation", reconciliation)
                          if completion is not None and reconciliation is not None and r_age < c_age
                          else ("completion", completion))
-    if capped or exhausted:
-        # Past the pass cap the dispatcher runs no round (and past the closing cap nothing), so the stamp gate
-        # waives levels it reads from main's own spend. Main's manifest holds none of the worker's spend, so a
-        # waived pass cannot carry: such a section hands off on its plan and main reviews it on its own budget.
-        return [plan_id], [], False, ([], 0), []
-    # A chain the spiral detector stopped runs no further round, and the stamp gate then needs no round
-    # (section_commit_gate, `stopped`). Asking the same question here, of the worker's ledger, is what lets such
-    # a section hand off at all (lanes 3 and 6, 2026-12-08: both sat finished and refused). The stop records go
-    # with the chain, so main's gate reads the same stop and still requires what it left open to be filed.
     try:
         stops = list(review_pin.stop_records(manifest, todo_file, section))
     except review_pin.Refused as exc:
         raise BusError(f"cannot read spiral-stop ledger for {manifest}: {exc}") from None
+    if capped or exhausted:
+        # Past the pass cap the dispatcher runs no round (and past the closing cap nothing), so the stamp gate
+        # waives levels it reads from main's own spend. Main's manifest holds none of the worker's spend, so a
+        # waived pass cannot carry: such a section hands off on its plan and main reviews it on its own budget,
+        # while still carrying any recorded spiral-stop obligations so main's stamp gate enforces their filing.
+        return [plan_id], [], False, ([], 0), stops
+    # A chain the spiral detector stopped runs no further round, and the stamp gate then needs no round
+    # (section_commit_gate, `stopped`). Asking the same question here, of the worker's ledger, is what lets such
+    # a section hand off at all (lanes 3 and 6, 2026-12-08: both sat finished and refused). The stop records go
+    # with the chain, so main's gate reads the same stop and still requires what it left open to be filed.
     try:
         stop = review_pin.active_stop_from(
             stops, section_rows, todo_file, section, review_pin.load_pin(), root=manifest_root,
@@ -7176,7 +7207,7 @@ def _integrate_import(args: argparse.Namespace, repo_root: Path) -> int:
         wt = _candidate_tree(repo_root, tree)
     try:
         with lanes.bus_lock():
-            handoff = _importable(args.handoff_id, attempt, wt)
+            handoff = _importable(args.handoff_id, attempt, wt, defer_chain_check=True)
     except lanes.BusContention as exc:
         raise BusRetry(str(exc)) from None
     # Off the bus: finding the lock reads git, which must never hold another lane's bus deadline.
@@ -7185,6 +7216,13 @@ def _integrate_import(args: argparse.Namespace, repo_root: Path) -> int:
     except BusError as exc:
         raise BusRetry(str(exc)) from None
     try:
+        chain_refusal = _chain_refusal(handoff, args.handoff_id)
+        if chain_refusal:
+            if handoff.get("stop_lines"):
+                main_manifest = repo_root / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
+                main_manifest.parent.mkdir(parents=True, exist_ok=True)
+                _import_stops(review_pin, main_manifest, handoff.get("stop_lines"))
+            raise BusChainRefused(chain_refusal)
         return _import_locked(args.handoff_id, handoff, lane_map, repo_root, review_pin, tree=wt)
     except lanes.BusContention as exc:
         raise BusRetry(str(exc)) from None
@@ -7192,7 +7230,20 @@ def _integrate_import(args: argparse.Namespace, repo_root: Path) -> int:
         lock.close()
 
 
-def _importable(hid: str, attempt: str | None = None, tree: Path | None = None, data: dict | None = None) -> dict:
+def _chain_refusal(handoff: dict, hid: str) -> str:
+    if handoff.get("review_carry") is not True:
+        return (f"handoff {hid} carries no review chain (handed off past its pass cap, or "
+                "recorded before chains carried); review the section on main")
+    if handoff.get("protected_edits"):
+        return (
+            f"handoff {hid} carries protected_edits absent from the worker's reviewed Git range; "
+            "run the review chain on main after integrate-apply-protected"
+        )
+    return ""
+
+
+def _importable(hid: str, attempt: str | None = None, tree: Path | None = None, data: dict | None = None,
+                *, defer_chain_check: bool = False) -> dict:
     """The handoff as integrate-import reads it, under the bus lock, or BusError when it cannot be imported.
     The caller is bound to the handoff's attempt before the chain is classified, so a stale caller is told it
     is stale (67), never that the chain needs a review on main (66)."""
@@ -7204,14 +7255,10 @@ def _importable(hid: str, attempt: str | None = None, tree: Path | None = None, 
     _refuse_pending_requeue(handoff, hid)
     if handoff.get("state") != "integrating":
         raise BusError(f"handoff {hid} is {handoff.get('state')!r}, not 'integrating'")
-    if handoff.get("review_carry") is not True:
-        raise BusChainRefused(f"handoff {hid} carries no review chain (handed off past its pass cap, or "
-                       "recorded before chains carried); review the section on main")
-    if handoff.get("protected_edits"):
-        raise BusChainRefused(
-            f"handoff {hid} carries protected_edits absent from the worker's reviewed Git range; "
-            "run the review chain on main after integrate-apply-protected"
-        )
+    if not defer_chain_check:
+        refusal = _chain_refusal(handoff, hid)
+        if refusal:
+            raise BusChainRefused(refusal)
     return handoff
 
 
@@ -7440,6 +7487,7 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
 
     try:
         for line, rec in zip(lines, rows):
+            rec.pop("_manifest_root", None)
             # The worker's own checkout, wherever it is now: a recorded path from before it moved resolves there,
             # and its own copy wins over one an old location still holds.
             broker = review_pin.broker_log(line, wt, prefer=True) if line.get("parent") else None
