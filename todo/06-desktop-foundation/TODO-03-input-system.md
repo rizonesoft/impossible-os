@@ -151,6 +151,19 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
   - Recommendation: Use a measured run whose simulated ink crosses the interior edge, assert the padding retains its expected background, and verify that temporarily removing the width clip makes the test fail.
   - Implemented: test rasterizer extends +6px past advance (crossing `clip_w=48`) and test asserts the 4px right padding retains `CTRL_COLOR_TEXTBOX_BG`.
 
+- [/] [design] A stale scroll offset can corrupt subsequent textbox edits
+  - P1, plan pass at `dd7a913e7`, `src/desktop/controls.c:1006-1012`
+  - Recommendation: Maintain scroll_offset <= cursor_pos <= text_len during edits and clamp the hit-testing start to the current text length. Add a regression that drains four backspaces, clicks before drawing, then inserts a character and verifies the complete string.
+  - Implemented: `ctrl_handle_key()` maintains `scroll_offset <= cursor_pos` on Backspace and `ctrl_handle_mouse()` clamps `scroll_offset <= text_len`; tested with 4 backspaces + click-before-draw + insert `'y'`.
+- [/] [plan] The WWiiW regression starts at offset 1 and selects index 5
+  - P2, plan pass at `dd7a913e7`, `src/kernel/test/test_desktop.c:3232-3245`
+  - Recommendation: Position the caret at zero before the first draw, while ctrl_set_text() still leaves scroll_offset at zero. Then draw, click the right edge and verify the expected insertion.
+  - Implemented: `test_desktop.c` clicks left edge before the first draw so `scroll_offset == 0` and `cursor_pos == 0`, then draws and asserts `"WWiixW"`.
+- [/] [design] The clipping surface still permits ink in the left padding
+  - P2, plan pass at `dd7a913e7`, `src/desktop/controls.c:240-246`
+  - Recommendation: Use an interior-origin surface with the original window stride and local drawing coordinates. Exercise negative left overhang in the fixture and assert both padding regions retain their background.
+  - Implemented: `draw_text_left()` creates an interior-origin `gfx_surface_t` (`fb + ry*cw + rx`, `sub_w x sub_h`, stride `cw`); test rasterizer exercises `-2px` left and `+6px` right overhang and asserts both paddings stay `CTRL_COLOR_TEXTBOX_BG`.
+
 ## 3. Focus Model and Tab Navigation
 Tab key cycles focus between controls within the focused window.
 

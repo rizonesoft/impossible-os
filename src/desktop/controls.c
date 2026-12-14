@@ -237,34 +237,43 @@ static void draw_text_left(int handle, uint32_t rx, uint32_t ry,
 
     ty = (uint32_t)px_size < rh ? ry + (rh - (uint32_t)px_size) / 2 : ry;
 
-    /* Clip the drawing surface to the control's interior rectangle while
-     * keeping the full window stride so wide glyphs can never paint past it. */
+    /* Clip to an interior-origin sub-surface (keeping full window stride) so
+     * neither negative left-bearing glyphs (e.g. 'j') nor positive right
+     * overhang can paint into the left/right control padding. */
     clip_w = (rx + rw < cw) ? (rx + rw) : cw;
     clip_h = (ry + rh < ch) ? (ry + rh) : ch;
     if (rx >= clip_w || ry >= clip_h)
         return;
-    gfx_surface_init(&ws, fb, clip_w, clip_h, cw);
+    {
+        uint32_t sub_w = clip_w - rx;
+        uint32_t sub_h = clip_h - ry;
+        uint32_t local_ty = (ty >= ry) ? (ty - ry) : 0u;
+        gfx_surface_init(&ws, fb + ry * cw + rx, sub_w, sub_h, cw);
 
-    if (!f) {
+        if (!f) {
 #ifdef KERNEL_TESTS
-        if (s_ctrl_test_measure_fn && len > 0 && ws.pixels) {
-            /* Rasterize directly through the SAME clipped gfx_surface_t ws
-             * that production ttf_draw_string() receives, extending 6px past
-             * advance so ink crosses the interior edge and removing clip_w or
-             * corrupting ws.stride fails the padding/guard assertions. */
-            int mw = s_ctrl_test_measure_fn(buf);
-            uint32_t want_end = rx + (mw > 0 ? (uint32_t)mw + 6u : 0u);
-            uint32_t px;
-            if (ty < ws.height) {
-                for (px = rx; px < want_end && px < ws.width; px++)
-                    ws.pixels[ty * ws.stride + px] = fg;
+            if (s_ctrl_test_measure_fn && len > 0 && ws.pixels) {
+                /* Rasterize directly through the SAME interior-origin clipped
+                 * gfx_surface_t ws that production ttf_draw_string() receives,
+                 * exercising both negative left overhang (-2px) and positive
+                 * right overhang (+6px) against ws.width / 0. */
+                int mw = s_ctrl_test_measure_fn(buf);
+                int32_t want_start = -2;
+                int32_t want_end = (mw > 0) ? (mw + 6) : 0;
+                int32_t px;
+                if (local_ty < ws.height) {
+                    for (px = want_start; px < want_end; px++) {
+                        if (px >= 0 && (uint32_t)px < ws.width)
+                            ws.pixels[local_ty * ws.stride + (uint32_t)px] = fg;
+                    }
+                }
             }
-        }
 #endif
-        return;
-    }
+            return;
+        }
 
-    ttf_draw_string(&ws, f, (int32_t)rx, (int32_t)ty, buf, (gfx_color_t)fg);
+        ttf_draw_string(&ws, f, 0, (int32_t)local_ty, buf, (gfx_color_t)fg);
+    }
 }
 
 /* ---- Initialization ---- */
@@ -1000,6 +1009,8 @@ int ctrl_handle_mouse(int window_handle, int32_t cx, int32_t cy,
                 {
                     /* Click to position cursor using the exact same measured
                      * prefix advances and scroll_offset as draw_textbox(). */
+                    if (c->data.textbox.scroll_offset > c->data.textbox.text_len)
+                        c->data.textbox.scroll_offset = c->data.textbox.text_len;
                     int32_t rel_x = cx - (int32_t)(c->x + 4);
                     uint32_t inner_w = (c->w > 8) ? (c->w - 8) : 0;
                     ttf_font_t *tbf = ttf_get(FONT_UI, 14);
@@ -1193,6 +1204,8 @@ int ctrl_handle_key(int window_handle, char key)
             }
             c->data.textbox.cursor_pos--;
             c->data.textbox.text_len--;
+            if (c->data.textbox.scroll_offset > c->data.textbox.cursor_pos)
+                c->data.textbox.scroll_offset = c->data.textbox.cursor_pos;
             wm_mark_dirty();
         }
         return 1;
