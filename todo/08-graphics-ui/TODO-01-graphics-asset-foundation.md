@@ -604,34 +604,34 @@ The one check that needs the operator: the pinned CI image (`ghcr.io/rizonesoft/
   - Resolution: Moved `#include` and `_Static_assert` after `{icon_src}` and `{cur_src}` in `ext_icon_c` and `ext_cur_c` so the original source sees its exact production header environment; added regression in `test_extractor_preserves_production_header_order_and_blocks_transitive_gen_probes`.
 - [/] [plan-delivery] Transitive generated-header probes can silently select the wrong contract
   - P2, completion pass at `7a9172287`, `scripts/brand_contract.py:399-407`
-  - Resolution: `_build_gen_header_mirrors()` and `_check_macro_redefinitions()` run compiler-evaluated differential `-dD -E` checks across complete `clean_snap` (exact `GENERATED_HDRS` paths excluded) vs `canary_snap` (exact `GENERATED_HDRS` paths stubbed with `#error`), refusing any TU whose preprocessed output changes or errors when `GENERATED_HDRS` are present; covered in clean and `--staged` modes for direct, stringified, aliased, token-pasted, char-literal-preceded, relative `-Isrc/kernel`, and mbedTLS same-basename probes.
+  - Resolution: `_mirror_tree()` builds a single reused `mirror_root` (exact `GENERATED_HDRS` paths excluded) for clean `-dD -E` preprocessing, `_check_gen_header_canary()` temporarily installs `#error` stubs for exact `GENERATED_HDRS` paths in-place for differential `-dD -E` checking (removing them afterwards so compilation reuses the same mirror), and refuses any TU whose preprocessed output changes or errors when `GENERATED_HDRS` are present; covered in clean and `--staged` modes for direct, stringified, aliased, token-pasted, char-literal-preceded, relative `-Isrc/kernel`, and mbedTLS same-basename probes.
 - [/] [record] Section 21 still describes implemented fixes as outstanding
   - P3, completion pass at `7a9172287`, `todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md:680-698`
   - Resolution: Reconciled section 21 against the implemented candidate and corrected the section 17 helper reference to `_makefile_build_env()` and `_tu_spec()`.
 
 - [/] Canary mirrors discard unrelated tracked headers with generated basenames
   - P2, reconciliation pass at `23871acb8`, `scripts/brand_contract.py:405-435`
-  - Resolution: `_build_gen_header_mirrors()` and `_check_macro_redefinitions()` now filter and stub only exact normalized `GENERATED_HDRS` paths (preserving unrelated same-basename headers like `src/libs/mbedtls/include/mbedtls/build_info.h` and removing synthetic `include/<basename>` aliases); covered in clean and `--staged` regressions.
+  - Resolution: `_mirror_tree()` and `_check_gen_header_canary()` now exclude and stub only exact normalized `GENERATED_HDRS` paths (preserving unrelated same-basename headers like `src/libs/mbedtls/include/mbedtls/build_info.h` and removing synthetic `include/<basename>` aliases); covered in clean and `--staged` regressions.
 - [/] Transitive location-dependent macros still publish the wrong consumer value
   - P2, reconciliation pass at `23871acb8`, `scripts/brand_contract.py:815-824`
   - Resolution: `_check_macro_redefinitions()` now builds the transitive macro-dependency closure reachable from `_CONTRACT_MACROS` across all `-dD -E` `#define`s and refuses any reachable `__LINE__` or `__COUNTER__`; covered by indirect helper-header regression.
 - [/] The reconciliation record describes a removed validation mechanism
   - P3, reconciliation pass at `23871acb8`, `todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md:605-607`
-  - Resolution: Updated section 17 and section 21 descriptions to document the actual `clean_snap` vs `canary_snap` differential `-dD -E` comparison and transitive macro-closure check.
+  - Resolution: Updated section 17 and section 21 descriptions to document the actual single-mirror (`mirror_root`) clean vs canary `#error`-stub differential `-dD -E` comparison (`_check_gen_header_canary()`) and transitive macro-closure check.
 
 - [/] Token pasting bypasses the location-dependent macro closure
   - P2, reconciliation pass at `80fc2a18e`, `scripts/brand_contract.py:840-856`
   - Resolution: The transitive macro-closure check in `_check_macro_redefinitions()` refuses token pasting (`##`, `%:%:`, `??=??=`), non-ASCII/UCN/dollar identifier tokens, `__LINE__`/`__COUNTER__`, and `__builtin_*` across the reachable macro closure as the primary guard, supplemented by `#line 1` vs `#line 100000` compiler `_Static_assert` checks (preserving production `__FILE__`); covered by pasted `__LINE__`, `__COUNTER__`, and `__builtin_LINE()` regressions.
 - [/] Staged snapshots omit tracked include inputs and defeat the generated-header comparison
   - P2, reconciliation pass at `80fc2a18e`, `scripts/brand_contract.py:276-284`
-  - Resolution: `_snapshot_for_compile()` now exports the complete staged git index via `git checkout-index -a` and `_mirror_tree()` mirrors the entire snapshot tree (excluding only exact `GENERATED_HDRS` paths and augmented primary `.c` files) into `clean_snap`, `canary_snap`, and `tu_root`; covered by combined `<build_info.h>` + `<boot/uefi/bsod_font_body.inc>` and `<../user/include/abi_numbers.h>` regressions.
+  - Resolution: `_snapshot_for_compile()` now exports the complete staged git index via `git checkout-index -a` and `_mirror_tree()` mirrors the entire snapshot tree (excluding only exact `GENERATED_HDRS` paths and augmented primary `.c` files) into a single reused `mirror_root` shared across clean preprocessing, `_check_gen_header_canary()`, and parallel compilation; covered by combined `<build_info.h>` + `<boot/uefi/bsod_font_body.inc>` and `<../user/include/abi_numbers.h>` regressions.
 
 - [/] Clang's __builtin_LINE() bypasses both location checks
   - P2, reconciliation pass at `b33de28e2`, `scripts/brand_contract.py:849-858`
   - Resolution: Extended the transitive macro-closure check in `_check_macro_redefinitions()` to refuse any `__builtin_*` token reachable from `_CONTRACT_MACROS`; added bounded `__builtin_LINE()` regression excluding both sampled `#line` locations.
 - [/] Staged snapshots still omit compiler-visible tracked headers
   - P2, reconciliation pass at `b33de28e2`, `scripts/brand_contract.py:269-281`
-  - Resolution: Replaced directory-allowlisted staged exports with full `git checkout-index -a` and unified `_mirror_tree()` for `clean_snap`, `canary_snap`, and `tu_root` (rebasing `tu_root` flags as well); added combined `<build_info.h>` + `<../user/include/abi_numbers.h>` working-tree and `--staged` regression.
+  - Resolution: Replaced directory-allowlisted staged exports with full `git checkout-index -a` and unified `_mirror_tree()` into a single reused `mirror_root` (rebasing compile flags onto `mirror_root`); added combined `<build_info.h>` + `<../user/include/abi_numbers.h>` working-tree and `--staged` regression.
 - [/] Literal scanner silently drops valid C whitespace before calls
   - P2, reconciliation pass at `b33de28e2`, `scripts/brand_contract.py:1737-1742`
   - Resolution: Updated `_literal_names()` to accept the full C whitespace set (`" \t\r\n\f\v"`) before `(` and after `#`; added `\f` and `\v` call regressions.
@@ -723,10 +723,10 @@ Section 17 (Compiler-Evaluated Brand Contract Inputs) stopped its review chain (
 
 - [/] Macro-expanded and transitive generated headers escape the dependency check
   - P2, round pass at `7e1d53398`, `scripts/brand_contract.py:333-341`
-  - Resolved in section 17: `_build_gen_header_mirrors()` and `_check_macro_redefinitions()` run compiler-evaluated differential `-dD -E` checks across complete `clean_snap` (exact `GENERATED_HDRS` paths excluded) vs `canary_snap` (exact `GENERATED_HDRS` paths stubbed with `#error`); covered in clean and `--staged` modes by `test_extractor_preserves_production_header_order_and_blocks_transitive_gen_probes`.
+  - Resolved in section 17: `_mirror_tree()` and `_check_gen_header_canary()` run compiler-evaluated differential `-dD -E` checks on a single reused `mirror_root` (exact `GENERATED_HDRS` paths excluded for clean preprocessing, then temporarily stubbed with `#error` for the canary check); covered in clean and `--staged` modes by `test_extractor_preserves_production_header_order_and_blocks_transitive_gen_probes`.
 - [/] The temporary source tree changes quoted include resolution
   - P2, round pass at `7e1d53398`, `scripts/brand_contract.py:939-948`
-  - Resolved in section 17: `_mirror_tree()` mirrors the complete snapshot tree (excluding only exact `GENERATED_HDRS` paths and augmented primary `.c` files) into `clean_snap`, `canary_snap`, and `tu_root` so all relative and cross-directory includes resolve identically in clean and `--staged` extraction; covered in `test_brand_contract.py`.
+  - Resolved in section 17: `_mirror_tree()` mirrors the complete snapshot tree (excluding only exact `GENERATED_HDRS` paths and augmented primary `.c` files) into a single reused `mirror_root` so all relative and cross-directory includes resolve identically in clean and `--staged` extraction; covered in `test_brand_contract.py`.
 - [/] The image writer still misses target-specific host flags
   - P2, round pass at `7e1d53398`, `scripts/brand_contract.py:352-356`
   - Resolved in section 17 (`f4028acf0`): `Makefile` defines a dedicated `$(BUILD_DIR)/tools/mkfs-ixfs` rule queried by `_makefile_build_env()` via `make -n`; covered by target-specific flag mutation test in `test_brand_contract.py`.

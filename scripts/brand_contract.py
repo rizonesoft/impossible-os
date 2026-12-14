@@ -253,30 +253,98 @@ MAKE_VARIABLES = ("CURSOR_SRCS", "CURSOR_GUEST_DIR")
 
 
 _TOOL_CACHE: dict[tuple[str, str], str] = {}
+_WHICH_QUEUE: queue.Queue | None = None
+_WHICH_INIT_LOCK = threading.Lock()
 
 
-def _which_bounded(name: str, *, deadline: float | None = None) -> str | None:
-    """Resolve executable `name` via PATH, checking deadline every 64 entries and caching
-    hits by (PATH, name) so huge PATHs cannot overrun the shared extraction deadline."""
-    if not name:
-        return None
+def _which_scan(name: str, path_env: str, deadline: float | None, is_cancelled) -> str | None:
     if os.path.sep in name:
+        if deadline is not None and time.monotonic() >= deadline:
+            raise ContractError(f"{name}: extraction deadline exceeded while resolving executable")
         return name if (os.path.isfile(name) and os.access(name, os.X_OK)) else None
-    path_env = os.environ.get("PATH", os.defpath)
-    cache_key = (path_env, name)
-    cached = _TOOL_CACHE.get(cache_key)
-    if cached is not None:
-        return cached
     for idx, directory in enumerate(path_env.split(os.pathsep)):
+        if is_cancelled():
+            return None
         if deadline is not None and (idx & 63) == 0 and time.monotonic() >= deadline:
             raise ContractError(f"{name}: extraction deadline exceeded while resolving executable")
         if not directory:
             directory = "."
         cand = os.path.join(directory, name)
         if os.path.isfile(cand) and os.access(cand, os.X_OK):
-            _TOOL_CACHE[cache_key] = cand
             return cand
     return None
+
+
+def _which_worker(q: queue.Queue) -> None:
+    """Persistent daemon worker for deadline-bounded executable discovery so a single stalled
+    filesystem stat/access call on a slow mount cannot overrun the extraction deadline."""
+    while True:
+        name, path_env, cache_key, deadline, lock, state, done = q.get()
+        try:
+            res = _which_scan(name, path_env, deadline, lambda: state["cancelled"])
+        except BaseException as exc:
+            with lock:
+                state["exc"] = exc
+            done.set()
+            continue
+        with lock:
+            if not state["cancelled"]:
+                if res is not None and cache_key is not None:
+                    _TOOL_CACHE[cache_key] = res
+                state["result"] = res
+        done.set()
+
+
+def _get_which_queue() -> queue.Queue:
+    global _WHICH_QUEUE
+    with _WHICH_INIT_LOCK:
+        if _WHICH_QUEUE is None:
+            q: queue.Queue = queue.Queue()
+            for idx in range(4):
+                threading.Thread(
+                    target=_which_worker, args=(q,),
+                    name=f"bc-which-{idx}", daemon=True,
+                ).start()
+            _WHICH_QUEUE = q
+        return _WHICH_QUEUE
+
+
+def _which_bounded(name: str, *, deadline: float | None = None) -> str | None:
+    """Resolve executable `name` (explicit path or PATH search) within `deadline`. When a
+    deadline is active, uncached filesystem checks run on persistent daemon workers so even a
+    single stalled stat/access call cannot overrun the caller's budget."""
+    if not name:
+        return None
+    if deadline is not None and time.monotonic() >= deadline:
+        raise ContractError(f"{name}: extraction deadline exceeded while resolving executable")
+    explicit = os.path.sep in name
+    if not explicit:
+        path_env = os.environ.get("PATH", os.defpath)
+        cache_key: tuple[str, str] | None = (path_env, name)
+        cached = _TOOL_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+    else:
+        path_env = ""
+        cache_key = None
+    if deadline is None:
+        res = _which_scan(name, path_env, None, lambda: False)
+        if res is not None and cache_key is not None:
+            _TOOL_CACHE[cache_key] = res
+        return res
+    lock = threading.Lock()
+    state: dict = {"cancelled": False, "result": None}
+    done = threading.Event()
+    _get_which_queue().put((name, path_env, cache_key, deadline, lock, state, done))
+    rem = max(0.0, deadline - time.monotonic())
+    done.wait(timeout=rem)
+    with lock:
+        if not done.is_set():
+            state["cancelled"] = True
+            raise ContractError(f"{name}: extraction deadline exceeded while resolving executable")
+        if "exc" in state:
+            raise state["exc"]
+        return state["result"]
 
 
 def _find_tool(candidates: tuple, label: str, *, deadline: float | None = None) -> str:
@@ -551,7 +619,7 @@ _UNSET = object()
 _PIDNS_PREFIX_CACHE: list | object = _UNSET
 
 
-def _pidns_prefix(*, deadline: float | None = None) -> list:
+def _pidns_prefix(*, deadline: float | None = None, is_cancelled=None) -> list:
     """Require unprivileged Linux user+PID namespace supervision (setpriv --pdeathsig SIGKILL
     + unshare --user --map-current-user --pid --fork --kill-child=SIGKILL). Uses posix_spawn
     with zero Python preexec_fn so startup cannot stall in child Python code, while kernel
@@ -562,10 +630,14 @@ def _pidns_prefix(*, deadline: float | None = None) -> list:
     unshare = _which_bounded("unshare", deadline=deadline)
     if not unshare:
         raise ToolchainError("toolchain missing: unshare is required for atomic PID-namespace supervision")
-    prefix = [unshare, "--user", "--map-current-user", "--pid", "--fork", "--kill-child=SIGKILL", "--"]
+    if is_cancelled is not None and is_cancelled():
+        raise ContractError("supervisor discovery cancelled")
     setpriv = _which_bounded("setpriv", deadline=deadline)
-    if setpriv:
-        prefix = [setpriv, "--pdeathsig", "SIGKILL", "--", *prefix]
+    if not setpriv:
+        raise ToolchainError("toolchain missing: setpriv is required for parent-death supervision")
+    prefix = [setpriv, "--pdeathsig", "SIGKILL", "--", unshare, "--user", "--map-current-user", "--pid", "--fork", "--kill-child=SIGKILL", "--"]
+    if is_cancelled is not None and is_cancelled():
+        raise ContractError("supervisor discovery cancelled")
     _PIDNS_PREFIX_CACHE = prefix
     return prefix
 
@@ -629,12 +701,15 @@ def _spawn_worker(q: queue.Queue) -> None:
     while True:
         job = q.get()
         cmd, cwd, stdin_pipe, kw, lock, state, done, deadline = job
-        try:
-            prefix = _pidns_prefix(deadline=deadline)
+        def _is_cancelled() -> bool:
             with lock:
-                if state["cancelled"]:
-                    done.set()
-                    continue
+                return state["cancelled"]
+
+        try:
+            prefix = _pidns_prefix(deadline=deadline, is_cancelled=_is_cancelled)
+            if _is_cancelled():
+                done.set()
+                continue
             proc = subprocess.Popen(
                 [*prefix, *cmd],
                 cwd=cwd,
@@ -656,7 +731,7 @@ def _spawn_worker(q: queue.Queue) -> None:
         done.set()
         if late_kill:
             try:
-                os.kill(proc.pid, signal.SIGKILL)
+                proc.kill()
             except OSError:
                 pass
             for stream in (proc.stdin, proc.stdout, proc.stderr):

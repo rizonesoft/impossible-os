@@ -464,7 +464,7 @@ class ContractGeneration(unittest.TestCase):
         (self.root / "compile_commands.json").write_text('[{"directory": "/nonexistent", "file": "src/kernel/icon_store.c", "arguments": ["false"]}]')
         self.assertEqual(generate(self.root), clean)
         # Missing toolchain raises ToolchainError explicitly (never masked as a refusal).
-        with mock.patch.object(bc.shutil, "which", return_value=None):
+        with mock.patch.object(bc, "_which_bounded", return_value=None):
             with self.assertRaises(bc.ToolchainError):
                 generate(self.root)
 
@@ -704,8 +704,8 @@ class ContractGeneration(unittest.TestCase):
         fake_fail.chmod(0o755)
         fake_sleep.chmod(0o755)
         real_tu_spec = bc._tu_spec
-        def patched_spec(snap, env, kind, *args):
-            cc, flags = real_tu_spec(snap, env, kind, *args)
+        def patched_spec(snap, env, kind, *args, **kwargs):
+            cc, flags = real_tu_spec(snap, env, kind, *args, **kwargs)
             if kind == "icon":
                 return [str(fake_fail)], []
             if kind == "packer":
@@ -836,7 +836,7 @@ class ContractGeneration(unittest.TestCase):
         fake_stall.chmod(0o755)
         fake_fail.chmod(0o755)
         real_tu_spec = bc._tu_spec
-        def patched_spec(snap, env, kind, *args):
+        def patched_spec(snap, env, kind, *args, **kwargs):
             if kind == "icon":
                 return [str(fake_stall)], []
             if kind == "packer":
@@ -870,7 +870,7 @@ class ContractGeneration(unittest.TestCase):
         )
         fake_stall2.chmod(0o755)
         fake_utf8_fail.chmod(0o755)
-        def patched_utf8(snap, env, kind, *args):
+        def patched_utf8(snap, env, kind, *args, **kwargs):
             if kind == "icon":
                 return [str(fake_stall2)], []
             if kind == "packer":
@@ -907,7 +907,7 @@ class ContractGeneration(unittest.TestCase):
             if calls[0] == 2:
                 raise RuntimeError("simulated thread creation failure")
             return real_submit(pool_self, *a, **kw)
-        def patched_sub(snap, env, kind, *args):
+        def patched_sub(snap, env, kind, *args, **kwargs):
             if kind == "icon":
                 return [str(fake_sub_stall)], []
             return ["/bin/sleep", "30"], []
@@ -1817,9 +1817,13 @@ class SubreaperShimReaper(unittest.TestCase):
         import uuid
         from unittest import mock
 
-        # Missing unshare must fail explicitly with ToolchainError (no unsafe fallback).
+        # Missing unshare or setpriv must fail explicitly with ToolchainError (no unsafe fallback).
         with mock.patch.object(bc, "_PIDNS_PREFIX_CACHE", bc._UNSET), \
              mock.patch.object(bc, "_which_bounded", return_value=None):
+            with self.assertRaises(bc.ToolchainError):
+                bc._pidns_prefix()
+        with mock.patch.object(bc, "_PIDNS_PREFIX_CACHE", bc._UNSET), \
+             mock.patch.object(bc, "_which_bounded", side_effect=lambda n, **kw: "/usr/bin/unshare" if n == "unshare" else None):
             with self.assertRaises(bc.ToolchainError):
                 bc._pidns_prefix()
 
@@ -1846,31 +1850,44 @@ class SubreaperShimReaper(unittest.TestCase):
             self.assertLess(elapsed, 0.001)
 
         # Admitted cold _which_bounded lookup exceeding 55ms deadline is bounded by the daemon
-        # launch worker in BOTH runners (neither waits for the 100ms lookup).
+        # launch worker in BOTH runners, never poisons _PIDNS_PREFIX_CACHE, and subsequent
+        # supervised commands still succeed.
         for runner in (bc._run_bounded, bc._run_bounded_bytes):
-            def slow_which(_name, **_kw):
-                time.sleep(0.10)
-                return "/usr/bin/unshare"
+            lookup_done = threading.Event()
+
+            def slow_which(name, **_kw):
+                try:
+                    time.sleep(0.10)
+                    return f"/usr/bin/{name}"
+                finally:
+                    lookup_done.set()
 
             with mock.patch.object(bc, "_PIDNS_PREFIX_CACHE", bc._UNSET), \
                  mock.patch.object(bc, "_which_bounded", side_effect=slow_which), \
                  mock.patch.object(bc.subprocess, "Popen", side_effect=AssertionError("must not spawn after cancel")):
-                t0 = time.monotonic()
-                with self.assertRaises(bc.ContractError) as ctx_w:
-                    runner(["true"], timeout=60, deadline=t0 + 0.055, label="slow-which")
-                elapsed = time.monotonic() - t0
+                try:
+                    t0 = time.monotonic()
+                    with self.assertRaises(bc.ContractError) as ctx_w:
+                        runner(["true"], timeout=60, deadline=t0 + 0.055, label="slow-which")
+                    elapsed = time.monotonic() - t0
+                finally:
+                    self.assertTrue(lookup_done.wait(timeout=2.0), "slow lookup worker did not finish")
             self.assertIn("timed out", str(ctx_w.exception))
             self.assertLess(elapsed, 0.075, f"cold lookup overran deadline ({elapsed:.3f}s)")
+        rc_post, _, _ = bc._run_bounded(["true"], timeout=10, label="post-slow-which")
+        self.assertEqual(rc_post, 0)
 
         # Late completion with a slow 300ms proc.wait() keeps blocking cleanup off the caller
-        # thread, and keeps the os.kill mock installed until late cleanup confirms completion
-        # (never signaling a real host PID).
+        # thread and uses proc.kill() directly so no real host PID can ever be signaled even
+        # if an assertion fails or cleanup times out.
         reaped_ev = threading.Event()
         late_kills = []
 
         class LateSlowReapProc:
             pid = 999993
             stdin = stdout = stderr = None
+            def kill(self):
+                late_kills.append((self.pid, __import__("signal").SIGKILL))
             def wait(self, timeout=None):
                 time.sleep(0.30)
                 reaped_ev.set()
@@ -1880,45 +1897,85 @@ class SubreaperShimReaper(unittest.TestCase):
             time.sleep(0.065)
             return LateSlowReapProc()
 
-        with mock.patch.object(bc.subprocess, "Popen", side_effect=late_popen), \
-             mock.patch.object(os, "kill", side_effect=lambda p, s: late_kills.append((p, s))):
-            t0 = time.monotonic()
-            with self.assertRaises(bc.ContractError):
-                bc._run_bounded(["true"], timeout=60, deadline=t0 + 0.055, label="late-reap")
-            elapsed = time.monotonic() - t0
-            self.assertLess(elapsed, 0.075, f"caller ran blocking late cleanup ({elapsed:.3f}s)")
-            self.assertTrue(reaped_ev.wait(timeout=2.0), "daemon worker did not finish late cleanup")
+        with mock.patch.object(bc.subprocess, "Popen", side_effect=late_popen):
+            try:
+                t0 = time.monotonic()
+                with self.assertRaises(bc.ContractError):
+                    bc._run_bounded(["true"], timeout=60, deadline=t0 + 0.055, label="late-reap")
+                elapsed = time.monotonic() - t0
+            finally:
+                self.assertTrue(reaped_ev.wait(timeout=2.0), "daemon worker did not finish late cleanup")
+        self.assertLess(elapsed, 0.075, f"caller ran blocking late cleanup ({elapsed:.3f}s)")
         self.assertEqual(late_kills, [(999993, __import__("signal").SIGKILL)])
 
-        # Cold Make discovery (_makefile_build_env) bounds huge PATH scans via _which_bounded.
+        # Cold Make discovery (_makefile_build_env) and explicit executable paths both bound
+        # stalled individual filesystem stat/access calls on deadline-bounded workers.
         with tempfile.TemporaryDirectory() as td:
             mk_root = Path(td)
             (mk_root / "Makefile").write_text("HOST_CC := cc\nOBJCOPY := llvm-objcopy\n")
-            huge_path = os.pathsep.join([f"/nonexistent_bc_{i}" for i in range(5000)] + ["/usr/bin"])
-            ticks = [0.0]
+            stat_done_mk = threading.Event()
 
-            def adv_monotonic():
-                ticks[0] += 0.01
-                return ticks[0]
+            real_isfile = os.path.isfile
 
-            with mock.patch.dict(os.environ, {"PATH": huge_path}), \
+            def slow_isfile_mk(path):
+                if "/slow_mount_bc" not in str(path):
+                    return real_isfile(path)
+                try:
+                    time.sleep(0.12)
+                    return False
+                finally:
+                    stat_done_mk.set()
+
+            with mock.patch.dict(os.environ, {"PATH": "/slow_mount_bc"}), \
                  mock.patch.dict(bc._TOOL_CACHE, {}, clear=True), \
                  mock.patch.dict(bc._MAKE_ENV_CACHE, {}, clear=True), \
-                 mock.patch.object(bc.time, "monotonic", side_effect=adv_monotonic):
-                with self.assertRaises(bc.ContractError) as ctx_mk:
-                    bc._makefile_build_env(mk_root, deadline=0.05)
+                 mock.patch.object(bc.os.path, "isfile", side_effect=slow_isfile_mk):
+                try:
+                    t0 = time.monotonic()
+                    with self.assertRaises(bc.ContractError) as ctx_mk:
+                        bc._makefile_build_env(mk_root, deadline=t0 + 0.055)
+                    elapsed_mk = time.monotonic() - t0
+                finally:
+                    self.assertTrue(stat_done_mk.wait(timeout=2.0))
             self.assertIn("deadline exceeded", str(ctx_mk.exception))
-            self.assertLessEqual(ticks[0], 0.07)
+            self.assertLess(elapsed_mk, 0.085, f"stalled Make stat overran deadline ({elapsed_mk:.3f}s)")
 
-        # Complete CLI process exit under a timed-out supervised worker leaves zero surviving children.
+            stat_done_exp = threading.Event()
+
+            def slow_isfile_exp(_path):
+                try:
+                    time.sleep(0.12)
+                    return False
+                finally:
+                    stat_done_exp.set()
+
+            with mock.patch.object(bc.os.path, "isfile", side_effect=slow_isfile_exp):
+                try:
+                    t0 = time.monotonic()
+                    with self.assertRaises(bc.ContractError) as ctx_exp:
+                        bc._which_bounded("/slow_mount_bc/clang-19", deadline=t0 + 0.055)
+                    elapsed_exp = time.monotonic() - t0
+                finally:
+                    self.assertTrue(stat_done_exp.wait(timeout=2.0))
+            self.assertIn("deadline exceeded", str(ctx_exp.exception))
+            self.assertLess(elapsed_exp, 0.085, f"stalled explicit path stat overran deadline ({elapsed_exp:.3f}s)")
+
+        # Complete CLI process exit under a timed-out supervised worker (including delayed Popen
+        # return before CLI shutdown) leaves zero surviving children.
         tok_cli = f"bc_cli_exit_{uuid.uuid4().hex}"
         cli_code = (
-            f"import importlib.util, sys, time\n"
+            f"import importlib.util, subprocess, sys, time\n"
             f"s = importlib.util.spec_from_file_location('bc', {str(ROOT / 'scripts/brand_contract.py')!r})\n"
             f"m = importlib.util.module_from_spec(s); s.loader.exec_module(m)\n"
+            f"real_popen = subprocess.Popen\n"
+            f"def delayed_popen(*a, **kw):\n"
+            f"    p = real_popen(*a, **kw)\n"
+            f"    time.sleep(0.25)\n"
+            f"    return p\n"
+            f"m.subprocess.Popen = delayed_popen\n"
             f"try:\n"
             f"    m._run_bounded([sys.executable, '-c', 'import time; time.sleep(30)', {tok_cli!r}], "
-            f"timeout=60, deadline=time.monotonic() + 0.12, label='cli-exit')\n"
+            f"timeout=60, deadline=time.monotonic() + 0.08, label='cli-exit')\n"
             f"except m.ContractError:\n"
             f"    pass\n"
         )
