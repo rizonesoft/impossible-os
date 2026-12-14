@@ -127,13 +127,13 @@ Change page permissions on an existing mapping -- essential for W^X policy, JIT 
 
 > **Notes (lane-13 implementation):**
 > - Exposed POSIX `PROT_NONE`/`PROT_READ`/`PROT_WRITE`/`PROT_EXEC` and `vmm_prot_to_flags()` in `include/kernel/mm/vmm.h` (token-identical to `mmap.h`).
-> - Upgraded `vmm_protect()` and `vmm_protect_range()` in `src/kernel/mm/vmm.c` with two-phase atomic validation, software-PTE stashing (bits 52..55), batched SMP `tlb_shootdown()`, and full rollback on shootdown failure.
-> - Added `pe_overlaps_range()` and `pe_protect_range()` in `include/kernel/pe_loader.h` + `src/kernel/pe.c`, serialized against concurrent demand-zero first-touch installers (`prot_busy` + `backing_pages` drain + re-read of `dz_flags` after page claim), supporting deferred PE BSS protection changes (including `PROT_NONE` denial) before first touch.
-> - Enforced live PE image overlap refusal in `MAP_FIXED` (`src/kernel/mm/mmap.c`) and `user_vm_reserve()` (`src/kernel/mm/user_vm.c`).
-> - Updated `NtProtectVirtualMemory` (`src/kernel/nt/nt_memory.c`) with `nt_vm_protect_pages()` (up to `MM_USER_PROBE_ADDRESS`) dispatching `user_vm_protect_tell()` then `pe_protect_range()` (never falling through to unowned `vmm_protect()`), preserving `OldProtect` and `STATUS_MEMORY_NOT_ALLOCATED`.
-> - Wired `SYS_MPROTECT` (`49`) in `include/kernel/sched/syscall.h`, regenerated `abi/generated/abi_contract.h` (`make check-abi` clean), classified `SYS_MPROTECT` as `PLEDGE_REQ_CORE` in `src/kernel/nt/pledge.c`, and routed `SYS_MPROTECT` in `src/kernel/sched/syscall.c` strictly through `user_vm_protect()` -> `pe_protect_range()`.
-> - Verified `pmm_init()`, `vmm_init()`, `heap_init()` already return `boot_result_t`, and `kstack.c` guard quarantine is already shipped. User-stack guard hole placement in `src/kernel/sched/task.c` (currently leased by `main` for `TODO-06 §16`) and catchable ring-3 `EXCEPTION_STACK_OVERFLOW` delivery coordinate with `§13` (auto-growing user stacks).
-> - Added unit tests in `src/kernel/test/test_vmm.c` (`test_vmm_prot_flags_and_range_rollback`, `test_vmm_mprotect_ownership_and_pledge`, `test_vmm_pe_bss_deferred_protect_and_fixed_overlap`). Full QEMU `scripts/test.sh` awaits `main` integration.
+> - Upgraded `vmm_protect()` and `vmm_protect_range()` in `src/kernel/mm/vmm.c` with two-phase atomic subtree-skipping validation (`vmm_pt_for_va()`), software-PTE stashing (bits 52..55 + `VMM_WAS_VALID` bit 56 so `PROT_NONE` rollback restores `Present=0`), batched SMP `tlb_shootdown()`, bounded `VMM_UNDO_TRIES=3` recovery, and direct PE-range delegation to `pe_protect_range()`.
+> - Added `pe_overlaps_range()`, `pe_protect_range()`, `pe_query_va()`, `pe_root_clone_consistent()`, and O(1) 2-level 2 MiB sparse demand-zero protection chunks (`pe_dz_chunk_t`) in `include/kernel/pe_loader.h` + `src/kernel/pe.c`, serialized against concurrent demand-zero first-touch installers (`s_pe_prot_mutex`, non-preemptible `prot_busy` + `backing_pages` drain, seqlock `prot_gen` revalidation, and `vmm_scan_prot_match_in()` for contiguous `RegionSize`).
+> - Enforced live PE image overlap refusal in `MAP_FIXED` (`src/kernel/mm/mmap.c`) and `user_vm_reserve()` (`src/kernel/mm/user_vm.c`), and added `vmm_copy_user_pages()` fork generation consistency checks.
+> - Updated `NtProtectVirtualMemory` and `NtQueryVirtualMemory` (`src/kernel/nt/nt_memory.c`) to validate target VAs against `MM_USER_END` (supporting 4 GiB+ PE images while keeping output-buffer probes on `MM_USER_PROBE_ADDRESS`), dispatch strictly through `user_vm_protect_tell()` -> `pe_protect_range()`, and report `PAGE_OWNED` non-present stack guards as `MEM_COMMITTED` + `PAGE_NOACCESS`.
+> - Wired `SYS_MPROTECT` (`49`) in `include/kernel/sched/syscall.h`, regenerated `abi/generated/abi_contract.h` (`make check-abi` clean), classified `SYS_MPROTECT` as `PLEDGE_REQ_CORE` in `src/kernel/nt/pledge.c`, and routed `SYS_MPROTECT` in `src/kernel/sched/syscall.c` through `user_vm_protect()` -> `pe_protect_range()`.
+> - Installed 1-page `PROT_NONE` (`VMM_FLAG_PAGE_OWNED`, `Present=0`) guard pages below full 16 KiB main user stacks (`USER_IMAGE_END = 0x8FB000`, `USER_MAIN_STACK_BASE = 0x8FC000`) and secondary user stacks (`uthread_create`), preserved secondary-thread fork stack bounds in `task_fork()`, and classified guard hits as `EXCEPTION_STACK_OVERFLOW` in `page_fault_handler()`. Catchable ring-3 SEH exception handover (`except.c:288-298`, `KiUserExceptionDispatcher`) is owned by `todo/03-memory-concurrency/TODO-04-exception-handling.md` §5.
+> - Added unit tests in `src/kernel/test/test_vmm.c` (`test_vmm_prot_flags_and_range_rollback`, `test_vmm_mprotect_ownership_and_pledge`, `test_vmm_pe_bss_deferred_protect_and_fixed_overlap`) and updated `test_exec_stack_no_execute()` in `src/kernel/test/test_exec.c`. Full QEMU `scripts/test.sh` awaits `main` integration.
 
 - [ ] PE range protection commits preceding pages on failure
   - P2, plan pass at `d42b8b21c`, `src/kernel/pe.c:663-678`
@@ -250,6 +250,22 @@ Change page permissions on an existing mapping -- essential for W^X policy, JIT 
 - [ ] Legacy mprotect regression bypasses syscall 49
   - P3, plan pass at `db7c8fb7c`, `src/kernel/test/test_vmm.c:1280-1310`
   - Recommendation: Add the user wrapper and a ring-3 syscall 49 regression under a CORE-only pledge covering owned private pages, deferred high-address PE pages and rejected unowned ranges.
+
+- [ ] [plan-delivery] Direct vmm_protect rejects untouched PE BSS
+  - P2, completion pass at `e0601167b`, `src/kernel/mm/vmm.c:738-747`
+  - Recommendation: Route public protection requests for owned PE ranges through the PE transaction while retaining the internal backed-leaf primitive. Test direct vmm_protect on untouched BSS and verify the first-touch permissions.
+- [ ] [plan-delivery] Legacy syscall coverage still bypasses syscall 49
+  - P3, completion pass at `e0601167b`, `src/kernel/test/test_vmm.c:1302-1342`
+  - Recommendation: Add the user wrapper and exercise INT 0x80 syscall 49 under a CORE-only pledge against private memory, deferred PE memory and an unowned range.
+- [ ] [plan-delivery] Protection rollback tests never overlap a remote fault
+  - P3, completion pass at `e0601167b`, `src/kernel/test/test_vmm.c:1502-1535`
+  - Recommendation: Use the remote CPU probe infrastructure to deterministically overlap first touch and backed-page fault classification with protection and rollback. Assert bounded completion, fault disposition and final permissions.
+- [ ] [record] The CPU prerequisite points to an owner that explicitly defers it
+  - P3, completion pass at `e0601167b`, `todo/03-memory-concurrency/TODO-01-vmm-memory-protection.md:81-83`
+  - Recommendation: Reconcile the prerequisite with the actual CPU hardening owner, distinguish NX availability from SMEP/SMAP enablement, and record the effective supported configuration.
+- [ ] [record] Implementation notes describe superseded behavior
+  - P3, completion pass at `e0601167b`, `todo/03-memory-concurrency/TODO-01-vmm-memory-protection.md:130-135`
+  - Recommendation: Refresh the implementation notes and exception-delivery cross-reference against the candidate while preserving the Orchestrator-owned completion stamps.
 
 ## 2. W^X Enforcement
 

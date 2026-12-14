@@ -1483,6 +1483,22 @@ static void test_vmm_pe_bss_deferred_protect_and_fixed_overlap(void)
     TEST_ASSERT_EQ(pe_protect_range(vmm_active_root(), bss_va, 1u, ro_flags,
                                     test_pe_old_prot_cb, &old_prot),
                    PE_PROT_OK, "pe_protect_range updated deferred BSS page 0 to RO");
+    /* Direct vmm_protect() on an untouched deferred BSS page must also record
+     * the new permissions so its first touch installs RO rather than RW. */
+    {
+        uintptr_t direct_va = bss_va + 4u * VMM_PAGE_SIZE;
+        TEST_ASSERT_EQ(vmm_query_pte_raw(direct_va), 0ULL,
+                       "BSS page 4 starts unbacked before direct vmm_protect");
+        TEST_ASSERT_EQ(vmm_protect(direct_va, ro_flags), 0,
+                       "direct vmm_protect succeeded on untouched deferred PE BSS page");
+        TEST_ASSERT_EQ(vmm_query_pte_raw(direct_va), 0ULL,
+                       "direct vmm_protect kept deferred BSS page 4 unbacked");
+        TEST_ASSERT_EQ(pe_handle_demand_zero_fault(direct_va, 0x04ULL), 1,
+                       "first touch on direct-vmm_protect BSS page 4 backed cleanly");
+        TEST_ASSERT((vmm_query_flags(direct_va) & VMM_FLAG_PRESENT) != 0 &&
+                    (vmm_query_flags(direct_va) & VMM_FLAG_WRITABLE) == 0,
+                    "direct vmm_protect deferred RO permission took effect on first touch");
+    }
     TEST_ASSERT((old_prot & VMM_FLAG_WRITABLE) != 0,
                 "deferred BSS old_prot reported original RW flags");
     {

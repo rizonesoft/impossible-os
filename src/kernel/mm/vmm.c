@@ -735,15 +735,38 @@ static int vmm_protect_range_internal(uintptr_t addr, uint64_t size,
     return 0;
 }
 
-int vmm_protect(uintptr_t virt, uint64_t new_flags)
-{
-    return vmm_protect_range_internal(virt & ~((uintptr_t)0xFFF),
-                                      VMM_PAGE_SIZE, new_flags, 0);
-}
-
 int vmm_protect_range(uintptr_t addr, uint64_t size, uint64_t new_flags)
 {
+    uintptr_t start, raw_end, end;
+    uint64_t pages;
+
+    if (size == 0)
+        return 0;
+    start = addr & ~((uintptr_t)0xFFF);
+    if (addr > ~(uintptr_t)0 - size)
+        return -1;
+    raw_end = addr + size;
+    if (raw_end > ~(uintptr_t)0 - (VMM_PAGE_SIZE - 1u))
+        return -1;
+    end = (raw_end + VMM_PAGE_SIZE - 1u) & ~((uintptr_t)0xFFF);
+    if (end <= start)
+        return -1;
+    pages = (uint64_t)(end - start) / VMM_PAGE_SIZE;
+    if (start < MM_USER_END && end <= MM_USER_END) {
+        uintptr_t active = vmm_active_root();
+        if (pe_overlaps_range(active, start, (uint64_t)(end - start))) {
+            return (pe_protect_range(active, start, pages, new_flags,
+                                     (int (*)(void *, uint64_t))0,
+                                     (void *)0) == PE_PROT_OK) ? 0 : -1;
+        }
+    }
     return vmm_protect_range_internal(addr, size, new_flags, 0);
+}
+
+int vmm_protect(uintptr_t virt, uint64_t new_flags)
+{
+    return vmm_protect_range(virt & ~((uintptr_t)0xFFF),
+                             VMM_PAGE_SIZE, new_flags);
 }
 
 int vmm_protect_present_range(uintptr_t addr, uint64_t size, uint64_t new_flags)
