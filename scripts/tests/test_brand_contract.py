@@ -1069,13 +1069,14 @@ class ContractGeneration(unittest.TestCase):
         big_c = self.tmp / "big_comment_str.c"
         big_c.write_text(
             'static const char *s = "' + ("/*x" * 16000) + '";\n'
-            '#if 0\n' + ("static int xcur_parse(\n" * 8000) + ';\n#endif\n'
+            '#if 0\n' + ("static int xcur_parse(\n" * 8000) + ';\n'
+            + ("xcur_parse(){}" * 32000) + '\n#endif\n'
             'static int xcur_parse(int x) { return x; }\n'
         )
         t0 = time.monotonic()
         line_no = bc._first_consumer_line(big_c, "big_comment_str.c", ("xcur_parse",))
         body = bc.function_body(bc.strip_c_comments(big_c.read_text()), "xcur_parse", "big_comment_str.c")
-        self.assertEqual(line_no, 8005)
+        self.assertEqual(line_no, 8006)
         self.assertEqual(body, "static int xcur_parse(int x) { return x; }")
         self.assertLess(time.monotonic() - t0, 0.5, "function signature matching must stay O(n)")
         self.assertEqual(generate(self.root)["cursors"]["rules"]["target_size"], 24)

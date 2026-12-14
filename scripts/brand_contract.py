@@ -678,18 +678,30 @@ _ANY_FN_PREFIX_RE = re.compile(r"^[ \t]*(?:static[ \t]+)?(?:int|void|uint\d+_t)[
 
 def _find_function_defs(text: str, name: str | None = None) -> list:
     """Linear O(n) finder for C function definitions in comment-stripped text.
-    Scans forward skipping string/char literals and inspects each `{` backward to its matching
-    `)` -> `(` -> function name -> return-type prefix without crossing `;`, `{`, or `}`."""
+    Tracks line_start and declaration-breaking delimiters (`;`, `{`, `}`) during the forward
+    scan so same-line candidates after an earlier delimiter are rejected in O(1) without slicing."""
     n = len(text)
     out = []
     i = 0
+    line_start = 0
+    last_delim = -1
     while i < n:
         c = text[i]
+        if c == "\n":
+            line_start = i + 1
+            i += 1
+            continue
         if c in ('"', "'"):
             quote = c
             i += 1
             while i < n and text[i] != quote:
+                if text[i] == "\n":
+                    line_start = i + 1
                 i += 2 if text[i] == "\\" else 1
+            i += 1
+            continue
+        if c in (";", "}"):
+            last_delim = i
             i += 1
             continue
         if c == "{":
@@ -718,12 +730,14 @@ def _find_function_defs(text: str, name: str | None = None) -> list:
                         j -= 1
                     id_start = j + 1
                     ident = text[id_start:id_end]
-                    if ident and (name is None or ident == name):
-                        line_start = text.rfind("\n", 0, id_start) + 1
-                        prefix = text[line_start:id_start]
-                        pat = _FN_PREFIX_RE if name is not None else _ANY_FN_PREFIX_RE
-                        if pat.match(prefix):
-                            out.append((line_start, i))
+                    if ident and (name is None or ident == name) and last_delim < line_start:
+                        ls = line_start if id_start >= line_start else (text.rfind("\n", 0, id_start) + 1)
+                        if last_delim < ls:
+                            prefix = text[ls:id_start]
+                            pat = _FN_PREFIX_RE if name is not None else _ANY_FN_PREFIX_RE
+                            if pat.match(prefix):
+                                out.append((ls, i))
+            last_delim = i
         i += 1
     return out
 
