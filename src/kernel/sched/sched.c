@@ -829,7 +829,7 @@ static void sched_thread_cleanup_wait_state(struct thread *thr)
             void *body = hm->ob_owner_body;
             if (!body)
                 break;
-            if (ObReferenceObjectSafe(body)) {
+            if (ObReferenceObjectSafe(body) == 0) {
                 pinned = body;
                 break;
             }
