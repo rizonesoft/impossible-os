@@ -811,6 +811,49 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
   - P3, reconciliation pass at `0ba14d6f2`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:1127-1135`
   - Reconciled: expanded §18 with explicit items for per-thread `waitpid`, essential-worker lifecycle/priority and atomic auto-reap, shared file/pipe I/O lifetime, atomic completion-event pin, and cancellation-safe buffer ownership, and added `src/kernel/nt/nt_sync.c` and `src/kernel/ob/ob_job.c` to `**Files:**`.
 
+- [/] Cancellation can discard a detached last close
+  - P1, reconciliation pass at `2915e2d57`, `src/kernel/ob/handle_table.c:365-390`
+  - Deferred to §18 (per Watcher directive; `[settled]` pre-existing main behavior).
+- [/] waitpid disables every runnable parent sibling
+  - P1, reconciliation pass at `2915e2d57`, `src/kernel/sched/task.c:4943-4948`
+  - Deferred to §18 (`[settled]`).
+- [/] Cancellation can permanently abandon process cleanup
+  - P1, reconciliation pass at `2915e2d57`, `src/kernel/sched/task.c:4984-4987`
+  - Deferred to §18 (`[settled]`).
+- [/] The system reaper and storage recovery worker can be killed
+  - P1, reconciliation pass at `2915e2d57`, `src/kernel/sched/task.c:4782-4799`
+  - Deferred to §18 (`[settled]`).
+- [/] Remote death can lose or duplicate auto-reap submission
+  - P1, reconciliation pass at `2915e2d57`, `src/kernel/sched/task.c:4786-4807`
+  - Deferred to §18 (`[settled]`).
+- [/] Suspension can strand a filesystem mutex owner
+  - P1, reconciliation pass at `2915e2d57`, `src/kernel/nt/nt_process.c:489-502`
+  - Deferred to §18 (`[settled]`).
+- [/] Blocking file operations retain unpinned objects
+  - P1, reconciliation pass at `2915e2d57`, `src/kernel/nt/nt_syscall.c:256-265`
+  - Deferred to §18 (`[settled]`).
+- [/] Completion-event lookup can access a freed object
+  - P1, reconciliation pass at `2915e2d57`, `src/kernel/nt/nt_sync.c:194-204`
+  - Deferred to §18 (`[settled]`).
+- [/] Cancellation abandons pending I/O completion
+  - P1, reconciliation pass at `2915e2d57`, `src/kernel/nt/nt_syscall.c:908-912`
+  - Deferred to §18 (`[settled]`).
+- [/] Pipe shutdown leaves additional waiters asleep
+  - P1, reconciliation pass at `2915e2d57`, `src/kernel/ipc/pipe.c:396-404`
+  - Deferred to §18 (`[settled]`).
+- [/] A competing reader can underflow the pipe byte count at EOF
+  - P1, reconciliation pass at `2915e2d57`, `src/kernel/ipc/pipe.c:363-372`
+  - Deferred to §18 (`[settled]`; added post-wake reader count/state recheck to §18 pipe item).
+- [/] Thread join can miss the target's only exit notification
+  - P1, reconciliation pass at `2915e2d57`, `src/kernel/sched/task.c:6108-6141`
+  - Tracked in §15 (`thread_join`/`thread_exit` handshake; `[settled]`).
+- [/] A shutdown permit allows a write into a full pipe
+  - P2, reconciliation pass at `2915e2d57`, `src/kernel/ipc/pipe.c:303-317`
+  - Deferred to §18 (`[settled]`).
+- [/] Concurrent final closes can skip delete-on-close
+  - P2, reconciliation pass at `2915e2d57`, `src/kernel/fs/vfs.c:739-756`
+  - Deferred to §18 (`[settled]`; `src/kernel/fs/vfs.c` is outside §1 lease).
+
 ## 2. Dynamic Priority Aging
 
 Guarantee every thread eventually runs by boosting the effective priority of READY threads that have been waiting too long -- an exponential moving average (`sleep_avg`) raises the effective priority toward 0 while the thread starves, and resets when it runs.
@@ -1175,7 +1218,7 @@ Deferred-close (`sys_wq`) and synchronous `cancel_disable` prototypes attempted 
 - [ ] Pin `FILE_OBJECT` + underlying pipe/VFS resource lifetime atomically across both NT and legacy handle I/O ABIs, and pin completion events atomically in `nt_io_completion_begin()`
 - [ ] Register active I/O operations and bounce buffers (including stdin/stdout) on the thread so cancellation publishes terminal status, signals completion, and frees buffers/pins exactly once
 - [ ] Serialize VFS `vfs_release` last-open and delete-on-close transitions at the node layer (`src/kernel/fs/vfs.c`) against concurrent opens and closes
-- [ ] Make pipe shutdown persistent with atomic predicate/waiter registration, broadcast wake, and post-wake endpoint/capacity recheck under the pipe lock
+- [ ] Make pipe shutdown persistent with atomic predicate/waiter registration, broadcast wake, and post-wake reader/writer count and endpoint recheck under the pipe lock (preventing EOF underflow and full-pipe overwrite)
 - [ ] Add runtime regressions: paused real last-close + sibling termination, self-owned kill-on-close reap, high-priority reaper, per-thread waitpid, suspended NT mutant, concurrent delete-on-close
 
 ---
