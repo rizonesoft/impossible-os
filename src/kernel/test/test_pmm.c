@@ -1034,11 +1034,18 @@ static void test_pmm_coherent_tree_bound_and_churn(void)
                        "4096-frame leaf fixture allocated 5000-frame cross-leaf run");
         TEST_ASSERT(steps > 0u && steps <= 256u,
                     "4096-frame leaf partial+lazy claim stayed O(log C + leaf_words) bounded");
+        /* Lower sp_max.hint below leaf 251 without touching/materializing leaf
+         * 251 so the clipped query genuinely traverses the run tree and pushes
+         * down lazy_used on leaf 251. */
+        (void)pmm_test_space_free(&sp_max, (uintptr_t)1024000ull * PMM_FRAME_SIZE, 1u);
         TEST_ASSERT_EQ(pmm_test_space_take(&sp_max,
                                            (uintptr_t)1028096ull * PMM_FRAME_SIZE,
                                            (uintptr_t)1032192ull * PMM_FRAME_SIZE, 64u),
                        (uintptr_t)0,
                        "4096-frame leaf clipped query inside lazy middle leaf returns 0");
+        steps = pmm_test_space_last_hold_steps(&sp_max);
+        TEST_ASSERT(steps > 0u && steps <= 64u,
+                    "4096-frame clipped lazy-leaf query walked tree and stayed O(log C) bounded");
         TEST_ASSERT_EQ(pmm_test_space_frame_is_free(&sp_max,
                                                     (uintptr_t)1030000ull * PMM_FRAME_SIZE),
                        0, "4096-frame lazy leaf materializes as used on inspection");

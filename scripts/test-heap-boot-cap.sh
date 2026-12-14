@@ -162,7 +162,7 @@ for boot_n in 1 2; do
             exit 1
         fi
     done
-    if grep -qE "SKIP:.*(tight-rounding|cap-race|simultaneous-grower|two-publisher|PMM run-refusal|shrink-and-reuse)" "$LOG"; then
+    if grep -qE "SKIP:.*(tight-rounding|cap-race|simultaneous-grower|two-publisher|PMM run-refusal|shrink-and-reuse|no second online CPU|Treap best-fit)" "$LOG"; then
         echo "[HEAP-CAP] FAIL boot ${boot_n}: mandatory heap checkpoint skipped ($LOG)" >&2
         exit 1
     fi

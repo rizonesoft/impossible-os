@@ -1496,17 +1496,24 @@ static int pmm_fault_should_fire(void)
     return 1;
 }
 
-/* Fragmented memory as one task sees it: every run of at least
- * s_pmm_fail_runs_min frames that task asks for fails, while single frames
- * and every other task's runs are served. */
+/* Fragmented memory as one thread sees it: every run of at least
+ * s_pmm_fail_runs_min frames that calling (task, tid) asks for fails, while
+ * single frames and every other task's or thread's runs are served. */
 static const struct task *s_pmm_fail_runs_task;
+static uint32_t s_pmm_fail_runs_tid;
 static uint64_t s_pmm_fail_runs_min;
 
 static int pmm_run_fault(uint64_t count)
 {
     const struct task *t = __atomic_load_n(&s_pmm_fail_runs_task, __ATOMIC_ACQUIRE);
+    struct thread *thr;
+    uint32_t cur_tid;
 
     if (!t || count < __atomic_load_n(&s_pmm_fail_runs_min, __ATOMIC_RELAXED) || task_current() != t)
+        return 0;
+    thr = thread_current();
+    cur_tid = thr ? thr->id : 0u;
+    if (cur_tid != __atomic_load_n(&s_pmm_fail_runs_tid, __ATOMIC_RELAXED))
         return 0;
     __atomic_fetch_add(&s_pmm_fault_injections, 1ull, __ATOMIC_RELAXED);
     return 1;
@@ -1514,7 +1521,9 @@ static int pmm_run_fault(uint64_t count)
 
 void pmm_alloc_fail_runs_set(const struct task *task, uint64_t min_frames)
 {
+    struct thread *thr = thread_current();
     __atomic_store_n(&s_pmm_fail_runs_min, min_frames, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_pmm_fail_runs_tid, thr ? thr->id : 0u, __ATOMIC_RELAXED);
     __atomic_store_n(&s_pmm_fail_runs_task, task, __ATOMIC_RELEASE);
 }
 void pmm_alloc_fail_runs_clear(void)

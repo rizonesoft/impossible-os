@@ -1698,6 +1698,8 @@ static void test_heap_smp_ipi_concurrent_alloc(void)
                    spins++ < HEAP_SMP_DRAIN_CAP)
                 __asm__ volatile("pause");
             drained2 = __atomic_load_n(&s_heap_smp_ap_done, __ATOMIC_ACQUIRE);
+            if (!drained2)
+                __atomic_store_n(&s_heap_worker_undrained, 1U, __ATOMIC_RELEASE);
             if (drained2 && __atomic_load_n(&s_heap_smp_aborted, __ATOMIC_ACQUIRE)) {
                 for (i = 0U; i < HEAP_SMP_IPI_BATCH; i++) {
                     if (s_heap_smp_ap_ptrs[i]) {
@@ -1718,10 +1720,14 @@ static void test_heap_smp_ipi_concurrent_alloc(void)
                        "AP drained cleanly after timeout-recovery release");
         TEST_ASSERT_EQ(__atomic_load_n(&s_heap_smp_aborted, __ATOMIC_ACQUIRE), 0U,
                        "Phase 2 AP callback completed without abort or leaked blocks");
+        if (drained2)
+            TEST_ASSERT_EQ(heap_get_used(), used_before_ipi,
+                           "exact heap usage recovered after 2-CPU IPI concurrent alloc/free");
+    } else if (ap_drained) {
+        TEST_ASSERT_EQ(heap_get_used(), used_before_ipi,
+                       "exact heap usage recovered after 2-CPU IPI Phase 1");
     }
 
-    TEST_ASSERT_EQ(heap_get_used(), used_before_ipi,
-                   "exact heap usage recovered after 2-CPU IPI concurrent alloc/free");
     TEST_ASSERT_EQ(heap_test_verify_all_canaries(), 1,
                    "all segment canaries intact after 2-CPU IPI concurrent alloc/free");
 }
@@ -1784,14 +1790,14 @@ static void test_heap_reverse_teardown_coalescing(void)
     }
 
     /* Best-fit Treap regressions (capped, zero growth):
-     * Pin all pre-existing free blocks >= 3296 bytes so zero competing Treap
-     * nodes of size 3312/3328/6656 exist, then carve a1..s4 sequentially out
-     * of a single freshly freed 40 KiB contiguous arena so physical ordering
-     * and non-coalescing separation are mathematically guaranteed. */
+     * Reserve a 40 KiB contiguous arena FIRST (avoiding forced growth on a
+     * constrained heap), then pin all remaining free blocks >= 3296 bytes so
+     * zero competing Treap nodes of size 3312/3328/6656 exist, then release
+     * the reserved arena and carve a1..s4 sequentially inside it. */
     {
         void *pins[64];
         uint32_t npins = 0U;
-        void *arena = (void *)0;
+        void *arena = kmalloc(40960U);
         void *a1 = (void *)0, *s1 = (void *)0, *a2 = (void *)0, *s2 = (void *)0;
         void *a3 = (void *)0, *s3 = (void *)0, *b1 = (void *)0, *s4 = (void *)0;
         void *r1, *r2, *r3;
@@ -1800,82 +1806,89 @@ static void test_heap_reverse_teardown_coalescing(void)
         uint32_t pi;
         int isolated = 0;
 
-        while (npins < 64U) {
-            uint64_t lfb = heap_test_largest_free_block();
-            void *p;
-            if (lfb < 3296ULL)
-                break;
-            p = kmalloc((size_t)(lfb > 16ULL ? lfb - 16ULL : 3296ULL));
-            if (!p)
-                break;
-            pins[npins++] = p;
-        }
-        if (heap_test_largest_free_block() < 3296ULL) {
-            arena = kmalloc(40960U); /* fresh contiguous 40 KiB arena */
-            if (arena) {
-                kfree(arena);
-                a1 = kmalloc(3312U); /* need=3328 */
-                s1 = kmalloc(3312U); /* Treap separator */
-                a2 = kmalloc(3312U); /* need=3328 */
-                s2 = kmalloc(3312U); /* Treap separator */
-                a3 = kmalloc(3296U); /* need=3312 */
-                s3 = kmalloc(3312U); /* Treap separator */
-                b1 = kmalloc(6640U); /* need=6656 */
-                s4 = kmalloc(3312U); /* Treap separator */
-            }
-        }
-
-        TEST_ASSERT(a1 && s1 && a2 && s2 && a3 && s3 && b1 && s4,
-                    "best-fit Treap fixture allocations succeeded");
-        if (a1 && s1 && a2 && s2 && a3 && s3 && b1 && s4) {
-            /* Strictly ordered inside the contiguous arena with 3328-byte
-             * live separators physically between every target extent. */
-            isolated = ((uintptr_t)a1 < (uintptr_t)s1 &&
-                        (uintptr_t)s1 < (uintptr_t)a2 &&
-                        (uintptr_t)a2 < (uintptr_t)s2 &&
-                        (uintptr_t)s2 < (uintptr_t)a3 &&
-                        (uintptr_t)a3 < (uintptr_t)s3 &&
-                        (uintptr_t)s3 < (uintptr_t)b1 &&
-                        (uintptr_t)b1 < (uintptr_t)s4) ? 1 : 0;
-            TEST_ASSERT_EQ(isolated, 1,
-                           "Treap fixture extents are strictly ordered and isolated by separators");
-
-            kfree(a1);
-            kfree(a2);
-            kfree(a3);
-            kfree(b1);
-
-            saved_max   = heap_test_set_max(heap_get_total());
-            segs_before = heap_get_segment_count();
-            r1 = kmalloc(3312U);
-            r2 = kmalloc(3312U);
-            r3 = kmalloc(6640U);
-            (void)heap_test_set_max(saved_max);
-
-            TEST_ASSERT(r1 != NULL && r2 != NULL,
-                        "Treap best-fit found both 3328-byte extents across 3328/3328/3312 sequence");
-            TEST_ASSERT((r1 == a1 && r2 == a2) || (r1 == a2 && r2 == a1),
-                        "Treap best-fit recovered exact isolated 3328-byte pair {a1, a2}");
-            TEST_ASSERT(r3 == b1,
-                        "Treap best-fit recovered exact isolated 6656-byte address b1");
-            TEST_ASSERT_EQ(heap_get_segment_count(), segs_before,
-                           "best-fit Treap satisfied all 3 requests without growing");
-            if (r1) kfree(r1);
-            if (r2) kfree(r2);
-            if (r3) kfree(r3);
+        if (!arena) {
+            TEST_SKIP("Treap best-fit fixture: unable to reserve 40 KiB arena");
         } else {
-            if (a1) kfree(a1);
-            if (a2) kfree(a2);
-            if (a3) kfree(a3);
-            if (b1) kfree(b1);
+            while (npins < 64U) {
+                uint64_t lfb = heap_test_largest_free_block();
+                void *p;
+                if (lfb < 3296ULL)
+                    break;
+                p = kmalloc((size_t)(lfb > 16ULL ? lfb - 16ULL : 3296ULL));
+                if (!p)
+                    break;
+                pins[npins++] = p;
+            }
+            if (heap_test_largest_free_block() >= 3296ULL) {
+                kfree(arena);
+                for (pi = 0U; pi < npins; pi++)
+                    kfree(pins[pi]);
+                TEST_SKIP("Treap best-fit fixture: >64 competing extents >= 3296 B");
+                goto treap_done;
+            }
+            kfree(arena);
+            a1 = kmalloc(3312U); /* need=3328 */
+            s1 = kmalloc(3312U); /* Treap separator */
+            a2 = kmalloc(3312U); /* need=3328 */
+            s2 = kmalloc(3312U); /* Treap separator */
+            a3 = kmalloc(3296U); /* need=3312 */
+            s3 = kmalloc(3312U); /* Treap separator */
+            b1 = kmalloc(6640U); /* need=6656 */
+            s4 = kmalloc(3312U); /* Treap separator */
+
+            TEST_ASSERT(a1 && s1 && a2 && s2 && a3 && s3 && b1 && s4,
+                        "best-fit Treap fixture allocations succeeded");
+            if (a1 && s1 && a2 && s2 && a3 && s3 && b1 && s4) {
+                /* Strictly ordered inside the contiguous arena with 3328-byte
+                 * live separators physically between every target extent. */
+                isolated = ((uintptr_t)a1 < (uintptr_t)s1 &&
+                            (uintptr_t)s1 < (uintptr_t)a2 &&
+                            (uintptr_t)a2 < (uintptr_t)s2 &&
+                            (uintptr_t)s2 < (uintptr_t)a3 &&
+                            (uintptr_t)a3 < (uintptr_t)s3 &&
+                            (uintptr_t)s3 < (uintptr_t)b1 &&
+                            (uintptr_t)b1 < (uintptr_t)s4) ? 1 : 0;
+                TEST_ASSERT_EQ(isolated, 1,
+                               "Treap fixture extents are strictly ordered and isolated by separators");
+
+                kfree(a1);
+                kfree(a2);
+                kfree(a3);
+                kfree(b1);
+
+                saved_max   = heap_test_set_max(heap_get_total());
+                segs_before = heap_get_segment_count();
+                r1 = kmalloc(3312U);
+                r2 = kmalloc(3312U);
+                r3 = kmalloc(6640U);
+                (void)heap_test_set_max(saved_max);
+
+                TEST_ASSERT(r1 != NULL && r2 != NULL,
+                            "Treap best-fit found both 3328-byte extents across 3328/3328/3312 sequence");
+                TEST_ASSERT((r1 == a1 && r2 == a2) || (r1 == a2 && r2 == a1),
+                            "Treap best-fit recovered exact isolated 3328-byte pair {a1, a2}");
+                TEST_ASSERT(r3 == b1,
+                            "Treap best-fit recovered exact isolated 6656-byte address b1");
+                TEST_ASSERT_EQ(heap_get_segment_count(), segs_before,
+                               "best-fit Treap satisfied all 3 requests without growing");
+                if (r1) kfree(r1);
+                if (r2) kfree(r2);
+                if (r3) kfree(r3);
+            } else {
+                if (a1) kfree(a1);
+                if (a2) kfree(a2);
+                if (a3) kfree(a3);
+                if (b1) kfree(b1);
+            }
+            if (s1) kfree(s1);
+            if (s2) kfree(s2);
+            if (s3) kfree(s3);
+            if (s4) kfree(s4);
+            for (pi = 0U; pi < npins; pi++)
+                kfree(pins[pi]);
         }
-        if (s1) kfree(s1);
-        if (s2) kfree(s2);
-        if (s3) kfree(s3);
-        if (s4) kfree(s4);
-        for (pi = 0U; pi < npins; pi++)
-            kfree(pins[pi]);
     }
+treap_done:
 
     TEST_ASSERT_EQ(heap_get_used(), used_before,
                    "heap_get_used() recovered exactly after two-sided teardown");
@@ -2090,6 +2103,11 @@ static void test_heap_deferred_growth_report(void)
 {
     uint32_t spins;
 
+    if (__atomic_load_n(&s_heap_worker_undrained, __ATOMIC_ACQUIRE)) {
+        TEST_ASSERT(0, "prior async heap worker failed to drain; aborting growth-report test");
+        return;
+    }
+
     if (!sys_wq) {
         TEST_SKIP("sys_wq unavailable for controlled growth-report test");
         return;
@@ -2191,6 +2209,14 @@ static void heap_two_pub_worker_fn(void *vctx)
                                  heap_two_pub_rendezvous_hook, c);
     c->worker_ptr = kmalloc(c->req_sz);
     heap_test_set_grow_hook_slot(1U, 0U, 0U, (void (*)(void *))0, (void *)0);
+    if (__atomic_load_n(&c->cancel, __ATOMIC_ACQUIRE)) {
+        if (c->worker_ptr) {
+            kfree(c->worker_ptr);
+            c->worker_ptr = (void *)0;
+        }
+        __atomic_store_n(&c->worker_done, 1U, __ATOMIC_RELEASE);
+        return;
+    }
     if (c->worker_ptr) {
         uint8_t *b = (uint8_t *)c->worker_ptr;
         b[0]              = 0xCCU;
