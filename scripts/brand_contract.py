@@ -252,9 +252,36 @@ SINGLE_LITERAL = re.compile(r'"(?:[^"\\]|\\.)*"')
 MAKE_VARIABLES = ("CURSOR_SRCS", "CURSOR_GUEST_DIR")
 
 
-def _find_tool(candidates: tuple, label: str) -> str:
+_TOOL_CACHE: dict[tuple[str, str], str] = {}
+
+
+def _which_bounded(name: str, *, deadline: float | None = None) -> str | None:
+    """Resolve executable `name` via PATH, checking deadline every 64 entries and caching
+    hits by (PATH, name) so huge PATHs cannot overrun the shared extraction deadline."""
+    if not name:
+        return None
+    if os.path.sep in name:
+        return name if (os.path.isfile(name) and os.access(name, os.X_OK)) else None
+    path_env = os.environ.get("PATH", os.defpath)
+    cache_key = (path_env, name)
+    cached = _TOOL_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    for idx, directory in enumerate(path_env.split(os.pathsep)):
+        if deadline is not None and (idx & 63) == 0 and time.monotonic() >= deadline:
+            raise ContractError(f"{name}: extraction deadline exceeded while resolving executable")
+        if not directory:
+            directory = "."
+        cand = os.path.join(directory, name)
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            _TOOL_CACHE[cache_key] = cand
+            return cand
+    return None
+
+
+def _find_tool(candidates: tuple, label: str, *, deadline: float | None = None) -> str:
     for name in candidates:
-        path = shutil.which(name)
+        path = _which_bounded(name, deadline=deadline)
         if path:
             return path
     raise ToolchainError(f"toolchain missing: need one of {', '.join(candidates)} ({label})")
@@ -305,7 +332,7 @@ def _makefile_build_env(snap: Path, *, deadline: float | None = None) -> dict:
         "\t@printf 'HOST_CC=%s\\nOBJCOPY=%s\\nGENERATED_HDRS=%s\\nBUILD_DIR=%s\\n' "
         "'$(HOST_CC)' '$(OBJCOPY)' '$(GENERATED_HDRS)' '$(BUILD_DIR)'\n"
     )
-    make_bin = _find_tool(("make",), "GNU Make")
+    make_bin = _find_tool(("make",), "GNU Make", deadline=deadline)
     rc, stdout, stderr = _run_bounded(
         [make_bin, "--no-print-directory", "-s", "-f", "-", "_bc_probe"],
         cwd=str(snap), stdin_text=probe, timeout=60, deadline=deadline, label=f"{INPUTS['makefile']}: make probe",
@@ -505,11 +532,11 @@ def _rebase_flags_to_snap(flags: list, old_snap: Path, new_snap: Path) -> list:
     return out
 
 
-def _tu_spec(snap: Path, env: dict, kind: str) -> tuple:
+def _tu_spec(snap: Path, env: dict, kind: str, *, deadline: float | None = None) -> tuple:
     """Return (compiler_argv_prefix, flags) derived from the judged Makefile's per-target command."""
     if kind in ("icon", "cursor", "packer", "mkfs"):
         toks = env["cmds"][kind]
-        cc_bin = _find_tool((toks[0], "clang-19", "clang", "gcc"), f"{kind} C compiler")
+        cc_bin = _find_tool((toks[0], "clang-19", "clang", "gcc"), f"{kind} C compiler", deadline=deadline)
         is_clang = "clang" in Path(cc_bin).name
         drop_src = {
             "icon": INPUTS["icon_store"], "cursor": INPUTS["cursor_driver"],
@@ -519,33 +546,26 @@ def _tu_spec(snap: Path, env: dict, kind: str) -> tuple:
     raise ContractError(f"unknown extractor kind {kind!r}")
 
 
-def _set_pdeathsig() -> None:
-    """Keep the supervisor in the enclosing gate's process group (so enclosing os.killpg kills
-    the whole tree) and ask the Linux kernel to SIGKILL this child if its parent dies."""
-    try:
-        libc = ctypes.CDLL("libc.so.6")
-        libc.prctl(1, int(signal.SIGKILL))  # PR_SET_PDEATHSIG = 1
-    except Exception:
-        pass
-
-
 _REAP_BUDGET_S = 1.0
 _UNSET = object()
 _PIDNS_PREFIX_CACHE: list | object = _UNSET
 
 
-def _pidns_prefix() -> list:
-    """Require unprivileged Linux user+PID namespace supervision (unshare --user
-    --map-current-user --pid --fork --kill-child=SIGKILL). Killing or exiting the supervisor
-    causes the kernel (zap_pid_ns_processes) to atomically SIGKILL every descendant in O(1)
-    regardless of setsid(), concurrent forks, or thread count."""
+def _pidns_prefix(*, deadline: float | None = None) -> list:
+    """Require unprivileged Linux user+PID namespace supervision (setpriv --pdeathsig SIGKILL
+    + unshare --user --map-current-user --pid --fork --kill-child=SIGKILL). Uses posix_spawn
+    with zero Python preexec_fn so startup cannot stall in child Python code, while kernel
+    PDEATHSIG + zap_pid_ns_processes atomically SIGKILL every descendant in O(1)."""
     global _PIDNS_PREFIX_CACHE
     if _PIDNS_PREFIX_CACHE is not _UNSET:
         return _PIDNS_PREFIX_CACHE
-    unshare = shutil.which("unshare")
+    unshare = _which_bounded("unshare", deadline=deadline)
     if not unshare:
         raise ToolchainError("toolchain missing: unshare is required for atomic PID-namespace supervision")
     prefix = [unshare, "--user", "--map-current-user", "--pid", "--fork", "--kill-child=SIGKILL", "--"]
+    setpriv = _which_bounded("setpriv", deadline=deadline)
+    if setpriv:
+        prefix = [setpriv, "--pdeathsig", "SIGKILL", "--", *prefix]
     _PIDNS_PREFIX_CACHE = prefix
     return prefix
 
@@ -608,9 +628,9 @@ def _spawn_worker(q: queue.Queue) -> None:
     fires prematurely, and never blocks interpreter shutdown (daemon=True)."""
     while True:
         job = q.get()
-        cmd, cwd, stdin_pipe, kw, lock, state, done = job
+        cmd, cwd, stdin_pipe, kw, lock, state, done, deadline = job
         try:
-            prefix = _pidns_prefix()
+            prefix = _pidns_prefix(deadline=deadline)
             with lock:
                 if state["cancelled"]:
                     done.set()
@@ -620,7 +640,7 @@ def _spawn_worker(q: queue.Queue) -> None:
                 cwd=cwd,
                 stdin=subprocess.PIPE if stdin_pipe else None,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                preexec_fn=_set_pdeathsig, **kw,
+                **kw,
             )
         except BaseException as exc:
             with lock:
@@ -668,9 +688,9 @@ def _get_spawn_queue() -> queue.Queue:
 def _spawn_supervised(cmd: list, *, cwd: str | None = None, stdin_pipe: bool = False,
                       text: bool = True, deadline: float | None = None) -> subprocess.Popen:
     """Launch cmd in the enclosing gate's process group under an unprivileged PID-namespace
-    supervisor (unshare --user --map-current-user --pid --fork --kill-child=SIGKILL).
-    Both executable discovery and synchronous Popen startup run on persistent daemon worker
-    threads (never blocking interpreter shutdown or running late cleanup on the caller thread)."""
+    supervisor (setpriv --pdeathsig SIGKILL + unshare --user --map-current-user --pid --fork
+    --kill-child=SIGKILL) using posix_spawn (zero Python preexec_fn). Both executable discovery
+    and Popen run on persistent daemon workers so slow lookups/launches never overrun deadlines."""
     if deadline is not None and (deadline - time.monotonic()) < _MIN_LAUNCH_BUDGET_S:
         raise ContractError(f"{cmd[0]}: extraction deadline exceeded before launch")
     kw = {"text": True, "errors": "replace"} if text else {"text": False}
@@ -681,12 +701,12 @@ def _spawn_supervised(cmd: list, *, cwd: str | None = None, stdin_pipe: bool = F
             cwd=cwd,
             stdin=subprocess.PIPE if stdin_pipe else None,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            preexec_fn=_set_pdeathsig, **kw,
+            **kw,
         )
     lock = threading.Lock()
     state: dict = {"cancelled": False}
     done = threading.Event()
-    _get_spawn_queue().put((cmd, cwd, stdin_pipe, kw, lock, state, done))
+    _get_spawn_queue().put((cmd, cwd, stdin_pipe, kw, lock, state, done, deadline))
     rem = max(0.0, deadline - time.monotonic())
     done.wait(timeout=rem)
     with lock:
@@ -1168,12 +1188,12 @@ def _compile_extractors(tree: Tree) -> dict:
         work_deadline = work_deadline - mirror_elapsed
         if time.monotonic() >= work_deadline:
             raise ContractError("brand_contract: extraction deadline exceeded after mirroring snapshot")
-        objcopy = _find_tool((env["OBJCOPY"], "llvm-objcopy-19", "llvm-objcopy"), "ELF section extractor")
+        objcopy = _find_tool((env["OBJCOPY"], "llvm-objcopy-19", "llvm-objcopy"), "ELF section extractor", deadline=work_deadline)
 
-        icon_cc, icon_flags = _tu_spec(snap, env, "icon")
-        cur_cc, cur_flags = _tu_spec(snap, env, "cursor")
-        pack_cc, pack_flags = _tu_spec(snap, env, "packer")
-        mkfs_cc, mkfs_flags = _tu_spec(snap, env, "mkfs")
+        icon_cc, icon_flags = _tu_spec(snap, env, "icon", deadline=work_deadline)
+        cur_cc, cur_flags = _tu_spec(snap, env, "cursor", deadline=work_deadline)
+        pack_cc, pack_flags = _tu_spec(snap, env, "packer", deadline=work_deadline)
+        mkfs_cc, mkfs_flags = _tu_spec(snap, env, "mkfs", deadline=work_deadline)
 
         icon_mf = _rebase_flags_to_snap(icon_flags, snap, mirror_root)
         cur_mf = _rebase_flags_to_snap(cur_flags, snap, mirror_root)
