@@ -132,7 +132,7 @@ Change page permissions on an existing mapping -- essential for W^X policy, JIT 
 > - Enforced live PE image overlap refusal in `MAP_FIXED` (`src/kernel/mm/mmap.c`) and `user_vm_reserve()` (`src/kernel/mm/user_vm.c`), and added `vmm_copy_user_pages()` fork generation consistency checks.
 > - Updated `NtProtectVirtualMemory` and `NtQueryVirtualMemory` (`src/kernel/nt/nt_memory.c`) to validate target VAs against `MM_USER_END` (supporting 4 GiB+ PE images while keeping output-buffer probes on `MM_USER_PROBE_ADDRESS`), dispatch strictly through `user_vm_protect_tell()` -> `pe_protect_range()`, and report `PAGE_OWNED` non-present stack guards as `MEM_COMMITTED` + `PAGE_NOACCESS`.
 > - Wired `SYS_MPROTECT` (`49`) in `include/kernel/sched/syscall.h`, regenerated `abi/generated/abi_contract.h` (`make check-abi` clean), classified `SYS_MPROTECT` as `PLEDGE_REQ_CORE` in `src/kernel/nt/pledge.c`, and routed `SYS_MPROTECT` in `src/kernel/sched/syscall.c` through `user_vm_protect()` -> `pe_protect_range()`.
-> - Installed 1-page `PROT_NONE` (`VMM_FLAG_PAGE_OWNED`, `Present=0`) guard pages below full 16 KiB main user stacks (`USER_IMAGE_END = 0x8FB000`, `USER_MAIN_STACK_BASE = 0x8FC000`) and secondary user stacks (`uthread_create`), preserved secondary-thread fork stack bounds in `task_fork()`, and classified guard hits as `EXCEPTION_STACK_OVERFLOW` in `page_fault_handler()`. Catchable ring-3 SEH exception handover (`except.c:288-298`, `KiUserExceptionDispatcher`) is owned by `todo/03-memory-concurrency/TODO-04-exception-handling.md` §5.
+> - Installed 1-page `PROT_NONE` (`VMM_FLAG_PAGE_OWNED`, `Present=0`) guard pages below full 16 KiB main user stacks (`USER_IMAGE_END = 0x8FB000`, `USER_MAIN_STACK_BASE = 0x8FC000`) and secondary user stacks (`uthread_create`), preserved secondary-thread fork stack bounds in `task_fork()`, and classified guard hits as `EXCEPTION_STACK_OVERFLOW` in `page_fault_handler()`. Catchable ring-3 SEH exception handover (`except.c:288-298`, `KiUserExceptionDispatcher`) is owned by `todo/02-kernel-core/TODO-23-exception-dispatch-seh.md` §5 (kernel trap-frame delivery) and `todo/10-platform-services/TODO-04-ntdll-user-runtime.md` §5 (user-mode dispatch).
 > - Added unit tests in `src/kernel/test/test_vmm.c` (`test_vmm_prot_flags_and_range_rollback`, `test_vmm_mprotect_ownership_and_pledge`, `test_vmm_pe_bss_deferred_protect_and_fixed_overlap`) and updated `test_exec_stack_no_execute()` in `src/kernel/test/test_exec.c`. Full QEMU `scripts/test.sh` awaits `main` integration.
 
 - [ ] PE range protection commits preceding pages on failure
@@ -266,6 +266,16 @@ Change page permissions on an existing mapping -- essential for W^X policy, JIT 
 - [ ] [record] Implementation notes describe superseded behavior
   - P3, completion pass at `e0601167b`, `todo/03-memory-concurrency/TODO-01-vmm-memory-protection.md:130-135`
   - Recommendation: Refresh the implementation notes and exception-delivery cross-reference against the candidate while preserving the Orchestrator-owned completion stamps.
+
+- [ ] [record] Exception handover points to a nonexistent TODO
+  - P3, reconciliation pass at `8683eda20`, `todo/03-memory-concurrency/TODO-01-vmm-memory-protection.md:135`
+  - Recommendation: Reference TODO-23-exception-dispatch-seh.md §5 for kernel trap-frame delivery and TODO-04-ntdll-user-runtime.md §5 for user-mode dispatch.
+- [ ] [plan-delivery] Rollback coverage still serializes first touch and protection
+  - P3, reconciliation pass at `8683eda20`, `src/kernel/test/test_vmm.c:1518-1557`
+  - Recommendation: Use the existing remote CPU probe infrastructure to overlap deferred first touch and backed-page fault classification with protection and rollback. Assert bounded completion, fault disposition and final permissions.
+- [ ] [record] CPU prerequisite remains inconsistent with the supported configuration
+  - P3, reconciliation pass at `8683eda20`, `todo/03-memory-concurrency/TODO-01-vmm-memory-protection.md:81-83`
+  - Recommendation: Reference the actual hardening owner and distinguish the effective NX prerequisite from separately deferred SMEP and SMAP enablement.
 
 ## 2. W^X Enforcement
 
