@@ -42,7 +42,7 @@ Lane 10 builds this part (the [lane test plan](lane-test-plan.md) is its order):
 | [ ]  | `D00 T11 §34` | Scripted integrator: interrupted returns, rollback classing and push target              | none  |     8 |
 | [ ]  | `D00 T11 §35` | Scripted integrator: rollback and polling performance                                    | none  |    15 |
 | [ ]  | `D00 T11 §36` | Live candidates: Git read failures and deadline misclassification                        | none  |     2 |
-| [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                                     | none  |    10 |
+| [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                                     | none  |    11 |
 
 ## 4. Smart mechanics
 
@@ -60,4 +60,4 @@ The judge uses and their open follow-ups ([TODO-12](00-infrastructure/TODO-12-sm
 | [ ]  | `D00 T12 §9`  | The smart exit sorts nit-picking well enough to act                                  | none     |    40 |
 | [ ]  | `D00 T12 §10` | Spiral detector threshold: rebase, redesign and legacy stop handling                 | none     |     9 |
 
-<!-- track: end sha256=d541f4e4c11729c15506fc720c8734679f8d60874a1c9d75dd0ecbcfb655266b -->
+<!-- track: end sha256=6a880d019b58a2dcef53cc4a765a970502f9d45104fe6b8cebfa51458606f8ad -->

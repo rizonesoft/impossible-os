@@ -164,4 +164,7 @@ The integrator is built ([live batches](TODO-11-lanes-and-integration.md#24-the-
   - P2, completion pass at `c7bf601fe`, `scripts/overnight/integrate.py:451-456`
   - Recommendation: Clear the existing lease if final publication fails, preserving the original exception. Exercise contention specifically during the successful-call final renewal after an initial publication.
 
+- [x] Cached pre-repair agreements can still authorize live promotion (include shadow verifier revision in comparison cache key so pre-repair caches invalidate)
+  - P2, reconciliation pass at `eea9bec12`, `scripts/overnight/integrate.py:4457-4464`
+
 ---

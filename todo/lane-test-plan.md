@@ -18,7 +18,7 @@ The rows lanes 1 to 3 need before they are tested properly: the runner hands int
 | [x]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes                        | none  |    16 |
 | [x]  | `D00 T11 §22` | Receipt binding and worker handoff: transcript, lock and manifest fixes                     | none  |    20 |
 | [x]  | `D00 T11 §23` | Integration check scope: path equivalence, stalled checks and guest locks                   | none  |    53 |
-| [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                                        | none  |    10 |
+| [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                                        | none  |    11 |
 | [ ]  | `D00 T11 §31` | Shadow report: bounded line alignment                                                       | none  |     2 |
 | [ ]  | `D00 T11 §32` | Integrator checkout: symbolic targets and Git metadata trust                                | none  |     3 |
 | [x]  | `D00 T11 §33` | Live candidates: ambiguous handoff records and stamp cost                                   | none  |    18 |
@@ -31,4 +31,4 @@ The rows lanes 1 to 3 need before they are tested properly: the runner hands int
 | [ ]  | `D00 T11 §55` | A waiting worker blocks on the bus instead of polling with model turns                      | none  |     4 |
 | [ ]  | `D00 T11 §56` | Plan tracks are hand-written: no merge, rollback or patch identity treats them as generated | none  |     5 |
 
-<!-- track: end sha256=31d0c5a63450fc5695ad041d05608bafef1247042ed083a1cd97172ed10c0814 -->
+<!-- track: end sha256=2cd8dd00ab7e46cbe1342ce960e093e3363b67ec60218f92c9cb79fd2dd35bd1 -->

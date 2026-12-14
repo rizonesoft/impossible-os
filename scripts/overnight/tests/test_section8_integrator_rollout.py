@@ -1553,3 +1553,88 @@ def test_final_lease_renewal_contention_clears_lease_and_propagates_error(
             contend_next = True
     assert not (state / lanes.INTEGRATOR_LEASE).exists()
     assert lanes.integrator_live() is False
+
+
+def test_pre_repair_compare_cache_invalidated_by_verifier_rev_in_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
+):
+    """A compare-cache.json written under the old key (without verifier_rev) claiming passes=True
+    for 9 agreements + 1 rev-1 plan failure must be invalidated by the real `_compare()` and
+    `_step()` paths, keeping shadow mode and scheduling forced re-evaluation."""
+    import hashlib
+
+    env = _init_bus_repo(tmp_path, monkeypatch)
+    primary = env["primary"]
+    base_sha = _git(primary, "rev-parse", "HEAD").stdout.strip()
+    worker = tmp_path / "lane-upg"
+    _git(primary, "worktree", "add", "--detach", "-q", str(worker), base_sha)
+    (worker / "docs" / "a.md").write_text("upg-clean\n", encoding="utf-8")
+    _git(worker, "add", "docs/a.md")
+    _git(worker, "commit", "-qm", "upg edit")
+    upg_sha = _git(worker, "rev-parse", "HEAD").stdout.strip()
+
+    state = integrate.state_dir()
+    state.mkdir(parents=True, exist_ok=True)
+    wt = tmp_path / "integrator-wt"
+
+    handoffs: dict[str, dict] = {}
+    records: list[dict] = []
+    for i in range(1, 10):
+        hid = f"h-ok-{i}"
+        handoffs[hid] = {
+            "id": hid, "state": "landed", "base_sha": base_sha, "head_sha": base_sha,
+            "commits": [base_sha], "pre_integration_main_sha": base_sha,
+            "todo_file": "todo/t.md", "section": i, "created_at": float(i),
+        }
+        records.append({
+            "at": 100.0 + i, "handoff": hid, "head_sha": base_sha, "base": base_sha,
+            "members": [hid], "solo": True, "verdict": "land", "reason": "checks green",
+        })
+    handoffs["h-obs-rej"] = {
+        "id": "h-obs-rej", "state": "rejected", "base_sha": base_sha, "head_sha": upg_sha,
+        "commits": [upg_sha], "reject_main_sha": base_sha,
+        "todo_file": "todo/t.md", "section": 10, "created_at": 10.0,
+    }
+    records.append({
+        "at": 110.0, "handoff": "h-obs-rej", "head_sha": upg_sha, "base": base_sha,
+        "members": ["h-obs-rej"], "solo": True, "verdict": "fail", "reason": "check",
+        "label": "plan",
+    })
+    integrate.write_ledger(state, records)
+
+    # Seed pre-repair compare-cache.json using the OLD key (no verifier_rev) claiming passes=True.
+    old_key = hashlib.sha256(
+        json.dumps({"obs": records, "bad": 0, "handoffs": handoffs, "tip": base_sha},
+                   sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()
+    (state / "compare-cache.json").write_text(
+        json.dumps({"key": old_key, "rec": {"passes": True, "counted": 10, "needed": 10,
+                                            "disagreements": [], "rows": []}}),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(integrate, "read_handoffs", lambda r: handoffs)
+    monkeypatch.setattr(integrate.Lander, "recheck", lambda self: [])
+    monkeypatch.setattr(integrate, "published_tip", lambda r: base_sha)
+    monkeypatch.setattr(integrate, "landing_outcomes", lambda *a, **kw: (set(), {}))
+    monkeypatch.setattr(integrate, "sandbox_argv", lambda *a, **kw: [])
+    monkeypatch.setattr(
+        integrate.verify_tier, "_run_group",
+        lambda argv, cwd, timeout=60, env=None, pass_fds=(): subprocess.CompletedProcess(
+            argv, 0, json.dumps({"exit": 0, "label": "verify-lint", "state": "complete"}) + "\n", "",
+        ),
+    )
+    monkeypatch.setattr(
+        integrate.Cycle, "plan",
+        lambda self, paths, pfile="<p>": [{"label": "lint", "argv": ["true"], "heavy": False}],
+    )
+
+    # Real _compare() and real _step() MUST invalidate the stale pre-repair cache, stay in shadow,
+    # and run forced re-evaluation for h-obs-rej!
+    ns = type("Args", (), {"worktree": wt})()
+    assert integrate._step(ns, state, primary) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["mode"] == "shadow"
+    assert len(out["observations"]) == 1
+    assert out["observations"][0]["handoff"] == "h-obs-rej"
+    assert out["observations"][0]["supersedes"] == 110.0

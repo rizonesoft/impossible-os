@@ -4455,7 +4455,8 @@ def _compare(state: Path, repo: Path, locked: bool = False, handoffs: dict | Non
     cache_key = None
     if tip != TIP_TIMED_OUT:
         cache_key = hashlib.sha256(
-            json.dumps({"obs": conclusive_obs, "bad": bad, "handoffs": handoffs, "tip": tip},
+            json.dumps({"obs": conclusive_obs, "bad": bad, "handoffs": handoffs, "tip": tip,
+                        "verifier_rev": SHADOW_VERIFIER_REV},
                        sort_keys=True, default=str).encode("utf-8")
         ).hexdigest()
         try:
