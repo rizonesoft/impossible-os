@@ -63,5 +63,8 @@ int ata_channel_idle(uint8_t (*read_status)(void));
 const struct ata_drive *ata_get_drive(uint8_t drive_num);
 
 #ifdef KERNEL_TESTS
+/* hold: 0 the channel is free, 1 another holds it, 2 another holds it and
+ * lets go only once a waiter's budget is spent. Returns the count of
+ * transactions that took the channel. */
 uint32_t ata_test_channel(int fake_present, int hold, uint32_t wait_ms);
 #endif

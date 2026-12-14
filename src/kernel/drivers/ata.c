@@ -91,7 +91,19 @@ static atomic_t s_ata_channel_busy;
 static uint32_t s_ata_channel_wait_ms = ATA_CHANNEL_WAIT_MS;
 #ifdef KERNEL_TESTS
 static uint32_t s_ata_test_transactions;   /* transactions that took the channel */
+static uint8_t s_ata_test_release_late;    /* the holder lets go once the budget is spent */
 #endif
+
+/* Whether a wait that started at `start` (uptime_ns) has spent its budget.
+ * With no clock running (uptime_ns reads 0) the 1 ms sleeps are counted. */
+static int ata_channel_expired(uint64_t start, uint32_t sleeps, uint32_t wait_ms)
+{
+    uint64_t now = uptime_ns();
+
+    if (start != 0 || now != 0)
+        return now - start >= (uint64_t)wait_ms * 1000000ull;
+    return sleeps >= wait_ms;
+}
 
 static int ata_channel_take(void)
 {
@@ -100,21 +112,24 @@ static int ata_channel_take(void)
 
     /* The budget is elapsed time on the monotonic clock: a sleep_ms(1) lasts
      * a whole timer tick (10 ms at 100 Hz), so counting sleeps would stretch
-     * a five-second budget to fifty. With no clock running yet (uptime_ns
-     * reads 0) the sleeps are counted instead. */
-    while (atomic_cmpxchg(&s_ata_channel_busy, 0, 1) != 0) {
-        uint64_t now = uptime_ns();
-
-        if (wait_ms == 0)
-            return -1;
-        if (start != 0 || now != 0) {
-            if (now - start >= (uint64_t)wait_ms * 1000000ull)
+     * a five-second budget to fifty. A waiter that wakes past the budget
+     * gives up even if the channel just came free: the caller has been told
+     * how long a transaction may wait, and starting one late breaks that. */
+    if (atomic_cmpxchg(&s_ata_channel_busy, 0, 1) != 0) {
+        for (;;) {
+            if (wait_ms == 0 || ata_channel_expired(start, sleeps, wait_ms))
                 return -1;
-        } else if (sleeps >= wait_ms) {
-            return -1;
+            sleep_ms(1);
+            sleeps++;
+#ifdef KERNEL_TESTS
+            if (s_ata_test_release_late && ata_channel_expired(start, sleeps, wait_ms))
+                atomic_set(&s_ata_channel_busy, 0);
+#endif
+            if (ata_channel_expired(start, sleeps, wait_ms))
+                return -1;
+            if (atomic_cmpxchg(&s_ata_channel_busy, 0, 1) == 0)
+                break;
         }
-        sleep_ms(1);
-        sleeps++;
     }
 #ifdef KERNEL_TESTS
     s_ata_test_transactions++;
@@ -542,6 +557,7 @@ uint32_t ata_test_channel(int fake_present, int hold, uint32_t wait_ms)
     drives[0].present = (uint8_t)(fake_present != 0);
     atomic_set(&s_ata_channel_busy, hold ? 1 : 0);
     s_ata_channel_wait_ms = wait_ms;
+    s_ata_test_release_late = (uint8_t)(hold == 2);
     return s_ata_test_transactions;
 }
 #endif

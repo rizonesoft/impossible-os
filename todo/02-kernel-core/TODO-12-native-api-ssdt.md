@@ -2427,7 +2427,8 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
   - Concurrent final close (P2): 05-storage-filesystems/TODO-04 section 22 (item: "One final closer").
   - ATA interleave test (P3): 04-drivers-hardware/TODO-13 section 3 (item: "An ATA transaction test runs through a fake register backend").
 - [x] The wait for a busy ATA channel is bounded by elapsed time on the monotonic clock, not a count of tick-long sleeps (`ata_channel_take`; `test_ata_channel_wait_is_elapsed_time`; performance P2)
-- [x] The ownership walk on fragmented memory tries one allocation and keeps its scratch sector, never one try per missed FAT sector (`fat32_own_fat_entry`; `test_fat32_replace_walk_fragmented_memory`; performance P2)
+- [x] The ownership walk's FAT sector store grows a PMM frame at a time, so fragmented memory keeps every sector (`fat32_own_fat_index`; `test_fat32_replace_walk_fragmented_memory`)
+- [x] A waiter that wakes past its ATA channel budget gives up even if the channel just came free (`ata_channel_expired`; `test_ata_channel_late_release_times_out`; performance P2)
 
 ## 45. FAT32 chain trust: one repair rule and checked successors
 

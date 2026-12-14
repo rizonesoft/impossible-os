@@ -7237,43 +7237,45 @@ static void test_fat32_replace_walk_reads_fat_once_dirty_cache(void)
     fx_close(&fx);
 }
 
-/* A fragmented directory whose chain cycles three times through nine FAT
+/* A fragmented directory whose chain cycles three times through `nsec` FAT
  * sectors: with every cache slot dirty the ownership walk still reads each
  * FAT sector once, however many it cycles through. With physical memory too
- * fragmented for the store to grow, the walk tries one allocation, never one
- * per FAT sector it misses, and reads no more than the slots allow. */
-static void fx_alternating_fat_walk(int fragmented)
+ * fragmented for any run of two frames, the store still grows a frame at a
+ * time, so the walk asks for no run and reads each sector once. */
+static void fx_alternating_fat_walk(uint32_t nsec, int fragmented)
 {
     struct fx_volume fx;
     struct fat32_file root;
     struct vfs_node *n;
     uint32_t *fat;
-    uint32_t c, e, made = 0, chain[27];
+    uint32_t c, e, made = 0, chain[72], nclus = 3u * nsec, names = nclus * 16u - 1u;
 
+    TEST_ASSERT(nclus <= 72u && (nsec - 1u) * 128u + 2u + 3u < 3000u, "the chain stays below the junk clusters");
     TEST_ASSERT_EQ(fx_open_sized(&fx, FX_SECTORS, 1u), 0, "fixture volume of one-sector clusters");
     if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
-    for (c = 0; c < 27u; c++)                     /* FAT sector c % 9, in turn */
-        chain[c] = 2u + (c % 9u) * 128u + c / 9u;
+    for (c = 0; c < nclus; c++)                   /* FAT sector c % nsec, in turn */
+        chain[c] = 2u + (c % nsec) * 128u + c / nsec;
     fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
-    for (c = 0; c < 27u; c++) {
+    for (c = 0; c < nclus; c++) {
         uint32_t cl = chain[c];
         struct fat32_dir_entry *de = (struct fat32_dir_entry *)
             (fx.disk + (uint64_t)cluster_to_sector(fx.vol, cl) * 512u);
 
         memset(de, 0, 512u);
-        for (e = 0; e < 512u / sizeof(*de) && made < 431u; e++, made++) {
-            memcpy(de[e].name, "F000    TXT", 11);
-            de[e].name[1] = (uint8_t)('0' + made / 100u);
-            de[e].name[2] = (uint8_t)('0' + made / 10u % 10u);
-            de[e].name[3] = (uint8_t)('0' + made % 10u);
+        for (e = 0; e < 512u / sizeof(*de) && made < names; e++, made++) {
+            memcpy(de[e].name, "F0000   TXT", 11);
+            de[e].name[1] = (uint8_t)('0' + made / 1000u);
+            de[e].name[2] = (uint8_t)('0' + made / 100u % 10u);
+            de[e].name[3] = (uint8_t)('0' + made / 10u % 10u);
+            de[e].name[4] = (uint8_t)('0' + made % 10u);
             de[e].attr = FAT32_ATTR_ARCHIVE;
         }
-        fat[cl] = (c + 1u < 27u) ? chain[c + 1u] : 0x0FFFFFFFu;
+        fat[cl] = (c + 1u < nclus) ? chain[c + 1u] : 0x0FFFFFFFu;
     }
     fx_cold(&fx);
     fx_root_dir(&fx, &root);
     n = fx_populated(&fx, &root, "h.txt", FAT32_ATTR_HIDDEN);
-    TEST_ASSERT(n != NULL, "a populated hidden file after 27 fragmented directory clusters");
+    TEST_ASSERT(n != NULL, "a populated hidden file after the fragmented directory clusters");
     if (n) {
         static uint8_t junk[512];
         uint32_t i;
@@ -7284,20 +7286,20 @@ static void fx_alternating_fat_walk(int fragmented)
             TEST_ASSERT_EQ(fat32_write_sector(fx.vol, cluster_to_sector(fx.vol, 3000u + i), junk), 0,
                            "a cache slot waits dirty");
         fx.watch_lo = fx.vol->bpb.first_fat_sector;
-        fx.watch_hi = fx.watch_lo + 9u;
+        fx.watch_hi = fx.watch_lo + nsec;
         fx.watch_calls = 0;
         if (fragmented) {
             uint64_t inj = pmm_alloc_fail_injections_triggered();
 
-            pmm_alloc_fail_runs_set(task_current(), 8u);
+            pmm_alloc_fail_runs_set(task_current(), 2u);
             TEST_ASSERT_EQ(n->ops->replace(n, FAT32_ATTR_HIDDEN), 0, "the replace empties the file");
             pmm_alloc_fail_runs_clear();
-            TEST_ASSERT_EQ(pmm_alloc_fail_injections_triggered() - inj, 1ull,
-                           "one failed allocation, not one per missed FAT sector");
+            TEST_ASSERT_EQ(pmm_alloc_fail_injections_triggered() - inj, 0ull,
+                           "the walk's store needs no run of frames");
         } else {
             TEST_ASSERT_EQ(n->ops->replace(n, FAT32_ATTR_HIDDEN), 0, "the replace empties the file");
         }
-        TEST_ASSERT(fx.watch_calls <= 11u, "reading each of the nine FAT sectors once in the walk");
+        TEST_ASSERT(fx.watch_calls <= nsec + 2u, "reading each of the FAT sectors once in the walk");
         fx.watch_hi = 0;
         fx_cold(&fx);
         TEST_ASSERT_EQ(fx_attr_of(&fx, "h.txt"), (uint8_t)(FAT32_ATTR_HIDDEN | FAT32_ATTR_ARCHIVE),
@@ -7308,12 +7310,12 @@ static void fx_alternating_fat_walk(int fragmented)
 
 static void test_fat32_replace_walk_alternating_fat_sectors(void)
 {
-    fx_alternating_fat_walk(0);
+    fx_alternating_fat_walk(9u, 0);
 }
 
 static void test_fat32_replace_walk_fragmented_memory(void)
 {
-    fx_alternating_fat_walk(1);
+    fx_alternating_fat_walk(24u, 1);
 }
 
 /* A replace's entry write that fails tells three disks apart by reading the
@@ -8500,7 +8502,7 @@ void test_register_fat32(void)
                             test_fat32_replace_walk_reads_fat_once_dirty_cache, TEST_CAT_FS);
     test_suite_register_cat("fat32: a replace walk keeps alternating FAT sectors",
                             test_fat32_replace_walk_alternating_fat_sectors, TEST_CAT_FS);
-    test_suite_register_cat("fat32: a replace walk on fragmented memory tries one allocation",
+    test_suite_register_cat("fat32: a replace walk on fragmented memory keeps 24 FAT sectors",
                             test_fat32_replace_walk_fragmented_memory, TEST_CAT_FS);
     test_suite_register_cat("fat32: a torn replace write stops writes until a repair",
                             test_fat32_replace_torn_entry_write, TEST_CAT_FS);
