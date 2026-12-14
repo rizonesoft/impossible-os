@@ -318,6 +318,25 @@ def test_failed_spend_lookup_raises_bus_retry_and_publishes_no_handoff(tmp_path:
     if handoffs_file.exists():
         assert json.loads(handoffs_file.read_text(encoding="utf-8")).get("handoffs", {}) == {}
 
+    # 1b. Disappearing manifest right before _spend() -> BusRetry (exit 75), no handoff published.
+    monkeypatch.undo()
+    _bind_env()
+    orig_section_cap = review_pin.section_cap
+    manifest_backup = manifest.read_bytes()
+
+    def unlink_then_cap(*a, **kw):
+        manifest.unlink(missing_ok=True)
+        return orig_section_cap(*a, **kw)
+
+    monkeypatch.setattr(review_pin, "section_cap", unlink_then_cap)
+    with pytest.raises(lane_bus.BusRetry) as ei_gone:
+        lane_bus.cmd_handoff(args, primary)
+    assert ei_gone.value.code == 75
+    assert "review spend" in str(ei_gone.value)
+    if handoffs_file.exists():
+        assert json.loads(handoffs_file.read_text(encoding="utf-8")).get("handoffs", {}) == {}
+    manifest.write_bytes(manifest_backup)
+
     # 2. Capped control: without spend failure, the capped worker hands off plan-only (review_carry=False).
     monkeypatch.undo()
     _bind_env()
@@ -806,3 +825,13 @@ def test_fifo_stop_ledger_fails_promptly_on_read_and_append(tmp_path: Path):
     t4 = time.monotonic()
     assert review_pin.cleared_redesigns(w_manifest, "todo/a.md", 1, review_pin.load_pin()) == {}
     assert time.monotonic() - t4 < 1.0
+
+    # Symlink targeting a valid regular manifest is rejected by _newest_first (spent_passes / newest_receipts).
+    real_m = rev / "real-manifest.jsonl"
+    real_m.write_text('{"ts": 1, "kind": "round", "todo": "todo/a.md", "section": 1}\n', encoding="utf-8")
+    link_m = rev / "link-manifest.jsonl"
+    link_m.symlink_to(real_m)
+    with pytest.raises(review_pin.Refused):
+        review_pin.spent_passes(link_m, "todo/a.md", 1)
+    with pytest.raises(review_pin.Refused):
+        review_pin.newest_receipts(link_m, "todo/a.md", 1, ("round",))

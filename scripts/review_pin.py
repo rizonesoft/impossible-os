@@ -568,8 +568,10 @@ def _newest_first(manifest, block=1 << 16):
     import os
     import stat
     try:
-        # Without blocking, then checked: a FIFO or device would wait for a writer that may never come.
-        fd = os.open(manifest, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+        # Without blocking or following symlinks, then checked: a FIFO or device would wait for a writer
+        # that may never come, and a symlink must not supply another checkout's review history.
+        fd = os.open(manifest, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_CLOEXEC", 0))
     except FileNotFoundError:
         return
     except OSError as exc:

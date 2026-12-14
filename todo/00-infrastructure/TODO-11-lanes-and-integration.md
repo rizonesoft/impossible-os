@@ -961,6 +961,16 @@ Section 18 (Review receipts bind to the diff, and workers run the whole chain) r
   - P2, plan pass at `1f291f375`, `scripts/lane_bus.py:7261-7263`
   - Recommendation: Locate existing imported rows against main's checkout before deciding they are in place. Apply the same checkout preference to queued broker status reads at line 7239. Add a copied-main import retry regression.
 
+- [ ] [plan-delivery] A disappearing manifest still turns failed spend into zero
+  - P2, completion pass at `a1b91d19b`, `scripts/lane_bus.py:4125-4133`
+  - Recommendation: Calculate spend from the validated manifest snapshot or require the manifest to remain readable throughout handoff validation. Add a capped handoff regression that removes the manifest specifically before the spend read and requires exit 75 with no publication.
+- [ ] [record] Round 5 does not cover the candidate being stamped
+  - P2, completion pass at `a1b91d19b`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:950-952`
+  - Recommendation: Run the owed round on the final corrected candidate, explicitly covering section 18's remaining fixes, and refresh performance and completion evidence as required before checking off the review obligations.
+- [ ] [plan-delivery] The shared reverse manifest reader still follows symlinks
+  - P2, completion pass at `a1b91d19b`, `scripts/review_pin.py:570-579`
+  - Recommendation: Add O_NOFOLLOW to the shared reverse reader and test rejection of a symlink targeting a valid regular manifest through spent_passes and newest_receipts.
+
 ---
 
 ## 23. Integration check scope: path equivalence, stalled checks and guest locks

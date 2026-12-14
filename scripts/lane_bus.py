@@ -4124,9 +4124,18 @@ def _validate_astra_receipts(
             # and must be here too, or a plan alone would pass a head the dispatcher still runs a round on.
             changed = _git_output(git_tree, "diff", "--name-only", "-z", _covering_start() or base_sha, head_sha)
             paths = tuple(p for p in changed.split("\0") if p)
+            st_before = os.lstat(manifest)
+            if not stat.S_ISREG(st_before.st_mode):
+                raise OSError(f"{manifest} is not a regular file")
             cap = int(review_pin.section_cap(pin, manifest, todo_file, section, paths))
             closing = int(pin.get("closing_cap") or 0)
-            return int(review_pin.spent_passes(manifest, todo_file, section, cap=cap + closing + 1)), cap, closing
+            spent = int(review_pin.spent_passes(manifest, todo_file, section, cap=cap + closing + 1))
+            st_after = os.lstat(manifest)
+            if not stat.S_ISREG(st_after.st_mode) or (st_before.st_dev, st_before.st_ino) != (st_after.st_dev, st_after.st_ino):
+                raise OSError(f"{manifest} changed during spend lookup")
+            if spent == 0:
+                raise OSError(f"{manifest} reported 0 spent passes despite verified receipts")
+            return spent, cap, closing
         except Exception as exc:  # fail-closed: an indeterminate spend must not make a capped chain importable
             raise BusRetry(
                 f"review spend for {todo_file} section {section} could not be read ({exc}); retry handoff"
