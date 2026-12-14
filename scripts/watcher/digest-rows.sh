@@ -17,6 +17,10 @@ while IFS=$'\t' read -r num name kind state sock pane; do
   line=$(timeout 10 tmux -S "$sock" capture-pane -p -t "$pane" 2>/dev/null); rc=$?
   [ "$rc" -eq 124 ] && stalled="$stalled $sock"
   [ "$rc" -eq 0 ] || { echo "$num $name: (pane $pane could not be captured)"; continue; }
-  last=$(printf '%s\n' "$line" | grep -vE '^\s*$|Tip:|Auto mode|^[─❯>]|esc to|shortcuts|bypass perm|CTX|queued messages' | tail -1 | cut -c1-150)
+  # The last MEANINGFUL_LINES meaningful lines, not one: on 2026-12-14 lane-14's last line read "blocking wait" for
+  # hours while the line above said why it waited (a handoff stuck integrating), and the watcher missed it.
+  tail_lines=$(printf '%s\n' "$line" | grep -vE '^\s*$|Tip:|Auto mode|^[─❯>]|esc to|shortcuts|bypass perm|CTX|queued messages' | tail -"${MEANINGFUL_LINES:-4}" | cut -c1-150)
+  last=$(printf '%s\n' "$tail_lines" | tail -1)
   printf '%s %s: %s\n' "$num" "$name" "${last:-(no text on screen)}"   # every row ends: a blank pane never runs on
+  printf '%s\n' "$tail_lines" | sed '$d' | sed '/^$/d; s/^/    | /'     # the lines above it, indented, oldest first
 done

@@ -280,3 +280,28 @@ class JudgeAlertTest(unittest.TestCase):
             p.write_text("{")
             self.assertIn("unreadable", record.judge_alerts(p, 1797267600.0)[0])
 
+
+class HandoffAlertTest(unittest.TestCase):
+    def _bus(self, d, **handoffs):
+        p = Path(d) / "handoffs.json"
+        p.write_text(json.dumps({"version": 1, "handoffs": handoffs}))
+        return p
+
+    def test_a_handoff_integrating_past_four_hours_alerts(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = self._bus(d, e545={"handoff_id": "e545a571f3", "lane": "lane-14", "state": "integrating",
+                                   "created_at": 1000.0, "todo_file": "t.md", "section": 17})
+            alerts = record.handoff_alerts(p, 1000.0 + 5 * 3600)
+            self.assertEqual(len(alerts), 1)
+            self.assertIn("e545a571f3", alerts[0])
+
+    def test_a_fresh_integration_and_other_states_are_silent(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = self._bus(d, a={"handoff_id": "a", "state": "integrating", "created_at": 1000.0},
+                          b={"handoff_id": "b", "state": "landed", "created_at": 0.0},
+                          c={"handoff_id": "c", "state": "ready", "created_at": 0.0})
+            self.assertEqual(record.handoff_alerts(p, 1000.0 + 3600), [])
+            self.assertEqual(record.handoff_alerts(Path(d) / "missing.json", 0.0), [])
+

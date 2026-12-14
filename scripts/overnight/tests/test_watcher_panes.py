@@ -858,6 +858,18 @@ def test_every_digest_row_ends_even_for_a_blank_live_pane(tmp_path, servers):
     assert r.stdout.splitlines() == ["10 mechanics: (no text on screen)", "11 - (-): retired"], r.stdout
 
 
+def test_a_digest_row_shows_the_lines_above_the_last(tmp_path, servers):
+    """2026-12-14: lane-14's last line said "blocking wait" while the line above said why; the digest shows both."""
+    sock = servers("tail")
+    pane = _session(sock, "tail", ["bash", "-c", "printf 'one\\ntwo\\nthree\\nwhy it waits\\nblocking wait\\n'; sleep 600"])
+    rows = f"14\tlane-14\tlane\tlive\t{sock}\t{pane}\n"
+    import time
+    time.sleep(1)
+    r = subprocess.run(["bash", str(SCRIPTS / "watcher/digest-rows.sh")], input=rows, capture_output=True,
+                       text=True, timeout=60)
+    assert r.stdout.splitlines() == ["14 lane-14: blocking wait", "    | two", "    | three", "    | why it waits"], r.stdout
+
+
 def test_a_wrapped_row_with_any_non_ascii_character_never_matches():
     row = "❯ " + "".join(chr(c) for c in range(0x3248, 0x3250)) + " check lane-1"
     screen = "\n".join([RULE, row, "  2", RULE])

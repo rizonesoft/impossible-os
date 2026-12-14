@@ -315,6 +315,33 @@ def pin_alerts(pin_path: Path, config_path: Path) -> list[str]:
     return []
 
 
+STUCK_INTEGRATING_SECONDS = 4 * 3600
+
+
+def handoff_alerts(handoffs_path: Path, now: float) -> list[str]:
+    """ALERT for a handoff that has been integrating for more than four hours: main finished or dropped it but the bus
+    still holds it, so its lane cannot claim. 2026-12-14: lane-14 e545a571f3 sat integrating from 14:20 to past 21:00
+    after its changes were on main, because integrate-done could not record a landing made under another handoff, and
+    the watcher read only the lane's last line ("blocking wait") and missed it. Main's longest real integration that
+    day took about 3.5 h. No bus file means no lanes and no alert."""
+    try:
+        data = json.loads(handoffs_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError):
+        return [f"ALERT lane bus handoffs {handoffs_path} unreadable"]
+    handoffs = data.get("handoffs", {}) if isinstance(data, dict) else {}
+    out = []
+    for h in (handoffs.values() if isinstance(handoffs, dict) else handoffs):
+        if not isinstance(h, dict) or h.get("state") != "integrating":
+            continue
+        since = h.get("created_at")
+        if isinstance(since, (int, float)) and now - since > STUCK_INTEGRATING_SECONDS:
+            out.append(f"ALERT handoff {h.get('handoff_id')} ({h.get('lane')}: {h.get('todo_file')} s{h.get('section')}) "
+                       f"integrating for {int((now - since) // 3600)} h: landed but not closed, or stalled on main")
+    return out
+
+
 def judge_alerts(spend_path: Path, now: float) -> list[str]:
     """ALERT when the mechanics judge cannot answer: a paid call's pending marker older than an hour (the judge then
     refuses every paid call; 2026-12-12 22:06 to 2026-12-14 19:30 it did, unseen, because a judge failure falls back
@@ -495,6 +522,13 @@ def main() -> int:
         if line.startswith(("session:", "heartbeat:")) and "alive" not in line:
             print(f"ALERT main run {line.strip()}")
     for a in pin_alerts(ROOT / ".conclave/reviewers.toml", Path.home() / ".codex/config.toml"):
+        print(a)
+    try:
+        import lanes as _lanes_mod
+        _handoffs = _lanes_mod.bus_dir() / "handoffs.json"
+    except Exception:  # noqa: BLE001  fail-direction: no bus directory means no lanes and no handoff alert
+        _handoffs = None
+    for a in handoff_alerts(_handoffs, now) if _handoffs else []:
         print(a)
     for a in judge_alerts(Path.home() / ".conclave" / "mechanics-spend.json", now):
         print(a)
