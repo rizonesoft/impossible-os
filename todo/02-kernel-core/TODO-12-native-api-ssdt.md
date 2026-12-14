@@ -109,6 +109,7 @@ title: "TODO-12 -- Native API Layer (Nt/Zw)"
 | 💎  |  44   | Review follow-up 3: Native signatures of the file services                                         | §43, 05-storage-filesystems/TODO-04 §17 |  [x]   |
 | 💎  |  45   | FAT32 chain trust: one repair rule and checked successors                                          | §44                                     |  [ ]   |
 | 💎  |  46   | FAT32 write-path performance: growth, gaps and first clusters                                      | §45                                     |  [ ]   |
+| 💎  |  47   | Review follow-up 4: Native signatures of the file services -- 6 left when its review chain stopped | §44                                     |  [ ]   |
 
 > 💎 = parity -- Windows NT and Linux both have equivalents for these categories.
 > ⭐ = exclusive -- the ZwXxx privilege layer, the audit hook, SSDT integrity protection, and the IOSB/LastError unified path go beyond what Linux offers.
@@ -2412,7 +2413,7 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [x] Dirty-mount repair can free the original chain after a torn replacement (fixed: fsck keeps lost chains allocated; `test_fat32_fsck_torn_first_cluster_keeps_data` remounts and checks it)
   - P1, plan pass at `3c567700f`, `src/kernel/fs/fat32/fat32_dir.c:1908-1918`
   - Recommendation: Make uncertain replacement recovery durable across remount. Preserve sufficient original-entry and chain information to recover safely, or refuse destructive automatic repair when ownership cannot be established. Add a torn first-cluster regression that remounts and verifies the original data remains recoverable.
-- [x] Fragmented directory walks repeatedly read the same FAT sectors (fixed: eight walk-local FAT sector slots, `fat32_own_fat_entry`; `test_fat32_replace_walk_alternating_fat_sectors`)
+- [x] Fragmented directory walks repeatedly read the same FAT sectors (fixed: a walk-local FAT sector store, `fat32_own_fat_entry`; `test_fat32_replace_walk_alternating_fat_sectors`)
   - P2, plan pass at `3c567700f`, `src/kernel/fs/fat32/fat32_dir.c:1737-1748`
   - Recommendation: Retain previously visited FAT sectors across nonconsecutive references for the duration of the ownership walk. Add an alternating-sector fragmented directory fixture with a fully dirty cache and assert the device-read count against distinct FAT sectors.
 - [x] An ATA write or flush completes only with BSY and DRQ both clear, after the 400 ns settle; ERR or DF still fails at once (`ata_command_result`; stale-DRQ cases in `test_ata_command_result_reads_errors`; round P1)
@@ -2484,6 +2485,35 @@ The performance half of section 44: each item names the redundant FAT lookup or 
 - [ ] A replace frees a large old chain in bounded batches
   - P2, performance pass at `d90986de9`, `src/kernel/fs/fat32/fat32_ops.c:1458-1467`: `fat32_free_chain` and `scache_flush` run under one volume-lock hold, so replacing a large fragmented file stalls every other user of the volume.
   - Release the lock between batches; keep successor checks, pending-reclaim accounting and repair marking; test that a competing metadata operation runs during the reclaim.
+
+---
+
+## 47. Review follow-up 4: Native signatures of the file services
+
+> **Spawned-by:** section 44 (review)
+
+> **User impact:** Recovery can publish FOUND before its allocation is durable, and the other findings below, stay in the shipped code until this section lands.
+
+Section 44 (Review follow-up 3: Native signatures of the file services) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [x] Recovery can publish FOUND before its allocation is durable (fixed at `5df181b4a`: the recovery is removed, lost chains stay allocated, Q151; rebuilt in section 45)
+  - P1, round pass at `95dcb0ab8`, `src/kernel/fs/fat32/fat32_fsck.c:747-769`
+  - Recommendation: Make the recovery directory allocation and initialization durable before publishing its parent entry. Apply the same ordering to directory extensions and repaired chain links. Inject a primary FAT write failure, discard the volume instance and verify a fresh mount can recover the original data.
+- [x] A transient FAT read failure destroys the original recovery chain order (fixed at `5df181b4a`: no recovery rewrites a chain; `test_fat32_fsck_keeps_lost_chains`)
+  - P1, round pass at `95dcb0ab8`, `src/kernel/fs/fat32/fat32_fsck.c:726-735`
+  - Recommendation: Distinguish a failed chain read from a completed traversal and stop salvage before the cycle pass whenever a chain is incomplete. Preserve the repair marker and test a transient reread failure on a nonmonotonic chain across remount.
+- [x] An absent ATA device still satisfies command completion (fixed at `5df181b4a`: done needs DRDY; zero-status cases in `test_ata_command_result_reads_errors`)
+  - P1, round pass at `95dcb0ab8`, `src/kernel/drivers/ata.c:141-148`
+  - Recommendation: Reject an absent-device status before accepting completion. Add status-sequence assertions for zero immediately and zero following BSY or DRQ.
+- [x] A timed-out ATA data phase is handed to the next transaction (fixed at `5df181b4a`: `ata_channel_idle`, one SRST, then refusal)
+  - P2, round pass at `95dcb0ab8`, `src/kernel/drivers/ata.c:429-447`
+  - Recommendation: Require an idle channel before programming another command and put a timed-out transaction through bounded recovery or mark the channel unavailable. Assert that a second transaction cannot program registers while the previous DRQ remains asserted.
+- [x] Incomplete recovery still reports a clean filesystem to callers (fixed at `5df181b4a`: there is no recovery to be incomplete; a kept chain is reported)
+  - P2, round pass at `95dcb0ab8`, `src/kernel/fs/fat32/fat32_fsck.c:919-924`
+  - Recommendation: Propagate a distinct incomplete-recovery result through fsck and mount, retain the dirty indication, and report outstanding recovery accurately while allowing the intended degraded mount. Assert the public dirty result and actual remount behavior.
+- [x] Recovery repeatedly rescans the entire growing directory (fixed at `5df181b4a`: removed; the append cursor is in section 45's recovery item)
+  - P2, round pass at `95dcb0ab8`, `src/kernel/fs/fat32/fat32_write.c:123-135`
+  - Recommendation: Use a recovery-specific append cursor for the newly created directory and its monotonically generated short names. Retain checked allocation and publication ordering. Add a many-orphan fixture with a device-read bound proportional to the recovered entries.
 
 ---
 

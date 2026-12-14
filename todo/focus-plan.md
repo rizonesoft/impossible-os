@@ -46,6 +46,7 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [x]  | `D05 T04 §17` | FAT32 Volume-Lock Hold Time -- No Blocking Disk I/O Under the `cli` `vol->lock` | none  |    50 |
 | [ ]  | `D05 T04 §24` | FAT32 rename recovery when an entry write does not land                         | none  |     3 |
 | [/]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                      | none  |    40 |
+| [ ]  | `D02 T12 §47` | Review follow-up 4: Native signatures of the file services                      | none  |     6 |
 | [ ]  | `D05 T04 §23` | A FAT32 node found by lookup stays that file until the VFS claims it            | none  |     6 |
 | [ ]  | `D02 T12 §45` | FAT32 chain trust: one repair rule and checked successors                       | none  |     5 |
 | [ ]  | `D02 T12 §46` | FAT32 write-path performance: growth, gaps and first clusters                   | none  |    13 |
@@ -227,4 +228,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                              | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                | none  |    13 |
 
-<!-- track: end sha256=b11e874b15462fb322b7f4eb54ce971fc3a2f6db7d5a2cb074f32814ddaa4c7e -->
+<!-- track: end sha256=e560cc6b8698f21d0d2e46a82fc931344cca00a839227da237e5a2e86383aaf0 -->
