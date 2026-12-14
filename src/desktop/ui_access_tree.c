@@ -2103,8 +2103,9 @@ int ui_access_read_text_range(ui_node_id_t node_id,
             uint32_t r;
             const char *src;
 
-            /* Never serve cached inline text after the provider has retired or been removed. */
-            if (!live_provider_found) {
+            /* Never serve cached inline text after provider retirement or while unavailable. */
+            if (!live_provider_found ||
+                (s_uia->nodes[slot].states & UI_STATE_UNAVAILABLE) != 0u) {
                 spin_unlock_irqrestore(&s_uia_lock, flags);
                 return UI_ACCESS_ERR_NOT_FOUND;
             }

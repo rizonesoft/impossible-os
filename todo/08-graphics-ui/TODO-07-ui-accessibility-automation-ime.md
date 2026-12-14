@@ -201,6 +201,10 @@ Create the canonical semantic tree that turns windows and controls into accessib
   - P2, reconciliation pass at `defb7fe60`, `src/desktop/ui_access_tree.c:2114-2119`
   - Resolution: Separated `row_count == 0` (`UI_ACCESS_OK`) from `start_row >= total_rows` (`UI_ACCESS_ERR_NOT_FOUND`) in both `ui_access_read_text_range()` fallback and `term_ui_text_range_provider()`, with boundary tests for `total_rows` and `UINT32_MAX`.
 
+- [/] Unavailable text surfaces still return cached text as current
+  - P2, reconciliation pass at `dc74a513b`, `src/desktop/ui_access_tree.c:2107-2118`
+  - Resolution: `ui_access_read_text_range()` inline fallback now rejects nodes with `UI_STATE_UNAVAILABLE` (`UI_ACCESS_ERR_NOT_FOUND`); extended transient-failure test in `test_ui_access.c` to verify rejection during failure and fresh text after recovery.
+
 ## 2. Provider/Query API, Focus/Hit-Test Lookup, and Accessibility Events
 
 Add the programmatic API that lets screen readers, automation tools, and Win32k consumers query and react to the semantic tree.

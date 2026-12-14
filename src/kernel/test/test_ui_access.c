@@ -904,13 +904,29 @@ static void test_uia_text_surface_provider_and_lifecycle(void)
     } else {
         TEST_ASSERT(0, "get unavailable text surface");
     }
+    {
+        char rbuf[64];
+        uint32_t rlen = 0u, rcr = 0u, rcc = 0u, rtr = 0u;
+        TEST_ASSERT_EQ(ui_access_read_text_range(surf1, 0u, 1u, rbuf, sizeof(rbuf),
+                                                 &rlen, &rcr, &rcc, &rtr),
+                       UI_ACCESS_ERR_NOT_FOUND, "unavailable surface rejects inline range read");
+    }
     ts1.should_fail = 0;
+    ts1.text = "RecoveredPrompt";
     ui_access_rebuild_window(w1);
     if (ui_access_get_node(surf1, &node) == UI_ACCESS_OK) {
         TEST_ASSERT((node.states & UI_STATE_UNAVAILABLE) == 0u, "recovered from unavailable");
         TEST_ASSERT((node.states & UI_STATE_VISIBLE) != 0u, "visible again");
     } else {
         TEST_ASSERT(0, "get recovered text surface");
+    }
+    {
+        char rbuf[64];
+        uint32_t rlen = 0u, rcr = 0u, rcc = 0u, rtr = 0u;
+        TEST_ASSERT_EQ(ui_access_read_text_range(surf1, 0u, 1u, rbuf, sizeof(rbuf),
+                                                 &rlen, &rcr, &rcc, &rtr),
+                       UI_ACCESS_OK, "recovered surface allows inline range read");
+        TEST_ASSERT_EQ(strcmp(rbuf, "RecoveredPrompt"), 0, "recovered range read returns fresh text");
     }
 
     /* Self-replacement inside callback completes without deadlocking and gets a fresh reg_gen ID */
