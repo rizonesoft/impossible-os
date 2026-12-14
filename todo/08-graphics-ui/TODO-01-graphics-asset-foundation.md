@@ -583,6 +583,12 @@ The one check that needs the operator: the pinned CI image (`ghcr.io/rizonesoft/
 
 **Test checkpoint:** `python3 scripts/brand_contract.py --check` exits 0 with the extractor in place, and the §11 mutation suite passes with the whitelist grammar removed. Test on: WSL2 dev host.
 
+> **Notes:**
+> - Replaced C-text parsing in `scripts/brand_contract.py` with 4 compiler-evaluated extractor TUs, Makefile-derived flags, `llvm-objcopy` dumps, and `_Elf64Object` relocation resolution.
+> - Promoted `IRES_MAX_FILE_BYTES`, `IRES_NAME_TABLE_MAX`, and `XCUR_DIST_CUTOFF`; parenthesised `XCUR_TARGET_SIZE` with `BC_CHECK_PAREN` guards; added single-mirror canary and macro-closure checks.
+> - Supervision uses `setpriv` + `unshare` PID namespaces where permitted, falling back cleanly to `process_group=0` (`os.killpg`) in restricted containers where user namespaces are refused.
+> - Updated `scripts/tests/test_brand_contract.py` and `scripts/overnight/tests/test_lane_bus_integrator.py` staged Brand fixtures.
+
 ## 18. Avoid duplicate display writes during drags
 
 > **Spawned-by:** section 1 (review)
