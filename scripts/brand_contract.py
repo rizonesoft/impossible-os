@@ -1148,9 +1148,9 @@ const struct __attribute__((packed)) {
             for m in macros:
                 lines.append(
                     f"_Static_assert(\n"
-                    f'#line 1 "bc_loc_a.c"\n'
+                    f"#line 1\n"
                     f"    ((uint64_t)({m})) ==\n"
-                    f'#line 100000 "bc_loc_b.c"\n'
+                    f"#line 100000\n"
                     f"    ((uint64_t)({m})),\n"
                     f'    "{m} is location- or counter-dependent");'
                 )
