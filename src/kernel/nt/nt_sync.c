@@ -854,47 +854,79 @@ static NTSTATUS nt_wait_lookup_and_pin_handle(HANDLE h, void **out_body,
     return STATUS_SUCCESS;
 }
 
-/* Atomically resolve and pin a signalable operand (event, mutant, semaphore)
- * for NtSignalAndWait, recording it in thr->wait_pinned_objs for cancellation. */
-static NTSTATUS nt_wait_lookup_and_pin_signal(HANDLE h, void **out_body,
-                                              const OBJECT_TYPE **out_type)
+/* Atomically resolve, validate, and pin BOTH signal and wait operands for
+ * NtSignalAndWait inside ONE single local_irq_save() interval so a sibling
+ * cannot close and replace a shared handle between the two lookups. */
+static NTSTATUS nt_wait_lookup_and_pin_signal_and_wait(
+    HANDLE signal_h, HANDLE wait_h,
+    void **out_sig, const OBJECT_TYPE **out_sig_type,
+    void **out_wait, const OBJECT_TYPE **out_wait_type)
 {
     struct task *cur = task_current();
     struct thread *thr = thread_current();
-    HANDLE_TABLE_ENTRY *entry;
-    void *body;
-    const OBJECT_TYPE *type;
+    HANDLE_TABLE_ENTRY *w_entry, *s_entry;
+    void *w_body, *s_body;
+    const OBJECT_TYPE *w_type, *s_type;
     uint64_t pf;
 
-    if (!cur || !out_body || !out_type)
+    if (!cur || !out_sig || !out_sig_type || !out_wait || !out_wait_type)
         return STATUS_INVALID_HANDLE;
 
     pf = local_irq_save();
-    entry = ObpLookupHandle(&cur->handle_table, h);
-    if (!entry || !entry->object) {
+    w_entry = ObpLookupHandle(&cur->handle_table, wait_h);
+    if (!w_entry || !w_entry->object) {
         local_irq_restore(pf);
         return STATUS_INVALID_HANDLE;
     }
-    body = entry->object;
-    type = OB_HEADER_FROM_BODY(body)->type;
-    if (type != ObpEventType && type != ObpMutexType && type != ObpSemaphoreType) {
+    w_body = w_entry->object;
+    w_type = OB_HEADER_FROM_BODY(w_body)->type;
+    if (!wait_body_waitable(w_body, w_type)) {
         local_irq_restore(pf);
         return STATUS_OBJECT_TYPE_MISMATCH;
     }
-    if (ObReferenceObjectSafe(body) != 0) {
+    if (w_type == ObpProcessType) {
+        struct task *pt = ((PROCESS_OBJECT *)w_body)->task;
+        if (!pt || !__atomic_load_n(&pt->published, __ATOMIC_ACQUIRE)) {
+            local_irq_restore(pf);
+            return STATUS_INVALID_HANDLE;
+        }
+    }
+
+    s_entry = ObpLookupHandle(&cur->handle_table, signal_h);
+    if (!s_entry || !s_entry->object) {
+        local_irq_restore(pf);
+        return STATUS_INVALID_HANDLE;
+    }
+    s_body = s_entry->object;
+    s_type = OB_HEADER_FROM_BODY(s_body)->type;
+    if (s_type != ObpEventType && s_type != ObpMutexType && s_type != ObpSemaphoreType) {
+        local_irq_restore(pf);
+        return STATUS_OBJECT_TYPE_MISMATCH;
+    }
+
+    if (ObReferenceObjectSafe(w_body) != 0) {
+        local_irq_restore(pf);
+        return STATUS_INVALID_HANDLE;
+    }
+    if (ObReferenceObjectSafe(s_body) != 0) {
+        ObDereferenceObject(w_body);
         local_irq_restore(pf);
         return STATUS_INVALID_HANDLE;
     }
     if (thr) {
         uint32_t n = __atomic_load_n(&thr->wait_pinned_count, __ATOMIC_ACQUIRE);
-        if (n < 64u) {
-            thr->wait_pinned_objs[n] = body;
-            __atomic_store_n(&thr->wait_pinned_count, n + 1u, __ATOMIC_RELEASE);
+        if (n + 2u <= 64u) {
+            thr->wait_pinned_objs[n]      = w_body;
+            thr->wait_pinned_objs[n + 1u] = s_body;
+            __atomic_store_n(&thr->wait_pinned_count, n + 2u, __ATOMIC_RELEASE);
         }
     }
     local_irq_restore(pf);
-    *out_body = body;
-    *out_type = type;
+
+    *out_wait      = w_body;
+    *out_wait_type = w_type;
+    *out_sig       = s_body;
+    *out_sig_type  = s_type;
     return STATUS_SUCCESS;
 }
 
@@ -1367,19 +1399,14 @@ static NTSTATUS NtSignalAndWait_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     if (!NT_SUCCESS(st))
         return st;
 
-    /* Resolve, validate, and pin BOTH operands atomically BEFORE mutating the
-     * signal object so neither handle-table entry is ever reread and retirement
-     * always discovers both pinned references. */
-    st = nt_wait_lookup_and_pin_handle(wait_h, &wait_body, &wait_type);
+    /* Resolve, validate, and pin BOTH operands inside one single IRQ-masked
+     * table-protection interval BEFORE mutating the signal object. */
+    st = nt_wait_lookup_and_pin_signal_and_wait(signal_h, wait_h,
+                                                &sig_body, &sig_type,
+                                                &wait_body, &wait_type);
     if (!NT_SUCCESS(st))
         return st;
     pins[0] = wait_body;
-
-    st = nt_wait_lookup_and_pin_signal(signal_h, &sig_body, &sig_type);
-    if (!NT_SUCCESS(st)) {
-        nt_wait_release_pins(pins, 1u);
-        return st;
-    }
     pins[1] = sig_body;
 
     if (sig_type == ObpEventType) {

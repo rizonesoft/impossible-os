@@ -96,6 +96,13 @@ void   ObpCancelReservedHandle(HANDLE_TABLE *table, HANDLE handle);
 /* Look up a handle. Returns entry pointer, or NULL if invalid. */
 HANDLE_TABLE_ENTRY *ObpLookupHandle(HANDLE_TABLE *table, HANDLE handle);
 
+/* Synchronized live-entry pin by slot index (for table enumerators such as
+ * ObAreMappedFilesTheSame): validates slot under local_irq_save, verifies
+ * expected_type (if non-NULL), and returns an ObReferenceObjectSafe-pinned
+ * object body (caller must ObDereferenceObject), or NULL. */
+void *ObpPinEntryBySlot(HANDLE_TABLE *table, uint32_t slot,
+                        const struct object_type *expected_type);
+
 /* Inherit handles from parent to child. Copies all entries with
  * OBJ_INHERIT attribute, preserving slot indices (HANDLE values match).
  * Calls ObReferenceObject for each inherited handle.

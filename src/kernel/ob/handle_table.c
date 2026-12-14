@@ -360,31 +360,31 @@ int ObpFreeHandle(HANDLE_TABLE *table, HANDLE handle)
                  hdr->type && hdr->type->name ? hdr->type->name : "?");
         }
 
-        /* Clear the slot atomically under local_irq_save */
+        /* Clear the slot, decrement handle_count, invoke on_close, update
+         * stats, and drop the handle's object reference indivisibly under
+         * local_irq_save so mid-close cancellation can never strand last-close
+         * callbacks (e.g. KILL_ON_JOB_CLOSE or pipe EOF). */
         entry->object = NULL;
         entry->granted_access = 0;
         entry->attributes = 0;
         table->count--;
         if (table->count < table->handle_limit)
             table->quota_warned = 0;
+
+        if (hdr->handle_count > 0)
+            hdr->handle_count--;
+        if (hdr->handle_count == 0 && hdr->type->on_close)
+            hdr->type->on_close(body, 0);
+
+        {
+            OBJECT_TYPE *mtype = ob_type_stats_slot(hdr->type);
+            if (mtype)
+                atomic_sub_fetch_relaxed(&mtype->total_handles, 1);
+        }
+
+        ObDereferenceObject(body);
         local_irq_restore(pf);
     }
-
-    /* Decrement handle count; call on_close if it drops to 0 */
-    if (hdr->handle_count > 0)
-        hdr->handle_count--;
-    if (hdr->handle_count == 0 && hdr->type->on_close)
-        hdr->type->on_close(body, 0);
-
-    /* Per-type handle statistics (relaxed -- diagnostic) */
-    {
-        OBJECT_TYPE *mtype = ob_type_stats_slot(hdr->type);
-        if (mtype)
-            atomic_sub_fetch_relaxed(&mtype->total_handles, 1);
-    }
-
-    /* Drop the reference taken by ObpAllocateHandle */
-    ObDereferenceObject(body);
 
     /* If an on_close callback (e.g. KILL_ON_JOB_CLOSE) scheduled a deferred
      * self-exit, execute it now that handle stats and ObDereferenceObject
@@ -430,6 +430,30 @@ HANDLE_TABLE_ENTRY *ObpLookupHandle(HANDLE_TABLE *table, HANDLE handle)
         return NULL;
 
     return &table->entries[idx];
+}
+
+void *ObpPinEntryBySlot(HANDLE_TABLE *table, uint32_t slot,
+                        const struct object_type *expected_type)
+{
+    uint64_t pf;
+    void *obj = NULL;
+
+    if (!table)
+        return NULL;
+
+    pf = local_irq_save();
+    if (table->entries && slot < table->capacity) {
+        void *cand = table->entries[slot].object;
+        if (cand) {
+            OBJECT_HEADER *hdr = OB_HEADER_FROM_BODY(cand);
+            if ((!expected_type || hdr->type == expected_type) &&
+                ObReferenceObjectSafe(cand) == 0) {
+                obj = cand;
+            }
+        }
+    }
+    local_irq_restore(pf);
+    return obj;
 }
 
 HANDLE ObpReserveHandleSlot(HANDLE_TABLE *table, void *object, uint32_t access)

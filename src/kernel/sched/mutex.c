@@ -47,11 +47,19 @@ static void mutex_overflow_unlink_locked(mutex_t *m, struct thread *thr)
 
 void mutex_detach_thread(mutex_t *m, struct thread *thr)
 {
-    uint64_t rflags;
+    uint64_t rflags, sf;
     uint32_t i;
 
     if (!m || !thr)
         return;
+
+    /* Clear thr->mutex_blocked_on under thr->wait_subs_lock BEFORE releasing
+     * the wait so concurrent PI traversals that pin bm->ob_owner_body under
+     * thr->wait_subs_lock can never dereference a detached/freed mutex. */
+    spin_lock_irqsave(&thr->wait_subs_lock, &sf);
+    if (thr->mutex_blocked_on == m)
+        thr->mutex_blocked_on = (mutex_t *)0;
+    spin_unlock_irqrestore(&thr->wait_subs_lock, sf);
 
     spin_lock_irqsave(&m->guard, &rflags);
     if (thr->mutex_blocked_on == m)
@@ -888,25 +896,47 @@ int mutex_is_locked(mutex_t *m)
     return atomic_read(&m->locked) ? 1 : 0;
 }
 
-/* Iterative full-graph PI propagation worklist bounded by the supported thread
- * population (TASK_MAX * THREAD_MAX = 512). Uses zero recursion, has no
- * arbitrary 8-hop cutoff (closing registration/recompute hop mismatches,
- * overlapping-subscription extension leaks, and converging-graph budget loss),
- * and terminates at fixpoint with a hard 2048-expansion ceiling. */
+/* Two-phase iterative PI propagation over the reachable mutex component:
+ *   Phase 1 (Discover & Strip): collect all reachable mutexes from the start
+ *     set (pinning each ob_owner_body under thr->wait_subs_lock so retired
+ *     mutants can never be dereferenced) and strip their pi_active donations.
+ *     This drops every thread in the component back to base + external
+ *     donations so cyclic dependencies can NEVER sustain a removed source.
+ *   Phase 2 (Monotone Recompute): recompute every mutex in the component to
+ *     fixpoint. Because donations start stripped, effective priorities only
+ *     move monotonically downward (39 -> 0), guaranteeing convergence. */
 #define PI_WALK_SLOTS       (TASK_MAX * THREAD_MAX)
 #define PI_WALK_WORDS       ((PI_WALK_SLOTS + 63u) / 64u)
 #define PI_WALK_MAX_ITERS   2048u
+#define PI_COMP_MAX_MUTEXES 64u
 
 struct pi_worklist {
     uint16_t queue[PI_WALK_SLOTS];
     uint8_t  last_prio[PI_WALK_SLOTS];
     uint64_t visited[PI_WALK_WORDS];
     uint64_t in_queue[PI_WALK_WORDS];
+    mutex_t *comp_m[PI_COMP_MAX_MUTEXES];
+    void    *comp_body[PI_COMP_MAX_MUTEXES];
+    uint32_t comp_count;
     uint32_t head;
     uint32_t tail;
 };
 
 static void pi_wl_init(struct pi_worklist *wl)
+{
+    uint32_t i;
+    wl->head = 0u;
+    wl->tail = 0u;
+    wl->comp_count = 0u;
+    for (i = 0; i < PI_WALK_WORDS; i++) {
+        wl->visited[i]  = 0ULL;
+        wl->in_queue[i] = 0ULL;
+    }
+    for (i = 0; i < PI_WALK_SLOTS; i++)
+        wl->last_prio[i] = 0xFFu;
+}
+
+static void pi_wl_reset_visit(struct pi_worklist *wl)
 {
     uint32_t i;
     wl->head = 0u;
@@ -917,6 +947,19 @@ static void pi_wl_init(struct pi_worklist *wl)
     }
     for (i = 0; i < PI_WALK_SLOTS; i++)
         wl->last_prio[i] = 0xFFu;
+}
+
+static void pi_wl_release_comp(struct pi_worklist *wl)
+{
+    uint32_t i;
+    for (i = 0; i < wl->comp_count; i++) {
+        if (wl->comp_body[i]) {
+            ObDereferenceObject(wl->comp_body[i]);
+            wl->comp_body[i] = (void *)0;
+        }
+        wl->comp_m[i] = (mutex_t *)0;
+    }
+    wl->comp_count = 0u;
 }
 
 static void pi_wl_push_slot(struct pi_worklist *wl, uint32_t pid, uint32_t tid,
@@ -943,8 +986,131 @@ static void pi_wl_push_slot(struct pi_worklist *wl, uint32_t pid, uint32_t tid,
     }
 }
 
+/* Record mutex m (already pinned via body if body != NULL) in wl->comp_m[],
+ * strip any active PI donation so cycles cannot self-sustain, and enqueue its
+ * owner for component discovery. Transfers body's ref to wl if newly added,
+ * or drops body's ref if already present / full. */
+static void pi_discover_and_strip_mutex(mutex_t *m, void *body,
+                                        struct thread *source_thr,
+                                        struct pi_worklist *wl)
+{
+    uint32_t i;
+    uint64_t rflags;
+    uint32_t owner_pid = 0u, owner_tid = 0u;
+    struct task *ot;
+    struct thread *owner_thr = (struct thread *)0;
+    uint8_t owner_eff = (uint8_t)SCHED_PRIO_LEVELS;
+
+    if (!m) {
+        if (body)
+            ObDereferenceObject(body);
+        return;
+    }
+    for (i = 0; i < wl->comp_count; i++) {
+        if (wl->comp_m[i] == m) {
+            if (body)
+                ObDereferenceObject(body);
+            return;
+        }
+    }
+    if (wl->comp_count >= PI_COMP_MAX_MUTEXES) {
+        if (body)
+            ObDereferenceObject(body);
+        return;
+    }
+
+    spin_lock_irqsave(&m->guard, &rflags);
+    if (!atomic_read(&m->locked)) {
+        spin_unlock_irqrestore(&m->guard, rflags);
+        if (body)
+            ObDereferenceObject(body);
+        return;
+    }
+    owner_pid = m->owner_task;
+    owner_tid = m->owner_thread;
+    if (source_thr &&
+        source_thr->parent_task == owner_pid && source_thr->id == owner_tid) {
+        spin_unlock_irqrestore(&m->guard, rflags);
+        if (body)
+            ObDereferenceObject(body);
+        return;
+    }
+    if (m->pi_active) {
+        uint8_t old_prio = m->pi_prio;
+        m->pi_active = 0;
+        m->pi_prio = 0;
+        thread_unboost_sched_priority_local(owner_pid, owner_tid, old_prio);
+    }
+    ot = task_get_by_pid(owner_pid);
+    if (ot && ot->state != TASK_DEAD && owner_tid < ot->num_threads) {
+        owner_thr = &ot->threads[owner_tid];
+        owner_eff = owner_thr->sched_prio;
+    }
+    spin_unlock_irqrestore(&m->guard, rflags);
+
+    wl->comp_m[wl->comp_count]    = m;
+    wl->comp_body[wl->comp_count] = body;
+    wl->comp_count++;
+
+    if (owner_thr && owner_thr != source_thr)
+        pi_wl_push_slot(wl, owner_pid, owner_tid, owner_eff);
+}
+
+/* Safely capture thr->mutex_blocked_on and all thr->wait_subs[] mutexes under
+ * thr->wait_subs_lock (pinning ob_owner_body BEFORE releasing the lock so
+ * concurrent retirement can never free a mutant under our feet). */
+static void pi_expand_thread_discover(struct thread *thr, struct pi_worklist *wl)
+{
+    uint64_t sf;
+    mutex_t *bm = (mutex_t *)0;
+    void *bm_body = (void *)0;
+    uint32_t idx;
+
+    if (!thr)
+        return;
+
+    spin_lock_irqsave(&thr->wait_subs_lock, &sf);
+    bm = thr->mutex_blocked_on;
+    if (bm) {
+        bm_body = bm->ob_owner_body;
+        if (bm_body && ObReferenceObjectSafe(bm_body) != 0) {
+            bm = (mutex_t *)0;
+            bm_body = (void *)0;
+        }
+    }
+    spin_unlock_irqrestore(&thr->wait_subs_lock, sf);
+
+    if (bm)
+        pi_discover_and_strip_mutex(bm, bm_body, thr, wl);
+
+    for (idx = 0; idx < 64u; idx++) {
+        mutex_t *sm = (mutex_t *)0;
+        void *body = (void *)0;
+        int done = 0;
+
+        spin_lock_irqsave(&thr->wait_subs_lock, &sf);
+        if (!thr->wait_subs || idx >= thr->wait_sub_count) {
+            done = 1;
+        } else if (thr->wait_subs[idx].kind == SCHED_WAIT_OBJ_MUTEX &&
+                   thr->wait_subs[idx].obj) {
+            sm = (mutex_t *)thr->wait_subs[idx].obj;
+            body = sm->ob_owner_body;
+            if (body && ObReferenceObjectSafe(body) != 0) {
+                sm = (mutex_t *)0;
+                body = (void *)0;
+            }
+        }
+        spin_unlock_irqrestore(&thr->wait_subs_lock, sf);
+
+        if (done)
+            break;
+        if (sm)
+            pi_discover_and_strip_mutex(sm, body, thr, wl);
+    }
+}
+
 /* Recompute PI on a single mutex cur and enqueue its owner onto wl if its
- * owner has not yet been expanded at its resulting effective priority. */
+ * owner's effective priority changed or has not been expanded yet. */
 static void pi_recompute_one_mutex(mutex_t *cur, struct thread *source_thr,
                                    struct pi_worklist *wl)
 {
@@ -967,8 +1133,6 @@ static void pi_recompute_one_mutex(mutex_t *cur, struct thread *source_thr,
     owner_pid = cur->owner_task;
     owner_tid = cur->owner_thread;
 
-    /* Exclude self-owned recursive dependencies (a thread waiting in WaitAll on
-     * a mutant it already owns cannot donate priority to itself). */
     if (source_thr &&
         source_thr->parent_task == owner_pid && source_thr->id == owner_tid) {
         spin_unlock_irqrestore(&cur->guard, rflags);
@@ -1049,10 +1213,37 @@ static void pi_recompute_one_mutex(mutex_t *cur, struct thread *source_thr,
         pi_wl_push_slot(wl, owner_pid, owner_tid, owner_eff);
 }
 
-static void pi_worklist_drain(struct pi_worklist *wl)
+static void pi_worklist_recompute_all(struct pi_worklist *wl)
 {
-    uint32_t iters = 0u;
+    uint32_t i, iters = 0u;
 
+    /* Phase 1b: finish discovering & stripping all reachable mutexes. */
+    while (wl->head != wl->tail && iters < PI_WALK_MAX_ITERS) {
+        uint32_t slot = wl->queue[wl->head];
+        uint32_t w = slot >> 6u;
+        uint64_t bit = 1ULL << (slot & 63u);
+        uint32_t pid = slot / THREAD_MAX;
+        uint32_t tid = slot % THREAD_MAX;
+        struct task *t;
+
+        wl->head = (wl->head + 1u) % PI_WALK_SLOTS;
+        wl->in_queue[w] &= ~bit;
+        iters++;
+
+        t = task_get_by_pid(pid);
+        if (!t || t->state == TASK_DEAD || tid >= t->num_threads)
+            continue;
+        if (__atomic_load_n(&t->threads[tid].state, __ATOMIC_ACQUIRE) == THREAD_DEAD)
+            continue;
+        pi_expand_thread_discover(&t->threads[tid], wl);
+    }
+
+    /* Phase 2: monotone recompute from base + external donations to fixpoint. */
+    pi_wl_reset_visit(wl);
+    for (i = 0; i < wl->comp_count; i++)
+        pi_recompute_one_mutex(wl->comp_m[i], (struct thread *)0, wl);
+
+    iters = 0u;
     while (wl->head != wl->tail && iters < PI_WALK_MAX_ITERS) {
         uint32_t slot = wl->queue[wl->head];
         uint32_t w = slot >> 6u;
@@ -1061,7 +1252,9 @@ static void pi_worklist_drain(struct pi_worklist *wl)
         uint32_t tid = slot % THREAD_MAX;
         struct task *t;
         struct thread *thr;
-        mutex_t *bm;
+        uint64_t sf;
+        mutex_t *bm = (mutex_t *)0;
+        void *bm_body = (void *)0;
         uint32_t idx;
 
         wl->head = (wl->head + 1u) % PI_WALK_SLOTS;
@@ -1075,18 +1268,24 @@ static void pi_worklist_drain(struct pi_worklist *wl)
         if (__atomic_load_n(&thr->state, __ATOMIC_ACQUIRE) == THREAD_DEAD)
             continue;
 
+        spin_lock_irqsave(&thr->wait_subs_lock, &sf);
         bm = thr->mutex_blocked_on;
         if (bm) {
-            void *body = bm->ob_owner_body;
-            if (!body || ObReferenceObjectSafe(body) == 0) {
-                pi_recompute_one_mutex(bm, thr, wl);
-                if (body)
-                    ObDereferenceObject(body);
+            bm_body = bm->ob_owner_body;
+            if (bm_body && ObReferenceObjectSafe(bm_body) != 0) {
+                bm = (mutex_t *)0;
+                bm_body = (void *)0;
             }
+        }
+        spin_unlock_irqrestore(&thr->wait_subs_lock, sf);
+
+        if (bm) {
+            pi_recompute_one_mutex(bm, thr, wl);
+            if (bm_body)
+                ObDereferenceObject(bm_body);
         }
 
         for (idx = 0; idx < 64u; idx++) {
-            uint64_t sf;
             mutex_t *sm = (mutex_t *)0;
             void *body = (void *)0;
             int done = 0;
@@ -1114,18 +1313,24 @@ static void pi_worklist_drain(struct pi_worklist *wl)
             }
         }
     }
+
+    pi_wl_release_comp(wl);
 }
 
 static void mutex_propagate_pi(mutex_t *start, mutex_t *origin, uint32_t max_hops)
 {
     struct pi_worklist wl;
+    void *body = (void *)0;
     (void)origin;
     (void)max_hops;
     if (!start)
         return;
+    body = start->ob_owner_body;
+    if (body && ObReferenceObjectSafe(body) != 0)
+        return;
     pi_wl_init(&wl);
-    pi_recompute_one_mutex(start, (struct thread *)0, &wl);
-    pi_worklist_drain(&wl);
+    pi_discover_and_strip_mutex(start, body, (struct thread *)0, &wl);
+    pi_worklist_recompute_all(&wl);
 }
 
 void mutex_propagate_thread_pi(struct thread *thr, uint32_t max_depth)
@@ -1135,8 +1340,10 @@ void mutex_propagate_thread_pi(struct thread *thr, uint32_t max_depth)
     if (!thr)
         return;
     pi_wl_init(&wl);
-    pi_wl_push_slot(&wl, thr->parent_task, thr->id, thr->sched_prio);
-    pi_worklist_drain(&wl);
+    /* Expand thr directly first (handles both canonical task threads and
+     * standalone test-fixture threads), then drain the full component. */
+    pi_expand_thread_discover(thr, &wl);
+    pi_worklist_recompute_all(&wl);
 }
 
 void mutex_recompute_pi_depth(mutex_t *m, uint32_t depth)

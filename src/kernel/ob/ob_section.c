@@ -839,24 +839,21 @@ static int section_copy_backing_path(HANDLE_TABLE *ht, uint32_t pid,
                                      uintptr_t addr, char *out, uint32_t cap)
 {
     uint32_t slot;
+    uint32_t table_cap;
 
-    if (!ht || !ht->entries || !out || cap < 2)
+    if (!ht || !out || cap < 2)
         return 0;
 
-    for (slot = 0; slot < ht->capacity; slot++) {
-        HANDLE_TABLE_ENTRY *e = &ht->entries[slot];
-        OBJECT_HEADER *hdr;
-        SECTION_OBJECT *so;
+    table_cap = __atomic_load_n(&ht->capacity, __ATOMIC_ACQUIRE);
+    for (slot = 0; slot < table_cap; slot++) {
+        SECTION_OBJECT *so = (SECTION_OBJECT *)ObpPinEntryBySlot(ht, slot, ObpSectionType);
         uint32_t vi;
         uint64_t irqf;
         int found = 0;
+        int unbacked = 0;
 
-        if (!e->object)
+        if (!so)
             continue;
-        hdr = OB_HEADER_FROM_BODY(e->object);
-        if (hdr->type != ObpSectionType)
-            continue;
-        so = (SECTION_OBJECT *)e->object;
 
         spin_lock_irqsave(&so->lk, &irqf);
         for (vi = 0; vi < SECTION_MAX_VIEWS; vi++) {
@@ -866,8 +863,8 @@ static int section_copy_backing_path(HANDLE_TABLE *ht, uint32_t pid,
                 && so->views[vi].view_bytes > 0) {
                 uint32_t j;
                 if (so->backing_path[0] == '\0') {
-                    spin_unlock_irqrestore(&so->lk, irqf);
-                    return 0;
+                    unbacked = 1;
+                    break;
                 }
                 for (j = 0; j < cap - 1u && so->backing_path[j]; j++)
                     out[j] = so->backing_path[j];
@@ -877,6 +874,9 @@ static int section_copy_backing_path(HANDLE_TABLE *ht, uint32_t pid,
             }
         }
         spin_unlock_irqrestore(&so->lk, irqf);
+        ObDereferenceObject(so);
+        if (unbacked)
+            return 0;
         if (found)
             return 1;
     }
