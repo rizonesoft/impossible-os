@@ -15,6 +15,7 @@
 #include "kernel/time/mono_clock.h"
 #include "kernel/time/timer_resolution.h"
 #include "kernel/timer.h"
+#include "kernel/klog.h"
 #include "font_mgr.h"
 
 /* ---- Shared callback test counters --------------------------------------- */
@@ -415,18 +416,34 @@ static void test_pressure_timer_resolution_resilience(void)
     TEST_ASSERT_EQ(mm_pressure_test_waitq_ticks_for_ms(14ULL), 0ULL,
                    "14 ms sub-tick remainder returns 0 ticks (no overshoot rearm)");
 
-    /* Repeated 64 Hz <-> 65 Hz rate changes across 5+ s of sustained CRITICAL
-     * pressure still qualify CRITICAL without relying on periodic ticks. */
+    /* Reset hysteresis cleanly, then verify 5 s of alternating 64/65 Hz rate
+     * changes qualifies CRITICAL (stays NORMAL before 5th sample, CRITICAL on 5th). */
+    mm_pressure_test_restore(&saved);
+    mm_pressure_test_save_and_reset(&saved);
     mm_pressure_test_set_last_poll_ns(t0);
-    for (i = 1u; i <= MM_PRESSURE_HYSTERESIS_TICKS; i++) {
+    for (i = 1u; i < MM_PRESSURE_HYSTERESIS_TICKS; i++) {
         uint32_t alt_hz = (i & 1u) ? 65u : 64u;
         (void)mm_pressure_timer_step(t0 + (uint64_t)i * MM_PRESSURE_POLL_INTERVAL_NS,
                                      alt_hz, crit_frames, &next_ticks);
     }
+    TEST_ASSERT_EQ((int)mm_pressure_get_level(), (int)MM_PRESSURE_NORMAL,
+                   "4 s of alternating 64/65 Hz polls stays NORMAL before 5th sample");
+    (void)mm_pressure_timer_step(t0 + (uint64_t)MM_PRESSURE_HYSTERESIS_TICKS *
+                                 MM_PRESSURE_POLL_INTERVAL_NS,
+                                 65u, crit_frames, &next_ticks);
     TEST_ASSERT_EQ((int)mm_pressure_get_level(), (int)MM_PRESSURE_CRITICAL,
-                   "5 s of alternating 64/65 Hz rate-change polls qualifies CRITICAL");
+                   "5th alternating 64/65 Hz rate-change poll qualifies CRITICAL");
 
     mm_pressure_test_restore(&saved);
+
+    /* Exercise live mm_pressure_on_timer_rate_change() with zero waiters. */
+    if (mm_pressure_is_ready()) {
+        uint64_t stale_ns = mono_ns();
+        if (stale_ns > 2ULL * MM_PRESSURE_POLL_INTERVAL_NS) {
+            mm_pressure_test_set_last_poll_ns(stale_ns - 2ULL * MM_PRESSURE_POLL_INTERVAL_NS);
+            mm_pressure_on_timer_rate_change();
+        }
+    }
 }
 
 /* ---- Test 7: Isolated PMM-backed glyph LRU cache eviction ---------------- */
@@ -631,6 +648,10 @@ static void test_pressure_blocking_alloc_and_psi(void)
             TEST_ASSERT_EQ(__atomic_load_n(&s_res_after_release, __ATOMIC_ACQUIRE),
                            (uint32_t)TIMER_RES_DEFAULT,
                            "heartbeat returned to TIMER_RES_DEFAULT (64 Hz) after release");
+        } else if (!raised_res) {
+            klog(LOG_INFO, "TEST",
+                 "pressure: 2000->64 Hz slowdown skipped (timer backend refused 2000 Hz, actual=%u)",
+                 (uint64_t)actual_res);
         }
         TEST_ASSERT((t1 - t0) <= 48000000ULL,
                     "40 ms blocked wait across 2000->64 Hz slowdown finished within tight bound");

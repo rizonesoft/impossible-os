@@ -400,6 +400,8 @@ int timer_set_tick_hz(uint32_t new_hz)
     spin_lock_irqsave(&s_timer_mode_lock, &irqf);
     if (g_system_timer == &lapic_driver)
         rc = lapic_timer_set_hz(new_hz);
+    if (rc == 0)
+        mono_clock_pmtmr_sync();
     spin_unlock_irqrestore(&s_timer_mode_lock, irqf);
     if (rc == 0)
         mm_pressure_on_timer_rate_change();

@@ -297,6 +297,16 @@ Poll PMM free-frame count at 1 Hz; broadcast pressure level to registered callba
   - P3, plan pass at `3fa3a573b`, `src/kernel/test/test_pressure.c:564-614`
   - Recommendation: Explicitly report unsupported setup, identify the target waiter by thread and registration generation, verify the release reaches TIMER_RES_DEFAULT and 64 Hz, and measure elapsed time with an independent calibrated counter while exercising the LAPIC fallback.
 
+- [ ] Repeated rate changes can still starve pressure sampling across a PMTMR wrap
+  - P2, plan pass at `6bfe4b27e`, `src/kernel/timer.c:399-405`
+  - Recommendation: Bank the PMTMR epoch with mono_clock_pmtmr_sync() during successful heartbeat reprogramming, before the pressure callback reads time. Exercise repeated pre-expiration changes across multiple 24-bit wraps against an independent elapsed-time reference.
+- [ ] The alternating-rate regression bypasses the mechanism that previously starved sampling
+  - P3, plan pass at `6bfe4b27e`, `src/kernel/test/test_pressure.c:418-427`
+  - Recommendation: Reset hysteresis independently, exercise the actual rate-change path with no waiters and changes faster than the heartbeat period, and verify NORMAL before the fifth qualifying sample and CRITICAL afterward using independently measured time.
+- [ ] The slowdown regression still silently skips the required transition
+  - P3, plan pass at `6bfe4b27e`, `src/kernel/test/test_pressure.c:583-636`
+  - Recommendation: Explicitly report unsupported configurations, require successful setup on a capable BSP, verify the live heartbeat frequencies, and measure the blocked interval with an independent calibrated counter while exercising the LAPIC fallback.
+
 
 ---
 
