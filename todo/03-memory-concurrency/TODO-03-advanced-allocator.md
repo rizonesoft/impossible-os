@@ -346,6 +346,19 @@ Poll PMM free-frame count at 1 Hz; broadcast pressure level to registered callba
   - P3, plan pass at `df0a127f2`, `src/kernel/test/test_pressure.c:475-497`
   - Recommendation: Require successful workqueue admission and verify both actual resolution and system_get_freq() after each set and release. Count complete observed 65-to-64 Hz cycles and explicitly report unsupported or overridden configurations.
 
+- [ ] An SMI after CCR2 can double-count the outgoing period
+  - P2, plan pass at `73d3d3fc5`, `src/kernel/drivers/lapic.c:1469-1489`
+  - Recommendation: Reconcile elapsed time using ordered counter samples that account for observation uncertainty around CCR2 and quiescence. Add a deterministic regression for expiration between CCR2 and TSC1.
+- [ ] Multiple periodic expirations collapse into one accounted tick
+  - P2, plan pass at `73d3d3fc5`, `src/kernel/drivers/lapic.c:1393-1410`
+  - Recommendation: Derive the elapsed whole periods and residual progress from a trustworthy independent delta. Bank missed periods as elapsed time separately from the single pending interrupt that will increment system_get_ticks(). Add a regression spanning at least two expirations.
+- [ ] A transient worker creation failure disables pressure handling for the entire boot
+  - P2, plan pass at `73d3d3fc5`, `src/kernel/mm/pressure.c:933-941`
+  - Recommendation: Arrange a bounded PASSIVE_LEVEL retry through an existing initialization recovery path, with serialized initialization and readiness publication. Test a failed first creation followed by successful recovery and actual notification delivery.
+- [ ] The storm regression can fail before exercising a rate-change cycle
+  - P3, plan pass at `73d3d3fc5`, `src/kernel/test/test_pressure.c:469-509`
+  - Recommendation: Establish the tick and time baselines after probing, synchronize callback admission with the measured interval, and require at least one complete observed cycle before evaluating callback progress.
+
 
 ---
 

@@ -463,14 +463,12 @@ static void test_pressure_timer_resolution_resilience(void)
 
     mm_pressure_test_restore(&saved);
 
-/* Live pre-expiration 64/65 Hz resolution storm WITHOUT voluntary yield:
+    /* Live pre-expiration 64/65 Hz resolution storm WITHOUT voluntary yield:
      * verify LAPIC deadline preservation keeps timer ticks firing and lets
      * sys_wq execute queued callbacks instead of starving indefinitely. */
     if (mm_pressure_is_ready() && sys_wq) {
         uint32_t actual = 0;
-        uint64_t ticks0 = system_get_ticks();
         int has_ind = 0;
-        uint64_t ind0 = test_independent_ns(&has_ind);
         uint32_t iters = 0;
         uint32_t complete_cycles = 0;
         int probe_set_ok = (KeSetTimerResolution(153846u, 1, &actual) == STATUS_SUCCESS &&
@@ -485,12 +483,14 @@ static void test_pressure_timer_resolution_resilience(void)
         }
 
         if (probe_set_ok && probe_rel_ok) {
+            uint64_t ticks0 = system_get_ticks();
+            uint64_t ind0 = test_independent_ns(&has_ind);
             int enq;
             __atomic_store_n(&s_storm_wq_ran, 0u, __ATOMIC_RELEASE);
             enq = workqueue_enqueue(sys_wq, test_storm_wq_cb, (void *)0);
             TEST_ASSERT_EQ(enq, 1, "workqueue admitted storm callback");
             if (enq == 1) {
-                while (!__atomic_load_n(&s_storm_wq_ran, __ATOMIC_ACQUIRE)) {
+                do {
                     int s_ok = (KeSetTimerResolution(153846u, 1, &actual) == STATUS_SUCCESS &&
                                 actual <= 153846u && system_get_freq() >= 65u);
                     int r_ok = (KeSetTimerResolution(153846u, 0, &actual) == STATUS_SUCCESS &&
@@ -498,9 +498,10 @@ static void test_pressure_timer_resolution_resilience(void)
                     if (s_ok && r_ok)
                         complete_cycles++;
                     iters++;
-                    if ((test_independent_ns((int *)0) - ind0) > 250000000ULL || iters > 50000u)
-                        break;
-                }
+                } while ((!__atomic_load_n(&s_storm_wq_ran, __ATOMIC_ACQUIRE) ||
+                          complete_cycles == 0u) &&
+                         (test_independent_ns((int *)0) - ind0) <= 250000000ULL &&
+                         iters <= 50000u);
                 TEST_ASSERT(complete_cycles > 0u,
                             "resolution storm completed real observed 65->64 Hz cycles");
                 TEST_ASSERT_EQ(__atomic_load_n(&s_storm_wq_ran, __ATOMIC_ACQUIRE), 1u,
@@ -520,32 +521,44 @@ static void test_pressure_timer_resolution_resilience(void)
         }
     }
 
-    /* Deterministic LAPIC pre-quiesce snapshot reconciliation regression:
-     * irr1=0, irr2=1, periodic mode, ccr2 <= ccr1 across an SMI lasting longer
-     * than ccr1's remaining countdown must bank BOTH the pending tick AND the
-     * post-reload elapsed fraction (old_icr - ccr2). */
+    /* Deterministic LAPIC elapsed-time reconciliation regressions:
+     * 1) Multi-expiration SMI (2000 Hz = 500 us period, 1300 us elapsed = 2
+     *    expirations + 300 us reload) banks 1 pending tick + 800 us excess.
+     * 2) SMI after CCR2 (ccr1=10, ccr2=5, 515 us elapsed) banks 1 pending tick
+     *    + 15 us excess, never double-counting the outgoing period.
+     * 3) No-TSC fallback (tsc_elapsed_ns=0, irr1=0, irr2=1, ccr2 <= ccr1)
+     *    banks 1 pending tick + 0 excess without double-counting. */
     {
-        extern void lapic_test_reconcile_snapshot(uint32_t old_icr, uint32_t ccr1, int irr1,
-                                                  uint32_t ccr2, int irr2, int was_oneshot,
-                                                  uint64_t snap_ns, uint32_t ticks_per_ms,
-                                                  uint64_t *out_extra_ticks,
-                                                  uint64_t *out_elapsed_counts);
+        extern void lapic_test_reconcile_elapsed(uint32_t old_hz, uint32_t old_icr,
+                                                 uint32_t ccr1, int irr1,
+                                                 uint32_t ccr2, int irr2, int was_oneshot,
+                                                 uint64_t tsc_elapsed_ns, uint32_t ticks_per_ms,
+                                                 uint64_t *out_extra_ticks,
+                                                 uint64_t *out_bank_ns,
+                                                 uint64_t *out_elapsed_counts);
         uint64_t extra = 0ULL;
+        uint64_t bank_ns = 0ULL;
         uint64_t elapsed = 0ULL;
-        /* 2000 Hz at 1000 ticks/ms -> old_icr=500 (500 us). ccr1=400 (400 us left),
-         * SMI lasts 700 us (snap_ns=700000 > ccr1_ns=400000), ccr2=200 (300 us into
-         * reloaded period, with ccr2 <= ccr1). */
-        lapic_test_reconcile_snapshot(500u, 400u, 0, 200u, 1, 0, 700000ULL, 1000u,
-                                      &extra, &elapsed);
-        TEST_ASSERT_EQ(extra, 1ULL, "SMI-reloaded snapshot banks pending tick");
-        TEST_ASSERT_EQ(elapsed, 300ULL,
-                       "SMI-reloaded snapshot preserves post-reload elapsed counts when ccr2 <= ccr1");
 
-        /* Normal post-ccr2 expiration (snap_ns=1000 < ccr1_ns=10000): elapsed=0. */
-        lapic_test_reconcile_snapshot(500u, 10u, 0, 5u, 1, 0, 1000ULL, 1000u,
-                                      &extra, &elapsed);
-        TEST_ASSERT_EQ(extra, 1ULL, "post-ccr2 expiration banks pending tick");
-        TEST_ASSERT_EQ(elapsed, 0ULL, "post-ccr2 expiration does not double-count ccr2");
+        lapic_test_reconcile_elapsed(2000u, 500u, 400u, 0, 200u, 1, 0,
+                                     1300000ULL, 1000u,
+                                     &extra, &bank_ns, &elapsed);
+        TEST_ASSERT_EQ(extra, 1ULL, "multi-expiration SMI banks single pending IRR tick");
+        TEST_ASSERT_EQ(bank_ns, 800000ULL,
+                       "multi-expiration SMI banks missed period + reload progress (800 us)");
+
+        lapic_test_reconcile_elapsed(2000u, 500u, 10u, 0, 5u, 1, 0,
+                                     515000ULL, 1000u,
+                                     &extra, &bank_ns, &elapsed);
+        TEST_ASSERT_EQ(extra, 1ULL, "SMI-after-CCR2 banks single pending IRR tick");
+        TEST_ASSERT_EQ(bank_ns, 15000ULL,
+                       "SMI-after-CCR2 banks only 15 us excess (no outgoing-period double-count)");
+
+        lapic_test_reconcile_elapsed(2000u, 500u, 10u, 0, 5u, 1, 0,
+                                     0ULL, 1000u,
+                                     &extra, &bank_ns, &elapsed);
+        TEST_ASSERT_EQ(extra, 1ULL, "no-TSC post-CCR2 expiration banks pending tick");
+        TEST_ASSERT_EQ(bank_ns, 0ULL, "no-TSC post-CCR2 expiration does not double-count");
     }
 
     /* Missing sys_wq regression (separate from temporary queue saturation):

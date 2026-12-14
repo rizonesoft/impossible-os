@@ -1208,10 +1208,12 @@ timer_driver_t lapic_driver = {
 };
 
 static uint64_t s_lapic_unfired_counts = 0ULL;
+static uint64_t s_lapic_last_tsc = 0ULL;
 
 static uint64_t lapic_timer_handler(struct interrupt_frame *frame)
 {
     __atomic_store_n(&s_lapic_unfired_counts, 0ULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_lapic_last_tsc, lapic_rdtsc(), __ATOMIC_RELEASE);
     lapic_tick_count++;
     timer_tick_callback_fire();
     lapic_eoi();
@@ -1263,6 +1265,7 @@ static uint64_t lapic_timer_handler(struct interrupt_frame *frame)
      * governor will own true one-shot residency when it lands. */
     if (__atomic_exchange_n(&s_oneshot_armed, 0, __ATOMIC_ACQ_REL)) {
         __atomic_store_n(&s_lapic_unfired_counts, 0ULL, __ATOMIC_RELEASE);
+        __atomic_store_n(&s_lapic_last_tsc, lapic_rdtsc(), __ATOMIC_RELEASE);
         /* Preserve a concurrent quiesce's mask bit: an rt_call on
          * another CPU may have masked the LVT after this interrupt was
          * accepted, and the restore must not unmask it into firmware */
@@ -1301,6 +1304,7 @@ void lapic_timer_resume_fixup(void)
     }
     if (__atomic_exchange_n(&s_oneshot_armed, 0, __ATOMIC_ACQ_REL)) {
         __atomic_store_n(&s_lapic_unfired_counts, 0ULL, __ATOMIC_RELEASE);
+        __atomic_store_n(&s_lapic_last_tsc, lapic_rdtsc(), __ATOMIC_RELEASE);
         uint64_t icr64 = (cal_ticks_per_ms > 0 && lapic_timer_hz > 0)
                            ? (uint64_t)cal_ticks_per_ms * 1000ULL
                                  / lapic_timer_hz
@@ -1365,6 +1369,7 @@ void lapic_timer_init(uint32_t hz)
 
     /* Configure LAPIC timer: divide by 1, periodic mode, dedicated vector */
     __atomic_store_n(&s_lapic_unfired_counts, 0ULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_lapic_last_tsc, lapic_rdtsc(), __ATOMIC_RELEASE);
     __atomic_store_n(&s_oneshot_armed, 0, __ATOMIC_RELEASE);
     lapic_write(LAPIC_REG_TIMER_DCR, TIMER_DIV_1);
     lapic_write(LAPIC_REG_LVT_TIMER, LVT_TIMER_PERIODIC | LAPIC_TIMER_VECTOR);
@@ -1377,55 +1382,68 @@ void lapic_timer_init(uint32_t hz)
          (uint64_t)hz);
 }
 
-/* Pure reconciliation of the LAPIC pre-quiesce snapshot (ccr1 -> irr1 ->
- * ccr2 -> ICR=0 -> irr2). Uses snap_ns (independent TSC delta between ccr1
- * and ccr2 when available) to detect a periodic reload across an SMI even
- * when ccr2 <= ccr1. */
-static void lapic_reconcile_snapshot(uint32_t old_icr, uint32_t ccr1, int irr1,
-                                     uint32_t ccr2, int irr2, int was_oneshot,
-                                     uint64_t snap_ns, uint32_t ticks_per_ms,
-                                     uint64_t *out_extra_ticks,
-                                     uint64_t *out_elapsed_counts)
+/* Reconcile elapsed time at heartbeat reprogramming.
+ * Preferred (when tsc_elapsed_ns > 0, derived from invariant/calibrated TSC
+ * anchored at the last tick/rebase):
+ *   - irr_any != 0: one pending interrupt will charge 1 old period when it
+ *     runs; bank any excess (tsc_elapsed_ns - old_period_ns) directly so
+ *     multi-period SMIs and post-reload progress are preserved without
+ *     CCR ambiguity or double-counting.
+ *   - irr_any == 0: convert tsc_elapsed_ns into elapsed_counts for the
+ *     unfired-deadline one-shot accumulator.
+ * Fallback (no calibrated TSC, tsc_elapsed_ns == 0):
+ *   - Use ordered ccr1 -> irr1 -> ccr2 -> ICR=0 -> irr2 snapshot. */
+static void lapic_reconcile_elapsed(uint32_t old_hz, uint32_t old_icr,
+                                    uint32_t ccr1, int irr1,
+                                    uint32_t ccr2, int irr2, int was_oneshot,
+                                    uint64_t tsc_elapsed_ns, uint32_t ticks_per_ms,
+                                    uint64_t *out_extra_ticks,
+                                    uint64_t *out_bank_ns,
+                                    uint64_t *out_elapsed_counts)
 {
     uint64_t extra_ticks = 0ULL;
+    uint64_t bank_ns = 0ULL;
     uint64_t elapsed_counts = 0ULL;
+    int irr_any = (irr1 || irr2) ? 1 : 0;
 
-    if (irr1) {
-        /* Expiration happened before ccr2 was read: ccr2 is unambiguously
-         * in the reloaded period (for periodic mode). */
+    if (tsc_elapsed_ns > 0ULL) {
+        if (irr_any) {
+            uint64_t old_period_ns = (old_hz > 0u) ? (1000000000ULL / (uint64_t)old_hz) : 0ULL;
+            extra_ticks = 1ULL;
+            if (tsc_elapsed_ns > old_period_ns)
+                bank_ns = tsc_elapsed_ns - old_period_ns;
+        } else if (ticks_per_ms > 0u) {
+            elapsed_counts = (tsc_elapsed_ns * (uint64_t)ticks_per_ms) / 1000000ULL;
+        }
+    } else if (irr1) {
         extra_ticks = 1ULL;
-        if (!was_oneshot && old_icr > ccr2)
-            elapsed_counts = (uint64_t)(old_icr - ccr2);
+        if (!was_oneshot && old_icr > ccr2 && ticks_per_ms > 0u)
+            bank_ns = ((uint64_t)(old_icr - ccr2) * 1000000ULL) / (uint64_t)ticks_per_ms;
     } else if (irr2) {
         extra_ticks = 1ULL;
-        if (!was_oneshot && old_icr > ccr2) {
-            int reloaded_before_ccr2 = (ccr2 > ccr1);
-            if (!reloaded_before_ccr2 && snap_ns > 0ULL && ticks_per_ms > 0u) {
-                uint64_t ccr1_ns = ((uint64_t)ccr1 * 1000000ULL) / (uint64_t)ticks_per_ms;
-                if (snap_ns > ccr1_ns)
-                    reloaded_before_ccr2 = 1;
-            }
-            if (reloaded_before_ccr2)
-                elapsed_counts = (uint64_t)(old_icr - ccr2);
-        }
+        if (!was_oneshot && ccr2 > ccr1 && old_icr > ccr2 && ticks_per_ms > 0u)
+            bank_ns = ((uint64_t)(old_icr - ccr2) * 1000000ULL) / (uint64_t)ticks_per_ms;
     } else if (old_icr > ccr2) {
         elapsed_counts = (uint64_t)(old_icr - ccr2);
     }
 
     *out_extra_ticks = extra_ticks;
+    *out_bank_ns = bank_ns;
     *out_elapsed_counts = elapsed_counts;
 }
 
 #ifdef KERNEL_TESTS
-void lapic_test_reconcile_snapshot(uint32_t old_icr, uint32_t ccr1, int irr1,
-                                   uint32_t ccr2, int irr2, int was_oneshot,
-                                   uint64_t snap_ns, uint32_t ticks_per_ms,
-                                   uint64_t *out_extra_ticks,
-                                   uint64_t *out_elapsed_counts)
+void lapic_test_reconcile_elapsed(uint32_t old_hz, uint32_t old_icr,
+                                  uint32_t ccr1, int irr1,
+                                  uint32_t ccr2, int irr2, int was_oneshot,
+                                  uint64_t tsc_elapsed_ns, uint32_t ticks_per_ms,
+                                  uint64_t *out_extra_ticks,
+                                  uint64_t *out_bank_ns,
+                                  uint64_t *out_elapsed_counts)
 {
-    lapic_reconcile_snapshot(old_icr, ccr1, irr1, ccr2, irr2, was_oneshot,
-                             snap_ns, ticks_per_ms,
-                             out_extra_ticks, out_elapsed_counts);
+    lapic_reconcile_elapsed(old_hz, old_icr, ccr1, irr1, ccr2, irr2, was_oneshot,
+                            tsc_elapsed_ns, ticks_per_ms,
+                            out_extra_ticks, out_bank_ns, out_elapsed_counts);
 }
 #endif
 
@@ -1455,9 +1473,9 @@ int lapic_timer_set_hz(uint32_t new_hz)
 
     /* Quiesce the outgoing countdown (Intel SDM Vol 3A 10.5.4: writing ICR=0
      * stops the LAPIC timer immediately) BEFORE sampling post-quiesce IRR and
-     * publishing the new epoch. Two-sample ccr1 -> irr1 -> ccr2 -> ICR=0 ->
-     * irr2 plus independent TSC delta reconciles both pending periodic
-     * expiration and reloaded-period progress even across an SMI. */
+     * publishing the new epoch. Reconcile elapsed time from the calibrated TSC
+     * anchor (s_lapic_last_tsc) when available so multi-period SMIs and
+     * post-reload progress are accounted exactly without CCR ambiguity. */
     {
         extern uint64_t boot_timing_tsc_freq(void);
         uint32_t irr_reg = 0x200u + (((uint32_t)LAPIC_TIMER_VECTOR >> 5) * 0x10u);
@@ -1466,33 +1484,32 @@ int lapic_timer_set_hz(uint32_t new_hz)
         uint32_t mask_bit = cur_lvt & LVT_MASKED;
         int was_oneshot = __atomic_load_n(&s_oneshot_armed, __ATOMIC_ACQUIRE);
         uint32_t old_icr = lapic_read(LAPIC_REG_TIMER_ICR);
-        uint64_t tsc0 = lapic_rdtsc();
         uint32_t ccr1 = lapic_read(LAPIC_REG_TIMER_CCR);
         int irr1 = (lapic_read(irr_reg) & irr_bit) ? 1 : 0;
         uint32_t ccr2 = lapic_read(LAPIC_REG_TIMER_CCR);
-        uint64_t tsc1 = lapic_rdtsc();
+        uint64_t tsc_prev = __atomic_load_n(&s_lapic_last_tsc, __ATOMIC_ACQUIRE);
         uint64_t tsc_freq = boot_timing_tsc_freq();
-        uint64_t snap_ns = 0ULL;
+        uint64_t tsc_now;
+        uint64_t tsc_elapsed_ns = 0ULL;
         int irr2;
         uint64_t elapsed_counts = 0ULL;
         uint64_t extra_ticks = 0ULL;
         uint64_t partial_ns = 0ULL;
 
         lapic_write(LAPIC_REG_TIMER_ICR, 0u);
+        tsc_now = lapic_rdtsc();
         irr2 = (lapic_read(irr_reg) & irr_bit) ? 1 : 0;
+        __atomic_store_n(&s_lapic_last_tsc, tsc_now, __ATOMIC_RELEASE);
 
-        if (tsc_freq > 0ULL && tsc1 > tsc0) {
-            snap_ns = (uint64_t)(((__uint128_t)(tsc1 - tsc0) * 1000000000ULL) / tsc_freq);
+        if (tsc_freq > 0ULL && tsc_prev > 0ULL && tsc_now > tsc_prev) {
+            tsc_elapsed_ns = (uint64_t)(((__uint128_t)(tsc_now - tsc_prev) * 1000000000ULL) / tsc_freq);
         }
 
-        lapic_reconcile_snapshot(old_icr, ccr1, irr1, ccr2, irr2, was_oneshot,
-                                 snap_ns, cal_ticks_per_ms,
-                                 &extra_ticks, &elapsed_counts);
+        lapic_reconcile_elapsed(lapic_timer_hz, old_icr, ccr1, irr1, ccr2, irr2,
+                                was_oneshot, tsc_elapsed_ns, cal_ticks_per_ms,
+                                &extra_ticks, &partial_ns, &elapsed_counts);
 
         if (extra_ticks != 0ULL) {
-            if (elapsed_counts > 0ULL) {
-                partial_ns = (elapsed_counts * 1000000ULL) / (uint64_t)cal_ticks_per_ms;
-            }
             mono_clock_tick_rebase_partial(new_hz, partial_ns, extra_ticks);
             __atomic_store_n(&s_lapic_unfired_counts, 0ULL, __ATOMIC_RELEASE);
             __atomic_store_n(&s_oneshot_armed, 0, __ATOMIC_RELEASE);

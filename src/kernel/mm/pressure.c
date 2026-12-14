@@ -91,6 +91,8 @@ static volatile int              s_current_level = (int)MM_PRESSURE_NORMAL;
 
 /* Lifecycle and async dispatch coalescing flags. */
 static volatile int              s_ready = 0;
+static volatile int              s_init_attempted = 0;
+static volatile int              s_init_busy = 0;
 static volatile int              s_dispatch_queued = 0;
 static volatile int              s_disk_flush_queued = 0;
 
@@ -134,9 +136,10 @@ static volatile uint64_t         s_free_gen = 0;
 
 #ifdef KERNEL_TESTS
 static volatile int              s_test_paused           = 0;
-static volatile int              s_test_fail_enqueue     = 0;
-static volatile int              s_test_hide_sys_wq      = 0;
-static volatile int              s_test_force_miss       = 0;
+static volatile int              s_test_fail_enqueue       = 0;
+static volatile int              s_test_hide_sys_wq        = 0;
+static volatile int              s_test_fail_worker_create = 0;
+static volatile int              s_test_force_miss         = 0;
 static mm_pressure_test_hook_t   s_test_before_wait_hook = (mm_pressure_test_hook_t)0;
 static void                     *s_test_before_wait_ctx  = (void *)0;
 static mm_pressure_test_hook_t   s_test_initial_hook     = (mm_pressure_test_hook_t)0;
@@ -300,6 +303,10 @@ static int mm_pressure_start_fallback_worker(void)
         return 1;
     if (KeGetCurrentIrql() != PASSIVE_LEVEL)
         return 0;
+#ifdef KERNEL_TESTS
+    if (__atomic_load_n(&s_test_fail_worker_create, __ATOMIC_ACQUIRE))
+        return 0;
+#endif
     if (__atomic_exchange_n(&s_worker_started, 1, __ATOMIC_ACQ_REL) == 0) {
         if (kthread_create(mm_pressure_worker_fn, (void *)0, 16384u) < 0) {
             __atomic_store_n(&s_worker_started, 0, __ATOMIC_RELEASE);
@@ -868,12 +875,19 @@ uintptr_t pmm_alloc_frame_wait(uint32_t timeout_ms)
     if (phys)
         return phys;
 
-    /* Non-sleepable contexts, zero budget, or expired entry deadline fail fast. */
+    /* Non-sleepable contexts, zero budget, or expired entry deadline fail fast.
+     * If boot-time mm_pressure_init() failed transiently (s_init_attempted &&
+     * !s_ready), perform one bounded PASSIVE_LEVEL recovery retry here. */
     if (timeout_ms == 0u ||
         KeGetCurrentIrql() != PASSIVE_LEVEL ||
-        !mm_pressure_is_ready() ||
         mono_ns() >= deadline_ns) {
         return 0;
+    }
+    if (!mm_pressure_is_ready()) {
+        if (__atomic_load_n(&s_init_attempted, __ATOMIC_ACQUIRE))
+            mm_pressure_init();
+        if (!mm_pressure_is_ready() || mono_ns() >= deadline_ns)
+            return 0;
     }
 
 #ifdef KERNEL_TESTS
@@ -927,8 +941,18 @@ void mm_pressure_init(void)
 {
     uint64_t first_ticks;
 
+    __atomic_store_n(&s_init_attempted, 1, __ATOMIC_RELEASE);
     if (__atomic_load_n(&s_ready, __ATOMIC_ACQUIRE))
         return;
+
+    /* Serialize concurrent recovery retries so shrinkers, timers, and PSI
+     * instrumentation are registered exactly once. */
+    if (__atomic_exchange_n(&s_init_busy, 1, __ATOMIC_ACQ_REL) != 0)
+        return;
+    if (__atomic_load_n(&s_ready, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&s_init_busy, 0, __ATOMIC_RELEASE);
+        return;
+    }
 
     /* Spawn our dedicated PASSIVE_LEVEL pressure worker kthread before
      * publishing readiness. This avoids any dependency on sys_wq or
@@ -936,7 +960,8 @@ void mm_pressure_init(void)
      * under extreme OOM, leave s_ready=0 so retries stay idempotent. */
     if (!mm_pressure_start_fallback_worker()) {
         klog(LOG_WARN, "MM",
-             "pressure: dedicated worker kthread failed -- remaining unready");
+             "pressure: dedicated worker kthread failed -- remaining unready (will retry)");
+        __atomic_store_n(&s_init_busy, 0, __ATOMIC_RELEASE);
         return;
     }
 
@@ -968,6 +993,7 @@ void mm_pressure_init(void)
     KeSetTimer(&s_poll_timer, system_get_ticks() + first_ticks, &s_poll_dpc);
 
     __atomic_store_n(&s_ready, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_init_busy, 0, __ATOMIC_RELEASE);
     klog(LOG_INFO, "MM",
          "pressure: 4 levels armed (LOW<64M HIGH<16M CRIT<4M, 1 Hz, %u-tick hysteresis)",
          (uint64_t)MM_PRESSURE_HYSTERESIS_TICKS);
@@ -1032,6 +1058,7 @@ void mm_pressure_test_restore(const mm_pressure_test_state_t *saved)
     }
     __atomic_store_n(&s_test_fail_enqueue, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&s_test_hide_sys_wq, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_test_fail_worker_create, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&s_test_paused, 0, __ATOMIC_RELEASE);
 }
 
@@ -1063,6 +1090,11 @@ void mm_pressure_test_fail_enqueue_set(int fail)
 void mm_pressure_test_hide_sys_wq_set(int hide)
 {
     __atomic_store_n(&s_test_hide_sys_wq, hide ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+void mm_pressure_test_fail_worker_create_set(int fail)
+{
+    __atomic_store_n(&s_test_fail_worker_create, fail ? 1 : 0, __ATOMIC_RELEASE);
 }
 
 int mm_pressure_test_start_fallback_worker(void)

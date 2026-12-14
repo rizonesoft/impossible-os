@@ -417,7 +417,9 @@ void mono_clock_tick_rebase_partial(uint32_t new_freq_hz, uint64_t partial_ns,
     s_tick_epoch_ns   += mono_lapic_ticks_to_ns(t - s_tick_epoch_ticks,
                                                 s_tick_epoch_freq);
     if (s_tick_epoch_freq > 0u && partial_ns > 0ULL) {
-        max_partial = 1000000000ULL / (uint64_t)s_tick_epoch_freq;
+        /* Cap at 10 s as a sanity bound while preserving multi-period SMI
+         * elapsed time (e.g. several missed 2000 Hz ticks during a firmware stall). */
+        max_partial = 10000000000ULL;
         if (partial_ns > max_partial)
             partial_ns = max_partial;
         s_tick_epoch_ns += partial_ns;
