@@ -1827,6 +1827,19 @@ class SubreaperShimReaper(unittest.TestCase):
             prefix = bc._pidns_prefix()
         self.assertEqual(prefix[:4], ["/usr/bin/unshare", "--user", "--map-current-user", "--pid"])
 
+        # Tight deadlines below _MIN_LAUNCH_BUDGET_S (e.g. 1ms) are refused before Popen in BOTH
+        # actual bounded runners, keeping real wall-clock elapsed time strictly within the deadline.
+        import time
+        for runner in (bc._run_bounded, bc._run_bounded_bytes):
+            with mock.patch.object(bc, "_PIDNS_PREFIX_CACHE", bc._UNSET), \
+                 mock.patch.object(bc.subprocess, "Popen", side_effect=AssertionError("must not spawn under tight budget")):
+                t0 = time.monotonic()
+                with self.assertRaises(bc.ContractError) as ctx_t:
+                    runner(["true"], timeout=60, deadline=t0 + 0.001, label="tight-1ms")
+                elapsed = time.monotonic() - t0
+            self.assertIn("deadline exceeded", str(ctx_t.exception))
+            self.assertLess(elapsed, 0.001)
+
     def test_mirror_tree_skips_concurrent_workspaces_worktrees_and_enforces_flat_dir_deadline(self):
         from unittest import mock
 

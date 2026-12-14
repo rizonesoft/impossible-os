@@ -594,13 +594,18 @@ def _reap_process_tree(proc: subprocess.Popen, *, deadline: float | None = None)
     _reap_process_trees([proc], timeout=5.0, deadline=deadline)
 
 
+_MIN_LAUNCH_BUDGET_S = 0.05
+
+
 def _spawn_supervised(cmd: list, *, cwd: str | None = None, stdin_pipe: bool = False,
                       text: bool = True, deadline: float | None = None) -> subprocess.Popen:
     """Launch cmd in the enclosing gate's process group under an unprivileged PID-namespace
-    supervisor (unshare --user --map-current-user --pid --fork --kill-child=SIGKILL)."""
+    supervisor (unshare --user --map-current-user --pid --fork --kill-child=SIGKILL).
+    Refuses launches when less than _MIN_LAUNCH_BUDGET_S remains so synchronous fork/exec
+    startup cannot overrun a nearly exhausted caller deadline."""
     prefix = _pidns_prefix()
-    if deadline is not None and time.monotonic() >= deadline:
-        raise ContractError(f"{cmd[0]}: deadline exceeded before launch")
+    if deadline is not None and (deadline - time.monotonic()) < _MIN_LAUNCH_BUDGET_S:
+        raise ContractError(f"{cmd[0]}: extraction deadline exceeded before launch")
     kw = {"text": True, "errors": "replace"} if text else {"text": False}
     return subprocess.Popen(
         [*prefix, *cmd],
