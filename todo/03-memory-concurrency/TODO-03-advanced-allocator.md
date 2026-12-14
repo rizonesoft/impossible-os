@@ -66,7 +66,7 @@ title: "TODO-03 -- Advanced Kernel Allocator"
 
 | Star | Order | Deliverable                                        | Depends On        | Status |
 | ---- | :---: | -------------------------------------------------- | ----------------- | :----: |
-| 💎   |   1   | §1 Growable kernel heap + SMP spinlock             | PMM, VMM          |  [/]   |
+| 💎   |   1   | §1 Growable kernel heap + SMP spinlock             | PMM, VMM          |  [x]   |
 | 💎   |   2   | §2 Memory pressure notifications                   | PMM stats         |  [ ]   |
 | 💎   |   3   | §3 vmalloc                                         | §1, TODO-01 §3    |  [ ]   |
 | 💎   |   4   | §4 SLAB allocator + lock-free per-CPU fast path    | §1                |  [ ]   |
@@ -153,6 +153,15 @@ Replace the fixed 2 MiB first-fit allocator with a growable, SMP-safe heap. Star
 - [x] Growth-count regression silently accepts allocation failure (fixed: fails unless the PMM refused the candidate)
   - P3, reconciliation pass at `e2a9f9032`, `src/kernel/test/test_heap.c:1160-1169`
   - Recommendation: Explicitly skip a confirmed PMM refusal and fail an unexpected allocation failure. Retain the cap assertion and existing-index verification on both paths.
+> **Test runner:** `bash scripts/test.sh SUITE=mm` (heap cases in `test_heap.c`); expected all pass, two documented skips when a fixture is absent.
+> **Notes:**
+> - Shipped: request-sized 256 KiB segments (`kmalloc_with_grow`, growth outside the lock at PASSIVE_LEVEL), small bins plus a Treap for large blocks, per-segment canaries, a by-base segment index for locked lookups.
+> - The cap comes from the boot config (`heap_max_mib`) at `heap_init`, then the registry publishes `HKLM\SYSTEM\Memory\HeapMaxMiB` under its own lock (`reg_publish_heap_policy_locked`).
+> - Growth writes no log line; `heap_get_grow_events()` counts segments. A deferred growth report was tried and removed after three fix rounds (section 16 owns it).
+> - Built by lane-13 (handoff 165a2bb552) and reviewed on main: plan, eleven rounds, three performance passes, completion and reconciliation.
+> - Open review items, the PMM IRQ-off bound and the two-CPU publisher race included, are carried by section 16.
+> **Verified:** 2026-12-14 | commit `c1cab7271` | 35/35 items | build OK | SUITE=all 74152 + 17 user-mode passed, smoke matrix 50/50
+> **Quality reviewed:** 2026-12-14 | Codex 18x (plan, round x11, performance x3, completion, reconciliation x2) | 0H+16M+7L fixed on main (rounds 8-10 resolved by removing the growth report), 38 open items from all passes carried by section 16 | scope: kernel-code-quality
 
 
 ---
@@ -448,6 +457,8 @@ Carries every open item the section 1 reviews found (worker plan passes, main's 
 - [ ] Report heap growth off the allocation path: a high-water mark under the heap lock, logged by a caller-owned `sys_wq` item that never loses, starves or reorders a milestone; test it with a controlled worker (rounds 8-10)
 - [ ] Deliver a growth report posted before `sys_wq` exists once `boot_desktop.c` creates it
 - [ ] Bind a work queue to its worker before the worker can run: `workqueue_create` publishes `worker_pid` after `task_create`, so an early-scheduled worker exits (`workqueue.c`, round 10 P2)
+- [ ] The rollback fixtures assert `heap_get_grow_events()`: no event for a cap rejection, exactly one for a won race whose redundant candidate rolls back (round 11 P3)
+- [ ] The rollback fixtures drop their preliminary PMM availability probes and classify availability from the real candidate attempt (performance 3 P3)
 - [ ] Bound the PMM lock hold on a large contiguous take: the re-check and claim of the whole run run in one IRQ-off hold (`pmm.c`, Q88); claim in bounded pieces or a buddy order so the hold is O(1) in the run length.
   - The search has the same bound: after `PMM_SCAN_RESTARTS` release-churn retries the last search scans the rest of memory in one IRQ-off hold; keep run-availability metadata so an exact failure needs no whole-memory scan.
 - [ ] Close the timed-out-async-worker window: `boot_async_group` proceeds after its 10s timeout while that AP KEEPS RUNNING (`boot_init.c:396-416`), so it can race any later PMM allocation -> XREF: `02-kernel-core/TODO-33 §10`
@@ -526,6 +537,13 @@ Carries every open item the section 1 reviews found (worker plan passes, main's 
 - [ ] Commit: `"mm/heap: growable heap follow-up -- publisher race, PMM bound, boot-cap regression"`
 
 **Test checkpoint:** SUITE=mm passes with the two-CPU publisher test racing both candidates, the injected-refusal rollback cases running without skips, and the boot-cap regression booting a persisted nondefault cap.
+
+- [ ] An unrelated PMM refusal can mask the growth-count regression
+  - P3, reconciliation pass at `c1cab7271`, `src/kernel/test/test_heap.c:1161-1167`
+  - Recommendation: Record the refusal outcome for the specific test allocation using a caller-scoped test hook or result. Exercise an unrelated concurrent refusal and verify that it cannot excuse the tested allocation's failure.
+- [x] The quality stamp understates the findings carried into section 16 (fixed: the stamp counts all 38 open items in section 16)
+  - P3, reconciliation pass at `c1cab7271`, `todo/03-memory-concurrency/TODO-03-advanced-allocator.md:164`
+  - Recommendation: Reconcile the fixed and filed totals against all 17 review outputs, distinguishing findings resolved by removal from outstanding findings. Label any count limited to the newest repair explicitly.
 
 ## OS Comparison
 
