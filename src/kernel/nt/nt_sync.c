@@ -801,16 +801,45 @@ static void wait_commit_abandoned(void *body, const OBJECT_TYPE *type)
  * thr->wait_dpc owned by struct thread (cancelled by sched_thread_retire /
  * sched_task_retire_all on termination). Zero stack timers, zero fixed-size
  * pool exhaustion, zero KeFlushQueuedDpcs() global barrier. */
-/* Atomically pin one object body and record it in thr->wait_pinned_objs with
- * local IRQs masked so cancellation cannot observe an acquired reference that
- * retirement cannot discover. */
-static int nt_wait_pin_one(void *body)
+/* Atomically resolve handle h, validate waitability and published process
+ * state, pin the object body via ObReferenceObjectSafe, and record it in
+ * thr->wait_pinned_objs while local IRQs stay masked. Callers use only the
+ * captured out_body/out_type and never reread handle_table entries. */
+static NTSTATUS nt_wait_lookup_and_pin_handle(HANDLE h, void **out_body,
+                                              const OBJECT_TYPE **out_type)
 {
+    struct task *cur = task_current();
     struct thread *thr = thread_current();
-    uint64_t pf = local_irq_save();
+    HANDLE_TABLE_ENTRY *entry;
+    void *body;
+    const OBJECT_TYPE *type;
+    uint64_t pf;
+
+    if (!cur || !out_body || !out_type)
+        return STATUS_INVALID_HANDLE;
+
+    pf = local_irq_save();
+    entry = ObpLookupHandle(&cur->handle_table, h);
+    if (!entry || !entry->object) {
+        local_irq_restore(pf);
+        return STATUS_INVALID_HANDLE;
+    }
+    body = entry->object;
+    type = OB_HEADER_FROM_BODY(body)->type;
+    if (!wait_body_waitable(body, type)) {
+        local_irq_restore(pf);
+        return STATUS_OBJECT_TYPE_MISMATCH;
+    }
+    if (type == ObpProcessType) {
+        struct task *pt = ((PROCESS_OBJECT *)body)->task;
+        if (!pt || !__atomic_load_n(&pt->published, __ATOMIC_ACQUIRE)) {
+            local_irq_restore(pf);
+            return STATUS_INVALID_HANDLE;
+        }
+    }
     if (ObReferenceObjectSafe(body) != 0) {
         local_irq_restore(pf);
-        return -1;
+        return STATUS_INVALID_HANDLE;
     }
     if (thr) {
         uint32_t n = __atomic_load_n(&thr->wait_pinned_count, __ATOMIC_ACQUIRE);
@@ -820,7 +849,9 @@ static int nt_wait_pin_one(void *body)
         }
     }
     local_irq_restore(pf);
-    return 0;
+    *out_body = body;
+    *out_type = type;
+    return STATUS_SUCCESS;
 }
 
 static void nt_wait_release_pins(void *const *fallback_bodies, uint32_t fallback_count)
@@ -1027,31 +1058,15 @@ static NTSTATUS wait_on_body(void *body, const OBJECT_TYPE *type,
 /* ---- Helper: wait on a single sync object by handle --------------------- */
 static NTSTATUS wait_on_handle(HANDLE handle, uint32_t timeout_ms)
 {
-    HANDLE_TABLE_ENTRY *entry = ObpLookupHandle(
-        &task_current()->handle_table, handle);
-    OBJECT_HEADER *hdr;
-    void *body;
+    void *body = (void *)0;
+    const OBJECT_TYPE *type = (const OBJECT_TYPE *)0;
     NTSTATUS status;
 
-    if (!entry || !entry->object)
-        return STATUS_INVALID_HANDLE;
+    status = nt_wait_lookup_and_pin_handle(handle, &body, &type);
+    if (!NT_SUCCESS(status))
+        return status;
 
-    body = entry->object;
-    hdr = OB_HEADER_FROM_BODY(body);
-
-    if (!wait_body_waitable(body, hdr->type))
-        return STATUS_OBJECT_TYPE_MISMATCH;
-    if (hdr->type == ObpProcessType && !((PROCESS_OBJECT *)body)->task)
-        return STATUS_INVALID_HANDLE;
-
-    /* Pin the body so a concurrent NtClose cannot free it mid-wait
-     * (ObReferenceObjectSafe returns 0 on success, -1 if the object is
-     * already dying). Track the pin in struct thread so remote termination
-     * mid-wait releases it cleanly in sched_thread_retire. */
-    if (nt_wait_pin_one(body) != 0)
-        return STATUS_INVALID_HANDLE;
-
-    status = wait_on_body(body, hdr->type, timeout_ms);
+    status = wait_on_body(body, type, timeout_ms);
     nt_wait_release_pins(&body, 1u);
     return status;
 }
@@ -1137,42 +1152,29 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
     if (!NT_SUCCESS(st))
         return st;
 
-    /* Phase A: resolve every handle once, verify it is waitable, and pin
-     * the body.  WaitAll additionally rejects duplicate objects (two
-     * handles to the same object cannot both be acquired all-or-none). */
+    /* Phase A: resolve, validate, and pin every handle atomically once under
+     * local_irq_save via nt_wait_lookup_and_pin_handle (never rereading
+     * handle_table entries). WaitAll additionally rejects duplicate objects. */
     for (i = 0; i < count; i++) {
-        HANDLE_TABLE_ENTRY *entry = ObpLookupHandle(
-            &task_current()->handle_table, handles[i]);
-        OBJECT_HEADER *hdr;
-        NTSTATUS fail = 0;
+        void *body = (void *)0;
+        const OBJECT_TYPE *type = (const OBJECT_TYPE *)0;
+        NTSTATUS fail = nt_wait_lookup_and_pin_handle(handles[i], &body, &type);
 
-        if (!entry || !entry->object) {
-            fail = STATUS_INVALID_HANDLE;
-        } else {
-            hdr = OB_HEADER_FROM_BODY(entry->object);
-            if (!wait_body_waitable(entry->object, hdr->type)) {
-                fail = STATUS_OBJECT_TYPE_MISMATCH;
-            } else if (hdr->type == ObpProcessType &&
-                       !((PROCESS_OBJECT *)entry->object)->task) {
-                fail = STATUS_INVALID_HANDLE;
-            } else if (wait_type == WaitAll) {
-                uint32_t j;
-                for (j = 0; j < i; j++) {
-                    if (bodies[j] == entry->object) {
-                        fail = STATUS_INVALID_PARAMETER;
-                        break;
-                    }
+        if (NT_SUCCESS(fail) && wait_type == WaitAll) {
+            uint32_t j;
+            for (j = 0; j < i; j++) {
+                if (bodies[j] == body) {
+                    fail = STATUS_INVALID_PARAMETER;
+                    break;
                 }
             }
         }
-        if (!fail && nt_wait_pin_one(entry->object) != 0)
-            fail = STATUS_INVALID_HANDLE;
-        if (fail) {
+        if (!NT_SUCCESS(fail)) {
             nt_wait_release_pins(bodies, i);
             return fail;
         }
-        bodies[i] = entry->object;
-        types[i] = OB_HEADER_FROM_BODY(entry->object)->type;
+        bodies[i] = body;
+        types[i] = type;
     }
 
     /* Phase B: subscribe to all selected objects once so signals wake this
@@ -1320,19 +1322,13 @@ static NTSTATUS NtSignalAndWait_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     if (!NT_SUCCESS(st))
         return st;
 
-    /* Resolve, validate, and pin the WAIT object BEFORE mutating the
-     * signal object, so a failed call has no visible side effects. */
-    wait_entry = ObpLookupHandle(&task_current()->handle_table, wait_h);
-    if (!wait_entry || !wait_entry->object)
-        return STATUS_INVALID_HANDLE;
-    wait_body = wait_entry->object;
-    wait_type = OB_HEADER_FROM_BODY(wait_body)->type;
-    if (!wait_body_waitable(wait_body, wait_type))
-        return STATUS_OBJECT_TYPE_MISMATCH;
-    if (wait_type == ObpProcessType && !((PROCESS_OBJECT *)wait_body)->task)
-        return STATUS_INVALID_HANDLE;
-    if (nt_wait_pin_one(wait_body) != 0)
-        return STATUS_INVALID_HANDLE;
+    /* Resolve, validate, and pin the WAIT object atomically BEFORE mutating
+     * the signal object, so a failed call has no visible side effects and
+     * retirement always discovers the pinned reference. */
+    (void)wait_entry;
+    st = nt_wait_lookup_and_pin_handle(wait_h, &wait_body, &wait_type);
+    if (!NT_SUCCESS(st))
+        return st;
 
     /* Signal the first object */
     sig_entry = ObpLookupHandle(&task_current()->handle_table, signal_h);

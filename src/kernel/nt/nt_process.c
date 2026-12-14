@@ -46,8 +46,11 @@ struct task *nt_resolve_process_handle(HANDLE h)
     entry = ObpLookupHandle(&task_current()->handle_table, h);
     if (entry && entry->object) {
         OBJECT_HEADER *hdr = OB_HEADER_FROM_BODY(entry->object);
-        if (hdr->type == ObpProcessType)
-            return ((PROCESS_OBJECT *)entry->object)->task;
+        if (hdr->type == ObpProcessType) {
+            struct task *pt = ((PROCESS_OBJECT *)entry->object)->task;
+            if (pt && __atomic_load_n(&pt->published, __ATOMIC_ACQUIRE))
+                return pt;
+        }
     }
     return (struct task *)0;
 }
@@ -116,61 +119,53 @@ static NTSTATUS NtCreateProcess_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     if (task_mitigation_get(task_current()) & MIT_NO_CHILD_PROCESS)
         return STATUS_CHILD_PROCESS_BLOCKED;
 
-    /* Per-process syscall filter inheritance. A spawned process is a fresh
-     * image (not a copy of the parent), so inheritance is OPT-IN via the
-     * parent filter's SYSCALL_FILTER_INHERIT flag -- distinct from fork, where
-     * the filter always carries. Pre-clone BEFORE creating the child so an
-     * inheritable sandbox fails CLOSED under memory pressure (return an error)
-     * rather than spawning an unfiltered child. Reading the parent snapshot
-     * locklessly is safe: it is immutable and never freed while the parent
-     * lives. */
+    /* Acquire inherited filter, canonical PROCESS_OBJECT, and a PRIVATE
+     * reserved handle slot indivisibly under local_irq_save and transfer all
+     * three into thread_current()->create_txn before restoring IRQs. The
+     * reserved slot is invisible to ObpLookupHandle/ObpFreeHandle until
+     * task_publish_slot() commits it, so a sibling can never wait on an
+     * unpublished process or close/recycle the slot mid-create. */
     {
+        PROCESS_OBJECT *po = (PROCESS_OBJECT *)0;
+        HANDLE h = INVALID_HANDLE_VALUE;
+        uint64_t prep_irq = local_irq_save();
         struct syscall_filter *pf = __atomic_load_n(
             &task_current()->syscall_filter, __ATOMIC_ACQUIRE);
+
         if (pf && (pf->flags & SYSCALL_FILTER_INHERIT)) {
             inherited_filter = syscall_filter_clone(pf);
-            if (!inherited_filter)
+            if (!inherited_filter) {
+                local_irq_restore(prep_irq);
                 return STATUS_INSUFFICIENT_RESOURCES;
+            }
         }
-    }
-
-    /* Pre-allocate canonical PROCESS_OBJECT and reserve caller handle BEFORE
-     * allocating or publishing any task slot. task_create_nt_process() then
-     * performs all fallible child setup (token, job, quota, stack, unveil
-     * inheritance, handle inheritance, filter attach) privately and only
-     * increments num_tasks on full success -- zero PID exposure on failure. */
-    {
-        PROCESS_OBJECT *po;
-        HANDLE h;
 
         po = (PROCESS_OBJECT *)ob_alloc_object(ObpProcessType);
         if (!po) {
             if (inherited_filter)
                 kfree(inherited_filter);
+            local_irq_restore(prep_irq);
             return STATUS_NO_MEMORY;
         }
         po->task = (struct task *)0;
         po->pid  = 0;
 
-        {
-            uint64_t pf = local_irq_save();
-            h = ObpAllocateHandle(&task_current()->handle_table,
-                                  po, GENERIC_ALL, 0);
-            if (h != INVALID_HANDLE_VALUE)
-                task_create_txn_arm_nt(h, po, inherited_filter);
-            local_irq_restore(pf);
-        }
+        h = ObpReserveHandleSlot(&task_current()->handle_table);
         if (h == INVALID_HANDLE_VALUE) {
             ObDereferenceObject(po);
             if (inherited_filter)
                 kfree(inherited_filter);
+            local_irq_restore(prep_irq);
             return STATUS_NO_MEMORY;
         }
 
-        /* Ownership of h, po (creation ref), and inherited_filter now lives in
-         * thread_current()->create_txn: task_abort_create_txn() unwinds all
-         * three on any failure or mid-create cancellation, and task_publish_slot()
-         * drops the creation ref on success while leaving h open for the caller. */
+        task_create_txn_arm_nt(h, po, inherited_filter);
+        local_irq_restore(prep_irq);
+
+        /* Ownership of reserved slot h, po (creation ref), and inherited_filter
+         * now lives in thread_current()->create_txn: task_abort_create_txn()
+         * unwinds all three on failure/cancellation, and task_publish_slot()
+         * commits h and drops the creation ref indivisibly on success. */
         pid = task_create_nt_process("NtProcess", inherit, po, inherited_filter);
         if (pid < 0)
             return STATUS_INSUFFICIENT_RESOURCES;

@@ -1023,7 +1023,7 @@ void task_abort_create_txn(struct thread *thr)
     if (flt)
         kfree(flt);
     if (caller_handle != INVALID_HANDLE_VALUE && thr->parent_task < TASK_MAX)
-        ObpFreeHandle(&tasks[thr->parent_task].handle_table, caller_handle);
+        ObpCancelReservedHandle(&tasks[thr->parent_task].handle_table, caller_handle);
     if (caller_po)
         ObDereferenceObject(caller_po);
 
@@ -1034,11 +1034,20 @@ void task_abort_create_txn(struct thread *thr)
 static void task_publish_slot(uint32_t pid, uint32_t parent_pid_for_pgid)
 {
     struct thread *cur_thr = thread_current();
+    int32_t commit_h = INVALID_HANDLE_VALUE;
     void *drop_po = (void *)0;
-    uint64_t sf, jf;
+    uint32_t caller_pid = TASK_MAX;
+    uint64_t pub_irq, sf, jf;
+
+    /* Mask local IRQs across publication, reserved-handle commit, and creation
+     * ref drop so cancellation can never orphan caller_po or expose a live
+     * handle before published == 1. */
+    pub_irq = local_irq_save();
     spin_lock_irqsave(&g_task_slot_lock, &sf);
     if (cur_thr) {
+        commit_h = cur_thr->create_txn.caller_handle;
         drop_po = cur_thr->create_txn.caller_po;
+        caller_pid = cur_thr->parent_task;
         cur_thr->create_txn.caller_po = (void *)0;
         cur_thr->create_txn.caller_handle = INVALID_HANDLE_VALUE;
         cur_thr->create_txn.filter = (void *)0;
@@ -1055,8 +1064,12 @@ static void task_publish_slot(uint32_t pid, uint32_t parent_pid_for_pgid)
     __atomic_fetch_add(&g_task_pub_gen, 1ULL, __ATOMIC_RELEASE);
     pgroup_jobctl_unlock(jf);
     spin_unlock_irqrestore(&g_task_slot_lock, sf);
+    if (commit_h != INVALID_HANDLE_VALUE && drop_po && caller_pid < TASK_MAX)
+        ObpCommitReservedHandle(&tasks[caller_pid].handle_table,
+                                commit_h, drop_po, GENERIC_ALL, 0);
     if (drop_po)
         ObDereferenceObject(drop_po);
+    local_irq_restore(pub_irq);
 }
 
 static int task_create_internal(task_entry_t entry, const char *name,
@@ -1071,23 +1084,29 @@ static int task_create_internal(task_entry_t entry, const char *name,
     uint64_t *sp;
     ACCESS_TOKEN *inherited_token = (ACCESS_TOKEN *)0;
 
-    /* Inherit the creating task's primary token before reserving a slot, so
-     * a fail-closed policy miss costs nothing to unwind. */
-    if (task_inherit_primary_token(current_task, &inherited_token) < 0) {
-        klog(LOG_ERROR, "sched",
-             "task_create: primary-token inheritance failed; failing closed");
-        task_abort_create_txn(thread_current());
-        return -1;
-    }
-
-    slot = task_reserve_slot(inherited_token,
-                             nt_opts ? (void *)nt_opts->inherited_filter : (void *)0);
-    if (slot < 0) {
-        klog(LOG_ERROR, "sched", "task_create: max tasks reached");
-        if (inherited_token)
-            PsDereferencePrimaryToken(inherited_token);
-        task_abort_create_txn(thread_current());
-        return -1;
+    /* Inherit the creating task's primary token and reserve the slot with
+     * local IRQs masked so token ownership transfers directly into create_txn. */
+    {
+        uint64_t step_irq = local_irq_save();
+        int tok_rc = task_inherit_primary_token(current_task, &inherited_token);
+        if (tok_rc < 0) {
+            local_irq_restore(step_irq);
+            klog(LOG_ERROR, "sched",
+                 "task_create: primary-token inheritance failed; failing closed");
+            task_abort_create_txn(thread_current());
+            return -1;
+        }
+        slot = task_reserve_slot(inherited_token,
+                                 nt_opts ? (void *)nt_opts->inherited_filter : (void *)0);
+        if (slot < 0) {
+            if (inherited_token)
+                PsDereferencePrimaryToken(inherited_token);
+            local_irq_restore(step_irq);
+            klog(LOG_ERROR, "sched", "task_create: max tasks reached");
+            task_abort_create_txn(thread_current());
+            return -1;
+        }
+        local_irq_restore(step_irq);
     }
     pid = (uint32_t)slot;
 
@@ -2838,50 +2857,47 @@ static int task_fork_held(struct interrupt_frame *frame, const struct vm_space *
      * without leaking those stacks (and never runs an unsandboxed child).
      * Reading the parent snapshot locklessly is safe: it is immutable and
      * never freed while the parent lives. */
+    /* Clone filter, duplicate primary token, and reserve exclusive unpublished
+     * task slot with local IRQs masked so all three transfer directly into
+     * thread_current()->create_txn with zero cancellation leak window. */
     {
+        uint64_t step_irq = local_irq_save();
         struct syscall_filter *pf = __atomic_load_n(
             &tasks[parent_pid_val].syscall_filter, __ATOMIC_ACQUIRE);
+        int slot;
+
         if (pf) {
             inherited_filter = syscall_filter_clone(pf);
             if (!inherited_filter) {
+                local_irq_restore(step_irq);
                 klog(LOG_ERROR, "sched",
                      "task_fork: filter clone failed; failing fork closed");
                 TASK_UTEST_FORK_DONE(parent_pid_val, fork_registered);
                 return -1;
             }
         }
-    }
-
-    /* Primary token: a fork child must start with a deep copy of the parent's
-     * primary token, assigned BEFORE the child is schedulable -- otherwise the
-     * child could run token-less, an authorization hole. Duplicate FIRST (like
-     * the filter clone) so a failure fails the fork CLOSED without leaking the
-     * child stacks. The dup is Ob-allocated with refcount 1, owned by the
-     * child's token slot once assigned; dereferenced on any later failure. A
-     * tokenless parent after SRM init also fails closed (see the helper). */
-    if (task_inherit_primary_token((uint32_t)parent_pid_val, &inherited_token) < 0) {
-        klog(LOG_ERROR, "sched",
-             "task_fork: primary-token inheritance failed; failing fork closed");
-        if (inherited_filter)
-            kfree(inherited_filter);
-        TASK_UTEST_FORK_DONE(parent_pid_val, fork_registered);
-        return -1;
-    }
-
-    /* Reserve exclusive ownership of an unpublished task slot across all
-     * task/fork constructors BEFORE touching tasks[child_pid]. */
-    {
-        int slot = task_reserve_slot(inherited_token, inherited_filter);
+        if (task_inherit_primary_token((uint32_t)parent_pid_val, &inherited_token) < 0) {
+            if (inherited_filter)
+                kfree(inherited_filter);
+            local_irq_restore(step_irq);
+            klog(LOG_ERROR, "sched",
+                 "task_fork: primary-token inheritance failed; failing fork closed");
+            TASK_UTEST_FORK_DONE(parent_pid_val, fork_registered);
+            return -1;
+        }
+        slot = task_reserve_slot(inherited_token, inherited_filter);
         if (slot < 0) {
-            klog(LOG_ERROR, "sched", "task_fork: max tasks reached");
             if (inherited_token)
                 PsDereferencePrimaryToken(inherited_token);
             if (inherited_filter)
                 kfree(inherited_filter);
+            local_irq_restore(step_irq);
+            klog(LOG_ERROR, "sched", "task_fork: max tasks reached");
             TASK_UTEST_FORK_DONE(parent_pid_val, fork_registered);
             return -1;
         }
         child_pid = (uint32_t)slot;
+        local_irq_restore(step_irq);
     }
 
     /* Inherit pledge_mask + a deep copy of the unveil set into the child BEFORE

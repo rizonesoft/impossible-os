@@ -560,57 +560,64 @@ struct sched_wait_sub *sched_wait_sub_acquire(struct thread *thr, uint32_t count
     if (!thr || count == 0u || count > SCHED_WAIT_SUB_MAX_OBJS)
         return (struct sched_wait_sub *)0;
 
-    seq = sched_next_wait_seq();
-    for (i = 0; i < SCHED_WAIT_SUB_POOL_SLOTS; i++) {
-        uint32_t expected = 0u;
-        if (__atomic_compare_exchange_n(&s_wait_sub_pool[i].in_use, &expected, 1u,
-                                        0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
-            s_wait_sub_pool[i].owner = thr;
-            s_wait_sub_pool[i].count = count;
-            subs = s_wait_sub_pool[i].subs;
-            for (j = 0; j < count; j++) {
-                subs[j].next = (struct sched_wait_sub *)0;
-                subs[j].prev = (struct sched_wait_sub *)0;
-                subs[j].thr  = thr;
-                subs[j].obj  = (void *)0;
-                subs[j].kind = SCHED_WAIT_OBJ_NONE;
-                subs[j].wait_seq = seq;
-            }
-            {
-                uint64_t sf;
-                spin_lock_irqsave(&thr->wait_subs_lock, &sf);
-                thr->wait_subs_heap = 0u;
-                thr->wait_subs = subs;
-                __atomic_store_n(&thr->wait_sub_count, count, __ATOMIC_RELEASE);
-                spin_unlock_irqrestore(&thr->wait_subs_lock, sf);
-            }
-            return subs;
-        }
-    }
-
-    /* Overflow past 16 static slots: allocate up to 64*32 = 2048 B (<= 4 KB)
-     * from the kernel heap so the 17th+ concurrent multi-object waiter still
-     * blocks without ever reverting to yield() polling. */
-    subs = (struct sched_wait_sub *)kmalloc((size_t)count * sizeof(*subs));
-    if (!subs)
-        return (struct sched_wait_sub *)0;
-    for (j = 0; j < count; j++) {
-        subs[j].next = (struct sched_wait_sub *)0;
-        subs[j].prev = (struct sched_wait_sub *)0;
-        subs[j].thr  = thr;
-        subs[j].obj  = (void *)0;
-        subs[j].kind = SCHED_WAIT_OBJ_NONE;
-        subs[j].wait_seq = seq;
-    }
     {
-        uint64_t sf;
-        spin_lock_irqsave(&thr->wait_subs_lock, &sf);
-        thr->wait_subs_heap = 1u;
-        thr->wait_subs = subs;
-        __atomic_store_n(&thr->wait_sub_count, count, __ATOMIC_RELEASE);
-        spin_unlock_irqrestore(&thr->wait_subs_lock, sf);
+        uint64_t acq_irq = local_irq_save();
+        seq = sched_next_wait_seq();
+        for (i = 0; i < SCHED_WAIT_SUB_POOL_SLOTS; i++) {
+            uint32_t expected = 0u;
+            if (__atomic_compare_exchange_n(&s_wait_sub_pool[i].in_use, &expected, 1u,
+                                            0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+                s_wait_sub_pool[i].owner = thr;
+                s_wait_sub_pool[i].count = count;
+                subs = s_wait_sub_pool[i].subs;
+                for (j = 0; j < count; j++) {
+                    subs[j].next = (struct sched_wait_sub *)0;
+                    subs[j].prev = (struct sched_wait_sub *)0;
+                    subs[j].thr  = thr;
+                    subs[j].obj  = (void *)0;
+                    subs[j].kind = SCHED_WAIT_OBJ_NONE;
+                    subs[j].wait_seq = seq;
+                }
+                {
+                    uint64_t sf;
+                    spin_lock_irqsave(&thr->wait_subs_lock, &sf);
+                    thr->wait_subs_heap = 0u;
+                    thr->wait_subs = subs;
+                    __atomic_store_n(&thr->wait_sub_count, count, __ATOMIC_RELEASE);
+                    spin_unlock_irqrestore(&thr->wait_subs_lock, sf);
+                }
+                local_irq_restore(acq_irq);
+                return subs;
+            }
+        }
+
+        /* Overflow past 16 static slots: allocate up to 64*32 = 2048 B (<= 4 KB)
+         * from the kernel heap while IRQs stay masked through thr->wait_subs
+         * publication so cancellation can never leak the allocation. */
+        subs = (struct sched_wait_sub *)kmalloc((size_t)count * sizeof(*subs));
+        if (!subs) {
+            local_irq_restore(acq_irq);
+            return (struct sched_wait_sub *)0;
+        }
+        for (j = 0; j < count; j++) {
+            subs[j].next = (struct sched_wait_sub *)0;
+            subs[j].prev = (struct sched_wait_sub *)0;
+            subs[j].thr  = thr;
+            subs[j].obj  = (void *)0;
+            subs[j].kind = SCHED_WAIT_OBJ_NONE;
+            subs[j].wait_seq = seq;
+        }
+        {
+            uint64_t sf;
+            spin_lock_irqsave(&thr->wait_subs_lock, &sf);
+            thr->wait_subs_heap = 1u;
+            thr->wait_subs = subs;
+            __atomic_store_n(&thr->wait_sub_count, count, __ATOMIC_RELEASE);
+            spin_unlock_irqrestore(&thr->wait_subs_lock, sf);
+        }
+        local_irq_restore(acq_irq);
+        return subs;
     }
-    return subs;
 }
 
 void sched_wait_sub_detach_all(struct thread *thr)
