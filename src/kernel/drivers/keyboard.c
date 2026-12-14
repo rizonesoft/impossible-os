@@ -260,7 +260,6 @@ static uint32_t                s_term_damage_gen = 0;
 static uint64_t                s_term_damage_seq = 0;
 static uint64_t                s_term_cleared_seq = 0;
 static uint8_t                 s_console_line_damaged = 0;
-static uint8_t                 s_console_contended_cancel_sent = 0;
 static uint32_t                s_console_damage_gen = 0;
 static uint64_t                s_console_damage_seq = 0;
 static uint64_t                s_console_cleared_seq = 0;
@@ -620,7 +619,6 @@ void input_key_queue_reset(void)
     s_term_damage_seq = 0;
     s_term_cleared_seq = 0;
     s_console_line_damaged = 0;
-    s_console_contended_cancel_sent = 0;
     s_console_damage_gen = 0;
     s_console_damage_seq = 0;
     s_console_cleared_seq = 0;
@@ -1091,6 +1089,17 @@ char keyboard_getchar(void)
     }
 }
 
+int keyboard_console_recovery_pending(void)
+{
+    uint64_t flags;
+    int pending;
+    spin_lock_irqsave(&s_key_evt_lock, &flags);
+    pending = ((int64_t)(s_console_damage_seq - s_console_cleared_seq) > 0 &&
+               s_key_evt_shell_chars > 0u) ? 1 : 0;
+    spin_unlock_irqrestore(&s_key_evt_lock, flags);
+    return pending;
+}
+
 char keyboard_trygetchar(void)
 {
     char c;
@@ -1110,7 +1119,9 @@ char keyboard_trygetchar(void)
      * - After ANY drain outcome (including 0 or -1 when a competing dispatcher
      *   already ran), re-check kb_buffer FIRST so pushed prefix/cancel bytes
      *   are always returned in FIFO order; emit synthetic 0x03 ONLY when
-     *   kb_buffer is empty AND s_key_evt_shell_chars == 0. */
+     *   kb_buffer is empty AND s_key_evt_shell_chars == 0. When contended,
+     *   never emit early 0x03 ahead of queued prefix bytes; callers check
+     *   keyboard_console_recovery_pending() to defer serial fallback. */
     {
         int tried_drain = 0;
         for (;;) {
@@ -1120,7 +1131,6 @@ char keyboard_trygetchar(void)
             if (kb_head != kb_tail) {
                 c = kb_buffer[kb_tail];
                 kb_tail = (kb_tail + 1) % KB_BUFFER_SIZE;
-                s_console_contended_cancel_sent = 0u;
                 spin_unlock(&kb_lock);
                 spin_unlock_irqrestore(&s_key_evt_lock, flags);
                 return c;
@@ -1130,21 +1140,11 @@ char keyboard_trygetchar(void)
                 if (s_key_evt_shell_chars == 0u) {
                     s_console_cleared_seq = s_console_damage_seq;
                     s_console_line_damaged = 0u;
-                    s_console_contended_cancel_sent = 0u;
                     spin_unlock_irqrestore(&s_key_evt_lock, flags);
                     return (char)3;
                 }
-                if (!tried_drain) {
+                if (!tried_drain)
                     need_drain = 1;
-                } else if (!s_console_contended_cancel_sent) {
-                    /* Contended with a preempted dispatcher: cancel the
-                     * already-read prefix in readline() BEFORE returning 0
-                     * to serial fallback, without advancing cleared_seq so
-                     * any in-flight bytes still cancel after they drain. */
-                    s_console_contended_cancel_sent = 1u;
-                    spin_unlock_irqrestore(&s_key_evt_lock, flags);
-                    return (char)3;
-                }
             }
             spin_unlock_irqrestore(&s_key_evt_lock, flags);
             if (!need_drain)
@@ -1167,7 +1167,6 @@ void keyboard_console_clear(void)
     uint64_t flags;
     spin_lock_irqsave(&s_key_evt_lock, &flags);
     s_console_line_damaged = 0u;
-    s_console_contended_cancel_sent = 0u;
     s_console_cleared_seq = s_console_damage_seq;
     spin_unlock_irqrestore(&s_key_evt_lock, flags);
     spin_lock_irqsave(&kb_lock, &flags);

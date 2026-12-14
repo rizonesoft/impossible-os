@@ -345,6 +345,8 @@ Section 2 (Key Event Struct + Dispatch Pipeline) stopped its review chain (the s
 
 - [ ] Drive a 255-character and a longer burst through the real `cmd.exe` and assert one command runs at Enter, and an overflowed line is refused (plan pass on main, 2026-12-14)
 - [ ] Check `task_create(shell_loader_func, "cmd.exe")` failure in `src/kernel/main/boot_desktop.c:1018-1021` and route to `terminal_report_shell_failure(0, ...)` (round pass on main, 2026-12-14; `boot_desktop.c` leased by `lane-11`)
+- [ ] Defer `serial_trygetchar()` in `syscall.c` and `nt_syscall.c` while `keyboard_console_recovery_pending()` is non-zero
+  - `src/kernel/sched/syscall.c:68-70` and `src/kernel/nt/nt_syscall.c:696-697` are leased by `lane-11`; `keyboard_console_recovery_pending()` is already shipped and tested in `keyboard.h`/`keyboard.c`/`test_desktop.c`.
 - [/] Dispatch unlock changes the caller's interrupt state
   - P2, round pass at `3052bfe1a`, `src/desktop/wm.c:982-1000`
   - Recommendation: Use consumer serialization that preserves incoming IF and permits interrupts during dispatch when originally enabled. Ensure preemption cannot strand the owner. Apply the same correction to input_dispatch() and input_set_live_desktop().

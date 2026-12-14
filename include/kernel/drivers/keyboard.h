@@ -45,6 +45,12 @@ char keyboard_getchar(void);
 /* Non-blocking read: returns character or 0 if buffer empty */
 char keyboard_trygetchar(void);
 
+/* Returns 1 if an overflow-damaged console line still has queued prefix or
+ * cancellation bytes waiting for dispatch (e.g. contended dispatcher), so
+ * shared stdin wrappers (syscall.c / nt_syscall.c) can defer serial fallback
+ * until FIFO console recovery completes. IRQ-safe. */
+int keyboard_console_recovery_pending(void);
+
 /* Push a character into the console fallback ring buffer (used by
  * input_dispatch() when no WM window or terminal is open). IRQ-safe.
  * Returns 1 if inserted, 0 if dropped (c == 0 or buffer full). */
