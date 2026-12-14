@@ -526,30 +526,42 @@ def _set_pdeathsig() -> None:
         pass
 
 
-def _proc_descendants(root_pid: int) -> list:
-    """Return all descendant PIDs of root_pid (children, grandchildren, ...) via /proc (raw bytes)."""
+def _proc_descendants(root_pids, *, deadline: float | None = None) -> list:
+    """Return all descendant PIDs of root_pids (single int or iterable of ints) via one shared
+    /proc scan bounded by deadline."""
+    roots = [root_pids] if isinstance(root_pids, int) else list(root_pids)
+    if not roots:
+        return []
     children = {}
+    scanned = 0
     try:
-        for name in os.listdir("/proc"):
-            if not name.isdigit():
-                continue
-            try:
-                stat_b = Path(f"/proc/{name}/stat").read_bytes()
-                rparen = stat_b.rfind(b")")
-                if rparen < 0:
+        with os.scandir("/proc") as it:
+            for entry in it:
+                scanned += 1
+                if deadline is not None and (scanned & 15) == 0 and time.monotonic() >= deadline:
+                    break
+                name = entry.name
+                if not name.isdigit():
                     continue
-                ppid = int(stat_b[rparen + 2:].split()[1])
-                children.setdefault(ppid, []).append(int(name))
-            except (OSError, ValueError, IndexError):
-                continue
+                try:
+                    stat_b = Path(f"/proc/{name}/stat").read_bytes()
+                    rparen = stat_b.rfind(b")")
+                    if rparen < 0:
+                        continue
+                    ppid = int(stat_b[rparen + 2:].split()[1])
+                    children.setdefault(ppid, []).append(int(name))
+                except (OSError, ValueError, IndexError):
+                    continue
     except OSError:
         return []
-    out, stack = [], [root_pid]
+    out, stack, seen = [], list(roots), set(roots)
     while stack:
         cur = stack.pop()
         for child in children.get(cur, ()):
-            out.append(child)
-            stack.append(child)
+            if child not in seen:
+                seen.add(child)
+                out.append(child)
+                stack.append(child)
     return out
 
 
@@ -568,16 +580,20 @@ def _reap_process_trees(procs: list, timeout: float = 5.0, *, deadline: float | 
     now = time.monotonic()
     end = min(now + timeout, deadline) if deadline is not None else (now + timeout)
     phase1_end = now + max(0.0, (end - now) * 0.7)
+    stalled = []
     for proc in live:
         rem = max(0.0, phase1_end - time.monotonic())
         try:
             proc.wait(timeout=rem)
         except subprocess.TimeoutExpired:
-            for pid in reversed(_proc_descendants(proc.pid)):
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError, OSError):
-                    pass
+            stalled.append(proc)
+    if stalled:
+        for pid in reversed(_proc_descendants([p.pid for p in stalled], deadline=end)):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+        for proc in stalled:
             try:
                 os.kill(proc.pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError, OSError):
@@ -678,16 +694,18 @@ def _spawn_supervised(cmd: list, *, cwd: str | None = None, stdin_pipe: bool = F
 
 def _run_bounded_bytes(cmd: list, *, cwd: str | None = None, stdin_bytes: bytes | None = None,
                        timeout: float = 60, deadline: float | None = None, label: str = "") -> tuple:
-    eff = timeout
-    if deadline is not None:
-        rem = deadline - time.monotonic()
-        if rem <= 0:
-            raise ContractError(f"{label or cmd[0]}: deadline exceeded")
-        reap_reserve = min(_REAP_BUDGET_S, rem * 0.25)
-        eff = min(timeout, max(0.0, rem - reap_reserve))
+    if deadline is not None and time.monotonic() >= deadline:
+        raise ContractError(f"{label or cmd[0]}: deadline exceeded")
     proc = _spawn_supervised(cmd, cwd=cwd, stdin_pipe=(stdin_bytes is not None), text=False)
     reaped = False
+    eff = timeout
     try:
+        if deadline is not None:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                raise subprocess.TimeoutExpired(cmd, 0.0)
+            reap_reserve = min(_REAP_BUDGET_S, rem * 0.25)
+            eff = min(timeout, max(0.0, rem - reap_reserve))
         stdout, stderr = proc.communicate(input=stdin_bytes, timeout=eff)
         return proc.returncode, stdout, stderr
     except subprocess.TimeoutExpired:
@@ -701,16 +719,18 @@ def _run_bounded_bytes(cmd: list, *, cwd: str | None = None, stdin_bytes: bytes 
 
 def _run_bounded(cmd: list, *, cwd: str | None = None, stdin_text: str | None = None,
                  timeout: float = 60, deadline: float | None = None, label: str = "") -> tuple:
-    eff = timeout
-    if deadline is not None:
-        rem = deadline - time.monotonic()
-        if rem <= 0:
-            raise ContractError(f"{label or cmd[0]}: extraction deadline exceeded")
-        reap_reserve = min(_REAP_BUDGET_S, rem * 0.25)
-        eff = min(timeout, max(0.0, rem - reap_reserve))
+    if deadline is not None and time.monotonic() >= deadline:
+        raise ContractError(f"{label or cmd[0]}: extraction deadline exceeded")
     proc = _spawn_supervised(cmd, cwd=cwd, stdin_pipe=(stdin_text is not None), text=True)
     reaped = False
+    eff = timeout
     try:
+        if deadline is not None:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                raise subprocess.TimeoutExpired(cmd, 0.0)
+            reap_reserve = min(_REAP_BUDGET_S, rem * 0.25)
+            eff = min(timeout, max(0.0, rem - reap_reserve))
         stdout, stderr = proc.communicate(input=stdin_text, timeout=eff)
         return proc.returncode, stdout, stderr
     except subprocess.TimeoutExpired:

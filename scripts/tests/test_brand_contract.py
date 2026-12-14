@@ -2054,6 +2054,65 @@ class SubreaperShimReaper(unittest.TestCase):
             self.assertLessEqual(sim_r[0], r_budget + 1e-6)
             self.assertTrue(any(sig == __import__("signal").SIGKILL for _, sig in killed_sigs))
 
+            # Delayed spawn (0.12s with 0.20s budget) in BOTH _run_bounded and _run_bounded_bytes
+            # recomputes the communication budget after spawn and stays within the deadline.
+            for runner in (bc._run_bounded, bc._run_bounded_bytes):
+                sim_d = [0.0]
+
+                class DelayedProc:
+                    pid = 424243
+                    stdout = None
+                    stderr = None
+                    returncode = None
+                    def poll(self): return None
+                    def communicate(self, input=None, timeout=None):
+                        if timeout is not None: sim_d[0] += timeout
+                        raise subprocess.TimeoutExpired(["fake"], timeout or 0)
+                    def wait(self, timeout=None):
+                        if timeout is not None: sim_d[0] += timeout
+                        raise subprocess.TimeoutExpired(["fake"], timeout or 0)
+
+                def delayed_spawn2(*_a, **_kw):
+                    sim_d[0] += 0.12
+                    return DelayedProc()
+
+                with mock.patch.object(bc, "_spawn_supervised", side_effect=delayed_spawn2), \
+                     mock.patch.object(bc, "_proc_descendants", return_value=[]), \
+                     mock.patch.object(os, "kill", lambda _p, _s: None), \
+                     mock.patch.object(bc.time, "monotonic", side_effect=lambda: sim_d[0]):
+                    with self.assertRaises(bc.ContractError):
+                        runner(["fake"], timeout=60, deadline=0.20, label="delayed-spawn")
+                self.assertLessEqual(sim_d[0], 0.20 + 1e-6)
+
+            # Multiple stalled supervisors trigger ONE shared /proc traversal (not N), bounded by deadline.
+            sim_m = [0.0]
+            scan_calls = []
+
+            class MultiStalledProc:
+                def __init__(self, pid):
+                    self.pid = pid
+                    self.stdout = None
+                    self.stderr = None
+                    self.returncode = None
+                def poll(self): return None
+                def wait(self, timeout=None):
+                    if timeout is not None: sim_m[0] += timeout
+                    raise subprocess.TimeoutExpired(["fake"], timeout or 0)
+
+            def timed_descendants(pids, *, deadline=None):
+                scan_calls.append((list(pids) if not isinstance(pids, int) else [pids], deadline))
+                sim_m[0] += 0.005
+                return []
+
+            stalled_procs = [MultiStalledProc(5000 + i) for i in range(4)]
+            with mock.patch.object(bc, "_proc_descendants", side_effect=timed_descendants), \
+                 mock.patch.object(os, "kill", lambda _p, _s: None), \
+                 mock.patch.object(bc.time, "monotonic", side_effect=lambda: sim_m[0]):
+                bc._reap_process_trees(stalled_procs, timeout=5.0, deadline=0.05)
+            self.assertEqual(len(scan_calls), 1)
+            self.assertEqual(len(scan_calls[0][0]), 4)
+            self.assertLessEqual(sim_m[0], 0.05 + 1e-6)
+
 
 if __name__ == "__main__":
     unittest.main()
