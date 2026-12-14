@@ -179,7 +179,7 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
 - [/] [plan] Boot backlog bypasses the live interactive reservation
   - P2, plan pass at `456744d6c`, `src/kernel/drivers/keyboard.c:264-290`
   - Recommendation: Provide independent interactive admission capacity across mode transitions, preserving previously accepted shell bytes. Add a takeover regression with a full downstream ring and 512 pending non-live character presses, then require immediate Gallery delivery before a shell read.
-  - Implemented: removing shared-queue backpressure and enforcing admission capacity reservation ensures every `wm_needs_redraw()` drain (which runs BEFORE `wm_handle_mouse()` focus transitions) empties `s_key_evt_ring` cleanly into the 1024-byte downstream rings without starving Gallery across boot takeover or live mode; verified with 1023-byte takeover boundary + independent live Gallery delivery in `test_input_key_event_queue_and_dispatch()`.
+  - Implemented (superseded independent-admission backpressure design): removing shared-queue backpressure and enforcing admission capacity reservation ensures the bounded 512-event `wm_needs_redraw()` drain (which runs BEFORE `wm_handle_mouse()` focus transitions) transfers the initial pre-takeover backlog into the 1024-byte downstream rings so subsequent Gallery input is admitted and delivered independently even with a full 1023-byte terminal ring; verified with 511 occupied downstream bytes + 512 queued shell presses -> compositor drain -> independent Gallery `"go"` delivery -> exact 1023-byte FIFO readback in `test_input_key_event_queue_and_dispatch()`.
 - [/] [plan] Asynchronous reclamation can replay an already applied textbox edit
   - P2, plan pass at `456744d6c`, `src/desktop/wm.c:1059-1081`
   - Implemented: `input_drain_key_events_locked()` pops each event atomically via `input_pop_key_event_targeted()` BEFORE dispatching, eliminating peek-then-consume offset drift and replay under concurrent `input_reclaim_stale_terminal_events()`.
@@ -231,6 +231,19 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
   - P3, reconciliation pass at `47bb8b716`, `include/kernel/input.h:41-63`
   - Recommendation: Document the 512-event queue, 256-event disposable traffic threshold, 1023 usable downstream bytes and every admission rejection condition.
   - Implemented: updated `KEY_EVENT_QUEUE_SIZE` and `input_push_key_event()` contract comments in `include/kernel/input.h:41-66` to document the 512-event queue, 256-event disposable traffic threshold, 1023 usable downstream bytes (`TERM_INPUT_BUF` / `KB_BUFFER_SIZE`), and all admission rejection conditions.
+
+- [/] Physical USB modifier-only reports still bypass combined tracking
+  - P2, reconciliation pass at `c55c07224`, `src/kernel/drivers/xhci_dev.c:1396-1415`
+  - Recommendation: Complete the existing TODO-17 section 7 work to publish per-device modifier changes and release sources on teardown.
+  - Tracked in §6 (`TODO-03` line 292) and owned by `01-boot-platform/TODO-17-xhci-usb-boot.md §7` (outside §2 lease).
+- [/] Repeated shell replacement still exhausts task slots
+  - P2, reconciliation pass at `c55c07224`, `src/kernel/sched/task.c:832-837`
+  - Recommendation: Complete scheduler-owned slot recycling with stable process identity under the existing TODO-06 section 13 obligation.
+  - Tracked in §6 (`TODO-03` line 295) and owned by `03-memory-concurrency/TODO-06-scheduler-enhancement.md §13` (outside §2 lease).
+- [/] Takeover reconciliation overstates the bounded drain guarantee
+  - P3, reconciliation pass at `c55c07224`, `todo/06-desktop-foundation/TODO-03-input-system.md:179-182`
+  - Recommendation: Document the actual bounded-drain guarantee and explicitly supersede the independent-admission requirement. Exercise takeover with 511 occupied downstream bytes and 512 queued shell presses through the compositor ordering, then verify Gallery delivery and exact shell readback.
+  - Implemented: documented the 512-event bounded-drain guarantee and superseded the independent-admission requirement at line 182, and updated the takeover regression in `src/kernel/test/test_desktop.c` to pre-fill 511 downstream bytes + queue 512 shell presses through the compositor drain ordering before verifying independent Gallery `"go"` delivery and exact 1023-byte FIFO readback.
 
 ## 3. Focus Model and Tab Navigation
 Tab key cycles focus between controls within the focused window.
