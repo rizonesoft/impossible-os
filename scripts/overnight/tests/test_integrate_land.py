@@ -58,6 +58,7 @@ def lander(fx, ci):
 @pytest.fixture
 def landing(live, monkeypatch):
     monkeypatch.setattr(integrate, "PUSH_SECS", 60)
+    monkeypatch.setattr(integrate.mechanics, "may_act", lambda use, repo=None: True)
     return live
 
 
@@ -1163,7 +1164,15 @@ def _land_args(fx):
 
 
 def _rec(passes):
-    return {"passes": passes, "counted": 10 if passes else 0, "needed": 10, "disagreements": []}
+    return {
+        "passes": passes,
+        "counted": 10 if passes else 0,
+        "needed": 10,
+        "disagreements": [],
+        "compare_rev": integrate.COMPARE_CACHE_REV,
+        "read_disagreements": [],
+        "landed_with_read": 10 if passes else 0,
+    }
 
 
 def _selects(self, ready):

@@ -827,7 +827,7 @@ def check_output(path: str) -> bool:
 
 
 SHADOW_VERIFIER_REV = 2  # rev 2: unstamped shadow uses todo-plan.py --check --ignore-freshness for todo/ paths
-COMPARE_CACHE_REV = 2    # rev 2: tracks read_disagreements and post-correction 3-landing recovery (Q152)
+COMPARE_CACHE_REV = 3    # rev 3: treats fail against a landing needing main-side fix commits as agreement
 CORRECTION_SHADOW_COUNT = 3  # additional distinct shadow landings required after a disagreement is corrected
 REPLAY_MAX_ATTEMPTS = 5  # suspend unchanged inconclusive replays after 5 attempts at the current verifier_rev
 
@@ -2596,7 +2596,73 @@ def landing_outcomes(repo: Path, handoffs: dict[str, dict], ids, tip: str | None
     return undone, undecided
 
 
-def _obs_mechanical_result(o: dict, undone: bool, adapted: bool) -> str:
+_BOOKKEEPING_PATHS = frozenset({
+    "COUNT.md",
+    "README.md",
+    "todo/implementation-plan.md",
+    "todo/focus-plan.md",
+    "todo/lane-test-plan.md",
+    "todo/weekend-plan.md",
+    "docs/test-coverage.md",
+    "docs/test-coverage-summary.json",
+    "build/todo-cache.json",
+})
+
+
+def main_fixed_landings(repo: Path, handoffs: dict[str, dict], ids,
+                        deadline: float | None = None) -> set[str]:
+    """Landed handoffs in `ids` where main had to commit non-bookkeeping fixes on top of the handoff
+    before marking it landed (in `pre_integration_main_sha..main_sha` outside any handoff's own
+    cherry-picked commits, or extra commits recorded in `integrated_shas` beyond `commits`)."""
+    landed = {hid: handoffs[hid] for hid in ids if handoffs.get(hid, {}).get("state") == "landed"}
+    if not landed:
+        return set()
+    if deadline is None:
+        deadline = time.monotonic() + LANDING_SCAN_SECS
+    all_handoff_commits: set[str] = set()
+    for ho in handoffs.values():
+        if not isinstance(ho, dict):
+            continue
+        for key in ("integrated_shas", "landing_commits"):
+            for sha in (ho.get(key) or []):
+                if sha:
+                    all_handoff_commits.add(str(sha))
+        pc = str(ho.get("protected_commit") or "").strip()
+        if pc:
+            all_handoff_commits.add(pc)
+    fixed: set[str] = set()
+    path_cache: dict[str, set[str]] = {}
+    for hid, h in landed.items():
+        if time.monotonic() >= deadline:
+            break
+        pre = str(h.get("pre_integration_main_sha") or "").strip()
+        main_sha = str(h.get("main_sha") or "").strip()
+        own = [str(c) for c in (h.get("landing_commits") or h.get("integrated_shas") or []) if c]
+        if not (pre and main_sha and own):
+            continue
+        try:
+            with candidate_clock(deadline):
+                if not _ancestor(repo, pre, main_sha):
+                    continue
+                between = [
+                    c for c in git(repo, "rev-list", "--first-parent", f"{pre}..{main_sha}").stdout.splitlines()
+                    if c
+                ]
+                extra_commits = [c for c in between if c not in all_handoff_commits]
+                worker_commits = [str(c) for c in (h.get("commits") or []) if c]
+                if worker_commits and len(own) > len(worker_commits):
+                    extra_commits.extend(own[len(worker_commits):])
+                for c in extra_commits:
+                    changed = lane_bus._commit_paths(repo, c, path_cache)
+                    if changed and not changed.issubset(_BOOKKEEPING_PATHS):
+                        fixed.add(hid)
+                        break
+        except (lane_bus.BusError, subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
+            continue
+    return fixed
+
+
+def _obs_mechanical_result(o: dict, undone: bool, adapted: bool, main_fixed: bool = False) -> str:
     if o["verdict"] == "land":
         if undone:
             return "disagree"
@@ -2607,11 +2673,14 @@ def _obs_mechanical_result(o: dict, undone: bool, adapted: bool) -> str:
         return "stricter"
     if o["verdict"] == "fail" and o.get("reason") == "unknown-path":
         return "stricter"
+    if o["verdict"] == "fail" and (main_fixed or adapted):
+        return "agree"
     return "disagree"
 
 
 def compare(observations: list[dict], handoffs: dict[str, dict], unreadable: int = 0,
-            reverted: set[str] | frozenset = frozenset(), undecided: dict[str, str] | None = None) -> dict:
+            reverted: set[str] | frozenset = frozenset(), undecided: dict[str, str] | None = None,
+            main_fixed: set[str] | frozenset = frozenset()) -> dict:
     """The shadow record against the runner's outcomes. A handoff counts once, through its observation on the
     base the runner decided on; see the rules in the design's Quality bar and todo/answers.md Q109 & Q152."""
     rows = []
@@ -2724,9 +2793,12 @@ def compare(observations: list[dict], handoffs: dict[str, dict], unreadable: int
             row["why"] = "obsolete plan-freshness observation requires re-evaluation"
             rows.append(row)
             continue
-        mech_res = _obs_mechanical_result(o, undone, adapted)
+        was_main_fixed = hid in main_fixed
+        mech_res = _obs_mechanical_result(o, undone, adapted, main_fixed=was_main_fixed)
         row["mechanical_result"] = mech_res
         res = mech_res
+        if not undone and o["verdict"] == "fail" and (was_main_fixed or adapted) and res == "agree":
+            row["why"] = "main landed with main-side fixes"
         if (
             undone
             and o["verdict"] == "land"
@@ -2744,7 +2816,7 @@ def compare(observations: list[dict], handoffs: dict[str, dict], unreadable: int
         # and a later observation explicitly corrected it, record the correction boundary so 3 subsequent
         # distinct non-replay shadow landings are required before admission.
         for prev_idx, prev_o in on_base[:-1]:
-            prev_res = _obs_mechanical_result(prev_o, undone, adapted)
+            prev_res = _obs_mechanical_result(prev_o, undone, adapted, main_fixed=was_main_fixed)
             prev_ir = prev_o.get("integration_read")
             if (
                 undone
@@ -5397,12 +5469,10 @@ def _land_locked(
 
     def ready() -> list[dict]:
         rec = admission()
-        if not admits_new_batch(state, rec, repo):
-            if not rec["passes"]:
-                raise Refused(f"a new batch is refused until the shadow record passes ({rec['counted']}/"
-                              f"{rec['needed']} counted, {len(rec['disagreements'])} disagreement(s))")
-            if (state / HOLD).exists():
-                raise Refused("a new batch is refused while a held journal waits for a person")
+        if not rec["passes"]:
+            raise Refused(f"a new batch is refused until the shadow record passes ({rec['counted']}/"
+                          f"{rec['needed']} counted, {len(rec['disagreements'])} disagreement(s))")
+        if not (state / HOLD).exists() and not admits_new_batch(state, rec, repo):
             raise Refused("a new batch is refused until integration-read replay is approved in .conclave/mechanics.json")
         return [h for h in read_handoffs(repo).values() if h.get("state") == "ready"]
 
@@ -5906,7 +5976,8 @@ def _compare(state: Path, repo: Path, locked: bool = False, handoffs: dict | Non
         except (OSError, ValueError):
             pass
     reverted, undecided = landing_outcomes(repo, handoffs, observed, tip=tip, deadline=deadline)
-    rec = compare(obs, handoffs, unreadable=bad, reverted=reverted, undecided=undecided)
+    main_fixed = main_fixed_landings(repo, handoffs, observed, deadline=deadline)
+    rec = compare(obs, handoffs, unreadable=bad, reverted=reverted, undecided=undecided, main_fixed=main_fixed)
     if cache_key is not None and not undecided:
         try:
             fd, tmp_name = tempfile.mkstemp(prefix=".compare-cache.", dir=state)

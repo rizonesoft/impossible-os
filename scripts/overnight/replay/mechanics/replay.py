@@ -1005,8 +1005,12 @@ def replay_integration_read(
         reverted, undecided = integrate.landing_outcomes(
             root, recorded_handoffs, observed | case_member_ids, tip=tip, deadline=val_deadline,
         )
+        main_fixed = integrate.main_fixed_landings(
+            root, recorded_handoffs, observed | case_member_ids, deadline=val_deadline,
+        )
         shadow_rec = integrate.compare(
             shadow_obs, recorded_handoffs, unreadable=shadow_bad, reverted=reverted, undecided=undecided,
+            main_fixed=main_fixed,
         )
         if not shadow_rec.get("passes") or shadow_rec.get("read_disagreements"):
             return False, {

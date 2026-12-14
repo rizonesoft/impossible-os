@@ -2274,3 +2274,43 @@ def test_a_second_stop_during_cleanup_still_ends_the_group(tmp_path, monkeypatch
     assert time.monotonic() - started < 15                              # not left waiting on the slow child
     assert pidfile.exists() and _gone_soon(int(pidfile.read_text()))
     assert signal.pthread_sigmask(signal.SIG_BLOCK, set()) == set()
+
+
+def test_fail_verdict_matches_landing_that_needed_main_side_fixes(fx):
+    """When shadow fails a raw handoff and main only lands it after adding main-side fix commits
+    on top of the cherry-picked handoff (like b7edb74004), main_fixed_landings detects it and
+    compare() counts the fail verdict as agreement; bookkeeping-only commits and batch neighbors
+    do not mask a real disagreement."""
+    repo = fx["repo"]
+    pre = git(repo, "rev-parse", "main")
+    # Case 1: handoff A cherry-picked cleanly + bookkeeping-only commit (COUNT.md, implementation-plan.md).
+    a_pick = commit(repo, {"src/a.c": "int a(void) { return 1; }\n"}, "integrate A")
+    a_main = commit(repo, {"COUNT.md": "count: 1\n", "todo/implementation-plan.md": "plan\n"}, "todo: sync plan")
+    # Case 2: handoff B cherry-picked + bookkeeping + real main-side code/test fix commit (b7edb74004 shape).
+    pre_b = a_main
+    b_pick = commit(repo, {"src/b.c": "int b(void) { return 2; }\n"}, "integrate B")
+    commit(repo, {"COUNT.md": "count: 2\n"}, "todo: sync plan for B")
+    b_main = commit(repo, {"src/kernel/sched/irql.c": "/* main-side fix */\n"}, "irql: main-side fix")
+    # Case 3: batch neighbors C and D cherry-picked together, no extra main-side fix commits.
+    pre_cd = b_main
+    c_pick = commit(repo, {"src/c.c": "int c(void) { return 3; }\n"}, "integrate C")
+    d_pick = commit(repo, {"src/d.c": "int d(void) { return 4; }\n"}, "integrate D")
+    hos = {
+        "A": _landed(pre, a_main, a_pick),
+        "B": _landed(pre_b, b_main, b_pick),
+        "C": _landed(pre_cd, d_pick, c_pick),
+        "D": _landed(pre_cd, d_pick, d_pick),
+    }
+    fixed = integrate.main_fixed_landings(repo, hos, ["A", "B", "C", "D"])
+    assert fixed == {"B"}
+
+    # Compare: fail on A (no main-side fixes) disagrees; fail on B (main-side fix) agrees.
+    obs_a = {**_obs("A", "fail", reason="check"), "base": pre, "head_sha": hos["A"]["head_sha"]}
+    obs_b = {**_obs("B", "fail", reason="check"), "base": pre_b, "head_sha": hos["B"]["head_sha"]}
+    rec = integrate.compare([obs_a, obs_b], hos, main_fixed=fixed)
+    by_id = {r["handoff"]: r for r in rec["rows"]}
+    assert by_id["A"]["result"] == "disagree"
+    assert by_id["B"]["result"] == "agree"
+    assert by_id["B"]["why"] == "main landed with main-side fixes"
+    assert rec["counted"] == 1
+    assert [r["handoff"] for r in rec["disagreements"]] == ["A"]
