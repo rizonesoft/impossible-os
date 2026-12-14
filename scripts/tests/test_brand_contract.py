@@ -1100,6 +1100,20 @@ class ContractGeneration(unittest.TestCase):
         with self.assertRaises(bc.ContractError) as ctx_usr:
             bc.generate(bc.Tree(self.root, staged=True))
         self.assertIn("build_info.h", str(ctx_usr.exception))
+        helper.write_text("#define BC_HELPER_TARGET 24\n")
+
+        # P2: Relative generated-header probe from tools/irespack.c (e.g. "../include/build_info.h")
+        # must stay inside the real-directory mirror and be refused in both working-tree and --staged modes.
+        pack_orig = (self.root / "tools/irespack.c").read_text()
+        edit(self.root, "tools/irespack.c", "#define IRES_VERSION    1",
+             '#if __has_include("../include/build_info.h")\n#define IRES_VERSION    2\n#else\n#define IRES_VERSION    1\n#endif')
+        refused(self, self.root, "build_info.h")
+        subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True)
+        with self.assertRaises(bc.ContractError) as ctx_rel_pack:
+            bc.generate(bc.Tree(self.root, staged=True))
+        self.assertIn("build_info.h", str(ctx_rel_pack.exception))
+        (self.root / "tools/irespack.c").write_text(pack_orig)
+        subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True)
 
         # P2: Location-sensitive compiler builtins (e.g. __builtin_LINE()) with a bounded range
         # excluding both sampled #line locations must be refused in the reachable macro closure.

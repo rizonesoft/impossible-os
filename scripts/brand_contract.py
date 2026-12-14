@@ -381,35 +381,26 @@ def _clean_compile_flags(raw_flags: list, is_clang: bool, snap: Path, drop_src: 
 
 
 def _mirror_tree(src_root: Path, dst_root: Path, exclude_rels: set[str]) -> None:
-    """Mirror src_root into dst_root using symlinks, excluding exact normalized relative paths
-    in exclude_rels (and skipping .git). Directories that contain no excluded path are symlinked
-    as a single entry so every repository directory (include/, src/, tools/, libs/, user/, etc.)
-    is preserved with minimal filesystem overhead."""
+    """Mirror src_root into dst_root with real directories and file-level symlinks,
+    excluding exact normalized relative paths in exclude_rels (and skipping .git, .claude,
+    and build). Real directory ancestry ensures relative traversal such as
+    __has_include("../include/build_info.h") from tools/ stays inside dst_root."""
     norm_excl = {os.path.normpath(p).lstrip("./") for p in exclude_rels if p}
-    split_dirs: set[str] = set()
-    for rel in norm_excl:
-        parent = Path(rel).parent
-        while str(parent) not in ("", "."):
-            split_dirs.add(parent.as_posix())
-            parent = parent.parent
-
-    def _walk(rel_dir: Path) -> None:
-        cur_src = src_root / rel_dir
-        cur_dst = dst_root / rel_dir
+    skip_top = {".git", ".claude", "build"}
+    dst_root.mkdir(parents=True, exist_ok=True)
+    for dirpath, dirnames, filenames in os.walk(src_root):
+        rel_dir = Path(dirpath).relative_to(src_root)
+        if rel_dir == Path("."):
+            dirnames[:] = [d for d in dirnames if d not in skip_top]
+        cur_dst = dst_root if rel_dir == Path(".") else (dst_root / rel_dir)
         cur_dst.mkdir(parents=True, exist_ok=True)
-        for entry in cur_src.iterdir():
-            if rel_dir == Path(".") and entry.name == ".git":
-                continue
-            rel_path = entry.name if rel_dir == Path(".") else (rel_dir / entry.name).as_posix()
+        for fn in filenames:
+            rel_path = fn if rel_dir == Path(".") else (rel_dir / fn).as_posix()
             if rel_path in norm_excl:
                 continue
-            dst_entry = cur_dst / entry.name
-            if entry.is_dir() and not entry.is_symlink() and rel_path in split_dirs:
-                _walk(Path(rel_path))
-            elif not dst_entry.exists() and not dst_entry.is_symlink():
-                os.symlink(os.path.abspath(entry), dst_entry)
-
-    _walk(Path("."))
+            dst_entry = cur_dst / fn
+            if not dst_entry.exists() and not dst_entry.is_symlink():
+                os.symlink(os.path.abspath(os.path.join(dirpath, fn)), dst_entry)
 
 
 def _build_gen_header_mirrors(snap: Path, work: Path, gen_hdr_rels: list) -> tuple[Path, Path]:
