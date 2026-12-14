@@ -579,12 +579,16 @@ else
   # the "a held lock means something is testing" reasoning above excludes.
   # flock exits 75 when the wait times out, so a timeout stays a skip and a
   # failed suite stays a failure.
+  # The suite gets the QEMU budget CI gives it (TIMEOUT=300 in build.yml's "Run unit
+  # tests"): with the 60 s default a loaded host failed a suite that passed in full,
+  # which CI would not have reported (test_ci_parity_timeout.py holds the two equal).
+  CI_PARITY_TIMEOUT=300
   CI_PARITY_LOCK="${IMPOSSIBLE_OS_POSTCOMMIT_LOCK:-/tmp/impossible-os-postcommit.lock}"
   CI_PARITY_LOCKED=()
   if command -v flock >/dev/null 2>&1; then
     CI_PARITY_LOCKED=(flock -E 75 -w 600 "$CI_PARITY_LOCK")
   fi
-  (cd "$REPO_ROOT" && CI_PARITY=1 bash scripts/hooks/heavy.sh "${CI_PARITY_LOCKED[@]}" \
+  (cd "$REPO_ROOT" && CI_PARITY=1 TIMEOUT="$CI_PARITY_TIMEOUT" bash scripts/hooks/heavy.sh "${CI_PARITY_LOCKED[@]}" \
       bash scripts/test.sh QUIET=1 >/tmp/ci-parity-prepush.log 2>&1)
   CI_PARITY_RC=$?
   if [ "$CI_PARITY_RC" = "0" ]; then
