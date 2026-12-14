@@ -1026,6 +1026,18 @@ class ContractGeneration(unittest.TestCase):
             bc.generate(bc.Tree(self.root, staged=True))
         self.assertIn("build_info.h", str(ctx_st.exception))
 
+        # P2: Stringifying macro argument in __has_include(BC_STR(build_info.h)) must also be
+        # refused in BOTH clean and --staged modes.
+        helper.write_text(
+            "#define BC_STR(x) #x\n"
+            "#if __has_include(BC_STR(build_info.h))\n#define BC_HELPER_TARGET 32\n#else\n#define BC_HELPER_TARGET 24\n#endif\n"
+        )
+        refused(self, self.root, "computed __has_include")
+        subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True)
+        with self.assertRaises(bc.ContractError) as ctx_st2:
+            bc.generate(bc.Tree(self.root, staged=True))
+        self.assertIn("computed __has_include", str(ctx_st2.exception))
+
     def test_tu_cache_reuses_unchanged_tus_and_invalidates_on_edit(self):
         # P2: Unchanged TUs are reused from _TU_EXTRACT_CACHE (0 compiler spawns on repeat),
         # while editing a header invalidates only the affected TU(s).
