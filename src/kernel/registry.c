@@ -2309,12 +2309,20 @@ static reg_value_t *reg_find_value_in_key(reg_key_t *key, const char *name)
  * no HKEY resolution or access check.  The hive restore path holds the real key
  * pointer, not a handle -- casting reg_key_t* to HKEY would misread the key's
  * name bytes as a reg_handle_t and (post-access-enforcement) fail the check. */
+/* Monotonic generation counter for HKLM\SYSTEM\Memory\HeapMaxMiB live updates,
+ * incremented under s_crash_ctrl_sync_lock so concurrent writers publish in
+ * exact serialization order into heap.c. */
+static uint64_t s_heap_max_cfg_gen = 0ULL;
+
 static long reg_set_value_direct(reg_key_t *key, const char *lpValueName,
                                  uint32_t dwType, const uint8_t *lpData,
                                  uint32_t cbData)
 {
     reg_value_t *v;
     const char *vname;
+    int heap_max_changed = 0;
+    uint32_t heap_max_mib_val = 0U;
+    uint64_t heap_max_gen = 0ULL;
 
     if (!key)
         return ERROR_INVALID_HANDLE;
@@ -2355,6 +2363,16 @@ static long reg_set_value_direct(reg_key_t *key, const char *lpValueName,
             (reg_stricmp(vname, "CrashOnCtrlScroll") == 0 ||
              reg_stricmp(vname, "AutoRestart") == 0))
             reg_publish_panic_policy_locked();
+
+        if (reg_root_hklm && key->parent && key->parent->parent == reg_root_hklm &&
+            reg_stricmp(key->parent->name, "SYSTEM") == 0 &&
+            reg_stricmp(key->name, "Memory") == 0 &&
+            reg_stricmp(vname, "HeapMaxMiB") == 0 &&
+            dwType == REG_DWORD && cbData == sizeof(uint32_t) && lpData) {
+            reg_memcpy(&heap_max_mib_val, lpData, sizeof(uint32_t));
+            heap_max_gen = ++s_heap_max_cfg_gen;
+            heap_max_changed = 1;
+        }
         spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
     }
 
@@ -2364,13 +2382,9 @@ static long reg_set_value_direct(reg_key_t *key, const char *lpValueName,
      * RegCopyTree, which both funnel value writes through this chokepoint). */
     reg_dispatch_notify(key, REG_NOTIFY_CHANGE_LAST_SET, lpValueName);
     /* Propagate live HKLM\SYSTEM\Memory\HeapMaxMiB updates to the kernel heap
-     * cap immediately (outside s_crash_ctrl_sync_lock). */
-    if (reg_root_hklm && key->parent && key->parent->parent == reg_root_hklm &&
-        reg_stricmp(key->parent->name, "SYSTEM") == 0 &&
-        reg_stricmp(key->name, "Memory") == 0 &&
-        reg_stricmp(vname, "HeapMaxMiB") == 0) {
-        heap_apply_registry_config();
-    }
+     * cap in exact lock-serialized generation order (outside s_crash_ctrl_sync_lock). */
+    if (heap_max_changed)
+        heap_apply_max_mib_gen(heap_max_mib_val, heap_max_gen);
     return ERROR_SUCCESS;
 }
 

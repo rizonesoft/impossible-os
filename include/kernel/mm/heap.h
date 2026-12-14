@@ -48,9 +48,14 @@ uint32_t heap_get_segment_count(void);
 
 /* Apply configurable maximum heap cap from HKLM\SYSTEM\Memory\HeapMaxMiB,
  * clamped to [1, 256] MiB and never below current total_heap_size. Called
- * after registry_populate_defaults() and automatically on live updates to
- * HKLM\SYSTEM\Memory\HeapMaxMiB via registry.c. */
+ * after registry_populate_defaults() during boot. */
 void heap_apply_registry_config(void);
+
+/* Generation-ordered live update of the heap max cap from registry.c.
+ * Clamps mib to [1, 256] MiB (>= total_heap_size) and ignores stale
+ * generations (gen <= last applied generation) so concurrent registry
+ * writers can never leave an obsolete cap installed. */
+void heap_apply_max_mib_gen(uint32_t mib, uint64_t gen);
 
 /* Returns 1 if `ptr` is inside the kmalloc heap range, 0 if it is
  * elsewhere (likely a PMM pointer or NULL). Cheap 2-comparison check.
@@ -131,8 +136,11 @@ uint32_t kmalloc_fail_fired_counter(void);
 uint64_t heap_test_set_max(uint64_t new_max_bytes);
 int      heap_test_verify_all_canaries(void);
 int      heap_test_same_segment(const void *a, const void *b);
+uint64_t heap_test_segment_size_of(const void *ptr);
 int      heap_test_check_corrupted_canary(void);
 uint64_t heap_test_segment_overhead(uint64_t raw_pages);
 uint64_t heap_test_largest_free_block(void);
+uint64_t heap_test_get_applied_gen(void);
+void     heap_test_set_applied_gen(uint64_t gen);
 void     heap_test_set_grow_hook(void (*fn)(void *ctx), void *ctx);
 #endif /* KERNEL_TESTS */

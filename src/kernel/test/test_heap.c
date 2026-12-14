@@ -439,78 +439,78 @@ static void test_heap_redzone_exact_fit(void)
     kfree(p2);
 }
 
-/* Test: on-demand dynamic growth into new 256 KiB segments, heap_owns across
- * segments, segment isolation on free, and intact trailing canaries. */
+/* Test: on-demand dynamic growth into a new segment regardless of prior
+ * free-list layout, heap_owns across segments, and intact trailing canaries. */
 static void test_heap_dynamic_growth_and_isolation(void)
 {
-    void *ptrs[32];
-    uint32_t n = 0;
     uint32_t segs_before = heap_get_segment_count();
     uint64_t total_before = heap_get_total();
-    uint32_t owns_ok = 1;
-    uint32_t i;
+    uint64_t largest = heap_test_largest_free_block();
+    /* Requesting at least `largest` requires align16(req + REDZONE_BYTES) > largest,
+     * which mathematically misses every existing free block on the first call. */
+    size_t   req_sz = (largest >= 32768ULL) ? (size_t)largest : 32768U;
+    uint8_t *p = (uint8_t *)kmalloc(req_sz);
 
-    for (i = 0; i < 32U; i++) {
-        ptrs[i] = kmalloc(32768U);
-        if (!ptrs[i])
-            break;
-        ((uint8_t *)ptrs[i])[0] = (uint8_t)(0x40U + i);
-        ((uint8_t *)ptrs[i])[32767] = (uint8_t)(0x80U + i);
-        if (!heap_owns(ptrs[i]))
-            owns_ok = 0;
-        n++;
-        if (heap_get_segment_count() > segs_before)
-            break;
-    }
+    TEST_ASSERT(p != NULL, "growth-triggering allocation succeeded");
+    if (!p)
+        return;
 
-    TEST_ASSERT(n > 0U, "allocated chunks to trigger heap growth");
+    p[0]          = 0x41;
+    p[req_sz - 1] = 0x82;
     TEST_ASSERT(heap_get_segment_count() > segs_before,
                 "heap grew by adding at least one new segment");
     TEST_ASSERT(heap_get_total() > total_before,
                 "total_heap_size increased after growth");
-    TEST_ASSERT_EQ(owns_ok, 1U, "heap_owns() returns 1 across all segments");
+    TEST_ASSERT_EQ(heap_owns(p), 1, "heap_owns() returns 1 on newly grown segment");
     TEST_ASSERT_EQ(heap_test_verify_all_canaries(), 1,
                    "all segment canaries intact after growth");
 
-    for (i = 0; i < n; i++)
-        kfree(ptrs[i]);
-
+    kfree(p);
     TEST_ASSERT_EQ(heap_test_verify_all_canaries(), 1,
                    "all segment canaries intact after multi-segment kfree");
 }
 
 /* Test: oversized single allocation (>= 256 KiB, e.g. IXFS 8 GiB bitmap),
- * tight 504 KiB-in-512 KiB rounding, forced cross-segment krealloc move with
- * tag preservation and zeroed extension, and intact original on cap failure. */
+ * tight 504 KiB-in-512 KiB rounding (strictly within prev_max), forced
+ * cross-segment krealloc move with tag preservation and zeroed extension,
+ * and intact original on cap failure. */
 static void test_heap_oversized_alloc_and_krealloc(void)
 {
     const size_t sz_504k = 504U * 1024U;
     const size_t sz1     = 262144U; /* 256 KiB payload */
-    const size_t sz2     = 524288U; /* 512 KiB payload (> 512 KiB segment usable) */
     const uint32_t tag   = 0x48454150U; /* 'HEAP' */
     uint64_t prev_max;
     uint64_t total_before;
+    uint64_t p_seg_sz;
+    size_t   sz2;
     uint8_t *p504;
     uint8_t *p;
     uint8_t *p2;
     uint8_t *fail_grow;
 
     /* 1) Tight rounding check: 504 KiB must fit in a single 512 KiB segment
-     * when exactly 512 KiB of cap headroom remains. */
+     * when exactly 512 KiB of cap headroom remains, without ever raising the
+     * runtime cap above prev_max. */
+    prev_max     = heap_get_max();
     total_before = heap_get_total();
-    prev_max     = heap_test_set_max(total_before + 512ULL * 1024ULL);
-    p504         = (uint8_t *)kmalloc(sz_504k);
-    (void)heap_test_set_max(prev_max);
-    TEST_ASSERT(p504 != NULL,
-                "504 KiB allocation fits in 512 KiB growth quantum under tight cap");
-    if (p504) {
-        p504[0]           = 0x11;
-        p504[sz_504k - 1] = 0x22;
-        kfree(p504);
+    if (total_before + 512ULL * 1024ULL <= prev_max) {
+        (void)heap_test_set_max(total_before + 512ULL * 1024ULL);
+        p504 = (uint8_t *)kmalloc(sz_504k);
+        (void)heap_test_set_max(prev_max);
+        TEST_ASSERT(p504 != NULL,
+                    "504 KiB allocation fits in 512 KiB growth quantum under tight cap");
+        TEST_ASSERT(heap_get_total() <= prev_max,
+                    "tight-rounding growth remained within original cap");
+        if (p504) {
+            p504[0]           = 0x11;
+            p504[sz_504k - 1] = 0x22;
+            kfree(p504);
+        }
     }
 
-    /* 2) Tagged 256 KiB allocation -> forced cross-segment krealloc to 512 KiB
-     * (exceeds 512 KiB segment's usable arena, so in-place merge is impossible). */
+    /* 2) Tagged 256 KiB allocation -> forced cross-segment krealloc to sz2 >=
+     * owning segment's total raw size so neither in-place merge nor same-segment
+     * relocation is mathematically possible regardless of free-list layout. */
     p = (uint8_t *)kmalloc_tagged(sz1, tag);
     TEST_ASSERT(p != NULL, "kmalloc_tagged(256 KiB) succeeds");
     if (!p)
@@ -519,11 +519,18 @@ static void test_heap_oversized_alloc_and_krealloc(void)
     p[0]       = 0x5A;
     p[sz1 - 1] = 0xA5;
 
+    p_seg_sz = heap_test_segment_size_of(p);
+    sz2 = 524288U;
+    if (p_seg_sz > (uint64_t)sz2)
+        sz2 = (size_t)p_seg_sz;
+
     /* Capped krealloc failure must leave original allocation intact. Request
      * strictly more than the largest existing free block plus current payload
      * so neither in-place merge nor reuse of any existing segment can satisfy it. */
     {
         size_t fail_sz = (size_t)(heap_test_largest_free_block() + sz1 + 65536ULL);
+        if (fail_sz < sz2)
+            fail_sz = sz2;
         prev_max  = heap_test_set_max(heap_get_total());
         fail_grow = (uint8_t *)krealloc(p, fail_sz);
         (void)heap_test_set_max(prev_max);
@@ -536,16 +543,16 @@ static void test_heap_oversized_alloc_and_krealloc(void)
     TEST_ASSERT(p[0] == 0x5A && p[sz1 - 1] == 0xA5,
                 "failed krealloc left original payload intact");
 
-    /* Uncapped krealloc forces move into a fresh segment. */
+    /* Uncapped krealloc forces move into a different segment. */
     p2 = (uint8_t *)krealloc(p, sz2);
-    TEST_ASSERT(p2 != NULL, "krealloc(256 KiB -> 512 KiB) succeeds");
+    TEST_ASSERT(p2 != NULL, "krealloc(256 KiB -> cross-segment) succeeds");
     if (!p2) {
         kfree_tagged(p, tag);
         return;
     }
     TEST_ASSERT(p2 != p, "krealloc moved allocation to a new address");
     TEST_ASSERT_EQ(heap_test_same_segment(p, p2), 0,
-                   "krealloc(256 KiB -> 512 KiB) moved across segments");
+                   "krealloc moved across segments");
     TEST_ASSERT(p2[0] == 0x5A && p2[sz1 - 1] == 0xA5,
                 "krealloc preserved payload bytes across segment move");
     TEST_ASSERT(p2[sz1] == 0x00 && p2[sz2 - 1] == 0x00,
@@ -666,6 +673,22 @@ static void test_heap_max_cap_and_registry(void)
                        "live RegSetValueEx(0 MiB) clamped to floor");
     }
 
+    /* 6) Reversed-order generation publication: newer generation (8 MiB) must
+     * never be overwritten by a delayed stale generation (32 MiB). */
+    {
+        uint64_t saved_gen = heap_test_get_applied_gen();
+        uint64_t expected_8m = 8ULL * 1024ULL * 1024ULL;
+        if (heap_get_total() > expected_8m)
+            expected_8m = heap_get_total();
+        heap_apply_max_mib_gen(8U, saved_gen + 2ULL);
+        TEST_ASSERT_EQ(heap_get_max(), expected_8m,
+                       "newer generation (8 MiB) applied");
+        heap_apply_max_mib_gen(32U, saved_gen + 1ULL);
+        TEST_ASSERT_EQ(heap_get_max(), expected_8m,
+                       "stale generation (32 MiB) ignored cleanly");
+        heap_test_set_applied_gen(saved_gen);
+    }
+
     /* Restore exact original registry state and runtime cap. */
     if (had_orig) {
         TEST_ASSERT_EQ(RegSetValueEx(hkey, "HeapMaxMiB", 0, orig_type,
@@ -756,19 +779,21 @@ static void test_heap_concurrent_grow_race_and_rollback(void)
      * request is guaranteed to miss without raising s_heap_max_bytes above
      * prev_max; winner publishes 1 segment (512 KiB); outer reuses it and rolls
      * back its redundant candidate to PMM. */
-    if (heap_get_total() + 1024ULL * 1024ULL <= prev_max) {
-        void *fillers[16];
+    if (heap_get_total() + 512ULL * 1024ULL <= prev_max) {
+        void *fillers[64];
         uint32_t nfill = 0U;
         uint32_t i;
         const size_t req_sz = 262144U; /* 256 KiB -> grows by 512 KiB */
 
-        while (nfill < 16U && heap_test_largest_free_block() >= req_sz) {
+        while (nfill < 64U && heap_test_largest_free_block() >= req_sz) {
             void *f = kmalloc(req_sz);
             if (!f)
                 break;
             fillers[nfill++] = f;
         }
 
+        TEST_ASSERT(heap_test_largest_free_block() < req_sz,
+                    "drained existing >=256 KiB free blocks before Case B");
         if (heap_test_largest_free_block() < req_sz &&
             heap_get_total() + 512ULL * 1024ULL <= prev_max) {
             total_before    = heap_get_total();

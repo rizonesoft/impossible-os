@@ -1382,36 +1382,49 @@ uint64_t heap_get_free(void)
     return free_bytes;
 }
 
+static uint64_t s_heap_max_applied_gen = 0ULL;
+
+void heap_apply_max_mib_gen(uint32_t mib, uint64_t gen)
+{
+    uint64_t desired_bytes;
+    uint64_t irq_flags;
+    int applied = 0;
+
+    if (mib < (uint32_t)HEAP_MIN_MAX_MIB)
+        mib = (uint32_t)HEAP_MIN_MAX_MIB;
+    if (mib > (uint32_t)HEAP_MAX_MAX_MIB)
+        mib = (uint32_t)HEAP_MAX_MAX_MIB;
+    desired_bytes = (uint64_t)mib * HEAP_MIB_BYTES;
+
+    spin_lock_irqsave(&s_heap_lock, &irq_flags);
+    if ((gen == 0ULL && s_heap_max_applied_gen == 0ULL) ||
+        gen > s_heap_max_applied_gen) {
+        if (desired_bytes < total_heap_size)
+            desired_bytes = total_heap_size;
+        s_heap_max_bytes = desired_bytes;
+        if (gen > s_heap_max_applied_gen)
+            s_heap_max_applied_gen = gen;
+        applied = 1;
+    }
+    spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+
+    if (applied) {
+        klog(LOG_INFO, "mm", "Kernel heap: max cap set to %u MiB",
+             (uint64_t)(desired_bytes / HEAP_MIB_BYTES));
+    }
+}
+
 void heap_apply_registry_config(void)
 {
     uint32_t reg_mib = 0U;
     uint32_t size = sizeof(reg_mib);
     uint32_t type = 0U;
-    uint64_t desired_bytes = 0ULL;
-    uint64_t irq_flags;
     long rc;
 
     rc = RegGetValue(HKEY_LOCAL_MACHINE, "SYSTEM\\Memory", "HeapMaxMiB",
                      RRF_RT_REG_DWORD, &type, &reg_mib, &size);
-    if (rc == ERROR_SUCCESS && size == sizeof(reg_mib)) {
-        if (reg_mib < (uint32_t)HEAP_MIN_MAX_MIB)
-            reg_mib = (uint32_t)HEAP_MIN_MAX_MIB;
-        if (reg_mib > (uint32_t)HEAP_MAX_MAX_MIB)
-            reg_mib = (uint32_t)HEAP_MAX_MAX_MIB;
-        desired_bytes = (uint64_t)reg_mib * HEAP_MIB_BYTES;
-    }
-
-    if (desired_bytes == 0ULL)
-        return;
-
-    spin_lock_irqsave(&s_heap_lock, &irq_flags);
-    if (desired_bytes < total_heap_size)
-        desired_bytes = total_heap_size;
-    s_heap_max_bytes = desired_bytes;
-    spin_unlock_irqrestore(&s_heap_lock, irq_flags);
-
-    klog(LOG_INFO, "mm", "Kernel heap: max cap set to %u MiB",
-         (uint64_t)(desired_bytes / HEAP_MIB_BYTES));
+    if (rc == ERROR_SUCCESS && size == sizeof(reg_mib))
+        heap_apply_max_mib_gen(reg_mib, 0ULL);
 }
 
 #ifdef KERNEL_TESTS
@@ -1452,6 +1465,32 @@ int heap_test_same_segment(const void *a, const void *b)
     struct heap_segment *sa = heap_find_segment(a);
     struct heap_segment *sb = heap_find_segment(b);
     return (sa != (struct heap_segment *)0 && sa == sb) ? 1 : 0;
+}
+
+uint64_t heap_test_segment_size_of(const void *ptr)
+{
+    struct heap_segment *seg = heap_find_segment(ptr);
+    return seg ? seg->size : 0ULL;
+}
+
+uint64_t heap_test_get_applied_gen(void)
+{
+    uint64_t gen;
+    uint64_t irq_flags;
+
+    spin_lock_irqsave(&s_heap_lock, &irq_flags);
+    gen = s_heap_max_applied_gen;
+    spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+    return gen;
+}
+
+void heap_test_set_applied_gen(uint64_t gen)
+{
+    uint64_t irq_flags;
+
+    spin_lock_irqsave(&s_heap_lock, &irq_flags);
+    s_heap_max_applied_gen = gen;
+    spin_unlock_irqrestore(&s_heap_lock, irq_flags);
 }
 
 int heap_test_check_corrupted_canary(void)
