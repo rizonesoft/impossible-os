@@ -1758,7 +1758,16 @@ struct fat32_own_fat {
     uint8_t scratch[512];                  /* a sector read past the bound */
     uint32_t scratch_fs;                   /* its sector + 1, 0 = none */
     uint8_t nomem;                         /* an allocation failed: keep what is held, store no more */
+    uint8_t nogrow;                        /* a doubling failed: fill the table to FAT32_OWN_FAT_FULL */
 };
+
+/* A table that cannot double keeps taking sectors to three quarters full: a
+ * quarter of its buckets stays empty, so every probe still ends at one. */
+#define FAT32_OWN_FAT_FULL(nb)  ((nb) / 4u * 3u)
+
+#ifdef KERNEL_TESTS
+uint32_t g_fat32_own_test_grow_fail_np;    /* a doubling to this many frames fails; 0 = none */
+#endif
 
 static uint64_t *fat32_own_bucket(uint64_t *const *hb, uint32_t h)
 {
@@ -1823,6 +1832,10 @@ static int fat32_own_grow(struct fat32_own_fat *of)
 
     if (np > FAT32_OWN_FAT_HPAGES)
         return -1;
+#ifdef KERNEL_TESTS
+    if (g_fat32_own_test_grow_fail_np == np)
+        return -1;
+#endif
     for (i = 0; i < np; i++) {
         if (!(nhb[i] = (uint64_t *)pmm_alloc_run(1))) {
             fat32_own_free_frames(nhb, i);
@@ -1878,15 +1891,23 @@ static int fat32_own_fat_entry(struct fat32_volume *vol, struct fat32_own_fat *o
             uint32_t pg = (k - FAT32_OWN_FAT_SLOTS) / 8u;
 
             /* The page table, a hash with room for one more at half load, and
-             * the sector's page, in that order; each failure keeps what is
-             * held and stops further stores. */
+             * the sector's page, in that order. A doubling that fails leaves
+             * the table as it was and the store fills it to FAT32_OWN_FAT_FULL;
+             * any other failure, or a full table, keeps what is held and stops
+             * further stores. */
+            uint32_t nb;
+
             if (!of->page) {
                 if (!(of->page = (uint8_t **)pmm_alloc_run(1)))
                     of->nomem = 1;
                 else
                     __builtin_memset(of->page, 0, 4096u);
             }
-            if (!of->nomem && (k + 1u) * 2u > of->hpages * FAT32_OWN_FAT_BPP && fat32_own_grow(of) != 0)
+            if (!of->nomem && !of->nogrow && (k + 1u) * 2u > of->hpages * FAT32_OWN_FAT_BPP &&
+                fat32_own_grow(of) != 0)
+                of->nogrow = 1;
+            nb = of->hpages * FAT32_OWN_FAT_BPP;
+            if (!of->nomem && k + 1u > (of->nogrow ? FAT32_OWN_FAT_FULL(nb) : nb / 2u))
                 of->nomem = 1;
             if (!of->nomem && !of->page[pg] && !(of->page[pg] = (uint8_t *)pmm_alloc_run(1)))
                 of->nomem = 1;
@@ -1916,6 +1937,33 @@ static int fat32_own_fat_entry(struct fat32_volume *vol, struct fat32_own_fat *o
     *out = *(const uint32_t *)&slot[(cluster * 4u) % 512u] & 0x0FFFFFFF;
     return 0;
 }
+
+#ifdef KERNEL_TESTS
+/* Look up clusters[0..n) through one ownership-walk store, in order, as a
+ * walk does, writing each FAT entry to out[]; 0, or -1 on a failed read or
+ * no memory. The test counts the device reads it takes. */
+int fat32_own_fat_test_walk(struct fat32_volume *vol, const uint32_t *clusters, uint32_t n,
+                            uint32_t *out)
+{
+    struct fat32_own_fat *of = (struct fat32_own_fat *)kmalloc(sizeof(*of));
+    uint32_t i;
+    int rc = 0;
+
+    if (!of)
+        return -1;
+    __builtin_memset(of, 0, sizeof(*of));
+    of->buf = (uint8_t *)kmalloc(FAT32_OWN_FAT_SLOTS * 512u);
+    if (!of->buf) {
+        kfree(of);
+        return -1;
+    }
+    for (i = 0; i < n && rc == 0; i++)
+        rc = fat32_own_fat_entry(vol, of, clusters[i], &out[i]);
+    fat32_own_fat_free(of);
+    kfree(of);
+    return rc;
+}
+#endif
 
 static int fat32_find_own_entry(struct fat32_volume *vol, struct fat32_file *f, uint8_t *buf,
                                 uint32_t *sector_out, uint32_t *off_out)

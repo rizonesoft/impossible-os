@@ -7336,6 +7336,53 @@ static void test_fat32_replace_walk_scarce_frames(void)
     fx_alternating_fat_walk(24u, 2);
 }
 
+/* The ownership walk's store meets a doubling it cannot make at 256 kept
+ * sectors (growth from one hash frame to two fails): it keeps storing into the
+ * table it has, so a walk cycling through 24 more sectors reads each once. */
+static void test_fat32_own_store_failed_growth_keeps_storing(void)
+{
+    enum { KEPT = 256, MORE = 24, CYCLES = 5, N = KEPT + MORE * CYCLES + KEPT };
+    static uint32_t clusters[N], out[N];
+    struct fx_volume fx;
+    uint32_t i, j, n = 0;
+    int ok = 1;
+
+    TEST_ASSERT_EQ(fx_open_sized(&fx, FX_SECTORS, 1u), 0, "fixture volume of one-sector clusters");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    for (j = 0; j < KEPT + MORE; j++)              /* cluster j * 128 lives in sector FX_RESERVED + j */
+        *(uint32_t *)(fx.disk + (uint64_t)(FX_RESERVED + j) * 512u) = 0x100u + j;
+    for (j = 0; j < KEPT; j++)
+        clusters[n++] = j * 128u;
+    for (i = 0; i < CYCLES; i++)
+        for (j = KEPT; j < KEPT + MORE; j++)
+            clusters[n++] = j * 128u;
+    for (j = 0; j < KEPT; j++)
+        clusters[n++] = j * 128u;
+    scache_flush(fx.vol);
+    scache_invalidate(fx.vol);
+    {
+        static uint8_t junk[512];
+
+        for (i = 0; i < SCACHE_SLOTS; i++)
+            TEST_ASSERT_EQ(fat32_write_sector(fx.vol, cluster_to_sector(fx.vol, 3000u + i), junk), 0,
+                           "a cache slot waits dirty");
+    }
+    fx.watch_lo = FX_RESERVED;
+    fx.watch_hi = FX_RESERVED + KEPT + MORE;
+    fx.watch_calls = 0;
+    g_fat32_own_test_grow_fail_np = 2u;
+    TEST_ASSERT_EQ(fat32_own_fat_test_walk(fx.vol, clusters, n, out), 0, "the walk reads every entry");
+    g_fat32_own_test_grow_fail_np = 0;
+    for (i = 0; i < n; i++)
+        if (out[i] != 0x100u + clusters[i] / 128u)
+            ok = 0;
+    TEST_ASSERT(ok, "every entry read is the one on the disk");
+    TEST_ASSERT_EQ((uint64_t)fx.watch_calls, (uint64_t)(KEPT + MORE),
+                   "each FAT sector is read once after the doubling failed");
+    fx.watch_hi = 0;
+    fx_close(&fx);
+}
+
 /* A replace's entry write that fails tells three disks apart by reading the
  * sector back: the old entry keeps the volume writable, and a sector that is
  * neither old nor new (a torn write) stops writes until a repair. */
@@ -8524,6 +8571,8 @@ void test_register_fat32(void)
                             test_fat32_replace_walk_fragmented_memory, TEST_CAT_FS);
     test_suite_register_cat("fat32: an ownership walk with twelve free frames keeps every FAT sector",
                             test_fat32_replace_walk_scarce_frames, TEST_CAT_FS);
+    test_suite_register_cat("fat32: an ownership walk whose hash cannot double keeps storing",
+                            test_fat32_own_store_failed_growth_keeps_storing, TEST_CAT_FS);
     test_suite_register_cat("fat32: a torn replace write stops writes until a repair",
                             test_fat32_replace_torn_entry_write, TEST_CAT_FS);
     test_suite_register_cat("fat32: a failed replace keeps the file",

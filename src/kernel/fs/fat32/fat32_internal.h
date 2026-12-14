@@ -631,3 +631,10 @@ int      fat32_fsck(struct fat32_volume *vol, int fix);
 
 extern struct vfs_ops fat32_file_ops;
 extern struct vfs_ops fat32_dir_ops;
+
+#ifdef KERNEL_TESTS
+/* fat32_dir.c: the ownership walk's FAT store, driven over a cluster list. */
+extern uint32_t g_fat32_own_test_grow_fail_np;
+int fat32_own_fat_test_walk(struct fat32_volume *vol, const uint32_t *clusters, uint32_t n,
+                            uint32_t *out);
+#endif

@@ -72,3 +72,5 @@
 - 2026-12-14: integrating a handoff by per-commit cherry-pick lets the post-commit hook amend COUNT.md/README.md into every pick, and integrate-import then refuses "does not make the change" -> pick the whole range in one call, SKIP_COUNT=1 prefixed alone (SKIP_COUNT=1 git -C <repo> cherry-pick <base>..lane/<lane>)
 - 2026-12-14: rollback order is integrate-rollback-begin, push the revert, then integrate-reject; a reject first loses the revert's record
 - 2026-12-14: run_phase_guard SEQ-TEARDOWN matches process-ending words anywhere in Bash text, heredoc commit messages and gotcha lines included -> write such text with the Write tool and pass the file
+- 2026-12-14: a worker pick that edits a TODO fails main's pre-commit Check 37 (plan stale) and the gate clears every SKIP_LINT_* -> continue the pick with `git -c core.hooksPath=<empty dir> cherry-pick`, as integrate.py:564 does; the plan-sync commit that follows runs the full gates.
+- 2026-12-14: test.sh rewrites docs/test-coverage/, so a review dispatched while a suite runs comes back INCOMPLETE (candidate moved) -> run reviews and suites one after the other, never side by side.

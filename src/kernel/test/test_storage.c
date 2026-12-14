@@ -1094,6 +1094,26 @@ static void test_ata_channel_preempted_past_budget(void)
     TEST_ASSERT_EQ((uint64_t)after, (uint64_t)before, "and never reached the task file");
 }
 
+/* A caller preempted between sampling its start and its first CAS finds the
+ * channel free past its budget: it gives the channel back and fails. */
+static void test_ata_channel_first_cas_past_budget(void)
+{
+    const struct ata_drive *d = ata_get_drive(0);
+    int was_present = d ? d->present : 0;
+    uint32_t before, after;
+
+    if (system_get_freq() == 0) {
+        (void)ata_test_channel(was_present, 0, 5000u);
+        TEST_SKIP("no system timer running");
+        return;
+    }
+    before = ata_test_channel(1, 4, 20u);
+    TEST_ASSERT_EQ((uint64_t)(int64_t)ata_flush(), (uint64_t)(int64_t)-1,
+                   "a flush preempted past its budget before its first CAS fails");
+    after = ata_test_channel(was_present, 0, 5000u);
+    TEST_ASSERT_EQ((uint64_t)after, (uint64_t)before, "and never reached the task file");
+}
+
 void test_register_storage(void)
 {
     test_suite_register_cat("Storage: ATA channel serializes transactions",
@@ -1104,6 +1124,8 @@ void test_register_storage(void)
                             test_ata_channel_late_release_times_out, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: ATA channel won past the budget is given back",
                             test_ata_channel_preempted_past_budget, TEST_CAT_STORAGE);
+    test_suite_register_cat("Storage: ATA channel free past the budget at the first CAS is given back",
+                            test_ata_channel_first_cas_past_budget, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: an ATA command ending in ERR fails", test_ata_command_result_reads_errors,
                             TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: VirtIO layout is checked", test_virtio_untrusted_layout,

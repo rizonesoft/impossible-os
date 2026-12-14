@@ -2431,6 +2431,8 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [x] A waiter that wakes past its ATA channel budget gives up even if the channel just came free (`ata_channel_expired`; `test_ata_channel_late_release_times_out`; performance P2)
 - [x] A waiter that wins the ATA channel past its budget gives it back and fails (post-CAS check; `test_ata_channel_preempted_past_budget`; performance P2)
 - [x] The ownership walk's hash grows from one frame as the store fills, and a failed growth frees its frames (`fat32_own_grow`; `test_fat32_replace_walk_scarce_frames`; performance P2)
+- [x] A caller preempted before its first CAS past the budget gives the ATA channel back (`ata_channel_take`; `test_ata_channel_first_cas_past_budget`; performance P2)
+- [x] A failed hash doubling keeps the walk storing to three-quarters load, not reading from scratch (`FAT32_OWN_FAT_FULL`; `test_fat32_own_store_failed_growth_keeps_storing`; performance P2)
 
 ## 45. FAT32 chain trust: one repair rule and checked successors
 
