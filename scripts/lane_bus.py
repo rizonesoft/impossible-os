@@ -6389,7 +6389,7 @@ def _commit_patch_id_uncached(repo_root: Path, sha: str, *, reverse: bool, deadl
 
 def _decode_blob_lines_bounded(data: bytes, *, keepends: bool = False) -> list[str]:
     """Decode and split blob bytes into lines in strictly bounded 64 KiB chunks using an incremental UTF-8
-    decoder, carrying incomplete line state across chunks (including CR-only and unterminated lines) and
+    decoder, storing incomplete-line fragments in a list (O(N) even on huge unterminated lines) and
     checking git_deadline on every chunk."""
     _check_align_deadline()
     if not data:
@@ -6398,33 +6398,39 @@ def _decode_blob_lines_bounded(data: bytes, *, keepends: bool = False) -> list[s
         return data.decode("utf-8", errors="replace").splitlines(keepends=keepends)
     decoder = codecs.getincrementaldecoder("utf-8")("replace")
     out: list[str] = []
-    carry = ""
+    carry_parts: list[str] = []
     total = len(data)
     chunk_size = 65_536
     for pos in range(0, total, chunk_size):
         _check_align_deadline()
         end = min(pos + chunk_size, total)
         final = end >= total
-        text = carry + decoder.decode(data[pos:end], final=final)
-        if not text:
-            carry = ""
-            continue
+        chunk = decoder.decode(data[pos:end], final=final)
         if final:
-            out.extend(text.splitlines(keepends=keepends))
-            carry = ""
+            if chunk:
+                carry_parts.append(chunk)
+            if carry_parts:
+                out.extend("".join(carry_parts).splitlines(keepends=keepends))
+                carry_parts.clear()
             break
-        # Find the last line terminator (\n or \r); hold a trailing \r in carry in case next chunk starts with \n.
-        last_nl = text.rfind("\n")
-        last_cr = text.rfind("\r")
-        if last_cr == len(text) - 1:
-            split_at = max(last_nl + 1, text.rfind("\r", 0, last_cr) + 1)
+        if not chunk:
+            continue
+        # Scan ONLY the newly decoded 64 KiB chunk for terminators; hold a trailing \r in case next chunk starts with \n.
+        last_nl = chunk.rfind("\n")
+        last_cr = chunk.rfind("\r")
+        if last_cr == len(chunk) - 1:
+            split_at = max(last_nl + 1, chunk.rfind("\r", 0, last_cr) + 1)
         else:
             split_at = max(last_nl, last_cr) + 1
         if split_at > 0:
-            out.extend(text[:split_at].splitlines(keepends=keepends))
-            carry = text[split_at:]
+            carry_parts.append(chunk[:split_at])
+            out.extend("".join(carry_parts).splitlines(keepends=keepends))
+            carry_parts.clear()
+            tail = chunk[split_at:]
+            if tail:
+                carry_parts.append(tail)
         else:
-            carry = text
+            carry_parts.append(chunk)
     return out
 
 
@@ -6656,98 +6662,110 @@ def _normalize_equal_runs(
     a: list[str], b: list[str], ops: list[tuple[str, int, int, int, int]],
 ) -> list[tuple[str, int, int, int, int]]:
     """Shift equal runs of repeated lines or multi-line blocks toward zero index displacement (i == j)
-    in BOTH legal directions (backward on the displaced side, forward on the other side) when equally minimal,
-    preserving unchanged positions with zero slice copies and strict work/deadline accounting."""
+    in BOTH legal directions until fixpoint (revisiting neighbors once space opens up), preserving unchanged
+    positions with zero slice copies and strict work/deadline accounting."""
     if len(ops) < 2:
         return ops
     work = list(ops)
-    changed = False
     work_ctr = [0]
-    for idx, (tag, ei1, ei2, ej1, ej2) in enumerate(work):
-        if tag != "equal" or ei1 == ej1 or ei2 <= ei1 or work_ctr[0] > ALIGN_MAX_WORK:
-            continue
-        eq_len = ei2 - ei1
-        if ei1 > ej1:
-            # Prefer shifting left in `a` (decreasing ei1 toward ej1); else try shifting right in `b` (increasing ej1 toward ei1).
-            best_shift = 0
-            if idx > 0 and work[idx - 1][0] != "equal":
-                lt, li1, li2, lj1, lj2 = work[idx - 1]
-                max_shift = min(ei1 - ej1, li2 - li1)
-                for shift in range(max_shift, 0, -1):
-                    if work_ctr[0] > ALIGN_MAX_WORK:
-                        break
-                    if _seq_equal_bounded(a, ei1 - shift, b, ej1, eq_len, work_ctr):
-                        best_shift = shift
-                        break
-                if best_shift:
-                    changed = True
-                    work[idx - 1] = (lt, li1, li2 - best_shift, lj1, lj2)
-                    work[idx] = ("equal", ei1 - best_shift, ei2 - best_shift, ej1, ej2)
-                    if idx + 1 < len(work) and work[idx + 1][0] != "equal":
-                        rt, ri1, ri2, rj1, rj2 = work[idx + 1]
-                        work[idx + 1] = (rt, ri1 - best_shift, ri2, rj1, rj2)
-                    else:
-                        work.insert(idx + 1, ("delete", ei2 - best_shift, ei2, ej2, ej2))
-                    continue
-            if idx + 1 < len(work) and work[idx + 1][0] != "equal":
-                rt, ri1, ri2, rj1, rj2 = work[idx + 1]
-                max_shift = min(ei1 - ej1, rj2 - rj1)
-                for shift in range(max_shift, 0, -1):
-                    if work_ctr[0] > ALIGN_MAX_WORK:
-                        break
-                    if _seq_equal_bounded(a, ei1, b, ej1 + shift, eq_len, work_ctr):
-                        best_shift = shift
-                        break
-                if best_shift:
-                    changed = True
-                    work[idx + 1] = (rt, ri1, ri2, rj1 + best_shift, rj2)
-                    work[idx] = ("equal", ei1, ei2, ej1 + best_shift, ej2 + best_shift)
-                    if idx > 0 and work[idx - 1][0] != "equal":
-                        lt, li1, li2, lj1, lj2 = work[idx - 1]
-                        work[idx - 1] = (lt, li1, li2, lj1, lj2 + best_shift)
-                    else:
-                        work.insert(idx, ("insert", ei1, ei1, ej1, ej1 + best_shift))
-        else:
-            # ej1 > ei1: try shifting left in `b` (decreasing ej1 toward ei1); else try shifting right in `a` (increasing ei1 toward ej1).
-            best_shift = 0
-            if idx > 0 and work[idx - 1][0] != "equal":
-                lt, li1, li2, lj1, lj2 = work[idx - 1]
-                max_shift = min(ej1 - ei1, lj2 - lj1)
-                for shift in range(max_shift, 0, -1):
-                    if work_ctr[0] > ALIGN_MAX_WORK:
-                        break
-                    if _seq_equal_bounded(b, ej1 - shift, a, ei1, eq_len, work_ctr):
-                        best_shift = shift
-                        break
-                if best_shift:
-                    changed = True
-                    work[idx - 1] = (lt, li1, li2, lj1, lj2 - best_shift)
-                    work[idx] = ("equal", ei1, ei2, ej1 - best_shift, ej2 - best_shift)
-                    if idx + 1 < len(work) and work[idx + 1][0] != "equal":
-                        rt, ri1, ri2, rj1, rj2 = work[idx + 1]
-                        work[idx + 1] = (rt, ri1, ri2, rj1 - best_shift, rj2)
-                    else:
-                        work.insert(idx + 1, ("insert", ei2, ei2, ej2 - best_shift, ej2))
-                    continue
-            if idx + 1 < len(work) and work[idx + 1][0] != "equal":
-                rt, ri1, ri2, rj1, rj2 = work[idx + 1]
-                max_shift = min(ej1 - ei1, ri2 - ri1)
-                for shift in range(max_shift, 0, -1):
-                    if work_ctr[0] > ALIGN_MAX_WORK:
-                        break
-                    if _seq_equal_bounded(a, ei1 + shift, b, ej1, eq_len, work_ctr):
-                        best_shift = shift
-                        break
-                if best_shift:
-                    changed = True
-                    work[idx + 1] = (rt, ri1 + best_shift, ri2, rj1, rj2)
-                    work[idx] = ("equal", ei1 + best_shift, ei2 + best_shift, ej1, ej2)
-                    if idx > 0 and work[idx - 1][0] != "equal":
-                        lt, li1, li2, lj1, lj2 = work[idx - 1]
-                        work[idx - 1] = (lt, li1, li2 + best_shift, lj1, lj2)
-                    else:
-                        work.insert(idx, ("delete", ei1, ei1 + best_shift, ej1, ej1))
-    return _coalesce_opcodes(work) if changed else ops
+    while work_ctr[0] <= ALIGN_MAX_WORK:
+        pass_changed = False
+        idx = 0
+        while idx < len(work):
+            if work_ctr[0] > ALIGN_MAX_WORK:
+                break
+            tag, ei1, ei2, ej1, ej2 = work[idx]
+            if tag != "equal" or ei1 == ej1 or ei2 <= ei1:
+                idx += 1
+                continue
+            eq_len = ei2 - ei1
+            if ei1 > ej1:
+                best_shift = 0
+                if idx > 0 and work[idx - 1][0] != "equal":
+                    lt, li1, li2, lj1, lj2 = work[idx - 1]
+                    max_shift = min(ei1 - ej1, li2 - li1)
+                    for shift in range(max_shift, 0, -1):
+                        if work_ctr[0] > ALIGN_MAX_WORK:
+                            break
+                        if _seq_equal_bounded(a, ei1 - shift, b, ej1, eq_len, work_ctr):
+                            best_shift = shift
+                            break
+                    if best_shift:
+                        pass_changed = True
+                        work[idx - 1] = (lt, li1, li2 - best_shift, lj1, lj2)
+                        work[idx] = ("equal", ei1 - best_shift, ei2 - best_shift, ej1, ej2)
+                        if idx + 1 < len(work) and work[idx + 1][0] != "equal":
+                            rt, ri1, ri2, rj1, rj2 = work[idx + 1]
+                            work[idx + 1] = (rt, ri1 - best_shift, ri2, rj1, rj2)
+                        else:
+                            work.insert(idx + 1, ("delete", ei2 - best_shift, ei2, ej2, ej2))
+                        idx += 1
+                        continue
+                if idx + 1 < len(work) and work[idx + 1][0] != "equal":
+                    rt, ri1, ri2, rj1, rj2 = work[idx + 1]
+                    max_shift = min(ei1 - ej1, rj2 - rj1)
+                    for shift in range(max_shift, 0, -1):
+                        if work_ctr[0] > ALIGN_MAX_WORK:
+                            break
+                        if _seq_equal_bounded(a, ei1, b, ej1 + shift, eq_len, work_ctr):
+                            best_shift = shift
+                            break
+                    if best_shift:
+                        pass_changed = True
+                        work[idx + 1] = (rt, ri1, ri2, rj1 + best_shift, rj2)
+                        work[idx] = ("equal", ei1, ei2, ej1 + best_shift, ej2 + best_shift)
+                        if idx > 0 and work[idx - 1][0] != "equal":
+                            lt, li1, li2, lj1, lj2 = work[idx - 1]
+                            work[idx - 1] = (lt, li1, li2, lj1, lj2 + best_shift)
+                        else:
+                            work.insert(idx, ("insert", ei1, ei1, ej1, ej1 + best_shift))
+                            idx += 1
+            else:
+                best_shift = 0
+                if idx > 0 and work[idx - 1][0] != "equal":
+                    lt, li1, li2, lj1, lj2 = work[idx - 1]
+                    max_shift = min(ej1 - ei1, lj2 - lj1)
+                    for shift in range(max_shift, 0, -1):
+                        if work_ctr[0] > ALIGN_MAX_WORK:
+                            break
+                        if _seq_equal_bounded(b, ej1 - shift, a, ei1, eq_len, work_ctr):
+                            best_shift = shift
+                            break
+                    if best_shift:
+                        pass_changed = True
+                        work[idx - 1] = (lt, li1, li2, lj1, lj2 - best_shift)
+                        work[idx] = ("equal", ei1, ei2, ej1 - best_shift, ej2 - best_shift)
+                        if idx + 1 < len(work) and work[idx + 1][0] != "equal":
+                            rt, ri1, ri2, rj1, rj2 = work[idx + 1]
+                            work[idx + 1] = (rt, ri1, ri2, rj1 - best_shift, rj2)
+                        else:
+                            work.insert(idx + 1, ("insert", ei2, ei2, ej2 - best_shift, ej2))
+                        idx += 1
+                        continue
+                if idx + 1 < len(work) and work[idx + 1][0] != "equal":
+                    rt, ri1, ri2, rj1, rj2 = work[idx + 1]
+                    max_shift = min(ej1 - ei1, ri2 - ri1)
+                    for shift in range(max_shift, 0, -1):
+                        if work_ctr[0] > ALIGN_MAX_WORK:
+                            break
+                        if _seq_equal_bounded(a, ei1 + shift, b, ej1, eq_len, work_ctr):
+                            best_shift = shift
+                            break
+                    if best_shift:
+                        pass_changed = True
+                        work[idx + 1] = (rt, ri1 + best_shift, ri2, rj1, rj2)
+                        work[idx] = ("equal", ei1 + best_shift, ei2 + best_shift, ej1, ej2)
+                        if idx > 0 and work[idx - 1][0] != "equal":
+                            lt, li1, li2, lj1, lj2 = work[idx - 1]
+                            work[idx - 1] = (lt, li1, li2 + best_shift, lj1, lj2)
+                        else:
+                            work.insert(idx, ("delete", ei1, ei1 + best_shift, ej1, ej1))
+                            idx += 1
+            idx += 1
+        if not pass_changed:
+            break
+        work = _coalesce_opcodes(work)
+    return work
 
 
 def _line_opcodes(a: list[str], b: list[str]) -> list[tuple[str, int, int, int, int]]:
@@ -6900,21 +6918,25 @@ _GIT_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 def _git_diff_opcodes_for_revs(
     repo_root: Path, rev_a: str, rev_b: str, path: str, len_a: int, len_b: int,
+    *, ignore_cr: bool = False,
 ) -> list[tuple[str, int, int, int, int]]:
     """Bounded C-level `git diff -U0` opcodes for two revisions of `path` under git_deadline.
-    Forces machine-readable output (--no-color, explicit diff settings) and validates hunk coordinates
-    and equal-span lengths; raises AlignBudgetError if changed blobs yield unusable or binary diff output."""
+    Forces machine-readable output (--no-color, --inter-hunk-context=0, explicit diff settings) and validates
+    hunk coordinates and equal-span lengths; raises AlignBudgetError if changed blobs yield unusable or binary output."""
     ra = rev_a or _GIT_EMPTY_TREE
     rb = rev_b or _GIT_EMPTY_TREE
-    res = subprocess.run(
-        ["git", "-C", str(repo_root),
-         "-c", "color.ui=never", "-c", "color.diff=never",
-         "-c", "diff.mnemonicPrefix=false", "-c", "diff.noprefix=false",
-         "-c", "core.quotepath=false",
-         "--literal-pathspecs", "diff", "--no-color", "-U0", "--no-renames",
-         "--no-textconv", "--no-ext-diff", ra, rb, "--", path],
-        capture_output=True, timeout=_git_timeout(),
-    )
+    cmd = [
+        "git", "-C", str(repo_root),
+        "-c", "color.ui=never", "-c", "color.diff=never",
+        "-c", "diff.mnemonicPrefix=false", "-c", "diff.noprefix=false",
+        "-c", "diff.interHunkContext=0", "-c", "core.quotepath=false",
+        "--literal-pathspecs", "diff", "--no-color", "-U0", "--inter-hunk-context=0",
+        "--no-renames", "--no-textconv", "--no-ext-diff",
+    ]
+    if ignore_cr:
+        cmd.append("--ignore-cr-at-eol")
+    cmd.extend([ra, rb, "--", path])
+    res = subprocess.run(cmd, capture_output=True, timeout=_git_timeout())
     if res.returncode != 0:
         raise ReadError(f"git diff failed for {path!r} ({ra[:12]}..{rb[:12]}): "
                         f"{res.stderr.decode('utf-8', 'replace').strip()[-200:]}")
@@ -7019,14 +7041,23 @@ def _ops_overlap_worker_indexed(
     rep_starts = [r[0] for r in rep_sorted]
     ins_keys = sorted(w_ins.keys())
     work_ctr = 0
+    next_deadline_at = ALIGN_DEADLINE_STRIDE
 
     def _charge(n: int = 1) -> None:
-        nonlocal work_ctr
+        nonlocal work_ctr, next_deadline_at
         work_ctr += n
-        if (work_ctr & (ALIGN_DEADLINE_STRIDE - 1)) == 0 or n >= ALIGN_DEADLINE_STRIDE:
+        if work_ctr >= next_deadline_at:
             _check_align_deadline()
+            next_deadline_at = work_ctr + ALIGN_DEADLINE_STRIDE
         if work_ctr > ALIGN_MAX_WORK:
             raise AlignBudgetError(f"overlap matching exceeded work limit ({ALIGN_MAX_WORK} steps)")
+
+    def _bounded_added_set(start: int, end: int) -> set[str]:
+        out: set[str] = set()
+        for i in range(start, end):
+            _charge(1)
+            out.add(s_head_lines[i])
+        return out
 
     def _mapped_intervals(si1: int, si2: int) -> list[tuple[int, int]]:
         """Return sorted base-space [b_lo, b_hi) intervals corresponding to s-space [si1, si2)."""
@@ -7099,7 +7130,7 @@ def _ops_overlap_worker_indexed(
             b_ivs = _mapped_intervals(si1, si2)
             if not b_ivs:
                 continue
-            s_added = norm_set_fn(s_head_lines[sj1:sj2])
+            s_added = _bounded_added_set(sj1, sj2)
             if _intervals_hit_rep(b_ivs, s_added, inclusive=False):
                 return True
             # slot in b_idxs or (slot - 1 in b_idxs) <=> slot in [b_lo, b_hi] for each [b_lo, b_hi)
@@ -7120,7 +7151,7 @@ def _ops_overlap_worker_indexed(
             else:
                 slot_lo, slot_hi = min(b_lo, b_hi), max(b_lo, b_hi)
             if slot_lo is not None and slot_hi is not None:
-                s_added = norm_set_fn(s_head_lines[sj1:sj2])
+                s_added = _bounded_added_set(sj1, sj2)
                 if _intervals_hit_ins([(slot_lo, slot_hi)], s_added, pad_right=0):
                     return True
                 if _intervals_hit_rep([(slot_lo, slot_hi)], s_added, inclusive=True):
@@ -7133,21 +7164,21 @@ def _single_path_overlaps_delta_git(
     worker_base: str, worker_head: str, *, strip_empty: bool,
 ) -> bool:
     """Bounded C-level git-diff fallback when pure-Python alignment exceeds ALIGN_MAX_EDITS / ALIGN_MAX_WORK.
-    When strip_empty=True, projects hunk coordinates into the exact same blank-stripped line space used by
-    the Python matcher, and uses indexed O(R log R) overlap matching under a shared work budget."""
+    When strip_empty=True, ignores CR-at-EOL and projects hunk coordinates into the exact same blank-stripped
+    line space used by the Python matcher, with indexed O(R log R) overlap matching under a shared work budget."""
     _, w_base_lines = _git_blob_lines(repo_root, worker_base, path, keepends=True) if worker_base else (False, [])
     _, w_head_lines = _git_blob_lines(repo_root, worker_head, path, keepends=True) if worker_head else (False, [])
     _, s_base_lines = _git_blob_lines(repo_root, sha_parent, path, keepends=True) if sha_parent else (False, [])
     _, s_head_lines = _git_blob_lines(repo_root, sha, path, keepends=True) if sha else (False, [])
 
     w_ops_raw = _git_diff_opcodes_for_revs(
-        repo_root, worker_base, worker_head, path, len(w_base_lines), len(w_head_lines),
+        repo_root, worker_base, worker_head, path, len(w_base_lines), len(w_head_lines), ignore_cr=strip_empty,
     )
     b_ops_raw = _git_diff_opcodes_for_revs(
-        repo_root, worker_base, sha_parent, path, len(w_base_lines), len(s_base_lines),
+        repo_root, worker_base, sha_parent, path, len(w_base_lines), len(s_base_lines), ignore_cr=strip_empty,
     )
     c_ops_raw = _git_diff_opcodes_for_revs(
-        repo_root, sha_parent, sha, path, len(s_base_lines), len(s_head_lines),
+        repo_root, sha_parent, sha, path, len(s_base_lines), len(s_head_lines), ignore_cr=strip_empty,
     )
 
     if strip_empty:

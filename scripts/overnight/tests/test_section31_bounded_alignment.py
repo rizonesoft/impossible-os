@@ -537,3 +537,80 @@ def test_indexed_overlap_is_fast_on_4000_disjoint_replacement_hunks():
     elapsed = time.monotonic() - t0
     assert res is False
     assert elapsed < 0.25
+
+
+def test_neighboring_repeated_runs_fixpoint_and_unrelated_main_excluded(tmp_path):
+    base = [f"{c}\n" for c in "AABABBB"]
+    worker = [f"{c}\n" for c in "XAXAXXX"]
+    ops = lane_bus._line_opcodes(base, worker)
+    # Both unchanged A's at indices 1 and 3 must remain at zero displacement.
+    assert ("equal", 1, 2, 1, 2) in ops and ("equal", 3, 4, 3, 4) in ops
+    repo = _init_repo(tmp_path)
+    b_sha = _commit(repo, {"src/n.c": "".join(base)}, "base")
+    _git(repo, "checkout", "-q", "-b", "w-n", b_sha)
+    w_sha = _commit(repo, {"src/n.c": "".join(worker)}, "worker")
+    _git(repo, "checkout", "-q", "main")
+    m_sha = _commit(repo, {"src/n.c": "".join(f"{c}\n" for c in "AXBABBB")}, "unrelated main")
+    assert lane_bus._single_path_overlaps_delta_mode(
+        repo, m_sha, b_sha, "src/n.c", {}, b_sha, w_sha, strip_empty=True,
+    ) is False
+
+
+def test_git_fallback_crlf_conversion_and_interhunk_context_override(tmp_path):
+    repo = _init_repo(tmp_path)
+    # 1. LF -> CRLF conversion on main parent + 2,010-line insertion still matches via --ignore-cr-at-eol.
+    base = _commit(repo, {"src/e.c": "A\nB\n"}, "base lf")
+    payload = "".join(f"ins_{i}\n" for i in range(lane_bus.ALIGN_MAX_EDITS + 10))
+    _git(repo, "checkout", "-q", "-b", "w-e", base)
+    w_sha = _commit(repo, {"src/e.c": "A\n" + payload + "B\n"}, "worker insert")
+    _git(repo, "checkout", "-q", "main")
+    (repo / "src/e.c").write_bytes(b"A\r\nB\r\n")
+    _git(repo, "add", "src/e.c")
+    _git(repo, "commit", "-q", "-m", "main crlf")
+    m_parent = _git(repo, "rev-parse", "HEAD")
+    (repo / "src/e.c").write_bytes(b"A\r\n" + payload.replace("\n", "\r\n").encode() + b"B\r\n")
+    _git(repo, "add", "src/e.c")
+    _git(repo, "commit", "-q", "-m", "main insert crlf")
+    m_head = _git(repo, "rev-parse", "HEAD")
+    assert lane_bus._single_path_overlaps_delta_mode(
+        repo, m_head, m_parent, "src/e.c", {}, base, w_sha, strip_empty=True,
+    ) is True
+
+    # 2. Nonzero diff.interHunkContext=100 must NOT merge disjoint hunks around an untouched middle line.
+    _git(repo, "config", "diff.interHunkContext", "100")
+    half = lane_bus.ALIGN_MAX_EDITS // 2 + 10
+    top = [f"top_{i}\n" for i in range(half)]
+    bot = [f"bot_{i}\n" for i in range(half)]
+    b2 = _commit(repo, {"src/ih.c": "".join(top + ["KEEP\n"] + bot)}, "ih base")
+    _git(repo, "checkout", "-q", "-b", "w-ih", b2)
+    w_top = [f"wtop_{i}\n" for i in range(half)]
+    w_bot = [f"wbot_{i}\n" for i in range(half)]
+    w2 = _commit(repo, {"src/ih.c": "".join(w_top + ["KEEP\n"] + w_bot)}, "worker two disjoint big hunks")
+    _git(repo, "checkout", "-q", "main")
+    m2 = _commit(repo, {"src/ih.c": "".join(top + [w_top[0]] + bot)}, "main edits only untouched KEEP line")
+    assert lane_bus._single_path_overlaps_delta_mode(
+        repo, m2, b2, "src/ih.c", {}, b2, w2, strip_empty=True,
+    ) is False
+
+
+def test_unterminated_16mib_decode_is_linear_and_large_indexed_hunk_respects_deadline():
+    # 16 MiB single unterminated line without a deadline must decode in linear time (< 0.5s).
+    big = b"a" * (16 * 1024 * 1024)
+    t0 = time.monotonic()
+    lines = lane_bus._decode_blob_lines_bounded(big, keepends=False)
+    assert len(lines) == 1 and len(lines[0]) == len(big)
+    assert (time.monotonic() - t0) < 0.5
+
+    # One 1,000,000-line candidate replacement hunk must abort promptly under a 1 ms deadline.
+    n = 1_000_000
+    s_head = [f"cand_{i}\n" for i in range(n)]
+    w_rep = [(0, 1, {s_head[-1]})]
+    cand_ops = [("replace", 0, 1, 0, n)]
+    equal_runs = [(0, 1, 0)]
+    t1 = time.monotonic()
+    with lane_bus.git_deadline(t1 + 0.001):
+        with pytest.raises(subprocess.TimeoutExpired):
+            lane_bus._ops_overlap_worker_indexed(
+                set(), w_rep, {}, 1, 1, s_head, equal_runs, cand_ops, norm_set_fn=set,
+            )
+    assert (time.monotonic() - t1) < 0.05
