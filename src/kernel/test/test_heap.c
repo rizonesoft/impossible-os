@@ -1001,6 +1001,7 @@ static void test_heap_concurrent_grow_race_and_rollback(void)
     uint64_t prev_max;
     size_t   force_miss_sz;
     void    *outer_ptr;
+    uint32_t refused_before;
 
     /* Case A: Cap-race rollback -- guarantee initial miss AND sufficient cap
      * headroom so candidate allocation runs and triggers the hook; hook drops
@@ -1027,6 +1028,7 @@ static void test_heap_concurrent_grow_race_and_rollback(void)
         return;
     }
 
+    refused_before = heap_test_candidate_refusals();
     s_heap_race_ctx.hook_fired  = 0;
     s_heap_race_ctx.drop_cap    = 1;
     s_heap_race_ctx.winner_size = 0;
@@ -1039,11 +1041,12 @@ static void test_heap_concurrent_grow_race_and_rollback(void)
     (void)heap_test_set_max(prev_max);
 
     /* The probe is advice: another allocator can take the run before growth
-     * asks for it. Judged at the real attempt: no hook and no run now is a
-     * missing fixture; no hook with the run available is a failure. */
-    if (!s_heap_race_ctx.hook_fired && outer_ptr == NULL &&
-        !heap_pmm_can_supply(heap_test_growth_bytes_for(force_miss_sz), 1U)) {
-        TEST_SKIP("cap-race fixture: the candidate run went to another allocator");
+     * asks for it. Judged at the real attempt: a candidate the PMM refused is
+     * a missing fixture; anything else is asserted strictly. */
+    if (heap_test_candidate_refusals() != refused_before) {
+        if (outer_ptr)
+            kfree(outer_ptr);
+        TEST_SKIP("cap-race fixture: the PMM refused the candidate run");
         return;
     }
     TEST_ASSERT_EQ(s_heap_race_ctx.hook_fired, 1,
@@ -1087,6 +1090,7 @@ static void test_heap_concurrent_grow_race_and_rollback(void)
             segs_before     = heap_get_segment_count();
             free_pmm_before = pmm_get_free_frames();
 
+            refused_before = heap_test_candidate_refusals();
             s_heap_race_ctx.hook_fired  = 0;
             s_heap_race_ctx.drop_cap    = 0;
             s_heap_race_ctx.winner_size = req_sz;
@@ -1097,9 +1101,11 @@ static void test_heap_concurrent_grow_race_and_rollback(void)
             outer_ptr = kmalloc(req_sz);
             heap_test_set_grow_hook((void (*)(void *))0, (void *)0);
 
-            if (!s_heap_race_ctx.hook_fired && outer_ptr == NULL &&
-                !heap_pmm_can_supply(heap_test_growth_bytes_for(req_sz), 2U)) {
-                TEST_SKIP("simultaneous-grower fixture: the candidate runs went to another allocator");
+            if (heap_test_candidate_refusals() != refused_before) {
+                TEST_SKIP("simultaneous-grower fixture: the PMM refused a candidate run");
+                if (outer_ptr)
+                    kfree(outer_ptr);
+                outer_ptr = NULL;
                 s_heap_race_ctx.hook_fired = -1;
             }
             if (s_heap_race_ctx.hook_fired >= 0) {

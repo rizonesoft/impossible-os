@@ -152,4 +152,7 @@ uint64_t heap_test_largest_free_block(void);
 uint64_t heap_test_get_applied_gen(void);
 void     heap_test_set_applied_gen(uint64_t gen);
 void     heap_test_set_grow_hook(void (*fn)(void *ctx), void *ctx);
+/* How many growth candidates the PMM has refused since boot: a rollback
+ * fixture that saw a refusal during its attempt is a missing fixture. */
+uint32_t heap_test_candidate_refusals(void);
 #endif /* KERNEL_TESTS */

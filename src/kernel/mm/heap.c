@@ -1227,6 +1227,7 @@ static void *kmalloc_locked(size_t req, uint32_t tag)
 static void     (*s_test_grow_hook)(void *ctx);
 static void      *s_test_grow_hook_ctx;
 static int        s_test_grow_hook_armed;
+static uint32_t   s_test_candidate_refused;   /* PMM refused a growth candidate */
 static uint32_t   s_test_grow_hook_pid;
 static uint32_t   s_test_grow_hook_cpu;
 
@@ -1287,8 +1288,12 @@ static void *kmalloc_with_grow(size_t req, uint32_t tag)
      * guard table for kernel stacks and ensuring clean PMM rollback on race);
      * each segment carries a trailing RDRAND-seeded canary checked on kfree. */
     new_phys = pmm_alloc_contiguous(grow_pages);
-    if (!new_phys)
+    if (!new_phys) {
+#ifdef KERNEL_TESTS
+        __atomic_add_fetch(&s_test_candidate_refused, 1U, __ATOMIC_RELAXED);
+#endif
         return (void *)0;
+    }
 
     new_seg = heap_init_segment(new_phys, grow_pages);
     if (!new_seg) {
@@ -2013,6 +2018,11 @@ uint64_t heap_test_growth_bytes_for(size_t payload_sz)
         return 0ULL;
     need = (payload_sz + HEAP_REDZONE_BACK_SIZE + 15) & ~((size_t)15);
     return heap_pages_for_need(need) * HEAP_PAGE_SIZE;
+}
+
+uint32_t heap_test_candidate_refusals(void)
+{
+    return __atomic_load_n(&s_test_candidate_refused, __ATOMIC_RELAXED);
 }
 
 uint64_t heap_test_largest_free_block(void)
