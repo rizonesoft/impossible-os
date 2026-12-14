@@ -43,7 +43,7 @@ def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 def _init_git_repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
-    repo.mkdir()
+    repo.mkdir(parents=True)
     _git(repo, "init", "-b", "main")
     _git(repo, "config", "user.email", "t@example.com")
     _git(repo, "config", "user.name", "Test")
@@ -528,6 +528,165 @@ def test_makeflags_cc_override_changes_build_config_and_toolchain_cmds(tmp_path:
     assert alt_key != base_key
     cmds = receipts._toolchain_cmds(repo)
     assert cmds[0][0] == "clang-18" and cmds[1][0] == "yasm"
+
+    # 4) Recursive MAKEFLAGS expansion (`KERNEL_TESTS=$(BUILD_MODE)`) distinguishes BUILD_MODE=on vs off.
+    (repo / "Makefile").write_text(
+        "CC := clang-19\nAS := nasm\nLD := ld.lld-19\nKERNEL_TESTS ?= on\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", "Makefile")
+    _git(repo, "commit", "-qm", "makefile recursive")
+    monkeypatch.setenv("MAKEFLAGS", "-- KERNEL_TESTS=$(BUILD_MODE)")
+    monkeypatch.setenv("BUILD_MODE", "on")
+    assert receipts.record_build(repo) == 0
+    k_on = receipts.build_input_key(repo)
+    assert receipts.check_build(repo)[0] is True
+    monkeypatch.setenv("BUILD_MODE", "off")
+    k_off = receipts.build_input_key(repo)
+    assert k_off != k_on
+    assert receipts.check_build(repo)[0] is False
+
+
+def test_cancellation_with_descendant_keeps_lock_until_reaped(tmp_path: Path):
+    """While a check's descendant is alive, a competing flock must fail; after cancellation
+    (_stop_group on KeyboardInterrupt), the descendant is reaped and the lock becomes free."""
+    repo = _init_git_repo(tmp_path)
+    ready_file = tmp_path / "desc-ready"
+    # Spawn a supervisor that spawns a child sleeping 30s and waits; both inherit lock_fd via pass_fds.
+    script = (
+        "import pathlib, subprocess, sys, time\n"
+        f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+        f"pathlib.Path({str(ready_file)!r}).write_text(str(p.pid))\n"
+        "p.wait()\n"
+    )
+    import threading
+    competing_blocked: list[bool] = []
+    with verify_tier.boot_conf_lock(repo) as lock_fd:
+        assert lock_fd is not None
+        proc = subprocess.Popen(
+            [sys.executable, "-c", script],
+            cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            pass_fds=(lock_fd,), start_new_session=True,
+        )
+        # Wait for descendant to start.
+        deadline = time.monotonic() + 5.0
+        while not ready_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert ready_file.exists()
+        desc_pid = int(ready_file.read_text().strip())
+        # Probe competing lock while descendant is alive -> MUST block.
+        pfd = os.open(str(repo / ".boot-conf.lock"), os.O_RDWR)
+        try:
+            try:
+                fcntl.flock(pfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                competing_blocked.append(False)
+                fcntl.flock(pfd, fcntl.LOCK_UN)
+            except BlockingIOError:
+                competing_blocked.append(True)
+        finally:
+            os.close(pfd)
+        # Stop the whole group before releasing lock_fd.
+        verify_tier._stop_group(proc)
+        # Verify descendant is actually dead before lock release.
+        with pytest.raises(ProcessLookupError):
+            os.kill(desc_pid, 0)
+    assert competing_blocked == [True]
+    # Now lock is free.
+    cfd = os.open(str(repo / ".boot-conf.lock"), os.O_RDWR)
+    try:
+        fcntl.flock(cfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(cfd, fcntl.LOCK_UN)
+    finally:
+        os.close(cfd)
+
+
+def test_generated_only_receipt_survives_full_worker_handoff_and_import(tmp_path: Path):
+    """End-to-end worker handoff -> integrate-begin -> integrate-record -> integrate-import
+    must preserve `generated_only_dirty: true` into main's manifest."""
+    primary = _init_git_repo(tmp_path / "p")
+    (primary / "scripts").mkdir()
+    (primary / ".conclave").mkdir()
+    shutil.copy2(REPO / ".conclave" / "reviewers.toml", primary / ".conclave" / "reviewers.toml")
+    (primary / ".conclave" / "lanes.toml").write_text(
+        'stale_secs = 180\ngenerated = ["COUNT.md", "README.md"]\n\n'
+        '[lane.main]\nengine = "agy"\nmodel = "gemini-4-neon-medium"\nworktree = "."\n'
+        'output = "commits"\npaths = []\nlimits = {}\nrole = "orchestrator"\n\n'
+        '[lane.lane-1]\nengine = "agy"\nmodel = "gemini-4-neon-medium"\nworktree = "../worker"\n'
+        'output = "commits"\npaths = []\nlimits = {}\nrole = "worker"\n',
+        encoding="utf-8",
+    )
+    todo = "todo/02-kernel-core/TODO-01-sched.md"
+    (primary / "todo" / "02-kernel-core").mkdir(parents=True)
+    (primary / todo).write_text("# T\n## 1. S\n- [ ] x\n", encoding="utf-8")
+    _git(primary, "add", ".")
+    _git(primary, "commit", "-qm", "setup")
+    worker = tmp_path / "p" / "worker"
+    _git(primary, "worktree", "add", "-b", "lane/lane-1", str(worker), "HEAD")
+    state = tmp_path / "state"
+    state.mkdir()
+
+    def _bus(*args, cwd=None):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("IMPOSSIBLE_OS_", "OVERNIGHT_", "GIT_"))}
+        env["XDG_STATE_HOME"] = str(state)
+        env["IMPOSSIBLE_OS_PRIMARY_ROOT"] = str(primary)
+        return subprocess.run(
+            [sys.executable, str(SCRIPTS / "lane_bus.py"), "--repo-root", str(primary), *args],
+            cwd=cwd or primary, env=env, capture_output=True, text=True, timeout=30,
+        )
+
+    assert _bus("claim-section", "lane-1", "--todo", todo, "--section", "1", "--paths", "src/a.c").returncode == 0
+    base = _git(worker, "rev-parse", "HEAD").stdout.strip()
+    (worker / "src" / "a.c").write_text("int a(void) { return 3; }\n", encoding="utf-8")
+    _git(worker, "add", "src/a.c")
+    _git(worker, "commit", "-qm", "worker change")
+    head = _git(worker, "rev-parse", "HEAD").stdout.strip()
+    idx_tree = lane_bus._clean_index_name(worker, head)
+
+    rev = worker / review_pin.REVIEWS_TAIL
+    rev.mkdir(parents=True)
+
+    def _mk(name, kind):
+        p = rev / name
+        body = "# Codex Adversarial Review\n\nHIGHEST: none\n" + (
+            "COMPLETION: complete\n" if kind == "completion" else ""
+        ) + "Turn completed (rc=0)\n"
+        p.write_text(body, encoding="utf-8")
+        (rev / f"{name}.done").write_text("0\n", encoding="utf-8")
+        return {
+            "ts": 1700000000, "kind": kind, "todo": todo, "section": 1,
+            "jobId": f"j-imp-{name}", "head": base if kind == "plan" else head, "base": base,
+            "prompt_sha256": "a" * 64, "rc": 0, "pass_checked": True, "highest": "none",
+            "route": "codex-dispatch.sh", "done_file": True, "logFile": str(p),
+            "index_tree": idx_tree, "worktree_sha256": "1" * 64,
+            "dirty_paths": ["COUNT.md", "README.md"], "dirty_overflow": False,
+            "generated_only_dirty": True,
+        }
+
+    rows = [_mk("p.out", "plan"), _mk("r.out", "round"), _mk("f.out", "performance"), _mk("c.out", "completion")]
+    (rev / "manifest.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+    ho = _bus(
+        "handoff", "lane-1", "--base", base, "--head", head,
+        "--astra-receipts", ",".join(r["jobId"] for r in rows), "--summary", "gen-only import",
+        cwd=worker,
+    )
+    assert ho.returncode == 0, ho.stderr + ho.stdout
+    hid = next(iter(json.loads((state / "impossible-os" / "lanes" / "bus" / "handoffs.json").read_text())["handoffs"]))
+    assert _bus("integrate-begin", hid).returncode == 0
+    _git(primary, "cherry-pick", head)
+    picked = _git(primary, "rev-parse", "HEAD").stdout.strip()
+    assert _bus("integrate-record", hid, "--shas", picked).returncode == 0
+    imp = _bus("integrate-import", hid)
+    assert imp.returncode == 0, imp.stderr + imp.stdout
+
+    main_rows = [
+        json.loads(ln)
+        for ln in (primary / review_pin.REVIEWS_TAIL / "manifest.jsonl").read_text(encoding="utf-8").splitlines()
+        if ln.strip()
+    ]
+    imported_round = next(r for r in main_rows if r.get("jobId") == "j-imp-r.out")
+    assert imported_round.get("generated_only_dirty") is True
+    assert review_pin.worktree_is_clean(imported_round) is True
 
 
 def test_integrate_check_env_preserves_boot_conf_lock_held_and_contended_lock_spends_budget(tmp_path: Path):

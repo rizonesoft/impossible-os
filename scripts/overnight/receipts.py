@@ -131,10 +131,19 @@ class ReceiptContext:
             self._build_key = build_input_key(self.project, ctx=self)
         return self._build_key
 
-    def make_tools(self) -> dict[str, str] | None:
-        if self._make_tools is _UNSET:
-            self._make_tools = _effective_make_tools(self.project, ctx=self)
+    def make_vars(self, names: tuple[str, ...]) -> dict[str, str] | None:
+        if self._make_tools is _UNSET or not isinstance(self._make_tools, dict) or not all(n in self._make_tools for n in names):
+            got = _effective_make_vars(self.project, names, ctx=self)
+            if got is None:
+                return None
+            if isinstance(self._make_tools, dict):
+                self._make_tools.update(got)
+            else:
+                self._make_tools = dict(got)
         return self._make_tools
+
+    def make_tools(self) -> dict[str, str] | None:
+        return self.make_vars(("CC", "AS", "LD"))
 
     def toolchain_key(self) -> str | None:
         if self._toolchain_key is _UNSET:
@@ -267,22 +276,31 @@ def _makeflags_vars() -> dict[str, str]:
     return out
 
 
-_MAKE_TOOLS_EVAL = '__receipt_print_tools:; @printf "CC=%s\\nAS=%s\\nLD=%s\\n" "$(CC)" "$(AS)" "$(LD)"'
-
-
-def _effective_make_tools(project: Path | None, *, ctx: ReceiptContext | None = None) -> dict[str, str] | None:
-    """Ask GNU Make for the effective CC, AS, and LD assignments under the current invocation
-    environment (including MAKEFLAGS, `-e`, and command-line overrides of `:=` variables).
+def _effective_make_vars(
+    project: Path | None,
+    names: tuple[str, ...],
+    *,
+    ctx: ReceiptContext | None = None,
+) -> dict[str, str] | None:
+    """Ask GNU Make for the expanded values of `names` under the actual invocation environment
+    (honoring `MAKEFLAGS`, `-e`, recursive `$(VAR)` expansion, and `:=` overrides) in one Make call.
     Returns None when Make fails or times out on an existing Makefile."""
-    defaults = {"CC": "clang-19", "AS": "nasm", "LD": "ld.lld-19"}
+    tool_defaults = {"CC": "clang-19", "AS": "nasm", "LD": "ld.lld-19"}
+    valid_names = tuple(n for n in names if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", n))
     if project is None or not (project / "Makefile").is_file():
         overrides = _makeflags_vars()
-        return {
-            "CC": overrides.get("CC") or defaults["CC"],
-            "AS": overrides.get("AS") or defaults["AS"],
-            "LD": overrides.get("LD") or defaults["LD"],
-        }
-    cmd = ["make", "-s", "-C", str(project), "-f", "Makefile", "--eval", _MAKE_TOOLS_EVAL, "__receipt_print_tools"]
+        out_map: dict[str, str] = {}
+        for n in valid_names:
+            out_map[n] = overrides.get(n) or os.environ.get(n) or tool_defaults.get(n, "")
+        return out_map
+    if not valid_names:
+        return {}
+    # Place $(info ...) inside the target recipe so it runs AFTER Makefile is fully parsed,
+    # expanding every variable (including recursive MAKEFLAGS and -e) without shell quoting.
+    eval_arg = "__receipt_print_vars:\n" + "".join(
+        f"\t$(info __RVAR__{n}=$({n}))\n" for n in valid_names
+    ) + "\t@:\n"
+    cmd = ["make", "-s", "-C", str(project), "-f", "Makefile", "--eval", eval_arg, "__receipt_print_vars"]
     if ctx is not None:
         r = ctx.run_cmd(cmd, timeout=15)
         if r is None or r.returncode != 0:
@@ -298,49 +316,46 @@ def _effective_make_tools(project: Path | None, *, ctx: ReceiptContext | None = 
         out = r.stdout or ""
     found: dict[str, str] = {}
     for line in out.splitlines():
-        k, sep, v = line.partition("=")
-        if sep and k in defaults:
-            found[k] = v.strip() or defaults[k]
-    for k, dv in defaults.items():
-        found.setdefault(k, dv)
+        if line.startswith("__RVAR__"):
+            k, sep, v = line[8:].partition("=")
+            if sep and k in valid_names:
+                found[k] = v.strip()
+    for n in valid_names:
+        if n in tool_defaults and not found.get(n):
+            found[n] = tool_defaults[n]
+        else:
+            found.setdefault(n, "")
     return found
 
 
+def _effective_make_tools(project: Path | None, *, ctx: ReceiptContext | None = None) -> dict[str, str] | None:
+    return _effective_make_vars(project, ("CC", "AS", "LD"), ctx=ctx)
+
+
 def build_config(project: Path, *, ctx: ReceiptContext | None = None) -> str | None:
-    """The build configuration the file inventory cannot see. Every Makefile knob the environment can set
-    (the kernel flavor, UBSAN, exception telemetry, ACPICA, the alternate boot layouts, the shim, the disk
-    format, the signing key paths: whatever `NAME ?=` lines the Makefile has, so a new knob is covered
-    without an edit here), effective Make toolchain assignments (CC/AS/LD under the actual invocation
-    environment including `-e` and MAKEFLAGS), and what the build signs with (whether the git-ignored
-    private key exists, never its bytes, and the certificate's hash). None when the Makefile cannot be read."""
+    """The build configuration the file inventory cannot see. Queries GNU Make in one shot for the
+    expanded values of every Makefile knob, MAKEFLAGS override, and toolchain variable (CC/AS/LD)
+    under the actual invocation environment, plus signing key presence and certificate hash.
+    None when the Makefile cannot be read or Make cannot evaluate it."""
     knobs = _make_knobs(project)
     if knobs is None:
         return None
-    tools = ctx.make_tools() if ctx is not None else _effective_make_tools(project)
-    if tools is None:
-        return None
-    resolved: dict[str, str] = {}
     overrides = _makeflags_vars()
+    all_names = tuple(sorted(set(knobs) | {"CC", "AS", "LD"} | (set(overrides) - _MAKE_NOT_CONFIG)))
+    expanded = ctx.make_vars(all_names) if ctx is not None else _effective_make_vars(project, all_names)
+    if expanded is None:
+        return None
 
-    def value(name: str, depth: int = 0) -> str:
-        if name in resolved:
-            return resolved[name]
-        got = overrides.get(name, os.environ.get(name))
-        if got is None:
-            default = knobs.get(name)
-            if default is None or depth > 8:
-                got = "<branch default>"
-            else:
-                got = _MAKE_REF_RE.sub(lambda m: value(m.group(1), depth + 1) if m.group(1) in knobs
-                                       else m.group(0), default)
-        resolved[name] = got
-        return got
-
-    all_names = sorted(set(knobs) | (set(overrides) - _MAKE_NOT_CONFIG))
-    parts = [f"{name}={value(name)}" for name in all_names]
-    parts.append(f"effective_CC={tools['CC']} effective_AS={tools['AS']} effective_LD={tools['LD']}")
-    key = project / value("MOK_KEY") if "MOK_KEY" in knobs else project / "keys/MOK.key"
-    crt = project / value("MOK_CRT") if "MOK_CRT" in knobs else project / "keys/MOK.cer"
+    parts = [f"{name}={expanded.get(name, '')}" for name in all_names]
+    parts.append(
+        f"effective_CC={expanded.get('CC', 'clang-19')} "
+        f"effective_AS={expanded.get('AS', 'nasm')} "
+        f"effective_LD={expanded.get('LD', 'ld.lld-19')}"
+    )
+    mok_key = expanded.get("MOK_KEY") if "MOK_KEY" in knobs else "keys/MOK.key"
+    mok_crt = expanded.get("MOK_CRT") if "MOK_CRT" in knobs else "keys/MOK.cer"
+    key = project / (mok_key or "keys/MOK.key")
+    crt = project / (mok_crt or "keys/MOK.cer")
     try:
         crt_hash = hashlib.sha256(crt.read_bytes()).hexdigest()
     except OSError:

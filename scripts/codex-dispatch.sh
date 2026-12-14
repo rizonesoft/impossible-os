@@ -393,6 +393,33 @@ if [ "$PIN_KIND" = "1" ]; then
             echo "[$SELF_NAME] BLOCK -- this section was built while the reviewer was down and starts at ${BASE_OID:0:10}; REVIEW_BASE names another commit. Leave it unset or give that one." >&2
             exit 2
         fi
+    elif [ "$KIND" = "reconciliation" ] && [ -n "${REVIEW_HISTORICAL_RECONCILE:-}" ]; then
+        # Supported follow-up reconciliation route for a legacy completion receipt whose unverified
+        # README.md prevents repair_base() from trusting it: verifies both historical endpoints
+        # independently against git history, keeps the section's pass cap enforced, and always
+        # runs unscoped (FIX_FROM="").
+        HIST_BASE="${REVIEW_HISTORICAL_RECONCILE%%..*}"
+        HIST_END="${REVIEW_HISTORICAL_RECONCILE#*..}"
+        if [ -z "$HIST_BASE" ] || [ -z "$HIST_END" ] || [ "$HIST_BASE" = "$REVIEW_HISTORICAL_RECONCILE" ]; then
+            echo "[$SELF_NAME] BLOCK -- REVIEW_HISTORICAL_RECONCILE must be BASE..END" >&2; exit 2
+        fi
+        REPAIR_FROM="$(git rev-parse --quiet --verify "${HIST_BASE}^{commit}" 2>/dev/null)" || {
+            echo "[$SELF_NAME] BLOCK -- historical reconciliation base ${HIST_BASE:0:10} is not a commit" >&2; exit 2; }
+        HIST_RECON_END="$(git rev-parse --quiet --verify "${HIST_END}^{commit}" 2>/dev/null)" || {
+            echo "[$SELF_NAME] BLOCK -- historical reconciliation end ${HIST_END:0:10} is not a commit" >&2; exit 2; }
+        CUR_HEAD_OID="$(git rev-parse --quiet --verify "HEAD^{commit}" 2>/dev/null)" || {
+            echo "[$SELF_NAME] BLOCK -- HEAD is not a commit" >&2; exit 2; }
+        git merge-base --is-ancestor "$REPAIR_FROM" "$HIST_RECON_END" 2>/dev/null \
+            && git merge-base --is-ancestor "$HIST_RECON_END" "$CUR_HEAD_OID" 2>/dev/null || {
+            echo "[$SELF_NAME] BLOCK -- historical reconciliation range ${HIST_BASE:0:10}..${HIST_END:0:10} is not on this history" >&2; exit 2; }
+        if [ -n "${REVIEW_BASE:-}" ]; then
+            BASE_OID="$(git rev-parse --quiet --verify "${REVIEW_BASE}^{commit}" 2>/dev/null)" || {
+                echo "[$SELF_NAME] BLOCK -- REVIEW_BASE is not a commit here: $REVIEW_BASE" >&2; exit 2; }
+            git merge-base --is-ancestor "$BASE_OID" "$REPAIR_FROM" 2>/dev/null || {
+                echo "[$SELF_NAME] BLOCK -- REVIEW_BASE ${BASE_OID:0:10} is not an ancestor of historical base ${REPAIR_FROM:0:10}" >&2; exit 2; }
+        else
+            BASE_OID="$(git rev-parse --quiet --verify "${REPAIR_FROM}^1^{commit}" 2>/dev/null || printf '%s' "$REPAIR_FROM")"
+        fi
     elif [ "$KIND" = "reconciliation" ]; then
         # A reconciliation reviews the same whole section the completion before it did: its base is that
         # pass's recorded base, used for the lenses and the prompt alike, and a REVIEW_BASE naming another
@@ -623,24 +650,9 @@ $(wc -l < "$UNTRACKED_FILE") untracked entries are part of the candidate and app
     # last reviewed candidate, the head of this section's newest checked completion or reconciliation pass, and
     # the repaired candidate, HEAD with the working tree. With no such pass on record there is no repair to name.
     if [ "$KIND" = "reconciliation" ]; then
-        if [ -n "${REVIEW_HISTORICAL_RECONCILE:-}" ]; then
-            # Supported follow-up reconciliation route for a legacy completion receipt whose unverified
-            # README.md prevents repair_base() from trusting it: verifies both historical endpoints
-            # independently against git history, keeps the section's pass cap enforced, and always
-            # runs unscoped (FIX_FROM="").
-            HIST_BASE="${REVIEW_HISTORICAL_RECONCILE%%..*}"
-            HIST_END="${REVIEW_HISTORICAL_RECONCILE#*..}"
-            if [ -z "$HIST_BASE" ] || [ -z "$HIST_END" ] || [ "$HIST_BASE" = "$REVIEW_HISTORICAL_RECONCILE" ]; then
-                echo "[$SELF_NAME] BLOCK -- REVIEW_HISTORICAL_RECONCILE must be BASE..END" >&2; exit 2
-            fi
-            REPAIR_OID="$(git rev-parse --quiet --verify "${HIST_BASE}^{commit}" 2>/dev/null)" || {
-                echo "[$SELF_NAME] BLOCK -- historical reconciliation base ${HIST_BASE:0:10} is not a commit" >&2; exit 2; }
-            REPAIR_HEAD="$(git rev-parse --quiet --verify "${HIST_END}^{commit}" 2>/dev/null)" || {
-                echo "[$SELF_NAME] BLOCK -- historical reconciliation end ${HIST_END:0:10} is not a commit" >&2; exit 2; }
-            git merge-base --is-ancestor "$REPAIR_OID" "$REPAIR_HEAD" 2>/dev/null \
-                && git merge-base --is-ancestor "$REPAIR_HEAD" "$CAND_HEAD" 2>/dev/null || {
-                echo "[$SELF_NAME] BLOCK -- historical reconciliation range ${HIST_BASE:0:10}..${HIST_END:0:10} is not on this history" >&2; exit 2; }
-            REPAIR_FROM="$REPAIR_OID"
+        if [ -n "${HIST_RECON_END:-}" ]; then
+            REPAIR_OID="$REPAIR_FROM"
+            REPAIR_HEAD="$HIST_RECON_END"
             FIX_FROM=""
         else
             if [ -z "${REPAIR_FROM:-}" ]; then                     # an owed section: its base came from the debt record
