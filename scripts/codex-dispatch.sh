@@ -316,6 +316,7 @@ run_companion() {
     end_companion_pass
 }
 PIN_KIND=0; PIN_TOOL=""; PATHS_FILE=""; REPAIR_HEAD=""; REPAIR_FROM=""; CAND_HEAD=""; CAND_WORK=""
+HIST_RECON_END=""; HIST_RECON_INDEX=""
 FIX_FROM=""; SCOPE_FROM=""; SCOPE_HEAD=""; SECTION_DEEP=0; COUNT_DEEP=0; SCOPED=0; REPAIR_OID=""; UNTRACKED_FILE=""; DECLARED_HIGHEST=""; PREV_LOG=""; RECEIPT_WRITTEN=0
 RECHECK_LOG=""
 EMPTY_TREE_OID="4b825dc642cb6eb9a060e54bf8d69288fbee4904"
@@ -407,6 +408,8 @@ if [ "$PIN_KIND" = "1" ]; then
             echo "[$SELF_NAME] BLOCK -- historical reconciliation base ${HIST_BASE:0:10} is not a commit" >&2; exit 2; }
         HIST_RECON_END="$(git rev-parse --quiet --verify "${HIST_END}^{commit}" 2>/dev/null)" || {
             echo "[$SELF_NAME] BLOCK -- historical reconciliation end ${HIST_END:0:10} is not a commit" >&2; exit 2; }
+        HIST_RECON_INDEX="$(timeout -k 5 "$CANDIDATE_READ_SECS" python3 "$CAND_TOOL" commit-index "$HIST_RECON_END" 2>/dev/null)" || {
+            echo "[$SELF_NAME] BLOCK -- historical reconciliation endpoint ${HIST_RECON_END:0:10} index digest could not be computed" >&2; exit 2; }
         CUR_HEAD_OID="$(git rev-parse --quiet --verify "HEAD^{commit}" 2>/dev/null)" || {
             echo "[$SELF_NAME] BLOCK -- HEAD is not a commit" >&2; exit 2; }
         git merge-base --is-ancestor "$REPAIR_FROM" "$HIST_RECON_END" 2>/dev/null \
@@ -997,7 +1000,7 @@ print("true" if d.get("generated_only_dirty") else "false")
     PROMPT_SHA="$CALLER_PROMPT_SHA"
     # Bind historical reconciliation receipts to the reviewed historical endpoint (HIST_RECON_END),
     # never to a later unreviewed checkout HEAD. Live TREE_HEAD/TREE_INDEX/TREE_WORK remain for
-    # checkout drift detection only.
+    # checkout drift detection only. HIST_RECON_INDEX was already computed before launching the reviewer.
     REC_HEAD="$TREE_HEAD"
     REC_INDEX="$TREE_INDEX"
     REC_WORK="$TREE_WORK"
@@ -1005,13 +1008,17 @@ print("true" if d.get("generated_only_dirty") else "false")
     REC_DIRTY_OVERFLOW="$DIRTY_OVERFLOW"
     REC_GEN_ONLY="${GENERATED_ONLY_DIRTY:-false}"
     if [ -n "${HIST_RECON_END:-}" ]; then
-        REC_HEAD="$HIST_RECON_END"
-        REC_INDEX="$(python3 "$CAND_TOOL" commit-index "$HIST_RECON_END" 2>/dev/null)" || {
-            say "[$SELF_NAME] BLOCK -- historical endpoint ${HIST_RECON_END:0:10} index digest could not be computed"; exit 2; }
-        REC_WORK="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-        REC_DIRTY_JSON="[]"
-        REC_DIRTY_OVERFLOW="false"
-        REC_GEN_ONLY="false"
+        if [ -z "${HIST_RECON_INDEX:-}" ]; then
+            say "[$SELF_NAME] INCOMPLETE -- historical endpoint ${HIST_RECON_END:0:10} index digest missing; not crediting receipt"
+            rc=3
+        else
+            REC_HEAD="$HIST_RECON_END"
+            REC_INDEX="$HIST_RECON_INDEX"
+            REC_WORK="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            REC_DIRTY_JSON="[]"
+            REC_DIRTY_OVERFLOW="false"
+            REC_GEN_ONLY="false"
+        fi
     fi
     # The exact change this pass read (review_pin.diff_id: old and new blob of every path), so a reviewed range
     # cherry-picked or rebased unchanged can be matched to its receipt. Unread, it is left off: a receipt with no

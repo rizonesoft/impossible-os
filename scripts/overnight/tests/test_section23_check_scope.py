@@ -998,6 +998,44 @@ def test_historical_reconciliation_requires_base_and_scopes_to_historical_endpoi
     assert rec.get("worktree_sha256") == review_pin.CLEAN_WORKTREE
     assert review_pin.repair_base(str(rev / "manifest.jsonl"), todo_rel, 19) == repair_oid
 
+    # 3) Ordinary completion pass on a dirty tree with inherited HIST_RECON_END in the environment
+    # must ignore the inherited variable and record HEAD + dirty worktree (never the earlier commit).
+    (repo / "a.txt").write_text("dirty-edit\n", encoding="utf-8")
+    env_ordinary = os.environ.copy()
+    env_ordinary.pop("REVIEW_HISTORICAL_RECONCILE", None)
+    env_ordinary["PYTHONDONTWRITEBYTECODE"] = "1"
+    env_ordinary["REVIEW_BASE"] = base_oid
+    env_ordinary["HIST_RECON_END"] = comp_oid
+    comp_prompt = f"[review-kind: completion] {todo_rel} section 19\n\nOrdinary completion."
+    stub.write_text(
+        "import fs from 'node:fs';\n"
+        f"fs.writeFileSync({str(captured_prompt)!r}, process.argv.slice(2).join('\\n'));\n"
+        "process.stdout.write('# Codex Adversarial Review\\n\\n"
+        "LENS plan-delivery: clean\\n"
+        "LENS record: clean\\n"
+        "LENS integration: clean\\n"
+        "LENS adversarial: clean\\n"
+        "LENS source-defect: clean\\n"
+        "LENS consistency: clean\\n"
+        "LENS quality: clean\\n"
+        "LENS test-coverage: clean\\n"
+        "HIGHEST: none\\nCOMPLETION: complete\\n');\n",
+        encoding="utf-8",
+    )
+    r_ord = subprocess.run(
+        ["bash", str(repo / "scripts/codex-dispatch.sh"), comp_prompt],
+        cwd=repo, env=env_ordinary, capture_output=True, text=True, timeout=30,
+    )
+    assert r_ord.returncode == 0, f"stderr={r_ord.stderr}\nstdout={r_ord.stdout}"
+    manifest_rows2 = [json.loads(line) for line in (rev / "manifest.jsonl").read_text().splitlines() if line.strip()]
+    ord_rec = [r for r in manifest_rows2 if r.get("kind") == "completion"][-1]
+    assert ord_rec["head"] == head_oid
+    assert ord_rec["head"] != comp_oid
+    assert ord_rec["worktree_sha256"] != review_pin.CLEAN_WORKTREE
+    # Confirm every transcript in rev/ has a published .done file (no stranded completion).
+    for out_file in rev.glob("*.out"):
+        assert (rev / f"{out_file.name}.done").is_file()
+
 
 def test_target_dependent_make_flag_and_empty_tool_overrides(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -1028,10 +1066,25 @@ def test_target_dependent_make_flag_and_empty_tool_overrides(
     assert receipts.record_build(repo) == 0
     assert receipts.check_build(repo)[0] is True
 
-    monkeypatch.setenv("USER_CFLAGS", "-O2 $(if $(filter %.exe,$@),-O0)")
-    k_target = receipts.build_input_key(repo)
-    assert k_target is not None
-    assert k_target != k_plain
+    # Target-dependent Make function / automatic-variable expression fails closed (even with indirect EXE_OPT).
+    monkeypatch.setenv("USER_CFLAGS", "-O2 $(if $(filter %.exe,$@),$(EXE_OPT))")
+    monkeypatch.setenv("EXE_OPT", "-O0")
+    assert receipts.build_input_key(repo) is None
+    assert receipts.check_build(repo)[0] is False
+    monkeypatch.setenv("EXE_OPT", "-O3")
+    assert receipts.build_input_key(repo) is None
+    assert receipts.check_build(repo)[0] is False
+
+    # Simple indirect `$(EXE_OPT)` reference transitively fingerprints EXE_OPT.
+    monkeypatch.setenv("USER_CFLAGS", "-O2 $(EXE_OPT)")
+    monkeypatch.setenv("EXE_OPT", "-O0")
+    k_o0 = receipts.build_input_key(repo)
+    assert k_o0 is not None
+    assert receipts.record_build(repo) == 0
+    assert receipts.check_build(repo)[0] is True
+    monkeypatch.setenv("EXE_OPT", "-O3")
+    k_o3 = receipts.build_input_key(repo)
+    assert k_o3 is not None and k_o3 != k_o0
     assert receipts.check_build(repo)[0] is False
 
     # Restore USER_CFLAGS and verify explicitly empty CC, AS, LD each fail closed.

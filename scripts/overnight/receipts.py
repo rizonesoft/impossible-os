@@ -367,24 +367,66 @@ def _effective_make_tools(project: Path | None, *, ctx: ReceiptContext | None = 
     return _effective_make_vars(project, ("CC", "AS", "LD"), ctx=ctx)
 
 
+_SIMPLE_MAKE_REF_RE = re.compile(r"\$\(([A-Za-z_][A-Za-z0-9_]*)\)|\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def _resolve_external_make_refs(
+    seed_names: set[str],
+    overrides: dict[str, str],
+) -> set[str] | None:
+    """Validate and transitively collect simple `$(VAR)` / `${VAR}` references from external
+    definitions (environment + MAKEFLAGS) for `seed_names`. Returns None (fail closed) if any
+    external definition contains a Make function, automatic variable (`$@`, `$<`, ...), or
+    non-simple `$` expression whose target-dependent or indirect expansion cannot be fingerprinted."""
+    names = set(seed_names)
+    checked: set[str] = set()
+    while True:
+        pending = names - checked
+        if not pending:
+            return names
+        for name in pending:
+            checked.add(name)
+            for raw_val in (os.environ.get(name), overrides.get(name)):
+                if raw_val is None or "$" not in raw_val:
+                    continue
+                # Strip all simple `$(IDENT)` / `${IDENT}` references and collect their names;
+                # any remaining `$` (e.g. `$@`, `$(if ...)`, `$(shell ...)`, `$$`) fails closed.
+                referenced: set[str] = set()
+                def _take(m: re.Match[str]) -> str:
+                    ref = m.group(1) or m.group(2)
+                    if ref:
+                        referenced.add(ref)
+                    return ""
+                remainder = _SIMPLE_MAKE_REF_RE.sub(_take, raw_val)
+                if "$" in remainder:
+                    return None
+                names.update(referenced - _MAKE_NOT_CONFIG)
+
+
 def build_config(project: Path, *, ctx: ReceiptContext | None = None) -> str | None:
     """The build configuration the file inventory cannot see. Queries GNU Make in one shot for the
     expanded values of every Makefile knob, MAKEFLAGS override, environment-overridden assigned
     variable (for `MAKEFLAGS=-e`), and effective compiler/assembler/linker/flag variables under
     the actual invocation environment, plus signing key presence and certificate hash.
-    None when the Makefile cannot be read or Make cannot evaluate it."""
+    Fails closed (returns None) when the Makefile cannot be read, Make cannot evaluate it, a
+    required tool (CC/AS/LD) is explicitly empty, or an external definition contains a dynamic
+    or target-dependent Make expression."""
     inv = _make_var_inventory(project)
     if inv is None:
         return None
     knobs, assigned = inv
     overrides = _makeflags_vars()
     env_assigned = assigned & set(os.environ)
-    all_names = tuple(sorted(
+    seed = (
         set(knobs)
         | _MAKE_EFFECTIVE_FLAG_VARS
         | (set(overrides) - _MAKE_NOT_CONFIG)
         | env_assigned
-    ))
+    )
+    resolved_names = _resolve_external_make_refs(seed, overrides)
+    if resolved_names is None:
+        return None
+    all_names = tuple(sorted(resolved_names))
     expanded = ctx.make_vars(all_names) if ctx is not None else _effective_make_vars(project, all_names)
     if expanded is None:
         return None
@@ -395,16 +437,6 @@ def build_config(project: Path, *, ctx: ReceiptContext | None = None) -> str | N
                 return None
 
     parts = [f"{name}={expanded.get(name, '')}" for name in all_names]
-    # Include raw unexpanded external definitions (env + MAKEFLAGS) whenever they contain `$`
-    # so target-dependent expressions like `$(if $(filter %.exe,$@),-O0)` cannot collide when
-    # expanded in a synthetic target, while keeping plain default-matching values invariant.
-    for name in all_names:
-        raw_val = os.environ.get(name)
-        if raw_val is not None and "$" in raw_val:
-            parts.append(f"raw_env_{name}={raw_val}")
-    for name in sorted(overrides):
-        if name not in _MAKE_NOT_CONFIG and "$" in overrides[name]:
-            parts.append(f"raw_makeflags_{name}={overrides[name]}")
     parts.append(
         f"effective_CC={expanded.get('CC', 'clang-19')} "
         f"effective_AS={expanded.get('AS', 'nasm')} "
