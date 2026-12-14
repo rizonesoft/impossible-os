@@ -1034,6 +1034,70 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
   - P3, reconciliation pass at `aab0d4e85`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:972-974`
   - Reconciled: updated line 972-974 above and added explicit unimplemented WaitAny + held-mutant retirement regression checklist item in §18.
 
+- [/] Forced retirement releases filesystem locks during incomplete updates
+  - P1, reconciliation pass at `96cf89418`, `src/kernel/sched/sched.c:828-840`
+  - Deferred to §18 (`[settled]`; safe-point termination deferral + separation of kernel critical regions from user mutants, linked to §15).
+- [/] Mutant release retains an unpinned body across final close
+  - P1, reconciliation pass at `96cf89418`, `src/kernel/nt/nt_sync.c:368-384`
+  - Deferred to §18 (`[settled]`; atomic typed handle lookup + reference pinning across `sync_lookup` consumers).
+- [/] Cancellation can discard a detached last close
+  - P1, reconciliation pass at `96cf89418`, `src/kernel/ob/handle_table.c:365-390`
+  - Deferred to §18 (`[settled]`; Watcher directive reverted deferred/synchronous close prototype).
+- [/] Interrupted process cleanup cannot resume
+  - P1, reconciliation pass at `96cf89418`, `src/kernel/sched/task.c:4983-5008`
+  - Deferred to §18 (`[settled]`; durable cleanup owner + blocking completion events).
+- [/] Essential workqueue termination strands storage recovery
+  - P1, reconciliation pass at `96cf89418`, `src/kernel/sched/syscall.c:1138-1156`
+  - Deferred to §18 (`[settled]`; essential kernel worker protection).
+- [/] Remote termination can lose or duplicate reap submission
+  - P1, reconciliation pass at `96cf89418`, `src/kernel/sched/task.c:4786-4807`
+  - Deferred to §18 (`[settled]`; atomic death publication + reap submission).
+- [/] Suspension can strand a filesystem mutex owner
+  - P1, reconciliation pass at `96cf89418`, `src/kernel/nt/nt_process.c:489-504`
+  - Deferred to §18 (`[settled]`; kernel-only suspension exclusion separate from user NT mutants).
+- [/] Blocking file operations retain unpinned objects
+  - P1, reconciliation pass at `96cf89418`, `src/kernel/nt/nt_syscall.c:256-265`
+  - Deferred to §18 (`[settled]`; atomic `FILE_OBJECT` + pipe/VFS resource pinning).
+- [/] Completion-event lookup races final close
+  - P1, reconciliation pass at `96cf89418`, `src/kernel/nt/nt_sync.c:194-204`
+  - Deferred to §18 (`[settled]`; atomic handle lookup + event pin in `nt_io_completion_begin`).
+- [/] Cancellation abandons pending I/O completion
+  - P1, reconciliation pass at `96cf89418`, `src/kernel/nt/nt_syscall.c:908-936`
+  - Deferred to §18 (`[settled]`; thread-registered active I/O completion + bounce-buffer ownership).
+- [/] Pipe shutdown leaves additional waiters asleep
+  - P1, reconciliation pass at `96cf89418`, `src/kernel/ipc/pipe.c:396-404`
+  - Deferred to §18 (`[settled]`; persistent pipe shutdown + atomic waiter registration + broadcast wake).
+- [/] Competing readers can underflow the pipe count at EOF
+  - P1, reconciliation pass at `96cf89418`, `src/kernel/ipc/pipe.c:363-372`
+  - Deferred to §18 (`[settled]`; post-wake pipe lock recheck of count and endpoint state).
+- [/] Thread join can miss its only exit notification
+  - P1, reconciliation pass at `96cf89418`, `src/kernel/sched/task.c:6108-6140`
+  - Owned by §15 (`thread_join`/`thread_exit` wait/wake transaction locking).
+- [/] Cancellation can leak the newly acquired retirement pin
+  - P2, reconciliation pass at `96cf89418`, `src/kernel/sched/sched.c:832-842`
+  - Reconciled: `sched_thread_cleanup_wait_state()` now masks local IRQs (`local_irq_save()`) across the non-blocking `ObReferenceObjectSafe`, `mutex_release_on_retire`, and `ObDereferenceObject` sequence so cancellation cannot preempt between pin and dereference.
+- [/] Remote thread exit publishes death before exit status
+  - P2, reconciliation pass at `96cf89418`, `src/kernel/nt/nt_process.c:456-460`
+  - Owned by §15 (`[settled]`; `thread_join`/`NtTerminateThread` exit-status publication order).
+- [/] Semaphore history overflow erases timely permits
+  - P2, reconciliation pass at `96cf89418`, `src/kernel/sched/semaphore.c:60-66`
+  - Deferred to §18 (`[settled]`; unbounded distinct-timestamp batch history).
+- [/] Ready WaitAll loses FIFO ownership to younger contenders
+  - P2, reconciliation pass at `96cf89418`, `src/kernel/sched/mutex.c:775-813`
+  - Deferred to §18 (`[settled]`; `WaitAll` FIFO reservation with PI accounting and cancellation-safe release).
+- [/] Shutdown permits a write into a full pipe
+  - P2, reconciliation pass at `96cf89418`, `src/kernel/ipc/pipe.c:303-317`
+  - Deferred to §18 (`[settled]`; post-wake capacity + reader-open recheck under pipe lock).
+- [/] Concurrent final closes can skip delete-on-close
+  - P2, reconciliation pass at `96cf89418`, `src/kernel/fs/vfs.c:739-756`
+  - Deferred to §18 (`[settled]`; `src/kernel/fs/vfs.c` is outside §1 lease).
+- [/] Section 18 omits the deferred sync_lookup repair
+  - P3, reconciliation pass at `96cf89418`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:982-984`
+  - Reconciled: added explicit atomic typed `sync_lookup` handle lookup + reference pinning item to §18.
+- [/] Retirement and WaitAny regressions remain unimplemented
+  - P3, reconciliation pass at `96cf89418`, `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md:1408`
+  - Deferred to §18 (tracked explicitly in §18 runtime regression checklist).
+
 ## 2. Dynamic Priority Aging
 
 Guarantee every thread eventually runs by boosting the effective priority of READY threads that have been waiting too long -- an exponential moving average (`sleep_avg`) raises the effective priority toward 0 while the thread starves, and resets when it runs.
@@ -1397,6 +1461,7 @@ Deferred-close (`sys_wq`) and synchronous `cancel_disable` prototypes attempted 
 - [ ] Protect essential kernel workers (`sys_wq` reaper/storage recovery) from user termination, job assignment, and priority demotion, and submit auto-reap atomically inside death publication
 - [ ] Track kernel-only suspension exclusion separately from user NT mutants and align mutex handoff with suspension so suspended waiters never hold FS locks
 - [ ] Pin `FILE_OBJECT` + underlying pipe/VFS resource lifetime atomically across both NT and legacy handle I/O ABIs, and pin completion events atomically in `nt_io_completion_begin()`
+- [ ] Acquire typed object references atomically in `sync_lookup` consumers (`NtReleaseMutant`, `NtSetEvent`, `NtReleaseSemaphore`, etc.) and release cleanly on every return/cancellation path
 - [ ] Register active I/O operations and bounce buffers (including stdin/stdout) on the thread so cancellation publishes terminal status, signals completion, and frees buffers/pins exactly once
 - [ ] Serialize VFS `vfs_release` last-open and delete-on-close transitions at the node layer (`src/kernel/fs/vfs.c`) against concurrent opens and closes
 - [ ] Make pipe shutdown persistent with atomic predicate/waiter registration, broadcast wake, and post-wake reader/writer count and endpoint recheck under the pipe lock (preventing EOF underflow and full-pipe overwrite)
