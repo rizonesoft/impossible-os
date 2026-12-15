@@ -5051,14 +5051,16 @@ fi
 # "summary only"). FAIL lines are ALWAYS shown regardless of QUIET so
 # real regressions cannot hide behind the suppress.
 { grep -E 'TEST:.*::' "$TEST_LOG" 2>/dev/null || true; } | while IFS= read -r line; do
-    if [ -n "$SUITE_FILTER" ]; then
-        echo "$line" | grep -qi "$SUITE_FILTER" || continue
-    fi
     # Strip through the FIRST "TEST: " only: that is the klog tag. A greedy
     # strip cut at a "TEST: " inside the message and showed a stub of the line.
     if echo "$line" | grep -q '\[FAIL\]'; then
         printf '  %bFAIL%b  %s\n' "$RED" "$RESET" "${line#*TEST: }"
     elif [ "$QUIET_MODE" -eq 0 ]; then
+        # The filter is a word in the line, so it thins passes only: a suite's
+        # failure need not name its category.
+        if [ -n "$SUITE_FILTER" ]; then
+            echo "$line" | grep -qi "$SUITE_FILTER" || continue
+        fi
         printf '  %b OK %b  %s\n' "$GREEN" "$RESET" "${line#*TEST: }"
     fi
 done

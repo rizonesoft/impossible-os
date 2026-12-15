@@ -1007,7 +1007,26 @@ static void test_ata_command_result_reads_errors(void)
         TEST_ASSERT(ata->flush != NULL, "the ata0 block device flushes the drive's cache");
 }
 
-/* Start a holder thread and wait for it to own the channel; its tid, or -1. */
+/* A channel that never goes idle. A test that forces a drive present runs its
+ * transfers against it, so no command or data reaches a real disk even if the
+ * channel it meant to find held is free. */
+static int s_ata_busy_commands;
+static uint8_t ata_busy_port_in(uint16_t port)
+{
+    (void)port;
+    return 0x80u;
+}
+
+static void ata_busy_port_out(uint16_t port, uint8_t val)
+{
+    (void)val;
+    if (port == 0x1F7u)
+        s_ata_busy_commands++;
+}
+static const struct ata_test_io s_ata_busy_io = { ata_busy_port_in, ata_busy_port_out };
+
+/* Start a holder thread and wait for it to own the channel; its tid, or -1
+ * with no thread left behind, on which the caller must stop. */
 static int ata_hold_channel(uint32_t hold_ms)
 {
     int tid = ata_test_holder_start(hold_ms);
@@ -1019,6 +1038,11 @@ static int ata_hold_channel(uint32_t hold_ms)
     for (spin = 0; spin < 100000u && !ata_test_holder_holding(); spin++)
         yield();
     TEST_ASSERT(ata_test_holder_holding(), "and owns the channel");
+    if (!ata_test_holder_holding()) {
+        ata_test_holder_release();
+        thread_join((uint32_t)tid);
+        return -1;
+    }
     return tid;
 }
 
@@ -1038,9 +1062,12 @@ static void test_ata_channel_serializes(void)
     const struct ata_drive *d = ata_get_drive(0);
     int was_present = d ? d->present : 0;
     uint32_t before, after;
-    uint8_t buf[512];
+    uint8_t buf[512] = { 0 };
     int tid = ata_hold_channel(0);
 
+    if (tid < 0)
+        return;
+    ata_test_set_io(&s_ata_busy_io);
     before = ata_test_channel(1, ATA_TEST_SKEW_NONE, 0);
     TEST_ASSERT_EQ((uint64_t)(int64_t)ata_flush(), (uint64_t)(int64_t)-1,
                    "a flush against a held channel fails");
@@ -1051,8 +1078,17 @@ static void test_ata_channel_serializes(void)
     after = ata_test_channel(1, ATA_TEST_SKEW_NONE, 0);
     TEST_ASSERT_EQ((uint64_t)after, (uint64_t)before,
                    "no transaction reached the task file while another held the channel");
-    (void)ata_test_channel(was_present, ATA_TEST_SKEW_NONE, 5000u);
     ata_unhold_channel(tid);
+
+    /* The channel free, as a failed holder would leave it: the write stops at
+     * the stand-in and issues nothing. */
+    s_ata_busy_commands = 0;
+    (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 20u);
+    TEST_ASSERT_EQ((uint64_t)(int64_t)ata_write_sectors(0x1000000u, 1, buf), (uint64_t)(int64_t)-1,
+                   "a write to a channel that never goes idle fails");
+    TEST_ASSERT_EQ((uint64_t)s_ata_busy_commands, 0ull, "without issuing a command");
+    ata_test_set_io((const struct ata_test_io *)0);
+    (void)ata_test_channel(was_present, ATA_TEST_SKEW_NONE, 5000u);
 }
 
 /* The wait for a busy channel is bounded by elapsed time, not by a count of
@@ -1070,6 +1106,8 @@ static void test_ata_channel_wait_is_elapsed_time(void)
         return;
     }
     tid = ata_hold_channel(0);
+    if (tid < 0)
+        return;
     (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 30u);
     t0 = uptime_ns();
     TEST_ASSERT_EQ((uint64_t)(int64_t)ata_flush(), (uint64_t)(int64_t)-1, "a flush against a held channel times out");
@@ -1096,6 +1134,8 @@ static void test_ata_channel_late_release_times_out(void)
         return;
     }
     tid = ata_hold_channel(60u);
+    if (tid < 0)
+        return;
     before = ata_test_channel(1, ATA_TEST_SKEW_NONE, 20u);
     TEST_ASSERT_EQ((uint64_t)(int64_t)ata_flush(), (uint64_t)(int64_t)-1,
                    "a flush whose budget ran out while it waited fails");
@@ -1119,6 +1159,8 @@ static void test_ata_channel_preempted_past_budget(void)
         return;
     }
     tid = ata_hold_channel(5u);
+    if (tid < 0)
+        return;
     before = ata_test_channel(1, ATA_TEST_SKEW_AFTER, 200u);
     TEST_ASSERT_EQ((uint64_t)(int64_t)ata_flush(), (uint64_t)(int64_t)-1,
                    "a flush that took the channel past its budget fails");
@@ -1304,6 +1346,8 @@ static void test_ata_deadline_covers_the_command(void)
     s_ata_fake_cmd_at = 0;
     s_ata_fake_busy_ns = 0;
     tid = ata_hold_channel(300u);
+    if (tid < 0)
+        return;
     (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 400u);
     ata_test_set_io(&io);
     start = uptime_ns();

@@ -771,9 +771,16 @@ int fat32_fsck(struct fat32_volume *vol, int fix)
      * until a repair that can prove what each chain is recovers it (the
      * FAT32 chain-trust repair), never data. chkdsk without /f
      * does the same. */
-    if (fix && lost_clusters)
+    if (fix && lost_clusters) {
+        vol->needs_repair = 1;   /* as any other lost cluster: no clean marker over it */
+        /* A marker the mount could not read may still say clean, and nothing
+         * else in the session need write. One that cannot be written is a
+         * failed repair, as any other write here. */
+        if (!vol->read_only && !vol->in_use_marked && fat32_set_dirty_marker(vol) != 0)
+            repair_failed = 1;
         klog(LOG_WARN, "fsck", "%u lost clusters left allocated, not freed",
              (uint64_t)lost_clusters);
+    }
 
     /* This pass read every FAT entry: its count is the volume's free count,
      * so the mount (and the next query) need not scan the FAT again. A read
@@ -803,14 +810,16 @@ int fat32_fsck(struct fat32_volume *vol, int fix)
          "%u errors, %u cross-links, %u lost clusters -- %s",
          (uint64_t)errors, (uint64_t)cross_links, (uint64_t)lost_clusters,
          traversal_failed ? "Errors remain (partial walk)" :
-         (fix ? (errors ? "Fixed" : "Clean") :
+         (fix ? (lost_clusters ? "Usable, lost clusters kept" : errors ? "Fixed" : "Clean") :
                 (errors ? "Errors remain" : "Clean")));
 
     /* Return contract:
-     *   0  = filesystem is now consistent. In fix=1 mode this means
-     *        the walk completed AND every repair write (truncate +
-     *        free) succeeded; the FS no longer has the errors fsck
-     *        found. In fix=0 mode it means no errors were found.
+     *   0  = filesystem is safe to use. In fix=1 mode this means
+     *        the walk completed AND every repair write succeeded; the
+     *        only thing that may be left is lost clusters, which are
+     *        kept allocated and set needs_repair, so the volume is
+     *        usable but is not marked clean. In fix=0 mode it means no
+     *        errors were found.
      *   -1 = filesystem state is NOT trustworthy. Possible causes:
      *        (a) traversal_failed -- incomplete walk; no mutations
      *            possible without risking data loss.

@@ -168,9 +168,10 @@ static int fx_open_sized(struct fx_volume *fx, uint32_t sectors, uint32_t spc)
     fx->disk_pages = ((uint64_t)sectors * 512u + 4095u) / 4096u;
     fx->vol = (struct fat32_volume *)pmm_alloc_run(fx->vol_pages);
     fx->disk = (uint8_t *)pmm_alloc_run(fx->disk_pages);
+    if (fx->vol)
+        memset(fx->vol, 0, sizeof(*fx->vol));   /* fx_close reads it even when the disk was refused */
     if (!fx->vol || !fx->disk)
         return -1;
-    memset(fx->vol, 0, sizeof(*fx->vol));
     memset(fx->disk, 0, (size_t)sectors * 512u);
 
     fx->fail_read_lba = FX_NO_FAULT;
@@ -6475,6 +6476,108 @@ static void fx_write_boot_sector(struct fx_volume *fx)
     b[510] = 0x55; b[511] = 0xAA;
 }
 
+/* The same torn replacement met by the next boot: a fresh volume over the
+ * device repairs it at mount, keeps the old chain, stays usable, and does not
+ * call the volume clean while the chain is still lost, at that shutdown or at
+ * the mount after it. */
+static void test_fat32_torn_entry_survives_remount(void)
+{
+    struct fx_volume fx;
+    struct fat32_volume *mounted;
+    struct fat32_dirent_loc loc;
+    const uint32_t *disk_fat;
+    uint32_t orig = 0, i;
+    uint8_t *data;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_write_boot_sector(&fx);
+    if (fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "F.BIN") == 0 &&
+        fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "F.BIN", &loc) == 1)
+        orig = fx_first_cluster(&loc);
+    TEST_ASSERT(orig >= 2u && orig < 900u, "the file has its own cluster");
+    if (orig < 2u || orig >= 900u) { fx_close(&fx); return; }
+    loc.de.file_size = 512u;
+    loc.de.first_cluster_hi = 0;
+    loc.de.first_cluster_lo = 900u;               /* the torn write's first cluster */
+    TEST_ASSERT_EQ(fat32_dir_rewrite_entry(fx.vol, &loc), 0, "entry torn");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on disk");
+    disk_fat = (const uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    TEST_ASSERT_EQ(disk_fat[1] & 0x08000000u, 0u, "on a volume left in use");
+    data = fx.disk + (uint64_t)cluster_to_sector(fx.vol, orig) * 512u;
+    for (i = 0; i < 512u; i++)
+        data[i] = (uint8_t)(i * 7u + 3u);
+
+    mounted = fat32_init(&fx.dev);
+    TEST_ASSERT(mounted != (struct fat32_volume *)0, "the volume mounts after its repair");
+    if (!mounted) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(mounted->read_only, 0, "writable");
+    TEST_ASSERT_EQ(fat32_is_dirty(mounted), 1, "and still reports the chain left for repair");
+    TEST_ASSERT(fat32_get_fat_entry(mounted, orig) >= FAT32_EOC, "the original chain stays allocated");
+    TEST_ASSERT_EQ(fat32_create_file_vol(mounted, FX_ROOT_CLUSTER, "G.BIN"), 0, "a new file");
+    TEST_ASSERT_EQ(fat32_dir_lookup(mounted, FX_ROOT_CLUSTER, "G.BIN", &loc), 1, "is listed");
+    TEST_ASSERT(fx_first_cluster(&loc) != orig, "and is not handed the old chain");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)fat32_mark_clean(mounted), (uint64_t)(int64_t)-1,
+                   "shutdown withholds the clean marker");
+    TEST_ASSERT_EQ(scache_flush(mounted), 0, "flushed");
+    TEST_ASSERT_EQ(disk_fat[1] & 0x08000000u, 0u, "so the device still says in use");
+    fat32_dir_index_release(mounted);
+    pmm_free_run(mounted, (sizeof(struct fat32_volume) + 4095u) / 4096u);
+
+    mounted = fat32_init(&fx.dev);
+    TEST_ASSERT(mounted != (struct fat32_volume *)0, "the next boot mounts it too");
+    if (mounted) {
+        TEST_ASSERT_EQ(fat32_is_dirty(mounted), 1, "and finds the chain again");
+        TEST_ASSERT(fat32_get_fat_entry(mounted, orig) >= FAT32_EOC, "still allocated");
+        fat32_dir_index_release(mounted);
+        pmm_free_run(mounted, (sizeof(struct fat32_volume) + 4095u) / 4096u);
+    }
+    for (i = 0; i < 512u; i++)
+        if (data[i] != (uint8_t)(i * 7u + 3u))
+            break;
+    TEST_ASSERT_EQ(i, 512u, "with its data intact");
+    fx_close(&fx);
+}
+
+/* A marker that could not be read at mount, over a device that still says
+ * clean: the repair that keeps lost clusters marks the volume in use itself,
+ * because nothing else in the session need write, and the next mount would
+ * otherwise trust the old clean marker. */
+static void test_fat32_kept_chain_marks_unread_marker(void)
+{
+    struct fx_volume fx;
+    struct fat32_volume *mounted;
+    uint32_t *disk_fat;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_write_boot_sector(&fx);
+    disk_fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    disk_fat[500] = 0x0FFFFFFFu;                     /* a lost cluster, in both copies */
+    disk_fat[FX_FAT_SECTORS * FAT32_ENTRIES_PER_SECTOR + 500u] = 0x0FFFFFFFu;
+    fx_disk_clean(&fx);
+    fx.fail_read_lba = FX_RESERVED;                  /* the marker's sector fails its first read */
+    fx.fail_read_once = 1;
+    mounted = fat32_init(&fx.dev);
+    fx.fail_read_lba = FX_NO_FAULT;
+    fx.fail_read_once = 0;
+    TEST_ASSERT(mounted != (struct fat32_volume *)0, "the volume mounts after its repair");
+    if (!mounted) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ((uint64_t)(int64_t)fat32_mark_clean(mounted), (uint64_t)(int64_t)-1,
+                   "shutdown withholds the clean marker");
+    TEST_ASSERT_EQ(disk_fat[1] & 0x08000000u, 0u, "and the old one is gone from the device");
+    fat32_dir_index_release(mounted);
+    pmm_free_run(mounted, (sizeof(struct fat32_volume) + 4095u) / 4096u);
+    mounted = fat32_init(&fx.dev);
+    TEST_ASSERT(mounted != (struct fat32_volume *)0, "the next boot mounts it");
+    if (mounted) {
+        TEST_ASSERT_EQ(fat32_is_dirty(mounted), 1, "and finds the lost cluster again");
+        fat32_dir_index_release(mounted);
+        pmm_free_run(mounted, (sizeof(struct fat32_volume) + 4095u) / 4096u);
+    }
+    fx_close(&fx);
+}
+
 /* A dirty mount compares the two FATs once (in the repair), not twice. */
 static void test_fat32_dirty_mount_compares_mirrors_once(void)
 {
@@ -8551,6 +8654,10 @@ void test_register_fat32(void)
                             test_fat32_fsck_keeps_lost_chains, TEST_CAT_FS);
     test_suite_register_cat("FAT32: fsck keeps a torn entry's original chain",
                             test_fat32_fsck_torn_first_cluster_keeps_data, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a torn entry survives a remount",
+                            test_fat32_torn_entry_survives_remount, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a kept lost chain marks an unread marker in use",
+                            test_fat32_kept_chain_marks_unread_marker, TEST_CAT_FS);
     test_suite_register_cat("FAT32: fsck compare stops on an unreadable sector",
                             test_fat32_fsck_compare_stops_on_unreadable, TEST_CAT_FS);
     test_suite_register_cat("FAT32: alias tails come from one walk of the directory",

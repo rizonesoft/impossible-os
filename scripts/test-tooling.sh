@@ -1291,6 +1291,20 @@ assert_grep "test.sh parses QUIET_MODE from args" \
 # host-side loop, not just the flag parse.
 assert_grep "test.sh gates per-test OK output on QUIET_MODE (host layer)" \
     "$SCRIPT_DIR/test.sh" 'QUIET_MODE"? -eq 0 ?\]'
+
+# A failure whose line does not contain the suite's name still shows under
+# SUITE= (2026-12-15: SUITE=fs hid four named failures and printed only their
+# count). Runs test.sh's own display block over a two-line log.
+_sf_dir=$(mktemp -d)
+printf '%s\n' '[FAIL] TEST: FAT32: torn entry :: kept' '[ OK ] TEST: Pipe: read :: done' > "$_sf_dir/log"
+_sf_out=$(TEST_LOG="$_sf_dir/log" SUITE_FILTER=fs QUIET_MODE=0 RED='' GREEN='' RESET='' \
+    bash -c "$(sed -n "/^{ grep -E 'TEST:/,/^done/p" "$SCRIPT_DIR/test.sh")" 2>&1)
+rm -rf "$_sf_dir"
+if [ "$_sf_out" = "  FAIL  FAT32: torn entry :: kept" ]; then
+    t_pass "test.sh SUITE= filters passes, never a named failure"
+else
+    t_fail "test.sh SUITE= filters passes, never a named failure" "got: $_sf_out"
+fi
 # Kernel-side gate too: test_runner.c's g_quiet flag must guard the PASS
 # emissions. If someone rewrites the runner and drops the g_quiet check,
 # QUIET=1 becomes a lie at the source.

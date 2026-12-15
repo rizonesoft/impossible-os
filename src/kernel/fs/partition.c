@@ -1008,13 +1008,8 @@ void partition_mount_filesystems(int active_slot)
             }
             /* The boot disk's BlackBox partition mounts as X:\ */
             if (i == blackbox) {
-                /* Check dirty bit -- fsck if previous crash */
-                if (fat32_is_dirty(fat_vol)) {
-                    klog(LOG_WARN, "blk",
-                         "BlackBox: partition dirty -- possible corruption");
-                    fat32_run_fsck(fat_vol, 1);  /* repair mode */
-                }
-                /* Mark dirty on mount (cleared on clean shutdown) */
+                /* fat32_init ran, and reported, the repair a dirty volume needs.
+                 * Mark dirty on mount (cleared on clean shutdown) */
                 fat32_mark_dirty(fat_vol);
 
                 if (vfs_mount('X', fat32_get_driver(),

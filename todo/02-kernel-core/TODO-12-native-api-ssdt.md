@@ -2371,7 +2371,7 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [x] Read-only IXFS refuses changing opens: verified, `test_ixfs_read_only_refuses_changing_opens` passes
 - [x] A directory overwrite or supersede on a read-only volume collides as FILE_EXISTS before the driver's open: verified in `test_nt_file_native.c` (the read-only directory case)
 - [x] [record] The closing handoff omits three outstanding performance findings
-  - Done: the three are filed in this section.
+  - Done: the three are the first three items of section 46, split from this section.
 - [x] A failed replace keeps the file: attributes, zero size and zero first cluster go out in one directory-entry write, and the old chain is freed only after it (`test_fat32_failed_replace_keeps_file`)
   - A write the device applied but reported failed is read back and counted as done, so the node never disagrees with the disk (round).
 - [x] The old chain becomes free space only after a device sync made the empty entry durable; a failed sync keeps it allocated for fsck (`test_fat32_replace_frees_after_sync`, round)
@@ -2405,12 +2405,12 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [x] An ATA write or cache flush that ends with ERR or DF fails, and the ata0 device registers a real flush, so a failed sync keeps the old chain (`ata_command_result`, `ata_flush`; `test_ata_command_result_reads_errors`; plan P1)
 - [x] A failed entry write whose read-back is neither the old nor the new sector (a torn write) marks the volume for repair and read-only (`test_fat32_replace_torn_entry_write`; plan P1)
 - [x] On one-sector clusters the ownership walk reads consecutive directory clusters in one request of up to eight sectors (`test_fat32_replace_reads_small_clusters_in_runs`; performance P2)
-- [x] The ownership walk reads each FAT sector once through a private snapshot, even with every cache slot dirty (`fat32_fat_entry_snap`; `test_fat32_replace_walk_reads_fat_once_dirty_cache`; performance P2)
+- [x] The ownership walk reads each FAT sector once through a private snapshot, even with every cache slot dirty (`fat32_own_fat_entry`; `test_fat32_replace_walk_reads_fat_once_dirty_cache`; performance P2)
 
 - [x] Concurrent ATA flush can redirect a write to the wrong sector (fixed: one channel gate per read, write and flush, `ata_channel_take`; `test_ata_channel_serializes`)
   - P1, plan pass at `3c567700f`, `src/kernel/drivers/ata.c:388-397`
   - Recommendation: Serialize complete read, write and flush transactions with one ATA channel lock, including register programming, data transfer and completion polling. Test an interleaved flush against a write with nonzero upper LBA bits.
-- [x] Dirty-mount repair can free the original chain after a torn replacement (fixed: fsck keeps lost chains allocated; `test_fat32_fsck_torn_first_cluster_keeps_data` remounts and checks it)
+- [x] Dirty-mount repair can free the original chain after a torn replacement (fixed: fsck keeps lost chains allocated; `test_fat32_torn_entry_survives_remount`)
   - P1, plan pass at `3c567700f`, `src/kernel/fs/fat32/fat32_dir.c:1908-1918`
   - Recommendation: Make uncertain replacement recovery durable across remount. Preserve sufficient original-entry and chain information to recover safely, or refuse destructive automatic repair when ownership cannot be established. Add a torn first-cluster regression that remounts and verifies the original data remains recoverable.
 - [x] Fragmented directory walks repeatedly read the same FAT sectors (fixed: a walk-local FAT sector store, `fat32_own_fat_entry`; `test_fat32_replace_walk_alternating_fat_sectors`)
@@ -2427,7 +2427,7 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
   - Concurrent final close (P2): 05-storage-filesystems/TODO-04 section 22 (item: "One final closer").
   - ATA interleave test (P3): 04-drivers-hardware/TODO-13 section 3 (item: "An ATA transaction test runs through a fake register backend").
 - [x] The wait for a busy ATA channel is bounded by elapsed time on the monotonic clock, not a count of tick-long sleeps (`ata_channel_take`; `test_ata_channel_wait_is_elapsed_time`; performance P2)
-- [x] The ownership walk's FAT sector store grows a PMM frame at a time, so fragmented memory keeps every sector (`fat32_own_fat_index`; `test_fat32_replace_walk_fragmented_memory`)
+- [x] The ownership walk's FAT sector store grows a PMM frame at a time, so fragmented memory keeps every sector (`fat32_own_grow`; `test_fat32_replace_walk_fragmented_memory`)
 - [x] A waiter that wakes past its ATA channel budget gives up even if the channel just came free (`ata_channel_expired`; `test_ata_channel_late_release_times_out`; performance P2)
 - [x] A waiter that wins the ATA channel past its budget gives it back and fails (post-CAS check; `test_ata_channel_preempted_past_budget`; performance P2)
 - [x] The ownership walk's hash grows from one frame as the store fills, and a failed growth frees its frames (`fat32_own_grow`; `test_fat32_replace_walk_scarce_frames`; performance P2)
@@ -2438,6 +2438,26 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [x] An ATA channel reset is logged after the channel is given back, not under it (`ata_report_reset`; `test_ata_reset_logged_after_channel_given`; performance P2)
 - [x] A replace's ownership walk stops at the 2 MiB a FAT directory holds, so a damaged chain is never scanned whole under the volume lock (`fat32_dir.c`; `test_fat32_replace_walk_stops_at_directory_limit`; performance P2)
 - [x] One elapsed-time deadline covers an ATA transaction from the wait for the channel to its completion (`ata_poll_again`; `test_ata_slow_flush_completes`, `test_ata_no_command_after_the_deadline`; performance P2)
+
+- [x] [plan-delivery] Failed ATA test setup can overwrite a real disk sector
+  - P1, completion pass at `50843765a`. Fixed: a test whose holder does not own the channel stops, and `test_ata_channel_serializes` runs against a stand-in port that never goes idle.
+- [x] [plan-delivery] Dirty-mount repair declares retained lost chains fixed
+  - P2, completion pass at `50843765a`. Fixed: kept lost clusters set `needs_repair`, so no clean marker goes over them and `fat32_is_dirty` reports them; the volume stays writable (Q155).
+- [x] [plan-delivery] The promised torn-write remount regression bypasses mounting
+  - P3, completion pass at `50843765a`. Fixed: `test_fat32_torn_entry_survives_remount` mounts fresh volumes over the same device, twice.
+- [x] [record] Section 44 still points its three performance findings to the wrong section
+  - P3, completion pass at `50843765a`. Fixed: both records name sections 45 and 46.
+- [x] [record] Ownership-walk implementation references are stale
+  - P3, completion pass at `50843765a`. Fixed: the items name `fat32_own_fat_entry` and `fat32_own_grow`.
+
+- [x] Failed fixture lookup can turn the remount test into an arbitrary kernel-memory write
+  - P1, reconciliation pass at `50843765a`, `src/kernel/test/test_fat32.c:6494-6506`. Fixed: the test stops unless the file has a cluster inside the fixture.
+- [x] Partial fixture allocation can free uninitialized directory-index pointers
+  - P1, reconciliation pass at `50843765a`, `src/kernel/test/test_fat32.c:169-173`. Fixed: `fx_open_sized` zeroes the volume as soon as it is allocated. A refused second allocation has no injected test: the page allocator offers no fault hook here.
+- [x] A transient marker read failure can leave retained chains marked clean on disk
+  - P2, reconciliation pass at `50843765a`, `src/kernel/fs/fat32/fat32_fsck.c:774-778`. Fixed: the repair that keeps lost clusters writes the in-use marker itself when the mount could not confirm it (`test_fat32_kept_chain_marks_unread_marker`).
+- [x] BlackBox reports lost clusters after an ordinary mirror repair
+  - P2, reconciliation pass at `50843765a`, `src/kernel/fs/partition.c:1011-1013`. Fixed: the line is gone; `fat32_init` reports what its repair left.
 
 ## 45. FAT32 chain trust: one repair rule and checked successors
 

@@ -81,7 +81,9 @@ struct fat32_volume *fat32_volume_from_root(struct vfs_node *root);
 /* Get the volume label (up to 11 chars, space-trimmed, NUL-terminated). */
 const char *fat32_get_label(struct fat32_volume *vol);
 
-/* Returns 1 if volume was not cleanly unmounted. */
+/* Returns 1 if the volume is marked in use or has something left to repair
+ * (lost clusters a mount's repair kept). The mount itself already ran the
+ * repair a volume not cleanly unmounted needs. */
 int fat32_is_dirty(struct fat32_volume *vol);
 
 /* Mark volume dirty (on mount) or clean (on unmount/shutdown). */

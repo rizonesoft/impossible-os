@@ -1864,8 +1864,12 @@ struct fat32_volume *fat32_init(const struct blkdev *dev)
              "auto-fsck: dirty volume detected; running repair before mount");
         int fsck_rc = fat32_fsck(vol, 1);
         if (fsck_rc == 0) {
-            klog(LOG_INFO, "fat32",
-                 "auto-fsck: repair completed; volume now clean");
+            if (vol->needs_repair)
+                klog(LOG_WARN, "fat32",
+                     "auto-fsck: volume usable; lost clusters kept, so it stays marked for repair");
+            else
+                klog(LOG_INFO, "fat32",
+                     "auto-fsck: repair completed; volume now clean");
             vol->volume_dirty = 0;
             mirrors_checked = 1;   /* fsck compared and repaired them */
         } else {
@@ -2037,7 +2041,7 @@ const char *fat32_get_label(struct fat32_volume *vol)
 
 int fat32_is_dirty(struct fat32_volume *vol)
 {
-    return vol ? vol->volume_dirty : 0;
+    return vol ? (vol->volume_dirty || vol->needs_repair) : 0;
 }
 
 void fat32_mark_dirty(struct fat32_volume *vol)
