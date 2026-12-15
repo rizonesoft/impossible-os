@@ -14,7 +14,7 @@ One page per graphics roadmap file, each following the [page contract](../contri
 | [Animation Engine](animation-engine.md) | Motion tokens today; planned fixed-point tweens, easing, a 64-slot manager, window transitions and springs |
 | [Core Widgets](widget-library.md) | Planned check box, radio, slider, progress, drop-down, tabs, theming and overlay scroll bar |
 | [Complex Controls and Dialogs](complex-controls-dialogs.md) | Planned list and tree views, bars, tooltips, info bar, `MessageBox` and file dialogs |
-| [UI Accessibility, Automation and IME](accessibility-ime.md) | The pending WCAG sweep today; planned semantic tree, provider events, screen reader bridge and IME |
+| [UI Accessibility, Automation and IME](accessibility-ime.md) | The semantic tree today; planned provider events, screen reader bridge and IME |
 | [Window Manager Enhancements](window-manager.md) | Chrome and Alt+F4 today; planned minimize and maximize, snap layouts, hotkeys, Alt+Tab and drag and drop |
 | [Desktop Shell Features](desktop-shell-features.md) | The startup wallpaper today; planned context menus, DPI scaling, screenshots, night light, Focus, Quick Settings and virtual desktops |
 | [Taskbar](taskbar.md) | The basic bar, text window buttons and clock today; planned centred icons, button menus, Aero Peek, progress, pins, jump lists and auto-hide |
