@@ -16,6 +16,7 @@
 #pragma once
 
 #include "kernel/types.h"
+#include "desktop/wm.h"       /* WM_INVENTORY_ID_MAX */
 
 /* ---- Limits ---- */
 
@@ -79,7 +80,7 @@ struct control {
     uint32_t       state;           /* CTRL_STATE_* flags */
     char           accessible_name[CTRL_ACCESS_NAME_MAX];
     char           description[CTRL_ACCESS_DESC_MAX];
-    const char    *inventory_id;    /* optional Win11 inventory record; NULL if none */
+    char           inventory_id[WM_INVENTORY_ID_MAX]; /* Win11 inventory record; empty if none */
 
     /* Type-specific data */
     union {
@@ -146,6 +147,8 @@ int ctrl_ready(void);
 /* Test-only: free the window pool and reset to uninitialized so a test can
  * drive ctrl_init()'s OOM path via pmm_alloc_fail_next(). */
 void ctrl_test_reset_for_fault_injection(void);
+/* Test-only: runs once, between measuring a textbox click and moving its caret. */
+void ctrl_test_set_click_hook(void (*hook)(void));
 #endif
 
 /* Create controls -- returns control ID (>= 0) or -1 on failure */
@@ -189,6 +192,13 @@ int ctrl_handle_mouse(int window_handle, int32_t cx, int32_t cy,
 /* Handle a keyboard event for the focused control in this window.
  * Returns 1 if a control consumed the key, 0 otherwise. */
 int ctrl_handle_key(int window_handle, char key);
+
+/* Handle a key captured for the target wm_snapshot_focused_target() reported. The target is
+ * compared again under the lock the edit is made under, so a key never edits a control or a
+ * caret position that took over after it was captured. Returns CTRL_KEY_STALE in that case:
+ * the key belongs to nobody now and must not be delivered elsewhere. */
+#define CTRL_KEY_STALE (-1)
+int ctrl_handle_key_for(int window_handle, uint32_t window_gen, uint32_t focus_rev, char key);
 
 /* Returns 1 if the window currently has a focused control, 0 otherwise. */
 int ctrl_has_focused_control(int window_handle);

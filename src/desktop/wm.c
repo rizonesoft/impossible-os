@@ -2350,8 +2350,14 @@ static int input_dispatch_core(struct key_event ev,
             return 0;
         }
 
-        if (ev.pressed && ctrl_char != 0 && ctrl_handle_key(focused, ctrl_char))
-            return 1;
+        if (ev.pressed && ctrl_char != 0) {
+            int key_rc = ctrl_handle_key_for(focused, focused_gen, cur_focus_rev, ctrl_char);
+
+            if (key_rc == CTRL_KEY_STALE)
+                return 0;
+            if (key_rc)
+                return 1;
+        }
 
         if (terminal_matches_window(focused, focused_gen)) {
             if (has_target &&
@@ -2378,9 +2384,14 @@ static int input_dispatch_core(struct key_event ev,
      * intercepted by a control focused after capture; unreserved events allow
      * a focused control to consume printable/delete input if present. */
     if (!(inout_reserved && *inout_reserved) &&
-        focused >= 0 && ev.pressed && ctrl_char != 0 &&
-        ctrl_handle_key(focused, ctrl_char))
-        return 1;
+        focused >= 0 && ev.pressed && ctrl_char != 0) {
+        int key_rc = ctrl_handle_key_for(focused, focused_gen, cur_focus_rev, ctrl_char);
+
+        if (key_rc == CTRL_KEY_STALE)
+            return 0;
+        if (key_rc)
+            return 1;
+    }
 
     if (ev.pressed && ev.ascii != 0) {
         if (has_target &&

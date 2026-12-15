@@ -448,6 +448,13 @@ int ctrl_ready(void)
 }
 
 #ifdef KERNEL_TESTS
+static void (*s_test_click_hook)(void);
+
+void ctrl_test_set_click_hook(void (*hook)(void))
+{
+    s_test_click_hook = hook;
+}
+
 /* Test-only: free the window pool and reset to uninitialized so a test can
  * exercise ctrl_init()'s OOM path via pmm_alloc_fail_next(), then
  * re-initialize for real afterward. Never called outside KERNEL_TESTS.
@@ -1080,6 +1087,7 @@ int ctrl_handle_mouse(int window_handle, int32_t cx, int32_t cy,
     ctrl_click_fn click_cb = (ctrl_click_fn)0;
     int hit_tb_id = -1;
     uint32_t hit_tb_gen = 0u;
+    uint32_t hit_tb_claim = 0u;
     uint32_t hit_tb_avail_px = 0u;
     int32_t hit_tb_rel_x = 0;
     uint32_t hit_tb_scroll = 0u;
@@ -1219,6 +1227,7 @@ int ctrl_handle_mouse(int window_handle, int32_t cx, int32_t cy,
                      * focused reserves 1px for caret). */
                     hit_tb_id = c->id;
                     hit_tb_gen = c->generation;
+                    hit_tb_claim = cw->focus_claim_rev;
                     {
                         uint32_t raw_a = (c->w > 8u) ? (c->w - 8u) : 0u;
                         hit_tb_avail_px = (was_focused && raw_a > 1u) ? (raw_a - 1u) : raw_a;
@@ -1317,11 +1326,21 @@ int ctrl_handle_mouse(int window_handle, int32_t cx, int32_t cy,
             char_pos = vis_end;
 
         {
-            uint32_t post_gen = wm_get_window_generation(window_handle);
+            uint32_t post_gen;
+
+#ifdef KERNEL_TESTS
+            if (s_test_click_hook) {
+                void (*hook)(void) = s_test_click_hook;
+                s_test_click_hook = (void (*)(void))0;
+                hook();
+            }
+#endif
+            post_gen = wm_get_window_generation(window_handle);
             spin_lock_irqsave(&s_ctrl_lock, &flags);
             if (post_gen == live_gen) {
                 cw = get_ctrl_window_locked(window_handle, post_gen);
-                if (cw) {
+                /* A later focus claim owns the keys queued since: this click is history. */
+                if (cw && cw->focused_id == hit_tb_id && cw->focus_claim_rev == hit_tb_claim) {
                     struct control *tc = find_control(cw, hit_tb_id);
                     /* Validate THIS textbox's own content/caret/viewport (unrelated control
                      * mutations in the pool never discard a valid click on this textbox). */
@@ -1388,9 +1407,9 @@ int ctrl_has_focused_control(int window_handle)
     return has_focus;
 }
 
-int ctrl_handle_key(int window_handle, char key)
+static int ctrl_key_to_focused(int window_handle, uint32_t live_gen,
+                               const uint32_t *focus_rev, char key)
 {
-    uint32_t live_gen = wm_get_window_generation(window_handle);
     uint64_t flags;
     struct ctrl_window *cw;
     struct control *c;
@@ -1399,6 +1418,17 @@ int ctrl_handle_key(int window_handle, char key)
     int dirty = 0;
 
     spin_lock_irqsave(&s_ctrl_lock, &flags);
+    if (focus_rev) {
+        int32_t cur_wh;
+        uint32_t cur_gen, cur_rev;
+
+        /* Control focus and carets change, and advance this revision, under s_ctrl_lock. */
+        wm_snapshot_focused_target(&cur_wh, &cur_gen, &cur_rev);
+        if (cur_wh != window_handle || cur_gen != live_gen || cur_rev != *focus_rev) {
+            spin_unlock_irqrestore(&s_ctrl_lock, flags);
+            return CTRL_KEY_STALE;
+        }
+    }
     cw = get_ctrl_window_locked(window_handle, live_gen);
     if (cw && cw->focused_id >= 0) {
         c = find_control(cw, cw->focused_id);
@@ -1455,6 +1485,17 @@ int ctrl_handle_key(int window_handle, char key)
     if (dirty)
         wm_mark_dirty();
     return handled;
+}
+
+int ctrl_handle_key(int window_handle, char key)
+{
+    return ctrl_key_to_focused(window_handle, wm_get_window_generation(window_handle),
+                               (const uint32_t *)0, key);
+}
+
+int ctrl_handle_key_for(int window_handle, uint32_t window_gen, uint32_t focus_rev, char key)
+{
+    return ctrl_key_to_focused(window_handle, window_gen, &focus_rev, key);
 }
 
 /* ============================================================================
@@ -1860,7 +1901,7 @@ int ctrl_set_inventory_id(int window_handle, int ctrl_id, const char *inventory_
     if (cw) {
         c = find_control(cw, ctrl_id);
         if (c) {
-            c->inventory_id = inventory_id;
+            ctrl_strcpy(c->inventory_id, inventory_id ? inventory_id : "", WM_INVENTORY_ID_MAX);
             ctrl_bump_win_rev_locked(window_handle, live_gen);
             rc = 0;
         }

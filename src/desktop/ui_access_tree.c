@@ -178,6 +178,7 @@ typedef struct {
     ui_node_id_t        child_buf[UI_ACCESS_MAX_NODES];
     uint32_t            tree_rev;
     uint32_t            custom_publish_seq;
+    uint32_t            publish_epoch;      /* refreshes published so far */
     uint32_t            next_node_id;
     uint32_t            next_prov_gen;
     uia_active_cb_t    *active_cbs;
@@ -917,6 +918,7 @@ static void uia_publish_stage_locked(void)
 
     s_uia->live = s_uia->stage;
     s_uia->stage = t;
+    __atomic_fetch_add(&s_uia->publish_epoch, 1u, __ATOMIC_RELEASE);
 }
 
 static void uia_deactivate_subtree_in(ui_node_t *pool, uint32_t *count,
@@ -1148,10 +1150,11 @@ static void uia_reconcile_global_focus_in(ui_node_t *pool,
      *    window claimed focus after it was published. */
     winner = uia_declared_focus_in(pool, foc_wh, foc_gen, active_wslot);
 
-    /* 2. preferred_focus_id if eligible and inside active window (or root when no active win). */
+    /* 2. preferred_focus_id if eligible and inside active window (or root when no active win).
+     *    Never a custom node: only what its app last declared, step 1, gives one focus. */
     if (winner == UI_NODE_ID_NONE && preferred_focus_id != UI_NODE_ID_NONE) {
         int pslot = uia_find_slot_in(pool, preferred_focus_id);
-        if (pslot >= 0 &&
+        if (pslot >= 0 && pool[pslot].owner_kind != UI_OWNER_CUSTOM &&
             (pool[pslot].states & UI_STATE_ENABLED) &&
             uia_node_ancestors_visible_and_active_in(pool, preferred_focus_id,
                                                      foc_wh, foc_gen)) {
@@ -1935,6 +1938,13 @@ int ui_access_ready(void)
 }
 
 #ifdef KERNEL_TESTS
+static void (*s_test_upsert_hook)(void);
+
+void ui_access_test_set_upsert_hook(void (*hook)(void))
+{
+    s_test_upsert_hook = hook;
+}
+
 void ui_access_test_reset(void)
 {
     uint64_t flags;
@@ -2041,6 +2051,7 @@ int ui_access_register_text_provider(int32_t window_handle, uint32_t window_gen,
     uint32_t i;
     int free_slot = -1;
     int replace_slot = -1;
+    int waited_to_replace = 0;
 
     if (!ui_access_ready())
         return UI_ACCESS_ERR_NOT_READY;
@@ -2053,6 +2064,8 @@ int ui_access_register_text_provider(int32_t window_handle, uint32_t window_gen,
         return UI_ACCESS_ERR_INVALID;
 
     for (;;) {
+        if (wm_get_window_generation(window_handle) != window_gen)
+            return UI_ACCESS_ERR_STALE_HANDLE;
         spin_lock_irqsave(&s_uia_lock, &flags);
         free_slot = -1;
         replace_slot = -1;
@@ -2095,6 +2108,9 @@ int ui_access_register_text_provider(int32_t window_handle, uint32_t window_gen,
                     spin_unlock_irqrestore(&s_uia_lock, flags);
                     return UI_ACCESS_ERR_INVALID;
                 }
+                /* A removal asked for while this waits wins; one already pending is followed by
+                 * a fresh registration. */
+                waited_to_replace = !p->deferred_remove;
                 p->retiring = 1u;
                 {
                     uia_drain_group_t group;
@@ -2129,6 +2145,10 @@ int ui_access_register_text_provider(int32_t window_handle, uint32_t window_gen,
             ui_access_mark_dirty(window_handle);
             return UI_ACCESS_OK;
         }
+        if (waited_to_replace) {
+            spin_unlock_irqrestore(&s_uia_lock, flags);
+            return UI_ACCESS_ERR_STALE_HANDLE;
+        }
         if (free_slot < 0) {
             spin_unlock_irqrestore(&s_uia_lock, flags);
             klog(LOG_WARN, "UIA", "text provider table full (wh=%d gen=%u)",
@@ -2147,6 +2167,11 @@ int ui_access_register_text_provider(int32_t window_handle, uint32_t window_gen,
         s_uia->text_providers[free_slot].range_fn = range_fn;
         s_uia->text_providers[free_slot].ctx = ctx;
         spin_unlock_irqrestore(&s_uia_lock, flags);
+        /* The window may have closed since the check above, its own removal finding nothing. */
+        if (wm_get_window_generation(window_handle) != window_gen) {
+            (void)ui_access_retire_text_provider_async(window_handle, window_gen);
+            return UI_ACCESS_ERR_STALE_HANDLE;
+        }
         ui_access_mark_dirty(window_handle);
         return UI_ACCESS_OK;
     }
@@ -2175,6 +2200,8 @@ int ui_access_read_text_range(ui_node_id_t node_id,
 
     if (!ui_access_ready())
         return UI_ACCESS_ERR_NOT_READY;
+    if (node_id == UI_NODE_ID_NONE)
+        klog(LOG_WARN, "UIA", "read_text_range: invalid node id=0");
     if (!out_buf || out_cap == 0u || node_id == UI_NODE_ID_NONE)
         return UI_ACCESS_ERR_INVALID;
 
@@ -3200,6 +3227,8 @@ int ui_access_get_children_ids(ui_node_id_t parent_id, ui_node_id_t *out_ids,
 
     if (!ui_access_ready())
         return UI_ACCESS_ERR_NOT_READY;
+    if (parent_id == UI_NODE_ID_NONE)
+        klog(LOG_WARN, "UIA", "get_children_ids: invalid node id=0");
     if (parent_id == UI_NODE_ID_NONE || !out_count || (max_ids > 0u && !out_ids))
         return UI_ACCESS_ERR_INVALID;
 
@@ -3412,6 +3441,10 @@ int ui_access_upsert_node(const ui_node_desc_t *desc, ui_node_id_t *out_id)
      * Recording pub_seq_before guarantees an older parent sample can never invalidate a
      * descendant published concurrently after this snapshot. */
     uint32_t pub_seq_before = __atomic_load_n(&s_uia->custom_publish_seq, __ATOMIC_ACQUIRE);
+    uint32_t epoch_before = __atomic_load_n(&s_uia->publish_epoch, __ATOMIC_ACQUIRE);
+    int32_t shift_x = 0;
+    int32_t shift_y = 0;
+    int stale_size = 0;
     memset(&cmeta, 0, sizeof(cmeta));
     cmeta.declared_visible = (desc->states & UI_STATE_VISIBLE) ? 1u : 0u;
     cmeta.declared_unavailable = (desc->states & UI_STATE_UNAVAILABLE) ? 1u : 0u;
@@ -3434,6 +3467,14 @@ int ui_access_upsert_node(const ui_node_desc_t *desc, ui_node_id_t *out_id)
     }
 
     wm_snapshot_focused_target(&foc_wh, &foc_gen, &foc_rev);
+
+#ifdef KERNEL_TESTS
+    if (s_test_upsert_hook) {
+        void (*hook)(void) = s_test_upsert_hook;
+        s_test_upsert_hook = (void (*)(void))0;
+        hook();
+    }
+#endif
 
     spin_lock_irqsave(&s_uia_lock, &flags);
     pslot = uia_find_slot_locked(desc->parent_id);
@@ -3463,6 +3504,28 @@ int ui_access_upsert_node(const ui_node_desc_t *desc, ui_node_id_t *out_id)
         klog(LOG_WARN, "UIA", "upsert rejected: retired window wh=%d gen=%u",
              (int64_t)desc->window_handle, (uint64_t)desc->window_gen);
         return UI_ACCESS_ERR_STALE_HANDLE;
+    }
+
+    /* A refresh published since the window was sampled may already show its new bounds, with no
+     * further refresh due. Settle against what it published, as a refresh would: follow a move,
+     * and hold the node back after a resize until its app describes it for the new size. If that
+     * refresh was the older of the two, the one still pending puts the node right. */
+    if (has_owner_win == 1 &&
+        __atomic_load_n(&s_uia->publish_epoch, __ATOMIC_ACQUIRE) != epoch_before) {
+        int16_t ws = (desc->window_handle < WM_MAX_WINDOWS)
+                         ? s_uia->live->win_slot[desc->window_handle] : (int16_t)-1;
+
+        if (ws >= 0 && s_uia->live->nodes[ws].active &&
+            s_uia->live->nodes[ws].owner_kind == UI_OWNER_WINDOW &&
+            s_uia->live->nodes[ws].window_gen == desc->window_gen) {
+            const ui_node_t *wn = &s_uia->live->nodes[ws];
+
+            shift_x = wn->x - cmeta.owner_x;
+            shift_y = wn->y - cmeta.owner_y;
+            cmeta.owner_x = wn->x;
+            cmeta.owner_y = wn->y;
+            stale_size = (wn->w != cmeta.owner_w || wn->h != cmeta.owner_h);
+        }
     }
 
     id = uia_resolve_stable_id_locked(UI_OWNER_CUSTOM, desc->window_handle,
@@ -3519,8 +3582,8 @@ int ui_access_upsert_node(const ui_node_desc_t *desc, ui_node_id_t *out_id)
     n->role = desc->role;
     n->states = desc->states;
     n->actions = desc->actions;
-    n->x = desc->x;
-    n->y = desc->y;
+    n->x = desc->x + shift_x;
+    n->y = desc->y + shift_y;
     n->w = desc->w;
     n->h = desc->h;
     n->fg_color = desc->fg_color;
@@ -3536,11 +3599,18 @@ int ui_access_upsert_node(const ui_node_desc_t *desc, ui_node_id_t *out_id)
     }
     s_uia->live->meta[slot] = cmeta;
     declared = uia_declared_focus_entry(desc->window_handle);
-    if (desc->states & UI_STATE_FOCUSED)
-        *declared = id;
-    else if (*declared == id)
+    if (desc->states & UI_STATE_FOCUSED) {
+        int dslot = (*declared != id) ? uia_find_slot_locked(*declared) : -1;
+        int32_t claim_age = (dslot >= 0)
+            ? (int32_t)(cmeta.ctrl_focus_claim_rev - s_uia->live->meta[dslot].ctrl_focus_claim_rev) : 0;
+
+        /* A declaration sampled before the remembered one was made does not replace it. */
+        if (dslot < 0 || claim_age > 0 ||
+            (claim_age == 0 && (int32_t)(foc_rev - s_uia->live->nodes[dslot].focus_rev) >= 0))
+            *declared = id;
+    } else if (*declared == id)
         *declared = UI_NODE_ID_NONE;
-    uia_apply_effective_custom_state(n, &cmeta, &s_uia->live->nodes[pslot], 0);
+    uia_apply_effective_custom_state(n, &cmeta, &s_uia->live->nodes[pslot], stale_size);
     /* Propagate effective visibility/availability to all custom descendants in preorder
      * so hiding, marking unavailable, restoring, or reparenting a parent takes effect
      * immediately without waiting for a rebuild. */

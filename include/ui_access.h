@@ -282,6 +282,8 @@ uint32_t ui_access_test_provider_waiter_count(int32_t window_handle);
 uint32_t ui_access_test_slot_span(void);
 /* Windows built by refreshes since start: an unchanged focused window adds none. */
 uint32_t ui_access_test_window_builds(void);
+/* Runs once, between an upsert's window snapshot and its publication. */
+void ui_access_test_set_upsert_hook(void (*hook)(void));
 #endif
 
 /* ---- Tree rebuild & synchronization ---- */

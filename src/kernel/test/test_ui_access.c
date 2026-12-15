@@ -3014,6 +3014,14 @@ static void test_uia_inventory_ids_are_kept_whole(void)
     TEST_ASSERT_EQ(ui_access_get_node(uia_ctrl_node(w, btn), &n), UI_ACCESS_OK, "get button");
     TEST_ASSERT_EQ(strcmp(n.inventory_id, id200), 0, "control id is whole");
 
+    /* Reusing the caller's buffer changes nothing that was registered. */
+    id200[0] = 'Z';
+    ctrl_set_accessible_name(w, btn, "Renamed");
+    ui_access_rebuild_window(w);
+    (void)ui_access_get_node(uia_ctrl_node(w, btn), &n);
+    TEST_ASSERT_EQ(strcmp(n.name, "Renamed"), 0, "button republished");
+    TEST_ASSERT_EQ(n.inventory_id[0], 'a', "control keeps its own copy of the id");
+
     id200[200] = 'z';
     id200[201] = '\0';
     TEST_ASSERT(wm_set_window_accessible_metadata(w, "Desc", id200) != 0, "201 characters refused: window");
@@ -3022,6 +3030,192 @@ static void test_uia_inventory_ids_are_kept_whole(void)
     d.inventory_id = id200;
     TEST_ASSERT_EQ(ui_access_upsert_node(&d, (ui_node_id_t *)0), UI_ACCESS_ERR_INVALID,
                    "201 characters refused: custom node");
+    uia_test_teardown();
+}
+
+typedef struct {
+    int        w;
+    uint32_t   g;
+    atomic_t   done;
+    int        rc;
+} uia_replacer_t;
+
+static uia_replacer_t s_test_replacer;
+
+static void uia_replacer_worker(void *arg)
+{
+    uia_replacer_t *r = (uia_replacer_t *)arg;
+
+    r->rc = ui_access_register_text_provider(r->w, r->g, uia_noop_snap_provider,
+                                             uia_gate_range_cb, &s_test_gate2);
+    atomic_set(&r->done, 1);
+}
+
+static void test_uia_waiting_replacement_yields_to_window_close(void)
+{
+    int w, t_read, t_rep;
+    uint32_t g, spins;
+
+    uia_test_setup();
+    w = wm_test_create_window_ex("Closing", 10, 10, 200, 120, WM_DEFAULT_FLAGS);
+    g = wm_get_window_generation(w);
+    memset(&s_test_gate1, 0, sizeof(s_test_gate1));
+    memset(&s_test_gate2, 0, sizeof(s_test_gate2));
+    memset(&s_test_replacer, 0, sizeof(s_test_replacer));
+    TEST_ASSERT_EQ(ui_access_register_text_provider(w, g, uia_noop_snap_provider,
+                                                    uia_gate_range_cb, &s_test_gate1),
+                   UI_ACCESS_OK, "register gated provider");
+    ui_access_rebuild_window(w);
+    s_test_gate1.node_id = ui_access_find_text_surface_node(w, g);
+    t_read = kthread_create(uia_range_gate_worker, &s_test_gate1, 0u);
+    TEST_ASSERT(t_read >= 0, "spawn range reader");
+    if (t_read >= 0) {
+        for (spins = 0u; spins < 50000u && atomic_read(&s_test_gate1.entered) == 0; spins++)
+            yield();
+        s_test_replacer.w = w;
+        s_test_replacer.g = g;
+        t_rep = kthread_create(uia_replacer_worker, &s_test_replacer, 0u);
+        TEST_ASSERT(t_rep >= 0, "spawn replacer");
+        if (t_rep >= 0) {
+            for (spins = 0u; spins < 50000u && ui_access_test_provider_waiter_count(w) == 0u; spins++)
+                yield();
+            TEST_ASSERT_EQ(ui_access_test_provider_waiter_count(w), 1u, "replacement is waiting");
+        }
+        /* The removal a closing window asks for, while the window itself is still there. */
+        TEST_ASSERT_EQ(ui_access_retire_text_provider_async(w, g), UI_ACCESS_OK, "retire provider");
+        atomic_set(&s_test_gate1.release, 1);
+        while (atomic_read(&s_test_gate1.done) == 0)
+            yield();
+        (void)thread_join((uint32_t)t_read);
+        if (t_rep >= 0) {
+            while (atomic_read(&s_test_replacer.done) == 0)
+                yield();
+            (void)thread_join((uint32_t)t_rep);
+            TEST_ASSERT_EQ(s_test_replacer.rc, UI_ACCESS_ERR_STALE_HANDLE,
+                           "a removal during the wait wins");
+            ui_access_rebuild_window(w);
+            TEST_ASSERT_EQ(ui_access_find_text_surface_node(w, g), UI_NODE_ID_NONE,
+                           "nothing was reinstalled");
+        }
+    }
+    wm_destroy_window(w);
+    TEST_ASSERT_EQ(ui_access_register_text_provider(w, g, uia_noop_snap_provider, UIA_NO_RANGE,
+                                                    (void *)0),
+                   UI_ACCESS_ERR_STALE_HANDLE, "a closed window takes no provider");
+    uia_test_teardown();
+}
+
+typedef struct {
+    int            w;
+    uint32_t       g;
+    int            ctrl;
+    ui_node_desc_t desc;
+    ui_node_id_t   id;
+} uia_hook_ctx_t;
+
+static uia_hook_ctx_t s_test_hook;
+
+static void uia_hook_focus_other(void)
+{
+    ctrl_set_focus(s_test_hook.w, s_test_hook.ctrl);
+}
+
+static void uia_hook_newer_declaration(void)
+{
+    ctrl_set_focus(s_test_hook.w, s_test_hook.ctrl);
+    ui_access_rebuild_window(s_test_hook.w);
+    (void)ui_access_upsert_node(&s_test_hook.desc, &s_test_hook.id);
+}
+
+static void uia_hook_resize(void)
+{
+    wm_resize_window(s_test_hook.w, 340u, 240u);
+    ui_access_rebuild_window(s_test_hook.w);
+    ui_access_flush_dirty_quiet();
+}
+
+static void uia_hook_move(void)
+{
+    wm_move_window(s_test_hook.w, 70, 50);
+    ui_access_rebuild_window(s_test_hook.w);
+    ui_access_flush_dirty_quiet();
+}
+
+static void test_uia_late_input_and_publication_lose(void)
+{
+    int w, ta, tb;
+    uint32_t g, gen = 0u, rev0 = 0u, rev1 = 0u;
+    int32_t wh = -1;
+    ui_node_id_t wid, id_a = UI_NODE_ID_NONE, menu = UI_NODE_ID_NONE;
+    ui_node_desc_t da, dm;
+    ui_node_t n;
+
+    uia_test_setup();
+    w = wm_test_create_window_ex("Late", 20, 20, 300, 200, WM_DEFAULT_FLAGS);
+    g = wm_get_window_generation(w);
+    ta = ctrl_create_textbox(w, 10, 10, 120, 24);
+    tb = ctrl_create_textbox(w, 10, 50, 120, 24);
+    wm_focus_window(w);
+    ctrl_set_text(w, ta, "alpha");
+    ctrl_set_focus(w, ta);
+
+    /* A key captured for textbox A edits nothing once B has focus. */
+    wm_snapshot_focused_target(&wh, &gen, &rev0);
+    ctrl_set_focus(w, tb);
+    TEST_ASSERT_EQ(ctrl_handle_key_for(w, g, rev0, 'x'), CTRL_KEY_STALE, "late key is refused");
+    TEST_ASSERT_EQ(ctrl_get_text(w, tb)[0], '\0', "late key edits nothing");
+    wm_snapshot_focused_target(&wh, &gen, &rev0);
+    TEST_ASSERT_EQ(ctrl_handle_key_for(w, g, rev0, 'y'), 1, "current key is taken");
+    TEST_ASSERT_EQ(strcmp(ctrl_get_text(w, tb), "y"), 0, "current key edits the textbox");
+
+    /* A click on A still being measured when B takes focus leaves B's queued keys valid. */
+    s_test_hook.w = w;
+    s_test_hook.g = g;
+    s_test_hook.ctrl = tb;
+    ctrl_test_set_click_hook(uia_hook_focus_other);
+    wm_snapshot_focused_target(&wh, &gen, &rev0);
+    (void)ctrl_handle_mouse(w, 14, 20, 1u);
+    wm_snapshot_focused_target(&wh, &gen, &rev1);
+    TEST_ASSERT_EQ(rev1, rev0 + 2u, "only the two focus changes advance the revision");
+    (void)ctrl_handle_mouse(w, 14, 20, 0u);
+
+    /* Focus declared before a control and then node B took over does not displace B. */
+    ui_access_rebuild_tree();
+    wid = ui_access_find_window_node(w, g);
+    uia_custom_desc(&s_test_hook.desc, wid, w, g, 911, UI_STATE_FOCUSED);
+    uia_custom_desc(&da, wid, w, g, 910, UI_STATE_FOCUSED);
+    ui_access_test_set_upsert_hook(uia_hook_newer_declaration);
+    TEST_ASSERT_EQ(ui_access_upsert_node(&da, &id_a), UI_ACCESS_OK, "late declaration");
+    TEST_ASSERT_EQ(ui_access_get_focused_node_id(), s_test_hook.id, "newer declaration holds");
+    ui_access_rebuild_tree();
+    TEST_ASSERT_EQ(ui_access_get_focused_node_id(), s_test_hook.id, "and survives a full rebuild");
+
+    /* A declaration that cannot take focus yet still ends the previous one, rebuilt or not. */
+    uia_custom_desc(&dm, wid, w, g, 912, 0);
+    dm.states &= ~(ui_state_t)UI_STATE_VISIBLE;
+    TEST_ASSERT_EQ(ui_access_upsert_node(&dm, &menu), UI_ACCESS_OK, "hidden menu");
+    uia_custom_desc(&da, menu, w, g, 913, UI_STATE_FOCUSED);
+    TEST_ASSERT_EQ(ui_access_upsert_node(&da, &id_a), UI_ACCESS_OK, "focused item of a hidden menu");
+    TEST_ASSERT_EQ(ui_access_get_focused_node_id(), uia_ctrl_node(w, tb), "textbox has focus");
+    ui_access_rebuild_tree();
+    TEST_ASSERT_EQ(ui_access_get_focused_node_id(), uia_ctrl_node(w, tb), "a rebuild agrees");
+
+    /* A node described before a move lands where the moved window puts it. */
+    uia_custom_desc(&da, ui_access_find_window_node(w, g), w, g, 914, 0);
+    ui_access_test_set_upsert_hook(uia_hook_move);
+    TEST_ASSERT_EQ(ui_access_upsert_node(&da, &id_a), UI_ACCESS_OK, "upsert across a move");
+    TEST_ASSERT_EQ(ui_access_get_node(id_a, &n), UI_ACCESS_OK, "get moved node");
+    TEST_ASSERT_EQ(n.x, da.x + 50, "node follows the window across");
+    TEST_ASSERT_EQ(n.y, da.y + 30, "node follows the window down");
+
+    /* One described before a resize is held back until it is described again. */
+    ui_access_test_set_upsert_hook(uia_hook_resize);
+    TEST_ASSERT_EQ(ui_access_upsert_node(&da, &id_a), UI_ACCESS_OK, "upsert across a resize");
+    TEST_ASSERT_EQ(ui_access_get_node(id_a, &n), UI_ACCESS_OK, "get stale node");
+    TEST_ASSERT((n.states & UI_STATE_VISIBLE) == 0u, "pre-resize geometry is not shown");
+    TEST_ASSERT_EQ(ui_access_upsert_node(&da, &id_a), UI_ACCESS_OK, "describe it again");
+    TEST_ASSERT_EQ(ui_access_get_node(id_a, &n), UI_ACCESS_OK, "get fresh node");
+    TEST_ASSERT((n.states & UI_STATE_VISIBLE) != 0u, "the new description is shown");
     uia_test_teardown();
 }
 
@@ -3049,6 +3243,10 @@ void test_register_ui_access(void)
                             test_uia_refresh_order_and_drains, TEST_CAT_DESKTOP);
     test_suite_register_cat("UI Access: focus fallback and declared focus",
                             test_uia_focus_fallback_and_declared_focus, TEST_CAT_DESKTOP);
+    test_suite_register_cat("UI Access: a waiting replacement yields to a closing window",
+                            test_uia_waiting_replacement_yields_to_window_close, TEST_CAT_DESKTOP);
+    test_suite_register_cat("UI Access: late input and late publication lose",
+                            test_uia_late_input_and_publication_lose, TEST_CAT_DESKTOP);
     test_suite_register_cat("UI Access: inventory ids are kept whole",
                             test_uia_inventory_ids_are_kept_whole, TEST_CAT_DESKTOP);
 }
