@@ -60,6 +60,8 @@ title: "TODO-09 -- File Manager"
 | 💎  |   6   | §6 File search -- toolbar search bar, `search_query_scoped()`, 150 ms debounce, clear-to-restore       | §1 toolbar; `search_query_scoped()` (TODO-05 §4); §2 file area                                |  [ ]   |
 | 💎  |   7   | §7 Drag and drop -- file→desktop, file→trash, file→other window, drop-onto; drag ghost + count badge   | §3 selection; §4 file ops; `wm_drag_start()` (08-graphics-ui/TODO-08 §7)                      |  [ ]   |
 | ⭐  |   8   | §8 Advanced -- preview pane, `CTRL_TABSTRIP` tabs, breadcrumb address bar, FTP/UNC path stub           | §1–§7; `CTRL_TABSTRIP` (D08 T05 §6); `stb_image` (exists)                                     |  [ ]   |
+| 💎 | 9 | §9 Fonts folder -- families, styles, delete, hide, restore | §1, §3, D08 T02 §17, D11 T13 §10 | [ ] |
+| 💎 | 10 | §10 Install fonts by right-click and by dropping | §5, §7, §9, D09 T11 §6 | [ ] |
 
 ---
 
@@ -239,6 +241,44 @@ Preview pane (toggle right panel: text via `ttf_draw_string`, images via `stb_im
 - [ ] Breadcrumb: click on area outside segments → switch to textbox mode; focus textbox
 - [ ] FTP/UNC: `if (strncmp(path, "ftp://", 6) == 0 || ...)` → status bar warning stub
 - [ ] Commit: `"filemgr: advanced -- preview pane text/image, CTRL_TABSTRIP tabs, breadcrumb address bar, FTP stub"`
+
+## 9. Fonts Folder
+
+> **Spawned-by:** root
+
+**Design:** [`shell.md#file-explorer`](../../docs/design/shell.md#file-explorer), [`controls.md#dialog`](../../docs/design/controls.md#dialog)
+
+`C:\Impossible\Fonts` opens as Windows opens its Fonts folder: families, not files. All work is done by the font service (`08-graphics-ui/TODO-02` §14 to §17). The requests are Heliograph 1797363053056270-adde98 (import), 1797363359256166-b69033 (management) and 1797364674807114-1ad2f5 (growth), and the design is [the font system](https://github.com/rizonesoft/ImpossibleFonts/blob/main/docs/specs/2026-12-15-font-system-design.md).
+
+- [ ] One tile per family with a live sample in its own face; opening a family shows its styles, and Preview opens the viewer (`11-apps/TODO-13` §10)
+  - Test: the folder shows 35 families and not 262 files, and scrolling opens only the fonts on the screen
+- [ ] Delete on a style or a family, with a confirmation; a system font is refused with the reason
+  - Test: cancel changes nothing, confirm removes the tile, and Selenium UI shows the refusal
+- [ ] Hide and Show, with hidden families dimmed
+  - Test: the tile dims, the font leaves a program's list, and Show reverses both
+- [ ] Find by name, script, style or the font it replaces, in the search box
+  - Test: "Arial" shows Argon
+- [ ] "Restore default font settings" in the command bar, with a confirmation and the result
+  - Test: after a pack font is deleted behind its back, the command brings it back and says so
+- [ ] Commit: `"filemgr: the Fonts folder"`
+
+**Test checkpoint:** each command is walked by pointer and by keyboard, and an open folder follows a change made elsewhere. Test on: QEMU TCG + KVM.
+
+## 10. Install Fonts by Right-Click and Drop
+
+> **Spawned-by:** root
+
+**Design:** [`shell.md#context-menus`](../../docs/design/shell.md#context-menus), [`shell.md#file-explorer`](../../docs/design/shell.md#file-explorer)
+
+The ways in that need the general menus (§5) and drag and drop (§7). Until they are there, the viewer's Install, the Settings page and copying into the folder cover installing.
+
+- [ ] Right-click on one or many `.ttf`, `.otf`, `.ttc` or `.fon` files offers "Install" and "Install for all users"
+  - Test: three selected files with one damaged install two and name the third with its reason; a mixed selection with a text file offers neither
+- [ ] Files dropped on the Fonts folder or on the Settings page for fonts are installed
+  - Test: a drop on each surface installs the files, asks before replacing one that is installed, and the source files stay
+- [ ] Commit: `"filemgr: install fonts from the menu and by dropping"`
+
+**Test checkpoint:** both ways install the same file with the same registry value. Test on: QEMU TCG + KVM.
 
 ---
 

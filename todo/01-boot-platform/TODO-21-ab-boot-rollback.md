@@ -97,6 +97,8 @@ Define where boot slot metadata is stored and the v1 wire format. Design review 
 
 ## 2. Dual-Slot Disk Layout
 
+> **XREF:** what people installed or own in one slot comes over to the other by `10-platform-services/TODO-03` §10 (fonts) and §11 (files and settings).
+
 Modify the build system to create disk images with two root partitions.
 
 > [!NOTE]

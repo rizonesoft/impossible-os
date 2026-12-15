@@ -56,6 +56,7 @@ title: "TODO-11 -- Control Panel & Settings"
 | 💎  |   3   | §3 Core applets -- `sysdm/desk/ncpa/mmsys/timedate/powercfg/main/intl/taskbar.cpl`     | §1 CPL; §2 host; all forward dep APIs (see notes per applet)                          |  [ ]   |
 | 💎  |   4   | §4 Additional applets -- `nusrmgr/appwiz/firewall/datetime.cpl`                        | §1 CPL; §2 host; TODO-06 auth (nusrmgr); TODO-05-firewall.md (firewall.cpl)           |  [ ]   |
 | ⭐  |   5   | §5 Settings search -- search bar, in-process name+desc filter, Enter opens first match | §2 host (applet registry in memory); all applets registered                           |  [ ]   |
+| 💎  |   6   | §6 Fonts page in Settings                                                              | §2, D08 T02 §17, D11 T13 §10                                                          |  [ ]   |
 
 ---
 
@@ -188,6 +189,26 @@ Search bar at top of Control Panel filters all applet names + descriptions live.
 - [ ] Accent highlight: split name render at match position; draw match span in `theme_get(THEME_ACCENT)`
 - [ ] Clear button clears the query; restores the category rows
 - [ ] Commit: `"control: settings search -- inline name+desc filter, accent highlight, Enter opens first match"`
+
+## 6. Fonts Page in Settings
+
+> **Spawned-by:** root
+
+**Design:** [`shell.md#settings-and-control-panel-frame`](../../docs/design/shell.md#settings-and-control-panel-frame), [`controls.md#cards-and-settings-rows`](../../docs/design/controls.md#cards-and-settings-rows)
+
+Personalization, Fonts, on the same catalog and the same service as the Fonts folder. Dropping files on the page is `09-desktop-shell/TODO-09` §10 (→ XREF).
+
+- [ ] The page lists families with a live sample and finds them by name, script, style or the font they replace
+  - Test: the list equals the catalog's list, and "Arial" finds Argon
+- [ ] A family's page shows its styles, version, licence and scripts, with Uninstall where the font may go and the reason where it may not
+  - Test: a user font uninstalls from here, and Selenium UI shows the reason
+- [ ] "Install fonts" opens a file choice and installs for me or for all users
+  - Test: both choices write to the right registry root, and an installed font asks before it is replaced
+- [ ] The desktop's text font can be chosen and set back (kept from the old font manager items, where it was "Set as Default Body Font")
+  - Test: the choice is stored for the user, the desktop redraws with it, and reset gives Selenium UI
+- [ ] Commit: `"control: the Fonts page in Settings"`
+
+**Test checkpoint:** the page and an open Fonts list both follow an install made in the viewer. Test on: QEMU TCG + KVM.
 
 ---
 

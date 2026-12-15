@@ -76,7 +76,7 @@ title: "TODO-02 -- File Associations, Shortcuts & System Resources"
 
 ## 2. Default Associations on First Boot
 
-Register built-in defaults at first boot: `.txt/.log/.ini/.c/.h/.asm/.md` → `notepad.exe`, `.png/.jpg/.bmp/.gif` → `imgview.exe`, `.zip` → `archiver.exe`, `.lnk` → `shortcut_execute()`, `.ttf` → `fontmgr.exe`. Write to `HKCR` via `file_assoc_set()`. Guard with `HKLM\SYSTEM\FirstBoot\FileAssocsInit` flag.
+Register built-in defaults at first boot: `.txt/.log/.ini/.c/.h/.asm/.md` → `notepad.exe`, `.png/.jpg/.bmp/.gif` → `imgview.exe`, `.zip` → `archiver.exe`, `.lnk` → `shortcut_execute()`, `.ttf/.otf/.ttc/.fon` → `fontview.exe`. Write to `HKCR` via `file_assoc_set()`. Guard with `HKLM\SYSTEM\FirstBoot\FileAssocsInit` flag.
 
 **Files:** `src/desktop/file_assoc.c` (extend)
 
@@ -86,9 +86,9 @@ Register built-in defaults at first boot: `.txt/.log/.ini/.c/.h/.asm/.md` → `n
 - [ ] `static const struct { char ext[8]; char prog_id[32]; char cmd[64]; } g_default_assocs[]` -- ~12 entries
 - [ ] `void file_assoc_defaults_init(void)`: guard flag check; iterate table; `file_assoc_set()` for each; persist flag
 - [ ] Special-case `.lnk` in `file_assoc_open()`: if `kstrcmp(ext, "lnk") == 0` → `shortcut_execute(filepath)` directly (§3)
-- [ ] Special-case `.ttf` → launch `fontmgr.exe` with path arg (§8)
+- [ ] `.ttf`, `.otf`, `.ttc` and `.fon` → `fontview.exe` with the path as argument (`11-apps/TODO-13` §10)
 - [ ] `file_assoc_defaults_init()` called from `desktop_init()` after Registry is live
-- [ ] Commit: `"file_assoc: first-boot defaults -- txt/png/zip/lnk/ttf HKCR entries, FirstBoot guard flag"`
+- [ ] Commit: `"file_assoc: first-boot defaults -- txt/png/zip/lnk/font HKCR entries, FirstBoot guard flag"`
 
 ## 3. Open With Dialog
 
@@ -179,7 +179,7 @@ WAV files (22050 Hz mono 16-bit) in `resources/sounds/`; install to `C:\Impossib
 
 ## 8. Font Manager App
 
-> **Deferred:** [L] superseded 2026-11-14: this app is owned by `11-apps/TODO-13-calendar-utilities.md` and the section body moved there -> XREF: 11-apps/TODO-13 §10 (item: "void fontmgr_open" at line 314)
+> **Deferred:** [L] superseded 2026-11-14: this app is owned by `11-apps/TODO-13-calendar-utilities.md` and the section body moved there -> XREF: 11-apps/TODO-13 §10 (item: "Double-click on `.ttf`, `.otf`, `.ttc` or `.fon` opens the viewer")
 
 - [/] Superseded: moved to `11-apps/TODO-13-calendar-utilities.md` §10; do not build a second copy here
 
@@ -228,5 +228,5 @@ The shell and the Win32 icon APIs need one path that returns an application's ic
 - [ ] `trash_delete("C:\\Users\\Default\\Documents\\test.txt")` → file in `C:\Recycle\`
   - Recycle Bin icon switches to ICON_RECYCLE_BIN_FULL; `trash_count()` → 1; right-click → "Empty Recycle Bin" → confirm → `trash_count()` → 0; icon → ICON_RECYCLE_BIN_EMPTY
 - [ ] `system_sound_play(SOUND_ERROR)` → serial log `[sound] play: error.wav (N samples) -- audio not ready` (stub path before audio driver live)
-- [ ] Font manager: launches via double-click on `.ttf` or from Start Menu; lists fonts in `C:\Impossible\Fonts\`; preview pane shows 4-size text; Install button copies a new TTF and refreshes list
-- [ ] Commit: `"file-assoc+shortcuts+resources: extension mapping, .lnk, trash, sounds, fontmgr complete"`
+- [ ] Font viewer: a double-click on a `.ttf` opens it with samples and Install (`11-apps/TODO-13` §10)
+- [ ] Commit: `"file-assoc+shortcuts+resources: extension mapping, .lnk, trash, sounds complete"`

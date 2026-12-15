@@ -44,7 +44,7 @@ title: "TODO-03 -- Theme System"
 | 💎  |   6   | §6 Migration pass -- replace all hardcoded hex colors in five desktop source files            | §2 `theme_get()` must be callable before any file is migrated           |  [ ]   |
 | 💎  |   7   | §7 Shadow rendering -- wire `gfx_drop_shadow` + `gfx_acrylic` calls to `theme_get()` tokens  | §6 (migration establishes the pattern; shadow is the last holdout)      |  [ ]   |
 | ⭐  |   8   | §8 Hot-reload -- `theme_reload()` + `WM_THEME_CHANGED` broadcast + per-window redraw         | §6 (redraw only correct after migration; §7 for shadow redraw to work)  |  [ ]   |
-| 💎  |   9   | §9 Fluent token corpus + Win11 personalization contract -- generated tokens, Microsoft Registry keys, Selawik + Fluent icons | §1 struct; §4 load path (keys move); §8 reload broadcast |  [ ]   |
+| 💎  |   9   | §9 Fluent token corpus + Win11 personalization contract -- generated tokens, Microsoft Registry keys, Segoe names on the pack | §1 struct; §4 load path (keys move); §8 reload broadcast |  [ ]   |
 | 💎 | 10 | §10 Readable foregrounds on custom accents | §2 | [x] |
 | 💎 | 11 | §11 Registry value width and switch validation tests | §2 | [x] |
 
@@ -259,10 +259,9 @@ Two things make the desktop read as Windows 11 rather than merely Fluent-shaped:
   - `HKCU\Control Panel\Desktop`: `WallPaper`; `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Accent`: `AccentPalette`
   - `HKCU\Software\Impossible\Theme\*` keeps only Impossible-specific overrides (titlebar colors); `Mode` / `AccentColor` there are dropped and the §4 items updated to match
   - `theme_reload()` (§8) fires on a change to any of these keys so the `WM_SETTINGCHANGE("ImmersiveColorSet")` consumers in `12-user-platform-sdk/TODO-05 §9` (→ XREF) see exactly one broadcast
-- [ ] Fonts and icons -- ship the permissive equivalents of the Segoe family; no Microsoft font file is ever redistributed
-  - `Selawik` (SIL OFL 1.1, LICENSE verified 2026-08-29) as the UI face, registered under the `Segoe UI` / `Segoe UI Variable` aliases in the font catalog (`08-graphics-ui/TODO-02 §1` → XREF; vendored engine in `TODO-02 §7`)
-  - `fluentui-system-icons` (MIT, LICENSE verified 2026-08-29) rasterized into the icon atlas as the `Segoe Fluent Icons` / `Segoe MDL2 Assets` glyph set, same codepoints
-  - Alias table: a Win32 `CreateFont("Segoe UI")` resolves to the shipped face; PROVENANCE + CREDITS rows for both with the pinned upstream tag
+- [ ] Fonts and icons: no Microsoft font file is ever redistributed, and the Segoe names give the faces of Impossible Fonts (`08-graphics-ui/TODO-02` §10, §11 → XREF)
+  - `Segoe UI` gives Selenium UI; `Segoe Fluent Icons` and `Segoe MDL2 Assets` give Iodine, by the substitutes of the pack
+  - The shell draws its symbols from Impossible SDK, not from an atlas made here; the FluentSystemIcons files stay until the SDK import retires their code point table
 - [ ] Log: `[theme] fluent corpus <sha> mode=%s accent=#%06X source=win11-keys`
 - [ ] Reconcile the corpus generator with `docs/design/tokens.json` (the shell design contract, 2026-09-27)
   - `gen-tokens.py` writes the `color.themes` block of `tokens.json`; materials, sizes, elevation and motion stay hand-authored there as Impossible OS design decisions
@@ -275,9 +274,9 @@ Two things make the desktop read as Windows 11 rather than merely Fluent-shaped:
   - The "Glass strength" choice sits under "Transparency effects" on the Personalization colours page and is disabled while transparency is off (`docs/design/shell.md#materials`)
 - [ ] High contrast and focus visuals: a 2 px `focus_outer` ring outside a 1 px `focus_inner` ring on keyboard focus only; the high-contrast preset replaces every design token (`docs/design/shell.md#accessibility`)
   - `docs/design/tokens.json` carries the high-contrast values as `color.themes.high-contrast`, the one source the OS header and Impossible Brand read (Brand D01 T01 s3 asked for it on 2026-12-13, Heliograph 1797120594845121-7df9bd)
-- [ ] Commit: `"desktop/theme: Fluent token corpus generator, Win11 personalization Registry contract, Selawik + Fluent icon assets"`
+- [ ] Commit: `"desktop/theme: Fluent token corpus generator, Win11 personalization Registry contract"`
 
-**Test checkpoint:** `THEME_DARK.colors.window_bg` equals the generated `SolidBackgroundFillColorBase` dark value byte for byte; writing `AppsUseLightTheme=1` under the Microsoft key and running `theme reload` switches the desktop to light with no Impossible-specific key present; `CreateFont("Segoe UI")` measures text identically to `CreateFont("Selawik")`. Test on: QEMU TCG + KVM; bare metal.
+**Test checkpoint:** `THEME_DARK.colors.window_bg` equals the generated `SolidBackgroundFillColorBase` dark value byte for byte; writing `AppsUseLightTheme=1` under the Microsoft key and running `theme reload` switches the desktop to light with no Impossible-specific key present; `CreateFont("Segoe UI")` measures text identically to `CreateFont("Selenium UI")`. Test on: QEMU TCG + KVM; bare metal.
 
 ---
 

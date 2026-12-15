@@ -121,7 +121,7 @@ The first-use fixes from the testers' complaints of 2026-12-08 (todo/answers.md 
 
 ## 4. The Windows 11 desktop base
 
-The shell modelled on Windows 11 (Q122). Its art, wallpapers and cursors come from Impossible Brand: the brand import kind, the switch-over to the pack, then the pack's defaults (the Silk wallpaper pair and the Windows 11 cursor theme, with the Mac set selectable), operator 2026-12-12, Q145.
+The shell modelled on Windows 11 (Q122). Its art, wallpapers and cursors come from Impossible Brand: the brand import kind, the switch-over to the pack, then the pack's defaults (the Silk wallpaper pair and the Windows 11 cursor theme, with the Mac set selectable), operator 2026-12-12, Q145. After them come the system fonts from Impossible Fonts (operator, 2026-12-15, Q159): the import, the catalog, installing and removing as Windows does it, the viewer and the Settings page. The Fonts folder is in phase 7, behind the File Explorer view it needs.
 
 | Done | Section       | Deliverable                                                                         | Needs      | Items |
 | :--: | ------------- | ----------------------------------------------------------------------------------- | ---------- | ----: |
@@ -144,6 +144,30 @@ The shell modelled on Windows 11 (Q122). Its art, wallpapers and cursors come fr
 | [ ]  | `D08 T01 §15` | Asset Loader and Packer Integrity                                                   | none       |     9 |
 | [ ]  | `D08 T01 §14` | Adopt Redesigned Defaults from the Brand Pack                                       | none       |    11 |
 | [ ]  | `D08 T01 §20` | Animated cursors                                                                    | none       |     7 |
+| [ ]  | `D08 T01 §21` | Fonts Import Kind                                                                   | none       |     6 |
+| [ ]  | `D08 T01 §22` | Image Sized by Its Content, With Every Font                                         | none       |     6 |
+| [ ]  | `D08 T02 §1`  | Font Catalog, Enumeration, Install/Remove, and Default Stacks                       | none       |    10 |
+| [ ]  | `D08 T02 §8`  | Font Catalog From the Pack Manifest                                                 | none       |     4 |
+| [ ]  | `D08 T02 §9`  | Any Number of Fonts, the Same Boot Cost                                             | none       |     4 |
+| [ ]  | `D08 T02 §10` | Font Name Resolution and Substitutes                                                | none       |     5 |
+| [ ]  | `D08 T02 §2`  | Fallback Chains, Emoji, and Color-Font Support                                      | none       |     7 |
+| [ ]  | `D08 T02 §11` | Selenium UI and Tellurium Mono Replace Selawik and Cascadia Code                    | none       |     4 |
+| [ ]  | `D08 T02 §12` | Text Before the Font System: Boot, Crash and Recovery                               | none       |     3 |
+| [ ]  | `D08 T02 §13` | User Fonts Are Read Outside the Kernel                                              | none       |     5 |
+| [ ]  | `D08 T02 §14` | Install a Font for Me or for All Users                                              | none       |     6 |
+| [ ]  | `D08 T02 §15` | An Install Is Whole or Refused                                                      | none       |     4 |
+| [ ]  | `D08 T02 §16` | Remove a Font and Tell Open Programs                                                | none       |     5 |
+| [ ]  | `D08 T02 §17` | Hide, Find and Restore Fonts                                                        | none       |     4 |
+| [ ]  | `D08 T15 §1`  | Shadow SSDT Infrastructure (Table 1 Dispatch)                                       | none       |     7 |
+| [ ]  | `D08 T15 §28` | Fonts That Programs Add                                                             | none       |     5 |
+| [ ]  | `D08 T02 §18` | A New Pack Leaves the User's Fonts Alone                                            | none       |     3 |
+| [ ]  | `D10 T03 §10` | Installed Fonts Survive a Slot Switch                                               | none       |     5 |
+| [ ]  | `D09 T08 §9`  | Bismuth, the Raster Font Choice                                                     | none       |     3 |
+| [ ]  | `D11 T13 §10` | Font Viewer                                                                         | none       |     4 |
+| [ ]  | `D11 T13 §6`  | Font Viewer Details                                                                 | none       |     4 |
+| [ ]  | `D09 T11 §1`  | CPL Framework                                                                       | none       |     5 |
+| [ ]  | `D09 T11 §2`  | Control Panel Host App                                                              | none       |    10 |
+| [ ]  | `D09 T11 §6`  | Fonts Page in Settings                                                              | none       |     5 |
 
 ## 5. The SDK comes in
 
@@ -210,6 +234,7 @@ The Start menu, taskbar, desktop icons and File Explorer of the [interactive moc
 | [ ]  | `D09 T09 §1`  | Core Layout                                | none  |    12 |
 | [ ]  | `D09 T09 §2`  | Sidebar                                    | none  |     6 |
 | [ ]  | `D09 T09 §3`  | View Modes                                 | none  |     9 |
+| [ ]  | `D09 T09 §9`  | Fonts Folder                               | none  |     6 |
 | [ ]  | `D08 T08 §10` | Smoother Than Windows and Linux, Measured  | none  |     6 |
 
 ## 8. Memory faster than Windows and Linux
@@ -241,4 +266,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                  | none  |    13 |
 
-<!-- track: end sha256=fd2c0fec4a69c3c4db5c8cc1a0a1cc682657cfc1674fff438fbf2061d974dfe0 -->
+<!-- track: end sha256=945d80c61003efd9b77b517231125ee533d6c7957d13476520017e62035ff036 -->

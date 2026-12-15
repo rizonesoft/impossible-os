@@ -51,6 +51,7 @@ title: "TODO-08 -- Terminal Emulator"
 | 💎  |   6   | §6 Registry settings -- FontName, FontSize, CursorStyle, CursorBlink, Opacity, ScrollbackLines       | §1-§5 all complete; Registry (exists); `WM_THEME_CHANGED` (TODO-01 theme)                                                                           |  [ ]   |
 | 💎  |   7   | §7 Advanced features -- tabs, Acrylic bg, split panes, hyperlink detect + Ctrl+click                 | §1–§6 complete; `gfx_acrylic()` (exists); `anim_mgr_add()` (D08 T04)                                                                                |  [ ]   |
 | 💎  |   8   | §8 Pseudo-console (ConPTY) -- any console program in a tab                                           | §3, §6                                                                                                                                              |  [ ]   |
+| 💎 | 9 | §9 Bismuth, the raster font choice | §1, D08 T02 §11 | [ ] |
 
 ---
 
@@ -167,7 +168,7 @@ On window resize: `terminal_resize(t, new_w, new_h)` recalculates `visible_cols/
 
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`shell.md#materials`](../../docs/design/shell.md#materials)
 
-`HKCU\Software\Impossible\Terminal\`: FontName (default "Cascadia Code"), FontSize (14), CursorStyle (block/underline/bar), CursorBlink (1), Opacity (100 → Acrylic if < 100), ScrollbackLines (2000). Read on creation; reapply on `WM_THEME_CHANGED`.
+`HKCU\Software\Impossible\Terminal\`: FontName (default "Tellurium Mono"; Bismuth is the raster choice, §9), FontSize (14), CursorStyle (block/underline/bar), CursorBlink (1), Opacity (100 → Acrylic if < 100), ScrollbackLines (2000). Read on creation; reapply on `WM_THEME_CHANGED`.
 
 **Files:** `src/desktop/terminal.c` (extend)
 
@@ -223,6 +224,24 @@ The terminal can only talk to the built-in shell through a pipe. (The SSH client
 - [ ] Commit: `"terminal: pseudo-console (ConPTY) -- any console program in a terminal tab"`
 
 **Test checkpoint:** a Win32 console test program that uses `SetConsoleCursorPosition` and colour attributes renders correctly in a terminal tab and resizes with the window. Test on: QEMU TCG.
+
+## 9. Bismuth, the Raster Font Choice
+
+> **Spawned-by:** root
+
+**Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome)
+
+Bismuth is the bitmap font of Impossible Fonts: ten pixel cells and all 256 characters of code page 437. The name `Terminal` still gives Tellurium Mono in this pack (→ XREF `08-graphics-ui/TODO-02` §10).
+
+- [ ] The terminal offers Bismuth and its ten cell sizes beside Tellurium Mono, which stays the default
+  - Test: the choice is stored under `HKCU\Software\Impossible\Terminal`, applies at once and is there after a restart; a size that does not exist gives the nearest one
+- [ ] Bismuth is drawn pixel for pixel in whole cells, with no smoothing and no scaling between pixels
+  - Test: the drawn cell of every character equals the bitmap in the font at 100%, and is an exact doubling at 200%
+- [ ] Commit: `"terminal: Bismuth as the raster font"`
+
+**Test checkpoint:** a capture with Bismuth 8x12 shows box drawing that joins with no gap. Test on: QEMU TCG + KVM.
+
+---
 
 ## OS Comparison
 

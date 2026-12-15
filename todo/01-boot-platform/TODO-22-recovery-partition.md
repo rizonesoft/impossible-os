@@ -151,6 +151,8 @@ Recovery can verify and repair the IXFS filesystem on a slot.
 
 ## 4. Backup Kernel Restore
 
+> **XREF:** restoring the default fonts reads damaged font files back from the recovery image (`08-graphics-ui/TODO-02` §17).
+
 Restore a known-good kernel from recovery partition to the active slot.
 
 - [ ] Recovery partition contains `kernel.bak` -- copy of the last verified working kernel

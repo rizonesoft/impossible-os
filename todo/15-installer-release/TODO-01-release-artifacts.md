@@ -313,6 +313,8 @@ title: "TODO-01 -- Disk Image, USB & Release Artifacts"
 
 ## 9. Third-Party Attribution Shipped With Artifacts
 
+> **XREF:** `08-graphics-ui/TODO-01` §22 puts the licences of the system fonts in `C:\Impossible\License` first; this section adds the rest beside them and keeps them.
+
 > **Spawned-by:** root
 
 **Source:** `CREDITS.md` (root, exists); `src/libs/PROVENANCE.md` (exists); new attribution step in `scripts/release-image.sh` + the ISO/USB builders from §2 to §4

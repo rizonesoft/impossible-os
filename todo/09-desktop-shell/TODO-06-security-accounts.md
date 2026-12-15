@@ -278,6 +278,8 @@ Wire `ixfs_check_perm(inode, uid, access_type)` into `vfs_open/write/exec` paths
 
 ## 11. UAC-Equivalent Elevation
 
+> **XREF:** installing a font for all users asks through this section's prompt (`08-graphics-ui/TODO-02` §14).
+
 **Design:** [`controls.md#dialog`](../../docs/design/controls.md#dialog)
 
 `privilege_request(reason)` shows consent dialog ("Allow this app to make changes?", reason text, Yes/No). Non-admin processes get `PRIV_USER` token. Admin operations blocked without consent. `SYS_PRIVILEGE_REQUEST=59`.

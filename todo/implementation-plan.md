@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1095 of 2998 sections complete (36%).** 126 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1095 of 3018 sections complete (36%).** 126 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -380,6 +380,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T10 §31` | Docs Search Quality and Automated Accessibility Audit                                                                 | none        |     7 |
 | [x]  | `D00 T10 §32` | Review-Class Nets: Fail Direction and Bounded Waits in Site Tooling                                                   | none        |     4 |
 | [x]  | `D00 T10 §33` | Docs Search Typo Tolerance and Wider Accessibility Audit                                                              | none        |     9 |
+| [ ]  | `D00 T10 §34` | Links to SDK, Brand and Fonts                                                                                         | none        |     4 |
 | [x]  | `D00 T11 §1`  | Two engines, one gate set: the lane policy                                                                            | none        |     5 |
 | [x]  | `D00 T11 §2`  | The lane map and the commit check                                                                                     | none        |     5 |
 | [x]  | `D00 T11 §3`  | Section claims on origin                                                                                              | none        |     1 |
@@ -429,7 +430,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 
 Nothing runs until the machine boots, and a boot defect hides every defect behind it. This phase carries the loader, the boot_info handoff, boot entries and the menu, Secure Boot and TPM measurement, diagnostics, network boot, resume and recovery. Rows that wait on later work (the installer, storage repair) sit in the phase of what they wait on. The phase opens with the higher-half kernel relocation (D02 T33 sections 2 to 7): the kernel image ends within 10 KB of the 0x800000 user base, and those six rows lead every other product row until they are done (operator, 2026-12-06; `todo-plan.py --check` refuses a plan that moves them). Behind them come the first-use rows public testers hit on 2026-12-08 (keyboard input and focus, the terminal, working window buttons, and the demo-image gate that proves them; `todo/answers.md` Q118). Then the Windows 11 desktop's base (operator, 2026-12-09, Q122): the building blocks the UI engines need (theme, render targets, clip and transform state, the core tween engine, accessibility nodes, file associations), the Impossible SDK import, then the UI framework engines (D08 T18 sections 1 to 24) in order.
 
-> **Pinned first:** `D05 T04 §24`, `D02 T12 §47`, `D05 T04 §23`, `D02 T12 §45`, `D02 T12 §46`, `D05 T04 §19`, `D05 T04 §20`, `D02 T12 §41`, `D02 T12 §42`, `D02 T12 §36`, `D02 T12 §37`, `D02 T12 §38`, `D02 T12 §39`, `D02 T12 §40`, `D02 T12 §3`, `D02 T12 §6`, `D02 T05 §1`, `D02 T05 §3`, `D02 T15 §4`, `D02 T05 §9`, `D02 T12 §14`, `D02 T14 §14`, `D02 T33 §20`, `D02 T33 §7`, `D02 T33 §19`, `D01 T27 §9`, `D10 T07 §5`, `D02 T33 §11`, `D06 T03 §2`, `D06 T03 §6`, `D06 T03 §3`, `D06 T03 §5`, `D09 T08 §1`, `D08 T08 §1`, `D08 T08 §13`, `D08 T08 §8`, `D08 T08 §9`, `D08 T08 §11`, `D15 T04 §9`, `D03 T06 §1`, `D03 T06 §17`, `D03 T06 §18`, `D03 T06 §2`, `D02 T08 §23`, `D03 T06 §8`, `D03 T06 §3`, `D03 T06 §15`, `D03 T06 §16`, `D03 T06 §19`, `D03 T06 §6`, `D03 T07 §8`, `D03 T07 §1`, `D03 T07 §9`, `D03 T07 §3`, `D03 T07 §6`, `D03 T07 §4`, `D04 T02 §7`, `D08 T08 §12`, `D08 T07 §7`, `D09 T02 §1`, `D08 T01 §11`, `D08 T01 §16`, `D08 T01 §17`, `D08 T01 §12`, `D08 T01 §13`, `D08 T01 §15`, `D08 T01 §14`, `D08 T01 §20`, `D11 T15 §1`, `D08 T18 §1`, `D08 T18 §2`, `D08 T18 §3`, `D08 T18 §4`, `D08 T18 §5`, `D08 T18 §6`, `D08 T18 §7`, `D08 T18 §8`, `D08 T18 §9`, `D08 T18 §10`, `D08 T18 §11`, `D08 T18 §12`, `D08 T18 §13`, `D08 T18 §14`, `D08 T18 §15`, `D08 T18 §16`, `D08 T18 §17`, `D08 T18 §18`, `D08 T18 §19`, `D08 T18 §20`, `D08 T18 §21`, `D08 T18 §22`, `D08 T18 §23`, `D08 T18 §24`, `D08 T08 §2`, `D08 T09 §3`, `D08 T08 §4`, `D06 T06 §2`, `D08 T10 §1`, `D08 T10 §5`, `D08 T04 §2`, `D08 T04 §3`, `D08 T11 §1`, `D08 T11 §2`, `D08 T11 §3`, `D08 T11 §8`, `D08 T11 §4`, `D08 T12 §2`, `D08 T12 §5`, `D08 T12 §3`, `D09 T09 §1`, `D09 T09 §2`, `D09 T09 §3`, `D08 T08 §10`, `D03 T03 §19`, `D03 T01 §17`, `D03 T01 §3`, `D03 T01 §15`, `D03 T01 §14`, `D03 T03 §2`, `D03 T04 §1`, `D03 T04 §2`, `D03 T04 §3`, `D03 T04 §4`, `D03 T04 §5`, `D03 T03 §16`, `D03 T03 §17`, `D03 T03 §4`, `D03 T03 §18`, `D03 T03 §3`, `D03 T05 §2`, `D03 T05 §12`, `D03 T05 §8`, `D03 T05 §1`
+> **Pinned first:** `D05 T04 §24`, `D02 T12 §47`, `D05 T04 §23`, `D02 T12 §45`, `D02 T12 §46`, `D05 T04 §19`, `D05 T04 §20`, `D02 T12 §41`, `D02 T12 §42`, `D02 T12 §36`, `D02 T12 §37`, `D02 T12 §38`, `D02 T12 §39`, `D02 T12 §40`, `D02 T12 §3`, `D02 T12 §6`, `D02 T05 §1`, `D02 T05 §3`, `D02 T15 §4`, `D02 T05 §9`, `D02 T12 §14`, `D02 T14 §14`, `D02 T33 §20`, `D02 T33 §7`, `D02 T33 §19`, `D01 T27 §9`, `D10 T07 §5`, `D02 T33 §11`, `D06 T03 §2`, `D06 T03 §6`, `D06 T03 §3`, `D06 T03 §5`, `D09 T08 §1`, `D08 T08 §1`, `D08 T08 §13`, `D08 T08 §8`, `D08 T08 §9`, `D08 T08 §11`, `D15 T04 §9`, `D03 T06 §1`, `D03 T06 §17`, `D03 T06 §18`, `D03 T06 §2`, `D02 T08 §23`, `D03 T06 §8`, `D03 T06 §3`, `D03 T06 §15`, `D03 T06 §16`, `D03 T06 §19`, `D03 T06 §6`, `D03 T07 §8`, `D03 T07 §1`, `D03 T07 §9`, `D03 T07 §3`, `D03 T07 §6`, `D03 T07 §4`, `D04 T02 §7`, `D08 T08 §12`, `D08 T07 §7`, `D09 T02 §1`, `D08 T01 §11`, `D08 T01 §16`, `D08 T01 §17`, `D08 T01 §12`, `D08 T01 §13`, `D08 T01 §15`, `D08 T01 §14`, `D08 T01 §20`, `D08 T01 §21`, `D08 T01 §22`, `D08 T02 §1`, `D08 T02 §8`, `D08 T02 §9`, `D08 T02 §10`, `D08 T02 §2`, `D08 T02 §11`, `D08 T02 §12`, `D08 T02 §13`, `D08 T02 §14`, `D08 T02 §15`, `D08 T02 §16`, `D08 T02 §17`, `D08 T15 §1`, `D08 T15 §28`, `D08 T02 §18`, `D10 T03 §10`, `D09 T08 §9`, `D11 T13 §10`, `D11 T13 §6`, `D09 T11 §1`, `D09 T11 §2`, `D09 T11 §6`, `D11 T15 §1`, `D08 T18 §1`, `D08 T18 §2`, `D08 T18 §3`, `D08 T18 §4`, `D08 T18 §5`, `D08 T18 §6`, `D08 T18 §7`, `D08 T18 §8`, `D08 T18 §9`, `D08 T18 §10`, `D08 T18 §11`, `D08 T18 §12`, `D08 T18 §13`, `D08 T18 §14`, `D08 T18 §15`, `D08 T18 §16`, `D08 T18 §17`, `D08 T18 §18`, `D08 T18 §19`, `D08 T18 §20`, `D08 T18 §21`, `D08 T18 §22`, `D08 T18 §23`, `D08 T18 §24`, `D08 T08 §2`, `D08 T09 §3`, `D08 T08 §4`, `D06 T06 §2`, `D08 T10 §1`, `D08 T10 §5`, `D08 T04 §2`, `D08 T04 §3`, `D08 T11 §1`, `D08 T11 §2`, `D08 T11 §3`, `D08 T11 §8`, `D08 T11 §4`, `D08 T12 §2`, `D08 T12 §5`, `D08 T12 §3`, `D09 T09 §1`, `D09 T09 §2`, `D09 T09 §3`, `D09 T09 §9`, `D08 T08 §10`, `D03 T03 §19`, `D03 T01 §17`, `D03 T01 §3`, `D03 T01 §15`, `D03 T01 §14`, `D03 T03 §2`, `D03 T04 §1`, `D03 T04 §2`, `D03 T04 §3`, `D03 T04 §4`, `D03 T04 §5`, `D03 T03 §16`, `D03 T03 §17`, `D03 T03 §4`, `D03 T03 §18`, `D03 T03 §3`, `D03 T05 §2`, `D03 T05 §12`, `D03 T05 §8`, `D03 T05 §1`
 
 | Done | Section       | Deliverable                                                                                          | Needs      | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ---------- | ----: |
@@ -501,6 +502,30 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D08 T01 §15` | Asset Loader and Packer Integrity                                                                    | none       |     9 |
 | [ ]  | `D08 T01 §14` | Adopt Redesigned Defaults from the Brand Pack                                                        | none       |    11 |
 | [ ]  | `D08 T01 §20` | Animated cursors                                                                                     | none       |     7 |
+| [ ]  | `D08 T01 §21` | Fonts Import Kind                                                                                    | none       |     6 |
+| [ ]  | `D08 T01 §22` | Image Sized by Its Content, With Every Font                                                          | none       |     6 |
+| [ ]  | `D08 T02 §1`  | Font Catalog, Enumeration, Install/Remove, and Default Stacks                                        | none       |    10 |
+| [ ]  | `D08 T02 §8`  | Font Catalog From the Pack Manifest                                                                  | none       |     4 |
+| [ ]  | `D08 T02 §9`  | Any Number of Fonts, the Same Boot Cost                                                              | none       |     4 |
+| [ ]  | `D08 T02 §10` | Font Name Resolution and Substitutes                                                                 | none       |     5 |
+| [ ]  | `D08 T02 §2`  | Fallback Chains, Emoji, and Color-Font Support                                                       | none       |     7 |
+| [ ]  | `D08 T02 §11` | Selenium UI and Tellurium Mono Replace Selawik and Cascadia Code                                     | none       |     4 |
+| [ ]  | `D08 T02 §12` | Text Before the Font System: Boot, Crash and Recovery                                                | none       |     3 |
+| [ ]  | `D08 T02 §13` | User Fonts Are Read Outside the Kernel                                                               | none       |     5 |
+| [ ]  | `D08 T02 §14` | Install a Font for Me or for All Users                                                               | none       |     6 |
+| [ ]  | `D08 T02 §15` | An Install Is Whole or Refused                                                                       | none       |     4 |
+| [ ]  | `D08 T02 §16` | Remove a Font and Tell Open Programs                                                                 | none       |     5 |
+| [ ]  | `D08 T02 §17` | Hide, Find and Restore Fonts                                                                         | none       |     4 |
+| [ ]  | `D08 T15 §1`  | Shadow SSDT Infrastructure (Table 1 Dispatch)                                                        | none       |     7 |
+| [ ]  | `D08 T15 §28` | Fonts That Programs Add                                                                              | none       |     5 |
+| [ ]  | `D08 T02 §18` | A New Pack Leaves the User's Fonts Alone                                                             | none       |     3 |
+| [ ]  | `D10 T03 §10` | Installed Fonts Survive a Slot Switch                                                                | none       |     5 |
+| [ ]  | `D09 T08 §9`  | Bismuth, the Raster Font Choice                                                                      | none       |     3 |
+| [ ]  | `D11 T13 §10` | Font Viewer                                                                                          | none       |     4 |
+| [ ]  | `D11 T13 §6`  | Font Viewer Details                                                                                  | none       |     4 |
+| [ ]  | `D09 T11 §1`  | CPL Framework                                                                                        | none       |     5 |
+| [ ]  | `D09 T11 §2`  | Control Panel Host App                                                                               | none       |    10 |
+| [ ]  | `D09 T11 §6`  | Fonts Page in Settings                                                                               | none       |     5 |
 | [ ]  | `D11 T15 §1`  | Import Impossible SDK                                                                                | none       |     6 |
 | [ ]  | `D08 T18 §1`  | Element Tree and Property System                                                                     | none       |     2 |
 | [ ]  | `D08 T18 §2`  | Layout Engine: Measure and Arrange                                                                   | none       |     2 |
@@ -545,6 +570,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D09 T09 §1`  | Core Layout                                                                                          | none       |    12 |
 | [ ]  | `D09 T09 §2`  | Sidebar                                                                                              | none       |     6 |
 | [ ]  | `D09 T09 §3`  | View Modes                                                                                           | none       |     9 |
+| [ ]  | `D09 T09 §9`  | Fonts Folder                                                                                         | none       |     6 |
 | [ ]  | `D08 T08 §10` | Smoother Than Windows and Linux, Measured                                                            | none       |     6 |
 | [ ]  | `D03 T03 §19` | Memory Benchmark Against Linux on the Same Machine                                                   | none       |     4 |
 | [ ]  | `D03 T01 §17` | Private-Memory Protection Under Concurrent Dispatch                                                  | none       |    10 |
@@ -2311,8 +2337,6 @@ GDI, the compositor, fonts, text and the controls sit on the desktop foundation 
 | [ ]  | `D08 T01 §9`  | Missing Icons -- Detect, Draft-Generate, and Queue for Polish           | none     |     9 |
 | [ ]  | `D08 T01 §10` | Automatic Icon Polish and Promotion                                     | none     |    10 |
 | [x]  | `D08 T01 §18` | Avoid duplicate display writes during drags                             | none     |     6 |
-| [ ]  | `D08 T02 §1`  | Font Catalog, Enumeration, Install/Remove, and Default Stacks           | none     |    10 |
-| [ ]  | `D08 T02 §2`  | Fallback Chains, Emoji, and Color-Font Support                          | none     |     7 |
 | [ ]  | `D08 T02 §3`  | Shaping, Bidi, Line-Break, and Paragraph Layout Engine                  | none     |     7 |
 | [ ]  | `D08 T02 §4`  | Caret, Hit-Test, Selection, and Composition-Aware Text Editing Services | none     |     8 |
 | [ ]  | `D08 T02 §5`  | Desktop and Win32 Wiring: `DrawText`, `ChooseFont`, `WM_FONTCHANGE`     | none     |     6 |
@@ -2408,7 +2432,6 @@ GDI, the compositor, fonts, text and the controls sit on the desktop foundation 
 | [ ]  | `D08 T14 §6`  | USER32 Message Loop                                                     | none     |    13 |
 | [ ]  | `D08 T14 §7`  | USER32 Cursor, Icon & System Metrics                                    | none     |     9 |
 | [ ]  | `D08 T14 §8`  | USER32 Dialogs                                                          | none     |     8 |
-| [ ]  | `D08 T15 §1`  | Shadow SSDT Infrastructure (Table 1 Dispatch)                           | none     |     7 |
 | [ ]  | `D08 T15 §2`  | GDI Device Context (DC) Object Table                                    | none     |     8 |
 | [ ]  | `D08 T15 §3`  | GDI Drawing Syscalls                                                    | none     |    15 |
 | [ ]  | `D08 T15 §4`  | GDI Text and Font Syscalls                                              | none     |     9 |
@@ -2423,7 +2446,7 @@ GDI, the compositor, fonts, text and the controls sit on the desktop foundation 
 | [ ]  | `D08 T15 §13` | GDI Path, Curve, and Extended Drawing                                   | none     |     9 |
 | [ ]  | `D08 T15 §14` | GDI Transform, Palette, and Color Management                            | none     |     6 |
 | [ ]  | `D08 T15 §15` | GDI Print and Metafile                                                  | none     |     5 |
-| [ ]  | `D08 T15 §16` | GDI Font Advanced                                                       | none     |     9 |
+| [ ]  | `D08 T15 §16` | GDI Font Advanced                                                       | none     |     7 |
 | [ ]  | `D08 T15 §17` | GDI Extended Object Management                                          | none     |     6 |
 | [ ]  | `D08 T15 §18` | USER Window Properties, Styles, and Enumeration                         | none     |    10 |
 | [ ]  | `D08 T15 §19` | USER Dialog, Caret, and Drawing Helpers                                 | none     |     7 |
@@ -2514,8 +2537,6 @@ The taskbar, Start, the file manager and the settings surfaces are built from th
 | [x]  | `D09 T10 §5`  | Editing Features                              | none  |     1 |
 | [x]  | `D09 T10 §6`  | Find & Replace                                | none  |     1 |
 | [x]  | `D09 T10 §7`  | Stretch Features                              | none  |     1 |
-| [ ]  | `D09 T11 §1`  | CPL Framework                                 | none  |     5 |
-| [ ]  | `D09 T11 §2`  | Control Panel Host App                        | none  |    10 |
 | [ ]  | `D09 T11 §3`  | Core Applets                                  | none  |    15 |
 | [ ]  | `D09 T11 §4`  | Additional Applets                            | none  |     6 |
 | [ ]  | `D09 T11 §5`  | Settings Search                               | none  |     7 |
@@ -2526,6 +2547,7 @@ The taskbar, Start, the file manager and the settings surfaces are built from th
 | [ ]  | `D09 T09 §4`  | File Operations                               | none  |    11 |
 | [ ]  | `D09 T09 §5`  | Context Menus                                 | none  |    11 |
 | [ ]  | `D09 T09 §7`  | Drag and Drop                                 | none  |     8 |
+| [ ]  | `D09 T09 §10` | Install Fonts by Right-Click and Drop         | none  |     3 |
 | [ ]  | `D09 T09 §8`  | Advanced Features                             | none  |     9 |
 | [ ]  | `D09 T12 §1`  | Shell Command Expansion                       | none  |    12 |
 | [x]  | `D09 T12 §2`  | Calculator                                    | none  |     1 |
@@ -2714,6 +2736,7 @@ Audio, updates and packages, restore, accessibility, the Win32 PE loader and API
 | [ ]  | `D10 T04 §2`  | Restore Point Creation                                                                                                 | none  |     8 |
 | [ ]  | `D10 T03 §3`  | Update Application                                                                                                     | none  |    10 |
 | [ ]  | `D10 T03 §4`  | `wuapp.cpl` -- Windows Update Applet                                                                                   | none  |    10 |
+| [ ]  | `D10 T03 §11` | Users' Files and Settings Survive a Slot Switch                                                                        | none  |     4 |
 | [ ]  | `D10 T04 §5`  | First-Boot Setup Wizard                                                                                                | none  |     9 |
 | [ ]  | `D10 T04 §3`  | System Rollback                                                                                                        | none  |     7 |
 | [ ]  | `D10 T04 §4`  | `rstrui.cpl` -- System Restore UI                                                                                      | none  |     8 |
@@ -2819,8 +2842,6 @@ The bundled applications are the proof that the platform beneath them is complet
 | [ ]  | `D11 T13 §11` | Import Calendar                                    | none        |     5 |
 | [ ]  | `D11 T13 §8`  | Calendar App                                       | none        |     3 |
 | [ ]  | `D11 T13 §9`  | System Info                                        | none        |     8 |
-| [ ]  | `D11 T13 §15` | Import Fonts                                       | none        |     5 |
-| [ ]  | `D11 T13 §10` | Font Manager App                                   | none        |     3 |
 | [ ]  | `D11 T13 §1`  | Calendar App (Recurring Events + ICS Export)       | none        |     2 |
 | [ ]  | `D11 T13 §12` | Import Sticky Notes                                | none        |     5 |
 | [ ]  | `D11 T13 §2`  | Sticky Notes                                       | none        |     2 |
@@ -2829,7 +2850,6 @@ The bundled applications are the proof that the platform beneath them is complet
 | [ ]  | `D11 T13 §4`  | On-Screen Keyboard                                 | none        |     3 |
 | [ ]  | `D11 T13 §14` | Import Color Picker                                | none        |     5 |
 | [ ]  | `D11 T13 §5`  | Color Picker                                       | none        |     3 |
-| [ ]  | `D11 T13 §6`  | Font Manager (OS/2 + Unicode Coverage)             | none        |     2 |
 | [ ]  | `D11 T13 §7`  | Shared Help / About Dialog                         | none        |     3 |
 | [ ]  | `D11 T03 §8`  | Import SSH                                         | none        |     5 |
 | [ ]  | `D11 T03 §1`  | SSH2 Transport Layer                               | none        |     2 |

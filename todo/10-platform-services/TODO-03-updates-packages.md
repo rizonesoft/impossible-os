@@ -55,6 +55,8 @@ title: "TODO-03 -- System Updates & IPKG Package Manager"
 | 💎  |   7   | §6 | App installer wizard -- IPKG parse, file extract, registry, shortcuts, file assoc, UAC | §5; `zip_extract()` (09-desktop-shell/TODO-04 §4); `shortcut_create()` (09-desktop-shell/TODO-02 §4); `privilege_request()`  |  [ ]   |
 | 💎  |   8   | §7 | App uninstaller -- reverse install, confirmation dialog, empty dir cleanup | §6 install metadata in registry; `dialog_confirm()`                                    |  [ ]   |
 | 💎  |   9   | §8 | `appwiz.cpl` -- `CTRL_LISTVIEW` installed app list, search/filter, [Uninstall] button | §7; `HKLM\SOFTWARE\*` keys; `CTRL_LISTVIEW` (08-graphics-ui/TODO-06 §1); `include/cpl.h` (09-desktop-shell/TODO-11 §1)     |  [ ]   |
+| ⭐ | 10 | §10 | Installed fonts survive a switch to the other slot | D08 T02 §17 | [ ] |
+| ⭐ | 11 | §11 | Users' files and settings survive a slot switch | §3, §10 | [ ] |
 
 ---
 
@@ -257,6 +259,41 @@ List all installed apps from `HKLM\SOFTWARE\*`: Name, Version, Size, Install Dat
 - [ ] Add to `Makefile` `tools` target: `gcc tools/ipkg_create.c tools/miniz.c -o tools/ipkg_create`
 - [ ] Test: `./ipkg_create --name "hello" --version "1.0.0" --dir ./user/hello/ --output hello.ipkg` → valid ZIP; open in archiver shows `manifest.ini` + `install.ini` + `files/hello.exe`
 - [ ] Commit: `"tools: ipkg_create -- host-side IPKG builder, manifest/install auto-gen, zip pack"`
+
+## 10. Installed Fonts Survive a Slot Switch
+
+> **Spawned-by:** root
+
+The system has two slots, each a whole `C:`. A font installed for all users lives in `C:\Impossible\Fonts` of the slot it was installed in, so a switch would lose it. The rule (`todo/answers.md` Q159): the first boot after any switch, forward or back, brings the fonts over from the slot it came from. The slots are `01-boot-platform/TODO-21` §2 (→ XREF). The request is Heliograph 1797364674807114-1ad2f5.
+
+- [ ] On the first boot in another slot, the fonts installed for all users and their `HKLM` values are copied from the slot that ran before, through the same whole-or-refused path as an install
+  - Pack fonts are never copied: each slot has its own pack
+  - Test: a two-slot boot leg installs a font in A, switches to B and finds the file, its value and its glyphs there
+- [ ] The fonts of each user, their `HKCU` values, hidden fonts and chosen defaults come over too
+  - Test: the same leg finds a user font and a hidden family as they were
+- [ ] A rollback does the same in the other direction, and a font removed since stays removed
+  - Test: after a return to A, a font installed in B is there and one removed in B is not
+- [ ] A copy that is stopped or meets a full disk starts again at the next boot and never blocks it
+  - Test: the leg is stopped half way, the next boot finishes the copy, and a full slot boots and names the fonts it could not take
+- [ ] Commit: `"update: installed fonts follow the active slot"`
+
+**Test checkpoint:** the two-slot leg passes forward and back. Test on: QEMU TCG + KVM.
+
+## 11. Users' Files and Settings Survive a Slot Switch
+
+> **Spawned-by:** root
+
+Found while planning §10: each slot is a whole `C:`, and no section says what happens to `C:\Users`, installed programs and the registry when the other slot becomes active. §10 covers fonts only. Without this, the first update that switches slots shows people an empty desktop.
+
+- [ ] Decide and record where what people own lives: one place both slots use, or a copy at the switch as in §10, measured for a profile of 50 GB
+  - Test: the decision is in `todo/answers.md` with the measured time and space of both ways
+- [ ] Users' files, their registry hives and installed programs are the same after a switch in either direction
+  - Test: a two-slot leg compares every file and value of a filled profile after a switch and after the return
+- [ ] A stopped switch never leaves the only copy half written
+  - Test: the leg is stopped at each step, and the profile is whole in one slot every time
+- [ ] Commit: `"update: what people own survives a slot switch"`
+
+**Test checkpoint:** the two-slot leg passes with a filled profile. Test on: QEMU TCG + KVM.
 
 ---
 

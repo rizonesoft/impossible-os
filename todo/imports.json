@@ -326,24 +326,6 @@
       "tree": null,
       "open": null
     },
-    "fonts": {
-      "repository": "Fonts",
-      "from": [
-        "CMakeLists.txt",
-        "LICENSE",
-        "app.json",
-        "engine",
-        "sdk.json",
-        "src",
-        "tests"
-      ],
-      "kind": "app",
-      "path": "src/apps/fonts",
-      "section": "todo/11-apps/TODO-13-calendar-utilities.md §15",
-      "commit": null,
-      "tree": null,
-      "open": null
-    },
     "paint": {
       "repository": "Paint",
       "from": [
@@ -1258,16 +1240,6 @@
       "to": "ColorPicker: engine/, src/"
     },
     {
-      "section": "todo/11-apps/TODO-13-calendar-utilities.md §6",
-      "source": "fonts",
-      "to": "Fonts: engine/, src/"
-    },
-    {
-      "section": "todo/11-apps/TODO-13-calendar-utilities.md §10",
-      "source": "fonts",
-      "to": "Fonts: engine/, src/"
-    },
-    {
       "section": "todo/10-platform-services/TODO-02-paint-app.md §1",
       "source": "paint",
       "to": "Paint: engine/, src/"
@@ -1679,5 +1651,18 @@
       "section": "todo/10-platform-services/TODO-13-program-needs.md §17"
     }
   ],
-  "removed": []
+  "removed": [
+    {
+      "name": "source fonts",
+      "reason": "the owner withdrew the separate font program on 2026-12-15, and its repository became the system font pack; the pack is imported by todo/08-graphics-ui/TODO-01 §21"
+    },
+    {
+      "name": "moved todo/11-apps/TODO-13-calendar-utilities.md §6",
+      "reason": "the owner withdrew the separate font program on 2026-12-15, and its repository became the system font pack; §6 is now part of the font viewer built here"
+    },
+    {
+      "name": "moved todo/11-apps/TODO-13-calendar-utilities.md §10",
+      "reason": "the owner withdrew the separate font program on 2026-12-15, and its repository became the system font pack; §10 is now part of the font viewer built here"
+    }
+  ]
 }

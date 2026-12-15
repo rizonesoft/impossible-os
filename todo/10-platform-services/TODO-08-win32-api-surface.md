@@ -259,6 +259,8 @@ Create `src/win32/user32.c`. Maps Win32 window and message API to the native WM 
 
 ## 11. GDI Rendering (`gdi32.dll`)
 
+> **XREF:** the exports `AddFontResourceEx`, `RemoveFontResourceEx` and `AddFontMemResourceEx` call the services of `08-graphics-ui/TODO-15` §28.
+
 Create `src/win32/gdi32.c`. Maps GDI primitives to the kernel `gfx_*` and `ttf_*` APIs.
 
 - [ ] Optional future: add `TODO-D-gdi32-export-master-table.md` in this folder for export-by-export parity with TODO-A style. Until then, use [`../08-graphics-ui/TODO-14-win32-gdi-user32-stubs.md`](../08-graphics-ui/TODO-14-win32-gdi-user32-stubs.md) plus [`../08-graphics-ui/TODO-A-Win32k-Shadow-SSDT-Master-Table.md`](../08-graphics-ui/TODO-A-Win32k-Shadow-SSDT-Master-Table.md) for NtGdi mapping.

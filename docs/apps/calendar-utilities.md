@@ -3,7 +3,7 @@
 
 ## What is it?
 
-This roadmap finishes the small accessory apps: recurring events and `.ics` export for the Calendar, Sticky Notes, a graphical System Information window, an On-Screen Keyboard, a screen Color Picker, Unicode coverage details in the Font Manager, and one shared About dialog every app uses. The base Calendar and the Font Manager are specified in the desktop shell roadmaps; this file adds what sits on top. None of these apps exist yet, though most of the kernel calls they read from have shipped.
+This roadmap finishes the small accessory apps: recurring events and `.ics` export for the Calendar, Sticky Notes, a graphical System Information window, an On-Screen Keyboard, a screen Color Picker, a font viewer with Unicode coverage, and one shared About dialog every app uses. The base Calendar is specified in the desktop shell roadmaps; this file adds what sits on top. None of these apps exist yet, though most of the kernel calls they read from have shipped.
 
 ## How does it work?
 
@@ -21,7 +21,7 @@ This roadmap finishes the small accessory apps: recurring events and `.ics` expo
 3. **System Information.** A read-only two-column table of CPU, cores, memory, disks, firmware, uptime, host name and address, with Copy All and Save As Text. Its gathering function is shared with the System control panel page.
 4. **On-Screen Keyboard.** A window that never takes focus, a five-row QWERTY layout, one-shot Shift, sticky Caps Lock, Ctrl and Alt, and Win+Ctrl+O to toggle it.
 5. **Color Picker.** Win+Shift+C shows a crosshair and a 12 times magnified loupe, then a popup with RGB, HSL and HEX values to copy and a ten-colour history.
-6. **Font Manager details.** Read a font's OS/2 table for its Unicode ranges and embedding rights, and its name table for family, copyright and licence.
+6. **Font viewer details.** Read a font's OS/2 table for its Unicode ranges and embedding rights, and its name table for family, copyright and licence.
 7. **Shared dialogs.** `ui_dialog_about()`, `ui_dialog_progress()` and `ui_dialog_confirm()` so every app's Help, About and progress windows look the same.
 
 ## What are its interfaces?
@@ -48,7 +48,7 @@ It prints the firmware advisor's table and ends with the line that Impossible OS
 ## Which roadmap owns what?
 
 - The base Calendar (month grid, events pane, Add dialog) is section 6 of the utilities roadmap ([Task Manager, Device Manager and Core Utilities](../desktop/utilities.md)); the taskbar's calendar flyout belongs to the [Kernel Time and Taskbar Clock](../graphics/clock-time.md) roadmap.
-- The Font Manager app is section 8 of the [File Associations, Shortcuts and System Resources](../desktop/file-associations.md) roadmap; the colour chooser dialog (a hue ring for apps) is in [Complex Controls and Dialogs](../graphics/complex-controls-dialogs.md), separate from the screen eyedropper here.
+- The font viewer itself is section 10 of this roadmap; installing and removing fonts is in [Text and Fonts](../graphics/text-fonts.md); the colour chooser dialog (a hue ring for apps) is in [Complex Controls and Dialogs](../graphics/complex-controls-dialogs.md), separate from the screen eyedropper here.
 - The System control panel page is section 9 of the utilities roadmap. Sticky Keys, an accessibility feature, is unrelated to Sticky Notes.
 
 ## What is not implemented yet?
@@ -59,7 +59,7 @@ Nothing in this roadmap has started:
 - [Sticky Notes](../../todo/11-apps/TODO-13-calendar-utilities.md#2-sticky-notes)
 - [System Information](../../todo/11-apps/TODO-13-calendar-utilities.md#3-system-information-sysinfoexe), which must extend the existing `sysinfo.exe` rather than replace it
 - [On-Screen Keyboard](../../todo/11-apps/TODO-13-calendar-utilities.md#4-on-screen-keyboard) and the [Color Picker](../../todo/11-apps/TODO-13-calendar-utilities.md#5-color-picker)
-- [Font Manager: OS/2 and Unicode Coverage](../../todo/11-apps/TODO-13-calendar-utilities.md#6-font-manager-os2--unicode-coverage)
+- [Font Viewer Details](../../todo/11-apps/TODO-13-calendar-utilities.md#6-font-viewer-details)
 - [Shared Help and About Dialog](../../todo/11-apps/TODO-13-calendar-utilities.md#7-shared-help--about-dialog)
 
 ## How does it compare with Windows 11 and Linux?

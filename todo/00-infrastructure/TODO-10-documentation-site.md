@@ -84,6 +84,7 @@ file_patterns:
 | 💎  |  31   | §31 Docs search quality and automated accessibility audit                | §25                         |  [x]   |
 | ⭐  |  32   | §32 Review-class nets: fail direction and bounded waits in site tooling  | §28, §29                    |  [x]   |
 | 💎  |  33   | §33 Docs search typo tolerance and wider accessibility audit             | §31                         |  [x]   |
+| 💎  |  34   | §34 Links to SDK, Brand and Fonts on the site and in the README          | --                          |  [ ]   |
 
 > 💎 = parity work -- matches what Windows 11 and Linux already do.
 > ⭐ = exclusive work -- Impossible OS is superior or first.
@@ -1508,6 +1509,22 @@ Promotion of two review classes into automation under the reviewer-to-automation
 > - Scope boundary: an element covering only a ring is not seen by a shared signature (documented); the NVDA/Orca pass stays operator-gated in §25.
 > **Verified:** 2026-11-08 | commit `850671b0a` + review fixes | 9/9 items | build OK | site tests 171/171 OK; a11y control 31/31 planted defects (clip-path mutation fails it); full audit 330 pages x 7 variants, no findings (997 s)
 > **Quality reviewed:** 2026-11-08 | Codex 10x (adversarial, re-adversarial x3, consistency x2, perf x4) | 0H+5M+0L fixed, 0 open | scope: N/A (host site tooling; no kernel/boot/desktop code)
+
+## 34. Links to SDK, Brand and Fonts
+
+> **Spawned-by:** root
+
+The site and `README.md` link Impossible SDK. Impossible Brand and Impossible Fonts are its siblings and get the same links. The request is Heliograph 1797363053056270-adde98; the Fonts site is `https://fonts.impossibleos.co/`.
+
+- [ ] `brand_url` and `fonts_url` in `project.json`, each checked to answer before it is written
+  - Test: `python3 scripts/site/linkcheck.py` reports both as reachable, and no page holds either address by hand
+- [ ] Brand and Fonts stand beside SDK in the navigation and the footer of `gh-pages/index.html` and in `gh-pages/docs-template.html`
+  - Test: the site test finds the three links in both places, and the navigation fits at 320 px
+- [ ] `README.md` lists both repositories in "Programs and SDK"
+  - Test: `python3 scripts/site/build.py --check` exits 0
+- [ ] Commit: `"site: link Impossible Brand and Impossible Fonts"`
+
+**Test checkpoint:** the live page shows the three links after the deploy. Test on: WSL2 dev host, the published site.
 
 ---
 

@@ -10,7 +10,7 @@ title: "TODO-13 -- Calendar, Sticky Notes & Utility Apps"
 
 > **Goal:** Deliver the remaining accessory suite: Calendar app with recurring events and
 > `.ics` export, Sticky Notes, standalone `sysinfo.exe`, On-Screen Keyboard, system-wide
-> Color Picker, Font Manager app-layer detail (OS/2 Unicode coverage), and the shared
+> Color Picker, the font viewer, and the shared
 > Help→About dialog used by every app.
 
 > [!IMPORTANT]
@@ -24,9 +24,8 @@ title: "TODO-13 -- Calendar, Sticky Notes & Utility Apps"
 > - Calendar base (Zeller grid, events pane, add-event dialog, taskbar flyout) →
 >   `§8`; this TODO adds **recurring events** and
 >   **`.ics` export** only.
-> - Font Manager app (preview, install/remove, `ttf_mgr_reload`) →
->   `§10`; this TODO adds **OS/2
->   table Unicode coverage** display only.
+> - Installing, removing and listing fonts → `08-graphics-ui/TODO-02` §14 to §17, `09-desktop-shell/TODO-09` §9 and
+>   `09-desktop-shell/TODO-11` §6; this TODO has the **font viewer** only (§10, details §6).
 > - System Info as `msinfo32.cpl` (3-tab tabbed CPL) →
 >   `§9`; this TODO specifies the standalone
 >   **`sysinfo.exe`** app that shares the data-aggregation layer with `sysdm.cpl`.
@@ -54,13 +53,13 @@ title: "TODO-13 -- Calendar, Sticky Notes & Utility Apps"
 - `09-desktop-shell/TODO-03-service-manager.md §8` (→ XREF) -- `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` autostart -- §9 sticky notes startup
 - `08-graphics-ui/TODO-08-window-manager.md §5` (→ XREF) -- `hotkey_table[]`, `MOD_WIN|MOD_SHIFT`, `MOD_WIN|MOD_CTRL` -- §4 OSK hotkey, §5 color picker hotkey
 - `§8` (→ XREF) -- `calendar_open_at_date()`, Zeller formula, add-event dialog -- §1 base
-- `§10` (→ XREF) -- `fontmgr.exe`, `ttf_mgr_reload()` -- §6 base
+- `08-graphics-ui/TODO-02-text-font-internationalization.md` §13, §14 (→ XREF) -- font host, install service -- §6, §10
 
 ---
 
 ## Outcome
 
-Calendar opens from the taskbar clock flyout, persists events in Registry, supports daily/weekly/monthly recurring events, and exports `.ics` files compatible with any calendar application. Sticky Notes restore across reboots via autostart. `sysinfo.exe` shows a read-only hardware/OS summary table. The On-Screen Keyboard injects key events without stealing focus. The Color Picker (Win+Shift+C) reads any pixel from the screen and copies the HEX color. Font Manager shows TTF Unicode coverage from the OS/2 table. Every app has a shared Help→About dialog.
+Calendar opens from the taskbar clock flyout, persists events in Registry, supports daily/weekly/monthly recurring events, and exports `.ics` files compatible with any calendar application. Sticky Notes restore across reboots via autostart. `sysinfo.exe` shows a read-only hardware/OS summary table. The On-Screen Keyboard injects key events without stealing focus. The Color Picker (Win+Shift+C) reads any pixel from the screen and copies the HEX color. The font viewer opens a font file, shows its sample, names, licence and Unicode coverage, and installs it. Every app has a shared Help→About dialog.
 
 ---
 
@@ -73,16 +72,15 @@ Calendar opens from the taskbar clock flyout, persists events in Registry, suppo
 | 3    | System Information (`sysinfo.exe`)           | 💎    | `cpuid_get`, `smbios_get_info`, `pmm_*`, `blkdev_count`                                |  [ ]   |
 | 4    | On-Screen Keyboard                           | 💎    | §13                                                                                    |  [ ]   |
 | 5    | Color Picker                                 | ⭐    | §14                                                                                    |  [ ]   |
-| 6    | Font Manager (OS/2 + Unicode Coverage)       | 💎    | §15, §10                                                                               |  [ ]   |
+| 6    | Font Viewer Details                          | 💎    | §10                                                                                    |  [ ]   |
 | 7    | Shared Help / About Dialog                   | 💎    | `wm_create_window`, icon rendering                                                     |  [ ]   |
 | 8    | Calendar App                                 | 💎    | §11                                                                                    |  [ ]   |
 | 9    | System Info                                  | 💎    | --                                                                                     |  [ ]   |
-| 10   | Font Manager App                             | 💎    | §15                                                                                    |  [ ]   |
+| 10   | Font Viewer                                  | 💎    | D09 T02 §1, D08 T02 §14                                                                |  [ ]   |
 | 11   | Import Calendar                              | 💎    | `10-platform-services/TODO-07` §7 (PE programs run), `10-platform-services/TODO-13` §3 |  [ ]   |
 | 12   | Import Sticky Notes                          | 💎    | `10-platform-services/TODO-07` §7 (PE programs run), `10-platform-services/TODO-13` §3 |  [ ]   |
 | 13   | Import On-Screen Keyboard                    | 💎    | `10-platform-services/TODO-07` §7 (PE programs run), `10-platform-services/TODO-13` §6 |  [ ]   |
 | 14   | Import Color Picker                          | 💎    | `10-platform-services/TODO-07` §7 (PE programs run), `10-platform-services/TODO-13` §2 |  [ ]   |
-| 15   | Import Fonts                                 | 💎    | `10-platform-services/TODO-07` §7 (PE programs run), `10-platform-services/TODO-13` §3 |  [ ]   |
 
 ---
 
@@ -169,14 +167,23 @@ What is this OS's own work stays here:
 
 ---
 
-## 6. Font Manager (OS/2 + Unicode Coverage)
+## 6. Font Viewer Details
 
-**Moved:** fonts
+> **Spawned-by:** root
 
-Built in Fonts, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §15 has brought it and it is shown to work.
+**Design:** [`shell.md#app-window-layout`](../../docs/design/shell.md#app-window-layout), [`controls.md#button`](../../docs/design/controls.md#button)
 
-- [ ] Shown to work here on the imported copy, as §15 brings it
-- [ ] Commit: `"imports: fonts brings Font Manager (OS/2 + Unicode Coverage)"`
+What the viewer of §10 tells about a font, beyond its sample. The items come from the old font manager plan (`git show 442cb43:docs/os-roadmap/11-apps-TODO-13-calendar-utilities.md` in ImpossibleFonts); the separate program was withdrawn on 2026-12-15. The font host reads the tables (`08-graphics-ui/TODO-02` §13).
+
+- [ ] Names and licence: full name, family, weight class in words, width, style, version, copyright and licence, from the name and OS/2 tables
+  - Test: the values for Selenium UI Semibold and Argon Narrow equal those in `manifest.json` and the font
+- [ ] Unicode coverage as one tag per block, from `ulUnicodeRange1` to `ulUnicodeRange4` and checked against the character map
+  - Test: Selenium UI shows Basic Latin, Neodymium shows CJK Unified Ideographs, and a block that is claimed but empty is not shown
+- [ ] Embedding rights from `fsType` in words, with a warning colour when embedding is restricted
+  - Test: installable, editable, preview and restricted fixtures each give their own words
+- [ ] Commit: `"apps: font viewer details"`
+
+**Test checkpoint:** all three panels are read by pointer and by keyboard. Test on: QEMU TCG + KVM.
 
 ---
 
@@ -190,7 +197,8 @@ Built in Fonts, where the items of this section are kept in `docs/os-roadmap`. T
   - [ ] `wm_create_window("About {name}", 360, 220, WM_FIXED | WM_MODAL)` with `[OK]` button
   - [ ] Layout: 48×48 app icon (left, `icon_draw_scaled(icon_id, 48)`); bold large app name; version below; horizontal rule; copyright text (word-wrapped); website as underlined text (`gfx_draw_string` in accent color; click → no-op for now, stretch: `browser.exe {url}`)
   - [ ] `[OK]` or Escape → close
-- [ ] **Every app wires `Help→About`**: `notes.exe`, `calc.exe`, `wordpad.exe`, `photos.exe`, `player.exe`, `archiver.exe`, `sniptool.exe`, `sysinfo.exe`, `osk.exe`, `colorpick.exe`, `fontmgr.exe`, `calendar.exe`, `sticky.exe` -- each passes its own name, version, icon, and copyright string
+- [ ] **Every app wires `Help→About`** with its own name, version, icon and copyright
+  - `notes.exe`, `calc.exe`, `wordpad.exe`, `photos.exe`, `player.exe`, `archiver.exe`, `sniptool.exe`, `sysinfo.exe`, `osk.exe`, `colorpick.exe`, `fontview.exe`, `calendar.exe`, `sticky.exe`
 - [ ] **`include/desktop/ui_dialogs.h`** also declares:
   - [ ] `void ui_dialog_progress(const char *title, const char *message, int percent)` -- reusable modal progress dialog (used by Archive Manager §4, installer, etc.)
   - [ ] `int ui_dialog_confirm(const char *message)` → returns 1 (OK) / 0 (Cancel) -- thin wrapper around `MessageBox(MB_OKCANCEL)`
@@ -237,21 +245,25 @@ What is this OS's own work stays here:
 - [ ] Register in `g_cpl_entries[]` as "System Information"; accessible from `sysdm.cpl` "More info" link
 - [ ] Commit: `"msinfo32: system info -- CTRL_TABSTRIP tabs, CPU/RAM/PCI/drivers/processes, export to text"`
 
-## 10. Font Manager App
+## 10. Font Viewer
 
 > **Spawned-by:** root
 
 > **Moved here 2026-11-14 from `09-desktop-shell/TODO-02-file-associations-resources.md` §8** (operator decision: `11-apps` owns the apps; the source section is now a pointer).
 
-**Moved:** fonts
+**Design:** [`shell.md#app-window-layout`](../../docs/design/shell.md#app-window-layout), [`controls.md#button`](../../docs/design/controls.md#button)
 
-Built in Fonts, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §15 has brought it and it is shown to work.
+`fontview.exe`: a small window for one font file, as in Windows. There is no font manager program (operator, 2026-12-15): the list of fonts, removal and defaults are the Fonts folder (`09-desktop-shell/TODO-09` §9) and the Settings page (`09-desktop-shell/TODO-11` §6).
 
-What is this OS's own work stays here:
+- [ ] Double-click on `.ttf`, `.otf`, `.ttc` or `.fon` opens the viewer with that file (`09-desktop-shell/TODO-02-file-associations-resources.md` §1 and §2)
+  - Test: each type opens the viewer with its name in the title, and a damaged file shows the reason instead of a sample
+- [ ] Samples: a large "Aa Bb Cc 0123" at 48 px, then "The quick brown fox jumps over the lazy dog" at 12, 16, 24 and 36 px; a collection lets you choose the face
+  - Test: the five lines have the sizes named, and each face of a collection draws its own sample
+- [ ] Install for me and Install for all users, through `08-graphics-ui/TODO-02` §14; an installed font asks before it is replaced
+  - Test: both buttons install, the button then says the font is installed, and a refusal shows its reason
+- [ ] Commit: `"apps: the font viewer"`
 
-- [ ] `.ttf` file association (`09-desktop-shell/TODO-02-file-associations-resources.md` §1/`09-desktop-shell/TODO-02-file-associations-resources.md` §2) → launches `fontmgr.exe` with the TTF path as arg → preview the passed font
-- [ ] Shown to work here on the imported copy, as §15 brings it
-- [ ] Commit: `"imports: fonts brings Font Manager App"`
+**Test checkpoint:** a font file that is not installed is opened, read and installed from the viewer. Test on: QEMU TCG + KVM.
 
 ## 11. Import Calendar
 
@@ -317,24 +329,6 @@ Color Picker is developed in its own repository and proved on Windows. This sect
 - [ ] Propose what had to change here with `python3 scripts/imports.py --propose color-picker`
 - [ ] Commit: `"apps: Color Picker imported"`
 
-## 15. Import Fonts
-
-> **Spawned-by:** root
-
-**Design:** n/a -- imports a program, it designs nothing
-
-**Import:** fonts
-
-Fonts is developed in its own repository and proved on Windows. This section brings its program and tests here and runs them on the OS.
-
-- [ ] Copy the pinned program with `python3 scripts/imports.py --pull fonts` into `src/apps/fonts/`
-- [ ] Build it in the OS build and run its engine tests there
-- [ ] Open Fonts on the desktop and walk it by pointer and by keyboard
-- [ ] Propose what had to change here with `python3 scripts/imports.py --propose fonts`
-- [ ] Commit: `"apps: Fonts imported"`
-
----
-
 ## OS Comparison
 
 
@@ -345,10 +339,10 @@ Fonts is developed in its own repository and proved on Windows. This section bri
 | 💎  | System Information read-only summary table        | ✅ `msinfo32.exe` (full detail)                | ✅ `inxi` / GNOME System Info       | ⬜ §3 -- `sysinfo_gather()` shared with `sysdm.cpl`; Copy         |
 | 💎  | On-Screen Keyboard injecting hardware scancodes   | ✅ `osk.exe` (Win+Ctrl+O)                      | ✅ Onboard / GNOME OSK              | ⬜ §4 -- `keyboard_inject_scancode`, WM_FLAG_NO_FOCUS, Win+Ctrl+O |
 | ⭐  | System-wide color picker with loupe + RGB/HSL/HEX | ✅ PowerToys Color Picker (not inbox)          | ✅ gpick / KColorChooser            | ⬜ §5 -- inbox Win+Shift+C, 9×9 loupe, 10-color                   |
-| ⭐  | Font Manager with OS/2 Unicode coverage tag pills | ✅ Font Settings (basic list)                  | ✅ Font Manager / GNOME Fonts       | ⬜ §6 -- OS/2 table `ulUnicodeRange1–4` block-name display,       |
+| ⭐  | Font viewer with Unicode coverage tags            | ✅ `fontview.exe` (no coverage)                | ✅ GNOME Font Viewer                | ⬜ §10 viewer, §6 coverage and licence                            |
 | 💎  | Shared Help→About dialog across all apps          | ✅ Each app has own About                      | ✅ gtk_about_dialog() shared widget | ⬜ §7 -- `ui_dialog_about()` single impl called by                |
 
-Impossible OS ships the Color Picker as an **inbox OS feature** (Win+Shift+C hotkey baked into the global hotkey table) -- unlike Windows where it requires PowerToys installation. The loupe reads directly from the compositor's back-buffer rather than going through a screen-capture round-trip. The Font Manager's Unicode coverage display (OS/2 `ulUnicodeRange` bits decoded into named block pills) gives users richer font introspection than either platform provides by default.
+Impossible OS ships the Color Picker as an **inbox OS feature** (Win+Shift+C hotkey baked into the global hotkey table) -- unlike Windows where it requires PowerToys installation. The loupe reads directly from the compositor's back-buffer rather than going through a screen-capture round-trip. The font viewer's Unicode coverage display (OS/2 `ulUnicodeRange` bits decoded into named block pills) gives users richer font introspection than either platform provides by default.
 
 ---
 
@@ -362,6 +356,6 @@ Run `bash scripts/build.sh run` for each verification step.
 - [ ] **Sysinfo**: `sysinfo.exe` → CPU brand string matches serial log; RAM total matches `pmm_get_total_frames() × 4096`; disk list shows attached drives; [Copy All] → paste in Notepad shows all rows
 - [ ] **OSK**: open Notepad; press Win+Ctrl+O → OSK appears at bottom; click keys → characters appear in Notepad; CapsLock toggle → labels change to uppercase; close Notepad focus → keys still inject into last window; OSK window click does not steal focus
 - [ ] **Color Picker**: Win+Shift+C → crosshair cursor + magnifier loupe tracks mouse; click on a green pixel → popup shows correct RGB/HSL/HEX; clipboard contains `"#RRGGBB"`; history strip shows the color; "Pick again" re-enters eyedropper
-- [ ] **Font Manager OS/2**: select a TTF font → details panel shows weight class, Unicode coverage pills (at minimum Basic Latin for any Latin font); select a CJK font → "CJK Unified Ideographs" pill appears; copyright and license rows populated
+- [ ] **Font viewer**: double-click a `.ttf` → samples, names and licence; Unicode coverage shows Basic Latin for a Latin font and "CJK Unified Ideographs" for Neodymium; Install adds it to the Fonts folder
 - [ ] **About dialog**: Help→About in any app → compact window with app icon + name + version + copyright; `[OK]` closes; all 13+ apps use the same dialog
-- [ ] Commit: `"apps: Calendar recurring+ICS, StickyNotes, sysinfo.exe, OSK, ColorPicker, FontMgr OS/2, shared About"`
+- [ ] Commit: `"apps: Calendar recurring+ICS, StickyNotes, sysinfo.exe, OSK, ColorPicker, font viewer, shared About"`

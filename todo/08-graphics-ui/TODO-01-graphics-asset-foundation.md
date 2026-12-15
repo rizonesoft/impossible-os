@@ -65,6 +65,8 @@ title: "TODO-01 -- Advanced 2D Graphics and Visual Asset Foundation"
 | 💎  |  18   | §18 Avoid duplicate display writes during drags                                          | §1           |  [x]   |
 | 💎  |  19   | §19 Physical acceptance of drawing state                                                 | §2           |  [/]   |
 | 💎  |  20   | §20 Animated cursors -- every frame, its own delay, a timer, cursor-only redraw          | §14          |  [ ]   |
+| 💎  |  21   | §21 Fonts import kind -- Impossible Fonts pinned, drift refused                          | §12          |  [ ]   |
+| 💎  |  22   | §22 Every family in the image, and an image sized by its content                         | §21          |  [ ]   |
 
 > 💎 = parity work -- matches the reusable graphics and asset layers that Windows 11 and Linux already have.
 > ⭐ = exclusive work -- Impossible OS goes beyond both with a simpler and more deterministic foundation.
@@ -660,6 +662,55 @@ The Xcursor loader in `src/kernel/drivers/cursor.c` (`xcur_parse`) keeps only th
 - [ ] Measure idle CPU with a busy cursor animating against a static cursor, and record both
 
 **Test checkpoint:** `bash scripts/test.sh SUITE=desktop` passes the frame-load, timing and hotspot tests; on QEMU TCG the busy cursor visibly rotates with the mouse still, and serial shows the frame count and period chosen for each animated cursor.
+
+## 21. Fonts Import Kind
+
+> **Spawned-by:** root
+
+**Design:** n/a -- imports files, it designs nothing
+
+Impossible Fonts is the system font pack: 262 static files, 35 families, one flat folder `system/` with `manifest.json`, the substitutes and the licences. This section adds a `fonts` kind beside the `brand` kind of §12 and pins the first pack. The requests are Heliograph 1797363053056270-adde98 (import), 1797363359256166-b69033 (management) and 1797364674807114-1ad2f5 (growth), and the design is [the font system](https://github.com/rizonesoft/ImpossibleFonts/blob/main/docs/specs/2026-12-15-font-system-design.md).
+
+- [ ] `fonts` kind in `scripts/imports.py` and `todo/imports.json`: `system` maps to one destination under `resources/fonts/`, outside the files kept there today
+  - The Bismuth PSF folder (`families/bismuth/fonts/psf`) is a second mapping of the same entry at the same commit; `path` stays the key for `system`, which the sync check in Impossible Fonts reads
+  - Test: a destination outside `resources/fonts/`, one that overlaps another mapping and one that holds the FluentSystemIcons files are each refused
+- [ ] Check 42 refuses a copy whose git tree differs from the pin, and `--pull impossible-fonts` restores it
+  - Test: one changed byte, one added file and one removed file each fail the check; after the pull it passes and every other file under `resources/` is unchanged
+- [ ] Register and pull `impossible-fonts` at tag v2.001, with this section as its import section (`**Import:** impossible-fonts`)
+  - Repository `ImpossibleFonts`, commit `1c3264326a434188d129ec0851652012d170bb7e`, `system/` tree `56aac7da1ced73721b0d1620e2f84f2e6a46f478`
+  - Test: `python3 scripts/imports.py --check` exits 0, and the sha256 of every imported font equals its value in `manifest.json`
+- [ ] `CREDITS.md` row for each licence of the pack: OFL 1.1, MIT, LPPL 1.3c (GUST), Bitstream Vera, and Argon Narrow as separate data (`todo/answers.md` Q159)
+  - Test: a check fails when a family in `manifest.json` has no `licences/` folder or its licence has no row
+- [ ] Write down how the pack stays in step: releases arrive by Heliograph, the copy is never edited, a change is proposed on an `impossible-os/` branch of ImpossibleFonts
+  - The lane `impossible/fonts` is named beside the SDK and Brand lanes in `CLAUDE.md`, `docs/infrastructure/parallel-lanes.md` and the lane prompts; no work waits for its answer
+  - Test: the fixture for a moved pin reports the old and new commit, and `python3 scripts/site/build.py --check` exits 0
+- [ ] Commit: `"imports: fonts kind, Impossible Fonts pinned"`
+
+**Test checkpoint:** `python3 scripts/imports.py --check` exits 0 with `impossible-fonts` registered and fails after one byte of the copy changes. Test on: WSL2 dev host.
+
+## 22. Image Sized by Its Content, With Every Font
+
+> **Spawned-by:** §21 (split)
+
+**Design:** n/a -- build work, nothing visual
+
+`Makefile` sets `SYSTEM_DISK_SIZE := 768M` by hand, and the fonts are copied by a wildcard over `resources/fonts/*.ttf`. `tools/mkfs-ixfs.c` stops with "out of blocks" when a slot is full but names no numbers, stops a folder at four separate runs of entries, drops the rest of a file that needs more than four runs, and skips a file it cannot read.
+
+- [ ] The build installs the fonts of all 35 families in `C:\Impossible\Fonts`, and their licences under `C:\Impossible\License` (→ XREF `15-installer-release/TODO-01` §9)
+  - Test: a host check reads the built image back; the 262 font files, `manifest.json` and the substitutes file have the sha256 of the import
+- [ ] The disk size is worked out from the sysroot plus free space for updates, for both slots; no size is typed by hand
+  - Test: a fixture sysroot that is 100 MB larger gives a larger image with the same free space in each slot
+- [ ] A build that does not fit a given size stops with the needed and the available bytes, and leaves the published image as it was
+  - Test: a fixture with a size that is too small exits non-zero, prints both numbers and keeps the old image byte for byte
+- [ ] `tools/mkfs-ixfs.c` writes a file or a folder whole, or stops and names it
+  - Test: an unreadable file and a file that needs a fifth run of blocks each stop the build with the path in the message
+- [ ] A folder's entries are laid out in one run, with room to add more
+  - Test: a folder of 2,000 files builds, the file system check reads it clean, and the running system adds one more file to it
+- [ ] Commit: `"build: every system font in the image, disk size from content"`
+
+**Test checkpoint:** the built image holds every font of the manifest and boots in the smoke matrix; the too-small fixture stops with both numbers. Test on: WSL2 dev host, QEMU TCG + KVM.
+
+---
 
 ## OS Comparison
 

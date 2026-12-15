@@ -42,35 +42,36 @@ title: "TODO-15 -- Win32k Shadow SSDT (NtGdi / NtUser)"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable                                      | Depends On                                             | Status |
-| --- | :---: | ------------------------------------------------ | ------------------------------------------------------ | :----: |
-| 💎  |   1   | Shadow SSDT infrastructure (Table 1 dispatch)    | 02-kernel-core/TODO-12 §4                              |  [ ]   |
-| 💎  |   2   | GDI device context (DC) object table             | §1                                                     |  [ ]   |
-| 💎  |   3   | GDI drawing syscalls (line, rect, ellipse, blit) | §2                                                     |  [ ]   |
-| 💎  |   4   | GDI text and font syscalls                       | §2                                                     |  [ ]   |
-| 💎  |   5   | GDI bitmap and DIB syscalls                      | §2                                                     |  [ ]   |
-| 💎  |   6   | GDI pen, brush, and region syscalls              | §2                                                     |  [ ]   |
-| 💎  |   7   | USER window management syscalls                  | §1, TODO-08                                            |  [ ]   |
-| 💎  |   8   | USER message queue syscalls                      | §7                                                     |  [ ]   |
-| 💎  |   9   | USER input and cursor syscalls                   | §7                                                     |  [ ]   |
-| 💎  |  10   | USER menu and accelerator syscalls               | §7                                                     |  [ ]   |
-| 💎  |  11   | USER clipboard syscalls                          | §7                                                     |  [ ]   |
-| ⭐  |  12   | Migrate SYS_GETMESSAGE/etc. to shadow SSDT       | §8                                                     |  [ ]   |
-| 💎  |  13   | GDI path, curve, and extended drawing            | §3                                                     |  [ ]   |
-| 💎  |  14   | GDI transform, palette, and color management     | §2                                                     |  [ ]   |
-| 💎  |  15   | GDI print and metafile                           | §2                                                     |  [ ]   |
-| 💎  |  16   | GDI font advanced                                | §4                                                     |  [ ]   |
-| 💎  |  17   | GDI extended object management                   | §2, §6                                                 |  [ ]   |
-| 💎  |  18   | USER window properties, styles, enumeration      | §7                                                     |  [ ]   |
-| 💎  |  19   | USER dialog, caret, and drawing helpers          | §7                                                     |  [ ]   |
-| 💎  |  20   | USER scrollbar                                   | §7                                                     |  [ ]   |
-| 💎  |  21   | USER keyboard, IME, and hook                     | §8, §9                                                 |  [ ]   |
-| 💎  |  22   | USER DPI, accessibility, system parameters       | §7                                                     |  [ ]   |
-| 💎  |  23   | USER raw input, touch, and gesture               | §9                                                     |  [ ]   |
-| 💎  |  24   | USER multi-monitor and display                   | §1                                                     |  [ ]   |
-| 💎  |  25   | USER shell integration                           | §7, §8                                                 |  [ ]   |
-| 💎  |  26   | GDI/USER DirectX and DXGI kernel integration     | §1, 04-drivers-hardware/TODO-17-gpu-display-drivers.md |  [ ]   |
-| ⭐  |  27   | Impossible OS exclusive graphics extensions      | §2, §7, §8                                             |  [ ]   |
+| ⭐  | Order | Deliverable                                              | Depends On                                             | Status |
+| --- | :---: | -------------------------------------------------------- | ------------------------------------------------------ | :----: |
+| 💎  |   1   | Shadow SSDT infrastructure (Table 1 dispatch)            | 02-kernel-core/TODO-12 §4                              |  [ ]   |
+| 💎  |   2   | GDI device context (DC) object table                     | §1                                                     |  [ ]   |
+| 💎  |   3   | GDI drawing syscalls (line, rect, ellipse, blit)         | §2                                                     |  [ ]   |
+| 💎  |   4   | GDI text and font syscalls                               | §2                                                     |  [ ]   |
+| 💎  |   5   | GDI bitmap and DIB syscalls                              | §2                                                     |  [ ]   |
+| 💎  |   6   | GDI pen, brush, and region syscalls                      | §2                                                     |  [ ]   |
+| 💎  |   7   | USER window management syscalls                          | §1, TODO-08                                            |  [ ]   |
+| 💎  |   8   | USER message queue syscalls                              | §7                                                     |  [ ]   |
+| 💎  |   9   | USER input and cursor syscalls                           | §7                                                     |  [ ]   |
+| 💎  |  10   | USER menu and accelerator syscalls                       | §7                                                     |  [ ]   |
+| 💎  |  11   | USER clipboard syscalls                                  | §7                                                     |  [ ]   |
+| ⭐  |  12   | Migrate SYS_GETMESSAGE/etc. to shadow SSDT               | §8                                                     |  [ ]   |
+| 💎  |  13   | GDI path, curve, and extended drawing                    | §3                                                     |  [ ]   |
+| 💎  |  14   | GDI transform, palette, and color management             | §2                                                     |  [ ]   |
+| 💎  |  15   | GDI print and metafile                                   | §2                                                     |  [ ]   |
+| 💎  |  16   | GDI font advanced                                        | §4                                                     |  [ ]   |
+| 💎  |  17   | GDI extended object management                           | §2, §6                                                 |  [ ]   |
+| 💎  |  18   | USER window properties, styles, enumeration              | §7                                                     |  [ ]   |
+| 💎  |  19   | USER dialog, caret, and drawing helpers                  | §7                                                     |  [ ]   |
+| 💎  |  20   | USER scrollbar                                           | §7                                                     |  [ ]   |
+| 💎  |  21   | USER keyboard, IME, and hook                             | §8, §9                                                 |  [ ]   |
+| 💎  |  22   | USER DPI, accessibility, system parameters               | §7                                                     |  [ ]   |
+| 💎  |  23   | USER raw input, touch, and gesture                       | §9                                                     |  [ ]   |
+| 💎  |  24   | USER multi-monitor and display                           | §1                                                     |  [ ]   |
+| 💎  |  25   | USER shell integration                                   | §7, §8                                                 |  [ ]   |
+| 💎  |  26   | GDI/USER DirectX and DXGI kernel integration             | §1, 04-drivers-hardware/TODO-17-gpu-display-drivers.md |  [ ]   |
+| ⭐  |  27   | Impossible OS exclusive graphics extensions              | §2, §7, §8                                             |  [ ]   |
+| 💎  |  28   | Fonts that programs add: files, memory and private fonts | §1, D08 T02 §16                                        |  [ ]   |
 
 > 💎 = parity -- Windows GDI32/USER32 and Linux Xlib/Wayland both provide equivalent functionality.
 > ⭐ = exclusive -- clean migration path from legacy SYS_* to proper shadow SSDT.
@@ -326,19 +327,17 @@ Printer DC, document lifecycle (StartDoc/EndDoc/StartPage/EndPage), Enhanced Met
 **Test checkpoint:** `NtGdiGetDeviceCaps(HORZRES)` returns framebuffer width. `NtGdiCreateEnhMetaFile` + draw operations + `NtGdiCloseEnhMetaFile` + `NtGdiPlayEnhMetaFile` replays correctly.
 
 ## 16. GDI Font Advanced
-Font enumeration, glyph metrics, kerning, character placement, and font resource management. Wraps `ttf_*` with Win32-compatible metric structures.
+Font enumeration, glyph metrics, kerning, character placement, and font resource management. Wraps `ttf_*` with Win32-compatible metric structures. Fonts that programs add from files or memory are §28.
 
 - [ ] `NtGdiGetFontData` (0x1130): read raw TrueType table data from loaded font
 - [ ] `NtGdiGetGlyphOutline` (0x1131): return glyph bezier curves and bitmap for individual characters
 - [ ] `NtGdiGetCharABCWidths` (0x1136): A (left bearing), B (width), C (right bearing) per character
 - [ ] `NtGdiGetKerningPairs` (0x1138): return kern table pairs from loaded TrueType font
 - [ ] `NtGdiEnumFontFamiliesEx` (0x113E): enumerate installed font families with charset/pitch filtering
-- [ ] `NtGdiAddFontResource` / `NtGdiRemoveFontResource`: dynamic font install/uninstall
-- [ ] `NtGdiAddFontMemResourceEx` (0x1144): load font from memory buffer (PE resource embedding)
 - [ ] `NtGdiGetCharacterPlacement` (0x114A): complex script glyph shaping (basic LTR; bidi deferred)
 - [ ] Commit: `"kernel: win32k -- GDI font advanced (0x1130–0x1151)"`
 
-**Test checkpoint:** `NtGdiEnumFontFamiliesEx` returns at least 1 font family. `NtGdiGetCharABCWidths('A')` returns non-zero B width. `NtGdiAddFontMemResourceEx` loads embedded font; `NtGdiTextOut` renders with it.
+**Test checkpoint:** `NtGdiEnumFontFamiliesEx` returns at least 1 font family. `NtGdiGetCharABCWidths('A')` returns non-zero B width.
 
 ## 17. GDI Extended Object Management
 Extended pens (geometric with join/cap styles), indirect brush creation, bitmap dimension control, region arithmetic extensions.
@@ -502,6 +501,24 @@ Desktop compositor stats, Acrylic/Mica effects, virtual desktops, snap layouts, 
 - [ ] Commit: `"kernel: win32k -- Impossible OS exclusive graphics extensions (0x1300–0x1336)"`
 
 **Test checkpoint:** `NtGdiQueryCompositorStats` returns valid frame rate. `NtGdiSetAcrylicBlur(hwnd, 20)` makes window background blurry. `NtUserCreateVirtualDesktop` creates desktop 2; `NtUserSwitchVirtualDesktop(2)` switches to it. `NtUserSendToast("Hello")` shows notification.
+
+## 28. Fonts That Programs Add
+
+> **Spawned-by:** §16 (split)
+
+The font calls of §16 on the one catalog, taken out of §16 so they can follow the catalog. The `gdi32.dll` exports over them belong to `10-platform-services/TODO-08` §11 (→ XREF). The request is Heliograph 1797363359256166-b69033.
+
+- [ ] `AddFontResourceEx` and `RemoveFontResourceEx` (slots 0x1140 to 0x1143, 0x147B and 0x147C) load and unload through the catalog and count their users
+  - Test: two adds need two removes, the number of faces is returned, and a damaged file returns 0
+- [ ] `FR_PRIVATE` and `FR_NOT_ENUM`: a private font is seen by its own process only, and one that is not listed still draws there
+  - Test: a second process neither lists nor draws the private font
+- [ ] `AddFontMemResourceEx` and its remove call (0x1144, 0x1145, 0x147E, 0x147F) load a font from a program's memory, always private, read by the font host (`08-graphics-ui/TODO-02` §13)
+  - Test: the caller draws with it, changing the buffer afterwards changes nothing, and a false length is refused
+- [ ] A process that ends gives back every font it added
+  - Test: a process is ended with three fonts loaded, and the catalog returns to its count from before
+- [ ] Commit: `"kernel: win32k -- program font resources on the catalog"`
+
+**Test checkpoint:** a user-mode test program walks all four items. Test on: QEMU TCG + KVM at 1 and 2 CPUs.
 
 ---
 
