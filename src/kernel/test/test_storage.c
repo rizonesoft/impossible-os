@@ -1028,9 +1028,14 @@ static void ata_busy_port_out(uint16_t port, uint8_t val)
  * can: only test_ata_reset_keeps_the_standard_times depends on its counters. */
 static uint32_t s_ata_stall_fails;     /* a wait of this many us or more fails; 0 = none */
 static uint32_t s_ata_stalls;
+static uint64_t s_ata_stall_late_ms;   /* the caller is held up this long in the first wait */
 static int ata_fake_stall(uint32_t us)
 {
+    uint64_t until = mono_ns() + s_ata_stall_late_ms * 1000000ull;
+
     s_ata_stalls++;
+    while (us == 1u && s_ata_stall_late_ms && mono_ns() < until)
+        __asm__ volatile("pause");
     if (s_ata_stall_fails && us >= s_ata_stall_fails)
         return -1;
     (void)timer_stall_us(us);
@@ -1438,9 +1443,9 @@ static void test_ata_unmeasured_reset_is_not_trusted(void)
     static const struct ata_test_io io = { ata_timed_port_in, ata_timed_port_out, ata_fake_stall };
     const struct ata_drive *d = ata_get_drive(0);
     int was_present = d ? d->present : 0;
-    int first, second, third;
+    int first, second, third, late;
     uint64_t read_at;
-    uint32_t resets, stalls;
+    uint32_t resets, stalls, late_resets;
 
     TEST_KLOG_SUPPRESS("ata");
     s_ata_srst_at = s_ata_srst_off_at = s_ata_srst_read_at = 0;
@@ -1457,6 +1462,12 @@ static void test_ata_unmeasured_reset_is_not_trusted(void)
     resets = s_ata_resets;
     stalls = s_ata_stalls;
     s_ata_stall_fails = 0;
+    s_ata_stall_late_ms = 30u;
+    (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 25u);
+    late = ata_flush();
+    late_resets = s_ata_resets;
+    s_ata_stall_late_ms = 0;
+    (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 200u);
     third = ata_flush();
     ata_test_set_io((const struct ata_test_io *)0);
     (void)ata_test_channel(was_present, ATA_TEST_SKEW_NONE, 5000u);
@@ -1465,6 +1476,8 @@ static void test_ata_unmeasured_reset_is_not_trusted(void)
     TEST_ASSERT_EQ(read_at, 0ull, "with no status read after either");
     TEST_ASSERT_EQ(resets, 1u, "and no reset started that nothing can time");
     TEST_ASSERT_EQ(stalls, 3u, "nor waited on further once its first wait failed");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)late, (uint64_t)(int64_t)-1, "a caller held up past its deadline fails");
+    TEST_ASSERT_EQ(late_resets, 1u, "without starting a reset");
     TEST_ASSERT_EQ((uint64_t)(int64_t)third, 0ull, "a measured one is trusted");
 }
 

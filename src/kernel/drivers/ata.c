@@ -275,9 +275,6 @@ static int ata_soft_reset(void)
 {
     int rc;
 
-    /* A reset nothing can time would not be trusted, so none is started. */
-    if (ata_stall_us(1u) != 0)
-        return -1;
     outb(ATA_DEV_CTRL, ATA_SRST);
     rc = ata_stall_us(ATA_SRST_US);
     outb(ATA_DEV_CTRL, 0x00);
@@ -409,6 +406,7 @@ static int ata_ready_for_command(struct ata_txn *txn)
     uint64_t idle_by = txn->deadline;
     uint64_t now = ata_now_ns();
     int ready = 0;
+    int timed;
 
     switch (s_ata_channel_state) {
     case ATA_CH_READY:
@@ -433,6 +431,9 @@ static int ata_ready_for_command(struct ata_txn *txn)
     }
     if (s_ata_channel_state != ATA_CH_RESET_DUE)
         s_ata_stuck_status = inb(ATA_STATUS);
+    /* A reset nothing can time would not be trusted, so none is started. Asked
+     * before the time left is judged: nothing waits between that and SRST. */
+    timed = ata_stall_us(1u) == 0;
     if (txn->deadline != 0 &&
         ata_now_ns() + ATA_SRST_NEED_NS >= txn->deadline) {
         if (s_ata_channel_state == ATA_CH_READY)
@@ -441,7 +442,7 @@ static int ata_ready_for_command(struct ata_txn *txn)
     }
     s_ata_channel_state = ATA_CH_RESET_DUE;
     txn->reset = s_ata_stuck_status;
-    if (ata_soft_reset() != 0)
+    if (!timed || ata_soft_reset() != 0)
         return -1;
     s_ata_reset_by = ata_now_ns() + ATA_RESET_MAX_MS * 1000000ull;
     s_ata_channel_state = ATA_CH_RESETTING;
