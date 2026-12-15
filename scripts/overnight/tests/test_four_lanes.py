@@ -2654,6 +2654,34 @@ def test_switching_between_claude_campaign_and_four_gemini_lanes(four_repo, tmp_
         lanes_toml.write_text(four_lane_map)
 
 
+def test_the_claude_runner_starts_again_over_a_landing_it_left_unfinished(four_repo, tmp_path):
+    """The Orchestrator is what finishes a landing, so one it died in must not keep it (or its heartbeat) down."""
+    no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    primary = four_repo["primary"]
+    shutil.copy(REPO / "scripts" / "overnight" / "run-common.sh", primary / "scripts" / "overnight" / "run-common.sh")
+    bus = four_repo["state"] / "impossible-os" / "lanes" / "bus"
+    bus.mkdir(parents=True, exist_ok=True)
+    lanes_toml = primary / ".conclave" / "lanes.toml"
+    agy_map = lanes_toml.read_text()
+    a = agy_map.index("[lane.main]")
+    b = agy_map.index("engine", a)
+    claude_map = agy_map[:b] + agy_map[b:].replace('engine = "agy"', 'engine = "claude"', 1)
+    env = {**os.environ, "RUN_MAIN_LOCK": str(tmp_path / "main.lock")}
+
+    def check() -> subprocess.CompletedProcess:
+        return subprocess.run(["bash", "-c", ". scripts/overnight/run-common.sh && run_check_four_lane_conflict"],
+                              cwd=primary, env=env, capture_output=True, text=True, timeout=60, creationflags=no_win)
+
+    for state in ("integrating", "rolling-back"):
+        (bus / "handoffs.json").write_text(json.dumps({"handoffs": {"h1": {"handoff_id": "h1", "state": state}}}))
+        lanes_toml.write_text(claude_map)
+        r = check()
+        assert r.returncode == 0 and f"handoff 'h1' is {state}" in r.stdout, (state, r.stdout, r.stderr)
+        lanes_toml.write_text(agy_map)               # a separate four-lane orchestrator owns the landing: still refused
+        r = check()
+        assert r.returncode == 2 and "unfinished 4-lane Gemini handoff" in r.stderr, (state, r.stdout, r.stderr)
+
+
 def test_codex_re_review_ten_p2_fixes(four_repo, tmp_path):
     primary = four_repo["primary"]
     wt1 = four_repo["lane-1"]

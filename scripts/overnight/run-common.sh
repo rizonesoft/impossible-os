@@ -339,7 +339,7 @@ PY
     [ "$rc" -eq 0 ] || return "$rc"
   fi
   if [ -e "$lanes_base/bus/handoffs.json" ]; then
-    python3 - "$lanes_base/bus/handoffs.json" <<'PY' || rc=$?
+    python3 - "$lanes_base/bus/handoffs.json" "$scope" <<'PY' || rc=$?
 import json, sys
 from pathlib import Path
 p = Path(sys.argv[1])
@@ -353,7 +353,12 @@ if not isinstance(data, dict) or not isinstance(data.get("handoffs"), dict):
     sys.exit(2)
 handoffs = data["handoffs"]
 in_flight = [h for h in handoffs.values() if isinstance(h, dict) and h.get("state") in ("integrating", "rolling-back")]
-if in_flight:
+if in_flight and sys.argv[2] == "main":
+    # This runner is the Orchestrator: it is what finishes or rejects the landing, so a run that died in the
+    # middle of one must start again (a refusal here also keeps the heartbeat from restarting it).
+    for h in in_flight:
+        print(f"note: handoff '{h.get('handoff_id')}' is {h.get('state')}; the run resumes it")
+elif in_flight:
     h = in_flight[0]
     print(
         f"REFUSED: unfinished 4-lane Gemini handoff '{h.get('handoff_id')}' ({h.get('state')}) on main; "
