@@ -146,8 +146,10 @@ static int ata_channel_can_block(uint64_t start)
 /* One transaction: when it must be over (uptime_ns; 0 for a caller that
  * cannot sleep, whose polls are counted instead), and the status a channel
  * reset found. The deadline is set once, as the caller starts to wait for the
- * channel, and covers the idle check, every data phase and the completion: no
- * command starts past it, and none waits past it for a device not ready. */
+ * channel, and covers the idle check, every data phase and the completion. It
+ * bounds waiting: nothing waits past it for a device that is not ready. A
+ * preemption can still make a step that waits for nothing run late, by the
+ * length of that preemption. */
 struct ata_txn {
     uint64_t deadline;
     int      reset;
@@ -292,10 +294,9 @@ int ata_channel_idle(uint8_t (*read_status)(void), uint64_t deadline)
     return -1;
 }
 
-/* No command starts past the deadline, however ready the device: the caller
- * may have been preempted since it took the channel. One that has started
- * runs on while the device answers at once, since stopping it would tear a
- * write the device is taking. */
+/* Judged once the channel is idle: a caller whose time went while it waited
+ * sets no command up. One already set up runs on while the device answers at
+ * once, since stopping it would tear a write the device is taking. */
 static int ata_may_start(const struct ata_txn *txn)
 {
     return (txn->deadline == 0 || uptime_ns() < txn->deadline) ? 0 : -1;
@@ -305,7 +306,8 @@ static int ata_may_start(const struct ata_txn *txn)
  * a timed-out transaction is reset once (SRST), which abandons that transfer
  * cleanly; if it is still not idle the command is refused, never issued. The
  * first wait takes at most half of the time left, so the reset has the rest to
- * work in. The status it found is left in the transaction for
+ * work in; a caller with none left still resets, or the next one would spend
+ * half of its own time on the same stuck channel. The status it found is left in the transaction for
  * ata_report_reset() to log once the channel is given back: klog can write the
  * live disk log, which takes a volume lock whose holder may be waiting for
  * this channel. */
