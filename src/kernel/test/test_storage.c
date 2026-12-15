@@ -1299,12 +1299,15 @@ static void test_ata_reset_logged_after_channel_given(void)
 /* A channel busy until reset that notes when the reset was asserted, when it
  * was released, and when its status was first read after that. */
 static uint64_t s_ata_srst_at, s_ata_srst_off_at, s_ata_srst_read_at;
+static uint32_t s_ata_reads_before_srst;   /* status reads while it was busy */
 static uint8_t ata_timed_port_in(uint16_t port)
 {
     if (port != 0x1F7u)
         return 0x80u;
-    if (s_ata_srst_off_at == 0)
+    if (s_ata_srst_off_at == 0) {
+        s_ata_reads_before_srst++;
         return 0x80u;
+    }
     if (s_ata_srst_read_at == 0)
         s_ata_srst_read_at = uptime_ns();
     return 0x40u;
@@ -1340,6 +1343,35 @@ static void test_ata_reset_keeps_the_standard_times(void)
     TEST_ASSERT_EQ((uint64_t)(int64_t)rc, 0ull, "a flush on a channel left busy completes");
     TEST_ASSERT(s_ata_srst_off_at - s_ata_srst_at >= 5000u, "the reset is held for 5 us");
     TEST_ASSERT(s_ata_srst_read_at - s_ata_srst_off_at >= 2000000u, "and the status left alone for 2 ms after it");
+}
+
+/* A reset is not begun with less time left than it takes: the channel would be
+ * held past the caller's deadline for a command that can no longer start. The
+ * next caller resets at once instead of waiting on a channel known stuck. */
+static void test_ata_reset_fits_the_deadline(void)
+{
+    static const struct ata_test_io io = { ata_timed_port_in, ata_timed_port_out };
+    const struct ata_drive *d = ata_get_drive(0);
+    int was_present = d ? d->present : 0;
+    uint64_t late_reset;
+    int late, next;
+
+    TEST_KLOG_SUPPRESS("ata");
+    s_ata_srst_at = s_ata_srst_off_at = s_ata_srst_read_at = 0;
+    (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 1u);
+    ata_test_set_io(&io);
+    late = ata_flush();
+    late_reset = s_ata_srst_at;
+    s_ata_srst_at = s_ata_srst_off_at = s_ata_srst_read_at = 0;
+    s_ata_reads_before_srst = 0;
+    (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 200u);
+    next = ata_flush();
+    ata_test_set_io((const struct ata_test_io *)0);
+    (void)ata_test_channel(was_present, ATA_TEST_SKEW_NONE, 5000u);
+    TEST_ASSERT_EQ((uint64_t)(int64_t)late, (uint64_t)(int64_t)-1, "1 ms is too little: the flush fails");
+    TEST_ASSERT_EQ(late_reset, 0ull, "without starting a reset it cannot finish in time");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)next, 0ull, "the next flush completes");
+    TEST_ASSERT(s_ata_reads_before_srst <= 1u, "having reset the channel first, not waited on it");
 }
 
 /* A device that raises DRQ while it is still busy, then fails the command. */
@@ -1498,6 +1530,8 @@ void test_register_storage(void)
                             test_ata_reset_logged_after_channel_given, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: an ATA reset keeps the standard's times",
                             test_ata_reset_keeps_the_standard_times, TEST_CAT_STORAGE);
+    test_suite_register_cat("Storage: an ATA reset fits the caller's deadline",
+                            test_ata_reset_fits_the_deadline, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: an ATA DRQ seen while busy moves no data",
                             test_ata_drq_while_busy_moves_no_data, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: a slow ATA flush completes",

@@ -241,15 +241,23 @@ static void ata_delay(void)
     inb(ATA_ALT_STATUS);
 }
 
+/* The longest ata_wait_us(us) takes: a clock that moves only at a timer tick
+ * can be a whole tick behind when the wait begins. */
+static uint64_t ata_wait_max_ns(uint32_t us)
+{
+    uint32_t freq = system_get_freq();
+
+    return (uint64_t)us * 1000u + (freq ? NSEC_PER_SEC / freq : 0);
+}
+
 /* Wait at least `us` microseconds, on any clock or none. Over once the clock
  * has moved by that and one timer tick, which holds for one that moves only at
  * a tick; or sooner, once the alternate status has been read for that long at
  * the 100 ns a read is taken to last, unless the clock moved and says less. */
 static void ata_wait_us(uint32_t us)
 {
-    uint32_t freq = system_get_freq();
-    uint64_t tick = freq ? NSEC_PER_SEC / freq : 0;
     uint64_t want = (uint64_t)us * 1000u;
+    uint64_t most = ata_wait_max_ns(us);
     uint64_t start = uptime_ns();
     uint32_t reads = 0;
 
@@ -260,7 +268,7 @@ static void ata_wait_us(uint32_t us)
         if (++reads % 10u != 0)
             continue;
         gone = uptime_ns() - start;
-        if (gone >= want + tick && gone != 0)
+        if (gone >= most && gone != 0)
             return;
         if (reads >= us * 10u && (gone == 0 || gone >= want))
             return;
@@ -281,6 +289,10 @@ static void ata_soft_reset(void)
     outb(ATA_DEV_CTRL, 0x00);
     ata_wait_us(ATA_SRST_OFF_US);
 }
+
+/* The channel was found stuck by an owner with no time left to reset it, so
+ * the next one resets it before anything else. Guarded by s_ata_channel. */
+static uint8_t s_ata_needs_reset;
 
 /* --- Wait for BSY to clear (with timeout; the init probe only) --- */
 static int ata_wait_bsy(void)
@@ -347,8 +359,9 @@ static int ata_may_start(const struct ata_txn *txn)
  * a timed-out transaction is reset once (SRST), which abandons that transfer
  * cleanly; if it is still not idle the command is refused, never issued. The
  * first wait takes at most half of the time left, so the reset has the rest to
- * work in; a caller with none left still resets, or the next one would spend
- * half of its own time on the same stuck channel. The status it found is left
+ * work in. A caller with less left than a reset takes begins none, since it
+ * would hold the channel past its deadline for a command it can no longer
+ * start; it leaves the reset to the next one. The status found is left
  * in the transaction for ata_report_reset() to log once the channel is given
  * back: klog can write the live disk log, which takes a volume lock whose
  * holder may be waiting for this channel. */
@@ -359,8 +372,14 @@ static int ata_ready_for_command(struct ata_txn *txn)
 
     if (idle_by > now)
         idle_by = now + (idle_by - now) / 2u;
-    if (ata_channel_idle(ata_read_status, idle_by) == 0)
+    if (!s_ata_needs_reset && ata_channel_idle(ata_read_status, idle_by) == 0)
         return ata_may_start(txn);
+    if (txn->deadline != 0 &&
+        uptime_ns() + ata_wait_max_ns(ATA_SRST_US) + ata_wait_max_ns(ATA_SRST_OFF_US) >= txn->deadline) {
+        s_ata_needs_reset = 1;
+        return -1;
+    }
+    s_ata_needs_reset = 0;
     txn->reset = inb(ATA_STATUS);
     ata_soft_reset();
     if (ata_channel_idle(ata_read_status, txn->deadline) != 0)
@@ -766,6 +785,7 @@ void ata_test_set_io(const struct ata_test_io *io)
 {
     s_ata_test_io = io;
     s_ata_test_reset_held = -1;
+    s_ata_needs_reset = 0;      /* another device: what the last one left is not its state */
 }
 
 int ata_test_reset_logged_held(void)

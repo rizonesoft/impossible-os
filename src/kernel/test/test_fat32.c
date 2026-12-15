@@ -6612,6 +6612,9 @@ static void test_fat32_kept_chain_marks_unread_marker(void)
     if (!mounted) { fx_close(&fx); return; }
     TEST_ASSERT_EQ((fx.synced_fat1[0] | fx.synced_fat1[1]) & 0x08000000u, 0u,
                    "and the marker was written before the device was synced");
+    fx.syncs = 0;
+    TEST_ASSERT_EQ((uint64_t)(int64_t)fat32_device_sync(mounted), 0ull, "a flush with nothing new succeeds");
+    TEST_ASSERT_EQ(fx.syncs, 0u, "and costs no second device flush");
     disk_fat[1] = fx.synced_fat1[0];                 /* a power loss: only what was synced is left */
     disk_fat[FX_FAT_SECTORS * FAT32_ENTRIES_PER_SECTOR + 1u] = fx.synced_fat1[1];
     TEST_ASSERT_EQ((uint64_t)(int64_t)fat32_mark_clean(mounted), (uint64_t)(int64_t)-1,
