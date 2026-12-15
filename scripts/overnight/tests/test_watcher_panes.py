@@ -146,6 +146,9 @@ def test_box_state_reads_the_whole_input_box():
     assert panes.box_state(held, msg) == panes.HELD                                   # wrapped, whole text
     assert panes.box_state("\n".join([RULE, "\u276f ", RULE]), msg) == panes.EMPTY
     assert panes.box_state("\n".join([msg, "\u25cf Taking it", RULE, "\u276f ", RULE]), msg) == panes.EMPTY
+    # As Claude Code draws it: a no-break space after the prompt mark (2026-12-15: no wrapped steer to main was sent).
+    assert panes.box_state(held.replace("\u276f ", "\u276f\u00a0"), msg) == panes.HELD
+    assert panes.box_state(held.replace("\u276f ", "\u276f\u00a0").replace("move the", "move\u00a0the"), msg) == panes.OTHER
     for other in ("\u276f [Watcher] move the backend fixes out to lane 16",          # same head, other ending
                   "\u276f [Watcher] move the back",                                  # truncated
                   "\u276f my draft [Watcher] move the backend fixes out",            # joined an operator's draft

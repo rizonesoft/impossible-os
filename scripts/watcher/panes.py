@@ -428,6 +428,10 @@ def box_state(screen, message):
         return UNREADABLE
     raw = list(box)
     raw[0] = raw[0].replace("\u276f", " ", 1) if "\u276f" in raw[0] else raw[0].replace(">", " ", 1)
+    # Claude Code draws a no-break space after the prompt mark. It is the box's own, not the steer's: left in, it made
+    # the first row non-ASCII, so no wrapped steer ever read as held (2026-12-15, every long steer to main unsubmitted).
+    gap = len(raw[0]) - len(raw[0].lstrip())
+    raw[0] = " " * gap + raw[0][gap:]
     pairs = [(line.rstrip(), line.strip()) for line in raw if line.strip()]
     if not pairs:
         return EMPTY
