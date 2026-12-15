@@ -58,6 +58,75 @@ class RunDesktopIconsTest(unittest.TestCase):
                                 f"{verb}: badge colour {got}, expected {want} ({badge})")
                 fills[verb] = got
             self.assertEqual(len(set(fills.values())), 3, "the three shortcuts must look different")
+            terminals = {e: (Path(tmp) / f"impossible-os-terminal-{e}.ico").read_bytes() for e in ("claude", "codex", "agy")}
+            self.assertEqual(len(set(terminals.values())), 3, "the three terminals must look different")
+            self.assertNotEqual(terminals["claude"], (Path(tmp) / "impossible-os-start.ico").read_bytes())
+
+
+# A terminal opened on a scratch repository: git is real, the writer and tmux are stubs that only record their call.
+@unittest.skipUnless(os.name == "posix" and shutil.which("timeout"), "runs on the WSL side")
+class TerminalTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name).resolve()
+        self.root, self.calls = self.tmp / "OS", self.tmp / "calls"
+        bare = self.tmp / "origin.git"
+        self.git(self.tmp, "init", "-q", "--bare", "-b", "main", str(bare))
+        self.git(self.tmp, "clone", "-q", str(bare), str(self.root))
+        (self.root / "scripts/overnight").mkdir(parents=True)
+        shutil.copy(ROOT / "scripts/run-desktop.sh", self.root / "scripts/run-desktop.sh")
+        (self.root / "scripts/overnight/run-common.sh").write_text("RUN_SESSION=x\nrun_target() { echo x; }\n")
+        self.commit("one")
+        bindir = self.tmp / "bin"
+        bindir.mkdir()
+        for name in ("claude", "codex", "agy"):
+            (bindir / name).write_text("#!/bin/sh\nexit 0\n")
+        (bindir / "tmux").write_text(f'#!/bin/sh\necho "$@" >> "{self.calls}"\n[ "$1" != has-session ]\n')
+        for f in bindir.iterdir():
+            f.chmod(0o755)
+        self.env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"}
+
+    def git(self, cwd, *args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", str(cwd), *args],
+                              check=True, capture_output=True, text=True, timeout=30).stdout.strip()
+
+    def commit(self, text):
+        (self.root / "f").write_text(text)
+        self.git(self.root, "add", "-A")
+        self.git(self.root, "commit", "-qm", text)
+        self.git(self.root, "push", "-q", "origin", "HEAD:main")
+        return self.git(self.root, "rev-parse", "HEAD")
+
+    def open(self, engine):
+        return subprocess.run(["timeout", "--kill-after=5", "60", "bash", "scripts/run-desktop.sh", "terminal", engine],
+                              cwd=self.root, env=self.env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+    def test_each_engine_opens_in_its_own_worktree_at_main(self):
+        for engine, launched in (("claude", "claude"), ("codex", "codex --no-daemon"), ("agy", "agy")):
+            done = self.open(engine)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            wt = self.tmp / f"impossible-os-terminal-{engine}"
+            self.assertEqual(self.git(wt, "rev-parse", "HEAD"), self.git(self.root, "rev-parse", "origin/main"))
+            made = [c for c in self.calls.read_text().splitlines() if c.startswith("new-session")][-1]
+            self.assertIn(f"-c {wt} ", made)
+            self.assertTrue(made.endswith(f" {launched}"), made)
+        self.assertNotEqual(self.open("lane-1").returncode, 0)
+
+    def test_a_clean_worktree_follows_main_and_one_with_work_is_left_alone(self):
+        wt = self.tmp / "impossible-os-terminal-claude"
+        self.open("claude")
+        newer = self.commit("two")
+        self.open("claude")
+        self.assertEqual(self.git(wt, "rev-parse", "HEAD"), newer)
+        (wt / "f").write_text("my edit")
+        self.commit("three")
+        self.assertEqual(self.open("claude").returncode, 0)
+        self.assertEqual((self.git(wt, "rev-parse", "HEAD"), (wt / "f").read_text()), (newer, "my edit"))
+        self.git(wt, "commit", "-qam", "mine, not on main")
+        mine = self.git(wt, "rev-parse", "HEAD")
+        self.open("claude")
+        self.assertEqual(self.git(wt, "rev-parse", "HEAD"), mine)
 
 
 if __name__ == "__main__":

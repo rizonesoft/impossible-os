@@ -4,7 +4,12 @@
 #   bash scripts/run-desktop.sh watch     attach to the run; offer to start it if it is down
 #   bash scripts/run-desktop.sh start     start (or resume) the run, then attach
 #   bash scripts/run-desktop.sh stop      show the run's state and stop it after a yes
-#   bash scripts/run-desktop.sh install   create the three shortcuts on the Windows desktop
+#   bash scripts/run-desktop.sh terminal <claude|codex|agy>   open or attach to a hands-on session
+#   bash scripts/run-desktop.sh install   create the six shortcuts on the Windows desktop
+#
+# A terminal is the operator's own session beside the run, in its own worktree (../impossible-os-terminal-<engine>,
+# detached at origin/main, moved to the newest main when it opens clean). It commits there and pushes to main through
+# scripts/push_lock.py. One session an engine: opening the shortcut again attaches to it.
 #
 # The shortcuts attach with the keyboard on, so you can talk to the run from the tab.
 # Detach from the run with Ctrl-b then d; the tab closes and the run keeps going.
@@ -20,8 +25,50 @@ running() { tmux has-session -t "$(run_target "$RUN_SESSION")" 2>/dev/null; }
 pause() { read -r -p "Press Enter to close." _ || true; }
 yes_to() { local a; read -r -p "$1 [y/N] " a || return 1; [ "$a" = y ] || [ "$a" = Y ]; }
 
+TERMINAL_ENGINES=(claude codex agy)
+
+# The engine's name as the desktop shows it.
+terminal_label() {
+  case "$1" in claude) echo Claude ;; codex) echo Codex ;; agy) echo Agy ;; *) return 1 ;; esac
+}
+
+# Make the engine's worktree, or bring a clean one up to origin/main. Work of any kind in it (an edit, or a commit
+# main does not hold) is left exactly as it is.
+terminal_worktree() {
+  local wt="$1" root_common wt_common
+  timeout 30 git -C "$ROOT" fetch -q origin main || echo "could not reach origin: using the main already here" >&2
+  if [ ! -e "$wt" ]; then
+    git -C "$ROOT" worktree add -q --detach "$wt" origin/main; return
+  fi
+  root_common="$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)" || return 1
+  wt_common="$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
+  [ "$wt_common" = "$root_common" ] || { echo "$wt is not a worktree of this repository" >&2; return 1; }
+  if [ -z "$(git -C "$wt" status --porcelain)" ] && git -C "$wt" merge-base --is-ancestor HEAD origin/main; then
+    git -C "$wt" checkout -q --detach origin/main
+  else
+    echo "$wt holds work that is not on main: left as it is" >&2
+  fi
+}
+
+open_terminal() {
+  local engine="$1" session wt cmd
+  terminal_label "$engine" >/dev/null || { echo "usage: run-desktop.sh terminal <claude|codex|agy>" >&2; return 2; }
+  session="impossible-os-terminal-$engine"; wt="${ROOT%/*}/impossible-os-terminal-$engine"; cmd=("$engine")
+  # Codex without its shared daemon: that one runs commands in whichever session's environment started it first.
+  [ "$engine" = codex ] && cmd+=(--no-daemon)
+  if ! tmux has-session -t "=$session" 2>/dev/null; then
+    command -v "$engine" >/dev/null || { echo "$engine is not installed" >&2; return 1; }
+    terminal_worktree "$wt" || return 1
+    # The run's own variables may sit in the tmux server's environment; a hands-on session is never the run.
+    tmux new-session -d -s "$session" -c "$wt" -- env -u OVERNIGHT_SEQUENCER_RUN -u RUN_ENGINE -u RUN_MODEL \
+      -u RUN_MAIN_LOCK -u CLAUDE_PROJECT_DIR "${cmd[@]}" || return 1
+  fi
+  exec tmux attach -t "=$session"
+}
+
 # The badge each shortcut carries on the logo (scripts/campaign-icon.py): Start runs Claude, so it carries
-# Claude's spark, as the other projects' campaign shortcuts do; Watch an eye; Stop a stop square.
+# Claude's spark, as the other projects' campaign shortcuts do; Watch an eye; Stop a stop square. A
+# terminal carries its engine's square overlay, the mark of a link a person opens.
 badge_for() {
   case "$1" in
     start)
@@ -48,6 +95,9 @@ make_icons() {
   for verb in start watch stop; do
     python3 "$icon" badge "$dir/impossible-os.ico" "$(badge_for "$verb")" \
       "$dir/impossible-os-$verb.ico" || return 1
+  done
+  for verb in "${TERMINAL_ENGINES[@]}"; do
+    python3 "$icon" overlay "$dir/impossible-os.ico" "$verb" "$dir/impossible-os-terminal-$verb.ico" || return 1
   done
 }
 
@@ -77,18 +127,21 @@ install_shortcuts() {
     icons=""
     echo "the Impossible OS icons could not be made (needs rsvg-convert and python3): using the WSL icon" >&2
   fi
-  local verb name tip
-  for verb in watch start stop; do
+  local verb name tip args
+  for verb in watch start stop "${TERMINAL_ENGINES[@]/#/terminal-}"; do
+    args="$verb"
     case "$verb" in
       watch) name="Impossible OS - Watch run"; tip="Attach to the Impossible OS run (detach: Ctrl-b d)" ;;
       start) name="Impossible OS - Start run"; tip="Start or resume the Impossible OS run, then attach" ;;
       stop)  name="Impossible OS - Stop run";  tip="Stop the Impossible OS run (asks first)" ;;
+      terminal-*) args="terminal ${verb#terminal-}"; name="Impossible OS Terminal ($(terminal_label "${verb#terminal-}"))"
+                  tip="Open or attach to your own session beside the run (detach: Ctrl-b d)" ;;
     esac
     if [ -n "$icons" ]; then icon="$icons\\impossible-os-$verb.ico,0"; else icon='%SystemRoot%\System32\wsl.exe,0'; fi
     # Values reach PowerShell as environment variables, never spliced into its source.
     # shellcheck disable=SC2016  # PowerShell source: its $env: names are PowerShell's, not the shell's
     SC_PATH="$desktop\\$name.lnk" SC_TARGET="$wt" SC_TIP="$tip" SC_ICON="$icon" \
-    SC_ARGS="--title \"$name\" wsl.exe -d $distro --cd $ROOT -- bash -l scripts/run-desktop.sh $verb" \
+    SC_ARGS="--title \"$name\" wsl.exe -d $distro --cd $ROOT -- bash -l scripts/run-desktop.sh $args" \
     WSLENV="SC_PATH/w:SC_TARGET/w:SC_ARGS/w:SC_TIP/w:SC_ICON/w" \
       powershell.exe -NoProfile -Command '
         $s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:SC_PATH)
@@ -125,11 +178,14 @@ case "${1:-}" in
     fi
     pause
     ;;
+  terminal)
+    open_terminal "${2:-}" || { rc=$?; pause; exit "$rc"; }
+    ;;
   install)
     install_shortcuts
     ;;
   *)
-    echo "usage: run-desktop.sh watch|start|stop|install" >&2
+    echo "usage: run-desktop.sh watch|start|stop|terminal|install" >&2
     exit 2
     ;;
 esac
