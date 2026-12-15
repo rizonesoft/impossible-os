@@ -148,7 +148,7 @@ Create the canonical semantic tree that turns windows and controls into accessib
   - Resolution: Both `uia_rebuild_tree_impl()` and `uia_rebuild_window_impl()` now check `(int32_t)(foc_rev - s_uia->active_foc_rev) < 0` under `s_uia_lock` before staging/committing, aborting and requeuing dirty work if a newer focus publication already landed.
 - [/] Pool exhaustion consumes dirty work without scheduling recovery
   - P2, reconciliation pass at `9ad1bff99`, `src/desktop/ui_access_tree.c:2599-2617`
-  - Resolution: `uia_rebuild_tree_impl()` and `uia_rebuild_window_impl()` now re-arm dirty bits on pool exhaustion and return `ok = 0` so `ui_access_flush_dirty_quiet()` stops until capacity is freed; verified via `ui_access_flush_dirty_quiet()` recovery in `test_uia_custom_subtrees_churn_and_rollback`.
+  - Resolution: the pool reserves room for every window beside the custom-node limit, so a window rebuild cannot run out; `test_uia_custom_subtrees_churn_and_rollback` fills the custom limit, then checks that new windows publish, focus follows, IDs hold and a freed custom slot is reused.
 - [/] Rebuild wrappers return the node count from before pending retirement
   - P2, reconciliation pass at `9ad1bff99`, `src/desktop/ui_access_tree.c:2585-2588`
   - Resolution: `ui_access_rebuild_tree()`, `ui_access_rebuild_tree_quiet()`, and `ui_access_rebuild_window()` now return `ui_access_get_node_count()` after draining `UIA_DIRTY_RETIRE_BIT`; asserted in `test_uia_production_terminal_and_dirty_sync`.
@@ -257,6 +257,16 @@ Create the canonical semantic tree that turns windows and controls into accessib
 - [x] [record] Section 1 understates registered accessibility test suites
   - P3, completion pass at `c097992e2`, `todo/08-graphics-ui/TODO-07-ui-accessibility-automation-ime.md:76`
   - Resolution: the note names the registration function and keeps no count.
+
+- [x] [plan-delivery] Title-bar focus transfers bypass hover cleanup
+  - P2, completion pass at `6e4561a0e`, `src/desktop/wm.c:3523-3529`
+  - Resolution: the window manager tells the controls when a mouse event reached none of them (title bar, caption button, drag, desktop), and that ends the hover; tested through its mouse dispatch, red without the fix.
+- [x] [plan-delivery] Scrollbar release preserves hover on the wrong control
+  - P2, completion pass at `6e4561a0e`, `src/desktop/controls.c:1186-1191`
+  - Resolution: the release ends the drag and then settles what the pointer is over; tested with a release over a button, red without the fix.
+- [x] [record] Pool recovery evidence cites a regression that no longer exists
+  - P3, completion pass at `6e4561a0e`, `todo/08-graphics-ui/TODO-07-ui-accessibility-automation-ime.md:149-151`
+  - Resolution: the resolution now describes the reserved capacity and the assertions that exist.
 
 ## 2. Provider/Query API, Focus/Hit-Test Lookup, and Accessibility Events
 

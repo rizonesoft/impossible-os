@@ -133,7 +133,7 @@ The shell modelled on Windows 11 (Q122). Its art, wallpapers and cursors come fr
 | [x]  | `D08 T03 §10` | Readable foregrounds on custom accents                                              | none       |     4 |
 | [x]  | `D08 T03 §11` | Registry value width and switch validation tests                                    | none       |     4 |
 | [x]  | `D08 T04 §1`  | Core Tween Engine                                                                   | none       |    10 |
-| [ ]  | `D08 T07 §1`  | Semantic Node Tree, Roles, States, Values, and Action Descriptors                   | none       |    71 |
+| [ ]  | `D08 T07 §1`  | Semantic Node Tree, Roles, States, Values, and Action Descriptors                   | none       |    74 |
 | [ ]  | `D08 T07 §7`  | Review follow-up: Semantic Node Tree, Roles, States, Values, and Action Descriptors | none       |    22 |
 | [ ]  | `D09 T02 §1`  | Extension-to-App Mapping                                                            | none       |     7 |
 | [/]  | `D08 T01 §11` | Icon and Cursor Contract for Impossible Brand                                       | none       |     9 |
@@ -241,4 +241,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                  | none  |    13 |
 
-<!-- track: end sha256=1ed24d7827618a9429eec1b582c20d5034a3dba029fbe2c15c016ea1863e395f -->
+<!-- track: end sha256=57fbad6f066f88dc6367a0ff6ddde8e65ef3840e36869b65c762d12043a0a91e -->
