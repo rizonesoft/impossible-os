@@ -133,8 +133,10 @@ uint64_t timer_tsc_step(timer_step_t *s, uint32_t cpu, uint64_t tsc, uint64_t hz
     s->last = tsc;
     s->cpu = cpu;
     s->primed = 1;
-    if (hz == 0)
+    if (hz == 0) {
+        s->revoked = 1;
         return 0;
+    }
     return d / hz * NSEC_PER_SEC + d % hz * NSEC_PER_SEC / hz;
 }
 
@@ -178,7 +180,7 @@ int timer_stall_on(timer_step_fn step_ns, uint32_t us, uint32_t dead_reads)
     uint64_t need = (uint64_t)us * 1000u + 1000u;
     uint64_t gone = 0;
     uint32_t still = 0;
-    timer_step_t s = { 0, 0, 0 };
+    timer_step_t s = { 0, 0, 0, 0 };
 
     (void)step_ns(&s);
     while (gone < need) {
@@ -187,19 +189,15 @@ int timer_stall_on(timer_step_fn step_ns, uint32_t us, uint32_t dead_reads)
         gone += d;
         if (d != 0)
             still = 0;
-        else if (++still > dead_reads)
+        else if (s.revoked || ++still > dead_reads)
             return -1;
         __asm__ volatile("pause");
     }
     return 0;
 }
 
-int timer_stall_us(uint32_t us)
+static int timer_stall_by(uint32_t src, uint32_t us)
 {
-    uint32_t src = mono_clock_source_id();
-
-    if (us == 0)
-        return 0;
     if (src == MONO_SRC_TSC)
         return timer_stall_on(stall_step_tsc, us, TIMER_STALL_DEAD_TSC);
     if (src == MONO_SRC_HPET)
@@ -208,6 +206,20 @@ int timer_stall_us(uint32_t us)
         return timer_stall_on(stall_step_pm, us, TIMER_STALL_DEAD_PM);
     sleep_ms_polled((us + 999u) / 1000u);   /* the best there is, and not proof */
     return -1;
+}
+
+int timer_stall_us(uint32_t us)
+{
+    uint32_t src = mono_clock_source_id();
+    int rc = us == 0 ? 0 : timer_stall_by(src, us);
+
+    /* The clock was moved to another counter during the wait: the whole wait
+     * again, on that one. It moves only to a lesser source, so this ends. */
+    while (rc != 0 && mono_clock_source_id() != src) {
+        src = mono_clock_source_id();
+        rc = timer_stall_by(src, us);
+    }
+    return rc;
 }
 
 void sleep_ms(uint32_t ms)

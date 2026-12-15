@@ -250,6 +250,8 @@ static void ata_delay(void)
 #define ATA_SRST        0x04u
 #define ATA_SRST_US     5u
 #define ATA_SRST_OFF_US 2000u
+/* What the two waits take at most: 3 ms where no counter measures them. */
+#define ATA_SRST_NEED_NS 4000000ull
 static int ata_stall_us(uint32_t us)
 {
 #ifdef KERNEL_TESTS
@@ -418,7 +420,7 @@ static int ata_ready_for_command(struct ata_txn *txn)
     if (s_ata_channel_state != ATA_CH_RESET_DUE)
         s_ata_stuck_status = inb(ATA_STATUS);
     if (txn->deadline != 0 &&
-        uptime_ns() + (ATA_SRST_US + ATA_SRST_OFF_US) * 1000ull >= txn->deadline) {
+        uptime_ns() + ATA_SRST_NEED_NS >= txn->deadline) {
         if (s_ata_channel_state == ATA_CH_READY)
             s_ata_channel_state = ATA_CH_STUCK;
         return -1;

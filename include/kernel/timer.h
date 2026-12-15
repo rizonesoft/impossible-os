@@ -68,6 +68,7 @@ typedef struct timer_step {
     uint64_t last;
     uint32_t cpu;
     int      primed;
+    int      revoked;   /* the kernel no longer believes this counter */
 } timer_step_t;
 typedef uint64_t (*timer_step_fn)(timer_step_t *s);
 

@@ -345,6 +345,7 @@ static void test_sleep_poll_counter_order(void)
 
 /* A counter that moves 1 us a read until it has been read `s_stall_live` times. */
 static uint32_t s_stall_live, s_stall_reads, s_stall_calls;
+static int s_stall_revoked;                /* it is given up then, not just still */
 static uint64_t stall_fake_step(timer_step_t *s)
 {
     s_stall_calls++;
@@ -352,8 +353,10 @@ static uint64_t stall_fake_step(timer_step_t *s)
         s->primed = 1;
         return 0;
     }
-    if (s_stall_reads >= s_stall_live)
+    if (s_stall_reads >= s_stall_live) {
+        s->revoked = s_stall_revoked;
         return 0;
+    }
     s_stall_reads++;
     return 1000u;
 }
@@ -387,13 +390,19 @@ static void test_timer_stall_is_measured_or_fails(void)
     TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_on(stall_fake_step, 50u, 500u), (uint64_t)(int64_t)-1,
                    "as does one that never moves");
     TEST_ASSERT_EQ(s_stall_calls, 502u, "within the reads its counter is allowed");
+    s_stall_calls = 0;
+    s_stall_revoked = 1;
+    TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_on(stall_fake_step, 50u, 500u), (uint64_t)(int64_t)-1,
+                   "and one the kernel gave up during the wait");
+    s_stall_revoked = 0;
+    TEST_ASSERT_EQ(s_stall_calls, 2u, "fails it at once");
 }
 
 /* Two CPUs' TSCs need not agree: only a step between two reads on one CPU is
  * time that passed. */
 static void test_timer_stall_ignores_another_cpus_tsc(void)
 {
-    timer_step_t s = { 0, 0, 0 };
+    timer_step_t s = { 0, 0, 0, 0 };
     const uint64_t hz = 2000000000ull;
 
     TEST_ASSERT_EQ(timer_tsc_step(&s, 0u, 1000000ull, hz), 0ull, "the first read proves nothing");
@@ -404,6 +413,7 @@ static void test_timer_stall_ignores_another_cpus_tsc(void)
     TEST_ASSERT_EQ(timer_tsc_step(&s, 0u, 1003000ull, hz), 0ull, "nor a counter that went back");
     TEST_ASSERT_EQ(timer_tsc_step(&s, 0u, 1003000ull + 3ull * hz, hz), 3000000000ull, "seconds do not overflow");
     TEST_ASSERT_EQ(timer_tsc_step(&s, 0u, ~0ull, 0ull), 0ull, "a rate no longer believed proves nothing");
+    TEST_ASSERT(s.revoked, "and says the counter was given up");
 }
 
 static void test_uptime_ns_monotonic(void)

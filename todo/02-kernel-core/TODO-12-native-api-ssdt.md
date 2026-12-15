@@ -2512,6 +2512,11 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
   - P2, reconciliation pass at `eb4946e04`, `src/kernel/drivers/ata.c:379-388`. Fixed: the reset keeps one absolute time at which it is overdue, and every wait and check compares with that; nothing is computed from two clock reads (`test_ata_reset_is_proven_by_the_diagnostic`).
 - [x] ATA recovery tests still require a hardware counter on the supported fallback
   - P3, reconciliation pass at `eb4946e04`, `src/kernel/test/test_storage.c:1354-1355`. Fixed: the recovery tests say themselves whether a wait is measured, and the timing test expects a refusal where there is no counter.
+- [x] A reset is begun only with the time its waits can take, and a wait whose counter is given up moves to the next one
+  - P2 x 2, performance pass at `c1cc71a80`. A reset needs 4 ms left, since its two waits take 3 ms where no counter measures them (`test_ata_reset_fits_the_deadline`, shown red first).
+  - A TSC demoted during a wait ends that wait at once and the whole wait runs again on the new source (`test_timer_stall_is_measured_or_fails`, `timer_stall_us()`).
+- [x] A clock that stops for good while a reset is waited for is the clock layer's: every timed wait and sleep hangs with it, so no driver can bound it alone (Q156)
+  - P1, performance pass at `c1cc71a80`, `src/kernel/drivers/ata.c:364-373` -> XREF: `02-kernel-core/TODO-08-time-filetime-management.md` section 18 (item: "An active clock that stops after boot is noticed and replaced")
 
 ## 45. FAT32 chain trust: one repair rule and checked successors
 
