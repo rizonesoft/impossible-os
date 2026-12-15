@@ -61,7 +61,7 @@ int sleep_poll_span(uint64_t (*now)(void), uint64_t span, uint64_t reads);
 
 /* Busy-wait a minimum time a device's specification demands, and say whether
  * it was measured: 0 when at least `us` microseconds passed on a hardware
- * counter (or `us` is 0), -1 when that could not be shown (no such counter, or it stopped).
+ * counter (or `us` is 0), -1 when that could not be shown (the counter stopped, or at once when there is none).
  * A caller that gets -1 does not treat the device as having had its time.
  * Touches no device and works with interrupts off. */
 int timer_stall_us(uint32_t us);

@@ -259,9 +259,8 @@ static void ata_delay(void)
 #define ATA_SRST        0x04u
 #define ATA_SRST_US     5u
 #define ATA_SRST_OFF_US 2000u
-/* More than the two waits take at worst: each run twice when the clock moves to
- * another counter at its very end, or one that ends only once its counter is
- * given up as dead (4 ms) and is then spun without one. */
+/* More than a reset takes at worst: its 2 ms wait run twice, when the clock moves
+ * to another counter at its very end, or a counter given up as dead (4 ms). */
 #define ATA_SRST_NEED_NS 8000000ull
 static int ata_stall_us(uint32_t us)
 {
@@ -276,6 +275,9 @@ static int ata_soft_reset(void)
 {
     int rc;
 
+    /* A reset nothing can time would not be trusted, so none is started. */
+    if (ata_stall_us(1u) != 0)
+        return -1;
     outb(ATA_DEV_CTRL, ATA_SRST);
     rc = ata_stall_us(ATA_SRST_US);
     outb(ATA_DEV_CTRL, 0x00);

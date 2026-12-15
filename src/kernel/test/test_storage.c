@@ -1026,12 +1026,12 @@ static void ata_busy_port_out(uint16_t port, uint8_t val)
 }
 /* The wait of a reset, measured or not as the test says and not as the machine
  * can: only test_ata_reset_keeps_the_standard_times depends on its counters. */
-static int s_ata_stall_fails;
+static uint32_t s_ata_stall_fails;     /* a wait of this many us or more fails; 0 = none */
 static uint32_t s_ata_stalls;
 static int ata_fake_stall(uint32_t us)
 {
     s_ata_stalls++;
-    if (s_ata_stall_fails)
+    if (s_ata_stall_fails && us >= s_ata_stall_fails)
         return -1;
     (void)timer_stall_us(us);
     return 0;
@@ -1446,11 +1446,12 @@ static void test_ata_unmeasured_reset_is_not_trusted(void)
     s_ata_srst_at = s_ata_srst_off_at = s_ata_srst_read_at = 0;
     s_ata_resets = 0;
     s_ata_srst_slow = 0;
-    s_ata_stall_fails = 1;
+    s_ata_stall_fails = 5u;                         /* the counter dies with SRST held */
     s_ata_stalls = 0;
     (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 200u);
     ata_test_set_io(&io);
     first = ata_flush();
+    s_ata_stall_fails = 1u;                         /* no counter at all */
     second = ata_flush();
     read_at = s_ata_srst_read_at;
     resets = s_ata_resets;
@@ -1462,8 +1463,8 @@ static void test_ata_unmeasured_reset_is_not_trusted(void)
     TEST_ASSERT_EQ((uint64_t)(int64_t)first, (uint64_t)(int64_t)-1, "an unmeasured reset fails the flush");
     TEST_ASSERT_EQ((uint64_t)(int64_t)second, (uint64_t)(int64_t)-1, "and the next caller's");
     TEST_ASSERT_EQ(read_at, 0ull, "with no status read after either");
-    TEST_ASSERT_EQ(resets, 2u, "each having reset the channel");
-    TEST_ASSERT_EQ(stalls, 2u, "and waited no longer on one whose first wait failed");
+    TEST_ASSERT_EQ(resets, 1u, "and no reset started that nothing can time");
+    TEST_ASSERT_EQ(stalls, 3u, "nor waited on further once its first wait failed");
     TEST_ASSERT_EQ((uint64_t)(int64_t)third, 0ull, "a measured one is trusted");
 }
 

@@ -215,7 +215,6 @@ static int timer_stall_by(uint32_t src, uint32_t us)
         return timer_stall_on(stall_step_hpet, us, TIMER_STALL_DEAD_HPET);
     if (pm_timer_usable())
         return timer_stall_on(stall_step_pm, us, TIMER_STALL_DEAD_PM);
-    sleep_ms_polled((us + 999u) / 1000u);   /* the best there is, and not proof */
     return -1;
 }
 
