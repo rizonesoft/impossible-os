@@ -291,7 +291,8 @@ static void ata_soft_reset(void)
 }
 
 /* The channel was found stuck by an owner with no time left to reset it, so
- * the next one resets it before anything else. Guarded by s_ata_channel. */
+ * the next one resets it at once if it is still stuck. Guarded by
+ * s_ata_channel. */
 static uint8_t s_ata_needs_reset;
 
 /* --- Wait for BSY to clear (with timeout; the init probe only) --- */
@@ -372,8 +373,12 @@ static int ata_ready_for_command(struct ata_txn *txn)
 
     if (idle_by > now)
         idle_by = now + (idle_by - now) / 2u;
-    if (!s_ata_needs_reset && ata_channel_idle(ata_read_status, idle_by) == 0)
+    /* A channel the last owner found stuck is looked at once, not waited on. */
+    if (s_ata_needs_reset ? !(ata_read_status() & (ATA_SR_BSY | ATA_SR_DRQ))
+                          : ata_channel_idle(ata_read_status, idle_by) == 0) {
+        s_ata_needs_reset = 0;
         return ata_may_start(txn);
+    }
     if (txn->deadline != 0 &&
         uptime_ns() + ata_wait_max_ns(ATA_SRST_US) + ata_wait_max_ns(ATA_SRST_OFF_US) >= txn->deadline) {
         s_ata_needs_reset = 1;

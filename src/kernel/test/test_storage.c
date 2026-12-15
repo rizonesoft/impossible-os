@@ -1371,7 +1371,21 @@ static void test_ata_reset_fits_the_deadline(void)
     TEST_ASSERT_EQ((uint64_t)(int64_t)late, (uint64_t)(int64_t)-1, "1 ms is too little: the flush fails");
     TEST_ASSERT_EQ(late_reset, 0ull, "without starting a reset it cannot finish in time");
     TEST_ASSERT_EQ((uint64_t)(int64_t)next, 0ull, "the next flush completes");
-    TEST_ASSERT(s_ata_reads_before_srst <= 1u, "having reset the channel first, not waited on it");
+    TEST_ASSERT(s_ata_reads_before_srst <= 2u, "having looked once and reset the channel, not waited on it");
+
+    /* The device finishes by itself between the two callers. */
+    s_ata_srst_at = s_ata_srst_off_at = s_ata_srst_read_at = 0;
+    (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 1u);
+    ata_test_set_io(&io);
+    late = ata_flush();
+    s_ata_srst_off_at = 1u;                         /* the fake reads idle from here on */
+    (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 200u);
+    next = ata_flush();
+    ata_test_set_io((const struct ata_test_io *)0);
+    (void)ata_test_channel(was_present, ATA_TEST_SKEW_NONE, 5000u);
+    TEST_ASSERT_EQ((uint64_t)(int64_t)late, (uint64_t)(int64_t)-1, "a flush with no time for a reset fails");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)next, 0ull, "the next one completes");
+    TEST_ASSERT_EQ(s_ata_srst_at, 0ull, "and does not reset a channel that became idle");
 }
 
 /* A device that raises DRQ while it is still busy, then fails the command. */
