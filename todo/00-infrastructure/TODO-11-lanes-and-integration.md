@@ -80,7 +80,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  58   |   §58   | Review follow-up: Receipt binding and worker handoff: transcript, lock and manifest fixes -- 3 left at the review cap                      | §22                                       |  [ ]   |
 | ⭐  |  59   |   §59   | Review follow-up: Integration check scope: path equivalence, stalled checks and guest locks -- 3 left when its review chain stopped        | §23                                       |  [ ]   |
 | ⭐  |  60   |   §60   | Review follow-up: Shadow report: bounded line alignment -- 3 left when its review chain stopped                                            | §31                                       |  [ ]   |
-| ⭐  |  61   |   §61   | Three interchangeable lanes: the lane system without the integrator                                                                        | none                                      |  [ ]   |
+| ⭐  |  61   |   §61   | The lane system is removed: main builds everything                                                                                         | none                                      |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -3255,59 +3255,24 @@ Section 31 (Shadow report: bounded line alignment) stopped its review chain (the
 
 ---
 
-## 61. Three interchangeable lanes: the lane system without the integrator
+## 61. The lane system is removed: main builds everything
 
 > **Spawned-by:** root
-> **User impact:** today the lane machinery (integrator, helper lanes, temporary lanes, the mechanics session) takes more effort than the product work it carries; this section leaves main plus up to three plain worker lanes.
+> **User impact:** main builds faster with nothing interrupting it, and the lane machinery stops costing sessions, reviews and landings.
 
-Operator decision 2026-12-14 (`todo/answers.md` Q153). Design: [three interchangeable lanes](../../docs/specs/2026-12-14-three-lane-simplification-design.md). Built by a dedicated Claude session in its own worktree while main keeps landing handoffs.
+Operator decision 2026-12-16 (`todo/answers.md` Q160), superseding the three interchangeable lanes of 2026-12-14 (Q153). Built by the operator's own session in `../impossible-os-lane-17`, beside the run. Kept: the SDK, Brand and Fonts sessions, the watcher, smart mechanics, the push lock, and hands-on Claude, Codex and Agy terminals.
 
-- [x] `todo/lane-test-plan.md` is removed; its open integrator sections are closed Deferred citing this section
-- [x] `todo/weekend-plan.md` becomes the worker-hosts plan: TODO-14 sections 2 to 7, lanes 1 to 3 on bosun-srv, no integrator rows
-  - Starts once the three-lane system has proven itself: 10 handoffs from lanes 1 to 3 landed by main with nothing lost
-  - No handoff integrating for more than 4 hours, no lane-machinery fix needed in that stretch, two lanes run side by side
-- [ ] Parked work is kept: no reset, recreate, delete or reuse of `lane/lane-1` to `lane/lane-5`, the `lane5/*` branches, their worktrees, or the primary tree's two stashes
-  - Watcher, 2026-12-14: lane-1 55 commits (TODO-27 section 9), lane-2 55 (TODO-07 section 5), lane-3 16, lane-4 23, lane-5 17, none on origin/main
-  - A new lane-1 to lane-3 starts from a fresh branch only once the old branch's work is on origin/main, or keeps the old one renamed (`parked/lane-N`)
-  - Also unlanded on 2026-12-15 (`git cherry`): lane-6 2 patches, lane-7 1, lane-13 21, lane-14 28; lane-4's 23 commits are all on main by patch
-  - A lane start refuses a checkout whose branch holds commits not on origin/main by patch, instead of reusing it
-- [ ] Drain: every pending handoff landed by main; lanes 10 to 14 stopped with nothing unlanded on origin/main
-- [ ] Before lane 3 starts everything is on main with nothing outstanding, then every old branch and worktree is cleaned up (watcher, operator direction 2026-12-15 00:20)
-  - Each branch and stash is decided with evidence: on main in substance (delete), superseded by a named main commit (delete), or outstanding (a landing request to main)
-  - Main lands outstanding work in the order lane-1, lane-2, lane-3, then the rest; nothing outstanding is deleted until its work is on origin/main
-  - Worktrees kept: OS (main), impossible-os-lane-17, impossible-os-lane-14 until lane 3 takes over; `gh-pages` is never touched
-  - The uncommitted bosun-srv provisioning work (`~/backups/impossible-os-codex-uncommitted-20261215.patch`) is committed with the worker-hosts plan, not dropped
-- [ ] Inventory every file, test, hook, doc, skill, roadmap section and map entry naming the integrator, helpers, lanes 4 to 14 or the mechanics session
-- [x] The push lock leaves the integrator first: `scripts/push_lock.py`, same lock file, every caller switched
-- [ ] Remove the scripted integrator (integrate.py, serve, shadow, culprit judge, integration read) with its tests and docs
-  - First no new integrator daemon starts with the runner; the running one is stopped and its attempts reconciled; then the script goes
-- [ ] Remove the helper-lane machinery (lanes 4 to 8, piles, admission, scripts/lane5) with its tests and docs
-- [ ] Remove the temporary lanes 11 to 14 and the lane 10 mechanics session (launcher, shortcut, brief, lane test plan)
-- [ ] The lane map holds main and lane-1 to lane-3 only, each naming its engine and model; lane.sh refuses a fourth live worker
-  - The map shrinks first, while the old parser still accepts it; the helper and temporary parsing goes after, so check-staged never meets a HEAD map it refuses
-  - A pin is optional on lane-1 to lane-3: focus-plan phases, TODO files, or one exact section; overlap refused across lanes
-- [ ] Roadmap sections for removed machinery are closed Deferred with this section as the reason; CLAUDE.md and skills describe the three-lane system
-- [ ] The manual lanes 17, 18 and 19 become lanes 4 (Claude), 5 (Codex) and 6 (Gemini): map, launchers, shortcuts and the watcher registry together
-  - Their claims are released before the switch; their worktrees are `../impossible-os-manual-4` to `-6`, never the parked `../impossible-os-lane-4` to `-6`
-  - The bus takes a manual lane as a message sender
-- [ ] Numbers exist only for lanes 1 to 3 (workers) and 4 to 6 (manual Claude, Codex, Gemini) (operator, 2026-12-15)
-  - The watcher (9), the mechanics session (10), the SDK campaign (15) and the Brand campaign (16) lose their numbers in `scripts/lane_registry.py`, `.conclave/registry.toml` and shortcut names
-  - `steer.sh` and the watcher digest address them by name; the "Impossible OS - Watcher" shortcut stays exactly as it is
-- [ ] The Windows desktop shortcuts follow the three-lane system, through `scripts/lane-desktop.sh`, never by hand; its installer removes shortcuts it no longer generates
-  - Go: Lane 4 Kernel helper, 5 Review debt helper, 6 Drivers helper, 7 Docs helper, 8 Inventory helper, 10 Mechanics (Neon), 11 to 13 Focus, 14
-  - Renamed: Lane 1 to 3 Gemini campaign become Impossible OS Lane 1 to 3 (engine from the map); Lane 17 to 19 Manual become Lane 4 to 6 Manual (Claude, Codex, Gemini)
-  - Kept: Orchestrator (Claude), Watcher, Watch run, Stop run, GitHub, the three Boot shortcuts, Impossible, every SDK and Brand shortcut
-  - Done last with the manual renumbering; the Lane 14 shortcut goes only once lane 3 has replaced it
-- [ ] Clean up: every removed lane's worktree, branch and desktop shortcut is deleted only after its branch has nothing unlanded on origin/main and its worktree no uncommitted work
-- [ ] Restart lane-3 pinned to focus-plan phases 4 to 7 and confirm one handoff lands through main
+- [x] The scripted integrator, the helper lanes and the map entries of lanes 4 to 12 are gone; the push lock stands alone (`scripts/push_lock.py`)
+- [x] The parked work is dropped and its three sections are built fresh in their planned places; the focus plan is pinned whole, then the main plan follows
+- [x] Every `lane/*` and `lane5/*` branch and worktree is deleted; copies in `~/backups/impossible-os-lane-branches-20261216.bundle`
+- [x] `run-desktop.sh terminal <claude|codex|agy>` opens a hands-on session in its own worktree; no desktop icon carries a number
+- [ ] The manual lane 17 to 19 shortcuts are replaced by the three terminals once the primary tree holds the launcher
+- [ ] What the kept parts share leaves `scripts/lanes.py` for a small module of its own: bounded record reads, the run identity, the flock and the push lock's directory
+- [ ] The run starts, stops, beats and recovers with no lane map, lane bus or lane record (`run-common.sh`, `run.sh`, `heartbeat.sh`, the triage oracle)
+- [ ] Commits, pushes and reviews are judged with no lane identity (`.githooks/`, `.claude/hooks/`, `codex-dispatch.sh`, `review_spawn.py`, `imports.py`, `brand_contract.py`, lint)
+- [ ] The watcher names its targets (main, sdk, brand, fonts, the terminals) instead of numbering them
+- [ ] The lane code goes: `lanes.py`, `lane_bus.py`, `lane.sh`, `lane-desktop.sh`, `lane_registry.py`, `lane5/`, `mechanics/`, the lane map and registry, their hooks, tests, prompts and docs
+- [ ] `CLAUDE.md`, the skills and the docs describe one run; the open sections of this file are closed Deferred citing this one, and the worker-hosts plan keeps only what runs suites
+- [ ] The last stash (`lane5` timer fixes, in the backup) and `../impossible-os-lane-17` go when the run is next stopped
 
-- [ ] Drain helper workers before removing their identities
-  - P2, plan pass at `e6630220d`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:3274`
-  - Recommendation: Stop and disarm every removed worker before shrinking the map. Reconcile its claims, outstanding handoffs and lifecycle records under the existing locks, preserving parked branches. Verify no old helper reservation remains before reusing its number.
-- [ ] The unlanded-commit refusal also blocks legitimate recovery
-  - P2, plan pass at `e6630220d`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:3273`
-  - Recommendation: Distinguish fresh checkout admission from verified continuation of an existing claim or fix request. Bind continuation to the recorded repository, worktree, branch and claim, and test a crash after the first local commit alongside rejection of an unrelated parked branch.
-- [ ] The map-first commit breaks the shipped registry contract
-  - P2, plan pass at `e6630220d`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:3281-3282`
-  - Recommendation: Migrate registry number requirements, retired-number handling and shipped-registry tests alongside the map shrink. Preserve valid watcher snapshots through the intermediate topology and update the corresponding requirements again when mechanics and manual identities change.
-
+**Test checkpoint:** the runner suites and `scripts/test-ai-system.sh` pass; `git grep` finds no lane code outside git history, specs and closed sections; a run started from a fresh shell builds and ships a section.

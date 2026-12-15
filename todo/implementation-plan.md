@@ -641,7 +641,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D00 T11 §58` | Review follow-up: Receipt binding and worker handoff: transcript, lock and manifest fixes            | none       |     7 |
 | [ ]  | `D00 T11 §59` | Review follow-up: Integration check scope: path equivalence, stalled checks and guest locks          | none       |     3 |
 | [ ]  | `D00 T11 §60` | Review follow-up: Shadow report: bounded line alignment                                              | none       |     3 |
-| [ ]  | `D00 T11 §61` | Three interchangeable lanes: the lane system without the integrator                                  | none       |    20 |
+| [ ]  | `D00 T11 §61` | The lane system is removed: main builds everything                                                   | none       |    12 |
 | [x]  | `D00 T12 §4`  | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated                 | none       |     4 |
 | [x]  | `D00 T14 §8`  | The integrator trial and its rollout                                                                 | none       |    11 |
 | [x]  | `D00 T14 §9`  | The integrator reads each batch before it lands                                                      | none       |     5 |

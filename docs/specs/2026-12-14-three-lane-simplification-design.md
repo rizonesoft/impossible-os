@@ -1,6 +1,6 @@
 # Three interchangeable lanes: simplifying the lane system (2026-12-14)
 
-Operator decision, 2026-12-14, `todo/answers.md` Q153. Built by [section 61 of the lanes roadmap](../../todo/00-infrastructure/TODO-11-lanes-and-integration.md#61-three-interchangeable-lanes-the-lane-system-without-the-integrator).
+Operator decision, 2026-12-14, `todo/answers.md` Q153. Built by [section 61 of the lanes roadmap](../../todo/00-infrastructure/TODO-11-lanes-and-integration.md#61-the-lane-system-is-removed-main-builds-everything).
 
 ## Why
 
