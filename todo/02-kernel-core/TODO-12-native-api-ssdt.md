@@ -2525,32 +2525,32 @@ The performance half of section 44: each item names the redundant FAT lookup or 
 
 > **Spawned-by:** section 44 (review)
 
-> **User impact:** Recovery can publish FOUND before its allocation is durable, and the other findings below, stay in the shipped code until this section lands.
+> **User impact:** nothing today: the six findings below are fixed in the tree, the faulty recovery among them removed, and this section is the review of those fixes.
 
 Section 44 (Review follow-up 3: Native signatures of the file services) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 
 - [x] Recovery can publish FOUND before its allocation is durable
-  - Fixed at `5df181b4a`: the recovery is removed, lost chains stay allocated, Q151; rebuilt in section 45
+  - Fixed at `a0b8f5afc`: the recovery is removed, lost chains stay allocated, Q151; rebuilt in section 45
   - P1, round pass at `95dcb0ab8`, `src/kernel/fs/fat32/fat32_fsck.c:747-769`
   - Recommendation: Make the recovery directory allocation and initialization durable before publishing its parent entry. Apply the same ordering to directory extensions and repaired chain links. Inject a primary FAT write failure, discard the volume instance and verify a fresh mount can recover the original data.
 - [x] A transient FAT read failure destroys the original recovery chain order
-  - Fixed at `5df181b4a`: no recovery rewrites a chain; `test_fat32_fsck_keeps_lost_chains`
+  - Fixed at `a0b8f5afc`: no recovery rewrites a chain; `test_fat32_fsck_keeps_lost_chains`
   - P1, round pass at `95dcb0ab8`, `src/kernel/fs/fat32/fat32_fsck.c:726-735`
   - Recommendation: Distinguish a failed chain read from a completed traversal and stop salvage before the cycle pass whenever a chain is incomplete. Preserve the repair marker and test a transient reread failure on a nonmonotonic chain across remount.
 - [x] An absent ATA device still satisfies command completion
-  - Fixed at `5df181b4a`: done needs DRDY; zero-status cases in `test_ata_command_result_reads_errors`
+  - Fixed at `a0b8f5afc`: done needs DRDY; zero-status cases in `test_ata_command_result_reads_errors`
   - P1, round pass at `95dcb0ab8`, `src/kernel/drivers/ata.c:141-148`
   - Recommendation: Reject an absent-device status before accepting completion. Add status-sequence assertions for zero immediately and zero following BSY or DRQ.
 - [x] A timed-out ATA data phase is handed to the next transaction
-  - Fixed at `5df181b4a`: `ata_channel_idle`, one SRST, then refusal
+  - Fixed at `a0b8f5afc`: `ata_channel_idle`, one SRST, then refusal
   - P2, round pass at `95dcb0ab8`, `src/kernel/drivers/ata.c:429-447`
   - Recommendation: Require an idle channel before programming another command and put a timed-out transaction through bounded recovery or mark the channel unavailable. Assert that a second transaction cannot program registers while the previous DRQ remains asserted.
 - [x] Incomplete recovery still reports a clean filesystem to callers
-  - Fixed at `5df181b4a`: there is no recovery to be incomplete; a kept chain is reported
+  - Fixed at `a0b8f5afc`: there is no recovery to be incomplete; since `ad813b4d9` a volume with kept chains is also not marked clean
   - P2, round pass at `95dcb0ab8`, `src/kernel/fs/fat32/fat32_fsck.c:919-924`
   - Recommendation: Propagate a distinct incomplete-recovery result through fsck and mount, retain the dirty indication, and report outstanding recovery accurately while allowing the intended degraded mount. Assert the public dirty result and actual remount behavior.
 - [x] Recovery repeatedly rescans the entire growing directory
-  - Fixed at `5df181b4a`: removed; the append cursor is in section 45's recovery item
+  - Fixed at `a0b8f5afc`: removed; the append cursor is in section 45's recovery item
   - P2, round pass at `95dcb0ab8`, `src/kernel/fs/fat32/fat32_write.c:123-135`
   - Recommendation: Use a recovery-specific append cursor for the newly created directory and its monotonically generated short names. Retain checked allocation and publication ordering. Add a many-orphan fixture with a device-read bound proportional to the recovered entries.
 
