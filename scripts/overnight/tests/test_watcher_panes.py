@@ -267,7 +267,7 @@ def test_the_status_rows_show_every_number_with_no_live_writer(tmp_path, monkeyp
     monkeypatch.setattr(panes.lanes, "read_life", lambda ln: ({}, False))
     rows = {r[0]: r for r in panes.status_rows(root)}
     assert set(rows) >= {"main", *map(str, range(1, 17))}
-    assert rows["11"][3] == "retired" and rows["4"][3] == "missing" and rows["9"][3] == "missing"
+    assert rows["11"][3] == "retired" and rows["4"][3] == "retired" and rows["9"][3] == "missing"
     assert rows["15"][1] == "sdk" and rows["15"][3].startswith(("stopped", "unresolved"))
 
 
@@ -339,6 +339,9 @@ def test_the_main_engine_is_the_one_the_run_was_started_with(tmp_path):
 
 
 def test_status_keeps_a_missing_row_beside_a_surviving_writer(tmp_path, monkeypatch):
+    # Number 4 stands in for a number the lane map must define (the shipped rule requires only 1 to 3, which the
+    # fixture map has): its lane is gone while a registered session still holds the number.
+    monkeypatch.setattr(panes.lane_registry, "REQUIRED_IN_MAP", (1, 2, 3, 4))
     root = _registry_root(tmp_path, [{"number": 4, "name": "lane-4-codex", "kind": "session", "engine": "codex",
                                       "repository": "../c", "session": "s4"}])
     monkeypatch.setattr(panes.lanes, "read_life", lambda ln: ({}, False))

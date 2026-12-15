@@ -11,10 +11,8 @@
 #   in linked worktrees on separate branches (`lane/lane-1`, `lane/lane-2`, `lane/lane-3`).
 #   They coordinate directly via scripts/lane_bus.py and enforce dynamic path leases via
 #   `$XDG_STATE_HOME/impossible-os/lanes/<lane>.json`.
-# - lane-4 to lane-8 are optional helper lanes (helper = true; docs/specs/2026-12-02-helper-lanes-design.md, operator
-#   2026-12-02): same engine and model, each started by hand (`lane.sh start lane-N`; `start all` starts only main and
-#   lanes 1 to 3). A helper never takes a plan row: it works its pile (the sections its rules name, which lanes 1 to 3
-#   stop claiming while it is live), then any other helper's pile. It claims only while [helpers] admits it.
+# - The helper lanes 4 to 8 and the temporary lanes 11 and 12 were removed by the three-lane system (operator
+#   2026-12-14, todo/answers.md Q153); lanes 13 and 14 leave once they are stopped and lane 3 has taken over.
 # - paths: static reservations (empty for dynamic workers, whose active `leased_paths`
 #   in `<lane>.json` hold only the files/dirs of their current section).
 # - worktree: relative to the primary tree.
@@ -125,130 +123,10 @@ affinity = [
 ]
 limits = { memory = "6G", cpu = "200%" }
 
-# Helper admission: a helper claims only while main has at most max_queue handoffs waiting to land and the host has
-# at least min_free_gib GiB of memory available.
-[helpers]
-max_queue = 3
-min_free_gib = 3
-
-# Kernel upkeep (helper).
-[lane.lane-4]
-engine = "agy"
-model = "gemini-4-neon-medium"
-effort = "medium"
-worktree = "../impossible-os-lane-4"
-paths = []
-output = "commits"
-role = "worker"
-branch = "lane/lane-4"
-helper = true
-pile = ["spawned-by:01-boot-platform", "spawned-by:02-kernel-core", "spawned-by:03-memory-concurrency"]
-limits = { memory = "6G", cpu = "200%" }
-
-# Review debt first (helper; operator 2026-12-12, todo/answers.md Q143). On Gemini since 2026-12-13: OpenAI's filter kept refusing Codex turns (operator).
-# Switch engine on one line: "codex" while Codex has quota, "agy" (Gemini) otherwise.
-[lane.lane-5]
-engine = "agy"
-models = { agy = "gemini-4-neon-medium", codex = "gpt-6.3-astra" }
-effort = "medium"
-worktree = "../impossible-os-lane-5"
-paths = []
-output = "commits"
-role = "worker"
-branch = "lane/lane-5"
-helper = true
-pile = ["spawned-by:*"]
-limits = { memory = "6G", cpu = "200%" }
-
-# Drivers and storage upkeep (helper).
-[lane.lane-6]
-engine = "agy"
-model = "gemini-4-neon-medium"
-effort = "medium"
-worktree = "../impossible-os-lane-6"
-paths = []
-output = "commits"
-role = "worker"
-branch = "lane/lane-6"
-helper = true
-pile = ["spawned-by:04-drivers-hardware", "spawned-by:05-storage-filesystems"]
-limits = { memory = "6G", cpu = "200%" }
-
-# Docs and site (helper).
-[lane.lane-7]
-engine = "agy"
-model = "gemini-4-neon-medium"
-effort = "medium"
-worktree = "../impossible-os-lane-7"
-paths = []
-output = "commits"
-role = "worker"
-branch = "lane/lane-7"
-helper = true
-pile = ["file:todo/00-infrastructure/TODO-10-documentation-site.md"]
-limits = { memory = "6G", cpu = "200%" }
-
-# Win11 parity inventory (helper).
-[lane.lane-8]
-engine = "agy"
-model = "gemini-4-neon-medium"
-effort = "medium"
-worktree = "../impossible-os-lane-8"
-paths = []
-output = "commits"
-role = "worker"
-branch = "lane/lane-8"
-helper = true
-pile = ["file:todo/08-graphics-ui/TODO-17-win11-parity-inventory.md"]
-limits = { memory = "6G", cpu = "200%" }
-
 # Temporary focus-plan lanes (temporary = true; operator 2026-12-12, todo/answers.md Q141): agy
 # workers like lanes 1 to 3, each started by hand and strictly pinned to focus-plan rows (a `pin` of "phase <N>",
 # narrowed by "todo/<NN-domain>/TODO-<NN>" files). A pinned lane claims only its pin and waits when none of it is
 # ready; while it is live no other worker takes its pinned rows. Removed with `lane.sh retire lane-11 lane-12 lane-13 lane-14`.
-# Phase 3 kernel: scheduler, SMP, APIC and time.
-[lane.lane-11]
-engine = "agy"
-model = "gemini-4-neon-medium"
-effort = "medium"
-worktree = "../impossible-os-lane-11"
-paths = []
-output = "commits"
-role = "worker"
-branch = "lane/lane-11"
-temporary = true
-pin = [
-    "phase 3",
-    "todo/03-memory-concurrency/TODO-06",
-    "todo/03-memory-concurrency/TODO-07",
-    "todo/02-kernel-core/TODO-08",
-    "todo/04-drivers-hardware/TODO-02",
-]
-limits = { memory = "6G", cpu = "200%" }
-
-# Phase 3 desktop: input, window manager, terminal and release QA; then Phase 7, the desktop in the picture
-# (operator 2026-12-13).
-[lane.lane-12]
-engine = "agy"
-model = "gemini-4-neon-medium"
-effort = "medium"
-worktree = "../impossible-os-lane-12"
-paths = []
-output = "commits"
-role = "worker"
-branch = "lane/lane-12"
-temporary = true
-# Phase 7 is lane 14's while lanes 11 to 13 are down for the Gemini usage reset (operator, 2026-12-14); it moves back
-# here, with its files, when lane 12 restarts.
-pin = [
-    "phase 3",
-    "todo/06-desktop-foundation/TODO-03",
-    "todo/08-graphics-ui/TODO-08",
-    "todo/09-desktop-shell/TODO-08",
-    "todo/15-installer-release/TODO-04",
-]
-limits = { memory = "6G", cpu = "200%" }
-
 # Phase 8: memory faster than Windows and Linux.
 [lane.lane-13]
 engine = "agy"

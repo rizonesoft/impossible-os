@@ -34,20 +34,21 @@ def test_the_shipped_registry_lists_every_number_and_none_is_missing():
     assert [r["number"] for r in rows] == list(range(1, 20))
     assert not [r["number"] for r in rows if r["state"] == "missing"]
     names = {w["name"] for r in rows for w in r["writers"]}
-    assert {"watcher", "mechanics", "sdk", "brand", "lane-17", "lane-18", "lane-19"} <= names
-    assert "lane-5-codex" not in names
-    assert [(w["kind"], w["name"]) for w in rows[4]["writers"]] == [("lane", "lane-5")]
-    assert rows[4]["writers"][0]["engine"] in ("agy", "codex")
+    assert {"watcher", "sdk", "brand", "lane-17", "lane-18", "lane-19"} <= names
+    assert "mechanics" not in names and "lane-5-codex" not in names
+    # The three worker lanes are in the lane map; the numbers the three-lane system removed read as retired.
+    assert [[w["kind"] for w in rows[n - 1]["writers"]] for n in (1, 2, 3)] == [["lane"], ["lane"], ["lane"]]
+    assert all(rows[n - 1]["state"] == "retired" and not rows[n - 1]["writers"] for n in (4, 5, 6, 7, 8, 10, 11, 12))
     # Manual operator lanes 17 (Claude), 18 (Codex), 19 (Gemini).
     assert [(rows[n - 1]["writers"][0]["kind"], rows[n - 1]["writers"][0]["engine"]) for n in (17, 18, 19)] == [
         ("manual", "claude"), ("manual", "codex"), ("manual", "agy"),
     ]
-    # Lane 14: a mapped lane (agy or codex), or retired with no writer at all.
+    # Lane 14: a mapped lane (agy or codex) until lane 3 takes over, or retired with no writer at all.
     lane14 = [(w["kind"], w["engine"]) for w in rows[13]["writers"] if w["kind"] == "lane"]
     assert (len(lane14) == 1 and lane14[0][0] == "lane" and lane14[0][1] in ("agy", "codex")) or (
         rows[13]["state"] == "retired" and not lane14
     )
-    assert reg.number_of(SCRIPTS.parent, "mechanics") == 10 and reg.number_of(SCRIPTS.parent, "brand") == 16
+    assert reg.number_of(SCRIPTS.parent, "mechanics") is None and reg.number_of(SCRIPTS.parent, "brand") == 16
     assert reg.number_of(SCRIPTS.parent, "lane-17") == 17 and reg.number_of(SCRIPTS.parent, "lane-19") == 19
 
 

@@ -34,10 +34,12 @@ NUMBERS = range(1, 20)
 # Fixed engine per manual lane number (17 = Claude, 18 = Codex, 19 = Gemini/agy).
 MANUAL_ENGINES = {17: "claude", 18: "codex", 19: "agy"}
 MANUAL_NUMBERS = tuple(sorted(MANUAL_ENGINES))
-# Numbers that must always have a definition: the permanent lane-system lanes in the lane map, the watcher, the
-# mechanics session, the two campaigns, and the three manual operator lanes in the registry. 11 to 14 are temporary.
-REQUIRED_IN_MAP = tuple(range(1, 9))
-REQUIRED_IN_REGISTRY = (9, 10, 15, 16, 17, 18, 19)
+# Numbers that must always have a definition: the three worker lanes in the lane map, the watcher, the two
+# campaigns and the three manual operator lanes in the registry. The numbers the three-lane system removed (helpers 4 to
+# 8, the mechanics session 10, the temporary lanes 11 to 14) read as retired, never missing.
+REQUIRED_IN_MAP = (1, 2, 3)
+REQUIRED_IN_REGISTRY = (9, 15, 16, 17, 18, 19)
+RETIRED_NUMBERS = (4, 5, 6, 7, 8, 10, 11, 12, 13, 14)
 ENGINES = ("claude", "codex", "agy")
 REGISTRY_MAX = 64 * 1024
 NAME_RE = re.compile(r"[a-z][a-z0-9-]{0,63}")
@@ -167,8 +169,8 @@ def rows(root: pathlib.Path) -> list[dict]:
             state = "missing"                        # a permanent number lost its definition, whatever else it holds
         elif writers:
             state = "defined"
-        elif name in lanes.TEMP_LANE_NAMES:
-            state = "retired"                        # a temporary lane retired with lane.sh retire
+        elif n in RETIRED_NUMBERS:
+            state = "retired"                        # a number the three-lane system removed
         else:
             state = "missing"
         out.append({"number": n, "state": state, "writers": writers})

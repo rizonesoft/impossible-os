@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import json
+import tomllib
 import os
 import shutil
 import shlex
@@ -380,24 +381,15 @@ def write_astra_receipts(
 def test_repo_lanes_toml_validates_claude_main_and_three_agy_workers():
     lane_map = lanes.working_map(REPO)
     temporary = {n for n in lane_map["lanes"] if n in lanes.TEMP_LANES}
-    # The temporary focus-plan lanes come and go (lane.sh retire removes them), so any subset is shipped.
-    assert set(lane_map["lanes"]) - temporary == {"main", *(f"lane-{n}" for n in range(1, 9))}
+    # The three-lane system (Q153): main and lanes 1 to 3, plus the temporary lanes still being drained.
+    assert set(lane_map["lanes"]) - temporary == {"main", "lane-1", "lane-2", "lane-3"}
     for name in temporary:
         cfg = lane_map["lanes"][name]
         assert cfg["temporary"] is True and cfg["role"] == "worker" and cfg["branch"] == f"lane/{name}"
-        # Lanes 11 to 13 write with Gemini 4 Neon; lane 14 with Codex on Astra (Q141). Both at medium effort.
         want = {"agy": "gemini-4-neon-medium", "codex": "gpt-6.3-astra"}[cfg.get("engine", "agy")]
         assert cfg["model"] == want and cfg["effort"] == "medium", (name, cfg)
         assert any(r.startswith("phase ") for r in cfg["pin"]) and "affinity" not in cfg
-    assert lane_map["helpers"] == {"max_queue": 3, "min_free_gib": 3}
-    for n in range(4, 9):                           # the optional helper lanes (operator 2026-12-02)
-        cfg = lane_map["lanes"][f"lane-{n}"]
-        assert cfg["helper"] is True and cfg["pile"] and cfg["role"] == "worker"
-        if n == 5:
-            assert cfg["models"] == {"agy": "gemini-4-neon-medium", "codex": "gpt-6.3-astra"}
-            assert cfg["model"] == cfg["models"][cfg["engine"]] and cfg["effort"] == "medium"
-        else:
-            assert cfg["model"] == "gemini-4-neon-medium" and cfg["effort"] == "medium"
+    assert "helpers" not in tomllib.loads((REPO / ".conclave/lanes.toml").read_text())   # helper admission is gone
     assert lanes.CORE_LANES == ("main", "lane-1", "lane-2", "lane-3")   # `start all` never starts a helper
     assert lane_map["lanes"]["main"]["role"] == "orchestrator"
     assert lane_map["lanes"]["main"]["branch"] == "main"
