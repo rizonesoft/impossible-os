@@ -205,6 +205,13 @@ Create the canonical semantic tree that turns windows and controls into accessib
   - P2, reconciliation pass at `dc74a513b`, `src/desktop/ui_access_tree.c:2107-2118`
   - Resolution: `ui_access_read_text_range()` inline fallback now rejects nodes with `UI_STATE_UNAVAILABLE` (`UI_ACCESS_ERR_NOT_FOUND`); extended transient-failure test in `test_ui_access.c` to verify rejection during failure and fresh text after recovery.
 
+- [x] [plan] Pool exhaustion preserves focus on a background window indefinitely
+  - P2, plan pass at `1a3e6cbbc`, `todo/08-graphics-ui/TODO-07-ui-accessibility-automation-ime.md:149-151`
+  - Resolution: Custom nodes have a limit of their own (895 of 1984) and `src/desktop/ui_access_tree.c` asserts at compile time that every window, control and text surface fits beside a full set of them. The churn test in `src/kernel/test/test_ui_access.c` fills the limit, then checks that a newly focused window is published and focused before any custom node is released.
+- [x] [plan] The checkpoint omits the cost of IRQ-disabled publication under terminal load
+  - P3, plan pass at `1a3e6cbbc`, `todo/08-graphics-ui/TODO-07-ui-accessibility-automation-ime.md:70`
+  - Resolution: Publishing is now a pointer swap between two trees, slots are handed out lowest first, and a refresh clones used slots only, so the work with interrupts disabled follows what the tree holds instead of its capacity. The same test runs 200 window refreshes and checks that the slots stay packed.
+
 ## 2. Provider/Query API, Focus/Hit-Test Lookup, and Accessibility Events
 
 Add the programmatic API that lets screen readers, automation tools, and Win32k consumers query and react to the semantic tree.

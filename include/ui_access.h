@@ -18,7 +18,10 @@
 
 /* ---- Limits ---- */
 
-#define UI_ACCESS_MAX_NODES          1280u
+#define UI_ACCESS_MAX_NODES          1984u
+/* Custom nodes have a limit of their own, so they can never crowd out a window, a control
+ * or a text surface (ui_access_tree.c asserts the sum). */
+#define UI_ACCESS_MAX_CUSTOM_NODES   895u
 #define UI_ACCESS_MAX_TEXT_PROVIDERS 32u
 #define UI_ACCESS_NAME_MAX           128u
 #define UI_ACCESS_DESC_MAX           128u
@@ -263,6 +266,8 @@ int  ui_access_ready(void);
 #ifdef KERNEL_TESTS
 void ui_access_test_reset(void);
 uint32_t ui_access_test_provider_waiter_count(int32_t window_handle);
+/* One past the highest node slot in use: what a window refresh copies. */
+uint32_t ui_access_test_slot_span(void);
 #endif
 
 /* ---- Tree rebuild & synchronization ---- */

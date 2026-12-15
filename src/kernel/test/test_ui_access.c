@@ -1723,77 +1723,74 @@ static void test_uia_custom_subtrees_churn_and_rollback(void)
         ui_access_rebuild_tree();
     }
 
-    /* Pool-exhaustion rollback: fill pool to UI_ACCESS_MAX_NODES, capture representative
-     * IDs and root child order, add another window, verify BOTH full and distinct-target
-     * partial rebuilds abort cleanly preserving rev/focus/count/identities/children,
-     * then free 1 node and verify distinct-target partial retry advances rev. */
+    /* Custom nodes have their own limit, so a full set of them never keeps a window off the
+     * tree: a window that takes focus is published and focused by the very next refresh,
+     * before any custom node is released. */
     {
         ui_node_id_t first_filler = 0;
-        ui_node_id_t root_kids_before[4];
-        ui_node_id_t root_kids_after[4];
-        uint32_t rk_cnt_before = 0u, rk_cnt_after = 0u;
-        uint32_t rev_before, rev_after_remove;
-        uint32_t cnt_before;
-        ui_node_id_t foc_before;
-        int w_extra;
+        ui_node_id_t extra_id, refused = 0;
+        uint32_t filled = 0u;
+        uint32_t rev_before, cnt_before;
+        int w_extra, w_more;
 
-        memset(root_kids_before, 0, sizeof(root_kids_before));
-        memset(root_kids_after, 0, sizeof(root_kids_after));
-
-        for (i = 0; ui_access_get_node_count() < UI_ACCESS_MAX_NODES && i < UI_ACCESS_MAX_NODES; i++) {
+        memset(&d, 0, sizeof(d));
+        d.parent_id = UI_NODE_ID_ROOT;
+        d.owner_kind = UI_OWNER_CUSTOM;
+        d.window_handle = -1;
+        d.item_gen = 1u;
+        d.role = UI_ROLE_LIST_ITEM;
+        d.states = UI_STATE_VISIBLE | UI_STATE_ENABLED;
+        d.name = "Filler";
+        for (i = 0; i <= UI_ACCESS_MAX_CUSTOM_NODES; i++) {
             ui_node_id_t fid = 0;
-            memset(&d, 0, sizeof(d));
-            d.parent_id = UI_NODE_ID_ROOT;
-            d.owner_kind = UI_OWNER_CUSTOM;
-            d.window_handle = -1;
             d.item_id = (int32_t)(50000u + i);
-            d.item_gen = 1u;
-            d.role = UI_ROLE_LIST_ITEM;
-            d.states = UI_STATE_VISIBLE | UI_STATE_ENABLED;
-            d.name = "Filler";
-            if (ui_access_upsert_node(&d, &fid) == UI_ACCESS_OK && first_filler == 0)
+            if (ui_access_upsert_node(&d, &fid) != UI_ACCESS_OK)
+                break;
+            if (first_filler == 0)
                 first_filler = fid;
+            filled++;
         }
-        TEST_ASSERT_EQ(ui_access_get_node_count(), UI_ACCESS_MAX_NODES, "pool filled to capacity");
+        TEST_ASSERT(filled > 0u && filled <= UI_ACCESS_MAX_CUSTOM_NODES, "custom limit reached");
+        TEST_ASSERT_EQ(ui_access_upsert_node(&d, &refused), UI_ACCESS_ERR_NO_SPACE,
+                       "custom node past the limit refused");
+        TEST_ASSERT(ui_access_get_node_count() < UI_ACCESS_MAX_NODES,
+                    "custom limit leaves room for windows");
 
+        /* Partial refresh of another window publishes the newly focused one */
         rev_before = ui_access_get_tree_revision();
         cnt_before = ui_access_get_node_count();
-        foc_before = ui_access_get_focused_node_id();
-        TEST_ASSERT_EQ(ui_access_get_children_ids(UI_NODE_ID_ROOT, root_kids_before, 4u, &rk_cnt_before),
-                       UI_ACCESS_OK, "capture root children before exhaustion");
         w_extra = wm_test_create_window_ex("Overflow", 80, 80, 120, 90, WM_DEFAULT_FLAGS);
-        TEST_ASSERT(w_extra >= 0, "create overflow window");
+        TEST_ASSERT(w_extra >= 0, "create window with custom nodes at the limit");
+        (void)ui_access_rebuild_window(w1);
+        extra_id = ui_access_find_window_node(w_extra, wm_get_window_generation(w_extra));
+        TEST_ASSERT(extra_id != UI_NODE_ID_NONE, "focused window published at the custom limit");
+        TEST_ASSERT_EQ(ui_access_get_focused_node_id(), extra_id,
+                       "semantic focus followed the WM at the custom limit");
+        TEST_ASSERT_EQ(ui_access_get_node_count(), cnt_before + 1u, "one window node added");
+        TEST_ASSERT(ui_access_get_tree_revision() > rev_before, "refresh advanced rev");
 
-        /* Rebuild (full + distinct-target partial refreshing w1 while w_extra is focused dest)
-         * must abort cleanly and preserve rev, count, focus, IDs */
-        TEST_ASSERT_EQ(ui_access_rebuild_tree(), cnt_before, "exhausted rebuild kept prior node count");
-        TEST_ASSERT_EQ(ui_access_get_tree_revision(), rev_before, "exhausted rebuild kept prior rev");
-        TEST_ASSERT_EQ(ui_access_get_focused_node_id(), foc_before, "exhausted rebuild kept prior focus");
-        TEST_ASSERT_EQ(ui_access_rebuild_window(w1), cnt_before,
-                       "exhausted distinct-target partial rebuild kept prior node count");
-        TEST_ASSERT_EQ(ui_access_get_tree_revision(), rev_before,
-                       "exhausted distinct-target partial rebuild kept prior rev");
-        TEST_ASSERT_EQ(ui_access_get_focused_node_id(), foc_before,
-                       "exhausted distinct-target partial rebuild kept prior focus");
-        TEST_ASSERT_EQ(ui_access_find_window_node(w1, g1), w1_id, "w1 ID preserved on rollback");
-        TEST_ASSERT_EQ(ui_access_find_window_node(w2, g2), w2_id, "w2 ID preserved on rollback");
-        if (ui_access_get_children_ids(UI_NODE_ID_ROOT, root_kids_after, 4u, &rk_cnt_after) == UI_ACCESS_OK) {
-            TEST_ASSERT_EQ(rk_cnt_after, rk_cnt_before, "root child count preserved on rollback");
-            TEST_ASSERT_EQ(root_kids_after[0], root_kids_before[0], "root child 0 preserved");
-            TEST_ASSERT_EQ(root_kids_after[1], root_kids_before[1], "root child 1 preserved");
-        } else {
-            TEST_ASSERT(0, "get root children after rollback");
-        }
+        /* So does a full rebuild, and nothing already published changes identity */
+        w_more = wm_test_create_window_ex("Overflow 2", 90, 90, 120, 90, WM_DEFAULT_FLAGS);
+        TEST_ASSERT(w_more >= 0, "create second window at the limit");
+        TEST_ASSERT_EQ(ui_access_rebuild_tree(), cnt_before + 2u, "full rebuild kept every node");
+        TEST_ASSERT_EQ(ui_access_get_focused_node_id(),
+                       ui_access_find_window_node(w_more, wm_get_window_generation(w_more)),
+                       "full rebuild focused the second window");
+        TEST_ASSERT_EQ(ui_access_find_window_node(w1, g1), w1_id, "w1 ID preserved at the limit");
+        TEST_ASSERT_EQ(ui_access_find_window_node(w2, g2), w2_id, "w2 ID preserved at the limit");
+        TEST_ASSERT_EQ(ui_access_get_node(first_filler, &node), UI_ACCESS_OK, "custom node kept its ID");
 
-        /* Free one filler node -> verify production dirty drain recovers w_extra
-         * without requiring an explicit rebuild call. */
+        /* Refreshing one window reuses its slots: the span a refresh copies stays what the
+         * tree holds, however many refreshes run. */
+        TEST_ASSERT_EQ(ui_access_test_slot_span(), ui_access_get_node_count(), "full rebuild packs slots");
+        for (i = 0; i < 200u; i++)
+            (void)ui_access_rebuild_window(w1);
+        TEST_ASSERT_EQ(ui_access_test_slot_span(), ui_access_get_node_count(),
+                       "200 window refreshes kept slots packed");
+
+        /* Releasing one custom node admits one more */
         TEST_ASSERT_EQ(ui_access_remove_subtree(first_filler), UI_ACCESS_OK, "free one filler");
-        rev_after_remove = ui_access_get_tree_revision();
-        ui_access_flush_dirty_quiet();
-        TEST_ASSERT(ui_access_get_tree_revision() > rev_after_remove,
-                    "dirty drain recovered after freeing slot");
-        TEST_ASSERT(ui_access_find_window_node(w_extra, wm_get_window_generation(w_extra)) != UI_NODE_ID_NONE,
-                    "overflow destination window published via dirty drain after freeing slot");
+        TEST_ASSERT_EQ(ui_access_upsert_node(&d, &refused), UI_ACCESS_OK, "freed custom slot reusable");
     }
 
     uia_test_teardown();

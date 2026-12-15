@@ -12,7 +12,6 @@
 #include "desktop/controls.h"
 #include "ui_access.h"
 #include "desktop/wm.h"
-#include "ui_access.h"
 #include "desktop/font.h"       /* bitmap font -- kept as fallback */
 #include "font_mgr.h"            /* TrueType fonts -- primary rendering */
 #include "kernel/drivers/framebuffer.h"
