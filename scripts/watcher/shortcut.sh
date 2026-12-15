@@ -15,8 +15,11 @@ icodir="$(wslpath -u "$appdata\\ImpossibleOS")"; icon='%SystemRoot%\System32\wsl
 svg="$ROOT/resources/brand/logo.svg"; tmp=$(mktemp -d)
 if command -v rsvg-convert >/dev/null && mkdir -p "$icodir" && rsvg-convert -w 512 -h 512 "$svg" -o "$tmp/logo.png" \
    && python3 "$HERE/../campaign-icon.py" frames "$tmp/logo.png" "$tmp/logo.png" "$tmp/base.ico" \
-   && python3 "$HERE/../campaign-icon.py" badge "$tmp/base.ico" watcher "$icodir/impossible-os-watcher.ico"; then
-  icon="$appdata\\ImpossibleOS\\impossible-os-watcher.ico,0"
+   && python3 "$HERE/../campaign-icon.py" badge "$tmp/base.ico" watcher "$tmp/watcher.ico"; then
+  # Windows caches a shortcut's icon by its path, so the icon is named for its content: a changed one shows.
+  ico="impossible-os-watcher-$(sha256sum "$tmp/watcher.ico" | cut -c1-8).ico"
+  rm -f "$icodir"/impossible-os-watcher*.ico && mv "$tmp/watcher.ico" "$icodir/$ico"
+  icon="$appdata\\ImpossibleOS\\$ico,0"
 else
   echo "icon could not be made (needs rsvg-convert): using the WSL icon" >&2
 fi

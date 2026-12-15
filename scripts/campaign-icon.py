@@ -519,7 +519,6 @@ def radar_badge_frame(size: int, rgba: bytearray) -> bytearray:
     if size >= MARK_FROM:
         fill([disc(-0.42, 0.4, 0.12), disc(0.3, 0.55, 0.12), disc(-0.4, -0.38, 0.12), disc(0, 0, 0.11)], "#FFFFFF")
         fill([disc(0.42, -0.36, 0.13)], "#0B1F3A")
-    number_pill(out, size, "#0891B2", "digit-9")   # the watcher is lane 9 on the desktop (operator 2026-12-02)
     return out
 
 
@@ -591,7 +590,7 @@ def write_atomic(target: Path, data: bytes) -> None:
 
 
 def number_pill(out: bytearray, size: int, fill: str, mark: str) -> None:
-    """The top-right number pill a lane shortcut carries (lanes 1 to 8, and 9 on the watcher's)."""
+    """The top-right number pill a lane shortcut carries (lanes 1 to 8)."""
     radius = size * 0.20
     margin = max(0.25, size * 0.01)
     cx = size - radius - margin

@@ -289,6 +289,17 @@ class OverlayTest(unittest.TestCase):
                 self.assertEqual(target.read_bytes(), b"old")
                 self.assertEqual([p.name for p in Path(tmp).iterdir()], ["launcher.ico"])
 
+class WatcherBadgeTest(unittest.TestCase):
+    def test_the_watcher_carries_its_scope_and_no_number(self):
+        """Until 2026-12-16 the watcher's icon also drew a 9, its number among the lanes."""
+        size = 128
+        frame = icon.radar_badge_frame(size, solid(size))
+        # The top-right corner, where a number pill sits, is the icon's own; the scope is in the bottom right.
+        for x, y in ((int(size * 0.79), int(size * 0.21)), (int(size * 0.79), int(size * 0.05)), (int(size * 0.65), int(size * 0.21))):
+            self.assertEqual(pixel(frame, size, x, y), (*TILE, 255))
+        self.assertNotEqual(pixel(frame, size, int(size * 0.75), int(size * 0.75)), (*TILE, 255))
+
+
 if __name__ == "__main__":
     unittest.main()
 
