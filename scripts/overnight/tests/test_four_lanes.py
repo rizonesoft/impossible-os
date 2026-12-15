@@ -5902,7 +5902,7 @@ def test_the_specified_lanes_12_and_13_admit_their_rows_and_refuse_the_others():
         tf, sec = mine[name][0]
         cand = {"todo_file": tf, "section": sec, "text": ""}
         assert bus._helper_refusal(lane_map, name, cand, live, REPO, rows) is None
-        assert "pinned to live temporary lane " + name in bus._helper_refusal(lane_map, "lane-1", cand, live, REPO, rows)
+        assert "pinned to live lane " + name in bus._helper_refusal(lane_map, "lane-1", cand, live, REPO, rows)
         other = "lane-13" if name == "lane-12" else "lane-12"
         assert bus._helper_refusal(lane_map, other, cand, live, REPO, rows)
     rc_wait = bus._helper_refusal(lane_map, "lane-13", {"todo_file": mine["lane-11"][0][0],
@@ -6811,7 +6811,7 @@ def test_lane_5_revalidates_snapshot_when_metadata_changes_during_prep(helper_re
                 assert rc == 1 and pulsed["done"]
             elif route == "claim-section":
                 args = argparse.Namespace(lane="lane-5", todo="todo/11-apps/TODO-02-app.md", section="1", paths="user/ready.c")
-                with pytest.raises(bus.BusError, match="pinned to live temporary lane lane-11"):
+                with pytest.raises(bus.BusError, match="pinned to live lane lane-11"):
                     bus.cmd_claim_section(args, primary)
                 assert pulsed["done"]
             else:
@@ -6819,7 +6819,7 @@ def test_lane_5_revalidates_snapshot_when_metadata_changes_during_prep(helper_re
                     lane="lane-5", todo="todo/11-apps/TODO-02-app.md", section="1",
                     paths="user/ready.c", base_sha=None, notes="",
                 )
-                with pytest.raises(bus.BusError, match="pinned to live temporary lane lane-11"):
+                with pytest.raises(bus.BusError, match="pinned to live lane lane-11"):
                     bus.cmd_assign(args, primary)
                 assert pulsed["done"]
     finally:
@@ -7235,3 +7235,82 @@ def test_lane_5_desktop_icon_builds_for_both_codex_and_agy(tmp_path):
                              "lane-badge", str(base), "lane-5", str(dst), eng],
                             capture_output=True, text=True, timeout=30)
         assert r2.returncode == 0 and dst.is_file(), (eng, r2.stderr)
+
+
+# --- pins on the worker lanes (the three-lane system): lanes 1 to 3 take a pin instead of an affinity -----------
+
+LANE3_AFFINITY = 'affinity = ["08-graphics-ui", "00-infrastructure"]\n'
+SCHED = "todo/02-kernel-core/TODO-01"          # the sched file's pin prefix
+
+
+def _sec(n: int) -> str:
+    """An exact-section pin entry for section N of the sched file (assembled, never spelled as one reference)."""
+    return f"{SCHED} section {n}"
+
+
+def _pinned_map(pin: list[str]) -> str:
+    """FOUR_LANE_MAP with lane-3 pinned to PIN in place of its affinity."""
+    assert FOUR_LANE_MAP.count(LANE3_AFFINITY) == 1
+    return FOUR_LANE_MAP.replace(LANE3_AFFINITY, "pin = [" + ", ".join(json.dumps(r) for r in pin) + "]\n")
+
+
+def test_a_pin_is_optional_on_lanes_1_to_3_and_never_with_an_affinity_or_on_main():
+    sec = _sec(3)
+    got = lanes.parse_map(_pinned_map(["phase 4", "phase 5"]))
+    assert got["lanes"]["lane-3"]["pin"] == ["phase 4", "phase 5"] and "affinity" not in got["lanes"]["lane-3"]
+    assert lanes.parse_map(_pinned_map([sec]))["lanes"]["lane-3"]["pin"] == [sec]     # one exact section, alone
+    for bad in ([], ["todo/02-kernel-core/TODO-01"], ["phase 03"], [sec.replace("section 3", "section 03")]):
+        with pytest.raises(lanes.LaneError):
+            lanes.parse_map(_pinned_map(bad))                    # no phase or section, or a second spelling
+    with pytest.raises(lanes.LaneError, match="no affinity"):
+        lanes.parse_map(FOUR_LANE_MAP.replace(LANE3_AFFINITY, LANE3_AFFINITY + 'pin = ["phase 4"]\n'))
+    with pytest.raises(lanes.LaneError, match="worker lanes 1 to 3"):
+        lanes.parse_map(FOUR_LANE_MAP.replace('[lane.main]\n', '[lane.main]\npin = ["phase 4"]\n', 1))
+
+
+def test_two_lanes_never_pin_the_same_row():
+    one, other = _sec(3), _sec(1)
+    assert lanes.pins_overlap([one], [one]) == one
+    assert lanes.pins_overlap([one], [other]) is None                              # two sections of one file
+    assert lanes.pins_overlap(["phase 4"], ["phase 4", "todo/02-kernel-core/TODO-01"]) == "phase 4"
+    assert lanes.pins_overlap(["phase 4", "todo/02-kernel-core/TODO-01"], ["phase 4", "todo/11-apps/TODO-02"]) is None
+    assert lanes.pins_overlap([one], ["phase 3"]) == one          # a phase pin may hold the section: refused
+    assert lanes.pins_overlap([one], ["phase 3", "todo/11-apps/TODO-02"]) is None   # narrowed to another file
+    lane2 = 'affinity = ["09-shell-utilities", "11-apps"]\n'
+    two = _pinned_map([one])
+    assert two.count(lane2) == 1
+    with pytest.raises(lanes.LaneError, match="pin the same rows"):
+        lanes.parse_map(two.replace(lane2, 'pin = ["phase 3"]\n'))
+
+
+@pytest.fixture
+def pinned3_repo(temp_repo):
+    """temp_repo with lane-11 gone and lane-3 pinned to one exact section of the sched file: sections 1 and 3 of
+    that file are both in phase 3 of the focus plan, and only section 3 is pinned."""
+    primary = temp_repo["primary"]
+    (primary / ".conclave" / "lanes.toml").write_text(_pinned_map([_sec(3)]))
+    git(primary, "add", "-A")
+    git(primary, "commit", "-qm", "lane-3 pinned to one section")
+    temp_repo["cfile"].write_text(json.dumps([
+        {"todo_file": "todo/02-kernel-core/TODO-01-sched.md", "section": 1, "paths": ["src/kernel/k.c"]},
+        {"todo_file": "todo/02-kernel-core/TODO-01-sched.md", "section": 3, "paths": ["src/kernel/b.c"]},
+    ]))
+    return temp_repo
+
+
+def test_a_lane_pinned_to_one_section_claims_only_that_section(pinned3_repo):
+    primary = pinned3_repo["primary"]
+    bus_cmd(primary, "beat", "lane-3", "--pid", str(os.getpid()), "--task", "w3")
+    _, out = _claim(pinned3_repo, "lane-3")
+    assert out["claim"]["todo_file"] == "todo/02-kernel-core/TODO-01-sched.md" and out["claim"]["section"] == 3
+    r = bus_cmd(primary, "claim-section", "lane-3", "--todo", "todo/02-kernel-core/TODO-01-sched.md",
+                "--section", "1", "--paths", "src/kernel/k.c", check=False)
+    assert r.returncode != 0 and "outside its pin" in (r.stdout + r.stderr)
+
+
+def test_a_builder_leaves_a_live_pinned_lanes_section_and_takes_the_other(pinned3_repo):
+    primary = pinned3_repo["primary"]
+    bus_cmd(primary, "beat", "lane-1", "--pid", str(os.getpid()), "--task", "w1")
+    bus_cmd(primary, "beat", "lane-3", "--pid", str(os.getpid()), "--task", "w3")
+    _, out = _claim(pinned3_repo, "lane-1")
+    assert out["claim"]["section"] == 1                     # section 3 is lane-3's while it is live

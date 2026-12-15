@@ -51,11 +51,14 @@ TOP_KEYS = {"stale_secs", "generated", "lane", "routing", "helpers"}
 # "spawned-by:<domain>" (a follow-up section in that todo/ domain), "spawned-by:*" (any follow-up section) and
 # "file:<todo path>" (every section of that TODO file).
 PILE_RULE_RE = re.compile(r"(?:spawned-by:(?:\*|\d\d-[a-z0-9-]+)|file:todo/\d\d-[a-z0-9-]+/[A-Za-z0-9._-]+\.md)")
-# A temporary lane's pin: "phase <N>" names a phase of todo/focus-plan.md, whose rows (and the
-# review follow-ups the plan sync files under them) the lane may claim; "todo/<NN-domain>/TODO-<NN>" narrows those
-# rows to one TODO file. A pin holds at least one phase, so it can never name rows outside the focus plan.
+# A worker lane's pin (optional on lanes 1 to 3, required on a temporary lane): "phase <N>" names a phase of
+# todo/focus-plan.md, whose rows (and the review follow-ups the plan sync files under them) the lane may claim;
+# "todo/<NN-domain>/TODO-<NN>" narrows those rows to one TODO file; "todo/<NN-domain>/TODO-<NN> section <N>" names one
+# exact section, alone or narrowing the phases. A pin holds at least one phase or one section.
 PIN_PHASE_RE = re.compile(r"phase ([1-9]\d?|0)")      # one spelling per phase: never "phase 03"
 PIN_FILE_RE = re.compile(r"todo/\d\d-[a-z0-9-]+/TODO-\d\d")
+PIN_SECTION_RE = re.compile(r"(todo/\d\d-[a-z0-9-]+/TODO-\d\d) section ([1-9]\d{0,2})")
+PINNABLE_LANES = ("lane-1", "lane-2", "lane-3")       # the worker lanes a pin may be given to, beside temporary lanes
 TEMP_LANE_NAMES = ("lane-11", "lane-12", "lane-13", "lane-14")
 MANUAL_LANE_NAMES = ("lane-17", "lane-18", "lane-19")
 RESERVED_LANE_NAMES = ("lane-9", "lane-10", *MANUAL_LANE_NAMES)  # numbers of sessions/manual lanes outside the lane map
@@ -424,6 +427,54 @@ MAP_MAX, LINE_MAX, ENTRY_MAX, DEPTH_MAX, NAME_MAX = 128 * 1024, 500, 240, 16, 64
 AMENDED = ("COUNT.md", "README.md")                  # .githooks/post-commit
 
 
+
+PIN_GRAMMAR = ('one or more "phase <N>", "todo/<NN-domain>/TODO-<NN>" or "todo/<NN-domain>/TODO-<NN> section <N>" '
+               'entries, with at least one phase or one section')
+
+
+def _pin_ok(pin) -> bool:
+    """Whether PIN is a list in the pin grammar holding at least one phase or one exact section."""
+    return (isinstance(pin, list) and bool(pin)
+            and all(isinstance(r, str) and (PIN_PHASE_RE.fullmatch(r) or PIN_FILE_RE.fullmatch(r)
+                                            or PIN_SECTION_RE.fullmatch(r)) for r in pin)
+            and any(PIN_PHASE_RE.fullmatch(r) or PIN_SECTION_RE.fullmatch(r) for r in pin))
+
+
+def pin_parts(pin) -> tuple[set[int], set[str], set[tuple[str, int]]]:
+    """A pin's phases, TODO-file prefixes and exact (file prefix, section) selectors."""
+    phases = {int(m.group(1)) for r in pin for m in [PIN_PHASE_RE.fullmatch(r)] if m}
+    files = {r for r in pin if PIN_FILE_RE.fullmatch(r)}
+    sections = {(m.group(1), int(m.group(2))) for r in pin for m in [PIN_SECTION_RE.fullmatch(r)] if m}
+    return phases, files, sections
+
+
+def pins_overlap(pa, pb) -> str | None:
+    """Why two pins may hold one row, judged from their text alone, or None. Phase rows overlap when the phases are
+    shared and the narrowing does not keep them apart (no files and no sections on one side, or a file or section
+    in common); an exact section overlaps the same section, or a phase pin with nothing narrowing it away."""
+    (ph_a, f_a, s_a), (ph_b, f_b, s_b) = pin_parts(pa), pin_parts(pb)
+    common = s_a & s_b
+    if common:
+        f, n = sorted(common)[0]
+        return f"{f} section {n}"
+    def narrow(files, sections):
+        return files | {f for f, _ in sections}
+    shared = ph_a & ph_b
+    if shared:
+        na, nb = narrow(f_a, s_a), narrow(f_b, s_b)
+        if not na or not nb or na & nb:
+            return "phase " + ", ".join(map(str, sorted(shared)))
+    # A sections-only pin against a phase pin: the phase's rows are unknown here (they live in the focus plan),
+    # so a section is refused unless the phase pin is narrowed to other files.
+    for (ph_x, f_x, s_x), (ph_y, f_y, s_y) in (((ph_a, f_a, s_a), (ph_b, f_b, s_b)), ((ph_b, f_b, s_b), (ph_a, f_a, s_a))):
+        if s_x and not ph_x and ph_y:
+            ny = narrow(f_y, s_y)
+            for f, n in sorted(s_x):
+                if not ny or f in ny:
+                    return f"{f} section {n}"
+    return None
+
+
 def parse_map(text: str) -> dict:
     """The validated map: {'stale_secs', 'generated', 'lanes': {name: table}, 'index': {paths entry: lane},
     'entries': every paths entry, sorted, 'dirs': each directory they name, 'bare': the lanes with an entry that has no slash}.
@@ -533,14 +584,11 @@ def parse_map(text: str) -> dict:
                   and not {"helper", "pile", "affinity"} & set(lane) and lane.get("branch") == f"lane/{name}",
                   f"[lane.{name}] a temporary lane is a worker on branch lane/{name} with temporary = true and no "
                   "helper, pile or affinity")
-            pin = lane.get("pin")
-            _need(isinstance(pin, list) and all(isinstance(r, str) and (PIN_PHASE_RE.fullmatch(r) or PIN_FILE_RE.fullmatch(r))
-                                                for r in pin)
-                  and any(PIN_PHASE_RE.fullmatch(r) for r in pin),
-                  f"[lane.{name}] a temporary lane needs a pin: one or more \"phase <N>\" and optional "
-                  "\"todo/<NN-domain>/TODO-<NN>\" entries")
-        else:
-            _need("pin" not in lane, f"[lane.{name}] pin is only for a temporary lane")
+            _need(_pin_ok(lane.get("pin")), f"[lane.{name}] a temporary lane needs a pin: {PIN_GRAMMAR}")
+        elif "pin" in lane:
+            _need(name in PINNABLE_LANES and lane.get("role") == "worker" and "affinity" not in lane,
+                  f"[lane.{name}] pin is for worker lanes 1 to 3 (with no affinity) and the temporary lanes")
+            _need(_pin_ok(lane["pin"]), f"[lane.{name}] a pin is {PIN_GRAMMAR}")
         if name == MAIN:
             _need(not lane["paths"] and lane["worktree"] == ".",
                   "[lane.main] owns the remainder: paths = [] and worktree = \".\"")
@@ -552,16 +600,12 @@ def parse_map(text: str) -> dict:
             _need(len(p) <= ENTRY_MAX, f"[lane.{name}] path {p[:40]!r}... is longer than {ENTRY_MAX} characters")
             _need(p.count("/") <= DEPTH_MAX, f"[lane.{name}] path {p!r} is more than {DEPTH_MAX} directories deep")
             owned.append((p, name))
-    # Two temporary lanes may not pin one row: pins overlap when they share a phase and either names no file or
-    # both name one file (a row has one owner, decided by the map, not by which lane happens to be live).
+    # Two lanes may not pin one row (a row has one owner, decided by the map, not by which lane happens to be live).
     pins = [(n, lane["pin"]) for n, lane in lanes.items() if "pin" in lane]
     for i, (a, pa) in enumerate(pins):
         for b, pb in pins[i + 1:]:
-            fa, fb = {r for r in pa if PIN_FILE_RE.fullmatch(r)}, {r for r in pb if PIN_FILE_RE.fullmatch(r)}
-            shared = {int(m.group(1)) for r in pa for m in [PIN_PHASE_RE.fullmatch(r)] if m} & \
-                {int(m.group(1)) for r in pb for m in [PIN_PHASE_RE.fullmatch(r)] if m}
-            _need(not shared or (fa and fb and not fa & fb),
-                  f"[lane.{a}] and [lane.{b}] pin the same rows (phase {', '.join(map(str, sorted(shared)))})")
+            why = pins_overlap(pa, pb)
+            _need(why is None, f"[lane.{a}] and [lane.{b}] pin the same rows ({why})")
     # Sorted, whatever a directory prefix holds comes straight after it, so neighbours are the only overlaps.
     owned.sort()
     for (p, name), (q, other) in zip(owned, owned[1:]):
@@ -2596,11 +2640,11 @@ def _prompt(lane_map: dict, lane: str, mode: str, engine: str = "") -> str:
                       f"({', '.join(cfg.get('pile', []))}), then other helpers' piles, never an ordinary plan row. "
                       "When it answers waiting-for-admission, main's integration queue or the host's memory is full: "
                       "wait and try again later, do not work around it.")
-    if cfg.get("temporary"):
-        extra += (f" You are {lane}, a TEMPORARY focus-plan lane pinned to {', '.join(cfg.get('pin', []))} of "
-                  "todo/focus-plan.md: claim-next, claim-section and assign give you only those rows and their review "
-                  "follow-ups. When claim-next answers waiting-for-pin, nothing in your pin is ready: wait and poll "
-                  "again, never take another row.")
+    if cfg.get("pin"):
+        extra += (f" You are {lane}, PINNED to {', '.join(cfg.get('pin', []))} (phases of todo/focus-plan.md, TODO "
+                  "files or exact sections): claim-next, claim-section and assign give you only those rows and the "
+                  "review follow-ups of a pinned phase. When claim-next answers waiting-for-pin, nothing in your pin "
+                  "is ready: wait and poll again, never take another row.")
     return f"{role_text}\n\n{extra}"
 
 

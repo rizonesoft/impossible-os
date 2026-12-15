@@ -2548,7 +2548,7 @@ def _lane5_codex_suited(root: Path, lane_map: dict, cand: dict, live: set[str],
         return f"{tf} is outside lane 5's product scope"
     pinned = _pin_owner(root, lane_map, cand, live, rows, but=LANE5_NAME, text=cand.get("text"), corpus=corpus)
     if pinned:
-        return f"the section is pinned to live temporary lane {pinned}"
+        return f"the section is pinned to live lane {pinned}"
     owner = _pile_owner(lane_map, cand, live, root=root, tracked=tracked, tracked_known=True)
     if owner and owner != LANE5_NAME:
         return f"the section is in live helper {owner}'s pile"
@@ -2859,14 +2859,19 @@ def _pin_files(root: Path, pin: list[str], *, corpus: _SnapCorpus | None = None)
 
 def _pin_match(root: Path, cfg: dict, cand: dict, rows: dict[int, set[tuple[str, int]]],
                *, text: str | None = None, corpus: dict[str, bytes] | None = None) -> bool:
-    """Whether CAND is in a temporary lane's pin (CFG): a row of a pinned phase, in a pinned file when any is named."""
+    """Whether CAND is in a lane's pin (CFG): an exact pinned section, or a row of a pinned phase (narrowed to the
+    pinned files and sections when any is named)."""
     pin = cfg.get("pin") or []
     key = (cand["todo_file"], int(cand["section"]))
-    phases = {int(m.group(1)) for r in pin for m in [lanes.PIN_PHASE_RE.fullmatch(r)] if m}
-    if not any(key in rows.get(ph, ()) for ph in phases):
-        return False
-    files = [r for r in pin if lanes.PIN_FILE_RE.fullmatch(r)]
-    if files and key[0] not in _pin_files(root, files, corpus=corpus):
+    phases, files, sections = lanes.pin_parts(pin)
+    exact = any(key[1] == n and key[0].startswith(f"{f}-") and key[0].endswith(".md") for f, n in sections)
+    if phases:
+        if not any(key in rows.get(ph, ()) for ph in phases):
+            return False
+        if (files or sections) and not exact and not (files and key[0] in _pin_files(root, sorted(files),
+                                                                                       corpus=corpus)):
+            return False
+    elif not exact:
         return False
     # A pin owns only rows a worker's lease can hold: a row that names an orchestrator-only file (the SDK import, the
     # Brand contract) is main's until the handoff for it exists, so the pinned lane never waits on it and the pin
@@ -2921,10 +2926,10 @@ def _worker_leasable(root: Path, key: tuple[str, int], *, text: str | None = Non
 def _pin_owner(root: Path, lane_map: dict, cand: dict, live: set[str],
                rows: dict[int, set[tuple[str, int]]], but: str | None = None,
                *, text: str | None = None, corpus: dict[str, bytes] | None = None) -> str | None:
-    """The live temporary lane (other than BUT) whose pin holds CAND, or None: a pinned row returns to the others
+    """The live pinned lane (other than BUT) whose pin holds CAND, or None: a pinned row returns to the others
     when its lane stops."""
     for name, cfg in lane_map["lanes"].items():
-        if name != but and cfg.get("temporary") and name in live and _pin_match(
+        if name != but and cfg.get("pin") and name in live and _pin_match(
                 root, cfg, cand, rows, text=text, corpus=corpus):
             return name
     return None
@@ -2950,8 +2955,8 @@ def _admission_view(repo_root: Path, lane: str, *,
     live = {n for n, st in lanes.states(lane_map).items() if st == lanes.LIVE}
     _PIN_FILES.clear()                              # files may have changed since the last attempt: read afresh
     me = lane_map["lanes"].get(lane) or {}
-    if lane == lanes.MAIN or (not me.get("temporary")
-                              and not any(lane_map["lanes"][n].get("temporary") for n in live if n in lane_map["lanes"])):
+    if lane == lanes.MAIN or (not me.get("pin")
+                              and not any(lane_map["lanes"][n].get("pin") for n in live if n in lane_map["lanes"])):
         return root, lane_map, live, {}            # no pin can decide this admission: nothing to read
     try:
         rows = snap_rows if snap_corpus is not None else _focus_rows(root)
@@ -2966,7 +2971,7 @@ def _admission_view(repo_root: Path, lane: str, *,
         # live lanes would each refuse it as the other's.
         owner: dict[tuple[str, int], str] = {}
         for name, cfg in lane_map["lanes"].items():
-            if not cfg.get("temporary"):
+            if not cfg.get("pin"):
                 continue
             phases = {int(m.group(1)) for r in (cfg.get("pin") or ()) for m in [lanes.PIN_PHASE_RE.fullmatch(r)] if m}
             pin_keys = {k for ph in phases for k in rows.get(ph, ())}
@@ -3010,24 +3015,24 @@ def _helper_refusal(lane_map: dict, lane: str, cand: dict, live: set[str], root:
                     other_paths: list[str] | None = None,
                     *, tracked_known: bool = False,
                     corpus: dict[str, bytes] | None = None) -> str | None:
-    """Why LANE may not take CAND by a direct claim or an assignment, or None: a temporary lane takes only its pin,
+    """Why LANE may not take CAND by a direct claim or an assignment, or None: a pinned lane takes only its pin,
     a helper only pile sections (lane 5: its review-debt pile first, then Codex-suited ready rows), and no worker a
-    row another live temporary lane pins or a live helper's pile. With the focus plan unreadable (ROWS None) no
-    worker is admitted while a temporary lane is live or LANE is one."""
+    row another live pinned lane holds or a live helper's pile. With the focus plan unreadable (ROWS None) no
+    worker is admitted while a pinned lane is live or LANE is one."""
     if lane == lanes.MAIN:
         return None
     cfg = lane_map["lanes"][lane]
-    if rows is None and (cfg.get("temporary") or any(lane_map["lanes"][n].get("temporary") for n in live)):
+    if rows is None and (cfg.get("pin") or any(lane_map["lanes"][n].get("pin") for n in live)):
         return f"{FOCUS_PLAN} cannot be read, so which rows are pinned cannot be told; try again"
     rows = rows or {}
     tset = tracked if tracked_known else (tracked if tracked is not None else _tracked_plan_refs(root))
     cand_text = cand.get("text") if corpus is not None else None
     pinned = _pin_owner(root, lane_map, cand, live, rows, but=lane, text=cand_text, corpus=corpus)
     if pinned:
-        return f"the section is pinned to live temporary lane {pinned}"
-    if cfg.get("temporary"):
+        return f"the section is pinned to live lane {pinned}"
+    if cfg.get("pin"):
         return None if _pin_match(root, cfg, cand, rows, text=cand_text, corpus=corpus) else \
-            f"{lane} is a temporary lane pinned to {', '.join(cfg.get('pin', []))} and the section is outside its pin"
+            f"{lane} is pinned to {', '.join(cfg.get('pin', []))} and the section is outside its pin"
     if cfg.get("helper"):
         if lane == LANE5_NAME:
             if tset is None:
@@ -3190,8 +3195,8 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                                                 handoffs_data.get("handoffs", {}) if is_main else None)
             affinities = list(cur_cfg.get("affinity") or [])
             pin_cfg = cur_cfg
-            if rows is None and not is_main and (pin_cfg.get("temporary") or any(
-                    now_map["lanes"][n].get("temporary") for n in live)):
+            if rows is None and not is_main and (pin_cfg.get("pin") or any(
+                    now_map["lanes"][n].get("pin") for n in live)):
                 print(json.dumps({"status": "waiting-for-pin", "lane": args.lane,
                                   "reason": f"{FOCUS_PLAN} cannot be read, so which rows are pinned cannot be told"}))
                 return WAIT_OFFLINE_EXIT
@@ -3201,8 +3206,8 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                 tf = cand["todo_file"]
                 return any(tf.startswith(f"todo/{dom}/") or tf.startswith(dom) for dom in affinities)
 
-            if pin_cfg.get("temporary"):
-                # A temporary lane takes only its pin, and waits when none of it is claimable.
+            if pin_cfg.get("pin"):
+                # A pinned lane takes only its pin, and waits when none of it is claimable.
                 ordered = [c for c in candidates if _pin_match(pin_root, pin_cfg, c, rows)
                            and _pin_owner(pin_root, now_map, c, live, rows, but=args.lane) is None]
             elif cur_cfg.get("helper"):
@@ -3236,7 +3241,7 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                         sorted(general, key=lambda c: c["todo_file"].startswith("todo/00-"))
             else:
                 # A section in a live helper's pile is that helper's; it returns to the builders when it stops.
-                # A live temporary lane's pinned row is that lane's; main is never kept off (the claim stops a
+                # A live pinned lane's row is that lane's; main is never kept off (the claim stops a
                 # double take).
                 mine = [c for c in candidates if is_main or (
                     _pile_owner(cur_map, c, live, root=pin_root, tracked=tracked, tracked_known=True) is None
@@ -3345,7 +3350,7 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                 chosen_protected = c_protected
                 break
 
-            if chosen is None and pin_cfg.get("temporary"):
+            if chosen is None and pin_cfg.get("pin"):
                 print(json.dumps({"status": "waiting-for-pin", "lane": args.lane,
                                   "reason": f"nothing in the pin ({', '.join(pin_cfg.get('pin', []))}) is claimable",
                                   "skipped": skipped[:10]}))
