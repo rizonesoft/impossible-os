@@ -215,8 +215,6 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 
 ## 5. Base Relocations
 
-> **Parked work:** built on `lane/lane-2` (handed off at `a90290836c`, 55 patches, conflicts in 9 files on 2026-12-15). Land it, do not build it again: move the branch's commits onto main, resolve against today's code, then run the full build, the suites and the boot matrix, and review the landed change. It was sent back on 2026-12-09 only because the image passed the `0x800000` floor, which the higher-half kernel no longer has. Keep the branch until `git cherry origin/main <branch>` shows nothing left.
-
 `pe_apply_relocations(base, data, delta)`: parse DataDirectory[5] (BASE_RELOCATION). Walk relocation blocks. For each `IMAGE_REL_BASED_DIR64` entry: add `delta` to the 64-bit value at `base + page_rva + entry_offset`. Skip type=0 (padding).
 
 **Files:** extend `src/kernel/pe.c`

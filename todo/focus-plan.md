@@ -1,6 +1,6 @@
 # Focus Plan: the kernel, the critics' fixes, the desktop and the SDK (2026-12-09)
 
-The operator's build order (direction of 2026-12-09): the higher-half kernel relocation, the parked lane work it frees, the first-use fixes the critics asked for, the Windows 11 desktop base, the SDK import and the UI framework engines. Every row is a section that lives in its own TODO file; this file only orders them. The boxes, titles, Needs and Items are written by `python3 scripts/todo-plan.py --sync`, and `--check` (lint Check 37) refuses a track that has drifted. Edit the order and the text between tables by hand; never tick a box here.
+The operator's build order (direction of 2026-12-09): the higher-half kernel relocation, the sections its old ceiling held back, the first-use fixes the critics asked for, the Windows 11 desktop base, the SDK import and the UI framework engines. Every row is a section that lives in its own TODO file; this file only orders them. The boxes, titles, Needs and Items are written by `python3 scripts/todo-plan.py --sync`, and `--check` (lint Check 37) refuses a track that has drifted. Edit the order and the text between tables by hand; never tick a box here.
 
 > **Builds first:** the run builds the open rows below before any other, in this order (operator, 2026-12-10). Adding a row here is enough: the sync pins it in the main [implementation plan](implementation-plan.md), and adds the review follow-ups of these sections after their parents by itself.
 
@@ -23,7 +23,7 @@ The groundwork the relocation already shipped: the memory-map design, the walker
 
 ## 1. The kernel leaves the 0x800000 ceiling
 
-The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves into the top 2 GiB window, so it can grow without colliding with user space. The three sections the workers had built before the relocation land first (operator, 2026-12-15, Q160); each names its branch.
+The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves into the top 2 GiB window, so it can grow without colliding with user space.
 
 | Done | Section       | Deliverable                                                                     | Needs | Items |
 | :--: | ------------- | ------------------------------------------------------------------------------- | ----- | ----: |
@@ -44,9 +44,6 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [x]  | `D02 T12 §35` | Review follow-up: Native signatures of the file services                        | none  |    51 |
 | [x]  | `D02 T12 §43` | Review follow-up 2: Native signatures of the file services                      | none  |   107 |
 | [x]  | `D05 T04 §17` | FAT32 Volume-Lock Hold Time -- No Blocking Disk I/O Under the `cli` `vol->lock` | none  |    50 |
-| [ ]  | `D01 T27 §9`  | Stable Ids for Discovered OS Entries                                            | none  |     4 |
-| [ ]  | `D10 T07 §5`  | Base Relocations                                                                | none  |     9 |
-| [ ]  | `D09 T08 §1`  | Terminal Cell Grid                                                              | none  |    15 |
 | [ ]  | `D05 T04 §24` | FAT32 rename recovery when an entry write does not land                         | none  |     3 |
 | [x]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                      | none  |   103 |
 | [ ]  | `D02 T12 §47` | Review follow-up 4: Native signatures of the file services                      | none  |    10 |
@@ -74,12 +71,14 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [ ]  | `D02 T33 §7`  | Retire the `0x800000` USER_BASE Ceiling + BSS Guard                             | none  |    37 |
 | [ ]  | `D02 T33 §19` | Page-Table Entries and CR3 as Distinct Types -- a Raw Cast Fails to Compile     | none  |     6 |
 
-## 2. The parked lane work lands
+## 2. What the ceiling held back
 
-The three handoffs parked on the ceiling (`D01 T27 §9`, `D10 T07 §5`, `D09 T08 §1`) moved to the front of phase 1 (operator, 2026-12-15, Q160), since the relocated kernel no longer has the limit that sent them back. Section 11 then unparks the rest of the kernel queue the ceiling stalled.
+Two sections the old `0x800000` ceiling held back. Build them fresh from their section text: the versions the worker lanes wrote on 2026-12-08 were dropped (operator, 2026-12-16, Q160), and so was the terminal (`D09 T08 §1`, phase 3). Section 11 then unparks the rest of the kernel queue the ceiling stalled.
 
 | Done | Section       | Deliverable                             | Needs | Items |
 | :--: | ------------- | --------------------------------------- | ----- | ----: |
+| [ ]  | `D01 T27 §9`  | Stable Ids for Discovered OS Entries    | none  |     4 |
+| [ ]  | `D10 T07 §5`  | Base Relocations                        | none  |     9 |
 | [ ]  | `D02 T33 §11` | Unpark the Ceiling-Stalled Kernel Queue | none  |    11 |
 
 ## 3. What the critics hit first
@@ -93,6 +92,7 @@ The first-use fixes from the testers' complaints of 2026-12-08 (todo/answers.md 
 | [ ]  | `D06 T03 §6`  | Review follow-up: Key Event Struct + Dispatch Pipeline                                   | none  |     6 |
 | [ ]  | `D06 T03 §3`  | Focus Model and Tab Navigation                                                           | none  |     6 |
 | [ ]  | `D06 T03 §5`  | Bare-Metal Input Bugs (Focus + Mouse)                                                    | none  |    12 |
+| [ ]  | `D09 T08 §1`  | Terminal Cell Grid                                                                       | none  |    15 |
 | [ ]  | `D08 T08 §1`  | Minimize / Maximize / Restore                                                            | none  |   114 |
 | [ ]  | `D08 T08 §13` | Review follow-up: Minimize / Maximize / Restore                                          | none  |    12 |
 | [ ]  | `D08 T08 §8`  | Compositor Performance                                                                   | none  |    13 |
@@ -266,4 +266,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                  | none  |    13 |
 
-<!-- track: end sha256=8b3635656c0d685358939f143ef4b5dbee83bd806821b5ed5033cfafaa2cf13a -->
+<!-- track: end sha256=5a719f9d1c83ea2662230586f9efce06df2923822b8b3f8b73d187d12a4b91a1 -->
