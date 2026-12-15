@@ -15,6 +15,8 @@
 #include "libc/string.h"
 #include "kernel/test/test.h"
 
+#define UIA_NO_RANGE ((ui_text_surface_range_fn)0)
+
 static void uia_test_setup(void)
 {
     wm_test_reset();
@@ -814,7 +816,7 @@ static int mock_term_provider(int32_t window_handle, uint32_t window_gen,
         KeRaiseIrql(DISPATCH_LEVEL, &old_irql);
         st->irql_unreg_rc = ui_access_unregister_text_provider(window_handle, window_gen);
         st->irql_reg_rc = ui_access_register_text_provider(window_handle, window_gen,
-                                                           mock_term_provider, ctx);
+                                                           mock_term_provider, UIA_NO_RANGE, ctx);
         KeLowerIrql(old_irql);
     }
     if (st->self_unregister) {
@@ -825,7 +827,7 @@ static int mock_term_provider(int32_t window_handle, uint32_t window_gen,
     if (st->self_replace) {
         st->self_replace = 0;
         (void)ui_access_register_text_provider(window_handle, window_gen,
-                                               mock_term_provider, st->replace_ctx);
+                                               mock_term_provider, UIA_NO_RANGE, st->replace_ctx);
         return 0;
     }
     if (st->should_fail)
@@ -876,9 +878,9 @@ static void test_uia_text_surface_provider_and_lifecycle(void)
     g1 = wm_get_window_generation(w1);
     g2 = wm_get_window_generation(w2);
     wm_test_set_focused(w1);
-    TEST_ASSERT_EQ(ui_access_register_text_provider(w1, g1, mock_term_provider, &ts1),
+    TEST_ASSERT_EQ(ui_access_register_text_provider(w1, g1, mock_term_provider, UIA_NO_RANGE, &ts1),
                    UI_ACCESS_OK, "register text provider 1");
-    TEST_ASSERT_EQ(ui_access_register_text_provider(w2, g2, mock_term_provider, &ts2),
+    TEST_ASSERT_EQ(ui_access_register_text_provider(w2, g2, mock_term_provider, UIA_NO_RANGE, &ts2),
                    UI_ACCESS_OK, "register text provider 2");
 
     ui_access_rebuild_tree();
@@ -932,10 +934,11 @@ static void test_uia_text_surface_provider_and_lifecycle(void)
     {
         char rbuf[64];
         uint32_t rlen = 0u, rcr = 0u, rcc = 0u, rtr = 0u;
-        TEST_ASSERT_EQ(ui_access_read_text_range(surf1, 0u, 1u, rbuf, sizeof(rbuf),
-                                                 &rlen, &rcr, &rcc, &rtr),
-                       UI_ACCESS_OK, "recovered surface allows inline range read");
-        TEST_ASSERT_EQ(strcmp(rbuf, "RecoveredPrompt"), 0, "recovered range read returns fresh text");
+        int rrc = ui_access_read_text_range(surf1, 0u, 1u, rbuf, sizeof(rbuf),
+                                            &rlen, &rcr, &rcc, &rtr);
+        TEST_ASSERT_EQ(rrc, UI_ACCESS_OK, "recovered surface allows inline range read");
+        if (rrc == UI_ACCESS_OK)
+            TEST_ASSERT_EQ(strcmp(rbuf, "RecoveredPrompt"), 0, "recovered range read returns fresh text");
     }
 
     /* Self-replacement inside callback completes without deadlocking and gets a fresh reg_gen ID */
@@ -956,7 +959,7 @@ static void test_uia_text_surface_provider_and_lifecycle(void)
                    "retired surface ID is stale");
 
     /* Re-register on same window MUST NOT resurrect previously stale ID */
-    TEST_ASSERT_EQ(ui_access_register_text_provider(w1, g1, mock_term_provider, &ts1),
+    TEST_ASSERT_EQ(ui_access_register_text_provider(w1, g1, mock_term_provider, UIA_NO_RANGE, &ts1),
                    UI_ACCESS_OK, "re-register provider");
     ui_access_rebuild_window(w1);
     surf_reopen = ui_access_find_text_surface_node(w1, g1);
@@ -999,7 +1002,8 @@ static void test_uia_text_surface_provider_and_lifecycle(void)
     /* Replacement provider that fails on first capture MUST NOT preserve old provider's content */
     {
         mock_term_state_t ts_fail_rep = { "ShouldNotShow", 0u, 0u, 1, 0, 0, 0, 0, 0, 0, 0, 0, -1, (void *)0, 0u };
-        TEST_ASSERT_EQ(ui_access_register_text_provider(w1, g1, mock_term_provider, &ts_fail_rep),
+        TEST_ASSERT_EQ(ui_access_register_text_provider(w1, g1,
+                                                        mock_term_provider, UIA_NO_RANGE, &ts_fail_rep),
                        UI_ACCESS_OK, "replace with failing provider");
         ui_access_rebuild_window(w1);
         TEST_ASSERT_EQ(ui_access_find_text_surface_node(w1, g1), UI_NODE_ID_NONE,
@@ -1021,7 +1025,8 @@ static void test_uia_text_surface_provider_and_lifecycle(void)
         int w1_new = wm_test_create_window_ex("Command Prompt", 50, 50, 640, 400, WM_DEFAULT_FLAGS);
         uint32_t g1_new = wm_get_window_generation(w1_new);
         ui_node_id_t surf_new;
-        TEST_ASSERT_EQ(ui_access_register_text_provider(w1_new, g1_new, mock_term_provider, &ts1),
+        TEST_ASSERT_EQ(ui_access_register_text_provider(w1_new, g1_new,
+                                                        mock_term_provider, UIA_NO_RANGE, &ts1),
                        UI_ACCESS_OK, "register reopened window provider");
         ui_access_rebuild_tree();
         surf_new = ui_access_find_text_surface_node(w1_new, g1_new);
@@ -1061,7 +1066,8 @@ static void test_uia_text_surface_provider_and_lifecycle(void)
         KeRaiseIrql(DISPATCH_LEVEL, &old_irql);
         TEST_ASSERT_EQ(ui_access_unregister_text_provider(w2, g2), UI_ACCESS_ERR_INVALID,
                        "unregister rejected at DISPATCH_LEVEL");
-        TEST_ASSERT_EQ(ui_access_register_text_provider(w2, g2, mock_term_provider, &ts2_rep),
+        TEST_ASSERT_EQ(ui_access_register_text_provider(w2, g2,
+                                                        mock_term_provider, UIA_NO_RANGE, &ts2_rep),
                        UI_ACCESS_ERR_INVALID, "register rejected at DISPATCH_LEVEL");
         KeLowerIrql(old_irql);
 
@@ -1098,7 +1104,8 @@ static void test_uia_text_surface_provider_and_lifecycle(void)
                     "direct w2 rebuild recovered visible surface");
 
         /* Replace w2 provider, refresh ONLY w1 -> stale surface from old reg_gen retired */
-        TEST_ASSERT_EQ(ui_access_register_text_provider(w2, g2, mock_term_provider, &ts2_rep),
+        TEST_ASSERT_EQ(ui_access_register_text_provider(w2, g2,
+                                                        mock_term_provider, UIA_NO_RANGE, &ts2_rep),
                        UI_ACCESS_OK, "replace destination w2 provider");
         ui_access_rebuild_window(w1);
         TEST_ASSERT_EQ(ts2_rep.call_count, 0u, "partial w1 refresh did not invoke new w2 provider");
@@ -1134,7 +1141,8 @@ static void test_uia_text_surface_provider_and_lifecycle(void)
             atomic_set(&dsync.unreg_done, 0);
             dsync.unreg_rc = UI_ACCESS_ERR_INVALID;
 
-            TEST_ASSERT_EQ(ui_access_register_text_provider(w2, g2, uia_blocking_provider, &dsync),
+            TEST_ASSERT_EQ(ui_access_register_text_provider(w2, g2,
+                                                            uia_blocking_provider, UIA_NO_RANGE, &dsync),
                            UI_ACCESS_OK, "register blocking drain provider");
             t_rb = kthread_create(uia_rebuild_worker, &dsync, 0u);
             TEST_ASSERT(t_rb >= 0, "spawn rebuild worker for drain test");
@@ -2077,7 +2085,7 @@ static int uia_self_retire_range_cb(int32_t window_handle, uint32_t window_gen,
     } else if (mode && *mode == 2) {
         /* Self-replace from inside range callback must defer without deadlocking. */
         (void)ui_access_register_text_provider(window_handle, window_gen,
-                                               uia_noop_snap_provider, (void *)0);
+                                               uia_noop_snap_provider, UIA_NO_RANGE, (void *)0);
     }
     if (out_buf && out_cap > 2u) {
         out_buf[0] = 'R'; out_buf[1] = 'G'; out_buf[2] = '\0';
@@ -2160,6 +2168,7 @@ static void test_uia_production_terminal_and_dirty_sync(void)
     }
     ui_access_flush_dirty_quiet();
     TEST_ASSERT_EQ(ui_access_get_node(ts_id, &ts_node), UI_ACCESS_OK, "get exact-width terminal node");
+    TEST_ASSERT_EQ(ts_node.inventory_id[0], '\0', "terminal claims no inventory record");
     TEST_ASSERT_EQ(ts_node.value.caret_col, 9u, "exact-width pending wrap clamps caret_col to cols-1");
     TEST_ASSERT(strstr(ts_node.value.text, "PQRS123456") != (const char *)0,
                 "exact-width pending wrap keeps all 10 columns visible");
@@ -2208,7 +2217,8 @@ static void test_uia_production_terminal_and_dirty_sync(void)
         uint32_t g_min = wm_get_window_generation(w_min);
         wm_minimize(w_min);
         ui_access_flush_dirty_quiet();
-        TEST_ASSERT_EQ(ui_access_register_text_provider(w_min, g_min, uia_busy_close_provider, (void *)0),
+        TEST_ASSERT_EQ(ui_access_register_text_provider(w_min, g_min,
+                                                        uia_busy_close_provider, UIA_NO_RANGE, (void *)0),
                        UI_ACCESS_OK, "register provider on minimized window");
         ui_access_flush_dirty_quiet();
         TEST_ASSERT(ui_access_find_text_surface_node(w_min, g_min) != UI_NODE_ID_NONE,
@@ -2219,20 +2229,18 @@ static void test_uia_production_terminal_and_dirty_sync(void)
             char sr_buf[16];
             uint32_t sr_len = 0u;
             ui_node_id_t min_ts = ui_access_find_text_surface_node(w_min, g_min);
-            TEST_ASSERT_EQ(ui_access_register_text_provider(w_min, g_min, uia_noop_snap_provider, &sr_mode),
+            TEST_ASSERT_EQ(ui_access_register_text_provider(w_min, g_min,
+                                                            uia_noop_snap_provider, uia_self_retire_range_cb, &sr_mode),
                            UI_ACCESS_OK, "replace provider with self-replace ctx");
-            TEST_ASSERT_EQ(ui_access_set_text_range_provider(w_min, g_min, uia_self_retire_range_cb),
-                           UI_ACCESS_OK, "attach range callback for self-replace");
             ui_access_flush_dirty_quiet();
             min_ts = ui_access_find_text_surface_node(w_min, g_min);
             TEST_ASSERT_EQ(ui_access_read_text_range(min_ts, 0u, 1u, sr_buf, sizeof(sr_buf),
                                                      &sr_len, (uint32_t *)0, (uint32_t *)0, (uint32_t *)0),
                            UI_ACCESS_OK, "range self-replace completes without deadlock");
             sr_mode = 1;
-            TEST_ASSERT_EQ(ui_access_register_text_provider(w_min, g_min, uia_noop_snap_provider, &sr_mode),
+            TEST_ASSERT_EQ(ui_access_register_text_provider(w_min, g_min,
+                                                            uia_noop_snap_provider, uia_self_retire_range_cb, &sr_mode),
                            UI_ACCESS_OK, "re-register provider with self-unregister ctx");
-            TEST_ASSERT_EQ(ui_access_set_text_range_provider(w_min, g_min, uia_self_retire_range_cb),
-                           UI_ACCESS_OK, "attach range callback for self-unregister");
             ui_access_flush_dirty_quiet();
             min_ts = ui_access_find_text_surface_node(w_min, g_min);
             TEST_ASSERT_EQ(ui_access_read_text_range(min_ts, 0u, 1u, sr_buf, sizeof(sr_buf),
@@ -2283,7 +2291,8 @@ static void test_uia_production_terminal_and_dirty_sync(void)
     TEST_ASSERT(bg_id != UI_NODE_ID_NONE, "bg window published before busy close");
     bc.bg_win = w_bg;
     bc.fired = 0;
-    TEST_ASSERT_EQ(ui_access_register_text_provider(w_fg, g_fg, uia_busy_close_provider, &bc),
+    TEST_ASSERT_EQ(ui_access_register_text_provider(w_fg, g_fg,
+                                                    uia_busy_close_provider, UIA_NO_RANGE, &bc),
                    UI_ACCESS_OK, "register busy-close provider on fg");
     {
         uint32_t ret_cnt = ui_access_rebuild_window(w_fg);
@@ -2324,14 +2333,12 @@ static void test_uia_production_terminal_and_dirty_sync(void)
             cu.sync_rc = 0;
             cu.async_rc = -1;
 
-            TEST_ASSERT_EQ(ui_access_register_text_provider(w_a, g_a, uia_noop_snap_provider, &cu),
+            TEST_ASSERT_EQ(ui_access_register_text_provider(w_a, g_a,
+                                                            uia_noop_snap_provider, uia_cross_unreg_range_cb, &cu),
                            UI_ACCESS_OK, "register provider A");
-            TEST_ASSERT_EQ(ui_access_set_text_range_provider(w_a, g_a, uia_cross_unreg_range_cb),
-                           UI_ACCESS_OK, "set range provider A");
-            TEST_ASSERT_EQ(ui_access_register_text_provider(w_b, g_b, uia_noop_snap_provider, &s_test_gate_b),
+            TEST_ASSERT_EQ(ui_access_register_text_provider(w_b, g_b,
+                                                            uia_noop_snap_provider, uia_gate_range_cb, &s_test_gate_b),
                            UI_ACCESS_OK, "register provider B");
-            TEST_ASSERT_EQ(ui_access_set_text_range_provider(w_b, g_b, uia_gate_range_cb),
-                           UI_ACCESS_OK, "set range provider B");
             ui_access_rebuild_tree();
             ts_a = ui_access_find_text_surface_node(w_a, g_a);
             ts_b = ui_access_find_text_surface_node(w_b, g_b);
@@ -2389,14 +2396,14 @@ static void test_uia_production_terminal_and_dirty_sync(void)
                 ninner.sync_rc = 0;
                 ninner.async_rc = -1;
 
-                TEST_ASSERT_EQ(ui_access_register_text_provider(w_a, g_a, uia_noop_snap_provider, &nouter),
+                TEST_ASSERT_EQ(ui_access_register_text_provider(w_a, g_a,
+                                                                uia_noop_snap_provider,
+                                                                uia_nested_outer_range_cb, &nouter),
                                UI_ACCESS_OK, "re-register outer provider A");
-                TEST_ASSERT_EQ(ui_access_set_text_range_provider(w_a, g_a, uia_nested_outer_range_cb),
-                               UI_ACCESS_OK, "set nested outer range provider A");
-                TEST_ASSERT_EQ(ui_access_register_text_provider(w_b, g_b, uia_noop_snap_provider, &ninner),
+                TEST_ASSERT_EQ(ui_access_register_text_provider(w_b, g_b,
+                                                                uia_noop_snap_provider,
+                                                                uia_cross_unreg_range_cb, &ninner),
                                UI_ACCESS_OK, "re-register inner provider B");
-                TEST_ASSERT_EQ(ui_access_set_text_range_provider(w_b, g_b, uia_cross_unreg_range_cb),
-                               UI_ACCESS_OK, "set nested inner range provider B");
                 ui_access_rebuild_tree();
                 ts_a = ui_access_find_text_surface_node(w_a, g_a);
                 ts_b = ui_access_find_text_surface_node(w_b, g_b);
@@ -2434,10 +2441,9 @@ static void test_uia_production_terminal_and_dirty_sync(void)
             memset(&s_test_gate1, 0, sizeof(s_test_gate1));
             memset(&s_test_gate2, 0, sizeof(s_test_gate2));
             memset(&s_test_wsync, 0, sizeof(s_test_wsync));
-            TEST_ASSERT_EQ(ui_access_register_text_provider(w_r1, g_r1, uia_noop_snap_provider, &s_test_gate1),
+            TEST_ASSERT_EQ(ui_access_register_text_provider(w_r1, g_r1,
+                                                            uia_noop_snap_provider, uia_gate_range_cb, &s_test_gate1),
                            UI_ACCESS_OK, "register gen1 provider");
-            TEST_ASSERT_EQ(ui_access_set_text_range_provider(w_r1, g_r1, uia_gate_range_cb),
-                           UI_ACCESS_OK, "set gen1 range provider");
             ui_access_rebuild_tree();
             ts_r1 = ui_access_find_text_surface_node(w_r1, g_r1);
             TEST_ASSERT(ts_r1 != UI_NODE_ID_NONE, "gen1 text surface published");
@@ -2456,10 +2462,10 @@ static void test_uia_production_terminal_and_dirty_sync(void)
             TEST_ASSERT(w_r2 == w_r1 && g_r2 != 0u && g_r2 != g_r1,
                         "reused window handle with new generation");
             if (t1 >= 0 && w_r2 == w_r1 && g_r2 != 0u && g_r2 != g_r1) {
-                TEST_ASSERT_EQ(ui_access_register_text_provider(w_r2, g_r2, uia_noop_snap_provider, &s_test_gate2),
+                TEST_ASSERT_EQ(ui_access_register_text_provider(w_r2, g_r2,
+                                                                uia_noop_snap_provider,
+                                                                uia_gate_range_cb, &s_test_gate2),
                                UI_ACCESS_OK, "register gen2 provider on same handle");
-                TEST_ASSERT_EQ(ui_access_set_text_range_provider(w_r2, g_r2, uia_gate_range_cb),
-                               UI_ACCESS_OK, "set gen2 range provider");
                 ui_access_rebuild_tree();
                 ts_r2 = ui_access_find_text_surface_node(w_r2, g_r2);
                 TEST_ASSERT(ts_r2 != UI_NODE_ID_NONE, "gen2 text surface published");
@@ -2534,7 +2540,8 @@ static void test_uia_production_terminal_and_dirty_sync(void)
             char fbuf[32];
             uint32_t flen = 0u, fcr = 0u, fcc = 0u, ftr = 0u;
 
-            TEST_ASSERT_EQ(ui_access_register_text_provider(w_fb, g_fb, uia_fallback_offset_snap_provider, (void *)0),
+            TEST_ASSERT_EQ(ui_access_register_text_provider(w_fb, g_fb,
+                                                            uia_fallback_offset_snap_provider, UIA_NO_RANGE, (void *)0),
                            UI_ACCESS_OK, "register fallback provider without range_fn");
             ui_access_rebuild_tree();
             fb_id = ui_access_find_text_surface_node(w_fb, g_fb);
@@ -2577,13 +2584,16 @@ static void test_uia_production_terminal_and_dirty_sync(void)
                                                      &flen, &fcr, &fcc, &ftr),
                            UI_ACCESS_ERR_NOT_FOUND, "fallback rejects start_row == UINT32_MAX");
             /* Replacing provider before dirty flush must reject stale node ID (without & with range_fn) */
-            TEST_ASSERT_EQ(ui_access_register_text_provider(w_fb, g_fb, uia_noop_snap_provider, (void *)0),
+            TEST_ASSERT_EQ(ui_access_register_text_provider(w_fb, g_fb,
+                                                            uia_noop_snap_provider, UIA_NO_RANGE, (void *)0),
                            UI_ACCESS_OK, "replace fallback provider without range_fn before flush");
             TEST_ASSERT_EQ(ui_access_read_text_range(fb_id, 2u, 1u, fbuf, sizeof(fbuf),
                                                      &flen, &fcr, &fcc, &ftr),
                            UI_ACCESS_ERR_STALE_HANDLE, "replaced provider without range_fn rejects stale node");
-            TEST_ASSERT_EQ(ui_access_set_text_range_provider(w_fb, g_fb, uia_self_retire_range_cb),
-                           UI_ACCESS_OK, "attach range_fn to replacement provider before flush");
+            TEST_ASSERT_EQ(ui_access_register_text_provider(w_fb, g_fb,
+                                                            uia_noop_snap_provider, uia_self_retire_range_cb,
+                                                            (void *)0),
+                           UI_ACCESS_OK, "replace with a provider that has range_fn before flush");
             TEST_ASSERT_EQ(ui_access_read_text_range(fb_id, 0u, 1u, fbuf, sizeof(fbuf),
                                                      &flen, &fcr, &fcc, &ftr),
                            UI_ACCESS_ERR_STALE_HANDLE, "replaced provider with range_fn rejects stale node");
@@ -2647,6 +2657,374 @@ static void test_uia_production_terminal_and_dirty_sync(void)
     uia_test_teardown();
 }
 
+/* ---- Registration, refresh order, focus fallback and ownership ---- */
+
+static ui_node_id_t uia_ctrl_node(int w, int ctrl)
+{
+    return ui_access_find_control_node(w, wm_get_window_generation(w), ctrl,
+                                       ctrl_get_generation(w, ctrl));
+}
+
+typedef struct {
+    uia_range_gate_t gate;
+    int              replace_rc;
+} uia_revive_ctx_t;
+
+static uia_revive_ctx_t s_test_revive;
+
+/* Waits at the gate, then tries to replace its own registration. */
+static int uia_gate_then_replace_range_cb(int32_t window_handle, uint32_t window_gen,
+                                          uint32_t start_row, uint32_t row_count,
+                                          char *out_buf, uint32_t out_cap,
+                                          uint32_t *out_len, uint32_t *out_caret_row,
+                                          uint32_t *out_caret_col, uint32_t *out_total_rows,
+                                          void *ctx)
+{
+    uia_revive_ctx_t *r = (uia_revive_ctx_t *)ctx;
+    int rc = uia_gate_range_cb(window_handle, window_gen, start_row, row_count, out_buf, out_cap,
+                               out_len, out_caret_row, out_caret_col, out_total_rows, &r->gate);
+
+    r->replace_rc = ui_access_register_text_provider(window_handle, window_gen,
+                                                     uia_noop_snap_provider,
+                                                     uia_gate_range_cb, &s_test_gate1);
+    return rc;
+}
+
+static void test_uia_provider_replacement_is_whole_and_removal_final(void)
+{
+    int w;
+    uint32_t g, spins;
+    ui_node_id_t ts;
+    char buf[16];
+    uint32_t len = 0u;
+    int t_read, t_un = -1;
+
+    uia_test_setup();
+    w = wm_test_create_window_ex("Revive", 10, 10, 200, 120, WM_DEFAULT_FLAGS);
+    g = wm_get_window_generation(w);
+
+    /* A self-replacement with no removal pending takes effect whole: the new range callback
+     * runs, with the new context. */
+    memset(&s_test_revive, 0, sizeof(s_test_revive));
+    memset(&s_test_gate1, 0, sizeof(s_test_gate1));
+    atomic_set(&s_test_revive.gate.release, 1);
+    atomic_set(&s_test_gate1.release, 1);
+    TEST_ASSERT_EQ(ui_access_register_text_provider(w, g, uia_noop_snap_provider,
+                                                    uia_gate_then_replace_range_cb, &s_test_revive),
+                   UI_ACCESS_OK, "register self-replacing provider");
+    ui_access_rebuild_window(w);
+    ts = ui_access_find_text_surface_node(w, g);
+    TEST_ASSERT_EQ(ui_access_read_text_range(ts, 0u, 1u, buf, sizeof(buf), &len, (uint32_t *)0,
+                                             (uint32_t *)0, (uint32_t *)0),
+                   UI_ACCESS_OK, "self-replacing range read");
+    TEST_ASSERT_EQ(s_test_revive.replace_rc, UI_ACCESS_OK, "self-replacement accepted");
+    ui_access_rebuild_window(w);
+    ts = ui_access_find_text_surface_node(w, g);
+    TEST_ASSERT_EQ(ui_access_read_text_range(ts, 0u, 1u, buf, sizeof(buf), &len, (uint32_t *)0,
+                                             (uint32_t *)0, (uint32_t *)0),
+                   UI_ACCESS_OK, "range read through the replacement");
+    TEST_ASSERT_EQ(atomic_read(&s_test_gate1.entered), 1,
+                   "replacement range callback ran with the replacement context");
+
+    /* Once another thread has asked for removal, the callback cannot revive the registration. */
+    memset(&s_test_revive, 0, sizeof(s_test_revive));
+    memset(&s_test_wsync, 0, sizeof(s_test_wsync));
+    TEST_ASSERT_EQ(ui_access_register_text_provider(w, g, uia_noop_snap_provider,
+                                                    uia_gate_then_replace_range_cb, &s_test_revive),
+                   UI_ACCESS_OK, "register provider to be removed");
+    ui_access_rebuild_window(w);
+    s_test_revive.gate.node_id = ui_access_find_text_surface_node(w, g);
+    t_read = kthread_create(uia_range_gate_worker, &s_test_revive.gate, 0u);
+    TEST_ASSERT(t_read >= 0, "spawn range reader");
+    if (t_read >= 0) {
+        for (spins = 0u; spins < 50000u && atomic_read(&s_test_revive.gate.entered) == 0; spins++)
+            yield();
+        s_test_wsync.win_handle = w;
+        s_test_wsync.win_gen = g;
+        s_test_wsync.unreg_rc = -1;
+        t_un = kthread_create(uia_unreg_worker, &s_test_wsync, 0u);
+        TEST_ASSERT(t_un >= 0, "spawn unregister worker");
+        if (t_un >= 0) {
+            for (spins = 0u; spins < 50000u && ui_access_test_provider_waiter_count(w) == 0u; spins++)
+                yield();
+            TEST_ASSERT_EQ(ui_access_test_provider_waiter_count(w), 1u, "unregister is waiting");
+        }
+        atomic_set(&s_test_revive.gate.release, 1);
+        while (atomic_read(&s_test_revive.gate.done) == 0)
+            yield();
+        (void)thread_join((uint32_t)t_read);
+        if (t_un >= 0) {
+            while (atomic_read(&s_test_wsync.unreg_done) == 0)
+                yield();
+            (void)thread_join((uint32_t)t_un);
+            TEST_ASSERT_EQ(s_test_wsync.unreg_rc, UI_ACCESS_OK, "unregister completed");
+            TEST_ASSERT_EQ(s_test_revive.replace_rc, UI_ACCESS_ERR_STALE_HANDLE,
+                           "replacement refused after removal was requested");
+            ui_access_flush_dirty_quiet();
+            TEST_ASSERT_EQ(ui_access_find_text_surface_node(w, g), UI_NODE_ID_NONE,
+                           "removed provider stays removed");
+        }
+    }
+    uia_test_teardown();
+}
+
+typedef struct {
+    int          fired;
+    int          made_win;
+    int          dead_win;
+    uint32_t     dead_gen;
+    ui_node_id_t dead_node;
+    int          dead_rc;
+} uia_busy_make_ctx_t;
+
+static void uia_custom_desc(ui_node_desc_t *d, ui_node_id_t parent, int w, uint32_t g,
+                            int32_t item, ui_state_t extra)
+{
+    memset(d, 0, sizeof(*d));
+    d->parent_id = parent;
+    d->owner_kind = UI_OWNER_CUSTOM;
+    d->window_handle = w;
+    d->window_gen = g;
+    d->item_id = item;
+    d->item_gen = 1u;
+    d->role = UI_ROLE_MENU_ITEM;
+    d->states = UI_STATE_VISIBLE | UI_STATE_ENABLED | UI_STATE_FOCUSABLE | extra;
+    d->x = 60;
+    d->y = 60;
+    d->w = 40u;
+    d->h = 20u;
+    d->name = "Custom";
+}
+
+/* Runs while a rebuild is busy: destroys a window the tree still shows, or makes a hidden one. */
+static int uia_busy_make_provider(int32_t window_handle, uint32_t window_gen,
+                                  ui_text_surface_snapshot_t *out, void *ctx)
+{
+    uia_busy_make_ctx_t *m = (uia_busy_make_ctx_t *)ctx;
+
+    if (!m->fired) {
+        ui_node_desc_t d;
+
+        m->fired = 1;
+        if (m->dead_win < 0) {
+            m->made_win = wm_test_create_window_ex("Hidden", 30, 30, 160, 90,
+                                                   WM_DEFAULT_FLAGS & ~(uint32_t)WM_FLAG_VISIBLE);
+            return uia_noop_snap_provider(window_handle, window_gen, out, (void *)0);
+        }
+        wm_destroy_window(m->dead_win);
+        uia_custom_desc(&d, m->dead_node, m->dead_win, m->dead_gen, 900, 0);
+        m->dead_rc = ui_access_upsert_node(&d, (ui_node_id_t *)0);
+    }
+    return uia_noop_snap_provider(window_handle, window_gen, out, (void *)0);
+}
+
+static void test_uia_refresh_order_and_drains(void)
+{
+    uia_busy_make_ctx_t mk;
+    int w[3];
+    uint32_t g[3], count = 0u, i, builds, rev0 = 0u, rev1 = 0u;
+    ui_node_id_t ids[8];
+    ui_node_id_t desk = UI_NODE_ID_NONE;
+    ui_node_desc_t d;
+    ui_node_t n;
+    int btn, tb;
+    int32_t fw;
+    uint32_t fg;
+
+    uia_test_setup();
+    for (i = 0u; i < 3u; i++) {
+        w[i] = wm_test_create_window_ex("Order", 10 + (int32_t)i * 20, 10, 300, 200, WM_DEFAULT_FLAGS);
+        g[i] = wm_get_window_generation(w[i]);
+    }
+    btn = ctrl_create_button(w[0], 10, 10, 60, 20, "Go", (ctrl_click_fn)0);
+    tb = ctrl_create_textbox(w[2], 10, 10, 120, 24);
+    wm_focus_window(w[2]);
+    ctrl_set_focus(w[2], tb);
+    uia_custom_desc(&d, UI_NODE_ID_ROOT, -1, 0u, 700, 0);
+    TEST_ASSERT_EQ(ui_access_upsert_node(&d, &desk), UI_ACCESS_OK, "desktop custom node");
+    ui_access_rebuild_tree();
+
+    /* Refreshing any one window keeps the order a full rebuild gives. */
+    ui_access_rebuild_window(w[0]);
+    ui_access_rebuild_window(w[1]);
+    ui_access_rebuild_window(w[0]);
+    TEST_ASSERT_EQ(ui_access_get_children_ids(UI_NODE_ID_ROOT, ids, 8u, &count), UI_ACCESS_OK,
+                   "desktop children");
+    TEST_ASSERT_EQ(count, 4u, "three windows and one custom node");
+    for (i = 0u; i < 3u && count == 4u; i++) {
+        TEST_ASSERT_EQ(ids[i], ui_access_find_window_node(w[i], g[i]), "windows stay in handle order");
+        TEST_ASSERT_EQ(ui_access_get_node(ids[i], &n), UI_ACCESS_OK, "get ordered window");
+        TEST_ASSERT_EQ(n.sibling_index, i, "sibling index matches the order");
+    }
+    if (count == 4u)
+        TEST_ASSERT_EQ(ids[3], desk, "desktop custom node follows the windows");
+
+    /* A background refresh leaves the unchanged focused window alone, and picks up a change. */
+    builds = ui_access_test_window_builds();
+    ui_access_rebuild_window(w[0]);
+    TEST_ASSERT_EQ(ui_access_test_window_builds() - builds, 1u, "only the refreshed window is built");
+    ctrl_set_text(w[2], tb, "typed");
+    builds = ui_access_test_window_builds();
+    ui_access_rebuild_window(w[0]);
+    TEST_ASSERT_EQ(ui_access_test_window_builds() - builds, 2u, "a changed focused window is built too");
+    ui_access_flush_dirty_quiet();
+
+    /* Setting text in the focused textbox moves its caret, so keys captured before it are retired;
+     * setting the same text again moves nothing. */
+    wm_snapshot_focused_target(&fw, &fg, &rev0);
+    ctrl_set_text(w[2], tb, "longer text");
+    wm_snapshot_focused_target(&fw, &fg, &rev1);
+    TEST_ASSERT_EQ(rev1, rev0 + 1u, "moved caret advances the input revision");
+    ctrl_set_text(w[2], tb, "LONGER TEXT");
+    wm_snapshot_focused_target(&fw, &fg, &rev0);
+    TEST_ASSERT_EQ(rev0, rev1, "unmoved caret keeps the input revision");
+
+    /* A change that asks for no repaint is drained by the idle path, at most once a frame. */
+    ui_access_flush_dirty_quiet();
+    ctrl_set_accessible_name(w[0], btn, "First");
+    ui_access_flush_dirty_idle(1000000000ULL);
+    TEST_ASSERT_EQ(ui_access_get_node(uia_ctrl_node(w[0], btn), &n),
+                   UI_ACCESS_OK, "get named button");
+    TEST_ASSERT_EQ(strcmp(n.name, "First"), 0, "idle drain publishes the name");
+    ctrl_set_accessible_name(w[0], btn, "Second");
+    ui_access_flush_dirty_idle(1001000000ULL);
+    (void)ui_access_get_node(uia_ctrl_node(w[0], btn), &n);
+    TEST_ASSERT_EQ(strcmp(n.name, "First"), 0, "a second drain waits for the next frame");
+    ui_access_flush_dirty_idle(1020000000ULL);
+    (void)ui_access_get_node(uia_ctrl_node(w[0], btn), &n);
+    TEST_ASSERT_EQ(strcmp(n.name, "Second"), 0, "the next frame publishes it");
+
+    /* A hidden window made while a rebuild is busy is published by the next drain. Nothing else
+     * marks the tree dirty here, so the creation must. */
+    memset(&mk, 0, sizeof(mk));
+    mk.made_win = -1;
+    mk.dead_win = -1;
+    TEST_ASSERT_EQ(ui_access_register_text_provider(w[0], g[0], uia_busy_make_provider,
+                                                    UIA_NO_RANGE, &mk),
+                   UI_ACCESS_OK, "register window-making provider");
+    ui_access_rebuild_window(w[0]);
+    TEST_ASSERT(mk.made_win >= 0, "provider made a window during the rebuild");
+    ui_access_flush_dirty_quiet();
+    TEST_ASSERT(mk.made_win >= 0 &&
+                ui_access_find_window_node(mk.made_win, wm_get_window_generation(mk.made_win)) !=
+                    UI_NODE_ID_NONE, "hidden window made during a rebuild is published");
+
+    /* A custom node cannot be hung on a window the tree shows but the WM has retired. */
+    mk.dead_win = w[1];
+    mk.dead_gen = g[1];
+    mk.dead_node = ui_access_find_window_node(w[1], g[1]);
+    mk.fired = 0;
+    ui_access_rebuild_window(w[0]);
+    TEST_ASSERT_EQ(mk.fired, 1, "provider ran during the rebuild");
+    TEST_ASSERT_EQ(mk.dead_rc, UI_ACCESS_ERR_STALE_HANDLE, "upsert on a retired window is stale");
+    (void)ui_access_unregister_text_provider(w[0], g[0]);
+    uia_test_teardown();
+}
+
+static void test_uia_focus_fallback_and_declared_focus(void)
+{
+    int w, tb, far_tb;
+    uint32_t g, i;
+    ui_node_id_t wid, tb_id, far_id, menu = UI_NODE_ID_NONE, leaf = UI_NODE_ID_NONE;
+    ui_node_desc_t dm, dl;
+    ui_node_t n;
+
+    uia_test_setup();
+    w = wm_test_create_window_ex("Focus", 20, 20, 300, 200, WM_DEFAULT_FLAGS);
+    g = wm_get_window_generation(w);
+    tb = ctrl_create_textbox(w, 10, 10, 120, 24);
+    far_tb = ctrl_create_textbox(w, 10, 900, 120, 24);
+    wm_focus_window(w);
+    ctrl_set_focus(w, tb);
+    ui_access_rebuild_tree();
+    wid = ui_access_find_window_node(w, g);
+    tb_id = uia_ctrl_node(w, tb);
+    far_id = uia_ctrl_node(w, far_tb);
+    TEST_ASSERT_EQ(ui_access_get_focused_node_id(), tb_id, "textbox focused");
+
+    /* Focus held by custom content goes back to the focused control when it is hidden or removed. */
+    uia_custom_desc(&dm, wid, w, g, 800, UI_STATE_FOCUSED);
+    TEST_ASSERT_EQ(ui_access_upsert_node(&dm, &menu), UI_ACCESS_OK, "focused custom node");
+    TEST_ASSERT_EQ(ui_access_get_focused_node_id(), menu, "custom node takes focus");
+    dm.states &= ~(ui_state_t)UI_STATE_VISIBLE;
+    TEST_ASSERT_EQ(ui_access_upsert_node(&dm, (ui_node_id_t *)0), UI_ACCESS_OK, "hide custom node");
+    TEST_ASSERT_EQ(ui_access_get_focused_node_id(), tb_id, "hiding returns focus to the textbox");
+    dm.states |= UI_STATE_VISIBLE;
+    TEST_ASSERT_EQ(ui_access_upsert_node(&dm, (ui_node_id_t *)0), UI_ACCESS_OK, "show custom node");
+    TEST_ASSERT_EQ(ui_access_get_focused_node_id(), menu, "showing it takes focus again");
+    TEST_ASSERT_EQ(ui_access_remove_subtree(menu), UI_ACCESS_OK, "remove custom node");
+    TEST_ASSERT_EQ(ui_access_get_focused_node_id(), tb_id, "removal returns focus to the textbox");
+
+    /* After a resize invalidates a menu, its focused item is republished before the menu: the
+     * item has focus once the menu is back. */
+    uia_custom_desc(&dm, wid, w, g, 801, 0);
+    TEST_ASSERT_EQ(ui_access_upsert_node(&dm, &menu), UI_ACCESS_OK, "menu");
+    uia_custom_desc(&dl, menu, w, g, 802, UI_STATE_FOCUSED);
+    TEST_ASSERT_EQ(ui_access_upsert_node(&dl, &leaf), UI_ACCESS_OK, "focused menu item");
+    wm_resize_window(w, 320u, 220u);
+    ui_access_rebuild_window(w);
+    TEST_ASSERT(ui_access_get_focused_node_id() != leaf, "resize invalidates the item");
+    TEST_ASSERT_EQ(ui_access_upsert_node(&dl, (ui_node_id_t *)0), UI_ACCESS_OK, "republish item first");
+    TEST_ASSERT_EQ(ui_access_upsert_node(&dm, (ui_node_id_t *)0), UI_ACCESS_OK, "republish menu second");
+    TEST_ASSERT_EQ(ui_access_get_focused_node_id(), leaf, "declared focus returns with the menu");
+    ui_access_rebuild_tree();
+    TEST_ASSERT_EQ(ui_access_get_focused_node_id(), leaf, "a full rebuild keeps it");
+
+    /* Updating unfocused leaves in place leaves focus where it is. */
+    uia_custom_desc(&dm, wid, w, g, 803, 0);
+    for (i = 0u; i < 3u; i++) {
+        dm.x = (int32_t)(60u + i);
+        TEST_ASSERT_EQ(ui_access_upsert_node(&dm, &menu), UI_ACCESS_OK, "update leaf");
+    }
+    TEST_ASSERT_EQ(ui_access_get_node(menu, &n), UI_ACCESS_OK, "get updated leaf");
+    TEST_ASSERT_EQ(n.x, 62, "update is published");
+    TEST_ASSERT_EQ(ui_access_get_focused_node_id(), leaf, "leaf updates keep focus");
+
+    /* A control claiming focus supersedes the declared custom focus; one outside the client area
+     * is offscreen, yet still reported focused because keys reach it. */
+    TEST_ASSERT_EQ(ui_access_get_node(far_id, &n), UI_ACCESS_OK, "get clipped textbox");
+    TEST_ASSERT((n.states & UI_STATE_VISIBLE) == 0u && (n.states & UI_STATE_OFFSCREEN) != 0u,
+                "clipped control is offscreen");
+    ctrl_set_focus(w, far_tb);
+    ui_access_rebuild_tree();
+    TEST_ASSERT_EQ(ui_access_get_focused_node_id(), far_id, "keyboard owner is reported focused");
+    uia_test_teardown();
+}
+
+static void test_uia_inventory_ids_are_kept_whole(void)
+{
+    static char id200[202];
+    int w, btn;
+    uint32_t g, i;
+    ui_node_t n;
+    ui_node_desc_t d;
+
+    uia_test_setup();
+    for (i = 0u; i < 201u; i++)
+        id200[i] = (char)('a' + (int)(i % 26u));
+    id200[200] = '\0';
+    w = wm_test_create_window_ex("Inventory", 20, 20, 300, 200, WM_DEFAULT_FLAGS);
+    g = wm_get_window_generation(w);
+    btn = ctrl_create_button(w, 10, 10, 60, 20, "Go", (ctrl_click_fn)0);
+    TEST_ASSERT_EQ(wm_set_window_accessible_metadata(w, "Desc", id200), 0, "200-character window id");
+    TEST_ASSERT_EQ(ctrl_set_inventory_id(w, btn, id200), 0, "200-character control id");
+    ui_access_rebuild_window(w);
+    TEST_ASSERT_EQ(ui_access_get_node(ui_access_find_window_node(w, g), &n), UI_ACCESS_OK, "get window");
+    TEST_ASSERT_EQ(strcmp(n.inventory_id, id200), 0, "window id is whole");
+    TEST_ASSERT_EQ(ui_access_get_node(uia_ctrl_node(w, btn), &n), UI_ACCESS_OK, "get button");
+    TEST_ASSERT_EQ(strcmp(n.inventory_id, id200), 0, "control id is whole");
+
+    id200[200] = 'z';
+    id200[201] = '\0';
+    TEST_ASSERT(wm_set_window_accessible_metadata(w, "Desc", id200) != 0, "201 characters refused: window");
+    TEST_ASSERT(ctrl_set_inventory_id(w, btn, id200) != 0, "201 characters refused: control");
+    uia_custom_desc(&d, ui_access_find_window_node(w, g), w, g, 850, 0);
+    d.inventory_id = id200;
+    TEST_ASSERT_EQ(ui_access_upsert_node(&d, (ui_node_id_t *)0), UI_ACCESS_ERR_INVALID,
+                   "201 characters refused: custom node");
+    uia_test_teardown();
+}
+
 void test_register_ui_access(void)
 {
     test_suite_register_cat("UI Access: tree rebuild and stable IDs",
@@ -2665,6 +3043,14 @@ void test_register_ui_access(void)
                             test_uia_window_metadata_and_atomic_focus_rev, TEST_CAT_DESKTOP);
     test_suite_register_cat("UI Access: production terminal and dirty sync",
                             test_uia_production_terminal_and_dirty_sync, TEST_CAT_DESKTOP);
+    test_suite_register_cat("UI Access: provider replacement and final removal",
+                            test_uia_provider_replacement_is_whole_and_removal_final, TEST_CAT_DESKTOP);
+    test_suite_register_cat("UI Access: refresh order and drains",
+                            test_uia_refresh_order_and_drains, TEST_CAT_DESKTOP);
+    test_suite_register_cat("UI Access: focus fallback and declared focus",
+                            test_uia_focus_fallback_and_declared_focus, TEST_CAT_DESKTOP);
+    test_suite_register_cat("UI Access: inventory ids are kept whole",
+                            test_uia_inventory_ids_are_kept_whole, TEST_CAT_DESKTOP);
 }
 
 #endif /* KERNEL_TESTS */

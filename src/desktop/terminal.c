@@ -417,7 +417,7 @@ static int term_ui_text_provider(int32_t window_handle, uint32_t window_gen,
 
     term_copy_cstr(out->name, "Command Prompt Terminal", UI_ACCESS_NAME_MAX);
     term_copy_cstr(out->description, "Command Prompt character grid", UI_ACCESS_DESC_MAX);
-    term_copy_cstr(out->inventory_id, "app.terminal.grid", UI_ACCESS_INVENTORY_MAX);
+    out->inventory_id[0] = '\0';    /* no Windows 11 inventory record describes it */
     out->x = client_x;
     out->y = client_y;
     out->w = wsnap.width;
@@ -482,7 +482,7 @@ static int term_ui_text_provider(int32_t window_handle, uint32_t window_gen,
         /* Fit as many trailing rows ending at last_row (including cursor_row) as
          * possible into UI_ACCESS_VALUE_MAX - 1 bytes so recent output and the
          * active prompt are never silently dropped, and keep caret_row coherent. */
-        for (r = last_row; r >= 0; r--) {
+        for (r = last_row; r >= 0 && r < rows; r--) {
             uint32_t rlen = (row_end[r] >= 0) ? (uint32_t)(row_end[r] + 1) : 0u;
             uint32_t sep = (r < last_row) ? 1u : 0u;
             if (r < last_row && total_bytes + rlen + sep >= UI_ACCESS_VALUE_MAX)
@@ -711,13 +711,11 @@ int terminal_open(void)
     term_window_gen = wm_get_window_generation(new_handle);
     term_handle = new_handle;
     wm_set_window_accessible_metadata(new_handle, "Command Prompt terminal window",
-                                      "app.terminal.main");
+                                      (const char *)0);
     if (ui_access_ready() && term_window_gen != 0u) {
-        if (ui_access_register_text_provider((int32_t)new_handle, term_window_gen,
-                                             term_ui_text_provider, (void *)0) == UI_ACCESS_OK) {
-            (void)ui_access_set_text_range_provider((int32_t)new_handle, term_window_gen,
-                                                    term_ui_text_range_provider);
-        }
+        (void)ui_access_register_text_provider((int32_t)new_handle, term_window_gen,
+                                               term_ui_text_provider,
+                                               term_ui_text_range_provider, (void *)0);
     }
 
     /* Fill window background */

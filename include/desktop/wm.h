@@ -17,7 +17,7 @@
 #define WM_MAX_WINDOWS          32
 #define WM_TITLE_MAX            64
 #define WM_ACCESSIBLE_DESC_MAX  128
-#define WM_INVENTORY_ID_MAX     64
+#define WM_INVENTORY_ID_MAX     201   /* the inventory schema allows 200 characters */
 #define WM_TITLEBAR_HEIGHT 32
 #define WM_BORDER_WIDTH    1
 #define WM_CORNER_RADIUS   THEME_RADIUS_WINDOW  /* 8 px per docs/design/shell.md#window-chrome */

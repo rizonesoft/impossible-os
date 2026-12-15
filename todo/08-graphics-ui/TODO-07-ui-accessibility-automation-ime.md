@@ -164,7 +164,7 @@ Create the canonical semantic tree that turns windows and controls into accessib
   - Resolution: Resized narrowed test client to 96px (`2*TERM_PAD + 10*FONT_WIDTH`) for exact 10-column viewport and added a separate exact-width 10-char pending-wrap assertion.
 - [/] Trailing-row serialization still silently discards visible Terminal output
   - P2, reconciliation pass at `a5feb078f`, `src/desktop/terminal.c:482-507`
-  - Resolution: Added `ui_access_set_text_range_provider()` / `ui_access_read_text_range()` and `text_row_offset` (keeping viewport-absolute `caret_row`), wired `term_ui_text_range_provider` in `terminal.c`, and tested retrieving both row 0 and the latest `"C>"` prompt beyond 255 bytes in `test_uia_production_terminal_and_dirty_sync`.
+  - Resolution: Added a range callback, registered with the provider, and `ui_access_read_text_range()` and `text_row_offset` (keeping viewport-absolute `caret_row`), wired `term_ui_text_range_provider` in `terminal.c`, and tested retrieving both row 0 and the latest `"C>"` prompt beyond 255 bytes in `test_uia_production_terminal_and_dirty_sync`.
 - [/] Busy partial rebuilds discard independent provider publication requests
   - P2, reconciliation pass at `a5feb078f`, `src/desktop/ui_access_tree.c:2251-2259`
   - Resolution: `ui_access_register_text_provider()` now calls `ui_access_mark_dirty(window_handle)` on successful registration/replacement so independent provider publications are never lost on a busy rebuild; verified for a minimized window in `test_uia_production_terminal_and_dirty_sync`.
@@ -211,6 +211,42 @@ Create the canonical semantic tree that turns windows and controls into accessib
 - [x] [plan] The checkpoint omits the cost of IRQ-disabled publication under terminal load
   - P3, plan pass at `1a3e6cbbc`, `todo/08-graphics-ui/TODO-07-ui-accessibility-automation-ime.md:70`
   - Resolution: Publishing is now a pointer swap between two trees, slots are handed out lowest first, and a refresh clones used slots only, so the work with interrupts disabled follows what the tree holds instead of its capacity. The same test runs 200 window refreshes and checks that the slots stay packed.
+- [x] [round] Self-replacement cancels an outstanding unregister
+  - P1, round pass at `69c328cdb`. Resolution: A requested removal is final: re-registering from the callback returns `UI_ACCESS_ERR_STALE_HANDLE`.
+- [x] [round] A range callback can run with another provider's context
+  - P1, round pass at `69c328cdb`. Resolution: The callbacks and their context register, and are replaced, in one call; the separate range setter is gone.
+- [x] [round] A hidden window created during a busy rebuild is never published
+  - P2, round pass at `69c328cdb`. Resolution: `src/desktop/wm.c` marks the new window dirty before it asks for the rebuild.
+- [x] [round] Changes that need no repaint are never published
+  - P2, round pass at `69c328cdb`. Resolution: The compositor loop drains them when it repaints nothing, at most once a frame.
+- [x] [round] Removing or hiding focused custom content loses the focused control
+  - P2, round pass at `69c328cdb`. Resolution: Focus falls back to the control that holds the window's keyboard focus.
+- [x] [round] Destination custom nodes are matched against a stale window capture
+  - P2, round pass at `69c328cdb`. Resolution: Reattachment reads the stage tree only and takes no window list.
+- [x] [round] A key can be captured for the old target after focus or the caret moved
+  - P2, round pass at `69c328cdb`. Resolution: The input revision advances inside the same locked change as the focus or the caret.
+- [x] [round] Setting a textbox's text moves the caret without retiring queued keys
+  - P2, round pass at `69c328cdb`. Resolution: The input revision advances when the focused textbox's caret moves.
+- [x] [round] Inventory ids are cut at 63 characters while the schema allows 200
+  - P2, round pass at `69c328cdb`. Resolution: The capacity is 201 bytes everywhere, and a longer id is refused instead of cut.
+- [x] [round] The terminal and the gallery publish ids no inventory record has
+  - P2, round pass at `69c328cdb`. Resolution: Both publish none until a record exists.
+- [x] [round] A partial refresh reorders the desktop's children
+  - P2, round pass at `69c328cdb`. Resolution: Windows attach in handle order, ahead of the desktop's custom nodes.
+- [x] [round] Controls outside the client area are reported visible
+  - P2, round pass at `69c328cdb`. Resolution: A control that starts outside the client area is offscreen; it stays focused while it holds the keyboard.
+- [x] [round] A custom node can be published on a retired window
+  - P2, round pass at `69c328cdb`. Resolution: The publication is refused with `UI_ACCESS_ERR_STALE_HANDLE`.
+- [x] [round] Custom focus is lost when a child is republished before its parent
+  - P2, round pass at `69c328cdb`. Resolution: The focus an app declares is remembered for its window until a control claims focus.
+- [x] [round] Unknown and stale ids are not logged by every entry point
+  - P3, round pass at `69c328cdb`. Resolution: All four lookups report through one helper.
+- [x] [performance] Updating an unfocused custom node reconciles the whole tree
+  - P2, performance pass at `69c328cdb`. Resolution: An in-place update of an unfocused leaf takes the fast path.
+- [x] [performance] Background terminal output rebuilds the unchanged focused window
+  - P2, performance pass at `69c328cdb`. Resolution: A refresh leaves the focused window alone unless its revisions, its place or a pending mark changed.
+- [x] Recovery assertion reads an uninitialized buffer on failure
+  - P3, reconciliation pass at `6e259720b` on lane-14. Resolution: the test compares the text only after a successful read.
 
 ## 2. Provider/Query API, Focus/Hit-Test Lookup, and Accessibility Events
 

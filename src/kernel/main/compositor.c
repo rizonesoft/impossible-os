@@ -34,6 +34,7 @@
 #include "kernel/panic.h"        /* panic_screen -- declared, not re-externed locally */
 #include "kernel/pm.h"
 #include "kernel/sched/event.h"
+#include "ui_access.h"
 
 void desktop_present_drag(desktop_rect_t drag, int clock_tick, desktop_swap_fn swap)
 {
@@ -814,6 +815,11 @@ void compositor_run(void)
             prev_mx = mx;
             prev_my = my;
         }
+
+        /* A change only assistive tools see (a description, a minimized terminal's output)
+         * asks for no repaint, so wm_composite() never runs to publish it. */
+        if (!need_full)
+            ui_access_flush_dirty_idle(mono_ns());
 
         /* Periodically flush dirty registry hives to disk */
         registry_flush();

@@ -999,6 +999,9 @@ int wm_create_window(const char *title, int32_t x, int32_t y,
     if ((w->flags & WM_FLAG_VISIBLE) && !(w->flags & WM_FLAG_MINIMIZED))
         wm_focus_window((int)i);
 
+    /* Marked first: a rebuild already running elsewhere makes the one below a no-op, and a
+     * hidden or minimized window has no focus change to publish it later. */
+    ui_access_mark_dirty((int32_t)i);
     if (ui_access_ready())
         ui_access_rebuild_window((int32_t)i);
 
@@ -2079,6 +2082,8 @@ int wm_set_window_accessible_metadata(int handle, const char *description,
     struct wm_window *w;
 
     if (handle < 0 || handle >= WM_MAX_WINDOWS)
+        return -1;
+    if (!ui_access_inventory_id_fits(inventory_id))
         return -1;
 
     w = &windows[handle];

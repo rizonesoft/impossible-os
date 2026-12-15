@@ -71,7 +71,11 @@ static uint32_t ctrl_bump_claim_rev_locked(int window_handle, uint32_t window_ge
     return ctrl_win_claim_rev[window_handle];
 }
 
-static void ctrl_bump_input_focus_if_active_window(int window_handle, uint32_t window_gen)
+/* Retire keys captured for the previous focus or caret. Called with s_ctrl_lock held, in the
+ * same critical section as the change, so no key can be captured under the old revision once
+ * the new target is in place. Lock order: s_ctrl_lock, then the WM's s_close_lock; every
+ * ctrl_* entry already reads the WM generation, so none is called with s_close_lock held. */
+static void ctrl_bump_input_focus_locked(int window_handle, uint32_t window_gen)
 {
     if (window_gen == 0u)
         return;
@@ -631,10 +635,9 @@ void ctrl_destroy(int window_handle, int ctrl_id)
             ctrl_bump_win_rev_locked(window_handle, live_gen);
         }
     }
-    spin_unlock_irqrestore(&s_ctrl_lock, flags);
-
     if (focus_cleared)
-        ctrl_bump_input_focus_if_active_window(window_handle, live_gen);
+        ctrl_bump_input_focus_locked(window_handle, live_gen);
+    spin_unlock_irqrestore(&s_ctrl_lock, flags);
 }
 
 void ctrl_destroy_all(int window_handle)
@@ -666,10 +669,9 @@ void ctrl_destroy_all(int window_handle)
             }
         }
     }
-    spin_unlock_irqrestore(&s_ctrl_lock, flags);
-
     if (had_focus)
-        ctrl_bump_input_focus_if_active_window(window_handle, destroyed_gen);
+        ctrl_bump_input_focus_locked(window_handle, destroyed_gen);
+    spin_unlock_irqrestore(&s_ctrl_lock, flags);
 }
 
 /* ============================================================================
@@ -1073,7 +1075,6 @@ int ctrl_handle_mouse(int window_handle, int32_t cx, int32_t cy,
     int i;
     int consumed = 0;
     int dirty = 0;
-    int focus_bumped = 0;
     int clicked_btn_id = -1;
     uint32_t clicked_btn_gen = 0u;
     ctrl_click_fn click_cb = (ctrl_click_fn)0;
@@ -1187,7 +1188,7 @@ int ctrl_handle_mouse(int window_handle, int32_t cx, int32_t cy,
 
                 if (cw->focused_id != c->id) {
                     cw->focused_id = c->id;
-                    focus_bumped = 1;
+                    ctrl_bump_input_focus_locked(window_handle, live_gen);
                 }
                 /* Always advance this window's semantic focus claim rev so clicking a live
                  * control supersedes custom-node focus without dropping queued keys on
@@ -1333,7 +1334,7 @@ int ctrl_handle_mouse(int window_handle, int32_t cx, int32_t cy,
                             char_pos = tc->data.textbox.text_len;
                         if (tc->data.textbox.cursor_pos != char_pos) {
                             tc->data.textbox.cursor_pos = char_pos;
-                            focus_bumped = 1;
+                            ctrl_bump_input_focus_locked(window_handle, live_gen);
                             ctrl_bump_win_rev_locked(window_handle, live_gen);
                         }
                     }
@@ -1343,8 +1344,6 @@ int ctrl_handle_mouse(int window_handle, int32_t cx, int32_t cy,
         }
     }
 
-    if (focus_bumped)
-        ctrl_bump_input_focus_if_active_window(window_handle, live_gen);
     if (dirty)
         wm_mark_dirty();
 
@@ -1490,6 +1489,9 @@ void ctrl_set_text(int window_handle, int ctrl_id, const char *text)
             case CTRL_TEXTBOX:
                 ctrl_strcpy(c->data.textbox.text, text, CTRL_TEXT_MAX);
                 c->data.textbox.text_len = ctrl_strlen(c->data.textbox.text);
+                if (cw->focused_id == ctrl_id &&
+                    c->data.textbox.cursor_pos != c->data.textbox.text_len)
+                    ctrl_bump_input_focus_locked(window_handle, live_gen);
                 c->data.textbox.cursor_pos = c->data.textbox.text_len;
                 c->data.textbox.scroll_offset = 0u;
                 dirty = 1;
@@ -1658,10 +1660,10 @@ void ctrl_set_focus(int window_handle, int ctrl_id)
             }
         }
     }
+    if (changed)
+        ctrl_bump_input_focus_locked(window_handle, live_gen);
     spin_unlock_irqrestore(&s_ctrl_lock, flags);
 
-    if (changed)
-        ctrl_bump_input_focus_if_active_window(window_handle, live_gen);
     if (dirty)
         wm_mark_dirty();
 }
@@ -1698,10 +1700,10 @@ void ctrl_set_enabled(int window_handle, int ctrl_id, int enabled)
             }
         }
     }
+    if (focus_cleared)
+        ctrl_bump_input_focus_locked(window_handle, live_gen);
     spin_unlock_irqrestore(&s_ctrl_lock, flags);
 
-    if (focus_cleared)
-        ctrl_bump_input_focus_if_active_window(window_handle, live_gen);
     if (dirty)
         wm_mark_dirty();
 }
@@ -1849,6 +1851,9 @@ int ctrl_set_inventory_id(int window_handle, int ctrl_id, const char *inventory_
     struct ctrl_window *cw;
     struct control *c;
     int rc = -1;
+
+    if (!ui_access_inventory_id_fits(inventory_id))
+        return -1;
 
     spin_lock_irqsave(&s_ctrl_lock, &flags);
     cw = get_ctrl_window_locked(window_handle, live_gen);

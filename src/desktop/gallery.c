@@ -127,7 +127,7 @@ void gallery_open(void)
     gallery_handle = h;
     gallery_created = 0;
     wm_set_window_accessible_metadata(h, "Interactive control gallery window",
-                                      "app.gallery.main");
+                                      (const char *)0);
 
     /* Clear client area */
     {

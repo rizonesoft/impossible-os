@@ -26,7 +26,19 @@
 #define UI_ACCESS_NAME_MAX           128u
 #define UI_ACCESS_DESC_MAX           128u
 #define UI_ACCESS_VALUE_MAX          256u
-#define UI_ACCESS_INVENTORY_MAX      64u
+#define UI_ACCESS_INVENTORY_MAX      201u   /* the inventory schema allows 200 characters */
+
+/* Whether an inventory ID fits whole: a cut one would name another record. NULL is none. */
+static inline int ui_access_inventory_id_fits(const char *id)
+{
+    uint32_t n = 0u;
+
+    while (id && id[n] != '\0') {
+        if (++n >= UI_ACCESS_INVENTORY_MAX)
+            return 0;
+    }
+    return 1;
+}
 
 /* ---- Stable node IDs (width matches wcag_finding_t.node_id) ---- */
 
@@ -268,6 +280,8 @@ void ui_access_test_reset(void);
 uint32_t ui_access_test_provider_waiter_count(int32_t window_handle);
 /* One past the highest node slot in use: what a window refresh copies. */
 uint32_t ui_access_test_slot_span(void);
+/* Windows built by refreshes since start: an unchanged focused window adds none. */
+uint32_t ui_access_test_window_builds(void);
 #endif
 
 /* ---- Tree rebuild & synchronization ---- */
@@ -297,6 +311,10 @@ void ui_access_mark_retirement_dirty(void);
  * zero synchronous serial logging). Re-arms pending flags if busy/incoherent. */
 void ui_access_flush_dirty_quiet(void);
 
+/* The same drain for a compositor loop turn that repaints nothing, at most once a frame.
+ * Called by the compositor thread only. */
+void ui_access_flush_dirty_idle(uint64_t now_ns);
+
 /* Rebuild/refresh a single window subtree (or full tree if window_handle < 0). */
 uint32_t ui_access_rebuild_window(int32_t window_handle);
 
@@ -323,10 +341,13 @@ int ui_access_remove_subtree(ui_node_id_t node_id);
 
 /* ---- Text-surface provider registration ---- */
 
+/* fn, range_fn (NULL when the surface has no range reads) and ctx register and are replaced
+ * together, so a callback never runs with another registration's context. Re-registering from
+ * inside the provider's own callback fails with UI_ACCESS_ERR_STALE_HANDLE once its removal
+ * has been requested. */
 int  ui_access_register_text_provider(int32_t window_handle, uint32_t window_gen,
-                                      ui_text_surface_provider_fn fn, void *ctx);
-int  ui_access_set_text_range_provider(int32_t window_handle, uint32_t window_gen,
-                                       ui_text_surface_range_fn range_fn);
+                                      ui_text_surface_provider_fn fn,
+                                      ui_text_surface_range_fn range_fn, void *ctx);
 /* Read text rows [start_row, start_row + row_count) from a live text-surface node.
  * Returns UI_ACCESS_OK on complete copy, UI_ACCESS_ERR_NO_SPACE if out_cap is too
  * small (setting *out_len to the exact required byte length excluding NUL), or
